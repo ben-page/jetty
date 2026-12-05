@@ -4,16 +4,16 @@
 
 **Goal:** The first production terminal: a background server that owns the terminals, plus a single-window egui client with tabs, splits, scrollback, selection, detach/reattach, menus and settings. It must be correct, and no slower than the v0 spike.
 
-**Architecture:** `at-core` is pure. It holds the model, the layout tree, the lifecycle rules and the push pacer.
+**Architecture:** `jetty-core` is pure. It holds the model, the layout tree, the lifecycle rules and the push pacer.
 
 On the server side:
-- **Adapters:** `at-term` (emulation), `at-pty` (one reader/parser thread and one writer thread per terminal), `at-persist` and `at-platform`.
-- **`at-server`** orchestrates them:
+- **Adapters:** `jetty-term` (emulation), `jetty-pty` (one reader/parser thread and one writer thread per terminal), `jetty-persist` and `jetty-platform`.
+- **`jetty-server`** orchestrates them:
   - one router thread owns the model;
   - one session thread per client does pacing, encoding and writing;
   - one reader thread per client.
 
-On the client side: `at-ui` (egui chrome), `at-render` (wgpu grid) and `at-config`. The binaries in `apps/*` are composition roots only.
+On the client side: `jetty-ui` (egui chrome), `jetty-render` (wgpu grid) and `jetty-config`. The binaries in `apps/*` are composition roots only.
 
 **Tech Stack:**
 - Rust 1.100, edition 2024
@@ -23,25 +23,25 @@ On the client side: `at-ui` (egui chrome), `at-render` (wgpu grid) and `at-confi
 - toml 0.9, notify 8, thiserror 2, anyhow 1 (apps and tests only), tracing 0.1, tracing-subscriber 0.3
 - insta 1, criterion 0.8 (dev)
 
-**Spec:** `docs/superpowers/specs/2026-12-05-v1-slice-design.md` (parent: `2026-12-04-agent-terminal-design.md`). Also binding: `docs/engineering/standards.md`, ADR-0001…0009, `docs/superpowers/spike/2026-12-v0-results.md`.
+**Spec:** `docs/superpowers/specs/2026-12-05-v1-slice-design.md` (parent: `2026-12-04-jetty-design.md`). Also binding: `docs/engineering/standards.md`, ADR-0001…0009, `docs/superpowers/spike/2026-12-v0-results.md`.
 
 ## Global Constraints
 
 - **Standards in full:**
-  - layering: `at-core` has no I/O, threads, OS, GUI or serde;
+  - layering: `jetty-core` has no I/O, threads, OS, GUI or serde;
   - typed errors per crate (`thiserror`); `anyhow` only in `apps/*` and tests;
   - no `unwrap`/`expect` outside tests except documented invariants;
-  - `#![forbid(unsafe_code)]` everywhere except `at-platform`, where each `unsafe` gets a `// SAFETY:` comment;
+  - `#![forbid(unsafe_code)]` everywhere except `jetty-platform`, where each `unsafe` gets a `// SAFETY:` comment;
   - rustdoc on public items;
   - `scripts/check.sh` (fmt, clippy `-D warnings`, test, `cargo deny check`) passes before every commit;
-  - Conventional Commits scoped by crate (e.g. `feat(at-core): …`).
+  - Conventional Commits scoped by crate (e.g. `feat(jetty-core): …`).
 - **Vocabulary (ADR-0006):** `Window`, `Workspace`, `Tab`, `Terminal`, `Session` in type names and UI text.
 - **Names:**
-  - app id constant `APP_ID = "agent-terminal"`;
-  - binaries `at-server`, `at-client`;
-  - socket `$XDG_RUNTIME_DIR/agent-terminal/server.sock` (directory mode 0700);
-  - config `$XDG_CONFIG_HOME/agent-terminal/config.toml`;
-  - state `$XDG_STATE_HOME/agent-terminal/`, falling back to `~/.local/state/agent-terminal/`.
+  - app id constant `APP_ID = "jetty"`;
+  - binaries `jetty-server`, `jetty`;
+  - socket `$XDG_RUNTIME_DIR/jetty/server.sock` (directory mode 0700);
+  - config `$XDG_CONFIG_HOME/jetty/config.toml`;
+  - state `$XDG_STATE_HOME/jetty/`, falling back to `~/.local/state/jetty/`.
 - **Security (standards §1.5):** peer euid is checked on both sides; the handshake has a 2 s timeout off the accept loop; every peer-supplied size is capped (`MAX_DIM = 1000` columns and rows, 64 MiB frame, 1 MiB `Input`, 10 MiB paste).
 - **Hot path (standards §1.4):**
   - the PTY reader reads and parses on the same thread, in batches of up to 1 MiB per lock hold;
@@ -67,7 +67,7 @@ On the client side: `at-ui` (egui chrome), `at-render` (wgpu grid) and `at-confi
 - **Launch rule:** a client attaches to the most recently detached workspace, otherwise it creates `workspace-N`. A workspace is shown in at most one window.
 - **Persistence:** only Recently closed (session records). No layout persistence.
 - **Merge gate (Plan A):** functionally complete, all tests green, and **no slower than the v0 spike** on interleaved `cat` 100 MB and the vtebench subset (`scrolling`, `scrolling_fullscreen`, `dense_cells`). Idle CPU about 0%. Client under 100 MB idle, server under 10 MB base. Latency is a follow-up until `plan/latency-probe` merges.
-- **Root `Cargo.toml`:** `members = ["crates/*", "apps/*", "tools/*"]`, `exclude = ["spike"]`. `plan/latency-probe` also creates this file; the second plan to merge resolves the conflict by taking the union of members. ADR numbers: this plan writes 0010 (threading) and 0011 (protocol); renumber at merge if the probe's ADR landed first.
+- **Root `Cargo.toml`:** `members = ["crates/*", "apps/*", "tools/*"]`, `exclude = ["spike"]`. `plan/latency-probe` also creates this file; the second plan to merge resolves the conflict by taking the union of members. ADR numbers: this plan's two ADRs take the next free numbers at merge time (0010 is the project name).
 
 ## Review Focus
 
@@ -83,18 +83,18 @@ On the client side: `at-ui` (egui chrome), `at-render` (wgpu grid) and `at-confi
 
 ```
 Cargo.toml  rust-toolchain.toml  scripts/check.sh  deny.toml (exists)
-crates/at-core/src/{lib.rs,ids.rs,layout.rs,model.rs,lifecycle.rs,pacer.rs,session.rs,ports.rs}
-crates/at-protocol/src/{lib.rs,messages.rs,framing.rs,row.rs,caps.rs}
-crates/at-term/src/{lib.rs,term.rs,osc.rs,encode.rs,modes.rs}
-crates/at-pty/src/{lib.rs,io.rs,spawn.rs}
-crates/at-persist/src/{lib.rs,store.rs}
-crates/at-platform/src/{lib.rs,paths.rs,socket.rs,proc.rs}
-crates/at-server/src/{lib.rs,router.rs,client.rs,listener.rs,error.rs}  crates/at-server/tests/*.rs
-crates/at-config/src/{lib.rs,settings.rs,watch.rs,keys.rs}
-crates/at-render/src/{lib.rs,atlas.rs,boxdraw.rs,grid.rs,pipeline.rs,shader.wgsl}
-crates/at-ui/src/{lib.rs,conn.rs,input.rs,shortcuts.rs,tabs.rs,panes.rs,selection.rs,menus.rs,app.rs}
+crates/jetty-core/src/{lib.rs,ids.rs,layout.rs,model.rs,lifecycle.rs,pacer.rs,session.rs,ports.rs}
+crates/jetty-protocol/src/{lib.rs,messages.rs,framing.rs,row.rs,caps.rs}
+crates/jetty-term/src/{lib.rs,term.rs,osc.rs,encode.rs,modes.rs}
+crates/jetty-pty/src/{lib.rs,io.rs,spawn.rs}
+crates/jetty-persist/src/{lib.rs,store.rs}
+crates/jetty-platform/src/{lib.rs,paths.rs,socket.rs,proc.rs}
+crates/jetty-server/src/{lib.rs,router.rs,client.rs,listener.rs,error.rs}  crates/jetty-server/tests/*.rs
+crates/jetty-config/src/{lib.rs,settings.rs,watch.rs,keys.rs}
+crates/jetty-render/src/{lib.rs,atlas.rs,boxdraw.rs,grid.rs,pipeline.rs,shader.wgsl}
+crates/jetty-ui/src/{lib.rs,conn.rs,input.rs,shortcuts.rs,tabs.rs,panes.rs,selection.rs,menus.rs,app.rs}
 apps/server/src/main.rs  apps/client/src/main.rs
-docs/adr/0010-server-threading-no-async-runtime.md  docs/adr/0011-feedback-tuned-push-protocol.md
+docs/adr/NNNN-server-threading-no-async-runtime.md  docs/adr/NNNN-feedback-tuned-push-protocol.md (next free numbers at merge)
 ```
 
 ---
@@ -105,28 +105,28 @@ docs/adr/0010-server-threading-no-async-runtime.md  docs/adr/0011-feedback-tuned
 - Create the root `Cargo.toml` with `[workspace.package]` (edition, license, `rust-version = "1.100"`), `[workspace.dependencies]` (all from the Tech Stack) and `[workspace.lints]` (standards §2: `clippy::pedantic` warn with a commented allow list, `unwrap_used`/`expect_used` warn, `missing_docs` warn, `unsafe_code` forbid).
 - Create `rust-toolchain.toml` (`channel = "1.100"`, components rustfmt, clippy).
 - Create `scripts/check.sh` (`cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && cargo deny check`).
-- Create `crates/at-core/{Cargo.toml,src/lib.rs,src/ids.rs}`.
+- Create `crates/jetty-core/{Cargo.toml,src/lib.rs,src/ids.rs}`.
 
 **Interfaces (Produces):**
 ```rust
-// at-core::ids — newtypes, Copy + Eq + Hash + Ord + Debug
+// jetty-core::ids — newtypes, Copy + Eq + Hash + Ord + Debug
 pub struct WindowId(u64); pub struct WorkspaceId(u64); pub struct TabId(u64); pub struct TerminalId(u64); pub struct SessionId(u64);
 pub struct IdGen { next: u64 } impl IdGen { pub fn new() -> Self; pub fn next<T: From<u64>>(&mut self) -> T; } // ids are never reused
 ```
 
-- [ ] **Step 1:** Install `cargo-deny` (`cargo install --locked cargo-deny`) if it's missing. Write the root files and the at-core crate with `#![forbid(unsafe_code)]` and the module doc ("pure domain; must not depend on I/O, threads, OS, GUI or serde").
+- [ ] **Step 1:** Install `cargo-deny` (`cargo install --locked cargo-deny`) if it's missing. Write the root files and the jetty-core crate with `#![forbid(unsafe_code)]` and the module doc ("pure domain; must not depend on I/O, threads, OS, GUI or serde").
 - [ ] **Step 2: Failing tests** in `ids.rs`:
   - `ids_are_unique_and_increasing`: three calls give 1, 2, 3.
   - `distinct_id_types_do_not_mix`: a compile-level check via typed functions; one `WindowId` and one `TabId` from the same generator are distinct values.
 - [ ] **Step 3:** Implement it.
 - [ ] **Step 4:** `scripts/check.sh` is green (`cargo deny check` must pass on this dependency set; fix `deny.toml` exceptions only with a reason comment).
-- [ ] **Step 5:** Commit `chore: root workspace, toolchain, checks; feat(at-core): ids`.
+- [ ] **Step 5:** Commit `chore: root workspace, toolchain, checks; feat(jetty-core): ids`.
 
 ---
 
 ### Task 2: Layout tree (splits)
 
-**Files:** create `crates/at-core/src/layout.rs`.
+**Files:** create `crates/jetty-core/src/layout.rs`.
 
 **Interfaces (Produces):**
 ```rust
@@ -158,13 +158,13 @@ pub fn grid_dims(rect: Rect, cell_w: f32, cell_h: f32) -> (u16, u16);
   - `neighbor_left_right_up_down`: on a 2×2 grid built by splits, each direction gives the expected id; at the edge it's `None`.
   - `grid_dims_respects_minimum`: a tiny rect gives (2,1).
 - [ ] **Steps 2–4:** red, implement, green with `scripts/check.sh`.
-- [ ] **Step 5:** Commit `feat(at-core): split layout tree`.
+- [ ] **Step 5:** Commit `feat(jetty-core): split layout tree`.
 
 ---
 
 ### Task 3: Model, lifecycle, pacer, session records, ports
 
-**Files:** create `crates/at-core/src/{model.rs,lifecycle.rs,pacer.rs,session.rs,ports.rs}`.
+**Files:** create `crates/jetty-core/src/{model.rs,lifecycle.rs,pacer.rs,session.rs,ports.rs}`.
 
 **Interfaces (Produces):**
 ```rust
@@ -230,13 +230,13 @@ impl PushPacer {
   - `slow_draws_stretch_interval`: ten `frame_done(…, 40.0)` calls at 60 Hz give `min_interval` ≥ 30 ms.
   - `ready_after_interval_when_recently_pushed`: a push at 0, queried at 5 ms with 60 Hz, gives `Some(16.67ms)`.
 - [ ] **Steps 3–4:** implement, green.
-- [ ] **Step 5:** Commit `feat(at-core): model, lifecycle, push pacer, session records`.
+- [ ] **Step 5:** Commit `feat(jetty-core): model, lifecycle, push pacer, session records`.
 
 ---
 
 ### Task 4: Protocol
 
-**Files:** create `crates/at-protocol/src/{lib.rs,messages.rs,framing.rs,row.rs,caps.rs}`.
+**Files:** create `crates/jetty-protocol/src/{lib.rs,messages.rs,framing.rs,row.rs,caps.rs}`.
 
 **Interfaces (Produces):**
 ```rust
@@ -272,7 +272,7 @@ pub struct SessionView { pub id: SessionId, pub title: String, pub cwd: Option<S
 // framing.rs: write_msg / FrameReader (port from spike/proto incl. tests); caps.rs: MAX_FRAME=64MiB, MAX_DIM=1000, MAX_INPUT=1MiB, MAX_PASTE=10MiB, MAX_TITLE=256
 pub fn validate_client_msg(m: &ClientMsg) -> Result<(), CapError>;
 ```
-The protocol crate depends on `at-core` only for the id and `SplitDir` types; re-export them with serde via `#[serde(remote)]` or mirror types. **Ruling for the implementer:** mirror the ids as protocol newtypes with `From` conversions, so serde never enters `at-core`.
+The protocol crate depends on `jetty-core` only for the id and `SplitDir` types; re-export them with serde via `#[serde(remote)]` or mirror types. **Ruling for the implementer:** mirror the ids as protocol newtypes with `From` conversions, so serde never enters `jetty-core`.
 
 - [ ] **Step 1: Failing tests:**
   - Framing (ported): `reads_frames_split_across_reads`, `two_frames_in_one_read_both_returned`, `eof_mid_frame_is_error`, `oversized_length_rejected`.
@@ -281,13 +281,13 @@ The protocol crate depends on `at-core` only for the id and `SplitDir` types; re
   - `row_roundtrip_with_wide_and_combining`: cells `['日', spacer, 'e'+U+0301, 'x']` decode back to the same 4 cells (`wide_spacer` at index 1).
   - `validate_rejects_oversized`: `Resize` 2000×10, `Input` of 2 MiB and `Paste` of 11 MiB all give `Err`.
 - [ ] **Steps 2–4:** red, implement, green.
-- [ ] **Step 5:** Commit `feat(at-protocol): messages, framing, compact rows, caps`.
+- [ ] **Step 5:** Commit `feat(jetty-protocol): messages, framing, compact rows, caps`.
 
 ---
 
 ### Task 5: Terminal emulation wrapper
 
-**Files:** create `crates/at-term/src/{lib.rs,term.rs,osc.rs,encode.rs,modes.rs}`.
+**Files:** create `crates/jetty-term/src/{lib.rs,term.rs,osc.rs,encode.rs,modes.rs}`.
 
 **Interfaces (Produces):**
 ```rust
@@ -321,13 +321,13 @@ pub fn sanitize_title(s: &str) -> String; // strip C0/C1 controls, cap 256 chars
   - `mouse_event_encoded_sgr_when_reporting`: a press at (3,4) with button 0 gives `\e[<0;4;5M`.
   - `encode_rows_matches_screen`: an `insta` snapshot of the decoded text.
 - [ ] **Steps 2–4:** red, implement, green.
-- [ ] **Step 5:** Commit `feat(at-term): emulation wrapper, OSC 7/title, modes, selection, mouse`.
+- [ ] **Step 5:** Commit `feat(jetty-term): emulation wrapper, OSC 7/title, modes, selection, mouse`.
 
 ---
 
 ### Task 6: PTY I/O (reader/parser thread, writer thread)
 
-**Files:** create `crates/at-pty/src/{lib.rs,io.rs,spawn.rs}`.
+**Files:** create `crates/jetty-pty/src/{lib.rs,io.rs,spawn.rs}`.
 
 **Interfaces (Produces):**
 ```rust
@@ -342,7 +342,7 @@ impl TerminalHandle {
   pub fn kill(&self);
 }
 ```
-**Reader loop:** read into a reusable 1 MiB buffer. After each read, try more reads (non-blocking, `O_NONBLOCK` on the master fd via `at-platform`), up to 1 MiB in total. Then lock the state once, feed the whole batch, collect events and unlock. Call `sink.damaged(id)` (which the sink coalesces) and `sink.events` only if there are events. `PtyWrite` events are routed straight to this terminal's writer.
+**Reader loop:** read into a reusable 1 MiB buffer. After each read, try more reads (non-blocking, `O_NONBLOCK` on the master fd via `jetty-platform`), up to 1 MiB in total. Then lock the state once, feed the whole batch, collect events and unlock. Call `sink.damaged(id)` (which the sink coalesces) and `sink.events` only if there are events. `PtyWrite` events are routed straight to this terminal's writer.
 
 - [ ] **Step 1: Failing tests** (integration, real PTY):
   - `echo_output_reaches_state`: `sh -c 'printf hi'` makes row 0 start with "hi" within 2 s.
@@ -352,26 +352,26 @@ impl TerminalHandle {
   - `foreground_is_shell_false_while_sleep_runs`: spawn the interactive `sh -i` and write `sleep 2\n`. Within 1 s `foreground_is_shell()` is `false`, and after 3 s it's `true`.
   - `damaged_is_coalesced`: a 1 MB `yes` burst calls `damaged` far fewer times than there were reads (the count is less than bytes/4096).
 - [ ] **Steps 2–4:** red, implement, green.
-- [ ] **Step 5:** Commit `feat(at-pty): batched reader/parser thread, writer thread, foreground detection`.
+- [ ] **Step 5:** Commit `feat(jetty-pty): batched reader/parser thread, writer thread, foreground detection`.
 
 ---
 
 ### Task 7: Platform and persistence adapters
 
-**Files:** create `crates/at-platform/src/{lib.rs,paths.rs,socket.rs,proc.rs}` and `crates/at-persist/src/{lib.rs,store.rs}`.
+**Files:** create `crates/jetty-platform/src/{lib.rs,paths.rs,socket.rs,proc.rs}` and `crates/jetty-persist/src/{lib.rs,store.rs}`.
 
 **Interfaces (Produces):**
 ```rust
-// at-platform
-pub const APP_ID: &str = "agent-terminal";
-pub fn runtime_dir() -> Result<PathBuf, PlatformError>; // $XDG_RUNTIME_DIR/agent-terminal (create 0700; refuse if owned by another uid or mode wider than 0700)
+// jetty-platform
+pub const APP_ID: &str = "jetty";
+pub fn runtime_dir() -> Result<PathBuf, PlatformError>; // $XDG_RUNTIME_DIR/jetty (create 0700; refuse if owned by another uid or mode wider than 0700)
 pub fn socket_path() -> Result<PathBuf, PlatformError>; pub fn state_dir() -> PathBuf; pub fn config_path() -> PathBuf;
 pub fn listen() -> Result<interprocess::local_socket::Listener, PlatformError>; // GenericFilePath; stale socket removed only if connect fails
 pub fn connect() -> Result<interprocess::local_socket::Stream, PlatformError>;
 pub fn own_euid() -> u32; pub fn peer_is_us(s: &Stream) -> bool;
 pub fn set_nonblocking(fd: RawFd) -> io::Result<()>; // unsafe fcntl, SAFETY documented
 pub fn proc_cwd(pid: i32) -> Option<String>;          // /proc/<pid>/cwd fallback
-// at-persist
+// jetty-persist
 pub struct JsonSessionStore { path: PathBuf } impl JsonSessionStore { pub fn new(dir: &Path) -> Self; } impl SessionStore for JsonSessionStore // file "recently-closed.json" { "version": 1, "items": [...] }; atomic write via tmp + rename; mode 0600
 ```
 
@@ -385,13 +385,13 @@ pub struct JsonSessionStore { path: PathBuf } impl JsonSessionStore { pub fn new
   - `store_corrupt_file_reports_corrupt_and_is_preserved`: the bad file is renamed `*.corrupt-<ts>`, never silently deleted.
   - `store_write_is_atomic`: a temp file is used.
 - [ ] **Steps 2–4:** red, implement, green.
-- [ ] **Step 5:** Commit `feat(at-platform,at-persist): socket paths, peer checks, session store`.
+- [ ] **Step 5:** Commit `feat(jetty-platform,jetty-persist): socket paths, peer checks, session store`.
 
 ---
 
 ### Task 8: Settings
 
-**Files:** create `crates/at-config/src/{lib.rs,settings.rs,watch.rs,keys.rs}`.
+**Files:** create `crates/jetty-config/src/{lib.rs,settings.rs,watch.rs,keys.rs}`.
 
 **Interfaces (Produces):**
 ```rust
@@ -419,17 +419,17 @@ pub fn bindings(overrides: &KeyOverrides) -> Result<Vec<(Chord, Action)>, Config
   - `bare_ctrl_letter_override_rejected`
   - `watch_reports_change`, using a temp file, edited, then received within 2 s.
 - [ ] **Steps 2–4:** red, implement, green.
-- [ ] **Step 5:** Commit `feat(at-config): settings, live reload, key bindings`.
+- [ ] **Step 5:** Commit `feat(jetty-config): settings, live reload, key bindings`.
 
 ---
 
 ### Task 9: Server orchestration
 
 **Files:**
-- Create `crates/at-server/src/{lib.rs,router.rs,client.rs,listener.rs,error.rs}`.
-- Create `crates/at-server/tests/{session.rs,pacing.rs,lifecycle.rs,security.rs}`.
+- Create `crates/jetty-server/src/{lib.rs,router.rs,client.rs,listener.rs,error.rs}`.
+- Create `crates/jetty-server/tests/{session.rs,pacing.rs,lifecycle.rs,security.rs}`.
 - Create `apps/server/src/main.rs`.
-- Create `docs/adr/0010-server-threading-no-async-runtime.md` and `docs/adr/0011-feedback-tuned-push-protocol.md`.
+- Create the threading ADR and the protocol ADR in `docs/adr/` (next free numbers).
 
 **Interfaces (Produces):**
 ```rust
@@ -473,15 +473,15 @@ pub fn run(listener: Listener, cfg: ServerConfig) -> Result<(), ServerError>; //
   - `--foreground` flag (default: daemonize via `setsid`, with stdio to a log file in `state_dir`);
   - `tracing` to a log file;
   - shell from settings or `$SHELL`.
-  - Write ADR-0010 and ADR-0011 from spec §4.1–4.2.
+  - Write the threading and protocol ADRs from spec §4.1–4.2.
 - [ ] **Step 4:** Green, and run the tests five times under load with `stress` equivalents. No flakes; timeouts are for liveness only, never tight latency (except the one 50 ms bound above, which is documented in the test).
-- [ ] **Step 5:** Commit `feat(at-server): router, client sessions with feedback pacing; ADR-0010, ADR-0011`.
+- [ ] **Step 5:** Commit `feat(jetty-server): router, client sessions with feedback pacing; threading and protocol ADRs`.
 
 ---
 
 ### Task 10: Renderer (rewrite to standards)
 
-**Files:** create `crates/at-render/src/{lib.rs,atlas.rs,boxdraw.rs,grid.rs,pipeline.rs,shader.wgsl}`.
+**Files:** create `crates/jetty-render/src/{lib.rs,atlas.rs,boxdraw.rs,grid.rs,pipeline.rs,shader.wgsl}`.
 
 **Interfaces (Produces):**
 ```rust
@@ -510,13 +510,13 @@ pub fn box_segments(ch: char) -> Option<&'static [Segment]>; // U+2500–257F li
   - `atlas_grows_when_full_and_marks_dirty_rect_only`
   - `wide_glyph_clip_is_two_cells`
 - [ ] **Steps 2–4:** red, implement, green.
-- [ ] **Step 5:** Commit `feat(at-render): grid renderer with partial atlas uploads, procedural box drawing, clipping`.
+- [ ] **Step 5:** Commit `feat(jetty-render): grid renderer with partial atlas uploads, procedural box drawing, clipping`.
 
 ---
 
 ### Task 11: Client logic (connection, input, shortcuts, selection)
 
-**Files:** create `crates/at-ui/src/{lib.rs,conn.rs,input.rs,shortcuts.rs,selection.rs}`.
+**Files:** create `crates/jetty-ui/src/{lib.rs,conn.rs,input.rs,shortcuts.rs,selection.rs}`.
 
 **Interfaces (Produces):**
 ```rust
@@ -550,13 +550,13 @@ impl Selection { pub fn range(&self) -> ((i32, u16), (i32, u16)); pub fn extend_
   - `client_reports_server_gone`: a fake transport returning EOF moves `ConnState` to `ServerGone`.
   - `incompatible_server_state`
 - [ ] **Steps 2–4:** red, implement, green.
-- [ ] **Step 5:** Commit `feat(at-ui): connection state machine, key/paste encoding, shortcuts, selection model`.
+- [ ] **Step 5:** Commit `feat(jetty-ui): connection state machine, key/paste encoding, shortcuts, selection model`.
 
 ---
 
 ### Task 12: Client chrome (tabs, panes, menus) and app
 
-**Files:** create `crates/at-ui/src/{tabs.rs,panes.rs,menus.rs,app.rs}` and `apps/client/src/main.rs`.
+**Files:** create `crates/jetty-ui/src/{tabs.rs,panes.rs,menus.rs,app.rs}` and `apps/client/src/main.rs`.
 
 **Interfaces (Produces):**
 ```rust
@@ -594,7 +594,7 @@ impl eframe::App for ClientApp { fn ui(&mut self, ui: &mut egui::Ui, frame: &mut
   - the menu bar is visible.
   - Close and reopen the client: the tabs persist.
   - **Owner check:** type in the GUI, drag a separator, right-click menus, copy and paste, scroll back.
-- [ ] **Step 5:** Commit `feat(at-ui): tab bar, split panes, menus, client app`.
+- [ ] **Step 5:** Commit `feat(jetty-ui): tab bar, split panes, menus, client app`.
 
 ---
 
@@ -603,10 +603,10 @@ impl eframe::App for ClientApp { fn ui(&mut self, ui: &mut egui::Ui, frame: &mut
 **Files:**
 - Create `scripts/bench-slice.sh`. It reuses `spike/bench` helpers (Alacritty and vtebench in `spike/target/bench`) and runs the slice against the spike, interleaved.
 - Modify `docs/superpowers/plans/2026-12-05-v1-plan-a-usable-slice.md` to record the results.
-- Modify `CLAUDE.md` (status) and `docs/engineering/standards.md` §8 (async runtime decided: ADR-0010).
+- Modify `CLAUDE.md` (status) and `docs/engineering/standards.md` §8 (async runtime decided: threading ADR).
 
-- [ ] **Step 1:** Run `scripts/bench-slice.sh` (3 rounds): `cat` 100 MB, plus vtebench `scrolling`, `scrolling_fullscreen` and `dense_cells`, for `at` vs `spike-socket` vs Alacritty. Expected: `at` ≥ spike on every case (within noise; report medians and the ratio).
+- [ ] **Step 1:** Run `scripts/bench-slice.sh` (3 rounds): `cat` 100 MB, plus vtebench `scrolling`, `scrolling_fullscreen` and `dense_cells`, for `jetty` vs `spike-socket` vs Alacritty. Expected: `at` ≥ spike on every case (within noise; report medians and the ratio).
 - [ ] **Step 2:** Idle CPU over 30 s (server + client) is about 0%. RSS: client under 100 MB, server under 10 MB base.
 - [ ] **Step 3:** Record the numbers in a "Results" section of this plan. Merging is blocked if any check fails; investigate with `perf` (flat profile works at `perf_event_paranoid=2`) before deciding.
 - [ ] **Step 4:** Update `CLAUDE.md` and the standards. Commit `docs: plan A results, status`.
-- [ ] **Step 5:** Tell the owner how to install it for daily use: `cargo install --path apps/client` and `cargo install --path apps/server`, plus a `.desktop` file (`scripts/install-desktop.sh` writes `~/.local/share/applications/agent-terminal.desktop`). Write the script in this step.
+- [ ] **Step 5:** Tell the owner how to install it for daily use: `cargo install --path apps/client` and `cargo install --path apps/server`, plus a `.desktop` file (`scripts/install-desktop.sh` writes `~/.local/share/applications/jetty.desktop`). Write the script in this step.

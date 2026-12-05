@@ -1,7 +1,7 @@
 # V1 Vertical Slice — Design (server core + minimal client)
 
 Date: 2026-12-05 · Status: Draft for owner approval (rev 2: builder-check answers)
-Parent spec: `2026-12-04-agent-terminal-design.md` (§5 architecture, §5.1 vocabulary, §5.2 lifecycle, §6 performance, §7.1–7.2, §7.9)
+Parent spec: `2026-12-04-jetty-design.md` (§5 architecture, §5.1 vocabulary, §5.2 lifecycle, §6 performance, §7.1–7.2, §7.9)
 Binding: `docs/engineering/standards.md`, ADR-0001…0009. Inputs: `docs/superpowers/spike/2026-12-v0-results.md`.
 
 ## 1. Intent
@@ -66,7 +66,7 @@ Client:
 - **Scale:** two threads per terminal is fine at 20–30+ terminals. Threads sleep in `read`, use a few KB of resident memory each, and start in microseconds, against tens to hundreds of ms of shell startup. Precedent: Alacritty and WezTerm.
 - Terminal I/O sits behind a `TerminalIo` interface so it can switch to an epoll multiplexer if hundreds of terminals ever matter.
 - **Rejected: tokio everywhere.** It adds weight, PTYs still need blocking threads, and the profile shows we need fewer hand-offs, not a different scheduler.
-- **Settles standards §8 "async runtime": no tokio in the server core** (ADR-0010).
+- **Settles standards §8 "async runtime": no tokio in the server core** (threading ADR).
 
 ### 4.2 Update protocol: feedback-tuned push (CHOSEN; the owner's idea refined)
 
@@ -89,20 +89,20 @@ Client:
 
 ## 5. Architecture
 
-Crates (standards §1.2; names use the `at-` placeholder prefix until the project is named):
+Crates (standards §1.2; names use the `jetty-` prefix (ADR-0010)):
 
 | Crate | Responsibility in this slice |
 |---|---|
-| `at-core` | Pure domain: ids, `Window`/`Workspace`/`Tab`/`Terminal`/`Session` types, the split layout tree, lifecycle state machine and rules, pacing math (`PushPacer`), session-record model. Ports: `SessionStore`, `Clock`. |
-| `at-protocol` | Versioned wire types and framing (postcard, length-prefixed, 64 MiB cap), compact row encoding (attribute runs, palette-indexed colors), size caps. |
-| `at-term` | Wrapper around `alacritty_terminal`: feed bytes, damage → changed rows, scrollback viewport, selection text extraction, OSC 7 cwd and title capture, PTY-write responses (DA/DSR) routed to the writer. |
-| `at-pty` | `TerminalIo` implementation: spawn shell (portable-pty), reader/parser thread, writer thread, resize, exit detection. |
-| `at-persist` | `SessionStore` implementation: session records, Recently closed, and the detached-workspace layout as JSON files under `$XDG_STATE_HOME/<app>/` (atomic write-rename). |
-| `at-config` | TOML settings with live reload: font family/size, color scheme, tab style (wrap/scroll), scrollback lines, keybinding overrides. Validation with clear errors. |
-| `at-server` (lib) | Orchestration: server event loop, client registry, per-client pacer, socket listener with peer checks and handshake timeout. |
-| `at-render` | The wgpu grid renderer (rewritten to the standards from the spike's lessons): partial atlas uploads, procedural box/block drawing, emoji font routing, glyph clipping to cells. |
-| `at-ui` | egui chrome: tab bar, split panes, menus, context menus, selection, scrollback UI, shortcuts. |
-| `at-platform` | Linux: socket path and peer credentials, process-cwd fallback via `/proc`. |
+| `jetty-core` | Pure domain: ids, `Window`/`Workspace`/`Tab`/`Terminal`/`Session` types, the split layout tree, lifecycle state machine and rules, pacing math (`PushPacer`), session-record model. Ports: `SessionStore`, `Clock`. |
+| `jetty-protocol` | Versioned wire types and framing (postcard, length-prefixed, 64 MiB cap), compact row encoding (attribute runs, palette-indexed colors), size caps. |
+| `jetty-term` | Wrapper around `alacritty_terminal`: feed bytes, damage → changed rows, scrollback viewport, selection text extraction, OSC 7 cwd and title capture, PTY-write responses (DA/DSR) routed to the writer. |
+| `jetty-pty` | `TerminalIo` implementation: spawn shell (portable-pty), reader/parser thread, writer thread, resize, exit detection. |
+| `jetty-persist` | `SessionStore` implementation: session records, Recently closed, and the detached-workspace layout as JSON files under `$XDG_STATE_HOME/<app>/` (atomic write-rename). |
+| `jetty-config` | TOML settings with live reload: font family/size, color scheme, tab style (wrap/scroll), scrollback lines, keybinding overrides. Validation with clear errors. |
+| `jetty-server` (lib) | Orchestration: server event loop, client registry, per-client pacer, socket listener with peer checks and handshake timeout. |
+| `jetty-render` | The wgpu grid renderer (rewritten to the standards from the spike's lessons): partial atlas uploads, procedural box/block drawing, emoji font routing, glyph clipping to cells. |
+| `jetty-ui` | egui chrome: tab bar, split panes, menus, context menus, selection, scrollback UI, shortcuts. |
+| `jetty-platform` | Linux: socket path and peer credentials, process-cwd fallback via `/proc`. |
 | `apps/server`, `apps/client` | Thin composition roots. The client starts the server if it isn't running. |
 
 Data flow:
@@ -167,7 +167,7 @@ Data flow:
 - **Right-click** on a tab: Close, Close Others, Rename. On a pane: Copy, Paste, Split Right/Down, Close.
 - **Mouse:** click to focus; drag to select; double-click selects a word; triple-click selects a line. Mouse reporting goes to apps that request it, and Shift-drag forces a selection.
 
-### 6.4 Rendering fixes carried from the spike (`at-render`)
+### 6.4 Rendering fixes carried from the spike (`jetty-render`)
 
 - Atlas: start at 512² and grow; upload only the dirty sub-rectangles.
 - Box-drawing (U+2500–257F) and block elements (U+2580–259F) drawn procedurally to fill the cell.
@@ -193,18 +193,18 @@ Gates (all of them apply to Plan B):
 
 ## 8. Testing
 
-- `at-core`: unit tests for lifecycle rules, the layout tree (split, close and collapse, resize ratios, min sizes), pacing math, and session-record rules.
-- `at-protocol`: round-trips, the split/merged frame reader, caps, and the row encoding (golden examples).
-- `at-term`: `insta` snapshots of screen text for escape sequences, OSC 7/title capture, scrollback, selection extraction, and DA/DSR responses.
-- `at-pty` and `at-server`: integration tests over a real PTY and socket (all of the spike's tests ported), plus pacing under flood, attach/detach, Recently closed, and the large-paste deadlock.
-- `at-ui` / `at-render`: logic tests (shortcut mapping, tab layout math, selection model, box-drawing geometry). The GUI is checked via the client's `--screenshot` mode.
+- `jetty-core`: unit tests for lifecycle rules, the layout tree (split, close and collapse, resize ratios, min sizes), pacing math, and session-record rules.
+- `jetty-protocol`: round-trips, the split/merged frame reader, caps, and the row encoding (golden examples).
+- `jetty-term`: `insta` snapshots of screen text for escape sequences, OSC 7/title capture, scrollback, selection extraction, and DA/DSR responses.
+- `jetty-pty` and `jetty-server`: integration tests over a real PTY and socket (all of the spike's tests ported), plus pacing under flood, attach/detach, Recently closed, and the large-paste deadlock.
+- `jetty-ui` / `jetty-render`: logic tests (shortcut mapping, tab layout math, selection model, box-drawing geometry). The GUI is checked via the client's `--screenshot` mode.
 - Benchmarks (`criterion`) for parse→damage→encode and grid apply. vtebench and latency via scripts.
 
 ## 9. ADRs to write
 
-- **0010:** no async runtime in the server core; one I/O thread per terminal.
-- **0011:** feedback-tuned push protocol.
-- ADR-0010 is also the number the latency-probe plan will use. **Renumber at merge:** whichever lands second takes the next free number.
+- **Threading ADR:** no async runtime in the server core; one I/O thread per terminal.
+- **Protocol ADR:** feedback-tuned push.
+- ADR numbers are assigned at merge time: take the next free number (0010 is the project name).
 
 ## 10. Left to the builder
 
