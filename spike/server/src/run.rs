@@ -4,7 +4,7 @@
 //! in-process with no serialization, which isolates the IPC hop for measurement.
 
 use crate::core::TermCore;
-use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded, unbounded};
+use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use interprocess::local_socket::{GenericNamespaced, ListenerOptions, Stream, prelude::*};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use spike_proto::{ClientMsg, FrameReader, PROTO_VERSION, ServerMsg, write_msg};
@@ -80,19 +80,8 @@ pub fn start_session(shell: &[String], cols: u16, rows: u16) -> io::Result<Sessi
     // Bounded so a fast producer is back-pressured at the PTY instead of growing memory.
     let (pty_tx, pty_rx) = bounded::<Vec<u8>>(16);
     spawn_pty_reader(reader, pty_tx);
-    let fwd = tx.clone();
-    thread::Builder::new()
-        .name("pty-forward".into())
-        .spawn(move || {
-            for chunk in pty_rx {
-                if fwd.send(CoreIn::Pty(chunk)).is_err() {
-                    return;
-                }
-            }
-            let _ = fwd.send(CoreIn::PtyClosed);
-        })?;
     let core = thread::Builder::new().name("core".into()).spawn(move || {
-        core_loop(TermCore::new(cols, rows), pty.master, writer, rx);
+        core_loop(TermCore::new(cols, rows), pty.master, writer, rx, pty_rx);
         let _ = child.kill();
         let _ = child.wait();
     })?;
@@ -137,6 +126,7 @@ pub fn core_loop(
     master: Box<dyn MasterPty + Send>,
     mut pty_writer: Box<dyn Write + Send>,
     rx: Receiver<CoreIn>,
+    pty_rx: Receiver<Vec<u8>>,
 ) {
     let mut client: Option<Attached> = None;
     loop {
@@ -146,10 +136,12 @@ pub fn core_loop(
             }
             _ => Duration::from_secs(3600),
         };
-        let msg = match rx.recv_timeout(wait) {
-            Ok(m) => Some(m),
-            Err(RecvTimeoutError::Timeout) => None,
-            Err(RecvTimeoutError::Disconnected) => return,
+        // PTY output is read straight from its bounded channel (no forwarding thread);
+        // a closed PTY channel means the shell exited.
+        let msg = crossbeam_channel::select! {
+            recv(pty_rx) -> chunk => Some(chunk.map_or(CoreIn::PtyClosed, CoreIn::Pty)),
+            recv(rx) -> m => match m { Ok(m) => Some(m), Err(_) => return },
+            default(wait) => None,
         };
         match msg {
             Some(CoreIn::Pty(bytes)) => core.feed(&bytes),
