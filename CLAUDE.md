@@ -1,4 +1,4 @@
-# Agent-aware terminal emulator
+# Jetty — agent-aware terminal emulator
 
 A lightweight Rust GUI terminal (Linux first, then Windows, then macOS) focused on running and supervising coding agents. It's built as a background server that owns the PTYs, plus egui client windows.
 
@@ -20,5 +20,8 @@ A lightweight Rust GUI terminal (Linux first, then Windows, then macOS) focused 
 
 ## Status
 - v0 performance spike: done and merged (`spike/`, throwaway; exempt from layout rules, see standards.md §7). Results: `docs/superpowers/spike/2026-12-v0-results.md`, ADR-0009.
-- In progress (parallel): `plan/latency-probe` in worktree `.worktrees/latency-probe`, a Wayland latency probe and gate (Typometer doesn't work on Plasma Wayland). Next on master: the v1 server-core plan, which starts with profiling.
+- In progress (parallel worktrees):
+  - `plan/latency-probe` in `.worktrees/latency-probe`: a Wayland latency probe and gate (Typometer doesn't work on Plasma Wayland).
+  - `plan/server-core` in `.worktrees/server-core`: the v1 slice design and Plan A (usable slice). Plan B (performance) follows.
+- ADR numbers: a plan's ADRs take the next free number **at merge time**.
 - v1 crates: not started; the layout is in standards.md §1.2.

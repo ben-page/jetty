@@ -63,7 +63,7 @@ apps/
 tests/         # cross-crate end-to-end tests (spawn real server + headless client)
 ```
 
-Crate names use the project prefix once it has a name (e.g. `<name>-core`). Until then they use a placeholder prefix, `at-` (agent terminal).
+Crate names use the project prefix `jetty-` (for example `jetty-core`). The app id is `jetty` (ADR-0010).
 
 A new crate needs a reason that its neighbors can't absorb. Prefer a module inside an existing crate.
 
@@ -180,6 +180,5 @@ A new crate needs a reason that its neighbors can't absorb. Prefer a module insi
 ## 8. Open decisions (each needs an ADR before the code that depends on it)
 
 - Async runtime in the server (threads + channels vs. tokio): decide in the server-core plan.
-- Project name and crate prefix.
 - Wire message shape (cell diffs, pull pacing) and whether to keep postcard: decide in the server-core plan, after profiling. The IPC crate is settled: `interprocess` (ADR-0009).
 - Toolkit confirmation for typing latency: pending an owner Typometer session (ADR-0002, ADR-0009).

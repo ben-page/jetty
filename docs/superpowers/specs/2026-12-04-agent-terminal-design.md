@@ -1,8 +1,8 @@
-# Agent-Aware Terminal Emulator — Design
+# Jetty — Agent-Aware Terminal Emulator — Design
 
 Date: 2026-12-04
 Status: Approved 2026-12-05
-Working name: TBD
+Name: **Jetty** (ADR-0010)
 
 ## 1. Intent
 
