@@ -1,0 +1,310 @@
+//! Key chords, actions and bindings.
+
+use std::str::FromStr;
+
+use crate::settings::{ConfigError, KeyOverrides};
+
+macro_rules! actions {
+    ($($variant:ident => $name:literal, $doc:literal;)*) => {
+        /// Something a key chord can trigger.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        #[non_exhaustive]
+        pub enum Action {
+            $(#[doc = $doc] $variant,)*
+        }
+
+        impl Action {
+            /// Every action, in declaration order.
+            pub const ALL: &'static [Action] = &[$(Action::$variant,)*];
+
+            /// The `snake_case` name used in the config file.
+            #[must_use]
+            pub fn name(self) -> &'static str {
+                match self { $(Action::$variant => $name,)* }
+            }
+        }
+
+        impl FromStr for Action {
+            type Err = ConfigError;
+            fn from_str(s: &str) -> Result<Self, ConfigError> {
+                match s {
+                    $($name => Ok(Action::$variant),)*
+                    _ => Err(ConfigError::Binding(format!("unknown action {s:?}"))),
+                }
+            }
+        }
+    };
+}
+
+actions! {
+    NewTab => "new_tab", "Open a new tab.";
+    ClosePane => "close_pane", "Close the focused pane.";
+    SplitRight => "split_right", "Split the focused pane side by side.";
+    SplitDown => "split_down", "Split the focused pane top and bottom.";
+    FocusLeft => "focus_left", "Focus the pane to the left.";
+    FocusRight => "focus_right", "Focus the pane to the right.";
+    FocusUp => "focus_up", "Focus the pane above.";
+    FocusDown => "focus_down", "Focus the pane below.";
+    NextTab => "next_tab", "Switch to the next tab.";
+    PrevTab => "prev_tab", "Switch to the previous tab.";
+    Copy => "copy", "Copy the selection.";
+    Paste => "paste", "Paste the clipboard.";
+    ScrollPageUp => "scroll_page_up", "Scroll one page up.";
+    ScrollPageDown => "scroll_page_down", "Scroll one page down.";
+    FontBigger => "font_bigger", "Increase the font size.";
+    FontSmaller => "font_smaller", "Decrease the font size.";
+    FontReset => "font_reset", "Reset the font size.";
+    SelectAll => "select_all", "Select the whole terminal contents.";
+}
+
+/// A key combination: modifiers plus one key name (lowercase, e.g. `"t"`, `"pageup"`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct Chord {
+    /// Control held.
+    pub ctrl: bool,
+    /// Shift held.
+    pub shift: bool,
+    /// Alt held.
+    pub alt: bool,
+    /// Key name; one of the names accepted by [`parse_chord`].
+    pub key: String,
+}
+
+const NAMED_KEYS: &[&str] = &[
+    "plus",
+    "minus",
+    "equals",
+    "tab",
+    "pageup",
+    "pagedown",
+    "home",
+    "end",
+    "insert",
+    "delete",
+    "left",
+    "right",
+    "up",
+    "down",
+    "space",
+    "enter",
+    "escape",
+    "backspace",
+];
+
+fn is_known_key(k: &str) -> bool {
+    let mut chars = k.chars();
+    let single = matches!((chars.next(), chars.next()), (Some(c), None) if c.is_ascii_lowercase() || c.is_ascii_digit());
+    let function = k
+        .strip_prefix('f')
+        .and_then(|n| n.parse::<u8>().ok())
+        .is_some_and(|n| (1..=12).contains(&n) && k == format!("f{n}"));
+    single || function || NAMED_KEYS.contains(&k)
+}
+
+/// Parses a chord such as `"ctrl+shift+t"`.
+///
+/// Case-insensitive and modifier-order-insensitive. Modifiers are `ctrl`,
+/// `shift`, `alt`. Keys: `a`-`z`, `0`-`9`, `f1`-`f12`, `plus`, `minus`,
+/// `equals`, `tab`, `pageup`, `pagedown`, `home`, `end`, `insert`, `delete`,
+/// `left`, `right`, `up`, `down`, `space`, `enter`, `escape`, `backspace`.
+/// Write the plus key as `"ctrl+plus"`; there is no literal `+` key.
+///
+/// # Errors
+/// [`ConfigError::Binding`] for an empty or malformed chord, a repeated
+/// modifier, an unknown key, or a missing/extra key.
+pub fn parse_chord(s: &str) -> Result<Chord, ConfigError> {
+    let bad = |why: &str| ConfigError::Binding(format!("invalid chord {s:?}: {why}"));
+    let lower = s.trim().to_ascii_lowercase();
+    let mut chord = Chord::default();
+    let mut key: Option<&str> = None;
+    for part in lower.split('+') {
+        let part = part.trim();
+        let flag = match part {
+            "ctrl" => Some(&mut chord.ctrl),
+            "shift" => Some(&mut chord.shift),
+            "alt" => Some(&mut chord.alt),
+            _ => None,
+        };
+        if let Some(flag) = flag {
+            if *flag {
+                return Err(bad("repeated modifier"));
+            }
+            *flag = true;
+        } else if part.is_empty() {
+            return Err(bad("empty part (write the plus key as \"plus\")"));
+        } else if key.replace(part).is_some() {
+            return Err(bad("more than one key"));
+        }
+    }
+    let key = key.ok_or_else(|| bad("no key"))?;
+    if !is_known_key(key) {
+        return Err(bad(&format!("unknown key {key:?}")));
+    }
+    key.clone_into(&mut chord.key);
+    Ok(chord)
+}
+
+fn chord(ctrl: bool, shift: bool, alt: bool, key: &str) -> Chord {
+    Chord {
+        ctrl,
+        shift,
+        alt,
+        key: key.to_owned(),
+    }
+}
+
+/// The built-in bindings (Windows Terminal style).
+#[must_use]
+pub fn default_bindings() -> Vec<(Chord, Action)> {
+    #[allow(clippy::enum_glob_use)] // local table; names are unambiguous
+    use Action::*;
+    vec![
+        (chord(true, true, false, "t"), NewTab),
+        (chord(true, true, false, "w"), ClosePane),
+        (chord(false, true, true, "plus"), SplitRight),
+        (chord(false, true, true, "minus"), SplitDown),
+        (chord(false, false, true, "left"), FocusLeft),
+        (chord(false, false, true, "right"), FocusRight),
+        (chord(false, false, true, "up"), FocusUp),
+        (chord(false, false, true, "down"), FocusDown),
+        (chord(true, false, false, "tab"), NextTab),
+        (chord(true, true, false, "tab"), PrevTab),
+        (chord(true, true, false, "c"), Copy),
+        (chord(true, true, false, "v"), Paste),
+        (chord(false, true, false, "pageup"), ScrollPageUp),
+        (chord(false, true, false, "pagedown"), ScrollPageDown),
+        (chord(true, false, false, "plus"), FontBigger),
+        (chord(true, false, false, "minus"), FontSmaller),
+        (chord(true, false, false, "0"), FontReset),
+        (chord(true, true, false, "a"), SelectAll),
+    ]
+}
+
+/// Applies `overrides` to the defaults: an override replaces that action's chord.
+///
+/// # Errors
+/// [`ConfigError::Binding`] for an unknown action, an unparsable chord, a bare
+/// Ctrl+letter chord (reserved for the terminal program), or two actions bound
+/// to the same chord.
+pub fn bindings(overrides: &KeyOverrides) -> Result<Vec<(Chord, Action)>, ConfigError> {
+    let mut out = default_bindings();
+    for (name, text) in &overrides.0 {
+        let action: Action = name.parse()?;
+        let chord = parse_chord(text)?;
+        if chord.ctrl
+            && !chord.shift
+            && !chord.alt
+            && chord.key.len() == 1
+            && chord.key.as_bytes()[0].is_ascii_lowercase()
+        {
+            return Err(ConfigError::Binding(format!(
+                "{name} = {text:?}: bare ctrl+letter is reserved for the terminal program"
+            )));
+        }
+        if let Some(slot) = out.iter_mut().find(|(_, a)| *a == action) {
+            slot.0 = chord;
+        } else {
+            out.push((chord, action));
+        }
+    }
+    for (i, (c, a)) in out.iter().enumerate() {
+        if let Some((_, other)) = out[..i].iter().find(|(o, _)| o == c) {
+            return Err(ConfigError::Binding(format!(
+                "{} and {} are bound to the same chord",
+                other.name(),
+                a.name()
+            )));
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ov(pairs: &[(&str, &str)]) -> KeyOverrides {
+        let mut o = KeyOverrides::default();
+        for (k, v) in pairs {
+            o.0.insert((*k).to_owned(), (*v).to_owned());
+        }
+        o
+    }
+
+    #[test]
+    fn default_bindings_match_spec() {
+        let table = [
+            ("ctrl+shift+t", Action::NewTab),
+            ("ctrl+shift+w", Action::ClosePane),
+            ("alt+shift+plus", Action::SplitRight),
+            ("alt+shift+minus", Action::SplitDown),
+            ("alt+left", Action::FocusLeft),
+            ("alt+right", Action::FocusRight),
+            ("alt+up", Action::FocusUp),
+            ("alt+down", Action::FocusDown),
+            ("ctrl+tab", Action::NextTab),
+            ("ctrl+shift+tab", Action::PrevTab),
+            ("ctrl+shift+c", Action::Copy),
+            ("ctrl+shift+v", Action::Paste),
+            ("shift+pageup", Action::ScrollPageUp),
+            ("shift+pagedown", Action::ScrollPageDown),
+            ("ctrl+plus", Action::FontBigger),
+            ("ctrl+minus", Action::FontSmaller),
+            ("ctrl+0", Action::FontReset),
+            ("ctrl+shift+a", Action::SelectAll),
+        ];
+        let expected: Vec<_> = table
+            .iter()
+            .map(|(c, a)| (parse_chord(c).unwrap(), *a))
+            .collect();
+        assert_eq!(default_bindings(), expected);
+        assert_eq!(bindings(&KeyOverrides::default()).unwrap(), expected);
+        assert_eq!(Action::ALL.len(), 18);
+        for a in Action::ALL {
+            assert_eq!(a.name().parse::<Action>().unwrap(), *a);
+        }
+    }
+
+    #[test]
+    fn chord_parsing_is_flexible_and_strict() {
+        assert_eq!(
+            parse_chord("Shift+Ctrl+T").unwrap(),
+            parse_chord("ctrl+shift+t").unwrap()
+        );
+        for bad in [
+            "",
+            "ctrl",
+            "ctrl++",
+            "ctrl+a+b",
+            "ctrl+ctrl+a",
+            "ctrl+f13",
+            "ctrl+é",
+            "ctrl+f01",
+        ] {
+            assert!(parse_chord(bad).is_err(), "{bad:?}");
+        }
+        assert!(parse_chord("alt+f12").is_ok());
+    }
+
+    #[test]
+    fn bare_ctrl_letter_override_rejected() {
+        assert!(bindings(&ov(&[("new_tab", "ctrl+t")])).is_err());
+        assert!(bindings(&ov(&[("new_tab", "Ctrl+T")])).is_err());
+        assert!(bindings(&ov(&[("new_tab", "ctrl+alt+t")])).is_ok());
+    }
+
+    #[test]
+    fn override_replaces_and_conflicts_rejected() {
+        let b = bindings(&ov(&[("new_tab", "ctrl+shift+n")])).unwrap();
+        assert_eq!(b.len(), 18);
+        assert!(b.contains(&(parse_chord("ctrl+shift+n").unwrap(), Action::NewTab)));
+        assert!(
+            !b.iter()
+                .any(|(c, _)| *c == parse_chord("ctrl+shift+t").unwrap())
+        );
+        assert!(bindings(&ov(&[("new_tab", "ctrl+shift+w")])).is_err());
+        assert!(bindings(&ov(&[("nope", "ctrl+shift+n")])).is_err());
+        assert!(bindings(&ov(&[("new_tab", "ctrl+shift+bogus")])).is_err());
+    }
+}
