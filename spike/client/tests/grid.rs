@@ -55,6 +55,7 @@ fn apply_update_replaces_only_changed_rows() {
         rows: 2,
         changed: vec![row(1, "xyz")],
         cursor: CUR,
+        sent_at_us: 0,
     });
     assert_eq!(text(g.row(0)), "abc");
     assert_eq!(text(g.row(1)), "xyz");
@@ -72,6 +73,7 @@ fn apply_snapshot_with_new_size_reallocates() {
         rows: 4,
         changed,
         cursor: CUR,
+        sent_at_us: 0,
     });
     assert_eq!(g.cells.len(), 20);
     assert_eq!(text(g.row(3)), "12345");

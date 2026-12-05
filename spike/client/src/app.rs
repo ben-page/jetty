@@ -3,6 +3,7 @@
 use crate::grid::GridMirror;
 use crate::input::key_to_bytes;
 use crate::link::{Link, LinkMode};
+use crate::metrics::{FrameSample, Metrics};
 use crate::render::{TermPaintCallback, TermRenderer};
 use egui::Event;
 use spike_proto::{ClientMsg, ServerMsg};
@@ -16,6 +17,14 @@ pub struct TermApp {
     started: Instant,
     /// `(path, after)`: save a PNG of this window once `after` has elapsed (for unattended checks).
     screenshot: Option<(std::path::PathBuf, std::time::Duration)>,
+    metrics: Option<(std::path::PathBuf, Metrics)>,
+    /// Input to send once, after the first snapshot (lets benchmarks start the shell's work).
+    send_on_start: Option<Vec<u8>>,
+    /// Time of the oldest key event not yet reflected on screen.
+    pending_key: Option<Instant>,
+    /// Set when an update received after `pending_key` was applied this frame.
+    key_satisfied: bool,
+    sample: FrameSample,
 }
 
 impl TermApp {
@@ -44,7 +53,22 @@ impl TermApp {
             sent_dims: (80, 24),
             started: Instant::now(),
             screenshot: None,
+            metrics: None,
+            send_on_start: None,
+            pending_key: None,
+            key_satisfied: false,
+            sample: FrameSample::default(),
         })
+    }
+
+    pub fn with_metrics(mut self, path: std::path::PathBuf) -> Self {
+        self.metrics = Some((path, Metrics::default()));
+        self
+    }
+
+    pub fn with_send_on_start(mut self, bytes: Vec<u8>) -> Self {
+        self.send_on_start = Some(bytes);
+        self
     }
 
     pub fn with_screenshot(mut self, path: std::path::PathBuf, after: std::time::Duration) -> Self {
@@ -53,10 +77,25 @@ impl TermApp {
     }
 
     fn drain_link(&mut self) {
-        while let Some((msg, _received)) = self.link.try_recv() {
+        while let Some((msg, received)) = self.link.try_recv() {
             self.grid.apply(&msg);
-            if let ServerMsg::Update { seq, .. } = msg {
-                self.link.send(ClientMsg::Ack { seq });
+            match msg {
+                ServerMsg::Update {
+                    seq, sent_at_us, ..
+                } => {
+                    self.link.send(ClientMsg::Ack { seq });
+                    let transit = spike_proto::now_us().saturating_sub(sent_at_us) as u32;
+                    self.sample.msg_transit_us = self.sample.msg_transit_us.max(transit);
+                    if self.pending_key.is_some_and(|k| received > k) {
+                        self.key_satisfied = true;
+                    }
+                }
+                ServerMsg::Snapshot { .. } => {
+                    if let Some(bytes) = self.send_on_start.take() {
+                        self.link.send(ClientMsg::Input(bytes));
+                    }
+                }
+                ServerMsg::Exited => {}
             }
         }
     }
@@ -79,12 +118,35 @@ impl TermApp {
             };
             if let Some(b) = bytes {
                 self.link.send(ClientMsg::Input(b));
+                self.pending_key.get_or_insert_with(Instant::now);
             }
         }
     }
 }
 
 impl TermApp {
+    fn finish_sample(&mut self, frame_start: Instant) {
+        let mut sample = std::mem::take(&mut self.sample);
+        if self.key_satisfied {
+            if let Some(k) = self.pending_key.take() {
+                sample.key_to_frame_us = Some(k.elapsed().as_micros() as u32);
+            }
+            self.key_satisfied = false;
+        }
+        sample.egui_ui_us = frame_start.elapsed().as_micros() as u32;
+        if let Some((_, m)) = self.metrics.as_mut() {
+            m.record(sample);
+        }
+    }
+
+    fn write_metrics(&mut self) {
+        if let Some((path, m)) = self.metrics.take()
+            && let Err(e) = m.write_csv(&path)
+        {
+            eprintln!("metrics: {e}");
+        }
+    }
+
     fn maybe_screenshot(&mut self, ctx: &egui::Context) {
         let Some((_, after)) = &self.screenshot else {
             return;
@@ -119,10 +181,15 @@ fn save_png(path: &std::path::Path, img: &egui::ColorImage) -> std::io::Result<(
 }
 
 impl eframe::App for TermApp {
+    fn on_exit(&mut self) {
+        self.write_metrics();
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let frame_start = Instant::now();
         self.drain_link();
         if self.grid.exited {
+            self.write_metrics();
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
@@ -156,14 +223,16 @@ impl eframe::App for TermApp {
                         rows: dims.1,
                     });
                 }
-                let _stats = term.prepare(&rs.device, &rs.queue, &mut self.grid, viewport_px);
+                let stats = term.prepare(&rs.device, &rs.queue, &mut self.grid, viewport_px);
+                self.sample.render_prepare_us = stats.elapsed.as_micros() as u32;
+                self.sample.rows_rebuilt = stats.rows_rebuilt;
                 drop(renderer);
                 ui.painter().add(egui_wgpu::Callback::new_paint_callback(
                     rect,
                     TermPaintCallback,
                 ));
             });
-        let _ = frame_start;
+        self.finish_sample(frame_start);
         self.maybe_screenshot(ui.ctx());
     }
 }

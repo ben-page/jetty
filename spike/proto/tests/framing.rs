@@ -32,6 +32,7 @@ fn server_msgs() -> Vec<ServerMsg> {
             rows: 1,
             changed: rows(),
             cursor,
+            sent_at_us: 42,
         },
         ServerMsg::Exited,
     ]
@@ -82,6 +83,11 @@ impl Read for Trickle<'_> {
         self.data = &self.data[k..];
         Ok(k)
     }
+}
+
+#[test]
+fn proto_version_is_2() {
+    assert_eq!(PROTO_VERSION, 2);
 }
 
 #[test]

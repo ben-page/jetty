@@ -81,6 +81,7 @@ impl TermCore {
             rows,
             changed,
             cursor: self.cursor(),
+            sent_at_us: 0,
         })
     }
 

@@ -207,7 +207,10 @@ pub fn core_loop(
             && c.last_send.elapsed() >= MIN_UPDATE_INTERVAL
         {
             let seq = c.sent_seq + 1;
-            if let Some(update) = core.take_update(seq) {
+            if let Some(mut update) = core.take_update(seq) {
+                if let ServerMsg::Update { sent_at_us, .. } = &mut update {
+                    *sent_at_us = spike_proto::now_us();
+                }
                 if c.handle.tx.send(update).is_err() {
                     client = None;
                 } else {

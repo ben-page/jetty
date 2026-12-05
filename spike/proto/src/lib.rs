@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io::{self, Read, Write};
 
-pub const PROTO_VERSION: u32 = 1;
+pub const PROTO_VERSION: u32 = 2;
 const MAX_FRAME: usize = 64 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -53,6 +53,8 @@ pub enum ServerMsg {
         rows: u16,
         changed: Vec<Row>,
         cursor: Cursor,
+        /// Wall-clock microseconds when the server sent it (same-host transit timing only).
+        sent_at_us: u64,
     },
     Exited,
 }
@@ -63,6 +65,13 @@ pub enum ClientMsg {
     Input(Vec<u8>),
     Resize { cols: u16, rows: u16 },
     Ack { seq: u64 },
+}
+
+/// Wall-clock time in microseconds since the Unix epoch (used for same-host transit timing).
+pub fn now_us() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_micros() as u64)
 }
 
 /// Writes one frame: `u32` little-endian payload length, then postcard bytes.

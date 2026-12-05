@@ -1,4 +1,4 @@
-//! `spike_client [--connect NAME | --inproc] [--shape-rows] [--metrics FILE] [--screenshot FILE MS] [-- SHELL ARGS...]`
+//! `spike_client [--connect NAME | --inproc] [--shape-rows] [--metrics FILE] [--screenshot FILE MS] [--send TEXT] [-- SHELL ARGS...]`
 use spike_client::app::TermApp;
 use spike_client::link::LinkMode;
 
@@ -7,6 +7,8 @@ fn main() -> eframe::Result {
     let mut connect: Option<String> = None;
     let mut shape_rows = false;
     let mut screenshot: Option<(std::path::PathBuf, std::time::Duration)> = None;
+    let mut metrics: Option<std::path::PathBuf> = None;
+    let mut send: Option<Vec<u8>> = None;
     let mut shell = vec![std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into())];
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -21,9 +23,8 @@ fn main() -> eframe::Result {
                     .expect("--screenshot needs FILE MS");
                 screenshot = Some((path.into(), std::time::Duration::from_millis(ms)));
             }
-            "--metrics" => {
-                let _ = args.next();
-            }
+            "--metrics" => metrics = Some(args.next().expect("--metrics needs FILE").into()),
+            "--send" => send = Some(unescape(&args.next().expect("--send needs TEXT"))),
             "--" => {
                 let rest: Vec<String> = args.by_ref().collect();
                 if !rest.is_empty() {
@@ -52,7 +53,21 @@ fn main() -> eframe::Result {
             if let Some((path, after)) = screenshot {
                 app = app.with_screenshot(path, after);
             }
+            if let Some(path) = metrics {
+                app = app.with_metrics(path);
+            }
+            if let Some(bytes) = send {
+                app = app.with_send_on_start(bytes);
+            }
             Ok(Box::new(app))
         }),
     )
+}
+
+/// Supports `\n`, `\r` and `\t` escapes in `--send`.
+fn unescape(s: &str) -> Vec<u8> {
+    s.replace("\\n", "\n")
+        .replace("\\r", "\r")
+        .replace("\\t", "\t")
+        .into_bytes()
 }
