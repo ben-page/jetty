@@ -1,0 +1,122 @@
+//! The spawn-side contract: specs, errors and the traits the server uses.
+
+use std::sync::Arc;
+
+use jetty_core::TerminalId;
+use jetty_term::{TermEvent, TermState};
+use parking_lot::Mutex;
+
+/// What to start in a new terminal.
+///
+/// `TERM=xterm-256color` and `COLORTERM=truecolor` are always set in the child
+/// environment (after `env`, so they cannot be overridden by it).
+#[derive(Clone, Debug, Default)]
+pub struct SpawnSpec {
+    /// Program and arguments. Must not be empty.
+    pub shell: Vec<String>,
+    /// Working directory; the server's own if `None`.
+    pub cwd: Option<String>,
+    /// Initial width in cells.
+    pub cols: u16,
+    /// Initial height in cells.
+    pub rows: u16,
+    /// Scrollback lines kept by the emulator.
+    pub scrollback: usize,
+    /// Extra environment variables for the child.
+    pub env: Vec<(String, String)>,
+}
+
+/// Errors from starting or controlling a terminal's PTY.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum PtyError {
+    /// `SpawnSpec::shell` was empty.
+    #[error("terminal {id}: empty shell command")]
+    EmptyShell {
+        /// The terminal being spawned.
+        id: u64,
+    },
+    /// A `portable-pty` operation failed.
+    #[error("terminal {id}: {op} failed: {message}")]
+    Pty {
+        /// The terminal concerned.
+        id: u64,
+        /// What was being attempted.
+        op: &'static str,
+        /// The underlying error, rendered.
+        message: String,
+    },
+    /// An OS I/O operation failed.
+    #[error("terminal {id}: {op} failed")]
+    Io {
+        /// The terminal concerned.
+        id: u64,
+        /// What was being attempted.
+        op: &'static str,
+        /// The underlying error.
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+/// Receives notifications from a terminal's reader thread.
+///
+/// Called from that terminal's reader thread only, so calls for one terminal
+/// are serialised and ordered. Implementations must not block for long (they
+/// stall PTY draining) and must not call back into the terminal's
+/// [`TerminalIo::write`] synchronously on a path that could wait on the
+/// reader. No terminal lock is held during a call.
+///
+/// Ordering: `exited` is called exactly once per terminal, after the last
+/// `damaged` / `events` call for it.
+pub trait TerminalSink: Send + Sync {
+    /// The terminal's screen changed. Called at most once per batch of PTY
+    /// output (up to 1 MiB) and after a synchronized-update flush; the sink is
+    /// expected to coalesce.
+    fn damaged(&self, t: TerminalId);
+    /// Title, working-directory or bell events from a batch. Never empty;
+    /// query replies (`PtyWrite`) are routed to the PTY and not delivered.
+    fn events(&self, t: TerminalId, ev: Vec<TermEvent>);
+    /// The child exited and its output is fully drained. `None` if it was
+    /// terminated by a signal (or its status could not be read).
+    fn exited(&self, t: TerminalId, code: Option<i32>);
+}
+
+/// A running terminal: shared emulator state plus control of its PTY.
+///
+/// All methods may be called from any thread.
+pub trait TerminalIo: Send + Sync {
+    /// The emulator state, locked by the reader thread while it feeds output.
+    /// Hold the lock briefly.
+    fn state(&self) -> &Arc<Mutex<TermState>>;
+    /// Queues `bytes` for the PTY. Never blocks the caller; the terminal's
+    /// writer thread performs the (possibly blocking) write. Dropped silently
+    /// if the terminal has ended.
+    fn write(&self, bytes: Vec<u8>);
+    /// Resizes the PTY and the emulator state.
+    ///
+    /// # Errors
+    /// The PTY resize failed.
+    fn resize(&self, cols: u16, rows: u16) -> Result<(), PtyError>;
+    /// True when the shell itself (not a child it launched) owns the
+    /// foreground process group of the terminal.
+    fn foreground_is_shell(&self) -> bool;
+    /// Kills the child process. Idempotent; the reader then sees EOF and calls
+    /// `exited`.
+    fn kill(&self);
+}
+
+/// Creates terminals. The server holds an `Arc<dyn TerminalSpawner>`.
+pub trait TerminalSpawner: Send + Sync {
+    /// Starts `spec.shell` in a new PTY and its reader and writer threads.
+    /// `sink` is notified from the reader thread.
+    ///
+    /// # Errors
+    /// The PTY could not be opened or the program could not be started.
+    fn spawn(
+        &self,
+        id: TerminalId,
+        spec: SpawnSpec,
+        sink: Arc<dyn TerminalSink>,
+    ) -> Result<Box<dyn TerminalIo>, PtyError>;
+}

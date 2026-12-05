@@ -30,6 +30,7 @@ jetty-protocol = { version = "0.1.0", path = "crates/jetty-protocol" }
 jetty-platform = { version = "0.1.0", path = "crates/jetty-platform" }
 jetty-persist = { version = "0.1.0", path = "crates/jetty-persist" }
 jetty-term = { version = "0.1.0", path = "crates/jetty-term" }
+jetty-pty = { version = "0.1.0", path = "crates/jetty-pty" }
 anyhow = "1"
 rustix = { version = "1", default-features = false, features = ["std", "event", "process", "pipe", "fs"] }
 serde_json = "1"

@@ -2,7 +2,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io;
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd, RawFd};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -34,6 +34,22 @@ pub fn poll_readable(fd: impl AsFd, timeout: Option<Duration>) -> io::Result<boo
             Err(e) => return Err(e.into()),
         }
     }
+}
+
+/// Duplicates a raw file descriptor into an independently owned one.
+///
+/// `portable-pty` exposes its master only as a raw fd; this lets callers hold
+/// their own handle (and poll it) without touching the original.
+///
+/// # Errors
+/// Any `dup` failure (for example `EBADF` if `raw` is not open).
+#[allow(unsafe_code)]
+pub fn dup_raw_fd(raw: RawFd) -> io::Result<OwnedFd> {
+    // SAFETY: the caller passes an fd it owns and keeps open for the duration
+    // of this call; the borrow does not outlive it, and the result is a fresh
+    // duplicate that owns its own descriptor.
+    let borrowed = unsafe { BorrowedFd::borrow_raw(raw) };
+    Ok(rustix::io::dup(borrowed)?)
 }
 
 /// The working directory of process `pid`, from `/proc/<pid>/cwd`.
@@ -92,6 +108,21 @@ mod tests {
         File::from(w).write_all(b"x").unwrap();
         assert!(poll_readable(&r, Some(Duration::ZERO)).unwrap());
         assert!(poll_readable(&r, None).unwrap());
+    }
+
+    #[test]
+    fn dup_raw_fd_is_independent_and_rejects_bad_fd() {
+        use std::io::Read;
+        use std::os::fd::AsRawFd;
+        let (r, w) = rustix::pipe::pipe().unwrap();
+        let dup = dup_raw_fd(r.as_raw_fd()).unwrap();
+        assert_ne!(dup.as_raw_fd(), r.as_raw_fd());
+        drop(r);
+        File::from(w).write_all(b"x").unwrap();
+        let mut buf = [0u8; 1];
+        File::from(dup).read_exact(&mut buf).unwrap();
+        assert_eq!(&buf, b"x");
+        assert!(dup_raw_fd(1_000_000).is_err());
     }
 
     #[test]
