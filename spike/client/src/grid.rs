@@ -2,6 +2,9 @@
 
 use spike_proto::{Cell, Cursor, Rgb, Row, ServerMsg};
 
+/// Largest accepted column or row count; protects against absurd sizes from a bad server.
+pub const MAX_DIM: u16 = 1000;
+
 const BLANK: Cell = Cell {
     ch: ' ',
     fg: Rgb(0xd8, 0xd8, 0xd8),
@@ -51,7 +54,7 @@ impl GridMirror {
             } => {
                 self.reshape(*cols, *rows);
                 self.dirty_rows.clear();
-                self.dirty_rows.extend(0..*rows);
+                self.dirty_rows.extend(0..self.rows);
                 self.write_rows(lines);
                 self.cursor = *cursor;
             }
@@ -62,12 +65,14 @@ impl GridMirror {
                 cursor,
                 ..
             } => {
-                if (*cols, *rows) != (self.cols, self.rows) {
+                if ((*cols).min(MAX_DIM), (*rows).min(MAX_DIM)) != (self.cols, self.rows) {
                     self.reshape(*cols, *rows);
-                    self.dirty_rows.extend(0..*rows);
+                    self.dirty_rows.extend(0..self.rows);
                 }
                 self.write_rows(changed);
-                self.dirty_rows.extend(changed.iter().map(|r| r.index));
+                let rows = self.rows;
+                self.dirty_rows
+                    .extend(changed.iter().map(|r| r.index).filter(|&i| i < rows));
                 self.cursor = *cursor;
             }
             ServerMsg::Exited => self.exited = true,
@@ -80,10 +85,11 @@ impl GridMirror {
     }
 
     fn reshape(&mut self, cols: u16, rows: u16) {
-        self.cols = cols;
-        self.rows = rows;
+        self.cols = cols.min(MAX_DIM);
+        self.rows = rows.min(MAX_DIM);
         self.cells.clear();
-        self.cells.resize(cols as usize * rows as usize, BLANK);
+        self.cells
+            .resize(self.cols as usize * self.rows as usize, BLANK);
     }
 
     fn write_rows(&mut self, rows: &[Row]) {

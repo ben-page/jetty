@@ -348,7 +348,8 @@ pub fn peer_allowed(peer_euid: Option<u32>, own_euid: u32) -> bool {
     peer_euid == Some(own_euid)
 }
 
-fn own_euid() -> io::Result<u32> {
+/// Effective user ID of this process.
+pub fn own_euid() -> io::Result<u32> {
     use std::os::unix::fs::MetadataExt;
     Ok(std::fs::metadata("/proc/self")?.uid())
 }

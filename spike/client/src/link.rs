@@ -3,7 +3,9 @@
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use interprocess::local_socket::{GenericNamespaced, Stream, prelude::*};
 use spike_proto::{ClientMsg, FrameReader, PROTO_VERSION, ServerMsg, write_msg};
-use spike_server::run::{ClientHandle, CoreIn, SharedStream, start_session};
+use spike_server::run::{
+    ClientHandle, CoreIn, SharedStream, own_euid, peer_allowed, start_session,
+};
 use std::io;
 use std::thread;
 use std::time::Instant;
@@ -73,8 +75,16 @@ impl Link {
                     })?;
             }
             LinkMode::Socket(name) => {
-                let stream =
-                    SharedStream::new(Stream::connect(name.to_ns_name::<GenericNamespaced>()?)?);
+                let stream = Stream::connect(name.to_ns_name::<GenericNamespaced>()?)?;
+                // Refuse a server run by another user (abstract socket names can be squatted).
+                let peer = stream.peer_creds()?.euid();
+                if !peer_allowed(peer, own_euid()?) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        format!("server euid {peer:?} is not ours"),
+                    ));
+                }
+                let stream = SharedStream::new(stream);
                 let mut writer = stream.clone();
                 write_msg(
                     &mut writer,

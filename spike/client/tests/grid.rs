@@ -83,3 +83,17 @@ fn exited_sets_flag() {
     g.apply(&ServerMsg::Exited);
     assert!(g.exited);
 }
+
+#[test]
+fn oversized_dimensions_are_clamped() {
+    use spike_client::grid::MAX_DIM;
+    let mut g = GridMirror::new();
+    g.apply(&ServerMsg::Snapshot {
+        cols: u16::MAX,
+        rows: u16::MAX,
+        lines: vec![],
+        cursor: CUR,
+    });
+    assert_eq!((g.cols, g.rows), (MAX_DIM, MAX_DIM));
+    assert_eq!(g.cells.len(), MAX_DIM as usize * MAX_DIM as usize);
+}
