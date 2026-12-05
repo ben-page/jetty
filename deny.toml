@@ -14,7 +14,9 @@ all-features = true
 [advisories]
 unmaintained = "all"
 unsound = "all"
-ignore = []
+ignore = [
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser unmaintained (not a vulnerability); required by cosmic-text 0.19 (ADR-0009 text stack) via fontdb; no upgrade path yet - revisit when cosmic-text moves off ttf-parser" },
+]
 
 [licenses]
 confidence-threshold = 0.93
