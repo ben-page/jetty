@@ -93,9 +93,19 @@ A new crate needs a reason that its neighbors can't absorb. Prefer a module insi
   - No allocation per cell or per frame in steady state.
   - No locks held across I/O.
   - No blocking calls into agents, context or plugins.
+- PTY input is written on its own thread, never on the thread that drains PTY output (deadlock found in the v0 spike).
 - Cross-thread communication uses channels (`crossbeam-channel`), not shared mutable state. Where shared state is unavoidable, keep it behind one owner type with a narrow API.
 - Agent, context and plugin work runs off the hot path. It reaches the server event loop as messages, and has time limits.
 - Whether to use an async runtime is an open decision (§8). Until an ADR decides it, use threads and channels.
+
+### 1.5 Security of the local server
+- The server can type into every shell the user owns, so its IPC endpoint counts as a credential.
+- Unix sockets go in a per-user directory (`$XDG_RUNTIME_DIR`, mode 0700). Windows named pipes get an ACL restricted to the current user.
+- **Every** accepted connection checks the peer's user ID (`SO_PEERCRED` / pipe client token) and is rejected unless it matches the server's own.
+- Clients verify the **server's** peer user ID too, so a squatted socket name can't capture keystrokes.
+- Every size or length from the peer (frame length, grid dimensions) is capped before it's used for an allocation.
+- Handshakes run off the accept loop and have a timeout, so a silent or slow client can never block other clients.
+- Never log terminal input or output content at levels above `trace`.
 
 ## 2. Rust practices
 
@@ -171,5 +181,5 @@ A new crate needs a reason that its neighbors can't absorb. Prefer a module insi
 
 - Async runtime in the server (threads + channels vs. tokio): decide in the server-core plan.
 - Project name and crate prefix.
-- Final IPC crate and wire encoding: decide from spike results.
-- Toolkit confirmation (ADR-0002 is provisional until the spike).
+- Wire message shape (cell diffs, pull pacing) and whether to keep postcard: decide in the server-core plan, after profiling. The IPC crate is settled: `interprocess` (ADR-0009).
+- Toolkit confirmation for typing latency: pending an owner Typometer session (ADR-0002, ADR-0009).

@@ -1,0 +1,17 @@
+[package]
+name = "spike_server"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "spike-server"
+path = "src/main.rs"
+
+[dependencies]
+spike_proto.workspace = true
+alacritty_terminal.workspace = true
+portable-pty.workspace = true
+interprocess.workspace = true
+crossbeam-channel.workspace = true
