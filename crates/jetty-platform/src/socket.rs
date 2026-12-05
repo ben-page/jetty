@@ -6,9 +6,13 @@ use interprocess::local_socket::{
 };
 use rustix::fs::{FlockOperation, flock};
 use rustix::io::Errno;
+use rustix::net::sockopt::{Timeout, set_socket_timeout};
 use std::fs::File;
 use std::io;
+use std::net::Shutdown;
+use std::os::fd::AsFd;
 use std::path::Path;
+use std::time::Duration;
 
 /// Binds the server socket at the default path.
 ///
@@ -83,6 +87,54 @@ fn is_stale(e: &io::Error) -> bool {
         e.kind(),
         io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound
     )
+}
+
+/// Waits for the next connection on `listener`.
+///
+/// # Errors
+/// Any `accept` failure, including the `InvalidInput` that follows
+/// [`shutdown_listener`].
+pub fn accept(listener: &Listener) -> io::Result<Stream> {
+    listener.accept()
+}
+
+/// Wakes every thread blocked in [`accept`] on `listener` (it then fails) and
+/// makes later accepts fail too. Used to stop an accept loop; the socket file
+/// is still removed when the listener is dropped.
+///
+/// # Errors
+/// The `shutdown` call failed.
+pub fn shutdown_listener(listener: &Listener) -> io::Result<()> {
+    let Listener::UdSocket(l) = listener;
+    rustix::net::shutdown(l.as_fd(), rustix::net::Shutdown::Both).map_err(io::Error::from)
+}
+
+/// Sets the receive timeout (`SO_RCVTIMEO`) of `stream`; `None` clears it, so
+/// reads block again. A read that times out fails with `WouldBlock`.
+///
+/// # Errors
+/// `InvalidInput` for `Some(Duration::ZERO)` (the OS would read it as "no
+/// timeout"), or the `setsockopt` failure.
+pub fn set_read_timeout(stream: &Stream, timeout: Option<Duration>) -> io::Result<()> {
+    if timeout == Some(Duration::ZERO) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a zero read timeout is not allowed",
+        ));
+    }
+    let Stream::UdSocket(s) = stream;
+    set_socket_timeout(s.as_fd(), Timeout::Recv, timeout).map_err(io::Error::from)
+}
+
+/// Shuts down both directions of `stream`: reads blocked on other threads
+/// return end-of-file and the peer sees the connection close, even while
+/// other handles to the stream are still open.
+///
+/// # Errors
+/// The `shutdown` call failed (for example, the peer is already gone).
+pub fn shutdown_stream(stream: &Stream) -> io::Result<()> {
+    let Stream::UdSocket(s) = stream;
+    s.inner().shutdown(Shutdown::Both)
 }
 
 /// Exclusive single-instance lock for the server; released on drop (and by the
@@ -183,6 +235,67 @@ mod tests {
         ));
         drop(first);
         assert!(lock_server(dir.path()).is_ok());
+    }
+
+    #[test]
+    fn read_timeout_expires_and_can_be_cleared() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.sock");
+        let listener = listen_at(&path).unwrap();
+        let mut c = connect_at(&path).unwrap();
+        let s = accept(&listener).unwrap();
+        set_read_timeout(&s, Some(std::time::Duration::from_millis(50))).unwrap();
+        let mut buf = [0u8; 1];
+        let err = (&s).read(&mut buf).unwrap_err();
+        assert!(matches!(
+            err.kind(),
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+        ));
+        set_read_timeout(&s, None).unwrap();
+        c.write_all(b"x").unwrap();
+        (&s).read_exact(&mut buf).unwrap();
+        assert_eq!(&buf, b"x");
+        assert_eq!(
+            set_read_timeout(&s, Some(std::time::Duration::ZERO))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+
+    #[test]
+    fn shutdown_stream_ends_a_blocked_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.sock");
+        let listener = listen_at(&path).unwrap();
+        let _c = connect_at(&path).unwrap();
+        let s = std::sync::Arc::new(accept(&listener).unwrap());
+        let reader = std::thread::spawn({
+            let s = std::sync::Arc::clone(&s);
+            move || {
+                let mut buf = [0u8; 1];
+                (&*s).read(&mut buf)
+            }
+        });
+        // Usually lets the reader block first; the assertion holds either way.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        shutdown_stream(&s).unwrap();
+        assert_eq!(reader.join().unwrap().unwrap(), 0);
+    }
+
+    #[test]
+    fn shutdown_listener_wakes_a_blocked_accept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.sock");
+        let listener = std::sync::Arc::new(listen_at(&path).unwrap());
+        let acceptor = std::thread::spawn({
+            let l = std::sync::Arc::clone(&listener);
+            move || accept(&l).map(|_| ())
+        });
+        // Usually lets the acceptor block first; the assertion holds either way.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        shutdown_listener(&listener).unwrap();
+        assert!(acceptor.join().unwrap().is_err());
     }
 
     #[test]

@@ -1,0 +1,458 @@
+//! Shared harness: a real server on a temp runtime dir plus a protocol-level
+//! test client. Every wait is deadline-based ([`LIVENESS`]) and only guards
+//! against hangs; no test relies on it for timing.
+#![allow(dead_code, clippy::expect_used, clippy::match_wild_err_arm)]
+
+use std::collections::HashMap;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, unbounded};
+use jetty_persist::JsonSessionStore;
+use jetty_platform::{
+    Stream, connect_at, listen_at, runtime_dir_in, set_read_timeout, socket_path_in,
+};
+use jetty_protocol::{
+    ClientMsg, FrameReader, LayoutNode, PROTO_VERSION, ServerMsg, SessionView, TabView, TermUpdate,
+    TerminalId, WorkspaceView, write_msg,
+};
+use jetty_pty::PtySpawner;
+use jetty_server::{ServerConfig, ServerError, run};
+use tempfile::TempDir;
+
+/// Upper bound for any wait. Generous so loaded machines don't flake.
+pub const LIVENESS: Duration = Duration::from_secs(20);
+
+/// A server running `run` on its own thread.
+pub struct TestServer {
+    _runtime: TempDir,
+    state_tmp: Option<TempDir>,
+    /// The state dir (Recently closed lives here).
+    pub state: PathBuf,
+    /// The socket path.
+    pub sock: PathBuf,
+    done: Receiver<Result<(), ServerError>>,
+    exited: bool,
+}
+
+impl TestServer {
+    /// A server with fresh runtime and state dirs.
+    pub fn start() -> Self {
+        let state = tempfile::tempdir().expect("state dir");
+        let mut s = Self::start_with_state(state.path());
+        s.state_tmp = Some(state);
+        s
+    }
+
+    /// A server with a fresh runtime dir and the given state dir.
+    pub fn start_with_state(state: &Path) -> Self {
+        let runtime = tempfile::tempdir().expect("runtime dir");
+        let dir = runtime_dir_in(runtime.path()).expect("runtime_dir_in");
+        let sock = socket_path_in(&dir);
+        let listener = listen_at(&sock).expect("listen_at");
+        let cfg = ServerConfig {
+            shell: vec!["/bin/sh".into()],
+            scrollback: 1000,
+            store: Box::new(JsonSessionStore::new(state)),
+            spawner: Arc::new(PtySpawner),
+        };
+        let (tx, done) = unbounded();
+        thread::Builder::new()
+            .name("test-server".into())
+            .spawn(move || {
+                let _ = tx.send(run(listener, cfg));
+            })
+            .expect("spawn server thread");
+        Self {
+            _runtime: runtime,
+            state_tmp: None,
+            state: state.to_path_buf(),
+            sock,
+            done,
+            exited: false,
+        }
+    }
+
+    /// Connects, completes the handshake and sends `Pace`.
+    pub fn connect(&self) -> TestClient {
+        TestClient::connect(&self.sock, ClientOptions::default())
+    }
+
+    /// Like [`connect`](Self::connect) with options.
+    pub fn connect_with(&self, opts: ClientOptions) -> TestClient {
+        TestClient::connect(&self.sock, opts)
+    }
+
+    /// A connected socket with no handshake.
+    pub fn raw_stream(&self) -> Stream {
+        connect_at(&self.sock).expect("connect_at")
+    }
+
+    /// Waits for `run` to return and asserts it returned `Ok`.
+    pub fn wait_exit(&mut self) {
+        match self.done.recv_timeout(LIVENESS) {
+            Ok(r) => {
+                self.exited = true;
+                r.expect("server returned an error");
+            }
+            Err(_) => panic!("server did not exit within {LIVENESS:?}"),
+        }
+    }
+}
+
+impl Drop for TestServer {
+    fn drop(&mut self) {
+        if self.exited {
+            return;
+        }
+        // End every terminal so no shell outlives the test.
+        if let Ok(s) = connect_at(&self.sock) {
+            let hello = ClientMsg::Hello {
+                proto: PROTO_VERSION,
+                client_version: "test".into(),
+            };
+            let _ = write_msg(&mut &s, &hello);
+            let _ = write_msg(&mut &s, &ClientMsg::QuitAll);
+            let _ = self.done.recv_timeout(LIVENESS);
+        }
+    }
+}
+
+/// How a [`TestClient`] behaves.
+#[derive(Clone, Copy, Debug)]
+pub struct ClientOptions {
+    /// Acknowledge every `TermUpdate` with `FrameDone` as it arrives.
+    pub auto_ack: bool,
+    /// `draw_ms` reported in each `FrameDone`.
+    pub draw_ms: f32,
+    /// Read the socket at all (false: read up to the first `Workspace`, then never again).
+    pub read: bool,
+}
+
+impl Default for ClientOptions {
+    fn default() -> Self {
+        Self {
+            auto_ack: true,
+            draw_ms: 1.0,
+            read: true,
+        }
+    }
+}
+
+/// One message from the server and when the client decoded it.
+#[derive(Debug, Clone)]
+pub struct Received {
+    /// Decode time.
+    pub at: Instant,
+    /// The message.
+    pub msg: ServerMsg,
+}
+
+struct ArcStream(Arc<Stream>);
+
+impl Read for ArcStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        (&*self.0).read(buf)
+    }
+}
+
+#[derive(Default)]
+struct Screen {
+    cols: u16,
+    rows: Vec<String>,
+}
+
+/// A protocol-level client that mirrors the screen as text.
+pub struct TestClient {
+    stream: Arc<Stream>,
+    write_lock: Arc<Mutex<()>>,
+    rx: Receiver<Received>,
+    acking: Arc<AtomicBool>,
+    /// The latest workspace view.
+    pub workspace: Option<WorkspaceView>,
+    /// The latest Recently closed list.
+    pub closed: Option<Vec<SessionView>>,
+    /// Notices received.
+    pub notices: Vec<String>,
+    /// The latest selected text.
+    pub selected: Option<String>,
+    /// The latest `ForegroundBusy` per terminal.
+    pub busy: HashMap<u64, bool>,
+    screens: HashMap<u64, Screen>,
+    /// The server closed the connection.
+    pub eof: bool,
+}
+
+fn send_on(stream: &Stream, lock: &Mutex<()>, msg: &ClientMsg) -> io::Result<()> {
+    let _guard = lock.lock().expect("write lock");
+    write_msg(&mut &*stream, msg)
+}
+
+impl TestClient {
+    fn connect(sock: &Path, opts: ClientOptions) -> Self {
+        let stream = Arc::new(connect_at(sock).expect("connect_at"));
+        let write_lock = Arc::new(Mutex::new(()));
+        let hello = ClientMsg::Hello {
+            proto: PROTO_VERSION,
+            client_version: "test".into(),
+        };
+        send_on(&stream, &write_lock, &hello).expect("send Hello");
+        set_read_timeout(&stream, Some(LIVENESS)).expect("timeout");
+        let mut reader = FrameReader::new(ArcStream(Arc::clone(&stream)));
+        match reader.read_msg::<ServerMsg>().expect("read Welcome") {
+            Some(ServerMsg::Welcome { proto, .. }) => assert_eq!(proto, PROTO_VERSION),
+            other => panic!("expected Welcome, got {other:?}"),
+        }
+        let acking = Arc::new(AtomicBool::new(opts.auto_ack));
+        let (tx, rx) = unbounded();
+        let mut client = Self {
+            stream: Arc::clone(&stream),
+            write_lock: Arc::clone(&write_lock),
+            rx,
+            acking: Arc::clone(&acking),
+            workspace: None,
+            closed: None,
+            notices: Vec::new(),
+            selected: None,
+            busy: HashMap::new(),
+            screens: HashMap::new(),
+            eof: false,
+        };
+        client.send(&ClientMsg::Pace { refresh_hz: 60.0 });
+        if !opts.read {
+            // Read up to the first workspace view, then stop reading forever.
+            while client.workspace.is_none() {
+                let msg = reader
+                    .read_msg::<ServerMsg>()
+                    .expect("read")
+                    .expect("eof before workspace");
+                client.apply(&msg);
+            }
+            drop(tx);
+            return client;
+        }
+        set_read_timeout(&stream, None).expect("clear timeout");
+        let draw_ms = opts.draw_ms;
+        thread::Builder::new()
+            .name("test-client-read".into())
+            .spawn(move || read_loop(reader, &tx, &stream, &write_lock, &acking, draw_ms))
+            .expect("spawn reader");
+        client
+    }
+
+    /// Sends `msg`, panicking on failure.
+    pub fn send(&self, msg: &ClientMsg) {
+        send_on(&self.stream, &self.write_lock, msg).expect("send");
+    }
+
+    /// Types `s` into terminal `t`.
+    pub fn type_str(&self, t: u64, s: &str) {
+        self.send(&ClientMsg::Input {
+            term: TerminalId::from(t),
+            bytes: s.as_bytes().to_vec(),
+        });
+    }
+
+    /// Turns automatic `FrameDone` on or off.
+    pub fn set_acking(&self, on: bool) {
+        self.acking.store(on, Ordering::SeqCst);
+    }
+
+    fn apply(&mut self, msg: &ServerMsg) {
+        match msg {
+            ServerMsg::Workspace(w) => self.workspace = Some(w.clone()),
+            ServerMsg::ClosedSessions(s) => self.closed = Some(s.clone()),
+            ServerMsg::Notice { text } => self.notices.push(text.clone()),
+            ServerMsg::SelectedText { text } => self.selected = Some(text.clone()),
+            ServerMsg::ForegroundBusy { term, busy } => {
+                self.busy.insert(term.0, *busy);
+            }
+            ServerMsg::TermUpdate(u) => {
+                let s = self.screens.entry(u.term.0).or_default();
+                s.cols = u.cols;
+                if u.full || s.rows.len() != usize::from(u.rows) {
+                    s.rows = vec![String::new(); usize::from(u.rows)];
+                }
+                for row in &u.changed {
+                    let text: String = row.runs.iter().map(|r| r.text.as_str()).collect();
+                    if let Some(slot) = s.rows.get_mut(usize::from(row.index)) {
+                        *slot = text;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The next message within `timeout`, applied to the mirrored state.
+    /// `None` on timeout or end of stream (then `eof` is set).
+    pub fn next(&mut self, timeout: Duration) -> Option<Received> {
+        match self.rx.recv_timeout(timeout) {
+            Ok(r) => {
+                self.apply(&r.msg);
+                Some(r)
+            }
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => {
+                self.eof = true;
+                None
+            }
+        }
+    }
+
+    /// Reads until a message satisfies `pred` (checked after applying it).
+    pub fn wait_for(
+        &mut self,
+        what: &str,
+        mut pred: impl FnMut(&Self, &ServerMsg) -> bool,
+    ) -> Received {
+        let deadline = Instant::now() + LIVENESS;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "timed out waiting for {what}");
+            match self.next(left) {
+                Some(r) if pred(self, &r.msg) => return r,
+                Some(_) => {}
+                None => assert!(!self.eof, "connection closed while waiting for {what}"),
+            }
+        }
+    }
+
+    /// Reads until `cond` holds for the mirrored state (checked first).
+    pub fn wait_until(&mut self, what: &str, mut cond: impl FnMut(&Self) -> bool) {
+        if cond(self) {
+            return;
+        }
+        self.wait_for(what, |c, _| cond(c));
+    }
+
+    /// Waits for a workspace view satisfying `cond` and returns it.
+    pub fn wait_workspace(&mut self, cond: impl Fn(&WorkspaceView) -> bool) -> WorkspaceView {
+        self.wait_until("workspace view", |c| {
+            c.workspace.as_ref().is_some_and(&cond)
+        });
+        self.workspace.clone().expect("workspace")
+    }
+
+    /// Waits until terminal `t`'s screen contains `needle`.
+    pub fn wait_screen(&mut self, t: u64, needle: &str) {
+        let what = format!("{needle:?} on terminal {t}");
+        self.wait_until(&what, |c| c.screen_text(t).contains(needle));
+    }
+
+    /// Waits for an update of terminal `t` satisfying `cond`.
+    pub fn wait_update(
+        &mut self,
+        t: u64,
+        cond: impl Fn(&TermUpdate) -> bool,
+    ) -> (Instant, TermUpdate) {
+        let r = self.wait_for(
+            "term update",
+            |_, m| matches!(m, ServerMsg::TermUpdate(u) if u.term.0 == t && cond(u)),
+        );
+        match r.msg {
+            ServerMsg::TermUpdate(u) => (r.at, u),
+            _ => unreachable!("predicate matched a TermUpdate"),
+        }
+    }
+
+    /// Waits until the server closes the connection.
+    pub fn wait_eof(&mut self) {
+        let deadline = Instant::now() + LIVENESS;
+        while !self.eof {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "connection was not closed");
+            self.next(left);
+        }
+    }
+
+    /// Reads until nothing arrives for `quiet`.
+    pub fn drain_quiet(&mut self, quiet: Duration) {
+        let deadline = Instant::now() + LIVENESS;
+        while self.next(quiet).is_some() {
+            assert!(Instant::now() < deadline, "terminal never went quiet");
+        }
+    }
+
+    /// Terminal `t`'s mirrored screen, rows joined by newlines.
+    pub fn screen_text(&self, t: u64) -> String {
+        self.screens.get(&t).map_or_default(|s| s.rows.join("\n"))
+    }
+
+    /// Terminal `t`'s rows.
+    pub fn screen_rows(&self, t: u64) -> Vec<String> {
+        self.screens.get(&t).map_or_default(|s| s.rows.clone())
+    }
+
+    /// Terminal `t`'s size as `(cols, rows)` from its last update.
+    pub fn size_of(&self, t: u64) -> Option<(u16, u16)> {
+        self.screens
+            .get(&t)
+            .and_then(|s| u16::try_from(s.rows.len()).ok().map(|r| (s.cols, r)))
+    }
+}
+
+fn read_loop(
+    mut reader: FrameReader<ArcStream>,
+    tx: &Sender<Received>,
+    stream: &Stream,
+    lock: &Mutex<()>,
+    acking: &AtomicBool,
+    draw_ms: f32,
+) {
+    while let Ok(Some(msg)) = reader.read_msg::<ServerMsg>() {
+        let at = Instant::now();
+        if let ServerMsg::TermUpdate(u) = &msg
+            && acking.load(Ordering::SeqCst)
+        {
+            let _ = send_on(
+                stream,
+                lock,
+                &ClientMsg::FrameDone {
+                    seq: u.seq,
+                    draw_ms,
+                },
+            );
+        }
+        if tx.send(Received { at, msg }).is_err() {
+            return;
+        }
+    }
+}
+
+/// Terminal ids of a tab, in layout order.
+pub fn leaves(tab: &TabView) -> Vec<u64> {
+    tab.layout
+        .nodes
+        .iter()
+        .filter_map(|n| match n {
+            LayoutNode::Leaf(t) => Some(t.0),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Terminal ids of the active tab.
+pub fn active_terms(ws: &WorkspaceView) -> Vec<u64> {
+    ws.tabs.get(ws.active_tab as usize).map_or_default(leaves)
+}
+
+/// Connects and attaches, returning the client and its first terminal.
+pub fn attach(server: &TestServer) -> (TestClient, u64) {
+    let mut c = server.connect();
+    let ws = c.wait_workspace(|w| !w.tabs.is_empty());
+    let t = active_terms(&ws)[0];
+    (c, t)
+}
+
+/// A canonical temp dir (so `pwd` prints exactly this path).
+pub fn canonical_tempdir() -> (TempDir, String) {
+    let d = tempfile::tempdir().expect("tempdir");
+    let p = d.path().canonicalize().expect("canonicalize");
+    let s = p.to_str().expect("utf-8 path").to_owned();
+    (d, s)
+}

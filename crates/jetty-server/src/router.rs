@@ -1,0 +1,345 @@
+//! The router thread: sole owner of the domain [`Model`] and the terminal
+//! handles. It applies client commands, executes the model's [`Effect`]s,
+//! publishes visibility for damage routing and sends workspace views.
+//!
+//! It never writes to a socket: everything for a client goes through that
+//! client's unbounded `Outgoing` channel, so a stuck client cannot stall it.
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
+use jetty_core::{Effect, Model, SessionStore, TerminalId, WindowId, WorkspaceId};
+use jetty_protocol::{ClientMsg, ServerMsg};
+use jetty_pty::{PtyError, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};
+use jetty_term::TermEvent;
+
+mod commands;
+
+use crate::ServerConfig;
+use crate::client::{ClientLink, Outgoing, Shown};
+use crate::damage::{DamageMap, ServerSink};
+use crate::view::{session_views, workspace_view};
+
+/// How often visible terminals are checked for a non-shell foreground process.
+const BUSY_POLL: Duration = Duration::from_millis(500);
+/// Size of a new terminal until its client sends `Resize`.
+const INITIAL_SIZE: (u16, u16) = (80, 24);
+/// Title after a program resets it (matches the model's default title).
+const RESET_TITLE: &str = "terminal";
+
+/// Messages into the router.
+pub(crate) enum RouterMsg {
+    /// A client completed the handshake.
+    Attach(ClientLink),
+    /// A validated command from a client.
+    FromClient(WindowId, ClientMsg),
+    /// A client's connection ended.
+    ClientGone(WindowId),
+    /// Title / cwd / bell events from a terminal's reader.
+    TermEvents(TerminalId, Vec<TermEvent>),
+    /// A terminal's process ended and its output is drained.
+    TermExited(TerminalId),
+}
+
+/// What the router knows about an attached client.
+struct Client {
+    link: ClientLink,
+    workspace: WorkspaceId,
+    /// Every terminal in the client's workspace (commands are limited to these).
+    terms: Vec<TerminalId>,
+    /// Terminals of the active tab.
+    visible: Vec<TerminalId>,
+    /// Last `ForegroundBusy` sent per terminal.
+    busy: HashMap<TerminalId, bool>,
+}
+
+pub(crate) struct Router {
+    model: Model,
+    store: Box<dyn SessionStore + Send>,
+    spawner: Arc<dyn TerminalSpawner>,
+    shell: Vec<String>,
+    scrollback: usize,
+    terms: HashMap<TerminalId, Box<dyn TerminalIo>>,
+    clients: BTreeMap<WindowId, Client>,
+    rx: Receiver<RouterMsg>,
+    sink: Arc<dyn TerminalSink>,
+    damage: Arc<DamageMap>,
+    /// No exit before the first client: the server is started for one.
+    had_client: bool,
+}
+
+fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+impl Router {
+    pub(crate) fn new(
+        cfg: ServerConfig,
+        rx: Receiver<RouterMsg>,
+        tx: Sender<RouterMsg>,
+        damage: Arc<DamageMap>,
+    ) -> Self {
+        let recent = cfg.store.load().unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "could not load Recently closed; starting empty");
+            Vec::new()
+        });
+        Self {
+            model: Model::new(recent),
+            store: cfg.store,
+            spawner: cfg.spawner,
+            shell: cfg.shell,
+            scrollback: cfg.scrollback,
+            terms: HashMap::new(),
+            clients: BTreeMap::new(),
+            rx,
+            sink: Arc::new(ServerSink::new(Arc::clone(&damage), tx)),
+            damage,
+            had_client: false,
+        }
+    }
+
+    /// Handles messages until the model allows the server to exit.
+    pub(crate) fn run(mut self) {
+        let _span = tracing::info_span!("router").entered();
+        let mut next_poll = Instant::now() + BUSY_POLL;
+        loop {
+            let msg = if self.clients.is_empty() {
+                self.rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+            } else {
+                self.rx.recv_deadline(next_poll)
+            };
+            match msg {
+                Ok(m) => self.handle(m),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+            if Instant::now() >= next_poll {
+                self.poll_busy_all();
+                next_poll = Instant::now() + BUSY_POLL;
+            }
+            if self.had_client && self.model.should_exit(self.clients.len()) {
+                break;
+            }
+        }
+        tracing::info!("no terminals and no clients left; exiting");
+        let windows: Vec<WindowId> = self.clients.keys().copied().collect();
+        for w in windows {
+            self.remove_client(w);
+        }
+        // Dropping the handles ends any remaining processes.
+        self.terms.clear();
+    }
+
+    fn handle(&mut self, msg: RouterMsg) {
+        match msg {
+            RouterMsg::Attach(link) => self.attach(link),
+            RouterMsg::FromClient(w, m) => self.command(w, m),
+            RouterMsg::ClientGone(w) => self.detach(w),
+            RouterMsg::TermEvents(t, ev) => self.term_events(t, ev),
+            RouterMsg::TermExited(t) => {
+                self.terms.remove(&t);
+                let fx = self.model.terminal_exited(t, now_unix());
+                self.apply(fx);
+            }
+        }
+    }
+
+    fn attach(&mut self, link: ClientLink) {
+        let w = link.window;
+        let (ws, fx) = self.model.attach_window(w, now_unix());
+        self.clients.insert(
+            w,
+            Client {
+                link,
+                workspace: ws,
+                terms: Vec::new(),
+                visible: Vec::new(),
+                busy: HashMap::new(),
+            },
+        );
+        self.had_client = true;
+        tracing::info!(window = w.get(), workspace = ws.get(), "client attached");
+        self.apply(fx);
+        let closed = session_views(self.model.recently_closed());
+        self.send(w, ServerMsg::ClosedSessions(closed));
+        self.poll_busy(w);
+    }
+
+    /// The client left (`Detach` or connection end): its workspace stays.
+    fn detach(&mut self, w: WindowId) {
+        if self.remove_client(w) {
+            let fx = self.model.detach_window(w, now_unix());
+            self.apply(fx);
+        }
+    }
+
+    /// Forgets a client and closes its connection. Returns whether it existed.
+    fn remove_client(&mut self, w: WindowId) -> bool {
+        let Some(c) = self.clients.remove(&w) else {
+            return false;
+        };
+        self.damage.set_shown(&c.link.damage, &c.visible, &[]);
+        // Also unblocks a session thread stuck writing to a client that
+        // stopped reading.
+        c.link.stream.shutdown();
+        tracing::info!(window = w.get(), "client removed");
+        true
+    }
+
+    /// Executes effects in order; effects produced while doing so (a failed
+    /// spawn ends its terminal) are appended. Views are sent once at the end.
+    fn apply(&mut self, fx: Vec<Effect>) {
+        let mut queue: VecDeque<Effect> = fx.into();
+        let mut changed: Vec<WorkspaceId> = Vec::new();
+        let mut persisted = false;
+        while let Some(effect) = queue.pop_front() {
+            match effect {
+                Effect::SpawnTerminal { id, cwd } => {
+                    if let Err(e) = self.spawn(id, cwd) {
+                        tracing::error!(terminal = id.get(), error = %e, "could not start terminal");
+                        self.broadcast(&ServerMsg::Notice {
+                            text: format!("Could not start a terminal: {e}"),
+                        });
+                        queue.extend(self.model.terminal_exited(id, now_unix()));
+                    }
+                }
+                Effect::KillTerminal(t) => {
+                    if let Some(h) = self.terms.remove(&t) {
+                        h.kill();
+                    }
+                }
+                Effect::PersistRecentlyClosed => {
+                    if let Err(e) = self.store.save(self.model.recently_closed()) {
+                        tracing::warn!(error = %e, "could not save Recently closed");
+                    }
+                    persisted = true;
+                }
+                Effect::WorkspaceChanged(ws) => {
+                    if !changed.contains(&ws) {
+                        changed.push(ws);
+                    }
+                }
+                Effect::CloseWindow(w) => {
+                    self.remove_client(w);
+                }
+                // Checked after every message in `run`.
+                Effect::ServerMayExit => {}
+            }
+        }
+        for ws in changed {
+            self.refresh(ws);
+        }
+        if persisted {
+            let closed = session_views(self.model.recently_closed());
+            self.broadcast(&ServerMsg::ClosedSessions(closed));
+        }
+    }
+
+    /// Starts terminal `id`; if a remembered folder is gone, starts it in the
+    /// server's folder instead.
+    fn spawn(&mut self, id: TerminalId, cwd: Option<String>) -> Result<(), PtyError> {
+        let spec = |cwd| SpawnSpec {
+            shell: self.shell.clone(),
+            cwd,
+            cols: INITIAL_SIZE.0,
+            rows: INITIAL_SIZE.1,
+            scrollback: self.scrollback,
+            ..SpawnSpec::default()
+        };
+        let had_cwd = cwd.is_some();
+        let handle = match self.spawner.spawn(id, spec(cwd), Arc::clone(&self.sink)) {
+            Err(e) if had_cwd => {
+                tracing::debug!(terminal = id.get(), error = %e, "retrying without cwd");
+                self.spawner.spawn(id, spec(None), Arc::clone(&self.sink))?
+            }
+            r => r?,
+        };
+        self.terms.insert(id, handle);
+        Ok(())
+    }
+
+    /// Sends workspace `ws`'s view to the client showing it and updates what
+    /// that client sees. A workspace removed meanwhile is skipped.
+    fn refresh(&mut self, ws: WorkspaceId) {
+        let Some(wk) = self.model.workspace(ws) else {
+            return;
+        };
+        let Some(w) = wk.shown_in else {
+            return;
+        };
+        let Some(c) = self.clients.get_mut(&w) else {
+            return;
+        };
+        let view = workspace_view(wk, &self.model);
+        let _ = c.link.out.send(Outgoing::Msg(ServerMsg::Workspace(view)));
+        c.terms = wk.tabs.iter().flat_map(|t| t.layout.terminals()).collect();
+        let visible = wk
+            .tabs
+            .get(wk.active_tab)
+            .map_or_default(|t| t.layout.terminals());
+        if visible == c.visible {
+            return;
+        }
+        // Publish before telling the session, so no damage is missed: the
+        // session treats newly visible terminals as fully dirty anyway.
+        self.damage.set_shown(&c.link.damage, &c.visible, &visible);
+        let shown = visible
+            .iter()
+            .filter_map(|t| {
+                self.terms.get(t).map(|h| Shown {
+                    id: *t,
+                    state: Arc::clone(h.state()),
+                })
+            })
+            .collect();
+        let _ = c.link.out.send(Outgoing::Show(shown));
+        c.visible = visible;
+        self.poll_busy(w);
+    }
+
+    /// Sends `ForegroundBusy` for client `w`'s visible terminals whose state
+    /// changed (or was never sent).
+    fn poll_busy(&mut self, w: WindowId) {
+        let Some(c) = self.clients.get_mut(&w) else {
+            return;
+        };
+        for t in &c.visible {
+            let Some(h) = self.terms.get(t) else {
+                continue;
+            };
+            let busy = !h.foreground_is_shell();
+            if c.busy.insert(*t, busy) != Some(busy) {
+                let msg = ServerMsg::ForegroundBusy {
+                    term: (*t).into(),
+                    busy,
+                };
+                let _ = c.link.out.send(Outgoing::Msg(msg));
+            }
+        }
+        let terms = &c.terms;
+        c.busy.retain(|t, _| terms.contains(t));
+    }
+
+    fn poll_busy_all(&mut self) {
+        let windows: Vec<WindowId> = self.clients.keys().copied().collect();
+        for w in windows {
+            self.poll_busy(w);
+        }
+    }
+
+    fn send(&self, w: WindowId, msg: ServerMsg) {
+        if let Some(c) = self.clients.get(&w) {
+            let _ = c.link.out.send(Outgoing::Msg(msg));
+        }
+    }
+
+    fn broadcast(&self, msg: &ServerMsg) {
+        for c in self.clients.values() {
+            let _ = c.link.out.send(Outgoing::Msg(msg.clone()));
+        }
+    }
+}

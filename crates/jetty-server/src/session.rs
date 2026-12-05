@@ -1,0 +1,381 @@
+//! A client's session thread: owns its [`PushPacer`] and every write to its
+//! socket.
+//!
+//! It sleeps until one of: a router message, pacing feedback from the reader,
+//! a damage wake-up, or the pacer's deadline. When the pacer allows a push it
+//! snapshots each dirty visible terminal under that terminal's lock, encodes
+//! the rows outside the lock and writes one `TermUpdate` per terminal. All
+//! updates of one push share a `seq`; the pacer counts the push once.
+//!
+//! A stuck client stalls only this thread: the router and the PTY readers
+//! never wait for it. Conversely, a terminal whose PTY reader holds its lock
+//! for a long batch does not hold up this client's other messages: the lock
+//! is awaited in short slices, writing queued router messages in between.
+
+use std::io;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use crossbeam_channel::{Receiver, RecvError, select};
+use jetty_core::{PushPacer, TerminalId, WindowId};
+use jetty_protocol::{EncodedRow, RowBuilder, ServerMsg, TermUpdate, write_msg};
+use jetty_term::{DamageKind, RawRows, TermState, encode_rows};
+use parking_lot::Mutex;
+use parking_lot::MutexGuard;
+
+use crate::client::{Control, Outgoing, SharedStream, Shown};
+use crate::damage::ClientDamage;
+
+/// How long one attempt to take a terminal lock waits before queued router
+/// messages are written.
+const LOCK_SLICE: Duration = Duration::from_millis(1);
+
+/// A terminal this client currently shows.
+struct Visible {
+    id: TerminalId,
+    state: Arc<Mutex<TermState>>,
+    /// The next update must carry every row (newly shown, or an update was
+    /// dropped).
+    needs_full: bool,
+}
+
+/// Buffers reused by every push (no per-push allocation once grown, apart
+/// from the encoded rows themselves).
+struct Scratch {
+    rows: Vec<u16>,
+    raw: RawRows,
+    builder: RowBuilder,
+    encoded: Vec<EncodedRow>,
+}
+
+enum Event {
+    Out(Result<Outgoing, RecvError>),
+    Ctl(Result<Control, RecvError>),
+    Wake,
+    Timeout,
+}
+
+pub(crate) struct Session {
+    window: WindowId,
+    stream: SharedStream,
+    out: Receiver<Outgoing>,
+    ctl: Receiver<Control>,
+    wake: Receiver<()>,
+    damage: Arc<ClientDamage>,
+    /// Pacer time is measured from here (server start).
+    epoch: Instant,
+    pacer: PushPacer,
+    seq: u64,
+    visible: Vec<Visible>,
+    /// Visible terminals with damage not yet pushed.
+    pending: Vec<TerminalId>,
+    /// Visibility changes received in the middle of a push, applied after it.
+    deferred: Vec<Vec<Shown>>,
+    scratch: Scratch,
+}
+
+impl Session {
+    pub(crate) fn new(
+        window: WindowId,
+        stream: SharedStream,
+        out: Receiver<Outgoing>,
+        ctl: Receiver<Control>,
+        wake: Receiver<()>,
+        damage: Arc<ClientDamage>,
+        epoch: Instant,
+    ) -> Self {
+        Self {
+            window,
+            stream,
+            out,
+            ctl,
+            wake,
+            damage,
+            epoch,
+            pacer: PushPacer::new(),
+            seq: 0,
+            visible: Vec::new(),
+            pending: Vec::new(),
+            deferred: Vec::new(),
+            scratch: Scratch {
+                rows: Vec::new(),
+                raw: RawRows::new(),
+                builder: RowBuilder::new(),
+                encoded: Vec::new(),
+            },
+        }
+    }
+
+    /// Runs until the reader or the router lets go of this client, or a write
+    /// fails. Dropping the session (also on panic) shuts the socket down, so
+    /// the reader ends and the router forgets the client.
+    pub(crate) fn run(mut self) {
+        let _span = tracing::info_span!("client", window = self.window.get()).entered();
+        loop {
+            for list in std::mem::take(&mut self.deferred) {
+                self.show(list);
+            }
+            self.collect_damage();
+            let now = self.epoch.elapsed();
+            let wait = self.wait_time(now);
+            let result = if wait == Some(Duration::ZERO) {
+                self.push(now)
+            } else {
+                match self.next_event(wait) {
+                    Event::Out(Ok(Outgoing::Msg(m))) => write_or_drop(&mut self.stream, &m),
+                    Event::Out(Ok(Outgoing::Show(list))) => {
+                        self.show(list);
+                        Ok(())
+                    }
+                    Event::Ctl(Ok(Control::Pace(hz))) => {
+                        self.pacer.set_refresh_hz(hz);
+                        Ok(())
+                    }
+                    Event::Ctl(Ok(Control::FrameDone { seq, draw_ms })) => {
+                        self.pacer.frame_done(seq, draw_ms);
+                        Ok(())
+                    }
+                    Event::Out(Err(RecvError)) | Event::Ctl(Err(RecvError)) => break,
+                    Event::Wake | Event::Timeout => Ok(()),
+                }
+            };
+            if let Err(e) = result {
+                tracing::debug!(error = %e, "client write failed");
+                break;
+            }
+        }
+        tracing::debug!("session ended");
+    }
+
+    /// Moves new damage into `pending`, keeping only visible terminals.
+    fn collect_damage(&mut self) {
+        self.damage.take_into(&mut self.pending);
+        let visible = &self.visible;
+        self.pending.retain(|t| visible.iter().any(|v| v.id == *t));
+    }
+
+    /// How long to sleep: `None` without a deadline (nothing to push, the
+    /// credit window is full, or the deadline overflowed), `Some(ZERO)` to
+    /// push right now.
+    fn wait_time(&self, now: Duration) -> Option<Duration> {
+        if self.pending.is_empty() {
+            return None;
+        }
+        match self.pacer.ready_at(now) {
+            Some(at) if at != Duration::MAX => Some(at.saturating_sub(now)),
+            _ => None,
+        }
+    }
+
+    fn next_event(&self, wait: Option<Duration>) -> Event {
+        if let Some(d) = wait {
+            select! {
+                recv(self.out) -> m => Event::Out(m),
+                recv(self.ctl) -> m => Event::Ctl(m),
+                recv(self.wake) -> _ => Event::Wake,
+                default(d) => Event::Timeout,
+            }
+        } else {
+            select! {
+                recv(self.out) -> m => Event::Out(m),
+                recv(self.ctl) -> m => Event::Ctl(m),
+                recv(self.wake) -> _ => Event::Wake,
+            }
+        }
+    }
+
+    /// Replaces the visible set; newly visible terminals get a full update.
+    fn show(&mut self, list: Vec<Shown>) {
+        let old = std::mem::take(&mut self.visible);
+        for s in list {
+            let before = old.iter().find(|v| v.id == s.id);
+            if before.is_none() && !self.pending.contains(&s.id) {
+                self.pending.push(s.id);
+            }
+            self.visible.push(Visible {
+                id: s.id,
+                state: s.state,
+                needs_full: before.is_none_or(|v| v.needs_full),
+            });
+        }
+        let visible = &self.visible;
+        self.pending.retain(|t| visible.iter().any(|v| v.id == *t));
+    }
+
+    /// Pushes every pending terminal as one paced batch sharing `seq`.
+    fn push(&mut self, now: Duration) -> io::Result<()> {
+        let seq = self.seq + 1;
+        let mut sent = false;
+        let mut result = Ok(());
+        let mut pending = std::mem::take(&mut self.pending);
+        for id in pending.drain(..) {
+            let Some(v) = self.visible.iter_mut().find(|v| v.id == id) else {
+                continue;
+            };
+            let guard =
+                match lock_responsive(&v.state, &mut self.stream, &self.out, &mut self.deferred) {
+                    Ok(g) => g,
+                    Err(e) => {
+                        result = Err(e);
+                        break;
+                    }
+                };
+            let Some(update) = snapshot(guard, v.id, &mut v.needs_full, seq, &mut self.scratch)
+            else {
+                continue;
+            };
+            let msg = ServerMsg::TermUpdate(update);
+            let written = write_msg(&mut self.stream, &msg);
+            if let ServerMsg::TermUpdate(u) = msg {
+                // Keep the row buffer for the next push.
+                self.scratch.encoded = u.changed;
+            }
+            match written {
+                Ok(()) => sent = true,
+                Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                    // Too large to frame: never fatal. The terminal's damage
+                    // is already consumed, so its next update is full.
+                    tracing::warn!(terminal = id.get(), error = %e, "update dropped");
+                    v.needs_full = true;
+                }
+                Err(e) => {
+                    result = Err(e);
+                    break;
+                }
+            }
+        }
+        pending.clear();
+        self.pending = pending;
+        if sent {
+            self.seq = seq;
+            self.pacer.pushed(seq, now);
+        }
+        result
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.stream.shutdown();
+    }
+}
+
+/// Writes a non-update message. One too large to frame is logged and
+/// dropped; other errors end the session.
+fn write_or_drop(stream: &mut SharedStream, msg: &ServerMsg) -> io::Result<()> {
+    match write_msg(stream, msg) {
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+            tracing::warn!(error = %e, "message dropped");
+            Ok(())
+        }
+        r => r,
+    }
+}
+
+/// Locks `state`, writing queued router messages while waiting: a PTY reader
+/// feeding a large batch must not delay workspace views or replies.
+/// Visibility changes are queued in `deferred` for after the current push.
+fn lock_responsive<'a>(
+    state: &'a Mutex<TermState>,
+    stream: &mut SharedStream,
+    out: &Receiver<Outgoing>,
+    deferred: &mut Vec<Vec<Shown>>,
+) -> io::Result<MutexGuard<'a, TermState>> {
+    loop {
+        if let Some(guard) = state.try_lock_for(LOCK_SLICE) {
+            return Ok(guard);
+        }
+        while let Ok(m) = out.try_recv() {
+            match m {
+                Outgoing::Msg(m) => write_or_drop(stream, &m)?,
+                Outgoing::Show(list) => deferred.push(list),
+            }
+        }
+    }
+}
+
+/// Takes the terminal's damage and copies the changed rows under its lock
+/// (`st`), then encodes them outside it. `None` if nothing changed.
+fn snapshot(
+    mut st: MutexGuard<'_, TermState>,
+    id: TerminalId,
+    needs_full: &mut bool,
+    seq: u64,
+    s: &mut Scratch,
+) -> Option<TermUpdate> {
+    let mut u = TermUpdate::default();
+    let kind = st.take_damage(&mut s.rows);
+    let (cols, rows) = st.size();
+    if *needs_full {
+        s.rows.clear();
+        s.rows.extend(0..rows);
+    } else if kind == DamageKind::None {
+        return None;
+    }
+    u.full = *needs_full || kind == DamageKind::Full;
+    st.snapshot_rows(&s.rows, &mut s.raw);
+    u.cols = cols;
+    u.rows = rows;
+    u.cursor = st.cursor();
+    u.modes = st.modes();
+    u.display_offset = st.display_offset();
+    u.history = st.history();
+    drop(st);
+    *needs_full = false;
+    s.encoded.clear();
+    encode_rows(&s.raw, &mut s.builder, &mut s.encoded);
+    u.term = id.into();
+    u.seq = seq;
+    u.changed = std::mem::take(&mut s.encoded);
+    Some(u)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossbeam_channel::{bounded, unbounded};
+    use jetty_platform::{accept, connect_at, listen_at, set_read_timeout};
+    use jetty_protocol::FrameReader;
+
+    #[test]
+    fn queued_messages_are_written_while_waiting_for_a_terminal_lock() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("s.sock");
+        let listener = listen_at(&path).expect("listen");
+        let peer = connect_at(&path).expect("connect");
+        set_read_timeout(&peer, Some(Duration::from_secs(5))).expect("timeout");
+        let mut stream = SharedStream::new(accept(&listener).expect("accept"));
+
+        let state = Mutex::new(TermState::new(80, 24, 0));
+        let (out_tx, out_rx) = unbounded();
+        out_tx.send(Outgoing::Show(Vec::new())).expect("queue show");
+        out_tx
+            .send(Outgoing::Msg(ServerMsg::Notice { text: "hi".into() }))
+            .expect("queue msg");
+        let (locked_tx, locked_rx) = bounded(0);
+        let (release_tx, release_rx) = bounded::<()>(0);
+        let mut deferred = Vec::new();
+
+        std::thread::scope(|s| {
+            // Stands in for a PTY reader holding the lock through a long batch.
+            s.spawn(|| {
+                let _guard = state.lock();
+                locked_tx.send(()).expect("signal locked");
+                release_rx.recv().expect("wait for release");
+            });
+            locked_rx.recv().expect("lock taken");
+            let waiter =
+                s.spawn(|| lock_responsive(&state, &mut stream, &out_rx, &mut deferred).is_ok());
+            // The Notice must arrive while the lock is still held elsewhere.
+            // Release before asserting so a regression fails, not hangs.
+            let got = FrameReader::new(&peer).read_msg::<ServerMsg>();
+            release_tx.send(()).expect("release");
+            assert!(waiter.join().expect("waiter"));
+            match got {
+                Ok(Some(ServerMsg::Notice { text })) => assert_eq!(text, "hi"),
+                other => panic!("expected the queued Notice while locked, got {other:?}"),
+            }
+        });
+        assert_eq!(deferred.len(), 1, "Show is deferred, not applied mid-push");
+    }
+}

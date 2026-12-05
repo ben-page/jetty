@@ -45,6 +45,16 @@ fn term_state_is_send() {
 }
 
 #[test]
+fn size_reports_cols_and_rows() {
+    let mut t = TermState::new(80, 24, 100);
+    assert_eq!(t.size(), (80, 24));
+    t.resize(100, 30);
+    assert_eq!(t.size(), (100, 30));
+    t.resize(0, 0);
+    assert_eq!(t.size(), (1, 1));
+}
+
+#[test]
 fn feed_text_damages_row_0() {
     let mut t = term();
     let mut rows = Vec::new();

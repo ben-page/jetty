@@ -1,0 +1,97 @@
+//! Recently closed, reopening, quitting and server exit.
+
+mod common;
+
+use common::{TestServer, attach, canonical_tempdir, leaves};
+use jetty_protocol::{ClientMsg, SessionView};
+
+fn closed_with_title<'a>(
+    closed: Option<&'a Vec<SessionView>>,
+    title: &str,
+) -> Option<&'a SessionView> {
+    closed.and_then(|v| v.iter().find(|s| s.title == title))
+}
+
+#[test]
+fn close_tab_records_recently_closed_and_survives_restart() {
+    let state = tempfile::tempdir().expect("state dir");
+    let mut server = TestServer::start_with_state(state.path());
+    let (mut c, _) = attach(&server);
+    c.send(&ClientMsg::NewTab { cwd_from: None });
+    let ws = c.wait_workspace(|w| w.tabs.len() == 2);
+    let t2 = leaves(&ws.tabs[1])[0];
+    c.type_str(t2, "printf '\\033]2;keep-%s\\007' $((1+1))\n");
+    let ws = c.wait_workspace(|w| w.tabs.len() == 2 && w.tabs[1].title == "keep-2");
+
+    c.send(&ClientMsg::CloseTab { tab: ws.tabs[1].id });
+    c.wait_until("closed session", |c| {
+        closed_with_title(c.closed.as_ref(), "keep-2").is_some()
+    });
+    c.send(&ClientMsg::QuitAll);
+    c.wait_eof();
+    server.wait_exit();
+
+    let restarted = TestServer::start_with_state(state.path());
+    let mut c = restarted.connect();
+    c.wait_until("closed sessions after restart", |c| {
+        closed_with_title(c.closed.as_ref(), "keep-2").is_some()
+    });
+}
+
+#[test]
+fn reopen_closed_starts_in_cwd() {
+    let server = TestServer::start();
+    let (mut c, _) = attach(&server);
+    let (_dir, path) = canonical_tempdir();
+    c.send(&ClientMsg::NewTab { cwd_from: None });
+    let ws = c.wait_workspace(|w| w.tabs.len() == 2);
+    let t2 = leaves(&ws.tabs[1])[0];
+    c.type_str(
+        t2,
+        &format!(
+            "cd '{path}' && printf '\\033]7;file://localhost%s\\007' \"$PWD\"; printf '\\033]2;rc-%s\\007' $((2+3))\n"
+        ),
+    );
+    let ws = c.wait_workspace(|w| w.tabs.len() == 2 && w.tabs[1].title == "rc-5");
+
+    c.send(&ClientMsg::CloseTab { tab: ws.tabs[1].id });
+    c.wait_until("closed session", |c| {
+        closed_with_title(c.closed.as_ref(), "rc-5").is_some()
+    });
+    let rec = closed_with_title(c.closed.as_ref(), "rc-5")
+        .expect("record")
+        .clone();
+    assert_eq!(rec.cwd.as_deref(), Some(path.as_str()));
+
+    c.send(&ClientMsg::ReopenClosed { session: rec.id });
+    let ws = c.wait_workspace(|w| w.tabs.len() == 2);
+    let t3 = leaves(&ws.tabs[1])[0];
+    assert_ne!(t3, t2);
+    c.type_str(t3, "pwd\n");
+    c.wait_screen(t3, &path);
+    c.wait_until("record consumed", |c| {
+        closed_with_title(c.closed.as_ref(), "rc-5").is_none()
+    });
+}
+
+#[test]
+fn quit_all_ends_server() {
+    let mut server = TestServer::start();
+    let (mut c, _) = attach(&server);
+    let (mut other, _) = attach(&server);
+    c.send(&ClientMsg::QuitAll);
+    c.wait_eof();
+    other.wait_eof();
+    server.wait_exit();
+    assert!(!server.sock.exists(), "socket file removed on exit");
+}
+
+#[test]
+fn server_exits_when_no_terminals_and_no_clients() {
+    let mut server = TestServer::start();
+    let (mut c, t) = attach(&server);
+    c.type_str(t, "exit\n");
+    // The last terminal ended: its window closes, then the server exits.
+    c.wait_eof();
+    server.wait_exit();
+}

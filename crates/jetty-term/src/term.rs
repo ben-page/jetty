@@ -163,6 +163,15 @@ impl TermState {
         self.full = true;
     }
 
+    /// The viewport size as `(cols, rows)`.
+    #[must_use]
+    pub fn size(&self) -> (u16, u16) {
+        (
+            u16::try_from(self.term.columns()).unwrap_or(u16::MAX),
+            u16::try_from(self.term.screen_lines()).unwrap_or(u16::MAX),
+        )
+    }
+
     /// Scrolls the viewport; positive moves back into history.
     pub fn scroll(&mut self, delta: i32) {
         self.scroll_by(Scroll::Delta(delta));

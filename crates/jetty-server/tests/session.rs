@@ -1,0 +1,175 @@
+//! Attach, input, detach/reattach and workspace views over a real socket.
+
+mod common;
+
+use common::{TestServer, active_terms, attach, canonical_tempdir, leaves};
+use jetty_protocol::{ClientMsg, LayoutNode, SplitDir, TabId, TerminalId};
+
+#[test]
+fn attach_gets_workspace_and_full_update() {
+    let server = TestServer::start();
+    let mut c = server.connect();
+    let ws = c.wait_workspace(|w| w.tabs.len() == 1);
+    assert_eq!(ws.name, "workspace-1");
+    assert_eq!(ws.active_tab, 0);
+    let t = active_terms(&ws);
+    assert_eq!(t.len(), 1);
+    let (_, u) = c.wait_update(t[0], |_| true);
+    assert!(u.full, "the first update of a newly shown terminal is full");
+    assert_eq!((u.cols, u.rows), (80, 24));
+    assert_eq!(u.changed.len(), 24);
+    c.wait_until("closed sessions", |c| c.closed.is_some());
+}
+
+#[test]
+fn input_is_echoed() {
+    let server = TestServer::start();
+    let (mut c, t) = attach(&server);
+    // The typed line shows `$((6*7))`; only the shell's output shows 42.
+    c.type_str(t, "echo $((6*7))\n");
+    c.wait_screen(t, "42");
+}
+
+#[test]
+fn detach_and_reattach_keeps_terminals_running() {
+    let server = TestServer::start();
+    let (mut c1, t) = attach(&server);
+    let ws1 = c1.workspace.clone().expect("workspace");
+    c1.type_str(t, "MARK=$((1000+234)); echo ok$((1+1))\n");
+    c1.wait_screen(t, "ok2");
+    c1.send(&ClientMsg::Detach);
+    c1.wait_eof();
+
+    let mut c2 = server.connect();
+    let ws2 = c2.wait_workspace(|w| !w.tabs.is_empty());
+    assert_eq!(ws2.id, ws1.id, "reattached to the detached workspace");
+    assert_eq!(active_terms(&ws2), vec![t]);
+    c2.type_str(t, "echo M$MARK\n");
+    c2.wait_screen(t, "M1234");
+}
+
+#[test]
+fn second_client_gets_separate_workspace() {
+    let server = TestServer::start();
+    let (mut c1, t1) = attach(&server);
+    let (mut c2, t2) = attach(&server);
+    let w1 = c1.workspace.clone().expect("ws1");
+    let w2 = c2.workspace.clone().expect("ws2");
+    assert_ne!(w1.id, w2.id);
+    assert_eq!(w1.name, "workspace-1");
+    assert_eq!(w2.name, "workspace-2");
+    assert_ne!(t1, t2);
+    // Each client sees only its own terminal.
+    c1.type_str(t1, "echo one$((0+1))\n");
+    c1.wait_screen(t1, "one1");
+    c2.type_str(t2, "echo two$((1+1))\n");
+    c2.wait_screen(t2, "two2");
+    assert_eq!(c1.screen_text(t2), "");
+}
+
+#[test]
+fn new_tab_split_close_reflected_in_workspace_view() {
+    let server = TestServer::start();
+    let (mut c, _) = attach(&server);
+
+    c.send(&ClientMsg::NewTab { cwd_from: None });
+    let ws = c.wait_workspace(|w| w.tabs.len() == 2);
+    assert_eq!(ws.active_tab, 1, "a new tab becomes active");
+    let t2 = leaves(&ws.tabs[1])[0];
+
+    c.send(&ClientMsg::Split {
+        term: TerminalId::from(t2),
+        dir: SplitDir::Right,
+    });
+    let ws = c.wait_workspace(|w| w.tabs.len() == 2 && leaves(&w.tabs[1]).len() == 2);
+    assert!(matches!(
+        ws.tabs[1].layout.nodes[0],
+        LayoutNode::Split {
+            dir: SplitDir::Right,
+            ..
+        }
+    ));
+    let new = leaves(&ws.tabs[1])[1];
+    assert_eq!(ws.tabs[1].focused.0, new, "the new pane takes focus");
+
+    c.send(&ClientMsg::CloseTerminal {
+        term: TerminalId::from(new),
+    });
+    let ws = c.wait_workspace(|w| w.tabs.len() == 2 && leaves(&w.tabs[1]).len() == 1);
+    assert_eq!(leaves(&ws.tabs[1]), vec![t2]);
+
+    let tab: TabId = ws.tabs[1].id;
+    c.send(&ClientMsg::CloseTab { tab });
+    let ws = c.wait_workspace(|w| w.tabs.len() == 1);
+    assert_eq!(ws.active_tab, 0);
+}
+
+#[test]
+fn title_and_cwd_propagate() {
+    let server = TestServer::start();
+    let (mut c, t) = attach(&server);
+    let (_dir, path) = canonical_tempdir();
+    c.type_str(
+        t,
+        &format!(
+            "printf '\\033]7;file://localhost%s\\007' '{path}'; printf '\\033]2;jt-%s\\007' $((40+2))\n"
+        ),
+    );
+    c.wait_workspace(|w| w.tabs[0].title == "jt-42");
+
+    // The cwd reported by OSC 7 is inherited by a new tab.
+    c.send(&ClientMsg::NewTab {
+        cwd_from: Some(TerminalId::from(t)),
+    });
+    let ws = c.wait_workspace(|w| w.tabs.len() == 2);
+    let t2 = leaves(&ws.tabs[1])[0];
+    c.type_str(t2, "pwd\n");
+    c.wait_screen(t2, &path);
+    assert!(c.notices.is_empty(), "unexpected notices: {:?}", c.notices);
+}
+
+#[test]
+fn switching_tab_sends_full_update_for_newly_visible_terminals() {
+    let server = TestServer::start();
+    let (mut c, t1) = attach(&server);
+    c.type_str(t1, "echo first$((1+1))\n");
+    c.wait_screen(t1, "first2");
+    c.send(&ClientMsg::NewTab { cwd_from: None });
+    c.wait_workspace(|w| w.tabs.len() == 2 && w.active_tab == 1);
+
+    // t1 is hidden and idle: its emulator has no damage, yet showing it again
+    // must resend every row.
+    c.send(&ClientMsg::SelectTab { index: 0 });
+    let (_, u) = c.wait_update(t1, |_| true);
+    assert!(u.full);
+    assert_eq!(u.changed.len(), usize::from(u.rows));
+    assert!(c.screen_text(t1).contains("first2"));
+}
+
+#[test]
+fn foreground_busy_reported_on_change() {
+    let server = TestServer::start();
+    let (mut c, t) = attach(&server);
+    c.wait_until("initial busy state", |c| c.busy.get(&t) == Some(&false));
+    c.type_str(t, "sleep 30\n");
+    c.wait_until("busy", |c| c.busy.get(&t) == Some(&true));
+    c.type_str(t, "\x03");
+    c.wait_until("idle again", |c| c.busy.get(&t) == Some(&false));
+}
+
+#[test]
+fn select_text_returns_the_text() {
+    let server = TestServer::start();
+    let (mut c, t) = attach(&server);
+    c.type_str(t, "echo sel$((5*5))\n");
+    c.wait_screen(t, "sel25");
+    c.send(&ClientMsg::SelectText {
+        term: TerminalId::from(t),
+        start: (0, 0),
+        end: (23, 79),
+        block: false,
+    });
+    c.wait_until("selected text", |c| {
+        c.selected.as_deref().is_some_and(|s| s.contains("sel25"))
+    });
+}

@@ -18,5 +18,11 @@ pub use proc::{
     poll_pty_and_child, poll_readable, proc_cwd,
 };
 pub use socket::{
-    ServerLock, connect, connect_at, listen, listen_at, lock_server, own_euid, peer_is_us,
+    ServerLock, accept, connect, connect_at, listen, listen_at, lock_server, own_euid, peer_is_us,
+    set_read_timeout, shutdown_listener, shutdown_stream,
 };
+
+/// The server's listening socket and a connected byte stream. Re-exported so
+/// other crates need no direct dependency on the transport crate; `&Stream`
+/// implements `Read` and `Write`.
+pub use interprocess::local_socket::{Listener, Stream};

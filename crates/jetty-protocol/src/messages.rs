@@ -391,7 +391,8 @@ pub enum ClientMsg {
         /// Bytes to write to the PTY.
         bytes: Vec<u8>,
     },
-    /// Text to paste (the server applies bracketed-paste framing).
+    /// Text to paste, already framed by the client (bracketed when the
+    /// terminal enabled bracketed paste); the server writes it as given.
     Paste {
         /// Target terminal.
         term: TerminalId,
