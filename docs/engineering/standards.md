@@ -180,5 +180,4 @@ A new crate needs a reason that its neighbors can't absorb. Prefer a module insi
 
 - Async runtime in the server (threads + channels vs. tokio): decide in the server-core plan.
 - Project name and crate prefix.
-- Final IPC crate and wire encoding: decide from spike results.
-- Toolkit confirmation (ADR-0002 is provisional until the spike).
+- Wire message shape (cell diffs, pull pacing) and whether to keep postcard: decide in the server-core plan. The IPC crate is settled: `interprocess` (ADR-0009).
