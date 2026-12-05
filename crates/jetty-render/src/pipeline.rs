@@ -1,0 +1,564 @@
+//! wgpu glue: the shared pipeline and atlas texture ([`RenderShared`]), per-terminal instance
+//! buffers ([`GridRenderer`]) and the egui paint callback ([`TermCallback`]).
+//!
+//! # Threading and ownership contract
+//!
+//! Everything here runs on the UI thread. The window's [`RenderResources`] lives in egui-wgpu's
+//! `CallbackResources` (inside `RenderState::renderer`'s lock). Each frame the app:
+//! 1. applies server updates to its own [`GridView`]s *in place* (no clone of the cells);
+//! 2. locks `render_state.renderer.write()`, takes `RenderResources`, and calls
+//!    [`RenderResources::prepare`] for each visible terminal, which rebuilds and uploads only
+//!    the `dirty_rows` (everything on resize, viewport change, atlas eviction, color or font
+//!    change) plus new atlas sub-rects, then drains `dirty_rows`;
+//! 3. adds `egui_wgpu::Callback::new_paint_callback(rect, TermCallback { term })`.
+//!
+//! [`TermCallback::paint`] runs later under egui-wgpu's read lock and only issues draw calls.
+//! egui sets the viewport to the callback rect, so the `viewport_px` passed to `prepare` must be
+//! that rect's size in physical pixels.
+
+use crate::atlas::{Atlas, Rect};
+use crate::color::Palette;
+use crate::grid::{GridView, Instance, RowCtx, SLOTS_PER_CELL, build_row, cursor_instance};
+use bytemuck::{Pod, Zeroable};
+use egui_wgpu::wgpu;
+use jetty_config::{ColorScheme, FontSettings};
+use jetty_protocol::{TerminalId, flags};
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+const INSTANCE_SIZE: u64 = std::mem::size_of::<Instance>() as u64;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Uniforms {
+    viewport: [f32; 2],
+    _pad: [f32; 2],
+}
+
+/// CPU-side timings and counts for one `prepare` call.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PrepareStats {
+    /// Rows whose instances were rebuilt.
+    pub rows_rebuilt: u32,
+    /// Glyphs newly rasterized into the atlas.
+    pub glyphs_rasterized: u32,
+    /// Time spent in `prepare`.
+    pub elapsed: Duration,
+}
+
+/// State shared by every terminal of one window: pipeline, sampler, atlas texture and CPU atlas.
+pub struct RenderShared {
+    pipeline: wgpu::RenderPipeline,
+    uniform_bgl: wgpu::BindGroupLayout,
+    atlas_bgl: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    texture: wgpu::Texture,
+    atlas_bg: wgpu::BindGroup,
+    atlas: Atlas,
+    palette: Palette,
+    color_epoch: u64,
+    pending: Vec<Rect>,
+}
+
+fn bgl_entry(
+    binding: u32,
+    vis: wgpu::ShaderStages,
+    ty: wgpu::BindingType,
+) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: vis,
+        ty,
+        count: None,
+    }
+}
+
+impl RenderShared {
+    /// Builds the pipeline for `format` and an atlas for `fonts`/`emoji_font` at `scale`
+    /// (pixels per point).
+    #[must_use]
+    pub fn new(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        fonts: &FontSettings,
+        emoji_font: &str,
+        colors: &ColorScheme,
+        scale: f32,
+    ) -> Self {
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("jetty_term_shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
+        });
+        let both = wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT;
+        let atlas_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("jetty_atlas_bgl"),
+            entries: &[
+                bgl_entry(
+                    0,
+                    both,
+                    wgpu::BindingType::Texture {
+                        multisampled: false,
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                ),
+                bgl_entry(
+                    1,
+                    wgpu::ShaderStages::FRAGMENT,
+                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                ),
+            ],
+        });
+        let uniform_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("jetty_uniform_bgl"),
+            entries: &[bgl_entry(
+                0,
+                wgpu::ShaderStages::VERTEX,
+                wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+            )],
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("jetty_term_layout"),
+            bind_group_layouts: &[Some(&atlas_bgl), Some(&uniform_bgl)],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("jetty_term_pipeline"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: INSTANCE_SIZE,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Unorm8x4, 4 => Uint32],
+                })],
+            },
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("jetty_atlas_sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let mut atlas = Atlas::new(fonts, emoji_font, scale);
+        let _ = atlas.sheet.take_resized();
+        let (texture, atlas_bg) =
+            Self::make_texture(device, &atlas_bgl, &sampler, atlas.sheet.size);
+        Self {
+            pipeline,
+            uniform_bgl,
+            atlas_bgl,
+            sampler,
+            texture,
+            atlas_bg,
+            atlas,
+            palette: Palette::new(colors),
+            color_epoch: 0,
+            pending: Vec::new(),
+        }
+    }
+
+    fn make_texture(
+        device: &wgpu::Device,
+        bgl: &wgpu::BindGroupLayout,
+        sampler: &wgpu::Sampler,
+        size: u32,
+    ) -> (wgpu::Texture, wgpu::BindGroup) {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("jetty_atlas"),
+            size: wgpu::Extent3d {
+                width: size,
+                height: size,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("jetty_atlas_bg"),
+            layout: bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+            ],
+        });
+        (texture, bg)
+    }
+
+    /// Cell size in physical pixels (whole numbers).
+    #[must_use]
+    pub fn cell_size(&self) -> (f32, f32) {
+        (self.atlas.metrics.w, self.atlas.metrics.h)
+    }
+
+    /// Applies a new color scheme; all grids rebuild on their next `prepare`.
+    pub fn set_colors(&mut self, c: &ColorScheme) {
+        self.palette = Palette::new(c);
+        self.color_epoch += 1;
+    }
+
+    /// Applies a new font/scale (also use on pixels-per-point changes); the cell size may change,
+    /// so re-query [`cell_size`](Self::cell_size) and resize terminals.
+    pub fn set_font(&mut self, f: &FontSettings, scale: f32) {
+        self.atlas.set_font(f, scale);
+    }
+
+    /// Changes when anything cached in instances became invalid.
+    fn epoch(&self) -> u64 {
+        self.atlas.epoch() + self.color_epoch
+    }
+
+    /// Recreates the texture after growth and uploads the dirty sub-rects.
+    fn sync_atlas(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        if self.atlas.sheet.take_resized() {
+            let (t, bg) = Self::make_texture(
+                device,
+                &self.atlas_bgl,
+                &self.sampler,
+                self.atlas.sheet.size,
+            );
+            self.texture = t;
+            self.atlas_bg = bg;
+        }
+        self.atlas.sheet.take_dirty(&mut self.pending);
+        let size = self.atlas.sheet.size;
+        for r in self.pending.drain(..) {
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: r.x,
+                        y: r.y,
+                        z: 0,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                self.atlas.sheet.pixels(),
+                wgpu::TexelCopyBufferLayout {
+                    offset: (u64::from(r.y) * u64::from(size) + u64::from(r.x)) * 4,
+                    bytes_per_row: Some(4 * size),
+                    rows_per_image: None,
+                },
+                wgpu::Extent3d {
+                    width: r.w,
+                    height: r.h,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+    }
+}
+
+/// Per-terminal GPU state: the instance buffer with the fixed slot layout
+/// `[0]` clear, `[1 + 7 * (row * cols + col) ..]` cell slots, last: cursor.
+pub struct GridRenderer {
+    instances: wgpu::Buffer,
+    capacity: u64,
+    uniforms: wgpu::Buffer,
+    uniform_bg: Option<wgpu::BindGroup>,
+    dims: (u16, u16),
+    viewport_px: [f32; 2],
+    seen_epoch: Option<u64>,
+    last_selection: Option<crate::grid::SelRange>,
+    last_cursor: Option<(jetty_protocol::CursorView, bool)>,
+    scratch: Vec<Instance>,
+    count: u32,
+}
+
+fn make_instances(device: &wgpu::Device, count: u64) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("jetty_instances"),
+        size: count * INSTANCE_SIZE,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+impl GridRenderer {
+    /// An empty renderer; buffers grow on the first `prepare`.
+    #[must_use]
+    pub fn new(device: &wgpu::Device) -> Self {
+        Self {
+            instances: make_instances(device, 1),
+            capacity: 1,
+            uniforms: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("jetty_uniforms"),
+                size: std::mem::size_of::<Uniforms>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            uniform_bg: None,
+            dims: (0, 0),
+            viewport_px: [0.0; 2],
+            seen_epoch: None,
+            last_selection: None,
+            last_cursor: None,
+            scratch: Vec::new(),
+            count: 0,
+        }
+    }
+
+    /// Rebuilds and uploads `grid.dirty_rows` (all rows after a resize, viewport change, atlas
+    /// eviction, or color/font change; selection changes mark their own rows), uploads new atlas
+    /// rects, and drains `dirty_rows`. `viewport_px` is the paint rect's size in physical px.
+    pub fn prepare(
+        &mut self,
+        shared: &mut RenderShared,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        grid: &mut GridView,
+        viewport_px: [f32; 2],
+    ) -> PrepareStats {
+        let start = Instant::now();
+        let mut stats = PrepareStats::default();
+        let (cols, rows) = (grid.cols, grid.rows);
+        if cols == 0 || rows == 0 {
+            self.count = 0;
+            grid.dirty_rows.clear();
+            return stats;
+        }
+        let n = u64::from(cols) * u64::from(rows);
+        let total = 2 + n * SLOTS_PER_CELL as u64;
+        let mut full = self.seen_epoch != Some(shared.epoch())
+            || self.dims != (cols, rows)
+            || self.viewport_px.map(f32::to_bits) != viewport_px.map(f32::to_bits);
+        if total > self.capacity {
+            self.capacity = total.next_power_of_two();
+            self.instances = make_instances(device, self.capacity);
+            full = true;
+        }
+        if self.uniform_bg.is_none() {
+            self.uniform_bg = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("jetty_uniform_bg"),
+                layout: &shared.uniform_bgl,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.uniforms.as_entire_binding(),
+                }],
+            }));
+        }
+        if full {
+            self.dims = (cols, rows);
+            self.viewport_px = viewport_px;
+            self.last_cursor = None;
+            queue.write_buffer(
+                &self.uniforms,
+                0,
+                bytemuck::bytes_of(&Uniforms {
+                    viewport: viewport_px,
+                    _pad: [0.0; 2],
+                }),
+            );
+            let bg = shared.palette.background;
+            let clear = Instance {
+                size: viewport_px,
+                color: [bg.0, bg.1, bg.2, 255],
+                ..Instance::default()
+            };
+            queue.write_buffer(&self.instances, 0, bytemuck::bytes_of(&clear));
+            grid.dirty_rows.clear();
+            grid.dirty_rows.extend(0..rows);
+        }
+        if grid.selection != self.last_selection {
+            for s in [self.last_selection, grid.selection].into_iter().flatten() {
+                grid.dirty_rows.extend(s.start.0..=s.end.0.min(rows - 1));
+            }
+            self.last_selection = grid.selection;
+        }
+        grid.dirty_rows.sort_unstable();
+        grid.dirty_rows.dedup();
+
+        let epoch = shared.epoch();
+        self.rebuild_rows(shared, queue, grid, false, &mut stats);
+        if shared.epoch() != epoch {
+            // The atlas was evicted mid-build: rows built earlier point at dead rects.
+            self.rebuild_rows(shared, queue, grid, true, &mut stats);
+        }
+        self.seen_epoch = Some(shared.epoch());
+        grid.dirty_rows.clear();
+
+        let wide = grid.cursor.col < cols
+            && grid.cursor.row < rows
+            && grid.row(grid.cursor.row)[usize::from(grid.cursor.col)]
+                .style
+                .flags
+                & flags::WIDE
+                != 0;
+        if self.last_cursor != Some((grid.cursor, wide)) {
+            self.last_cursor = Some((grid.cursor, wide));
+            let inst = cursor_instance(
+                grid.cursor,
+                cols,
+                rows,
+                wide,
+                &shared.atlas.metrics,
+                &shared.palette,
+            );
+            queue.write_buffer(
+                &self.instances,
+                (1 + n * SLOTS_PER_CELL as u64) * INSTANCE_SIZE,
+                bytemuck::bytes_of(&inst),
+            );
+        }
+        stats.glyphs_rasterized = shared.atlas.take_rasterized();
+        shared.sync_atlas(device, queue);
+        self.count = u32::try_from(total).unwrap_or(u32::MAX);
+        stats.elapsed = start.elapsed();
+        stats
+    }
+
+    fn rebuild_rows(
+        &mut self,
+        shared: &mut RenderShared,
+        queue: &wgpu::Queue,
+        grid: &GridView,
+        all: bool,
+        stats: &mut PrepareStats,
+    ) {
+        let cols = usize::from(grid.cols);
+        let row_slots = cols * SLOTS_PER_CELL;
+        let mut ctx = RowCtx {
+            atlas: &mut shared.atlas,
+            palette: &shared.palette,
+        };
+        let list: &mut dyn Iterator<Item = u16> = if all {
+            &mut (0..grid.rows)
+        } else {
+            &mut grid.dirty_rows.iter().copied()
+        };
+        for r in list {
+            if r >= grid.rows {
+                continue;
+            }
+            self.scratch.clear();
+            let sel = grid.selection.and_then(|s| s.cols_on_row(r, grid.cols));
+            build_row(&mut ctx, grid.row(r), r, sel, &mut self.scratch);
+            let offset = (1 + usize::from(r) * row_slots) as u64 * INSTANCE_SIZE;
+            queue.write_buffer(&self.instances, offset, bytemuck::cast_slice(&self.scratch));
+            stats.rows_rebuilt += 1;
+        }
+    }
+
+    /// Draws the grid into the egui pass.
+    pub fn paint(&self, shared: &RenderShared, pass: &mut wgpu::RenderPass<'static>) {
+        let Some(uniform_bg) = &self.uniform_bg else {
+            return;
+        };
+        if self.count == 0 {
+            return;
+        }
+        pass.set_pipeline(&shared.pipeline);
+        pass.set_bind_group(0, &shared.atlas_bg, &[]);
+        pass.set_bind_group(1, uniform_bg, &[]);
+        pass.set_vertex_buffer(
+            0,
+            self.instances
+                .slice(..u64::from(self.count) * INSTANCE_SIZE),
+        );
+        pass.draw(0..4, 0..self.count);
+    }
+}
+
+/// What the app stores in egui-wgpu's `CallbackResources`: the window's [`RenderShared`] and one
+/// [`GridRenderer`] per terminal.
+pub struct RenderResources {
+    /// Shared pipeline and atlas.
+    pub shared: RenderShared,
+    renderers: HashMap<TerminalId, GridRenderer>,
+}
+
+impl RenderResources {
+    /// Wraps `shared` with no terminals yet.
+    #[must_use]
+    pub fn new(shared: RenderShared) -> Self {
+        Self {
+            shared,
+            renderers: HashMap::new(),
+        }
+    }
+
+    /// Prepares `term`'s renderer (created on first use); see [`GridRenderer::prepare`].
+    pub fn prepare(
+        &mut self,
+        term: TerminalId,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        grid: &mut GridView,
+        viewport_px: [f32; 2],
+    ) -> PrepareStats {
+        let r = self
+            .renderers
+            .entry(term)
+            .or_insert_with(|| GridRenderer::new(device));
+        r.prepare(&mut self.shared, device, queue, grid, viewport_px)
+    }
+
+    /// Drops the GPU state of a closed terminal.
+    pub fn remove(&mut self, term: TerminalId) {
+        self.renderers.remove(&term);
+    }
+}
+
+/// Paint callback for one terminal; the renderer is looked up in [`RenderResources`].
+pub struct TermCallback {
+    /// Terminal to draw.
+    pub term: TerminalId,
+}
+
+impl egui_wgpu::CallbackTrait for TermCallback {
+    fn paint(
+        &self,
+        _info: egui::PaintCallbackInfo,
+        pass: &mut wgpu::RenderPass<'static>,
+        resources: &egui_wgpu::CallbackResources,
+    ) {
+        if let Some(res) = resources.get::<RenderResources>()
+            && let Some(r) = res.renderers.get(&self.term)
+        {
+            r.paint(&res.shared, pass);
+        }
+    }
+}
+
+impl RenderResources {
+    /// Paints `term` without egui (used by the offscreen smoke test).
+    #[doc(hidden)]
+    pub fn paint_for_test(&self, term: TerminalId, pass: &mut wgpu::RenderPass<'static>) {
+        if let Some(r) = self.renderers.get(&term) {
+            r.paint(&self.shared, pass);
+        }
+    }
+}

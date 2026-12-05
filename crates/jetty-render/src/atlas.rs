@@ -1,0 +1,512 @@
+//! Glyph atlas: a CPU-side RGBA sheet that starts at 512x512 and doubles up to 4096x4096, a
+//! shaping/rasterizing front end built on cosmic-text, and dirty-rect tracking so the GPU copy
+//! is updated with sub-rectangle uploads only.
+//!
+//! [`Sheet`] (packing, growth, dirty rects, eviction) is pure and unit-tested. [`Atlas`] adds the
+//! font machinery (needs system fonts, so it is exercised by the app/screenshot checks).
+//!
+//! Growth keeps every glyph's pixel position, so cached glyph rects stay valid (instances store
+//! texel coordinates; the shader normalizes by the texture size). When the sheet is full at the
+//! maximum size it is **evicted**: cleared, the glyph cache dropped and [`Atlas::epoch`] bumped,
+//! so every grid rebuilds its instances. This never panics; a glyph larger than the maximum sheet
+//! is simply not drawn.
+
+use crate::emoji::wants_emoji_font;
+use cosmic_text::{
+    Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Style, SwashCache, SwashContent, Weight,
+};
+use jetty_config::FontSettings;
+use std::collections::HashMap;
+
+/// Initial atlas edge in texels.
+pub const INITIAL_SIZE: u32 = 512;
+/// Largest atlas edge in texels.
+pub const MAX_SIZE: u32 = 4096;
+const MAX_DIRTY_RECTS: usize = 32;
+
+/// A texel rectangle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rect {
+    /// Left.
+    pub x: u32,
+    /// Top.
+    pub y: u32,
+    /// Width.
+    pub w: u32,
+    /// Height.
+    pub h: u32,
+}
+
+impl Rect {
+    fn union(self, o: Rect) -> Rect {
+        let (x0, y0) = (self.x.min(o.x), self.y.min(o.y));
+        let (x1, y1) = (
+            (self.x + self.w).max(o.x + o.w),
+            (self.y + self.h).max(o.y + o.h),
+        );
+        Rect {
+            x: x0,
+            y: y0,
+            w: x1 - x0,
+            h: y1 - y0,
+        }
+    }
+}
+
+/// Shelf-packed RGBA8 sheet with dirty-rect tracking.
+pub struct Sheet {
+    /// Current edge length in texels.
+    pub size: u32,
+    max: u32,
+    pixels: Vec<u8>,
+    pen: (u32, u32),
+    row_h: u32,
+    dirty: Vec<Rect>,
+    resized: bool,
+}
+
+impl Sheet {
+    /// A sheet of `initial` texels per edge that may grow to `max`.
+    #[must_use]
+    pub fn with_limits(initial: u32, max: u32) -> Self {
+        Self {
+            size: initial,
+            max,
+            pixels: vec![0; (initial * initial * 4) as usize],
+            pen: (1, 1),
+            row_h: 0,
+            dirty: Vec::new(),
+            resized: true,
+        }
+    }
+
+    /// Reserves a `w` x `h` rect (1 texel gutter), growing the sheet if needed. `None` when it
+    /// does not fit even at the maximum size: the caller should [`evict`](Self::evict).
+    pub fn alloc(&mut self, w: u32, h: u32) -> Option<Rect> {
+        loop {
+            if let Some(r) = self.try_alloc(w, h) {
+                return Some(r);
+            }
+            if self.size >= self.max {
+                return None;
+            }
+            self.grow();
+        }
+    }
+
+    fn try_alloc(&mut self, w: u32, h: u32) -> Option<Rect> {
+        if w + 2 > self.size || h + 2 > self.size {
+            return None;
+        }
+        let (mut x, mut y) = self.pen;
+        let mut row_h = self.row_h;
+        if x + w + 1 > self.size {
+            x = 1;
+            y += row_h + 1;
+            row_h = 0;
+        }
+        if y + h + 1 > self.size {
+            return None;
+        }
+        self.pen = (x + w + 1, y);
+        self.row_h = row_h.max(h);
+        Some(Rect { x, y, w, h })
+    }
+
+    fn grow(&mut self) {
+        let new = (self.size * 2).min(self.max);
+        let (old, newu) = (self.size as usize, new as usize);
+        let mut pixels = vec![0; newu * newu * 4];
+        for row in 0..old {
+            pixels[row * newu * 4..row * newu * 4 + old * 4]
+                .copy_from_slice(&self.pixels[row * old * 4..(row + 1) * old * 4]);
+        }
+        self.pixels = pixels;
+        self.size = new;
+        self.resized = true;
+        self.dirty.clear();
+        self.dirty.push(self.full());
+    }
+
+    fn full(&self) -> Rect {
+        Rect {
+            x: 0,
+            y: 0,
+            w: self.size,
+            h: self.size,
+        }
+    }
+
+    /// Copies tightly packed RGBA `px` (`r.w * r.h * 4` bytes) into `r` and marks it dirty.
+    pub fn write(&mut self, r: Rect, px: &[u8]) {
+        let stride = self.size as usize * 4;
+        let row_bytes = r.w as usize * 4;
+        for row in 0..r.h as usize {
+            let dst = (r.y as usize + row) * stride + r.x as usize * 4;
+            self.pixels[dst..dst + row_bytes]
+                .copy_from_slice(&px[row * row_bytes..(row + 1) * row_bytes]);
+        }
+        if self.dirty.len() >= MAX_DIRTY_RECTS {
+            let all = self.dirty.drain(..).fold(r, Rect::union);
+            self.dirty.push(all);
+        } else {
+            self.dirty.push(r);
+        }
+    }
+
+    /// One texel (test and debug helper).
+    #[must_use]
+    pub fn pixel(&self, x: u32, y: u32) -> [u8; 4] {
+        let i = (y as usize * self.size as usize + x as usize) * 4;
+        [
+            self.pixels[i],
+            self.pixels[i + 1],
+            self.pixels[i + 2],
+            self.pixels[i + 3],
+        ]
+    }
+
+    /// Texel data, row stride `size * 4`.
+    #[must_use]
+    pub fn pixels(&self) -> &[u8] {
+        &self.pixels
+    }
+
+    /// Moves the pending dirty rects into `out`.
+    pub fn take_dirty(&mut self, out: &mut Vec<Rect>) {
+        out.append(&mut self.dirty);
+    }
+
+    /// True once after creation or growth: the GPU texture must be (re)created at `size`.
+    pub fn take_resized(&mut self) -> bool {
+        std::mem::take(&mut self.resized)
+    }
+
+    /// Clears all packing state and pixels (keeps the current size).
+    pub fn evict(&mut self) {
+        self.pixels.fill(0);
+        self.pen = (1, 1);
+        self.row_h = 0;
+        self.dirty.clear();
+    }
+}
+
+/// Metrics of one cell, in physical pixels (whole numbers).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CellMetrics {
+    /// Cell width.
+    pub w: f32,
+    /// Cell height.
+    pub h: f32,
+    /// Underline/strike thickness.
+    pub line_th: f32,
+    /// Underline top, from the cell top.
+    pub underline_y: f32,
+    /// Strike-through top, from the cell top.
+    pub strike_y: f32,
+}
+
+/// A rasterized glyph: its texel rect and where it sits relative to its cell's top-left.
+#[derive(Clone, Copy, Debug)]
+pub struct GlyphInfo {
+    /// Texels in the sheet.
+    pub src: Rect,
+    /// Offset of the bitmap's top-left from the cell's top-left, in px.
+    pub offset: [f32; 2],
+    /// Color bitmap (emoji, premultiplied RGBA) rather than a coverage mask.
+    pub color: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Slot {
+    Unknown,
+    Blank,
+    Glyph(GlyphInfo),
+}
+
+struct Part {
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+    content: SwashContent,
+    data: Vec<u8>,
+}
+
+/// Shapes and rasterizes cell text into the [`Sheet`], caching by (text, bold, italic).
+pub struct Atlas {
+    fonts: FontSystem,
+    swash: SwashCache,
+    scratch: Buffer,
+    family: Option<String>,
+    emoji: String,
+    px: f32,
+    /// Cell metrics for the current font and scale.
+    pub metrics: CellMetrics,
+    cache: HashMap<String, [Slot; 4]>,
+    /// The packed sheet.
+    pub sheet: Sheet,
+    epoch: u64,
+    tmp: Vec<u8>,
+    rasterized: u32,
+}
+
+impl Atlas {
+    /// Creates an atlas for `font` at `scale` (pixels per point) using `emoji` for emoji.
+    #[must_use]
+    pub fn new(font: &FontSettings, emoji: &str, scale: f32) -> Self {
+        let mut fonts = FontSystem::new();
+        let px = (font.size_px * scale).max(1.0);
+        let scratch = Buffer::new(&mut fonts, Metrics::new(px, (px * 1.3).ceil()));
+        let mut a = Self {
+            fonts,
+            swash: SwashCache::new(),
+            scratch,
+            family: font.family.clone(),
+            emoji: emoji.to_owned(),
+            px,
+            metrics: CellMetrics {
+                w: 1.0,
+                h: 1.0,
+                line_th: 1.0,
+                underline_y: 0.0,
+                strike_y: 0.0,
+            },
+            cache: HashMap::new(),
+            sheet: Sheet::with_limits(INITIAL_SIZE, MAX_SIZE),
+            epoch: 0,
+            tmp: Vec::new(),
+            rasterized: 0,
+        };
+        a.measure();
+        a
+    }
+
+    /// Switches font/scale: drops cached glyphs, re-measures, bumps the epoch.
+    pub fn set_font(&mut self, font: &FontSettings, scale: f32) {
+        self.family.clone_from(&font.family);
+        self.px = (font.size_px * scale).max(1.0);
+        self.clear();
+        self.measure();
+    }
+
+    /// Increments whenever previously returned glyph rects became invalid (eviction or font
+    /// change). Consumers must rebuild their instances when it changes.
+    #[must_use]
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// Glyphs rasterized since the last call.
+    pub fn take_rasterized(&mut self) -> u32 {
+        std::mem::take(&mut self.rasterized)
+    }
+
+    fn clear(&mut self) {
+        self.cache.clear();
+        self.sheet.evict();
+        self.epoch += 1;
+    }
+
+    fn measure(&mut self) {
+        let line = (self.px * 1.3).ceil();
+        self.scratch.set_metrics(Metrics::new(self.px, line));
+        self.scratch.set_size(Some(self.px * 8.0), Some(line * 2.0));
+        let family = self
+            .family
+            .as_deref()
+            .map_or(Family::Monospace, Family::Name);
+        self.scratch
+            .set_text("M", &Attrs::new().family(family), Shaping::Advanced, None);
+        self.scratch.shape_until_scroll(&mut self.fonts, false);
+        let (mut w, mut baseline) = ((self.px * 0.6).ceil(), self.px);
+        if let Some(run) = self.scratch.layout_runs().next() {
+            baseline = run.line_y;
+            if let Some(g) = run.glyphs.first() {
+                w = g.w.ceil().max(1.0);
+            }
+        }
+        let th = (self.px / 14.0).round().max(1.0);
+        self.metrics = CellMetrics {
+            w,
+            h: line,
+            line_th: th,
+            underline_y: (baseline + (line - baseline) * 0.5).round().min(line - th),
+            strike_y: (baseline - self.px * 0.3).round().max(0.0),
+        };
+    }
+
+    /// The glyph for `text` (a cell's base char plus zero-width chars), rasterizing on first
+    /// use. `None` for blank text or a glyph that cannot fit the sheet.
+    pub fn glyph(&mut self, text: &str, bold: bool, italic: bool) -> Option<GlyphInfo> {
+        let v = usize::from(bold) | (usize::from(italic) << 1);
+        if let Some(slots) = self.cache.get(text) {
+            match slots[v] {
+                Slot::Glyph(g) => return Some(g),
+                Slot::Blank => return None,
+                Slot::Unknown => {}
+            }
+        }
+        let slot = self.rasterize(text, bold, italic);
+        self.cache
+            .entry(text.to_owned())
+            .or_insert([Slot::Unknown; 4])[v] = slot;
+        match slot {
+            Slot::Glyph(g) => Some(g),
+            _ => None,
+        }
+    }
+
+    fn rasterize(&mut self, text: &str, bold: bool, italic: bool) -> Slot {
+        if text.chars().all(|c| c.is_whitespace() || c == '\0') {
+            return Slot::Blank;
+        }
+        let family = if wants_emoji_font(text) {
+            Family::Name(&self.emoji)
+        } else {
+            self.family
+                .as_deref()
+                .map_or(Family::Monospace, Family::Name)
+        };
+        let attrs = Attrs::new()
+            .family(family)
+            .weight(if bold { Weight::BOLD } else { Weight::NORMAL })
+            .style(if italic { Style::Italic } else { Style::Normal });
+        self.scratch.set_text(text, &attrs, Shaping::Advanced, None);
+        self.scratch.shape_until_scroll(&mut self.fonts, false);
+
+        let mut parts: Vec<Part> = Vec::new();
+        for run in self.scratch.layout_runs() {
+            let base = run.line_y.round() as i32;
+            for g in run.glyphs {
+                let p = g.physical((0.0, 0.0), 1.0);
+                let Some(img) = self.swash.get_image(&mut self.fonts, p.cache_key).clone() else {
+                    continue;
+                };
+                if img.placement.width == 0 || img.placement.height == 0 {
+                    continue;
+                }
+                parts.push(Part {
+                    x: p.x + img.placement.left,
+                    y: base + p.y - img.placement.top,
+                    w: img.placement.width,
+                    h: img.placement.height,
+                    content: img.content,
+                    data: img.data,
+                });
+            }
+        }
+        if parts.is_empty() {
+            return Slot::Blank;
+        }
+        let x0 = parts.iter().map(|p| p.x).min().unwrap_or(0);
+        let y0 = parts.iter().map(|p| p.y).min().unwrap_or(0);
+        let x1 = parts.iter().map(|p| p.x + p.w as i32).max().unwrap_or(0);
+        let y1 = parts.iter().map(|p| p.y + p.h as i32).max().unwrap_or(0);
+        let (w, h) = ((x1 - x0) as u32, (y1 - y0) as u32);
+        let color = parts
+            .iter()
+            .any(|p| matches!(p.content, SwashContent::Color));
+        self.tmp.clear();
+        self.tmp.resize((w * h * 4) as usize, 0);
+        for p in &parts {
+            for row in 0..p.h {
+                for col in 0..p.w {
+                    let src = ((row * p.w + col) * 4) as usize;
+                    let a = match p.content {
+                        SwashContent::Mask => p.data[(row * p.w + col) as usize],
+                        SwashContent::SubpixelMask => {
+                            (p.data[src..src + 3]
+                                .iter()
+                                .map(|&v| u16::from(v))
+                                .sum::<u16>()
+                                / 3) as u8
+                        }
+                        SwashContent::Color => p.data[src + 3],
+                    };
+                    let rgba = match p.content {
+                        SwashContent::Color => {
+                            let pm = |c: u8| ((u16::from(c) * u16::from(a)) / 255) as u8;
+                            [pm(p.data[src]), pm(p.data[src + 1]), pm(p.data[src + 2]), a]
+                        }
+                        _ if color => [a, a, a, a],
+                        _ => [255, 255, 255, a],
+                    };
+                    let dst =
+                        ((((p.y - y0) as u32 + row) * w + (p.x - x0) as u32 + col) * 4) as usize;
+                    let d = &mut self.tmp[dst..dst + 4];
+                    if color {
+                        // Premultiplied "over".
+                        let inv = 255 - u16::from(rgba[3]);
+                        for k in 0..4 {
+                            d[k] =
+                                (u16::from(rgba[k]) + u16::from(d[k]) * inv / 255).min(255) as u8;
+                        }
+                    } else {
+                        d[3] = d[3].max(rgba[3]);
+                        d[0] = 255;
+                        d[1] = 255;
+                        d[2] = 255;
+                    }
+                }
+            }
+        }
+        let rect = if let Some(r) = self.sheet.alloc(w, h) {
+            r
+        } else {
+            // Full at the maximum size: evict everything and retry once.
+            self.clear();
+            let Some(r) = self.sheet.alloc(w, h) else {
+                return Slot::Blank;
+            };
+            r
+        };
+        self.sheet.write(rect, &self.tmp);
+        self.rasterized += 1;
+        Slot::Glyph(GlyphInfo {
+            src: rect,
+            offset: [x0 as f32, y0 as f32],
+            color,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn atlas_grows_when_full_and_marks_dirty_rect_only() {
+        let mut s = Sheet::with_limits(16, 32);
+        let mut dirty0 = Vec::new();
+        s.take_dirty(&mut dirty0);
+        let mut dirty = Vec::new();
+        let a = s.alloc(10, 10).unwrap();
+        s.write(a, &[255; 400]);
+        s.take_dirty(&mut dirty);
+        assert_eq!(dirty, vec![a]);
+        dirty.clear();
+        let b = s.alloc(10, 10).unwrap();
+        assert_eq!(s.size, 32, "grew when the 16x16 sheet filled");
+        s.take_dirty(&mut dirty);
+        assert_eq!(
+            dirty,
+            vec![Rect {
+                x: 0,
+                y: 0,
+                w: 32,
+                h: 32
+            }],
+            "growth re-uploads everything"
+        );
+        dirty.clear();
+        s.write(b, &[255; 400]);
+        s.take_dirty(&mut dirty);
+        assert_eq!(dirty, vec![b], "afterwards only the new glyph rect");
+        assert_eq!(s.pixel(a.x, a.y), [255; 4], "old pixels survive growth");
+        assert!(s.alloc(40, 40).is_none(), "cannot exceed the maximum");
+        // fill up, then evict
+        while s.alloc(10, 10).is_some() {}
+        s.evict();
+        assert!(s.alloc(10, 10).is_some());
+    }
+}

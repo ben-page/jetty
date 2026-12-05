@@ -1,0 +1,53 @@
+// Instanced quads: kind 0 = solid fill, 1 = mask glyph (tinted), 2 = color glyph.
+// Colors are premultiplied, gamma space (egui's framebuffer is non-sRGB). Instance UVs are in
+// atlas texels and normalized here, so growing the atlas never invalidates instances.
+// Glyph clipping to the cell span is done on the CPU (grid::clip_quad).
+
+struct Uniforms {
+    viewport: vec2<f32>,
+    _pad: vec2<f32>,
+};
+
+@group(0) @binding(0) var atlas: texture_2d<f32>;
+@group(0) @binding(1) var atlas_sampler: sampler;
+@group(1) @binding(0) var<uniform> u: Uniforms;
+
+struct Instance {
+    @location(0) pos: vec2<f32>,
+    @location(1) size: vec2<f32>,
+    @location(2) uv: vec4<f32>,
+    @location(3) color: vec4<f32>,
+    @location(4) kind: u32,
+};
+
+struct VOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) color: vec4<f32>,
+    @location(2) @interpolate(flat) kind: u32,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) vi: u32, inst: Instance) -> VOut {
+    let corner = vec2<f32>(f32(vi & 1u), f32((vi >> 1u) & 1u));
+    let p = inst.pos + corner * inst.size;
+    var out: VOut;
+    out.pos = vec4<f32>(p.x / u.viewport.x * 2.0 - 1.0, 1.0 - p.y / u.viewport.y * 2.0, 0.0, 1.0);
+    let dims = vec2<f32>(textureDimensions(atlas));
+    out.uv = mix(inst.uv.xy, inst.uv.zw, corner) / dims;
+    out.color = inst.color;
+    out.kind = inst.kind;
+    return out;
+}
+
+@fragment
+fn fs_main(in: VOut) -> @location(0) vec4<f32> {
+    if in.kind == 0u {
+        return in.color;
+    }
+    let t = textureSample(atlas, atlas_sampler, in.uv);
+    if in.kind == 1u {
+        return in.color * t.a;
+    }
+    return t;
+}

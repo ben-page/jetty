@@ -1,0 +1,223 @@
+//! Headless GPU smoke test: renders a small grid to an offscreen texture and checks pixels.
+//! Needs a Vulkan/GL adapter and system fonts, so it is `#[ignore]`d in CI; run with
+//! `cargo test -p jetty-render --test gpu_smoke -- --ignored`.
+
+#![allow(clippy::pedantic, clippy::expect_used, clippy::unwrap_used)]
+
+use egui_wgpu::wgpu;
+use jetty_config::{ColorScheme, FontSettings};
+use jetty_protocol::{Color, CursorShape, DecodedCell, Style, TerminalId, flags};
+use jetty_render::grid::{GridView, SelRange};
+use jetty_render::pipeline::{RenderResources, RenderShared};
+use std::future::Future;
+use std::sync::Arc;
+use std::task::{Context, Poll, Wake, Waker};
+
+struct ThreadWaker(std::thread::Thread);
+impl Wake for ThreadWaker {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+}
+
+fn block_on<F: Future>(f: F) -> F::Output {
+    let mut f = Box::pin(f);
+    let waker = Waker::from(Arc::new(ThreadWaker(std::thread::current())));
+    let mut cx = Context::from_waker(&waker);
+    loop {
+        if let Poll::Ready(v) = f.as_mut().poll(&mut cx) {
+            return v;
+        }
+        std::thread::park();
+    }
+}
+
+fn style(fg: Color, bg: Color, flags: u16) -> Style {
+    let mut s = Style::default();
+    s.fg = fg;
+    s.bg = bg;
+    s.flags = flags;
+    s
+}
+
+fn cell(text: &str, style: Style) -> DecodedCell {
+    DecodedCell {
+        text: text.to_owned(),
+        style,
+        wide_spacer: false,
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU and system fonts"]
+fn renders_grid_offscreen() {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+        .expect("adapter");
+    let (device, queue) =
+        block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("device");
+
+    let colors = ColorScheme::default();
+    let shared = RenderShared::new(
+        &device,
+        wgpu::TextureFormat::Rgba8Unorm,
+        &FontSettings::default(),
+        "Noto Color Emoji",
+        &colors,
+        1.0,
+    );
+    let (cw, ch) = shared.cell_size();
+    let mut res = RenderResources::new(shared);
+    let mut grid = GridView::new(6, 3);
+    let red = style(Color::Default, Color::Rgb(200, 0, 0), 0);
+    grid.cells[0] = cell("A", Style::default());
+    grid.cells[1] = cell(" ", red);
+    grid.cells[2] = cell("\u{2588}", Style::default());
+    grid.cells[3] = cell("\u{2500}", Style::default());
+    grid.cells[4] = cell(
+        "\u{1F600}",
+        style(Color::Default, Color::Default, flags::WIDE),
+    );
+    grid.cells[5].wide_spacer = true;
+    grid.cells[6] = cell("x", style(Color::Default, Color::Default, flags::UNDERLINE));
+    grid.cursor.row = 2;
+    grid.cursor.col = 5;
+    grid.cursor.visible = true;
+    grid.cursor.shape = CursorShape::Block;
+    grid.selection = Some(SelRange {
+        start: (1, 3),
+        end: (1, 3),
+        block: false,
+    });
+    let (w, h) = ((cw * 6.0) as u32, (ch * 3.0) as u32);
+    let vp = [w as f32, h as f32];
+    let stats = res.prepare(TerminalId::from(1), &device, &queue, &mut grid, vp);
+    assert_eq!(stats.rows_rebuilt, 3);
+    assert!(grid.dirty_rows.is_empty());
+    let again = res.prepare(TerminalId::from(1), &device, &queue, &mut grid, vp);
+    assert_eq!(again.rows_rebuilt, 0, "nothing dirty, nothing rebuilt");
+
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = tex.create_view(&Default::default());
+    let row_bytes = (w * 4).next_multiple_of(256);
+    let buf = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: u64::from(row_bytes * h),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut enc = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = enc
+            .begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            })
+            .forget_lifetime();
+        res.paint_for_test(TerminalId::from(1), &mut pass);
+    }
+    enc.copy_texture_to_buffer(
+        tex.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buf,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(row_bytes),
+                rows_per_image: None,
+            },
+        },
+        wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit([enc.finish()]);
+    buf.slice(..)
+        .map_async(wgpu::MapMode::Read, |r| r.expect("map"));
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
+    let data = buf.slice(..).get_mapped_range().expect("range");
+    let px = |x: f32, y: f32| {
+        let i = (y as u32 * row_bytes + x as u32 * 4) as usize;
+        [data[i], data[i + 1], data[i + 2], data[i + 3]]
+    };
+    let bg = colors.background;
+    assert_eq!(
+        px(cw * 0.5, ch * 2.5)[..3],
+        [bg.0, bg.1, bg.2],
+        "empty cell shows scheme background"
+    );
+    assert_eq!(px(cw * 1.5, ch * 0.5)[..3], [200, 0, 0], "explicit bg cell");
+    let fg = colors.foreground;
+    assert_eq!(
+        px(cw * 2.5, ch * 0.5)[..3],
+        [fg.0, fg.1, fg.2],
+        "full block fills the cell"
+    );
+    assert_eq!(
+        px(cw * 2.0, ch * 0.5)[..3],
+        [fg.0, fg.1, fg.2],
+        "no gap at the left edge"
+    );
+    assert_ne!(
+        px(cw * 3.5, ch * 0.5)[..3],
+        [bg.0, bg.1, bg.2],
+        "horizontal line crosses mid-height"
+    );
+    assert_ne!(
+        px(cw * 3.0, ch * 0.5)[..3],
+        [bg.0, bg.1, bg.2],
+        "line reaches the cell edge"
+    );
+    let sel = colors.selection;
+    assert_ne!(
+        px(cw * 3.5, ch * 1.9)[..3],
+        [bg.0, bg.1, bg.2],
+        "selected cell tinted (sel {sel:?})"
+    );
+    let mut lit = 0;
+    for y in 0..ch as u32 {
+        for x in 0..cw as u32 {
+            if px(x as f32, y as f32)[..3] != [bg.0, bg.1, bg.2] {
+                lit += 1;
+            }
+        }
+    }
+    assert!(lit > 5, "glyph 'A' drew pixels");
+    if let Ok(path) = std::env::var("JETTY_SMOKE_DUMP") {
+        let mut ppm = format!("P6 {w} {h} 255\n").into_bytes();
+        for y in 0..h {
+            for x in 0..w {
+                ppm.extend_from_slice(&px(x as f32, y as f32)[..3]);
+            }
+        }
+        std::fs::write(path, ppm).expect("dump");
+    }
+}

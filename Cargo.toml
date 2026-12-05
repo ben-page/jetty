@@ -33,6 +33,7 @@ jetty-term = { version = "0.1.0", path = "crates/jetty-term" }
 jetty-pty = { version = "0.1.0", path = "crates/jetty-pty" }
 jetty-config = { version = "0.1.0", path = "crates/jetty-config" }
 jetty-server = { version = "0.1.0", path = "crates/jetty-server" }
+jetty-render = { version = "0.1.0", path = "crates/jetty-render" }
 anyhow = "1"
 rustix = { version = "1", default-features = false, features = ["std", "event", "process", "pipe", "fs", "net"] }
 serde_json = "1"
