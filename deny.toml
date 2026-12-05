@@ -31,12 +31,17 @@ allow = [
     "Zlib",
     "Unicode-3.0",
     "BSL-1.0",
-    "0BSD", # public-domain-equivalent; pulled in by interprocess (doctest-file, recvmsg)
     "CC0-1.0",
 ]
 # Weak/file-level copyleft (e.g. MPL-2.0) and font licenses (OFL-1.1) are
 # allowed only per crate, with a reason.
-exceptions = []
+# 0BSD is a public-domain-equivalent permissive license (no attribution
+# requirement), compatible with MIT OR Apache-2.0 distribution. Pulled in
+# transitively by interprocess (ADR-0009).
+exceptions = [
+    { crate = "doctest-file", allow = ["0BSD"] },
+    { crate = "recvmsg", allow = ["0BSD"] },
+]
 
 [bans]
 multiple-versions = "warn"
