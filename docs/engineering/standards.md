@@ -101,6 +101,8 @@ A new crate needs a reason that its neighbors can't absorb. Prefer a module insi
 - The server can type into every shell the user owns, so its IPC endpoint counts as a credential.
 - Unix sockets go in a per-user directory (`$XDG_RUNTIME_DIR`, mode 0700). Windows named pipes get an ACL restricted to the current user.
 - **Every** accepted connection checks the peer's user ID (`SO_PEERCRED` / pipe client token) and is rejected unless it matches the server's own.
+- Clients verify the **server's** peer user ID too, so a squatted socket name can't capture keystrokes.
+- Every size or length from the peer (frame length, grid dimensions) is capped before it's used for an allocation.
 - Handshakes run off the accept loop and have a timeout, so a silent or slow client can never block other clients.
 - Never log terminal input or output content at levels above `trace`.
 
