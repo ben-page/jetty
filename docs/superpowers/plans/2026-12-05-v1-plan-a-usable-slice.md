@@ -1,0 +1,612 @@
+# V1 Plan A — Usable Slice Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** The first production terminal: a background server that owns the terminals, plus a single-window egui client with tabs, splits, scrollback, selection, detach/reattach, menus and settings. It must be correct, and no slower than the v0 spike.
+
+**Architecture:** `at-core` is pure. It holds the model, the layout tree, the lifecycle rules and the push pacer.
+
+On the server side:
+- **Adapters:** `at-term` (emulation), `at-pty` (one reader/parser thread and one writer thread per terminal), `at-persist` and `at-platform`.
+- **`at-server`** orchestrates them:
+  - one router thread owns the model;
+  - one session thread per client does pacing, encoding and writing;
+  - one reader thread per client.
+
+On the client side: `at-ui` (egui chrome), `at-render` (wgpu grid) and `at-config`. The binaries in `apps/*` are composition roots only.
+
+**Tech Stack:**
+- Rust 1.100, edition 2024
+- alacritty_terminal 0.26, portable-pty 0.9, interprocess 2.4 (file-path sockets), crossbeam-channel 0.5, parking_lot 0.12
+- serde 1, postcard 1 (`use-std`)
+- eframe/egui/egui-wgpu 0.38 (use `eframe::wgpu`), cosmic-text 0.19, bytemuck 1
+- toml 0.9, notify 8, thiserror 2, anyhow 1 (apps and tests only), tracing 0.1, tracing-subscriber 0.3
+- insta 1, criterion 0.8 (dev)
+
+**Spec:** `docs/superpowers/specs/2026-12-05-v1-slice-design.md` (parent: `2026-12-04-agent-terminal-design.md`). Also binding: `docs/engineering/standards.md`, ADR-0001…0009, `docs/superpowers/spike/2026-12-v0-results.md`.
+
+## Global Constraints
+
+- **Standards in full:**
+  - layering: `at-core` has no I/O, threads, OS, GUI or serde;
+  - typed errors per crate (`thiserror`); `anyhow` only in `apps/*` and tests;
+  - no `unwrap`/`expect` outside tests except documented invariants;
+  - `#![forbid(unsafe_code)]` everywhere except `at-platform`, where each `unsafe` gets a `// SAFETY:` comment;
+  - rustdoc on public items;
+  - `scripts/check.sh` (fmt, clippy `-D warnings`, test, `cargo deny check`) passes before every commit;
+  - Conventional Commits scoped by crate (e.g. `feat(at-core): …`).
+- **Vocabulary (ADR-0006):** `Window`, `Workspace`, `Tab`, `Terminal`, `Session` in type names and UI text.
+- **Names:**
+  - app id constant `APP_ID = "agent-terminal"`;
+  - binaries `at-server`, `at-client`;
+  - socket `$XDG_RUNTIME_DIR/agent-terminal/server.sock` (directory mode 0700);
+  - config `$XDG_CONFIG_HOME/agent-terminal/config.toml`;
+  - state `$XDG_STATE_HOME/agent-terminal/`, falling back to `~/.local/state/agent-terminal/`.
+- **Security (standards §1.5):** peer euid is checked on both sides; the handshake has a 2 s timeout off the accept loop; every peer-supplied size is capped (`MAX_DIM = 1000` columns and rows, 64 MiB frame, 1 MiB `Input`, 10 MiB paste).
+- **Hot path (standards §1.4):**
+  - the PTY reader reads and parses on the same thread, in batches of up to 1 MiB per lock hold;
+  - PTY input is written only by that terminal's writer thread;
+  - no channel send per PTY read: damage is signalled through a coalescing `bounded(1)` `try_send`;
+  - row encoding happens outside the terminal lock.
+- **Pacer constants:** `MAX_IN_FLIGHT = 2`; minimum interval `max(1000/refresh_hz, ema(draw_ms))` ms, with `refresh_hz` defaulting to 60 and the EMA alpha 0.2. **An idle terminal's echo is pushed immediately** (no timer wait when the interval since the last push has already elapsed).
+- **Defaults:**
+  - scrollback 10,000 lines;
+  - tab style `wrap`;
+  - emoji font `Noto Color Emoji`;
+  - font: system monospace at 14 px;
+  - Recently closed keeps 50 entries.
+- **Shortcuts:**
+  - Ctrl+Shift+T new tab, Ctrl+Shift+W close pane;
+  - Alt+Shift+Plus split right, Alt+Shift+Minus split down;
+  - Alt+Arrow focus pane;
+  - Ctrl+Tab / Ctrl+Shift+Tab switch tab;
+  - Ctrl+Shift+C / Ctrl+Shift+V copy and paste;
+  - Shift+PgUp/PgDn scroll;
+  - Ctrl+Plus / Ctrl+Minus / Ctrl+0 font size.
+  - **Never bind bare Ctrl+letter.**
+- **Launch rule:** a client attaches to the most recently detached workspace, otherwise it creates `workspace-N`. A workspace is shown in at most one window.
+- **Persistence:** only Recently closed (session records). No layout persistence.
+- **Merge gate (Plan A):** functionally complete, all tests green, and **no slower than the v0 spike** on interleaved `cat` 100 MB and the vtebench subset (`scrolling`, `scrolling_fullscreen`, `dense_cells`). Idle CPU about 0%. Client under 100 MB idle, server under 10 MB base. Latency is a follow-up until `plan/latency-probe` merges.
+- **Root `Cargo.toml`:** `members = ["crates/*", "apps/*", "tools/*"]`, `exclude = ["spike"]`. `plan/latency-probe` also creates this file; the second plan to merge resolves the conflict by taking the union of members. ADR numbers: this plan writes 0010 (threading) and 0011 (protocol); renumber at merge if the probe's ADR landed first.
+
+## Review Focus
+
+1. **Full-screen apps that switch terminal modes** (vim, less, htop) need app-cursor keys, the alternate screen, bracketed paste and mouse reporting to work. A reasonable person expects arrows in vim and mouse in htop to behave → Task 5 test `modes_are_reported_in_update`; Task 11 tests `arrows_use_ss3_in_app_cursor_mode` and `paste_is_bracketed_when_enabled`; Task 10 test `mouse_event_encoded_sgr_when_reporting`.
+2. **A program sets a hostile or huge title, or a malformed OSC 7** (an untrusted remote host over ssh). Titles are capped at 256 chars with control characters stripped; OSC 7 is only accepted as a `file://` URL whose path decodes, otherwise ignored → Task 5 tests `title_is_sanitized_and_capped` and `osc7_rejects_non_file_urls`.
+3. **Two windows race for the same detached workspace** (two launches in quick succession). Each must get a distinct workspace → Task 3 test `two_attaches_never_share_a_workspace`.
+4. **Paste of a huge clipboard (MiBs) into a busy shell.** No deadlock, the UI doesn't freeze, and input over 10 MiB is refused with a message → Task 9 test `large_paste_does_not_block_router` and Task 11 test `oversized_paste_is_refused`.
+5. **Server crashes or is killed while a client is open.** The client shows "server stopped" with a Restart button instead of hanging or crashing → Task 13 test `client_reports_server_gone` (logic level, connection state machine).
+
+---
+
+## File structure (new)
+
+```
+Cargo.toml  rust-toolchain.toml  scripts/check.sh  deny.toml (exists)
+crates/at-core/src/{lib.rs,ids.rs,layout.rs,model.rs,lifecycle.rs,pacer.rs,session.rs,ports.rs}
+crates/at-protocol/src/{lib.rs,messages.rs,framing.rs,row.rs,caps.rs}
+crates/at-term/src/{lib.rs,term.rs,osc.rs,encode.rs,modes.rs}
+crates/at-pty/src/{lib.rs,io.rs,spawn.rs}
+crates/at-persist/src/{lib.rs,store.rs}
+crates/at-platform/src/{lib.rs,paths.rs,socket.rs,proc.rs}
+crates/at-server/src/{lib.rs,router.rs,client.rs,listener.rs,error.rs}  crates/at-server/tests/*.rs
+crates/at-config/src/{lib.rs,settings.rs,watch.rs,keys.rs}
+crates/at-render/src/{lib.rs,atlas.rs,boxdraw.rs,grid.rs,pipeline.rs,shader.wgsl}
+crates/at-ui/src/{lib.rs,conn.rs,input.rs,shortcuts.rs,tabs.rs,panes.rs,selection.rs,menus.rs,app.rs}
+apps/server/src/main.rs  apps/client/src/main.rs
+docs/adr/0010-server-threading-no-async-runtime.md  docs/adr/0011-feedback-tuned-push-protocol.md
+```
+
+---
+
+### Task 1: Workspace scaffold, checks, core ids
+
+**Files:**
+- Create the root `Cargo.toml` with `[workspace.package]` (edition, license, `rust-version = "1.100"`), `[workspace.dependencies]` (all from the Tech Stack) and `[workspace.lints]` (standards §2: `clippy::pedantic` warn with a commented allow list, `unwrap_used`/`expect_used` warn, `missing_docs` warn, `unsafe_code` forbid).
+- Create `rust-toolchain.toml` (`channel = "1.100"`, components rustfmt, clippy).
+- Create `scripts/check.sh` (`cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && cargo deny check`).
+- Create `crates/at-core/{Cargo.toml,src/lib.rs,src/ids.rs}`.
+
+**Interfaces (Produces):**
+```rust
+// at-core::ids — newtypes, Copy + Eq + Hash + Ord + Debug
+pub struct WindowId(u64); pub struct WorkspaceId(u64); pub struct TabId(u64); pub struct TerminalId(u64); pub struct SessionId(u64);
+pub struct IdGen { next: u64 } impl IdGen { pub fn new() -> Self; pub fn next<T: From<u64>>(&mut self) -> T; } // ids are never reused
+```
+
+- [ ] **Step 1:** Install `cargo-deny` (`cargo install --locked cargo-deny`) if it's missing. Write the root files and the at-core crate with `#![forbid(unsafe_code)]` and the module doc ("pure domain; must not depend on I/O, threads, OS, GUI or serde").
+- [ ] **Step 2: Failing tests** in `ids.rs`:
+  - `ids_are_unique_and_increasing`: three calls give 1, 2, 3.
+  - `distinct_id_types_do_not_mix`: a compile-level check via typed functions; one `WindowId` and one `TabId` from the same generator are distinct values.
+- [ ] **Step 3:** Implement it.
+- [ ] **Step 4:** `scripts/check.sh` is green (`cargo deny check` must pass on this dependency set; fix `deny.toml` exceptions only with a reason comment).
+- [ ] **Step 5:** Commit `chore: root workspace, toolchain, checks; feat(at-core): ids`.
+
+---
+
+### Task 2: Layout tree (splits)
+
+**Files:** create `crates/at-core/src/layout.rs`.
+
+**Interfaces (Produces):**
+```rust
+#[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum SplitDir { Right, Down }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum FocusDir { Left, Right, Up, Down }
+#[derive(Clone, Copy, Debug, PartialEq)] pub struct Rect { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+pub enum Layout { Leaf(TerminalId), Split { dir: SplitDir, ratio: f32, a: Box<Layout>, b: Box<Layout> } }
+impl Layout {
+  pub fn leaf(t: TerminalId) -> Self;
+  pub fn split(&mut self, target: TerminalId, dir: SplitDir, new: TerminalId) -> bool; // ratio 0.5; new goes right/below
+  pub fn remove(&mut self, target: TerminalId) -> Removal; // collapses parent
+  pub fn terminals(&self) -> Vec<TerminalId>;              // reading order
+  pub fn rects(&self, area: Rect) -> Vec<(TerminalId, Rect)>;
+  pub fn set_ratio_at(&mut self, a: TerminalId, b: TerminalId, ratio: f32); // the split separating a|b; clamped 0.05..=0.95
+  pub fn neighbor(&self, from: TerminalId, dir: FocusDir, area: Rect) -> Option<TerminalId>;
+}
+pub enum Removal { Removed, WasLast, NotFound }
+/// Pure: cell-size → grid dims, min 2 cols × 1 row.
+pub fn grid_dims(rect: Rect, cell_w: f32, cell_h: f32) -> (u16, u16);
+```
+
+- [ ] **Step 1: Failing tests:**
+  - `split_right_halves_area`: rects for a 100×50 area are (0,0,50,50) and (50,0,50,50).
+  - `split_down_halves_area`.
+  - `nested_split_order_is_reading_order`.
+  - `remove_collapses_parent`: after splitting A→B then removing B, the layout equals `Leaf(A)`.
+  - `remove_last_reports_was_last`.
+  - `ratio_is_clamped`: setting 0.0 stores 0.05.
+  - `neighbor_left_right_up_down`: on a 2×2 grid built by splits, each direction gives the expected id; at the edge it's `None`.
+  - `grid_dims_respects_minimum`: a tiny rect gives (2,1).
+- [ ] **Steps 2–4:** red, implement, green with `scripts/check.sh`.
+- [ ] **Step 5:** Commit `feat(at-core): split layout tree`.
+
+---
+
+### Task 3: Model, lifecycle, pacer, session records, ports
+
+**Files:** create `crates/at-core/src/{model.rs,lifecycle.rs,pacer.rs,session.rs,ports.rs}`.
+
+**Interfaces (Produces):**
+```rust
+// session.rs
+pub struct SessionRecord { pub id: SessionId, pub cwd: Option<String>, pub title: String, pub closed_at_unix: u64 }
+pub struct RecentlyClosed { cap: usize, items: VecDeque<SessionRecord> } // newest first; cap 50; push_front evicts oldest
+// ports.rs
+pub trait SessionStore { fn load(&self) -> Result<Vec<SessionRecord>, StoreError>; fn save(&self, items: &[SessionRecord]) -> Result<(), StoreError>; }
+#[derive(Debug, thiserror::Error)] pub enum StoreError { #[error("{0}")] Io(String), #[error("corrupt store: {0}")] Corrupt(String) }
+// model.rs
+pub struct TerminalInfo { pub id: TerminalId, pub title: String, pub cwd: Option<String>, pub exited: bool }
+pub struct Tab { pub id: TabId, pub layout: Layout, pub focused: TerminalId, pub custom_title: Option<String> }
+pub struct Workspace { pub id: WorkspaceId, pub name: String, pub tabs: Vec<Tab>, pub active_tab: usize, pub shown_in: Option<WindowId>, pub detached_at: Option<u64> }
+// lifecycle.rs — the whole server-side model; pure; every mutation returns Effects for the adapter layer to execute
+pub struct Model { /* IdGen, workspaces, terminals: BTreeMap<TerminalId, TerminalInfo>, recently: RecentlyClosed */ }
+pub enum Effect { SpawnTerminal { id: TerminalId, cwd: Option<String> }, KillTerminal(TerminalId), PersistRecentlyClosed, WorkspaceChanged(WorkspaceId), CloseWindow(WindowId), ServerMayExit }
+impl Model {
+  pub fn new(recent: Vec<SessionRecord>) -> Self;
+  pub fn attach_window(&mut self, w: WindowId, now_unix: u64) -> (WorkspaceId, Vec<Effect>); // most recently detached else new "workspace-N" with one tab
+  pub fn detach_window(&mut self, w: WindowId, now_unix: u64) -> Vec<Effect>;
+  pub fn new_tab(&mut self, ws: WorkspaceId, cwd: Option<String>) -> Vec<Effect>;
+  pub fn split(&mut self, ws: WorkspaceId, target: TerminalId, dir: SplitDir) -> Vec<Effect>; // new terminal inherits target's cwd
+  pub fn close_terminal(&mut self, t: TerminalId, now_unix: u64) -> Vec<Effect>; // records session; removes from layout; an empty tab is removed; a workspace left with zero tabs is removed and its window closes (Effect::CloseWindow), as Windows Terminal does
+  pub fn close_tab(&mut self, ws: WorkspaceId, tab: TabId, now_unix: u64) -> Vec<Effect>;
+  pub fn terminal_exited(&mut self, t: TerminalId, now_unix: u64) -> Vec<Effect>; // same as close_terminal but no Kill
+  pub fn quit_all(&mut self, now_unix: u64) -> Vec<Effect>;
+  pub fn reopen_closed(&mut self, ws: WorkspaceId, session: SessionId) -> Vec<Effect>; // new tab in that cwd; removes record
+  pub fn set_title(&mut self, t: TerminalId, title: String); pub fn set_cwd(&mut self, t: TerminalId, cwd: String);
+  pub fn focus(&mut self, ws: WorkspaceId, t: TerminalId); pub fn select_tab(&mut self, ws: WorkspaceId, index: usize); pub fn move_tab(&mut self, ws: WorkspaceId, from: usize, to: usize);
+  pub fn should_exit(&self, connected_clients: usize) -> bool; // no live terminals and no clients
+  pub fn workspace(&self, id: WorkspaceId) -> Option<&Workspace>; pub fn terminal(&self, id: TerminalId) -> Option<&TerminalInfo>; pub fn recently_closed(&self) -> &[SessionRecord];
+}
+// pacer.rs (times are passed in; no Instant::now inside core)
+pub struct PushPacer { /* refresh_hz, ema_draw_ms, last_push: Option<Duration>, in_flight: Vec<u64> */ }
+impl PushPacer {
+  pub const MAX_IN_FLIGHT: usize = 2;
+  pub fn new() -> Self;                                // refresh 60
+  pub fn set_refresh_hz(&mut self, hz: f32);           // clamp 1..=1000
+  pub fn frame_done(&mut self, seq: u64, draw_ms: f32);// EMA alpha 0.2; removes seq
+  pub fn min_interval(&self) -> Duration;              // max(1/hz, ema)
+  pub fn ready_at(&self, now: Duration) -> Option<Duration>; // None if in-flight full; Some(now) if interval elapsed; else Some(last+interval)
+  pub fn pushed(&mut self, seq: u64, now: Duration);
+}
+```
+
+- [ ] **Step 1: Failing tests (lifecycle):**
+  - `first_attach_creates_workspace_1_with_one_tab`: effects contain exactly one `SpawnTerminal`.
+  - `detach_then_attach_reuses_workspace`
+  - `two_attaches_never_share_a_workspace`: attaching W1 and W2 with no detached workspaces gives distinct ids, both shown.
+  - `attach_prefers_most_recently_detached`
+  - `close_terminal_records_session_and_persists`: the record has cwd and title; `PersistRecentlyClosed` is emitted.
+  - `closing_last_terminal_closes_window_and_removes_workspace`
+  - `split_inherits_cwd`
+  - `quit_all_kills_every_terminal_and_records_sessions`
+  - `reopen_closed_spawns_in_cwd_and_removes_record`
+  - `recently_closed_caps_at_50`
+  - `should_exit_only_when_no_terminals_and_no_clients`
+- [ ] **Step 2: Failing tests (pacer):**
+  - `idle_push_is_immediate`: a new pacer has `ready_at(t) == Some(t)`.
+  - `in_flight_limit_blocks`: after two `pushed` calls without `frame_done`, it returns `None`.
+  - `frame_done_frees_slot`
+  - `min_interval_tracks_refresh`: at 120 Hz it's about 8.33 ms.
+  - `slow_draws_stretch_interval`: ten `frame_done(…, 40.0)` calls at 60 Hz give `min_interval` ≥ 30 ms.
+  - `ready_after_interval_when_recently_pushed`: a push at 0, queried at 5 ms with 60 Hz, gives `Some(16.67ms)`.
+- [ ] **Steps 3–4:** implement, green.
+- [ ] **Step 5:** Commit `feat(at-core): model, lifecycle, push pacer, session records`.
+
+---
+
+### Task 4: Protocol
+
+**Files:** create `crates/at-protocol/src/{lib.rs,messages.rs,framing.rs,row.rs,caps.rs}`.
+
+**Interfaces (Produces):**
+```rust
+pub const PROTO_VERSION: u32 = 1;
+// row.rs
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)] pub enum Color { Default, Indexed(u8), Rgb(u8, u8, u8) }
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)] pub struct Style { pub fg: Color, pub bg: Color, pub flags: u16 } // BOLD=1 ITALIC=2 UNDERLINE=4 INVERSE=8 DIM=16 WIDE=32 STRIKE=64 HIDDEN=128
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)] pub struct Run { pub style: Style, pub text: String } // WIDE: each base char spans 2 cells; zero-width chars attach to the preceding base char
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)] pub struct EncodedRow { pub index: u16, pub runs: Vec<Run> }
+pub struct RowBuilder { /* reusable buffers */ } impl RowBuilder { pub fn push_cell(&mut self, ch: char, zerowidth: &[char], style: Style); pub fn finish(&mut self, index: u16) -> EncodedRow; }
+pub fn decode_row(row: &EncodedRow, cols: u16, out: &mut Vec<DecodedCell>); // DecodedCell { text: SmallStr/String, style, wide_spacer: bool }
+// messages.rs (all #[non_exhaustive], serde)
+pub enum ClientMsg { Hello { proto: u32, client_version: String }, Pace { refresh_hz: f32 }, FrameDone { seq: u64, draw_ms: f32 },
+  Input { term: TerminalId, bytes: Vec<u8> }, Paste { term: TerminalId, text: String }, Resize { term: TerminalId, cols: u16, rows: u16 },
+  Scroll { term: TerminalId, delta: i32 }, ScrollToBottom { term: TerminalId }, Mouse { term: TerminalId, event: MouseEvent },
+  SelectText { term: TerminalId, start: (i32, u16), end: (i32, u16), block: bool }, // (line relative to viewport top incl. scroll, col)
+  NewTab { cwd_from: Option<TerminalId> }, Split { term: TerminalId, dir: SplitDir }, CloseTerminal { term: TerminalId }, CloseTab { tab: TabId },
+  Focus { term: TerminalId }, SelectTab { index: u32 }, MoveTab { from: u32, to: u32 }, RenameTab { tab: TabId, title: Option<String> },
+  ReopenClosed { session: SessionId }, QuitAll, Detach }
+pub enum ServerMsg { Welcome { proto: u32, server_version: String }, Incompatible { server_proto: u32, server_version: String },
+  Workspace(WorkspaceView), TermUpdate(TermUpdate), SelectedText { text: String }, ClosedSessions(Vec<SessionView>),
+  ForegroundBusy { term: TerminalId, busy: bool }, Notice { text: String } }
+pub struct TermUpdate { pub term: TerminalId, pub seq: u64, pub cols: u16, pub rows: u16, pub changed: Vec<EncodedRow>, pub full: bool,
+  pub cursor: CursorView, pub modes: Modes, pub display_offset: u32, pub history: u32 }
+pub struct Modes { pub app_cursor: bool, pub app_keypad: bool, pub bracketed_paste: bool, pub alt_screen: bool, pub mouse: MouseMode, pub sgr_mouse: bool, pub focus_events: bool }
+pub enum MouseMode { Off, Click, Drag, Motion }
+pub struct CursorView { pub row: u16, pub col: u16, pub visible: bool, pub shape: CursorShape } pub enum CursorShape { Block, Beam, Underline }
+pub struct MouseEvent { pub kind: MouseKind, pub button: u8, pub col: u16, pub row: u16, pub mods: u8 } pub enum MouseKind { Press, Release, Move, WheelUp, WheelDown }
+pub struct WorkspaceView { pub id: WorkspaceId, pub name: String, pub tabs: Vec<TabView>, pub active_tab: u32 }
+pub struct TabView { pub id: TabId, pub title: String, pub layout: LayoutView, pub focused: TerminalId }
+pub enum LayoutView { Leaf(TerminalId), Split { dir: SplitDir, ratio: f32, a: Box<LayoutView>, b: Box<LayoutView> } }
+pub struct SessionView { pub id: SessionId, pub title: String, pub cwd: Option<String> }
+// framing.rs: write_msg / FrameReader (port from spike/proto incl. tests); caps.rs: MAX_FRAME=64MiB, MAX_DIM=1000, MAX_INPUT=1MiB, MAX_PASTE=10MiB, MAX_TITLE=256
+pub fn validate_client_msg(m: &ClientMsg) -> Result<(), CapError>;
+```
+The protocol crate depends on `at-core` only for the id and `SplitDir` types; re-export them with serde via `#[serde(remote)]` or mirror types. **Ruling for the implementer:** mirror the ids as protocol newtypes with `From` conversions, so serde never enters `at-core`.
+
+- [ ] **Step 1: Failing tests:**
+  - Framing (ported): `reads_frames_split_across_reads`, `two_frames_in_one_read_both_returned`, `eof_mid_frame_is_error`, `oversized_length_rejected`.
+  - `roundtrip_every_message_variant`
+  - `row_encoding_merges_identical_styles`: "ab" plain then "c" bold gives 2 runs.
+  - `row_roundtrip_with_wide_and_combining`: cells `['日', spacer, 'e'+U+0301, 'x']` decode back to the same 4 cells (`wide_spacer` at index 1).
+  - `validate_rejects_oversized`: `Resize` 2000×10, `Input` of 2 MiB and `Paste` of 11 MiB all give `Err`.
+- [ ] **Steps 2–4:** red, implement, green.
+- [ ] **Step 5:** Commit `feat(at-protocol): messages, framing, compact rows, caps`.
+
+---
+
+### Task 5: Terminal emulation wrapper
+
+**Files:** create `crates/at-term/src/{lib.rs,term.rs,osc.rs,encode.rs,modes.rs}`.
+
+**Interfaces (Produces):**
+```rust
+pub struct TermState { /* Term<Listener>, Processor, OscScanner, palette-independent */ }
+pub enum TermEvent { Title(String), ResetTitle, Cwd(String), PtyWrite(Vec<u8>), Bell }
+impl TermState {
+  pub fn new(cols: u16, rows: u16, scrollback: usize) -> Self;
+  pub fn feed(&mut self, bytes: &[u8], events: &mut Vec<TermEvent>); // OSC 7 sniffed by OscScanner (handles splits across calls); alacritty events mapped
+  pub fn resize(&mut self, cols: u16, rows: u16);
+  pub fn scroll(&mut self, delta: i32); pub fn scroll_to_bottom(&mut self);
+  pub fn take_damage(&mut self) -> Damage;        // Full | Rows(Vec<u16>) | None ; clears damage
+  pub fn snapshot_rows(&self, rows: &[u16], out: &mut Vec<RawRow>); // copies cells (under lock); RawRow reuses buffers
+  pub fn cursor(&self) -> CursorView; pub fn modes(&self) -> Modes; pub fn display_offset(&self) -> u32; pub fn history(&self) -> u32;
+  pub fn text_between(&self, start: (i32, u16), end: (i32, u16), block: bool) -> String; // via bounds_to_string; viewport-relative lines
+  pub fn mouse_report(&self, ev: &MouseEvent) -> Option<Vec<u8>>; // SGR (1006) when enabled, else X10 when mode on; None when Off
+}
+pub fn encode_rows(raw: &[RawRow], builder: &mut RowBuilder, out: &mut Vec<EncodedRow>); // outside the lock
+pub fn sanitize_title(s: &str) -> String; // strip C0/C1 controls, cap 256 chars
+```
+
+- [ ] **Step 1: Failing tests** (with `insta` snapshots of screen text where useful):
+  - `feed_text_damages_row_0`
+  - `modes_are_reported_in_update`: `\e[?1h` sets `app_cursor`, `\e[?2004h` sets `bracketed_paste`, `\e[?1049h` sets `alt_screen`, `\e[?1002h\e[?1006h` sets mouse `Drag` with `sgr`.
+  - `osc7_sets_cwd`: `\e]7;file://host/home/u/my%20dir\a` gives `Cwd("/home/u/my dir")`.
+  - `osc7_split_across_feeds`
+  - `osc7_rejects_non_file_urls`: an `http://` URL gives no event.
+  - `title_is_sanitized_and_capped`: a 1,000-char title with control characters gives ≤256 chars and no controls.
+  - `da_query_produces_pty_write`: `\e[c` gives a `PtyWrite`.
+  - `scrollback_scroll_changes_offset`: after 100 lines, `scroll(5)` makes `display_offset == 5`.
+  - `text_between_extracts_selection`
+  - `mouse_event_encoded_sgr_when_reporting`: a press at (3,4) with button 0 gives `\e[<0;4;5M`.
+  - `encode_rows_matches_screen`: an `insta` snapshot of the decoded text.
+- [ ] **Steps 2–4:** red, implement, green.
+- [ ] **Step 5:** Commit `feat(at-term): emulation wrapper, OSC 7/title, modes, selection, mouse`.
+
+---
+
+### Task 6: PTY I/O (reader/parser thread, writer thread)
+
+**Files:** create `crates/at-pty/src/{lib.rs,io.rs,spawn.rs}`.
+
+**Interfaces (Produces):**
+```rust
+pub struct SpawnSpec { pub shell: Vec<String>, pub cwd: Option<String>, pub cols: u16, pub rows: u16, pub scrollback: usize, pub env: Vec<(String, String)> } // TERM=xterm-256color, COLORTERM=truecolor
+pub struct TerminalHandle { pub state: Arc<parking_lot::Mutex<TermState>>, /* writer tx, master, child */ }
+pub trait TerminalSink: Send + Sync { fn damaged(&self, t: TerminalId); fn events(&self, t: TerminalId, ev: Vec<TermEvent>); fn exited(&self, t: TerminalId, code: Option<i32>); }
+impl TerminalHandle {
+  pub fn spawn(id: TerminalId, spec: SpawnSpec, sink: Arc<dyn TerminalSink>) -> Result<Self, PtyError>;
+  pub fn write(&self, bytes: Vec<u8>);              // to writer thread (unbounded; caps enforced upstream)
+  pub fn resize(&self, cols: u16, rows: u16) -> Result<(), PtyError>; // master + state
+  pub fn foreground_is_shell(&self) -> bool;        // master.process_group_leader() == child pid
+  pub fn kill(&self);
+}
+```
+**Reader loop:** read into a reusable 1 MiB buffer. After each read, try more reads (non-blocking, `O_NONBLOCK` on the master fd via `at-platform`), up to 1 MiB in total. Then lock the state once, feed the whole batch, collect events and unlock. Call `sink.damaged(id)` (which the sink coalesces) and `sink.events` only if there are events. `PtyWrite` events are routed straight to this terminal's writer.
+
+- [ ] **Step 1: Failing tests** (integration, real PTY):
+  - `echo_output_reaches_state`: `sh -c 'printf hi'` makes row 0 start with "hi" within 2 s.
+  - `writer_delivers_input`
+  - `large_paste_into_flooding_program_does_not_deadlock`: `stty raw -echo; yes` plus 512 KiB of `x\n`; the state keeps changing for 3 s afterwards (ported from the spike).
+  - `exit_reported_with_code`: `exit 3` gives `exited(Some(3))`.
+  - `foreground_is_shell_false_while_sleep_runs`: spawn the interactive `sh -i` and write `sleep 2\n`. Within 1 s `foreground_is_shell()` is `false`, and after 3 s it's `true`.
+  - `damaged_is_coalesced`: a 1 MB `yes` burst calls `damaged` far fewer times than there were reads (the count is less than bytes/4096).
+- [ ] **Steps 2–4:** red, implement, green.
+- [ ] **Step 5:** Commit `feat(at-pty): batched reader/parser thread, writer thread, foreground detection`.
+
+---
+
+### Task 7: Platform and persistence adapters
+
+**Files:** create `crates/at-platform/src/{lib.rs,paths.rs,socket.rs,proc.rs}` and `crates/at-persist/src/{lib.rs,store.rs}`.
+
+**Interfaces (Produces):**
+```rust
+// at-platform
+pub const APP_ID: &str = "agent-terminal";
+pub fn runtime_dir() -> Result<PathBuf, PlatformError>; // $XDG_RUNTIME_DIR/agent-terminal (create 0700; refuse if owned by another uid or mode wider than 0700)
+pub fn socket_path() -> Result<PathBuf, PlatformError>; pub fn state_dir() -> PathBuf; pub fn config_path() -> PathBuf;
+pub fn listen() -> Result<interprocess::local_socket::Listener, PlatformError>; // GenericFilePath; stale socket removed only if connect fails
+pub fn connect() -> Result<interprocess::local_socket::Stream, PlatformError>;
+pub fn own_euid() -> u32; pub fn peer_is_us(s: &Stream) -> bool;
+pub fn set_nonblocking(fd: RawFd) -> io::Result<()>; // unsafe fcntl, SAFETY documented
+pub fn proc_cwd(pid: i32) -> Option<String>;          // /proc/<pid>/cwd fallback
+// at-persist
+pub struct JsonSessionStore { path: PathBuf } impl JsonSessionStore { pub fn new(dir: &Path) -> Self; } impl SessionStore for JsonSessionStore // file "recently-closed.json" { "version": 1, "items": [...] }; atomic write via tmp + rename; mode 0600
+```
+
+- [ ] **Step 1: Failing tests:**
+  - `runtime_dir_created_0700`, with `XDG_RUNTIME_DIR` pointed at a temp dir.
+  - `runtime_dir_rejects_wide_permissions`
+  - `stale_socket_is_replaced`
+  - `listen_connect_roundtrip_and_peer_is_us`
+  - `store_roundtrip`
+  - `store_missing_file_is_empty`
+  - `store_corrupt_file_reports_corrupt_and_is_preserved`: the bad file is renamed `*.corrupt-<ts>`, never silently deleted.
+  - `store_write_is_atomic`: a temp file is used.
+- [ ] **Steps 2–4:** red, implement, green.
+- [ ] **Step 5:** Commit `feat(at-platform,at-persist): socket paths, peer checks, session store`.
+
+---
+
+### Task 8: Settings
+
+**Files:** create `crates/at-config/src/{lib.rs,settings.rs,watch.rs,keys.rs}`.
+
+**Interfaces (Produces):**
+```rust
+#[derive(Deserialize, Clone, Debug, PartialEq)] #[serde(default, deny_unknown_fields)]
+pub struct Settings { pub font: FontSettings, pub colors: ColorScheme, pub tabs: TabSettings, pub scrollback_lines: usize, pub emoji_font: String, pub keys: KeyOverrides, pub shell: Option<Vec<String>> }
+pub struct FontSettings { pub family: Option<String>, pub size_px: f32 }                // default None (system monospace), 14.0
+pub struct TabSettings { pub style: TabStyle } pub enum TabStyle { Wrap, Scroll }        // default Wrap
+pub struct ColorScheme { pub foreground: Rgb, pub background: Rgb, pub cursor: Rgb, pub selection: Rgb, pub palette: [Rgb; 16] } // default: the spike palette
+pub struct KeyOverrides(pub BTreeMap<String /*action*/, String /*chord e.g. "ctrl+shift+t"*/>);
+pub fn load(path: &Path) -> Result<Settings, ConfigError>; // missing file → defaults; errors carry line/col
+pub fn watch(path: &Path, on_change: impl Fn(Result<Settings, ConfigError>) + Send + 'static) -> Result<Watcher, ConfigError>; // notify, debounced 200ms
+// keys.rs
+pub enum Action { NewTab, ClosePane, SplitRight, SplitDown, FocusLeft, FocusRight, FocusUp, FocusDown, NextTab, PrevTab, Copy, Paste, ScrollPageUp, ScrollPageDown, FontBigger, FontSmaller, FontReset, SelectAll }
+pub struct Chord { pub ctrl: bool, pub shift: bool, pub alt: bool, pub key: String }
+pub fn parse_chord(s: &str) -> Result<Chord, ConfigError>;
+pub fn default_bindings() -> Vec<(Chord, Action)>; // exactly the Global Constraints list
+pub fn bindings(overrides: &KeyOverrides) -> Result<Vec<(Chord, Action)>, ConfigError>; // rejects bare ctrl+letter
+```
+
+- [ ] **Step 1: Failing tests:**
+  - `missing_file_gives_defaults`
+  - `partial_file_merges_with_defaults`
+  - `unknown_key_is_error_with_location`
+  - `default_bindings_match_spec`: a table check for all 18 actions.
+  - `bare_ctrl_letter_override_rejected`
+  - `watch_reports_change`, using a temp file, edited, then received within 2 s.
+- [ ] **Steps 2–4:** red, implement, green.
+- [ ] **Step 5:** Commit `feat(at-config): settings, live reload, key bindings`.
+
+---
+
+### Task 9: Server orchestration
+
+**Files:**
+- Create `crates/at-server/src/{lib.rs,router.rs,client.rs,listener.rs,error.rs}`.
+- Create `crates/at-server/tests/{session.rs,pacing.rs,lifecycle.rs,security.rs}`.
+- Create `apps/server/src/main.rs`.
+- Create `docs/adr/0010-server-threading-no-async-runtime.md` and `docs/adr/0011-feedback-tuned-push-protocol.md`.
+
+**Interfaces (Produces):**
+```rust
+pub struct ServerConfig { pub shell: Vec<String>, pub scrollback: usize, pub store: Box<dyn SessionStore + Send> }
+pub fn run(listener: Listener, cfg: ServerConfig) -> Result<(), ServerError>; // returns when Model::should_exit
+```
+
+**Threads:**
+- The **accept loop**. For each connection it spawns a handshake thread (2 s timeout, peer check, `Hello`→`Welcome`/`Incompatible`).
+- A **reader thread per client**. It decodes messages, runs `validate_client_msg`, and sends `RouterMsg::FromClient` to the router.
+- A **session thread per client**. It owns the `PushPacer` and the outgoing socket writes:
+  - it waits on its wake channel (`bounded(1)`, fed by the terminal sink's `damaged` for terminals shown in its window, or by the router), on `FrameDone` and pace messages, or on the pacer deadline;
+  - when ready, for each damaged visible terminal: lock, `take_damage`, `snapshot_rows`, unlock, `encode_rows`, send `TermUpdate`.
+- The **router thread** owns the `Model`. It applies client commands, executes `Effect`s (spawn and kill via `TerminalHandle`, persist via the store), sends `Workspace` views and handles terminal events (title, cwd, exit, `PtyWrite`).
+- **Visibility:** a terminal is visible to a client if it's in that client's workspace's active tab. Switching tab forces `full: true` for the newly visible terminals.
+
+- [ ] **Step 1: Failing integration tests** (real server on a temp `XDG_RUNTIME_DIR`, test client helper):
+  - `session.rs`:
+    - `attach_gets_workspace_and_full_update`
+    - `input_is_echoed`
+    - `detach_and_reattach_keeps_terminals_running`: set a marker variable, detach, reattach, then `echo $MARK`.
+    - `second_client_gets_separate_workspace`
+    - `new_tab_split_close_reflected_in_workspace_view`
+    - `title_and_cwd_propagate`
+  - `pacing.rs`:
+    - `idle_echo_is_pushed_without_waiting`: the update arrives within 10 ms of the PTY output, measured from the input send. Assert < 50 ms to allow for scheduling.
+    - `unacked_client_gets_at_most_two_updates`
+    - `slow_client_stretches_interval`: after reporting `draw_ms = 50` for 10 frames, the gap between updates under flood is ≥ 40 ms.
+    - `large_paste_does_not_block_router`: during a 10 MiB paste into `stty raw; yes`, a `NewTab` command is applied within 1 s.
+  - `lifecycle.rs`:
+    - `close_tab_records_recently_closed_and_survives_restart`: restart the server with the same state dir; `ClosedSessions` contains it.
+    - `reopen_closed_starts_in_cwd`
+    - `quit_all_ends_server`
+    - `server_exits_when_no_terminals_and_no_clients`
+  - `security.rs`:
+    - `silent_client_does_not_block_others`
+    - `oversized_resize_rejected_not_applied`
+    - `incompatible_proto_gets_incompatible`
+- [ ] **Step 2:** red.
+- [ ] **Step 3:** Implement the server and the `apps/server` main:
+  - `--foreground` flag (default: daemonize via `setsid`, with stdio to a log file in `state_dir`);
+  - `tracing` to a log file;
+  - shell from settings or `$SHELL`.
+  - Write ADR-0010 and ADR-0011 from spec §4.1–4.2.
+- [ ] **Step 4:** Green, and run the tests five times under load with `stress` equivalents. No flakes; timeouts are for liveness only, never tight latency (except the one 50 ms bound above, which is documented in the test).
+- [ ] **Step 5:** Commit `feat(at-server): router, client sessions with feedback pacing; ADR-0010, ADR-0011`.
+
+---
+
+### Task 10: Renderer (rewrite to standards)
+
+**Files:** create `crates/at-render/src/{lib.rs,atlas.rs,boxdraw.rs,grid.rs,pipeline.rs,shader.wgsl}`.
+
+**Interfaces (Produces):**
+```rust
+pub struct RenderShared { /* pipeline, sampler, atlas texture(s), Atlas */ } // one per window, stored in egui_wgpu CallbackResources
+pub struct GridView { pub cols: u16, pub rows: u16, pub cells: Vec<DecodedCell>, pub cursor: CursorView, pub dirty_rows: Vec<u16>, pub selection: Option<SelRange> }
+pub struct GridRenderer { /* per-terminal instance buffer + slot layout like the spike */ }
+impl RenderShared { pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, fonts: &FontSettings, emoji_font: &str, colors: &ColorScheme, scale: f32) -> Self; pub fn cell_size(&self) -> (f32, f32); pub fn set_colors(&mut self, c: &ColorScheme); pub fn set_font(&mut self, f: &FontSettings, scale: f32); }
+impl GridRenderer { pub fn new(device: &wgpu::Device) -> Self; pub fn prepare(&mut self, shared: &mut RenderShared, device: &wgpu::Device, queue: &wgpu::Queue, grid: &mut GridView, viewport_px: [f32; 2]) -> PrepareStats; pub fn paint(&self, shared: &RenderShared, pass: &mut wgpu::RenderPass<'static>); }
+pub struct TermCallback { pub term: TerminalId } // impl egui_wgpu::CallbackTrait; looks up GridRenderer by id
+// boxdraw.rs (pure)
+pub fn box_segments(ch: char) -> Option<&'static [Segment]>; // U+2500–257F lines (light/heavy/double), U+2580–259F blocks as fractional rects
+```
+
+**Rules:**
+- The atlas starts at 512² and doubles up to 4096²; it uploads only dirty sub-rectangles.
+- Glyphs are clipped to their cell span (one cell, or two for wide).
+- Selection is drawn as a background tint.
+- Underline, strike and dim are drawn; `HIDDEN` draws only the background.
+- Cursor shapes come from `CursorView`.
+- Colors are resolved client-side from `ColorScheme` (`Color::Default`/`Indexed`/`Rgb`).
+
+- [ ] **Step 1: Failing tests** (pure logic):
+  - `box_light_horizontal_spans_cell_width`
+  - `block_lower_half_is_bottom_half_rect`
+  - `color_resolution_indexed_and_default`
+  - `atlas_grows_when_full_and_marks_dirty_rect_only`
+  - `wide_glyph_clip_is_two_cells`
+- [ ] **Steps 2–4:** red, implement, green.
+- [ ] **Step 5:** Commit `feat(at-render): grid renderer with partial atlas uploads, procedural box drawing, clipping`.
+
+---
+
+### Task 11: Client logic (connection, input, shortcuts, selection)
+
+**Files:** create `crates/at-ui/src/{lib.rs,conn.rs,input.rs,shortcuts.rs,selection.rs}`.
+
+**Interfaces (Produces):**
+```rust
+// conn.rs — connection state machine, testable without a socket via a Transport trait
+pub enum ConnState { Connecting, Ready, Incompatible { server_version: String }, ServerGone }
+pub trait Transport: Send { fn send(&mut self, m: &ClientMsg) -> io::Result<()>; fn recv_timeout(&mut self, d: Duration) -> io::Result<Option<ServerMsg>>; }
+pub struct Connection<T: Transport> { /* state, outgoing queue, reader thread → incoming channel + repaint callback */ }
+pub fn connect_or_start_server(start: impl Fn() -> io::Result<()>) -> Result<Connection<SocketTransport>, UiError>; // try connect; else start server and retry for 2s
+// input.rs
+pub fn key_to_bytes(key: egui::Key, mods: egui::Modifiers, modes: &Modes) -> Option<Vec<u8>>; // incl. app-cursor SS3 arrows, Alt→ESC prefix, F1–F12, Home/End/PgUp/PgDn/Ins/Del
+pub fn paste_bytes(text: &str, modes: &Modes) -> Result<Vec<u8>, PasteError>; // bracketed when enabled; strips ESC [201~ from content; >10MiB → TooLarge
+// shortcuts.rs
+pub fn match_action(bindings: &[(Chord, Action)], key: egui::Key, mods: egui::Modifiers) -> Option<Action>;
+// selection.rs
+pub struct Selection { pub term: TerminalId, pub anchor: (i32, u16), pub head: (i32, u16), pub kind: SelKind } pub enum SelKind { Cell, Word, Line }
+impl Selection { pub fn range(&self) -> ((i32, u16), (i32, u16)); pub fn extend_word(&mut self, row: &[DecodedCell]); }
+```
+
+- [ ] **Step 1: Failing tests:**
+  - `arrows_use_csi_by_default`
+  - `arrows_use_ss3_in_app_cursor_mode`: up gives `\eOA`.
+  - `alt_letter_prefixes_escape`
+  - `ctrl_letters`
+  - `f_keys`
+  - `paste_is_bracketed_when_enabled`
+  - `paste_strips_embedded_end_marker`
+  - `oversized_paste_is_refused`
+  - `shortcuts_match_defaults`: Ctrl+Shift+T gives `NewTab`; Ctrl+T gives `None`, so it goes to the shell.
+  - `selection_word_extends_to_word_boundaries`
+  - `selection_range_is_ordered`
+  - `client_reports_server_gone`: a fake transport returning EOF moves `ConnState` to `ServerGone`.
+  - `incompatible_server_state`
+- [ ] **Steps 2–4:** red, implement, green.
+- [ ] **Step 5:** Commit `feat(at-ui): connection state machine, key/paste encoding, shortcuts, selection model`.
+
+---
+
+### Task 12: Client chrome (tabs, panes, menus) and app
+
+**Files:** create `crates/at-ui/src/{tabs.rs,panes.rs,menus.rs,app.rs}` and `apps/client/src/main.rs`.
+
+**Interfaces (Produces):**
+```rust
+// tabs.rs (pure layout math, tested) + egui widget
+pub fn tab_rows(widths: &[f32], available: f32, style: TabStyle) -> Vec<Vec<usize>>; // Wrap: greedy rows; Scroll: single row
+// panes.rs
+pub fn separators(layout: &LayoutView, area: Rect) -> Vec<Separator>; // hit-test rects for drag-resize (4px grab)
+// app.rs
+pub struct ClientApp { /* Connection, Settings + watcher, views by TerminalId (GridView), selection, focus, font scale */ }
+impl eframe::App for ClientApp { fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame); fn on_exit(&mut self); }
+// apps/client main: flags --screenshot FILE MS (ported), --foreground-server (debug)
+```
+
+**Behavior:** this follows spec §6.3 exactly.
+- The menu bar has File, Edit and View. The right-click menus are as specified.
+- When `ForegroundBusy` is true, the close-pane and close-tab confirmation dialog appears.
+- Recently closed is a submenu built from `ClosedSessions`.
+- The "server stopped" banner has a Restart button.
+- Each frame: drain incoming messages; apply `TermUpdate` to the `GridView`s; send `FrameDone { seq, draw_ms }` after prepare; send `Pace { refresh_hz }` on start and on monitor change (from `egui::ViewportInfo` if available, otherwise 60).
+- Resizing panes sends `Resize` messages, coalesced to at most one per terminal per frame.
+- Mouse events go to the server when `Modes.mouse != Off` and Shift isn't held. Otherwise the mouse does selection.
+
+- [ ] **Step 1: Failing tests:**
+  - `wrap_puts_overflow_on_next_row`
+  - `scroll_style_is_single_row`
+  - `separators_cover_each_split`
+  - `separator_drag_maps_to_ratio`
+- [ ] **Step 2:** red.
+- [ ] **Step 3:** Implement it.
+- [ ] **Step 4:** Unit tests green. Then check the GUI with `--screenshot` against a running server (Read the PNG):
+  - two tabs with one split, in wrap style;
+  - `btop` in a pane;
+  - box-drawing has no gaps;
+  - emoji, CJK and selection highlight look right;
+  - the menu bar is visible.
+  - Close and reopen the client: the tabs persist.
+  - **Owner check:** type in the GUI, drag a separator, right-click menus, copy and paste, scroll back.
+- [ ] **Step 5:** Commit `feat(at-ui): tab bar, split panes, menus, client app`.
+
+---
+
+### Task 13: Merge gate and docs
+
+**Files:**
+- Create `scripts/bench-slice.sh`. It reuses `spike/bench` helpers (Alacritty and vtebench in `spike/target/bench`) and runs the slice against the spike, interleaved.
+- Modify `docs/superpowers/plans/2026-12-05-v1-plan-a-usable-slice.md` to record the results.
+- Modify `CLAUDE.md` (status) and `docs/engineering/standards.md` §8 (async runtime decided: ADR-0010).
+
+- [ ] **Step 1:** Run `scripts/bench-slice.sh` (3 rounds): `cat` 100 MB, plus vtebench `scrolling`, `scrolling_fullscreen` and `dense_cells`, for `at` vs `spike-socket` vs Alacritty. Expected: `at` ≥ spike on every case (within noise; report medians and the ratio).
+- [ ] **Step 2:** Idle CPU over 30 s (server + client) is about 0%. RSS: client under 100 MB, server under 10 MB base.
+- [ ] **Step 3:** Record the numbers in a "Results" section of this plan. Merging is blocked if any check fails; investigate with `perf` (flat profile works at `perf_event_paranoid=2`) before deciding.
+- [ ] **Step 4:** Update `CLAUDE.md` and the standards. Commit `docs: plan A results, status`.
+- [ ] **Step 5:** Tell the owner how to install it for daily use: `cargo install --path apps/client` and `cargo install --path apps/server`, plus a `.desktop` file (`scripts/install-desktop.sh` writes `~/.local/share/applications/agent-terminal.desktop`). Write the script in this step.
