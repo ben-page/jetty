@@ -536,6 +536,10 @@ pub enum ServerMsg {
         /// Message text.
         text: String,
     },
+    /// This client's window was closed on purpose (its last terminal ended,
+    /// or Quit all). Sent last; the connection closes right after, and the
+    /// client should exit instead of reporting a lost server.
+    WindowClosed,
 }
 
 #[cfg(test)]
@@ -703,6 +707,7 @@ mod tests {
                 busy: true,
             },
             ServerMsg::Notice { text: "hi".into() },
+            ServerMsg::WindowClosed,
         ]
     }
 

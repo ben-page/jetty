@@ -185,6 +185,8 @@ pub struct TestClient {
     screens: HashMap<u64, Screen>,
     /// The server closed the connection.
     pub eof: bool,
+    /// `WindowClosed` arrived (the window was closed on purpose).
+    pub window_closed: bool,
 }
 
 fn send_on(stream: &Stream, lock: &Mutex<()>, msg: &ClientMsg) -> io::Result<()> {
@@ -221,6 +223,7 @@ impl TestClient {
             busy: HashMap::new(),
             screens: HashMap::new(),
             eof: false,
+            window_closed: false,
         };
         client.send(&ClientMsg::Pace { refresh_hz: 60.0 });
         if !opts.read {
@@ -268,6 +271,7 @@ impl TestClient {
             ServerMsg::ClosedSessions(s) => self.closed = Some(s.clone()),
             ServerMsg::Notice { text } => self.notices.push(text.clone()),
             ServerMsg::SelectedText { text } => self.selected = Some(text.clone()),
+            ServerMsg::WindowClosed => self.window_closed = true,
             ServerMsg::ForegroundBusy { term, busy } => {
                 self.busy.insert(term.0, *busy);
             }

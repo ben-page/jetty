@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
+use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
@@ -23,6 +24,10 @@ use crate::damage::{DamageMap, ServerSink};
 use crate::view::{session_views, workspace_view};
 
 /// How often visible terminals are checked for a non-shell foreground process.
+/// How long a closing client gets to read its last message before the
+/// connection is cut.
+const CLOSE_GRACE: Duration = Duration::from_secs(2);
+
 const BUSY_POLL: Duration = Duration::from_millis(500);
 /// Size of a new terminal until its client sends `Resize`.
 const INITIAL_SIZE: (u16, u16) = (80, 24);
@@ -68,6 +73,9 @@ pub(crate) struct Router {
     damage: Arc<DamageMap>,
     /// No exit before the first client: the server is started for one.
     had_client: bool,
+    /// Sessions of clients told `WindowClosed`; joined before the router
+    /// returns so the message is written before the server exits.
+    closing: Vec<thread::JoinHandle<()>>,
 }
 
 fn now_unix() -> u64 {
@@ -99,6 +107,7 @@ impl Router {
             sink: Arc::new(ServerSink::new(Arc::clone(&damage), tx)),
             damage,
             had_client: false,
+            closing: Vec::new(),
         }
     }
 
@@ -129,6 +138,11 @@ impl Router {
         let windows: Vec<WindowId> = self.clients.keys().copied().collect();
         for w in windows {
             self.remove_client(w);
+        }
+        for h in self.closing.drain(..) {
+            // Bounded: `close_window` arms a watchdog that shuts a stuck
+            // client's socket down.
+            let _ = h.join();
         }
         // Dropping the handles ends any remaining processes.
         self.terms.clear();
@@ -190,6 +204,36 @@ impl Router {
         true
     }
 
+    /// Closes a client's window on purpose: tells it so, after everything
+    /// already queued for it, and lets its session end the connection.
+    fn close_window(&mut self, w: WindowId) {
+        let Some(c) = self.clients.remove(&w) else {
+            return;
+        };
+        self.damage.set_shown(&c.link.damage, &c.visible, &[]);
+        let ClientLink {
+            out,
+            stream,
+            session,
+            ..
+        } = c.link;
+        let _ = out.send(Outgoing::Close(ServerMsg::WindowClosed));
+        // A client that stopped reading would keep its session stuck in the
+        // write: cut the connection after a grace period.
+        let spawned = thread::Builder::new()
+            .name(format!("jetty-close-{}", w.get()))
+            .spawn(move || {
+                thread::sleep(CLOSE_GRACE);
+                stream.shutdown();
+            });
+        if let Err(e) = spawned {
+            tracing::warn!(error = %e, "could not start close watchdog");
+        }
+        self.closing.retain(|h| !h.is_finished());
+        self.closing.push(session);
+        tracing::info!(window = w.get(), "window closed");
+    }
+
     /// Executes effects in order; effects produced while doing so (a failed
     /// spawn ends its terminal) are appended. Views are sent once at the end.
     fn apply(&mut self, fx: Vec<Effect>) {
@@ -223,9 +267,7 @@ impl Router {
                         changed.push(ws);
                     }
                 }
-                Effect::CloseWindow(w) => {
-                    self.remove_client(w);
-                }
+                Effect::CloseWindow(w) => self.close_window(w),
                 // Checked after every message in `run`.
                 Effect::ServerMayExit => {}
             }

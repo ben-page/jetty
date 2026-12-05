@@ -77,6 +77,9 @@ pub(crate) enum Outgoing {
     Msg(ServerMsg),
     /// The terminals now visible; newly visible ones get a full update.
     Show(Vec<Shown>),
+    /// Write this last message, then end the session (which closes the
+    /// connection). Queued behind every message already sent.
+    Close(ServerMsg),
 }
 
 /// Pacing feedback from the reader to the session.
@@ -91,6 +94,9 @@ pub(crate) struct ClientLink {
     pub(crate) out: Sender<Outgoing>,
     pub(crate) damage: Arc<ClientDamage>,
     pub(crate) stream: SharedStream,
+    /// The session thread, so the router can wait for a closing client's last
+    /// message to be written before the server exits.
+    pub(crate) session: thread::JoinHandle<()>,
 }
 
 /// Starts the session and reader threads of a client that completed the
@@ -116,7 +122,7 @@ pub(crate) fn start(
         Arc::clone(&damage),
         epoch,
     );
-    thread::Builder::new()
+    let session = thread::Builder::new()
         .name(format!("jetty-session-{}", window.get()))
         .spawn(move || session.run())?;
     let link = ClientLink {
@@ -124,6 +130,7 @@ pub(crate) fn start(
         out: out_tx.clone(),
         damage,
         stream: stream.clone(),
+        session,
     };
     if router.send(RouterMsg::Attach(link)).is_err() {
         // The router has ended: the server is exiting.

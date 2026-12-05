@@ -123,6 +123,7 @@ impl Session {
             } else {
                 match self.next_event(wait) {
                     Event::Out(Ok(Outgoing::Msg(m))) => write_or_drop(&mut self.stream, &m),
+                    Event::Out(Ok(Outgoing::Close(m))) => Err(closing(&mut self.stream, &m)),
                     Event::Out(Ok(Outgoing::Show(list))) => {
                         self.show(list);
                         Ok(())
@@ -272,6 +273,15 @@ fn write_or_drop(stream: &mut SharedStream, msg: &ServerMsg) -> io::Result<()> {
     }
 }
 
+/// Writes the last message of a closing client and returns the error that
+/// ends the session (and with it the connection).
+fn closing(stream: &mut SharedStream, msg: &ServerMsg) -> io::Error {
+    match write_or_drop(stream, msg) {
+        Err(e) => e,
+        Ok(()) => io::Error::new(io::ErrorKind::ConnectionAborted, "window closed"),
+    }
+}
+
 /// Locks `state`, writing queued router messages while waiting: a PTY reader
 /// feeding a large batch must not delay workspace views or replies.
 /// Visibility changes are queued in `deferred` for after the current push.
@@ -289,6 +299,7 @@ fn lock_responsive<'a>(
             match m {
                 Outgoing::Msg(m) => write_or_drop(stream, &m)?,
                 Outgoing::Show(list) => deferred.push(list),
+                Outgoing::Close(m) => return Err(closing(stream, &m)),
             }
         }
     }

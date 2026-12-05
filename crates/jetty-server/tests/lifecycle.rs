@@ -95,3 +95,25 @@ fn server_exits_when_no_terminals_and_no_clients() {
     c.wait_eof();
     server.wait_exit();
 }
+
+#[test]
+fn closing_last_terminal_sends_window_closed() {
+    let mut server = TestServer::start();
+    let (mut c, t) = attach(&server);
+    c.type_str(t, "exit\n");
+    c.wait_eof();
+    assert!(c.window_closed, "WindowClosed must precede the close");
+    server.wait_exit();
+}
+
+#[test]
+fn quit_all_sends_window_closed() {
+    let mut server = TestServer::start();
+    let (mut c, _) = attach(&server);
+    let (mut other, _) = attach(&server);
+    c.send(&ClientMsg::QuitAll);
+    c.wait_eof();
+    other.wait_eof();
+    assert!(c.window_closed && other.window_closed);
+    server.wait_exit();
+}
