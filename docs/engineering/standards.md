@@ -93,6 +93,7 @@ A new crate needs a reason that its neighbors can't absorb. Prefer a module insi
   - No allocation per cell or per frame in steady state.
   - No locks held across I/O.
   - No blocking calls into agents, context or plugins.
+- PTY input is written on its own thread, never on the thread that drains PTY output (deadlock found in the v0 spike).
 - Cross-thread communication uses channels (`crossbeam-channel`), not shared mutable state. Where shared state is unavoidable, keep it behind one owner type with a narrow API.
 - Agent, context and plugin work runs off the hot path. It reaches the server event loop as messages, and has time limits.
 - Whether to use an async runtime is an open decision (§8). Until an ADR decides it, use threads and channels.
@@ -180,4 +181,5 @@ A new crate needs a reason that its neighbors can't absorb. Prefer a module insi
 
 - Async runtime in the server (threads + channels vs. tokio): decide in the server-core plan.
 - Project name and crate prefix.
-- Wire message shape (cell diffs, pull pacing) and whether to keep postcard: decide in the server-core plan. The IPC crate is settled: `interprocess` (ADR-0009).
+- Wire message shape (cell diffs, pull pacing) and whether to keep postcard: decide in the server-core plan, after profiling. The IPC crate is settled: `interprocess` (ADR-0009).
+- Toolkit confirmation for typing latency: pending an owner Typometer session (ADR-0002, ADR-0009).

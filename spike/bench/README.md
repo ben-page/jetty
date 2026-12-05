@@ -8,7 +8,7 @@ Everything runs from `spike/`. Tools and outputs live in `target/bench/` (git-ig
    - `bench/throughput.sh` (`RUNS=5` by default)
    - `bench/idle.sh`
    - `bench/memory.sh`
-   - `bench/vtebench.sh` (`MAX_SECS=5` by default)
+   - `bench/vtebench.sh` (`MAX_SECS=5` by default), then `bench/vtebench_interleaved.sh` for the interleaved A/B rounds
    - `cargo run --release -p spike_server --example parse_bench` (headless parser baseline)
    - `--shape-rows` cost: run the throughput spike-inproc command with `--shape-rows --metrics FILE`.
 4. Latency, with the owner at the screen: Typometer under XWayland (start each terminal with
