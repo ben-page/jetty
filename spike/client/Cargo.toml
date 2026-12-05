@@ -6,3 +6,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+spike_proto.workspace = true
+spike_server.workspace = true
+crossbeam-channel.workspace = true
+interprocess.workspace = true
+egui.workspace = true

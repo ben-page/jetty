@@ -8,6 +8,8 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
+spike_server = { path = "server" }
+egui = "0.38"
 spike_proto = { path = "proto" }
 serde = { version = "1", features = ["derive"] }
 postcard = { version = "1", features = ["use-std"] }
