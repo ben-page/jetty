@@ -1,0 +1,290 @@
+# Agent-Aware Terminal Emulator — Design
+
+Date: 2026-12-04
+Status: Approved 2026-12-05
+Working name: TBD
+
+## 1. Intent
+
+A lightweight, cross-platform (macOS, Windows, Linux) GUI terminal emulator, written in Rust, whose emphasis is **making it easier to run and supervise many coding agents at once**.
+
+The owner loves pieces of many terminals but none fits:
+
+- **Konsole / Windows Terminal** have the UI that Mac and Windows users expect (real tabs, menus, mouse everywhere, splits, profiles), but know nothing about agents.
+- **Zellij (incl. 0.46 `zellij terminal`)** has the agent features they love: it picks up the agent's session name as the title, knows when a session is idle or waiting on the user, groups sessions, keeps sessions alive when the window closes, and has a session manager and an attention inbox. But its UI is a terminal drawn inside a terminal. It has a single row of tabs and uses the monospace font everywhere. Not everything can be done with the mouse, it has one window that switches sessions (you can't easily get a window per session), and features are hard to discover without visible menus.
+
+This project = the familiar desktop-terminal UI + Zellij's agent features, polished + more quality-of-life, especially around **git worktrees** (the owner runs one agent per worktree) and **seeing what the agent is doing beside the conversation**.
+
+The primary user today is the owner, who uses Claude Code. The product should support the major agents and be customizable enough for others ("let people pick as many personal choices as are reasonable to implement").
+
+Zed + delta was considered as an alternative and rejected. As far as we could tell, Zed's terminals and agents end when Zed closes. Zed is editor-centric, with one project per window, and it isn't a general terminal (no ssh/psql workflow, no wrapping tabs or floating panes). Its rich Claude Code integration (ACP) isn't available with a Claude subscription, only its Terminal Threads. delta remains useful and may be used to render diffs (v2).
+
+## 2. Goals, non-goals, anti-goals
+
+**Goals**
+- Desktop-native-feeling terminal on all three OSes, with full mouse and keyboard parity.
+- Terminals keep running when the window closes (and through GUI crashes or upgrades).
+- Agent awareness: title from the agent, working/waiting/done/error state, an Overview with a tray icon, notifications, and a live **command-and-output feed** beside the agent's pane.
+- Free-form **workspaces** (the equivalent of Zellij sessions) are the only grouping concept, with an optional auto workspace per repo. The Overview sub-groups terminals by worktree inside a workspace. Non-git terminals are handled gracefully.
+- Highly customizable through settings; any reasonable personal preference is a setting (e.g. scrolling vs. wrapping tabs).
+- Very good performance, verified against Alacritty (see §6).
+- Pluggable: launch profiles, agent adapters, context providers.
+
+**Non-goals**
+- Multiplayer / shared workspaces, a web client, and remote attach over the network.
+- Zellij-style modal keybindings.
+- Being an editor.
+- Restoring process state across reboots (restore is browser-style, §9).
+
+**Anti-goals (failure even if it "works")**
+- Heavy or sluggish: worse typing latency or throughput than mainstream GPU terminals, or noticeable idle CPU.
+- Default shortcuts that clash with Claude Code, shells, or editors.
+- Features reachable only by keyboard, or only discoverable by reading docs.
+- Plugins able to slow down typing or drawing.
+
+## 3. Constraints
+
+- Rust. Final targets are macOS, Windows 10+, and Linux (X11 + Wayland; the owner runs CachyOS, likely Wayland).
+- **Platform order (owner's decision):** **Linux only until the app is in good shape** (not tied to a version number), then **Windows**, then **macOS**. The owner has no Mac for testing yet. Keep the core portable from day one: use cross-platform crates (portable-pty, a cross-platform IPC crate), put OS-specific code (process cwd, IPC transport, menus, notifications, tray) behind small platform modules, and allow no Linux-only assumptions in the session model, protocol or agent subsystem. CI should at least *compile* for Windows and macOS from early on (builder's call).
+- Lightweight: small binary, low idle CPU and memory.
+- On Wayland, apps can't place their own windows, so a dragged-out tab opens wherever the compositor decides. The owner accepts this.
+
+## 4. Approaches considered (decided)
+
+### 4.1 Session persistence
+- **A. Separate background server + GUI client (CHOSEN).** The server owns PTYs, terminal state and agent state; windows are viewers. Agents survive GUI crashes and updates, several windows can view one server, and the v2 CLI falls out naturally. Cost: the client/server protocol is the hardest part of v1, and Windows needs named-pipe plumbing.
+- B. A single process that hides to the tray. Simpler, but a crash or update kills every agent, and moving to A later means a rewrite.
+- Existing backends rejected: **tmux control mode** (iTerm2-style) and dtach/shpool are Unix-only. **Embedding Zellij** (a library since 0.46) renders screens to ANSI for its clients, which doesn't feed a GUI, and would tie us to its model.
+
+### 4.2 UI toolkit
+- **egui/eframe + our own wgpu terminal renderer (CHOSEN)**, conditional on the v0 performance spike (§10) meeting targets. The terminal grid is drawn by our renderer, which handles shaping, ligatures and emoji, so egui's lack of ligature support only affects the chrome. egui is the lightest and fastest to iterate with, releases actively, and has AccessKit.
+- iced: good text and terminal prior art (COSMIC Terminal), but no release in a year and no menus or docking upstream.
+- gpui (Zed): best text and ready-made docks, but heavier and its API is churning during the move to a standalone repo.
+- If the spike fails its targets, revisit (iced is the fallback).
+
+### 4.3 Plugins (v3)
+- **WASM plugins run in wasmtime, with Rust as the only officially supported SDK (CHOSEN)**, plus **declarative rules in the settings file** for simple cases. The sandbox is cross-platform with capability permissions and runs near native speed.
+- Rejected: native Rust dylibs (no sandbox, unstable ABI); out-of-process plugins in any language (no cross-platform sandbox, and the owner doesn't want Python or Java plugins in the mix).
+- **Hard rule:** plugins are event-driven and never sit on the input or render path. Every call has a time limit. A slow plugin can delay a label update, never a keystroke.
+
+### 4.4 Terminal emulation
+- `alacritty_terminal` for VT parsing and grid state (CHOSEN, the only sensible option).
+
+### 4.5 Restore after reboot
+- **Browser-style (CHOSEN):** remember where each pane was and what it was, not its process state (§9). The alternative, snapshotting scrollback and auto-relaunching commands, was rejected as heavier and riskier.
+
+## 5. Architecture
+
+```
+┌──────────── GUI client (one process, N OS windows) ──────────────┐
+│ egui chrome: menu bar, workspace switcher, tab bars, panes,       │
+│ floating panes, Overview, activity panel, command palette, tray   │
+│ wgpu terminal renderer (glyph atlas, shaping, damage tracking)    │
+└───────────────▲──────────────────────────────┬───────────────────┘
+   screen updates, events                       input, commands
+                │   local socket (Unix) / named pipe (Windows)
+┌───────────────┴──────────────────────────────▼───────────────────┐
+│ Server (background, one per user)                                 │
+│ PTYs (portable-pty; ConPTY on Windows)                            │
+│ alacritty_terminal grid per pane + OSC interception (7501, 7,     │
+│   9/99/777, 133/633, title)                                       │
+│ Model: workspaces/tabs/terminals/sessions, profiles               │
+│ Agent subsystem: status engine + adapters (Claude Code first)     │
+│ Context subsystem: git provider (v1), others (v3)                 │
+│ Persistence: session records + recently closed (v1),              │
+│   full restore after reboot (v2)                                  │
+│ Plugin host (v3, wasmtime)                                        │
+└──────────────────────────────────────────────────────────────────┘
+```
+
+### 5.1 Vocabulary (owner-agreed; also used in the UI)
+
+| Term | Meaning |
+|---|---|
+| **Window** | An OS window. It shows exactly one workspace at a time. |
+| **Workspace** | A named, free-form set of tabs (with their split and floating panes) and its layout. This is the equivalent of a Zellij session. You can create one ad hoc at any time, and it can be auto-created per repo (§7.7). |
+| **Tab** | A tab in a workspace. It holds one or more terminals (splits) plus any floating terminals. |
+| **Terminal** | One pane: one PTY and its process tree. This is the unit that has a title, status, folder and context (e.g. repo/worktree/branch), and appears in the Overview. Terminals can be moved freely between tabs, workspaces and windows, and between tiled and floating. |
+| **Session** | What a terminal is running, recorded so it can be restored: the working folder plus either an **agent session** (agent, its session ID, its resume command) or a **command session** (the last command run, e.g. `tail -f app.log`). A plain idle shell is a command session with no command. |
+| **Context** | Facts about where a terminal is, reported by context providers: git (repo, worktree, branch) in v1; ssh host, database, etc. via plugins in v3. Context drives tab labels and the Overview's **sub-groups inside a workspace**. It never moves terminals. |
+
+There is **no separate "group" concept** (owner's decision): the workspace is the grouping unit.
+
+### 5.2 Lifecycle (my calls, refined with the owner)
+- A tab's tint, branch label and status marker come from its focused terminal. The status marker shows the "loudest" state among its terminals (needs-you > error > done > working).
+- **Closing a terminal or tab ends its processes**, but **its session is remembered** in a "Recently closed" list, like a browser's. The list survives reboots, and reopening an entry restores it as §9 describes. If an agent or a non-shell foreground process is running, ask for confirmation first.
+- **Closing a window detaches its workspace.** All its terminals keep running in the server, and the workspace stays listed in the Overview and the workspace switcher, ready to reopen. Quitting the GUI detaches every workspace. The app menu also has an explicit **"Quit and end everything"**.
+- **Ending a workspace** (explicit action, with confirmation) ends its terminals; their sessions go to Recently closed.
+- **A terminal is shown in at most one place at a time.** "Open here" or "Open in new window" *moves* it. Mirroring one terminal in two windows is out of scope.
+- The server keeps running while it has any live terminal or any connected client, and exits when it has neither. **Opening the app always starts the server if it isn't running**, so from the user's point of view it's always there when the terminal opens. Session records live on disk, not only in the server. Opening the app always starts it if it isn't running, so from the user's point of view it is always there when the terminal opens.
+
+### 5.3 Upgrades (my call)
+- Running terminals survive **GUI** upgrades and crashes. A **server** upgrade doesn't hand live PTYs over to the new server: that's large on Unix, likely infeasible with ConPTY, and not worth it.
+- When a newer client finds an older server, it says so and offers to restart the server later or now. Ending running terminals requires confirmation.
+- The protocol is versioned so that a newer client can still list and attach to an older server for at least one release. Without v2 restore, an old server can't be restarted without ending its running terminals, so this window has to exist.
+- v2 restore (§9) makes server restarts cheap, since agents resume from their own session IDs.
+
+### 5.4 Data flow
+- The server holds the authoritative terminal state. Clients get screen updates (diffs of the visible grid plus scrollback on demand). Diffs versus snapshots, update coalescing, and encoding are left to the builder, subject to §6.
+- More than one client can attach at once: several GUI windows, and the v2 CLI.
+- The server starts on demand when the first client launches. Optional start-at-login comes in v2.
+- If the client and server versions don't match, the client must detect it and handle it gracefully (exact policy is the builder's call).
+
+## 6. Performance targets
+
+These numbers are proposals; adjust them if measurement shows they're unrealistic.
+- **Input latency:** keystroke-to-screen on par with Alacritty on the same machine (within ~1 frame).
+- **Throughput:** `cat` of a large file (e.g. 100 MB) and vtebench at ≥80% of Alacritty's speed.
+- **Idle:** ~0% CPU with nothing changing. egui runs in reactive repaint mode, with no continuous redraw.
+- **Memory:** state a budget per session and a base budget for each process after the spike; there's no hard number yet.
+- Agent, context and plugin work never blocks the PTY read loop or the render loop.
+
+## 7. Version 1 — "agents and most of the UI"
+
+### 7.1 Windows, tabs, panes
+- Tab bar style is a setting: **wrap onto multiple rows** or **scroll**.
+- Each tab shows a status marker (working, waiting, done, error), the agent/session title, and a git branch label. Tabs from the same repo share a color tint.
+- Drag tabs to reorder them. Drag a tab out to make a new window. Drop a tab on another window to merge it there.
+- A setting controls whether new terminals open in a new tab or a new window by default.
+- Workspace switcher dropdown to the left of the tab bar (when window mode is "switcher", §7.7).
+- Split panes, resizable by dragging. Floating panes over the terminal.
+- **Menu bar:** drawn by egui (Linux now; Windows later). Native on macOS via `muda` when macOS support arrives. Menus: File, Edit, View, Workspace, Window, Help.
+- Right-click menus on tabs, terminals, and Overview rows.
+- **Command palette** listing every action with its shortcut.
+- Everything is reachable by both mouse and keyboard.
+- Chrome uses a proportional UI font; only terminal content is monospace.
+
+### 7.2 Keyboard and text
+- Default shortcuts follow Windows Terminal and Konsole conventions (e.g. Ctrl+Shift+T new tab on Win/Linux, Cmd+T on macOS). No modes. All shortcuts can be remapped.
+- Keyboard select-and-copy mode, plus mouse selection.
+- Scrollback search.
+
+### 7.3 Profiles
+- Defined in the settings file. Each has a name, command and arguments, a starting folder (fixed, or "the current pane's folder"), environment, icon, optional shortcut, and optional agent adapter.
+- They appear in the new-tab dropdown, the command palette, and on their shortcuts.
+- Ships with defaults for the user's shell and "Claude Code here."
+
+### 7.4 Agent subsystem
+- **Status engine.** The primary source is **OSC 7501** ("program status": `state`, `kind`, `progress`, `title`, `msg`, `app`, `id`; spec at https://www.superlogical.com/rex/docs/build/program-status). Claude Code, Codex, OpenCode, Copilot CLI, goose, Amp and others emit it. Fallbacks are OSC 9/99/777 notifications, BEL, OSC 133/633 exit codes, a long-running-command threshold, and "busy output went quiet" (thresholds configurable).
+- **Status states** (shown in tabs and the Overview), matching Zellij's inbox: Needs you, Failed, Done, Working, Gone quiet, New output.
+- **Adapter interface:** one adapter per agent. It provides detection (from the profile or the process name), title/session name, session ID, an activity feed source, and a resume command (used in v2). v1 ships the **Claude Code adapter** plus a **generic OSC 7501 / heuristic adapter**.
+- **Claude Code adapter:**
+  - Title comes from Claude's session name.
+  - The session ID is captured for v2 restore.
+  - Activity feed sources (owner's decision):
+    1. **Default: read Claude's local session transcript** (JSONL under `~/.claude/projects/…`). Read-only, needs no setup. The builder must tolerate format drift: unknown fields or entries are ignored, never fatal.
+    2. **Agents the terminal launches itself** (via a profile): enable Claude's hooks **for that process only**, through command-line arguments or environment variables (e.g. a per-session settings file passed on the command line). Global config is never touched. The builder verifies which mechanism current Claude Code supports.
+    3. **`claude` typed by hand in a plain shell** (detected by process): show a **one-time, clearly worded prompt** offering to add the hooks to the user's global Claude settings. It says exactly what will be written and where, and gives "Add", "Not now" and "Never" choices. Nothing is written without consent. The transcript keeps working either way.
+  - **Principle:** the terminal may change an agent's settings, but only after telling the user what it'll change and getting their OK.
+
+### 7.5 Activity panel ("what the agent is doing")
+- A collapsible column beside an agent's pane (right side by default; side and width configurable). Toggle it from a menu, a shortcut, or the tab's right-click menu.
+- Shows the **shell commands the agent ran and their output**: one entry per command with a pass/fail mark, duration, and a "running" state. Newest is at the bottom, with auto-scroll unless the user has scrolled up. Click an entry to expand its full output.
+- v1 shows shell commands only. Showing other tool calls (file edits, reads) is a later setting.
+
+```
+┌─ claude: fix-auth-tests ──────────┬─ Agent activity ─────────────┐
+│ > I'll run the test suite...      │ ✓ git status          0.1s   │
+│                                   │ ✗ cargo test auth     4.2s ▸ │
+│                                   │ ✓ rg "fn refresh" src  0.0s  │
+│                                   │ ⋯ cargo test auth  (running) │
+└───────────────────────────────────┴──────────────────────────────┘
+```
+
+### 7.6 Overview (inbox + session manager in one) and tray
+- **One Overview window** replaces Zellij's separate session manager and inbox. You open it from the tray icon, the menu, the command palette or a shortcut.
+- **Arranged by workspace.** Each workspace is a section; it shows its window if it's open, or is marked detached. Inside a workspace, terminals are **sub-grouped by context**: by worktree when they're in a git repo (the common case, a per-repo workspace), with terminals that have no context listed plainly. Context-provider plugins (v3) can contribute additional sub-group arrangements (e.g. by ssh host or database); when more than one applies, the user picks which to use for each workspace (my call).
+
+```
+▾ terminal-emulator                       window 1
+    main        ● claude: plan-architecture   idle
+    feat-tabs   ● claude: multiline-tabs      ⚠ needs you
+    feat-pty    ● claude: conpty-backend      working
+                ○ zsh
+▾ ops                                     detached
+                ○ ssh deploy@prod-box
+                ○ psql staging
+▸ Recently closed (4)
+```
+- Each terminal row shows its status, title, branch, and which workspace/window it's in.
+- **Filter** by state, e.g. "Needs me", with Zellij's states: Needs you, Failed, Done, Working, Gone quiet, New output.
+- **Live preview** of the selected terminal. You can **type into the preview** without switching to it.
+- Actions: open here or in a new window, move to a workspace, rename, mark seen, mute, watch, end.
+- Also lists **detached workspaces** (with reopen) and **Recently closed** sessions (with restore).
+- **Tray icon (v1)** with a "needs you" count; clicking it opens the Overview. On Linux this uses StatusNotifierItem. Some desktops (e.g. stock GNOME) need an extension to show tray icons, so the Overview must always be reachable without the tray.
+- **No "jump to next" shortcut** (owner's decision); the Overview and tray cover it.
+- Desktop notifications, configurable per state, with "only when the terminal isn't visible and focused" as the default.
+
+### 7.7 Workspaces, windows and context
+- **Git context:** the main repo is resolved through git's common dir, so all worktrees of a repo are recognised as one repo; then worktree and branch. If a terminal moves its folder (`cd`) to another worktree, its context and its Overview sub-group update automatically, but its workspace doesn't change.
+- **Workspaces** are free-form, as in Zellij: create one ad hoc at any time, name it, and move terminals in and out.
+- **Auto workspace per repo** (setting, off/on): a new terminal started in a repo goes into that repo's workspace, which is created if needed and named after the repo. Terminals outside any repo go into the current workspace. This applies automatically only when a terminal is created. If a terminal later `cd`s into a **different repo** (moving between worktrees of the same repo doesn't count), it is **not** moved automatically (owner's decision: moving it would be confusing). Instead a small **toast** says "This terminal is now in *<repo>*" and offers a **Move to <repo> workspace** button. My calls: the toast appears only when auto workspace per repo is on; it dismisses itself after a few seconds; and it isn't shown again for that terminal until it changes repo again.
+- **Window mode** (setting):
+  - **One workspace per window:** opening a workspace opens its own window.
+  - **Workspace switcher:** a dropdown to the left of the tab bar switches the window between workspaces, Zellij-style. Workspaces shown elsewhere are marked, and choosing one moves it here.
+- A new window with no workspace gets a new auto-named workspace, which can be renamed.
+- **Working-folder tracking:** OSC 7 from shell integration first, with platform process-cwd polling as the fallback (Linux `/proc`, macOS libproc; on Windows shell integration is effectively required).
+
+### 7.8 Shell integration
+- Shipped scripts for bash, zsh, fish and PowerShell. They emit OSC 7 (folder), OSC 133 (prompt and command marks, exit code) and the command text (OSC 633;E style).
+- v1 uses them for folder tracking and exit codes. v2 uses them for "last command" restore.
+- Install method (auto-inject vs. documented snippet) is the builder's call. Prefer auto-injection where it's safe, as WezTerm and VS Code do.
+
+### 7.9 Settings
+- A settings file (format: **TOML**, my call), reloaded live when it changes.
+- v1 settings include: font family/size/fallbacks, ligatures on/off, color scheme (ships a few), tab bar style (wrap/scroll), tab position, activity panel side, keybindings, profiles, notification rules, status thresholds, scrollback size, cursor style, opacity, and default new-terminal target (tab vs. window), window mode (one workspace per window vs. switcher), and auto workspace per repo.
+- No settings screen in v1.
+
+## 8. Version 2 — worktree and agent conveniences
+- **Restore after reboot**, browser-style (§9), plus optional server start at login.
+- **New agent in new worktree:** enter a branch name; the terminal creates the worktree (location configurable) and launches an agent profile in it, in the repo's workspace. One-click removal of a worktree when done, with a warning about uncommitted changes.
+- **Changed-files view** per worktree, beside the activity feed. It may use `delta` for diff rendering if it's installed.
+- **Ctrl/Cmd+click file paths** (`src/pty.rs:42`) in output to open them in the configured editor at that line. URLs are clickable too.
+- Saved layouts (e.g. agent pane + activity panel + shell below) usable as profiles. Swap layouts are optional.
+- Stacked panes, pinned floating panes, break a pane out to a new tab, and broadcast input to every terminal in a tab or workspace.
+- CLI control: run, act, and stream events as JSON.
+
+## 9. Restore design (v2)
+- Saved continuously (debounced): workspaces with their tabs/terminal layout, window assignment, plus each terminal's **session** (§5.1):
+  - **Agent session:** working folder, adapter ID, agent session ID.
+  - **Command session:** working folder and the last command run (from shell integration).
+- v1 already records sessions for **Recently closed**. v2 extends the same records to restoring everything after a reboot.
+- Screen contents and scrollback are **not** saved.
+- On launch, each pane opens a shell in its saved folder.
+  - **Agent sessions** show a banner: "Resume Claude session *<name>*?" Clicking it runs the adapter's resume command (Claude: `claude --resume <id>`).
+  - **Command sessions** show the last command with a **re-run** button. Nothing re-runs automatically.
+  - If the last command attached to a session that persists independently (ssh into tmux/zellij/screen, mosh), the button reattaches.
+
+## 10. Version 0 — performance spike (first piece of work, throwaway)
+- A minimal server + client: one PTY, alacritty_terminal, the wgpu grid renderer inside an egui window, and the IPC link.
+- Measure against Alacritty for the §6 targets: latency, throughput, idle CPU, memory. Measure the **renderer, the toolkit and the IPC hop separately**, so that a miss can be attributed to one of them.
+- Exit (my call):
+  - Targets met → continue with egui.
+  - Toolkit is the cause → switch toolkit (iced is the fallback).
+  - IPC hop is the cause → optimize the transport (update coalescing, shared memory, smarter diffs) while **keeping the client/server architecture**, because persistence is core.
+  - Still missing after that → take it back to the owner before relaxing any §6 target.
+- Code is not kept by default.
+
+## 11. Version 3 — opening it up
+- WASM plugin host (wasmtime, typed interface via WIT/component model), Rust SDK, capability permissions shown to the user at install, time limits, event-driven only.
+- Plugin kinds: launch profiles (already config), **agent adapters**, **context providers**.
+- Context providers: ssh (remote host), postgres/other DB CLIs (engine · host · database). Their output drives tab labels **and** extra Overview sub-group arrangements inside a workspace (e.g. by host or by database).
+- Declarative settings-file rules for the easy cases (e.g. "process `psql` → label from `-d`").
+- Dedicated adapters for agents that don't emit OSC 7501 (Gemini CLI, Aider, Cursor CLI).
+- In-app settings screen and theme editor.
+- **Getting-started window** (my call to place it here; the owner said "eventually"). On first run it detects installed agents and offers their integrations (e.g. Claude hooks), explaining each change. It sets up shell integration, then picks font, theme and tab style. New users will just type `claude`, so the out-of-the-box experience depends on this.
+- Open scrollback in `$EDITOR`.
+
+## 11a. Later — Windows (after Linux is in good shape)
+- ConPTY via portable-pty, named-pipe IPC, PowerShell shell integration (required for folder tracking), Windows notifications and tray, and an installer.
+
+## 11b. Later — macOS (after Windows)
+- Native menu bar via `muda`, libproc cwd, notifications and menu-bar icon, app signing and notarization, Cmd-based default keymap.
+
+## 12. Left to the builder
+- Crate choices beyond those named: IPC library, git library (`gix` vs `git2` vs shelling out), shaping library (cosmic-text / swash / parley), config crate.
+- Wire protocol and encoding, and screen-update strategy (within §6).
+- Exact default keymap (within the WT/Konsole conventions and no-clash rule).
+- Shell-integration install mechanism.
+- Repo layout and workspace structure.
+- Project name.
