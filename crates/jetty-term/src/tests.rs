@@ -4,7 +4,7 @@ use jetty_protocol::{
     CursorShape, MAX_TITLE, MouseEvent, MouseKind, MouseMode, RowBuilder, decode_row,
 };
 
-use crate::{DamageKind, TermEvent, TermState, encode_rows, sanitize_title};
+use crate::{DamageKind, RawRows, TermEvent, TermState, encode_rows, sanitize_title};
 
 fn term() -> TermState {
     TermState::new(20, 5, 1000)
@@ -19,7 +19,7 @@ fn feed(t: &mut TermState, s: &str) -> Vec<TermEvent> {
 /// Decoded screen text, one line per row, trailing blanks trimmed.
 fn screen_text(t: &TermState, cols: u16, rows: u16) -> String {
     let idx: Vec<u16> = (0..rows).collect();
-    let mut raw = Vec::new();
+    let mut raw = RawRows::new();
     t.snapshot_rows(&idx, &mut raw);
     let mut enc = Vec::new();
     encode_rows(&raw, &mut RowBuilder::new(), &mut enc);
@@ -327,7 +327,7 @@ fn encode_rows_carries_styles_and_zero_width() {
     use jetty_protocol::{Color, flags};
     let mut t = TermState::new(12, 3, 100);
     feed(&mut t, "\x1b[1;31mA\x1b[2;38;5;200mB\x1b[0m日e\u{301}");
-    let mut raw = Vec::new();
+    let mut raw = RawRows::new();
     t.snapshot_rows(&[0, 9], &mut raw);
     let mut enc = Vec::new();
     encode_rows(&raw, &mut RowBuilder::new(), &mut enc);
@@ -353,12 +353,50 @@ fn encode_rows_carries_styles_and_zero_width() {
 fn snapshot_rows_reuses_buffers() {
     let mut t = term();
     feed(&mut t, "abc");
-    let mut raw = Vec::new();
-    t.snapshot_rows(&[0, 1, 2], &mut raw);
+    let mut raw = RawRows::new();
+    t.snapshot_rows(&[0, 1, 2, 3, 4], &mut raw);
+    assert_eq!(raw.len(), 5);
+    let caps: Vec<usize> = (0..5).map(|i| raw.cell_capacity(i)).collect();
+    assert!(caps.iter().all(|&c| c >= 20));
+
     t.snapshot_rows(&[1], &mut raw);
     assert_eq!(raw.len(), 1);
     let mut enc = Vec::new();
     encode_rows(&raw, &mut RowBuilder::new(), &mut enc);
+    assert_eq!(enc.len(), 1);
     assert_eq!(enc[0].index, 1);
-    assert_eq!(enc[0].runs, Vec::new());
+    assert_eq!(enc[0].runs.len(), 0);
+
+    t.snapshot_rows(&[0, 1, 2, 3, 4], &mut raw);
+    assert_eq!(raw.len(), 5);
+    let after: Vec<usize> = (0..5).map(|i| raw.cell_capacity(i)).collect();
+    assert_eq!(
+        after, caps,
+        "Full -> Partial -> Full keeps every row buffer"
+    );
+}
+
+#[test]
+fn no_sync_deadline_normally() {
+    let mut t = term();
+    assert!(t.sync_deadline().is_none());
+    feed(&mut t, "hello");
+    assert!(t.sync_deadline().is_none());
+}
+
+#[test]
+fn sync_update_hidden_until_flushed() {
+    let mut t = term();
+    let mut rows = Vec::new();
+    t.take_damage(&mut rows);
+    feed(&mut t, "\x1b[?2026hsecret");
+    assert!(t.sync_deadline().is_some());
+    assert!(!screen_text(&t, 20, 5).contains("secret"));
+    t.take_damage(&mut rows);
+
+    t.flush_sync();
+    assert!(t.sync_deadline().is_none());
+    assert!(screen_text(&t, 20, 5).starts_with("secret"));
+    assert_ne!(t.take_damage(&mut rows), DamageKind::None);
+    assert!(rows.contains(&0));
 }

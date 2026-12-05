@@ -14,9 +14,62 @@ struct RawCell {
     zw_len: u16,
 }
 
-/// A copied screen row, opaque to the server. Reuse the same buffers across snapshots.
+/// A pool of copied screen rows, opaque to the server. Keep one per session and pass it to every
+/// snapshot: rows (and their cell buffers) beyond the current length stay allocated, so a
+/// Partial then Full damage sequence does not reallocate.
 #[derive(Clone, Debug, Default)]
-pub struct RawRow {
+pub struct RawRows {
+    rows: Vec<RawRow>,
+    len: usize,
+}
+
+impl RawRows {
+    /// An empty pool.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Number of rows in the current snapshot.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    /// True if the current snapshot holds no rows.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Starts a new snapshot; pooled buffers are kept.
+    pub(crate) fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    /// The next pooled row, allocating one only if the pool is exhausted.
+    pub(crate) fn next_row(&mut self) -> &mut RawRow {
+        if self.len == self.rows.len() {
+            self.rows.push(RawRow::default());
+        }
+        self.len += 1;
+        &mut self.rows[self.len - 1]
+    }
+
+    /// Cell capacity of pooled row `i` (test hook for buffer retention).
+    #[cfg(test)]
+    pub(crate) fn cell_capacity(&self, i: usize) -> usize {
+        self.rows[i].cells.capacity()
+    }
+
+    fn current(&self) -> &[RawRow] {
+        &self.rows[..self.len]
+    }
+}
+
+/// One copied screen row.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct RawRow {
     index: u16,
     cells: Vec<RawCell>,
     /// Zero-width chars of all cells in this row, back to back.
@@ -46,10 +99,10 @@ impl RawRow {
     }
 }
 
-/// Encodes `raw` rows into `out` (one [`EncodedRow`] each), reusing `builder`'s scratch space.
+/// Encodes the rows of `raw` into `out` (one [`EncodedRow`] each), reusing `builder`'s scratch space.
 /// Runs outside the terminal lock.
-pub fn encode_rows(raw: &[RawRow], builder: &mut RowBuilder, out: &mut Vec<EncodedRow>) {
-    for row in raw {
+pub fn encode_rows(raw: &RawRows, builder: &mut RowBuilder, out: &mut Vec<EncodedRow>) {
+    for row in raw.current() {
         for cell in &row.cells {
             let start = cell.zw_start as usize;
             let zw = &row.zerowidth[start..start + usize::from(cell.zw_len)];

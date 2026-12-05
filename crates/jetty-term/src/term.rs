@@ -1,6 +1,7 @@
 //! [`TermState`]: one emulated terminal.
 
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
@@ -9,7 +10,7 @@ use alacritty_terminal::term::{Config, LineDamageBounds, Term, TermDamage, TermM
 use alacritty_terminal::vte::ansi::Processor;
 use jetty_protocol::{CursorView, Modes, MouseEvent};
 
-use crate::encode::RawRow;
+use crate::encode::RawRows;
 use crate::modes::{modes_of, mouse_report, shape_of};
 use crate::osc::{OscScanner, sanitize_title};
 
@@ -136,6 +137,25 @@ impl TermState {
         self.osc.scan(bytes, |cwd| events.push(TermEvent::Cwd(cwd)));
     }
 
+    /// When a synchronized update (mode 2026) started by the program must be given up, if one is
+    /// pending. While it is pending, [`feed`](Self::feed) buffers output and the screen does not
+    /// change.
+    ///
+    /// Contract: the PTY reader waits for readability only until this deadline, then calls
+    /// [`flush_sync`](Self::flush_sync). Otherwise a program that begins an update and dies
+    /// mid-frame would freeze the screen.
+    #[must_use]
+    pub fn sync_deadline(&self) -> Option<Instant> {
+        self.parser.sync_timeout().sync_timeout()
+    }
+
+    /// Ends a pending synchronized update, applying the buffered output. Call it when
+    /// [`sync_deadline`](Self::sync_deadline) has passed. Does nothing if none is pending.
+    pub fn flush_sync(&mut self) {
+        self.parser.stop_sync(&mut self.term);
+        self.dirty = true;
+    }
+
     /// Resizes the terminal (each dimension clamped to at least 1).
     pub fn resize(&mut self, cols: u16, rows: u16) {
         self.term.resize(Size::new(cols, rows));
@@ -194,22 +214,18 @@ impl TermState {
         kind
     }
 
-    /// Copies viewport `rows` into `out` (reusing its buffers); rows past the screen are skipped.
-    pub fn snapshot_rows(&self, rows: &[u16], out: &mut Vec<RawRow>) {
+    /// Copies viewport `rows` into `out`, replacing its previous contents and reusing its pooled
+    /// buffers; rows past the screen are skipped.
+    pub fn snapshot_rows(&self, rows: &[u16], out: &mut RawRows) {
         let grid = self.term.grid();
         let offset = i32::try_from(grid.display_offset()).unwrap_or(i32::MAX);
         let screen = grid.screen_lines();
         let cols = grid.columns();
-        let mut n = 0;
+        out.clear();
         for &r in rows.iter().filter(|&&r| usize::from(r) < screen) {
-            if n == out.len() {
-                out.push(RawRow::default());
-            }
             let line = &grid[Line(i32::from(r) - offset)];
-            out[n].fill(r, (0..cols).map(|c| &line[Column(c)]));
-            n += 1;
+            out.next_row().fill(r, (0..cols).map(|c| &line[Column(c)]));
         }
-        out.truncate(n);
     }
 
     /// Cursor position (viewport-relative) and look. Hidden when the program hides it or the

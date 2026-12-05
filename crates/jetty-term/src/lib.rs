@@ -14,6 +14,6 @@ mod term;
 #[cfg(test)]
 mod tests;
 
-pub use encode::{RawRow, encode_rows};
+pub use encode::{RawRows, encode_rows};
 pub use osc::sanitize_title;
 pub use term::{DamageKind, TermEvent, TermState};
