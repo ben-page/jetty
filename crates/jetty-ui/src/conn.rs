@@ -1,0 +1,728 @@
+//! The client's connection to the server: a state machine over a
+//! [`Transport`], so it can be tested without a socket.
+//!
+//! # Threads and the send path
+//!
+//! A [`Connection`] runs two threads. The reader pulls messages with
+//! `recv_timeout`, validates them, queues them for the UI and calls the
+//! repaint callback. The writer drains an unbounded queue of outgoing
+//! messages. [`Connection::send`] only pushes onto that queue, so the UI
+//! thread never waits for the socket, even when the server is slow to read.
+//! The cost is that a stalled server lets the queue grow; input is small and
+//! the server is the user's own process, so this is accepted over dropping
+//! keystrokes.
+//!
+//! Both halves share one [`Transport`] (`&self` methods), which is what lets
+//! a send go out while the reader is blocked waiting: with a single `&mut`
+//! transport, a send would have to wait for the reader's timeout slice.
+
+use std::io::{self, Read};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crossbeam_channel::{Receiver, Sender, unbounded};
+use jetty_platform::{PlatformError, Stream, peer_is_us, set_read_timeout, shutdown_stream};
+use jetty_protocol::{
+    ClientMsg, FrameReader, PROTO_VERSION, ServerMsg, validate_server_msg, write_msg,
+};
+
+/// Where the connection stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConnState {
+    /// `Hello` sent, no answer yet.
+    Connecting,
+    /// The server accepted the handshake.
+    Ready,
+    /// The server speaks another protocol version.
+    Incompatible {
+        /// The server's version string.
+        server_version: String,
+    },
+    /// The connection ended without the server saying why: it stopped, it
+    /// crashed, or it sent something invalid.
+    ServerGone,
+    /// The server closed this window on purpose (`WindowClosed`); the app
+    /// should exit.
+    Closed,
+}
+
+/// Errors from setting up a connection.
+#[derive(Debug, thiserror::Error)]
+pub enum UiError {
+    /// No server is listening, even after starting one.
+    #[error("could not connect to the Jetty server: {0}")]
+    Connect(#[source] PlatformError),
+    /// Starting the server failed.
+    #[error("could not start the Jetty server: {0}")]
+    StartServer(#[source] io::Error),
+    /// The socket's owner is another user.
+    #[error("the server socket belongs to another user")]
+    UntrustedPeer,
+    /// Setting up the connection threads or socket failed.
+    #[error("connection setup failed: {0}")]
+    Io(#[from] io::Error),
+}
+
+/// A bidirectional message channel to the server. Both methods take `&self`
+/// so one thread can send while another waits to receive.
+pub trait Transport: Send + Sync + 'static {
+    /// Sends one message.
+    ///
+    /// # Errors
+    /// The connection is broken.
+    fn send(&self, m: &ClientMsg) -> io::Result<()>;
+
+    /// Waits up to `d` for the next message. `Ok(None)` means the time ran
+    /// out with nothing received. End of stream is
+    /// `Err(ErrorKind::UnexpectedEof)`.
+    ///
+    /// # Errors
+    /// End of stream, a broken connection, or an undecodable message.
+    fn recv_timeout(&self, d: Duration) -> io::Result<Option<ServerMsg>>;
+
+    /// Ends the connection, waking a blocked `recv_timeout`. Default: nothing.
+    fn close(&self) {}
+}
+
+/// How often the reader wakes to check whether the connection was dropped.
+const POLL: Duration = Duration::from_millis(100);
+
+struct Shared {
+    state: Mutex<ConnState>,
+    stop: AtomicBool,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Shared {
+    /// Sets the state unless the connection already ended for a known
+    /// reason (a later EOF must not turn `Closed` into `ServerGone`).
+    fn end_with(&self, state: ConnState) {
+        let mut cur = lock(&self.state);
+        if matches!(*cur, ConnState::Connecting | ConnState::Ready) {
+            *cur = state;
+        }
+    }
+}
+
+/// A live connection. Dropping it ends the connection.
+pub struct Connection<T: Transport> {
+    transport: Arc<T>,
+    shared: Arc<Shared>,
+    out: Sender<ClientMsg>,
+    incoming: Receiver<ServerMsg>,
+}
+
+impl<T: Transport> Connection<T> {
+    /// Starts the reader and writer threads and sends `Hello`. `repaint` runs
+    /// after each message or state change (the app passes
+    /// `ctx.request_repaint`).
+    ///
+    /// # Errors
+    /// A thread could not be started.
+    pub fn new(transport: T, repaint: Box<dyn Fn() + Send>) -> Result<Self, UiError> {
+        let transport = Arc::new(transport);
+        let shared = Arc::new(Shared {
+            state: Mutex::new(ConnState::Connecting),
+            stop: AtomicBool::new(false),
+        });
+        let (out, out_rx) = unbounded::<ClientMsg>();
+        let (in_tx, incoming) = unbounded::<ServerMsg>();
+        let hello = ClientMsg::Hello {
+            proto: PROTO_VERSION,
+            client_version: env!("CARGO_PKG_VERSION").to_owned(),
+        };
+        // Cannot fail: the receiver is alive.
+        let _ = out.send(hello);
+        let repaint = Arc::new(Repaint(Mutex::new(repaint)));
+        {
+            let (t, s, r) = (
+                Arc::clone(&transport),
+                Arc::clone(&shared),
+                Arc::clone(&repaint),
+            );
+            thread::Builder::new()
+                .name("jetty-conn-read".into())
+                .spawn(move || read_loop(&*t, &s, &in_tx, &r))?;
+        }
+        {
+            let (t, s, r) = (Arc::clone(&transport), Arc::clone(&shared), repaint);
+            thread::Builder::new()
+                .name("jetty-conn-write".into())
+                .spawn(move || write_loop(&*t, &s, &out_rx, &r))?;
+        }
+        Ok(Self {
+            transport,
+            shared,
+            out,
+            incoming,
+        })
+    }
+
+    /// The current state.
+    pub fn state(&self) -> ConnState {
+        lock(&self.shared.state).clone()
+    }
+
+    /// Queues `msg` for the server. Never blocks; after the connection ended
+    /// the message is dropped.
+    pub fn send(&self, msg: ClientMsg) {
+        let _ = self.out.send(msg);
+    }
+
+    /// The messages that arrived since the last call, without waiting.
+    /// Handshake and `WindowClosed` are reported through [`Self::state`], not
+    /// here.
+    pub fn try_iter(&self) -> impl Iterator<Item = ServerMsg> + '_ {
+        self.incoming.try_iter()
+    }
+}
+
+impl<T: Transport> Drop for Connection<T> {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::SeqCst);
+        self.transport.close();
+        // The writer ends when `out` is dropped with this struct.
+    }
+}
+
+/// The repaint callback, shared by the reader and writer threads.
+struct Repaint(Mutex<Box<dyn Fn() + Send>>);
+
+impl Repaint {
+    fn call(&self) {
+        (lock(&self.0))();
+    }
+}
+
+/// What the reader does after handling one message.
+enum Next {
+    Continue,
+    Stop,
+}
+
+fn read_loop<T: Transport>(
+    t: &T,
+    shared: &Shared,
+    incoming: &Sender<ServerMsg>,
+    repaint: &Repaint,
+) {
+    while !shared.stop.load(Ordering::SeqCst) {
+        match t.recv_timeout(POLL) {
+            Ok(None) => {}
+            Ok(Some(msg)) => {
+                let next = handle(msg, shared, incoming);
+                repaint.call();
+                if matches!(next, Next::Stop) {
+                    return;
+                }
+            }
+            Err(e) => {
+                tracing::debug!(error = %e, "connection read ended");
+                shared.end_with(ConnState::ServerGone);
+                repaint.call();
+                return;
+            }
+        }
+    }
+}
+
+/// Applies one server message: validation, handshake, `WindowClosed`, or
+/// delivery to the UI.
+fn handle(msg: ServerMsg, shared: &Shared, incoming: &Sender<ServerMsg>) -> Next {
+    if let Err(e) = validate_server_msg(&msg) {
+        tracing::warn!(error = %e, "invalid message from server; treating it as gone");
+        shared.end_with(ConnState::ServerGone);
+        return Next::Stop;
+    }
+    match msg {
+        ServerMsg::Welcome {
+            proto,
+            server_version,
+        } => {
+            if proto == PROTO_VERSION {
+                let mut cur = lock(&shared.state);
+                if *cur == ConnState::Connecting {
+                    *cur = ConnState::Ready;
+                }
+                Next::Continue
+            } else {
+                shared.end_with(ConnState::Incompatible { server_version });
+                Next::Stop
+            }
+        }
+        ServerMsg::Incompatible { server_version, .. } => {
+            shared.end_with(ConnState::Incompatible { server_version });
+            Next::Stop
+        }
+        ServerMsg::WindowClosed => {
+            shared.end_with(ConnState::Closed);
+            Next::Stop
+        }
+        other => {
+            if incoming.send(other).is_err() {
+                return Next::Stop;
+            }
+            Next::Continue
+        }
+    }
+}
+
+fn write_loop<T: Transport>(
+    t: &T,
+    shared: &Shared,
+    outgoing: &Receiver<ClientMsg>,
+    repaint: &Repaint,
+) {
+    for msg in outgoing {
+        if let Err(e) = t.send(&msg) {
+            tracing::debug!(error = %e, "connection write failed");
+            shared.end_with(ConnState::ServerGone);
+            t.close();
+            repaint.call();
+            return;
+        }
+    }
+}
+
+/// A [`Transport`] over the server's local socket.
+pub struct SocketTransport {
+    stream: Arc<Stream>,
+    reader: Mutex<FrameReader<SharedStream>>,
+    /// One writer at a time, so frames never interleave.
+    write_lock: Mutex<()>,
+}
+
+/// `&Stream` is `Read`; this makes the shared stream `Read` by value.
+struct SharedStream(Arc<Stream>);
+
+impl Read for SharedStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        (&*self.0).read(buf)
+    }
+}
+
+impl SocketTransport {
+    /// Wraps a connected stream.
+    pub fn new(stream: Stream) -> Self {
+        let stream = Arc::new(stream);
+        Self {
+            reader: Mutex::new(FrameReader::new(SharedStream(Arc::clone(&stream)))),
+            stream,
+            write_lock: Mutex::new(()),
+        }
+    }
+}
+
+impl Transport for SocketTransport {
+    fn send(&self, m: &ClientMsg) -> io::Result<()> {
+        let _one_writer = lock(&self.write_lock);
+        write_msg(&mut &*self.stream, m)
+    }
+
+    fn recv_timeout(&self, d: Duration) -> io::Result<Option<ServerMsg>> {
+        // A zero timeout would mean "block forever" to the OS.
+        set_read_timeout(&self.stream, Some(d.max(Duration::from_millis(1))))?;
+        match lock(&self.reader).read_msg::<ServerMsg>() {
+            Ok(Some(m)) => Ok(Some(m)),
+            Ok(None) => Err(io::ErrorKind::UnexpectedEof.into()),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn close(&self) {
+        let _ = shutdown_stream(&self.stream);
+    }
+}
+
+/// How long to keep retrying after starting the server.
+const START_WAIT: Duration = Duration::from_secs(2);
+const BACKOFF_START: Duration = Duration::from_millis(20);
+const BACKOFF_MAX: Duration = Duration::from_millis(200);
+
+/// Connects to the server at the default socket path, starting it with
+/// `start` first if nobody is listening. `repaint` is passed to
+/// [`Connection::new`].
+///
+/// # Errors
+/// [`UiError`]: no server after [`START_WAIT`], `start` failed, or the
+/// socket belongs to another user.
+pub fn connect_or_start_server(
+    start: impl FnOnce() -> io::Result<()>,
+    repaint: Box<dyn Fn() + Send>,
+) -> Result<Connection<SocketTransport>, UiError> {
+    let path = jetty_platform::socket_path().map_err(UiError::Connect)?;
+    connect_or_start_at(&path, start, START_WAIT, repaint)
+}
+
+fn connect_or_start_at(
+    path: &Path,
+    start: impl FnOnce() -> io::Result<()>,
+    wait: Duration,
+    repaint: Box<dyn Fn() + Send>,
+) -> Result<Connection<SocketTransport>, UiError> {
+    let stream = match jetty_platform::connect_at(path) {
+        Ok(s) => s,
+        Err(first) => {
+            tracing::info!(error = %first, "no server running; starting one");
+            start().map_err(UiError::StartServer)?;
+            retry_connect(path, wait)?
+        }
+    };
+    if !peer_is_us(&stream) {
+        return Err(UiError::UntrustedPeer);
+    }
+    Connection::new(SocketTransport::new(stream), repaint)
+}
+
+fn retry_connect(path: &Path, wait: Duration) -> Result<Stream, UiError> {
+    let deadline = Instant::now() + wait;
+    let mut backoff = BACKOFF_START;
+    loop {
+        match jetty_platform::connect_at(path) {
+            Ok(s) => return Ok(s),
+            Err(e) if Instant::now() >= deadline => return Err(UiError::Connect(e)),
+            Err(_) => {
+                thread::sleep(backoff);
+                backoff = (backoff * 2).min(BACKOFF_MAX);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::VecDeque;
+    use std::sync::atomic::AtomicUsize;
+
+    type Script = VecDeque<io::Result<Option<ServerMsg>>>;
+
+    /// A transport that plays back a script and records what is sent.
+    struct Fake {
+        script: Mutex<Script>,
+        sent: Arc<Mutex<Vec<ClientMsg>>>,
+        send_delay: Duration,
+    }
+
+    impl Fake {
+        fn new(script: Vec<io::Result<Option<ServerMsg>>>) -> (Self, Arc<Mutex<Vec<ClientMsg>>>) {
+            let sent = Arc::new(Mutex::new(Vec::new()));
+            let fake = Self {
+                script: Mutex::new(script.into()),
+                sent: Arc::clone(&sent),
+                send_delay: Duration::ZERO,
+            };
+            (fake, sent)
+        }
+    }
+
+    impl Transport for Fake {
+        fn send(&self, m: &ClientMsg) -> io::Result<()> {
+            thread::sleep(self.send_delay);
+            lock(&self.sent).push(m.clone());
+            Ok(())
+        }
+
+        fn recv_timeout(&self, d: Duration) -> io::Result<Option<ServerMsg>> {
+            let next = lock(&self.script).pop_front();
+            next.unwrap_or_else(|| {
+                thread::sleep(d.min(Duration::from_millis(5)));
+                Ok(None)
+            })
+        }
+    }
+
+    /// A fake the test keeps a handle on, to see when the threads let go.
+    struct Shared2(Arc<Fake>);
+
+    impl Transport for Shared2 {
+        fn send(&self, m: &ClientMsg) -> io::Result<()> {
+            self.0.send(m)
+        }
+        fn recv_timeout(&self, d: Duration) -> io::Result<Option<ServerMsg>> {
+            self.0.recv_timeout(d)
+        }
+    }
+
+    fn welcome() -> ServerMsg {
+        ServerMsg::Welcome {
+            proto: PROTO_VERSION,
+            server_version: "0.1.0".into(),
+        }
+    }
+
+    fn eof() -> io::Result<Option<ServerMsg>> {
+        Err(io::ErrorKind::UnexpectedEof.into())
+    }
+
+    fn notice(text: &str) -> ServerMsg {
+        ServerMsg::Notice { text: text.into() }
+    }
+
+    fn no_repaint() -> Box<dyn Fn() + Send> {
+        Box::new(|| {})
+    }
+
+    fn wait_for<T: Transport>(c: &Connection<T>, what: &str, ok: impl Fn(&ConnState) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !ok(&c.state()) {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {what}; state {:?}",
+                c.state()
+            );
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn hello_goes_first_and_welcome_makes_the_connection_ready() {
+        let (fake, sent) = Fake::new(vec![Ok(Some(welcome()))]);
+        let c = Connection::new(fake, no_repaint()).unwrap();
+        wait_for(&c, "Ready", |s| *s == ConnState::Ready);
+        c.send(ClientMsg::Pace { refresh_hz: 60.0 });
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while lock(&sent).len() < 2 {
+            assert!(Instant::now() < deadline, "messages were not sent");
+            thread::sleep(Duration::from_millis(2));
+        }
+        let sent = lock(&sent);
+        assert!(matches!(sent[0], ClientMsg::Hello { proto, .. } if proto == PROTO_VERSION));
+        assert!(matches!(sent[1], ClientMsg::Pace { .. }));
+    }
+
+    #[test]
+    fn client_reports_server_gone() {
+        let (fake, _) = Fake::new(vec![Ok(Some(welcome())), eof()]);
+        let c = Connection::new(fake, no_repaint()).unwrap();
+        wait_for(&c, "ServerGone", |s| *s == ConnState::ServerGone);
+    }
+
+    #[test]
+    fn incompatible_server_state() {
+        let msg = ServerMsg::Incompatible {
+            server_proto: PROTO_VERSION + 1,
+            server_version: "9.9.9".into(),
+        };
+        // The server hangs up after refusing; that must not read as "gone".
+        let (fake, _) = Fake::new(vec![Ok(Some(msg)), eof()]);
+        let c = Connection::new(fake, no_repaint()).unwrap();
+        wait_for(&c, "Incompatible", |s| {
+            matches!(s, ConnState::Incompatible { .. })
+        });
+        thread::sleep(Duration::from_millis(30));
+        assert_eq!(
+            c.state(),
+            ConnState::Incompatible {
+                server_version: "9.9.9".into()
+            }
+        );
+    }
+
+    #[test]
+    fn welcome_with_another_protocol_version_is_incompatible() {
+        let msg = ServerMsg::Welcome {
+            proto: PROTO_VERSION + 1,
+            server_version: "9.9.9".into(),
+        };
+        let (fake, _) = Fake::new(vec![Ok(Some(msg))]);
+        let c = Connection::new(fake, no_repaint()).unwrap();
+        wait_for(&c, "Incompatible", |s| {
+            matches!(s, ConnState::Incompatible { .. })
+        });
+    }
+
+    #[test]
+    fn window_closed_is_not_server_gone() {
+        let (fake, _) = Fake::new(vec![
+            Ok(Some(welcome())),
+            Ok(Some(notice("bye"))),
+            Ok(Some(ServerMsg::WindowClosed)),
+            eof(),
+        ]);
+        let c = Connection::new(fake, no_repaint()).unwrap();
+        wait_for(&c, "Closed", |s| *s == ConnState::Closed);
+        thread::sleep(Duration::from_millis(30));
+        assert_eq!(c.state(), ConnState::Closed);
+        // Messages before WindowClosed were delivered.
+        assert_eq!(c.try_iter().collect::<Vec<_>>(), vec![notice("bye")]);
+    }
+
+    #[test]
+    fn invalid_server_message_is_server_gone() {
+        let mut bad = jetty_protocol::TermUpdate::default();
+        bad.cols = 0;
+        bad.rows = 24;
+        let (fake, _) = Fake::new(vec![
+            Ok(Some(welcome())),
+            Ok(Some(ServerMsg::TermUpdate(bad))),
+            Ok(Some(notice("after"))),
+        ]);
+        let c = Connection::new(fake, no_repaint()).unwrap();
+        wait_for(&c, "ServerGone", |s| *s == ConnState::ServerGone);
+        // Nothing from or after the invalid message reaches the UI.
+        assert_eq!(c.try_iter().count(), 0);
+    }
+
+    #[test]
+    fn messages_arrive_in_order_and_each_requests_a_repaint() {
+        let (fake, _) = Fake::new(vec![
+            Ok(Some(welcome())),
+            Ok(Some(notice("one"))),
+            Ok(Some(notice("two"))),
+        ]);
+        let count = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&count);
+        let c = Connection::new(
+            fake,
+            Box::new(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+            }),
+        )
+        .unwrap();
+        let mut got = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while got.len() < 2 {
+            assert!(Instant::now() < deadline, "messages did not arrive");
+            got.extend(c.try_iter());
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(got, vec![notice("one"), notice("two")]);
+        assert!(
+            count.load(Ordering::SeqCst) >= 3,
+            "welcome and two messages"
+        );
+    }
+
+    #[test]
+    fn send_does_not_block_on_a_slow_transport() {
+        let (mut fake, sent) = Fake::new(vec![Ok(Some(welcome()))]);
+        fake.send_delay = Duration::from_millis(100);
+        let c = Connection::new(fake, no_repaint()).unwrap();
+        let t0 = Instant::now();
+        for _ in 0..20 {
+            c.send(ClientMsg::Pace { refresh_hz: 60.0 });
+        }
+        assert!(t0.elapsed() < Duration::from_millis(50), "send blocked");
+        drop(c);
+        drop(sent);
+    }
+
+    #[test]
+    fn dropping_the_connection_stops_the_threads() {
+        let (fake, _) = Fake::new(vec![]);
+        let fake = Arc::new(fake);
+        let c = Connection::new(Shared2(Arc::clone(&fake)), no_repaint()).unwrap();
+        drop(c);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Arc::strong_count(&fake) > 1 {
+            assert!(
+                Instant::now() < deadline,
+                "threads still hold the transport"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// A one-shot server: accepts one client, answers `Hello` with `Welcome`.
+    fn serve_once(path: &Path) -> thread::JoinHandle<()> {
+        let listener = jetty_platform::listen_at(path).expect("listen");
+        thread::spawn(move || {
+            let stream = jetty_platform::accept(&listener).expect("accept");
+            let mut reader = FrameReader::new(SharedStream(Arc::new(stream)));
+            let hello = reader
+                .read_msg::<ClientMsg>()
+                .expect("read")
+                .expect("hello");
+            assert!(matches!(hello, ClientMsg::Hello { .. }));
+            let stream = Arc::clone(&reader.get_ref().0);
+            write_msg(&mut &*stream, &welcome()).expect("welcome");
+            write_msg(&mut &*stream, &ServerMsg::WindowClosed).expect("closed");
+        })
+    }
+
+    #[test]
+    fn connects_to_a_running_server_without_starting_one() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("s.sock");
+        let server = serve_once(&path);
+        let c = connect_or_start_at(
+            &path,
+            || panic!("must not start a server"),
+            Duration::from_secs(1),
+            no_repaint(),
+        )
+        .unwrap();
+        wait_for(&c, "Closed", |s| *s == ConnState::Closed);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn starts_the_server_once_and_retries_until_it_listens() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("s.sock");
+        let started = Arc::new(AtomicUsize::new(0));
+        let (flag, p) = (Arc::clone(&started), path.clone());
+        let server = Arc::new(Mutex::new(None));
+        let slot = Arc::clone(&server);
+        let c = connect_or_start_at(
+            &path,
+            move || {
+                flag.fetch_add(1, Ordering::SeqCst);
+                // The "server" takes a moment to come up.
+                *lock(&slot) = Some(thread::spawn(move || {
+                    thread::sleep(Duration::from_millis(150));
+                    serve_once(&p).join().unwrap();
+                }));
+                Ok(())
+            },
+            Duration::from_secs(3),
+            no_repaint(),
+        )
+        .unwrap();
+        wait_for(&c, "Ready or Closed", |s| {
+            matches!(s, ConnState::Ready | ConnState::Closed)
+        });
+        assert_eq!(started.load(Ordering::SeqCst), 1);
+        let handle = lock(&server).take().unwrap();
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn gives_up_when_the_server_never_appears() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("none.sock");
+        let t0 = Instant::now();
+        let r = connect_or_start_at(&path, || Ok(()), Duration::from_millis(300), no_repaint());
+        assert!(matches!(r, Err(UiError::Connect(_))));
+        assert!(t0.elapsed() >= Duration::from_millis(300));
+        assert!(t0.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_failing_start_is_reported() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("none.sock");
+        let r = connect_or_start_at(
+            &path,
+            || Err(io::Error::other("no binary")),
+            Duration::from_millis(300),
+            no_repaint(),
+        );
+        assert!(matches!(r, Err(UiError::StartServer(_))));
+    }
+}

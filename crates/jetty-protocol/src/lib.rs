@@ -12,6 +12,7 @@ pub mod row;
 
 pub use caps::{
     CapError, MAX_DIM, MAX_FRAME, MAX_INPUT, MAX_PASTE, MAX_TITLE, validate_client_msg,
+    validate_server_msg,
 };
 pub use framing::{FrameReader, write_msg};
 pub use messages::{

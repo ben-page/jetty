@@ -932,6 +932,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "jetty-ui"
+version = "0.1.0"
+dependencies = [
+ "crossbeam-channel",
+ "egui",
+ "jetty-config",
+ "jetty-platform",
+ "jetty-protocol",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
 name = "jni-sys"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
