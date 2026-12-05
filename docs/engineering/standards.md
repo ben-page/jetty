@@ -97,6 +97,13 @@ A new crate needs a reason that its neighbors can't absorb. Prefer a module insi
 - Agent, context and plugin work runs off the hot path. It reaches the server event loop as messages, and has time limits.
 - Whether to use an async runtime is an open decision (§8). Until an ADR decides it, use threads and channels.
 
+### 1.5 Security of the local server
+- The server can type into every shell the user owns, so its IPC endpoint counts as a credential.
+- Unix sockets go in a per-user directory (`$XDG_RUNTIME_DIR`, mode 0700). Windows named pipes get an ACL restricted to the current user.
+- **Every** accepted connection checks the peer's user ID (`SO_PEERCRED` / pipe client token) and is rejected unless it matches the server's own.
+- Handshakes run off the accept loop and have a timeout, so a silent or slow client can never block other clients.
+- Never log terminal input or output content at levels above `trace`.
+
 ## 2. Rust practices
 
 - **Edition 2024.** The toolchain is pinned in `rust-toolchain.toml`, and `rust-version` is set in the workspace.
