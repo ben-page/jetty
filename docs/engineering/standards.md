@@ -120,6 +120,7 @@ A new crate needs a reason that its neighbors can't absorb. Prefer a module insi
 - **Visibility:** default to private, `pub(crate)` next, and `pub` only for the crate's API. Each crate's `lib.rs` is a short, curated list of re-exports.
 - **Logging:** `tracing` everywhere, using spans per terminal and per client. No `println!` or `eprintln!` outside `apps/*` argument handling.
 - **Serde:** only in `protocol`, `config` and `persist`. `core` types are converted at the boundary, so wire and file formats can evolve without rippling into the domain.
+- **License:** `MIT OR Apache-2.0` (ADR-0008). Set `license.workspace = true` in every crate. Copyleft dependencies are forbidden, and `deny.toml` holds the allowlist.
 - **Dependencies:**
   - Declare them in `[workspace.dependencies]`; crates use `dep.workspace = true`.
   - Every new dependency is justified in its commit message, covering why, its size, and its maintenance status.
@@ -170,6 +171,5 @@ A new crate needs a reason that its neighbors can't absorb. Prefer a module insi
 
 - Async runtime in the server (threads + channels vs. tokio): decide in the server-core plan.
 - Project name and crate prefix.
-- Project license (affects `deny.toml` allow list and which dependencies are acceptable).
 - Final IPC crate and wire encoding: decide from spike results.
 - Toolkit confirmation (ADR-0002 is provisional until the spike).
