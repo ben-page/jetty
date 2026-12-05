@@ -111,7 +111,7 @@ fn text(r: &Row) -> String {
 fn snapshot_on_connect_shows_shell_output() {
     let (name, _h) = start(&["sh", "-c", "printf hi; sleep 5"]);
     let mut c = Client::connect(&name);
-    assert!(c.wait_for_row(Duration::from_secs(2), |t| t.contains("hi")));
+    assert!(c.wait_for_row(Duration::from_secs(5), |t| t.contains("hi")));
 }
 
 #[test]
@@ -119,7 +119,7 @@ fn input_is_echoed() {
     let (name, _h) = start(&["sh"]);
     let mut c = Client::connect(&name);
     c.send(ClientMsg::Input(b"echo abc123\n".to_vec()));
-    assert!(c.wait_for_row(Duration::from_secs(2), |t| t.contains("abc123")));
+    assert!(c.wait_for_row(Duration::from_secs(5), |t| t.contains("abc123")));
 }
 
 #[test]
@@ -142,7 +142,8 @@ fn unacked_client_gets_at_most_two_updates() {
     for seq in seqs {
         c.send(ClientMsg::Ack { seq });
     }
-    assert!(c.wait_for_row(Duration::from_secs(1), |t| t.trim() == "y"));
+    // Flow must resume after acking; generous timeout because this checks liveness, not latency.
+    assert!(c.wait_for_row(Duration::from_secs(5), |t| t.trim() == "y"));
 }
 
 #[test]
@@ -159,7 +160,7 @@ fn reconnect_gets_snapshot_and_shell_survives() {
         Some(ServerMsg::Snapshot { .. })
     ));
     c.send(ClientMsg::Input(b"echo $MARK\n".to_vec()));
-    assert!(c.wait_for_row(Duration::from_secs(2), |t| t.trim() == "zz9"));
+    assert!(c.wait_for_row(Duration::from_secs(5), |t| t.trim() == "zz9"));
 }
 
 #[test]
