@@ -31,7 +31,7 @@ jetty-platform = { version = "0.1.0", path = "crates/jetty-platform" }
 jetty-persist = { version = "0.1.0", path = "crates/jetty-persist" }
 jetty-term = { version = "0.1.0", path = "crates/jetty-term" }
 anyhow = "1"
-rustix = { version = "1", default-features = false, features = ["std", "event", "process", "pipe"] }
+rustix = { version = "1", default-features = false, features = ["std", "event", "process", "pipe", "fs"] }
 serde_json = "1"
 tempfile = "3"
 tracing = "0.1"

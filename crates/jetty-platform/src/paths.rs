@@ -24,8 +24,11 @@ pub enum PlatformError {
         reason: String,
     },
     /// Another server already listens on the socket.
-    #[error("server already running at {0}")]
-    AlreadyRunning(PathBuf),
+    #[error("server already running ({path})")]
+    AlreadyRunning {
+        /// The lock or socket path that is in use.
+        path: PathBuf,
+    },
     /// An I/O operation failed.
     #[error("{context} {path}: {source}")]
     Io {

@@ -13,4 +13,6 @@ pub use paths::{
     socket_path_in, state_dir, state_dir_from,
 };
 pub use proc::{create_private_dir_all, create_private_file, poll_readable, proc_cwd};
-pub use socket::{connect, connect_at, listen, listen_at, own_euid, peer_is_us};
+pub use socket::{
+    ServerLock, connect, connect_at, listen, listen_at, lock_server, own_euid, peer_is_us,
+};

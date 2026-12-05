@@ -57,6 +57,16 @@ pub fn create_private_file(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
+/// Opens (creating with mode 0600) `path` for writing without truncating it.
+pub(crate) fn open_private_no_truncate(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(path)
+}
+
 /// Creates `path` and any missing parents; directories created get mode 0700.
 ///
 /// # Errors
