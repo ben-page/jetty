@@ -19,5 +19,6 @@ A lightweight Rust GUI terminal (Linux first, then Windows, then macOS) focused 
 - Conventional Commits, scoped by crate. One branch per plan.
 
 ## Status
-- v0 performance spike: `spike/` (throwaway; exempt from layout rules, see standards.md §7).
+- v0 performance spike: done and merged (`spike/`, throwaway; exempt from layout rules, see standards.md §7). Results: `docs/superpowers/spike/2026-12-v0-results.md`, ADR-0009.
+- Next: an owner typing-latency session (Typometer under XWayland), then the v1 server-core plan, which starts with profiling.
 - v1 crates: not started; the layout is in standards.md §1.2.
