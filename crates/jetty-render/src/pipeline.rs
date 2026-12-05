@@ -345,7 +345,17 @@ impl GridRenderer {
         let start = Instant::now();
         let mut stats = PrepareStats::default();
         let (cols, rows) = (grid.cols, grid.rows);
-        if cols == 0 || rows == 0 {
+        if cols == 0 || rows == 0 || !grid.is_consistent() {
+            if cols != 0 && rows != 0 {
+                tracing::debug!(
+                    cells = grid.cells.len(),
+                    cols,
+                    rows,
+                    "grid cells do not match cols * rows; drawing nothing"
+                );
+            }
+            // Force a full rebuild once the grid is consistent again.
+            self.seen_epoch = None;
             self.count = 0;
             grid.dirty_rows.clear();
             return stats;
@@ -412,11 +422,10 @@ impl GridRenderer {
 
         let wide = grid.cursor.col < cols
             && grid.cursor.row < rows
-            && grid.row(grid.cursor.row)[usize::from(grid.cursor.col)]
-                .style
-                .flags
-                & flags::WIDE
-                != 0;
+            && grid
+                .row(grid.cursor.row)
+                .get(usize::from(grid.cursor.col))
+                .is_some_and(|c| c.style.flags & flags::WIDE != 0);
         if self.last_cursor != Some((grid.cursor, wide)) {
             self.last_cursor = Some((grid.cursor, wide));
             let inst = cursor_instance(

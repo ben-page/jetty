@@ -118,11 +118,21 @@ impl GridView {
         self.dirty_rows.extend(0..rows);
     }
 
-    /// The cells of row `r`.
+    /// The cells of row `r`; an empty slice if `r` is out of range or the grid is inconsistent
+    /// (see [`is_consistent`](Self::is_consistent)). Never panics.
     #[must_use]
     pub fn row(&self, r: u16) -> &[DecodedCell] {
         let start = usize::from(r) * usize::from(self.cols);
-        &self.cells[start..start + usize::from(self.cols)]
+        self.cells
+            .get(start..start + usize::from(self.cols))
+            .unwrap_or(&[])
+    }
+
+    /// True when `cells.len() == cols * rows`. The fields are public so the app can fill them
+    /// directly; the renderer draws nothing for an inconsistent grid instead of panicking.
+    #[must_use]
+    pub fn is_consistent(&self) -> bool {
+        self.cells.len() == usize::from(self.cols) * usize::from(self.rows)
     }
 }
 
@@ -292,6 +302,20 @@ pub(crate) fn cursor_instance(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mismatched_grid_does_not_panic() {
+        let mut g = GridView::new(4, 3);
+        assert!(g.is_consistent());
+        assert_eq!(g.row(2).len(), 4);
+        assert_eq!(g.row(3).len(), 0, "row out of range");
+        g.cells.truncate(5);
+        assert!(!g.is_consistent());
+        assert_eq!(g.row(0).len(), 4);
+        assert_eq!(g.row(1).len() + g.row(2).len(), 0);
+        g.cells.clear();
+        assert_eq!(g.row(0).len(), 0);
+    }
 
     #[test]
     fn selection_spans_per_row() {

@@ -888,6 +888,7 @@ dependencies = [
  "egui-wgpu",
  "jetty-config",
  "jetty-protocol",
+ "tracing",
 ]
 
 [[package]]

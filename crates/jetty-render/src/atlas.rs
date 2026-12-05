@@ -23,6 +23,34 @@ pub const INITIAL_SIZE: u32 = 512;
 /// Largest atlas edge in texels.
 pub const MAX_SIZE: u32 = 4096;
 const MAX_DIRTY_RECTS: usize = 32;
+/// Glyph cache entries (blank ones included) before the cache is cleared and the epoch bumped.
+pub const MAX_CACHE_ENTRIES: usize = 8192;
+/// Zero-width chars kept after a cell's base char; the rest are dropped before keying/shaping.
+pub const MAX_ZEROWIDTH_PER_CELL: usize = 16;
+
+/// Truncates cell text to the base char plus [`MAX_ZEROWIDTH_PER_CELL`] more chars.
+#[must_use]
+pub fn truncate_cell_text(text: &str) -> &str {
+    match text.char_indices().nth(1 + MAX_ZEROWIDTH_PER_CELL) {
+        Some((i, _)) => &text[..i],
+        None => text,
+    }
+}
+
+/// Largest accepted glyph bitmap edge: below the sheet size and at most 16 cells, but at least
+/// 256 px (color emoji bitmaps are ~136 px even in small cells).
+#[must_use]
+pub fn max_glyph_edge(cell_w: f32, cell_h: f32) -> u32 {
+    let cells = (cell_w.max(cell_h) * 16.0) as u32;
+    cells.clamp(256, MAX_SIZE - 2)
+}
+
+/// True if a `w` x `h` glyph box may be rasterized (checked before any buffer is allocated).
+#[must_use]
+pub fn glyph_box_ok(w: i64, h: i64, cell_w: f32, cell_h: f32) -> bool {
+    let max = i64::from(max_glyph_edge(cell_w, cell_h));
+    w > 0 && h > 0 && w <= max && h <= max
+}
 
 /// A texel rectangle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -297,6 +325,11 @@ impl Atlas {
         self.epoch
     }
 
+    #[cfg(test)]
+    fn cache_len(&self) -> usize {
+        self.cache.len()
+    }
+
     /// Glyphs rasterized since the last call.
     pub fn take_rasterized(&mut self) -> u32 {
         std::mem::take(&mut self.rasterized)
@@ -339,6 +372,7 @@ impl Atlas {
     /// The glyph for `text` (a cell's base char plus zero-width chars), rasterizing on first
     /// use. `None` for blank text or a glyph that cannot fit the sheet.
     pub fn glyph(&mut self, text: &str, bold: bool, italic: bool) -> Option<GlyphInfo> {
+        let text = truncate_cell_text(text);
         let v = usize::from(bold) | (usize::from(italic) << 1);
         if let Some(slots) = self.cache.get(text) {
             match slots[v] {
@@ -346,6 +380,9 @@ impl Atlas {
                 Slot::Blank => return None,
                 Slot::Unknown => {}
             }
+        }
+        if self.cache.len() >= MAX_CACHE_ENTRIES {
+            self.clear();
         }
         let slot = self.rasterize(text, bold, italic);
         self.cache
@@ -401,14 +438,32 @@ impl Atlas {
         }
         let x0 = parts.iter().map(|p| p.x).min().unwrap_or(0);
         let y0 = parts.iter().map(|p| p.y).min().unwrap_or(0);
-        let x1 = parts.iter().map(|p| p.x + p.w as i32).max().unwrap_or(0);
-        let y1 = parts.iter().map(|p| p.y + p.h as i32).max().unwrap_or(0);
-        let (w, h) = ((x1 - x0) as u32, (y1 - y0) as u32);
+        let x1 = parts
+            .iter()
+            .map(|p| p.x.saturating_add(p.w as i32))
+            .max()
+            .unwrap_or(0);
+        let y1 = parts
+            .iter()
+            .map(|p| p.y.saturating_add(p.h as i32))
+            .max()
+            .unwrap_or(0);
+        let (bw, bh) = (i64::from(x1) - i64::from(x0), i64::from(y1) - i64::from(y0));
+        if !glyph_box_ok(bw, bh, self.metrics.w, self.metrics.h) {
+            return Slot::Blank;
+        }
+        let (w, h) = (bw as u32, bh as u32);
         let color = parts
             .iter()
             .any(|p| matches!(p.content, SwashContent::Color));
         self.tmp.clear();
-        self.tmp.resize((w * h * 4) as usize, 0);
+        let Some(len) = (w as usize)
+            .checked_mul(h as usize)
+            .and_then(|n| n.checked_mul(4))
+        else {
+            return Slot::Blank;
+        };
+        self.tmp.resize(len, 0);
         for p in &parts {
             for row in 0..p.h {
                 for col in 0..p.w {
@@ -474,6 +529,52 @@ impl Atlas {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn zerowidth_flood_is_truncated() {
+        let flood = format!("a{}", "\u{301}".repeat(1000));
+        let t = truncate_cell_text(&flood);
+        assert_eq!(t.chars().count(), 1 + MAX_ZEROWIDTH_PER_CELL);
+        assert!(t.starts_with('a'));
+        assert_eq!(truncate_cell_text("e\u{301}"), "e\u{301}");
+        assert_eq!(truncate_cell_text(""), "");
+    }
+
+    #[test]
+    fn oversized_glyph_box_is_rejected_before_alloc() {
+        assert!(glyph_box_ok(136, 128, 9.0, 18.0), "color emoji bitmap fits");
+        assert!(
+            !glyph_box_ok(4095, 10, 9.0, 18.0),
+            "wider than sheet minus gutter"
+        );
+        assert!(!glyph_box_ok(10, 100_000, 9.0, 18.0));
+        assert!(!glyph_box_ok(
+            i64::from(i32::MAX),
+            i64::from(i32::MAX),
+            9.0,
+            18.0
+        ));
+        assert!(!glyph_box_ok(0, 5, 9.0, 18.0));
+        assert!(max_glyph_edge(1000.0, 2000.0) <= MAX_SIZE - 2);
+    }
+
+    #[test]
+    fn glyph_cache_is_bounded() {
+        let mut atlas = Atlas::new(&FontSettings::default(), "Noto Color Emoji", 1.0);
+        let epoch = atlas.epoch();
+        // Distinct all-blank keys (NUL / space mixes) cost no rasterization.
+        for i in 0..(MAX_CACHE_ENTRIES + 100) {
+            let key: String = (0..14)
+                .map(|b| if i >> b & 1 == 1 { ' ' } else { '\0' })
+                .collect();
+            assert!(atlas.glyph(&key, false, false).is_none());
+            assert!(atlas.cache_len() <= MAX_CACHE_ENTRIES);
+        }
+        assert!(
+            atlas.epoch() > epoch,
+            "overflow cleared the cache through the epoch"
+        );
+    }
+
     #[test]
     fn atlas_grows_when_full_and_marks_dirty_rect_only() {
         let mut s = Sheet::with_limits(16, 32);

@@ -12,6 +12,7 @@ jetty-protocol.workspace = true
 egui.workspace = true
 egui-wgpu.workspace = true
 cosmic-text.workspace = true
+tracing.workspace = true
 bytemuck.workspace = true
 
 [lints]
