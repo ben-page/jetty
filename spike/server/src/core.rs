@@ -42,6 +42,11 @@ impl TermCore {
         self.dirty = true;
     }
 
+    /// True if something was fed or resized since the last `take_update`/`snapshot`.
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
     pub fn cols(&self) -> u16 {
         self.term.columns() as u16
     }
