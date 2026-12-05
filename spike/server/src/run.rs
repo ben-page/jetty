@@ -17,6 +17,8 @@ use std::time::{Duration, Instant};
 pub const MAX_UNACKED: u64 = 2;
 /// Minimum interval between updates to one client.
 pub const MIN_UPDATE_INTERVAL: Duration = Duration::from_millis(4);
+/// A client must send `Hello` within this time.
+pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub struct ServerConfig {
     pub socket_name: String,
@@ -232,9 +234,15 @@ pub fn run(cfg: ServerConfig) -> io::Result<()> {
                 let Ok(conn) = conn else { continue };
                 let id = next_id;
                 next_id += 1;
-                if let Err(e) = serve_client(id, conn, core_tx.clone()) {
-                    eprintln!("spike-server: client {id} rejected: {e}");
-                }
+                let core_tx = core_tx.clone();
+                // Handshake per connection so a silent client can't block the accept loop.
+                let _ = thread::Builder::new()
+                    .name(format!("client-{id}-hello"))
+                    .spawn(move || {
+                        if let Err(e) = serve_client(id, conn, core_tx) {
+                            eprintln!("spike-server: client {id} rejected: {e}");
+                        }
+                    });
             }
         })?;
     session
@@ -243,11 +251,15 @@ pub fn run(cfg: ServerConfig) -> io::Result<()> {
         .map_err(|_| io::Error::other("core thread panicked"))
 }
 
-fn serve_client(
-    id: u64,
-    conn: interprocess::local_socket::Stream,
-    core_tx: Sender<CoreIn>,
-) -> io::Result<()> {
+fn serve_client(id: u64, conn: Stream, core_tx: Sender<CoreIn>) -> io::Result<()> {
+    let peer = conn.peer_creds()?.euid();
+    if !peer_allowed(peer, own_euid()?) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("peer euid {peer:?} is not the server's user"),
+        ));
+    }
+    conn.set_recv_timeout(Some(HANDSHAKE_TIMEOUT))?;
     let conn = SharedStream::new(conn);
     let mut send_half = conn.clone();
     let mut reader = FrameReader::new(conn);
@@ -259,6 +271,7 @@ fn serve_client(
             )));
         }
     }
+    reader.get_ref().get().set_recv_timeout(None)?;
     let (tx, rx) = unbounded::<ServerMsg>();
     let writer = thread::Builder::new()
         .name(format!("client-{id}-write"))
@@ -328,4 +341,14 @@ impl Write for SharedStream {
     fn flush(&mut self) -> io::Result<()> {
         (&*self.0).flush()
     }
+}
+
+/// Only connections from the server's own user may attach (abstract sockets have no file permissions).
+pub fn peer_allowed(peer_euid: Option<u32>, own_euid: u32) -> bool {
+    peer_euid == Some(own_euid)
+}
+
+fn own_euid() -> io::Result<u32> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(std::fs::metadata("/proc/self")?.uid())
 }

@@ -178,3 +178,30 @@ fn exit_sends_exited() {
     assert!(exited);
     assert!(h.join().unwrap().is_ok());
 }
+
+#[test]
+fn silent_client_does_not_block_others() {
+    let (name, _h) = start(&["sh", "-c", "printf ready; sleep 5"]);
+    // Connect and never send Hello.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let _silent = loop {
+        match Stream::connect(name.clone().to_ns_name::<GenericNamespaced>().unwrap()) {
+            Ok(s) => break s,
+            Err(_) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
+            Err(e) => panic!("connect failed: {e}"),
+        }
+    };
+    let mut c = Client::connect(&name);
+    assert!(matches!(
+        c.recv(Duration::from_secs(1)),
+        Some(ServerMsg::Snapshot { .. })
+    ));
+}
+
+#[test]
+fn only_same_user_peers_allowed() {
+    use spike_server::run::peer_allowed;
+    assert!(peer_allowed(Some(1000), 1000));
+    assert!(!peer_allowed(Some(0), 1000));
+    assert!(!peer_allowed(None, 1000));
+}

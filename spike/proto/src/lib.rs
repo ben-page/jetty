@@ -92,6 +92,11 @@ impl<R: Read> FrameReader<R> {
         }
     }
 
+    /// The underlying reader.
+    pub fn get_ref(&self) -> &R {
+        &self.inner
+    }
+
     /// `Ok(None)` on clean EOF at a frame boundary; `Err(UnexpectedEof)` on EOF mid-frame.
     pub fn read_msg<T: DeserializeOwned>(&mut self) -> io::Result<Option<T>> {
         if !self.fill(4)? {
