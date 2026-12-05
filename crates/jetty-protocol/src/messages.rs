@@ -1,0 +1,690 @@
+//! Client and server messages, and the view types they carry.
+//!
+//! Ids and [`SplitDir`] mirror the `jetty-core` types so serde never enters the core crate;
+//! `From` conversions exist both ways. All public enums and structs are `#[non_exhaustive]`:
+//! match enums with a `_` arm, and build structs with `Default` plus field assignment.
+
+use crate::row::EncodedRow;
+use serde::{Deserialize, Serialize};
+
+macro_rules! wire_id {
+    ($(#[$doc:meta])* $name:ident) => {
+        $(#[$doc])*
+        #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+        #[non_exhaustive]
+        pub struct $name(pub u64);
+
+        impl From<jetty_core::$name> for $name {
+            fn from(id: jetty_core::$name) -> Self {
+                Self(id.get())
+            }
+        }
+
+        impl From<$name> for jetty_core::$name {
+            fn from(id: $name) -> Self {
+                Self::from(id.0)
+            }
+        }
+
+        impl From<u64> for $name {
+            fn from(raw: u64) -> Self {
+                Self(raw)
+            }
+        }
+    };
+}
+
+wire_id!(
+    /// Wire form of a window id.
+    WindowId
+);
+wire_id!(
+    /// Wire form of a workspace id.
+    WorkspaceId
+);
+wire_id!(
+    /// Wire form of a tab id.
+    TabId
+);
+wire_id!(
+    /// Wire form of a terminal id.
+    TerminalId
+);
+wire_id!(
+    /// Wire form of a session id.
+    SessionId
+);
+
+/// Direction of a split.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum SplitDir {
+    /// Side by side.
+    #[default]
+    Right,
+    /// Stacked.
+    Down,
+}
+
+impl From<jetty_core::SplitDir> for SplitDir {
+    fn from(d: jetty_core::SplitDir) -> Self {
+        match d {
+            jetty_core::SplitDir::Right => Self::Right,
+            jetty_core::SplitDir::Down => Self::Down,
+        }
+    }
+}
+
+impl From<SplitDir> for jetty_core::SplitDir {
+    fn from(d: SplitDir) -> Self {
+        match d {
+            SplitDir::Right => Self::Right,
+            SplitDir::Down => Self::Down,
+        }
+    }
+}
+
+/// Which mouse events the terminal application asked to receive.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum MouseMode {
+    /// No mouse reporting.
+    #[default]
+    Off,
+    /// Button presses and releases.
+    Click,
+    /// Plus motion while a button is held.
+    Drag,
+    /// All motion.
+    Motion,
+}
+
+/// Terminal modes the client needs to encode input.
+// Independent protocol flags; a state machine would not model them.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct Modes {
+    /// Application cursor keys.
+    pub app_cursor: bool,
+    /// Application keypad.
+    pub app_keypad: bool,
+    /// Bracketed paste.
+    pub bracketed_paste: bool,
+    /// Alternate screen active.
+    pub alt_screen: bool,
+    /// Mouse reporting mode.
+    pub mouse: MouseMode,
+    /// SGR mouse encoding.
+    pub sgr_mouse: bool,
+    /// Focus in/out reporting.
+    pub focus_events: bool,
+}
+
+/// Cursor shape.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum CursorShape {
+    /// Filled block.
+    #[default]
+    Block,
+    /// Vertical bar.
+    Beam,
+    /// Underline.
+    Underline,
+}
+
+/// Cursor position and appearance.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct CursorView {
+    /// Viewport row.
+    pub row: u16,
+    /// Viewport column.
+    pub col: u16,
+    /// Whether the cursor is shown.
+    pub visible: bool,
+    /// Cursor shape.
+    pub shape: CursorShape,
+}
+
+/// What happened to a mouse button or wheel.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum MouseKind {
+    /// Button pressed.
+    #[default]
+    Press,
+    /// Button released.
+    Release,
+    /// Pointer moved.
+    Move,
+    /// Wheel up.
+    WheelUp,
+    /// Wheel down.
+    WheelDown,
+}
+
+/// A mouse event in terminal cell coordinates.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct MouseEvent {
+    /// What happened.
+    pub kind: MouseKind,
+    /// Button number (0 left, 1 middle, 2 right).
+    pub button: u8,
+    /// Cell column.
+    pub col: u16,
+    /// Cell row.
+    pub row: u16,
+    /// Modifier bits (1 shift, 2 alt, 4 ctrl).
+    pub mods: u8,
+}
+
+/// A screen update for one terminal.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[non_exhaustive]
+pub struct TermUpdate {
+    /// The terminal.
+    pub term: TerminalId,
+    /// Update sequence number, echoed back in `FrameDone`.
+    pub seq: u64,
+    /// Viewport columns.
+    pub cols: u16,
+    /// Viewport rows.
+    pub rows: u16,
+    /// Rows that changed (all rows if `full`).
+    pub changed: Vec<EncodedRow>,
+    /// True if `changed` replaces the whole viewport.
+    pub full: bool,
+    /// Cursor state.
+    pub cursor: CursorView,
+    /// Terminal modes.
+    pub modes: Modes,
+    /// Lines scrolled back from the bottom (0 = live).
+    pub display_offset: u32,
+    /// Lines of scrollback available.
+    pub history: u32,
+}
+
+/// Layout of a tab, as shown to clients.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum LayoutView {
+    /// A single terminal.
+    Leaf(TerminalId),
+    /// Two subtrees divided along `dir`; `ratio` is the share of `a`.
+    Split {
+        /// Split direction.
+        dir: SplitDir,
+        /// Fraction given to `a`.
+        ratio: f32,
+        /// First (left/top) subtree.
+        a: Box<LayoutView>,
+        /// Second (right/bottom) subtree.
+        b: Box<LayoutView>,
+    },
+}
+
+impl Default for LayoutView {
+    fn default() -> Self {
+        Self::Leaf(TerminalId::default())
+    }
+}
+
+impl From<&jetty_core::Layout> for LayoutView {
+    fn from(layout: &jetty_core::Layout) -> Self {
+        match layout {
+            jetty_core::Layout::Leaf(t) => Self::Leaf((*t).into()),
+            jetty_core::Layout::Split { dir, ratio, a, b } => Self::Split {
+                dir: (*dir).into(),
+                ratio: *ratio,
+                a: Box::new(Self::from(&**a)),
+                b: Box::new(Self::from(&**b)),
+            },
+        }
+    }
+}
+
+/// A tab, as shown to clients.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[non_exhaustive]
+pub struct TabView {
+    /// Tab id.
+    pub id: TabId,
+    /// Display title.
+    pub title: String,
+    /// Terminal layout.
+    pub layout: LayoutView,
+    /// Focused terminal.
+    pub focused: TerminalId,
+}
+
+/// A workspace, as shown to clients. Sent in full on every change.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[non_exhaustive]
+pub struct WorkspaceView {
+    /// Workspace id.
+    pub id: WorkspaceId,
+    /// Workspace name.
+    pub name: String,
+    /// Tabs in order.
+    pub tabs: Vec<TabView>,
+    /// Index of the active tab.
+    pub active_tab: u32,
+}
+
+/// A recently closed session.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct SessionView {
+    /// Session id.
+    pub id: SessionId,
+    /// Title at close time.
+    pub title: String,
+    /// Working directory at close time.
+    pub cwd: Option<String>,
+}
+
+/// Messages from client to server.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum ClientMsg {
+    /// First message: protocol version and client build.
+    Hello {
+        /// Protocol version the client speaks.
+        proto: u32,
+        /// Client version string (at most 64 bytes).
+        client_version: String,
+    },
+    /// The client display's refresh rate.
+    Pace {
+        /// Refresh rate in Hz.
+        refresh_hz: f32,
+    },
+    /// The client finished drawing update `seq`.
+    FrameDone {
+        /// Sequence number of the update.
+        seq: u64,
+        /// Time spent drawing, in milliseconds.
+        draw_ms: f32,
+    },
+    /// Keyboard input bytes for a terminal.
+    Input {
+        /// Target terminal.
+        term: TerminalId,
+        /// Bytes to write to the PTY.
+        bytes: Vec<u8>,
+    },
+    /// Text to paste (the server applies bracketed-paste framing).
+    Paste {
+        /// Target terminal.
+        term: TerminalId,
+        /// Text to paste.
+        text: String,
+    },
+    /// The terminal's viewport size changed.
+    Resize {
+        /// Target terminal.
+        term: TerminalId,
+        /// Columns.
+        cols: u16,
+        /// Rows.
+        rows: u16,
+    },
+    /// Scroll the viewport; positive is toward older lines.
+    Scroll {
+        /// Target terminal.
+        term: TerminalId,
+        /// Lines to scroll.
+        delta: i32,
+    },
+    /// Return the viewport to the live bottom.
+    ScrollToBottom {
+        /// Target terminal.
+        term: TerminalId,
+    },
+    /// A mouse event for a terminal that requested reporting.
+    Mouse {
+        /// Target terminal.
+        term: TerminalId,
+        /// The event.
+        event: MouseEvent,
+    },
+    /// Select text; positions are `(line relative to viewport top incl. scroll, col)`.
+    SelectText {
+        /// Target terminal.
+        term: TerminalId,
+        /// Selection start.
+        start: (i32, u16),
+        /// Selection end.
+        end: (i32, u16),
+        /// Rectangular selection.
+        block: bool,
+    },
+    /// Open a new tab, optionally in another terminal's working directory.
+    NewTab {
+        /// Terminal whose cwd to inherit.
+        cwd_from: Option<TerminalId>,
+    },
+    /// Split a terminal.
+    Split {
+        /// Terminal to split.
+        term: TerminalId,
+        /// Split direction.
+        dir: SplitDir,
+    },
+    /// Close a terminal.
+    CloseTerminal {
+        /// Terminal to close.
+        term: TerminalId,
+    },
+    /// Close a tab and its terminals.
+    CloseTab {
+        /// Tab to close.
+        tab: TabId,
+    },
+    /// Focus a terminal.
+    Focus {
+        /// Terminal to focus.
+        term: TerminalId,
+    },
+    /// Activate the tab at `index`.
+    SelectTab {
+        /// Tab index.
+        index: u32,
+    },
+    /// Move a tab.
+    MoveTab {
+        /// Current index.
+        from: u32,
+        /// New index.
+        to: u32,
+    },
+    /// Rename a tab; `None` clears the custom title.
+    RenameTab {
+        /// Tab to rename.
+        tab: TabId,
+        /// New title (at most 256 chars).
+        title: Option<String>,
+    },
+    /// Reopen a recently closed session.
+    ReopenClosed {
+        /// Session to reopen.
+        session: SessionId,
+    },
+    /// Close everything and stop the server.
+    QuitAll,
+    /// Disconnect, leaving the workspace running.
+    Detach,
+}
+
+/// Messages from server to client.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum ServerMsg {
+    /// Handshake accepted.
+    Welcome {
+        /// Protocol version.
+        proto: u32,
+        /// Server version string.
+        server_version: String,
+    },
+    /// Handshake refused: versions do not match.
+    Incompatible {
+        /// The server's protocol version.
+        server_proto: u32,
+        /// Server version string.
+        server_version: String,
+    },
+    /// The attached workspace, in full.
+    Workspace(WorkspaceView),
+    /// A screen update.
+    TermUpdate(TermUpdate),
+    /// The text of the current selection.
+    SelectedText {
+        /// Selected text.
+        text: String,
+    },
+    /// The recently closed list.
+    ClosedSessions(Vec<SessionView>),
+    /// Whether a terminal's foreground process is something other than the shell.
+    ForegroundBusy {
+        /// The terminal.
+        term: TerminalId,
+        /// True if busy.
+        busy: bool,
+    },
+    /// A message to show the user.
+    Notice {
+        /// Message text.
+        text: String,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::row::{Color, Run, Style};
+    use crate::{FrameReader, write_msg};
+
+    fn t(n: u64) -> TerminalId {
+        TerminalId(n)
+    }
+
+    fn client_msgs() -> Vec<ClientMsg> {
+        vec![
+            ClientMsg::Hello {
+                proto: 1,
+                client_version: "0.1.0".into(),
+            },
+            ClientMsg::Pace { refresh_hz: 144.0 },
+            ClientMsg::FrameDone {
+                seq: 9,
+                draw_ms: 1.5,
+            },
+            ClientMsg::Input {
+                term: t(1),
+                bytes: vec![0, 1, 255],
+            },
+            ClientMsg::Paste {
+                term: t(1),
+                text: "héllo".into(),
+            },
+            ClientMsg::Resize {
+                term: t(1),
+                cols: 80,
+                rows: 24,
+            },
+            ClientMsg::Scroll {
+                term: t(1),
+                delta: -5,
+            },
+            ClientMsg::ScrollToBottom { term: t(2) },
+            ClientMsg::Mouse {
+                term: t(1),
+                event: MouseEvent {
+                    kind: MouseKind::WheelUp,
+                    button: 1,
+                    col: 3,
+                    row: 4,
+                    mods: 5,
+                },
+            },
+            ClientMsg::SelectText {
+                term: t(1),
+                start: (-3, 2),
+                end: (4, 9),
+                block: true,
+            },
+            ClientMsg::NewTab {
+                cwd_from: Some(t(3)),
+            },
+            ClientMsg::NewTab { cwd_from: None },
+            ClientMsg::Split {
+                term: t(1),
+                dir: SplitDir::Down,
+            },
+            ClientMsg::CloseTerminal { term: t(1) },
+            ClientMsg::CloseTab { tab: TabId(4) },
+            ClientMsg::Focus { term: t(2) },
+            ClientMsg::SelectTab { index: 2 },
+            ClientMsg::MoveTab { from: 0, to: 3 },
+            ClientMsg::RenameTab {
+                tab: TabId(4),
+                title: Some("build".into()),
+            },
+            ClientMsg::RenameTab {
+                tab: TabId(4),
+                title: None,
+            },
+            ClientMsg::ReopenClosed {
+                session: SessionId(8),
+            },
+            ClientMsg::QuitAll,
+            ClientMsg::Detach,
+        ]
+    }
+
+    fn server_msgs() -> Vec<ServerMsg> {
+        let style = Style {
+            fg: Color::Rgb(1, 2, 3),
+            bg: Color::Indexed(4),
+            flags: 33,
+        };
+        let update = TermUpdate {
+            term: t(1),
+            seq: 77,
+            cols: 80,
+            rows: 24,
+            changed: vec![EncodedRow {
+                index: 2,
+                runs: vec![Run {
+                    style,
+                    text: "日e\u{301}".into(),
+                }],
+            }],
+            full: true,
+            cursor: CursorView {
+                row: 1,
+                col: 2,
+                visible: true,
+                shape: CursorShape::Beam,
+            },
+            modes: Modes {
+                app_cursor: true,
+                app_keypad: true,
+                bracketed_paste: true,
+                alt_screen: true,
+                mouse: MouseMode::Drag,
+                sgr_mouse: true,
+                focus_events: true,
+            },
+            display_offset: 12,
+            history: 3400,
+        };
+        let layout = LayoutView::Split {
+            dir: SplitDir::Right,
+            ratio: 0.25,
+            a: Box::new(LayoutView::Leaf(t(1))),
+            b: Box::new(LayoutView::Leaf(t(2))),
+        };
+        let ws = WorkspaceView {
+            id: WorkspaceId(1),
+            name: "workspace-1".into(),
+            tabs: vec![TabView {
+                id: TabId(1),
+                title: "zsh".into(),
+                layout,
+                focused: t(2),
+            }],
+            active_tab: 0,
+        };
+        vec![
+            ServerMsg::Welcome {
+                proto: 1,
+                server_version: "0.1.0".into(),
+            },
+            ServerMsg::Incompatible {
+                server_proto: 2,
+                server_version: "0.2.0".into(),
+            },
+            ServerMsg::Workspace(ws),
+            ServerMsg::TermUpdate(update),
+            ServerMsg::SelectedText { text: "sel".into() },
+            ServerMsg::ClosedSessions(vec![SessionView {
+                id: SessionId(5),
+                title: "vim".into(),
+                cwd: Some("/tmp".into()),
+            }]),
+            ServerMsg::ForegroundBusy {
+                term: t(1),
+                busy: true,
+            },
+            ServerMsg::Notice { text: "hi".into() },
+        ]
+    }
+
+    fn roundtrip<T>(values: Vec<T>)
+    where
+        T: Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug,
+    {
+        let mut wire = Vec::new();
+        for v in &values {
+            write_msg(&mut wire, v).unwrap();
+        }
+        let mut r = FrameReader::new(wire.as_slice());
+        for v in values {
+            assert_eq!(r.read_msg::<T>().unwrap(), Some(v));
+        }
+        assert_eq!(r.read_msg::<T>().unwrap(), None);
+    }
+
+    #[test]
+    fn roundtrip_every_message_variant() {
+        // Extend these two lists when a variant is added.
+        roundtrip(client_msgs());
+        roundtrip(server_msgs());
+    }
+
+    #[test]
+    fn layout_view_from_core_layout() {
+        use jetty_core::{Layout, SplitDir as CoreDir, TerminalId as CoreT};
+        let core = Layout::Split {
+            dir: CoreDir::Down,
+            ratio: 0.4,
+            a: Box::new(Layout::Leaf(CoreT::from(1))),
+            b: Box::new(Layout::Split {
+                dir: CoreDir::Right,
+                ratio: 0.5,
+                a: Box::new(Layout::Leaf(CoreT::from(2))),
+                b: Box::new(Layout::Leaf(CoreT::from(3))),
+            }),
+        };
+        let view = LayoutView::from(&core);
+        let expect = LayoutView::Split {
+            dir: SplitDir::Down,
+            ratio: 0.4,
+            a: Box::new(LayoutView::Leaf(t(1))),
+            b: Box::new(LayoutView::Split {
+                dir: SplitDir::Right,
+                ratio: 0.5,
+                a: Box::new(LayoutView::Leaf(t(2))),
+                b: Box::new(LayoutView::Leaf(t(3))),
+            }),
+        };
+        assert_eq!(view, expect);
+    }
+
+    #[test]
+    fn ids_convert_both_ways() {
+        let core = jetty_core::TerminalId::from(42);
+        let wire = TerminalId::from(core);
+        assert_eq!(wire, TerminalId(42));
+        assert_eq!(jetty_core::TerminalId::from(wire), core);
+        assert_eq!(
+            jetty_core::SplitDir::from(SplitDir::from(jetty_core::SplitDir::Down)),
+            jetty_core::SplitDir::Down
+        );
+    }
+}
