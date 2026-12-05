@@ -106,7 +106,7 @@ Everything runs from `spike/`; see `spike/bench/README.md`.
 
 ## Still open
 
-- **Typing latency:** Typometer under XWayland, with the owner at the screen. The internal `key_to_frame_us` is only a partial proxy. It starts when egui handles the key and stops before tessellation, submit and present, so it isn't comparable to Typometer.
+- **Typing latency:** Typometer **does not work** on KDE Plasma Wayland. Its injected keys never reached the X11 target window, even after the owner approved the permission prompt. The replacement is a Wayland-native probe (`tools/latency-probe`; spec `2026-12-05-latency-probe-design.md`), built on branch `plan/latency-probe`. The internal `key_to_frame_us` is only a partial proxy. It starts when egui handles the key and stops before tessellation, submit and present, so it isn't comparable to Typometer.
 - **A quiet-machine rerun** of every benchmark with the `performance` governor (needs sudo), plus a same-session A/B of the `select!` change.
 - **Profiling** of the server core on `scrolling`.
 - **GUI interactive typing and drag-resizing** weren't exercised by the automated checks.
