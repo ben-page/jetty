@@ -1,0 +1,364 @@
+//! Behavioural tests for the emulation wrapper.
+
+use jetty_protocol::{
+    CursorShape, MAX_TITLE, MouseEvent, MouseKind, MouseMode, RowBuilder, decode_row,
+};
+
+use crate::{DamageKind, TermEvent, TermState, encode_rows, sanitize_title};
+
+fn term() -> TermState {
+    TermState::new(20, 5, 1000)
+}
+
+fn feed(t: &mut TermState, s: &str) -> Vec<TermEvent> {
+    let mut ev = Vec::new();
+    t.feed(s.as_bytes(), &mut ev);
+    ev
+}
+
+/// Decoded screen text, one line per row, trailing blanks trimmed.
+fn screen_text(t: &TermState, cols: u16, rows: u16) -> String {
+    let idx: Vec<u16> = (0..rows).collect();
+    let mut raw = Vec::new();
+    t.snapshot_rows(&idx, &mut raw);
+    let mut enc = Vec::new();
+    encode_rows(&raw, &mut RowBuilder::new(), &mut enc);
+    let mut out = String::new();
+    let mut cells = Vec::new();
+    for row in &enc {
+        decode_row(row, cols, &mut cells);
+        let line: String = cells
+            .iter()
+            .filter(|c| !c.wide_spacer)
+            .map(|c| c.text.as_str())
+            .collect();
+        out.push_str(line.trim_end());
+        out.push('\n');
+    }
+    out
+}
+
+#[test]
+fn term_state_is_send() {
+    fn assert_send<T: Send>() {}
+    assert_send::<TermState>();
+}
+
+#[test]
+fn feed_text_damages_row_0() {
+    let mut t = term();
+    let mut rows = Vec::new();
+    // Drain the initial full damage.
+    t.take_damage(&mut rows);
+    assert_eq!(t.take_damage(&mut rows), DamageKind::None);
+    assert_eq!(rows, Vec::new());
+
+    feed(&mut t, "hello");
+    assert_eq!(t.take_damage(&mut rows), DamageKind::Partial);
+    assert_eq!(rows, vec![0]);
+    assert_eq!(t.take_damage(&mut rows), DamageKind::None);
+}
+
+#[test]
+fn resize_and_scroll_force_full_damage() {
+    let mut t = term();
+    let mut rows = vec![99];
+    t.take_damage(&mut rows);
+    t.resize(30, 6);
+    assert_eq!(t.take_damage(&mut rows), DamageKind::Full);
+    assert_eq!(rows, vec![0, 1, 2, 3, 4, 5]);
+    for _ in 0..20 {
+        feed(&mut t, "x\r\n");
+    }
+    t.take_damage(&mut rows);
+    t.scroll(3);
+    assert_eq!(t.take_damage(&mut rows), DamageKind::Full);
+    assert_eq!(rows.len(), 6);
+}
+
+#[test]
+fn modes_are_reported_in_update() {
+    let mut t = term();
+    assert_eq!(t.modes(), jetty_protocol::Modes::default());
+    feed(&mut t, "\x1b[?1h");
+    assert!(t.modes().app_cursor);
+    feed(&mut t, "\x1b[?2004h");
+    assert!(t.modes().bracketed_paste);
+    feed(&mut t, "\x1b[?1004h");
+    assert!(t.modes().focus_events);
+    feed(&mut t, "\x1b[?1002h\x1b[?1006h");
+    let m = t.modes();
+    assert_eq!(m.mouse, MouseMode::Drag);
+    assert!(m.sgr_mouse);
+    assert!(!m.alt_screen);
+    feed(&mut t, "\x1b[?1049h");
+    assert!(t.modes().alt_screen);
+}
+
+#[test]
+fn osc7_sets_cwd() {
+    let mut t = term();
+    let ev = feed(&mut t, "\x1b]7;file://host/home/u/my%20dir\x07");
+    assert_eq!(ev, vec![TermEvent::Cwd("/home/u/my dir".into())]);
+    let ev = feed(&mut t, "\x1b]7;file:///tmp/a\x1b\\");
+    assert_eq!(ev, vec![TermEvent::Cwd("/tmp/a".into())]);
+}
+
+#[test]
+fn osc7_split_across_feeds() {
+    let mut t = term();
+    assert_eq!(feed(&mut t, "abc\x1b]7;file://h"), Vec::new());
+    assert_eq!(feed(&mut t, "ost/home/u/m"), Vec::new());
+    assert_eq!(feed(&mut t, "y%2"), Vec::new());
+    let ev = feed(&mut t, "0d\x1b");
+    assert_eq!(ev, Vec::new());
+    let ev = feed(&mut t, "\\rest");
+    assert_eq!(ev, vec![TermEvent::Cwd("/home/u/my d".into())]);
+}
+
+#[test]
+fn osc7_rejects_non_file_urls() {
+    let mut t = term();
+    assert_eq!(feed(&mut t, "\x1b]7;http://host/home\x07"), Vec::new());
+    assert_eq!(feed(&mut t, "\x1b]7;file://host\x07"), Vec::new());
+    assert_eq!(feed(&mut t, "\x1b]7;file://host/a%zz\x07"), Vec::new());
+    assert_eq!(feed(&mut t, "\x1b]7;file://host/a%ff\x07"), Vec::new());
+    assert_eq!(feed(&mut t, "\x1b]7;file://host/a%00b\x07"), Vec::new());
+}
+
+#[test]
+fn osc7_overlong_is_dropped() {
+    let mut t = term();
+    let long = format!("\x1b]7;file:///{}\x07", "a".repeat(10_000));
+    assert_eq!(feed(&mut t, &long), Vec::new());
+    // The scanner recovers for the next sequence.
+    let ev = feed(&mut t, "\x1b]7;file:///ok\x07");
+    assert_eq!(ev, vec![TermEvent::Cwd("/ok".into())]);
+}
+
+#[test]
+fn title_is_sanitized_and_capped() {
+    let mut t = term();
+    let raw = format!("{}\u{7f}\u{85}x{}", "a\x01".repeat(500), "b".repeat(500));
+    let ev = feed(&mut t, &format!("\x1b]2;{raw}\x07"));
+    let [TermEvent::Title(title)] = ev.as_slice() else {
+        panic!("expected one title event, got {ev:?}");
+    };
+    assert!(title.chars().count() <= MAX_TITLE);
+    assert!(!title.chars().any(char::is_control));
+    assert!(title.starts_with("aaaa"));
+    assert_eq!(sanitize_title("a\x1b[31mb\u{9b}c"), "a[31mbc");
+}
+
+#[test]
+fn reset_title_and_bell() {
+    let mut t = term();
+    let ev = feed(&mut t, "\x07");
+    assert_eq!(ev, vec![TermEvent::Bell]);
+    feed(&mut t, "\x1b]2;one\x07\x1b[22;2t");
+    let ev = feed(&mut t, "\x1b[23;2t");
+    assert!(
+        ev.contains(&TermEvent::ResetTitle) || ev.contains(&TermEvent::Title("one".into())),
+        "{ev:?}"
+    );
+}
+
+#[test]
+fn da_query_produces_pty_write() {
+    let mut t = term();
+    let ev = feed(&mut t, "\x1b[c");
+    assert!(
+        ev.iter()
+            .any(|e| matches!(e, TermEvent::PtyWrite(b) if b.starts_with(b"\x1b[?"))),
+        "{ev:?}"
+    );
+}
+
+#[test]
+fn scrollback_scroll_changes_offset() {
+    let mut t = term();
+    for i in 0..100 {
+        feed(&mut t, &format!("line {i}\r\n"));
+    }
+    assert_eq!(t.display_offset(), 0);
+    assert!(t.history() >= 90);
+    t.scroll(5);
+    assert_eq!(t.display_offset(), 5);
+    t.scroll(-2);
+    assert_eq!(t.display_offset(), 3);
+    t.scroll_to_bottom();
+    assert_eq!(t.display_offset(), 0);
+    t.scroll(100_000);
+    assert_eq!(t.display_offset(), t.history());
+}
+
+#[test]
+fn text_between_extracts_selection() {
+    let mut t = term();
+    feed(&mut t, "hello world\r\nsecond line\r\nthird");
+    assert_eq!(t.text_between((0, 0), (0, 4), false), "hello");
+    assert_eq!(t.text_between((0, 6), (1, 5), false), "world\nsecond");
+    // Reversed endpoints are normalised.
+    assert_eq!(t.text_between((1, 5), (0, 6), false), "world\nsecond");
+    // A block selection takes columns 5..=6 of each line.
+    assert_eq!(t.text_between((0, 6), (1, 5), true), " w\nd ");
+    assert_eq!(t.text_between((0, 0), (2, 1), true), "he\nse\nth");
+    // Out-of-range positions are clamped rather than panicking.
+    assert_eq!(t.text_between((0, 0), (0, 500), false), "hello world");
+    // Lines above the history are clamped to the oldest line.
+    assert_eq!(t.text_between((-50, 0), (-40, 3), false), "hell");
+}
+
+#[test]
+fn text_between_is_viewport_relative() {
+    let mut t = term();
+    for i in 0..30 {
+        feed(&mut t, &format!("row{i:02}\r\n"));
+    }
+    t.scroll(10);
+    let top = t.text_between((0, 0), (0, 4), false);
+    t.scroll_to_bottom();
+    let bottom_top = t.text_between((0, 0), (0, 4), false);
+    assert_ne!(top, bottom_top);
+    assert_eq!(t.text_between((-10, 0), (-10, 4), false), top);
+}
+
+#[test]
+fn mouse_event_encoded_sgr_when_reporting() {
+    let mut t = term();
+    let mut ev = MouseEvent::default();
+    ev.kind = MouseKind::Press;
+    ev.button = 0;
+    ev.col = 3;
+    ev.row = 4;
+    assert_eq!(t.mouse_report(&ev), None, "mouse off");
+
+    feed(&mut t, "\x1b[?1000h\x1b[?1006h");
+    assert_eq!(t.mouse_report(&ev).as_deref(), Some(&b"\x1b[<0;4;5M"[..]));
+    ev.kind = MouseKind::Release;
+    assert_eq!(t.mouse_report(&ev).as_deref(), Some(&b"\x1b[<0;4;5m"[..]));
+    ev.kind = MouseKind::WheelUp;
+    ev.mods = 1 | 4;
+    assert_eq!(t.mouse_report(&ev).as_deref(), Some(&b"\x1b[<84;4;5M"[..]));
+    ev.kind = MouseKind::WheelDown;
+    ev.mods = 2;
+    assert_eq!(t.mouse_report(&ev).as_deref(), Some(&b"\x1b[<73;4;5M"[..]));
+    // Click mode ignores motion.
+    ev.kind = MouseKind::Move;
+    assert_eq!(t.mouse_report(&ev), None);
+}
+
+#[test]
+fn mouse_motion_modes() {
+    let mut t = term();
+    let mut ev = MouseEvent::default();
+    ev.kind = MouseKind::Move;
+    ev.col = 0;
+    ev.row = 0;
+    feed(&mut t, "\x1b[?1002h\x1b[?1006h");
+    ev.button = 0;
+    assert_eq!(t.mouse_report(&ev).as_deref(), Some(&b"\x1b[<32;1;1M"[..]));
+    ev.button = 3; // no button held
+    assert_eq!(t.mouse_report(&ev), None);
+    feed(&mut t, "\x1b[?1003h");
+    assert_eq!(t.mouse_report(&ev).as_deref(), Some(&b"\x1b[<35;1;1M"[..]));
+}
+
+#[test]
+fn mouse_x10_encoding_clamps() {
+    let mut t = term();
+    let mut ev = MouseEvent::default();
+    ev.col = 3;
+    ev.row = 4;
+    feed(&mut t, "\x1b[?1000h");
+    assert_eq!(
+        t.mouse_report(&ev).unwrap(),
+        vec![0x1b, b'[', b'M', 32, 36, 37]
+    );
+    ev.kind = MouseKind::Release;
+    assert_eq!(
+        t.mouse_report(&ev).unwrap(),
+        vec![0x1b, b'[', b'M', 35, 36, 37]
+    );
+    ev.kind = MouseKind::Press;
+    ev.button = 2;
+    ev.col = 5000;
+    ev.row = 300;
+    assert_eq!(
+        t.mouse_report(&ev).unwrap(),
+        vec![0x1b, b'[', b'M', 34, 255, 255]
+    );
+}
+
+#[test]
+fn cursor_reports_position_shape_and_visibility() {
+    let mut t = term();
+    feed(&mut t, "ab\r\ncd");
+    let c = t.cursor();
+    assert_eq!((c.row, c.col, c.visible), (1, 2, true));
+    assert_eq!(c.shape, CursorShape::Block);
+    feed(&mut t, "\x1b[6 q");
+    assert_eq!(t.cursor().shape, CursorShape::Beam);
+    feed(&mut t, "\x1b[4 q");
+    assert_eq!(t.cursor().shape, CursorShape::Underline);
+    feed(&mut t, "\x1b[?25l");
+    assert!(!t.cursor().visible);
+    feed(&mut t, "\x1b[?25h");
+    for _ in 0..30 {
+        feed(&mut t, "x\r\n");
+    }
+    assert!(t.cursor().visible);
+    t.scroll(10);
+    assert!(!t.cursor().visible, "cursor scrolled out of the viewport");
+}
+
+#[test]
+fn encode_rows_matches_screen() {
+    let mut t = TermState::new(12, 4, 100);
+    feed(
+        &mut t,
+        "plain\r\n\x1b[1;31mbold red\x1b[0m ok\r\n日本語 e\u{301}x\r\n\x1b[48;2;1;2;3mbg\x1b[0m",
+    );
+    insta::assert_snapshot!(screen_text(&t, 12, 4));
+}
+
+#[test]
+fn encode_rows_carries_styles_and_zero_width() {
+    use jetty_protocol::{Color, flags};
+    let mut t = TermState::new(12, 3, 100);
+    feed(&mut t, "\x1b[1;31mA\x1b[2;38;5;200mB\x1b[0m日e\u{301}");
+    let mut raw = Vec::new();
+    t.snapshot_rows(&[0, 9], &mut raw);
+    let mut enc = Vec::new();
+    encode_rows(&raw, &mut RowBuilder::new(), &mut enc);
+    assert_eq!(enc.len(), 1, "out-of-range rows are skipped");
+    let row = &enc[0];
+    assert_eq!(row.index, 0);
+    assert_eq!(row.runs.len(), 4);
+    assert_eq!(row.runs[0].style.fg, Color::Indexed(1));
+    assert_eq!(row.runs[0].style.flags, flags::BOLD);
+    assert_eq!(row.runs[1].style.fg, Color::Indexed(200));
+    assert_eq!(
+        row.runs[1].style.flags,
+        flags::BOLD | flags::DIM,
+        "SGR 2 keeps bold"
+    );
+    assert_eq!(row.runs[2].text, "日");
+    assert_eq!(row.runs[2].style.flags, flags::WIDE);
+    assert_eq!(row.runs[3].text, "e");
+    assert_eq!(row.zerowidth, vec![(4, "\u{301}".to_string())]);
+}
+
+#[test]
+fn snapshot_rows_reuses_buffers() {
+    let mut t = term();
+    feed(&mut t, "abc");
+    let mut raw = Vec::new();
+    t.snapshot_rows(&[0, 1, 2], &mut raw);
+    t.snapshot_rows(&[1], &mut raw);
+    assert_eq!(raw.len(), 1);
+    let mut enc = Vec::new();
+    encode_rows(&raw, &mut RowBuilder::new(), &mut enc);
+    assert_eq!(enc[0].index, 1);
+    assert_eq!(enc[0].runs, Vec::new());
+}

@@ -1,0 +1,8 @@
+---
+source: crates/jetty-term/src/tests.rs
+expression: "screen_text(&t, 12, 4)"
+---
+plain
+bold red ok
+日本語 éx
+bg

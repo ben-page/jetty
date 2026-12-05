@@ -1,0 +1,296 @@
+//! [`TermState`]: one emulated terminal.
+
+use std::sync::{Arc, Mutex};
+
+use alacritty_terminal::event::{Event, EventListener};
+use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::index::{Column, Line, Point};
+use alacritty_terminal::term::{Config, LineDamageBounds, Term, TermDamage, TermMode};
+use alacritty_terminal::vte::ansi::Processor;
+use jetty_protocol::{CursorView, Modes, MouseEvent};
+
+use crate::encode::RawRow;
+use crate::modes::{modes_of, mouse_report, shape_of};
+use crate::osc::{OscScanner, sanitize_title};
+
+/// Something the terminal wants the server to act on, produced by [`TermState::feed`].
+///
+/// Alacritty events not listed here are deliberately ignored in this slice: clipboard
+/// (OSC 52), colour queries and palette changes (OSC 4/10/11), text-area-size requests,
+/// cursor blinking, mouse-cursor and wakeup notifications, and exit requests.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TermEvent {
+    /// The program set the window title (already sanitised).
+    Title(String),
+    /// The program reset the window title.
+    ResetTitle,
+    /// OSC 7 working-directory report.
+    Cwd(String),
+    /// Bytes the terminal wants written back to the PTY (query replies).
+    PtyWrite(Vec<u8>),
+    /// Bell.
+    Bell,
+}
+
+/// How much of the viewport changed since the last [`TermState::take_damage`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DamageKind {
+    /// Nothing changed.
+    None,
+    /// Only the returned rows changed.
+    Partial,
+    /// Everything changed; all rows are returned.
+    Full,
+}
+
+/// Collects alacritty events until the next drain.
+#[derive(Clone, Default)]
+struct Listener(Arc<Mutex<Vec<Event>>>);
+
+impl EventListener for Listener {
+    fn send_event(&self, event: Event) {
+        if let Ok(mut q) = self.0.lock() {
+            q.push(event);
+        }
+    }
+}
+
+/// One emulated terminal: screen, scrollback, modes and the byte-stream sniffers.
+pub struct TermState {
+    term: Term<Listener>,
+    parser: Processor,
+    osc: OscScanner,
+    events: Arc<Mutex<Vec<Event>>>,
+    scratch: Vec<Event>,
+    /// Something may have changed since the last `take_damage`.
+    dirty: bool,
+    /// The next damage report must be full (resize, viewport scroll).
+    full: bool,
+}
+
+/// Terminal size for alacritty.
+struct Size {
+    cols: usize,
+    rows: usize,
+}
+
+impl Dimensions for Size {
+    fn total_lines(&self) -> usize {
+        self.rows
+    }
+    fn screen_lines(&self) -> usize {
+        self.rows
+    }
+    fn columns(&self) -> usize {
+        self.cols
+    }
+}
+
+impl Size {
+    fn new(cols: u16, rows: u16) -> Self {
+        Self {
+            cols: usize::from(cols.max(1)),
+            rows: usize::from(rows.max(1)),
+        }
+    }
+}
+
+impl TermState {
+    /// A blank terminal of `cols` x `rows` (each at least 1) keeping `scrollback` history lines.
+    #[must_use]
+    pub fn new(cols: u16, rows: u16, scrollback: usize) -> Self {
+        let listener = Listener::default();
+        let events = Arc::clone(&listener.0);
+        let config = Config {
+            scrolling_history: scrollback,
+            ..Config::default()
+        };
+        Self {
+            term: Term::new(config, &Size::new(cols, rows), listener),
+            parser: Processor::new(),
+            osc: OscScanner::new(),
+            events,
+            scratch: Vec::new(),
+            dirty: true,
+            full: true,
+        }
+    }
+
+    /// Parses `bytes` from the PTY and appends resulting [`TermEvent`]s to `events`.
+    pub fn feed(&mut self, bytes: &[u8], events: &mut Vec<TermEvent>) {
+        self.parser.advance(&mut self.term, bytes);
+        self.dirty = true;
+        if let Ok(mut q) = self.events.lock() {
+            std::mem::swap(&mut *q, &mut self.scratch);
+        }
+        for ev in self.scratch.drain(..) {
+            match ev {
+                Event::Title(t) => events.push(TermEvent::Title(sanitize_title(&t))),
+                Event::ResetTitle => events.push(TermEvent::ResetTitle),
+                Event::PtyWrite(s) => events.push(TermEvent::PtyWrite(s.into_bytes())),
+                Event::Bell => events.push(TermEvent::Bell),
+                _ => {}
+            }
+        }
+        self.osc.scan(bytes, |cwd| events.push(TermEvent::Cwd(cwd)));
+    }
+
+    /// Resizes the terminal (each dimension clamped to at least 1).
+    pub fn resize(&mut self, cols: u16, rows: u16) {
+        self.term.resize(Size::new(cols, rows));
+        self.dirty = true;
+        self.full = true;
+    }
+
+    /// Scrolls the viewport; positive moves back into history.
+    pub fn scroll(&mut self, delta: i32) {
+        self.scroll_by(Scroll::Delta(delta));
+    }
+
+    /// Returns the viewport to the live screen.
+    pub fn scroll_to_bottom(&mut self) {
+        self.scroll_by(Scroll::Bottom);
+    }
+
+    fn scroll_by(&mut self, scroll: Scroll) {
+        let before = self.term.grid().display_offset();
+        self.term.scroll_display(scroll);
+        if self.term.grid().display_offset() != before {
+            self.dirty = true;
+            self.full = true;
+        }
+    }
+
+    /// Fills `rows` (cleared first) with the viewport rows that changed and resets damage.
+    /// All rows are returned for [`DamageKind::Full`].
+    pub fn take_damage(&mut self, rows: &mut Vec<u16>) -> DamageKind {
+        rows.clear();
+        if !self.dirty {
+            return DamageKind::None;
+        }
+        let screen = u16::try_from(self.term.screen_lines()).unwrap_or(u16::MAX);
+        let full = matches!(self.term.damage(), TermDamage::Full) || self.full;
+        let kind = if full {
+            rows.extend(0..screen);
+            DamageKind::Full
+        } else if let TermDamage::Partial(it) = self.term.damage() {
+            rows.extend(
+                it.filter(LineDamageBounds::is_damaged)
+                    .filter_map(|d| u16::try_from(d.line).ok())
+                    .filter(|&l| l < screen),
+            );
+            if rows.is_empty() {
+                DamageKind::None
+            } else {
+                DamageKind::Partial
+            }
+        } else {
+            DamageKind::None
+        };
+        self.term.reset_damage();
+        self.dirty = false;
+        self.full = false;
+        kind
+    }
+
+    /// Copies viewport `rows` into `out` (reusing its buffers); rows past the screen are skipped.
+    pub fn snapshot_rows(&self, rows: &[u16], out: &mut Vec<RawRow>) {
+        let grid = self.term.grid();
+        let offset = i32::try_from(grid.display_offset()).unwrap_or(i32::MAX);
+        let screen = grid.screen_lines();
+        let cols = grid.columns();
+        let mut n = 0;
+        for &r in rows.iter().filter(|&&r| usize::from(r) < screen) {
+            if n == out.len() {
+                out.push(RawRow::default());
+            }
+            let line = &grid[Line(i32::from(r) - offset)];
+            out[n].fill(r, (0..cols).map(|c| &line[Column(c)]));
+            n += 1;
+        }
+        out.truncate(n);
+    }
+
+    /// Cursor position (viewport-relative) and look. Hidden when the program hides it or the
+    /// viewport is scrolled so that it is off screen.
+    #[must_use]
+    pub fn cursor(&self) -> CursorView {
+        let grid = self.term.grid();
+        let point = grid.cursor.point;
+        let row = point.line.0 + i32::try_from(grid.display_offset()).unwrap_or(i32::MAX);
+        let shape = shape_of(self.term.cursor_style().shape);
+        let on_screen = usize::try_from(row).is_ok_and(|r| r < grid.screen_lines());
+        let mut view = CursorView::default();
+        view.row = u16::try_from(row).unwrap_or(0);
+        view.col = u16::try_from(point.column.0).unwrap_or(0);
+        view.visible =
+            on_screen && shape.is_some() && self.term.mode().contains(TermMode::SHOW_CURSOR);
+        view.shape = shape.unwrap_or_default();
+        view
+    }
+
+    /// Terminal modes the client needs for input encoding.
+    #[must_use]
+    pub fn modes(&self) -> Modes {
+        modes_of(*self.term.mode())
+    }
+
+    /// Lines the viewport is scrolled back from the bottom (0 = live).
+    #[must_use]
+    pub fn display_offset(&self) -> u32 {
+        u32::try_from(self.term.grid().display_offset()).unwrap_or(u32::MAX)
+    }
+
+    /// Scrollback lines currently stored.
+    #[must_use]
+    pub fn history(&self) -> u32 {
+        u32::try_from(self.term.history_size()).unwrap_or(u32::MAX)
+    }
+
+    /// Text between two `(line, column)` positions; lines are viewport-relative (0 = top row of
+    /// the current viewport, negative = further back in history). Endpoints are normalised and
+    /// clamped to the buffer. `block` selects a rectangle instead of a stream.
+    #[must_use]
+    pub fn text_between(&self, start: (i32, u16), end: (i32, u16), block: bool) -> String {
+        let (start, end) = if (start.0, start.1) <= (end.0, end.1) {
+            (start, end)
+        } else {
+            (end, start)
+        };
+        let offset = i32::try_from(self.term.grid().display_offset()).unwrap_or(i32::MAX);
+        let top = self.term.topmost_line().0;
+        let bottom = self.term.bottommost_line().0;
+        let last_col = self.term.columns().saturating_sub(1);
+        let point = |(line, col): (i32, u16), col_override: Option<usize>| {
+            Point::new(
+                Line(line.saturating_sub(offset).clamp(top, bottom)),
+                Column(col_override.unwrap_or(usize::from(col)).min(last_col)),
+            )
+        };
+        if !block {
+            return self
+                .term
+                .bounds_to_string(point(start, None), point(end, None));
+        }
+        let (left, right) = (start.1.min(end.1), start.1.max(end.1));
+        let first = point(start, None).line.0;
+        let last = point(end, None).line.0;
+        let lines: Vec<String> = (first..=last)
+            .map(|l| {
+                self.term.bounds_to_string(
+                    Point::new(Line(l), Column(usize::from(left).min(last_col))),
+                    Point::new(Line(l), Column(usize::from(right).min(last_col))),
+                )
+            })
+            .collect();
+        lines.join("\n")
+    }
+
+    /// Encodes a mouse event the way the program asked for (SGR when enabled, else X10), or
+    /// `None` when mouse reporting is off or the event kind is not reported in the current mode.
+    #[must_use]
+    pub fn mouse_report(&self, ev: &MouseEvent) -> Option<Vec<u8>> {
+        mouse_report(*self.term.mode(), *ev)
+    }
+}

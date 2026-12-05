@@ -1,0 +1,88 @@
+//! Mode, cursor and mouse-report translation between alacritty and the protocol.
+
+use alacritty_terminal::term::TermMode;
+use alacritty_terminal::vte::ansi::CursorShape as AlacShape;
+use jetty_protocol::{CursorShape, Modes, MouseEvent, MouseKind, MouseMode};
+
+/// Largest coordinate the legacy X10 encoding can express (`32 + 223 = 255`).
+const X10_MAX_COORD: u16 = 223;
+/// Button value meaning "no button" in motion reports.
+const NO_BUTTON: u8 = 3;
+
+pub(crate) fn modes_of(m: TermMode) -> Modes {
+    let mut out = Modes::default();
+    out.app_cursor = m.contains(TermMode::APP_CURSOR);
+    out.app_keypad = m.contains(TermMode::APP_KEYPAD);
+    out.bracketed_paste = m.contains(TermMode::BRACKETED_PASTE);
+    out.alt_screen = m.contains(TermMode::ALT_SCREEN);
+    out.mouse = mouse_mode(m);
+    out.sgr_mouse = m.contains(TermMode::SGR_MOUSE);
+    out.focus_events = m.contains(TermMode::FOCUS_IN_OUT);
+    out
+}
+
+fn mouse_mode(m: TermMode) -> MouseMode {
+    if m.contains(TermMode::MOUSE_MOTION) {
+        MouseMode::Motion
+    } else if m.contains(TermMode::MOUSE_DRAG) {
+        MouseMode::Drag
+    } else if m.contains(TermMode::MOUSE_REPORT_CLICK) {
+        MouseMode::Click
+    } else {
+        MouseMode::Off
+    }
+}
+
+/// `None` means the cursor is hidden by its style.
+pub(crate) fn shape_of(shape: AlacShape) -> Option<CursorShape> {
+    match shape {
+        AlacShape::Block | AlacShape::HollowBlock => Some(CursorShape::Block),
+        AlacShape::Underline => Some(CursorShape::Underline),
+        AlacShape::Beam => Some(CursorShape::Beam),
+        AlacShape::Hidden => None,
+    }
+}
+
+/// Encodes `ev` for the program, or `None` if it should not be reported.
+///
+/// `MouseEvent::mods` bit layout: bit 0 shift, bit 1 alt, bit 2 ctrl. For `Move` events a
+/// `button` of 3 or more means "no button held" (xterm convention).
+pub(crate) fn mouse_report(mode: TermMode, ev: MouseEvent) -> Option<Vec<u8>> {
+    let mouse = mouse_mode(mode);
+    if mouse == MouseMode::Off {
+        return None;
+    }
+    let sgr = mode.contains(TermMode::SGR_MOUSE);
+    let held = ev.button.min(NO_BUTTON);
+    let (base, release) = match ev.kind {
+        MouseKind::Press => (held.min(2), false),
+        // X10 cannot say which button was released.
+        MouseKind::Release => (if sgr { held.min(2) } else { NO_BUTTON }, true),
+        MouseKind::Move => match mouse {
+            MouseMode::Drag if held >= NO_BUTTON => return None,
+            MouseMode::Drag | MouseMode::Motion => (32 + held, false),
+            _ => return None,
+        },
+        MouseKind::WheelUp => (64, false),
+        MouseKind::WheelDown => (65, false),
+        _ => return None,
+    };
+    let mut b = base;
+    if ev.mods & 1 != 0 {
+        b += 4;
+    }
+    if ev.mods & 2 != 0 {
+        b += 8;
+    }
+    if ev.mods & 4 != 0 {
+        b += 16;
+    }
+    let (x, y) = (ev.col.saturating_add(1), ev.row.saturating_add(1));
+    if sgr {
+        let end = if release { 'm' } else { 'M' };
+        Some(format!("\x1b[<{b};{x};{y}{end}").into_bytes())
+    } else {
+        let clamp = |v: u16| u8::try_from(32 + v.min(X10_MAX_COORD)).unwrap_or(u8::MAX);
+        Some(vec![0x1b, b'[', b'M', 32 + b, clamp(x), clamp(y)])
+    }
+}

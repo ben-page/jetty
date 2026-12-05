@@ -1,0 +1,19 @@
+//! Terminal emulation wrapper around `alacritty_terminal`.
+//!
+//! [`TermState`] owns one emulated terminal. The server keeps it behind a mutex: the PTY reader
+//! [`TermState::feed`]s bytes under the lock, and a session thread takes damage and
+//! [`TermState::snapshot_rows`] under the lock, then runs [`encode_rows`] outside it.
+//! No threads, PTYs or sockets live here.
+#![forbid(unsafe_code)]
+
+mod encode;
+mod modes;
+mod osc;
+mod term;
+
+#[cfg(test)]
+mod tests;
+
+pub use encode::{RawRow, encode_rows};
+pub use osc::sanitize_title;
+pub use term::{DamageKind, TermEvent, TermState};

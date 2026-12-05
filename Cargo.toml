@@ -27,6 +27,7 @@ toml = "0.9"
 notify = "8"
 thiserror = "2"
 jetty-protocol = { version = "0.1.0", path = "crates/jetty-protocol" }
+jetty-term = { version = "0.1.0", path = "crates/jetty-term" }
 anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = "0.3"
