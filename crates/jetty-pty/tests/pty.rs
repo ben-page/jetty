@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use jetty_core::TerminalId;
-use jetty_pty::{PtySpawner, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};
+use jetty_pty::{PtySpawner, SpawnSpec, TerminalHandle, TerminalIo, TerminalSink, TerminalSpawner};
 use jetty_term::TermEvent;
 
 const ID: u64 = 7;
@@ -222,4 +222,97 @@ fn empty_shell_is_an_error() {
             .spawn(TerminalId::from(ID), SpawnSpec::default(), sink)
             .is_err()
     );
+}
+
+#[test]
+fn background_job_does_not_block_exit() {
+    // A background job keeps the slave open, so the master never sees EOF.
+    let h = start(&["sh", "-i"]);
+    wait_until("shell to be foreground", Duration::from_secs(2), || {
+        h.io.foreground_is_shell()
+    });
+    h.io.write(b"sleep 30 & exit\n".to_vec());
+    h.exited
+        .recv_timeout(Duration::from_secs(3))
+        .expect("exited despite background job");
+}
+
+#[test]
+fn kill_escalates_when_hup_ignored() {
+    let h = start(&["sh", "-c", "trap '' HUP; sleep 30"]);
+    std::thread::sleep(Duration::from_millis(300)); // let the trap install
+    h.io.kill();
+    let code = h
+        .exited
+        .recv_timeout(Duration::from_secs(4))
+        .expect("exited");
+    assert_eq!(code, None);
+}
+
+#[test]
+fn reply_flood_is_bounded() {
+    // The program floods DA/DSR queries and never reads its stdin, so replies pile up.
+    let (exited_tx, _exited) = unbounded();
+    let (events_tx, _events) = unbounded();
+    let sink = Arc::new(TestSink {
+        damaged: AtomicUsize::new(0),
+        exited_tx,
+        events_tx,
+    });
+    let spec = SpawnSpec {
+        shell: vec![
+            "sh".into(),
+            "-c".into(),
+            "stty raw -echo; while :; do printf '\\033[c\\033[6n'; done".into(),
+        ],
+        cols: 80,
+        rows: 24,
+        scrollback: 100,
+        ..SpawnSpec::default()
+    };
+    let h = TerminalHandle::spawn(TerminalId::from(ID), spec, sink).expect("spawn");
+    let end = Instant::now() + Duration::from_secs(1);
+    let mut max = 0;
+    while Instant::now() < end {
+        max = max.max(h.pending_reply_bytes());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(max > 0, "flood never queued a reply");
+    assert!(max <= 64 * 1024, "pending replies reached {max} bytes");
+}
+
+struct PanicSink {
+    exited_tx: Sender<Option<i32>>,
+}
+
+impl TerminalSink for PanicSink {
+    fn damaged(&self, _t: TerminalId) {
+        panic!("injected sink panic");
+    }
+    fn events(&self, _t: TerminalId, _ev: Vec<TermEvent>) {}
+    fn exited(&self, _t: TerminalId, code: Option<i32>) {
+        let _ = self.exited_tx.send(code);
+    }
+}
+
+#[test]
+fn reader_panic_kills_child_and_reports_exit_once() {
+    let (exited_tx, exited) = unbounded();
+    let spec = SpawnSpec {
+        shell: vec!["sh".into(), "-c".into(), "printf hi; sleep 30".into()],
+        cols: 80,
+        rows: 24,
+        scrollback: 100,
+        ..SpawnSpec::default()
+    };
+    let _h = PtySpawner
+        .spawn(
+            TerminalId::from(ID),
+            spec,
+            Arc::new(PanicSink { exited_tx }),
+        )
+        .expect("spawn");
+    let code = exited.recv_timeout(Duration::from_secs(3)).expect("exited");
+    assert_eq!(code, None);
+    assert!(exited.recv_timeout(Duration::from_millis(200)).is_err());
 }

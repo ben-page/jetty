@@ -101,8 +101,10 @@ pub trait TerminalIo: Send + Sync {
     /// True when the shell itself (not a child it launched) owns the
     /// foreground process group of the terminal.
     fn foreground_is_shell(&self) -> bool;
-    /// Kills the child process. Idempotent; the reader then sees EOF and calls
-    /// `exited`.
+    /// Asks the child to terminate: sends SIGHUP now and, if it has not exited
+    /// 2 s later, SIGKILL (via a pidfd, so a reaped child is never signalled).
+    /// Idempotent and harmless after the child has exited. `exited` is
+    /// reported by the reader once the child is gone.
     fn kill(&self);
 }
 

@@ -13,7 +13,10 @@ pub use paths::{
     APP_ID, PlatformError, config_path, config_path_from, runtime_dir, runtime_dir_in, socket_path,
     socket_path_in, state_dir, state_dir_from,
 };
-pub use proc::{create_private_dir_all, create_private_file, dup_raw_fd, poll_readable, proc_cwd};
+pub use proc::{
+    PidFd, Ready, Signal, create_private_dir_all, create_private_file, dup_raw_fd,
+    poll_pty_and_child, poll_readable, proc_cwd,
+};
 pub use socket::{
     ServerLock, connect, connect_at, listen, listen_at, lock_server, own_euid, peer_is_us,
 };

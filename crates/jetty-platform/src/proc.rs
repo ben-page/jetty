@@ -9,6 +9,23 @@ use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
+use rustix::process::{Pid, PidfdFlags, Signal as RxSignal, pidfd_open, pidfd_send_signal};
+
+fn timespec_until(deadline: Option<Instant>) -> Option<Timespec> {
+    deadline.map(|d| {
+        let left = d.saturating_duration_since(Instant::now());
+        Timespec {
+            tv_sec: i64::try_from(left.as_secs()).unwrap_or(i64::MAX),
+            tv_nsec: i64::from(left.subsec_nanos()),
+        }
+    })
+}
+
+/// A deadline `timeout` from now; `None` (wait forever) if it is `None` or
+/// does not fit in an `Instant`.
+fn deadline_after(timeout: Option<Duration>) -> Option<Instant> {
+    timeout.and_then(|t| Instant::now().checked_add(t))
+}
 
 /// Waits until `fd` is readable (or hung up / errored, so a following read
 /// reports it). `None` blocks; `Some(Duration::ZERO)` checks right now.
@@ -18,15 +35,9 @@ use rustix::io::Errno;
 /// # Errors
 /// Any other `poll` failure.
 pub fn poll_readable(fd: impl AsFd, timeout: Option<Duration>) -> io::Result<bool> {
-    let deadline = timeout.map(|t| Instant::now() + t);
+    let deadline = deadline_after(timeout);
     loop {
-        let ts = deadline.map(|d| {
-            let left = d.saturating_duration_since(Instant::now());
-            Timespec {
-                tv_sec: i64::try_from(left.as_secs()).unwrap_or(i64::MAX),
-                tv_nsec: i64::from(left.subsec_nanos()),
-            }
-        });
+        let ts = timespec_until(deadline);
         let mut fds = [PollFd::new(&fd, PollFlags::IN)];
         match poll(&mut fds, ts.as_ref()) {
             Ok(n) => return Ok(n > 0),
@@ -36,7 +47,106 @@ pub fn poll_readable(fd: impl AsFd, timeout: Option<Duration>) -> io::Result<boo
     }
 }
 
-/// Duplicates a raw file descriptor into an independently owned one.
+/// Signals [`PidFd::send_signal`] can deliver.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Signal {
+    /// `SIGHUP`: the terminal went away.
+    Hup,
+    /// `SIGKILL`: cannot be caught or ignored.
+    Kill,
+}
+
+/// A handle on a child process that stays valid (and cannot be confused with
+/// a recycled pid) for as long as the child has not been reaped by its
+/// parent. Close-on-exec. Becomes readable when the process exits.
+#[derive(Debug)]
+pub struct PidFd(OwnedFd);
+
+impl PidFd {
+    /// Opens a handle on process `pid`. Call it while the child is still
+    /// unreaped.
+    ///
+    /// # Errors
+    /// `pid` is invalid, the process is gone, or the kernel lacks `pidfd_open`.
+    pub fn open(pid: u32) -> io::Result<Self> {
+        let pid = i32::try_from(pid)
+            .ok()
+            .and_then(Pid::from_raw)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid pid"))?;
+        Ok(Self(pidfd_open(pid, PidfdFlags::empty())?))
+    }
+
+    /// Sends `sig` to the process. A process that already exited is not an
+    /// error.
+    ///
+    /// # Errors
+    /// Any failure other than the process being gone.
+    pub fn send_signal(&self, sig: Signal) -> io::Result<()> {
+        let sig = match sig {
+            Signal::Hup => RxSignal::HUP,
+            Signal::Kill => RxSignal::KILL,
+        };
+        match pidfd_send_signal(&self.0, sig) {
+            Ok(()) | Err(Errno::SRCH) => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// True once the process has exited (it may not be reaped yet).
+    #[must_use]
+    pub fn has_exited(&self) -> bool {
+        matches!(poll_readable(&self.0, Some(Duration::ZERO)), Ok(true))
+    }
+}
+
+impl AsFd for PidFd {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+}
+
+/// Which of the polled descriptors are ready.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Ready {
+    /// The PTY has data, or hung up / errored (a read will report it).
+    pub pty: bool,
+    /// The child has exited.
+    pub child: bool,
+}
+
+/// Waits until `pty` is readable or `child` has exited, or `timeout` passes
+/// (`None` waits forever; both fields false means timeout). EINTR is retried
+/// with the remaining time.
+///
+/// # Errors
+/// Any other `poll` failure.
+pub fn poll_pty_and_child(
+    pty: impl AsFd,
+    child: &PidFd,
+    timeout: Option<Duration>,
+) -> io::Result<Ready> {
+    let deadline = deadline_after(timeout);
+    loop {
+        let ts = timespec_until(deadline);
+        let mut fds = [
+            PollFd::new(&pty, PollFlags::IN),
+            PollFd::new(child, PollFlags::IN),
+        ];
+        match poll(&mut fds, ts.as_ref()) {
+            Ok(_) => {
+                return Ok(Ready {
+                    pty: !fds[0].revents().is_empty(),
+                    child: !fds[1].revents().is_empty(),
+                });
+            }
+            Err(Errno::INTR) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
+/// Duplicates a raw file descriptor into an independently owned one. The
+/// duplicate is close-on-exec, so subprocesses never inherit it.
 ///
 /// `portable-pty` exposes its master only as a raw fd; this lets callers hold
 /// their own handle (and poll it) without touching the original.
@@ -49,7 +159,7 @@ pub fn dup_raw_fd(raw: RawFd) -> io::Result<OwnedFd> {
     // of this call; the borrow does not outlive it, and the result is a fresh
     // duplicate that owns its own descriptor.
     let borrowed = unsafe { BorrowedFd::borrow_raw(raw) };
-    Ok(rustix::io::dup(borrowed)?)
+    Ok(rustix::io::fcntl_dupfd_cloexec(borrowed, 0)?)
 }
 
 /// The working directory of process `pid`, from `/proc/<pid>/cwd`.
@@ -117,12 +227,47 @@ mod tests {
         let (r, w) = rustix::pipe::pipe().unwrap();
         let dup = dup_raw_fd(r.as_raw_fd()).unwrap();
         assert_ne!(dup.as_raw_fd(), r.as_raw_fd());
+        let flags = rustix::io::fcntl_getfd(&dup).unwrap();
+        assert!(flags.contains(rustix::io::FdFlags::CLOEXEC));
         drop(r);
         File::from(w).write_all(b"x").unwrap();
         let mut buf = [0u8; 1];
         File::from(dup).read_exact(&mut buf).unwrap();
         assert_eq!(&buf, b"x");
         assert!(dup_raw_fd(1_000_000).is_err());
+    }
+
+    #[test]
+    fn pidfd_reports_exit_and_signals() {
+        use std::process::Command;
+        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        let pidfd = PidFd::open(child.id()).unwrap();
+        assert!(!pidfd.has_exited());
+        let (r, _w) = rustix::pipe::pipe().unwrap();
+        let ready = poll_pty_and_child(&r, &pidfd, Some(Duration::from_millis(20))).unwrap();
+        assert_eq!(ready, Ready::default());
+        pidfd.send_signal(Signal::Kill).unwrap();
+        let ready = poll_pty_and_child(&r, &pidfd, Some(Duration::from_secs(5))).unwrap();
+        assert!(ready.child && !ready.pty);
+        assert!(pidfd.has_exited());
+        child.wait().unwrap();
+        // Signalling an exited (even reaped) process is not an error.
+        pidfd.send_signal(Signal::Hup).unwrap();
+    }
+
+    #[test]
+    fn poll_pty_and_child_reports_pty_data() {
+        let (r, w) = rustix::pipe::pipe().unwrap();
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let pidfd = PidFd::open(child.id()).unwrap();
+        File::from(w).write_all(b"x").unwrap();
+        let ready = poll_pty_and_child(&r, &pidfd, None).unwrap();
+        assert!(ready.pty && !ready.child);
+        child.kill().unwrap();
+        child.wait().unwrap();
     }
 
     #[test]
