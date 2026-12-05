@@ -57,6 +57,15 @@ impl IdGen {
         Self { next: 1 }
     }
 
+    /// Creates a generator whose first id is `last + 1`, so ids loaded from
+    /// storage (up to `last`) are never reissued.
+    #[must_use]
+    pub fn starting_after(last: u64) -> Self {
+        Self {
+            next: last.saturating_add(1),
+        }
+    }
+
     /// Returns the next id as the requested type.
     #[allow(clippy::should_implement_trait)] // not an Iterator: generic over the id type
     pub fn next<T: From<u64>>(&mut self) -> T {
@@ -84,6 +93,14 @@ mod tests {
         let c: TerminalId = g.next();
         assert_eq!([a.get(), b.get(), c.get()], [1, 2, 3]);
         assert!(a < b && b < c);
+    }
+
+    #[test]
+    fn starting_after_skips_loaded_ids() {
+        let mut g = IdGen::starting_after(10);
+        let s: SessionId = g.next();
+        assert_eq!(s.get(), 11);
+        assert_eq!(IdGen::starting_after(0).next::<TabId>().get(), 1);
     }
 
     #[test]
