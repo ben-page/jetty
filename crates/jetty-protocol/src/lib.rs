@@ -15,9 +15,9 @@ pub use caps::{
 };
 pub use framing::{FrameReader, write_msg};
 pub use messages::{
-    ClientMsg, CursorShape, CursorView, LayoutView, Modes, MouseEvent, MouseKind, MouseMode,
-    ServerMsg, SessionId, SessionView, SplitDir, TabId, TabView, TermUpdate, TerminalId, WindowId,
-    WorkspaceId, WorkspaceView,
+    ClientMsg, CursorShape, CursorView, LayoutError, LayoutNode, LayoutView, MAX_LAYOUT_DEPTH,
+    Modes, MouseEvent, MouseKind, MouseMode, ServerMsg, SessionId, SessionView, SplitDir, TabId,
+    TabView, TermUpdate, TerminalId, WindowId, WorkspaceId, WorkspaceView,
 };
 pub use row::{Color, DecodedCell, EncodedRow, RowBuilder, Run, Style, decode_row, flags};
 

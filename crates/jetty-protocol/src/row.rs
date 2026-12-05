@@ -3,12 +3,13 @@
 //! Rules (shared by encoder and decoder):
 //! - Callers do **not** push the spacer cell that follows a wide character; the wide base
 //!   cell carries [`flags::WIDE`] and each base char of a `WIDE` run spans two cells.
-//! - Zero-width characters (combining marks, etc.) are appended to the preceding base char.
+//! - Each run's text holds exactly one char per non-spacer cell, whatever that char's width.
+//!   Zero-width characters (combining marks, etc.) travel separately in
+//!   [`EncodedRow::zerowidth`], keyed by the cell column, so the decoder needs no width table.
 //! - Trailing default-styled blanks are trimmed by [`RowBuilder::finish`]; [`decode_row`]
 //!   pads back to the requested width.
 
 use serde::{Deserialize, Serialize};
-use unicode_width::UnicodeWidthChar;
 
 /// Style flag bits for [`Style::flags`].
 pub mod flags {
@@ -61,8 +62,7 @@ pub struct Style {
 pub struct Run {
     /// Style of every cell in the run.
     pub style: Style,
-    /// The cells' text: one base char per cell (two cells if `WIDE`), each followed by its
-    /// zero-width chars.
+    /// One base char per cell (each spanning two cells if `WIDE`).
     pub text: String,
 }
 
@@ -74,6 +74,8 @@ pub struct EncodedRow {
     pub index: u16,
     /// Runs left to right, trailing default blanks trimmed.
     pub runs: Vec<Run>,
+    /// Zero-width characters attached to a cell: `(cell column, chars)`, ascending by column.
+    pub zerowidth: Vec<(u16, String)>,
 }
 
 /// Builds [`EncodedRow`]s cell by cell, keeping its scratch buffer across rows.
@@ -82,6 +84,9 @@ pub struct RowBuilder {
     runs: Vec<Run>,
     cur: String,
     cur_style: Style,
+    zerowidth: Vec<(u16, String)>,
+    /// Column of the next cell.
+    col: u16,
     /// Run count of the previous row, used to pre-size the next.
     last_runs: usize,
 }
@@ -100,27 +105,37 @@ impl RowBuilder {
             self.cur_style = style;
         }
         self.cur.push(ch);
-        self.cur.extend(zerowidth);
+        if !zerowidth.is_empty() {
+            self.zerowidth.push((self.col, zerowidth.iter().collect()));
+        }
+        let span = if style.flags & flags::WIDE != 0 { 2 } else { 1 };
+        self.col = self.col.saturating_add(span);
     }
 
     /// Finishes the current row, trimming trailing default blanks, and resets the builder.
     pub fn finish(&mut self, index: u16) -> EncodedRow {
         self.flush();
         while let Some(last) = self.runs.last_mut() {
-            if last.style == Style::default() {
-                let trimmed = last.text.trim_end_matches(' ').len();
-                last.text.truncate(trimmed);
+            let keep_cell = self.zerowidth.last().is_some_and(|z| z.0 + 1 == self.col);
+            if last.style == Style::default() && last.text.ends_with(' ') && !keep_cell {
+                last.text.pop();
+                self.col -= 1;
                 if last.text.is_empty() {
                     self.runs.pop();
-                    continue;
                 }
+            } else {
+                break;
             }
-            break;
         }
         self.last_runs = self.runs.len();
         self.cur_style = Style::default();
+        self.col = 0;
         let runs = std::mem::replace(&mut self.runs, Vec::with_capacity(self.last_runs));
-        EncodedRow { index, runs }
+        EncodedRow {
+            index,
+            runs,
+            zerowidth: std::mem::take(&mut self.zerowidth),
+        }
     }
 
     /// Moves the pending text into a run. `cur` keeps its capacity.
@@ -164,12 +179,6 @@ pub fn decode_row(row: &EncodedRow, cols: u16, out: &mut Vec<DecodedCell>) {
     'runs: for run in &row.runs {
         let wide = run.style.flags & flags::WIDE != 0;
         for ch in run.text.chars() {
-            if ch.width() == Some(0) && n > 0 {
-                // After a wide base the spacer was already emitted; attach to the base.
-                let base = if out[n - 1].wide_spacer { n - 2 } else { n - 1 };
-                out[base].text.push(ch);
-                continue;
-            }
             if n >= cols {
                 break 'runs;
             }
@@ -184,6 +193,12 @@ pub fn decode_row(row: &EncodedRow, cols: u16, out: &mut Vec<DecodedCell>) {
                 spacer.wide_spacer = true;
                 n += 1;
             }
+        }
+    }
+    for (col, text) in &row.zerowidth {
+        let col = usize::from(*col);
+        if col < n {
+            out[col].text.push_str(text);
         }
     }
     while n < cols {
@@ -258,6 +273,41 @@ mod tests {
             },
         ];
         assert_eq!(out, expect);
+    }
+
+    #[test]
+    fn width_zero_base_char_keeps_columns() {
+        let mut b = RowBuilder::new();
+        b.push_cell('\u{200b}', &[], Style::default());
+        b.push_cell('a', &[], Style::default());
+        b.push_cell('\u{200b}', &[], Style::default());
+        b.push_cell('b', &[], Style::default());
+        let row = b.finish(0);
+        let mut out = Vec::new();
+        decode_row(&row, 4, &mut out);
+        let texts: Vec<&str> = out.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(texts, ["\u{200b}", "a", "\u{200b}", "b"]);
+    }
+
+    #[test]
+    fn zerowidth_on_wide_char() {
+        let wide = Style {
+            flags: flags::WIDE,
+            ..Style::default()
+        };
+        let mut b = RowBuilder::new();
+        b.push_cell('a', &[], Style::default());
+        b.push_cell('日', &['\u{fe0f}'], wide);
+        b.push_cell('b', &[], Style::default());
+        b.push_cell(' ', &['\u{301}'], Style::default());
+        let row = b.finish(0);
+        let mut out = Vec::new();
+        decode_row(&row, 6, &mut out);
+        assert_eq!(out[1].text, "日\u{fe0f}");
+        assert!(out[2].wide_spacer);
+        assert_eq!(out[3].text, "b");
+        assert_eq!(out[4].text, " \u{301}", "blank with a mark is not trimmed");
+        assert_eq!(out[5].text, " ");
     }
 
     #[test]

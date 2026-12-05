@@ -26,7 +26,6 @@ bytemuck = { version = "1", features = ["derive"] }
 toml = "0.9"
 notify = "8"
 thiserror = "2"
-unicode-width = "0.2"
 jetty-protocol = { version = "0.1.0", path = "crates/jetty-protocol" }
 anyhow = "1"
 tracing = "0.1"

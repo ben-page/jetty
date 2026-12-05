@@ -1,6 +1,6 @@
 //! Size caps for peer-supplied data and the validation that enforces them.
 
-use crate::messages::ClientMsg;
+use crate::messages::{ClientMsg, ServerMsg};
 
 /// Largest frame body accepted or written (64 MiB).
 pub const MAX_FRAME: usize = 64 * 1024 * 1024;
@@ -12,6 +12,8 @@ pub const MAX_INPUT: usize = 1024 * 1024;
 pub const MAX_PASTE: usize = 10 * 1024 * 1024;
 /// Longest tab title, in characters.
 pub const MAX_TITLE: usize = 256;
+/// Most nodes a tab's flat layout may carry.
+pub const MAX_LAYOUT_NODES: usize = 2 * 1024;
 /// Longest `client_version` string, in bytes.
 const MAX_VERSION: usize = 64;
 
@@ -109,6 +111,37 @@ pub fn validate_client_msg(msg: &ClientMsg) -> Result<(), CapError> {
     }
 }
 
+/// Checks the sizes in a server message before the client allocates or indexes by them.
+///
+/// # Errors
+/// Returns the first [`CapError`] found.
+pub fn validate_server_msg(msg: &ServerMsg) -> Result<(), CapError> {
+    match msg {
+        ServerMsg::TermUpdate(u) => {
+            check_dim("cols", u.cols)?;
+            check_dim("rows", u.rows)?;
+            check_len("changed rows", u.changed.len(), usize::from(u.rows))?;
+            for row in &u.changed {
+                if row.index >= u.rows {
+                    return Err(CapError::TooLarge {
+                        field: "row index",
+                        limit: usize::from(u.rows) - 1,
+                        actual: usize::from(row.index),
+                    });
+                }
+            }
+            Ok(())
+        }
+        ServerMsg::Workspace(w) => {
+            for tab in &w.tabs {
+                check_len("layout nodes", tab.layout.nodes.len(), MAX_LAYOUT_NODES)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -135,6 +168,38 @@ mod tests {
             text: "x".repeat(11 * 1024 * 1024),
         };
         assert!(validate_client_msg(&paste).is_err());
+    }
+
+    #[test]
+    fn validate_server_rejects_bad_update() {
+        use crate::{EncodedRow, TermUpdate};
+        let mut u = TermUpdate {
+            cols: 80,
+            rows: 24,
+            ..TermUpdate::default()
+        };
+        assert!(validate_server_msg(&ServerMsg::TermUpdate(u.clone())).is_ok());
+        let row = EncodedRow {
+            index: 24,
+            ..EncodedRow::default()
+        };
+        u.changed.push(row);
+        assert!(validate_server_msg(&ServerMsg::TermUpdate(u.clone())).is_err());
+        u.changed.clear();
+        u.rows = 0;
+        assert!(validate_server_msg(&ServerMsg::TermUpdate(u.clone())).is_err());
+        u.rows = 2000;
+        assert!(validate_server_msg(&ServerMsg::TermUpdate(u.clone())).is_err());
+        u.rows = 1;
+        u.changed = vec![EncodedRow::default(), EncodedRow::default()];
+        assert!(validate_server_msg(&ServerMsg::TermUpdate(u)).is_err());
+
+        let mut tab = crate::TabView::default();
+        tab.layout.nodes =
+            vec![crate::LayoutNode::Leaf(crate::TerminalId(1)); MAX_LAYOUT_NODES + 1];
+        let mut ws = crate::WorkspaceView::default();
+        ws.tabs.push(tab);
+        assert!(validate_server_msg(&ServerMsg::Workspace(ws)).is_err());
     }
 
     #[test]
