@@ -151,10 +151,10 @@ impl<T: Transport> Connection<T> {
                 .spawn(move || read_loop(&*t, &s, &in_tx, &r))?;
         }
         {
-            let (t, s, r) = (Arc::clone(&transport), Arc::clone(&shared), repaint);
+            let t = Arc::clone(&transport);
             thread::Builder::new()
                 .name("jetty-conn-write".into())
-                .spawn(move || write_loop(&*t, &s, &out_rx, &r))?;
+                .spawn(move || write_loop(&*t, &out_rx))?;
         }
         Ok(Self {
             transport,
@@ -273,18 +273,16 @@ fn handle(msg: ServerMsg, shared: &Shared, incoming: &Sender<ServerMsg>) -> Next
     }
 }
 
-fn write_loop<T: Transport>(
-    t: &T,
-    shared: &Shared,
-    outgoing: &Receiver<ClientMsg>,
-    repaint: &Repaint,
-) {
+/// Writes queued messages until one fails. The writer never classifies the
+/// end of the connection: the server may have sent `WindowClosed` or
+/// `Incompatible` just before hanging up, and only the reader, which drains
+/// those buffered messages and then sees end of stream, can tell. It does
+/// not close the transport either, so the reader keeps what is buffered.
+/// Returning drops the queue's receiver: later sends are discarded.
+fn write_loop<T: Transport>(t: &T, outgoing: &Receiver<ClientMsg>) {
     for msg in outgoing {
         if let Err(e) = t.send(&msg) {
             tracing::debug!(error = %e, "connection write failed");
-            shared.end_with(ConnState::ServerGone);
-            t.close();
-            repaint.call();
             return;
         }
     }
@@ -416,6 +414,10 @@ mod tests {
         script: Mutex<Script>,
         sent: Arc<Mutex<Vec<ClientMsg>>>,
         send_delay: Duration,
+        /// Every send fails with `BrokenPipe`.
+        send_fails: bool,
+        /// Wait this long before each receive.
+        recv_delay: Duration,
     }
 
     impl Fake {
@@ -425,6 +427,8 @@ mod tests {
                 script: Mutex::new(script.into()),
                 sent: Arc::clone(&sent),
                 send_delay: Duration::ZERO,
+                send_fails: false,
+                recv_delay: Duration::ZERO,
             };
             (fake, sent)
         }
@@ -433,11 +437,15 @@ mod tests {
     impl Transport for Fake {
         fn send(&self, m: &ClientMsg) -> io::Result<()> {
             thread::sleep(self.send_delay);
+            if self.send_fails {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
             lock(&self.sent).push(m.clone());
             Ok(())
         }
 
         fn recv_timeout(&self, d: Duration) -> io::Result<Option<ServerMsg>> {
+            thread::sleep(self.recv_delay);
             let next = lock(&self.script).pop_front();
             next.unwrap_or_else(|| {
                 thread::sleep(d.min(Duration::from_millis(5)));
@@ -560,6 +568,28 @@ mod tests {
         assert_eq!(c.state(), ConnState::Closed);
         // Messages before WindowClosed were delivered.
         assert_eq!(c.try_iter().collect::<Vec<_>>(), vec![notice("bye")]);
+    }
+
+    #[test]
+    fn write_error_does_not_preempt_window_closed() {
+        // The server wrote WindowClosed and hung up; our send hits a broken
+        // pipe before the reader gets to the buffered message.
+        let (mut fake, _) = Fake::new(vec![Ok(Some(welcome())), Ok(Some(ServerMsg::WindowClosed))]);
+        fake.send_fails = true;
+        fake.recv_delay = Duration::from_millis(100);
+        let c = Connection::new(fake, no_repaint()).unwrap();
+        thread::sleep(Duration::from_millis(50));
+        assert_ne!(c.state(), ConnState::ServerGone, "writer must not classify");
+        wait_for(&c, "Closed", |s| *s == ConnState::Closed);
+    }
+
+    #[test]
+    fn write_error_then_eof_is_server_gone() {
+        let (mut fake, _) = Fake::new(vec![Ok(Some(welcome())), eof()]);
+        fake.send_fails = true;
+        fake.recv_delay = Duration::from_millis(50);
+        let c = Connection::new(fake, no_repaint()).unwrap();
+        wait_for(&c, "ServerGone", |s| *s == ConnState::ServerGone);
     }
 
     #[test]
