@@ -12,6 +12,8 @@
 
 ## Global Constraints
 
+- Follow `docs/engineering/standards.md`, with the spike exemption in its §7 (no crate layout, docs or strict lints required, but use `cargo fmt`, typed errors where cheap, and no `unwrap` on I/O paths). Conventional Commits with the scope `spike`.
+- When the spike ends, record the toolkit and IPC/encoding outcome as ADRs (confirm or supersede ADR-0002; settle the IPC open decision in standards §8).
 - The spike is **throwaway** (§10). It lives in `spike/`, a separate cargo workspace, and none of its code is assumed to carry into v1. Tests are minimal and cover only protocol and grid logic; GUI code is verified by hand.
 - Linux only (CachyOS, Wayland). No Windows or macOS work.
 - Performance targets (§6), copied verbatim:

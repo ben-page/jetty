@@ -1,0 +1,175 @@
+# Engineering Standards
+
+Status: Draft for owner review (2026-12-05)
+
+This document is binding for every session that writes code in this repo. If a rule needs to change, change it here in the same commit as the code that needs the change, and record the reason in an ADR (`docs/adr/`). Never drift from a rule silently.
+
+Sources of truth, in order:
+1. The design spec: `docs/superpowers/specs/2026-12-04-agent-terminal-design.md` (what to build).
+2. ADRs: `docs/adr/` (why the architecture is the way it is).
+3. This document (how code is written and organized).
+4. The plans: `docs/superpowers/plans/` (the order things are built in).
+
+---
+
+## 1. Architecture rules
+
+### 1.1 Layering (ports and adapters)
+
+```
+            ┌───────────────────────── binaries (composition roots) ─────────────────────────┐
+            │  apps/server (main.rs)              apps/client (main.rs)                       │
+            └───────────────┬──────────────────────────────────────┬─────────────────────────┘
+                            │ wires concrete adapters into          │
+┌───────────────────────────▼──────────────┐   ┌──────────────────▼──────────────────────────┐
+│ server-side adapters                     │   │ client-side adapters                         │
+│ pty · term · agents · context · persist  │   │ ui (egui) · render (wgpu) · platform-ui      │
+└───────────────┬──────────────────────────┘   └──────────────────┬──────────────────────────┘
+                │ implement traits defined in                       │
+┌───────────────▼──────────────────────────────────────────────────▼──────────────────────────┐
+│ core: domain model + ports (traits). Pure Rust, no I/O, no threads, no OS, no GUI, no serde. │
+└──────────────────────────────────────────────────────────────────────────────────────────────┘
+        protocol (wire types) and config (settings types) are leaf crates shared by both sides
+```
+
+- **Dependencies point inward.** `core` depends on no other workspace crate. Adapters depend on `core`. Binaries depend on everything and contain only wiring.
+- **`core` is pure.** It holds the workspace/tab/terminal/session model, the status state machine, lifecycle rules and context types. It does no I/O and spawns no threads. Behavior is tested with plain unit tests, with no PTYs or windows.
+- **Ports are traits defined in `core`** (e.g. `AgentAdapter`, `ContextProvider`, `SessionStore`, `Clock`). Concrete implementations live in adapter crates. This is how new agents, context providers and (v3) plugins get added without touching existing code.
+- **The UI never touches PTYs, git or the filesystem.** It talks to the server through `protocol` only.
+- **OS-specific code lives only in `platform` crates** (or behind `#[cfg]` inside `pty`), each behind a trait. No `#[cfg(target_os)]` in `core`, `protocol`, `agents` or `ui` logic.
+
+### 1.2 Target workspace layout (v1)
+
+```
+Cargo.toml                 # [workspace], [workspace.dependencies], [workspace.lints]
+rust-toolchain.toml        # pinned stable toolchain
+deny.toml                  # cargo-deny: licenses, advisories, duplicates
+crates/
+  core/        # domain model, state machines, ports (traits). No I/O.
+  protocol/    # client↔server wire types, versioning, framing
+  config/      # settings schema (TOML), profiles, keybinding types, validation
+  term/        # alacritty_terminal wrapper, OSC interception (7, 133/633, 7501, 9/99/777)
+  pty/         # PTY spawning/IO behind a trait (portable-pty)
+  agents/      # AgentAdapter impls: osc7501 generic, claude_code
+  context/     # ContextProvider impls: git
+  persist/     # SessionStore impl: session records, recently closed, layout (on disk)
+  server/      # server orchestration (lib): event loop, client registry, flow control
+  render/      # wgpu terminal grid renderer, glyph atlas, shaping
+  ui/          # egui chrome: tabs, panes, menus, palette, Overview, activity panel
+  platform/    # OS integration behind traits: IPC transport, process cwd, notifications, tray
+apps/
+  server/      # thin main: parse args, build adapters, run server
+  client/      # thin main: parse args, build adapters, run UI
+tests/         # cross-crate end-to-end tests (spawn real server + headless client)
+```
+
+Crate names use the project prefix once it has a name (e.g. `<name>-core`). Until then they use a placeholder prefix, `at-` (agent terminal).
+
+A new crate needs a reason that its neighbors can't absorb. Prefer a module inside an existing crate.
+
+### 1.3 SOLID, applied to Rust
+
+- **Single responsibility:**
+  - One reason to change per module.
+  - A file over ~400 lines, or a function over ~60, gets reviewed for a split.
+  - A type that both decides *and* does I/O gets split: the decision goes in `core`, the I/O in an adapter.
+- **Open/closed:**
+  - Variation by agent, provider or platform goes through a trait object or generic, not through `match` arms spread across the codebase.
+  - Adding an agent means adding a new `impl AgentAdapter` and registering it at the composition root. Nothing else changes.
+- **Liskov:**
+  - Every port trait documents its contract: errors, ordering, blocking behavior, and threads.
+  - Every trait with more than one impl has a **shared conformance test suite** (a generic `fn conformance<T: Trait>()`) that each impl runs.
+- **Interface segregation:**
+  - Small traits.
+  - A consumer depends on the narrowest trait that does its job. For example, the Overview reads a `StatusSource`, not the whole server.
+- **Dependency inversion:**
+  - High-level policy (`core`, `server`) depends on traits.
+  - Construction happens only in `apps/*` (composition roots).
+  - No global singletons. No `lazy_static` or `OnceLock` holding app state.
+
+### 1.4 Concurrency and the hot path
+
+- The PTY read → parse → damage path and the render path are **hot**:
+  - No allocation per cell or per frame in steady state.
+  - No locks held across I/O.
+  - No blocking calls into agents, context or plugins.
+- Cross-thread communication uses channels (`crossbeam-channel`), not shared mutable state. Where shared state is unavoidable, keep it behind one owner type with a narrow API.
+- Agent, context and plugin work runs off the hot path. It reaches the server event loop as messages, and has time limits.
+- Whether to use an async runtime is an open decision (§8). Until an ADR decides it, use threads and channels.
+
+## 2. Rust practices
+
+- **Edition 2024.** The toolchain is pinned in `rust-toolchain.toml`, and `rust-version` is set in the workspace.
+- **Errors:**
+  - Library crates define typed errors with `thiserror` (one `Error` enum per crate, or per module if large).
+  - `anyhow` is allowed **only** in `apps/*` and tests.
+  - Errors carry context (which terminal, which path).
+  - Never `Box<dyn Error>` in public library APIs.
+- **Panics:**
+  - No `unwrap()` or `expect()` in non-test code, except for true invariants. Those use `expect("why this cannot fail")`.
+  - No `panic!` for recoverable conditions.
+  - A panic in one terminal must not take down the server. Isolate per-terminal work and log it.
+- **`unsafe`:**
+  - `#![forbid(unsafe_code)]` in every crate except where it's needed (likely only `platform`).
+  - Every `unsafe` block gets a `// SAFETY:` comment.
+- **Types:**
+  - Newtypes for IDs (`TerminalId`, `TabId`, `WorkspaceId`, `WindowId`, `AgentSessionId`), never bare `u64` or `String`.
+  - Enums over booleans for states.
+  - `#[non_exhaustive]` on public enums and structs in `protocol` and `config`.
+  - Make invalid states unrepresentable where cheap.
+- **Visibility:** default to private, `pub(crate)` next, and `pub` only for the crate's API. Each crate's `lib.rs` is a short, curated list of re-exports.
+- **Logging:** `tracing` everywhere, using spans per terminal and per client. No `println!` or `eprintln!` outside `apps/*` argument handling.
+- **Serde:** only in `protocol`, `config` and `persist`. `core` types are converted at the boundary, so wire and file formats can evolve without rippling into the domain.
+- **Dependencies:**
+  - Declare them in `[workspace.dependencies]`; crates use `dep.workspace = true`.
+  - Every new dependency is justified in its commit message, covering why, its size, and its maintenance status.
+  - Prefer small, maintained crates.
+  - `cargo deny check` must pass.
+  - Don't use `bincode` 3.x.
+- **Formatting and lints:**
+  - `cargo fmt` with the default config.
+  - `[workspace.lints]` enables `clippy::pedantic` as warn, with a short, commented allow list. Also `clippy::unwrap_used`, `clippy::expect_used` (allowed in tests) and `missing_docs` on library crates.
+  - CI and pre-commit run `cargo clippy --workspace --all-targets -- -D warnings`.
+
+## 3. Testing
+
+- **TDD:** write the failing test first (see the plans).
+- **Unit tests** go in-module (`#[cfg(test)] mod tests`). `core` should reach high coverage with unit tests alone.
+- **Integration tests** go in each crate's `tests/`. End-to-end tests (a real server plus a headless client over a real socket) go in the root `tests/`.
+- **Conformance suites** cover every multi-impl trait (§1.3).
+- **Snapshot tests** (`insta`) cover text-level screen state and Overview/tree models. Never pixel snapshots in CI.
+- **Benchmarks** (`criterion`) cover hot paths: parse, damage→update, grid apply, and instance building. A regression of more than 10% on a hot-path bench needs a written justification in the commit.
+- Tests are deterministic: no sleeps for synchronization (use channels and timeouts), and time comes in through an injected `Clock` port in `core`.
+
+## 4. Documentation
+
+- Every public item in library crates has rustdoc (`missing_docs` enforced). Every crate's `lib.rs` opens with a module doc that explains its role and what it must not depend on.
+- **ADRs** live in `docs/adr/NNNN-kebab-title.md`, using the template in `docs/adr/0000-template.md`.
+  - Write one for any decision that's expensive to reverse, or that a future session might reasonably second-guess.
+  - ADRs are never edited after acceptance, except their status line. To change one, write a new ADR that supersedes it.
+- Specs and plans live under `docs/superpowers/`. When code deliberately deviates from a plan, note it in the plan.
+
+## 5. Git and workflow
+
+- `main` is always green: builds, tests, clippy, fmt and deny all pass.
+- One branch per plan (`plan/<short-name>`), merged when its plan is complete and reviewed.
+- Commits are small and focused, using Conventional Commits (`feat:`, `fix:`, `refactor:`, `test:`, `docs:`, `chore:`, `perf:`). Scope is the crate name, e.g. `feat(agents): parse OSC 7501 state`.
+- Never commit secrets, local settings or `target/`.
+
+## 6. Performance discipline
+
+- The §6 targets in the spec are requirements, not aspirations.
+- Hot-path benches run in CI (or at least before merging any plan that touches `term`, `server`, `protocol`, `render` or `ui`).
+- Measure before optimizing. Profile with `perf` or `cargo flamegraph`, and record results in the commit or the plan.
+
+## 7. Spike exemption
+
+`spike/` (v0) is throwaway, and is exempt from §1 (layout and layering), §4 (docs) and the lint strictness in §2. It still uses `cargo fmt`, typed errors where cheap, and no `unwrap` on I/O paths. Nothing is copied from `spike/` into `crates/` without being rewritten to these standards.
+
+## 8. Open decisions (each needs an ADR before the code that depends on it)
+
+- Async runtime in the server (threads + channels vs. tokio): decide in the server-core plan.
+- Project name and crate prefix.
+- Project license (affects `deny.toml` allow list and which dependencies are acceptable).
+- Final IPC crate and wire encoding: decide from spike results.
+- Toolkit confirmation (ADR-0002 is provisional until the spike).
