@@ -206,3 +206,35 @@ fn only_same_user_peers_allowed() {
     assert!(!peer_allowed(Some(0), 1000));
     assert!(!peer_allowed(None, 1000));
 }
+
+#[test]
+fn large_paste_into_flooding_program_does_not_deadlock() {
+    // `yes` floods output and never reads stdin: a big paste fills the tty input buffer.
+    // Writing input on the thread that drains PTY output would block it forever.
+    let (name, _h) = start(&["sh", "-c", "stty raw -echo; yes"]);
+    let mut c = Client::connect(&name);
+    assert!(matches!(
+        c.recv(Duration::from_secs(2)),
+        Some(ServerMsg::Snapshot { .. })
+    ));
+    c.send(ClientMsg::Input(b"x\n".repeat(256 * 1024)));
+    // Drain for a moment, acking, then require updates to keep flowing.
+    let settle = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < settle {
+        if let Some(ServerMsg::Update { seq, .. }) = c.recv(Duration::from_millis(100)) {
+            c.send(ClientMsg::Ack { seq });
+        }
+    }
+    let mut later = 0;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if let Some(ServerMsg::Update { seq, .. }) = c.recv(Duration::from_millis(100)) {
+            later += 1;
+            c.send(ClientMsg::Ack { seq });
+        }
+    }
+    assert!(
+        later > 0,
+        "server stopped producing updates after a large paste (deadlock)"
+    );
+}

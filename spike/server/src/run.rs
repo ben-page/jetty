@@ -88,6 +88,24 @@ pub fn start_session(shell: &[String], cols: u16, rows: u16) -> io::Result<Sessi
     Ok(Session { tx, core })
 }
 
+fn spawn_pty_writer(mut writer: Box<dyn Write + Send>) -> Sender<Vec<u8>> {
+    let (tx, rx) = unbounded::<Vec<u8>>();
+    let _ = thread::Builder::new()
+        .name("pty-write".into())
+        .spawn(move || {
+            for bytes in rx {
+                if writer
+                    .write_all(&bytes)
+                    .and_then(|()| writer.flush())
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        });
+    tx
+}
+
 fn spawn_pty_reader(mut reader: Box<dyn Read + Send>, tx: Sender<Vec<u8>>) {
     let _ = thread::Builder::new()
         .name("pty-read".into())
@@ -124,11 +142,15 @@ impl Attached {
 pub fn core_loop(
     mut core: TermCore,
     master: Box<dyn MasterPty + Send>,
-    mut pty_writer: Box<dyn Write + Send>,
+    pty_writer: Box<dyn Write + Send>,
     rx: Receiver<CoreIn>,
     pty_rx: Receiver<Vec<u8>>,
 ) {
     let mut client: Option<Attached> = None;
+    // Input goes to the PTY on its own thread: a blocking write must never stop this thread
+    // from draining PTY output, or a program that floods output without reading stdin
+    // deadlocks against a large paste.
+    let input_tx = spawn_pty_writer(pty_writer);
     loop {
         let wait = match &client {
             Some(c) if core.is_dirty() && c.can_send() => {
@@ -156,9 +178,7 @@ pub fn core_loop(
                 return;
             }
             Some(CoreIn::Input(bytes)) => {
-                let _ = pty_writer
-                    .write_all(&bytes)
-                    .and_then(|()| pty_writer.flush());
+                let _ = input_tx.send(bytes);
             }
             Some(CoreIn::Resize { cols, rows }) => {
                 core.resize(cols, rows);
