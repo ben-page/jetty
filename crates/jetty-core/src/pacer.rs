@@ -4,6 +4,10 @@ use std::time::Duration;
 
 const EMA_ALPHA: f32 = 0.2;
 
+/// Ceiling for a client-reported draw time, in milliseconds. The value comes
+/// from the client over IPC, so it is clamped to keep all arithmetic finite.
+const MAX_DRAW_MS: f32 = 1000.0;
+
 /// Decides when the server may push the next screen update to one client.
 /// Times are supplied by the caller (no clock inside core).
 #[derive(Clone, Debug)]
@@ -49,7 +53,7 @@ impl PushPacer {
         };
         self.in_flight.remove(i);
         let sample = if draw_ms.is_finite() {
-            draw_ms.max(0.0)
+            draw_ms.clamp(0.0, MAX_DRAW_MS)
         } else {
             0.0
         };
@@ -71,7 +75,10 @@ impl PushPacer {
             return None;
         }
         Some(match self.last_push {
-            Some(last) => (last + self.min_interval()).max(now),
+            Some(last) => last
+                .checked_add(self.min_interval())
+                .unwrap_or(Duration::MAX)
+                .max(now),
             None => now,
         })
     }
@@ -135,6 +142,19 @@ mod tests {
         assert_eq!(p.min_interval(), Duration::from_millis(1));
         p.set_refresh_hz(0.0);
         assert_eq!(p.min_interval(), Duration::from_secs(1));
+    }
+
+    #[test]
+    fn huge_draw_ms_does_not_panic() {
+        let mut p = PushPacer::new();
+        p.pushed(1, Duration::MAX);
+        p.frame_done(1, f32::MAX);
+        assert!(p.min_interval() <= Duration::from_secs(1));
+        assert!(p.ready_at(Duration::MAX).is_some());
+        p.pushed(2, ms(0));
+        p.frame_done(2, f32::INFINITY);
+        p.frame_done(3, f32::NAN);
+        assert!(p.min_interval() <= Duration::from_secs(1));
     }
 
     #[test]
