@@ -27,8 +27,13 @@ toml = "0.9"
 notify = "8"
 thiserror = "2"
 jetty-protocol = { version = "0.1.0", path = "crates/jetty-protocol" }
+jetty-platform = { version = "0.1.0", path = "crates/jetty-platform" }
+jetty-persist = { version = "0.1.0", path = "crates/jetty-persist" }
 jetty-term = { version = "0.1.0", path = "crates/jetty-term" }
 anyhow = "1"
+rustix = { version = "1", default-features = false, features = ["std", "event", "process", "pipe"] }
+serde_json = "1"
+tempfile = "3"
 tracing = "0.1"
 tracing-subscriber = "0.3"
 insta = "1"
