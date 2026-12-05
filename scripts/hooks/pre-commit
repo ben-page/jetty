@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Refuse commits on main, and commits whose identity is not the public one.
+set -euo pipefail
+if [ "$(git branch --show-current)" = "main" ]; then
+  echo "pre-commit: main takes no commits; work in a worktree (scripts/new-worktree.sh) and land with scripts/land.sh" >&2
+  exit 1
+fi
+email="$(git config --get user.email || true)"
+if [ "$email" != "ben@page.land" ]; then
+  echo "pre-commit: user.email is '$email'; this public repo commits as ben@page.land" >&2
+  exit 1
+fi

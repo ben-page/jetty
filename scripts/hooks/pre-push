@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Refuse to push any commit whose author or committer email is not the public one.
+# Installed by scripts/install-hooks.sh into the shared hooks directory (covers every worktree).
+set -euo pipefail
+allowed="ben@page.land"
+zero=0000000000000000000000000000000000000000
+status=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ "$local_sha" = "$zero" ] && continue
+  if [ "$remote_sha" = "$zero" ]; then range="$local_sha"; else range="$remote_sha..$local_sha"; fi
+  bad=$(git log --format='%h %ae %ce' "$range" | awk -v ok="$allowed" '$2 != ok || $3 != ok')
+  if [ -n "$bad" ]; then
+    echo "pre-push: refusing to push $local_ref: commits with a non-public email:" >&2
+    echo "$bad" | head -5 >&2
+    echo "Rewrite history first (git filter-repo); see docs/rules/process/public-repo.md." >&2
+    status=1
+  fi
+done
+exit $status
