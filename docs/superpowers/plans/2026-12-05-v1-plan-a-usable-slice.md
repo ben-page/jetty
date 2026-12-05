@@ -605,7 +605,7 @@ impl eframe::App for ClientApp { fn ui(&mut self, ui: &mut egui::Ui, frame: &mut
 - Modify `docs/superpowers/plans/2026-12-05-v1-plan-a-usable-slice.md` to record the results.
 - Modify `CLAUDE.md` (status) and `docs/engineering/standards.md` §8 (async runtime decided: threading ADR).
 
-- [ ] **Step 1:** Run `scripts/bench-slice.sh` (3 rounds): `cat` 100 MB, plus vtebench `scrolling`, `scrolling_fullscreen` and `dense_cells`, for `jetty` vs `spike-socket` vs Alacritty. Expected: `at` ≥ spike on every case (within noise; report medians and the ratio).
+- [ ] **Step 1:** Run `scripts/bench-slice.sh` (3 rounds): `cat` 100 MB, plus vtebench `scrolling`, `scrolling_fullscreen` and `dense_cells`, for `jetty` vs `spike-socket` vs Alacritty. Expected: `jetty` ≥ spike on every case (within noise; report medians and the ratio).
 - [ ] **Step 2:** Idle CPU over 30 s (server + client) is about 0%. RSS: client under 100 MB, server under 10 MB base.
 - [ ] **Step 3:** Record the numbers in a "Results" section of this plan. Merging is blocked if any check fails; investigate with `perf` (flat profile works at `perf_event_paranoid=2`) before deciding.
 - [ ] **Step 4:** Update `CLAUDE.md` and the standards. Commit `docs: plan A results, status`.
