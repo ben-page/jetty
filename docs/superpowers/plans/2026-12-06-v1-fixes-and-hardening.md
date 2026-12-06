@@ -10,6 +10,12 @@
 
 **Spec:** the issues are the requirements: `gh issue view <n> -R ben-page/jetty` for #24, #25, #26, #12, #28 and #29. Context: `docs/superpowers/specs/2026-12-05-v1-slice-design.md` (§6.2 protocol, §6.3 client UI), the parent `docs/superpowers/specs/2026-12-04-agent-terminal-design.md` (§5.3: an older server is offered a restart), and `docs/superpowers/plans/2026-12-05-v1-plan-a-usable-slice.md` (Deviations R43, R45, R48 and R49 explain the current behavior). Also binding: `docs/engineering/standards.md`, ADR-0011, ADR-0012.
 
+## Owner decisions — approved
+
+The owner approved every recommendation in this plan on 2026-12-06 (one review of all five v1 plans). Treat each "decision to confirm with the owner" below as **decided to the recommendation**; Task 0/pre-flight still verifies the facts each one rests on, and a fact that turns out false reopens that decision (stop and ask).
+
+Decided: D1 resize mode on Ctrl+Shift+R (Task 0 still checks the desktop for a clash), D2 font size saved after 500 ms and Reset to 14 px, D3 `toml_edit` in `jetty-config`, D4 `dup_master_fd(&dyn MasterPty)`, D5 stopping an older server by pid from peer credentials, SIGTERM then SIGKILL after 5 s.
+
 ## Global Constraints
 
 - **Standards in full** (`docs/engineering/standards.md`):

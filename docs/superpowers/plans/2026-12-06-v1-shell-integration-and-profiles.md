@@ -13,6 +13,12 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-04-agent-terminal-design.md` §7.3 (profiles), §7.8 (shell integration), §7.9 (settings), §5.1 and §9 (session = folder + last command). Slice design: `docs/superpowers/specs/2026-12-05-v1-slice-design.md`. Issues: #18 (this plan), the re-run item of #29. Binding: `docs/engineering/standards.md`, ADR-0011, ADR-0012.
 
+## Owner decisions — approved
+
+The owner approved every recommendation in this plan on 2026-12-06 (one review of all five v1 plans). Treat each "decision to confirm with the owner" below as **decided to the recommendation**; Task 0/pre-flight still verifies the facts each one rests on, and a fact that turns out false reopens that decision (stop and ask).
+
+Decided: D1–D7 as recommended (the client resolves profiles into launch details; profile commands start through the login shell; last command = the one running at close; re-run asked in a dialog; only nonce-carrying commands; user `[[profiles]]` replaces the built-ins; no `/proc` cmdline fallback, file an issue). The parent spec is amended for D1 (§7.3).
+
 ## Decisions to confirm with the owner
 
 Each has a recommendation, and the plan is written for it. If the owner picks the other option, only the named tasks change.

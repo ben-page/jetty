@@ -10,6 +10,12 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-05-v1-slice-design.md` §7 (the gates). Inputs: Plan A `docs/superpowers/plans/2026-12-05-v1-plan-a-usable-slice.md` (Results, the R52 diagnosis, the `cat` waiver), `docs/superpowers/spike/2026-12-v0-results.md`, ADR-0009, ADR-0011, ADR-0012, ADR-0013, issues #5, #27, #3, #4.
 
+## Owner decisions — approved
+
+The owner approved every recommendation in this plan on 2026-12-06 (one review of all five v1 plans). Treat each "decision to confirm with the owner" below as **decided to the recommendation**; Task 0/pre-flight still verifies the facts each one rests on, and a fact that turns out false reopens that decision (stop and ask).
+
+Decided: the `cat` waiver closes on the spec §7 bar alone (≥ 0.80 of Alacritty). ADR-0011: record the thread changes in a **new ADR that supersedes it** (standards §4; no further amendment sections). Still stop-and-ask, because they depend on evidence this plan produces: a fix that needs a separate PTY read thread or a change inside `alacritty_terminal` (Task 5), a latency cause in egui/wgpu's present path, a memory excess inside alacritty's storage.
+
 ## Global Constraints
 
 **Gates (spec §7, verbatim). All apply before this plan lands:**

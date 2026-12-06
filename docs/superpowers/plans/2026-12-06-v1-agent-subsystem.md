@@ -15,6 +15,12 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-04-agent-terminal-design.md` §5, §5.1, §5.2 (tab loudness), §7.4, §7.5, §7.9 (status thresholds and activity panel side are settings). Binding as well: `docs/engineering/standards.md`, ADR-0004 (message-shaped ports), ADR-0006 (vocabulary), ADR-0011 (threads), ADR-0012 (wire evolution). Issue: #15.
 
+## Owner decisions — approved
+
+The owner approved every recommendation in this plan on 2026-12-06 (one review of all five v1 plans). Treat each "decision to confirm with the owner" below as **decided to the recommendation**; Task 0/pre-flight still verifies the facts each one rests on, and a fact that turns out false reopens that decision (stop and ask).
+
+Decided: D1–D12 as recommended. D6's Ctrl+Shift+Y must still pass a clash check in Task 0 (desktop, shells, editors, Claude Code); a clash reopens only the key, not the panel defaults. D9 changes the standards' serde rule: do it in the same commit as the code that needs it.
+
 ## Research (sources; claims marked *verify* are re-checked in Task 0)
 
 | Fact | Source |

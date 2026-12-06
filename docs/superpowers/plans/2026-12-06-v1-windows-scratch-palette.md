@@ -21,6 +21,12 @@ serde_json 1 (persist only). No new dependency.
 issue #17 and its 2026-12-06 comment (scratch terminal instead of floating panes). Binding:
 `docs/engineering/standards.md`, ADR-0001…0013.
 
+## Owner decisions — approved
+
+The owner approved every recommendation in this plan on 2026-12-06 (one review of all five v1 plans). Treat each "decision to confirm with the owner" below as **decided to the recommendation**; Task 0/pre-flight still verifies the facts each one rests on, and a fact that turns out false reopens that decision (stop and ask).
+
+Decided: D1 one client process per window, D2 cross-window drop by claim through the server (300 ms), D3 F12 scratch / Ctrl+Shift+P palette (others unbound), D4 one global scratch height in client state, D5 scratch edges as recommended. The parent spec is amended for D1 (§5) and for the scratch terminal replacing floating panes (§5.1, §7.1); Task 12 only checks those amendments.
+
 ## Decisions to confirm with the owner (before Task 1)
 
 1. **One client process per window (recommended)** rather than one process with several egui viewports.

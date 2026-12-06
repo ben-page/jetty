@@ -77,9 +77,9 @@ Zed + delta was considered as an alternative and rejected. As far as we could te
 ## 5. Architecture
 
 ```
-┌──────────── GUI client (one process, N OS windows) ──────────────┐
+┌──────────── GUI client (one process per OS window) ──────────────┐
 │ egui chrome: menu bar, workspace switcher, tab bars, panes,       │
-│ floating panes, Overview, activity panel, command palette, tray   │
+│ scratch terminal, Overview, activity panel, command palette, tray │
 │ wgpu terminal renderer (glyph atlas, shaping, damage tracking)    │
 └───────────────▲──────────────────────────────┬───────────────────┘
    screen updates, events                       input, commands
@@ -103,9 +103,9 @@ Zed + delta was considered as an alternative and rejected. As far as we could te
 | Term | Meaning |
 |---|---|
 | **Window** | An OS window. It shows exactly one workspace at a time. |
-| **Workspace** | A named, free-form set of tabs (with their split and floating panes) and its layout. This is the equivalent of a Zellij session. You can create one ad hoc at any time, and it can be auto-created per repo (§7.7). |
-| **Tab** | A tab in a workspace. It holds one or more terminals (splits) plus any floating terminals. |
-| **Terminal** | One pane: one PTY and its process tree. This is the unit that has a title, status, folder and context (e.g. repo/worktree/branch), and appears in the Overview. Terminals can be moved freely between tabs, workspaces and windows, and between tiled and floating. |
+| **Workspace** | A named, free-form set of tabs (with their split panes) and its layout, plus each window's scratch terminal. This is the equivalent of a Zellij session. You can create one ad hoc at any time, and it can be auto-created per repo (§7.7). |
+| **Tab** | A tab in a workspace. It holds one or more terminals (splits). |
+| **Terminal** | One pane: one PTY and its process tree. This is the unit that has a title, status, folder and context (e.g. repo/worktree/branch), and appears in the Overview. Terminals can be moved freely between tabs, workspaces and windows; a scratch terminal can be promoted to a tab. |
 | **Session** | What a terminal is running, recorded so it can be restored: the working folder plus either an **agent session** (agent, its session ID, its resume command) or a **command session** (the last command run, e.g. `tail -f app.log`). A plain idle shell is a command session with no command. |
 | **Context** | Facts about where a terminal is, reported by context providers: git (repo, worktree, branch) in v1; ssh host, database, etc. via plugins in v3. Context drives tab labels and the Overview's **sub-groups inside a workspace**. It never moves terminals. |
 
@@ -148,7 +148,9 @@ These numbers are proposals; adjust them if measurement shows they're unrealisti
 - Drag tabs to reorder them. Drag a tab out to make a new window. Drop a tab on another window to merge it there.
 - A setting controls whether new terminals open in a new tab or a new window by default.
 - Workspace switcher dropdown to the left of the tab bar (when window mode is "switcher", §7.7).
-- Split panes, resizable by dragging. Floating panes over the terminal.
+- Split panes, resizable by dragging.
+- **Scratch terminal** (owner decision; replaces floating panes in v1): one drop-down terminal per window, Quake/Yakuake-style, toggled by a shortcut (F12), dropping over the current tab below the tab bar at ~40% height, resizable, kept running while hidden, "Promote to tab" from its context menu. Per-tab floating layers may come later.
+- **One client process per window** (owner decision): each OS window is its own client process and server connection; dragging a tab out opens a new client process.
 - **Menu bar:** drawn by egui (Linux now; Windows later). Native on macOS via `muda` when macOS support arrives. Menus: File, Edit, View, Workspace, Window, Help.
 - Right-click menus on tabs, terminals, and Overview rows.
 - **Command palette** listing every action with its shortcut.
@@ -161,6 +163,7 @@ These numbers are proposals; adjust them if measurement shows they're unrealisti
 - Scrollback search.
 
 ### 7.3 Profiles
+- The client resolves a profile into full launch details (command, args, folder, environment) and sends them to the server; the server doesn't read or watch the settings file (owner decision). Profile commands start through the user's login shell so `claude` resolves when Jetty is launched from the desktop.
 - Defined in the settings file. Each has a name, command and arguments, a starting folder (fixed, or "the current pane's folder"), environment, icon, optional shortcut, and optional agent adapter.
 - They appear in the new-tab dropdown, the command palette, and on their shortcuts.
 - Ships with defaults for the user's shell and "Claude Code here."
