@@ -229,19 +229,17 @@ impl Session {
             else {
                 continue;
             };
-            let msg = ServerMsg::TermUpdate(update);
-            let written = write_msg(&mut self.stream, &msg);
-            if let ServerMsg::TermUpdate(u) = msg {
-                // Keep the row buffer for the next push.
-                self.scratch.encoded = u.changed;
-            }
-            match written {
-                Ok(()) => sent = true,
-                Err(e) if e.kind() == io::ErrorKind::InvalidData => {
-                    // Too large to frame: never fatal. The terminal's damage
-                    // is already consumed, so its next update is full.
-                    tracing::warn!(terminal = id.get(), error = %e, "update dropped");
-                    v.needs_full = true;
+            let mut dropped = false;
+            match write_update(&mut self.stream, update, &mut dropped, &mut |w, m| {
+                write_msg(w, m)
+            }) {
+                Ok(rows) => {
+                    // Keep the row buffer for the next push.
+                    self.scratch.encoded = rows;
+                    sent = true;
+                    if dropped {
+                        v.needs_full = true;
+                    }
                 }
                 Err(e) => {
                     result = Err(e);
@@ -262,6 +260,48 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.stream.shutdown();
+    }
+}
+
+/// Writes `update`, splitting it in halves while a frame is too large
+/// (`InvalidData`). Every part keeps the same `seq` (duplicate acks are
+/// ignored); the parts are partial (`full == false`) and together carry every
+/// row. A single row that cannot fit is logged and dropped, and sets
+/// `*dropped`. Other errors propagate. Returns the row buffer for reuse.
+fn write_update<W>(
+    w: &mut W,
+    update: TermUpdate,
+    dropped: &mut bool,
+    write: &mut dyn FnMut(&mut W, &ServerMsg) -> io::Result<()>,
+) -> io::Result<Vec<EncodedRow>> {
+    let msg = ServerMsg::TermUpdate(update);
+    let written = write(w, &msg);
+    let ServerMsg::TermUpdate(mut u) = msg else {
+        return Ok(Vec::new());
+    };
+    match written {
+        Ok(()) => Ok(u.changed),
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+            if u.changed.len() < 2 {
+                tracing::warn!(terminal = u.term.0, error = %e, "update dropped");
+                *dropped = true;
+                u.changed.clear();
+                return Ok(u.changed);
+            }
+            let tail = u.changed.split_off(u.changed.len() / 2);
+            // `TermUpdate` is non-exhaustive: copy the header, then swap rows.
+            let head = std::mem::take(&mut u.changed);
+            let mut second = u.clone();
+            second.changed = tail;
+            second.full = false;
+            u.changed = head;
+            u.full = false;
+            let mut head = write_update(w, u, dropped, write)?;
+            let mut tail = write_update(w, second, dropped, write)?;
+            head.append(&mut tail);
+            Ok(head)
+        }
+        Err(e) => Err(e),
     }
 }
 
@@ -361,6 +401,66 @@ mod tests {
     use crossbeam_channel::bounded;
     use jetty_platform::{accept, connect_at, listen_at, set_read_timeout};
     use jetty_protocol::FrameReader;
+
+    fn fake_update(rows: u16) -> TermUpdate {
+        let mut u = TermUpdate::default();
+        u.seq = 7;
+        u.rows = rows;
+        u.full = true;
+        u.cursor.col = 2;
+        u.changed = (0..rows)
+            .map(|index| {
+                let mut r = EncodedRow::default();
+                r.index = index;
+                r
+            })
+            .collect();
+        u
+    }
+
+    /// Refuses updates of more than 3 rows; records the rest.
+    fn limited(sent: &mut Vec<TermUpdate>, m: &ServerMsg) -> io::Result<()> {
+        let ServerMsg::TermUpdate(u) = m else {
+            return Ok(());
+        };
+        if u.changed.len() > 3 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        sent.push(u.clone());
+        Ok(())
+    }
+
+    #[test]
+    fn oversized_update_is_split_not_dropped() {
+        let mut sent: Vec<TermUpdate> = Vec::new();
+        let mut dropped = false;
+        let rows =
+            write_update(&mut sent, fake_update(10), &mut dropped, &mut limited).expect("split");
+        assert!(!dropped);
+        assert_eq!(rows.len(), 10);
+        assert!(sent.iter().all(|u| u.changed.len() <= 3));
+        assert!(
+            sent.iter()
+                .all(|u| !u.full && u.seq == 7 && u.cursor.col == 2)
+        );
+        let mut idx: Vec<u16> = sent
+            .iter()
+            .flat_map(|u| u.changed.iter().map(|r| r.index))
+            .collect();
+        idx.sort_unstable();
+        assert_eq!(idx, (0..10).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn other_write_errors_end_the_push() {
+        let mut sent: Vec<TermUpdate> = Vec::new();
+        let mut dropped = false;
+        let e = write_update(&mut sent, fake_update(2), &mut dropped, &mut |_, _| {
+            Err(io::ErrorKind::BrokenPipe.into())
+        })
+        .expect_err("error");
+        assert_eq!(e.kind(), io::ErrorKind::BrokenPipe);
+    }
 
     #[test]
     fn queued_messages_are_written_while_waiting_for_a_terminal_lock() {
