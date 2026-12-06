@@ -62,6 +62,11 @@ actions! {
     MoveTabToNewWindow => "move_tab_to_new_window", "Move the current tab to a new window.";
     CloseWindow => "close_window", "Close this window.";
     QuitAll => "quit_all", "Quit Jetty, closing every window.";
+    ResizeMode => "resize_mode", "Resize panes with the arrow keys.";
+    ResizeLeft => "resize_left", "Move the focused pane's edge left.";
+    ResizeRight => "resize_right", "Move the focused pane's edge right.";
+    ResizeUp => "resize_up", "Move the focused pane's edge up.";
+    ResizeDown => "resize_down", "Move the focused pane's edge down.";
 }
 
 /// A key combination: modifiers plus one key name (lowercase, e.g. `"t"`, `"pageup"`).
@@ -189,6 +194,7 @@ pub fn default_bindings() -> Vec<(Chord, Action)> {
         (chord(true, true, false, "a"), SelectAll),
         (chord(true, true, false, "p"), CommandPalette),
         (chord(false, false, false, "f12"), ToggleScratch),
+        (chord(true, true, false, "r"), ResizeMode),
     ]
 }
 
@@ -267,6 +273,7 @@ mod tests {
             ("ctrl+shift+a", Action::SelectAll),
             ("ctrl+shift+p", Action::CommandPalette),
             ("f12", Action::ToggleScratch),
+            ("ctrl+shift+r", Action::ResizeMode),
         ];
         let expected: Vec<_> = table
             .iter()
@@ -274,7 +281,7 @@ mod tests {
             .collect();
         assert_eq!(default_bindings(), expected);
         assert_eq!(bindings(&KeyOverrides::default()).unwrap(), expected);
-        assert_eq!(Action::ALL.len(), 25);
+        assert_eq!(Action::ALL.len(), 30);
         for a in Action::ALL {
             assert_eq!(a.name().parse::<Action>().unwrap(), *a);
         }
@@ -311,7 +318,7 @@ mod tests {
     #[test]
     fn override_replaces_and_conflicts_rejected() {
         let b = bindings(&ov(&[("new_tab", "ctrl+shift+o")])).unwrap();
-        assert_eq!(b.len(), 21);
+        assert_eq!(b.len(), 22);
         assert!(b.contains(&(parse_chord("ctrl+shift+o").unwrap(), Action::NewTab)));
         assert!(
             !b.iter()
@@ -331,5 +338,14 @@ mod tests {
             Action::MoveTabToNewWindow
         )));
         assert!(bindings(&ov(&[("toggle_scratch", "ctrl+shift+t")])).is_err());
+    }
+
+    #[test]
+    fn direct_resize_actions_are_bindable() {
+        let b = bindings(&ov(&[("resize_left", "ctrl+alt+shift+left")])).unwrap();
+        assert!(b.contains(&(
+            parse_chord("ctrl+alt+shift+left").unwrap(),
+            Action::ResizeLeft
+        )));
     }
 }

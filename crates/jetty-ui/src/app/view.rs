@@ -47,6 +47,9 @@ pub(super) fn color(c: Rgb) -> Color32 {
     Color32::from_rgb(c.0, c.1, c.2)
 }
 
+/// The notice line while resize mode is on.
+const RESIZE_HINT: &str = "Resize panes: arrows (Shift: 5 cells); Enter or Esc to finish.";
+
 impl ClientApp {
     /// The menu bar, the banner, the tab bar and the notice line.
     pub(super) fn chrome(&mut self, ui: &mut Ui) {
@@ -103,7 +106,11 @@ impl ClientApp {
             self.tab_bar_drawn(bar.response.rect);
         }
 
-        if let Some((text, at)) = &self.notice {
+        if self.resize_mode.is_some() {
+            egui::Panel::bottom("jetty-notice").show(ui, |ui| {
+                ui.label(RESIZE_HINT);
+            });
+        } else if let Some((text, at)) = &self.notice {
             let shown = at.elapsed();
             if shown < NOTICE_TIME {
                 egui::Panel::bottom("jetty-notice").show(ui, |ui| {

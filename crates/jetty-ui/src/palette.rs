@@ -90,6 +90,11 @@ pub fn action_label(a: Action) -> &'static str {
         Action::MoveTabToNewWindow => "Move Tab to New Window",
         Action::CloseWindow => "Close Window",
         Action::QuitAll => "Quit and End Everything",
+        Action::ResizeMode => "Resize Panes",
+        Action::ResizeLeft => "Resize Pane Left",
+        Action::ResizeRight => "Resize Pane Right",
+        Action::ResizeUp => "Resize Pane Up",
+        Action::ResizeDown => "Resize Pane Down",
         _ => a.name(),
     }
 }

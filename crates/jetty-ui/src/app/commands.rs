@@ -11,7 +11,7 @@ use jetty_protocol::{
 
 use super::{ClientApp, Confirmed, CopyTarget, Dialog};
 use crate::input::{PasteError, paste_bytes};
-use crate::input_router::Routed;
+use crate::input_router::{ResizeKey, Routed, resize_key};
 use crate::menus::Command;
 use crate::palette::{
     self, ActionSource, Palette, PaletteContext, PaletteOutcome, PaletteSource, PaletteTarget,
@@ -30,6 +30,7 @@ impl ClientApp {
         self.events.clear();
         let events = &mut self.events;
         self.ctx.input(|i| events.extend(i.events.iter().cloned()));
+        self.end_stale_resize_mode();
         if self.dialog.is_some() {
             self.forward_clipboard_keys_to_dialog();
             return;
@@ -40,7 +41,34 @@ impl ClientApp {
             .map_or_default(|v| v.modes);
         let events = std::mem::take(&mut self.events);
         for ev in &events {
-            match self.keys.route(ev, &self.bindings, &modes) {
+            // In resize mode the arrows, Enter and Escape are the mode's.
+            let mut leaves = false;
+            if self.resize_mode.is_some()
+                && let egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } = ev
+            {
+                match resize_key(*key, *modifiers) {
+                    ResizeKey::Nudge(dir, cells) => {
+                        self.nudge_pane(dir, cells);
+                        continue;
+                    }
+                    ResizeKey::Finish => {
+                        self.resize_mode = None;
+                        continue;
+                    }
+                    ResizeKey::Other => leaves = true,
+                }
+            }
+            let routed = self.keys.route(ev, &self.bindings, &modes);
+            // The mode's own chord toggles it off (in `run`) instead.
+            if leaves && !matches!(routed, Some(Routed::Action(Action::ResizeMode))) {
+                self.resize_mode = None;
+            }
+            match routed {
                 // Holding the chord that just closed the palette must not
                 // reopen it.
                 Some(Routed::Action(Action::CommandPalette))
@@ -52,6 +80,53 @@ impl ClientApp {
             }
         }
         self.events = events;
+    }
+
+    /// Ends resize mode when a dialog (the palette included) opens, the
+    /// scratch terminal takes the keyboard, the window loses focus, or the
+    /// active tab is not the one the mode began in.
+    fn end_stale_resize_mode(&mut self) {
+        let Some(tab) = self.resize_mode else { return };
+        let focused = self.ctx.input(|i| i.focused);
+        if self.dialog.is_some()
+            || self.scratch_has_keys()
+            || !focused
+            || self.active_tab_id() != Some(tab)
+        {
+            self.resize_mode = None;
+        }
+    }
+
+    /// Moves the focused pane's edge `cells` cells towards `dir` (the
+    /// innermost split across that axis), sending the new ratio.
+    fn nudge_pane(&mut self, dir: FocusDir, cells: u16) {
+        if self.scratch_has_keys() {
+            return;
+        }
+        let (Some(from), Some(ws)) = (self.focused, &self.ws) else {
+            return;
+        };
+        let Some(tab) = usize::try_from(ws.active_tab)
+            .ok()
+            .and_then(|i| ws.tabs.get(i))
+        else {
+            return;
+        };
+        let a = self.geom.area;
+        let area = jetty_core::Rect {
+            x: a.left(),
+            y: a.top(),
+            w: a.width().max(1.0),
+            h: a.height().max(1.0),
+        };
+        let cell_px = match dir {
+            FocusDir::Left | FocusDir::Right => self.cell_px.0,
+            FocusDir::Up | FocusDir::Down => self.cell_px.1,
+        };
+        let step = f32::from(cells) * cell_px / self.ppp;
+        if let Some((sep, ratio)) = crate::panes::nudge(&tab.layout, area, from, dir, step) {
+            self.commit_ratio(&sep, ratio);
+        }
     }
 
     /// The app turns egui's clipboard shortcuts off (so Ctrl+C/V/X reach the
@@ -151,6 +226,11 @@ impl ClientApp {
                 .as_ref()
                 .and_then(|w| usize::try_from(w.active_tab).ok())
                 .map(Command::MoveTabToNewWindow),
+            Action::ResizeMode => Some(Command::ResizeMode),
+            Action::ResizeLeft => Some(Command::Resize(FocusDir::Left)),
+            Action::ResizeRight => Some(Command::Resize(FocusDir::Right)),
+            Action::ResizeUp => Some(Command::Resize(FocusDir::Up)),
+            Action::ResizeDown => Some(Command::Resize(FocusDir::Down)),
             _ => None,
         };
         if let Some(c) = cmd {
@@ -278,6 +358,17 @@ impl ClientApp {
                     Some(MoveTabOutcome::Nothing) | None => {}
                 }
             }
+            Command::ResizeMode => {
+                self.resize_mode = if self.resize_mode.is_none()
+                    && self.focused.is_some()
+                    && !self.scratch_has_keys()
+                {
+                    self.active_tab_id()
+                } else {
+                    None
+                };
+            }
+            Command::Resize(dir) => self.nudge_pane(dir, 1),
             Command::Copy => self.copy(),
             Command::Paste(term) => {
                 self.pending_paste = Some(term);

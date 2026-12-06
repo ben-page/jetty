@@ -341,7 +341,7 @@ impl ClientApp {
         }
     }
 
-    fn active_tab_id(&self) -> Option<TabId> {
+    pub(super) fn active_tab_id(&self) -> Option<TabId> {
         let ws = self.ws.as_ref()?;
         let i = usize::try_from(ws.active_tab).ok()?;
         ws.tabs.get(i).map(|t| t.id)
@@ -357,13 +357,17 @@ impl ClientApp {
             ratio: Some(ratio),
         }) = self.sep_drag.take()
         {
-            self.send(ClientMsg::SetRatio {
-                tab,
-                a: sep.a,
-                b: sep.b,
-                ratio,
-            });
+            self.send_ratio(tab, &sep, ratio);
         }
+    }
+
+    fn send_ratio(&self, tab: TabId, sep: &Separator, ratio: f32) {
+        self.send(ClientMsg::SetRatio {
+            tab,
+            a: sep.a,
+            b: sep.b,
+            ratio,
+        });
     }
 
     /// Records a dragged ratio and applies it to the active tab right away.
@@ -378,6 +382,15 @@ impl ClientApp {
             }
         }
         self.refresh_active_layout();
+    }
+
+    /// Applies a ratio to the active tab and tells the server at once (a
+    /// keyboard step, unlike a drag, is complete on its own).
+    pub(super) fn commit_ratio(&mut self, sep: &Separator, ratio: f32) {
+        self.set_ratio(sep, ratio);
+        if let Some(tab) = self.active_tab_id() {
+            self.send_ratio(tab, sep, ratio);
+        }
     }
 
     /// The resize cursor over (or while dragging) a separator or the scratch

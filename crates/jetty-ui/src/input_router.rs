@@ -4,6 +4,7 @@
 
 use egui::{Event, Key, Modifiers};
 use jetty_config::{Action, Chord};
+use jetty_core::FocusDir;
 use jetty_protocol::{Modes, MouseMode};
 
 /// What one input event turned into.
@@ -90,6 +91,39 @@ fn route_key(
         return Some(Routed::Action(Action::Paste));
     }
     crate::input::key_to_bytes(key, keymods, &term).map(Routed::Bytes)
+}
+
+/// What a key press means in resize mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResizeKey {
+    /// Move the focused pane's edge this way by this many cells.
+    Nudge(FocusDir, u16),
+    /// Leave resize mode.
+    Finish,
+    /// Anything else: leave resize mode and handle the key normally.
+    Other,
+}
+
+/// Cells an arrow moves an edge; with Shift, [`BIG_STEP`].
+const STEP: u16 = 1;
+const BIG_STEP: u16 = 5;
+
+/// Classifies a key press in resize mode: an arrow nudges (Shift: 5 cells),
+/// Enter or Escape finishes.
+#[must_use]
+pub fn resize_key(key: Key, mods: Modifiers) -> ResizeKey {
+    let dir = match key {
+        Key::ArrowLeft => FocusDir::Left,
+        Key::ArrowRight => FocusDir::Right,
+        Key::ArrowUp => FocusDir::Up,
+        Key::ArrowDown => FocusDir::Down,
+        Key::Enter | Key::Escape => return ResizeKey::Finish,
+        _ => return ResizeKey::Other,
+    };
+    if mods.ctrl || mods.alt || mods.command {
+        return ResizeKey::Other;
+    }
+    ResizeKey::Nudge(dir, if mods.shift { BIG_STEP } else { STEP })
 }
 
 /// Lines scrolled (or arrow keys sent) per wheel notch.
@@ -508,5 +542,31 @@ mod tests {
         assert_eq!(mouse_mods(Modifiers::NONE), 0);
         assert_eq!(mouse_mods(Modifiers::SHIFT | Modifiers::CTRL), 5);
         assert_eq!(mouse_mods(Modifiers::ALT), 2);
+    }
+
+    #[test]
+    fn resize_keys_map_arrows_steps_and_finish() {
+        let none = Modifiers::NONE;
+        let shift = Modifiers::SHIFT;
+        assert_eq!(
+            resize_key(Key::ArrowLeft, none),
+            ResizeKey::Nudge(FocusDir::Left, 1)
+        );
+        assert_eq!(
+            resize_key(Key::ArrowDown, shift),
+            ResizeKey::Nudge(FocusDir::Down, 5)
+        );
+        assert_eq!(
+            resize_key(Key::ArrowUp, none),
+            ResizeKey::Nudge(FocusDir::Up, 1)
+        );
+        assert_eq!(
+            resize_key(Key::ArrowRight, shift),
+            ResizeKey::Nudge(FocusDir::Right, 5)
+        );
+        assert_eq!(resize_key(Key::Enter, none), ResizeKey::Finish);
+        assert_eq!(resize_key(Key::Escape, shift), ResizeKey::Finish);
+        assert_eq!(resize_key(Key::A, none), ResizeKey::Other);
+        assert_eq!(resize_key(Key::ArrowLeft, Modifiers::ALT), ResizeKey::Other);
     }
 }

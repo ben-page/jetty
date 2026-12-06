@@ -4,6 +4,7 @@
 
 use egui::{Button, Ui};
 use jetty_config::{Action, Chord, TabStyle};
+use jetty_core::FocusDir;
 use jetty_protocol::{SessionId, SessionView, SplitDir, TerminalId};
 
 /// Something the user asked for through a menu, the tab bar or a shortcut.
@@ -62,6 +63,10 @@ pub enum Command {
     /// Move the tab at an index into a new window (with one tab, a notice
     /// says so instead).
     MoveTabToNewWindow(usize),
+    /// Enter resize mode: arrows move the focused pane's edges.
+    ResizeMode,
+    /// Move the focused pane's edge one cell this way.
+    Resize(FocusDir),
 }
 
 /// What the menus need to know about the window.
@@ -187,6 +192,15 @@ fn view_menu(ui: &mut Ui, cx: &MenuContext<'_>, picked: &mut Option<Command>) {
         true,
     ) {
         *picked = Some(Command::ToggleScratch);
+    }
+    if item(
+        ui,
+        "Resize Panes",
+        Some(Action::ResizeMode),
+        cx,
+        cx.focused.is_some(),
+    ) {
+        *picked = Some(Command::ResizeMode);
     }
     ui.separator();
     if item(ui, "Font Bigger", Some(Action::FontBigger), cx, true) {

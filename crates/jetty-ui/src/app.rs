@@ -351,6 +351,8 @@ pub struct ClientApp {
     last_report_cell: Option<(u16, u16)>,
     wheel: WheelAccum,
     sep_drag: Option<SepDrag>,
+    /// Resize mode (arrows move pane edges), tied to the tab it began in.
+    resize_mode: Option<TabId>,
     scratch: ScratchUi,
     windows: windows::WindowsUi,
     client_state: ClientState,
@@ -447,6 +449,7 @@ impl ClientApp {
             last_report_cell: None,
             wheel: WheelAccum::default(),
             sep_drag: None,
+            resize_mode: None,
             scratch: ScratchUi::default(),
             windows: windows::WindowsUi::default(),
             client_state: opts.client_state,

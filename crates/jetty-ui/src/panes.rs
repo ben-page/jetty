@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use jetty_core::{Layout, Rect, SplitDir};
+use jetty_core::{FocusDir, Layout, Rect, SplitDir};
 use jetty_protocol::{LayoutNode, LayoutView, TerminalId};
 
 /// Width of a separator's grab area, in points.
@@ -124,6 +124,71 @@ pub fn drag_ratio(sep: &Separator, pointer: (f32, f32)) -> f32 {
         return 0.5;
     }
     ((pos - start) / len).clamp(MIN_RATIO, MAX_RATIO)
+}
+
+/// Where moving the focused pane's edge in `dir` by `step_px` puts a split:
+/// the separator of the innermost split that contains `focused` and runs
+/// across `dir`'s axis (Left/Right: a `Right` split; Up/Down: a `Down`
+/// split), and its new ratio, clamped to 0.05..=0.95. The separator moves
+/// `step_px` in `dir`. `None` when no split matches (as tmux's
+/// `resize-pane`), or `focused` is not in `layout`.
+#[must_use]
+pub fn nudge(
+    layout: &LayoutView,
+    area: Rect,
+    focused: TerminalId,
+    dir: FocusDir,
+    step_px: f32,
+) -> Option<(Separator, f32)> {
+    let want = match dir {
+        FocusDir::Left | FocusDir::Right => SplitDir::Right,
+        FocusDir::Up | FocusDir::Down => SplitDir::Down,
+    };
+    let tree = layout.to_layout().ok()?;
+    let node = innermost(&tree, focused, want, &mut 0).1?;
+    let sep = separators(layout, area)
+        .into_iter()
+        .find(|s| s.node == node)?;
+    let len = match sep.dir {
+        SplitDir::Right => sep.area.w,
+        SplitDir::Down => sep.area.h,
+    };
+    let Some(LayoutNode::Split { ratio, .. }) = layout.nodes.get(node) else {
+        return None;
+    };
+    if !len.is_finite() || len <= 0.0 || !step_px.is_finite() {
+        return None;
+    }
+    let sign = match dir {
+        FocusDir::Right | FocusDir::Down => 1.0,
+        FocusDir::Left | FocusDir::Up => -1.0,
+    };
+    Some((
+        sep,
+        (ratio + sign * step_px / len).clamp(MIN_RATIO, MAX_RATIO),
+    ))
+}
+
+/// Whether `l` (whose preorder index is `*next`) contains `t`, and the
+/// preorder index of the innermost split of direction `want` containing it.
+fn innermost(l: &Layout, t: TerminalId, want: SplitDir, next: &mut usize) -> (bool, Option<usize>) {
+    let node = *next;
+    *next += 1;
+    match l {
+        Layout::Leaf(x) => (TerminalId::from(*x) == t, None),
+        Layout::Split { dir, a, b, .. } => {
+            let (in_a, found_a) = innermost(a, t, want, next);
+            let (in_b, found_b) = innermost(b, t, want, next);
+            let inside = in_a || in_b;
+            let found = found_a.or(found_b);
+            let found = if inside && found.is_none() && *dir == want {
+                Some(node)
+            } else {
+                found
+            };
+            (inside, found)
+        }
+    }
 }
 
 /// Split ratios dragged in this window that the server does not have yet.
@@ -356,5 +421,58 @@ mod tests {
         o.apply(&mut fresh);
         assert!((ratio_at(&fresh, 2) - 0.7).abs() < 1e-6);
         assert!((ratio_at(&fresh, 0) - 0.5).abs() < 1e-6, "others untouched");
+    }
+
+    #[test]
+    fn nudge_moves_the_innermost_matching_split() {
+        // Terminal 2 is in the inner Down split and the root Right split.
+        let (sep, r) = nudge(&sample(), area(), t(2), FocusDir::Down, 10.0).unwrap();
+        assert_eq!(sep.node, 2);
+        assert!((r - 0.35).abs() < 1e-6);
+        let (sep, r) = nudge(&sample(), area(), t(2), FocusDir::Right, 20.0).unwrap();
+        assert_eq!(sep.node, 0);
+        assert!((r - 0.6).abs() < 1e-6);
+        // Terminal 1 is only in the root split.
+        let (sep, _) = nudge(&sample(), area(), t(1), FocusDir::Left, 1.0).unwrap();
+        assert_eq!(sep.node, 0);
+    }
+
+    #[test]
+    fn nudge_without_a_matching_split_is_none() {
+        let mut one = LayoutView::default();
+        one.nodes = vec![LayoutNode::Leaf(t(1))];
+        assert_eq!(nudge(&one, area(), t(1), FocusDir::Right, 5.0), None);
+        // Terminal 1 has no Down split; an unknown terminal has none at all.
+        assert_eq!(nudge(&sample(), area(), t(1), FocusDir::Up, 5.0), None);
+        assert_eq!(nudge(&sample(), area(), t(9), FocusDir::Right, 5.0), None);
+        assert_eq!(
+            nudge(&with_root(0.5, 2), area(), t(2), FocusDir::Down, 5.0),
+            None
+        );
+    }
+
+    #[test]
+    fn nudge_clamps_at_the_limits() {
+        let (_, hi) = nudge(&sample(), area(), t(1), FocusDir::Right, 1000.0).unwrap();
+        assert!((hi - 0.95).abs() < 1e-6);
+        let (_, lo) = nudge(&sample(), area(), t(1), FocusDir::Left, 1000.0).unwrap();
+        assert!((lo - 0.05).abs() < 1e-6);
+    }
+
+    #[test]
+    fn nudge_direction_moves_the_separator_that_way() {
+        for (dir, t_id, up) in [
+            (FocusDir::Right, 1, true),
+            (FocusDir::Left, 1, false),
+            (FocusDir::Down, 2, true),
+            (FocusDir::Up, 2, false),
+        ] {
+            let before = match dir {
+                FocusDir::Left | FocusDir::Right => 0.5,
+                _ => 0.25,
+            };
+            let (_, r) = nudge(&sample(), area(), t(t_id), dir, 4.0).unwrap();
+            assert_eq!(r > before, up, "{dir:?}");
+        }
     }
 }
