@@ -90,16 +90,17 @@ impl ClientApp {
 
         if let Some(ws) = &self.ws {
             let active = usize::try_from(ws.active_tab).unwrap_or(usize::MAX);
+            let tab_rects = &mut self.windows.tab_rects;
             let bar = egui::Panel::top("jetty-tabs").show(ui, |ui| {
                 ui.add_space(2.0);
-                let r = tab_bar(ui, &ws.tabs, active, self.tab_style);
+                let r = tab_bar(ui, &ws.tabs, active, self.tab_style, tab_rects);
                 ui.add_space(2.0);
                 r
             });
             if bar.inner.picked.is_some() {
                 picked = bar.inner.picked;
             }
-            self.tab_bar_drawn(bar.inner.tab_rects, bar.response.rect);
+            self.tab_bar_drawn(bar.response.rect);
         }
 
         if let Some((text, at)) = &self.notice {

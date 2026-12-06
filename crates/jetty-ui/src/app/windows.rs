@@ -28,8 +28,9 @@ pub(super) struct WindowsUi {
     /// frame).
     token_requests: usize,
     drops: DropOffers,
-    /// Where each tab was drawn in the last frame, in index order.
-    tab_rects: Vec<Rect>,
+    /// Where each tab was drawn in the last frame, in index order; filled
+    /// by the tab bar, which keeps its capacity (no allocation per frame).
+    pub(super) tab_rects: Vec<Rect>,
 }
 
 /// Window launches waiting for an activation token, oldest first.
@@ -144,10 +145,8 @@ impl ClientApp {
     /// From `chrome`, after the tab bar (whose reorder has taken the drag
     /// payload if the tab was dropped on another tab): in the frame a
     /// dragged tab is released, a release outside the window offers it to
-    /// the other windows. `tab_rects` and `tab_bar` are where the tabs and
-    /// the bar were drawn.
-    pub(super) fn tab_bar_drawn(&mut self, tab_rects: Vec<Rect>, tab_bar: Rect) {
-        self.windows.tab_rects = tab_rects;
+    /// the other windows. `tab_bar` is where the bar was drawn.
+    pub(super) fn tab_bar_drawn(&self, tab_bar: Rect) {
         let Some(drag) = DragAndDrop::payload::<TabDrag>(&self.ctx) else {
             return;
         };

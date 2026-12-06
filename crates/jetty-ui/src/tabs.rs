@@ -35,12 +35,18 @@ pub struct TabDrag {
 pub struct TabBarResponse {
     /// The command the user gave the tab bar, if any.
     pub picked: Option<Command>,
-    /// Where each tab was drawn, in index order.
-    pub tab_rects: Vec<Rect>,
 }
 
-/// Draws the tab bar.
-pub fn tab_bar(ui: &mut Ui, tabs: &[TabView], active: usize, style: TabStyle) -> TabBarResponse {
+/// Draws the tab bar. `tab_rects` is cleared and refilled with where each
+/// tab was drawn, in index order; the caller keeps it between frames so its
+/// capacity is reused.
+pub fn tab_bar(
+    ui: &mut Ui,
+    tabs: &[TabView],
+    active: usize,
+    style: TabStyle,
+    tab_rects: &mut Vec<Rect>,
+) -> TabBarResponse {
     let font = TextStyle::Button.resolve(ui.style());
     let titles: Vec<String> = tabs.iter().map(|t| short_title(&t.title)).collect();
     let widths: Vec<f32> = titles
@@ -50,7 +56,7 @@ pub fn tab_bar(ui: &mut Ui, tabs: &[TabView], active: usize, style: TabStyle) ->
     let available = (ui.available_width() - PLUS_W).max(1.0);
     let rows = tab_rows(&widths, available, style);
     let mut picked = None;
-    let mut tab_rects = Vec::with_capacity(tabs.len());
+    tab_rects.clear();
     let mut draw_rows = |ui: &mut Ui| {
         for (r, row) in rows.iter().enumerate() {
             ui.horizontal(|ui| {
@@ -88,7 +94,7 @@ pub fn tab_bar(ui: &mut Ui, tabs: &[TabView], active: usize, style: TabStyle) ->
     } else {
         draw_rows(ui);
     }
-    TabBarResponse { picked, tab_rects }
+    TabBarResponse { picked }
 }
 
 struct TabInput<'a> {
