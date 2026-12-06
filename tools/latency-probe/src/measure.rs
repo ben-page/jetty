@@ -33,6 +33,7 @@ use std::time::Duration;
 use rand::Rng;
 
 use crate::frame::Region;
+use crate::gate::{self, Gate};
 use crate::probe::{FrameSource, Keyboard, Probe, ProbeConfig, ProbeError};
 use crate::stats::{self, Summary};
 
@@ -116,13 +117,8 @@ pub struct CompareReport {
     pub samples_a: Vec<Option<Duration>>,
     /// Target B's samples, blocks in order.
     pub samples_b: Vec<Option<Duration>>,
-    /// `p50(B) - p50(A)`, in milliseconds (NaN if either median is).
-    pub delta_p50_ms: f64,
-    /// One frame, `1000 / refresh_hz`, in milliseconds.
-    pub threshold_ms: f64,
-    /// True if B's median is more than one frame above A's, or if either
-    /// median is undefined (every sample timed out).
-    pub gate_failed: bool,
+    /// The gate's verdict on these samples ([`gate::evaluate`]).
+    pub gate: Gate,
 }
 
 /// What a measurement is doing, for progress output.
@@ -281,25 +277,13 @@ where
         samples_a.extend(ports.block(a, 2 * round + 1, of)?.samples);
         samples_b.extend(ports.block(b, 2 * round + 2, of)?.samples);
     }
-    let (sa, sb) = (stats::summarize(&samples_a), stats::summarize(&samples_b));
-    let (delta_p50_ms, threshold_ms, gate_failed) = gate(&sa, &sb, compare_options.refresh_hz);
     Ok(CompareReport {
-        a: sa,
-        b: sb,
+        a: stats::summarize(&samples_a),
+        b: stats::summarize(&samples_b),
+        gate: gate::evaluate(&samples_a, &samples_b, compare_options.refresh_hz),
         samples_a,
         samples_b,
-        delta_p50_ms,
-        threshold_ms,
-        gate_failed,
     })
-}
-
-/// `(Δp50, one frame, failed)`. An undefined median fails the gate: a target
-/// that never responded must not pass.
-fn gate(a: &Summary, b: &Summary, refresh_hz: f64) -> (f64, f64, bool) {
-    let delta = b.p50_ms - a.p50_ms;
-    let failed = delta.is_nan() || stats::gate_failed(a.p50_ms, b.p50_ms, refresh_hz);
-    (delta, 1000.0 / refresh_hz, failed)
 }
 
 /// Everything a block needs besides its target.
@@ -799,9 +783,11 @@ mod tests {
         assert_eq!(report.samples_b, vec![ms(20); 8]);
         assert!((report.a.p50_ms - 10.0).abs() < 1e-9);
         assert!((report.b.p50_ms - 20.0).abs() < 1e-9);
-        assert!((report.delta_p50_ms - 10.0).abs() < 1e-9);
-        assert!((report.threshold_ms - 1000.0 / 60.0).abs() < 1e-9);
-        assert!(!report.gate_failed);
+        assert_eq!(
+            report.gate,
+            gate::evaluate(&report.samples_a, &report.samples_b, 60.0)
+        );
+        assert!((report.gate.delta_p50_ms - 10.0).abs() < 1e-9);
     }
 
     #[test]
@@ -821,17 +807,53 @@ mod tests {
             &mut |_| {},
         )
         .unwrap();
-        assert!((report.delta_p50_ms - 20.0).abs() < 1e-9);
-        assert!(report.gate_failed);
+        assert!((report.gate.delta_p50_ms - 20.0).abs() < 1e-9);
+        assert!(
+            report
+                .gate
+                .failures
+                .iter()
+                .any(|f| matches!(f, gate::GateFailure::Slower { .. })),
+            "{:?}",
+            report.gate.failures
+        );
     }
 
     #[test]
-    fn gate_fails_when_a_median_is_undefined() {
-        // All of B timed out: its median is NaN, and that must fail the gate.
-        let a = crate::stats::summarize(&[ms(10)]);
-        let b = crate::stats::summarize(&[None]);
-        assert!(gate(&a, &b, 60.0).2);
-        assert!(gate(&b, &a, 60.0).2);
-        assert!(!gate(&a, &a, 60.0).2);
+    fn compare_gate_fails_when_b_misses_a_third_of_its_keys() {
+        // B is as fast as A when it responds, but every 3rd key never shows.
+        let mut rig = Rig::new();
+        let (a, b) = (rig.target("a", ms(12)), rig.target("b", ms(12)));
+        let screen = Rc::clone(&rig.screen);
+        let report = compare(
+            &mut rig.source,
+            &mut rig.keyboard,
+            (&a, &b),
+            &options(30),
+            &CompareOptions {
+                blocks: 1,
+                refresh_hz: 60.0,
+            },
+            &mut StdRng::seed_from_u64(1),
+            &mut |p| {
+                if let Progress::Calibrated { label, .. } = p {
+                    screen.borrow_mut().drop_every = (label == "b").then_some(3);
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(report.b.timeouts, 10);
+        assert!(
+            report
+                .gate
+                .failures
+                .contains(&gate::GateFailure::TooManyTimeouts {
+                    side: gate::Side::B,
+                    timeouts: 10,
+                    total: 30,
+                }),
+            "{:?}",
+            report.gate.failures
+        );
     }
 }

@@ -8,9 +8,12 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
+use latency_probe::gate::{self, Side};
 use latency_probe::measure::{self, CompareOptions, MeasureOptions};
 use latency_probe::target::Target;
-use latency_probe::{FrameSource, PortalCapture, ProbeConfig, ProbeError, UinputKeyboard};
+use latency_probe::{
+    FrameSource, PortalCapture, ProbeConfig, ProbeError, UinputKeyboard, summarize,
+};
 
 #[test]
 #[ignore = "opens the screen-share dialog; owner runs it by hand"]
@@ -71,25 +74,39 @@ fn live_uinput_device_creates_and_drops() -> Result<(), ProbeError> {
     Ok(())
 }
 
-/// The latency gate: the spike's median keystroke-to-frame latency must be
-/// within one frame of Alacritty's (ADR-0010). Same defaults as
-/// `scripts/perf-latency.sh`; `REFRESH_HZ` overrides the 60 Hz default.
-///
-/// Needs the release binaries: `cd spike && cargo build --release --workspace`
-/// and `cargo build --release -p latency-probe`. Don't touch the keyboard or
-/// mouse while it runs.
-#[test]
-#[ignore = "needs a graphical session; types into launched windows; owner runs it by hand"]
-fn live_gate_spike_vs_alacritty() -> anyhow::Result<()> {
-    let refresh_hz: f64 = match std::env::var("REFRESH_HZ") {
+/// `REFRESH_HZ` from the environment, else 60.
+fn refresh_hz() -> anyhow::Result<f64> {
+    match std::env::var("REFRESH_HZ") {
         Ok(v) => v
             .parse()
             .ok()
             .filter(|hz: &f64| hz.is_finite() && *hz > 0.0)
-            .with_context(|| format!("REFRESH_HZ `{v}` is not a positive number"))?,
-        Err(_) => 60.0,
-    };
-    let root = std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))?;
+            .with_context(|| format!("REFRESH_HZ `{v}` is not a positive number")),
+        Err(_) => Ok(60.0),
+    }
+}
+
+/// The repository root (preset binaries are looked up under it).
+fn repo_root() -> anyhow::Result<std::path::PathBuf> {
+    Ok(std::fs::canonicalize(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
+    )?)
+}
+
+/// The latency gate: the spike's median keystroke-to-frame latency must be
+/// within one frame of Alacritty's, and both must pass the gate's timeout and
+/// plausibility checks (ADR-0010, `latency_probe::gate`). Same defaults as
+/// `scripts/perf-latency.sh`; `REFRESH_HZ` overrides the 60 Hz default.
+///
+/// Needs the release binaries: `cd spike && cargo build --release --workspace`
+/// and `cargo build --release -p latency-probe`. Don't touch the keyboard or
+/// mouse while it runs. It installs no signal handler: to abort, press Ctrl-C
+/// in the target window (the probe stops typing before its next key).
+#[test]
+#[ignore = "needs a graphical session; types into launched windows; owner runs it by hand"]
+fn live_gate_spike_vs_alacritty() -> anyhow::Result<()> {
+    let refresh_hz = refresh_hz()?;
+    let root = repo_root()?;
     let alacritty = Target::preset("alacritty", &root).context("no alacritty preset")?;
     let spike = Target::preset("spike", &root).context("no spike preset")?;
     alacritty.check()?;
@@ -116,13 +133,50 @@ fn live_gate_spike_vs_alacritty() -> anyhow::Result<()> {
         &mut rand::rng(),
         &mut |_| {},
     )?;
+    let gate = &report.gate;
     println!("A alacritty: {:?}", report.a);
     println!("B spike:     {:?}", report.b);
     println!(
-        "dp50 = {:+.1} ms; one frame at {refresh_hz} Hz = {:.1} ms",
-        report.delta_p50_ms, report.threshold_ms
+        "gate medians: A {:.1} ms, B {:.1} ms; dp50 = {:+.1} ms; one frame at {refresh_hz} Hz \
+         = {:.1} ms",
+        gate.p50_a_ms, gate.p50_b_ms, gate.delta_p50_ms, gate.frame_ms
     );
-    assert!(!report.gate_failed, "spike is more than one frame slower");
+    let reasons: Vec<String> = gate.failures.iter().map(ToString::to_string).collect();
+    assert!(gate.passed(), "gate failed: {reasons:#?}");
+    Ok(())
+}
+
+/// Spec validation: Alacritty alone gives plausible numbers. Its median is
+/// within (0, 3 frames], its spread (p95 − min) is at least half a frame
+/// (the random gap decorrelates samples from vsync), and at most 5% of its
+/// samples time out. `REFRESH_HZ` as for the gate.
+#[test]
+#[ignore = "needs a graphical session; types into a launched window; owner runs it by hand"]
+fn live_alacritty_is_plausible() -> anyhow::Result<()> {
+    let refresh_hz = refresh_hz()?;
+    let alacritty = Target::preset("alacritty", &repo_root()?).context("no alacritty preset")?;
+    alacritty.check()?;
+
+    let mut capture = PortalCapture::open().context("opening the screencast")?;
+    let mut keyboard = UinputKeyboard::new().context("creating the virtual keyboard")?;
+    let result = measure::run(
+        &mut capture,
+        &mut keyboard,
+        &alacritty,
+        &MeasureOptions {
+            probe: ProbeConfig {
+                samples: 100,
+                ..ProbeConfig::default()
+            },
+            ..MeasureOptions::default()
+        },
+        &mut rand::rng(),
+        &mut |_| {},
+    )?;
+    println!("alacritty: {:?}", summarize(&result.samples));
+    let failures = gate::check_target(Side::A, &result.samples, refresh_hz);
+    let reasons: Vec<String> = failures.iter().map(ToString::to_string).collect();
+    assert!(failures.is_empty(), "implausible: {reasons:#?}");
     Ok(())
 }
 

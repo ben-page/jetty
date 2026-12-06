@@ -107,8 +107,10 @@ struct CompareArgs {
     /// Display refresh rate in Hz; one frame (1000 / Hz ms) is the gate.
     #[arg(long, default_value_t = 60.0, value_parser = positive_hz)]
     refresh_hz: f64,
-    /// Exit with code 1 if p50(B) − p50(A) exceeds one frame, or if either
-    /// terminal never responded.
+    /// Exit with code 1, printing every reason, if p50(B) − p50(A) exceeds
+    /// one frame (medians rank timeouts as slowest), if more than 5% of either
+    /// terminal's samples timed out, or if either looks implausible: p50
+    /// outside (0, 3 frames], or spread (p95 − min) under half a frame.
     #[arg(long)]
     gate: bool,
     #[command(flatten)]
@@ -272,13 +274,18 @@ fn compare(args: &CompareArgs) -> anyhow::Result<ExitCode> {
 
     print_summary(&format!("A {}", a.label()), &report.a);
     print_summary(&format!("B {}", b.label()), &report.b);
+    let gate = &report.gate;
     println!(
-        "Δp50 = p50(B) − p50(A) = {:+.1} ms; one frame at {} Hz = {:.1} ms",
-        report.delta_p50_ms, args.refresh_hz, report.threshold_ms
+        "gate medians (timeouts rank slowest): A {:.1} ms, B {:.1} ms; Δp50 = {:+.1} ms; \
+         one frame at {} Hz = {:.1} ms",
+        gate.p50_a_ms, gate.p50_b_ms, gate.delta_p50_ms, args.refresh_hz, gate.frame_ms
     );
     if args.gate {
-        if report.gate_failed {
+        if !gate.passed() {
             println!("gate: FAIL");
+            for failure in &gate.failures {
+                println!("  - {failure}");
+            }
             return Ok(ExitCode::from(EXIT_GATE_FAILED));
         }
         println!("gate: PASS");

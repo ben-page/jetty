@@ -76,6 +76,25 @@ pub fn summarize(samples: &[Option<Duration>]) -> Summary {
     }
 }
 
+/// Nearest-rank median of all `samples` in milliseconds, ranking each timeout
+/// as +infinity (slower than any reply).
+///
+/// +inf if more than half of the samples timed out; NaN if there are none. Used
+/// by the gate ([`crate::gate`]): dropping timeouts, which are the slowest
+/// samples, would bias the median down.
+#[must_use]
+pub fn median_with_timeouts_ms(samples: &[Option<Duration>]) -> f64 {
+    if samples.is_empty() {
+        return f64::NAN;
+    }
+    let mut ms: Vec<f64> = samples
+        .iter()
+        .map(|s| s.map_or(f64::INFINITY, |d| d.as_secs_f64() * 1000.0))
+        .collect();
+    ms.sort_by(f64::total_cmp);
+    nearest_rank(&ms, 50)
+}
+
 /// Writes `sample,latency_ms` CSV: one row per sample, latency in milliseconds
 /// with 3 decimals, and an empty field for a timeout.
 ///
@@ -97,7 +116,7 @@ pub fn write_csv(w: &mut impl Write, samples: &[Option<Duration>]) -> std::io::R
 ///
 /// A NaN median (no successful samples) makes the difference NaN, which is
 /// not greater than the threshold, so this returns `false`; callers that need
-/// a fail-safe gate must check for NaN themselves.
+/// a fail-safe gate must check for NaN themselves, as [`crate::gate`] does.
 #[must_use]
 pub fn gate_failed(p50_a: f64, p50_b: f64, refresh_hz: f64) -> bool {
     p50_b - p50_a > 1000.0 / refresh_hz
@@ -170,6 +189,16 @@ mod tests {
         assert!(!gate_failed(10.0, 26.0, 60.0));
         // B faster than A always passes.
         assert!(!gate_failed(27.0, 10.0, 60.0));
+    }
+
+    #[test]
+    fn median_with_timeouts_ranks_them_slowest() {
+        // Over successful samples the median is 10; ranked +inf, the two
+        // timeouts make it the 2nd of 4 sorted: 20.
+        assert!((median_with_timeouts_ms(&[ms(20), None, ms(10), None]) - 20.0).abs() < 1e-9);
+        assert!(median_with_timeouts_ms(&[ms(10), None, None]).is_infinite());
+        assert!((median_with_timeouts_ms(&[ms(30), ms(10), ms(20)]) - 20.0).abs() < 1e-9);
+        assert!(median_with_timeouts_ms(&[]).is_nan());
     }
 
     #[test]
