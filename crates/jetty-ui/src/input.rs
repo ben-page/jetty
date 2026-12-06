@@ -26,6 +26,9 @@ pub enum PasteError {
 /// Alt prefixes the sequence with ESC, except on keys whose xterm encoding
 /// carries the modifier as a parameter (arrows, `Home`/`End`, F-keys, `PageUp`,
 /// `PageDown`, `Insert`, `Delete`).
+///
+/// Alt plus punctuation also returns `None` here: `KeyRouter` prefixes the
+/// following `Text` with ESC, so the layout's character is sent.
 #[must_use]
 pub fn key_to_bytes(key: Key, mods: Modifiers, term: &Modes) -> Option<Vec<u8>> {
     if let Some(seq) = parametrized(key, mods, *term) {

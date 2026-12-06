@@ -23,9 +23,15 @@ pub enum Routed {
 /// something, as a following `Text` event. When the key press was used (a
 /// shortcut fired, or the key was encoded, such as Alt+letter as ESC+letter),
 /// the `Text` that follows it is dropped so nothing is sent twice.
+///
+/// Alt plus a key that encodes to nothing (punctuation, layout characters)
+/// follows xterm's `metaSendsEscape`: the `Text` that follows goes out as ESC
+/// plus its UTF-8 bytes, so the layout's character is sent (`>` for
+/// Alt+Shift+.). `AltGr` is not Alt in egui-winit, so `AltGr` text stays bare.
 #[derive(Debug, Default)]
 pub struct KeyRouter {
     suppress_text: bool,
+    alt_text: bool,
 }
 
 impl KeyRouter {
@@ -46,11 +52,19 @@ impl KeyRouter {
             } => {
                 let routed = route_key(*key, *modifiers, bindings, *modes);
                 self.suppress_text = routed.is_some();
+                self.alt_text = routed.is_none() && modifiers.alt && !modifiers.ctrl;
                 routed
             }
             Event::Text(t) => {
-                if std::mem::take(&mut self.suppress_text) || t.is_empty() {
+                let suppressed = std::mem::take(&mut self.suppress_text);
+                let alt = std::mem::take(&mut self.alt_text);
+                if suppressed || t.is_empty() {
                     None
+                } else if alt {
+                    let mut bytes = Vec::with_capacity(t.len() + 1);
+                    bytes.push(0x1b);
+                    bytes.extend_from_slice(t.as_bytes());
+                    Some(Routed::Bytes(bytes))
                 } else {
                     Some(Routed::Bytes(t.as_bytes().to_vec()))
                 }
@@ -222,6 +236,92 @@ mod tests {
             .iter()
             .filter_map(|e| r.route(e, &b, modes))
             .collect()
+    }
+
+    fn alt_shift() -> Modifiers {
+        Modifiers {
+            alt: true,
+            shift: true,
+            ..Modifiers::NONE
+        }
+    }
+
+    fn one(events: &[Event]) -> Vec<Routed> {
+        route_all(events, &Modes::default())
+    }
+
+    #[test]
+    fn alt_punctuation_sends_esc_prefix() {
+        let got = one(&[key(Key::Period, Modifiers::ALT), text(".")]);
+        assert_eq!(got, vec![Routed::Bytes(b"\x1b.".to_vec())]);
+    }
+
+    #[test]
+    fn alt_shift_punctuation_uses_the_typed_character() {
+        let got = one(&[key(Key::Period, alt_shift()), text(">")]);
+        assert_eq!(got, vec![Routed::Bytes(b"\x1b>".to_vec())]);
+    }
+
+    #[test]
+    fn alt_equals_reaches_readline() {
+        let got = one(&[key(Key::Equals, Modifiers::ALT), text("=")]);
+        assert_eq!(got, vec![Routed::Bytes(b"\x1b=".to_vec())]);
+    }
+
+    #[test]
+    fn alt_with_a_layout_character_sends_esc_and_the_character() {
+        let got = one(&[key(Key::Semicolon, Modifiers::ALT), text("ö")]);
+        assert_eq!(got, vec![Routed::Bytes("\x1bö".into())]);
+    }
+
+    #[test]
+    fn altgr_text_is_not_prefixed() {
+        let got = one(&[key(Key::Q, Modifiers::NONE), text("@")]);
+        assert_eq!(got, vec![Routed::Bytes(b"@".to_vec())]);
+    }
+
+    #[test]
+    fn alt_flag_does_not_leak_to_the_next_key() {
+        let got = one(&[
+            key(Key::Period, Modifiers::ALT),
+            text("."),
+            key(Key::A, Modifiers::NONE),
+            text("a"),
+        ]);
+        assert_eq!(
+            got,
+            vec![
+                Routed::Bytes(b"\x1b.".to_vec()),
+                Routed::Bytes(b"a".to_vec())
+            ]
+        );
+    }
+
+    #[test]
+    fn key_release_between_alt_press_and_text_keeps_the_prefix() {
+        let release = Event::Key {
+            key: Key::Period,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: Modifiers::ALT,
+        };
+        let got = one(&[key(Key::Period, Modifiers::ALT), release, text(".")]);
+        assert_eq!(got, vec![Routed::Bytes(b"\x1b.".to_vec())]);
+    }
+
+    #[test]
+    fn text_without_a_key_press_is_bare_and_prefix_applies_once() {
+        let got = one(&[text("é")]);
+        assert_eq!(got, vec![Routed::Bytes("é".into())]);
+        let got = one(&[key(Key::Period, Modifiers::ALT), text("."), text("x")]);
+        assert_eq!(
+            got,
+            vec![
+                Routed::Bytes(b"\x1b.".to_vec()),
+                Routed::Bytes(b"x".to_vec())
+            ]
+        );
     }
 
     #[test]
