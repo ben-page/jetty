@@ -158,8 +158,9 @@ pub fn dup_master_fd(master: &dyn portable_pty::MasterPty) -> io::Result<OwnedFd
     let raw = master
         .as_raw_fd()
         .ok_or_else(|| io::Error::other("pty master has no raw fd"))?;
-    // SAFETY: `master` is borrowed for the whole call and owns `raw`, so the
-    // descriptor stays open while it is duplicated; the borrow does not
+    // SAFETY: `master` is borrowed for the whole call and (for portable-pty's
+    // native master, which is what `as_raw_fd` is meant to describe; the trait
+    // itself is safe to implement) owns `raw`, so the descriptor stays open while it is duplicated; the borrow does not
     // outlive this function, and the result is a fresh duplicate that owns its
     // own descriptor.
     let borrowed = unsafe { BorrowedFd::borrow_raw(raw) };

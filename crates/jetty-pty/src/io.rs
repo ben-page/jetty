@@ -284,8 +284,6 @@ impl Drop for TerminalHandle {
     }
 }
 
-/// Maps the child's exit status to the code reported to the sink: the exit
-/// code, or `None` if it was terminated by a signal or could not be waited on.
 /// Owns a freshly spawned child until the reader thread takes it. If spawning
 /// fails after the child started, dropping the armed guard kills the child and
 /// waits for it on a short-lived thread, so no zombie is left and the caller
@@ -313,27 +311,45 @@ impl ReapOnDrop {
 
 impl Drop for ReapOnDrop {
     fn drop(&mut self) {
-        let Some(mut child) = self.child.take() else {
+        let Some(child) = self.child.take() else {
             return;
         };
         let id = self.id;
-        if let Err(e) = child.kill() {
-            tracing::debug!(terminal = id.get(), error = %e, "killing unstarted terminal's child failed");
-        }
-        // If no thread can be had, the child is dropped unreaped: it is already
-        // killed, and init reaps it when the server exits. Blocking here
-        // instead could stall the router.
+        // `kill` can poll for a quarter second, so it runs on the reap thread
+        // with the wait. The child sits in a shared slot so that, if no thread
+        // can be had, it is still here to be reaped inline: a zombie would
+        // outlive this call for as long as the server runs.
+        let slot = Arc::new(Mutex::new(Some(child)));
         let spawned = thread::Builder::new()
             .name(format!("jetty-pty-reap-{}", id.get()))
-            .spawn(move || {
-                let _ = child.wait();
+            .spawn({
+                let slot = Arc::clone(&slot);
+                move || {
+                    let taken = slot.lock().take();
+                    if let Some(child) = taken {
+                        kill_and_wait(id, child);
+                    }
+                }
             });
         if let Err(e) = spawned {
-            tracing::warn!(terminal = id.get(), error = %e, "could not start reap thread");
+            tracing::warn!(terminal = id.get(), error = %e, "could not start reap thread; reaping inline");
+            let taken = slot.lock().take();
+            if let Some(child) = taken {
+                kill_and_wait(id, child);
+            }
         }
     }
 }
 
+fn kill_and_wait(id: TerminalId, mut child: Box<dyn Child + Send + Sync>) {
+    if let Err(e) = child.kill() {
+        tracing::debug!(terminal = id.get(), error = %e, "killing the child failed");
+    }
+    let _ = child.wait();
+}
+
+/// Maps the child's exit status to the code reported to the sink: the exit
+/// code, or `None` if it was terminated by a signal or could not be waited on.
 fn wait_code(id: TerminalId, mut child: Box<dyn Child + Send + Sync>) -> Option<i32> {
     match child.wait() {
         Ok(status) if status.signal().is_none() => i32::try_from(status.exit_code()).ok(),
