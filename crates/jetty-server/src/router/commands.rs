@@ -80,6 +80,18 @@ impl Router {
                 self.detach(w);
                 return;
             }
+            ClientMsg::MoveTabToNewWindow { tab } => {
+                self.move_tab_to_new_window(w, tab.into());
+                return;
+            }
+            ClientMsg::DropTabOutside { tab } => {
+                self.drop_tab_outside(w, tab.into());
+                return;
+            }
+            ClientMsg::ClaimDroppedTab { tab, index } => {
+                self.claim_dropped_tab(w, tab.into(), index);
+                return;
+            }
             other => {
                 self.terminal_command(w, other);
                 return;
@@ -201,6 +213,6 @@ impl Router {
 }
 
 /// A wire index as a `usize`; out-of-range values stay out of range.
-fn index_of(i: u32) -> usize {
+pub(super) fn index_of(i: u32) -> usize {
     usize::try_from(i).unwrap_or(usize::MAX)
 }

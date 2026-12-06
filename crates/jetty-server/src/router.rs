@@ -18,11 +18,13 @@ use jetty_pty::{PtyError, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};
 use jetty_term::TermEvent;
 
 mod commands;
+mod windows;
 
 use crate::ServerConfig;
 use crate::client::{ClientLink, Shown};
 use crate::damage::{DamageMap, ServerSink};
 use crate::view::{session_views, tab_title, workspace_view};
+use windows::PendingDrop;
 
 /// How long a closing client gets to read its last message before the
 /// connection is cut.
@@ -79,6 +81,8 @@ pub(crate) struct Router {
     /// Sessions of clients told `WindowClosed`; joined before the router
     /// returns so the message is written before the server exits.
     closing: Vec<thread::JoinHandle<()>>,
+    /// A tab dropped outside its window, offered to the others.
+    pending_drop: Option<PendingDrop>,
 }
 
 fn now_unix() -> u64 {
@@ -112,6 +116,7 @@ impl Router {
             damage,
             had_client: false,
             closing: Vec::new(),
+            pending_drop: None,
         }
     }
 
@@ -123,13 +128,14 @@ impl Router {
             let msg = if self.clients.is_empty() {
                 self.rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
             } else {
-                self.rx.recv_deadline(next_poll)
+                self.rx.recv_deadline(self.next_wake(next_poll))
             };
             match msg {
                 Ok(m) => self.handle(m),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }
+            self.expire_drop();
             if Instant::now() >= next_poll {
                 self.poll_busy_all();
                 next_poll = Instant::now() + BUSY_POLL;
@@ -201,6 +207,7 @@ impl Router {
 
     /// The client left (`Detach` or connection end): its workspace stays.
     fn detach(&mut self, w: WindowId) {
+        self.cancel_drop_from(w);
         if self.remove_client(w) {
             let fx = self.model.detach_window(w, now_unix());
             self.apply(fx);

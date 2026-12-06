@@ -1,14 +1,40 @@
-//! Which workspace a window opens: the `Attach` target of the handshake.
+//! Which workspace a window opens (the `Attach` target of the handshake),
+//! and moving tabs between windows: "Move Tab to New Window" and a tab
+//! dropped outside its window, claimed by another or opened in a new one.
 
 mod common;
 
 use std::time::Duration;
 
-use common::{ClientOptions, TestServer, attach};
-use jetty_protocol::{AttachTo, ClientMsg, WorkspaceView};
+use common::{ClientOptions, TestClient, TestServer, active_terms, attach};
+use jetty_protocol::{AttachTo, ClientMsg, TabId, WorkspaceId, WorkspaceView};
 
-fn tab_ids(view: &WorkspaceView) -> Vec<jetty_protocol::TabId> {
+/// Longer than the server's 300 ms claim window: a drop has resolved by then.
+const PAST_CLAIM_WINDOW: Duration = Duration::from_millis(600);
+
+fn tab_ids(view: &WorkspaceView) -> Vec<TabId> {
     view.tabs.iter().map(|t| t.id).collect()
+}
+
+/// A client whose workspace has two tabs, and that view.
+fn attach_with_two_tabs(server: &TestServer) -> (TestClient, WorkspaceView) {
+    let (mut c, _) = attach(server);
+    c.send(&ClientMsg::NewTab { cwd_from: None });
+    let view = c.wait_workspace(|w| w.tabs.len() == 2);
+    (c, view)
+}
+
+/// The id of a client's only tab.
+fn only_tab(c: &TestClient) -> TabId {
+    let tabs = c.workspace.as_ref().map_or_default(tab_ids);
+    assert_eq!(tabs.len(), 1, "one tab: {tabs:?}");
+    tabs[0]
+}
+
+/// Waits until `c` is offered `tab`, and nothing else.
+fn wait_offer(c: &mut TestClient, tab: TabId) {
+    c.wait_until("TabDropOffered", |c| !c.offers.is_empty());
+    assert_eq!(c.offers, vec![tab.0]);
 }
 
 #[test]
@@ -65,4 +91,221 @@ fn attach_to_a_shown_workspace_is_refused() {
     first.type_str(term, "echo still$((20+2))\n");
     first.wait_screen(term, "still22");
     assert!(!first.window_closed && !first.eof);
+}
+
+#[test]
+fn move_tab_to_new_window_sends_open_window() {
+    let server = TestServer::start();
+    let (mut a, view) = attach_with_two_tabs(&server);
+    let (kept, moved) = (view.tabs[0].id, view.tabs[1].id);
+
+    a.send(&ClientMsg::MoveTabToNewWindow { tab: moved });
+    let after = a.wait_workspace(|w| w.tabs.len() == 1);
+    assert_eq!(tab_ids(&after), vec![kept]);
+    a.wait_until("OpenWindow", |c| !c.opened.is_empty());
+    assert_eq!(a.opened.len(), 1);
+    let new = a.opened[0];
+    assert_ne!(new, view.id.0);
+
+    let mut b = server.connect_with(ClientOptions {
+        attach: AttachTo::Workspace(WorkspaceId::from(new)),
+        ..ClientOptions::default()
+    });
+    let b_view = b.wait_workspace(|w| !w.tabs.is_empty());
+    assert_eq!(b_view.id.0, new);
+    assert_eq!(tab_ids(&b_view), vec![moved]);
+    let term = active_terms(&b_view)[0];
+    b.type_str(term, "echo moved$((40+2))\n");
+    b.wait_screen(term, "moved42");
+}
+
+#[test]
+fn move_only_tab_to_new_window_is_refused() {
+    let server = TestServer::start();
+    let (mut a, _) = attach(&server);
+    let before = a.workspace.clone().expect("workspace");
+
+    a.send(&ClientMsg::MoveTabToNewWindow { tab: only_tab(&a) });
+    a.drain_quiet(PAST_CLAIM_WINDOW);
+    assert!(a.opened.is_empty(), "no OpenWindow: {:?}", a.opened);
+    assert_eq!(a.workspace.as_ref(), Some(&before), "view unchanged");
+}
+
+#[test]
+fn claimed_drop_moves_the_tab_to_the_claiming_window() {
+    let server = TestServer::start();
+    let (mut a, view) = attach_with_two_tabs(&server);
+    let (mut b, _) = attach(&server);
+    let b_tab = only_tab(&b);
+    let tab = view.tabs[1].id;
+
+    a.send(&ClientMsg::DropTabOutside { tab });
+    wait_offer(&mut b, tab);
+    b.send(&ClientMsg::ClaimDroppedTab {
+        tab,
+        index: Some(0),
+    });
+    let b_view = b.wait_workspace(|w| w.tabs.len() == 2);
+    assert_eq!(tab_ids(&b_view), vec![tab, b_tab], "first");
+    assert_eq!(b_view.active_tab, 0, "and active");
+    let term = active_terms(&b_view)[0];
+    b.type_str(term, "echo claimed$((40+3))\n");
+    b.wait_screen(term, "claimed43");
+
+    let a_view = a.wait_workspace(|w| w.tabs.len() == 1);
+    assert!(!tab_ids(&a_view).contains(&tab));
+    a.drain_quiet(PAST_CLAIM_WINDOW);
+    assert!(a.opened.is_empty(), "no OpenWindow: {:?}", a.opened);
+    assert!(a.offers.is_empty(), "the source is not offered its own tab");
+}
+
+#[test]
+fn claimed_drop_of_the_only_tab_closes_the_source_window() {
+    let server = TestServer::start();
+    let (mut a, _) = attach(&server);
+    let (mut b, _) = attach(&server);
+    let b_tab = only_tab(&b);
+    let tab = only_tab(&a);
+
+    a.send(&ClientMsg::DropTabOutside { tab });
+    wait_offer(&mut b, tab);
+    b.send(&ClientMsg::ClaimDroppedTab { tab, index: None });
+    a.wait_until("WindowClosed", |c| c.window_closed);
+    let b_view = b.wait_workspace(|w| w.tabs.len() == 2);
+    assert_eq!(tab_ids(&b_view), vec![b_tab, tab], "appended");
+    assert_eq!(b_view.active_tab, 1, "and active");
+}
+
+#[test]
+fn unclaimed_drop_opens_a_new_window() {
+    let server = TestServer::start();
+    let (mut a, view) = attach_with_two_tabs(&server);
+    let (mut b, _) = attach(&server);
+    let tab = view.tabs[1].id;
+
+    a.send(&ClientMsg::DropTabOutside { tab });
+    wait_offer(&mut b, tab);
+    a.wait_until("OpenWindow", |c| !c.opened.is_empty());
+    assert_eq!(a.opened.len(), 1);
+    let a_view = a.wait_workspace(|w| w.tabs.len() == 1);
+    assert_eq!(tab_ids(&a_view), vec![view.tabs[0].id]);
+}
+
+#[test]
+fn drop_with_no_other_window_opens_a_new_window() {
+    let server = TestServer::start();
+    let (mut a, view) = attach_with_two_tabs(&server);
+    let tab = view.tabs[1].id;
+
+    a.send(&ClientMsg::DropTabOutside { tab });
+    a.wait_until("OpenWindow", |c| !c.opened.is_empty());
+    assert_eq!(a.opened.len(), 1);
+    let a_view = a.wait_workspace(|w| w.tabs.len() == 1);
+    assert_eq!(tab_ids(&a_view), vec![view.tabs[0].id]);
+}
+
+#[test]
+fn unclaimed_drop_of_the_only_tab_does_nothing() {
+    let server = TestServer::start();
+    let (mut a, _) = attach(&server);
+    let (mut b, _) = attach(&server);
+    let tab = only_tab(&a);
+
+    a.send(&ClientMsg::DropTabOutside { tab });
+    wait_offer(&mut b, tab);
+    a.drain_quiet(PAST_CLAIM_WINDOW);
+    assert!(a.opened.is_empty(), "no OpenWindow: {:?}", a.opened);
+    assert!(!a.window_closed);
+    assert_eq!(only_tab(&a), tab, "still has its tab");
+}
+
+#[test]
+fn second_claim_is_ignored() {
+    let server = TestServer::start();
+    let (mut a, view) = attach_with_two_tabs(&server);
+    let (mut b, _) = attach(&server);
+    let (mut c, _) = attach(&server);
+    let tab = view.tabs[1].id;
+
+    a.send(&ClientMsg::DropTabOutside { tab });
+    wait_offer(&mut b, tab);
+    wait_offer(&mut c, tab);
+    let claim = ClientMsg::ClaimDroppedTab { tab, index: None };
+    b.send(&claim);
+    c.send(&claim);
+    a.wait_workspace(|w| w.tabs.len() == 1);
+    for client in [&mut a, &mut b, &mut c] {
+        client.drain_quiet(PAST_CLAIM_WINDOW);
+    }
+    let has_tab = |c: &TestClient| tab_ids(c.workspace.as_ref().expect("view")).contains(&tab);
+    let tabs = |c: &TestClient| c.workspace.as_ref().expect("view").tabs.len();
+    assert!(
+        has_tab(&b) != has_tab(&c),
+        "exactly one claimer has the tab"
+    );
+    let (winner, loser) = if has_tab(&b) { (&b, &c) } else { (&c, &b) };
+    assert_eq!(tabs(winner), 2);
+    assert_eq!(tabs(loser), 1, "the other's tab count is unchanged");
+    assert!(a.opened.is_empty(), "no OpenWindow: {:?}", a.opened);
+}
+
+#[test]
+fn claim_from_the_source_window_is_ignored() {
+    let server = TestServer::start();
+    let (mut a, view) = attach_with_two_tabs(&server);
+    let (mut b, _) = attach(&server);
+    let tab = view.tabs[1].id;
+
+    a.send(&ClientMsg::DropTabOutside { tab });
+    wait_offer(&mut b, tab);
+    a.send(&ClientMsg::ClaimDroppedTab {
+        tab,
+        index: Some(0),
+    });
+    // The claim did not count, so the drop expires unclaimed: a new window.
+    a.wait_until("OpenWindow", |c| !c.opened.is_empty());
+    assert_eq!(a.opened.len(), 1);
+    a.wait_workspace(|w| w.tabs.len() == 1);
+    b.drain_quiet(PAST_CLAIM_WINDOW);
+    assert_eq!(b.workspace.as_ref().map(|w| w.tabs.len()), Some(1));
+}
+
+#[test]
+fn source_leaving_cancels_the_drop() {
+    let server = TestServer::start();
+    let (mut a, view) = attach_with_two_tabs(&server);
+    let (mut b, _) = attach(&server);
+    let tab = view.tabs[1].id;
+
+    a.send(&ClientMsg::DropTabOutside { tab });
+    wait_offer(&mut b, tab);
+    a.send(&ClientMsg::Detach);
+    // EOF comes after the router dropped the client: the claim follows it.
+    a.wait_eof();
+    b.send(&ClientMsg::ClaimDroppedTab { tab, index: None });
+    b.drain_quiet(PAST_CLAIM_WINDOW);
+    assert_eq!(b.workspace.as_ref().map(|w| w.tabs.len()), Some(1));
+    assert!(a.opened.is_empty() && b.opened.is_empty());
+
+    let mut again = server.connect_with(ClientOptions {
+        attach: AttachTo::Workspace(view.id),
+        ..ClientOptions::default()
+    });
+    let again_view = again.wait_workspace(|w| !w.tabs.is_empty());
+    assert_eq!(tab_ids(&again_view), tab_ids(&view), "the tab stayed");
+}
+
+#[test]
+fn drop_of_a_tab_from_another_workspace_is_ignored() {
+    let server = TestServer::start();
+    let (mut a, _) = attach(&server);
+    let (mut b, b_view) = attach_with_two_tabs(&server);
+    let foreign = b_view.tabs[1].id;
+
+    a.send(&ClientMsg::DropTabOutside { tab: foreign });
+    a.drain_quiet(PAST_CLAIM_WINDOW);
+    b.drain_quiet(Duration::from_millis(200));
+    assert!(b.offers.is_empty(), "no offer: {:?}", b.offers);
+    assert!(a.offers.is_empty() && a.opened.is_empty() && b.opened.is_empty());
+    assert_eq!(b.workspace.as_ref().map(tab_ids), Some(tab_ids(&b_view)));
 }

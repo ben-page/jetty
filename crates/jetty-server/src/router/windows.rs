@@ -1,0 +1,130 @@
+//! Moving tabs between windows: "Move Tab to New Window", and a tab dragged
+//! out of one window and dropped on another.
+//!
+//! Wayland gives no global pointer position, so the source window cannot
+//! tell where a tab was dropped. It reports the drop; the router offers the
+//! tab to every other window, and the first valid claim within
+//! [`DROP_CLAIM_WINDOW`] takes it. With no claim the tab opens in a new
+//! window, as "Move Tab to New Window" does.
+
+use std::time::{Duration, Instant};
+
+use jetty_core::{TabId, WindowId};
+use jetty_protocol::ServerMsg;
+
+use super::commands::index_of;
+use super::{Router, now_unix};
+
+/// How long the other windows have to claim a tab dropped outside its window.
+const DROP_CLAIM_WINDOW: Duration = Duration::from_millis(300);
+
+/// A tab dropped outside window `from`, offered to the other windows until
+/// `deadline`.
+pub(super) struct PendingDrop {
+    tab: TabId,
+    from: WindowId,
+    deadline: Instant,
+}
+
+impl Router {
+    /// Moves `tab` out of window `w`'s workspace into a new detached
+    /// workspace and tells `w` to open a window for it. Nothing happens when
+    /// `tab` is not in `w`'s workspace or is its only tab.
+    pub(super) fn move_tab_to_new_window(&mut self, w: WindowId, tab: TabId) {
+        let Some(ws) = self.clients.get(&w).map(|c| c.workspace) else {
+            return;
+        };
+        let Some((new, fx)) = self.model.move_tab_to_new_workspace(ws, tab, now_unix()) else {
+            return;
+        };
+        self.apply(fx);
+        self.send(
+            w,
+            ServerMsg::OpenWindow {
+                workspace: new.into(),
+            },
+        );
+    }
+
+    /// Window `w` released `tab` outside itself: offers it to every other
+    /// window, replacing any drop still pending. With no other window it
+    /// resolves at once. Ignored unless `tab` is in `w`'s workspace.
+    pub(super) fn drop_tab_outside(&mut self, w: WindowId, tab: TabId) {
+        let owned = self
+            .clients
+            .get(&w)
+            .and_then(|c| self.model.workspace(c.workspace))
+            .is_some_and(|wk| wk.tabs.iter().any(|t| t.id == tab));
+        if !owned {
+            return;
+        }
+        self.pending_drop = None;
+        let others: Vec<WindowId> = self.clients.keys().copied().filter(|o| *o != w).collect();
+        if others.is_empty() {
+            self.move_tab_to_new_window(w, tab);
+            return;
+        }
+        self.pending_drop = Some(PendingDrop {
+            tab,
+            from: w,
+            deadline: Instant::now() + DROP_CLAIM_WINDOW,
+        });
+        for o in others {
+            self.send(o, ServerMsg::TabDropOffered { tab: tab.into() });
+        }
+    }
+
+    /// Window `w` takes the pending dropped `tab` at `index` (`None`
+    /// appends). Counts only for the pending tab, from a window other than
+    /// its source, before the deadline, while the source is attached.
+    pub(super) fn claim_dropped_tab(&mut self, w: WindowId, tab: TabId, index: Option<u32>) {
+        let Some(pending) = &self.pending_drop else {
+            return;
+        };
+        if pending.tab != tab || pending.from == w || Instant::now() >= pending.deadline {
+            return;
+        }
+        let (Some(src), Some(dst)) = (
+            self.clients.get(&pending.from).map(|c| c.workspace),
+            self.clients.get(&w).map(|c| c.workspace),
+        ) else {
+            return;
+        };
+        self.pending_drop = None;
+        let index = index.map(index_of);
+        let fx = self
+            .model
+            .move_tab_to_workspace(src, tab, dst, index, now_unix());
+        self.apply(fx);
+    }
+
+    /// When the router must next wake: at `next_poll`, or sooner when a
+    /// pending drop expires.
+    pub(super) fn next_wake(&self, next_poll: Instant) -> Instant {
+        self.pending_drop
+            .as_ref()
+            .map_or(next_poll, |d| d.deadline.min(next_poll))
+    }
+
+    /// Resolves a pending drop whose deadline passed unclaimed: the tab
+    /// opens in a new window if its source keeps a tab; otherwise nothing.
+    pub(super) fn expire_drop(&mut self) {
+        let due = self
+            .pending_drop
+            .as_ref()
+            .is_some_and(|d| Instant::now() >= d.deadline);
+        if !due {
+            return;
+        }
+        if let Some(pending) = self.pending_drop.take() {
+            self.move_tab_to_new_window(pending.from, pending.tab);
+        }
+    }
+
+    /// Window `w` left: a drop from it is cancelled.
+    pub(super) fn cancel_drop_from(&mut self, w: WindowId) {
+        if self.pending_drop.as_ref().is_some_and(|d| d.from == w) {
+            self.pending_drop = None;
+        }
+    }
+}

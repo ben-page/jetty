@@ -211,6 +211,10 @@ pub struct TestClient {
     pub eof: bool,
     /// `WindowClosed` arrived (the window was closed on purpose).
     pub window_closed: bool,
+    /// Workspaces from `OpenWindow`, in order.
+    pub opened: Vec<u64>,
+    /// Tabs from `TabDropOffered`, in order.
+    pub offers: Vec<u64>,
 }
 
 fn send_on(stream: &Stream, lock: &Mutex<()>, msg: &ClientMsg) -> io::Result<()> {
@@ -250,8 +254,12 @@ impl TestClient {
             screens: HashMap::new(),
             eof: false,
             window_closed: false,
+            opened: Vec::new(),
+            offers: Vec::new(),
         };
-        client.send(&ClientMsg::Pace { refresh_hz: 60.0 });
+        // A refused attach may already have ended the connection: the
+        // write can fail, and the reader still sees `WindowClosed`, then EOF.
+        let _ = send_on(&stream, &write_lock, &ClientMsg::Pace { refresh_hz: 60.0 });
         if !opts.read {
             // Read up to the first workspace view, then stop reading forever.
             while client.workspace.is_none() {
@@ -298,6 +306,8 @@ impl TestClient {
             ServerMsg::Notice { text } => self.notices.push(text.clone()),
             ServerMsg::SelectedText { text } => self.selected = Some(text.clone()),
             ServerMsg::WindowClosed => self.window_closed = true,
+            ServerMsg::OpenWindow { workspace } => self.opened.push(workspace.0),
+            ServerMsg::TabDropOffered { tab } => self.offers.push(tab.0),
             ServerMsg::ForegroundBusy { term, busy } => {
                 self.busy.insert(term.0, *busy);
             }
