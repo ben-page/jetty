@@ -1,8 +1,8 @@
 //! `latency-probe`: the composition root.
 //!
 //! Parses the command line, wires the real adapters (portal screencast,
-//! uinput keyboard, launched targets) into [`latency_probe::session`],
-//! installs the Ctrl-C handler, and prints results. All measuring logic lives
+//! uinput keyboard, launched targets) into [`latency_probe::measure`],
+//! installs the Ctrl-C / SIGTERM / SIGHUP handler, and prints results. All measuring logic lives
 //! in the library.
 
 use std::fs::File;
@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use clap::{Args, Parser, Subcommand};
-use latency_probe::session::{self, CompareOptions, Progress, SessionOptions};
+use latency_probe::measure::{self, CompareOptions, MeasureOptions, Progress};
 use latency_probe::target::{PRESETS, Target};
 use latency_probe::{PortalCapture, ProbeConfig, Summary, UinputKeyboard, write_csv};
 
@@ -27,7 +27,7 @@ const SCOPE: &str =
 const EXIT_GATE_FAILED: u8 = 1;
 /// Exit code for any error.
 const EXIT_ERROR: u8 = 2;
-/// Exit code after Ctrl-C (128 + SIGINT).
+/// Exit code after Ctrl-C, SIGTERM or SIGHUP (128 + SIGINT, as for Ctrl-C).
 const EXIT_CANCELLED: u8 = 130;
 
 /// Wayland keystroke-to-frame latency probe.
@@ -37,7 +37,7 @@ const EXIT_CANCELLED: u8 = 130;
 #[derive(Parser)]
 #[command(
     version,
-    after_help = "Exit codes: 0 ok, 1 gate failed (compare --gate), 2 error, 130 cancelled (Ctrl-C).\n\
+    after_help = "Exit codes: 0 ok, 1 gate failed (compare --gate), 2 error, 130 cancelled (Ctrl-C, SIGTERM, SIGHUP).\n\
                   Opens the screen-share dialog unless a saved restore token lets the portal skip it.\n\
                   Don't touch keyboard or mouse while it runs: keys go to the focused window."
 )]
@@ -134,8 +134,8 @@ impl Common {
         std::fs::canonicalize(&root).unwrap_or(root)
     }
 
-    fn options(&self, samples: u32, cancel: Arc<AtomicBool>) -> SessionOptions {
-        SessionOptions {
+    fn options(&self, samples: u32, cancel: Arc<AtomicBool>) -> MeasureOptions {
+        MeasureOptions {
             probe: ProbeConfig {
                 samples: samples as usize,
                 cancel: Some(cancel),
@@ -163,9 +163,10 @@ struct Devices {
 
 impl Devices {
     /// Opens capture first (so the share dialog appears before any target
-    /// window takes focus), then installs the Ctrl-C handler, then creates
-    /// the keyboard. Ctrl-C during the dialog still ends the process the
-    /// default way; nothing needs cleaning up yet.
+    /// window takes focus), then installs the handler for Ctrl-C, SIGTERM and
+    /// SIGHUP (ctrlc's `termination` feature), then creates the keyboard. A
+    /// signal during the dialog still ends the process the default way;
+    /// nothing needs cleaning up yet.
     fn open(cancel: &Arc<AtomicBool>) -> anyhow::Result<Self> {
         let capture = PortalCapture::open().context("opening the screencast")?;
         if let Some(warning) = capture.restore_token_error() {
@@ -175,7 +176,7 @@ impl Devices {
         println!("capturing a {w}x{h} monitor");
         let flag = Arc::clone(cancel);
         ctrlc::set_handler(move || flag.store(true, Ordering::Relaxed))
-            .context("installing the Ctrl-C handler")?;
+            .context("installing the Ctrl-C/SIGTERM/SIGHUP handler")?;
         let keyboard = UinputKeyboard::new().context("creating the virtual keyboard")?;
         Ok(Self { keyboard, capture })
     }
@@ -209,7 +210,7 @@ fn run(args: &RunArgs) -> anyhow::Result<ExitCode> {
 
     let cancel = Arc::new(AtomicBool::new(false));
     let mut devices = Devices::open(&cancel)?;
-    let result = session::run(
+    let result = measure::run(
         &mut devices.capture,
         &mut devices.keyboard,
         &target,
@@ -245,7 +246,7 @@ fn compare(args: &CompareArgs) -> anyhow::Result<ExitCode> {
 
     let cancel = Arc::new(AtomicBool::new(false));
     let mut devices = Devices::open(&cancel)?;
-    let report = session::compare(
+    let report = measure::compare(
         &mut devices.capture,
         &mut devices.keyboard,
         (&a, &b),
@@ -285,7 +286,7 @@ fn cancelled() -> ExitCode {
 }
 
 fn note_rounding(flag: &str, n: u32) {
-    let even = session::even(n as usize);
+    let even = measure::even(n as usize);
     if even != n as usize {
         println!("{flag} {n} rounded up to {even} (sampling ends on Backspace)");
     }

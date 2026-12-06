@@ -98,6 +98,11 @@ pub struct ProbeConfig {
     /// When set to `true`, the probe stops before typing anything further and
     /// returns [`ProbeError::Cancelled`].
     pub cancel: Option<Arc<AtomicBool>>,
+    /// Sampling stops with [`ProbeError::TargetUnresponsive`] after this many
+    /// timeouts in a row (a success resets the count), since the target has
+    /// likely crashed or lost focus and keys may be going elsewhere. Fewer
+    /// timeouts in a row are recorded as usual. `0` disables the check.
+    pub max_consecutive_timeouts: usize,
 }
 
 impl Default for ProbeConfig {
@@ -111,6 +116,7 @@ impl Default for ProbeConfig {
             max_region_fraction: 0.05,
             settle: Duration::from_millis(300),
             cancel: None,
+            max_consecutive_timeouts: 5,
         }
     }
 }
@@ -138,6 +144,10 @@ pub enum ProbeError {
     /// The cancel flag in [`ProbeConfig::cancel`] was set.
     #[error("cancelled")]
     Cancelled,
+    /// This many samples in a row timed out
+    /// ([`ProbeConfig::max_consecutive_timeouts`]); typing stopped.
+    #[error("target stopped responding: {0} consecutive samples timed out; stopped typing")]
+    TargetUnresponsive(usize),
 }
 
 /// The measurement algorithm, borrowing its two ports for one run.
@@ -249,13 +259,18 @@ impl<S: FrameSource, K: Keyboard> Probe<'_, S, K> {
     /// late frames from an earlier timed-out sample. The latency runs from the
     /// tap to the first frame whose pixels inside `region` differ; changes
     /// outside `region` are ignored. A sample with no such frame within
-    /// `timeout` is recorded as `None`, never dropped.
+    /// `timeout` is recorded as `None`, never dropped, unless
+    /// `max_consecutive_timeouts` of them come in a row: then sampling stops,
+    /// as the target is no longer reacting and keys may be going elsewhere.
     ///
     /// Call this only after [`calibrate`](Self::calibrate) has succeeded.
     ///
     /// # Errors
     /// - [`ProbeError::Cancelled`] if the cancel flag was set before a sample;
     ///   nothing further is typed.
+    /// - [`ProbeError::TargetUnresponsive`] right after the
+    ///   `max_consecutive_timeouts`-th timeout in a row; nothing further is
+    ///   typed.
     /// - Port errors, unchanged.
     pub fn sample(
         &mut self,
@@ -263,6 +278,7 @@ impl<S: FrameSource, K: Keyboard> Probe<'_, S, K> {
         rng: &mut impl Rng,
     ) -> Result<Vec<Option<Duration>>, ProbeError> {
         let mut samples = Vec::with_capacity(self.config.samples);
+        let mut timeouts_in_a_row = 0;
         for i in 0..self.config.samples {
             thread::sleep(random_gap(self.config.gap_min, self.config.gap_max, rng));
             self.check_cancel()?;
@@ -273,6 +289,15 @@ impl<S: FrameSource, K: Keyboard> Probe<'_, S, K> {
                 region_differs(&before, f, region)
                     .then(|| f.captured_at.saturating_duration_since(t0))
             })?;
+            timeouts_in_a_row = if latency.is_some() {
+                0
+            } else {
+                timeouts_in_a_row + 1
+            };
+            let limit = self.config.max_consecutive_timeouts;
+            if limit > 0 && timeouts_in_a_row >= limit {
+                return Err(ProbeError::TargetUnresponsive(timeouts_in_a_row));
+            }
             samples.push(latency);
         }
         Ok(samples)
@@ -543,6 +568,68 @@ mod tests {
         };
         assert!(matches!(probe.calibrate(), Err(ProbeError::Cancelled)));
         assert_eq!(screen.borrow().log, []);
+    }
+
+    #[test]
+    fn unresponsive_target_stops_typing() {
+        // Calibration succeeds, then the target stops reacting (crashed, or
+        // focus moved): typing must stop after N consecutive timeouts.
+        let (screen, mut source, mut keyboard) = FakeScreen::new(SPOT, Some(DELAY)).rig();
+        let mut probe = Probe {
+            source: &mut source,
+            keyboard: &mut keyboard,
+            config: config(20),
+        };
+        let region = probe.calibrate().unwrap();
+        screen.borrow_mut().delay = None;
+        let n = probe.config.max_consecutive_timeouts;
+        assert_eq!(n, 5);
+        assert!(matches!(
+            probe.sample(region, &mut rng()),
+            Err(ProbeError::TargetUnresponsive(5))
+        ));
+        assert_eq!(screen.borrow().log.len(), 6 + n);
+    }
+
+    #[test]
+    fn success_resets_consecutive_timeouts() {
+        // Pairs of timeouts separated by successes never reach 3 in a row.
+        let mut fake = FakeScreen::new(SPOT, Some(DELAY));
+        let late = Duration::from_millis(600);
+        fake.slow_taps = [0, 1, 3, 4, 6, 7].map(|i| (i, late)).to_vec();
+        let (_screen, mut source, mut keyboard) = fake.rig();
+        let mut probe = Probe {
+            source: &mut source,
+            keyboard: &mut keyboard,
+            config: ProbeConfig {
+                max_consecutive_timeouts: 3,
+                ..config(9)
+            },
+        };
+        let samples = probe.sample(SPOT, &mut rng()).unwrap();
+        assert_eq!(samples.len(), 9);
+        assert_eq!(samples.iter().filter(|s| s.is_none()).count(), 6);
+    }
+
+    #[test]
+    fn consecutive_timeouts_at_limit_stop_sampling() {
+        let mut fake = FakeScreen::new(SPOT, Some(DELAY));
+        let late = Duration::from_millis(600);
+        fake.slow_taps = [2, 3, 4].map(|i| (i, late)).to_vec();
+        let (screen, mut source, mut keyboard) = fake.rig();
+        let mut probe = Probe {
+            source: &mut source,
+            keyboard: &mut keyboard,
+            config: ProbeConfig {
+                max_consecutive_timeouts: 3,
+                ..config(9)
+            },
+        };
+        assert!(matches!(
+            probe.sample(SPOT, &mut rng()),
+            Err(ProbeError::TargetUnresponsive(3))
+        ));
+        assert_eq!(screen.borrow().log.len(), 5);
     }
 
     #[test]

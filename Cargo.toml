@@ -51,7 +51,7 @@ evdev = "0.13"
 futures-lite = "2"
 pipewire = "0.10"
 clap = { version = "4", features = ["derive"] }
-ctrlc = "3"
+ctrlc = { version = "3", features = ["termination"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

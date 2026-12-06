@@ -1,4 +1,5 @@
-//! Orchestration: one measured block, and an A/B comparison of two targets.
+//! Measurement orchestration: one measured block, and an A/B comparison of
+//! two targets.
 //!
 //! A block launches a fresh target, lets it settle, calibrates, samples in
 //! the region calibration found, and stops the target. [`run`] is one block;
@@ -6,9 +7,18 @@
 //! ports and over [`Launch`], so they are tested with fakes; `main.rs` (and
 //! the live test) pass the real capture, keyboard and [`Target`].
 //!
-//! Safety, by construction: sampling only ever uses the region a successful
-//! calibration returned in the same block, and nothing is typed into a
-//! target that has already exited.
+//! Safety guarantees:
+//! - Sampling only ever uses the region a successful calibration returned in
+//!   the same block.
+//! - Each block checks that every target process is still running right
+//!   before calibrating and again right before sampling; if one has exited,
+//!   nothing is typed.
+//! - A target that dies or loses focus *during* calibration or sampling isn't
+//!   detected directly. Calibration stops on its first round that sees no
+//!   change (one stray `.` at most), and sampling stops after
+//!   [`ProbeConfig::max_consecutive_timeouts`] timeouts in a row
+//!   ([`ProbeError::TargetUnresponsive`]), so only that many keys can go to
+//!   another window.
 
 use std::io;
 use std::sync::atomic::Ordering;
@@ -64,7 +74,7 @@ impl Alive for Running {
 
 /// How each block runs.
 #[derive(Debug, Clone)]
-pub struct SessionOptions {
+pub struct MeasureOptions {
     /// Probe tuning; `samples` is the count per block, rounded up to even
     /// (see [`even`]). Its `cancel` flag is also checked before each launch.
     pub probe: ProbeConfig,
@@ -75,7 +85,7 @@ pub struct SessionOptions {
     pub maximized: bool,
 }
 
-impl Default for SessionOptions {
+impl Default for MeasureOptions {
     fn default() -> Self {
         Self {
             probe: ProbeConfig::default(),
@@ -123,7 +133,7 @@ pub struct CompareReport {
     pub gate_failed: bool,
 }
 
-/// What a session is doing, for progress output.
+/// What a measurement is doing, for progress output.
 #[derive(Debug, Clone, Copy)]
 pub enum Progress<'a> {
     /// A block is starting its target.
@@ -151,9 +161,9 @@ pub enum Progress<'a> {
     },
 }
 
-/// Why a session failed.
+/// Why a measurement failed.
 #[derive(Debug, thiserror::Error)]
-pub enum SessionError {
+pub enum MeasureError {
     /// The cancel flag was set; nothing further was typed.
     #[error("cancelled")]
     Cancelled,
@@ -166,7 +176,8 @@ pub enum SessionError {
         #[source]
         source: io::Error,
     },
-    /// The target exited before or during measuring; typing stopped.
+    /// The target exited before calibration or before sampling; nothing more
+    /// was typed.
     #[error("{label} is not running; stopped before typing into it")]
     TargetExited {
         /// The target.
@@ -186,8 +197,8 @@ pub enum SessionError {
     },
 }
 
-impl SessionError {
-    /// True if the session stopped because the cancel flag was set.
+impl MeasureError {
+    /// True if the measurement stopped because the cancel flag was set.
     #[must_use]
     pub fn is_cancelled(&self) -> bool {
         matches!(self, Self::Cancelled)
@@ -207,15 +218,15 @@ pub fn even(n: usize) -> usize {
 /// `samples` in `options.probe` is rounded up to even.
 ///
 /// # Errors
-/// See [`SessionError`]. The target is stopped on every path.
+/// See [`MeasureError`]. The target is stopped on every path.
 pub fn run<S, K, L, R>(
     source: &mut S,
     keyboard: &mut K,
     target: &L,
-    options: &SessionOptions,
+    options: &MeasureOptions,
     rng: &mut R,
     progress: &mut dyn FnMut(Progress<'_>),
-) -> Result<BlockResult, SessionError>
+) -> Result<BlockResult, MeasureError>
 where
     S: FrameSource,
     K: Keyboard,
@@ -237,16 +248,16 @@ where
 /// keyboard serve every block.
 ///
 /// # Errors
-/// See [`SessionError`]; the first failing block ends the comparison.
+/// See [`MeasureError`]; the first failing block ends the comparison.
 pub fn compare<S, K, L, R>(
     source: &mut S,
     keyboard: &mut K,
     (a, b): (&L, &L),
-    options: &SessionOptions,
+    options: &MeasureOptions,
     compare_options: &CompareOptions,
     rng: &mut R,
     progress: &mut dyn FnMut(Progress<'_>),
-) -> Result<CompareReport, SessionError>
+) -> Result<CompareReport, MeasureError>
 where
     S: FrameSource,
     K: Keyboard,
@@ -291,7 +302,7 @@ fn gate(a: &Summary, b: &Summary, refresh_hz: f64) -> (f64, f64, bool) {
 struct Ports<'a, S, K, R> {
     source: &'a mut S,
     keyboard: &'a mut K,
-    options: &'a SessionOptions,
+    options: &'a MeasureOptions,
     rng: &'a mut R,
     progress: &'a mut dyn FnMut(Progress<'_>),
 }
@@ -304,7 +315,7 @@ impl<S: FrameSource, K: Keyboard, R: Rng> Ports<'_, S, K, R> {
         target: &L,
         block: usize,
         of: usize,
-    ) -> Result<BlockResult, SessionError> {
+    ) -> Result<BlockResult, MeasureError> {
         let label = target.label();
         let cancelled = self
             .options
@@ -313,24 +324,24 @@ impl<S: FrameSource, K: Keyboard, R: Rng> Ports<'_, S, K, R> {
             .as_ref()
             .is_some_and(|c| c.load(Ordering::Relaxed));
         if cancelled {
-            return Err(SessionError::Cancelled);
+            return Err(MeasureError::Cancelled);
         }
         (self.progress)(Progress::Launching { label, block, of });
         let mut running =
             target
                 .launch(self.options.maximized)
-                .map_err(|source| SessionError::Launch {
+                .map_err(|source| MeasureError::Launch {
                     label: label.to_owned(),
                     source,
                 })?;
         thread::sleep(self.options.settle);
-        let exited = |source| SessionError::TargetExited {
+        let exited = |source| MeasureError::TargetExited {
             label: label.to_owned(),
             source,
         };
         let probe_error = |source| match source {
-            ProbeError::Cancelled => SessionError::Cancelled,
-            source => SessionError::Probe {
+            ProbeError::Cancelled => MeasureError::Cancelled,
+            source => MeasureError::Probe {
                 label: label.to_owned(),
                 source,
             },
@@ -433,8 +444,8 @@ mod tests {
         }
     }
 
-    fn options(samples: usize) -> SessionOptions {
-        SessionOptions {
+    fn options(samples: usize) -> MeasureOptions {
+        MeasureOptions {
             probe: ProbeConfig {
                 samples,
                 gap_min: Duration::ZERO,
@@ -530,7 +541,7 @@ mod tests {
         .unwrap_err();
         assert!(matches!(
             err,
-            SessionError::Probe {
+            MeasureError::Probe {
                 source: ProbeError::NothingChanged,
                 ..
             }
@@ -553,7 +564,7 @@ mod tests {
             &mut |_| {},
         )
         .unwrap_err();
-        assert!(matches!(err, SessionError::TargetExited { .. }), "{err:?}");
+        assert!(matches!(err, MeasureError::TargetExited { .. }), "{err:?}");
         assert_eq!(rig.keys(), []);
         assert_eq!(*rig.log.borrow(), ["launch a", "drop a"]);
     }
