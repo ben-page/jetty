@@ -197,7 +197,7 @@ impl<S: FrameSource, K: Keyboard> Probe<'_, S, K> {
             let before = self.source.current(self.config.timeout)?;
             screen_pixels = u64::from(before.width) * u64::from(before.height);
             let t0 = self.keyboard.tap(Key::Dot)?;
-            let Some(bbox) = self.wait_for(t0, |f| diff_bbox(&before, f))? else {
+            let Some(bbox) = self.wait_for(t0, before, diff_bbox)? else {
                 return Err(ProbeError::NothingChanged);
             };
             boxes.push(bbox);
@@ -257,8 +257,9 @@ impl<S: FrameSource, K: Keyboard> Probe<'_, S, K> {
     /// Before each sample it pauses a uniform random gap in
     /// `[gap_min, gap_max]`, then grabs the current frame, which also discards
     /// late frames from an earlier timed-out sample. The latency runs from the
-    /// tap to the first frame whose pixels inside `region` differ; changes
-    /// outside `region` are ignored. A sample with no such frame within
+    /// tap to the first frame stamped at or after the tap whose pixels inside
+    /// `region` differ; changes outside `region` are ignored, and a frame
+    /// stamped before the tap only replaces the reference frame. A sample with no such frame within
     /// `timeout` is recorded as `None`, never dropped, unless
     /// `max_consecutive_timeouts` of them come in a row: then sampling stops,
     /// as the target is no longer reacting and keys may be going elsewhere.
@@ -285,8 +286,8 @@ impl<S: FrameSource, K: Keyboard> Probe<'_, S, K> {
             let key = if i % 2 == 0 { Key::Dot } else { Key::Backspace };
             let before = self.source.current(self.config.timeout)?;
             let t0 = self.keyboard.tap(key)?;
-            let latency = self.wait_for(t0, |f| {
-                region_differs(&before, f, region)
+            let latency = self.wait_for(t0, before, |reference, f| {
+                region_differs(reference, f, region)
                     .then(|| f.captured_at.saturating_duration_since(t0))
             })?;
             timeouts_in_a_row = if latency.is_some() {
@@ -318,8 +319,13 @@ impl<S: FrameSource, K: Keyboard> Probe<'_, S, K> {
         }
     }
 
-    /// Feeds frames to `matches` until it returns `Some`, or until `timeout`
-    /// (measured from `t0`) has passed, giving `None`.
+    /// Feeds frames to `matches(reference, frame)` until it returns `Some`,
+    /// or until `timeout` (measured from `t0`) has passed, giving `None`.
+    ///
+    /// `reference` starts as `before`, the frame taken just before the tap. A
+    /// frame stamped before `t0` can't be a response to the tap (it was
+    /// rendered earlier and delivered late), so it isn't offered to `matches`:
+    /// it becomes the new reference, and the wait goes on.
     ///
     /// The deadline has passed when the source has nothing more within the
     /// remaining time, when a frame is stamped after it (so a late change is
@@ -330,9 +336,11 @@ impl<S: FrameSource, K: Keyboard> Probe<'_, S, K> {
     fn wait_for<T>(
         &mut self,
         t0: Instant,
-        mut matches: impl FnMut(&Frame) -> Option<T>,
+        before: Frame,
+        mut matches: impl FnMut(&Frame, &Frame) -> Option<T>,
     ) -> Result<Option<T>, ProbeError> {
         let deadline = t0 + self.config.timeout;
+        let mut reference = before;
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             let Some(frame) = self.source.next_frame(remaining)? else {
@@ -341,7 +349,9 @@ impl<S: FrameSource, K: Keyboard> Probe<'_, S, K> {
             if frame.captured_at > deadline {
                 return Ok(None);
             }
-            if let Some(found) = matches(&frame) {
+            if frame.captured_at < t0 {
+                reference = frame;
+            } else if let Some(found) = matches(&reference, &frame) {
                 return Ok(Some(found));
             }
             if Instant::now() >= deadline {
@@ -710,6 +720,23 @@ mod tests {
         };
         let samples = probe.sample(SPOT, &mut rng()).unwrap();
         assert_eq!(samples, [Some(DELAY)]);
+    }
+
+    #[test]
+    fn change_stamped_before_tap_is_not_a_zero_latency() {
+        // A frame rendered before tap 0 arrives only after it. It is not the
+        // response to the key: it becomes the new reference, and the wait
+        // goes on to the real change 12 ms after the tap.
+        let mut fake = FakeScreen::new(SPOT, Some(DELAY));
+        fake.stale_taps = vec![0];
+        let (_screen, mut source, mut keyboard) = fake.rig();
+        let mut probe = Probe {
+            source: &mut source,
+            keyboard: &mut keyboard,
+            config: config(2),
+        };
+        let samples = probe.sample(SPOT, &mut rng()).unwrap();
+        assert_eq!(samples, [Some(DELAY), Some(DELAY)]);
     }
 
     #[test]

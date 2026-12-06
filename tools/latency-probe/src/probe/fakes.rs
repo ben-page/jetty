@@ -29,6 +29,8 @@ pub const NOISE: Region = Region {
 };
 /// How long after a tap the tap-triggered noise change is stamped.
 const NOISE_AT: Duration = Duration::from_millis(1);
+/// How long before `t0` a stale tap's early change is stamped.
+const STALE_BY: Duration = Duration::from_millis(1);
 /// Tick frames a single test may consume before the fake assumes the probe
 /// is polling forever and panics (so a bug fails instead of hanging).
 const MAX_TICKS: usize = 10_000;
@@ -50,6 +52,10 @@ pub struct FakeScreen {
     /// `(tap index, lag)`: that tap reports a `t0` backdated by `lag`, as if
     /// the probe thread stalled for `lag` right after typing.
     pub lagged_taps: Vec<(usize, Duration)>,
+    /// Tap indices preceded by a stale change: a toggle of that tap's spot
+    /// stamped just before `t0` that arrives only after the tap, like a frame
+    /// rendered before the key but delivered late.
+    pub stale_taps: Vec<usize>,
     /// Every `n`-th tap (1-based) has no visible effect.
     pub drop_every: Option<usize>,
     /// Tap-triggered noise: each tap first schedules a toggle of [`NOISE`].
@@ -76,6 +82,7 @@ impl FakeScreen {
             delay,
             slow_taps: Vec::new(),
             lagged_taps: Vec::new(),
+            stale_taps: Vec::new(),
             drop_every: None,
             noise: false,
             ticking: false,
@@ -145,6 +152,15 @@ impl FakeScreen {
             None => now,
         };
         self.last_t0 = t0;
+        let spot = self.spots[(index / 2) % self.spots.len()];
+        if self.stale_taps.contains(&index) {
+            self.pending.push_back(Change {
+                at: t0
+                    .checked_sub(STALE_BY)
+                    .expect("stale stamp fits before boot"),
+                region: spot,
+            });
+        }
         let Some(delay) = Self::lookup(&self.slow_taps, index).or(self.delay) else {
             return t0;
         };
@@ -160,7 +176,6 @@ impl FakeScreen {
                 region: NOISE,
             });
         }
-        let spot = self.spots[(index / 2) % self.spots.len()];
         self.pending.push_back(Change {
             at: t0 + delay,
             region: spot,
