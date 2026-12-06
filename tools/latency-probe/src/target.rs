@@ -11,7 +11,7 @@
 //! away. [`Running`] kills each child's whole process group on drop, which
 //! also catches processes a `--cmd` shell forked.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -130,6 +130,31 @@ impl Target {
         }
     }
 
+    /// For the Alacritty preset, which binary runs and its version, as
+    /// `alacritty binary: <path> (<version>)`: the preset falls back to
+    /// `PATH`, so results should say which build was measured. Runs
+    /// `<path> --version`. `None` for other targets.
+    #[must_use]
+    pub fn identify(&self) -> Option<String> {
+        let Self::Alacritty { bin } = self else {
+            return None;
+        };
+        let Some(path) = resolve_program(bin, std::env::var_os("PATH").as_deref()) else {
+            return Some(format!("alacritty binary: {} (not found)", bin.display()));
+        };
+        let line = version_line(&path);
+        let version = Command::new(&line.program)
+            .args(&line.args)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .map_or_else(
+                |e| format!("version unknown: {e}"),
+                |out| first_line(&out.stdout),
+            );
+        Some(format!("alacritty binary: {} ({version})", path.display()))
+    }
+
     /// Checks that the target's binaries exist, so a missing build is
     /// reported before the screen-share dialog rather than after it.
     ///
@@ -214,11 +239,33 @@ impl Alive for Running {
 
 /// True if `bin` is an existing file, or a bare name found on `PATH`.
 fn program_exists(bin: &Path) -> bool {
+    resolve_program(bin, std::env::var_os("PATH").as_deref()).is_some()
+}
+
+/// The file `bin` names: `bin` itself if it is a path to an existing file,
+/// else the first directory in `path_var` (a `PATH` value) holding it.
+fn resolve_program(bin: &Path, path_var: Option<&OsStr>) -> Option<PathBuf> {
     if bin.components().count() > 1 {
-        return bin.is_file();
+        return bin.is_file().then(|| bin.to_path_buf());
     }
-    std::env::var_os("PATH")
-        .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(bin).is_file()))
+    std::env::split_paths(path_var?)
+        .map(|dir| dir.join(bin))
+        .find(|candidate| candidate.is_file())
+}
+
+/// `bin --version`.
+fn version_line(bin: &Path) -> CommandLine {
+    CommandLine::new(bin, &["--version"])
+}
+
+/// The first line of a program's output, trimmed.
+fn first_line(output: &[u8]) -> String {
+    String::from_utf8_lossy(output)
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
 }
 
 /// Alacritty running [`SHELL`], cursor blink off, optionally maximized.
@@ -509,6 +556,56 @@ Num       RefCount Protocol Flags    Type St Inode Path
         assert!(socket_listed(table, "latency-probe-7-0"));
         assert!(!socket_listed(table, "latency-probe-7"));
         assert!(!socket_listed(table, "run/user/1000/bus"));
+    }
+
+    #[test]
+    fn program_resolves_by_path_or_on_path_var() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("alacritty");
+        std::fs::write(&bin, b"").unwrap();
+        let path_var = std::env::join_paths([Path::new("/nonexistent"), dir.path()]).unwrap();
+        // A bare name is looked up on PATH, first match wins.
+        assert_eq!(
+            resolve_program(Path::new("alacritty"), Some(&path_var)),
+            Some(bin.clone())
+        );
+        assert_eq!(resolve_program(Path::new("alacritty"), None), None);
+        assert_eq!(resolve_program(Path::new("nope"), Some(&path_var)), None);
+        // A path is taken as is, if the file exists.
+        assert_eq!(resolve_program(&bin, None), Some(bin.clone()));
+        assert_eq!(resolve_program(&dir.path().join("nope"), None), None);
+    }
+
+    #[test]
+    fn version_is_asked_with_dash_dash_version() {
+        assert_eq!(
+            strings(&version_line(Path::new("/b/alacritty"))),
+            ["/b/alacritty", "--version"]
+        );
+    }
+
+    #[test]
+    fn version_output_is_its_first_line() {
+        assert_eq!(
+            first_line(b"alacritty 0.15.1 (abc)\nmore\n"),
+            "alacritty 0.15.1 (abc)"
+        );
+        assert_eq!(first_line(b"  x 1  "), "x 1");
+        assert_eq!(first_line(b""), "");
+    }
+
+    #[test]
+    fn only_alacritty_identifies_its_binary() {
+        let root = Path::new("/repo");
+        assert_eq!(Target::parse("spike", root).identify(), None);
+        assert_eq!(Target::parse("foot", root).identify(), None);
+        let missing = Target::Alacritty {
+            bin: PathBuf::from("/nonexistent/alacritty"),
+        };
+        assert_eq!(
+            missing.identify().as_deref(),
+            Some("alacritty binary: /nonexistent/alacritty (not found)")
+        );
     }
 
     fn sleeper() -> Child {

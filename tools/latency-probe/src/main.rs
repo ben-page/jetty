@@ -222,6 +222,7 @@ fn run(args: &RunArgs) -> anyhow::Result<ExitCode> {
         (None, None) => anyhow::bail!("give --target or --cmd"),
     };
     target.check()?;
+    print_identity(&target);
     note_rounding("--samples", args.samples);
 
     let cancel = Arc::new(AtomicBool::new(false));
@@ -258,6 +259,10 @@ fn compare(args: &CompareArgs) -> anyhow::Result<ExitCode> {
     let (a, b) = (Target::parse(&args.a, &root), Target::parse(&args.b, &root));
     a.check()?;
     b.check()?;
+    print_identity(&a);
+    if b != a {
+        print_identity(&b);
+    }
     note_rounding("--samples-per-block", args.samples_per_block);
 
     let cancel = Arc::new(AtomicBool::new(false));
@@ -315,6 +320,13 @@ fn compare(args: &CompareArgs) -> anyhow::Result<ExitCode> {
 fn cancelled() -> ExitCode {
     println!("cancelled");
     ExitCode::from(EXIT_CANCELLED)
+}
+
+/// Which Alacritty build runs, if the target is the Alacritty preset.
+fn print_identity(target: &Target) {
+    if let Some(identity) = target.identify() {
+        println!("{identity}");
+    }
 }
 
 fn note_rounding(flag: &str, n: u32) {

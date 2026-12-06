@@ -124,6 +124,7 @@ fn live_gate_spike_vs_alacritty() -> anyhow::Result<()> {
     let spike = Target::preset("spike", &root).context("no spike preset")?;
     alacritty.check()?;
     spike.check()?;
+    println!("{}", alacritty.identify().unwrap_or_default());
 
     // Capture first, so the share dialog appears before any window takes focus.
     let mut capture = PortalCapture::open().context("opening the screencast")?;
@@ -170,6 +171,7 @@ fn live_alacritty_is_plausible() -> anyhow::Result<()> {
     let refresh_hz = refresh_hz()?;
     let alacritty = Target::preset("alacritty", &repo_root()?).context("no alacritty preset")?;
     alacritty.check()?;
+    println!("{}", alacritty.identify().unwrap_or_default());
 
     let mut capture = PortalCapture::open().context("opening the screencast")?;
     warn_on_refresh_mismatch(&capture, refresh_hz);
