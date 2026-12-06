@@ -1,0 +1,463 @@
+//! The Jetty window as an eframe app: one window showing one workspace.
+//!
+//! # Frame loop
+//! Each frame the app drains the server's messages (workspace views, screen
+//! updates, Recently closed, busy flags), applies screen updates to its
+//! [`TermView`]s in place, routes keyboard and mouse input, draws the chrome
+//! (menu bar, banner, tab bar) and the panes, prepares the visible grids
+//! with `jetty-render`, and then acknowledges every applied update with
+//! `FrameDone`. Pane sizes go out as `Resize` (at most one per terminal per
+//! frame); the display's refresh rate goes out as `Pace`.
+//!
+//! Nothing here waits on the socket: [`Connection`] queues outgoing messages
+//! and its reader thread wakes the UI with a repaint request. Connecting (and
+//! restarting the server) runs on a short-lived background thread.
+//!
+//! Submodules: `session` (connection lifecycle and server messages),
+//! `commands` (shortcuts, menu commands, dialogs), `pointer` (mouse, wheel,
+//! separator drags), `view` (chrome and panes).
+
+mod commands;
+mod pointer;
+mod session;
+mod view;
+
+use std::collections::HashMap;
+use std::io;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use crossbeam_channel::{Receiver, unbounded};
+use egui::Event;
+use jetty_config::{Action, Chord, ConfigError, Settings, TabStyle, Watcher};
+use jetty_protocol::{ClientMsg, ServerMsg, SessionView, TabId, TerminalId, WorkspaceView};
+use jetty_render::pipeline::{RenderResources, RenderShared};
+
+use crate::conn::{ConnState, Connection, SocketTransport, UiError};
+use crate::input_router::{ClickCounter, KeyRouter, WheelAccum};
+use crate::panes::{RatioOverrides, Separator};
+use crate::selection::Selection;
+use crate::term_view::{ResizeTracker, TermView};
+
+/// Starts the server (in the background) so the client can connect.
+pub type StartServer = Arc<dyn Fn() -> io::Result<()> + Send + Sync>;
+
+/// Saves a screenshot (debug option `--screenshot`).
+pub struct Screenshot {
+    /// How long after start to take it.
+    pub after: Duration,
+    /// Called with the image on eframe's thread; the window closes afterwards.
+    pub save: Box<dyn FnOnce(&egui::ColorImage) + Send>,
+}
+
+/// What the composition root hands the app.
+pub struct AppOptions {
+    /// The config file, watched for changes.
+    pub settings_path: PathBuf,
+    /// The settings loaded at start.
+    pub settings: Settings,
+    /// Starts the server when none is running.
+    pub start_server: StartServer,
+    /// Take a screenshot and close (debugging and GUI checks).
+    pub screenshot: Option<Screenshot>,
+    /// Shortcut actions to run once the first screen arrives (debugging and
+    /// GUI checks).
+    pub debug_actions: Vec<Action>,
+}
+
+/// Window options the app relies on: the wgpu renderer, and egui's
+/// clipboard shortcuts turned off so Ctrl+C, Ctrl+V and Ctrl+X reach the
+/// shell as keys (copy and paste are Ctrl+Shift+C/V, see `KeyRouter`).
+#[must_use]
+pub fn native_options() -> eframe::NativeOptions {
+    eframe::NativeOptions {
+        renderer: eframe::Renderer::Wgpu,
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([960.0, 600.0])
+            .with_min_inner_size([240.0, 160.0])
+            .with_title("Jetty")
+            .with_app_id(jetty_platform::APP_ID),
+        clipboard_shortcuts: false,
+        ..Default::default()
+    }
+}
+
+/// Why the app could not start.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum AppError {
+    /// eframe was not started with the wgpu renderer.
+    #[error("the wgpu renderer is required")]
+    NoWgpu,
+}
+
+/// How long a notice stays up.
+const NOTICE_TIME: Duration = Duration::from_secs(6);
+/// Refresh rate assumed when the monitor does not report one.
+const DEFAULT_HZ: f32 = 60.0;
+
+/// The connection's lifecycle as the app sees it.
+enum Link {
+    /// A background thread is connecting (and starting the server if needed).
+    Connecting(Receiver<Result<Connection<SocketTransport>, UiError>>),
+    /// Connected (the handshake may still be in progress).
+    Live(Connection<SocketTransport>),
+    /// Connecting failed.
+    Failed(String),
+}
+
+/// A modal dialog.
+enum Dialog {
+    /// Asks before closing something with a program still running.
+    Confirm {
+        /// The question.
+        text: String,
+        /// Sent if the user confirms.
+        then: Vec<ClientMsg>,
+    },
+    /// Renames a tab.
+    Rename {
+        /// The tab.
+        tab: TabId,
+        /// The text being edited.
+        text: String,
+    },
+}
+
+/// What the renderer must pick up the next time it is locked.
+#[derive(Default)]
+struct RenderChanges {
+    colors: bool,
+    font: bool,
+}
+
+/// Pane geometry of the active tab, recomputed only when the layout or the
+/// window area changes.
+struct Geometry {
+    /// The area the layout fills.
+    area: egui::Rect,
+    /// `(terminal, grid rect snapped to pixels, whole pane rect)`.
+    panes: Vec<(TerminalId, egui::Rect, egui::Rect)>,
+    /// Split separators.
+    seps: Vec<Separator>,
+    valid: bool,
+}
+
+impl Default for Geometry {
+    fn default() -> Self {
+        Self {
+            area: egui::Rect::NOTHING,
+            panes: Vec::new(),
+            seps: Vec::new(),
+            valid: false,
+        }
+    }
+}
+
+/// A mouse button held down and reported to a terminal.
+#[derive(Clone, Copy)]
+struct ReportedPress {
+    term: TerminalId,
+    button: u8,
+}
+
+/// Progress of the `--screenshot` debug option.
+struct ShotState {
+    /// Still to be taken.
+    plan: Option<Screenshot>,
+    /// Requested and not saved yet.
+    in_flight: bool,
+    /// Set by the screenshot callback once the image is saved.
+    done: Arc<AtomicBool>,
+    started: Instant,
+}
+
+/// The Jetty client window.
+pub struct ClientApp {
+    ctx: egui::Context,
+    start_server: StartServer,
+    link: Link,
+
+    settings: Settings,
+    bindings: Vec<(Chord, Action)>,
+    _watcher: Option<Watcher>,
+    settings_rx: Receiver<Result<Settings, ConfigError>>,
+    tab_style: TabStyle,
+    font_px: f32,
+    ppp: f32,
+    /// Cell size in physical pixels, from the renderer.
+    cell_px: (f32, f32),
+    render_changes: RenderChanges,
+
+    ws: Option<WorkspaceView>,
+    /// The active tab's layout as a core layout (ratio overrides applied).
+    active_layout: Option<jetty_core::Layout>,
+    focused: Option<TerminalId>,
+    terms: HashMap<TerminalId, TermView>,
+    closed: Vec<SessionView>,
+    busy: HashMap<TerminalId, bool>,
+    ratios: RatioOverrides,
+    geom: Geometry,
+    resizes: ResizeTracker,
+    /// Update sequence numbers applied this frame, acknowledged after drawing.
+    seqs: Vec<u64>,
+    /// Terminals whose GPU state should be dropped.
+    removed: Vec<TerminalId>,
+    sent_hz: Option<f32>,
+
+    inbox: Vec<ServerMsg>,
+    events: Vec<Event>,
+    keys: KeyRouter,
+    selection: Option<Selection>,
+    /// The terminal a selection drag is in.
+    sel_drag: Option<TerminalId>,
+    clicks: ClickCounter,
+    reported: Option<ReportedPress>,
+    last_report_cell: Option<(u16, u16)>,
+    wheel: WheelAccum,
+    sep_drag: Option<Separator>,
+    pending_paste: Option<TerminalId>,
+    pending_copy: bool,
+
+    dialog: Option<Dialog>,
+    notice: Option<(String, Instant)>,
+    quitting: bool,
+    detached: bool,
+
+    shot: ShotState,
+    debug_actions: Vec<Action>,
+}
+
+impl ClientApp {
+    /// Sets up the renderer, the settings watch and the connection.
+    ///
+    /// # Errors
+    /// [`AppError::NoWgpu`] if eframe runs without wgpu.
+    pub fn new(cc: &eframe::CreationContext<'_>, opts: AppOptions) -> Result<Self, AppError> {
+        let ctx = cc.egui_ctx.clone();
+        // Ctrl+Plus/Minus/0 are font-size shortcuts here, not egui zoom.
+        ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        let rs = cc.wgpu_render_state.as_ref().ok_or(AppError::NoWgpu)?;
+        let ppp = ctx.pixels_per_point();
+        let s = &opts.settings;
+        let shared = RenderShared::new(
+            &rs.device,
+            rs.target_format,
+            &s.font,
+            &s.emoji_font,
+            &s.colors,
+            ppp,
+        );
+        let cell_px = shared.cell_size();
+        rs.renderer
+            .write()
+            .callback_resources
+            .insert(RenderResources::new(shared));
+
+        let bindings = load_bindings(s);
+        let (tx, settings_rx) = unbounded();
+        let wake = ctx.clone();
+        let watcher = jetty_config::watch(&opts.settings_path, move |r| {
+            let _ = tx.send(r);
+            wake.request_repaint();
+        })
+        .inspect_err(|e| tracing::warn!(error = %e, "settings will not reload live"))
+        .ok();
+
+        let link = Link::Connecting(session::spawn_connect(&opts.start_server, &ctx));
+        Ok(Self {
+            start_server: opts.start_server,
+            link,
+            tab_style: s.tabs.style,
+            font_px: s.font.size_px,
+            settings: opts.settings,
+            bindings,
+            _watcher: watcher,
+            settings_rx,
+            ppp,
+            cell_px,
+            render_changes: RenderChanges::default(),
+            ws: None,
+            active_layout: None,
+            focused: None,
+            terms: HashMap::new(),
+            closed: Vec::new(),
+            busy: HashMap::new(),
+            ratios: RatioOverrides::default(),
+            geom: Geometry::default(),
+            resizes: ResizeTracker::default(),
+            seqs: Vec::new(),
+            removed: Vec::new(),
+            sent_hz: None,
+            inbox: Vec::new(),
+            events: Vec::new(),
+            keys: KeyRouter::default(),
+            selection: None,
+            sel_drag: None,
+            clicks: ClickCounter::default(),
+            reported: None,
+            last_report_cell: None,
+            wheel: WheelAccum::default(),
+            sep_drag: None,
+            pending_paste: None,
+            pending_copy: false,
+            dialog: None,
+            notice: None,
+            quitting: false,
+            detached: false,
+            shot: ShotState {
+                plan: opts.screenshot,
+                in_flight: false,
+                done: Arc::new(AtomicBool::new(false)),
+                started: Instant::now(),
+            },
+            debug_actions: opts.debug_actions,
+            ctx,
+        })
+    }
+
+    /// The connection state; `None` while connecting or after a failure.
+    fn conn_state(&self) -> Option<ConnState> {
+        match &self.link {
+            Link::Live(c) => Some(c.state()),
+            _ => None,
+        }
+    }
+
+    /// Queues a message for the server (dropped when not connected).
+    fn send(&self, msg: ClientMsg) {
+        if let Link::Live(c) = &self.link {
+            c.send(msg);
+        }
+    }
+
+    fn show_notice(&mut self, text: impl Into<String>) {
+        self.notice = Some((text.into(), Instant::now()));
+    }
+
+    /// Applies settings changes from the watcher.
+    fn reload_settings(&mut self) {
+        while let Ok(r) = self.settings_rx.try_recv() {
+            match r {
+                Ok(new) => {
+                    if new.colors != self.settings.colors {
+                        self.render_changes.colors = true;
+                    }
+                    if new.font != self.settings.font {
+                        self.font_px = new.font.size_px;
+                        self.render_changes.font = true;
+                    }
+                    if new.emoji_font != self.settings.emoji_font {
+                        self.show_notice("The emoji font setting applies after a restart.");
+                    }
+                    self.bindings = load_bindings(&new);
+                    self.tab_style = new.tabs.style;
+                    self.settings = new;
+                    tracing::info!("settings reloaded");
+                }
+                Err(e) => self.show_notice(format!("Settings not applied: {e}")),
+            }
+        }
+    }
+
+    /// Runs the debug actions once the focused terminal has a screen.
+    fn run_debug_actions(&mut self) {
+        if self.debug_actions.is_empty() {
+            return;
+        }
+        let ready = self
+            .focused
+            .and_then(|t| self.terms.get(&t))
+            .is_some_and(|v| v.grid.rows > 0);
+        if ready {
+            for a in std::mem::take(&mut self.debug_actions) {
+                self.run_action(a);
+            }
+        }
+    }
+
+    fn maybe_screenshot(&mut self) {
+        if self.shot.done.load(Ordering::Acquire) {
+            self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        if self.shot.in_flight {
+            // The capture completes on a later frame; keep frames coming.
+            self.ctx.request_repaint_after(Duration::from_millis(50));
+            return;
+        }
+        let Some(plan) = &self.shot.plan else {
+            return;
+        };
+        let remaining = plan.after.saturating_sub(self.shot.started.elapsed());
+        if !remaining.is_zero() {
+            self.ctx.request_repaint_after(remaining);
+            return;
+        }
+        let Some(plan) = self.shot.plan.take() else {
+            return;
+        };
+        self.shot.in_flight = true;
+        let done = Arc::clone(&self.shot.done);
+        self.ctx
+            .send_viewport_cmd(egui::ViewportCommand::Screenshot(
+                egui::ScreenshotCallback::new(move |img| {
+                    (plan.save)(&img);
+                    done.store(true, Ordering::Release);
+                }),
+            ));
+        self.ctx.request_repaint_after(Duration::from_millis(50));
+    }
+}
+
+impl eframe::App for ClientApp {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_link();
+        if self.conn_state() == Some(ConnState::Closed) {
+            // The server closed this window on purpose (last terminal ended,
+            // or Quit and End Everything): nothing to detach from.
+            self.detached = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        if self.quitting && self.conn_state() != Some(ConnState::Ready) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        if self.shot.plan.is_some() || self.shot.in_flight {
+            // A screenshot run must draw even if the window is not on screen
+            // (eframe skips the ui of hidden windows).
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let frame_start = Instant::now();
+        self.reload_settings();
+        self.drain();
+        if self.conn_state() == Some(ConnState::Ready) {
+            self.pace();
+        }
+        self.run_debug_actions();
+        self.handle_keys();
+        self.chrome(ui);
+        self.central(ui, frame);
+        self.dialogs();
+        self.frame_done(frame_start);
+        self.maybe_screenshot();
+    }
+
+    fn on_exit(&mut self) {
+        if !std::mem::replace(&mut self.detached, true) {
+            self.send(ClientMsg::Detach);
+        }
+    }
+}
+
+/// The configured bindings, or the defaults if the configuration is bad.
+fn load_bindings(s: &Settings) -> Vec<(Chord, Action)> {
+    jetty_config::bindings(&s.keys).unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "bad key bindings; using the defaults");
+        jetty_config::default_bindings()
+    })
+}

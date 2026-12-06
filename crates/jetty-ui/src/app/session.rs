@@ -1,0 +1,185 @@
+//! The connection's lifecycle (background connect, restart) and the
+//! server's messages: workspace views, screen updates, copied text, Recently
+//! closed, busy flags and notices; plus `Pace` and `FrameDone`.
+
+use std::sync::Arc;
+use std::thread;
+use std::time::Instant;
+
+use crossbeam_channel::Receiver;
+use jetty_protocol::{ClientMsg, LayoutNode, ServerMsg, TerminalId, WorkspaceView};
+
+use super::{ClientApp, DEFAULT_HZ, Link, StartServer};
+use crate::conn::{Connection, SocketTransport, UiError, connect_or_start_server};
+
+impl ClientApp {
+    /// Picks up a finished background connect.
+    pub(super) fn poll_link(&mut self) {
+        let Link::Connecting(rx) = &self.link else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(Ok(conn)) => self.link = Link::Live(conn),
+            Ok(Err(e)) => {
+                tracing::warn!(error = %e, "could not connect");
+                self.link = Link::Failed(e.to_string());
+            }
+            Err(crossbeam_channel::TryRecvError::Empty) => {}
+            Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                self.link = Link::Failed("the connect thread ended".into());
+            }
+        }
+    }
+
+    /// Starts the server if needed and connects again, forgetting the old
+    /// session's state.
+    pub(super) fn restart(&mut self) {
+        self.link = Link::Connecting(spawn_connect(&self.start_server, &self.ctx));
+        self.ws = None;
+        self.active_layout = None;
+        self.focused = None;
+        self.removed.extend(self.terms.drain().map(|(t, _)| t));
+        self.closed.clear();
+        self.busy.clear();
+        self.geom.valid = false;
+        self.resizes.clear();
+        self.seqs.clear();
+        self.sent_hz = None;
+        self.selection = None;
+        self.sel_drag = None;
+        self.reported = None;
+        self.sep_drag = None;
+        self.dialog = None;
+        self.quitting = false;
+        self.pending_paste = None;
+        self.pending_copy = false;
+        self.last_report_cell = None;
+    }
+
+    /// Takes the messages that arrived and applies them.
+    pub(super) fn drain(&mut self) {
+        if let Link::Live(c) = &self.link {
+            self.inbox.extend(c.try_iter());
+        }
+        let mut inbox = std::mem::take(&mut self.inbox);
+        for msg in inbox.drain(..) {
+            self.handle(msg);
+        }
+        self.inbox = inbox;
+    }
+
+    fn handle(&mut self, msg: ServerMsg) {
+        match msg {
+            ServerMsg::Workspace(ws) => self.set_workspace(ws),
+            ServerMsg::TermUpdate(u) => {
+                self.terms.entry(u.term).or_default().apply(&u);
+                self.seqs.push(u.seq);
+            }
+            ServerMsg::SelectedText { text } => {
+                if std::mem::take(&mut self.pending_copy) && !text.is_empty() {
+                    self.ctx.copy_text(text);
+                }
+            }
+            ServerMsg::ClosedSessions(list) => self.closed = list,
+            ServerMsg::ForegroundBusy { term, busy } => {
+                self.busy.insert(term, busy);
+            }
+            ServerMsg::Notice { text } => self.show_notice(text),
+            _ => {}
+        }
+    }
+
+    /// Takes a new workspace view: applies the window's ratio overrides,
+    /// forgets terminals that are gone, and follows the server's focus.
+    fn set_workspace(&mut self, mut ws: WorkspaceView) {
+        self.ratios.retain_in(ws.tabs.iter().map(|t| &t.layout));
+        for tab in &mut ws.tabs {
+            self.ratios.apply(&mut tab.layout);
+        }
+        let live = |t: TerminalId| {
+            ws.tabs.iter().any(|tab| {
+                tab.layout
+                    .nodes
+                    .iter()
+                    .any(|n| matches!(n, LayoutNode::Leaf(x) if *x == t))
+            })
+        };
+        let gone: Vec<TerminalId> = self.terms.keys().copied().filter(|t| !live(*t)).collect();
+        for t in gone {
+            self.terms.remove(&t);
+            self.removed.push(t);
+        }
+        self.busy.retain(|t, _| live(*t));
+        self.resizes.retain(live);
+        if self.selection.as_ref().is_some_and(|s| !live(s.term)) {
+            self.selection = None;
+            self.sel_drag = None;
+        }
+        let active = usize::try_from(ws.active_tab).unwrap_or(usize::MAX);
+        let tab = ws.tabs.get(active);
+        self.focused = tab.map(|t| t.focused);
+        self.active_layout = tab.and_then(|t| match t.layout.to_layout() {
+            Ok(l) => Some(l),
+            Err(e) => {
+                tracing::warn!(error = %e, "server sent an invalid layout");
+                None
+            }
+        });
+        self.ws = Some(ws);
+        self.geom.valid = false;
+    }
+
+    /// Re-derives the active layout after a local ratio change.
+    pub(super) fn refresh_active_layout(&mut self) {
+        let Some(ws) = &self.ws else { return };
+        let active = usize::try_from(ws.active_tab).unwrap_or(usize::MAX);
+        self.active_layout = ws.tabs.get(active).and_then(|t| t.layout.to_layout().ok());
+        self.geom.valid = false;
+    }
+
+    /// Sends `Pace` when the display's refresh rate is first known or changes.
+    pub(super) fn pace(&mut self) {
+        let hz = self
+            .ctx
+            .input(|i| i.viewport().monitor_refresh_rate)
+            .filter(|hz| hz.is_finite() && *hz > 0.0)
+            .unwrap_or(DEFAULT_HZ);
+        if self.sent_hz != Some(hz) {
+            self.sent_hz = Some(hz);
+            self.send(ClientMsg::Pace { refresh_hz: hz });
+        }
+    }
+
+    /// Acknowledges every update applied this frame.
+    pub(super) fn frame_done(&mut self, frame_start: Instant) {
+        if self.seqs.is_empty() {
+            return;
+        }
+        let draw_ms = frame_start.elapsed().as_secs_f32() * 1000.0;
+        for seq in std::mem::take(&mut self.seqs) {
+            self.send(ClientMsg::FrameDone { seq, draw_ms });
+        }
+    }
+}
+
+/// Connects (starting the server if needed) on a background thread.
+pub(super) fn spawn_connect(
+    start: &StartServer,
+    ctx: &egui::Context,
+) -> Receiver<Result<Connection<SocketTransport>, UiError>> {
+    let (tx, rx) = crossbeam_channel::bounded(1);
+    let (start, ctx) = (Arc::clone(start), ctx.clone());
+    let spawned = thread::Builder::new().name("jetty-connect".into()).spawn({
+        let tx = tx.clone();
+        move || {
+            let wake = ctx.clone();
+            let r = connect_or_start_server(|| start(), Box::new(move || wake.request_repaint()));
+            let _ = tx.send(r);
+            ctx.request_repaint();
+        }
+    });
+    if let Err(e) = spawned {
+        let _ = tx.send(Err(UiError::Io(e)));
+    }
+    rx
+}

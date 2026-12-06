@@ -1,15 +1,28 @@
-//! Client-side logic of the Jetty window, independent of how it is drawn: the
-//! connection state machine, key and paste encoding, shortcut matching and
-//! the selection model. The egui chrome and the app are built on top of this.
+//! The Jetty client window.
 //!
-//! Nothing here blocks the UI thread on the socket, and nothing here draws.
+//! Pure client logic, tested without a window: the connection state machine
+//! (`conn`), key and paste encoding (`input`), shortcut matching
+//! (`shortcuts`), input routing (`input_router`), the selection model
+//! (`selection`), the client's copy of each terminal's screen (`term_view`),
+//! tab rows (`tabs::tab_rows`) and split separators (`panes`).
+//!
+//! On top of that, the egui chrome (`tabs`, `menus`) and the eframe app
+//! (`app::ClientApp`), which draws grids with `jetty-render`. Nothing here
+//! blocks the UI thread on the socket.
 #![forbid(unsafe_code)]
 
+pub mod app;
 pub mod conn;
 pub mod input;
+pub mod input_router;
+pub mod menus;
+pub mod panes;
 pub mod selection;
 pub mod shortcuts;
+pub mod tabs;
+pub mod term_view;
 
+pub use app::{AppError, AppOptions, ClientApp, Screenshot, StartServer, native_options};
 pub use conn::{
     ConnState, Connection, SocketTransport, Transport, UiError, connect_or_start_server,
 };

@@ -40,9 +40,15 @@ allow = [
 # 0BSD is a public-domain-equivalent permissive license (no attribution
 # requirement), compatible with MIT OR Apache-2.0 distribution. Pulled in
 # transitively by interprocess (ADR-0009).
+# epaint_default_fonts embeds the fonts egui draws its menus and tab bar with
+# (Ubuntu-Light under the Ubuntu Font Licence, Hack and the emoji font under
+# OFL-1.1). Both font licenses allow bundling the fonts in any software; they
+# cover only the font files, not our code. Pulled in by eframe's
+# `default_fonts` feature (jetty-ui, Task 12).
 exceptions = [
     { crate = "doctest-file", allow = ["0BSD"] },
     { crate = "recvmsg", allow = ["0BSD"] },
+    { crate = "epaint_default_fonts", allow = ["OFL-1.1", "Ubuntu-font-1.0"] },
 ]
 
 [bans]

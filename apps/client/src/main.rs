@@ -1,0 +1,191 @@
+//! `jetty`: the composition root of the Jetty client window.
+//!
+//! It loads the settings, decides how to start the server when none is
+//! running, and opens a [`ClientApp`] window. The window attaches to the most
+//! recently detached workspace, or a new one.
+//!
+//! Debugging and GUI-check options:
+//! - `--foreground-server`: if no server is running, start
+//!   `jetty-server --foreground` as a child of this process, so its log goes
+//!   to this terminal.
+//! - `--screenshot FILE MS`: save a PNG of the window `MS` milliseconds after
+//!   start, then close the window (the workspace stays, as with Close Window).
+//! - `--debug-action NAME` (repeatable): run a shortcut action, by its config
+//!   name (`split_right`, `select_all`, ...), once the first screen arrives.
+//!
+//! Log level: `JETTY_LOG` (`error`, `warn`, `info`, `debug`, `trace`; default
+//! `warn`). Terminal content is never logged.
+
+use std::fs::File;
+use std::io::{self, BufWriter};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context, anyhow, bail};
+use jetty_config::Action;
+use jetty_ui::{AppOptions, ClientApp, Screenshot, StartServer, native_options};
+
+const USAGE: &str =
+    "usage: jetty [--foreground-server] [--screenshot FILE MS] [--debug-action NAME]...";
+
+/// Parsed command line.
+#[derive(Default)]
+struct Args {
+    foreground_server: bool,
+    screenshot: Option<(PathBuf, Duration)>,
+    debug_actions: Vec<Action>,
+}
+
+fn parse_args(mut it: impl Iterator<Item = String>) -> anyhow::Result<Args> {
+    let mut args = Args::default();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--foreground-server" => args.foreground_server = true,
+            "--screenshot" => {
+                let file = it.next().context("--screenshot needs FILE MS")?;
+                let ms: u64 = it
+                    .next()
+                    .context("--screenshot needs FILE MS")?
+                    .parse()
+                    .context("--screenshot MS must be a number")?;
+                args.screenshot = Some((file.into(), Duration::from_millis(ms)));
+            }
+            "--debug-action" => {
+                let name = it.next().context("--debug-action needs NAME")?;
+                args.debug_actions.push(name.parse()?);
+            }
+            "-h" | "--help" => {
+                println!("{USAGE}");
+                std::process::exit(0);
+            }
+            other => bail!("unknown argument {other:?}\n{USAGE}"),
+        }
+    }
+    Ok(args)
+}
+
+fn init_tracing() {
+    let level = std::env::var("JETTY_LOG")
+        .ok()
+        .and_then(|v| v.parse::<tracing::Level>().ok())
+        .unwrap_or(tracing::Level::WARN);
+    tracing_subscriber::fmt()
+        .with_max_level(level)
+        .with_writer(std::io::stderr)
+        .with_thread_names(true)
+        .init();
+}
+
+/// `jetty-server` next to this executable if it is there, else from `PATH`.
+fn server_binary() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .map(|p| p.with_file_name("jetty-server"))
+        .filter(|p| p.exists())
+        .unwrap_or_else(|| PathBuf::from("jetty-server"))
+}
+
+/// Starts the server. Normally `jetty-server` puts itself in the background
+/// and returns at once; with `foreground` it runs as our child instead.
+fn start_server(foreground: bool) -> io::Result<()> {
+    let exe = server_binary();
+    if foreground {
+        // Debug only: the child is not waited for while the window is open.
+        Command::new(&exe)
+            .arg("--foreground")
+            .stdin(Stdio::null())
+            .spawn()?;
+        return Ok(());
+    }
+    let status = Command::new(&exe).stdin(Stdio::null()).status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!(
+            "{} exited with {status}",
+            exe.display()
+        )))
+    }
+}
+
+fn save_png(path: &Path, img: &egui::ColorImage) -> anyhow::Result<()> {
+    let [w, h] = img.resolution();
+    let file = BufWriter::new(File::create(path).with_context(|| path.display().to_string())?);
+    let mut enc = png::Encoder::new(file, u32::try_from(w)?, u32::try_from(h)?);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    let mut writer = enc.write_header()?;
+    writer.write_image_data(img.as_raw())?;
+    Ok(())
+}
+
+fn main() -> anyhow::Result<ExitCode> {
+    init_tracing();
+    let args = parse_args(std::env::args().skip(1))?;
+    let settings_path = jetty_platform::config_path();
+    let settings = jetty_config::load(&settings_path).unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "could not load settings; using defaults");
+        jetty_config::Settings::default()
+    });
+    let foreground = args.foreground_server;
+    let start_server: StartServer = Arc::new(move || start_server(foreground));
+    let screenshot = args.screenshot.map(|(path, after)| Screenshot {
+        after,
+        save: Box::new(move |img| match save_png(&path, img) {
+            Ok(()) => tracing::info!(path = %path.display(), "screenshot saved"),
+            Err(e) => tracing::error!(error = %e, "screenshot failed"),
+        }),
+    });
+    let options = AppOptions {
+        settings_path,
+        settings,
+        start_server,
+        screenshot,
+        debug_actions: args.debug_actions,
+    };
+    eframe::run_native(
+        "jetty",
+        native_options(),
+        Box::new(move |cc| Ok(Box::new(ClientApp::new(cc, options)?))),
+    )
+    .map_err(|e| anyhow!("window: {e}"))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(v: &[&str]) -> anyhow::Result<Args> {
+        parse_args(v.iter().map(|s| (*s).to_owned()))
+    }
+
+    #[test]
+    fn parses_debug_options() {
+        let a = parse(&[
+            "--foreground-server",
+            "--screenshot",
+            "out.png",
+            "1500",
+            "--debug-action",
+            "split_right",
+        ])
+        .unwrap();
+        assert!(a.foreground_server);
+        assert_eq!(
+            a.screenshot,
+            Some((PathBuf::from("out.png"), Duration::from_millis(1500)))
+        );
+        assert_eq!(a.debug_actions, vec![Action::SplitRight]);
+    }
+
+    #[test]
+    fn rejects_bad_arguments() {
+        assert!(parse(&["--nope"]).is_err());
+        assert!(parse(&["--screenshot", "x.png"]).is_err());
+        assert!(parse(&["--screenshot", "x.png", "soon"]).is_err());
+        assert!(parse(&["--debug-action", "fly"]).is_err());
+    }
+}

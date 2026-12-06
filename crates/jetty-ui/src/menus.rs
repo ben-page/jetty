@@ -1,0 +1,282 @@
+//! The menu bar (File, Edit, View) and the right-click menus of tabs and
+//! panes (spec §6.3). Menus only report the [`Command`] the user picked; the
+//! app carries it out.
+
+use egui::{Button, Ui};
+use jetty_config::{Action, Chord, TabStyle};
+use jetty_protocol::{SessionId, SessionView, SplitDir, TerminalId};
+
+/// Something the user asked for through a menu, the tab bar or a shortcut.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Command {
+    /// Open a tab (in the focused terminal's folder).
+    NewTab,
+    /// Split a terminal.
+    Split(TerminalId, SplitDir),
+    /// Close a terminal (asks first if a program is running in it).
+    CloseTerminal(TerminalId),
+    /// Detach and close this window; the workspace keeps running.
+    CloseWindow,
+    /// End every terminal and stop the server.
+    QuitAll,
+    /// Copy the selection.
+    Copy,
+    /// Paste the clipboard into a terminal.
+    Paste(TerminalId),
+    /// Select everything in a terminal, scrollback included.
+    SelectAll(TerminalId),
+    /// Font size up.
+    FontBigger,
+    /// Font size down.
+    FontSmaller,
+    /// Font size back to the configured one.
+    FontReset,
+    /// Change how the tab bar handles overflow.
+    SetTabStyle(TabStyle),
+    /// Reopen a recently closed session.
+    ReopenClosed(SessionId),
+    /// Activate the tab at an index.
+    SelectTab(usize),
+    /// Move a tab.
+    MoveTab {
+        /// Current index.
+        from: usize,
+        /// New index.
+        to: usize,
+    },
+    /// Close the tab at an index (asks first if a program is running in it).
+    CloseTab(usize),
+    /// Close every tab but this one.
+    CloseOtherTabs(usize),
+    /// Start renaming the tab at an index.
+    RenameTab(usize),
+}
+
+/// What the menus need to know about the window.
+pub struct MenuContext<'a> {
+    /// The focused terminal, if any.
+    pub focused: Option<TerminalId>,
+    /// Recently closed sessions, newest first.
+    pub closed: &'a [SessionView],
+    /// The current tab style.
+    pub tab_style: TabStyle,
+    /// Whether there is a selection to copy.
+    pub has_selection: bool,
+    /// The shortcut bindings, for the labels.
+    pub bindings: &'a [(Chord, Action)],
+}
+
+/// The window's menu bar. Returns the command picked this frame, if any.
+pub fn menu_bar(ui: &mut Ui, cx: &MenuContext<'_>) -> Option<Command> {
+    let mut picked = None;
+    egui::MenuBar::new().ui(ui, |ui| {
+        ui.menu_button("File", |ui| file_menu(ui, cx, &mut picked));
+        ui.menu_button("Edit", |ui| edit_menu(ui, cx, &mut picked));
+        ui.menu_button("View", |ui| view_menu(ui, cx, &mut picked));
+    });
+    picked
+}
+
+/// A menu item with its shortcut, if `action` has one.
+fn item(
+    ui: &mut Ui,
+    label: &str,
+    action: Option<Action>,
+    cx: &MenuContext<'_>,
+    enabled: bool,
+) -> bool {
+    let shortcut = action
+        .and_then(|a| chord_label(cx.bindings, a))
+        .unwrap_or_default();
+    ui.add_enabled(enabled, Button::new(label).shortcut_text(shortcut))
+        .clicked()
+}
+
+fn file_menu(ui: &mut Ui, cx: &MenuContext<'_>, picked: &mut Option<Command>) {
+    let has_term = cx.focused.is_some();
+    if item(ui, "New Tab", Some(Action::NewTab), cx, true) {
+        *picked = Some(Command::NewTab);
+    }
+    if let Some(t) = cx.focused {
+        if item(ui, "Split Right", Some(Action::SplitRight), cx, true) {
+            *picked = Some(Command::Split(t, SplitDir::Right));
+        }
+        if item(ui, "Split Down", Some(Action::SplitDown), cx, true) {
+            *picked = Some(Command::Split(t, SplitDir::Down));
+        }
+    }
+    ui.menu_button("Recently Closed", |ui| {
+        if cx.closed.is_empty() {
+            ui.add_enabled(false, Button::new("Nothing closed yet"));
+        }
+        for s in cx.closed {
+            if ui.button(session_label(s)).clicked() {
+                *picked = Some(Command::ReopenClosed(s.id));
+            }
+        }
+    });
+    ui.separator();
+    if let Some(t) = cx.focused
+        && item(ui, "Close Pane", Some(Action::ClosePane), cx, has_term)
+    {
+        *picked = Some(Command::CloseTerminal(t));
+    }
+    if item(ui, "Close Window", None, cx, true) {
+        *picked = Some(Command::CloseWindow);
+    }
+    if item(ui, "Quit and End Everything", None, cx, true) {
+        *picked = Some(Command::QuitAll);
+    }
+}
+
+fn edit_menu(ui: &mut Ui, cx: &MenuContext<'_>, picked: &mut Option<Command>) {
+    if item(ui, "Copy", Some(Action::Copy), cx, cx.has_selection) {
+        *picked = Some(Command::Copy);
+    }
+    if let Some(t) = cx.focused {
+        if item(ui, "Paste", Some(Action::Paste), cx, true) {
+            *picked = Some(Command::Paste(t));
+        }
+        if item(ui, "Select All", Some(Action::SelectAll), cx, true) {
+            *picked = Some(Command::SelectAll(t));
+        }
+    }
+}
+
+fn view_menu(ui: &mut Ui, cx: &MenuContext<'_>, picked: &mut Option<Command>) {
+    if item(ui, "Font Bigger", Some(Action::FontBigger), cx, true) {
+        *picked = Some(Command::FontBigger);
+    }
+    if item(ui, "Font Smaller", Some(Action::FontSmaller), cx, true) {
+        *picked = Some(Command::FontSmaller);
+    }
+    if item(ui, "Font Reset", Some(Action::FontReset), cx, true) {
+        *picked = Some(Command::FontReset);
+    }
+    ui.menu_button("Tab Style", |ui| {
+        for (style, label) in [(TabStyle::Wrap, "Wrap"), (TabStyle::Scroll, "Scroll")] {
+            if ui.radio(cx.tab_style == style, label).clicked() {
+                *picked = Some(Command::SetTabStyle(style));
+                ui.close();
+            }
+        }
+    });
+}
+
+/// The right-click menu of a tab.
+pub fn tab_menu(ui: &mut Ui, index: usize, tab_count: usize) -> Option<Command> {
+    let mut picked = None;
+    if ui.button("Close").clicked() {
+        picked = Some(Command::CloseTab(index));
+    }
+    if ui
+        .add_enabled(tab_count > 1, Button::new("Close Others"))
+        .clicked()
+    {
+        picked = Some(Command::CloseOtherTabs(index));
+    }
+    if ui.button("Rename").clicked() {
+        picked = Some(Command::RenameTab(index));
+    }
+    picked
+}
+
+/// The right-click menu of a pane.
+pub fn pane_menu(ui: &mut Ui, term: TerminalId, has_selection: bool) -> Option<Command> {
+    let mut picked = None;
+    if ui.add_enabled(has_selection, Button::new("Copy")).clicked() {
+        picked = Some(Command::Copy);
+    }
+    if ui.button("Paste").clicked() {
+        picked = Some(Command::Paste(term));
+    }
+    ui.separator();
+    if ui.button("Split Right").clicked() {
+        picked = Some(Command::Split(term, SplitDir::Right));
+    }
+    if ui.button("Split Down").clicked() {
+        picked = Some(Command::Split(term, SplitDir::Down));
+    }
+    ui.separator();
+    if ui.button("Close").clicked() {
+        picked = Some(Command::CloseTerminal(term));
+    }
+    picked
+}
+
+/// "title — folder" for a Recently closed entry.
+fn session_label(s: &SessionView) -> String {
+    let title = if s.title.is_empty() {
+        "(untitled)"
+    } else {
+        s.title.as_str()
+    };
+    match &s.cwd {
+        Some(cwd) if !cwd.is_empty() => format!("{title} — {cwd}"),
+        _ => title.to_owned(),
+    }
+}
+
+/// "Ctrl+Shift+T"-style text for the chord bound to `action`.
+#[must_use]
+pub fn chord_label(bindings: &[(Chord, Action)], action: Action) -> Option<String> {
+    let (chord, _) = bindings.iter().find(|(_, a)| *a == action)?;
+    let mut s = String::new();
+    for (on, name) in [
+        (chord.ctrl, "Ctrl+"),
+        (chord.alt, "Alt+"),
+        (chord.shift, "Shift+"),
+    ] {
+        if on {
+            s.push_str(name);
+        }
+    }
+    let key = match chord.key.as_str() {
+        "plus" => "Plus".to_owned(),
+        "minus" => "Minus".to_owned(),
+        "pageup" => "PgUp".to_owned(),
+        "pagedown" => "PgDn".to_owned(),
+        k => {
+            let mut c = k.chars();
+            c.next()
+                .map_or_default(|f| f.to_uppercase().chain(c).collect())
+        }
+    };
+    s.push_str(&key);
+    Some(s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jetty_config::default_bindings;
+
+    #[test]
+    fn chord_labels_read_like_shortcuts() {
+        let b = default_bindings();
+        assert_eq!(
+            chord_label(&b, Action::NewTab).as_deref(),
+            Some("Ctrl+Shift+T")
+        );
+        assert_eq!(
+            chord_label(&b, Action::SplitRight).as_deref(),
+            Some("Alt+Shift+Plus")
+        );
+        assert_eq!(
+            chord_label(&b, Action::ScrollPageUp).as_deref(),
+            Some("Shift+PgUp")
+        );
+        assert_eq!(chord_label(&[], Action::NewTab), None);
+    }
+
+    #[test]
+    fn session_labels_show_the_folder() {
+        let mut s = SessionView::default();
+        s.title = "vim".into();
+        s.cwd = Some("/tmp".into());
+        assert_eq!(session_label(&s), "vim — /tmp");
+        s.cwd = None;
+        s.title.clear();
+        assert_eq!(session_label(&s), "(untitled)");
+    }
+}

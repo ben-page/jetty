@@ -1,0 +1,331 @@
+//! Drawing: the menu bar, the "server stopped" banner, the tab bar, notices,
+//! and the panes (geometry, resizes, grid preparation, paint callbacks,
+//! separators and the focus border).
+
+use egui::{
+    Color32, CornerRadius, EventFilter, Frame, Id, Margin, Sense, Stroke, StrokeKind, Ui, pos2,
+    vec2,
+};
+use jetty_config::Rgb;
+use jetty_core::grid_dims;
+use jetty_protocol::{ClientMsg, MouseMode};
+use jetty_render::pipeline::{RenderResources, TermCallback};
+
+use super::{ClientApp, Link, NOTICE_TIME};
+use crate::conn::ConnState;
+use crate::menus::{Command, MenuContext, menu_bar, pane_menu};
+use crate::panes::{GRAB, separators};
+use crate::tabs::tab_bar;
+use crate::term_view::sel_range;
+
+/// Space between a pane's edge and its grid, in points.
+const PANE_PAD: f32 = 4.0;
+
+/// What the banner shows: text, and whether Restart is offered.
+fn banner(link: &Link) -> Option<(String, bool)> {
+    match link {
+        Link::Connecting(_) => Some(("Connecting to the Jetty server…".into(), false)),
+        Link::Failed(e) => Some((format!("Could not reach the Jetty server: {e}"), true)),
+        Link::Live(c) => match c.state() {
+            ConnState::Connecting => Some(("Connecting to the Jetty server…".into(), false)),
+            ConnState::ServerGone => Some(("The Jetty server stopped.".into(), true)),
+            ConnState::Incompatible { server_version } => Some((
+                format!(
+                    "The running Jetty server (version {server_version}) does not match this \
+                     client (version {}). Quit the old server and restart.",
+                    env!("CARGO_PKG_VERSION")
+                ),
+                false,
+            )),
+            _ => None,
+        },
+    }
+}
+
+fn color(c: Rgb) -> Color32 {
+    Color32::from_rgb(c.0, c.1, c.2)
+}
+
+impl ClientApp {
+    /// The menu bar, the banner, the tab bar and the notice line.
+    pub(super) fn chrome(&mut self, ui: &mut Ui) {
+        let mut picked: Option<Command> = None;
+        egui::Panel::top("jetty-menu").show(ui, |ui| {
+            let cx = MenuContext {
+                focused: self.focused,
+                closed: &self.closed,
+                tab_style: self.tab_style,
+                has_selection: self.selection.is_some(),
+                bindings: &self.bindings,
+            };
+            picked = menu_bar(ui, &cx);
+        });
+
+        if let Some((text, offer_restart)) = banner(&self.link) {
+            let mut restart = false;
+            egui::Panel::top("jetty-banner")
+                .frame(
+                    Frame::new()
+                        .fill(Color32::from_rgb(0x6b, 0x24, 0x24))
+                        .inner_margin(Margin::symmetric(8, 4)),
+                )
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.colored_label(Color32::WHITE, text);
+                        if offer_restart && ui.button("Restart").clicked() {
+                            restart = true;
+                        }
+                    });
+                });
+            if restart {
+                self.restart();
+            }
+        }
+
+        if let Some(ws) = &self.ws {
+            let active = usize::try_from(ws.active_tab).unwrap_or(usize::MAX);
+            egui::Panel::top("jetty-tabs").show(ui, |ui| {
+                ui.add_space(2.0);
+                if let Some(c) = tab_bar(ui, &ws.tabs, active, self.tab_style) {
+                    picked = Some(c);
+                }
+                ui.add_space(2.0);
+            });
+        }
+
+        if let Some((text, at)) = &self.notice {
+            let shown = at.elapsed();
+            if shown < NOTICE_TIME {
+                egui::Panel::bottom("jetty-notice").show(ui, |ui| {
+                    ui.label(text.as_str());
+                });
+                self.ctx
+                    .request_repaint_after(NOTICE_TIME.saturating_sub(shown));
+            } else {
+                self.notice = None;
+            }
+        }
+
+        if let Some(c) = picked {
+            self.run(c);
+        }
+    }
+
+    /// The panes area.
+    pub(super) fn central(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
+        let bg = color(self.settings.colors.background);
+        egui::CentralPanel::default()
+            .frame(Frame::NONE.fill(bg))
+            .show(ui, |ui| self.panes(ui, frame));
+    }
+
+    fn panes(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
+        let area = ui.max_rect();
+        let layer = ui.layer_id();
+        self.hold_keyboard_focus(ui, area);
+
+        let ppp = self.ctx.pixels_per_point();
+        if (ppp - self.ppp).abs() > f32::EPSILON {
+            self.ppp = ppp;
+            self.render_changes.font = true;
+        }
+        let Some(rs) = frame.wgpu_render_state() else {
+            return;
+        };
+        self.apply_render_changes(rs);
+        if !self.geom.valid || self.geom.area != area {
+            self.layout_geometry(area);
+        }
+
+        let picked = self.pane_widgets(ui);
+        self.pointer(layer);
+        self.update_selection_ranges();
+
+        {
+            let mut renderer = rs.renderer.write();
+            let Some(res) = renderer.callback_resources.get_mut::<RenderResources>() else {
+                return;
+            };
+            for t in self.removed.drain(..) {
+                res.remove(t);
+            }
+            for (term, inner, _) in &self.geom.panes {
+                if let Some(v) = self.terms.get_mut(term) {
+                    let px = [inner.width() * ppp, inner.height() * ppp];
+                    res.prepare(*term, &rs.device, &rs.queue, &mut v.grid, px);
+                }
+            }
+        }
+        for (term, inner, _) in &self.geom.panes {
+            if self.terms.contains_key(term) {
+                ui.painter().add(egui_wgpu::Callback::new_paint_callback(
+                    *inner,
+                    TermCallback { term: *term },
+                ));
+            }
+        }
+        self.draw_lines(ui);
+        if let Some(c) = picked {
+            self.run(c);
+        }
+    }
+
+    /// Keeps keyboard focus on the terminal area so egui never moves focus
+    /// with Tab, arrows or Escape (those keys belong to the terminal).
+    fn hold_keyboard_focus(&self, ui: &mut Ui, area: egui::Rect) {
+        let id = Id::unique("jetty-terminal-focus");
+        let resp = ui.interact(area, id, Sense::focusable_noninteractive());
+        if self.dialog.is_some() {
+            return;
+        }
+        if !resp.has_focus() {
+            resp.request_focus();
+        }
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                id,
+                EventFilter {
+                    tab: true,
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    escape: true,
+                },
+            );
+        });
+    }
+
+    /// Applies color, font and scale changes to the renderer.
+    fn apply_render_changes(&mut self, rs: &egui_wgpu::RenderState) {
+        let changes = std::mem::take(&mut self.render_changes);
+        if !changes.colors && !changes.font {
+            return;
+        }
+        let mut renderer = rs.renderer.write();
+        let Some(res) = renderer.callback_resources.get_mut::<RenderResources>() else {
+            return;
+        };
+        if changes.colors {
+            res.shared.set_colors(&self.settings.colors);
+        }
+        if changes.font {
+            let mut font = self.settings.font.clone();
+            font.size_px = self.font_px;
+            res.shared.set_font(&font, self.ppp);
+            self.cell_px = res.shared.cell_size();
+            self.geom.valid = false;
+        }
+    }
+
+    /// Recomputes pane and separator rectangles for `area`.
+    fn layout_geometry(&mut self, area: egui::Rect) {
+        let g = &mut self.geom;
+        g.area = area;
+        g.panes.clear();
+        g.seps.clear();
+        g.valid = true;
+        let Some(layout) = &self.active_layout else {
+            return;
+        };
+        let core = jetty_core::Rect {
+            x: area.left(),
+            y: area.top(),
+            w: area.width(),
+            h: area.height(),
+        };
+        let ppp = self.ppp;
+        let snap = |v: f32| (v * ppp).round() / ppp;
+        for (t, r) in layout.rects(core) {
+            let outer = egui::Rect::from_min_size(pos2(r.x, r.y), vec2(r.w, r.h));
+            let pad = outer.shrink(PANE_PAD);
+            let min = pos2(snap(pad.min.x), snap(pad.min.y));
+            let max = pos2(snap(pad.max.x).max(min.x), snap(pad.max.y).max(min.y));
+            g.panes
+                .push((t.into(), egui::Rect::from_min_max(min, max), outer));
+        }
+        if let Some(ws) = &self.ws {
+            let active = usize::try_from(ws.active_tab).unwrap_or(usize::MAX);
+            if let Some(tab) = ws.tabs.get(active) {
+                g.seps = separators(&tab.layout, core);
+            }
+        }
+    }
+
+    /// Sends resizes for panes whose grid size changed and attaches the pane
+    /// menus. Returns a command picked from a pane menu.
+    fn pane_widgets(&mut self, ui: &mut Ui) -> Option<Command> {
+        let mut picked = None;
+        let shift = ui.input(|i| i.modifiers.shift);
+        for i in 0..self.geom.panes.len() {
+            let (term, inner, outer) = self.geom.panes[i];
+            let px = jetty_core::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: inner.width() * self.ppp,
+                h: inner.height() * self.ppp,
+            };
+            let (cols, rows) = grid_dims(px, self.cell_px.0, self.cell_px.1);
+            if self.resizes.changed(term, (cols, rows)) {
+                self.send(ClientMsg::Resize { term, cols, rows });
+            }
+            let resp = ui.interact(outer, Id::unique(("jetty-pane", term.0)), Sense::CLICK);
+            let reporting = self
+                .terms
+                .get(&term)
+                .is_some_and(|v| v.modes.mouse != MouseMode::Off);
+            if !reporting || shift || resp.context_menu_opened() {
+                let has_selection = self.selection.is_some();
+                resp.context_menu(|ui| {
+                    if let Some(c) = pane_menu(ui, term, has_selection) {
+                        picked = Some(c);
+                    }
+                });
+            }
+        }
+        picked
+    }
+
+    /// Shows the selection in its terminal's grid; clears it elsewhere.
+    fn update_selection_ranges(&mut self) {
+        for (t, v) in &mut self.terms {
+            v.grid.selection = self
+                .selection
+                .as_ref()
+                .filter(|s| s.term == *t)
+                .and_then(|s| sel_range(s, v.display_offset, v.grid.cols, v.grid.rows));
+        }
+    }
+
+    /// The 1 px separators and the focused pane's border.
+    fn draw_lines(&self, ui: &Ui) {
+        let painter = ui.painter();
+        let line = Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color);
+        for s in &self.geom.seps {
+            let (a, b) = match s.dir {
+                jetty_core::SplitDir::Right => {
+                    let x = s.grab.x + GRAB / 2.0;
+                    (pos2(x, s.grab.y), pos2(x, s.grab.y + s.grab.h))
+                }
+                jetty_core::SplitDir::Down => {
+                    let y = s.grab.y + GRAB / 2.0;
+                    (pos2(s.grab.x, y), pos2(s.grab.x + s.grab.w, y))
+                }
+            };
+            painter.line_segment([a, b], line);
+        }
+        if self.geom.panes.len() > 1
+            && let Some((_, _, outer)) = self
+                .geom
+                .panes
+                .iter()
+                .find(|(t, _, _)| Some(*t) == self.focused)
+        {
+            let accent = ui.visuals().selection.bg_fill.gamma_multiply(0.8);
+            painter.rect_stroke(
+                outer.shrink(1.0),
+                CornerRadius::ZERO,
+                Stroke::new(1.0, accent),
+                StrokeKind::Inside,
+            );
+        }
+    }
+}

@@ -1,0 +1,383 @@
+//! Deciding where keyboard and mouse input goes (pure, tested): shortcuts
+//! versus terminal bytes, the wheel routing rule, click counting and pointer
+//! to cell mapping.
+
+use egui::{Event, Key, Modifiers};
+use jetty_config::{Action, Chord};
+use jetty_protocol::{Modes, MouseMode};
+
+/// What one input event turned into.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Routed {
+    /// A shortcut fired.
+    Action(Action),
+    /// Bytes for the focused terminal.
+    Bytes(Vec<u8>),
+    /// Clipboard text arrived (only ever requested by the paste action).
+    Paste(String),
+}
+
+/// Turns egui input events into shortcuts and terminal bytes.
+///
+/// egui reports a key press both as a `Key` event and, for keys that type
+/// something, as a following `Text` event. When the key press was used (a
+/// shortcut fired, or the key was encoded, such as Alt+letter as ESC+letter),
+/// the `Text` that follows it is dropped so nothing is sent twice.
+#[derive(Debug, Default)]
+pub struct KeyRouter {
+    suppress_text: bool,
+}
+
+impl KeyRouter {
+    /// Routes one event. `bindings` are the configured shortcuts; `modes` are
+    /// the focused terminal's modes.
+    pub fn route(
+        &mut self,
+        ev: &Event,
+        bindings: &[(Chord, Action)],
+        modes: &Modes,
+    ) -> Option<Routed> {
+        match ev {
+            Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } => {
+                let routed = route_key(*key, *modifiers, bindings, *modes);
+                self.suppress_text = routed.is_some();
+                routed
+            }
+            Event::Text(t) => {
+                if std::mem::take(&mut self.suppress_text) || t.is_empty() {
+                    None
+                } else {
+                    Some(Routed::Bytes(t.as_bytes().to_vec()))
+                }
+            }
+            Event::Paste(t) => Some(Routed::Paste(t.clone())),
+            // Copy/Cut only arrive when egui's clipboard shortcuts are on; the
+            // app turns them off so Ctrl+C and Ctrl+X reach the shell as keys.
+            _ => None,
+        }
+    }
+}
+
+fn route_key(
+    key: Key,
+    keymods: Modifiers,
+    bindings: &[(Chord, Action)],
+    term: Modes,
+) -> Option<Routed> {
+    if let Some(action) = crate::shortcuts::match_action(bindings, key, keymods) {
+        return Some(Routed::Action(action));
+    }
+    if key == Key::Insert && keymods.shift && !keymods.ctrl && !keymods.alt {
+        return Some(Routed::Action(Action::Paste));
+    }
+    crate::input::key_to_bytes(key, keymods, &term).map(Routed::Bytes)
+}
+
+/// Lines scrolled (or arrow keys sent) per wheel notch.
+pub const LINES_PER_NOTCH: i32 = 3;
+
+/// What a wheel movement over a terminal does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WheelAction {
+    /// Report wheel buttons to the application (`count` notches).
+    Report {
+        /// Toward older lines (wheel up).
+        up: bool,
+        /// Notches.
+        count: u32,
+    },
+    /// Send arrow keys (alternate screen without mouse reporting).
+    Arrows {
+        /// Up arrows.
+        up: bool,
+        /// Number of key presses.
+        count: u32,
+    },
+    /// Scroll the viewport by this many lines (positive: toward older lines).
+    Scroll(i32),
+}
+
+/// The wheel rule: with mouse reporting on and Shift not held, report the
+/// wheel; else on the alternate screen send [`LINES_PER_NOTCH`] arrow keys
+/// per notch; else scroll the scrollback. `notches` > 0 is wheel up. Zero
+/// notches do nothing.
+#[must_use]
+pub fn wheel_action(modes: &Modes, shift: bool, notches: i32) -> Option<WheelAction> {
+    if notches == 0 {
+        return None;
+    }
+    let up = notches > 0;
+    let count = notches.unsigned_abs();
+    Some(if modes.mouse != MouseMode::Off && !shift {
+        WheelAction::Report { up, count }
+    } else if modes.alt_screen {
+        WheelAction::Arrows {
+            up,
+            count: count.saturating_mul(LINES_PER_NOTCH.unsigned_abs()),
+        }
+    } else {
+        WheelAction::Scroll(notches.saturating_mul(LINES_PER_NOTCH))
+    })
+}
+
+/// Accumulates fractional wheel movement (touchpads) into whole notches.
+#[derive(Debug, Default)]
+pub struct WheelAccum(f32);
+
+impl WheelAccum {
+    /// Adds `notches` (fractional) and returns the whole notches now due.
+    pub fn add(&mut self, notches: f32) -> i32 {
+        if !notches.is_finite() {
+            return 0;
+        }
+        self.0 += notches;
+        let whole = self.0.trunc();
+        self.0 -= whole;
+        // Bounded: a frame's wheel movement is a handful of notches.
+        #[allow(clippy::cast_possible_truncation)]
+        let n = whole.clamp(-1000.0, 1000.0) as i32;
+        n
+    }
+}
+
+/// Seconds between presses that still count as one multi-click.
+pub const MULTI_CLICK_SECS: f64 = 0.4;
+
+/// Counts single, double and triple clicks at one cell.
+#[derive(Debug, Default)]
+pub struct ClickCounter {
+    last: Option<(f64, (i32, u16))>,
+    count: u8,
+}
+
+impl ClickCounter {
+    /// Registers a press at `at` (line, column) at time `now` (seconds) and
+    /// returns the click count: 1, 2 or 3 (a fourth click starts over).
+    pub fn press(&mut self, now: f64, at: (i32, u16)) -> u8 {
+        let continues = self
+            .last
+            .is_some_and(|(t, pos)| pos == at && now - t <= MULTI_CLICK_SECS);
+        self.count = if continues && self.count < 3 {
+            self.count + 1
+        } else {
+            1
+        };
+        self.last = Some((now, at));
+        self.count
+    }
+}
+
+/// The cell under a point `rel` (relative to the grid's top-left, in the
+/// same unit as `cell`), clamped to the grid.
+#[must_use]
+pub fn cell_at(rel: (f32, f32), cell: (f32, f32), cols: u16, rows: u16) -> (u16, u16) {
+    let axis = |pos: f32, size: f32, n: u16| -> u16 {
+        if n == 0 || size.is_nan() || size <= 0.0 || !pos.is_finite() {
+            return 0;
+        }
+        let i = (pos / size).floor().clamp(0.0, f32::from(n - 1));
+        // Clamped to 0..n-1 above, so the cast is exact.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let i = i as u16;
+        i
+    };
+    (axis(rel.0, cell.0, cols), axis(rel.1, cell.1, rows))
+}
+
+/// Mouse report modifier bits: 1 Shift, 2 Alt, 4 Ctrl.
+#[must_use]
+pub fn mouse_mods(m: Modifiers) -> u8 {
+    u8::from(m.shift) | (u8::from(m.alt) << 1) | (u8::from(m.ctrl) << 2)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jetty_config::default_bindings;
+
+    fn key(key: Key, modifiers: Modifiers) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    fn text(s: &str) -> Event {
+        Event::Text(s.into())
+    }
+
+    #[allow(clippy::trivially_copy_pass_by_ref)] // mirrors `KeyRouter::route`
+    fn route_all(events: &[Event], modes: &Modes) -> Vec<Routed> {
+        let b = default_bindings();
+        let mut r = KeyRouter::default();
+        events
+            .iter()
+            .filter_map(|e| r.route(e, &b, modes))
+            .collect()
+    }
+
+    #[test]
+    fn plain_text_goes_to_the_terminal() {
+        let got = route_all(
+            &[key(Key::A, Modifiers::NONE), text("a")],
+            &Modes::default(),
+        );
+        assert_eq!(got, vec![Routed::Bytes(b"a".to_vec())]);
+    }
+
+    #[test]
+    fn alt_letter_is_sent_once() {
+        let got = route_all(&[key(Key::A, Modifiers::ALT), text("a")], &Modes::default());
+        assert_eq!(got, vec![Routed::Bytes(b"\x1ba".to_vec())]);
+    }
+
+    #[test]
+    fn a_shortcut_swallows_its_text() {
+        let alt_shift = Modifiers::ALT | Modifiers::SHIFT;
+        let got = route_all(&[key(Key::Plus, alt_shift), text("+")], &Modes::default());
+        assert_eq!(got, vec![Routed::Action(Action::SplitRight)]);
+    }
+
+    #[test]
+    fn suppression_ends_at_the_next_key() {
+        // Enter has no text event; the next key's text must still go through.
+        let got = route_all(
+            &[
+                key(Key::Enter, Modifiers::NONE),
+                key(Key::B, Modifiers::NONE),
+                text("b"),
+            ],
+            &Modes::default(),
+        );
+        assert_eq!(
+            got,
+            vec![Routed::Bytes(b"\r".to_vec()), Routed::Bytes(b"b".to_vec())]
+        );
+    }
+
+    #[test]
+    fn ctrl_c_and_ctrl_v_go_to_the_shell() {
+        let got = route_all(
+            &[key(Key::C, Modifiers::CTRL), key(Key::V, Modifiers::CTRL)],
+            &Modes::default(),
+        );
+        assert_eq!(
+            got,
+            vec![Routed::Bytes(vec![0x03]), Routed::Bytes(vec![0x16])]
+        );
+    }
+
+    #[test]
+    fn paste_binding_and_shift_insert_paste() {
+        let got = route_all(
+            &[
+                key(Key::V, Modifiers::CTRL | Modifiers::SHIFT),
+                key(Key::Insert, Modifiers::SHIFT),
+            ],
+            &Modes::default(),
+        );
+        assert_eq!(
+            got,
+            vec![Routed::Action(Action::Paste), Routed::Action(Action::Paste)]
+        );
+        let got = route_all(&[Event::Paste("hi".into())], &Modes::default());
+        assert_eq!(got, vec![Routed::Paste("hi".into())]);
+    }
+
+    #[test]
+    fn releases_and_clipboard_events_are_ignored() {
+        let release = Event::Key {
+            key: Key::A,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        assert_eq!(
+            route_all(&[release, Event::Copy, Event::Cut], &Modes::default()),
+            Vec::new()
+        );
+    }
+
+    fn modes(mouse: MouseMode, alt_screen: bool) -> Modes {
+        let mut m = Modes::default();
+        m.mouse = mouse;
+        m.alt_screen = alt_screen;
+        m
+    }
+
+    #[test]
+    fn wheel_reports_when_the_app_asks_and_shift_is_up() {
+        let m = modes(MouseMode::Click, true);
+        assert_eq!(
+            wheel_action(&m, false, 2),
+            Some(WheelAction::Report { up: true, count: 2 })
+        );
+        // Shift overrides reporting: alternate screen, so arrow keys.
+        assert_eq!(
+            wheel_action(&m, true, -1),
+            Some(WheelAction::Arrows {
+                up: false,
+                count: 3
+            })
+        );
+    }
+
+    #[test]
+    fn wheel_scrolls_the_scrollback_on_the_main_screen() {
+        let m = modes(MouseMode::Off, false);
+        assert_eq!(wheel_action(&m, false, 1), Some(WheelAction::Scroll(3)));
+        assert_eq!(wheel_action(&m, false, -2), Some(WheelAction::Scroll(-6)));
+        assert_eq!(wheel_action(&m, false, 0), None);
+        let m = modes(MouseMode::Off, true);
+        assert_eq!(
+            wheel_action(&m, false, 1),
+            Some(WheelAction::Arrows { up: true, count: 3 })
+        );
+    }
+
+    #[test]
+    fn wheel_accumulates_fractions() {
+        let mut w = WheelAccum::default();
+        assert_eq!(w.add(0.4), 0);
+        assert_eq!(w.add(0.4), 0);
+        assert_eq!(w.add(0.4), 1);
+        assert_eq!(w.add(-1.5), -1);
+        assert_eq!(w.add(-0.4), 0);
+        assert_eq!(w.add(-0.4), -1);
+    }
+
+    #[test]
+    fn clicks_count_to_three_then_start_over() {
+        let mut c = ClickCounter::default();
+        assert_eq!(c.press(0.0, (1, 1)), 1);
+        assert_eq!(c.press(0.1, (1, 1)), 2);
+        assert_eq!(c.press(0.2, (1, 1)), 3);
+        assert_eq!(c.press(0.3, (1, 1)), 1);
+        // Too slow, or somewhere else: a new single click.
+        assert_eq!(c.press(2.0, (1, 1)), 1);
+        assert_eq!(c.press(2.1, (4, 1)), 1);
+    }
+
+    #[test]
+    fn cell_at_maps_and_clamps() {
+        assert_eq!(cell_at((25.0, 41.0), (10.0, 20.0), 80, 24), (2, 2));
+        assert_eq!(cell_at((-5.0, -5.0), (10.0, 20.0), 80, 24), (0, 0));
+        assert_eq!(cell_at((9999.0, 9999.0), (10.0, 20.0), 80, 24), (79, 23));
+    }
+
+    #[test]
+    fn mouse_mods_bits() {
+        assert_eq!(mouse_mods(Modifiers::NONE), 0);
+        assert_eq!(mouse_mods(Modifiers::SHIFT | Modifiers::CTRL), 5);
+        assert_eq!(mouse_mods(Modifiers::ALT), 2);
+    }
+}
