@@ -1,6 +1,6 @@
 # 0010. Wayland latency probe as the latency gate
 
-- Status: Proposed (becomes Accepted after the owner's first live gate run)
+- Status: Accepted (2026-12-06, after the owner's first live gate run passed)
 - Date: 2026-12-05
 - Deciders: owner, Claude session
 
@@ -30,4 +30,4 @@ Build our own probe, `tools/latency-probe`, and use it as the latency gate.
 - Known limit: a change that happens only in step with typing can't be told apart from the typed text.
 - Plans touching `render`, `ui`, `server`, `protocol`, `term` or `pty` must pass the gate before merge (standards §3). The gate only means something for v1 plans once `apps/client` exists and the probe has a preset for it; that preset must then be B (`LATENCY_TARGET`). Until then it gates the v0 spike.
 - The refresh rate is given by hand (default 60 Hz, lenient on faster monitors). The probe prints the capture's negotiated rate and warns when they differ by more than 5%.
-- When the gate first runs, the results doc is updated and ADR-0002, ADR-0009 and this ADR are flipped to Accepted if it passes.
+- First run (2026-12-06, 120 Hz): the spike's p50 was 11.1 ms against Alacritty's 7.9 ms (Δp50 +3.2 ms, under one frame of 8.3 ms), so the gate passed. ADR-0002 and ADR-0009 were flipped to Accepted for latency; numbers are in the results doc.

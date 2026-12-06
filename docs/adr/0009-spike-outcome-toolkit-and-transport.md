@@ -1,6 +1,6 @@
 # 0009. Spike outcome: keep egui and client/server; latency pending; server core needs profiling
 
-- Status: Accepted for throughput and idle. Toolkit confirmation for **latency is pending** an owner session; this ADR is updated when it runs.
+- Status: Accepted; latency confirmed 2026-12-06 by the latency gate (ADR-0010; results doc)
 - Date: 2026-12-05
 - Deciders: Claude session (per spec §10 exit rules); results in `docs/superpowers/spike/2026-12-v0-results.md`
 

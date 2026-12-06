@@ -30,7 +30,7 @@ Everything runs from `spike/`; see `spike/bench/README.md`.
 | vtebench `scrolling_fullscreen` | ≥80% | 11 ms | 9 ms (122%) | 9 ms (122%) | 8 ms (138%) | ✅ pass |
 | vtebench `scrolling` | ≥80% | 140 ms | 184 ms (**76%**) | 197 ms (**71%**) | 192 ms (**73%**) | ❌ miss in every mode, including headless |
 | Idle CPU (30 s, idle shell) | ~0% | 0.00% | 0.00% | 0.00% (server + client) | — | ✅ pass |
-| Typing latency (keystroke→screen) | within ~1 frame of Alacritty | — | — | — | — | ⏳ **not measured**, needs the owner at the screen |
+| Typing latency (keystroke→screen) | within ~1 frame of Alacritty | 8.0 ms mean, p50 **7.9 ms** (Alacritty 0.17.0, n=200) | p50 **11.1 ms** (spike, n=200); Δp50 **+3.2 ms** | — | — | ✅ pass: Δp50 is under one frame (8.3 ms at 120 Hz); measured by `latency-probe`, 2026-12-06 |
 
 ¹ In socket mode, hyperfine's `--prepare` step starts the server and shell outside the timed region, while in-process mode times the shell spawn. That biases the result slightly (a few ms out of about 1.1 s) in socket mode's favour.
 
@@ -47,7 +47,7 @@ Everything runs from `spike/`; see `spike/bench/README.md`.
 **Toolkit (egui).** Not implicated for throughput or idle.
 - CPU use at idle is **0%**.
 - The whole `App::ui` call has a median of **159–249 µs**. That figure *includes* our `prepare` and *excludes* egui tessellation, the egui-wgpu render pass and present. It is **not** a measure of egui's cost on its own.
-- **Unknown:** the toolkit's effect on **latency** (frame pacing in reactive mode, the present mode on Wayland). That depends on the latency session.
+- **Latency** (measured 2026-12-06, `latency-probe`): the spike's p50 is 11.1 ms against Alacritty's 7.9 ms, a Δp50 of +3.2 ms, within one frame (8.3 ms at 120 Hz). So the toolkit's frame pacing and present mode on Wayland don't break the latency target. See "Typing latency" below for the setup and caveats.
 
 **Server-to-window link.** A small cost on scrolling, nothing measurable elsewhere.
 - In the interleaved rounds, socket mode trails in-process by about 5 points on `scrolling` (71% vs 76%). It is level or ahead on `dense_cells` and `scrolling_fullscreen`.
@@ -94,7 +94,7 @@ Everything runs from `spike/`; see `spike/bench/README.md`.
 ## Decision (§10 exit rules)
 
 1. **Throughput and idle:** the toolkit is **not** the cause of any miss. Continue with **egui** for the chrome plus our own wgpu renderer.
-   - This is **conditional on the latency session.** ADR-0002 stays provisional for latency until Typometer has run (ADR-0009).
+   - Latency is now measured and the decision is **confirmed for latency** too: the spike is within one frame of Alacritty (ADR-0009, ADR-0010).
 2. **The remaining miss is vtebench `scrolling`**, at 71–76%. It shows up **headless too**, so its main cause is the **server terminal core**, not the server-to-window link. The link adds about 5 points.
    - Per §10, keep the client/server architecture. The v1 server-core plan **must first profile** (`perf` on the server during socket scrolling, on a quiet machine) and only then optimize.
    - Likely areas, to be confirmed by profiling:
@@ -106,7 +106,14 @@ Everything runs from `spike/`; see `spike/bench/README.md`.
 
 ## Still open
 
-- **Typing latency:** Typometer **does not work** on KDE Plasma Wayland. Its injected keys never reached the X11 target window, even after the owner approved the permission prompt. The replacement is a Wayland-native probe (`tools/latency-probe`; spec `2026-12-05-latency-probe-design.md`), built on branch `plan/latency-probe`. The internal `key_to_frame_us` is only a partial proxy. It starts when egui handles the key and stops before tessellation, submit and present, so it isn't comparable to Typometer.
+- **Typing latency: measured, PASS.** Typometer does not work on KDE Plasma Wayland (its injected keys never reached the X11 target window), so `tools/latency-probe` (ADR-0010; spec `2026-12-05-latency-probe-design.md`) replaced it. The gate run on 2026-12-06 (`REFRESH_HZ=120 scripts/perf-latency.sh`, KDE Plasma Wayland, eDP-1 2880x1800 at 120 Hz, scale 1.5, interleaved 4 blocks of 50 per target, all calibrations first try, 0 timeouts) gave:
+
+  | Terminal (n=200) | min | p50 | p95 | max | mean | sd |
+  |---|---|---|---|---|---|---|
+  | Alacritty 0.17.0 | 2.8 | 7.9 | 11.8 | 12.5 | 8.0 | 2.6 |
+  | Spike | 5.5 | 11.1 | 14.6 | 18.3 | 11.1 | 2.5 |
+
+  All values are ms. Δp50 = **+3.2 ms**, under one frame (8.3 ms at 120 Hz), so the gate passes. **Scope:** the probe measures key injection to a composited frame received through the portal and PipeWire; it excludes display scan-out and pixel response, which are the same for every terminal. Absolute numbers are not end-to-end. An earlier single-terminal run (`run --target alacritty --samples 100`, 2026-12-05) gave p50 11.5 ms. The same day, two `compare` attempts failed calibration, which led to the calibration retry and clearer error. The internal `key_to_frame_us` remains only a partial proxy.
 - **A quiet-machine rerun** of every benchmark with the `performance` governor (needs sudo), plus a same-session A/B of the `select!` change.
 - **Profiling** of the server core on `scrolling`.
 - **GUI interactive typing and drag-resizing** weren't exercised by the automated checks.

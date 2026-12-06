@@ -87,7 +87,7 @@ A new crate needs a reason that its neighbors can't absorb. Prefer a module insi
   - A consumer depends on the narrowest trait that does its job. For example, the Overview reads a `StatusSource`, not the whole server.
 - **Dependency inversion:**
   - High-level policy (`core`, `server`) depends on traits.
-  - Construction happens only in `apps/*` (composition roots).
+  - Construction happens only in `apps/*` and `tools/*` binaries (composition roots, see §1.2).
   - No global singletons. No `lazy_static` or `OnceLock` holding app state.
 
 ### 1.4 Concurrency and the hot path
@@ -188,4 +188,4 @@ A new crate needs a reason that its neighbors can't absorb. Prefer a module insi
 
 - ~~Async runtime in the server~~ Settled: threads and channels, no tokio (ADR-0011; provisional number, finalised at merge).
 - ~~Wire message shape and postcard~~ Settled: feedback-tuned push protocol, postcard kept (ADR-0012; provisional number). The IPC crate is settled: `interprocess` (ADR-0009).
-- Toolkit confirmation for typing latency: pending the first latency-probe gate run (`scripts/perf-latency.sh`, ADR-0010; ADR-0002, ADR-0009).
+- ~~Toolkit confirmation for typing latency~~: resolved 2026-12-06. The latency gate passed (ADR-0009, ADR-0010; numbers in `docs/superpowers/spike/2026-12-v0-results.md`).

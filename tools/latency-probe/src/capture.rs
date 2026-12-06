@@ -143,8 +143,9 @@ impl PortalCapture {
 
     /// The frame rate the compositor paces the stream by, in Hz, as first
     /// negotiated (the `PipeWire` format's max frame rate, else its fixed
-    /// frame rate); `None` if the compositor didn't say. On `KWin` it is the
-    /// monitor's refresh rate, the rate `--refresh-hz` should match.
+    /// frame rate); `None` if the compositor didn't say. On `KWin` (2026-12) it
+    /// reported the monitor's refresh rate (120 Hz), which is the rate
+    /// `--refresh-hz` should match; other compositors may differ.
     #[must_use]
     pub fn max_framerate_hz(&self) -> Option<f64> {
         self.rate_hz

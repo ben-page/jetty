@@ -293,8 +293,8 @@ pub struct Running { /* children */ } impl Drop for Running // kill + wait all c
   - runs `latency-probe compare alacritty spike --gate --refresh-hz "${REFRESH_HZ:-60}"`;
   - exits with the probe's exit code.
 - [x] **Step 2:** Add `#[ignore] live_gate_spike_vs_alacritty` to `tests/live.rs`. It runs the compare logic as a library call (expose `pub fn compare(...) -> Result<CompareReport, ...>` from `lib.rs`, moving the logic out of `main.rs` if needed) and asserts `!gate_failed(..)`.
-- [ ] **Step 3:** With the owner present, run `scripts/perf-latency.sh` (4 blocks × 50 samples). Record both summaries and Δp50.
-- [ ] **Step 4:** Update the results doc:
+- [x] **Step 3:** With the owner present, run `scripts/perf-latency.sh` (4 blocks × 50 samples). Record both summaries and Δp50.
+- [x] **Step 4:** Update the results doc:
   - fill in the latency row (pass or fail against one frame);
   - update the decision. If it passes, ADR-0002 and ADR-0009 latency are confirmed; flip their status lines.
 - [x] **Step 5:** Write ADR-0010 ("Wayland latency probe as the latency gate"):
@@ -302,7 +302,7 @@ pub struct Running { /* children */ } impl Drop for Running // kill + wait all c
   - decision: the probe design;
   - consequences: a portal approval once per machine; it measures up to compositing; opt-in, not in CI.
 - [x] **Step 6:** Update standards §3 to make the latency gate a required pre-merge check for plans touching `render`, `ui`, `server` or `protocol` (`scripts/perf-latency.sh`). Update the `CLAUDE.md` status.
-- [ ] **Step 7:** Commit `docs: latency gate results, ADR-0010` (plus `test(latency-probe): live gate`). (ADR-0010 and the live gate test are committed; the results commit follows Step 4.)
+- [x] **Step 7:** Commit `docs: latency gate results, ADR-0010` (plus `test(latency-probe): live gate`). (ADR-0010 and the live gate test are committed; the results commit follows Step 4.)
 
 ---
 
@@ -318,14 +318,14 @@ Every change from the plan text made by a controller ruling, in order. Each line
 - **R6, dependencies when first used:** each dependency was added by the task that first uses it, not all in Task 1, so each commit justifies its own. Task 1 also added `/target/` to `.gitignore`.
 - **R7, channels:** `crossbeam-channel` for the capture thread (standards §1.4), where the plan allowed either it or std.
 - **R8, arrival timestamps:** frames are stamped `Instant::now()` on arrival. PipeWire's presentation timestamp is a documented follow-up: the delivery delay is the same for both targets, so comparisons stay fair.
-- **R9, live steps batched:** the owner-present steps (Task 4 Step 6, Task 5 Step 5, Task 6 Step 3) ran together after the code tasks; live runs use Alacritty from `PATH` when the bundled build is absent.
+- **R9, live steps batched:** the owner-present steps ran in two sessions: Task 4 Step 6 and Task 5 Step 5 on 2026-12-05 (the first `compare` attempts failed calibration, FR8), Task 6 Step 3 on 2026-12-06 after the fix wave; live runs use Alacritty from `PATH` when the bundled build is absent.
 - **R10, rebase:** the branch was rebased onto master after Task 1, at the owner's request.
 - **Task 1, malformed frames:** a frame whose stride or data length can't hold its size is treated like a size mismatch (`diff_bbox` gives `None`, `region_differs` gives `true`) instead of panicking.
 - **Task 2, integer percentile rank:** nearest-rank uses integer `div_ceil`, since `ceil(0.95 * 20.0)` is 20 in floating point (rank 19 is right).
 - **Task 3, quiet check:** after the rounds, calibration watches the region for `settle` without typing and fails if it changes. Without it a fixed-position animation that changes first in every round passes as stable. The fake source gained a timer-driven noise mode for the test.
 - **Task 4, `FrameSource` contract:** `next_frame` never returns a frame twice, but `current` may return a copy of the newest frame (old `captured_at`) on an idle screen, as KWin sends no frames while nothing changes.
 - **Task 4, uncapped frame rate:** the EnumFormat offers a variable frame rate (0/1) and a max frame rate range up to 1000/1, instead of a fixed 60/1 that could throttle capture on high-refresh monitors.
-- **Task 5, setup order and targets:** capture opens first, then the keyboard, then the target, then the settle wait (which also covers uinput warm-up), then calibration and sampling. Sample counts round up to even, so no `.` is left behind. Targets disable cursor blink (Alacritty `cursor.style.blinking`, not the plan's key), since a blinking cursor fails the quiet check. Preset binaries are found from `CARGO_MANIFEST_DIR/../..`. Cancel exits 130, errors exit 2. `--blocks` counts blocks per terminal. Children get their own process group (killed with `rustix`).
+- **Task 5, setup order and targets:** capture opens first, then the keyboard, then the target, then the settle wait (which also covers uinput warm-up), then calibration and sampling. Sample counts round up to even, so no `.` is left behind. Targets disable cursor blink (Alacritty's `cursor.style.blinking`; the plan named no key), since a blinking cursor fails the quiet check. Preset binaries are found from `CARGO_MANIFEST_DIR/../..`. Cancel exits 130, errors exit 2. `--blocks` counts blocks per terminal. Children get their own process group (killed with `rustix`).
 - **Task 5, module name:** the orchestration module is `measure.rs` (`MeasureOptions`, `MeasureError`), not `session.rs`, since "session" means something else in ADR-0006.
 - **Task 5, unresponsive target:** sampling stops with `ProbeError::TargetUnresponsive` after 5 timeouts in a row (`ProbeConfig.max_consecutive_timeouts`). A target that crashed or lost focus otherwise got keys for about two minutes.
 - **Task 5, termination signals:** `ctrlc`'s `termination` feature, so SIGTERM and SIGHUP clean up like Ctrl-C.
