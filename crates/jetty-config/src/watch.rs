@@ -1,7 +1,8 @@
 //! Live reload of the config file.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
@@ -13,7 +14,7 @@ const DEBOUNCE: Duration = Duration::from_millis(200);
 /// Keeps the watch alive; dropping it stops watching.
 #[derive(Debug)]
 pub struct Watcher {
-    _inner: RecommendedWatcher,
+    _inner: Arc<Mutex<RecommendedWatcher>>,
 }
 
 /// Watches `path` and calls `on_change` with the reloaded settings (or the
@@ -22,7 +23,9 @@ pub struct Watcher {
 /// The parent directory is watched (editors save via rename) and events are
 /// filtered by file name, so the file may be created after this call. A
 /// missing parent directory is created (`create_dir_all`) so live reload works
-/// on first run. `on_change` runs on the watcher's own thread.
+/// on first run. If `path` is a symlink, the directory of its target is
+/// watched too (and moved when the link is re-pointed), since edits land
+/// there. `on_change` runs on the watcher's own thread.
 ///
 /// # Errors
 /// [`ConfigError::Watch`] if the watch cannot be established.
@@ -43,10 +46,19 @@ pub fn watch(
     };
     std::fs::create_dir_all(&dir).map_err(|e| werr(notify::Error::io(e)))?;
     let (tx, rx) = mpsc::channel::<()>();
+    // The target file's name while the config file is a symlink (else unset).
+    let target_name = Arc::new(Mutex::new(None::<OsString>));
+    let filter_target = Arc::clone(&target_name);
     let mut inner = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         if let Ok(ev) = res
             && !matches!(ev.kind, EventKind::Access(_))
-            && ev.paths.iter().any(|p| p.file_name() == Some(&name))
+            && ev.paths.iter().any(|p| {
+                let n = p.file_name();
+                n == Some(&name)
+                    || filter_target
+                        .lock()
+                        .is_ok_and(|t| n.is_some() && n == t.as_deref())
+            })
         {
             let _ = tx.send(());
         }
@@ -55,7 +67,11 @@ pub fn watch(
     inner
         .watch(&dir, RecursiveMode::NonRecursive)
         .map_err(werr)?;
+    let mut target = Target::default();
+    target.follow(&mut inner, path, &dir, &target_name);
 
+    let inner = Arc::new(Mutex::new(inner));
+    let weak = Arc::downgrade(&inner);
     let path = path.to_owned();
     std::thread::Builder::new()
         .name("jetty-config-watch".to_owned())
@@ -69,11 +85,60 @@ pub fn watch(
                         Err(mpsc::RecvTimeoutError::Disconnected) => return,
                     }
                 }
+                // The link may now point elsewhere: move the target watch.
+                let Some(inner) = weak.upgrade() else { return };
+                if let Ok(mut w) = inner.lock() {
+                    target.follow(&mut *w, &path, &dir, &target_name);
+                }
+                drop(inner);
                 on_change(load(&path));
             }
         })
         .map_err(|e| werr(notify::Error::io(e)))?;
     Ok(Watcher { _inner: inner })
+}
+
+/// The second watch: the directory holding a symlinked config file's target.
+#[derive(Default)]
+struct Target {
+    dir: Option<PathBuf>,
+}
+
+impl Target {
+    /// Re-resolves `path` and moves the second watch to the target's
+    /// directory. A dangling link, or a target in the link's own directory,
+    /// leaves no second watch. Never unwatches `own_dir`.
+    fn follow(
+        &mut self,
+        watcher: &mut impl notify::Watcher,
+        path: &Path,
+        own_dir: &Path,
+        name: &Mutex<Option<OsString>>,
+    ) {
+        let resolved = std::fs::canonicalize(path).ok();
+        let new_dir = resolved
+            .as_deref()
+            .and_then(Path::parent)
+            .filter(|d| std::fs::canonicalize(own_dir).ok().as_deref() != Some(*d))
+            .map(Path::to_owned);
+        if let Ok(mut n) = name.lock() {
+            *n = resolved
+                .as_deref()
+                .and_then(Path::file_name)
+                .map(OsString::from);
+        }
+        if new_dir == self.dir {
+            return;
+        }
+        if let Some(old) = self.dir.take() {
+            let _ = watcher.unwatch(&old);
+        }
+        if let Some(d) = new_dir
+            && watcher.watch(&d, RecursiveMode::NonRecursive).is_ok()
+        {
+            self.dir = Some(d);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -147,6 +212,53 @@ mod tests {
         std::fs::write(dir.path().join("other.toml"), "x = 1\n").unwrap();
         std::fs::write(dir.path().join("config.toml.bak"), "x = 1\n").unwrap();
         // Bounded negative wait: longer than the 200 ms debounce.
+        assert!(rx.recv_timeout(Duration::from_millis(600)).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn watch_follows_a_symlinked_file() {
+        let root = tempfile::tempdir().unwrap();
+        let (a, b) = (root.path().join("A"), root.path().join("B"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        let real = b.join("real.toml");
+        std::fs::write(&real, "scrollback_lines = 1\n").unwrap();
+        let link = a.join("config.toml");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let (_w, rx) = start(&link);
+        save(&real, "scrollback_lines = 11\n");
+        assert_eq!(rx.recv_timeout(WAIT).unwrap().unwrap().scrollback_lines, 11);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn watch_follows_a_retargeted_symlink() {
+        let root = tempfile::tempdir().unwrap();
+        let (a, b, c) = (
+            root.path().join("A"),
+            root.path().join("B"),
+            root.path().join("C"),
+        );
+        for d in [&a, &b, &c] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let (real, other) = (b.join("real.toml"), c.join("other.toml"));
+        std::fs::write(&real, "scrollback_lines = 1\n").unwrap();
+        std::fs::write(&other, "scrollback_lines = 2\n").unwrap();
+        let link = a.join("config.toml");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let (_w, rx) = start(&link);
+
+        let tmp = a.join("config.toml.new");
+        std::os::unix::fs::symlink(&other, &tmp).unwrap();
+        std::fs::rename(&tmp, &link).unwrap();
+        assert_eq!(rx.recv_timeout(WAIT).unwrap().unwrap().scrollback_lines, 2);
+
+        save(&other, "scrollback_lines = 12\n");
+        assert_eq!(rx.recv_timeout(WAIT).unwrap().unwrap().scrollback_lines, 12);
+        // The old target's directory is no longer watched.
+        std::fs::write(&real, "scrollback_lines = 99\n").unwrap();
         assert!(rx.recv_timeout(Duration::from_millis(600)).is_err());
     }
 }
