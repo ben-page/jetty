@@ -254,7 +254,7 @@ impl ClientApp {
     }
 
     /// Closes the tabs whose index passes `which`, asking first if a terminal
-    /// in them is known to be busy (the server reports the active tab's).
+    /// in them is busy (the server reports every terminal of the workspace).
     fn close_tabs(&mut self, which: impl Fn(usize) -> bool, question: &str) {
         let Some(ws) = &self.ws else { return };
         let mut msgs = Vec::new();

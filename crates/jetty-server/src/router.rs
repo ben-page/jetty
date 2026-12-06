@@ -23,7 +23,8 @@ use crate::client::{ClientLink, Outgoing, Shown};
 use crate::damage::{DamageMap, ServerSink};
 use crate::view::{session_views, workspace_view};
 
-/// How often visible terminals are checked for a non-shell foreground process.
+/// How often each attached client's terminals (every tab) are checked for a
+/// non-shell foreground process.
 /// How long a closing client gets to read its last message before the
 /// connection is cut.
 const CLOSE_GRACE: Duration = Duration::from_secs(2);
@@ -343,13 +344,14 @@ impl Router {
         self.poll_busy(w);
     }
 
-    /// Sends `ForegroundBusy` for client `w`'s visible terminals whose state
-    /// changed (or was never sent).
+    /// Sends `ForegroundBusy` for every terminal in client `w`'s workspace
+    /// (all tabs, so closing a background tab can ask first) whose state
+    /// changed or was never sent.
     fn poll_busy(&mut self, w: WindowId) {
         let Some(c) = self.clients.get_mut(&w) else {
             return;
         };
-        for t in &c.visible {
+        for t in &c.terms {
             let Some(h) = self.terms.get(t) else {
                 continue;
             };

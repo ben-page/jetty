@@ -158,6 +158,29 @@ fn foreground_busy_reported_on_change() {
 }
 
 #[test]
+fn busy_reported_for_background_tabs() {
+    let server = TestServer::start();
+    let (mut c, t1) = attach(&server);
+    c.wait_until("initial busy state", |c| c.busy.get(&t1) == Some(&false));
+    c.send(&ClientMsg::NewTab { cwd_from: None });
+    let ws = c.wait_workspace(|w| w.tabs.len() == 2 && w.active_tab == 1);
+    assert!(
+        !active_terms(&ws).contains(&t1),
+        "t1 is in a background tab"
+    );
+    // A program starts in the background tab: closing that tab must ask.
+    c.type_str(t1, "sleep 30\n");
+    c.wait_until("background busy", |c| c.busy.get(&t1) == Some(&true));
+
+    // A reattached window learns about every tab, not just the active one.
+    c.send(&ClientMsg::Detach);
+    c.wait_eof();
+    let mut c2 = server.connect();
+    c2.wait_workspace(|w| w.tabs.len() == 2);
+    c2.wait_until("busy on attach", |c| c.busy.get(&t1) == Some(&true));
+}
+
+#[test]
 fn select_text_returns_the_text() {
     let server = TestServer::start();
     let (mut c, t) = attach(&server);
