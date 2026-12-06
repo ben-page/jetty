@@ -17,9 +17,12 @@ SPIKE_SERVER="$SPIKE_BIN/spike-server"
 JETTY="$ROOT/target/release/jetty"
 JETTY_SERVER="$ROOT/target/release/jetty-server"
 OUT="${OUT:-$ROOT/target/bench-slice}"
-# Grid for Alacritty (the spike client's 900x560 window is 103x28; jetty's 960x600 is 109x28).
+# One grid for all three terminals: the spike client's fixed 900x560 window is 103x28, so
+# Alacritty gets these dimensions and jetty gets `--grid` (JETTY_GRID). Changing them changes
+# only Alacritty and jetty, never the spike.
 COLS="${COLS:-103}"
 ROWS="${ROWS:-28}"
+JETTY_GRID="--grid ${COLS}x${ROWS}"
 
 for f in "$ALACRITTY" "$HYPERFINE" "$DATA" "$VTE_BIN" "$SPIKE_CLIENT" "$SPIKE_SERVER" "$JETTY" "$JETTY_SERVER"; do
   [ -e "$f" ] || { echo "missing: $f (build jetty with 'cargo build --release --workspace')" >&2; exit 1; }
@@ -62,6 +65,7 @@ own_pids() {
     fi
     { tr '\0' '\n' <"$d/environ" | grep -qxF "BENCH_TAG=$BENCH_TAG"; } 2>/dev/null && echo "$pid"
   done
+  return 0 # the last process scanned not matching is not a failure (set -e callers)
 }
 
 # kill_own: TERM everything we started, then KILL what is left after 2 s.
@@ -104,8 +108,12 @@ jetty_config() {
   printf 'shell = ["sh", "-c", "%s"]\n' "${1//\"/\\\"}" >"$JROOT/cfg/jetty/config.toml"
 }
 
-# listening_unix PATTERN: true when /proc/net/unix lists a listening socket whose name ends with it.
-listening_unix() { awk -v p="$1" '$NF ~ p"$" && $6 == "01" { f = 1 } END { exit !f }' /proc/net/unix; }
+# listening_unix PATTERN: true when /proc/net/unix lists a listening socket whose name ends with
+# it: flags (column 4) carry __SO_ACCEPTCON (00010000, set by listen()) and the state (column 6)
+# is unconnected. A socket that is only bound has flags 00000000.
+listening_unix() {
+  awk -v p="$1" '$NF ~ p"$" && $4 == "00010000" && $6 == "01" { f = 1 } END { exit !f }' /proc/net/unix
+}
 
 # Start a background jetty server in the private environment: wait for the previous one to be
 # gone, remove the stale socket file, start, then wait until the socket is really listening.

@@ -28,7 +28,8 @@ measure() { # name pid...  (assumes the processes were just started)
 jetty_config "sleep 60"
 jetty_server_start
 server_pid=$(own_pids jetty-server | head -n1)
-"${JENV[@]}" "$JETTY" >/dev/null 2>&1 &
+# shellcheck disable=SC2086 # JETTY_GRID is two words
+"${JENV[@]}" "$JETTY" $JETTY_GRID >/dev/null 2>&1 &
 client=$!
 sleep 1
 measure jetty "$server_pid" "$client"

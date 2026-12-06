@@ -16,7 +16,7 @@ CASES=(scrolling scrolling_fullscreen dense_cells)
 rm -rf "${OUT:?}/tp" "$OUT"/vte-*.dat
 mkdir -p "$OUT/tp"
 echo "== environment"; env_report
-echo "alacritty grid: ${COLS}x${ROWS}; rounds=$ROUNDS runs/round=$RUNS max-secs=$MAX_SECS"
+echo "grid: ${COLS}x${ROWS} (alacritty dimensions, jetty $JETTY_GRID, spike fixed 103x28); rounds=$ROUNDS runs/round=$RUNS max-secs=$MAX_SECS"
 
 hf() { # name round command [prepare]  (output kept; a failing command prints it and stops)
   local log="$OUT/tp/$1-$2.log" args=(--runs "$RUNS" --warmup 0 --style basic --export-json "$OUT/tp/$1-$2.json" -n "$1")
@@ -43,7 +43,7 @@ for round in $(seq 1 "$ROUNDS"); do
   echo "== round $round: throughput"
   hf alacritty "$round" "timeout 120 $ALACRITTY -o window.dimensions.columns=$COLS -o window.dimensions.lines=$ROWS -e sh -c 'cat $DATA'"
   jetty_config "cat $DATA"
-  hf jetty "$round" "timeout 120 env $JENV_STR $JETTY" "$HERE/bench-server-start.sh"
+  hf jetty "$round" "timeout 120 env $JENV_STR $JETTY $JETTY_GRID" "$HERE/bench-server-start.sh"
   hf spike-socket "$round" "timeout 120 $SPIKE_CLIENT --connect bench-tp-$$ --send '\\n'" \
     "$HERE/bench-spike-start.sh bench-tp-$$ sh -c 'read x; cat $DATA'"
 
@@ -52,10 +52,11 @@ for round in $(seq 1 "$ROUNDS"); do
     a="--max-secs $MAX_SECS -b $VTE_BENCHMARKS/$t"
     run_bounded 120 alacritty "$ALACRITTY" -o "window.dimensions.columns=$COLS" -o "window.dimensions.lines=$ROWS" \
       -e sh -c "$VTE_BIN $a --dat $OUT/vte-alacritty-$t-$round.dat"
-    # jetty: wait for the window to size the grid before the benchmark starts.
+    # jetty: wait for the window to size the grid (--grid) before the benchmark starts.
     jetty_config "sleep 1; $VTE_BIN $a --dat $OUT/vte-jetty-$t-$round.dat"
     jetty_server_start
-    run_bounded 120 jetty "${JENV[@]}" "$JETTY"
+    # shellcheck disable=SC2086 # JETTY_GRID is two words
+    run_bounded 120 jetty "${JENV[@]}" "$JETTY" $JETTY_GRID
     spike_server_start "bench-vte-$$" sh -c "read x; $VTE_BIN $a --dat $OUT/vte-spike-$t-$round.dat"
     run_bounded 120 spike-socket "$SPIKE_CLIENT" --connect "bench-vte-$$" --send '\n'
     for term in alacritty jetty spike; do
