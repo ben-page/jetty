@@ -6,6 +6,8 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/bench-common.sh"
 trap cleanup_common EXIT
+trap 'exit 130' INT TERM
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 ROUNDS="${ROUNDS:-3}"
 RUNS="${RUNS:-2}"
@@ -16,33 +18,49 @@ mkdir -p "$OUT/tp"
 echo "== environment"; env_report
 echo "alacritty grid: ${COLS}x${ROWS}; rounds=$ROUNDS runs/round=$RUNS max-secs=$MAX_SECS"
 
-hf() { # name round command [prepare]
-  local args=(--runs "$RUNS" --warmup 0 --style basic --export-json "$OUT/tp/$1-$2.json" -n "$1")
+hf() { # name round command [prepare]  (output kept; a failing command prints it and stops)
+  local log="$OUT/tp/$1-$2.log" args=(--runs "$RUNS" --warmup 0 --style basic --export-json "$OUT/tp/$1-$2.json" -n "$1")
   [ -n "${4:-}" ] && args+=(--prepare "$4")
-  "$HYPERFINE" "${args[@]}" "$3" >/dev/null
+  if ! "$HYPERFINE" "${args[@]}" "$3" >"$log" 2>&1; then
+    echo "hyperfine failed for $1 (round $2):" >&2
+    cat "$log" >&2
+    exit 1
+  fi
+}
+
+# run_bounded SECS NAME CMD...: run a window to completion; on timeout or failure say so and
+# stop everything we started (a stuck window must not hang or poison the run).
+run_bounded() {
+  local secs=$1 name=$2
+  shift 2
+  if ! timeout "$secs" "$@" >/dev/null 2>&1; then
+    echo "$name failed or timed out (round $round); aborting" >&2
+    exit 1
+  fi
 }
 
 for round in $(seq 1 "$ROUNDS"); do
   echo "== round $round: throughput"
-  hf alacritty "$round" "$ALACRITTY -o window.dimensions.columns=$COLS -o window.dimensions.lines=$ROWS -e sh -c 'cat $DATA'"
+  hf alacritty "$round" "timeout 120 $ALACRITTY -o window.dimensions.columns=$COLS -o window.dimensions.lines=$ROWS -e sh -c 'cat $DATA'"
   jetty_config "cat $DATA"
-  hf jetty "$round" "env $JENV_STR $JETTY" "env $JENV_STR setsid $JETTY_SERVER --foreground >/dev/null 2>&1 & sleep 0.5"
-  hf spike-socket "$round" "$SPIKE_CLIENT --connect bench-tp --send '\\n'" \
-    "setsid $SPIKE_SERVER --socket bench-tp -- sh -c 'read x; cat $DATA' >/dev/null 2>&1 & sleep 0.3"
+  hf jetty "$round" "timeout 120 env $JENV_STR $JETTY" "$HERE/bench-server-start.sh"
+  hf spike-socket "$round" "timeout 120 $SPIKE_CLIENT --connect bench-tp-$$ --send '\\n'" \
+    "$HERE/bench-spike-start.sh bench-tp-$$ sh -c 'read x; cat $DATA'"
 
   for t in "${CASES[@]}"; do
     echo "== round $round: vtebench $t"
     a="--max-secs $MAX_SECS -b $VTE_BENCHMARKS/$t"
-    "$ALACRITTY" -o "window.dimensions.columns=$COLS" -o "window.dimensions.lines=$ROWS" \
-      -e sh -c "$VTE_BIN $a --dat $OUT/vte-alacritty-$t-$round.dat" >/dev/null 2>&1
+    run_bounded 120 alacritty "$ALACRITTY" -o "window.dimensions.columns=$COLS" -o "window.dimensions.lines=$ROWS" \
+      -e sh -c "$VTE_BIN $a --dat $OUT/vte-alacritty-$t-$round.dat"
     # jetty: wait for the window to size the grid before the benchmark starts.
     jetty_config "sleep 1; $VTE_BIN $a --dat $OUT/vte-jetty-$t-$round.dat"
     jetty_server_start
-    timeout 120 "${JENV[@]}" "$JETTY" >/dev/null 2>&1 || echo "jetty exit $?" >&2
-    "$SPIKE_SERVER" --socket bench-vte -- sh -c "read x; $VTE_BIN $a --dat $OUT/vte-spike-$t-$round.dat" >/dev/null 2>&1 &
-    sleep 0.3
-    timeout 120 "$SPIKE_CLIENT" --connect bench-vte --send '\n' >/dev/null 2>&1 || echo "spike exit $?" >&2
-    wait || true
+    run_bounded 120 jetty "${JENV[@]}" "$JETTY"
+    spike_server_start "bench-vte-$$" sh -c "read x; $VTE_BIN $a --dat $OUT/vte-spike-$t-$round.dat"
+    run_bounded 120 spike-socket "$SPIKE_CLIENT" --connect "bench-vte-$$" --send '\n'
+    for term in alacritty jetty spike; do
+      [ -s "$OUT/vte-$term-$t-$round.dat" ] || { echo "missing result $OUT/vte-$term-$t-$round.dat" >&2; exit 1; }
+    done
   done
 done
 

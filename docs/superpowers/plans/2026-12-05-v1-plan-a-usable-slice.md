@@ -655,17 +655,17 @@ scripts/install-desktop.sh     # writes ~/.local/share/applications/jetty.deskto
 
 ## Deviations from this plan
 
-Controller rulings (R1-R44) that changed or clarified the plan, by task. Full text: the SDD ledger.
+Controller rulings R1-R44 (there is no R35) that changed or clarified the plan, by task. Full text: the SDD ledger.
 
 - **Task 1:** R1 crate directories are `crates/jetty-*` (standards §1.2 updated). R37 `cargo deny` ignores RUSTSEC-2026-0192 (ttf-parser unmaintained, via cosmic-text).
-- **Task 2 (execution order):** R2 Task 7 before Task 6 (T6 needs the platform fd helpers).
+- **Execution order (Tasks 6/7):** R2 Task 7 before Task 6 (T6 needs the platform fd helpers).
 - **Task 3:** R5 no `Clock` trait (time passed as arguments). R6 `Model::rename_tab`. R14 recently-closed is a `Vec`, newest first. R15 `IdGen::starting_after` seeds ids past loaded records. R16/R16a lifecycle details (workspace naming, focus after close, active tab after removal, effects of quit). R10 workspaces are `workspace-N`; no layout persistence.
 - **Task 4:** R7 title/cwd/exit travel in full `Workspace` views; `Pace`/`FrameDone` carry pacing. R17 `#[non_exhaustive]` on protocol types. R18/R20 row wire format: one char per cell, zero-width chars separate. R19 protocol depends on core for conversions. R21 `LayoutView` is a flat preorder vec with depth and ratio validation.
 - **Task 5:** R22 `take_damage` fills a caller buffer. R23 colour mapping; OSC 4/10/11, OSC 52 and size requests ignored. R24 `text_between` viewport-relative lines, X10 clamp at 223. R25 synchronized-update deadline handled by the reader.
 - **Tasks 6-7:** R3 no `O_NONBLOCK` on the PTY master; `poll`-based `readable_now`/`poll_readable`. R4 `TerminalIo`/`TerminalSpawner` traits from the spec. R26 prefer `rustix` safe wrappers; R28 `dup_raw_fd` is the one `unsafe` (jetty-platform has crate-local lints). R27 `create_private_file`. R29 single instance via `flock` `ServerLock`. R30/R30b child exit via pidfd, SIGKILL escalation on a one-shot thread. R8 explicit-path variants so tests never mutate env.
 - **Task 8:** R31 `SelectAll` default Ctrl+Shift+A and the key-name set. R32 watcher watches the parent directory, 200 ms debounce.
 - **Task 9:** R9 foreground-busy polled every 500 ms. R33 ADRs 0011/0012 are provisional numbers. R34 `ServerConfig` and sink design. R42 busy covers all terminals of the workspace.
-- **Task 10:** R11 egui/wgpu signatures follow the real 0.38 crates.
+- **Task 10:** R11 egui/wgpu signatures follow the real 0.38 crates. R38 glyph-box bound is 16 cells (256 px floor), at most atlas edge - 2, so 136 px colour-emoji bitmaps are not rejected.
 - **Task 11:** R13 review-focus test locations (T5, T11). R36 `ServerMsg::WindowClosed` and `ConnState::Closed`. R39 xterm key encodings.
 - **Task 12:** R12 owner check not blocking. R40 Ctrl+C/V go to the shell; paste only via Ctrl+Shift+V or Shift+Insert. R41 split ratios are server-owned (`ClientMsg::SetRatio`). R43 the Incompatible banner has no restart action (needs a version-independent shutdown path); its text says how to restart.
 - **Task 13:** R44 benchmark design (private XDG dirs, spike tools from the main checkout, server started in `--prepare`).

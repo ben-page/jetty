@@ -5,6 +5,7 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/bench-common.sh"
 trap cleanup_common EXIT
+trap 'exit 130' INT TERM
 
 cpu_secs() { awk -v hz="$(getconf CLK_TCK)" '{ print ($14 + $15) / hz }' "/proc/$1/stat"; }
 rss_kb() { awk '/VmRSS/ { print $2 }' "/proc/$1/status"; }
@@ -26,14 +27,14 @@ measure() { # name pid...  (assumes the processes were just started)
 
 jetty_config "sleep 60"
 jetty_server_start
-server_pid=$(pgrep -nx jetty-server)
+server_pid=$(own_pids jetty-server | head -n1)
 "${JENV[@]}" "$JETTY" >/dev/null 2>&1 &
 client=$!
 sleep 1
 measure jetty "$server_pid" "$client"
 kill "$client" 2>/dev/null || true
-pkill -x jetty-server || true
-sleep 0.5
+kill "$server_pid" 2>/dev/null || true
+wait_own_gone jetty-server 10
 
 "$ALACRITTY" -o "window.dimensions.columns=$COLS" -o "window.dimensions.lines=$ROWS" -e sh -c 'sleep 60' >/dev/null 2>&1 &
 a=$!

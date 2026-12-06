@@ -31,17 +31,72 @@ if [ -n "${WAYLAND_DISPLAY:-}" ] && [ "${WAYLAND_DISPLAY#/}" = "$WAYLAND_DISPLAY
   export WAYLAND_DISPLAY="$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
 fi
 
-# Private jetty environment: fresh runtime/state/config dirs. The server exits when its last
-# terminal ends, so the same dirs serve every run.
-JROOT="$(mktemp -d)"
-mkdir -p "$JROOT/run" "$JROOT/state" "$JROOT/cfg/jetty"
-chmod 700 "$JROOT/run"
+# Every process this benchmark starts inherits BENCH_TAG, so we can find (and only ever kill)
+# our own processes, including ones started inside hyperfine --prepare or via setsid.
+# Helper scripts invoked by the benchmark inherit JROOT/BENCH_TAG and reuse them.
+export BENCH_TAG="${BENCH_TAG:-jetty-bench-$$-$RANDOM}"
+OWNER_PID="${OWNER_PID:-$$}"
+export OWNER_PID
+if [ -z "${JROOT:-}" ]; then
+  JROOT="$(mktemp -d)"
+  mkdir -p "$JROOT/run" "$JROOT/state" "$JROOT/cfg/jetty"
+  chmod 700 "$JROOT/run"
+fi
+export JROOT
 JENV=(env "XDG_RUNTIME_DIR=$JROOT/run" "XDG_STATE_HOME=$JROOT/state" "XDG_CONFIG_HOME=$JROOT/cfg")
 JENV_STR="XDG_RUNTIME_DIR=$JROOT/run XDG_STATE_HOME=$JROOT/state XDG_CONFIG_HOME=$JROOT/cfg"
+SOCK="$JROOT/run/jetty/server.sock"
+
+# own_pids [COMM]: PIDs of processes carrying our BENCH_TAG (optionally only those named COMM),
+# never this shell or its subshells.
+own_pids() {
+  local d pid comm
+  for d in /proc/[0-9]*; do
+    pid=${d#/proc/}
+    [ "$pid" = "$$" ] || [ "$pid" = "$BASHPID" ] || [ "$pid" = "$OWNER_PID" ] && continue
+    [ -r "$d/environ" ] || continue
+    comm=$(cat "$d/comm" 2>/dev/null) || continue
+    case $comm in tr | grep | cat) continue ;; esac # this scan's own helpers
+    if [ -n "${1:-}" ]; then
+      [ "$comm" = "$1" ] || continue
+    fi
+    { tr '\0' '\n' <"$d/environ" | grep -qxF "BENCH_TAG=$BENCH_TAG"; } 2>/dev/null && echo "$pid"
+  done
+}
+
+# kill_own: TERM everything we started, then KILL what is left after 2 s.
+kill_own() {
+  local pids i
+  pids=$(own_pids) || true
+  [ -z "$pids" ] && return 0
+  # shellcheck disable=SC2086
+  kill $pids 2>/dev/null || true
+  for i in 1 2 3 4 5 6 7 8; do
+    sleep 0.25
+    pids=$(own_pids) || true
+    [ -z "$pids" ] && return 0
+  done
+  # shellcheck disable=SC2086
+  kill -9 $pids 2>/dev/null || true
+}
+
 cleanup_common() {
-  pkill -x jetty-server 2>/dev/null || true
-  pkill -x spike-server 2>/dev/null || true
-  rm -rf "$JROOT"
+  kill_own
+  [ "$OWNER_PID" = "$$" ] && rm -rf "$JROOT"
+  return 0
+}
+
+# wait_own_gone COMM SECS: wait until none of our COMM processes remain (kill them at the deadline).
+wait_own_gone() {
+  local n=$(($2 * 10)) i
+  for i in $(seq 1 "$n"); do
+    [ -z "$(own_pids "$1")" ] && return 0
+    sleep 0.1
+  done
+  echo "warning: our $1 still running after $2 s; killing it" >&2
+  # shellcheck disable=SC2046
+  kill $(own_pids "$1") 2>/dev/null || true
+  sleep 0.5
 }
 
 # jetty_config CMD: make new jetty servers run `sh -c CMD` instead of the login shell.
@@ -49,15 +104,35 @@ jetty_config() {
   printf 'shell = ["sh", "-c", "%s"]\n' "${1//\"/\\\"}" >"$JROOT/cfg/jetty/config.toml"
 }
 
-# Start a background jetty server in the private environment and wait for its socket.
+# listening_unix PATTERN: true when /proc/net/unix lists a listening socket whose name ends with it.
+listening_unix() { awk -v p="$1" '$NF ~ p"$" && $6 == "01" { f = 1 } END { exit !f }' /proc/net/unix; }
+
+# Start a background jetty server in the private environment: wait for the previous one to be
+# gone, remove the stale socket file, start, then wait until the socket is really listening.
 jetty_server_start() {
+  wait_own_gone jetty-server 10
+  rm -f "$SOCK"
   (setsid "${JENV[@]}" "$JETTY_SERVER" --foreground >/dev/null 2>&1 &)
   local i
-  for i in $(seq 1 50); do
-    [ -S "$JROOT/run/jetty/server.sock" ] && return 0
+  for i in $(seq 1 100); do
+    listening_unix "$SOCK" && return 0
     sleep 0.05
   done
-  echo "jetty-server did not come up" >&2
+  echo "jetty-server did not start listening on $SOCK" >&2
+  return 1
+}
+
+# spike_server_start NAME CMD...: start a spike server (abstract socket NAME) and wait until it listens.
+spike_server_start() {
+  local name=$1 i
+  shift
+  wait_own_gone spike-server 10
+  "$SPIKE_SERVER" --socket "$name" -- "$@" >/dev/null 2>&1 &
+  for i in $(seq 1 100); do
+    listening_unix "@$name" && return 0
+    sleep 0.05
+  done
+  echo "spike-server did not start listening on @$name" >&2
   return 1
 }
 
