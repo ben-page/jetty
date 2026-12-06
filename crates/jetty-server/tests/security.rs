@@ -156,27 +156,24 @@ fn attach_dripped_past_the_deadline_is_dropped() {
         },
     )
     .expect("encode");
-    for b in &bytes[..bytes.len() - 1] {
-        // The server drops the connection at its deadline: the write then fails.
+    // One byte every 600 ms, the last byte withheld: the drip runs to about
+    // 3 s, well past the 2 s deadline. Only a deadline over the whole
+    // handshake closes the socket mid-drip; a per-read timeout is reset by
+    // every byte and would stay open until the drip stopped.
+    let mut closed_at = None;
+    for (i, b) in bytes[..bytes.len() - 1].iter().enumerate() {
+        std::thread::sleep(Duration::from_millis(600));
         if std::io::Write::write_all(&mut &s, std::slice::from_ref(b)).is_err() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(700));
-        if started.elapsed() > Duration::from_secs(4) {
+            closed_at = Some(i);
             break;
         }
     }
-    set_read_timeout(&s, Some(LIVENESS)).expect("timeout");
-    let mut reader = FrameReader::new(&s);
-    let mut ended = false;
-    while let Ok(m) = reader.read_msg::<ServerMsg>() {
-        if m.is_none() {
-            ended = true;
-            break;
-        }
-    }
-    assert!(ended, "connection should have ended");
-    assert!(started.elapsed() < Duration::from_secs(8));
+    assert!(
+        closed_at.is_some(),
+        "the server kept a dripping client open past the handshake deadline ({:?})",
+        started.elapsed()
+    );
+    assert!(started.elapsed() >= Duration::from_secs(2));
 }
 
 #[test]
