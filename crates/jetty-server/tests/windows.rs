@@ -6,7 +6,9 @@ mod common;
 
 use std::time::Duration;
 
-use common::{ClientOptions, TestClient, TestServer, active_terms, attach, canonical_tempdir};
+use common::{
+    ClientOptions, TestClient, TestServer, active_terms, attach, canonical_tempdir, leaves,
+};
 use jetty_protocol::{AttachTo, ClientMsg, TabId, WorkspaceId, WorkspaceView};
 
 /// Longer than the server's 300 ms claim window: a drop has resolved by then.
@@ -157,6 +159,35 @@ fn claimed_drop_moves_the_tab_to_the_claiming_window() {
     a.drain_quiet(PAST_CLAIM_WINDOW);
     assert!(a.opened.is_empty(), "no OpenWindow: {:?}", a.opened);
     assert!(a.offers.is_empty(), "the source is not offered its own tab");
+}
+
+#[test]
+fn source_window_cannot_type_into_a_tab_it_gave_away() {
+    let server = TestServer::start();
+    let (mut a, view) = attach_with_two_tabs(&server);
+    let (mut b, _) = attach(&server);
+    let kept = leaves(&view.tabs[0])[0];
+    let moved = leaves(&view.tabs[1])[0];
+    let tab = view.tabs[1].id;
+
+    a.send(&ClientMsg::DropTabOutside { tab });
+    wait_offer(&mut b, tab);
+    b.send(&ClientMsg::ClaimDroppedTab { tab, index: None });
+    b.wait_workspace(|w| w.tabs.len() == 2);
+    a.wait_workspace(|w| w.tabs.len() == 1);
+
+    a.type_str(moved, "echo source-$((40+2))\n");
+    // The router handles a window's messages in order: once a terminal `a`
+    // still owns echoes, its input to the moved terminal was handled.
+    a.type_str(kept, "echo source-kept-$((40+2))\n");
+    a.wait_screen(kept, "source-kept-42");
+    // Sent after that, so the shell would have printed the source's line first.
+    b.type_str(moved, "echo claimer-$((40+2))\n");
+    b.wait_screen(moved, "claimer-42");
+    assert!(
+        !b.screen_text(moved).contains("source-42"),
+        "the source typed into a terminal it no longer shows"
+    );
 }
 
 #[test]

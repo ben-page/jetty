@@ -113,13 +113,16 @@ fn scratch_terminal_is_owned_by_its_window_only() {
     let (mut c, _t) = attach(&server);
     let s = toggle_and_get(&mut c);
 
-    let mut other = server.connect();
-    other.wait_workspace(|w| !w.tabs.is_empty());
+    let (mut other, own) = attach(&server);
     other.send(&ClientMsg::Input {
         term: TerminalId::from(s),
         bytes: b"echo intruder-$((40+2))\n".to_vec(),
     });
-    // Our own marker, sent after the intruder's input, shows it was ignored.
+    // The router handles a window's messages in order: once the intruder's
+    // own terminal echoes, its input to the scratch terminal was handled.
+    other.type_str(own, "echo intruder-own-$((40+2))\n");
+    other.wait_screen(own, "intruder-own-42");
+    // Our own marker, sent after that, shows the intruder's input was ignored.
     c.type_str(s, "echo owner-$((40+2))\n");
     c.wait_screen(s, "owner-42");
     assert!(!c.screen_text(s).contains("intruder-42"));
