@@ -3,6 +3,10 @@
 use std::time::Instant;
 
 /// One captured frame, 4 bytes per pixel (`BGRx` or `RGBx`; only equality matters).
+///
+/// The fields are public, so a frame can be malformed: `stride < width * 4`, or
+/// `data` too short to hold every row. Diffing treats a malformed frame exactly
+/// like a size mismatch (see [`diff_bbox`] and [`region_differs`]); it never panics.
 #[derive(Clone, Debug)]
 pub struct Frame {
     /// Width in pixels.
@@ -18,14 +22,33 @@ pub struct Frame {
 }
 
 impl Frame {
-    /// The pixel bytes of row `y`, excluding stride padding.
-    fn row(&self, y: u32) -> &[u8] {
-        let start = y as usize * self.stride as usize;
-        &self.data[start..start + self.width as usize * 4]
+    /// True if `stride >= width * 4` and `data` holds every row's pixel bytes.
+    fn is_well_formed(&self) -> bool {
+        let row_bytes = u64::from(self.width) * 4;
+        if u64::from(self.stride) < row_bytes {
+            return false;
+        }
+        if self.height == 0 {
+            return true;
+        }
+        let needed = u64::from(self.height - 1) * u64::from(self.stride) + row_bytes;
+        self.data.len() as u64 >= needed
     }
 
-    fn same_size(&self, other: &Frame) -> bool {
-        self.width == other.width && self.height == other.height
+    /// The pixel bytes of row `y`, excluding stride padding (empty if out of range).
+    fn row(&self, y: u32) -> &[u8] {
+        let start = y as usize * self.stride as usize;
+        self.data
+            .get(start..start + self.width as usize * 4)
+            .unwrap_or_default()
+    }
+
+    /// True if both frames are well formed and have identical dimensions.
+    fn comparable(&self, other: &Frame) -> bool {
+        self.width == other.width
+            && self.height == other.height
+            && self.is_well_formed()
+            && other.is_well_formed()
     }
 }
 
@@ -52,10 +75,10 @@ impl Region {
     /// True if the two rectangles share at least one pixel.
     #[must_use]
     pub fn overlaps(&self, other: &Region) -> bool {
-        self.x < other.x + other.w
-            && other.x < self.x + self.w
-            && self.y < other.y + other.h
-            && other.y < self.y + self.h
+        self.x < other.x.saturating_add(other.w)
+            && other.x < self.x.saturating_add(self.w)
+            && self.y < other.y.saturating_add(other.h)
+            && other.y < self.y.saturating_add(self.h)
     }
 
     /// Smallest rectangle containing both.
@@ -74,10 +97,11 @@ impl Region {
     }
 }
 
-/// Bounding box of pixels that differ; `None` if identical or sizes differ.
+/// Bounding box of pixels that differ; `None` if identical, if sizes differ,
+/// or if either frame is malformed (see [`Frame`]). Strides may differ.
 #[must_use]
 pub fn diff_bbox(a: &Frame, b: &Frame) -> Option<Region> {
-    if !a.same_size(b) {
+    if !a.comparable(b) {
         return None;
     }
     let mut bbox: Option<(u32, u32, u32, u32)> = None; // x0, y0, x1, y1 (inclusive)
@@ -106,18 +130,18 @@ pub fn diff_bbox(a: &Frame, b: &Frame) -> Option<Region> {
     })
 }
 
-/// True if any pixel inside `r` differs (sizes must match, else true).
-///
-/// `r` is clamped to the frame bounds.
+/// True if any pixel inside `r` differs. Sizes must match and both frames must
+/// be well formed (see [`Frame`]), else true. `r` is clamped to the frame
+/// bounds, so an empty or fully outside region never differs.
 #[must_use]
 pub fn region_differs(a: &Frame, b: &Frame, r: Region) -> bool {
-    if !a.same_size(b) {
+    if !a.comparable(b) {
         return true;
     }
     let x0 = r.x.min(a.width) as usize * 4;
     let x1 = r.x.saturating_add(r.w).min(a.width) as usize * 4;
     let y1 = r.y.saturating_add(r.h).min(a.height);
-    (r.y.min(a.height)..y1).any(|y| a.row(y)[x0..x1] != b.row(y)[x0..x1])
+    (r.y.min(a.height)..y1).any(|y| a.row(y).get(x0..x1) != b.row(y).get(x0..x1))
 }
 
 #[cfg(test)]
@@ -276,5 +300,172 @@ mod tests {
             }
         );
         assert_eq!(a.area(), 16);
+    }
+
+    #[test]
+    fn malformed_stride_is_treated_as_change() {
+        let a = frame(4, 4, 16, 0);
+        let b = frame(4, 4, 8, 0); // stride < width * 4
+        let r = Region {
+            x: 0,
+            y: 0,
+            w: 4,
+            h: 4,
+        };
+        assert_eq!(diff_bbox(&a, &b), None);
+        assert!(region_differs(&a, &b, r));
+        assert!(region_differs(&b, &a, r));
+    }
+
+    #[test]
+    fn short_data_is_treated_as_change() {
+        let a = frame(4, 4, 16, 0);
+        let mut b = frame(4, 4, 16, 0);
+        b.data.truncate(63);
+        let r = Region {
+            x: 0,
+            y: 0,
+            w: 4,
+            h: 4,
+        };
+        assert_eq!(diff_bbox(&a, &b), None);
+        assert!(region_differs(&a, &b, r));
+        assert!(region_differs(&b, &a, r));
+    }
+
+    #[test]
+    fn last_row_without_trailing_padding_is_well_formed() {
+        let a = frame(4, 4, 32, 0);
+        let mut b = frame(4, 4, 32, 0);
+        b.data.truncate(3 * 32 + 16);
+        assert_eq!(diff_bbox(&a, &b), None);
+        assert!(!region_differs(
+            &a,
+            &b,
+            Region {
+                x: 0,
+                y: 0,
+                w: 4,
+                h: 4
+            }
+        ));
+    }
+
+    #[test]
+    fn region_partly_outside_is_clamped() {
+        let a = frame(8, 8, 32, 0);
+        let mut b = frame(8, 8, 32, 0);
+        set_px(&mut b, 7, 7, 9);
+        assert!(region_differs(
+            &a,
+            &b,
+            Region {
+                x: 6,
+                y: 6,
+                w: 100,
+                h: 100
+            }
+        ));
+        assert!(!region_differs(
+            &a,
+            &b,
+            Region {
+                x: 6,
+                y: 6,
+                w: 1,
+                h: 100
+            }
+        ));
+    }
+
+    #[test]
+    fn region_fully_outside_never_differs() {
+        let a = frame(8, 8, 32, 0);
+        let mut b = frame(8, 8, 32, 0);
+        set_px(&mut b, 7, 7, 9);
+        assert!(!region_differs(
+            &a,
+            &b,
+            Region {
+                x: 8,
+                y: 0,
+                w: 4,
+                h: 4
+            }
+        ));
+        assert!(!region_differs(
+            &a,
+            &b,
+            Region {
+                x: 0,
+                y: 50,
+                w: 4,
+                h: 4
+            }
+        ));
+        assert!(!region_differs(
+            &a,
+            &b,
+            Region {
+                x: u32::MAX,
+                y: u32::MAX,
+                w: u32::MAX,
+                h: u32::MAX
+            }
+        ));
+    }
+
+    #[test]
+    fn zero_size_region_never_differs() {
+        let a = frame(8, 8, 32, 0);
+        let b = frame(8, 8, 32, 5);
+        assert!(!region_differs(
+            &a,
+            &b,
+            Region {
+                x: 2,
+                y: 2,
+                w: 0,
+                h: 3
+            }
+        ));
+        assert!(!region_differs(
+            &a,
+            &b,
+            Region {
+                x: 2,
+                y: 2,
+                w: 3,
+                h: 0
+            }
+        ));
+    }
+
+    #[test]
+    fn same_size_different_stride_compares_equal() {
+        let a = frame(4, 4, 16, 0);
+        let b = frame(4, 4, 32, 0);
+        assert_eq!(diff_bbox(&a, &b), None);
+        assert!(!region_differs(
+            &a,
+            &b,
+            Region {
+                x: 0,
+                y: 0,
+                w: 4,
+                h: 4
+            }
+        ));
+        let mut c = frame(4, 4, 32, 0);
+        set_px(&mut c, 2, 1, 9);
+        assert_eq!(
+            diff_bbox(&a, &c),
+            Some(Region {
+                x: 2,
+                y: 1,
+                w: 1,
+                h: 1
+            })
+        );
     }
 }
