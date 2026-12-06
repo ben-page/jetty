@@ -3,7 +3,9 @@
 use egui::{Id, Key, Modal};
 use jetty_config::Action;
 use jetty_core::FocusDir;
-use jetty_protocol::{ClientMsg, LayoutNode, MAX_TITLE, SplitDir, TabView, TerminalId};
+use jetty_protocol::{
+    ClientMsg, LayoutNode, MAX_TITLE, SplitDir, TabView, TerminalId, WorkspaceView,
+};
 
 use super::{ClientApp, Confirmed, Dialog};
 use crate::input::{PasteError, paste_bytes};
@@ -225,14 +227,21 @@ impl ClientApp {
             }),
             Command::Split(term, dir) => self.send(ClientMsg::Split { term, dir }),
             Command::CloseTerminal(term) => {
+                let ended = self.ws.as_ref().map_or_else(
+                    || Ended {
+                        terms: vec![term],
+                        scratch: None,
+                    },
+                    |ws| pane_close_ends(ws, term),
+                );
                 let msg = ClientMsg::CloseTerminal { term };
-                if self.busy.get(&term).copied().unwrap_or(false) {
-                    self.confirm(
-                        "A program is still running in this pane. Close it?",
-                        vec![msg],
-                    );
-                } else {
-                    self.send(msg);
+                match close_question(
+                    &ended,
+                    |t| self.is_busy(t),
+                    "A program is still running in this pane. Close it?",
+                ) {
+                    Some(q) => self.confirm(q, vec![msg]),
+                    None => self.send(msg),
                 }
             }
             Command::CloseWindow => {
@@ -305,22 +314,31 @@ impl ClientApp {
     }
 
     /// Closes the tabs whose index passes `which`, asking first if a terminal
-    /// in them is busy (the server reports every terminal of the workspace).
+    /// the close ends is busy (the server reports every terminal of the
+    /// workspace, the scratch terminal included).
     fn close_tabs(&mut self, which: impl Fn(usize) -> bool, question: &str) {
         let Some(ws) = &self.ws else { return };
-        let mut msgs = Vec::new();
-        let mut busy = false;
-        for (_, tab) in ws.tabs.iter().enumerate().filter(|(i, _)| which(*i)) {
-            busy |= tab_terms(tab).any(|t| self.busy.get(&t).copied().unwrap_or(false));
-            msgs.push(ClientMsg::CloseTab { tab: tab.id });
-        }
-        if busy {
-            self.confirm(question, msgs);
-        } else {
-            for m in msgs {
-                self.send(m);
+        let ended = tabs_close_ends(ws, &which);
+        let msgs: Vec<_> = ws
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| which(*i))
+            .map(|(_, tab)| ClientMsg::CloseTab { tab: tab.id })
+            .collect();
+        match close_question(&ended, |t| self.is_busy(t), question) {
+            Some(q) => self.confirm(q, msgs),
+            None => {
+                for m in msgs {
+                    self.send(m);
+                }
             }
         }
+    }
+
+    /// Whether the server last reported a program running in `term`.
+    fn is_busy(&self, term: TerminalId) -> bool {
+        self.busy.get(&term).copied().unwrap_or(false)
     }
 
     fn confirm(&mut self, text: &str, then: Vec<ClientMsg>) {
@@ -492,6 +510,70 @@ pub(super) fn wire_index(i: usize) -> u32 {
     u32::try_from(i).unwrap_or(u32::MAX)
 }
 
+/// What a close ends on the server: the closed tabs' (or the pane's)
+/// terminals, and the scratch terminal when the close leaves the workspace
+/// with no tab (the server then ends the window and its scratch terminal).
+#[derive(Debug, PartialEq)]
+pub(super) struct Ended {
+    /// The closed tabs' terminals, or the closed pane.
+    pub terms: Vec<TerminalId>,
+    /// The scratch terminal, if the close ends it too.
+    pub scratch: Option<TerminalId>,
+}
+
+/// What closing the tabs whose index passes `which` ends.
+pub(super) fn tabs_close_ends(ws: &WorkspaceView, which: &dyn Fn(usize) -> bool) -> Ended {
+    let mut terms = Vec::new();
+    let mut closed = 0;
+    for (_, tab) in ws.tabs.iter().enumerate().filter(|(i, _)| which(*i)) {
+        terms.extend(tab_terms(tab));
+        closed += 1;
+    }
+    Ended {
+        terms,
+        scratch: scratch_if(ws, closed > 0 && closed == ws.tabs.len()),
+    }
+}
+
+/// What closing the pane (or scratch terminal) `term` ends.
+pub(super) fn pane_close_ends(ws: &WorkspaceView, term: TerminalId) -> Ended {
+    let last_pane = match ws.tabs.as_slice() {
+        [only] => tab_terms(only).eq([term]),
+        _ => false,
+    };
+    Ended {
+        terms: vec![term],
+        scratch: scratch_if(ws, last_pane),
+    }
+}
+
+/// The workspace's scratch terminal when `empties` (the close leaves no tab).
+fn scratch_if(ws: &WorkspaceView, empties: bool) -> Option<TerminalId> {
+    ws.scratch.as_ref().filter(|_| empties).map(|s| s.term)
+}
+
+/// Asked when a close would end a busy scratch terminal.
+const SCRATCH_BUSY: &str =
+    "A program is still running in the Scratch Terminal. Close the window's last tab and end it?";
+/// Asked when both the closed terminals and the scratch terminal are busy.
+const BOTH_BUSY: &str = "Programs are still running in this tab and in the Scratch Terminal. \
+     Close the window's last tab and end them?";
+
+/// The question a close asks before it runs, or `None` to close at once.
+/// `own` asks about a busy terminal among `ended.terms`.
+pub(super) fn close_question<'q>(
+    ended: &Ended,
+    busy: impl Fn(TerminalId) -> bool,
+    own: &'q str,
+) -> Option<&'q str> {
+    let own_busy = ended.terms.iter().any(|&t| busy(t));
+    match (own_busy, ended.scratch.is_some_and(&busy)) {
+        (_, false) => own_busy.then_some(own),
+        (false, true) => Some(SCRATCH_BUSY),
+        (true, true) => Some(BOTH_BUSY),
+    }
+}
+
 /// The terminal ids of a tab.
 pub(super) fn tab_terms(tab: &TabView) -> impl Iterator<Item = TerminalId> + '_ {
     tab.layout.nodes.iter().filter_map(|n| match n {
@@ -503,6 +585,87 @@ pub(super) fn tab_terms(tab: &TabView) -> impl Iterator<Item = TerminalId> + '_ 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jetty_protocol::ScratchView;
+
+    fn t(n: u64) -> TerminalId {
+        TerminalId::from(n)
+    }
+
+    /// A workspace whose tabs hold these terminals (two terminals split),
+    /// with scratch terminal 99.
+    fn ws(tabs: &[&[u64]]) -> WorkspaceView {
+        let mut ws = WorkspaceView::default();
+        for terms in tabs {
+            let mut tab = TabView::default();
+            if let [a, b] = terms {
+                tab.layout.nodes.push(LayoutNode::Split {
+                    dir: SplitDir::Right,
+                    ratio: 0.5,
+                });
+                tab.layout.nodes.push(LayoutNode::Leaf(t(*a)));
+                tab.layout.nodes.push(LayoutNode::Leaf(t(*b)));
+            } else {
+                tab.layout.nodes.push(LayoutNode::Leaf(t(terms[0])));
+            }
+            ws.tabs.push(tab);
+        }
+        let mut scratch = ScratchView::default();
+        scratch.term = t(99);
+        ws.scratch = Some(scratch);
+        ws
+    }
+
+    #[test]
+    fn closing_the_last_tab_ends_the_scratch_terminal() {
+        let w = ws(&[&[1, 2]]);
+        assert_eq!(
+            tabs_close_ends(&w, &|i| i == 0),
+            Ended {
+                terms: vec![t(1), t(2)],
+                scratch: Some(t(99)),
+            }
+        );
+        let w = ws(&[&[1], &[2]]);
+        assert_eq!(tabs_close_ends(&w, &|i| i == 0).scratch, None);
+        assert_eq!(tabs_close_ends(&w, &|i| i != 1).scratch, None);
+    }
+
+    #[test]
+    fn closing_the_last_pane_ends_the_scratch_terminal() {
+        assert_eq!(
+            pane_close_ends(&ws(&[&[1]]), t(1)),
+            Ended {
+                terms: vec![t(1)],
+                scratch: Some(t(99)),
+            }
+        );
+        assert_eq!(pane_close_ends(&ws(&[&[1, 2]]), t(1)).scratch, None);
+        assert_eq!(pane_close_ends(&ws(&[&[1], &[2]]), t(1)).scratch, None);
+        // Closing the scratch terminal itself ends only it.
+        assert_eq!(
+            pane_close_ends(&ws(&[&[1]]), t(99)),
+            Ended {
+                terms: vec![t(99)],
+                scratch: None,
+            }
+        );
+    }
+
+    #[test]
+    fn a_busy_scratch_terminal_the_close_ends_is_asked_about() {
+        let own = "A program is still running in this tab. Close it?";
+        let ended = tabs_close_ends(&ws(&[&[1]]), &|_| true);
+        assert_eq!(close_question(&ended, |_| false, own), None);
+        assert_eq!(close_question(&ended, |x| x == t(1), own), Some(own));
+        assert_eq!(
+            close_question(&ended, |x| x == t(99), own),
+            Some(SCRATCH_BUSY)
+        );
+        assert_eq!(close_question(&ended, |_| true, own), Some(BOTH_BUSY));
+        // A busy scratch terminal the close leaves running asks nothing.
+        let ended = tabs_close_ends(&ws(&[&[1], &[2]]), &|i| i == 0);
+        assert_eq!(close_question(&ended, |x| x == t(99), own), None);
+    }
 
     #[test]
     fn quit_all_always_asks_first() {
