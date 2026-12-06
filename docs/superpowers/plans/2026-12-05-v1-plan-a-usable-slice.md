@@ -619,7 +619,7 @@ impl eframe::App for ClientApp { fn ui(&mut self, ui: &mut egui::Ui, frame: &mut
 
 All code tasks (1-12) are done and `scripts/check.sh` is green. The benchmarks (Task 13 Steps 1-3) could not be run validly: the owner's desktop session was locked (`loginctl show-session` reported `LockedHint=yes` for the whole run, 5+ minutes of polling), and on a locked Wayland session windows receive no frame callbacks. Symptoms: `spike_client` (in-process and socket modes) never repainted and hung until killed (0.03 s CPU in 40 s), while jetty finished `cat` of 100 MB in 1.7 s without painting. Numbers taken in that state would not be comparable, so none are recorded.
 
-**Finding:** jetty's end-to-end run-to-completion works. With `shell = ["sh", "-c", CMD]` in a private `XDG_*` environment, `jetty-server --foreground` plus `jetty` exits by itself when CMD ends (terminal exits, `WindowClosed`, the client exits, the server stops). The jetty window is 960x600 = 109x28 cells; the spike window is 900x560 = 103x28. The grids differ by 6% in columns (a slight handicap for jetty); Alacritty is forced to 103x28 (`COLS`/`ROWS`).
+**Finding:** jetty's end-to-end run-to-completion works. With `shell = ["sh", "-c", CMD]` in a private `XDG_*` environment, `jetty-server --foreground` plus `jetty` exits by itself when CMD ends (terminal exits, `WindowClosed`, the client exits, the server stops). The spike window is 900x560 = 103x28 cells. jetty's default 960x600 window is 109x28, so the scripts run jetty with the hidden `--grid 103x28` option (R50; checked on X11: `stty size` reports `28 103`) and Alacritty with `COLS`/`ROWS` = 103x28: all three use one grid.
 
 **To finish the gate (owner, with the screen unlocked and the windows visible):**
 
@@ -655,13 +655,13 @@ scripts/install-desktop.sh     # writes ~/.local/share/applications/jetty.deskto
 
 ## Deviations from this plan
 
-Controller rulings R1-R44 (there is no R35) that changed or clarified the plan, by task. Full text: the SDD ledger.
+Controller rulings R1-R51 (there is no R35) that changed or clarified the plan, by task. Full text: the SDD ledger.
 
 - **Task 1:** R1 crate directories are `crates/jetty-*` (standards §1.2 updated). R37 `cargo deny` ignores RUSTSEC-2026-0192 (ttf-parser unmaintained, via cosmic-text).
 - **Execution order (Tasks 6/7):** R2 Task 7 before Task 6 (T6 needs the platform fd helpers).
 - **Task 3:** R5 no `Clock` trait (time passed as arguments). R6 `Model::rename_tab`. R14 recently-closed is a `Vec`, newest first. R15 `IdGen::starting_after` seeds ids past loaded records. R16/R16a lifecycle details (workspace naming, focus after close, active tab after removal, effects of quit). R10 workspaces are `workspace-N`; no layout persistence.
 - **Task 4:** R7 title/cwd/exit travel in full `Workspace` views; `Pace`/`FrameDone` carry pacing. R17 `#[non_exhaustive]` on protocol types. R18/R20 row wire format: one char per cell, zero-width chars separate. R19 protocol depends on core for conversions. R21 `LayoutView` is a flat preorder vec with depth and ratio validation.
-- **Task 5:** R22 `take_damage` fills a caller buffer. R23 colour mapping; OSC 4/10/11, OSC 52 and size requests ignored. R24 `text_between` viewport-relative lines, X10 clamp at 223. R25 synchronized-update deadline handled by the reader.
+- **Task 5:** R22 `take_damage` fills a caller buffer. R23 colour mapping; OSC 4/10/11, OSC 52 and size requests ignored. R24 `text_between` viewport-relative lines (superseded by R45: live-relative), X10 clamp at 223. R25 synchronized-update deadline handled by the reader.
 - **Tasks 6-7:** R3 no `O_NONBLOCK` on the PTY master; `poll`-based `readable_now`/`poll_readable`. R4 `TerminalIo`/`TerminalSpawner` traits from the spec. R26 prefer `rustix` safe wrappers; R28 `dup_raw_fd` is the one `unsafe` (jetty-platform has crate-local lints). R27 `create_private_file`. R29 single instance via `flock` `ServerLock`. R30/R30b child exit via pidfd, SIGKILL escalation on a one-shot thread. R8 explicit-path variants so tests never mutate env.
 - **Task 8:** R31 `SelectAll` default Ctrl+Shift+A and the key-name set. R32 watcher watches the parent directory, 200 ms debounce.
 - **Task 9:** R9 foreground-busy polled every 500 ms. R33 ADRs 0011/0012 are provisional numbers. R34 `ServerConfig` and sink design. R42 busy covers all terminals of the workspace.
@@ -669,6 +669,14 @@ Controller rulings R1-R44 (there is no R35) that changed or clarified the plan, 
 - **Task 11:** R13 review-focus test locations (T5, T11). R36 `ServerMsg::WindowClosed` and `ConnState::Closed`. R39 xterm key encodings.
 - **Task 12:** R12 owner check not blocking. R40 Ctrl+C/V go to the shell; paste only via Ctrl+Shift+V or Shift+Insert. R41 split ratios are server-owned (`ClientMsg::SetRatio`). R43 the Incompatible banner has no restart action (needs a version-independent shutdown path); its text says how to restart.
 - **Task 13:** R44 benchmark design (private XDG dirs, spike tools from the main checkout, server started in `--prepare`).
+- **Final review fixes (whole-branch review):**
+  - R45: `SelectText` lines are live-relative (0 = top of the live screen); the server resolves them with its own scroll position. The client clears a selection when an update changes rows it covers, changes `history`, or moves `display_offset` other than toward the user's own scroll.
+  - R46: the client drains its inbox in `logic()` (runs while hidden) and acks only after drawing, so credit pauses pushes for a hidden window. The router sends a view on a title change only for a tab's focused terminal (and only if a tab title changed); each client's outbox keeps only the newest pending `Workspace` and `ClosedSessions`.
+  - R47: Quit and End Everything always confirms.
+  - R48: `TerminalIo::cwd()` (from `/proc`) backs NewTab, Split (`Model::split` takes a fallback folder) and closed-session records when the shell reports no folder; tab titles fall back to the folder name, then `terminal`. The busy poll also refreshes folder-derived titles.
+  - R49: Scroll delta clamp; emulator resized before the PTY under its lock; 16 zero-width chars per cell (`jetty_protocol::MAX_ZEROWIDTH_PER_CELL`); `MAX_SPLIT_DEPTH = 32`; adjacency tolerance 0.5 px; Alt+= no longer splits; Ctrl+/, Ctrl+2..8, Ctrl+Space and Ctrl+Backspace encodings; a bad `shell` setting falls back to `$SHELL`, then `/bin/sh`, with a notice (`ServerConfig::fallback_shells`, `jetty_server::shell_choice`).
+  - R50: hidden client option `--grid COLSxROWS`; benchmarks at 103x28 for all three terminals; `listening_unix` requires the listen flag; `own_pids` returns 0.
+  - R51: `PROTO_VERSION = 2` with golden-bytes tests; ADR-0012 Wire evolution rule.
 
 ## Open follow-ups
 
@@ -676,7 +684,18 @@ Controller rulings R1-R44 (there is no R35) that changed or clarified the plan, 
 - **Owner checks:** Task 12 on-screen check (typing, separator drag, right-click menus, copy/paste, scrollback, Restart button); install for daily use.
 - **PRIORITY deferred minors:**
   - jetty-pty: final output can be lost if the child exits between the pty and pidfd poll checks (re-check the pty with a zero timeout before returning).
-  - jetty-server: the router-to-session queue is unbounded when a client stops reading (coalesce latest Workspace / ClosedSessions / busy per client); a dropped oversized update does not re-queue its terminal, so it stays stale until the next damage.
+  - jetty-server: a dropped oversized update does not re-queue its terminal, so it stays stale until the next damage. `ForegroundBusy` messages are not coalesced (they are sent only on change, so a client that stops reading still queues one per busy flip).
+  - jetty-server: `fsync` of Recently closed runs on the router thread (a slow disk stalls every client's commands); move persistence off the router.
+  - jetty-server: no panic isolation around the router's calls into alacritty (`scroll`, `resize`, `mouse_report`, `text_between`): a panic there ends the router and the server.
   - jetty-render: a second eviction during the prepare retry pass leaves stale UVs (loop until the epoch is stable); the 8192-entry glyph cache cap is reachable with large windows of distinct CJK (raise it to at least the visible cell count).
+- **Deferred from the final review:**
+  - Selection anchoring by absolute line (needs a server scroll counter), so a selection survives output instead of being cleared (R45).
+  - Select All over a very large scrollback can produce a `SelectedText` over the 64 MiB frame cap (dropped with a log); chunk it or cap the copy.
+  - PRIMARY selection (select-to-copy, middle-click paste).
+  - The client's connection reader wakes every 100 ms (`conn.rs` `POLL`) to check whether it was dropped; close the socket to wake it instead.
+  - jetty-ui constructs its transport (`SocketTransport`) and the settings watcher itself; the composition root should inject them.
+  - criterion benches for the hot paths (row encode/decode, damage, pacer); the workspace dependency is declared but unused.
+  - Folder fallback (R48): a terminal that exits on its own has no `/proc` folder left, so its record keeps only an OSC 7 folder; a terminal started in a folder keeps that folder in the model, so after a `cd` without OSC 7 its title shows the starting folder until the shell reports one (the model does not tell a spawn folder from a reported one).
+  - Alt with punctuation keys (for example Alt+=, now that it no longer splits) sends the bare character, not ESC + character; `key_to_bytes` encodes Alt only for letters, digits and space.
 - **Plan B (performance):** reusable frame write buffer (`write_msg` allocates per frame); the router blocks on the terminal lock for Resize/Scroll/Mouse/SelectText (feed in ~64 KiB chunks); per-push allocations; renderer: 7 slots per cell, full rebuild on every viewport change, per-row `write_buffer`.
 - **Other:** version-independent shutdown path for the Incompatible banner (R43); latency measurement after `plan/latency-probe` merges; ADR numbering at merge (0010 is also claimed by latency-probe).
