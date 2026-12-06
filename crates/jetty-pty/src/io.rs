@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use jetty_core::TerminalId;
-use jetty_platform::{PidFd, Signal, dup_raw_fd, poll_pty_and_child, poll_readable};
+use jetty_platform::{PidFd, Signal, dup_raw_fd, poll_pty_and_child, poll_readable, proc_cwd};
 use jetty_term::{TermEvent, TermState};
 use parking_lot::Mutex;
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -237,6 +237,14 @@ impl TerminalIo for TerminalHandle {
             (Some(l), Some(p)) => l == p,
             _ => false,
         }
+    }
+
+    fn cwd(&self) -> Option<String> {
+        // Once the child has exited its pid may name another process.
+        if self.pidfd.has_exited() {
+            return None;
+        }
+        proc_cwd(i32::try_from(self.child_pid).ok()?)
     }
 
     fn kill(&self) {

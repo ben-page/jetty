@@ -1,11 +1,11 @@
 //! Client commands and terminal events, applied by the router.
 
-use jetty_core::{TerminalId, WindowId, WorkspaceId};
+use jetty_core::{DEFAULT_TITLE, TerminalId, WindowId, WorkspaceId};
 use jetty_protocol::{ClientMsg, ServerMsg};
 use jetty_pty::TerminalIo;
 use jetty_term::TermEvent;
 
-use super::{RESET_TITLE, Router, now_unix};
+use super::{Router, now_unix};
 
 impl Router {
     /// The terminal `t` if client `w`'s workspace contains it.
@@ -24,21 +24,39 @@ impl Router {
         let now = now_unix();
         let fx = match msg {
             ClientMsg::NewTab { cwd_from } => {
-                let cwd = cwd_from
-                    .and_then(|t| self.model.terminal(t.into()))
-                    .and_then(|i| i.cwd.clone());
+                let cwd = cwd_from.and_then(|t| self.known_cwd(t.into()));
                 self.model.new_tab(ws, cwd)
             }
-            ClientMsg::Split { term, dir } => self.model.split(ws, term.into(), dir.into()),
+            ClientMsg::Split { term, dir } => {
+                let t = term.into();
+                // Only asked of the OS when the model knows no folder.
+                let fallback = self
+                    .model
+                    .terminal(t)
+                    .is_some_and(|i| i.cwd.is_none())
+                    .then(|| self.io_cwd(t))
+                    .flatten();
+                self.model.split(ws, t, dir.into(), fallback)
+            }
             ClientMsg::CloseTerminal { term } => {
                 let t = term.into();
                 if self.owned(w, t).is_some() {
+                    self.record_cwds(&[t]);
                     self.model.close_terminal(t, now)
                 } else {
                     Vec::new()
                 }
             }
-            ClientMsg::CloseTab { tab } => self.model.close_tab(ws, tab.into(), now),
+            ClientMsg::CloseTab { tab } => {
+                let tab = tab.into();
+                let ts = self
+                    .model
+                    .workspace(ws)
+                    .and_then(|wk| wk.tabs.iter().find(|t| t.id == tab))
+                    .map_or_default(|t| t.layout.terminals());
+                self.record_cwds(&ts);
+                self.model.close_tab(ws, tab, now)
+            }
             ClientMsg::Focus { term } => self.model.focus(ws, term.into()),
             ClientMsg::SelectTab { index } => self.model.select_tab(ws, index_of(index)),
             ClientMsg::MoveTab { from, to } => {
@@ -54,6 +72,8 @@ impl Router {
             ClientMsg::ReopenClosed { session } => self.model.reopen_closed(ws, session.into()),
             ClientMsg::QuitAll => {
                 tracing::info!(window = w.get(), "quit all requested");
+                let ts: Vec<TerminalId> = self.terms.keys().copied().collect();
+                self.record_cwds(&ts);
                 self.model.quit_all(now)
             }
             ClientMsg::Detach => {
@@ -134,6 +154,7 @@ impl Router {
 
     pub(super) fn term_events(&mut self, t: TerminalId, events: Vec<TermEvent>) {
         let _span = tracing::debug_span!("terminal", id = t.get()).entered();
+        // Whether the terminal's tab title may have changed.
         let mut retitled = false;
         for ev in events {
             match ev {
@@ -142,25 +163,30 @@ impl Router {
                     retitled = true;
                 }
                 TermEvent::ResetTitle => {
-                    self.model.set_title(t, RESET_TITLE.to_owned());
+                    self.model.set_title(t, DEFAULT_TITLE.to_owned());
                     retitled = true;
                 }
-                TermEvent::Cwd(cwd) => self.model.set_cwd(t, cwd),
+                // The folder names the tab when the program sets no title.
+                TermEvent::Cwd(cwd) => {
+                    self.model.set_cwd(t, cwd);
+                    retitled = true;
+                }
                 // Bell has no protocol message yet; PtyWrite never reaches the
                 // sink (jetty-pty routes replies to the PTY itself).
                 _ => {}
             }
         }
-        // A tab shows its focused terminal's title, so only that terminal's
-        // title changes the view (a background pane retitling itself in a
-        // loop must not flood the client with views).
+        // A tab shows its focused terminal's title, so only that terminal
+        // can change the view, and only a changed title is sent (a pane
+        // retitling itself in a loop must not flood the client with views).
         if retitled
-            && let Some(ws) = self
+            && let Some((w, ws)) = self
                 .clients
-                .values()
-                .find(|c| c.terms.contains(&t))
-                .map(|c| c.workspace)
+                .iter()
+                .find(|(_, c)| c.terms.contains(&t))
+                .map(|(w, c)| (*w, c.workspace))
             && self.is_focused(ws, t)
+            && self.titles_changed(w)
         {
             self.refresh(ws);
         }

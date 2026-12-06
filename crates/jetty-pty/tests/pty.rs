@@ -316,3 +316,22 @@ fn reader_panic_kills_child_and_reports_exit_once() {
     assert_eq!(code, None);
     assert!(exited.recv_timeout(Duration::from_millis(200)).is_err());
 }
+
+#[test]
+fn cwd_follows_the_shell_without_osc7() {
+    // `sh` reports nothing (no OSC 7): the folder comes from /proc.
+    let h = start(&["sh"]);
+    wait_until("a starting folder", Duration::from_secs(2), || {
+        h.io.cwd().is_some()
+    });
+    let tmp = std::fs::canonicalize("/tmp").expect("canonical /tmp");
+    h.io.write(b"cd /tmp\n".to_vec());
+    wait_until("the shell to cd", Duration::from_secs(2), || {
+        h.io.cwd().as_deref() == tmp.to_str()
+    });
+    h.io.kill();
+    h.exited
+        .recv_timeout(Duration::from_secs(5))
+        .expect("exited");
+    assert_eq!(h.io.cwd(), None, "no folder once the shell is gone");
+}

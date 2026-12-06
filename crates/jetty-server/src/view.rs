@@ -1,30 +1,63 @@
 //! Conversions from the domain model to wire views.
 
-use jetty_core::{Model, SessionRecord, Tab, Workspace};
+use jetty_core::{DEFAULT_TITLE, Model, SessionRecord, Tab, TerminalId, Workspace};
 use jetty_protocol::{LayoutView, SessionView, TabView, WorkspaceView};
 
+/// The OS-reported working folder of a running terminal
+/// (`TerminalIo::cwd`), for terminals whose shell reports none.
+pub(crate) type CwdOf<'a> = &'a dyn Fn(TerminalId) -> Option<String>;
+
 /// The full view of a workspace, as sent on attach and on every change.
-pub(crate) fn workspace_view(wk: &Workspace, model: &Model) -> WorkspaceView {
+pub(crate) fn workspace_view(wk: &Workspace, model: &Model, cwd_of: CwdOf<'_>) -> WorkspaceView {
     let mut v = WorkspaceView::default();
     v.id = wk.id.into();
     v.name.clone_from(&wk.name);
-    v.tabs = wk.tabs.iter().map(|tab| tab_view(tab, model)).collect();
+    v.tabs = wk
+        .tabs
+        .iter()
+        .map(|tab| tab_view(tab, model, cwd_of))
+        .collect();
     v.active_tab = u32::try_from(wk.active_tab).unwrap_or(u32::MAX);
     v
 }
 
-/// A tab's title is its custom title, else its focused terminal's title.
-fn tab_view(tab: &Tab, model: &Model) -> TabView {
+fn tab_view(tab: &Tab, model: &Model, cwd_of: CwdOf<'_>) -> TabView {
     let mut v = TabView::default();
     v.id = tab.id.into();
-    v.title = tab
-        .custom_title
-        .clone()
-        .or_else(|| model.terminal(tab.focused).map(|i| i.title.clone()))
-        .unwrap_or_default();
+    v.title = tab_title(tab, model, cwd_of);
     v.layout = LayoutView::from(&tab.layout);
     v.focused = tab.focused.into();
     v
+}
+
+/// A tab's title, first of: its custom title; its focused terminal's title
+/// from the program (OSC 0/2); the last part of that terminal's folder (as
+/// the shell reported it with OSC 7, else as the OS reports it); `terminal`.
+pub(crate) fn tab_title(tab: &Tab, model: &Model, cwd_of: CwdOf<'_>) -> String {
+    if let Some(t) = &tab.custom_title {
+        return t.clone();
+    }
+    let info = model.terminal(tab.focused);
+    if let Some(t) = info
+        .map(|i| i.title.as_str())
+        .filter(|t| !t.is_empty() && *t != DEFAULT_TITLE)
+    {
+        return t.to_owned();
+    }
+    info.and_then(|i| i.cwd.clone())
+        .or_else(|| cwd_of(tab.focused))
+        .as_deref()
+        .and_then(folder_name)
+        .unwrap_or_else(|| DEFAULT_TITLE.to_owned())
+}
+
+/// The last part of a folder path (`/` for the root); `None` if empty.
+fn folder_name(path: &str) -> Option<String> {
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return path.starts_with('/').then(|| "/".to_owned());
+    }
+    trimmed.rsplit('/').next().map(str::to_owned)
 }
 
 /// The Recently closed list, newest first.
@@ -53,9 +86,9 @@ mod tests {
         let (ws, _) = m.attach_window(WindowId::from(100), 0);
         let t = active_terminal(&m, ws);
         m.set_title(t, "vim".into());
-        m.split(ws, t, SplitDir::Down);
+        m.split(ws, t, SplitDir::Down, None);
         let wk = m.workspace(ws).expect("workspace");
-        let v = workspace_view(wk, &m);
+        let v = workspace_view(wk, &m, &|_| None);
         assert_eq!(v.name, "workspace-1");
         assert_eq!(v.tabs.len(), 1);
         assert_eq!(v.tabs[0].layout.nodes.len(), 3);
@@ -68,8 +101,37 @@ mod tests {
 
         let tab = wk.tabs[0].id;
         m.rename_tab(ws, tab, Some("build".into()));
-        let v = workspace_view(m.workspace(ws).expect("workspace"), &m);
+        let v = workspace_view(m.workspace(ws).expect("workspace"), &m, &|_| None);
         assert_eq!(v.tabs[0].title, "build");
+    }
+
+    #[test]
+    fn tab_title_falls_back_to_the_folder_then_terminal() {
+        let mut m = Model::new(Vec::new());
+        let (ws, _) = m.attach_window(WindowId::from(100), 0);
+        let t = active_terminal(&m, ws);
+        let title = |m: &Model, io: Option<&str>| {
+            let io = io.map(str::to_owned);
+            let wk = m.workspace(ws).expect("workspace");
+            workspace_view(wk, m, &|_| io.clone()).tabs[0].title.clone()
+        };
+        // Nothing known.
+        assert_eq!(title(&m, None), "terminal");
+        // The folder the OS reports, when the shell reports none.
+        assert_eq!(title(&m, Some("/home/me/proj")), "proj");
+        assert_eq!(title(&m, Some("/")), "/");
+        // A folder the shell reported (OSC 7) comes first.
+        m.set_cwd(t, "/srv/www/".into());
+        assert_eq!(title(&m, Some("/home/me/proj")), "www");
+        // A program's title beats the folder; resetting it brings the folder back.
+        m.set_title(t, "vim".into());
+        assert_eq!(title(&m, Some("/home/me/proj")), "vim");
+        m.set_title(t, jetty_core::DEFAULT_TITLE.into());
+        assert_eq!(title(&m, None), "www");
+        // A custom title beats everything.
+        let tab = m.workspace(ws).expect("workspace").tabs[0].id;
+        m.rename_tab(ws, tab, Some("build".into()));
+        assert_eq!(title(&m, Some("/x")), "build");
     }
 
     #[test]

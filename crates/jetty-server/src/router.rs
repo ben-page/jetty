@@ -22,7 +22,7 @@ mod commands;
 use crate::ServerConfig;
 use crate::client::{ClientLink, Shown};
 use crate::damage::{DamageMap, ServerSink};
-use crate::view::{session_views, workspace_view};
+use crate::view::{session_views, tab_title, workspace_view};
 
 /// How often each attached client's terminals (every tab) are checked for a
 /// non-shell foreground process.
@@ -33,8 +33,6 @@ const CLOSE_GRACE: Duration = Duration::from_secs(2);
 const BUSY_POLL: Duration = Duration::from_millis(500);
 /// Size of a new terminal until its client sends `Resize`.
 const INITIAL_SIZE: (u16, u16) = (80, 24);
-/// Title after a program resets it (matches the model's default title).
-const RESET_TITLE: &str = "terminal";
 
 /// Messages into the router.
 pub(crate) enum RouterMsg {
@@ -60,6 +58,8 @@ struct Client {
     visible: Vec<TerminalId>,
     /// Last `ForegroundBusy` sent per terminal.
     busy: HashMap<TerminalId, bool>,
+    /// Tab titles of the last workspace view sent.
+    titles: Vec<String>,
 }
 
 pub(crate) struct Router {
@@ -175,6 +175,7 @@ impl Router {
                 terms: Vec::new(),
                 visible: Vec::new(),
                 busy: HashMap::new(),
+                titles: Vec::new(),
             },
         );
         self.had_client = true;
@@ -318,7 +319,9 @@ impl Router {
         let Some(c) = self.clients.get_mut(&w) else {
             return;
         };
-        let view = workspace_view(wk, &self.model);
+        let terms = &self.terms;
+        let view = workspace_view(wk, &self.model, &|t| terms.get(&t).and_then(|h| h.cwd()));
+        c.titles = view.tabs.iter().map(|t| t.title.clone()).collect();
         c.link.out.msg(ServerMsg::Workspace(view));
         c.terms = wk.tabs.iter().flat_map(|t| t.layout.terminals()).collect();
         let visible = wk
@@ -369,10 +372,60 @@ impl Router {
         c.busy.retain(|t, _| terms.contains(t));
     }
 
+    /// Every [`BUSY_POLL`]: busy flags, and tab titles that follow a folder
+    /// only the OS knows (a shell without OSC 7 changing directory).
     fn poll_busy_all(&mut self) {
         let windows: Vec<WindowId> = self.clients.keys().copied().collect();
         for w in windows {
             self.poll_busy(w);
+            if self.titles_changed(w)
+                && let Some(ws) = self.clients.get(&w).map(|c| c.workspace)
+            {
+                self.refresh(ws);
+            }
+        }
+    }
+
+    /// Whether client `w`'s tab titles differ from the last view it was sent.
+    fn titles_changed(&self, w: WindowId) -> bool {
+        let Some(c) = self.clients.get(&w) else {
+            return false;
+        };
+        let Some(wk) = self.model.workspace(c.workspace) else {
+            return false;
+        };
+        let cwd_of = |t| self.io_cwd(t);
+        wk.tabs.len() != c.titles.len()
+            || wk
+                .tabs
+                .iter()
+                .zip(&c.titles)
+                .any(|(tab, sent)| tab_title(tab, &self.model, &cwd_of) != *sent)
+    }
+
+    /// The folder the OS reports for terminal `t`.
+    fn io_cwd(&self, t: TerminalId) -> Option<String> {
+        self.terms.get(&t).and_then(|h| h.cwd())
+    }
+
+    /// The folder known for terminal `t`: reported by its shell (OSC 7),
+    /// else as the OS reports it.
+    fn known_cwd(&self, t: TerminalId) -> Option<String> {
+        self.model
+            .terminal(t)
+            .and_then(|i| i.cwd.clone())
+            .or_else(|| self.io_cwd(t))
+    }
+
+    /// Before terminals are closed, fills in the folders their shells never
+    /// reported, so their Recently closed records (and reopening) have one.
+    fn record_cwds(&mut self, ts: &[TerminalId]) {
+        for &t in ts {
+            if self.model.terminal(t).is_some_and(|i| i.cwd.is_none())
+                && let Some(cwd) = self.io_cwd(t)
+            {
+                self.model.set_cwd(t, cwd);
+            }
         }
     }
 

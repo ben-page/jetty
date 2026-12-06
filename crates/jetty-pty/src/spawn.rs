@@ -101,6 +101,11 @@ pub trait TerminalIo: Send + Sync {
     /// True when the shell itself (not a child it launched) owns the
     /// foreground process group of the terminal.
     fn foreground_is_shell(&self) -> bool;
+    /// The shell's current working folder as the OS reports it, for when the
+    /// shell does not report it itself (OSC 7). `None` if unknown: the
+    /// process has exited, the OS does not say, or the path is not UTF-8.
+    /// Cheap (one system call); does not block on the terminal.
+    fn cwd(&self) -> Option<String>;
     /// Asks the child to terminate: sends SIGHUP now and, if it has not exited
     /// 2 s later, SIGKILL (via a pidfd, so a reaped child is never signalled).
     /// Idempotent and harmless after the child has exited. `exited` is

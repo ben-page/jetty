@@ -315,3 +315,46 @@ fn title_spam_from_an_unfocused_terminal_sends_no_views() {
     c.type_str(t2, "printf '\\033]0;focused%d\\007' $((40+2))\n");
     c.wait_workspace(|w| w.tabs[0].title == "focused42");
 }
+
+#[test]
+fn folder_from_the_os_names_tabs_and_is_inherited_and_recorded() {
+    let server = TestServer::start();
+    let (mut c, t) = attach(&server);
+    let (_d, dir) = canonical_tempdir();
+    let name = dir.rsplit('/').next().expect("folder name").to_owned();
+    // `sh` reports no folder (no OSC 7) and sets no title: the server reads
+    // the folder from the OS, and the tab is named after it.
+    c.type_str(t, &format!("cd {dir}\n"));
+    c.wait_workspace(|w| w.tabs[0].title == name);
+
+    // A split of it starts there.
+    c.send(&ClientMsg::Split {
+        term: TerminalId::from(t),
+        dir: SplitDir::Down,
+    });
+    let ws = c.wait_workspace(|w| leaves(&w.tabs[0]).len() == 2);
+    let split = leaves(&ws.tabs[0])[1];
+    c.type_str(split, "pwd\n");
+    c.wait_screen(split, &dir);
+
+    // So does a new tab opened from it.
+    c.send(&ClientMsg::NewTab {
+        cwd_from: Some(TerminalId::from(t)),
+    });
+    let ws = c.wait_workspace(|w| w.tabs.len() == 2);
+    let tab2 = active_terms(&ws)[0];
+    assert_eq!(ws.tabs[1].title, name, "named after the inherited folder");
+    c.type_str(tab2, "pwd\n");
+    c.wait_screen(tab2, &dir);
+
+    // Closing it records the folder for Recently closed.
+    c.send(&ClientMsg::CloseTerminal {
+        term: TerminalId::from(t),
+    });
+    c.wait_until("the closed session's folder", |c| {
+        c.closed
+            .as_ref()
+            .and_then(|l| l.first())
+            .is_some_and(|s| s.cwd.as_deref() == Some(dir.as_str()))
+    });
+}

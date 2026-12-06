@@ -8,8 +8,9 @@ use crate::layout::{Layout, Removal, SplitDir};
 use crate::model::{Tab, TerminalInfo, Workspace};
 use crate::session::{RECENTLY_CLOSED_CAP, RecentlyClosed, SessionRecord};
 
-/// Title given to a terminal before its program reports one.
-const DEFAULT_TITLE: &str = "terminal";
+/// Title given to a terminal before its program reports one (and after the
+/// program resets it). Views treat it as "no program title".
+pub const DEFAULT_TITLE: &str = "terminal";
 
 /// A side effect the adapter layer must carry out after a model change.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -151,8 +152,16 @@ impl Model {
         id
     }
 
-    /// Splits `target`; the new terminal inherits its cwd and takes focus.
-    pub fn split(&mut self, ws: WorkspaceId, target: TerminalId, dir: SplitDir) -> Vec<Effect> {
+    /// Splits `target`; the new terminal takes focus and starts in `target`'s
+    /// folder, or in `fallback_cwd` when the model knows none for `target`
+    /// (the adapter passes the folder the OS reports).
+    pub fn split(
+        &mut self,
+        ws: WorkspaceId,
+        target: TerminalId,
+        dir: SplitDir,
+        fallback_cwd: Option<String>,
+    ) -> Vec<Effect> {
         let in_ws = self.workspaces.get(&ws).is_some_and(|wk| {
             wk.tabs
                 .iter()
@@ -161,7 +170,11 @@ impl Model {
         if !in_ws {
             return Vec::new();
         }
-        let cwd = self.terminals.get(&target).and_then(|t| t.cwd.clone());
+        let cwd = self
+            .terminals
+            .get(&target)
+            .and_then(|t| t.cwd.clone())
+            .or(fallback_cwd);
         let id = self.spawn_info(cwd.clone());
         if let Some(wk) = self.workspaces.get_mut(&ws) {
             for tab in &mut wk.tabs {
@@ -589,12 +602,30 @@ mod tests {
     }
 
     #[test]
+    fn split_uses_the_fallback_only_when_the_target_has_no_cwd() {
+        let mut m = Model::new(vec![]);
+        let (ws, _) = m.attach_window(w(1), 1);
+        let t = first_terminal(&m, ws);
+        let fx = m.split(ws, t, SplitDir::Right, Some("/proc-says".into()));
+        assert!(matches!(
+            &fx[0],
+            Effect::SpawnTerminal { cwd: Some(c), .. } if c == "/proc-says"
+        ));
+        m.set_cwd(t, "/srv".into());
+        let fx = m.split(ws, t, SplitDir::Down, Some("/proc-says".into()));
+        assert!(matches!(
+            &fx[0],
+            Effect::SpawnTerminal { cwd: Some(c), .. } if c == "/srv"
+        ));
+    }
+
+    #[test]
     fn split_inherits_cwd() {
         let mut m = Model::new(vec![]);
         let (ws, _) = m.attach_window(w(1), 1);
         let t = first_terminal(&m, ws);
         m.set_cwd(t, "/srv".into());
-        let fx = m.split(ws, t, SplitDir::Right);
+        let fx = m.split(ws, t, SplitDir::Right, None);
         let new = spawned(&fx)[0];
         assert!(matches!(
             &fx[0],
@@ -610,7 +641,10 @@ mod tests {
     fn split_unknown_target_is_noop() {
         let mut m = Model::new(vec![]);
         let (ws, _) = m.attach_window(w(1), 1);
-        assert_eq!(m.split(ws, TerminalId::from(999), SplitDir::Down), NONE);
+        assert_eq!(
+            m.split(ws, TerminalId::from(999), SplitDir::Down, None),
+            NONE
+        );
     }
 
     #[test]
@@ -618,8 +652,8 @@ mod tests {
         let mut m = Model::new(vec![]);
         let (ws, _) = m.attach_window(w(1), 1);
         let a = first_terminal(&m, ws);
-        let b = spawned(&m.split(ws, a, SplitDir::Right))[0];
-        let c = spawned(&m.split(ws, b, SplitDir::Right))[0];
+        let b = spawned(&m.split(ws, a, SplitDir::Right, None))[0];
+        let c = spawned(&m.split(ws, b, SplitDir::Right, None))[0];
         m.close_terminal(c, 2);
         assert_eq!(m.workspace(ws).unwrap().tabs[0].focused, b);
         m.focus(ws, a);
@@ -636,7 +670,7 @@ mod tests {
         let mut m = Model::new(vec![]);
         let (ws, _) = m.attach_window(w(1), 1);
         let a = first_terminal(&m, ws);
-        let b = spawned(&m.split(ws, a, SplitDir::Right))[0];
+        let b = spawned(&m.split(ws, a, SplitDir::Right, None))[0];
         m.close_terminal(a, 2);
         assert_eq!(m.workspace(ws).unwrap().tabs[0].focused, b);
     }
@@ -668,7 +702,7 @@ mod tests {
         m.new_tab(ws, None);
         let tab = m.workspace(ws).unwrap().tabs[1].clone();
         let t = tab.layout.terminals()[0];
-        let n = spawned(&m.split(ws, t, SplitDir::Down))[0];
+        let n = spawned(&m.split(ws, t, SplitDir::Down, None))[0];
         let fx = m.close_tab(ws, tab.id, 9);
         assert!(fx.contains(&Effect::KillTerminal(t)));
         assert!(fx.contains(&Effect::KillTerminal(n)));
@@ -798,7 +832,7 @@ mod tests {
         let mut m = Model::new(vec![]);
         let (ws, _) = m.attach_window(w(1), 1);
         let t1 = first_terminal(&m, ws);
-        let t2 = spawned(&m.split(ws, t1, SplitDir::Right))[0];
+        let t2 = spawned(&m.split(ws, t1, SplitDir::Right, None))[0];
         let tab = m.workspace(ws).unwrap().tabs[0].id;
 
         let fx = m.set_ratio(ws, tab, t1, t2, 0.3);
