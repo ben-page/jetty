@@ -615,33 +615,52 @@ impl eframe::App for ClientApp { fn ui(&mut self, ui: &mut egui::Ui, frame: &mut
 
 ## Results
 
-**Status: merge gate NOT YET MEASURED. Plan A is blocked on the benchmark run, not on a failing check.**
+**Status: merge gate FAILED on throughput. Plan A is BLOCKED (code complete, performance gate not met).**
 
-All code tasks (1-12) are done and `scripts/check.sh` is green. The benchmarks (Task 13 Steps 1-3) could not be run validly: the owner's desktop session was locked (`loginctl show-session` reported `LockedHint=yes` for the whole run, 5+ minutes of polling), and on a locked Wayland session windows receive no frame callbacks. Symptoms: `spike_client` (in-process and socket modes) never repainted and hung until killed (0.03 s CPU in 40 s), while jetty finished `cat` of 100 MB in 1.7 s without painting. Numbers taken in that state would not be comparable, so none are recorded.
+Run on 2026-12-05 (restarted 22:12 local; an earlier partial run was discarded because the owner was using the desktop), screen unlocked, owner hands off. Commands: `cargo build --release --workspace`, `scripts/bench-slice.sh` (3 rounds, interleaved, 2 hyperfine runs per round for `cat`), `scripts/bench-idle-mem.sh`. All three terminals at 103x28 (jetty `--grid 103x28`, Alacritty `window.dimensions`, spike's fixed window).
 
-**Finding:** jetty's end-to-end run-to-completion works. With `shell = ["sh", "-c", CMD]` in a private `XDG_*` environment, `jetty-server --foreground` plus `jetty` exits by itself when CMD ends (terminal exits, `WindowClosed`, the client exits, the server stops). The spike window is 900x560 = 103x28 cells. jetty's default 960x600 window is 109x28, so the scripts run jetty with the hidden `--grid 103x28` option (R50; checked on X11: `stty size` reports `28 103`) and Alacritty with `COLS`/`ROWS` = 103x28: all three use one grid.
+Environment: governor `performance`, load average 1.01 0.91 0.50 at start of the benchmark and 2.33 1.50 0.78 at start of the idle run, kernel 7.3.7-2-cachyos, AMD Ryzen AI Max+ PRO 395 (Radeon 8060S), KDE Plasma Wayland.
 
-**To finish the gate (owner, with the screen unlocked and the windows visible):**
+| Case (medians) | Alacritty | spike-socket | jetty | jetty/spike | jetty/alacritty |
+|---|---|---|---|---|---|
+| `cat` 100 MB (s; 6 samples each) | 0.897 | 0.967 | 1.349 | 1.40 | 1.50 |
+| vtebench `scrolling` (ms) | 110 | 156 | 147 | 0.94 | 1.34 |
+| vtebench `scrolling_fullscreen` (ms) | 6 | 6 | 10 | 1.67 | 1.67 |
+| vtebench `dense_cells` (ms) | 8 | 7 | 10 | 1.43 | 1.25 |
 
-```
-cargo build --release --workspace
-scripts/bench-slice.sh        # cat 100 MB + vtebench x3, 3 rounds, interleaved; prints medians and ratios
-scripts/bench-idle-mem.sh     # 30 s idle CPU and idle RSS (server + client, one idle shell)
-```
+`cat` samples (s): Alacritty 0.887 0.908 0.968 0.999 0.835 0.840; spike 0.966 0.972 0.967 1.002 0.877 0.949; jetty 1.339 1.364 1.358 1.359 1.288 1.338 (no overlap with spike). vtebench medians are whole milliseconds (the tool's resolution), so the two small cases are coarse; sample counts: scrolling 69/51/53, scrolling_fullscreen 309/258/238, dense_cells 1047/1125/890 (Alacritty/spike/jetty).
 
-Then paste the output here and mark each gate pass or fail (if a gate fails, profile with `perf record` + `perf report --stdio` and do not merge).
+| Idle (one window, idle `sleep` shell) | Result |
+|---|---|
+| CPU over 30 s, server + client | jetty 0.20% (Alacritty 0.00%) |
+| Client RSS | 90.7 MiB (92,872 KiB) |
+| Server RSS | 4.9 MiB (5,036 KiB) |
 
-| Gate | Target | Result |
-|---|---|---|
-| `cat` 100 MB, jetty vs spike-socket | jetty/spike <= 1.0 (within noise) | not measured |
-| vtebench `scrolling` | same | not measured |
-| vtebench `scrolling_fullscreen` | same | not measured |
-| vtebench `dense_cells` | same | not measured |
-| Idle CPU, 30 s, server + client | about 0% | not measured |
-| Client RSS, idle, one window | < 100 MB | not measured |
-| Server RSS, idle base | < 10 MB | not measured |
+Raw: `jetty-server=5036KiB jetty=92872KiB`; Alacritty 100280 KiB.
 
-Environment of the attempted run: CPU governor `performance`, load average 0.35 0.65 1.18, kernel 7.3.7-2-cachyos, AMD Ryzen AI Max+ PRO 395 (Radeon 8060S), KDE Plasma Wayland.
+| Gate | Target | Result | Verdict |
+|---|---|---|---|
+| `cat` 100 MB | jetty <= spike (noise) | 1.40x spike | FAIL |
+| `scrolling` | same | 0.94x | PASS |
+| `scrolling_fullscreen` | same | 1.67x (10 vs 6 ms) | FAIL |
+| `dense_cells` | same | 1.43x (10 vs 7 ms) | FAIL |
+| Idle CPU | about 0% | 0.20% | PASS |
+| Client RSS | < 100 MB | 90.7 MiB (tight) | PASS |
+| Server RSS | < 10 MB | 4.9 MiB | PASS |
+
+### Profile of the failing `cat` case (flat, `perf record -F 1999 -m 16`, `perf report --stdio`)
+
+99.6% of server samples are on the PTY reader thread (`jetty-pty-read`); the session thread is 0.35%, so push, pacing and encoding are not the bottleneck. Top server symbols:
+
+- `alacritty_terminal ... Handler::input` 34.6%
+- `Row::reset` 25.4% (scrolling a full screen of rows)
+- `jetty_term::TermState::feed` 12.4%
+- `terminal_attribute` 6.4% and `attrs_from_sgr_parameters` 5.7% (SGR parsing)
+- `OscScanner::scan` 3.2%, `ParamsIter::next` 2.4%, `from_utf8` 2.2%, `memchr` 1.3%
+
+So the extra time sits in server-side emulation and its wrapper (`feed` plus `OscScanner`, about 15% on top of the parser itself), not in the transport or the client. The client profile (707 samples) is dominated by startup (wgpu device and shader setup, hashing, `decode_row` 2.4%) and shows no hot loop. Cause is not confirmed beyond this (for example whether the spike fed the parser larger chunks or without OSC scanning); that needs a comparative profile of the spike server and is Plan B work. No product code was tuned.
+
+**Next step:** Plan B (performance) or an investigation task: profile `feed` vs the spike's feed path (chunking, lock hold, `OscScanner`), and the fullscreen/dense cases. Do not merge Plan A until the gate is met or the owner accepts the deviation.
 
 ### Installing for daily use (owner)
 
