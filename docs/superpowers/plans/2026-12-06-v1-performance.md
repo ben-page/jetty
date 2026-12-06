@@ -1,0 +1,368 @@
+# V1 Plan B — Performance Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** The v1 slice passes every performance gate of the slice design §7 (vtebench, `cat`, idle CPU, memory, latency), led by profiles, and the Plan A performance follow-ups (#27) are each fixed or decided on evidence.
+
+**Architecture:** No new crates and no wire change. Measurement comes first: a headless profile (Task 1), criterion baselines (Task 2), windowed gate tooling and a `jetty` latency preset (Task 3), and one owner-present baseline session (Task 4). Then the server-core gap (Task 5, evidence-led, with a stop rule at ADR-0011), the #27 hygiene items (Tasks 6–10), and one owner-present closing gate (Task 12).
+
+**Tech Stack:** Rust 1.100 (edition 2024); alacritty_terminal 0.26, crossbeam-channel 0.5, parking_lot 0.12, postcard 1, eframe/egui-wgpu 0.38; criterion 0.8 (dev); `perf` 7.3 (flat profiles at `perf_event_paranoid=2`); vtebench, hyperfine and Alacritty 0.17.0 from `spike/target/bench` (git-ignored, in the primary clone); `tools/jetty-drainbench`; `tools/jetty-latency-probe`.
+
+**Spec:** `docs/superpowers/specs/2026-12-05-v1-slice-design.md` §7 (the gates). Inputs: Plan A `docs/superpowers/plans/2026-12-05-v1-plan-a-usable-slice.md` (Results, the R52 diagnosis, the `cat` waiver), `docs/superpowers/spike/2026-12-v0-results.md`, ADR-0009, ADR-0011, ADR-0012, ADR-0013, issues #5, #27, #3, #4.
+
+## Global Constraints
+
+**Gates (spec §7, verbatim). All apply before this plan lands:**
+- **vtebench** (all 12 cases, interleaved with Alacritty at the same grid, on a quiet machine with the `performance` governor): each case at ≥80% of Alacritty.
+- **`cat` of 100 MB:** ≥80% of Alacritty.
+- **Idle CPU:** about 0% for server plus client over 30 s.
+- **Latency:** `scripts/perf-latency.sh` (from `plan/latency-probe`, once merged) shows the median within one frame of Alacritty's.
+- **Memory:** the client is under 100 MB for one window with an idle shell. The server is under 10 MB base plus scrollback at about 24 B per cell. Default scrollback is **10,000 lines** (my call), configurable.
+- **Profiling** with `perf` is part of the plan's performance task. Call-graph capture needs `kernel.perf_event_paranoid ≤ 1` (an owner `sysctl`, temporary).
+
+**How the gates are read (this plan's decisions):**
+- "≥80% of Alacritty" for a time is `time(Alacritty) / time(jetty) ≥ 0.80`, the reading Plan A used. Current: `scrolling` 0.71 (fails), `cat` 0.88.
+- vtebench samples are whole milliseconds. For a case whose Alacritty median is under 20 ms, the ratio uses the means of all samples (a 1 ms step there is over 5%); otherwise medians. Fixed before any measurement.
+- The 12 cases are the directories of `spike/target/bench/vtebench/benchmarks`: `cursor_motion`, `dense_cells`, `light_cells`, `medium_cells`, `scrolling`, `scrolling_bottom_region`, `scrolling_bottom_small_region`, `scrolling_fullscreen`, `scrolling_top_region`, `scrolling_top_small_region`, `sync_medium_cells`, `unicode`. All terminals at 103x28 (`scripts/bench-common.sh`).
+- Idle CPU "about 0%": ≤ 0.20% for server plus client over 30 s, the largest value Plan A accepted as about 0%.
+- Memory, in bytes: client RSS < 100,000,000 (idle, one window); server RSS < 10,000,000 idle; server RSS after the 10,000-line scrollback is full at 103 columns < 10,000,000 + 10,000 × 103 × 24 = 34,720,000.
+- Latency: `LATENCY_TARGET=jetty REFRESH_HZ=<monitor Hz> scripts/perf-latency.sh` passes (Δp50 ≤ one frame; on the owner's 120 Hz panel, 8.33 ms). The only measurement so far is the v0 spike (+3.2 ms).
+- **Measurement conditions (folds in #4):** a quiet machine, the `performance` governor, interleaved runs, ≥3 rounds windowed and ≥5 rounds headless, the screen unlocked (`LockedHint=no` before and after). The windowed scripts enforce these in a preflight (Task 3). The v0 spike's own numbers are no longer a target (#4 closes when this plan's results are recorded).
+
+**Architecture and code:**
+- Standards in full (`docs/engineering/standards.md`), especially §1.4: no locks held across I/O, no per-cell or per-frame allocation on hot paths, PTY input written only by the writer thread. TDD, `scripts/check.sh` before every commit, Conventional Commits scoped by crate (`perf(jetty-server): …`).
+- ADR-0011 stands: one reader/parser thread per terminal that parses each read under the emulator lock, no async runtime. **A separate PTY read thread (R52, rejected) is never adopted by this plan: if the evidence points there, the plan stops and the owner decides** (Task 5).
+- **No wire change:** `PROTO_VERSION` and `crates/jetty-protocol/tests/golden.rs` stay as they are. A task that seems to need a wire change stops and coordinates with the fixes-and-hardening plan, which bumps the version for its scroll counter.
+- A hot-path criterion bench (Task 2) that regresses by more than 10% needs a written justification in the commit (standards §3).
+- Agents never start a windowed script on their own: `scripts/bench-slice.sh`, `scripts/bench-idle-mem.sh`, `scripts/perf-latency.sh` and `scripts/profile-windowed.sh` open windows on the owner's desktop. Headless tools (`jetty-drainbench`, `scripts/bench-headless.sh`, `scripts/profile-headless.sh`, `cargo bench`) are agent work.
+
+**Profiling.** `kernel.perf_event_paranoid` is 2 on this machine. Checked on 2026-12-06: `perf record -e cycles:u` works; `--call-graph dwarf` and `--call-graph fp` (even with `-e cycles:u`) fail with "Failure to open any events". Flat profiles (`perf record -F 2999 -m 16 -p <pid>`, `perf report --stdio --sort comm,dso,sym`) and `perf stat -e cycles:u,instructions:u --per-thread` are the default. Call graphs need the owner: `sudo sysctl -w kernel.perf_event_paranoid=1`, and afterwards `sudo sysctl -w kernel.perf_event_paranoid=2`, then `cat /proc/sys/kernel/perf_event_paranoid` prints `2` (`sysctl -w` doesn't persist; a reboot also restores it).
+
+**Owner-present sessions (two, plus one per failed closing gate):**
+1. **Session 1, baseline (Task 4), about 25 minutes:** windowed gate run (12 cases + `cat`, with the spike), idle and memory, latency against Jetty, windowed flat profiles of server and client (call graphs if the owner sets the sysctl).
+2. **Session 2, closing gate (Task 12), about 20 minutes:** the same runs on the final code.
+Each needs the owner at the machine, the screen unlocked, other work stopped (including other agent sessions' builds), and hands off the keyboard. A decision checkpoint (Task 5's stop rule) is a message to the owner, not a session.
+
+**Parallel execution.** This plan may run in parallel with `docs/superpowers/plans/2026-12-06-v1-fixes-and-hardening.md` (written separately). That plan adds an absolute scroll counter to `TermUpdate` (a wire change: `jetty-protocol`, `jetty-term/src/term.rs`, `jetty-server/src/session.rs`, `jetty-ui` selection), changes Alt-key input, cwd tracking, PRIMARY selection and config persistence, and hardens `jetty-pty`, `jetty-server` and `jetty-render`. Likely overlap with this plan: `crates/jetty-server/src/{session.rs, router.rs, router/commands.rs, client.rs}`, `crates/jetty-term/src/term.rs`, `crates/jetty-render/src/pipeline.rs`, `crates/jetty-ui/src/conn.rs`, `crates/jetty-server/tests/common/mod.rs`, `docs/engineering/standards.md`, root `Cargo.toml`/`Cargo.lock`. Rules: whichever lands second rebases and carries the other's change through (in particular, panic isolation around the alacritty calls that Task 7 moves from the router to the session thread). This plan lands once, after Task 12. Never base work on the other plan's unlanded branch.
+
+**Files each task touches** (C = create, M = modify):
+
+| Task | Files |
+|---|---|
+| 1 | M `tools/jetty-drainbench/src/main.rs`, M `scripts/bench-common.sh`, C `scripts/bench-headless.sh`, C `scripts/profile-headless.sh`, M this plan |
+| 2 | M `Cargo.toml` (criterion features, verify), M `Cargo.lock`, M `crates/jetty-term/Cargo.toml`, C `crates/jetty-term/benches/pipeline.rs`, M `crates/jetty-ui/Cargo.toml`, C `crates/jetty-ui/benches/grid_apply.rs`, M `crates/jetty-render/Cargo.toml`, C `crates/jetty-render/benches/prepare.rs`, M this plan |
+| 3 | M `scripts/bench-common.sh`, M `scripts/bench-slice.sh`, M `scripts/bench-idle-mem.sh`, C `scripts/profile-windowed.sh`, M `scripts/perf-latency.sh`, M `tools/jetty-latency-probe/src/target.rs`, M `tools/jetty-latency-probe/src/main.rs`, M `tools/jetty-latency-probe/Cargo.toml`, M `Cargo.lock`, M `apps/client/src/main.rs`, M `docs/engineering/standards.md` (§3 latency bullet) |
+| 4 | M this plan |
+| 5 | M `Cargo.toml` (`[profile.release]`, if C1 is kept); only if the profile selects them: M `crates/jetty-server/src/damage.rs`, M `crates/jetty-term/src/term.rs`, M `crates/jetty-term/src/osc.rs`; M this plan. Experiments live in a throwaway worktree, never landed |
+| 6 | C `crates/jetty-server/src/persist.rs`, M `crates/jetty-server/src/lib.rs`, M `crates/jetty-server/src/router.rs`, M `crates/jetty-server/tests/common/mod.rs`, M `crates/jetty-server/tests/lifecycle.rs` |
+| 7 | M `crates/jetty-server/src/router.rs`, M `crates/jetty-server/src/router/commands.rs`, M `crates/jetty-server/src/client.rs`, M `crates/jetty-server/src/session.rs`, M `crates/jetty-server/tests/common/mod.rs`, M `crates/jetty-server/tests/session.rs`; only if Select All is over budget: M `crates/jetty-term/src/term.rs` |
+| 8 | M `crates/jetty-protocol/src/framing.rs`, M `crates/jetty-protocol/src/row.rs`, M `crates/jetty-protocol/src/lib.rs`, M `crates/jetty-term/src/encode.rs`, M `crates/jetty-term/src/tests.rs`, M `crates/jetty-server/src/session.rs`, M `crates/jetty-term/benches/pipeline.rs` |
+| 9 | M `crates/jetty-ui/src/conn.rs` |
+| 10 | M `crates/jetty-render/src/pipeline.rs`, M `crates/jetty-render/tests/gpu_smoke.rs`; only if the slot rule fires: M `crates/jetty-render/src/grid.rs`, M `crates/jetty-render/src/shader.wgsl`, M `crates/jetty-render/src/atlas.rs`, M `crates/jetty-render/src/boxdraw.rs` |
+| 11 | none (rebase) |
+| 12 | M this plan, M `docs/superpowers/plans/2026-12-05-v1-plan-a-usable-slice.md` (waiver line), M `docs/adr/0011-server-threading-no-async-runtime.md` (if the owner confirms an amendment), M `docs/adr/0002-egui-with-own-terminal-renderer.md` and `docs/adr/0009-spike-outcome-toolkit-and-transport.md` (status lines), M `docs/engineering/standards.md` (§3 bench list) |
+
+## Review Focus
+
+1. **The `jetty` latency preset must never reach the owner's daily Jetty server.** The owner runs Jetty daily; a preset that inherits `XDG_RUNTIME_DIR` would attach to that server and type `.` and Backspace into a real shell. The preset runs the client and server under a private `XDG_RUNTIME_DIR`/`XDG_STATE_HOME`/`XDG_CONFIG_HOME` → Task 3 test `jetty_env_is_private_and_wayland_absolute`.
+2. **The server exits right after a tab closes.** Moving persistence to its own thread must not lose the last Recently closed write: the writer is joined before the server returns → Task 6 test `finish_writes_the_last_save`, plus the existing `close_tab_records_recently_closed_and_survives_restart`.
+3. **A terminal command for a background tab, or for a terminal that exits while the command is queued.** Resize of a terminal in another tab must still apply, and a command racing an exit must neither panic nor hang the session → Task 7 tests `resize_of_a_background_terminal_applies` and `command_after_terminal_exit_is_harmless`.
+4. **Select All over a full scrollback while the program floods output.** It must complete, other clients' commands must not wait, and output must keep flowing afterwards → Task 7 test `select_all_under_flood_completes`.
+5. **One huge message (a multi-MiB `SelectedText`) must not pin a session's frame buffer at that size** → Task 8 test `frame_buffer_shrinks_after_a_large_message`.
+
+---
+
+### Task 1: Headless profile of the server path
+
+Profiles before any optimization (spec §7, ADR-0009). No product code changes.
+
+**Files:**
+- Modify: `tools/jetty-drainbench/src/main.rs` (arguments, thread stats, `#[cfg(test)] mod tests`)
+- Modify: `scripts/bench-common.sh` (file checks per script)
+- Create: `scripts/bench-headless.sh`, `scripts/profile-headless.sh`
+- Modify: this plan, "Results: baseline (headless)"
+
+**Interfaces:**
+- Produces: `jetty-drainbench [--runs N] [--grid COLSxROWS] [--hz HZ] [--scrollback N] [--thread-stats] (FILE | --cmd CMD)`; `scripts/bench-headless.sh` (env `A=<drainbench binary> [B=<drainbench binary>] ROUNDS=5 MAX_SECS=3 CASES="…"`), prints per case the median for A (and B, and B/A); `scripts/profile-headless.sh CASE` (`CASE` is `cat` or a vtebench case; env `CALLGRAPH=1` refuses unless `perf_event_paranoid ≤ 1`), writes `target/profile/headless-<case>.{data,txt,stat.txt}`; `scripts/bench-common.sh` function `require FILE...`.
+
+- [ ] **Step 1: Write the failing tests** in `tools/jetty-drainbench/src/main.rs`:
+  - `cmd_and_file_are_exclusive`: `parse_args_from(["--cmd", "true", "f"])` is an error; `["--cmd", "true"]` gives `Workload::Cmd("true")`; `["f"]` gives `Workload::Cat(path)`.
+  - `schedstat_parses_runtime_ns`: `parse_schedstat("123456789 42 7\n") == Some(123_456_789)`.
+  - `status_parses_context_switches`: from a `/proc/<pid>/task/<tid>/status` sample, `parse_ctxt(..) == Some((voluntary, nonvoluntary))`.
+  - `thread_deltas_pair_by_name`: `deltas(before, after)` reports per thread name (`jetty-pty-read-1`, `jetty-session-1`, `jetty-router`) the CPU ms and switch deltas; threads present only after are reported from zero.
+- [ ] **Step 2:** `cargo test -p jetty-drainbench` — FAIL (functions missing).
+- [ ] **Step 3: Implement** in `main.rs`: `enum Workload { Cat(PathBuf), Cmd(String) }`, `fn parse_args_from(it: impl Iterator<Item = String>) -> anyhow::Result<Args>` (`parse_args` calls it), `fn parse_schedstat(s: &str) -> Option<u64>`, `fn parse_ctxt(s: &str) -> Option<(u64, u64)>`, `struct ThreadStat { name: String, cpu_ns: u64, vcsw: u64, nvcsw: u64 }`, `fn snapshot_threads() -> Vec<ThreadStat>` (reads `/proc/self/task/*/{comm,schedstat,status}`), `fn deltas(before: &[ThreadStat], after: &[ThreadStat]) -> Vec<ThreadStat>`. The shell command becomes `read x; s=…; <cat FILE | CMD>; e=…; echo $s $e >> OUT`. With `--thread-stats`, snapshot just before sending the `\n` and after `wait_times`, and print one line per thread with `cpu_ms`, `vcsw`, `nvcsw`. Threads with the same name in different runs are matched within the run only.
+- [ ] **Step 4:** `cargo test -p jetty-drainbench` — PASS (name the count).
+- [ ] **Step 5: Scripts.** `bench-common.sh`: replace the fixed existence loop with `require FILE...` (prints the same "missing: … (build jetty with …)" message); `bench-slice.sh` and `bench-idle-mem.sh` call `require` with their current file lists, so their behavior is unchanged. `bench-headless.sh`: sources `bench-common.sh`, `require "$VTE_BIN" "$DATA" "$A"`; for each round and each case it runs A then B (interleaved), `cat` as `$A --runs 1 $DATA` (drain ms) and vtebench cases as `$A --runs 1 --cmd "$VTE_BIN --max-secs $MAX_SECS -b $VTE_BENCHMARKS/$case --dat $OUT/hl-$tag-$case-$round.dat"`, then prints per case the median (ms) for A and B and B/A, plus sample counts (vtebench medians from the `.dat` samples, `cat` from drainbench's `drain` line; with no `B`, A alone). `profile-headless.sh CASE`: starts one longer run (`MAX_SECS=10` for vtebench; `--cmd "cat $DATA $DATA $DATA"` for `cat`), attaches `perf record -F 2999 -m 16 -p <drainbench pid>` (plus `--call-graph dwarf` with `CALLGRAPH=1`) and `perf stat -e cycles:u,instructions:u --per-thread -p <pid>` for its duration, then writes `perf report --stdio --sort comm,dso,sym` and the stat output. Both scripts print `env_report` first.
+- [ ] **Step 6: Run** (agent, headless): `cargo build --release -p jetty-drainbench`; `A=target/release/jetty-drainbench ROUNDS=5 scripts/bench-headless.sh` (all 12 cases plus `cat`); `jetty-drainbench --runs 5 --thread-stats $DATA`; `scripts/profile-headless.sh` for `cat`, `scrolling`, `scrolling_fullscreen` and `dense_cells`. Expected: every run completes; the profile files exist and are non-empty.
+- [ ] **Step 7: Record** in this plan under "Results: baseline (headless)": the environment (`env_report`), medians per case, per-thread CPU and switch counts for `cat`, and for each profiled case the top 15 symbols per thread with their shares, split into: alacritty parse (`vte`/`alacritty_terminal`), jetty wrapper (`jetty_term`, `jetty_pty`), damage and wake (`jetty_server::damage`, `crossbeam`, futex), libc/syscalls (user-side only at paranoid 2), session snapshot and encode. Record `instructions:u` and `cycles:u` per thread. Note that kernel time is invisible to a flat user profile at paranoid 2: kernel time per thread is `schedstat` CPU minus `cycles:u`-derived user time; state the method used.
+- [ ] **Step 8: Commit** `perf(jetty-drainbench): headless workloads, thread stats and profiling scripts` (stage by path: the files above), then `docs: Plan B headless baseline profile`.
+
+---
+
+### Task 2: Criterion baselines for the hot paths
+
+Spec §8 and standards §3 ask for benches of parse→damage→encode and grid apply; none exist (#27). These are the before numbers for Tasks 5–10. No product code changes.
+
+**Files:**
+- Modify: `Cargo.toml` (`criterion` entry in `[workspace.dependencies]`, only if its default features fail `cargo deny check`; verify before acting), `Cargo.lock`
+- Modify: `crates/jetty-term/Cargo.toml`, `crates/jetty-ui/Cargo.toml`, `crates/jetty-render/Cargo.toml` (`criterion.workspace = true` under `[dev-dependencies]`; `[[bench]] name = "…" harness = false`)
+- Create: `crates/jetty-term/benches/pipeline.rs`, `crates/jetty-ui/benches/grid_apply.rs`, `crates/jetty-render/benches/prepare.rs`
+- Modify: this plan, "Results: criterion baselines"
+
+**Interfaces:**
+- Consumes: public API only: `jetty_term::{TermState, RawRows, encode_rows}`, `alacritty_terminal::{Term, term::Config, event::VoidListener, vte::ansi::Processor}`, `jetty_protocol::{RowBuilder, ServerMsg, TermUpdate, write_msg}`, `jetty_ui::term_view::TermView`, `jetty_render::pipeline::{RenderShared, RenderResources}`, `jetty_render::grid::GridView`.
+- Produces: bench ids that later tasks re-run and compare: `parse/<case>/bare`, `parse/<case>/term_state` for `<case>` in `scrolling`, `scrolling_fullscreen`, `dense_cells`, `text`; `update/full_103x28`, `update/full_200x50` (take_damage + snapshot_rows + encode_rows); `frame/full_200x50` (`write_msg` of the `TermUpdate` into `io::sink()`); `select/text_between_10k_x_200`; `apply/full_200x50`, `apply/one_row_200x50`; `prepare/full_200x50`, `prepare/one_row_200x50`.
+
+- [ ] **Step 1: Payloads.** In `pipeline.rs`, `fn payload(case: Case, cols: u16, rows: u16) -> Vec<u8>` builds about 1 MiB per case, matching the vtebench scripts after the tty's ONLCR (`\n` becomes `\r\n`): `scrolling` repeats `y\r\n`; `scrolling_fullscreen` repeats 26 lines of `cols` copies of `A`..`Z`; `dense_cells` writes every cell with a 256-colour fg/bg SGR and a character (as the vtebench `dense_cells` script does); `text` is plain 80-column lines. The `bare` variant feeds `Processor::advance` on a `Term<VoidListener>` created with `Config { scrolling_history: 10_000, ..Config::default() }` at 103x28; `term_state` feeds `TermState::new(103, 28, 10_000).feed`. Throughput is `Throughput::Bytes`. `text_between_10k_x_200` fills 10,000 history lines at 200x50 first (setup, not timed) and times `text_between((-10_000, 0), (49, 199), false)`.
+- [ ] **Step 2: Grid apply and prepare.** `grid_apply.rs` builds one full 200x50 `TermUpdate` with mixed styles (encode a `TermState` screen with `encode_rows`, or construct rows with `RowBuilder`) and times `TermView::apply` (default `TermView`, so the first iteration resizes; criterion's warm-up absorbs it). `prepare.rs` copies `gpu_smoke.rs`'s headless device setup (`block_on`, `request_adapter`); if no adapter is found it prints `no GPU adapter; skipping` and returns. It times `RenderResources::prepare` with every row dirty and with one row dirty, at 200x50, viewport fixed.
+- [ ] **Step 3:** `cargo clippy --workspace --all-targets -- -D warnings` and `cargo deny check` pass (benches compile under the workspace lints; each bench file opens with `//!` docs). If `cargo deny check` fails on criterion's default dependencies, set `default-features = false` with the smallest feature set that keeps `cargo bench` working (verify the feature names against criterion 0.8 before acting) and justify it in the commit.
+- [ ] **Step 4: Run** (agent; headless, the render bench uses the GPU without a window): `cargo bench -p jetty-term --bench pipeline`, `cargo bench -p jetty-ui --bench grid_apply`, `cargo bench -p jetty-render --bench prepare`. Expected: every id reports a time.
+- [ ] **Step 5: Record** under "Results: criterion baselines" every id's median, and two derived lines: wrapper overhead per case = `term_state / bare − 1`, and the Select All lock hold = `select/text_between_10k_x_200` (Task 7's budget input).
+- [ ] **Step 6: Commit** `test(jetty-term,jetty-ui,jetty-render): criterion benches for parse, update, apply and prepare` (justify criterion's dependency footprint), then `docs: Plan B criterion baselines`.
+
+---
+
+### Task 3: Windowed gate tooling and the `jetty` latency preset
+
+**Files:**
+- Modify: `scripts/bench-common.sh` (`preflight`, `postflight`), `scripts/bench-slice.sh`, `scripts/bench-idle-mem.sh`, `scripts/perf-latency.sh`
+- Create: `scripts/profile-windowed.sh`
+- Modify: `tools/jetty-latency-probe/src/target.rs`, `tools/jetty-latency-probe/src/main.rs` (help text naming presets), `tools/jetty-latency-probe/Cargo.toml` (`tempfile` from dev-dependencies to dependencies), `Cargo.lock`
+- Modify: `apps/client/src/main.rs` (hidden `--maximized`)
+- Modify: `docs/engineering/standards.md` §3, the latency bullet
+
+**Interfaces:**
+- Produces: `jetty_latency_probe::target::PRESETS == ["alacritty", "spike", "jetty"]`; `Target::Jetty { server: PathBuf, client: PathBuf }` resolving `target/release/jetty-server` and `target/release/jetty` under the repo root; `fn jetty_env(root: &Path, wayland_display: Option<&OsStr>, runtime_dir: Option<&OsStr>) -> Vec<(OsString, OsString)>` (pure); `fn path_socket_listening(table: &str, path: &Path) -> bool` (pure); client flag `--maximized`. Scripts: `bench-slice.sh` env `CASES` (default: all 12), `SPIKE=0|1` (default 0), `ROUNDS`, `ALLOW_NOISY=1`, exit 1 if any gate fails; `bench-idle-mem.sh` prints a PASS/FAIL line per memory and CPU gate; `profile-windowed.sh CASE` writes `target/profile/windowed-<case>.{data,txt}`.
+
+- [ ] **Step 1: Write the failing tests** in `target.rs`'s test module:
+  - `jetty_preset_resolves_release_binaries`: `Target::preset("jetty", root)` is `Target::Jetty { server: root/target/release/jetty-server, client: root/target/release/jetty }`; `label()` is `"jetty"`.
+  - `jetty_env_is_private_and_wayland_absolute`: `jetty_env(root, Some("wayland-0"), Some("/run/user/1000"))` sets `XDG_RUNTIME_DIR=root/run`, `XDG_STATE_HOME=root/state`, `XDG_CONFIG_HOME=root/cfg`, and `WAYLAND_DISPLAY=/run/user/1000/wayland-0`; an absolute `WAYLAND_DISPLAY` is kept as is; no value points outside `root` except `WAYLAND_DISPLAY`.
+  - `jetty_client_line_is_maximized`: the client command line is `[client, "--maximized"]` when maximized and `[client]` otherwise, and never contains `--foreground-server`.
+  - `path_socket_listening_requires_listen_flag`: a `/proc/net/unix` table line for the path with flags `00010000` and state `01` is listening; the same path with flags `00000000` (bound only) is not; another path is not.
+  - `jetty_check_names_the_build_command`: with missing binaries, `check()`'s message contains `cargo build --release -p jetty-server-app -p jetty-client-app`.
+  In `apps/client/src/main.rs` tests: `parses_maximized` (`parse(&["--maximized"])` sets `maximized: true`; default false).
+- [ ] **Step 2:** `cargo test -p jetty-latency-probe --lib` and `cargo test -p jetty-client-app` — FAIL.
+- [ ] **Step 3: Implement the preset.** `Target::spawn` for `Jetty`: create a private root with `tempfile::TempDir` (justify moving `tempfile` to `[dependencies]` in the commit), `run` with mode 0700, write `cfg/jetty/config.toml` with `shell = ["sh", "-c", "clear; exec cat > /dev/null"]` (the probe's `SHELL`), start `jetty-server --foreground` with `jetty_env`, wait until `path_socket_listening` sees `root/run/jetty/server.sock` (the same 5 s timeout and 10 ms poll as the spike), then start `jetty --maximized` with the same env. `Running` gains the `TempDir` as its last field, so it is removed after `Drop::drop` has killed the children. Client `--maximized`: `native_options()` then `viewport.with_maximized(true)` (verify the egui 0.38 builder method name before acting). Jetty's cursor doesn't blink (no blink code in `jetty-ui`/`jetty-render`; `grep -rn blink crates/jetty-ui crates/jetty-render` finds nothing), so calibration's quiet check needs no option.
+- [ ] **Step 4:** the Step 2 commands — PASS (name the counts).
+- [ ] **Step 5: Scripts.** `bench-common.sh`: `preflight` fails (exit 2) unless the governor is `performance`, the 1-minute load average is under `MAX_LOAD` (default 1.0) and `loginctl show-session "$XDG_SESSION_ID" -p LockedHint --value` prints `no` (verify on this machine: `loginctl show-session self` fails outside a session, `XDG_SESSION_ID` is set); `ALLOW_NOISY=1` turns the governor and load checks into warnings, never the lock check. `postflight` re-checks the lock and fails the run if the screen locked. `bench-slice.sh`: `CASES` defaults to every directory of `$VTE_BENCHMARKS`; the spike runs only with `SPIKE=1`; the summary adds `alacritty/jetty` per case using the rule in Global Constraints (means under 20 ms) and a `PASS`/`FAIL` at 0.80, and exits 1 on any `FAIL`. `bench-idle-mem.sh`: after the idle measurement, a scrollback run (`jetty_config "seq 1 200000; exec sleep 60"`), server RSS read once it is stable for 2 s, against 10,000,000 + 10,000 × `$COLS` × 24; PASS/FAIL lines for idle CPU ≤ 0.20%, client < 100,000,000, server idle < 10,000,000 and the scrollback budget. `profile-windowed.sh CASE`: starts the private jetty server and a client running the vtebench case for 10 s, `perf record -F 2999 -m 16 -p <server>,<client>` (comma-separated pids; verify before acting) (`--call-graph dwarf` with `CALLGRAPH=1`, refused unless paranoid ≤ 1), then the report sorted by `comm,dso,sym`. `perf-latency.sh`: when `TARGET_B` is `jetty`, `cargo build --release -p jetty-server-app -p jetty-client-app`; the header comment names the preset. Run `shellcheck` on every changed script if it is installed.
+- [ ] **Step 6: Standards §3.** Replace the bullet's text from "The script measures terminal B …" through "Until then it gates the spike only." with: v1 plans run `LATENCY_TARGET=jetty REFRESH_HZ=<monitor Hz> scripts/perf-latency.sh`; the `jetty` preset runs the release server and client in a private XDG environment, so it never touches a running Jetty. The default stays `spike` (ADR-0013 names it).
+- [ ] **Step 7: Commit** `feat(jetty-latency-probe): jetty preset in a private environment`, `feat(jetty-client-app): hidden --maximized flag`, `chore(scripts): Plan B gate checks, all vtebench cases, memory budget, windowed profiling` (stage by path).
+
+---
+
+### Task 4: Owner Session 1 — baseline gate run and decisions
+
+**Owner-present** (see Global Constraints). The executing session prepares and records; the owner runs the commands or tells the session to start them, and keeps hands off.
+
+**Files:** Modify: this plan, "Results: baseline (windowed)" and "Decisions after the baseline".
+
+- [ ] **Step 1: Prepare** (agent, before the owner sits down): `cargo build --release --workspace` in this worktree; confirm the spike binaries exist in the primary clone (`spike/target/release/spike-server`, `spike_client`; otherwise ask the owner to run `cd spike && cargo build --release --workspace` there); `mkdir -p target/gate`.
+- [ ] **Step 2: Owner:** note the governor (`cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor`) and set `sudo cpupower frequency-set -g performance`; optionally `sudo sysctl -w kernel.perf_event_paranoid=1` for call graphs.
+- [ ] **Step 3: Owner:** `SPIKE=1 ROUNDS=3 scripts/bench-slice.sh | tee target/gate/s1-slice.txt`; `scripts/bench-idle-mem.sh | tee target/gate/s1-idle.txt`; `LATENCY_TARGET=jetty REFRESH_HZ=120 scripts/perf-latency.sh | tee target/gate/s1-latency.txt` (the refresh rate of the panel in use); `scripts/profile-windowed.sh scrolling` (with `CALLGRAPH=1` if the sysctl was set) and the same for each case `bench-slice.sh` reported as `FAIL`.
+- [ ] **Step 4: Owner restores:** `sudo sysctl -w kernel.perf_event_paranoid=2` and `cat /proc/sys/kernel/perf_event_paranoid` prints `2`; `sudo cpupower frequency-set -g <noted governor>`.
+- [ ] **Step 5: Record** the tables (all 12 cases plus `cat`, with spike column; idle and memory; latency p50/p95 per terminal, Δp50, timeouts; the top symbols per thread of the windowed profiles), the environment lines and the preflight/postflight output.
+- [ ] **Step 6: Decide, and record each decision with its numbers** (these rules are fixed now):
+  - **Server-core cases.** For each failing case, compare headless jetty (Task 1) with windowed jetty. Within 5% of each other: the gap is in the server path → Task 5.
+  - **Windowed-only cases.** Windowed more than 10% slower than headless: the client or its interplay matters. If the client's renderer (`GridRenderer::prepare`, `build_row`, `write_buffer`) is ≥ 10% of client samples in the windowed profile of that case, the slot reduction in Task 10 becomes mandatory; otherwise investigate the client profile's top costs as Task 5 candidates.
+  - **Latency.** Δp50 over one frame: add a Task 5 item that splits the echo path (server push time with `idle_echo_is_pushed_without_waiting`, client time from receipt to `FrameDone`, present mode). A cause inside egui/wgpu's present path is a **decision to confirm with the owner** (ADR-0002/ADR-0009 toolkit decision).
+  - **Memory.** Server RSS over the scrollback budget: find where (alacritty `Row` storage versus allocator high-water mark, e.g. compare RSS before and after a `malloc_trim` in a throwaway experiment). An excess inside `alacritty_terminal`'s storage layout is a **decision to confirm with the owner** (revise the budget or the 10,000-line default). (The spike measured 44 MB after the same `seq` at 103 columns, above the 34.72 MB budget.)
+  - **Already passing.** A gate that passes here still runs in Task 12; a later task may not regress it.
+- [ ] **Step 7: Commit** `docs: Plan B windowed baseline and decisions`.
+
+---
+
+### Task 5: Close the server-core gap (evidence-led)
+
+Plan A's diagnosis left `cat` at 1.07× the spike and attributed the rest to kernel read time on the parse thread; `scrolling` is 0.71 of Alacritty, which needs at least an 11% cut in jetty's time (107 ms / 0.80 = 133.75 ms against 150 ms). Alacritty parses on one thread with the same `alacritty_terminal`, so a one-thread path probably exists (Plan A diagnosis).
+
+**Files:** see the table; every candidate is one commit, or is reverted with `git restore <paths>` (never `git stash`).
+
+**Interfaces:**
+- Consumes: `scripts/bench-headless.sh` (Task 1), the criterion ids (Task 2), the Task 4 decisions.
+- Produces: a candidate ledger in "Results: server-core candidates" (candidate, evidence, A/B numbers, kept or reverted).
+
+**Acceptance rule for a candidate (fixed now):** build the current HEAD's drainbench and copy it to `target/ab/base`; apply the candidate; build it to `target/release`; run `A=target/ab/base B=target/release/jetty-drainbench ROUNDS=5 scripts/bench-headless.sh`. Keep it if the case it targets improves its median by ≥ 2% with the A and B sample ranges not overlapping, and no other case's median regresses by more than 2%. Otherwise revert it.
+
+**Candidates, in order, each only if the evidence named supports it:**
+- **C1, release profile:** `[profile.release]` gains `lto = "thin"` and `codegen-units = 1` (keep `debug = 1`). Always tried: it is one line, and the parser and grid code (`Term`, `Grid::scroll_up`, `Row::reset`) are generic code instantiated across crate boundaries. Cost: slower release builds.
+- **C2, damage signal and wake:** if `DamageMap::mark`, `ClientDamage::mark`, crossbeam wake or futex symbols are ≥ 3% of the reader thread's samples. Plan A's diagnosis measured "wake only when newly dirty" with no gain, so start from the profile, not that idea.
+- **C3, the `TermState::feed` wrapper:** if Task 2's wrapper overhead (`term_state / bare − 1`) is ≥ 3% for a failing case, or `jetty_term` symbols are ≥ 3% of the reader thread: trim what the profile names (the per-feed event mutex swap, the OSC scan in `osc.rs`).
+- **C4, anything else in jetty-owned code** at ≥ 3% self time in a failing case's profile.
+- **Rejected without measurement:** holding the emulator lock across reads (as Alacritty does) breaks standards §1.4 (no locks held across I/O) and the R52 contract pinned by `crates/jetty-pty/src/feed.rs` test `each_read_is_parsed_before_the_next_and_damage_is_signalled_once`; a 64 KiB or 256 KiB batch cap was measured with no effect in Plan A's diagnosis (on the pre-R52 loop).
+
+- [ ] **Step 1:** For each selected candidate: write down the evidence line from Task 1 or Task 4 in the ledger before changing code; if the candidate changes behavior, add or extend a unit test in the touched crate first and show it failing (pure speed changes are pinned by the existing tests plus the A/B).
+- [ ] **Step 2:** Apply, `scripts/check.sh` green, A/B per the rule; record the medians, ranges and verdict; commit (`perf(<crate>): …`, with the A/B numbers in the message) or revert.
+- [ ] **Step 3:** Re-run the Task 2 benches for every crate a kept candidate touched; a hot-path bench regressing over 10% needs its justification in the commit.
+- [ ] **Step 4: Stop rule (decision to confirm with the owner).** Stop and write to the owner, instead of continuing, if after the candidates either:
+  - the largest remaining share of a failing case is kernel read/poll time or cross-core wake cost on the reader thread, whose only measured remedy is a separate read thread (R52's rejected design, in tension with ADR-0011); or
+  - Task 2 shows the bare `alacritty_terminal` parse itself is slower per byte than Alacritty's end-to-end rate for that case (the cost is inside the library).
+
+  The evidence package: per-thread CPU and switches (`--thread-stats`), user vs kernel split, the flat profiles, the windowed ratio, and, for the first condition, a headless A/B of a read-thread variant built in a throwaway worktree (`scripts/new-worktree.sh v1-perf-exp`, never landed; ask the owner before deleting its branch, which needs `-D`). Options to put to the owner, with costs: supersede ADR-0011 with a read thread; accept a recorded waiver for the case; for the library case, an upstream change or a pinned fork. Nothing in this plan supersedes an ADR on its own.
+- [ ] **Step 5:** When every server-core case passes headless by the margin seen in Task 4 (headless improvement ≥ the windowed shortfall), record it and move on; the windowed proof is Task 12.
+
+---
+
+### Task 6: Recently closed is written off the router thread
+
+`Effect::PersistRecentlyClosed` calls `JsonSessionStore::save` (`fsync` and rename) on the router thread (`crates/jetty-server/src/router.rs`, `Router::apply`), so a slow disk stalls every client's commands (#27).
+
+**Files:**
+- Create: `crates/jetty-server/src/persist.rs`
+- Modify: `crates/jetty-server/src/lib.rs` (`mod persist`; in `run`, build the router before the accept thread so a failed writer spawn leaks nothing), `crates/jetty-server/src/router.rs`
+- Test: `crates/jetty-server/src/persist.rs` (unit), `crates/jetty-server/tests/lifecycle.rs`, `crates/jetty-server/tests/common/mod.rs` (`GatedStore`)
+
+**Interfaces:**
+- Produces: `pub(crate) struct PersistWriter`; `PersistWriter::spawn(store: Box<dyn SessionStore + Send>) -> io::Result<PersistWriter>` (thread `jetty-persist`); `fn save(&self, items: Vec<SessionRecord>)` (never blocks; a newer pending save replaces an older unwritten one); `fn finish(&mut self)` (closes the queue and joins, so the last save is on disk; idempotent; also run by `Drop`). `Router::new(..) -> Result<Router, ServerError>` (`ServerError::Thread { what: "persist", .. }`). The router loads Recently closed itself before moving the store into the writer. Test helper `common::GatedStore::new() -> (GatedStore, Gate)`: `save` blocks until `Gate::release()`; `Gate::saved() -> Vec<Vec<SessionRecord>>`.
+
+- [ ] **Step 1: Write the failing tests.**
+  - `persist.rs` `saves_coalesce_to_the_latest`: a store whose first `save` blocks on a channel; queue saves A, B, C while it blocks; release; after `finish`, the store saw exactly `[A, C]`.
+  - `persist.rs` `finish_writes_the_last_save`: `save(A)` then `finish()`; the store saw `[A]`.
+  - `lifecycle.rs` `slow_store_does_not_stall_commands`: `TestServer::start_with_config(|cfg| cfg.store = Box::new(gated))`; open a second tab, wait for the 2-tab view, close that tab (its save blocks) and wait for the 1-tab view; then `NewTab`; the 2-tab view arrives within 1 s while the gate is still closed; then release, and `Gate::saved()` has one entry naming the closed session.
+- [ ] **Step 2:** `cargo test -p jetty-server persist` and `cargo test -p jetty-server --test lifecycle slow_store_does_not_stall_commands` — FAIL.
+- [ ] **Step 3: Implement.** The writer drains its channel after each `recv` and keeps only the newest list before calling `store.save`; save errors are logged at `warn` as today. `Router::run` calls `self.persist.finish()` after joining closing sessions. Also: before `self.terms.clear()` at the end of `run`, call `kill()` on each handle explicitly (Task 7 shares handles with sessions, so dropping the router's copy may not be the last).
+- [ ] **Step 4:** the Step 2 tests plus `cargo test -p jetty-server` — PASS (name the counts), including `close_tab_records_recently_closed_and_survives_restart`.
+- [ ] **Step 5: Commit** `perf(jetty-server): write Recently closed on its own thread` (stage by path).
+
+---
+
+### Task 7: The router never takes a terminal lock
+
+`router/commands.rs` locks the emulator for `Scroll`, `ScrollToBottom`, `Mouse` and `SelectText`, and `TerminalIo::resize` locks it for `Resize`; while a PTY reader parses a read, every client's commands wait, and Select All builds the whole scrollback string under the router's wait (#27).
+
+**Decision (this plan's):** the router keeps authorizing (`Router::owned`) and forwards terminal-state commands to the client's session thread, which already waits on terminal locks without blocking its queued messages (`lock_responsive`). A stuck lock then stalls only that client, as ADR-0011 intends for sockets. `Input` and `Paste` stay on the router (they never lock; the writer thread's channel never blocks). Cost if wrong: a mouse report and a key typed within the same instant may reach the program in either order (both are queued whole; no byte interleaving).
+
+**Files:**
+- Modify: `crates/jetty-server/src/router.rs` (`terms: HashMap<TerminalId, Arc<dyn TerminalIo>>`, built with `Arc::from(box)`; `refresh` builds `Shown { id, io }`), `crates/jetty-server/src/router/commands.rs` (`owned` returns `Option<&Arc<dyn TerminalIo>>`; the five commands forward), `crates/jetty-server/src/client.rs`, `crates/jetty-server/src/session.rs`
+- Test: `crates/jetty-server/tests/session.rs`, `crates/jetty-server/tests/common/mod.rs` (`RecordingSpawner`)
+- Only if Select All is over budget (Step 5): `crates/jetty-term/src/term.rs`
+
+**Interfaces:**
+- Produces (in `client.rs`): `pub(crate) enum TermOp { Resize { cols: u16, rows: u16 }, Scroll(i32), ScrollToBottom, Mouse(MouseEvent), SelectText { start: (i32, u16), end: (i32, u16), block: bool } }`; `pub(crate) struct TerminalOp { pub(crate) id: TerminalId, pub(crate) io: Arc<dyn TerminalIo>, pub(crate) op: TermOp }`; `Outgoing::Terminal(TerminalOp)`; `Outbox::terminal(&self, op: TerminalOp)`; `Shown { id: TerminalId, io: Arc<dyn TerminalIo> }` (replacing `state`). In `session.rs`: `deferred: Vec<Deferred>` with `enum Deferred { Show(Vec<Shown>), Terminal(TerminalOp) }`, applied in order after a push; `fn terminal_op(&mut self, op: TerminalOp) -> io::Result<()>`. Test helper `common::RecordingSpawner::new() -> (RecordingSpawner, Arc<Mutex<Vec<(TerminalId, Arc<parking_lot::Mutex<TermState>>)>>>)` wrapping `PtySpawner`.
+- Semantics: Resize calls `io.resize` (logs failure at `warn`) then `self.damage.mark(id)`; `TerminalIo::resize` takes the lock itself, so a Resize blocks this session (never the router) for at most one read's parse; Scroll/ScrollToBottom scroll under the lock then mark; Mouse computes `mouse_report` under the lock and calls `io.write` after releasing it; SelectText builds the text under the lock and writes `ServerMsg::SelectedText` after releasing it. The op carries its own `io`, so it applies to a terminal that is not visible (background tab).
+
+- [ ] **Step 1: Write the failing tests** in `tests/session.rs` (state from `common::attach`; the lock-holding ones use `TestServer::start_with_config(|cfg| cfg.spawner = Arc::new(recording))`):
+  - `router_stays_responsive_while_a_terminal_lock_is_held`: lock terminal `t`'s state from the test thread; send `Scroll { delta: 3 }` and `SelectText` for `t`, then `NewTab`; the 2-tab workspace view arrives within 1 s while the lock is held; release; `SelectedText` then arrives.
+  - `resize_of_a_background_terminal_applies`: two tabs; with tab 2 active, send `Resize { term: <tab 1's terminal>, cols: 50, rows: 10 }`; select tab 1; its next update has `cols == 50, rows == 10`.
+  - `command_after_terminal_exit_is_harmless`: type `exit` in a split pane's terminal and immediately send `Scroll` and `SelectText` for it; no panic, the session stays up (a later `NewTab` view arrives), and no `SelectedText` is required.
+  - `select_all_under_flood_completes`: `yes` running with scrollback 1000 full; `SelectText { start: (-1000, 0), end: (27, 79), block: false }`; a non-empty `SelectedText` arrives within 2 s, and updates keep arriving afterwards.
+  Existing tests that must keep passing: `select_text_returns_the_text`, `copy_after_scrolling_returns_the_selected_text`, `large_paste_does_not_block_router`, the session unit test `queued_messages_are_written_while_waiting_for_a_terminal_lock`.
+- [ ] **Step 2:** `cargo test -p jetty-server --test session` — `router_stays_responsive_while_a_terminal_lock_is_held` FAILS (the router waits on the lock). The other three are guards and may already pass; record which.
+- [ ] **Step 3: Implement** per Interfaces. `lock_responsive` defers `Outgoing::Terminal` like `Show`. Then `grep -n "lock()" crates/jetty-server/src/router.rs crates/jetty-server/src/router/` finds no terminal state lock (the master lock inside `foreground_is_shell` remains: it is held only for one ioctl).
+- [ ] **Step 4:** `cargo test -p jetty-server` — PASS (name the counts).
+- [ ] **Step 5: Select All budget (fixed now).** If Task 2's `select/text_between_10k_x_200` is ≤ 16.7 ms (one 60 Hz frame), record it and stop here. If it is larger: add `TermState::generation(&self) -> u64` (incremented by `feed`, `flush_sync`, `resize` and viewport scrolls; test `generation_changes_on_feed_and_resize`), and have the session extract selections longer than `SELECT_CHUNK_LINES = 500` lines in chunks, releasing the lock between chunks; if the generation changed between chunks, restart once, and on a second change extract the remainder in one hold. Test: `chunked_selection_matches_one_shot` (same text as `text_between` with no output in between).
+- [ ] **Step 6: Commit** `perf(jetty-server): terminal-state commands run on the client's session thread` (stage by path). ADR-0011 wording is handled in Task 12.
+
+---
+
+### Task 8: No allocation per push
+
+Each push allocates a frame (`jetty_protocol::write_msg` builds a new `Vec`) and fresh run strings (`RowBuilder::flush` clones `cur`; `finish` allocates the run vector; `snapshot` clears and refills `encoded`) (#27).
+
+**Files:**
+- Modify: `crates/jetty-protocol/src/framing.rs`, `crates/jetty-protocol/src/row.rs`, `crates/jetty-protocol/src/lib.rs` (re-export), `crates/jetty-term/src/encode.rs`, `crates/jetty-server/src/session.rs`, `crates/jetty-term/benches/pipeline.rs` (`frame/` uses `write_msg_buf`)
+- Test: `crates/jetty-protocol/src/framing.rs`, `crates/jetty-term/src/tests.rs`, `crates/jetty-server/src/session.rs`
+
+**Interfaces:**
+- Produces: `pub fn write_msg_buf<W: Write, T: Serialize>(w: &mut W, msg: &T, buf: &mut Vec<u8>) -> io::Result<()>` (same bytes and errors as `write_msg`, which now delegates to it with a fresh buffer); `pub const FRAME_BUF_KEEP: usize = 1024 * 1024`; `pub fn recycle_frame_buf(buf: &mut Vec<u8>)` (after a frame larger than `FRAME_BUF_KEEP`, replaces the buffer with one of 64 KiB capacity). `RowBuilder::finish_into(&mut self, index: u16, row: &mut EncodedRow)` (reuses `row`'s run and zero-width strings; `finish` delegates). `jetty_term::encode_rows(raw, builder, out)` keeps its signature but now **replaces** `out`'s contents, reusing its rows; surplus rows go back to the builder's pool. Session `Scratch` gains `frame: Vec<u8>`, used for every session write.
+
+- [ ] **Step 1: Write the failing tests.**
+  - `framing.rs` `write_msg_buf_matches_write_msg_and_reuses_capacity`: bytes equal `write_msg`'s for a `ServerMsg::TermUpdate`; a second, smaller message leaves `buf.as_ptr()` unchanged.
+  - `framing.rs` `frame_buffer_shrinks_after_a_large_message`: after writing a 4 MiB `SelectedText` and `recycle_frame_buf`, `buf.capacity() <= 64 * 1024`; after a 10 KiB frame, capacity is kept.
+  - `tests.rs` `encode_rows_reuses_buffers` (state as in `snapshot_rows_reuses_buffers`): encode a styled screen twice into the same `out`; every `out[i].runs[j].text.as_ptr()` is unchanged; then encode 5 rows, then 24 rows, and the text still equals the screen (`encode_rows_matches_screen`'s check).
+- [ ] **Step 2:** `cargo test -p jetty-protocol framing` and `cargo test -p jetty-term encode_rows_reuses_buffers` — FAIL.
+- [ ] **Step 3: Implement** per Interfaces. `postcard::to_extend` takes the `Vec` by value and returns it (as `write_msg` already uses it), so `write_msg_buf` moves `buf` in and puts it back. `snapshot` in `session.rs` stops clearing `encoded`.
+- [ ] **Step 4:** `cargo test --workspace` — PASS (name the counts); `golden.rs` unchanged and passing.
+- [ ] **Step 5:** `cargo bench -p jetty-term --bench pipeline -- update frame`: record before (Task 2) and after; a regression over 10% needs its justification.
+- [ ] **Step 6: Commit** `perf(jetty-protocol,jetty-term,jetty-server): reuse frame and row buffers across pushes`.
+
+---
+
+### Task 9: The client's connection reader blocks instead of polling
+
+`jetty-ui/src/conn.rs` wakes every 100 ms (`POLL`) and sets the socket's read timeout on every call (`SocketTransport::recv_timeout`) only to notice a dropped `Connection`; `Drop` already shuts the socket down (#27).
+
+**Files:** Modify `crates/jetty-ui/src/conn.rs` (code and its tests).
+
+**Interfaces:**
+- Produces: `Transport::recv(&self) -> io::Result<ServerMsg>` (blocks until a message; end of stream, including after `close`, is `Err(ErrorKind::UnexpectedEof)`), replacing `recv_timeout`; `Transport::close(&self)` becomes required and must wake a blocked `recv`. `POLL` is removed; `SocketTransport::new` sets no read timeout. `read_loop` checks `stop` after each message; on an error after `stop` was set it returns without changing the state.
+
+- [ ] **Step 1: Write the failing test** `close_wakes_a_blocked_reader`: a fake transport whose `recv` blocks on a channel until `close()` (then returns `UnexpectedEof`) and signals a `returned` channel; script `Welcome`, wait for `Ready`, drop the `Connection`; `returned.recv_timeout(1 s)` succeeds and the fake recorded exactly one `recv` call after `Welcome`. Convert the existing fakes (`Fake`, `Shared2`) to the blocking `recv`; keep every existing test's assertions.
+- [ ] **Step 2:** `cargo test -p jetty-ui conn` — FAIL (does not compile against `recv`).
+- [ ] **Step 3: Implement** per Interfaces.
+- [ ] **Step 4:** `cargo test -p jetty-ui` — PASS (name the counts).
+- [ ] **Step 5: Commit** `perf(jetty-ui): connection reader blocks until a message or close`.
+
+---
+
+### Task 10: Renderer — no rebuild on viewport change, one write per run of rows, slots on evidence
+
+`GridRenderer::prepare` (`crates/jetty-render/src/pipeline.rs`) rebuilds every row when `viewport_px` changes, although instance positions are in pixels and only the uniform and the clear quad depend on the viewport (`shader.wgsl` divides by `u.viewport`); `rebuild_rows` issues one `write_buffer` per row; each cell has `SLOTS_PER_CELL = 7` instances of 40 bytes (#27).
+
+**Files:**
+- Modify: `crates/jetty-render/src/pipeline.rs`; Test: `crates/jetty-render/tests/gpu_smoke.rs` (`#[ignore]`, needs a GPU; run with `-- --ignored`)
+- Only if the slot rule fires: `crates/jetty-render/src/grid.rs`, `crates/jetty-render/src/shader.wgsl`, `crates/jetty-render/src/atlas.rs`, `crates/jetty-render/src/boxdraw.rs`
+
+**Interfaces:**
+- Produces: `PrepareStats::row_writes: u32` (number of `write_buffer` calls for row instances). A viewport-only change rewrites the uniform and the clear instance and rebuilds no rows.
+
+- [ ] **Step 1: Write the failing tests** in `gpu_smoke.rs` (device and grid setup as in `renders_grid_offscreen`):
+  - `viewport_change_rebuilds_no_rows`: prepare a 6x3 grid; prepare again with no dirty rows and a different `viewport_px`; `rows_rebuilt == 0`; the offscreen render at the new viewport still shows the red cell at its pixel position.
+  - `contiguous_dirty_rows_are_one_write`: a fresh 6x3 grid (all rows dirty) gives `row_writes == 1`; a later prepare with dirty rows `{0, 1, 2}` gives `1`; with `{0, 2}`, `2`.
+- [ ] **Step 2:** `cargo test -p jetty-render --test gpu_smoke -- --ignored` — the two new tests FAIL.
+- [ ] **Step 3: Implement:** split `full` into `rebuild` (atlas epoch, grid dims, capacity growth) and `viewport_changed`; build consecutive dirty rows into `scratch` and write each run once.
+- [ ] **Step 4:** the Step 2 command — PASS, including `renders_grid_offscreen` (name the counts); `cargo bench -p jetty-render --bench prepare` before/after recorded.
+- [ ] **Step 5: Slot rule (fixed now).** Reduce `SLOTS_PER_CELL` from 7 to 2 only if Task 4 made it mandatory (client renderer ≥ 10% of client samples in a failing case) or Task 12's first run fails a gate with the client implicated. Otherwise file an issue "renderer: 7 instance slots per cell" with the Task 4 profile share and the `prepare/full_200x50` time, linked to this plan and #27, and stop. If it fires, the design is: per cell one `cell` instance (background plus underline and strike drawn by the fragment shader from flags; `Instance` gains `color2: [u8; 4]` and `flags: u32`) and one `glyph` instance; box and block characters are rasterized into the atlas at cell size from `boxdraw::box_segments` (alpha kept) instead of up to four fill quads. `renders_grid_offscreen` pins the pixels (block, box line, underline, emoji); add `underline_and_strike_render_from_the_cell_instance`.
+- [ ] **Step 6: Commit** `perf(jetty-render): viewport changes skip row rebuilds; one buffer write per run of rows` (and the slot commit if it fired).
+
+---
+
+### Task 11: Rebase before the closing gate
+
+- [ ] **Step 1:** `git -C <worktree> tag -f pre-rebase-backup HEAD`; `git -C <worktree> -c rerere.enabled=false -c rerere.autoupdate=false rebase main`.
+- [ ] **Step 2:** `git diff --name-only $(git merge-base main pre-rebase-backup) main` and compare with this plan's file table; read every file both sides changed (expect the fixes-and-hardening plan in `session.rs`, `router/commands.rs`, `term.rs`, `pipeline.rs`, `conn.rs`). Carry its changes through moved code (for example panic isolation moving with Task 7's commands).
+- [ ] **Step 3:** `scripts/check.sh` green (name the counts); `A=target/release/jetty-drainbench ROUNDS=5 scripts/bench-headless.sh` shows no case more than 2% slower than the last Task 5 run; if it does, find the commit before Task 12.
+
+---
+
+### Task 12: Owner Session 2 — closing gate, results, docs, landing
+
+**Owner-present** for Steps 1–3.
+
+**Files:** see the table.
+
+- [ ] **Step 1: Prepare** as Task 4 Step 1 (fresh `cargo build --release --workspace` on the rebased tree).
+- [ ] **Step 2: Owner:** governor as Task 4 Step 2 (no sysctl needed); `SPIKE=1 ROUNDS=3 scripts/bench-slice.sh | tee target/gate/s2-slice.txt`; `scripts/bench-idle-mem.sh | tee target/gate/s2-idle.txt`; `LATENCY_TARGET=jetty REFRESH_HZ=120 scripts/perf-latency.sh | tee target/gate/s2-latency.txt`; restore the governor.
+- [ ] **Step 3: Verdict.** Every gate in Global Constraints passes: `bench-slice.sh` exit 0 with 12 `PASS` lines plus `cat`, `bench-idle-mem.sh` all `PASS`, `perf-latency.sh` exit 0. Any failure: record it, go back to Task 5 (or the owner decision it calls for), and repeat this task (another Session 2).
+- [ ] **Step 4: Record** "Results: closing gate" (tables as Task 4, plus jetty/spike for `cat`), and the rulings ledger. The `cat` waiver: **decision to confirm with the owner** — recommended: closed by the §7 bar (`cat` ≥ 0.80 of Alacritty), since the spike is no longer a target (#4); the alternative is to require jetty ≤ spike within noise as well. Add one line under Plan A's gate decision: "Waiver closed by Plan B (`<sha>`)" with the numbers.
+- [ ] **Step 5: Docs.**
+  - ADR-0011: the persist thread (Task 6) and session-executed terminal commands (Task 7) change its thread responsibilities ("2 fixed (router, accept)", "router … applies commands"). **Decision to confirm with the owner:** an amendment section, as R52 did, or a new superseding ADR; standards §4 says accepted ADRs are never edited except their status line, yet ADR-0011 already carries an amendment.
+  - ADR-0002 and ADR-0009 status lines: latency confirmed for the v1 client (`<date>`, Δp50 from Step 2), if the latency gate passed.
+  - Standards §3: name the bench targets (`jetty-term` `pipeline`, `jetty-ui` `grid_apply`, `jetty-render` `prepare`) as the hot-path benches.
+- [ ] **Step 6: Issues** (comments name the results section and the sha): #27 lists each item's outcome (fixed in task N, or the issue filed in Task 10/Task 5); #5, #3 and #4 (conditions now enforced by `scripts/bench-common.sh` preflight; spike numbers obsolete as a target) close after landing; every deferred finding gets its own issue linked to this plan.
+- [ ] **Step 7: Commit** `docs: Plan B results, gate closed` (stage by path); `bash scripts/land.sh` from the worktree (the gate runs: code changed); report `land: LANDED <sha>` and check `git merge-base --is-ancestor <sha> main`. Then close the issues by hand: `gh issue close <n> --comment "landed in <sha>"` (`main` isn't pushed yet, so `Fixes #` closes nothing). Remove the worktree and branch as separate commands, without `--force`.
+
+---
+
+## Results
+
+### Results: baseline (headless)
+_Task 1._
+
+### Results: criterion baselines
+_Task 2._
+
+### Results: baseline (windowed)
+_Task 4._
+
+### Decisions after the baseline
+_Task 4, Step 6._
+
+### Results: server-core candidates
+_Task 5 ledger: candidate, evidence, A/B medians and ranges, verdict._
+
+### Results: closing gate
+_Task 12._
+
+## Rulings ledger
+_Deviations from this plan, with the reason and the cost if wrong._
