@@ -63,7 +63,7 @@ apps/
 tests/         # cross-crate end-to-end tests (spawn real server + headless client)
 ```
 
-Crate names use the project prefix `jetty-` (for example `jetty-core`). The app id is `jetty` (ADR-0010).
+Crate names use the project prefix `jetty-` (for example `jetty-core`). The crate directories carry the prefix too: `crates/jetty-core`, `crates/jetty-server`, and so on (the short names above are the crate roles). The app id is `jetty` (ADR-0010).
 
 A new crate needs a reason that its neighbors can't absorb. Prefer a module inside an existing crate.
 
@@ -96,7 +96,7 @@ A new crate needs a reason that its neighbors can't absorb. Prefer a module insi
 - PTY input is written on its own thread, never on the thread that drains PTY output (deadlock found in the v0 spike).
 - Cross-thread communication uses channels (`crossbeam-channel`), not shared mutable state. Where shared state is unavoidable, keep it behind one owner type with a narrow API.
 - Agent, context and plugin work runs off the hot path. It reaches the server event loop as messages, and has time limits.
-- Whether to use an async runtime is an open decision (§8). Until an ADR decides it, use threads and channels.
+- No async runtime: the server uses threads and channels (ADR-0011, provisional number).
 
 ### 1.5 Security of the local server
 - The server can type into every shell the user owns, so its IPC endpoint counts as a credential.
@@ -129,6 +129,7 @@ A new crate needs a reason that its neighbors can't absorb. Prefer a module insi
   - Make invalid states unrepresentable where cheap.
 - **Visibility:** default to private, `pub(crate)` next, and `pub` only for the crate's API. Each crate's `lib.rs` is a short, curated list of re-exports.
 - **Logging:** `tracing` everywhere, using spans per terminal and per client. No `println!` or `eprintln!` outside `apps/*` argument handling.
+- **Unsafe:** `unsafe_code` is forbidden workspace-wide. `jetty-platform` is the only crate allowed `unsafe`: it has a crate-local `unsafe_code = "deny"` and an item-level `#[allow(unsafe_code)]` with a `// SAFETY:` comment on each block.
 - **Serde:** only in `protocol`, `config` and `persist`. `core` types are converted at the boundary, so wire and file formats can evolve without rippling into the domain.
 - **License:** `MIT OR Apache-2.0` (ADR-0008). Set `license.workspace = true` in every crate. Copyleft dependencies are forbidden, and `deny.toml` holds the allowlist.
 - **Dependencies:**
@@ -179,6 +180,6 @@ A new crate needs a reason that its neighbors can't absorb. Prefer a module insi
 
 ## 8. Open decisions (each needs an ADR before the code that depends on it)
 
-- Async runtime in the server (threads + channels vs. tokio): decide in the server-core plan.
-- Wire message shape (cell diffs, pull pacing) and whether to keep postcard: decide in the server-core plan, after profiling. The IPC crate is settled: `interprocess` (ADR-0009).
+- ~~Async runtime in the server~~ Settled: threads and channels, no tokio (ADR-0011; provisional number, finalised at merge).
+- ~~Wire message shape and postcard~~ Settled: feedback-tuned push protocol, postcard kept (ADR-0012; provisional number). The IPC crate is settled: `interprocess` (ADR-0009).
 - Toolkit confirmation for typing latency: pending an owner Typometer session (ADR-0002, ADR-0009).

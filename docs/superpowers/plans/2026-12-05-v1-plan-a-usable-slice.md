@@ -114,13 +114,13 @@ pub struct WindowId(u64); pub struct WorkspaceId(u64); pub struct TabId(u64); pu
 pub struct IdGen { next: u64 } impl IdGen { pub fn new() -> Self; pub fn next<T: From<u64>>(&mut self) -> T; } // ids are never reused
 ```
 
-- [ ] **Step 1:** Install `cargo-deny` (`cargo install --locked cargo-deny`) if it's missing. Write the root files and the jetty-core crate with `#![forbid(unsafe_code)]` and the module doc ("pure domain; must not depend on I/O, threads, OS, GUI or serde").
-- [ ] **Step 2: Failing tests** in `ids.rs`:
+- [x] **Step 1:** Install `cargo-deny` (`cargo install --locked cargo-deny`) if it's missing. Write the root files and the jetty-core crate with `#![forbid(unsafe_code)]` and the module doc ("pure domain; must not depend on I/O, threads, OS, GUI or serde").
+- [x] **Step 2: Failing tests** in `ids.rs`:
   - `ids_are_unique_and_increasing`: three calls give 1, 2, 3.
   - `distinct_id_types_do_not_mix`: a compile-level check via typed functions; one `WindowId` and one `TabId` from the same generator are distinct values.
-- [ ] **Step 3:** Implement it.
-- [ ] **Step 4:** `scripts/check.sh` is green (`cargo deny check` must pass on this dependency set; fix `deny.toml` exceptions only with a reason comment).
-- [ ] **Step 5:** Commit `chore: root workspace, toolchain, checks; feat(jetty-core): ids`.
+- [x] **Step 3:** Implement it.
+- [x] **Step 4:** `scripts/check.sh` is green (`cargo deny check` must pass on this dependency set; fix `deny.toml` exceptions only with a reason comment).
+- [x] **Step 5:** Commit `chore: root workspace, toolchain, checks; feat(jetty-core): ids`.
 
 ---
 
@@ -148,7 +148,7 @@ pub enum Removal { Removed, WasLast, NotFound }
 pub fn grid_dims(rect: Rect, cell_w: f32, cell_h: f32) -> (u16, u16);
 ```
 
-- [ ] **Step 1: Failing tests:**
+- [x] **Step 1: Failing tests:**
   - `split_right_halves_area`: rects for a 100×50 area are (0,0,50,50) and (50,0,50,50).
   - `split_down_halves_area`.
   - `nested_split_order_is_reading_order`.
@@ -157,8 +157,8 @@ pub fn grid_dims(rect: Rect, cell_w: f32, cell_h: f32) -> (u16, u16);
   - `ratio_is_clamped`: setting 0.0 stores 0.05.
   - `neighbor_left_right_up_down`: on a 2×2 grid built by splits, each direction gives the expected id; at the edge it's `None`.
   - `grid_dims_respects_minimum`: a tiny rect gives (2,1).
-- [ ] **Steps 2–4:** red, implement, green with `scripts/check.sh`.
-- [ ] **Step 5:** Commit `feat(jetty-core): split layout tree`.
+- [x] **Steps 2–4:** red, implement, green with `scripts/check.sh`.
+- [x] **Step 5:** Commit `feat(jetty-core): split layout tree`.
 
 ---
 
@@ -210,7 +210,7 @@ impl PushPacer {
 }
 ```
 
-- [ ] **Step 1: Failing tests (lifecycle):**
+- [x] **Step 1: Failing tests (lifecycle):**
   - `first_attach_creates_workspace_1_with_one_tab`: effects contain exactly one `SpawnTerminal`.
   - `detach_then_attach_reuses_workspace`
   - `two_attaches_never_share_a_workspace`: attaching W1 and W2 with no detached workspaces gives distinct ids, both shown.
@@ -222,15 +222,15 @@ impl PushPacer {
   - `reopen_closed_spawns_in_cwd_and_removes_record`
   - `recently_closed_caps_at_50`
   - `should_exit_only_when_no_terminals_and_no_clients`
-- [ ] **Step 2: Failing tests (pacer):**
+- [x] **Step 2: Failing tests (pacer):**
   - `idle_push_is_immediate`: a new pacer has `ready_at(t) == Some(t)`.
   - `in_flight_limit_blocks`: after two `pushed` calls without `frame_done`, it returns `None`.
   - `frame_done_frees_slot`
   - `min_interval_tracks_refresh`: at 120 Hz it's about 8.33 ms.
   - `slow_draws_stretch_interval`: ten `frame_done(…, 40.0)` calls at 60 Hz give `min_interval` ≥ 30 ms.
   - `ready_after_interval_when_recently_pushed`: a push at 0, queried at 5 ms with 60 Hz, gives `Some(16.67ms)`.
-- [ ] **Steps 3–4:** implement, green.
-- [ ] **Step 5:** Commit `feat(jetty-core): model, lifecycle, push pacer, session records`.
+- [x] **Steps 3–4:** implement, green.
+- [x] **Step 5:** Commit `feat(jetty-core): model, lifecycle, push pacer, session records`.
 
 ---
 
@@ -274,14 +274,14 @@ pub fn validate_client_msg(m: &ClientMsg) -> Result<(), CapError>;
 ```
 The protocol crate depends on `jetty-core` only for the id and `SplitDir` types; re-export them with serde via `#[serde(remote)]` or mirror types. **Ruling for the implementer:** mirror the ids as protocol newtypes with `From` conversions, so serde never enters `jetty-core`.
 
-- [ ] **Step 1: Failing tests:**
+- [x] **Step 1: Failing tests:**
   - Framing (ported): `reads_frames_split_across_reads`, `two_frames_in_one_read_both_returned`, `eof_mid_frame_is_error`, `oversized_length_rejected`.
   - `roundtrip_every_message_variant`
   - `row_encoding_merges_identical_styles`: "ab" plain then "c" bold gives 2 runs.
   - `row_roundtrip_with_wide_and_combining`: cells `['日', spacer, 'e'+U+0301, 'x']` decode back to the same 4 cells (`wide_spacer` at index 1).
   - `validate_rejects_oversized`: `Resize` 2000×10, `Input` of 2 MiB and `Paste` of 11 MiB all give `Err`.
-- [ ] **Steps 2–4:** red, implement, green.
-- [ ] **Step 5:** Commit `feat(jetty-protocol): messages, framing, compact rows, caps`.
+- [x] **Steps 2–4:** red, implement, green.
+- [x] **Step 5:** Commit `feat(jetty-protocol): messages, framing, compact rows, caps`.
 
 ---
 
@@ -308,7 +308,7 @@ pub fn encode_rows(raw: &[RawRow], builder: &mut RowBuilder, out: &mut Vec<Encod
 pub fn sanitize_title(s: &str) -> String; // strip C0/C1 controls, cap 256 chars
 ```
 
-- [ ] **Step 1: Failing tests** (with `insta` snapshots of screen text where useful):
+- [x] **Step 1: Failing tests** (with `insta` snapshots of screen text where useful):
   - `feed_text_damages_row_0`
   - `modes_are_reported_in_update`: `\e[?1h` sets `app_cursor`, `\e[?2004h` sets `bracketed_paste`, `\e[?1049h` sets `alt_screen`, `\e[?1002h\e[?1006h` sets mouse `Drag` with `sgr`.
   - `osc7_sets_cwd`: `\e]7;file://host/home/u/my%20dir\a` gives `Cwd("/home/u/my dir")`.
@@ -320,8 +320,8 @@ pub fn sanitize_title(s: &str) -> String; // strip C0/C1 controls, cap 256 chars
   - `text_between_extracts_selection`
   - `mouse_event_encoded_sgr_when_reporting`: a press at (3,4) with button 0 gives `\e[<0;4;5M`.
   - `encode_rows_matches_screen`: an `insta` snapshot of the decoded text.
-- [ ] **Steps 2–4:** red, implement, green.
-- [ ] **Step 5:** Commit `feat(jetty-term): emulation wrapper, OSC 7/title, modes, selection, mouse`.
+- [x] **Steps 2–4:** red, implement, green.
+- [x] **Step 5:** Commit `feat(jetty-term): emulation wrapper, OSC 7/title, modes, selection, mouse`.
 
 ---
 
@@ -344,15 +344,15 @@ impl TerminalHandle {
 ```
 **Reader loop:** read into a reusable 1 MiB buffer. After each read, try more reads (non-blocking, `O_NONBLOCK` on the master fd via `jetty-platform`), up to 1 MiB in total. Then lock the state once, feed the whole batch, collect events and unlock. Call `sink.damaged(id)` (which the sink coalesces) and `sink.events` only if there are events. `PtyWrite` events are routed straight to this terminal's writer.
 
-- [ ] **Step 1: Failing tests** (integration, real PTY):
+- [x] **Step 1: Failing tests** (integration, real PTY):
   - `echo_output_reaches_state`: `sh -c 'printf hi'` makes row 0 start with "hi" within 2 s.
   - `writer_delivers_input`
   - `large_paste_into_flooding_program_does_not_deadlock`: `stty raw -echo; yes` plus 512 KiB of `x\n`; the state keeps changing for 3 s afterwards (ported from the spike).
   - `exit_reported_with_code`: `exit 3` gives `exited(Some(3))`.
   - `foreground_is_shell_false_while_sleep_runs`: spawn the interactive `sh -i` and write `sleep 2\n`. Within 1 s `foreground_is_shell()` is `false`, and after 3 s it's `true`.
   - `damaged_is_coalesced`: a 1 MB `yes` burst calls `damaged` far fewer times than there were reads (the count is less than bytes/4096).
-- [ ] **Steps 2–4:** red, implement, green.
-- [ ] **Step 5:** Commit `feat(jetty-pty): batched reader/parser thread, writer thread, foreground detection`.
+- [x] **Steps 2–4:** red, implement, green.
+- [x] **Step 5:** Commit `feat(jetty-pty): batched reader/parser thread, writer thread, foreground detection`.
 
 ---
 
@@ -375,7 +375,7 @@ pub fn proc_cwd(pid: i32) -> Option<String>;          // /proc/<pid>/cwd fallbac
 pub struct JsonSessionStore { path: PathBuf } impl JsonSessionStore { pub fn new(dir: &Path) -> Self; } impl SessionStore for JsonSessionStore // file "recently-closed.json" { "version": 1, "items": [...] }; atomic write via tmp + rename; mode 0600
 ```
 
-- [ ] **Step 1: Failing tests:**
+- [x] **Step 1: Failing tests:**
   - `runtime_dir_created_0700`, with `XDG_RUNTIME_DIR` pointed at a temp dir.
   - `runtime_dir_rejects_wide_permissions`
   - `stale_socket_is_replaced`
@@ -384,8 +384,8 @@ pub struct JsonSessionStore { path: PathBuf } impl JsonSessionStore { pub fn new
   - `store_missing_file_is_empty`
   - `store_corrupt_file_reports_corrupt_and_is_preserved`: the bad file is renamed `*.corrupt-<ts>`, never silently deleted.
   - `store_write_is_atomic`: a temp file is used.
-- [ ] **Steps 2–4:** red, implement, green.
-- [ ] **Step 5:** Commit `feat(jetty-platform,jetty-persist): socket paths, peer checks, session store`.
+- [x] **Steps 2–4:** red, implement, green.
+- [x] **Step 5:** Commit `feat(jetty-platform,jetty-persist): socket paths, peer checks, session store`.
 
 ---
 
@@ -411,15 +411,15 @@ pub fn default_bindings() -> Vec<(Chord, Action)>; // exactly the Global Constra
 pub fn bindings(overrides: &KeyOverrides) -> Result<Vec<(Chord, Action)>, ConfigError>; // rejects bare ctrl+letter
 ```
 
-- [ ] **Step 1: Failing tests:**
+- [x] **Step 1: Failing tests:**
   - `missing_file_gives_defaults`
   - `partial_file_merges_with_defaults`
   - `unknown_key_is_error_with_location`
   - `default_bindings_match_spec`: a table check for all 18 actions.
   - `bare_ctrl_letter_override_rejected`
   - `watch_reports_change`, using a temp file, edited, then received within 2 s.
-- [ ] **Steps 2–4:** red, implement, green.
-- [ ] **Step 5:** Commit `feat(jetty-config): settings, live reload, key bindings`.
+- [x] **Steps 2–4:** red, implement, green.
+- [x] **Step 5:** Commit `feat(jetty-config): settings, live reload, key bindings`.
 
 ---
 
@@ -446,7 +446,7 @@ pub fn run(listener: Listener, cfg: ServerConfig) -> Result<(), ServerError>; //
 - The **router thread** owns the `Model`. It applies client commands, executes `Effect`s (spawn and kill via `TerminalHandle`, persist via the store), sends `Workspace` views and handles terminal events (title, cwd, exit, `PtyWrite`).
 - **Visibility:** a terminal is visible to a client if it's in that client's workspace's active tab. Switching tab forces `full: true` for the newly visible terminals.
 
-- [ ] **Step 1: Failing integration tests** (real server on a temp `XDG_RUNTIME_DIR`, test client helper):
+- [x] **Step 1: Failing integration tests** (real server on a temp `XDG_RUNTIME_DIR`, test client helper):
   - `session.rs`:
     - `attach_gets_workspace_and_full_update`
     - `input_is_echoed`
@@ -468,14 +468,14 @@ pub fn run(listener: Listener, cfg: ServerConfig) -> Result<(), ServerError>; //
     - `silent_client_does_not_block_others`
     - `oversized_resize_rejected_not_applied`
     - `incompatible_proto_gets_incompatible`
-- [ ] **Step 2:** red.
-- [ ] **Step 3:** Implement the server and the `apps/server` main:
+- [x] **Step 2:** red.
+- [x] **Step 3:** Implement the server and the `apps/server` main:
   - `--foreground` flag (default: daemonize via `setsid`, with stdio to a log file in `state_dir`);
   - `tracing` to a log file;
   - shell from settings or `$SHELL`.
   - Write the threading and protocol ADRs from spec §4.1–4.2.
-- [ ] **Step 4:** Green, and run the tests five times under load with `stress` equivalents. No flakes; timeouts are for liveness only, never tight latency (except the one 50 ms bound above, which is documented in the test).
-- [ ] **Step 5:** Commit `feat(jetty-server): router, client sessions with feedback pacing; threading and protocol ADRs`.
+- [x] **Step 4:** Green, and run the tests five times under load with `stress` equivalents. No flakes; timeouts are for liveness only, never tight latency (except the one 50 ms bound above, which is documented in the test).
+- [x] **Step 5:** Commit `feat(jetty-server): router, client sessions with feedback pacing; threading and protocol ADRs`.
 
 ---
 
@@ -503,14 +503,14 @@ pub fn box_segments(ch: char) -> Option<&'static [Segment]>; // U+2500–257F li
 - Cursor shapes come from `CursorView`.
 - Colors are resolved client-side from `ColorScheme` (`Color::Default`/`Indexed`/`Rgb`).
 
-- [ ] **Step 1: Failing tests** (pure logic):
+- [x] **Step 1: Failing tests** (pure logic):
   - `box_light_horizontal_spans_cell_width`
   - `block_lower_half_is_bottom_half_rect`
   - `color_resolution_indexed_and_default`
   - `atlas_grows_when_full_and_marks_dirty_rect_only`
   - `wide_glyph_clip_is_two_cells`
-- [ ] **Steps 2–4:** red, implement, green.
-- [ ] **Step 5:** Commit `feat(jetty-render): grid renderer with partial atlas uploads, procedural box drawing, clipping`.
+- [x] **Steps 2–4:** red, implement, green.
+- [x] **Step 5:** Commit `feat(jetty-render): grid renderer with partial atlas uploads, procedural box drawing, clipping`.
 
 ---
 
@@ -535,7 +535,7 @@ pub struct Selection { pub term: TerminalId, pub anchor: (i32, u16), pub head: (
 impl Selection { pub fn range(&self) -> ((i32, u16), (i32, u16)); pub fn extend_word(&mut self, row: &[DecodedCell]); }
 ```
 
-- [ ] **Step 1: Failing tests:**
+- [x] **Step 1: Failing tests:**
   - `arrows_use_csi_by_default`
   - `arrows_use_ss3_in_app_cursor_mode`: up gives `\eOA`.
   - `alt_letter_prefixes_escape`
@@ -549,8 +549,8 @@ impl Selection { pub fn range(&self) -> ((i32, u16), (i32, u16)); pub fn extend_
   - `selection_range_is_ordered`
   - `client_reports_server_gone`: a fake transport returning EOF moves `ConnState` to `ServerGone`.
   - `incompatible_server_state`
-- [ ] **Steps 2–4:** red, implement, green.
-- [ ] **Step 5:** Commit `feat(jetty-ui): connection state machine, key/paste encoding, shortcuts, selection model`.
+- [x] **Steps 2–4:** red, implement, green.
+- [x] **Step 5:** Commit `feat(jetty-ui): connection state machine, key/paste encoding, shortcuts, selection model`.
 
 ---
 
@@ -579,14 +579,14 @@ impl eframe::App for ClientApp { fn ui(&mut self, ui: &mut egui::Ui, frame: &mut
 - Resizing panes sends `Resize` messages, coalesced to at most one per terminal per frame.
 - Mouse events go to the server when `Modes.mouse != Off` and Shift isn't held. Otherwise the mouse does selection.
 
-- [ ] **Step 1: Failing tests:**
+- [x] **Step 1: Failing tests:**
   - `wrap_puts_overflow_on_next_row`
   - `scroll_style_is_single_row`
   - `separators_cover_each_split`
   - `separator_drag_maps_to_ratio`
-- [ ] **Step 2:** red.
-- [ ] **Step 3:** Implement it.
-- [ ] **Step 4:** Unit tests green. Then check the GUI with `--screenshot` against a running server (Read the PNG):
+- [x] **Step 2:** red.
+- [x] **Step 3:** Implement it.
+- [x] **Step 4:** Unit tests green. Then check the GUI with `--screenshot` against a running server (Read the PNG):
   - two tabs with one split, in wrap style;
   - `btop` in a pane;
   - box-drawing has no gaps;
@@ -594,7 +594,7 @@ impl eframe::App for ClientApp { fn ui(&mut self, ui: &mut egui::Ui, frame: &mut
   - the menu bar is visible.
   - Close and reopen the client: the tabs persist.
   - **Owner check:** type in the GUI, drag a separator, right-click menus, copy and paste, scroll back.
-- [ ] **Step 5:** Commit `feat(jetty-ui): tab bar, split panes, menus, client app`.
+- [x] **Step 5:** Commit `feat(jetty-ui): tab bar, split panes, menus, client app`.
 
 ---
 
@@ -608,5 +608,75 @@ impl eframe::App for ClientApp { fn ui(&mut self, ui: &mut egui::Ui, frame: &mut
 - [ ] **Step 1:** Run `scripts/bench-slice.sh` (3 rounds): `cat` 100 MB, plus vtebench `scrolling`, `scrolling_fullscreen` and `dense_cells`, for `jetty` vs `spike-socket` vs Alacritty. Expected: `jetty` ≥ spike on every case (within noise; report medians and the ratio).
 - [ ] **Step 2:** Idle CPU over 30 s (server + client) is about 0%. RSS: client under 100 MB, server under 10 MB base.
 - [ ] **Step 3:** Record the numbers in a "Results" section of this plan. Merging is blocked if any check fails; investigate with `perf` (flat profile works at `perf_event_paranoid=2`) before deciding.
-- [ ] **Step 4:** Update `CLAUDE.md` and the standards. Commit `docs: plan A results, status`.
-- [ ] **Step 5:** Tell the owner how to install it for daily use: `cargo install --path apps/client` and `cargo install --path apps/server`, plus a `.desktop` file (`scripts/install-desktop.sh` writes `~/.local/share/applications/jetty.desktop`). Write the script in this step.
+- [x] **Step 4:** Update `CLAUDE.md` and the standards. Commit `docs: plan A results, status`.
+- [x] **Step 5:** Tell the owner how to install it for daily use: `cargo install --path apps/client` and `cargo install --path apps/server`, plus a `.desktop` file (`scripts/install-desktop.sh` writes `~/.local/share/applications/jetty.desktop`). Write the script in this step.
+
+---
+
+## Results
+
+**Status: merge gate NOT YET MEASURED. Plan A is blocked on the benchmark run, not on a failing check.**
+
+All code tasks (1-12) are done and `scripts/check.sh` is green. The benchmarks (Task 13 Steps 1-3) could not be run validly: the owner's desktop session was locked (`loginctl show-session` reported `LockedHint=yes` for the whole run, 5+ minutes of polling), and on a locked Wayland session windows receive no frame callbacks. Symptoms: `spike_client` (in-process and socket modes) never repainted and hung until killed (0.03 s CPU in 40 s), while jetty finished `cat` of 100 MB in 1.7 s without painting. Numbers taken in that state would not be comparable, so none are recorded.
+
+**Finding:** jetty's end-to-end run-to-completion works. With `shell = ["sh", "-c", CMD]` in a private `XDG_*` environment, `jetty-server --foreground` plus `jetty` exits by itself when CMD ends (terminal exits, `WindowClosed`, the client exits, the server stops). The jetty window is 960x600 = 109x28 cells; the spike window is 900x560 = 103x28. The grids differ by 6% in columns (a slight handicap for jetty); Alacritty is forced to 103x28 (`COLS`/`ROWS`).
+
+**To finish the gate (owner, with the screen unlocked and the windows visible):**
+
+```
+cargo build --release --workspace
+scripts/bench-slice.sh        # cat 100 MB + vtebench x3, 3 rounds, interleaved; prints medians and ratios
+scripts/bench-idle-mem.sh     # 30 s idle CPU and idle RSS (server + client, one idle shell)
+```
+
+Then paste the output here and mark each gate pass or fail (if a gate fails, profile with `perf record` + `perf report --stdio` and do not merge).
+
+| Gate | Target | Result |
+|---|---|---|
+| `cat` 100 MB, jetty vs spike-socket | jetty/spike <= 1.0 (within noise) | not measured |
+| vtebench `scrolling` | same | not measured |
+| vtebench `scrolling_fullscreen` | same | not measured |
+| vtebench `dense_cells` | same | not measured |
+| Idle CPU, 30 s, server + client | about 0% | not measured |
+| Client RSS, idle, one window | < 100 MB | not measured |
+| Server RSS, idle base | < 10 MB | not measured |
+
+Environment of the attempted run: CPU governor `performance`, load average 0.35 0.65 1.18, kernel 7.3.7-2-cachyos, AMD Ryzen AI Max+ PRO 395 (Radeon 8060S), KDE Plasma Wayland.
+
+### Installing for daily use (owner)
+
+```
+cargo install --path apps/server
+cargo install --path apps/client
+scripts/install-desktop.sh     # writes ~/.local/share/applications/jetty.desktop (idempotent)
+```
+
+`~/.cargo/bin` must be on `PATH` (the desktop entry runs `jetty`; the client starts `jetty-server` itself when none is running). These were deliberately not run by the implementer.
+
+## Deviations from this plan
+
+Controller rulings (R1-R44) that changed or clarified the plan, by task. Full text: the SDD ledger.
+
+- **Task 1:** R1 crate directories are `crates/jetty-*` (standards §1.2 updated). R37 `cargo deny` ignores RUSTSEC-2026-0192 (ttf-parser unmaintained, via cosmic-text).
+- **Task 2 (execution order):** R2 Task 7 before Task 6 (T6 needs the platform fd helpers).
+- **Task 3:** R5 no `Clock` trait (time passed as arguments). R6 `Model::rename_tab`. R14 recently-closed is a `Vec`, newest first. R15 `IdGen::starting_after` seeds ids past loaded records. R16/R16a lifecycle details (workspace naming, focus after close, active tab after removal, effects of quit). R10 workspaces are `workspace-N`; no layout persistence.
+- **Task 4:** R7 title/cwd/exit travel in full `Workspace` views; `Pace`/`FrameDone` carry pacing. R17 `#[non_exhaustive]` on protocol types. R18/R20 row wire format: one char per cell, zero-width chars separate. R19 protocol depends on core for conversions. R21 `LayoutView` is a flat preorder vec with depth and ratio validation.
+- **Task 5:** R22 `take_damage` fills a caller buffer. R23 colour mapping; OSC 4/10/11, OSC 52 and size requests ignored. R24 `text_between` viewport-relative lines, X10 clamp at 223. R25 synchronized-update deadline handled by the reader.
+- **Tasks 6-7:** R3 no `O_NONBLOCK` on the PTY master; `poll`-based `readable_now`/`poll_readable`. R4 `TerminalIo`/`TerminalSpawner` traits from the spec. R26 prefer `rustix` safe wrappers; R28 `dup_raw_fd` is the one `unsafe` (jetty-platform has crate-local lints). R27 `create_private_file`. R29 single instance via `flock` `ServerLock`. R30/R30b child exit via pidfd, SIGKILL escalation on a one-shot thread. R8 explicit-path variants so tests never mutate env.
+- **Task 8:** R31 `SelectAll` default Ctrl+Shift+A and the key-name set. R32 watcher watches the parent directory, 200 ms debounce.
+- **Task 9:** R9 foreground-busy polled every 500 ms. R33 ADRs 0011/0012 are provisional numbers. R34 `ServerConfig` and sink design. R42 busy covers all terminals of the workspace.
+- **Task 10:** R11 egui/wgpu signatures follow the real 0.38 crates.
+- **Task 11:** R13 review-focus test locations (T5, T11). R36 `ServerMsg::WindowClosed` and `ConnState::Closed`. R39 xterm key encodings.
+- **Task 12:** R12 owner check not blocking. R40 Ctrl+C/V go to the shell; paste only via Ctrl+Shift+V or Shift+Insert. R41 split ratios are server-owned (`ClientMsg::SetRatio`). R43 the Incompatible banner has no restart action (needs a version-independent shutdown path); its text says how to restart.
+- **Task 13:** R44 benchmark design (private XDG dirs, spike tools from the main checkout, server started in `--prepare`).
+
+## Open follow-ups
+
+- **Gate:** run the two benchmark scripts and fill in the Results table (above).
+- **Owner checks:** Task 12 on-screen check (typing, separator drag, right-click menus, copy/paste, scrollback, Restart button); install for daily use.
+- **PRIORITY deferred minors:**
+  - jetty-pty: final output can be lost if the child exits between the pty and pidfd poll checks (re-check the pty with a zero timeout before returning).
+  - jetty-server: the router-to-session queue is unbounded when a client stops reading (coalesce latest Workspace / ClosedSessions / busy per client); a dropped oversized update does not re-queue its terminal, so it stays stale until the next damage.
+  - jetty-render: a second eviction during the prepare retry pass leaves stale UVs (loop until the epoch is stable); the 8192-entry glyph cache cap is reachable with large windows of distinct CJK (raise it to at least the visible cell count).
+- **Plan B (performance):** reusable frame write buffer (`write_msg` allocates per frame); the router blocks on the terminal lock for Resize/Scroll/Mouse/SelectText (feed in ~64 KiB chunks); per-push allocations; renderer: 7 slots per cell, full rebuild on every viewport change, per-row `write_buffer`.
+- **Other:** version-independent shutdown path for the Incompatible banner (R43); latency measurement after `plan/latency-probe` merges; ADR numbering at merge (0010 is also claimed by latency-probe).
