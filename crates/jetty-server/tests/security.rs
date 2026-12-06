@@ -118,11 +118,9 @@ fn client_that_never_sends_attach_does_not_block_others() {
     send_hello(&half);
     let started = Instant::now();
     let (_c, _t) = attach(&server);
-    assert!(
-        started.elapsed() < LIVENESS,
-        "attach took {:?}",
-        started.elapsed()
-    );
+    let took = started.elapsed();
+    // Well before the half-open client's 2 s handshake timeout.
+    assert!(took < Duration::from_millis(1500), "attach took {took:?}");
 
     // The half-open client is dropped after the handshake timeout.
     set_read_timeout(&half, Some(LIVENESS)).expect("timeout");
