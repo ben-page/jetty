@@ -1,7 +1,7 @@
 //! `latency-probe`: the composition root.
 //!
 //! Parses the command line, wires the real adapters (portal screencast,
-//! uinput keyboard, launched targets) into [`latency_probe::measure`],
+//! uinput keyboard, launched targets) into [`jetty_latency_probe::measure`],
 //! installs the Ctrl-C / SIGTERM / SIGHUP handler, and prints results. All measuring logic lives
 //! in the library.
 
@@ -15,10 +15,10 @@ use std::time::Duration;
 
 use anyhow::Context;
 use clap::{Args, Parser, Subcommand};
-use latency_probe::gate;
-use latency_probe::measure::{self, CompareOptions, MeasureOptions, Progress};
-use latency_probe::target::{PRESETS, Target};
-use latency_probe::{PortalCapture, ProbeConfig, Summary, UinputKeyboard, write_csv};
+use jetty_latency_probe::gate;
+use jetty_latency_probe::measure::{self, CompareOptions, MeasureOptions, Progress};
+use jetty_latency_probe::target::{PRESETS, Target};
+use jetty_latency_probe::{PortalCapture, ProbeConfig, Summary, UinputKeyboard, write_csv};
 
 /// What the numbers mean; printed once per invocation.
 const SCOPE: &str =
@@ -241,7 +241,10 @@ fn run(args: &RunArgs) -> anyhow::Result<ExitCode> {
         r => r?,
     };
 
-    print_summary(target.label(), &latency_probe::summarize(&result.samples));
+    print_summary(
+        target.label(),
+        &jetty_latency_probe::summarize(&result.samples),
+    );
     if let Some(path) = &args.csv {
         let mut out = BufWriter::new(
             File::create(path).with_context(|| format!("creating {}", path.display()))?,
@@ -353,7 +356,7 @@ fn print_progress(progress: Progress<'_>) {
             println!("        {label}: calibrated {region} region");
         }
         Progress::Sampled { label, samples } => {
-            let s = latency_probe::summarize(samples);
+            let s = jetty_latency_probe::summarize(samples);
             println!(
                 "        {label}: {} samples, {} timeouts, p50 {:.1} ms",
                 s.n, s.timeouts, s.p50_ms

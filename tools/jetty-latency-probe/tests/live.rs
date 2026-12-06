@@ -2,16 +2,16 @@
 //! Wayland session, `/dev/uinput` access, and (for capture) a human to answer
 //! the portal's screen-share dialog.
 //!
-//! Run: `cargo test -p latency-probe --test live -- --ignored --nocapture`
+//! Run: `cargo test -p jetty-latency-probe --test live -- --ignored --nocapture`
 
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
-use latency_probe::gate::{self, Side};
-use latency_probe::measure::{self, CompareOptions, MeasureOptions};
-use latency_probe::target::Target;
-use latency_probe::{
+use jetty_latency_probe::gate::{self, Side};
+use jetty_latency_probe::measure::{self, CompareOptions, MeasureOptions};
+use jetty_latency_probe::target::Target;
+use jetty_latency_probe::{
     FrameSource, PortalCapture, ProbeConfig, ProbeError, UinputKeyboard, summarize,
 };
 
@@ -108,11 +108,11 @@ fn repo_root() -> anyhow::Result<std::path::PathBuf> {
 
 /// The latency gate: the spike's median keystroke-to-frame latency must be
 /// within one frame of Alacritty's, and both must pass the gate's timeout and
-/// plausibility checks (ADR-0013, `latency_probe::gate`). Same defaults as
+/// plausibility checks (ADR-0013, `jetty_latency_probe::gate`). Same defaults as
 /// `scripts/perf-latency.sh`; `REFRESH_HZ` overrides the 60 Hz default.
 ///
 /// Needs the release binaries: `cd spike && cargo build --release --workspace`
-/// and `cargo build --release -p latency-probe`. Don't touch the keyboard or
+/// and `cargo build --release -p jetty-latency-probe`. Don't touch the keyboard or
 /// mouse while it runs. It installs no signal handler: to abort, press Ctrl-C
 /// in the target window (the probe stops typing before its next key).
 #[test]

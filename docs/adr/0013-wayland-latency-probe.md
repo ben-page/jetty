@@ -8,7 +8,7 @@
 Spec §6 requires keystroke-to-screen latency on par with Alacritty, within about one frame. ADR-0009 left toolkit confirmation for latency pending a Typometer session, and ADR-0002's status says latency confirmation is pending (see ADR-0009). Typometer doesn't work on KDE Plasma Wayland: its injected keys never reached the target, even after the permission prompt was approved. We need a repeatable measurement that can also act as a gate. Design: `docs/superpowers/specs/2026-12-05-latency-probe-design.md`.
 
 ## Decision
-Build our own probe, `tools/latency-probe`, and use it as the latency gate.
+Build our own probe, `tools/jetty-latency-probe` (binary `latency-probe`), and use it as the latency gate.
 - **Input:** a virtual keyboard through `/dev/uinput` types `.` and Backspace.
 - **Observation:** the xdg-desktop-portal ScreenCast plus PipeWire, with frames timestamped on arrival.
 - **Calibration:** before sampling, typing `.` must change a region that is stable across repeats, small (under 5% of the screen) and quiet otherwise. If not, the probe reports which check failed. If the target reacted to every key (the region was only unstable or too large), it retries, up to 3 attempts per block; if a key showed no change, it stops typing at once.

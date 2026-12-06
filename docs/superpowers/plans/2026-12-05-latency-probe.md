@@ -44,7 +44,7 @@
 ```
 Cargo.toml                         # NEW root workspace
 rust-toolchain.toml                # NEW: channel = "1.100"
-tools/latency-probe/
+tools/jetty-latency-probe/
   Cargo.toml
   src/lib.rs                       # module list + re-exports
   src/frame.rs                     # Frame, Region, diff_bbox, region_differs
@@ -66,7 +66,7 @@ docs/superpowers/spike/2026-12-v0-results.md   # MODIFY: latency results
 
 ### Task 1: Workspace, crate skeleton, frame diffing
 
-**Files:** create the root `Cargo.toml`, `rust-toolchain.toml`, `tools/latency-probe/Cargo.toml`, `src/lib.rs` and `src/frame.rs` (unit tests in-module).
+**Files:** create the root `Cargo.toml`, `rust-toolchain.toml`, `tools/jetty-latency-probe/Cargo.toml`, `src/lib.rs` and `src/frame.rs` (unit tests in-module).
 
 **Interfaces (Produces):**
 ```rust
@@ -90,9 +90,9 @@ pub fn region_differs(a: &Frame, b: &Frame, r: Region) -> bool;
   - `region_differs_only_inside_region`: a change at (0,0), checked against region `{x:5,y:5,w:2,h:2}`, gives `false`; against `{x:0,y:0,w:1,h:1}` it gives `true`.
   - `size_mismatch_is_treated_as_change`: `diff_bbox == None` and `region_differs == true`.
   - `region_overlap_and_union`
-- [x] **Step 3:** Run `cargo test -p latency-probe frame`. Expected: compile failure (items missing).
+- [x] **Step 3:** Run `cargo test -p jetty-latency-probe frame`. Expected: compile failure (items missing).
 - [x] **Step 4:** Implement it. Compare by rows (`&data[y*stride .. y*stride + w*4]`); within a row, compare 4-byte pixels.
-- [x] **Step 5:** Run `cargo test -p latency-probe` and `cargo clippy -p latency-probe --all-targets -- -D warnings`. Expected: all pass, no warnings.
+- [x] **Step 5:** Run `cargo test -p jetty-latency-probe` and `cargo clippy -p jetty-latency-probe --all-targets -- -D warnings`. Expected: all pass, no warnings.
 - [x] **Step 6:** Commit `feat(latency-probe): workspace, crate skeleton, frame diffing`.
 
 ---
@@ -233,7 +233,7 @@ impl Drop for PortalCapture // stops the PipeWire loop and joins
 - [x] **Step 5:** Implement `capture.rs`. Add `#[ignore]` tests in `tests/live.rs`:
   - `live_capture_delivers_frames`: opens a `PortalCapture`, gets at least 1 frame within 5 s, `width*height > 0`, `stride >= width*4`. Prints the size and the inter-frame times for 2 s while idle.
   - `live_uinput_device_creates_and_drops`: creates and drops `UinputKeyboard` **without tapping**.
-- [x] **Step 6:** Ask the owner to run `cargo test -p latency-probe --test live -- --ignored --nocapture live_capture`, approve KDE's screen-share prompt (choose the monitor, tick "allow restore"), and check that the test passes. Then rerun it and confirm **no prompt** appears (the restore token works).
+- [x] **Step 6:** Ask the owner to run `cargo test -p jetty-latency-probe --test live -- --ignored --nocapture live_capture`, approve KDE's screen-share prompt (choose the monitor, tick "allow restore"), and check that the test passes. Then rerun it and confirm **no prompt** appears (the restore token works).
 - [x] **Step 7:** Commit `feat(latency-probe): uinput keyboard, portal/PipeWire capture, restore token`.
 
 ---
@@ -276,7 +276,7 @@ pub struct Running { /* children */ } impl Drop for Running // kill + wait all c
 - [x] **Step 3:** Implement `target.rs`, `gate_failed`, `main.rs` and the spike `--maximized` flag. Add the `ctrlc` dependency (MIT/Apache).
 - [x] **Step 4:** Unit tests, clippy, and `cd spike && cargo build --release --workspace` are all green.
 - [x] **Step 5:** Live validation with the owner present:
-  1. Run `cargo run --release -p latency-probe -- run --target alacritty --samples 100 --csv target/latency-alacritty.csv`.
+  1. Run `cargo run --release -p jetty-latency-probe -- run --target alacritty --samples 100 --csv target/latency-alacritty.csv`.
   2. Expected: calibration succeeds; 0–5% timeouts; p50 between 0 and 50 ms.
   3. The spread (max − min among samples, excluding the top 5%) is at least half a frame (8 ms at 60 Hz). That shows the random gap decorrelates from vsync.
   4. Record the refresh rate from KDE display settings.
@@ -340,6 +340,7 @@ Every change from the plan text made by a controller ruling, in order. Each line
 - **FR8, calibration retry:** after the owner's live compare failed twice at calibration, the unstable-region error was split into `RoundsDisagree` (lists the boxes) and `ChangedWithoutTyping` (names the region), and each block retries calibration up to 3 times, only when the target reacted to every key (those two or `RegionTooLarge`), never after `NothingChanged` or a cancel.
 - **Final review, minor fixes:** `Launch`/`Alive` are implemented in `target.rs` (dependencies point inward); a frame stamped before the key replaces the reference frame instead of counting as a 0 ms sample; `run` and `compare` print the resolved Alacritty binary and its `--version`; ADR-0013 attributes the Typometer mention to ADR-0009 only.
 - **ADR number at merge:** written as ADR-0010; renumbered to ADR-0011 when `main` took ADR-0010 for the project name, then to ADR-0013 when `main` took ADR-0011 (server threading) and ADR-0012 (push protocol) (`docs/rules/process/specs-and-plans.md`: ADRs take the next free number at merge time).
+- **Crate name and workspace at merge:** the package is `jetty-latency-probe` in `tools/jetty-latency-probe/` (library `jetty_latency_probe`), following `main`'s tool convention (`tools/jetty-drainbench`); the binary keeps the name `latency-probe` through `[[bin]]`, so `scripts/perf-latency.sh` and the commands in the docs still run `target/release/latency-probe`, and builds and tests use `-p jetty-latency-probe`. The root workspace is `main`'s (`members = ["crates/*", "apps/*", "tools/*"]`); this branch only adds its dependencies to it.
 
 ## Results (closing gate, 2026-12-06)
 

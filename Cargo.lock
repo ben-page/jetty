@@ -1648,6 +1648,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "jetty-latency-probe"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ashpd",
+ "clap",
+ "crossbeam-channel",
+ "ctrlc",
+ "evdev",
+ "futures-lite",
+ "pipewire",
+ "rand",
+ "rustix 1.1.6",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "jetty-persist"
 version = "0.1.0"
 dependencies = [
@@ -1892,24 +1910,6 @@ dependencies = [
  "euclid",
  "polycool",
  "smallvec",
-]
-
-[[package]]
-name = "latency-probe"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "ashpd",
- "clap",
- "crossbeam-channel",
- "ctrlc",
- "evdev",
- "futures-lite",
- "pipewire",
- "rand",
- "rustix 1.1.6",
- "tempfile",
- "thiserror 2.0.21",
 ]
 
 [[package]]

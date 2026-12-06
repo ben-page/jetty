@@ -44,7 +44,7 @@ TARGET_B="${LATENCY_TARGET:-spike}"
 if [[ "$TARGET_B" == spike ]]; then
   (cd spike && cargo build --release --workspace)
 fi
-cargo build --release -p latency-probe
+cargo build --release -p jetty-latency-probe
 
 status=0
 target/release/latency-probe compare alacritty "$TARGET_B" --gate \

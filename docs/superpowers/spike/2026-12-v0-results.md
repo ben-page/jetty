@@ -106,7 +106,7 @@ Everything runs from `spike/`; see `spike/bench/README.md`.
 
 ## Still open
 
-- **Typing latency: measured, PASS.** Typometer does not work on KDE Plasma Wayland (its injected keys never reached the X11 target window), so `tools/latency-probe` (ADR-0013; spec `2026-12-05-latency-probe-design.md`) replaced it. The gate run on 2026-12-06 (`REFRESH_HZ=120 scripts/perf-latency.sh`, KDE Plasma Wayland, eDP-1 2880x1800 at 120 Hz, scale 1.5, interleaved 4 blocks of 50 per target, all calibrations first try, 0 timeouts) gave:
+- **Typing latency: measured, PASS.** Typometer does not work on KDE Plasma Wayland (its injected keys never reached the X11 target window), so `tools/jetty-latency-probe` (ADR-0013; spec `2026-12-05-latency-probe-design.md`) replaced it. The gate run on 2026-12-06 (`REFRESH_HZ=120 scripts/perf-latency.sh`, KDE Plasma Wayland, eDP-1 2880x1800 at 120 Hz, scale 1.5, interleaved 4 blocks of 50 per target, all calibrations first try, 0 timeouts) gave:
 
   | Terminal (n=200) | min | p50 | p95 | max | mean | sd |
   |---|---|---|---|---|---|---|

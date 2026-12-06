@@ -1,11 +1,16 @@
 [package]
-name = "latency-probe"
+name = "jetty-latency-probe"
 version = "0.1.0"
 description = "Wayland keystroke-to-frame latency probe"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+
+# The binary keeps the short name used by scripts/perf-latency.sh and the docs.
+[[bin]]
+name = "latency-probe"
+path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
