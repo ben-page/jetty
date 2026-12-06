@@ -1,0 +1,237 @@
+//! Moving tabs between workspaces and attaching a named workspace.
+
+use super::{Effect, Model, push_unique};
+use crate::ids::{TabId, WindowId, WorkspaceId};
+
+impl Model {
+    /// Moves `tab` out of `from` into a new detached workspace for a new
+    /// window. `None` (and no change) when `from` or `tab` is unknown or `tab`
+    /// is `from`'s only tab.
+    pub fn move_tab_to_new_workspace(
+        &mut self,
+        from: WorkspaceId,
+        tab: TabId,
+        now_unix: u64,
+    ) -> Option<(WorkspaceId, Vec<Effect>)> {
+        let src = self.workspaces.get(&from)?;
+        if src.tabs.len() < 2 || !src.tabs.iter().any(|t| t.id == tab) {
+            return None;
+        }
+        let moved = self.take_tab(from, tab)?;
+        let ws = self.create_workspace(None, Some(now_unix));
+        if let Some(wk) = self.workspaces.get_mut(&ws) {
+            wk.tabs.push(moved);
+        }
+        Some((
+            ws,
+            vec![Effect::WorkspaceChanged(from), Effect::WorkspaceChanged(ws)],
+        ))
+    }
+
+    /// Moves `tab` from `from` to `to` at `index` (clamped; `None` appends) and
+    /// makes it `to`'s active tab. Refused (no effects) when either is
+    /// unknown, `from == to`, or `tab` is not in `from`. A source left with no
+    /// tabs is retired (its window closes).
+    pub fn move_tab_to_workspace(
+        &mut self,
+        from: WorkspaceId,
+        tab: TabId,
+        to: WorkspaceId,
+        index: Option<usize>,
+        now_unix: u64,
+    ) -> Vec<Effect> {
+        let known = from != to
+            && self.workspaces.contains_key(&to)
+            && self
+                .workspaces
+                .get(&from)
+                .is_some_and(|wk| wk.tabs.iter().any(|t| t.id == tab));
+        if !known {
+            return Vec::new();
+        }
+        let Some(moved) = self.take_tab(from, tab) else {
+            return Vec::new();
+        };
+        if let Some(dst) = self.workspaces.get_mut(&to) {
+            let at = index.map_or(dst.tabs.len(), |i| i.min(dst.tabs.len()));
+            dst.tabs.insert(at, moved);
+            dst.active_tab = at;
+        }
+        let mut fx = Vec::new();
+        self.retire_if_empty(from, now_unix, &mut fx);
+        if self.workspaces.contains_key(&from) {
+            push_unique(&mut fx, Effect::WorkspaceChanged(from));
+        }
+        push_unique(&mut fx, Effect::WorkspaceChanged(to));
+        fx
+    }
+
+    /// Shows detached workspace `ws` in window `w`. `None` when `ws` is
+    /// unknown or shown elsewhere.
+    pub fn attach_window_to(&mut self, w: WindowId, ws: WorkspaceId) -> Option<Vec<Effect>> {
+        let pos = self.detached.iter().position(|d| *d == ws)?;
+        let wk = self.workspaces.get_mut(&ws)?;
+        wk.shown_in = Some(w);
+        wk.detached_at = None;
+        self.detached.remove(pos);
+        Some(vec![Effect::WorkspaceChanged(ws)])
+    }
+
+    /// Removes `tab` from `ws`, keeping its active tab in range.
+    fn take_tab(&mut self, ws: WorkspaceId, tab: TabId) -> Option<crate::model::Tab> {
+        let wk = self.workspaces.get_mut(&ws)?;
+        let idx = wk.tabs.iter().position(|t| t.id == tab)?;
+        let moved = wk.tabs.remove(idx);
+        if idx < wk.active_tab {
+            wk.active_tab -= 1;
+        }
+        wk.active_tab = wk.active_tab.min(wk.tabs.len().saturating_sub(1));
+        Some(moved)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::ids::{TabId, WorkspaceId};
+    use crate::layout::SplitDir;
+    use crate::lifecycle::test_support::{first_terminal, w};
+    use crate::lifecycle::{Effect, Model};
+
+    const NONE: [Effect; 0] = [];
+
+    /// Two windows (workspace-1, workspace-2); workspace-1 gets a second tab.
+    fn two_windows() -> (Model, WorkspaceId, WorkspaceId) {
+        let mut m = Model::new(vec![]);
+        let (a, _) = m.attach_window(w(1), 1);
+        let (b, _) = m.attach_window(w(2), 1);
+        m.new_tab(a, None);
+        (m, a, b)
+    }
+
+    fn tab_ids(m: &Model, ws: WorkspaceId) -> Vec<TabId> {
+        m.workspace(ws).unwrap().tabs.iter().map(|t| t.id).collect()
+    }
+
+    #[test]
+    fn move_tab_to_new_workspace_creates_a_detached_workspace() {
+        let (mut m, a, _b) = two_windows();
+        let tab = tab_ids(&m, a)[1];
+        let (ws, fx) = m.move_tab_to_new_workspace(a, tab, 5).unwrap();
+        let wk = m.workspace(ws).unwrap();
+        assert_eq!(wk.name, "workspace-3");
+        assert_eq!(tab_ids(&m, ws), vec![tab]);
+        assert_eq!(wk.shown_in, None);
+        assert_eq!(m.workspace(a).unwrap().tabs.len(), 1);
+        assert!(fx.contains(&Effect::WorkspaceChanged(a)));
+    }
+
+    #[test]
+    fn moved_tab_workspace_waits_detached_for_its_window() {
+        let (mut m, a, _b) = two_windows();
+        let tab = tab_ids(&m, a)[1];
+        let (ws, _) = m.move_tab_to_new_workspace(a, tab, 5).unwrap();
+        let (got, _) = m.attach_window(w(9), 6);
+        assert_eq!(got, ws);
+        assert_eq!(m.workspace(ws).unwrap().shown_in, Some(w(9)));
+    }
+
+    #[test]
+    fn move_only_tab_to_new_workspace_is_refused() {
+        let (mut m, _a, b) = two_windows();
+        let tab = tab_ids(&m, b)[0];
+        let before = m.workspace(b).unwrap().clone();
+        assert!(m.move_tab_to_new_workspace(b, tab, 5).is_none());
+        assert_eq!(m.workspace(b), Some(&before));
+        assert!(
+            m.move_tab_to_new_workspace(b, TabId::from(999), 5)
+                .is_none()
+        );
+        assert!(
+            m.move_tab_to_new_workspace(WorkspaceId::from(999), tab, 5)
+                .is_none()
+        );
+        // No workspace was created: the next free name is still workspace-3.
+        let (c, _) = m.attach_window(w(9), 6);
+        assert_eq!(m.workspace(c).unwrap().name, "workspace-3");
+    }
+
+    #[test]
+    fn move_tab_to_workspace_inserts_and_activates() {
+        let (mut m, a, b) = two_windows();
+        let t0 = first_terminal(&m, a);
+        m.split(a, t0, SplitDir::Right, None);
+        m.new_tab(a, None);
+        m.new_tab(a, None);
+        let moved = tab_ids(&m, a)[0];
+        m.workspaces.get_mut(&a).unwrap().tabs[0].custom_title = Some("keep".into());
+        let snapshot = m.workspace(a).unwrap().tabs[0].clone();
+        let b_first = tab_ids(&m, b)[0];
+
+        m.move_tab_to_workspace(a, moved, b, Some(0), 5);
+        let wk = m.workspace(b).unwrap();
+        assert_eq!(wk.tabs[0], snapshot);
+        assert_eq!(wk.active_tab, 0);
+        assert_eq!(wk.tabs[1].id, b_first);
+
+        let next = tab_ids(&m, a)[0];
+        m.move_tab_to_workspace(a, next, b, None, 5);
+        let wk = m.workspace(b).unwrap();
+        assert_eq!(wk.tabs.last().unwrap().id, next);
+        assert_eq!(wk.active_tab, wk.tabs.len() - 1);
+
+        let far = tab_ids(&m, a)[0];
+        m.move_tab_to_workspace(a, far, b, Some(99), 5);
+        let wk = m.workspace(b).unwrap();
+        assert_eq!(wk.tabs.last().unwrap().id, far);
+        assert_eq!(wk.active_tab, wk.tabs.len() - 1);
+    }
+
+    #[test]
+    fn moving_the_last_tab_retires_the_source() {
+        let (mut m, a, b) = two_windows();
+        let only = tab_ids(&m, b)[0];
+        let fx = m.move_tab_to_workspace(b, only, a, None, 5);
+        assert!(fx.contains(&Effect::CloseWindow(w(2))));
+        assert!(m.workspace(b).is_none());
+        assert!(fx.contains(&Effect::WorkspaceChanged(a)));
+        // Not left in the detached list: a later attach creates a fresh workspace.
+        let (fresh, _) = m.attach_window(w(3), 6);
+        assert_ne!(fresh, b);
+        assert_ne!(fresh, a);
+        assert_eq!(m.workspace(fresh).unwrap().tabs.len(), 1);
+    }
+
+    #[test]
+    fn move_to_same_or_unknown_workspace_is_refused() {
+        let (mut m, a, b) = two_windows();
+        let (c, _) = m.attach_window(w(3), 1);
+        let tab_a = tab_ids(&m, a)[0];
+        let tab_c = tab_ids(&m, c)[0];
+        assert_eq!(m.move_tab_to_workspace(a, tab_a, a, None, 5), NONE);
+        assert_eq!(
+            m.move_tab_to_workspace(a, tab_a, WorkspaceId::from(999), None, 5),
+            NONE
+        );
+        assert_eq!(m.move_tab_to_workspace(a, tab_c, b, None, 5), NONE);
+        assert_eq!(m.workspace(a).unwrap().tabs.len(), 2);
+        assert_eq!(m.workspace(b).unwrap().tabs.len(), 1);
+        assert_eq!(m.workspace(c).unwrap().tabs.len(), 1);
+    }
+
+    #[test]
+    fn attach_window_to_takes_a_detached_workspace_only() {
+        let (mut m, a, b) = two_windows();
+        let (c, _) = m.attach_window(w(3), 1);
+        m.detach_window(w(3), 7);
+        assert!(m.attach_window_to(w(4), a).is_none());
+        assert!(m.attach_window_to(w(4), WorkspaceId::from(999)).is_none());
+        let fx = m.attach_window_to(w(4), c).unwrap();
+        assert!(fx.contains(&Effect::WorkspaceChanged(c)));
+        let wk = m.workspace(c).unwrap();
+        assert_eq!(wk.shown_in, Some(w(4)));
+        assert_eq!(wk.detached_at, None);
+        let (fresh, _) = m.attach_window(w(5), 8);
+        assert_ne!(fresh, c);
+        assert_ne!(fresh, b);
+    }
+}

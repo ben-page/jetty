@@ -12,6 +12,8 @@ use crate::session::{RECENTLY_CLOSED_CAP, RecentlyClosed, SessionRecord};
 /// program resets it). Views treat it as "no program title".
 pub const DEFAULT_TITLE: &str = "terminal";
 
+mod windows;
+
 /// A side effect the adapter layer must carry out after a model change.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
@@ -75,6 +77,19 @@ impl Model {
             wk.detached_at = None;
             return (ws, vec![Effect::WorkspaceChanged(ws)]);
         }
+        let id = self.create_workspace(Some(w), None);
+        let mut fx = self.new_tab(id, None);
+        push_unique(&mut fx, Effect::WorkspaceChanged(id));
+        (id, fx)
+    }
+
+    /// Creates an empty workspace with the lowest free `workspace-N` name.
+    /// With no window to show it, it joins the detached list.
+    fn create_workspace(
+        &mut self,
+        shown_in: Option<WindowId>,
+        detached_at: Option<u64>,
+    ) -> WorkspaceId {
         let id: WorkspaceId = self.ids.next();
         let name = self.free_workspace_name();
         self.workspaces.insert(
@@ -84,13 +99,31 @@ impl Model {
                 name,
                 tabs: Vec::new(),
                 active_tab: 0,
-                shown_in: Some(w),
-                detached_at: None,
+                shown_in,
+                detached_at,
             },
         );
-        let mut fx = self.new_tab(id, None);
-        push_unique(&mut fx, Effect::WorkspaceChanged(id));
-        (id, fx)
+        if shown_in.is_none() {
+            self.detached.push(id);
+        }
+        id
+    }
+
+    /// Removes `ws` when it has no tabs left, closing the window showing it.
+    /// The one place that decides "this workspace is over".
+    fn retire_if_empty(&mut self, ws: WorkspaceId, _now_unix: u64, fx: &mut Vec<Effect>) {
+        let Some(wk) = self.workspaces.get(&ws) else {
+            return;
+        };
+        if !wk.tabs.is_empty() {
+            return;
+        }
+        let shown = wk.shown_in;
+        self.workspaces.remove(&ws);
+        self.detached.retain(|d| *d != ws);
+        if let Some(w) = shown {
+            fx.push(Effect::CloseWindow(w));
+        }
     }
 
     fn free_workspace_name(&self) -> String {
@@ -253,17 +286,8 @@ impl Model {
             return true;
         };
         self.remove_from_layout(ws, t);
-        let Some(wk) = self.workspaces.get(&ws) else {
-            return true;
-        };
-        if wk.tabs.is_empty() {
-            let shown = wk.shown_in;
-            self.workspaces.remove(&ws);
-            self.detached.retain(|d| *d != ws);
-            if let Some(w) = shown {
-                fx.push(Effect::CloseWindow(w));
-            }
-        } else {
+        self.retire_if_empty(ws, now_unix, fx);
+        if self.workspaces.contains_key(&ws) {
             push_unique(fx, Effect::WorkspaceChanged(ws));
         }
         true
@@ -478,17 +502,14 @@ impl Model {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod test_support {
     use super::*;
-    use crate::layout::SplitDir;
 
-    const NONE: [Effect; 0] = [];
-
-    fn w(n: u64) -> WindowId {
+    pub fn w(n: u64) -> WindowId {
         WindowId::from(n)
     }
 
-    fn spawned(fx: &[Effect]) -> Vec<TerminalId> {
+    pub fn spawned(fx: &[Effect]) -> Vec<TerminalId> {
         fx.iter()
             .filter_map(|e| match e {
                 Effect::SpawnTerminal { id, .. } => Some(*id),
@@ -497,9 +518,18 @@ mod tests {
             .collect()
     }
 
-    fn first_terminal(m: &Model, ws: WorkspaceId) -> TerminalId {
+    pub fn first_terminal(m: &Model, ws: WorkspaceId) -> TerminalId {
         m.workspace(ws).unwrap().tabs[0].layout.terminals()[0]
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::{first_terminal, spawned, w};
+    use super::*;
+    use crate::layout::SplitDir;
+
+    const NONE: [Effect; 0] = [];
 
     #[test]
     fn first_attach_creates_workspace_1_with_one_tab() {
