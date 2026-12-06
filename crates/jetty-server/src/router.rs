@@ -186,6 +186,12 @@ impl Router {
                 };
                 (id, fx)
             }
+            AttachTo::NewWorkspace { cwd_from } => {
+                // Like New Tab: any terminal's folder may be read, even
+                // another window's.
+                let cwd = cwd_from.and_then(|t| self.known_cwd(t.into()));
+                self.model.attach_window_to_new(w, cwd)
+            }
             _ => self.model.attach_window(w, now_unix()),
         };
         self.clients.insert(

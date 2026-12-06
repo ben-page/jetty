@@ -9,7 +9,7 @@ use std::time::Duration;
 use common::{
     ClientOptions, TestClient, TestServer, active_terms, attach, canonical_tempdir, leaves,
 };
-use jetty_protocol::{AttachTo, ClientMsg, TabId, WorkspaceId, WorkspaceView};
+use jetty_protocol::{AttachTo, ClientMsg, TabId, TerminalId, WorkspaceId, WorkspaceView};
 
 /// Longer than the server's 300 ms claim window: a drop has resolved by then.
 const PAST_CLAIM_WINDOW: Duration = Duration::from_millis(600);
@@ -93,6 +93,41 @@ fn attach_to_a_shown_workspace_is_refused() {
     first.type_str(term, "echo still$((20+2))\n");
     first.wait_screen(term, "still22");
     assert!(!first.window_closed && !first.eof);
+}
+
+#[test]
+fn attach_to_a_new_workspace_starts_in_the_given_folder_and_skips_detached() {
+    let server = TestServer::start();
+    let (mut a, t) = attach(&server);
+    let a_id = a.workspace.as_ref().expect("a's workspace").id;
+    let (_d, dir) = canonical_tempdir();
+    let name = dir.rsplit('/').next().expect("folder name").to_owned();
+    // `sh` reports no folder (no OSC 7): the server reads it from the OS.
+    a.type_str(t, &format!("cd {dir}\n"));
+    a.wait_workspace(|w| w.tabs[0].title == name);
+    let (mut gone, _) = attach(&server);
+    let detached = gone.workspace.as_ref().expect("detached workspace").id;
+    gone.send(&ClientMsg::Detach);
+    gone.wait_eof();
+
+    let mut fresh = server.connect_with(ClientOptions {
+        attach: AttachTo::NewWorkspace {
+            cwd_from: Some(TerminalId::from(t)),
+        },
+        ..ClientOptions::default()
+    });
+    let view = fresh.wait_workspace(|w| !w.tabs.is_empty());
+    assert_ne!(view.id, a_id);
+    assert_ne!(view.id, detached, "never a detached workspace");
+    assert_eq!(view.tabs.len(), 1);
+    assert_eq!(view.tabs[0].title, name, "named after the inherited folder");
+    let term = active_terms(&view)[0];
+    fresh.type_str(term, "pwd\n");
+    fresh.wait_screen(term, &dir);
+
+    // The detached workspace stays detached: a default launch gets it.
+    let (later, _) = attach(&server);
+    assert_eq!(later.workspace.as_ref().map(|w| w.id), Some(detached));
 }
 
 #[test]
