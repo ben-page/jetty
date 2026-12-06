@@ -30,7 +30,7 @@ Everything runs from `spike/`; see `spike/bench/README.md`.
 | vtebench `scrolling_fullscreen` | ≥80% | 11 ms | 9 ms (122%) | 9 ms (122%) | 8 ms (138%) | ✅ pass |
 | vtebench `scrolling` | ≥80% | 140 ms | 184 ms (**76%**) | 197 ms (**71%**) | 192 ms (**73%**) | ❌ miss in every mode, including headless |
 | Idle CPU (30 s, idle shell) | ~0% | 0.00% | 0.00% | 0.00% (server + client) | — | ✅ pass |
-| Typing latency (keystroke→screen) | within ~1 frame of Alacritty | 8.0 ms mean, p50 **7.9 ms** (Alacritty 0.17.0, n=200) | p50 **11.1 ms** (spike, n=200); Δp50 **+3.2 ms** | — | — | ✅ pass: Δp50 is under one frame (8.3 ms at 120 Hz); measured by `latency-probe`, 2026-12-06 |
+| Typing latency (keystroke→screen) | within ~1 frame of Alacritty | p50 7.9 ms (0.17.0, n=200) | — (not measured) | p50 **11.1 ms** (n=200); Δp50 **+3.2 ms** | — | ✅ pass: Δp50 is under one frame (8.3 ms at 120 Hz); measured by `latency-probe`, 2026-12-06 |
 
 ¹ In socket mode, hyperfine's `--prepare` step starts the server and shell outside the timed region, while in-process mode times the shell spawn. That biases the result slightly (a few ms out of about 1.1 s) in socket mode's favour.
 
