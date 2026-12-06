@@ -609,7 +609,7 @@ pub struct AppOptions { /* … */ pub palette_sources: Vec<Box<dyn PaletteSource
 - [x] **Step 2:** Run `cargo test -p jetty-ui scratch`. Expected: FAIL.
 - [x] **Step 3:** Implement the pure module, then the app glue, menus and the client wiring.
 - [x] **Step 4:** Run `cargo test --workspace`. Expected: all pass, with counts.
-- [x] **Step 5: GUI check (X11 and Wayland):**
+- [ ] **Step 5: GUI check (X11 and Wayland):** NOT RUN except the X11 screenshot (see "NOT RUN / NOT MEASURED").
   - `jetty --debug-action toggle_scratch --screenshot "$TMPDIR/scratch.png" 2000` shows the scratch over the top 40% with the tab bar visible. Read the PNG.
   - By hand:
     - type into the scratch, press F12 twice, and the text is still there;
@@ -683,7 +683,7 @@ pub struct AppOptions { /* … */ pub palette_sources: Vec<Box<dyn PaletteSource
 - [x] **Step 2:** Run `cargo test -p jetty-ui tab_drag`. Expected: FAIL.
 - [x] **Step 3:** Implement the pure module, then the app glue, menus and `open_window`.
 - [x] **Step 4:** Run `cargo test --workspace`. Expected: all pass, with counts.
-- [x] **Step 5: GUI check (KWin Wayland, plus X11; GNOME if available):**
+- [ ] **Step 5: GUI check (KWin Wayland, plus X11; GNOME if available):** NOT RUN except the scripted X11 "Move Tab to New Window" (see "NOT RUN / NOT MEASURED").
   - With `JETTY_LOG=debug`, log the event sequence of a release outside the window (positions, `PointerGone`) and the delay until the other window sees the pointer.
   - Adjust the timing constants if the delay exceeds `ENTER_SLACK`, and record the numbers in this plan.
   - By hand:
@@ -742,6 +742,9 @@ Branch `plan/v1-windows-scratch-palette`, based on `main` 4aa537f (no rebase nee
 | R7 | Typing "scratch" in the palette ranks Promote Scratch to Tab above Toggle Scratch Terminal. | The plan's scoring is explicit (equal score, shorter label wins); "toggle_scratch" finds Toggle first. | "scratch" + Enter promotes (a no-op with no scratch) instead of toggling. |
 | R8 | `tiny_window_keeps_two_rows` is split into a 200 pt case and a 30 pt case; in the 30 pt area the cap wins. | The plan text contradicts itself (at least 32 pt in a 30 pt area); "never beyond it" is explicit. | None. |
 | R9 | `tab_bar` takes a caller-owned `&mut Vec<egui::Rect>` (cleared and refilled, capacity kept); `TabBarResponse` has no `tab_rects`. | Standards §1.4 (no per-frame allocation) binds; the plan's interface is only an argument. | One signature differs from the plan; the agent-subsystem plan, which also edits `tabs.rs`, rebases onto it. |
+| R10 | The final-review fix wave covers the palette chord, the saved scratch record on a retiring move, the busy-scratch confirmation, the ADR and plan text, the orphan server, unique temp names, the security bound, the last-variant golden bytes, the standards text and the two ownership tests. The review's other minors become issues. | The final reviewer's triage. | Small polish items wait for issues. |
+| R11 | `scripts/land.sh` does not run until the owner has done Task 10 and Task 11 Step 5 by hand on KWin Wayland. | The plan makes those checks part of the tasks; isolated Wayland runs hang here; protocol 3 is costly to back out once parallel plans rebase onto it. | Landing waits on the owner. |
+| R12 | An only tab dropped on another window moves there and the source window closes; D2's "a drag-out of its only tab does nothing" holds only for a release over no Jetty window. | D2's sentence and Task 6's `claimed_drop_of_the_only_tab_closes_the_source_window` disagree inside the plan; the code and ADR 0014 follow Task 6. | If D2 was meant literally, the router refuses that claim and the Task 6 test inverts. |
 
 ### Deviations from the plan's text
 
@@ -755,7 +758,8 @@ Branch `plan/v1-windows-scratch-palette`, based on `main` 4aa537f (no rebase nee
 ### Gate results
 
 - `bash scripts/check.sh` at the Task 12 head: fmt ok, clippy ok, `cargo test --workspace` Passed 496, Failed 0 (5 ignored), `cargo deny check` ok. The first run failed once on the known flake `jetty-server socket::tests::stale_socket_is_replaced` (`socket.rs` is untouched by this branch); the rerun passed.
-- Memory (release build, X11, isolated, idle shell plus a hidden scratch per window, RSS): one window 96.8 MB; two windows 96.9 MB and 96.9 MB; server 5.8 MB. Under 100 MB, narrowly. A debug build measures about 126 MB per client.
+- Memory, RSS from `ps -o rss` (KiB), release build, X11, 960x600 window, isolated dirs, one idle shell plus a hidden scratch terminal per window: one window 96,816 KiB (94.5 MiB); two windows 96,916 and 96,876 KiB; server 5,764 KiB. Against the performance plan's gate (client RSS under 100,000,000 bytes) the margin is about 0.9 MB for one window and 0.8 MB for two. A debug build measures about 126,000 KiB per client.
+- Plan A's 93,004 KiB (90.8 MiB) was on Wayland with one idle `sleep` shell at 103x28 (`scripts/bench-idle-mem.sh`). The same-unit difference, at most 3,812 KiB, is confounded by backend, window size and the extra terminal: it is not a growth figure.
 - Idle CPU over 30 s: client 0-2 ticks (0.0-0.1%), server 0 ticks, for one and for two windows.
 - Latency: NOT MEASURED. `latency-probe` has presets `alacritty` and `spike` only, no Jetty preset (issue #3).
 
@@ -765,9 +769,11 @@ Branch `plan/v1-windows-scratch-palette`, based on `main` 4aa537f (no rebase nee
 - Task 10 by-hand steps (drag the scratch's edge, F12 with focus in the scratch, promote) and Task 11 by-hand steps (drag a tab out, drop on another window, focus of the new window): need the owner on KWin Wayland.
 - Drop timing (`DROP_CLAIM_WINDOW`, `OFFER_TTL`, `ENTER_SLACK`, `TOKEN_WAIT`): the constants are the plan's values, not tuned.
 - Frame rate with several vsynced windows, and the start time of a new window process.
+- Memory growth from this plan. Owner follow-up: run `scripts/bench-idle-mem.sh` at 4aa537f and at the branch head in the Wayland session, with and without a scratch terminal.
 
 ### Questions for the owner
 
 1. R5: a replaced pending drop is dropped silently (the old tab stays, no window). Acceptable?
 2. R7: should "scratch" rank Toggle Scratch Terminal first (needs a different tie-break than the plan's)?
 3. New Tab's folder and the window title follow the pane while the scratch has the keyboard. Should they follow the tab's pane instead?
+4. R4: dropping a window's only tab on another window ends the source's scratch terminal without asking, even when it is busy (a drag cannot ask mid-drag). Options: keep the kill; refuse the claim while the source's scratch is busy (the tab stays); promote the scratch into the destination as a tab.
