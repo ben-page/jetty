@@ -609,7 +609,7 @@ pub struct AppOptions { /* … */ pub palette_sources: Vec<Box<dyn PaletteSource
 - [x] **Step 2:** Run `cargo test -p jetty-ui scratch`. Expected: FAIL.
 - [x] **Step 3:** Implement the pure module, then the app glue, menus and the client wiring.
 - [x] **Step 4:** Run `cargo test --workspace`. Expected: all pass, with counts.
-- [ ] **Step 5: GUI check (X11 and Wayland):** NOT RUN except the X11 screenshot (see "NOT RUN / NOT MEASURED").
+- [x] **Step 5: GUI check (X11 and Wayland):** Run by the owner on KWin Wayland, 2026-12-06 (sandboxed runtime and state dirs, release build 810e501): every by-hand check passed.
   - `jetty --debug-action toggle_scratch --screenshot "$TMPDIR/scratch.png" 2000` shows the scratch over the top 40% with the tab bar visible. Read the PNG.
   - By hand:
     - type into the scratch, press F12 twice, and the text is still there;
@@ -683,7 +683,7 @@ pub struct AppOptions { /* … */ pub palette_sources: Vec<Box<dyn PaletteSource
 - [x] **Step 2:** Run `cargo test -p jetty-ui tab_drag`. Expected: FAIL.
 - [x] **Step 3:** Implement the pure module, then the app glue, menus and `open_window`.
 - [x] **Step 4:** Run `cargo test --workspace`. Expected: all pass, with counts.
-- [ ] **Step 5: GUI check (KWin Wayland, plus X11; GNOME if available):** NOT RUN except the scripted X11 "Move Tab to New Window" (see "NOT RUN / NOT MEASURED").
+- [x] **Step 5: GUI check (KWin Wayland, plus X11; GNOME if available):** Run by the owner on KWin Wayland, 2026-12-06 (sandboxed runtime and state dirs, release build 810e501): every by-hand check passed. X11 was covered by the scripted isolated runs; GNOME was not run. Drop timing, release to claim: 8.2, 6.5, 6.0 and 8.9 ms across four claimed drops (the target's pointer-enter precedes the offer), so `DROP_CLAIM_WINDOW` 300 ms, `OFFER_TTL` 250 ms and `ENTER_SLACK` 500 ms are kept unchanged.
   - With `JETTY_LOG=debug`, log the event sequence of a release outside the window (positions, `PointerGone`) and the delay until the other window sees the pointer.
   - Adjust the timing constants if the delay exceeds `ENTER_SLACK`, and record the numbers in this plan.
   - By hand:
@@ -743,7 +743,7 @@ Branch `plan/v1-windows-scratch-palette`, based on `main` 4aa537f (no rebase nee
 | R8 | `tiny_window_keeps_two_rows` is split into a 200 pt case and a 30 pt case; in the 30 pt area the cap wins. | The plan text contradicts itself (at least 32 pt in a 30 pt area); "never beyond it" is explicit. | None. |
 | R9 | `tab_bar` takes a caller-owned `&mut Vec<egui::Rect>` (cleared and refilled, capacity kept); `TabBarResponse` has no `tab_rects`. | Standards §1.4 (no per-frame allocation) binds; the plan's interface is only an argument. | One signature differs from the plan; the agent-subsystem plan, which also edits `tabs.rs`, rebases onto it. |
 | R10 | The final-review fix wave covers the palette chord, the saved scratch record on a retiring move, the busy-scratch confirmation, the ADR and plan text, the orphan server, unique temp names, the security bound, the last-variant golden bytes, the standards text and the two ownership tests. The review's other minors become issues. | The final reviewer's triage. | Small polish items wait for issues. |
-| R11 | `scripts/land.sh` does not run until the owner has done Task 10 and Task 11 Step 5 by hand on KWin Wayland. | The plan makes those checks part of the tasks; isolated Wayland runs hang here; protocol 3 is costly to back out once parallel plans rebase onto it. | Landing waits on the owner. |
+| R11 | (Resolved) `scripts/land.sh` did not run until the owner has done Task 10 and Task 11 Step 5 by hand on KWin Wayland. | The plan makes those checks part of the tasks; isolated Wayland runs hang here; protocol 3 is costly to back out once parallel plans rebase onto it. | Resolved: the owner's pass happened before landing. |
 | R12 | An only tab dropped on another window moves there and the source window closes; D2's "a drag-out of its only tab does nothing" holds only for a release over no Jetty window. | D2's sentence and Task 6's `claimed_drop_of_the_only_tab_closes_the_source_window` disagree inside the plan; the code and ADR 0014 follow Task 6. | If D2 was meant literally, the router refuses that claim and the Task 6 test inverts. |
 | R13 | New Window lands on this branch: Ctrl+Shift+N, the File menu and the palette open a new client process on a new, empty workspace through the appended `AttachTo::NewWorkspace { cwd_from }` (protocol stays 3: nothing has landed) and the hidden `--new-workspace [--cwd-from ID]`. Move Tab to New Window with one tab shows a notice instead of doing nothing. | The owner asked for it while testing by hand (Move Tab to New Window did nothing with one tab, and no other way opened a window); the plan had deferred New Window to the git/workspaces plan. | The semantics differ from what the owner wants; the owner can redirect. |
 
@@ -761,16 +761,16 @@ Branch `plan/v1-windows-scratch-palette`, based on `main` 4aa537f (no rebase nee
 
 - `bash scripts/check.sh` at the Task 12 head: fmt ok, clippy ok, `cargo test --workspace` Passed 496, Failed 0 (5 ignored), `cargo deny check` ok. The first run failed once on the known flake `jetty-server socket::tests::stale_socket_is_replaced` (`socket.rs` is untouched by this branch); the rerun passed.
 - Memory, RSS from `ps -o rss` (KiB), release build, X11, 960x600 window, isolated dirs, one idle shell plus a hidden scratch terminal per window: one window 96,816 KiB (94.5 MiB); two windows 96,916 and 96,876 KiB; server 5,764 KiB. Against the performance plan's gate (client RSS under 100,000,000 bytes) the margin is about 0.9 MB for one window and 0.8 MB for two. A debug build measures about 126,000 KiB per client.
-- Plan A's 93,004 KiB (90.8 MiB) was on Wayland with one idle `sleep` shell at 103x28 (`scripts/bench-idle-mem.sh`). The same-unit difference, at most 3,812 KiB, is confounded by backend, window size and the extra terminal: it is not a growth figure.
+- Plan A's 93,004 KiB (90.8 MiB) was on Wayland with one idle `sleep` shell at 103x28 (`scripts/bench-idle-mem.sh`). The same-unit difference is 3,812 KiB for one window, and the two-window clients are 3,912 and 3,872 KiB above Plan A's 93,004 KiB; the figures are confounded by backend, window size and the extra terminal: it is not a growth figure.
 - Idle CPU over 30 s: client 0-2 ticks (0.0-0.1%), server 0 ticks, for one and for two windows.
 - Latency: NOT MEASURED. `latency-probe` has presets `alacritty` and `spike` only, no Jetty preset (issue #3).
 
 ### NOT RUN / NOT MEASURED
 
-- Every GUI check on Wayland: an isolated Wayland run hangs, with this branch's binary and with the installed release (environmental). X11 checks ran.
-- Task 10 by-hand steps (drag the scratch's edge, F12 with focus in the scratch, promote) and Task 11 by-hand steps (drag a tab out, drop on another window, focus of the new window): need the owner on KWin Wayland.
-- Drop timing (`DROP_CLAIM_WINDOW`, `OFFER_TTL`, `ENTER_SLACK`, `TOKEN_WAIT`): the constants are the plan's values, not tuned.
-- Frame rate with several vsynced windows, and the start time of a new window process.
+- Wayland GUI checks: RUN by the owner (Task 10 and Task 11 Step 5, all passed). The isolated `--screenshot` capture on Wayland still hangs here, with this branch's binary and with the released one (environmental).
+- Latency: NOT MEASURED (issue #3, no Jetty preset in `latency-probe`).
+- Drop timing: measured (Task 11 Step 5); the constants are unchanged. `TOKEN_WAIT` was not separately measured.
+- Frame rate with several vsynced windows, and the start time of a new window process: NOT MEASURED.
 - Memory growth from this plan. Owner follow-up: run `scripts/bench-idle-mem.sh` at 4aa537f and at the branch head in the Wayland session, with and without a scratch terminal.
 
 ### Questions for the owner
