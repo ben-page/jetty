@@ -9,8 +9,13 @@ SIZES=(16 22 24 32 48 64 128 256 512)
 
 ok()  { PASS=$((PASS+1)); echo "PASS $1"; }
 bad() { FAIL=$((FAIL+1)); FAILED+=("$1"); echo "FAIL $1: $2"; }
-# Runs the installer with its data home in a fresh directory under $TMP; sets D.
-install() { D="$TMP/$1"; mkdir -p "$D"; shift; XDG_DATA_HOME="$D" bash "$HERE/scripts/install-desktop.sh" "$@" 2>&1; }
+# A stand-in `jetty` binary, and a PATH holding it plus the system tools (never the user's real ~/.cargo/bin).
+mkdir -p "$TMP/bin"; printf '#!/bin/sh\n' > "$TMP/bin/jetty"; chmod +x "$TMP/bin/jetty"
+SYS_PATH="/usr/local/bin:/usr/bin:/bin"
+# Points D at a fresh data home under $TMP. Set it in the test's own shell: `$(install)` runs in a subshell.
+home() { D="$TMP/$1"; mkdir -p "$D"; }
+# Runs the installer against $D. $RUN_PATH overrides the PATH.
+install() { PATH="${RUN_PATH:-$TMP/bin:$SYS_PATH}" XDG_DATA_HOME="$D" bash "$HERE/scripts/install-desktop.sh" "$@" 2>&1; }
 # Every file the installer is expected to write, relative to the data home.
 expected() {
   echo applications/jetty.desktop
@@ -28,38 +33,47 @@ t_exports_exist_at_their_size() {
   [ -z "$missing" ] && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "wrong or missing:$missing"
 }
 t_install_writes_entry_and_icons() {
-  out="$(install a)"; rc=$?; missing=""
+  home a; out="$(install)"; rc=$?; missing=""
   while read -r f; do [ -s "$D/$f" ] || missing+=" $f"; done < <(expected)
   [ $rc -eq 0 ] && [ -z "$missing" ] && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc missing:$missing out=$out"
 }
 t_entry_names_icon_and_window_class() {
-  install b >/dev/null; e="$D/applications/jetty.desktop"
-  grep -qx "Icon=jetty" "$e" && grep -qx "StartupWMClass=jetty" "$e" && grep -qx "Exec=jetty" "$e" \
+  home b; install >/dev/null; e="$D/applications/jetty.desktop"
+  grep -qx "Icon=jetty" "$e" && grep -qx "StartupWMClass=jetty" "$e" \
     && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "$(cat "$e" 2>&1)"
 }
+t_entry_runs_jetty_by_absolute_path() {
+  home h; install >/dev/null; e="$D/applications/jetty.desktop"
+  grep -qx "Exec=\"$TMP/bin/jetty\"" "$e" && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "$(grep Exec "$e" 2>&1)"
+}
+t_install_without_jetty_on_path_is_refused() {
+  home i; out="$(RUN_PATH="$SYS_PATH" install)"; rc=$?
+  [ $rc -eq 1 ] && [ ! -e "$D/applications/jetty.desktop" ] && grep -q "cargo install" <<<"$out" \
+    && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc out=$out"
+}
 t_install_is_idempotent() {
-  install c >/dev/null; first="$(cd "$D" && find . -type f -name 'jetty*' | sort | xargs sha256sum)"
-  out="$(install c)"; rc=$?; second="$(cd "$D" && find . -type f -name 'jetty*' | sort | xargs sha256sum)"
+  home c; install >/dev/null; first="$(cd "$D" && find . -type f -name 'jetty*' | sort | xargs sha256sum)"
+  out="$(install)"; rc=$?; second="$(cd "$D" && find . -type f -name 'jetty*' | sort | xargs sha256sum)"
   [ $rc -eq 0 ] && [ "$first" = "$second" ] && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc out=$out"
 }
 t_uninstall_removes_everything_it_wrote() {
-  install d >/dev/null; out="$(install d --uninstall)"; rc=$?
+  home d; install >/dev/null; out="$(install --uninstall)"; rc=$?
   left="$(find "$D" -name 'jetty*')"
   [ $rc -eq 0 ] && [ -z "$left" ] && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc left=$left out=$out"
 }
 t_uninstall_keeps_other_apps_files() {
   mkdir -p "$TMP/e/icons/hicolor/48x48/apps" "$TMP/e/applications"
   echo other > "$TMP/e/icons/hicolor/48x48/apps/other.png"; echo other > "$TMP/e/applications/other.desktop"
-  install e >/dev/null; install e --uninstall >/dev/null
+  home e; install >/dev/null; install --uninstall >/dev/null
   [ -f "$D/icons/hicolor/48x48/apps/other.png" ] && [ -f "$D/applications/other.desktop" ] \
     && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "another app's files were removed"
 }
 t_uninstall_when_not_installed_succeeds() {
-  out="$(install f --uninstall)"; rc=$?
+  home f; out="$(install --uninstall)"; rc=$?
   [ $rc -eq 0 ] && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc out=$out"
 }
 t_unknown_argument_is_refused() {
-  out="$(install g --bogus)"; rc=$?
+  home g; out="$(install --bogus)"; rc=$?
   [ $rc -eq 2 ] && [ ! -e "$D/applications/jetty.desktop" ] && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc out=$out"
 }
 

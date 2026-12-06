@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Installs Jetty's desktop entry and icons for the current user (no root), per the freedesktop specs:
-#   $XDG_DATA_HOME/applications/jetty.desktop   (Icon=jetty; StartupWMClass=jetty, the window's app id)
+#   $XDG_DATA_HOME/applications/jetty.desktop   (Icon=jetty; StartupWMClass=jetty, the window's app id;
+#                                                Exec is `jetty`'s absolute path: the desktop session's PATH often
+#                                                lacks ~/.cargo/bin, which shell startup files add)
 #   $XDG_DATA_HOME/icons/hicolor/<size>/apps/jetty.png, scalable/apps/jetty.svg, symbolic/apps/jetty-symbolic.svg
 # Idempotent. `--uninstall` removes exactly those files. Refreshes the icon and desktop caches when the tools exist.
 # Install the binaries first: cargo install --path apps/client && cargo install --path apps/server
@@ -48,6 +50,18 @@ if [ "$mode" = uninstall ]; then
   exit 0
 fi
 
+bin="$(command -v jetty || true)"
+case "$bin" in
+  /*) ;;
+  *) echo "install-desktop: jetty not found on PATH; install the binaries first:" >&2
+     echo "  cargo install --path apps/client && cargo install --path apps/server" >&2
+     exit 1 ;;
+esac
+# Exec quotes the path; refuse the characters the desktop entry spec would need escaped inside quotes.
+case "$bin" in
+  *[\"\`\$\\]* | *$'\n'*) echo "install-desktop: can't write $bin into Exec (it holds \", \`, \$ or \\)" >&2; exit 1 ;;
+esac
+
 while read -r from _; do
   [ -s "$src/$from" ] || { echo "install-desktop: missing $src/$from (run scripts/export-icons.sh)" >&2; exit 1; }
 done < <(icon_files)
@@ -56,12 +70,12 @@ while read -r from dst; do
 done < <(icon_files)
 
 mkdir -p "$apps"
-cat >"$apps/jetty.desktop" <<'DESKTOP'
+cat >"$apps/jetty.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
 Name=Jetty
 Comment=Agent-aware terminal emulator
-Exec=jetty
+Exec="$bin"
 Icon=jetty
 Terminal=false
 Categories=System;TerminalEmulator;
