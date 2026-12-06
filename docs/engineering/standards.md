@@ -29,12 +29,13 @@ Sources of truth, in order:
 ┌───────────────▼──────────────────────────────────────────────────▼──────────────────────────┐
 │ core: domain model + ports (traits). Pure Rust, no I/O, no threads, no OS, no GUI, no serde. │
 └──────────────────────────────────────────────────────────────────────────────────────────────┘
-        protocol (wire types) and config (settings types) are leaf crates shared by both sides
+        protocol (wire types) and config (settings types) are leaf crates shared by both sides;
+        persist adapts both sides (SessionStore for the server, ClientStateStore for the client)
 ```
 
 - **Dependencies point inward.** `core` depends on no other workspace crate. Adapters depend on `core`. Binaries depend on everything and contain only wiring.
 - **`core` is pure.** It holds the workspace/tab/terminal/session model, the status state machine, lifecycle rules and context types. It does no I/O and spawns no threads. Behavior is tested with plain unit tests, with no PTYs or windows.
-- **Ports are traits defined in `core`** (e.g. `AgentAdapter`, `ContextProvider`, `SessionStore`, `Clock`). Concrete implementations live in adapter crates. This is how new agents, context providers and (v3) plugins get added without touching existing code.
+- **Ports are traits defined in `core`** (e.g. `AgentAdapter`, `ContextProvider`, `SessionStore`, `ClientStateStore`, `Clock`). Concrete implementations live in adapter crates. This is how new agents, context providers and (v3) plugins get added without touching existing code.
 - **The UI never touches PTYs, git or the filesystem.** It talks to the server through `protocol` only.
 - **OS-specific code lives only in `platform` crates** (or behind `#[cfg]` inside `pty`), each behind a trait. No `#[cfg(target_os)]` in `core`, `protocol`, `agents` or `ui` logic.
 
@@ -52,7 +53,7 @@ crates/
   pty/         # PTY spawning/IO behind a trait (portable-pty)
   agents/      # AgentAdapter impls: osc7501 generic, claude_code
   context/     # ContextProvider impls: git
-  persist/     # SessionStore impl: session records, recently closed, layout (on disk)
+  persist/     # SessionStore and ClientStateStore impls: session records, recently closed, layout, client state (on disk)
   server/      # server orchestration (lib): event loop, client registry, flow control
   render/      # wgpu terminal grid renderer, glyph atlas, shaping
   ui/          # egui chrome: tabs, panes, menus, palette, Overview, activity panel
