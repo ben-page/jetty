@@ -371,6 +371,13 @@ pub enum AttachTo {
     Default,
     /// This workspace, if it exists and is detached.
     Workspace(WorkspaceId),
+    /// A new workspace with one tab (New Window); never a detached one.
+    NewWorkspace {
+        /// The tab starts in this terminal's folder (it may belong to
+        /// another window; only its folder is read). `None` or unknown: the
+        /// default folder.
+        cwd_from: Option<TerminalId>,
+    },
 }
 
 /// A recently closed session.
@@ -714,6 +721,11 @@ mod tests {
             },
             ClientMsg::Attach {
                 to: AttachTo::Workspace(WorkspaceId(7)),
+            },
+            ClientMsg::Attach {
+                to: AttachTo::NewWorkspace {
+                    cwd_from: Some(t(3)),
+                },
             },
             ClientMsg::MoveTabToNewWindow { tab: TabId(4) },
             ClientMsg::DropTabOutside { tab: TabId(4) },

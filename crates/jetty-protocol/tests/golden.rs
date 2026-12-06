@@ -69,6 +69,21 @@ fn client_messages_are_pinned() {
         },
         "03 00 00 00 16 01 07",
     );
+    // AttachTo::NewWorkspace is AttachTo variant 2, its `cwd_from` an Option.
+    assert_bytes(
+        &ClientMsg::Attach {
+            to: AttachTo::NewWorkspace {
+                cwd_from: Some(TerminalId::from(9)),
+            },
+        },
+        "04 00 00 00 16 02 01 09",
+    );
+    assert_bytes(
+        &ClientMsg::Attach {
+            to: AttachTo::NewWorkspace { cwd_from: None },
+        },
+        "03 00 00 00 16 02 00",
+    );
     assert_bytes(
         &ClientMsg::ClaimDroppedTab {
             tab: TabId::from(5),

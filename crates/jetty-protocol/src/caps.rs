@@ -170,6 +170,11 @@ mod tests {
             ClientMsg::Attach {
                 to: AttachTo::Workspace(WorkspaceId(3)),
             },
+            ClientMsg::Attach {
+                to: AttachTo::NewWorkspace {
+                    cwd_from: Some(crate::TerminalId(3)),
+                },
+            },
             ClientMsg::MoveTabToNewWindow { tab: TabId(1) },
             ClientMsg::DropTabOutside { tab: TabId(1) },
             ClientMsg::ClaimDroppedTab {
