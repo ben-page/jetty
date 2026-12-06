@@ -1,6 +1,6 @@
 //! Client commands and terminal events, applied by the router.
 
-use jetty_core::{TerminalId, WindowId};
+use jetty_core::{TerminalId, WindowId, WorkspaceId};
 use jetty_protocol::{ClientMsg, ServerMsg};
 use jetty_pty::TerminalIo;
 use jetty_term::TermEvent;
@@ -151,15 +151,26 @@ impl Router {
                 _ => {}
             }
         }
+        // A tab shows its focused terminal's title, so only that terminal's
+        // title changes the view (a background pane retitling itself in a
+        // loop must not flood the client with views).
         if retitled
             && let Some(ws) = self
                 .clients
                 .values()
                 .find(|c| c.terms.contains(&t))
                 .map(|c| c.workspace)
+            && self.is_focused(ws, t)
         {
             self.refresh(ws);
         }
+    }
+
+    /// Whether `t` is the focused terminal of one of `ws`'s tabs.
+    fn is_focused(&self, ws: WorkspaceId, t: TerminalId) -> bool {
+        self.model
+            .workspace(ws)
+            .is_some_and(|wk| wk.tabs.iter().any(|tab| tab.focused == t))
     }
 }
 

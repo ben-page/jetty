@@ -269,3 +269,49 @@ fn copy_after_scrolling_returns_the_selected_text() {
     c.wait_update(t, |u| u.display_offset == 0);
     assert_eq!(select(&mut c), top, "copied at the live screen");
 }
+
+/// Workspace views received within `quiet` of the last message.
+fn count_views(c: &mut common::TestClient, quiet: std::time::Duration) -> usize {
+    let mut views = 0;
+    while let Some(r) = c.next(quiet) {
+        if matches!(r.msg, jetty_protocol::ServerMsg::Workspace(_)) {
+            views += 1;
+        }
+    }
+    views
+}
+
+#[test]
+fn title_spam_from_an_unfocused_terminal_sends_no_views() {
+    let server = TestServer::start();
+    let (mut c, t1) = attach(&server);
+    c.send(&ClientMsg::Split {
+        term: TerminalId::from(t1),
+        dir: SplitDir::Right,
+    });
+    let ws = c.wait_workspace(|w| leaves(&w.tabs[0]).len() == 2);
+    let t2 = leaves(&ws.tabs[0])[1];
+    assert_eq!(ws.tabs[0].focused.0, t2, "the new pane takes focus");
+    c.wait_screen(t2, "$");
+    c.drain_quiet(std::time::Duration::from_millis(300));
+
+    // t1 is not focused: its titles cannot change any tab title.
+    c.type_str(
+        t1,
+        "i=0; while [ $i -lt 50 ]; do printf '\\033]0;spam%d\\007' $i; i=$((i+1)); done; echo spun$((1+1))\n",
+    );
+    let mut views = 0;
+    c.wait_for("spam done", |c, m| {
+        views += usize::from(matches!(m, jetty_protocol::ServerMsg::Workspace(_)));
+        c.screen_text(t1).contains("spun2")
+    });
+    views += count_views(&mut c, std::time::Duration::from_millis(300));
+    assert_eq!(
+        views, 0,
+        "workspace views sent for an unfocused terminal's titles"
+    );
+
+    // The focused terminal's title still reaches the tab.
+    c.type_str(t2, "printf '\\033]0;focused%d\\007' $((40+2))\n");
+    c.wait_workspace(|w| w.tabs[0].title == "focused42");
+}

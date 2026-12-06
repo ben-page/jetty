@@ -1,13 +1,17 @@
 //! The Jetty window as an eframe app: one window showing one workspace.
 //!
 //! # Frame loop
-//! Each frame the app drains the server's messages (workspace views, screen
-//! updates, Recently closed, busy flags), applies screen updates to its
-//! [`TermView`]s in place, routes keyboard and mouse input, draws the chrome
+//! `logic` runs before every frame and also while the window is hidden
+//! (eframe then skips `ui`): it drains the server's messages (workspace
+//! views, screen updates, Recently closed, busy flags) and applies screen
+//! updates to its [`TermView`]s in place, so the inbox never grows while the
+//! window is hidden. `ui` routes keyboard and mouse input, draws the chrome
 //! (menu bar, banner, tab bar) and the panes, prepares the visible grids
 //! with `jetty-render`, and then acknowledges every applied update with
-//! `FrameDone`. Pane sizes go out as `Resize` (at most one per terminal per
-//! frame); the display's refresh rate goes out as `Pace`.
+//! `FrameDone`. Acknowledging only after drawing means a hidden window stops
+//! acknowledging, so the server's credit window pauses its pushes until the
+//! window is drawn again. Pane sizes go out as `Resize` (at most one per
+//! terminal per frame); the display's refresh rate goes out as `Pace`.
 //!
 //! Nothing here waits on the socket: [`Connection`] queues outgoing messages
 //! and its reader thread wakes the UI with a repaint request. Connecting (and
@@ -425,6 +429,9 @@ impl ClientApp {
 impl eframe::App for ClientApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_link();
+        // Here rather than in `ui`: eframe calls only `logic` while the
+        // window is hidden, and the reader thread keeps delivering.
+        self.drain();
         if self.conn_state() == Some(ConnState::Closed) {
             // The server closed this window on purpose (last terminal ended,
             // or Quit and End Everything): nothing to detach from.
@@ -444,7 +451,6 @@ impl eframe::App for ClientApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let frame_start = Instant::now();
         self.reload_settings();
-        self.drain();
         if self.conn_state() == Some(ConnState::Ready) {
             self.pace();
         }

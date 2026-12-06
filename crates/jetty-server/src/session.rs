@@ -23,7 +23,7 @@ use jetty_term::{DamageKind, RawRows, TermState, encode_rows};
 use parking_lot::Mutex;
 use parking_lot::MutexGuard;
 
-use crate::client::{Control, Outgoing, SharedStream, Shown};
+use crate::client::{Control, Inbox, Latest, Outgoing, SharedStream, Shown};
 use crate::damage::ClientDamage;
 
 /// How long one attempt to take a terminal lock waits before queued router
@@ -58,7 +58,8 @@ enum Event {
 pub(crate) struct Session {
     window: WindowId,
     stream: SharedStream,
-    out: Receiver<Outgoing>,
+    /// The router's messages (workspace views coalesced).
+    out: Inbox,
     ctl: Receiver<Control>,
     wake: Receiver<()>,
     damage: Arc<ClientDamage>,
@@ -78,7 +79,7 @@ impl Session {
     pub(crate) fn new(
         window: WindowId,
         stream: SharedStream,
-        out: Receiver<Outgoing>,
+        out: Inbox,
         ctl: Receiver<Control>,
         wake: Receiver<()>,
         damage: Arc<ClientDamage>,
@@ -124,6 +125,9 @@ impl Session {
                 match self.next_event(wait) {
                     Event::Out(Ok(Outgoing::Msg(m))) => write_or_drop(&mut self.stream, &m),
                     Event::Out(Ok(Outgoing::Close(m))) => Err(closing(&mut self.stream, &m)),
+                    Event::Out(Ok(Outgoing::Latest)) => {
+                        write_latest(&mut self.stream, &self.out.latest)
+                    }
                     Event::Out(Ok(Outgoing::Show(list))) => {
                         self.show(list);
                         Ok(())
@@ -171,14 +175,14 @@ impl Session {
     fn next_event(&self, wait: Option<Duration>) -> Event {
         if let Some(d) = wait {
             select! {
-                recv(self.out) -> m => Event::Out(m),
+                recv(self.out.rx) -> m => Event::Out(m),
                 recv(self.ctl) -> m => Event::Ctl(m),
                 recv(self.wake) -> _ => Event::Wake,
                 default(d) => Event::Timeout,
             }
         } else {
             select! {
-                recv(self.out) -> m => Event::Out(m),
+                recv(self.out.rx) -> m => Event::Out(m),
                 recv(self.ctl) -> m => Event::Ctl(m),
                 recv(self.wake) -> _ => Event::Wake,
             }
@@ -273,6 +277,14 @@ fn write_or_drop(stream: &mut SharedStream, msg: &ServerMsg) -> io::Result<()> {
     }
 }
 
+/// Writes the coalesced workspace view and Recently closed list, if any.
+fn write_latest(stream: &mut SharedStream, latest: &Latest) -> io::Result<()> {
+    for msg in latest.take().into_iter().flatten() {
+        write_or_drop(stream, &msg)?;
+    }
+    Ok(())
+}
+
 /// Writes the last message of a closing client and returns the error that
 /// ends the session (and with it the connection).
 fn closing(stream: &mut SharedStream, msg: &ServerMsg) -> io::Error {
@@ -288,16 +300,17 @@ fn closing(stream: &mut SharedStream, msg: &ServerMsg) -> io::Error {
 fn lock_responsive<'a>(
     state: &'a Mutex<TermState>,
     stream: &mut SharedStream,
-    out: &Receiver<Outgoing>,
+    out: &Inbox,
     deferred: &mut Vec<Vec<Shown>>,
 ) -> io::Result<MutexGuard<'a, TermState>> {
     loop {
         if let Some(guard) = state.try_lock_for(LOCK_SLICE) {
             return Ok(guard);
         }
-        while let Ok(m) = out.try_recv() {
+        while let Ok(m) = out.rx.try_recv() {
             match m {
                 Outgoing::Msg(m) => write_or_drop(stream, &m)?,
+                Outgoing::Latest => write_latest(stream, &out.latest)?,
                 Outgoing::Show(list) => deferred.push(list),
                 Outgoing::Close(m) => return Err(closing(stream, &m)),
             }
@@ -344,7 +357,8 @@ fn snapshot(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crossbeam_channel::{bounded, unbounded};
+    use crate::client::outbox;
+    use crossbeam_channel::bounded;
     use jetty_platform::{accept, connect_at, listen_at, set_read_timeout};
     use jetty_protocol::FrameReader;
 
@@ -358,11 +372,9 @@ mod tests {
         let mut stream = SharedStream::new(accept(&listener).expect("accept"));
 
         let state = Mutex::new(TermState::new(80, 24, 0));
-        let (out_tx, out_rx) = unbounded();
-        out_tx.send(Outgoing::Show(Vec::new())).expect("queue show");
-        out_tx
-            .send(Outgoing::Msg(ServerMsg::Notice { text: "hi".into() }))
-            .expect("queue msg");
+        let (out_tx, inbox) = outbox();
+        out_tx.show(Vec::new());
+        assert!(out_tx.msg(ServerMsg::Notice { text: "hi".into() }));
         let (locked_tx, locked_rx) = bounded(0);
         let (release_tx, release_rx) = bounded::<()>(0);
         let mut deferred = Vec::new();
@@ -376,7 +388,7 @@ mod tests {
             });
             locked_rx.recv().expect("lock taken");
             let waiter =
-                s.spawn(|| lock_responsive(&state, &mut stream, &out_rx, &mut deferred).is_ok());
+                s.spawn(|| lock_responsive(&state, &mut stream, &inbox, &mut deferred).is_ok());
             // The Notice must arrive while the lock is still held elsewhere.
             // Release before asserting so a regression fails, not hangs.
             let got = FrameReader::new(&peer).read_msg::<ServerMsg>();
@@ -388,5 +400,59 @@ mod tests {
             }
         });
         assert_eq!(deferred.len(), 1, "Show is deferred, not applied mid-push");
+    }
+
+    #[test]
+    fn pending_views_coalesce_to_the_latest() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("s.sock");
+        let listener = listen_at(&path).expect("listen");
+        let peer = connect_at(&path).expect("connect");
+        set_read_timeout(&peer, Some(Duration::from_secs(5))).expect("timeout");
+        let stream = SharedStream::new(accept(&listener).expect("accept"));
+
+        // A client that is not reading: the router keeps queueing.
+        let (outbox, inbox) = outbox();
+        for i in 0..100u64 {
+            let mut v = jetty_protocol::WorkspaceView::default();
+            v.name = format!("v{i}");
+            outbox.msg(ServerMsg::Workspace(v));
+            let mut sv = jetty_protocol::SessionView::default();
+            sv.id = i.into();
+            outbox.msg(ServerMsg::ClosedSessions(vec![sv]));
+        }
+        outbox.msg(ServerMsg::Notice {
+            text: "after".into(),
+        });
+        assert_eq!(
+            inbox.rx.len(),
+            2,
+            "one marker for the views, plus the notice"
+        );
+        outbox.close(ServerMsg::WindowClosed);
+
+        let (_ctl_tx, ctl_rx) = bounded(1);
+        let (wake_tx, wake_rx) = bounded(1);
+        let session = Session::new(
+            WindowId::from(1),
+            stream,
+            inbox,
+            ctl_rx,
+            wake_rx,
+            Arc::new(ClientDamage::new(wake_tx)),
+            Instant::now(),
+        );
+        let runner = std::thread::spawn(move || session.run());
+        let mut reader = FrameReader::new(&peer);
+        let mut got = Vec::new();
+        while let Ok(Some(m)) = reader.read_msg::<ServerMsg>() {
+            got.push(m);
+        }
+        runner.join().expect("session");
+        assert_eq!(got.len(), 4, "{got:?}");
+        assert!(matches!(&got[0], ServerMsg::Workspace(v) if v.name == "v99"));
+        assert!(matches!(&got[1], ServerMsg::ClosedSessions(l) if l[0].id.0 == 99));
+        assert!(matches!(&got[2], ServerMsg::Notice { text } if text == "after"));
+        assert!(matches!(got[3], ServerMsg::WindowClosed));
     }
 }

@@ -58,7 +58,8 @@ impl ClientApp {
         self.last_report_cell = None;
     }
 
-    /// Takes the messages that arrived and applies them.
+    /// Takes the messages that arrived and applies them (from `logic`, so
+    /// also while the window is hidden).
     pub(super) fn drain(&mut self) {
         if let Link::Live(c) = &self.link {
             self.inbox.extend(c.try_iter());
@@ -161,7 +162,9 @@ impl ClientApp {
         }
     }
 
-    /// Acknowledges every update applied this frame.
+    /// Acknowledges every update applied since the last drawn frame. Called
+    /// only from `ui`, after drawing: while the window is hidden nothing is
+    /// acknowledged, so the server stops pushing once its credit runs out.
     pub(super) fn frame_done(&mut self, frame_start: Instant) {
         if self.seqs.is_empty() {
             return;

@@ -3,7 +3,8 @@
 //! publishes visibility for damage routing and sends workspace views.
 //!
 //! It never writes to a socket: everything for a client goes through that
-//! client's unbounded `Outgoing` channel, so a stuck client cannot stall it.
+//! client's unbounded `Outbox` (workspace views coalesced), so a stuck client
+//! cannot stall it.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
@@ -19,7 +20,7 @@ use jetty_term::TermEvent;
 mod commands;
 
 use crate::ServerConfig;
-use crate::client::{ClientLink, Outgoing, Shown};
+use crate::client::{ClientLink, Shown};
 use crate::damage::{DamageMap, ServerSink};
 use crate::view::{session_views, workspace_view};
 
@@ -218,7 +219,7 @@ impl Router {
             session,
             ..
         } = c.link;
-        let _ = out.send(Outgoing::Close(ServerMsg::WindowClosed));
+        out.close(ServerMsg::WindowClosed);
         // A client that stopped reading would keep its session stuck in the
         // write: cut the connection after a grace period.
         let spawned = thread::Builder::new()
@@ -318,7 +319,7 @@ impl Router {
             return;
         };
         let view = workspace_view(wk, &self.model);
-        let _ = c.link.out.send(Outgoing::Msg(ServerMsg::Workspace(view)));
+        c.link.out.msg(ServerMsg::Workspace(view));
         c.terms = wk.tabs.iter().flat_map(|t| t.layout.terminals()).collect();
         let visible = wk
             .tabs
@@ -339,7 +340,7 @@ impl Router {
                 })
             })
             .collect();
-        let _ = c.link.out.send(Outgoing::Show(shown));
+        c.link.out.show(shown);
         c.visible = visible;
         self.poll_busy(w);
     }
@@ -361,7 +362,7 @@ impl Router {
                     term: (*t).into(),
                     busy,
                 };
-                let _ = c.link.out.send(Outgoing::Msg(msg));
+                c.link.out.msg(msg);
             }
         }
         let terms = &c.terms;
@@ -377,13 +378,13 @@ impl Router {
 
     fn send(&self, w: WindowId, msg: ServerMsg) {
         if let Some(c) = self.clients.get(&w) {
-            let _ = c.link.out.send(Outgoing::Msg(msg));
+            c.link.out.msg(msg);
         }
     }
 
     fn broadcast(&self, msg: &ServerMsg) {
         for c in self.clients.values() {
-            let _ = c.link.out.send(Outgoing::Msg(msg.clone()));
+            c.link.out.msg(msg.clone());
         }
     }
 }

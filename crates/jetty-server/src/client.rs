@@ -6,18 +6,23 @@
 //!   to the pacer without a router hop. The channel is bounded so a client
 //!   that floods acks while not reading its socket only blocks its own reader.
 //! - reader → router (`RouterMsg`, unbounded): every other command.
-//! - router → session (`Outgoing`, unbounded): views, replies, visibility.
-//!   The router never blocks on a slow client.
+//! - router → session ([`Outbox`], unbounded): views, replies, visibility.
+//!   The router never blocks on a slow client. Workspace views and the
+//!   Recently closed list are coalesced: a newer one replaces one not yet
+//!   written, so a client that reads slowly (or not at all) gets the latest
+//!   of each rather than a growing backlog.
 
 use std::io::{self, Read, Write};
 use std::sync::Arc;
 use std::thread;
 use std::time::Instant;
 
-use crossbeam_channel::{Sender, bounded, unbounded};
+use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use jetty_core::{TerminalId, WindowId};
 use jetty_platform::{Stream, shutdown_stream};
-use jetty_protocol::{ClientMsg, FrameReader, ServerMsg, validate_client_msg};
+use jetty_protocol::{
+    ClientMsg, FrameReader, ServerMsg, SessionView, WorkspaceView, validate_client_msg,
+};
 use jetty_term::TermState;
 use parking_lot::Mutex;
 
@@ -80,6 +85,93 @@ pub(crate) enum Outgoing {
     /// Write this last message, then end the session (which closes the
     /// connection). Queued behind every message already sent.
     Close(ServerMsg),
+    /// Write whatever [`Latest`] holds now (the newest workspace view and
+    /// Recently closed list). At most one is queued at a time.
+    Latest,
+}
+
+/// The newest workspace view and Recently closed list not yet written.
+#[derive(Default)]
+pub(crate) struct Latest(Mutex<LatestSlot>);
+
+#[derive(Default)]
+struct LatestSlot {
+    workspace: Option<WorkspaceView>,
+    closed: Option<Vec<SessionView>>,
+    /// An [`Outgoing::Latest`] is queued and not yet taken.
+    queued: bool,
+}
+
+impl Latest {
+    /// Takes what is waiting, workspace view first. The next message put
+    /// queues a fresh [`Outgoing::Latest`].
+    pub(crate) fn take(&self) -> [Option<ServerMsg>; 2] {
+        let mut slot = self.0.lock();
+        slot.queued = false;
+        [
+            slot.workspace.take().map(ServerMsg::Workspace),
+            slot.closed.take().map(ServerMsg::ClosedSessions),
+        ]
+    }
+}
+
+/// The router's (and the reader's) sending side of a client's session.
+#[derive(Clone)]
+pub(crate) struct Outbox {
+    tx: Sender<Outgoing>,
+    latest: Arc<Latest>,
+}
+
+/// The session's receiving side of an [`Outbox`].
+pub(crate) struct Inbox {
+    /// Messages in the order queued.
+    pub(crate) rx: Receiver<Outgoing>,
+    /// What an [`Outgoing::Latest`] stands for.
+    pub(crate) latest: Arc<Latest>,
+}
+
+/// A new outbox and the session's end of it.
+pub(crate) fn outbox() -> (Outbox, Inbox) {
+    let (tx, rx) = unbounded();
+    let latest = Arc::new(Latest::default());
+    let out = Outbox {
+        tx,
+        latest: Arc::clone(&latest),
+    };
+    (out, Inbox { rx, latest })
+}
+
+impl Outbox {
+    /// Queues `msg`, written in order and unpaced. A workspace view or
+    /// Recently closed list replaces one still waiting and is written where
+    /// the first of them was queued. Returns false once the session has
+    /// ended.
+    pub(crate) fn msg(&self, msg: ServerMsg) -> bool {
+        let mut slot = self.latest.0.lock();
+        match msg {
+            ServerMsg::Workspace(v) => slot.workspace = Some(v),
+            ServerMsg::ClosedSessions(list) => slot.closed = Some(list),
+            other => {
+                drop(slot);
+                return self.tx.send(Outgoing::Msg(other)).is_ok();
+            }
+        }
+        if slot.queued {
+            return true;
+        }
+        slot.queued = true;
+        self.tx.send(Outgoing::Latest).is_ok()
+    }
+
+    /// Replaces the visible set (see [`Outgoing::Show`]).
+    pub(crate) fn show(&self, list: Vec<Shown>) {
+        let _ = self.tx.send(Outgoing::Show(list));
+    }
+
+    /// Queues the last message (see [`Outgoing::Close`]).
+    pub(crate) fn close(&self, msg: ServerMsg) {
+        let _ = self.tx.send(Outgoing::Close(msg));
+    }
 }
 
 /// Pacing feedback from the reader to the session.
@@ -91,7 +183,7 @@ pub(crate) enum Control {
 /// The router's handle on a client.
 pub(crate) struct ClientLink {
     pub(crate) window: WindowId,
-    pub(crate) out: Sender<Outgoing>,
+    pub(crate) out: Outbox,
     pub(crate) damage: Arc<ClientDamage>,
     pub(crate) stream: SharedStream,
     /// The session thread, so the router can wait for a closing client's last
@@ -109,14 +201,14 @@ pub(crate) fn start(
     router: &Sender<RouterMsg>,
     epoch: Instant,
 ) -> io::Result<()> {
-    let (out_tx, out_rx) = unbounded();
+    let (out_tx, inbox) = outbox();
     let (wake_tx, wake_rx) = bounded(1);
     let (ctl_tx, ctl_rx) = bounded(CONTROL_QUEUE);
     let damage = Arc::new(ClientDamage::new(wake_tx));
     let session = Session::new(
         window,
         stream.clone(),
-        out_rx,
+        inbox,
         ctl_rx,
         wake_rx,
         Arc::clone(&damage),
@@ -168,7 +260,7 @@ fn read_loop(
     mut reader: FrameReader<SharedStream>,
     router: &Sender<RouterMsg>,
     ctl: &Sender<Control>,
-    out: &Sender<Outgoing>,
+    out: &Outbox,
 ) {
     let _span = tracing::info_span!("client", window = window.get()).entered();
     let _gone = GoneOnDrop { window, router };
@@ -186,7 +278,7 @@ fn read_loop(
             let notice = ServerMsg::Notice {
                 text: format!("ignored an invalid message: {e}"),
             };
-            if out.send(Outgoing::Msg(notice)).is_err() {
+            if !out.msg(notice) {
                 break;
             }
             continue;
