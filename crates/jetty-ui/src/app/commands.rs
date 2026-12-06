@@ -37,6 +37,10 @@ impl ClientApp {
         let events = std::mem::take(&mut self.events);
         for ev in &events {
             match self.keys.route(ev, &self.bindings, &modes) {
+                // Holding the chord that just closed the palette must not
+                // reopen it.
+                Some(Routed::Action(Action::CommandPalette))
+                    if matches!(ev, egui::Event::Key { repeat: true, .. }) => {}
                 Some(Routed::Action(a)) => self.run_action(a),
                 Some(Routed::Bytes(bytes)) => self.type_bytes(bytes),
                 Some(Routed::Paste(text)) => self.paste_text(&text),

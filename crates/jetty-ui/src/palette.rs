@@ -180,6 +180,9 @@ pub struct Palette {
     /// Indices into `entries`, best first.
     matches: Vec<usize>,
     selected: usize,
+    /// Not yet shown: the frame that opened the palette may still hold the
+    /// toggle chord's press, which must not close it again.
+    fresh: bool,
 }
 
 impl Palette {
@@ -203,6 +206,7 @@ impl Palette {
             haystacks,
             matches,
             selected: 0,
+            fresh: true,
         }
     }
 
@@ -284,12 +288,15 @@ const ROW_HEIGHT: f32 = 24.0;
 /// Draws the palette as a modal and handles its keys and mouse.
 pub fn show(ctx: &egui::Context, p: &mut Palette, toggle_chord: Option<&Chord>) -> PaletteOutcome {
     // Keys are taken before the text field sees them.
+    // The toggle chord counts only as a fresh press (not a key-repeat while
+    // held) after the palette's first frame.
+    let fresh = std::mem::replace(&mut p.fresh, false);
     let mut close = false;
     let mut enter = false;
     ctx.input_mut(|i| {
-        if let Some(chord) = toggle_chord {
+        if let Some(chord) = toggle_chord.filter(|_| !fresh) {
             close |= i.events.iter().any(|e| {
-                matches!(e, egui::Event::Key { key, pressed: true, modifiers, .. }
+                matches!(e, egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. }
                     if chord_matches(chord, *key, *modifiers))
             });
         }
@@ -557,6 +564,66 @@ mod tests {
                 target: PaletteTarget::Command(Command::NewTab),
             });
         }
+    }
+
+    /// The default Command Palette chord, Ctrl+Shift+P.
+    fn palette_chord() -> Chord {
+        default_bindings()
+            .into_iter()
+            .find(|(_, a)| *a == Action::CommandPalette)
+            .map(|(c, _)| c)
+            .unwrap()
+    }
+
+    fn key_p(pressed: bool) -> egui::Event {
+        egui::Event::Key {
+            key: Key::P,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::CTRL | Modifiers::SHIFT,
+        }
+    }
+
+    /// Runs one egui frame with `events`, showing the palette in it.
+    fn frame(ctx: &egui::Context, p: &mut Palette, events: Vec<egui::Event>) -> PaletteOutcome {
+        let chord = palette_chord();
+        let mut outcomes = Vec::new();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| outcomes.push(show(ui.ctx(), p, Some(&chord))),
+        );
+        out.textures_delta.clear();
+        outcomes.remove(0)
+    }
+
+    #[test]
+    fn the_chord_that_opened_the_palette_does_not_close_it() {
+        // The app opens the palette from this frame's key events, then shows
+        // it in the same frame: that press must not toggle it shut again.
+        let ctx = egui::Context::default();
+        let mut p = actions();
+        assert_eq!(frame(&ctx, &mut p, vec![key_p(true)]), PaletteOutcome::Open);
+    }
+
+    #[test]
+    fn holding_the_chord_keeps_the_palette_open_and_a_new_press_closes_it() {
+        let ctx = egui::Context::default();
+        let mut p = actions();
+        assert_eq!(frame(&ctx, &mut p, vec![key_p(true)]), PaletteOutcome::Open);
+        // Still held: egui marks the next press a key-repeat.
+        assert_eq!(frame(&ctx, &mut p, vec![key_p(true)]), PaletteOutcome::Open);
+        assert_eq!(
+            frame(&ctx, &mut p, vec![key_p(false)]),
+            PaletteOutcome::Open
+        );
+        assert_eq!(
+            frame(&ctx, &mut p, vec![key_p(true)]),
+            PaletteOutcome::Close
+        );
     }
 
     #[test]
