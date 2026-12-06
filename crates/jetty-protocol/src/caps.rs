@@ -161,6 +161,33 @@ mod tests {
     }
 
     #[test]
+    fn validate_accepts_new_messages() {
+        use crate::{AttachTo, TabId, WorkspaceId};
+        for msg in [
+            ClientMsg::Attach {
+                to: AttachTo::Default,
+            },
+            ClientMsg::Attach {
+                to: AttachTo::Workspace(WorkspaceId(3)),
+            },
+            ClientMsg::MoveTabToNewWindow { tab: TabId(1) },
+            ClientMsg::DropTabOutside { tab: TabId(1) },
+            ClientMsg::ClaimDroppedTab {
+                tab: TabId(1),
+                index: Some(u32::MAX),
+            },
+            ClientMsg::ClaimDroppedTab {
+                tab: TabId(1),
+                index: None,
+            },
+            ClientMsg::ToggleScratch,
+            ClientMsg::PromoteScratch,
+        ] {
+            assert!(validate_client_msg(&msg).is_ok(), "{msg:?}");
+        }
+    }
+
+    #[test]
     fn validate_rejects_oversized() {
         let resize = ClientMsg::Resize {
             term: term(),

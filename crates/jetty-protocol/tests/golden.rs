@@ -8,8 +8,8 @@
 #![allow(clippy::expect_used)]
 
 use jetty_protocol::{
-    ClientMsg, Color, CursorShape, EncodedRow, PROTO_VERSION, Run, ServerMsg, Style, TermUpdate,
-    TerminalId, flags, write_msg,
+    AttachTo, ClientMsg, Color, CursorShape, EncodedRow, PROTO_VERSION, Run, ScratchView,
+    ServerMsg, Style, TabId, TermUpdate, TerminalId, WorkspaceId, WorkspaceView, flags, write_msg,
 };
 
 fn framed<T: serde::Serialize>(msg: &T) -> Vec<u8> {
@@ -31,8 +31,8 @@ fn assert_bytes<T: serde::Serialize>(msg: &T, want: &str) {
 }
 
 #[test]
-fn proto_version_is_2() {
-    assert_eq!(PROTO_VERSION, 2);
+fn proto_version_is_3() {
+    assert_eq!(PROTO_VERSION, 3);
 }
 
 #[test]
@@ -42,7 +42,7 @@ fn client_messages_are_pinned() {
             proto: PROTO_VERSION,
             client_version: "jetty".into(),
         },
-        "08 00 00 00 00 02 05 6a 65 74 74 79",
+        "08 00 00 00 00 03 05 6a 65 74 74 79",
     );
     assert_bytes(
         &ClientMsg::Input {
@@ -60,6 +60,21 @@ fn client_messages_are_pinned() {
             block: false,
         },
         "07 00 00 00 09 07 05 00 02 4f 00",
+    );
+    // Appended in PROTO_VERSION 3: Attach is ClientMsg variant 22 (0x16),
+    // ClaimDroppedTab variant 25 (0x19).
+    assert_bytes(
+        &ClientMsg::Attach {
+            to: AttachTo::Workspace(WorkspaceId::from(7)),
+        },
+        "03 00 00 00 16 01 07",
+    );
+    assert_bytes(
+        &ClientMsg::ClaimDroppedTab {
+            tab: TabId::from(5),
+            index: Some(2),
+        },
+        "04 00 00 00 19 05 01 02",
     );
 }
 
@@ -94,4 +109,22 @@ fn server_messages_are_pinned() {
         "26 00 00 00 03 07 ac 02 04 02 01 01 01 01 01 02 01 02 03 01 02 68 69 01 01 02 cc 81 00 01 02 01 00 00 00 01 00 00 00 00 00 05",
     );
     assert_bytes(&ServerMsg::WindowClosed, "01 00 00 00 08");
+    // Appended in PROTO_VERSION 3: OpenWindow is ServerMsg variant 9; the
+    // workspace ends with `scratch: Some(ScratchView { term 9, shown })`.
+    assert_bytes(
+        &ServerMsg::OpenWindow {
+            workspace: WorkspaceId::from(7),
+        },
+        "02 00 00 00 09 07",
+    );
+    let mut ws = WorkspaceView::default();
+    ws.id = WorkspaceId::from(7);
+    let mut scratch = ScratchView::default();
+    scratch.term = TerminalId::from(9);
+    scratch.shown = true;
+    ws.scratch = Some(scratch);
+    assert_bytes(
+        &ServerMsg::Workspace(ws),
+        "08 00 00 00 02 07 00 00 00 01 09 01",
+    );
 }

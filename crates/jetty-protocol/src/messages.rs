@@ -347,6 +347,30 @@ pub struct WorkspaceView {
     pub tabs: Vec<TabView>,
     /// Index of the active tab.
     pub active_tab: u32,
+    /// The workspace's scratch terminal, once started.
+    pub scratch: Option<ScratchView>,
+}
+
+/// A workspace's scratch terminal.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct ScratchView {
+    /// The scratch terminal.
+    pub term: TerminalId,
+    /// Whether it is shown.
+    pub shown: bool,
+}
+
+/// Which workspace a new connection's window shows. Later variants (the
+/// switcher, the Overview) append.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum AttachTo {
+    /// The most recently detached workspace, else a new one.
+    #[default]
+    Default,
+    /// This workspace, if it exists and is detached.
+    Workspace(WorkspaceId),
 }
 
 /// A recently closed session.
@@ -511,6 +535,33 @@ pub enum ClientMsg {
         /// 0.05..=0.95. Must be finite.
         ratio: f32,
     },
+    /// Second message, right after `Hello`: what this window shows.
+    Attach {
+        /// The workspace to show.
+        to: AttachTo,
+    },
+    /// Move a tab of this window's workspace into a new window.
+    MoveTabToNewWindow {
+        /// The tab to move.
+        tab: TabId,
+    },
+    /// A tab was dragged out and released outside this window.
+    DropTabOutside {
+        /// The dragged tab.
+        tab: TabId,
+    },
+    /// This window takes a tab offered with `TabDropOffered`, at `index`
+    /// (`None` appends).
+    ClaimDroppedTab {
+        /// The offered tab.
+        tab: TabId,
+        /// Where to insert it; the server clamps it.
+        index: Option<u32>,
+    },
+    /// Show or hide this window's scratch terminal (starting it the first time).
+    ToggleScratch,
+    /// Turn this window's scratch terminal into a tab.
+    PromoteScratch,
 }
 
 /// Messages from server to client.
@@ -558,6 +609,17 @@ pub enum ServerMsg {
     /// or Quit all). Sent last; the connection closes right after, and the
     /// client should exit instead of reporting a lost server.
     WindowClosed,
+    /// Open a new window (a new client process) showing `workspace`.
+    OpenWindow {
+        /// The workspace the new window shows.
+        workspace: WorkspaceId,
+    },
+    /// Another window released `tab` outside itself; claim it if the pointer
+    /// just entered this window.
+    TabDropOffered {
+        /// The offered tab.
+        tab: TabId,
+    },
 }
 
 #[cfg(test)]
@@ -647,6 +709,24 @@ mod tests {
                 b: t(2),
                 ratio: 0.3,
             },
+            ClientMsg::Attach {
+                to: AttachTo::Default,
+            },
+            ClientMsg::Attach {
+                to: AttachTo::Workspace(WorkspaceId(7)),
+            },
+            ClientMsg::MoveTabToNewWindow { tab: TabId(4) },
+            ClientMsg::DropTabOutside { tab: TabId(4) },
+            ClientMsg::ClaimDroppedTab {
+                tab: TabId(4),
+                index: Some(2),
+            },
+            ClientMsg::ClaimDroppedTab {
+                tab: TabId(4),
+                index: None,
+            },
+            ClientMsg::ToggleScratch,
+            ClientMsg::PromoteScratch,
         ]
     }
 
@@ -708,6 +788,10 @@ mod tests {
                 focused: t(2),
             }],
             active_tab: 0,
+            scratch: Some(ScratchView {
+                term: t(9),
+                shown: true,
+            }),
         };
         vec![
             ServerMsg::Welcome {
@@ -732,6 +816,10 @@ mod tests {
             },
             ServerMsg::Notice { text: "hi".into() },
             ServerMsg::WindowClosed,
+            ServerMsg::OpenWindow {
+                workspace: WorkspaceId(7),
+            },
+            ServerMsg::TabDropOffered { tab: TabId(4) },
         ]
     }
 

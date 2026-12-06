@@ -16,9 +16,10 @@ pub use caps::{
 };
 pub use framing::{FrameReader, write_msg};
 pub use messages::{
-    ClientMsg, CursorShape, CursorView, LayoutError, LayoutNode, LayoutView, MAX_LAYOUT_DEPTH,
-    Modes, MouseEvent, MouseKind, MouseMode, ServerMsg, SessionId, SessionView, SplitDir, TabId,
-    TabView, TermUpdate, TerminalId, WindowId, WorkspaceId, WorkspaceView,
+    AttachTo, ClientMsg, CursorShape, CursorView, LayoutError, LayoutNode, LayoutView,
+    MAX_LAYOUT_DEPTH, Modes, MouseEvent, MouseKind, MouseMode, ScratchView, ServerMsg, SessionId,
+    SessionView, SplitDir, TabId, TabView, TermUpdate, TerminalId, WindowId, WorkspaceId,
+    WorkspaceView,
 };
 pub use row::{Color, DecodedCell, EncodedRow, RowBuilder, Run, Style, decode_row, flags};
 
@@ -29,4 +30,5 @@ pub use row::{Color, DecodedCell, EncodedRow, RowBuilder, Run, Style, decode_row
 /// - 1: Plan A's first protocol.
 /// - 2: `ServerMsg::WindowClosed`, `ClientMsg::SetRatio`, and live-relative
 ///   `SelectText` lines.
-pub const PROTO_VERSION: u32 = 2;
+/// - 3: Attach handshake, tab moves between windows, scratch terminal.
+pub const PROTO_VERSION: u32 = 3;

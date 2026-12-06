@@ -1,8 +1,8 @@
 //! Proves other crates can build the `non_exhaustive` types the way the server does.
 
 use jetty_protocol::{
-    CursorShape, EncodedRow, Modes, MouseMode, RowBuilder, ServerMsg, Style, TermUpdate,
-    TerminalId, flags,
+    AttachTo, ClientMsg, CursorShape, EncodedRow, Modes, MouseMode, RowBuilder, ScratchView,
+    ServerMsg, Style, TermUpdate, TerminalId, WorkspaceId, WorkspaceView, flags,
 };
 
 #[test]
@@ -33,4 +33,26 @@ fn server_can_build_term_update_and_modes() {
         .unwrap()
         .unwrap();
     assert_eq!(back, ServerMsg::TermUpdate(up));
+}
+
+#[test]
+fn server_can_build_scratch_and_attach_types() {
+    let mut scratch = ScratchView::default();
+    scratch.term = TerminalId::from(9);
+    scratch.shown = true;
+    let mut ws = WorkspaceView::default();
+    ws.id = WorkspaceId::from(7);
+    ws.scratch = Some(scratch);
+    assert_eq!(ws.scratch.as_ref().map(|s| s.shown), Some(true));
+
+    let attach = ClientMsg::Attach {
+        to: AttachTo::Workspace(WorkspaceId::from(7)),
+    };
+    assert!(matches!(
+        attach,
+        ClientMsg::Attach {
+            to: AttachTo::Workspace(_)
+        }
+    ));
+    assert_eq!(AttachTo::default(), AttachTo::Default);
 }
