@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use jetty_protocol::{DecodedCell, Modes, TermUpdate, TerminalId, decode_row};
+use jetty_protocol::{DecodedCell, Modes, Style, TermUpdate, TerminalId, decode_row};
 use jetty_render::grid::{GridView, SelRange};
 
 use crate::selection::Selection;
@@ -22,6 +22,22 @@ pub struct TermView {
     pub history: u32,
     /// Decode buffer, reused so a row update allocates nothing.
     scratch: Vec<DecodedCell>,
+    /// Rows a full update carried (reused).
+    covered: Vec<bool>,
+}
+
+/// Copies `src` into `dst`, reusing `dst`'s text buffer.
+fn copy_cell(dst: &mut DecodedCell, src: &DecodedCell) {
+    dst.text.clone_from(&src.text);
+    dst.style = src.style;
+    dst.wide_spacer = src.wide_spacer;
+}
+
+/// Makes `cell` a default blank, keeping its text buffer.
+fn blank_cell(cell: &mut DecodedCell) {
+    cell.text.clear();
+    cell.style = Style::default();
+    cell.wide_spacer = false;
 }
 
 impl TermView {
@@ -29,9 +45,16 @@ impl TermView {
     /// grid, changed rows are decoded into place and marked dirty.
     pub fn apply(&mut self, u: &TermUpdate) {
         let g = &mut self.grid;
-        if u.full || (g.cols, g.rows) != (u.cols, u.rows) || !g.is_consistent() {
-            // Marks every row dirty.
+        if (g.cols, g.rows) != (u.cols, u.rows) || !g.is_consistent() {
+            // New size: fresh blank cells, every row dirty.
             g.resize(u.cols, u.rows);
+        }
+        // A same-size full update overwrites in place: the server reports
+        // Full damage on every scroll, so this is the streaming-output path
+        // and must not reallocate the cells.
+        if u.full {
+            self.covered.clear();
+            self.covered.resize(usize::from(u.rows), false);
         }
         let cols = usize::from(u.cols);
         for row in &u.changed {
@@ -41,12 +64,26 @@ impl TermView {
             decode_row(row, u.cols, &mut self.scratch);
             let start = usize::from(row.index) * cols;
             if let Some(dst) = g.cells.get_mut(start..start + cols) {
-                // Swapping keeps both rows' `String` buffers for reuse.
-                for (d, s) in dst.iter_mut().zip(self.scratch.iter_mut()) {
-                    std::mem::swap(d, s);
+                for (d, s) in dst.iter_mut().zip(self.scratch.iter()) {
+                    copy_cell(d, s);
                 }
                 g.dirty_rows.push(row.index);
+                if let Some(c) = self.covered.get_mut(usize::from(row.index)) {
+                    *c = true;
+                }
             }
+        }
+        if u.full {
+            // The protocol sends every row in a full update; blank any that
+            // are missing rather than keep stale text.
+            for (r, _) in self.covered.iter().enumerate().filter(|(_, c)| !**c) {
+                let start = r * cols;
+                if let Some(dst) = g.cells.get_mut(start..start + cols) {
+                    dst.iter_mut().for_each(blank_cell);
+                    g.dirty_rows.push(u16::try_from(r).unwrap_or(u16::MAX));
+                }
+            }
+            self.covered.clear();
         }
         g.cursor = u.cursor;
         self.modes = u.modes;
@@ -180,6 +217,49 @@ mod tests {
         assert_eq!(text(&v, 1), "x");
         assert_eq!(v.grid.dirty_rows, vec![1]);
         assert!(v.grid.is_consistent());
+    }
+
+    /// Each non-empty cell's text buffer address.
+    fn buffers(v: &TermView) -> Vec<*const u8> {
+        v.grid
+            .cells
+            .iter()
+            .filter(|c| c.text.capacity() > 0)
+            .map(|c| c.text.as_ptr())
+            .collect()
+    }
+
+    #[test]
+    fn same_size_full_update_reuses_cell_buffers() {
+        // Alacritty reports Full damage on every scroll, so this is the
+        // streaming-output path: it must not reallocate per cell.
+        let mut v = TermView::default();
+        v.apply(&update(3, 2, true, vec![row(0, "abc"), row(1, "def")]));
+        v.apply(&update(3, 2, true, vec![row(0, "ghi"), row(1, "jkl")]));
+        let before = buffers(&v);
+        assert_eq!(before.len(), 6);
+        v.grid.dirty_rows.clear();
+        v.apply(&update(3, 2, true, vec![row(0, "xyz"), row(1, "uvw")]));
+        assert_eq!(buffers(&v), before, "cell buffers were reallocated");
+        assert_eq!(text(&v, 0), "xyz");
+        assert_eq!(text(&v, 1), "uvw");
+        let mut dirty = v.grid.dirty_rows.clone();
+        dirty.sort_unstable();
+        assert_eq!(dirty, vec![0, 1]);
+    }
+
+    #[test]
+    fn full_update_blanks_rows_it_does_not_carry() {
+        let mut v = TermView::default();
+        v.apply(&update(3, 2, true, vec![row(0, "abc"), row(1, "def")]));
+        v.grid.dirty_rows.clear();
+        v.apply(&update(3, 2, true, vec![row(0, "x")]));
+        assert_eq!(text(&v, 0), "x");
+        assert_eq!(text(&v, 1), "", "row 1 was not in the full update");
+        let mut dirty = v.grid.dirty_rows.clone();
+        dirty.sort_unstable();
+        dirty.dedup();
+        assert_eq!(dirty, vec![0, 1]);
     }
 
     #[test]
