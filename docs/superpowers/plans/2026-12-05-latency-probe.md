@@ -58,7 +58,7 @@ tools/latency-probe/
   tests/live.rs                    # #[ignore] session-dependent smoke + gate tests
 scripts/perf-latency.sh            # gate: compare alacritty spike
 spike/client/src/main.rs           # MODIFY: --maximized flag
-docs/adr/0011-wayland-latency-probe.md
+docs/adr/0013-wayland-latency-probe.md
 docs/superpowers/spike/2026-12-v0-results.md   # MODIFY: latency results
 ```
 
@@ -286,7 +286,7 @@ pub struct Running { /* children */ } impl Drop for Running // kill + wait all c
 
 ### Task 6: Gate, ADR, results
 
-**Files:** create `scripts/perf-latency.sh` and `docs/adr/0011-wayland-latency-probe.md`; modify `tests/live.rs`, `docs/superpowers/spike/2026-12-v0-results.md`, `docs/engineering/standards.md` §3 and `CLAUDE.md`.
+**Files:** create `scripts/perf-latency.sh` and `docs/adr/0013-wayland-latency-probe.md`; modify `tests/live.rs`, `docs/superpowers/spike/2026-12-v0-results.md`, `docs/engineering/standards.md` §3 and `CLAUDE.md`.
 
 - [x] **Step 1:** Write `scripts/perf-latency.sh`:
   - builds the spike and the probe in release mode;
@@ -297,12 +297,12 @@ pub struct Running { /* children */ } impl Drop for Running // kill + wait all c
 - [x] **Step 4:** Update the results doc:
   - fill in the latency row (pass or fail against one frame);
   - update the decision. If it passes, ADR-0002 and ADR-0009 latency are confirmed; flip their status lines.
-- [x] **Step 5:** Write ADR-0011 ("Wayland latency probe as the latency gate"):
+- [x] **Step 5:** Write ADR-0013 ("Wayland latency probe as the latency gate"):
   - context: Typometer failed on Plasma Wayland;
   - decision: the probe design;
   - consequences: a portal approval once per machine; it measures up to compositing; opt-in, not in CI.
 - [x] **Step 6:** Update standards §3 to make the latency gate a required pre-merge check for plans touching `render`, `ui`, `server` or `protocol` (`scripts/perf-latency.sh`). Update the `CLAUDE.md` status.
-- [x] **Step 7:** Commit `docs: latency gate results, ADR-0011` (plus `test(latency-probe): live gate`). (ADR-0011 and the live gate test are committed; the results commit follows Step 4.)
+- [x] **Step 7:** Commit `docs: latency gate results, ADR-0013` (plus `test(latency-probe): live gate`). (ADR-0013 and the live gate test are committed; the results commit follows Step 4.)
 
 ---
 
@@ -329,18 +329,18 @@ Every change from the plan text made by a controller ruling, in order. Each line
 - **Task 5, module name:** the orchestration module is `measure.rs` (`MeasureOptions`, `MeasureError`), not `session.rs`, since "session" means something else in ADR-0006.
 - **Task 5, unresponsive target:** sampling stops with `ProbeError::TargetUnresponsive` after 5 timeouts in a row (`ProbeConfig.max_consecutive_timeouts`). A target that crashed or lost focus otherwise got keys for about two minutes.
 - **Task 5, termination signals:** `ctrlc`'s `termination` feature, so SIGTERM and SIGHUP clean up like Ctrl-C.
-- **Task 6, split:** Steps 1, 2, 5 and 6 were done before the live session, with ADR-0011 as Proposed; Steps 3 and 4 (gate run and results, ADR status flips) follow the owner's live run.
+- **Task 6, split:** Steps 1, 2, 5 and 6 were done before the live session, with ADR-0013 as Proposed; Steps 3 and 4 (gate run and results, ADR status flips) follow the owner's live run.
 - **Final review FR1, timeouts in the gate:** the gate median ranks timeouts as +infinity, and the gate fails if more than 5% of a terminal's samples time out. Excluding timeouts let a target that missed 20–40% of its keys pass, with a median biased down. The 5% check applies to both terminals, not only B: a baseline with many timeouts gets a higher median, which would make B pass more easily.
-- **FR2, gate target:** `scripts/perf-latency.sh` measures B = `${LATENCY_TARGET:-spike}`. Standards §3 and ADR-0011 say the gate only means something for v1 plans once `apps/client` has a probe preset, which must then be B; `term` and `pty` joined the trigger list.
+- **FR2, gate target:** `scripts/perf-latency.sh` measures B = `${LATENCY_TARGET:-spike}`. Standards §3 and ADR-0013 say the gate only means something for v1 plans once `apps/client` has a probe preset, which must then be B; `term` and `pty` joined the trigger list.
 - **FR3, plausibility checks:** `compare --gate` and the live gate test refuse PASS if either terminal's median is outside (0, 3 frames] or its spread (p95 − min) is under half a frame (spec validation); `live_alacritty_is_plausible` checks Alacritty alone. The checks live in the new `gate` module.
 - **FR4, liveness guard:** `Probe::sample_while` checks a liveness guard right before each key and stops with `ProbeError::TargetGone`, reported as `MeasureError::TargetExited`. A target closed mid-run (for example by Ctrl-C in its window) let up to 5 keys go to the next focused window.
 - **FR5, this section:** deviations had been recorded only in the git-ignored execution ledger (standards §4).
 - **FR6, refresh rate:** the probe prints the capture's negotiated max frame rate, and `compare` warns when `--refresh-hz` differs from it by more than 5%. The 60 Hz default stays until a live run shows the negotiated value is trustworthy.
 - **FR7, tools in the standards:** standards §1.2 and §2 cover `tools/`: lib + bin crates outside the product layering, whose `main.rs` is a composition root with the `apps/*` allowances (`anyhow`, `println!`).
 - **FR8, calibration retry:** after the owner's live compare failed twice at calibration, the unstable-region error was split into `RoundsDisagree` (lists the boxes) and `ChangedWithoutTyping` (names the region), and each block retries calibration up to 3 times, only when the target reacted to every key (those two or `RegionTooLarge`), never after `NothingChanged` or a cancel.
-- **Final review, minor fixes:** `Launch`/`Alive` are implemented in `target.rs` (dependencies point inward); a frame stamped before the key replaces the reference frame instead of counting as a 0 ms sample; `run` and `compare` print the resolved Alacritty binary and its `--version`; ADR-0011 attributes the Typometer mention to ADR-0009 only.
-- **ADR number at merge:** written as ADR-0010; renumbered to ADR-0011 at merge because `main` took ADR-0010 for the project name (CLAUDE.md: ADRs take the next free number at merge time).
+- **Final review, minor fixes:** `Launch`/`Alive` are implemented in `target.rs` (dependencies point inward); a frame stamped before the key replaces the reference frame instead of counting as a 0 ms sample; `run` and `compare` print the resolved Alacritty binary and its `--version`; ADR-0013 attributes the Typometer mention to ADR-0009 only.
+- **ADR number at merge:** written as ADR-0010; renumbered to ADR-0011 when `main` took ADR-0010 for the project name, then to ADR-0013 when `main` took ADR-0011 (server threading) and ADR-0012 (push protocol) (`docs/rules/process/specs-and-plans.md`: ADRs take the next free number at merge time).
 
 ## Results (closing gate, 2026-12-06)
 
-`REFRESH_HZ=120 scripts/perf-latency.sh` on KDE Plasma Wayland, 2880x1800 @ 120 Hz: **PASS**. Alacritty 0.17.0 p50 7.9 ms, spike (socket) p50 11.1 ms, Δp50 +3.2 ms < one frame (8.3 ms); n=200 each, 0 timeouts, 8/8 calibrations first try. Full numbers: `docs/superpowers/spike/2026-12-v0-results.md`; decision: ADR-0011.
+`REFRESH_HZ=120 scripts/perf-latency.sh` on KDE Plasma Wayland, 2880x1800 @ 120 Hz: **PASS**. Alacritty 0.17.0 p50 7.9 ms, spike (socket) p50 11.1 ms, Δp50 +3.2 ms < one frame (8.3 ms); n=200 each, 0 timeouts, 8/8 calibrations first try. Full numbers: `docs/superpowers/spike/2026-12-v0-results.md`; decision: ADR-0013.

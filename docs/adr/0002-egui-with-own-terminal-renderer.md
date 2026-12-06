@@ -1,6 +1,6 @@
 # 0002. egui for chrome, own wgpu renderer for the terminal grid
 
-- Status: Accepted (throughput, idle and latency confirmed by the v0 spike and the latency gate, see ADR-0009 and ADR-0011)
+- Status: Accepted (throughput, idle and latency confirmed by the v0 spike and the latency gate, see ADR-0009 and ADR-0013)
 - Date: 2026-12-05
 - Deciders: owner, Claude session
 
