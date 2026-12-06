@@ -857,6 +857,14 @@ mod tests {
         roundtrip(server_msgs());
     }
 
+    #[test]
+    fn attach_to_new_workspace_roundtrips_both_forms() {
+        let attach = |cwd_from| ClientMsg::Attach {
+            to: AttachTo::NewWorkspace { cwd_from },
+        };
+        roundtrip(vec![attach(None), attach(Some(t(7)))]);
+    }
+
     fn sample_core() -> jetty_core::Layout {
         use jetty_core::{Layout, SplitDir as CoreDir, TerminalId as CoreT};
         Layout::Split {

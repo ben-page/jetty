@@ -29,4 +29,4 @@ Spec §5 and §7.1 need several windows: drag a tab out to open a window, drop i
 - **A drag-out to a new window waits up to `DROP_CLAIM_WINDOW` (300 ms)** when other windows exist; with none it starts at once. A new window costs a process start plus wgpu setup, NOT MEASURED.
 - **The tray (§7.6) and the Overview need their own owner process.** No window is "the client" any more: closing a window must not end them.
 - **Wayland drop timing is unverified.** The claim window and slack constants need a by-hand run on KWin Wayland; retune the constants (not the design) if it misses.
-- **The protocol grew** `Attach`, `MoveTabToNewWindow`, `DropTabOutside`, `ClaimDroppedTab`, `ToggleScratch`, `PromoteScratch`, `OpenWindow`, `TabDropOffered`, `WorkspaceView::scratch`. Further window kinds (the switcher, spec §7.7) reuse `AttachTo` and `Model::attach_window_to`.
+- **The protocol grew** `Attach`, `AttachTo::NewWorkspace`, `MoveTabToNewWindow`, `DropTabOutside`, `ClaimDroppedTab`, `ToggleScratch`, `PromoteScratch`, `OpenWindow`, `TabDropOffered`, `WorkspaceView::scratch`. Further window kinds (the switcher, spec §7.7) reuse `AttachTo` and `Model::attach_window_to`.

@@ -182,8 +182,8 @@ fn start_server(foreground: bool) -> io::Result<()> {
 /// with `--attach-workspace ID` (a detached workspace) or `--new-workspace`
 /// and, if known, `--cwd-from TERMINAL` (New Window), stdin closed, and the
 /// activation token (Wayland's `XDG_ACTIVATION_TOKEN`, X11's
-/// `DESKTOP_STARTUP_ID`) so the new window gets focus. With no token both are removed, so the child
-/// never reuses one this process was started with.
+/// `DESKTOP_STARTUP_ID`) so the new window gets focus. With no token both are
+/// removed, so the child never reuses one this process was started with.
 fn window_command(exe: &Path, launch: &WindowLaunch) -> Command {
     const TOKEN_VARS: [&str; 2] = ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"];
     let mut cmd = Command::new(exe);

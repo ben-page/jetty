@@ -707,10 +707,10 @@ mod tests {
         assert_eq!(move_tab_outcome(&ws(&[&[1]]), 0), MoveTabOutcome::OnlyTab);
         assert_eq!(ONLY_ONE_TAB, "This window has only one tab.");
         let mut two = ws(&[&[1], &[2]]);
-        two.tabs[1].id = jetty_protocol::TabId::from(8);
+        two.tabs[1].id = TabId::from(8);
         assert_eq!(
             move_tab_outcome(&two, 1),
-            MoveTabOutcome::Move(jetty_protocol::TabId::from(8))
+            MoveTabOutcome::Move(TabId::from(8))
         );
         assert_eq!(move_tab_outcome(&two, 5), MoveTabOutcome::Nothing);
     }
