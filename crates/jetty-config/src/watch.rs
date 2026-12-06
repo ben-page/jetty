@@ -25,7 +25,9 @@ pub struct Watcher {
 /// missing parent directory is created (`create_dir_all`) so live reload works
 /// on first run. If `path` is a symlink, the directory of its target is
 /// watched too (and moved when the link is re-pointed), since edits land
-/// there. `on_change` runs on the watcher's own thread.
+/// there. Only the final resolved directory is watched: a dangling link whose
+/// target appears later, and the intermediate links of a chain, are not
+/// noticed until the link's own directory sees an event. `on_change` runs on the watcher's own thread.
 ///
 /// # Errors
 /// [`ConfigError::Watch`] if the watch cannot be established.
@@ -243,7 +245,7 @@ mod tests {
         for d in [&a, &b, &c] {
             std::fs::create_dir_all(d).unwrap();
         }
-        let (real, other) = (b.join("real.toml"), c.join("other.toml"));
+        let (real, other) = (b.join("real.toml"), c.join("real.toml"));
         std::fs::write(&real, "scrollback_lines = 1\n").unwrap();
         std::fs::write(&other, "scrollback_lines = 2\n").unwrap();
         let link = a.join("config.toml");
