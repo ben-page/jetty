@@ -13,7 +13,7 @@ PTYs are blocking file descriptors on every platform we target. An async runtime
 ## Decision
 - **No async runtime (tokio or other) in the server core.** Plain threads and `crossbeam-channel`.
 - **Per terminal, two threads** (`jetty-pty`):
-  - a **reader/parser** thread reads the PTY in batches of up to 1 MiB and feeds the emulator under one short lock hold per batch. It signals damage through the sink, which coalesces (below). There is no channel send per read.
+  - a **reader/parser** thread reads the PTY in batches of up to 1 MiB and feeds the emulator under a short lock hold per read (see the amendment below; originally one per batch). It signals damage through the sink once per batch, and the sink coalesces (below). There is no channel send per read.
   - a **writer** thread owns PTY input, so a blocking write can never stop the reader from draining output (the v0 deadlock rule).
 - **Per client, two threads** (`jetty-server`):
   - a **reader** decodes and validates messages. It sends `Pace`/`FrameDone` to the session over a small bounded channel and every other command to the router.
@@ -22,6 +22,9 @@ PTYs are blocking file descriptors on every platform we target. An async runtime
 - **One accept thread**, plus a short-lived handshake thread per connection (peer check, 2 s `Hello` timeout), so a silent peer never blocks the accept loop.
 - **Damage path:** the router publishes which client shows which terminal in a read-mostly map. A reader's `damaged(t)` marks `t` dirty in that client's set and does `try_send(())` on the client's `bounded(1)` wake channel. Any number of marks costs one wake-up.
 - Terminal I/O stays behind the `TerminalIo` / `TerminalSpawner` traits (spec §4.1). An epoll multiplexer could replace the per-terminal threads if hundreds of terminals ever matter.
+
+## Amendment (2026-12-06): the lock is taken per read, not per batch
+The reader still works in batches of up to 1 MiB with one damage signal per batch and no channel send per read, but it now parses each read under the emulator lock before reading again, so the lock is taken once per read (a few KiB) rather than once per batch. Reading a whole batch before parsing any of it left the parser idle while the loop paced itself to the kernel's PTY delivery, about 155k small reads per 100 MB each preceded by a zero-timeout poll, and the program could get only about 64 KiB (the tty buffer) ahead while we parsed. That cost about 78% of the `cat` 100 MB gap to the v0 spike (Plan A gate diagnosis). Parsing each read lets the program refill the PTY while we parse, as Alacritty does on its single reader/parser thread. The per-read lock is uncontended in practice (the diagnosis measured at most a few ms of lock waiting per 100 MB). A separate read thread was measured slightly faster but rejected: it is the per-read hand-off this ADR exists to avoid, and Alacritty shows one thread suffices.
 
 ## Alternatives considered
 - **tokio everywhere:** it adds weight (dependencies, binary size, a second concurrency model), and PTYs still need blocking threads (`spawn_blocking`). The profile asks for fewer hand-offs, not a different scheduler.

@@ -6,6 +6,7 @@
 //! tests can substitute fakes.
 #![forbid(unsafe_code)]
 
+mod feed;
 mod io;
 mod spawn;
 

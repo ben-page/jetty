@@ -2,10 +2,11 @@
 //! writer thread.
 //!
 //! Threads per terminal:
-//! - `jetty-pty-read-<id>` polls the master, reads output in batches of up to
-//!   1 MiB, feeds the emulator under one lock hold per batch and notifies the
-//!   sink. It never writes to the PTY (a write can block on a full input
-//!   buffer while the program waits for us to drain its output: deadlock).
+//! - `jetty-pty-read-<id>` polls the master, then reads output in batches of
+//!   up to 1 MiB, parsing each read under the emulator lock before the next
+//!   read, and notifies the sink once per batch (`feed`). It never writes to
+//!   the PTY (a write can block on a full input buffer while the program waits
+//!   for us to drain its output: deadlock).
 //! - `jetty-pty-write-<id>` drains an unbounded channel into the PTY.
 //!
 //! A panic on either thread ends only that thread (Rust isolates thread
@@ -14,7 +15,7 @@
 //! `exited` is still reported exactly once.
 
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -28,26 +29,14 @@ use jetty_term::{TermEvent, TermState};
 use parking_lot::Mutex;
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
+use crate::feed::{BATCH, Feeder, PtySource, WriterMsg};
 use crate::{PtyError, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};
 
-/// Most bytes read and parsed per lock hold.
-const BATCH: usize = 1024 * 1024;
 /// Most output drained after the child has exited (a background job may keep
 /// the PTY open and flooding).
 const EXIT_DRAIN_LIMIT: usize = 4 * BATCH;
 /// How long after SIGHUP a child may live before it is sent SIGKILL.
 const KILL_GRACE: Duration = Duration::from_secs(2);
-/// Most terminal-generated reply bytes (DA/DSR answers) queued for the PTY.
-/// Further replies are dropped; user input is never dropped.
-const MAX_PENDING_REPLY_BYTES: usize = 64 * 1024;
-
-/// What the writer thread sends to the PTY.
-enum WriterMsg {
-    /// User input; never dropped.
-    Input(Vec<u8>),
-    /// A reply to a terminal query; counted in `pending_reply`.
-    Reply(Vec<u8>),
-}
 
 /// Spawns real PTY-backed terminals.
 #[derive(Clone, Copy, Debug, Default)]
@@ -166,13 +155,15 @@ impl TerminalHandle {
             })
             .map_err(|e| io_err(id, "spawn writer thread", e))?;
         let reader = Reader {
-            id,
             fd: read_fd,
-            state: Arc::clone(&state),
-            sink,
-            writer_tx: writer_tx.clone(),
             pidfd: Arc::clone(&pidfd),
-            pending_reply: Arc::clone(&pending_reply),
+            feeder: Feeder {
+                id,
+                state: Arc::clone(&state),
+                sink,
+                writer_tx: writer_tx.clone(),
+                pending_reply: Arc::clone(&pending_reply),
+            },
         };
         thread::Builder::new()
             .name(format!("jetty-pty-read-{}", id.get()))
@@ -184,7 +175,7 @@ impl TerminalHandle {
                     let _ = reader.pidfd.send_signal(Signal::Kill);
                 }
                 let code = wait_code(id, child);
-                reader.sink.exited(id, code);
+                reader.feeder.sink.exited(id, code);
             })
             .map_err(|e| io_err(id, "spawn reader thread", e))?;
 
@@ -319,22 +310,19 @@ fn write_loop(mut writer: Box<dyn Write + Send>, rx: &Receiver<WriterMsg>, pendi
 }
 
 struct Reader {
-    id: TerminalId,
     fd: File,
-    state: Arc<Mutex<TermState>>,
-    sink: Arc<dyn TerminalSink>,
-    writer_tx: Sender<WriterMsg>,
     pidfd: Arc<PidFd>,
-    pending_reply: Arc<AtomicUsize>,
+    feeder: Feeder,
 }
 
 impl Reader {
     /// Reads until EOF or a fatal error. Never writes to the PTY itself.
     fn run(&self) {
+        let f = &self.feeder;
         let mut buf = vec![0u8; BATCH];
         let mut events: Vec<TermEvent> = Vec::new();
         // Pending synchronized-update deadline, read under the same lock that fed.
-        let mut deadline: Option<Instant> = self.state.lock().sync_deadline();
+        let mut deadline: Option<Instant> = f.state.lock().sync_deadline();
         // Output still drained after the child has been seen to exit.
         let mut after_exit = 0usize;
         loop {
@@ -342,96 +330,32 @@ impl Reader {
             let ready = match poll_pty_and_child(&self.fd, &self.pidfd, timeout) {
                 Ok(r) => r,
                 Err(e) => {
-                    tracing::debug!(terminal = self.id.get(), error = %e, "poll failed");
+                    tracing::debug!(terminal = f.id.get(), error = %e, "poll failed");
                     return;
                 }
             };
             if !ready.pty && !ready.child {
                 {
-                    let mut s = self.state.lock();
+                    let mut s = f.state.lock();
                     s.flush_sync();
                     deadline = s.sync_deadline();
                 }
-                self.sink.damaged(self.id);
+                f.sink.damaged(f.id);
                 continue;
             }
             if ready.child && (!ready.pty || after_exit >= EXIT_DRAIN_LIMIT) {
                 return;
             }
-            let (total, eof) = self.read_batch(&mut buf);
+            let batch = f.batch(&mut PtySource(&self.fd), &mut buf, &mut events);
             if ready.child {
-                after_exit += total;
+                after_exit += batch.bytes;
             }
-            if total > 0 {
-                deadline = self.feed(&buf[..total], &mut events);
+            if batch.bytes > 0 {
+                deadline = batch.deadline;
             }
-            if eof {
+            if batch.eof {
                 return;
             }
         }
-    }
-
-    /// One blocking read (the fd is readable), then more while data is
-    /// immediately available, up to [`BATCH`]. Returns bytes read and whether
-    /// the stream ended (EOF, or EIO once the slave closed).
-    fn read_batch(&self, buf: &mut [u8]) -> (usize, bool) {
-        let mut total = 0;
-        while total < buf.len() {
-            if total > 0 && !matches!(poll_readable(&self.fd, Some(Duration::ZERO)), Ok(true)) {
-                break;
-            }
-            match (&self.fd).read(&mut buf[total..]) {
-                Ok(0) => return (total, true),
-                Ok(n) => total += n,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(e) => {
-                    // EIO is the normal "slave closed" signal on Linux.
-                    tracing::debug!(terminal = self.id.get(), error = %e, "pty read ended");
-                    return (total, true);
-                }
-            }
-        }
-        (total, false)
-    }
-
-    /// Queues a terminal reply for the writer unless too many are pending (a
-    /// program flooding queries without reading stdin would otherwise grow
-    /// memory without bound).
-    fn queue_reply(&self, bytes: Vec<u8>) {
-        if self.pending_reply.load(Ordering::Relaxed) + bytes.len() > MAX_PENDING_REPLY_BYTES {
-            tracing::debug!(
-                terminal = self.id.get(),
-                "dropping terminal reply: queue full"
-            );
-            return;
-        }
-        self.pending_reply.fetch_add(bytes.len(), Ordering::Relaxed);
-        let len = bytes.len();
-        if self.writer_tx.send(WriterMsg::Reply(bytes)).is_err() {
-            self.pending_reply.fetch_sub(len, Ordering::Relaxed);
-        }
-    }
-
-    /// Feeds one batch under a single lock hold, then routes events and
-    /// signals damage. Returns the pending sync deadline.
-    fn feed(&self, bytes: &[u8], events: &mut Vec<TermEvent>) -> Option<Instant> {
-        events.clear();
-        let deadline = {
-            let mut s = self.state.lock();
-            s.feed(bytes, events);
-            s.sync_deadline()
-        };
-        let mut others: Vec<TermEvent> = Vec::new();
-        for ev in events.drain(..) {
-            match ev {
-                TermEvent::PtyWrite(b) => self.queue_reply(b),
-                other => others.push(other),
-            }
-        }
-        if !others.is_empty() {
-            self.sink.events(self.id, others);
-        }
-        self.sink.damaged(self.id);
-        deadline
     }
 }
