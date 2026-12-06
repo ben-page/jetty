@@ -111,7 +111,7 @@ impl TermState {
             ..Config::default()
         };
         let mut term = Term::new(config, &Size::new(cols, rows), listener);
-        let lines = LineTracker::default();
+        let lines = LineTracker::new(scrollback);
         lines.install(&mut term);
         Self {
             term,
@@ -167,7 +167,9 @@ impl TermState {
 
     /// Resizes the terminal (each dimension clamped to at least 1).
     pub fn resize(&mut self, cols: u16, rows: u16) {
-        self.term.resize(Size::new(cols, rows));
+        let size = Size::new(cols, rows);
+        self.lines.before_resize(&self.term, size.cols, size.rows);
+        self.term.resize(size);
         self.lines.after_resize(&mut self.term);
         self.dirty = true;
         self.full = true;
@@ -297,7 +299,8 @@ impl TermState {
     /// `start` is older than the oldest line held.
     ///
     /// Positions are `(absolute line, column)` (see [`LineBase`]); endpoints are normalised
-    /// first, and the rest is as [`text_between`](Self::text_between).
+    /// first. `None` too if `start` is below the bottom of the live screen (a shrink dropped those
+    /// rows); `end` is clamped, as in [`text_between`](Self::text_between).
     #[must_use]
     pub fn text_between_abs(
         &self,
@@ -317,6 +320,10 @@ impl TermState {
         };
         let oldest = base.scrolled.checked_sub(u64::from(self.history()));
         if oldest.is_some_and(|oldest| start.0 < oldest) {
+            return None;
+        }
+        let bottom = u64::try_from(self.term.bottommost_line().0).unwrap_or(0);
+        if start.0 > base.scrolled.saturating_add(bottom) {
             return None;
         }
         // Live-relative; anything past the bottom is clamped by `text_between`.

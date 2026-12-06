@@ -1,5 +1,7 @@
 //! Behavioural tests for the emulation wrapper.
 
+use std::fmt::Write as _;
+
 use jetty_protocol::{
     CursorShape, MAX_TITLE, MouseEvent, MouseKind, MouseMode, RowBuilder, decode_row,
 };
@@ -607,15 +609,141 @@ fn text_between_abs_rejects_old_epoch_and_rotated_lines() {
 }
 
 #[test]
-fn reverse_scroll_at_top_matches_alacritty() {
-    // alacritty rotates its selection down with a reverse index at the top of
-    // the primary screen even though history lines stay put; Jetty's count
-    // follows it, so a selection behaves exactly as it would in Alacritty.
+fn reverse_scroll_at_top_bumps_the_epoch() {
+    // A reverse scroll at the top of the screen shifts only screen rows, but
+    // alacritty rotates the sentinel over history too; following it would
+    // renumber history lines, so the epoch advances instead.
+    for (seq, history) in [
+        ("\x1b[H\x1bM", 10),      // RI at row 0
+        ("\x1b[H\x1bM\x1bM", 10), // two RIs
+        ("\x1b[2T", 10),          // SD (CSI T)
+        ("\x1b[H\x1b[L", 10),     // IL at row 0
+        ("\x1b[H\x1bM", 100),     // RI with history at its cap
+    ] {
+        let mut t = small_with_lines(history);
+        assert!(t.history() > 0);
+        let before = t.line_base();
+        feed(&mut t, seq);
+        let after = t.line_base();
+        assert_eq!(
+            after.epoch,
+            before.epoch + 1,
+            "{seq:?} after {history} lines"
+        );
+        assert_eq!(after.scrolled, u64::from(t.history()), "{seq:?}");
+    }
+}
+
+#[test]
+fn forward_then_reverse_scroll_in_one_feed_bumps_the_epoch() {
+    // Net +1 scroll while history grows by 2: the sentinel ends at a
+    // plausible line, but the counts disagree.
     let mut t = small_with_lines(10);
     let before = t.line_base();
-    assert!(t.history() > 0);
-    feed(&mut t, "\x1b[H\x1bM");
+    feed(&mut t, "x\r\ny\r\n\x1b[H\x1bM");
+    assert_eq!(t.line_base().epoch, before.epoch + 1);
+}
+
+#[test]
+fn known_limitation_mixed_scroll_at_full_history() {
+    // KNOWN LIMITATION (documented in `lines`): with history at its cap, a
+    // feed that scrolls forward and reverse with a forward net cannot be told
+    // from a plain forward scroll, so history lines are renumbered by the
+    // reverse part without an epoch change.
+    let mut t = small_with_lines(100);
+    let before = t.line_base();
+    feed(&mut t, "x\r\ny\r\n\x1b[H\x1bM");
     let after = t.line_base();
     assert_eq!(after.epoch, before.epoch);
-    assert_eq!(after.scrolled, before.scrolled - 1);
+    assert_eq!(after.scrolled, before.scrolled + 1);
+}
+
+#[test]
+fn known_limitation_scroll_with_a_bottom_margin_renumbers_rows_below_it() {
+    // KNOWN LIMITATION (documented in `lines`): a scroll inside a region
+    // with top 0 and a bottom margin counts as a scroll of the whole screen,
+    // but rows below the margin stay put, so their absolute lines name other
+    // text. alacritty 0.26 keeps the margins private.
+    let mut t = TermState::new(10, 4, 20);
+    feed(&mut t, "\x1b[1;3ra\r\nb\r\nc\x1b[4;1Hstatus\x1b[3;1H");
+    let before = t.line_base();
+    let status = before.scrolled + 3;
+    let b = before.scrolled + 1;
+    let q = |t: &TermState, abs: u64| t.text_between_abs(before.epoch, (abs, 0), (abs, 9), false);
+    assert_eq!(q(&t, status).as_deref(), Some("status"));
+    feed(&mut t, "\n");
+    let after = t.line_base();
+    assert_eq!(after.epoch, before.epoch);
+    assert_eq!(after.scrolled, before.scrolled + 1);
+    assert_eq!(
+        q(&t, b).as_deref(),
+        Some("b"),
+        "rows inside the region track"
+    );
+    assert_eq!(
+        q(&t, status).as_deref(),
+        Some(""),
+        "the status row does not"
+    );
+}
+
+#[test]
+fn text_between_abs_rejects_lines_below_the_screen() {
+    // Shrinking drops the blank rows below the cursor; their absolute lines
+    // name nothing until the screen grows again.
+    let mut t = TermState::new(10, 4, 20);
+    feed(&mut t, "a\r\nb");
+    let base = t.line_base();
+    t.resize(10, 2);
+    assert_eq!(t.line_base(), base, "only blank rows were dropped");
+    let below = base.scrolled + 3;
+    assert_eq!(
+        t.text_between_abs(base.epoch, (below, 0), (below, 9), false),
+        None
+    );
+    // The end is still clamped to the screen.
+    let top = base.scrolled;
+    assert_eq!(
+        t.text_between_abs(base.epoch, (top, 0), (below, 9), false)
+            .as_deref(),
+        Some("a\nb")
+    );
+}
+
+#[test]
+fn shrink_that_drops_text_below_the_cursor_bumps_the_epoch() {
+    // The rows below the cursor are discarded, and growing back brings blank
+    // rows: "d" would turn into "" under the same absolute line.
+    let mut t = TermState::new(10, 4, 20);
+    feed(&mut t, "a\r\nb\r\nc\r\nd\x1b[2;1H");
+    let base = t.line_base();
+    let d = base.scrolled + 3;
+    assert_eq!(
+        t.text_between_abs(base.epoch, (d, 0), (d, 9), false)
+            .as_deref(),
+        Some("d")
+    );
+    t.resize(10, 2);
+    assert_eq!(t.line_base().epoch, base.epoch + 1);
+    assert_eq!(t.text_between_abs(base.epoch, (d, 0), (d, 9), false), None);
+}
+
+#[test]
+fn one_feed_far_past_history_counts_every_line() {
+    let mut t = TermState::new(10, 4, 20);
+    let big = (0..5000).fold(String::new(), |mut s, i| {
+        writeln!(s, "l{i}\r").expect("writing to a String cannot fail");
+        s
+    });
+    feed(&mut t, &big);
+    let base = t.line_base();
+    assert_eq!(base.epoch, 0);
+    // 5001 lines, 4 on screen.
+    assert_eq!(base.scrolled, 4997);
+    let oldest = base.scrolled - 20;
+    assert_eq!(
+        t.text_between_abs(base.epoch, (oldest, 0), (oldest, 9), false)
+            .as_deref(),
+        Some("l4977")
+    );
 }
