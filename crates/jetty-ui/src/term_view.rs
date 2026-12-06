@@ -184,6 +184,32 @@ fn to_u16(v: i64) -> u16 {
     u16::try_from(v).unwrap_or(u16::MAX)
 }
 
+/// How much to grow (or shrink, if negative) a pane's grid area, in
+/// physical pixels, so it holds exactly `target` cells (`cols`, `rows`) of
+/// `cell_px`; `None` if it already does. Aims at the middle of the last cell
+/// so pixel snapping cannot tip the count either way.
+#[must_use]
+pub fn grid_fit_delta(
+    target: (u16, u16),
+    grid_px: (f32, f32),
+    cell_px: (f32, f32),
+) -> Option<(f32, f32)> {
+    let area = jetty_core::Rect {
+        x: 0.0,
+        y: 0.0,
+        w: grid_px.0,
+        h: grid_px.1,
+    };
+    if jetty_core::grid_dims(area, cell_px.0, cell_px.1) == target {
+        return None;
+    }
+    let want = |n: u16, cell: f32| (f32::from(n) + 0.5) * cell;
+    Some((
+        want(target.0, cell_px.0) - grid_px.0,
+        want(target.1, cell_px.1) - grid_px.1,
+    ))
+}
+
 /// Remembers the size last sent for each terminal, so a resize goes out
 /// only when a pane's grid size really changes (at most once per terminal
 /// per frame, since each pane is measured once per frame).
@@ -471,6 +497,20 @@ mod tests {
         assert_eq!(v.scroll_target, Some(0));
         v.apply(&moved(5, 0, 4, false, &[]));
         assert_eq!(v.scroll_target, None, "reached");
+    }
+
+    #[test]
+    fn grid_fit_asks_for_the_middle_of_the_target_cell_count() {
+        let cell = (9.0, 20.0);
+        // 103 x 28 cells is 927 x 560 px; anything within the last cell fits.
+        assert_eq!(grid_fit_delta((103, 28), (927.0, 560.0), cell), None);
+        assert_eq!(grid_fit_delta((103, 28), (935.9, 579.9), cell), None);
+        // Too big or too small: aim for 103.5 x 28.5 cells.
+        let (dx, dy) = grid_fit_delta((103, 28), (1000.0, 600.0), cell).unwrap();
+        assert!((dx - (931.5 - 1000.0)).abs() < 1e-3, "{dx}");
+        assert!((dy - (570.0 - 600.0)).abs() < 1e-3, "{dy}");
+        let (dx, dy) = grid_fit_delta((103, 28), (900.0, 500.0), cell).unwrap();
+        assert!((dx - 31.5).abs() < 1e-3 && (dy - 70.0).abs() < 1e-3);
     }
 
     #[test]

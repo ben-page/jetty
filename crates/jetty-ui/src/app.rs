@@ -69,6 +69,9 @@ pub struct AppOptions {
     /// Shortcut actions to run once the first screen arrives (debugging and
     /// GUI checks).
     pub debug_actions: Vec<Action>,
+    /// Size the window once at start so the first pane holds exactly this
+    /// many `(cols, rows)` (benchmarks compare terminals at one grid size).
+    pub grid: Option<(u16, u16)>,
 }
 
 /// Window options the app relies on: the wgpu renderer, and egui's
@@ -187,6 +190,16 @@ struct ReportedPress {
     button: u8,
 }
 
+/// Progress of the `--grid` option: the window is resized until the first
+/// pane holds `target` cells.
+struct GridFit {
+    target: (u16, u16),
+    /// The window size when the last resize was asked for: nothing more is
+    /// asked until the window has changed size.
+    asked_at: Option<egui::Vec2>,
+    attempts: u8,
+}
+
 /// Progress of the `--screenshot` debug option.
 struct ShotState {
     /// Still to be taken.
@@ -252,6 +265,7 @@ pub struct ClientApp {
 
     shot: ShotState,
     debug_actions: Vec<Action>,
+    grid_fit: Option<GridFit>,
 }
 
 impl ClientApp {
@@ -338,6 +352,11 @@ impl ClientApp {
                 started: Instant::now(),
             },
             debug_actions: opts.debug_actions,
+            grid_fit: opts.grid.map(|target| GridFit {
+                target,
+                asked_at: None,
+                attempts: 0,
+            }),
             ctx,
         })
     }

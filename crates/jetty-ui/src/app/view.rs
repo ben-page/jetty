@@ -16,10 +16,12 @@ use crate::conn::ConnState;
 use crate::menus::{Command, MenuContext, menu_bar, pane_menu};
 use crate::panes::{GRAB, separators};
 use crate::tabs::tab_bar;
-use crate::term_view::sel_range;
+use crate::term_view::{grid_fit_delta, sel_range};
 
 /// Space between a pane's edge and its grid, in points.
 const PANE_PAD: f32 = 4.0;
+/// Window resizes tried for `--grid` before giving up.
+const MAX_FIT_ATTEMPTS: u8 = 5;
 
 /// What the banner shows: text, and whether Restart is offered.
 fn banner(link: &Link) -> Option<(String, bool)> {
@@ -136,6 +138,7 @@ impl ClientApp {
         if !self.geom.valid || self.geom.area != area {
             self.layout_geometry(area);
         }
+        self.fit_grid();
 
         let picked = self.pane_widgets(ui);
         self.pointer(layer);
@@ -213,6 +216,45 @@ impl ClientApp {
             res.shared.set_font(&font, self.ppp);
             self.cell_px = res.shared.cell_size();
             self.geom.valid = false;
+        }
+    }
+
+    /// For `--grid`: resizes the window until its single pane holds the
+    /// requested grid, then stops (the user may resize freely afterwards).
+    /// The chrome (menu bar, tab bar, padding) needs no arithmetic here: the
+    /// pane's measured size tells how far off the window is.
+    fn fit_grid(&mut self) {
+        let [(_, inner, _)] = self.geom.panes.as_slice() else {
+            return;
+        };
+        let Some(fit) = &mut self.grid_fit else {
+            return;
+        };
+        let ppp = self.ppp;
+        let window = self.ctx.viewport_rect().size();
+        let grid_px = (inner.width() * ppp, inner.height() * ppp);
+        match grid_fit_delta(fit.target, grid_px, self.cell_px) {
+            None => {
+                tracing::info!(
+                    cols = fit.target.0,
+                    rows = fit.target.1,
+                    "window fits the grid"
+                );
+                self.grid_fit = None;
+            }
+            // The last resize has not been applied yet.
+            Some(_) if fit.asked_at == Some(window) => {}
+            Some(_) if fit.attempts >= MAX_FIT_ATTEMPTS => {
+                tracing::warn!("the window manager did not allow the --grid size");
+                self.grid_fit = None;
+            }
+            Some((dx, dy)) => {
+                fit.attempts += 1;
+                fit.asked_at = Some(window);
+                let size = window + vec2(dx / ppp, dy / ppp);
+                self.ctx
+                    .send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+            }
         }
     }
 

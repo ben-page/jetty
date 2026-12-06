@@ -12,6 +12,11 @@
 //!   start, then close the window (the workspace stays, as with Close Window).
 //! - `--debug-action NAME` (repeatable): run a shortcut action, by its config
 //!   name (`split_right`, `select_all`, ...), once the first screen arrives.
+//! - `--grid COLSxROWS` (not in the usage line; for benchmarks): size the
+//!   window at start so its first pane holds exactly that grid (for example
+//!   `--grid 103x28`, the v0 spike's grid), accounting for the menu bar, tab
+//!   bar, padding and the font's cell size. Afterwards the window resizes
+//!   freely.
 //!
 //! Log level: `JETTY_LOG` (`error`, `warn`, `info`, `debug`, `trace`; default
 //! `warn`). Terminal content is never logged.
@@ -36,6 +41,21 @@ struct Args {
     foreground_server: bool,
     screenshot: Option<(PathBuf, Duration)>,
     debug_actions: Vec<Action>,
+    grid: Option<(u16, u16)>,
+}
+
+/// Parses `COLSxROWS` (each 2..=1000 columns, 1..=1000 rows).
+fn parse_grid(s: &str) -> anyhow::Result<(u16, u16)> {
+    let (c, r) = s
+        .split_once('x')
+        .context("--grid needs COLSxROWS, for example 103x28")?;
+    let cols: u16 = c.parse().context("--grid COLS must be a number")?;
+    let rows: u16 = r.parse().context("--grid ROWS must be a number")?;
+    let max = jetty_protocol::MAX_DIM;
+    if !(2..=max).contains(&cols) || !(1..=max).contains(&rows) {
+        bail!("--grid {s} is out of range (2..={max} columns, 1..={max} rows)");
+    }
+    Ok((cols, rows))
 }
 
 fn parse_args(mut it: impl Iterator<Item = String>) -> anyhow::Result<Args> {
@@ -55,6 +75,10 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> anyhow::Result<Args> {
             "--debug-action" => {
                 let name = it.next().context("--debug-action needs NAME")?;
                 args.debug_actions.push(name.parse()?);
+            }
+            "--grid" => {
+                let spec = it.next().context("--grid needs COLSxROWS")?;
+                args.grid = Some(parse_grid(&spec)?);
             }
             "-h" | "--help" => {
                 println!("{USAGE}");
@@ -144,6 +168,7 @@ fn main() -> anyhow::Result<ExitCode> {
         start_server,
         screenshot,
         debug_actions: args.debug_actions,
+        grid: args.grid,
     };
     eframe::run_native(
         "jetty",
@@ -179,6 +204,16 @@ mod tests {
             Some((PathBuf::from("out.png"), Duration::from_millis(1500)))
         );
         assert_eq!(a.debug_actions, vec![Action::SplitRight]);
+    }
+
+    #[test]
+    fn parses_the_hidden_grid_option() {
+        assert_eq!(parse(&["--grid", "103x28"]).unwrap().grid, Some((103, 28)));
+        assert_eq!(parse(&[]).unwrap().grid, None);
+        for bad in ["103", "x28", "103x", "0x28", "103x0", "1001x5", "axb"] {
+            assert!(parse(&["--grid", bad]).is_err(), "{bad}");
+        }
+        assert!(parse(&["--grid"]).is_err());
     }
 
     #[test]

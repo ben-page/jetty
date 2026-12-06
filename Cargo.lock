@@ -1302,6 +1302,7 @@ dependencies = [
  "egui",
  "jetty-config",
  "jetty-platform",
+ "jetty-protocol",
  "jetty-ui",
  "png",
  "tracing",

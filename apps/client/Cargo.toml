@@ -14,6 +14,7 @@ path = "src/main.rs"
 jetty-ui.workspace = true
 jetty-config.workspace = true
 jetty-platform.workspace = true
+jetty-protocol.workspace = true
 eframe.workspace = true
 egui.workspace = true
 anyhow.workspace = true
