@@ -60,6 +60,7 @@ crates/
 apps/
   server/      # thin main: parse args, build adapters, run server
   client/      # thin main: parse args, build adapters, run UI
+tools/         # dev binaries (benchmarks); composition roots like apps/*, never shipped
 tests/         # cross-crate end-to-end tests (spawn real server + headless client)
 ```
 
@@ -112,7 +113,7 @@ A new crate needs a reason that its neighbors can't absorb. Prefer a module insi
 - **Edition 2024.** The toolchain is pinned in `rust-toolchain.toml`, and `rust-version` is set in the workspace.
 - **Errors:**
   - Library crates define typed errors with `thiserror` (one `Error` enum per crate, or per module if large).
-  - `anyhow` is allowed **only** in `apps/*` and tests.
+  - `anyhow` is allowed **only** in `apps/*`, `tools/*` and tests.
   - Errors carry context (which terminal, which path).
   - Never `Box<dyn Error>` in public library APIs.
 - **Panics:**
