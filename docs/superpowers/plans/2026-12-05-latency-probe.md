@@ -340,3 +340,7 @@ Every change from the plan text made by a controller ruling, in order. Each line
 - **FR8, calibration retry:** after the owner's live compare failed twice at calibration, the unstable-region error was split into `RoundsDisagree` (lists the boxes) and `ChangedWithoutTyping` (names the region), and each block retries calibration up to 3 times, only when the target reacted to every key (those two or `RegionTooLarge`), never after `NothingChanged` or a cancel.
 - **Final review, minor fixes:** `Launch`/`Alive` are implemented in `target.rs` (dependencies point inward); a frame stamped before the key replaces the reference frame instead of counting as a 0 ms sample; `run` and `compare` print the resolved Alacritty binary and its `--version`; ADR-0011 attributes the Typometer mention to ADR-0009 only.
 - **ADR number at merge:** written as ADR-0010; renumbered to ADR-0011 at merge because `main` took ADR-0010 for the project name (CLAUDE.md: ADRs take the next free number at merge time).
+
+## Results (closing gate, 2026-12-06)
+
+`REFRESH_HZ=120 scripts/perf-latency.sh` on KDE Plasma Wayland, 2880x1800 @ 120 Hz: **PASS**. Alacritty 0.17.0 p50 7.9 ms, spike (socket) p50 11.1 ms, Δp50 +3.2 ms < one frame (8.3 ms); n=200 each, 0 timeouts, 8/8 calibrations first try. Full numbers: `docs/superpowers/spike/2026-12-v0-results.md`; decision: ADR-0011.

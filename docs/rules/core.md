@@ -20,8 +20,8 @@ Every session loads this file. For anything else, read the one file [the index](
 
 ## Code non-negotiables (long form: the standards)
 
-- Dependencies point inward: `jetty-core` is pure (no I/O, threads, OS, GUI or serde); `apps/*` are the only
-  composition roots.
+- Dependencies point inward: `jetty-core` is pure (no I/O, threads, OS, GUI or serde); `apps/*` (and `tools/*`
+  mains, standards §1.2) are the only composition roots.
 - New agents, context providers and platforms are trait impls, never scattered `match` arms or `#[cfg]` in core logic.
 - `thiserror` in libraries, `anyhow` only in `apps/*`, `tools/*` and tests; no `unwrap`/`expect` outside tests except documented
   invariants.
