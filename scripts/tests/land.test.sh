@@ -1,90 +1,100 @@
 #!/usr/bin/env bash
-# Tests for scripts/land.sh, scripts/new-worktree.sh and the git hooks, against throwaway repos.
+# Tests for scripts/land.sh, scripts/new-worktree.sh and the git hooks, against throwaway repos in a temp directory.
 # Run: bash scripts/tests/land.test.sh   (prints PASS/FAIL per test and a total; exits non-zero on any failure)
+#
+# Safety: the scripts under test find "their" repository from the current directory, so every call runs inside a
+# throwaway repo, the whole run starts inside the temp directory, and any path that is empty or outside it aborts the
+# run before a git command can touch another repository.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-PASS=0; FAIL=0; FAILED=()
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+cd "$TMP" || exit 99
+export GIT_CEILING_DIRECTORIES="$TMP"
+PASS=0; FAIL=0; FAILED=()
 
-ok()   { PASS=$((PASS+1)); echo "PASS $1"; }
-bad()  { FAIL=$((FAIL+1)); FAILED+=("$1"); echo "FAIL $1: $2"; }
+ok()  { PASS=$((PASS+1)); echo "PASS $1"; }
+bad() { FAIL=$((FAIL+1)); FAILED+=("$1"); echo "FAIL $1: $2"; }
+# Abort the whole run unless $1 is a non-empty path inside $TMP.
+inside() { case "${1:-}" in "$TMP"/?*) ;; *) echo "ABORT: path '${1:-}' is empty or outside $TMP" >&2; exit 99 ;; esac; }
 
-# A fresh repo: primary clone at $TMP/<n>/jetty on main, with the scripts and hooks installed.
+# A fresh repo: primary clone at $TMP/<n>/jetty on main, with the scripts and hooks installed and a passing gate.
 setup() {
-  local n=$1; R="$TMP/$n/jetty"; mkdir -p "$R"
+  R="$TMP/$1/jetty"; inside "$R"; mkdir -p "$R"
   git -C "$R" init -q -b main
   git -C "$R" config user.email ben@page.land; git -C "$R" config user.name "Test"
   cp -r "$HERE/scripts" "$R/"; rm -rf "$R/scripts/tests"
   printf '#!/usr/bin/env bash\nexit 0\n' > "$R/scripts/check.sh"; chmod +x "$R/scripts/check.sh"
   echo hello > "$R/README.md"
-  git -C "$R" add README.md scripts; git -C "$R" commit -qm init
-  bash "$R/scripts/install-hooks.sh" >/dev/null
+  git -C "$R" add README.md scripts; git -C "$R" commit -q --no-verify -m init
+  (cd "$R" && bash scripts/install-hooks.sh >/dev/null) || exit 99
 }
-# A worktree with one commit touching $2 (default src/a.rs).
+# A new worktree from the current repo's main; sets W.
+worktree() { W="$(cd "$R" && bash scripts/new-worktree.sh "$1" | tail -1)"; inside "$W"; }
+# A worktree with one commit touching $2 (default src/a.rs); sets W.
 branch_with_change() {
-  local name=$1 path=${2:-src/a.rs}
-  W="$(bash "$R/scripts/new-worktree.sh" "$name" | tail -1)"
+  local path=${2:-src/a.rs}; worktree "$1"
   mkdir -p "$W/$(dirname "$path")"; echo "change $RANDOM" >> "$W/$path"
   git -C "$W" add "$path"; git -C "$W" commit -qm "change $path"
 }
+land() { inside "$W"; (cd "$W" && bash scripts/land.sh 2>&1); }
 
 t_new_worktree_creates_sibling_on_branch() {
-  setup a; W="$(bash "$R/scripts/new-worktree.sh" demo | tail -1)"
+  setup a; worktree demo
   [ "$W" = "$TMP/a/jetty-demo" ] && [ "$(git -C "$W" branch --show-current)" = "plan/demo" ] \
-    && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "got W=$W branch=$(git -C "$W" branch --show-current 2>&1)"
+    && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "W=$W"
 }
 t_land_fast_forwards_main() {
   setup b; branch_with_change feat
-  out="$(cd "$W" && bash scripts/land.sh 2>&1)"; rc=$?
-  head="$(git -C "$W" rev-parse HEAD)"
+  out="$(land)"; rc=$?; head="$(git -C "$W" rev-parse HEAD)"
   [ $rc -eq 0 ] && [ "$(git -C "$R" rev-parse main)" = "$head" ] && grep -q "land: LANDED $head" <<<"$out" \
     && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc out=$out"
 }
 t_land_rebases_onto_moved_main() {
   setup c; branch_with_change one src/one.rs; W1=$W
   branch_with_change two src/two.rs; W2=$W
-  (cd "$W1" && bash scripts/land.sh >/dev/null 2>&1)
-  out="$(cd "$W2" && bash scripts/land.sh 2>&1)"; rc=$?
-  [ $rc -eq 0 ] && git -C "$R" cat-file -e main:src/one.rs 2>/dev/null && git -C "$R" cat-file -e main:src/two.rs 2>/dev/null \
+  W=$W1; land >/dev/null; W=$W2; out="$(land)"; rc=$?
+  [ $rc -eq 0 ] && git -C "$R" cat-file -e main:src/one.rs && git -C "$R" cat-file -e main:src/two.rs \
     && [ "$(git -C "$R" rev-list --merges main | wc -l)" -eq 0 ] \
     && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc out=$out"
 }
 t_land_refuses_when_gate_fails() {
-  setup d; branch_with_change feat
-  printf '#!/usr/bin/env bash\necho gate-red; exit 1\n' > "$W/scripts/check.sh"
-  before="$(git -C "$R" rev-parse main)"
-  out="$(cd "$W" && bash scripts/land.sh 2>&1)"; rc=$?
-  [ $rc -ne 0 ] && [ "$(git -C "$R" rev-parse main)" = "$before" ] && grep -q "NOT LANDED" <<<"$out" \
+  setup d; branch_with_change feat; before="$(git -C "$R" rev-parse main)"; inside "$W"
+  out="$(cd "$W" && JETTY_GATE='echo gate-red; exit 1' bash scripts/land.sh 2>&1)"; rc=$?
+  [ $rc -eq 4 ] && [ "$(git -C "$R" rev-parse main)" = "$before" ] && grep -q "NOT LANDED" <<<"$out" \
     && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc out=$out"
 }
 t_docs_only_skips_gate() {
-  setup e; branch_with_change docs docs/note.md
-  printf '#!/usr/bin/env bash\nexit 1\n' > "$W/scripts/check.sh"   # would fail if run (uncommitted, so tree is dirty...)
-  git -C "$W" checkout -q -- scripts/check.sh                        # ...so restore it and use an env override instead
+  setup e; branch_with_change docs docs/note.md; inside "$W"
   out="$(cd "$W" && JETTY_GATE='exit 1' bash scripts/land.sh 2>&1)"; rc=$?
   [ $rc -eq 0 ] && grep -q "docs only" <<<"$out" && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc out=$out"
 }
 t_land_refuses_dirty_tree() {
   setup f; branch_with_change feat; echo dirty >> "$W/README.md"
-  out="$(cd "$W" && bash scripts/land.sh 2>&1)"; rc=$?
-  [ $rc -ne 0 ] && grep -qi "uncommitted" <<<"$out" && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc out=$out"
+  out="$(land)"; rc=$?
+  [ $rc -eq 2 ] && grep -qi "uncommitted" <<<"$out" && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc out=$out"
 }
 t_land_refuses_from_main() {
-  setup g
-  out="$(cd "$R" && bash scripts/land.sh 2>&1)"; rc=$?
-  [ $rc -ne 0 ] && grep -qi "main" <<<"$out" && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc out=$out"
+  setup g; out="$(cd "$R" && bash scripts/land.sh 2>&1)"; rc=$?
+  [ $rc -eq 2 ] && grep -qi "not from main" <<<"$out" && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc out=$out"
 }
 t_land_refuses_non_public_email() {
   setup h; branch_with_change feat
   git -C "$W" -c user.email=someone@work.example commit -q --allow-empty --no-verify -m "work email"
-  out="$(cd "$W" && bash scripts/land.sh 2>&1)"; rc=$?
-  [ $rc -ne 0 ] && grep -q "someone@work.example" <<<"$out" && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc out=$out"
+  out="$(land)"; rc=$?
+  [ $rc -eq 2 ] && grep -q "someone@work.example" <<<"$out" && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc out=$out"
 }
 t_land_refuses_when_primary_is_dirty() {
-  setup i; branch_with_change feat; echo stray >> "$R/README.md"
-  before="$(git -C "$R" rev-parse main)"
-  out="$(cd "$W" && bash scripts/land.sh 2>&1)"; rc=$?
-  [ $rc -ne 0 ] && [ "$(git -C "$R" rev-parse main)" = "$before" ] && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc out=$out"
+  setup i; branch_with_change feat; echo stray >> "$R/README.md"; before="$(git -C "$R" rev-parse main)"
+  out="$(land)"; rc=$?
+  [ $rc -eq 5 ] && [ "$(git -C "$R" rev-parse main)" = "$before" ] && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc out=$out"
+}
+t_land_refuses_branch_with_merge_commit() {
+  setup m; branch_with_change feat; WF=$W
+  git -C "$R" checkout -q -b side main; echo s > "$R/side.txt"; git -C "$R" add side.txt
+  git -C "$R" commit -q --no-verify -m side; git -C "$R" checkout -q main
+  git -C "$WF" merge -q --no-ff --no-verify -m "merge side" side
+  W=$WF; out="$(land)"; rc=$?
+  [ $rc -eq 2 ] && grep -qi "merge commit" <<<"$out" && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc out=$out"
 }
 t_precommit_refuses_on_main() {
   setup j; echo x >> "$R/README.md"; git -C "$R" add README.md
@@ -92,15 +102,22 @@ t_precommit_refuses_on_main() {
   [ $rc -ne 0 ] && grep -qi "main takes no commits" <<<"$out" && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc out=$out"
 }
 t_precommit_refuses_non_public_email() {
-  setup k; W="$(bash "$R/scripts/new-worktree.sh" e | tail -1)"; echo x >> "$W/README.md"; git -C "$W" add README.md
+  setup k; worktree e; echo x >> "$W/README.md"; git -C "$W" add README.md
   out="$(git -C "$W" -c user.email=someone@work.example commit -m x 2>&1)"; rc=$?
   [ $rc -ne 0 ] && grep -q "ben@page.land" <<<"$out" && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc out=$out"
 }
 t_prepush_refuses_non_public_history() {
-  setup l; git -C "$R" -c user.email=someone@work.example commit -q --allow-empty --no-verify -m bad
+  setup l; worktree p
+  git -C "$W" -c user.email=someone@work.example commit -q --allow-empty --no-verify -m bad
   git init -q --bare "$TMP/l/remote.git"; git -C "$R" remote add origin "$TMP/l/remote.git"
-  out="$(git -C "$R" push origin main 2>&1)"; rc=$?
+  out="$(git -C "$W" push origin plan/p 2>&1)"; rc=$?
   [ $rc -ne 0 ] && grep -q "non-public email" <<<"$out" && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc out=$out"
+}
+t_prepush_allows_public_history() {
+  setup n; worktree q
+  git init -q --bare "$TMP/n/remote.git"; git -C "$R" remote add origin "$TMP/n/remote.git"
+  out="$(git -C "$W" push -q origin plan/q 2>&1)"; rc=$?
+  [ $rc -eq 0 ] && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc out=$out"
 }
 
 for t in $(declare -F | awk '{print $3}' | grep '^t_'); do $t; done

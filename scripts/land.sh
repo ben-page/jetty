@@ -24,6 +24,9 @@ if ! flock -n 9; then echo "land: waiting for another landing to finish..." >&2;
 [ "$(git -C "$primary" branch --show-current)" = "main" ] || fail 5 "primary clone $primary is not on main"
 [ -z "$(git -C "$primary" status --porcelain --untracked-files=no)" ] || fail 5 "primary clone has uncommitted changes"
 
+# Checked before the rebase: a rebase silently flattens merge commits.
+[ -z "$(git rev-list --merges main..HEAD)" ] || fail 2 "branch contains merge commits; rebase instead of merging"
+
 git tag -f "pre-land-backup/$branch" HEAD >/dev/null
 if ! git -c rerere.enabled=false -c rerere.autoupdate=false rebase -q main >/dev/null 2>&1; then
   git rebase --abort >/dev/null 2>&1
@@ -32,7 +35,6 @@ fi
 
 base="$(git merge-base main HEAD)"
 [ "$(git rev-list --count "$base"..HEAD)" -gt 0 ] || fail 2 "nothing to land: branch has no commits ahead of main"
-[ -z "$(git rev-list --merges "$base"..HEAD)" ] || fail 2 "branch contains merge commits; rebase instead of merging"
 bad="$(git log --format='%h %ae %ce' "$base"..HEAD | awk -v ok="$ALLOWED_EMAIL" '$2 != ok || $3 != ok')"
 [ -z "$bad" ] || { echo "$bad" >&2; fail 2 "commits with a non-public email (must be $ALLOWED_EMAIL)"; }
 
