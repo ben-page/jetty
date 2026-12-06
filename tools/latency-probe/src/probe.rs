@@ -127,11 +127,21 @@ pub enum ProbeError {
     /// A calibration `.` changed nothing on screen.
     #[error("calibration: typing produced no visible change; is the target window focused?")]
     NothingChanged,
-    /// The calibration rounds changed regions that don't overlap.
+    /// The calibration rounds' changed boxes (one per round, in order) don't
+    /// all overlap: something else on screen changed while typing.
     #[error(
-        "calibration: changed region is unstable across rounds; something else on screen is changing"
+        "calibration: the rounds changed regions that don't overlap ({}); something else on \
+         screen changed while typing",
+        list(.0)
     )]
-    UnstableRegion,
+    RoundsDisagree(Vec<Region>),
+    /// The calibrated region changed during the quiet check, while nothing
+    /// was typed.
+    #[error(
+        "calibration: region {0} changed while nothing was typed; an animation, blinking cursor \
+         or clock in it?"
+    )]
+    ChangedWithoutTyping(Region),
     /// The calibrated region covers this percentage of the screen.
     #[error("calibration: changed region covers {0:.1}% of the screen (max 5%)")]
     RegionTooLarge(f64),
@@ -152,6 +162,32 @@ pub enum ProbeError {
     /// target gone; typing stopped before the next key.
     #[error("target is gone; stopped typing")]
     TargetGone,
+}
+
+impl ProbeError {
+    /// True for a calibration failure after which typing again is safe: every
+    /// key showed up in the target, which only failed the stability or size
+    /// checks ([`RoundsDisagree`](Self::RoundsDisagree),
+    /// [`ChangedWithoutTyping`](Self::ChangedWithoutTyping),
+    /// [`RegionTooLarge`](Self::RegionTooLarge)). False for everything else,
+    /// in particular [`NothingChanged`](Self::NothingChanged), where the last
+    /// key may have gone to another window.
+    #[must_use]
+    pub fn target_reacted(&self) -> bool {
+        matches!(
+            self,
+            Self::RoundsDisagree(_) | Self::ChangedWithoutTyping(_) | Self::RegionTooLarge(_)
+        )
+    }
+}
+
+/// `a; b; c` for messages.
+fn list(regions: &[Region]) -> String {
+    regions
+        .iter()
+        .map(Region::to_string)
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// The measurement algorithm, borrowing its two ports for one run.
@@ -185,8 +221,9 @@ impl<S: FrameSource, K: Keyboard> Probe<'_, S, K> {
     ///
     /// # Errors
     /// - [`ProbeError::NothingChanged`] if a round saw no change.
-    /// - [`ProbeError::UnstableRegion`] if two rounds' boxes don't overlap, or
-    ///   if the region changed during the quiet check.
+    /// - [`ProbeError::RoundsDisagree`] if two rounds' boxes don't overlap.
+    /// - [`ProbeError::ChangedWithoutTyping`] if the region changed during the
+    ///   quiet check.
     /// - [`ProbeError::RegionTooLarge`] if the union covers more than
     ///   `max_region_fraction` of the screen.
     /// - [`ProbeError::Cancelled`] if the cancel flag was set before a round.
@@ -214,7 +251,7 @@ impl<S: FrameSource, K: Keyboard> Probe<'_, S, K> {
             .enumerate()
             .all(|(i, a)| boxes[i + 1..].iter().all(|b| a.overlaps(b)));
         if !stable {
-            return Err(ProbeError::UnstableRegion);
+            return Err(ProbeError::RoundsDisagree(boxes));
         }
         // At least one round ran and every round pushed a box, so `reduce` is
         // `Some`; the fallback error is unreachable but avoids a panic path.
@@ -231,7 +268,7 @@ impl<S: FrameSource, K: Keyboard> Probe<'_, S, K> {
             return Err(ProbeError::RegionTooLarge(fraction * 100.0));
         }
         if self.changes_without_typing(union)? {
-            return Err(ProbeError::UnstableRegion);
+            return Err(ProbeError::ChangedWithoutTyping(union));
         }
         Ok(union)
     }
@@ -466,22 +503,45 @@ mod tests {
         assert_eq!(screen.borrow().log, [Key::Dot]);
     }
 
+    const FAR: Region = Region {
+        x: 80,
+        y: 40,
+        w: 2,
+        h: 3,
+    };
+
     #[test]
-    fn calibration_rejects_unstable_region() {
+    fn calibration_rejects_rounds_that_disagree_and_names_the_boxes() {
         let mut fake = FakeScreen::new(SPOT, Some(DELAY));
-        fake.spots.push(Region {
-            x: 80,
-            y: 40,
-            w: 2,
-            h: 3,
-        });
+        fake.spots.push(FAR);
         let (_screen, mut source, mut keyboard) = fake.rig();
         let mut probe = Probe {
             source: &mut source,
             keyboard: &mut keyboard,
             config: config(0),
         };
-        assert!(matches!(probe.calibrate(), Err(ProbeError::UnstableRegion)));
+        let err = probe.calibrate().unwrap_err();
+        match &err {
+            ProbeError::RoundsDisagree(boxes) => assert_eq!(boxes, &[SPOT, FAR, SPOT]),
+            other => panic!("expected RoundsDisagree, got {other:?}"),
+        }
+        let msg = err.to_string();
+        assert!(msg.contains("2x3 at (40, 10)"), "{msg}");
+        assert!(msg.contains("2x3 at (80, 40)"), "{msg}");
+        assert!(msg.contains("don't overlap"), "{msg}");
+    }
+
+    #[test]
+    fn only_failures_after_which_the_target_reacted_allow_typing_again() {
+        assert!(ProbeError::RoundsDisagree(vec![SPOT, FAR]).target_reacted());
+        assert!(ProbeError::ChangedWithoutTyping(SPOT).target_reacted());
+        assert!(ProbeError::RegionTooLarge(10.0).target_reacted());
+        assert!(!ProbeError::NothingChanged.target_reacted());
+        assert!(!ProbeError::Cancelled.target_reacted());
+        assert!(!ProbeError::Source("x".into()).target_reacted());
+        assert!(!ProbeError::Keyboard("x".into()).target_reacted());
+        assert!(!ProbeError::TargetGone.target_reacted());
+        assert!(!ProbeError::TargetUnresponsive(5).target_reacted());
     }
 
     #[test]
@@ -733,7 +793,12 @@ mod tests {
             keyboard: &mut keyboard,
             config: config(0),
         };
-        assert!(matches!(probe.calibrate(), Err(ProbeError::UnstableRegion)));
+        let err = probe.calibrate().unwrap_err();
+        assert!(
+            matches!(err, ProbeError::ChangedWithoutTyping(r) if r == NOISE),
+            "{err:?}"
+        );
+        assert!(err.to_string().contains("while nothing was typed"), "{err}");
     }
 
     #[test]

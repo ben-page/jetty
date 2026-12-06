@@ -1,8 +1,10 @@
 //! Measurement orchestration: one measured block, and an A/B comparison of
 //! two targets.
 //!
-//! A block launches a fresh target, lets it settle, calibrates, samples in
-//! the region calibration found, and stops the target. [`run`] is one block;
+//! A block launches a fresh target, lets it settle, calibrates (retrying up
+//! to [`MeasureOptions::calibration_attempts`] times when the target reacted
+//! but the region was unstable or too large), samples in the region
+//! calibration found, and stops the target. [`run`] is one block;
 //! [`compare`] alternates blocks of A and B. Both are generic over the probe's
 //! ports and over [`Launch`], so they are tested with fakes; `main.rs` (and
 //! the live test) pass the real capture, keyboard and
@@ -67,6 +69,11 @@ pub struct MeasureOptions {
     pub settle: Duration,
     /// Launch targets maximized.
     pub maximized: bool,
+    /// Calibration attempts per block, at least one. A failed attempt is
+    /// retried only if the target reacted to every key
+    /// ([`ProbeError::target_reacted`]), never after
+    /// [`ProbeError::NothingChanged`] or a cancel.
+    pub calibration_attempts: usize,
 }
 
 impl Default for MeasureOptions {
@@ -75,6 +82,7 @@ impl Default for MeasureOptions {
             probe: ProbeConfig::default(),
             settle: Duration::from_millis(1500),
             maximized: true,
+            calibration_attempts: 3,
         }
     }
 }
@@ -128,6 +136,18 @@ pub enum Progress<'a> {
         block: usize,
         /// Total blocks.
         of: usize,
+    },
+    /// A calibration attempt failed in a way that is safe to retry; the
+    /// next attempt is starting.
+    Recalibrating {
+        /// The target.
+        label: &'a str,
+        /// 1-based number of the attempt now starting (2 or more).
+        attempt: usize,
+        /// Total attempts allowed.
+        of: usize,
+        /// Why the previous attempt failed.
+        cause: &'a ProbeError,
     },
     /// Calibration succeeded.
     Calibrated {
@@ -331,7 +351,6 @@ impl<S: FrameSource, K: Keyboard, R: Rng> Ports<'_, S, K, R> {
             },
         };
 
-        running.check_alive().map_err(exited)?;
         let mut probe = Probe {
             source: &mut *self.source,
             keyboard: &mut *self.keyboard,
@@ -340,7 +359,24 @@ impl<S: FrameSource, K: Keyboard, R: Rng> Ports<'_, S, K, R> {
                 ..self.options.probe.clone()
             },
         };
-        let region = probe.calibrate().map_err(probe_error)?;
+        let attempts = self.options.calibration_attempts.max(1);
+        let mut attempt = 1;
+        let region = loop {
+            running.check_alive().map_err(exited)?;
+            match probe.calibrate() {
+                Ok(region) => break region,
+                Err(cause) if attempt < attempts && cause.target_reacted() => {
+                    attempt += 1;
+                    (self.progress)(Progress::Recalibrating {
+                        label,
+                        attempt,
+                        of: attempts,
+                        cause: &cause,
+                    });
+                }
+                Err(e) => return Err(probe_error(e)),
+            }
+        };
         (self.progress)(Progress::Calibrated { label, region });
         running.check_alive().map_err(exited)?;
         // Checked right before every sample key: a target that exits (say,
@@ -462,6 +498,7 @@ mod tests {
             },
             settle: Duration::ZERO,
             maximized: true,
+            calibration_attempts: 3,
         }
     }
 
@@ -602,6 +639,106 @@ mod tests {
         }
         assert_eq!(rig.keys().len(), 6 + 3);
         assert_eq!(*rig.log.borrow(), ["launch a", "drop a"]);
+    }
+
+    const FAR: Region = Region {
+        x: 80,
+        y: 40,
+        w: 2,
+        h: 3,
+    };
+
+    #[test]
+    fn calibration_is_retried_after_an_unstable_region() {
+        // Pair 0 changes FAR, every later pair SPOT: attempt 1 (pairs 0-2)
+        // disagrees, attempt 2 (pairs 3-5) finds SPOT.
+        let mut rig = Rig::new();
+        let mut spots = vec![SPOT; 50];
+        spots[0] = FAR;
+        rig.screen.borrow_mut().spots = spots;
+        let target = rig.target("a", ms(12));
+        let mut retries = Vec::new();
+        let result = run(
+            &mut rig.source,
+            &mut rig.keyboard,
+            &target,
+            &options(4),
+            &mut StdRng::seed_from_u64(1),
+            &mut |p| {
+                if let Progress::Recalibrating {
+                    label,
+                    attempt,
+                    of,
+                    cause,
+                } = p
+                {
+                    retries.push(format!("{label} {attempt}/{of}: {cause}"));
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(result.region, SPOT);
+        assert_eq!(result.samples, vec![ms(12); 4]);
+        assert_eq!(retries.len(), 1, "{retries:?}");
+        assert!(retries[0].starts_with("a 2/3: "), "{retries:?}");
+        assert!(retries[0].contains("don't overlap"), "{retries:?}");
+        assert_eq!(rig.keys().len(), 6 + 6 + 4);
+        assert_eq!(*rig.log.borrow(), ["launch a", "drop a"]);
+    }
+
+    #[test]
+    fn calibration_gives_up_after_three_attempts() {
+        let mut rig = Rig::new();
+        rig.screen.borrow_mut().spots = vec![SPOT, FAR];
+        let target = rig.target("a", ms(12));
+        let mut retries = 0;
+        let err = run(
+            &mut rig.source,
+            &mut rig.keyboard,
+            &target,
+            &options(4),
+            &mut StdRng::seed_from_u64(1),
+            &mut |p| {
+                if matches!(p, Progress::Recalibrating { .. }) {
+                    retries += 1;
+                }
+            },
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                MeasureError::Probe {
+                    source: ProbeError::RoundsDisagree(_),
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+        assert_eq!(retries, 2);
+        // Three attempts of three `.`/Backspace rounds, and no sampling.
+        assert_eq!(rig.keys().len(), 3 * 6);
+        assert_eq!(*rig.log.borrow(), ["launch a", "drop a"]);
+    }
+
+    #[test]
+    fn calibration_is_not_retried_after_the_target_exits() {
+        // Alive for attempt 1 only: attempt 2 must not start.
+        let mut rig = Rig::new();
+        rig.screen.borrow_mut().spots = vec![SPOT, FAR];
+        let mut target = rig.target("a", ms(12));
+        target.alive_checks = Some(1);
+        let err = run(
+            &mut rig.source,
+            &mut rig.keyboard,
+            &target,
+            &options(4),
+            &mut StdRng::seed_from_u64(1),
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert!(matches!(err, MeasureError::TargetExited { .. }), "{err:?}");
+        assert_eq!(rig.keys().len(), 6);
     }
 
     #[test]

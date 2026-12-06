@@ -97,6 +97,13 @@ impl Region {
     }
 }
 
+/// `WxH at (x, y)`, as in messages.
+impl std::fmt::Display for Region {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}x{} at ({}, {})", self.w, self.h, self.x, self.y)
+    }
+}
+
 /// Bounding box of pixels that differ; `None` if identical, if sizes differ,
 /// or if either frame is malformed (see [`Frame`]). Strides may differ.
 #[must_use]
@@ -266,6 +273,17 @@ mod tests {
                 h: 1
             }
         ));
+    }
+
+    #[test]
+    fn region_displays_size_and_position() {
+        let r = Region {
+            x: 5,
+            y: 40,
+            w: 28,
+            h: 34,
+        };
+        assert_eq!(r.to_string(), "28x34 at (5, 40)");
     }
 
     #[test]

@@ -148,6 +148,7 @@ impl Common {
             },
             settle: Duration::from_millis(self.settle_ms),
             maximized: !self.no_maximize,
+            ..MeasureOptions::default()
         }
     }
 }
@@ -302,10 +303,17 @@ fn print_progress(progress: Progress<'_>) {
         Progress::Launching { label, block, of } => {
             println!("[{block}/{of}] {label}: launching");
         }
-        Progress::Calibrated { label, region } => println!(
-            "        {label}: calibrated {}x{} region at ({}, {})",
-            region.w, region.h, region.x, region.y
+        Progress::Recalibrating {
+            label,
+            attempt,
+            of,
+            cause,
+        } => println!(
+            "        {label}: {cause}\n        {label}: calibration attempt {attempt}/{of}"
         ),
+        Progress::Calibrated { label, region } => {
+            println!("        {label}: calibrated {region} region");
+        }
         Progress::Sampled { label, samples } => {
             let s = latency_probe::summarize(samples);
             println!(
