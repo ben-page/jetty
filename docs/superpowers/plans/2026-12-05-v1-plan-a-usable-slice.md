@@ -605,9 +605,9 @@ impl eframe::App for ClientApp { fn ui(&mut self, ui: &mut egui::Ui, frame: &mut
 - Modify `docs/superpowers/plans/2026-12-05-v1-plan-a-usable-slice.md` to record the results.
 - Modify `CLAUDE.md` (status) and `docs/engineering/standards.md` §8 (async runtime decided: threading ADR).
 
-- [ ] **Step 1:** Run `scripts/bench-slice.sh` (3 rounds): `cat` 100 MB, plus vtebench `scrolling`, `scrolling_fullscreen` and `dense_cells`, for `jetty` vs `spike-socket` vs Alacritty. Expected: `jetty` ≥ spike on every case (within noise; report medians and the ratio).
-- [ ] **Step 2:** Idle CPU over 30 s (server + client) is about 0%. RSS: client under 100 MB, server under 10 MB base.
-- [ ] **Step 3:** Record the numbers in a "Results" section of this plan. Merging is blocked if any check fails; investigate with `perf` (flat profile works at `perf_event_paranoid=2`) before deciding.
+- [x] **Step 1:** Run `scripts/bench-slice.sh` (3 rounds): `cat` 100 MB, plus vtebench `scrolling`, `scrolling_fullscreen` and `dense_cells`, for `jetty` vs `spike-socket` vs Alacritty. Expected: `jetty` ≥ spike on every case (within noise; report medians and the ratio).
+- [x] **Step 2:** Idle CPU over 30 s (server + client) is about 0%. RSS: client under 100 MB, server under 10 MB base.
+- [x] **Step 3:** Record the numbers in a "Results" section of this plan. Merging is blocked if any check fails; investigate with `perf` (flat profile works at `perf_event_paranoid=2`) before deciding.
 - [x] **Step 4:** Update `CLAUDE.md` and the standards. Commit `docs: plan A results, status`.
 - [x] **Step 5:** Tell the owner how to install it for daily use: `cargo install --path apps/client` and `cargo install --path apps/server`, plus a `.desktop` file (`scripts/install-desktop.sh` writes `~/.local/share/applications/jetty.desktop`). Write the script in this step.
 
@@ -615,7 +615,15 @@ impl eframe::App for ClientApp { fn ui(&mut self, ui: &mut egui::Ui, frame: &mut
 
 ## Results
 
-**Status: windowed gate re-run after R52 is recorded below (numbers only; the merge decision belongs to the owner). Code is complete; owner checks (Task 12 on-screen check, desktop install) are pending.**
+**Status: gate decided — Plan A lands with one recorded waiver (below). Owner checks (Task 12 on-screen check, desktop install) are pending.**
+
+**Gate decision (2026-12-06, under the rule the owner approved after the diagnosis: "pass if jetty matches the spike within noise; otherwise land with the remaining gap recorded as a waiver owned by Plan B, provided jetty reaches ≥ 80% of Alacritty"):**
+- `scrolling`: jetty beats the spike (0.97). Passes.
+- `scrolling_fullscreen`, `dense_cells`: +1 ms against the spike, which is vtebench's resolution. Counted as within noise; both are ≥ 0.80 of Alacritty (0.86, 1.00).
+- `cat` 100 MB: 1.07× the spike, sample ranges overlapping, 0.88 of Alacritty. **Waived**; Plan B owns closing it. The remaining cost is kernel read time on the parse thread (diagnosis); a separate read thread (rejected, R52) was the only measured way to remove it.
+- Idle CPU and memory: pass.
+- Not met, and not part of this gate: `scrolling` at 0.71 of Alacritty (the spike is 0.69). This is Plan B's spec §7 gate.
+- Alternatives considered: stay blocked until Plan B reaches parity; supersede ADR-0011 with a read thread (1.06× in experiments). Evidence that would make this call wrong: a 3-round re-run where jetty's `cat` sample range no longer overlaps the spike's, or a user-visible lag under a streaming agent.
 
 ### After R52 (parse after each read, lock per read, memmem OSC scan)
 
