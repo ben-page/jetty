@@ -183,6 +183,7 @@ fn main() -> anyhow::Result<ExitCode> {
         debug_actions: args.debug_actions,
         grid: args.grid,
         attach: args.attach,
+        palette_sources: Vec::new(),
     };
     eframe::run_native(
         "jetty",

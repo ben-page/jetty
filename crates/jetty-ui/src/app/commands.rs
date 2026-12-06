@@ -9,6 +9,9 @@ use super::{ClientApp, Confirmed, Dialog};
 use crate::input::{PasteError, paste_bytes};
 use crate::input_router::Routed;
 use crate::menus::Command;
+use crate::palette::{
+    self, ActionSource, Palette, PaletteContext, PaletteOutcome, PaletteSource, PaletteTarget,
+};
 use crate::selection::{SelKind, Selection};
 
 /// Font size limits (as validated in the settings).
@@ -118,6 +121,9 @@ impl ClientApp {
             Action::FontBigger => Some(Command::FontBigger),
             Action::FontSmaller => Some(Command::FontSmaller),
             Action::FontReset => Some(Command::FontReset),
+            Action::CommandPalette => Some(Command::OpenPalette),
+            Action::CloseWindow => Some(Command::CloseWindow),
+            Action::QuitAll => Some(Command::QuitAll),
             _ => None,
         };
         if let Some(c) = cmd {
@@ -213,6 +219,7 @@ impl ClientApp {
             // Always asks: it sits next to Close Window in the File menu and
             // ends detached workspaces too.
             Command::QuitAll => self.dialog = Some(quit_all_dialog()),
+            Command::OpenPalette => self.open_palette(),
             Command::Copy => self.copy(),
             Command::Paste(term) => {
                 self.pending_paste = Some(term);
@@ -329,8 +336,51 @@ impl ClientApp {
         });
     }
 
+    /// Opens the command palette, listing the built-in actions then each
+    /// registered source's entries. Built once per opening.
+    fn open_palette(&mut self) {
+        if self.dialog.is_some() {
+            return;
+        }
+        let cx = PaletteContext {
+            settings: &self.settings,
+            bindings: &self.bindings,
+        };
+        let mut entries = Vec::new();
+        ActionSource.entries(&cx, &mut entries);
+        for source in &self.palette_sources {
+            source.entries(&cx, &mut entries);
+        }
+        self.dialog = Some(Dialog::Palette(Palette::new(entries)));
+    }
+
+    /// Carries out the palette entry the user chose.
+    fn run_palette_target(&mut self, target: &PaletteTarget) {
+        match *target {
+            PaletteTarget::Action(a) => self.run_action(a),
+            PaletteTarget::Command(c) => self.run(c),
+        }
+    }
+
     /// Shows the open dialog, if any.
     pub(super) fn dialogs(&mut self) {
+        if let Some(Dialog::Palette(p)) = &mut self.dialog {
+            let chord = self
+                .bindings
+                .iter()
+                .find(|(_, a)| *a == Action::CommandPalette)
+                .map(|(c, _)| c);
+            match palette::show(&self.ctx, p, chord) {
+                PaletteOutcome::Open => {}
+                PaletteOutcome::Close => self.dialog = None,
+                PaletteOutcome::Run(target) => {
+                    // Closed first, so a target that opens a dialog shows it.
+                    self.dialog = None;
+                    self.run_palette_target(&target);
+                }
+            }
+            return;
+        }
         let Some(dialog) = &mut self.dialog else {
             return;
         };
@@ -355,6 +405,7 @@ impl ClientApp {
                     }
                 });
             }
+            Dialog::Palette(_) => {}
             Dialog::Rename { tab, text } => {
                 ui.label("Rename tab (leave empty to use the program's title)");
                 let edit = ui.text_edit_singleline(text);

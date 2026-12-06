@@ -18,6 +18,7 @@ mod icon;
 pub mod input;
 pub mod input_router;
 pub mod menus;
+pub mod palette;
 pub mod panes;
 pub mod selection;
 pub mod shortcuts;

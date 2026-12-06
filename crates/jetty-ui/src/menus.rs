@@ -50,6 +50,8 @@ pub enum Command {
     CloseOtherTabs(usize),
     /// Start renaming the tab at an index.
     RenameTab(usize),
+    /// Open the command palette.
+    OpenPalette,
 }
 
 /// What the menus need to know about the window.
@@ -144,6 +146,16 @@ fn edit_menu(ui: &mut Ui, cx: &MenuContext<'_>, picked: &mut Option<Command>) {
 }
 
 fn view_menu(ui: &mut Ui, cx: &MenuContext<'_>, picked: &mut Option<Command>) {
+    if item(
+        ui,
+        "Command Palette…",
+        Some(Action::CommandPalette),
+        cx,
+        true,
+    ) {
+        *picked = Some(Command::OpenPalette);
+    }
+    ui.separator();
     if item(ui, "Font Bigger", Some(Action::FontBigger), cx, true) {
         *picked = Some(Command::FontBigger);
     }

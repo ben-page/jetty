@@ -24,7 +24,7 @@ pub fn match_action(bindings: &[(Chord, Action)], key: Key, mods: Modifiers) -> 
 /// unshifted on a US layout): ignoring shift there too when the chord has no
 /// shift (Ctrl+= is Ctrl+plus), requiring it when the chord does (Alt+= is
 /// not Alt+Shift+plus). Every other chord matches its shift state exactly.
-fn chord_matches(chord: &Chord, key: Key, mods: Modifiers) -> bool {
+pub(crate) fn chord_matches(chord: &Chord, key: Key, mods: Modifiers) -> bool {
     let shift_ok = if chord.key == "plus" {
         match key {
             Key::Plus => true,

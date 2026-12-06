@@ -43,6 +43,7 @@ use jetty_render::pipeline::{RenderResources, RenderShared};
 
 use crate::conn::{ConnState, Connection, SocketTransport, UiError};
 use crate::input_router::{ClickCounter, KeyRouter, WheelAccum};
+use crate::palette::{Palette, PaletteSource};
 use crate::panes::{RatioOverrides, Separator};
 use crate::selection::Selection;
 use crate::term_view::{ResizeTracker, TermView};
@@ -77,6 +78,9 @@ pub struct AppOptions {
     /// The workspace this window opens. A restart after a lost server always
     /// attaches by default: the old server's ids mean nothing.
     pub attach: AttachTo,
+    /// Extra command palette entries, after the built-in actions. Empty
+    /// unless the composition root registers some.
+    pub palette_sources: Vec<Box<dyn PaletteSource>>,
 }
 
 /// Window options the app relies on: the wgpu renderer, the app id and icon
@@ -151,6 +155,8 @@ enum Dialog {
         /// The text being edited.
         text: String,
     },
+    /// The command palette.
+    Palette(Palette),
 }
 
 /// What the renderer must pick up the next time it is locked.
@@ -275,6 +281,7 @@ pub struct ClientApp {
 
     shot: ShotState,
     debug_actions: Vec<Action>,
+    palette_sources: Vec<Box<dyn PaletteSource>>,
     grid_fit: Option<GridFit>,
 }
 
@@ -366,6 +373,7 @@ impl ClientApp {
                 started: Instant::now(),
             },
             debug_actions: opts.debug_actions,
+            palette_sources: opts.palette_sources,
             grid_fit: opts.grid.map(|target| GridFit {
                 target,
                 asked_at: None,
