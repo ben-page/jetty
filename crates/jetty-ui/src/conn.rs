@@ -24,7 +24,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
-use jetty_platform::{PlatformError, Stream, peer_is_us, set_read_timeout, shutdown_stream};
+use jetty_platform::{
+    PidFd, PlatformError, Signal, Stream, peer_is_us, peer_pid, process_name, set_read_timeout,
+    shutdown_stream,
+};
 use jetty_protocol::{
     AttachTo, ClientMsg, FrameReader, PROTO_VERSION, ServerMsg, validate_server_msg, write_msg,
 };
@@ -40,6 +43,9 @@ pub enum ConnState {
     Incompatible {
         /// The server's version string.
         server_version: String,
+        /// The server's protocol version: lower than [`PROTO_VERSION`] means
+        /// an older server, which the client may stop and replace.
+        server_proto: u32,
     },
     /// The connection ended without the server saying why: it stopped, it
     /// crashed, or it sent something invalid.
@@ -64,7 +70,37 @@ pub enum UiError {
     /// Setting up the connection threads or socket failed.
     #[error("connection setup failed: {0}")]
     Io(#[from] io::Error),
+    /// Stopping an incompatible server failed.
+    #[error("could not stop the old Jetty server: {0}")]
+    StopServer(#[source] StopError),
 }
+
+/// Why [`Connection::stop_server`] did not stop the server.
+#[derive(Debug, thiserror::Error)]
+pub enum StopError {
+    /// The process serving the socket is not named `jetty-server`; it is
+    /// never signalled.
+    #[error("the socket is not served by jetty-server")]
+    NotOurServer,
+    /// This connection has no handle on the server's process (another
+    /// transport, or the process could not be identified at connect).
+    #[error("this connection cannot stop its server")]
+    Unsupported,
+    /// The server was still running after `SIGTERM`, then `SIGKILL`.
+    #[error("the server is still running after SIGKILL")]
+    StillRunning,
+    /// Signalling or waiting failed.
+    #[error("{0}")]
+    Io(#[from] io::Error),
+}
+
+/// How long [`Connection::stop_server`] gives the server to end after
+/// `SIGTERM` before it sends `SIGKILL` (ADR-0015).
+pub(crate) const STOP_GRACE: Duration = Duration::from_secs(5);
+/// How long to wait for the process to go after `SIGKILL`.
+const KILL_WAIT: Duration = Duration::from_secs(1);
+/// The server's process name, as `/proc/<pid>/comm` shows it.
+const SERVER_NAME: &str = "jetty-server";
 
 /// A bidirectional message channel to the server. Both methods take `&self`
 /// so one thread can send while another waits to receive.
@@ -85,6 +121,16 @@ pub trait Transport: Send + Sync + 'static {
 
     /// Ends the connection, waking a blocked `recv_timeout`. Default: nothing.
     fn close(&self) {}
+
+    /// Stops the server process: `SIGTERM`, then `SIGKILL` after `grace`.
+    /// Default: [`StopError::Unsupported`].
+    ///
+    /// # Errors
+    /// See [`StopError`].
+    fn stop_server(&self, grace: Duration) -> Result<(), StopError> {
+        let _ = grace;
+        Err(StopError::Unsupported)
+    }
 }
 
 /// How often the reader wakes to check whether the connection was dropped.
@@ -181,6 +227,16 @@ impl<T: Transport> Connection<T> {
         let _ = self.out.send(msg);
     }
 
+    /// Stops the server this connection reached (used when it is an older,
+    /// incompatible one): `SIGTERM`, then `SIGKILL` after `grace`. Returns
+    /// once the process is gone. Blocks: call it off the UI thread.
+    ///
+    /// # Errors
+    /// See [`StopError`].
+    pub fn stop_server(&self, grace: Duration) -> Result<(), StopError> {
+        self.transport.stop_server(grace)
+    }
+
     /// The messages that arrived since the last call, without waiting.
     /// Handshake and `WindowClosed` are reported through [`Self::state`], not
     /// here.
@@ -258,12 +314,21 @@ fn handle(msg: ServerMsg, shared: &Shared, incoming: &Sender<ServerMsg>) -> Next
                 }
                 Next::Continue
             } else {
-                shared.end_with(ConnState::Incompatible { server_version });
+                shared.end_with(ConnState::Incompatible {
+                    server_version,
+                    server_proto: proto,
+                });
                 Next::Stop
             }
         }
-        ServerMsg::Incompatible { server_version, .. } => {
-            shared.end_with(ConnState::Incompatible { server_version });
+        ServerMsg::Incompatible {
+            server_version,
+            server_proto,
+        } => {
+            shared.end_with(ConnState::Incompatible {
+                server_version,
+                server_proto,
+            });
             Next::Stop
         }
         ServerMsg::WindowClosed => {
@@ -300,6 +365,58 @@ pub struct SocketTransport {
     reader: Mutex<FrameReader<SharedStream>>,
     /// One writer at a time, so frames never interleave.
     write_lock: Mutex<()>,
+    /// The process serving the socket, pinned at connect; `None` if it could
+    /// not be identified. Outlives the socket's end, so an incompatible
+    /// server can be stopped after it hung up.
+    server: Option<ServerProcess>,
+}
+
+/// The server's process: its pid (to read its name) and a pidfd (to signal
+/// it), opened together right after the connect.
+struct ServerProcess {
+    pid: u32,
+    pidfd: PidFd,
+}
+
+impl ServerProcess {
+    fn open(pid: u32) -> io::Result<Self> {
+        Ok(Self {
+            pid,
+            pidfd: PidFd::open(pid)?,
+        })
+    }
+}
+
+/// Stops `p` if it is named `expected`: `SIGTERM`, up to `grace` to exit,
+/// then `SIGKILL` and up to [`KILL_WAIT`]. Signals go through the pidfd, so
+/// they never reach a process that reused the pid; a process already gone
+/// counts as stopped.
+fn stop_process(p: &ServerProcess, expected: &str, grace: Duration) -> Result<(), StopError> {
+    if p.pidfd.has_exited() {
+        return Ok(());
+    }
+    if process_name(p.pid).as_deref() != Some(expected) {
+        // The name was unreadable or another's: gone just now (the pid may
+        // even name another process by now), or not the server. Nothing is
+        // signalled either way.
+        return if p.pidfd.has_exited() {
+            Ok(())
+        } else {
+            Err(StopError::NotOurServer)
+        };
+    }
+    tracing::info!(pid = p.pid, "stopping the server: SIGTERM");
+    p.pidfd.send_signal(Signal::Term)?;
+    if p.pidfd.wait_exit(grace)? {
+        return Ok(());
+    }
+    tracing::warn!(pid = p.pid, "the server ignored SIGTERM; sending SIGKILL");
+    p.pidfd.send_signal(Signal::Kill)?;
+    if p.pidfd.wait_exit(KILL_WAIT)? {
+        Ok(())
+    } else {
+        Err(StopError::StillRunning)
+    }
 }
 
 /// `&Stream` is `Read`; this makes the shared stream `Read` by value.
@@ -312,13 +429,30 @@ impl Read for SharedStream {
 }
 
 impl SocketTransport {
-    /// Wraps a connected stream.
+    /// Wraps a connected stream, and pins the process serving it (from the
+    /// socket's peer credentials) so [`Transport::stop_server`] can stop it
+    /// later without risk of hitting a recycled pid. Call it right after
+    /// the connect.
     pub fn new(stream: Stream) -> Self {
+        let server = match peer_pid(&stream).map(ServerProcess::open) {
+            Some(Ok(p)) => Some(p),
+            Some(Err(e)) => {
+                tracing::warn!(error = %e, "cannot pin the server's process; it cannot be restarted from here");
+                None
+            }
+            None => {
+                tracing::warn!(
+                    "the socket names no server process; it cannot be restarted from here"
+                );
+                None
+            }
+        };
         let stream = Arc::new(stream);
         Self {
             reader: Mutex::new(FrameReader::new(SharedStream(Arc::clone(&stream)))),
             stream,
             write_lock: Mutex::new(()),
+            server,
         }
     }
 }
@@ -349,6 +483,11 @@ impl Transport for SocketTransport {
 
     fn close(&self) {
         let _ = shutdown_stream(&self.stream);
+    }
+
+    fn stop_server(&self, grace: Duration) -> Result<(), StopError> {
+        let p = self.server.as_ref().ok_or(StopError::Unsupported)?;
+        stop_process(p, SERVER_NAME, grace)
     }
 }
 
@@ -561,9 +700,124 @@ mod tests {
         assert_eq!(
             c.state(),
             ConnState::Incompatible {
-                server_version: "9.9.9".into()
+                server_version: "9.9.9".into(),
+                server_proto: PROTO_VERSION + 1,
             }
         );
+    }
+
+    #[test]
+    fn incompatible_reports_the_server_proto() {
+        let msg = ServerMsg::Incompatible {
+            server_proto: 2,
+            server_version: "0.0.9".into(),
+        };
+        let (fake, _) = Fake::new(vec![Ok(Some(msg)), eof()]);
+        let c = Connection::new(fake, AttachTo::Default, no_repaint()).unwrap();
+        wait_for(&c, "Incompatible", |s| {
+            matches!(s, ConnState::Incompatible { .. })
+        });
+        assert!(matches!(
+            c.state(),
+            ConnState::Incompatible {
+                server_proto: 2,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn stop_server_is_unsupported_on_other_transports() {
+        let (fake, _) = Fake::new(vec![]);
+        let c = Connection::new(fake, AttachTo::Default, no_repaint()).unwrap();
+        assert!(matches!(
+            c.stop_server(Duration::from_millis(10)),
+            Err(StopError::Unsupported)
+        ));
+    }
+
+    /// A child process killed and reaped on drop, so a failing test leaves
+    /// nothing running.
+    struct ChildGuard(std::process::Child);
+
+    impl ChildGuard {
+        fn id(&self) -> u32 {
+            self.0.id()
+        }
+    }
+
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// Waits until process `pid` is named `name` (after its `exec`).
+    fn wait_named(pid: u32, name: &str) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while jetty_platform::process_name(pid).as_deref() != Some(name) {
+            assert!(Instant::now() < deadline, "{name} never started");
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Starts `sh -c script` and waits for its first output line, so the
+    /// script's traps are set before the test signals it.
+    fn ready_child(script: &str) -> (ChildGuard, ServerProcess) {
+        use std::io::BufRead;
+        let mut child = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(script)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn sh");
+        let out = child.stdout.take().expect("stdout");
+        let child = ChildGuard(child);
+        let mut line = String::new();
+        std::io::BufReader::new(out)
+            .read_line(&mut line)
+            .expect("ready line");
+        assert_eq!(line.trim(), "ready");
+        let proc = ServerProcess::open(child.id()).expect("pidfd");
+        (child, proc)
+    }
+
+    #[test]
+    fn stop_refuses_a_process_that_is_not_the_server() {
+        let (child, proc) = ready_child("echo ready; exec sleep 30");
+        // Wait for the exec so the name is `sleep`, not `sh`.
+        wait_named(child.id(), "sleep");
+        assert!(matches!(
+            stop_process(&proc, SERVER_NAME, Duration::from_millis(10)),
+            Err(StopError::NotOurServer)
+        ));
+        assert!(!proc.pidfd.has_exited(), "a refused stop sends no signal");
+    }
+
+    #[test]
+    fn stop_sends_term_then_kill() {
+        // Exits on SIGTERM.
+        let (child, proc) = ready_child("echo ready; exec sleep 30");
+        wait_named(child.id(), "sleep");
+        let t0 = Instant::now();
+        stop_process(&proc, "sleep", Duration::from_secs(5)).expect("stopped by TERM");
+        assert!(
+            t0.elapsed() < Duration::from_secs(5),
+            "TERM alone stopped it"
+        );
+        drop(child);
+
+        // Ignores SIGTERM: SIGKILL after the grace period.
+        let (child, proc) = ready_child("trap '' TERM; echo ready; while :; do sleep 0.05; done");
+        let name = jetty_platform::process_name(child.id()).expect("name");
+        let t0 = Instant::now();
+        stop_process(&proc, &name, Duration::from_millis(200)).expect("stopped by KILL");
+        assert!(
+            t0.elapsed() >= Duration::from_millis(200),
+            "waited the grace period"
+        );
+        assert!(proc.pidfd.has_exited());
     }
 
     #[test]

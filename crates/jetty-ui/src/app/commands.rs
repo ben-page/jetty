@@ -559,6 +559,7 @@ impl ClientApp {
         let mut close = false;
         let mut send = Vec::new();
         let mut quit_all = false;
+        let mut restart_server = false;
         let ctx = self.ctx.clone();
         Modal::new(Id::unique("jetty-dialog")).show(&ctx, |ui| match dialog {
             Dialog::Confirm { text, ok, then } => {
@@ -569,6 +570,7 @@ impl ClientApp {
                         match then {
                             Confirmed::Send(msgs) => send.append(msgs),
                             Confirmed::QuitAll => quit_all = true,
+                            Confirmed::RestartServer => restart_server = true,
                         }
                         close = true;
                     }
@@ -608,6 +610,9 @@ impl ClientApp {
         }
         if quit_all {
             self.quit_all();
+        }
+        if restart_server {
+            self.restart_server();
         }
     }
 }

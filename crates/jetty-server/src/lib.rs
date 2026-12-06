@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Instant;
 
-use crossbeam_channel::unbounded;
+use crossbeam_channel::{Receiver, unbounded};
 use jetty_core::SessionStore;
 use jetty_platform::{Listener, shutdown_listener};
 use jetty_pty::TerminalSpawner;
@@ -93,6 +93,22 @@ pub fn shell_choice(
 /// [`ServerError::Thread`] if the accept or router thread cannot start;
 /// [`ServerError::RouterPanicked`] if the router panics.
 pub fn run(listener: Listener, cfg: ServerConfig) -> Result<(), ServerError> {
+    run_with_shutdown(listener, cfg, crossbeam_channel::never())
+}
+
+/// Like [`run`], and a message on `shutdown` (the composition root sends one
+/// on `SIGTERM`) ends everything as Quit and End Everything does: the
+/// terminals' folders are noted, their sessions go to Recently closed, every
+/// window is told `WindowClosed`, and the server returns. A disconnected
+/// `shutdown` is ignored.
+///
+/// # Errors
+/// As [`run`].
+pub fn run_with_shutdown(
+    listener: Listener,
+    cfg: ServerConfig,
+    shutdown: Receiver<()>,
+) -> Result<(), ServerError> {
     let epoch = Instant::now();
     let (tx, rx) = unbounded();
     let listener = Arc::new(listener);
@@ -109,7 +125,7 @@ pub fn run(listener: Listener, cfg: ServerConfig) -> Result<(), ServerError> {
             what: "accept",
             source,
         })?;
-    let state = Router::new(cfg, rx, tx, Arc::new(DamageMap::default()));
+    let state = Router::new(cfg, rx, tx, shutdown, Arc::new(DamageMap::default()));
     let outcome = thread::Builder::new()
         .name("jetty-router".into())
         .spawn(move || state.run())

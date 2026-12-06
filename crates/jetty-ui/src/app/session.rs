@@ -12,7 +12,7 @@ use crossbeam_channel::Receiver;
 use jetty_protocol::{AttachTo, ClientMsg, LayoutNode, ServerMsg, TerminalId, WorkspaceView};
 
 use super::{ClientApp, CopyTarget, DEFAULT_HZ, Link, StartServer};
-use crate::conn::{Connection, SocketTransport, UiError, connect_or_start_server};
+use crate::conn::{Connection, STOP_GRACE, SocketTransport, UiError, connect_or_start_server};
 use crate::scratch::scratch_focus_after;
 
 impl ClientApp {
@@ -37,11 +37,29 @@ impl ClientApp {
     /// Starts the server if needed and connects again, forgetting the old
     /// session's state.
     pub(super) fn restart(&mut self) {
-        self.link = Link::Connecting(spawn_connect(
-            &self.start_server,
-            AttachTo::Default,
-            &self.ctx,
-        ));
+        let rx = spawn_connect(&self.start_server, AttachTo::Default, &self.ctx);
+        self.reset(rx);
+    }
+
+    /// Stops the older, incompatible server this window reached, then
+    /// starts this version's and connects to it, forgetting the old
+    /// session's state. The live connection moves to the background thread,
+    /// so the server's pinned process handle outlives the closed socket.
+    pub(super) fn restart_server(&mut self) {
+        let link = std::mem::replace(&mut self.link, Link::Failed(String::new()));
+        let Link::Live(conn) = link else {
+            // Nothing to stop (the banner offers this only while live).
+            self.link = link;
+            return;
+        };
+        let rx = spawn_restart(conn, &self.start_server, &self.ctx);
+        self.reset(rx);
+    }
+
+    /// Waits on `rx` for the next connection, forgetting the old session's
+    /// state.
+    fn reset(&mut self, rx: Receiver<Result<Connection<SocketTransport>, UiError>>) {
+        self.link = Link::Connecting(rx);
         self.ws = None;
         self.active_layout = None;
         self.focused = None;
@@ -213,6 +231,45 @@ pub(super) fn spawn_connect(
                 attach,
                 Box::new(move || wake.request_repaint()),
             );
+            let _ = tx.send(r);
+            ctx.request_repaint();
+        }
+    });
+    if let Err(e) = spawned {
+        let _ = tx.send(Err(UiError::Io(e)));
+    }
+    rx
+}
+
+/// Stops the server `conn` reached, then connects (starting this version's
+/// server) on a background thread.
+fn spawn_restart(
+    conn: Connection<SocketTransport>,
+    start: &StartServer,
+    ctx: &egui::Context,
+) -> Receiver<Result<Connection<SocketTransport>, UiError>> {
+    let (tx, rx) = crossbeam_channel::bounded(1);
+    let (start, ctx) = (Arc::clone(start), ctx.clone());
+    let spawned = thread::Builder::new().name("jetty-restart".into()).spawn({
+        let tx = tx.clone();
+        move || {
+            let stopped = conn.stop_server(STOP_GRACE);
+            // The old server is gone (or was not stopped): let go of it.
+            drop(conn);
+            let r = match stopped {
+                Ok(()) => {
+                    let wake = ctx.clone();
+                    connect_or_start_server(
+                        || start(),
+                        AttachTo::Default,
+                        Box::new(move || wake.request_repaint()),
+                    )
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "could not stop the old server");
+                    Err(UiError::StopServer(e))
+                }
+            };
             let _ = tx.send(r);
             ctx.request_repaint();
         }

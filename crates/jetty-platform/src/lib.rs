@@ -16,11 +16,11 @@ pub use paths::{
 };
 pub use proc::{
     PidFd, Ready, Signal, create_private_dir_all, create_private_file, dup_master_fd,
-    poll_pty_and_child, poll_readable, proc_cwd,
+    poll_pty_and_child, poll_readable, proc_cwd, process_name,
 };
 pub use socket::{
     ServerLock, accept, connect, connect_at, listen, listen_at, lock_server, own_euid, peer_is_us,
-    set_read_timeout, shutdown_listener, shutdown_stream,
+    peer_pid, set_read_timeout, shutdown_listener, shutdown_stream,
 };
 pub use user::login_shell;
 

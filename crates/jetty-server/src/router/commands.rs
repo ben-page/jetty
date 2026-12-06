@@ -123,9 +123,7 @@ impl Router {
             ClientMsg::ReopenClosed { session } => self.model.reopen_closed(ws, session.into()),
             ClientMsg::QuitAll => {
                 tracing::info!(window = w.get(), "quit all requested");
-                let ts: Vec<TerminalId> = self.terms.keys().copied().collect();
-                self.observe_cwds(&ts);
-                self.model.quit_all(now)
+                self.end_everything(now)
             }
             ClientMsg::Detach => {
                 self.detach(w);

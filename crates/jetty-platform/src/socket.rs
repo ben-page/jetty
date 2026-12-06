@@ -176,6 +176,20 @@ pub fn peer_is_us(s: &Stream) -> bool {
         .is_some_and(|uid| uid == own_euid())
 }
 
+/// The process id of the peer of `s` (`SO_PEERCRED`): for a connected
+/// client, the process that created the listening socket. The kernel
+/// records it at `connect`/`listen`, so the process may have exited and the
+/// pid may name another process by now: open a [`PidFd`](crate::PidFd) on
+/// it right away and check its name before acting on it. `None` on any
+/// error.
+#[must_use]
+pub fn peer_pid(s: &Stream) -> Option<u32> {
+    s.peer_creds()
+        .ok()
+        .and_then(|c| c.pid())
+        .and_then(|pid| u32::try_from(pid).ok())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,6 +214,19 @@ mod tests {
         c.read_exact(&mut buf).unwrap();
         assert_eq!(&buf, b"ping");
         server.join().unwrap();
+    }
+
+    #[test]
+    fn peer_pid_names_the_listening_process() {
+        // Listener and client live in this one test process, so each side's
+        // peer is this process.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.sock");
+        let listener = listen_at(&path).unwrap();
+        let c = connect_at(&path).unwrap();
+        let s = accept(&listener).unwrap();
+        assert_eq!(peer_pid(&c), Some(std::process::id()));
+        assert_eq!(peer_pid(&s), Some(std::process::id()));
     }
 
     #[test]

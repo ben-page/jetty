@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
+use crossbeam_channel::{Receiver, Sender, never, select};
 use jetty_core::{Cwd, Effect, Model, SessionStore, TerminalId, WindowId, WorkspaceId};
 use jetty_protocol::{AttachTo, ClientMsg, ServerMsg};
 use jetty_pty::{PtyError, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};
@@ -49,6 +49,19 @@ pub(crate) enum RouterMsg {
     TermExited(TerminalId),
 }
 
+/// Why the router's wait ended.
+enum Wake {
+    Msg(RouterMsg),
+    /// A timer is due (or nothing happened).
+    Timeout,
+    /// Every sender of the inbox is gone.
+    Disconnected,
+    /// End everything and exit.
+    Shutdown,
+    /// The shutdown channel's sender is gone.
+    ShutdownGone,
+}
+
 /// What the router knows about an attached client.
 struct Client {
     link: ClientLink,
@@ -74,6 +87,9 @@ pub(crate) struct Router {
     terms: HashMap<TerminalId, Box<dyn TerminalIo>>,
     clients: BTreeMap<WindowId, Client>,
     rx: Receiver<RouterMsg>,
+    /// A message here ends everything (`SIGTERM`); replaced by `never()`
+    /// once its sender is gone.
+    shutdown: Receiver<()>,
     sink: Arc<dyn TerminalSink>,
     damage: Arc<DamageMap>,
     /// No exit before the first client: the server is started for one. A
@@ -97,6 +113,7 @@ impl Router {
         cfg: ServerConfig,
         rx: Receiver<RouterMsg>,
         tx: Sender<RouterMsg>,
+        shutdown: Receiver<()>,
         damage: Arc<DamageMap>,
     ) -> Self {
         let recent = cfg.store.load().unwrap_or_else(|e| {
@@ -113,6 +130,7 @@ impl Router {
             terms: HashMap::new(),
             clients: BTreeMap::new(),
             rx,
+            shutdown,
             sink: Arc::new(ServerSink::new(Arc::clone(&damage), tx)),
             damage,
             had_client: false,
@@ -126,15 +144,21 @@ impl Router {
         let _span = tracing::info_span!("router").entered();
         let mut next_poll = Instant::now() + BUSY_POLL;
         loop {
-            let msg = if self.clients.is_empty() {
-                self.rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
-            } else {
-                self.rx.recv_deadline(self.next_wake(next_poll))
-            };
-            match msg {
-                Ok(m) => self.handle(m),
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => break,
+            match self.next(next_poll) {
+                Wake::Msg(m) => self.handle(m),
+                Wake::Timeout => {}
+                Wake::ShutdownGone => {
+                    // Nobody can signal any more: stop watching (a
+                    // disconnected channel is ready on every wait).
+                    self.shutdown = never();
+                }
+                Wake::Disconnected => break,
+                Wake::Shutdown => {
+                    tracing::info!("shutdown requested; ending everything");
+                    let fx = self.end_everything(now_unix());
+                    self.apply(fx);
+                    break;
+                }
             }
             self.expire_drop();
             if Instant::now() >= next_poll {
@@ -142,10 +166,10 @@ impl Router {
                 next_poll = Instant::now() + BUSY_POLL;
             }
             if self.had_client && self.model.should_exit(self.clients.len()) {
+                tracing::info!("no terminals and no clients left; exiting");
                 break;
             }
         }
-        tracing::info!("no terminals and no clients left; exiting");
         let windows: Vec<WindowId> = self.clients.keys().copied().collect();
         for w in windows {
             self.remove_client(w);
@@ -157,6 +181,34 @@ impl Router {
         }
         // Dropping the handles ends any remaining processes.
         self.terms.clear();
+    }
+
+    /// Waits for the next message, the shutdown signal, or (with clients
+    /// attached) the next timer.
+    fn next(&self, next_poll: Instant) -> Wake {
+        if self.clients.is_empty() {
+            select! {
+                recv(self.rx) -> m => m.map_or(Wake::Disconnected, Wake::Msg),
+                recv(self.shutdown) -> s => s.map_or(Wake::ShutdownGone, |()| Wake::Shutdown),
+            }
+        } else {
+            let left = self
+                .next_wake(next_poll)
+                .saturating_duration_since(Instant::now());
+            select! {
+                recv(self.rx) -> m => m.map_or(Wake::Disconnected, Wake::Msg),
+                recv(self.shutdown) -> s => s.map_or(Wake::ShutdownGone, |()| Wake::Shutdown),
+                default(left) => Wake::Timeout,
+            }
+        }
+    }
+
+    /// Quit and End Everything: notes every terminal's folder, then ends
+    /// them all (sessions go to Recently closed, every window is closed).
+    fn end_everything(&mut self, now: u64) -> Vec<Effect> {
+        let ts: Vec<TerminalId> = self.terms.keys().copied().collect();
+        self.observe_cwds(&ts);
+        self.model.quit_all(now)
     }
 
     fn handle(&mut self, msg: RouterMsg) {

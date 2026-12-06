@@ -131,3 +131,42 @@ fn quit_all_sends_window_closed() {
     assert!(c.window_closed && other.window_closed);
     server.wait_exit();
 }
+
+#[test]
+fn shutdown_signal_ends_everything_and_records_sessions() {
+    let (mut server, shutdown) = TestServer::start_with_shutdown();
+    let (mut c, t) = attach(&server);
+    let (_d, dir) = canonical_tempdir();
+    let name = dir.rsplit('/').next().expect("folder name").to_owned();
+    // `sh` reports no folder: the server must read it from the OS before
+    // the terminal ends.
+    c.type_str(t, &format!("cd {dir}\n"));
+    c.wait_workspace(|w| w.tabs[0].title == name);
+
+    shutdown.send(()).expect("signal shutdown");
+    c.wait_eof();
+    assert!(c.window_closed, "WindowClosed must precede the close");
+    server.wait_exit();
+    assert!(!server.sock.exists(), "socket file removed on exit");
+
+    let restarted = TestServer::start_with_state(&server.state);
+    let mut c = restarted.connect();
+    c.wait_until("the ended session's folder", |c| {
+        c.closed
+            .as_ref()
+            .is_some_and(|l| l.iter().any(|s| s.cwd.as_deref() == Some(dir.as_str())))
+    });
+}
+
+#[test]
+fn a_dropped_shutdown_sender_is_not_a_shutdown() {
+    let (mut server, shutdown) = TestServer::start_with_shutdown();
+    drop(shutdown);
+    let (mut c, t) = attach(&server);
+    c.type_str(t, "echo still-$((40+2))\n");
+    c.wait_screen(t, "still-42");
+    assert!(!c.window_closed);
+    c.send(&ClientMsg::QuitAll);
+    c.wait_eof();
+    server.wait_exit();
+}

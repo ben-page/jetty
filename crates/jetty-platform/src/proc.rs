@@ -54,16 +54,23 @@ pub enum Signal {
     Hup,
     /// `SIGKILL`: cannot be caught or ignored.
     Kill,
+    /// `SIGTERM`: asks the process to end.
+    Term,
 }
 
-/// A handle on a child process that stays valid (and cannot be confused with
-/// a recycled pid) for as long as the child has not been reaped by its
+/// A handle on a process that stays valid (and cannot be confused with a
+/// recycled pid) for as long as the process has not been reaped by its
 /// parent. Close-on-exec. Becomes readable when the process exits.
+///
+/// Open it for a child before reaping it, or for any other process (such as
+/// a socket's peer, see [`peer_pid`](crate::peer_pid)) right after learning
+/// its pid: signals sent through it never reach a later process that reuses
+/// the pid.
 #[derive(Debug)]
 pub struct PidFd(OwnedFd);
 
 impl PidFd {
-    /// Opens a handle on process `pid`. Call it while the child is still
+    /// Opens a handle on process `pid`. Call it while the process is still
     /// unreaped.
     ///
     /// # Errors
@@ -85,11 +92,21 @@ impl PidFd {
         let sig = match sig {
             Signal::Hup => RxSignal::HUP,
             Signal::Kill => RxSignal::KILL,
+            Signal::Term => RxSignal::TERM,
         };
         match pidfd_send_signal(&self.0, sig) {
             Ok(()) | Err(Errno::SRCH) => Ok(()),
             Err(e) => Err(e.into()),
         }
+    }
+
+    /// Waits up to `timeout` for the process to exit; `Ok(true)` once it
+    /// has (it may not be reaped yet), `Ok(false)` on timeout.
+    ///
+    /// # Errors
+    /// The `poll` failed.
+    pub fn wait_exit(&self, timeout: Duration) -> io::Result<bool> {
+        poll_readable(&self.0, Some(timeout))
     }
 
     /// True once the process has exited (it may not be reaped yet).
@@ -173,6 +190,15 @@ pub fn proc_cwd(pid: i32) -> Option<String> {
     std::fs::read_link(format!("/proc/{pid}/cwd"))
         .ok()
         .and_then(|p| p.into_os_string().into_string().ok())
+}
+
+/// The name of process `pid` (`/proc/<pid>/comm`: the executable's file
+/// name, cut to 15 bytes by the kernel, unless the process renamed itself).
+/// `None` if the process is gone or the name is unreadable.
+#[must_use]
+pub fn process_name(pid: u32) -> Option<String> {
+    let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+    Some(comm.trim_end_matches('\n').to_owned())
 }
 
 /// Creates (or truncates) `path` for writing with mode 0600.
@@ -269,6 +295,30 @@ mod tests {
         child.wait().unwrap();
         // Signalling an exited (even reaped) process is not an error.
         pidfd.send_signal(Signal::Hup).unwrap();
+    }
+
+    #[test]
+    fn pidfd_sends_term() {
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::Command;
+        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        let pidfd = PidFd::open(child.id()).unwrap();
+        assert!(!pidfd.wait_exit(Duration::from_millis(20)).unwrap());
+        pidfd.send_signal(Signal::Term).unwrap();
+        assert!(pidfd.wait_exit(Duration::from_secs(5)).unwrap());
+        let status = child.wait().unwrap();
+        assert_eq!(status.signal(), Some(RxSignal::TERM.as_raw()));
+    }
+
+    #[test]
+    fn process_name_of_self() {
+        // The kernel keeps the first 15 bytes of the executable's file name.
+        let exe = std::env::current_exe().unwrap();
+        let file = exe.file_name().unwrap().to_str().unwrap();
+        let expected = &file.as_bytes()[..file.len().min(15)];
+        let name = process_name(std::process::id()).unwrap();
+        assert_eq!(name.as_bytes(), expected);
+        assert_eq!(process_name(u32::MAX), None);
     }
 
     #[test]

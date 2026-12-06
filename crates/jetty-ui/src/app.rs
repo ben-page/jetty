@@ -182,6 +182,8 @@ enum Confirmed {
     Send(Vec<ClientMsg>),
     /// Quit and End Everything.
     QuitAll,
+    /// Stop the older server and start this version's.
+    RestartServer,
 }
 
 /// A modal dialog.

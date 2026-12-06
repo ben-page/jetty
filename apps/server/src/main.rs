@@ -5,6 +5,10 @@
 //! `$XDG_STATE_HOME/jetty/server.log`) and returns at once. With
 //! `--foreground` it serves until no terminals and no clients remain.
 //!
+//! `SIGTERM` (also `SIGINT` and `SIGHUP`) ends everything as Quit and End
+//! Everything does: sessions go to Recently closed and the server exits. A
+//! newer client relies on this to restart an older server (ADR-0015).
+//!
 //! Log level: `JETTY_LOG` (`error`, `warn`, `info`, `debug`, `trace`;
 //! default `info`). Terminal content is only ever logged at `trace`.
 
@@ -22,7 +26,7 @@ use jetty_platform::{
     socket_path_in, state_dir,
 };
 use jetty_pty::PtySpawner;
-use jetty_server::{ServerConfig, run, shell_choice};
+use jetty_server::{ServerConfig, run_with_shutdown, shell_choice};
 
 const USAGE: &str = "usage: jetty-server [--foreground]";
 
@@ -81,6 +85,15 @@ fn init_tracing() {
 
 fn serve() -> anyhow::Result<()> {
     init_tracing();
+    // Installed before the socket exists, so any client that can reach this
+    // server can rely on SIGTERM being a graceful quit. The handler only
+    // sends: the router ends everything on its own thread.
+    let (shutdown_tx, shutdown) = crossbeam_channel::bounded(1);
+    if let Err(e) = ctrlc::set_handler(move || {
+        let _ = shutdown_tx.try_send(());
+    }) {
+        tracing::warn!(error = %e, "SIGTERM will end the server without recording sessions");
+    }
     let settings = jetty_config::load(&config_path()).unwrap_or_else(|e| {
         tracing::warn!(error = %e, "could not load settings; using defaults");
         jetty_config::Settings::default()
@@ -111,7 +124,7 @@ fn serve() -> anyhow::Result<()> {
     };
     let state = state_dir();
     tracing::info!(shell = ?shell, pid = std::process::id(), "server starting");
-    run(
+    run_with_shutdown(
         listener,
         ServerConfig {
             shell,
@@ -120,6 +133,7 @@ fn serve() -> anyhow::Result<()> {
             store: Box::new(JsonSessionStore::new(&state)),
             spawner: Arc::new(PtySpawner),
         },
+        shutdown,
     )
     .context("server")?;
     tracing::info!("server stopped");

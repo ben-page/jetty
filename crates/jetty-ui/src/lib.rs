@@ -33,7 +33,7 @@ pub use app::{
     WindowTarget, native_options,
 };
 pub use conn::{
-    ConnState, Connection, SocketTransport, Transport, UiError, connect_or_start_server,
+    ConnState, Connection, SocketTransport, StopError, Transport, UiError, connect_or_start_server,
 };
 pub use input::{PasteError, key_to_bytes, paste_bytes};
 pub use selection::{SelKind, Selection};

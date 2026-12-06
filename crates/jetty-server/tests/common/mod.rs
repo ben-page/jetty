@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, unbounded};
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded, never, unbounded};
 use jetty_persist::JsonSessionStore;
 use jetty_platform::{
     Stream, connect_at, listen_at, runtime_dir_in, set_read_timeout, socket_path_in,
@@ -21,7 +21,7 @@ use jetty_protocol::{
     TermUpdate, TerminalId, WorkspaceView, write_msg,
 };
 use jetty_pty::PtySpawner;
-use jetty_server::{ServerConfig, ServerError, run};
+use jetty_server::{ServerConfig, ServerError, run_with_shutdown};
 use tempfile::TempDir;
 
 /// Upper bound for any wait. Generous so loaded machines don't flake.
@@ -50,19 +50,33 @@ impl TestServer {
 
     /// A server with a fresh runtime dir and the given state dir.
     pub fn start_with_state(state: &Path) -> Self {
-        Self::start_inner(state, |_| {})
+        Self::start_inner(state, |_| {}, never())
+    }
+
+    /// A server with fresh dirs that ends everything, as on `SIGTERM`, when
+    /// the returned sender sends.
+    pub fn start_with_shutdown() -> (Self, Sender<()>) {
+        let state = tempfile::tempdir().expect("state dir");
+        let (tx, rx) = bounded(1);
+        let mut s = Self::start_inner(state.path(), |_| {}, rx);
+        s.state_tmp = Some(state);
+        (s, tx)
     }
 
     /// A server with fresh dirs and a configuration changed by `tweak`
     /// (the default runs `/bin/sh` with real PTYs).
     pub fn start_with_config(tweak: impl FnOnce(&mut ServerConfig)) -> Self {
         let state = tempfile::tempdir().expect("state dir");
-        let mut s = Self::start_inner(state.path(), tweak);
+        let mut s = Self::start_inner(state.path(), tweak, never());
         s.state_tmp = Some(state);
         s
     }
 
-    fn start_inner(state: &Path, tweak: impl FnOnce(&mut ServerConfig)) -> Self {
+    fn start_inner(
+        state: &Path,
+        tweak: impl FnOnce(&mut ServerConfig),
+        shutdown: Receiver<()>,
+    ) -> Self {
         let runtime = tempfile::tempdir().expect("runtime dir");
         let dir = runtime_dir_in(runtime.path()).expect("runtime_dir_in");
         let sock = socket_path_in(&dir);
@@ -79,7 +93,7 @@ impl TestServer {
         thread::Builder::new()
             .name("test-server".into())
             .spawn(move || {
-                let _ = tx.send(run(listener, cfg));
+                let _ = tx.send(run_with_shutdown(listener, cfg, shutdown));
             })
             .expect("spawn server thread");
         Self {
