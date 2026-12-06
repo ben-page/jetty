@@ -1,0 +1,11 @@
+[package]
+name = "latency-probe"
+version = "0.1.0"
+description = "Wayland keystroke-to-frame latency probe"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
