@@ -745,6 +745,7 @@ Branch `plan/v1-windows-scratch-palette`, based on `main` 4aa537f (no rebase nee
 | R10 | The final-review fix wave covers the palette chord, the saved scratch record on a retiring move, the busy-scratch confirmation, the ADR and plan text, the orphan server, unique temp names, the security bound, the last-variant golden bytes, the standards text and the two ownership tests. The review's other minors become issues. | The final reviewer's triage. | Small polish items wait for issues. |
 | R11 | `scripts/land.sh` does not run until the owner has done Task 10 and Task 11 Step 5 by hand on KWin Wayland. | The plan makes those checks part of the tasks; isolated Wayland runs hang here; protocol 3 is costly to back out once parallel plans rebase onto it. | Landing waits on the owner. |
 | R12 | An only tab dropped on another window moves there and the source window closes; D2's "a drag-out of its only tab does nothing" holds only for a release over no Jetty window. | D2's sentence and Task 6's `claimed_drop_of_the_only_tab_closes_the_source_window` disagree inside the plan; the code and ADR 0014 follow Task 6. | If D2 was meant literally, the router refuses that claim and the Task 6 test inverts. |
+| R13 | New Window lands on this branch: Ctrl+Shift+N, the File menu and the palette open a new client process on a new, empty workspace through the appended `AttachTo::NewWorkspace { cwd_from }` (protocol stays 3: nothing has landed) and the hidden `--new-workspace [--cwd-from ID]`. Move Tab to New Window with one tab shows a notice instead of doing nothing. | The owner asked for it while testing by hand (Move Tab to New Window did nothing with one tab, and no other way opened a window); the plan had deferred New Window to the git/workspaces plan. | The semantics differ from what the owner wants; the owner can redirect. |
 
 ### Deviations from the plan's text
 
@@ -754,6 +755,7 @@ Branch `plan/v1-windows-scratch-palette`, based on `main` 4aa537f (no rebase nee
 - Task 9 added `visible_shows_at_most_twelve_rows_around_the_selection` and made `chord_matches` `pub(crate)`.
 - Task 10 made the menus' Close Pane, Paste and Select All follow the key target, added `scratch_focus_follows_visibility`, and keeps scratch focus client-only (no `Focus` message).
 - Task 11 cancels a recorded pointer entry when a button is pressed inside the window, and a drop past a row's end or in a gap inserts after that row's last tab.
+- R13 added New Window (`Action::NewWindow`, `AttachTo::NewWorkspace`, `Model::attach_window_to_new`, `WindowTarget` in `WindowLaunch`), which the plan left to a later plan, and the one-tab notice "This window has only one tab.".
 
 ### Gate results
 
