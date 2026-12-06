@@ -615,7 +615,30 @@ impl eframe::App for ClientApp { fn ui(&mut self, ui: &mut egui::Ui, frame: &mut
 
 ## Results
 
-**Status: merge gate FAILED on throughput; the fix (R52) is in, and the windowed re-run is still pending. Plan A stays BLOCKED until it passes. Code is complete; owner checks (Task 12 on-screen check, desktop install) are pending.**
+**Status: windowed gate re-run after R52 is recorded below (numbers only; the merge decision belongs to the owner). Code is complete; owner checks (Task 12 on-screen check, desktop install) are pending.**
+
+### After R52 (parse after each read, lock per read, memmem OSC scan)
+
+Run on 2026-12-06 from 11:30 local on branch HEAD 852422c, screen unlocked (`LockedHint=no` checked before and after each script, no interruptions), owner hands off. Commands: `cargo build --release --workspace`, `scripts/bench-slice.sh` (3 rounds, interleaved, 2 hyperfine runs per round for `cat`), `scripts/bench-idle-mem.sh`. All three terminals at 103x28.
+
+Environment: governor `performance`, load average 0.52 0.37 0.31 (slice) and 2.42 1.24 0.64 (idle run start), kernel 7.3.7-2-cachyos, AMD Ryzen AI Max+ PRO 395 (Radeon 8060S), KDE Plasma Wayland.
+
+| Case (medians) | Alacritty | spike-socket | jetty | jetty/spike | jetty/alacritty | Gate: jetty >= spike within noise | Spec §7: Alacritty/jetty >= 0.80 |
+|---|---|---|---|---|---|---|---|
+| `cat` 100 MB (s) | 0.894 | 0.950 | 1.013 | 1.07 | 1.13 | PASS (sample ranges overlap) | yes (0.88) |
+| vtebench `scrolling` (ms) | 107 | 154 | 150 | 0.97 | 1.40 | PASS | no (0.71) |
+| vtebench `scrolling_fullscreen` (ms) | 6 | 6 | 7 | 1.17 | 1.17 | marginal: 1 ms resolution, ratio above 1.10 | yes (0.86) |
+| vtebench `dense_cells` (ms) | 8 | 7 | 8 | 1.14 | 1.00 | marginal: 1 ms resolution, ratio above 1.10 | yes (1.00) |
+
+`cat` samples (s): Alacritty 0.871 0.946 0.965 0.910 0.858 0.879; spike 1.061 1.019 0.897 0.947 0.895 0.953; jetty 1.088 1.011 1.045 0.982 0.964 1.015. vtebench medians are whole milliseconds (the tool's resolution); samples (Alacritty/spike/jetty): scrolling 70/51/51, scrolling_fullscreen 311/257/253, dense_cells 1054/1148/1016.
+
+| Idle (one window, idle `sleep` shell) | Result | Gate |
+|---|---|---|
+| CPU over 30 s, server + client | jetty 0.00% (Alacritty 0.00%) | PASS |
+| Client RSS | 90.8 MiB (93,004 KiB; Alacritty 99,280 KiB) | PASS (< 100 MB) |
+| Server RSS | 6.5 MiB (6,676 KiB) | PASS (< 10 MB) |
+
+### Before R52 (history)
 
 Run on 2026-12-05 (restarted 22:12 local; an earlier partial run was discarded because the owner was using the desktop), screen unlocked, owner hands off. Commands: `cargo build --release --workspace`, `scripts/bench-slice.sh` (3 rounds, interleaved, 2 hyperfine runs per round for `cat`), `scripts/bench-idle-mem.sh`. All three terminals at 103x28 (jetty `--grid 103x28`, Alacritty `window.dimensions`, spike's fixed window).
 
@@ -788,7 +811,7 @@ Parsing after each read (the `inter2` variant above) is implemented in `jetty-pt
 | After the fix | 837 ms |
 | Spike | 769 ms |
 
-The headless drain is within about 9% of the spike's. The windowed benchmarks (`scripts/bench-slice.sh`, `scripts/bench-idle-mem.sh`, 3 rounds) have not been re-run on the fixed code: the merge gate stays open until they are.
+The headless drain is within about 9% of the spike's. The windowed benchmarks were re-run on the fixed code; see "After R52" at the top of Results.
 
 ### Installing for daily use (owner)
 
