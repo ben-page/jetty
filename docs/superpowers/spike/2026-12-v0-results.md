@@ -1,6 +1,6 @@
 # V0 Performance Spike — Results
 
-Date: 2026-12-05 · Plan: `docs/superpowers/plans/2026-12-05-v0-performance-spike.md` · Spec §6, §10
+Date: 2026-12-05 · Plan: `docs/superpowers/plans/2026-12-05-v0-performance-spike.md` (retired; in git history) · Spec §6, §10
 Revised after the final code review: attribution corrected, the `select!` effect marked unmeasured, memory budgets re-derived, and the vtebench numbers rerun with committed scripts.
 
 ## Conditions (read before trusting any number)

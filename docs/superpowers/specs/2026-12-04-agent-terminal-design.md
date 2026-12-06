@@ -3,6 +3,7 @@
 Date: 2026-12-04
 Status: Approved 2026-12-05
 Name: **Jetty** (ADR-0010)
+Roadmap: GitHub milestones `v1`, `v2`, `v3`, `Windows`, `macOS` on `ben-page/jetty`, with one issue per plan and its dependencies. See what's next with `gh issue list --milestone v1`. This spec says *what*; the milestones say *in what order*.
 
 ## 1. Intent
 
