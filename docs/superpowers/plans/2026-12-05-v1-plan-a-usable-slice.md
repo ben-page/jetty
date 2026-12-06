@@ -662,6 +662,122 @@ So the extra time sits in server-side emulation and its wrapper (`feed` plus `Os
 
 **Next step:** Plan B (performance) or an investigation task: profile `feed` vs the spike's feed path (chunking, lock hold, `OscScanner`), and the fullscreen/dense cases. Do not merge Plan A until the gate is met or the owner accepts the deviation.
 
+### Diagnosis (2026-12-05, 22:24-22:46)
+
+No product code changed. The experiments ran in a throwaway worktree at d0a0165, with variants chosen by environment variables on the server. The client was unchanged. Same machine and settings as above, all at 103x28, session unlocked. The session locked twice; runs taken while it was locked were thrown away. The full write-up (raw numbers, experiment diff, scripts) is `.superpowers/sdd/2026-12-05-v1-plan-a-usable-slice/diagnosis-report.md`, which is local and not committed.
+
+**Method.** Runs were interleaved like `bench-slice.sh`: private XDG dirs, `shell = [...]`, `--grid 103x28` and `BENCH_TAG`. The command inside each terminal timed itself:
+`s=$(date +%s%N); cat spike-100mb.txt; e=$(date +%s%N); echo $s $e >> F`. The spike first runs `read x` and starts when the client sends a newline.
+
+From the launch time, the client exit time, `s` and `e`:
+- **startup** = `s` − launch;
+- **drain** = `e` − `s`, which is how fast the terminal empties the PTY;
+- **shutdown** = exit − `e`.
+
+**Startup and drain, 5 interleaved rounds, medians:**
+
+| | startup | drain | shutdown | wall |
+|---|---|---|---|---|
+| Alacritty | 57 ms | 805 ms | 16 ms | 877 ms |
+| spike | 68 ms | 874 ms | 22 ms | 963 ms |
+| jetty | 66 ms | 1264 ms | 25 ms | 1354 ms |
+
+The whole wall-time gap (391 ms) is drain (390 ms).
+
+**Threads during the `cat`.** Measured from `/proc/<pid>/task/*/schedstat` and `status`, sampled from inside the terminal just before and after the `cat`; 3 runs each:
+
+| Terminal | Thread that parses: CPU, voluntary context switches | Separate read thread |
+|---|---|---|
+| jetty | `jetty-pty-read`: 1093-1156 ms (90% of drain), 96-99k switches | none |
+| spike | `core`: 798-867 ms (99.6%), 3-20 switches | `pty-read`: 140 ms, 17k switches |
+| Alacritty | `PTY_reader`: 774-840 ms (99%), 784-1143 switches | none (reads and parses on one thread) |
+
+**User-space counters.** `perf stat -e cycles:u,instructions:u --per-thread`, 3 runs each:
+
+| Thread | instructions:u | cycles:u | cache misses |
+|---|---|---|---|
+| jetty reader | 13.21 G | 4.38 G | same as spike |
+| spike `core` | 12.48 G | 3.99 G | same as jetty |
+
+Jetty runs 5.8% more user-space instructions; its other ~230 ms of CPU is kernel time (read, poll and wake-ups) on the thread that parses. The flat profiles have the same shape: `Row::reset` is 22-24% in both, and `OscScanner::scan` is 3.5% in jetty.
+
+**Reader counters (experiment build), base algorithm.** Per 100 MB:
+- about 180k `read()` calls averaging about 600 B, each preceded by a `poll(0)`;
+- about 2,400 batches averaging 43 KiB, so the 1 MiB cap is never reached;
+- about 350 ms in `read_batch`, of which about 230 ms is in `poll(0)`, plus about 880-910 ms in `feed`.
+
+`read_batch` plus `feed` add up to the whole drain: reading and parsing never overlap. The loop reads until nothing is immediately available and only then parses. While it parses, the writer can get only about 64 KiB (the kernel's tty buffer) ahead before it blocks. While it reads, nothing is parsed.
+
+**Variants.** Two blocks of 5 interleaved rounds (v2, v3), each with its own spike runs; ratios are against the spike of the same block. Values are medians, with ranges in brackets.
+
+| Variant (server only) | ADR-0011 | drain (ms) | vs spike | wall (ms) |
+|---|---|---|---|---|
+| spike (v2 / v3) | – | 890 [819-897] / 871 [853-899] | 1.00 | 981 / 964 |
+| Alacritty (v2) | – | 850 [773-856] | 0.96 | 927 |
+| jetty d0a0165, unmodified (v2) | yes | 1237 [1165-1246] | 1.39 | 1329 |
+| base: experiment build, current algorithm (v2 / v3) | yes | 1235 / 1273 | 1.39 / 1.46 | 1328 / 1359 |
+| `b64k`: 64 KiB batch cap (v2) | yes | 1219 | 1.37 | 1309 |
+| `b256k`: 256 KiB batch cap (v2) | yes | 1224 | 1.38 | 1322 |
+| `noosc`: no OSC 7 scan (v2) | yes | 1237 | 1.39 | 1326 |
+| `nopush`: session never snapshots or pushes (v2) | yes | 1228 | 1.38 | 1321 |
+| `single`: one `read()` per feed (v2) | yes (one lock and one damage signal per read) | 1026 [932-1035] | 1.15 | 1113 |
+| `inter`: parse after each read, read again while data is ready, up to 1 MiB; damage signal per read (v2 / v3) | yes | 1024 / 995 | 1.15 / 1.14 | 1113 / 1089 |
+| **`inter2`**: like `inter`, one damage signal per batch (v3) | **yes** | **961 [922-982]** | **1.10** | **1051** |
+| `inter2` + no OSC scan (v3) | yes | 956 | 1.10 | 1048 |
+| `inter` / `inter2` + damage wake only when newly dirty (v3) | yes | 984 / 975 | 1.13 / 1.12 | 1073 / 1058 |
+| `thread`: separate read thread, `bounded(16)` channel of `Vec`s, as in the spike (v2 / v3) | **no** | 955 / 921 [912-984] | 1.07 / 1.06 | 1046 / 1012 |
+| `thread` + damage wake only when newly dirty (v3) | no | 922 | 1.06 | 1015 |
+
+Reader counters for the interleaved variants: about 18.5k reads of about 5.6 KiB each, `read` about 64 ms, `feed` 880-950 ms. Lock waits were measured in the reader as contended `try_lock` followed by `lock`. In every variant, waits totalled 0.1-3 ms per 100 MB (at most about 120 contended locks).
+
+**vtebench, one round.** The session locked after round 1, so each case has one 3 s run per terminal; samples are whole milliseconds.
+
+| Case (median ms, × spike) | spike | jetty d0a0165 | base | `inter2` | `thread` |
+|---|---|---|---|---|---|
+| `scrolling` | 154 | 143.5 (0.93) | 149 (0.97) | 154 (1.00) | 153 (0.99) |
+| `scrolling_fullscreen` (mean) | 5 (5.46) | 10 (9.68) | 10 (9.76) | 7 (7.27), 1.40 | 6 (6.29), 1.20 |
+| `dense_cells` (mean) | 7 (7.43) | 10 (9.90) | 9 (9.56) | 9 (9.03), 1.29 | 7 (7.42), 1.00 |
+
+**Verdicts:**
+- **H1 (client startup and shutdown costs): refuted.** Startup plus shutdown is 91 ms for jetty and 90 ms for the spike.
+- **H2 (reading and parsing on one thread): confirmed as the main mechanism, with a correction.** The cost comes from the read-everything-then-parse batch loop, not from having one thread. Alacritty reads and parses on one thread and matches the spike. Parsing after each read (`inter2`) recovers 312 ms of the 402 ms gap in block v3. A separate read thread recovers another 40 ms.
+- **H3:**
+  - Lock contention with the session's snapshots: refuted. Lock waits were 3 ms or less, and `nopush` made no difference.
+  - `poll()` overhead: part of the H2 read phase. The `poll(0)` calls take about 230 ms and almost always report data, so they mostly wait for more data to arrive.
+  - The 1 MiB batch: refuted. Batches average 43 KiB, cache misses are the same as the spike's, and 64 KiB or 256 KiB caps make no difference.
+  - `Row::reset`: refuted as a jetty-specific cost; it has the same share of the profile in the spike.
+  - OSC scan: about 3.5% of the profile, but no measurable change in drain (within noise).
+  - The roughly 150 ms that seemed tied to client painting: not reproduced. `nopush` (no snapshots at all) is unchanged at 1228 ms. The faster drains seen earlier with the session locked remain unexplained; they are not caused by snapshot contention.
+
+**Root causes, ranked by share of the `cat` gap.** The v3 gap is 402 ms (base 1273 vs spike 871).
+1. **The batch loop reads everything first, then parses everything: about 78% (312 ms).** Reads of about 600 B, each preceded by a `poll(0)` that waits for more data, run while the parser sits idle.
+2. **Reading on the thread that parses, even when interleaved: about 10% (40 ms).** That is the remaining `read()` time, about 64 ms, which the spike runs on another core.
+3. **Per-byte overhead in `feed` compared with the spike's feed: about 12% (50 ms), not broken down further.** User-space instructions are +5.8%; the OSC scan accounts for part of it but is not separable from noise.
+
+The extra damage signal per read in `inter` costs a further 34 ms (`inter` vs `inter2`). Waking the session only when a terminal becomes newly dirty does not help.
+
+**Smallest fix: `inter2`.** After the blocking `poll()`:
+- read one chunk and feed it at once;
+- keep reading and feeding while `poll(0)` reports data, up to the 1 MiB cap;
+- signal damage once per batch.
+
+This is about 30 lines in `jetty-pty/src/io.rs` and stays within ADR-0011: one reader/parser thread, no channel send per read, damage coalesced per batch. The lock is taken once per read (about 5.6 KiB) instead of once per batch, which changes only the ADR's wording ("one short lock hold per batch"). An amendment covers that; no superseding ADR is needed.
+
+Measured effect:
+- `cat` drain: 1273 → 961 ms (1.46x → 1.10x the spike); wall about 1050 ms vs 964 ms;
+- `scrolling_fullscreen`: 1.40x the spike (one round);
+- `dense_cells`: 1.29x the spike (one round).
+
+**`inter2` does not close the gate on its own** (target: no slower than the spike).
+
+The only variant measured at or near parity is the separate read thread: `cat` 1.06x, `scrolling_fullscreen` 1.20x, `dense_cells` 1.00x (vtebench from one round). That design contradicts ADR-0011 (a channel send per read, which ADR-0011 rejected on the spike's hand-off profile). Adopting it needs a superseding ADR and the owner's decision.
+
+Alacritty reaches 0.96x on one thread, so a single-thread path to parity probably exists, but none was measured. Candidates for Plan B:
+- hold the lock across the interleaved batch, as Alacritty does;
+- trim per-feed and per-byte wrapper costs.
+
+The vtebench numbers need ≥3 rounds before any merge decision.
+
 ### Installing for daily use (owner)
 
 ```
