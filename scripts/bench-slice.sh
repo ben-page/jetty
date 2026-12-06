@@ -71,7 +71,8 @@ out = sys.argv[1]
 tp = collections.defaultdict(list)
 for f in glob.glob(f"{out}/tp/*.json"):
     r = json.load(open(f))["results"][0]
-    tp[f.rsplit("/", 1)[1].rsplit("-", 1)[0]] += r["times"]
+    times = r["times"] if "times" in r else [m["time_wall_clock"]["value"] for m in r["measurements"]]  # hyperfine >= 1.20 layout
+    tp[f.rsplit("/", 1)[1].rsplit("-", 1)[0]] += times
 vte = collections.defaultdict(list)
 for f in glob.glob(f"{out}/vte-*.dat"):
     name = f.rsplit("/", 1)[1][4:-4]; term, rest = name.split("-", 1); bench = rest.rsplit("-", 1)[0]
