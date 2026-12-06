@@ -127,6 +127,26 @@ fn osc7_split_across_feeds() {
 }
 
 #[test]
+fn osc7_among_csi_and_split_after_esc() {
+    let mut t = term();
+    // SGR noise, then an OSC 7 whose introducer is split between ESC and ']'.
+    assert_eq!(feed(&mut t, "\x1b[31mred\x1b[0m \x1b"), Vec::new());
+    let ev = feed(&mut t, "]7;file:///a\x07\x1b[1mb\x1b\x1b]7;file:///b\x07");
+    assert_eq!(
+        ev,
+        vec![TermEvent::Cwd("/a".into()), TermEvent::Cwd("/b".into())]
+    );
+    // An ESC that ends a feed and turns out to start a CSI is not an OSC.
+    assert_eq!(feed(&mut t, "x\x1b"), Vec::new());
+    assert_eq!(feed(&mut t, "[0m]7;file:///c\x1b\\"), Vec::new());
+    // Nor is ']' right after the ESC that ended an OSC.
+    assert_eq!(
+        feed(&mut t, "\x1b]2;t\x1b\\]7;file:///d\x1b\\"),
+        vec![TermEvent::Title("t".into())]
+    );
+}
+
+#[test]
 fn osc7_rejects_non_file_urls() {
     let mut t = term();
     assert_eq!(feed(&mut t, "\x1b]7;http://host/home\x07"), Vec::new());

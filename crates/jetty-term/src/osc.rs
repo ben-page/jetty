@@ -4,6 +4,7 @@
 //! It is a tiny state machine that survives sequences split across `feed` calls.
 
 use jetty_protocol::MAX_TITLE;
+use memchr::memmem::Finder;
 
 /// Longest OSC payload buffered; longer sequences are dropped.
 const MAX_OSC_LEN: usize = 4096;
@@ -31,6 +32,8 @@ pub(crate) struct OscScanner {
     state: State,
     buf: Vec<u8>,
     overflow: bool,
+    /// Finds `ESC ]`, the only way out of [`State::Ground`] that matters.
+    osc_start: Finder<'static>,
 }
 
 impl OscScanner {
@@ -39,6 +42,7 @@ impl OscScanner {
             state: State::Ground,
             buf: Vec::new(),
             overflow: false,
+            osc_start: Finder::new(&[ESC, b']']),
         }
     }
 
@@ -49,11 +53,18 @@ impl OscScanner {
         let mut i = 0;
         while i < bytes.len() {
             if self.state == State::Ground {
-                // Fast path: most bytes are plain text, skip straight to the next ESC.
-                match bytes[i..].iter().position(|&b| b == ESC) {
-                    Some(off) => i += off,
-                    None => return,
-                }
+                // Fast path: text and other escape sequences (SGR, cursor
+                // moves) are frequent and irrelevant; skip straight to the
+                // next `ESC ]`. A final ESC may begin one in the next feed.
+                let Some(off) = self.osc_start.find(&bytes[i..]) else {
+                    if bytes.last() == Some(&ESC) {
+                        self.state = State::Esc;
+                    }
+                    return;
+                };
+                i += off + 2;
+                self.state = self.begin_osc();
+                continue;
             }
             let b = bytes[i];
             i += 1;

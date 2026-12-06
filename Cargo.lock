@@ -1438,6 +1438,7 @@ dependencies = [
  "alacritty_terminal",
  "insta",
  "jetty-protocol",
+ "memchr",
 ]
 
 [[package]]

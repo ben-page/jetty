@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 jetty-protocol.workspace = true
 alacritty_terminal.workspace = true
+memchr.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
