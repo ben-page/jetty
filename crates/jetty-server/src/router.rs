@@ -76,7 +76,8 @@ pub(crate) struct Router {
     rx: Receiver<RouterMsg>,
     sink: Arc<dyn TerminalSink>,
     damage: Arc<DamageMap>,
-    /// No exit before the first client: the server is started for one.
+    /// No exit before the first client: the server is started for one. A
+    /// refused client counts, so a server started for it does not idle.
     had_client: bool,
     /// Sessions of clients told `WindowClosed`; joined before the router
     /// returns so the message is written before the server exits.
@@ -179,6 +180,7 @@ impl Router {
                 let id = WorkspaceId::from(id.0);
                 let Some(fx) = self.model.attach_window_to(w, id) else {
                     tracing::info!(window = w.get(), workspace = id.get(), "attach refused");
+                    self.had_client = true;
                     self.close_link(w, link);
                     return;
                 };

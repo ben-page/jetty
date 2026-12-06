@@ -2,8 +2,8 @@
 
 mod common;
 
-use common::{TestServer, attach, canonical_tempdir, leaves};
-use jetty_protocol::{ClientMsg, SessionView};
+use common::{ClientOptions, TestServer, attach, canonical_tempdir, leaves};
+use jetty_protocol::{AttachTo, ClientMsg, SessionView, WorkspaceId};
 
 fn closed_with_title<'a>(
     closed: Option<&'a Vec<SessionView>>,
@@ -93,6 +93,20 @@ fn server_exits_when_no_terminals_and_no_clients() {
     c.type_str(t, "exit\n");
     // The last terminal ended: its window closes, then the server exits.
     c.wait_eof();
+    server.wait_exit();
+}
+
+#[test]
+fn server_exits_after_refusing_its_only_client() {
+    // As `jetty --attach-workspace N` with no server: the fresh server has
+    // no such workspace, refuses the window, and has nothing left to serve.
+    let mut server = TestServer::start();
+    let mut refused = server.connect_with(ClientOptions {
+        attach: AttachTo::Workspace(WorkspaceId::from(999)),
+        ..ClientOptions::default()
+    });
+    refused.wait_until("WindowClosed", |c| c.window_closed);
+    refused.wait_eof();
     server.wait_exit();
 }
 
