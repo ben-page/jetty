@@ -24,7 +24,7 @@ pub const INITIAL_SIZE: u32 = 512;
 pub const MAX_SIZE: u32 = 4096;
 const MAX_DIRTY_RECTS: usize = 32;
 /// Glyph cache entries (blank ones included) before the cache is cleared and the epoch bumped.
-pub const MAX_CACHE_ENTRIES: usize = 8192;
+pub const MAX_CACHE_ENTRIES: usize = 65_536;
 /// Zero-width chars kept after a cell's base char; the rest are dropped before keying/shaping.
 /// The same cap the server applies to rows it sends.
 pub const MAX_ZEROWIDTH_PER_CELL: usize = jetty_protocol::MAX_ZEROWIDTH_PER_CELL;
@@ -564,7 +564,7 @@ mod tests {
         let epoch = atlas.epoch();
         // Distinct all-blank keys (NUL / space mixes) cost no rasterization.
         for i in 0..(MAX_CACHE_ENTRIES + 100) {
-            let key: String = (0..14)
+            let key: String = (0..18)
                 .map(|b| if i >> b & 1 == 1 { ' ' } else { '\0' })
                 .collect();
             assert!(atlas.glyph(&key, false, false).is_none());
@@ -574,6 +574,18 @@ mod tests {
             atlas.epoch() > epoch,
             "overflow cleared the cache through the epoch"
         );
+    }
+
+    #[test]
+    fn cache_holds_a_large_screen_of_distinct_glyphs() {
+        let mut atlas = Atlas::new(&FontSettings::default(), "Noto Color Emoji", 1.0);
+        let epoch = atlas.epoch();
+        for i in 0..20_000u32 {
+            let c = char::from_u32(0x4E00 + i).unwrap();
+            atlas.glyph(&c.to_string(), false, false);
+        }
+        assert_eq!(atlas.cache_len(), 20_000);
+        assert_eq!(atlas.epoch(), epoch, "no eviction below the sheet limit");
     }
 
     #[test]

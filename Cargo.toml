@@ -68,3 +68,17 @@ must_use_candidate = "allow"      # too noisy for small accessors
 
 [profile.release]
 debug = 1
+
+# Glyph shaping and rasterisation are unusably slow unoptimised (the atlas tests rasterise thousands).
+[profile.dev.package.cosmic-text]
+opt-level = 3
+[profile.dev.package.swash]
+opt-level = 3
+[profile.dev.package.harfrust]
+opt-level = 3
+[profile.dev.package.skrifa]
+opt-level = 3
+[profile.dev.package.read-fonts]
+opt-level = 3
+[profile.dev.package.ttf-parser]
+opt-level = 3

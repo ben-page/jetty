@@ -413,11 +413,19 @@ impl GridRenderer {
 
         let epoch = shared.epoch();
         self.rebuild_rows(shared, queue, grid, false, &mut stats);
-        if shared.epoch() != epoch {
-            // The atlas was evicted mid-build: rows built earlier point at dead rects.
-            self.rebuild_rows(shared, queue, grid, true, &mut stats);
+        let after = shared.epoch();
+        let settled = after == epoch
+            || until_stable(after, || {
+                // The atlas was evicted mid-build: rows built earlier point at dead rects.
+                self.rebuild_rows(shared, queue, grid, true, &mut stats);
+                shared.epoch()
+            });
+        if settled {
+            self.seen_epoch = Some(shared.epoch());
+        } else {
+            tracing::debug!("atlas kept evicting within one frame; rebuilding in full next frame");
+            self.seen_epoch = None;
         }
-        self.seen_epoch = Some(shared.epoch());
         grid.dirty_rows.clear();
 
         let wide = grid.cursor.col < cols
@@ -569,5 +577,51 @@ impl RenderResources {
         if let Some(r) = self.renderers.get(&term) {
             r.paint(&self.shared, pass);
         }
+    }
+}
+
+/// Most full rebuild passes one `prepare` runs after an atlas eviction.
+const MAX_REBUILD_PASSES: usize = 4;
+
+/// Runs `pass` (a rebuild returning the atlas epoch it ended at) until the epoch stops changing,
+/// at most [`MAX_REBUILD_PASSES`] times. `start` is the epoch before the first pass. `false`
+/// means it never settled.
+fn until_stable(start: u64, mut pass: impl FnMut() -> u64) -> bool {
+    let mut before = start;
+    for _ in 0..MAX_REBUILD_PASSES {
+        let after = pass();
+        if after == before {
+            return true;
+        }
+        before = after;
+    }
+    false
+}
+
+#[cfg(test)]
+mod until_stable_tests {
+    use super::*;
+
+    #[test]
+    fn until_stable_retries_until_the_epoch_holds() {
+        let mut seq = [1u64, 2, 2].into_iter();
+        let mut calls = 0;
+        let ok = until_stable(0, || {
+            calls += 1;
+            seq.next().unwrap()
+        });
+        assert!(ok);
+        assert_eq!(calls, 3);
+    }
+
+    #[test]
+    fn until_stable_gives_up_after_the_bound() {
+        let mut calls = 0u64;
+        let ok = until_stable(0, || {
+            calls += 1;
+            calls
+        });
+        assert!(!ok);
+        assert_eq!(calls, MAX_REBUILD_PASSES as u64);
     }
 }
