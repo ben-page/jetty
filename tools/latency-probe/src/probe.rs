@@ -18,8 +18,13 @@ use crate::frame::{Frame, Region, diff_bbox, region_differs};
 ///
 /// Contract for implementations:
 /// - Both methods block the calling thread for at most about `timeout`.
-/// - Frames come back in arrival order, each newer than every frame returned
-///   before by either method; a frame is never returned twice.
+/// - [`next_frame`](FrameSource::next_frame) returns frames in arrival order
+///   and never returns a frame twice; every frame it returns is newer than any
+///   frame returned before by either method.
+/// - [`current`](FrameSource::current) returns the most recent frame. When
+///   nothing newer has arrived (an idle screen, where compositors send no
+///   frames), that may be a copy of a frame already returned, with its
+///   original `captured_at`.
 /// - `captured_at` is the instant the frame arrived in this process, on the
 ///   same clock as [`Keyboard::tap`].
 /// - Errors mean the source is broken (stream gone, bad format), not that no
@@ -37,6 +42,9 @@ pub trait FrameSource {
 
     /// Discards queued frames and returns the most recent one (waits up to
     /// `timeout` if none has arrived yet).
+    ///
+    /// If no frame arrived since the last call to either method, this is a
+    /// copy of the most recent frame already returned (same `captured_at`).
     ///
     /// # Errors
     /// [`ProbeError::Source`] if the capture stream failed or no frame ever

@@ -269,8 +269,16 @@ pub(super) fn frame_bytes<'m>(
     ))
 }
 
+/// Lowest frame rate offered: 0/1, which in `PipeWire` means "variable".
+const FRAMERATE_FLOOR: spa::utils::Fraction = spa::utils::Fraction { num: 0, denom: 1 };
+/// Highest frame rate offered; far above any monitor's refresh rate.
+const FRAMERATE_CEILING: spa::utils::Fraction = spa::utils::Fraction {
+    num: 1000,
+    denom: 1,
+};
+
 /// Serializes the `EnumFormat` param: raw video in one of [`FORMATS`], any
-/// size, any frame rate.
+/// size, variable frame rate with no cap below the monitor's refresh rate.
 fn enum_format_pod() -> Result<Vec<u8>, pw::Error> {
     let obj = spa::pod::object!(
         spa::utils::SpaTypes::ObjectParamFormat,
@@ -306,17 +314,33 @@ fn enum_format_pod() -> Result<Vec<u8>, pw::Error> {
                 height: 16384
             }
         ),
+        // Frame rate must not be capped, or every latency gains up to a
+        // frame of the cap and results differ by monitor. Compositors send
+        // frames on damage ("variable rate", framerate 0/1) and pace them by
+        // the negotiated maxFramerate: KWin's screencaststream.cpp offers
+        // framerate fixed at 0/1 and maxFramerate as a range 0..refresh with
+        // the refresh rate as default, then paces by the negotiated
+        // max_framerate. So: framerate defaults to 0/1 (variable), and
+        // maxFramerate defaults to the top of a wide range, which
+        // intersection clamps to the monitor's refresh rate. OBS
+        // (linux-pipewire/pipewire.c) also uses a 0/1..360/1 framerate range.
         spa::pod::property!(
             FormatProperties::VideoFramerate,
             Choice,
             Range,
             Fraction,
-            spa::utils::Fraction { num: 60, denom: 1 },
-            spa::utils::Fraction { num: 0, denom: 1 },
-            spa::utils::Fraction {
-                num: 1000,
-                denom: 1
-            }
+            FRAMERATE_FLOOR,
+            FRAMERATE_FLOOR,
+            FRAMERATE_CEILING
+        ),
+        spa::pod::property!(
+            FormatProperties::VideoMaxFramerate,
+            Choice,
+            Range,
+            Fraction,
+            FRAMERATE_CEILING,
+            FRAMERATE_FLOOR,
+            FRAMERATE_CEILING
         ),
     );
     PodSerializer::serialize(std::io::Cursor::new(Vec::new()), &Value::Object(obj))
@@ -329,6 +353,10 @@ pub(super) const READY_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[cfg(test)]
 mod tests {
+    use pw::spa::pod::deserialize::PodDeserializer;
+    use pw::spa::pod::{ChoiceValue, Value};
+    use pw::spa::utils::{Choice, ChoiceEnum, Fraction};
+
     use super::*;
 
     fn chunk(offset: u32, size: u32, stride: i32) -> ChunkInfo {
@@ -383,6 +411,47 @@ mod tests {
         // empty chunk or empty frame
         assert!(frame_bytes(&map, &chunk(0, 0, 8), 2, 3).is_none());
         assert!(frame_bytes(&map, &chunk(0, 64, 8), 0, 3).is_none());
+    }
+
+    /// The `Choice<Fraction>` range of property `key` in the `EnumFormat` pod.
+    fn fraction_range(key: FormatProperties) -> (Fraction, Fraction, Fraction) {
+        let bytes = enum_format_pod().unwrap();
+        let (_, value) = PodDeserializer::deserialize_any_from(&bytes).unwrap();
+        let Value::Object(obj) = value else {
+            panic!("not an object: {value:?}")
+        };
+        let prop = obj
+            .properties
+            .iter()
+            .find(|p| p.key == key.as_raw())
+            .unwrap_or_else(|| panic!("no property {key:?}"));
+        match &prop.value {
+            Value::Choice(ChoiceValue::Fraction(Choice(
+                _,
+                ChoiceEnum::Range { default, min, max },
+            ))) => (*default, *min, *max),
+            other => panic!("not a fraction range: {other:?}"),
+        }
+    }
+
+    fn fraction(num: u32, denom: u32) -> Fraction {
+        Fraction { num, denom }
+    }
+
+    #[test]
+    fn framerate_is_variable_and_uncapped() {
+        assert_eq!(
+            fraction_range(FormatProperties::VideoFramerate),
+            (fraction(0, 1), fraction(0, 1), fraction(1000, 1))
+        );
+    }
+
+    #[test]
+    fn max_framerate_prefers_the_highest_rate() {
+        assert_eq!(
+            fraction_range(FormatProperties::VideoMaxFramerate),
+            (fraction(1000, 1), fraction(0, 1), fraction(1000, 1))
+        );
     }
 
     #[test]
