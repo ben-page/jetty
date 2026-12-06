@@ -6,7 +6,7 @@ mod common;
 
 use std::time::Duration;
 
-use common::{ClientOptions, TestClient, TestServer, active_terms, attach};
+use common::{ClientOptions, TestClient, TestServer, active_terms, attach, canonical_tempdir};
 use jetty_protocol::{AttachTo, ClientMsg, TabId, WorkspaceId, WorkspaceView};
 
 /// Longer than the server's 300 ms claim window: a drop has resolved by then.
@@ -174,6 +174,32 @@ fn claimed_drop_of_the_only_tab_closes_the_source_window() {
     let b_view = b.wait_workspace(|w| w.tabs.len() == 2);
     assert_eq!(tab_ids(&b_view), vec![b_tab, tab], "appended");
     assert_eq!(b_view.active_tab, 1, "and active");
+}
+
+#[test]
+fn claimed_drop_of_the_only_tab_saves_the_sources_scratch_in_recently_closed() {
+    let server = TestServer::start();
+    let (mut a, t) = attach(&server);
+    let (_d, dir) = canonical_tempdir();
+    let name = dir.rsplit('/').next().expect("folder name").to_owned();
+    a.type_str(t, &format!("cd {dir}\n"));
+    a.wait_workspace(|w| w.tabs[0].title == name);
+    // The scratch starts in the focused terminal's folder.
+    a.send(&ClientMsg::ToggleScratch);
+    a.wait_workspace(|w| w.scratch.is_some());
+    let (mut b, _) = attach(&server);
+    let tab = only_tab(&a);
+
+    a.send(&ClientMsg::DropTabOutside { tab });
+    wait_offer(&mut b, tab);
+    b.send(&ClientMsg::ClaimDroppedTab { tab, index: None });
+    a.wait_until("WindowClosed", |c| c.window_closed);
+    let scratch_saved = |c: &TestClient| {
+        c.closed
+            .as_ref()
+            .is_some_and(|s| s.iter().any(|r| r.cwd.as_deref() == Some(dir.as_str())))
+    };
+    b.wait_until("ClosedSessions with the scratch", scratch_saved);
 }
 
 #[test]

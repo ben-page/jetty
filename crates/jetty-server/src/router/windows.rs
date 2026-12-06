@@ -91,6 +91,7 @@ impl Router {
             return;
         };
         self.pending_drop = None;
+        self.record_scratch_cwd_if_emptied(src, |t| t.id == tab);
         let index = index.map(index_of);
         let fx = self
             .model

@@ -493,6 +493,25 @@ impl Router {
         }
     }
 
+    /// Like [`record_cwds`](Self::record_cwds) for `ws`'s scratch terminal,
+    /// when every tab left passes `closing`: the close or move retires the
+    /// workspace, which ends its scratch terminal too.
+    fn record_scratch_cwd_if_emptied(
+        &mut self,
+        ws: WorkspaceId,
+        closing: impl Fn(&jetty_core::Tab) -> bool,
+    ) {
+        let scratch = self
+            .model
+            .workspace(ws)
+            .filter(|wk| wk.tabs.iter().all(&closing))
+            .and_then(|wk| wk.scratch)
+            .map(|s| s.terminal);
+        if let Some(s) = scratch {
+            self.record_cwds(&[s]);
+        }
+    }
+
     fn send(&self, w: WindowId, msg: ServerMsg) {
         if let Some(c) = self.clients.get(&w) {
             c.link.out.msg(msg);

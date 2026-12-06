@@ -54,6 +54,7 @@ impl Router {
                 let t = term.into();
                 if self.owned(w, t).is_some() {
                     self.record_cwds(&[t]);
+                    self.record_scratch_cwd_if_emptied(ws, |tab| tab.layout.terminals() == [t]);
                     self.model.close_terminal(t, now)
                 } else {
                     Vec::new()
@@ -67,6 +68,7 @@ impl Router {
                     .and_then(|wk| wk.tabs.iter().find(|t| t.id == tab))
                     .map_or_default(|t| t.layout.terminals());
                 self.record_cwds(&ts);
+                self.record_scratch_cwd_if_emptied(ws, |t| t.id == tab);
                 self.model.close_tab(ws, tab, now)
             }
             ClientMsg::Focus { term } => self.model.focus(ws, term.into()),
