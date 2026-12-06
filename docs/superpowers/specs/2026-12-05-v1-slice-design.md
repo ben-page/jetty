@@ -60,7 +60,7 @@ Client:
 
 - **The spike's design lost about 47% of headless scrolling time to cross-thread hand-offs.** Measured with `perf`, flat profile: crossbeam send/recv/wake plus libc, against about 28% in actual emulation. The cause was every small PTY read becoming an allocation plus a channel send.
 - **Chosen design:**
-  - Each terminal has a **reader/parser thread**. It reads the PTY non-blocking in large batches (up to 1 MiB per lock hold, Alacritty-style) and parses directly into the terminal state behind a short-held lock.
+  - Each terminal has a **reader/parser thread**. It parses after each read, taking the lock per read, and reads again while data is ready (`poll`, no `O_NONBLOCK`), up to 1 MiB per batch. It signals damage once per batch (ADR-0011 amendment, ruling R52).
   - Each terminal has a separate **input writer thread** (deadlock rule, standards §1.4).
   - A server **update thread** snapshots changed rows under the lock and encodes them **outside** it.
 - **Scale:** two threads per terminal is fine at 20–30+ terminals. Threads sleep in `read`, use a few KB of resident memory each, and start in microseconds, against tens to hundreds of ms of shell startup. Precedent: Alacritty and WezTerm.

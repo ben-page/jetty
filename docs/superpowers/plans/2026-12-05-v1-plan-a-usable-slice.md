@@ -44,7 +44,7 @@ On the client side: `jetty-ui` (egui chrome), `jetty-render` (wgpu grid) and `je
   - state `$XDG_STATE_HOME/jetty/`, falling back to `~/.local/state/jetty/`.
 - **Security (standards §1.5):** peer euid is checked on both sides; the handshake has a 2 s timeout off the accept loop; every peer-supplied size is capped (`MAX_DIM = 1000` columns and rows, 64 MiB frame, 1 MiB `Input`, 10 MiB paste).
 - **Hot path (standards §1.4):**
-  - the PTY reader reads and parses on the same thread, in batches of up to 1 MiB per lock hold;
+  - one reader/parser thread per terminal: it parses after each read (taking the lock per read) and reads again while data is ready (`poll`, no `O_NONBLOCK`), up to 1 MiB per batch; one damage signal per batch (ADR-0011 amendment, R52);
   - PTY input is written only by that terminal's writer thread;
   - no channel send per PTY read: damage is signalled through a coalescing `bounded(1)` `try_send`;
   - row encoding happens outside the terminal lock.
@@ -615,7 +615,7 @@ impl eframe::App for ClientApp { fn ui(&mut self, ui: &mut egui::Ui, frame: &mut
 
 ## Results
 
-**Status: merge gate FAILED on throughput. Plan A is BLOCKED (code complete, performance gate not met).**
+**Status: merge gate FAILED on throughput; the fix (R52) is in, and the windowed re-run is still pending. Plan A stays BLOCKED until it passes. Code is complete; owner checks (Task 12 on-screen check, desktop install) are pending.**
 
 Run on 2026-12-05 (restarted 22:12 local; an earlier partial run was discarded because the owner was using the desktop), screen unlocked, owner hands off. Commands: `cargo build --release --workspace`, `scripts/bench-slice.sh` (3 rounds, interleaved, 2 hyperfine runs per round for `cat`), `scripts/bench-idle-mem.sh`. All three terminals at 103x28 (jetty `--grid 103x28`, Alacritty `window.dimensions`, spike's fixed window).
 
@@ -778,6 +778,18 @@ Alacritty reaches 0.96x on one thread, so a single-thread path to parity probabl
 
 The vtebench numbers need ≥3 rounds before any merge decision.
 
+### Gate fix (R52) and re-measurement
+
+Parsing after each read (the `inter2` variant above) is implemented in `jetty-pty/src/io.rs`, with the OSC 7 scanner finding OSC starts with `memmem`. The headless drain benchmark, `tools/jetty-drainbench` (an in-process server plus a non-GUI client), measures:
+
+| Case | Drain |
+|---|---|
+| Before the fix | 1064 ms |
+| After the fix | 837 ms |
+| Spike | 769 ms |
+
+The headless drain is within about 9% of the spike's. The windowed benchmarks (`scripts/bench-slice.sh`, `scripts/bench-idle-mem.sh`, 3 rounds) have not been re-run on the fixed code: the merge gate stays open until they are.
+
 ### Installing for daily use (owner)
 
 ```
@@ -790,7 +802,7 @@ scripts/install-desktop.sh     # writes ~/.local/share/applications/jetty.deskto
 
 ## Deviations from this plan
 
-Controller rulings R1-R51 (there is no R35) that changed or clarified the plan, by task. Full text: the SDD ledger.
+Controller rulings R1-R52 (there is no R35) that changed or clarified the plan, by task. Full text: the SDD ledger.
 
 - **Task 1:** R1 crate directories are `crates/jetty-*` (standards §1.2 updated). R37 `cargo deny` ignores RUSTSEC-2026-0192 (ttf-parser unmaintained, via cosmic-text).
 - **Execution order (Tasks 6/7):** R2 Task 7 before Task 6 (T6 needs the platform fd helpers).
@@ -812,10 +824,11 @@ Controller rulings R1-R51 (there is no R35) that changed or clarified the plan, 
   - R49: Scroll delta clamp; emulator resized before the PTY under its lock; 16 zero-width chars per cell (`jetty_protocol::MAX_ZEROWIDTH_PER_CELL`); `MAX_SPLIT_DEPTH = 32`; adjacency tolerance 0.5 px; Alt+= no longer splits; Ctrl+/, Ctrl+2..8, Ctrl+Space and Ctrl+Backspace encodings; a bad `shell` setting falls back to `$SHELL`, then `/bin/sh`, with a notice (`ServerConfig::fallback_shells`, `jetty_server::shell_choice`).
   - R50: hidden client option `--grid COLSxROWS`; benchmarks at 103x28 for all three terminals; `listening_unix` requires the listen flag; `own_pids` returns 0.
   - R51: `PROTO_VERSION = 2` with golden-bytes tests; ADR-0012 Wire evolution rule.
+  - R52: the reader/parser thread parses after each read and reads again while `poll` reports data, up to 1 MiB per batch, with one damage signal per batch (was: read the whole batch, then parse). ADR-0011 amended; no superseding ADR. Cost if wrong: the windowed re-run misses the gate, and the separate-read-thread design (which needs a superseding ADR) comes back.
 
 ## Open follow-ups
 
-- **Gate:** run the two benchmark scripts and fill in the Results table (above).
+- **Gate:** re-run the two benchmark scripts on the R52 code with the screen unlocked and fill in the Results table (above).
 - **Owner checks:** Task 12 on-screen check (typing, separator drag, right-click menus, copy/paste, scrollback, Restart button); install for daily use.
 - **PRIORITY deferred minors:**
   - jetty-pty: final output can be lost if the child exits between the pty and pidfd poll checks (re-check the pty with a zero timeout before returning).
