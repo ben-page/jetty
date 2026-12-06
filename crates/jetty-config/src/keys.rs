@@ -38,6 +38,7 @@ macro_rules! actions {
 
 actions! {
     NewTab => "new_tab", "Open a new tab.";
+    NewWindow => "new_window", "Open a new window on a new workspace.";
     ClosePane => "close_pane", "Close the focused pane.";
     SplitRight => "split_right", "Split the focused pane side by side.";
     SplitDown => "split_down", "Split the focused pane top and bottom.";
@@ -168,6 +169,7 @@ pub fn default_bindings() -> Vec<(Chord, Action)> {
     use Action::*;
     vec![
         (chord(true, true, false, "t"), NewTab),
+        (chord(true, true, false, "n"), NewWindow),
         (chord(true, true, false, "w"), ClosePane),
         (chord(false, true, true, "right"), SplitRight),
         (chord(false, true, true, "down"), SplitDown),
@@ -245,6 +247,7 @@ mod tests {
     fn default_bindings_match_spec() {
         let table = [
             ("ctrl+shift+t", Action::NewTab),
+            ("ctrl+shift+n", Action::NewWindow),
             ("ctrl+shift+w", Action::ClosePane),
             ("alt+shift+right", Action::SplitRight),
             ("alt+shift+down", Action::SplitDown),
@@ -271,7 +274,7 @@ mod tests {
             .collect();
         assert_eq!(default_bindings(), expected);
         assert_eq!(bindings(&KeyOverrides::default()).unwrap(), expected);
-        assert_eq!(Action::ALL.len(), 24);
+        assert_eq!(Action::ALL.len(), 25);
         for a in Action::ALL {
             assert_eq!(a.name().parse::<Action>().unwrap(), *a);
         }
@@ -307,14 +310,15 @@ mod tests {
 
     #[test]
     fn override_replaces_and_conflicts_rejected() {
-        let b = bindings(&ov(&[("new_tab", "ctrl+shift+n")])).unwrap();
-        assert_eq!(b.len(), 20);
-        assert!(b.contains(&(parse_chord("ctrl+shift+n").unwrap(), Action::NewTab)));
+        let b = bindings(&ov(&[("new_tab", "ctrl+shift+o")])).unwrap();
+        assert_eq!(b.len(), 21);
+        assert!(b.contains(&(parse_chord("ctrl+shift+o").unwrap(), Action::NewTab)));
         assert!(
             !b.iter()
                 .any(|(c, _)| *c == parse_chord("ctrl+shift+t").unwrap())
         );
         assert!(bindings(&ov(&[("new_tab", "ctrl+shift+w")])).is_err());
+        assert!(bindings(&ov(&[("new_tab", "ctrl+shift+n")])).is_err());
         assert!(bindings(&ov(&[("nope", "ctrl+shift+n")])).is_err());
         assert!(bindings(&ov(&[("new_tab", "ctrl+shift+bogus")])).is_err());
     }

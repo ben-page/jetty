@@ -66,6 +66,7 @@ impl PaletteSource for ActionSource {
 pub fn action_label(a: Action) -> &'static str {
     match a {
         Action::NewTab => "New Tab",
+        Action::NewWindow => "New Window",
         Action::ClosePane => "Close Pane",
         Action::SplitRight => "Split Right",
         Action::SplitDown => "Split Down",
