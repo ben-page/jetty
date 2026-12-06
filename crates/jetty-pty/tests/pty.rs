@@ -1,8 +1,8 @@
 //! Integration tests against real PTYs.
 #![allow(clippy::expect_used)]
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
@@ -14,6 +14,7 @@ const ID: u64 = 7;
 
 struct TestSink {
     damaged: AtomicUsize,
+    stamps: Mutex<Vec<Instant>>,
     exited_tx: Sender<Option<i32>>,
     events_tx: Sender<Vec<TermEvent>>,
 }
@@ -22,6 +23,7 @@ impl TerminalSink for TestSink {
     fn damaged(&self, t: TerminalId) {
         assert_eq!(t.get(), ID);
         self.damaged.fetch_add(1, Ordering::SeqCst);
+        self.stamps.lock().expect("stamps").push(Instant::now());
     }
     fn events(&self, _t: TerminalId, ev: Vec<TermEvent>) {
         assert!(!matches!(ev.as_slice(), []), "sink got empty events");
@@ -48,6 +50,7 @@ fn start_sized(shell: &[&str], cols: u16, rows: u16) -> Harness {
     let (events_tx, events) = unbounded();
     let sink = Arc::new(TestSink {
         damaged: AtomicUsize::new(0),
+        stamps: Mutex::new(Vec::new()),
         exited_tx,
         events_tx,
     });
@@ -108,11 +111,12 @@ fn large_paste_into_flooding_program_does_not_deadlock() {
     // `yes` floods output and never reads stdin: a big paste fills the tty input buffer.
     // Writing input on the thread that drains PTY output would block it forever.
     let h = start(&["sh", "-c", "stty raw -echo; yes"]);
-    wait_until("flood to start", Duration::from_secs(2), || {
+    wait_until("flood to start", Duration::from_secs(30), || {
         h.sink.damaged.load(Ordering::SeqCst) > 0
     });
+    // 512 KiB into a program that never reads fills the tty input queue (about 4 KiB) at once, so
+    // no wait is needed. The deadline only a real deadlock reaches; load merely slows the rate.
     h.io.write(b"x\n".repeat(256 * 1024));
-    std::thread::sleep(Duration::from_secs(2)); // let the input buffer fill
     // Wait for progress, not a rate. A deadlock stops output for good; a slow
     // reader only slows it: damage is signalled once per batch (up to 1 MiB
     // of `yes` output), which is about 3 a second in an unoptimized build and
@@ -121,9 +125,64 @@ fn large_paste_into_flooding_program_does_not_deadlock() {
     let before = h.sink.damaged.load(Ordering::SeqCst);
     wait_until(
         "output to keep flowing after the paste",
-        Duration::from_secs(20),
+        Duration::from_secs(30),
         || h.sink.damaged.load(Ordering::SeqCst) >= before + 2,
     );
+    h.io.kill();
+}
+
+/// Diagnostic for issue #12: runs the flood-paste scenario for 20 s and reports damage-signal gaps.
+#[test]
+#[ignore = "diagnostic: 20 s; run with --ignored --nocapture"]
+fn large_paste_flood_progress_trace() {
+    let h = start(&["sh", "-c", "stty raw -echo; yes"]);
+    wait_until("flood to start", Duration::from_secs(5), || {
+        h.sink.damaged.load(Ordering::SeqCst) > 0
+    });
+    let paste_at = Instant::now();
+    h.io.write(b"x\n".repeat(256 * 1024));
+    std::thread::sleep(Duration::from_secs(20));
+    let stamps = h.sink.stamps.lock().expect("stamps").clone();
+    let (mut longest, mut at) = (Duration::ZERO, Duration::ZERO);
+    for w in stamps.windows(2) {
+        let gap = w[1] - w[0];
+        if gap > longest {
+            longest = gap;
+            at = w[0].saturating_duration_since(paste_at);
+        }
+    }
+    // The trailing gap counts too: a stall that never ends has no closing signal.
+    if let Some(last) = stamps.last() {
+        let tail = last.elapsed();
+        if tail > longest {
+            longest = tail;
+            at = last.saturating_duration_since(paste_at);
+        }
+    }
+    eprintln!(
+        "signals={} longest gap={longest:?} starting {at:?} after the paste",
+        stamps.len()
+    );
+    if longest > Duration::from_secs(3) {
+        for entry in std::fs::read_dir("/proc/self/task")
+            .expect("task dir")
+            .flatten()
+        {
+            let p = entry.path();
+            let rd = |n: &str| {
+                std::fs::read_to_string(p.join(n))
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string()
+            };
+            eprintln!(
+                "gap thread {} comm={} wchan={}",
+                entry.file_name().to_string_lossy(),
+                rd("comm"),
+                rd("wchan")
+            );
+        }
+    }
     h.io.kill();
 }
 
@@ -219,6 +278,7 @@ fn empty_shell_is_an_error() {
     let (events_tx, _e) = unbounded();
     let sink = Arc::new(TestSink {
         damaged: AtomicUsize::new(0),
+        stamps: Mutex::new(Vec::new()),
         exited_tx,
         events_tx,
     });
@@ -261,6 +321,7 @@ fn reply_flood_is_bounded() {
     let (events_tx, _events) = unbounded();
     let sink = Arc::new(TestSink {
         damaged: AtomicUsize::new(0),
+        stamps: Mutex::new(Vec::new()),
         exited_tx,
         events_tx,
     });
