@@ -123,7 +123,10 @@ impl Session {
                 self.push(now)
             } else {
                 match self.next_event(wait) {
-                    Event::Out(Ok(Outgoing::Msg(m))) => write_or_drop(&mut self.stream, &m),
+                    Event::Out(Ok(Outgoing::Msg(m))) => {
+                        self.out.latest.uncount(&m);
+                        write_or_drop(&mut self.stream, &m)
+                    }
                     Event::Out(Ok(Outgoing::Close(m))) => Err(closing(&mut self.stream, &m)),
                     Event::Out(Ok(Outgoing::Latest)) => {
                         write_latest(&mut self.stream, &self.out.latest)
@@ -331,8 +334,10 @@ fn write_or_drop(stream: &mut SharedStream, msg: &ServerMsg) -> io::Result<()> {
 
 /// Writes the coalesced workspace view and Recently closed list, if any.
 fn write_latest(stream: &mut SharedStream, latest: &Latest) -> io::Result<()> {
-    for msg in latest.take().into_iter().flatten() {
-        write_or_drop(stream, &msg)?;
+    let mut msgs = Vec::new();
+    latest.take_into(&mut msgs);
+    for msg in &msgs {
+        write_or_drop(stream, msg)?;
     }
     Ok(())
 }
@@ -361,7 +366,10 @@ fn lock_responsive<'a>(
         }
         while let Ok(m) = out.rx.try_recv() {
             match m {
-                Outgoing::Msg(m) => write_or_drop(stream, &m)?,
+                Outgoing::Msg(m) => {
+                    out.latest.uncount(&m);
+                    write_or_drop(stream, &m)?;
+                }
                 Outgoing::Latest => write_latest(stream, &out.latest)?,
                 Outgoing::Show(list) => deferred.push(list),
                 Outgoing::Close(m) => return Err(closing(stream, &m)),

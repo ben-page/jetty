@@ -6,14 +6,19 @@
 //!   to the pacer without a router hop. The channel is bounded so a client
 //!   that floods acks while not reading its socket only blocks its own reader.
 //! - reader → router (`RouterMsg`, unbounded): every other command.
-//! - router → session ([`Outbox`], unbounded): views, replies, visibility.
-//!   The router never blocks on a slow client. Workspace views and the
-//!   Recently closed list are coalesced: a newer one replaces one not yet
-//!   written, so a client that reads slowly (or not at all) gets the latest
-//!   of each rather than a growing backlog.
+//! - router → session ([`Outbox`]): views, replies, visibility. The router
+//!   never blocks on a slow client. Workspace views, the Recently closed list
+//!   and busy flags are coalesced: a newer one replaces one not yet written,
+//!   so a client that reads slowly (or not at all) gets the latest of each.
+//!   Every other message is counted; a client whose backlog is over
+//!   [`MAX_QUEUED_BYTES`] or [`MAX_QUEUED_MSGS`] is refused and dropped by
+//!   the router, so a client that stops reading cannot grow the server
+//!   without bound.
 
+use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::Instant;
 
@@ -32,6 +37,24 @@ use crate::session::Session;
 
 /// Most `Pace`/`FrameDone` messages queued between reader and session.
 const CONTROL_QUEUE: usize = 256;
+
+/// Most bytes (text plus [`queued_size`] overhead) of counted messages
+/// queued for one client before it is dropped.
+pub(crate) const MAX_QUEUED_BYTES: usize = 64 * 1024 * 1024;
+
+/// Most counted messages queued for one client before it is dropped.
+pub(crate) const MAX_QUEUED_MSGS: usize = 4096;
+
+/// What a queued message weighs against the budgets: its text plus a
+/// per-message overhead.
+pub(crate) fn queued_size(msg: &ServerMsg) -> usize {
+    const OVERHEAD: usize = 64;
+    OVERHEAD
+        + match msg {
+            ServerMsg::SelectedText { text } | ServerMsg::Notice { text } => text.len(),
+            _ => 0,
+        }
+}
 
 /// A connected socket shared by a client's reader and session threads
 /// (`&Stream` is both `Read` and `Write`).
@@ -112,28 +135,54 @@ pub(crate) enum Outgoing {
     Latest,
 }
 
-/// The newest workspace view and Recently closed list not yet written.
+/// The newest workspace view, Recently closed list and busy flags not yet
+/// written, and the size of the counted messages queued.
 #[derive(Default)]
-pub(crate) struct Latest(Mutex<LatestSlot>);
+pub(crate) struct Latest {
+    slot: Mutex<LatestSlot>,
+    queued_bytes: AtomicUsize,
+    queued_msgs: AtomicUsize,
+}
 
 #[derive(Default)]
 struct LatestSlot {
     workspace: Option<WorkspaceView>,
     closed: Option<Vec<SessionView>>,
+    /// The newest flag per terminal.
+    busy: BTreeMap<TerminalId, bool>,
     /// An [`Outgoing::Latest`] is queued and not yet taken.
     queued: bool,
 }
 
 impl Latest {
-    /// Takes what is waiting, workspace view first. The next message put
+    /// Appends what is waiting to `out`: the workspace view, then the
+    /// Recently closed list, then the busy flags. The next message put
     /// queues a fresh [`Outgoing::Latest`].
-    pub(crate) fn take(&self) -> [Option<ServerMsg>; 2] {
-        let mut slot = self.0.lock();
+    pub(crate) fn take_into(&self, out: &mut Vec<ServerMsg>) {
+        let mut slot = self.slot.lock();
         slot.queued = false;
-        [
-            slot.workspace.take().map(ServerMsg::Workspace),
-            slot.closed.take().map(ServerMsg::ClosedSessions),
-        ]
+        out.extend(slot.workspace.take().map(ServerMsg::Workspace));
+        out.extend(slot.closed.take().map(ServerMsg::ClosedSessions));
+        out.extend(
+            std::mem::take(&mut slot.busy)
+                .into_iter()
+                .map(|(term, busy)| ServerMsg::ForegroundBusy {
+                    term: term.into(),
+                    busy,
+                }),
+        );
+    }
+
+    /// Stops counting `msg`, which the session has taken from its queue.
+    pub(crate) fn uncount(&self, msg: &ServerMsg) {
+        self.queued_bytes
+            .fetch_sub(queued_size(msg), Ordering::Relaxed);
+        self.queued_msgs.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    fn over_budget(&self) -> bool {
+        self.queued_bytes.load(Ordering::Relaxed) > MAX_QUEUED_BYTES
+            || self.queued_msgs.load(Ordering::Relaxed) > MAX_QUEUED_MSGS
     }
 }
 
@@ -164,17 +213,28 @@ pub(crate) fn outbox() -> (Outbox, Inbox) {
 }
 
 impl Outbox {
-    /// Queues `msg`, written in order and unpaced. A workspace view or
-    /// Recently closed list replaces one still waiting and is written where
-    /// the first of them was queued. Returns false once the session has
-    /// ended.
+    /// Queues `msg`, written in order and unpaced. A workspace view, a
+    /// Recently closed list or a busy flag replaces one still waiting (the
+    /// same terminal's, for a flag) and is written where the first of them
+    /// was queued. Returns false once the session has ended, or once the
+    /// client's backlog is already over a budget: the caller drops it.
     pub(crate) fn msg(&self, msg: ServerMsg) -> bool {
-        let mut slot = self.latest.0.lock();
+        let mut slot = self.latest.slot.lock();
         match msg {
             ServerMsg::Workspace(v) => slot.workspace = Some(v),
             ServerMsg::ClosedSessions(list) => slot.closed = Some(list),
+            ServerMsg::ForegroundBusy { term, busy } => {
+                slot.busy.insert(term.into(), busy);
+            }
             other => {
                 drop(slot);
+                if self.latest.over_budget() {
+                    return false;
+                }
+                self.latest
+                    .queued_bytes
+                    .fetch_add(queued_size(&other), Ordering::Relaxed);
+                self.latest.queued_msgs.fetch_add(1, Ordering::Relaxed);
                 return self.tx.send(Outgoing::Msg(other)).is_ok();
             }
         }
@@ -321,5 +381,41 @@ fn read_loop(
         if !delivered {
             break;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stuck_client_overflows_and_is_refused() {
+        let (out, _inbox) = outbox();
+        let big = || ServerMsg::SelectedText {
+            text: "x".repeat(1024 * 1024),
+        };
+        for i in 0..64 {
+            assert!(out.msg(big()), "message {i} is accepted");
+        }
+        assert!(!out.msg(big()), "the 65th is refused");
+    }
+
+    #[test]
+    fn busy_flags_coalesce_per_terminal() {
+        let (out, inbox) = outbox();
+        for i in 0..100u64 {
+            let term = i % 2 + 1;
+            out.msg(ServerMsg::ForegroundBusy {
+                term: term.into(),
+                busy: i % 4 < 2,
+            });
+        }
+        assert_eq!(inbox.rx.len(), 1);
+        let mut got = Vec::new();
+        inbox.latest.take_into(&mut got);
+        // i = 98 (terminal 1, 98 % 4 = 2: false), i = 99 (terminal 2: false).
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(matches!(&got[0], ServerMsg::ForegroundBusy { term, busy: false } if term.0 == 1));
+        assert!(matches!(&got[1], ServerMsg::ForegroundBusy { term, busy: false } if term.0 == 2));
     }
 }

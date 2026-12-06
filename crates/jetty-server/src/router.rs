@@ -3,8 +3,8 @@
 //! publishes visibility for damage routing and sends workspace views.
 //!
 //! It never writes to a socket: everything for a client goes through that
-//! client's unbounded `Outbox` (workspace views coalesced), so a stuck client
-//! cannot stall it.
+//! client's `Outbox` (views and busy flags coalesced, the rest budgeted), so a
+//! stuck client cannot stall it and one that stops reading is dropped.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
@@ -427,6 +427,7 @@ impl Router {
         let Some(c) = self.clients.get_mut(&w) else {
             return;
         };
+        let mut overflowed = false;
         for t in &c.terms {
             let Some(h) = self.terms.get(t) else {
                 continue;
@@ -437,11 +438,17 @@ impl Router {
                     term: (*t).into(),
                     busy,
                 };
-                c.link.out.msg(msg);
+                if !c.link.out.msg(msg) {
+                    overflowed = true;
+                    break;
+                }
             }
         }
         let terms = &c.terms;
         c.busy.retain(|t, _| terms.contains(t));
+        if overflowed {
+            self.drop_overflowed(w);
+        }
     }
 
     /// Every [`BUSY_POLL`]: busy flags, and tab titles that follow a folder
@@ -520,15 +527,30 @@ impl Router {
         }
     }
 
-    fn send(&self, w: WindowId, msg: ServerMsg) {
-        if let Some(c) = self.clients.get(&w) {
-            c.link.out.msg(msg);
+    /// Queues `msg` for client `w`; a client over its backlog budget is
+    /// dropped like a lost connection.
+    fn send(&mut self, w: WindowId, msg: ServerMsg) {
+        if self.clients.get(&w).is_some_and(|c| !c.link.out.msg(msg)) {
+            self.drop_overflowed(w);
         }
     }
 
-    fn broadcast(&self, msg: &ServerMsg) {
-        for c in self.clients.values() {
-            c.link.out.msg(msg.clone());
+    fn broadcast(&mut self, msg: &ServerMsg) {
+        let full: Vec<WindowId> = self
+            .clients
+            .iter()
+            .filter(|(_, c)| !c.link.out.msg(msg.clone()))
+            .map(|(w, _)| *w)
+            .collect();
+        for w in full {
+            self.drop_overflowed(w);
         }
+    }
+
+    /// Drops a client that stopped reading: closes its connection and
+    /// detaches it, so its workspace survives.
+    fn drop_overflowed(&mut self, w: WindowId) {
+        tracing::warn!(window = w.get(), "client stopped reading; dropping it");
+        self.detach(w);
     }
 }

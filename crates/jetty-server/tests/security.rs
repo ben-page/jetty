@@ -8,7 +8,7 @@ mod common;
 use std::io::Read;
 use std::time::{Duration, Instant};
 
-use common::{ClientOptions, LIVENESS, TestServer, attach, leaves};
+use common::{ClientOptions, LIVENESS, TestServer, active_terms, attach, leaves};
 use jetty_platform::set_read_timeout;
 use jetty_protocol::{
     AttachTo, ClientMsg, FrameReader, PROTO_VERSION, ServerMsg, TerminalId, write_msg,
@@ -195,4 +195,120 @@ fn first_message_after_hello_must_be_attach() {
         c.workspace.as_ref().map(|w| w.name.as_str()),
         Some("workspace-1")
     );
+}
+
+#[test]
+fn client_that_stops_reading_is_dropped_not_buffered() {
+    const LINES: u32 = 10_000;
+    let server = TestServer::start_with_config(|c| c.scrollback = LINES as usize + 100);
+
+    // A raw client: Hello and Attach, then read up to the first workspace view.
+    let s = server.raw_stream();
+    send_hello(&s);
+    write_msg(
+        &mut &s,
+        &ClientMsg::Attach {
+            to: AttachTo::Default,
+        },
+    )
+    .expect("send Attach");
+    set_read_timeout(&s, Some(LIVENESS)).expect("timeout");
+    let mut reader = FrameReader::new(&s);
+    let term = loop {
+        match reader.read_msg::<ServerMsg>().expect("read") {
+            Some(ServerMsg::Workspace(ws)) if !ws.tabs.is_empty() => {
+                break leaves(&ws.tabs[0])[0];
+            }
+            Some(_) => {}
+            None => panic!("eof before workspace"),
+        }
+    };
+    write_msg(&mut &s, &ClientMsg::Pace { refresh_hz: 60.0 }).expect("pace");
+
+    // Fill the history with 10,000 lines of 100 characters (on a terminal
+    // wide enough not to wrap them), acking updates until it is all there.
+    write_msg(
+        &mut &s,
+        &ClientMsg::Resize {
+            term: TerminalId::from(term),
+            cols: 120,
+            rows: 24,
+        },
+    )
+    .expect("resize");
+    let input = format!("yes {} | head -n {LINES}\n", "a".repeat(100));
+    write_msg(
+        &mut &s,
+        &ClientMsg::Input {
+            term: TerminalId::from(term),
+            bytes: input.into_bytes(),
+        },
+    )
+    .expect("type");
+    loop {
+        match reader.read_msg::<ServerMsg>().expect("read") {
+            Some(ServerMsg::TermUpdate(u)) => {
+                write_msg(
+                    &mut &s,
+                    &ClientMsg::FrameDone {
+                        seq: u.seq,
+                        draw_ms: 1.0,
+                    },
+                )
+                .expect("ack");
+                if u.history >= LINES - 50 {
+                    break;
+                }
+            }
+            Some(_) => {}
+            None => panic!("eof while filling history"),
+        }
+    }
+
+    // Ask for the whole history 80 times (about 1 MB each) and never read.
+    let select = ClientMsg::SelectText {
+        term: TerminalId::from(term),
+        start: (-i32::try_from(LINES).expect("lines"), 0),
+        end: (0, 119),
+        block: false,
+    };
+    for _ in 0..80 {
+        if write_msg(&mut &s, &select).is_err() {
+            break; // already dropped
+        }
+    }
+
+    // The router handles messages in order: once another client's command is
+    // done, all 80 requests have been answered into the stuck client's
+    // backlog, which nothing has read.
+    std::thread::sleep(Duration::from_millis(300));
+    let (mut c, _) = attach(&server);
+    c.send(&ClientMsg::NewTab { cwd_from: None });
+    let ws = c.wait_workspace(|w| w.tabs.len() == 2);
+    let t = active_terms(&ws)[0];
+
+    // The server drops this client instead of buffering without bound.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    set_read_timeout(&s, Some(Duration::from_millis(200))).expect("timeout");
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        assert!(
+            Instant::now() < deadline,
+            "the stuck client was not dropped"
+        );
+        match (&s).read(&mut buf) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) => {}
+            Err(_) => break,
+        }
+    }
+
+    // Another client still works.
+    c.type_str(t, "echo alive$((2*2))\n");
+    c.wait_screen(t, "alive4");
 }
