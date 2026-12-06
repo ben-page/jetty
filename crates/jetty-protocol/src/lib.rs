@@ -22,5 +22,11 @@ pub use messages::{
 };
 pub use row::{Color, DecodedCell, EncodedRow, RowBuilder, Run, Style, decode_row, flags};
 
-/// Protocol version exchanged in `Hello` / `Welcome`; bumped on any incompatible change.
-pub const PROTO_VERSION: u32 = 1;
+/// Protocol version exchanged in `Hello` / `Welcome`. Bumped on every wire
+/// change (ADR "feedback-tuned push protocol", Wire evolution); the golden
+/// bytes in `tests/golden.rs` catch an unbumped change.
+///
+/// - 1: Plan A's first protocol.
+/// - 2: `ServerMsg::WindowClosed`, `ClientMsg::SetRatio`, and live-relative
+///   `SelectText` lines.
+pub const PROTO_VERSION: u32 = 2;

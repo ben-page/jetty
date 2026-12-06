@@ -22,9 +22,13 @@ Standards §8 left the update message shape and pacing open until the server-cor
   - `TermUpdate { term, seq, cols, rows, changed, full, cursor, modes, display_offset, history }` carries changed viewport rows as attribute runs with palette-indexed colors.
   - `full: true` replaces the whole viewport. It's sent when a terminal becomes visible (attach, tab switch) and after an update was dropped.
   - All `TermUpdate`s of one push share its `seq`. The pacer counts the push once, and duplicate acks of a `seq` are ignored.
-  - Workspace changes, including titles, go as a full `Workspace` view (no deltas in protocol v1).
+  - Workspace changes, including titles, go as a full `Workspace` view (no deltas). A client that reads slowly gets only the newest pending view and Recently closed list: the server replaces one not yet written rather than queueing more.
 - **Oversized updates** (frame over 64 MiB) are logged and dropped, and the terminal's next update is full. The connection is kept.
-- The scrollback viewport is server-side: the client sends `Scroll` / `ScrollToBottom`, and updates carry the viewport rows plus `display_offset`/`history`.
+- The scrollback viewport is server-side: the client sends `Scroll` / `ScrollToBottom`, and updates carry the viewport rows plus `display_offset`/`history`. Selection requests (`SelectText`) name live-relative lines (0 = top of the live screen, negative = history), resolved against the server's own scroll position.
+- **Wire evolution:**
+  - Bump `PROTO_VERSION` on every wire change: a new message or field, a changed encoding, or a changed meaning (as live-relative `SelectText` lines were). A client and server of different builds then refuse each other cleanly at the handshake (`Incompatible`) instead of misreading frames. Version 2 added `WindowClosed` and `SetRatio` and made `SelectText` lines live-relative.
+  - Append only: new enum variants and struct fields go at the end, and existing ones are never reordered or removed, since postcard encodes variants by index and fields by position.
+  - `jetty-protocol/tests/golden.rs` pins the framed bytes of representative messages. A failing golden test means the wire changed: bump the version and update the bytes in the same commit.
 
 ## Alternatives considered
 - **A fixed timer** (push every N ms): adds up to one tick of latency to every echo, and doesn't adapt to a slow client.
@@ -36,5 +40,5 @@ Standards §8 left the update message shape and pacing open until the server-cor
 - Echo latency is bounded by the server's own path (PTY read, parse, snapshot, encode, write), not by a tick. `idle_echo_is_pushed_without_waiting` holds it under 50 ms on a loaded machine; it measures well under 1 ms on an idle one.
 - Clients must ack every `TermUpdate` `seq` they draw, or they stop receiving updates after two pushes. This is by design: a frozen client costs the server nothing.
 - `seq` identifies a push batch, not a terminal update. Clients ack each distinct `seq` once (duplicates are harmless).
-- A delta protocol for workspace views, if ever needed, means a protocol version bump (`PROTO_VERSION`).
+- A delta protocol for workspace views, if ever needed, means a protocol version bump (`PROTO_VERSION`), like every other wire change.
 - Standards §8 "wire message shape" is settled for v1; postcard framing stays (ADR-0009).

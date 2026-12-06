@@ -1,0 +1,97 @@
+//! Golden bytes: the exact framed encoding of representative messages.
+//!
+//! These pin the wire format. If one fails, the encoding changed: a client
+//! and server of different builds can no longer talk. Bump `PROTO_VERSION`
+//! (ADR "feedback-tuned push protocol", Wire evolution) and then update the
+//! bytes here in the same commit. Append enum variants and struct fields
+//! only at the end.
+#![allow(clippy::expect_used)]
+
+use jetty_protocol::{
+    ClientMsg, Color, CursorShape, EncodedRow, PROTO_VERSION, Run, ServerMsg, Style, TermUpdate,
+    TerminalId, flags, write_msg,
+};
+
+fn framed<T: serde::Serialize>(msg: &T) -> Vec<u8> {
+    let mut out = Vec::new();
+    write_msg(&mut out, msg).expect("encode");
+    out
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter()
+        .map(|x| format!("{x:02x}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[track_caller]
+fn assert_bytes<T: serde::Serialize>(msg: &T, want: &str) {
+    assert_eq!(hex(&framed(msg)), want, "wire encoding changed");
+}
+
+#[test]
+fn proto_version_is_2() {
+    assert_eq!(PROTO_VERSION, 2);
+}
+
+#[test]
+fn client_messages_are_pinned() {
+    assert_bytes(
+        &ClientMsg::Hello {
+            proto: PROTO_VERSION,
+            client_version: "jetty".into(),
+        },
+        "08 00 00 00 00 02 05 6a 65 74 74 79",
+    );
+    assert_bytes(
+        &ClientMsg::Input {
+            term: TerminalId::from(7),
+            bytes: b"ls\r".to_vec(),
+        },
+        "06 00 00 00 03 07 03 6c 73 0d",
+    );
+    // Lines are live-relative since PROTO_VERSION 2.
+    assert_bytes(
+        &ClientMsg::SelectText {
+            term: TerminalId::from(7),
+            start: (-3, 0),
+            end: (1, 79),
+            block: false,
+        },
+        "07 00 00 00 09 07 05 00 02 4f 00",
+    );
+}
+
+#[test]
+fn server_messages_are_pinned() {
+    let mut style = Style::default();
+    style.fg = Color::Indexed(1);
+    style.bg = Color::Rgb(1, 2, 3);
+    style.flags = flags::BOLD;
+    let mut run = Run::default();
+    run.style = style;
+    run.text = "hi".into();
+    let mut row = EncodedRow::default();
+    row.index = 1;
+    row.runs = vec![run];
+    row.zerowidth = vec![(1, "\u{301}".into())];
+    let mut u = TermUpdate::default();
+    u.term = TerminalId::from(7);
+    u.seq = 300;
+    u.cols = 4;
+    u.rows = 2;
+    u.changed = vec![row];
+    u.cursor.row = 1;
+    u.cursor.col = 2;
+    u.cursor.visible = true;
+    u.cursor.shape = CursorShape::default();
+    u.modes.bracketed_paste = true;
+    u.display_offset = 0;
+    u.history = 5;
+    assert_bytes(
+        &ServerMsg::TermUpdate(u),
+        "26 00 00 00 03 07 ac 02 04 02 01 01 01 01 01 02 01 02 03 01 02 68 69 01 01 02 cc 81 00 01 02 01 00 00 00 01 00 00 00 00 00 05",
+    );
+    assert_bytes(&ServerMsg::WindowClosed, "01 00 00 00 08");
+}
