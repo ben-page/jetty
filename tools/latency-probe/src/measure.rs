@@ -5,7 +5,9 @@
 //! the region calibration found, and stops the target. [`run`] is one block;
 //! [`compare`] alternates blocks of A and B. Both are generic over the probe's
 //! ports and over [`Launch`], so they are tested with fakes; `main.rs` (and
-//! the live test) pass the real capture, keyboard and [`Target`].
+//! the live test) pass the real capture, keyboard and
+//! [`Target`](crate::target::Target), which implements [`Launch`] in its own
+//! module.
 //!
 //! Safety guarantees:
 //! - Sampling only ever uses the region a successful calibration returned in
@@ -30,7 +32,6 @@ use rand::Rng;
 use crate::frame::Region;
 use crate::probe::{FrameSource, Keyboard, Probe, ProbeConfig, ProbeError};
 use crate::stats::{self, Summary};
-use crate::target::{Running, Target};
 
 /// Port: something that starts a fresh terminal under test.
 pub trait Launch {
@@ -52,24 +53,6 @@ pub trait Alive {
     /// # Errors
     /// An error naming the process that exited (or the query that failed).
     fn check_alive(&mut self) -> io::Result<()>;
-}
-
-impl Launch for Target {
-    type Running = Running;
-
-    fn label(&self) -> &str {
-        Target::label(self)
-    }
-
-    fn launch(&self, maximized: bool) -> io::Result<Running> {
-        self.spawn(maximized)
-    }
-}
-
-impl Alive for Running {
-    fn check_alive(&mut self) -> io::Result<()> {
-        Running::check_alive(self)
-    }
 }
 
 /// How each block runs.

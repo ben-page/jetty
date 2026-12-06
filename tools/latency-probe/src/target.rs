@@ -22,6 +22,8 @@ use std::time::{Duration, Instant};
 
 use rustix::process::{Pid, Signal, kill_process_group};
 
+use crate::measure::{Alive, Launch};
+
 /// The preset names [`Target::preset`] knows.
 pub const PRESETS: [&str; 2] = ["alacritty", "spike"];
 
@@ -189,6 +191,24 @@ impl Target {
             }
         }
         Ok(running)
+    }
+}
+
+impl Launch for Target {
+    type Running = Running;
+
+    fn label(&self) -> &str {
+        Target::label(self)
+    }
+
+    fn launch(&self, maximized: bool) -> io::Result<Running> {
+        self.spawn(maximized)
+    }
+}
+
+impl Alive for Running {
+    fn check_alive(&mut self) -> io::Result<()> {
+        Running::check_alive(self)
     }
 }
 
