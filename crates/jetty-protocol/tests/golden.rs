@@ -76,6 +76,8 @@ fn client_messages_are_pinned() {
         },
         "04 00 00 00 19 05 01 02",
     );
+    // The last variant: an insert before it (not an append) moves its index.
+    assert_bytes(&ClientMsg::PromoteScratch, "01 00 00 00 1b");
 }
 
 #[test]
@@ -126,5 +128,12 @@ fn server_messages_are_pinned() {
     assert_bytes(
         &ServerMsg::Workspace(ws),
         "08 00 00 00 02 07 00 00 00 01 09 01",
+    );
+    // The last variant: an insert before it (not an append) moves its index.
+    assert_bytes(
+        &ServerMsg::TabDropOffered {
+            tab: TabId::from(5),
+        },
+        "02 00 00 00 0a 05",
     );
 }
