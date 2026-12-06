@@ -108,7 +108,7 @@ fn repo_root() -> anyhow::Result<std::path::PathBuf> {
 
 /// The latency gate: the spike's median keystroke-to-frame latency must be
 /// within one frame of Alacritty's, and both must pass the gate's timeout and
-/// plausibility checks (ADR-0010, `latency_probe::gate`). Same defaults as
+/// plausibility checks (ADR-0011, `latency_probe::gate`). Same defaults as
 /// `scripts/perf-latency.sh`; `REFRESH_HZ` overrides the 60 Hz default.
 ///
 /// Needs the release binaries: `cd spike && cargo build --release --workspace`

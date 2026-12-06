@@ -154,7 +154,7 @@ A new crate needs a reason that its neighbors can't absorb. Prefer a module insi
 - **Conformance suites** cover every multi-impl trait (§1.3).
 - **Snapshot tests** (`insta`) cover text-level screen state and Overview/tree models. Never pixel snapshots in CI.
 - **Benchmarks** (`criterion`) cover hot paths: parse, damage→update, grid apply, and instance building. A regression of more than 10% on a hot-path bench needs a written justification in the commit.
-- **Latency gate:** a plan touching `render`, `ui`, `server`, `protocol`, `term` or `pty` must pass `scripts/perf-latency.sh` before merge. It needs a graphical Wayland session, so it isn't in CI (ADR-0010).
+- **Latency gate:** a plan touching `render`, `ui`, `server`, `protocol`, `term` or `pty` must pass `scripts/perf-latency.sh` before merge. It needs a graphical Wayland session, so it isn't in CI (ADR-0011).
   - The script measures terminal B = `$LATENCY_TARGET` (default `spike`, the v0 spike) against Alacritty. The gate only means something for a v1 plan once `apps/client` exists and `latency-probe` has a preset for it: from then on, run it with `LATENCY_TARGET` set to that preset. Until then it gates the spike only.
   - Set `REFRESH_HZ` to the monitor's refresh rate (one frame is the threshold); the probe warns if it differs from the capture's negotiated rate.
 - Tests are deterministic: no sleeps for synchronization (use channels and timeouts), and time comes in through an injected `Clock` port in `core`.
@@ -188,4 +188,4 @@ A new crate needs a reason that its neighbors can't absorb. Prefer a module insi
 
 - ~~Async runtime in the server~~ Settled: threads and channels, no tokio (ADR-0011; provisional number, finalised at merge).
 - ~~Wire message shape and postcard~~ Settled: feedback-tuned push protocol, postcard kept (ADR-0012; provisional number). The IPC crate is settled: `interprocess` (ADR-0009).
-- ~~Toolkit confirmation for typing latency~~: resolved 2026-12-06. The latency gate passed (ADR-0009, ADR-0010; numbers in `docs/superpowers/spike/2026-12-v0-results.md`).
+- ~~Toolkit confirmation for typing latency~~: resolved 2026-12-06. The latency gate passed (ADR-0009, ADR-0011; numbers in `docs/superpowers/spike/2026-12-v0-results.md`).

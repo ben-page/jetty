@@ -1,4 +1,4 @@
-# 0010. Wayland latency probe as the latency gate
+# 0011. Wayland latency probe as the latency gate
 
 - Status: Accepted (2026-12-06, after the owner's first live gate run passed)
 - Date: 2026-12-05

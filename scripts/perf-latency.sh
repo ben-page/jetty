@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Latency gate: keystroke-to-composited-frame latency, a terminal under test
-# (B) vs Alacritty (A). See docs/adr/0010-wayland-latency-probe.md.
+# (B) vs Alacritty (A). See docs/adr/0011-wayland-latency-probe.md.
 #
 # Builds the probe (and the spike, if B is the spike) in release mode, then
 # runs

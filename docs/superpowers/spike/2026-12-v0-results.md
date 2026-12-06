@@ -94,7 +94,7 @@ Everything runs from `spike/`; see `spike/bench/README.md`.
 ## Decision (§10 exit rules)
 
 1. **Throughput and idle:** the toolkit is **not** the cause of any miss. Continue with **egui** for the chrome plus our own wgpu renderer.
-   - Latency is now measured and the decision is **confirmed for latency** too: the spike is within one frame of Alacritty (ADR-0009, ADR-0010).
+   - Latency is now measured and the decision is **confirmed for latency** too: the spike is within one frame of Alacritty (ADR-0009, ADR-0011).
 2. **The remaining miss is vtebench `scrolling`**, at 71–76%. It shows up **headless too**, so its main cause is the **server terminal core**, not the server-to-window link. The link adds about 5 points.
    - Per §10, keep the client/server architecture. The v1 server-core plan **must first profile** (`perf` on the server during socket scrolling, on a quiet machine) and only then optimize.
    - Likely areas, to be confirmed by profiling:
@@ -106,7 +106,7 @@ Everything runs from `spike/`; see `spike/bench/README.md`.
 
 ## Still open
 
-- **Typing latency: measured, PASS.** Typometer does not work on KDE Plasma Wayland (its injected keys never reached the X11 target window), so `tools/latency-probe` (ADR-0010; spec `2026-12-05-latency-probe-design.md`) replaced it. The gate run on 2026-12-06 (`REFRESH_HZ=120 scripts/perf-latency.sh`, KDE Plasma Wayland, eDP-1 2880x1800 at 120 Hz, scale 1.5, interleaved 4 blocks of 50 per target, all calibrations first try, 0 timeouts) gave:
+- **Typing latency: measured, PASS.** Typometer does not work on KDE Plasma Wayland (its injected keys never reached the X11 target window), so `tools/latency-probe` (ADR-0011; spec `2026-12-05-latency-probe-design.md`) replaced it. The gate run on 2026-12-06 (`REFRESH_HZ=120 scripts/perf-latency.sh`, KDE Plasma Wayland, eDP-1 2880x1800 at 120 Hz, scale 1.5, interleaved 4 blocks of 50 per target, all calibrations first try, 0 timeouts) gave:
 
   | Terminal (n=200) | min | p50 | p95 | max | mean | sd |
   |---|---|---|---|---|---|---|
