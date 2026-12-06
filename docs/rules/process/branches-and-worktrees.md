@@ -10,7 +10,6 @@ Read when: starting work, committing, rebasing, or removing a worktree. Landing:
   overwrite each other. Enforced by: the `pre-commit` hook refuses commits on `main`.
 - **Keep worktrees as siblings of the primary clone (`~/Solutions/jetty-<name>`), never inside it.** Why: tools run in
   the primary clone (`cargo`, editors, file watchers) would otherwise see every worktree's files.
-  Bound: the two oldest worktrees still live under `.worktrees/` inside the repo; they move out when they land.
 - **Never use the harness's built-in worktree tool or a subagent's `isolation: "worktree"`.** Rejected: both nest the
   worktree inside the repo.
 - **Drive a worktree with absolute paths (`git -C <path>`); pass an absolute path to `git worktree add`.** Why: a
