@@ -214,10 +214,11 @@ fn client_that_stops_reading_is_dropped_not_buffered() {
     .expect("send Attach");
     set_read_timeout(&s, Some(LIVENESS)).expect("timeout");
     let mut reader = FrameReader::new(&s);
-    let term = loop {
+    let (stuck_workspace, term) = loop {
         match reader.read_msg::<ServerMsg>().expect("read") {
             Some(ServerMsg::Workspace(ws)) if !ws.tabs.is_empty() => {
-                break leaves(&ws.tabs[0])[0];
+                let term = leaves(&ws.tabs[0])[0];
+                break (ws, term);
             }
             Some(_) => {}
             None => panic!("eof before workspace"),
@@ -265,6 +266,9 @@ fn client_that_stops_reading_is_dropped_not_buffered() {
         }
     }
 
+    // A second window, attached while the first still is.
+    let (mut other, other_term) = attach(&server);
+
     // Ask for the whole history 80 times (about 1 MB each) and never read.
     let select = ClientMsg::SelectText {
         term: TerminalId::from(term),
@@ -278,37 +282,27 @@ fn client_that_stops_reading_is_dropped_not_buffered() {
         }
     }
 
-    // The router handles messages in order: once another client's command is
-    // done, all 80 requests have been answered into the stuck client's
-    // backlog, which nothing has read.
-    std::thread::sleep(Duration::from_millis(300));
-    let (mut c, _) = attach(&server);
-    c.send(&ClientMsg::NewTab { cwd_from: None });
-    let ws = c.wait_workspace(|w| w.tabs.len() == 2);
-    let t = active_terms(&ws)[0];
-
-    // The server drops this client instead of buffering without bound.
+    // Never read: only the server dropping this client can end the
+    // connection, and then writes to it fail (it was shut down in both
+    // directions). Poll with a harmless message until one does.
     let deadline = Instant::now() + Duration::from_secs(30);
-    set_read_timeout(&s, Some(Duration::from_millis(200))).expect("timeout");
-    let mut buf = vec![0u8; 1 << 20];
-    loop {
+    let pace = ClientMsg::Pace { refresh_hz: 60.0 };
+    while write_msg(&mut &s, &pace).is_ok() {
         assert!(
             Instant::now() < deadline,
             "the stuck client was not dropped"
         );
-        match (&s).read(&mut buf) {
-            Ok(0) => break,
-            Ok(_) => {}
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) => {}
-            Err(_) => break,
-        }
+        std::thread::sleep(Duration::from_millis(50));
     }
 
     // Another client still works.
-    c.type_str(t, "echo alive$((2*2))\n");
-    c.wait_screen(t, "alive4");
+    other.type_str(other_term, "echo alive$((2*2))\n");
+    other.wait_screen(other_term, "alive4");
+
+    // The dropped client's workspace survived: a new window gets it back,
+    // terminal included.
+    let mut third = server.connect();
+    let ws = third.wait_workspace(|w| !w.tabs.is_empty());
+    assert_eq!(ws.name, stuck_workspace.name);
+    assert!(active_terms(&ws).contains(&term), "the terminal survived");
 }

@@ -180,6 +180,11 @@ impl Latest {
         self.queued_msgs.fetch_sub(1, Ordering::Relaxed);
     }
 
+    /// Forgets busy flags of terminals not in `keep`.
+    fn retain_busy(&self, keep: &[TerminalId]) {
+        self.slot.lock().busy.retain(|t, _| keep.contains(t));
+    }
+
     fn over_budget(&self) -> bool {
         self.queued_bytes.load(Ordering::Relaxed) > MAX_QUEUED_BYTES
             || self.queued_msgs.load(Ordering::Relaxed) > MAX_QUEUED_MSGS
@@ -243,6 +248,12 @@ impl Outbox {
         }
         slot.queued = true;
         self.tx.send(Outgoing::Latest).is_ok()
+    }
+
+    /// Drops waiting busy flags of terminals not in `keep` (they left the
+    /// client's workspace), so the slot cannot outgrow it.
+    pub(crate) fn retain_busy(&self, keep: &[TerminalId]) {
+        self.latest.retain_busy(keep);
     }
 
     /// Replaces the visible set (see [`Outgoing::Show`]).
@@ -401,21 +412,60 @@ mod tests {
     }
 
     #[test]
+    fn taking_a_message_makes_room_for_the_next() {
+        let (out, inbox) = outbox();
+        let big = || ServerMsg::SelectedText {
+            text: "x".repeat(1024 * 1024),
+        };
+        while out.msg(big()) {}
+        assert!(!out.msg(big()), "full");
+        let Ok(Outgoing::Msg(m)) = inbox.rx.try_recv() else {
+            panic!("a queued message");
+        };
+        inbox.latest.uncount(&m);
+        assert!(out.msg(big()), "room after the session took one");
+        while let Ok(Outgoing::Msg(m)) = inbox.rx.try_recv() {
+            inbox.latest.uncount(&m);
+        }
+        assert_eq!(inbox.latest.queued_bytes.load(Ordering::Relaxed), 0);
+        assert_eq!(inbox.latest.queued_msgs.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
     fn busy_flags_coalesce_per_terminal() {
         let (out, inbox) = outbox();
+        // Terminal 1 ends false, terminal 2 ends true.
         for i in 0..100u64 {
-            let term = i % 2 + 1;
+            let (term, busy) = if i % 2 == 0 {
+                (1, i < 98)
+            } else {
+                (2, i < 100)
+            };
             out.msg(ServerMsg::ForegroundBusy {
                 term: term.into(),
-                busy: i % 4 < 2,
+                busy,
             });
         }
         assert_eq!(inbox.rx.len(), 1);
         let mut got = Vec::new();
         inbox.latest.take_into(&mut got);
-        // i = 98 (terminal 1, 98 % 4 = 2: false), i = 99 (terminal 2: false).
         assert_eq!(got.len(), 2, "{got:?}");
         assert!(matches!(&got[0], ServerMsg::ForegroundBusy { term, busy: false } if term.0 == 1));
-        assert!(matches!(&got[1], ServerMsg::ForegroundBusy { term, busy: false } if term.0 == 2));
+        assert!(matches!(&got[1], ServerMsg::ForegroundBusy { term, busy: true } if term.0 == 2));
+    }
+
+    #[test]
+    fn busy_flags_of_departed_terminals_are_pruned() {
+        let (out, inbox) = outbox();
+        for t in 1..=3u64 {
+            out.msg(ServerMsg::ForegroundBusy {
+                term: t.into(),
+                busy: true,
+            });
+        }
+        out.retain_busy(&[TerminalId::from(2)]);
+        let mut got = Vec::new();
+        inbox.latest.take_into(&mut got);
+        assert_eq!(got.len(), 1, "{got:?}");
     }
 }

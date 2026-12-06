@@ -446,6 +446,7 @@ impl Router {
         }
         let terms = &c.terms;
         c.busy.retain(|t, _| terms.contains(t));
+        c.link.out.retain_busy(terms);
         if overflowed {
             self.drop_overflowed(w);
         }
@@ -547,10 +548,14 @@ impl Router {
         }
     }
 
-    /// Drops a client that stopped reading: closes its connection and
-    /// detaches it, so its workspace survives.
+    /// Drops a client whose queue refused a message (it stopped reading and
+    /// is over its budget, or its session already ended): closes its
+    /// connection and detaches it, so its workspace survives.
     fn drop_overflowed(&mut self, w: WindowId) {
-        tracing::warn!(window = w.get(), "client stopped reading; dropping it");
+        tracing::warn!(
+            window = w.get(),
+            "client's queue refused a message (over budget or session ended); dropping it"
+        );
         self.detach(w);
     }
 }
