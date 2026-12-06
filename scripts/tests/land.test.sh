@@ -46,8 +46,10 @@ t_new_worktree_creates_sibling_on_branch() {
 t_land_fast_forwards_main() {
   setup b; branch_with_change feat
   out="$(land)"; rc=$?; head="$(git -C "$W" rev-parse HEAD)"
+  tag="$(git -C "$R" tag --list 'pre-land-backup/*')"
   [ $rc -eq 0 ] && [ "$(git -C "$R" rev-parse main)" = "$head" ] && grep -q "land: LANDED $head" <<<"$out" \
-    && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc out=$out"
+    && [ -z "$tag" ] \
+    && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc tag=$tag out=$out"
 }
 t_land_rebases_onto_moved_main() {
   setup c; branch_with_change one src/one.rs; W1=$W
@@ -61,6 +63,7 @@ t_land_refuses_when_gate_fails() {
   setup d; branch_with_change feat; before="$(git -C "$R" rev-parse main)"; inside "$W"
   out="$(cd "$W" && JETTY_GATE='echo gate-red; exit 1' bash scripts/land.sh 2>&1)"; rc=$?
   [ $rc -eq 4 ] && [ "$(git -C "$R" rev-parse main)" = "$before" ] && grep -q "NOT LANDED" <<<"$out" \
+    && git -C "$R" show-ref --verify --quiet refs/tags/pre-land-backup/plan/feat \
     && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc out=$out"
 }
 t_docs_only_skips_gate() {
@@ -118,6 +121,11 @@ t_prepush_allows_public_history() {
   git init -q --bare "$TMP/n/remote.git"; git -C "$R" remote add origin "$TMP/n/remote.git"
   out="$(git -C "$W" push -q origin plan/q 2>&1)"; rc=$?
   [ $rc -eq 0 ] && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc out=$out"
+}
+
+t_scripts_are_committed_executable() {
+  local modes; modes="$(git -C "$HERE" ls-files -s -- scripts | awk '$1 != "100755" && ($4 ~ /\.sh$/ || $4 ~ /^scripts\/hooks\//) {print $4}')"
+  [ -z "$modes" ] && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "not 100755: $(echo $modes)"
 }
 
 for t in $(declare -F | awk '{print $3}' | grep '^t_'); do $t; done

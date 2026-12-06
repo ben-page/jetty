@@ -53,4 +53,5 @@ fi
 
 head="$(git rev-parse HEAD)"
 git -C "$primary" merge --ff-only -q "$head" >/dev/null 2>&1 || fail 5 "fast-forward of main refused (main moved or primary not clean)"
+git tag -d "pre-land-backup/$branch" >/dev/null  # landed: the recovery point is no longer needed (kept on any failure)
 echo "land: LANDED $head on main"
