@@ -149,7 +149,7 @@ These numbers are proposals; adjust them if measurement shows they're unrealisti
 - A setting controls whether new terminals open in a new tab or a new window by default.
 - Workspace switcher dropdown to the left of the tab bar (when window mode is "switcher", §7.7).
 - Split panes, resizable by dragging.
-- **Scratch terminal** (owner decision; replaces floating panes in v1): one drop-down terminal per window, Quake/Yakuake-style, toggled by a shortcut (F12), dropping over the current tab below the tab bar at ~40% height, resizable, kept running while hidden, "Promote to tab" from its context menu. Per-tab floating layers may come later.
+- **Scratch terminal** (owner decision, issue #17; replaces floating panes in v1): one drop-down terminal per window, Quake/Yakuake-style, toggled by a shortcut (F12), dropping over the current tab below the tab bar at ~40% height, resizable, kept running while hidden, "Promote to tab" from its context menu. Per-tab floating layers may come later.
 - **One client process per window** (owner decision): each OS window is its own client process and server connection; dragging a tab out opens a new client process.
 - **Menu bar:** drawn by egui (Linux now; Windows later). Native on macOS via `muda` when macOS support arrives. Menus: File, Edit, View, Workspace, Window, Help.
 - Right-click menus on tabs, terminals, and Overview rows.

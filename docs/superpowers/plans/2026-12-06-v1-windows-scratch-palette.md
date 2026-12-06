@@ -149,16 +149,16 @@ Decided: D1 one client process per window, D2 cross-window drop by claim through
 
 ## Pre-flight (before Task 1)
 
-- [ ] In `~/.cargo/registry/src/*/egui-0.38.0`, confirm:
+- [x] In `~/.cargo/registry/src/*/egui-0.38.0`, confirm:
   - `DragAndDrop::payload::<T>` is still set in the frame where the pointer is released; it is cleared in `on_end_pass`, `src/drag_and_drop.rs:54-60`;
   - `InputState::pointer` offers `any_released`, `any_down`, `latest_pos`;
   - `Context::content_rect` exists (`context.rs:3442`).
-- [ ] In `eframe-0.38.0/src/epi.rs`, confirm `Frame::request_activation_token` and `Frame::take_activation_token`. In
+- [x] In `eframe-0.38.0/src/epi.rs`, confirm `Frame::request_activation_token` and `Frame::take_activation_token`. In
   `winit-0.30.13/src/platform/startup_notify.rs:97-100`, confirm `set_activation_token_env` sets both
   `XDG_ACTIVATION_TOKEN` and `DESKTOP_STARTUP_ID`.
-- [ ] Re-run the file-size check: `wc -l crates/jetty-core/src/lifecycle.rs crates/jetty-ui/src/app.rs
+- [x] Re-run the file-size check: `wc -l crates/jetty-core/src/lifecycle.rs crates/jetty-ui/src/app.rs
   crates/jetty-server/src/router.rs`. The new code goes into the child modules named below, not into these files.
-- [ ] Record any mismatch as a ruling in this plan before acting on it.
+- [x] Record any mismatch as a ruling in this plan before acting on it.
 
 ---
 
@@ -188,10 +188,10 @@ impl Model {
 `end_one`'s workspace-removal branch and `attach_window`'s creation both switch to these helpers (behaviour unchanged;
 the existing lifecycle tests prove it).
 
-- [ ] **Step 1: Shared test support.** Move `w`, `spawned` and `first_terminal` out of `lifecycle::tests` into
+- [x] **Step 1: Shared test support.** Move `w`, `spawned` and `first_terminal` out of `lifecycle::tests` into
   `#[cfg(test)] pub(super) mod test_support` in `lifecycle.rs`. Run `cargo test -p jetty-core`: same count as before,
   Failed: 0.
-- [ ] **Step 2: Failing tests** in `windows.rs` (state: `attach_window` twice plus `new_tab`, as
+- [x] **Step 2: Failing tests** in `windows.rs` (state: `attach_window` twice plus `new_tab`, as
   `two_attaches_never_share_a_workspace` builds it):
   - `move_tab_to_new_workspace_creates_a_detached_workspace`: the source has 2 tabs. The result workspace is named `workspace-3` (lowest free), holds exactly the moved tab, and has `shown_in == None`. The source has 1 tab and the effects contain `WorkspaceChanged(source)`.
   - `moved_tab_workspace_waits_detached_for_its_window`: after the move, `attach_window(w9, now)` (the plain launch rule) returns the new workspace. Nothing is lost if the spawned window never connects.
@@ -200,10 +200,10 @@ the existing lifecycle tests prove it).
   - `moving_the_last_tab_retires_the_source`: effects contain `CloseWindow(source window)`; `workspace(source)` is `None`; the source is not in the detached list (a later `attach_window` creates a fresh workspace).
   - `move_to_same_or_unknown_workspace_is_refused`: `from == to`, an unknown `to`, or a tab of a third workspace each give no effects.
   - `attach_window_to_takes_a_detached_workspace_only`: a detached `ws` gives `Some` and is shown in `w`. Its id then never comes back from `attach_window`. A shown `ws` or an unknown id gives `None`.
-- [ ] **Step 3:** Run `cargo test -p jetty-core windows`. Expected: FAIL (methods missing).
-- [ ] **Step 4:** Implement in `windows.rs` plus the two helpers in `lifecycle.rs`.
-- [ ] **Step 5:** Run `cargo test -p jetty-core`. Expected: every old and new test passes; report the counts.
-- [ ] **Step 6:** Commit `feat(jetty-core): move tabs between workspaces; attach a named workspace`.
+- [x] **Step 3:** Run `cargo test -p jetty-core windows`. Expected: FAIL (methods missing).
+- [x] **Step 4:** Implement in `windows.rs` plus the two helpers in `lifecycle.rs`.
+- [x] **Step 5:** Run `cargo test -p jetty-core`. Expected: every old and new test passes; report the counts.
+- [x] **Step 6:** Commit `feat(jetty-core): move tabs between workspaces; attach a named workspace`.
 
 ### Task 2: Core — the scratch terminal
 
@@ -236,7 +236,7 @@ Lifecycle changes in `lifecycle.rs`:
 - `retire_if_empty` ends a remaining scratch terminal: `KillTerminal` plus a Recently closed record.
 - `quit_all` already kills every terminal.
 
-- [ ] **Step 1: Failing tests** in `scratch.rs` (state: one attached workspace; use `set_cwd` for the focused
+- [x] **Step 1: Failing tests** in `scratch.rs` (state: one attached workspace; use `set_cwd` for the focused
   terminal's folder):
   - `first_toggle_starts_a_shown_scratch_in_the_focused_terminals_folder`: effects are `SpawnTerminal { cwd: Some("/w") }` and `WorkspaceChanged`. `scratch == Some(Scratch { shown: true, .. })`, and `tabs.len()` is unchanged.
   - `first_toggle_uses_the_fallback_only_without_a_known_folder` (mirrors `split_uses_the_fallback_only_when_the_target_has_no_cwd`).
@@ -247,10 +247,10 @@ Lifecycle changes in `lifecycle.rs`:
   - `scratch_exit_clears_it_and_next_toggle_starts_fresh`: `terminal_exited(scratch)` clears `scratch`, records a session and emits `WorkspaceChanged`, not `CloseWindow`.
   - `closing_last_tab_ends_the_scratch_too`: closing the only tab while a hidden scratch runs gives `KillTerminal(scratch)`, `CloseWindow` and two Recently closed records, and leaves no terminal in the model.
   - `workspace_terminals_lists_tabs_then_scratch`.
-- [ ] **Step 2:** Run `cargo test -p jetty-core scratch`. Expected: FAIL.
-- [ ] **Step 3:** Implement.
-- [ ] **Step 4:** Run `cargo test -p jetty-core`. Expected: all pass, with counts.
-- [ ] **Step 5:** Commit `feat(jetty-core): one scratch terminal per workspace`.
+- [x] **Step 2:** Run `cargo test -p jetty-core scratch`. Expected: FAIL.
+- [x] **Step 3:** Implement.
+- [x] **Step 4:** Run `cargo test -p jetty-core`. Expected: all pass, with counts.
+- [x] **Step 5:** Commit `feat(jetty-core): one scratch terminal per workspace`.
 
 ### Task 3: Client state port and its JSON store
 
@@ -278,16 +278,16 @@ pub struct JsonClientStateStore; impl JsonClientStateStore { pub fn new(dir: &Pa
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()>; // atomic.rs: private dir, temp file, rename (moved from store.rs)
 ```
 
-- [ ] **Step 1: Failing tests:**
+- [x] **Step 1: Failing tests:**
   - core `scratch_height_is_clamped_and_sanitized`: 0.0 → 0.15, 2.0 → 0.90, NaN → 0.40, ∞ → 0.40, 0.5 → 0.5.
   - persist `client_state_round_trips`.
   - persist `missing_client_state_loads_default`.
   - persist `corrupt_client_state_is_moved_aside` (mirror the session store's quarantine test).
   - persist `loaded_height_is_clamped`: the file says 7.0, the load gives 0.90.
-- [ ] **Step 2:** Run `cargo test -p jetty-core -p jetty-persist`. Expected: FAIL.
-- [ ] **Step 3:** Implement. The session store's existing tests must still pass after `write_atomic` moves.
-- [ ] **Step 4:** Run the same command. Expected: all pass, with counts.
-- [ ] **Step 5:** Commit `feat(jetty-persist): remembered client state (scratch height)`.
+- [x] **Step 2:** Run `cargo test -p jetty-core -p jetty-persist`. Expected: FAIL.
+- [x] **Step 3:** Implement. The session store's existing tests must still pass after `write_atomic` moves.
+- [x] **Step 4:** Run the same command. Expected: all pass, with counts.
+- [x] **Step 5:** Commit `feat(jetty-persist): remembered client state (scratch height)`.
 
 ### Task 4: Protocol — attach target, window moves, scratch
 
@@ -325,18 +325,18 @@ pub enum ServerMsg { /* existing */
 pub const PROTO_VERSION: u32 = 3; // doc line: "- 3: Attach handshake, tab moves between windows, scratch terminal."
 ```
 
-- [ ] **Step 1: Failing tests:**
+- [x] **Step 1: Failing tests:**
   - golden `proto_version_is_3` (replaces `proto_version_is_2`).
   - golden `client_messages_are_pinned` and `server_messages_are_pinned` gain `Attach { to: AttachTo::Workspace(7) }`, `ClaimDroppedTab { tab: 5, index: Some(2) }`, `OpenWindow { workspace: 7 }`, and a `Workspace` view with `scratch: Some(ScratchView { term: 9, shown: true })`. Write the expected bytes after reading the postcard output once, then check them by hand against variant indices: `Attach` is `ClientMsg` index 22, `OpenWindow` is `ServerMsg` index 9 (verify before acting by counting the enum).
   - `messages.rs` round-trip lists include every new variant.
   - `external_construction.rs` builds `ScratchView`, `WorkspaceView { scratch }` and `AttachTo::Workspace` from outside the crate.
   - caps `validate_accepts_new_messages`: each new client message passes `validate_client_msg`.
-- [ ] **Step 2:** Run `cargo test -p jetty-protocol`. Expected: FAIL.
-- [ ] **Step 3:** Implement. `validate_client_msg` falls through for the new variants; there is nothing to cap: index
+- [x] **Step 2:** Run `cargo test -p jetty-protocol`. Expected: FAIL.
+- [x] **Step 3:** Implement. `validate_client_msg` falls through for the new variants; there is nothing to cap: index
   and ids are fixed-size, and the server clamps `index`.
-- [ ] **Step 4:** Run `cargo test --workspace`. Expected: all pass. The server and UI still build: their `match`es have
+- [x] **Step 4:** Run `cargo test --workspace`. Expected: all pass. The server and UI still build: their `match`es have
   wildcard arms, and `WorkspaceView` is built through `Default`.
-- [ ] **Step 5:** Commit `feat(jetty-protocol): attach target, tab moves between windows, scratch terminal (proto 3)`.
+- [x] **Step 5:** Commit `feat(jetty-protocol): attach target, tab moves between windows, scratch terminal (proto 3)`.
 
 ### Task 5: The `Attach` handshake, server and every client
 
@@ -363,18 +363,18 @@ pub const PROTO_VERSION: u32 = 3; // doc line: "- 3: Attach handshake, tab moves
   ```
 - Router rule: `AttachTo::Workspace(id)` with `attach_window_to == None` gives `close_window(w)` (`WindowClosed`, then the connection ends). The client already exits on `ConnState::Closed`. `restart()` after a lost server always reconnects with `AttachTo::Default`: the old server's ids mean nothing.
 
-- [ ] **Step 1: Failing tests:**
+- [x] **Step 1: Failing tests:**
   - security `client_that_never_sends_attach_does_not_block_others`: a raw stream sends `Hello` only, and a second client still attaches within `LIVENESS` (mirror `silent_client_does_not_block_others`).
   - security `first_message_after_hello_must_be_attach`: `Hello` then `QuitAll` gets no workspace, the connection ends, and the server keeps running for a normal client.
   - ui conn `attach_follows_hello`: `sent[0]` is `Hello`, `sent[1] == Attach { to }`.
   - client main `parses_attach_workspace`: `["--attach-workspace", "7"]` → `AttachTo::Workspace(7)`; a missing, non-numeric or 0 value is an error.
   - Server `attach_to_a_named_workspace_shows_it`, in a new `tests/windows.rs` that Task 6 extends. Clients A and B attach. B detaches, then C connects with `AttachTo::Workspace(<B's view id>)`. C sees B's tabs, A still shows its own, and a later default launch does not get B's workspace.
-- [ ] **Step 2:** Run `cargo test -p jetty-server --test security --test windows` and `cargo test -p jetty-ui conn`.
+- [x] **Step 2:** Run `cargo test -p jetty-server --test security --test windows` and `cargo test -p jetty-ui conn`.
   Expected: FAIL.
-- [ ] **Step 3:** Implement.
-- [ ] **Step 4:** Run `cargo test --workspace`. Expected: every existing server test still passes, now through the
+- [x] **Step 3:** Implement.
+- [x] **Step 4:** Run `cargo test --workspace`. Expected: every existing server test still passes, now through the
   updated harness, with counts.
-- [ ] **Step 5:** Commit `feat(jetty-server): attach target in the handshake; clients send Attach`.
+- [x] **Step 5:** Commit `feat(jetty-server): attach target in the handshake; clients send Attach`.
 
 ### Task 6: Server — move tabs between windows
 
@@ -402,7 +402,7 @@ pub const PROTO_VERSION: u32 = 3; // doc line: "- 3: Attach handshake, tab moves
   - `ClientGone(from)` (or `Detach`) clears a pending drop from that window.
 - Test harness: `TestClient` records `pub opened: Vec<u64>` (from `OpenWindow`) and `pub offers: Vec<u64>` (from `TabDropOffered`).
 
-- [ ] **Step 1: Failing tests** in `tests/windows.rs` (state: `attach` from `common`, plus `NewTab` until the workspace
+- [x] **Step 1: Failing tests** in `tests/windows.rs` (state: `attach` from `common`, plus `NewTab` until the workspace
   view shows 2 tabs, as `new_tab_split_close_reflected_in_workspace_view` does):
   - `move_tab_to_new_window_sends_open_window`: A's view drops to 1 tab. `opened == [ws]`. A client connecting with `AttachTo::Workspace(ws)` sees the moved tab, and typing into it echoes (`wait_screen`).
   - `move_only_tab_to_new_window_is_refused`: no `OpenWindow`, and the view is unchanged after `drain_quiet`.
@@ -420,11 +420,11 @@ pub const PROTO_VERSION: u32 = 3; // doc line: "- 3: Attach handshake, tab moves
   - `source_leaving_cancels_the_drop`: A drops, then disconnects. B's claim does nothing, and the tab stays in A's (detached) workspace.
   - `drop_of_a_tab_from_another_workspace_is_ignored`: A sends B's tab id, and nobody gets an offer.
   - `attach_to_a_shown_workspace_is_refused`: `WindowClosed`, then EOF.
-- [ ] **Step 2:** Run `cargo test -p jetty-server --test windows`. Expected: FAIL.
-- [ ] **Step 3:** Implement.
-- [ ] **Step 4:** Run `cargo test -p jetty-server`. Expected: all pass, with counts. Run `--test windows` 20 times in a
+- [x] **Step 2:** Run `cargo test -p jetty-server --test windows`. Expected: FAIL.
+- [x] **Step 3:** Implement.
+- [x] **Step 4:** Run `cargo test -p jetty-server`. Expected: all pass, with counts. Run `--test windows` 20 times in a
   loop; 0 failures (timing-sensitive file).
-- [ ] **Step 5:** Commit `feat(jetty-server): move tabs between windows (new window, claimed drop)`.
+- [x] **Step 5:** Commit `feat(jetty-server): move tabs between windows (new window, claimed drop)`.
 
 ### Task 7: Server — the scratch terminal
 
@@ -441,7 +441,7 @@ pub const PROTO_VERSION: u32 = 3; // doc line: "- 3: Attach handshake, tab moves
   - `workspace_view` fills `scratch` from `wk.scratch`.
 - Test harness gains `pub fn scratch_of(ws: &WorkspaceView) -> Option<(u64, bool)>`.
 
-- [ ] **Step 1: Failing tests** in `tests/scratch.rs` (state: `attach`, plus `canonical_tempdir` and a `cd` typed into
+- [x] **Step 1: Failing tests** in `tests/scratch.rs` (state: `attach`, plus `canonical_tempdir` and a `cd` typed into
   the first terminal, as `folder_from_the_os_names_tabs_and_is_inherited_and_recorded` builds it):
   - `toggle_scratch_starts_it_in_the_focused_terminals_folder`: the view's `scratch` is `Some((s, true))`, and typing `pwd` into `s` shows the temp dir.
   - `scratch_is_pushed_only_while_shown`:
@@ -451,10 +451,10 @@ pub const PROTO_VERSION: u32 = 3; // doc line: "- 3: Attach handshake, tab moves
   - `promote_scratch_makes_it_a_tab_and_next_toggle_starts_fresh`.
   - `scratch_exit_clears_it_from_the_view`: type `exit` into `s`; `scratch_of == None`, and the window stays open.
   - `scratch_terminal_is_owned_by_its_window_only`: a second client's `Input` to `s` is ignored.
-- [ ] **Step 2:** Run `cargo test -p jetty-server --test scratch`. Expected: FAIL.
-- [ ] **Step 3:** Implement.
-- [ ] **Step 4:** Run `cargo test -p jetty-server`. Expected: all pass, with counts.
-- [ ] **Step 5:** Commit `feat(jetty-server): scratch terminal toggle, visibility and promotion`.
+- [x] **Step 2:** Run `cargo test -p jetty-server --test scratch`. Expected: FAIL.
+- [x] **Step 3:** Implement.
+- [x] **Step 4:** Run `cargo test -p jetty-server`. Expected: all pass, with counts.
+- [x] **Step 5:** Commit `feat(jetty-server): scratch terminal toggle, visibility and promotion`.
 
 ### Task 8: Config — new actions
 
@@ -473,15 +473,15 @@ pub const PROTO_VERSION: u32 = 3; // doc line: "- 3: Attach handshake, tab moves
 
 An action without a default chord can still be bound through `[keys]` (`bindings` already appends it).
 
-- [ ] **Step 1: Failing tests:**
+- [x] **Step 1: Failing tests:**
   - `default_bindings_match_spec` gains the two chords; `Action::ALL.len() == 24`.
   - `override_replaces_and_conflicts_rejected` expects 20 default bindings.
   - New `unbound_actions_can_be_bound`: `move_tab_to_new_window = "ctrl+shift+l"` resolves, and `toggle_scratch = "ctrl+shift+t"` conflicts with `new_tab`.
-- [ ] **Step 2:** Run `cargo test -p jetty-config`. Expected: FAIL.
-- [ ] **Step 3:** Implement.
-- [ ] **Step 4:** Run `cargo test --workspace`. Expected: all pass. `jetty-ui`'s `run_action` ignores the new actions
+- [x] **Step 2:** Run `cargo test -p jetty-config`. Expected: FAIL.
+- [x] **Step 3:** Implement.
+- [x] **Step 4:** Run `cargo test --workspace`. Expected: all pass. `jetty-ui`'s `run_action` ignores the new actions
   through its `_` arm until Tasks 9–11.
-- [ ] **Step 5:** Commit `feat(jetty-config): palette, scratch and window actions`.
+- [x] **Step 5:** Commit `feat(jetty-config): palette, scratch and window actions`.
 
 ### Task 9: UI — the command palette
 
@@ -545,7 +545,7 @@ pub struct AppOptions { /* … */ pub palette_sources: Vec<Box<dyn PaletteSource
   - `CloseWindow` → `Command::CloseWindow`;
   - `QuitAll` → `Command::QuitAll`.
 
-- [ ] **Step 1: Failing tests** (pure, in `palette.rs`):
+- [x] **Step 1: Failing tests** (pure, in `palette.rs`):
   - `action_entries_list_every_action_with_its_shortcut`: the count equals `Action::ALL.len()`. NewTab → "Ctrl+Shift+T", ToggleScratch → "F12", MoveTabToNewWindow → `None`.
   - `action_labels_cover_every_action`: for each action, `action_label(a) != a.name()` and the label is non-empty.
   - `empty_query_lists_everything_in_order`.
@@ -557,12 +557,12 @@ pub struct AppOptions { /* … */ pub palette_sources: Vec<Box<dyn PaletteSource
   - `selection_moves_clamps_and_resets_on_new_query`.
   - `odd_queries_do_not_panic`: "é", "日本", "   ", a 10,000-char query, and "\u{0}".
   - `registered_sources_follow_the_actions`: a test `PaletteSource` adding "Profile: fish" puts it after every action entry, and it is found by "fish".
-- [ ] **Step 2:** Run `cargo test -p jetty-ui palette`. Expected: FAIL.
-- [ ] **Step 3:** Implement `palette.rs`, the app glue and the menu item.
-- [ ] **Step 4:** Run `cargo test --workspace`. Expected: all pass, with counts.
-- [ ] **Step 5: GUI check:** `jetty --debug-action command_palette --screenshot "$TMPDIR/palette.png" 1500` shows
+- [x] **Step 2:** Run `cargo test -p jetty-ui palette`. Expected: FAIL.
+- [x] **Step 3:** Implement `palette.rs`, the app glue and the menu item.
+- [x] **Step 4:** Run `cargo test --workspace`. Expected: all pass, with counts.
+- [x] **Step 5: GUI check:** `jetty --debug-action command_palette --screenshot "$TMPDIR/palette.png" 1500` shows
   the palette with shortcuts. Read the PNG.
-- [ ] **Step 6:** Commit `feat(jetty-ui): command palette with registrable sources`.
+- [x] **Step 6:** Commit `feat(jetty-ui): command palette with registrable sources`.
 
 ### Task 10: UI — the drop-down scratch terminal
 
@@ -596,7 +596,7 @@ pub struct AppOptions { /* … */ pub palette_sources: Vec<Box<dyn PaletteSource
   - **Session:** `set_workspace`'s `live` set includes the scratch terminal, so its `TermView` survives views.
   - **Actions:** `ToggleScratch` sends `ToggleScratch`. `PromoteScratch` sends `PromoteScratch` when a scratch exists.
 
-- [ ] **Step 1: Failing tests** (pure, `scratch.rs`):
+- [x] **Step 1: Failing tests** (pure, `scratch.rs`):
   - `scratch_rect_is_top_anchored_and_clamped`: area 0,40 to 800×600 at 0.4 gives the top 240 pt; 0.05 is clamped to 0.15 and 1.0 to 0.90.
   - `tiny_window_keeps_two_rows`: area height 30 pt with 16 pt cells gives height ≥ 32 pt capped at the area (never beyond it).
   - `drag_maps_pointer_to_fraction_and_clamps`: pointer above the area gives 0.15, below gives 0.90, NaN gives 0.40.
@@ -606,17 +606,17 @@ pub struct AppOptions { /* … */ pub palette_sources: Vec<Box<dyn PaletteSource
     - hidden gives the pane even if the stale flag is set;
     - no scratch gives the pane;
     - no pane and no scratch gives `None`.
-- [ ] **Step 2:** Run `cargo test -p jetty-ui scratch`. Expected: FAIL.
-- [ ] **Step 3:** Implement the pure module, then the app glue, menus and the client wiring.
-- [ ] **Step 4:** Run `cargo test --workspace`. Expected: all pass, with counts.
-- [ ] **Step 5: GUI check (X11 and Wayland):**
+- [x] **Step 2:** Run `cargo test -p jetty-ui scratch`. Expected: FAIL.
+- [x] **Step 3:** Implement the pure module, then the app glue, menus and the client wiring.
+- [x] **Step 4:** Run `cargo test --workspace`. Expected: all pass, with counts.
+- [x] **Step 5: GUI check (X11 and Wayland):**
   - `jetty --debug-action toggle_scratch --screenshot "$TMPDIR/scratch.png" 2000` shows the scratch over the top 40% with the tab bar visible. Read the PNG.
   - By hand:
     - type into the scratch, press F12 twice, and the text is still there;
     - drag the edge, restart `jetty`, and the height is remembered;
     - "Promote to Tab" adds a tab, and F12 then starts a fresh shell;
     - close the window, relaunch, and the hidden scratch is still running.
-- [ ] **Step 6:** Commit `feat(jetty-ui): drop-down scratch terminal`.
+- [x] **Step 6:** Commit `feat(jetty-ui): drop-down scratch terminal`.
 
 ### Task 11: UI — open, drag out and drop tabs across windows
 
@@ -667,7 +667,7 @@ pub struct AppOptions { /* … */ pub palette_sources: Vec<Box<dyn PaletteSource
   - A `claim` result sends `ClaimDroppedTab { tab, index: insert_index(tab_rects, pos) }`, and the window requests focus (`ViewportCommand::Focus`; compositors may refuse).
 - **Actions and menus:** `MoveTabToNewWindow` resolves the active tab's id and sends it, only when the workspace has more than one tab.
 
-- [ ] **Step 1: Failing tests** (pure, `tab_drag.rs`; time comes in as `Instant` arguments, no sleeps):
+- [x] **Step 1: Failing tests** (pure, `tab_drag.rs`; time comes in as `Instant` arguments, no sleeps):
   - `release_outside_the_window_is_a_drag_out`.
   - `release_on_the_tab_bar_is_a_reorder`.
   - `release_inside_off_the_bar_cancels`.
@@ -680,10 +680,10 @@ pub struct AppOptions { /* … */ pub palette_sources: Vec<Box<dyn PaletteSource
   - `claims_once`.
   - `insert_index_from_tab_rects`: left half of tab 2 gives `Some(2)`, right half gives `Some(3)`, below the bar gives `None`.
   - `open_window_failure_shows_a_notice`: logic-level, with an `OpenWindow` that returns an error. Factor the launch step into `fn launch(open: &OpenWindow, l: WindowLaunch) -> Option<String>` (the notice text) and test that.
-- [ ] **Step 2:** Run `cargo test -p jetty-ui tab_drag`. Expected: FAIL.
-- [ ] **Step 3:** Implement the pure module, then the app glue, menus and `open_window`.
-- [ ] **Step 4:** Run `cargo test --workspace`. Expected: all pass, with counts.
-- [ ] **Step 5: GUI check (KWin Wayland, plus X11; GNOME if available):**
+- [x] **Step 2:** Run `cargo test -p jetty-ui tab_drag`. Expected: FAIL.
+- [x] **Step 3:** Implement the pure module, then the app glue, menus and `open_window`.
+- [x] **Step 4:** Run `cargo test --workspace`. Expected: all pass, with counts.
+- [x] **Step 5: GUI check (KWin Wayland, plus X11; GNOME if available):**
   - With `JETTY_LOG=debug`, log the event sequence of a release outside the window (positions, `PointerGone`) and the delay until the other window sees the pointer.
   - Adjust the timing constants if the delay exceeds `ENTER_SLACK`, and record the numbers in this plan.
   - By hand:
@@ -692,26 +692,26 @@ pub struct AppOptions { /* … */ pub palette_sources: Vec<Box<dyn PaletteSource
     - drag the only tab onto another window, and the source closes;
     - drag the only tab to the desktop, and nothing happens;
     - "Move Tab to New Window" works from the menu and from the palette.
-- [ ] **Step 6:** Commit `feat(jetty-ui): open, drag out and drop tabs across windows`.
+- [x] **Step 6:** Commit `feat(jetty-ui): open, drag out and drop tabs across windows`.
 
 ### Task 12: Closing — ADR, spec notes, gates, tracker
 
 **Files:** create `docs/adr/NNNN-one-client-process-per-window.md` (next free number at merge); modify
 `docs/superpowers/specs/2026-12-04-agent-terminal-design.md` and this plan.
 
-- [ ] **Step 1:** Rebase onto `main` (`scripts/land.sh` does it at landing; do it now to test). Look for parallel plans
+- [x] **Step 1:** Rebase onto `main` (`scripts/land.sh` does it at landing; do it now to test). Look for parallel plans
   that touched the ⚠ files. Re-read each file both sides changed, renumber `PROTO_VERSION` if needed, and regenerate the
   golden bytes.
-- [ ] **Step 2:** Write the ADR (template `0000-template.md`).
+- [x] **Step 2:** Write the ADR (template `0000-template.md`).
   - Context: §5 and §7.1 of the spec, and decision 1's evidence.
   - Decision: one process per window; the `Attach` handshake; the drop claim through the server, with its constants.
   - Alternatives: egui multi-viewport in one process; geometric hit-testing.
   - Consequences: memory per window (with the Step 4 numbers); the tray and Overview need their own owner process.
-- [ ] **Step 3:** Amend the parent spec, only after the owner confirmed decisions 1 and 5:
+- [x] **Step 3:** Amend the parent spec, only after the owner confirmed decisions 1 and 5:
   - §5 diagram caption: "GUI client (one process per window)";
   - §5.1 Tab and Terminal rows: "floating terminals" → "scratch terminal (one per window)";
   - §7.1: "Floating panes over the terminal" → "a drop-down scratch terminal per window (issue #17)".
-- [ ] **Step 4:** Gates:
+- [x] **Step 4:** Gates:
   - `bash scripts/check.sh`: report the passed and failed counts.
   - Memory: RSS of one idle window and of two windows, from `ps -o rss`; each client stays under 100 MB.
   - Latency: `scripts/perf-latency.sh` with a Jetty preset, or NOT MEASURED citing #3.
@@ -721,6 +721,53 @@ pub struct AppOptions { /* … */ pub palette_sources: Vec<Box<dyn PaletteSource
   - scratch slide animation (if decision 5 stands);
   - "New Window" and the window-mode setting (git and workspaces plan);
   - window placement on X11.
-- [ ] **Step 6:** Write the rulings ledger into this plan.
+- [x] **Step 6:** Write the rulings ledger into this plan.
 - [ ] **Step 7:** Commit `docs: ADR one client process per window; spec notes for the scratch terminal`. Land with
   `scripts/land.sh`.
+
+## Rulings and deviations
+
+Branch `plan/v1-windows-scratch-palette`, based on `main` 4aa537f (no rebase needed: `main` has not moved). `PROTO_VERSION` is 3. ADR: `docs/adr/0014-one-client-process-per-window.md`.
+
+### Rulings
+
+| # | Ruling | Why | Cost if wrong |
+|---|---|---|---|
+| R1 | `attach_to_a_shown_workspace_is_refused` is written in Task 5, not Task 6. | The router rule lands in Task 5; a check must fail once before it is trusted. | None; the test moved one task earlier. |
+| R2 | Task 12 Step 3 only checked the spec amendments made in 4aa537f (§5 diagram, §5.1, §7.1), and added "issue #17" to §7.1. | The plan header says Task 12 only checks them. | A wording tweak. |
+| R3 | Task 3 extracted the inline atomic write of `JsonStore::save` into `atomic::write_atomic` (behaviour unchanged). | The plan says "moved", but the code was inline. | None. |
+| R4 | Dragging a window's only tab into another window retires the source workspace and ends its scratch (killed, recorded in Recently closed). | Same as closing the last tab (decision 5). | A hidden scratch shell ends on that drag; its session can be reopened. |
+| R5 | A `DropTabOutside` that replaces another window's pending drop drops the old one silently: the old source keeps its tab and no window opens. | The brief says "replaces any pending drop"; one user cannot release two drags within 300 ms. | In a near-impossible race a drag-out opens no window; the tab is never lost. |
+| R6 | Every GUI check runs isolated (temporary `XDG_*` dirs, absolute `WAYLAND_DISPLAY`, this branch's binaries). | The owner's live server is on the default socket and this branch speaks protocol 3. | None. |
+| R7 | Typing "scratch" in the palette ranks Promote Scratch to Tab above Toggle Scratch Terminal. | The plan's scoring is explicit (equal score, shorter label wins); "toggle_scratch" finds Toggle first. | "scratch" + Enter promotes (a no-op with no scratch) instead of toggling. |
+| R8 | `tiny_window_keeps_two_rows` is split into a 200 pt case and a 30 pt case; in the 30 pt area the cap wins. | The plan text contradicts itself (at least 32 pt in a 30 pt area); "never beyond it" is explicit. | None. |
+| R9 | `tab_bar` takes a caller-owned `&mut Vec<egui::Rect>` (cleared and refilled, capacity kept); `TabBarResponse` has no `tab_rects`. | Standards §1.4 (no per-frame allocation) binds; the plan's interface is only an argument. | One signature differs from the plan; the agent-subsystem plan, which also edits `tabs.rs`, rebases onto it. |
+
+### Deviations from the plan's text
+
+- Task 5 added a handshake deadline over the whole `Attach` handshake (a drip-fed `Attach` is dropped at the deadline) and the test `attach_dripped_past_the_deadline_is_dropped`.
+- Task 3 put the shared `io_err` and quarantine helpers in `atomic.rs` as well.
+- Task 6 changed the test client so it ignores a `Pace` write error after the server closes (the refused-attach test flaked 4/40 with `BrokenPipe`).
+- Task 9 added `visible_shows_at_most_twelve_rows_around_the_selection` and made `chord_matches` `pub(crate)`.
+- Task 10 made the menus' Close Pane, Paste and Select All follow the key target, added `scratch_focus_follows_visibility`, and keeps scratch focus client-only (no `Focus` message).
+- Task 11 cancels a recorded pointer entry when a button is pressed inside the window, and a drop past a row's end or in a gap inserts after that row's last tab.
+
+### Gate results
+
+- `bash scripts/check.sh` at the Task 12 head: fmt ok, clippy ok, `cargo test --workspace` Passed 496, Failed 0 (5 ignored), `cargo deny check` ok. The first run failed once on the known flake `jetty-server socket::tests::stale_socket_is_replaced` (`socket.rs` is untouched by this branch); the rerun passed.
+- Memory (release build, X11, isolated, idle shell plus a hidden scratch per window, RSS): one window 96.8 MB; two windows 96.9 MB and 96.9 MB; server 5.8 MB. Under 100 MB, narrowly. A debug build measures about 126 MB per client.
+- Idle CPU over 30 s: client 0-2 ticks (0.0-0.1%), server 0 ticks, for one and for two windows.
+- Latency: NOT MEASURED. `latency-probe` has presets `alacritty` and `spike` only, no Jetty preset (issue #3).
+
+### NOT RUN / NOT MEASURED
+
+- Every GUI check on Wayland: an isolated Wayland run hangs, with this branch's binary and with the installed release (environmental). X11 checks ran.
+- Task 10 by-hand steps (drag the scratch's edge, F12 with focus in the scratch, promote) and Task 11 by-hand steps (drag a tab out, drop on another window, focus of the new window): need the owner on KWin Wayland.
+- Drop timing (`DROP_CLAIM_WINDOW`, `OFFER_TTL`, `ENTER_SLACK`, `TOKEN_WAIT`): the constants are the plan's values, not tuned.
+- Frame rate with several vsynced windows, and the start time of a new window process.
+
+### Questions for the owner
+
+1. R5: a replaced pending drop is dropped silently (the old tab stays, no window). Acceptable?
+2. R7: should "scratch" rank Toggle Scratch Terminal first (needs a different tie-break than the plan's)?
+3. New Tab's folder and the window title follow the pane while the scratch has the keyboard. Should they follow the tab's pane instead?
