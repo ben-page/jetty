@@ -1,10 +1,12 @@
 //! Deterministic fakes for the probe's ports.
 //!
 //! A [`FakeScreen`] is shared (`Rc<RefCell>`) between a [`FakeSource`] and a
-//! [`FakeKeyboard`]. Every visible tap toggles (XORs) the pixels of a spot, so
-//! a `Dot` draws it and the following `Backspace` erases it, and queues the
-//! resulting frame stamped `t0 + delay`. Nothing ever sleeps: `next_frame`
-//! returns a queued frame at once, or `Ok(None)` at once (a simulated timeout).
+//! [`FakeKeyboard`]. Every visible tap schedules a change, a toggle (XOR) of
+//! a spot's pixels stamped `t0 + delay`, so a `Dot` draws the spot and the
+//! following `Backspace` erases it. Like a real source, [`FakeSource`] delivers
+//! changes in order and only once they have "arrived": a change stamped later
+//! than `now + timeout` stays queued and `next_frame` returns `Ok(None)`.
+//! Nothing ever sleeps; every call returns at once.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -25,42 +27,69 @@ pub const NOISE: Region = Region {
     w: 1,
     h: 1,
 };
-/// How long after a tap the noise frame is stamped (before any real change).
+/// How long after a tap the tap-triggered noise change is stamped.
 const NOISE_AT: Duration = Duration::from_millis(1);
+/// Tick frames a single test may consume before the fake assumes the probe
+/// is polling forever and panics (so a bug fails instead of hanging).
+const MAX_TICKS: usize = 10_000;
+
+/// A scheduled toggle of `region`, arriving at `at`.
+struct Change {
+    at: Instant,
+    region: Region,
+}
 
 /// The simulated screen plus a log of every key typed.
 pub struct FakeScreen {
     /// Pair `k` (the `k`-th `Dot` and the `Backspace` after it) toggles `spots[k % len]`.
     pub spots: Vec<Region>,
-    /// Tap-to-frame delay; `None` means no tap ever shows.
+    /// Tap-to-change delay; `None` means no tap ever shows.
     pub delay: Option<Duration>,
+    /// `(tap index, delay)`: that tap uses this delay instead of `delay`.
+    pub slow_taps: Vec<(usize, Duration)>,
+    /// `(tap index, lag)`: that tap reports a `t0` backdated by `lag`, as if
+    /// the probe thread stalled for `lag` right after typing.
+    pub lagged_taps: Vec<(usize, Duration)>,
     /// Every `n`-th tap (1-based) has no visible effect.
     pub drop_every: Option<usize>,
-    /// If set, each tap first queues a frame with only the noise pixel toggled.
+    /// Tap-triggered noise: each tap first schedules a toggle of [`NOISE`].
     pub noise: bool,
+    /// Timer-driven noise, independent of typing: every source call first
+    /// toggles [`NOISE`], and `next_frame` returns that frame at once. Tick
+    /// frames are stamped with the latest tap's `t0`, so the fake's clock
+    /// never advances: a source flooding frames forever.
+    pub ticking: bool,
     /// Every key tapped, in order.
     pub log: Vec<Key>,
     shown: Frame,
-    pending: VecDeque<Frame>,
+    pending: VecDeque<Change>,
+    last_t0: Instant,
+    ticks: usize,
 }
 
 impl FakeScreen {
     /// A blank screen where every pair toggles `spot` after `delay`.
     pub fn new(spot: Region, delay: Option<Duration>) -> Self {
+        let now = Instant::now();
         Self {
             spots: vec![spot],
             delay,
+            slow_taps: Vec::new(),
+            lagged_taps: Vec::new(),
             drop_every: None,
             noise: false,
+            ticking: false,
             log: Vec::new(),
             shown: Frame {
                 width: WIDTH,
                 height: HEIGHT,
                 stride: WIDTH * 4,
                 data: vec![0; (WIDTH * 4 * HEIGHT) as usize],
-                captured_at: Instant::now(),
+                captured_at: now,
             },
             pending: VecDeque::new(),
+            last_t0: now,
+            ticks: 0,
         }
     }
 
@@ -86,29 +115,57 @@ impl FakeScreen {
         }
     }
 
-    fn queue(&mut self, captured_at: Instant) {
+    fn snapshot(&self, captured_at: Instant) -> Frame {
         let mut frame = self.shown.clone();
         frame.captured_at = captured_at;
-        self.pending.push_back(frame);
+        frame
     }
 
-    fn tap(&mut self, key: Key, t0: Instant) {
+    /// Toggles the noise pixel if ticking; returns the tick frame.
+    fn tick(&mut self) -> Option<Frame> {
+        if !self.ticking {
+            return None;
+        }
+        self.ticks += 1;
+        assert!(self.ticks <= MAX_TICKS, "probe polled the source forever");
+        self.toggle(NOISE);
+        Some(self.snapshot(self.last_t0))
+    }
+
+    fn lookup(list: &[(usize, Duration)], index: usize) -> Option<Duration> {
+        list.iter().find(|(i, _)| *i == index).map(|(_, d)| *d)
+    }
+
+    fn tap(&mut self, key: Key) -> Instant {
         let index = self.log.len();
         self.log.push(key);
-        let Some(delay) = self.delay else { return };
+        let now = Instant::now();
+        let t0 = match Self::lookup(&self.lagged_taps, index) {
+            Some(lag) => now.checked_sub(lag).expect("lag fits before boot"),
+            None => now,
+        };
+        self.last_t0 = t0;
+        let Some(delay) = Self::lookup(&self.slow_taps, index).or(self.delay) else {
+            return t0;
+        };
         if self
             .drop_every
             .is_some_and(|n| (index + 1).is_multiple_of(n))
         {
-            return;
+            return t0;
         }
         if self.noise {
-            self.toggle(NOISE);
-            self.queue(t0 + NOISE_AT);
+            self.pending.push_back(Change {
+                at: t0 + NOISE_AT,
+                region: NOISE,
+            });
         }
         let spot = self.spots[(index / 2) % self.spots.len()];
-        self.toggle(spot);
-        self.queue(t0 + delay);
+        self.pending.push_back(Change {
+            at: t0 + delay,
+            region: spot,
+        });
+        t0
     }
 }
 
@@ -118,14 +175,30 @@ pub struct FakeSource {
 }
 
 impl FrameSource for FakeSource {
-    fn next_frame(&mut self, _timeout: Duration) -> Result<Option<Frame>, ProbeError> {
-        Ok(self.screen.borrow_mut().pending.pop_front())
+    fn next_frame(&mut self, timeout: Duration) -> Result<Option<Frame>, ProbeError> {
+        let mut screen = self.screen.borrow_mut();
+        if let Some(frame) = screen.tick() {
+            return Ok(Some(frame));
+        }
+        let arrived_by = Instant::now() + timeout;
+        match screen.pending.front() {
+            Some(change) if change.at <= arrived_by => {}
+            _ => return Ok(None),
+        }
+        let Some(change) = screen.pending.pop_front() else {
+            return Ok(None);
+        };
+        screen.toggle(change.region);
+        Ok(Some(screen.snapshot(change.at)))
     }
 
     fn current(&mut self, _timeout: Duration) -> Result<Frame, ProbeError> {
         let mut screen = self.screen.borrow_mut();
-        screen.pending.clear();
-        Ok(screen.shown.clone())
+        screen.tick();
+        while let Some(change) = screen.pending.pop_front() {
+            screen.toggle(change.region);
+        }
+        Ok(screen.snapshot(Instant::now()))
     }
 }
 
@@ -136,8 +209,6 @@ pub struct FakeKeyboard {
 
 impl Keyboard for FakeKeyboard {
     fn tap(&mut self, key: Key) -> Result<Instant, ProbeError> {
-        let t0 = Instant::now();
-        self.screen.borrow_mut().tap(key, t0);
-        Ok(t0)
+        Ok(self.screen.borrow_mut().tap(key))
     }
 }

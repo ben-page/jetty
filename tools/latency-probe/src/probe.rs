@@ -150,12 +150,21 @@ impl<S: FrameSource, K: Keyboard> Probe<'_, S, K> {
     /// that differs, records the changed box, then types Backspace and drains
     /// frames for `settle`. The result is the union of the boxes.
     ///
+    /// Then comes a quiet check: without typing, it takes the current frame
+    /// and watches frames for `settle`. If anything inside the region changes,
+    /// the region isn't (only) the typed text. It could be a spinner, progress
+    /// bar or clock that changed first in every round and so produced stable,
+    /// overlapping boxes. Changes elsewhere on screen are ignored, so an
+    /// animated desktop panel can't fail calibration. A change that happens
+    /// only in step with typing can't be told apart from the typed text.
+    ///
     /// Safety: if a round sees no change, nothing more is typed (not even
     /// Backspace), since the `.` may have gone to an unknown window.
     ///
     /// # Errors
     /// - [`ProbeError::NothingChanged`] if a round saw no change.
-    /// - [`ProbeError::UnstableRegion`] if two rounds' boxes don't overlap.
+    /// - [`ProbeError::UnstableRegion`] if two rounds' boxes don't overlap, or
+    ///   if the region changed during the quiet check.
     /// - [`ProbeError::RegionTooLarge`] if the union covers more than
     ///   `max_region_fraction` of the screen.
     /// - [`ProbeError::Cancelled`] if the cancel flag was set before a round.
@@ -199,7 +208,30 @@ impl<S: FrameSource, K: Keyboard> Probe<'_, S, K> {
         if fraction > self.config.max_region_fraction {
             return Err(ProbeError::RegionTooLarge(fraction * 100.0));
         }
+        if self.changes_without_typing(union)? {
+            return Err(ProbeError::UnstableRegion);
+        }
         Ok(union)
+    }
+
+    /// Quiet check: true if `region` changes within `settle` while nothing is
+    /// typed. Polls at least once, so even a zero `settle` looks at the frame
+    /// that is queued.
+    fn changes_without_typing(&mut self, region: Region) -> Result<bool, ProbeError> {
+        let reference = self.source.current(self.config.timeout)?;
+        let deadline = Instant::now() + self.config.settle;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let Some(frame) = self.source.next_frame(remaining)? else {
+                return Ok(false);
+            };
+            if region_differs(&reference, &frame, region) {
+                return Ok(true);
+            }
+            if Instant::now() >= deadline {
+                return Ok(false);
+            }
+        }
     }
 
     /// Alternates Dot/Backspace; returns one entry per sample (None = timeout).
@@ -229,15 +261,11 @@ impl<S: FrameSource, K: Keyboard> Probe<'_, S, K> {
             let key = if i % 2 == 0 { Key::Dot } else { Key::Backspace };
             let before = self.source.current(self.config.timeout)?;
             let t0 = self.keyboard.tap(key)?;
-            let arrived = self.wait_for(t0, |f| {
-                region_differs(&before, f, region).then_some(f.captured_at)
+            let latency = self.wait_for(t0, |f| {
+                region_differs(&before, f, region)
+                    .then(|| f.captured_at.saturating_duration_since(t0))
             })?;
-            let timeout = self.config.timeout;
-            samples.push(
-                arrived
-                    .map(|at| at.saturating_duration_since(t0))
-                    .filter(|latency| *latency <= timeout),
-            );
+            samples.push(latency);
         }
         Ok(samples)
     }
@@ -260,8 +288,12 @@ impl<S: FrameSource, K: Keyboard> Probe<'_, S, K> {
     /// Feeds frames to `matches` until it returns `Some`, or until `timeout`
     /// (measured from `t0`) has passed, giving `None`.
     ///
-    /// At least one `next_frame` call is made, so a frame already queued is
-    /// still seen if this thread was descheduled past the deadline.
+    /// The deadline has passed when the source has nothing more within the
+    /// remaining time, when a frame is stamped after it (so a late change is
+    /// never measured as a latency above `timeout`), or when the wall clock
+    /// passes it after a non-matching frame (so a flood of frames can't keep
+    /// the wait going). At least one `next_frame` call is made, so a frame
+    /// already queued is still seen if this thread stalled past the deadline.
     fn wait_for<T>(
         &mut self,
         t0: Instant,
@@ -273,6 +305,9 @@ impl<S: FrameSource, K: Keyboard> Probe<'_, S, K> {
             let Some(frame) = self.source.next_frame(remaining)? else {
                 return Ok(None);
             };
+            if frame.captured_at > deadline {
+                return Ok(None);
+            }
             if let Some(found) = matches(&frame) {
                 return Ok(Some(found));
             }
@@ -514,5 +549,90 @@ mod tests {
         assert_eq!(random_gap(fixed, fixed, &mut rng), fixed);
         // Swapped bounds are tolerated rather than panicking.
         assert!((lo..=hi).contains(&random_gap(hi, lo, &mut rng)));
+    }
+
+    #[test]
+    fn calibration_rejects_region_that_changes_without_typing() {
+        // A ticking pixel changes before every `.` shows, so each round's
+        // first diff is the ticker; only the quiet check can catch it.
+        let mut fake = FakeScreen::new(SPOT, Some(DELAY));
+        fake.ticking = true;
+        let (_screen, mut source, mut keyboard) = fake.rig();
+        let mut probe = Probe {
+            source: &mut source,
+            keyboard: &mut keyboard,
+            config: config(0),
+        };
+        assert!(matches!(probe.calibrate(), Err(ProbeError::UnstableRegion)));
+    }
+
+    #[test]
+    fn late_change_is_timeout_and_next_sample_is_fresh() {
+        // Tap 0 shows after 600 ms, past the 500 ms timeout. It must count as
+        // a timeout, and must not leak into (or block) the next samples.
+        let mut fake = FakeScreen::new(SPOT, Some(DELAY));
+        fake.slow_taps = vec![(0, Duration::from_millis(600))];
+        let (_screen, mut source, mut keyboard) = fake.rig();
+        let mut probe = Probe {
+            source: &mut source,
+            keyboard: &mut keyboard,
+            config: config(3),
+        };
+        assert_eq!(probe.config.timeout, Duration::from_millis(500));
+        let samples = probe.sample(SPOT, &mut rng()).unwrap();
+        assert_eq!(samples, [None, Some(DELAY), Some(DELAY)]);
+    }
+
+    #[test]
+    fn change_stamped_after_deadline_is_timeout() {
+        // The probe stalls 1 s after tap 0, so the 600 ms change has already
+        // arrived when it polls; its stamp is past the deadline all the same.
+        let mut fake = FakeScreen::new(SPOT, Some(DELAY));
+        fake.lagged_taps = vec![(0, Duration::from_secs(1))];
+        fake.slow_taps = vec![(0, Duration::from_millis(600))];
+        let (_screen, mut source, mut keyboard) = fake.rig();
+        let mut probe = Probe {
+            source: &mut source,
+            keyboard: &mut keyboard,
+            config: config(2),
+        };
+        let samples = probe.sample(SPOT, &mut rng()).unwrap();
+        assert_eq!(samples, [None, Some(DELAY)]);
+    }
+
+    #[test]
+    fn stalled_probe_still_measures_change_that_arrived_in_time() {
+        // The probe stalls 1 s after tapping, past its wall-clock deadline,
+        // but the change arrived at 12 ms and is already queued: the one poll
+        // made past the deadline still counts it.
+        let mut fake = FakeScreen::new(SPOT, Some(DELAY));
+        fake.lagged_taps = vec![(0, Duration::from_secs(1))];
+        let (_screen, mut source, mut keyboard) = fake.rig();
+        let mut probe = Probe {
+            source: &mut source,
+            keyboard: &mut keyboard,
+            config: config(1),
+        };
+        let samples = probe.sample(SPOT, &mut rng()).unwrap();
+        assert_eq!(samples, [Some(DELAY)]);
+    }
+
+    #[test]
+    fn endless_noise_still_times_out() {
+        // The `.` never shows, and the source floods noise frames whose
+        // stamps never pass the deadline; the wall clock must end the wait.
+        let mut fake = FakeScreen::new(SPOT, None);
+        fake.ticking = true;
+        let (_screen, mut source, mut keyboard) = fake.rig();
+        let mut probe = Probe {
+            source: &mut source,
+            keyboard: &mut keyboard,
+            config: ProbeConfig {
+                timeout: Duration::ZERO,
+                ..config(2)
+            },
+        };
+        let samples = probe.sample(SPOT, &mut rng()).unwrap();
+        assert_eq!(samples, [None, None]);
     }
 }
