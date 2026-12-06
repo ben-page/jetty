@@ -50,6 +50,7 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 pub struct PortalCapture {
     frames: FrameQueue,
     screen_size: (u32, u32),
+    rate_hz: Option<f64>,
     quit: pw::channel::Sender<()>,
     thread: Option<JoinHandle<()>>,
     /// Keeps the portal session open; closed in `Drop`.
@@ -103,6 +104,7 @@ impl PortalCapture {
         let mut capture = Self {
             frames,
             screen_size: (0, 0),
+            rate_hz: None,
             quit,
             thread: None,
             session: Some(portal.session),
@@ -114,7 +116,7 @@ impl PortalCapture {
             spawned
                 .map_err(|e| ProbeError::Source(format!("spawning the PipeWire thread: {e}")))?,
         );
-        capture.screen_size = match ready_rx.recv_timeout(READY_TIMEOUT) {
+        let negotiated = match ready_rx.recv_timeout(READY_TIMEOUT) {
             Ok(result) => result?,
             Err(RecvTimeoutError::Timeout) => {
                 return Err(ProbeError::Source(format!(
@@ -127,6 +129,8 @@ impl PortalCapture {
                 ));
             }
         };
+        capture.screen_size = negotiated.size;
+        capture.rate_hz = negotiated.rate_hz;
         Ok(capture)
     }
 
@@ -135,6 +139,15 @@ impl PortalCapture {
     #[must_use]
     pub fn screen_size(&self) -> (u32, u32) {
         self.screen_size
+    }
+
+    /// The frame rate the compositor paces the stream by, in Hz, as first
+    /// negotiated (the `PipeWire` format's max frame rate, else its fixed
+    /// frame rate); `None` if the compositor didn't say. On `KWin` it is the
+    /// monitor's refresh rate, the rate `--refresh-hz` should match.
+    #[must_use]
+    pub fn max_framerate_hz(&self) -> Option<f64> {
+        self.rate_hz
     }
 
     /// Why the portal's new restore token could not be saved, if it couldn't.

@@ -256,6 +256,14 @@ pub fn check_target(side: Side, samples: &[Option<Duration>], refresh_hz: f64) -
     failures
 }
 
+/// True if the capture's negotiated frame rate differs from `refresh_hz` by
+/// more than 5% of `refresh_hz`: then one frame, the gate's threshold, is
+/// probably not the monitor's.
+#[must_use]
+pub fn refresh_mismatch(negotiated_hz: f64, refresh_hz: f64) -> bool {
+    (negotiated_hz - refresh_hz).abs() > 0.05 * refresh_hz
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -455,5 +463,15 @@ mod tests {
                  locked to vsync, or --refresh-hz is wrong",
             ]
         );
+    }
+
+    #[test]
+    fn refresh_mismatch_allows_five_percent() {
+        assert!(!refresh_mismatch(60.0, 60.0));
+        assert!(!refresh_mismatch(62.9, 60.0));
+        assert!(!refresh_mismatch(57.1, 60.0));
+        assert!(refresh_mismatch(120.0, 60.0));
+        assert!(refresh_mismatch(56.0, 60.0));
+        assert!(refresh_mismatch(60.0, 120.0));
     }
 }

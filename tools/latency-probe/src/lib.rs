@@ -2,10 +2,10 @@
 //!
 //! The library holds the pure measurement logic (frame diffing, statistics,
 //! sampling, and the gate's verdict in [`gate`]), the orchestration of runs
-//! and comparisons over ports ([`measure`]), and thin adapters to the OS (portal screencast, `PipeWire`,
-//! evdev, launched terminals in [`target`]). `main.rs` is the composition
-//! root that wires adapters to the logic; nothing else in the crate does I/O
-//! on its own.
+//! and comparisons over ports ([`measure`]), and thin adapters to the OS
+//! (portal screencast, `PipeWire`, evdev, launched terminals in [`target`]).
+//! `main.rs` is the composition root that wires adapters to the logic;
+//! nothing else in the crate does I/O on its own.
 
 pub mod capture;
 pub mod frame;

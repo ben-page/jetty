@@ -2,7 +2,7 @@
 //!
 //! All `PipeWire` objects are `!Send`, so they are created, used and dropped
 //! on this one thread. It talks to the rest of the crate only through
-//! channels: frames out ([`LatestSender`]), the negotiated size out once
+//! channels: frames out ([`LatestSender`]), the negotiated format out once
 //! (`ready`), and a quit signal in (a `pipewire::channel`).
 
 use std::os::fd::OwnedFd;
@@ -36,6 +36,16 @@ const FORMATS: [VideoFormat; 4] = [
 pub(super) const DMABUF_ONLY: &str =
     "compositor offered only DMA-BUF frames; shared-memory capture unavailable";
 
+/// What the format negotiation settled, sent once on `ready`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Negotiated {
+    /// Frame size in pixels.
+    pub size: (u32, u32),
+    /// The frame rate the compositor paces the stream by, if it said
+    /// ([`negotiated_rate_hz`]).
+    pub rate_hz: Option<f64>,
+}
+
 /// Everything the thread needs; all of it is `Send`.
 pub(super) struct StreamArgs {
     /// The `PipeWire` remote opened by the portal.
@@ -44,8 +54,8 @@ pub(super) struct StreamArgs {
     pub node_id: u32,
     /// Where frames (and a final error) go.
     pub frames: LatestSender,
-    /// Receives the negotiated `(width, height)` once, or the setup error.
-    pub ready: Sender<Result<(u32, u32), ProbeError>>,
+    /// Receives the negotiated format once, or the setup error.
+    pub ready: Sender<Result<Negotiated, ProbeError>>,
     /// Any message on it makes the thread quit its main loop and exit.
     pub quit: pw::channel::Receiver<()>,
 }
@@ -62,7 +72,7 @@ pub(super) fn run(args: StreamArgs) {
 struct State {
     frames: LatestSender,
     /// Taken when the format is first known (or setup fails).
-    ready: Option<Sender<Result<(u32, u32), ProbeError>>>,
+    ready: Option<Sender<Result<Negotiated, ProbeError>>>,
     /// Negotiated frame size, once known.
     size: Option<(u32, u32)>,
     /// Set after a fatal error has been sent; nothing is sent after it.
@@ -174,8 +184,25 @@ fn on_param_changed(state: &mut State, id: u32, param: Option<&Pod>) {
     }
     state.size = Some((size.width, size.height));
     if let Some(ready) = state.ready.take() {
-        let _ = ready.try_send(Ok((size.width, size.height)));
+        let _ = ready.try_send(Ok(Negotiated {
+            size: (size.width, size.height),
+            rate_hz: negotiated_rate_hz(info.framerate(), info.max_framerate()),
+        }));
     }
+}
+
+/// The rate the stream is paced by, in Hz: `max_framerate` if set, else a
+/// fixed `framerate`; `None` if neither is a positive fraction. With a
+/// variable rate (`framerate` 0/1), compositors such as `KWin` send frames on
+/// damage, at most `max_framerate` per second.
+pub(super) fn negotiated_rate_hz(
+    framerate: spa::utils::Fraction,
+    max_framerate: spa::utils::Fraction,
+) -> Option<f64> {
+    let hz = |f: spa::utils::Fraction| {
+        (f.num > 0 && f.denom > 0).then(|| f64::from(f.num) / f64::from(f.denom))
+    };
+    hz(max_framerate).or_else(|| hz(framerate))
 }
 
 fn on_process(stream: &pw::stream::Stream, state: &mut State) {
@@ -452,6 +479,24 @@ mod tests {
             fraction_range(FormatProperties::VideoMaxFramerate),
             (fraction(1000, 1), fraction(0, 1), fraction(1000, 1))
         );
+    }
+
+    #[test]
+    fn negotiated_rate_prefers_max_framerate() {
+        // KWin: variable rate (0/1), paced by maxFramerate.
+        assert_eq!(
+            negotiated_rate_hz(fraction(0, 1), fraction(120, 1)),
+            Some(120.0)
+        );
+        assert_eq!(
+            negotiated_rate_hz(fraction(60, 1), fraction(0, 1)),
+            Some(60.0)
+        );
+        let ntsc = negotiated_rate_hz(fraction(0, 1), fraction(60_000, 1001)).unwrap();
+        assert!((ntsc - 59.94).abs() < 0.01, "{ntsc}");
+        // Unset, variable or malformed: unknown.
+        assert_eq!(negotiated_rate_hz(fraction(0, 1), fraction(0, 1)), None);
+        assert_eq!(negotiated_rate_hz(fraction(0, 0), fraction(5, 0)), None);
     }
 
     #[test]

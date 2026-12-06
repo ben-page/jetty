@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use clap::{Args, Parser, Subcommand};
+use latency_probe::gate;
 use latency_probe::measure::{self, CompareOptions, MeasureOptions, Progress};
 use latency_probe::target::{PRESETS, Target};
 use latency_probe::{PortalCapture, ProbeConfig, Summary, UinputKeyboard, write_csv};
@@ -104,7 +105,9 @@ struct CompareArgs {
     /// Backspace, leaves no `.`).
     #[arg(long, default_value_t = 50, value_parser = clap::value_parser!(u32).range(1..=100_000))]
     samples_per_block: u32,
-    /// Display refresh rate in Hz; one frame (1000 / Hz ms) is the gate.
+    /// Display refresh rate in Hz; one frame (1000 / Hz ms) is the gate. Set
+    /// it to the monitor's rate: a warning is printed when it is more than 5%
+    /// off the capture's negotiated max frame rate.
     #[arg(long, default_value_t = 60.0, value_parser = positive_hz)]
     refresh_hz: f64,
     /// Exit with code 1, printing every reason, if p50(B) − p50(A) exceeds
@@ -181,7 +184,12 @@ impl Devices {
             eprintln!("warning: {warning}");
         }
         let (w, h) = capture.screen_size();
-        println!("capturing a {w}x{h} monitor");
+        match capture.max_framerate_hz() {
+            Some(hz) => {
+                println!("capturing a {w}x{h} monitor; negotiated max frame rate {hz:.1} Hz");
+            }
+            None => println!("capturing a {w}x{h} monitor; the compositor reported no frame rate"),
+        }
         let flag = Arc::clone(cancel);
         ctrlc::set_handler(move || flag.store(true, Ordering::Relaxed))
             .context("installing the Ctrl-C/SIGTERM/SIGHUP handler")?;
@@ -254,6 +262,17 @@ fn compare(args: &CompareArgs) -> anyhow::Result<ExitCode> {
 
     let cancel = Arc::new(AtomicBool::new(false));
     let mut devices = Devices::open(&cancel)?;
+    if let Some(hz) = devices.capture.max_framerate_hz()
+        && gate::refresh_mismatch(hz, args.refresh_hz)
+    {
+        eprintln!(
+            "warning: --refresh-hz {} differs from the negotiated capture rate {hz:.1} Hz by \
+             more than 5%; the gate's one frame ({:.1} ms) may be wrong. Set it to the \
+             monitor's refresh rate.",
+            args.refresh_hz,
+            1000.0 / args.refresh_hz
+        );
+    }
     let report = measure::compare(
         &mut devices.capture,
         &mut devices.keyboard,

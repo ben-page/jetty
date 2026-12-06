@@ -23,7 +23,10 @@ fn live_capture_delivers_frames() -> Result<(), ProbeError> {
         println!("warning: {err}");
     }
     let (w, h) = capture.screen_size();
-    println!("screen size {w}x{h}");
+    println!(
+        "screen size {w}x{h}; negotiated max frame rate {:?} Hz",
+        capture.max_framerate_hz()
+    );
 
     let first = capture.current(Duration::from_secs(5))?;
     println!(
@@ -86,6 +89,16 @@ fn refresh_hz() -> anyhow::Result<f64> {
     }
 }
 
+/// Prints the negotiated capture rate, and a warning if `REFRESH_HZ` is off
+/// by more than 5%.
+fn warn_on_refresh_mismatch(capture: &PortalCapture, refresh_hz: f64) {
+    let negotiated = capture.max_framerate_hz();
+    println!("negotiated max frame rate {negotiated:?} Hz; REFRESH_HZ {refresh_hz}");
+    if negotiated.is_some_and(|hz| gate::refresh_mismatch(hz, refresh_hz)) {
+        println!("warning: REFRESH_HZ differs from the negotiated rate by more than 5%");
+    }
+}
+
 /// The repository root (preset binaries are looked up under it).
 fn repo_root() -> anyhow::Result<std::path::PathBuf> {
     Ok(std::fs::canonicalize(
@@ -114,6 +127,7 @@ fn live_gate_spike_vs_alacritty() -> anyhow::Result<()> {
 
     // Capture first, so the share dialog appears before any window takes focus.
     let mut capture = PortalCapture::open().context("opening the screencast")?;
+    warn_on_refresh_mismatch(&capture, refresh_hz);
     let mut keyboard = UinputKeyboard::new().context("creating the virtual keyboard")?;
     let report = measure::compare(
         &mut capture,
@@ -158,6 +172,7 @@ fn live_alacritty_is_plausible() -> anyhow::Result<()> {
     alacritty.check()?;
 
     let mut capture = PortalCapture::open().context("opening the screencast")?;
+    warn_on_refresh_mismatch(&capture, refresh_hz);
     let mut keyboard = UinputKeyboard::new().context("creating the virtual keyboard")?;
     let result = measure::run(
         &mut capture,
