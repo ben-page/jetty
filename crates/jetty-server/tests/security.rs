@@ -9,7 +9,7 @@ use std::io::Read;
 use std::time::{Duration, Instant};
 
 use common::{ClientOptions, LIVENESS, TestServer, active_terms, attach, leaves};
-use jetty_platform::set_read_timeout;
+use jetty_platform::{set_read_timeout, shutdown_stream};
 use jetty_protocol::{
     AttachTo, ClientMsg, FrameReader, PROTO_VERSION, ServerMsg, TerminalId, write_msg,
 };
@@ -285,15 +285,28 @@ fn client_that_stops_reading_is_dropped_not_buffered() {
     // Never read: only the server dropping this client can end the
     // connection, and then writes to it fail (it was shut down in both
     // directions). Poll with a harmless message until one does.
-    let deadline = Instant::now() + Duration::from_secs(30);
+    // The probe runs on its own thread so that a write that blocks (the
+    // regression: nothing is dropped) cannot hang the test: at the deadline
+    // the test shuts the stream down itself, which fails the write, and
+    // reports the failure.
     let pace = ClientMsg::Pace { refresh_hz: 60.0 };
-    while write_msg(&mut &s, &pace).is_ok() {
-        assert!(
-            Instant::now() < deadline,
-            "the stuck client was not dropped"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let dropped = std::thread::scope(|scope| {
+        let probe = scope.spawn(|| {
+            while write_msg(&mut &s, &pace).is_ok() {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        while !probe.is_finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let dropped = probe.is_finished();
+        if !dropped {
+            let _ = shutdown_stream(&s);
+        }
+        dropped
+    });
+    assert!(dropped, "the stuck client was not dropped");
 
     // Another client still works.
     other.type_str(other_term, "echo alive$((2*2))\n");
