@@ -3,9 +3,10 @@
 use jetty_core::{SessionId, SessionRecord, SessionStore, StoreError};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::atomic::{io_err, quarantine, write_atomic};
 
 /// Stores Recently closed records in `<dir>/recently-closed.json`.
 pub struct JsonSessionStore {
@@ -61,29 +62,6 @@ impl From<RecordDto> for SessionRecord {
     }
 }
 
-fn io_err(context: &str, path: &Path, e: &io::Error) -> StoreError {
-    StoreError::Io(format!("{context} {}: {e}", path.display()))
-}
-
-impl JsonSessionStore {
-    /// Moves an unreadable file aside so it is never silently lost.
-    fn quarantine(&self, why: &str) -> StoreError {
-        let ts = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        let mut name = self.path.as_os_str().to_owned();
-        name.push(format!(".corrupt-{ts}"));
-        let aside = PathBuf::from(name);
-        match fs::rename(&self.path, &aside) {
-            Ok(()) => StoreError::Corrupt(format!("{why}; moved to {}", aside.display())),
-            Err(e) => StoreError::Corrupt(format!(
-                "{why}; also failed to move {} aside: {e}",
-                self.path.display()
-            )),
-        }
-    }
-}
-
 impl SessionStore for JsonSessionStore {
     fn load(&self) -> Result<Vec<SessionRecord>, StoreError> {
         let bytes = match fs::read(&self.path) {
@@ -95,8 +73,11 @@ impl SessionStore for JsonSessionStore {
             Ok(f) if f.version == VERSION => {
                 Ok(f.items.into_iter().map(SessionRecord::from).collect())
             }
-            Ok(f) => Err(self.quarantine(&format!("unknown version {}", f.version))),
-            Err(e) => Err(self.quarantine(&format!("parse error: {e}"))),
+            Ok(f) => Err(quarantine(
+                &self.path,
+                &format!("unknown version {}", f.version),
+            )),
+            Err(e) => Err(quarantine(&self.path, &format!("parse error: {e}"))),
         }
     }
 
@@ -109,19 +90,7 @@ impl SessionStore for JsonSessionStore {
         };
         let json =
             serde_json::to_vec_pretty(&dto).map_err(|e| StoreError::Io(format!("encode: {e}")))?;
-        let mut tmp = self.path.as_os_str().to_owned();
-        tmp.push(".tmp");
-        let tmp = PathBuf::from(tmp);
-        let write = || -> io::Result<()> {
-            let mut f = jetty_platform::create_private_file(&tmp)?;
-            f.write_all(&json)?;
-            f.sync_all()?;
-            fs::rename(&tmp, &self.path)
-        };
-        write().map_err(|e| {
-            let _ = fs::remove_file(&tmp);
-            io_err("write", &self.path, &e)
-        })
+        write_atomic(&self.path, &json).map_err(|e| io_err("write", &self.path, &e))
     }
 }
 

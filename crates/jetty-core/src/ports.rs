@@ -1,5 +1,6 @@
 //! Ports implemented by adapter crates.
 
+use crate::client_state::ClientState;
 use crate::session::SessionRecord;
 
 /// Errors from a [`SessionStore`].
@@ -26,4 +27,19 @@ pub trait SessionStore {
     /// # Errors
     /// Returns [`StoreError`] if the store cannot be written.
     fn save(&self, items: &[SessionRecord]) -> Result<(), StoreError>;
+}
+
+/// Persistence of [`ClientState`]. Called off the UI thread; a missing store loads as the default.
+pub trait ClientStateStore {
+    /// Loads the state, or the default when nothing is stored.
+    ///
+    /// # Errors
+    /// Returns [`StoreError`] if the store cannot be read or is corrupt.
+    fn load(&self) -> Result<ClientState, StoreError>;
+
+    /// Replaces the stored state.
+    ///
+    /// # Errors
+    /// Returns [`StoreError`] if the store cannot be written.
+    fn save(&self, state: &ClientState) -> Result<(), StoreError>;
 }

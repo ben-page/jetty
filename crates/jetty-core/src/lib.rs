@@ -1,6 +1,7 @@
 //! Jetty core: pure domain. Must not depend on I/O, threads, OS, GUI or serde.
 #![forbid(unsafe_code)]
 
+pub mod client_state;
 pub mod ids;
 pub mod layout;
 pub mod lifecycle;
@@ -9,10 +10,13 @@ pub mod pacer;
 pub mod ports;
 pub mod session;
 
+pub use client_state::{
+    ClientState, DEFAULT_SCRATCH_HEIGHT, MAX_SCRATCH_HEIGHT, MIN_SCRATCH_HEIGHT,
+};
 pub use ids::{IdGen, SessionId, TabId, TerminalId, WindowId, WorkspaceId};
 pub use layout::{FocusDir, Layout, MAX_SPLIT_DEPTH, Rect, Removal, SplitDir, grid_dims};
 pub use lifecycle::{DEFAULT_TITLE, Effect, Model};
 pub use model::{Scratch, Tab, TerminalInfo, Workspace};
 pub use pacer::PushPacer;
-pub use ports::{SessionStore, StoreError};
+pub use ports::{ClientStateStore, SessionStore, StoreError};
 pub use session::{RECENTLY_CLOSED_CAP, RecentlyClosed, SessionRecord};
