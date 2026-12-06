@@ -1,4 +1,4 @@
-//! `spike_client [--connect NAME | --inproc] [--shape-rows] [--metrics FILE] [--screenshot FILE MS] [--send TEXT] [-- SHELL ARGS...]`
+//! `spike_client [--connect NAME | --inproc] [--maximized] [--shape-rows] [--metrics FILE] [--screenshot FILE MS] [--send TEXT] [-- SHELL ARGS...]`
 use spike_client::app::TermApp;
 use spike_client::link::LinkMode;
 
@@ -6,6 +6,7 @@ fn main() -> eframe::Result {
     let mut args = std::env::args().skip(1);
     let mut connect: Option<String> = None;
     let mut shape_rows = false;
+    let mut maximized = false;
     let mut screenshot: Option<(std::path::PathBuf, std::time::Duration)> = None;
     let mut metrics: Option<std::path::PathBuf> = None;
     let mut send: Option<Vec<u8>> = None;
@@ -15,6 +16,7 @@ fn main() -> eframe::Result {
             "--connect" => connect = Some(args.next().expect("--connect needs a socket name")),
             "--inproc" => connect = None,
             "--shape-rows" => shape_rows = true,
+            "--maximized" => maximized = true,
             "--screenshot" => {
                 let path = args.next().expect("--screenshot needs FILE");
                 let ms: u64 = args
@@ -42,7 +44,8 @@ fn main() -> eframe::Result {
         renderer: eframe::Renderer::Wgpu,
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([900.0, 560.0])
-            .with_title("spike-client"),
+            .with_title("spike-client")
+            .with_maximized(maximized),
         ..Default::default()
     };
     eframe::run_native(
