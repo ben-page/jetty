@@ -202,6 +202,37 @@ mod tests {
     }
 
     #[test]
+    fn moving_the_last_tab_ends_the_sources_scratch_and_saves_its_record() {
+        let (mut m, a, b) = two_windows();
+        m.toggle_scratch(b, None);
+        let s = m.workspace(b).unwrap().scratch.unwrap().terminal;
+        m.set_cwd(s, "/work/scratch".into());
+        let only = tab_ids(&m, b)[0];
+        let fx = m.move_tab_to_workspace(b, only, a, None, 5);
+        assert!(fx.contains(&Effect::KillTerminal(s)));
+        assert!(fx.contains(&Effect::CloseWindow(w(2))));
+        assert_eq!(
+            fx.iter()
+                .filter(|e| **e == Effect::PersistRecentlyClosed)
+                .count(),
+            1
+        );
+        assert!(m.terminal(s).is_none());
+        let rec = &m.recently_closed()[0];
+        assert_eq!(rec.cwd.as_deref(), Some("/work/scratch"));
+        assert_eq!(rec.closed_at_unix, 5);
+    }
+
+    #[test]
+    fn moving_the_last_tab_without_a_scratch_saves_nothing() {
+        let (mut m, a, b) = two_windows();
+        let only = tab_ids(&m, b)[0];
+        let fx = m.move_tab_to_workspace(b, only, a, None, 5);
+        assert!(!fx.contains(&Effect::PersistRecentlyClosed));
+        assert!(m.recently_closed().is_empty());
+    }
+
+    #[test]
     fn move_to_same_or_unknown_workspace_is_refused() {
         let (mut m, a, b) = two_windows();
         let (c, _) = m.attach_window(w(3), 1);

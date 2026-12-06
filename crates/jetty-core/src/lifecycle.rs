@@ -111,8 +111,9 @@ impl Model {
         id
     }
 
-    /// Removes `ws` when it has no tabs left, closing the window showing it.
-    /// The one place that decides "this workspace is over".
+    /// Removes `ws` when it has no tabs left, closing the window showing it
+    /// and ending its scratch terminal (recorded in Recently closed, which is
+    /// then saved). The one place that decides "this workspace is over".
     fn retire_if_empty(&mut self, ws: WorkspaceId, now_unix: u64, fx: &mut Vec<Effect>) {
         let Some(wk) = self.workspaces.get(&ws) else {
             return;
@@ -124,12 +125,17 @@ impl Model {
         let scratch = wk.scratch;
         self.workspaces.remove(&ws);
         self.detached.retain(|d| *d != ws);
+        let mut recorded = false;
         if let Some(info) = scratch.and_then(|s| self.terminals.remove(&s.terminal)) {
             fx.push(Effect::KillTerminal(info.id));
             self.record_closed(info, now_unix);
+            recorded = true;
         }
         if let Some(w) = shown {
             fx.push(Effect::CloseWindow(w));
+        }
+        if recorded {
+            push_unique(fx, Effect::PersistRecentlyClosed);
         }
     }
 
@@ -271,7 +277,7 @@ impl Model {
             recorded |= self.end_one(t, now_unix, kill, &mut fx);
         }
         if recorded {
-            fx.push(Effect::PersistRecentlyClosed);
+            push_unique(&mut fx, Effect::PersistRecentlyClosed);
             if self.terminals.is_empty() {
                 fx.push(Effect::ServerMayExit);
             }

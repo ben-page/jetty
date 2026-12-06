@@ -217,6 +217,12 @@ mod tests {
         let fx = m.close_terminal(t, 9);
         assert!(fx.contains(&Effect::KillTerminal(s)));
         assert!(fx.contains(&Effect::CloseWindow(w(1))));
+        assert_eq!(
+            fx.iter()
+                .filter(|e| **e == Effect::PersistRecentlyClosed)
+                .count(),
+            1
+        );
         assert_eq!(m.recently_closed().len(), 2);
         assert!(m.workspace(ws).is_none());
         assert!(m.terminal(s).is_none());
