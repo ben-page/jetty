@@ -8,6 +8,7 @@
 mod paths;
 mod proc;
 mod socket;
+mod user;
 
 pub use paths::{
     APP_ID, PlatformError, config_path, config_path_from, runtime_dir, runtime_dir_in, socket_path,
@@ -21,6 +22,7 @@ pub use socket::{
     ServerLock, accept, connect, connect_at, listen, listen_at, lock_server, own_euid, peer_is_us,
     set_read_timeout, shutdown_listener, shutdown_stream,
 };
+pub use user::login_shell;
 
 /// The server's listening socket and a connected byte stream. Re-exported so
 /// other crates need no direct dependency on the transport crate; `&Stream`

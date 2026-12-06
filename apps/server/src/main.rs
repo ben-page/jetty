@@ -85,7 +85,11 @@ fn serve() -> anyhow::Result<()> {
         tracing::warn!(error = %e, "could not load settings; using defaults");
         jetty_config::Settings::default()
     });
-    let (shell, fallback_shells) = shell_choice(settings.shell, std::env::var("SHELL").ok());
+    let (shell, fallback_shells) = shell_choice(
+        settings.shell,
+        jetty_platform::login_shell(),
+        std::env::var("SHELL").ok(),
+    );
     let dir = runtime_dir().context("runtime directory")?;
     // The lock comes first: bind and listen are separate steps, so a second
     // server starting at the same moment could otherwise take the socket.
