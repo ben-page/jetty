@@ -327,6 +327,7 @@ fn write_or_drop(stream: &mut SharedStream, msg: &ServerMsg) -> io::Result<()> {
     write_or_drop_with(msg, &mut |m| write_msg(&mut *stream, m))
 }
 
+/// [`write_or_drop`] over any message writer, so the drop path can be tested.
 fn write_or_drop_with(
     msg: &ServerMsg,
     write: &mut impl FnMut(&ServerMsg) -> io::Result<()>,

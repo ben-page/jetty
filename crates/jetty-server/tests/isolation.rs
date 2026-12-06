@@ -3,7 +3,7 @@
 mod common;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use common::{TestServer, active_terms, attach};
 use jetty_core::TerminalId as CoreTerminalId;
@@ -12,37 +12,43 @@ use jetty_pty::{PtyError, PtySpawner, SpawnSpec, TerminalIo, TerminalSink, Termi
 use jetty_term::TermState;
 use parking_lot::Mutex;
 
-/// Starts real PTYs whose `resize` panics, and whose `state` panics once
-/// when `panic_on_state` is set.
+/// Starts real PTYs whose `resize` panics, and whose `state` panics once for
+/// the terminal whose id `panic_on_state` holds (0: none).
 #[derive(Default)]
 struct PanickingSpawner {
-    panic_on_state: Arc<AtomicBool>,
+    panic_on_state: Arc<AtomicU64>,
 }
 
-struct PanickingIo(Box<dyn TerminalIo>, Arc<AtomicBool>);
+struct PanickingIo {
+    inner: Box<dyn TerminalIo>,
+    id: u64,
+    armed: Arc<AtomicU64>,
+}
 
 impl TerminalIo for PanickingIo {
     fn state(&self) -> &Arc<Mutex<TermState>> {
         assert!(
-            !self.1.swap(false, Ordering::SeqCst),
+            self.armed
+                .compare_exchange(self.id, 0, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err(),
             "deliberate panic in state"
         );
-        self.0.state()
+        self.inner.state()
     }
     fn write(&self, bytes: Vec<u8>) {
-        self.0.write(bytes);
+        self.inner.write(bytes);
     }
     fn resize(&self, _cols: u16, _rows: u16) -> Result<(), PtyError> {
         panic!("deliberate panic in resize");
     }
     fn foreground_is_shell(&self) -> bool {
-        self.0.foreground_is_shell()
+        self.inner.foreground_is_shell()
     }
     fn cwd(&self) -> Option<String> {
-        self.0.cwd()
+        self.inner.cwd()
     }
     fn kill(&self) {
-        self.0.kill();
+        self.inner.kill();
     }
 }
 
@@ -53,10 +59,11 @@ impl TerminalSpawner for PanickingSpawner {
         spec: SpawnSpec,
         sink: Arc<dyn TerminalSink>,
     ) -> Result<Box<dyn TerminalIo>, PtyError> {
-        Ok(Box::new(PanickingIo(
-            PtySpawner.spawn(id, spec, sink)?,
-            Arc::clone(&self.panic_on_state),
-        )))
+        Ok(Box::new(PanickingIo {
+            inner: PtySpawner.spawn(id, spec, sink)?,
+            id: id.get(),
+            armed: Arc::clone(&self.panic_on_state),
+        }))
     }
 }
 
@@ -92,35 +99,57 @@ fn a_panic_while_copying_still_answers_once() {
     let spawner = PanickingSpawner::default();
     let armed = Arc::clone(&spawner.panic_on_state);
     let server = TestServer::start_with_config(|cfg| cfg.spawner = Arc::new(spawner));
-    let (mut c, first) = attach(&server);
-    // A second tab, so the window survives losing the first terminal.
-    c.send(&ClientMsg::NewTab { cwd_from: None });
-    c.wait_workspace(|w| w.tabs.len() == 2);
-    let term = jetty_protocol::TerminalId::from(first);
+    let (mut c, _first) = attach(&server);
 
-    let select = [
-        ClientMsg::SelectText {
-            term,
-            start: (0, 0),
-            end: (1, 1),
-            block: false,
-        },
-        ClientMsg::SelectTextAbs {
-            term,
-            epoch: 0,
-            start: (0, 0),
-            end: (1, 1),
-            block: false,
-        },
-    ];
-    // The first request ends the terminal; the second finds it gone. Both
-    // answer, since the client queues one copy target per request.
-    for msg in select {
+    let select = |term, abs: bool| {
+        if abs {
+            ClientMsg::SelectTextAbs {
+                term,
+                epoch: 0,
+                start: (0, 0),
+                end: (1, 1),
+                block: false,
+            }
+        } else {
+            ClientMsg::SelectText {
+                term,
+                start: (0, 0),
+                end: (1, 1),
+                block: false,
+            }
+        }
+    };
+    // Each request gets its own live terminal, which the panic ends. The
+    // first tab keeps the window alive.
+    for abs in [false, true] {
+        c.send(&ClientMsg::NewTab { cwd_from: None });
+        let ws = c.wait_workspace(|w| w.tabs.len() == 2);
+        let t = active_terms(&ws)[0];
+        let term = jetty_protocol::TerminalId::from(t);
+        // The router handles messages in order, so this answer proves it has
+        // finished syncing the new tab (its own `state()` calls) before the
+        // panic is armed; the armed panic is also keyed to this terminal.
         c.selected = None;
-        armed.store(true, Ordering::SeqCst);
-        c.send(&msg);
+        c.send(&select(term, false));
+        c.wait_until("a barrier answer", |c| c.selected.is_some());
+
+        let notices = c.notices.len();
+        c.selected = None;
+        armed.store(t, Ordering::SeqCst);
+        c.send(&select(term, abs));
         c.wait_until("an answer", |c| c.selected.is_some());
-        armed.store(false, Ordering::SeqCst);
         assert_eq!(c.selected.as_deref(), Some(""));
+        assert_eq!(
+            armed.load(Ordering::SeqCst),
+            0,
+            "the panic fired (abs={abs})"
+        );
+        c.wait_until("a notice", |c| c.notices.len() > notices);
+        assert!(
+            c.notices[notices].contains("internal error"),
+            "{:?}",
+            c.notices
+        );
+        c.wait_workspace(|w| w.tabs.len() == 1);
     }
 }
