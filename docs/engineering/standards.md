@@ -152,6 +152,7 @@ A new crate needs a reason that its neighbors can't absorb. Prefer a module insi
 - **Conformance suites** cover every multi-impl trait (§1.3).
 - **Snapshot tests** (`insta`) cover text-level screen state and Overview/tree models. Never pixel snapshots in CI.
 - **Benchmarks** (`criterion`) cover hot paths: parse, damage→update, grid apply, and instance building. A regression of more than 10% on a hot-path bench needs a written justification in the commit.
+- **Latency gate:** a plan touching `render`, `ui`, `server` or `protocol` must pass `scripts/perf-latency.sh` before merge. It needs a graphical Wayland session, so it isn't in CI (ADR-0010).
 - Tests are deterministic: no sleeps for synchronization (use channels and timeouts), and time comes in through an injected `Clock` port in `core`.
 
 ## 4. Documentation
@@ -183,4 +184,4 @@ A new crate needs a reason that its neighbors can't absorb. Prefer a module insi
 
 - ~~Async runtime in the server~~ Settled: threads and channels, no tokio (ADR-0011; provisional number, finalised at merge).
 - ~~Wire message shape and postcard~~ Settled: feedback-tuned push protocol, postcard kept (ADR-0012; provisional number). The IPC crate is settled: `interprocess` (ADR-0009).
-- Toolkit confirmation for typing latency: pending an owner Typometer session (ADR-0002, ADR-0009).
+- Toolkit confirmation for typing latency: pending the first latency-probe gate run (`scripts/perf-latency.sh`, ADR-0010; ADR-0002, ADR-0009).
