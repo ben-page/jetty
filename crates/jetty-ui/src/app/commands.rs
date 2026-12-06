@@ -5,7 +5,7 @@ use jetty_config::Action;
 use jetty_core::FocusDir;
 use jetty_protocol::{ClientMsg, LayoutNode, MAX_TITLE, SplitDir, TabView, TerminalId};
 
-use super::{ClientApp, Dialog};
+use super::{ClientApp, Confirmed, Dialog};
 use crate::input::{PasteError, paste_bytes};
 use crate::input_router::Routed;
 use crate::menus::Command;
@@ -210,14 +210,9 @@ impl ClientApp {
                 self.send(ClientMsg::Detach);
                 self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
-            Command::QuitAll => {
-                if matches!(self.conn_state(), Some(crate::ConnState::Ready)) {
-                    self.quitting = true;
-                    self.send(ClientMsg::QuitAll);
-                } else {
-                    self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-            }
+            // Always asks: it sits next to Close Window in the File menu and
+            // ends detached workspaces too.
+            Command::QuitAll => self.dialog = Some(quit_all_dialog()),
             Command::Copy => self.copy(),
             Command::Paste(term) => {
                 self.pending_paste = Some(term);
@@ -286,8 +281,19 @@ impl ClientApp {
     fn confirm(&mut self, text: &str, then: Vec<ClientMsg>) {
         self.dialog = Some(Dialog::Confirm {
             text: text.to_owned(),
-            then,
+            ok: "Close",
+            then: Confirmed::Send(then),
         });
+    }
+
+    /// Quit and End Everything, once confirmed.
+    fn quit_all(&mut self) {
+        if matches!(self.conn_state(), Some(crate::ConnState::Ready)) {
+            self.quitting = true;
+            self.send(ClientMsg::QuitAll);
+        } else {
+            self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
     }
 
     /// Asks the server for the selected text; it is copied when it arrives.
@@ -330,14 +336,18 @@ impl ClientApp {
         };
         let mut close = false;
         let mut send = Vec::new();
+        let mut quit_all = false;
         let ctx = self.ctx.clone();
         Modal::new(Id::unique("jetty-dialog")).show(&ctx, |ui| match dialog {
-            Dialog::Confirm { text, then } => {
+            Dialog::Confirm { text, ok, then } => {
                 ui.label(text.as_str());
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Close").clicked() {
-                        send.append(then);
+                    if ui.button(*ok).clicked() {
+                        match then {
+                            Confirmed::Send(msgs) => send.append(msgs),
+                            Confirmed::QuitAll => quit_all = true,
+                        }
                         close = true;
                     }
                     if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
@@ -373,6 +383,18 @@ impl ClientApp {
         if close {
             self.dialog = None;
         }
+        if quit_all {
+            self.quit_all();
+        }
+    }
+}
+
+/// The confirmation Quit and End Everything always shows.
+fn quit_all_dialog() -> Dialog {
+    Dialog::Confirm {
+        text: "This ends every terminal in every workspace, including detached ones.".to_owned(),
+        ok: "Quit and End Everything",
+        then: Confirmed::QuitAll,
     }
 }
 
@@ -386,4 +408,22 @@ pub(super) fn tab_terms(tab: &TabView) -> impl Iterator<Item = TerminalId> + '_ 
         LayoutNode::Leaf(t) => Some(*t),
         _ => None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quit_all_always_asks_first() {
+        let Dialog::Confirm { text, ok, then } = quit_all_dialog() else {
+            panic!("Quit and End Everything must open a confirmation");
+        };
+        assert_eq!(
+            text,
+            "This ends every terminal in every workspace, including detached ones."
+        );
+        assert_eq!(ok, "Quit and End Everything");
+        assert!(matches!(then, Confirmed::QuitAll));
+    }
 }

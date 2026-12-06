@@ -112,14 +112,24 @@ enum Link {
     Failed(String),
 }
 
+/// What a confirmation dialog does when the user confirms.
+enum Confirmed {
+    /// Send these messages.
+    Send(Vec<ClientMsg>),
+    /// Quit and End Everything.
+    QuitAll,
+}
+
 /// A modal dialog.
 enum Dialog {
-    /// Asks before closing something with a program still running.
+    /// Asks before doing something that ends programs.
     Confirm {
         /// The question.
         text: String,
-        /// Sent if the user confirms.
-        then: Vec<ClientMsg>,
+        /// The confirming button's label.
+        ok: &'static str,
+        /// Done if the user confirms.
+        then: Confirmed,
     },
     /// Renames a tab.
     Rename {

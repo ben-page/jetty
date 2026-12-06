@@ -124,7 +124,7 @@ Data flow:
   - if a non-shell foreground process is running, the client confirms first;
   - the server reports `foreground_is_shell` using the PTY's foreground process group compared with the shell's pid.
 - **Closing the window** detaches the workspace; terminals keep running. Reopening the app reattaches to the `default` workspace with its tabs and layout.
-- **File → "Quit and end everything"** ends all terminals; their sessions go to Recently closed.
+- **File → "Quit and end everything"** always asks first ("This ends every terminal in every workspace, including detached ones."), then ends all terminals; their sessions go to Recently closed.
 - **Reopening a Recently closed session** starts a shell in its folder.
 - **The server** exits when there are no live terminals and no clients.
 - **What's persisted (my call):** only Recently closed (session records), so it survives server exit and reboot. Workspace layouts aren't persisted in this slice. A launch after "Quit and end everything", a crash or a reboot shows one fresh tab, with Recently closed available. Rebuilding layouts from disk is restore-after-reboot, which is version 2.
