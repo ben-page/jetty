@@ -29,7 +29,7 @@ Client:
 - detach and reattach;
 - a basic menu bar (File / Edit / View);
 - right-click menus on tabs and panes;
-- Windows Terminal–style shortcuts;
+- keyboard shortcuts that stay clear of the shell (Windows Terminal–based, with arrow splits);
 - procedural box drawing and correct emoji;
 - a minimal TOML settings file.
 
@@ -151,9 +151,9 @@ Data flow:
 
 - **Tab bar:** wrap (default) or scroll. Each tab shows the title from OSC or the working folder's basename. Middle-click closes a tab, and drag reorders tabs. A "+" button opens a new tab.
 - **Panes:** a 1 px separator, resized by dragging. The focused pane gets a subtle border.
-- **Shortcuts, Windows Terminal–style (Linux):**
+- **Shortcuts (Linux; Windows Terminal–based, with arrow-key splits):**
   - Ctrl+Shift+T new tab, Ctrl+Shift+W close pane;
-  - Alt+Shift+Plus / Alt+Shift+Minus split;
+  - Alt+Shift+Right / Alt+Shift+Down split (the arrow names the direction, as Alt+Arrow does for focus);
   - Alt+Arrow focus pane;
   - Ctrl+Tab / Ctrl+Shift+Tab switch tab;
   - Ctrl+Shift+C / Ctrl+Shift+V copy and paste;

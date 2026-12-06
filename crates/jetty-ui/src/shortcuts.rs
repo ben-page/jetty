@@ -148,6 +148,20 @@ mod tests {
             match_action(&b, Key::Num0, Modifiers::CTRL),
             Some(Action::FontReset)
         );
+        // Alt+Shift+arrow splits that way; the arrow means the same direction
+        // as Alt+arrow focus.
+        let alt_shift = Modifiers::ALT | Modifiers::SHIFT;
+        assert_eq!(
+            match_action(&b, Key::ArrowRight, alt_shift),
+            Some(Action::SplitRight)
+        );
+        assert_eq!(
+            match_action(&b, Key::ArrowDown, alt_shift),
+            Some(Action::SplitDown)
+        );
+        // Left and up have no split (new panes open right or below).
+        assert_eq!(match_action(&b, Key::ArrowLeft, alt_shift), None);
+        assert_eq!(match_action(&b, Key::ArrowUp, alt_shift), None);
     }
 
     #[test]
@@ -174,8 +188,12 @@ mod tests {
             );
             assert_eq!(match_action(&b, key, CTRL_SHIFT), Some(Action::FontBigger));
         }
-        // Alt+Shift+plus splits: Shift+= on a US layout, or a plus key that
-        // needs no shift (keypad, other layouts).
+        // A user chord alt+shift+plus matches Shift+= on a US layout, or a plus
+        // key that needs no shift (keypad, other layouts).
+        let b = vec![(
+            jetty_config::parse_chord("alt+shift+plus").expect("valid chord"),
+            Action::SplitRight,
+        )];
         let alt_shift = Modifiers::ALT | Modifiers::SHIFT;
         assert_eq!(
             match_action(&b, Key::Equals, alt_shift),
@@ -193,7 +211,11 @@ mod tests {
 
     #[test]
     fn equals_stands_for_plus_without_shift_only_if_the_chord_has_none() {
-        let b = default_bindings();
+        let mut b = default_bindings();
+        b.push((
+            jetty_config::parse_chord("alt+shift+plus").expect("valid chord"),
+            Action::SplitRight,
+        ));
         // Alt+= is not Alt+Shift+plus: it goes to the shell.
         assert_eq!(match_action(&b, Key::Equals, Modifiers::ALT), None);
         // Ctrl+plus needs no shift, so Ctrl+= still grows the font.
@@ -210,10 +232,7 @@ mod tests {
             match_action(&b, Key::Minus, Modifiers::CTRL),
             Some(Action::FontSmaller)
         );
-        assert_eq!(
-            match_action(&b, Key::Minus, Modifiers::ALT | Modifiers::SHIFT),
-            Some(Action::SplitDown)
-        );
+        assert_eq!(match_action(&b, Key::Minus, CTRL_SHIFT), None);
         assert_eq!(match_action(&b, Key::Minus, Modifiers::ALT), None);
     }
 

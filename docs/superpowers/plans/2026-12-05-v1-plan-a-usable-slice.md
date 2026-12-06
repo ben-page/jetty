@@ -57,7 +57,7 @@ On the client side: `jetty-ui` (egui chrome), `jetty-render` (wgpu grid) and `je
   - Recently closed keeps 50 entries.
 - **Shortcuts:**
   - Ctrl+Shift+T new tab, Ctrl+Shift+W close pane;
-  - Alt+Shift+Plus split right, Alt+Shift+Minus split down;
+  - Alt+Shift+Right split right, Alt+Shift+Down split down;
   - Alt+Arrow focus pane;
   - Ctrl+Tab / Ctrl+Shift+Tab switch tab;
   - Ctrl+Shift+C / Ctrl+Shift+V copy and paste;

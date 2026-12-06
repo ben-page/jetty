@@ -250,9 +250,11 @@ mod tests {
 
     #[test]
     fn a_shortcut_swallows_its_text() {
-        let alt_shift = Modifiers::ALT | Modifiers::SHIFT;
-        let got = route_all(&[key(Key::Plus, alt_shift), text("+")], &Modes::default());
-        assert_eq!(got, vec![Routed::Action(Action::SplitRight)]);
+        // Some platforms send a text event alongside a modified key (egui-winit
+        // notes this for Ctrl chords); the shortcut must swallow it.
+        let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
+        let got = route_all(&[key(Key::T, ctrl_shift), text("T")], &Modes::default());
+        assert_eq!(got, vec![Routed::Action(Action::NewTab)]);
     }
 
     #[test]

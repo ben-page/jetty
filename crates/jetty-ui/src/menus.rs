@@ -260,7 +260,7 @@ mod tests {
         );
         assert_eq!(
             chord_label(&b, Action::SplitRight).as_deref(),
-            Some("Alt+Shift+Plus")
+            Some("Alt+Shift+Right")
         );
         assert_eq!(
             chord_label(&b, Action::ScrollPageUp).as_deref(),

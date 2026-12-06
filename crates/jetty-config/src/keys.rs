@@ -154,7 +154,8 @@ fn chord(ctrl: bool, shift: bool, alt: bool, key: &str) -> Chord {
     }
 }
 
-/// The built-in bindings (Windows Terminal style).
+/// The built-in bindings. Panes use arrows throughout: Alt+arrow moves focus that
+/// way and Alt+Shift+arrow splits that way (right or down).
 #[must_use]
 pub fn default_bindings() -> Vec<(Chord, Action)> {
     #[allow(clippy::enum_glob_use)] // local table; names are unambiguous
@@ -162,8 +163,8 @@ pub fn default_bindings() -> Vec<(Chord, Action)> {
     vec![
         (chord(true, true, false, "t"), NewTab),
         (chord(true, true, false, "w"), ClosePane),
-        (chord(false, true, true, "plus"), SplitRight),
-        (chord(false, true, true, "minus"), SplitDown),
+        (chord(false, true, true, "right"), SplitRight),
+        (chord(false, true, true, "down"), SplitDown),
         (chord(false, false, true, "left"), FocusLeft),
         (chord(false, false, true, "right"), FocusRight),
         (chord(false, false, true, "up"), FocusUp),
@@ -237,8 +238,8 @@ mod tests {
         let table = [
             ("ctrl+shift+t", Action::NewTab),
             ("ctrl+shift+w", Action::ClosePane),
-            ("alt+shift+plus", Action::SplitRight),
-            ("alt+shift+minus", Action::SplitDown),
+            ("alt+shift+right", Action::SplitRight),
+            ("alt+shift+down", Action::SplitDown),
             ("alt+left", Action::FocusLeft),
             ("alt+right", Action::FocusRight),
             ("alt+up", Action::FocusUp),
