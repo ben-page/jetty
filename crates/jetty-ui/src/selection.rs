@@ -14,28 +14,32 @@ pub enum SelKind {
 }
 
 /// A selection in one terminal. Positions are `(line, column)`; lines are
-/// live-relative like the server's selection requests (0 is the top row of
-/// the live screen, negative lines are history; viewport row `r` is line
-/// `r - display_offset`). Output that moves text changes what a line holds,
-/// so the app clears a selection when that happens (see
-/// [`crate::term_view::selection_survives`]).
+/// absolute, as in the server's `SelectTextAbs`: a line keeps naming the
+/// same text while output streams, until the terminal's `epoch` changes
+/// (viewport row `r` is line `top_line + r`, see
+/// [`crate::term_view::TermView::top_line`]). The app clears a selection that
+/// stops naming its text (see
+/// [`crate::term_view::TermView::selection_survives`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Selection {
     /// The terminal the selection is in.
     pub term: TerminalId,
+    /// The terminal epoch the lines were taken in.
+    pub epoch: u32,
     /// Where the selection started.
-    pub anchor: (i32, u16),
+    pub anchor: (u64, u16),
     /// Where it currently ends (may be before the anchor).
-    pub head: (i32, u16),
+    pub head: (u64, u16),
     /// How it grows.
     pub kind: SelKind,
 }
 
 impl Selection {
     /// A cell selection of one position (a click before any drag).
-    pub fn new(term: TerminalId, at: (i32, u16)) -> Self {
+    pub fn new(term: TerminalId, epoch: u32, at: (u64, u16)) -> Self {
         Self {
             term,
+            epoch,
             anchor: at,
             head: at,
             kind: SelKind::Cell,
@@ -50,7 +54,7 @@ impl Selection {
     /// The selected span as `(start, end)`, ordered by `(line, column)`, both
     /// ends included. A line selection spans whole lines: start column 0, end
     /// column `u16::MAX`.
-    pub fn range(&self) -> ((i32, u16), (i32, u16)) {
+    pub fn range(&self) -> ((u64, u16), (u64, u16)) {
         let (start, end) = if self.anchor <= self.head {
             (self.anchor, self.head)
         } else {
@@ -150,9 +154,10 @@ mod tests {
             .collect()
     }
 
-    fn sel(anchor: (i32, u16), head: (i32, u16), kind: SelKind) -> Selection {
+    fn sel(anchor: (u64, u16), head: (u64, u16), kind: SelKind) -> Selection {
         Selection {
             term: TerminalId::from(1),
+            epoch: 0,
             anchor,
             head,
             kind,
@@ -177,7 +182,7 @@ mod tests {
 
     #[test]
     fn click_without_drag_is_empty() {
-        let mut s = Selection::new(TerminalId::from(1), (0, 3));
+        let mut s = Selection::new(TerminalId::from(1), 0, (0, 3));
         assert!(s.is_empty());
         s.head = (0, 4);
         assert!(!s.is_empty());
@@ -186,7 +191,7 @@ mod tests {
     #[test]
     fn selection_word_extends_to_word_boundaries() {
         let row = cells("echo foo_bar/baz.rs  next");
-        let mut s = Selection::new(TerminalId::from(1), (0, 9));
+        let mut s = Selection::new(TerminalId::from(1), 0, (0, 9));
         s.extend_word(&row);
         assert_eq!(s.kind, SelKind::Word);
         // "foo_bar/baz.rs" is columns 5..=18: `_`, `/` and `.` are word chars.
@@ -196,10 +201,10 @@ mod tests {
     #[test]
     fn word_extension_stops_at_spaces_and_row_edges() {
         let row = cells("ab cd");
-        let mut first = Selection::new(TerminalId::from(1), (0, 1));
+        let mut first = Selection::new(TerminalId::from(1), 0, (0, 1));
         first.extend_word(&row);
         assert_eq!(first.range(), ((0, 0), (0, 1)));
-        let mut last = Selection::new(TerminalId::from(1), (0, 4));
+        let mut last = Selection::new(TerminalId::from(1), 0, (0, 4));
         last.extend_word(&row);
         assert_eq!(last.range(), ((0, 3), (0, 4)));
     }
@@ -207,7 +212,7 @@ mod tests {
     #[test]
     fn word_extension_on_a_space_selects_the_run_of_spaces() {
         let row = cells("a   b");
-        let mut s = Selection::new(TerminalId::from(1), (0, 2));
+        let mut s = Selection::new(TerminalId::from(1), 0, (0, 2));
         s.extend_word(&row);
         assert_eq!(s.range(), ((0, 1), (0, 3)));
     }
@@ -224,7 +229,7 @@ mod tests {
             ..DecodedCell::default()
         });
         row.extend(cells(" y"));
-        let mut s = Selection::new(TerminalId::from(1), (0, 2));
+        let mut s = Selection::new(TerminalId::from(1), 0, (0, 2));
         s.extend_word(&row);
         assert_eq!(s.range(), ((0, 0), (0, 2)));
     }
@@ -232,10 +237,10 @@ mod tests {
     #[test]
     fn word_extension_clamps_columns_beyond_the_row() {
         let row = cells("ab");
-        let mut s = Selection::new(TerminalId::from(1), (0, 40));
+        let mut s = Selection::new(TerminalId::from(1), 0, (0, 40));
         s.extend_word(&row);
         assert_eq!(s.range(), ((0, 0), (0, 1)));
-        let mut none = Selection::new(TerminalId::from(1), (0, 3));
+        let mut none = Selection::new(TerminalId::from(1), 0, (0, 3));
         none.extend_word(&[]);
         assert_eq!(none.kind, SelKind::Word);
         assert_eq!(none.range(), ((0, 3), (0, 3)));

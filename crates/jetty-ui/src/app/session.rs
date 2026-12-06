@@ -13,7 +13,6 @@ use jetty_protocol::{AttachTo, ClientMsg, LayoutNode, ServerMsg, TerminalId, Wor
 use super::{ClientApp, DEFAULT_HZ, Link, StartServer};
 use crate::conn::{Connection, SocketTransport, UiError, connect_or_start_server};
 use crate::scratch::scratch_focus_after;
-use crate::term_view::selection_survives;
 
 impl ClientApp {
     /// Picks up a finished background connect.
@@ -88,9 +87,9 @@ impl ClientApp {
                 if self
                     .selection
                     .as_ref()
-                    .is_some_and(|s| s.term == u.term && !selection_survives(s, view, &u))
+                    .is_some_and(|s| s.term == u.term && !view.selection_survives(s, &u))
                 {
-                    // The text under the selection's lines moved or changed.
+                    // The text under the selection's lines changed or was lost.
                     self.selection = None;
                 }
                 view.apply(&u);

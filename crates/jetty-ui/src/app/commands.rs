@@ -209,13 +209,8 @@ impl ClientApp {
     }
 
     /// Scrolls `term`'s viewport by `delta` lines (positive is back into
-    /// history), or back to the live screen for `None`. The view records the
-    /// request so the resulting update keeps the selection (the user's own
-    /// scroll moves no text).
+    /// history), or back to the live screen for `None`.
     pub(super) fn scroll(&mut self, term: TerminalId, delta: Option<i32>) {
-        if let Some(v) = self.terms.get_mut(&term) {
-            v.user_scroll(delta);
-        }
         self.send(match delta {
             Some(delta) => ClientMsg::Scroll { term, delta },
             None => ClientMsg::ScrollToBottom { term },
@@ -371,8 +366,8 @@ impl ClientApp {
     }
 
     /// Asks the server for the selected text; it is copied when it arrives.
-    /// Selection lines are live-relative, as `SelectText` expects: the server
-    /// resolves them against its own scroll position.
+    /// Selection lines are absolute, as `SelectTextAbs` expects, so output
+    /// arriving meanwhile cannot shift them.
     fn copy(&mut self) {
         let Some(sel) = &self.selection else { return };
         let Some(v) = self.terms.get(&sel.term) else {
@@ -381,8 +376,9 @@ impl ClientApp {
         let last_col = v.grid.cols.saturating_sub(1);
         let ((l0, c0), (l1, c1)) = sel.range();
         self.pending_copy = true;
-        self.send(ClientMsg::SelectText {
+        self.send(ClientMsg::SelectTextAbs {
             term: sel.term,
+            epoch: sel.epoch,
             start: (l0, c0.min(last_col)),
             end: (l1, c1.min(last_col)),
             block: false,
@@ -393,10 +389,11 @@ impl ClientApp {
         let Some(v) = self.terms.get(&term) else {
             return;
         };
-        let oldest = -i32::try_from(v.history).unwrap_or(i32::MAX);
-        let last = i32::from(v.grid.rows.saturating_sub(1));
+        let oldest = v.scrolled.saturating_sub(u64::from(v.history));
+        let last = v.scrolled + u64::from(v.grid.rows.saturating_sub(1));
         self.selection = Some(Selection {
             term,
+            epoch: v.epoch,
             anchor: (oldest, 0),
             head: (last, u16::MAX),
             kind: SelKind::Line,

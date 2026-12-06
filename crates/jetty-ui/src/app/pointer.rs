@@ -107,11 +107,12 @@ impl ClientApp {
         Some(cell_at(rel, self.cell_px, v.grid.cols, v.grid.rows))
     }
 
-    /// A viewport row as a live-relative selection line (0 = top of the live
-    /// screen), the form `SelectText` takes.
-    fn line_of(&self, term: TerminalId, row: u16) -> i32 {
-        let offset = self.terms.get(&term).map_or(0, |v| v.display_offset);
-        i32::from(row) - i32::try_from(offset).unwrap_or(i32::MAX)
+    /// A viewport row as an absolute selection line, the form
+    /// `SelectTextAbs` takes.
+    fn line_of(&self, term: TerminalId, row: u16) -> u64 {
+        self.terms
+            .get(&term)
+            .map_or(0, |v| v.top_line() + u64::from(row))
     }
 
     fn reporting(&self, term: TerminalId, mods: Modifiers) -> bool {
@@ -184,7 +185,8 @@ impl ClientApp {
             return; // right-click opens the pane menu (see `view`)
         }
         let line = self.line_of(term, cell.1);
-        let mut sel = Selection::new(term, (line, cell.0));
+        let epoch = self.terms.get(&term).map_or(0, |v| v.epoch);
+        let mut sel = Selection::new(term, epoch, (line, cell.0));
         match self.clicks.press(time, (line, cell.0)) {
             2 => {
                 if let Some(v) = self.terms.get(&term) {

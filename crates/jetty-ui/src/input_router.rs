@@ -165,14 +165,14 @@ pub const MULTI_CLICK_SECS: f64 = 0.4;
 /// Counts single, double and triple clicks at one cell.
 #[derive(Debug, Default)]
 pub struct ClickCounter {
-    last: Option<(f64, (i32, u16))>,
+    last: Option<(f64, (u64, u16))>,
     count: u8,
 }
 
 impl ClickCounter {
     /// Registers a press at `at` (line, column) at time `now` (seconds) and
     /// returns the click count: 1, 2 or 3 (a fourth click starts over).
-    pub fn press(&mut self, now: f64, at: (i32, u16)) -> u8 {
+    pub fn press(&mut self, now: f64, at: (u64, u16)) -> u8 {
         let continues = self
             .last
             .is_some_and(|(t, pos)| pos == at && now - t <= MULTI_CLICK_SECS);
