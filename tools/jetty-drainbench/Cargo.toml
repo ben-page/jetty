@@ -1,0 +1,20 @@
+[package]
+name = "jetty-drainbench"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Headless PTY drain benchmark: an in-process jetty server plus a non-GUI client"
+
+[dependencies]
+jetty-server.workspace = true
+jetty-pty.workspace = true
+jetty-persist.workspace = true
+jetty-platform.workspace = true
+jetty-protocol.workspace = true
+anyhow.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

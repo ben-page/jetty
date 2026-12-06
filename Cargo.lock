@@ -1328,6 +1328,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "jetty-drainbench"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "jetty-persist",
+ "jetty-platform",
+ "jetty-protocol",
+ "jetty-pty",
+ "jetty-server",
+ "tempfile",
+]
+
+[[package]]
 name = "jetty-persist"
 version = "0.1.0"
 dependencies = [
