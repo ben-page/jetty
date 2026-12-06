@@ -4,7 +4,7 @@ use jetty_protocol::{
     CursorShape, MAX_TITLE, MouseEvent, MouseKind, MouseMode, RowBuilder, decode_row,
 };
 
-use crate::{DamageKind, RawRows, TermEvent, TermState, encode_rows, sanitize_title};
+use crate::{DamageKind, LineBase, RawRows, TermEvent, TermState, encode_rows, sanitize_title};
 
 fn term() -> TermState {
     TermState::new(20, 5, 1000)
@@ -467,4 +467,155 @@ fn sync_update_hidden_until_flushed() {
     assert!(screen_text(&t, 20, 5).starts_with("secret"));
     assert_ne!(t.take_damage(&mut rows), DamageKind::None);
     assert!(rows.contains(&0));
+}
+
+/// A 10x4 terminal keeping 20 history lines, with `n` lines `line N` fed one feed each and the
+/// cursor left on the empty last row.
+fn small_with_lines(n: usize) -> TermState {
+    let mut t = TermState::new(10, 4, 20);
+    for i in 0..n {
+        feed(&mut t, &format!("line {i}\r\n"));
+    }
+    t
+}
+
+#[test]
+fn scrolled_counts_lines_into_history() {
+    let mut t = TermState::new(10, 4, 20);
+    assert_eq!(t.line_base(), LineBase::default());
+    for i in 0..10 {
+        feed(&mut t, &format!("line {i}\r\n"));
+        let base = t.line_base();
+        assert_eq!(base.scrolled, u64::from(t.history()), "after line {i}");
+        assert_eq!(base.epoch, 0);
+    }
+    assert_eq!(t.history(), 7);
+}
+
+#[test]
+fn scrolled_counts_lines_after_history_is_full() {
+    let mut t = TermState::new(10, 4, 20);
+    for i in 0..100u64 {
+        feed(&mut t, &format!("line {i}\r\n"));
+        // Line i's "\r\n" makes i + 2 lines; the first screen holds 4 without scrolling.
+        assert_eq!(
+            t.line_base().scrolled,
+            (i + 2).saturating_sub(4),
+            "after line {i}"
+        );
+    }
+    assert_eq!(t.history(), 20);
+    let base = t.line_base();
+    assert_eq!(base.epoch, 0);
+    assert_eq!(base.scrolled, 97);
+    let oldest = base.scrolled - 20;
+    assert_eq!(
+        t.text_between_abs(base.epoch, (oldest, 0), (oldest, 9), false)
+            .as_deref(),
+        Some("line 77")
+    );
+    // Absolute and live-relative addressing agree.
+    assert_eq!(t.text_between((-20, 0), (-20, 9), false), "line 77");
+}
+
+#[test]
+fn user_scroll_does_not_change_scrolled() {
+    let mut t = small_with_lines(30);
+    let base = t.line_base();
+    t.scroll(5);
+    assert_eq!(t.display_offset(), 5);
+    assert_eq!(t.line_base(), base);
+    t.scroll_to_bottom();
+    assert_eq!(t.line_base(), base);
+}
+
+#[test]
+fn rows_only_resize_keeps_the_epoch_and_tracks_lines() {
+    let mut t = small_with_lines(10);
+    assert_eq!(t.cursor().row, 3, "cursor on the last row");
+    let base = t.line_base();
+    let abs = base.scrolled + 1;
+    let text = t.text_between_abs(base.epoch, (abs, 0), (abs, 9), false);
+    assert_eq!(text.as_deref(), Some("line 8"));
+
+    t.resize(10, 2);
+    let after = t.line_base();
+    assert_eq!(after.epoch, base.epoch);
+    assert_eq!(after.scrolled, base.scrolled + 2);
+    assert_eq!(
+        t.text_between_abs(after.epoch, (abs, 0), (abs, 9), false),
+        text
+    );
+
+    // Growing again pulls the lines back out of history.
+    t.resize(10, 4);
+    let grown = t.line_base();
+    assert_eq!(grown.epoch, base.epoch);
+    assert_eq!(grown.scrolled, base.scrolled);
+    assert_eq!(
+        t.text_between_abs(grown.epoch, (abs, 0), (abs, 9), false),
+        text
+    );
+}
+
+#[test]
+fn epoch_changes_on_clear_reset_alt_screen_and_column_resize() {
+    let mut t = small_with_lines(10);
+    for seq in ["\x1b[2J", "\x1b[3J", "\x1bc", "\x1b[?1049h", "\x1b[?1049l"] {
+        // Every case starts with history present (`3J` is a no-op without it).
+        for i in 0..10 {
+            feed(&mut t, &format!("line {i}\r\n"));
+        }
+        let before = t.line_base();
+        feed(&mut t, seq);
+        let after = t.line_base();
+        assert_eq!(after.epoch, before.epoch + 1, "{seq:?}");
+        assert_eq!(after.scrolled, u64::from(t.history()), "{seq:?}");
+    }
+    let before = t.line_base();
+    t.resize(12, 4);
+    assert_eq!(t.line_base().epoch, before.epoch + 1, "column resize");
+    assert_eq!(t.line_base().scrolled, u64::from(t.history()));
+}
+
+#[test]
+fn text_between_abs_rejects_old_epoch_and_rotated_lines() {
+    let mut t = small_with_lines(100);
+    let base = t.line_base();
+    let oldest = base.scrolled - u64::from(t.history());
+    assert!(
+        t.text_between_abs(base.epoch, (oldest, 0), (oldest, 9), false)
+            .is_some()
+    );
+    // A line that rotated out of history.
+    assert_eq!(
+        t.text_between_abs(base.epoch, (oldest - 1, 0), (oldest, 9), false),
+        None
+    );
+    // Reversed endpoints are normalised before the check.
+    assert_eq!(
+        t.text_between_abs(base.epoch, (oldest, 9), (oldest - 1, 0), false),
+        None
+    );
+    // An old epoch.
+    feed(&mut t, "\x1b[2J");
+    assert_ne!(t.line_base().epoch, base.epoch);
+    assert_eq!(
+        t.text_between_abs(base.epoch, (oldest, 0), (oldest, 9), false),
+        None
+    );
+}
+
+#[test]
+fn reverse_scroll_at_top_matches_alacritty() {
+    // alacritty rotates its selection down with a reverse index at the top of
+    // the primary screen even though history lines stay put; Jetty's count
+    // follows it, so a selection behaves exactly as it would in Alacritty.
+    let mut t = small_with_lines(10);
+    let before = t.line_base();
+    assert!(t.history() > 0);
+    feed(&mut t, "\x1b[H\x1bM");
+    let after = t.line_base();
+    assert_eq!(after.epoch, before.epoch);
+    assert_eq!(after.scrolled, before.scrolled - 1);
 }

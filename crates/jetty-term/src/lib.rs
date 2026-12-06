@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 mod encode;
+mod lines;
 mod modes;
 mod osc;
 mod term;
@@ -15,5 +16,6 @@ mod term;
 mod tests;
 
 pub use encode::{RawRows, encode_rows};
+pub use lines::LineBase;
 pub use osc::sanitize_title;
 pub use term::{DamageKind, TermEvent, TermState};

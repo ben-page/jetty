@@ -11,6 +11,7 @@ use alacritty_terminal::vte::ansi::Processor;
 use jetty_protocol::{CursorView, Modes, MouseEvent};
 
 use crate::encode::RawRows;
+use crate::lines::{LineBase, LineTracker};
 use crate::modes::{modes_of, mouse_report, shape_of};
 use crate::osc::{OscScanner, sanitize_title};
 
@@ -68,6 +69,8 @@ pub struct TermState {
     dirty: bool,
     /// The next damage report must be full (resize, viewport scroll).
     full: bool,
+    /// Absolute line numbering; owns `term.selection` (see `lines`).
+    lines: LineTracker,
 }
 
 /// Terminal size for alacritty.
@@ -107,20 +110,25 @@ impl TermState {
             scrolling_history: scrollback,
             ..Config::default()
         };
+        let mut term = Term::new(config, &Size::new(cols, rows), listener);
+        let lines = LineTracker::default();
+        lines.install(&mut term);
         Self {
-            term: Term::new(config, &Size::new(cols, rows), listener),
+            term,
             parser: Processor::new(),
             osc: OscScanner::new(),
             events,
             scratch: Vec::new(),
             dirty: true,
             full: true,
+            lines,
         }
     }
 
     /// Parses `bytes` from the PTY and appends resulting [`TermEvent`]s to `events`.
     pub fn feed(&mut self, bytes: &[u8], events: &mut Vec<TermEvent>) {
         self.parser.advance(&mut self.term, bytes);
+        self.lines.after_parse(&mut self.term);
         self.dirty = true;
         if let Ok(mut q) = self.events.lock() {
             std::mem::swap(&mut *q, &mut self.scratch);
@@ -153,12 +161,14 @@ impl TermState {
     /// [`sync_deadline`](Self::sync_deadline) has passed. Does nothing if none is pending.
     pub fn flush_sync(&mut self) {
         self.parser.stop_sync(&mut self.term);
+        self.lines.after_parse(&mut self.term);
         self.dirty = true;
     }
 
     /// Resizes the terminal (each dimension clamped to at least 1).
     pub fn resize(&mut self, cols: u16, rows: u16) {
         self.term.resize(Size::new(cols, rows));
+        self.lines.after_resize(&mut self.term);
         self.dirty = true;
         self.full = true;
     }
@@ -275,6 +285,46 @@ impl TermState {
     #[must_use]
     pub fn history(&self) -> u32 {
         u32::try_from(self.term.history_size()).unwrap_or(u32::MAX)
+    }
+
+    /// Where absolute line numbers stand; see [`LineBase`].
+    #[must_use]
+    pub fn line_base(&self) -> LineBase {
+        self.lines.base()
+    }
+
+    /// Text between absolute positions; `None` if `epoch` is not current or
+    /// `start` is older than the oldest line held.
+    ///
+    /// Positions are `(absolute line, column)` (see [`LineBase`]); endpoints are normalised
+    /// first, and the rest is as [`text_between`](Self::text_between).
+    #[must_use]
+    pub fn text_between_abs(
+        &self,
+        epoch: u32,
+        start: (u64, u16),
+        end: (u64, u16),
+        block: bool,
+    ) -> Option<String> {
+        let base = self.lines.base();
+        if epoch != base.epoch {
+            return None;
+        }
+        let (start, end) = if start <= end {
+            (start, end)
+        } else {
+            (end, start)
+        };
+        let oldest = base.scrolled.checked_sub(u64::from(self.history()));
+        if oldest.is_some_and(|oldest| start.0 < oldest) {
+            return None;
+        }
+        // Live-relative; anything past the bottom is clamped by `text_between`.
+        let rel = |line: u64| {
+            let l = i128::from(line) - i128::from(base.scrolled);
+            i32::try_from(l).unwrap_or(if l < 0 { i32::MIN } else { i32::MAX })
+        };
+        Some(self.text_between((rel(start.0), start.1), (rel(end.0), end.1), block))
     }
 
     /// Text between two `(line, column)` positions. Lines are live-relative: 0 is the top row of
