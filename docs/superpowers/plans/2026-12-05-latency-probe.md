@@ -81,8 +81,8 @@ pub fn diff_bbox(a: &Frame, b: &Frame) -> Option<Region>;
 pub fn region_differs(a: &Frame, b: &Frame, r: Region) -> bool;
 ```
 
-- [ ] **Step 1:** Create the root workspace with the `[workspace.lints]` from standards §2: `clippy::pedantic` warn, `unwrap_used`/`expect_used` warn, `missing_docs` warn, `unsafe_code` forbid. Create the crate with the dependencies from the Tech Stack. Its `lib.rs` declares `pub mod frame;`.
-- [ ] **Step 2: Write failing tests** in `frame.rs` using a helper `frame(w, h, stride, fill)`:
+- [x] **Step 1:** Create the root workspace with the `[workspace.lints]` from standards §2: `clippy::pedantic` warn, `unwrap_used`/`expect_used` warn, `missing_docs` warn, `unsafe_code` forbid. Create the crate with the dependencies from the Tech Stack. Its `lib.rs` declares `pub mod frame;`.
+- [x] **Step 2: Write failing tests** in `frame.rs` using a helper `frame(w, h, stride, fill)`:
   - `identical_frames_have_no_diff`: `diff_bbox == None`.
   - `single_pixel_change_gives_1x1_box`: change pixel (5,7) → `Some(Region{x:5,y:7,w:1,h:1})`.
   - `two_changes_give_enclosing_box`: change (2,3) and (10,4) → `Region{x:2,y:3,w:9,h:2}`.
@@ -90,10 +90,10 @@ pub fn region_differs(a: &Frame, b: &Frame, r: Region) -> bool;
   - `region_differs_only_inside_region`: a change at (0,0), checked against region `{x:5,y:5,w:2,h:2}`, gives `false`; against `{x:0,y:0,w:1,h:1}` it gives `true`.
   - `size_mismatch_is_treated_as_change`: `diff_bbox == None` and `region_differs == true`.
   - `region_overlap_and_union`
-- [ ] **Step 3:** Run `cargo test -p latency-probe frame`. Expected: compile failure (items missing).
-- [ ] **Step 4:** Implement it. Compare by rows (`&data[y*stride .. y*stride + w*4]`); within a row, compare 4-byte pixels.
-- [ ] **Step 5:** Run `cargo test -p latency-probe` and `cargo clippy -p latency-probe --all-targets -- -D warnings`. Expected: all pass, no warnings.
-- [ ] **Step 6:** Commit `feat(latency-probe): workspace, crate skeleton, frame diffing`.
+- [x] **Step 3:** Run `cargo test -p latency-probe frame`. Expected: compile failure (items missing).
+- [x] **Step 4:** Implement it. Compare by rows (`&data[y*stride .. y*stride + w*4]`); within a row, compare 4-byte pixels.
+- [x] **Step 5:** Run `cargo test -p latency-probe` and `cargo clippy -p latency-probe --all-targets -- -D warnings`. Expected: all pass, no warnings.
+- [x] **Step 6:** Commit `feat(latency-probe): workspace, crate skeleton, frame diffing`.
 
 ---
 
@@ -110,15 +110,15 @@ pub fn summarize(samples: &[Option<std::time::Duration>]) -> Summary;
 pub fn write_csv(w: &mut impl std::io::Write, samples: &[Option<std::time::Duration>]) -> std::io::Result<()>; // header "sample,latency_ms", empty field for timeouts
 ```
 
-- [ ] **Step 1: Write failing tests:**
+- [x] **Step 1: Write failing tests:**
   - `summary_of_known_values`: [10,20,30,40] ms gives n=4, min 10, p50 20, p95 40, max 40, mean 25, stddev ≈11.18 (population).
   - `timeouts_counted_separately`: [Some(10ms), None, Some(30ms)] gives n=2, timeouts=1, mean 20.
   - `all_timeouts_gives_zero_n_and_nan_stats`: n=0, timeouts=2, `mean_ms.is_nan()`.
   - `csv_has_header_and_blank_for_timeout`: the output equals `"sample,latency_ms\n0,10.000\n1,\n"`.
-- [ ] **Step 2:** Run `cargo test -p latency-probe stats` and see it fail.
-- [ ] **Step 3:** Implement it. Use nearest-rank `p = sorted[ceil(q·n) − 1]`.
-- [ ] **Step 4:** Tests and clippy are green.
-- [ ] **Step 5:** Commit `feat(latency-probe): summary statistics and CSV`.
+- [x] **Step 2:** Run `cargo test -p latency-probe stats` and see it fail.
+- [x] **Step 3:** Implement it. Use nearest-rank `p = sorted[ceil(q·n) − 1]`.
+- [x] **Step 4:** Tests and clippy are green.
+- [x] **Step 5:** Commit `feat(latency-probe): summary statistics and CSV`.
 
 ---
 
@@ -172,7 +172,7 @@ impl<S: FrameSource, K: Keyboard> Probe<'_, S, K> {
 
 **Fakes:** a `FakeScreen` shared via `Rc<RefCell>` between `FakeSource` and `FakeKeyboard`. A tap schedules a changed frame (a pixel flip at a fixed spot) after a configured `delay`, or never if `delay` is `None`. Optionally, a "noise" pixel elsewhere flips on alternate calls. `captured_at` is set to `t0 + delay`, so no real sleeping is needed beyond the `next_frame` simulation.
 
-- [ ] **Step 1: Write failing tests:**
+- [x] **Step 1: Write failing tests:**
   - `calibration_finds_typed_region`: the fake flips a 2×3 block at (40,10). The result equals `Region{x:40,y:10,w:2,h:3}`.
   - `calibration_fails_when_nothing_changes`: `delay=None` returns `Err(NothingChanged)`, and the keyboard saw exactly one `Dot` (no further typing).
   - `calibration_rejects_unstable_region`: the change location moves far away between rounds, giving `Err(UnstableRegion)`.
@@ -181,10 +181,10 @@ impl<S: FrameSource, K: Keyboard> Probe<'_, S, K> {
   - `sample_timeout_is_counted_not_dropped`: the fake drops every 3rd change, so with 9 samples exactly 3 are `None`, and `len == 9`.
   - `noise_outside_region_is_ignored`: noise flips outside the region don't end a sample early (the measured value is still 12 ms).
   - `samples_alternate_dot_and_backspace`: the keyboard log is `[Dot, Backspace, Dot, …]`.
-- [ ] **Step 2:** Run the tests and see them fail.
-- [ ] **Step 3:** Implement `probe.rs`, with zero gaps in tests via config (`gap_min = gap_max = 0`).
-- [ ] **Step 4:** Tests and clippy are green.
-- [ ] **Step 5:** Commit `feat(latency-probe): calibration and sampling over FrameSource/Keyboard ports`.
+- [x] **Step 2:** Run the tests and see them fail.
+- [x] **Step 3:** Implement `probe.rs`, with zero gaps in tests via config (`gap_min = gap_max = 0`).
+- [x] **Step 4:** Tests and clippy are green.
+- [x] **Step 5:** Commit `feat(latency-probe): calibration and sampling over FrameSource/Keyboard ports`.
 
 ---
 
@@ -223,18 +223,18 @@ impl Drop for PortalCapture // stops the PipeWire loop and joins
 3. `next_frame` is `recv_timeout`; `current` drains with `try_recv`, then returns the last frame (or waits).
 4. If buffers arrive as DmaBuf with no mapping (`data.data()` is `None`), return `ProbeError::Source("compositor offered only DMA-BUF frames; shared-memory capture unavailable")`.
 
-- [ ] **Step 1: Write failing unit tests:**
+- [x] **Step 1: Write failing unit tests:**
   - `tap_emits_press_then_release_and_sync`: for `Key::Dot`, the events are `[KEY_DOT value 1, SYN_REPORT, KEY_DOT value 0, SYN_REPORT]`.
   - `token_path_uses_xdg_state_home`: with `XDG_STATE_HOME=/tmp/x` the path is `/tmp/x/latency-probe/restore-token`. Use a scoped env guard.
   - `save_then_load_token_roundtrip`: in a temp dir, check the file mode is `0o600`.
-- [ ] **Step 2:** Run the tests and see them fail.
-- [ ] **Step 3:** Implement `keyboard.rs` and `token.rs`.
-- [ ] **Step 4:** Unit tests are green.
-- [ ] **Step 5:** Implement `capture.rs`. Add `#[ignore]` tests in `tests/live.rs`:
+- [x] **Step 2:** Run the tests and see them fail.
+- [x] **Step 3:** Implement `keyboard.rs` and `token.rs`.
+- [x] **Step 4:** Unit tests are green.
+- [x] **Step 5:** Implement `capture.rs`. Add `#[ignore]` tests in `tests/live.rs`:
   - `live_capture_delivers_frames`: opens a `PortalCapture`, gets at least 1 frame within 5 s, `width*height > 0`, `stride >= width*4`. Prints the size and the inter-frame times for 2 s while idle.
   - `live_uinput_device_creates_and_drops`: creates and drops `UinputKeyboard` **without tapping**.
-- [ ] **Step 6:** Ask the owner to run `cargo test -p latency-probe --test live -- --ignored --nocapture live_capture`, approve KDE's screen-share prompt (choose the monitor, tick "allow restore"), and check that the test passes. Then rerun it and confirm **no prompt** appears (the restore token works).
-- [ ] **Step 7:** Commit `feat(latency-probe): uinput keyboard, portal/PipeWire capture, restore token`.
+- [x] **Step 6:** Ask the owner to run `cargo test -p latency-probe --test live -- --ignored --nocapture live_capture`, approve KDE's screen-share prompt (choose the monitor, tick "allow restore"), and check that the test passes. Then rerun it and confirm **no prompt** appears (the restore token works).
+- [x] **Step 7:** Commit `feat(latency-probe): uinput keyboard, portal/PipeWire capture, restore token`.
 
 ---
 
@@ -269,18 +269,18 @@ pub struct Running { /* children */ } impl Drop for Running // kill + wait all c
 - **Ctrl-C:** install a handler (the `ctrlc` crate) that sets a flag. The sampling loop checks it between samples and stops cleanly, so drop order releases the device and kills the children.
 - Print the measurement scope line once: "measures key injection → composited frame received; excludes display scan-out".
 
-- [ ] **Step 1: Write failing unit tests:**
+- [x] **Step 1: Write failing unit tests:**
   - `preset_names`: `preset("alacritty")` and `preset("spike")` are `Some`, and `preset("nope")` is `None`.
   - `gate_threshold`: `gate_failed(p50_a=10.0, p50_b=27.0, hz=60.0)` is `true`; `(10.0, 26.0, 60.0)` is `false`. Put `pub fn gate_failed(p50_a: f64, p50_b: f64, refresh_hz: f64) -> bool` in `stats.rs`.
-- [ ] **Step 2:** Run the tests and see them fail.
-- [ ] **Step 3:** Implement `target.rs`, `gate_failed`, `main.rs` and the spike `--maximized` flag. Add the `ctrlc` dependency (MIT/Apache).
-- [ ] **Step 4:** Unit tests, clippy, and `cd spike && cargo build --release --workspace` are all green.
-- [ ] **Step 5:** Live validation with the owner present:
+- [x] **Step 2:** Run the tests and see them fail.
+- [x] **Step 3:** Implement `target.rs`, `gate_failed`, `main.rs` and the spike `--maximized` flag. Add the `ctrlc` dependency (MIT/Apache).
+- [x] **Step 4:** Unit tests, clippy, and `cd spike && cargo build --release --workspace` are all green.
+- [x] **Step 5:** Live validation with the owner present:
   1. Run `cargo run --release -p latency-probe -- run --target alacritty --samples 100 --csv target/latency-alacritty.csv`.
   2. Expected: calibration succeeds; 0–5% timeouts; p50 between 0 and 50 ms.
   3. The spread (max − min among samples, excluding the top 5%) is at least half a frame (8 ms at 60 Hz). That shows the random gap decorrelates from vsync.
   4. Record the refresh rate from KDE display settings.
-- [ ] **Step 6:** Commit `feat(latency-probe): targets, CLI, run/compare`.
+- [x] **Step 6:** Commit `feat(latency-probe): targets, CLI, run/compare`.
 
 ---
 
@@ -288,18 +288,54 @@ pub struct Running { /* children */ } impl Drop for Running // kill + wait all c
 
 **Files:** create `scripts/perf-latency.sh` and `docs/adr/0010-wayland-latency-probe.md`; modify `tests/live.rs`, `docs/superpowers/spike/2026-12-v0-results.md`, `docs/engineering/standards.md` §3 and `CLAUDE.md`.
 
-- [ ] **Step 1:** Write `scripts/perf-latency.sh`:
+- [x] **Step 1:** Write `scripts/perf-latency.sh`:
   - builds the spike and the probe in release mode;
   - runs `latency-probe compare alacritty spike --gate --refresh-hz "${REFRESH_HZ:-60}"`;
   - exits with the probe's exit code.
-- [ ] **Step 2:** Add `#[ignore] live_gate_spike_vs_alacritty` to `tests/live.rs`. It runs the compare logic as a library call (expose `pub fn compare(...) -> Result<CompareReport, ...>` from `lib.rs`, moving the logic out of `main.rs` if needed) and asserts `!gate_failed(..)`.
+- [x] **Step 2:** Add `#[ignore] live_gate_spike_vs_alacritty` to `tests/live.rs`. It runs the compare logic as a library call (expose `pub fn compare(...) -> Result<CompareReport, ...>` from `lib.rs`, moving the logic out of `main.rs` if needed) and asserts `!gate_failed(..)`.
 - [ ] **Step 3:** With the owner present, run `scripts/perf-latency.sh` (4 blocks × 50 samples). Record both summaries and Δp50.
 - [ ] **Step 4:** Update the results doc:
   - fill in the latency row (pass or fail against one frame);
   - update the decision. If it passes, ADR-0002 and ADR-0009 latency are confirmed; flip their status lines.
-- [ ] **Step 5:** Write ADR-0010 ("Wayland latency probe as the latency gate"):
+- [x] **Step 5:** Write ADR-0010 ("Wayland latency probe as the latency gate"):
   - context: Typometer failed on Plasma Wayland;
   - decision: the probe design;
   - consequences: a portal approval once per machine; it measures up to compositing; opt-in, not in CI.
-- [ ] **Step 6:** Update standards §3 to make the latency gate a required pre-merge check for plans touching `render`, `ui`, `server` or `protocol` (`scripts/perf-latency.sh`). Update the `CLAUDE.md` status.
-- [ ] **Step 7:** Commit `docs: latency gate results, ADR-0010` (plus `test(latency-probe): live gate`).
+- [x] **Step 6:** Update standards §3 to make the latency gate a required pre-merge check for plans touching `render`, `ui`, `server` or `protocol` (`scripts/perf-latency.sh`). Update the `CLAUDE.md` status.
+- [ ] **Step 7:** Commit `docs: latency gate results, ADR-0010` (plus `test(latency-probe): live gate`). (ADR-0010 and the live gate test are committed; the results commit follows Step 4.)
+
+---
+
+## Deviations (recorded during execution)
+
+Every change from the plan text made by a controller ruling, in order. Each line says what changed and why.
+
+- **R1, calibration stops at the first silent round:** a round that sees no change ends calibration at once with no further key, not even Backspace, instead of finishing the rounds first. The `.` may have gone to an unknown window (spec: "stops typing immediately").
+- **R2, pacing sleeps:** the probe paces its random gap and settle time with `thread::sleep`. That is pacing, not synchronization (standards §3); tests set both to zero.
+- **R3, cancel hook:** `ProbeConfig.cancel` (`Option<Arc<AtomicBool>>`) and `ProbeError::Cancelled` were added in Task 3, checked before every sample and calibration round, so Task 5's Ctrl-C handler needed no interface change.
+- **R4, testable token path:** `token.rs` has pure `token_path_from`, `load_token_from` and `save_token_at`, which the tests use; `token_path`, `load_token` and `save_token` delegate. Changing environment variables in tests is `unsafe` in edition 2024, and `unsafe` is forbidden.
+- **R5, orchestration in the library:** run and compare live in a library module (generic over the ports and the target), not in `main.rs`, so the Task 6 live gate test reuses them. `main.rs` only parses, wires and prints.
+- **R6, dependencies when first used:** each dependency was added by the task that first uses it, not all in Task 1, so each commit justifies its own. Task 1 also added `/target/` to `.gitignore`.
+- **R7, channels:** `crossbeam-channel` for the capture thread (standards §1.4), where the plan allowed either it or std.
+- **R8, arrival timestamps:** frames are stamped `Instant::now()` on arrival. PipeWire's presentation timestamp is a documented follow-up: the delivery delay is the same for both targets, so comparisons stay fair.
+- **R9, live steps batched:** the owner-present steps (Task 4 Step 6, Task 5 Step 5, Task 6 Step 3) ran together after the code tasks; live runs use Alacritty from `PATH` when the bundled build is absent.
+- **R10, rebase:** the branch was rebased onto master after Task 1, at the owner's request.
+- **Task 1, malformed frames:** a frame whose stride or data length can't hold its size is treated like a size mismatch (`diff_bbox` gives `None`, `region_differs` gives `true`) instead of panicking.
+- **Task 2, integer percentile rank:** nearest-rank uses integer `div_ceil`, since `ceil(0.95 * 20.0)` is 20 in floating point (rank 19 is right).
+- **Task 3, quiet check:** after the rounds, calibration watches the region for `settle` without typing and fails if it changes. Without it a fixed-position animation that changes first in every round passes as stable. The fake source gained a timer-driven noise mode for the test.
+- **Task 4, `FrameSource` contract:** `next_frame` never returns a frame twice, but `current` may return a copy of the newest frame (old `captured_at`) on an idle screen, as KWin sends no frames while nothing changes.
+- **Task 4, uncapped frame rate:** the EnumFormat offers a variable frame rate (0/1) and a max frame rate range up to 1000/1, instead of a fixed 60/1 that could throttle capture on high-refresh monitors.
+- **Task 5, setup order and targets:** capture opens first, then the keyboard, then the target, then the settle wait (which also covers uinput warm-up), then calibration and sampling. Sample counts round up to even, so no `.` is left behind. Targets disable cursor blink (Alacritty `cursor.style.blinking`, not the plan's key), since a blinking cursor fails the quiet check. Preset binaries are found from `CARGO_MANIFEST_DIR/../..`. Cancel exits 130, errors exit 2. `--blocks` counts blocks per terminal. Children get their own process group (killed with `rustix`).
+- **Task 5, module name:** the orchestration module is `measure.rs` (`MeasureOptions`, `MeasureError`), not `session.rs`, since "session" means something else in ADR-0006.
+- **Task 5, unresponsive target:** sampling stops with `ProbeError::TargetUnresponsive` after 5 timeouts in a row (`ProbeConfig.max_consecutive_timeouts`). A target that crashed or lost focus otherwise got keys for about two minutes.
+- **Task 5, termination signals:** `ctrlc`'s `termination` feature, so SIGTERM and SIGHUP clean up like Ctrl-C.
+- **Task 6, split:** Steps 1, 2, 5 and 6 were done before the live session, with ADR-0010 as Proposed; Steps 3 and 4 (gate run and results, ADR status flips) follow the owner's live run.
+- **Final review FR1, timeouts in the gate:** the gate median ranks timeouts as +infinity, and the gate fails if more than 5% of a terminal's samples time out. Excluding timeouts let a target that missed 20–40% of its keys pass, with a median biased down. The 5% check applies to both terminals, not only B: a baseline with many timeouts gets a higher median, which would make B pass more easily.
+- **FR2, gate target:** `scripts/perf-latency.sh` measures B = `${LATENCY_TARGET:-spike}`. Standards §3 and ADR-0010 say the gate only means something for v1 plans once `apps/client` has a probe preset, which must then be B; `term` and `pty` joined the trigger list.
+- **FR3, plausibility checks:** `compare --gate` and the live gate test refuse PASS if either terminal's median is outside (0, 3 frames] or its spread (p95 − min) is under half a frame (spec validation); `live_alacritty_is_plausible` checks Alacritty alone. The checks live in the new `gate` module.
+- **FR4, liveness guard:** `Probe::sample_while` checks a liveness guard right before each key and stops with `ProbeError::TargetGone`, reported as `MeasureError::TargetExited`. A target closed mid-run (for example by Ctrl-C in its window) let up to 5 keys go to the next focused window.
+- **FR5, this section:** deviations had been recorded only in the git-ignored execution ledger (standards §4).
+- **FR6, refresh rate:** the probe prints the capture's negotiated max frame rate, and `compare` warns when `--refresh-hz` differs from it by more than 5%. The 60 Hz default stays until a live run shows the negotiated value is trustworthy.
+- **FR7, tools in the standards:** standards §1.2 and §2 cover `tools/`: lib + bin crates outside the product layering, whose `main.rs` is a composition root with the `apps/*` allowances (`anyhow`, `println!`).
+- **FR8, calibration retry:** after the owner's live compare failed twice at calibration, the unstable-region error was split into `RoundsDisagree` (lists the boxes) and `ChangedWithoutTyping` (names the region), and each block retries calibration up to 3 times, only when the target reacted to every key (those two or `RegionTooLarge`), never after `NothingChanged` or a cancel.
+- **Final review, minor fixes:** `Launch`/`Alive` are implemented in `target.rs` (dependencies point inward); a frame stamped before the key replaces the reference frame instead of counting as a 0 ms sample; `run` and `compare` print the resolved Alacritty binary and its `--version`; ADR-0010 attributes the Typometer mention to ADR-0009 only.
