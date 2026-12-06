@@ -1,29 +1,52 @@
 #!/usr/bin/env bash
-# Latency gate: keystroke-to-composited-frame latency, spike vs Alacritty.
-# See docs/adr/0010-wayland-latency-probe.md.
+# Latency gate: keystroke-to-composited-frame latency, a terminal under test
+# (B) vs Alacritty (A). See docs/adr/0010-wayland-latency-probe.md.
 #
-# Builds the spike and the probe in release mode, then runs
-#   latency-probe compare alacritty spike --gate --refresh-hz "$REFRESH_HZ"
-# (4 blocks x 50 samples per terminal, interleaved). The gate fails if the
-# spike's median latency is more than one frame above Alacritty's.
+# Builds the probe (and the spike, if B is the spike) in release mode, then
+# runs
+#   latency-probe compare alacritty "$LATENCY_TARGET" --gate --refresh-hz "$REFRESH_HZ"
+# (4 blocks x 50 samples per terminal, interleaved). The gate fails if B's
+# median is more than one frame above Alacritty's (timeouts rank as the
+# slowest samples), if more than 5% of either terminal's samples time out,
+# or if either result is implausible (p50 outside (0, 3 frames], or spread
+# under half a frame). The probe prints every reason.
 #
 # Needs a graphical Wayland session and /dev/uinput access. The first run
 # opens a screen-share dialog (approve it; the choice is saved). While it
 # runs it launches terminal windows and types `.` and Backspace into them,
 # so do not touch the keyboard or mouse until it finishes.
 #
-# Environment: REFRESH_HZ  display refresh rate in Hz (default 60).
+# To abort: press Ctrl-C in the terminal running this script (exit 130), or
+# in the target window: that ends the target, and the probe stops typing
+# before its next key (exit 2).
+#
+# Environment:
+#   REFRESH_HZ      your monitor's refresh rate in Hz (default 60). Set it:
+#                   one frame is the gate's threshold, and 60 is lenient on a
+#                   faster monitor. The probe prints the capture's negotiated
+#                   rate and warns if this differs by more than 5%. Set the
+#                   rate here, not with --refresh-hz: the script already
+#                   passes that flag, and clap rejects it given twice.
+#   LATENCY_TARGET  terminal B: a preset (spike) or a shell command (see
+#                   `latency-probe run --help`); default spike. Once
+#                   apps/client exists and has a preset, set this to it: that
+#                   is the build v1 plans must gate (standards.md §3).
 # Extra arguments are passed to `latency-probe compare`.
-# Exit codes (the probe's): 0 pass, 1 gate failed, 2 error, 130 cancelled.
+# Exit codes: the probe's (0 pass, 1 gate failed, 2 error, 130 cancelled);
+# if a build fails, cargo's exit code (usually 101).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-(cd spike && cargo build --release --workspace)
+TARGET_B="${LATENCY_TARGET:-spike}"
+
+if [[ "$TARGET_B" == spike ]]; then
+  (cd spike && cargo build --release --workspace)
+fi
 cargo build --release -p latency-probe
 
 status=0
-target/release/latency-probe compare alacritty spike --gate \
+target/release/latency-probe compare alacritty "$TARGET_B" --gate \
   --refresh-hz "${REFRESH_HZ:-60}" "$@" || status=$?
 exit "$status"
