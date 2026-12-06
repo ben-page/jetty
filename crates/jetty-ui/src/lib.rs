@@ -4,7 +4,8 @@
 //! (`conn`), key and paste encoding (`input`), shortcut matching
 //! (`shortcuts`), input routing (`input_router`), the selection model
 //! (`selection`), the client's copy of each terminal's screen (`term_view`),
-//! tab rows (`tabs::tab_rows`) and split separators (`panes`).
+//! tab rows (`tabs::tab_rows`), split separators (`panes`) and the window
+//! icon (`icon`).
 //!
 //! On top of that, the egui chrome (`tabs`, `menus`) and the eframe app
 //! (`app::ClientApp`), which draws grids with `jetty-render`. Nothing here
@@ -13,6 +14,7 @@
 
 pub mod app;
 pub mod conn;
+mod icon;
 pub mod input;
 pub mod input_router;
 pub mod menus;

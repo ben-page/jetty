@@ -74,18 +74,23 @@ pub struct AppOptions {
     pub grid: Option<(u16, u16)>,
 }
 
-/// Window options the app relies on: the wgpu renderer, and egui's
+/// Window options the app relies on: the wgpu renderer, the app id and icon
+/// that tie the window to `jetty.desktop`, and egui's
 /// clipboard shortcuts turned off so Ctrl+C, Ctrl+V and Ctrl+X reach the
 /// shell as keys (copy and paste are Ctrl+Shift+C/V, see `KeyRouter`).
 #[must_use]
 pub fn native_options() -> eframe::NativeOptions {
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([960.0, 600.0])
+        .with_min_inner_size([240.0, 160.0])
+        .with_title("Jetty")
+        .with_app_id(jetty_platform::APP_ID);
+    if let Some(icon) = crate::icon::window_icon() {
+        viewport = viewport.with_icon(icon);
+    }
     eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([960.0, 600.0])
-            .with_min_inner_size([240.0, 160.0])
-            .with_title("Jetty")
-            .with_app_id(jetty_platform::APP_ID),
+        viewport,
         clipboard_shortcuts: false,
         ..Default::default()
     }
