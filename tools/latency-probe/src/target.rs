@@ -1,0 +1,516 @@
+//! Adapter: the terminals under test, launched as child processes.
+//!
+//! Every target runs the same shell command, `sh -c 'clear; exec cat >
+//! /dev/null'`, so typed keys are echoed by the terminal's line discipline
+//! and swallowed by `cat`; nothing typed ever reaches a real shell. Argument
+//! lists are built by pure functions (unit-tested); [`Target::spawn`] only
+//! runs them.
+//!
+//! Each child gets its own process group, so a Ctrl-C in the probe's terminal
+//! reaches only the probe, which then stops typing before the targets go
+//! away. [`Running`] kills each child's whole process group on drop, which
+//! also catches processes a `--cmd` shell forked.
+
+use std::ffi::OsString;
+use std::io;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use rustix::process::{Pid, Signal, kill_process_group};
+
+/// The preset names [`Target::preset`] knows.
+pub const PRESETS: [&str; 2] = ["alacritty", "spike"];
+
+/// Where the spike benchmarks keep their own Alacritty build, relative to the
+/// repository root.
+pub const BUNDLED_ALACRITTY: &str = "spike/target/bench/tools/bin/alacritty";
+/// The spike server's release binary, relative to the repository root.
+const SPIKE_SERVER: &str = "spike/target/release/spike-server";
+/// The spike client's release binary, relative to the repository root.
+const SPIKE_CLIENT: &str = "spike/target/release/spike_client";
+
+/// What every preset runs inside the terminal: clear the screen, then swallow
+/// input. The terminal echoes typed keys; nothing executes them.
+const SHELL: [&str; 3] = ["sh", "-c", "clear; exec cat > /dev/null"];
+/// Alacritty option: a blinking cursor would change the typed region without
+/// typing and fail calibration's quiet check.
+const ALACRITTY_NO_BLINK: &str = "cursor.style.blinking=\"Never\"";
+/// Alacritty option: start maximized.
+const ALACRITTY_MAXIMIZED: &str = "window.startup_mode=\"Maximized\"";
+
+/// How long to wait for the spike server to start listening.
+const SPIKE_READY_TIMEOUT: Duration = Duration::from_secs(5);
+/// How often to look for the spike server's socket while waiting.
+const SPIKE_READY_POLL: Duration = Duration::from_millis(10);
+
+/// A terminal to measure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    /// Alacritty, the reference terminal.
+    Alacritty {
+        /// The `alacritty` binary (a path, or a bare name looked up on `PATH`).
+        bin: PathBuf,
+    },
+    /// The v0 spike: a server owning the PTY plus a client window.
+    Spike {
+        /// The `spike-server` binary.
+        server: PathBuf,
+        /// The `spike_client` binary.
+        client: PathBuf,
+    },
+    /// Any shell command that opens a terminal window and stays in the
+    /// foreground until killed.
+    Command(String),
+}
+
+/// A program and its arguments, ready to run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandLine {
+    /// The program to run.
+    pub program: OsString,
+    /// Its arguments.
+    pub args: Vec<OsString>,
+}
+
+impl CommandLine {
+    fn new(program: impl Into<OsString>, args: &[&str]) -> Self {
+        Self {
+            program: program.into(),
+            args: args.iter().map(OsString::from).collect(),
+        }
+    }
+}
+
+impl Target {
+    /// The preset called `name` (one of [`PRESETS`]), with binaries resolved
+    /// under `repo_root`; `None` for an unknown name.
+    ///
+    /// `alacritty` uses [`BUNDLED_ALACRITTY`] if that file exists, else
+    /// `alacritty` from `PATH`. `spike` uses the release binaries whether or
+    /// not they exist; [`check`](Self::check) reports missing ones.
+    #[must_use]
+    pub fn preset(name: &str, repo_root: &Path) -> Option<Self> {
+        match name {
+            "alacritty" => {
+                let bundled = repo_root.join(BUNDLED_ALACRITTY);
+                let bin = if bundled.is_file() {
+                    bundled
+                } else {
+                    PathBuf::from("alacritty")
+                };
+                Some(Self::Alacritty { bin })
+            }
+            "spike" => Some(Self::Spike {
+                server: repo_root.join(SPIKE_SERVER),
+                client: repo_root.join(SPIKE_CLIENT),
+            }),
+            _ => None,
+        }
+    }
+
+    /// The preset called `spec`, or else `spec` as a shell command.
+    #[must_use]
+    pub fn parse(spec: &str, repo_root: &Path) -> Self {
+        Self::preset(spec, repo_root).unwrap_or_else(|| Self::Command(spec.to_owned()))
+    }
+
+    /// A short name for messages: the preset name, or the command.
+    #[must_use]
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Alacritty { .. } => "alacritty",
+            Self::Spike { .. } => "spike",
+            Self::Command(cmd) => cmd,
+        }
+    }
+
+    /// Checks that the target's binaries exist, so a missing build is
+    /// reported before the screen-share dialog rather than after it.
+    ///
+    /// # Errors
+    /// [`io::ErrorKind::NotFound`] with a message saying how to get the
+    /// binary. A [`Target::Command`] is not checked (`sh` reports it).
+    pub fn check(&self) -> io::Result<()> {
+        match self {
+            Self::Alacritty { bin } if !program_exists(bin) => Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!(
+                    "alacritty not found (looked for `{}`); install it or build the spike \
+                     benchmark tools (spike/bench/README.md)",
+                    bin.display()
+                ),
+            )),
+            Self::Spike { server, client } if !server.is_file() || !client.is_file() => {
+                Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!(
+                        "spike binaries not found ({}, {}); run `cd spike && cargo build \
+                         --release`",
+                        server.display(),
+                        client.display()
+                    ),
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Starts the target, maximized if `maximized`.
+    ///
+    /// For the spike this starts the server, waits until it listens (up to
+    /// 5 s), then starts the client. If any step fails, children already
+    /// started are killed before the error returns.
+    ///
+    /// # Errors
+    /// Any spawn error, or [`io::ErrorKind::TimedOut`] /
+    /// [`io::ErrorKind::Other`] if the spike server never listens or exits.
+    pub fn spawn(&self, maximized: bool) -> io::Result<Running> {
+        let mut running = Running {
+            children: Vec::new(),
+        };
+        match self {
+            Self::Alacritty { bin } => {
+                running.start("alacritty", &alacritty_line(bin, maximized))?;
+            }
+            Self::Command(cmd) => running.start(cmd, &command_line(cmd))?,
+            Self::Spike { server, client } => {
+                let socket = unique_socket_name();
+                running.start("spike-server", &spike_server_line(server, &socket))?;
+                // Dropping `running` on an early return kills the server.
+                running.wait_for_socket(&socket)?;
+                running.start(
+                    "spike_client",
+                    &spike_client_line(client, &socket, maximized),
+                )?;
+            }
+        }
+        Ok(running)
+    }
+}
+
+/// True if `bin` is an existing file, or a bare name found on `PATH`.
+fn program_exists(bin: &Path) -> bool {
+    if bin.components().count() > 1 {
+        return bin.is_file();
+    }
+    std::env::var_os("PATH")
+        .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(bin).is_file()))
+}
+
+/// Alacritty running [`SHELL`], cursor blink off, optionally maximized.
+fn alacritty_line(bin: &Path, maximized: bool) -> CommandLine {
+    let mut args = vec!["-o", ALACRITTY_NO_BLINK];
+    if maximized {
+        args.extend(["-o", ALACRITTY_MAXIMIZED]);
+    }
+    args.push("-e");
+    args.extend(SHELL);
+    CommandLine::new(bin, &args)
+}
+
+/// The spike server on `socket`, running [`SHELL`].
+fn spike_server_line(server: &Path, socket: &str) -> CommandLine {
+    let mut args = vec!["--socket", socket, "--"];
+    args.extend(SHELL);
+    CommandLine::new(server, &args)
+}
+
+/// The spike client connecting to `socket`, optionally maximized.
+fn spike_client_line(client: &Path, socket: &str, maximized: bool) -> CommandLine {
+    let mut args = vec!["--connect", socket];
+    if maximized {
+        args.push("--maximized");
+    }
+    CommandLine::new(client, &args)
+}
+
+/// `cmd` run by `sh -c`.
+fn command_line(cmd: &str) -> CommandLine {
+    CommandLine::new("sh", &["-c", cmd])
+}
+
+/// A socket name no other spawn (in this or another probe process) uses.
+fn unique_socket_name() -> String {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    format!("latency-probe-{}-{n}", std::process::id())
+}
+
+/// True if the `/proc/net/unix` table lists abstract socket `name`.
+///
+/// `interprocess` maps a namespaced name to the Linux abstract namespace
+/// unchanged; the table shows it as `@name` in the last (path) column.
+fn socket_listed(table: &str, name: &str) -> bool {
+    table.lines().skip(1).any(|line| {
+        line.split_whitespace()
+            .nth(7)
+            .and_then(|path| path.strip_prefix('@'))
+            == Some(name)
+    })
+}
+
+/// The [`Command`] for `line`: no stdin, stdout discarded (stderr kept for
+/// diagnostics), in a new process group.
+fn command(line: &CommandLine) -> Command {
+    let mut cmd = Command::new(&line.program);
+    cmd.args(&line.args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .process_group(0);
+    cmd
+}
+
+/// A started target. Dropping it kills and reaps every child, last started
+/// first (the spike's client before its server), with each child's whole
+/// process group.
+pub struct Running {
+    /// `(name, child)` in start order; each child leads its process group.
+    children: Vec<(String, Child)>,
+}
+
+impl Running {
+    /// Starts `line` as one more child named `name`.
+    fn start(&mut self, name: &str, line: &CommandLine) -> io::Result<()> {
+        let child = command(line).spawn().map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!("starting {name} ({}): {e}", line.program.to_string_lossy()),
+            )
+        })?;
+        self.children.push((name.to_owned(), child));
+        Ok(())
+    }
+
+    /// Waits until abstract socket `name` listens, failing if a child exits
+    /// or [`SPIKE_READY_TIMEOUT`] passes.
+    fn wait_for_socket(&mut self, name: &str) -> io::Result<()> {
+        let deadline = Instant::now() + SPIKE_READY_TIMEOUT;
+        loop {
+            self.check_alive()?;
+            if socket_listed(&std::fs::read_to_string("/proc/net/unix")?, name) {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!(
+                        "spike-server did not listen on `{name}` within {SPIKE_READY_TIMEOUT:?}"
+                    ),
+                ));
+            }
+            thread::sleep(SPIKE_READY_POLL);
+        }
+    }
+
+    /// Checks that no child has exited (a dead target means typed keys would
+    /// go to some other window).
+    ///
+    /// # Errors
+    /// [`io::ErrorKind::Other`] naming the child and its exit status, or an
+    /// error from querying it.
+    pub fn check_alive(&mut self) -> io::Result<()> {
+        for (name, child) in &mut self.children {
+            if let Some(status) = child.try_wait()? {
+                return Err(io::Error::other(format!("{name} exited early ({status})")));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        for (_, child) in self.children.iter_mut().rev() {
+            // The child leads its own group (`process_group(0)`), so its pid
+            // is the group id. The kernel doesn't reuse a pid while it is
+            // still some group's id, so this can't hit an unrelated group
+            // unless the whole group is gone. An error means the group is
+            // gone; then fall back to the child alone. Nothing to report
+            // from a drop.
+            let group = Pid::from_child(child);
+            if kill_process_group(group, Signal::KILL).is_err() {
+                let _ = child.kill();
+            }
+            let _ = child.wait();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn strings(line: &CommandLine) -> Vec<String> {
+        std::iter::once(&line.program)
+            .chain(&line.args)
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn preset_names() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(Target::preset("alacritty", root.path()).is_some());
+        assert!(Target::preset("spike", root.path()).is_some());
+        assert!(Target::preset("nope", root.path()).is_none());
+    }
+
+    #[test]
+    fn alacritty_preset_prefers_bundled_binary() {
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(
+            Target::preset("alacritty", root.path()),
+            Some(Target::Alacritty {
+                bin: PathBuf::from("alacritty")
+            })
+        );
+        let bundled = root.path().join(BUNDLED_ALACRITTY);
+        std::fs::create_dir_all(bundled.parent().unwrap()).unwrap();
+        std::fs::write(&bundled, b"").unwrap();
+        assert_eq!(
+            Target::preset("alacritty", root.path()),
+            Some(Target::Alacritty { bin: bundled })
+        );
+    }
+
+    #[test]
+    fn spike_preset_points_at_release_binaries() {
+        let root = Path::new("/repo");
+        assert_eq!(
+            Target::preset("spike", root),
+            Some(Target::Spike {
+                server: root.join("spike/target/release/spike-server"),
+                client: root.join("spike/target/release/spike_client"),
+            })
+        );
+    }
+
+    #[test]
+    fn parse_falls_back_to_command() {
+        let root = Path::new("/repo");
+        assert!(matches!(Target::parse("spike", root), Target::Spike { .. }));
+        assert_eq!(
+            Target::parse("foot -o x=y", root),
+            Target::Command("foot -o x=y".into())
+        );
+    }
+
+    #[test]
+    fn alacritty_args_disable_blink_and_maximize() {
+        let line = alacritty_line(Path::new("/bin/alacritty"), true);
+        assert_eq!(
+            strings(&line),
+            [
+                "/bin/alacritty",
+                "-o",
+                "cursor.style.blinking=\"Never\"",
+                "-o",
+                "window.startup_mode=\"Maximized\"",
+                "-e",
+                "sh",
+                "-c",
+                "clear; exec cat > /dev/null",
+            ]
+        );
+    }
+
+    #[test]
+    fn alacritty_no_maximize_keeps_blink_off() {
+        let line = alacritty_line(Path::new("alacritty"), false);
+        assert_eq!(
+            strings(&line),
+            [
+                "alacritty",
+                "-o",
+                "cursor.style.blinking=\"Never\"",
+                "-e",
+                "sh",
+                "-c",
+                "clear; exec cat > /dev/null",
+            ]
+        );
+    }
+
+    #[test]
+    fn spike_server_runs_cat_on_the_socket() {
+        let line = spike_server_line(Path::new("/s/spike-server"), "sock-1");
+        assert_eq!(
+            strings(&line),
+            [
+                "/s/spike-server",
+                "--socket",
+                "sock-1",
+                "--",
+                "sh",
+                "-c",
+                "clear; exec cat > /dev/null",
+            ]
+        );
+    }
+
+    #[test]
+    fn spike_client_connects_and_maximizes_on_request() {
+        let client = Path::new("/s/spike_client");
+        assert_eq!(
+            strings(&spike_client_line(client, "sock-1", true)),
+            ["/s/spike_client", "--connect", "sock-1", "--maximized"]
+        );
+        assert_eq!(
+            strings(&spike_client_line(client, "sock-1", false)),
+            ["/s/spike_client", "--connect", "sock-1"]
+        );
+    }
+
+    #[test]
+    fn command_runs_through_sh() {
+        assert_eq!(
+            strings(&command_line("foot -e cat")),
+            ["sh", "-c", "foot -e cat"]
+        );
+    }
+
+    #[test]
+    fn socket_names_are_unique() {
+        assert_ne!(unique_socket_name(), unique_socket_name());
+    }
+
+    #[test]
+    fn listening_abstract_socket_is_found() {
+        let table = "\
+Num       RefCount Protocol Flags    Type St Inode Path
+0000000000000000: 00000002 00000000 00010000 0001 01 4242 @latency-probe-7-0
+0000000000000000: 00000003 00000000 00000000 0001 03 4243
+0000000000000000: 00000002 00000000 00010000 0001 01 4244 /run/user/1000/bus
+";
+        assert!(socket_listed(table, "latency-probe-7-0"));
+        assert!(!socket_listed(table, "latency-probe-7"));
+        assert!(!socket_listed(table, "run/user/1000/bus"));
+    }
+
+    fn sleeper() -> Child {
+        command(&CommandLine {
+            program: "sleep".into(),
+            args: vec!["30".into()],
+        })
+        .spawn()
+        .unwrap()
+    }
+
+    #[test]
+    fn running_drop_kills_and_reaps_children() {
+        let (a, b) = (sleeper(), sleeper());
+        let pids = [a.id(), b.id()];
+        let mut running = Running {
+            children: vec![("a".into(), a), ("b".into(), b)],
+        };
+        running.check_alive().unwrap();
+        drop(running);
+        for pid in pids {
+            assert!(!Path::new(&format!("/proc/{pid}")).exists(), "{pid}");
+        }
+    }
+}

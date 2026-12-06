@@ -1,0 +1,318 @@
+//! `latency-probe`: the composition root.
+//!
+//! Parses the command line, wires the real adapters (portal screencast,
+//! uinput keyboard, launched targets) into [`latency_probe::session`],
+//! installs the Ctrl-C handler, and prints results. All measuring logic lives
+//! in the library.
+
+use std::fs::File;
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use anyhow::Context;
+use clap::{Args, Parser, Subcommand};
+use latency_probe::session::{self, CompareOptions, Progress, SessionOptions};
+use latency_probe::target::{PRESETS, Target};
+use latency_probe::{PortalCapture, ProbeConfig, Summary, UinputKeyboard, write_csv};
+
+/// What the numbers mean; printed once per invocation.
+const SCOPE: &str =
+    "scope: measures key injection → composited frame received; excludes display scan-out";
+
+/// Exit code when the gate fails.
+const EXIT_GATE_FAILED: u8 = 1;
+/// Exit code for any error.
+const EXIT_ERROR: u8 = 2;
+/// Exit code after Ctrl-C (128 + SIGINT).
+const EXIT_CANCELLED: u8 = 130;
+
+/// Wayland keystroke-to-frame latency probe.
+///
+/// Types `.` and Backspace into a freshly launched terminal through a virtual
+/// keyboard and times how long the change takes to show up in a screencast.
+#[derive(Parser)]
+#[command(
+    version,
+    after_help = "Exit codes: 0 ok, 1 gate failed (compare --gate), 2 error, 130 cancelled (Ctrl-C).\n\
+                  Opens the screen-share dialog unless a saved restore token lets the portal skip it.\n\
+                  Don't touch keyboard or mouse while it runs: keys go to the focused window."
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Measure one terminal.
+    Run(RunArgs),
+    /// Compare two terminals in alternating blocks (A, B, A, B, ...).
+    Compare(CompareArgs),
+}
+
+#[derive(Args)]
+struct RunArgs {
+    #[command(flatten)]
+    which: Which,
+    /// Number of samples; odd counts are rounded up to even so sampling ends
+    /// on Backspace and leaves no `.` behind.
+    #[arg(long, default_value_t = 200, value_parser = clap::value_parser!(u32).range(1..=100_000))]
+    samples: u32,
+    /// Write the samples as CSV (`sample,latency_ms`; empty latency = timeout).
+    #[arg(long, value_name = "FILE")]
+    csv: Option<PathBuf>,
+    #[command(flatten)]
+    common: Common,
+}
+
+/// The terminal to measure: a preset or a command.
+#[derive(Args)]
+#[group(required = true, multiple = false)]
+struct Which {
+    /// A preset terminal.
+    #[arg(long, value_parser = PRESETS)]
+    target: Option<String>,
+    /// A shell command (run by `sh -c`) that opens a terminal window and stays
+    /// in the foreground. It should run `cat > /dev/null` (or similar), not a
+    /// shell, and must not blink its cursor: a blinking cursor fails
+    /// calibration.
+    #[arg(long, value_name = "COMMAND")]
+    cmd: Option<String>,
+}
+
+#[derive(Args)]
+struct CompareArgs {
+    /// Baseline terminal: a preset (alacritty, spike) or else a shell command
+    /// (see `run --cmd` for its requirements).
+    a: String,
+    /// Terminal under test, same forms as A.
+    b: String,
+    /// Blocks per terminal; each block launches the terminal fresh and
+    /// recalibrates.
+    #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u32).range(1..=1000))]
+    blocks: u32,
+    /// Samples per block; odd counts are rounded up to even (ends on
+    /// Backspace, leaves no `.`).
+    #[arg(long, default_value_t = 50, value_parser = clap::value_parser!(u32).range(1..=100_000))]
+    samples_per_block: u32,
+    /// Display refresh rate in Hz; one frame (1000 / Hz ms) is the gate.
+    #[arg(long, default_value_t = 60.0, value_parser = positive_hz)]
+    refresh_hz: f64,
+    /// Exit with code 1 if p50(B) − p50(A) exceeds one frame, or if either
+    /// terminal never responded.
+    #[arg(long)]
+    gate: bool,
+    #[command(flatten)]
+    common: Common,
+}
+
+#[derive(Args)]
+struct Common {
+    /// Don't maximize preset terminals (a smaller window may render faster).
+    #[arg(long)]
+    no_maximize: bool,
+    /// Milliseconds to wait after launching a terminal before typing, for its
+    /// window to map and take focus.
+    #[arg(long, default_value_t = 1500, value_name = "MS")]
+    settle_ms: u64,
+    /// Repository root, where preset binaries are looked up (default: the
+    /// checkout this probe was built from).
+    #[arg(long, value_name = "DIR")]
+    repo_root: Option<PathBuf>,
+}
+
+impl Common {
+    fn repo_root(&self) -> PathBuf {
+        let root = self
+            .repo_root
+            .clone()
+            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
+        std::fs::canonicalize(&root).unwrap_or(root)
+    }
+
+    fn options(&self, samples: u32, cancel: Arc<AtomicBool>) -> SessionOptions {
+        SessionOptions {
+            probe: ProbeConfig {
+                samples: samples as usize,
+                cancel: Some(cancel),
+                ..ProbeConfig::default()
+            },
+            settle: Duration::from_millis(self.settle_ms),
+            maximized: !self.no_maximize,
+        }
+    }
+}
+
+fn positive_hz(s: &str) -> Result<f64, String> {
+    match s.parse::<f64>() {
+        Ok(hz) if hz.is_finite() && hz > 0.0 => Ok(hz),
+        _ => Err(format!("`{s}` is not a positive refresh rate")),
+    }
+}
+
+/// The real ports, opened in the required order. Dropping it destroys the
+/// virtual keyboard and ends the screencast.
+struct Devices {
+    keyboard: UinputKeyboard,
+    capture: PortalCapture,
+}
+
+impl Devices {
+    /// Opens capture first (so the share dialog appears before any target
+    /// window takes focus), then installs the Ctrl-C handler, then creates
+    /// the keyboard. Ctrl-C during the dialog still ends the process the
+    /// default way; nothing needs cleaning up yet.
+    fn open(cancel: &Arc<AtomicBool>) -> anyhow::Result<Self> {
+        let capture = PortalCapture::open().context("opening the screencast")?;
+        if let Some(warning) = capture.restore_token_error() {
+            eprintln!("warning: {warning}");
+        }
+        let (w, h) = capture.screen_size();
+        println!("capturing a {w}x{h} monitor");
+        let flag = Arc::clone(cancel);
+        ctrlc::set_handler(move || flag.store(true, Ordering::Relaxed))
+            .context("installing the Ctrl-C handler")?;
+        let keyboard = UinputKeyboard::new().context("creating the virtual keyboard")?;
+        Ok(Self { keyboard, capture })
+    }
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    println!("{SCOPE}");
+    let outcome = match cli.command {
+        Command::Run(args) => run(&args),
+        Command::Compare(args) => compare(&args),
+    };
+    // Every device and child process was dropped inside `run`/`compare`.
+    outcome.unwrap_or_else(|e| {
+        eprintln!("error: {e:#}");
+        ExitCode::from(EXIT_ERROR)
+    })
+}
+
+fn run(args: &RunArgs) -> anyhow::Result<ExitCode> {
+    let root = args.common.repo_root();
+    let target = match (&args.which.target, &args.which.cmd) {
+        (Some(name), _) => {
+            Target::preset(name, &root).with_context(|| format!("unknown preset `{name}`"))?
+        }
+        (None, Some(cmd)) => Target::Command(cmd.clone()),
+        (None, None) => anyhow::bail!("give --target or --cmd"),
+    };
+    target.check()?;
+    note_rounding("--samples", args.samples);
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut devices = Devices::open(&cancel)?;
+    let result = session::run(
+        &mut devices.capture,
+        &mut devices.keyboard,
+        &target,
+        &args.common.options(args.samples, cancel),
+        &mut rand::rng(),
+        &mut print_progress,
+    );
+    drop(devices);
+    let result = match result {
+        Err(e) if e.is_cancelled() => return Ok(cancelled()),
+        r => r?,
+    };
+
+    print_summary(target.label(), &latency_probe::summarize(&result.samples));
+    if let Some(path) = &args.csv {
+        let mut out = BufWriter::new(
+            File::create(path).with_context(|| format!("creating {}", path.display()))?,
+        );
+        write_csv(&mut out, &result.samples)
+            .and_then(|()| out.flush())
+            .with_context(|| format!("writing {}", path.display()))?;
+        println!("wrote {}", path.display());
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn compare(args: &CompareArgs) -> anyhow::Result<ExitCode> {
+    let root = args.common.repo_root();
+    let (a, b) = (Target::parse(&args.a, &root), Target::parse(&args.b, &root));
+    a.check()?;
+    b.check()?;
+    note_rounding("--samples-per-block", args.samples_per_block);
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut devices = Devices::open(&cancel)?;
+    let report = session::compare(
+        &mut devices.capture,
+        &mut devices.keyboard,
+        (&a, &b),
+        &args.common.options(args.samples_per_block, cancel),
+        &CompareOptions {
+            blocks: args.blocks as usize,
+            refresh_hz: args.refresh_hz,
+        },
+        &mut rand::rng(),
+        &mut print_progress,
+    );
+    drop(devices);
+    let report = match report {
+        Err(e) if e.is_cancelled() => return Ok(cancelled()),
+        r => r?,
+    };
+
+    print_summary(&format!("A {}", a.label()), &report.a);
+    print_summary(&format!("B {}", b.label()), &report.b);
+    println!(
+        "Δp50 = p50(B) − p50(A) = {:+.1} ms; one frame at {} Hz = {:.1} ms",
+        report.delta_p50_ms, args.refresh_hz, report.threshold_ms
+    );
+    if args.gate {
+        if report.gate_failed {
+            println!("gate: FAIL");
+            return Ok(ExitCode::from(EXIT_GATE_FAILED));
+        }
+        println!("gate: PASS");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cancelled() -> ExitCode {
+    println!("cancelled");
+    ExitCode::from(EXIT_CANCELLED)
+}
+
+fn note_rounding(flag: &str, n: u32) {
+    let even = session::even(n as usize);
+    if even != n as usize {
+        println!("{flag} {n} rounded up to {even} (sampling ends on Backspace)");
+    }
+}
+
+fn print_progress(progress: Progress<'_>) {
+    match progress {
+        Progress::Launching { label, block, of } => {
+            println!("[{block}/{of}] {label}: launching");
+        }
+        Progress::Calibrated { label, region } => println!(
+            "        {label}: calibrated {}x{} region at ({}, {})",
+            region.w, region.h, region.x, region.y
+        ),
+        Progress::Sampled { label, samples } => {
+            let s = latency_probe::summarize(samples);
+            println!(
+                "        {label}: {} samples, {} timeouts, p50 {:.1} ms",
+                s.n, s.timeouts, s.p50_ms
+            );
+        }
+    }
+}
+
+fn print_summary(label: &str, s: &Summary) {
+    println!(
+        "{label}: n={} timeouts={} | min {:.1}  p50 {:.1}  p95 {:.1}  max {:.1}  mean {:.1}  sd {:.1} ms",
+        s.n, s.timeouts, s.min_ms, s.p50_ms, s.p95_ms, s.max_ms, s.mean_ms, s.stddev_ms
+    );
+}

@@ -50,6 +50,8 @@ ashpd = { version = "0.14", default-features = false, features = ["async-io", "s
 evdev = "0.13"
 futures-lite = "2"
 pipewire = "0.10"
+clap = { version = "4", features = ["derive"] }
+ctrlc = "3"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -346,7 +346,7 @@ fn random_gap(min: Duration, max: Duration, rng: &mut impl Rng) -> Duration {
 }
 
 #[cfg(test)]
-mod fakes;
+pub(crate) mod fakes;
 
 #[cfg(test)]
 mod tests {

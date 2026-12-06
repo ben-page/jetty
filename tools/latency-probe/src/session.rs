@@ -1,0 +1,654 @@
+//! Orchestration: one measured block, and an A/B comparison of two targets.
+//!
+//! A block launches a fresh target, lets it settle, calibrates, samples in
+//! the region calibration found, and stops the target. [`run`] is one block;
+//! [`compare`] alternates blocks of A and B. Both are generic over the probe's
+//! ports and over [`Launch`], so they are tested with fakes; `main.rs` (and
+//! the live test) pass the real capture, keyboard and [`Target`].
+//!
+//! Safety, by construction: sampling only ever uses the region a successful
+//! calibration returned in the same block, and nothing is typed into a
+//! target that has already exited.
+
+use std::io;
+use std::sync::atomic::Ordering;
+use std::thread;
+use std::time::Duration;
+
+use rand::Rng;
+
+use crate::frame::Region;
+use crate::probe::{FrameSource, Keyboard, Probe, ProbeConfig, ProbeError};
+use crate::stats::{self, Summary};
+use crate::target::{Running, Target};
+
+/// Port: something that starts a fresh terminal under test.
+pub trait Launch {
+    /// Keeps the terminal alive; dropping it stops the terminal.
+    type Running: Alive;
+    /// A short name for messages.
+    fn label(&self) -> &str;
+    /// Starts the terminal, maximized if `maximized`.
+    ///
+    /// # Errors
+    /// Any error starting it.
+    fn launch(&self, maximized: bool) -> io::Result<Self::Running>;
+}
+
+/// A started terminal that can say whether it is still running.
+pub trait Alive {
+    /// `Ok` while every process of the terminal is running.
+    ///
+    /// # Errors
+    /// An error naming the process that exited (or the query that failed).
+    fn check_alive(&mut self) -> io::Result<()>;
+}
+
+impl Launch for Target {
+    type Running = Running;
+
+    fn label(&self) -> &str {
+        Target::label(self)
+    }
+
+    fn launch(&self, maximized: bool) -> io::Result<Running> {
+        self.spawn(maximized)
+    }
+}
+
+impl Alive for Running {
+    fn check_alive(&mut self) -> io::Result<()> {
+        Running::check_alive(self)
+    }
+}
+
+/// How each block runs.
+#[derive(Debug, Clone)]
+pub struct SessionOptions {
+    /// Probe tuning; `samples` is the count per block, rounded up to even
+    /// (see [`even`]). Its `cancel` flag is also checked before each launch.
+    pub probe: ProbeConfig,
+    /// Pause after launching, for the window to map and take focus (and for
+    /// the compositor to pick up a just-created virtual keyboard).
+    pub settle: Duration,
+    /// Launch targets maximized.
+    pub maximized: bool,
+}
+
+impl Default for SessionOptions {
+    fn default() -> Self {
+        Self {
+            probe: ProbeConfig::default(),
+            settle: Duration::from_millis(1500),
+            maximized: true,
+        }
+    }
+}
+
+/// How a comparison runs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CompareOptions {
+    /// Blocks per target; A and B alternate, so `2 * blocks` blocks run.
+    pub blocks: usize,
+    /// Display refresh rate; one frame (`1000 / refresh_hz` ms) is the gate.
+    pub refresh_hz: f64,
+}
+
+/// The outcome of one block.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BlockResult {
+    /// The screen region calibration found.
+    pub region: Region,
+    /// One entry per sample: the latency, or `None` for a timeout.
+    pub samples: Vec<Option<Duration>>,
+}
+
+/// The outcome of a comparison.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompareReport {
+    /// Target A's summary over all its blocks.
+    pub a: Summary,
+    /// Target B's summary over all its blocks.
+    pub b: Summary,
+    /// Target A's samples, blocks in order.
+    pub samples_a: Vec<Option<Duration>>,
+    /// Target B's samples, blocks in order.
+    pub samples_b: Vec<Option<Duration>>,
+    /// `p50(B) - p50(A)`, in milliseconds (NaN if either median is).
+    pub delta_p50_ms: f64,
+    /// One frame, `1000 / refresh_hz`, in milliseconds.
+    pub threshold_ms: f64,
+    /// True if B's median is more than one frame above A's, or if either
+    /// median is undefined (every sample timed out).
+    pub gate_failed: bool,
+}
+
+/// What a session is doing, for progress output.
+#[derive(Debug, Clone, Copy)]
+pub enum Progress<'a> {
+    /// A block is starting its target.
+    Launching {
+        /// The target.
+        label: &'a str,
+        /// 1-based block number.
+        block: usize,
+        /// Total blocks.
+        of: usize,
+    },
+    /// Calibration succeeded.
+    Calibrated {
+        /// The target.
+        label: &'a str,
+        /// The region found.
+        region: Region,
+    },
+    /// A block finished sampling.
+    Sampled {
+        /// The target.
+        label: &'a str,
+        /// The block's samples.
+        samples: &'a [Option<Duration>],
+    },
+}
+
+/// Why a session failed.
+#[derive(Debug, thiserror::Error)]
+pub enum SessionError {
+    /// The cancel flag was set; nothing further was typed.
+    #[error("cancelled")]
+    Cancelled,
+    /// The target could not be started.
+    #[error("starting {label}")]
+    Launch {
+        /// The target.
+        label: String,
+        /// Why.
+        #[source]
+        source: io::Error,
+    },
+    /// The target exited before or during measuring; typing stopped.
+    #[error("{label} is not running; stopped before typing into it")]
+    TargetExited {
+        /// The target.
+        label: String,
+        /// Which process exited, and how.
+        #[source]
+        source: io::Error,
+    },
+    /// Calibration or sampling failed.
+    #[error("measuring {label}")]
+    Probe {
+        /// The target.
+        label: String,
+        /// Why.
+        #[source]
+        source: ProbeError,
+    },
+}
+
+impl SessionError {
+    /// True if the session stopped because the cancel flag was set.
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        matches!(self, Self::Cancelled)
+    }
+}
+
+/// `n` rounded up to the next even number, so sampling (which alternates `.`
+/// and Backspace) ends on Backspace and leaves no `.` behind. Saturates at
+/// `usize::MAX`.
+#[must_use]
+pub fn even(n: usize) -> usize {
+    n.saturating_add(n % 2)
+}
+
+/// Measures one target once: launch, settle, calibrate, sample, stop.
+///
+/// `samples` in `options.probe` is rounded up to even.
+///
+/// # Errors
+/// See [`SessionError`]. The target is stopped on every path.
+pub fn run<S, K, L, R>(
+    source: &mut S,
+    keyboard: &mut K,
+    target: &L,
+    options: &SessionOptions,
+    rng: &mut R,
+    progress: &mut dyn FnMut(Progress<'_>),
+) -> Result<BlockResult, SessionError>
+where
+    S: FrameSource,
+    K: Keyboard,
+    L: Launch,
+    R: Rng,
+{
+    let mut ports = Ports {
+        source,
+        keyboard,
+        options,
+        rng,
+        progress,
+    };
+    ports.block(target, 1, 1)
+}
+
+/// Compares A and B: `blocks` blocks each, alternating A, B, A, B…, each
+/// block on a freshly launched and calibrated target. The same capture and
+/// keyboard serve every block.
+///
+/// # Errors
+/// See [`SessionError`]; the first failing block ends the comparison.
+pub fn compare<S, K, L, R>(
+    source: &mut S,
+    keyboard: &mut K,
+    (a, b): (&L, &L),
+    options: &SessionOptions,
+    compare_options: &CompareOptions,
+    rng: &mut R,
+    progress: &mut dyn FnMut(Progress<'_>),
+) -> Result<CompareReport, SessionError>
+where
+    S: FrameSource,
+    K: Keyboard,
+    L: Launch,
+    R: Rng,
+{
+    let mut ports = Ports {
+        source,
+        keyboard,
+        options,
+        rng,
+        progress,
+    };
+    let of = compare_options.blocks.saturating_mul(2);
+    let (mut samples_a, mut samples_b) = (Vec::new(), Vec::new());
+    for round in 0..compare_options.blocks {
+        samples_a.extend(ports.block(a, 2 * round + 1, of)?.samples);
+        samples_b.extend(ports.block(b, 2 * round + 2, of)?.samples);
+    }
+    let (sa, sb) = (stats::summarize(&samples_a), stats::summarize(&samples_b));
+    let (delta_p50_ms, threshold_ms, gate_failed) = gate(&sa, &sb, compare_options.refresh_hz);
+    Ok(CompareReport {
+        a: sa,
+        b: sb,
+        samples_a,
+        samples_b,
+        delta_p50_ms,
+        threshold_ms,
+        gate_failed,
+    })
+}
+
+/// `(Δp50, one frame, failed)`. An undefined median fails the gate: a target
+/// that never responded must not pass.
+fn gate(a: &Summary, b: &Summary, refresh_hz: f64) -> (f64, f64, bool) {
+    let delta = b.p50_ms - a.p50_ms;
+    let failed = delta.is_nan() || stats::gate_failed(a.p50_ms, b.p50_ms, refresh_hz);
+    (delta, 1000.0 / refresh_hz, failed)
+}
+
+/// Everything a block needs besides its target.
+struct Ports<'a, S, K, R> {
+    source: &'a mut S,
+    keyboard: &'a mut K,
+    options: &'a SessionOptions,
+    rng: &'a mut R,
+    progress: &'a mut dyn FnMut(Progress<'_>),
+}
+
+impl<S: FrameSource, K: Keyboard, R: Rng> Ports<'_, S, K, R> {
+    /// One block on a fresh instance of `target`; it is stopped (dropped)
+    /// before this returns, on every path.
+    fn block<L: Launch>(
+        &mut self,
+        target: &L,
+        block: usize,
+        of: usize,
+    ) -> Result<BlockResult, SessionError> {
+        let label = target.label();
+        let cancelled = self
+            .options
+            .probe
+            .cancel
+            .as_ref()
+            .is_some_and(|c| c.load(Ordering::Relaxed));
+        if cancelled {
+            return Err(SessionError::Cancelled);
+        }
+        (self.progress)(Progress::Launching { label, block, of });
+        let mut running =
+            target
+                .launch(self.options.maximized)
+                .map_err(|source| SessionError::Launch {
+                    label: label.to_owned(),
+                    source,
+                })?;
+        thread::sleep(self.options.settle);
+        let exited = |source| SessionError::TargetExited {
+            label: label.to_owned(),
+            source,
+        };
+        let probe_error = |source| match source {
+            ProbeError::Cancelled => SessionError::Cancelled,
+            source => SessionError::Probe {
+                label: label.to_owned(),
+                source,
+            },
+        };
+
+        running.check_alive().map_err(exited)?;
+        let mut probe = Probe {
+            source: &mut *self.source,
+            keyboard: &mut *self.keyboard,
+            config: ProbeConfig {
+                samples: even(self.options.probe.samples),
+                ..self.options.probe.clone()
+            },
+        };
+        let region = probe.calibrate().map_err(probe_error)?;
+        (self.progress)(Progress::Calibrated { label, region });
+        running.check_alive().map_err(exited)?;
+        let samples = probe.sample(region, self.rng).map_err(probe_error)?;
+        (self.progress)(Progress::Sampled {
+            label,
+            samples: &samples,
+        });
+        drop(running);
+        Ok(BlockResult { region, samples })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::io;
+    use std::rc::Rc;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    use std::time::Duration;
+
+    use rand::SeedableRng;
+    use rand::rngs::StdRng;
+
+    use super::*;
+    use crate::frame::Region;
+    use crate::probe::fakes::FakeScreen;
+    use crate::probe::{Key, ProbeConfig, ProbeError};
+
+    const SPOT: Region = Region {
+        x: 40,
+        y: 10,
+        w: 2,
+        h: 3,
+    };
+
+    type Log = Rc<RefCell<Vec<String>>>;
+
+    /// A target that logs launches and drops, and sets the fake screen's
+    /// delay while it runs (`None`: typing never shows).
+    struct FakeTarget {
+        label: &'static str,
+        delay: Option<Duration>,
+        dead: bool,
+        screen: Rc<RefCell<FakeScreen>>,
+        log: Log,
+    }
+
+    struct FakeRunning {
+        label: &'static str,
+        dead: bool,
+        log: Log,
+    }
+
+    impl Launch for FakeTarget {
+        type Running = FakeRunning;
+        fn label(&self) -> &str {
+            self.label
+        }
+        fn launch(&self, maximized: bool) -> io::Result<FakeRunning> {
+            assert!(maximized);
+            self.screen.borrow_mut().delay = self.delay;
+            self.log.borrow_mut().push(format!("launch {}", self.label));
+            Ok(FakeRunning {
+                label: self.label,
+                dead: self.dead,
+                log: Rc::clone(&self.log),
+            })
+        }
+    }
+
+    impl Alive for FakeRunning {
+        fn check_alive(&mut self) -> io::Result<()> {
+            if self.dead {
+                Err(io::Error::other("gone"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    impl Drop for FakeRunning {
+        fn drop(&mut self) {
+            self.log.borrow_mut().push(format!("drop {}", self.label));
+        }
+    }
+
+    fn options(samples: usize) -> SessionOptions {
+        SessionOptions {
+            probe: ProbeConfig {
+                samples,
+                gap_min: Duration::ZERO,
+                gap_max: Duration::ZERO,
+                settle: Duration::ZERO,
+                ..ProbeConfig::default()
+            },
+            settle: Duration::ZERO,
+            maximized: true,
+        }
+    }
+
+    #[allow(clippy::unnecessary_wraps)] // reads better in sample lists
+    fn ms(v: u64) -> Option<Duration> {
+        Some(Duration::from_millis(v))
+    }
+
+    struct Rig {
+        screen: Rc<RefCell<FakeScreen>>,
+        source: crate::probe::fakes::FakeSource,
+        keyboard: crate::probe::fakes::FakeKeyboard,
+        log: Log,
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            let (screen, source, keyboard) = FakeScreen::new(SPOT, None).rig();
+            Self {
+                screen,
+                source,
+                keyboard,
+                log: Log::default(),
+            }
+        }
+
+        fn target(&self, label: &'static str, delay: Option<Duration>) -> FakeTarget {
+            FakeTarget {
+                label,
+                delay,
+                dead: false,
+                screen: Rc::clone(&self.screen),
+                log: Rc::clone(&self.log),
+            }
+        }
+
+        fn keys(&self) -> Vec<Key> {
+            self.screen.borrow().log.clone()
+        }
+    }
+
+    #[test]
+    fn even_rounds_odd_counts_up() {
+        assert_eq!(even(0), 0);
+        assert_eq!(even(1), 2);
+        assert_eq!(even(2), 2);
+        assert_eq!(even(199), 200);
+    }
+
+    #[test]
+    fn run_calibrates_samples_and_drops_target() {
+        let mut rig = Rig::new();
+        let target = rig.target("a", ms(12));
+        let result = run(
+            &mut rig.source,
+            &mut rig.keyboard,
+            &target,
+            &options(5),
+            &mut StdRng::seed_from_u64(1),
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(result.region, SPOT);
+        // Rounded up to even, so sampling ends on Backspace.
+        assert_eq!(result.samples, vec![ms(12); 6]);
+        let keys = rig.keys();
+        assert_eq!(keys.len(), 6 + 6);
+        assert_eq!(keys.last(), Some(&Key::Backspace));
+        assert_eq!(*rig.log.borrow(), ["launch a", "drop a"]);
+    }
+
+    #[test]
+    fn failed_calibration_types_nothing_more() {
+        let mut rig = Rig::new();
+        let target = rig.target("a", None);
+        let err = run(
+            &mut rig.source,
+            &mut rig.keyboard,
+            &target,
+            &options(4),
+            &mut StdRng::seed_from_u64(1),
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            SessionError::Probe {
+                source: ProbeError::NothingChanged,
+                ..
+            }
+        ));
+        assert_eq!(rig.keys(), [Key::Dot]);
+        assert_eq!(*rig.log.borrow(), ["launch a", "drop a"]);
+    }
+
+    #[test]
+    fn dead_target_is_never_typed_into() {
+        let mut rig = Rig::new();
+        let mut target = rig.target("a", ms(12));
+        target.dead = true;
+        let err = run(
+            &mut rig.source,
+            &mut rig.keyboard,
+            &target,
+            &options(4),
+            &mut StdRng::seed_from_u64(1),
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert!(matches!(err, SessionError::TargetExited { .. }), "{err:?}");
+        assert_eq!(rig.keys(), []);
+        assert_eq!(*rig.log.borrow(), ["launch a", "drop a"]);
+    }
+
+    #[test]
+    fn cancel_before_launch_starts_nothing() {
+        let mut rig = Rig::new();
+        let target = rig.target("a", ms(12));
+        let mut opts = options(4);
+        opts.probe.cancel = Some(Arc::new(AtomicBool::new(true)));
+        let err = compare(
+            &mut rig.source,
+            &mut rig.keyboard,
+            (&target, &target),
+            &opts,
+            &CompareOptions {
+                blocks: 2,
+                refresh_hz: 60.0,
+            },
+            &mut StdRng::seed_from_u64(1),
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert!(err.is_cancelled());
+        assert_eq!(*rig.log.borrow(), [] as [&str; 0]);
+        assert_eq!(rig.keys(), []);
+    }
+
+    #[test]
+    fn compare_alternates_fresh_targets_per_block() {
+        let mut rig = Rig::new();
+        let (a, b) = (rig.target("a", ms(10)), rig.target("b", ms(20)));
+        let mut launched = Vec::new();
+        let report = compare(
+            &mut rig.source,
+            &mut rig.keyboard,
+            (&a, &b),
+            &options(3),
+            &CompareOptions {
+                blocks: 2,
+                refresh_hz: 60.0,
+            },
+            &mut StdRng::seed_from_u64(1),
+            &mut |p| {
+                if let Progress::Launching { label, block, of } = p {
+                    launched.push(format!("{label} {block}/{of}"));
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            *rig.log.borrow(),
+            [
+                "launch a", "drop a", "launch b", "drop b", "launch a", "drop a", "launch b",
+                "drop b"
+            ]
+        );
+        assert_eq!(launched, ["a 1/4", "b 2/4", "a 3/4", "b 4/4"]);
+        assert_eq!(report.samples_a, vec![ms(10); 8]);
+        assert_eq!(report.samples_b, vec![ms(20); 8]);
+        assert!((report.a.p50_ms - 10.0).abs() < 1e-9);
+        assert!((report.b.p50_ms - 20.0).abs() < 1e-9);
+        assert!((report.delta_p50_ms - 10.0).abs() < 1e-9);
+        assert!((report.threshold_ms - 1000.0 / 60.0).abs() < 1e-9);
+        assert!(!report.gate_failed);
+    }
+
+    #[test]
+    fn compare_gate_fails_when_b_is_a_frame_slower() {
+        let mut rig = Rig::new();
+        let (a, b) = (rig.target("a", ms(10)), rig.target("b", ms(30)));
+        let report = compare(
+            &mut rig.source,
+            &mut rig.keyboard,
+            (&a, &b),
+            &options(2),
+            &CompareOptions {
+                blocks: 1,
+                refresh_hz: 60.0,
+            },
+            &mut StdRng::seed_from_u64(1),
+            &mut |_| {},
+        )
+        .unwrap();
+        assert!((report.delta_p50_ms - 20.0).abs() < 1e-9);
+        assert!(report.gate_failed);
+    }
+
+    #[test]
+    fn gate_fails_when_a_median_is_undefined() {
+        // All of B timed out: its median is NaN, and that must fail the gate.
+        let a = crate::stats::summarize(&[ms(10)]);
+        let b = crate::stats::summarize(&[None]);
+        assert!(gate(&a, &b, 60.0).2);
+        assert!(gate(&b, &a, 60.0).2);
+        assert!(!gate(&a, &a, 60.0).2);
+    }
+}

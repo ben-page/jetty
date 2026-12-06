@@ -92,6 +92,17 @@ pub fn write_csv(w: &mut impl Write, samples: &[Option<Duration>]) -> std::io::R
     Ok(())
 }
 
+/// The comparison gate: true iff target B's median is more than one frame
+/// (`1000 / refresh_hz` ms) above target A's.
+///
+/// A NaN median (no successful samples) makes the difference NaN, which is
+/// not greater than the threshold, so this returns `false`; callers that need
+/// a fail-safe gate must check for NaN themselves.
+#[must_use]
+pub fn gate_failed(p50_a: f64, p50_b: f64, refresh_hz: f64) -> bool {
+    p50_b - p50_a > 1000.0 / refresh_hz
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -150,6 +161,15 @@ mod tests {
         ] {
             assert!(v.is_nan());
         }
+    }
+
+    #[test]
+    fn gate_threshold() {
+        // One frame at 60 Hz is 16.7 ms: a 17 ms gap fails, 16 ms passes.
+        assert!(gate_failed(10.0, 27.0, 60.0));
+        assert!(!gate_failed(10.0, 26.0, 60.0));
+        // B faster than A always passes.
+        assert!(!gate_failed(27.0, 10.0, 60.0));
     }
 
     #[test]

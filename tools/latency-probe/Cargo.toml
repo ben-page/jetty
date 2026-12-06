@@ -8,12 +8,16 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+anyhow.workspace = true
 ashpd.workspace = true
+clap.workspace = true
 crossbeam-channel.workspace = true
+ctrlc.workspace = true
 evdev.workspace = true
 futures-lite.workspace = true
 pipewire.workspace = true
 rand.workspace = true
+rustix.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
