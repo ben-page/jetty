@@ -116,18 +116,20 @@ impl TermView {
     ///    so they are never compared; a line not visible before cannot be
     ///    compared and is kept.
     ///
-    /// An empty selection (a click) always survives. A method because it
+    /// An empty selection (a click) survives unless the epoch or columns changed. A method because it
     /// reuses the decode buffer.
     #[must_use]
     pub fn selection_survives(&mut self, sel: &Selection, u: &TermUpdate) -> bool {
+        // Before the empty check: a click that outlives an epoch change
+        // must not become a drag carrying the old epoch.
+        if u.epoch != sel.epoch || u.cols != self.grid.cols {
+            return false;
+        }
         if sel.is_empty() {
             return true;
         }
         let ((first, _), (last, _)) = sel.range();
-        if u.epoch != sel.epoch
-            || u.cols != self.grid.cols
-            || first < u.scrolled.saturating_sub(u64::from(u.history))
-        {
+        if first < u.scrolled.saturating_sub(u64::from(u.history)) {
             return false;
         }
         let old_top = self.top_line();
@@ -444,17 +446,57 @@ mod tests {
 
     #[test]
     fn history_selection_survives_streaming_output() {
-        // History is pinned at its limit: each update scrolls one line out
-        // of the top, and the oldest held line stays at or below line 2.
-        let mut v = view_with(5, 5, 20, &["a", "b", "c", "d", "e"]);
-        let s = sel((2, 0), (3, 4), SelKind::Cell);
-        for i in 1..=5 {
+        // History is full (20): each update scrolls one line out of the top,
+        // so the oldest held line (scrolled - 20) climbs from 81 to 85. The
+        // selection on lines 85..=86 survives until line 85 itself rotates out.
+        let mut v = view_with(5, 100, 20, &["a", "b", "c", "d", "e"]);
+        let s = sel((85, 0), (86, 4), SelKind::Cell);
+        for i in 1..=6u64 {
             let rows: Vec<(u16, &str)> = (0..5).map(|r| (r, "new")).collect();
-            let mut u = next(5, 5 + i, 20, &rows);
+            let mut u = next(5, 100 + i, 20, &rows);
             u.full = true;
-            assert!(v.selection_survives(&s, &u), "update {i}");
+            // Oldest held line is 80 + i: held through 85, gone at 86.
+            assert_eq!(v.selection_survives(&s, &u), i <= 5, "update {i}");
             v.apply(&u);
         }
+    }
+
+    #[test]
+    fn click_does_not_survive_an_epoch_change() {
+        let mut v = view_with(5, 100, 20, &[]);
+        let click = sel((101, 3), (101, 3), SelKind::Cell);
+        assert!(v.selection_survives(&click, &next(5, 100, 20, &[])));
+        let mut u = next(5, 100, 20, &[]);
+        u.epoch = 1;
+        assert!(!v.selection_survives(&click, &u));
+    }
+
+    #[test]
+    fn live_line_is_compared_while_scrolled_back() {
+        // scrolled 100, display_offset 2: viewport row r is line 98 + r, so
+        // live line 101 is old row 3.
+        let mut u = update(
+            10,
+            5,
+            true,
+            ["a", "b", "c", "d", "e"]
+                .iter()
+                .enumerate()
+                .map(|(i, t)| row(u16::try_from(i).unwrap(), t))
+                .collect(),
+        );
+        u.scrolled = 100;
+        u.display_offset = 2;
+        u.history = 20;
+        let mut v = TermView::default();
+        v.apply(&u);
+        let s = sel((101, 0), (101, 4), SelKind::Cell);
+        let mut changed = next(5, 100, 20, &[(3, "zzz")]);
+        changed.display_offset = 2;
+        assert!(!v.selection_survives(&s, &changed));
+        let mut same = next(5, 100, 20, &[(3, "d")]);
+        same.display_offset = 2;
+        assert!(v.selection_survives(&s, &same));
     }
 
     #[test]
