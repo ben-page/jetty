@@ -229,7 +229,7 @@ mod tests {
         let only = tab_ids(&m, b)[0];
         let fx = m.move_tab_to_workspace(b, only, a, None, 5);
         assert!(!fx.contains(&Effect::PersistRecentlyClosed));
-        assert!(m.recently_closed().is_empty());
+        assert_eq!(m.recently_closed().len(), 0);
     }
 
     #[test]
