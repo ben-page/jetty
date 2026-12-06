@@ -4,9 +4,13 @@
 //!
 //! Run: `cargo test -p latency-probe --test live -- --ignored --nocapture`
 
+use std::path::Path;
 use std::time::{Duration, Instant};
 
-use latency_probe::{FrameSource, PortalCapture, ProbeError, UinputKeyboard};
+use anyhow::Context;
+use latency_probe::measure::{self, CompareOptions, MeasureOptions};
+use latency_probe::target::Target;
+use latency_probe::{FrameSource, PortalCapture, ProbeConfig, ProbeError, UinputKeyboard};
 
 #[test]
 #[ignore = "opens the screen-share dialog; owner runs it by hand"]
@@ -64,6 +68,61 @@ fn live_capture_delivers_frames() -> Result<(), ProbeError> {
 fn live_uinput_device_creates_and_drops() -> Result<(), ProbeError> {
     let keyboard = UinputKeyboard::new()?;
     drop(keyboard);
+    Ok(())
+}
+
+/// The latency gate: the spike's median keystroke-to-frame latency must be
+/// within one frame of Alacritty's (ADR-0010). Same defaults as
+/// `scripts/perf-latency.sh`; `REFRESH_HZ` overrides the 60 Hz default.
+///
+/// Needs the release binaries: `cd spike && cargo build --release --workspace`
+/// and `cargo build --release -p latency-probe`. Don't touch the keyboard or
+/// mouse while it runs.
+#[test]
+#[ignore = "needs a graphical session; types into launched windows; owner runs it by hand"]
+fn live_gate_spike_vs_alacritty() -> anyhow::Result<()> {
+    let refresh_hz: f64 = match std::env::var("REFRESH_HZ") {
+        Ok(v) => v
+            .parse()
+            .ok()
+            .filter(|hz: &f64| hz.is_finite() && *hz > 0.0)
+            .with_context(|| format!("REFRESH_HZ `{v}` is not a positive number"))?,
+        Err(_) => 60.0,
+    };
+    let root = std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))?;
+    let alacritty = Target::preset("alacritty", &root).context("no alacritty preset")?;
+    let spike = Target::preset("spike", &root).context("no spike preset")?;
+    alacritty.check()?;
+    spike.check()?;
+
+    // Capture first, so the share dialog appears before any window takes focus.
+    let mut capture = PortalCapture::open().context("opening the screencast")?;
+    let mut keyboard = UinputKeyboard::new().context("creating the virtual keyboard")?;
+    let report = measure::compare(
+        &mut capture,
+        &mut keyboard,
+        (&alacritty, &spike),
+        &MeasureOptions {
+            probe: ProbeConfig {
+                samples: 50,
+                ..ProbeConfig::default()
+            },
+            ..MeasureOptions::default()
+        },
+        &CompareOptions {
+            blocks: 4,
+            refresh_hz,
+        },
+        &mut rand::rng(),
+        &mut |_| {},
+    )?;
+    println!("A alacritty: {:?}", report.a);
+    println!("B spike:     {:?}", report.b);
+    println!(
+        "dp50 = {:+.1} ms; one frame at {refresh_hz} Hz = {:.1} ms",
+        report.delta_p50_ms, report.threshold_ms
+    );
+    assert!(!report.gate_failed, "spike is more than one frame slower");
     Ok(())
 }
 
