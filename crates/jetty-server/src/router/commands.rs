@@ -45,6 +45,12 @@ impl Router {
                 self.model.move_tab(ws, index_of(from), index_of(to))
             }
             ClientMsg::RenameTab { tab, title } => self.model.rename_tab(ws, tab.into(), title),
+            // Only within the client's own workspace (`ws`): the model looks
+            // the tab up there.
+            ClientMsg::SetRatio { tab, a, b, ratio } => {
+                self.model
+                    .set_ratio(ws, tab.into(), a.into(), b.into(), ratio)
+            }
             ClientMsg::ReopenClosed { session } => self.model.reopen_closed(ws, session.into()),
             ClientMsg::QuitAll => {
                 tracing::info!(window = w.get(), "quit all requested");

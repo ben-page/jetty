@@ -156,6 +156,16 @@ impl Default for Geometry {
     }
 }
 
+/// A separator being dragged.
+#[derive(Clone, Copy)]
+struct SepDrag {
+    sep: Separator,
+    /// The tab the split is in.
+    tab: TabId,
+    /// The last ratio dragged to (`None` until the pointer moves).
+    ratio: Option<f32>,
+}
+
 /// A mouse button held down and reported to a terminal.
 #[derive(Clone, Copy)]
 struct ReportedPress {
@@ -217,7 +227,7 @@ pub struct ClientApp {
     reported: Option<ReportedPress>,
     last_report_cell: Option<(u16, u16)>,
     wheel: WheelAccum,
-    sep_drag: Option<Separator>,
+    sep_drag: Option<SepDrag>,
     pending_paste: Option<TerminalId>,
     pending_copy: bool,
 

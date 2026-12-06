@@ -365,6 +365,36 @@ impl Model {
         vec![Effect::WorkspaceChanged(ws)]
     }
 
+    /// Sets the ratio of the split separating terminals `a` and `b` in tab
+    /// `tab` (their lowest common split), clamped to 0.05..=0.95. Unknown
+    /// ids, `a == b`, terminals outside the tab, or a NaN ratio change
+    /// nothing.
+    pub fn set_ratio(
+        &mut self,
+        ws: WorkspaceId,
+        tab: TabId,
+        a: TerminalId,
+        b: TerminalId,
+        ratio: f32,
+    ) -> Vec<Effect> {
+        if ratio.is_nan() || a == b {
+            return Vec::new();
+        }
+        let Some(tab) = self
+            .workspaces
+            .get_mut(&ws)
+            .and_then(|wk| wk.tabs.iter_mut().find(|t| t.id == tab))
+        else {
+            return Vec::new();
+        };
+        let terms = tab.layout.terminals();
+        if !terms.contains(&a) || !terms.contains(&b) {
+            return Vec::new();
+        }
+        tab.layout.set_ratio_at(a, b, ratio);
+        vec![Effect::WorkspaceChanged(ws)]
+    }
+
     /// Focuses terminal `t`, activating its tab.
     pub fn focus(&mut self, ws: WorkspaceId, t: TerminalId) -> Vec<Effect> {
         let Some(wk) = self.workspaces.get_mut(&ws) else {
@@ -754,6 +784,37 @@ mod tests {
         m.rename_tab(ws, tab, None);
         assert_eq!(m.workspace(ws).unwrap().tabs[0].custom_title, None);
         assert_eq!(m.rename_tab(ws, TabId::from(999), None), NONE);
+    }
+
+    fn root_ratio(m: &Model, ws: WorkspaceId) -> f32 {
+        match &m.workspace(ws).unwrap().tabs[0].layout {
+            Layout::Split { ratio, .. } => *ratio,
+            Layout::Leaf(_) => panic!("expected a split"),
+        }
+    }
+
+    #[test]
+    fn set_ratio_updates_layout_and_emits_change() {
+        let mut m = Model::new(vec![]);
+        let (ws, _) = m.attach_window(w(1), 1);
+        let t1 = first_terminal(&m, ws);
+        let t2 = spawned(&m.split(ws, t1, SplitDir::Right))[0];
+        let tab = m.workspace(ws).unwrap().tabs[0].id;
+
+        let fx = m.set_ratio(ws, tab, t1, t2, 0.3);
+        assert_eq!(fx, [Effect::WorkspaceChanged(ws)]);
+        assert!((root_ratio(&m, ws) - 0.3).abs() < 1e-6);
+        // Clamped like every split ratio.
+        m.set_ratio(ws, tab, t2, t1, 2.0);
+        assert!((root_ratio(&m, ws) - 0.95).abs() < 1e-6);
+
+        // Nothing changes for bad input.
+        assert_eq!(m.set_ratio(ws, tab, t1, t2, f32::NAN), NONE);
+        assert_eq!(m.set_ratio(ws, tab, t1, t1, 0.5), NONE);
+        assert_eq!(m.set_ratio(ws, TabId::from(999), t1, t2, 0.5), NONE);
+        assert_eq!(m.set_ratio(WorkspaceId::from(999), tab, t1, t2, 0.5), NONE);
+        assert_eq!(m.set_ratio(ws, tab, t1, TerminalId::from(999), 0.5), NONE);
+        assert!((root_ratio(&m, ws) - 0.95).abs() < 1e-6);
     }
 
     #[test]

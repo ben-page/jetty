@@ -49,6 +49,7 @@ impl ClientApp {
         self.sel_drag = None;
         self.reported = None;
         self.sep_drag = None;
+        self.ratios.clear();
         self.dialog = None;
         self.quitting = false;
         self.pending_paste = None;
@@ -92,7 +93,7 @@ impl ClientApp {
     /// Takes a new workspace view: applies the window's ratio overrides,
     /// forgets terminals that are gone, and follows the server's focus.
     fn set_workspace(&mut self, mut ws: WorkspaceView) {
-        self.ratios.retain_in(ws.tabs.iter().map(|t| &t.layout));
+        self.ratios.reconcile(ws.tabs.iter().map(|t| &t.layout));
         for tab in &mut ws.tabs {
             self.ratios.apply(&mut tab.layout);
         }

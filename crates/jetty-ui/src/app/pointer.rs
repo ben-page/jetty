@@ -4,9 +4,9 @@
 //! separators.
 
 use egui::{CursorIcon, Event, LayerId, Modifiers, MouseWheelUnit, PointerButton, Pos2, Vec2};
-use jetty_protocol::{ClientMsg, LayoutNode, MouseEvent, MouseKind, MouseMode, TerminalId};
+use jetty_protocol::{ClientMsg, LayoutNode, MouseEvent, MouseKind, MouseMode, TabId, TerminalId};
 
-use super::{ClientApp, ReportedPress};
+use super::{ClientApp, ReportedPress, SepDrag};
 use crate::input::key_to_bytes;
 use crate::input_router::{WheelAction, cell_at, mouse_mods, wheel_action};
 use crate::panes::{Separator, drag_ratio};
@@ -21,7 +21,7 @@ impl ClientApp {
     pub(super) fn pointer(&mut self, layer: LayerId) {
         if self.dialog.is_some() {
             self.sel_drag = None;
-            self.sep_drag = None;
+            self.end_sep_drag();
             return;
         }
         let (time, mods, hover) = self
@@ -143,8 +143,13 @@ impl ClientApp {
         }
         if button == PointerButton::Primary
             && let Some(sep) = self.separator_at(pos)
+            && let Some(tab) = self.active_tab_id()
         {
-            self.sep_drag = Some(sep);
+            self.sep_drag = Some(SepDrag {
+                sep,
+                tab,
+                ratio: None,
+            });
             return;
         }
         let Some((term, _)) = self.pane_at(pos) else {
@@ -183,7 +188,7 @@ impl ClientApp {
 
     fn release(&mut self, pos: Pos2, button: PointerButton, mods: Modifiers) {
         if button == PointerButton::Primary {
-            self.sep_drag = None;
+            self.end_sep_drag();
         }
         if let Some(r) = self.reported
             && button_number(button) == Some(r.button)
@@ -202,8 +207,10 @@ impl ClientApp {
     }
 
     fn moved(&mut self, pos: Pos2, keymods: Modifiers) {
-        if let Some(sep) = self.sep_drag {
+        if let Some(drag) = &mut self.sep_drag {
+            let sep = drag.sep;
             let ratio = drag_ratio(&sep, (pos.x, pos.y));
+            drag.ratio = Some(ratio);
             self.set_ratio(&sep, ratio);
             return;
         }
@@ -296,6 +303,31 @@ impl ClientApp {
         }
     }
 
+    fn active_tab_id(&self) -> Option<TabId> {
+        let ws = self.ws.as_ref()?;
+        let i = usize::try_from(ws.active_tab).ok()?;
+        ws.tabs.get(i).map(|t| t.id)
+    }
+
+    /// Ends a separator drag; if it moved, tells the server the final ratio
+    /// (one `SetRatio` per drag). The local override stays until the
+    /// server's view carries it.
+    fn end_sep_drag(&mut self) {
+        if let Some(SepDrag {
+            sep,
+            tab,
+            ratio: Some(ratio),
+        }) = self.sep_drag.take()
+        {
+            self.send(ClientMsg::SetRatio {
+                tab,
+                a: sep.a,
+                b: sep.b,
+                ratio,
+            });
+        }
+    }
+
     /// Records a dragged ratio and applies it to the active tab right away.
     fn set_ratio(&mut self, sep: &Separator, ratio: f32) {
         self.ratios.set(sep, ratio);
@@ -311,7 +343,7 @@ impl ClientApp {
     }
 
     fn separator_cursor(&self, hover: Option<Pos2>, layer: LayerId) {
-        let sep = self.sep_drag.or_else(|| {
+        let sep = self.sep_drag.map(|d| d.sep).or_else(|| {
             hover
                 .filter(|p| self.on_panes(*p, layer))
                 .and_then(|p| self.separator_at(p))

@@ -107,6 +107,13 @@ pub fn validate_client_msg(msg: &ClientMsg) -> Result<(), CapError> {
         ClientMsg::RenameTab {
             title: Some(title), ..
         } => check_len("title", title.chars().count(), MAX_TITLE),
+        ClientMsg::SetRatio { ratio, .. } => {
+            if ratio.is_finite() {
+                Ok(())
+            } else {
+                Err(CapError::BadNumber { field: "ratio" })
+            }
+        }
         _ => Ok(()),
     }
 }
@@ -246,5 +253,18 @@ mod tests {
         let done = |draw_ms| validate_client_msg(&ClientMsg::FrameDone { seq: 1, draw_ms });
         assert!(done(f32::INFINITY).is_err());
         assert!(done(2.5).is_ok());
+
+        let ratio = |ratio| {
+            validate_client_msg(&ClientMsg::SetRatio {
+                tab: crate::TabId(1),
+                a: term(),
+                b: crate::TerminalId(2),
+                ratio,
+            })
+        };
+        assert!(ratio(0.3).is_ok());
+        assert!(ratio(7.0).is_ok(), "out of range is clamped, not rejected");
+        assert!(ratio(f32::NAN).is_err());
+        assert!(ratio(f32::INFINITY).is_err());
     }
 }

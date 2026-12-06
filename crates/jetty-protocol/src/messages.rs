@@ -493,6 +493,19 @@ pub enum ClientMsg {
     QuitAll,
     /// Disconnect, leaving the workspace running.
     Detach,
+    /// Set the ratio of the split separating terminals `a` and `b` in a tab
+    /// (their lowest common split). Sent once at the end of a separator drag.
+    SetRatio {
+        /// The tab.
+        tab: TabId,
+        /// A terminal on one side of the split.
+        a: TerminalId,
+        /// A terminal on the other side.
+        b: TerminalId,
+        /// Fraction given to the left/top side; the server clamps it to
+        /// 0.05..=0.95. Must be finite.
+        ratio: f32,
+    },
 }
 
 /// Messages from server to client.
@@ -623,6 +636,12 @@ mod tests {
             },
             ClientMsg::QuitAll,
             ClientMsg::Detach,
+            ClientMsg::SetRatio {
+                tab: TabId(4),
+                a: t(1),
+                b: t(2),
+                ratio: 0.3,
+            },
         ]
     }
 

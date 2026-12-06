@@ -180,6 +180,39 @@ fn busy_reported_for_background_tabs() {
     c2.wait_until("busy on attach", |c| c.busy.get(&t1) == Some(&true));
 }
 
+fn root_ratio(ws: &jetty_protocol::WorkspaceView) -> Option<f32> {
+    match ws.tabs.first()?.layout.nodes.first()? {
+        LayoutNode::Split { ratio, .. } => Some(*ratio),
+        _ => None,
+    }
+}
+
+#[test]
+fn set_ratio_persists_across_reattach() {
+    let server = TestServer::start();
+    let (mut c, t1) = attach(&server);
+    c.send(&ClientMsg::Split {
+        term: TerminalId::from(t1),
+        dir: SplitDir::Right,
+    });
+    let ws = c.wait_workspace(|w| leaves(&w.tabs[0]).len() == 2);
+    let t2 = leaves(&ws.tabs[0])[1];
+    c.send(&ClientMsg::SetRatio {
+        tab: ws.tabs[0].id,
+        a: TerminalId::from(t1),
+        b: TerminalId::from(t2),
+        ratio: 0.3,
+    });
+    c.wait_workspace(|w| root_ratio(w).is_some_and(|r| (r - 0.3).abs() < 1e-6));
+
+    c.send(&ClientMsg::Detach);
+    c.wait_eof();
+    let mut c2 = server.connect();
+    let ws2 = c2.wait_workspace(|w| !w.tabs.is_empty());
+    let r = root_ratio(&ws2).expect("still split");
+    assert!((r - 0.3).abs() < 1e-6, "ratio after reattach: {r}");
+}
+
 #[test]
 fn select_text_returns_the_text() {
     let server = TestServer::start();

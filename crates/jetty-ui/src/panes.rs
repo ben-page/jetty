@@ -1,5 +1,6 @@
 //! Split panes: separator hit rectangles, mapping a separator drag to a split
-//! ratio, and the window-local ratio overrides (pure, tested).
+//! ratio, and the ratio overrides held until the server has a dragged ratio
+//! (pure, tested).
 
 use std::collections::HashMap;
 
@@ -122,12 +123,20 @@ pub fn drag_ratio(sep: &Separator, pointer: (f32, f32)) -> f32 {
     ((pos - start) / len).clamp(MIN_RATIO, MAX_RATIO)
 }
 
-/// Split ratios the user dragged in this window. The server has no message
-/// for ratios, so they are kept here and applied to every layout the server
-/// sends. A split is keyed by the first terminal of each side, which stays
-/// stable when other panes are split or closed.
+/// Split ratios dragged in this window that the server does not have yet.
+///
+/// The server owns ratios (`ClientMsg::SetRatio`, sent once when a drag
+/// ends). While dragging, and until the server's view carries the new
+/// ratio, the local value is applied to every layout the server sends, so a
+/// workspace update mid-drag (a title change) does not snap the split back.
+/// A split is keyed by the first terminal of each side, which stays stable
+/// when other panes are split or closed.
 #[derive(Debug, Default)]
 pub struct RatioOverrides(HashMap<(TerminalId, TerminalId), f32>);
+
+/// Ratios closer than this are the same (both sides clamp the same way, so
+/// a ratio the server stored comes back exactly; this only absorbs noise).
+const RATIO_EPS: f32 = 1e-4;
 
 /// Any area will do when only the split structure matters.
 const UNIT: Rect = Rect {
@@ -158,17 +167,43 @@ impl RatioOverrides {
         }
     }
 
-    /// Forgets overrides whose split is in none of `layouts`.
-    pub fn retain_in<'a>(&mut self, layouts: impl IntoIterator<Item = &'a LayoutView>) {
+    /// Takes the layouts the server just sent: forgets each override the
+    /// server has caught up with (its split carries the same ratio) or whose
+    /// split is gone, and keeps the rest (a drag in progress, or a ratio
+    /// sent but not yet reflected).
+    pub fn reconcile<'a>(&mut self, layouts: impl IntoIterator<Item = &'a LayoutView>) {
         if self.0.is_empty() {
             return;
         }
-        let live: Vec<(TerminalId, TerminalId)> = layouts
+        // (split key, the server's ratio for it)
+        let server: Vec<((TerminalId, TerminalId), f32)> = layouts
             .into_iter()
-            .flat_map(|l| separators(l, UNIT))
-            .map(|s| (s.a, s.b))
+            .flat_map(|l| {
+                separators(l, UNIT)
+                    .into_iter()
+                    .filter_map(|s| match l.nodes.get(s.node) {
+                        Some(LayoutNode::Split { ratio, .. }) => Some(((s.a, s.b), *ratio)),
+                        _ => None,
+                    })
+            })
             .collect();
-        self.0.retain(|k, _| live.contains(k));
+        self.0.retain(|key, ours| {
+            server
+                .iter()
+                .find(|(k, _)| k == key)
+                .is_some_and(|(_, theirs)| (theirs - *ours).abs() > RATIO_EPS)
+        });
+    }
+
+    /// Forgets every override (after reconnecting).
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    /// True when no override is held.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
     }
 }
 
@@ -262,31 +297,61 @@ mod tests {
         assert!((drag_ratio(&seps[1], (0.0, 500.0)) - 0.95).abs() < 1e-6);
     }
 
+    fn with_root(ratio: f32, right: u64) -> LayoutView {
+        let mut v = LayoutView::default();
+        v.nodes = vec![
+            LayoutNode::Split {
+                dir: WireDir::Right,
+                ratio,
+            },
+            LayoutNode::Leaf(t(1)),
+            LayoutNode::Leaf(t(right)),
+        ];
+        v
+    }
+
     #[test]
-    fn ratio_overrides_survive_a_new_layout_and_are_pruned() {
+    fn ratio_override_lifecycle() {
+        let seps = separators(&with_root(0.5, 2), area());
+        let mut o = RatioOverrides::default();
+
+        // Dragging: the local ratio wins over the server's stale view (a
+        // title change resends the layout with 0.5).
+        o.set(&seps[0], 0.7);
+        let mut stale = with_root(0.5, 2);
+        o.reconcile([&stale]);
+        o.apply(&mut stale);
+        assert!((ratio_at(&stale, 0) - 0.7).abs() < 1e-6);
+        assert!(!o.is_empty());
+
+        // Released and sent: once the server's view carries the ratio, the
+        // override is dropped and the server's layout is used as is.
+        let mut caught_up = with_root(0.7, 2);
+        o.reconcile([&caught_up]);
+        assert!(o.is_empty());
+        o.apply(&mut caught_up);
+        assert!((ratio_at(&caught_up, 0) - 0.7).abs() < 1e-6);
+
+        // An override whose split is gone (terminal 2 closed) is dropped.
+        o.set(&seps[0], 0.4);
+        o.reconcile([&with_root(0.5, 3)]);
+        assert!(o.is_empty());
+
+        // Restart forgets everything.
+        o.set(&seps[0], 0.4);
+        o.clear();
+        assert!(o.is_empty());
+    }
+
+    #[test]
+    fn overrides_apply_only_to_their_split() {
         let seps = separators(&sample(), area());
         let mut o = RatioOverrides::default();
         o.set(&seps[1], 0.7);
-
-        // The server resends the layout (say, a title changed): 0.25 again.
         let mut fresh = sample();
+        o.reconcile([&fresh]);
         o.apply(&mut fresh);
         assert!((ratio_at(&fresh, 2) - 0.7).abs() < 1e-6);
         assert!((ratio_at(&fresh, 0) - 0.5).abs() < 1e-6, "others untouched");
-
-        // Terminal 2 closed: the override no longer names a split.
-        let mut gone = LayoutView::default();
-        gone.nodes = vec![
-            LayoutNode::Split {
-                dir: WireDir::Right,
-                ratio: 0.5,
-            },
-            LayoutNode::Leaf(t(1)),
-            LayoutNode::Leaf(t(3)),
-        ];
-        o.retain_in([&gone]);
-        o.apply(&mut gone);
-        assert!((ratio_at(&gone, 0) - 0.5).abs() < 1e-6);
-        assert!(o.0.is_empty());
     }
 }
