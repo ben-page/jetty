@@ -1,0 +1,518 @@
+//! The measurement algorithm: calibration and sampling over two ports.
+//!
+//! [`FrameSource`] supplies captured frames and [`Keyboard`] injects keys. The
+//! algorithm only sees these traits, so it is tested with fakes; the real
+//! adapters (screencast capture, virtual keyboard) live in other modules and
+//! are wired together by `main.rs`.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use rand::Rng;
+
+use crate::frame::{Frame, Region, diff_bbox, region_differs};
+
+/// Port: a stream of captured frames of the screen.
+///
+/// Contract for implementations:
+/// - Both methods block the calling thread for at most about `timeout`.
+/// - Frames come back in arrival order, each newer than every frame returned
+///   before by either method; a frame is never returned twice.
+/// - `captured_at` is the instant the frame arrived in this process, on the
+///   same clock as [`Keyboard::tap`].
+/// - Errors mean the source is broken (stream gone, bad format), not that no
+///   frame arrived; the probe aborts on them.
+/// - The probe calls it from one thread only; it need not be `Send` or `Sync`.
+pub trait FrameSource {
+    /// Blocks up to `timeout` for a frame newer than any previously returned.
+    ///
+    /// Returns `Ok(None)` on timeout. A zero `timeout` returns an already
+    /// queued frame, if any, without waiting.
+    ///
+    /// # Errors
+    /// [`ProbeError::Source`] if the capture stream failed.
+    fn next_frame(&mut self, timeout: Duration) -> Result<Option<Frame>, ProbeError>;
+
+    /// Discards queued frames and returns the most recent one (waits up to
+    /// `timeout` if none has arrived yet).
+    ///
+    /// # Errors
+    /// [`ProbeError::Source`] if the capture stream failed or no frame ever
+    /// arrived within `timeout`.
+    fn current(&mut self, timeout: Duration) -> Result<Frame, ProbeError>;
+}
+
+/// The only keys the probe ever types.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    /// `.`: a visible, harmless character.
+    Dot,
+    /// Backspace: erases the `.` again.
+    Backspace,
+}
+
+/// Port: a keyboard that types into whatever window has focus.
+///
+/// Contract for implementations:
+/// - [`tap`](Keyboard::tap) presses and releases the key and flushes both
+///   events as one unit, so no key is ever left held, even if the probe stops
+///   right after a tap.
+/// - It blocks only as long as writing the events takes.
+/// - The probe calls it from one thread only; it need not be `Send` or `Sync`.
+pub trait Keyboard {
+    /// Press + release + sync as one unit; returns the instant just before the
+    /// press was written.
+    ///
+    /// # Errors
+    /// [`ProbeError::Keyboard`] if the events could not be written.
+    fn tap(&mut self, key: Key) -> Result<Instant, ProbeError>;
+}
+
+/// Tuning for a probe run.
+#[derive(Debug, Clone)]
+pub struct ProbeConfig {
+    /// Number of samples to take.
+    pub samples: usize,
+    /// Shortest random pause before each sample.
+    pub gap_min: Duration,
+    /// Longest random pause before each sample.
+    pub gap_max: Duration,
+    /// How long to wait for a change before counting a timeout.
+    pub timeout: Duration,
+    /// Calibration rounds; at least one is always run.
+    pub calibration_rounds: usize,
+    /// Largest share of the screen (0..=1) the calibrated region may cover.
+    pub max_region_fraction: f64,
+    /// Quiet time around each calibration round, letting the screen settle.
+    pub settle: Duration,
+    /// When set to `true`, the probe stops before typing anything further and
+    /// returns [`ProbeError::Cancelled`].
+    pub cancel: Option<Arc<AtomicBool>>,
+}
+
+impl Default for ProbeConfig {
+    fn default() -> Self {
+        Self {
+            samples: 200,
+            gap_min: Duration::from_millis(50),
+            gap_max: Duration::from_millis(150),
+            timeout: Duration::from_millis(500),
+            calibration_rounds: 3,
+            max_region_fraction: 0.05,
+            settle: Duration::from_millis(300),
+            cancel: None,
+        }
+    }
+}
+
+/// Why a probe run failed.
+#[derive(Debug, thiserror::Error)]
+pub enum ProbeError {
+    /// A calibration `.` changed nothing on screen.
+    #[error("calibration: typing produced no visible change; is the target window focused?")]
+    NothingChanged,
+    /// The calibration rounds changed regions that don't overlap.
+    #[error(
+        "calibration: changed region is unstable across rounds; something else on screen is changing"
+    )]
+    UnstableRegion,
+    /// The calibrated region covers this percentage of the screen.
+    #[error("calibration: changed region covers {0:.1}% of the screen (max 5%)")]
+    RegionTooLarge(f64),
+    /// The frame source failed.
+    #[error("frame source: {0}")]
+    Source(String),
+    /// The keyboard failed.
+    #[error("keyboard: {0}")]
+    Keyboard(String),
+    /// The cancel flag in [`ProbeConfig::cancel`] was set.
+    #[error("cancelled")]
+    Cancelled,
+}
+
+/// The measurement algorithm, borrowing its two ports for one run.
+pub struct Probe<'a, S: FrameSource, K: Keyboard> {
+    /// Where frames come from.
+    pub source: &'a mut S,
+    /// Where keys go.
+    pub keyboard: &'a mut K,
+    /// Tuning.
+    pub config: ProbeConfig,
+}
+
+impl<S: FrameSource, K: Keyboard> Probe<'_, S, K> {
+    /// Finds the screen region that typing changes.
+    ///
+    /// Each of the `calibration_rounds` rounds waits `settle`, grabs the
+    /// current frame, types `.`, waits up to `timeout` for the first frame
+    /// that differs, records the changed box, then types Backspace and drains
+    /// frames for `settle`. The result is the union of the boxes.
+    ///
+    /// Safety: if a round sees no change, nothing more is typed (not even
+    /// Backspace), since the `.` may have gone to an unknown window.
+    ///
+    /// # Errors
+    /// - [`ProbeError::NothingChanged`] if a round saw no change.
+    /// - [`ProbeError::UnstableRegion`] if two rounds' boxes don't overlap.
+    /// - [`ProbeError::RegionTooLarge`] if the union covers more than
+    ///   `max_region_fraction` of the screen.
+    /// - [`ProbeError::Cancelled`] if the cancel flag was set before a round.
+    /// - Port errors, unchanged.
+    pub fn calibrate(&mut self) -> Result<Region, ProbeError> {
+        let rounds = self.config.calibration_rounds.max(1);
+        let mut boxes: Vec<Region> = Vec::with_capacity(rounds);
+        let mut screen_pixels = 0;
+        for _ in 0..rounds {
+            thread::sleep(self.config.settle);
+            self.check_cancel()?;
+            let before = self.source.current(self.config.timeout)?;
+            screen_pixels = u64::from(before.width) * u64::from(before.height);
+            let t0 = self.keyboard.tap(Key::Dot)?;
+            let Some(bbox) = self.wait_for(t0, |f| diff_bbox(&before, f))? else {
+                return Err(ProbeError::NothingChanged);
+            };
+            boxes.push(bbox);
+            self.keyboard.tap(Key::Backspace)?;
+            self.drain(self.config.settle)?;
+        }
+
+        let stable = boxes
+            .iter()
+            .enumerate()
+            .all(|(i, a)| boxes[i + 1..].iter().all(|b| a.overlaps(b)));
+        if !stable {
+            return Err(ProbeError::UnstableRegion);
+        }
+        // At least one round ran and every round pushed a box, so `reduce` is
+        // `Some`; the fallback error is unreachable but avoids a panic path.
+        let union = boxes
+            .into_iter()
+            .reduce(|a, b| a.union(&b))
+            .ok_or(ProbeError::NothingChanged)?;
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "pixel counts are far below 2^52, so the conversion is exact"
+        )]
+        let fraction = union.area() as f64 / screen_pixels as f64;
+        if fraction > self.config.max_region_fraction {
+            return Err(ProbeError::RegionTooLarge(fraction * 100.0));
+        }
+        Ok(union)
+    }
+
+    /// Alternates Dot/Backspace; returns one entry per sample (None = timeout).
+    ///
+    /// Before each sample it pauses a uniform random gap in
+    /// `[gap_min, gap_max]`, then grabs the current frame, which also discards
+    /// late frames from an earlier timed-out sample. The latency runs from the
+    /// tap to the first frame whose pixels inside `region` differ; changes
+    /// outside `region` are ignored. A sample with no such frame within
+    /// `timeout` is recorded as `None`, never dropped.
+    ///
+    /// Call this only after [`calibrate`](Self::calibrate) has succeeded.
+    ///
+    /// # Errors
+    /// - [`ProbeError::Cancelled`] if the cancel flag was set before a sample;
+    ///   nothing further is typed.
+    /// - Port errors, unchanged.
+    pub fn sample(
+        &mut self,
+        region: Region,
+        rng: &mut impl Rng,
+    ) -> Result<Vec<Option<Duration>>, ProbeError> {
+        let mut samples = Vec::with_capacity(self.config.samples);
+        for i in 0..self.config.samples {
+            thread::sleep(random_gap(self.config.gap_min, self.config.gap_max, rng));
+            self.check_cancel()?;
+            let key = if i % 2 == 0 { Key::Dot } else { Key::Backspace };
+            let before = self.source.current(self.config.timeout)?;
+            let t0 = self.keyboard.tap(key)?;
+            let arrived = self.wait_for(t0, |f| {
+                region_differs(&before, f, region).then_some(f.captured_at)
+            })?;
+            let timeout = self.config.timeout;
+            samples.push(
+                arrived
+                    .map(|at| at.saturating_duration_since(t0))
+                    .filter(|latency| *latency <= timeout),
+            );
+        }
+        Ok(samples)
+    }
+
+    /// Returns `Err(Cancelled)` if the cancel flag is set.
+    fn check_cancel(&self) -> Result<(), ProbeError> {
+        // A lone flag guarding no other data: relaxed ordering is enough.
+        let cancelled = self
+            .config
+            .cancel
+            .as_ref()
+            .is_some_and(|c| c.load(Ordering::Relaxed));
+        if cancelled {
+            Err(ProbeError::Cancelled)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Feeds frames to `matches` until it returns `Some`, or until `timeout`
+    /// (measured from `t0`) has passed, giving `None`.
+    ///
+    /// At least one `next_frame` call is made, so a frame already queued is
+    /// still seen if this thread was descheduled past the deadline.
+    fn wait_for<T>(
+        &mut self,
+        t0: Instant,
+        mut matches: impl FnMut(&Frame) -> Option<T>,
+    ) -> Result<Option<T>, ProbeError> {
+        let deadline = t0 + self.config.timeout;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let Some(frame) = self.source.next_frame(remaining)? else {
+                return Ok(None);
+            };
+            if let Some(found) = matches(&frame) {
+                return Ok(Some(found));
+            }
+            if Instant::now() >= deadline {
+                return Ok(None);
+            }
+        }
+    }
+
+    /// Discards frames for `period`, returning early if the source goes quiet.
+    fn drain(&mut self, period: Duration) -> Result<(), ProbeError> {
+        let deadline = Instant::now() + period;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() || self.source.next_frame(remaining)?.is_none() {
+                return Ok(());
+            }
+        }
+    }
+}
+
+/// A uniform random pause in `[min, max]` (bounds in either order), at
+/// microsecond resolution.
+fn random_gap(min: Duration, max: Duration, rng: &mut impl Rng) -> Duration {
+    let micros = |d: Duration| u64::try_from(d.as_micros()).unwrap_or(u64::MAX);
+    let (lo, hi) = (micros(min.min(max)), micros(min.max(max)));
+    Duration::from_micros(rng.random_range(lo..=hi))
+}
+
+#[cfg(test)]
+mod fakes;
+
+#[cfg(test)]
+mod tests {
+    use super::fakes::{FakeScreen, HEIGHT, NOISE, WIDTH};
+    use super::*;
+    use rand::SeedableRng;
+    use rand::rngs::StdRng;
+
+    const SPOT: Region = Region {
+        x: 40,
+        y: 10,
+        w: 2,
+        h: 3,
+    };
+    const DELAY: Duration = Duration::from_millis(12);
+
+    /// A config that never sleeps.
+    fn config(samples: usize) -> ProbeConfig {
+        ProbeConfig {
+            samples,
+            gap_min: Duration::ZERO,
+            gap_max: Duration::ZERO,
+            settle: Duration::ZERO,
+            ..ProbeConfig::default()
+        }
+    }
+
+    fn rng() -> StdRng {
+        StdRng::seed_from_u64(7)
+    }
+
+    #[test]
+    fn calibration_finds_typed_region() {
+        let (screen, mut source, mut keyboard) = FakeScreen::new(SPOT, Some(DELAY)).rig();
+        let mut probe = Probe {
+            source: &mut source,
+            keyboard: &mut keyboard,
+            config: config(0),
+        };
+        assert_eq!(probe.calibrate().unwrap(), SPOT);
+        // Every round types a `.` and erases it again.
+        let log = &screen.borrow().log;
+        assert_eq!(log.len(), 6);
+        assert!(log.chunks(2).all(|pair| pair == [Key::Dot, Key::Backspace]));
+    }
+
+    #[test]
+    fn calibration_fails_when_nothing_changes() {
+        let (screen, mut source, mut keyboard) = FakeScreen::new(SPOT, None).rig();
+        let mut probe = Probe {
+            source: &mut source,
+            keyboard: &mut keyboard,
+            config: config(0),
+        };
+        assert!(matches!(probe.calibrate(), Err(ProbeError::NothingChanged)));
+        assert_eq!(screen.borrow().log, [Key::Dot]);
+    }
+
+    #[test]
+    fn calibration_rejects_unstable_region() {
+        let mut fake = FakeScreen::new(SPOT, Some(DELAY));
+        fake.spots.push(Region {
+            x: 80,
+            y: 40,
+            w: 2,
+            h: 3,
+        });
+        let (_screen, mut source, mut keyboard) = fake.rig();
+        let mut probe = Probe {
+            source: &mut source,
+            keyboard: &mut keyboard,
+            config: config(0),
+        };
+        assert!(matches!(probe.calibrate(), Err(ProbeError::UnstableRegion)));
+    }
+
+    #[test]
+    fn calibration_rejects_large_region() {
+        // 25 x 20 = 500 pixels = 10% of the 100 x 50 screen.
+        let big = Region {
+            x: 10,
+            y: 10,
+            w: 25,
+            h: 20,
+        };
+        assert_eq!(big.area() * 10, u64::from(WIDTH * HEIGHT));
+        let (_screen, mut source, mut keyboard) = FakeScreen::new(big, Some(DELAY)).rig();
+        let mut probe = Probe {
+            source: &mut source,
+            keyboard: &mut keyboard,
+            config: config(0),
+        };
+        match probe.calibrate() {
+            Err(ProbeError::RegionTooLarge(pct)) => assert!((pct - 10.0).abs() < 1e-9),
+            other => panic!("expected RegionTooLarge, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn sample_measures_injected_delay() {
+        let (_screen, mut source, mut keyboard) = FakeScreen::new(SPOT, Some(DELAY)).rig();
+        let mut probe = Probe {
+            source: &mut source,
+            keyboard: &mut keyboard,
+            config: config(10),
+        };
+        let samples = probe.sample(SPOT, &mut rng()).unwrap();
+        assert_eq!(samples, vec![Some(DELAY); 10]);
+    }
+
+    #[test]
+    fn sample_timeout_is_counted_not_dropped() {
+        let mut fake = FakeScreen::new(SPOT, Some(DELAY));
+        fake.drop_every = Some(3);
+        let (_screen, mut source, mut keyboard) = fake.rig();
+        let mut probe = Probe {
+            source: &mut source,
+            keyboard: &mut keyboard,
+            config: config(9),
+        };
+        let samples = probe.sample(SPOT, &mut rng()).unwrap();
+        assert_eq!(samples.len(), 9);
+        assert_eq!(samples.iter().filter(|s| s.is_none()).count(), 3);
+        for (i, s) in samples.iter().enumerate() {
+            let expected = if (i + 1).is_multiple_of(3) {
+                None
+            } else {
+                Some(DELAY)
+            };
+            assert_eq!(*s, expected, "sample {i}");
+        }
+    }
+
+    #[test]
+    fn noise_outside_region_is_ignored() {
+        let mut fake = FakeScreen::new(SPOT, Some(DELAY));
+        fake.noise = true;
+        assert!(!NOISE.overlaps(&SPOT));
+        let (_screen, mut source, mut keyboard) = fake.rig();
+        let mut probe = Probe {
+            source: &mut source,
+            keyboard: &mut keyboard,
+            config: config(6),
+        };
+        let samples = probe.sample(SPOT, &mut rng()).unwrap();
+        assert_eq!(samples, vec![Some(DELAY); 6]);
+    }
+
+    #[test]
+    fn samples_alternate_dot_and_backspace() {
+        let (screen, mut source, mut keyboard) = FakeScreen::new(SPOT, Some(DELAY)).rig();
+        let mut probe = Probe {
+            source: &mut source,
+            keyboard: &mut keyboard,
+            config: config(5),
+        };
+        probe.sample(SPOT, &mut rng()).unwrap();
+        assert_eq!(
+            screen.borrow().log,
+            [Key::Dot, Key::Backspace, Key::Dot, Key::Backspace, Key::Dot]
+        );
+    }
+
+    #[test]
+    fn cancel_stops_sampling() {
+        let cancel = Arc::new(AtomicBool::new(true));
+        let (screen, mut source, mut keyboard) = FakeScreen::new(SPOT, Some(DELAY)).rig();
+        let mut probe = Probe {
+            source: &mut source,
+            keyboard: &mut keyboard,
+            config: ProbeConfig {
+                cancel: Some(Arc::clone(&cancel)),
+                ..config(5)
+            },
+        };
+        assert!(matches!(
+            probe.sample(SPOT, &mut rng()),
+            Err(ProbeError::Cancelled)
+        ));
+        assert_eq!(screen.borrow().log, []);
+    }
+
+    #[test]
+    fn cancel_stops_calibration() {
+        let cancel = Arc::new(AtomicBool::new(true));
+        let (screen, mut source, mut keyboard) = FakeScreen::new(SPOT, Some(DELAY)).rig();
+        let mut probe = Probe {
+            source: &mut source,
+            keyboard: &mut keyboard,
+            config: ProbeConfig {
+                cancel: Some(cancel),
+                ..config(0)
+            },
+        };
+        assert!(matches!(probe.calibrate(), Err(ProbeError::Cancelled)));
+        assert_eq!(screen.borrow().log, []);
+    }
+
+    #[test]
+    fn random_gap_stays_within_bounds() {
+        let mut rng = rng();
+        let (lo, hi) = (Duration::from_millis(50), Duration::from_millis(150));
+        for _ in 0..1000 {
+            let gap = random_gap(lo, hi, &mut rng);
+            assert!((lo..=hi).contains(&gap), "{gap:?}");
+        }
+        let fixed = Duration::from_millis(80);
+        assert_eq!(random_gap(fixed, fixed, &mut rng), fixed);
+        // Swapped bounds are tolerated rather than panicking.
+        assert!((lo..=hi).contains(&random_gap(hi, lo, &mut rng)));
+    }
+}

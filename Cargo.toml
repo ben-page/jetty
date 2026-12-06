@@ -45,6 +45,7 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["f
 insta = "1"
 png = "0.18"
 criterion = "0.8"
+rand = "0.9"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

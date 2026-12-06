@@ -6,7 +6,9 @@
 //! logic; nothing else in the crate does I/O on its own.
 
 pub mod frame;
+pub mod probe;
 pub mod stats;
 
 pub use frame::{Frame, Region, diff_bbox, region_differs};
+pub use probe::{FrameSource, Key, Keyboard, Probe, ProbeConfig, ProbeError};
 pub use stats::{Summary, summarize, write_csv};
