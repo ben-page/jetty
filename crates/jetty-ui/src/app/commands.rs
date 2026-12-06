@@ -132,6 +132,11 @@ impl ClientApp {
             Action::PromoteScratch => Some(Command::PromoteScratch),
             Action::CloseWindow => Some(Command::CloseWindow),
             Action::QuitAll => Some(Command::QuitAll),
+            Action::MoveTabToNewWindow => self
+                .ws
+                .as_ref()
+                .and_then(|w| usize::try_from(w.active_tab).ok())
+                .map(Command::MoveTabToNewWindow),
             _ => None,
         };
         if let Some(c) = cmd {
@@ -239,6 +244,14 @@ impl ClientApp {
             Command::PromoteScratch => {
                 if self.ws.as_ref().is_some_and(|w| w.scratch.is_some()) {
                     self.send(ClientMsg::PromoteScratch);
+                }
+            }
+            Command::MoveTabToNewWindow(i) => {
+                if let Some(ws) = &self.ws
+                    && ws.tabs.len() > 1
+                    && let Some(tab) = ws.tabs.get(i)
+                {
+                    self.send(ClientMsg::MoveTabToNewWindow { tab: tab.id });
                 }
             }
             Command::Copy => self.copy(),
@@ -470,7 +483,8 @@ fn quit_all_dialog() -> Dialog {
     }
 }
 
-fn wire_index(i: usize) -> u32 {
+/// A tab index as the protocol carries it.
+pub(super) fn wire_index(i: usize) -> u32 {
     u32::try_from(i).unwrap_or(u32::MAX)
 }
 

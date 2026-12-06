@@ -1,0 +1,272 @@
+//! Moving tabs between windows by dragging (pure, tested): where a dragged
+//! tab was released, whether this window claims a tab another window
+//! dropped, and where a claimed tab goes in the tab bar.
+//!
+//! Wayland gives no global pointer position, so a window cannot tell which
+//! other window a tab was dropped on. Instead the source window reports a
+//! release outside itself (`DropTabOutside`), the server offers the tab to
+//! the other windows (`TabDropOffered`), and the window the pointer has just
+//! entered claims it (`ClaimDroppedTab`). [`DropOffers`] decides "just
+//! entered": the pointer crossed into the window with no button held, at
+//! most [`ENTER_SLACK`] before the offer arrived or within [`OFFER_TTL`]
+//! after it.
+
+use std::time::{Duration, Instant};
+
+use egui::{Pos2, Rect};
+use jetty_protocol::TabId;
+
+/// How long an offered tab can be claimed after the offer arrives.
+pub const OFFER_TTL: Duration = Duration::from_millis(250);
+/// How long before an offer the pointer may have entered the window for the
+/// offer to be claimed (the enter usually beats the offer's round trip
+/// through the server).
+pub const ENTER_SLACK: Duration = Duration::from_millis(500);
+
+/// What releasing a dragged tab means.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Release {
+    /// Released on the tab bar: a move within the bar (egui's drag and drop
+    /// does it).
+    Reorder,
+    /// Released outside the window: offer the tab to the other windows.
+    Outside,
+    /// Released inside the window, off the tab bar: nothing happens.
+    Cancel,
+}
+
+/// Classifies a tab drag's release at `pos` (`None` when the pointer has
+/// left the window, which counts as outside), given the window's and the tab
+/// bar's rects.
+#[must_use]
+pub fn classify_release(pos: Option<Pos2>, window: Rect, tab_bar: Rect) -> Release {
+    match pos {
+        Some(p) if tab_bar.contains(p) => Release::Reorder,
+        Some(p) if window.contains(p) => Release::Cancel,
+        _ => Release::Outside,
+    }
+}
+
+/// Tabs other windows dropped, and when the pointer entered this window:
+/// together they decide whether this window claims a dropped tab.
+#[derive(Debug, Default)]
+pub struct DropOffers {
+    /// The offered tab and when the offer arrived.
+    offer: Option<(TabId, Instant)>,
+    /// When the pointer last entered the window with no button held.
+    entered_at: Option<Instant>,
+    /// Whether the pointer was inside the window at the last call to
+    /// [`DropOffers::on_pointer`].
+    was_inside: bool,
+}
+
+impl DropOffers {
+    /// Another window dropped `tab` outside itself; it replaces any earlier
+    /// offer.
+    pub fn on_offer(&mut self, tab: TabId, now: Instant) {
+        self.offer = Some((tab, now));
+    }
+
+    /// Follows the pointer: records when it crosses from outside the window
+    /// to inside with no button held. A button pressed inside forgets that
+    /// crossing (the user has moved on to something else).
+    pub fn on_pointer(&mut self, inside: bool, buttons_down: bool, now: Instant) {
+        if buttons_down {
+            self.entered_at = None;
+        } else if inside && !self.was_inside {
+            // At debug level, for measuring the delay from another window's
+            // release to this enter (see ENTER_SLACK).
+            tracing::debug!("pointer entered the window");
+            self.entered_at = Some(now);
+        }
+        self.was_inside = inside;
+    }
+
+    /// The offered tab, if the pointer entered at most [`ENTER_SLACK`]
+    /// before the offer or since, and the offer is under [`OFFER_TTL`] old.
+    /// Returns a tab once; an expired offer is forgotten.
+    pub fn claim(&mut self, now: Instant) -> Option<TabId> {
+        let (tab, offered_at) = self.offer?;
+        if now.saturating_duration_since(offered_at) > OFFER_TTL {
+            self.offer = None;
+            return None;
+        }
+        let entered = self.entered_at?;
+        if entered + ENTER_SLACK < offered_at {
+            return None;
+        }
+        self.offer = None;
+        self.entered_at = None;
+        Some(tab)
+    }
+}
+
+/// Where a tab dropped at `pos` goes among tabs drawn at `tab_rects` (in
+/// index order): before a tab when `pos` is on its left half, after it when
+/// on its right half, and after a row's last tab when past it. `None` when
+/// `pos` is on no row of tabs (the server then appends).
+#[must_use]
+pub fn insert_index(tab_rects: &[Rect], pos: Pos2) -> Option<usize> {
+    let mut row_end = None;
+    for (i, r) in tab_rects.iter().enumerate() {
+        if !r.y_range().contains(pos.y) {
+            continue;
+        }
+        if pos.x < r.center().x {
+            return Some(i);
+        }
+        row_end = Some(i + 1);
+    }
+    row_end
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::{pos2, vec2};
+
+    use super::*;
+
+    fn window() -> Rect {
+        Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0))
+    }
+
+    fn bar() -> Rect {
+        Rect::from_min_size(pos2(0.0, 24.0), vec2(800.0, 28.0))
+    }
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    #[test]
+    fn release_outside_the_window_is_a_drag_out() {
+        for pos in [pos2(-5.0, 30.0), pos2(400.0, 700.0), pos2(900.0, 10.0)] {
+            assert_eq!(
+                classify_release(Some(pos), window(), bar()),
+                Release::Outside,
+                "{pos:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn release_on_the_tab_bar_is_a_reorder() {
+        assert_eq!(
+            classify_release(Some(pos2(100.0, 30.0)), window(), bar()),
+            Release::Reorder
+        );
+    }
+
+    #[test]
+    fn release_inside_off_the_bar_cancels() {
+        for pos in [pos2(100.0, 300.0), pos2(100.0, 10.0)] {
+            assert_eq!(
+                classify_release(Some(pos), window(), bar()),
+                Release::Cancel,
+                "{pos:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn pointer_gone_while_dragging_counts_as_outside() {
+        assert_eq!(classify_release(None, window(), bar()), Release::Outside);
+    }
+
+    /// Offers with the pointer outside at `t`.
+    fn offers(t: Instant) -> DropOffers {
+        let mut d = DropOffers::default();
+        d.on_pointer(false, false, t);
+        d
+    }
+
+    #[test]
+    fn offer_is_claimed_when_the_pointer_entered_just_before() {
+        let t = Instant::now();
+        let mut d = offers(t);
+        d.on_pointer(true, false, t);
+        d.on_offer(TabId::from(4), t + ms(100));
+        assert_eq!(d.claim(t + ms(100)), Some(TabId::from(4)));
+    }
+
+    #[test]
+    fn offer_is_claimed_when_the_pointer_enters_soon_after() {
+        let t = Instant::now();
+        let mut d = offers(t);
+        d.on_offer(TabId::from(4), t);
+        assert_eq!(d.claim(t), None, "the pointer has not entered yet");
+        d.on_pointer(true, false, t + ms(100));
+        assert_eq!(d.claim(t + ms(100)), Some(TabId::from(4)));
+    }
+
+    #[test]
+    fn stale_enter_does_not_claim() {
+        let t = Instant::now();
+        let mut d = offers(t);
+        d.on_pointer(true, false, t);
+        d.on_offer(TabId::from(4), t + ms(900));
+        assert_eq!(d.claim(t + ms(900)), None);
+    }
+
+    #[test]
+    fn pressed_buttons_block_a_claim() {
+        let t = Instant::now();
+        // Entering with a button held is not a drop.
+        let mut d = offers(t);
+        d.on_pointer(true, true, t);
+        d.on_offer(TabId::from(4), t + ms(50));
+        d.on_pointer(true, false, t + ms(60));
+        assert_eq!(d.claim(t + ms(60)), None);
+        // Nor is entering, then pressing a button inside.
+        let mut d = offers(t);
+        d.on_pointer(true, false, t);
+        d.on_pointer(true, true, t + ms(20));
+        d.on_offer(TabId::from(4), t + ms(50));
+        assert_eq!(d.claim(t + ms(50)), None);
+    }
+
+    #[test]
+    fn offer_expires() {
+        let t = Instant::now();
+        let mut d = offers(t);
+        d.on_offer(TabId::from(4), t);
+        d.on_pointer(true, false, t + ms(300));
+        assert_eq!(d.claim(t + ms(300)), None);
+        // And an expired offer stays forgotten.
+        assert_eq!(d.claim(t + ms(301)), None);
+    }
+
+    #[test]
+    fn claims_once() {
+        let t = Instant::now();
+        let mut d = offers(t);
+        d.on_pointer(true, false, t);
+        d.on_offer(TabId::from(4), t + ms(10));
+        assert_eq!(d.claim(t + ms(10)), Some(TabId::from(4)));
+        assert_eq!(d.claim(t + ms(20)), None);
+        // A new offer needs a new enter.
+        d.on_offer(TabId::from(5), t + ms(30));
+        assert_eq!(d.claim(t + ms(30)), None);
+    }
+
+    #[test]
+    fn insert_index_from_tab_rects() {
+        // Four 100 pt tabs with 2 pt gaps on one row at y 24..48.
+        let rects: Vec<Rect> = (0..4u8)
+            .map(|i| Rect::from_min_size(pos2(f32::from(i) * 102.0, 24.0), vec2(100.0, 24.0)))
+            .collect();
+        let tab2 = rects[2];
+        assert_eq!(
+            insert_index(&rects, pos2(tab2.left() + 10.0, 30.0)),
+            Some(2)
+        );
+        assert_eq!(
+            insert_index(&rects, pos2(tab2.right() - 10.0, 30.0)),
+            Some(3)
+        );
+        assert_eq!(insert_index(&rects, pos2(tab2.center().x, 200.0)), None);
+        // Past the row's last tab: after it.
+        assert_eq!(insert_index(&rects, pos2(700.0, 30.0)), Some(4));
+        assert_eq!(insert_index(&[], pos2(10.0, 30.0)), None);
+    }
+}

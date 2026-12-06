@@ -20,13 +20,15 @@
 //! Submodules: `session` (connection lifecycle and server messages),
 //! `commands` (shortcuts, menu commands, dialogs), `pointer` (mouse, wheel,
 //! separator drags), `view` (chrome and panes), `scratch` (the drop-down
-//! scratch terminal).
+//! scratch terminal), `windows` (opening windows, dragging tabs between
+//! them).
 
 mod commands;
 mod pointer;
 mod scratch;
 mod session;
 mod view;
+mod windows;
 
 use std::collections::HashMap;
 use std::io;
@@ -40,7 +42,7 @@ use egui::Event;
 use jetty_config::{Action, Chord, ConfigError, Settings, TabStyle, Watcher};
 use jetty_core::{ClientState, ClientStateStore};
 use jetty_protocol::{
-    AttachTo, ClientMsg, ServerMsg, SessionView, TabId, TerminalId, WorkspaceView,
+    AttachTo, ClientMsg, ServerMsg, SessionView, TabId, TerminalId, WorkspaceId, WorkspaceView,
 };
 use jetty_render::pipeline::{RenderResources, RenderShared};
 
@@ -53,6 +55,19 @@ use crate::term_view::{ResizeTracker, TermView};
 
 /// Starts the server (in the background) so the client can connect.
 pub type StartServer = Arc<dyn Fn() -> io::Result<()> + Send + Sync>;
+
+/// Opens a window on `workspace` as a new client process.
+pub struct WindowLaunch {
+    /// The workspace the new window attaches.
+    pub workspace: WorkspaceId,
+    /// The windowing system's activation token, handed to the new process so
+    /// the compositor gives its window focus; `None` if none arrived in time.
+    pub activation_token: Option<String>,
+}
+
+/// Starts a new client process for a [`WindowLaunch`]; the UI spawns no
+/// process itself.
+pub type OpenWindow = Arc<dyn Fn(WindowLaunch) -> io::Result<()> + Send + Sync>;
 
 /// Saves a screenshot (debug option `--screenshot`).
 pub struct Screenshot {
@@ -89,6 +104,9 @@ pub struct AppOptions {
     pub client_state: ClientState,
     /// Saves [`ClientState`] when it changes; called off the UI thread.
     pub client_state_store: Arc<dyn ClientStateStore + Send + Sync>,
+    /// Opens a window as a new client process (when the server asks, for
+    /// Move Tab to New Window or a tab dropped outside every window).
+    pub open_window: OpenWindow,
 }
 
 /// Window options the app relies on: the wgpu renderer, the app id and icon
@@ -271,6 +289,7 @@ struct ShotState {
 pub struct ClientApp {
     ctx: egui::Context,
     start_server: StartServer,
+    open_window: OpenWindow,
     link: Link,
 
     settings: Settings,
@@ -312,6 +331,7 @@ pub struct ClientApp {
     wheel: WheelAccum,
     sep_drag: Option<SepDrag>,
     scratch: ScratchUi,
+    windows: windows::WindowsUi,
     client_state: ClientState,
     client_state_store: Arc<dyn ClientStateStore + Send + Sync>,
     pending_paste: Option<TerminalId>,
@@ -371,6 +391,7 @@ impl ClientApp {
         ));
         Ok(Self {
             start_server: opts.start_server,
+            open_window: opts.open_window,
             link,
             tab_style: s.tabs.style,
             font_px: s.font.size_px,
@@ -404,6 +425,7 @@ impl ClientApp {
             wheel: WheelAccum::default(),
             sep_drag: None,
             scratch: ScratchUi::default(),
+            windows: windows::WindowsUi::default(),
             client_state: opts.client_state,
             client_state_store: opts.client_state_store,
             pending_paste: None,
@@ -524,11 +546,13 @@ impl ClientApp {
 }
 
 impl eframe::App for ClientApp {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.poll_link();
         // Here rather than in `ui`: eframe calls only `logic` while the
         // window is hidden, and the reader thread keeps delivering.
         self.drain();
+        self.launch_windows(frame);
+        self.claim_dropped_tab();
         if self.conn_state() == Some(ConnState::Closed) {
             // The server closed this window on purpose (last terminal ended,
             // or Quit and End Everything): nothing to detach from.

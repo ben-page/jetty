@@ -2,10 +2,12 @@
 //!
 //! Click selects a tab, middle-click closes it, dragging one onto another
 //! moves it there, right-click opens the tab menu, and "+" opens a new tab.
+//! A tab dragged out of the window carries a [`TabDrag`] payload; the app
+//! decides what its release means (see [`crate::tab_drag`]).
 
-use egui::{Align2, Color32, CornerRadius, FontId, Sense, TextStyle, Ui, vec2};
+use egui::{Align2, Color32, CornerRadius, FontId, Rect, Sense, TextStyle, Ui, vec2};
 use jetty_config::TabStyle;
-use jetty_protocol::TabView;
+use jetty_protocol::{TabId, TabView};
 
 use crate::menus::{Command, tab_menu};
 
@@ -20,8 +22,25 @@ const PLUS_W: f32 = 26.0;
 /// Titles longer than this many characters are cut with an ellipsis.
 const MAX_TITLE: usize = 32;
 
-/// Draws the tab bar and returns the command the user gave it, if any.
-pub fn tab_bar(ui: &mut Ui, tabs: &[TabView], active: usize, style: TabStyle) -> Option<Command> {
+/// The drag-and-drop payload of a dragged tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TabDrag {
+    /// The tab's index in the bar.
+    pub index: usize,
+    /// The tab.
+    pub tab: TabId,
+}
+
+/// What the tab bar reports for a frame.
+pub struct TabBarResponse {
+    /// The command the user gave the tab bar, if any.
+    pub picked: Option<Command>,
+    /// Where each tab was drawn, in index order.
+    pub tab_rects: Vec<Rect>,
+}
+
+/// Draws the tab bar.
+pub fn tab_bar(ui: &mut Ui, tabs: &[TabView], active: usize, style: TabStyle) -> TabBarResponse {
     let font = TextStyle::Button.resolve(ui.style());
     let titles: Vec<String> = tabs.iter().map(|t| short_title(&t.title)).collect();
     let widths: Vec<f32> = titles
@@ -31,6 +50,7 @@ pub fn tab_bar(ui: &mut Ui, tabs: &[TabView], active: usize, style: TabStyle) ->
     let available = (ui.available_width() - PLUS_W).max(1.0);
     let rows = tab_rows(&widths, available, style);
     let mut picked = None;
+    let mut tab_rects = Vec::with_capacity(tabs.len());
     let mut draw_rows = |ui: &mut Ui| {
         for (r, row) in rows.iter().enumerate() {
             ui.horizontal(|ui| {
@@ -38,14 +58,17 @@ pub fn tab_bar(ui: &mut Ui, tabs: &[TabView], active: usize, style: TabStyle) ->
                 for &i in row {
                     let tab = TabInput {
                         index: i,
+                        id: tabs[i].id,
                         title: &titles[i],
                         full_title: &tabs[i].title,
                         width: widths[i] - GAP,
                         active: i == active,
                         count: tabs.len(),
                     };
-                    if let Some(c) = draw_tab(ui, &tab, &font) {
-                        picked = Some(c);
+                    let (rect, c) = draw_tab(ui, &tab, &font);
+                    tab_rects.push(rect);
+                    if c.is_some() {
+                        picked = c;
                     }
                     ui.add_space(GAP);
                 }
@@ -65,11 +88,12 @@ pub fn tab_bar(ui: &mut Ui, tabs: &[TabView], active: usize, style: TabStyle) ->
     } else {
         draw_rows(ui);
     }
-    picked
+    TabBarResponse { picked, tab_rects }
 }
 
 struct TabInput<'a> {
     index: usize,
+    id: TabId,
     title: &'a str,
     full_title: &'a str,
     width: f32,
@@ -77,7 +101,8 @@ struct TabInput<'a> {
     count: usize,
 }
 
-fn draw_tab(ui: &mut Ui, tab: &TabInput<'_>, font: &FontId) -> Option<Command> {
+/// Draws one tab; returns its rect and the command given to it, if any.
+fn draw_tab(ui: &mut Ui, tab: &TabInput<'_>, font: &FontId) -> (Rect, Option<Command>) {
     let (rect, resp) = ui.allocate_exact_size(vec2(tab.width, TAB_H), Sense::CLICK | Sense::DRAG);
     let visuals = ui.visuals();
     let fill = if tab.active {
@@ -117,18 +142,21 @@ fn draw_tab(ui: &mut Ui, tab: &TabInput<'_>, font: &FontId) -> Option<Command> {
     if resp.middle_clicked() {
         picked = Some(Command::CloseTab(tab.index));
     }
-    resp.dnd_set_drag_payload(tab.index);
-    if let Some(from) = resp.dnd_release_payload::<usize>()
-        && *from != tab.index
+    resp.dnd_set_drag_payload(TabDrag {
+        index: tab.index,
+        tab: tab.id,
+    });
+    if let Some(drag) = resp.dnd_release_payload::<TabDrag>()
+        && drag.index != tab.index
     {
         picked = Some(Command::MoveTab {
-            from: *from,
+            from: drag.index,
             to: tab.index,
         });
     }
     if resp
-        .dnd_hover_payload::<usize>()
-        .is_some_and(|f| *f != tab.index)
+        .dnd_hover_payload::<TabDrag>()
+        .is_some_and(|d| d.index != tab.index)
     {
         ui.painter().rect_stroke(
             rect,
@@ -145,7 +173,7 @@ fn draw_tab(ui: &mut Ui, tab: &TabInput<'_>, font: &FontId) -> Option<Command> {
             picked = Some(c);
         }
     });
-    picked
+    (rect, picked)
 }
 
 fn plus_button(ui: &mut Ui) -> bool {

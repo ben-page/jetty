@@ -3,7 +3,10 @@
 //! It loads the settings and the remembered client state (the scratch
 //! terminal's height), decides how to start the server when none is running,
 //! and opens a [`ClientApp`] window. The window attaches to the most
-//! recently detached workspace, or a new one.
+//! recently detached workspace, or a new one. When the server asks for
+//! another window (Move Tab to New Window, a tab dropped outside every
+//! window), this executable starts itself again with the hidden option
+//! `--attach-workspace ID`: one process per window.
 //!
 //! Debugging and GUI-check options:
 //! - `--foreground-server`: if no server is running, start
@@ -27,6 +30,7 @@ use std::io::{self, BufWriter};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::Arc;
+use std::thread;
 use std::time::Duration;
 
 use anyhow::{Context, anyhow, bail};
@@ -34,7 +38,9 @@ use jetty_config::Action;
 use jetty_core::{ClientState, ClientStateStore};
 use jetty_persist::JsonClientStateStore;
 use jetty_protocol::AttachTo;
-use jetty_ui::{AppOptions, ClientApp, Screenshot, StartServer, native_options};
+use jetty_ui::{
+    AppOptions, ClientApp, OpenWindow, Screenshot, StartServer, WindowLaunch, native_options,
+};
 
 const USAGE: &str =
     "usage: jetty [--foreground-server] [--screenshot FILE MS] [--debug-action NAME]...";
@@ -150,6 +156,45 @@ fn start_server(foreground: bool) -> io::Result<()> {
     }
 }
 
+/// The command that opens a window on `launch`'s workspace: this
+/// executable with `--attach-workspace`, stdin closed, and the activation
+/// token (Wayland's `XDG_ACTIVATION_TOKEN`, X11's `DESKTOP_STARTUP_ID`) so
+/// the new window gets focus. With no token both are removed, so the child
+/// never reuses one this process was started with.
+fn window_command(exe: &Path, launch: &WindowLaunch) -> Command {
+    const TOKEN_VARS: [&str; 2] = ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"];
+    let mut cmd = Command::new(exe);
+    cmd.arg("--attach-workspace")
+        .arg(launch.workspace.0.to_string())
+        .stdin(Stdio::null());
+    for var in TOKEN_VARS {
+        match &launch.activation_token {
+            Some(token) => cmd.env(var, token),
+            None => cmd.env_remove(var),
+        };
+    }
+    cmd
+}
+
+/// Opens a window on `launch`'s workspace as a new client process. A
+/// detached thread waits for the child, so it never lingers as a zombie.
+fn open_window(launch: &WindowLaunch) -> io::Result<()> {
+    let exe = std::env::current_exe()?;
+    let mut child = window_command(&exe, launch).spawn()?;
+    let waiter = thread::Builder::new()
+        .name("jetty-window-wait".into())
+        .spawn(move || {
+            if let Err(e) = child.wait() {
+                tracing::warn!(error = %e, "could not wait for a window process");
+            }
+        });
+    if let Err(e) = waiter {
+        // The window opened; only its exit status goes unreaped.
+        tracing::warn!(error = %e, "could not start the thread that waits for a window");
+    }
+    Ok(())
+}
+
 fn save_png(path: &Path, img: &egui::ColorImage) -> anyhow::Result<()> {
     let [w, h] = img.resolution();
     let file = BufWriter::new(File::create(path).with_context(|| path.display().to_string())?);
@@ -176,6 +221,7 @@ fn main() -> anyhow::Result<ExitCode> {
     });
     let foreground = args.foreground_server;
     let start_server: StartServer = Arc::new(move || start_server(foreground));
+    let open_window: OpenWindow = Arc::new(|launch| open_window(&launch));
     let screenshot = args.screenshot.map(|(path, after)| Screenshot {
         after,
         save: Box::new(move |img| match save_png(&path, img) {
@@ -194,6 +240,7 @@ fn main() -> anyhow::Result<ExitCode> {
         palette_sources: Vec::new(),
         client_state,
         client_state_store,
+        open_window,
     };
     eframe::run_native(
         "jetty",
@@ -252,6 +299,69 @@ mod tests {
             assert!(parse(&["--attach-workspace", bad]).is_err(), "{bad:?}");
         }
         assert!(parse(&["--attach-workspace"]).is_err());
+    }
+
+    /// The command's environment changes, as `(name, value)`; `None`
+    /// removes the variable.
+    fn env_changes(cmd: &Command) -> Vec<(String, Option<String>)> {
+        let mut v: Vec<_> = cmd
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|v| v.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn window_command_attaches_the_workspace_and_passes_the_token() {
+        let exe = Path::new("/opt/jetty/jetty");
+        let cmd = window_command(
+            exe,
+            &WindowLaunch {
+                workspace: 7.into(),
+                activation_token: Some("tok-1".into()),
+            },
+        );
+        assert_eq!(cmd.get_program(), exe);
+        let args: Vec<_> = cmd.get_args().collect();
+        assert_eq!(args, ["--attach-workspace", "7"]);
+        let set = |v: &str| Some(v.to_owned());
+        assert_eq!(
+            env_changes(&cmd),
+            [
+                ("DESKTOP_STARTUP_ID".to_owned(), set("tok-1")),
+                ("XDG_ACTIVATION_TOKEN".to_owned(), set("tok-1")),
+            ]
+        );
+        // The parsed form of those arguments attaches that workspace.
+        let reparsed = args.iter().map(|a| a.to_string_lossy().into_owned());
+        assert_eq!(
+            parse_args(reparsed).unwrap().attach,
+            AttachTo::Workspace(7.into())
+        );
+    }
+
+    #[test]
+    fn window_command_without_a_token_removes_inherited_ones() {
+        let cmd = window_command(
+            Path::new("jetty"),
+            &WindowLaunch {
+                workspace: 2.into(),
+                activation_token: None,
+            },
+        );
+        assert_eq!(
+            env_changes(&cmd),
+            [
+                ("DESKTOP_STARTUP_ID".to_owned(), None),
+                ("XDG_ACTIVATION_TOKEN".to_owned(), None),
+            ]
+        );
     }
 
     #[test]

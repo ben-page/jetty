@@ -51,6 +51,7 @@ impl ClientApp {
     /// The menu bar, the banner, the tab bar and the notice line.
     pub(super) fn chrome(&mut self, ui: &mut Ui) {
         let mut picked: Option<Command> = None;
+        let ws = self.ws.as_ref();
         egui::Panel::top("jetty-menu").show(ui, |ui| {
             let cx = MenuContext {
                 focused: self.focused,
@@ -58,6 +59,9 @@ impl ClientApp {
                 closed: &self.closed,
                 tab_style: self.tab_style,
                 has_selection: self.selection.is_some(),
+                active_tab: ws.and_then(|w| usize::try_from(w.active_tab).ok()),
+                tab_count: ws.map_or(0, |w| w.tabs.len()),
+                has_scratch: ws.is_some_and(|w| w.scratch.is_some()),
                 bindings: &self.bindings,
             };
             picked = menu_bar(ui, &cx);
@@ -86,13 +90,16 @@ impl ClientApp {
 
         if let Some(ws) = &self.ws {
             let active = usize::try_from(ws.active_tab).unwrap_or(usize::MAX);
-            egui::Panel::top("jetty-tabs").show(ui, |ui| {
+            let bar = egui::Panel::top("jetty-tabs").show(ui, |ui| {
                 ui.add_space(2.0);
-                if let Some(c) = tab_bar(ui, &ws.tabs, active, self.tab_style) {
-                    picked = Some(c);
-                }
+                let r = tab_bar(ui, &ws.tabs, active, self.tab_style);
                 ui.add_space(2.0);
+                r
             });
+            if bar.inner.picked.is_some() {
+                picked = bar.inner.picked;
+            }
+            self.tab_bar_drawn(bar.inner.tab_rects, bar.response.rect);
         }
 
         if let Some((text, at)) = &self.notice {

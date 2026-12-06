@@ -1,6 +1,7 @@
 //! The connection's lifecycle (background connect, restart) and the
 //! server's messages: workspace views, screen updates, copied text, Recently
-//! closed, busy flags and notices; plus `Pace` and `FrameDone`.
+//! closed, busy flags, notices, windows to open and tabs other windows
+//! dropped; plus `Pace` and `FrameDone`.
 
 use std::sync::Arc;
 use std::thread;
@@ -63,6 +64,7 @@ impl ClientApp {
         self.pending_paste = None;
         self.pending_copy = false;
         self.last_report_cell = None;
+        self.reset_windows();
     }
 
     /// Takes the messages that arrived and applies them (from `logic`, so
@@ -104,6 +106,8 @@ impl ClientApp {
                 self.busy.insert(term, busy);
             }
             ServerMsg::Notice { text } => self.show_notice(text),
+            ServerMsg::OpenWindow { workspace } => self.queue_window(workspace),
+            ServerMsg::TabDropOffered { tab } => self.tab_drop_offered(tab),
             _ => {}
         }
     }

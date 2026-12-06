@@ -1,6 +1,6 @@
-//! The menu bar (File, Edit, View) and the right-click menus of tabs, panes
-//! and the scratch terminal (spec §6.3). Menus only report the [`Command`] the user picked; the
-//! app carries it out.
+//! The menu bar (File, Edit, View, Window) and the right-click menus of
+//! tabs, panes and the scratch terminal (spec §6.3). Menus only report the
+//! [`Command`] the user picked; the app carries it out.
 
 use egui::{Button, Ui};
 use jetty_config::{Action, Chord, TabStyle};
@@ -56,6 +56,9 @@ pub enum Command {
     ToggleScratch,
     /// Turn the scratch terminal into a tab.
     PromoteScratch,
+    /// Move the tab at an index into a new window (only when the workspace
+    /// has more than one tab).
+    MoveTabToNewWindow(usize),
 }
 
 /// What the menus need to know about the window.
@@ -72,6 +75,12 @@ pub struct MenuContext<'a> {
     pub tab_style: TabStyle,
     /// Whether there is a selection to copy.
     pub has_selection: bool,
+    /// The active tab's index, if any.
+    pub active_tab: Option<usize>,
+    /// How many tabs the workspace has.
+    pub tab_count: usize,
+    /// Whether the workspace has a scratch terminal (shown or hidden).
+    pub has_scratch: bool,
     /// The shortcut bindings, for the labels.
     pub bindings: &'a [(Chord, Action)],
 }
@@ -83,6 +92,7 @@ pub fn menu_bar(ui: &mut Ui, cx: &MenuContext<'_>) -> Option<Command> {
         ui.menu_button("File", |ui| file_menu(ui, cx, &mut picked));
         ui.menu_button("Edit", |ui| edit_menu(ui, cx, &mut picked));
         ui.menu_button("View", |ui| view_menu(ui, cx, &mut picked));
+        ui.menu_button("Window", |ui| window_menu(ui, cx, &mut picked));
     });
     picked
 }
@@ -192,6 +202,29 @@ fn view_menu(ui: &mut Ui, cx: &MenuContext<'_>, picked: &mut Option<Command>) {
     });
 }
 
+fn window_menu(ui: &mut Ui, cx: &MenuContext<'_>, picked: &mut Option<Command>) {
+    let movable = cx.active_tab.filter(|_| cx.tab_count > 1);
+    if item(
+        ui,
+        "Move Tab to New Window",
+        Some(Action::MoveTabToNewWindow),
+        cx,
+        movable.is_some(),
+    ) && let Some(i) = movable
+    {
+        *picked = Some(Command::MoveTabToNewWindow(i));
+    }
+    if item(
+        ui,
+        "Promote Scratch to Tab",
+        Some(Action::PromoteScratch),
+        cx,
+        cx.has_scratch,
+    ) {
+        *picked = Some(Command::PromoteScratch);
+    }
+}
+
 /// The right-click menu of a tab.
 pub fn tab_menu(ui: &mut Ui, index: usize, tab_count: usize) -> Option<Command> {
     let mut picked = None;
@@ -206,6 +239,12 @@ pub fn tab_menu(ui: &mut Ui, index: usize, tab_count: usize) -> Option<Command> 
     }
     if ui.button("Rename").clicked() {
         picked = Some(Command::RenameTab(index));
+    }
+    if ui
+        .add_enabled(tab_count > 1, Button::new("Move to New Window"))
+        .clicked()
+    {
+        picked = Some(Command::MoveTabToNewWindow(index));
     }
     picked
 }
