@@ -1,7 +1,7 @@
 //! Conversions from the domain model to wire views.
 
 use jetty_core::{DEFAULT_TITLE, Model, SessionRecord, Tab, TerminalId, Workspace};
-use jetty_protocol::{LayoutView, SessionView, TabView, WorkspaceView};
+use jetty_protocol::{LayoutView, ScratchView, SessionView, TabView, WorkspaceView};
 
 /// The OS-reported working folder of a running terminal
 /// (`TerminalIo::cwd`), for terminals whose shell reports none.
@@ -18,6 +18,12 @@ pub(crate) fn workspace_view(wk: &Workspace, model: &Model, cwd_of: CwdOf<'_>) -
         .map(|tab| tab_view(tab, model, cwd_of))
         .collect();
     v.active_tab = u32::try_from(wk.active_tab).unwrap_or(u32::MAX);
+    v.scratch = wk.scratch.as_ref().map(|s| {
+        let mut sv = ScratchView::default();
+        sv.term = s.terminal.into();
+        sv.shown = s.shown;
+        sv
+    });
     v
 }
 

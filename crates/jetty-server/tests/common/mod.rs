@@ -215,6 +215,8 @@ pub struct TestClient {
     pub opened: Vec<u64>,
     /// Tabs from `TabDropOffered`, in order.
     pub offers: Vec<u64>,
+    /// How many `TermUpdate`s arrived per terminal.
+    pub updates: HashMap<u64, usize>,
 }
 
 fn send_on(stream: &Stream, lock: &Mutex<()>, msg: &ClientMsg) -> io::Result<()> {
@@ -256,6 +258,7 @@ impl TestClient {
             window_closed: false,
             opened: Vec::new(),
             offers: Vec::new(),
+            updates: HashMap::new(),
         };
         // A refused attach may already have ended the connection: the
         // write can fail, and the reader still sees `WindowClosed`, then EOF.
@@ -312,6 +315,7 @@ impl TestClient {
                 self.busy.insert(term.0, *busy);
             }
             ServerMsg::TermUpdate(u) => {
+                *self.updates.entry(u.term.0).or_default() += 1;
                 let s = self.screens.entry(u.term.0).or_default();
                 s.cols = u.cols;
                 if u.full || s.rows.len() != usize::from(u.rows) {
@@ -495,4 +499,9 @@ pub fn canonical_tempdir() -> (TempDir, String) {
     let p = d.path().canonicalize().expect("canonicalize");
     let s = p.to_str().expect("utf-8 path").to_owned();
     (d, s)
+}
+
+/// A view's scratch terminal as `(terminal, shown)`.
+pub fn scratch_of(ws: &WorkspaceView) -> Option<(u64, bool)> {
+    ws.scratch.as_ref().map(|s| (s.term.0, s.shown))
 }

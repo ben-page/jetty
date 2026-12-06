@@ -385,11 +385,13 @@ impl Router {
         let view = workspace_view(wk, &self.model, &|t| terms.get(&t).and_then(|h| h.cwd()));
         c.titles = view.tabs.iter().map(|t| t.title.clone()).collect();
         c.link.out.msg(ServerMsg::Workspace(view));
-        c.terms = wk.tabs.iter().flat_map(|t| t.layout.terminals()).collect();
-        let visible = wk
+        c.terms = wk.terminals();
+        // The active tab's terminals, plus the scratch while it is shown.
+        let mut visible = wk
             .tabs
             .get(wk.active_tab)
             .map_or_default(|t| t.layout.terminals());
+        visible.extend(wk.scratch.iter().filter(|s| s.shown).map(|s| s.terminal));
         if visible == c.visible {
             return;
         }

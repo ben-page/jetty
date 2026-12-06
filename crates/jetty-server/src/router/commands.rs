@@ -38,6 +38,18 @@ impl Router {
                     .flatten();
                 self.model.split(ws, t, dir.into(), fallback)
             }
+            ClientMsg::ToggleScratch => {
+                // Only asked of the OS when the model knows no folder.
+                let fallback = self
+                    .model
+                    .workspace(ws)
+                    .and_then(|wk| wk.tabs.get(wk.active_tab))
+                    .map(|tab| tab.focused)
+                    .filter(|t| self.model.terminal(*t).is_some_and(|i| i.cwd.is_none()))
+                    .and_then(|t| self.io_cwd(t));
+                self.model.toggle_scratch(ws, fallback)
+            }
+            ClientMsg::PromoteScratch => self.model.promote_scratch(ws),
             ClientMsg::CloseTerminal { term } => {
                 let t = term.into();
                 if self.owned(w, t).is_some() {
