@@ -358,3 +358,43 @@ fn folder_from_the_os_names_tabs_and_is_inherited_and_recorded() {
             .is_some_and(|s| s.cwd.as_deref() == Some(dir.as_str()))
     });
 }
+
+#[test]
+fn cd_without_osc7_retitles_a_tab_started_in_a_folder() {
+    let server = TestServer::start();
+    let (mut c, t) = attach(&server);
+    let (_d, dir) = canonical_tempdir();
+    let name = dir.rsplit('/').next().expect("folder name").to_owned();
+    c.type_str(t, &format!("cd {dir}\n"));
+    c.wait_workspace(|w| w.tabs[0].title == name);
+
+    // The new tab starts in `dir`; `sh` then reports no folder of its own.
+    c.send(&ClientMsg::NewTab {
+        cwd_from: Some(TerminalId::from(t)),
+    });
+    let ws = c.wait_workspace(|w| w.tabs.len() == 2);
+    let tab2 = active_terms(&ws)[0];
+    c.wait_workspace(|w| w.tabs[1].title == name);
+    c.type_str(tab2, "cd /tmp\n");
+    c.wait_workspace(|w| w.tabs[1].title == "tmp");
+}
+
+#[test]
+fn shell_exiting_on_its_own_records_its_last_folder() {
+    let server = TestServer::start();
+    let (mut c, t) = attach(&server);
+    let (_d, dir) = canonical_tempdir();
+    let name = dir.rsplit('/').next().expect("folder name").to_owned();
+    c.type_str(t, &format!("cd {dir}\n"));
+    c.wait_workspace(|w| w.tabs[0].title == name);
+    // A second tab keeps the window open when the first shell ends.
+    c.send(&ClientMsg::NewTab { cwd_from: None });
+    c.wait_workspace(|w| w.tabs.len() == 2);
+    c.type_str(t, "exit\n");
+    c.wait_until("the exited shell's last folder", |c| {
+        c.closed
+            .as_ref()
+            .and_then(|l| l.first())
+            .is_some_and(|s| s.cwd.as_deref() == Some(dir.as_str()))
+    });
+}

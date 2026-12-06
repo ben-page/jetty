@@ -62,31 +62,35 @@ impl Router {
             }
             ClientMsg::Split { term, dir } => {
                 let t = term.into();
-                // Only asked of the OS when the model knows no folder.
-                let fallback = self
+                // Only asked of the OS when the shell reported no folder.
+                let live = self
                     .model
                     .terminal(t)
-                    .is_some_and(|i| i.cwd.is_none())
+                    .is_some_and(|i| !i.cwd.is_reported())
                     .then(|| self.io_cwd(t))
                     .flatten();
-                self.model.split(ws, t, dir.into(), fallback)
+                self.model.split(ws, t, dir.into(), live)
             }
             ClientMsg::ToggleScratch => {
-                // Only asked of the OS when the model knows no folder.
-                let fallback = self
+                // Only asked of the OS when the shell reported no folder.
+                let live = self
                     .model
                     .workspace(ws)
                     .and_then(|wk| wk.tabs.get(wk.active_tab))
                     .map(|tab| tab.focused)
-                    .filter(|t| self.model.terminal(*t).is_some_and(|i| i.cwd.is_none()))
+                    .filter(|t| {
+                        self.model
+                            .terminal(*t)
+                            .is_some_and(|i| !i.cwd.is_reported())
+                    })
                     .and_then(|t| self.io_cwd(t));
-                self.model.toggle_scratch(ws, fallback)
+                self.model.toggle_scratch(ws, live)
             }
             ClientMsg::PromoteScratch => self.model.promote_scratch(ws),
             ClientMsg::CloseTerminal { term } => {
                 let t = term.into();
                 if self.owned(w, t).is_some() {
-                    self.record_cwds(&[t]);
+                    self.observe_cwds(&[t]);
                     self.record_scratch_cwd_if_emptied(ws, |tab| tab.layout.terminals() == [t]);
                     self.model.close_terminal(t, now)
                 } else {
@@ -100,7 +104,7 @@ impl Router {
                     .workspace(ws)
                     .and_then(|wk| wk.tabs.iter().find(|t| t.id == tab))
                     .map_or_default(|t| t.layout.terminals());
-                self.record_cwds(&ts);
+                self.observe_cwds(&ts);
                 self.record_scratch_cwd_if_emptied(ws, |t| t.id == tab);
                 self.model.close_tab(ws, tab, now)
             }
@@ -120,7 +124,7 @@ impl Router {
             ClientMsg::QuitAll => {
                 tracing::info!(window = w.get(), "quit all requested");
                 let ts: Vec<TerminalId> = self.terms.keys().copied().collect();
-                self.record_cwds(&ts);
+                self.observe_cwds(&ts);
                 self.model.quit_all(now)
             }
             ClientMsg::Detach => {

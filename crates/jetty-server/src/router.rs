@@ -12,7 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
-use jetty_core::{Effect, Model, SessionStore, TerminalId, WindowId, WorkspaceId};
+use jetty_core::{Cwd, Effect, Model, SessionStore, TerminalId, WindowId, WorkspaceId};
 use jetty_protocol::{AttachTo, ClientMsg, ServerMsg};
 use jetty_pty::{PtyError, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};
 use jetty_term::TermEvent;
@@ -216,6 +216,9 @@ impl Router {
     /// The client left (`Detach` or connection end): its workspace stays.
     fn detach(&mut self, w: WindowId) {
         self.cancel_drop_from(w);
+        // The terminals stay unobserved while detached: note their folders now.
+        let terms = self.clients.get(&w).map_or_default(|c| c.terms.clone());
+        self.observe_cwds(&terms);
         if self.remove_client(w) {
             let fx = self.model.detach_window(w, now_unix());
             self.apply(fx);
@@ -458,6 +461,9 @@ impl Router {
         let windows: Vec<WindowId> = self.clients.keys().copied().collect();
         for w in windows {
             self.poll_busy(w);
+            // One `/proc` read per terminal not reporting OSC 7, per poll.
+            let terms = self.clients.get(&w).map_or_default(|c| c.terms.clone());
+            self.observe_cwds(&terms);
             if self.titles_changed(w)
                 && let Some(ws) = self.clients.get(&w).map(|c| c.workspace)
             {
@@ -489,27 +495,29 @@ impl Router {
     }
 
     /// The folder known for terminal `t`: reported by its shell (OSC 7),
-    /// else as the OS reports it.
+    /// else as the OS reports it now, else as last observed.
     fn known_cwd(&self, t: TerminalId) -> Option<String> {
-        self.model
-            .terminal(t)
-            .and_then(|i| i.cwd.clone())
-            .or_else(|| self.io_cwd(t))
+        match self.model.terminal(t).map(|i| &i.cwd) {
+            Some(Cwd::Reported(p)) => Some(p.clone()),
+            Some(Cwd::Observed(p)) => self.io_cwd(t).or_else(|| Some(p.clone())),
+            _ => self.io_cwd(t),
+        }
     }
 
-    /// Before terminals are closed, fills in the folders their shells never
-    /// reported, so their Recently closed records (and reopening) have one.
-    fn record_cwds(&mut self, ts: &[TerminalId]) {
+    /// Records the folders the OS reports for `ts` (one `/proc` read each),
+    /// so titles, Recently closed records and reopening have a folder even
+    /// when the shell reports none. A reported folder is never replaced.
+    fn observe_cwds(&mut self, ts: &[TerminalId]) {
         for &t in ts {
-            if self.model.terminal(t).is_some_and(|i| i.cwd.is_none())
+            if self.model.terminal(t).is_some_and(|i| !i.cwd.is_reported())
                 && let Some(cwd) = self.io_cwd(t)
             {
-                self.model.set_cwd(t, cwd);
+                self.model.observe_cwd(t, cwd);
             }
         }
     }
 
-    /// Like [`record_cwds`](Self::record_cwds) for `ws`'s scratch terminal,
+    /// Like [`observe_cwds`](Self::observe_cwds) for `ws`'s scratch terminal,
     /// when every tab left passes `closing`: the close or move retires the
     /// workspace, which ends its scratch terminal too.
     fn record_scratch_cwd_if_emptied(
@@ -524,7 +532,7 @@ impl Router {
             .and_then(|wk| wk.scratch)
             .map(|s| s.terminal);
         if let Some(s) = scratch {
-            self.record_cwds(&[s]);
+            self.observe_cwds(&[s]);
         }
     }
 

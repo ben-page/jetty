@@ -1,6 +1,6 @@
 //! Conversions from the domain model to wire views.
 
-use jetty_core::{DEFAULT_TITLE, Model, SessionRecord, Tab, TerminalId, Workspace};
+use jetty_core::{Cwd, DEFAULT_TITLE, Model, SessionRecord, Tab, TerminalId, Workspace};
 use jetty_protocol::{LayoutView, ScratchView, SessionView, TabView, WorkspaceView};
 
 /// The OS-reported working folder of a running terminal
@@ -38,7 +38,8 @@ fn tab_view(tab: &Tab, model: &Model, cwd_of: CwdOf<'_>) -> TabView {
 
 /// A tab's title, first of: its custom title; its focused terminal's title
 /// from the program (OSC 0/2); the last part of that terminal's folder (as
-/// the shell reported it with OSC 7, else as the OS reports it); `terminal`.
+/// the shell reported it with OSC 7, else as the OS reports it now, else as
+/// last observed); `terminal`.
 pub(crate) fn tab_title(tab: &Tab, model: &Model, cwd_of: CwdOf<'_>) -> String {
     if let Some(t) = &tab.custom_title {
         return t.clone();
@@ -50,9 +51,12 @@ pub(crate) fn tab_title(tab: &Tab, model: &Model, cwd_of: CwdOf<'_>) -> String {
     {
         return t.to_owned();
     }
-    info.and_then(|i| i.cwd.clone())
-        .or_else(|| cwd_of(tab.focused))
-        .as_deref()
+    let cwd = match info.map(|i| &i.cwd) {
+        Some(Cwd::Reported(p)) => Some(p.clone()),
+        Some(Cwd::Observed(p)) => cwd_of(tab.focused).or_else(|| Some(p.clone())),
+        _ => cwd_of(tab.focused),
+    };
+    cwd.as_deref()
         .and_then(folder_name)
         .unwrap_or_else(|| DEFAULT_TITLE.to_owned())
 }

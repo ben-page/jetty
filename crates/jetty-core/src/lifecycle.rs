@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use crate::ids::{IdGen, SessionId, TabId, TerminalId, WindowId, WorkspaceId};
 use crate::layout::{Layout, MAX_SPLIT_DEPTH, Removal, SplitDir};
-use crate::model::{Tab, TerminalInfo, Workspace};
+use crate::model::{Cwd, Tab, TerminalInfo, Workspace};
 use crate::session::{RECENTLY_CLOSED_CAP, RecentlyClosed, SessionRecord};
 
 /// Title given to a terminal before its program reports one (and after the
@@ -140,7 +140,7 @@ impl Model {
     fn record_closed(&mut self, info: TerminalInfo, now_unix: u64) {
         self.recently.push(SessionRecord {
             id: self.ids.next(),
-            cwd: info.cwd,
+            cwd: info.cwd.path().map(str::to_owned),
             title: info.title,
             closed_at_unix: now_unix,
         });
@@ -201,16 +201,28 @@ impl Model {
             TerminalInfo {
                 id,
                 title: DEFAULT_TITLE.to_owned(),
-                cwd,
+                cwd: cwd.map_or(Cwd::Unknown, Cwd::Observed),
                 exited: false,
             },
         );
         id
     }
 
-    /// Splits `target`; the new terminal takes focus and starts in `target`'s
-    /// folder, or in `fallback_cwd` when the model knows none for `target`
-    /// (the adapter passes the folder the OS reports). Refused (no effects,
+    /// The folder a terminal started from `from` gets: the one the shell
+    /// reported for `from`, else `live_cwd` (the folder the OS reports now,
+    /// passed by the adapter), else the one last observed for `from`.
+    fn inherited_cwd(&self, from: TerminalId, live_cwd: Option<String>) -> Option<String> {
+        match self.terminals.get(&from).map(|t| &t.cwd) {
+            Some(Cwd::Reported(p)) => Some(p.clone()),
+            Some(Cwd::Observed(p)) => live_cwd.or_else(|| Some(p.clone())),
+            _ => live_cwd,
+        }
+    }
+
+    /// Splits `target`; the new terminal takes focus and starts in the folder
+    /// the shell reported for `target`, else `live_cwd` (the folder the OS
+    /// reports now, passed by the adapter), else the folder last observed for
+    /// `target`. Refused (no effects,
     /// layout unchanged) when the new panes would sit deeper than
     /// [`MAX_SPLIT_DEPTH`].
     pub fn split(
@@ -218,7 +230,7 @@ impl Model {
         ws: WorkspaceId,
         target: TerminalId,
         dir: SplitDir,
-        fallback_cwd: Option<String>,
+        live_cwd: Option<String>,
     ) -> Vec<Effect> {
         let depth = self
             .workspaces
@@ -227,11 +239,7 @@ impl Model {
         if depth.is_none_or(|d| d >= MAX_SPLIT_DEPTH) {
             return Vec::new();
         }
-        let cwd = self
-            .terminals
-            .get(&target)
-            .and_then(|t| t.cwd.clone())
-            .or(fallback_cwd);
+        let cwd = self.inherited_cwd(target, live_cwd);
         let id = self.spawn_info(cwd.clone());
         if let Some(wk) = self.workspaces.get_mut(&ws) {
             for tab in &mut wk.tabs {
@@ -357,7 +365,7 @@ impl Model {
             if let Some(info) = self.terminals.remove(t) {
                 self.recently.push(SessionRecord {
                     id: self.ids.next(),
-                    cwd: info.cwd,
+                    cwd: info.cwd.path().map(str::to_owned),
                     title: info.title,
                     closed_at_unix: now_unix,
                 });
@@ -399,11 +407,25 @@ impl Model {
         }
     }
 
-    /// Sets a terminal's working folder; unknown terminals are ignored.
+    /// Sets a terminal's working folder as reported by its shell (OSC 7);
+    /// unknown terminals are ignored.
     pub fn set_cwd(&mut self, t: TerminalId, cwd: String) {
         if let Some(info) = self.terminals.get_mut(&t) {
-            info.cwd = Some(cwd);
+            info.cwd = Cwd::Reported(cwd);
         }
+    }
+
+    /// Records a folder seen from outside the shell, unless the shell has
+    /// reported one. Returns whether the terminal's folder changed.
+    pub fn observe_cwd(&mut self, t: TerminalId, cwd: String) -> bool {
+        let Some(info) = self.terminals.get_mut(&t) else {
+            return false;
+        };
+        if info.cwd.is_reported() || info.cwd.path() == Some(cwd.as_str()) {
+            return false;
+        }
+        info.cwd = Cwd::Observed(cwd);
+        true
     }
 
     /// Sets or clears a tab's custom title.
@@ -672,6 +694,55 @@ mod tests {
     }
 
     #[test]
+    fn observed_cwd_never_replaces_a_reported_one() {
+        let mut m = Model::new(vec![]);
+        let (ws, _) = m.attach_window(w(1), 1);
+        let t = first_terminal(&m, ws);
+        assert!(m.observe_cwd(t, "/a".into()));
+        assert!(!m.observe_cwd(t, "/a".into()));
+        m.set_cwd(t, "/srv".into());
+        assert!(!m.observe_cwd(t, "/b".into()));
+        assert_eq!(m.terminal(t).unwrap().cwd, Cwd::Reported("/srv".into()));
+    }
+
+    #[test]
+    fn split_prefers_reported_then_live_then_spawn_folder() {
+        let spawn_cwd = |m: &mut Model, ws, cwd: Option<String>| spawned(&m.new_tab(ws, cwd))[0];
+        let mut m = Model::new(vec![]);
+        let (ws, _) = m.attach_window(w(1), 1);
+        let split_cwd = |m: &mut Model, t, live: Option<&str>| {
+            let fx = m.split(ws, t, SplitDir::Right, live.map(str::to_owned));
+            match &fx[0] {
+                Effect::SpawnTerminal { cwd, .. } => cwd.clone(),
+                other => panic!("unexpected {other:?}"),
+            }
+        };
+        let reported = spawn_cwd(&mut m, ws, Some("/spawn".into()));
+        m.set_cwd(reported, "/reported".into());
+        assert_eq!(
+            split_cwd(&mut m, reported, Some("/live")).as_deref(),
+            Some("/reported")
+        );
+        let observed = spawn_cwd(&mut m, ws, Some("/spawn".into()));
+        assert_eq!(
+            split_cwd(&mut m, observed, Some("/live")).as_deref(),
+            Some("/live")
+        );
+        let stale = spawn_cwd(&mut m, ws, Some("/spawn".into()));
+        assert_eq!(split_cwd(&mut m, stale, None).as_deref(), Some("/spawn"));
+    }
+
+    #[test]
+    fn closed_record_keeps_the_last_observed_cwd() {
+        let mut m = Model::new(vec![]);
+        let (ws, _) = m.attach_window(w(1), 1);
+        let t = spawned(&m.new_tab(ws, Some("/a".into())))[0];
+        assert!(m.observe_cwd(t, "/b".into()));
+        m.terminal_exited(t, 5);
+        assert_eq!(m.recently_closed()[0].cwd.as_deref(), Some("/b"));
+    }
+
+    #[test]
     fn split_refuses_beyond_max_depth() {
         let mut m = Model::new(vec![]);
         let (ws, _) = m.attach_window(w(1), 1);
@@ -700,7 +771,7 @@ mod tests {
             &fx[0],
             Effect::SpawnTerminal { cwd: Some(c), .. } if c == "/srv"
         ));
-        assert_eq!(m.terminal(new).unwrap().cwd.as_deref(), Some("/srv"));
+        assert_eq!(m.terminal(new).unwrap().cwd.path(), Some("/srv"));
         let tab = &m.workspace(ws).unwrap().tabs[0];
         assert_eq!(tab.layout.terminals(), [t, new]);
         assert_eq!(tab.focused, new);

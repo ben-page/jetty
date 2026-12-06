@@ -6,9 +6,10 @@ use crate::layout::Layout;
 use crate::model::{Scratch, Tab};
 
 impl Model {
-    /// No scratch yet: starts one, shown. Its folder is the active tab's focused terminal's known folder, else
-    /// `fallback_cwd`. Otherwise flips `shown`. Unknown `ws`: no effects.
-    pub fn toggle_scratch(&mut self, ws: WorkspaceId, fallback_cwd: Option<String>) -> Vec<Effect> {
+    /// No scratch yet: starts one, shown. Its folder is the one the active tab's focused terminal's shell reported,
+    /// else `live_cwd` (the folder the OS reports for that terminal now, passed by the adapter), else the one last
+    /// observed for it. Otherwise flips `shown`. Unknown `ws`: no effects.
+    pub fn toggle_scratch(&mut self, ws: WorkspaceId, live_cwd: Option<String>) -> Vec<Effect> {
         let Some(wk) = self.workspaces.get_mut(&ws) else {
             return Vec::new();
         };
@@ -16,12 +17,10 @@ impl Model {
             scratch.shown = !scratch.shown;
             return vec![Effect::WorkspaceChanged(ws)];
         }
-        let cwd = wk
-            .tabs
-            .get(wk.active_tab)
-            .and_then(|tab| self.terminals.get(&tab.focused))
-            .and_then(|t| t.cwd.clone())
-            .or(fallback_cwd);
+        let cwd = match wk.tabs.get(wk.active_tab).map(|tab| tab.focused) {
+            Some(focused) => self.inherited_cwd(focused, live_cwd),
+            None => live_cwd,
+        };
         let id = self.spawn_info(cwd.clone());
         if let Some(wk) = self.workspaces.get_mut(&ws) {
             wk.scratch = Some(Scratch {
@@ -98,7 +97,7 @@ mod tests {
             ]
         );
         assert_eq!(m.workspace(ws).unwrap().tabs.len(), 1);
-        assert_eq!(m.terminal(s.terminal).unwrap().cwd.as_deref(), Some("/w"));
+        assert_eq!(m.terminal(s.terminal).unwrap().cwd.path(), Some("/w"));
     }
 
     #[test]
@@ -116,6 +115,35 @@ mod tests {
             &fx[0],
             Effect::SpawnTerminal { cwd: Some(c), .. } if c == "/srv"
         ));
+    }
+
+    #[test]
+    fn first_toggle_prefers_reported_then_live_then_observed_folder() {
+        let first_cwd = |m: &mut Model, ws, live: Option<&str>| match &m
+            .toggle_scratch(ws, live.map(str::to_owned))[0]
+        {
+            Effect::SpawnTerminal { cwd, .. } => cwd.clone(),
+            other => panic!("unexpected {other:?}"),
+        };
+        let started_in = |cwd: &str| {
+            let mut m = Model::new(vec![]);
+            let (ws, _) = m.attach_window(w(1), 1);
+            let t = spawned(&m.new_tab(ws, Some(cwd.into())))[0];
+            (m, ws, t)
+        };
+        let (mut m, ws, t) = started_in("/spawn");
+        m.set_cwd(t, "/reported".into());
+        assert_eq!(
+            first_cwd(&mut m, ws, Some("/live")).as_deref(),
+            Some("/reported")
+        );
+        let (mut m, ws, _) = started_in("/spawn");
+        assert_eq!(
+            first_cwd(&mut m, ws, Some("/live")).as_deref(),
+            Some("/live")
+        );
+        let (mut m, ws, _) = started_in("/spawn");
+        assert_eq!(first_cwd(&mut m, ws, None).as_deref(), Some("/spawn"));
     }
 
     #[test]
@@ -140,7 +168,7 @@ mod tests {
         m.set_cwd(t, "/other".into());
         m.toggle_scratch(ws, None);
         m.toggle_scratch(ws, None);
-        assert_eq!(m.terminal(s).unwrap().cwd.as_deref(), Some("/w"));
+        assert_eq!(m.terminal(s).unwrap().cwd.path(), Some("/w"));
     }
 
     #[test]

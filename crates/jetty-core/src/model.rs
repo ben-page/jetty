@@ -3,6 +3,36 @@
 use crate::ids::{TabId, TerminalId, WindowId, WorkspaceId};
 use crate::layout::Layout;
 
+/// A terminal's working folder and how it is known.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub enum Cwd {
+    /// Not known.
+    #[default]
+    Unknown,
+    /// Known only from outside the shell: the folder it started in, or the
+    /// last folder the OS reported for it. May be stale.
+    Observed(String),
+    /// Reported by the shell (OSC 7); current until the next report.
+    Reported(String),
+}
+
+impl Cwd {
+    /// The folder, however it is known; `None` when [`Cwd::Unknown`].
+    #[must_use]
+    pub fn path(&self) -> Option<&str> {
+        match self {
+            Self::Unknown => None,
+            Self::Observed(p) | Self::Reported(p) => Some(p),
+        }
+    }
+
+    /// Whether the shell itself reported the folder (OSC 7).
+    #[must_use]
+    pub fn is_reported(&self) -> bool {
+        matches!(self, Self::Reported(_))
+    }
+}
+
 /// What the model knows about one terminal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TerminalInfo {
@@ -10,8 +40,8 @@ pub struct TerminalInfo {
     pub id: TerminalId,
     /// Last title reported by the program.
     pub title: String,
-    /// Last known working folder.
-    pub cwd: Option<String>,
+    /// Last known working folder and how it is known.
+    pub cwd: Cwd,
     /// Whether the process has exited.
     pub exited: bool,
 }
