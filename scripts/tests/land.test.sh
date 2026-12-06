@@ -21,7 +21,7 @@ inside() { case "${1:-}" in "$TMP"/?*) ;; *) echo "ABORT: path '${1:-}' is empty
 setup() {
   R="$TMP/$1/jetty"; inside "$R"; mkdir -p "$R"
   git -C "$R" init -q -b main
-  git -C "$R" config user.email ben@page.land; git -C "$R" config user.name "Test"
+  git -C "$R" config user.email 744035+ben-page@users.noreply.github.com; git -C "$R" config user.name "Test"
   cp -r "$HERE/scripts" "$R/"; rm -rf "$R/scripts/tests"
   printf '#!/usr/bin/env bash\nexit 0\n' > "$R/scripts/check.sh"; chmod +x "$R/scripts/check.sh"
   echo hello > "$R/README.md"
@@ -107,7 +107,7 @@ t_precommit_refuses_on_main() {
 t_precommit_refuses_non_public_email() {
   setup k; worktree e; echo x >> "$W/README.md"; git -C "$W" add README.md
   out="$(git -C "$W" -c user.email=someone@work.example commit -m x 2>&1)"; rc=$?
-  [ $rc -ne 0 ] && grep -q "ben@page.land" <<<"$out" && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc out=$out"
+  [ $rc -ne 0 ] && grep -q "744035+ben-page@users.noreply.github.com" <<<"$out" && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc out=$out"
 }
 t_prepush_refuses_non_public_history() {
   setup l; worktree p

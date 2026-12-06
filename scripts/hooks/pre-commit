@@ -6,7 +6,7 @@ if [ "$(git branch --show-current)" = "main" ]; then
   exit 1
 fi
 email="$(git config --get user.email || true)"
-if [ "$email" != "ben@page.land" ]; then
-  echo "pre-commit: user.email is '$email'; this public repo commits as ben@page.land" >&2
+if [ "$email" != "744035+ben-page@users.noreply.github.com" ]; then
+  echo "pre-commit: user.email is '$email'; this public repo commits as 744035+ben-page@users.noreply.github.com" >&2
   exit 1
 fi

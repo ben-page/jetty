@@ -7,7 +7,7 @@
 # Exit:  0 landed · 2 precondition · 3 rebase conflict (rebase aborted; rebase by hand, then re-run) · 4 gate red
 #        · 5 primary clone not ready for the fast-forward
 set -uo pipefail
-ALLOWED_EMAIL="ben@page.land"
+ALLOWED_EMAIL="744035+ben-page@users.noreply.github.com"
 fail() { echo "land: NOT LANDED ($2)" >&2; exit "$1"; }
 
 branch="$(git branch --show-current)"

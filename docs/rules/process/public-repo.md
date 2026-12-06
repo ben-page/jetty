@@ -2,9 +2,9 @@
 
 Read when: committing for the first time in a clone, pushing, writing an issue, or adding anything borrowed.
 
-- **Commit as `Ben Page <ben@page.land>`; the repo's local git config sets it.** Enforced by: the `pre-commit` hook
+- **Commit as `Ben Page <744035+ben-page@users.noreply.github.com>`; the repo's local git config sets it.** Enforced by: the `pre-commit` hook
   refuses another `user.email`, and `scripts/land.sh` refuses any commit not authored and committed with it.
-- **Push only histories whose every author and committer email is `ben@page.land`.** Enforced by: the `pre-push` hook.
+- **Push only histories whose every author and committer email is `744035+ben-page@users.noreply.github.com`.** Enforced by: the `pre-push` hook.
   Bound: history created before the identity was set carries another email and must be rewritten with
   `git filter-repo` before the first push (tracked as an issue).
 - **Put nothing from any employer or private project in the repo or its issues:** no work email, internal hostnames,

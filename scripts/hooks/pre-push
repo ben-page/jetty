@@ -2,7 +2,7 @@
 # Refuse to push any commit whose author or committer email is not the public one.
 # Installed by scripts/install-hooks.sh into the shared hooks directory (covers every worktree).
 set -euo pipefail
-allowed="ben@page.land"
+allowed="744035+ben-page@users.noreply.github.com"
 zero=0000000000000000000000000000000000000000
 status=0
 while read -r local_ref local_sha remote_ref remote_sha; do

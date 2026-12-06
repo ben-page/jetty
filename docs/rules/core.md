@@ -8,7 +8,7 @@ Every session loads this file. For anything else, read the one file [the index](
   windows. What we're building: `docs/superpowers/specs/2026-12-04-agent-terminal-design.md`.
 - Code rules (architecture, Rust, testing, performance, security): `docs/engineering/standards.md`. Decisions and their
   reasons: `docs/adr/`. The current plan: `docs/superpowers/plans/`.
-- **This repo is public** (`github.com/ben-page/jetty`): commit as `Ben Page <ben@page.land>`, and put nothing from any
+- **This repo is public** (`github.com/ben-page/jetty`): commit as `Ben Page <744035+ben-page@users.noreply.github.com>` (the GitHub noreply address; it keeps a real address out of public history), and put nothing from any
   employer or private project in it ([public repo](process/public-repo.md)).
 
 ## Where text goes
