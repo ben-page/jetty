@@ -1,0 +1,643 @@
+# V1 Agent Subsystem and Activity Panel Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** The server knows what every terminal is doing (Needs you, Failed, Done, Working, Gone quiet, New output) and shows it on tabs. It recognises Claude Code, names its tab after the session, captures its session id, and feeds an activity panel of the agent's shell commands beside its pane.
+
+**Architecture:**
+- `jetty-core` gains a pure **status engine** (one per terminal, fed timestamped inputs) and a message-shaped **`AgentAdapter` / `AgentMonitor` port** (owned data in, owned data out, ADR-0004). Adapters never do I/O: they ask the host for reads and watches with messages.
+- `jetty-term` turns OSC 7501, OSC 9/99/777 and BEL into `TermEvent`s and answers the OSC 7501 capability query.
+- A new adapter crate, `jetty-agents`, holds the generic OSC 7501 adapter, the Claude Code adapter, and the **agent host**: one thread that runs monitors, polls watched files, takes hook events from a per-user socket, and does the consented settings write.
+- `jetty-server`'s router owns the status board and the activity logs, and talks to the host only through channels. Nothing new runs on a PTY reader thread except one atomic increment per batch.
+- `jetty-ui` draws status markers on tabs, the activity panel, and the consent dialog.
+
+**Tech Stack:** Rust 1.100 (edition 2024); alacritty_terminal 0.26; crossbeam-channel 0.5; serde 1 + serde_json 1 (`preserve_order`, which pulls in indexmap 2, already in `Cargo.lock`); base64 0.22 (already in `Cargo.lock` transitively); egui/eframe 0.38; postcard 1. No async runtime (ADR-0011).
+
+**Spec:** `docs/superpowers/specs/2026-12-04-agent-terminal-design.md` §5, §5.1, §5.2 (tab loudness), §7.4, §7.5, §7.9 (status thresholds and activity panel side are settings). Binding as well: `docs/engineering/standards.md`, ADR-0004 (message-shaped ports), ADR-0006 (vocabulary), ADR-0011 (threads), ADR-0012 (wire evolution). Issue: #15.
+
+## Research (sources; claims marked *verify* are re-checked in Task 0)
+
+| Fact | Source |
+|---|---|
+| OSC 7501 syntax: `OSC 7501 ; k=v:k=v ST` (BEL or `ESC \`). Keys `[a-z]+`. Values `[A-Za-z0-9_.,+/=-]*`. `title`/`msg` are base64 UTF-8 with no control characters after decoding. A report breaking any limit, failing to decode, or containing a control character is discarded whole. Unknown keys are ignored; malformed pairs are skipped. | https://www.superlogical.com/rex/docs/build/program-status (rev 0.4, 2026-10-10) |
+| States: `idle working done blocked error clear`. `kind` (`permission question auth`) applies only with `blocked`. `progress` 0–100 applies only with working/blocked. A record is keyed by `id` (path `seg/seg`, segments `[A-Za-z0-9_.+-]{1,32}`, ≤ 8 levels, ≤ 128 bytes). Each report replaces its record. `clear` removes the record and its descendants (no id: all). | same |
+| Lifetime: when the process exits or a prompt starts (OSC 133 A), drop `working`/`blocked`; `done`/`error` survive. Records are per terminal, not per screen. RIS removes all. | same |
+| Limits: sequence ≤ 4096 bytes; title ≤ 192 decoded; msg ≤ 2048 decoded; app ≤ 32; ≥ 64 records per terminal (cap 256, evict least recently updated). | same |
+| Capability query `OSC 7501 ; ?`. The minimal valid reply is `OSC 7501 ; ? ST` (absent `states=`/`kinds=` mean the fixed defaults). A program treats the protocol as unsupported if the DA (`CSI c`) reply arrives first. | same |
+| **The page names no adopters.** The spec's list (Codex, OpenCode, Copilot CLI, goose, Amp) is unverified. | same |
+| Claude Code documents OSC 7501 support (v2.1.295+). `CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1` turns it off; inside tmux it checks tmux instead. | https://code.claude.com/docs/en/terminal-config.md, https://code.claude.com/docs/en/env-vars.md |
+| Local Claude Code 2.1.337 probes `OSC 7501 ; ?` at start. It **emits status only once the reply arrives**, and records "no reply" if the probe's flush completes first. It emits `state=…:app=claude-code[:id=…][:kind=…][:progress=…][:title=b64][:msg=b64]`, and `state=clear` on exit. | strings in `~/.local/share/claude/versions/2.1.337` (inspected 2026-12-06), *verify* |
+| CLI: `--settings <file-or-json>` (more settings for this process), `--session-id <uuid>`, `-n/--name` (display name, also shown in the terminal title), `-r/--resume <id or name>`. | `claude --help` (2.1.337); https://code.claude.com/docs/en/cli-reference.md |
+| `--settings` overrides the same keys "for this session", and "most lists merge". **Whether a `hooks` block there adds to or replaces the user's hooks is not stated.** Precedence: managed > command line > local > project > user. | https://code.claude.com/docs/en/settings.md, cli-reference.md, *verify* |
+| Hook events used here: `SessionStart` (`source`: startup/resume/clear/compact/fork), `SessionEnd` (`reason`), `PreToolUse`, `PostToolUse`, `PostToolUseFailure` (`error` starts `Exit code N` for Bash), `Notification` (`notification_type`, e.g. `permission_prompt`, `idle_prompt`), `Stop`. Common fields: `session_id`, `transcript_path`, `cwd`, `hook_event_name`; tool events add `tool_name`, `tool_input`, `tool_use_id`. Hooks inherit the claude process's environment. `"async": true` runs a hook without blocking Claude. Hooks have no controlling TTY. | https://code.claude.com/docs/en/hooks.md, hooks-guide.md, *verify* |
+| Transcript: `~/.claude/projects/<cwd with every non-alphanumeric character replaced by "-">/<session-id>.jsonl`. Names over 200 characters are truncated and hashed. The entry format is internal and "can break on any release". `CLAUDE_CONFIG_DIR` moves all of it. | https://code.claude.com/docs/en/sessions.md, env-vars.md |
+| Transcript shapes (structure read from local files, no content copied): each line is a JSON object with `type`. A Bash call is a `type:"assistant"` line whose `message.content[]` holds `{type:"tool_use", id, name:"Bash", input:{command, description, timeout?, run_in_background?}}`, plus `timestamp` (ISO 8601 UTC, ms). Its result is a `type:"user"` line whose `message.content[]` holds `{type:"tool_result", tool_use_id, content:<string>, is_error:<bool>}`, plus `toolUseResult` (an object `{stdout, stderr, interrupted, …}` on success, a string on error). No exit-code field exists: failures carry `is_error:true` with content starting `Exit code N`, or another message (e.g. a permission denial). Name records: `{type:"custom-title", customTitle}`, `{type:"ai-title", aiTitle}`. Many other `type`s exist and must be ignored. | `~/.claude/projects/-home-ben-page-Solutions-jetty/*.jsonl` (2.1.337), *verify* |
+| `~/.claude/sessions/<pid>.json` (undocumented) holds `pid, sessionId, cwd, name, nameSource, status (idle/busy/waiting/shell), procStart, …` for each running interactive claude. A running claude shows `comm` = `claude`. | local files and `/proc` (2.1.337), *verify* |
+
+## Global Constraints
+
+- **Standards in full** (`docs/engineering/standards.md`): `jetty-core` has no I/O, threads, OS, GUI or serde. `thiserror` in libraries, `anyhow` only in `apps/*`/tests. No `unwrap`/`expect` outside tests except documented invariants. Rustdoc on public items. `scripts/check.sh` passes before every commit. Conventional Commits scoped by crate (`feat(jetty-core): …`). Stage by path.
+- **Vocabulary (ADR-0006):** terminal, tab, workspace, window, session. An agent's own session is an **agent session** (`AgentSessionId`). UI copy says "terminal", never "pane", in user-facing strings.
+- **Hot path (standards §1.4):** the PTY reader may do one relaxed atomic increment per batch for activity sampling, nothing more: no channel send per read, no allocation, no clock read. Agent work runs on the agent host thread; the router never reads a file. The UI never repaints continuously: a running entry's live duration repaints at most 1 Hz, and only while it is on screen.
+- **ADR-0004:** `AgentAdapter` and `AgentMonitor` take and return owned data, no borrowed callbacks, no I/O inside impls. A WASM shim must be able to implement them.
+- **Owner's rules (spec §7.4):** global Claude settings are written only after an explicit **Add** in the consent dialog, which shows the exact JSON and the exact path. Per-process hooks only for agents Jetty launches through a profile. The transcript feed works without hooks. Unknown or malformed transcript entries are ignored, never fatal.
+- **Status states and default loudness:** `NeedsYou > Failed > Done > GoneQuiet > Working > NewOutput > Idle` (spec fixes the first four; the rest is decision D1).
+- **Wire evolution (ADR-0012):** one `PROTO_VERSION` bump for this plan's wire changes, append-only, golden bytes updated in the same commit. Other v1 plans bump too: **take the next free version number when this branch lands** (like ADR numbers), and append variants after whatever is last on `main` at that time.
+- **ADR numbers:** this plan's ADR takes the next free number at merge time.
+- **Overview, tray and notifications are a later plan.** Expose status in `WorkspaceView` (per tab and per terminal) and keep `StatusEngine` reusable; build no Overview, tray, or desktop notifications.
+- **Parallel execution.** This plan may run in parallel with `2026-12-06-v1-fixes-and-hardening.md`, `2026-12-06-v1-performance.md`, `2026-12-06-v1-shell-integration-and-profiles.md` (command marks; profiles carrying an agent adapter id) and `2026-12-06-v1-windows-scratch-palette.md`. Rules:
+  - **Command marks:** the status engine consumes only `jetty_core::status::CommandPhase` (Task 1). The shell-integration plan owns OSC 133/633 parsing and its `TermEvent` variant. Whichever plan lands second adds the one router arm that maps that event to `StatusInput::Command`. This plan never parses 133/633.
+  - **Profiles:** the profile's adapter id is `jetty_core::agent::AdapterId` (Task 2). Whichever plan lands second makes the profile spawn path call `AgentService::launch_plan` (Task 9) and passes the id to the host.
+  - Before each task, run `git log main --oneline -15` and re-read any file in the table below that another plan changed since this plan's base.
+
+### Files each task touches (overlaps flagged)
+
+| Task | Files | Likely overlap |
+|---|---|---|
+| 0 | none (findings go in the ledger) | — |
+| 1 | `crates/jetty-core/src/status.rs` (new), `crates/jetty-core/src/lib.rs` | `lib.rs`: every plan adding core types |
+| 2 | `crates/jetty-core/src/agent.rs`, `crates/jetty-core/src/activity.rs` (new), `crates/jetty-core/src/ports.rs`, `crates/jetty-core/src/lib.rs`, `crates/jetty-core/Cargo.toml` (`conformance` feature) | profiles plan (`AdapterId`) |
+| 3 | `crates/jetty-term/src/osc.rs`, `crates/jetty-term/src/program_status.rs` (new), `crates/jetty-term/src/notify.rs` (new), `crates/jetty-term/src/term.rs`, `crates/jetty-term/src/tests.rs`, `crates/jetty-term/Cargo.toml`, root `Cargo.toml` | **high**: shell-integration (133/633 in `osc.rs`, `TermEvent`), performance (`feed`/scanner fast path) |
+| 4 | `crates/jetty-protocol/src/messages.rs`, `crates/jetty-protocol/src/caps.rs`, `crates/jetty-protocol/src/lib.rs`, `crates/jetty-protocol/tests/golden.rs` | **high**: every plan bumping `PROTO_VERSION` |
+| 5 | `crates/jetty-pty/src/spawn.rs`, `crates/jetty-pty/src/io.rs`, `crates/jetty-platform/src/proc.rs`, `crates/jetty-platform/src/lib.rs`, `crates/jetty-server/tests/common/mod.rs` (fake `TerminalIo`) | fixes plan (`io.rs`), every plan using the test fakes |
+| 6 | `crates/jetty-server/src/router.rs`, `crates/jetty-server/src/router/commands.rs`, `crates/jetty-server/src/router/status.rs` (new), `crates/jetty-server/src/output_activity.rs` (new), `crates/jetty-server/src/damage.rs`, `crates/jetty-server/src/view.rs`, `crates/jetty-server/src/lib.rs`, `crates/jetty-config/src/settings.rs`, `crates/jetty-config/src/lib.rs`, `apps/server/src/main.rs`, `crates/jetty-server/tests/status.rs` (new) | **high**: router and view are edited by every server-side plan; `settings.rs` by profiles and windows plans |
+| 7 | `crates/jetty-agents/**` (new crate: `Cargo.toml`, `src/lib.rs`, `src/generic.rs`, `src/claude/{mod,transcript,pidfile,hooks}.rs`, `tests/conformance.rs`, `tests/fixtures/`), root `Cargo.toml`, `deny.toml` (if needed), `docs/engineering/standards.md` §2 | standards file (every plan's closing task) |
+| 8 | `crates/jetty-agents/src/{service,host,hook_listener,settings_write}.rs`, `crates/jetty-persist/src/consent.rs` (new), `crates/jetty-persist/src/lib.rs`, `apps/server/src/main.rs`, `apps/server/Cargo.toml` | `apps/server/main.rs`: profiles plan |
+| 9 | `crates/jetty-server/src/router/agents.rs` (new), `crates/jetty-server/src/router.rs`, `crates/jetty-server/src/router/commands.rs`, `crates/jetty-server/src/view.rs`, `crates/jetty-server/src/lib.rs`, `crates/jetty-server/Cargo.toml`, `crates/jetty-core/src/session.rs`, `crates/jetty-core/src/model.rs`, `crates/jetty-core/src/lifecycle.rs`, `crates/jetty-persist/src/store.rs`, `crates/jetty-server/tests/agents.rs` (new) | **high**: `lifecycle.rs` (profiles, windows plans), router |
+| 10 | `crates/jetty-ui/src/tabs.rs`, `crates/jetty-ui/src/status.rs` (new), `crates/jetty-ui/src/app.rs`, `crates/jetty-ui/src/app/session.rs`, `crates/jetty-ui/src/lib.rs` | windows plan (tab bar, `app.rs`) |
+| 11 | `crates/jetty-ui/src/activity.rs` (new), `crates/jetty-ui/src/app/activity_view.rs` (new), `crates/jetty-ui/src/app/view.rs`, `crates/jetty-ui/src/panes.rs`, `crates/jetty-ui/src/menus.rs`, `crates/jetty-ui/src/app/commands.rs`, `crates/jetty-ui/src/app/session.rs`, `crates/jetty-config/src/keys.rs`, `crates/jetty-config/src/settings.rs` | **high**: palette plan (`keys.rs` actions, `menus.rs`, `commands.rs`) |
+| 12 | `crates/jetty-ui/src/app.rs` (`Dialog`), `crates/jetty-ui/src/app/commands.rs`, `crates/jetty-ui/src/app/session.rs`, `crates/jetty-ui/src/consent.rs` (new) | windows plan (`app.rs`) |
+| 13 | `docs/adr/NNNN-agent-adapters-and-consent.md` (new), `docs/engineering/standards.md`, this plan (ledger), GitHub issues | every plan's closing task |
+
+## Decisions to confirm with the owner (recommendation first; the plan is written to the recommendation)
+
+- **D1 Loudness of the two states the spec leaves unranked:** `NeedsYou > Failed > Done > GoneQuiet > Working > NewOutput > Idle`. Gone quiet hints that the agent may be waiting; New output is the weakest signal. Alternative: Gone quiet and New output below Working.
+- **D2 Threshold defaults:** `long_running_secs = 10`, `quiet_after_secs = 30`, `busy_min_secs = 2` (output must have flowed this long before silence counts as "went quiet").
+- **D3 Hook transport:** the hook command is `<jetty-server> hook`. It reduces the payload to a few fields and sends one JSON line to `$XDG_RUNTIME_DIR/jetty/hooks.sock` (peer uid checked), registered `"async": true` so Claude never waits. Cost: a second listener. Cheaper alternative: answer through Claude's documented `terminalSequence` hook output as a private OSC, in-band. That needs no socket and works over ssh, but the hook must be synchronous (Claude waits for a process start per tool call) and relies on a less established field.
+- **D4 Activity history caps:** 500 entries, 256 KiB of output per entry, 8 MiB of output per terminal (oldest outputs dropped first; the entries' headers stay).
+- **D5 Consent scope:** "Not now" lasts until the server restarts. "Never" and "Add" persist in `$XDG_STATE_HOME/jetty/agent-consent.json`. The dialog appears only when Claude is detected **by process** in a terminal not launched through a hooked profile.
+- **D6 Panel defaults:** open by default for terminals with a detected agent, `side = "right"`, `width_px = 360`, shortcut `ctrl+shift+y` (*verify* that it clashes with none of Claude Code, bash/zsh/fish readline, Windows Terminal or Konsole defaults).
+- **D7 Subagent commands:** v1 shows only the main transcript's Bash calls (not `subagents/*.jsonl`).
+- **D8 Undocumented `~/.claude/sessions/<pid>.json`:** used, tolerantly, for the session id and name of a hand-typed `claude` when no hook has reported them. Fallback: find `projects/*/<session-id>.jsonl`, else the newest transcript in the encoded-cwd folder modified after the process started.
+- **D9 `serde_json` in `jetty-agents`:** standards §2 allows serde only in `protocol`, `config` and `persist`, but agent transcripts and settings are JSON. Recommend allowing `serde_json` in `jetty-agents` (parsing foreign formats), recorded in this plan's ADR and in §2.
+- **D10 Title priority for an agent terminal:** adapter session name > OSC 7501 root `title` > OSC 0/2 title > folder. The tab's custom title still wins over all of them.
+- **D11 Notification/BEL semantics:** they raise NeedsYou only while a non-shell program is in the foreground and no OSC 7501 record exists for the terminal. User input to the terminal clears that NeedsYou.
+- **D12 Guarded global hook command:** `sh -c '[ -n "$JETTY_HOOK_SOCKET" ] && [ -x "<abs path>" ] && exec "<abs path>" hook; exit 0'`, so a claude outside Jetty, or after Jetty is uninstalled, is unaffected.
+
+## Review Focus
+
+1. **The capability reply and the DA reply arrive in one read** (`ESC]7501;?ESC\` then `ESC[c`). Claude Code decides "unsupported" if the DA answer comes first, and then never sends status. Replies must be written in the byte order of their queries → Task 3 test `program_status_query_reply_precedes_da_reply`.
+2. **Transcript drift and damage:** a half-written last line, unknown `type`s, non-object lines, invalid UTF-8, a 20 MB line, the file truncated or replaced, the session switching (`/clear`). Expected: nothing crashes, nothing is duplicated, garbage is skipped → Task 7 tests `transcript_*`.
+3. **A remote or hostile program spoofs status** (`app=claude-code` over ssh, huge or control-laden `msg`). It may label the terminal, but it must never trigger file reads, a consent dialog, or a write. Text is sanitised and capped → Task 3 test `program_status_rejects_control_chars_and_oversize`, Task 8 test `spoofed_app_without_local_process_reads_nothing`.
+4. **The global settings file is odd:** missing, invalid JSON, containing the user's own hooks for the same events, a symlink, read-only, or Jetty's hooks already present. Expected: never corrupted, never written without Add, Add is idempotent, the user's hooks are kept, the original is backed up → Task 7 tests `merge_*`, Task 8 test `settings_write_*`.
+5. **An output flood in a background terminal** (`cat` of 100 MB). Status sampling adds no per-read channel send or allocation, NewOutput is set once, and throughput holds → Task 6 test `output_flood_sets_new_output_once` and the Task 13 perf gate.
+
+---
+
+### Task 0: Pre-flight (no commit)
+
+**Files:** none. Record each finding in a `## Ledger` section appended to this plan in Task 13.
+
+- [ ] **Step 1: Re-check the code claims.** Run `git log main --oneline -20`. Confirm:
+  - `TermEvent` in `crates/jetty-term/src/term.rs` is `#[non_exhaustive]`; `OscScanner::finish` handles only OSC 7.
+  - `TerminalSink::damaged` in `crates/jetty-pty/src/spawn.rs` is called once per batch.
+  - `PROTO_VERSION`, `TabView` and `WorkspaceView` in `crates/jetty-protocol/src/{lib,messages}.rs` are as this plan assumes.
+  - The router's `BUSY_POLL` loop is in `crates/jetty-server/src/router.rs`.
+  - Note what the parallel plans have already landed: `CommandPhase`-like types, profiles with an adapter id, `TerminalIo` changes, the `PROTO_VERSION` value.
+- [ ] **Step 2: Re-check Claude Code** (`claude --version`). In a scratch dir, run `claude -p --settings '<json registering a SessionStart and a PreToolUse(Bash) hook that append their stdin to a scratch file, with "async": true>' "run: true"`. Confirm:
+  - the hooks fire and the payload fields match the Research table;
+  - **the user's own hooks still fire** (merge, not replace).
+
+  If `--settings` replaces user hooks, stop and ask the owner. Without such a ruling, launched agents get no per-process hooks; the rest of the plan is unchanged.
+- [ ] **Step 3:** In a scratch dir, run `printf '\e]7501;?\e\\\e[c'` inside Jetty after Task 3, or inside a terminal known to reply. Confirm that `strings` of the current Claude binary still contain `OSC 7501 reply` and `state=clear`. Re-read one local transcript's structure with a key-only script (never copy content into the repo).
+
+### Task 1: Status engine (pure)
+
+**Files:**
+- Create: `crates/jetty-core/src/status.rs`
+- Modify: `crates/jetty-core/src/lib.rs` (module and re-exports)
+
+**Interfaces:**
+- Produces (all in `jetty_core::status`, re-exported at the crate root):
+  - `enum Status { Idle, NewOutput, Working, GoneQuiet, Done, Failed, NeedsYou }`: derive `Ord`; declaration order is loudness (D1). `fn loudest(it: impl IntoIterator<Item = Status>) -> Status` (Idle if empty).
+  - `struct StatusThresholds { long_running: Duration, quiet_after: Duration, busy_min: Duration }` with `Default` = 10 s / 30 s / 2 s.
+  - `enum ReportState { Idle, Working, Done, Blocked, Error, Clear }`, `enum BlockedKind { Permission, Question, Auth }`.
+  - `struct StatusReport { state: ReportState, id: Option<String>, kind: Option<BlockedKind>, progress: Option<u8>, app: Option<String>, title: Option<String>, msg: Option<String> }`: already validated by the parser (Task 3).
+  - `enum CommandPhase { PromptStart, Started, Finished { exit: Option<i32> } }`.
+  - `enum StatusInput { Report(StatusReport), Notification(String), Bell, Command(CommandPhase), Output, UserInput, ForegroundShell(bool), Visible(bool), Seen }`.
+  - `struct StatusEngine` with:
+    - `fn new(t: StatusThresholds) -> Self`
+    - `fn apply(&mut self, input: StatusInput, now: Duration) -> bool` (true if `status()` or `message()` changed)
+    - `fn tick(&mut self, now: Duration) -> bool`
+    - `fn status(&self) -> Status`, `fn message(&self) -> Option<&str>`
+    - `fn app(&self) -> Option<&str>` (root record's `app`, or the nearest one), `fn title(&self) -> Option<&str>` (root record's title)
+    - `fn next_deadline(&self) -> Option<Duration>`
+  - `const MAX_RECORDS: usize = 64`.
+  - `now` is time since server start, as `PushPacer` uses (standards §3: no clock inside core).
+
+- [ ] **Step 1: Write the failing tests** in `status.rs` (`mod tests`), one per rule:
+  - `loudest_follows_declared_order`: `loudest([Working, Done, NewOutput]) == Done`; `loudest([]) == Idle`; `NeedsYou > Failed > Done > GoneQuiet > Working > NewOutput > Idle`.
+  - `report_states_map`: blocked→NeedsYou, error→Failed, done→Done, working→Working, idle→Idle; `msg` is surfaced by `message()`.
+  - `records_combine_loudest_and_clear_subtrees`: root `idle` plus `id=build/test` `blocked` gives NeedsYou. `clear` with `id=build` removes `build/test` and gives Idle. `clear` without id removes all.
+  - `report_replaces_whole_record`: a second report for the same id without `msg` makes `message()` None.
+  - `record_cap_evicts_least_recently_updated`: 65 distinct ids leave 64; the first-updated one is gone.
+  - `shell_foreground_drops_working_and_blocked_keeps_done`: `ForegroundShell(true)` after working→Idle; after done→Done; `Command(PromptStart)` behaves the same.
+  - `seen_clears_done_failed_new_output_but_not_blocked`.
+  - `long_command_becomes_working_then_done_or_failed`: `Started` at 0 s; `tick(9 s)` gives Idle; `tick(10 s)` gives Working with `next_deadline() == Some(10 s)` before it. `Finished{exit:Some(0)}` at 12 s gives Done; with `Some(2)` it gives Failed; with `None` (signal) it gives Failed.
+  - `short_command_leaves_no_status`: `Started` at 0, `Finished{Some(1)}` at 3 s gives Idle.
+  - `busy_then_quiet_is_gone_quiet`: with `ForegroundShell(false)`, `Output` at 0, 1, 2, 3 s, then `tick(33 s)` gives GoneQuiet. Output at 0 s only (under `busy_min`), then `tick(40 s)`, gives Idle. With `ForegroundShell(true)`, never GoneQuiet. `Output` or `UserInput` clears GoneQuiet.
+  - `output_while_hidden_is_new_output`: `Visible(false)` + `Output` gives NewOutput; `Visible(true)` + `Output` stays Idle; `Seen` clears it.
+  - `notification_and_bell_need_a_program_and_no_7501` (D11): Bell with `ForegroundShell(true)` gives Idle. Bell with `ForegroundShell(false)` gives NeedsYou, and `UserInput` clears it. After any `Report`, Bell and Notification change nothing.
+  - `next_deadline_is_earliest_pending_timer`.
+- [ ] **Step 2: Run** `cargo test -p jetty-core status::` and confirm the tests fail to compile (types undefined).
+- [ ] **Step 3: Implement** in `status.rs`. Keep records in a `Vec` (≤ 64; linear scan is cheaper than a map at this size), each with a last-updated counter. Derive the status as `loudest` over: records, command state, quiet state, notification state, new-output flag. `message()` comes from the loudest record that has a `msg`, else the notification text.
+- [ ] **Step 4: Run** `cargo test -p jetty-core` and record "Passed: N, Failed: 0".
+- [ ] **Step 5: Commit** `feat(jetty-core): status engine for terminal attention states`.
+
+### Task 2: Agent port, activity log and consent port (pure)
+
+**Files:**
+- Create: `crates/jetty-core/src/agent.rs`, `crates/jetty-core/src/activity.rs`
+- Modify: `crates/jetty-core/src/ports.rs` (add `ConsentStore`), `crates/jetty-core/src/lib.rs`, `crates/jetty-core/Cargo.toml` (`[features] conformance = []`)
+
+**Interfaces:**
+- Produces in `jetty_core::agent`:
+  - Newtypes with validated constructors returning `Result<_, AgentError>` (`thiserror`):
+    - `AdapterId` (`[a-z0-9-]{1,32}`; `AdapterId::generic()` = `"generic"`, `AdapterId::claude_code()` = `"claude-code"`)
+    - `AgentSessionId` (1–128 printable ASCII)
+    - `ActivityKey` (1–128 bytes, no control characters)
+  - `struct ForegroundProcess { pid: u32, name: String, argv: Vec<String>, start_ticks: u64 }`
+  - `struct DetectContext { profile_adapter: Option<AdapterId>, foreground: Option<ForegroundProcess>, status_app: Option<String> }`
+  - `enum Detection { No, ByProfile, ByProcess, ByStatusApp }`
+  - `struct MonitorContext { terminal: TerminalId, cwd: Option<String>, detection: Detection, hooks_per_process: bool, foreground: Option<ForegroundProcess> }`
+  - `enum AgentInput { Foreground(Option<ForegroundProcess>), FileRead { path: String, bytes: Vec<u8> }, FileMissing { path: String }, FileAppended { path: String, bytes: Vec<u8> }, FileReset { path: String }, Hook { json: Vec<u8> }, Tick }`
+  - `enum WatchFrom { Start, End }`
+  - `enum AgentOutput { Title(String), Session(AgentSessionId), Activity(ActivityEvent), ActivityReset, Read { path: String }, Watch { path: String, from: WatchFrom }, Unwatch { path: String } }`
+  - `enum ActivityEvent { CommandStarted { key: ActivityKey, command: String, at_unix_ms: Option<u64> }, CommandFinished { key: ActivityKey, outcome: CommandOutcome, output: String, at_unix_ms: Option<u64> } }`
+  - `enum CommandOutcome { Passed, Failed { exit: Option<i32> }, Interrupted }`
+  - `struct LaunchRequest { terminal: TerminalId, argv: Vec<String> }`, `struct LaunchPlan { args: Vec<String>, env: Vec<(String, String)> }`
+  - `struct GlobalIntegration { path: String, addition: String }`: the exact text shown in the dialog.
+  - `enum ConsentChoiceCore { Add, NotNow, Never }`: the user's answer, mirrored from the wire type at the server boundary.
+  - `enum IntegrationError { Unparsable(String), Unsupported(String) }`
+  - Traits (contracts documented per standards §1.3: called on the agent host thread only, must not block or do I/O, must never panic on any input):
+    ```rust
+    pub trait AgentAdapter: Send + Sync {
+        fn id(&self) -> AdapterId;
+        fn display_name(&self) -> String;
+        fn detect(&self, cx: &DetectContext) -> Detection;
+        fn monitor(&self, cx: MonitorContext) -> (Box<dyn AgentMonitor>, Vec<AgentOutput>);
+        fn launch_plan(&self, req: &LaunchRequest) -> Option<LaunchPlan>;
+        fn resume_command(&self, session: &AgentSessionId) -> Option<Vec<String>>;
+        fn global_integration(&self) -> Option<GlobalIntegration>;
+        fn integration_present(&self, current: Option<&[u8]>) -> bool;
+        fn apply_integration(&self, current: Option<&[u8]>) -> Result<Vec<u8>, IntegrationError>;
+    }
+    pub trait AgentMonitor: Send {
+        fn handle(&mut self, input: AgentInput) -> Vec<AgentOutput>;
+    }
+    ```
+  - `pub mod conformance` (behind `#[cfg(any(test, feature = "conformance"))]`, feature added to `jetty-core/Cargo.toml`): `fn adapter_conformance(a: &dyn AgentAdapter, samples: &[DetectContext])`. It asserts:
+    - `id()` round-trips through `AdapterId::new`;
+    - `detect` on an empty context is `No`;
+    - `monitor(...)` followed by a fixed stream of garbage inputs (empty, random bytes, `FileReset`, `Tick`, unknown paths) never panics and emits no `Activity` from garbage;
+    - `apply_integration(Some(b"not json"))` is `Err`, never `Ok`.
+- Produces in `jetty_core::activity`:
+  - `struct ActivityEntryId(u64)`, `enum EntryState { Running, Passed, Failed { exit: Option<i32> }, Interrupted }`
+  - `struct ActivityEntry { id, key: ActivityKey, command: String, state: EntryState, started_unix_ms: Option<u64>, duration_ms: Option<u64>, output: String, output_truncated: bool }`
+  - `struct ActivityLimits { max_entries: usize, max_entry_output: usize, max_total_output: usize }`, with `Default` = 500 / 262_144 / 8_388_608 (D4)
+  - `struct ActivityLog` with `new(ActivityLimits)`, `apply(&mut self, ev: ActivityEvent) -> Option<ActivityEntryId>` (the changed entry), `reset(&mut self)`, `entries(&self) -> impl Iterator<Item = &ActivityEntry>` (oldest first), `get(&self, id) -> Option<&ActivityEntry>`, `generation(&self) -> u64` (bumped by `reset`)
+  - `const MAX_COMMAND_CHARS: usize = 4096`
+- Produces in `jetty_core::ports`: `enum ConsentState { Added, Never }`, and `trait ConsentStore { fn load(&self) -> Result<Vec<(AdapterId, ConsentState)>, StoreError>; fn save(&self, items: &[(AdapterId, ConsentState)]) -> Result<(), StoreError>; }`.
+
+- [ ] **Step 1: Write the failing tests.**
+  - `agent.rs`: `adapter_id_validates` (`"claude-code"` ok; `""`, `"Claude"`, 33 chars, `"a b"` rejected); `session_id_rejects_control_and_overlong`.
+  - `activity.rs`:
+    - `start_then_finish_sets_state_duration_output`: start at 1_000 ms, finish at 5_200 ms with `Failed{exit:Some(1)}` gives `duration_ms == Some(4200)`.
+    - `duplicate_start_is_ignored` (hooks plus transcript both report).
+    - `finish_for_unknown_key_is_dropped`.
+    - `second_finish_is_ignored`.
+    - `entry_cap_evicts_oldest`.
+    - `entry_output_truncated_at_limit_on_char_boundary` (multi-byte text at the edge).
+    - `total_output_budget_drops_oldest_outputs_first` (headers remain).
+    - `command_capped_at_4096_chars`.
+    - `missing_timestamps_leave_duration_none`.
+- [ ] **Step 2: Run** `cargo test -p jetty-core agent:: activity::` and expect compile failures.
+- [ ] **Step 3: Implement.** `ActivityLog` uses a `VecDeque<ActivityEntry>` plus a running output total. Look keys up by linear search from the back (recent entries finish first; ≤ 500).
+- [ ] **Step 4: Run** `cargo test -p jetty-core` and record the counts.
+- [ ] **Step 5: Commit** `feat(jetty-core): message-shaped agent adapter port and activity log`.
+
+### Task 3: OSC 7501, notifications and the capability reply in `jetty-term`
+
+**Files:**
+- Create: `crates/jetty-term/src/program_status.rs`, `crates/jetty-term/src/notify.rs`
+- Modify: `crates/jetty-term/src/osc.rs`, `crates/jetty-term/src/term.rs`, `crates/jetty-term/src/tests.rs`, `crates/jetty-term/Cargo.toml` (add `jetty-core`, `base64`), root `Cargo.toml` (`base64 = "0.22"` in `[workspace.dependencies]`; already in the lockfile: say so in the commit)
+
+**Interfaces:**
+- Consumes: `jetty_core::status::{StatusReport, ReportState, BlockedKind}`.
+- Produces:
+  - New `TermEvent` variants (appended): `ProgramStatus(StatusReport)` and `Notification(String)` (sanitised, ≤ 2048 chars). `Bell` already exists.
+  - `pub(crate) fn parse_program_status(payload: &[u8]) -> Option<StatusReport>` (payload after `7501;`, never `?`).
+  - `pub(crate) fn parse_notification(code: u16, payload: &[u8]) -> Option<String>` for 9, 99 and 777.
+  - Capability reply bytes, exactly `ESC ] 7501 ; ? ESC \`.
+
+- [ ] **Step 1: Write the failing tests** in `crates/jetty-term/src/tests.rs` (existing helpers `term()` and `feed()`):
+  - `program_status_report_parses_fields`: `ESC]7501;state=blocked:kind=permission:app=claude-code:id=a/b:progress=40:msg=<b64 "Allow rm?">:title=<b64 "fix-auth">ESC\` yields `ProgramStatus` with each field. The same report terminated by BEL yields the same.
+  - `program_status_skips_bad_pairs_and_unknown_keys`: `state=done:zzz=1:noequals:=x` yields `Done`.
+  - `program_status_requires_known_state`: no `state`, or `state=busy`, yields no event.
+  - `program_status_rejects_control_chars_and_oversize`: these yield **no event**:
+    - a `msg` decoding to text containing `\n`;
+    - `msg` over 2732 encoded bytes;
+    - `title` over 192 decoded bytes;
+    - `app` with `!`;
+    - an id with 9 levels or a 33-byte segment;
+    - invalid base64.
+
+    An unknown `kind` yields an event with `kind: None`; `progress=101` yields `progress: None`.
+  - `program_status_query_gets_reply`: `ESC]7501;?ESC\` yields `PtyWrite(b"\x1b]7501;?\x1b\\")` and no `ProgramStatus`.
+  - `program_status_query_reply_precedes_da_reply`: `ESC]7501;?ESC\ESC[c` in **one** `feed` call yields `PtyWrite` events whose first is the 7501 reply and whose second is the DA reply. Repeat with the input split mid-OSC across two feeds.
+  - `osc9_text_is_notification_but_conemu_codes_are_not`: `ESC]9;Build finishedBEL` yields `Notification("Build finished")`. `ESC]9;4;1;50BEL` and `ESC]9;1BEL` yield none.
+  - `osc777_notify_joins_title_and_body`: `ESC]777;notify;Claude;Needs inputBEL` yields `Notification("Claude: Needs input")`. `777;other;x` yields none.
+  - `osc99_final_chunk_is_notification_and_queries_are_not`: `ESC]99;;HelloESC\` yields `Notification("Hello")`. `99;d=0;part` yields none (more chunks follow). `99;e=1;<b64>` decodes. `99;p=?;` yields none.
+  - `notification_text_is_sanitised_and_capped`.
+  - The existing `osc7_*` tests still pass unchanged.
+- [ ] **Step 2: Run** `cargo test -p jetty-term` and expect failures.
+- [ ] **Step 3: Implement.**
+  - Generalise `OscScanner::finish` to dispatch on the numeric prefix (7, 9, 99, 777, 7501). Every other OSC is ignored as today. `MAX_OSC_LEN` (4096) already matches the OSC 7501 sequence cap.
+  - **Ordering:** in `TermState::feed`, the scanner runs over `bytes` **before** `parser.advance` and records the end offset of every capability query. `feed` then advances the parser in segments split at those offsets, pushing each query's `PtyWrite` between segments. Bytes with no query take the existing single-`advance` path (no extra work on the hot path).
+  - Base64 uses the `base64` crate's standard engine with optional padding.
+- [ ] **Step 4: Run** `cargo test -p jetty-term` and record the counts. Run `cargo test -p jetty-pty` (the `feed.rs` tests route `PtyWrite` to the writer) and record those counts too.
+- [ ] **Step 5: Commit** `feat(jetty-term): OSC 7501 program status, notifications and capability reply`.
+
+### Task 4: Wire types for status, activity and consent
+
+**Files:**
+- Modify: `crates/jetty-protocol/src/messages.rs`, `crates/jetty-protocol/src/caps.rs`, `crates/jetty-protocol/src/lib.rs` (re-exports, `PROTO_VERSION` and its doc list), `crates/jetty-protocol/tests/golden.rs`
+
+**Interfaces:**
+- Produces (all `#[non_exhaustive]`, `Default` where a struct, appended per ADR-0012):
+  - `enum StatusView { Idle, NewOutput, Working, GoneQuiet, Done, Failed, NeedsYou }` (default `Idle`)
+  - `struct AgentView { adapter: String, name: String, title: Option<String>, session_id: Option<String> }`
+  - `struct TerminalView { id: TerminalId, status: StatusView, status_msg: Option<String>, agent: Option<AgentView> }`
+  - `TabView.status: StatusView` (new last field). `WorkspaceView.terminals: Vec<TerminalView>` (new last field; one entry per terminal of the workspace).
+  - `enum EntryStateView { Running, Passed, Failed { exit: Option<i32> }, Interrupted }`
+  - `struct ActivityEntryView { id: u64, command: String, state: EntryStateView, started_unix_ms: Option<u64>, duration_ms: Option<u64>, output_bytes: u32, output_truncated: bool }`
+  - `struct ConsentView { adapter: String, agent_name: String, path: String, addition: String }`
+  - `enum ConsentChoice { Add, NotNow, Never }`
+  - `ServerMsg` appended:
+    - `Activity { term: TerminalId, reset: bool, entries: Vec<ActivityEntryView> }`: upserts by `id`; `reset` empties the list first.
+    - `ActivityOutput { term: TerminalId, entry: u64, text: String, truncated: bool }`
+    - `ConsentRequest(ConsentView)`
+  - `ClientMsg` appended: `MarkSeen { term: TerminalId }`, `ActivityOutput { term: TerminalId, entry: u64 }`, `Consent { adapter: String, choice: ConsentChoice }`
+  - Caps (`caps.rs` constants, re-exported):
+    - `MAX_STATUS_MSG = 2048` bytes
+    - `MAX_COMMAND = 16_384` bytes (4096 chars × 4)
+    - `MAX_ACTIVITY_ENTRIES = 1000` per message
+    - `MAX_ACTIVITY_OUTPUT = 1_048_576`
+    - `MAX_CONSENT_TEXT = 16_384`
+    - `MAX_ADAPTER_ID = 32`
+
+    Enforced in `validate_server_msg` and `validate_client_msg`.
+  - `PROTO_VERSION`: the next free number when this branch lands (Global Constraints). The doc list gains one line naming these changes.
+
+- [ ] **Step 1: Write the failing tests.**
+  - `golden.rs`: update `proto_version_is_N`. Add pinned bytes for `ClientMsg::MarkSeen { term: 7 }`, for `ServerMsg::Activity` with one `Failed { exit: Some(1) }` entry, and for a `Workspace` view with one tab whose `status` is `NeedsYou`. Write the expected hex from the encoding (postcard varint layout); never paste observed output unchecked.
+  - `caps.rs` tests: `activity_caps_enforced` (1001 entries rejected; a 16_385-byte command rejected; 1 MiB + 1 output rejected), `consent_caps_enforced`, `adapter_id_cap_enforced_on_client_consent`.
+  - In `messages.rs` tests: round-trip every new variant.
+- [ ] **Step 2: Run** `cargo test -p jetty-protocol` and expect failures.
+- [ ] **Step 3: Implement** the types and caps.
+- [ ] **Step 4: Run** `cargo test --workspace` (server and UI must still build: their matches already have wildcard arms) and record the counts.
+- [ ] **Step 5: Commit** `feat(jetty-protocol): status, activity and consent messages (proto N)`.
+
+### Task 5: Foreground process identity
+
+**Files:**
+- Modify: `crates/jetty-platform/src/proc.rs`, `crates/jetty-platform/src/lib.rs`, `crates/jetty-pty/src/spawn.rs`, `crates/jetty-pty/src/io.rs`, `crates/jetty-server/tests/common/mod.rs` (and any other fake `TerminalIo`)
+
+**Interfaces:**
+- Produces:
+  - `jetty_platform::ProcIdentity { name: String, argv: Vec<String>, start_ticks: u64 }`
+  - `jetty_platform::proc_identity(pid: u32) -> Option<ProcIdentity>`: reads `/proc/<pid>/comm`, `/proc/<pid>/cmdline` (NUL-split, ≤ 64 KiB, ≤ 256 args, lossy UTF-8) and field 22 of `/proc/<pid>/stat` (parse after the last `)`).
+  - `TerminalIo::foreground_pid(&self) -> Option<u32>`: the foreground process group leader, `None` after exit. Cheap: one ioctl, no file read.
+
+- [ ] **Step 1: Write the failing tests.**
+  - `jetty-platform` unit test `proc_identity_of_self`: for `std::process::id()`, `name` is non-empty, `argv[0]` ends with the test binary's name, `start_ticks > 0`.
+  - `proc_identity_parses_comm_with_parens_and_spaces`: test the stat parser with `123 (a) b) S …`.
+  - `proc_identity_of_missing_pid_is_none`.
+  - `crates/jetty-pty/tests/pty.rs` test `foreground_pid_follows_child`: in a real PTY shell, `foreground_pid()` equals the shell's pid; after typing `sleep 5\r` it becomes a different pid whose `proc_identity` name is `sleep`.
+- [ ] **Step 2: Run** `cargo test -p jetty-platform -p jetty-pty` and expect failures.
+- [ ] **Step 3: Implement.** `foreground_pid` reuses the `process_group_leader()` call `foreground_is_shell` already makes, guarded by `pidfd.has_exited()` the way `cwd()` is.
+- [ ] **Step 4: Run** `cargo test --workspace` and record the counts.
+- [ ] **Step 5: Commit** `feat(jetty-pty,jetty-platform): foreground process identity`.
+
+### Task 6: Status in the server and on the wire
+
+**Files:**
+- Create: `crates/jetty-server/src/router/status.rs`, `crates/jetty-server/src/output_activity.rs`, `crates/jetty-server/tests/status.rs`
+- Modify: `crates/jetty-server/src/router.rs`, `crates/jetty-server/src/router/commands.rs`, `crates/jetty-server/src/damage.rs` (`ServerSink`), `crates/jetty-server/src/view.rs`, `crates/jetty-server/src/lib.rs` (`ServerConfig.status`, pass the server start `Instant` to `Router::new`), `crates/jetty-config/src/settings.rs`, `crates/jetty-config/src/lib.rs`, `apps/server/src/main.rs`
+
+**Interfaces:**
+- Consumes: Task 1 `StatusEngine`, Task 3 `TermEvent::{ProgramStatus, Notification, Bell}`, Task 4 views, Task 5 `foreground_pid`.
+- Produces:
+  - `jetty_config::StatusSettings { long_running_secs: u32, quiet_after_secs: u32, busy_min_secs: u32 }` under `[status]` in `Settings` (appended field; `deny_unknown_fields` kept; each value 1..=86_400, else `ConfigError::Invalid`). `apps/server` converts it to `StatusThresholds`. The server reads it at start only; if no plan on `main` reloads server settings live, file an issue in Task 13.
+  - `ServerConfig.status: StatusThresholds`.
+  - `pub(crate) struct OutputActivity`: per-terminal `AtomicU64` counters behind a `parking_lot::RwLock<HashMap<TerminalId, Arc<AtomicU64>>>`. Methods: `register(t)`, `forget(t)`, `bump(t)` (read lock + `fetch_add(1, Relaxed)`, called from `ServerSink::damaged`), and `changed_since(t, last: &mut u64) -> bool`.
+  - `pub(crate) struct StatusBoard` in `router/status.rs`: owns `HashMap<TerminalId, StatusEngine>`. Methods:
+    - `apply(t, StatusInput, now) -> bool`
+    - `tick_all(now) -> Vec<TerminalId>` (changed terminals)
+    - `next_deadline() -> Option<Duration>`
+    - `status(t) -> Status`, `message(t) -> Option<&str>`
+    - `tab_status(tab: &Tab) -> Status`: `loudest` over the tab's terminals, spec §5.2.
+  - Router behaviour:
+    - `term_events` maps `ProgramStatus` to `Report`, and `Notification`/`Bell` to their inputs.
+    - `ClientMsg::Input` and `Paste` feed `UserInput`.
+    - The poll tick (now every `BUSY_POLL` **whenever the model has a live terminal**, not only with clients) samples `OutputActivity` into `Output`, the foreground pid into `ForegroundShell(pid == shell)`, and runs `tick_all`.
+    - `refresh` publishes `Visible(true/false)` for terminals entering or leaving a client's active tab.
+    - `ClientMsg::MarkSeen` feeds `Seen` (only for terminals the client owns).
+    - The loop's `recv_deadline` takes the earlier of `next_poll` and `next_deadline()`.
+    - A status change refreshes the owning workspace only if that terminal's `TerminalView` or its tab's `status` changed.
+  - `view.rs`: `workspace_view` fills `TabView.status` and `WorkspaceView.terminals`, adding a `status: &StatusBoard` parameter (rename the `cwd_of` tuple to a small `ViewInputs<'a>` struct if the parameter list passes three).
+
+- [ ] **Step 1: Write the failing tests.**
+  - `router/status.rs` unit tests:
+    - `tab_status_is_loudest_terminal`: a split tab, one terminal Working and one Done, gives Done.
+    - `output_flood_sets_new_output_once`: an invisible terminal with `bump` called 10_000 times between two ticks yields exactly one change, to NewOutput.
+  - `output_activity.rs`: `bump_on_unregistered_terminal_is_a_noop`.
+  - `crates/jetty-server/tests/status.rs` (uses `TestServer::start` and `attach` from `tests/common`, real shell):
+    - `osc7501_blocked_reaches_tab_status`: `type_str` `printf '\033]7501;state=blocked:app=demo\033\\'\r`, then `wait_workspace` until `tabs[0].status == StatusView::NeedsYou` and `terminals[0].status_msg == None`.
+    - `capability_query_is_answered_in_band`: run `printf '\033]7501;?\033\\'; read -rs -t 2 -d '\\' r; printf '%q\n' "$r"`. bash reads its own terminal's reply; use bash explicitly via `ServerConfig.shell`. Assert the screen shows `7501`.
+    - `mark_seen_clears_done_for_owner_only`: a second client sending `MarkSeen` for a terminal it doesn't own changes nothing.
+    - `program_exit_drops_working`: `printf '…state=working…'; sleep 1` inside `sh -c`. Once the foreground is back to the shell, the status returns to Idle within 2 polls.
+  - `jetty-config` test `status_settings_validate_ranges`.
+- [ ] **Step 2: Run** `cargo test -p jetty-server -p jetty-config` and expect failures.
+- [ ] **Step 3: Implement** per the Interfaces block. Keep `router.rs` under ~500 lines by putting the glue in `router/status.rs`.
+- [ ] **Step 4: Run** `cargo test --workspace` and record the counts.
+- [ ] **Step 5: Commit** `feat(jetty-server): status engine per terminal, tab status on the wire`.
+
+### Task 7: `jetty-agents` crate: generic and Claude Code adapters (pure logic)
+
+**Files:**
+- Create: `crates/jetty-agents/Cargo.toml` (deps: `jetty-core` with feature `conformance` for dev, `serde`, `serde_json` with `preserve_order`, `thiserror`, `tracing`), `crates/jetty-agents/src/lib.rs`, `src/generic.rs`, `src/claude/mod.rs`, `src/claude/transcript.rs`, `src/claude/pidfile.rs`, `src/claude/hooks.rs`, `tests/conformance.rs`, `tests/fixtures/claude/*.jsonl` (synthetic, written by hand, never copied)
+- Modify: root `Cargo.toml` (`jetty-agents` path dep; `serde_json` gains `features = ["preserve_order"]` only in this crate's `Cargo.toml`), `docs/engineering/standards.md` §2 Serde line (D9: "…and `jetty-agents`, which parses agents' JSON formats")
+
+**Interfaces:**
+- Consumes: Task 2 port.
+- Produces:
+  - `GenericAdapter::new() -> GenericAdapter`. Id `generic`. Detection `ByProfile` for profile id `generic`, `ByStatusApp` for any `status_app`, else `No`. Its monitor emits nothing (the router names the tab from the OSC 7501 root title, D10). No launch plan, no integration.
+  - `ClaudeConfig { config_dir: PathBuf, hook_command: Vec<String> }`, built in `apps/server` from `CLAUDE_CONFIG_DIR` or `~/.claude` and `current_exe()`. `ClaudeCodeAdapter::new(ClaudeConfig)`. Id `claude-code`, display name `Claude Code`.
+  - Detection order: profile id `claude-code` gives `ByProfile`. A foreground `name == "claude"`, or `argv[0]`'s file name `claude`, or `argv[1]` ending in `/claude` or `/cli.js` with `name == "node"` (npm installs, *verify*), gives `ByProcess`. `status_app == "claude-code"` gives `ByStatusApp`.
+  - Monitor rules:
+    - On start with `ByProcess` it emits `Read { config_dir/sessions/<pid>.json }`.
+    - From the pidfile: `Session(sessionId)` and `Title(name)` (only if `nameSource` is present or the name isn't empty), then `Watch { transcript, from: Start }`. Transcript path: `config_dir/projects/<encode(cwd)>/<id>.jsonl` if it exists, else via a `Read` of `config_dir/projects`, a directory listing the host supplies as newline-separated names in `FileRead`, to find `*/<id>.jsonl`.
+    - On `Tick` it re-reads the pidfile every 2 s (D8); a changed `sessionId` gives `ActivityReset`, `Unwatch` old, `Watch` new.
+    - `ByStatusApp` alone emits **no** reads (Review Focus 3).
+    - `Hook` input: `SessionStart` gives `Session`, plus `Watch transcript_path` if it is inside `config_dir/projects` after lexical normalisation (no `..`), else it is ignored and logged. `source=clear|resume|fork` with a new id gives `ActivityReset` first. `PreToolUse`/`PostToolUse`/`PostToolUseFailure` with `tool_name == "Bash"` give `Activity` keyed by `tool_use_id`. `PostToolUseFailure` exit comes from a leading `Exit code (\d+)`.
+  - `pub fn encode_project_dir(cwd: &str) -> String`: every non-ASCII-alphanumeric byte becomes `-`. Paths over 200 characters return `None` (documented as hashed; don't guess, fall back to the listing).
+  - `transcript.rs`: `struct TranscriptParser`, with `fn feed(&mut self, bytes: &[u8]) -> Vec<ActivityEvent>` and `fn names(&self) -> Option<&str>` (last `customTitle`, else `aiTitle`). It buffers a partial last line (≤ 16 MiB; a longer line is skipped up to its newline). Rules:
+    - `assistant` `tool_use` with `name == "Bash"` and string `input.command` gives `CommandStarted`;
+    - `user` `tool_result` for a known id gives `CommandFinished`. `is_error == false` is `Passed`. `toolUseResult.interrupted == true` is `Interrupted`. `is_error == true` is `Failed{exit}` with exit from a leading `Exit code N`, else `None`.
+    - Output: `toolUseResult.stdout` + `"\n"` + `stderr` when it's an object, else the `content` string or the concatenated text items.
+    - `timestamp` is parsed by hand (`YYYY-MM-DDTHH:MM:SS(.sss)?Z`) to unix ms; anything else gives `None`.
+    - Lines with `isSidechain == true` are skipped (D7). Every other line or shape is ignored.
+  - `hooks.rs`:
+    - `fn hook_settings_json(hook_command: &[String]) -> String`: the `{"hooks":{…}}` block. Events `SessionStart`, `SessionEnd`, `Notification`, `Stop` with no matcher; `PreToolUse`, `PostToolUse`, `PostToolUseFailure` with `"matcher":"Bash"`. Each entry is `{"type":"command","command":<cmd>,"async":true}`. The `<cmd>` for global settings is the D12 guarded form.
+    - `launch_plan` returns `args = ["--settings", <hook_settings_json>]`.
+    - `fn merge_hooks(current: Option<&[u8]>, addition: &str) -> Result<Vec<u8>, IntegrationError>`: parse with `preserve_order`; the top level must be an object (else `Unparsable`). Append Jetty's entries to each event's array, keeping the user's entries. Skip an event whose array already holds a command containing `jetty-server hook` (idempotent). Pretty-print with 2-space indent and a trailing newline.
+    - `fn hooks_present(current) -> bool`.
+    - `reduce_hook_payload(&[u8]) -> Option<Vec<u8>>`: keeps `hook_event_name, session_id, transcript_path, cwd, source, reason, tool_name, tool_use_id, notification_type`, plus `message` and the first line of `error`, each ≤ 2048 chars. Used by the hook client (Task 8).
+  - `resume_command(id)` gives `["claude", "--resume", id]`.
+
+- [ ] **Step 1: Write the failing tests** (fixtures are synthetic JSONL lines built with the shapes in the Research table):
+  - `transcript_bash_start_and_finish`: a pass with duration 4200 ms; a fail with `Exit code 2` gives `Failed{exit:Some(2)}`; a permission-denied-shaped error gives `Failed{exit:None}`; `interrupted:true` gives `Interrupted`.
+  - `transcript_partial_line_is_buffered`: feed one line split at every byte offset and get the same events.
+  - `transcript_ignores_unknown_and_garbage`: unknown `type`, a JSON array line, `null`, invalid UTF-8, an empty line, a non-Bash `tool_use`, and a `tool_result` for an unknown id all yield nothing and no panic.
+  - `transcript_skips_oversized_line_and_recovers`: a 17 MiB line, then a valid line, yields only the valid line's events.
+  - `transcript_skips_sidechain`.
+  - `transcript_names_prefer_custom_title`.
+  - `encode_project_dir_matches_docs`: `/home/a/x.y/.claude/w` gives `-home-a-x-y--claude-w`.
+  - `merge_into_missing_file`, `merge_keeps_user_hooks_and_order`, `merge_is_idempotent`, `merge_rejects_invalid_json_and_non_object`.
+  - `launch_plan_passes_settings_json`: the args parse back as JSON with all 7 events and `async: true`.
+  - `hook_payload_reduction_drops_tool_response`: a payload with a 5 MB `tool_response.stdout` reduces to < 4 KiB and keeps `tool_use_id`.
+  - `hook_transcript_outside_config_dir_is_ignored`: `transcript_path = "/etc/passwd"` and `"<config>/projects/../../x"` emit no `Watch`.
+  - `spoofed_status_app_emits_no_reads`: a monitor started with `Detection::ByStatusApp` emits no `Read`/`Watch`.
+  - `session_switch_resets_activity`: a pidfile re-read with a new id gives `ActivityReset`, `Unwatch`, `Watch` in that order.
+  - `tests/conformance.rs`: `adapter_conformance` for both adapters.
+- [ ] **Step 2: Run** `cargo test -p jetty-agents` and expect failures.
+- [ ] **Step 3: Implement** per the Interfaces block. Every `serde_json` access goes through `Value::get`/`as_*`; never use typed structs with required fields (format drift).
+- [ ] **Step 4: Run** `cargo test --workspace` and `cargo deny check`; record the counts.
+- [ ] **Step 5: Commit** `feat(jetty-agents): generic and Claude Code adapters` (body: the D9 standards change, and serde_json/indexmap already in the lockfile).
+
+### Task 8: Agent host thread, hook socket, consent store, hook client
+
+**Files:**
+- Create: `crates/jetty-agents/src/service.rs`, `src/host.rs`, `src/hook_listener.rs`, `src/settings_write.rs`, `crates/jetty-persist/src/consent.rs`
+- Modify: `crates/jetty-agents/src/lib.rs`, `crates/jetty-agents/Cargo.toml` (+ `jetty-platform`, `crossbeam-channel`), `crates/jetty-persist/src/lib.rs`, `apps/server/src/main.rs`, `apps/server/Cargo.toml` (+ `jetty-agents`, `serde_json`)
+
+**Interfaces:**
+- Consumes: Tasks 2, 5, 7.
+- Produces:
+  - `enum AgentCmd`:
+    - `TerminalStarted { terminal: TerminalId, cwd: Option<String>, profile_adapter: Option<AdapterId> }`
+    - `Foreground { terminal: TerminalId, pid: Option<u32> }`
+    - `StatusApp { terminal: TerminalId, app: String }`
+    - `TerminalEnded { terminal: TerminalId }`
+    - `Consent { adapter: AdapterId, choice: ConsentChoiceCore }` (a core-side mirror enum `Add | NotNow | Never` in `jetty_core::agent`)
+  - `enum AgentEvent`:
+    - `Detected { terminal, adapter: AdapterId, name: String }`, `Ended { terminal }`
+    - `Title { terminal, title: String }`, `Session { terminal, session: AgentSessionId }`
+    - `Activity { terminal, event: ActivityEvent }`, `ActivityReset { terminal }`
+    - `ConsentNeeded { terminal, adapter: AdapterId, agent_name: String, integration: GlobalIntegration }`
+    - `Notice(String)`
+  - `trait AgentSink: Send + Sync { fn event(&self, ev: AgentEvent); }`: must not block; the server's impl sends on the router's unbounded channel.
+  - `trait AgentService: Send + Sync { fn send(&self, cmd: AgentCmd); fn launch_plan(&self, adapter: &AdapterId, req: &LaunchRequest) -> Option<LaunchPlan>; }`. `send` never blocks; `launch_plan` is pure and fast (callable on the router thread).
+  - `AgentHost::start(adapters: Vec<Arc<dyn AgentAdapter>>, consent: Box<dyn ConsentStore + Send>, hook_socket: Option<PathBuf>, sink: Arc<dyn AgentSink>) -> Result<Arc<AgentHost>, AgentsError>` (`AgentsError`: the crate's `thiserror` enum; `Listen` and `Thread` variants carry the path or thread name). `AgentHost` implements `AgentService`. Thread `jetty-agents`:
+    - It runs detection when `Foreground`/`StatusApp` changes, reading `proc_identity` on this thread only. Generic is tried last.
+    - It runs monitors and executes `Read`/`Watch`/`Unwatch`. A directory path is answered with sorted entry names; reads are capped at 64 MiB.
+    - It polls watched files every 250 ms: size grew means `FileAppended` (read only the new bytes); size shrank or inode changed means `FileReset` and re-read from the start.
+    - It sends `Tick` every 2 s.
+    - Consent: on `Detected` by **process**, unless `hooks_per_process`, it checks `integration_present(read(path))`. If absent and the stored state is neither `Never` nor `Added`, and not "not now" in memory (D5), it emits `ConsentNeeded` once per server run per adapter.
+    - On `Consent{Add}` it calls `settings_write::apply(path, adapter)`: read the file (following a symlink to its target), `apply_integration`, write `<target>.jetty-backup-<unix>` with the original bytes, write a temp file in the same folder with the original mode, `fsync`, rename over the target, re-read and verify `integration_present`. Any failure emits `Notice` and leaves the original untouched. It then stores `Added`.
+  - `hook_listener`: `listen_at(hook_socket)` (`jetty-platform`), one accept thread. Each connection gets a short thread that checks `peer_is_us` and reads one line ≤ 64 KiB with a 2 s timeout (standards §1.5). The line is `{"terminal":<u64>,"event":{…reduced…}}`; it becomes a monitor `Hook{json}` for that terminal if the terminal has a monitor.
+  - `jetty_persist::JsonConsentStore::new(dir)`: `agent-consent.json`, `{"version":1,"items":[{"adapter":"claude-code","state":"never"}]}`, private file (`create_private_file`), quarantined when corrupt, as `JsonSessionStore` does.
+  - `apps/server`: `jetty-server hook` subcommand. It reads stdin (≤ 16 MiB), calls `reduce_hook_payload`, and reads `JETTY_TERMINAL_ID` and `JETTY_HOOK_SOCKET`. It connects with `connect_at` (verifying the server's peer uid), writes one line, and **always exits 0**. Missing variables, a connect failure, or a timeout over 1 s exit silently. `serve()` builds `ClaudeCodeAdapter` + `GenericAdapter`, `JsonConsentStore`, and `AgentHost` with `hook_socket = runtime_dir/hooks.sock`.
+
+- [ ] **Step 1: Write the failing tests** (`crates/jetty-agents/tests/host.rs`; a temp `config_dir` with synthetic `sessions/<pid>.json` using `std::process::id()` and a synthetic transcript; a recording `AgentSink` over a channel; waits use channel timeouts, never sleeps):
+  - `detects_claude_by_process_and_streams_transcript`: append two lines after start and receive `Activity` events in order within 2 s.
+  - `transcript_truncation_resets_and_rereads`.
+  - `spoofed_app_without_local_process_reads_nothing`: `StatusApp{app:"claude-code"}` yields `Detected` (by status app) and no file is opened (use a `config_dir` with mode 000 and assert no `Notice`, no `Activity`).
+  - `consent_needed_once_and_never_persists`: `Never` written to the store gives no `ConsentNeeded` after a restart.
+  - `settings_write_backs_up_and_is_idempotent`, `settings_write_keeps_symlink_and_mode`, `settings_write_refuses_invalid_json` (the file is unchanged byte for byte, and a `Notice` is emitted).
+  - `settings_write_failure_leaves_original` (read-only folder).
+  - `hook_socket_rejects_oversize_and_slow_peers`: a 65 KiB line is dropped; a peer silent for 3 s is dropped without blocking a second peer.
+  - `jetty-persist` test `consent_store_round_trips_and_quarantines_corrupt`.
+  - `apps/server` test (in `main.rs` `mod tests`) `hook_client_exits_zero_without_env`.
+- [ ] **Step 2: Run** `cargo test -p jetty-agents -p jetty-persist -p jetty-server-app` and expect failures.
+- [ ] **Step 3: Implement** per the Interfaces block. The host loop is `crossbeam_channel::select!` over the command receiver and a `tick(250 ms)`.
+- [ ] **Step 4: Run** `cargo test --workspace` and record the counts.
+- [ ] **Step 5: Commit** `feat(jetty-agents): agent host, hook socket and consented settings write`.
+
+### Task 9: Agents in the router: detection, titles, session ids, activity, consent relay
+
+**Files:**
+- Create: `crates/jetty-server/src/router/agents.rs`, `crates/jetty-server/tests/agents.rs`
+- Modify: `crates/jetty-server/src/router.rs` (`RouterMsg::Agent(AgentEvent)`), `crates/jetty-server/src/router/commands.rs`, `crates/jetty-server/src/view.rs`, `crates/jetty-server/src/lib.rs` (`ServerConfig.agents: Arc<dyn AgentService>`, `ServerConfig.hook_socket: Option<String>`), `crates/jetty-server/Cargo.toml` (+ `jetty-agents`), `crates/jetty-core/src/model.rs`, `crates/jetty-core/src/lifecycle.rs`, `crates/jetty-core/src/session.rs`, `crates/jetty-persist/src/store.rs`, `crates/jetty-server/tests/common/mod.rs` (a no-op `AgentService` default)
+
+**Interfaces:**
+- Consumes: Tasks 2, 4, 6, 8.
+- Produces:
+  - `jetty_core::model::AgentInfo { adapter: AdapterId, name: String, title: Option<String>, session: Option<AgentSessionId> }` and `TerminalInfo.agent: Option<AgentInfo>`. `Model::set_agent(t, Option<AgentInfo>)`, `Model::set_agent_title(t, String)`, `Model::set_agent_session(t, AgentSessionId)`.
+  - `SessionRecord.agent: Option<AgentSessionRef { adapter: AdapterId, session: AgentSessionId }>`, filled at close when known (spec §5.1, §9). `JsonSessionStore` reads files without the field (`#[serde(default)]`, `VERSION` stays 1) and writes it when present.
+  - The router spawns every terminal with env `JETTY_TERMINAL_ID=<id>` and, if set, `JETTY_HOOK_SOCKET=<path>` (`SpawnSpec.env`). It sends `TerminalStarted`, `Foreground` on each change of `foreground_pid`, `StatusApp` when a `StatusEngine::app()` first appears or changes, and `TerminalEnded`.
+  - `router/agents.rs` holds `HashMap<TerminalId, ActivityLog>` and applies `AgentEvent`s:
+    - `Activity` gives `ActivityLog::apply` and, for the client owning the terminal, `ServerMsg::Activity { reset: false, entries: [changed] }`.
+    - `ActivityReset` gives `reset` plus `Activity { reset: true, entries: [] }`.
+    - When a terminal enters a client's `terms`, it sends that client a full `Activity { reset: true, entries: all }`.
+    - `ClientMsg::ActivityOutput` answers `ServerMsg::ActivityOutput` for owned terminals only.
+    - `ConsentNeeded` goes to the client showing the terminal as `ServerMsg::ConsentRequest`. If no client shows it, the request is held until one does, at most one per adapter.
+    - `ClientMsg::Consent` gives `AgentCmd::Consent`. `Notice` is broadcast.
+  - Launch-plan hook: `fn agent_launch(&self, adapter: Option<&AdapterId>, argv: &mut Vec<String>, env: &mut Vec<(String, String)>)` in `router/agents.rs`, called from `spawn_with`. It receives `None` until the profiles plan supplies an adapter id (Global Constraints, "Profiles").
+  - `view.rs`: `TerminalView.agent` from `AgentInfo`. `tab_title` order (D10): custom title, agent name/title, `StatusEngine::title()`, program title, folder, `terminal`.
+
+- [ ] **Step 1: Write the failing tests.**
+  - `view.rs` unit test `agent_name_beats_program_title_but_not_custom`.
+  - `jetty-core` `session.rs` test `record_carries_agent_session`; `jetty-persist` test `store_reads_v1_file_without_agent_field`.
+  - `crates/jetty-server/tests/agents.rs`, with a fake `AgentService` whose `send` records commands and which can inject `AgentEvent`s through the router's sink:
+    - `terminal_env_has_id_and_hook_socket`: `echo $JETTY_TERMINAL_ID` shows the id.
+    - `detected_agent_names_tab_and_reaches_view`.
+    - `activity_snapshot_on_attach_then_upserts`: a second client attaching to the detached workspace gets `reset: true` with all entries.
+    - `activity_output_only_for_owned_terminals`.
+    - `consent_request_held_until_terminal_shown`.
+    - `foreground_change_is_reported_to_agents`: `sleep 2` gives a `Foreground` with a non-shell pid, then the shell pid again.
+- [ ] **Step 2: Run** `cargo test -p jetty-server -p jetty-core -p jetty-persist` and expect failures.
+- [ ] **Step 3: Implement** per the Interfaces block. `apps/server/src/main.rs` passes `agents` and `hook_socket` (done in Task 8 for the host; wire it into `ServerConfig` here).
+- [ ] **Step 4: Run** `cargo test --workspace` and record the counts.
+- [ ] **Step 5: Commit** `feat(jetty-server): agent detection, titles, session ids and activity feed`.
+
+### Task 10: Status markers on tabs, and Seen
+
+**Files:**
+- Create: `crates/jetty-ui/src/status.rs`
+- Modify: `crates/jetty-ui/src/tabs.rs` (`tab_bar`, `draw_tab`), `crates/jetty-ui/src/app.rs` (store `terminals: HashMap<TerminalId, TerminalView>` and `seen_sent`), `crates/jetty-ui/src/app/session.rs` (`set_workspace`), `crates/jetty-ui/src/lib.rs`
+
+**Interfaces:**
+- Consumes: Task 4 views.
+- Produces:
+  - `status::marker(s: StatusView) -> Option<Marker { color: Color32, filled: bool, label: &'static str }>`, with this table:
+
+    | Status | Color | Fill | Label |
+    |---|---|---|---|
+    | NeedsYou | `#e5a50a` | filled | "Needs you" |
+    | Failed | `#cc6666` | filled | "Failed" |
+    | Done | `#b5bd68` | filled | "Done" |
+    | GoneQuiet | `#c5a46a` | ring | "Gone quiet" |
+    | Working | `#81a2be` | ring | "Working" |
+    | NewOutput | `#8a8a8a` | small filled | "New output" |
+    | Idle | — | none | — |
+
+    It is drawn with the painter (no font glyphs), never animated. The tooltip and AccessKit label give `label` plus `status_msg`.
+  - `status::seen_to_send(window_focused: bool, visible: &[TerminalId], terminals: &HashMap<TerminalId, TerminalView>, sent: &mut HashMap<TerminalId, StatusView>) -> Vec<ClientMsg>`: one `MarkSeen` per visible terminal whose status is Done, Failed or NewOutput, while the window has OS focus, once per distinct status value.
+
+- [ ] **Step 1: Write the failing tests:** `marker_table_matches_spec_order`, `seen_only_when_focused_and_visible`, `seen_sent_once_per_status_change`, `needs_you_is_never_auto_seen`.
+- [ ] **Step 2: Run** `cargo test -p jetty-ui status::` and expect failures.
+- [ ] **Step 3: Implement.** `tab_bar` takes the tab's `status` from `TabView` (no extra argument). The app calls `seen_to_send` after `drain` each frame, using `ctx.input(|i| i.focused)`.
+- [ ] **Step 4: Run** `cargo test --workspace` and record the counts. Launch `jetty` by hand only if the owner asks; GUI checks are the owner's (don't launch GUI programs from an agent session).
+- [ ] **Step 5: Commit** `feat(jetty-ui): status markers on tabs and mark-seen`.
+
+### Task 11: Activity panel
+
+**Files:**
+- Create: `crates/jetty-ui/src/activity.rs`, `crates/jetty-ui/src/app/activity_view.rs`
+- Modify: `crates/jetty-ui/src/panes.rs`, `crates/jetty-ui/src/app/view.rs` (`central`: carve the panel from the pane rect before `grid_dims`, so `Resize` reflects the narrower grid), `crates/jetty-ui/src/menus.rs`, `crates/jetty-ui/src/app/commands.rs`, `crates/jetty-ui/src/app/session.rs`, `crates/jetty-ui/src/app.rs`, `crates/jetty-config/src/keys.rs`, `crates/jetty-config/src/settings.rs`, `crates/jetty-config/src/lib.rs`
+
+**Interfaces:**
+- Consumes: Task 4 `Activity`/`ActivityOutput`, Task 9 behaviour, Task 10 `terminals`.
+- Produces:
+  - `jetty_config::ActivityPanelSettings { side: PanelSide /* Left | Right, default Right */, width_px: f32 /* 160.0..=1200.0, default 360.0 */, open_for_agents: bool /* default true */ }` under `[activity_panel]` (appended to `Settings`).
+  - `Action::ToggleActivityPanel` named `"toggle_activity_panel"`, default chord `ctrl+shift+y` (D6). Update the defaults test `default_bindings_match_spec`.
+  - `menus::Command::ToggleActivityPanel(TerminalId)`. Entries: View menu "Activity panel" (checkbox, focused terminal), `tab_menu` "Activity panel" (the tab's focused terminal: extend `tab_menu`'s parameters with `focused: TerminalId` and `panel_open: bool`), `pane_menu` "Activity panel".
+  - `panes::panel_split(pane: Rect, side: PanelSide, width: f32, min_grid: f32) -> (Rect, Option<Rect>)`: no panel when `pane.width() - width < min_grid` (`min_grid` = 20 cells × cell width), so a narrow pane never gets an unusable grid.
+  - `activity::ActivityPanel` (pure, per terminal): `apply(&mut self, msg: &ServerMsg)` (upsert by id, reset), `entries()`, `toggle(id) -> Option<ClientMsg>` (sends `ActivityOutput` once per entry when expanding without cached output), `output(id) -> Option<&str>`, `has_running() -> bool`, and `fn row_text(e: &ActivityEntryView, now_unix_ms: u64) -> RowText { mark: char /* ✓ ✗ ⋯ ■(interrupted) */, command: String /* first line, ≤ 200 chars, "…" */, duration: String /* "0.1s", "4.2s", "1m 03s", "(running)" */ }`.
+  - Panel open state: `HashMap<TerminalId, bool>` in the app. Default: open if `TerminalView.agent.is_some()` and `open_for_agents`. A user toggle overrides it for that terminal for the client's lifetime.
+  - Drawing (`activity_view.rs`): an `egui::ScrollArea::vertical().stick_to_bottom(true)` (egui 0.38 has it at `containers/scroll_area.rs:725`) gives newest at the bottom, with auto-scroll unless the user has scrolled up. The header reads "Agent activity". Rows use the proportional font for the mark and duration and monospace for the command. Clicking toggles expansion. Expanded output is a read-only selectable monospace block, max height 300 px with its own scroll. While a running row is visible, `request_repaint_after(1 s)`; no other timed repaints.
+
+- [ ] **Step 1: Write the failing tests:**
+  - `panel_split_right_and_left`, `panel_hidden_when_pane_too_narrow`;
+  - `activity_upsert_reset_and_order`;
+  - `toggle_requests_output_once`;
+  - `row_text_marks_and_durations` (4200 ms gives "4.2s"; 63_000 gives "1m 03s"; running gives "(running)"; multi-line commands show the first line plus "…");
+  - `default_open_only_for_agents`;
+  - `jetty-config`: `activity_panel_settings_validate`, `toggle_activity_panel_has_default_chord`.
+- [ ] **Step 2: Run** `cargo test -p jetty-ui -p jetty-config` and expect failures.
+- [ ] **Step 3: Implement** per the Interfaces block.
+- [ ] **Step 4: Run** `cargo test --workspace` and record the counts.
+- [ ] **Step 5: Commit** `feat(jetty-ui,jetty-config): activity panel beside agent terminals`.
+
+### Task 12: Consent dialog
+
+**Files:**
+- Create: `crates/jetty-ui/src/consent.rs`
+- Modify: `crates/jetty-ui/src/app.rs` (`Dialog::Consent(ConsentView)`), `crates/jetty-ui/src/app/commands.rs`, `crates/jetty-ui/src/app/session.rs`
+
+**Interfaces:**
+- Consumes: Task 4 `ConsentRequest`, `ClientMsg::Consent`.
+- Produces: `consent::dialog_text(v: &ConsentView) -> (String /* heading */, String /* body */)`. Exact copy:
+  - Heading: `Turn on instant activity updates for {agent_name}?`
+  - Body: `Jetty can add hooks to your {agent_name} settings so the activity panel updates as soon as a command starts or ends. This adds the following to {path}:` + the `addition` (shown monospace, selectable, scrollable) + `A backup of the current file is saved next to it. Jetty never changes this file without asking. The activity panel keeps working without these hooks.`
+  - Buttons in order: **Add**, **Not now**, **Never**. Escape and closing the window mean Not now.
+
+- [ ] **Step 1: Write the failing tests:** `dialog_text_names_path_and_shows_exact_addition`; `escape_means_not_now` (the pure mapping from dialog outcome to `ClientMsg`).
+- [ ] **Step 2: Run** `cargo test -p jetty-ui consent::` and expect failures.
+- [ ] **Step 3: Implement.** One consent dialog at a time; a second request while one is open is queued.
+- [ ] **Step 4: Run** `cargo test --workspace` and record the counts.
+- [ ] **Step 5: Commit** `feat(jetty-ui): consent dialog before writing agent settings`.
+
+### Task 13: Gates, ADR, standards, issues
+
+**Files:**
+- Create: `docs/adr/NNNN-agent-adapters-and-consent.md` (next free number at merge)
+- Modify: `docs/engineering/standards.md` (§1.2 note that `jetty-agents` exists and hosts the agent thread; §1.4: "the PTY reader's only agent-related work is one relaxed atomic increment per batch"), this plan (append `## Ledger`)
+
+- [ ] **Step 1: Rebase** onto `main` (`scripts/land.sh` rebases too; do it first to run the gates on the rebased tree). Re-read every file in the overlap table that `main` changed. Wire the second-lander arms: command marks to `StatusInput::Command`, and the profile adapter id to `agent_launch` and `TerminalStarted.profile_adapter`, if those plans have landed. Rebuild.
+- [ ] **Step 2: Gates.**
+  - `scripts/check.sh`: record Passed/Failed counts per crate.
+  - `scripts/bench-slice.sh` before (at `git merge-base main HEAD`) and after: `cat` 100 MB throughput within 10% (standards §3); record both numbers.
+  - `scripts/perf-latency.sh` with `LATENCY_TARGET` set to the client preset and `REFRESH_HZ` set to the monitor's rate: record the result, or write NOT MEASURED if no graphical session is available.
+  - Idle CPU of the server with one detached shell and with one idle `claude`, over 60 s (`pidstat`): record both.
+- [ ] **Step 3: ADR.** Context: spec §7.4 and the research findings. Decision:
+  - message-shaped `AgentAdapter`/`AgentMonitor` in core; adapters do no I/O;
+  - one agent host thread;
+  - OSC 7501 answered in band;
+  - transcript first, hooks per process for profiles;
+  - global writes only after Add, with a backup and an atomic write;
+  - the hook transport (D3);
+  - `serde_json` in `jetty-agents` (D9).
+
+  Alternatives: adapters doing their own I/O; inotify via `notify`; the in-band `terminalSequence` transport. Consequences: a WASM shim implements the two traits; the host grants file capabilities.
+- [ ] **Step 4: Issues** (`gh issue create -R ben-page/jetty`, label `feature` or `bug`, milestone as fitting), one per deferral:
+  - RIS should clear OSC 7501 records (the scanner's fast path doesn't see `ESC c`);
+  - subagent commands in the panel (D7);
+  - other tool calls in the panel (spec §7.5 "later setting");
+  - a UI to remove Jetty's global hooks;
+  - the Windows hook command (D12 uses `sh`);
+  - live reload of `[status]` in the server (if no plan provides it);
+  - other agents' adapters, once their OSC 7501 support is verified.
+
+  Then comment on #15 with the landed sha.
+- [ ] **Step 5: Ledger and commit.** Append `## Ledger` (rulings, each with its reason and cost if wrong; Task 0 findings; gate numbers). Commit `docs: agent subsystem ADR, standards and ledger`.
+
+## Self-review notes (author)
+
+- Spec coverage:
+  - §7.4 status engine: Tasks 1, 3, 6.
+  - States on tabs: Tasks 6, 10.
+  - Adapter interface: Task 2.
+  - Generic + Claude adapters: Task 7.
+  - Title, session id, transcript feed: Tasks 7, 9.
+  - Per-process hooks: Tasks 7, 9 (needs profiles).
+  - Consent: Tasks 8, 12.
+  - Detection by profile/process: Tasks 7, 8.
+  - §7.5 panel (side/width, toggles, pass/fail, duration, running, auto-scroll, expand): Task 11.
+  - §7.9 settings: Tasks 6, 11.
+  - §5.2 loudness: Tasks 1, 6.
+  - Resume command: Task 7 (used in v2).
+  - Overview/tray/notifications: deliberately absent; status is exposed in `WorkspaceView.terminals`.
+- OSC 133/633 parsing is the shell-integration plan's. This plan's `CommandPhase` is its only dependency on it.
