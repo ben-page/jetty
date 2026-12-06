@@ -1,6 +1,7 @@
 //! Drawing: the menu bar, the "server stopped" banner, the tab bar, notices,
 //! and the panes (geometry, resizes, grid preparation, paint callbacks,
-//! separators and the focus border).
+//! separators and the focus border). The scratch terminal is drawn last, over
+//! them (see `scratch`).
 
 use egui::{
     Color32, CornerRadius, EventFilter, Frame, Id, Margin, Sense, Stroke, StrokeKind, Ui, pos2,
@@ -13,13 +14,11 @@ use jetty_render::pipeline::{RenderResources, TermCallback};
 
 use super::{ClientApp, Link, NOTICE_TIME};
 use crate::conn::ConnState;
-use crate::menus::{Command, MenuContext, menu_bar, pane_menu};
-use crate::panes::{GRAB, separators};
+use crate::menus::{Command, MenuContext, menu_bar, pane_menu, scratch_menu};
+use crate::panes::{GRAB, PANE_PAD, separators};
 use crate::tabs::tab_bar;
 use crate::term_view::{grid_fit_delta, sel_range};
 
-/// Space between a pane's edge and its grid, in points.
-const PANE_PAD: f32 = 4.0;
 /// Window resizes tried for `--grid` before giving up.
 const MAX_FIT_ATTEMPTS: u8 = 5;
 
@@ -44,7 +43,7 @@ fn banner(link: &Link) -> Option<(String, bool)> {
     }
 }
 
-fn color(c: Rgb) -> Color32 {
+pub(super) fn color(c: Rgb) -> Color32 {
     Color32::from_rgb(c.0, c.1, c.2)
 }
 
@@ -55,6 +54,7 @@ impl ClientApp {
         egui::Panel::top("jetty-menu").show(ui, |ui| {
             let cx = MenuContext {
                 focused: self.focused,
+                key_target: self.key_target(),
                 closed: &self.closed,
                 tab_style: self.tab_style,
                 has_selection: self.selection.is_some(),
@@ -159,7 +159,7 @@ impl ClientApp {
                 }
             }
         }
-        for (term, inner, _) in &self.geom.panes {
+        for (term, inner, _) in self.geom.tab_panes() {
             if self.terms.contains_key(term) {
                 ui.painter().add(egui_wgpu::Callback::new_paint_callback(
                     *inner,
@@ -168,6 +168,7 @@ impl ClientApp {
             }
         }
         self.draw_lines(ui);
+        self.draw_scratch(ui);
         if let Some(c) = picked {
             self.run(c);
         }
@@ -224,7 +225,7 @@ impl ClientApp {
     /// The chrome (menu bar, tab bar, padding) needs no arithmetic here: the
     /// pane's measured size tells how far off the window is.
     fn fit_grid(&mut self) {
-        let [(_, inner, _)] = self.geom.panes.as_slice() else {
+        let [(_, inner, _)] = self.geom.tab_panes() else {
             return;
         };
         let Some(fit) = &mut self.grid_fit else {
@@ -258,8 +259,14 @@ impl ClientApp {
         }
     }
 
-    /// Recomputes pane and separator rectangles for `area`.
+    /// Recomputes pane, separator and scratch terminal rectangles for `area`.
     fn layout_geometry(&mut self, area: egui::Rect) {
+        self.layout_tab(area);
+        self.layout_scratch();
+    }
+
+    /// The active tab's pane and separator rectangles.
+    fn layout_tab(&mut self, area: egui::Rect) {
         let g = &mut self.geom;
         g.area = area;
         g.panes.clear();
@@ -274,15 +281,9 @@ impl ClientApp {
             w: area.width(),
             h: area.height(),
         };
-        let ppp = self.ppp;
-        let snap = |v: f32| (v * ppp).round() / ppp;
         for (t, r) in layout.rects(core) {
             let outer = egui::Rect::from_min_size(pos2(r.x, r.y), vec2(r.w, r.h));
-            let pad = outer.shrink(PANE_PAD);
-            let min = pos2(snap(pad.min.x), snap(pad.min.y));
-            let max = pos2(snap(pad.max.x).max(min.x), snap(pad.max.y).max(min.y));
-            g.panes
-                .push((t.into(), egui::Rect::from_min_max(min, max), outer));
+            g.panes.push((t.into(), grid_rect(outer, self.ppp), outer));
         }
         if let Some(ws) = &self.ws {
             let active = usize::try_from(ws.active_tab).unwrap_or(usize::MAX);
@@ -293,10 +294,12 @@ impl ClientApp {
     }
 
     /// Sends resizes for panes whose grid size changed and attaches the pane
-    /// menus. Returns a command picked from a pane menu.
+    /// menus (the scratch terminal's last, so it is on top). Returns a
+    /// command picked from a menu.
     fn pane_widgets(&mut self, ui: &mut Ui) -> Option<Command> {
         let mut picked = None;
         let shift = ui.input(|i| i.modifiers.shift);
+        let scratch = self.geom.scratch_pane().map(|(t, _, _)| *t);
         for i in 0..self.geom.panes.len() {
             let (term, inner, outer) = self.geom.panes[i];
             let px = jetty_core::Rect {
@@ -317,8 +320,13 @@ impl ClientApp {
             if !reporting || shift || resp.context_menu_opened() {
                 let has_selection = self.selection.is_some();
                 resp.context_menu(|ui| {
-                    if let Some(c) = pane_menu(ui, term, has_selection) {
-                        picked = Some(c);
+                    let c = if scratch == Some(term) {
+                        scratch_menu(ui, term, has_selection)
+                    } else {
+                        pane_menu(ui, term, has_selection)
+                    };
+                    if c.is_some() {
+                        picked = c;
                     }
                 });
             }
@@ -337,7 +345,8 @@ impl ClientApp {
         }
     }
 
-    /// The 1 px separators and the focused pane's border.
+    /// The 1 px separators and the focused pane's border (none while the
+    /// scratch terminal has the keyboard).
     fn draw_lines(&self, ui: &Ui) {
         let painter = ui.painter();
         let line = Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color);
@@ -354,12 +363,10 @@ impl ClientApp {
             };
             painter.line_segment([a, b], line);
         }
-        if self.geom.panes.len() > 1
-            && let Some((_, _, outer)) = self
-                .geom
-                .panes
-                .iter()
-                .find(|(t, _, _)| Some(*t) == self.focused)
+        let panes = self.geom.tab_panes();
+        let keys = self.key_target();
+        if panes.len() > 1
+            && let Some((_, _, outer)) = panes.iter().find(|(t, _, _)| Some(*t) == keys)
         {
             let accent = ui.visuals().selection.bg_fill.gamma_multiply(0.8);
             painter.rect_stroke(
@@ -370,4 +377,14 @@ impl ClientApp {
             );
         }
     }
+}
+
+/// The grid rect of a pane whose whole rect is `outer`: inset by the pane
+/// padding and snapped to physical pixels.
+pub(super) fn grid_rect(outer: egui::Rect, ppp: f32) -> egui::Rect {
+    let snap = |v: f32| (v * ppp).round() / ppp;
+    let pad = outer.shrink(PANE_PAD);
+    let min = pos2(snap(pad.min.x), snap(pad.min.y));
+    let max = pos2(snap(pad.max.x).max(min.x), snap(pad.max.y).max(min.y));
+    egui::Rect::from_min_max(min, max)
 }

@@ -1,5 +1,5 @@
-//! The menu bar (File, Edit, View) and the right-click menus of tabs and
-//! panes (spec §6.3). Menus only report the [`Command`] the user picked; the
+//! The menu bar (File, Edit, View) and the right-click menus of tabs, panes
+//! and the scratch terminal (spec §6.3). Menus only report the [`Command`] the user picked; the
 //! app carries it out.
 
 use egui::{Button, Ui};
@@ -52,12 +52,20 @@ pub enum Command {
     RenameTab(usize),
     /// Open the command palette.
     OpenPalette,
+    /// Show or hide the scratch terminal.
+    ToggleScratch,
+    /// Turn the scratch terminal into a tab.
+    PromoteScratch,
 }
 
 /// What the menus need to know about the window.
 pub struct MenuContext<'a> {
-    /// The focused terminal, if any.
+    /// The focused pane, if any (what splits act on).
     pub focused: Option<TerminalId>,
+    /// The terminal the keyboard drives: the scratch terminal when it has
+    /// focus, else the focused pane (what Close Pane, Paste and Select All
+    /// act on).
+    pub key_target: Option<TerminalId>,
     /// Recently closed sessions, newest first.
     pub closed: &'a [SessionView],
     /// The current tab style.
@@ -95,7 +103,7 @@ fn item(
 }
 
 fn file_menu(ui: &mut Ui, cx: &MenuContext<'_>, picked: &mut Option<Command>) {
-    let has_term = cx.focused.is_some();
+    let has_term = cx.key_target.is_some();
     if item(ui, "New Tab", Some(Action::NewTab), cx, true) {
         *picked = Some(Command::NewTab);
     }
@@ -118,7 +126,7 @@ fn file_menu(ui: &mut Ui, cx: &MenuContext<'_>, picked: &mut Option<Command>) {
         }
     });
     ui.separator();
-    if let Some(t) = cx.focused
+    if let Some(t) = cx.key_target
         && item(ui, "Close Pane", Some(Action::ClosePane), cx, has_term)
     {
         *picked = Some(Command::CloseTerminal(t));
@@ -135,7 +143,7 @@ fn edit_menu(ui: &mut Ui, cx: &MenuContext<'_>, picked: &mut Option<Command>) {
     if item(ui, "Copy", Some(Action::Copy), cx, cx.has_selection) {
         *picked = Some(Command::Copy);
     }
-    if let Some(t) = cx.focused {
+    if let Some(t) = cx.key_target {
         if item(ui, "Paste", Some(Action::Paste), cx, true) {
             *picked = Some(Command::Paste(t));
         }
@@ -154,6 +162,15 @@ fn view_menu(ui: &mut Ui, cx: &MenuContext<'_>, picked: &mut Option<Command>) {
         true,
     ) {
         *picked = Some(Command::OpenPalette);
+    }
+    if item(
+        ui,
+        "Scratch Terminal",
+        Some(Action::ToggleScratch),
+        cx,
+        true,
+    ) {
+        *picked = Some(Command::ToggleScratch);
     }
     ui.separator();
     if item(ui, "Font Bigger", Some(Action::FontBigger), cx, true) {
@@ -212,6 +229,25 @@ pub fn pane_menu(ui: &mut Ui, term: TerminalId, has_selection: bool) -> Option<C
     ui.separator();
     if ui.button("Close").clicked() {
         picked = Some(Command::CloseTerminal(term));
+    }
+    picked
+}
+
+/// The right-click menu of the scratch terminal.
+pub fn scratch_menu(ui: &mut Ui, term: TerminalId, has_selection: bool) -> Option<Command> {
+    let mut picked = None;
+    if ui.add_enabled(has_selection, Button::new("Copy")).clicked() {
+        picked = Some(Command::Copy);
+    }
+    if ui.button("Paste").clicked() {
+        picked = Some(Command::Paste(term));
+    }
+    ui.separator();
+    if ui.button("Promote to Tab").clicked() {
+        picked = Some(Command::PromoteScratch);
+    }
+    if ui.button("Hide").clicked() {
+        picked = Some(Command::ToggleScratch);
     }
     picked
 }

@@ -1,0 +1,157 @@
+//! The drop-down scratch terminal in the window: its place in the pane
+//! geometry, which terminal the keyboard drives, click focus, drawing (an
+//! opaque fill, the grid, the bottom edge), dragging the bottom edge to
+//! resize it, and saving the new height off the UI thread.
+
+use std::sync::Arc;
+use std::thread;
+
+use egui::{CornerRadius, Pos2, Rect, Stroke, Ui, pos2};
+use jetty_protocol::{ScratchView, TerminalId};
+use jetty_render::pipeline::TermCallback;
+
+use super::ClientApp;
+use super::view::{color, grid_rect};
+use crate::scratch::{fraction_at, key_target, scratch_rect};
+
+/// Height of the bottom edge that resizes the scratch terminal, in points.
+const EDGE: f32 = 4.0;
+
+/// The bottom edge band of the scratch terminal's rect.
+fn edge_rect(scratch: Rect) -> Rect {
+    Rect::from_min_max(pos2(scratch.min.x, scratch.max.y - EDGE), scratch.max)
+}
+
+impl ClientApp {
+    /// The scratch terminal, if it is shown.
+    pub(super) fn shown_scratch(&self) -> Option<&ScratchView> {
+        self.ws.as_ref()?.scratch.as_ref().filter(|s| s.shown)
+    }
+
+    /// The terminal keystrokes go to: the scratch terminal while it is shown
+    /// and has the keyboard, else the focused pane.
+    pub(super) fn key_target(&self) -> Option<TerminalId> {
+        let scratch = self.ws.as_ref().and_then(|w| w.scratch.as_ref());
+        key_target(self.focused, scratch, self.scratch.focus)
+    }
+
+    /// Whether the shown scratch terminal has the keyboard.
+    pub(super) fn scratch_has_keys(&self) -> bool {
+        self.scratch.focus && self.shown_scratch().is_some()
+    }
+
+    /// Appends the shown scratch terminal to the geometry, over the top of
+    /// the pane area.
+    pub(super) fn layout_scratch(&mut self) {
+        self.geom.scratch = None;
+        let Some(term) = self.shown_scratch().map(|s| s.term) else {
+            return;
+        };
+        let cell_h_pt = self.cell_px.1 / self.ppp;
+        let outer = scratch_rect(self.geom.area, self.client_state.scratch_height, cell_h_pt);
+        self.geom
+            .panes
+            .push((term, grid_rect(outer, self.ppp), outer));
+        self.geom.scratch = Some(outer);
+    }
+
+    /// A click on `term` gives it the keyboard: the scratch terminal, or a
+    /// pane (which leaves the scratch shown).
+    pub(super) fn click_focus(&mut self, term: TerminalId) {
+        if self.shown_scratch().is_some_and(|s| s.term == term) {
+            self.scratch.focus = true;
+        } else {
+            self.scratch.focus = false;
+            self.focus(term);
+        }
+    }
+
+    /// Whether `pos` is on the scratch terminal's bottom edge.
+    pub(super) fn on_scratch_edge(&self, pos: Pos2) -> bool {
+        self.geom
+            .scratch
+            .is_some_and(|r| edge_rect(r).contains(pos))
+    }
+
+    /// Starts a drag of the bottom edge if `pos` is on it.
+    pub(super) fn start_edge_drag(&mut self, pos: Pos2) -> bool {
+        if !self.on_scratch_edge(pos) {
+            return false;
+        }
+        self.scratch.edge_drag = Some(self.client_state.scratch_height);
+        true
+    }
+
+    /// Follows an edge drag: the height changes live. Returns whether a drag
+    /// is in progress.
+    pub(super) fn drag_edge(&mut self, pos: Pos2) -> bool {
+        if self.scratch.edge_drag.is_none() {
+            return false;
+        }
+        let fraction = fraction_at(self.geom.area, pos.y);
+        if self.shown_scratch().is_some()
+            && (fraction - self.client_state.scratch_height).abs() > f32::EPSILON
+        {
+            self.client_state = self.client_state.with_scratch_height(fraction);
+            self.geom.valid = false;
+        }
+        true
+    }
+
+    /// Ends an edge drag; if the height changed, saves it.
+    pub(super) fn end_edge_drag(&mut self) {
+        if let Some(start) = self.scratch.edge_drag.take()
+            && (start - self.client_state.scratch_height).abs() > f32::EPSILON
+        {
+            self.save_client_state();
+        }
+    }
+
+    /// Saves the client state on a short-lived thread (the UI never touches
+    /// the filesystem or waits on it).
+    fn save_client_state(&self) {
+        let store = Arc::clone(&self.client_state_store);
+        let state = self.client_state;
+        let spawned = thread::Builder::new()
+            .name("jetty-save-state".into())
+            .spawn(move || {
+                if let Err(e) = store.save(&state) {
+                    tracing::warn!(error = %e, "could not save the scratch terminal height");
+                }
+            });
+        if let Err(e) = spawned {
+            tracing::warn!(error = %e, "could not save the scratch terminal height");
+        }
+    }
+
+    /// Draws the shown scratch terminal over the panes: an opaque fill, its
+    /// grid, and a line on its bottom edge (in the accent colour while it has
+    /// the keyboard).
+    pub(super) fn draw_scratch(&self, ui: &Ui) {
+        let Some(&(term, inner, outer)) = self.geom.scratch_pane() else {
+            return;
+        };
+        let painter = ui.painter();
+        painter.rect_filled(
+            outer,
+            CornerRadius::ZERO,
+            color(self.settings.colors.background),
+        );
+        if self.terms.contains_key(&term) {
+            painter.add(egui_wgpu::Callback::new_paint_callback(
+                inner,
+                TermCallback { term },
+            ));
+        }
+        let line = if self.scratch.focus {
+            ui.visuals().selection.bg_fill
+        } else {
+            ui.visuals().widgets.noninteractive.bg_stroke.color
+        };
+        painter.hline(
+            outer.x_range(),
+            outer.bottom() - 0.5,
+            Stroke::new(1.0, line),
+        );
+    }
+}

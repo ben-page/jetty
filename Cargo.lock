@@ -1608,6 +1608,8 @@ dependencies = [
  "eframe",
  "egui",
  "jetty-config",
+ "jetty-core",
+ "jetty-persist",
  "jetty-platform",
  "jetty-protocol",
  "jetty-ui",

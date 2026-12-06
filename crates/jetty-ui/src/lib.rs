@@ -4,8 +4,8 @@
 //! (`conn`), key and paste encoding (`input`), shortcut matching
 //! (`shortcuts`), input routing (`input_router`), the selection model
 //! (`selection`), the client's copy of each terminal's screen (`term_view`),
-//! tab rows (`tabs::tab_rows`), split separators (`panes`) and the window
-//! icon (`icon`).
+//! tab rows (`tabs::tab_rows`), split separators (`panes`), the window icon
+//! (`icon`) and the scratch terminal's geometry and keyboard target (`scratch`).
 //!
 //! On top of that, the egui chrome (`tabs`, `menus`) and the eframe app
 //! (`app::ClientApp`), which draws grids with `jetty-render`. Nothing here
@@ -20,6 +20,7 @@ pub mod input_router;
 pub mod menus;
 pub mod palette;
 pub mod panes;
+pub mod scratch;
 pub mod selection;
 pub mod shortcuts;
 pub mod tabs;

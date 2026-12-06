@@ -11,6 +11,7 @@ use jetty_protocol::{AttachTo, ClientMsg, LayoutNode, ServerMsg, TerminalId, Wor
 
 use super::{ClientApp, DEFAULT_HZ, Link, StartServer};
 use crate::conn::{Connection, SocketTransport, UiError, connect_or_start_server};
+use crate::scratch::scratch_focus_after;
 use crate::term_view::selection_survives;
 
 impl ClientApp {
@@ -54,6 +55,8 @@ impl ClientApp {
         self.sel_drag = None;
         self.reported = None;
         self.sep_drag = None;
+        self.scratch.edge_drag = None;
+        self.scratch.focus = false;
         self.ratios.clear();
         self.dialog = None;
         self.quitting = false;
@@ -106,19 +109,22 @@ impl ClientApp {
     }
 
     /// Takes a new workspace view: applies the window's ratio overrides,
-    /// forgets terminals that are gone, and follows the server's focus.
+    /// forgets terminals that are gone (a hidden scratch terminal is kept),
+    /// follows the server's focus, and gives the scratch terminal the
+    /// keyboard when it turns shown.
     fn set_workspace(&mut self, mut ws: WorkspaceView) {
         self.ratios.reconcile(ws.tabs.iter().map(|t| &t.layout));
         for tab in &mut ws.tabs {
             self.ratios.apply(&mut tab.layout);
         }
         let live = |t: TerminalId| {
-            ws.tabs.iter().any(|tab| {
-                tab.layout
-                    .nodes
-                    .iter()
-                    .any(|n| matches!(n, LayoutNode::Leaf(x) if *x == t))
-            })
+            ws.scratch.as_ref().is_some_and(|s| s.term == t)
+                || ws.tabs.iter().any(|tab| {
+                    tab.layout
+                        .nodes
+                        .iter()
+                        .any(|n| matches!(n, LayoutNode::Leaf(x) if *x == t))
+                })
         };
         let gone: Vec<TerminalId> = self.terms.keys().copied().filter(|t| !live(*t)).collect();
         for t in gone {
@@ -131,6 +137,8 @@ impl ClientApp {
             self.selection = None;
             self.sel_drag = None;
         }
+        let prev = self.ws.as_ref().and_then(|w| w.scratch.as_ref());
+        self.scratch.focus = scratch_focus_after(prev, ws.scratch.as_ref(), self.scratch.focus);
         let active = usize::try_from(ws.active_tab).unwrap_or(usize::MAX);
         let tab = ws.tabs.get(active);
         self.focused = tab.map(|t| t.focused);

@@ -19,10 +19,12 @@
 //!
 //! Submodules: `session` (connection lifecycle and server messages),
 //! `commands` (shortcuts, menu commands, dialogs), `pointer` (mouse, wheel,
-//! separator drags), `view` (chrome and panes).
+//! separator drags), `view` (chrome and panes), `scratch` (the drop-down
+//! scratch terminal).
 
 mod commands;
 mod pointer;
+mod scratch;
 mod session;
 mod view;
 
@@ -36,6 +38,7 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, unbounded};
 use egui::Event;
 use jetty_config::{Action, Chord, ConfigError, Settings, TabStyle, Watcher};
+use jetty_core::{ClientState, ClientStateStore};
 use jetty_protocol::{
     AttachTo, ClientMsg, ServerMsg, SessionView, TabId, TerminalId, WorkspaceView,
 };
@@ -81,6 +84,11 @@ pub struct AppOptions {
     /// Extra command palette entries, after the built-in actions. Empty
     /// unless the composition root registers some.
     pub palette_sources: Vec<Box<dyn PaletteSource>>,
+    /// Preferences remembered across launches (the scratch terminal's
+    /// height), loaded before the window opens.
+    pub client_state: ClientState,
+    /// Saves [`ClientState`] when it changes; called off the UI thread.
+    pub client_state_store: Arc<dyn ClientStateStore + Send + Sync>,
 }
 
 /// Window options the app relies on: the wgpu renderer, the app id and icon
@@ -166,15 +174,20 @@ struct RenderChanges {
     font: bool,
 }
 
-/// Pane geometry of the active tab, recomputed only when the layout or the
-/// window area changes.
+/// Pane geometry of the active tab and the shown scratch terminal,
+/// recomputed only when the layout, the window area, the scratch height or
+/// its visibility changes.
 struct Geometry {
     /// The area the layout fills.
     area: egui::Rect,
-    /// `(terminal, grid rect snapped to pixels, whole pane rect)`.
+    /// `(terminal, grid rect snapped to pixels, whole pane rect)`: the active
+    /// tab's panes, then the scratch terminal last while it is shown (so it
+    /// is resized, prepared and painted like a pane, and is the topmost).
     panes: Vec<(TerminalId, egui::Rect, egui::Rect)>,
     /// Split separators.
     seps: Vec<Separator>,
+    /// The shown scratch terminal's whole rect.
+    scratch: Option<egui::Rect>,
     valid: bool,
 }
 
@@ -184,8 +197,25 @@ impl Default for Geometry {
             area: egui::Rect::NOTHING,
             panes: Vec::new(),
             seps: Vec::new(),
+            scratch: None,
             valid: false,
         }
+    }
+}
+
+impl Geometry {
+    /// The active tab's panes, without the scratch terminal.
+    fn tab_panes(&self) -> &[(TerminalId, egui::Rect, egui::Rect)] {
+        let n = self
+            .panes
+            .len()
+            .saturating_sub(usize::from(self.scratch.is_some()));
+        &self.panes[..n]
+    }
+
+    /// The shown scratch terminal's entry in `panes`.
+    fn scratch_pane(&self) -> Option<&(TerminalId, egui::Rect, egui::Rect)> {
+        self.scratch.and_then(|_| self.panes.last())
     }
 }
 
@@ -197,6 +227,16 @@ struct SepDrag {
     tab: TabId,
     /// The last ratio dragged to (`None` until the pointer moves).
     ratio: Option<f32>,
+}
+
+/// The window's side of the scratch terminal.
+#[derive(Default)]
+struct ScratchUi {
+    /// Whether the shown scratch terminal has the keyboard (see
+    /// [`crate::scratch::key_target`]).
+    focus: bool,
+    /// The height when a drag of the bottom edge started.
+    edge_drag: Option<f32>,
 }
 
 /// A mouse button held down and reported to a terminal.
@@ -271,6 +311,9 @@ pub struct ClientApp {
     last_report_cell: Option<(u16, u16)>,
     wheel: WheelAccum,
     sep_drag: Option<SepDrag>,
+    scratch: ScratchUi,
+    client_state: ClientState,
+    client_state_store: Arc<dyn ClientStateStore + Send + Sync>,
     pending_paste: Option<TerminalId>,
     pending_copy: bool,
 
@@ -360,6 +403,9 @@ impl ClientApp {
             last_report_cell: None,
             wheel: WheelAccum::default(),
             sep_drag: None,
+            scratch: ScratchUi::default(),
+            client_state: opts.client_state,
+            client_state_store: opts.client_state_store,
             pending_paste: None,
             pending_copy: false,
             dialog: None,

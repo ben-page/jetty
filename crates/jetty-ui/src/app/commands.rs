@@ -19,8 +19,9 @@ const FONT_MIN: f32 = 4.0;
 const FONT_MAX: f32 = 200.0;
 
 impl ClientApp {
-    /// Routes this frame's keyboard events to shortcuts or the focused
-    /// terminal. Nothing goes to the terminal while a dialog is open.
+    /// Routes this frame's keyboard events to shortcuts or the terminal the
+    /// keyboard drives (the scratch terminal when it has focus). Nothing goes
+    /// to the terminal while a dialog is open.
     pub(super) fn handle_keys(&mut self) {
         self.events.clear();
         let events = &mut self.events;
@@ -30,7 +31,7 @@ impl ClientApp {
             return;
         }
         let modes = self
-            .focused
+            .key_target()
             .and_then(|t| self.terms.get(&t))
             .map_or_default(|v| v.modes);
         let events = std::mem::take(&mut self.events);
@@ -68,10 +69,12 @@ impl ClientApp {
         }
     }
 
-    /// Sends typed bytes to the focused terminal, returning it to the live
+    /// Sends typed bytes to the keyboard's terminal, returning it to the live
     /// screen first if it was scrolled back.
     fn type_bytes(&mut self, bytes: Vec<u8>) {
-        let Some(term) = self.focused else { return };
+        let Some(term) = self.key_target() else {
+            return;
+        };
         if self.terms.get(&term).is_some_and(|v| v.display_offset > 0) {
             self.scroll(term, None);
         }
@@ -99,12 +102,15 @@ impl ClientApp {
         }
     }
 
-    /// Carries out a shortcut.
+    /// Carries out a shortcut. Splits act on the focused pane; closing,
+    /// pasting, selecting and scrolling act on the keyboard's terminal (the
+    /// scratch terminal when it has focus).
     pub(super) fn run_action(&mut self, action: Action) {
         let focused = self.focused;
+        let keys = self.key_target();
         let cmd = match action {
             Action::NewTab => Some(Command::NewTab),
-            Action::ClosePane => focused.map(Command::CloseTerminal),
+            Action::ClosePane => keys.map(Command::CloseTerminal),
             Action::SplitRight => focused.map(|t| Command::Split(t, SplitDir::Right)),
             Action::SplitDown => focused.map(|t| Command::Split(t, SplitDir::Down)),
             Action::FocusLeft => return self.move_focus(FocusDir::Left),
@@ -114,14 +120,16 @@ impl ClientApp {
             Action::NextTab => return self.cycle_tab(true),
             Action::PrevTab => return self.cycle_tab(false),
             Action::Copy => Some(Command::Copy),
-            Action::Paste => focused.map(Command::Paste),
-            Action::SelectAll => focused.map(Command::SelectAll),
+            Action::Paste => keys.map(Command::Paste),
+            Action::SelectAll => keys.map(Command::SelectAll),
             Action::ScrollPageUp => return self.scroll_page(true),
             Action::ScrollPageDown => return self.scroll_page(false),
             Action::FontBigger => Some(Command::FontBigger),
             Action::FontSmaller => Some(Command::FontSmaller),
             Action::FontReset => Some(Command::FontReset),
             Action::CommandPalette => Some(Command::OpenPalette),
+            Action::ToggleScratch => Some(Command::ToggleScratch),
+            Action::PromoteScratch => Some(Command::PromoteScratch),
             Action::CloseWindow => Some(Command::CloseWindow),
             Action::QuitAll => Some(Command::QuitAll),
             _ => None,
@@ -131,7 +139,12 @@ impl ClientApp {
         }
     }
 
+    /// Moves pane focus; does nothing while the scratch terminal has the
+    /// keyboard.
     fn move_focus(&mut self, dir: FocusDir) {
+        if self.scratch_has_keys() {
+            return;
+        }
         let (Some(layout), Some(from)) = (&self.active_layout, self.focused) else {
             return;
         };
@@ -171,7 +184,9 @@ impl ClientApp {
     }
 
     fn scroll_page(&mut self, up: bool) {
-        let Some(term) = self.focused else { return };
+        let Some(term) = self.key_target() else {
+            return;
+        };
         let rows = self
             .terms
             .get(&term)
@@ -220,6 +235,12 @@ impl ClientApp {
             // ends detached workspaces too.
             Command::QuitAll => self.dialog = Some(quit_all_dialog()),
             Command::OpenPalette => self.open_palette(),
+            Command::ToggleScratch => self.send(ClientMsg::ToggleScratch),
+            Command::PromoteScratch => {
+                if self.ws.as_ref().is_some_and(|w| w.scratch.is_some()) {
+                    self.send(ClientMsg::PromoteScratch);
+                }
+            }
             Command::Copy => self.copy(),
             Command::Paste(term) => {
                 self.pending_paste = Some(term);

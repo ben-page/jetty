@@ -1,7 +1,8 @@
 //! `jetty`: the composition root of the Jetty client window.
 //!
-//! It loads the settings, decides how to start the server when none is
-//! running, and opens a [`ClientApp`] window. The window attaches to the most
+//! It loads the settings and the remembered client state (the scratch
+//! terminal's height), decides how to start the server when none is running,
+//! and opens a [`ClientApp`] window. The window attaches to the most
 //! recently detached workspace, or a new one.
 //!
 //! Debugging and GUI-check options:
@@ -30,6 +31,8 @@ use std::time::Duration;
 
 use anyhow::{Context, anyhow, bail};
 use jetty_config::Action;
+use jetty_core::{ClientState, ClientStateStore};
+use jetty_persist::JsonClientStateStore;
 use jetty_protocol::AttachTo;
 use jetty_ui::{AppOptions, ClientApp, Screenshot, StartServer, native_options};
 
@@ -166,6 +169,11 @@ fn main() -> anyhow::Result<ExitCode> {
         tracing::warn!(error = %e, "could not load settings; using defaults");
         jetty_config::Settings::default()
     });
+    let client_state_store = Arc::new(JsonClientStateStore::new(&jetty_platform::state_dir()));
+    let client_state = client_state_store.load().unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "could not load the client state; using defaults");
+        ClientState::default()
+    });
     let foreground = args.foreground_server;
     let start_server: StartServer = Arc::new(move || start_server(foreground));
     let screenshot = args.screenshot.map(|(path, after)| Screenshot {
@@ -184,6 +192,8 @@ fn main() -> anyhow::Result<ExitCode> {
         grid: args.grid,
         attach: args.attach,
         palette_sources: Vec::new(),
+        client_state,
+        client_state_store,
     };
     eframe::run_native(
         "jetty",
