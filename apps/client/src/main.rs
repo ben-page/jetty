@@ -6,7 +6,10 @@
 //! recently detached workspace, or a new one. When the server asks for
 //! another window (Move Tab to New Window, a tab dropped outside every
 //! window), this executable starts itself again with the hidden option
-//! `--attach-workspace ID`: one process per window.
+//! `--attach-workspace ID`; New Window starts it with the hidden
+//! `--new-workspace [--cwd-from TERMINAL]` (a new workspace whose tab starts
+//! in that terminal's folder). One process per window; the two options
+//! exclude each other.
 //!
 //! Debugging and GUI-check options:
 //! - `--foreground-server`: if no server is running, start
@@ -39,7 +42,8 @@ use jetty_core::{ClientState, ClientStateStore};
 use jetty_persist::JsonClientStateStore;
 use jetty_protocol::AttachTo;
 use jetty_ui::{
-    AppOptions, ClientApp, OpenWindow, Screenshot, StartServer, WindowLaunch, native_options,
+    AppOptions, ClientApp, OpenWindow, Screenshot, StartServer, WindowLaunch, WindowTarget,
+    native_options,
 };
 
 const USAGE: &str =
@@ -69,8 +73,23 @@ fn parse_grid(s: &str) -> anyhow::Result<(u16, u16)> {
     Ok((cols, rows))
 }
 
+/// Parses a nonzero id given after `flag`.
+fn parse_id(flag: &str, what: &str, value: Option<String>) -> anyhow::Result<u64> {
+    let id: u64 = value
+        .with_context(|| format!("{flag} needs {what}"))?
+        .parse()
+        .with_context(|| format!("{flag} {what} must be a number"))?;
+    if id == 0 {
+        bail!("{flag} {what} must not be 0");
+    }
+    Ok(id)
+}
+
 fn parse_args(mut it: impl Iterator<Item = String>) -> anyhow::Result<Args> {
     let mut args = Args::default();
+    let mut attach_workspace = None;
+    let mut new_workspace = false;
+    let mut cwd_from = None;
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--foreground-server" => args.foreground_server = true,
@@ -92,16 +111,10 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> anyhow::Result<Args> {
                 args.grid = Some(parse_grid(&spec)?);
             }
             "--attach-workspace" => {
-                let id: u64 = it
-                    .next()
-                    .context("--attach-workspace needs ID")?
-                    .parse()
-                    .context("--attach-workspace ID must be a number")?;
-                if id == 0 {
-                    bail!("--attach-workspace ID must not be 0");
-                }
-                args.attach = AttachTo::Workspace(id.into());
+                attach_workspace = Some(parse_id(&arg, "ID", it.next())?);
             }
+            "--new-workspace" => new_workspace = true,
+            "--cwd-from" => cwd_from = Some(parse_id(&arg, "TERMINAL", it.next())?),
             "-h" | "--help" => {
                 println!("{USAGE}");
                 std::process::exit(0);
@@ -109,6 +122,15 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> anyhow::Result<Args> {
             other => bail!("unknown argument {other:?}\n{USAGE}"),
         }
     }
+    args.attach = match (attach_workspace, new_workspace, cwd_from) {
+        (Some(_), true, _) => bail!("--attach-workspace and --new-workspace exclude each other"),
+        (_, false, Some(_)) => bail!("--cwd-from needs --new-workspace"),
+        (Some(id), false, None) => AttachTo::Workspace(id.into()),
+        (None, true, cwd_from) => AttachTo::NewWorkspace {
+            cwd_from: cwd_from.map(Into::into),
+        },
+        (None, false, None) => AttachTo::Default,
+    };
     Ok(args)
 }
 
@@ -156,17 +178,27 @@ fn start_server(foreground: bool) -> io::Result<()> {
     }
 }
 
-/// The command that opens a window on `launch`'s workspace: this
-/// executable with `--attach-workspace`, stdin closed, and the activation
-/// token (Wayland's `XDG_ACTIVATION_TOKEN`, X11's `DESKTOP_STARTUP_ID`) so
-/// the new window gets focus. With no token both are removed, so the child
+/// The command that opens a window on `launch`'s target: this executable
+/// with `--attach-workspace ID` (a detached workspace) or `--new-workspace`
+/// and, if known, `--cwd-from TERMINAL` (New Window), stdin closed, and the
+/// activation token (Wayland's `XDG_ACTIVATION_TOKEN`, X11's
+/// `DESKTOP_STARTUP_ID`) so the new window gets focus. With no token both are removed, so the child
 /// never reuses one this process was started with.
 fn window_command(exe: &Path, launch: &WindowLaunch) -> Command {
     const TOKEN_VARS: [&str; 2] = ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"];
     let mut cmd = Command::new(exe);
-    cmd.arg("--attach-workspace")
-        .arg(launch.workspace.0.to_string())
-        .stdin(Stdio::null());
+    match launch.target {
+        WindowTarget::Workspace(ws) => {
+            cmd.arg("--attach-workspace").arg(ws.0.to_string());
+        }
+        WindowTarget::NewWorkspace { cwd_from } => {
+            cmd.arg("--new-workspace");
+            if let Some(t) = cwd_from {
+                cmd.arg("--cwd-from").arg(t.0.to_string());
+            }
+        }
+    }
+    cmd.stdin(Stdio::null());
     for var in TOKEN_VARS {
         match &launch.activation_token {
             Some(token) => cmd.env(var, token),
@@ -176,7 +208,7 @@ fn window_command(exe: &Path, launch: &WindowLaunch) -> Command {
     cmd
 }
 
-/// Opens a window on `launch`'s workspace as a new client process. A
+/// Opens a window on `launch`'s target as a new client process. A
 /// detached thread waits for the child, so it never lingers as a zombie.
 fn open_window(launch: &WindowLaunch) -> io::Result<()> {
     let exe = std::env::current_exe()?;
@@ -301,6 +333,47 @@ mod tests {
         assert!(parse(&["--attach-workspace"]).is_err());
     }
 
+    #[test]
+    fn parses_new_workspace() {
+        assert_eq!(
+            parse(&["--new-workspace"]).unwrap().attach,
+            AttachTo::NewWorkspace { cwd_from: None }
+        );
+        assert_eq!(
+            parse(&["--new-workspace", "--cwd-from", "9"])
+                .unwrap()
+                .attach,
+            AttachTo::NewWorkspace {
+                cwd_from: Some(9.into())
+            }
+        );
+        assert_eq!(
+            parse(&["--cwd-from", "9", "--new-workspace"])
+                .unwrap()
+                .attach,
+            AttachTo::NewWorkspace {
+                cwd_from: Some(9.into())
+            }
+        );
+        for bad in ["0", "x", "-1", ""] {
+            assert!(
+                parse(&["--new-workspace", "--cwd-from", bad]).is_err(),
+                "{bad:?}"
+            );
+        }
+        assert!(parse(&["--new-workspace", "--cwd-from"]).is_err());
+        assert!(
+            parse(&["--cwd-from", "9"]).is_err(),
+            "needs --new-workspace"
+        );
+        for both in [
+            &["--new-workspace", "--attach-workspace", "7"][..],
+            &["--attach-workspace", "7", "--new-workspace"][..],
+        ] {
+            assert!(parse(both).is_err(), "{both:?}");
+        }
+    }
+
     /// The command's environment changes, as `(name, value)`; `None`
     /// removes the variable.
     fn env_changes(cmd: &Command) -> Vec<(String, Option<String>)> {
@@ -323,7 +396,7 @@ mod tests {
         let cmd = window_command(
             exe,
             &WindowLaunch {
-                workspace: 7.into(),
+                target: WindowTarget::Workspace(7.into()),
                 activation_token: Some("tok-1".into()),
             },
         );
@@ -351,7 +424,7 @@ mod tests {
         let cmd = window_command(
             Path::new("jetty"),
             &WindowLaunch {
-                workspace: 2.into(),
+                target: WindowTarget::Workspace(2.into()),
                 activation_token: None,
             },
         );
@@ -361,6 +434,41 @@ mod tests {
                 ("DESKTOP_STARTUP_ID".to_owned(), None),
                 ("XDG_ACTIVATION_TOKEN".to_owned(), None),
             ]
+        );
+    }
+
+    #[test]
+    fn window_command_for_a_new_workspace_passes_the_folder_terminal() {
+        let launch = |cwd_from| WindowLaunch {
+            target: WindowTarget::NewWorkspace { cwd_from },
+            activation_token: Some("tok-2".into()),
+        };
+        let args_of = |l: &WindowLaunch| -> Vec<String> {
+            window_command(Path::new("jetty"), l)
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        };
+        let with = launch(Some(9.into()));
+        assert_eq!(args_of(&with), ["--new-workspace", "--cwd-from", "9"]);
+        assert_eq!(
+            parse_args(args_of(&with).into_iter()).unwrap().attach,
+            AttachTo::NewWorkspace {
+                cwd_from: Some(9.into())
+            }
+        );
+        let without = launch(None);
+        assert_eq!(args_of(&without), ["--new-workspace"]);
+        assert_eq!(
+            parse_args(args_of(&without).into_iter()).unwrap().attach,
+            AttachTo::NewWorkspace { cwd_from: None }
+        );
+        let cmd = window_command(Path::new("jetty"), &with);
+        assert!(
+            env_changes(&cmd)
+                .iter()
+                .all(|(_, v)| v.as_deref() == Some("tok-2")),
+            "the token goes to the new window"
         );
     }
 

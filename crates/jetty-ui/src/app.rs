@@ -56,10 +56,24 @@ use crate::term_view::{ResizeTracker, TermView};
 /// Starts the server (in the background) so the client can connect.
 pub type StartServer = Arc<dyn Fn() -> io::Result<()> + Send + Sync>;
 
-/// Opens a window on `workspace` as a new client process.
+/// What a new window shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowTarget {
+    /// This detached workspace (Move Tab to New Window, a tab dropped
+    /// outside every window).
+    Workspace(WorkspaceId),
+    /// A new workspace with one tab started in `cwd_from`'s folder (New
+    /// Window); `None` or unknown: the default folder.
+    NewWorkspace {
+        /// The terminal whose folder the tab starts in.
+        cwd_from: Option<TerminalId>,
+    },
+}
+
+/// Opens a window as a new client process.
 pub struct WindowLaunch {
-    /// The workspace the new window attaches.
-    pub workspace: WorkspaceId,
+    /// What the new window shows.
+    pub target: WindowTarget,
     /// The windowing system's activation token, handed to the new process so
     /// the compositor gives its window focus; `None` if none arrived in time.
     pub activation_token: Option<String>,

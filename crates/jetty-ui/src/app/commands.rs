@@ -1,10 +1,12 @@
 //! Keyboard routing, shortcut actions, menu commands and the modal dialogs.
 
+use std::time::Instant;
+
 use egui::{Id, Key, Modal};
 use jetty_config::Action;
 use jetty_core::FocusDir;
 use jetty_protocol::{
-    ClientMsg, LayoutNode, MAX_TITLE, SplitDir, TabView, TerminalId, WorkspaceView,
+    ClientMsg, LayoutNode, MAX_TITLE, SplitDir, TabId, TabView, TerminalId, WorkspaceView,
 };
 
 use super::{ClientApp, Confirmed, Dialog};
@@ -116,6 +118,7 @@ impl ClientApp {
         let keys = self.key_target();
         let cmd = match action {
             Action::NewTab => Some(Command::NewTab),
+            Action::NewWindow => Some(Command::NewWindow),
             Action::ClosePane => keys.map(Command::CloseTerminal),
             Action::SplitRight => focused.map(|t| Command::Split(t, SplitDir::Right)),
             Action::SplitDown => focused.map(|t| Command::Split(t, SplitDir::Down)),
@@ -225,6 +228,13 @@ impl ClientApp {
             Command::NewTab => self.send(ClientMsg::NewTab {
                 cwd_from: self.focused,
             }),
+            // Like New Tab: the new window's tab starts in the focused
+            // pane's folder. Commands run in `ui`, after this frame's
+            // `logic`: the next frame asks for the activation token.
+            Command::NewWindow => {
+                self.windows.new_window(self.focused, Instant::now());
+                self.ctx.request_repaint();
+            }
             Command::Split(term, dir) => self.send(ClientMsg::Split { term, dir }),
             Command::CloseTerminal(term) => {
                 let ended = self.ws.as_ref().map_or_else(
@@ -260,11 +270,12 @@ impl ClientApp {
                 }
             }
             Command::MoveTabToNewWindow(i) => {
-                if let Some(ws) = &self.ws
-                    && ws.tabs.len() > 1
-                    && let Some(tab) = ws.tabs.get(i)
-                {
-                    self.send(ClientMsg::MoveTabToNewWindow { tab: tab.id });
+                match self.ws.as_ref().map(|ws| move_tab_outcome(ws, i)) {
+                    Some(MoveTabOutcome::Move(tab)) => {
+                        self.send(ClientMsg::MoveTabToNewWindow { tab });
+                    }
+                    Some(MoveTabOutcome::OnlyTab) => self.show_notice(ONLY_ONE_TAB),
+                    Some(MoveTabOutcome::Nothing) | None => {}
                 }
             }
             Command::Copy => self.copy(),
@@ -574,6 +585,30 @@ pub(super) fn close_question<'q>(
     }
 }
 
+/// Shown when Move Tab to New Window is asked of a window's only tab (the
+/// menus disable it; the shortcut and the palette reach it).
+pub(super) const ONLY_ONE_TAB: &str = "This window has only one tab.";
+
+/// What Move Tab to New Window does with the tab at an index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MoveTabOutcome {
+    /// Ask the server to move this tab.
+    Move(TabId),
+    /// The window has only this tab: say so.
+    OnlyTab,
+    /// No tab at that index.
+    Nothing,
+}
+
+/// What Move Tab to New Window does with tab `i` of `ws`.
+pub(super) fn move_tab_outcome(ws: &WorkspaceView, i: usize) -> MoveTabOutcome {
+    match ws.tabs.get(i) {
+        None => MoveTabOutcome::Nothing,
+        Some(_) if ws.tabs.len() < 2 => MoveTabOutcome::OnlyTab,
+        Some(tab) => MoveTabOutcome::Move(tab.id),
+    }
+}
+
 /// The terminal ids of a tab.
 pub(super) fn tab_terms(tab: &TabView) -> impl Iterator<Item = TerminalId> + '_ {
     tab.layout.nodes.iter().filter_map(|n| match n {
@@ -665,6 +700,19 @@ mod tests {
         // A busy scratch terminal the close leaves running asks nothing.
         let ended = tabs_close_ends(&ws(&[&[1], &[2]]), &|i| i == 0);
         assert_eq!(close_question(&ended, |x| x == t(99), own), None);
+    }
+
+    #[test]
+    fn moving_the_only_tab_to_a_new_window_shows_a_notice() {
+        assert_eq!(move_tab_outcome(&ws(&[&[1]]), 0), MoveTabOutcome::OnlyTab);
+        assert_eq!(ONLY_ONE_TAB, "This window has only one tab.");
+        let mut two = ws(&[&[1], &[2]]);
+        two.tabs[1].id = jetty_protocol::TabId::from(8);
+        assert_eq!(
+            move_tab_outcome(&two, 1),
+            MoveTabOutcome::Move(jetty_protocol::TabId::from(8))
+        );
+        assert_eq!(move_tab_outcome(&two, 5), MoveTabOutcome::Nothing);
     }
 
     #[test]

@@ -30,7 +30,7 @@ pub mod term_view;
 
 pub use app::{
     AppError, AppOptions, ClientApp, OpenWindow, Screenshot, StartServer, WindowLaunch,
-    native_options,
+    WindowTarget, native_options,
 };
 pub use conn::{
     ConnState, Connection, SocketTransport, Transport, UiError, connect_or_start_server,

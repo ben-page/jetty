@@ -11,6 +11,9 @@ use jetty_protocol::{SessionId, SessionView, SplitDir, TerminalId};
 pub enum Command {
     /// Open a tab (in the focused terminal's folder).
     NewTab,
+    /// Open a window on a new workspace (its tab in the focused terminal's
+    /// folder).
+    NewWindow,
     /// Split a terminal.
     Split(TerminalId, SplitDir),
     /// Close a terminal (asks first if a program is running in it).
@@ -56,8 +59,8 @@ pub enum Command {
     ToggleScratch,
     /// Turn the scratch terminal into a tab.
     PromoteScratch,
-    /// Move the tab at an index into a new window (only when the workspace
-    /// has more than one tab).
+    /// Move the tab at an index into a new window (with one tab, a notice
+    /// says so instead).
     MoveTabToNewWindow(usize),
 }
 
@@ -116,6 +119,9 @@ fn file_menu(ui: &mut Ui, cx: &MenuContext<'_>, picked: &mut Option<Command>) {
     let has_term = cx.key_target.is_some();
     if item(ui, "New Tab", Some(Action::NewTab), cx, true) {
         *picked = Some(Command::NewTab);
+    }
+    if item(ui, "New Window", Some(Action::NewWindow), cx, true) {
+        *picked = Some(Command::NewWindow);
     }
     if let Some(t) = cx.focused {
         if item(ui, "Split Right", Some(Action::SplitRight), cx, true) {

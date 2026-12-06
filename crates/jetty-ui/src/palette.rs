@@ -431,6 +431,10 @@ mod tests {
             Some("Ctrl+Shift+T")
         );
         assert_eq!(find(Action::ToggleScratch).shortcut.as_deref(), Some("F12"));
+        assert_eq!(
+            find(Action::NewWindow).shortcut.as_deref(),
+            Some("Ctrl+Shift+N")
+        );
         assert_eq!(find(Action::MoveTabToNewWindow).shortcut, None);
     }
 

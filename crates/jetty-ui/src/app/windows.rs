@@ -7,10 +7,10 @@
 use std::time::{Duration, Instant};
 
 use egui::{DragAndDrop, Rect};
-use jetty_protocol::{ClientMsg, TabId, WorkspaceId};
+use jetty_protocol::{ClientMsg, TabId, TerminalId, WorkspaceId};
 
 use super::commands::wire_index;
-use super::{ClientApp, OpenWindow, WindowLaunch};
+use super::{ClientApp, OpenWindow, WindowLaunch, WindowTarget};
 use crate::tab_drag::{DropOffers, Release, classify_release, insert_index};
 use crate::tabs::TabDrag;
 
@@ -33,29 +33,43 @@ pub(super) struct WindowsUi {
     pub(super) tab_rects: Vec<Rect>,
 }
 
+impl WindowsUi {
+    /// Queues a launch; the next `logic` pass asks for its activation token.
+    fn queue(&mut self, target: WindowTarget, now: Instant) {
+        self.launches.push(target, now);
+        self.token_requests += 1;
+    }
+
+    /// New Window: queues a window on a new workspace whose tab starts in
+    /// `cwd_from`'s folder.
+    pub(super) fn new_window(&mut self, cwd_from: Option<TerminalId>, now: Instant) {
+        self.queue(WindowTarget::NewWorkspace { cwd_from }, now);
+    }
+}
+
 /// Window launches waiting for an activation token, oldest first.
 #[derive(Default)]
 struct PendingLaunches {
-    /// `(workspace, queued at)`.
-    waiting: Vec<(WorkspaceId, Instant)>,
+    /// `(target, queued at)`.
+    waiting: Vec<(WindowTarget, Instant)>,
 }
 
 impl PendingLaunches {
-    fn push(&mut self, workspace: WorkspaceId, now: Instant) {
-        self.waiting.push((workspace, now));
+    fn push(&mut self, target: WindowTarget, now: Instant) {
+        self.waiting.push((target, now));
     }
 
     /// The next launch to run: the oldest, with `token` if one arrived, or
     /// without one once it has waited [`TOKEN_WAIT`]. A token with no launch
     /// waiting is dropped (tokens are single-use and expire).
     fn next(&mut self, token: Option<String>, now: Instant) -> Option<WindowLaunch> {
-        let &(workspace, queued) = self.waiting.first()?;
+        let &(target, queued) = self.waiting.first()?;
         if token.is_none() && now.saturating_duration_since(queued) < TOKEN_WAIT {
             return None;
         }
         self.waiting.remove(0);
         Some(WindowLaunch {
-            workspace,
+            target,
             activation_token: token,
         })
     }
@@ -67,15 +81,20 @@ impl PendingLaunches {
 
 /// Runs `open`; on failure returns the notice to show.
 fn launch(open: &OpenWindow, l: WindowLaunch) -> Option<String> {
-    let workspace = l.workspace;
+    let shows = l.target;
     match open(l) {
         Ok(()) => None,
         Err(e) => {
-            tracing::warn!(error = %e, ?workspace, "could not open a new window");
-            Some(format!(
-                "Could not open a new window: {e}. The tab is in a detached workspace; \
-                 launching Jetty opens it."
-            ))
+            tracing::warn!(error = %e, ?shows, "could not open a new window");
+            Some(match shows {
+                WindowTarget::Workspace(_) => format!(
+                    "Could not open a new window: {e}. The tab is in a detached workspace; \
+                     launching Jetty opens it."
+                ),
+                WindowTarget::NewWorkspace { .. } => {
+                    format!("Could not open a new window: {e}.")
+                }
+            })
         }
     }
 }
@@ -84,8 +103,8 @@ impl ClientApp {
     /// The server asked for a window on `workspace`: queue its launch; the
     /// next `logic` pass asks for an activation token.
     pub(super) fn queue_window(&mut self, workspace: WorkspaceId) {
-        self.windows.launches.push(workspace, Instant::now());
-        self.windows.token_requests += 1;
+        self.windows
+            .queue(WindowTarget::Workspace(workspace), Instant::now());
     }
 
     /// Another window dropped `tab` outside itself.
@@ -106,7 +125,7 @@ impl ClientApp {
         let now = Instant::now();
         while let Some(l) = self.windows.launches.next(token.take(), now) {
             tracing::debug!(
-                workspace = ?l.workspace,
+                shows = ?l.target,
                 token = l.activation_token.is_some(),
                 "opening a window"
             );
@@ -181,7 +200,7 @@ mod tests {
 
     fn launch_of(workspace: u64) -> WindowLaunch {
         WindowLaunch {
-            workspace: WorkspaceId::from(workspace),
+            target: WindowTarget::Workspace(WorkspaceId::from(workspace)),
             activation_token: None,
         }
     }
@@ -198,6 +217,31 @@ mod tests {
         );
         let working: OpenWindow = Arc::new(|_| Ok(()));
         assert_eq!(launch(&working, launch_of(3)), None);
+        // New Window moved no tab: the notice says only that it failed.
+        let fresh = WindowLaunch {
+            target: WindowTarget::NewWorkspace { cwd_from: None },
+            activation_token: None,
+        };
+        assert_eq!(
+            launch(&failing, fresh).as_deref(),
+            Some("Could not open a new window: no display.")
+        );
+    }
+
+    #[test]
+    fn new_window_queues_a_launch_on_a_new_workspace() {
+        let t = Instant::now();
+        let mut w = WindowsUi::default();
+        w.new_window(Some(TerminalId::from(4)), t);
+        assert_eq!(w.token_requests, 1, "asks for an activation token");
+        let l = w.launches.next(None, t + TOKEN_WAIT).expect("a launch");
+        assert_eq!(
+            l.target,
+            WindowTarget::NewWorkspace {
+                cwd_from: Some(TerminalId::from(4))
+            }
+        );
+        assert!(w.launches.is_empty());
     }
 
     #[test]
@@ -205,17 +249,18 @@ mod tests {
         let t = Instant::now();
         let ms = Duration::from_millis;
         let mut q = PendingLaunches::default();
-        q.push(WorkspaceId::from(1), t);
-        q.push(WorkspaceId::from(2), t);
-        let as_pair = |l: WindowLaunch| (l.workspace, l.activation_token);
+        let ws = |n: u64| WindowTarget::Workspace(WorkspaceId::from(n));
+        q.push(ws(1), t);
+        q.push(ws(2), t);
+        let as_pair = |l: WindowLaunch| (l.target, l.activation_token);
         assert!(q.next(None, t + ms(100)).is_none(), "still waiting");
         assert_eq!(
             q.next(Some("tok".into()), t + ms(120)).map(as_pair),
-            Some((WorkspaceId::from(1), Some("tok".to_owned())))
+            Some((ws(1), Some("tok".to_owned())))
         );
         assert_eq!(
             q.next(None, t + TOKEN_WAIT).map(as_pair),
-            Some((WorkspaceId::from(2), None))
+            Some((ws(2), None))
         );
         assert!(q.is_empty());
         assert!(q.next(Some("late".into()), t + TOKEN_WAIT).is_none());
