@@ -35,6 +35,9 @@ use crate::{PtyError, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};
 /// Most output drained after the child has exited (a background job may keep
 /// the PTY open and flooding).
 const EXIT_DRAIN_LIMIT: usize = 4 * BATCH;
+/// How long to wait for late output once the child has exited and the PTY
+/// reads empty: the kernel moves PTY data to the master asynchronously.
+const EXIT_RECHECK: Duration = Duration::from_millis(50);
 /// How long after SIGHUP a child may live before it is sent SIGKILL.
 const KILL_GRACE: Duration = Duration::from_secs(2);
 
@@ -309,6 +312,27 @@ fn write_loop(mut writer: Box<dyn Write + Send>, rx: &Receiver<WriterMsg>, pendi
     }
 }
 
+/// What the reader does once the child has been seen to exit.
+enum AfterExit {
+    /// Read another batch.
+    Drain,
+    /// Stop reading; the exit is reported.
+    Finish,
+}
+
+/// Decides whether to keep reading after the child exited. `recheck` waits
+/// briefly for late output and is asked only when the PTY reads empty.
+fn after_exit(pty_ready: bool, drained: usize, recheck: impl FnOnce() -> bool) -> AfterExit {
+    if drained >= EXIT_DRAIN_LIMIT {
+        return AfterExit::Finish;
+    }
+    if pty_ready || recheck() {
+        AfterExit::Drain
+    } else {
+        AfterExit::Finish
+    }
+}
+
 struct Reader {
     fd: File,
     pidfd: Arc<PidFd>,
@@ -324,7 +348,7 @@ impl Reader {
         // Pending synchronized-update deadline, read under the same lock that fed.
         let mut deadline: Option<Instant> = f.state.lock().sync_deadline();
         // Output still drained after the child has been seen to exit.
-        let mut after_exit = 0usize;
+        let mut drained = 0usize;
         loop {
             let timeout = deadline.map(|d| d.saturating_duration_since(Instant::now()));
             let ready = match poll_pty_and_child(&self.fd, &self.pidfd, timeout) {
@@ -343,12 +367,15 @@ impl Reader {
                 f.sink.damaged(f.id);
                 continue;
             }
-            if ready.child && (!ready.pty || after_exit >= EXIT_DRAIN_LIMIT) {
-                return;
+            if ready.child {
+                let recheck = || matches!(poll_readable(&self.fd, Some(EXIT_RECHECK)), Ok(true));
+                if matches!(after_exit(ready.pty, drained, recheck), AfterExit::Finish) {
+                    return;
+                }
             }
             let batch = f.batch(&mut PtySource(&self.fd), &mut buf, &mut events);
             if ready.child {
-                after_exit += batch.bytes;
+                drained += batch.bytes;
             }
             if batch.bytes > 0 {
                 deadline = batch.deadline;
@@ -357,5 +384,36 @@ impl Reader {
                 return;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exit_with_late_output_is_drained() {
+        assert!(matches!(after_exit(false, 0, || true), AfterExit::Drain));
+    }
+
+    #[test]
+    fn exit_without_output_finishes_after_recheck() {
+        let mut asked = false;
+        assert!(matches!(
+            after_exit(false, 0, || {
+                asked = true;
+                false
+            }),
+            AfterExit::Finish
+        ));
+        assert!(asked);
+    }
+
+    #[test]
+    fn drain_limit_wins_without_recheck() {
+        assert!(matches!(
+            after_exit(true, EXIT_DRAIN_LIMIT, || panic!("no recheck")),
+            AfterExit::Finish
+        ));
     }
 }
