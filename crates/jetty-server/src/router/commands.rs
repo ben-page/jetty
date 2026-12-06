@@ -1,5 +1,7 @@
 //! Client commands and terminal events, applied by the router.
 
+use std::panic::{self, AssertUnwindSafe};
+
 use jetty_core::{DEFAULT_TITLE, TerminalId, WindowId, WorkspaceId};
 use jetty_protocol::{ClientMsg, ServerMsg};
 use jetty_pty::TerminalIo;
@@ -15,6 +17,37 @@ impl Router {
             return None;
         }
         self.terms.get(&t).map(AsRef::as_ref)
+    }
+
+    /// Runs `f` on terminal `t` if client `w`'s workspace contains it, with
+    /// a panic in `f` contained: the terminal is killed (its reader then
+    /// reports it exited as usual) and every client gets a notice, so one
+    /// terminal's bug does not end the router thread and every session.
+    /// `None` when `t` is not `w`'s or `f` panicked. Takes `&mut self`
+    /// because the notice goes through `broadcast`.
+    fn guarded<R>(
+        &mut self,
+        window: WindowId,
+        term: TerminalId,
+        what: &'static str,
+        call: impl FnOnce(&dyn TerminalIo) -> R,
+    ) -> Option<R> {
+        let handle = self.owned(window, term)?;
+        // The emulator lock is a `parking_lot` mutex: it unlocks on unwind
+        // and does not poison, so the state stays usable for the kill.
+        if let Ok(r) = panic::catch_unwind(AssertUnwindSafe(|| call(handle))) {
+            return Some(r);
+        }
+        tracing::error!(
+            terminal = term.get(),
+            what,
+            "terminal call panicked; stopping it"
+        );
+        handle.kill();
+        self.broadcast(&ServerMsg::Notice {
+            text: "A terminal stopped after an internal error.".to_owned(),
+        });
+        None
     }
 
     pub(super) fn command(&mut self, w: WindowId, msg: ClientMsg) {
@@ -130,35 +163,41 @@ impl Router {
             }
             ClientMsg::Resize { term, cols, rows } => {
                 let t = term.into();
-                if let Some(h) = self.owned(w, t) {
+                let done = self.guarded(w, t, "resize", |h| {
                     if let Err(e) = h.resize(cols, rows) {
                         tracing::warn!(terminal = t.get(), error = %e, "resize failed");
                     }
+                });
+                if done.is_some() {
                     self.damage.mark(t);
                 }
             }
             ClientMsg::Scroll { term, delta } => {
                 let t = term.into();
-                if let Some(h) = self.owned(w, t) {
-                    h.state().lock().scroll(delta);
+                let done = self.guarded(w, t, "scroll", |h| h.state().lock().scroll(delta));
+                if done.is_some() {
                     self.damage.mark(t);
                 }
             }
             ClientMsg::ScrollToBottom { term } => {
                 let t = term.into();
-                if let Some(h) = self.owned(w, t) {
+                let done = self.guarded(w, t, "scroll to bottom", |h| {
                     h.state().lock().scroll_to_bottom();
+                });
+                if done.is_some() {
                     self.damage.mark(t);
                 }
             }
             ClientMsg::Mouse { term, event } => {
-                if let Some(h) = self.owned(w, term.into()) {
+                self.guarded(w, term.into(), "mouse", |h| {
                     let report = h.state().lock().mouse_report(&event);
                     if let Some(bytes) = report {
                         h.write(bytes);
                     }
-                }
+                });
             }
+            // Always answers once, even for a terminal that is not the
+            // client's or whose call panicked: the client queues its copies.
             ClientMsg::SelectText {
                 term,
                 start,
@@ -166,11 +205,11 @@ impl Router {
                 block,
             } => {
                 let text = self
-                    .owned(w, term.into())
-                    .map(|h| h.state().lock().text_between(start, end, block));
-                if let Some(text) = text {
-                    self.send(w, ServerMsg::SelectedText { text });
-                }
+                    .guarded(w, term.into(), "select text", |h| {
+                        h.state().lock().text_between(start, end, block)
+                    })
+                    .unwrap_or_default();
+                self.send(w, ServerMsg::SelectedText { text });
             }
             // Hello, Pace and FrameDone are handled by the client's threads;
             // variants from a newer protocol are ignored.
