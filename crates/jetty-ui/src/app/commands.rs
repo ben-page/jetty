@@ -70,7 +70,7 @@ impl ClientApp {
     fn type_bytes(&mut self, bytes: Vec<u8>) {
         let Some(term) = self.focused else { return };
         if self.terms.get(&term).is_some_and(|v| v.display_offset > 0) {
-            self.send(ClientMsg::ScrollToBottom { term });
+            self.scroll(term, None);
         }
         self.selection = None;
         self.send(ClientMsg::Input { term, bytes });
@@ -88,7 +88,7 @@ impl ClientApp {
                 let text = String::from_utf8(bytes)
                     .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
                 if self.terms.get(&term).is_some_and(|v| v.display_offset > 0) {
-                    self.send(ClientMsg::ScrollToBottom { term });
+                    self.scroll(term, None);
                 }
                 self.send(ClientMsg::Paste { term, text });
             }
@@ -170,9 +170,20 @@ impl ClientApp {
             .terms
             .get(&term)
             .map_or(1, |v| i32::from(v.grid.rows.max(1)));
-        self.send(ClientMsg::Scroll {
-            term,
-            delta: if up { rows } else { -rows },
+        self.scroll(term, Some(if up { rows } else { -rows }));
+    }
+
+    /// Scrolls `term`'s viewport by `delta` lines (positive is back into
+    /// history), or back to the live screen for `None`. The view records the
+    /// request so the resulting update keeps the selection (the user's own
+    /// scroll moves no text).
+    pub(super) fn scroll(&mut self, term: TerminalId, delta: Option<i32>) {
+        if let Some(v) = self.terms.get_mut(&term) {
+            v.user_scroll(delta);
+        }
+        self.send(match delta {
+            Some(delta) => ClientMsg::Scroll { term, delta },
+            None => ClientMsg::ScrollToBottom { term },
         });
     }
 
@@ -280,19 +291,20 @@ impl ClientApp {
     }
 
     /// Asks the server for the selected text; it is copied when it arrives.
+    /// Selection lines are live-relative, as `SelectText` expects: the server
+    /// resolves them against its own scroll position.
     fn copy(&mut self) {
         let Some(sel) = &self.selection else { return };
         let Some(v) = self.terms.get(&sel.term) else {
             return;
         };
-        let offset = i32::try_from(v.display_offset).unwrap_or(i32::MAX);
         let last_col = v.grid.cols.saturating_sub(1);
         let ((l0, c0), (l1, c1)) = sel.range();
         self.pending_copy = true;
         self.send(ClientMsg::SelectText {
             term: sel.term,
-            start: (l0.saturating_add(offset), c0.min(last_col)),
-            end: (l1.saturating_add(offset), c1.min(last_col)),
+            start: (l0, c0.min(last_col)),
+            end: (l1, c1.min(last_col)),
             block: false,
         });
     }

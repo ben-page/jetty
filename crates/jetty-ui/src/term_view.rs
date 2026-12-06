@@ -24,6 +24,9 @@ pub struct TermView {
     scratch: Vec<DecodedCell>,
     /// Rows a full update carried (reused).
     covered: Vec<bool>,
+    /// The display offset the user's own `Scroll`/`ScrollToBottom` requests
+    /// lead to, until an update reaches it (see [`selection_survives`]).
+    scroll_target: Option<u32>,
 }
 
 /// Copies `src` into `dst`, reusing `dst`'s text buffer.
@@ -87,9 +90,60 @@ impl TermView {
         }
         g.cursor = u.cursor;
         self.modes = u.modes;
+        if self.scroll_target == Some(u.display_offset) || self.history != u.history {
+            // Reached, or output moved the history under it: either way
+            // later offset changes are not the user's.
+            self.scroll_target = None;
+        }
         self.display_offset = u.display_offset;
         self.history = u.history;
     }
+
+    /// Records that the user asked to scroll by `delta` lines (positive is
+    /// back into history; `None` returns to the live screen). The server
+    /// applies requests in order and clamps to `0..=history`, so the offset
+    /// they lead to is known here.
+    pub fn user_scroll(&mut self, delta: Option<i32>) {
+        let from = i64::from(self.scroll_target.unwrap_or(self.display_offset));
+        let to = delta.map_or(0, |d| {
+            (from + i64::from(d)).clamp(0, i64::from(self.history))
+        });
+        self.scroll_target = Some(u32::try_from(to).unwrap_or(0));
+    }
+}
+
+/// Whether `sel` still names the text it was made on once update `u` is
+/// applied to `v` (which still holds the state before `u`). Selection lines
+/// are live-relative, so the text under them moves when output scrolls the
+/// screen or history. The selection is lost when:
+/// - the size changes (lines reflow);
+/// - `history` changes (output pushed lines into it, or it was cleared);
+/// - `display_offset` changes other than toward the user's own scroll
+///   target (the server bumps it when output arrives while scrolled back);
+/// - any changed row is one the selection covers.
+///
+/// The full resend that follows the user's own scroll moves no text, so it
+/// keeps the selection. An empty selection (a click) always survives.
+#[must_use]
+pub fn selection_survives(sel: &Selection, v: &TermView, u: &TermUpdate) -> bool {
+    if sel.is_empty() {
+        return true;
+    }
+    if (u.cols, u.rows) != (v.grid.cols, v.grid.rows) || u.history != v.history {
+        return false;
+    }
+    if u.display_offset != v.display_offset {
+        let (from, to) = (v.display_offset, u.display_offset);
+        return v
+            .scroll_target
+            .is_some_and(|t| (from.min(t)..=from.max(t)).contains(&to));
+    }
+    let ((first, _), (last, _)) = sel.range();
+    let offset = i64::from(u.display_offset);
+    !u.changed.iter().any(|r| {
+        let line = i64::from(r.index) - offset;
+        line >= i64::from(first) && line <= i64::from(last)
+    })
 }
 
 /// The part of `sel` visible in a `cols` x `rows` viewport scrolled back by
@@ -305,6 +359,118 @@ mod tests {
         // Entirely in history, or empty: nothing to draw.
         assert!(sel_range(&sel((-5, 0), (-4, 3), SelKind::Cell), 0, 10, 5).is_none());
         assert!(sel_range(&sel((1, 1), (1, 1), SelKind::Cell), 0, 10, 5).is_none());
+    }
+
+    /// A view of `rows` rows at `display_offset` with `history` lines.
+    fn view_at(rows: u16, display_offset: u32, history: u32) -> TermView {
+        let mut v = TermView::default();
+        let mut u = update(10, rows, true, Vec::new());
+        u.display_offset = display_offset;
+        u.history = history;
+        v.apply(&u);
+        v
+    }
+
+    /// An update of a 10 x `rows` terminal changing `changed` rows.
+    fn moved(
+        rows: u16,
+        display_offset: u32,
+        history: u32,
+        full: bool,
+        changed: &[u16],
+    ) -> TermUpdate {
+        let mut u = update(
+            10,
+            rows,
+            full,
+            changed.iter().map(|&r| row(r, "x")).collect(),
+        );
+        u.display_offset = display_offset;
+        u.history = history;
+        u
+    }
+
+    #[test]
+    fn output_that_scrolls_the_screen_clears_the_selection() {
+        // At the bottom, a new line pushes the text up: the same live lines
+        // now hold different text.
+        let v = view_at(5, 0, 20);
+        let s = sel((1, 0), (2, 4), SelKind::Cell);
+        let all = [0, 1, 2, 3, 4];
+        assert!(!selection_survives(&s, &v, &moved(5, 0, 21, true, &all)));
+    }
+
+    #[test]
+    fn changed_rows_clear_only_a_selection_they_cover() {
+        let v = view_at(5, 0, 20);
+        let s = sel((1, 0), (2, 4), SelKind::Cell);
+        assert!(selection_survives(&s, &v, &moved(5, 0, 20, false, &[4])));
+        assert!(!selection_survives(&s, &v, &moved(5, 0, 20, false, &[2])));
+        // Scrolled back 3: viewport row 4 is live line 1.
+        let v = view_at(5, 3, 20);
+        assert!(!selection_survives(&s, &v, &moved(5, 3, 20, false, &[4])));
+        assert!(selection_survives(&s, &v, &moved(5, 3, 20, false, &[0])));
+    }
+
+    #[test]
+    fn offset_or_history_changes_from_output_clear_the_selection() {
+        let s = sel((-4, 0), (-3, 4), SelKind::Cell);
+        // Scrolled back while output arrives: the server bumps the offset.
+        let v = view_at(5, 3, 20);
+        assert!(!selection_survives(
+            &s,
+            &v,
+            &moved(5, 4, 21, true, &[0, 1, 2, 3, 4])
+        ));
+        // An offset change nobody asked for.
+        assert!(!selection_survives(
+            &s,
+            &v,
+            &moved(5, 5, 20, true, &[0, 1, 2, 3, 4])
+        ));
+        // History shrinking (the program cleared the scrollback).
+        assert!(!selection_survives(
+            &s,
+            &v,
+            &moved(5, 0, 0, true, &[0, 1, 2, 3, 4])
+        ));
+        // A resize reflows the lines.
+        let mut u = moved(5, 3, 20, false, &[]);
+        u.cols = 12;
+        assert!(!selection_survives(&s, &v, &u));
+    }
+
+    #[test]
+    fn the_users_own_scroll_keeps_the_selection() {
+        let s = sel((-4, 0), (-3, 4), SelKind::Cell);
+        let all = [0, 1, 2, 3, 4];
+        let mut v = view_at(5, 0, 20);
+        v.user_scroll(Some(3));
+        v.user_scroll(Some(3));
+        // The full resend after the scroll moves no text, also at an
+        // intermediate offset while both scrolls are in flight.
+        assert!(selection_survives(&s, &v, &moved(5, 3, 20, true, &all)));
+        v.apply(&moved(5, 3, 20, true, &all));
+        assert!(selection_survives(&s, &v, &moved(5, 6, 20, true, &all)));
+        v.apply(&moved(5, 6, 20, true, &all));
+        // Reached: a later offset change is not the user's.
+        assert!(!selection_survives(&s, &v, &moved(5, 7, 20, true, &all)));
+        // Back to the bottom.
+        v.user_scroll(None);
+        assert!(selection_survives(&s, &v, &moved(5, 0, 20, true, &all)));
+    }
+
+    #[test]
+    fn user_scroll_target_is_clamped_to_history() {
+        let mut v = view_at(5, 0, 4);
+        v.user_scroll(Some(100));
+        assert_eq!(v.scroll_target, Some(4));
+        v.user_scroll(Some(-100));
+        assert_eq!(v.scroll_target, Some(0));
+        v.user_scroll(None);
+        assert_eq!(v.scroll_target, Some(0));
+        v.apply(&moved(5, 0, 4, false, &[]));
+        assert_eq!(v.scroll_target, None, "reached");
     }
 
     #[test]

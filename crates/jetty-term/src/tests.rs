@@ -220,17 +220,19 @@ fn text_between_extracts_selection() {
 }
 
 #[test]
-fn text_between_is_viewport_relative() {
+fn text_between_is_live_relative() {
     let mut t = term();
     for i in 0..30 {
         feed(&mut t, &format!("row{i:02}\r\n"));
     }
+    // Line 0 is the top of the live screen whatever the viewport shows, so a
+    // selection made at one scroll position copies the same text at another.
+    let live_top = t.text_between((0, 0), (0, 4), false);
+    let older = t.text_between((-10, 0), (-10, 4), false);
+    assert_ne!(live_top, older);
     t.scroll(10);
-    let top = t.text_between((0, 0), (0, 4), false);
-    t.scroll_to_bottom();
-    let bottom_top = t.text_between((0, 0), (0, 4), false);
-    assert_ne!(top, bottom_top);
-    assert_eq!(t.text_between((-10, 0), (-10, 4), false), top);
+    assert_eq!(t.text_between((0, 0), (0, 4), false), live_top);
+    assert_eq!(t.text_between((-10, 0), (-10, 4), false), older);
 }
 
 #[test]

@@ -229,3 +229,43 @@ fn select_text_returns_the_text() {
         c.selected.as_deref().is_some_and(|s| s.contains("sel25"))
     });
 }
+
+#[test]
+fn copy_after_scrolling_returns_the_selected_text() {
+    let server = TestServer::start();
+    let (mut c, t) = attach(&server);
+    let term = TerminalId::from(t);
+    // 60 numbered lines push the earlier ones into history.
+    c.type_str(
+        t,
+        "i=0; while [ $i -lt 60 ]; do echo L$((i+100)); i=$((i+1)); done\n",
+    );
+    c.wait_screen(t, "L159");
+    c.drain_quiet(std::time::Duration::from_millis(200));
+
+    c.send(&ClientMsg::Scroll { term, delta: 10 });
+    c.wait_update(t, |u| u.display_offset == 10);
+    let top = c.screen_rows(t)[0].trim_end().to_owned();
+    assert!(
+        top.starts_with('L'),
+        "viewport top after scrolling: {top:?}"
+    );
+
+    // Viewport row 0 at display offset 10 is live line -10.
+    let select = |c: &mut common::TestClient| {
+        c.selected = None;
+        c.send(&ClientMsg::SelectText {
+            term,
+            start: (-10, 0),
+            end: (-10, 79),
+            block: false,
+        });
+        c.wait_until("selected text", |c| c.selected.is_some());
+        c.selected.clone().expect("selected").trim_end().to_owned()
+    };
+    assert_eq!(select(&mut c), top, "copied while scrolled back");
+    // The same live line names the same text after returning to the bottom.
+    c.send(&ClientMsg::ScrollToBottom { term });
+    c.wait_update(t, |u| u.display_offset == 0);
+    assert_eq!(select(&mut c), top, "copied at the live screen");
+}

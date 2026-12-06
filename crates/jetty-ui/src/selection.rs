@@ -14,8 +14,11 @@ pub enum SelKind {
 }
 
 /// A selection in one terminal. Positions are `(line, column)`; lines are
-/// viewport-relative like the server's selection requests (0 is the top row
-/// of the viewport, negative lines are history).
+/// live-relative like the server's selection requests (0 is the top row of
+/// the live screen, negative lines are history; viewport row `r` is line
+/// `r - display_offset`). Output that moves text changes what a line holds,
+/// so the app clears a selection when that happens (see
+/// [`crate::term_view::selection_survives`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Selection {
     /// The terminal the selection is in.

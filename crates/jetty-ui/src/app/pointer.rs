@@ -99,7 +99,8 @@ impl ClientApp {
         Some(cell_at(rel, self.cell_px, v.grid.cols, v.grid.rows))
     }
 
-    /// A viewport row as a selection line (stable while scrolling).
+    /// A viewport row as a live-relative selection line (0 = top of the live
+    /// screen), the form `SelectText` takes.
     fn line_of(&self, term: TerminalId, row: u16) -> i32 {
         let offset = self.terms.get(&term).map_or(0, |v| v.display_offset);
         i32::from(row) - i32::try_from(offset).unwrap_or(i32::MAX)
@@ -298,7 +299,7 @@ impl ClientApp {
                     });
                 }
             }
-            Some(WheelAction::Scroll(delta)) => self.send(ClientMsg::Scroll { term, delta }),
+            Some(WheelAction::Scroll(delta)) => self.scroll(term, Some(delta)),
             None => {}
         }
     }

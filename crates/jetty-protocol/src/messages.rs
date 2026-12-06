@@ -427,7 +427,12 @@ pub enum ClientMsg {
         /// The event.
         event: MouseEvent,
     },
-    /// Select text; positions are `(line relative to viewport top incl. scroll, col)`.
+    /// Asks for the text between two `(line, column)` positions, answered with
+    /// [`ServerMsg::SelectedText`]. Lines are live-relative: 0 is the top line of
+    /// the live screen and negative lines are history. The server resolves them
+    /// against its own scroll position, so the client's (possibly stale)
+    /// `display_offset` plays no part: viewport row `r` is line
+    /// `r - display_offset` of the update that showed it.
     SelectText {
         /// Target terminal.
         term: TerminalId,

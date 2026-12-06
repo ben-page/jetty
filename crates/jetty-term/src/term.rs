@@ -273,9 +273,11 @@ impl TermState {
         u32::try_from(self.term.history_size()).unwrap_or(u32::MAX)
     }
 
-    /// Text between two `(line, column)` positions; lines are viewport-relative (0 = top row of
-    /// the current viewport, negative = further back in history). Endpoints are normalised and
-    /// clamped to the buffer. `block` selects a rectangle instead of a stream.
+    /// Text between two `(line, column)` positions. Lines are live-relative: 0 is the top row of
+    /// the live screen and negative lines are history, whatever the viewport is scrolled to (a
+    /// viewport row `r` is line `r - display_offset`). So a client never needs the current
+    /// display offset to name text. Endpoints are normalised and clamped to the buffer. `block`
+    /// selects a rectangle instead of a stream.
     #[must_use]
     pub fn text_between(&self, start: (i32, u16), end: (i32, u16), block: bool) -> String {
         let (start, end) = if (start.0, start.1) <= (end.0, end.1) {
@@ -283,13 +285,12 @@ impl TermState {
         } else {
             (end, start)
         };
-        let offset = i32::try_from(self.term.grid().display_offset()).unwrap_or(i32::MAX);
         let top = self.term.topmost_line().0;
         let bottom = self.term.bottommost_line().0;
         let last_col = self.term.columns().saturating_sub(1);
         let point = |(line, col): (i32, u16), col_override: Option<usize>| {
             Point::new(
-                Line(line.saturating_sub(offset).clamp(top, bottom)),
+                Line(line.clamp(top, bottom)),
                 Column(col_override.unwrap_or(usize::from(col)).min(last_col)),
             )
         };

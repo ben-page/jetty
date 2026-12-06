@@ -11,6 +11,7 @@ use jetty_protocol::{ClientMsg, LayoutNode, ServerMsg, TerminalId, WorkspaceView
 
 use super::{ClientApp, DEFAULT_HZ, Link, StartServer};
 use crate::conn::{Connection, SocketTransport, UiError, connect_or_start_server};
+use crate::term_view::selection_survives;
 
 impl ClientApp {
     /// Picks up a finished background connect.
@@ -73,7 +74,16 @@ impl ClientApp {
         match msg {
             ServerMsg::Workspace(ws) => self.set_workspace(ws),
             ServerMsg::TermUpdate(u) => {
-                self.terms.entry(u.term).or_default().apply(&u);
+                let view = self.terms.entry(u.term).or_default();
+                if self
+                    .selection
+                    .as_ref()
+                    .is_some_and(|s| s.term == u.term && !selection_survives(s, view, &u))
+                {
+                    // The text under the selection's lines moved or changed.
+                    self.selection = None;
+                }
+                view.apply(&u);
                 self.seqs.push(u.seq);
             }
             ServerMsg::SelectedText { text } => {
