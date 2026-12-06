@@ -78,10 +78,7 @@ impl Model {
             wk.detached_at = None;
             return (ws, vec![Effect::WorkspaceChanged(ws)]);
         }
-        let id = self.create_workspace(Some(w), None);
-        let mut fx = self.new_tab(id, None);
-        push_unique(&mut fx, Effect::WorkspaceChanged(id));
-        (id, fx)
+        self.attach_window_to_new(w, None)
     }
 
     /// Creates an empty workspace with the lowest free `workspace-N` name.

@@ -1,4 +1,4 @@
-//! Moving tabs between workspaces and attaching a named workspace.
+//! Moving tabs between workspaces and attaching a named or new workspace.
 
 use super::{Effect, Model, push_unique};
 use crate::ids::{TabId, WindowId, WorkspaceId};
@@ -77,6 +77,19 @@ impl Model {
         Some(vec![Effect::WorkspaceChanged(ws)])
     }
 
+    /// Shows a new `workspace-N` (lowest free name) with one tab started in
+    /// `cwd` in window `w` (New Window). Never takes a detached workspace.
+    pub fn attach_window_to_new(
+        &mut self,
+        w: WindowId,
+        cwd: Option<String>,
+    ) -> (WorkspaceId, Vec<Effect>) {
+        let id = self.create_workspace(Some(w), None);
+        let mut fx = self.new_tab(id, cwd);
+        push_unique(&mut fx, Effect::WorkspaceChanged(id));
+        (id, fx)
+    }
+
     /// Removes `tab` from `ws`, keeping its active tab in range.
     fn take_tab(&mut self, ws: WorkspaceId, tab: TabId) -> Option<crate::model::Tab> {
         let wk = self.workspaces.get_mut(&ws)?;
@@ -94,7 +107,7 @@ impl Model {
 mod tests {
     use crate::ids::{TabId, WorkspaceId};
     use crate::layout::SplitDir;
-    use crate::lifecycle::test_support::{first_terminal, w};
+    use crate::lifecycle::test_support::{first_terminal, spawned, w};
     use crate::lifecycle::{Effect, Model};
 
     const NONE: [Effect; 0] = [];
@@ -264,5 +277,35 @@ mod tests {
         let (fresh, _) = m.attach_window(w(5), 8);
         assert_ne!(fresh, c);
         assert_ne!(fresh, b);
+    }
+
+    #[test]
+    fn attach_window_to_new_creates_a_fresh_workspace_never_a_detached_one() {
+        let mut m = Model::new(vec![]);
+        m.attach_window(w(1), 1);
+        let (two, _) = m.attach_window(w(2), 1);
+        let (three, _) = m.attach_window(w(3), 1);
+        let only = tab_ids(&m, two)[0];
+        m.close_tab(two, only, 2);
+        m.detach_window(w(3), 3);
+
+        let (fresh, fx) = m.attach_window_to_new(w(4), Some("/work/here".into()));
+
+        assert_ne!(fresh, three);
+        let wk = m.workspace(fresh).unwrap();
+        assert_eq!(wk.name, "workspace-2");
+        assert_eq!(wk.shown_in, Some(w(4)));
+        assert_eq!(wk.detached_at, None);
+        assert_eq!(wk.tabs.len(), 1);
+        let t = first_terminal(&m, fresh);
+        assert_eq!(spawned(&fx), vec![t]);
+        assert!(fx.contains(&Effect::SpawnTerminal {
+            id: t,
+            cwd: Some("/work/here".into()),
+        }));
+        assert!(fx.contains(&Effect::WorkspaceChanged(fresh)));
+        assert_eq!(m.workspace(three).unwrap().shown_in, None);
+        let (later, _) = m.attach_window(w(5), 4);
+        assert_eq!(later, three);
     }
 }
