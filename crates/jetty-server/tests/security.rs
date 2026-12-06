@@ -74,6 +74,60 @@ fn oversized_resize_rejected_not_applied() {
 }
 
 #[test]
+fn trickling_hello_is_cut_at_the_total_deadline() {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    // The server's HANDSHAKE_TIMEOUT is 2 s. This covers the Hello half of
+    // the handshake; `attach_dripped_past_the_deadline_is_dropped` covers the
+    // Attach half of the same deadline.
+    const BOUND: Duration = Duration::from_secs(3);
+    let server = TestServer::start();
+    let s = server.raw_stream();
+    let mut frame = Vec::new();
+    let hello = ClientMsg::Hello {
+        proto: PROTO_VERSION,
+        client_version: "trickle".into(),
+    };
+    write_msg(&mut frame, &hello).expect("frame");
+
+    // One byte every 500 ms keeps every single read inside the per-read
+    // timeout; only a total deadline ends the connection. Reading with a
+    // timeout one second past the bound means a regression fails the
+    // assertion below instead of hanging.
+    set_read_timeout(&s, Some(BOUND)).expect("timeout");
+    let done = AtomicBool::new(false);
+    let started = Instant::now();
+    let ended = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for b in &frame {
+                if done.load(Ordering::Acquire) || (&s).write_all(&[*b]).is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        });
+        let mut byte = [0u8; 1];
+        // EOF or a reset is the server ending the connection; a timeout is not.
+        let ended = match (&s).read(&mut byte) {
+            Ok(0) => true,
+            Ok(_) => false,
+            Err(e) => !matches!(
+                e.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            ),
+        };
+        done.store(true, Ordering::Release);
+        ended
+    });
+    assert!(
+        ended,
+        "the server kept a trickling handshake open past {BOUND:?} (took {:?})",
+        started.elapsed()
+    );
+}
+
+#[test]
 fn incompatible_proto_gets_incompatible() {
     let server = TestServer::start();
     let s = server.raw_stream();
