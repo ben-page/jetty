@@ -33,8 +33,8 @@ use anyhow::{Context, bail};
 use jetty_persist::JsonSessionStore;
 use jetty_platform::{Stream, connect_at, listen_at, runtime_dir_in, socket_path_in};
 use jetty_protocol::{
-    ClientMsg, FrameReader, LayoutNode, PROTO_VERSION, ServerMsg, TerminalId, WorkspaceView,
-    write_msg,
+    AttachTo, ClientMsg, FrameReader, LayoutNode, PROTO_VERSION, ServerMsg, TerminalId,
+    WorkspaceView, write_msg,
 };
 use jetty_pty::PtySpawner;
 use jetty_server::{ServerConfig, run};
@@ -244,6 +244,13 @@ impl Client {
             &ClientMsg::Hello {
                 proto: PROTO_VERSION,
                 client_version: "drainbench".into(),
+            },
+        )?;
+        send_on(
+            &stream,
+            &write_lock,
+            &ClientMsg::Attach {
+                to: AttachTo::Default,
             },
         )?;
         let mut reader = FrameReader::new(SharedStream(Arc::clone(&stream)));

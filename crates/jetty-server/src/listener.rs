@@ -17,7 +17,8 @@ use jetty_protocol::{
 use crate::client::{self, SharedStream};
 use crate::router::RouterMsg;
 
-/// A client must complete `Hello` within this time.
+/// A client must complete the handshake (`Hello`, then `Attach`) within this
+/// time in total, however slowly it sends.
 pub(crate) const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
 /// Pause after a failed `accept` (e.g. out of file descriptors).
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(50);
@@ -60,19 +61,19 @@ pub(crate) fn accept_loop(
 }
 
 /// Checks the peer, expects `Hello` within [`HANDSHAKE_TIMEOUT`], answers
-/// `Welcome` or `Incompatible`, then hands a welcomed client to
-/// [`client::start`]. Any failure drops the connection.
+/// `Welcome` or `Incompatible`, expects `Attach` within the same deadline,
+/// then hands the client to [`client::start`]. Any failure drops the
+/// connection.
 fn handshake(window: WindowId, stream: Stream, router: &Sender<RouterMsg>, epoch: Instant) {
     let _span = tracing::info_span!("client", window = window.get()).entered();
     if !peer_is_us(&stream) {
         tracing::warn!("refused a connection from another user");
         return;
     }
-    if let Err(e) = set_read_timeout(&stream, Some(HANDSHAKE_TIMEOUT)) {
-        tracing::debug!(error = %e, "could not set the handshake timeout");
-        return;
-    }
     let shared = SharedStream::new(stream);
+    // One deadline for the whole handshake: every read, however it is
+    // split, ends by then.
+    shared.set_deadline(Some(Instant::now() + HANDSHAKE_TIMEOUT));
     let mut reader = FrameReader::new(shared.clone());
     let mut writer = shared.clone();
     let hello = match reader.read_msg::<ClientMsg>() {
@@ -108,11 +109,33 @@ fn handshake(window: WindowId, stream: Stream, router: &Sender<RouterMsg>, epoch
         tracing::debug!(error = %e, "could not send Welcome");
         return;
     }
+    let to = match reader.read_msg::<ClientMsg>() {
+        Ok(Some(msg @ ClientMsg::Attach { .. })) => {
+            if let Err(e) = validate_client_msg(&msg) {
+                tracing::debug!(error = %e, "invalid Attach");
+                return;
+            }
+            let ClientMsg::Attach { to } = msg else {
+                return;
+            };
+            to
+        }
+        Ok(Some(_)) => {
+            tracing::debug!("message after Hello was not Attach");
+            return;
+        }
+        Ok(None) => return,
+        Err(e) => {
+            tracing::debug!(error = %e, "handshake failed waiting for Attach");
+            return;
+        }
+    };
+    shared.set_deadline(None);
     if let Err(e) = set_read_timeout(shared.get(), None) {
         tracing::debug!(error = %e, "could not clear the handshake timeout");
         return;
     }
-    if let Err(e) = client::start(window, &shared, reader, router, epoch) {
+    if let Err(e) = client::start(window, to, &shared, reader, router, epoch) {
         tracing::warn!(error = %e, "could not start client threads");
     }
 }

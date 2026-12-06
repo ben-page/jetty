@@ -1,6 +1,8 @@
 //! Hostile or broken peers: silent and stuck clients, oversized values,
 //! protocol mismatch.
 
+#![allow(clippy::expect_used)]
+
 mod common;
 
 use std::io::Read;
@@ -8,7 +10,9 @@ use std::time::{Duration, Instant};
 
 use common::{ClientOptions, LIVENESS, TestServer, attach, leaves};
 use jetty_platform::set_read_timeout;
-use jetty_protocol::{ClientMsg, FrameReader, PROTO_VERSION, ServerMsg, TerminalId, write_msg};
+use jetty_protocol::{
+    AttachTo, ClientMsg, FrameReader, PROTO_VERSION, ServerMsg, TerminalId, write_msg,
+};
 
 #[test]
 fn silent_client_does_not_block_others() {
@@ -91,6 +95,106 @@ fn incompatible_proto_gets_incompatible() {
         "connection closed after Incompatible"
     );
     // Nothing was attached for it.
+    let (c, _) = attach(&server);
+    assert_eq!(
+        c.workspace.as_ref().map(|w| w.name.as_str()),
+        Some("workspace-1")
+    );
+}
+
+fn send_hello(s: &jetty_platform::Stream) {
+    let hello = ClientMsg::Hello {
+        proto: PROTO_VERSION,
+        client_version: "test".into(),
+    };
+    write_msg(&mut &*s, &hello).expect("send Hello");
+}
+
+#[test]
+fn client_that_never_sends_attach_does_not_block_others() {
+    let server = TestServer::start();
+    // Says Hello, then nothing.
+    let half = server.raw_stream();
+    send_hello(&half);
+    let started = Instant::now();
+    let (_c, _t) = attach(&server);
+    assert!(
+        started.elapsed() < LIVENESS,
+        "attach took {:?}",
+        started.elapsed()
+    );
+
+    // The half-open client is dropped after the handshake timeout.
+    set_read_timeout(&half, Some(LIVENESS)).expect("timeout");
+    let mut reader = FrameReader::new(&half);
+    // Welcome first, then the end of the connection.
+    assert!(matches!(
+        reader.read_msg::<ServerMsg>().expect("welcome"),
+        Some(ServerMsg::Welcome { .. })
+    ));
+    assert!(
+        reader
+            .read_msg::<ServerMsg>()
+            .expect("closed, not timed out")
+            .is_none()
+    );
+}
+
+#[test]
+fn attach_dripped_past_the_deadline_is_dropped() {
+    let server = TestServer::start();
+    let s = server.raw_stream();
+    send_hello(&s);
+    // Half of an Attach frame, the rest never arrives in time: the 2 s cover
+    // the whole handshake, however slowly the peer sends.
+    let started = Instant::now();
+    let mut bytes = Vec::new();
+    write_msg(
+        &mut bytes,
+        &ClientMsg::Attach {
+            to: AttachTo::Default,
+        },
+    )
+    .expect("encode");
+    for b in &bytes[..bytes.len() - 1] {
+        // The server drops the connection at its deadline: the write then fails.
+        if std::io::Write::write_all(&mut &s, std::slice::from_ref(b)).is_err() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(700));
+        if started.elapsed() > Duration::from_secs(4) {
+            break;
+        }
+    }
+    set_read_timeout(&s, Some(LIVENESS)).expect("timeout");
+    let mut reader = FrameReader::new(&s);
+    let mut ended = false;
+    while let Ok(m) = reader.read_msg::<ServerMsg>() {
+        if m.is_none() {
+            ended = true;
+            break;
+        }
+    }
+    assert!(ended, "connection should have ended");
+    assert!(started.elapsed() < Duration::from_secs(8));
+}
+
+#[test]
+fn first_message_after_hello_must_be_attach() {
+    let server = TestServer::start();
+    let s = server.raw_stream();
+    send_hello(&s);
+    write_msg(&mut &s, &ClientMsg::QuitAll).expect("send QuitAll");
+    set_read_timeout(&s, Some(LIVENESS)).expect("timeout");
+    let mut reader = FrameReader::new(&s);
+    loop {
+        match reader.read_msg::<ServerMsg>().expect("read") {
+            Some(ServerMsg::Welcome { .. }) => {}
+            Some(other) => panic!("no workspace expected, got {other:?}"),
+            None => break,
+        }
+    }
+    // The server keeps running for a normal client.
     let (c, _) = attach(&server);
     assert_eq!(
         c.workspace.as_ref().map(|w| w.name.as_str()),

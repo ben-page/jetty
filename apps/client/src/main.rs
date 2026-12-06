@@ -30,6 +30,7 @@ use std::time::Duration;
 
 use anyhow::{Context, anyhow, bail};
 use jetty_config::Action;
+use jetty_protocol::AttachTo;
 use jetty_ui::{AppOptions, ClientApp, Screenshot, StartServer, native_options};
 
 const USAGE: &str =
@@ -42,6 +43,7 @@ struct Args {
     screenshot: Option<(PathBuf, Duration)>,
     debug_actions: Vec<Action>,
     grid: Option<(u16, u16)>,
+    attach: AttachTo,
 }
 
 /// Parses `COLSxROWS` (each 2..=1000 columns, 1..=1000 rows).
@@ -79,6 +81,17 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> anyhow::Result<Args> {
             "--grid" => {
                 let spec = it.next().context("--grid needs COLSxROWS")?;
                 args.grid = Some(parse_grid(&spec)?);
+            }
+            "--attach-workspace" => {
+                let id: u64 = it
+                    .next()
+                    .context("--attach-workspace needs ID")?
+                    .parse()
+                    .context("--attach-workspace ID must be a number")?;
+                if id == 0 {
+                    bail!("--attach-workspace ID must not be 0");
+                }
+                args.attach = AttachTo::Workspace(id.into());
             }
             "-h" | "--help" => {
                 println!("{USAGE}");
@@ -169,6 +182,7 @@ fn main() -> anyhow::Result<ExitCode> {
         screenshot,
         debug_actions: args.debug_actions,
         grid: args.grid,
+        attach: args.attach,
     };
     eframe::run_native(
         "jetty",
@@ -214,6 +228,19 @@ mod tests {
             assert!(parse(&["--grid", bad]).is_err(), "{bad}");
         }
         assert!(parse(&["--grid"]).is_err());
+    }
+
+    #[test]
+    fn parses_attach_workspace() {
+        assert_eq!(
+            parse(&["--attach-workspace", "7"]).unwrap().attach,
+            AttachTo::Workspace(7.into())
+        );
+        assert_eq!(parse(&[]).unwrap().attach, AttachTo::Default);
+        for bad in ["0", "x", "-1", ""] {
+            assert!(parse(&["--attach-workspace", bad]).is_err(), "{bad:?}");
+        }
+        assert!(parse(&["--attach-workspace"]).is_err());
     }
 
     #[test]

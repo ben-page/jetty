@@ -36,7 +36,9 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, unbounded};
 use egui::Event;
 use jetty_config::{Action, Chord, ConfigError, Settings, TabStyle, Watcher};
-use jetty_protocol::{ClientMsg, ServerMsg, SessionView, TabId, TerminalId, WorkspaceView};
+use jetty_protocol::{
+    AttachTo, ClientMsg, ServerMsg, SessionView, TabId, TerminalId, WorkspaceView,
+};
 use jetty_render::pipeline::{RenderResources, RenderShared};
 
 use crate::conn::{ConnState, Connection, SocketTransport, UiError};
@@ -72,6 +74,9 @@ pub struct AppOptions {
     /// Size the window once at start so the first pane holds exactly this
     /// many `(cols, rows)` (benchmarks compare terminals at one grid size).
     pub grid: Option<(u16, u16)>,
+    /// The workspace this window opens. A restart after a lost server always
+    /// attaches by default: the old server's ids mean nothing.
+    pub attach: AttachTo,
 }
 
 /// Window options the app relies on: the wgpu renderer, the app id and icon
@@ -309,7 +314,11 @@ impl ClientApp {
         .inspect_err(|e| tracing::warn!(error = %e, "settings will not reload live"))
         .ok();
 
-        let link = Link::Connecting(session::spawn_connect(&opts.start_server, &ctx));
+        let link = Link::Connecting(session::spawn_connect(
+            &opts.start_server,
+            opts.attach,
+            &ctx,
+        ));
         Ok(Self {
             start_server: opts.start_server,
             link,

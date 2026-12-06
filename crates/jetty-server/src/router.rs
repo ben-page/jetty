@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use jetty_core::{Effect, Model, SessionStore, TerminalId, WindowId, WorkspaceId};
-use jetty_protocol::{ClientMsg, ServerMsg};
+use jetty_protocol::{AttachTo, ClientMsg, ServerMsg};
 use jetty_pty::{PtyError, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};
 use jetty_term::TermEvent;
 
@@ -168,7 +168,18 @@ impl Router {
 
     fn attach(&mut self, link: ClientLink) {
         let w = link.window;
-        let (ws, fx) = self.model.attach_window(w, now_unix());
+        let (ws, fx) = match &link.attach {
+            AttachTo::Workspace(id) => {
+                let id = WorkspaceId::from(id.0);
+                let Some(fx) = self.model.attach_window_to(w, id) else {
+                    tracing::info!(window = w.get(), workspace = id.get(), "attach refused");
+                    self.close_link(w, link);
+                    return;
+                };
+                (id, fx)
+            }
+            _ => self.model.attach_window(w, now_unix()),
+        };
         self.clients.insert(
             w,
             Client {
@@ -216,12 +227,18 @@ impl Router {
             return;
         };
         self.damage.set_shown(&c.link.damage, &c.visible, &[]);
+        self.close_link(w, c.link);
+    }
+
+    /// Tells a client (registered or refused) its window is closed and lets
+    /// its session end the connection.
+    fn close_link(&mut self, w: WindowId, link: ClientLink) {
         let ClientLink {
             out,
             stream,
             session,
             ..
-        } = c.link;
+        } = link;
         out.close(ServerMsg::WindowClosed);
         // A client that stopped reading would keep its session stuck in the
         // write: cut the connection after a grace period.

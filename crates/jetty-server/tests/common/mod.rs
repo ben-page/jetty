@@ -17,8 +17,8 @@ use jetty_platform::{
     Stream, connect_at, listen_at, runtime_dir_in, set_read_timeout, socket_path_in,
 };
 use jetty_protocol::{
-    ClientMsg, FrameReader, LayoutNode, PROTO_VERSION, ServerMsg, SessionView, TabView, TermUpdate,
-    TerminalId, WorkspaceView, write_msg,
+    AttachTo, ClientMsg, FrameReader, LayoutNode, PROTO_VERSION, ServerMsg, SessionView, TabView,
+    TermUpdate, TerminalId, WorkspaceView, write_msg,
 };
 use jetty_pty::PtySpawner;
 use jetty_server::{ServerConfig, ServerError, run};
@@ -131,6 +131,12 @@ impl Drop for TestServer {
                 client_version: "test".into(),
             };
             let _ = write_msg(&mut &s, &hello);
+            let _ = write_msg(
+                &mut &s,
+                &ClientMsg::Attach {
+                    to: AttachTo::Default,
+                },
+            );
             let _ = write_msg(&mut &s, &ClientMsg::QuitAll);
             let _ = self.done.recv_timeout(LIVENESS);
         }
@@ -138,7 +144,7 @@ impl Drop for TestServer {
 }
 
 /// How a [`TestClient`] behaves.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct ClientOptions {
     /// Acknowledge every `TermUpdate` with `FrameDone` as it arrives.
     pub auto_ack: bool,
@@ -146,6 +152,8 @@ pub struct ClientOptions {
     pub draw_ms: f32,
     /// Read the socket at all (false: read up to the first `Workspace`, then never again).
     pub read: bool,
+    /// The workspace to attach to.
+    pub attach: AttachTo,
 }
 
 impl Default for ClientOptions {
@@ -154,6 +162,7 @@ impl Default for ClientOptions {
             auto_ack: true,
             draw_ms: 1.0,
             read: true,
+            attach: AttachTo::Default,
         }
     }
 }
@@ -218,6 +227,8 @@ impl TestClient {
             client_version: "test".into(),
         };
         send_on(&stream, &write_lock, &hello).expect("send Hello");
+        let attach = ClientMsg::Attach { to: opts.attach };
+        send_on(&stream, &write_lock, &attach).expect("send Attach");
         set_read_timeout(&stream, Some(LIVENESS)).expect("timeout");
         let mut reader = FrameReader::new(ArcStream(Arc::clone(&stream)));
         match reader.read_msg::<ServerMsg>().expect("read Welcome") {

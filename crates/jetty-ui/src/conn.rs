@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use jetty_platform::{PlatformError, Stream, peer_is_us, set_read_timeout, shutdown_stream};
 use jetty_protocol::{
-    ClientMsg, FrameReader, PROTO_VERSION, ServerMsg, validate_server_msg, write_msg,
+    AttachTo, ClientMsg, FrameReader, PROTO_VERSION, ServerMsg, validate_server_msg, write_msg,
 };
 
 /// Where the connection stands.
@@ -119,13 +119,18 @@ pub struct Connection<T: Transport> {
 }
 
 impl<T: Transport> Connection<T> {
-    /// Starts the reader and writer threads and sends `Hello`. `repaint` runs
+    /// Starts the reader and writer threads and queues `Hello`, then
+    /// `Attach { to: attach }`. `repaint` runs
     /// after each message or state change (the app passes
     /// `ctx.request_repaint`).
     ///
     /// # Errors
     /// A thread could not be started.
-    pub fn new(transport: T, repaint: Box<dyn Fn() + Send>) -> Result<Self, UiError> {
+    pub fn new(
+        transport: T,
+        attach: AttachTo,
+        repaint: Box<dyn Fn() + Send>,
+    ) -> Result<Self, UiError> {
         let transport = Arc::new(transport);
         let shared = Arc::new(Shared {
             state: Mutex::new(ConnState::Connecting),
@@ -139,6 +144,7 @@ impl<T: Transport> Connection<T> {
         };
         // Cannot fail: the receiver is alive.
         let _ = out.send(hello);
+        let _ = out.send(ClientMsg::Attach { to: attach });
         let repaint = Arc::new(Repaint(Mutex::new(repaint)));
         {
             let (t, s, r) = (
@@ -360,16 +366,18 @@ const BACKOFF_MAX: Duration = Duration::from_millis(200);
 /// socket belongs to another user.
 pub fn connect_or_start_server(
     start: impl FnOnce() -> io::Result<()>,
+    attach: AttachTo,
     repaint: Box<dyn Fn() + Send>,
 ) -> Result<Connection<SocketTransport>, UiError> {
     let path = jetty_platform::socket_path().map_err(UiError::Connect)?;
-    connect_or_start_at(&path, start, START_WAIT, repaint)
+    connect_or_start_at(&path, start, START_WAIT, attach, repaint)
 }
 
 fn connect_or_start_at(
     path: &Path,
     start: impl FnOnce() -> io::Result<()>,
     wait: Duration,
+    attach: AttachTo,
     repaint: Box<dyn Fn() + Send>,
 ) -> Result<Connection<SocketTransport>, UiError> {
     let stream = match jetty_platform::connect_at(path) {
@@ -383,7 +391,7 @@ fn connect_or_start_at(
     if !peer_is_us(&stream) {
         return Err(UiError::UntrustedPeer);
     }
-    Connection::new(SocketTransport::new(stream), repaint)
+    Connection::new(SocketTransport::new(stream), attach, repaint)
 }
 
 fn retry_connect(path: &Path, wait: Duration) -> Result<Stream, UiError> {
@@ -500,23 +508,40 @@ mod tests {
     #[test]
     fn hello_goes_first_and_welcome_makes_the_connection_ready() {
         let (fake, sent) = Fake::new(vec![Ok(Some(welcome()))]);
-        let c = Connection::new(fake, no_repaint()).unwrap();
+        let c = Connection::new(fake, AttachTo::Default, no_repaint()).unwrap();
         wait_for(&c, "Ready", |s| *s == ConnState::Ready);
         c.send(ClientMsg::Pace { refresh_hz: 60.0 });
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while lock(&sent).len() < 3 {
+            assert!(Instant::now() < deadline, "messages were not sent");
+            thread::sleep(Duration::from_millis(2));
+        }
+        let sent = lock(&sent);
+        assert!(matches!(sent[0], ClientMsg::Hello { proto, .. } if proto == PROTO_VERSION));
+        assert!(matches!(sent[1], ClientMsg::Attach { .. }));
+        assert!(matches!(sent[2], ClientMsg::Pace { .. }));
+    }
+
+    #[test]
+    fn attach_follows_hello() {
+        let to = AttachTo::Workspace(5.into());
+        let (fake, sent) = Fake::new(vec![Ok(Some(welcome()))]);
+        let c = Connection::new(fake, to.clone(), no_repaint()).unwrap();
+        wait_for(&c, "Ready", |s| *s == ConnState::Ready);
         let deadline = Instant::now() + Duration::from_secs(3);
         while lock(&sent).len() < 2 {
             assert!(Instant::now() < deadline, "messages were not sent");
             thread::sleep(Duration::from_millis(2));
         }
         let sent = lock(&sent);
-        assert!(matches!(sent[0], ClientMsg::Hello { proto, .. } if proto == PROTO_VERSION));
-        assert!(matches!(sent[1], ClientMsg::Pace { .. }));
+        assert!(matches!(sent[0], ClientMsg::Hello { .. }));
+        assert_eq!(sent[1], ClientMsg::Attach { to });
     }
 
     #[test]
     fn client_reports_server_gone() {
         let (fake, _) = Fake::new(vec![Ok(Some(welcome())), eof()]);
-        let c = Connection::new(fake, no_repaint()).unwrap();
+        let c = Connection::new(fake, AttachTo::Default, no_repaint()).unwrap();
         wait_for(&c, "ServerGone", |s| *s == ConnState::ServerGone);
     }
 
@@ -528,7 +553,7 @@ mod tests {
         };
         // The server hangs up after refusing; that must not read as "gone".
         let (fake, _) = Fake::new(vec![Ok(Some(msg)), eof()]);
-        let c = Connection::new(fake, no_repaint()).unwrap();
+        let c = Connection::new(fake, AttachTo::Default, no_repaint()).unwrap();
         wait_for(&c, "Incompatible", |s| {
             matches!(s, ConnState::Incompatible { .. })
         });
@@ -548,7 +573,7 @@ mod tests {
             server_version: "9.9.9".into(),
         };
         let (fake, _) = Fake::new(vec![Ok(Some(msg))]);
-        let c = Connection::new(fake, no_repaint()).unwrap();
+        let c = Connection::new(fake, AttachTo::Default, no_repaint()).unwrap();
         wait_for(&c, "Incompatible", |s| {
             matches!(s, ConnState::Incompatible { .. })
         });
@@ -562,7 +587,7 @@ mod tests {
             Ok(Some(ServerMsg::WindowClosed)),
             eof(),
         ]);
-        let c = Connection::new(fake, no_repaint()).unwrap();
+        let c = Connection::new(fake, AttachTo::Default, no_repaint()).unwrap();
         wait_for(&c, "Closed", |s| *s == ConnState::Closed);
         thread::sleep(Duration::from_millis(30));
         assert_eq!(c.state(), ConnState::Closed);
@@ -577,7 +602,7 @@ mod tests {
         let (mut fake, _) = Fake::new(vec![Ok(Some(welcome())), Ok(Some(ServerMsg::WindowClosed))]);
         fake.send_fails = true;
         fake.recv_delay = Duration::from_millis(100);
-        let c = Connection::new(fake, no_repaint()).unwrap();
+        let c = Connection::new(fake, AttachTo::Default, no_repaint()).unwrap();
         thread::sleep(Duration::from_millis(50));
         assert_ne!(c.state(), ConnState::ServerGone, "writer must not classify");
         wait_for(&c, "Closed", |s| *s == ConnState::Closed);
@@ -588,7 +613,7 @@ mod tests {
         let (mut fake, _) = Fake::new(vec![Ok(Some(welcome())), eof()]);
         fake.send_fails = true;
         fake.recv_delay = Duration::from_millis(50);
-        let c = Connection::new(fake, no_repaint()).unwrap();
+        let c = Connection::new(fake, AttachTo::Default, no_repaint()).unwrap();
         wait_for(&c, "ServerGone", |s| *s == ConnState::ServerGone);
     }
 
@@ -602,7 +627,7 @@ mod tests {
             Ok(Some(ServerMsg::TermUpdate(bad))),
             Ok(Some(notice("after"))),
         ]);
-        let c = Connection::new(fake, no_repaint()).unwrap();
+        let c = Connection::new(fake, AttachTo::Default, no_repaint()).unwrap();
         wait_for(&c, "ServerGone", |s| *s == ConnState::ServerGone);
         // Nothing from or after the invalid message reaches the UI.
         assert_eq!(c.try_iter().count(), 0);
@@ -619,6 +644,7 @@ mod tests {
         let counter = Arc::clone(&count);
         let c = Connection::new(
             fake,
+            AttachTo::Default,
             Box::new(move || {
                 counter.fetch_add(1, Ordering::SeqCst);
             }),
@@ -642,7 +668,7 @@ mod tests {
     fn send_does_not_block_on_a_slow_transport() {
         let (mut fake, sent) = Fake::new(vec![Ok(Some(welcome()))]);
         fake.send_delay = Duration::from_millis(100);
-        let c = Connection::new(fake, no_repaint()).unwrap();
+        let c = Connection::new(fake, AttachTo::Default, no_repaint()).unwrap();
         let t0 = Instant::now();
         for _ in 0..20 {
             c.send(ClientMsg::Pace { refresh_hz: 60.0 });
@@ -656,7 +682,8 @@ mod tests {
     fn dropping_the_connection_stops_the_threads() {
         let (fake, _) = Fake::new(vec![]);
         let fake = Arc::new(fake);
-        let c = Connection::new(Shared2(Arc::clone(&fake)), no_repaint()).unwrap();
+        let c =
+            Connection::new(Shared2(Arc::clone(&fake)), AttachTo::Default, no_repaint()).unwrap();
         drop(c);
         let deadline = Instant::now() + Duration::from_secs(3);
         while Arc::strong_count(&fake) > 1 {
@@ -694,6 +721,7 @@ mod tests {
             &path,
             || panic!("must not start a server"),
             Duration::from_secs(1),
+            AttachTo::Default,
             no_repaint(),
         )
         .unwrap();
@@ -721,6 +749,7 @@ mod tests {
                 Ok(())
             },
             Duration::from_secs(3),
+            AttachTo::Default,
             no_repaint(),
         )
         .unwrap();
@@ -737,7 +766,13 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("none.sock");
         let t0 = Instant::now();
-        let r = connect_or_start_at(&path, || Ok(()), Duration::from_millis(300), no_repaint());
+        let r = connect_or_start_at(
+            &path,
+            || Ok(()),
+            Duration::from_millis(300),
+            AttachTo::Default,
+            no_repaint(),
+        );
         assert!(matches!(r, Err(UiError::Connect(_))));
         assert!(t0.elapsed() >= Duration::from_millis(300));
         assert!(t0.elapsed() < Duration::from_secs(2));
@@ -751,6 +786,7 @@ mod tests {
             &path,
             || Err(io::Error::other("no binary")),
             Duration::from_millis(300),
+            AttachTo::Default,
             no_repaint(),
         );
         assert!(matches!(r, Err(UiError::StartServer(_))));

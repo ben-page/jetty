@@ -19,9 +19,9 @@ use std::time::Instant;
 
 use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use jetty_core::{TerminalId, WindowId};
-use jetty_platform::{Stream, shutdown_stream};
+use jetty_platform::{Stream, set_read_timeout, shutdown_stream};
 use jetty_protocol::{
-    ClientMsg, FrameReader, ServerMsg, SessionView, WorkspaceView, validate_client_msg,
+    AttachTo, ClientMsg, FrameReader, ServerMsg, SessionView, WorkspaceView, validate_client_msg,
 };
 use jetty_term::TermState;
 use parking_lot::Mutex;
@@ -36,37 +36,59 @@ const CONTROL_QUEUE: usize = 256;
 /// A connected socket shared by a client's reader and session threads
 /// (`&Stream` is both `Read` and `Write`).
 #[derive(Clone)]
-pub(crate) struct SharedStream(Arc<Stream>);
+pub(crate) struct SharedStream {
+    stream: Arc<Stream>,
+    /// While set, every read waits at most until this instant (the handshake
+    /// deadline, shared by all clones), however slowly the peer sends.
+    deadline: Arc<Mutex<Option<Instant>>>,
+}
 
 impl SharedStream {
     pub(crate) fn new(s: Stream) -> Self {
-        Self(Arc::new(s))
+        Self {
+            stream: Arc::new(s),
+            deadline: Arc::new(Mutex::new(None)),
+        }
     }
 
     pub(crate) fn get(&self) -> &Stream {
-        &self.0
+        &self.stream
+    }
+
+    /// Bounds every later read to end by `at`; `None` lifts the bound (the
+    /// caller also clears the socket's read timeout).
+    pub(crate) fn set_deadline(&self, at: Option<Instant>) {
+        *self.deadline.lock() = at;
     }
 
     /// Ends the connection in both directions, waking a blocked reader or
     /// writer. Errors mean the peer is already gone.
     pub(crate) fn shutdown(&self) {
-        let _ = shutdown_stream(&self.0);
+        let _ = shutdown_stream(&self.stream);
     }
 }
 
 impl Read for SharedStream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        (&*self.0).read(buf)
+        let deadline = *self.deadline.lock();
+        if let Some(at) = deadline {
+            let left = at.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            set_read_timeout(&self.stream, Some(left))?;
+        }
+        (&*self.stream).read(buf)
     }
 }
 
 impl Write for SharedStream {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        (&*self.0).write(buf)
+        (&*self.stream).write(buf)
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        (&*self.0).flush()
+        (&*self.stream).flush()
     }
 }
 
@@ -186,6 +208,8 @@ pub(crate) struct ClientLink {
     pub(crate) out: Outbox,
     pub(crate) damage: Arc<ClientDamage>,
     pub(crate) stream: SharedStream,
+    /// The workspace the client asked to show.
+    pub(crate) attach: AttachTo,
     /// The session thread, so the router can wait for a closing client's last
     /// message to be written before the server exits.
     pub(crate) session: thread::JoinHandle<()>,
@@ -193,9 +217,10 @@ pub(crate) struct ClientLink {
 
 /// Starts the session and reader threads of a client that completed the
 /// handshake, and registers it with the router. `reader` keeps any bytes the
-/// client sent after `Hello`.
+/// client sent after `Attach`.
 pub(crate) fn start(
     window: WindowId,
+    attach: AttachTo,
     stream: &SharedStream,
     reader: FrameReader<SharedStream>,
     router: &Sender<RouterMsg>,
@@ -222,6 +247,7 @@ pub(crate) fn start(
         out: out_tx.clone(),
         damage,
         stream: stream.clone(),
+        attach,
         session,
     };
     if router.send(RouterMsg::Attach(link)).is_err() {
@@ -288,7 +314,8 @@ fn read_loop(
             ClientMsg::FrameDone { seq, draw_ms } => {
                 ctl.send(Control::FrameDone { seq, draw_ms }).is_ok()
             }
-            ClientMsg::Hello { .. } => true,
+            // Only the handshake acts on these.
+            ClientMsg::Hello { .. } | ClientMsg::Attach { .. } => true,
             other => router.send(RouterMsg::FromClient(window, other)).is_ok(),
         };
         if !delivered {

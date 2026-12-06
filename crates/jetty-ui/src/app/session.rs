@@ -7,7 +7,7 @@ use std::thread;
 use std::time::Instant;
 
 use crossbeam_channel::Receiver;
-use jetty_protocol::{ClientMsg, LayoutNode, ServerMsg, TerminalId, WorkspaceView};
+use jetty_protocol::{AttachTo, ClientMsg, LayoutNode, ServerMsg, TerminalId, WorkspaceView};
 
 use super::{ClientApp, DEFAULT_HZ, Link, StartServer};
 use crate::conn::{Connection, SocketTransport, UiError, connect_or_start_server};
@@ -35,7 +35,11 @@ impl ClientApp {
     /// Starts the server if needed and connects again, forgetting the old
     /// session's state.
     pub(super) fn restart(&mut self) {
-        self.link = Link::Connecting(spawn_connect(&self.start_server, &self.ctx));
+        self.link = Link::Connecting(spawn_connect(
+            &self.start_server,
+            AttachTo::Default,
+            &self.ctx,
+        ));
         self.ws = None;
         self.active_layout = None;
         self.focused = None;
@@ -179,6 +183,7 @@ impl ClientApp {
 /// Connects (starting the server if needed) on a background thread.
 pub(super) fn spawn_connect(
     start: &StartServer,
+    attach: AttachTo,
     ctx: &egui::Context,
 ) -> Receiver<Result<Connection<SocketTransport>, UiError>> {
     let (tx, rx) = crossbeam_channel::bounded(1);
@@ -187,7 +192,11 @@ pub(super) fn spawn_connect(
         let tx = tx.clone();
         move || {
             let wake = ctx.clone();
-            let r = connect_or_start_server(|| start(), Box::new(move || wake.request_repaint()));
+            let r = connect_or_start_server(
+                || start(),
+                attach,
+                Box::new(move || wake.request_repaint()),
+            );
             let _ = tx.send(r);
             ctx.request_repaint();
         }
