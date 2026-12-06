@@ -55,6 +55,12 @@ actions! {
     FontSmaller => "font_smaller", "Decrease the font size.";
     FontReset => "font_reset", "Reset the font size.";
     SelectAll => "select_all", "Select the whole terminal contents.";
+    CommandPalette => "command_palette", "Open the command palette.";
+    ToggleScratch => "toggle_scratch", "Show or hide the scratch terminal.";
+    PromoteScratch => "promote_scratch", "Promote the scratch terminal to a tab.";
+    MoveTabToNewWindow => "move_tab_to_new_window", "Move the current tab to a new window.";
+    CloseWindow => "close_window", "Close this window.";
+    QuitAll => "quit_all", "Quit Jetty, closing every window.";
 }
 
 /// A key combination: modifiers plus one key name (lowercase, e.g. `"t"`, `"pageup"`).
@@ -179,6 +185,8 @@ pub fn default_bindings() -> Vec<(Chord, Action)> {
         (chord(true, false, false, "minus"), FontSmaller),
         (chord(true, false, false, "0"), FontReset),
         (chord(true, true, false, "a"), SelectAll),
+        (chord(true, true, false, "p"), CommandPalette),
+        (chord(false, false, false, "f12"), ToggleScratch),
     ]
 }
 
@@ -254,6 +262,8 @@ mod tests {
             ("ctrl+minus", Action::FontSmaller),
             ("ctrl+0", Action::FontReset),
             ("ctrl+shift+a", Action::SelectAll),
+            ("ctrl+shift+p", Action::CommandPalette),
+            ("f12", Action::ToggleScratch),
         ];
         let expected: Vec<_> = table
             .iter()
@@ -261,7 +271,7 @@ mod tests {
             .collect();
         assert_eq!(default_bindings(), expected);
         assert_eq!(bindings(&KeyOverrides::default()).unwrap(), expected);
-        assert_eq!(Action::ALL.len(), 18);
+        assert_eq!(Action::ALL.len(), 24);
         for a in Action::ALL {
             assert_eq!(a.name().parse::<Action>().unwrap(), *a);
         }
@@ -298,7 +308,7 @@ mod tests {
     #[test]
     fn override_replaces_and_conflicts_rejected() {
         let b = bindings(&ov(&[("new_tab", "ctrl+shift+n")])).unwrap();
-        assert_eq!(b.len(), 18);
+        assert_eq!(b.len(), 20);
         assert!(b.contains(&(parse_chord("ctrl+shift+n").unwrap(), Action::NewTab)));
         assert!(
             !b.iter()
@@ -307,5 +317,15 @@ mod tests {
         assert!(bindings(&ov(&[("new_tab", "ctrl+shift+w")])).is_err());
         assert!(bindings(&ov(&[("nope", "ctrl+shift+n")])).is_err());
         assert!(bindings(&ov(&[("new_tab", "ctrl+shift+bogus")])).is_err());
+    }
+
+    #[test]
+    fn unbound_actions_can_be_bound() {
+        let b = bindings(&ov(&[("move_tab_to_new_window", "ctrl+shift+l")])).unwrap();
+        assert!(b.contains(&(
+            parse_chord("ctrl+shift+l").unwrap(),
+            Action::MoveTabToNewWindow
+        )));
+        assert!(bindings(&ov(&[("toggle_scratch", "ctrl+shift+t")])).is_err());
     }
 }
