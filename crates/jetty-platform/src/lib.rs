@@ -2,7 +2,7 @@
 //!
 //! This crate is the only place that talks to the OS directly. System calls go
 //! through `rustix` and peer credentials through `interprocess`. The one
-//! `unsafe` item is [`dup_raw_fd`], documented at its definition.
+//! `unsafe` item is [`dup_master_fd`], documented at its definition.
 #![deny(unsafe_code)]
 
 mod paths;
@@ -15,7 +15,7 @@ pub use paths::{
     socket_path_in, state_dir, state_dir_from,
 };
 pub use proc::{
-    PidFd, Ready, Signal, create_private_dir_all, create_private_file, dup_raw_fd,
+    PidFd, Ready, Signal, create_private_dir_all, create_private_file, dup_master_fd,
     poll_pty_and_child, poll_readable, proc_cwd,
 };
 pub use socket::{

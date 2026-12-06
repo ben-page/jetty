@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 interprocess.workspace = true
 nix.workspace = true
+portable-pty.workspace = true
 rustix.workspace = true
 thiserror.workspace = true
 

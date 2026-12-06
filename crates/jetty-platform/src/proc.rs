@@ -2,7 +2,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io;
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -145,19 +145,23 @@ pub fn poll_pty_and_child(
     }
 }
 
-/// Duplicates a raw file descriptor into an independently owned one. The
-/// duplicate is close-on-exec, so subprocesses never inherit it.
+/// Duplicates the PTY master's file descriptor into an independently owned
+/// one. The duplicate is close-on-exec, so subprocesses never inherit it.
 ///
 /// `portable-pty` exposes its master only as a raw fd; this lets callers hold
 /// their own handle (and poll it) without touching the original.
 ///
 /// # Errors
-/// Any `dup` failure (for example `EBADF` if `raw` is not open).
+/// The master reports no raw fd, or `dup` fails.
 #[allow(unsafe_code)]
-pub fn dup_raw_fd(raw: RawFd) -> io::Result<OwnedFd> {
-    // SAFETY: the caller passes an fd it owns and keeps open for the duration
-    // of this call; the borrow does not outlive it, and the result is a fresh
-    // duplicate that owns its own descriptor.
+pub fn dup_master_fd(master: &dyn portable_pty::MasterPty) -> io::Result<OwnedFd> {
+    let raw = master
+        .as_raw_fd()
+        .ok_or_else(|| io::Error::other("pty master has no raw fd"))?;
+    // SAFETY: `master` is borrowed for the whole call and owns `raw`, so the
+    // descriptor stays open while it is duplicated; the borrow does not
+    // outlive this function, and the result is a fresh duplicate that owns its
+    // own descriptor.
     let borrowed = unsafe { BorrowedFd::borrow_raw(raw) };
     Ok(rustix::io::fcntl_dupfd_cloexec(borrowed, 0)?)
 }
@@ -221,20 +225,31 @@ mod tests {
     }
 
     #[test]
-    fn dup_raw_fd_is_independent_and_rejects_bad_fd() {
+    fn dup_master_fd_is_independent() {
+        use portable_pty::{PtySize, native_pty_system};
         use std::io::Read;
         use std::os::fd::AsRawFd;
-        let (r, w) = rustix::pipe::pipe().unwrap();
-        let dup = dup_raw_fd(r.as_raw_fd()).unwrap();
-        assert_ne!(dup.as_raw_fd(), r.as_raw_fd());
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .unwrap();
+        let master_raw = pair.master.as_raw_fd().unwrap();
+        let dup = dup_master_fd(&*pair.master).unwrap();
+        assert_ne!(dup.as_raw_fd(), master_raw);
         let flags = rustix::io::fcntl_getfd(&dup).unwrap();
         assert!(flags.contains(rustix::io::FdFlags::CLOEXEC));
-        drop(r);
-        File::from(w).write_all(b"x").unwrap();
+        // The line discipline echoes input back out of the master; it is
+        // readable through the duplicate even after the original is dropped.
+        let mut writer = pair.master.take_writer().unwrap();
+        drop(pair.master);
+        writer.write_all(b"x").unwrap();
         let mut buf = [0u8; 1];
         File::from(dup).read_exact(&mut buf).unwrap();
         assert_eq!(&buf, b"x");
-        assert!(dup_raw_fd(1_000_000).is_err());
     }
 
     #[test]

@@ -1685,6 +1685,7 @@ dependencies = [
  "anyhow",
  "interprocess",
  "nix 0.32.0",
+ "portable-pty",
  "rustix 1.1.6",
  "tempfile",
  "thiserror 2.0.21",

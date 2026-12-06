@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use jetty_core::TerminalId;
-use jetty_platform::{PidFd, Signal, dup_raw_fd, poll_pty_and_child, poll_readable, proc_cwd};
+use jetty_platform::{PidFd, Signal, dup_master_fd, poll_pty_and_child, poll_readable, proc_cwd};
 use jetty_term::{TermEvent, TermState};
 use parking_lot::Mutex;
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -121,18 +121,20 @@ impl TerminalHandle {
         if let Some(cwd) = &spec.cwd {
             cmd.cwd(cwd);
         }
-        let child = pair
-            .slave
-            .spawn_command(cmd)
-            .map_err(|e| pty_err(id, "spawn command", &e))?;
+        let child = ReapOnDrop {
+            id,
+            child: Some(
+                pair.slave
+                    .spawn_command(cmd)
+                    .map_err(|e| pty_err(id, "spawn command", &e))?,
+            ),
+        };
         // The child holds the slave; ours must close so EOF reaches the reader.
         drop(pair.slave);
         let master = pair.master;
 
-        let raw = master
-            .as_raw_fd()
-            .ok_or_else(|| pty_err(id, "get master fd", &"no raw fd"))?;
-        let read_fd = File::from(dup_raw_fd(raw).map_err(|e| io_err(id, "dup master fd", e))?);
+        let read_fd =
+            File::from(dup_master_fd(&*master).map_err(|e| io_err(id, "dup master fd", e))?);
         let writer = master
             .take_writer()
             .map_err(|e| pty_err(id, "take writer", &e))?;
@@ -145,7 +147,7 @@ impl TerminalHandle {
         let (writer_tx, writer_rx) = unbounded::<WriterMsg>();
         let pending_reply = Arc::new(AtomicUsize::new(0));
         let child_pid = child
-            .process_id()
+            .pid()
             .ok_or_else(|| pty_err(id, "get child pid", &"no pid"))?;
         // Opened while the child is unreaped, so it cannot name a recycled pid.
         let pidfd = Arc::new(PidFd::open(child_pid).map_err(|e| io_err(id, "open pidfd", e))?);
@@ -171,6 +173,8 @@ impl TerminalHandle {
         thread::Builder::new()
             .name(format!("jetty-pty-read-{}", id.get()))
             .spawn(move || {
+                // The reader owns the child from here on.
+                let child = child.disarm();
                 // A panic must not leave a stuck terminal: kill the child, then
                 // report the exit as usual.
                 if catch_unwind(AssertUnwindSafe(|| reader.run())).is_err() {
@@ -282,6 +286,54 @@ impl Drop for TerminalHandle {
 
 /// Maps the child's exit status to the code reported to the sink: the exit
 /// code, or `None` if it was terminated by a signal or could not be waited on.
+/// Owns a freshly spawned child until the reader thread takes it. If spawning
+/// fails after the child started, dropping the armed guard kills the child and
+/// waits for it on a short-lived thread, so no zombie is left and the caller
+/// (the router) never blocks on the child.
+struct ReapOnDrop {
+    id: TerminalId,
+    child: Option<Box<dyn Child + Send + Sync>>,
+}
+
+impl ReapOnDrop {
+    /// The child's pid, if it has one.
+    fn pid(&self) -> Option<u32> {
+        self.child.as_ref().and_then(|c| c.process_id())
+    }
+
+    /// Hands the child to its new owner; dropping the guard then does nothing.
+    // Invariant: `child` is `Some` until this by-value call or `drop` takes it.
+    #[allow(clippy::expect_used)]
+    fn disarm(mut self) -> Box<dyn Child + Send + Sync> {
+        self.child
+            .take()
+            .expect("a guard holds its child until disarmed")
+    }
+}
+
+impl Drop for ReapOnDrop {
+    fn drop(&mut self) {
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
+        let id = self.id;
+        if let Err(e) = child.kill() {
+            tracing::debug!(terminal = id.get(), error = %e, "killing unstarted terminal's child failed");
+        }
+        // If no thread can be had, the child is dropped unreaped: it is already
+        // killed, and init reaps it when the server exits. Blocking here
+        // instead could stall the router.
+        let spawned = thread::Builder::new()
+            .name(format!("jetty-pty-reap-{}", id.get()))
+            .spawn(move || {
+                let _ = child.wait();
+            });
+        if let Err(e) = spawned {
+            tracing::warn!(terminal = id.get(), error = %e, "could not start reap thread");
+        }
+    }
+}
+
 fn wait_code(id: TerminalId, mut child: Box<dyn Child + Send + Sync>) -> Option<i32> {
     match child.wait() {
         Ok(status) if status.signal().is_none() => i32::try_from(status.exit_code()).ok(),
@@ -390,6 +442,86 @@ impl Reader {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use portable_pty::{ChildKiller, ExitStatus};
+    use std::sync::mpsc;
+
+    /// A child that records `kill` and `wait`; `wait` signals `reaped`.
+    #[derive(Debug)]
+    struct FakeChild {
+        killed: Arc<AtomicBool>,
+        waited: Arc<AtomicBool>,
+        reaped: mpsc::SyncSender<()>,
+    }
+
+    impl ChildKiller for FakeChild {
+        fn kill(&mut self) -> io::Result<()> {
+            self.killed.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn clone_killer(&self) -> Box<dyn ChildKiller + Send + Sync> {
+            unreachable!("not used")
+        }
+    }
+
+    impl Child for FakeChild {
+        fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+            Ok(None)
+        }
+
+        fn wait(&mut self) -> io::Result<ExitStatus> {
+            self.waited.store(true, Ordering::SeqCst);
+            let _ = self.reaped.send(());
+            Ok(ExitStatus::with_exit_code(0))
+        }
+
+        fn process_id(&self) -> Option<u32> {
+            None
+        }
+    }
+
+    type Fake = (
+        Box<dyn Child + Send + Sync>,
+        Arc<AtomicBool>,
+        Arc<AtomicBool>,
+        mpsc::Receiver<()>,
+    );
+
+    fn fake_child() -> Fake {
+        let killed = Arc::new(AtomicBool::new(false));
+        let waited = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::sync_channel(1);
+        let child = FakeChild {
+            killed: Arc::clone(&killed),
+            waited: Arc::clone(&waited),
+            reaped: tx,
+        };
+        (Box::new(child), killed, waited, rx)
+    }
+
+    #[test]
+    fn armed_guard_kills_and_reaps_on_drop() {
+        let (child, killed, waited, reaped) = fake_child();
+        drop(ReapOnDrop {
+            id: TerminalId::from(7),
+            child: Some(child),
+        });
+        reaped.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(killed.load(Ordering::SeqCst) && waited.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn disarmed_guard_leaves_the_child_alone() {
+        let (child, killed, waited, reaped) = fake_child();
+        let guard = ReapOnDrop {
+            id: TerminalId::from(7),
+            child: Some(child),
+        };
+        let child = guard.disarm();
+        assert!(reaped.recv_timeout(Duration::from_millis(100)).is_err());
+        assert!(!killed.load(Ordering::SeqCst) && !waited.load(Ordering::SeqCst));
+        drop(child);
+    }
 
     #[test]
     fn exit_with_late_output_is_drained() {
