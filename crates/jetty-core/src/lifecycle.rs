@@ -12,6 +12,7 @@ use crate::session::{RECENTLY_CLOSED_CAP, RecentlyClosed, SessionRecord};
 /// program resets it). Views treat it as "no program title".
 pub const DEFAULT_TITLE: &str = "terminal";
 
+mod scratch;
 mod windows;
 
 /// A side effect the adapter layer must carry out after a model change.
@@ -101,6 +102,7 @@ impl Model {
                 active_tab: 0,
                 shown_in,
                 detached_at,
+                scratch: None,
             },
         );
         if shown_in.is_none() {
@@ -111,7 +113,7 @@ impl Model {
 
     /// Removes `ws` when it has no tabs left, closing the window showing it.
     /// The one place that decides "this workspace is over".
-    fn retire_if_empty(&mut self, ws: WorkspaceId, _now_unix: u64, fx: &mut Vec<Effect>) {
+    fn retire_if_empty(&mut self, ws: WorkspaceId, now_unix: u64, fx: &mut Vec<Effect>) {
         let Some(wk) = self.workspaces.get(&ws) else {
             return;
         };
@@ -119,11 +121,26 @@ impl Model {
             return;
         }
         let shown = wk.shown_in;
+        let scratch = wk.scratch;
         self.workspaces.remove(&ws);
         self.detached.retain(|d| *d != ws);
+        if let Some(info) = scratch.and_then(|s| self.terminals.remove(&s.terminal)) {
+            fx.push(Effect::KillTerminal(info.id));
+            self.record_closed(info, now_unix);
+        }
         if let Some(w) = shown {
             fx.push(Effect::CloseWindow(w));
         }
+    }
+
+    /// Adds a Recently closed record for an ended terminal.
+    fn record_closed(&mut self, info: TerminalInfo, now_unix: u64) {
+        self.recently.push(SessionRecord {
+            id: self.ids.next(),
+            cwd: info.cwd,
+            title: info.title,
+            closed_at_unix: now_unix,
+        });
     }
 
     fn free_workspace_name(&self) -> String {
@@ -145,6 +162,9 @@ impl Model {
         };
         wk.shown_in = None;
         wk.detached_at = Some(now_unix);
+        if let Some(scratch) = &mut wk.scratch {
+            scratch.shown = false;
+        }
         self.detached.push(wk.id);
         Vec::new()
     }
@@ -264,27 +284,25 @@ impl Model {
         let Some(info) = self.terminals.remove(&t) else {
             return false;
         };
-        self.recently.push(SessionRecord {
-            id: self.ids.next(),
-            cwd: info.cwd,
-            title: info.title,
-            closed_at_unix: now_unix,
-        });
+        self.record_closed(info, now_unix);
         if kill {
             fx.push(Effect::KillTerminal(t));
         }
         let Some(ws) = self
             .workspaces
             .values()
-            .find(|wk| {
-                wk.tabs
-                    .iter()
-                    .any(|tab| tab.layout.terminals().contains(&t))
-            })
+            .find(|wk| wk.terminals().contains(&t))
             .map(|wk| wk.id)
         else {
             return true;
         };
+        if let Some(wk) = self.workspaces.get_mut(&ws)
+            && wk.scratch.is_some_and(|s| s.terminal == t)
+        {
+            wk.scratch = None;
+            push_unique(fx, Effect::WorkspaceChanged(ws));
+            return true;
+        }
         self.remove_from_layout(ws, t);
         self.retire_if_empty(ws, now_unix, fx);
         if self.workspaces.contains_key(&ws) {

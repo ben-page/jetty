@@ -12,7 +12,7 @@ pub mod session;
 pub use ids::{IdGen, SessionId, TabId, TerminalId, WindowId, WorkspaceId};
 pub use layout::{FocusDir, Layout, MAX_SPLIT_DEPTH, Rect, Removal, SplitDir, grid_dims};
 pub use lifecycle::{DEFAULT_TITLE, Effect, Model};
-pub use model::{Tab, TerminalInfo, Workspace};
+pub use model::{Scratch, Tab, TerminalInfo, Workspace};
 pub use pacer::PushPacer;
 pub use ports::{SessionStore, StoreError};
 pub use session::{RECENTLY_CLOSED_CAP, RecentlyClosed, SessionRecord};

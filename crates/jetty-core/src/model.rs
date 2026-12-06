@@ -44,4 +44,29 @@ pub struct Workspace {
     pub shown_in: Option<WindowId>,
     /// Unix time of the last detach, if detached.
     pub detached_at: Option<u64>,
+    /// The window's drop-down terminal, if one is running.
+    pub scratch: Option<Scratch>,
+}
+
+/// A window's drop-down terminal. It belongs to the workspace, so it detaches with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Scratch {
+    /// The scratch terminal.
+    pub terminal: TerminalId,
+    /// Whether it is dropped down over the active tab.
+    pub shown: bool,
+}
+
+impl Workspace {
+    /// Every terminal in the workspace: tabs in order (layout reading order), then the scratch terminal.
+    #[must_use]
+    pub fn terminals(&self) -> Vec<TerminalId> {
+        let mut out: Vec<TerminalId> = self
+            .tabs
+            .iter()
+            .flat_map(|t| t.layout.terminals())
+            .collect();
+        out.extend(self.scratch.map(|s| s.terminal));
+        out
+    }
 }
