@@ -60,9 +60,11 @@ crates/
 apps/
   server/      # thin main: parse args, build adapters, run server
   client/      # thin main: parse args, build adapters, run UI
-tools/         # dev binaries (benchmarks); composition roots like apps/*, never shipped
+tools/         # dev binaries (benchmarks, latency probe); composition roots like apps/*, never shipped
 tests/         # cross-crate end-to-end tests (spawn real server + headless client)
 ```
+
+**Tools** (`tools/*`) sit outside the layering in §1.1: no product crate depends on a tool, and a tool may use any crate. A tool's `src/main.rs` is a composition root with the `apps/*` allowances: `anyhow`, `println!`/`eprintln!` for output, and construction of the concrete adapters. A tool with a library (`src/lib.rs`, e.g. latency-probe) keeps its logic and tests there, and that library follows §2 in full (typed errors with `thiserror`, no `println!`, rustdoc, lints).
 
 Crate names use the project prefix `jetty-` (for example `jetty-core`). The crate directories carry the prefix too: `crates/jetty-core`, `crates/jetty-server`, and so on (the short names above are the crate roles). The app id is `jetty` (ADR-0010).
 
@@ -129,7 +131,7 @@ A new crate needs a reason that its neighbors can't absorb. Prefer a module insi
   - `#[non_exhaustive]` on public enums and structs in `protocol` and `config`.
   - Make invalid states unrepresentable where cheap.
 - **Visibility:** default to private, `pub(crate)` next, and `pub` only for the crate's API. Each crate's `lib.rs` is a short, curated list of re-exports.
-- **Logging:** `tracing` everywhere, using spans per terminal and per client. No `println!` or `eprintln!` outside `apps/*` argument handling.
+- **Logging:** `tracing` everywhere, using spans per terminal and per client. No `println!` or `eprintln!` outside `apps/*` argument handling and tool binaries (`tools/*/src/main.rs`, which print their results).
 - **Unsafe:** `unsafe_code` is forbidden workspace-wide. `jetty-platform` is the only crate allowed `unsafe`: it has a crate-local `unsafe_code = "deny"` and an item-level `#[allow(unsafe_code)]` with a `// SAFETY:` comment on each block.
 - **Serde:** only in `protocol`, `config` and `persist`. `core` types are converted at the boundary, so wire and file formats can evolve without rippling into the domain.
 - **License:** `MIT OR Apache-2.0` (ADR-0008). Set `license.workspace = true` in every crate. Copyleft dependencies are forbidden, and `deny.toml` holds the allowlist.
