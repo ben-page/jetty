@@ -13,12 +13,13 @@
 //! - Sampling only ever uses the region a successful calibration returned in
 //!   the same block.
 //! - Each block checks that every target process is still running right
-//!   before calibrating and again right before sampling; if one has exited,
-//!   nothing is typed.
-//! - A target that dies or loses focus *during* calibration or sampling isn't
-//!   detected directly. Calibration stops on its first round that sees no
-//!   change (one stray `.` at most), and sampling stops after
-//!   [`ProbeConfig::max_consecutive_timeouts`] timeouts in a row
+//!   before calibrating, again right before sampling, and right before every
+//!   sample key ([`Probe::sample_while`]); once one has exited, nothing more
+//!   is typed. Only a key racing the exit can still land elsewhere.
+//! - A target that dies *during* calibration, or one that loses focus while
+//!   still running, isn't detected directly. Calibration stops on its first
+//!   round that sees no change (one stray `.` at most), and sampling stops
+//!   after [`ProbeConfig::max_consecutive_timeouts`] timeouts in a row
 //!   ([`ProbeError::TargetUnresponsive`]), so only that many keys can go to
 //!   another window.
 
@@ -159,8 +160,8 @@ pub enum MeasureError {
         #[source]
         source: io::Error,
     },
-    /// The target exited before calibration or before sampling; nothing more
-    /// was typed.
+    /// The target exited before calibration, before sampling, or between
+    /// samples; nothing more was typed.
     #[error("{label} is not running; stopped before typing into it")]
     TargetExited {
         /// The target.
@@ -342,7 +343,26 @@ impl<S: FrameSource, K: Keyboard, R: Rng> Ports<'_, S, K, R> {
         let region = probe.calibrate().map_err(probe_error)?;
         (self.progress)(Progress::Calibrated { label, region });
         running.check_alive().map_err(exited)?;
-        let samples = probe.sample(region, self.rng).map_err(probe_error)?;
+        // Checked right before every sample key: a target that exits (say,
+        // Ctrl-C in its window) gets no more keys, nor does whatever window
+        // takes focus after it.
+        let mut gone = None;
+        let mut alive = || match running.check_alive() {
+            Ok(()) => true,
+            Err(e) => {
+                gone = Some(e);
+                false
+            }
+        };
+        let samples = match probe.sample_while(region, self.rng, &mut alive) {
+            Err(ProbeError::TargetGone) => {
+                let source = gone
+                    .take()
+                    .unwrap_or_else(|| io::Error::other("the target exited"));
+                return Err(exited(source));
+            }
+            other => other.map_err(probe_error)?,
+        };
         (self.progress)(Progress::Sampled {
             label,
             samples: &samples,
@@ -383,14 +403,15 @@ mod tests {
     struct FakeTarget {
         label: &'static str,
         delay: Option<Duration>,
-        dead: bool,
+        /// How many `check_alive` calls succeed; `None`: all of them.
+        alive_checks: Option<usize>,
         screen: Rc<RefCell<FakeScreen>>,
         log: Log,
     }
 
     struct FakeRunning {
         label: &'static str,
-        dead: bool,
+        alive_checks: Option<usize>,
         log: Log,
     }
 
@@ -405,7 +426,7 @@ mod tests {
             self.log.borrow_mut().push(format!("launch {}", self.label));
             Ok(FakeRunning {
                 label: self.label,
-                dead: self.dead,
+                alive_checks: self.alive_checks,
                 log: Rc::clone(&self.log),
             })
         }
@@ -413,10 +434,13 @@ mod tests {
 
     impl Alive for FakeRunning {
         fn check_alive(&mut self) -> io::Result<()> {
-            if self.dead {
-                Err(io::Error::other("gone"))
-            } else {
-                Ok(())
+            match &mut self.alive_checks {
+                Some(0) => Err(io::Error::other("gone")),
+                Some(n) => {
+                    *n -= 1;
+                    Ok(())
+                }
+                None => Ok(()),
             }
         }
     }
@@ -468,7 +492,7 @@ mod tests {
             FakeTarget {
                 label,
                 delay,
-                dead: false,
+                alive_checks: None,
                 screen: Rc::clone(&self.screen),
                 log: Rc::clone(&self.log),
             }
@@ -537,7 +561,7 @@ mod tests {
     fn dead_target_is_never_typed_into() {
         let mut rig = Rig::new();
         let mut target = rig.target("a", ms(12));
-        target.dead = true;
+        target.alive_checks = Some(0);
         let err = run(
             &mut rig.source,
             &mut rig.keyboard,
@@ -549,6 +573,34 @@ mod tests {
         .unwrap_err();
         assert!(matches!(err, MeasureError::TargetExited { .. }), "{err:?}");
         assert_eq!(rig.keys(), []);
+        assert_eq!(*rig.log.borrow(), ["launch a", "drop a"]);
+    }
+
+    #[test]
+    fn target_exiting_mid_sampling_stops_typing() {
+        // Alive for the checks before calibrating and before sampling, then
+        // for 3 samples; the 4th check finds it gone (say Ctrl-C in its
+        // window), so no 4th sample key is typed.
+        let mut rig = Rig::new();
+        let mut target = rig.target("a", ms(12));
+        target.alive_checks = Some(2 + 3);
+        let err = run(
+            &mut rig.source,
+            &mut rig.keyboard,
+            &target,
+            &options(10),
+            &mut StdRng::seed_from_u64(1),
+            &mut |_| {},
+        )
+        .unwrap_err();
+        match err {
+            MeasureError::TargetExited { label, source } => {
+                assert_eq!(label, "a");
+                assert_eq!(source.to_string(), "gone");
+            }
+            other => panic!("expected TargetExited, got {other:?}"),
+        }
+        assert_eq!(rig.keys().len(), 6 + 3);
         assert_eq!(*rig.log.borrow(), ["launch a", "drop a"]);
     }
 

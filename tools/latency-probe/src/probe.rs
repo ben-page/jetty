@@ -148,6 +148,10 @@ pub enum ProbeError {
     /// ([`ProbeConfig::max_consecutive_timeouts`]); typing stopped.
     #[error("target stopped responding: {0} consecutive samples timed out; stopped typing")]
     TargetUnresponsive(usize),
+    /// The liveness guard given to [`Probe::sample_while`] reported the
+    /// target gone; typing stopped before the next key.
+    #[error("target is gone; stopped typing")]
+    TargetGone,
 }
 
 /// The measurement algorithm, borrowing its two ports for one run.
@@ -265,6 +269,8 @@ impl<S: FrameSource, K: Keyboard> Probe<'_, S, K> {
     /// as the target is no longer reacting and keys may be going elsewhere.
     ///
     /// Call this only after [`calibrate`](Self::calibrate) has succeeded.
+    /// [`sample_while`](Self::sample_while) does the same, but also stops as
+    /// soon as the target is gone.
     ///
     /// # Errors
     /// - [`ProbeError::Cancelled`] if the cancel flag was set before a sample;
@@ -278,6 +284,23 @@ impl<S: FrameSource, K: Keyboard> Probe<'_, S, K> {
         region: Region,
         rng: &mut impl Rng,
     ) -> Result<Vec<Option<Duration>>, ProbeError> {
+        self.sample_while(region, rng, &mut || true)
+    }
+
+    /// [`sample`](Self::sample) with a liveness guard: `alive` is called
+    /// immediately before each tap, and when it returns `false` sampling
+    /// stops without typing that key, since the key would go to whichever
+    /// window has focus now.
+    ///
+    /// # Errors
+    /// As for [`sample`](Self::sample), plus [`ProbeError::TargetGone`] when
+    /// `alive` returns `false`.
+    pub fn sample_while(
+        &mut self,
+        region: Region,
+        rng: &mut impl Rng,
+        alive: &mut dyn FnMut() -> bool,
+    ) -> Result<Vec<Option<Duration>>, ProbeError> {
         let mut samples = Vec::with_capacity(self.config.samples);
         let mut timeouts_in_a_row = 0;
         for i in 0..self.config.samples {
@@ -285,6 +308,9 @@ impl<S: FrameSource, K: Keyboard> Probe<'_, S, K> {
             self.check_cancel()?;
             let key = if i % 2 == 0 { Key::Dot } else { Key::Backspace };
             let before = self.source.current(self.config.timeout)?;
+            if !alive() {
+                return Err(ProbeError::TargetGone);
+            }
             let t0 = self.keyboard.tap(key)?;
             let latency = self.wait_for(t0, before, |reference, f| {
                 region_differs(reference, f, region)
@@ -599,6 +625,45 @@ mod tests {
             Err(ProbeError::TargetUnresponsive(5))
         ));
         assert_eq!(screen.borrow().log.len(), 6 + n);
+    }
+
+    #[test]
+    fn target_gone_stops_typing_before_the_next_tap() {
+        // The target exits after 3 samples: the guard, checked right before
+        // each tap, stops sampling with no further key.
+        let (screen, mut source, mut keyboard) = FakeScreen::new(SPOT, Some(DELAY)).rig();
+        let mut probe = Probe {
+            source: &mut source,
+            keyboard: &mut keyboard,
+            config: config(10),
+        };
+        let region = probe.calibrate().unwrap();
+        let mut checks = 0;
+        let mut alive = || {
+            checks += 1;
+            checks <= 3
+        };
+        assert!(matches!(
+            probe.sample_while(region, &mut rng(), &mut alive),
+            Err(ProbeError::TargetGone)
+        ));
+        assert_eq!(checks, 4);
+        assert_eq!(screen.borrow().log.len(), 6 + 3);
+    }
+
+    #[test]
+    fn target_gone_before_first_sample_types_nothing() {
+        let (screen, mut source, mut keyboard) = FakeScreen::new(SPOT, Some(DELAY)).rig();
+        let mut probe = Probe {
+            source: &mut source,
+            keyboard: &mut keyboard,
+            config: config(4),
+        };
+        assert!(matches!(
+            probe.sample_while(SPOT, &mut rng(), &mut || false),
+            Err(ProbeError::TargetGone)
+        ));
+        assert_eq!(screen.borrow().log, []);
     }
 
     #[test]

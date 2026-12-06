@@ -23,6 +23,14 @@ use latency_probe::{PortalCapture, ProbeConfig, Summary, UinputKeyboard, write_c
 const SCOPE: &str =
     "scope: measures key injection → composited frame received; excludes display scan-out";
 
+/// Shown after every `--help`: exit codes, the dialog, safety, aborting.
+const AFTER_HELP: &str = "\
+Exit codes: 0 ok, 1 gate failed (compare --gate), 2 error, 130 cancelled (Ctrl-C, SIGTERM, SIGHUP).
+Opens the screen-share dialog unless a saved restore token lets the portal skip it.
+Don't touch keyboard or mouse while it runs: keys go to the focused window.
+To abort: press Ctrl-C in the probe's own terminal (exit 130), or in the target window: that ends
+the target, and the probe stops typing before its next key (exit 2, \"not running\").";
+
 /// Exit code when the gate fails.
 const EXIT_GATE_FAILED: u8 = 1;
 /// Exit code for any error.
@@ -35,12 +43,7 @@ const EXIT_CANCELLED: u8 = 130;
 /// Types `.` and Backspace into a freshly launched terminal through a virtual
 /// keyboard and times how long the change takes to show up in a screencast.
 #[derive(Parser)]
-#[command(
-    version,
-    after_help = "Exit codes: 0 ok, 1 gate failed (compare --gate), 2 error, 130 cancelled (Ctrl-C, SIGTERM, SIGHUP).\n\
-                  Opens the screen-share dialog unless a saved restore token lets the portal skip it.\n\
-                  Don't touch keyboard or mouse while it runs: keys go to the focused window."
-)]
+#[command(version, after_help = AFTER_HELP)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -49,8 +52,10 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Measure one terminal.
+    #[command(after_help = AFTER_HELP)]
     Run(RunArgs),
     /// Compare two terminals in alternating blocks (A, B, A, B, ...).
+    #[command(after_help = AFTER_HELP)]
     Compare(CompareArgs),
 }
 
