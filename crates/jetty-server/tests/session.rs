@@ -270,6 +270,82 @@ fn copy_after_scrolling_returns_the_selected_text() {
     assert_eq!(select(&mut c), top, "copied at the live screen");
 }
 
+#[test]
+fn copy_by_absolute_lines_survives_output() {
+    let server = TestServer::start();
+    let (mut c, t) = attach(&server);
+    let term = TerminalId::from(t);
+    // 1,200 numbered lines overflow the 1,000-line scrollback.
+    c.type_str(
+        t,
+        "i=0; while [ $i -lt 1200 ]; do echo L$((i+1000)); i=$((i+1)); done\n",
+    );
+    c.wait_screen(t, "L2199");
+    c.drain_quiet(std::time::Duration::from_millis(300));
+
+    // Viewport row 0 at display offset 10 is absolute line `scrolled - 10`.
+    c.send(&ClientMsg::Scroll { term, delta: 10 });
+    let (_, u) = c.wait_update(t, |u| u.display_offset == 10);
+    let top = c.screen_rows(t)[0].trim_end().to_owned();
+    assert!(top.starts_with('L'), "viewport top: {top:?}");
+    let abs = u.scrolled - 10;
+
+    // More output moves the live-relative line, not the absolute one.
+    c.send(&ClientMsg::ScrollToBottom { term });
+    c.wait_update(t, |u| u.display_offset == 0);
+    c.type_str(
+        t,
+        "i=0; while [ $i -lt 50 ]; do echo M$((i+100)); i=$((i+1)); done\n",
+    );
+    c.wait_screen(t, "M149");
+    c.drain_quiet(std::time::Duration::from_millis(300));
+
+    let select = |c: &mut common::TestClient, epoch: u32| {
+        c.selected = None;
+        c.send(&ClientMsg::SelectTextAbs {
+            term,
+            epoch,
+            start: (abs, 0),
+            end: (abs, 79),
+            block: false,
+        });
+        c.wait_until("selected text", |c| c.selected.is_some());
+        c.selected.clone().expect("selected").trim_end().to_owned()
+    };
+    assert_eq!(select(&mut c, u.epoch), top, "copied after more output");
+    assert_eq!(
+        select(&mut c, u.epoch + 1),
+        "",
+        "a stale epoch answers empty"
+    );
+}
+
+#[test]
+fn selecting_in_a_terminal_that_is_not_the_clients_answers_empty() {
+    let server = TestServer::start();
+    let (mut c, _) = attach(&server);
+    for msg in [
+        ClientMsg::SelectText {
+            term: TerminalId::from(9999),
+            start: (0, 0),
+            end: (1, 1),
+            block: false,
+        },
+        ClientMsg::SelectTextAbs {
+            term: TerminalId::from(9999),
+            epoch: 0,
+            start: (0, 0),
+            end: (1, 1),
+            block: false,
+        },
+    ] {
+        c.selected = None;
+        c.send(&msg);
+        c.wait_until("an answer", |c| c.selected.is_some());
+        assert_eq!(c.selected.as_deref(), Some(""));
+    }
+}
+
 /// Workspace views received within `quiet` of the last message.
 fn count_views(c: &mut common::TestClient, quiet: std::time::Duration) -> usize {
     let mut views = 0;

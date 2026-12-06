@@ -31,8 +31,8 @@ fn assert_bytes<T: serde::Serialize>(msg: &T, want: &str) {
 }
 
 #[test]
-fn proto_version_is_3() {
-    assert_eq!(PROTO_VERSION, 3);
+fn proto_version_is_4() {
+    assert_eq!(PROTO_VERSION, 4);
 }
 
 #[test]
@@ -42,7 +42,7 @@ fn client_messages_are_pinned() {
             proto: PROTO_VERSION,
             client_version: "jetty".into(),
         },
-        "08 00 00 00 00 03 05 6a 65 74 74 79",
+        "08 00 00 00 00 04 05 6a 65 74 74 79",
     );
     assert_bytes(
         &ClientMsg::Input {
@@ -91,8 +91,20 @@ fn client_messages_are_pinned() {
         },
         "04 00 00 00 19 05 01 02",
     );
-    // The last variant: an insert before it (not an append) moves its index.
     assert_bytes(&ClientMsg::PromoteScratch, "01 00 00 00 1b");
+    // Absolute lines since PROTO_VERSION 4. SelectTextAbs is ClientMsg
+    // variant 28 (0x1c), and the last variant: an insert before it (not an
+    // append) moves its index.
+    assert_bytes(
+        &ClientMsg::SelectTextAbs {
+            term: TerminalId::from(7),
+            epoch: 2,
+            start: (300, 0),
+            end: (301, 79),
+            block: false,
+        },
+        "0a 00 00 00 1c 07 02 ac 02 00 ad 02 4f 00",
+    );
 }
 
 #[test]
@@ -121,9 +133,11 @@ fn server_messages_are_pinned() {
     u.modes.bracketed_paste = true;
     u.display_offset = 0;
     u.history = 5;
+    u.epoch = 1;
+    u.scrolled = 300;
     assert_bytes(
         &ServerMsg::TermUpdate(u),
-        "26 00 00 00 03 07 ac 02 04 02 01 01 01 01 01 02 01 02 03 01 02 68 69 01 01 02 cc 81 00 01 02 01 00 00 00 01 00 00 00 00 00 05",
+        "29 00 00 00 03 07 ac 02 04 02 01 01 01 01 01 02 01 02 03 01 02 68 69 01 01 02 cc 81 00 01 02 01 00 00 00 01 00 00 00 00 00 05 01 ac 02",
     );
     assert_bytes(&ServerMsg::WindowClosed, "01 00 00 00 08");
     // Appended in PROTO_VERSION 3: OpenWindow is ServerMsg variant 9; the

@@ -205,6 +205,13 @@ pub struct TermUpdate {
     pub display_offset: u32,
     /// Lines of scrollback available.
     pub history: u32,
+    /// The terminal's line epoch: absolute lines of one epoch name the same
+    /// text; a clear or resize starts a new one.
+    pub epoch: u32,
+    /// Lines scrolled off the top of the live screen in this epoch. The live
+    /// screen's top row is absolute line `scrolled`; viewport row `r` at
+    /// `display_offset` is line `scrolled - display_offset + r`.
+    pub scrolled: u64,
 }
 
 /// Deepest layout tree [`LayoutView::to_layout`] accepts.
@@ -569,6 +576,22 @@ pub enum ClientMsg {
     ToggleScratch,
     /// Turn this window's scratch terminal into a tab.
     PromoteScratch,
+    /// Like [`ClientMsg::SelectText`], with absolute lines (see
+    /// [`TermUpdate::scrolled`]) that output cannot shift. Answered with
+    /// exactly one [`ServerMsg::SelectedText`], empty if `epoch` is stale or
+    /// the lines have rotated out of the scrollback.
+    SelectTextAbs {
+        /// Target terminal.
+        term: TerminalId,
+        /// The [`TermUpdate::epoch`] the lines were taken from.
+        epoch: u32,
+        /// Selection start `(absolute line, column)`.
+        start: (u64, u16),
+        /// Selection end.
+        end: (u64, u16),
+        /// Rectangular selection.
+        block: bool,
+    },
 }
 
 /// Messages from server to client.
@@ -640,7 +663,7 @@ mod tests {
     }
 
     fn client_msgs() -> Vec<ClientMsg> {
-        vec![
+        let mut msgs = vec![
             ClientMsg::Hello {
                 proto: 1,
                 client_version: "0.1.0".into(),
@@ -716,6 +739,14 @@ mod tests {
                 b: t(2),
                 ratio: 0.3,
             },
+        ];
+        msgs.extend(client_msgs_since_3());
+        msgs
+    }
+
+    /// The client messages appended since `PROTO_VERSION` 3.
+    fn client_msgs_since_3() -> Vec<ClientMsg> {
+        vec![
             ClientMsg::Attach {
                 to: AttachTo::Default,
             },
@@ -739,6 +770,13 @@ mod tests {
             },
             ClientMsg::ToggleScratch,
             ClientMsg::PromoteScratch,
+            ClientMsg::SelectTextAbs {
+                term: t(1),
+                epoch: 2,
+                start: (300, 2),
+                end: (301, 9),
+                block: true,
+            },
         ]
     }
 
@@ -779,6 +817,8 @@ mod tests {
             },
             display_offset: 12,
             history: 3400,
+            epoch: 4,
+            scrolled: 5000,
         };
         let layout = LayoutView {
             nodes: vec![

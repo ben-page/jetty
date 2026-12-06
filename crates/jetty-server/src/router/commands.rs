@@ -215,6 +215,21 @@ impl Router {
                     .unwrap_or_default();
                 self.send(w, ServerMsg::SelectedText { text });
             }
+            ClientMsg::SelectTextAbs {
+                term,
+                epoch,
+                start,
+                end,
+                block,
+            } => {
+                let text = self
+                    .guarded(w, term.into(), "select text", |h| {
+                        h.state().lock().text_between_abs(epoch, start, end, block)
+                    })
+                    .flatten()
+                    .unwrap_or_default();
+                self.send(w, ServerMsg::SelectedText { text });
+            }
             // Hello, Pace and FrameDone are handled by the client's threads;
             // variants from a newer protocol are ignored.
             _ => {}

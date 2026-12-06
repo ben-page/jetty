@@ -321,11 +321,24 @@ fn write_update<W>(
 }
 
 /// Writes a non-update message. One too large to frame is logged and
-/// dropped; other errors end the session.
+/// dropped; other errors end the session. A dropped `SelectedText` is
+/// replaced by an empty one: the client queues one copy target per request.
 fn write_or_drop(stream: &mut SharedStream, msg: &ServerMsg) -> io::Result<()> {
-    match write_msg(stream, msg) {
+    write_or_drop_with(msg, &mut |m| write_msg(&mut *stream, m))
+}
+
+fn write_or_drop_with(
+    msg: &ServerMsg,
+    write: &mut impl FnMut(&ServerMsg) -> io::Result<()>,
+) -> io::Result<()> {
+    match write(msg) {
         Err(e) if e.kind() == io::ErrorKind::InvalidData => {
             tracing::warn!(error = %e, "message dropped");
+            if matches!(msg, ServerMsg::SelectedText { .. }) {
+                write(&ServerMsg::SelectedText {
+                    text: String::new(),
+                })?;
+            }
             Ok(())
         }
         r => r,
@@ -404,6 +417,9 @@ fn snapshot(
     u.modes = st.modes();
     u.display_offset = st.display_offset();
     u.history = st.history();
+    let base = st.line_base();
+    u.epoch = base.epoch;
+    u.scrolled = base.scrolled;
     drop(st);
     *needs_full = false;
     s.encoded.clear();
@@ -482,6 +498,26 @@ mod tests {
         assert!(out.dropped);
         assert_eq!(out.written, 0);
         assert!(rows.is_empty() && sent.is_empty());
+    }
+
+    #[test]
+    fn oversized_selected_text_is_answered_with_an_empty_one() {
+        let mut sent: Vec<String> = Vec::new();
+        let big = ServerMsg::SelectedText {
+            text: "x".repeat(10),
+        };
+        write_or_drop_with(&big, &mut |m| {
+            let ServerMsg::SelectedText { text } = m else {
+                return Ok(());
+            };
+            if text.len() > 3 {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            sent.push(text.clone());
+            Ok(())
+        })
+        .expect("dropped, not an error");
+        assert_eq!(sent, vec![String::new()]);
     }
 
     #[test]

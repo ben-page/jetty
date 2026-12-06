@@ -31,4 +31,5 @@ pub use row::{Color, DecodedCell, EncodedRow, RowBuilder, Run, Style, decode_row
 /// - 2: `ServerMsg::WindowClosed`, `ClientMsg::SetRatio`, and live-relative
 ///   `SelectText` lines.
 /// - 3: Attach handshake, tab moves between windows, scratch terminal.
-pub const PROTO_VERSION: u32 = 3;
+/// - 4: `TermUpdate::epoch` and `scrolled`, and `ClientMsg::SelectTextAbs`.
+pub const PROTO_VERSION: u32 = 4;
