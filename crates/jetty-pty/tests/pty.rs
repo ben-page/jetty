@@ -113,11 +113,16 @@ fn large_paste_into_flooding_program_does_not_deadlock() {
     });
     h.io.write(b"x\n".repeat(256 * 1024));
     std::thread::sleep(Duration::from_secs(2)); // let the input buffer fill
+    // Wait for progress, not a rate. A deadlock stops output for good; a slow
+    // reader only slows it: damage is signalled once per batch (up to 1 MiB
+    // of `yes` output), which is about 3 a second in an unoptimized build and
+    // fewer on a loaded machine. Two more batches can't be one already in
+    // flight finishing; the generous timeout only bounds a real hang.
     let before = h.sink.damaged.load(Ordering::SeqCst);
     wait_until(
         "output to keep flowing after the paste",
-        Duration::from_secs(3),
-        || h.sink.damaged.load(Ordering::SeqCst) > before + 5,
+        Duration::from_secs(20),
+        || h.sink.damaged.load(Ordering::SeqCst) >= before + 2,
     );
     h.io.kill();
 }
