@@ -203,6 +203,13 @@ pub fn cell_at(rel: (f32, f32), cell: (f32, f32), cols: u16, rows: u16) -> (u16,
     (axis(rel.0, cell.0, cols), axis(rel.1, cell.1, rows))
 }
 
+/// Whether a middle click pastes PRIMARY: unless the program asked for mouse
+/// reports (Shift forces the paste).
+#[must_use]
+pub fn middle_paste_target(reporting: bool, shift: bool) -> bool {
+    !reporting || shift
+}
+
 /// Mouse report modifier bits: 1 Shift, 2 Alt, 4 Ctrl.
 #[must_use]
 pub fn mouse_mods(m: Modifiers) -> u8 {
@@ -213,6 +220,17 @@ pub fn mouse_mods(m: Modifiers) -> u8 {
 mod tests {
     use super::*;
     use jetty_config::default_bindings;
+
+    #[test]
+    fn middle_click_pastes_primary_unless_reporting() {
+        assert!(middle_paste_target(false, false));
+        assert!(!middle_paste_target(true, false));
+    }
+
+    #[test]
+    fn shift_middle_click_pastes_even_when_reporting() {
+        assert!(middle_paste_target(true, true));
+    }
 
     fn key(key: Key, modifiers: Modifiers) -> Event {
         Event::Key {

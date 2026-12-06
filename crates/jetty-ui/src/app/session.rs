@@ -3,6 +3,7 @@
 //! closed, busy flags, notices, windows to open and tabs other windows
 //! dropped; plus `Pace` and `FrameDone`.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::thread;
 use std::time::Instant;
@@ -10,7 +11,7 @@ use std::time::Instant;
 use crossbeam_channel::Receiver;
 use jetty_protocol::{AttachTo, ClientMsg, LayoutNode, ServerMsg, TerminalId, WorkspaceView};
 
-use super::{ClientApp, DEFAULT_HZ, Link, StartServer};
+use super::{ClientApp, CopyTarget, DEFAULT_HZ, Link, StartServer};
 use crate::conn::{Connection, SocketTransport, UiError, connect_or_start_server};
 use crate::scratch::scratch_focus_after;
 
@@ -61,7 +62,7 @@ impl ClientApp {
         self.dialog = None;
         self.quitting = false;
         self.pending_paste = None;
-        self.pending_copy = false;
+        self.copy_targets.clear();
         self.last_report_cell = None;
         self.reset_windows();
     }
@@ -96,8 +97,12 @@ impl ClientApp {
                 self.seqs.push(u.seq);
             }
             ServerMsg::SelectedText { text } => {
-                if std::mem::take(&mut self.pending_copy) && !text.is_empty() {
-                    self.ctx.copy_text(text);
+                match route_selected_text(&mut self.copy_targets, text) {
+                    Some((CopyTarget::Clipboard, text)) => self.ctx.copy_text(text),
+                    Some((CopyTarget::Primary, text)) => self
+                        .ctx
+                        .send_cmd(egui::OutputCommand::TextSelectionSettled(text)),
+                    None => {}
                 }
             }
             ServerMsg::ClosedSessions(list) => self.closed = list,
@@ -216,4 +221,43 @@ pub(super) fn spawn_connect(
         let _ = tx.send(Err(UiError::Io(e)));
     }
     rx
+}
+
+/// Pops the target the answer belongs to; empty text consumes its target
+/// but sets nothing.
+fn route_selected_text(
+    targets: &mut VecDeque<CopyTarget>,
+    text: String,
+) -> Option<(CopyTarget, String)> {
+    let target = targets.pop_front()?;
+    (!text.is_empty()).then_some((target, text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn answers_go_to_their_targets_in_order() {
+        let mut q = VecDeque::from([CopyTarget::Primary, CopyTarget::Clipboard]);
+        assert_eq!(
+            route_selected_text(&mut q, "a".into()),
+            Some((CopyTarget::Primary, "a".into()))
+        );
+        assert_eq!(
+            route_selected_text(&mut q, "b".into()),
+            Some((CopyTarget::Clipboard, "b".into()))
+        );
+        assert!(q.is_empty());
+    }
+
+    #[test]
+    fn empty_answers_still_consume_a_target() {
+        let mut q = VecDeque::from([CopyTarget::Primary, CopyTarget::Clipboard]);
+        assert_eq!(route_selected_text(&mut q, String::new()), None);
+        assert_eq!(
+            route_selected_text(&mut q, "b".into()),
+            Some((CopyTarget::Clipboard, "b".into()))
+        );
+    }
 }

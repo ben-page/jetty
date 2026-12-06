@@ -9,7 +9,7 @@ use jetty_protocol::{
     ClientMsg, LayoutNode, MAX_TITLE, SplitDir, TabId, TabView, TerminalId, WorkspaceView,
 };
 
-use super::{ClientApp, Confirmed, Dialog};
+use super::{ClientApp, Confirmed, CopyTarget, Dialog};
 use crate::input::{PasteError, paste_bytes};
 use crate::input_router::Routed;
 use crate::menus::Command;
@@ -96,6 +96,11 @@ impl ClientApp {
         let Some(term) = self.pending_paste.take() else {
             return;
         };
+        self.paste_to(term, text);
+    }
+
+    /// Pastes `text` into `term` with its paste modes.
+    pub(super) fn paste_to(&mut self, term: TerminalId, text: &str) {
         let modes = self.terms.get(&term).map_or_default(|v| v.modes);
         match paste_bytes(text, &modes) {
             Ok(bytes) => {
@@ -369,13 +374,22 @@ impl ClientApp {
     /// Selection lines are absolute, as `SelectTextAbs` expects, so output
     /// arriving meanwhile cannot shift them.
     fn copy(&mut self) {
-        let Some(sel) = &self.selection else { return };
+        let Some(sel) = self.selection.clone() else {
+            return;
+        };
+        self.request_text(&sel, CopyTarget::Clipboard);
+    }
+
+    /// Queues `target` for the answer and asks the server for the text of
+    /// `sel`. Every `SelectTextAbs` goes through here: answers arrive once
+    /// each, in order, and `SelectedText` pops the queue.
+    pub(super) fn request_text(&mut self, sel: &Selection, target: CopyTarget) {
         let Some(v) = self.terms.get(&sel.term) else {
             return;
         };
         let last_col = v.grid.cols.saturating_sub(1);
         let ((l0, c0), (l1, c1)) = sel.range();
-        self.pending_copy = true;
+        self.copy_targets.push_back(target);
         self.send(ClientMsg::SelectTextAbs {
             term: sel.term,
             epoch: sel.epoch,
@@ -398,6 +412,9 @@ impl ClientApp {
             head: (last, u16::MAX),
             kind: SelKind::Line,
         });
+        if let Some(sel) = self.selection.clone() {
+            self.request_text(&sel, CopyTarget::Primary);
+        }
     }
 
     /// Opens the command palette, listing the built-in actions then each

@@ -30,7 +30,14 @@ mod session;
 mod view;
 mod windows;
 
-use std::collections::HashMap;
+/// Where a requested text goes when the server answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CopyTarget {
+    Clipboard,
+    Primary,
+}
+
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -349,7 +356,9 @@ pub struct ClientApp {
     client_state: ClientState,
     client_state_store: Arc<dyn ClientStateStore + Send + Sync>,
     pending_paste: Option<TerminalId>,
-    pending_copy: bool,
+    /// Who asked for each outstanding `SelectText*`, in request order: the
+    /// server answers every request exactly once, in order.
+    copy_targets: VecDeque<CopyTarget>,
 
     dialog: Option<Dialog>,
     notice: Option<(String, Instant)>,
@@ -443,7 +452,7 @@ impl ClientApp {
             client_state: opts.client_state,
             client_state_store: opts.client_state_store,
             pending_paste: None,
-            pending_copy: false,
+            copy_targets: VecDeque::new(),
             dialog: None,
             notice: None,
             quitting: false,

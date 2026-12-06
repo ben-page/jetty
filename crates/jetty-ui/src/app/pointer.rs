@@ -7,9 +7,9 @@
 use egui::{CursorIcon, Event, LayerId, Modifiers, MouseWheelUnit, PointerButton, Pos2, Vec2};
 use jetty_protocol::{ClientMsg, LayoutNode, MouseEvent, MouseKind, MouseMode, TabId, TerminalId};
 
-use super::{ClientApp, ReportedPress, SepDrag};
+use super::{ClientApp, CopyTarget, ReportedPress, SepDrag};
 use crate::input::key_to_bytes;
-use crate::input_router::{WheelAction, cell_at, mouse_mods, wheel_action};
+use crate::input_router::{WheelAction, cell_at, middle_paste_target, mouse_mods, wheel_action};
 use crate::panes::{Separator, drag_ratio};
 use crate::selection::{SelKind, Selection};
 
@@ -44,6 +44,9 @@ impl ClientApp {
                     pressed: false,
                     modifiers,
                 } => self.release(*pos, *button, *modifiers),
+                Event::MiddleClickPaste { pos, text } => {
+                    self.middle_paste(*pos, text, mods, layer);
+                }
                 Event::PointerMoved(pos) => self.moved(*pos, mods),
                 Event::MouseWheel {
                     unit,
@@ -213,11 +216,28 @@ impl ClientApp {
                 self.report(r.term, MouseKind::Release, r.button, cell, mods);
             }
         }
-        if button == PointerButton::Primary
-            && self.sel_drag.take().is_some()
-            && self.selection.as_ref().is_some_and(Selection::is_empty)
-        {
-            self.selection = None;
+        if button == PointerButton::Primary && self.sel_drag.take().is_some() {
+            match self.selection.clone() {
+                Some(sel) if sel.is_empty() => self.selection = None,
+                // The selection settled: offer it as PRIMARY.
+                Some(sel) => self.request_text(&sel, CopyTarget::Primary),
+                None => {}
+            }
+        }
+    }
+
+    /// Pastes PRIMARY into the pane under `pos`, unless its program asked
+    /// for mouse reports (Shift forces it).
+    fn middle_paste(&mut self, pos: Pos2, text: &str, mods: Modifiers, layer: LayerId) {
+        if !self.on_panes(pos, layer) {
+            return;
+        }
+        let Some((term, _)) = self.pane_at(pos) else {
+            return;
+        };
+        let reporting = self.reporting(term, Modifiers::NONE);
+        if middle_paste_target(reporting, mods.shift) {
+            self.paste_to(term, text);
         }
     }
 
