@@ -229,15 +229,15 @@ impl Session {
             else {
                 continue;
             };
-            let mut dropped = false;
-            match write_update(&mut self.stream, update, &mut dropped, &mut |w, m| {
+            let mut out = WriteOutcome::default();
+            match write_update(&mut self.stream, update, &mut out, &mut |w, m| {
                 write_msg(w, m)
             }) {
                 Ok(rows) => {
                     // Keep the row buffer for the next push.
                     self.scratch.encoded = rows;
-                    sent = true;
-                    if dropped {
+                    sent |= out.written > 0;
+                    if out.dropped {
                         v.needs_full = true;
                     }
                 }
@@ -263,15 +263,24 @@ impl Drop for Session {
     }
 }
 
+/// What [`write_update`] did.
+#[derive(Default)]
+struct WriteOutcome {
+    /// A row too large to frame was dropped.
+    dropped: bool,
+    /// Frames written.
+    written: u32,
+}
+
 /// Writes `update`, splitting it in halves while a frame is too large
 /// (`InvalidData`). Every part keeps the same `seq` (duplicate acks are
 /// ignored); the parts are partial (`full == false`) and together carry every
 /// row. A single row that cannot fit is logged and dropped, and sets
-/// `*dropped`. Other errors propagate. Returns the row buffer for reuse.
+/// `out.dropped`. `out.written` counts frames that reached the wire. Other errors propagate. Returns the row buffer for reuse.
 fn write_update<W>(
     w: &mut W,
     update: TermUpdate,
-    dropped: &mut bool,
+    out: &mut WriteOutcome,
     write: &mut dyn FnMut(&mut W, &ServerMsg) -> io::Result<()>,
 ) -> io::Result<Vec<EncodedRow>> {
     let msg = ServerMsg::TermUpdate(update);
@@ -280,11 +289,14 @@ fn write_update<W>(
         return Ok(Vec::new());
     };
     match written {
-        Ok(()) => Ok(u.changed),
+        Ok(()) => {
+            out.written += 1;
+            Ok(u.changed)
+        }
         Err(e) if e.kind() == io::ErrorKind::InvalidData => {
             if u.changed.len() < 2 {
                 tracing::warn!(terminal = u.term.0, error = %e, "update dropped");
-                *dropped = true;
+                out.dropped = true;
                 u.changed.clear();
                 return Ok(u.changed);
             }
@@ -296,8 +308,8 @@ fn write_update<W>(
             second.full = false;
             u.changed = head;
             u.full = false;
-            let mut head = write_update(w, u, dropped, write)?;
-            let mut tail = write_update(w, second, dropped, write)?;
+            let mut head = write_update(w, u, out, write)?;
+            let mut tail = write_update(w, second, out, write)?;
             head.append(&mut tail);
             Ok(head)
         }
@@ -433,10 +445,10 @@ mod tests {
     #[test]
     fn oversized_update_is_split_not_dropped() {
         let mut sent: Vec<TermUpdate> = Vec::new();
-        let mut dropped = false;
-        let rows =
-            write_update(&mut sent, fake_update(10), &mut dropped, &mut limited).expect("split");
-        assert!(!dropped);
+        let mut out = WriteOutcome::default();
+        let rows = write_update(&mut sent, fake_update(10), &mut out, &mut limited).expect("split");
+        assert!(!out.dropped);
+        assert_eq!(usize::try_from(out.written).ok(), Some(sent.len()));
         assert_eq!(rows.len(), 10);
         assert!(sent.iter().all(|u| u.changed.len() <= 3));
         assert!(
@@ -452,10 +464,23 @@ mod tests {
     }
 
     #[test]
+    fn unframeable_single_row_is_dropped_and_nothing_counts_as_written() {
+        let mut sent: Vec<TermUpdate> = Vec::new();
+        let mut out = WriteOutcome::default();
+        let rows = write_update(&mut sent, fake_update(1), &mut out, &mut |_, _| {
+            Err(io::ErrorKind::InvalidData.into())
+        })
+        .expect("drop is not an error");
+        assert!(out.dropped);
+        assert_eq!(out.written, 0);
+        assert!(rows.is_empty() && sent.is_empty());
+    }
+
+    #[test]
     fn other_write_errors_end_the_push() {
         let mut sent: Vec<TermUpdate> = Vec::new();
-        let mut dropped = false;
-        let e = write_update(&mut sent, fake_update(2), &mut dropped, &mut |_, _| {
+        let mut out = WriteOutcome::default();
+        let e = write_update(&mut sent, fake_update(2), &mut out, &mut |_, _| {
             Err(io::ErrorKind::BrokenPipe.into())
         })
         .expect_err("error");
