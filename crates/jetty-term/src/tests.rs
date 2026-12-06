@@ -203,6 +203,22 @@ fn scrollback_scroll_changes_offset() {
 }
 
 #[test]
+fn scroll_clamps_extreme_deltas() {
+    let mut t = term();
+    for i in 0..100 {
+        feed(&mut t, &format!("line {i}\r\n"));
+    }
+    t.scroll(3);
+    // A peer-supplied delta must not overflow alacritty's offset arithmetic.
+    t.scroll(i32::MAX);
+    assert_eq!(t.display_offset(), t.history());
+    t.scroll(i32::MIN);
+    assert_eq!(t.display_offset(), 0);
+    t.scroll(i32::MIN);
+    assert_eq!(t.display_offset(), 0);
+}
+
+#[test]
 fn text_between_extracts_selection() {
     let mut t = term();
     feed(&mut t, "hello world\r\nsecond line\r\nthird");
@@ -359,6 +375,26 @@ fn encode_rows_carries_styles_and_zero_width() {
     assert_eq!(row.runs[2].style.flags, flags::WIDE);
     assert_eq!(row.runs[3].text, "e");
     assert_eq!(row.zerowidth, vec![(4, "\u{301}".to_string())]);
+}
+
+#[test]
+fn zero_width_chars_are_capped_per_cell() {
+    let mut t = TermState::new(12, 3, 100);
+    // 100 combining marks on one base char: only the first 16 are kept.
+    let marks = "\u{301}".repeat(100);
+    feed(&mut t, &format!("e{marks}x"));
+    let mut raw = RawRows::new();
+    t.snapshot_rows(&[0], &mut raw);
+    let mut enc = Vec::new();
+    encode_rows(&raw, &mut RowBuilder::new(), &mut enc);
+    let row = &enc[0];
+    assert_eq!(row.zerowidth.len(), 1);
+    assert_eq!(row.zerowidth[0].0, 0);
+    assert_eq!(
+        row.zerowidth[0].1.chars().count(),
+        jetty_protocol::MAX_ZEROWIDTH_PER_CELL
+    );
+    assert_eq!(row.runs[0].text, "ex", "the next cell is unaffected");
 }
 
 #[test]

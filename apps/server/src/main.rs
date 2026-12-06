@@ -22,7 +22,7 @@ use jetty_platform::{
     socket_path_in, state_dir,
 };
 use jetty_pty::PtySpawner;
-use jetty_server::{ServerConfig, run};
+use jetty_server::{ServerConfig, run, shell_choice};
 
 const USAGE: &str = "usage: jetty-server [--foreground]";
 
@@ -79,26 +79,13 @@ fn init_tracing() {
         .init();
 }
 
-/// Settings shell, else `$SHELL`, else `/bin/sh`.
-fn pick_shell(configured: Option<Vec<String>>) -> Vec<String> {
-    configured
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            std::env::var("SHELL")
-                .ok()
-                .filter(|s| !s.is_empty())
-                .map(|s| vec![s])
-        })
-        .unwrap_or_else(|| vec!["/bin/sh".to_owned()])
-}
-
 fn serve() -> anyhow::Result<()> {
     init_tracing();
     let settings = jetty_config::load(&config_path()).unwrap_or_else(|e| {
         tracing::warn!(error = %e, "could not load settings; using defaults");
         jetty_config::Settings::default()
     });
-    let shell = pick_shell(settings.shell);
+    let (shell, fallback_shells) = shell_choice(settings.shell, std::env::var("SHELL").ok());
     let dir = runtime_dir().context("runtime directory")?;
     // The lock comes first: bind and listen are separate steps, so a second
     // server starting at the same moment could otherwise take the socket.
@@ -124,6 +111,7 @@ fn serve() -> anyhow::Result<()> {
         listener,
         ServerConfig {
             shell,
+            fallback_shells,
             scrollback: settings.scrollback_lines,
             store: Box::new(JsonSessionStore::new(&state)),
             spawner: Arc::new(PtySpawner),

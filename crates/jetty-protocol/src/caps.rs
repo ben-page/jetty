@@ -12,6 +12,9 @@ pub const MAX_INPUT: usize = 1024 * 1024;
 pub const MAX_PASTE: usize = 10 * 1024 * 1024;
 /// Longest tab title, in characters.
 pub const MAX_TITLE: usize = 256;
+/// Most zero-width chars (combining marks) carried per cell; the server drops
+/// the rest when it copies a row, and the renderer draws no more than this.
+pub const MAX_ZEROWIDTH_PER_CELL: usize = 16;
 /// Most nodes a tab's flat layout may carry.
 pub const MAX_LAYOUT_NODES: usize = 2 * 1024;
 /// Longest `client_version` string, in bytes.

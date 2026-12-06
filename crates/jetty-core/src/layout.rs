@@ -66,10 +66,19 @@ pub enum Layout {
     },
 }
 
+/// Deepest a terminal may sit in a layout (a lone terminal is at depth 0;
+/// each split it is inside adds one). Well below what the wire format accepts
+/// (`jetty_protocol::MAX_LAYOUT_DEPTH`, 64), so a layout the server builds
+/// always reaches the client.
+pub const MAX_SPLIT_DEPTH: usize = 32;
+
 const MIN_RATIO: f32 = 0.05;
 const MAX_RATIO: f32 = 0.95;
-/// Tolerance for edge adjacency in [`Layout::neighbor`].
-const EPS: f32 = 1e-3;
+/// Tolerance for edge adjacency in [`Layout::neighbor`], in logical pixels.
+/// Pane edges are sums of f32 products along different paths of the tree;
+/// at a few thousand pixels their rounding error passes 1e-3, while real
+/// gaps between panes are whole pixels.
+const EPS: f32 = 0.5;
 
 impl Layout {
     /// A layout holding a single terminal.
@@ -83,6 +92,16 @@ impl Layout {
         match self {
             Self::Leaf(id) => *id == t,
             Self::Split { a, b, .. } => a.contains(t) || b.contains(t),
+        }
+    }
+
+    /// How many splits `t` is nested in (0 for a lone terminal); `None` if
+    /// `t` is not in the tree.
+    #[must_use]
+    pub fn depth_of(&self, t: TerminalId) -> Option<usize> {
+        match self {
+            Self::Leaf(id) => (*id == t).then_some(0),
+            Self::Split { a, b, .. } => a.depth_of(t).or_else(|| b.depth_of(t)).map(|d| d + 1),
         }
     }
 
@@ -465,5 +484,29 @@ mod tests {
             grid_dims(r(0.0, 0.0, 1e9, 1e9), 1.0, 1.0),
             (u16::MAX, u16::MAX)
         );
+    }
+
+    #[test]
+    fn neighbor_tolerates_float_error_at_4000_px() {
+        // B is the innermost right pane of a deep chain in the left half;
+        // its right edge, summed along that chain in f32, misses C's left
+        // edge by about 0.0015 px at these coordinates.
+        let split = |ratio: f32, a: Layout, b: Layout| Layout::Split {
+            dir: SplitDir::Right,
+            ratio,
+            a: Box::new(a),
+            b: Box::new(b),
+        };
+        let chain = [0.69, 0.34, 0.82, 0.20, 0.06]
+            .iter()
+            .enumerate()
+            .rev()
+            .fold(Layout::leaf(t(100)), |inner, (i, r)| {
+                split(*r, Layout::leaf(t(10 + u64::try_from(i).unwrap())), inner)
+            });
+        let l = split(0.40, chain, Layout::leaf(t(200)));
+        let area = r(4000.0, 0.0, 3999.5, 2000.0);
+        assert_eq!(l.neighbor(t(100), FocusDir::Right, area), Some(t(200)));
+        assert_eq!(l.neighbor(t(200), FocusDir::Left, area), Some(t(100)));
     }
 }

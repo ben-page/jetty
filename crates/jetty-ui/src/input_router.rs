@@ -240,6 +240,15 @@ mod tests {
     }
 
     #[test]
+    fn ctrl_minus_stays_a_shortcut() {
+        // Ctrl+- would be 0x1f in xterm; the font shortcut is matched first.
+        let got = route_all(&[key(Key::Minus, Modifiers::CTRL)], &Modes::default());
+        assert_eq!(got, vec![Routed::Action(Action::FontSmaller)]);
+        let got = route_all(&[key(Key::Slash, Modifiers::CTRL)], &Modes::default());
+        assert_eq!(got, vec![Routed::Bytes(vec![0x1f])]);
+    }
+
+    #[test]
     fn a_shortcut_swallows_its_text() {
         let alt_shift = Modifiers::ALT | Modifiers::SHIFT;
         let got = route_all(&[key(Key::Plus, alt_shift), text("+")], &Modes::default());

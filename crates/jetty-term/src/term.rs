@@ -172,9 +172,13 @@ impl TermState {
         )
     }
 
-    /// Scrolls the viewport; positive moves back into history.
+    /// Scrolls the viewport; positive moves back into history. `delta` is
+    /// clamped to ±(history + rows) first: anything beyond that scrolls no
+    /// further, and alacritty adds it to the current offset unchecked.
     pub fn scroll(&mut self, delta: i32) {
-        self.scroll_by(Scroll::Delta(delta));
+        let reach = self.term.history_size() + self.term.screen_lines();
+        let reach = i32::try_from(reach).unwrap_or(i32::MAX);
+        self.scroll_by(Scroll::Delta(delta.clamp(-reach, reach)));
     }
 
     /// Returns the viewport to the live screen.

@@ -93,7 +93,9 @@ pub trait TerminalIo: Send + Sync {
     /// writer thread performs the (possibly blocking) write. Dropped silently
     /// if the terminal has ended.
     fn write(&self, bytes: Vec<u8>);
-    /// Resizes the PTY and the emulator state.
+    /// Resizes the emulator state and the PTY, in that order and atomically
+    /// with respect to the reader: output the program writes in response
+    /// (its SIGWINCH redraw) is always parsed at the new size.
     ///
     /// # Errors
     /// The PTY resize failed.

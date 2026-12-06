@@ -26,7 +26,8 @@ const MAX_DIRTY_RECTS: usize = 32;
 /// Glyph cache entries (blank ones included) before the cache is cleared and the epoch bumped.
 pub const MAX_CACHE_ENTRIES: usize = 8192;
 /// Zero-width chars kept after a cell's base char; the rest are dropped before keying/shaping.
-pub const MAX_ZEROWIDTH_PER_CELL: usize = 16;
+/// The same cap the server applies to rows it sends.
+pub const MAX_ZEROWIDTH_PER_CELL: usize = jetty_protocol::MAX_ZEROWIDTH_PER_CELL;
 
 /// Truncates cell text to the base char plus [`MAX_ZEROWIDTH_PER_CELL`] more chars.
 #[must_use]

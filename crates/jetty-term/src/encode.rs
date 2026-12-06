@@ -2,7 +2,7 @@
 
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::vte::ansi::{Color as AlacColor, NamedColor};
-use jetty_protocol::{Color, EncodedRow, RowBuilder, Style, flags};
+use jetty_protocol::{Color, EncodedRow, MAX_ZEROWIDTH_PER_CELL, RowBuilder, Style, flags};
 
 /// One cell, reduced to what the wire format needs.
 #[derive(Clone, Copy, Debug)]
@@ -77,7 +77,10 @@ pub(crate) struct RawRow {
 }
 
 impl RawRow {
-    /// Refills this row from `line`, skipping wide-char spacer cells.
+    /// Refills this row from `line`, skipping wide-char spacer cells and
+    /// keeping at most [`MAX_ZEROWIDTH_PER_CELL`] zero-width chars per cell
+    /// (the renderer draws no more; a program stacking thousands of marks on
+    /// one cell must not bloat every update of its row).
     pub(crate) fn fill<'a>(&mut self, index: u16, line: impl Iterator<Item = &'a Cell>) {
         self.index = index;
         self.cells.clear();
@@ -87,6 +90,7 @@ impl RawRow {
                 continue;
             }
             let zw = cell.zerowidth().unwrap_or_default();
+            let zw = &zw[..zw.len().min(MAX_ZEROWIDTH_PER_CELL)];
             let zw_start = u32::try_from(self.zerowidth.len()).unwrap_or(u32::MAX);
             self.zerowidth.extend_from_slice(zw);
             self.cells.push(RawCell {

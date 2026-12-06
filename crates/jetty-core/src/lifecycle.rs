@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use crate::ids::{IdGen, SessionId, TabId, TerminalId, WindowId, WorkspaceId};
-use crate::layout::{Layout, Removal, SplitDir};
+use crate::layout::{Layout, MAX_SPLIT_DEPTH, Removal, SplitDir};
 use crate::model::{Tab, TerminalInfo, Workspace};
 use crate::session::{RECENTLY_CLOSED_CAP, RecentlyClosed, SessionRecord};
 
@@ -154,7 +154,9 @@ impl Model {
 
     /// Splits `target`; the new terminal takes focus and starts in `target`'s
     /// folder, or in `fallback_cwd` when the model knows none for `target`
-    /// (the adapter passes the folder the OS reports).
+    /// (the adapter passes the folder the OS reports). Refused (no effects,
+    /// layout unchanged) when the new panes would sit deeper than
+    /// [`MAX_SPLIT_DEPTH`].
     pub fn split(
         &mut self,
         ws: WorkspaceId,
@@ -162,12 +164,11 @@ impl Model {
         dir: SplitDir,
         fallback_cwd: Option<String>,
     ) -> Vec<Effect> {
-        let in_ws = self.workspaces.get(&ws).is_some_and(|wk| {
-            wk.tabs
-                .iter()
-                .any(|t| t.layout.terminals().contains(&target))
-        });
-        if !in_ws {
+        let depth = self
+            .workspaces
+            .get(&ws)
+            .and_then(|wk| wk.tabs.iter().find_map(|t| t.layout.depth_of(target)));
+        if depth.is_none_or(|d| d >= MAX_SPLIT_DEPTH) {
             return Vec::new();
         }
         let cwd = self
@@ -617,6 +618,23 @@ mod tests {
             &fx[0],
             Effect::SpawnTerminal { cwd: Some(c), .. } if c == "/srv"
         ));
+    }
+
+    #[test]
+    fn split_refuses_beyond_max_depth() {
+        let mut m = Model::new(vec![]);
+        let (ws, _) = m.attach_window(w(1), 1);
+        let mut t = first_terminal(&m, ws);
+        // Always splitting the newest pane nests one level deeper each time.
+        for _ in 0..MAX_SPLIT_DEPTH {
+            t = spawned(&m.split(ws, t, SplitDir::Down, None))[0];
+        }
+        let before = m.workspace(ws).unwrap().tabs[0].layout.clone();
+        assert_eq!(m.split(ws, t, SplitDir::Right, None), NONE);
+        assert_eq!(m.workspace(ws).unwrap().tabs[0].layout, before);
+        // A shallower pane can still be split.
+        let root = first_terminal(&m, ws);
+        assert_eq!(spawned(&m.split(ws, root, SplitDir::Right, None)).len(), 1);
     }
 
     #[test]

@@ -5,9 +5,10 @@ use jetty_config::{Action, Chord};
 
 /// The action bound to this key press, if any.
 ///
-/// Modifiers must match exactly, except for the plus key: it needs Shift on
-/// most layouts, so a `plus` chord ignores Shift (on both sides) and matches
-/// either egui's `Plus` or `Equals` key. Ctrl is `mods.ctrl`; on Linux and
+/// Modifiers must match exactly, except for `plus` chords (see
+/// `chord_matches`): they match egui's `Plus` key with or without Shift, and
+/// its `Equals` key ignoring Shift only when the chord itself has none (so
+/// Ctrl+= grows the font, but Alt+= is not Alt+Shift+plus). Ctrl is `mods.ctrl`; on Linux and
 /// Windows egui's `command` is the same key, and the Mac Command key is not
 /// used for bindings.
 #[must_use]
@@ -18,16 +19,22 @@ pub fn match_action(bindings: &[(Chord, Action)], key: Key, mods: Modifiers) -> 
         .map(|(_, action)| *action)
 }
 
+/// A "plus" chord matches the plus key whatever the shift state (it needs
+/// shift on some layouts, not on others or the keypad), and the `=` key (plus
+/// unshifted on a US layout): ignoring shift there too when the chord has no
+/// shift (Ctrl+= is Ctrl+plus), requiring it when the chord does (Alt+= is
+/// not Alt+Shift+plus). Every other chord matches its shift state exactly.
 fn chord_matches(chord: &Chord, key: Key, mods: Modifiers) -> bool {
-    let is_plus = chord.key == "plus";
-    if is_plus {
-        if !matches!(key, Key::Plus | Key::Equals) {
-            return false;
+    let shift_ok = if chord.key == "plus" {
+        match key {
+            Key::Plus => true,
+            Key::Equals => !chord.shift || mods.shift,
+            _ => return false,
         }
-    } else if key_name(key) != Some(chord.key.as_str()) {
-        return false;
-    }
-    chord.ctrl == mods.ctrl && chord.alt == mods.alt && (is_plus || chord.shift == mods.shift)
+    } else {
+        key_name(key) == Some(chord.key.as_str()) && chord.shift == mods.shift
+    };
+    shift_ok && chord.ctrl == mods.ctrl && chord.alt == mods.alt
 }
 
 /// The config name of a key, for the keys a binding can name.
@@ -167,15 +174,32 @@ mod tests {
             );
             assert_eq!(match_action(&b, key, CTRL_SHIFT), Some(Action::FontBigger));
         }
-        // Alt+Shift+plus splits; shift is ignored for the plus key.
+        // Alt+Shift+plus splits: Shift+= on a US layout, or a plus key that
+        // needs no shift (keypad, other layouts).
         let alt_shift = Modifiers::ALT | Modifiers::SHIFT;
         assert_eq!(
             match_action(&b, Key::Equals, alt_shift),
             Some(Action::SplitRight)
         );
         assert_eq!(
+            match_action(&b, Key::Plus, alt_shift),
+            Some(Action::SplitRight)
+        );
+        assert_eq!(
             match_action(&b, Key::Plus, Modifiers::ALT),
             Some(Action::SplitRight)
+        );
+    }
+
+    #[test]
+    fn equals_stands_for_plus_without_shift_only_if_the_chord_has_none() {
+        let b = default_bindings();
+        // Alt+= is not Alt+Shift+plus: it goes to the shell.
+        assert_eq!(match_action(&b, Key::Equals, Modifiers::ALT), None);
+        // Ctrl+plus needs no shift, so Ctrl+= still grows the font.
+        assert_eq!(
+            match_action(&b, Key::Equals, Modifiers::CTRL),
+            Some(Action::FontBigger)
         );
     }
 

@@ -40,14 +40,43 @@ use crate::router::Router;
 
 /// What the server needs from its composition root.
 pub struct ServerConfig {
-    /// Program and arguments started in every new terminal.
+    /// Program and arguments started in every new terminal (see
+    /// [`shell_choice`]).
     pub shell: Vec<String>,
+    /// Tried in order when `shell` cannot be started; the first that starts
+    /// replaces `shell` for the rest of the server's life, and every client is
+    /// told (a `Notice` naming the `shell` setting).
+    pub fallback_shells: Vec<Vec<String>>,
     /// Scrollback lines kept per terminal.
     pub scrollback: usize,
     /// Where Recently closed is persisted.
     pub store: Box<dyn SessionStore + Send>,
     /// Starts terminals.
     pub spawner: Arc<dyn TerminalSpawner>,
+}
+
+/// The shell to start and its fallbacks: the `shell` setting if set (and not
+/// empty), then `$SHELL` (`env_shell`), then `/bin/sh`, without repeats.
+/// Returns `(shell, fallback_shells)` for [`ServerConfig`].
+#[must_use]
+pub fn shell_choice(
+    configured: Option<Vec<String>>,
+    env_shell: Option<String>,
+) -> (Vec<String>, Vec<Vec<String>>) {
+    let mut all: Vec<Vec<String>> = Vec::new();
+    let candidates = [
+        configured.filter(|s| !s.is_empty()),
+        env_shell.filter(|s| !s.is_empty()).map(|s| vec![s]),
+        Some(vec!["/bin/sh".to_owned()]),
+    ];
+    for c in candidates.into_iter().flatten() {
+        if !all.contains(&c) {
+            all.push(c);
+        }
+    }
+    let mut all = all.into_iter();
+    let shell = all.next().unwrap_or_else(|| vec!["/bin/sh".to_owned()]);
+    (shell, all.collect())
 }
 
 /// Serves clients on `listener` until the model says the server may exit (no
@@ -93,4 +122,33 @@ pub fn run(listener: Listener, cfg: ServerConfig) -> Result<(), ServerError> {
         tracing::error!("the accept thread panicked");
     }
     outcome
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v(s: &[&str]) -> Vec<String> {
+        s.iter().map(|x| (*x).to_owned()).collect()
+    }
+
+    #[test]
+    fn shell_choice_prefers_the_setting_then_env_then_sh() {
+        let (shell, rest) = shell_choice(Some(v(&["fish", "-l"])), Some("/bin/bash".into()));
+        assert_eq!(shell, v(&["fish", "-l"]));
+        assert_eq!(rest, vec![v(&["/bin/bash"]), v(&["/bin/sh"])]);
+
+        let (shell, rest) = shell_choice(None, Some("/bin/bash".into()));
+        assert_eq!(shell, v(&["/bin/bash"]));
+        assert_eq!(rest, vec![v(&["/bin/sh"])]);
+
+        let (shell, rest) = shell_choice(Some(Vec::new()), Some(String::new()));
+        assert_eq!(shell, v(&["/bin/sh"]));
+        assert_eq!(rest, Vec::<Vec<String>>::new());
+
+        // No repeats.
+        let (shell, rest) = shell_choice(Some(v(&["/bin/sh"])), Some("/bin/sh".into()));
+        assert_eq!(shell, v(&["/bin/sh"]));
+        assert_eq!(rest, Vec::<Vec<String>>::new());
+    }
 }

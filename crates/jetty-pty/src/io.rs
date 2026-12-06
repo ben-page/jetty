@@ -9,8 +9,9 @@
 //! - `jetty-pty-write-<id>` drains an unbounded channel into the PTY.
 //!
 //! A panic on either thread ends only that thread (Rust isolates thread
-//! panics); the process is not affected. If the reader panics, `exited` is not
-//! reported for that terminal.
+//! panics); the process is not affected. The reader's body runs under
+//! `catch_unwind`: if it panics, the child is killed and waited for, and
+//! `exited` is still reported exactly once.
 
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -63,9 +64,10 @@ impl TerminalSpawner for PtySpawner {
     }
 }
 
-/// A running PTY terminal. Dropping it kills the child; the reader thread then
-/// sees EOF, reports `exited` and ends, and the writer thread ends when the
-/// channel closes.
+/// A running PTY terminal. Dropping it kills the child (SIGHUP, then SIGKILL
+/// after 2 s); the reader thread sees the child exit through its pidfd (or
+/// EOF/EIO on the PTY), drains what is readable, waits for it, reports
+/// `exited` and ends. The writer thread ends when the channel closes.
 pub struct TerminalHandle {
     id: TerminalId,
     state: Arc<Mutex<TermState>>,
@@ -218,6 +220,15 @@ impl TerminalIo for TerminalHandle {
     }
 
     fn resize(&self, cols: u16, rows: u16) -> Result<(), PtyError> {
+        // The emulator is resized first, and its lock is held until the PTY
+        // is resized too: the program redraws on SIGWINCH, and the reader
+        // cannot parse that redraw until the lock is released, by which time
+        // the emulator already has the new size. (Resizing the PTY first
+        // would let the redraw be parsed at the old size and garble the
+        // screen.) Lock order: state, then master; nothing takes them the
+        // other way round.
+        let mut state = self.state.lock();
+        state.resize(cols, rows);
         self.master
             .lock()
             .resize(PtySize {
@@ -227,7 +238,7 @@ impl TerminalIo for TerminalHandle {
                 pixel_height: 0,
             })
             .map_err(|e| pty_err(self.id, "resize pty", &e))?;
-        self.state.lock().resize(cols, rows);
+        drop(state);
         Ok(())
     }
 

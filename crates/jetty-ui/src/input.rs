@@ -106,6 +106,9 @@ fn parametrized(key: Key, mods: Modifiers, term: Modes) -> Option<Vec<u8>> {
 fn base_bytes(key: Key, mods: Modifiers) -> Option<Vec<u8>> {
     match key {
         Key::Enter => return Some(b"\r".to_vec()),
+        // Ctrl+Backspace is BS, so programs can tell it from Backspace
+        // (shells bind it to delete a word).
+        Key::Backspace if mods.ctrl => return Some(vec![0x08]),
         Key::Backspace => return Some(vec![0x7f]),
         Key::Escape => return Some(vec![ESC]),
         Key::Tab if mods.ctrl => return None,
@@ -123,13 +126,19 @@ fn base_bytes(key: Key, mods: Modifiers) -> Option<Vec<u8>> {
     None
 }
 
-/// The control character for Ctrl+`key` (none for Ctrl+Shift+letter).
+/// The control character for Ctrl+`key`, as xterm sends it (none for
+/// Ctrl+Shift+letter). Ctrl+2..8 are the VT220 digit aliases: 2 is NUL,
+/// 3..7 are ESC to US (0x1b..0x1f), 8 is DEL. Ctrl+- (also US in xterm)
+/// is the font-size shortcut and never reaches here.
 fn ctrl_byte(key: Key, shift: bool) -> Option<u8> {
     match key {
-        Key::Space => Some(0x00),
-        Key::OpenBracket => Some(0x1b),
-        Key::Backslash => Some(0x1c),
-        Key::CloseBracket => Some(0x1d),
+        Key::Space | Key::Num2 => Some(0x00),
+        Key::OpenBracket | Key::Num3 => Some(0x1b),
+        Key::Backslash | Key::Num4 => Some(0x1c),
+        Key::CloseBracket | Key::Num5 => Some(0x1d),
+        Key::Num6 => Some(0x1e),
+        Key::Slash | Key::Num7 => Some(0x1f),
+        Key::Num8 => Some(0x7f),
         _ if shift => None,
         _ => letter_of(key).map(|c| c - b'a' + 1),
     }
@@ -342,6 +351,25 @@ mod tests {
         assert_eq!(enc(Key::OpenBracket, Modifiers::CTRL).unwrap(), [0x1b]);
         assert_eq!(enc(Key::Backslash, Modifiers::CTRL).unwrap(), [0x1c]);
         assert_eq!(enc(Key::CloseBracket, Modifiers::CTRL).unwrap(), [0x1d]);
+    }
+
+    #[test]
+    fn ctrl_digits_symbols_and_backspace_follow_xterm() {
+        let c = Modifiers::CTRL;
+        assert_eq!(enc(Key::Slash, c).unwrap(), [0x1f]);
+        assert_eq!(enc(Key::Space, c).unwrap(), [0x00]);
+        assert_eq!(enc(Key::Num2, c).unwrap(), [0x00]);
+        assert_eq!(enc(Key::Num3, c).unwrap(), [0x1b]);
+        assert_eq!(enc(Key::Num4, c).unwrap(), [0x1c]);
+        assert_eq!(enc(Key::Num5, c).unwrap(), [0x1d]);
+        assert_eq!(enc(Key::Num6, c).unwrap(), [0x1e]);
+        assert_eq!(enc(Key::Num7, c).unwrap(), [0x1f]);
+        assert_eq!(enc(Key::Num8, c).unwrap(), [0x7f]);
+        assert_eq!(enc(Key::Backspace, c).unwrap(), [0x08]);
+        assert_eq!(enc(Key::Backspace, Modifiers::NONE).unwrap(), [0x7f]);
+        // Ctrl+1 and Ctrl+9 have no control character in xterm.
+        assert_eq!(enc(Key::Num1, c), None);
+        assert_eq!(enc(Key::Num9, c), None);
     }
 
     #[test]

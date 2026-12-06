@@ -24,12 +24,11 @@ use crate::client::{ClientLink, Shown};
 use crate::damage::{DamageMap, ServerSink};
 use crate::view::{session_views, tab_title, workspace_view};
 
-/// How often each attached client's terminals (every tab) are checked for a
-/// non-shell foreground process.
 /// How long a closing client gets to read its last message before the
 /// connection is cut.
 const CLOSE_GRACE: Duration = Duration::from_secs(2);
-
+/// How often each attached client's terminals (every tab) are checked for a
+/// non-shell foreground process (and folder-derived tab titles for changes).
 const BUSY_POLL: Duration = Duration::from_millis(500);
 /// Size of a new terminal until its client sends `Resize`.
 const INITIAL_SIZE: (u16, u16) = (80, 24);
@@ -67,6 +66,8 @@ pub(crate) struct Router {
     store: Box<dyn SessionStore + Send>,
     spawner: Arc<dyn TerminalSpawner>,
     shell: Vec<String>,
+    /// Shells to try when `shell` cannot be started.
+    fallback_shells: VecDeque<Vec<String>>,
     scrollback: usize,
     terms: HashMap<TerminalId, Box<dyn TerminalIo>>,
     clients: BTreeMap<WindowId, Client>,
@@ -102,6 +103,7 @@ impl Router {
             store: cfg.store,
             spawner: cfg.spawner,
             shell: cfg.shell,
+            fallback_shells: cfg.fallback_shells.into(),
             scrollback: cfg.scrollback,
             terms: HashMap::new(),
             clients: BTreeMap::new(),
@@ -246,7 +248,7 @@ impl Router {
         while let Some(effect) = queue.pop_front() {
             match effect {
                 Effect::SpawnTerminal { id, cwd } => {
-                    if let Err(e) = self.spawn(id, cwd) {
+                    if let Err(e) = self.spawn(id, cwd.as_deref()) {
                         tracing::error!(terminal = id.get(), error = %e, "could not start terminal");
                         self.broadcast(&ServerMsg::Notice {
                             text: format!("Could not start a terminal: {e}"),
@@ -284,27 +286,63 @@ impl Router {
         }
     }
 
-    /// Starts terminal `id`; if a remembered folder is gone, starts it in the
-    /// server's folder instead.
-    fn spawn(&mut self, id: TerminalId, cwd: Option<String>) -> Result<(), PtyError> {
-        let spec = |cwd| SpawnSpec {
-            shell: self.shell.clone(),
-            cwd,
+    /// Starts terminal `id` with the shell. If the shell cannot be started,
+    /// the fallback shells are tried in order; the first that starts becomes
+    /// the shell from then on, and every client gets a notice naming the
+    /// `shell` setting.
+    fn spawn(&mut self, id: TerminalId, cwd: Option<&str>) -> Result<(), PtyError> {
+        let first = match self.spawn_with(id, &self.shell, cwd) {
+            Ok(handle) => {
+                self.terms.insert(id, handle);
+                return Ok(());
+            }
+            Err(e) => e,
+        };
+        while let Some(shell) = self.fallback_shells.pop_front() {
+            match self.spawn_with(id, &shell, cwd) {
+                Ok(handle) => {
+                    tracing::warn!(bad = ?self.shell, using = ?shell, error = %first, "shell fell back");
+                    let text = format!(
+                        "Could not start the shell {} ({first}); using {} instead. \
+                         Check the `shell` setting in config.toml.",
+                        self.shell.join(" "),
+                        shell.join(" "),
+                    );
+                    self.shell = shell;
+                    self.broadcast(&ServerMsg::Notice { text });
+                    self.terms.insert(id, handle);
+                    return Ok(());
+                }
+                Err(e) => tracing::debug!(shell = ?shell, error = %e, "fallback shell failed"),
+            }
+        }
+        Err(first)
+    }
+
+    /// Starts `shell` for terminal `id`; if a remembered folder is gone,
+    /// starts it in the server's folder instead.
+    fn spawn_with(
+        &self,
+        id: TerminalId,
+        shell: &[String],
+        cwd: Option<&str>,
+    ) -> Result<Box<dyn TerminalIo>, PtyError> {
+        let spec = |cwd: Option<&str>| SpawnSpec {
+            shell: shell.to_vec(),
+            cwd: cwd.map(str::to_owned),
             cols: INITIAL_SIZE.0,
             rows: INITIAL_SIZE.1,
             scrollback: self.scrollback,
             ..SpawnSpec::default()
         };
         let had_cwd = cwd.is_some();
-        let handle = match self.spawner.spawn(id, spec(cwd), Arc::clone(&self.sink)) {
+        match self.spawner.spawn(id, spec(cwd), Arc::clone(&self.sink)) {
             Err(e) if had_cwd => {
                 tracing::debug!(terminal = id.get(), error = %e, "retrying without cwd");
-                self.spawner.spawn(id, spec(None), Arc::clone(&self.sink))?
+                self.spawner.spawn(id, spec(None), Arc::clone(&self.sink))
             }
-            r => r?,
-        };
-        self.terms.insert(id, handle);
-        Ok(())
+            r => r,
+        }
     }
 
     /// Sends workspace `ws`'s view to the client showing it and updates what

@@ -50,16 +50,31 @@ impl TestServer {
 
     /// A server with a fresh runtime dir and the given state dir.
     pub fn start_with_state(state: &Path) -> Self {
+        Self::start_inner(state, |_| {})
+    }
+
+    /// A server with fresh dirs and a configuration changed by `tweak`
+    /// (the default runs `/bin/sh` with real PTYs).
+    pub fn start_with_config(tweak: impl FnOnce(&mut ServerConfig)) -> Self {
+        let state = tempfile::tempdir().expect("state dir");
+        let mut s = Self::start_inner(state.path(), tweak);
+        s.state_tmp = Some(state);
+        s
+    }
+
+    fn start_inner(state: &Path, tweak: impl FnOnce(&mut ServerConfig)) -> Self {
         let runtime = tempfile::tempdir().expect("runtime dir");
         let dir = runtime_dir_in(runtime.path()).expect("runtime_dir_in");
         let sock = socket_path_in(&dir);
         let listener = listen_at(&sock).expect("listen_at");
-        let cfg = ServerConfig {
+        let mut cfg = ServerConfig {
             shell: vec!["/bin/sh".into()],
+            fallback_shells: Vec::new(),
             scrollback: 1000,
             store: Box::new(JsonSessionStore::new(state)),
             spawner: Arc::new(PtySpawner),
         };
+        tweak(&mut cfg);
         let (tx, done) = unbounded();
         thread::Builder::new()
             .name("test-server".into())
