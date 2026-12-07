@@ -88,8 +88,7 @@ mod tests {
         let e = io::Error::new(io::ErrorKind::NotFound, "no xdg-open");
         assert_eq!(
             guides_failure_notice(&e),
-            "Could not open the user guides: no xdg-open. They are at \
-             https://github.com/ben-page/jetty/blob/main/docs/user/README.md."
+            "Could not open the user guides: no xdg-open. They are at https://github.com/ben-page/jetty/blob/main/docs/user/README.md."
         );
     }
 }
