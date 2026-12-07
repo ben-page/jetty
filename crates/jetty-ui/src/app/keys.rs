@@ -31,6 +31,11 @@ impl ClientApp {
             .map_or_default(|v| v.modes);
         let events = std::mem::take(&mut self.events);
         for ev in &events {
+            // A dialog opened by an earlier event of this frame takes the rest
+            // (its text field gets focus next frame); nothing reaches a terminal.
+            if self.dialog.is_some() {
+                break;
+            }
             // Menu mode sees every event first; its keys reach nothing else.
             if self.menu_mode_event(ev) {
                 continue;
