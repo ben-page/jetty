@@ -9,7 +9,9 @@ You don't set anything up. Jetty never edits your dotfiles.
 
 Jetty starts each shell with a small change to its arguments or environment, so the shell loads a script that Jetty
 ships. The scripts live in the `shell-integration` folder of Jetty's private runtime directory (mode 0700). Each script
-puts back every variable Jetty changed, so programs you start from the shell see your original environment.
+puts back every variable Jetty changed to inject it, so programs you start from the shell see your original
+environment. One variable stays on purpose: `JETTY_SHELL_INTEGRATION_DIR`, the scripts' folder, so the line in
+[Load it by hand](#load-it-by-hand) works in any shell started inside Jetty.
 
 The scripts send marks to Jetty: where each prompt starts, the command line, when a command starts and its exit
 status, and the current folder. They print nothing else. They leave your prompt and `$?` alone.
@@ -27,7 +29,9 @@ Jetty injects only when the shell is exactly `bash`, `zsh` or `fish` and its arg
 `-i`. Any other shell or argument list starts as you wrote it.
 
 Every shell Jetty starts gets a random 32-character nonce in `JETTY_SHELL_INTEGRATION_NONCE`. The scripts copy it to
-a shell variable and remove it from the environment.
+a shell variable that is never exported, and remove it from the environment. bash and zsh do this before your startup
+files run, so nothing they start (`exec tmux`, `keychain`) inherits it, and it stays unexported under `set -a` or
+`setopt allexport`.
 
 ## Turn it off
 
@@ -38,8 +42,17 @@ In `~/.config/jetty/config.toml`:
 enabled = false
 ```
 
-Shells then start as plain shells, with no marks and no re-run offer. The server reads this setting when it starts, so
-restart it for shells it starts itself. A profile launch follows the setting of the client that opens it.
+Jetty then starts shells as you wrote them, without loading its script. It still sets the nonce and
+`JETTY_SHELL_INTEGRATION_DIR`, so a line you added by hand ([Load it by hand](#load-it-by-hand)) still loads the script,
+and that shell's commands are still tracked and offered for re-run. Remove the line too to turn tracking off.
+
+Which setting applies depends on who starts the shell:
+
+- **New Tab, Split, a profile and new windows** follow the setting of the client that opens them. The client reloads
+  `config.toml` as you save it.
+- **Shells the server starts itself** follow the server's setting, which it reads once when it starts: the scratch
+  terminal, a session reopened from Recently Closed, and the shell tab that keeps a window open when its profile's
+  command fails at once. Restart the server for a change to reach these.
 
 ## Load it by hand
 
@@ -68,20 +81,31 @@ A script that was loaded already does nothing the second time.
 
 ## Re-run
 
-When a terminal closes while a command is running, Jetty records that command with the session. An idle shell records
-none. Finished commands are never recorded, so Jetty never offers to run `git push` or `rm` again.
+When Jetty closes a terminal while a command is running, it records that command with the session. That is closing
+the terminal or its tab, Quit and End Everything, or the scratch terminal ending with its workspace. An idle shell
+records none. A shell that exits on its own records none either: it was last running whatever ended it, such as
+`exit`. Finished commands are never recorded, so Jetty never offers to run `git push` or `rm` again.
+
+A line you kept out of history is not reported, so it is never recorded: a leading space with bash's
+`HISTCONTROL=ignorespace` (or `ignoreboth`) or zsh's `setopt hist_ignore_space`, and any line starting with a space in
+fish.
 
 Pick that session in Recently Closed. Jetty asks first, and shows the whole command:
 
-- **Reopen and Run** opens the session in its folder and types the command at the new shell's first prompt. If no
-  prompt appears within 5 seconds, Jetty doesn't type it and says so.
+- **Reopen and Run** opens the session in its folder and types the command at the new shell's first prompt, once the
+  shell's line editor is reading. Jetty waits for the editor to turn on bracketed paste, or 150 ms after the prompt if
+  it never does, so a long command arrives whole and a multi-line command runs as one command line. If no prompt
+  appears within 5 seconds, Jetty doesn't type it and says so.
 - **Just Reopen** opens the shell in the folder and runs nothing.
 - **Cancel** does nothing.
 
 Jetty offers only commands that came from its own scripts. Every mark carries the terminal's nonce, which only the
-scripts know. Text that a program merely prints (for example `cat` of a hostile file), a remote shell over `ssh`, and
-fish's own built-in marks are tracked but never offered. Without this check, a spoofed command would be one click from
-running. Control characters are removed from the command before it is typed, and a command over 16 KiB is dropped.
+scripts know. Once a terminal has sent one mark with its nonce, Jetty ignores every mark without it: text that a program
+merely prints (for example `cat` of a hostile file), a remote shell's own integration over `ssh`, and fish's own
+built-in marks. Before that, or in a terminal whose shell runs no script, marks without the nonce update what Jetty
+knows about the terminal but are never offered. Without this check, a spoofed command would be one click from running.
+Control characters other than newline and tab are removed from the command before it is typed, and a command over
+16 KiB is dropped.
 
 ## Profiles
 
@@ -115,6 +139,9 @@ agent = "claude-code"               # optional agent id: a-z, 0-9, _ and -, up t
 - A command starts through your shell as a login shell, so the `PATH` from your login files applies.
 - `env` is applied before Jetty's own variables, so a profile can't change the nonce or the integration variables.
 - A shortcut may not be a bare Ctrl+letter, and may not clash with another profile or a Jetty action.
+- A profile's `command` has at most 256 arguments and its `env` at most 256 variables. Each argument, variable name,
+  value and `cwd` is at most 4096 bytes, and no text may hold a NUL character. Jetty refuses a profile over these
+  limits like any other invalid setting.
 - A command that exits with an error within 2 seconds shows a notice. If it was the window's only terminal, the window
   stays open with a shell.
 - A reopened session always starts your default shell. It doesn't use the profile or agent it started with.
@@ -128,8 +155,10 @@ agent = "claude-code"               # optional agent id: a-z, 0-9, _ and -, up t
 - **zsh `precmd_functions`.** A `.zshrc` that assigns `precmd_functions=(...)` instead of appending removes the hook.
 - **bash `extdebug` and `set -T`.** They make the `DEBUG` trap fire inside Jetty's own prompt code, so every prompt
   looks like a running command.
-- **bash `erasedups`.** A repeated command is not added to history again, so Jetty can't read its text and records no
-  command for it.
+- **bash `ignoredups`, `ignoreboth` and `erasedups`.** A command identical to the one before it is not added to
+  history again, so Jetty can't read its text and records no command for it.
+- **Bracketed paste off.** If your line editor never turns bracketed paste on (bash's `set enable-bracketed-paste
+  off`), a re-run is typed 150 ms after the prompt, and a multi-line command runs line by line.
 - **Prompt frameworks.** bash-preexec, starship and powerlevel10k haven't been measured. A shared-history
   `PROMPT_COMMAND` with bash-preexec may record the wrong command.
 - **bash subshell-only lines.** A line that is only `( ... )` gets no marks.
