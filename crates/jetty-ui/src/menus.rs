@@ -1,11 +1,20 @@
-//! The menu bar (File, Edit, View, Window) and the right-click menus of
-//! tabs, panes and the scratch terminal (spec §6.3). Menus only report the
-//! [`Command`] the user picked; the app carries it out.
+//! The menu bar and the right-click menus of tabs, panes and the scratch
+//! terminal (spec §6.3). Menus only report the [`Command`] the user picked;
+//! the app carries it out.
+//!
+//! The bar's menus are arranged by noun (D3): Terminal, Tab, Workspace,
+//! Window, View. Each is built as [`Entry`] data by [`menu_entries`], with
+//! chord letters from [`crate::menu_tree`], and drawn from that data.
 
-use egui::{Button, Ui};
+use egui::text::{LayoutJob, TextFormat};
+use egui::{Button, Color32, Stroke, Ui};
 use jetty_config::{Action, Chord, Profile, TabStyle};
 use jetty_core::FocusDir;
 use jetty_protocol::{SessionId, SessionView, SplitDir, TerminalId};
+
+use crate::menu_tree::{
+    Entry, EntryKind, TOP_MENUS, TopMenu, assign_letters, letter_span, list_key,
+};
 
 /// Something the user asked for through a menu, the tab bar or a shortcut.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -102,163 +111,258 @@ pub struct MenuContext<'a> {
 }
 
 /// The window's menu bar. Returns the command picked this frame, if any.
+///
+/// With every menu closed it draws only the `&'static` titles: a menu's
+/// entries are built only inside its open closure.
 pub fn menu_bar(ui: &mut Ui, cx: &MenuContext<'_>) -> Option<Command> {
     let mut picked = None;
     egui::MenuBar::new().ui(ui, |ui| {
-        ui.menu_button("File", |ui| file_menu(ui, cx, &mut picked));
-        ui.menu_button("Edit", |ui| edit_menu(ui, cx, &mut picked));
-        ui.menu_button("View", |ui| view_menu(ui, cx, &mut picked));
-        ui.menu_button("Window", |ui| window_menu(ui, cx, &mut picked));
+        for top in TOP_MENUS {
+            ui.menu_button(top.title, |ui| {
+                let entries = menu_entries(top, cx);
+                draw_entries(ui, &entries, &mut picked);
+            });
+        }
     });
     picked
 }
 
-/// A menu item with its shortcut, if `action` has one.
-fn item(
-    ui: &mut Ui,
-    label: &str,
-    action: Option<Action>,
-    cx: &MenuContext<'_>,
-    enabled: bool,
-) -> bool {
-    let shortcut = action
-        .and_then(|a| chord_label(cx.bindings, a))
-        .unwrap_or_default();
-    ui.add_enabled(enabled, Button::new(label).shortcut_text(shortcut))
-        .clicked()
+/// The entries of one top menu, with letters assigned.
+///
+/// An entry whose target does not exist (no focused terminal, no active
+/// tab) is left out; one whose target exists but cannot act now is
+/// disabled.
+#[must_use]
+pub fn menu_entries(menu: &TopMenu, cx: &MenuContext<'_>) -> Vec<Entry> {
+    let mut entries = match menu.title {
+        "Terminal" => terminal_entries(cx),
+        "Tab" => tab_entries(cx),
+        "Workspace" => workspace_entries(cx),
+        "Window" => window_entries(cx),
+        "View" => view_entries(cx),
+        _ => Vec::new(),
+    };
+    assign_letters(&mut entries);
+    entries
 }
 
-fn file_menu(ui: &mut Ui, cx: &MenuContext<'_>, picked: &mut Option<Command>) {
-    let has_term = cx.key_target.is_some();
-    if item(ui, "New Tab", Some(Action::NewTab), cx, true) {
-        *picked = Some(Command::NewTab);
-    }
-    ui.menu_button("New Tab with Profile", |ui| {
-        for (i, p) in cx.profiles.iter().enumerate() {
-            let shortcut = profile_chord_label(cx.profile_bindings, i).unwrap_or_default();
-            let label = crate::profiles::item_text(p);
-            if ui.add(Button::new(label).shortcut_text(shortcut)).clicked() {
-                *picked = Some(Command::NewTabWith(i));
-            }
-        }
-    });
-    if item(ui, "New Window", Some(Action::NewWindow), cx, true) {
-        *picked = Some(Command::NewWindow);
-    }
-    if let Some(t) = cx.focused {
-        if item(ui, "Split Right", Some(Action::SplitRight), cx, true) {
-            *picked = Some(Command::Split(t, SplitDir::Right));
-        }
-        if item(ui, "Split Down", Some(Action::SplitDown), cx, true) {
-            *picked = Some(Command::Split(t, SplitDir::Down));
-        }
-    }
-    ui.menu_button("Recently Closed", |ui| {
-        if cx.closed.is_empty() {
-            ui.add_enabled(false, Button::new("Nothing closed yet"));
-        }
-        for s in cx.closed {
-            if ui.button(session_label(s)).clicked() {
-                *picked = Some(Command::ReopenClosed(s.id));
-            }
-        }
-    });
-    ui.separator();
-    if let Some(t) = cx.key_target
-        && item(ui, "Close Pane", Some(Action::ClosePane), cx, has_term)
-    {
-        *picked = Some(Command::CloseTerminal(t));
-    }
-    if item(ui, "Close Window", None, cx, true) {
-        *picked = Some(Command::CloseWindow);
-    }
-    if item(ui, "Quit and End Everything", None, cx, true) {
-        *picked = Some(Command::QuitAll);
-    }
+/// An entry for `command` showing `action`'s shortcut, if it has one.
+fn bound(cx: &MenuContext<'_>, label: &str, command: Command, action: Action) -> Entry {
+    Entry::command(label, command).shortcut(chord_label(cx.bindings, action))
 }
 
-fn edit_menu(ui: &mut Ui, cx: &MenuContext<'_>, picked: &mut Option<Command>) {
-    if item(ui, "Copy", Some(Action::Copy), cx, cx.has_selection) {
-        *picked = Some(Command::Copy);
-    }
+/// Copy, Paste, Select All; the panes.
+fn terminal_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
+    let mut v = vec![bound(cx, "Copy", Command::Copy, Action::Copy).enabled(cx.has_selection)];
     if let Some(t) = cx.key_target {
-        if item(ui, "Paste", Some(Action::Paste), cx, true) {
-            *picked = Some(Command::Paste(t));
-        }
-        if item(ui, "Select All", Some(Action::SelectAll), cx, true) {
-            *picked = Some(Command::SelectAll(t));
-        }
+        v.push(bound(cx, "Paste", Command::Paste(t), Action::Paste));
+        v.push(bound(
+            cx,
+            "Select All",
+            Command::SelectAll(t),
+            Action::SelectAll,
+        ));
     }
+    v.push(Entry::separator());
+    if let Some(t) = cx.focused {
+        let right = Command::Split(t, SplitDir::Right);
+        let down = Command::Split(t, SplitDir::Down);
+        v.push(bound(cx, "Split Right", right, Action::SplitRight));
+        v.push(bound(cx, "Split Down", down, Action::SplitDown));
+    }
+    v.push(
+        bound(cx, "Resize Panes", Command::ResizeMode, Action::ResizeMode)
+            .enabled(cx.focused.is_some()),
+    );
+    if let Some(t) = cx.key_target {
+        v.push(bound(
+            cx,
+            "Close Pane",
+            Command::CloseTerminal(t),
+            Action::ClosePane,
+        ));
+    }
+    v
 }
 
-fn view_menu(ui: &mut Ui, cx: &MenuContext<'_>, picked: &mut Option<Command>) {
-    if item(
-        ui,
-        "Command Palette…",
-        Some(Action::CommandPalette),
-        cx,
-        true,
-    ) {
-        *picked = Some(Command::OpenPalette);
+/// New tabs; the active tab; Recently Closed.
+fn tab_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
+    let profiles = cx
+        .profiles
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            Entry::command(crate::profiles::item_text(p), Command::NewTabWith(i))
+                .key(list_key(i))
+                .shortcut(profile_chord_label(cx.profile_bindings, i))
+        })
+        .collect();
+    let mut v = vec![
+        bound(cx, "New Tab", Command::NewTab, Action::NewTab),
+        Entry::submenu("New Tab with Profile", profiles),
+        Entry::separator(),
+    ];
+    if let Some(i) = cx.active_tab {
+        let others = cx.tab_count > 1;
+        v.push(Entry::command("Rename Tab…", Command::RenameTab(i)));
+        v.push(Entry::command("Close Other Tabs", Command::CloseOtherTabs(i)).enabled(others));
+        v.push(
+            bound(
+                cx,
+                "Move Tab to New Window",
+                Command::MoveTabToNewWindow(i),
+                Action::MoveTabToNewWindow,
+            )
+            .enabled(others),
+        );
+        v.push(Entry::separator());
     }
-    if item(
-        ui,
-        "Scratch Terminal",
-        Some(Action::ToggleScratch),
-        cx,
-        true,
-    ) {
-        *picked = Some(Command::ToggleScratch);
-    }
-    if item(
-        ui,
-        "Resize Panes",
-        Some(Action::ResizeMode),
-        cx,
-        cx.focused.is_some(),
-    ) {
-        *picked = Some(Command::ResizeMode);
-    }
-    ui.separator();
-    if item(ui, "Font Bigger", Some(Action::FontBigger), cx, true) {
-        *picked = Some(Command::FontBigger);
-    }
-    if item(ui, "Font Smaller", Some(Action::FontSmaller), cx, true) {
-        *picked = Some(Command::FontSmaller);
-    }
-    if item(ui, "Font Reset", Some(Action::FontReset), cx, true) {
-        *picked = Some(Command::FontReset);
-    }
-    ui.menu_button("Tab Style", |ui| {
-        for (style, label) in [(TabStyle::Wrap, "Wrap"), (TabStyle::Scroll, "Scroll")] {
-            if ui.radio(cx.tab_style == style, label).clicked() {
-                *picked = Some(Command::SetTabStyle(style));
-                ui.close();
+    let closed = if cx.closed.is_empty() {
+        vec![Entry::note("Nothing closed yet")]
+    } else {
+        cx.closed
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                Entry::command(session_label(s), Command::ReopenClosed(s.id)).key(list_key(i))
+            })
+            .collect()
+    };
+    v.push(Entry::submenu("Recently Closed", closed));
+    v
+}
+
+/// The scratch terminal, which belongs to the workspace (ADR-0014).
+fn workspace_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
+    vec![
+        bound(
+            cx,
+            "Scratch Terminal",
+            Command::ToggleScratch,
+            Action::ToggleScratch,
+        ),
+        bound(
+            cx,
+            "Promote Scratch to Tab",
+            Command::PromoteScratch,
+            Action::PromoteScratch,
+        )
+        .enabled(cx.has_scratch),
+    ]
+}
+
+/// New Window; Close Window and Quit side by side.
+fn window_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
+    vec![
+        bound(cx, "New Window", Command::NewWindow, Action::NewWindow),
+        Entry::separator(),
+        Entry::command("Close Window", Command::CloseWindow),
+        Entry::command("Quit and End Everything", Command::QuitAll),
+    ]
+}
+
+/// The palette; the font size; the tab bar.
+fn view_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
+    let styles = [(TabStyle::Wrap, "Wrap"), (TabStyle::Scroll, "Scroll")]
+        .into_iter()
+        .map(|(style, label)| {
+            Entry::radio(label, Command::SetTabStyle(style), cx.tab_style == style)
+        })
+        .collect();
+    vec![
+        bound(
+            cx,
+            "Command Palette…",
+            Command::OpenPalette,
+            Action::CommandPalette,
+        ),
+        Entry::separator(),
+        bound(cx, "Font Bigger", Command::FontBigger, Action::FontBigger),
+        bound(
+            cx,
+            "Font Smaller",
+            Command::FontSmaller,
+            Action::FontSmaller,
+        ),
+        bound(cx, "Font Reset", Command::FontReset, Action::FontReset),
+        Entry::separator(),
+        Entry::submenu("Tab Style", styles),
+    ]
+}
+
+/// Draws `entries` into an open menu, recording a pick in `picked`.
+fn draw_entries(ui: &mut Ui, entries: &[Entry], picked: &mut Option<Command>) {
+    for e in entries {
+        match &e.kind {
+            EntryKind::Separator => {
+                ui.separator();
+            }
+            EntryKind::Note => {
+                ui.add_enabled(false, Button::new(e.label.as_str()));
+            }
+            EntryKind::Command { command, enabled } => {
+                let mut button = Button::new(entry_text(ui, e));
+                if let Some(shortcut) = &e.shortcut {
+                    button = button.shortcut_text(shortcut.as_str());
+                }
+                if ui.add_enabled(*enabled, button).clicked() {
+                    *picked = Some(*command);
+                    ui.close();
+                }
+            }
+            EntryKind::Radio { command, selected } => {
+                if ui.radio(*selected, entry_text(ui, e)).clicked() {
+                    *picked = Some(*command);
+                    ui.close();
+                }
+            }
+            EntryKind::Submenu(children) => {
+                ui.menu_button(entry_text(ui, e), |ui| draw_entries(ui, children, picked));
             }
         }
-    });
+    }
 }
 
-fn window_menu(ui: &mut Ui, cx: &MenuContext<'_>, picked: &mut Option<Command>) {
-    let movable = cx.active_tab.filter(|_| cx.tab_count > 1);
-    if item(
-        ui,
-        "Move Tab to New Window",
-        Some(Action::MoveTabToNewWindow),
-        cx,
-        movable.is_some(),
-    ) && let Some(i) = movable
-    {
-        *picked = Some(Command::MoveTabToNewWindow(i));
+/// An entry's label with its letter subtly underlined. A letter the label
+/// lacks (a list key such as `1`) is shown before it, weak.
+fn entry_text(ui: &Ui, e: &Entry) -> LayoutJob {
+    let weak = ui.visuals().weak_text_color();
+    let plain = TextFormat {
+        font_id: egui::TextStyle::Button.resolve(ui.style()),
+        // Resolved to the widget's own text color, so hover still shows.
+        color: Color32::PLACEHOLDER,
+        ..TextFormat::default()
+    };
+    let marked = TextFormat {
+        underline: Stroke::new(1.0, weak),
+        ..plain.clone()
+    };
+    let mut job = LayoutJob::default();
+    let label = e.label.as_str();
+    match e.letter.map(|l| (l, letter_span(label, l))) {
+        Some((_, Some(span))) => {
+            append(&mut job, &label[..span.start], &plain);
+            append(&mut job, &label[span.clone()], &marked);
+            append(&mut job, &label[span.end..], &plain);
+        }
+        Some((letter, None)) => {
+            let mut buf = [0u8; 4];
+            let key = TextFormat {
+                color: weak,
+                ..marked
+            };
+            append(&mut job, letter.encode_utf8(&mut buf), &key);
+            append(&mut job, "  ", &plain);
+            append(&mut job, label, &plain);
+        }
+        None => append(&mut job, label, &plain),
     }
-    if item(
-        ui,
-        "Promote Scratch to Tab",
-        Some(Action::PromoteScratch),
-        cx,
-        cx.has_scratch,
-    ) {
-        *picked = Some(Command::PromoteScratch);
+    job
+}
+
+fn append(job: &mut LayoutJob, text: &str, format: &TextFormat) {
+    if !text.is_empty() {
+        job.append(text, 0.0, format.clone());
     }
 }
 
@@ -384,36 +488,4 @@ pub fn chord_text(chord: &Chord) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use jetty_config::default_bindings;
-
-    #[test]
-    fn chord_labels_read_like_shortcuts() {
-        let b = default_bindings();
-        assert_eq!(
-            chord_label(&b, Action::NewTab).as_deref(),
-            Some("Ctrl+Shift+T")
-        );
-        assert_eq!(
-            chord_label(&b, Action::SplitRight).as_deref(),
-            Some("Alt+Shift+Right")
-        );
-        assert_eq!(
-            chord_label(&b, Action::ScrollPageUp).as_deref(),
-            Some("Shift+PgUp")
-        );
-        assert_eq!(chord_label(&[], Action::NewTab), None);
-    }
-
-    #[test]
-    fn session_labels_show_the_folder() {
-        let mut s = SessionView::default();
-        s.title = "vim".into();
-        s.cwd = Some("/tmp".into());
-        assert_eq!(session_label(&s), "vim — /tmp");
-        s.cwd = None;
-        s.title.clear();
-        assert_eq!(session_label(&s), "(untitled)");
-    }
-}
+mod tests;

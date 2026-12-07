@@ -1,0 +1,44 @@
+---
+source: crates/jetty-ui/src/menus/tests.rs
+expression: out
+---
+Terminal (t)
+  c Copy [Ctrl+Shift+C]
+  p Paste [Ctrl+Shift+V]
+  s Select All [Ctrl+Shift+A]
+  ---
+  r Split Right [Alt+Shift+Right]
+  d Split Down [Alt+Shift+Down]
+  e Resize Panes [Ctrl+Shift+R]
+  l Close Pane [Ctrl+Shift+W]
+Tab (a)
+  n New Tab [Ctrl+Shift+T]
+  t New Tab with Profile ›
+    1 >_  Shell
+    2 *  Claude Code here [Ctrl+Shift+L]
+  ---
+  r Rename Tab…
+  c Close Other Tabs
+  m Move Tab to New Window
+  ---
+  e Recently Closed ›
+    1 vim — /tmp
+    2 htop
+Workspace (w)
+  s Scratch Terminal [F12]
+  p Promote Scratch to Tab
+Window (n)
+  n New Window [Ctrl+Shift+N]
+  ---
+  c Close Window
+  q Quit and End Everything
+View (v)
+  c Command Palette… [Ctrl+Shift+P]
+  ---
+  f Font Bigger [Ctrl+Plus]
+  s Font Smaller [Ctrl+Minus]
+  r Font Reset [Ctrl+0]
+  ---
+  t Tab Style ›
+    w Wrap (selected)
+    s Scroll

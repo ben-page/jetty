@@ -1889,6 +1889,7 @@ dependencies = [
  "eframe",
  "egui",
  "egui-wgpu",
+ "insta",
  "jetty-config",
  "jetty-core",
  "jetty-platform",
