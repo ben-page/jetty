@@ -198,7 +198,6 @@ pub struct StatusEngine {
     t: StatusThresholds,
     records: Vec<Record>,
     counter: u64,
-    reported: bool,
     foreground: Foreground,
     visibility: Visibility,
     new_output: bool,
@@ -216,7 +215,6 @@ impl StatusEngine {
             t,
             records: Vec::new(),
             counter: 0,
-            reported: false,
             foreground: Foreground::Shell,
             visibility: Visibility::Visible,
             new_output: false,
@@ -411,9 +409,9 @@ impl StatusEngine {
         }
     }
 
-    /// A bell or notification counts only for a non-shell program that reports no status itself.
+    /// A bell or notification counts only for a non-shell program with no status record.
     fn may_attract(&self) -> bool {
-        self.foreground == Foreground::Program && !self.reported
+        self.foreground == Foreground::Program && self.records.is_empty()
     }
 
     fn shell_in_foreground(&mut self) {
@@ -426,7 +424,6 @@ impl StatusEngine {
     }
 
     fn report(&mut self, r: StatusReport) {
-        self.reported = true;
         self.counter += 1;
         if r.state == ReportState::Clear {
             match r.id.as_deref() {
@@ -786,6 +783,18 @@ mod tests {
         assert!(!e.apply(StatusInput::Bell, secs(1)));
         assert!(!e.apply(StatusInput::Notification("n".into()), secs(1)));
         assert_eq!(e.status(), Status::Idle);
+    }
+
+    #[test]
+    fn bell_works_again_once_records_are_cleared() {
+        let mut e = engine();
+        e.apply(StatusInput::ForegroundShell(false), secs(0));
+        rep(&mut e, ReportState::Working, Some("x"));
+        assert!(!e.apply(StatusInput::Bell, secs(1)));
+        assert_eq!(e.status(), Status::Working);
+        rep(&mut e, ReportState::Clear, None);
+        assert!(e.apply(StatusInput::Bell, secs(2)));
+        assert_eq!(e.status(), Status::NeedsYou);
     }
 
     #[test]
