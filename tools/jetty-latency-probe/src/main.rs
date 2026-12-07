@@ -92,7 +92,7 @@ struct Which {
 
 #[derive(Args)]
 struct CompareArgs {
-    /// Baseline terminal: a preset (alacritty, spike) or else a shell command
+    /// Baseline terminal: a preset (alacritty, spike, jetty) or else a shell command
     /// (see `run --cmd` for its requirements).
     a: String,
     /// Terminal under test, same forms as A.

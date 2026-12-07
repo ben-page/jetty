@@ -23,10 +23,8 @@ futures-lite.workspace = true
 pipewire.workspace = true
 rand.workspace = true
 rustix.workspace = true
-thiserror.workspace = true
-
-[dev-dependencies]
 tempfile.workspace = true
+thiserror.workspace = true
 
 [lints]
 workspace = true

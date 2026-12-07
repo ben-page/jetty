@@ -13,6 +13,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -25,7 +26,7 @@ use rustix::process::{Pid, Signal, kill_process_group};
 use crate::measure::{Alive, Launch};
 
 /// The preset names [`Target::preset`] knows.
-pub const PRESETS: [&str; 2] = ["alacritty", "spike"];
+pub const PRESETS: [&str; 3] = ["alacritty", "spike", "jetty"];
 
 /// Where the spike benchmarks keep their own Alacritty build, relative to the
 /// repository root.
@@ -34,6 +35,16 @@ pub const BUNDLED_ALACRITTY: &str = "spike/target/bench/tools/bin/alacritty";
 const SPIKE_SERVER: &str = "spike/target/release/spike-server";
 /// The spike client's release binary, relative to the repository root.
 const SPIKE_CLIENT: &str = "spike/target/release/spike_client";
+
+/// The Jetty server's release binary, relative to the repository root.
+const JETTY_SERVER: &str = "target/release/jetty-server";
+/// The Jetty client's release binary, relative to the repository root.
+const JETTY_CLIENT: &str = "target/release/jetty";
+/// The build command that makes both Jetty binaries.
+const JETTY_BUILD: &str = "cargo build --release -p jetty-server-app -p jetty-client-app";
+
+/// The server's socket, relative to the private root (under its `run`).
+const JETTY_SOCKET: &str = "run/jetty/server.sock";
 
 /// What every preset runs inside the terminal: clear the screen, then swallow
 /// input. The terminal echoes typed keys; nothing executes them.
@@ -44,10 +55,10 @@ const ALACRITTY_NO_BLINK: &str = "cursor.style.blinking=\"Never\"";
 /// Alacritty option: start maximized.
 const ALACRITTY_MAXIMIZED: &str = "window.startup_mode=\"Maximized\"";
 
-/// How long to wait for the spike server to start listening.
-const SPIKE_READY_TIMEOUT: Duration = Duration::from_secs(5);
-/// How often to look for the spike server's socket while waiting.
-const SPIKE_READY_POLL: Duration = Duration::from_millis(10);
+/// How long to wait for a server to start listening.
+const READY_TIMEOUT: Duration = Duration::from_secs(5);
+/// How often to look for the server's socket while waiting.
+const READY_POLL: Duration = Duration::from_millis(10);
 
 /// A terminal to measure.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +73,14 @@ pub enum Target {
         /// The `spike-server` binary.
         server: PathBuf,
         /// The `spike_client` binary.
+        client: PathBuf,
+    },
+    /// Jetty: a server owning the PTY plus a client window, run in a private
+    /// XDG environment (see [`jetty_env`]) so a running Jetty is never touched.
+    Jetty {
+        /// The `jetty-server` binary.
+        server: PathBuf,
+        /// The `jetty` client binary.
         client: PathBuf,
     },
     /// Any shell command that opens a terminal window and stays in the
@@ -92,8 +111,8 @@ impl Target {
     /// under `repo_root`; `None` for an unknown name.
     ///
     /// `alacritty` uses [`BUNDLED_ALACRITTY`] if that file exists, else
-    /// `alacritty` from `PATH`. `spike` uses the release binaries whether or
-    /// not they exist; [`check`](Self::check) reports missing ones.
+    /// `alacritty` from `PATH`. `spike` and `jetty` use the release binaries
+    /// whether or not they exist; [`check`](Self::check) reports missing ones.
     #[must_use]
     pub fn preset(name: &str, repo_root: &Path) -> Option<Self> {
         match name {
@@ -109,6 +128,10 @@ impl Target {
             "spike" => Some(Self::Spike {
                 server: repo_root.join(SPIKE_SERVER),
                 client: repo_root.join(SPIKE_CLIENT),
+            }),
+            "jetty" => Some(Self::Jetty {
+                server: repo_root.join(JETTY_SERVER),
+                client: repo_root.join(JETTY_CLIENT),
             }),
             _ => None,
         }
@@ -126,6 +149,7 @@ impl Target {
         match self {
             Self::Alacritty { .. } => "alacritty",
             Self::Spike { .. } => "spike",
+            Self::Jetty { .. } => "jetty",
             Self::Command(cmd) => cmd,
         }
     }
@@ -182,14 +206,26 @@ impl Target {
                     ),
                 ))
             }
+            Self::Jetty { server, client } if !server.is_file() || !client.is_file() => {
+                Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!(
+                        "jetty binaries not found ({}, {}); run `{JETTY_BUILD}`",
+                        server.display(),
+                        client.display()
+                    ),
+                ))
+            }
             _ => Ok(()),
         }
     }
 
     /// Starts the target, maximized if `maximized`.
     ///
-    /// For the spike this starts the server, waits until it listens (up to
-    /// 5 s), then starts the client. If any step fails, children already
+    /// For the spike and Jetty this starts the server, waits until it listens
+    /// (up to 5 s), then starts the client. Jetty runs in a private
+    /// temporary directory that [`Running`] removes after it kills the
+    /// children. If any step fails, children already
     /// started are killed before the error returns.
     ///
     /// # Errors
@@ -198,21 +234,41 @@ impl Target {
     pub fn spawn(&self, maximized: bool) -> io::Result<Running> {
         let mut running = Running {
             children: Vec::new(),
+            private_root: None,
         };
         match self {
             Self::Alacritty { bin } => {
-                running.start("alacritty", &alacritty_line(bin, maximized))?;
+                running.start("alacritty", &alacritty_line(bin, maximized), &[])?;
             }
-            Self::Command(cmd) => running.start(cmd, &command_line(cmd))?,
+            Self::Command(cmd) => running.start(cmd, &command_line(cmd), &[])?,
             Self::Spike { server, client } => {
                 let socket = unique_socket_name();
-                running.start("spike-server", &spike_server_line(server, &socket))?;
+                running.start("spike-server", &spike_server_line(server, &socket), &[])?;
                 // Dropping `running` on an early return kills the server.
-                running.wait_for_socket(&socket)?;
+                running.wait_for_socket("spike-server", |table| socket_listed(table, &socket))?;
                 running.start(
                     "spike_client",
                     &spike_client_line(client, &socket, maximized),
+                    &[],
                 )?;
+            }
+            Self::Jetty { server, client } => {
+                let dir = tempfile::TempDir::new()?;
+                let root = dir.path().to_path_buf();
+                // Removed after `Running::drop` has killed the children.
+                running.private_root = Some(dir);
+                let env = jetty_env(
+                    &root,
+                    std::env::var_os("WAYLAND_DISPLAY").as_deref(),
+                    std::env::var_os("XDG_RUNTIME_DIR").as_deref(),
+                );
+                prepare_jetty_root(&root)?;
+                let socket = root.join(JETTY_SOCKET);
+                running.start("jetty-server", &jetty_server_line(server), &env)?;
+                running.wait_for_socket("jetty-server", |table| {
+                    path_socket_listening(table, &socket)
+                })?;
+                running.start("jetty", &jetty_client_line(client, maximized), &env)?;
             }
         }
         Ok(running)
@@ -295,6 +351,70 @@ fn spike_client_line(client: &Path, socket: &str, maximized: bool) -> CommandLin
     CommandLine::new(client, &args)
 }
 
+/// `jetty-server` in the foreground.
+fn jetty_server_line(server: &Path) -> CommandLine {
+    CommandLine::new(server, &["--foreground"])
+}
+
+/// The Jetty client, optionally maximized. Never `--foreground-server`: the
+/// probe starts (and later kills) the server itself.
+fn jetty_client_line(client: &Path, maximized: bool) -> CommandLine {
+    let mut args = Vec::new();
+    if maximized {
+        args.push("--maximized");
+    }
+    CommandLine::new(client, &args)
+}
+
+/// The environment (names and values) a Jetty process runs with under the
+/// private `root`: its own runtime, state and config directories, so the
+/// owner's Jetty server and settings are never reached.
+///
+/// The one value outside `root` is `WAYLAND_DISPLAY`, the compositor's
+/// socket. The private `XDG_RUNTIME_DIR` hides the real one, so a relative
+/// `wayland_display` is made absolute against `runtime_dir` (the real
+/// runtime directory); an absolute one is kept. With no display, or a
+/// relative one and no `runtime_dir`, it is left out.
+fn jetty_env(
+    root: &Path,
+    wayland_display: Option<&OsStr>,
+    runtime_dir: Option<&OsStr>,
+) -> Vec<(OsString, OsString)> {
+    let mut env = vec![
+        ("XDG_RUNTIME_DIR".into(), root.join("run").into_os_string()),
+        ("XDG_STATE_HOME".into(), root.join("state").into_os_string()),
+        ("XDG_CONFIG_HOME".into(), root.join("cfg").into_os_string()),
+    ];
+    let display = wayland_display.map(Path::new).and_then(|d| {
+        if d.is_absolute() {
+            Some(d.to_path_buf())
+        } else {
+            runtime_dir.map(|dir| Path::new(dir).join(d))
+        }
+    });
+    if let Some(display) = display {
+        env.push(("WAYLAND_DISPLAY".into(), display.into_os_string()));
+    }
+    env
+}
+
+/// The settings file that makes Jetty's terminals run [`SHELL`].
+fn jetty_config_toml() -> String {
+    format!("shell = {SHELL:?}\n")
+}
+
+/// Creates the private directories under `root` and the settings file.
+fn prepare_jetty_root(root: &Path) -> io::Result<()> {
+    let run = root.join("run");
+    std::fs::create_dir_all(&run)?;
+    // The server refuses a runtime directory others can use.
+    std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700))?;
+    std::fs::create_dir_all(root.join("state"))?;
+    let cfg = root.join("cfg/jetty");
+    std::fs::create_dir_all(&cfg)?;
+    std::fs::write(cfg.join("config.toml"), jetty_config_toml())
+}
+
 /// `cmd` run by `sh -c`.
 fn command_line(cmd: &str) -> CommandLine {
     CommandLine::new("sh", &["-c", cmd])
@@ -320,11 +440,26 @@ fn socket_listed(table: &str, name: &str) -> bool {
     })
 }
 
-/// The [`Command`] for `line`: no stdin, stdout discarded (stderr kept for
-/// diagnostics), in a new process group.
-fn command(line: &CommandLine) -> Command {
+/// True if the `/proc/net/unix` table lists a socket bound at `path` that is
+/// listening: its flags (4th column) carry `__SO_ACCEPTCON` (`00010000`, set
+/// by `listen()`) and its state (6th) is unconnected (`01`). A socket that is
+/// only bound has flags `00000000`.
+fn path_socket_listening(table: &str, path: &Path) -> bool {
+    table.lines().skip(1).any(|line| {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        cols.get(3) == Some(&"00010000")
+            && cols.get(5) == Some(&"01")
+            && cols.get(7).map(Path::new) == Some(path)
+    })
+}
+
+/// The [`Command`] for `line` with `env` set on top of the inherited
+/// environment: no stdin, stdout discarded (stderr kept for diagnostics), in
+/// a new process group.
+fn command(line: &CommandLine, env: &[(OsString, OsString)]) -> Command {
     let mut cmd = Command::new(&line.program);
-    cmd.args(&line.args)
+    cmd.envs(env.iter().map(|(k, v)| (k, v)))
+        .args(&line.args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .process_group(0);
@@ -332,17 +467,24 @@ fn command(line: &CommandLine) -> Command {
 }
 
 /// A started target. Dropping it kills and reaps every child, last started
-/// first (the spike's client before its server), with each child's whole
-/// process group.
+/// first (a client before its server), with each child's whole process group.
 pub struct Running {
     /// `(name, child)` in start order; each child leads its process group.
     children: Vec<(String, Child)>,
+    /// Jetty's private directory. Last, so it is removed after
+    /// [`Drop::drop`] has killed the children that use it.
+    private_root: Option<tempfile::TempDir>,
 }
 
 impl Running {
-    /// Starts `line` as one more child named `name`.
-    fn start(&mut self, name: &str, line: &CommandLine) -> io::Result<()> {
-        let child = command(line).spawn().map_err(|e| {
+    /// Starts `line` as one more child named `name`, with `env` added.
+    fn start(
+        &mut self,
+        name: &str,
+        line: &CommandLine,
+        env: &[(OsString, OsString)],
+    ) -> io::Result<()> {
+        let child = command(line, env).spawn().map_err(|e| {
             io::Error::new(
                 e.kind(),
                 format!("starting {name} ({}): {e}", line.program.to_string_lossy()),
@@ -352,24 +494,27 @@ impl Running {
         Ok(())
     }
 
-    /// Waits until abstract socket `name` listens, failing if a child exits
-    /// or [`SPIKE_READY_TIMEOUT`] passes.
-    fn wait_for_socket(&mut self, name: &str) -> io::Result<()> {
-        let deadline = Instant::now() + SPIKE_READY_TIMEOUT;
+    /// Waits until `listening` accepts the `/proc/net/unix` table, failing if
+    /// a child exits or [`READY_TIMEOUT`] passes; `server` names the server
+    /// in the error.
+    fn wait_for_socket(
+        &mut self,
+        server: &str,
+        listening: impl Fn(&str) -> bool,
+    ) -> io::Result<()> {
+        let deadline = Instant::now() + READY_TIMEOUT;
         loop {
             self.check_alive()?;
-            if socket_listed(&std::fs::read_to_string("/proc/net/unix")?, name) {
+            if listening(&std::fs::read_to_string("/proc/net/unix")?) {
                 return Ok(());
             }
             if Instant::now() >= deadline {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
-                    format!(
-                        "spike-server did not listen on `{name}` within {SPIKE_READY_TIMEOUT:?}"
-                    ),
+                    format!("{server} did not start listening within {READY_TIMEOUT:?}"),
                 ));
             }
-            thread::sleep(SPIKE_READY_POLL);
+            thread::sleep(READY_POLL);
         }
     }
 
@@ -453,6 +598,123 @@ mod tests {
                 server: root.join("spike/target/release/spike-server"),
                 client: root.join("spike/target/release/spike_client"),
             })
+        );
+    }
+
+    #[test]
+    fn jetty_preset_resolves_release_binaries() {
+        let root = Path::new("/repo");
+        let target = Target::preset("jetty", root).unwrap();
+        assert_eq!(
+            target,
+            Target::Jetty {
+                server: root.join("target/release/jetty-server"),
+                client: root.join("target/release/jetty"),
+            }
+        );
+        assert_eq!(target.label(), "jetty");
+        assert!(PRESETS.contains(&"jetty"));
+    }
+
+    fn env_value(env: &[(OsString, OsString)], name: &str) -> Option<PathBuf> {
+        env.iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| PathBuf::from(v))
+    }
+
+    #[test]
+    fn jetty_env_is_private_and_wayland_absolute() {
+        let root = Path::new("/tmp/probe-root");
+        let env = jetty_env(
+            root,
+            Some(OsStr::new("wayland-0")),
+            Some(OsStr::new("/run/user/1000")),
+        );
+        assert_eq!(env_value(&env, "XDG_RUNTIME_DIR"), Some(root.join("run")));
+        assert_eq!(env_value(&env, "XDG_STATE_HOME"), Some(root.join("state")));
+        assert_eq!(env_value(&env, "XDG_CONFIG_HOME"), Some(root.join("cfg")));
+        assert_eq!(
+            env_value(&env, "WAYLAND_DISPLAY"),
+            Some(PathBuf::from("/run/user/1000/wayland-0"))
+        );
+        // Nothing but the compositor socket points outside the private root.
+        for (name, value) in &env {
+            if name != "WAYLAND_DISPLAY" {
+                assert!(Path::new(value).starts_with(root), "{name:?}");
+            }
+        }
+        // An absolute display is kept as is.
+        let env = jetty_env(
+            root,
+            Some(OsStr::new("/run/user/1000/wl-7")),
+            Some(OsStr::new("/elsewhere")),
+        );
+        assert_eq!(
+            env_value(&env, "WAYLAND_DISPLAY"),
+            Some(PathBuf::from("/run/user/1000/wl-7"))
+        );
+        // A relative display with no runtime directory cannot be resolved:
+        // leave it out rather than guess.
+        let env = jetty_env(root, Some(OsStr::new("wayland-0")), None);
+        assert_eq!(env_value(&env, "WAYLAND_DISPLAY"), None);
+        let env = jetty_env(root, None, Some(OsStr::new("/run/user/1000")));
+        assert_eq!(env_value(&env, "WAYLAND_DISPLAY"), None);
+    }
+
+    #[test]
+    fn jetty_client_line_is_maximized() {
+        let client = Path::new("/r/jetty");
+        assert_eq!(
+            strings(&jetty_client_line(client, true)),
+            ["/r/jetty", "--maximized"]
+        );
+        assert_eq!(strings(&jetty_client_line(client, false)), ["/r/jetty"]);
+        for max in [true, false] {
+            assert!(
+                !strings(&jetty_client_line(client, max)).contains(&"--foreground-server".into())
+            );
+        }
+    }
+
+    #[test]
+    fn path_socket_listening_requires_listen_flag() {
+        let table = "\
+Num       RefCount Protocol Flags    Type St Inode Path
+0000000000000000: 00000002 00000000 00010000 0001 01 4242 /t/run/jetty/server.sock
+0000000000000000: 00000002 00000000 00000000 0001 01 4243 /t/bound/only.sock
+0000000000000000: 00000002 00000000 00010000 0001 01 4244 /run/user/1000/bus
+";
+        assert!(path_socket_listening(
+            table,
+            Path::new("/t/run/jetty/server.sock")
+        ));
+        assert!(!path_socket_listening(
+            table,
+            Path::new("/t/bound/only.sock")
+        ));
+        assert!(!path_socket_listening(table, Path::new("/t/run/jetty")));
+    }
+
+    #[test]
+    fn jetty_config_runs_the_probe_shell() {
+        assert_eq!(
+            jetty_config_toml(),
+            "shell = [\"sh\", \"-c\", \"clear; exec cat > /dev/null\"]\n"
+        );
+    }
+
+    #[test]
+    fn jetty_check_names_the_build_command() {
+        let target = Target::Jetty {
+            server: PathBuf::from("/nonexistent/jetty-server"),
+            client: PathBuf::from("/nonexistent/jetty"),
+        };
+        let err = target.check().unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        assert!(
+            err.to_string()
+                .contains("cargo build --release -p jetty-server-app -p jetty-client-app"),
+            "{err}"
         );
     }
 
@@ -609,10 +871,13 @@ Num       RefCount Protocol Flags    Type St Inode Path
     }
 
     fn sleeper() -> Child {
-        command(&CommandLine {
-            program: "sleep".into(),
-            args: vec!["30".into()],
-        })
+        command(
+            &CommandLine {
+                program: "sleep".into(),
+                args: vec!["30".into()],
+            },
+            &[],
+        )
         .spawn()
         .unwrap()
     }
@@ -623,6 +888,7 @@ Num       RefCount Protocol Flags    Type St Inode Path
         let pids = [a.id(), b.id()];
         let mut running = Running {
             children: vec![("a".into(), a), ("b".into(), b)],
+            private_root: None,
         };
         running.check_alive().unwrap();
         drop(running);
