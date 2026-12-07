@@ -14,6 +14,17 @@ use jetty_platform::{PidFd, Signal};
 
 const LIVENESS: Duration = Duration::from_secs(20);
 
+/// A child process killed and reaped on drop, so a test that panics leaves
+/// nothing running.
+struct ChildGuard(std::process::Child);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 #[test]
 fn sigterm_ends_the_server_gracefully() {
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -32,8 +43,9 @@ fn sigterm_ends_the_server_gracefully() {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
+        .map(ChildGuard)
         .expect("spawn jetty-server");
-    let pidfd = PidFd::open(child.id()).expect("pidfd");
+    let pidfd = PidFd::open(child.0.id()).expect("pidfd");
 
     // Listening means the handler is installed (it is set first).
     let sock = runtime.join("jetty").join("server.sock");
@@ -41,7 +53,7 @@ fn sigterm_ends_the_server_gracefully() {
     while !sock.exists() {
         if Instant::now() >= deadline || pidfd.has_exited() {
             let _ = pidfd.send_signal(Signal::Kill);
-            let _ = child.wait();
+            let _ = child.0.wait();
             panic!("the server did not start listening");
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -50,10 +62,10 @@ fn sigterm_ends_the_server_gracefully() {
     pidfd.send_signal(Signal::Term).expect("SIGTERM");
     if !pidfd.wait_exit(LIVENESS).expect("wait") {
         let _ = pidfd.send_signal(Signal::Kill);
-        let _ = child.wait();
+        let _ = child.0.wait();
         panic!("the server did not exit after SIGTERM");
     }
-    let status = child.wait().expect("reap");
+    let status = child.0.wait().expect("reap");
     assert!(status.success(), "exited by {status}, not gracefully");
     assert!(!sock.exists(), "socket file removed on exit");
 }

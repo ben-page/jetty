@@ -301,12 +301,20 @@ mod tests {
     fn pidfd_sends_term() {
         use std::os::unix::process::ExitStatusExt;
         use std::process::Command;
-        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
-        let pidfd = PidFd::open(child.id()).unwrap();
+        // Killed and reaped on drop, so a failing assertion leaves no `sleep`.
+        struct Guard(std::process::Child);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let mut child = Guard(Command::new("sleep").arg("30").spawn().unwrap());
+        let pidfd = PidFd::open(child.0.id()).unwrap();
         assert!(!pidfd.wait_exit(Duration::from_millis(20)).unwrap());
         pidfd.send_signal(Signal::Term).unwrap();
         assert!(pidfd.wait_exit(Duration::from_secs(5)).unwrap());
-        let status = child.wait().unwrap();
+        let status = child.0.wait().unwrap();
         assert_eq!(status.signal(), Some(RxSignal::TERM.as_raw()));
     }
 
