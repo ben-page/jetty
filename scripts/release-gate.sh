@@ -48,7 +48,9 @@ INTERRUPTED=0
 trap 'INTERRUPTED=1' INT
 
 echo "release-gate: building" >&2
-bash -c "$BUILD" >&2 || { echo "release-gate: build failed" >&2; exit 2; }
+bash -c "$BUILD" >&2; brc=$?
+[ "$brc" != 130 ] && [ "$INTERRUPTED" = 0 ] || { echo "release-gate: cancelled during the build" >&2; exit 130; }
+[ "$brc" = 0 ] || { echo "release-gate: build failed" >&2; exit 2; }
 
 SHA="$(git rev-parse HEAD)"
 mkdir -p target/gate
@@ -84,7 +86,7 @@ wait_for_load() {
   done
 }
 
-declare -A RESULT RC
+declare -A RESULT RC STOPNOTE
 STOP=0     # 0, or the exit code the run stops with
 ANYFAIL=0
 GATES=(idle slice latency)
@@ -104,7 +106,11 @@ run_gate() {
   [ "$INTERRUPTED" = 0 ] || { STOP=130; return 0; }
   wait_for_load
   [ "$INTERRUPTED" = 0 ] || { STOP=130; return 0; }
-  run_preflight || { RESULT[$gate]=ERROR; RC[$gate]=$?; STOP=2; return 0; }
+  run_preflight; rc=$?
+  if [ "$rc" != 0 ]; then
+    if [ "$rc" = 130 ] || [ "$INTERRUPTED" != 0 ]; then rc=130; else rc=2; fi
+    STOP=$rc; STOPNOTE[$gate]="stopped: exit $rc, preflight refused"; return 0
+  fi
   echo "release-gate: running $gate" >&2
   # tee ignores INT so a Ctrl-C still lets it record what the gate printed before dying.
   case "$gate" in
@@ -114,8 +120,7 @@ run_gate() {
   esac
   rc="${PIPESTATUS[0]}"; RC[$gate]=$rc
   case "$rc" in
-    2)   RESULT[$gate]=ERROR; STOP=2 ;;
-    130) RESULT[$gate]=CANCELLED; STOP=130 ;;
+    2|130) STOPNOTE[$gate]="stopped: exit $rc"; STOP=$rc ;;
     0)   if have_result "$gate" "$out"; then RESULT[$gate]=PASS; else RESULT[$gate]=FAIL; ANYFAIL=1; fi ;;
     *)   RESULT[$gate]=FAIL; ANYFAIL=1 ;;
   esac
@@ -153,12 +158,11 @@ summary() {
   for gate in "${GATES[@]}"; do
     res="${RESULT[$gate]:-NOT RUN}"
     case "$res" in
-      "NOT RUN") echo "$gate NOT RUN ($(threshold "$gate"))"; continue ;;
-      ERROR|CANCELLED) echo "$gate $res (exit ${RC[$gate]:-?}) ($(threshold "$gate"))" ;;
+      "NOT RUN") echo "$gate NOT RUN${STOPNOTE[$gate]:+ ${STOPNOTE[$gate]}} ($(threshold "$gate"))"; continue ;;
       *) echo "$gate $res $(headline "$gate") ($(threshold "$gate"))" ;;
     esac
-    [ "$res" = ERROR ] || [ "$res" = CANCELLED ] || [ "$gate" != idle ] || grep -E '^(PASS|FAIL) ' "$RUN/idle.txt" | sed 's/^/  /'
-    [ "$gate" != latency ] || [ "$res" = ERROR ] || [ "$res" = CANCELLED ] || grep -E '^  - ' "$RUN/latency.txt" 2>/dev/null
+    [ "$gate" != idle ] || grep -E '^(PASS|FAIL) ' "$RUN/idle.txt" | sed 's/^/  /'
+    [ "$gate" != latency ] || grep -E '^  - ' "$RUN/latency.txt" 2>/dev/null
   done
 }
 

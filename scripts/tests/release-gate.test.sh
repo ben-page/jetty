@@ -142,7 +142,7 @@ os.execvp("bash", ["bash", "scripts/release-gate.sh"])' >"$T/stdout" 2>"$T/stder
   kill -INT -- "-$pid"
   wait "$pid"; rc=$?
   OUT_TXT="$(cat "$T/stdout")"; RUN="$(ls -d "$R"/target/gate/*/ | tail -1)"; RUN="${RUN%/}"
-  [ $rc -eq 130 ] && [ "$(order)" = "idle slice" ] && row latency | grep -q '^latency NOT RUN' && [ -s "$RUN/summary.txt" ] \
+  [ $rc -eq 130 ] && [ "$(order)" = "idle slice" ] && row slice | grep -q '^slice NOT RUN stopped: exit 130 (' && row latency | grep -q '^latency NOT RUN (' && [ -s "$RUN/summary.txt" ] \
     && [ -s "$RUN/idle.txt" ] && row idle | grep -q '^idle PASS ' \
     && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc order=$(order) out=$OUT_TXT"
 }
@@ -164,8 +164,23 @@ t_refuses_allow_noisy() {
 }
 t_preflight_refusal_before_a_gate_stops() {
   setup k; RELEASE_GATE_PREFLIGHT="bash $STUBS/preflight.sh" PREFLIGHT_FAIL_ON=2 gate
-  [ $rc -eq 2 ] && [ "$(order)" = "idle" ] && row slice | grep -q '^slice ERROR' && row latency | grep -q '^latency NOT RUN' \
+  [ $rc -eq 2 ] && [ "$(order)" = "idle" ] && row slice | grep -q '^slice NOT RUN stopped: exit 2, preflight refused (' && row latency | grep -q '^latency NOT RUN (' \
     && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc order=$(order) out=$OUT_TXT"
+}
+t_preflight_cancel_stops_with_130() {
+  setup k2; cat > "$STUBS/preflight130.sh" <<'STUB'
+#!/usr/bin/env bash
+echo x >> "$PREFLIGHT_LOG"
+[ "$(wc -l < "$PREFLIGHT_LOG")" != 2 ] || exit 130
+STUB
+  RELEASE_GATE_PREFLIGHT="bash $STUBS/preflight130.sh" gate
+  [ $rc -eq 130 ] && [ "$(order)" = "idle" ] && row slice | grep -q '^slice NOT RUN stopped: exit 130, preflight refused (' && row latency | grep -q '^latency NOT RUN (' \
+    && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc order=$(order) out=$OUT_TXT"
+}
+t_build_cancel_exits_130() {
+  setup k3; printf '#!/usr/bin/env bash\nexit 130\n' > "$STUBS/build130.sh"
+  RELEASE_GATE_BUILD="bash $STUBS/build130.sh" gate
+  [ $rc -eq 130 ] && [ ! -s "$ORDER_LOG" ] && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc order=$(order) err=$ERR_TXT"
 }
 t_load_wait_times_out_into_preflight() {
   setup l; unset RELEASE_GATE_PREFLIGHT; LOADAVG_FILE="$T/load.high" MAX_LOAD=1.0 PATH="$STUBS/bin:$PATH" gate
