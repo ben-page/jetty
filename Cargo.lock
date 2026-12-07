@@ -1703,6 +1703,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
+name = "jetty-agents"
+version = "0.1.0"
+dependencies = [
+ "jetty-core",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
 name = "jetty-client-app"
 version = "0.1.0"
 dependencies = [
@@ -3479,6 +3488,8 @@ version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
+ "foldhash 0.2.0",
+ "indexmap",
  "itoa",
  "memchr",
  "serde",

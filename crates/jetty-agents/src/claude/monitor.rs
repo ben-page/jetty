@@ -1,0 +1,795 @@
+//! The Claude Code monitor: one terminal's state machine over pidfile, transcript and hooks.
+//!
+//! - A claude seen in the foreground (detection by process or profile, never by status app
+//!   alone) has its pidfile read at once and again on every tick (D8). The pidfile names the
+//!   session; its transcript is `projects/<encoded cwd>/<id>.jsonl` when that folder lists it,
+//!   else it is looked for in every `projects/*` folder, else it is watched in the encoded folder
+//!   until it appears.
+//! - A `SessionStart` hook names the session and its transcript, which is watched only if it lies
+//!   inside `<config_dir>/projects` after lexical normalisation.
+//! - The watched transcript is the activity source. Bash hook events count only while no
+//!   transcript is watched: the transcript has the times and the output.
+
+use std::collections::VecDeque;
+use std::path::{Component, Path, PathBuf};
+
+use jetty_core::agent::{
+    ActivityEvent, ActivityKey, AgentInput, AgentMonitor, AgentOutput, AgentSessionId,
+    CommandOutcome, Detection, ForegroundProcess, MonitorContext, WatchFrom,
+};
+
+use super::hooks::{HookPayload, parse_hook};
+use super::pidfile::parse_pidfile;
+use super::transcript::{TranscriptParser, exit_code};
+use super::{encode_project_dir, is_claude_process};
+
+/// Most `projects/*` folders listed when looking for a transcript.
+const MAX_SCAN_DIRS: usize = 1024;
+/// Pidfile reads to wait before looking for an unfound transcript again (about 30 s).
+const RETRY_READS: u32 = 15;
+
+/// Claude's folders, as UTF-8 paths.
+struct Paths {
+    sessions: PathBuf,
+    projects: PathBuf,
+    projects_str: String,
+}
+
+impl Paths {
+    fn new(config_dir: &Path) -> Option<Self> {
+        let projects = normalize(&config_dir.join("projects"))?;
+        Some(Self {
+            sessions: config_dir.join("sessions"),
+            projects_str: projects.to_str()?.to_owned(),
+            projects,
+        })
+    }
+}
+
+/// Where the transcript search stands; each state waits for one listing.
+enum Search {
+    Idle,
+    /// Listing the encoded-cwd folder.
+    Encoded {
+        dir: String,
+    },
+    /// Listing `projects/`.
+    Projects,
+    /// Listing the `projects/*` folders one at a time.
+    Dirs {
+        current: String,
+        rest: VecDeque<String>,
+    },
+}
+
+/// One terminal's Claude Code monitor.
+pub(crate) struct ClaudeMonitor {
+    /// `None` when the config folder is not UTF-8: no file feed, hooks only.
+    paths: Option<Paths>,
+    detection: Detection,
+    /// The claude whose pidfile is read, and that file.
+    pid: Option<(u32, String)>,
+    pidfile_pending: bool,
+    session: Option<AgentSessionId>,
+    cwd: Option<String>,
+    search: Search,
+    retry_in: u32,
+    watched: Option<String>,
+    parser: TranscriptParser,
+    pid_name: Option<String>,
+    transcript_name: Option<String>,
+    title: Option<String>,
+}
+
+impl ClaudeMonitor {
+    /// Starts a monitor for the Claude Code install at `config_dir`.
+    pub(crate) fn start(
+        config_dir: &Path,
+        cx: MonitorContext,
+    ) -> (Box<dyn AgentMonitor>, Vec<AgentOutput>) {
+        let mut m = Self {
+            paths: Paths::new(config_dir),
+            detection: cx.detection,
+            pid: None,
+            pidfile_pending: false,
+            session: None,
+            cwd: cx.cwd,
+            search: Search::Idle,
+            retry_in: 0,
+            watched: None,
+            parser: TranscriptParser::new(),
+            pid_name: None,
+            transcript_name: None,
+            title: None,
+        };
+        let mut out = Vec::new();
+        if let Some(p) = &cx.foreground {
+            m.follow(p, &mut out);
+        }
+        (Box::new(m), out)
+    }
+
+    /// Whether this monitor may ask for pidfiles and listings: a status app alone is not enough
+    /// (any program can print OSC 7501).
+    fn reads_allowed(&self) -> bool {
+        matches!(self.detection, Detection::ByProcess | Detection::ByProfile)
+            && self.paths.is_some()
+    }
+
+    /// Starts reading `p`'s pidfile if it is a claude; stops if it is not.
+    fn follow(&mut self, p: &ForegroundProcess, out: &mut Vec<AgentOutput>) {
+        if !self.reads_allowed() || !is_claude_process(p) {
+            self.unfollow();
+            return;
+        }
+        if self.pid.as_ref().is_some_and(|(pid, _)| *pid == p.pid) {
+            return;
+        }
+        let file = self
+            .paths
+            .as_ref()
+            .and_then(|paths| path_str(&paths.sessions.join(format!("{}.json", p.pid))));
+        self.pid = file.map(|f| (p.pid, f));
+        self.pidfile_pending = false;
+        self.request_pidfile(out);
+    }
+
+    fn unfollow(&mut self) {
+        self.pid = None;
+        self.pidfile_pending = false;
+    }
+
+    fn request_pidfile(&mut self, out: &mut Vec<AgentOutput>) {
+        if let Some((_, path)) = &self.pid
+            && !self.pidfile_pending
+        {
+            self.pidfile_pending = true;
+            out.push(AgentOutput::Read { path: path.clone() });
+        }
+    }
+
+    fn is_pending_pidfile(&self, path: &str) -> bool {
+        self.pidfile_pending && self.pid.as_ref().is_some_and(|(_, p)| p == path)
+    }
+
+    fn on_pidfile(&mut self, bytes: &[u8], out: &mut Vec<AgentOutput>) {
+        let Some((pid, _)) = self.pid else {
+            return;
+        };
+        let Some(pf) = parse_pidfile(bytes, pid) else {
+            return;
+        };
+        let Some(id) = pf.session_id else {
+            return;
+        };
+        let search = if self.session.as_ref() == Some(&id) {
+            let idle = self.watched.is_none() && matches!(self.search, Search::Idle);
+            if idle && self.retry_in > 0 {
+                self.retry_in -= 1;
+            }
+            idle && self.retry_in == 0
+        } else {
+            self.switch_session(id, out);
+            true
+        };
+        if pf.name.is_some() && pf.name != self.pid_name {
+            self.pid_name = pf.name;
+            self.update_title(out);
+        }
+        if search {
+            self.cwd = pf.cwd.or(self.cwd.take());
+            self.start_search(out);
+        }
+    }
+
+    /// A new agent session: reset the activity if there was one before, stop the old transcript.
+    fn switch_session(&mut self, id: AgentSessionId, out: &mut Vec<AgentOutput>) {
+        if self.session.is_some() {
+            out.push(AgentOutput::ActivityReset);
+        }
+        if let Some(old) = self.watched.take() {
+            out.push(AgentOutput::Unwatch { path: old });
+        }
+        self.parser = TranscriptParser::new();
+        self.transcript_name = None;
+        self.search = Search::Idle;
+        self.retry_in = 0;
+        out.push(AgentOutput::Session(id.clone()));
+        self.session = Some(id);
+    }
+
+    fn encoded_dir(&self) -> Option<String> {
+        let enc = encode_project_dir(self.cwd.as_deref()?)?;
+        path_str(&self.paths.as_ref()?.projects.join(enc))
+    }
+
+    fn start_search(&mut self, out: &mut Vec<AgentOutput>) {
+        if !self.reads_allowed() || self.session.is_none() {
+            return;
+        }
+        match self.encoded_dir() {
+            Some(dir) => {
+                out.push(AgentOutput::Read { path: dir.clone() });
+                self.search = Search::Encoded { dir };
+            }
+            None => self.scan_projects(out),
+        }
+    }
+
+    fn scan_projects(&mut self, out: &mut Vec<AgentOutput>) {
+        if let Some(paths) = &self.paths {
+            out.push(AgentOutput::Read {
+                path: paths.projects_str.clone(),
+            });
+            self.search = Search::Projects;
+        }
+    }
+
+    /// The answer to a listing; `bytes` is `None` when the folder is missing.
+    fn on_listing(&mut self, path: &str, bytes: Option<&[u8]>, out: &mut Vec<AgentOutput>) {
+        let Some(file) = self.session.as_ref().map(|s| format!("{s}.jsonl")) else {
+            return;
+        };
+        let lists = |dir: &str| {
+            bytes
+                .is_some_and(|b| entries(b).any(|n| n == file))
+                .then(|| format!("{dir}/{file}"))
+        };
+        match std::mem::replace(&mut self.search, Search::Idle) {
+            Search::Encoded { dir } if dir == path => match lists(&dir) {
+                Some(t) => self.watch_transcript(t, out),
+                None => self.scan_projects(out),
+            },
+            Search::Projects if self.paths.as_ref().is_some_and(|p| p.projects_str == path) => {
+                let encoded = self.cwd.as_deref().and_then(encode_project_dir);
+                let rest = bytes.map_or_else(VecDeque::new, |b| {
+                    entries(b)
+                        .filter(|n| is_dir_name(n) && Some(*n) != encoded.as_deref())
+                        .take(MAX_SCAN_DIRS)
+                        .map(|n| format!("{path}/{n}"))
+                        .collect()
+                });
+                self.next_dir(rest, out);
+            }
+            Search::Dirs { current, rest } if current == path => match lists(&current) {
+                Some(t) => self.watch_transcript(t, out),
+                None => self.next_dir(rest, out),
+            },
+            other => self.search = other,
+        }
+    }
+
+    fn next_dir(&mut self, mut rest: VecDeque<String>, out: &mut Vec<AgentOutput>) {
+        if let Some(current) = rest.pop_front() {
+            out.push(AgentOutput::Read {
+                path: current.clone(),
+            });
+            self.search = Search::Dirs { current, rest };
+            return;
+        }
+        // Found nowhere: a new session's transcript appears in the encoded folder.
+        let target = self
+            .encoded_dir()
+            .zip(self.session.as_ref())
+            .map(|(dir, id)| format!("{dir}/{id}.jsonl"));
+        match target {
+            Some(t) => self.watch_transcript(t, out),
+            None => self.retry_in = RETRY_READS,
+        }
+    }
+
+    fn watch_transcript(&mut self, path: String, out: &mut Vec<AgentOutput>) {
+        self.search = Search::Idle;
+        if self.watched.as_deref() == Some(path.as_str()) {
+            return;
+        }
+        if let Some(old) = self.watched.take() {
+            out.push(AgentOutput::Unwatch { path: old });
+        }
+        self.parser = TranscriptParser::new();
+        out.push(AgentOutput::Watch {
+            path: path.clone(),
+            from: WatchFrom::Start,
+        });
+        self.watched = Some(path);
+    }
+
+    fn on_appended(&mut self, bytes: &[u8], out: &mut Vec<AgentOutput>) {
+        out.extend(
+            self.parser
+                .feed(bytes)
+                .into_iter()
+                .map(AgentOutput::Activity),
+        );
+        if self.parser.names() != self.transcript_name.as_deref() {
+            self.transcript_name = self.parser.names().map(str::to_owned);
+            self.update_title(out);
+        }
+    }
+
+    /// Emits the title if it changed: the pidfile's name, else the transcript's.
+    fn update_title(&mut self, out: &mut Vec<AgentOutput>) {
+        let title = self.pid_name.as_ref().or(self.transcript_name.as_ref());
+        if let Some(t) = title
+            && self.title.as_ref() != Some(t)
+        {
+            self.title = Some(t.clone());
+            out.push(AgentOutput::Title(t.clone()));
+        }
+    }
+
+    fn on_hook(&mut self, json: &[u8], out: &mut Vec<AgentOutput>) {
+        let Some(h) = parse_hook(json) else {
+            return;
+        };
+        match h.event.as_str() {
+            "SessionStart" => self.on_session_start(h, out),
+            "PreToolUse" | "PostToolUse" | "PostToolUseFailure" => {
+                if self.watched.is_none()
+                    && let Some(ev) = hook_activity(h)
+                {
+                    out.push(AgentOutput::Activity(ev));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn on_session_start(&mut self, h: HookPayload, out: &mut Vec<AgentOutput>) {
+        let Some(id) = h.session_id.and_then(|s| AgentSessionId::new(&s).ok()) else {
+            return;
+        };
+        if self.session.as_ref() != Some(&id) {
+            self.switch_session(id, out);
+        }
+        let Some(path) = h.transcript_path else {
+            return;
+        };
+        if let Some(safe) = self.paths.as_ref().and_then(|p| inside(&p.projects, &path)) {
+            self.watch_transcript(safe, out);
+        } else {
+            tracing::warn!(
+                path = %path.escape_debug(),
+                "ignoring a hook transcript path outside Claude's projects folder"
+            );
+        }
+    }
+}
+
+impl AgentMonitor for ClaudeMonitor {
+    fn handle(&mut self, input: AgentInput) -> Vec<AgentOutput> {
+        let mut out = Vec::new();
+        match input {
+            AgentInput::Foreground(Some(p)) => self.follow(&p, &mut out),
+            AgentInput::Foreground(None) => self.unfollow(),
+            AgentInput::Tick => self.request_pidfile(&mut out),
+            AgentInput::FileRead { path, bytes } => {
+                if self.is_pending_pidfile(&path) {
+                    self.pidfile_pending = false;
+                    self.on_pidfile(&bytes, &mut out);
+                } else {
+                    self.on_listing(&path, Some(&bytes), &mut out);
+                }
+            }
+            AgentInput::FileMissing { path } => {
+                if self.is_pending_pidfile(&path) {
+                    self.pidfile_pending = false;
+                } else {
+                    self.on_listing(&path, None, &mut out);
+                }
+            }
+            AgentInput::FileAppended { path, bytes } => {
+                if self.watched.as_deref() == Some(path.as_str()) {
+                    self.on_appended(&bytes, &mut out);
+                }
+            }
+            AgentInput::FileReset { path } => {
+                if self.watched.as_deref() == Some(path.as_str()) {
+                    self.parser = TranscriptParser::new();
+                    out.push(AgentOutput::ActivityReset);
+                }
+            }
+            AgentInput::Hook { json } => self.on_hook(&json, &mut out),
+        }
+        out
+    }
+}
+
+/// A Bash tool hook as an activity event.
+fn hook_activity(h: HookPayload) -> Option<ActivityEvent> {
+    if h.tool_name.as_deref() != Some("Bash") {
+        return None;
+    }
+    let key = ActivityKey::new(h.tool_use_id.as_deref()?).ok()?;
+    Some(match h.event.as_str() {
+        "PreToolUse" => ActivityEvent::CommandStarted {
+            key,
+            command: h.command.unwrap_or_default(),
+            at_unix_ms: None,
+        },
+        "PostToolUse" => ActivityEvent::CommandFinished {
+            key,
+            outcome: CommandOutcome::Passed,
+            output: String::new(),
+            at_unix_ms: None,
+        },
+        _ => {
+            let error = h.error.unwrap_or_default();
+            ActivityEvent::CommandFinished {
+                key,
+                outcome: CommandOutcome::Failed {
+                    exit: exit_code(&error),
+                },
+                output: error,
+                at_unix_ms: None,
+            }
+        }
+    })
+}
+
+/// The entry names in a directory listing (UTF-8 lines).
+fn entries(bytes: &[u8]) -> impl Iterator<Item = &str> {
+    bytes
+        .split(|&b| b == b'\n')
+        .filter_map(|l| std::str::from_utf8(l).ok())
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+}
+
+/// Whether a listing entry can name a `projects/*` folder.
+fn is_dir_name(n: &str) -> bool {
+    !n.is_empty() && n != "." && n != ".." && !n.contains(['/', '\\', '\0'])
+}
+
+fn path_str(p: &Path) -> Option<String> {
+    p.to_str().map(str::to_owned)
+}
+
+/// Resolves `.` and `..` without touching the filesystem; `None` if `..` climbs above the root.
+fn normalize(p: &Path) -> Option<PathBuf> {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::Prefix(_) | Component::RootDir | Component::Normal(_) => out.push(c),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    return None;
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
+/// `path`, normalised, if it is an absolute `.jsonl` file strictly inside `projects`.
+fn inside(projects: &Path, path: &str) -> Option<String> {
+    let p = Path::new(path);
+    if !p.is_absolute() || path.contains('\0') {
+        return None;
+    }
+    let norm = normalize(p)?;
+    let ok = norm.starts_with(projects)
+        && norm != projects
+        && norm.extension().is_some_and(|e| e == "jsonl");
+    if ok { path_str(&norm) } else { None }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jetty_core::agent::{
+        ActivityEvent, ActivityKey, AgentSessionId, CommandOutcome, Detection, ForegroundProcess,
+        WatchFrom,
+    };
+    use jetty_core::ids::TerminalId;
+
+    const CFG: &str = "/home/u/.claude";
+    const BASH: &[u8] = include_bytes!("../../tests/fixtures/claude/bash.jsonl");
+
+    fn claude(pid: u32) -> ForegroundProcess {
+        ForegroundProcess {
+            pid,
+            name: "claude".into(),
+            argv: vec!["claude".into()],
+            start_ticks: 9,
+        }
+    }
+
+    fn start(
+        detection: Detection,
+        foreground: Option<ForegroundProcess>,
+    ) -> (Box<dyn AgentMonitor>, Vec<AgentOutput>) {
+        ClaudeMonitor::start(
+            Path::new(CFG),
+            MonitorContext {
+                terminal: TerminalId::from(1),
+                cwd: Some("/w/p".into()),
+                detection,
+                hooks_per_process: false,
+                foreground,
+            },
+        )
+    }
+
+    fn read(path: &str) -> AgentOutput {
+        AgentOutput::Read { path: path.into() }
+    }
+
+    fn watch(path: &str) -> AgentOutput {
+        AgentOutput::Watch {
+            path: path.into(),
+            from: WatchFrom::Start,
+        }
+    }
+
+    fn unwatch(path: &str) -> AgentOutput {
+        AgentOutput::Unwatch { path: path.into() }
+    }
+
+    fn session(id: &str) -> AgentOutput {
+        AgentOutput::Session(AgentSessionId::new(id).unwrap())
+    }
+
+    fn file(path: &str, bytes: &[u8]) -> AgentInput {
+        AgentInput::FileRead {
+            path: path.into(),
+            bytes: bytes.to_vec(),
+        }
+    }
+
+    fn pidfile(id: &str, name: &str) -> Vec<u8> {
+        format!(r#"{{"pid":42,"sessionId":"{id}","cwd":"/w/p","name":"{name}","status":"busy"}}"#)
+            .into_bytes()
+    }
+
+    fn hook(json: &str) -> AgentInput {
+        AgentInput::Hook {
+            json: json.as_bytes().to_vec(),
+        }
+    }
+
+    fn is_io(o: &AgentOutput) -> bool {
+        matches!(
+            o,
+            AgentOutput::Read { .. } | AgentOutput::Watch { .. } | AgentOutput::Unwatch { .. }
+        )
+    }
+
+    const PIDFILE: &str = "/home/u/.claude/sessions/42.json";
+    const DIR: &str = "/home/u/.claude/projects/-w-p";
+    const T1: &str = "/home/u/.claude/projects/-w-p/s-1.jsonl";
+    const T2: &str = "/home/u/.claude/projects/-w-p/s-2.jsonl";
+
+    /// A `ByProcess` monitor watching `T1`.
+    fn watching_t1() -> Box<dyn AgentMonitor> {
+        let (mut m, first) = start(Detection::ByProcess, Some(claude(42)));
+        assert_eq!(first, vec![read(PIDFILE)]);
+        assert_eq!(
+            m.handle(file(PIDFILE, &pidfile("s-1", "fixing"))),
+            vec![
+                session("s-1"),
+                AgentOutput::Title("fixing".into()),
+                read(DIR)
+            ]
+        );
+        assert_eq!(
+            m.handle(file(DIR, b"other.jsonl\ns-1.jsonl\n")),
+            vec![watch(T1)]
+        );
+        m
+    }
+
+    #[test]
+    fn process_start_reads_pidfile_and_watches_transcript() {
+        let mut m = watching_t1();
+        let outs = m.handle(AgentInput::FileAppended {
+            path: T1.into(),
+            bytes: BASH.to_vec(),
+        });
+        assert_eq!(outs.len(), 8, "{outs:#?}");
+        assert!(outs.iter().all(|o| matches!(o, AgentOutput::Activity(_))));
+        // Appends to another file are ignored.
+        let other = AgentInput::FileAppended {
+            path: T2.into(),
+            bytes: BASH.to_vec(),
+        };
+        assert_eq!(m.handle(other), Vec::new());
+        assert_eq!(
+            m.handle(AgentInput::FileReset { path: T1.into() }),
+            vec![AgentOutput::ActivityReset]
+        );
+        // The transcript's custom title does not override the pidfile's name.
+        let named = AgentInput::FileAppended {
+            path: T1.into(),
+            bytes: b"{\"type\":\"custom-title\",\"customTitle\":\"other\"}\n".to_vec(),
+        };
+        assert_eq!(m.handle(named), Vec::new());
+    }
+
+    #[test]
+    fn transcript_found_by_listing_fallback() {
+        let (mut m, _) = start(Detection::ByProcess, Some(claude(42)));
+        m.handle(file(PIDFILE, &pidfile("s-1", "")));
+        let projects = "/home/u/.claude/projects";
+        assert_eq!(
+            m.handle(AgentInput::FileMissing { path: DIR.into() }),
+            vec![read(projects)]
+        );
+        assert_eq!(
+            m.handle(file(projects, b"a\n-w-p\n..\nb\n")),
+            vec![read("/home/u/.claude/projects/a")]
+        );
+        assert_eq!(
+            m.handle(file("/home/u/.claude/projects/a", b"x.jsonl\n")),
+            vec![read("/home/u/.claude/projects/b")]
+        );
+        assert_eq!(
+            m.handle(file("/home/u/.claude/projects/b", b"s-1.jsonl\n")),
+            vec![watch("/home/u/.claude/projects/b/s-1.jsonl")]
+        );
+
+        // Found nowhere: the new session's file will appear in the encoded folder.
+        let (mut m, _) = start(Detection::ByProcess, Some(claude(42)));
+        m.handle(file(PIDFILE, &pidfile("s-1", "")));
+        m.handle(file(DIR, b""));
+        assert_eq!(m.handle(file(projects, b"-w-p\n")), vec![watch(T1)]);
+    }
+
+    #[test]
+    fn session_switch_resets_activity() {
+        let mut m = watching_t1();
+        assert_eq!(m.handle(AgentInput::Tick), vec![read(PIDFILE)]);
+        assert_eq!(m.handle(AgentInput::Tick), Vec::new(), "one read in flight");
+        // The same session: nothing new.
+        assert_eq!(
+            m.handle(file(PIDFILE, &pidfile("s-1", "fixing"))),
+            Vec::new()
+        );
+
+        assert_eq!(m.handle(AgentInput::Tick), vec![read(PIDFILE)]);
+        let mut outs = m.handle(file(PIDFILE, &pidfile("s-2", "fixing")));
+        outs.extend(m.handle(file(DIR, b"s-1.jsonl\ns-2.jsonl\n")));
+        let pos = |o: &AgentOutput| outs.iter().position(|x| x == o).unwrap();
+        assert!(
+            pos(&AgentOutput::ActivityReset) < pos(&unwatch(T1)),
+            "{outs:?}"
+        );
+        assert!(pos(&unwatch(T1)) < pos(&watch(T2)), "{outs:?}");
+        assert!(outs.contains(&session("s-2")));
+        // The old transcript's appends no longer count.
+        let late = AgentInput::FileAppended {
+            path: T1.into(),
+            bytes: BASH.to_vec(),
+        };
+        assert_eq!(m.handle(late), Vec::new());
+    }
+
+    #[test]
+    fn spoofed_status_app_emits_no_reads() {
+        let (mut m, first) = start(Detection::ByStatusApp, Some(claude(42)));
+        assert!(!first.iter().any(is_io), "{first:?}");
+        for input in [
+            AgentInput::Tick,
+            AgentInput::Foreground(Some(claude(43))),
+            file(PIDFILE, &pidfile("s-1", "x")),
+            file(DIR, b"s-1.jsonl\n"),
+            AgentInput::Tick,
+        ] {
+            let outs = m.handle(input);
+            assert!(!outs.iter().any(is_io), "{outs:?}");
+        }
+    }
+
+    #[test]
+    fn hook_transcript_outside_config_dir_is_ignored() {
+        for path in [
+            "/etc/passwd",
+            "/home/u/.claude/projects/../../x",
+            "/home/u/.claude/projects/../sessions/1.jsonl",
+            "/home/u/.claude/projectsX/a.jsonl",
+            "/home/u/.claude/projects",
+            "home/u/.claude/projects/-w/s.jsonl",
+        ] {
+            let (mut m, _) = start(Detection::ByProfile, None);
+            let outs = m.handle(hook(&format!(
+                r#"{{"hook_event_name":"SessionStart","session_id":"s-1","source":"startup","transcript_path":"{path}"}}"#
+            )));
+            assert_eq!(outs, vec![session("s-1")], "{path}");
+        }
+        let (mut m, _) = start(Detection::ByProfile, None);
+        let outs = m.handle(hook(
+            r#"{"hook_event_name":"SessionStart","session_id":"s-1","transcript_path":"/home/u/.claude/projects/-w/./x/../s-1.jsonl"}"#,
+        ));
+        assert_eq!(
+            outs,
+            vec![
+                session("s-1"),
+                watch("/home/u/.claude/projects/-w/s-1.jsonl")
+            ]
+        );
+    }
+
+    #[test]
+    fn hooks_report_session_and_bash_activity() {
+        let (mut m, first) = start(Detection::ByProfile, None);
+        assert_eq!(first, Vec::new());
+        assert_eq!(
+            m.handle(hook(
+                r#"{"hook_event_name":"SessionStart","session_id":"s-1","source":"startup"}"#
+            )),
+            vec![session("s-1")]
+        );
+        let key = ActivityKey::new("toolu_1").unwrap();
+        assert_eq!(
+            m.handle(hook(
+                r#"{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":"toolu_1","tool_input":{"command":"make"}}"#
+            )),
+            vec![AgentOutput::Activity(ActivityEvent::CommandStarted {
+                key: key.clone(),
+                command: "make".into(),
+                at_unix_ms: None,
+            })]
+        );
+        assert_eq!(
+            m.handle(hook(
+                r#"{"hook_event_name":"PostToolUseFailure","tool_name":"Bash","tool_use_id":"toolu_1","error":"Exit code 3"}"#
+            )),
+            vec![AgentOutput::Activity(ActivityEvent::CommandFinished {
+                key,
+                outcome: CommandOutcome::Failed { exit: Some(3) },
+                output: "Exit code 3".into(),
+                at_unix_ms: None,
+            })]
+        );
+        assert!(matches!(
+            m.handle(hook(
+                r#"{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_use_id":"toolu_2"}"#
+            ))[..],
+            [AgentOutput::Activity(ActivityEvent::CommandFinished {
+                outcome: CommandOutcome::Passed,
+                ..
+            })]
+        ));
+        assert_eq!(
+            m.handle(hook(
+                r#"{"hook_event_name":"PreToolUse","tool_name":"Read","tool_use_id":"toolu_3"}"#
+            )),
+            Vec::new()
+        );
+        // A new id after /clear resets the activity first.
+        assert_eq!(
+            m.handle(hook(
+                r#"{"hook_event_name":"SessionStart","session_id":"s-2","source":"clear"}"#
+            )),
+            vec![AgentOutput::ActivityReset, session("s-2")]
+        );
+        // Once the transcript is watched it is the only activity source (it has times and output).
+        assert_eq!(
+            m.handle(hook(&format!(
+                r#"{{"hook_event_name":"SessionStart","session_id":"s-2","source":"compact","transcript_path":"{T2}"}}"#
+            ))),
+            vec![watch(T2)]
+        );
+        assert_eq!(
+            m.handle(hook(r#"{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":"toolu_4","tool_input":{"command":"ls"}}"#)),
+            Vec::new()
+        );
+    }
+
+    #[test]
+    fn foreground_claude_starts_pidfile_reads() {
+        let (mut m, first) = start(Detection::ByProfile, None);
+        assert_eq!(first, Vec::new());
+        assert_eq!(m.handle(AgentInput::Tick), Vec::new());
+        assert_eq!(
+            m.handle(AgentInput::Foreground(Some(claude(42)))),
+            vec![read(PIDFILE)]
+        );
+        m.handle(AgentInput::FileMissing {
+            path: PIDFILE.into(),
+        });
+        // claude left the foreground: no more pidfile reads.
+        m.handle(AgentInput::Foreground(None));
+        assert_eq!(m.handle(AgentInput::Tick), Vec::new());
+    }
+}

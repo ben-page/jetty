@@ -1,0 +1,2 @@
+{"type":"assistant","isSidechain":true,"timestamp":"2026-01-02T03:04:06.000Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_side","name":"Bash","input":{"command":"ls","description":"List"}}]}}
+{"type":"user","isSidechain":true,"timestamp":"2026-01-02T03:04:07.000Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_side","content":"a\nb","is_error":false}]},"toolUseResult":{"stdout":"a\nb","stderr":"","interrupted":false}}
