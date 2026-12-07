@@ -17,6 +17,7 @@ jetty-persist.workspace = true
 jetty-pty.workspace = true
 jetty-config.workspace = true
 jetty-context.workspace = true
+jetty-core.workspace = true
 anyhow.workspace = true
 signal-hook.workspace = true
 crossbeam-channel.workspace = true

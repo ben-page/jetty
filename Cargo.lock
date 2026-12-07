@@ -1757,6 +1757,7 @@ name = "jetty-drainbench"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "jetty-core",
  "jetty-persist",
  "jetty-platform",
  "jetty-protocol",
@@ -1873,6 +1874,7 @@ dependencies = [
  "crossbeam-channel",
  "jetty-config",
  "jetty-context",
+ "jetty-core",
  "jetty-persist",
  "jetty-platform",
  "jetty-pty",

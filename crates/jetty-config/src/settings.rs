@@ -364,6 +364,52 @@ pub struct WorkspaceSettings {
     pub auto_per_repo: bool,
 }
 
+/// Status thresholds for the attention state shown on tabs, in seconds (each
+/// 1..=86,400).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct StatusSettings {
+    /// A foreground command running this long counts as working. Default 10.
+    pub long_running_secs: u32,
+    /// Silence this long after a busy spell is "gone quiet". Default 30.
+    pub quiet_after_secs: u32,
+    /// Output must have flowed this long before silence counts as "gone
+    /// quiet". Default 2.
+    pub busy_min_secs: u32,
+}
+
+impl Default for StatusSettings {
+    fn default() -> Self {
+        Self {
+            long_running_secs: 10,
+            quiet_after_secs: 30,
+            busy_min_secs: 2,
+        }
+    }
+}
+
+/// Largest status threshold, in seconds (one day).
+const MAX_STATUS_SECS: u32 = 86_400;
+
+impl StatusSettings {
+    /// Each threshold is within 1..=[`MAX_STATUS_SECS`].
+    fn validate(&self) -> Result<(), String> {
+        for (key, v) in [
+            ("long_running_secs", self.long_running_secs),
+            ("quiet_after_secs", self.quiet_after_secs),
+            ("busy_min_secs", self.busy_min_secs),
+        ] {
+            if !(1..=MAX_STATUS_SECS).contains(&v) {
+                return Err(format!(
+                    "status.{key} {v} is out of range 1..={MAX_STATUS_SECS}"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Terminal colors.
 ///
 /// Defaults are the v0 spike palette: foreground `#d8d8d8`, background
@@ -507,6 +553,8 @@ pub struct Settings {
     pub new_terminal: NewTerminal,
     /// Workspaces.
     pub workspaces: WorkspaceSettings,
+    /// Status thresholds (`[status]`).
+    pub status: StatusSettings,
 }
 
 impl Default for Settings {
@@ -527,6 +575,7 @@ impl Default for Settings {
             window: WindowSettings::default(),
             new_terminal: NewTerminal::default(),
             workspaces: WorkspaceSettings::default(),
+            status: StatusSettings::default(),
         }
     }
 }
@@ -554,6 +603,7 @@ impl Settings {
                 self.window.opacity
             ));
         }
+        self.status.validate()?;
         let bindings = keys::bindings(&self.keys).map_err(|e| e.to_string())?;
         profiles::validate(&self.profiles, &bindings, self.default_profile.as_deref())
     }
@@ -1085,6 +1135,36 @@ mod tests {
         assert!(s.workspaces.auto_per_repo);
         assert_eq!(NewTerminal::Window.as_str(), "window");
         assert_eq!(WindowMode::Switcher.as_str(), "switcher");
+    }
+
+    #[test]
+    fn status_settings_validate_ranges() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Settings::default();
+        assert_eq!(s.status.long_running_secs, 10);
+        assert_eq!(s.status.quiet_after_secs, 30);
+        assert_eq!(s.status.busy_min_secs, 2);
+        let p = write(
+            &dir,
+            "[status]\nlong_running_secs = 1\nquiet_after_secs = 86400\n",
+        );
+        let s = load(&p).unwrap();
+        assert_eq!(s.status.long_running_secs, 1);
+        assert_eq!(s.status.quiet_after_secs, 86_400);
+        assert_eq!(s.status.busy_min_secs, 2);
+        for key in ["long_running_secs", "quiet_after_secs", "busy_min_secs"] {
+            for bad in [0, 86_401] {
+                let p = write(&dir, &format!("[status]\n{key} = {bad}\n"));
+                match load(&p).unwrap_err() {
+                    ConfigError::Invalid { message, .. } => {
+                        assert!(message.contains(key), "{message}");
+                    }
+                    e => panic!("{key} = {bad}: unexpected {e:?}"),
+                }
+            }
+        }
+        let p = write(&dir, "[status]\nbogus = 1\n");
+        assert!(matches!(load(&p), Err(ConfigError::Parse { .. })));
     }
 
     #[test]

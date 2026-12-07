@@ -20,6 +20,7 @@ mod copy;
 mod damage;
 mod error;
 mod listener;
+mod output_activity;
 mod persist;
 mod router;
 mod session;
@@ -32,7 +33,8 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, unbounded};
 use jetty_core::{
-    ContextKey, ContextService, ContextSink, ContextSpawner, SessionStore, TerminalId,
+    ContextKey, ContextService, ContextSink, ContextSpawner, SessionStore, StatusThresholds,
+    TerminalId,
 };
 use jetty_platform::{Listener, shutdown_listener};
 use jetty_pty::{IntegrationDir, TerminalSpawner};
@@ -78,6 +80,9 @@ pub struct ServerConfig {
     pub selection_limit: usize,
     /// Resolves terminals' contexts; [`NoContext`] for none.
     pub context: Box<dyn ContextSpawner>,
+    /// The time limits of every terminal's status (`[status]` in
+    /// `config.toml`, read once at start).
+    pub status: StatusThresholds,
 }
 
 /// A [`ContextSpawner`] whose service resolves nothing: terminals never get
@@ -161,6 +166,7 @@ pub fn run_with_shutdown(
     // Built before the accept thread so a failed writer spawn leaks nothing.
     let state = Router::new(
         cfg,
+        epoch,
         rx,
         tx.clone(),
         shutdown,

@@ -16,6 +16,7 @@ use jetty_pty::TerminalSink;
 use jetty_term::TermEvent;
 use parking_lot::{Mutex, RwLock};
 
+use crate::output_activity::OutputActivity;
 use crate::router::RouterMsg;
 
 /// One client's dirty terminals plus its wake channel.
@@ -94,20 +95,33 @@ impl DamageMap {
 }
 
 /// The server's [`TerminalSink`]: damage goes through the [`DamageMap`],
-/// events and exits go to the router.
+/// output is counted in [`OutputActivity`] for the status poll, events and
+/// exits go to the router.
 pub(crate) struct ServerSink {
     damage: Arc<DamageMap>,
+    activity: Arc<OutputActivity>,
     router: Sender<RouterMsg>,
 }
 
 impl ServerSink {
-    pub(crate) fn new(damage: Arc<DamageMap>, router: Sender<RouterMsg>) -> Self {
-        Self { damage, router }
+    pub(crate) fn new(
+        damage: Arc<DamageMap>,
+        activity: Arc<OutputActivity>,
+        router: Sender<RouterMsg>,
+    ) -> Self {
+        Self {
+            damage,
+            activity,
+            router,
+        }
     }
 }
 
 impl TerminalSink for ServerSink {
+    /// Once per PTY batch: one relaxed increment for the status poll, then
+    /// the damage mark.
     fn damaged(&self, t: TerminalId) {
+        self.activity.bump(t);
         self.damage.mark(t);
     }
 

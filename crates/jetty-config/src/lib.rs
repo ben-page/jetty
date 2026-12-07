@@ -22,8 +22,8 @@ pub use schemes::{SCHEME_NAMES, scheme};
 pub use settings::{
     ColorScheme, ConfigError, CursorSettings, CursorStyle, FontSettings, KeyOverrides,
     MAX_FONT_FALLBACK_BYTES, MAX_FONT_FALLBACKS, MIN_OPACITY, MenuSettings, NewTerminal, Rgb,
-    Settings, ShellIntegrationSettings, TabPosition, TabSettings, TabStyle, WindowMode,
-    WindowSettings, WorkspaceSettings, load,
+    Settings, ShellIntegrationSettings, StatusSettings, TabPosition, TabSettings, TabStyle,
+    WindowMode, WindowSettings, WorkspaceSettings, load,
 };
 pub use watch::{Watcher, watch};
 pub use write::{SettingChange, write_setting};

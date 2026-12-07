@@ -14,14 +14,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded, never, unbounded};
-use jetty_core::{SessionRecord, SessionStore, StoreError};
+use jetty_core::{SessionRecord, SessionStore, StatusThresholds, StoreError};
 use jetty_persist::JsonSessionStore;
 use jetty_platform::{
     Stream, connect_at, listen_at, runtime_dir_in, set_read_timeout, socket_path_in,
 };
 use jetty_protocol::{
-    AttachTo, ClientMsg, FrameReader, LaunchSpec, LayoutNode, PROTO_VERSION, ServerMsg,
-    SessionView, TabView, TermUpdate, TerminalId, WorkspaceSummary, WorkspaceView, write_msg,
+    AttachTo, ClientMsg, FrameReader, LaunchSpec, LayoutNode, NotificationView, PROTO_VERSION,
+    ServerMsg, SessionView, TabView, TermUpdate, TerminalId, WorkspaceSummary, WorkspaceView,
+    write_msg,
 };
 use jetty_pty::{PtyError, PtySpawner, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};
 use jetty_server::{NoContext, QueueBudget, ServerConfig, ServerError, run_with_shutdown};
@@ -99,6 +100,7 @@ impl TestServer {
             rerun_prompt_timeout: Duration::from_secs(5),
             selection_limit: jetty_server::MAX_SELECTION_BYTES,
             context: Box::new(NoContext),
+            status: StatusThresholds::default(),
         };
         tweak(&mut cfg);
         let (tx, done) = unbounded();
@@ -251,6 +253,8 @@ pub struct TestClient {
     pub workspaces: Option<Vec<WorkspaceSummary>>,
     /// `RepoOffer`s as `(terminal, repo, repo_name)`, in order.
     pub repo_offers: Vec<(u64, String, String)>,
+    /// `TerminalNotification`s, in order.
+    pub notifications: Vec<NotificationView>,
 }
 
 fn send_on(stream: &Stream, lock: &Mutex<()>, msg: &ClientMsg) -> io::Result<()> {
@@ -298,6 +302,7 @@ impl TestClient {
             updates: HashMap::new(),
             workspaces: None,
             repo_offers: Vec::new(),
+            notifications: Vec::new(),
         };
         // A refused attach may already have ended the connection: the
         // write can fail, and the reader still sees `WindowClosed`, then EOF.
@@ -358,6 +363,7 @@ impl TestClient {
             } => self
                 .repo_offers
                 .push((term.0, repo.clone(), repo_name.clone())),
+            ServerMsg::TerminalNotification(n) => self.notifications.push(n.clone()),
             ServerMsg::ForegroundBusy { term, busy } => {
                 self.busy.insert(term.0, *busy);
             }

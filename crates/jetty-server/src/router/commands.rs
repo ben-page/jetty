@@ -2,7 +2,7 @@
 
 use std::panic::{self, AssertUnwindSafe};
 
-use jetty_core::{DEFAULT_TITLE, TerminalId, WindowId, WorkspaceId};
+use jetty_core::{DEFAULT_TITLE, StatusInput, TerminalId, WindowId, WorkspaceId};
 use jetty_protocol::{ClientMsg, ServerMsg};
 use jetty_pty::TerminalIo;
 use jetty_term::TermEvent;
@@ -180,14 +180,27 @@ impl Router {
     fn terminal_command(&mut self, w: WindowId, msg: ClientMsg) {
         match msg {
             ClientMsg::Input { term, bytes } => {
-                if let Some(h) = self.owned(w, term.into()) {
-                    h.write(bytes);
-                }
+                let t = term.into();
+                let Some(h) = self.owned(w, t) else {
+                    return;
+                };
+                h.write(bytes);
+                self.status_input(t, StatusInput::UserInput);
             }
             // The client applies bracketed-paste framing; the bytes go as given.
             ClientMsg::Paste { term, text } => {
-                if let Some(h) = self.owned(w, term.into()) {
-                    h.write(text.into_bytes());
+                let t = term.into();
+                let Some(h) = self.owned(w, t) else {
+                    return;
+                };
+                h.write(text.into_bytes());
+                self.status_input(t, StatusInput::UserInput);
+            }
+            // Only for a terminal the client's workspace holds.
+            ClientMsg::MarkSeen { term } => {
+                let t = term.into();
+                if self.owned(w, t).is_some() {
+                    self.status_input(t, StatusInput::Seen);
                 }
             }
             ClientMsg::Resize { term, cols, rows } => {
@@ -265,6 +278,9 @@ impl Router {
         let _span = tracing::debug_span!("terminal", id = t.get()).entered();
         // Whether the terminal's tab title may have changed.
         let mut retitled = false;
+        // Whether its status or status message changed.
+        let mut restatused = false;
+        let now = self.since_start();
         for ev in events {
             match ev {
                 TermEvent::Title(title) => {
@@ -283,10 +299,20 @@ impl Router {
                     retitled = true;
                 }
                 TermEvent::Shell(mark) => self.shell_mark(t, mark),
-                // Bell has no protocol message yet; PtyWrite never reaches the
-                // sink (jetty-pty routes replies to the PTY itself).
+                TermEvent::ProgramStatus(r) => {
+                    restatused |= self.status.apply(t, StatusInput::Report(r), now);
+                }
+                TermEvent::Bell => restatused |= self.status.apply(t, StatusInput::Bell, now),
+                TermEvent::Notification(n) => {
+                    restatused |= self.program_notification(t, &n, now);
+                }
+                // PtyWrite never reaches the sink (jetty-pty routes replies
+                // to the PTY itself).
                 _ => {}
             }
+        }
+        if restatused {
+            self.status_changed(&[t]);
         }
         // A tab shows its focused terminal's title, so only that terminal
         // can change the view, and only a changed title is sent (a pane

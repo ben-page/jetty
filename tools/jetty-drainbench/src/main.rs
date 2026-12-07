@@ -285,6 +285,7 @@ fn one_run(args: &Args) -> anyhow::Result<(f64, Vec<ThreadStat>)> {
         rerun_prompt_timeout: Duration::from_secs(5),
         selection_limit: jetty_server::MAX_SELECTION_BYTES,
         context: Box::new(jetty_server::NoContext),
+        status: jetty_core::StatusThresholds::default(),
     };
     let (done_tx, done) = mpsc::channel();
     thread::Builder::new()

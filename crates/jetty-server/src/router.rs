@@ -25,13 +25,18 @@ mod commands;
 mod context;
 mod launch;
 mod rerun;
+mod status;
 mod windows;
 mod workspaces;
 
+pub(crate) use status::StatusBoard;
+use status::publish_visibility;
+
 use crate::client::{ClientLink, Shown};
 use crate::damage::{DamageMap, ServerSink};
+use crate::output_activity::OutputActivity;
 use crate::persist::PersistWriter;
-use crate::view::{session_views, tab_title, workspace_view};
+use crate::view::{StatusParts, ViewInputs, session_views, tab_title, workspace_view};
 use crate::{ServerConfig, ServerError};
 use context::ContextToRouter;
 use launch::{launch_of, path_of};
@@ -42,8 +47,9 @@ use workspaces::PendingTab;
 /// How long a closing client gets to read its last message before the
 /// connection is cut.
 const CLOSE_GRACE: Duration = Duration::from_secs(2);
-/// How often each attached client's terminals (every tab) are checked for a
-/// non-shell foreground process (and folder-derived tab titles for changes).
+/// How often every live terminal's output and foreground process are sampled
+/// for its status, and each attached client's terminals (every tab) for busy
+/// flags (and folder-derived tab titles for changes).
 const BUSY_POLL: Duration = Duration::from_millis(500);
 /// Size of a new terminal until its client sends `Resize`.
 const INITIAL_SIZE: (u16, u16) = (80, 24);
@@ -92,6 +98,8 @@ struct Client {
     titles: Vec<String>,
     /// The window's workspace preferences (`ClientMsg::SetPrefs`).
     prefs: ClientPrefs,
+    /// Statuses of the last workspace view sent.
+    sent_status: StatusParts,
 }
 
 pub(crate) struct Router {
@@ -140,6 +148,12 @@ pub(crate) struct Router {
     next_probe: u64,
     /// New tabs waiting for their folder's repo, by probe id.
     pending_tabs: HashMap<u64, PendingTab>,
+    /// When the server started: the status clock counts from here.
+    epoch: Instant,
+    /// Every live terminal's status.
+    status: StatusBoard,
+    /// Output counters the PTY readers bump, sampled by the status poll.
+    activity: Arc<OutputActivity>,
 }
 
 fn now_unix() -> u64 {
@@ -151,6 +165,7 @@ fn now_unix() -> u64 {
 impl Router {
     pub(crate) fn new(
         cfg: ServerConfig,
+        epoch: Instant,
         rx: Receiver<RouterMsg>,
         tx: Sender<RouterMsg>,
         shutdown: Receiver<()>,
@@ -167,6 +182,7 @@ impl Router {
             what: "persist",
             source,
         })?;
+        let activity = Arc::new(OutputActivity::default());
         Ok(Self {
             model: Model::new(recent),
             persist,
@@ -178,7 +194,11 @@ impl Router {
             clients: BTreeMap::new(),
             rx,
             shutdown,
-            sink: Arc::new(ServerSink::new(Arc::clone(&damage), tx)),
+            sink: Arc::new(ServerSink::new(
+                Arc::clone(&damage),
+                Arc::clone(&activity),
+                tx,
+            )),
             damage,
             had_client: false,
             closing: Vec::new(),
@@ -193,6 +213,9 @@ impl Router {
             sent_workspaces: Vec::new(),
             next_probe: 0,
             pending_tabs: HashMap::new(),
+            epoch,
+            status: StatusBoard::new(cfg.status),
+            activity,
         })
     }
 
@@ -220,7 +243,9 @@ impl Router {
             self.expire_drop();
             self.expire_placements();
             self.service_reruns();
+            self.tick_status();
             if Instant::now() >= next_poll {
+                self.poll_status();
                 self.poll_busy_all();
                 next_poll = Instant::now() + BUSY_POLL;
             }
@@ -249,9 +274,10 @@ impl Router {
     }
 
     /// Waits for the next message, the shutdown signal, or (with clients
-    /// attached or tabs waiting for placement) the next timer.
+    /// attached, tabs waiting for placement or terminals alive) the next
+    /// timer.
     fn next(&self, next_poll: Instant) -> Wake {
-        if self.clients.is_empty() && self.pending_tabs.is_empty() {
+        if self.clients.is_empty() && self.pending_tabs.is_empty() && self.terms.is_empty() {
             select! {
                 recv(self.rx) -> m => m.map_or(Wake::Disconnected, Wake::Msg),
                 recv(self.shutdown) -> s => s.map_or(Wake::ShutdownGone, |()| Wake::Shutdown),
@@ -326,6 +352,7 @@ impl Router {
                 busy: HashMap::new(),
                 titles: Vec::new(),
                 prefs: ClientPrefs::default(),
+                sent_status: StatusParts::default(),
             },
         );
         self.had_client = true;
@@ -355,6 +382,8 @@ impl Router {
             return false;
         };
         self.damage.set_shown(&c.link.damage, &c.visible, &[]);
+        let now = self.since_start();
+        publish_visibility(&mut self.status, &self.clients, w, (&c.visible, &[]), now);
         // Also unblocks a session thread stuck writing to a client that
         // stopped reading.
         c.link.stream.shutdown();
@@ -369,6 +398,8 @@ impl Router {
             return;
         };
         self.damage.set_shown(&c.link.damage, &c.visible, &[]);
+        let now = self.since_start();
+        publish_visibility(&mut self.status, &self.clients, w, (&c.visible, &[]), now);
         self.close_link(w, c.link);
     }
 
@@ -407,7 +438,9 @@ impl Router {
         while let Some(effect) = queue.pop_front() {
             match effect {
                 Effect::SpawnTerminal { id, cwd, launch } => {
+                    self.track_status(id);
                     if let Err(e) = self.spawn(id, cwd.as_deref(), &launch) {
+                        self.untrack_status(id);
                         tracing::error!(terminal = id.get(), error = %e, "could not start terminal");
                         self.broadcast(&ServerMsg::Notice {
                             text: format!("Could not start a terminal: {e}"),
@@ -529,26 +562,37 @@ impl Router {
     /// Sends workspace `ws`'s view to the client showing it and updates what
     /// that client sees. A workspace removed meanwhile is skipped.
     fn refresh(&mut self, ws: WorkspaceId) {
+        let now = self.since_start();
         let Some(wk) = self.model.workspace(ws) else {
             return;
         };
         let Some(w) = wk.shown_in else {
             return;
         };
-        let Some(c) = self.clients.get_mut(&w) else {
-            return;
-        };
-        let terms = &self.terms;
-        let view = workspace_view(wk, &self.model, &|t| terms.get(&t).and_then(|h| h.cwd()));
-        c.titles = view.tabs.iter().map(|t| t.title.clone()).collect();
-        c.link.out.msg(ServerMsg::Workspace(view));
-        c.terms = wk.terminals();
         // The active tab's terminals, plus the scratch while it is shown.
         let mut visible = wk
             .tabs
             .get(wk.active_tab)
             .map_or_default(|t| t.layout.terminals());
         visible.extend(wk.scratch.iter().filter(|s| s.shown).map(|s| s.terminal));
+        let Some(old) = self.clients.get(&w).map(|c| c.visible.as_slice()) else {
+            return;
+        };
+        // Before the view, so a status timer this lets fire is in it.
+        publish_visibility(&mut self.status, &self.clients, w, (old, &visible), now);
+        let Some(c) = self.clients.get_mut(&w) else {
+            return;
+        };
+        let terms = &self.terms;
+        let inputs = ViewInputs {
+            cwd_of: &|t| terms.get(&t).and_then(|h| h.cwd()),
+            status: &self.status,
+        };
+        let view = workspace_view(wk, &self.model, &inputs);
+        c.titles = view.tabs.iter().map(|t| t.title.clone()).collect();
+        c.sent_status = StatusParts::of(&view);
+        c.link.out.msg(ServerMsg::Workspace(view));
+        c.terms = wk.terminals();
         if visible == c.visible {
             return;
         }
@@ -581,7 +625,13 @@ impl Router {
             let Some(h) = self.terms.get(t) else {
                 continue;
             };
-            let busy = !h.foreground_is_shell();
+            // The status poll's sample when there is one (one ioctl per
+            // terminal per poll), else asked now.
+            let shell = self
+                .status
+                .foreground_is_shell(*t)
+                .unwrap_or_else(|| h.foreground_is_shell());
+            let busy = !shell;
             if c.busy.insert(*t, busy) != Some(busy) {
                 let msg = ServerMsg::ForegroundBusy {
                     term: (*t).into(),

@@ -6,7 +6,8 @@
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use jetty_core::{
-    CommandEvent, Effect, Launch, ShellMark, TerminalContext, TerminalId, WindowId, WorkspaceId,
+    CommandEvent, Effect, Launch, ShellMark, StatusInput, TerminalContext, TerminalId, WindowId,
+    WorkspaceId,
 };
 use jetty_protocol::{LaunchCwd, LaunchPlace, LaunchSpec, ServerMsg};
 use jetty_pty::{PtyError, SpawnSpec, prepare_shell, wrap_in_shell};
@@ -179,10 +180,12 @@ impl Router {
         }
     }
 
-    /// The single place command events land. The agent plan hooks its
-    /// status engine here. A prompt asks for the terminal's context again
-    /// (a command may have switched branches) and readies a pending re-run.
+    /// The single place command events land. Every event feeds `t`'s status
+    /// (trusted or not: a status only labels, it never runs anything); a
+    /// prompt asks for the terminal's context again (a command may have
+    /// switched branches) and readies a pending re-run.
     pub(super) fn on_command_event(&mut self, t: TerminalId, ev: &CommandEvent) {
+        self.status_input(t, StatusInput::Command(ev.clone()));
         if matches!(ev, CommandEvent::Prompt { .. }) {
             self.context.refresh(t);
         }
@@ -204,6 +207,7 @@ impl Router {
     /// re-run is dropped. Call before the model forgets `t`.
     pub(super) fn terminal_ended(&mut self, t: TerminalId, code: Option<i32>) {
         self.pending_input.remove(&t);
+        self.untrack_status(t);
         let Some((at, label)) = self.started.remove(&t) else {
             return;
         };
@@ -254,6 +258,7 @@ impl Router {
     /// reported later.
     pub(super) fn forget_terminal(&mut self, t: TerminalId) {
         self.pending_input.remove(&t);
+        self.untrack_status(t);
         self.started.remove(&t);
     }
 

@@ -9,6 +9,7 @@ description = "Headless PTY drain benchmark: an in-process jetty server plus a n
 
 [dependencies]
 jetty-server.workspace = true
+jetty-core.workspace = true
 jetty-pty.workspace = true
 jetty-persist.workspace = true
 jetty-platform.workspace = true

@@ -23,7 +23,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
+use jetty_config::StatusSettings;
 use jetty_context::{GitProvider, HostConfig, HostSpawner};
+use jetty_core::StatusThresholds;
 use jetty_persist::JsonSessionStore;
 use jetty_platform::{
     PlatformError, config_path, create_private_dir_all, listen_at, lock_server, runtime_dir,
@@ -35,6 +37,16 @@ use jetty_server::{QueueBudget, ServerConfig, run_with_shutdown, shell_choice};
 const USAGE: &str = "usage: jetty-server [--foreground]";
 /// How long a re-run waits for the reopened shell's first prompt.
 const RERUN_PROMPT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The status engine's time limits from the `[status]` settings.
+fn status_thresholds(s: &StatusSettings) -> StatusThresholds {
+    let secs = |v: u32| Duration::from_secs(u64::from(v));
+    StatusThresholds {
+        long_running: secs(s.long_running_secs),
+        quiet_after: secs(s.quiet_after_secs),
+        busy_min: secs(s.busy_min_secs),
+    }
+}
 
 fn main() -> anyhow::Result<ExitCode> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -213,6 +225,7 @@ fn serve() -> anyhow::Result<()> {
                 vec![Box::new(GitProvider::new())],
                 HostConfig::default(),
             )),
+            status: status_thresholds(&settings.status),
         },
         shutdown,
     )

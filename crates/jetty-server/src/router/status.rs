@@ -1,0 +1,390 @@
+//! Status per terminal: the router's glue to `jetty_core::StatusEngine`.
+//!
+//! Every live terminal, attached or not, has an engine on the
+//! [`StatusBoard`]. Signals reach it from four places: terminal events
+//! (program reports, bells, notifications), command marks
+//! (`Router::on_command_event`), client commands (input, paste, `MarkSeen`)
+//! and the poll, which samples each terminal's output counter and
+//! foreground process. A change refreshes the workspace showing the
+//! terminal only when a status it shows actually changed.
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::time::{Duration, Instant};
+
+use jetty_core::{
+    Status, StatusEngine, StatusInput, StatusThresholds, Tab, TerminalId, TerminalNotification,
+    WindowId, WorkspaceId, loudest,
+};
+use jetty_protocol::ServerMsg;
+
+use super::{Client, Router};
+use crate::output_activity::OutputActivity;
+use crate::view::{notification_view, status_parts};
+
+/// At most this many notifications per terminal per [`NOTIFY_WINDOW`] reach
+/// its window; the rest are dropped (D17), so a program printing them in a
+/// loop cannot overflow its window's queue and get the window dropped.
+const NOTIFY_LIMIT: usize = 10;
+/// The span [`NOTIFY_LIMIT`] applies to.
+const NOTIFY_WINDOW: Duration = Duration::from_secs(10);
+
+/// One terminal's status and what the poll last saw of it.
+struct Slot {
+    engine: StatusEngine,
+    /// The output count at the last sample.
+    output_seen: u64,
+    /// Whether the shell owned the foreground at the last sample; `None`
+    /// before the first.
+    fg_shell: Option<bool>,
+    /// When the notifications forwarded in the last [`NOTIFY_WINDOW`] went out.
+    notified: VecDeque<Duration>,
+    /// Notifications the guard dropped, for the log.
+    dropped: u64,
+}
+
+/// The status engines of the live terminals. Times are durations since the
+/// server started.
+pub(crate) struct StatusBoard {
+    thresholds: StatusThresholds,
+    slots: HashMap<TerminalId, Slot>,
+}
+
+impl StatusBoard {
+    /// A board whose engines use `thresholds`.
+    pub(crate) fn new(thresholds: StatusThresholds) -> Self {
+        Self {
+            thresholds,
+            slots: HashMap::new(),
+        }
+    }
+
+    /// Gives terminal `t` an engine, hidden until a window shows it.
+    pub(crate) fn register(&mut self, t: TerminalId, now: Duration) {
+        let mut engine = StatusEngine::new(self.thresholds);
+        engine.apply(StatusInput::Visible(false), now);
+        self.slots.insert(
+            t,
+            Slot {
+                engine,
+                output_seen: 0,
+                fg_shell: None,
+                notified: VecDeque::new(),
+                dropped: 0,
+            },
+        );
+    }
+
+    /// Forgets terminal `t`.
+    pub(crate) fn forget(&mut self, t: TerminalId) {
+        self.slots.remove(&t);
+    }
+
+    /// Applies `input` to `t`'s engine. True when its status or message
+    /// changed; false for a terminal not on the board.
+    pub(crate) fn apply(&mut self, t: TerminalId, input: StatusInput, now: Duration) -> bool {
+        self.slots
+            .get_mut(&t)
+            .is_some_and(|s| s.engine.apply(input, now))
+    }
+
+    /// One poll sample of `t`: output since the last sample becomes one
+    /// `Output`, however much arrived, and the foreground becomes
+    /// `ForegroundShell`. A program in the foreground is reported on every
+    /// sample, because a command's start mark can reach the router after the
+    /// poll first saw its program (D15); the shell only on its return, so a
+    /// status printed at the prompt is not dropped by the next poll. True
+    /// when `t`'s status or message changed.
+    pub(crate) fn sample(
+        &mut self,
+        t: TerminalId,
+        activity: &OutputActivity,
+        fg_shell: bool,
+        now: Duration,
+    ) -> bool {
+        let Some(s) = self.slots.get_mut(&t) else {
+            return false;
+        };
+        let mut changed = false;
+        if activity.changed_since(t, &mut s.output_seen) {
+            changed |= s.engine.apply(StatusInput::Output, now);
+        }
+        if !fg_shell || s.fg_shell == Some(false) {
+            changed |= s.engine.apply(StatusInput::ForegroundShell(fg_shell), now);
+        }
+        s.fg_shell = Some(fg_shell);
+        changed
+    }
+
+    /// Lets every engine's due timers fire; returns the terminals whose
+    /// status or message changed.
+    pub(crate) fn tick_all(&mut self, now: Duration) -> Vec<TerminalId> {
+        self.slots
+            .iter_mut()
+            .filter_map(|(t, s)| s.engine.tick(now).then_some(*t))
+            .collect()
+    }
+
+    /// When the earliest engine timer is due, if any is pending.
+    pub(crate) fn next_deadline(&self) -> Option<Duration> {
+        self.slots
+            .values()
+            .filter_map(|s| s.engine.next_deadline())
+            .min()
+    }
+
+    /// `t`'s status; idle for a terminal not on the board.
+    pub(crate) fn status(&self, t: TerminalId) -> Status {
+        self.slots
+            .get(&t)
+            .map_or(Status::Idle, |s| s.engine.status())
+    }
+
+    /// The message shown with `t`'s status, if any.
+    pub(crate) fn message(&self, t: TerminalId) -> Option<&str> {
+        self.slots.get(&t).and_then(|s| s.engine.message())
+    }
+
+    /// A tab's status: the loudest of its terminals' (spec §5.2). The
+    /// scratch terminal is in no tab (D16).
+    pub(crate) fn tab_status(&self, tab: &Tab) -> Status {
+        loudest(tab.layout.terminals().into_iter().map(|t| self.status(t)))
+    }
+
+    /// Whether the shell owned `t`'s foreground at the last poll; `None`
+    /// before the first sample.
+    pub(crate) fn foreground_is_shell(&self, t: TerminalId) -> Option<bool> {
+        self.slots.get(&t).and_then(|s| s.fg_shell)
+    }
+
+    /// Whether a notification from `t` at `now` may go to its window: at
+    /// most [`NOTIFY_LIMIT`] per [`NOTIFY_WINDOW`] (D17). A refused one is
+    /// counted and logged at `debug`.
+    pub(crate) fn allow_notification(&mut self, t: TerminalId, now: Duration) -> bool {
+        let Some(s) = self.slots.get_mut(&t) else {
+            return false;
+        };
+        while s
+            .notified
+            .front()
+            .is_some_and(|at| now.saturating_sub(*at) >= NOTIFY_WINDOW)
+        {
+            s.notified.pop_front();
+        }
+        if s.notified.len() >= NOTIFY_LIMIT {
+            s.dropped += 1;
+            tracing::debug!(
+                terminal = t.get(),
+                dropped = s.dropped,
+                "notification flood: dropped a terminal notification"
+            );
+            return false;
+        }
+        s.notified.push_back(now);
+        true
+    }
+}
+
+/// Tells the engines that window `w` now shows `new` instead of `old`. A
+/// terminal leaving `w` stays visible while another window shows it (a tab
+/// moved between windows may be shown by its new window first).
+pub(super) fn publish_visibility(
+    status: &mut StatusBoard,
+    clients: &BTreeMap<WindowId, Client>,
+    w: WindowId,
+    (old, new): (&[TerminalId], &[TerminalId]),
+    now: Duration,
+) {
+    let shown_elsewhere = |t: &TerminalId| {
+        clients
+            .iter()
+            .any(|(o, c)| *o != w && c.visible.contains(t))
+    };
+    for t in old
+        .iter()
+        .filter(|t| !new.contains(t) && !shown_elsewhere(t))
+    {
+        status.apply(*t, StatusInput::Visible(false), now);
+    }
+    for t in new.iter().filter(|t| !old.contains(t)) {
+        status.apply(*t, StatusInput::Visible(true), now);
+    }
+}
+
+impl Router {
+    /// Time since the server started: the status engines' clock.
+    pub(super) fn since_start(&self) -> Duration {
+        self.epoch.elapsed()
+    }
+
+    /// Terminal `t` is starting: its output is counted and it gets a status.
+    pub(super) fn track_status(&mut self, t: TerminalId) {
+        self.activity.register(t);
+        let now = self.since_start();
+        self.status.register(t, now);
+    }
+
+    /// Terminal `t` is gone (or never started): its status goes with it.
+    pub(super) fn untrack_status(&mut self, t: TerminalId) {
+        self.activity.forget(t);
+        self.status.forget(t);
+    }
+
+    /// Applies `input` to `t`'s status and publishes a change.
+    pub(super) fn status_input(&mut self, t: TerminalId, input: StatusInput) {
+        let now = self.since_start();
+        if self.status.apply(t, input, now) {
+            self.status_changed(&[t]);
+        }
+    }
+
+    /// Every poll: samples the output counter and the foreground process of
+    /// every live terminal, attached or not (one ioctl each, shared with the
+    /// busy flags of `poll_busy`), and lets due timers fire.
+    pub(super) fn poll_status(&mut self) {
+        let now = self.since_start();
+        let mut changed: Vec<TerminalId> = self
+            .terms
+            .iter()
+            .filter_map(|(t, h)| {
+                let shell = h.foreground_is_shell();
+                self.status
+                    .sample(*t, &self.activity, shell, now)
+                    .then_some(*t)
+            })
+            .collect();
+        for t in self.status.tick_all(now) {
+            if !changed.contains(&t) {
+                changed.push(t);
+            }
+        }
+        self.status_changed(&changed);
+    }
+
+    /// Between polls: lets status timers fire once one is due.
+    pub(super) fn tick_status(&mut self) {
+        let now = self.since_start();
+        if self.status.next_deadline().is_some_and(|d| d <= now) {
+            let changed = self.status.tick_all(now);
+            self.status_changed(&changed);
+        }
+    }
+
+    /// When the next status timer is due, if one is pending.
+    pub(super) fn status_wake(&self) -> Option<Instant> {
+        self.status.next_deadline().map(|d| self.epoch + d)
+    }
+
+    /// A notification from terminal `t`'s program: it feeds `t`'s status and
+    /// goes, as one `TerminalNotification`, to the window whose workspace
+    /// holds `t`, within the flood guard. A terminal no window holds drops
+    /// it. True when `t`'s status or message changed.
+    pub(super) fn program_notification(
+        &mut self,
+        t: TerminalId,
+        n: &TerminalNotification,
+        now: Duration,
+    ) -> bool {
+        let changed = self
+            .status
+            .apply(t, StatusInput::Notification(n.status_text()), now);
+        let holder = self
+            .clients
+            .iter()
+            .find(|(_, c)| c.terms.contains(&t))
+            .map(|(w, _)| *w);
+        if let Some(w) = holder
+            && self.status.allow_notification(t, now)
+        {
+            self.send(w, ServerMsg::TerminalNotification(notification_view(t, n)));
+        }
+        changed
+    }
+
+    /// Refreshes each workspace holding one of `ts` whose shown statuses
+    /// (tab statuses or terminal views) differ from the last view sent.
+    pub(super) fn status_changed(&mut self, ts: &[TerminalId]) {
+        if ts.is_empty() {
+            return;
+        }
+        let stale: Vec<WorkspaceId> = self
+            .clients
+            .values()
+            .filter(|c| ts.iter().any(|t| c.terms.contains(t)))
+            .filter(|c| {
+                self.model
+                    .workspace(c.workspace)
+                    .is_some_and(|wk| status_parts(wk, &self.status) != c.sent_status)
+            })
+            .map(|c| c.workspace)
+            .collect();
+        for ws in stale {
+            self.refresh(ws);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jetty_core::{Layout, ReportState, SplitDir, StatusReport, TabId};
+
+    fn report(state: ReportState) -> StatusInput {
+        StatusInput::Report(StatusReport {
+            state,
+            id: None,
+            kind: None,
+            progress: None,
+            app: None,
+            title: None,
+            msg: None,
+        })
+    }
+
+    #[test]
+    fn tab_status_is_loudest_terminal() {
+        let (a, b) = (TerminalId::from(1), TerminalId::from(2));
+        let mut board = StatusBoard::new(StatusThresholds::default());
+        board.register(a, Duration::ZERO);
+        board.register(b, Duration::ZERO);
+        let mut layout = Layout::leaf(a);
+        assert!(layout.split(a, SplitDir::Right, b));
+        let tab = Tab {
+            id: TabId::from(1),
+            layout,
+            focused: a,
+            custom_title: None,
+        };
+        assert_eq!(board.tab_status(&tab), Status::Idle);
+        assert!(board.apply(a, report(ReportState::Working), Duration::ZERO));
+        assert_eq!(board.tab_status(&tab), Status::Working);
+        assert!(board.apply(b, report(ReportState::Done), Duration::ZERO));
+        assert_eq!(board.status(a), Status::Working);
+        assert_eq!(board.status(b), Status::Done);
+        assert_eq!(board.tab_status(&tab), Status::Done);
+    }
+
+    #[test]
+    fn output_flood_sets_new_output_once() {
+        let t = TerminalId::from(1);
+        let activity = OutputActivity::default();
+        activity.register(t);
+        let mut board = StatusBoard::new(StatusThresholds::default());
+        // A new terminal is hidden until a window shows it.
+        board.register(t, Duration::ZERO);
+        let mut changes = 0;
+        for round in 1..=3_u64 {
+            if round == 2 {
+                for _ in 0..10_000 {
+                    activity.bump(t);
+                }
+            }
+            let now = Duration::from_millis(500 * round);
+            if board.sample(t, &activity, true, now) {
+                changes += 1;
+            }
+            changes += board.tick_all(now).len();
+        }
+        assert_eq!(changes, 1);
+        assert_eq!(board.status(t), Status::NewOutput);
+    }
+}
