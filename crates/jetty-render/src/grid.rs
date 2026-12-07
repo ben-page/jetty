@@ -9,7 +9,7 @@ use crate::atlas::{Atlas, CellMetrics};
 use crate::boxdraw::box_segments;
 use crate::color::{Palette, mix};
 use bytemuck::{Pod, Zeroable};
-use jetty_config::Rgb;
+use jetty_config::{CursorStyle, Rgb};
 use jetty_protocol::{CursorShape, CursorView, DecodedCell, flags};
 
 /// Instances reserved per cell.
@@ -272,9 +272,22 @@ pub(crate) fn build_row(
     }
 }
 
-/// The cursor quad (zero-size when hidden or outside the grid).
+/// The wire shape a configured cursor style draws as.
+pub(crate) fn cursor_shape_of(style: CursorStyle) -> CursorShape {
+    match style {
+        CursorStyle::Beam => CursorShape::Beam,
+        CursorStyle::Underline => CursorShape::Underline,
+        // `Block`, and any style a newer config adds before the renderer learns it.
+        _ => CursorShape::Block,
+    }
+}
+
+/// The cursor quad (zero-size when hidden or outside the grid). A cursor whose shape is
+/// [`CursorShape::Unset`] (the program chose none) is drawn as `default_shape`, the configured
+/// style.
 pub(crate) fn cursor_instance(
     cursor: CursorView,
+    default_shape: CursorShape,
     grid_cols: u16,
     grid_rows: u16,
     wide: bool,
@@ -286,7 +299,11 @@ pub(crate) fn cursor_instance(
     }
     let (x, y) = (f32::from(cursor.col) * m.w, f32::from(cursor.row) * m.h);
     let w = if wide { m.w * 2.0 } else { m.w };
-    match cursor.shape {
+    let shape = match cursor.shape {
+        CursorShape::Unset => default_shape,
+        shape => shape,
+    };
+    match shape {
         CursorShape::Beam => {
             let t = (m.w / 8.0).round().max(m.line_th);
             fill(x, y, t, m.h, premul(palette.cursor, 1.0))
@@ -302,6 +319,74 @@ pub(crate) fn cursor_instance(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn metrics() -> CellMetrics {
+        CellMetrics {
+            w: 16.0,
+            h: 32.0,
+            line_th: 2.0,
+            underline_y: 28.0,
+            strike_y: 16.0,
+        }
+    }
+
+    fn cursor(shape: CursorShape) -> CursorView {
+        let mut c = CursorView::default();
+        c.row = 1;
+        c.col = 2;
+        c.visible = true;
+        c.shape = shape;
+        c
+    }
+
+    fn draw(shape: CursorShape, default_shape: CursorShape) -> Instance {
+        let palette = Palette::new(&jetty_config::ColorScheme::default());
+        cursor_instance(
+            cursor(shape),
+            default_shape,
+            10,
+            5,
+            false,
+            &metrics(),
+            &palette,
+        )
+    }
+
+    #[test]
+    fn unset_cursor_uses_the_configured_style() {
+        let beam = draw(CursorShape::Beam, CursorShape::Block);
+        assert_eq!(beam.size, [2.0, 32.0], "a 2 px bar the cell's height");
+        assert_eq!(draw(CursorShape::Unset, CursorShape::Beam), beam);
+        let underline = draw(CursorShape::Underline, CursorShape::Block);
+        assert_eq!(underline.size, [16.0, 2.0]);
+        assert_eq!(draw(CursorShape::Unset, CursorShape::Underline), underline);
+        let block = draw(CursorShape::Block, CursorShape::Block);
+        assert_eq!(block.size, [16.0, 32.0]);
+        assert_eq!(draw(CursorShape::Unset, CursorShape::Block), block);
+        // The program's own choice wins over the setting.
+        assert_eq!(draw(CursorShape::Block, CursorShape::Beam), block);
+        assert_eq!(draw(CursorShape::Beam, CursorShape::Underline), beam);
+        assert_eq!(beam.pos, [32.0, 32.0]);
+    }
+
+    #[test]
+    fn configured_styles_map_to_their_shapes() {
+        assert_eq!(cursor_shape_of(CursorStyle::Block), CursorShape::Block);
+        assert_eq!(cursor_shape_of(CursorStyle::Beam), CursorShape::Beam);
+        assert_eq!(
+            cursor_shape_of(CursorStyle::Underline),
+            CursorShape::Underline
+        );
+    }
+
+    #[test]
+    fn hidden_cursor_draws_nothing_whatever_the_style() {
+        let palette = Palette::new(&jetty_config::ColorScheme::default());
+        let mut c = cursor(CursorShape::Unset);
+        c.visible = false;
+        let inst = cursor_instance(c, CursorShape::Beam, 10, 5, false, &metrics(), &palette);
+        assert_eq!(inst, Instance::default());
+    }
 
     #[test]
     fn mismatched_grid_does_not_panic() {

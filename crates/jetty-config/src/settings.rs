@@ -210,6 +210,44 @@ pub struct TabSettings {
     pub position: TabPosition,
 }
 
+/// The cursor's shape when the program running in the terminal chose none.
+/// There is no blinking style: a blinking cursor would wake the window twice a
+/// second while idle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum CursorStyle {
+    /// A filled block (default).
+    #[default]
+    Block,
+    /// A vertical bar at the cell's left edge.
+    Beam,
+    /// A line along the cell's bottom.
+    Underline,
+}
+
+impl CursorStyle {
+    /// The value as written in the config file.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Block => "block",
+            Self::Beam => "beam",
+            Self::Underline => "underline",
+        }
+    }
+}
+
+/// Cursor settings.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct CursorSettings {
+    /// The shape drawn until the program sets one (a program's own choice,
+    /// such as vim's beam in insert mode, wins).
+    pub style: CursorStyle,
+}
+
 /// How the menu bar is reached from the keyboard (D2). The `menu_mode`
 /// shortcut always works; these add the Alt key's ways in.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -366,6 +404,8 @@ pub struct Settings {
     pub colors: ColorScheme,
     /// Tab bar.
     pub tabs: TabSettings,
+    /// Cursor.
+    pub cursor: CursorSettings,
     /// Scrollback history per terminal (at most 1,000,000). Default 10,000.
     pub scrollback_lines: usize,
     /// Emoji font family. Default `Noto Color Emoji`.
@@ -391,6 +431,7 @@ impl Default for Settings {
             font: FontSettings::default(),
             colors: ColorScheme::default(),
             tabs: TabSettings::default(),
+            cursor: CursorSettings::default(),
             scrollback_lines: 10_000,
             emoji_font: "Noto Color Emoji".to_owned(),
             keys: KeyOverrides::default(),
@@ -520,6 +561,26 @@ mod tests {
     }
 
     #[test]
+    fn cursor_style_parses() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            load(&dir.path().join("none.toml")).unwrap().cursor.style,
+            CursorStyle::Block
+        );
+        for (text, want) in [
+            ("block", CursorStyle::Block),
+            ("beam", CursorStyle::Beam),
+            ("underline", CursorStyle::Underline),
+        ] {
+            let p = write(&dir, &format!("[cursor]\nstyle = \"{text}\"\n"));
+            assert_eq!(load(&p).unwrap().cursor.style, want);
+            assert_eq!(want.as_str(), text);
+        }
+        let p = write(&dir, "[cursor]\nstyle = \"blink\"\n");
+        assert!(load(&p).is_err(), "blinking is not offered");
+    }
+
+    #[test]
     fn partial_file_merges_with_defaults() {
         let dir = tempfile::tempdir().unwrap();
         let p = write(
@@ -564,6 +625,10 @@ mod tests {
             "[keys]\nbogus = \"ctrl+shift+t\"\n",
             "shell = []\n",
             "[colors]\npalette = [\"#000000\"]\n",
+            "[cursor]\nstyle = \"blink\"\n",
+            "[cursor]\nstyle = \"Block\"\n",
+            "[cursor]\nstyle = 1\n",
+            "[cursor]\nblinking = true\n",
         ] {
             let p = write(&dir, text);
             assert!(load(&p).is_err(), "should reject {text:?}");

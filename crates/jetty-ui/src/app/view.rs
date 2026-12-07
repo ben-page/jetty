@@ -300,10 +300,10 @@ impl ClientApp {
         });
     }
 
-    /// Applies color, font, emoji font and scale changes to the renderer.
+    /// Applies color, font, emoji font, cursor style and scale changes to the renderer.
     fn apply_render_changes(&mut self, rs: &egui_wgpu::RenderState) {
         let changes = std::mem::take(&mut self.render_changes);
-        if !changes.colors && !changes.font && !changes.emoji {
+        if !changes.colors && !changes.font && !changes.emoji && !changes.cursor {
             return;
         }
         let mut renderer = rs.renderer.write();
@@ -315,6 +315,9 @@ impl ClientApp {
         }
         if changes.emoji {
             res.shared.set_emoji_font(&self.settings.emoji_font);
+        }
+        if changes.cursor {
+            res.shared.set_cursor_style(self.settings.cursor.style);
         }
         if changes.font {
             let mut font = self.settings.font.clone();

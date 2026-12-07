@@ -33,10 +33,17 @@ fn mouse_mode(m: TermMode) -> MouseMode {
     }
 }
 
-/// `None` means the cursor is hidden by its style.
+/// The default cursor shape the emulator is configured with. The parser never produces it
+/// (DECSCUSR and OSC 50 map only to block, underline and beam), so it means "the program
+/// chose no shape".
+pub(crate) const UNSET_SHAPE: AlacShape = AlacShape::HollowBlock;
+
+/// `None` means the cursor is hidden by its style. [`UNSET_SHAPE`] becomes
+/// [`CursorShape::Unset`]: the client draws its configured style.
 pub(crate) fn shape_of(shape: AlacShape) -> Option<CursorShape> {
     match shape {
-        AlacShape::Block | AlacShape::HollowBlock => Some(CursorShape::Block),
+        AlacShape::HollowBlock => Some(CursorShape::Unset),
+        AlacShape::Block => Some(CursorShape::Block),
         AlacShape::Underline => Some(CursorShape::Underline),
         AlacShape::Beam => Some(CursorShape::Beam),
         AlacShape::Hidden => None,

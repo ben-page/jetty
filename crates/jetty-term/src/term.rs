@@ -7,13 +7,13 @@ use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::{Config, LineDamageBounds, Term, TermDamage, TermMode};
-use alacritty_terminal::vte::ansi::Processor;
+use alacritty_terminal::vte::ansi::{CursorStyle, Processor};
 use jetty_core::ShellMark;
 use jetty_protocol::{CursorView, Modes, MouseEvent};
 
 use crate::encode::RawRows;
 use crate::lines::{LineBase, LineTracker};
-use crate::modes::{modes_of, mouse_report, shape_of};
+use crate::modes::{UNSET_SHAPE, modes_of, mouse_report, shape_of};
 use crate::osc::{OscEvent, OscScanner, sanitize_title};
 
 /// Something the terminal wants the server to act on, produced by [`TermState::feed`].
@@ -111,6 +111,12 @@ impl TermState {
         let events = Arc::clone(&listener.0);
         let config = Config {
             scrolling_history: scrollback,
+            // The parser never produces a hollow block, so it marks "the program chose no
+            // shape" (`shape_of` turns it into `CursorShape::Unset`).
+            default_cursor_style: CursorStyle {
+                shape: UNSET_SHAPE,
+                blinking: false,
+            },
             ..Config::default()
         };
         let mut term = Term::new(config, &Size::new(cols, rows), listener);

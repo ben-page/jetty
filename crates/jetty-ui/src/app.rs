@@ -239,11 +239,14 @@ enum Dialog {
 }
 
 /// What the renderer must pick up the next time it is locked.
+// Independent dirty flags, one per renderer setter; a state machine would not model them.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Default)]
 struct RenderChanges {
     colors: bool,
     font: bool,
     emoji: bool,
+    cursor: bool,
 }
 
 /// Pane geometry of the active tab and the shown scratch terminal,
@@ -438,7 +441,7 @@ impl ClientApp {
         let rs = cc.wgpu_render_state.as_ref().ok_or(AppError::NoWgpu)?;
         let ppp = ctx.pixels_per_point();
         let s = &opts.settings;
-        let shared = RenderShared::new(
+        let mut shared = RenderShared::new(
             &rs.device,
             rs.target_format,
             &s.font,
@@ -446,6 +449,7 @@ impl ClientApp {
             &s.colors,
             ppp,
         );
+        shared.set_cursor_style(s.cursor.style);
         let cell_px = shared.cell_size();
         rs.renderer
             .write()
@@ -588,6 +592,9 @@ impl ClientApp {
                     }
                     if new.emoji_font != self.settings.emoji_font {
                         self.render_changes.emoji = true;
+                    }
+                    if new.cursor != self.settings.cursor {
+                        self.render_changes.cursor = true;
                     }
                     self.bindings = load_bindings(&new);
                     self.profiles.reload(&new);

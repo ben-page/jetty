@@ -18,11 +18,13 @@
 
 use crate::atlas::{Atlas, Rect};
 use crate::color::Palette;
-use crate::grid::{GridView, Instance, RowCtx, SLOTS_PER_CELL, build_row, cursor_instance};
+use crate::grid::{
+    GridView, Instance, RowCtx, SLOTS_PER_CELL, build_row, cursor_instance, cursor_shape_of,
+};
 use bytemuck::{Pod, Zeroable};
 use egui_wgpu::wgpu;
-use jetty_config::{ColorScheme, FontSettings};
-use jetty_protocol::{TerminalId, flags};
+use jetty_config::{ColorScheme, CursorStyle, FontSettings};
+use jetty_protocol::{CursorShape, TerminalId, flags};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -56,6 +58,8 @@ pub struct RenderShared {
     atlas_bg: wgpu::BindGroup,
     atlas: Atlas,
     palette: Palette,
+    /// The shape drawn for a cursor the program left unset.
+    cursor_shape: CursorShape,
     color_epoch: u64,
     pending: Vec<Rect>,
 }
@@ -174,6 +178,7 @@ impl RenderShared {
             atlas_bg,
             atlas,
             palette: Palette::new(colors),
+            cursor_shape: CursorShape::Block,
             color_epoch: 0,
             pending: Vec::new(),
         }
@@ -227,6 +232,16 @@ impl RenderShared {
     pub fn set_colors(&mut self, c: &ColorScheme) {
         self.palette = Palette::new(c);
         self.color_epoch += 1;
+    }
+
+    /// Applies the configured cursor style (the shape drawn when the program chose none); all
+    /// grids rebuild on their next `prepare` when it changed.
+    pub fn set_cursor_style(&mut self, style: CursorStyle) {
+        let shape = cursor_shape_of(style);
+        if shape != self.cursor_shape {
+            self.cursor_shape = shape;
+            self.color_epoch += 1;
+        }
     }
 
     /// Applies a new font/scale and fallback list (also use on pixels-per-point changes); the
@@ -443,6 +458,7 @@ impl GridRenderer {
             self.last_cursor = Some((grid.cursor, wide));
             let inst = cursor_instance(
                 grid.cursor,
+                shared.cursor_shape,
                 cols,
                 rows,
                 wide,

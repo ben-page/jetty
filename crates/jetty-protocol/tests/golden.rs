@@ -32,8 +32,8 @@ fn assert_bytes<T: serde::Serialize>(msg: &T, want: &str) {
 }
 
 #[test]
-fn proto_version_is_5() {
-    assert_eq!(PROTO_VERSION, 5);
+fn proto_version_is_6() {
+    assert_eq!(PROTO_VERSION, 6);
 }
 
 #[test]
@@ -43,7 +43,7 @@ fn client_messages_are_pinned() {
             proto: PROTO_VERSION,
             client_version: "jetty".into(),
         },
-        "08 00 00 00 00 05 05 6a 65 74 74 79",
+        "08 00 00 00 00 06 05 6a 65 74 74 79",
     );
     assert_bytes(
         &ClientMsg::Input {
@@ -177,10 +177,19 @@ fn server_messages_are_pinned() {
     u.history = 5;
     u.epoch = 1;
     u.scrolled = 300;
+    let mut unset = u.clone();
     assert_bytes(
         &ServerMsg::TermUpdate(u),
         "29 00 00 00 03 07 ac 02 04 02 01 01 01 01 01 02 01 02 03 01 02 68 69 01 01 02 cc 81 00 01 02 01 00 00 00 01 00 00 00 00 00 05 01 ac 02",
     );
+    // Appended in PROTO_VERSION 6: `CursorShape::Unset` is variant 3, the
+    // cursor's last byte (after row 1, col 2, visible).
+    unset.cursor.shape = CursorShape::Unset;
+    assert_bytes(
+        &ServerMsg::TermUpdate(unset),
+        "29 00 00 00 03 07 ac 02 04 02 01 01 01 01 01 02 01 02 03 01 02 68 69 01 01 02 cc 81 00 01 02 01 03 00 00 01 00 00 00 00 00 05 01 ac 02",
+    );
+    assert_bytes(&CursorShape::Unset, "01 00 00 00 03");
     assert_bytes(&ServerMsg::WindowClosed, "01 00 00 00 08");
     // Appended in PROTO_VERSION 3: OpenWindow is ServerMsg variant 9; the
     // workspace ends with `scratch: Some(ScratchView { term 9, shown })`.

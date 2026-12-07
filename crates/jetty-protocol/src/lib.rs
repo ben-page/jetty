@@ -34,4 +34,5 @@ pub use row::{Color, DecodedCell, EncodedRow, RowBuilder, Run, Style, decode_row
 /// - 4: `TermUpdate::epoch` and `scrolled`, and `ClientMsg::SelectTextAbs`.
 /// - 5: `ClientMsg::Launch`, `Attach.launch`, `ReopenClosed.rerun`,
 ///   `SessionView.last_command`.
-pub const PROTO_VERSION: u32 = 5;
+/// - 6: `CursorShape::Unset`.
+pub const PROTO_VERSION: u32 = 6;

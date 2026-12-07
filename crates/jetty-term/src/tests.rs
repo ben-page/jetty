@@ -468,7 +468,7 @@ fn cursor_reports_position_shape_and_visibility() {
     feed(&mut t, "ab\r\ncd");
     let c = t.cursor();
     assert_eq!((c.row, c.col, c.visible), (1, 2, true));
-    assert_eq!(c.shape, CursorShape::Block);
+    assert_eq!(c.shape, CursorShape::Unset);
     feed(&mut t, "\x1b[6 q");
     assert_eq!(t.cursor().shape, CursorShape::Beam);
     feed(&mut t, "\x1b[4 q");
@@ -482,6 +482,36 @@ fn cursor_reports_position_shape_and_visibility() {
     assert!(t.cursor().visible);
     t.scroll(10);
     assert!(!t.cursor().visible, "cursor scrolled out of the viewport");
+}
+
+#[test]
+fn cursor_is_unset_until_the_program_sets_one() {
+    let mut t = term();
+    assert_eq!(t.cursor().shape, CursorShape::Unset);
+    assert!(t.cursor().visible);
+    feed(&mut t, "\x1b[6 q");
+    assert_eq!(t.cursor().shape, CursorShape::Beam);
+    feed(&mut t, "\x1b[0 q");
+    assert_eq!(t.cursor().shape, CursorShape::Unset, "DECSCUSR 0 resets");
+    feed(&mut t, "\x1b[?12h");
+    assert_eq!(
+        t.cursor().shape,
+        CursorShape::Unset,
+        "blink alone sets no shape"
+    );
+    assert!(t.cursor().visible);
+    feed(&mut t, "\x1b[2 q");
+    assert_eq!(
+        t.cursor().shape,
+        CursorShape::Block,
+        "a program's block stays a block"
+    );
+    feed(&mut t, "\x1bc");
+    assert_eq!(
+        t.cursor().shape,
+        CursorShape::Unset,
+        "a full reset forgets the shape"
+    );
 }
 
 #[test]

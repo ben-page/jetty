@@ -132,6 +132,9 @@ pub enum CursorShape {
     Beam,
     /// Underline.
     Underline,
+    /// The program chose no shape; the client draws its configured cursor
+    /// style. Appended in `PROTO_VERSION` 6.
+    Unset,
 }
 
 /// Cursor position and appearance.
@@ -943,7 +946,7 @@ mod tests {
                 shown: true,
             }),
         };
-        vec![
+        let mut msgs = vec![
             ServerMsg::Welcome {
                 proto: 1,
                 server_version: "0.1.0".into(),
@@ -953,7 +956,7 @@ mod tests {
                 server_version: "0.2.0".into(),
             },
             ServerMsg::Workspace(ws),
-            ServerMsg::TermUpdate(update),
+            ServerMsg::TermUpdate(update.clone()),
             ServerMsg::SelectedText { text: "sel".into() },
             ServerMsg::ClosedSessions(vec![SessionView {
                 id: SessionId(5),
@@ -971,7 +974,16 @@ mod tests {
                 workspace: WorkspaceId(7),
             },
             ServerMsg::TabDropOffered { tab: TabId(4) },
-        ]
+        ];
+        msgs.extend(server_msgs_since_5(update));
+        msgs
+    }
+
+    /// Server messages carrying values appended since `PROTO_VERSION` 5:
+    /// `CursorShape::Unset`.
+    fn server_msgs_since_5(mut update: TermUpdate) -> Vec<ServerMsg> {
+        update.cursor.shape = CursorShape::Unset;
+        vec![ServerMsg::TermUpdate(update)]
     }
 
     fn roundtrip<T>(values: Vec<T>)
