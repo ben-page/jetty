@@ -211,9 +211,10 @@ impl ClientApp {
         let cache = &mut self.windows.tab_bar_cache;
         let entries = self.workspaces.switcher.as_slice();
         let switcher = self.settings.workspaces.window_mode == WindowMode::Switcher;
-        let (open, terminals, geom) = (&self.activity.open, &self.statuses.terminals, &self.geom);
+        let (a, terminals, geom) = (&self.activity, &self.statuses.terminals, &self.geom);
         let for_agents = self.settings.activity_panel.open_for_agents;
-        let panel_of = |t| panel_item(t, open.is_open(t, terminals, for_agents), geom);
+        let open = |t| a.open.is_open(t, terminals, &a.panels, for_agents);
+        let panel_of = |t| panel_item(t, open(t), geom);
         let model = TabBarModel {
             tabs: &ws.tabs,
             decos: &self.tab_decos,
@@ -439,10 +440,12 @@ impl ClientApp {
         for (t, r) in layout.rects(core) {
             let term: jetty_protocol::TerminalId = t.into();
             let pane = egui::Rect::from_min_size(pos2(r.x, r.y), vec2(r.w, r.h));
-            let open =
-                self.activity
-                    .open
-                    .is_open(term, &self.statuses.terminals, ap.open_for_agents);
+            let open = self.activity.open.is_open(
+                term,
+                &self.statuses.terminals,
+                &self.activity.panels,
+                ap.open_for_agents,
+            );
             let (outer, panel) = if open {
                 panel_split(pane, ap.side, ap.width_px, min_grid)
             } else {

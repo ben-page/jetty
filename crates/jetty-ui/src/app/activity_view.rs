@@ -203,8 +203,11 @@ struct PanelOutcome {
 
 impl ClientApp {
     /// An `Activity` or `ActivityOutput` for `term`: applied to its panel
-    /// (created on first use), sending any output requests it queues.
+    /// (created on first use), sending any output requests it queues. A
+    /// message that opens or closes the panel by default (its first entry,
+    /// or a reset to none, R24) lays the panes out again.
     pub(super) fn activity_message(&mut self, term: TerminalId, msg: &ServerMsg) {
+        let was_open = self.activity_panel_open(term);
         let panel = self
             .activity
             .panels
@@ -217,6 +220,9 @@ impl ClientApp {
         } else {
             requests.for_each(drop);
         }
+        if self.activity_panel_open(term) != was_open {
+            self.geom.valid = false;
+        }
     }
 
     /// Whether `term`'s activity panel is open in this window.
@@ -224,6 +230,7 @@ impl ClientApp {
         self.activity.open.is_open(
             term,
             &self.statuses.terminals,
+            &self.activity.panels,
             self.settings.activity_panel.open_for_agents,
         )
     }
@@ -244,6 +251,7 @@ impl ClientApp {
         self.activity.open.toggle(
             term,
             &self.statuses.terminals,
+            &self.activity.panels,
             self.settings.activity_panel.open_for_agents,
         );
         self.geom.valid = false;

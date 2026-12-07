@@ -359,9 +359,12 @@ fn command_text(command: &str) -> String {
 }
 
 /// Which terminals' panels are open in this window. A terminal's panel is
-/// open by default when it has a detected agent and `open_for_agents` is
-/// set; a toggle overrides that for the terminal while it stays in this
-/// window (the state lives in this window's process only, ADR-0014).
+/// open by default once it has a detected agent, at least one activity
+/// entry, and `open_for_agents` is set (R24: an agent found only by its
+/// status app has no activity source, and an empty panel would only take
+/// width from the terminal); a toggle overrides that for the terminal while
+/// it stays in this window (the state lives in this window's process only,
+/// ADR-0014).
 #[derive(Debug, Default)]
 pub struct PanelOpen {
     overrides: HashMap<TerminalId, bool>,
@@ -369,27 +372,31 @@ pub struct PanelOpen {
 
 impl PanelOpen {
     /// Whether `term`'s panel is open; `terminals` are the window's
-    /// terminal views (the agent detection).
+    /// terminal views (the agent detection), `panels` its activity panels.
     #[must_use]
-    pub fn is_open<S: BuildHasher>(
+    pub fn is_open<S: BuildHasher, P: BuildHasher>(
         &self,
         term: TerminalId,
         terminals: &HashMap<TerminalId, TerminalView, S>,
+        panels: &HashMap<TerminalId, ActivityPanel, P>,
         open_for_agents: bool,
     ) -> bool {
         self.overrides.get(&term).copied().unwrap_or_else(|| {
-            open_for_agents && terminals.get(&term).is_some_and(|v| v.agent.is_some())
+            open_for_agents
+                && terminals.get(&term).is_some_and(|v| v.agent.is_some())
+                && panels.get(&term).is_some_and(|p| p.entries().len() > 0)
         })
     }
 
     /// Opens a closed panel or closes an open one.
-    pub fn toggle<S: BuildHasher>(
+    pub fn toggle<S: BuildHasher, P: BuildHasher>(
         &mut self,
         term: TerminalId,
         terminals: &HashMap<TerminalId, TerminalView, S>,
+        panels: &HashMap<TerminalId, ActivityPanel, P>,
         open_for_agents: bool,
     ) {
-        let open = self.is_open(term, terminals, open_for_agents);
+        let open = self.is_open(term, terminals, panels, open_for_agents);
         self.overrides.insert(term, !open);
     }
 
@@ -667,7 +674,7 @@ mod tests {
     }
 
     #[test]
-    fn default_open_only_for_agents() {
+    fn default_open_only_for_agents_with_activity() {
         let mut terminals = HashMap::new();
         let mut agent = TerminalView::default();
         agent.id = t(1);
@@ -676,24 +683,51 @@ mod tests {
         let mut shell = TerminalView::default();
         shell.id = t(2);
         terminals.insert(t(2), shell);
+        let mut panels = HashMap::new();
 
         let mut open = PanelOpen::default();
-        assert!(open.is_open(t(1), &terminals, true));
-        assert!(!open.is_open(t(2), &terminals, true));
-        assert!(!open.is_open(t(3), &terminals, true), "unknown terminal");
-        assert!(!open.is_open(t(1), &terminals, false));
+        // R24: an agent with no activity yet (found by its status app
+        // alone, or before its first command) gets no empty panel.
+        assert!(!open.is_open(t(1), &terminals, &panels, true));
+        let mut empty = ActivityPanel::new(t(1));
+        empty.apply(&activity(1, true, Vec::new()));
+        panels.insert(t(1), empty);
+        assert!(!open.is_open(t(1), &terminals, &panels, true), "empty log");
+
+        for term in [1, 2] {
+            let mut p = ActivityPanel::new(t(term));
+            p.apply(&activity(
+                term,
+                true,
+                vec![entry(1, "ls", EntryStateView::Running)],
+            ));
+            panels.insert(t(term), p);
+        }
+        assert!(open.is_open(t(1), &terminals, &panels, true));
+        assert!(!open.is_open(t(2), &terminals, &panels, true), "no agent");
+        assert!(
+            !open.is_open(t(3), &terminals, &panels, true),
+            "unknown terminal"
+        );
+        assert!(!open.is_open(t(1), &terminals, &panels, false));
 
         // A toggle overrides the default for that terminal only.
-        open.toggle(t(1), &terminals, true);
-        open.toggle(t(2), &terminals, true);
-        assert!(!open.is_open(t(1), &terminals, true));
-        assert!(open.is_open(t(2), &terminals, true));
-        assert!(open.is_open(t(2), &terminals, false));
-        open.toggle(t(2), &terminals, true);
-        assert!(!open.is_open(t(2), &terminals, true));
+        open.toggle(t(1), &terminals, &panels, true);
+        open.toggle(t(2), &terminals, &panels, true);
+        assert!(!open.is_open(t(1), &terminals, &panels, true));
+        assert!(open.is_open(t(2), &terminals, &panels, true));
+        assert!(open.is_open(t(2), &terminals, &panels, false));
+        open.toggle(t(2), &terminals, &panels, true);
+        assert!(!open.is_open(t(2), &terminals, &panels, true));
 
         // A terminal that leaves the window falls back to the default.
         open.retain(|x| x != t(1));
-        assert!(open.is_open(t(1), &terminals, true));
+        assert!(open.is_open(t(1), &terminals, &panels, true));
+
+        // The agent ends: the panel closes by default, entries or not.
+        if let Some(v) = terminals.get_mut(&t(1)) {
+            v.agent = None;
+        }
+        assert!(!open.is_open(t(1), &terminals, &panels, true));
     }
 }

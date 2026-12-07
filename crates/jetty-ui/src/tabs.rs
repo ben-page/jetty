@@ -29,7 +29,7 @@ const GAP: f32 = 2.0;
 const PLUS_W: f32 = 26.0;
 /// Width of the "▾" (profiles) button.
 const DROP_W: f32 = 18.0;
-/// Width reserved after the title for a status marker.
+/// Width reserved after the title for a status marker, on every tab.
 const MARK_W: f32 = 14.0;
 /// Radius of a status marker's circle (a small one is smaller).
 const MARK_R: f32 = 4.0;
@@ -54,8 +54,7 @@ pub struct TabBarResponse {
 /// Caller-owned buffers reused across frames: short titles and widths are
 /// recomputed only when the tabs' titles, the font or the pixel density
 /// change ([`TabBarCache::refresh`] compares a cheap key: tab ids, title
-/// lengths and hashes, whether a tab shows a status marker, and the font's
-/// size, family and pixels per point).
+/// lengths and hashes, and the font's size, family and pixels per point).
 /// The rows are refilled every frame (they depend on the bar's width) into
 /// the same buffers.
 #[derive(Default)]
@@ -64,9 +63,8 @@ pub struct TabBarCache {
     widths: Vec<f32>,
     rows: Vec<std::ops::Range<usize>>,
     order: Vec<usize>,
-    /// Per tab: id, title length, hash of the title and branch label,
-    /// whether it shows a status marker.
-    key: Vec<(TabId, usize, u64, bool)>,
+    /// Per tab: id, title length, hash of the title and branch label.
+    key: Vec<(TabId, usize, u64)>,
     /// Hash of everything besides the titles that a width depends on.
     font_key: u64,
 }
@@ -107,13 +105,7 @@ impl TabBarCache {
         for (i, (slot, t)) in self.titles.iter_mut().zip(tabs).enumerate() {
             short_title_into(&t.title, slot);
             let label = branch_of(decos, i).map_or(0.0, |b| PAD / 2.0 + measure(b));
-            let mark = if marker(t.status).is_some() {
-                MARK_W
-            } else {
-                0.0
-            };
-            self.widths
-                .push(measure(slot) + label + 2.0 * PAD + GAP + mark);
+            self.widths.push(tab_width(measure(slot) + label));
         }
         true
     }
@@ -123,17 +115,14 @@ fn branch_of(decos: &[TabDeco], i: usize) -> Option<&str> {
     decos.get(i).and_then(|d| d.branch.as_deref())
 }
 
-fn tab_key(tab: &TabView, branch: Option<&str>) -> (TabId, usize, u64, bool) {
+/// What a tab's cached title and width depend on: not its status, since
+/// every tab reserves the marker's width (see [`tab_width`]).
+fn tab_key(tab: &TabView, branch: Option<&str>) -> (TabId, usize, u64) {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     tab.title.hash(&mut h);
     branch.hash(&mut h);
-    (
-        tab.id,
-        tab.title.len(),
-        h.finish(),
-        marker(tab.status).is_some(),
-    )
+    (tab.id, tab.title.len(), h.finish())
 }
 
 fn font_hash(font: &FontId, pixels_per_point: f32) -> u64 {
@@ -254,6 +243,14 @@ pub fn tab_bar(
         draw_rows(ui);
     }
     TabBarResponse { picked }
+}
+
+/// A tab's width, gap included, for a title `text_w` wide. Every tab
+/// reserves room for a status marker whether one shows or not (R25), so a
+/// marker appearing never changes a tab's width: a wrapped row never gains
+/// or loses a tab, which would resize every terminal.
+fn tab_width(text_w: f32) -> f32 {
+    text_w + 2.0 * PAD + GAP + MARK_W
 }
 
 struct TabInput<'a> {
@@ -547,6 +544,16 @@ pub fn tab_rows_into(
 mod tests {
     use super::*;
     use jetty_protocol::StatusView;
+
+    #[test]
+    fn every_tab_reserves_the_marker_width() {
+        let w = tab_width(40.0);
+        assert!((w - (40.0 + 2.0 * PAD + GAP + MARK_W)).abs() < f32::EPSILON);
+        // The marker, drawn right of the title, fits in the drawn tab
+        // (its width less the gap) without covering the title.
+        let marker_left = (w - GAP) - PAD - 2.0 * MARK_R;
+        assert!(marker_left >= PAD + 40.0, "{marker_left}");
+    }
 
     #[test]
     fn tab_message_comes_from_the_loudest_terminal() {
