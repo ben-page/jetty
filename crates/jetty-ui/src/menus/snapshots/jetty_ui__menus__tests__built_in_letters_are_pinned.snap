@@ -57,6 +57,7 @@ Window (n)
   q Quit and End Everything
 View (v)
   c Command Palette… [Ctrl+Shift+P]
+  a Activity panel [Ctrl+Shift+Y] (checked)
   ---
   f Font Bigger [Ctrl+Plus]
   s Font Smaller [Ctrl+Minus]

@@ -24,7 +24,7 @@ pub enum MenuId {
     Workspace,
     /// Windows: new, close, quit.
     Window,
-    /// The palette, the font size and the tab bar.
+    /// The palette, the activity panel, the font size and the tab bar.
     View,
     /// Keyboard shortcuts, the user guides, About.
     Help,
@@ -109,6 +109,15 @@ pub enum EntryKind {
         /// Whether this is the current choice.
         selected: bool,
     },
+    /// Turns something on or off, with a check mark while it is on.
+    Check {
+        /// The command that flips it.
+        command: Command,
+        /// Whether it is on.
+        checked: bool,
+        /// Whether it can run now (shown greyed out when not).
+        enabled: bool,
+    },
     /// Opens a submenu.
     Submenu(Vec<Entry>),
     /// A line between groups.
@@ -146,6 +155,19 @@ impl Entry {
         Self::new(label, EntryKind::Radio { command, selected })
     }
 
+    /// An enabled on/off entry that runs `command`.
+    #[must_use]
+    pub fn check(label: impl Into<String>, command: Command, checked: bool) -> Self {
+        Self::new(
+            label,
+            EntryKind::Check {
+                command,
+                checked,
+                enabled: true,
+            },
+        )
+    }
+
     /// An entry that opens a submenu of `entries`.
     #[must_use]
     pub fn submenu(label: impl Into<String>, entries: Vec<Entry>) -> Self {
@@ -178,10 +200,13 @@ impl Entry {
         self
     }
 
-    /// Enables or disables a command entry (other kinds are unchanged).
+    /// Enables or disables a command or check entry (other kinds are
+    /// unchanged).
     #[must_use]
     pub fn enabled(mut self, on: bool) -> Self {
-        if let EntryKind::Command { enabled, .. } = &mut self.kind {
+        if let EntryKind::Command { enabled, .. } | EntryKind::Check { enabled, .. } =
+            &mut self.kind
+        {
             *enabled = on;
         }
         self

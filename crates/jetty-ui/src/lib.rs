@@ -15,6 +15,7 @@
 //! blocks the UI thread on the socket.
 #![forbid(unsafe_code)]
 
+pub mod activity;
 pub mod app;
 pub mod conn;
 pub mod context;

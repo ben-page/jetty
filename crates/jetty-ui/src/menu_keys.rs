@@ -316,7 +316,7 @@ fn wrap(from: Option<usize>, n: usize, back: bool) -> usize {
 }
 
 /// Picks entry `i` of the open level: a submenu opens (onto `path`), a
-/// command or radio choice runs and ends the mode, anything else (a
+/// command, check or radio choice runs and ends the mode, anything else (a
 /// disabled entry) is `Consumed`.
 fn activate(nav: &mut MenuNav, path: &mut Vec<usize>, entries: &[Entry], i: usize) -> MenuKey {
     match entries.get(i).map(|e| &e.kind) {
@@ -329,6 +329,11 @@ fn activate(nav: &mut MenuNav, path: &mut Vec<usize>, entries: &[Entry], i: usiz
             EntryKind::Command {
                 command,
                 enabled: true,
+            }
+            | EntryKind::Check {
+                command,
+                enabled: true,
+                ..
             }
             | EntryKind::Radio { command, .. },
         ) => {

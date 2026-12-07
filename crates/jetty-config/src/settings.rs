@@ -410,6 +410,55 @@ impl StatusSettings {
     }
 }
 
+/// Which side of its terminal the activity panel sits on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum PanelSide {
+    /// Left of the terminal.
+    Left,
+    /// Right of the terminal (default).
+    #[default]
+    Right,
+}
+
+/// The activity panel beside agent terminals (`[activity_panel]`).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct ActivityPanelSettings {
+    /// Which side of the terminal it sits on. Default right.
+    pub side: PanelSide,
+    /// Its width in points (160.0..=1200.0). Default 360.0.
+    pub width_px: f32,
+    /// Whether it opens by itself for a terminal with a detected agent.
+    /// Default `true`.
+    pub open_for_agents: bool,
+}
+
+impl Default for ActivityPanelSettings {
+    fn default() -> Self {
+        Self {
+            side: PanelSide::Right,
+            width_px: 360.0,
+            open_for_agents: true,
+        }
+    }
+}
+
+impl ActivityPanelSettings {
+    /// The width is within 160.0..=1200.0 (which also rules out NaN).
+    fn validate(&self) -> Result<(), String> {
+        if !(160.0..=1200.0).contains(&self.width_px) {
+            return Err(format!(
+                "activity_panel.width_px {} is out of range 160.0..=1200.0",
+                self.width_px
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Terminal colors.
 ///
 /// Defaults are the v0 spike palette: foreground `#d8d8d8`, background
@@ -555,6 +604,8 @@ pub struct Settings {
     pub workspaces: WorkspaceSettings,
     /// Status thresholds (`[status]`).
     pub status: StatusSettings,
+    /// The activity panel (`[activity_panel]`).
+    pub activity_panel: ActivityPanelSettings,
 }
 
 impl Default for Settings {
@@ -576,6 +627,7 @@ impl Default for Settings {
             new_terminal: NewTerminal::default(),
             workspaces: WorkspaceSettings::default(),
             status: StatusSettings::default(),
+            activity_panel: ActivityPanelSettings::default(),
         }
     }
 }
@@ -604,6 +656,7 @@ impl Settings {
             ));
         }
         self.status.validate()?;
+        self.activity_panel.validate()?;
         let bindings = keys::bindings(&self.keys).map_err(|e| e.to_string())?;
         profiles::validate(&self.profiles, &bindings, self.default_profile.as_deref())
     }
@@ -1031,12 +1084,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ok = write(
             &dir,
-            "[keys]\nnew_tab = \"ctrl+shift+y\"\n[[profiles]]\nname = \"A\"\nshortcut = \"ctrl+shift+t\"\n",
+            "[keys]\nnew_tab = \"ctrl+shift+o\"\n[[profiles]]\nname = \"A\"\nshortcut = \"ctrl+shift+t\"\n",
         );
         assert!(load(&ok).is_ok());
         let bad = write(
             &dir,
-            "[keys]\nnew_tab = \"ctrl+shift+y\"\n[[profiles]]\nname = \"A\"\nshortcut = \"ctrl+shift+y\"\n",
+            "[keys]\nnew_tab = \"ctrl+shift+o\"\n[[profiles]]\nname = \"A\"\nshortcut = \"ctrl+shift+o\"\n",
         );
         let err = load(&bad).unwrap_err().to_string();
         assert!(err.contains("new_tab"), "{err}");
@@ -1165,6 +1218,45 @@ mod tests {
         }
         let p = write(&dir, "[status]\nbogus = 1\n");
         assert!(matches!(load(&p), Err(ConfigError::Parse { .. })));
+    }
+
+    #[test]
+    fn activity_panel_settings_validate() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = Settings::default().activity_panel;
+        assert_eq!(d.side, PanelSide::Right);
+        assert_eq!(d.width_px, 360.0);
+        assert!(d.open_for_agents);
+        let p = write(
+            &dir,
+            "[activity_panel]\nside = \"left\"\nwidth_px = 160.0\nopen_for_agents = false\n",
+        );
+        let s = load(&p).unwrap().activity_panel;
+        assert_eq!(s.side, PanelSide::Left);
+        assert_eq!(s.width_px, 160.0);
+        assert!(!s.open_for_agents);
+        let p = write(&dir, "[activity_panel]\nwidth_px = 1200.0\n");
+        let s = load(&p).unwrap().activity_panel;
+        assert_eq!((s.side, s.width_px), (PanelSide::Right, 1200.0));
+        for bad in ["159.9", "1200.5", "nan", "inf", "-360.0"] {
+            let p = write(&dir, &format!("[activity_panel]\nwidth_px = {bad}\n"));
+            match load(&p).unwrap_err() {
+                ConfigError::Invalid { message, .. } => {
+                    assert!(message.contains("activity_panel.width_px"), "{message}");
+                }
+                e => panic!("width_px = {bad}: unexpected {e:?}"),
+            }
+        }
+        for text in [
+            "[activity_panel]\nside = \"top\"\n",
+            "[activity_panel]\nbogus = 1\n",
+        ] {
+            let p = write(&dir, text);
+            assert!(
+                matches!(load(&p), Err(ConfigError::Parse { .. })),
+                "should reject {text:?}"
+            );
+        }
     }
 
     #[test]

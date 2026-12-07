@@ -233,6 +233,7 @@ impl ClientApp {
             Action::ResizeRight => Some(Command::Resize(FocusDir::Right)),
             Action::ResizeUp => Some(Command::Resize(FocusDir::Up)),
             Action::ResizeDown => Some(Command::Resize(FocusDir::Down)),
+            Action::ToggleActivityPanel => focused.map(Command::ToggleActivityPanel),
             Action::MenuMode => return self.toggle_menu_mode(),
             Action::NewWorkspace => Some(Command::NewWorkspace),
             Action::RenameWorkspace => Some(Command::RenameWorkspace),

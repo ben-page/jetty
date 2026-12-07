@@ -1,7 +1,8 @@
 //! Drawing: the menu bar, the "server stopped" banner, the tab bar, notices,
 //! and the panes (geometry, resizes, grid preparation, paint callbacks,
-//! separators and the focus border). The scratch terminal is drawn last, over
-//! them (see `scratch`).
+//! separators and the focus border). Open activity panels are carved from
+//! their panes here and drawn by `activity_view`. The scratch terminal is
+//! drawn last, over them (see `scratch`).
 
 use egui::{
     Color32, CornerRadius, EventFilter, Frame, Id, Margin, Sense, Stroke, StrokeKind, Ui, pos2,
@@ -13,11 +14,12 @@ use jetty_protocol::{ClientMsg, MouseMode, PROTO_VERSION};
 use jetty_render::pipeline::{RenderResources, TermCallback};
 use std::cmp::Ordering;
 
+use super::activity_view::MIN_GRID_COLS;
 use super::workspaces::only_terminal;
 use super::{ClientApp, Confirmed, Dialog, Link, NOTICE_TIME};
 use crate::conn::ConnState;
 use crate::menus::{Command, menu_bar, pane_menu, scratch_menu};
-use crate::panes::{GRAB, PANE_PAD, separators};
+use crate::panes::{GRAB, PANE_PAD, panel_split, separators};
 use crate::tabs::{TabBarModel, tab_bar};
 use crate::term_view::{grid_fit_delta, sel_range};
 use crate::workspaces::workspace_switcher;
@@ -209,6 +211,9 @@ impl ClientApp {
         let cache = &mut self.windows.tab_bar_cache;
         let entries = self.workspaces.switcher.as_slice();
         let switcher = self.settings.workspaces.window_mode == WindowMode::Switcher;
+        let (open, terminals) = (&self.activity.open, &self.statuses.terminals);
+        let for_agents = self.settings.activity_panel.open_for_agents;
+        let panel_open = |t| open.is_open(t, terminals, for_agents);
         let model = TabBarModel {
             tabs: &ws.tabs,
             decos: &self.tab_decos,
@@ -217,6 +222,7 @@ impl ClientApp {
             profiles: &self.profiles.labels,
             workspaces: entries,
             terminals: &self.statuses.terminals,
+            panel_open: &panel_open,
         };
         let panel = match self.tab_position {
             TabPosition::Bottom => egui::Panel::bottom("jetty-tabs"),
@@ -271,7 +277,10 @@ impl ClientApp {
         }
         self.fit_grid();
 
-        let picked = self.pane_widgets(ui);
+        // Before the pane widgets, so the scratch terminal's (registered
+        // last) takes the clicks where it covers a panel.
+        let from_panel = self.draw_activity_panels(ui);
+        let picked = self.pane_widgets(ui).or(from_panel);
         self.pointer(layer);
         self.update_selection_ranges();
 
@@ -406,11 +415,14 @@ impl ClientApp {
         self.layout_scratch();
     }
 
-    /// The active tab's pane and separator rectangles.
+    /// The active tab's pane, activity panel and separator rectangles. An
+    /// open panel is carved from its pane first, so the grid rect (and the
+    /// `Resize` that `pane_widgets` sends) is what is left for the terminal.
     fn layout_tab(&mut self, area: egui::Rect) {
         let g = &mut self.geom;
         g.area = area;
         g.panes.clear();
+        g.panels.clear();
         g.seps.clear();
         g.valid = true;
         let Some(layout) = &self.active_layout else {
@@ -422,9 +434,24 @@ impl ClientApp {
             w: area.width(),
             h: area.height(),
         };
+        let ap = &self.settings.activity_panel;
+        let min_grid = MIN_GRID_COLS * self.cell_px.0 / self.ppp;
         for (t, r) in layout.rects(core) {
-            let outer = egui::Rect::from_min_size(pos2(r.x, r.y), vec2(r.w, r.h));
-            g.panes.push((t.into(), grid_rect(outer, self.ppp), outer));
+            let term: jetty_protocol::TerminalId = t.into();
+            let pane = egui::Rect::from_min_size(pos2(r.x, r.y), vec2(r.w, r.h));
+            let open =
+                self.activity
+                    .open
+                    .is_open(term, &self.statuses.terminals, ap.open_for_agents);
+            let (outer, panel) = if open {
+                panel_split(pane, ap.side, ap.width_px, min_grid)
+            } else {
+                (pane, None)
+            };
+            g.panes.push((term, grid_rect(outer, self.ppp), outer));
+            if let Some(p) = panel {
+                g.panels.push((term, p));
+            }
         }
         if let Some(ws) = &self.ws {
             let active = usize::try_from(ws.active_tab).unwrap_or(usize::MAX);
@@ -460,12 +487,14 @@ impl ClientApp {
                 .is_some_and(|v| v.modes.mouse != MouseMode::Off);
             if !reporting || shift || resp.context_menu_opened() {
                 let has_selection = self.selection.is_some();
+                let panel_open = self.activity_panel_open(term);
                 resp.context_menu(|ui| {
                     let c = if scratch == Some(term) {
                         scratch_menu(ui, term, has_selection)
                     } else {
                         let alone = self.ws.as_ref().is_some_and(|w| only_terminal(w, term));
-                        pane_menu(ui, term, has_selection, &self.workspaces.switcher, alone)
+                        let switcher = &self.workspaces.switcher;
+                        pane_menu(ui, term, has_selection, switcher, alone, panel_open)
                     };
                     if c.is_some() {
                         picked = c;

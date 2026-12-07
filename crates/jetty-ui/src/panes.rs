@@ -1,9 +1,10 @@
 //! Split panes: separator hit rectangles, mapping a separator drag to a split
-//! ratio, and the ratio overrides held until the server has a dragged ratio
-//! (pure, tested).
+//! ratio, the ratio overrides held until the server has a dragged ratio, and
+//! a pane's split between its terminal and its activity panel (pure, tested).
 
 use std::collections::HashMap;
 
+use jetty_config::PanelSide;
 use jetty_core::{FocusDir, Layout, Rect, SplitDir};
 use jetty_protocol::{LayoutNode, LayoutView, TerminalId};
 
@@ -275,6 +276,34 @@ impl RatioOverrides {
     }
 }
 
+/// Splits `pane` into its terminal's rect and an activity panel `width`
+/// wide on `side`. No panel (the whole pane for the terminal) when the
+/// terminal would be left narrower than `min_grid`, so a narrow pane never
+/// gets an unusable grid.
+#[must_use]
+pub fn panel_split(
+    pane: egui::Rect,
+    side: PanelSide,
+    width: f32,
+    min_grid: f32,
+) -> (egui::Rect, Option<egui::Rect>) {
+    if width.is_nan() || width <= 0.0 || pane.width() - width < min_grid {
+        return (pane, None);
+    }
+    let left_side = side == PanelSide::Left;
+    let x = if left_side {
+        pane.left() + width
+    } else {
+        pane.right() - width
+    };
+    let (left, right) = (pane.with_max_x(x), pane.with_min_x(x));
+    if left_side {
+        (right, Some(left))
+    } else {
+        (left, Some(right))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -473,6 +502,37 @@ mod tests {
             };
             let (_, r) = nudge(&sample(), area(), t(t_id), dir, 4.0).unwrap();
             assert_eq!(r > before, up, "{dir:?}");
+        }
+    }
+
+    fn er(x: f32, y: f32, w: f32, h: f32) -> egui::Rect {
+        egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h))
+    }
+
+    #[test]
+    fn panel_split_right_and_left() {
+        let pane = er(100.0, 50.0, 800.0, 400.0);
+        let (term, panel) = panel_split(pane, PanelSide::Right, 360.0, 160.0);
+        assert_eq!(term, er(100.0, 50.0, 440.0, 400.0));
+        assert_eq!(panel, Some(er(540.0, 50.0, 360.0, 400.0)));
+        let (term, panel) = panel_split(pane, PanelSide::Left, 360.0, 160.0);
+        assert_eq!(panel, Some(er(100.0, 50.0, 360.0, 400.0)));
+        assert_eq!(term, er(460.0, 50.0, 440.0, 400.0));
+        // Exactly the minimum grid width still gets a panel.
+        let (term, panel) = panel_split(pane, PanelSide::Right, 640.0, 160.0);
+        assert_eq!(term.width(), 160.0);
+        assert!(panel.is_some());
+    }
+
+    #[test]
+    fn panel_hidden_when_pane_too_narrow() {
+        let pane = er(0.0, 0.0, 500.0, 300.0);
+        for side in [PanelSide::Left, PanelSide::Right] {
+            let (term, panel) = panel_split(pane, side, 360.0, 160.5);
+            assert_eq!((term, panel), (pane, None), "{side:?}");
+            // A panel wider than the pane.
+            let (term, panel) = panel_split(pane, side, 600.0, 0.0);
+            assert_eq!((term, panel), (pane, None), "{side:?}");
         }
     }
 }

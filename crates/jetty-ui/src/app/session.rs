@@ -1,7 +1,7 @@
 //! The connection's lifecycle (background connect, restart) and the
 //! server's messages: workspace views, screen updates, copied text, Recently
-//! closed, busy flags, notices, windows to open and tabs other windows
-//! dropped; plus `Pace` and `FrameDone`.
+//! closed, busy flags, notices, windows to open, tabs other windows dropped
+//! and activity; plus `Pace` and `FrameDone`.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -15,7 +15,7 @@ use jetty_protocol::{
 
 use super::commands::shows_in_tab;
 use super::scratch::selection_survives_scratch;
-use super::{ClientApp, CopyTarget, DEFAULT_HZ, Link, StartServer, StatusState};
+use super::{ActivityState, ClientApp, CopyTarget, DEFAULT_HZ, Link, StartServer, StatusState};
 use crate::conn::{Connection, STOP_GRACE, SocketTransport, UiError, connect_or_start_server};
 use crate::scratch::scratch_focus_after;
 use crate::status::seen_to_send;
@@ -80,6 +80,7 @@ impl ClientApp {
         self.closed.clear();
         self.busy.clear();
         self.statuses = StatusState::default();
+        self.activity = ActivityState::default();
         self.geom.valid = false;
         self.resizes.clear();
         self.seqs.clear();
@@ -149,6 +150,9 @@ impl ClientApp {
             ServerMsg::RepoOffer {
                 term, repo_name, ..
             } => self.offer_repo_move(term, repo_name),
+            msg @ (ServerMsg::Activity { term, .. } | ServerMsg::ActivityOutput { term, .. }) => {
+                self.activity_message(term, &msg);
+            }
             _ => {}
         }
     }
@@ -179,6 +183,8 @@ impl ClientApp {
             .map(|v| (v.id, v.clone()))
             .collect();
         self.statuses.seen_sent.retain(|t, _| live(*t));
+        self.activity.panels.retain(|t, _| live(*t));
+        self.activity.open.retain(live);
         self.resizes.retain(live);
         self.toasts.retain_terminals(live);
         if self

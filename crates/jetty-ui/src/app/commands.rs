@@ -120,6 +120,7 @@ impl ClientApp {
             | Command::OpenWorkspace(_)
             | Command::MoveTabToWorkspace(..)
             | Command::MovePaneToWorkspace(..) => self.run_workspace_command(cmd),
+            Command::ToggleActivityPanel(term) => self.toggle_activity_panel(term),
             Command::RenameTab(i) => {
                 if let Some(tab) = self.ws.as_ref().and_then(|w| w.tabs.get(i)) {
                     self.dialog = Some(Dialog::Rename {

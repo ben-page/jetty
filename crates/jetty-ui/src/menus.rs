@@ -8,7 +8,7 @@
 //! mode ([`crate::menu_keys`]) draws the same entries with key badges.
 
 use egui::text::{LayoutJob, TextFormat};
-use egui::{Button, Color32, Stroke, Ui};
+use egui::{Atom, Button, Checkbox, Color32, RichText, Stroke, Ui};
 use jetty_config::{Action, Chord, Profile, TabPosition, TabStyle};
 use jetty_core::FocusDir;
 use jetty_protocol::{
@@ -110,6 +110,8 @@ pub enum Command {
     /// Move a pane to a workspace (the workspace's only terminal: a notice
     /// says so instead).
     MovePaneToWorkspace(TerminalId, WorkspaceChoice),
+    /// Show or hide a terminal's activity panel (in this window only).
+    ToggleActivityPanel(TerminalId),
 }
 
 /// Where a tab or pane moved from a menu goes.
@@ -154,6 +156,8 @@ pub struct MenuContext<'a> {
     /// Whether the focused pane is its workspace's only terminal (it cannot
     /// be moved to another workspace).
     pub focused_alone: bool,
+    /// Whether the focused pane's activity panel is open.
+    pub activity_panel_open: bool,
 }
 
 /// The window's menu bar. Returns the command picked this frame, if any.
@@ -260,6 +264,26 @@ fn draw_entries(ui: &mut Ui, entries: &[Entry], picked: &mut Option<Command>) {
                     ui.close();
                 }
             }
+            EntryKind::Check {
+                command,
+                checked,
+                enabled,
+            } => {
+                let mut checked = *checked;
+                let shortcut = e.shortcut.as_deref().unwrap_or_default();
+                let atoms = (
+                    entry_text(ui, e),
+                    Atom::grow(),
+                    RichText::new(shortcut).weak(),
+                );
+                if ui
+                    .add_enabled(*enabled, Checkbox::new(&mut checked, atoms))
+                    .clicked()
+                {
+                    *picked = Some(*command);
+                    ui.close();
+                }
+            }
             EntryKind::Submenu(children) => {
                 ui.menu_button(entry_text(ui, e), |ui| draw_entries(ui, children, picked));
             }
@@ -330,13 +354,29 @@ fn append(job: &mut LayoutJob, text: &str, format: &TextFormat) {
     }
 }
 
+/// The "Activity panel" checkbox of the tab and pane menus.
+fn activity_panel_item(ui: &mut Ui, term: TerminalId, open: bool) -> Option<Command> {
+    let mut checked = open;
+    if ui.checkbox(&mut checked, ACTIVITY_PANEL).clicked() {
+        ui.close();
+        return Some(Command::ToggleActivityPanel(term));
+    }
+    None
+}
+
+/// The label of the activity panel's menu items.
+const ACTIVITY_PANEL: &str = "Activity panel";
+
 /// The right-click menu of a tab; `workspaces` are the destinations of Move
-/// to Workspace.
+/// to Workspace; `focused` is the tab's focused terminal, whose activity
+/// panel is `panel_open`.
 pub fn tab_menu(
     ui: &mut Ui,
     index: usize,
     tab_count: usize,
     workspaces: &[SwitcherEntry],
+    focused: TerminalId,
+    panel_open: bool,
 ) -> Option<Command> {
     let mut picked = None;
     if ui.button("Close").clicked() {
@@ -364,18 +404,23 @@ pub fn tab_menu(
             }
         });
     });
+    ui.separator();
+    if let Some(c) = activity_panel_item(ui, focused, panel_open) {
+        picked = Some(c);
+    }
     picked
 }
 
 /// The right-click menu of a pane; `workspaces` are the destinations of
 /// Move Pane to Workspace, offered unless the pane is `alone` (its
-/// workspace's only terminal).
+/// workspace's only terminal); its activity panel is `panel_open`.
 pub fn pane_menu(
     ui: &mut Ui,
     term: TerminalId,
     has_selection: bool,
     workspaces: &[SwitcherEntry],
     alone: bool,
+    panel_open: bool,
 ) -> Option<Command> {
     let mut picked = None;
     if ui.add_enabled(has_selection, Button::new("Copy")).clicked() {
@@ -398,6 +443,9 @@ pub fn pane_menu(
             }
         });
     });
+    if let Some(c) = activity_panel_item(ui, term, panel_open) {
+        picked = Some(c);
+    }
     ui.separator();
     if ui.button("Close").clicked() {
         picked = Some(Command::CloseTerminal(term));
@@ -405,7 +453,7 @@ pub fn pane_menu(
     picked
 }
 
-/// The right-click menu of the scratch terminal.
+/// The right-click menu of the scratch terminal (no activity panel, D16).
 pub fn scratch_menu(ui: &mut Ui, term: TerminalId, has_selection: bool) -> Option<Command> {
     let mut picked = None;
     if ui.add_enabled(has_selection, Button::new("Copy")).clicked() {

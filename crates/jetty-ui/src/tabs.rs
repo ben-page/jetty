@@ -162,6 +162,8 @@ pub struct TabBarModel<'a> {
     /// Each terminal's status, for each tab's status message (see
     /// [`tab_message`]).
     pub terminals: &'a HashMap<TerminalId, TerminalView>,
+    /// Whether a terminal's activity panel is open (for the tab menu).
+    pub panel_open: &'a dyn Fn(TerminalId) -> bool,
 }
 
 /// Draws the tab bar for `model`. `cache` holds the titles, widths and rows
@@ -182,6 +184,7 @@ pub fn tab_bar(
         profiles,
         workspaces,
         terminals,
+        panel_open,
     } = model;
     let font = TextStyle::Button.resolve(ui.style());
     let font_key = font_hash(&font, ui.ctx().pixels_per_point());
@@ -220,6 +223,8 @@ pub fn tab_bar(
                         deco: decos.get(i).unwrap_or(&none),
                         marker: marker(tabs[i].status),
                         message: tab_message(&tabs[i], terminals),
+                        focused: tabs[i].focused,
+                        panel_open: panel_open(tabs[i].focused),
                     };
                     let (rect, c) = draw_tab(ui, &tab, &font, workspaces);
                     tab_rects.push(rect);
@@ -262,6 +267,10 @@ struct TabInput<'a> {
     deco: &'a TabDeco,
     marker: Option<Marker>,
     message: Option<&'a str>,
+    /// The tab's focused terminal.
+    focused: TerminalId,
+    /// Whether that terminal's activity panel is open.
+    panel_open: bool,
 }
 
 /// Width of the repo tint stripe at a tab's left edge.
@@ -303,6 +312,26 @@ fn describe_tab(resp: &egui::Response, tab: &TabInput<'_>) {
     }
 }
 
+/// Fills a tab's rect with `fill`, blended toward its repo `tint` if it
+/// has one, with the tint's stripe at its left edge.
+fn paint_tab_fill(painter: &egui::Painter, rect: Rect, fill: Color32, tint: Option<Rgb>) {
+    let fill = tint.map_or(fill, |t| fill.lerp_to_gamma(tint_color(t), TINT_BLEND));
+    painter.rect_filled(rect, CornerRadius::same(4), fill);
+    if let Some(t) = tint {
+        let stripe = Rect::from_min_size(rect.min, vec2(STRIPE_W, rect.height()));
+        painter.rect_filled(
+            stripe,
+            CornerRadius {
+                nw: 4,
+                sw: 4,
+                ne: 0,
+                se: 0,
+            },
+            tint_color(t),
+        );
+    }
+}
+
 /// Draws one tab; returns its rect and the command given to it, if any.
 fn draw_tab(
     ui: &mut Ui,
@@ -325,24 +354,7 @@ fn draw_tab(
         visuals.text_color()
     };
     let painter = ui.painter();
-    let fill = tab
-        .deco
-        .tint
-        .map_or(fill, |t| fill.lerp_to_gamma(tint_color(t), TINT_BLEND));
-    painter.rect_filled(rect, CornerRadius::same(4), fill);
-    if let Some(t) = tab.deco.tint {
-        let stripe = Rect::from_min_size(rect.min, vec2(STRIPE_W, rect.height()));
-        painter.rect_filled(
-            stripe,
-            CornerRadius {
-                nw: 4,
-                sw: 4,
-                ne: 0,
-                se: 0,
-            },
-            tint_color(t),
-        );
-    }
+    paint_tab_fill(painter, rect, fill, tab.deco.tint);
     if tab.active {
         let accent = visuals.selection.bg_fill;
         let bar = egui::Rect::from_min_max(
@@ -404,7 +416,14 @@ fn draw_tab(
     }
     describe_tab(&resp, tab);
     resp.context_menu(|ui| {
-        if let Some(c) = tab_menu(ui, tab.index, tab.count, workspaces) {
+        if let Some(c) = tab_menu(
+            ui,
+            tab.index,
+            tab.count,
+            workspaces,
+            tab.focused,
+            tab.panel_open,
+        ) {
             picked = Some(c);
         }
     });

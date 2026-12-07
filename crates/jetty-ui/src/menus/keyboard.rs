@@ -155,6 +155,24 @@ fn draw_level(
                     *picked = Some(*command);
                 }
             }
+            EntryKind::Check {
+                command,
+                checked,
+                enabled,
+            } => {
+                let shortcut = e.shortcut.as_deref().unwrap_or_default();
+                let text = if *checked {
+                    format!("✔ {shortcut}")
+                } else {
+                    shortcut.to_owned()
+                };
+                let button = Button::new(badged(ui, e.letter, &e.label, false))
+                    .selected(selected)
+                    .shortcut_text(text);
+                if ui.add_enabled(*enabled, button).clicked() {
+                    *picked = Some(*command);
+                }
+            }
             EntryKind::Submenu(_) => {
                 let button = Button::new(badged(ui, e.letter, &e.label, false))
                     .selected(selected)

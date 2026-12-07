@@ -25,8 +25,10 @@
 //! size), `pointer` (mouse, wheel, separator drags), `view` (chrome and
 //! panes), `scratch` (the drop-down scratch terminal), `windows` (opening
 //! windows, dragging tabs between them), `workspaces` (the workspace list,
-//! workspace commands, renaming, and the preferences the server needs).
+//! workspace commands, renaming, and the preferences the server needs),
+//! `activity_view` (the activity panel beside agent terminals).
 
+mod activity_view;
 mod commands;
 mod dialogs;
 mod help;
@@ -65,6 +67,7 @@ use jetty_protocol::{
 };
 use jetty_render::pipeline::{RenderResources, RenderShared};
 
+use crate::activity::{ActivityPanel, PanelOpen};
 use crate::conn::{ConnState, Connection, SocketTransport, UiError};
 use crate::input_router::{ClickCounter, KeyRouter, WheelAccum};
 use crate::menu_keys::MenuNav;
@@ -296,6 +299,10 @@ struct Geometry {
     panes: Vec<(TerminalId, egui::Rect, egui::Rect)>,
     /// Split separators.
     seps: Vec<Separator>,
+    /// `(terminal, panel rect)`: the open activity panels of the active
+    /// tab, each carved from its pane's rect (so `panes` holds what is left
+    /// for the terminal).
+    panels: Vec<(TerminalId, egui::Rect)>,
     /// The shown scratch terminal's whole rect.
     scratch: Option<egui::Rect>,
     valid: bool,
@@ -307,6 +314,7 @@ impl Default for Geometry {
             area: egui::Rect::NOTHING,
             panes: Vec::new(),
             seps: Vec::new(),
+            panels: Vec::new(),
             scratch: None,
             valid: false,
         }
@@ -349,6 +357,16 @@ struct StatusState {
     seen_sent: HashMap<TerminalId, jetty_protocol::StatusView>,
     /// Scratch list of the terminals in view, reused every frame.
     visible: Vec<TerminalId>,
+}
+
+/// The window's activity panels: each terminal's entries and which panels
+/// are open (this window's process only, ADR-0014).
+#[derive(Default)]
+struct ActivityState {
+    /// Each terminal's panel model, created by its first `Activity`.
+    panels: HashMap<TerminalId, ActivityPanel>,
+    /// Which panels are open.
+    open: PanelOpen,
 }
 
 /// The window's side of the scratch terminal.
@@ -440,6 +458,8 @@ pub struct ClientApp {
     busy: HashMap<TerminalId, bool>,
     /// Terminal statuses and what was marked seen.
     statuses: StatusState,
+    /// The activity panels.
+    activity: ActivityState,
     ratios: RatioOverrides,
     geom: Geometry,
     resizes: ResizeTracker,
@@ -558,6 +578,7 @@ impl ClientApp {
             closed: Vec::new(),
             busy: HashMap::new(),
             statuses: StatusState::default(),
+            activity: ActivityState::default(),
             ratios: RatioOverrides::default(),
             geom: Geometry::default(),
             resizes: ResizeTracker::default(),
@@ -677,6 +698,9 @@ impl ClientApp {
                     }
                     if !position {
                         self.tab_position = new.tabs.position;
+                    }
+                    if new.activity_panel != self.settings.activity_panel {
+                        self.geom.valid = false;
                     }
                     let colors = self.render_changes.colors;
                     self.settings = new;

@@ -84,6 +84,7 @@ actions! {
     MoveTabRight => "move_tab_right", "Move the active tab one place right.";
     NewWorkspace => "new_workspace", "Start a new workspace (unbound by default).";
     RenameWorkspace => "rename_workspace", "Rename this window's workspace (unbound by default).";
+    ToggleActivityPanel => "toggle_activity_panel", "Show or hide the focused terminal's activity panel.";
 }
 
 /// A key combination: modifiers plus one key name (lowercase, e.g. `"t"`, `"pageup"`).
@@ -224,6 +225,7 @@ pub fn default_bindings() -> Vec<(Chord, Action)> {
         (chord(true, false, true, "9"), GoToLastTab),
         (chord(true, true, false, "left"), MoveTabLeft),
         (chord(true, true, false, "right"), MoveTabRight),
+        (chord(true, true, false, "y"), ToggleActivityPanel),
     ]
 }
 
@@ -327,6 +329,7 @@ mod tests {
             ("ctrl+alt+9", Action::GoToLastTab),
             ("ctrl+shift+left", Action::MoveTabLeft),
             ("ctrl+shift+right", Action::MoveTabRight),
+            ("ctrl+shift+y", Action::ToggleActivityPanel),
         ];
         let expected: Vec<_> = table
             .iter()
@@ -334,7 +337,7 @@ mod tests {
             .collect();
         assert_eq!(default_bindings(), expected);
         assert_eq!(bindings(&KeyOverrides::default()).unwrap(), expected);
-        assert_eq!(Action::ALL.len(), 47);
+        assert_eq!(Action::ALL.len(), 48);
         for a in Action::ALL {
             assert_eq!(a.name().parse::<Action>().unwrap(), *a);
         }
@@ -375,6 +378,26 @@ mod tests {
     }
 
     #[test]
+    fn toggle_activity_panel_has_default_chord() {
+        assert_eq!(Action::ToggleActivityPanel.name(), "toggle_activity_panel");
+        assert_eq!(
+            "toggle_activity_panel".parse::<Action>().unwrap(),
+            Action::ToggleActivityPanel
+        );
+        let chord = parse_chord("ctrl+shift+y").unwrap();
+        assert!(default_bindings().contains(&(chord.clone(), Action::ToggleActivityPanel)));
+        // The only default on that chord, so it resolves without a conflict.
+        let b = bindings(&KeyOverrides::default()).unwrap();
+        assert_eq!(b.iter().filter(|(c, _)| *c == chord).count(), 1);
+        let moved = bindings(&ov(&[("toggle_activity_panel", "ctrl+alt+y")])).unwrap();
+        assert!(moved.contains(&(
+            parse_chord("ctrl+alt+y").unwrap(),
+            Action::ToggleActivityPanel
+        )));
+        assert!(!moved.iter().any(|(c, _)| *c == chord));
+    }
+
+    #[test]
     fn chord_parsing_is_flexible_and_strict() {
         assert_eq!(
             parse_chord("Shift+Ctrl+T").unwrap(),
@@ -405,7 +428,7 @@ mod tests {
     #[test]
     fn override_replaces_and_conflicts_rejected() {
         let b = bindings(&ov(&[("new_tab", "ctrl+shift+o")])).unwrap();
-        assert_eq!(b.len(), 34);
+        assert_eq!(b.len(), 35);
         assert!(b.contains(&(parse_chord("ctrl+shift+o").unwrap(), Action::NewTab)));
         assert!(
             !b.iter()

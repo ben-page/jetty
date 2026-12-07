@@ -90,6 +90,7 @@ impl ClientApp {
             focused_alone: ws
                 .zip(self.focused)
                 .is_some_and(|(w, t)| only_terminal(w, t)),
+            activity_panel_open: self.focused.is_some_and(|t| self.activity_panel_open(t)),
         }
     }
 }

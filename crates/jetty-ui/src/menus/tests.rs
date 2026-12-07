@@ -77,11 +77,12 @@ fn full(f: &Fixture) -> MenuContext<'_> {
         profile_bindings: &f.profile_bindings,
         workspaces: &f.workspaces,
         focused_alone: false,
+        activity_panel_open: true,
     }
 }
 
 /// No terminal, no selection, no tab, no scratch terminal, nothing
-/// closed, the Scroll tab style.
+/// closed, no activity panel open, the Scroll tab style.
 fn bare(f: &Fixture) -> MenuContext<'_> {
     MenuContext {
         focused: None,
@@ -95,6 +96,7 @@ fn bare(f: &Fixture) -> MenuContext<'_> {
         has_scratch: false,
         workspaces: &[],
         focused_alone: true,
+        activity_panel_open: false,
         ..full(f)
     }
 }
@@ -117,7 +119,9 @@ fn flat(entries: &[Entry]) -> Vec<&Entry> {
 
 fn command_of(e: &Entry) -> Option<Command> {
     match e.kind {
-        EntryKind::Command { command, .. } | EntryKind::Radio { command, .. } => Some(command),
+        EntryKind::Command { command, .. }
+        | EntryKind::Check { command, .. }
+        | EntryKind::Radio { command, .. } => Some(command),
         _ => None,
     }
 }
@@ -146,7 +150,7 @@ fn find_label(cx: &MenuContext<'_>, label: &str) -> Option<(&'static str, Entry)
 
 fn enabled(e: &Entry) -> bool {
     match e.kind {
-        EntryKind::Command { enabled, .. } => enabled,
+        EntryKind::Command { enabled, .. } | EntryKind::Check { enabled, .. } => enabled,
         _ => true,
     }
 }
@@ -331,6 +335,7 @@ fn every_old_item_is_still_in_the_menus() {
         ("Reopen Last Closed", false),
         ("Move Tab to New Window", false),
         ("Promote Scratch to Tab", false),
+        ("Activity panel", false),
         ("New Tab", true),
         ("New Window", true),
         ("Close Window", true),
@@ -433,6 +438,7 @@ fn items_sit_in_their_noun_menus() {
         ("View", Command::SaveFontSize),
         ("View", Command::SetTabStyle(TabStyle::Wrap)),
         ("View", Command::SetTabPosition(TabPosition::Top)),
+        ("View", Command::ToggleActivityPanel(t)),
     ] {
         let (found, _) = find(&cx, command).unwrap_or_else(|| panic!("{command:?} is missing"));
         assert_eq!(found, menu, "{command:?}");
@@ -463,6 +469,21 @@ fn render(out: &mut String, entries: &[Entry], depth: usize) {
             EntryKind::Radio { selected, .. } => {
                 let mark = if *selected { " (selected)" } else { "" };
                 writeln!(out, "{pad}{letter} {}{mark}", e.label).unwrap();
+            }
+            EntryKind::Check {
+                checked, enabled, ..
+            } => {
+                write!(out, "{pad}{letter} {}", e.label).unwrap();
+                if let Some(s) = &e.shortcut {
+                    write!(out, " [{s}]").unwrap();
+                }
+                if *checked {
+                    out.push_str(" (checked)");
+                }
+                if !enabled {
+                    out.push_str(" (disabled)");
+                }
+                out.push('\n');
             }
         }
     }
@@ -605,6 +626,35 @@ fn view_menu_offers_tab_position() {
         let at = |l: &str| view.iter().position(|e| e.label == l).unwrap();
         assert_eq!(at("Tab Position"), at("Tab Style") + 1);
     }
+}
+
+#[test]
+fn view_menu_checks_the_focused_terminals_activity_panel() {
+    let f = fixture();
+    let t = term();
+    let (menu, e) = find(&full(&f), Command::ToggleActivityPanel(t)).unwrap();
+    assert_eq!(
+        (menu, e.label.as_str(), e.letter),
+        ("View", "Activity panel", Some('a'))
+    );
+    assert_eq!(e.shortcut.as_deref(), Some("Ctrl+Shift+Y"));
+    assert!(matches!(
+        e.kind,
+        EntryKind::Check {
+            checked: true,
+            enabled: true,
+            ..
+        }
+    ));
+    // Closed, or no focused terminal to act on.
+    let cx = MenuContext {
+        activity_panel_open: false,
+        ..full(&f)
+    };
+    let (_, e) = find(&cx, Command::ToggleActivityPanel(t)).unwrap();
+    assert!(matches!(e.kind, EntryKind::Check { checked: false, .. }));
+    let (_, e) = find_label(&bare(&f), "Activity panel").unwrap();
+    assert!(!enabled(&e));
 }
 
 #[test]

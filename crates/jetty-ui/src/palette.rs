@@ -117,6 +117,7 @@ pub fn action_label(a: Action) -> &'static str {
         Action::MoveTabRight => "Move Tab Right",
         Action::NewWorkspace => "New Workspace",
         Action::RenameWorkspace => "Rename Workspace",
+        Action::ToggleActivityPanel => "Toggle Activity Panel",
         _ => a.name(),
     }
 }
@@ -466,6 +467,22 @@ mod tests {
             Some("Ctrl+Shift+N")
         );
         assert_eq!(find(Action::MoveTabToNewWindow).shortcut, None);
+    }
+
+    #[test]
+    fn palette_lists_toggle_activity_panel_with_its_chord() {
+        let mut p = actions();
+        let e = p
+            .entries
+            .iter()
+            .find(|e| e.target == PaletteTarget::Action(Action::ToggleActivityPanel))
+            .expect("listed");
+        assert_eq!(e.label, "Toggle Activity Panel");
+        assert_eq!(e.shortcut.as_deref(), Some("Ctrl+Shift+Y"));
+        assert_eq!(
+            first(&mut p, "activity"),
+            PaletteTarget::Action(Action::ToggleActivityPanel)
+        );
     }
 
     #[test]

@@ -7,7 +7,8 @@ use jetty_config::{Action, TabPosition, TabStyle};
 use jetty_protocol::{SplitDir, TabView};
 
 use super::{
-    Command, MenuContext, WorkspaceChoice, chord_label, profile_chord_label, session_label,
+    ACTIVITY_PANEL, Command, MenuContext, WorkspaceChoice, chord_label, profile_chord_label,
+    session_label,
 };
 use crate::menu_tree::{Entry, list_key};
 use crate::workspaces::{SwitcherEntry, entry_label};
@@ -267,8 +268,10 @@ pub(super) fn help_entries() -> Vec<Entry> {
     ]
 }
 
-/// The palette; the font size; the tab bar.
+/// The palette and the focused terminal's activity panel; the font size;
+/// the tab bar.
 pub(super) fn view_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
+    let (toggle_panel, has_focus) = targeted(cx.focused, Command::ToggleActivityPanel);
     let styles = [(TabStyle::Wrap, "Wrap"), (TabStyle::Scroll, "Scroll")]
         .into_iter()
         .map(|(style, label)| {
@@ -292,6 +295,10 @@ pub(super) fn view_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
             Command::OpenPalette,
             Action::CommandPalette,
         ),
+        Entry::check(ACTIVITY_PANEL, toggle_panel, cx.activity_panel_open)
+            .shortcut(chord_label(cx.bindings, Action::ToggleActivityPanel))
+            .key('a')
+            .enabled(has_focus),
         Entry::separator(),
         bound(cx, "Font Bigger", Command::FontBigger, Action::FontBigger),
         bound(
