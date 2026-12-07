@@ -13,7 +13,6 @@ use jetty_platform::{set_read_timeout, shutdown_stream};
 use jetty_protocol::{
     AttachTo, ClientMsg, FrameReader, PROTO_VERSION, ServerMsg, TerminalId, write_msg,
 };
-use jetty_server::QueueBudget;
 
 #[test]
 fn silent_client_does_not_block_others() {
@@ -259,10 +258,7 @@ fn client_that_stops_reading_is_dropped_not_buffered() {
     // the production budget (64 MiB) has its own unit test.
     let server = TestServer::start_with_config(|c| {
         c.scrollback = LINES as usize + 100;
-        c.queue_budget = QueueBudget {
-            bytes: 4 * 1024 * 1024,
-            msgs: QueueBudget::default().msgs,
-        };
+        c.queue_budget.bytes = 4 * 1024 * 1024;
     });
 
     // A raw client: Hello and Attach, then read up to the first workspace view.
