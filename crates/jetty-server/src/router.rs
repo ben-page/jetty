@@ -650,10 +650,13 @@ impl Router {
     /// Answers a selection: the text (or an empty one over the limit), then
     /// the notice if there is one.
     fn send_selection(&mut self, w: WindowId, text: String) {
-        let (reply, notice) = crate::copy::selected_text_reply(text, self.selection_limit);
-        self.send(w, reply);
-        if let Some(n) = notice {
-            self.send(w, n);
+        let limit = self.selection_limit;
+        if self
+            .clients
+            .get(&w)
+            .is_some_and(|c| !crate::copy::queue_selection(&c.link.out, text, limit))
+        {
+            self.drop_overflowed(w);
         }
     }
 

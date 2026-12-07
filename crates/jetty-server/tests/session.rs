@@ -475,9 +475,11 @@ fn shell_exiting_on_its_own_records_its_last_folder() {
     });
 }
 
-/// A selection over the limit is answered empty with a notice, and the window
-/// stays connected (a later request is still answered). The limit is a small
-/// test one: a real 63 MiB selection needs gigabytes of cells.
+/// A selection over the limit is answered empty with a notice, and a later
+/// request is still answered. That the window is not dropped is pinned by
+/// `copy::tests::an_over_the_cap_selection_does_not_drop_the_window`; this
+/// pins the reply. The limit is a small test one: a real 63 MiB selection
+/// needs gigabytes of cells.
 #[test]
 fn select_all_over_the_frame_cap_keeps_the_window_connected() {
     const LIMIT: usize = 4096;
