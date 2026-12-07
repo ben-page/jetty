@@ -24,6 +24,7 @@
 //! them).
 
 mod commands;
+mod persist;
 mod pointer;
 mod scratch;
 mod session;
@@ -318,6 +319,8 @@ pub struct ClientApp {
     settings: Settings,
     bindings: Vec<(Chord, Action)>,
     _watcher: Option<Watcher>,
+    /// Saves View-menu choices to the config file; `None` if its thread did not start.
+    settings_writer: Option<persist::SettingsWriter>,
     settings_rx: Receiver<Result<Settings, ConfigError>>,
     tab_style: TabStyle,
     font_px: f32,
@@ -411,6 +414,11 @@ impl ClientApp {
         .inspect_err(|e| tracing::warn!(error = %e, "settings will not reload live"))
         .ok();
 
+        let settings_writer =
+            persist::SettingsWriter::start(opts.settings_path.clone(), ctx.clone())
+                .inspect_err(|e| tracing::warn!(error = %e, "settings changes will not be saved"))
+                .ok();
+
         let link = Link::Connecting(session::spawn_connect(
             &opts.start_server,
             opts.attach,
@@ -425,6 +433,7 @@ impl ClientApp {
             settings: opts.settings,
             bindings,
             _watcher: watcher,
+            settings_writer,
             settings_rx,
             ppp,
             cell_px,
@@ -500,6 +509,13 @@ impl ClientApp {
 
     /// Applies settings changes from the watcher.
     fn reload_settings(&mut self) {
+        let failed = self
+            .settings_writer
+            .as_ref()
+            .map_or_else(Vec::new, persist::SettingsWriter::take_errors);
+        for e in failed {
+            self.show_notice(format!("Settings not saved: {e}"));
+        }
         while let Ok(r) = self.settings_rx.try_recv() {
             match r {
                 Ok(new) => {

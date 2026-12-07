@@ -120,6 +120,17 @@ pub enum TabStyle {
     Scroll,
 }
 
+impl TabStyle {
+    /// The value as written in the config file.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Wrap => "wrap",
+            Self::Scroll => "scroll",
+        }
+    }
+}
+
 /// Tab bar settings.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -251,7 +262,7 @@ impl Settings {
 }
 
 /// Converts a byte offset into 1-based (line, column) with columns counted in chars.
-fn line_col(src: &str, offset: usize) -> (usize, usize) {
+pub(crate) fn line_col(src: &str, offset: usize) -> (usize, usize) {
     let offset = offset.min(src.len());
     let before = src.get(..offset).unwrap_or(src);
     let line = before.matches('\n').count() + 1;

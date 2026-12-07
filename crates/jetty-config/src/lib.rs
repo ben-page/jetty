@@ -9,6 +9,7 @@
 mod keys;
 mod settings;
 mod watch;
+mod write;
 
 pub use keys::{Action, Chord, bindings, default_bindings, parse_chord};
 pub use settings::{
@@ -16,3 +17,4 @@ pub use settings::{
     load,
 };
 pub use watch::{Watcher, watch};
+pub use write::{SettingChange, write_setting};

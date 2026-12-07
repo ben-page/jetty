@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use egui::{Id, Key, Modal};
-use jetty_config::Action;
+use jetty_config::{Action, FontSettings, SettingChange, TabStyle};
 use jetty_core::FocusDir;
 use jetty_protocol::{
     ClientMsg, LayoutNode, MAX_TITLE, SplitDir, TabId, TabView, TerminalId, WorkspaceView,
@@ -378,8 +378,8 @@ impl ClientApp {
             Command::SelectAll(term) => self.select_all(term),
             Command::FontBigger => self.set_font_px(self.font_px + 1.0),
             Command::FontSmaller => self.set_font_px(self.font_px - 1.0),
-            Command::FontReset => self.set_font_px(self.settings.font.size_px),
-            Command::SetTabStyle(style) => self.tab_style = style,
+            Command::FontReset => self.set_font_px(FontSettings::default().size_px),
+            Command::SetTabStyle(style) => self.set_tab_style(style),
             Command::ReopenClosed(session) => self.send(ClientMsg::ReopenClosed { session }),
             Command::SelectTab(i) => self.send(ClientMsg::SelectTab {
                 index: wire_index(i),
@@ -412,6 +412,21 @@ impl ClientApp {
         if (px - self.font_px).abs() > f32::EPSILON {
             self.font_px = px;
             self.render_changes.font = true;
+            self.save_setting(SettingChange::FontSize(px));
+        }
+    }
+
+    fn set_tab_style(&mut self, style: TabStyle) {
+        if style != self.tab_style {
+            self.tab_style = style;
+            self.save_setting(SettingChange::TabStyle(style));
+        }
+    }
+
+    /// Queues a View-menu choice for the config file.
+    fn save_setting(&self, change: SettingChange) {
+        if let Some(w) = &self.settings_writer {
+            w.save(change);
         }
     }
 
