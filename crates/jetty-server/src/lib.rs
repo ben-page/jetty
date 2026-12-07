@@ -32,6 +32,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, unbounded};
+use jetty_agents::AgentService;
 use jetty_core::{
     ContextKey, ContextService, ContextSink, ContextSpawner, SessionStore, StatusThresholds,
     TerminalId,
@@ -42,6 +43,7 @@ use jetty_pty::{IntegrationDir, TerminalSpawner};
 pub use client::QueueBudget;
 pub use copy::MAX_SELECTION_BYTES;
 pub use error::ServerError;
+pub use router::{AgentEvents, NoAgents};
 
 use crate::damage::DamageMap;
 use crate::router::Router;
@@ -83,6 +85,16 @@ pub struct ServerConfig {
     /// The time limits of every terminal's status (`[status]` in
     /// `config.toml`, read once at start).
     pub status: StatusThresholds,
+    /// The agent host ([`NoAgents`] for none).
+    pub agents: Arc<dyn AgentService>,
+    /// The sink the agent host was given; bound to the router when the
+    /// server starts.
+    pub agent_events: AgentEvents,
+    /// The agent hook socket's path, given to every terminal as
+    /// `JETTY_HOOK_SOCKET`; `None` when there is none (the variable is then
+    /// set empty, so one inherited from the server's environment never
+    /// leaks through).
+    pub hook_socket: Option<String>,
 }
 
 /// A [`ContextSpawner`] whose service resolves nothing: terminals never get
@@ -163,6 +175,7 @@ pub fn run_with_shutdown(
     let epoch = Instant::now();
     let queue_budget = cfg.queue_budget;
     let (tx, rx) = unbounded();
+    cfg.agent_events.bind(tx.clone());
     // Built before the accept thread so a failed writer spawn leaks nothing.
     let state = Router::new(
         cfg,

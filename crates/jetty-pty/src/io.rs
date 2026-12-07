@@ -258,6 +258,10 @@ impl TerminalIo for TerminalHandle {
         u32::try_from(leader).ok().filter(|&p| p > 0)
     }
 
+    fn shell_pid(&self) -> u32 {
+        self.child_pid
+    }
+
     fn cwd(&self) -> Option<String> {
         // Once the child has exited its pid may name another process.
         if self.pidfd.has_exited() {

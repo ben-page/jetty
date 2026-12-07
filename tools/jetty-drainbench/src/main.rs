@@ -286,6 +286,9 @@ fn one_run(args: &Args) -> anyhow::Result<(f64, Vec<ThreadStat>)> {
         selection_limit: jetty_server::MAX_SELECTION_BYTES,
         context: Box::new(jetty_server::NoContext),
         status: jetty_core::StatusThresholds::default(),
+        agents: Arc::new(jetty_server::NoAgents),
+        agent_events: jetty_server::AgentEvents::default(),
+        hook_socket: None,
     };
     let (done_tx, done) = mpsc::channel();
     thread::Builder::new()

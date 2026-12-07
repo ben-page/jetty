@@ -20,12 +20,14 @@ use jetty_platform::{
     Stream, connect_at, listen_at, runtime_dir_in, set_read_timeout, socket_path_in,
 };
 use jetty_protocol::{
-    AttachTo, ClientMsg, FrameReader, LaunchSpec, LayoutNode, NotificationView, PROTO_VERSION,
-    ServerMsg, SessionView, TabView, TermUpdate, TerminalId, WorkspaceSummary, WorkspaceView,
-    write_msg,
+    ActivityEntryView, AttachTo, ClientMsg, ConsentView, FrameReader, LaunchSpec, LayoutNode,
+    NotificationView, PROTO_VERSION, ServerMsg, SessionView, TabView, TermUpdate, TerminalId,
+    WorkspaceSummary, WorkspaceView, write_msg,
 };
 use jetty_pty::{PtyError, PtySpawner, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};
-use jetty_server::{NoContext, QueueBudget, ServerConfig, ServerError, run_with_shutdown};
+use jetty_server::{
+    AgentEvents, NoAgents, NoContext, QueueBudget, ServerConfig, ServerError, run_with_shutdown,
+};
 use tempfile::TempDir;
 
 #[allow(unused_imports)] // only some test binaries use the fake
@@ -101,6 +103,9 @@ impl TestServer {
             selection_limit: jetty_server::MAX_SELECTION_BYTES,
             context: Box::new(NoContext),
             status: StatusThresholds::default(),
+            agents: Arc::new(NoAgents),
+            agent_events: AgentEvents::default(),
+            hook_socket: None,
         };
         tweak(&mut cfg);
         let (tx, done) = unbounded();
@@ -255,6 +260,12 @@ pub struct TestClient {
     pub repo_offers: Vec<(u64, String, String)>,
     /// `TerminalNotification`s, in order.
     pub notifications: Vec<NotificationView>,
+    /// `Activity` messages as `(terminal, reset, entries)`, in order.
+    pub activity: Vec<(u64, bool, Vec<ActivityEntryView>)>,
+    /// `ActivityOutput` answers as `(terminal, entry, text, truncated)`, in order.
+    pub activity_outputs: Vec<(u64, u64, String, bool)>,
+    /// `ConsentRequest`s, in order.
+    pub consents: Vec<ConsentView>,
 }
 
 fn send_on(stream: &Stream, lock: &Mutex<()>, msg: &ClientMsg) -> io::Result<()> {
@@ -303,6 +314,9 @@ impl TestClient {
             workspaces: None,
             repo_offers: Vec::new(),
             notifications: Vec::new(),
+            activity: Vec::new(),
+            activity_outputs: Vec::new(),
+            consents: Vec::new(),
         };
         // A refused attach may already have ended the connection: the
         // write can fail, and the reader still sees `WindowClosed`, then EOF.
@@ -364,6 +378,20 @@ impl TestClient {
                 .repo_offers
                 .push((term.0, repo.clone(), repo_name.clone())),
             ServerMsg::TerminalNotification(n) => self.notifications.push(n.clone()),
+            ServerMsg::Activity {
+                term,
+                reset,
+                entries,
+            } => self.activity.push((term.0, *reset, entries.clone())),
+            ServerMsg::ActivityOutput {
+                term,
+                entry,
+                text,
+                truncated,
+            } => self
+                .activity_outputs
+                .push((term.0, *entry, text.clone(), *truncated)),
+            ServerMsg::ConsentRequest(c) => self.consents.push(c.clone()),
             ServerMsg::ForegroundBusy { term, busy } => {
                 self.busy.insert(term.0, *busy);
             }

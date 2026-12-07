@@ -186,6 +186,28 @@ fn foreground_pid_follows_child() {
 }
 
 #[test]
+fn shell_pid_is_the_started_process_and_the_prompt_foreground() {
+    // `exec` keeps the pid, so the printed `$$` is the started process's pid.
+    let h = start(&["sh", "-c", "echo shellpid=$$; exec sh -i"]);
+    let mut shell = 0u32;
+    wait_until("the shell to print its pid", Duration::from_secs(2), || {
+        screen(&*h.io)
+            .lines()
+            .find_map(|l| l.strip_prefix("shellpid="))
+            .and_then(|n| n.trim().parse().ok())
+            .is_some_and(|n| {
+                shell = n;
+                true
+            })
+    });
+    assert_eq!(h.io.shell_pid(), shell);
+    wait_until("shell to be foreground", Duration::from_secs(2), || {
+        h.io.foreground_pid() == Some(h.io.shell_pid())
+    });
+    h.io.kill();
+}
+
+#[test]
 fn damaged_is_coalesced() {
     let bytes = 1_000_000usize;
     let h = start(&["sh", "-c", "head -c 1000000 /dev/zero | tr '\\0' y"]);

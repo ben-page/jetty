@@ -21,6 +21,7 @@ use jetty_protocol::{AttachTo, ClientMsg, ClientPrefs, ServerMsg, WorkspaceSumma
 use jetty_pty::{IntegrationDir, PtyError, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};
 use jetty_term::TermEvent;
 
+mod agents;
 mod commands;
 mod context;
 mod launch;
@@ -29,6 +30,8 @@ mod status;
 mod windows;
 mod workspaces;
 
+use agents::Agents;
+pub use agents::{AgentEvents, NoAgents};
 pub(crate) use status::StatusBoard;
 use status::publish_visibility;
 
@@ -69,6 +72,8 @@ pub(crate) enum RouterMsg {
     TermExited(TerminalId, Option<i32>),
     /// An answer from the context service.
     Context(ContextKey, TerminalContext),
+    /// An event from the agent host.
+    Agent(jetty_agents::AgentEvent),
 }
 
 /// Why the router's wait ended.
@@ -154,6 +159,8 @@ pub(crate) struct Router {
     status: StatusBoard,
     /// Output counters the PTY readers bump, sampled by the status poll.
     activity: Arc<OutputActivity>,
+    /// The agent host and the activity feed.
+    agents: Agents,
 }
 
 fn now_unix() -> u64 {
@@ -216,6 +223,7 @@ impl Router {
             epoch,
             status: StatusBoard::new(cfg.status),
             activity,
+            agents: Agents::new(cfg.agents, cfg.hook_socket),
         })
     }
 
@@ -316,6 +324,7 @@ impl Router {
                 self.apply(fx);
             }
             RouterMsg::Context(key, ctx) => self.on_context(key, ctx),
+            RouterMsg::Agent(ev) => self.agent_event(ev),
         }
     }
 
@@ -439,15 +448,19 @@ impl Router {
             match effect {
                 Effect::SpawnTerminal { id, cwd, launch } => {
                     self.track_status(id);
-                    if let Err(e) = self.spawn(id, cwd.as_deref(), &launch) {
-                        self.untrack_status(id);
-                        tracing::error!(terminal = id.get(), error = %e, "could not start terminal");
-                        self.broadcast(&ServerMsg::Notice {
-                            text: format!("Could not start a terminal: {e}"),
-                        });
-                        queue.extend(self.model.terminal_exited(id, now_unix()));
-                    } else {
-                        self.locate_terminal(id);
+                    match self.spawn(id, cwd.as_deref(), &launch) {
+                        Ok(()) => {
+                            self.locate_terminal(id);
+                            self.agent_terminal_started(id, cwd.as_deref());
+                        }
+                        Err(e) => {
+                            self.untrack_status(id);
+                            tracing::error!(terminal = id.get(), error = %e, "could not start terminal");
+                            self.broadcast(&ServerMsg::Notice {
+                                text: format!("Could not start a terminal: {e}"),
+                            });
+                            queue.extend(self.model.terminal_exited(id, now_unix()));
+                        }
                     }
                 }
                 Effect::TypeAtFirstPrompt { id, text } => self.type_at_first_prompt(id, text),
@@ -499,7 +512,7 @@ impl Router {
         let nonce = jetty_platform::random_nonce()
             .inspect_err(|e| tracing::warn!(error = %e, "no integration nonce"))
             .ok();
-        let spec = self.shell_spec(&self.shell, cwd, launch, nonce.as_deref());
+        let spec = self.shell_spec(id, &self.shell, cwd, launch, nonce.as_deref());
         let first = match self.spawn_with(id, spec) {
             Ok(handle) => {
                 self.terms.insert(id, handle);
@@ -509,7 +522,7 @@ impl Router {
             Err(e) => e,
         };
         while let Some(shell) = self.fallback_shells.pop_front() {
-            let spec = self.shell_spec(&shell, cwd, launch, nonce.as_deref());
+            let spec = self.shell_spec(id, &shell, cwd, launch, nonce.as_deref());
             match self.spawn_with(id, spec) {
                 Ok(handle) => {
                     tracing::warn!(bad = ?self.shell, using = ?shell, error = %first, "shell fell back");
@@ -592,25 +605,35 @@ impl Router {
         c.titles = view.tabs.iter().map(|t| t.title.clone()).collect();
         c.sent_status = StatusParts::of(&view);
         c.link.out.msg(ServerMsg::Workspace(view));
-        c.terms = wk.terminals();
-        if visible == c.visible {
-            return;
-        }
-        // Publish before telling the session, so no damage is missed: the
-        // session treats newly visible terminals as fully dirty anyway.
-        self.damage.set_shown(&c.link.damage, &c.visible, &visible);
-        let shown = visible
+        let terms = wk.terminals();
+        let entered: Vec<TerminalId> = terms
             .iter()
-            .filter_map(|t| {
-                self.terms.get(t).map(|h| Shown {
-                    id: *t,
-                    state: Arc::clone(h.state()),
-                })
-            })
+            .filter(|t| !c.terms.contains(t))
+            .copied()
             .collect();
-        c.link.out.show(shown);
-        c.visible = visible;
-        self.poll_busy(w);
+        c.terms = terms;
+        let reshown = visible != c.visible;
+        if reshown {
+            // Publish before telling the session, so no damage is missed: the
+            // session treats newly visible terminals as fully dirty anyway.
+            self.damage.set_shown(&c.link.damage, &c.visible, &visible);
+            let shown = visible
+                .iter()
+                .filter_map(|t| {
+                    self.terms.get(t).map(|h| Shown {
+                        id: *t,
+                        state: Arc::clone(h.state()),
+                    })
+                })
+                .collect();
+            c.link.out.show(shown);
+            c.visible = visible;
+        }
+        // After the view, so the window knows the terminals first.
+        self.terminals_entered(w, &entered);
+        if reshown {
+            self.poll_busy(w);
+        }
     }
 
     /// Sends `ForegroundBusy` for every terminal in client `w`'s workspace
@@ -630,7 +653,7 @@ impl Router {
             let shell = self
                 .status
                 .foreground_is_shell(*t)
-                .unwrap_or_else(|| h.foreground_is_shell());
+                .unwrap_or_else(|| h.foreground_pid() == Some(h.shell_pid()));
             let busy = !shell;
             if c.busy.insert(*t, busy) != Some(busy) {
                 let msg = ServerMsg::ForegroundBusy {
@@ -677,12 +700,16 @@ impl Router {
             return false;
         };
         let cwd_of = |t| self.io_cwd(t);
+        let inputs = ViewInputs {
+            cwd_of: &cwd_of,
+            status: &self.status,
+        };
         wk.tabs.len() != c.titles.len()
             || wk
                 .tabs
                 .iter()
                 .zip(&c.titles)
-                .any(|(tab, sent)| tab_title(tab, &self.model, &cwd_of) != *sent)
+                .any(|(tab, sent)| tab_title(tab, &self.model, &inputs) != *sent)
     }
 
     /// The folder the OS reports for terminal `t`.

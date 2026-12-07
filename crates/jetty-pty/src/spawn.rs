@@ -119,6 +119,10 @@ pub trait TerminalIo: Send + Sync {
     /// or the OS does not say. Cheap (a pidfd exit check plus one ioctl, no file read); does
     /// not block on the terminal.
     fn foreground_pid(&self) -> Option<u32>;
+    /// The pid of the process the terminal started (the shell, or the
+    /// launched program). Stored at spawn: no system call. The shell owns the
+    /// foreground when [`foreground_pid`](Self::foreground_pid) equals it.
+    fn shell_pid(&self) -> u32;
     /// The shell's current working folder as the OS reports it, for when the
     /// shell does not report it itself (OSC 7). `None` if unknown: the
     /// process has exited, the OS does not say, or the path is not UTF-8.

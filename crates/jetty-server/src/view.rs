@@ -1,13 +1,14 @@
 //! Conversions from the domain model to wire views.
 
 use jetty_core::{
-    Branch, Cwd, DEFAULT_TITLE, Model, NotifySource, Occasion, SessionRecord, Status, Tab,
-    TerminalContext, TerminalId, TerminalNotification, Urgency, Workspace,
+    ActivityEntry, AgentInfo, Branch, Cwd, DEFAULT_TITLE, EntryState, Model, NotifySource,
+    Occasion, SessionRecord, Status, Tab, TerminalContext, TerminalId, TerminalNotification,
+    Urgency, Workspace,
 };
 use jetty_protocol::{
-    BranchView, ContextView, LayoutView, MAX_ARG, MAX_STATUS_MSG, MAX_TITLE, NotificationView,
-    NotifySourceView, OccasionView, ScratchView, SessionView, StatusView, TabView, TerminalView,
-    UrgencyView, WorkspaceView,
+    ActivityEntryView, AgentView, BranchView, ContextView, EntryStateView, LayoutView, MAX_ARG,
+    MAX_STATUS_MSG, MAX_TITLE, NotificationView, NotifySourceView, OccasionView, ScratchView,
+    SessionView, StatusView, TabView, TerminalView, UrgencyView, WorkspaceView,
 };
 
 use crate::router::StatusBoard;
@@ -21,7 +22,7 @@ pub(crate) type CwdOf<'a> = &'a dyn Fn(TerminalId) -> Option<String>;
 pub(crate) struct ViewInputs<'a> {
     /// Folders the OS reports.
     pub(crate) cwd_of: CwdOf<'a>,
-    /// Terminal statuses.
+    /// Terminal statuses (and their status records' titles).
     pub(crate) status: &'a StatusBoard,
 }
 
@@ -91,7 +92,7 @@ pub(crate) fn context_view(ctx: &TerminalContext) -> Option<ContextView> {
 fn tab_view(tab: &Tab, model: &Model, inputs: &ViewInputs<'_>) -> TabView {
     let mut v = TabView::default();
     v.id = tab.id.into();
-    v.title = tab_title(tab, model, inputs.cwd_of);
+    v.title = tab_title(tab, model, inputs);
     v.layout = LayoutView::from(&tab.layout);
     v.focused = tab.focused.into();
     v.status = status_view(inputs.status.tab_status(tab));
@@ -99,12 +100,12 @@ fn tab_view(tab: &Tab, model: &Model, inputs: &ViewInputs<'_>) -> TabView {
 }
 
 /// Every terminal of `wk` (the scratch terminal last) with its context, if
-/// one is known, and its status.
+/// one is known, its status and its detected agent.
 fn terminal_views(wk: &Workspace, model: &Model, status: &StatusBoard) -> Vec<TerminalView> {
     wk.terminals()
         .into_iter()
         .map(|t| {
-            let mut v = status_terminal_view(t, status);
+            let mut v = status_terminal_view(t, model, status);
             v.context = model
                 .terminal(t)
                 .and_then(|i| i.context.as_ref())
@@ -114,8 +115,9 @@ fn terminal_views(wk: &Workspace, model: &Model, status: &StatusBoard) -> Vec<Te
         .collect()
 }
 
-/// One terminal's status part of its view: no context.
-fn status_terminal_view(t: TerminalId, status: &StatusBoard) -> TerminalView {
+/// One terminal's status part of its view (its status and detected agent):
+/// no context.
+fn status_terminal_view(t: TerminalId, model: &Model, status: &StatusBoard) -> TerminalView {
     let mut v = TerminalView::default();
     v.id = t.into();
     v.status = status_view(status.status(t));
@@ -123,13 +125,45 @@ fn status_terminal_view(t: TerminalId, status: &StatusBoard) -> TerminalView {
         let end = m.floor_char_boundary(MAX_STATUS_MSG);
         m[..end].to_owned()
     });
+    v.agent = model
+        .terminal(t)
+        .and_then(|i| i.detected.as_ref())
+        .map(agent_view);
+    v
+}
+
+/// A detected agent on the wire.
+fn agent_view(a: &AgentInfo) -> AgentView {
+    let mut v = AgentView::default();
+    a.adapter.as_str().clone_into(&mut v.adapter);
+    v.name.clone_from(&a.name);
+    v.title.clone_from(&a.title);
+    v.session_id = a.session.as_ref().map(|s| s.as_str().to_owned());
+    v
+}
+
+/// An activity entry on the wire (its output goes separately, on request).
+pub(crate) fn activity_entry_view(e: &ActivityEntry) -> ActivityEntryView {
+    let mut v = ActivityEntryView::default();
+    v.id = e.id.0;
+    v.command.clone_from(&e.command);
+    v.state = match e.state {
+        EntryState::Running => EntryStateView::Running,
+        EntryState::Passed => EntryStateView::Passed,
+        EntryState::Failed { exit } => EntryStateView::Failed { exit },
+        EntryState::Interrupted => EntryStateView::Interrupted,
+    };
+    v.started_unix_ms = e.started_unix_ms;
+    v.duration_ms = e.duration_ms;
+    v.output_bytes = u32::try_from(e.output.len()).unwrap_or(u32::MAX);
+    v.output_truncated = e.output_truncated;
     v
 }
 
 /// The statuses a workspace view shows: each tab's, then each terminal's
-/// (its view without the context, which is not a status).
-/// Compared with what a client was last sent, so a status change that shows
-/// nothing new sends no view.
+/// (its view with its detected agent, without the context, which is not a
+/// status). Compared with what a client was last sent, so a status change
+/// that shows nothing new sends no view.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct StatusParts {
     tabs: Vec<StatusView>,
@@ -155,7 +189,7 @@ impl StatusParts {
 }
 
 /// The statuses [`workspace_view`] would show for `wk` now.
-pub(crate) fn status_parts(wk: &Workspace, status: &StatusBoard) -> StatusParts {
+pub(crate) fn status_parts(wk: &Workspace, model: &Model, status: &StatusBoard) -> StatusParts {
     StatusParts {
         tabs: wk
             .tabs
@@ -165,7 +199,7 @@ pub(crate) fn status_parts(wk: &Workspace, status: &StatusBoard) -> StatusParts 
         terminals: wk
             .terminals()
             .into_iter()
-            .map(|t| status_terminal_view(t, status))
+            .map(|t| status_terminal_view(t, model, status))
             .collect(),
     }
 }
@@ -207,21 +241,30 @@ pub(crate) fn notification_view(t: TerminalId, n: &TerminalNotification) -> Noti
     v
 }
 
-/// A tab's title, first of: its custom title; its focused terminal's title
-/// from the program (OSC 0/2); the last part of that terminal's folder (as
-/// the shell reported it with OSC 7, else as the OS reports it now, else as
-/// last observed); `terminal`.
-pub(crate) fn tab_title(tab: &Tab, model: &Model, cwd_of: CwdOf<'_>) -> String {
+/// A tab's title, first of (D10): its custom title; its focused terminal's
+/// detected agent's own title, else that agent's name; the title of that
+/// terminal's root status record (OSC 7501); its title from the program
+/// (OSC 0/2); the last part of its folder (as the shell reported it with
+/// OSC 7, else as the OS reports it now, else as last observed); `terminal`.
+pub(crate) fn tab_title(tab: &Tab, model: &Model, inputs: &ViewInputs<'_>) -> String {
     if let Some(t) = &tab.custom_title {
         return t.clone();
     }
     let info = model.terminal(tab.focused);
+    if let Some(a) = info.and_then(|i| i.detected.as_ref()) {
+        let title = a.title.as_deref().filter(|t| !t.is_empty());
+        return title.unwrap_or(&a.name).to_owned();
+    }
+    if let Some(t) = inputs.status.title(tab.focused).filter(|t| !t.is_empty()) {
+        return t.to_owned();
+    }
     if let Some(t) = info
         .map(|i| i.title.as_str())
         .filter(|t| !t.is_empty() && *t != DEFAULT_TITLE)
     {
         return t.to_owned();
     }
+    let cwd_of = inputs.cwd_of;
     let cwd = match info.map(|i| &i.cwd) {
         Some(Cwd::Reported(p)) => Some(p.clone()),
         Some(Cwd::Observed(p)) => cwd_of(tab.focused).or_else(|| Some(p.clone())),
@@ -484,6 +527,70 @@ mod tests {
     }
 
     #[test]
+    fn agent_name_beats_program_title_but_not_custom() {
+        use jetty_core::{
+            AdapterId, AgentInfo, AgentSessionId, ReportState, StatusInput, StatusReport,
+        };
+        use jetty_protocol::AgentView;
+        use std::time::Duration;
+
+        let mut board = board();
+        let mut m = Model::new(Vec::new());
+        let (ws, _) = m.attach_window(WindowId::from(100), 0);
+        let t = active_terminal(&m, ws);
+        board.register(t, Duration::ZERO);
+        m.set_cwd(t, "/srv/proj".into());
+        let view = |m: &Model, board: &StatusBoard| {
+            let wk = m.workspace(ws).expect("workspace");
+            workspace_view(wk, m, &inputs(&|_| None, board))
+        };
+        assert_eq!(view(&m, &board).tabs[0].title, "proj");
+        m.set_title(t, "vim".into());
+        assert_eq!(view(&m, &board).tabs[0].title, "vim");
+        // A status record's root title beats the program title.
+        let report = StatusInput::Report(StatusReport {
+            state: ReportState::Working,
+            id: None,
+            kind: None,
+            progress: None,
+            app: Some("tool".into()),
+            title: Some("indexing".into()),
+            msg: None,
+        });
+        board.apply(t, report, Duration::ZERO);
+        assert_eq!(view(&m, &board).tabs[0].title, "indexing");
+        // The detected agent's name beats both, and its own title beats its name.
+        m.set_detected_agent(
+            t,
+            Some(AgentInfo {
+                adapter: AdapterId::claude_code(),
+                name: "Claude Code".into(),
+                title: None,
+                session: None,
+            }),
+        );
+        let v = view(&m, &board);
+        assert_eq!(v.tabs[0].title, "Claude Code");
+        let mut want = AgentView::default();
+        want.adapter = "claude-code".into();
+        want.name = "Claude Code".into();
+        assert_eq!(v.terminals[0].agent, Some(want.clone()));
+        m.set_agent_title(t, "fix the build".into());
+        m.set_agent_session(t, AgentSessionId::new("s-1").expect("id"));
+        let v = view(&m, &board);
+        assert_eq!(v.tabs[0].title, "fix the build");
+        want.title = Some("fix the build".into());
+        want.session_id = Some("s-1".into());
+        assert_eq!(v.terminals[0].agent, Some(want));
+        let wk = m.workspace(ws).expect("workspace");
+        assert_eq!(status_parts(wk, &m, &board), StatusParts::of(&v));
+        // A custom title beats everything.
+        let tab = wk.tabs[0].id;
+        m.rename_tab(ws, tab, Some("build".into()));
+        assert_eq!(view(&m, &board).tabs[0].title, "build");
+    }
+
+    #[test]
     fn view_carries_tab_and_terminal_status() {
         use jetty_core::{ReportState, StatusInput, StatusReport, StatusThresholds};
         use jetty_protocol::{MAX_STATUS_MSG, StatusView};
@@ -532,7 +639,7 @@ mod tests {
         assert!(msg.chars().all(|c| c == 'é'));
         assert_eq!(v.terminals[1].status, StatusView::Idle);
         assert_eq!(v.terminals[2].status, StatusView::Failed);
-        assert_eq!(status_parts(wk, &board), StatusParts::of(&v));
+        assert_eq!(status_parts(wk, &m, &board), StatusParts::of(&v));
     }
 
     #[test]

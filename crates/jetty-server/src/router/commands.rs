@@ -176,9 +176,14 @@ impl Router {
         self.apply(fx);
     }
 
-    /// Commands aimed at one terminal's PTY or emulator state.
+    /// Commands aimed at one terminal's PTY, emulator state or activity log,
+    /// and the answer to a consent request.
     fn terminal_command(&mut self, w: WindowId, msg: ClientMsg) {
         match msg {
+            ClientMsg::ActivityOutput { term, entry } => {
+                self.activity_output(w, term.into(), entry);
+            }
+            ClientMsg::Consent { adapter, choice } => self.consent(&adapter, choice),
             ClientMsg::Input { term, bytes } => {
                 let t = term.into();
                 let Some(h) = self.owned(w, t) else {
@@ -280,6 +285,9 @@ impl Router {
         let mut retitled = false;
         // Whether its status or status message changed.
         let mut restatused = false;
+        // Whether a program status report arrived (its app or title may
+        // have changed).
+        let mut reported = false;
         let now = self.since_start();
         for ev in events {
             match ev {
@@ -301,6 +309,7 @@ impl Router {
                 TermEvent::Shell(mark) => self.shell_mark(t, mark),
                 TermEvent::ProgramStatus(r) => {
                     restatused |= self.status.apply(t, StatusInput::Report(r), now);
+                    reported = true;
                 }
                 TermEvent::Bell => restatused |= self.status.apply(t, StatusInput::Bell, now),
                 TermEvent::Notification(n) => {
@@ -314,15 +323,17 @@ impl Router {
         if restatused {
             self.status_changed(&[t]);
         }
+        if reported {
+            self.sync_status_app(t);
+            // A status record's title names the tab.
+            retitled = true;
+        }
         // A tab shows its focused terminal's title, so only that terminal
         // can change the view, and only a changed title is sent (a pane
         // retitling itself in a loop must not flood the client with views).
         if retitled
-            && let Some((w, ws)) = self
-                .clients
-                .iter()
-                .find(|(_, c)| c.terms.contains(&t))
-                .map(|(w, c)| (*w, c.workspace))
+            && let Some(w) = self.holder_of(t)
+            && let Some(ws) = self.clients.get(&w).map(|c| c.workspace)
             && self.is_focused(ws, t)
             && self.titles_changed(w)
         {

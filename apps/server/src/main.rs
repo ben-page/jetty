@@ -31,8 +31,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use jetty_agents::{
-    AgentEvent, AgentHost, AgentSink, ClaudeCodeAdapter, ClaudeConfig, GenericAdapter,
-    reduce_hook_payload,
+    AgentHost, AgentService, ClaudeCodeAdapter, ClaudeConfig, GenericAdapter, reduce_hook_payload,
 };
 use jetty_config::StatusSettings;
 use jetty_context::{GitProvider, HostConfig, HostSpawner};
@@ -44,7 +43,9 @@ use jetty_platform::{
     peer_is_us, runtime_dir, socket_path_in, state_dir,
 };
 use jetty_pty::{PtySpawner, install_shell_integration};
-use jetty_server::{QueueBudget, ServerConfig, run_with_shutdown, shell_choice};
+use jetty_server::{
+    AgentEvents, NoAgents, QueueBudget, ServerConfig, run_with_shutdown, shell_choice,
+};
 
 const USAGE: &str = "usage: jetty-server [--foreground | hook]";
 /// How long a re-run waits for the reopened shell's first prompt.
@@ -140,31 +141,6 @@ fn send_hook(stdin: impl Read, terminal: u64, socket: &Path) -> Option<()> {
     (&stream).write_all(&line).ok()
 }
 
-/// Logs agent events at `debug` and drops them, until the router takes them
-/// (Task 9). Only the kind and terminal are logged: activity carries command
-/// output.
-struct LogSink;
-
-impl AgentSink for LogSink {
-    fn event(&self, ev: AgentEvent) {
-        let (kind, terminal) = match &ev {
-            AgentEvent::Detected { terminal, .. } => ("detected", Some(terminal)),
-            AgentEvent::Ended { terminal } => ("ended", Some(terminal)),
-            AgentEvent::Title { terminal, .. } => ("title", Some(terminal)),
-            AgentEvent::Session { terminal, .. } => ("session", Some(terminal)),
-            AgentEvent::Activity { terminal, .. } => ("activity", Some(terminal)),
-            AgentEvent::ActivityReset { terminal } => ("activity reset", Some(terminal)),
-            AgentEvent::ConsentNeeded { terminal, .. } => ("consent needed", Some(terminal)),
-            AgentEvent::Notice(_) => ("notice", None),
-        };
-        tracing::debug!(
-            kind,
-            terminal = terminal.map(|t| t.get()),
-            "agent event not routed yet"
-        );
-    }
-}
-
 /// Claude Code's config folder: `CLAUDE_CONFIG_DIR`, else `~/.claude`.
 fn claude_config_dir() -> Option<PathBuf> {
     let set = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
@@ -174,10 +150,16 @@ fn claude_config_dir() -> Option<PathBuf> {
 }
 
 /// Starts the agent host with the Claude Code and generic adapters, the
-/// consent store in `state`, and the hook socket in `runtime`. The caller
-/// keeps the handle for the server's lifetime. `None` (logged) if it cannot
-/// start: terminals then run without agent features.
-fn start_agents(runtime: &Path, state: &Path) -> Option<Arc<AgentHost>> {
+/// consent store in `state`, the hook socket in `runtime`, and `events` as
+/// its sink (bound to the router when the server starts). Returns the
+/// service and the hook socket's path for the terminals' environment; with
+/// no host (logged: terminals then run without agent features) the service
+/// does nothing and there is no hook socket.
+fn start_agents(
+    runtime: &Path,
+    state: &Path,
+    events: &AgentEvents,
+) -> (Arc<dyn AgentService>, Option<String>) {
     let mut adapters: Vec<Arc<dyn AgentAdapter>> = Vec::new();
     if let Some(config_dir) = claude_config_dir() {
         // The global hook runs this executable by absolute path (D12); a
@@ -192,14 +174,21 @@ fn start_agents(runtime: &Path, state: &Path) -> Option<Arc<AgentHost>> {
         })));
     }
     adapters.push(Arc::new(GenericAdapter::new()));
-    AgentHost::start(
+    let socket = runtime.join(HOOK_SOCKET);
+    match AgentHost::start(
         adapters,
         Box::new(JsonConsentStore::new(state)),
-        Some(runtime.join(HOOK_SOCKET)),
-        Arc::new(LogSink),
-    )
-    .inspect_err(|e| tracing::warn!(error = %e, "agent host not started; no agent features"))
-    .ok()
+        Some(socket.clone()),
+        Arc::new(events.clone()),
+    ) {
+        // A path that is not UTF-8 cannot be put in the environment as
+        // given: hooks then stay silent, the transcript feed still works.
+        Ok(host) => (host, socket.to_str().map(str::to_owned)),
+        Err(e) => {
+            tracing::warn!(error = %e, "agent host not started; no agent features");
+            (Arc::new(NoAgents), None)
+        }
+    }
 }
 
 /// Opens `path` for appending, creating it private to the user.
@@ -350,8 +339,10 @@ fn serve() -> anyhow::Result<()> {
         .ok();
     let state = state_dir();
     // After the lock and the main socket: a second server has exited by now,
-    // so it never takes the hook socket. Kept alive until `serve` returns.
-    let _agents = start_agents(&dir, &state);
+    // so it never takes the hook socket. The router holds the host; it stops
+    // when the last handle goes, after the router.
+    let agent_events = AgentEvents::default();
+    let (agents, hook_socket) = start_agents(&dir, &state, &agent_events);
     tracing::info!(shell = ?shell, pid = std::process::id(), "server starting");
     run_with_shutdown(
         listener,
@@ -371,6 +362,9 @@ fn serve() -> anyhow::Result<()> {
                 HostConfig::default(),
             )),
             status: status_thresholds(&settings.status),
+            agents,
+            agent_events,
+            hook_socket,
         },
         shutdown,
     )

@@ -6,8 +6,8 @@
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use jetty_core::{
-    CommandEvent, Effect, Launch, ShellMark, StatusInput, TerminalContext, TerminalId, WindowId,
-    WorkspaceId,
+    AdapterId, CommandEvent, Effect, Launch, ShellMark, StatusInput, TerminalContext, TerminalId,
+    WindowId, WorkspaceId,
 };
 use jetty_protocol::{LaunchCwd, LaunchPlace, LaunchSpec, ServerMsg};
 use jetty_pty::{PtyError, SpawnSpec, prepare_shell, wrap_in_shell};
@@ -117,12 +117,15 @@ impl Router {
         }
     }
 
-    /// The spec that starts `shell` for `launch`: the profile's environment
-    /// first, then the integration variables (and, with `inject`, the argv
-    /// or environment rewrite that loads the script), so a profile cannot
-    /// override them; `TERM`/`COLORTERM` come last, in the spawner.
+    /// The spec that starts `shell` for terminal `id`'s `launch`: the
+    /// profile's environment first, then the terminal's own variables
+    /// ([`terminal_env`](Self::terminal_env)) and the integration variables
+    /// (and, with `inject`, the argv or environment rewrite that loads the
+    /// script), so a profile cannot override them; `TERM`/`COLORTERM` come
+    /// last, in the spawner. A shell gets no agent launch plan.
     pub(super) fn shell_spec(
         &self,
+        id: TerminalId,
         shell: &[String],
         cwd: Option<&str>,
         launch: &Launch,
@@ -130,6 +133,7 @@ impl Router {
     ) -> SpawnSpec {
         let mut spec = self.base_spec(shell.to_vec(), cwd);
         spec.env.clone_from(&launch.env);
+        self.terminal_env(id, &mut spec.env);
         let inject = launch.shell_integration.unwrap_or(self.shell_integration);
         prepare_shell(
             &mut spec,
@@ -142,16 +146,24 @@ impl Router {
     }
 
     /// Starts `launch.command` for terminal `id`, through the user's shell
-    /// as a login shell (so its `PATH` applies), with the profile's
-    /// environment and no integration. Remembered for the quick-exit notice.
+    /// as a login shell (so its `PATH` applies), with no integration. The
+    /// command first gets the launch plan of the agent the launch names
+    /// ([`agent_launch`](Self::agent_launch)), before the wrap; the
+    /// environment is the profile's, then the plan's, then the terminal's own
+    /// variables. Remembered for the quick-exit notice.
     pub(super) fn spawn_command(
         &mut self,
         id: TerminalId,
         cwd: Option<&str>,
         launch: &Launch,
     ) -> Result<(), PtyError> {
-        let mut spec = self.base_spec(wrap_in_shell(&self.shell, &launch.command), cwd);
-        spec.env.clone_from(&launch.env);
+        let mut argv = launch.command.clone();
+        let mut env = launch.env.clone();
+        let adapter = launch.agent.as_deref().and_then(|a| AdapterId::new(a).ok());
+        self.agent_launch(id, adapter.as_ref(), &mut argv, &mut env);
+        self.terminal_env(id, &mut env);
+        let mut spec = self.base_spec(wrap_in_shell(&self.shell, &argv), cwd);
+        spec.env = env;
         let handle = self.spawn_with(id, spec)?;
         self.terms.insert(id, handle);
         let command = launch.command.join(" ");
@@ -208,6 +220,7 @@ impl Router {
     pub(super) fn terminal_ended(&mut self, t: TerminalId, code: Option<i32>) {
         self.pending_input.remove(&t);
         self.untrack_status(t);
+        self.agent_terminal_gone(t);
         let Some((at, label)) = self.started.remove(&t) else {
             return;
         };
@@ -232,9 +245,8 @@ impl Router {
     /// why.
     fn keep_workspace_open(&mut self, t: TerminalId) {
         let Some(ws) = self
-            .clients
-            .values()
-            .find(|c| c.terms.contains(&t))
+            .holder_of(t)
+            .and_then(|w| self.clients.get(&w))
             .map(|c| c.workspace)
             .filter(|ws| {
                 self.model.workspace(*ws).is_some_and(|wk| {
@@ -259,6 +271,7 @@ impl Router {
     pub(super) fn forget_terminal(&mut self, t: TerminalId) {
         self.pending_input.remove(&t);
         self.untrack_status(t);
+        self.agent_terminal_gone(t);
         self.started.remove(&t);
     }
 
@@ -266,12 +279,7 @@ impl Router {
     /// (each window is its own client process), through
     /// [`send`](Self::send) so a client over its queue budget is dropped.
     pub(super) fn notify_holder(&mut self, t: TerminalId, text: String) {
-        let holder = self
-            .clients
-            .iter()
-            .find(|(_, c)| c.terms.contains(&t))
-            .map(|(w, _)| *w);
-        if let Some(w) = holder {
+        if let Some(w) = self.holder_of(t) {
             self.send(w, ServerMsg::Notice { text });
         }
     }

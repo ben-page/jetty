@@ -1867,6 +1867,7 @@ name = "jetty-server"
 version = "0.1.0"
 dependencies = [
  "crossbeam-channel",
+ "jetty-agents",
  "jetty-core",
  "jetty-persist",
  "jetty-platform",

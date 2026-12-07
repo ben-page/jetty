@@ -150,6 +150,16 @@ impl StatusBoard {
         loudest(tab.layout.terminals().into_iter().map(|t| self.status(t)))
     }
 
+    /// `t`'s status app (`StatusEngine::app`), if a record names one.
+    pub(crate) fn app(&self, t: TerminalId) -> Option<&str> {
+        self.slots.get(&t).and_then(|s| s.engine.app())
+    }
+
+    /// `t`'s root status record's title (`StatusEngine::title`), if any.
+    pub(crate) fn title(&self, t: TerminalId) -> Option<&str> {
+        self.slots.get(&t).and_then(|s| s.engine.title())
+    }
+
     /// Whether the shell owned `t`'s foreground at the last poll; `None`
     /// before the first sample.
     pub(crate) fn foreground_is_shell(&self, t: TerminalId) -> Option<bool> {
@@ -238,20 +248,24 @@ impl Router {
     }
 
     /// Every poll: samples the output counter and the foreground process of
-    /// every live terminal, attached or not (one ioctl each, shared with the
-    /// busy flags of `poll_busy`), and lets due timers fire.
+    /// every live terminal, attached or not (one `foreground_pid` ioctl
+    /// each, shared with the busy flags of `poll_busy` and the agent host's
+    /// foreground reports; the shell owns the foreground when that pid is
+    /// its own), reports status app changes to the agent host, and lets due
+    /// timers fire.
     pub(super) fn poll_status(&mut self) {
         let now = self.since_start();
-        let mut changed: Vec<TerminalId> = self
-            .terms
-            .iter()
-            .filter_map(|(t, h)| {
-                let shell = h.foreground_is_shell();
-                self.status
-                    .sample(*t, &self.activity, shell, now)
-                    .then_some(*t)
-            })
-            .collect();
+        let mut changed: Vec<TerminalId> = Vec::new();
+        for (t, h) in &self.terms {
+            let pid = h.foreground_pid();
+            let shell = pid.is_some_and(|p| p == h.shell_pid());
+            if self.status.sample(*t, &self.activity, shell, now) {
+                changed.push(*t);
+            }
+            self.agents.foreground(*t, pid);
+            // The shell's return drops a program's working records.
+            self.agents.status_app(*t, self.status.app(*t));
+        }
         for t in self.status.tick_all(now) {
             if !changed.contains(&t) {
                 changed.push(t);
@@ -287,12 +301,7 @@ impl Router {
         let changed = self
             .status
             .apply(t, StatusInput::Notification(n.status_text()), now);
-        let holder = self
-            .clients
-            .iter()
-            .find(|(_, c)| c.terms.contains(&t))
-            .map(|(w, _)| *w);
-        if let Some(w) = holder
+        if let Some(w) = self.holder_of(t)
             && self.status.allow_notification(t, now)
         {
             self.send(w, ServerMsg::TerminalNotification(notification_view(t, n)));
@@ -313,7 +322,7 @@ impl Router {
             .filter(|c| {
                 self.model
                     .workspace(c.workspace)
-                    .is_some_and(|wk| status_parts(wk, &self.status) != c.sent_status)
+                    .is_some_and(|wk| status_parts(wk, &self.model, &self.status) != c.sent_status)
             })
             .map(|c| c.workspace)
             .collect();
