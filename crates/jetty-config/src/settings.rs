@@ -99,14 +99,57 @@ pub struct FontSettings {
     pub family: Option<String>,
     /// Size in pixels (4.0..=200.0). Default 14.0.
     pub size_px: f32,
+    /// Families tried in order for a cell the primary family cannot draw, before the
+    /// platform's own fallback. At most [`MAX_FONT_FALLBACKS`] names, each 1 to
+    /// [`MAX_FONT_FALLBACK_BYTES`] bytes with no NUL. A family that is not installed is
+    /// skipped. Default empty.
+    pub fallbacks: Vec<String>,
 }
+
+/// Most entries in [`FontSettings::fallbacks`].
+pub const MAX_FONT_FALLBACKS: usize = 16;
+/// Longest [`FontSettings::fallbacks`] entry, in bytes.
+pub const MAX_FONT_FALLBACK_BYTES: usize = 128;
 
 impl Default for FontSettings {
     fn default() -> Self {
         Self {
             family: None,
             size_px: 14.0,
+            fallbacks: Vec::new(),
         }
+    }
+}
+
+impl FontSettings {
+    /// Checks the size range and the fallback list limits.
+    fn validate(&self) -> Result<(), String> {
+        if !(4.0..=200.0).contains(&self.size_px) {
+            return Err(format!(
+                "font.size_px {} is out of range 4.0..=200.0",
+                self.size_px
+            ));
+        }
+        if self.fallbacks.len() > MAX_FONT_FALLBACKS {
+            return Err(format!(
+                "font.fallbacks has {} entries; at most {MAX_FONT_FALLBACKS} are allowed",
+                self.fallbacks.len()
+            ));
+        }
+        for (i, name) in self.fallbacks.iter().enumerate() {
+            if name.is_empty() {
+                return Err(format!("font.fallbacks[{i}] is empty"));
+            }
+            if name.len() > MAX_FONT_FALLBACK_BYTES {
+                return Err(format!(
+                    "font.fallbacks[{i}] is longer than {MAX_FONT_FALLBACK_BYTES} bytes"
+                ));
+            }
+            if name.contains('\0') {
+                return Err(format!("font.fallbacks[{i}] contains a NUL"));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -340,12 +383,7 @@ const MAX_SCROLLBACK: usize = 1_000_000;
 impl Settings {
     /// Checks value ranges and that the key bindings resolve.
     fn validate(&self) -> Result<(), String> {
-        if !(4.0..=200.0).contains(&self.font.size_px) {
-            return Err(format!(
-                "font.size_px {} is out of range 4.0..=200.0",
-                self.font.size_px
-            ));
-        }
+        self.font.validate()?;
         if self.scrollback_lines > MAX_SCROLLBACK {
             return Err(format!(
                 "scrollback_lines {} exceeds the maximum of {MAX_SCROLLBACK}",
@@ -760,6 +798,55 @@ mod tests {
         assert!(!load(&p).unwrap().menus.alt_tap);
         let p = write(&dir, "[menus]\nalt_tapp = false\n");
         assert!(load(&p).is_err(), "an unknown key is rejected");
+    }
+
+    #[test]
+    fn font_fallbacks_parse_and_validate() {
+        assert_eq!(Settings::default().font.fallbacks, Vec::<String>::new());
+        let dir = tempfile::tempdir().unwrap();
+        let p = write(
+            &dir,
+            "[font]\nfallbacks = [\"Noto Sans Mono CJK SC\", \"Symbols Nerd Font\"]\n",
+        );
+        let s = load(&p).unwrap();
+        assert_eq!(
+            s.font.fallbacks,
+            vec!["Noto Sans Mono CJK SC", "Symbols Nerd Font"]
+        );
+        // The limits themselves are accepted.
+        let names =
+            vec![format!("\"{}\"", "a".repeat(MAX_FONT_FALLBACK_BYTES)); MAX_FONT_FALLBACKS];
+        let p = write(
+            &dir,
+            &format!("[font]\nfallbacks = [{}]\n", names.join(", ")),
+        );
+        assert_eq!(load(&p).unwrap().font.fallbacks.len(), MAX_FONT_FALLBACKS);
+    }
+
+    #[test]
+    fn too_many_fallbacks_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let seventeen = vec!["\"DejaVu Sans Mono\""; 17].join(", ");
+        for (text, needle) in [
+            (format!("[font]\nfallbacks = [{seventeen}]\n"), "at most 16"),
+            ("[font]\nfallbacks = [\"\"]\n".to_owned(), "empty"),
+            (
+                "[font]\nfallbacks = [\"Mono\\u0000Bold\"]\n".to_owned(),
+                "NUL",
+            ),
+            (
+                format!("[font]\nfallbacks = [\"{}\"]\n", "a".repeat(129)),
+                "128 bytes",
+            ),
+        ] {
+            let p = write(&dir, &text);
+            match load(&p) {
+                Err(ConfigError::Invalid { message, .. }) => {
+                    assert!(message.contains(needle), "{message:?} lacks {needle:?}");
+                }
+                other => panic!("should reject {text:?}, got {other:?}"),
+            }
+        }
     }
 
     #[test]

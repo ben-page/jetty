@@ -12,6 +12,7 @@
 //! is simply not drawn.
 
 use crate::emoji::wants_emoji_font;
+use crate::fallback;
 use cosmic_text::{
     Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Style, SwashCache, SwashContent, Weight,
 };
@@ -268,6 +269,13 @@ pub struct Atlas {
     swash: SwashCache,
     scratch: Buffer,
     family: Option<String>,
+    /// The family name the primary font resolved to (see [`fallback::resolve_primary`]); set
+    /// by `measure`, so once per font change.
+    primary: Option<String>,
+    /// The configured fallback list, as last set.
+    fallbacks: Vec<String>,
+    /// The installed entries of `fallbacks`, in order; missing families are skipped here.
+    usable_fallbacks: Vec<String>,
     emoji: String,
     px: f32,
     /// Cell metrics for the current font and scale.
@@ -278,6 +286,8 @@ pub struct Atlas {
     epoch: u64,
     tmp: Vec<u8>,
     rasterized: u32,
+    #[cfg(test)]
+    fallback_trials: u32,
 }
 
 impl Atlas {
@@ -292,6 +302,9 @@ impl Atlas {
             swash: SwashCache::new(),
             scratch,
             family: font.family.clone(),
+            primary: None,
+            fallbacks: font.fallbacks.clone(),
+            usable_fallbacks: Vec::new(),
             emoji: emoji.to_owned(),
             px,
             metrics: CellMetrics {
@@ -306,17 +319,46 @@ impl Atlas {
             epoch: 0,
             tmp: Vec::new(),
             rasterized: 0,
+            #[cfg(test)]
+            fallback_trials: 0,
         };
+        a.resolve_fallbacks();
         a.measure();
         a
     }
 
-    /// Switches font/scale: drops cached glyphs, re-measures, bumps the epoch.
+    /// Switches font/scale and the fallback list: drops cached glyphs, re-measures, bumps the
+    /// epoch.
     pub fn set_font(&mut self, font: &FontSettings, scale: f32) {
         self.family.clone_from(&font.family);
         self.px = (font.size_px * scale).max(1.0);
+        if self.fallbacks != font.fallbacks {
+            self.fallbacks.clone_from(&font.fallbacks);
+            self.resolve_fallbacks();
+        }
         self.clear();
         self.measure();
+    }
+
+    /// Switches the fallback families (tried in order for text the primary family cannot
+    /// draw): a different list drops cached glyphs and bumps the epoch; the same list changes
+    /// nothing. Families that are not installed are skipped.
+    pub fn set_fallbacks(&mut self, families: &[String]) {
+        if self.fallbacks != families {
+            self.fallbacks = families.to_vec();
+            self.resolve_fallbacks();
+            self.clear();
+        }
+    }
+
+    fn resolve_fallbacks(&mut self) {
+        let db = self.fonts.db();
+        self.usable_fallbacks = self
+            .fallbacks
+            .iter()
+            .filter(|f| fallback::is_installed(db, f))
+            .cloned()
+            .collect();
     }
 
     /// Switches the emoji font: a different name drops cached glyphs and bumps the epoch; the
@@ -333,6 +375,19 @@ impl Atlas {
     #[must_use]
     pub fn epoch(&self) -> u64 {
         self.epoch
+    }
+
+    /// The fallback family a cache miss for regular `text` is shaped with; `None` when the
+    /// primary shaping stands (the primary family, or cosmic-text's own fallback).
+    #[cfg(test)]
+    fn family_used(&mut self, text: &str) -> Option<String> {
+        self.family_used_styled(text, false, false)
+    }
+
+    #[cfg(test)]
+    fn family_used_styled(&mut self, text: &str, bold: bool, italic: bool) -> Option<String> {
+        let i = self.shape_cell(truncate_cell_text(text), bold, italic)?;
+        Some(self.usable_fallbacks[i].clone())
     }
 
     #[cfg(test)]
@@ -362,6 +417,8 @@ impl Atlas {
         self.scratch
             .set_text("M", &Attrs::new().family(family), Shaping::Advanced, None);
         self.scratch.shape_until_scroll(&mut self.fonts, false);
+        let db = self.fonts.db();
+        self.primary = fallback::resolve_primary(db, db.family_name(&family), &self.scratch);
         let (mut w, mut baseline) = ((self.px * 0.6).ceil(), self.px);
         if let Some(run) = self.scratch.layout_runs().next() {
             baseline = run.line_y;
@@ -404,23 +461,59 @@ impl Atlas {
         }
     }
 
-    fn rasterize(&mut self, text: &str, bold: bool, italic: bool) -> Slot {
-        if text.chars().all(|c| c.is_whitespace() || c == '\0') {
-            return Slot::Blank;
-        }
-        let family = if wants_emoji_font(text) {
+    /// Shapes `text` into the scratch buffer (runs on cache misses only).
+    ///
+    /// Emoji use the emoji font. Other text is shaped with the primary family; if any glyph
+    /// came from another family, each installed fallback is tried in order and the first that
+    /// draws every glyph itself wins (its index is returned). If none does, the primary shaping
+    /// (with cosmic-text's own fallback) stands.
+    fn shape_cell(&mut self, text: &str, bold: bool, italic: bool) -> Option<usize> {
+        let attrs = Attrs::new()
+            .weight(if bold { Weight::BOLD } else { Weight::NORMAL })
+            .style(if italic { Style::Italic } else { Style::Normal });
+        let emoji = wants_emoji_font(text);
+        let primary = if emoji {
             Family::Name(&self.emoji)
         } else {
             self.family
                 .as_deref()
                 .map_or(Family::Monospace, Family::Name)
         };
-        let attrs = Attrs::new()
-            .family(family)
-            .weight(if bold { Weight::BOLD } else { Weight::NORMAL })
-            .style(if italic { Style::Italic } else { Style::Normal });
-        self.scratch.set_text(text, &attrs, Shaping::Advanced, None);
-        self.scratch.shape_until_scroll(&mut self.fonts, false);
+        let shape = |scratch: &mut Buffer, fonts: &mut FontSystem, family: Family<'_>| {
+            scratch.set_text(text, &attrs.clone().family(family), Shaping::Advanced, None);
+            scratch.shape_until_scroll(fonts, false);
+        };
+        shape(&mut self.scratch, &mut self.fonts, primary);
+        if emoji || self.usable_fallbacks.is_empty() {
+            return None;
+        }
+        let db = self.fonts.db();
+        if self
+            .primary
+            .as_deref()
+            .is_some_and(|p| fallback::all_from(db, &self.scratch, p))
+        {
+            return None;
+        }
+        for (i, name) in self.usable_fallbacks.iter().enumerate() {
+            #[cfg(test)]
+            {
+                self.fallback_trials += 1;
+            }
+            shape(&mut self.scratch, &mut self.fonts, Family::Name(name));
+            if fallback::all_from(self.fonts.db(), &self.scratch, name) {
+                return Some(i);
+            }
+        }
+        shape(&mut self.scratch, &mut self.fonts, primary);
+        None
+    }
+
+    fn rasterize(&mut self, text: &str, bold: bool, italic: bool) -> Slot {
+        if text.chars().all(|c| c.is_whitespace() || c == '\0') {
+            return Slot::Blank;
+        }
+        self.shape_cell(text, bold, italic);
 
         let mut parts: Vec<Part> = Vec::new();
         for run in self.scratch.layout_runs() {
@@ -586,6 +679,117 @@ mod tests {
         atlas.set_emoji_font("Noto Color Emoji");
         assert_eq!(atlas.cache_len(), len);
         assert_eq!(atlas.epoch(), before);
+    }
+
+    /// An atlas with primary `DejaVu Sans Mono` and `fallbacks`, or `None` (with the reason
+    /// printed) when a family the test needs is not installed: these tests use the system
+    /// fonts, like every other `Atlas` test.
+    fn atlas_with(fallbacks: &[&str], needs: &[&str]) -> Option<Atlas> {
+        let mut font = FontSettings::default();
+        font.family = Some("DejaVu Sans Mono".to_owned());
+        font.fallbacks = fallbacks.iter().map(|&f| f.to_owned()).collect();
+        let atlas = Atlas::new(&font, "Noto Color Emoji", 1.0);
+        for family in ["DejaVu Sans Mono"].iter().chain(needs) {
+            let installed = atlas
+                .fonts
+                .db()
+                .faces()
+                .any(|f| f.families.iter().any(|(n, _)| n == family));
+            if !installed {
+                eprintln!("skipped: font family {family:?} is not installed");
+                return None;
+            }
+        }
+        Some(atlas)
+    }
+
+    #[test]
+    fn fallback_family_draws_a_char_the_primary_lacks() {
+        let cjk = "Noto Sans Mono CJK SC";
+        let Some(mut atlas) = atlas_with(&[cjk], &[cjk]) else {
+            return;
+        };
+        assert_eq!(atlas.family_used("中").as_deref(), Some(cjk));
+        assert!(atlas.glyph("中", false, false).is_some());
+        assert_eq!(atlas.family_used("a"), None, "the primary draws Latin");
+
+        let before = atlas.epoch();
+        atlas.set_fallbacks(&[cjk.to_owned()]);
+        assert_eq!(atlas.epoch(), before, "the same list changes nothing");
+        assert!(atlas.cache_len() > 0);
+        atlas.set_fallbacks(&[]);
+        assert_eq!(atlas.epoch(), before + 1, "a new list bumps the epoch");
+        assert_eq!(atlas.cache_len(), 0, "and drops cached glyphs");
+        assert_eq!(atlas.family_used("中"), None);
+    }
+
+    #[test]
+    fn fallbacks_are_tried_in_order_and_missing_ones_skipped() {
+        let (jp, sc) = ("Noto Sans CJK JP", "Noto Sans Mono CJK SC");
+        let Some(mut atlas) = atlas_with(&["No Such Family 7f3a", jp, sc], &[jp, sc]) else {
+            return;
+        };
+        assert_eq!(atlas.family_used("中").as_deref(), Some(jp));
+        atlas.set_fallbacks(&[sc.to_owned(), jp.to_owned()]);
+        assert_eq!(atlas.family_used("中").as_deref(), Some(sc));
+    }
+
+    #[test]
+    fn bold_and_italic_primary_faces_do_not_fall_back() {
+        let cjk = "Noto Sans Mono CJK SC";
+        let Some(mut atlas) = atlas_with(&[cjk], &[cjk]) else {
+            return;
+        };
+        for (bold, italic) in [(true, false), (false, true), (true, true)] {
+            assert_eq!(
+                atlas.family_used_styled("a", bold, italic),
+                None,
+                "bold {bold} italic {italic} Latin comes from DejaVu Sans Mono's own faces"
+            );
+        }
+        assert_eq!(
+            atlas.family_used_styled("中", true, false).as_deref(),
+            Some(cjk)
+        );
+    }
+
+    #[test]
+    fn cache_hits_never_reach_the_fallback_logic() {
+        let cjk = "Noto Sans Mono CJK SC";
+        let Some(mut atlas) = atlas_with(&[cjk], &[cjk]) else {
+            return;
+        };
+        atlas.glyph("中", false, false);
+        let trials = atlas.fallback_trials;
+        assert!(trials > 0, "the miss consulted the fallbacks");
+        for _ in 0..10 {
+            atlas.glyph("中", false, false);
+        }
+        assert_eq!(atlas.fallback_trials, trials, "hits never shape again");
+    }
+
+    #[test]
+    fn emoji_keep_the_emoji_font() {
+        let cjk = "Noto Sans Mono CJK SC";
+        let Some(mut atlas) = atlas_with(&[cjk], &[cjk]) else {
+            return;
+        };
+        assert_eq!(atlas.family_used("😀"), None);
+        assert_eq!(atlas.fallback_trials, 0, "emoji never try the fallbacks");
+    }
+
+    #[test]
+    fn set_font_applies_the_fallback_list() {
+        let cjk = "Noto Sans Mono CJK SC";
+        let Some(mut atlas) = atlas_with(&[], &[cjk]) else {
+            return;
+        };
+        assert_eq!(atlas.family_used("中"), None);
+        let mut font = FontSettings::default();
+        font.family = Some("DejaVu Sans Mono".to_owned());
+        font.fallbacks = vec![cjk.to_owned()];
+        atlas.set_font(&font, 1.0);
+        assert_eq!(atlas.family_used("中").as_deref(), Some(cjk));
     }
 
     #[test]

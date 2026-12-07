@@ -20,8 +20,9 @@ pub use profiles::{
 };
 pub use schemes::{SCHEME_NAMES, scheme};
 pub use settings::{
-    ColorScheme, ConfigError, FontSettings, KeyOverrides, MenuSettings, Rgb, Settings,
-    ShellIntegrationSettings, TabSettings, TabStyle, load,
+    ColorScheme, ConfigError, FontSettings, KeyOverrides, MAX_FONT_FALLBACK_BYTES,
+    MAX_FONT_FALLBACKS, MenuSettings, Rgb, Settings, ShellIntegrationSettings, TabSettings,
+    TabStyle, load,
 };
 pub use watch::{Watcher, watch};
 pub use write::{SettingChange, write_setting};

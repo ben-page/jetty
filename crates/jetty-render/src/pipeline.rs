@@ -229,8 +229,8 @@ impl RenderShared {
         self.color_epoch += 1;
     }
 
-    /// Applies a new font/scale (also use on pixels-per-point changes); the cell size may change,
-    /// so re-query [`cell_size`](Self::cell_size) and resize terminals.
+    /// Applies a new font/scale and fallback list (also use on pixels-per-point changes); the
+    /// cell size may change, so re-query [`cell_size`](Self::cell_size) and resize terminals.
     pub fn set_font(&mut self, f: &FontSettings, scale: f32) {
         self.atlas.set_font(f, scale);
     }
@@ -238,6 +238,13 @@ impl RenderShared {
     /// Applies a new emoji font; all grids rebuild on their next `prepare` when the name changed.
     pub fn set_emoji_font(&mut self, emoji: &str) {
         self.atlas.set_emoji_font(emoji);
+    }
+
+    /// Applies a new font fallback list alone (the cell size does not change); all grids
+    /// rebuild on their next `prepare` when the list changed. [`set_font`](Self::set_font) also
+    /// applies [`FontSettings::fallbacks`].
+    pub fn set_fallbacks(&mut self, families: &[String]) {
+        self.atlas.set_fallbacks(families);
     }
 
     /// Changes when anything cached in instances became invalid.

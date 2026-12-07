@@ -572,6 +572,7 @@ impl ClientApp {
                     if new.colors != self.settings.colors {
                         self.render_changes.colors = true;
                     }
+                    // Family, size or fallbacks: `set_font` applies all three.
                     if new.font != self.settings.font {
                         self.font_px = new.font.size_px;
                         self.render_changes.font = true;
