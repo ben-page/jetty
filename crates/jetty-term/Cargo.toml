@@ -11,6 +11,7 @@ jetty-core.workspace = true
 jetty-protocol.workspace = true
 alacritty_terminal.workspace = true
 memchr.workspace = true
+base64.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true

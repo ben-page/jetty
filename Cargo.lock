@@ -1888,6 +1888,7 @@ name = "jetty-term"
 version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
+ "base64",
  "criterion",
  "insta",
  "jetty-core",

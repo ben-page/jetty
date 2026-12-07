@@ -9,7 +9,9 @@
 mod encode;
 mod lines;
 mod modes;
+mod notify;
 mod osc;
+mod program_status;
 mod term;
 
 #[cfg(test)]

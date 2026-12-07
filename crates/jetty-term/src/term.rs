@@ -8,13 +8,14 @@ use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::{Config, LineDamageBounds, Term, TermDamage, TermMode};
 use alacritty_terminal::vte::ansi::{CursorStyle, Processor};
-use jetty_core::ShellMark;
+use jetty_core::{ShellMark, StatusReport, TerminalNotification};
 use jetty_protocol::{CursorView, Modes, MouseEvent};
 
 use crate::encode::RawRows;
 use crate::lines::{LineBase, LineTracker};
 use crate::modes::{UNSET_SHAPE, modes_of, mouse_report, shape_of};
 use crate::osc::{OscEvent, OscScanner, sanitize_title};
+use crate::program_status::CAPABILITY_REPLY;
 
 /// Something the terminal wants the server to act on, produced by [`TermState::feed`].
 ///
@@ -36,6 +37,10 @@ pub enum TermEvent {
     Bell,
     /// OSC 133/633 shell mark (prompt, command start/end, command line).
     Shell(ShellMark),
+    /// OSC 7501 program status report (validated).
+    ProgramStatus(StatusReport),
+    /// A complete OSC 9, 99 or 777 notification; one event per notification.
+    Notification(TerminalNotification),
 }
 
 /// How much of the viewport changed since the last [`TermState::take_damage`].
@@ -68,6 +73,10 @@ pub struct TermState {
     osc: OscScanner,
     events: Arc<Mutex<Vec<Event>>>,
     scratch: Vec<Event>,
+    /// Scanner events of the current `feed`, emitted after alacritty's; reused across feeds.
+    osc_events: Vec<TermEvent>,
+    /// End offsets of the OSC 7501 capability queries in the current `feed`; reused.
+    query_ends: Vec<usize>,
     /// Something may have changed since the last `take_damage`.
     dirty: bool,
     /// The next damage report must be full (resize, viewport scroll).
@@ -128,6 +137,8 @@ impl TermState {
             osc: OscScanner::new(),
             events,
             scratch: Vec::new(),
+            osc_events: Vec::new(),
+            query_ends: Vec::new(),
             dirty: true,
             full: true,
             lines,
@@ -135,7 +146,44 @@ impl TermState {
     }
 
     /// Parses `bytes` from the PTY and appends resulting [`TermEvent`]s to `events`.
+    ///
+    /// Query replies ([`TermEvent::PtyWrite`]) come in the byte order of their queries: the OSC
+    /// 7501 capability reply must reach the program before the reply to a later `CSI c` (a
+    /// program that sees the DA reply first decides the protocol is unsupported). So the
+    /// scanner runs first, and when it found a capability query the parser advances in segments
+    /// split just past each query, with the query's reply pushed between them. Other scanner
+    /// events follow alacritty's, as before.
     pub fn feed(&mut self, bytes: &[u8], events: &mut Vec<TermEvent>) {
+        let osc_events = &mut self.osc_events;
+        let query_ends = &mut self.query_ends;
+        self.osc.scan(bytes, |ev| match ev {
+            OscEvent::StatusQuery { end } => query_ends.push(end),
+            OscEvent::Cwd(cwd) => osc_events.push(TermEvent::Cwd(cwd)),
+            OscEvent::Shell(mark) => osc_events.push(TermEvent::Shell(mark)),
+            OscEvent::Status(report) => osc_events.push(TermEvent::ProgramStatus(report)),
+            OscEvent::Notification(n) => osc_events.push(TermEvent::Notification(n)),
+        });
+        if self.query_ends.is_empty() {
+            self.advance(bytes, events);
+        } else {
+            let mut ends = std::mem::take(&mut self.query_ends);
+            let mut start = 0;
+            for &end in &ends {
+                self.advance(&bytes[start..end], events);
+                events.push(TermEvent::PtyWrite(CAPABILITY_REPLY.to_vec()));
+                start = end;
+            }
+            if start < bytes.len() {
+                self.advance(&bytes[start..], events);
+            }
+            ends.clear();
+            self.query_ends = ends;
+        }
+        events.append(&mut self.osc_events);
+    }
+
+    /// Runs `bytes` through the parser and appends alacritty's events to `events`.
+    fn advance(&mut self, bytes: &[u8], events: &mut Vec<TermEvent>) {
         self.parser.advance(&mut self.term, bytes);
         self.lines.after_parse(&mut self.term);
         self.dirty = true;
@@ -151,12 +199,6 @@ impl TermState {
                 _ => {}
             }
         }
-        self.osc.scan(bytes, |ev| {
-            events.push(match ev {
-                OscEvent::Cwd(cwd) => TermEvent::Cwd(cwd),
-                OscEvent::Shell(mark) => TermEvent::Shell(mark),
-            });
-        });
     }
 
     /// When a synchronized update (mode 2026) started by the program must be given up, if one is
