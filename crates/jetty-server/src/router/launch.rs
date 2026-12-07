@@ -212,7 +212,8 @@ impl Router {
     }
 
     /// Terminal `t` ended with `code`: a launched command that failed right
-    /// after starting is reported to the window holding it; any pending
+    /// after starting is reported to the window holding it, which keeps a
+    /// shell if `t` was its workspace's last tab terminal; any pending
     /// re-run is dropped. Call before the model forgets `t`.
     pub(super) fn terminal_ended(&mut self, t: TerminalId, code: Option<i32>) {
         self.pending_input.remove(&t);
@@ -231,6 +232,35 @@ impl Router {
              Check its command in config.toml."
         );
         self.notify_holder(t, text);
+        self.keep_workspace_open(t);
+    }
+
+    /// When `t` is the only terminal left in the tabs of the workspace a
+    /// window shows, opens a shell tab in `t`'s folder first, so ending `t`
+    /// does not retire the workspace and close the window that was just told
+    /// why.
+    fn keep_workspace_open(&mut self, t: TerminalId) {
+        let Some(ws) = self
+            .clients
+            .values()
+            .find(|c| c.terms.contains(&t))
+            .map(|c| c.workspace)
+            .filter(|ws| {
+                self.model.workspace(*ws).is_some_and(|wk| {
+                    wk.tabs
+                        .iter()
+                        .flat_map(|tab| tab.layout.terminals())
+                        .eq([t])
+                })
+            })
+        else {
+            return;
+        };
+        // Its folder as the shell reported it, else as last observed (the
+        // process has ended, so the OS has none to report now).
+        let cwd = self.known_cwd(t);
+        let fx = self.model.new_tab(ws, cwd);
+        self.apply(fx);
     }
 
     /// Terminal `t` is being closed on purpose: nothing about it is

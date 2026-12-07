@@ -352,3 +352,26 @@ fn new_window_attach_uses_the_profile_path_cwd() {
     let ws = second.wait_workspace(|w| !w.tabs.is_empty());
     second.wait_screen(active_terms(&ws)[0], &path);
 }
+
+#[test]
+fn a_broken_first_tab_profile_leaves_its_window_open_with_a_shell() {
+    let (_home, server) = server_with_home(|_| {});
+    let (_first, _) = attach(&server);
+    let mut c = server.connect_with(ClientOptions {
+        attach: AttachTo::NewWorkspace { cwd_from: None },
+        launch: Some(spec(&["/nonexistent/prog"], &[], LaunchCwd::Default)),
+        ..ClientOptions::default()
+    });
+    // The attach's first view holds the failing terminal.
+    let ws = c.wait_workspace(|w| !w.tabs.is_empty());
+    let failed = active_terms(&ws)[0];
+    c.wait_until("a notice", |c| !c.notices.is_empty());
+    let notice = c.notices[0].clone();
+    assert!(notice.contains("/nonexistent/prog"), "{notice}");
+    assert!(notice.contains("exited with status"), "{notice}");
+    let ws = c.wait_workspace(|w| w.tabs.len() == 1 && !leaves(&w.tabs[0]).contains(&failed));
+    let t = active_terms(&ws)[0];
+    c.type_str(t, "echo ALIVE-$((1+1))\n");
+    c.wait_screen(t, "ALIVE-2");
+    assert!(!c.window_closed, "the window was closed");
+}
