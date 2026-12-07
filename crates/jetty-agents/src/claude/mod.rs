@@ -66,6 +66,17 @@ pub fn encode_project_dir(cwd: &str) -> Option<String> {
 /// Longest `projects/` folder name Claude keeps as is.
 const MAX_PROJECT_DIR: usize = 200;
 
+/// Whether a session id is safe to use as a file stem and a command-line value: non-empty,
+/// only `[A-Za-z0-9_-]`, not starting with `-`. Claude's ids are UUIDs; anything else is refused
+/// before a path or an argument is built from it.
+pub(crate) fn is_safe_session_id(id: &str) -> bool {
+    !id.is_empty()
+        && !id.starts_with('-')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
 /// Whether `p` looks like a running claude.
 ///
 /// The native install runs as `claude` (or a versioned binary started as `.../claude`); an npm
@@ -119,28 +130,29 @@ impl AgentAdapter for ClaudeCodeAdapter {
         })
     }
 
+    /// `claude --resume=<id>`, one argument so the id can never read as a flag; `None` for an id
+    /// that is not [safe](is_safe_session_id).
     fn resume_command(&self, session: &AgentSessionId) -> Option<Vec<String>> {
-        Some(vec![
-            "claude".to_owned(),
-            "--resume".to_owned(),
-            session.as_str().to_owned(),
-        ])
+        is_safe_session_id(session.as_str())
+            .then(|| vec!["claude".to_owned(), format!("--resume={session}")])
     }
 
-    /// The guarded hooks block (D12) added to `<config_dir>/settings.json`.
+    /// The guarded hooks block (D12) added to `<config_dir>/settings.json`; `None` without a hook
+    /// command or when the path is not UTF-8 (a lossy path would name another file).
     fn global_integration(&self) -> Option<GlobalIntegration> {
         if self.config.hook_command.is_empty() {
             return None;
         }
         let path = self.config.config_dir.join("settings.json");
         Some(GlobalIntegration {
-            path: path.to_string_lossy().into_owned(),
+            path: path.to_str()?.to_owned(),
             addition: hooks::global_hook_settings_json(&self.config.hook_command),
         })
     }
 
     fn integration_present(&self, current: Option<&[u8]>) -> bool {
-        hooks::hooks_present(current)
+        self.global_integration()
+            .is_some_and(|g| hooks::hooks_present(current, &g.addition))
     }
 
     fn apply_integration(&self, current: Option<&[u8]>) -> Result<Vec<u8>, IntegrationError> {
@@ -278,8 +290,15 @@ mod tests {
         let a = adapter();
         assert_eq!(
             a.resume_command(&AgentSessionId::new("s-1").unwrap()),
-            Some(vec!["claude".into(), "--resume".into(), "s-1".into()])
+            Some(vec!["claude".into(), "--resume=s-1".into()])
         );
+        for unsafe_id in ["-p", "--model=x", "a/b", "../x", "a b", "a.b"] {
+            assert_eq!(
+                a.resume_command(&AgentSessionId::new(unsafe_id).unwrap()),
+                None,
+                "{unsafe_id}"
+            );
+        }
         let g = a.global_integration().unwrap();
         assert_eq!(g.path, "/home/u/.claude/settings.json");
         assert!(g.addition.contains("JETTY_HOOK_SOCKET"));
@@ -288,5 +307,17 @@ mod tests {
         assert!(a.integration_present(Some(&applied)));
         assert_eq!(a.apply_integration(Some(&applied)).unwrap(), applied);
         assert!(a.apply_integration(Some(b"[]")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_config_dir_has_no_global_integration() {
+        use std::os::unix::ffi::OsStrExt;
+        let a = ClaudeCodeAdapter::new(ClaudeConfig {
+            config_dir: PathBuf::from(std::ffi::OsStr::from_bytes(b"/home/\xff/.claude")),
+            hook_command: vec!["/opt/jetty/jetty-server".into(), "hook".into()],
+        });
+        assert_eq!(a.global_integration(), None);
+        assert!(a.apply_integration(None).is_err());
     }
 }

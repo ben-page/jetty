@@ -47,7 +47,7 @@ impl TranscriptParser {
             } else if self.partial.is_empty() {
                 self.line(line, &mut out);
             } else if self.partial.len() + line.len() > MAX_LINE {
-                self.partial.clear();
+                self.partial = Vec::new();
             } else {
                 let mut whole = std::mem::take(&mut self.partial);
                 whole.extend_from_slice(line);
@@ -432,6 +432,16 @@ mod tests {
         // In one feed, too.
         let mut p = TranscriptParser::new();
         assert_eq!(p.feed(&[&big[..], valid].concat()), expected);
+    }
+
+    #[test]
+    fn oversized_line_frees_its_buffer() {
+        let mut p = TranscriptParser::new();
+        assert_eq!(p.feed(&vec![b'x'; 10 * 1024 * 1024]), Vec::new());
+        let mut rest = vec![b'x'; 8 * 1024 * 1024];
+        rest.push(b'\n');
+        assert_eq!(p.feed(&rest), Vec::new());
+        assert_eq!(p.partial.capacity(), 0);
     }
 
     #[test]

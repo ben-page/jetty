@@ -143,33 +143,56 @@ fn parse_settings(current: Option<&[u8]>) -> Result<Value, IntegrationError> {
     }
 }
 
-/// Whether an event's matcher groups hold a Jetty hook command.
-fn has_jetty_entry(groups: &[Value]) -> bool {
-    groups.iter().any(|g| {
-        g.get("hooks")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .any(|h| {
-                h.get("command")
-                    .and_then(Value::as_str)
-                    .is_some_and(|c| c.contains(HOOK_MARKER))
-            })
-    })
+/// Whether a hook entry is one of Jetty's (any version: its command carries [`HOOK_MARKER`]).
+fn is_jetty_entry(h: &Value) -> bool {
+    command_of(h).is_some_and(|c| c.contains(HOOK_MARKER))
 }
 
-/// Merges the settings block `addition` into the settings file `current` (`None`: absent).
+fn command_of(h: &Value) -> Option<&str> {
+    h.get("command").and_then(Value::as_str)
+}
+
+/// Brings one event's matcher groups up to date with Jetty's `entry`; returns whether anything
+/// changed.
 ///
-/// Jetty's matcher groups are appended to each event's array after the user's own; an event that
-/// already holds a Jetty command is left alone, so merging twice changes nothing. Key order is
-/// kept. The result is pretty-printed with a 2-space indent and a trailing newline.
-///
-/// # Errors
-/// [`IntegrationError::Unparsable`] if `current` is not a JSON object;
-/// [`IntegrationError::Unsupported`] if its `hooks`, or an event Jetty uses, is not an object of
-/// arrays, or `addition` is not a settings block.
-pub fn merge_hooks(current: Option<&[u8]>, addition: &str) -> Result<Vec<u8>, IntegrationError> {
-    let mut root = parse_settings(current)?;
+/// The first Jetty entry is kept if its command is exactly `entry`'s, else replaced by `entry` in
+/// place; later Jetty entries are dropped, and a group they leave empty goes too. With no Jetty
+/// entry, `add_groups` are appended. User entries and their order are never touched.
+fn merge_event(existing: &mut Vec<Value>, entry: &Value, add_groups: &[Value]) -> bool {
+    let command = command_of(entry);
+    let mut seen = false;
+    let mut changed = false;
+    existing.retain_mut(|group| {
+        let Some(hooks) = group.get_mut("hooks").and_then(Value::as_array_mut) else {
+            return true;
+        };
+        let before = hooks.len();
+        hooks.retain_mut(|h| {
+            if !is_jetty_entry(h) {
+                return true;
+            }
+            if seen {
+                changed = true;
+                return false;
+            }
+            seen = true;
+            if command_of(h) != command {
+                *h = entry.clone();
+                changed = true;
+            }
+            true
+        });
+        before == 0 || !hooks.is_empty()
+    });
+    if !seen {
+        existing.extend(add_groups.iter().cloned());
+        changed = true;
+    }
+    changed
+}
+
+/// Merges the settings block `addition` into `root`; returns whether anything changed.
+fn merge_value(root: &mut Value, addition: &str) -> Result<bool, IntegrationError> {
     let add: Value = serde_json::from_str(addition)
         .map_err(|e| IntegrationError::Unsupported(format!("addition: {e}")))?;
     let Some(add_hooks) = add.get("hooks").and_then(Value::as_object) else {
@@ -180,6 +203,7 @@ pub fn merge_hooks(current: Option<&[u8]>, addition: &str) -> Result<Vec<u8>, In
     let Some(obj) = root.as_object_mut() else {
         return Err(IntegrationError::Unparsable("not a JSON object".to_owned()));
     };
+    let mut changed = !obj.contains_key("hooks");
     let Some(hooks) = obj
         .entry("hooks")
         .or_insert_with(|| Value::Object(Map::new()))
@@ -190,18 +214,23 @@ pub fn merge_hooks(current: Option<&[u8]>, addition: &str) -> Result<Vec<u8>, In
         ));
     };
     for (event, groups) in add_hooks {
-        let Some(groups) = groups.as_array() else {
-            return Err(IntegrationError::Unsupported(format!("addition `{event}`")));
+        let groups = groups.as_array().map_or(&[][..], Vec::as_slice);
+        let entry = groups
+            .iter()
+            .filter_map(|g| g.get("hooks").and_then(Value::as_array))
+            .flatten()
+            .find(|h| is_jetty_entry(h));
+        let Some(entry) = entry else {
+            return Err(IntegrationError::Unsupported(format!(
+                "addition `{event}` has no Jetty hook"
+            )));
         };
         match hooks.get_mut(event) {
             None => {
-                hooks.insert(event.clone(), Value::Array(groups.clone()));
+                hooks.insert(event.clone(), Value::Array(groups.to_vec()));
+                changed = true;
             }
-            Some(Value::Array(existing)) => {
-                if !has_jetty_entry(existing) {
-                    existing.extend(groups.iter().cloned());
-                }
-            }
+            Some(Value::Array(existing)) => changed |= merge_event(existing, entry, groups),
             Some(_) => {
                 return Err(IntegrationError::Unsupported(format!(
                     "`hooks.{event}` is not an array"
@@ -209,24 +238,39 @@ pub fn merge_hooks(current: Option<&[u8]>, addition: &str) -> Result<Vec<u8>, In
             }
         }
     }
+    Ok(changed)
+}
+
+/// Merges the settings block `addition` into the settings file `current` (`None`: absent).
+///
+/// For each event, Jetty's entry (recognised by [`HOOK_MARKER`]) is kept when its command is
+/// exactly the current one and replaced in place when it differs (a stale path); duplicates are
+/// dropped; with none, Jetty's matcher groups are appended after the user's. User entries and
+/// their order are kept, so merging twice changes nothing. Key order is kept and the result is
+/// pretty-printed with a 2-space indent and a trailing newline. Numbers are re-serialised: their
+/// value is kept, not their text (`1.0e3` becomes `1000.0`).
+///
+/// # Errors
+/// [`IntegrationError::Unparsable`] if `current` is not a JSON object;
+/// [`IntegrationError::Unsupported`] if its `hooks`, or an event Jetty uses, is not an object of
+/// arrays, or `addition` is not a Jetty settings block.
+pub fn merge_hooks(current: Option<&[u8]>, addition: &str) -> Result<Vec<u8>, IntegrationError> {
+    let mut root = parse_settings(current)?;
+    merge_value(&mut root, addition)?;
     let mut out = serde_json::to_vec_pretty(&root)
         .map_err(|e| IntegrationError::Unsupported(e.to_string()))?;
     out.push(b'\n');
     Ok(out)
 }
 
-/// Whether the settings file `current` already runs Jetty's hook for every event Jetty uses.
-pub fn hooks_present(current: Option<&[u8]>) -> bool {
-    let Ok(root) = parse_settings(current) else {
+/// Whether the settings file `current` already holds `addition` exactly: every event runs
+/// Jetty's current hook command, with no stale or duplicate Jetty entry (a merge would change
+/// nothing).
+pub fn hooks_present(current: Option<&[u8]>, addition: &str) -> bool {
+    let Ok(mut root) = parse_settings(current) else {
         return false;
     };
-    let hooks = root.get("hooks");
-    EVENTS.iter().all(|(event, _)| {
-        hooks
-            .and_then(|h| h.get(*event))
-            .and_then(Value::as_array)
-            .is_some_and(|g| has_jetty_entry(g))
-    })
+    matches!(merge_value(&mut root, addition), Ok(false))
 }
 
 /// `s` cut to at most `max` characters.
@@ -390,7 +434,7 @@ mod tests {
         assert_eq!(v["hooks"]["PreToolUse"][0]["matcher"], "Bash");
         assert!(v["hooks"]["Stop"][0].get("matcher").is_none());
         assert_eq!(v["hooks"]["Stop"][0]["hooks"][0]["async"], true);
-        assert!(hooks_present(Some(&out)));
+        assert!(hooks_present(Some(&out), &addition()));
         // An empty file is treated as an empty object.
         assert_eq!(merge_hooks(Some(b" \n"), &addition()).unwrap(), out);
     }
@@ -435,8 +479,8 @@ mod tests {
                 .contains(HOOK_MARKER)
         );
         assert_eq!(v["hooks"]["UserPromptSubmit"].as_array().unwrap().len(), 1);
-        assert!(!hooks_present(Some(current)));
-        assert!(hooks_present(Some(&out)));
+        assert!(!hooks_present(Some(current), &addition()));
+        assert!(hooks_present(Some(&out), &addition()));
     }
 
     #[test]
@@ -444,13 +488,69 @@ mod tests {
         let once = merge_hooks(None, &addition()).unwrap();
         let twice = merge_hooks(Some(&once), &addition()).unwrap();
         assert_eq!(once, twice);
-        // An event already carrying a Jetty entry (any form) is skipped; the others are added.
-        let partial = br#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"/x/jetty-server hook"}]}]}}"#;
-        let v = parse(&merge_hooks(Some(partial), &addition()).unwrap());
-        assert_eq!(v["hooks"]["Stop"].as_array().unwrap().len(), 1);
-        assert_eq!(v["hooks"]["SessionStart"].as_array().unwrap().len(), 1);
-        assert!(!hooks_present(Some(partial)));
-        assert!(!hooks_present(None));
+        assert!(hooks_present(Some(&once), &addition()));
+        assert!(!hooks_present(None, &addition()));
+        // Hand-formatted but equal: still present, and a merge changes no value.
+        let compact = serde_json::to_vec(&parse(&once)).unwrap();
+        assert!(hooks_present(Some(&compact), &addition()));
+        assert_eq!(
+            parse(&merge_hooks(Some(&compact), &addition()).unwrap()),
+            parse(&once)
+        );
+    }
+
+    #[test]
+    fn merge_replaces_stale_jetty_entries() {
+        let jetty = guarded_hook_command(&cmd()).unwrap();
+        let stale =
+            guarded_hook_command(&["/old/jetty-server".to_owned(), "hook".to_owned()]).unwrap();
+        let current = serde_json::json!({
+            "hooks": {
+                "Stop": [
+                    {"hooks": [{"type": "command", "command": "notify-send done"}]},
+                    {"hooks": [{"type": "command", "command": stale.clone(), "async": true}]},
+                    {"hooks": [{"type": "command", "command": "after"}]}
+                ],
+                "PreToolUse": [
+                    {"matcher": "Bash", "hooks": [
+                        {"type": "command", "command": "user-first"},
+                        {"type": "command", "command": stale.clone(), "async": true},
+                        {"type": "command", "command": "/older/jetty-server hook"}
+                    ]}
+                ]
+            }
+        });
+        let current = serde_json::to_vec(&current).unwrap();
+        assert!(
+            !hooks_present(Some(&current), &addition()),
+            "a stale path is not present"
+        );
+
+        let out = merge_hooks(Some(&current), &addition()).unwrap();
+        let v = parse(&out);
+        let commands = |event: &str| -> Vec<String> {
+            v["hooks"][event]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|g| g["hooks"].as_array().unwrap().iter())
+                .map(|h| h["command"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        // Replaced in place; user entries and their order untouched; the duplicate dropped.
+        assert_eq!(
+            commands("Stop"),
+            ["notify-send done", jetty.as_str(), "after"]
+        );
+        assert_eq!(commands("PreToolUse"), ["user-first", jetty.as_str()]);
+        assert_eq!(v["hooks"]["PreToolUse"][0]["matcher"], "Bash");
+        assert_eq!(commands("SessionStart"), [jetty.as_str()]);
+        assert!(hooks_present(Some(&out), &addition()));
+        assert_eq!(
+            merge_hooks(Some(&out), &addition()).unwrap(),
+            out,
+            "idempotent"
+        );
     }
 
     #[test]
@@ -470,7 +570,7 @@ mod tests {
                 ),
                 "{bad:?}"
             );
-            assert!(!hooks_present(Some(bad)));
+            assert!(!hooks_present(Some(bad), &addition()));
         }
         for odd in [&br#"{"hooks":[]}"#[..], br#"{"hooks":{"Stop":{}}}"#] {
             assert!(

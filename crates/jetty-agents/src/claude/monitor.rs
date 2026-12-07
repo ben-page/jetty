@@ -5,8 +5,9 @@
 //!   session; its transcript is `projects/<encoded cwd>/<id>.jsonl` when that folder lists it,
 //!   else it is looked for in every `projects/*` folder, else it is watched in the encoded folder
 //!   until it appears.
-//! - A `SessionStart` hook names the session and its transcript, which is watched only if it lies
-//!   inside `<config_dir>/projects` after lexical normalisation.
+//! - A `SessionStart` hook names the session and its transcript. Every watched path must lie
+//!   inside `<config_dir>/projects` after lexical normalisation, and session ids must be safe file
+//!   stems; a monitor detected by status app alone never reads or watches anything.
 //! - The watched transcript is the activity source. Bash hook events count only while no
 //!   transcript is watched: the transcript has the times and the output.
 
@@ -21,7 +22,7 @@ use jetty_core::agent::{
 use super::hooks::{HookPayload, parse_hook};
 use super::pidfile::parse_pidfile;
 use super::transcript::{TranscriptParser, exit_code};
-use super::{encode_project_dir, is_claude_process};
+use super::{encode_project_dir, is_claude_process, is_safe_session_id};
 
 /// Most `projects/*` folders listed when looking for a transcript.
 const MAX_SCAN_DIRS: usize = 1024;
@@ -70,6 +71,9 @@ pub(crate) struct ClaudeMonitor {
     /// The claude whose pidfile is read, and that file.
     pid: Option<(u32, String)>,
     pidfile_pending: bool,
+    /// The id the pidfile gave last: it is acted on only when it changes, so a stale pidfile
+    /// never undoes a newer session a hook reported.
+    pidfile_session: Option<AgentSessionId>,
     session: Option<AgentSessionId>,
     cwd: Option<String>,
     search: Search,
@@ -87,11 +91,17 @@ impl ClaudeMonitor {
         config_dir: &Path,
         cx: MonitorContext,
     ) -> (Box<dyn AgentMonitor>, Vec<AgentOutput>) {
+        let (m, out) = Self::new(config_dir, cx);
+        (Box::new(m), out)
+    }
+
+    fn new(config_dir: &Path, cx: MonitorContext) -> (Self, Vec<AgentOutput>) {
         let mut m = Self {
             paths: Paths::new(config_dir),
             detection: cx.detection,
             pid: None,
             pidfile_pending: false,
+            pidfile_session: None,
             session: None,
             cwd: cx.cwd,
             search: Search::Idle,
@@ -106,7 +116,7 @@ impl ClaudeMonitor {
         if let Some(p) = &cx.foreground {
             m.follow(p, &mut out);
         }
-        (Box::new(m), out)
+        (m, out)
     }
 
     /// Whether this monitor may ask for pidfiles and listings: a status app alone is not enough
@@ -131,6 +141,7 @@ impl ClaudeMonitor {
             .and_then(|paths| path_str(&paths.sessions.join(format!("{}.json", p.pid))));
         self.pid = file.map(|f| (p.pid, f));
         self.pidfile_pending = false;
+        self.pidfile_session = None;
         self.request_pidfile(out);
     }
 
@@ -159,18 +170,23 @@ impl ClaudeMonitor {
         let Some(pf) = parse_pidfile(bytes, pid) else {
             return;
         };
-        let Some(id) = pf.session_id else {
+        let Some(id) = pf.session_id.filter(|id| is_safe_session_id(id.as_str())) else {
             return;
         };
+        let changed = self.pidfile_session.as_ref() != Some(&id);
         let search = if self.session.as_ref() == Some(&id) {
+            self.pidfile_session = Some(id);
             let idle = self.watched.is_none() && matches!(self.search, Search::Idle);
             if idle && self.retry_in > 0 {
                 self.retry_in -= 1;
             }
             idle && self.retry_in == 0
-        } else {
+        } else if changed {
+            self.pidfile_session = Some(id.clone());
             self.switch_session(id, out);
             true
+        } else {
+            false
         };
         if pf.name.is_some() && pf.name != self.pid_name {
             self.pid_name = pf.name;
@@ -237,7 +253,7 @@ impl ClaudeMonitor {
         };
         match std::mem::replace(&mut self.search, Search::Idle) {
             Search::Encoded { dir } if dir == path => match lists(&dir) {
-                Some(t) => self.watch_transcript(t, out),
+                Some(t) => self.watch_transcript(&t, out),
                 None => self.scan_projects(out),
             },
             Search::Projects if self.paths.as_ref().is_some_and(|p| p.projects_str == path) => {
@@ -252,7 +268,7 @@ impl ClaudeMonitor {
                 self.next_dir(rest, out);
             }
             Search::Dirs { current, rest } if current == path => match lists(&current) {
-                Some(t) => self.watch_transcript(t, out),
+                Some(t) => self.watch_transcript(&t, out),
                 None => self.next_dir(rest, out),
             },
             other => self.search = other,
@@ -273,13 +289,25 @@ impl ClaudeMonitor {
             .zip(self.session.as_ref())
             .map(|(dir, id)| format!("{dir}/{id}.jsonl"));
         match target {
-            Some(t) => self.watch_transcript(t, out),
+            Some(t) => self.watch_transcript(&t, out),
             None => self.retry_in = RETRY_READS,
         }
     }
 
-    fn watch_transcript(&mut self, path: String, out: &mut Vec<AgentOutput>) {
+    /// Watches `path` from its start. Every watch passes here: refused, and logged, unless reads
+    /// are allowed and `path` lies inside the projects folder.
+    fn watch_transcript(&mut self, path: &str, out: &mut Vec<AgentOutput>) {
         self.search = Search::Idle;
+        if !self.reads_allowed() {
+            return;
+        }
+        let Some(path) = self.paths.as_ref().and_then(|p| inside(&p.projects, path)) else {
+            tracing::warn!(
+                path = %path.escape_debug(),
+                "ignoring a transcript path outside Claude's projects folder"
+            );
+            return;
+        };
         if self.watched.as_deref() == Some(path.as_str()) {
             return;
         }
@@ -336,22 +364,18 @@ impl ClaudeMonitor {
     }
 
     fn on_session_start(&mut self, h: HookPayload, out: &mut Vec<AgentOutput>) {
-        let Some(id) = h.session_id.and_then(|s| AgentSessionId::new(&s).ok()) else {
+        let Some(id) = h
+            .session_id
+            .filter(|s| is_safe_session_id(s))
+            .and_then(|s| AgentSessionId::new(&s).ok())
+        else {
             return;
         };
         if self.session.as_ref() != Some(&id) {
             self.switch_session(id, out);
         }
-        let Some(path) = h.transcript_path else {
-            return;
-        };
-        if let Some(safe) = self.paths.as_ref().and_then(|p| inside(&p.projects, &path)) {
-            self.watch_transcript(safe, out);
-        } else {
-            tracing::warn!(
-                path = %path.escape_debug(),
-                "ignoring a hook transcript path outside Claude's projects folder"
-            );
+        if let Some(path) = h.transcript_path {
+            self.watch_transcript(&path, out);
         }
     }
 }
@@ -674,6 +698,9 @@ mod tests {
             file(PIDFILE, &pidfile("s-1", "x")),
             file(DIR, b"s-1.jsonl\n"),
             AgentInput::Tick,
+            hook(&format!(
+                r#"{{"hook_event_name":"SessionStart","session_id":"s-1","transcript_path":"{T1}"}}"#
+            )),
         ] {
             let outs = m.handle(input);
             assert!(!outs.iter().any(is_io), "{outs:?}");
@@ -687,7 +714,9 @@ mod tests {
             "/home/u/.claude/projects/../../x",
             "/home/u/.claude/projects/../sessions/1.jsonl",
             "/home/u/.claude/projectsX/a.jsonl",
+            "/home/u/.claude/projects-evil/a.jsonl",
             "/home/u/.claude/projects",
+            "//etc/x.jsonl",
             "home/u/.claude/projects/-w/s.jsonl",
         ] {
             let (mut m, _) = start(Detection::ByProfile, None);
@@ -706,6 +735,90 @@ mod tests {
                 session("s-1"),
                 watch("/home/u/.claude/projects/-w/s-1.jsonl")
             ]
+        );
+        let (mut m, _) = start(Detection::ByProfile, None);
+        let outs = m.handle(hook(
+            r#"{"hook_event_name":"SessionStart","session_id":"s-1","transcript_path":"/home/u/.claude//projects//-w/s-1.jsonl"}"#,
+        ));
+        assert_eq!(
+            outs,
+            vec![
+                session("s-1"),
+                watch("/home/u/.claude/projects/-w/s-1.jsonl")
+            ]
+        );
+    }
+
+    #[test]
+    fn traversal_session_id_is_refused() {
+        let evil = "../../../../etc/x";
+        // From the pidfile: no session, no listing, and no watch once a search would end.
+        let (mut m, _) = start(Detection::ByProcess, Some(claude(42)));
+        let mut outs = m.handle(file(PIDFILE, &pidfile(evil, "")));
+        outs.extend(m.handle(AgentInput::FileMissing { path: DIR.into() }));
+        outs.extend(m.handle(file("/home/u/.claude/projects", b"")));
+        assert_eq!(outs, Vec::new());
+        for id in ["-rf", "a/b", "a.b", ".."] {
+            let (mut m, _) = start(Detection::ByProcess, Some(claude(42)));
+            assert_eq!(
+                m.handle(file(PIDFILE, &pidfile(id, ""))),
+                Vec::new(),
+                "{id}"
+            );
+        }
+        // From a hook, even with a transcript path inside the projects folder.
+        let (mut m, _) = start(Detection::ByProfile, None);
+        let outs = m.handle(hook(&format!(
+            r#"{{"hook_event_name":"SessionStart","session_id":"{evil}","transcript_path":"{T1}"}}"#
+        )));
+        assert_eq!(outs, Vec::new());
+    }
+
+    #[test]
+    fn every_watch_is_contained() {
+        let cx = MonitorContext {
+            terminal: TerminalId::from(1),
+            cwd: None,
+            detection: Detection::ByProcess,
+            hooks_per_process: false,
+            foreground: None,
+        };
+        let (mut m, _) = ClaudeMonitor::new(Path::new(CFG), cx);
+        let mut out = Vec::new();
+        m.watch_transcript(&format!("{DIR}/../../../../etc/x.jsonl"), &mut out);
+        m.watch_transcript("/etc/x.jsonl", &mut out);
+        assert_eq!(out, Vec::new());
+        assert_eq!(m.watched, None);
+        m.watch_transcript(T1, &mut out);
+        assert_eq!(out, vec![watch(T1)]);
+    }
+
+    #[test]
+    fn hook_switch_then_unchanged_pidfile_emits_nothing() {
+        let mut m = watching_t1();
+        // `/clear`: the hook names s-2 before the pidfile catches up.
+        let outs = m.handle(hook(&format!(
+            r#"{{"hook_event_name":"SessionStart","session_id":"s-2","source":"clear","transcript_path":"{T2}"}}"#
+        )));
+        assert_eq!(
+            outs,
+            vec![
+                AgentOutput::ActivityReset,
+                unwatch(T1),
+                session("s-2"),
+                watch(T2)
+            ]
+        );
+        assert_eq!(m.handle(AgentInput::Tick), vec![read(PIDFILE)]);
+        assert_eq!(
+            m.handle(file(PIDFILE, &pidfile("s-1", "fixing"))),
+            Vec::new()
+        );
+        // When the pidfile catches up, nothing changes either.
+        m.handle(AgentInput::Tick);
+        assert_eq!(
+            m.handle(file(PIDFILE, &pidfile("s-2", "fixing"))),
+            Vec::new()
         );
     }
 
