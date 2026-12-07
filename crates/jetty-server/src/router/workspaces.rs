@@ -1,20 +1,70 @@
 //! Workspaces in the router: each window's workspace preferences, the list of
 //! every workspace sent to every client, switching a window's workspace,
-//! renaming, and moving tabs and terminals between workspaces.
+//! renaming, moving tabs and terminals between workspaces, and auto workspace
+//! per repo (a window's workspace adopting its repo, new and reopened tabs
+//! placed in their repo's workspace).
 //!
 //! Where a moved tab or terminal ends up for the user follows plan decision
 //! D6 ([`Router::deliver`]): it stays in view when its destination is this
 //! window's, the window is told when another window shows it, and a detached
 //! destination opens in a new window (window mode) or, when asked to follow,
 //! replaces this window's workspace (switcher mode).
+//!
+//! Auto placement waits for the new tab's repo (plan decision D7): the tab is
+//! created when the context service answers a probe for its folder, or after
+//! [`PLACEMENT_WAIT`] in the window's workspace.
 
-use jetty_core::{TabId, TerminalId, WindowId, WorkspaceDest, WorkspaceId};
+use std::time::{Duration, Instant};
+
+use jetty_core::{
+    ContextKey, Effect, Launch, SessionId, TabId, TerminalContext, TerminalId, WindowId,
+    WorkspaceDest, WorkspaceId,
+};
 use jetty_protocol::{
     AttachTo, ClientPrefs, LaunchSpec, ServerMsg, WindowModeView, WorkspaceSummary, WorkspaceTarget,
 };
 
 use super::launch::launch_of;
 use super::{Router, now_unix};
+
+/// How long a new tab waits for its folder's repo before it is placed in its
+/// window's workspace (plan decision D7).
+const PLACEMENT_WAIT: Duration = Duration::from_millis(250);
+
+/// A tab that waits for its folder's repo to choose its workspace.
+pub(super) struct PendingTab {
+    /// The window that asked for it.
+    window: WindowId,
+    /// The workspace that window showed: the fallback destination.
+    workspace: WorkspaceId,
+    /// The folder it starts in.
+    cwd: Option<String>,
+    /// What it runs.
+    what: PendingWhat,
+    /// When it is placed without a repo.
+    deadline: Instant,
+}
+
+/// What a pending tab runs once placed.
+pub(super) enum PendingWhat {
+    /// A launch (`ClientMsg::Launch` with `NewTab`).
+    Launch(Launch),
+    /// A reopened session from Recently closed.
+    Reopen {
+        /// The session.
+        session: SessionId,
+        /// Whether its last command runs again.
+        rerun: bool,
+    },
+}
+
+/// The first terminal `fx` starts.
+fn spawned(fx: &[Effect]) -> Option<TerminalId> {
+    fx.iter().find_map(|e| match e {
+        Effect::SpawnTerminal { id, .. } => Some(*id),
+        _ => None,
+    })
+}
 
 /// The model's destination for a wire target; `None` for a target from a
 /// newer protocol.
@@ -27,12 +77,170 @@ fn dest_of(t: &WorkspaceTarget) -> Option<WorkspaceDest> {
     }
 }
 
+/// Whether a move to `dest` follows it in switcher mode (D6): "Move to
+/// *repo* workspace" does; a move picked from a menu does not.
+fn follows(dest: WorkspaceDest) -> bool {
+    matches!(dest, WorkspaceDest::Repo)
+}
+
 impl Router {
-    /// Window `w`'s workspace preferences, as its client resolved them.
+    /// Window `w`'s workspace preferences, as its client resolved them. With
+    /// auto workspace per repo on, its workspace may adopt its repo now (the
+    /// prefs may arrive after the first context).
     pub(super) fn set_prefs(&mut self, w: WindowId, p: ClientPrefs) {
-        if let Some(c) = self.clients.get_mut(&w) {
-            c.prefs = p;
+        let Some(c) = self.clients.get_mut(&w) else {
+            return;
+        };
+        c.prefs = p;
+        if c.prefs.auto_workspace_per_repo {
+            let ws = c.workspace;
+            self.maybe_adopt(ws);
         }
+    }
+
+    /// Whether window `w` has auto workspace per repo on.
+    pub(super) fn auto_on(&self, w: WindowId) -> bool {
+        self.clients
+            .get(&w)
+            .is_some_and(|c| c.prefs.auto_workspace_per_repo)
+    }
+
+    /// Makes `ws` its only terminal's repo's workspace, when the window
+    /// showing it has auto workspace per repo on (the model decides whether
+    /// it can: no repo yet, one terminal, no other workspace for that repo).
+    pub(super) fn maybe_adopt(&mut self, ws: WorkspaceId) {
+        let shown = self.model.workspace(ws).and_then(|wk| wk.shown_in);
+        if !shown.is_some_and(|w| self.auto_on(w)) {
+            return;
+        }
+        let fx = self.model.adopt_repo(ws);
+        self.apply(fx);
+    }
+
+    /// Reopens closed `session` for window `w` (showing `ws`): with auto
+    /// workspace per repo on, placed by its folder's repo, else in `ws`.
+    /// Returns the effects to apply now.
+    pub(super) fn reopen_in(
+        &mut self,
+        w: WindowId,
+        ws: WorkspaceId,
+        session: SessionId,
+        rerun: bool,
+    ) -> Vec<Effect> {
+        if !self.auto_on(w) {
+            return self.model.reopen_closed(ws, session, rerun);
+        }
+        let Some(cwd) = self
+            .model
+            .recently_closed()
+            .iter()
+            .find(|r| r.id == session)
+            .map(|r| r.cwd.clone())
+        else {
+            return Vec::new();
+        };
+        self.request_tab(w, ws, cwd, PendingWhat::Reopen { session, rerun }, None);
+        Vec::new()
+    }
+
+    /// A new tab for window `w` (showing `ws`) in folder `cwd`, placed by its
+    /// repo. With `known` (the context of the terminal `cwd` was taken
+    /// from) or no folder it is placed at once; otherwise the context
+    /// service is asked, and the tab waits for the answer
+    /// ([`place_tab`](Self::place_tab)) or [`PLACEMENT_WAIT`]
+    /// ([`expire_placements`](Self::expire_placements)).
+    pub(super) fn request_tab(
+        &mut self,
+        w: WindowId,
+        ws: WorkspaceId,
+        cwd: Option<String>,
+        what: PendingWhat,
+        known: Option<TerminalContext>,
+    ) {
+        let p = PendingTab {
+            window: w,
+            workspace: ws,
+            cwd,
+            what,
+            deadline: Instant::now() + PLACEMENT_WAIT,
+        };
+        let Some(cwd) = p.cwd.clone().filter(|_| known.is_none()) else {
+            self.place_tab(p, known);
+            return;
+        };
+        let id = self.next_probe;
+        self.next_probe += 1;
+        self.pending_tabs.insert(id, p);
+        self.context.locate(ContextKey::Probe(id), cwd);
+    }
+
+    /// Creates pending tab `p` in the workspace of `ctx`'s repo (created
+    /// when missing), else in the workspace its window showed (if that
+    /// workspace is gone, the tab is dropped). The new terminal starts with
+    /// `ctx`. Then, if its window is still attached, the tab is delivered
+    /// there (D6, following in switcher mode).
+    pub(super) fn place_tab(&mut self, p: PendingTab, ctx: Option<TerminalContext>) {
+        if let PendingWhat::Reopen { session, .. } = &p.what
+            && !self
+                .model
+                .recently_closed()
+                .iter()
+                .any(|r| r.id == *session)
+        {
+            // Reopened meanwhile (a second request for the same session).
+            return;
+        }
+        let git = ctx.as_ref().and_then(|c| c.git.as_ref());
+        let dest = match git {
+            Some(g) => self
+                .model
+                .repo_workspace(&g.repo)
+                .unwrap_or_else(|| self.model.create_repo_workspace(g, now_unix())),
+            None if self.model.workspace(p.workspace).is_some() => p.workspace,
+            None => {
+                tracing::warn!(
+                    window = p.window.get(),
+                    workspace = p.workspace.get(),
+                    "the workspace of a pending tab closed; tab not created"
+                );
+                return;
+            }
+        };
+        let fx = match p.what {
+            PendingWhat::Launch(launch) => self.model.new_tab_with(dest, p.cwd, launch),
+            PendingWhat::Reopen { session, rerun } => {
+                self.model.reopen_closed(dest, session, rerun)
+            }
+        };
+        if let (Some(t), Some(ctx)) = (spawned(&fx), ctx) {
+            self.model.set_context(t, ctx);
+        }
+        self.apply(fx);
+        if self.clients.contains_key(&p.window) {
+            self.deliver(p.window, dest, true);
+        }
+    }
+
+    /// Places every pending tab whose wait is over, without a repo.
+    pub(super) fn expire_placements(&mut self) {
+        let now = Instant::now();
+        let mut due: Vec<u64> = self
+            .pending_tabs
+            .iter()
+            .filter(|(_, p)| p.deadline <= now)
+            .map(|(id, _)| *id)
+            .collect();
+        due.sort_unstable();
+        for id in due {
+            if let Some(p) = self.pending_tabs.remove(&id) {
+                self.place_tab(p, None);
+            }
+        }
+    }
+
+    /// The earliest deadline of a pending tab.
+    pub(super) fn next_placement(&self) -> Option<Instant> {
+        self.pending_tabs.values().map(|p| p.deadline).min()
     }
 
     /// Every workspace, in id order, as the list clients show.
@@ -161,7 +369,7 @@ impl Router {
         // They may go out of view: note their folders now.
         self.observe_cwds(&terms);
         self.apply(fx);
-        self.deliver(w, to, false);
+        self.deliver(w, to, follows(dest));
     }
 
     /// Moves terminal `t`, which window `w`'s workspace contains, to `to`
@@ -182,7 +390,7 @@ impl Router {
         // It may go out of view: note its folder now.
         self.observe_cwds(&[t]);
         self.apply(fx);
-        self.deliver(w, to, false);
+        self.deliver(w, to, follows(dest));
     }
 
     /// Where something window `w` moved or placed into workspace `dest` is

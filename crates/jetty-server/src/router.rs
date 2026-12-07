@@ -37,6 +37,7 @@ use context::ContextToRouter;
 use launch::{launch_of, path_of};
 use rerun::PendingInput;
 use windows::PendingDrop;
+use workspaces::PendingTab;
 
 /// How long a closing client gets to read its last message before the
 /// connection is cut.
@@ -135,6 +136,10 @@ pub(crate) struct Router {
     context: Box<dyn ContextService>,
     /// The workspace list last given to every client.
     sent_workspaces: Vec<WorkspaceSummary>,
+    /// The id of the next context probe.
+    next_probe: u64,
+    /// New tabs waiting for their folder's repo, by probe id.
+    pending_tabs: HashMap<u64, PendingTab>,
 }
 
 fn now_unix() -> u64 {
@@ -186,6 +191,8 @@ impl Router {
             started: HashMap::new(),
             context,
             sent_workspaces: Vec::new(),
+            next_probe: 0,
+            pending_tabs: HashMap::new(),
         })
     }
 
@@ -211,6 +218,7 @@ impl Router {
                 }
             }
             self.expire_drop();
+            self.expire_placements();
             self.service_reruns();
             if Instant::now() >= next_poll {
                 self.poll_busy_all();
@@ -241,9 +249,9 @@ impl Router {
     }
 
     /// Waits for the next message, the shutdown signal, or (with clients
-    /// attached) the next timer.
+    /// attached or tabs waiting for placement) the next timer.
     fn next(&self, next_poll: Instant) -> Wake {
-        if self.clients.is_empty() {
+        if self.clients.is_empty() && self.pending_tabs.is_empty() {
             select! {
                 recv(self.rx) -> m => m.map_or(Wake::Disconnected, Wake::Msg),
                 recv(self.shutdown) -> s => s.map_or(Wake::ShutdownGone, |()| Wake::Shutdown),

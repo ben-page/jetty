@@ -28,7 +28,7 @@ use jetty_server::{NoContext, QueueBudget, ServerConfig, ServerError, run_with_s
 use tempfile::TempDir;
 
 #[allow(unused_imports)] // only some test binaries use the fake
-pub use context::{Call, FakeContext, FakeLog};
+pub use context::{Call, FakeContext, FakeLog, FakeMap};
 
 /// Upper bound for any wait. Generous so loaded machines don't flake.
 pub const LIVENESS: Duration = Duration::from_secs(20);
@@ -249,6 +249,8 @@ pub struct TestClient {
     pub updates: HashMap<u64, usize>,
     /// The latest list of every workspace.
     pub workspaces: Option<Vec<WorkspaceSummary>>,
+    /// `RepoOffer`s as `(terminal, repo, repo_name)`, in order.
+    pub repo_offers: Vec<(u64, String, String)>,
 }
 
 fn send_on(stream: &Stream, lock: &Mutex<()>, msg: &ClientMsg) -> io::Result<()> {
@@ -295,6 +297,7 @@ impl TestClient {
             offers: Vec::new(),
             updates: HashMap::new(),
             workspaces: None,
+            repo_offers: Vec::new(),
         };
         // A refused attach may already have ended the connection: the
         // write can fail, and the reader still sees `WindowClosed`, then EOF.
@@ -348,6 +351,13 @@ impl TestClient {
             ServerMsg::OpenWindow { workspace } => self.opened.push(workspace.0),
             ServerMsg::TabDropOffered { tab } => self.offers.push(tab.0),
             ServerMsg::Workspaces(list) => self.workspaces = Some(list.clone()),
+            ServerMsg::RepoOffer {
+                term,
+                repo,
+                repo_name,
+            } => self
+                .repo_offers
+                .push((term.0, repo.clone(), repo_name.clone())),
             ServerMsg::ForegroundBusy { term, busy } => {
                 self.busy.insert(term.0, *busy);
             }

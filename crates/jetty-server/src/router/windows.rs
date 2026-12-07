@@ -131,13 +131,14 @@ impl Router {
     }
 
     /// When the router must next wake: at `next_poll`, or sooner when a
-    /// pending drop or a re-run expires.
+    /// pending drop, a re-run or a tab's placement wait expires.
     pub(super) fn next_wake(&self, next_poll: Instant) -> Instant {
         let wake = self
             .pending_drop
             .as_ref()
             .map_or(next_poll, |d| d.deadline.min(next_poll));
-        self.next_rerun_wake().map_or(wake, |d| d.min(wake))
+        let wake = self.next_rerun_wake().map_or(wake, |d| d.min(wake));
+        self.next_placement().map_or(wake, |d| d.min(wake))
     }
 
     /// Resolves a pending drop whose deadline passed unclaimed: the tab

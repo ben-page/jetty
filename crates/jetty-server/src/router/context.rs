@@ -1,12 +1,16 @@
 //! Terminal context in the router: a lookup asked of the context service
 //! whenever a terminal's folder changes, and the service's answers stored in
-//! the model and sent to the window showing the terminal.
+//! the model and sent to the window showing the terminal. With auto
+//! workspace per repo on, a first context may make its workspace adopt the
+//! repo, a move into another repo is offered to the window, and a probe's
+//! answer places the tab that waited for it.
 //!
 //! The router never waits on the service: every call only sends, and answers
 //! come back as [`RouterMsg::Context`] through [`ContextToRouter`].
 
 use crossbeam_channel::Sender;
-use jetty_core::{ContextKey, ContextSink, TerminalContext, TerminalId};
+use jetty_core::{ContextKey, ContextSink, Effect, GitContext, TerminalContext, TerminalId};
+use jetty_protocol::ServerMsg;
 
 use super::{Router, RouterMsg};
 
@@ -36,27 +40,58 @@ impl Router {
     }
 
     /// An answer from the context service. A terminal's changed context is
-    /// stored and, if a window shows the workspace holding it, that window
-    /// gets a new view. Answers for closed terminals change nothing.
+    /// stored and the workspace holding it gets a new view (if a window shows
+    /// it). A first context may make that workspace adopt the repo, and a
+    /// move into another repo is offered to the window showing the terminal
+    /// ([`maybe_adopt`](Self::maybe_adopt), [`offer_repo`](Self::offer_repo)).
+    /// A probe's answer places the tab waiting for it. Answers for closed
+    /// terminals and placed tabs change nothing.
     pub(super) fn on_context(&mut self, key: ContextKey, ctx: TerminalContext) {
         match key {
             ContextKey::Terminal(t) => {
-                if self.model.set_context(t, ctx).is_none() {
+                let Some(change) = self.model.set_context(t, ctx) else {
                     return;
+                };
+                let holder = self
+                    .model
+                    .workspaces()
+                    .find(|wk| wk.terminals().contains(&t))
+                    .map(|wk| wk.id);
+                let Some(ws) = holder else {
+                    return;
+                };
+                self.apply(vec![Effect::WorkspaceChanged(ws)]);
+                if change.first {
+                    self.maybe_adopt(ws);
                 }
-                // Shown workspaces are exactly the attached clients' ones.
-                let shown = self.clients.values().map(|c| c.workspace).find(|ws| {
-                    self.model
-                        .workspace(*ws)
-                        .is_some_and(|wk| wk.terminals().contains(&t))
-                });
-                if let Some(ws) = shown {
-                    self.refresh(ws);
+                if let Some(git) = change.offer {
+                    self.offer_repo(t, &git);
                 }
             }
-            // Probes come with auto placement (a later change); nothing asks
-            // for one yet.
-            ContextKey::Probe(_) => {}
+            ContextKey::Probe(id) => {
+                if let Some(p) = self.pending_tabs.remove(&id) {
+                    self.place_tab(p, Some(ctx));
+                }
+            }
         }
+    }
+
+    /// Offers the window showing terminal `t` a move to `git`'s repo
+    /// workspace, when that window has auto workspace per repo on.
+    fn offer_repo(&mut self, t: TerminalId, git: &GitContext) {
+        let holder = self
+            .clients
+            .iter()
+            .find(|(_, c)| c.terms.contains(&t))
+            .map(|(w, _)| *w);
+        let Some(w) = holder.filter(|w| self.auto_on(*w)) else {
+            return;
+        };
+        let msg = ServerMsg::RepoOffer {
+            term: t.into(),
+            repo: git.repo.as_str().to_owned(),
+            repo_name: git.repo_name.clone(),
+        };
+        self.send(w, msg);
     }
 }

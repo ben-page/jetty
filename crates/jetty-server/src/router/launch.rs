@@ -5,12 +5,15 @@
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use jetty_core::{CommandEvent, Effect, Launch, ShellMark, TerminalId, WindowId, WorkspaceId};
+use jetty_core::{
+    CommandEvent, Effect, Launch, ShellMark, TerminalContext, TerminalId, WindowId, WorkspaceId,
+};
 use jetty_protocol::{LaunchCwd, LaunchPlace, LaunchSpec, ServerMsg};
 use jetty_pty::{PtyError, SpawnSpec, prepare_shell, wrap_in_shell};
 
 use super::Router;
 use super::rerun::RerunStep;
+use super::workspaces::PendingWhat;
 
 /// A launched command that exits non-zero sooner than this gets a notice.
 const QUICK_EXIT: Duration = Duration::from_secs(2);
@@ -45,8 +48,9 @@ pub(super) fn path_of(spec: &LaunchSpec) -> Option<String> {
 }
 
 impl Router {
-    /// `ClientMsg::Launch` from client `w` (showing `ws`): a new tab, or a
-    /// split of a terminal `w` owns.
+    /// `ClientMsg::Launch` from client `w` (showing `ws`): a new tab (with
+    /// auto workspace per repo on, placed by its folder's repo), or a split
+    /// of a terminal `w` owns.
     pub(super) fn launch(
         &mut self,
         w: WindowId,
@@ -57,6 +61,11 @@ impl Router {
         let cwd = self.launch_cwd(&spec.cwd);
         let launch = launch_of(spec);
         match place {
+            LaunchPlace::NewTab if self.auto_on(w) => {
+                let known = self.known_context(&spec.cwd, cwd.as_deref());
+                self.request_tab(w, ws, cwd, PendingWhat::Launch(launch), known);
+                Vec::new()
+            }
             LaunchPlace::NewTab => self.model.new_tab_with(ws, cwd, launch),
             LaunchPlace::Split { term, dir } => {
                 let t = (*term).into();
@@ -82,6 +91,19 @@ impl Router {
         launch
             .and_then(path_of)
             .or_else(|| cwd_from.and_then(|t| self.known_cwd(t.into())))
+    }
+
+    /// The context a launch's folder is known to have: that of the terminal
+    /// it takes its folder from (`cwd` is that terminal's known folder,
+    /// [`launch_cwd`](Self::launch_cwd)), when it has a folder and a context.
+    fn known_context(&self, from: &LaunchCwd, cwd: Option<&str>) -> Option<TerminalContext> {
+        let LaunchCwd::FromTerminal(src) = from else {
+            return None;
+        };
+        cwd?;
+        self.model
+            .terminal((*src).into())
+            .and_then(|i| i.context.clone())
     }
 
     /// The folder a launch starts in: another terminal's (any window's;

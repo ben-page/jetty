@@ -1,4 +1,5 @@
-//! A fake context service: answers `locate` at once from a map and records
+//! A fake context service: answers `locate` at once from a map (and
+//! `refresh` from the same map, for the folder last located), and records
 //! every call, so tests can wait for what the router asked.
 
 use std::collections::HashMap;
@@ -63,10 +64,33 @@ impl FakeLog {
     }
 }
 
+/// The folder-to-context map a [`FakeContext`] answers from, shared with the
+/// test so it can change answers while the server runs.
+#[derive(Clone, Default)]
+pub struct FakeMap(Arc<Mutex<HashMap<String, TerminalContext>>>);
+
+impl FakeMap {
+    /// Maps `cwd` to `ctx` from now on.
+    pub fn insert(&self, cwd: &str, ctx: TerminalContext) {
+        self.0.lock().expect("fake map").insert(cwd.to_owned(), ctx);
+    }
+
+    /// The context mapped to `cwd` (the default when unmapped).
+    fn get(&self, cwd: &str) -> TerminalContext {
+        self.0
+            .lock()
+            .expect("fake map")
+            .get(cwd)
+            .cloned()
+            .unwrap_or_default()
+    }
+}
+
 /// A [`ContextSpawner`] whose service answers `locate` at once, through the
-/// sink, with the context mapped to the folder (the default when unmapped).
+/// sink, with the context mapped to the folder (the default when unmapped),
+/// and answers `refresh` likewise for the terminal's last located folder.
 pub struct FakeContext {
-    map: HashMap<String, TerminalContext>,
+    map: FakeMap,
     log: FakeLog,
     /// Whether `locate` for a `Probe` key is answered (default `true`).
     pub answer_probes: bool,
@@ -77,11 +101,16 @@ impl FakeContext {
     pub fn new(map: HashMap<String, TerminalContext>) -> (Self, FakeLog) {
         let log = FakeLog::default();
         let fake = Self {
-            map,
+            map: FakeMap(Arc::new(Mutex::new(map))),
             log: log.clone(),
             answer_probes: true,
         };
         (fake, log)
+    }
+
+    /// The map this fake answers from, to change it while the server runs.
+    pub fn map(&self) -> FakeMap {
+        self.map.clone()
     }
 }
 
@@ -97,32 +126,52 @@ impl ContextSpawner for FakeContext {
             log,
             answer_probes,
             sink,
+            located: Mutex::new(HashMap::new()),
         })
     }
 }
 
 struct FakeService {
-    map: HashMap<String, TerminalContext>,
+    map: FakeMap,
     log: FakeLog,
     answer_probes: bool,
     sink: Arc<dyn ContextSink>,
+    /// Each terminal's last located folder.
+    located: Mutex<HashMap<TerminalId, String>>,
 }
 
 impl ContextService for FakeService {
     fn locate(&self, key: ContextKey, cwd: String) {
         self.log.push(Call::Locate(key, cwd.clone()));
-        if matches!(key, ContextKey::Probe(_)) && !self.answer_probes {
-            return;
+        match key {
+            ContextKey::Probe(_) if !self.answer_probes => return,
+            ContextKey::Terminal(t) => {
+                self.located
+                    .lock()
+                    .expect("fake located")
+                    .insert(t, cwd.clone());
+            }
+            ContextKey::Probe(_) => {}
         }
-        let ctx = self.map.get(&cwd).cloned().unwrap_or_default();
-        self.sink.context(key, ctx);
+        self.sink.context(key, self.map.get(&cwd));
     }
 
     fn refresh(&self, terminal: TerminalId) {
         self.log.push(Call::Refresh(terminal));
+        let cwd = self
+            .located
+            .lock()
+            .expect("fake located")
+            .get(&terminal)
+            .cloned();
+        if let Some(cwd) = cwd {
+            self.sink
+                .context(ContextKey::Terminal(terminal), self.map.get(&cwd));
+        }
     }
 
     fn forget(&self, terminal: TerminalId) {
         self.log.push(Call::Forget(terminal));
+        self.located.lock().expect("fake located").remove(&terminal);
     }
 }

@@ -126,7 +126,7 @@ impl Router {
             }
             ClientMsg::Launch { spec, place } => self.launch(w, ws, &spec, &place),
             ClientMsg::ReopenClosed { session, rerun } => {
-                self.model.reopen_closed(ws, session.into(), rerun)
+                self.reopen_in(w, ws, session.into(), rerun)
             }
             ClientMsg::QuitAll => {
                 tracing::info!(window = w.get(), "quit all requested");
