@@ -251,6 +251,8 @@ enum Dialog {
         label: String,
         /// The session's profile resolved, for starting it again.
         launch: Option<LaunchSpec>,
+        /// A profile that no longer exists: its notice shows on reopening.
+        missing: Option<String>,
     },
     /// Renames a workspace.
     RenameWorkspace {

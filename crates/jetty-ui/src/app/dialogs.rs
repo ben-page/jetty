@@ -60,6 +60,7 @@ impl ClientApp {
         };
         let mut close = false;
         let mut send = Vec::new();
+        let mut notice = None;
         let mut quit_all = false;
         let mut restart_server = false;
         let ctx = self.ctx.clone();
@@ -89,11 +90,13 @@ impl ClientApp {
                 command,
                 label,
                 launch,
+                missing,
             } => match show_rerun(ui, command, label) {
                 RerunPick::Open => {}
                 RerunPick::Cancel => close = true,
                 RerunPick::Reopen { run } => {
                     send.push(rerun_choice(*session, run, launch.clone()));
+                    notice = missing.as_deref().map(missing_profile_notice);
                     close = true;
                 }
             },
@@ -118,6 +121,9 @@ impl ClientApp {
         });
         for m in send {
             self.send(m);
+        }
+        if let Some(text) = notice {
+            self.show_notice(text);
         }
         if close {
             self.dialog = None;
@@ -220,20 +226,41 @@ pub(super) enum Reopen {
         command: String,
         /// The session's profile resolved, for starting it again.
         launch: Option<LaunchSpec>,
+        /// The profile that no longer exists, if so: the notice waits until
+        /// the reopen is sent.
+        missing: Option<String>,
     },
     /// Reopen at once with this message.
-    Send(ClientMsg),
+    Send {
+        /// The reopen message.
+        msg: ClientMsg,
+        /// The profile that no longer exists, if so.
+        missing: Option<String>,
+    },
+}
+
+/// The notice for a reopen whose profile `name` no longer exists.
+pub(super) fn missing_profile_notice(name: &str) -> String {
+    format!("Profile \"{name}\" no longer exists; reopened a shell instead.")
 }
 
 /// What reopening `s` does with its resolved profile `launch`: ask first
 /// when it has a last command, else reopen it without running anything.
-pub(super) fn reopen_request(s: &SessionView, launch: Option<LaunchSpec>) -> Reopen {
+pub(super) fn reopen_request(
+    s: &SessionView,
+    launch: Option<LaunchSpec>,
+    missing: Option<String>,
+) -> Reopen {
     match s.last_command.as_deref() {
         Some(command) if !command.is_empty() => Reopen::Ask {
             command: command.to_owned(),
             launch,
+            missing,
         },
-        _ => Reopen::Send(rerun_choice(s.id, false, launch)),
+        _ => Reopen::Send {
+            msg: rerun_choice(s.id, false, launch),
+            missing,
+        },
     }
 }
 
@@ -250,9 +277,15 @@ pub(super) fn rerun_choice(session: SessionId, run: bool, launch: Option<LaunchS
 /// The re-run dialog for `s`, showing `command` in full: never cut, with
 /// control characters other than newline and tab in caret notation (ESC as
 /// `^[`, CR as `^M`), so nothing in it hides what follows.
-pub(super) fn rerun_dialog(s: &SessionView, command: &str, launch: Option<LaunchSpec>) -> Dialog {
+pub(super) fn rerun_dialog(
+    s: &SessionView,
+    command: &str,
+    launch: Option<LaunchSpec>,
+    missing: Option<String>,
+) -> Dialog {
     Dialog::Rerun {
         launch,
+        missing,
         session: s.id,
         command: visible_controls(command),
         label: format!("Reopen “{}”? Its last command was:", session_label(s)),
@@ -294,19 +327,71 @@ mod tests {
     #[test]
     fn reopen_with_a_last_command_asks_before_rerunning() {
         assert_eq!(
-            reopen_request(&closed(3, Some("tail -f log")), None),
+            reopen_request(&closed(3, Some("tail -f log")), None, None),
             Reopen::Ask {
                 command: "tail -f log".into(),
                 launch: None,
+                missing: None,
             }
         );
         assert_eq!(
-            reopen_request(&closed(3, None), None),
-            Reopen::Send(ClientMsg::ReopenClosed {
+            reopen_request(&closed(3, None), None, None),
+            Reopen::Send {
+                msg: ClientMsg::ReopenClosed {
+                    session: SessionId::from(3),
+                    rerun: false,
+                    launch: None,
+                },
+                missing: None,
+            }
+        );
+    }
+
+    #[test]
+    fn reopen_carries_the_launch_and_defers_the_missing_profile_notice() {
+        let mut spec = LaunchSpec::default();
+        spec.profile = "Claude Code here".into();
+        let Reopen::Ask {
+            launch, missing, ..
+        } = reopen_request(&closed(3, Some("x")), Some(spec.clone()), None)
+        else {
+            panic!("ask");
+        };
+        assert_eq!(launch, Some(spec.clone()));
+        assert_eq!(missing, None);
+        let Reopen::Send { msg, .. } = reopen_request(&closed(3, None), Some(spec.clone()), None)
+        else {
+            panic!("send");
+        };
+        assert_eq!(
+            msg,
+            ClientMsg::ReopenClosed {
                 session: SessionId::from(3),
                 rerun: false,
-                launch: None,
-            })
+                launch: Some(spec.clone()),
+            }
+        );
+        assert_eq!(
+            rerun_choice(SessionId::from(3), true, Some(spec.clone())),
+            ClientMsg::ReopenClosed {
+                session: SessionId::from(3),
+                rerun: true,
+                launch: Some(spec),
+            }
+        );
+
+        // With a command to re-run the request only asks: nothing is
+        // reopened (so no notice) until the dialog sends it; the name rides
+        // along to be shown then.
+        let Reopen::Ask { missing, .. } =
+            reopen_request(&closed(3, Some("x")), None, Some("Gone".into()))
+        else {
+            panic!("ask");
+        };
+        assert_eq!(missing.as_deref(), Some("Gone"));
+        assert_eq!(
+            missing_profile_notice("Gone"),
+            "Profile \"Gone\" no longer exists; reopened a shell instead."
         );
     }
 
@@ -338,7 +423,7 @@ mod tests {
         assert_eq!(command.chars().count(), 2000);
         assert_eq!(command.lines().count(), 3);
         let s = closed(4, Some(&command));
-        let Reopen::Ask { command: asked, .. } = reopen_request(&s, None) else {
+        let Reopen::Ask { command: asked, .. } = reopen_request(&s, None, None) else {
             panic!("a session with a last command must ask");
         };
         let Dialog::Rerun {
@@ -346,7 +431,7 @@ mod tests {
             command: shown,
             label,
             ..
-        } = rerun_dialog(&s, &asked, None)
+        } = rerun_dialog(&s, &asked, None, None)
         else {
             panic!("the re-run dialog");
         };
@@ -362,7 +447,7 @@ mod tests {
         // every font draws it), nothing dropped.
         let command = "echo hi\u{1b}[201~\rrm -rf ~\u{7}\u{7f}\tend";
         let s = closed(5, Some(command));
-        let Dialog::Rerun { command: shown, .. } = rerun_dialog(&s, command, None) else {
+        let Dialog::Rerun { command: shown, .. } = rerun_dialog(&s, command, None, None) else {
             panic!("the re-run dialog");
         };
         assert_eq!(shown, "echo hi^[[201~^Mrm -rf ~^G^?\tend");

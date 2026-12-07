@@ -6,7 +6,9 @@ use jetty_protocol::{
     ClientMsg, LaunchPlace, LayoutNode, SessionId, TabId, TabView, TerminalId, WorkspaceView,
 };
 
-use super::dialogs::{Reopen, quit_all_dialog, reopen_request, rerun_choice, rerun_dialog};
+use super::dialogs::{
+    Reopen, missing_profile_notice, quit_all_dialog, reopen_request, rerun_choice, rerun_dialog,
+};
 use super::{ClientApp, Confirmed, CopyTarget, Dialog};
 use crate::menus::Command;
 use crate::palette::{ActionSource, Palette, PaletteContext, PaletteSource};
@@ -173,27 +175,31 @@ impl ClientApp {
             self.send(rerun_choice(session, false, None));
             return;
         };
-        let launch = match reopen_launch(
+        let (launch, missing) = match reopen_launch(
             &s,
             &self.settings.profiles,
             self.profiles.home.as_deref(),
             self.settings.shell_integration.enabled,
         ) {
-            Ok(launch) => launch,
-            Err(name) => {
-                self.show_notice(format!(
-                    "Profile \"{name}\" no longer exists; reopened a shell instead."
-                ));
-                None
-            }
+            Ok(launch) => (launch, None),
+            Err(name) => (None, Some(name)),
         };
-        match reopen_request(&s, launch) {
-            Reopen::Ask { command, launch } => {
+        match reopen_request(&s, launch, missing) {
+            Reopen::Ask {
+                command,
+                launch,
+                missing,
+            } => {
                 if self.dialog.is_none() {
-                    self.dialog = Some(rerun_dialog(&s, &command, launch));
+                    self.dialog = Some(rerun_dialog(&s, &command, launch, missing));
                 }
             }
-            Reopen::Send(msg) => self.send(msg),
+            Reopen::Send { msg, missing } => {
+                self.send(msg);
+                if let Some(name) = missing {
+                    self.show_notice(missing_profile_notice(&name));
+                }
+            }
         }
     }
 

@@ -88,10 +88,21 @@ impl From<&SessionRecord> for RecordDto {
     }
 }
 
+/// Most characters a profile name may have on the wire (`MAX_TITLE` in
+/// `jetty-protocol`, which this crate does not depend on).
+const MAX_PROFILE_NAME: usize = 256;
+
+/// Whether the wire accepts `name` as a session's profile: at most
+/// [`MAX_PROFILE_NAME`] characters and no NUL.
+fn is_valid_profile_name(name: &str) -> bool {
+    name.chars().count() <= MAX_PROFILE_NAME && !name.contains('\0')
+}
+
 /// A loaded record. A `last_command` core would not have kept (too long, or
 /// holding control characters) is dropped: it would fail every client's
 /// `ClosedSessions` validation, and the session is still worth reopening.
-/// An agent session whose ids core rejects is dropped the same way.
+/// An agent session whose ids core rejects, or a profile name the wire would
+/// refuse, is dropped the same way.
 impl From<RecordDto> for SessionRecord {
     fn from(r: RecordDto) -> Self {
         Self {
@@ -103,7 +114,7 @@ impl From<RecordDto> for SessionRecord {
                 .last_command
                 .filter(|c| jetty_core::is_valid_command_text(c)),
             agent: r.agent.and_then(AgentSessionDto::into_core),
-            profile: r.profile,
+            profile: r.profile.filter(|p| is_valid_profile_name(p)),
         }
     }
 }
@@ -196,6 +207,22 @@ mod tests {
         )
         .unwrap();
         assert_eq!(store.load().unwrap()[0].profile, None);
+    }
+
+    #[test]
+    fn an_invalid_profile_name_is_dropped_on_load_keeping_the_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = JsonSessionStore::new(dir.path());
+        let mut items = vec![rec(1), rec(2), rec(3), rec(4)];
+        items[0].profile = Some("p".repeat(257));
+        items[1].profile = Some("a\0b".into());
+        items[2].profile = Some("p".repeat(256));
+        store.save(&items).unwrap();
+        let loaded = store.load().unwrap();
+        assert_eq!(loaded.len(), 4);
+        assert_eq!(loaded[0].profile, None, "over the cap");
+        assert_eq!(loaded[1].profile, None, "NUL");
+        assert_eq!(loaded[2].profile.as_deref(), Some("p".repeat(256).as_str()));
     }
 
     #[test]
