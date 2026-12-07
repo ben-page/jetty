@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use crate::command::CommandState;
+use crate::context::{ContextChange, RepoId, TerminalContext};
 use crate::ids::{IdGen, SessionId, TabId, TerminalId, WindowId, WorkspaceId};
 use crate::layout::{Layout, MAX_SPLIT_DEPTH, Removal, SplitDir};
 use crate::model::{Cwd, Launch, Tab, TerminalInfo, Workspace};
@@ -246,6 +247,7 @@ impl Model {
                 command: CommandState::default(),
                 profile: launch.profile.clone(),
                 agent: launch.agent.clone(),
+                context: None,
             },
         );
         id
@@ -474,11 +476,55 @@ impl Model {
     }
 
     /// Sets a terminal's working folder as reported by its shell (OSC 7);
-    /// unknown terminals are ignored.
-    pub fn set_cwd(&mut self, t: TerminalId, cwd: String) {
-        if let Some(info) = self.terminals.get_mut(&t) {
-            info.cwd = Cwd::Reported(cwd);
+    /// unknown terminals are ignored. Returns whether the folder changed
+    /// (the same reported path again is `false`).
+    pub fn set_cwd(&mut self, t: TerminalId, cwd: String) -> bool {
+        let Some(info) = self.terminals.get_mut(&t) else {
+            return false;
+        };
+        let changed = !matches!(&info.cwd, Cwd::Reported(p) if *p == cwd);
+        info.cwd = Cwd::Reported(cwd);
+        changed
+    }
+
+    /// Stores a terminal's resolved context. `None` for an unknown terminal or an unchanged context.
+    ///
+    /// The change is `first` when there was no previous context and `repo_changed` when the repo differs. It
+    /// carries an `offer` (the new git context) only when the terminal moved into another repo, is not a
+    /// workspace's scratch terminal, and its workspace is not already that repo's.
+    pub fn set_context(&mut self, t: TerminalId, ctx: TerminalContext) -> Option<ContextChange> {
+        let info = self.terminals.get_mut(&t)?;
+        if info.context.as_ref() == Some(&ctx) {
+            return None;
         }
+        let first = info.context.is_none();
+        let old_repo = info
+            .context
+            .as_ref()
+            .and_then(|p| p.git.as_ref())
+            .map(|g| &g.repo);
+        let new_repo = ctx.git.as_ref().map(|g| &g.repo);
+        let repo_changed = old_repo != new_repo;
+        let is_scratch = self
+            .workspaces
+            .values()
+            .any(|wk| wk.scratch.is_some_and(|s| s.terminal == t));
+        // Workspaces have no repo yet; Task 2 sets this to the holding workspace's repo.
+        let holder_repo: Option<&RepoId> = None;
+        let offer = match &ctx.git {
+            Some(git)
+                if !first && repo_changed && !is_scratch && holder_repo != Some(&git.repo) =>
+            {
+                Some(git.clone())
+            }
+            _ => None,
+        };
+        info.context = Some(ctx);
+        Some(ContextChange {
+            first,
+            repo_changed,
+            offer,
+        })
     }
 
     /// Records a folder seen from outside the shell, unless the shell has
@@ -1157,5 +1203,120 @@ mod tests {
             &fx[0],
             Effect::SpawnTerminal { cwd: Some(c), .. } if c == "/fixed"
         ));
+    }
+
+    fn git(repo: &str, worktree: &str, branch: &str) -> TerminalContext {
+        use crate::context::{Branch, GitContext, RepoId};
+        TerminalContext {
+            git: Some(GitContext {
+                repo: RepoId::new(format!("{repo}/.git")),
+                repo_name: repo.rsplit('/').next().unwrap_or(repo).to_owned(),
+                worktree: Some(worktree.to_owned()),
+                branch: Branch::Named(branch.to_owned()),
+            }),
+        }
+    }
+
+    fn one_terminal() -> (Model, TerminalId) {
+        let mut m = Model::new(vec![]);
+        let (ws, _) = m.attach_window(w(1), 1);
+        let t = first_terminal(&m, ws);
+        (m, t)
+    }
+
+    #[test]
+    fn set_cwd_reports_change() {
+        let (mut m, t) = one_terminal();
+        assert!(m.set_cwd(t, "/a".into()));
+        assert!(!m.set_cwd(t, "/a".into()));
+        assert!(m.set_cwd(t, "/b".into()));
+        assert!(!m.set_cwd(TerminalId::from(999), "/b".into()));
+    }
+
+    #[test]
+    fn first_context_is_first_and_never_offers() {
+        let (mut m, t) = one_terminal();
+        let ch = m.set_context(t, git("/r/a", "/r/a", "main"));
+        assert!(matches!(
+            ch,
+            Some(ContextChange {
+                first: true,
+                offer: None,
+                ..
+            })
+        ));
+        assert_eq!(
+            m.terminal(t).unwrap().context,
+            Some(git("/r/a", "/r/a", "main"))
+        );
+    }
+
+    #[test]
+    fn same_context_again_is_no_change() {
+        let (mut m, t) = one_terminal();
+        m.set_context(t, git("/r/a", "/r/a", "main"));
+        assert_eq!(m.set_context(t, git("/r/a", "/r/a", "main")), None);
+    }
+
+    #[test]
+    fn branch_change_is_a_change_without_offer() {
+        let (mut m, t) = one_terminal();
+        m.set_context(t, git("/r/a", "/r/a", "main"));
+        let ch = m.set_context(t, git("/r/a", "/r/a", "dev")).unwrap();
+        assert!(!ch.first && !ch.repo_changed);
+        assert_eq!(ch.offer, None);
+    }
+
+    #[test]
+    fn worktree_change_in_same_repo_never_offers() {
+        let (mut m, t) = one_terminal();
+        m.set_context(t, git("/r/a", "/r/a", "main"));
+        let ch = m.set_context(t, git("/r/a", "/r/a-wt", "main")).unwrap();
+        assert!(!ch.repo_changed);
+        assert_eq!(ch.offer, None);
+    }
+
+    #[test]
+    fn cd_into_another_repo_offers_once() {
+        let (mut m, t) = one_terminal();
+        m.set_context(t, git("/r/a", "/r/a", "main"));
+        let ch = m.set_context(t, git("/r/b", "/r/b", "main")).unwrap();
+        assert!(ch.repo_changed);
+        assert_eq!(ch.offer, git("/r/b", "/r/b", "main").git);
+        let ch = m.set_context(t, git("/r/b", "/r/b", "dev")).unwrap();
+        assert_eq!(ch.offer, None);
+        let ch = m.set_context(t, git("/r/a", "/r/a", "main")).unwrap();
+        assert_eq!(ch.offer, git("/r/a", "/r/a", "main").git);
+    }
+
+    #[test]
+    fn leaving_a_repo_does_not_offer() {
+        let (mut m, t) = one_terminal();
+        m.set_context(t, git("/r/a", "/r/a", "main"));
+        let ch = m.set_context(t, TerminalContext::default()).unwrap();
+        assert!(ch.repo_changed);
+        assert_eq!(ch.offer, None);
+    }
+
+    #[test]
+    fn scratch_terminals_never_get_offers() {
+        let (mut m, t) = one_terminal();
+        let ws = m.workspaces.keys().copied().next().unwrap();
+        let _ = t;
+        let fx = m.toggle_scratch(ws, None);
+        let s = spawned(&fx)[0];
+        m.set_context(s, git("/r/a", "/r/a", "main"));
+        let ch = m.set_context(s, git("/r/b", "/r/b", "main")).unwrap();
+        assert!(ch.repo_changed);
+        assert_eq!(ch.offer, None);
+    }
+
+    #[test]
+    fn unknown_terminal_is_ignored() {
+        let mut m = Model::new(vec![]);
+        assert_eq!(
+            m.set_context(TerminalId::from(42), git("/r/a", "/r/a", "main")),
+            None
+        );
     }
 }

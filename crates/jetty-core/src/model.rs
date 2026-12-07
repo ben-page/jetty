@@ -1,6 +1,7 @@
 //! Plain data types of the server-side model.
 
 use crate::command::CommandState;
+use crate::context::TerminalContext;
 use crate::ids::{TabId, TerminalId, WindowId, WorkspaceId};
 use crate::layout::Layout;
 
@@ -51,6 +52,8 @@ pub struct TerminalInfo {
     pub profile: Option<String>,
     /// The opaque agent adapter id the terminal was launched for, if any.
     pub agent: Option<String>,
+    /// The terminal's context; `None` until the first answer.
+    pub context: Option<TerminalContext>,
 }
 
 /// What to start in a new terminal. The default is the server's shell.
