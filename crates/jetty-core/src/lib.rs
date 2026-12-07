@@ -8,9 +8,11 @@ pub mod ids;
 pub mod layout;
 pub mod lifecycle;
 pub mod model;
+pub mod notify;
 pub mod pacer;
 pub mod ports;
 pub mod session;
+pub mod status;
 
 pub use client_state::{
     ClientState, DEFAULT_SCRATCH_HEIGHT, MAX_SCRATCH_HEIGHT, MIN_SCRATCH_HEIGHT,
@@ -26,9 +28,16 @@ pub use ids::{IdGen, SessionId, TabId, TerminalId, WindowId, WorkspaceId};
 pub use layout::{FocusDir, Layout, MAX_SPLIT_DEPTH, Rect, Removal, SplitDir, grid_dims};
 pub use lifecycle::{DEFAULT_TITLE, Effect, Model, WorkspaceDest};
 pub use model::{Cwd, Launch, MAX_WORKSPACE_NAME, Scratch, Tab, TerminalInfo, Workspace};
+pub use notify::{
+    MAX_NOTIFY_BODY, MAX_NOTIFY_TITLE, NotifySource, Occasion, TerminalNotification, Urgency,
+};
 pub use pacer::PushPacer;
 pub use ports::{
     ClientStateStore, ContextProvider, ContextService, ContextSink, ContextSpawner, SessionStore,
     StoreError,
 };
 pub use session::{RECENTLY_CLOSED_CAP, RecentlyClosed, SessionRecord};
+pub use status::{
+    BlockedKind, MAX_RECORDS, ReportState, Status, StatusEngine, StatusInput, StatusReport,
+    StatusThresholds, loudest,
+};
