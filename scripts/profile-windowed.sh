@@ -44,15 +44,28 @@ jetty_config "sleep 1; $work"
 jetty_server_start
 server_pid=$(own_pids jetty-server | head -n1)
 # shellcheck disable=SC2086 # JETTY_GRID is two words
-"${JENV[@]}" "$JETTY" $JETTY_GRID >/dev/null 2>&1 &
-client_pid=$!
+timeout 120 "${JENV[@]}" "$JETTY" $JETTY_GRID >/dev/null 2>&1 &
+timeout_pid=$!
+# perf must attach to the client itself, not to `timeout`.
+client_pid=""
+for _ in $(seq 1 100); do
+  client_pid=$(own_pids jetty | head -n1)
+  [ -n "$client_pid" ] && break
+  sleep 0.05
+done
+[ -n "$client_pid" ] || { echo "the jetty client did not start" >&2; exit 1; }
 # One recording of both processes: -p takes a comma-separated list of pids.
 perf record "${record_args[@]}" -o "$data" -p "$server_pid,$client_pid" >/dev/null 2>"$PROFILE/windowed-$CASE.record.log" &
 rec=$!
-# The client exits when the workload ends.
-wait "$client_pid" || true
+# The client exits when the workload ends; `timeout` stops a stuck window after 120 s.
+client_status=0
+wait "$timeout_pid" || client_status=$?
 kill -INT "$rec" 2>/dev/null || true
 wait "$rec" 2>/dev/null || true
+if [ "$client_status" = 124 ]; then
+  echo "the jetty client did not finish $CASE within 120 s; aborting (no profile written)" >&2
+  exit 1
+fi
 postflight
 
 perf report --stdio --sort comm,dso,sym -i "$data" >"$PROFILE/windowed-$CASE.txt" 2>/dev/null
