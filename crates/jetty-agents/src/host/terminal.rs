@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use jetty_core::agent::{
-    AdapterId, AgentInput, AgentMonitor, AgentOutput, Detection, ForegroundProcess,
+    ActivityEvent, AdapterId, AgentInput, AgentMonitor, AgentOutput, Detection, ForegroundProcess,
 };
 use jetty_core::ids::TerminalId;
 
@@ -46,20 +46,62 @@ pub(super) struct Terminal {
     pub(super) agent: Option<Agent>,
 }
 
+/// Where one [`drive`] sends its events: activity is collected and sent as one
+/// [`AgentEvent::Activity`] (R26), flushed before any other event so the order holds, and at the
+/// end.
+struct Out<'a> {
+    sink: &'a dyn AgentSink,
+    terminal: TerminalId,
+    activity: Vec<ActivityEvent>,
+}
+
+impl Out<'_> {
+    fn event(&mut self, ev: AgentEvent) {
+        self.flush();
+        self.sink.event(ev);
+    }
+
+    fn flush(&mut self) {
+        if !self.activity.is_empty() {
+            self.sink.event(AgentEvent::Activity {
+                terminal: self.terminal,
+                events: std::mem::take(&mut self.activity),
+            });
+        }
+    }
+}
+
 /// Acts on `outputs`, then hands each queued input to `t`'s monitor and acts on what it returns,
-/// until nothing is left: answered reads and first watch polls go back on the queue.
+/// until nothing is left: answered reads and first watch polls go back on the queue. The activity
+/// found meanwhile reaches the sink as one event (or one per run between other events).
 pub(super) fn drive(
     sink: &dyn AgentSink,
     terminal: TerminalId,
     t: &mut Terminal,
+    queue: VecDeque<AgentInput>,
+    outputs: Vec<AgentOutput>,
+) {
+    let mut out = Out {
+        sink,
+        terminal,
+        activity: Vec::new(),
+    };
+    run(&mut out, t, queue, outputs);
+    out.flush();
+}
+
+fn run(
+    out: &mut Out<'_>,
+    t: &mut Terminal,
     mut queue: VecDeque<AgentInput>,
     outputs: Vec<AgentOutput>,
 ) {
+    let terminal = out.terminal;
     let Some(agent) = t.agent.as_mut() else {
         return;
     };
-    for out in outputs {
-        act(sink, terminal, agent, out, &mut queue);
+    for o in outputs {
+        act(out, agent, o, &mut queue);
     }
     let mut steps = 0;
     while let Some(input) = queue.pop_front() {
@@ -73,28 +115,23 @@ pub(super) fn drive(
         }
         let Some(outputs) = guarded("monitor input", || agent.monitor.handle(input)) else {
             t.agent = None;
-            sink.event(AgentEvent::Ended { terminal });
+            out.event(AgentEvent::Ended { terminal });
             return;
         };
-        for out in outputs {
-            act(sink, terminal, agent, out, &mut queue);
+        for o in outputs {
+            act(out, agent, o, &mut queue);
         }
     }
 }
 
-/// Performs one monitor output: facts go to the sink, reads and watches are done here.
-fn act(
-    sink: &dyn AgentSink,
-    terminal: TerminalId,
-    agent: &mut Agent,
-    out: AgentOutput,
-    queue: &mut VecDeque<AgentInput>,
-) {
-    match out {
-        AgentOutput::Title(title) => sink.event(AgentEvent::Title { terminal, title }),
-        AgentOutput::Session(session) => sink.event(AgentEvent::Session { terminal, session }),
-        AgentOutput::Activity(event) => sink.event(AgentEvent::Activity { terminal, event }),
-        AgentOutput::ActivityReset => sink.event(AgentEvent::ActivityReset { terminal }),
+/// Performs one monitor output: facts go out, reads and watches are done here.
+fn act(out: &mut Out<'_>, agent: &mut Agent, o: AgentOutput, queue: &mut VecDeque<AgentInput>) {
+    let terminal = out.terminal;
+    match o {
+        AgentOutput::Title(title) => out.event(AgentEvent::Title { terminal, title }),
+        AgentOutput::Session(session) => out.event(AgentEvent::Session { terminal, session }),
+        AgentOutput::Activity(event) => out.activity.push(event),
+        AgentOutput::ActivityReset => out.event(AgentEvent::ActivityReset { terminal }),
         AgentOutput::Read { path } => queue.push_back(files::read(&path)),
         AgentOutput::Watch { path, from } => {
             agent.watches.retain(|w| w.path() != path);

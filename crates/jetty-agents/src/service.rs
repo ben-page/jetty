@@ -77,12 +77,13 @@ pub enum AgentEvent {
         /// The agent session.
         session: AgentSessionId,
     },
-    /// A command the agent ran.
+    /// Commands the agent ran: what one step of the host learned for the terminal, in order
+    /// (a long transcript replayed at once is one event, not one per command).
     Activity {
         /// The terminal.
         terminal: TerminalId,
-        /// The event.
-        event: ActivityEvent,
+        /// The events, oldest first.
+        events: Vec<ActivityEvent>,
     },
     /// The terminal's activity log starts over.
     ActivityReset {

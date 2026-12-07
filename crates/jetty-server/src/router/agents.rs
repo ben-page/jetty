@@ -159,15 +159,20 @@ impl Router {
                     self.status_changed(&[terminal]);
                 }
             }
-            AgentEvent::Activity { terminal, event } => {
+            AgentEvent::Activity { terminal, events } => {
                 if !self.terms.contains_key(&terminal) {
                     return;
                 }
-                let Some(entry) = self.agents.apply_activity(terminal, event) else {
+                // One batch of the host's, however long a replay it holds,
+                // is one message: at most the entries the log keeps (R26).
+                let entries = self.agents.apply_activity(terminal, events);
+                if entries.is_empty() {
                     return;
-                };
+                }
                 if let Some(w) = self.holder_of(terminal) {
-                    self.send_activity(w, terminal, false, vec![entry]);
+                    for chunk in entries.chunks(MAX_ACTIVITY_ENTRIES) {
+                        self.send_activity(w, terminal, false, chunk.to_vec());
+                    }
                 }
             }
             AgentEvent::ActivityReset { terminal } => {

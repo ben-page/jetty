@@ -247,8 +247,8 @@ fn is_activity(ev: &AgentEvent) -> bool {
 }
 
 fn started(ev: &AgentEvent, key: &str) -> bool {
-    matches!(ev, AgentEvent::Activity { event: ActivityEvent::CommandStarted { key: k, .. }, .. }
-        if k.as_str() == key)
+    matches!(ev, AgentEvent::Activity { events, .. } if events.iter().any(|e| matches!(e,
+        ActivityEvent::CommandStarted { key: k, .. } if k.as_str() == key)))
 }
 
 fn session(ev: &AgentEvent, id: &str) -> bool {
@@ -292,30 +292,26 @@ fn detects_claude_by_process_and_streams_transcript() {
     );
     h.expect("Session s-1", |e| session(e, "s-1"));
 
+    // Both lines arrive in one poll: one event carries both commands, in order (R26).
     append(&fx.transcript, &(bash_line(2) + &bash_line(3)));
-    let first = h.expect("first Activity", is_activity);
-    let second = h.expect("second Activity", is_activity);
-    match (first, second) {
-        (
-            AgentEvent::Activity {
-                terminal: t1,
-                event: ActivityEvent::CommandStarted { key, command, .. },
+    let ev = h.expect("Activity", is_activity);
+    let AgentEvent::Activity { terminal, events } = ev else {
+        unreachable!()
+    };
+    assert_eq!(terminal, t(1));
+    match events.as_slice() {
+        [
+            ActivityEvent::CommandStarted { key, command, .. },
+            ActivityEvent::CommandFinished {
+                key: key2, outcome, ..
             },
-            AgentEvent::Activity {
-                terminal: t2,
-                event:
-                    ActivityEvent::CommandFinished {
-                        key: key2, outcome, ..
-                    },
-            },
-        ) => {
-            assert_eq!((t1, t2), (t(1), t(1)));
+        ] => {
             assert_eq!(key.as_str(), "toolu_pass");
             assert_eq!(command, "make check");
             assert_eq!(key2.as_str(), "toolu_pass");
-            assert_eq!(outcome, CommandOutcome::Passed);
+            assert_eq!(*outcome, CommandOutcome::Passed);
         }
-        other => panic!("unexpected activity order: {other:?}"),
+        other => panic!("unexpected activity: {other:?}"),
     }
 }
 

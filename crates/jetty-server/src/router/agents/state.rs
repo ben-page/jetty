@@ -168,20 +168,34 @@ impl Agents {
         self.service.send(AgentCmd::StatusApp { terminal: t, app });
     }
 
-    /// Applies `ev` to `t`'s activity log (started on first use); the entry
-    /// it changed, or `None` when the log dropped it.
+    /// Applies `events` to `t`'s activity log (started on first use), in
+    /// order; the entries they changed, each once, in the order first
+    /// changed, as they stand after the last event. Entries the log dropped
+    /// meanwhile are left out, so the result never holds more than the log
+    /// keeps.
     pub(crate) fn apply_activity(
         &mut self,
         t: TerminalId,
-        ev: ActivityEvent,
-    ) -> Option<ActivityEntryView> {
+        events: Vec<ActivityEvent>,
+    ) -> Vec<ActivityEntryView> {
         let log = self
             .logs
             .entry(t)
             .or_insert_with(|| ActivityLog::new(ActivityLimits::default()));
-        log.apply(ev)
-            .and_then(|id| log.get(id))
+        let mut changed: Vec<ActivityEntryId> = Vec::new();
+        let mut seen: HashSet<ActivityEntryId> = HashSet::new();
+        for ev in events {
+            if let Some(id) = log.apply(ev)
+                && seen.insert(id)
+            {
+                changed.push(id);
+            }
+        }
+        changed
+            .into_iter()
+            .filter_map(|id| log.get(id))
             .map(activity_entry_view)
+            .collect()
     }
 
     /// Empties `t`'s activity log; false when it has none (nothing was ever
@@ -267,7 +281,7 @@ mod tests {
             command: "make".into(),
             at_unix_ms: None,
         };
-        assert!(a.apply_activity(t, ev).is_some());
+        assert_eq!(a.apply_activity(t, vec![ev]).len(), 1);
         a.hold(t, AdapterId::claude_code(), ConsentView::default());
         a.hold(other, AdapterId::generic(), ConsentView::default());
         a.foreground(t, Some(7));

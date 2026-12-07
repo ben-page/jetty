@@ -125,23 +125,23 @@ fn key(k: &str) -> ActivityKey {
 fn started(t: u64, k: &str, command: &str) -> AgentEvent {
     AgentEvent::Activity {
         terminal: id(t),
-        event: ActivityEvent::CommandStarted {
+        events: vec![ActivityEvent::CommandStarted {
             key: key(k),
             command: command.into(),
             at_unix_ms: Some(1_000),
-        },
+        }],
     }
 }
 
 fn finished(t: u64, k: &str, output: &str) -> AgentEvent {
     AgentEvent::Activity {
         terminal: id(t),
-        event: ActivityEvent::CommandFinished {
+        events: vec![ActivityEvent::CommandFinished {
             key: key(k),
             outcome: CommandOutcome::Passed,
             output: output.into(),
             at_unix_ms: Some(1_500),
-        },
+        }],
     }
 }
 
@@ -295,6 +295,55 @@ fn activity_snapshot_on_attach_then_upserts() {
     );
     let (_, _, upsert) = b.activity.last().expect("upsert");
     assert_eq!(upsert[0].id, entries[1].id, "replaces the running entry");
+}
+
+/// R26: one host event carrying more activity than a client's queue holds
+/// messages (4096) reaches the window as one `Activity` with the changed
+/// entries the log kept, and the window stays connected.
+#[test]
+fn a_long_replay_reaches_the_window_as_one_message() {
+    let h = Harness::start(None, None);
+    let (mut c, t) = attach(&h.server);
+    c.drain_quiet(QUIET);
+    let from = c.activity.len();
+    let events = (0..5000)
+        .map(|n| ActivityEvent::CommandStarted {
+            key: key(&format!("k{n}")),
+            command: format!("echo {n}"),
+            at_unix_ms: Some(1_000),
+        })
+        .collect();
+    h.inject(AgentEvent::Activity {
+        terminal: id(t),
+        events,
+    });
+    // The same key again in one batch: one entry, in its latest state.
+    h.inject(AgentEvent::Activity {
+        terminal: id(t),
+        events: vec![
+            ActivityEvent::CommandStarted {
+                key: key("again"),
+                command: "make".into(),
+                at_unix_ms: Some(1_000),
+            },
+            ActivityEvent::CommandFinished {
+                key: key("again"),
+                outcome: CommandOutcome::Passed,
+                output: String::new(),
+                at_unix_ms: Some(1_500),
+            },
+        ],
+    });
+    c.wait_until("both batches", |c| activity_for(c, t, from).len() >= 2);
+    c.drain_quiet(QUIET);
+    let got = activity_for(&c, t, from);
+    assert_eq!(got.len(), 2, "one message per batch");
+    assert_eq!(got[0].1.len(), 500, "the entries the log kept (D4)");
+    assert_eq!(got[1], (false, vec![EntryStateView::Passed]));
+
+    // Still connected: a later event arrives.
+    h.inject(started(t, "later", "ls"));
+    c.wait_until("a later upsert", |c| activity_for(c, t, from).len() == 3);
 }
 
 #[test]
