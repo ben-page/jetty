@@ -1,0 +1,186 @@
+# Release Gate Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** The quiet-machine gates (windowed throughput, idle and memory, latency) run once per release through one owner-run command, `scripts/release-gate.sh`. Plans record headless A/B evidence from one agent-run command, `scripts/bench-ab.sh`, instead.
+
+**Architecture:** Two new Bash scripts call the existing gate scripts as subprocesses, so those scripts stay runnable alone and what they measure doesn't change. Each new script has a throwaway-repo test in the style of `scripts/tests/land.test.sh`, with every expensive or windowed step replaced by a stub through an environment override. The rule files, standards §3 and a new ADR then say the same thing.
+
+**Tech Stack:** Bash (`set -euo pipefail`), git worktrees, the existing `scripts/bench-common.sh` helpers, `cargo build --release`.
+
+**Spec:** `docs/superpowers/specs/2026-12-06-release-gate-design.md` (approved 2026-12-06, landed e49f671).
+
+## Global Constraints
+
+- **Starts after Plan B lands** (`docs/superpowers/plans/2026-12-06-v1-performance.md`): this plan's base is a `main` that contains Plan B's results. Task 0 checks this. Never base work on Plan B's unlanded branch.
+- **Agents never start a windowed script:** `scripts/bench-slice.sh`, `scripts/bench-idle-mem.sh`, `scripts/perf-latency.sh`, `scripts/profile-windowed.sh`, and `scripts/release-gate.sh` past its refusals. Tests run stubs only. An agent may run `scripts/release-gate.sh` only in the ways that are refused before anything is built or opened (Task 2 Step 6).
+- **What the gates measure and their thresholds don't change** (spec non-goals). Output lines may be added to a gate script or the probe only if a summary can't be parsed otherwise, and nothing they measure may change.
+- **`scripts/land.sh` and `scripts/check.sh` don't change** (spec, approach B rejected).
+- **`release-gate.sh` refusals (exit 2, before building anything):** a dirty tree (`git status --porcelain` not empty), `REFRESH_HZ` unset or empty, `ALLOW_NOISY=1`.
+- **`release-gate.sh` runs on any clean commit** and doesn't check the branch, so the owner can run it on an older commit in a worktree to find which commit caused a regression. The checklist says a release is a commit on `main`.
+- **`release-gate.sh` order:** `bench-idle-mem.sh`, then `bench-slice.sh` (its defaults), then `perf-latency.sh` with `LATENCY_TARGET=jetty` and `REFRESH_HZ` passed through.
+- **Before each gate:** wait up to `RELEASE_GATE_LOAD_WAIT` seconds (default 300), polling every 10 s, for the 1-minute load average (from `${LOADAVG_FILE:-/proc/loadavg}`) to fall under `${MAX_LOAD:-1.0}`. Then run the preflight. A preflight refusal exits 2.
+- **Gate outcomes:** a sub-script exit of 0 with its result line present is PASS. Exit 1, exit 0 with no result line, or any other non-zero exit except 2 and 130 is FAIL, and the run continues. Exit 2 stops the run with exit 2; exit 130 stops it with exit 130. Gates after a stop are NOT RUN. The summary is printed and written in every case.
+- **Final exit:** 130 or 2 if stopped; else 1 if any gate failed; else 0.
+- **Run folder:** `target/gate/<short sha>-<UTC %Y%m%dT%H%M%SZ>/`, with `.2`, `.3` appended if it exists. It holds `env.txt` (the `env_report` output, the full sha, the date), `idle.txt`, `slice.txt`, `latency.txt` (each gate's stdout and stderr), `summary.txt`, and `slice/` (the slice run's `OUT`).
+- **No helper state leaks into sub-scripts:** `release-gate.sh` sources `bench-common.sh` only inside a subshell, so `BENCH_TAG`, `OWNER_PID`, `JROOT` and `BENCH_HEADLESS` never reach a gate script. A gate script that inherited `OWNER_PID` would treat its own shell as foreign in `own_pids`/`kill_own`.
+- **`bench-ab.sh` rule:** "slower" means the B/A median is above 1.10 and B's min is above A's max (spec). The script prints the table; the verdict lines are the plan author's to record.
+- **Rules:** rule text states the rule, not its story. Each file under `docs/rules/` stays under 25 KB. The ADR is numbered at merge (the next free number in `docs/adr/`). ADR-0013 changes only in its status line (standards §4).
+- **Commits** as `Ben Page <744035+ben-page@users.noreply.github.com>`, stage by path, Conventional Commits (`chore(scripts): …`, `docs: …`).
+
+## Review Focus
+
+1. **Ctrl-C mid-run.** The owner presses Ctrl-C while a gate runs. Expected: the gate stops, the summary is printed and written with the remaining gates NOT RUN, the folder is kept, and the exit is 130. Test `t_sigint_stops_and_keeps_partial_results` (Task 2).
+2. **A failed build in `bench-ab.sh`.** Expected: the temporary worktree is removed and `git worktree list` shows only what was there before, on success and on failure. Tests `t_ab_cleans_up_after_success` and `t_ab_cleans_up_after_failed_build` (Task 1).
+3. **Helper state leaking into a gate script** (`OWNER_PID`, `BENCH_TAG`, `JROOT`, `BENCH_HEADLESS` inherited from `release-gate.sh`). Expected: none of them is set in any gate's environment. Test `t_gates_inherit_no_bench_state` (Task 2).
+4. **A gate script whose output format changed** (exit 0 but no recognisable result line). Expected: FAIL with "no result", not PASS, and the raw output is kept in the folder. Test `t_missing_result_fails` (Task 2).
+5. **`bench-ab.sh` on a dirty tree.** Uncommitted changes would be measured as "HEAD". Expected: refuse with exit 2 before building. Test `t_ab_refuses_dirty_tree` (Task 1).
+
+---
+
+### Task 0: Pre-flight
+
+- [ ] **Step 1: Base.** `git log --oneline main` contains Plan B's results commit (its closing task). If it doesn't, stop: this plan waits for Plan B.
+- [ ] **Step 2: Rebase** the worktree (`/home/ben-page/Solutions/jetty-release-gate`, branch `plan/release-gate`) onto `main` with rerere off (`git -c rerere.enabled=false rebase main`), then `scripts/check.sh` and name the counts.
+- [ ] **Step 3: Re-read what Plan B changed**, and record in the ledger the exact current lines that Task 2's summary parses (file:line for each):
+  - `scripts/bench-slice.sh`: the per-case line containing `alacritty/jetty=` and the final `PASS:`/`FAIL:` line;
+  - `scripts/bench-idle-mem.sh`: the `gate` function's `PASS <name>: …`/`FAIL <name>: …` lines;
+  - `tools/jetty-latency-probe/src/main.rs`: the `gate medians … Δp50 = …` line and `gate: PASS`/`gate: FAIL`;
+  - `scripts/bench-common.sh`: `preflight`'s signature and environment (`MAX_LOAD`, `ALLOW_NOISY`, `GOVERNOR_FILE`, `LOADAVG_FILE`), and whether it still exits 2;
+  - `scripts/bench-headless.sh`: `A`/`B`/`ROUNDS`/`CASES` and the min/max columns;
+  - the exit codes each header states.
+
+  Where the formats differ from the Global Constraints' assumptions, record a ruling and adapt Task 2's fixtures. Also look for real output Plan B recorded in its Results, and use its exact lines in the fixtures.
+- [ ] **Step 4: Unrun plans with windowed steps:** `grep -lnE "bench-slice\.sh|bench-idle-mem\.sh|perf-latency\.sh" docs/superpowers/plans/*.md`. For each file, decide from its Results section whether it has run. Record the unrun ones for Task 3; `2026-12-06-v1-agent-subsystem.md` is expected among them.
+- [ ] **Step 5: ADR number:** `ls docs/adr/` and record the next free number for Task 3.
+
+### Task 1: `scripts/bench-ab.sh`
+
+**Files:**
+- Create: `scripts/bench-ab.sh`, `scripts/tests/bench-ab.test.sh`
+
+**Interfaces:**
+- Produces: `scripts/bench-ab.sh [BASE]`, run from a worktree root. BASE defaults to `git merge-base main HEAD`. It:
+  - builds drainbench at BASE in a temporary detached worktree under `mktemp -d`, with `CARGO_TARGET_DIR=$ROOT/target/ab`, and copies the binary to `$ROOT/target/ab/base-drainbench`;
+  - builds HEAD's drainbench in the normal `target/release`;
+  - runs `scripts/bench-headless.sh` with `A=$ROOT/target/ab/base-drainbench`, `B=$ROOT/target/release/jetty-drainbench` and `ROUNDS=${ROUNDS:-5}`, passing `CASES`, `MAX_SECS` and `OUT` through;
+  - removes the temporary worktree on every exit path (`trap`, `git worktree remove --force` on the path it created, then `git worktree prune`).
+
+  The first stdout line names both shas: `bench-ab: A=<base sha> B=<head sha>`.
+- Exit codes: 0 done; 2 for a dirty tree or a BASE that doesn't resolve to a commit; otherwise the failing build's or `bench-headless.sh`'s exit code.
+- Test overrides: `BENCH_AB_BUILD` replaces the build command. It runs with the source tree as its working directory and must leave a drainbench binary at `$CARGO_TARGET_DIR/release/jetty-drainbench`, or under `target/release` for HEAD. `BENCH_AB_HEADLESS` replaces `scripts/bench-headless.sh`.
+
+- [ ] **Step 1: Write the failing tests** in `scripts/tests/bench-ab.test.sh`, in `land.test.sh`'s harness style: a temp dir, `inside` path guard, `GIT_CEILING_DIRECTORIES`, PASS/FAIL per test and a total, and non-zero on any failure. The throwaway repo copies `scripts/` and has two commits on `main` plus one on a branch checked out in a worktree. The stub build writes a shell script "binary" that prints the commit it was built from (`git rev-parse HEAD` in its working directory). The stub headless writes `A`, `B` and `ROUNDS`, and runs each binary, into a log file. Tests:
+  - `t_ab_builds_base_and_head`: the log's A binary prints the merge-base sha, B prints HEAD's sha, `ROUNDS=5`, and the first stdout line is `bench-ab: A=<merge-base> B=<head>`.
+  - `t_ab_takes_an_explicit_base`: `bench-ab.sh <first main commit>` makes A print that sha.
+  - `t_ab_cleans_up_after_success`: `git worktree list --porcelain` is the same before and after.
+  - `t_ab_cleans_up_after_failed_build`: the stub build exits 7 for the base. bench-ab exits 7, the worktree list is unchanged, and the stub headless never ran.
+  - `t_ab_refuses_dirty_tree`: an untracked file in the worktree gives exit 2, and no build ran.
+  - `t_ab_refuses_unknown_base`: `bench-ab.sh nosuchref` gives exit 2.
+- [ ] **Step 2: Run** `bash scripts/tests/bench-ab.test.sh`. Expected: every test FAIL (the script is missing). Record the output.
+- [ ] **Step 3: Implement** `scripts/bench-ab.sh` per Interfaces. Its header gives usage, environment, exit codes and the "slower" rule, verbatim from Global Constraints.
+- [ ] **Step 4: Run** `bash scripts/tests/bench-ab.test.sh`. Expected: PASS 6, FAIL 0.
+- [ ] **Step 5: Real headless run** (agent; no window): `CASES=cat ROUNDS=2 scripts/bench-ab.sh`. Expected: exit 0, a table with A, B and B/A, and `git worktree list` unchanged. Record the table, load average included, in the plan's Results as evidence that the script works. This is not a gate.
+- [ ] **Step 6: Commit** `chore(scripts): bench-ab.sh builds base and head drainbench and compares them` (stage both files by path).
+
+### Task 2: `scripts/release-gate.sh`
+
+**Files:**
+- Create: `scripts/release-gate.sh`, `scripts/tests/release-gate.test.sh`
+
+**Interfaces:**
+- Produces: `REFRESH_HZ=<Hz> scripts/release-gate.sh`, with behaviour, order, outcomes, exit codes and folder layout as in Global Constraints. It prints the run folder's path as its first stdout line (`release-gate: <folder>`) and ends with the summary table, which is also written to `summary.txt`.
+- **Summary rows**, one per gate, as `<gate> <RESULT> <headline> (<threshold>)`:
+  - idle: every `PASS …`/`FAIL …` gate line of `bench-idle-mem.sh`, indented under the row. Threshold: `idle CPU <= 0.20 %; client RSS < 100,000,000 B; server RSS < 10,000,000 B, plus scrollback`.
+  - slice: the lowest `alacritty/jetty=` ratio and its case name. Threshold: `every case >= 0.80`.
+  - latency: `A <p50> ms, B <p50> ms, Δp50 <delta> ms`. Threshold: `Δp50 <= one frame at <REFRESH_HZ> Hz`.
+  - A NOT RUN row has no headline. A FAIL with no result line has the headline `no result (exit <rc>)`.
+- **Overrides** (for tests; their defaults are the real ones):
+  - `RELEASE_GATE_IDLE`, `RELEASE_GATE_SLICE`, `RELEASE_GATE_LATENCY`: paths of the gate scripts.
+  - `RELEASE_GATE_BUILD`: the build command (default `cargo build --release --workspace`).
+  - `RELEASE_GATE_PREFLIGHT`: a command run before each gate (default: a subshell that sets `BENCH_HEADLESS=1`, sources `scripts/bench-common.sh` and calls `preflight`).
+  - `RELEASE_GATE_LOAD_WAIT`: seconds.
+
+- [ ] **Step 1: Write the failing tests** in `scripts/tests/release-gate.test.sh`, in the same harness style. The throwaway repo copies `scripts/` and commits everything, so the tree is clean. Each stub gate:
+  - appends its name to an order log;
+  - writes its environment to `<name>.env`;
+  - prints canned output in the line formats Task 0 recorded;
+  - exits with the code the test sets.
+
+  The throwaway repo's `.gitignore` ignores `target/`, as the real one does, so a run folder doesn't make the next run's tree dirty. Logs and stub output go outside the repo.
+
+  `RELEASE_GATE_BUILD=true`, `RELEASE_GATE_PREFLIGHT=true` (unless a test says otherwise), `RELEASE_GATE_LOAD_WAIT=0`, `REFRESH_HZ=120`, and `LOADAVG_FILE` points at a file holding `0.10 0.10 0.10`. Tests:
+  - `t_all_pass_runs_in_order_and_exits_0`: order `idle slice latency`; exit 0; three PASS rows; the folder holds `env.txt` with the full sha, `idle.txt`, `slice.txt`, `latency.txt` and `summary.txt`; `summary.txt` equals the summary printed.
+  - `t_failed_gate_continues_and_exits_1`: slice exits 1. Latency still runs, the slice row is FAIL, exit 1.
+  - `t_missing_result_fails`: idle exits 0 printing no gate lines. Its row is `FAIL no result (exit 0)`, and the run exits 1.
+  - `t_other_exit_code_fails_and_continues`: latency exits 101. Its row is FAIL, exit 1.
+  - `t_environment_failure_stops_with_2`: slice exits 2. Latency doesn't run and its row is NOT RUN; exit 2; the summary is printed.
+  - `t_cancel_stops_with_130`: idle exits 130. Slice and latency are NOT RUN, exit 130.
+  - `t_sigint_stops_and_keeps_partial_results`: the slice stub touches a ready file, then sleeps 30 s. The test starts release-gate under `setsid`, waits for the ready file (polling at most 10 s), and sends `SIGINT` to the process group. Expected: exit 130, slice and latency NOT RUN, `summary.txt` written, `idle.txt` kept.
+  - `t_refuses_dirty_tree`, `t_refuses_unset_refresh_hz`, `t_refuses_allow_noisy`: each gives exit 2, an empty order log, and no `target/gate` folder. The build stub writes a marker file, which must not exist.
+  - `t_preflight_refusal_before_a_gate_stops`: the preflight stub exits 2 on its second call. Order `idle`; exit 2; slice and latency are NOT RUN.
+  - `t_load_wait_times_out_into_preflight`: the default preflight runs (no `RELEASE_GATE_PREFLIGHT`), with `LOADAVG_FILE` at `9.00 9.00 9.00`, `GOVERNOR_FILE` at a file holding `performance`, and `MAX_LOAD=1.0`. Expected: exit 2, stderr contains `load average 9.00 is not under 1.0`, empty order log.
+  - `t_latency_gets_jetty_and_refresh_hz`: `latency.env` has `LATENCY_TARGET=jetty` and `REFRESH_HZ=120`.
+  - `t_slice_out_is_in_run_folder`: `slice.env` has `OUT=<run folder>/slice`.
+  - `t_gates_inherit_no_bench_state`: no `.env` file sets `BENCH_TAG`, `OWNER_PID`, `JROOT` or `BENCH_HEADLESS`. Run it once with the default preflight path (governor and load files as in the load-wait test, a low load, and a stubbed `LockedHint`). If the lock check can't be stubbed from outside the script, use `RELEASE_GATE_PREFLIGHT` with a command that sources `bench-common.sh` itself, and record which was used.
+  - `t_reruns_get_their_own_folders`: two runs in a row leave two folders. The second ends `.2` if both started in the same second.
+  - `t_summary_headlines`: the slice stub prints ratios 0.95 (`scrolling`), 0.81 (`unicode`) and 1.10 (`cat`), so the row shows `0.81 unicode`. The latency stub's medians line gives `A 7.9 ms, B 11.1 ms, Δp50 +3.2 ms`. The idle row lists the stub's four gate lines.
+- [ ] **Step 2: Run** `bash scripts/tests/release-gate.test.sh`. Expected: every test FAIL (the script is missing). Record the output.
+- [ ] **Step 3: Implement** `scripts/release-gate.sh` per Interfaces and Global Constraints. The refusals come before the build and before the folder is made. Use `trap` for INT so a cancelled run still writes the summary. The header gives usage, the environment, exit codes, the about-25-minutes duration, and the hands-off rules (copy the wording from `perf-latency.sh`'s header). It also says the script refuses `ALLOW_NOISY` and that noisy runs use the individual scripts.
+- [ ] **Step 4: Run** `bash scripts/tests/release-gate.test.sh`. Expected: PASS 17, FAIL 0. Then `bash scripts/tests/bench-ab.test.sh` and `bash scripts/tests/land.test.sh`, with their counts.
+- [ ] **Step 5: `shellcheck`** both new scripts and both new tests, if `shellcheck` is installed (`command -v shellcheck`). Fix the warnings, or record each one you keep with its reason. If it isn't installed, write NOT RUN.
+- [ ] **Step 6: Real refusals** (agent; these exit before building or opening anything):
+  - `env -u REFRESH_HZ scripts/release-gate.sh`;
+  - `REFRESH_HZ=120 ALLOW_NOISY=1 scripts/release-gate.sh`.
+
+  Expected: exit 2 each, with the refusal message, and no `target/gate/` folder created. Record both.
+- [ ] **Step 7: Commit** `chore(scripts): release-gate.sh runs the windowed gates in one sitting` (stage both files by path).
+
+### Task 3: Rules, ADR and plan amendments
+
+**Files:**
+- Create: `docs/rules/process/releasing.md`, `docs/adr/<NNNN>-quiet-machine-gates-per-release.md` (NNNN from Task 0 Step 5)
+- Modify: `docs/engineering/standards.md` (§3, the latency bullet), `docs/rules/process/landing.md` (the "merge gate beyond `scripts/check.sh`" bullet), `docs/rules/README.md` (index row), `docs/adr/0013-wayland-latency-probe.md` (status line only), `scripts/perf-latency.sh` (header comment only: "v1 plans gate the `jetty` preset (standards.md §3)" becomes the release-gate wording), and each unrun plan Task 0 Step 4 found.
+
+- [ ] **Step 1: `releasing.md`.** It opens "Read when: preparing a release, or running the windowed gates." Then the five owner steps and the release record (`docs/releases/<version>.md`: the summary table and `env.txt`, landed with `scripts/land.sh`), as in the spec's checklist section. It also states that `scripts/release-gate.sh` is owner-run, and that agents may prepare (`cargo build --release --workspace`) and record.
+- [ ] **Step 2: Standards §3.** Replace the "Latency gate" bullet and its two sub-bullets with a "Quiet-machine gates" bullet, keeping the `LATENCY_TARGET=jetty` and `REFRESH_HZ` facts:
+  - the three windowed gates run per release through `scripts/release-gate.sh` (link `releasing.md`), not per plan;
+  - they need a graphical Wayland session, so they aren't in CI (ADR-0013);
+  - a plan changing `crates/jetty-{render,ui,server,protocol,term,pty}` records `scripts/bench-ab.sh` in its results, with the "slower" rule and the 10% bar, and justifies or fixes any case that is slower.
+- [ ] **Step 3: `landing.md`.** The bullet "A plan with a merge gate beyond `scripts/check.sh` (benchmarks, latency) runs that gate in its closing task, before `scripts/land.sh`. Record the results in the plan." becomes: a plan touching those crates runs `scripts/bench-ab.sh` in its closing task, before `scripts/land.sh`, and records the table. Windowed gates belong to the release ([releasing](releasing.md)). A plan's results say that the next release gate covers the windowed gates, and carry no "latency NOT RUN" line.
+- [ ] **Step 4: README row** in `docs/rules/README.md`: "preparing a release, running the windowed gates" points to `process/releasing.md`.
+- [ ] **Step 5: The ADR**, from `docs/adr/0000-template.md`:
+  - Status: Accepted (date of landing).
+  - Context: the per-plan rule that every plan skipped (cite the three plans by their Results).
+  - Decision: the quiet-machine gates run per release through `scripts/release-gate.sh`; plans record `scripts/bench-ab.sh`.
+  - Alternatives: approaches B and C from the spec, with the reasons they were rejected.
+  - Consequences: a latency regression is found at release and found by bisecting with `release-gate.sh` on older commits; ADR-0013's "plans … must pass the gate before merge" is superseded; the probe stays the latency gate.
+
+  ADR-0013's status line gains `; superseded in part by <NNNN> (gate cadence)`.
+- [ ] **Step 6: Amend unrun plans** from Task 0 Step 4. In `2026-12-06-v1-agent-subsystem.md`'s closing Gates step:
+  - replace the `bench-slice.sh` before/after bullet with `scripts/bench-ab.sh` and the "slower" rule;
+  - delete the `perf-latency.sh` bullet;
+  - keep `scripts/check.sh` and the `pidstat` idle bullet.
+
+  Apply the same change to any other unrun plan found. Add one line to each amended plan noting the amendment and citing the ADR.
+- [ ] **Step 7: Check.**
+  - `wc -c docs/rules/process/*.md docs/rules/README.md`: each file under 25,000 bytes.
+  - `grep -rn "must pass \`scripts/perf-latency.sh\`\|before merge" docs/engineering/standards.md docs/rules`: no rule still requires the latency gate per plan.
+  - `grep -rnE "bench-slice\.sh|perf-latency\.sh" docs/superpowers/plans/<each amended plan>`: no remaining windowed step.
+
+  Record each command's output.
+- [ ] **Step 8: Commit** `docs: quiet-machine gates run per release (release-gate.sh, bench-ab.sh), ADR <NNNN>` (stage each file by path).
+
+### Task 4: Close
+
+- [ ] **Step 1: Rebase** onto `main` if it moved (rerere off). After a rebase, re-run `scripts/check.sh` and both new test files, and name the counts.
+- [ ] **Step 2: Results.** Append `## Results` to this plan:
+  - the counts from `scripts/check.sh` and from the three `scripts/tests/*.test.sh`;
+  - Task 1 Step 5's table;
+  - Task 2 Step 6's refusals;
+  - every ruling from the ledger;
+  - **First real `release-gate.sh` run: NOT RUN** (the owner's, at the first release; ADR <NNNN>).
+- [ ] **Step 3: Issues.**
+  - Comment on #3 (the latency gate issue): from now on the latency gate runs per release through `scripts/release-gate.sh` (ADR <NNNN>, the landed sha).
+  - File anything deferred, each as an issue linking this plan.
+- [ ] **Step 4: Land** with `scripts/land.sh` from the worktree. It runs `scripts/check.sh`, because the scripts changed. Report `land: LANDED <sha>` and check it with `git merge-base --is-ancestor <sha> main`.
