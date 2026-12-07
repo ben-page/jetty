@@ -31,7 +31,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, unbounded};
-use jetty_core::SessionStore;
+use jetty_core::{
+    ContextKey, ContextService, ContextSink, ContextSpawner, SessionStore, TerminalId,
+};
 use jetty_platform::{Listener, shutdown_listener};
 use jetty_pty::{IntegrationDir, TerminalSpawner};
 
@@ -74,6 +76,29 @@ pub struct ServerConfig {
     /// empty with a notice. Production: [`MAX_SELECTION_BYTES`]. Tests set a
     /// small one, since filling a real 63 MiB takes gigabytes of cells.
     pub selection_limit: usize,
+    /// Resolves terminals' contexts; [`NoContext`] for none.
+    pub context: Box<dyn ContextSpawner>,
+}
+
+/// A [`ContextSpawner`] whose service resolves nothing: terminals never get
+/// a context. For tests and tools that do not need one.
+pub struct NoContext;
+
+impl ContextSpawner for NoContext {
+    fn start(self: Box<Self>, _sink: Arc<dyn ContextSink>) -> Box<dyn ContextService> {
+        Box::new(NoContextService)
+    }
+}
+
+/// The service [`NoContext`] starts: every request is ignored.
+struct NoContextService;
+
+impl ContextService for NoContextService {
+    fn locate(&self, _key: ContextKey, _cwd: String) {}
+
+    fn refresh(&self, _terminal: TerminalId) {}
+
+    fn forget(&self, _terminal: TerminalId) {}
 }
 
 /// The shell to start and its fallbacks: the `shell` setting if set (and not

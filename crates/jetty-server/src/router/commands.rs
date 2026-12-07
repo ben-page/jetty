@@ -253,7 +253,9 @@ impl Router {
                 }
                 // The folder names the tab when the program sets no title.
                 TermEvent::Cwd(cwd) => {
-                    self.model.set_cwd(t, cwd);
+                    if self.model.set_cwd(t, cwd) {
+                        self.locate_terminal(t);
+                    }
                     retitled = true;
                 }
                 TermEvent::Shell(mark) => self.shell_mark(t, mark),

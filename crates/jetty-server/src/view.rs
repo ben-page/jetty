@@ -1,7 +1,12 @@
 //! Conversions from the domain model to wire views.
 
-use jetty_core::{Cwd, DEFAULT_TITLE, Model, SessionRecord, Tab, TerminalId, Workspace};
-use jetty_protocol::{LayoutView, ScratchView, SessionView, TabView, WorkspaceView};
+use jetty_core::{
+    Branch, Cwd, DEFAULT_TITLE, Model, SessionRecord, Tab, TerminalContext, TerminalId, Workspace,
+};
+use jetty_protocol::{
+    BranchView, ContextView, LayoutView, ScratchView, SessionView, TabView, TerminalView,
+    WorkspaceView,
+};
 
 /// The OS-reported working folder of a running terminal
 /// (`TerminalIo::cwd`), for terminals whose shell reports none.
@@ -24,7 +29,40 @@ pub(crate) fn workspace_view(wk: &Workspace, model: &Model, cwd_of: CwdOf<'_>) -
         sv.shown = s.shown;
         sv
     });
+    v.terminals = wk
+        .terminals()
+        .into_iter()
+        .map(|t| terminal_view(t, model))
+        .collect();
+    v.repo = wk.repo.as_ref().map(|r| r.as_str().to_owned());
     v
+}
+
+/// One terminal of a workspace, with its context if one is known.
+fn terminal_view(t: TerminalId, model: &Model) -> TerminalView {
+    let mut v = TerminalView::default();
+    v.id = t.into();
+    v.context = model
+        .terminal(t)
+        .and_then(|i| i.context.as_ref())
+        .and_then(context_view);
+    v
+}
+
+/// A terminal's context as clients see it: its git context, or `None`
+/// outside a repository.
+pub(crate) fn context_view(ctx: &TerminalContext) -> Option<ContextView> {
+    let git = ctx.git.as_ref()?;
+    let mut v = ContextView::default();
+    git.repo.as_str().clone_into(&mut v.repo);
+    v.repo_name.clone_from(&git.repo_name);
+    v.worktree.clone_from(&git.worktree);
+    v.branch = match &git.branch {
+        Branch::Named(b) => BranchView::Named(b.clone()),
+        Branch::Detached(id) => BranchView::Detached(id.clone()),
+        Branch::Unknown => BranchView::Unknown,
+    };
+    Some(v)
 }
 
 fn tab_view(tab: &Tab, model: &Model, cwd_of: CwdOf<'_>) -> TabView {
@@ -143,6 +181,77 @@ mod tests {
         let tab = m.workspace(ws).expect("workspace").tabs[0].id;
         m.rename_tab(ws, tab, Some("build".into()));
         assert_eq!(title(&m, Some("/x")), "build");
+    }
+
+    #[test]
+    fn view_lists_every_terminal_with_its_context() {
+        use jetty_core::{Branch, GitContext, RepoId, TerminalContext};
+        use jetty_protocol::BranchView;
+
+        let mut m = Model::new(Vec::new());
+        let (ws, _) = m.attach_window(WindowId::from(100), 0);
+        let first = active_terminal(&m, ws);
+        m.new_tab(ws, None);
+        let second = active_terminal(&m, ws);
+        m.toggle_scratch(ws, None);
+        let scratch = m
+            .workspace(ws)
+            .and_then(|wk| wk.scratch)
+            .expect("scratch")
+            .terminal;
+        let ctx = TerminalContext {
+            git: Some(GitContext {
+                repo: RepoId::new("/r/jetty/.git".into()),
+                repo_name: "jetty".into(),
+                worktree: Some("/r/jetty".into()),
+                branch: Branch::Named("main".into()),
+            }),
+        };
+        assert!(m.set_context(second, ctx).is_some());
+        // A terminal whose folder is in no repository has no context either.
+        assert!(m.set_context(first, TerminalContext::default()).is_some());
+
+        let v = workspace_view(m.workspace(ws).expect("workspace"), &m, &|_| None);
+        let ids: Vec<u64> = v.terminals.iter().map(|t| t.id.0).collect();
+        assert_eq!(ids, [first.get(), second.get(), scratch.get()]);
+        assert_eq!(v.terminals[0].context, None);
+        assert_eq!(v.terminals[2].context, None);
+        let c = v.terminals[1].context.as_ref().expect("context");
+        assert_eq!(c.branch, BranchView::Named("main".into()));
+        assert_eq!(c.repo, "/r/jetty/.git");
+        assert_eq!(c.repo_name, "jetty");
+        assert_eq!(c.worktree.as_deref(), Some("/r/jetty"));
+        assert_eq!(v.repo, None);
+    }
+
+    #[test]
+    fn context_view_maps_every_branch() {
+        use jetty_core::{Branch, GitContext, RepoId, TerminalContext};
+        use jetty_protocol::BranchView;
+
+        assert_eq!(context_view(&TerminalContext::default()), None);
+        let with = |branch| TerminalContext {
+            git: Some(GitContext {
+                repo: RepoId::new("/x.git".into()),
+                repo_name: "x".into(),
+                worktree: None,
+                branch,
+            }),
+        };
+        let branch = |b| context_view(&with(b)).expect("view").branch;
+        assert_eq!(branch(Branch::Unknown), BranchView::Unknown);
+        assert_eq!(
+            branch(Branch::Named("dev".into())),
+            BranchView::Named("dev".into())
+        );
+        assert_eq!(
+            branch(Branch::Detached("abc1234".into())),
+            BranchView::Detached("abc1234".into())
+        );
+        assert_eq!(
+            context_view(&with(Branch::Unknown)).expect("view").worktree,
+            None
+        );
     }
 
     #[test]

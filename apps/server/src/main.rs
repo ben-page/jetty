@@ -23,6 +23,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
+use jetty_context::{GitProvider, HostConfig, HostSpawner};
 use jetty_persist::JsonSessionStore;
 use jetty_platform::{
     PlatformError, config_path, create_private_dir_all, listen_at, lock_server, runtime_dir,
@@ -208,6 +209,10 @@ fn serve() -> anyhow::Result<()> {
             shell_integration: settings.shell_integration.enabled,
             rerun_prompt_timeout: RERUN_PROMPT_TIMEOUT,
             selection_limit: jetty_server::MAX_SELECTION_BYTES,
+            context: Box::new(HostSpawner::new(
+                vec![Box::new(GitProvider::new())],
+                HostConfig::default(),
+            )),
         },
         shutdown,
     )

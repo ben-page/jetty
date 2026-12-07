@@ -144,8 +144,12 @@ impl Router {
     }
 
     /// The single place command events land. The agent plan hooks its
-    /// status engine here. For now a prompt readies a pending re-run.
+    /// status engine here. A prompt asks for the terminal's context again
+    /// (a command may have switched branches) and readies a pending re-run.
     pub(super) fn on_command_event(&mut self, t: TerminalId, ev: &CommandEvent) {
+        if matches!(ev, CommandEvent::Prompt { .. }) {
+            self.context.refresh(t);
+        }
         let CommandEvent::Prompt { .. } = ev else {
             return;
         };

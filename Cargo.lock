@@ -1872,6 +1872,7 @@ dependencies = [
  "anyhow",
  "crossbeam-channel",
  "jetty-config",
+ "jetty-context",
  "jetty-persist",
  "jetty-platform",
  "jetty-pty",

@@ -12,12 +12,16 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crossbeam_channel::{Receiver, Sender, never, select};
-use jetty_core::{Cwd, Effect, Launch, Model, TerminalId, WindowId, WorkspaceId};
+use jetty_core::{
+    ContextKey, ContextService, Cwd, Effect, Launch, Model, TerminalContext, TerminalId, WindowId,
+    WorkspaceId,
+};
 use jetty_protocol::{AttachTo, ClientMsg, ServerMsg};
 use jetty_pty::{IntegrationDir, PtyError, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};
 use jetty_term::TermEvent;
 
 mod commands;
+mod context;
 mod launch;
 mod rerun;
 mod windows;
@@ -27,6 +31,7 @@ use crate::damage::{DamageMap, ServerSink};
 use crate::persist::PersistWriter;
 use crate::view::{session_views, tab_title, workspace_view};
 use crate::{ServerConfig, ServerError};
+use context::ContextToRouter;
 use launch::{launch_of, path_of};
 use rerun::PendingInput;
 use windows::PendingDrop;
@@ -53,6 +58,8 @@ pub(crate) enum RouterMsg {
     /// A terminal's process ended (with its exit code; `None` for a signal)
     /// and its output is drained.
     TermExited(TerminalId, Option<i32>),
+    /// An answer from the context service.
+    Context(ContextKey, TerminalContext),
 }
 
 /// Why the router's wait ended.
@@ -119,6 +126,9 @@ pub(crate) struct Router {
     /// Launched commands (not shells): when they started and how a notice
     /// names them, for the notice when one fails at once.
     started: HashMap<TerminalId, (Instant, String)>,
+    /// Resolves terminals' contexts off this thread; answers come back as
+    /// [`RouterMsg::Context`].
+    context: Box<dyn ContextService>,
 }
 
 fn now_unix() -> u64 {
@@ -139,6 +149,9 @@ impl Router {
             tracing::warn!(error = %e, "could not load Recently closed; starting empty");
             Vec::new()
         });
+        let context = cfg
+            .context
+            .start(Arc::new(ContextToRouter { tx: tx.clone() }));
         let persist = PersistWriter::spawn(cfg.store).map_err(|source| ServerError::Thread {
             what: "persist",
             source,
@@ -165,6 +178,7 @@ impl Router {
             selection_limit: cfg.selection_limit,
             pending_input: HashMap::new(),
             started: HashMap::new(),
+            context,
         })
     }
 
@@ -255,10 +269,12 @@ impl Router {
             RouterMsg::TermEvents(t, ev) => self.term_events(t, ev),
             RouterMsg::TermExited(t, code) => {
                 self.terms.remove(&t);
+                self.context.forget(t);
                 self.terminal_ended(t, code);
                 let fx = self.model.terminal_exited(t, now_unix());
                 self.apply(fx);
             }
+            RouterMsg::Context(key, ctx) => self.on_context(key, ctx),
         }
     }
 
@@ -382,11 +398,14 @@ impl Router {
                             text: format!("Could not start a terminal: {e}"),
                         });
                         queue.extend(self.model.terminal_exited(id, now_unix()));
+                    } else {
+                        self.locate_terminal(id);
                     }
                 }
                 Effect::TypeAtFirstPrompt { id, text } => self.type_at_first_prompt(id, text),
                 Effect::KillTerminal(t) => {
                     self.forget_terminal(t);
+                    self.context.forget(t);
                     if let Some(h) = self.terms.remove(&t) {
                         h.kill();
                     }
@@ -617,13 +636,15 @@ impl Router {
 
     /// Records the folders the OS reports for `ts` (one `/proc` read each),
     /// so titles, Recently closed records and reopening have a folder even
-    /// when the shell reports none. A reported folder is never replaced.
+    /// when the shell reports none. A reported folder is never replaced. A
+    /// changed folder is located again.
     fn observe_cwds(&mut self, ts: &[TerminalId]) {
         for &t in ts {
             if self.model.terminal(t).is_some_and(|i| !i.cwd.is_reported())
                 && let Some(cwd) = self.io_cwd(t)
+                && self.model.observe_cwd(t, cwd)
             {
-                self.model.observe_cwd(t, cwd);
+                self.locate_terminal(t);
             }
         }
     }

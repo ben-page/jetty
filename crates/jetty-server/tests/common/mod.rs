@@ -3,6 +3,8 @@
 //! against hangs; no test relies on it for timing.
 #![allow(dead_code, clippy::expect_used, clippy::match_wild_err_arm)]
 
+mod context;
+
 use std::collections::HashMap;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -22,8 +24,11 @@ use jetty_protocol::{
     SessionView, TabView, TermUpdate, TerminalId, WorkspaceView, write_msg,
 };
 use jetty_pty::{PtyError, PtySpawner, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};
-use jetty_server::{QueueBudget, ServerConfig, ServerError, run_with_shutdown};
+use jetty_server::{NoContext, QueueBudget, ServerConfig, ServerError, run_with_shutdown};
 use tempfile::TempDir;
+
+#[allow(unused_imports)] // only some test binaries use the fake
+pub use context::{Call, FakeContext, FakeLog};
 
 /// Upper bound for any wait. Generous so loaded machines don't flake.
 pub const LIVENESS: Duration = Duration::from_secs(20);
@@ -93,6 +98,7 @@ impl TestServer {
             shell_integration: true,
             rerun_prompt_timeout: Duration::from_secs(5),
             selection_limit: jetty_server::MAX_SELECTION_BYTES,
+            context: Box::new(NoContext),
         };
         tweak(&mut cfg);
         let (tx, done) = unbounded();
