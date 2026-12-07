@@ -407,7 +407,7 @@ Measured on `plan/v1-performance` rebased onto main ac14aa3 (fixes and shell-int
 | sync_medium_cells | 6.0 | 5.0 | 8.0 | 2371 |
 | unicode | 4.0 | 4.0 | 6.0 | 3090 |
 
-vtebench samples are whole milliseconds (the `.dat` resolution), so the sub-10 ms cases are coarse. The separate `--runs 5 --thread-stats` run of `cat` gave drain median 773.9 ms (min 754.8, max 843.3, n=5), 75 ms under the 848.8 ms above; the two were separate invocations (one run per process in the script, five in one process here).
+vtebench samples are whole milliseconds (the `.dat` resolution), so the sub-10 ms cases are coarse. The separate `--runs 5 --thread-stats` run of `cat` gave drain median 773.9 ms (min 754.8, max 843.3, n=5), 75 ms under the 848.8 ms above; the two were separate invocations (one run per process in the script, five in one process here). Task 5's A/B rule runs `bench-headless.sh`, so the `cat` baseline for it is 848.8 ms (range 830.0-868.5); the 773.9 ms single-process figure is context only.
 
 **Per-thread CPU and switches, `cat`** (`jetty-drainbench --runs 5 --thread-stats --grid 103x28 $DATA`; cpu_ms from `/proc/self/task/<tid>/schedstat`; `vcsw`/`nvcsw` voluntary/involuntary context switches; runs 1-5)
 
@@ -457,9 +457,9 @@ Switches (vcsw / nvcsw), reader thread: cat x3 159 / 83; scrolling **1,290,602**
 | scrolling_fullscreen | 8231.7 | 3491.0 | 4741 | 58% |
 | dense_cells | 9934.8 | 6843.8 | 3091 | 31% |
 
-scrolling is dominated by kernel time on the reader thread, with 1.29 M voluntary switches in 10 s: vtebench writes tiny chunks and the reader wakes once per chunk. Part of the 15% `[k] 0000000000000000` samples in the scrolling profile are the user-visible edge of that.
+scrolling is dominated by kernel time on the reader thread, with 1.29 M voluntary switches in 10 s: vtebench writes tiny chunks and the reader wakes once per chunk. The 15% `[k] 0000000000000000` samples in the scrolling profile are unresolved; whether they relate to that kernel time is unproven (no call graph at paranoid 2).
 
-**Profiles: top 15 symbols of the reader thread** (flat, `perf report --stdio --sort comm,dso,sym`, `-F 2999 -m 16`; shares are of all samples of the run, user-side only; the reader is 98%+ of them). Classes: P = alacritty parse (`vte` / `alacritty_terminal`), W = jetty wrapper (`jetty_term`, `jetty_pty`), D = damage and wake (`jetty_server::damage`, `crossbeam`, futex), L = libc / syscalls / vdso (user side), S = session snapshot and encode, K = unattributed kernel samples (`[k] 0000000000000000`), O = other std.
+**Profiles: top 15 symbols per thread** (the reader thread in the main tables; session and client threads in their own tables after each; the other threads by symbol count; flat, `perf report --stdio --sort comm,dso,sym`, `-F 2999 -m 16`; shares are of all samples of the run, user-side only; the reader is 98%+ of them). Classes: P = alacritty parse (`vte` / `alacritty_terminal`), W = jetty wrapper (`jetty_term`, `jetty_pty`), D = damage and wake (`jetty_server::damage`, `crossbeam`, futex), L = libc / syscalls / vdso (user side), S = session snapshot and encode (`jetty_term::encode`, `RowBuilder`, `take_damage`, and `jetty_protocol`/`postcard` serialize on the session thread), C = client-side decode in the drainbench client thread (not a server cost), K = unattributed kernel samples (`[k]`/`[unknown]`, address 0), O = other std. The "By class" lines classify every row of every thread by these rules; the per-thread tables carry the bucket per row (libc rows are L even when libc is called from session or client code; unresolved libc addresses are shown as `libc 0x...`).
 
 `cat` (7,740 samples)
 
@@ -481,7 +481,43 @@ scrolling is dominated by kernel time on the reader thread, with 1.29 M voluntar
 | 0.16 | W | `LineTracker::update` |
 | 0.16 | K | `[k] 0000000000000000` |
 
-By class: P 79.6%, W 15.1% (feed + LineTracker; feed likely inlines part of the vte state machine, see note), O 4.6%, L 0.1%, K 0.2%, D under 0.1%. Session-1 (all under 0.12%): `RawRow::fill` 0.11, `RowBuilder::push_cell` 0.07, `crossbeam_channel::select::run_select` 0.02, `encode_rows` 0.01, `ServerMsg::serialize` 0.01. Client threads: postcard deserialize 0.03.
+By class (share of all samples, all threads, user side): P 79.6%, W 15.1%, D 0.1%, L 0.2%, S 0.2%, C 0.1%, K 0.2%, O 4.7% (rows sum to 100.0% after rounding).
+
+Session thread `jetty-session-1`: 33 symbols, 0.30% of samples; top 15 (bucket in the second column):
+
+| % | bucket | symbol |
+|---:|:-:|---|
+| 0.11 | S | `<encode::RawRow>::fill::<iter::adapters::map::Map<ops::range::Range<us...` |
+| 0.07 | S | `<row::RowBuilder>::push_cell` |
+| 0.02 | D | `cb::select::run_select` |
+| 0.02 | L | `__vdso_clock_gettime` |
+| 0.02 | D | `<cb::channel::Receiver<client::Control> as cb::select::SelectHandle>::...` |
+| 0.01 | D | `<parking_lot::raw_mutex::RawMutex>::unlock_slow` |
+| 0.01 | S | `encode::encode_rows` |
+| 0.01 | S | `<messages::ServerMsg as ser::Serialize>::serialize::<&mut pc::ser::ser...` |
+| 0.01 | O | `__rustc::__rust_alloc` |
+| 0.01 | L | `libc 0x00000000000be0e0` |
+| 0.01 | D | `<cb::channel::Receiver<()> as cb::select::SelectHandle>::unregister` |
+| 0.00 | O | `<session::Session>::run` |
+| 0.00 | L | `libc 0x00000000000be119` |
+| 0.00 | S | `<&mut pc::ser::serializer::Serializer<pc::ser::flavors::ExtendFlavor<a...` |
+| 0.00 | D | `cb::select::run_select::{closure#0}` |
+
+Client thread `drainbench-clie` (the drainbench client): 9 symbols, 0.05% of samples; top 9 (bucket in the second column):
+
+| % | bucket | symbol |
+|---:|:-:|---|
+| 0.03 | C | `<row::EncodedRow as de::Deserialize>::deserialize::<&mut pc::de::deser...` |
+| 0.01 | C | `<framing::FrameReader<jetty_drainbench::SharedStream>>::read_msg::<mes...` |
+| 0.01 | C | `<alloc::string::String as de::Deserialize>::deserialize::<&mut pc::de:...` |
+| 0.00 | L | `recv` |
+| 0.00 | L | `libc 0x00000000000bc905` |
+| 0.00 | L | `libc 0x00000000000bc8de` |
+| 0.00 | C | `<pc::de::deserializer::SeqAccess<pc::de::flavors::Slice> as de::SeqAcc...` |
+| 0.00 | C | `<framing::FrameReader<jetty_drainbench::SharedStream>>::fill` |
+| 0.00 | O | `<&os::unix::net::stream::UnixStream as alloc::io::read::Read>::read` |
+
+Other threads (symbols listed only where a row reaches 0.01%; the remaining rows are all 0.00%): `jetty-client-re` 9 symbols, 0.01% total, 1 at or above 0.01% (`<cb::flavors::array::Channel<client::Control>>::send` 0.01); `jetty-router` 20 symbols, 0.00% total, 0 at or above 0.01%; `jetty-drainbenc` 16 symbols, 0.00% total, 0 at or above 0.01%; `drainbench-serv` 5 symbols, 0.00% total, 0 at or above 0.01%; `jetty-accept` 5 symbols, 0.00% total, 0 at or above 0.01%; `jetty-pty-write` 2 symbols, 0.00% total, 0 at or above 0.01%.
 
 `scrolling` (MAX_SECS=10)
 
@@ -503,7 +539,51 @@ By class: P 79.6%, W 15.1% (feed + LineTracker; feed likely inlines part of the 
 | 1.18 | L | libc `0xbc774` |
 | 1.01 | O | `memchr_raw::find_avx2` |
 
-By class: P 37.9%, W 24.3%, L 10.9% (clock reads, likely `Instant::now` per read in the feed loop; no call graph at paranoid 2, so not proved), K 15.1%, D under 0.1%. Session-1: `RawRow::fill` 0.42, `RowBuilder::finish` 0.18, `push_cell` 0.13, `park_timeout` 0.08, `take_damage` 0.03.
+By class (share of all samples, all threads, user side): P 38.9%, W 24.5%, D 0.3%, L 13.9%, S 0.8%, C 0.0%, K 15.1%, O 6.4% (rows sum to 100.0% after rounding).
+
+Session thread `jetty-session-1`: 36 symbols, 1.19% of samples; top 15 (bucket in the second column):
+
+| % | bucket | symbol |
+|---:|:-:|---|
+| 0.42 | S | `<encode::RawRow>::fill::<iter::adapters::map::Map<ops::range::Range<us...` |
+| 0.18 | S | `<row::RowBuilder>::finish` |
+| 0.13 | S | `<row::RowBuilder>::push_cell` |
+| 0.08 | D | `thread::functions::park_timeout` |
+| 0.06 | O | `__rustc::__rust_no_alloc_shim_is_unstable_v2` |
+| 0.05 | D | `<cb::flavors::array::Channel<client::Control>>::start_recv` |
+| 0.04 | D | `<cb::waker::SyncWaker>::register` |
+| 0.03 | S | `<term::TermState>::take_damage` |
+| 0.02 | D | `<cb::waker::SyncWaker>::unregister` |
+| 0.02 | L | `libc 0x00000000000bc774` |
+| 0.02 | D | `thread::functions::park` |
+| 0.02 | D | `<cb::channel::Receiver<client::Outgoing> as cb::select::SelectHandle>:...` |
+| 0.02 | D | `<cb::flavors::list::Channel<router::RouterMsg>>::start_recv` |
+| 0.02 | D | `<cb::channel::Receiver<client::Control> as cb::select::SelectHandle>::...` |
+| 0.01 | L | `libc 0x00000000000bd154` |
+
+Client thread `drainbench-clie` (the drainbench client): 20 symbols, 0.09% of samples; top 15 (bucket in the second column):
+
+| % | bucket | symbol |
+|---:|:-:|---|
+| 0.04 | C | `<row::Run as de::Deserialize>::deserialize::<&mut pc::de::deserializer...` |
+| 0.01 | O | `__rustc::__rust_no_alloc_shim_is_unstable_v2` |
+| 0.01 | L | `realloc` |
+| 0.01 | L | `libc 0x00000000000bd156` |
+| 0.01 | K | `0000000000000000` |
+| 0.01 | O | `<&os::unix::net::stream::UnixStream as alloc::io::read::Read>::read` |
+| 0.00 | C | `<messages::ClientMsg as ser::Serialize>::serialize::<&mut pc::ser::ser...` |
+| 0.00 | L | `malloc` |
+| 0.00 | L | `libc 0x00000000000bc754` |
+| 0.00 | C | `<framing::FrameReader<jetty_drainbench::SharedStream>>::read_msg::<mes...` |
+| 0.00 | L | `libc 0x00000000000bd5fa` |
+| 0.00 | C | `framing::write_msg::<&interprocess::local_socket::stream::enum::Stream...` |
+| 0.00 | O | `<&os::unix::net::stream::UnixStream as io::write::Write>::write` |
+| 0.00 | L | `send` |
+| 0.00 | C | `<row::EncodedRow as de::Deserialize>::deserialize::<&mut pc::de::deser...` |
+
+Other threads (symbols listed only where a row reaches 0.01%; the remaining rows are all 0.00%): `jetty-drainbenc` 12 symbols, 0.02% total, 2 at or above 0.01% (`clock_nanosleep` 0.01, `0000000000000000` 0.01); `jetty-router` 24 symbols, 0.01% total, 1 at or above 0.01% (`<alloc::vec::Vec<jetty_core::ids::WindowId> as alloc::vec::spec_from_i...` 0.01); `jetty-client-re` 14 symbols, 0.01% total, 1 at or above 0.01% (`libc 0x00000000001b7d55` 0.01); `drainbench-serv` 12 symbols, 0.00% total, 0 at or above 0.01%; `jetty-accept` 4 symbols, 0.00% total, 0 at or above 0.01%; `jetty-pty-write` 6 symbols, 0.00% total, 0 at or above 0.01%.
+
+L here includes `__vdso_clock_gettime` 8.23% and `Timespec::sub_timespec` 1.54% in the reader thread, likely `Instant::now` per read in the feed loop; no call graph at paranoid 2, so that attribution is unproven. K is 15.1%.
 
 `scrolling_fullscreen` (MAX_SECS=10)
 
@@ -525,7 +605,49 @@ By class: P 37.9%, W 24.3%, L 10.9% (clock reads, likely `Instant::now` per read
 | 1.15 | P | `drop_glue::<Row<Cell>>` |
 | 0.89 | O | `from_utf8` |
 
-By class: P 62.8%, W 14.7%, L 8.3%, K 6.3%, D under 0.1%. Session-1: `RawRow::fill` 0.20, `Channel<()>::start_recv` 0.09, `push_cell` 0.08, `Channel<Control>::start_recv` 0.04, `finish` 0.03.
+By class (share of all samples, all threads, user side): P 63.4%, W 14.9%, D 0.3%, L 11.8%, S 0.3%, C 0.0%, K 6.3%, O 3.0% (rows sum to 100.1% after rounding).
+
+Session thread `jetty-session-1`: 38 symbols, 0.63% of samples; top 15 (bucket in the second column):
+
+| % | bucket | symbol |
+|---:|:-:|---|
+| 0.20 | S | `<encode::RawRow>::fill::<iter::adapters::map::Map<ops::range::Range<us...` |
+| 0.09 | D | `<cb::flavors::array::Channel<()>>::start_recv` |
+| 0.08 | S | `<row::RowBuilder>::push_cell` |
+| 0.04 | D | `<cb::flavors::array::Channel<client::Control>>::start_recv` |
+| 0.03 | S | `<row::RowBuilder>::finish` |
+| 0.03 | L | `<time::Instant>::now` |
+| 0.02 | D | `<cb::waker::SyncWaker>::register` |
+| 0.02 | D | `<cb::channel::Receiver<client::Outgoing> as cb::select::SelectHandle>:...` |
+| 0.02 | D | `<cb::waker::SyncWaker>::unregister` |
+| 0.01 | D | `<damage::ClientDamage>::take_into` |
+| 0.01 | S | `encode::encode_rows` |
+| 0.01 | O | `__rustc::__rdl_realloc` |
+| 0.01 | D | `thread::functions::park_timeout` |
+| 0.01 | L | `libc 0x00000000000bc4c1` |
+| 0.01 | D | `<parking_lot::raw_mutex::RawMutex>::unlock_slow` |
+
+Client thread `drainbench-clie` (the drainbench client): 24 symbols, 0.05% of samples; top 15 (bucket in the second column):
+
+| % | bucket | symbol |
+|---:|:-:|---|
+| 0.01 | O | `str::converts::from_utf8` |
+| 0.01 | L | `malloc` |
+| 0.01 | L | `libc 0x00000000000bd113` |
+| 0.01 | C | `<row::EncodedRow as de::Deserialize>::deserialize::<&mut pc::de::deser...` |
+| 0.01 | L | `libc 0x00000000000b6184` |
+| 0.00 | L | `libc 0x00000000000be133` |
+| 0.00 | O | `__rustc::__rust_alloc` |
+| 0.00 | L | `send` |
+| 0.00 | O | `<&os::unix::net::stream::UnixStream as io::write::Write>::write` |
+| 0.00 | C | `<alloc::string::String as de::Deserialize>::deserialize::<&mut pc::de:...` |
+| 0.00 | C | `<row::Run as de::Deserialize>::deserialize::<&mut pc::de::deserializer...` |
+| 0.00 | L | `cfree` |
+| 0.00 | C | `<<alloc::vec::Vec<_> as de::Deserialize>::deserialize::VecVisitor<row:...` |
+| 0.00 | L | `libc 0x00000000000be119` |
+| 0.00 | C | `<alloc::vec::Vec<row::EncodedRow> as de::Deserialize>::deserialize::<&...` |
+
+Other threads (symbols listed only where a row reaches 0.01%; the remaining rows are all 0.00%): `jetty-drainbenc` 13 symbols, 0.01% total, 1 at or above 0.01% (`0000000000000000` 0.01); `jetty-client-re` 11 symbols, 0.01% total, 1 at or above 0.01% (`caps::validate_client_msg` 0.01); `jetty-router` 14 symbols, 0.01% total, 1 at or above 0.01% (`<router::Router>::run` 0.01); `jetty-pty-write` 3 symbols, 0.00% total, 0 at or above 0.01%; `drainbench-serv` 5 symbols, 0.00% total, 0 at or above 0.01%; `jetty-accept` 2 symbols, 0.00% total, 0 at or above 0.01%.
 
 `dense_cells` (MAX_SECS=10)
 
@@ -547,9 +669,51 @@ By class: P 62.8%, W 14.7%, L 8.3%, K 6.3%, D under 0.1%. Session-1: `RawRow::fi
 | 0.12 | L | `__vdso_clock_gettime` |
 | 0.10 | L | `Timespec::sub_timespec` |
 
-By class: W 47.8% (feed), P 46.4%, O 3.0%, K 0.2%, L 0.2%, D 0%. Session-1 (all under 0.15%, mostly unsymbolised libc addresses): `RawRow::fill` 0.05, `Run::serialize` 0.05, `String::clone` 0.05, `RowBuilder::push_cell` 0.02. Client: `Run::deserialize` 0.21, `Color` seq 0.08.
+By class (share of all samples, all threads, user side): P 46.5%, W 47.9%, D 0.0%, L 1.6%, S 0.2%, C 0.4%, K 0.2%, O 3.2% (rows sum to 99.9% after rounding).
 
-Notes. (1) `TermState::feed` self time (14.9% / 12.3% / 9.6% / 47.8%) very likely includes inlined `vte` parser code, so it is an upper bound on the wrapper; the criterion `term_state` / `bare` ratio below is the clean wrapper figure. (2) The `[k] 0000000000000000` samples are kernel-side samples the paranoid-2 recorder could not resolve. (3) Damage and wake (`jetty_server::damage`, `crossbeam`, futex) never exceeds 0.1% of any run; session, client and router threads together are under 2% of the reader's CPU in every case.
+Session thread `jetty-session-1`: 78 symbols, 0.93% of samples; top 15 (bucket in the second column):
+
+| % | bucket | symbol |
+|---:|:-:|---|
+| 0.15 | L | `libc 0x00000000000bc78d` |
+| 0.15 | L | `libc 0x00000000000be119` |
+| 0.08 | L | `libc 0x00000000000bc774` |
+| 0.07 | L | `libc 0x00000000000be133` |
+| 0.05 | S | `<encode::RawRow>::fill::<iter::adapters::map::Map<ops::range::Range<us...` |
+| 0.05 | S | `<row::Run as ser::Serialize>::serialize::<&mut pc::ser::serializer::Se...` |
+| 0.05 | O | `<alloc::string::String as clone::Clone>::clone` |
+| 0.04 | S | `<&mut pc::ser::serializer::Serializer<pc::ser::flavors::ExtendFlavor<a...` |
+| 0.03 | L | `libc 0x00000000000bccf6` |
+| 0.02 | L | `libc 0x00000000001b7d00` |
+| 0.02 | L | `cfree` |
+| 0.02 | L | `libc 0x00000000000bc558` |
+| 0.02 | S | `<row::RowBuilder>::push_cell` |
+| 0.02 | L | `libc 0x00000000000bc851` |
+| 0.02 | L | `malloc` |
+
+Client thread `drainbench-clie` (the drainbench client): 42 symbols, 0.97% of samples; top 15 (bucket in the second column):
+
+| % | bucket | symbol |
+|---:|:-:|---|
+| 0.21 | C | `<row::Run as de::Deserialize>::deserialize::<&mut pc::de::deserializer...` |
+| 0.14 | L | `libc 0x00000000000bc774` |
+| 0.12 | L | `libc 0x00000000000bc78d` |
+| 0.11 | L | `libc 0x00000000000be119` |
+| 0.08 | L | `libc 0x00000000000be133` |
+| 0.08 | C | `<pc::de::deserializer::SeqAccess<pc::de::flavors::Slice> as de::SeqAcc...` |
+| 0.06 | C | `<alloc::string::String as de::Deserialize>::deserialize::<&mut pc::de:...` |
+| 0.05 | L | `malloc` |
+| 0.03 | O | `str::converts::from_utf8` |
+| 0.03 | C | `<<alloc::vec::Vec<_> as de::Deserialize>::deserialize::VecVisitor<row:...` |
+| 0.01 | L | `libc 0x00000000000bcdb4` |
+| 0.01 | L | `libc 0x00000000000bc8c7` |
+| 0.01 | L | `libc 0x00000000000bd190` |
+| 0.01 | L | `libc 0x00000000000be234` |
+| 0.01 | L | `libc 0x00000000000be0e4` |
+
+Other threads (symbols listed only where a row reaches 0.01%; the remaining rows are all 0.00%): `jetty-drainbenc` 17 symbols, 0.00% total, 0 at or above 0.01%; `jetty-client-re` 10 symbols, 0.00% total, 0 at or above 0.01%; `jetty-router` 23 symbols, 0.00% total, 0 at or above 0.01%; `jetty-pty-write` 3 symbols, 0.00% total, 0 at or above 0.01%; `drainbench-serv` 6 symbols, 0.00% total, 0 at or above 0.01%; `jetty-accept` 5 symbols, 0.00% total, 0 at or above 0.01%.
+
+Notes. (1) `TermState::feed` self time (14.9% / 12.3% / 9.6% / 47.8%) very likely includes inlined `vte` parser code, so it is an upper bound on the wrapper; the criterion `term_state` / `bare` ratio below is the clean wrapper figure. (2) The `[k] 0000000000000000` samples are kernel-side samples the paranoid-2 recorder could not resolve. (3) Damage and wake (bucket D) is at most 0.3% of any run (all of it on the session thread; 0.0% for dense_cells); session, client and router threads together are under 2% of the reader's CPU in every case.
 
 ### Results: criterion baselines
 Measured on the same tree as the headless baseline (`plan/v1-performance` on main ac14aa3), `cargo bench` with criterion defaults, one bench at a time after `preflight` passed (3rd try: load average 0.75 1.77 1.83, governor performance; `sqlservr` ~30% of one core in the background; two earlier tries refused on load from the preceding commit/build work, ALLOW_NOISY not set). Commands: `cargo bench -p jetty-term --bench pipeline`, `-p jetty-ui --bench grid_apply`, `-p jetty-render --bench prepare`; all exit 0. The render bench found a GPU adapter and ran. Values are criterion's median point estimate (`target/criterion/*/new/estimates.json`, not in the repo) with its 95% confidence interval; the throughput column is criterion's own point estimate for the ~1 MiB payload (its slope estimate, so it can differ from the median time by a percent or two).
@@ -597,5 +761,5 @@ _Task 12._
 _Deviations from this plan, with the reason and the cost if wrong._
 - Task 0: base main ac14aa3 contains the fixes plan (ADR-0015) and the shell-integration plan (ADR-0016); `crates/jetty-protocol/src/lib.rs:37 pub const PROTO_VERSION: u32 = 5;` — this plan keeps 5. Task 12's ADR takes the next free number (0017 at this writing).
 - Baselines (Tasks 1, 2, 4) were measured after rebasing onto main with the shell-integration plan landed, not before it: Tasks 5-10 compare against this tree, and its OSC 133 scan is on the parse path — cost if wrong: none; a pre-shell-integration figure is in no comparison.
-- Task 2: the dense_cells payload is the vtebench script's verbatim, including its background index reaching 355 (outside 256 colours): the bench feeds the parser what vtebench sends — cost if wrong: none for ratios.
+- Task 2: the dense_cells payload is the vtebench script's verbatim, including its background index reaching 355 (outside 256 colours) (`crates/jetty-term/benches/pipeline.rs`: `bg = 255 - index % 156 + 100`, max 355 at index 0): the bench feeds the parser what vtebench sends — cost if wrong: none for ratios.
 - Task 1: bench-headless.sh prints per-case min/max sample ranges; Task 5's acceptance rule ("A and B sample ranges not overlapping") reads them.
