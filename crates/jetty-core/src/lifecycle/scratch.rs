@@ -3,7 +3,7 @@
 use super::{Effect, Model};
 use crate::ids::WorkspaceId;
 use crate::layout::Layout;
-use crate::model::{Scratch, Tab};
+use crate::model::{Launch, Scratch, Tab};
 
 impl Model {
     /// No scratch yet: starts one, shown. Its folder is the one the active tab's focused terminal's shell reported,
@@ -21,7 +21,8 @@ impl Model {
             Some(focused) => self.inherited_cwd(focused, live_cwd),
             None => live_cwd,
         };
-        let id = self.spawn_info(cwd.clone());
+        let launch = Launch::default();
+        let id = self.spawn_info(cwd.clone(), &launch);
         if let Some(wk) = self.workspaces.get_mut(&ws) {
             wk.scratch = Some(Scratch {
                 terminal: id,
@@ -29,7 +30,7 @@ impl Model {
             });
         }
         vec![
-            Effect::SpawnTerminal { id, cwd },
+            Effect::SpawnTerminal { id, cwd, launch },
             Effect::WorkspaceChanged(ws),
         ]
     }
@@ -62,9 +63,9 @@ impl Model {
 mod tests {
     use crate::ids::{TerminalId, WorkspaceId};
     use crate::layout::Layout;
-    use crate::lifecycle::test_support::{first_terminal, spawned, w};
+    use crate::lifecycle::test_support::{first_terminal, run_command, spawned, w};
     use crate::lifecycle::{Effect, Model};
-    use crate::model::Scratch;
+    use crate::model::{Launch, Scratch};
 
     const NONE: [Effect; 0] = [];
 
@@ -91,7 +92,8 @@ mod tests {
             vec![
                 Effect::SpawnTerminal {
                     id: s.terminal,
-                    cwd: Some("/w".into())
+                    cwd: Some("/w".into()),
+                    launch: Launch::default()
                 },
                 Effect::WorkspaceChanged(ws)
             ]
@@ -267,5 +269,44 @@ mod tests {
         let second = wk.tabs[1].layout.terminals()[0];
         let s = wk.scratch.unwrap().terminal;
         assert_eq!(wk.terminals(), vec![t, second, s]);
+    }
+
+    #[test]
+    fn scratch_records_its_running_command_and_reopens_as_a_tab() {
+        let (mut m, ws, _) = one_window();
+        let fx = m.toggle_scratch(ws, None);
+        assert!(matches!(
+            &fx[0],
+            Effect::SpawnTerminal { launch, .. } if *launch == Launch::default()
+        ));
+        let s = scratch_of(&m, ws).unwrap().terminal;
+        run_command(&mut m, s, "tail -f log");
+        m.close_terminal(s, 5);
+        let rec = &m.recently_closed()[0];
+        assert_eq!(rec.last_command.as_deref(), Some("tail -f log"));
+        let sid = rec.id;
+        let fx = m.reopen_closed(ws, sid, true);
+        let wk = m.workspace(ws).unwrap();
+        assert_eq!(wk.tabs.len(), 2);
+        assert_eq!(wk.scratch, None);
+        let new = spawned(&fx)[0];
+        assert!(fx.contains(&Effect::TypeAtFirstPrompt {
+            id: new,
+            text: "tail -f log".into()
+        }));
+    }
+
+    #[test]
+    fn retiring_a_workspace_records_its_scratch_command() {
+        let (mut m, ws, t) = one_window();
+        m.toggle_scratch(ws, None);
+        let s = scratch_of(&m, ws).unwrap().terminal;
+        run_command(&mut m, s, "npm run dev");
+        m.close_terminal(t, 9);
+        assert!(
+            m.recently_closed()
+                .iter()
+                .any(|r| r.last_command.as_deref() == Some("npm run dev"))
+        );
     }
 }

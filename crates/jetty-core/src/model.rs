@@ -1,5 +1,6 @@
 //! Plain data types of the server-side model.
 
+use crate::command::CommandState;
 use crate::ids::{TabId, TerminalId, WindowId, WorkspaceId};
 use crate::layout::Layout;
 
@@ -44,6 +45,27 @@ pub struct TerminalInfo {
     pub cwd: Cwd,
     /// Whether the process has exited.
     pub exited: bool,
+    /// The shell's command cycle, from integration marks.
+    pub command: CommandState,
+    /// The profile the terminal was launched from, if any.
+    pub profile: Option<String>,
+    /// The opaque agent adapter id the terminal was launched for, if any.
+    pub agent: Option<String>,
+}
+
+/// What to start in a new terminal. The default is the server's shell.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Launch {
+    /// Program and arguments; empty means the server's shell.
+    pub command: Vec<String>,
+    /// Extra environment, applied before the server's own variables.
+    pub env: Vec<(String, String)>,
+    /// Shell integration on or off; `None` means the server's default.
+    pub shell_integration: Option<bool>,
+    /// Name of the profile the launch came from.
+    pub profile: Option<String>,
+    /// Opaque agent adapter id.
+    pub agent: Option<String>,
 }
 
 /// A tab: a split layout of terminals with one focused terminal.

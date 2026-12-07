@@ -12,7 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crossbeam_channel::{Receiver, Sender, never, select};
-use jetty_core::{Cwd, Effect, Model, SessionStore, TerminalId, WindowId, WorkspaceId};
+use jetty_core::{Cwd, Effect, Launch, Model, SessionStore, TerminalId, WindowId, WorkspaceId};
 use jetty_protocol::{AttachTo, ClientMsg, ServerMsg};
 use jetty_pty::{PtyError, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};
 use jetty_term::TermEvent;
@@ -242,7 +242,7 @@ impl Router {
                 // Like New Tab: any terminal's folder may be read, even
                 // another window's.
                 let cwd = cwd_from.and_then(|t| self.known_cwd(t.into()));
-                self.model.attach_window_to_new(w, cwd)
+                self.model.attach_window_to_new(w, cwd, Launch::default())
             }
             _ => self.model.attach_window(w, now_unix()),
         };
@@ -334,7 +334,7 @@ impl Router {
         let mut persisted = false;
         while let Some(effect) = queue.pop_front() {
             match effect {
-                Effect::SpawnTerminal { id, cwd } => {
+                Effect::SpawnTerminal { id, cwd, launch: _ } => {
                     if let Err(e) = self.spawn(id, cwd.as_deref()) {
                         tracing::error!(terminal = id.get(), error = %e, "could not start terminal");
                         self.broadcast(&ServerMsg::Notice {
@@ -342,6 +342,10 @@ impl Router {
                         });
                         queue.extend(self.model.terminal_exited(id, now_unix()));
                     }
+                }
+                Effect::TypeAtFirstPrompt { id, .. } => {
+                    // Task 7 types the command; until then it is dropped.
+                    tracing::debug!(terminal = id.get(), "re-run at first prompt not wired yet");
                 }
                 Effect::KillTerminal(t) => {
                     if let Some(h) = self.terms.remove(&t) {

@@ -38,6 +38,8 @@ struct RecordDto {
     cwd: Option<String>,
     title: String,
     closed_at_unix: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_command: Option<String>,
 }
 
 impl From<&SessionRecord> for RecordDto {
@@ -47,6 +49,7 @@ impl From<&SessionRecord> for RecordDto {
             cwd: r.cwd.clone(),
             title: r.title.clone(),
             closed_at_unix: r.closed_at_unix,
+            last_command: r.last_command.clone(),
         }
     }
 }
@@ -58,6 +61,7 @@ impl From<RecordDto> for SessionRecord {
             cwd: r.cwd,
             title: r.title,
             closed_at_unix: r.closed_at_unix,
+            last_command: r.last_command,
         }
     }
 }
@@ -111,7 +115,25 @@ mod tests {
             },
             title: format!("title {n}"),
             closed_at_unix: 1_000 + n,
+            last_command: None,
         }
+    }
+
+    #[test]
+    fn last_command_round_trips_and_old_files_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = JsonSessionStore::new(dir.path());
+        let mut r = rec(1);
+        r.last_command = Some("ssh host".into());
+        store.save(std::slice::from_ref(&r)).unwrap();
+        assert_eq!(store.load().unwrap(), vec![r]);
+
+        fs::write(
+            dir.path().join("recently-closed.json"),
+            r#"{"version":1,"items":[{"id":4,"cwd":null,"title":"t","closed_at_unix":9}]}"#,
+        )
+        .unwrap();
+        assert_eq!(store.load().unwrap()[0].last_command, None);
     }
 
     #[test]

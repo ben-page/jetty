@@ -16,6 +16,8 @@ pub struct SessionRecord {
     pub title: String,
     /// Unix time of closing.
     pub closed_at_unix: u64,
+    /// The trusted command that was still running at close time, for re-run.
+    pub last_command: Option<String>,
 }
 
 /// Bounded list of closed sessions, newest first.
@@ -71,6 +73,7 @@ mod tests {
             cwd: None,
             title: format!("t{id}"),
             closed_at_unix: id,
+            last_command: None,
         }
     }
 

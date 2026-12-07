@@ -151,6 +151,7 @@ mod tests {
             cwd: Some("/w".into()),
             title: "t".into(),
             closed_at_unix: 1,
+            last_command: None,
         }];
         let v = session_views(&recs);
         assert_eq!(v.len(), 1);

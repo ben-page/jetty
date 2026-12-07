@@ -3,9 +3,10 @@
 
 use std::collections::BTreeMap;
 
+use crate::command::{CommandEvent, CommandState, ShellMark};
 use crate::ids::{IdGen, SessionId, TabId, TerminalId, WindowId, WorkspaceId};
 use crate::layout::{Layout, MAX_SPLIT_DEPTH, Removal, SplitDir};
-use crate::model::{Cwd, Tab, TerminalInfo, Workspace};
+use crate::model::{Cwd, Launch, Tab, TerminalInfo, Workspace};
 use crate::session::{RECENTLY_CLOSED_CAP, RecentlyClosed, SessionRecord};
 
 /// Title given to a terminal before its program reports one (and after the
@@ -24,6 +25,15 @@ pub enum Effect {
         id: TerminalId,
         /// Working folder to start in.
         cwd: Option<String>,
+        /// What to run.
+        launch: Launch,
+    },
+    /// Type `text` and Enter at the terminal's first prompt (re-run).
+    TypeAtFirstPrompt {
+        /// The terminal to type into.
+        id: TerminalId,
+        /// The command line.
+        text: String,
     },
     /// End a terminal process.
     KillTerminal(TerminalId),
@@ -70,7 +80,18 @@ impl Model {
 
     /// Shows a workspace in window `w`: the most recently detached one, else
     /// a new `workspace-N` with one tab.
-    pub fn attach_window(&mut self, w: WindowId, _now_unix: u64) -> (WorkspaceId, Vec<Effect>) {
+    pub fn attach_window(&mut self, w: WindowId, now_unix: u64) -> (WorkspaceId, Vec<Effect>) {
+        self.attach_window_with(w, now_unix, Launch::default())
+    }
+
+    /// Like [`Model::attach_window`]; `launch` applies only when a new
+    /// workspace is created (a detached one is reattached as is).
+    pub fn attach_window_with(
+        &mut self,
+        w: WindowId,
+        _now_unix: u64,
+        launch: Launch,
+    ) -> (WorkspaceId, Vec<Effect>) {
         if let Some(ws) = self.detached.pop()
             && let Some(wk) = self.workspaces.get_mut(&ws)
         {
@@ -78,7 +99,7 @@ impl Model {
             wk.detached_at = None;
             return (ws, vec![Effect::WorkspaceChanged(ws)]);
         }
-        self.attach_window_to_new(w, None)
+        self.attach_window_to_new(w, None, launch)
     }
 
     /// Creates an empty workspace with the lowest free `workspace-N` name.
@@ -138,11 +159,13 @@ impl Model {
 
     /// Adds a Recently closed record for an ended terminal.
     fn record_closed(&mut self, info: TerminalInfo, now_unix: u64) {
+        let last_command = info.command.rerunnable().map(str::to_owned);
         self.recently.push(SessionRecord {
             id: self.ids.next(),
             cwd: info.cwd.path().map(str::to_owned),
             title: info.title,
             closed_at_unix: now_unix,
+            last_command,
         });
     }
 
@@ -174,10 +197,20 @@ impl Model {
 
     /// Appends a tab with one terminal and makes it active.
     pub fn new_tab(&mut self, ws: WorkspaceId, cwd: Option<String>) -> Vec<Effect> {
+        self.new_tab_with(ws, cwd, Launch::default())
+    }
+
+    /// Like [`Model::new_tab`], starting `launch` instead of the shell.
+    pub fn new_tab_with(
+        &mut self,
+        ws: WorkspaceId,
+        cwd: Option<String>,
+        launch: Launch,
+    ) -> Vec<Effect> {
         if !self.workspaces.contains_key(&ws) {
             return Vec::new();
         }
-        let id = self.spawn_info(cwd.clone());
+        let id = self.spawn_info(cwd.clone(), &launch);
         let tab = Tab {
             id: self.ids.next(),
             layout: Layout::leaf(id),
@@ -189,12 +222,12 @@ impl Model {
             wk.active_tab = wk.tabs.len() - 1;
         }
         vec![
-            Effect::SpawnTerminal { id, cwd },
+            Effect::SpawnTerminal { id, cwd, launch },
             Effect::WorkspaceChanged(ws),
         ]
     }
 
-    fn spawn_info(&mut self, cwd: Option<String>) -> TerminalId {
+    fn spawn_info(&mut self, cwd: Option<String>, launch: &Launch) -> TerminalId {
         let id: TerminalId = self.ids.next();
         self.terminals.insert(
             id,
@@ -203,6 +236,9 @@ impl Model {
                 title: DEFAULT_TITLE.to_owned(),
                 cwd: cwd.map_or(Cwd::Unknown, Cwd::Observed),
                 exited: false,
+                command: CommandState::default(),
+                profile: launch.profile.clone(),
+                agent: launch.agent.clone(),
             },
         );
         id
@@ -232,6 +268,20 @@ impl Model {
         dir: SplitDir,
         live_cwd: Option<String>,
     ) -> Vec<Effect> {
+        let cwd = self.inherited_cwd(target, live_cwd);
+        self.split_with(ws, target, dir, cwd, Launch::default())
+    }
+
+    /// Like [`Model::split`] with `cwd` used exactly as given and `launch`
+    /// started instead of the shell.
+    pub fn split_with(
+        &mut self,
+        ws: WorkspaceId,
+        target: TerminalId,
+        dir: SplitDir,
+        cwd: Option<String>,
+        launch: Launch,
+    ) -> Vec<Effect> {
         let depth = self
             .workspaces
             .get(&ws)
@@ -239,8 +289,7 @@ impl Model {
         if depth.is_none_or(|d| d >= MAX_SPLIT_DEPTH) {
             return Vec::new();
         }
-        let cwd = self.inherited_cwd(target, live_cwd);
-        let id = self.spawn_info(cwd.clone());
+        let id = self.spawn_info(cwd.clone(), &launch);
         if let Some(wk) = self.workspaces.get_mut(&ws) {
             for tab in &mut wk.tabs {
                 if tab.layout.split(target, dir, id) {
@@ -250,7 +299,7 @@ impl Model {
             }
         }
         vec![
-            Effect::SpawnTerminal { id, cwd },
+            Effect::SpawnTerminal { id, cwd, launch },
             Effect::WorkspaceChanged(ws),
         ]
     }
@@ -363,12 +412,7 @@ impl Model {
         let ids: Vec<TerminalId> = self.terminals.keys().copied().collect();
         for t in &ids {
             if let Some(info) = self.terminals.remove(t) {
-                self.recently.push(SessionRecord {
-                    id: self.ids.next(),
-                    cwd: info.cwd.path().map(str::to_owned),
-                    title: info.title,
-                    closed_at_unix: now_unix,
-                });
+                self.record_closed(info, now_unix);
                 fx.push(Effect::KillTerminal(*t));
             }
         }
@@ -388,7 +432,13 @@ impl Model {
     }
 
     /// Starts a new tab in a closed session's folder and forgets the record.
-    pub fn reopen_closed(&mut self, ws: WorkspaceId, session: SessionId) -> Vec<Effect> {
+    /// With `rerun` and a recorded command, also types it at the first prompt.
+    pub fn reopen_closed(
+        &mut self,
+        ws: WorkspaceId,
+        session: SessionId,
+        rerun: bool,
+    ) -> Vec<Effect> {
         if !self.workspaces.contains_key(&ws) {
             return Vec::new();
         }
@@ -396,6 +446,15 @@ impl Model {
             return Vec::new();
         };
         let mut fx = self.new_tab(ws, rec.cwd);
+        if rerun
+            && let Some(text) = rec.last_command
+            && let Some(id) = fx.iter().find_map(|e| match e {
+                Effect::SpawnTerminal { id, .. } => Some(*id),
+                _ => None,
+            })
+        {
+            fx.push(Effect::TypeAtFirstPrompt { id, text });
+        }
         fx.push(Effect::PersistRecentlyClosed);
         fx
     }
@@ -426,6 +485,28 @@ impl Model {
         }
         info.cwd = Cwd::Observed(cwd);
         true
+    }
+
+    /// Arms a terminal's command tracking with the integration nonce;
+    /// unknown terminals are ignored.
+    pub fn arm_shell_integration(&mut self, t: TerminalId, nonce: String) {
+        if let Some(info) = self.terminals.get_mut(&t) {
+            info.command.arm(nonce);
+        }
+    }
+
+    /// Applies a shell mark to a terminal's command state, pushing resulting
+    /// events onto `out`; unknown terminals are ignored.
+    pub fn shell_mark(
+        &mut self,
+        t: TerminalId,
+        mark: ShellMark,
+        now_ms: u64,
+        out: &mut Vec<CommandEvent>,
+    ) {
+        if let Some(info) = self.terminals.get_mut(&t) {
+            info.command.apply(mark, now_ms, out);
+        }
     }
 
     /// Sets or clears a tab's custom title.
@@ -547,6 +628,7 @@ impl Model {
 #[cfg(test)]
 pub(super) mod test_support {
     use super::*;
+    use crate::command::{MarkKind, ShellMark};
 
     pub fn w(n: u64) -> WindowId {
         WindowId::from(n)
@@ -564,12 +646,30 @@ pub(super) mod test_support {
     pub fn first_terminal(m: &Model, ws: WorkspaceId) -> TerminalId {
         m.workspace(ws).unwrap().tabs[0].layout.terminals()[0]
     }
+
+    /// Arms `t` with nonce `n` and starts `text` running (trusted).
+    pub fn run_command(m: &mut Model, t: TerminalId, text: &str) {
+        m.arm_shell_integration(t, "n".into());
+        let mut out = Vec::new();
+        for kind in [
+            MarkKind::PromptStart,
+            MarkKind::CommandLine(text.into()),
+            MarkKind::CommandStart,
+        ] {
+            let mark = ShellMark {
+                kind,
+                nonce: Some("n".into()),
+            };
+            m.shell_mark(t, mark, 0, &mut out);
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::test_support::{first_terminal, spawned, w};
+    use super::test_support::{first_terminal, run_command, spawned, w};
     use super::*;
+    use crate::command::{MarkKind, ShellMark};
     use crate::layout::SplitDir;
 
     const NONE: [Effect; 0] = [];
@@ -889,7 +989,7 @@ mod tests {
         let t = m.workspace(ws).unwrap().tabs[1].layout.terminals()[0];
         m.close_terminal(t, 2);
         let sid = m.recently_closed()[0].id;
-        let fx = m.reopen_closed(ws, sid);
+        let fx = m.reopen_closed(ws, sid, false);
         assert!(matches!(
             &fx[0],
             Effect::SpawnTerminal { cwd: Some(c), .. } if c == "/proj"
@@ -897,7 +997,7 @@ mod tests {
         assert!(fx.contains(&Effect::PersistRecentlyClosed));
         assert_eq!(m.recently_closed().len(), 0);
         assert_eq!(m.workspace(ws).unwrap().tabs.len(), 2);
-        assert_eq!(m.reopen_closed(ws, sid), NONE);
+        assert_eq!(m.reopen_closed(ws, sid, false), NONE);
     }
 
     #[test]
@@ -920,6 +1020,7 @@ mod tests {
             cwd: None,
             title: String::new(),
             closed_at_unix: 0,
+            last_command: None,
         };
         let mut m = Model::new(vec![loaded]);
         let (ws, _) = m.attach_window(w(1), 1);
@@ -1032,5 +1133,162 @@ mod tests {
         assert_eq!(m.close_terminal(TerminalId::from(5), 1), NONE);
         assert_eq!(m.close_tab(ghost, TabId::from(1), 1), NONE);
         assert_eq!(m.detach_window(w(9), 1), NONE);
+    }
+
+    fn mark(kind: MarkKind) -> ShellMark {
+        ShellMark {
+            kind,
+            nonce: Some("n".into()),
+        }
+    }
+
+    fn two_tabs() -> (Model, WorkspaceId, TerminalId) {
+        let mut m = Model::new(vec![]);
+        let (ws, _) = m.attach_window(w(1), 1);
+        m.new_tab(ws, Some("/proj".into()));
+        let t = m.workspace(ws).unwrap().tabs[1].layout.terminals()[0];
+        (m, ws, t)
+    }
+
+    #[test]
+    fn closing_a_running_trusted_command_records_it() {
+        let (mut m, _, t) = two_tabs();
+        run_command(&mut m, t, "tail -f log");
+        m.close_terminal(t, 5);
+        assert_eq!(
+            m.recently_closed()[0].last_command.as_deref(),
+            Some("tail -f log")
+        );
+    }
+
+    #[test]
+    fn closing_an_idle_shell_records_no_command() {
+        let (mut m, _, t) = two_tabs();
+        m.arm_shell_integration(t, "n".into());
+        let mut out = Vec::new();
+        for kind in [
+            MarkKind::PromptStart,
+            MarkKind::CommandLine("ls".into()),
+            MarkKind::CommandStart,
+            MarkKind::CommandEnd { exit: Some(0) },
+            MarkKind::PromptStart,
+        ] {
+            m.shell_mark(t, mark(kind), 0, &mut out);
+        }
+        m.close_terminal(t, 5);
+        assert_eq!(m.recently_closed()[0].last_command, None);
+    }
+
+    #[test]
+    fn quit_all_records_running_commands() {
+        let (mut m, _, t) = two_tabs();
+        run_command(&mut m, t, "npm run dev");
+        m.quit_all(9);
+        let with: Vec<_> = m
+            .recently_closed()
+            .iter()
+            .filter(|r| r.last_command.as_deref() == Some("npm run dev"))
+            .collect();
+        assert_eq!(with.len(), 1);
+        assert_eq!(m.recently_closed().len(), 2);
+    }
+
+    #[test]
+    fn reopen_with_rerun_types_the_command_at_first_prompt() {
+        let (mut m, ws, t) = two_tabs();
+        run_command(&mut m, t, "tail -f log");
+        m.close_terminal(t, 5);
+        let sid = m.recently_closed()[0].id;
+        let fx = m.reopen_closed(ws, sid, true);
+        let new = spawned(&fx)[0];
+        assert!(fx.contains(&Effect::TypeAtFirstPrompt {
+            id: new,
+            text: "tail -f log".into()
+        }));
+    }
+
+    #[test]
+    fn reopen_without_rerun_or_without_a_command_types_nothing() {
+        let (mut m, ws, t) = two_tabs();
+        run_command(&mut m, t, "tail -f log");
+        m.close_terminal(t, 5);
+        let sid = m.recently_closed()[0].id;
+        let fx = m.reopen_closed(ws, sid, false);
+        assert!(
+            !fx.iter()
+                .any(|e| matches!(e, Effect::TypeAtFirstPrompt { .. }))
+        );
+
+        m.new_tab(ws, None);
+        let plain = m
+            .workspace(ws)
+            .unwrap()
+            .tabs
+            .last()
+            .unwrap()
+            .layout
+            .terminals()[0];
+        m.close_terminal(plain, 6);
+        let sid = m.recently_closed()[0].id;
+        let fx = m.reopen_closed(ws, sid, true);
+        assert_eq!(spawned(&fx).len(), 1);
+        assert!(
+            !fx.iter()
+                .any(|e| matches!(e, Effect::TypeAtFirstPrompt { .. }))
+        );
+    }
+
+    #[test]
+    fn new_tab_with_carries_the_launch() {
+        let mut m = Model::new(vec![]);
+        let (ws, _) = m.attach_window(w(1), 1);
+        let launch = Launch {
+            command: vec!["claude".into()],
+            agent: Some("claude-code".into()),
+            ..Launch::default()
+        };
+        let fx = m.new_tab_with(ws, None, launch.clone());
+        let id = spawned(&fx)[0];
+        assert!(matches!(
+            &fx[0],
+            Effect::SpawnTerminal { launch: l, .. } if *l == launch
+        ));
+        assert_eq!(
+            m.terminal(id).unwrap().agent.as_deref(),
+            Some("claude-code")
+        );
+    }
+
+    #[test]
+    fn split_with_uses_the_given_cwd() {
+        let mut m = Model::new(vec![]);
+        let (ws, _) = m.attach_window(w(1), 1);
+        let t = first_terminal(&m, ws);
+        m.set_cwd(t, "/srv".into());
+        let fx = m.split_with(
+            ws,
+            t,
+            SplitDir::Right,
+            Some("/fixed".into()),
+            Launch::default(),
+        );
+        assert!(matches!(
+            &fx[0],
+            Effect::SpawnTerminal { cwd: Some(c), .. } if c == "/fixed"
+        ));
+    }
+
+    #[test]
+    fn shell_mark_for_an_unknown_terminal_is_ignored() {
+        let mut m = Model::new(vec![]);
+        let mut out = Vec::new();
+        m.arm_shell_integration(TerminalId::from(99), "n".into());
+        m.shell_mark(
+            TerminalId::from(99),
+            mark(MarkKind::PromptStart),
+            0,
+            &mut out,
+        );
+        assert_eq!(out, Vec::new());
     }
 }

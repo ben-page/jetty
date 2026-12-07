@@ -2,6 +2,7 @@
 
 use super::{Effect, Model, push_unique};
 use crate::ids::{TabId, WindowId, WorkspaceId};
+use crate::model::Launch;
 
 impl Model {
     /// Moves `tab` out of `from` into a new detached workspace for a new
@@ -78,14 +79,16 @@ impl Model {
     }
 
     /// Shows a new `workspace-N` (lowest free name) with one tab started in
-    /// `cwd` in window `w` (New Window). Never takes a detached workspace.
+    /// `cwd` in window `w` (New Window), running `launch`. Never takes a
+    /// detached workspace.
     pub fn attach_window_to_new(
         &mut self,
         w: WindowId,
         cwd: Option<String>,
+        launch: Launch,
     ) -> (WorkspaceId, Vec<Effect>) {
         let id = self.create_workspace(Some(w), None);
-        let mut fx = self.new_tab(id, cwd);
+        let mut fx = self.new_tab_with(id, cwd, launch);
         push_unique(&mut fx, Effect::WorkspaceChanged(id));
         (id, fx)
     }
@@ -109,6 +112,7 @@ mod tests {
     use crate::layout::SplitDir;
     use crate::lifecycle::test_support::{first_terminal, spawned, w};
     use crate::lifecycle::{Effect, Model};
+    use crate::model::Launch;
 
     const NONE: [Effect; 0] = [];
 
@@ -289,7 +293,8 @@ mod tests {
         m.close_tab(two, only, 2);
         m.detach_window(w(3), 3);
 
-        let (fresh, fx) = m.attach_window_to_new(w(4), Some("/work/here".into()));
+        let (fresh, fx) =
+            m.attach_window_to_new(w(4), Some("/work/here".into()), Launch::default());
 
         assert_ne!(fresh, three);
         let wk = m.workspace(fresh).unwrap();
@@ -302,10 +307,46 @@ mod tests {
         assert!(fx.contains(&Effect::SpawnTerminal {
             id: t,
             cwd: Some("/work/here".into()),
+            launch: Launch::default(),
         }));
         assert!(fx.contains(&Effect::WorkspaceChanged(fresh)));
         assert_eq!(m.workspace(three).unwrap().shown_in, None);
         let (later, _) = m.attach_window(w(5), 4);
         assert_eq!(later, three);
+    }
+
+    #[test]
+    fn attach_window_to_new_carries_the_launch() {
+        let mut m = Model::new(vec![]);
+        let launch = Launch {
+            command: vec!["claude".into()],
+            profile: Some("Claude Code here".into()),
+            ..Launch::default()
+        };
+        let (ws, fx) = m.attach_window_to_new(w(1), None, launch.clone());
+        let t = first_terminal(&m, ws);
+        assert!(fx.contains(&Effect::SpawnTerminal {
+            id: t,
+            cwd: None,
+            launch
+        }));
+        assert_eq!(
+            m.terminal(t).unwrap().profile.as_deref(),
+            Some("Claude Code here")
+        );
+    }
+
+    #[test]
+    fn attach_window_with_reattaching_a_detached_workspace_spawns_nothing() {
+        let mut m = Model::new(vec![]);
+        let (ws, _) = m.attach_window(w(1), 1);
+        m.detach_window(w(1), 2);
+        let launch = Launch {
+            command: vec!["claude".into()],
+            ..Launch::default()
+        };
+        let (again, fx) = m.attach_window_with(w(2), 3, launch);
+        assert_eq!(again, ws);
+        assert_eq!(spawned(&fx), vec![]);
     }
 }

@@ -120,7 +120,9 @@ impl Router {
                 self.model
                     .set_ratio(ws, tab.into(), a.into(), b.into(), ratio)
             }
-            ClientMsg::ReopenClosed { session } => self.model.reopen_closed(ws, session.into()),
+            ClientMsg::ReopenClosed { session } => {
+                self.model.reopen_closed(ws, session.into(), false)
+            }
             ClientMsg::QuitAll => {
                 tracing::info!(window = w.get(), "quit all requested");
                 self.end_everything(now)
