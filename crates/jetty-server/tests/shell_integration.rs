@@ -43,17 +43,44 @@ fn server_with_home(tweak: impl FnOnce(&mut ServerConfig)) -> (TempDir, TestServ
     (home, server)
 }
 
-/// The scripts dir, temp `HOME` and a bash server with integration installed
-/// into that dir (bound in this order, as for [`server_with_home`]).
-fn bash_server(tweak: impl FnOnce(&mut ServerConfig)) -> (TempDir, TempDir, TestServer) {
+/// The scripts dir, temp `HOME` and a `shell` server with integration
+/// installed into that dir (bound in this order, as for [`server_with_home`]).
+/// Each `(name, text)` of `rc` is written to the temp `HOME` before the server
+/// starts a terminal.
+fn shell_server(
+    shell: &str,
+    rc: &[(&str, &str)],
+    tweak: impl FnOnce(&mut ServerConfig),
+) -> (TempDir, TempDir, TestServer) {
     let scripts = tempfile::tempdir().expect("scripts");
     let dir = install_shell_integration(&scripts.path().join("si")).expect("install");
+    let shell = shell.to_owned();
     let (home, server) = server_with_home(move |cfg| {
-        cfg.shell = vec!["bash".into()];
+        cfg.shell = vec![shell];
         cfg.integration_dir = Some(dir);
         tweak(cfg);
     });
+    for (name, text) in rc {
+        let path = home.path().join(name);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("rc dir");
+        std::fs::write(path, text).expect("write rc");
+    }
     (scripts, home, server)
+}
+
+/// A bash server: [`shell_server`] with no rc files.
+fn bash_server(tweak: impl FnOnce(&mut ServerConfig)) -> (TempDir, TempDir, TestServer) {
+    shell_server("bash", &[], tweak)
+}
+
+/// Whether `shell` is on `PATH`; prints the reason when it is not.
+fn have_shell(shell: &str) -> bool {
+    let found = std::env::var_os("PATH")
+        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(shell).is_file()));
+    if !found {
+        eprintln!("skipped: {shell} is not installed");
+    }
+    found
 }
 
 /// Opens a second tab and returns its terminal.
@@ -134,18 +161,20 @@ fn marks_without_the_nonce_are_not_rerunnable() {
     assert_eq!(rec.last_command, None);
 }
 
-/// Records `echo RERUN-$((40+2)); sleep 30` in a bash tab, closes it and
-/// returns its record.
-fn record_rerun_command(c: &mut TestClient) -> SessionView {
+/// Records `command` (which prints `RERUN-42` and then sleeps) in a new tab,
+/// closes it and returns its record.
+fn record_command(c: &mut TestClient, command: &str) -> SessionView {
     let t = new_tab(c);
-    c.type_str(t, "echo RERUN-$((40+2)); sleep 30\n");
+    c.type_str(t, &format!("{command}\n"));
     c.wait_screen(t, "RERUN-42");
     let rec = close_and_record(c, t);
-    assert_eq!(
-        rec.last_command.as_deref(),
-        Some("echo RERUN-$((40+2)); sleep 30")
-    );
+    assert_eq!(rec.last_command.as_deref(), Some(command));
     rec
+}
+
+/// [`record_command`] with the bash command `echo RERUN-$((40+2)); sleep 30`.
+fn record_rerun_command(c: &mut TestClient) -> SessionView {
+    record_command(c, "echo RERUN-$((40+2)); sleep 30")
 }
 
 /// Reopens `rec` and returns the new tab's terminal.
@@ -186,13 +215,18 @@ impl SessionStore for Preloaded {
     }
 }
 
-/// A bash server whose Recently closed holds `command`, a client attached
-/// to it, and the tab that re-runs `command`. `bashrc` is written to the
-/// temp `HOME` first.
-fn rerun_preloaded(command: &str, bashrc: &str) -> (TempDir, TempDir, TestServer, TestClient, u64) {
+/// A `shell` server whose Recently closed holds `command`, a client attached
+/// to it, and the tab that re-runs `command`. `rc` is written to the temp
+/// `HOME` first.
+fn rerun_preloaded_in(
+    shell: &str,
+    command: &str,
+    rc: &[(&str, &str)],
+) -> (TempDir, TempDir, TestServer, TestClient, u64) {
     let command = command.to_owned();
-    let (scripts, home, server) = bash_server(move |cfg| cfg.store = Box::new(Preloaded(command)));
-    std::fs::write(home.path().join(".bashrc"), bashrc).expect("write .bashrc");
+    let (scripts, home, server) = shell_server(shell, rc, move |cfg| {
+        cfg.store = Box::new(Preloaded(command));
+    });
     let (mut c, _) = attach(&server);
     c.wait_until("the closed session", |c| {
         c.closed.as_ref().is_some_and(|v| !v.is_empty())
@@ -200,6 +234,11 @@ fn rerun_preloaded(command: &str, bashrc: &str) -> (TempDir, TempDir, TestServer
     let rec = c.closed.as_ref().expect("closed")[0].clone();
     let t = reopen(&mut c, &rec, true);
     (scripts, home, server, c, t)
+}
+
+/// [`rerun_preloaded_in`] for bash, with `bashrc` as its `.bashrc`.
+fn rerun_preloaded(command: &str, bashrc: &str) -> (TempDir, TempDir, TestServer, TestClient, u64) {
+    rerun_preloaded_in("bash", command, &[(".bashrc", bashrc)])
 }
 
 #[test]
@@ -485,4 +524,102 @@ fn a_broken_first_tab_profile_leaves_its_window_open_with_a_shell() {
     c.type_str(t, "echo ALIVE-$((1+1))\n");
     c.wait_screen(t, "ALIVE-2");
     assert!(!c.window_closed, "the window was closed");
+}
+
+/// What differs between shells in the re-run tests: the name, the rc files
+/// that keep the shell quiet and fixed, and the arithmetic syntax.
+struct ShellCase {
+    name: &'static str,
+    rc: &'static [(&'static str, &'static str)],
+    /// A command printing `RERUN-42`, then sleeping.
+    sleeper: &'static str,
+    /// A command printing `wc`'s count of 5,000 bytes, then `DONE-42RR`.
+    long: fn(&str) -> String,
+    /// A three-line `for` loop printing `ML-10` and `ML-20`.
+    multi_line: &'static str,
+}
+
+const ZSH: ShellCase = ShellCase {
+    name: "zsh",
+    // Any .zshrc keeps zsh's new-user wizard away.
+    rc: &[(".zshrc", "PS2='CONT> '\n")],
+    sleeper: "echo RERUN-$((40+2)); sleep 30",
+    long: |x| format!("printf %s {x} | wc -c; echo DONE-$((40+2))RR"),
+    multi_line: "for i in 1 2\ndo echo ML-$((i*10))\ndone",
+};
+
+const FISH: ShellCase = ShellCase {
+    name: "fish",
+    rc: &[(".config/fish/config.fish", "")],
+    sleeper: "echo RERUN-(math 40+2); sleep 30",
+    long: |x| format!("printf %s {x} | wc -c; echo DONE-(math 40+2)RR"),
+    multi_line: "for i in 1 2\necho ML-(math \"$i*10\")\nend",
+};
+
+fn rerun_long(case: &ShellCase) {
+    if !have_shell(case.name) {
+        return;
+    }
+    let x = "x".repeat(5000);
+    let (_scripts, _home, _server, mut c, t) =
+        rerun_preloaded_in(case.name, &(case.long)(&x), case.rc);
+    c.wait_screen(t, "DONE-42RR");
+    let screen = c.screen_text(t);
+    assert!(
+        screen.lines().any(|l| l.trim() == "5000"),
+        "wc saw every byte: {screen}"
+    );
+}
+
+fn rerun_multi_line(case: &ShellCase) {
+    if !have_shell(case.name) {
+        return;
+    }
+    let (_scripts, _home, _server, mut c, t) =
+        rerun_preloaded_in(case.name, case.multi_line, case.rc);
+    c.wait_screen(t, "ML-20");
+    let screen = c.screen_text(t);
+    assert!(screen.contains("ML-10"), "{screen}");
+    assert!(!screen.contains("CONT> "), "ran line by line: {screen}");
+}
+
+fn rerun_after_reopen(case: &ShellCase) {
+    if !have_shell(case.name) {
+        return;
+    }
+    let (_scripts, _home, server) = shell_server(case.name, case.rc, |_| {});
+    let (mut c, _) = attach(&server);
+    let rec = record_command(&mut c, case.sleeper);
+    let t = reopen(&mut c, &rec, true);
+    c.wait_screen(t, "RERUN-42");
+}
+
+#[test]
+fn zsh_long_command_is_rerun_in_full() {
+    rerun_long(&ZSH);
+}
+
+#[test]
+fn fish_long_command_is_rerun_in_full() {
+    rerun_long(&FISH);
+}
+
+#[test]
+fn zsh_multi_line_command_is_rerun_as_one_command_line() {
+    rerun_multi_line(&ZSH);
+}
+
+#[test]
+fn fish_multi_line_command_is_rerun_as_one_command_line() {
+    rerun_multi_line(&FISH);
+}
+
+#[test]
+fn zsh_reopen_with_rerun_types_the_command_after_the_first_prompt() {
+    rerun_after_reopen(&ZSH);
+}
+
+#[test]
+fn fish_reopen_with_rerun_types_the_command_after_the_first_prompt() {
+    rerun_after_reopen(&FISH);
 }
