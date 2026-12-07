@@ -31,7 +31,8 @@ use std::time::Duration;
 
 use anyhow::Context;
 use jetty_agents::{
-    AgentHost, AgentService, ClaudeCodeAdapter, ClaudeConfig, GenericAdapter, reduce_hook_payload,
+    AgentHost, AgentService, AgentsError, ClaudeCodeAdapter, ClaudeConfig, GenericAdapter,
+    reduce_hook_payload,
 };
 use jetty_config::StatusSettings;
 use jetty_context::{GitProvider, HostConfig, HostSpawner};
@@ -149,6 +150,22 @@ fn claude_config_dir() -> Option<PathBuf> {
         .or_else(|| set("HOME").map(|h| PathBuf::from(h).join(".claude")))
 }
 
+/// What Linux appends to `/proc/self/exe` once the running executable was
+/// replaced or removed (an upgrade in place).
+const DELETED_MARK: &str = " (deleted)";
+
+/// The executable the hook command runs, from `exe` (`current_exe`): `exe`
+/// itself, or, when Linux marks it [`DELETED_MARK`] after an upgrade in
+/// place, the same path without the mark if `exists` finds a file there now
+/// (the new build). `None` otherwise: no hook command, so no launch plan and
+/// no consent offer, rather than hooks naming a file that is gone (R23).
+fn hook_exe(exe: &Path, exists: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    match exe.to_str().and_then(|s| s.strip_suffix(DELETED_MARK)) {
+        Some(live) => exists(Path::new(live)).then(|| PathBuf::from(live)),
+        None => Some(exe.to_path_buf()),
+    }
+}
+
 /// Starts the agent host with the Claude Code and generic adapters, the
 /// consent store in `state`, the hook socket in `runtime`, and `events` as
 /// its sink (bound to the router when the server starts). Returns the
@@ -166,6 +183,7 @@ fn start_agents(
         // non-UTF-8 path leaves Claude Code without hooks.
         let hook_command = std::env::current_exe()
             .ok()
+            .and_then(|p| hook_exe(&p, Path::exists))
             .and_then(|p| p.to_str().map(|s| vec![s.to_owned(), "hook".to_owned()]))
             .unwrap_or_default();
         adapters.push(Arc::new(ClaudeCodeAdapter::new(ClaudeConfig {
@@ -174,20 +192,41 @@ fn start_agents(
         })));
     }
     adapters.push(Arc::new(GenericAdapter::new()));
-    let socket = runtime.join(HOOK_SOCKET);
-    match AgentHost::start(
-        adapters,
-        Box::new(JsonConsentStore::new(state)),
-        Some(socket.clone()),
-        Arc::new(events.clone()),
-    ) {
-        // A path that is not UTF-8 cannot be put in the environment as
-        // given: hooks then stay silent, the transcript feed still works.
-        Ok(host) => (host, socket.to_str().map(str::to_owned)),
-        Err(e) => {
-            tracing::warn!(error = %e, "agent host not started; no agent features");
-            (Arc::new(NoAgents), None)
+    let start = |socket| {
+        AgentHost::start(
+            adapters.clone(),
+            Box::new(JsonConsentStore::new(state)),
+            socket,
+            Arc::new(events.clone()),
+        )
+    };
+    match start_host(&runtime.join(HOOK_SOCKET), start) {
+        Some((host, socket)) => (host, socket),
+        None => (Arc::new(NoAgents), None),
+    }
+}
+
+/// Starts the agent host through `start` with the hook socket at `socket`.
+/// Returns the host and the socket's path for the terminals' environment
+/// (none when the path is not UTF-8: hooks then stay silent, the
+/// transcript feed still works). A socket that cannot be bound (logged)
+/// leaves the host running without one; `None` when the host cannot start
+/// at all (logged).
+fn start_host(
+    socket: &Path,
+    start: impl Fn(Option<PathBuf>) -> Result<Arc<AgentHost>, AgentsError>,
+) -> Option<(Arc<AgentHost>, Option<String>)> {
+    let not_started = |e: AgentsError| {
+        tracing::warn!(error = %e, "agent host not started; no agent features");
+        None
+    };
+    match start(Some(socket.to_path_buf())) {
+        Ok(host) => Some((host, socket.to_str().map(str::to_owned))),
+        Err(e @ AgentsError::Listen { .. }) => {
+            tracing::warn!(error = %e, "no hook socket; agents are followed without hooks");
+            start(None).map_or_else(not_started, |host| Some((host, None)))
         }
+        Err(e) => not_started(e),
     }
 }
 
@@ -390,6 +429,42 @@ mod tests {
 
     const PAYLOAD: &str =
         r#"{"hook_event_name":"SessionStart","session_id":"s-1","tool_response":"dropped"}"#;
+
+    /// R23: after an upgrade in place `/proc/self/exe` reads
+    /// "<path> (deleted)"; the hook command names the new file at `<path>`,
+    /// and no file there means no hook command at all.
+    #[test]
+    fn hook_exe_strips_the_deleted_mark_only_for_a_live_file() {
+        let live = Path::new("/opt/jetty/jetty-server");
+        let deleted = Path::new("/opt/jetty/jetty-server (deleted)");
+        let there = |p: &Path| p == live;
+        let gone = |_: &Path| false;
+        assert_eq!(hook_exe(live, gone), Some(live.to_path_buf()));
+        assert_eq!(hook_exe(deleted, there), Some(live.to_path_buf()));
+        assert_eq!(hook_exe(deleted, gone), None);
+    }
+
+    /// m32: a hook socket that cannot be bound leaves the agent host running
+    /// without one (transcripts still feed the activity) instead of no agent
+    /// features at all.
+    #[test]
+    fn agent_host_starts_without_a_hook_socket_it_cannot_bind() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = |socket| {
+            AgentHost::start(
+                vec![Arc::new(GenericAdapter::new())],
+                Box::new(JsonConsentStore::new(dir.path())),
+                socket,
+                Arc::new(AgentEvents::default()),
+            )
+        };
+        let unbindable = dir.path().join("missing-dir").join(HOOK_SOCKET);
+        let (_host, socket) = start_host(&unbindable, start).expect("a host without the socket");
+        assert_eq!(socket, None, "no socket for the terminals' environment");
+        let good = dir.path().join(HOOK_SOCKET);
+        let (_host, socket) = start_host(&good, start).expect("a host");
+        assert_eq!(socket.as_deref(), good.to_str());
+    }
 
     #[test]
     fn hook_client_exits_zero_without_env() {
