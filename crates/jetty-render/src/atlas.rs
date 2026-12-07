@@ -319,6 +319,15 @@ impl Atlas {
         self.measure();
     }
 
+    /// Switches the emoji font: a different name drops cached glyphs and bumps the epoch; the
+    /// same name changes nothing.
+    pub fn set_emoji_font(&mut self, emoji: &str) {
+        if self.emoji != emoji {
+            emoji.clone_into(&mut self.emoji);
+            self.clear();
+        }
+    }
+
     /// Increments whenever previously returned glyph rects became invalid (eviction or font
     /// change). Consumers must rebuild their instances when it changes.
     #[must_use]
@@ -556,6 +565,27 @@ mod tests {
         ));
         assert!(!glyph_box_ok(0, 5, 9.0, 18.0));
         assert!(max_glyph_edge(1000.0, 2000.0) <= MAX_SIZE - 2);
+    }
+
+    #[test]
+    fn changing_the_emoji_font_drops_cached_glyphs() {
+        let mut atlas = Atlas::new(&FontSettings::default(), "Noto Color Emoji", 1.0);
+        atlas.glyph("😀", false, false);
+        assert!(atlas.cache_len() > 0, "the emoji glyph was cached");
+        let before = atlas.epoch();
+        atlas.set_emoji_font("Other");
+        assert_eq!(atlas.cache_len(), 0);
+        assert_eq!(atlas.epoch(), before + 1);
+    }
+
+    #[test]
+    fn same_emoji_font_changes_nothing() {
+        let mut atlas = Atlas::new(&FontSettings::default(), "Noto Color Emoji", 1.0);
+        atlas.glyph("😀", false, false);
+        let (len, before) = (atlas.cache_len(), atlas.epoch());
+        atlas.set_emoji_font("Noto Color Emoji");
+        assert_eq!(atlas.cache_len(), len);
+        assert_eq!(atlas.epoch(), before);
     }
 
     #[test]

@@ -214,6 +214,7 @@ enum Dialog {
 struct RenderChanges {
     colors: bool,
     font: bool,
+    emoji: bool,
 }
 
 /// Pane geometry of the active tab and the shown scratch terminal,
@@ -527,7 +528,7 @@ impl ClientApp {
                         self.render_changes.font = true;
                     }
                     if new.emoji_font != self.settings.emoji_font {
-                        self.show_notice("The emoji font setting applies after a restart.");
+                        self.render_changes.emoji = true;
                     }
                     self.bindings = load_bindings(&new);
                     self.tab_style = new.tabs.style;

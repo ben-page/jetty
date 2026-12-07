@@ -235,6 +235,11 @@ impl RenderShared {
         self.atlas.set_font(f, scale);
     }
 
+    /// Applies a new emoji font; all grids rebuild on their next `prepare` when the name changed.
+    pub fn set_emoji_font(&mut self, emoji: &str) {
+        self.atlas.set_emoji_font(emoji);
+    }
+
     /// Changes when anything cached in instances became invalid.
     fn epoch(&self) -> u64 {
         self.atlas.epoch() + self.color_epoch
