@@ -4,6 +4,7 @@
 # Usage: scripts/bench-idle-mem.sh
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/bench-common.sh"
+require "$ALACRITTY" "$HYPERFINE" "$DATA" "$VTE_BIN" "$SPIKE_CLIENT" "$SPIKE_SERVER" "$JETTY" "$JETTY_SERVER"
 trap cleanup_common EXIT
 trap 'exit 130' INT TERM
 

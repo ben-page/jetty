@@ -12,11 +12,15 @@
 //! read x; s=$(date +%s%N); cat FILE; e=$(date +%s%N); echo $s $e >> OUT
 //! ```
 //!
-//! The drain time is `e - s`, measured inside the terminal, the same method
-//! as the Plan A gate diagnosis. Prints every run and the median.
+//! (`--cmd CMD` replaces `cat FILE` with any shell command.) The drain time
+//! is `e - s`, measured inside the terminal, the same method as the Plan A
+//! gate diagnosis. Prints every run and the median. With `--thread-stats`
+//! each run also prints per-thread CPU time and context switches, read from
+//! `/proc/self/task` just before the shell is released and just after it
+//! finishes.
 //!
 //! ```text
-//! jetty-drainbench [--runs N] [--grid COLSxROWS] [--hz HZ] [--scrollback N] FILE
+//! jetty-drainbench [--runs N] [--grid COLSxROWS] [--hz HZ] [--scrollback N] [--thread-stats] (FILE | --cmd CMD)
 //! ```
 //!
 //! Profile with, for example, `perf record -m 16 -F 2999 -p <pid>` while it
@@ -39,31 +43,50 @@ use jetty_protocol::{
 use jetty_pty::PtySpawner;
 use jetty_server::{QueueBudget, ServerConfig, run};
 
-const USAGE: &str =
-    "usage: jetty-drainbench [--runs N] [--grid COLSxROWS] [--hz HZ] [--scrollback N] FILE";
+const USAGE: &str = "usage: jetty-drainbench [--runs N] [--grid COLSxROWS] [--hz HZ] [--scrollback N] [--thread-stats] (FILE | --cmd CMD)";
 /// Longest any one step may take before the run is abandoned.
 const STEP_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// What the terminal's shell runs between the two timestamps.
+#[derive(Debug, PartialEq, Eq)]
+enum Workload {
+    /// `cat FILE`.
+    Cat(PathBuf),
+    /// An arbitrary shell command.
+    Cmd(String),
+}
+
+#[derive(Debug)]
 struct Args {
     runs: usize,
     cols: u16,
     rows: u16,
     hz: f32,
     scrollback: usize,
-    file: PathBuf,
+    thread_stats: bool,
+    workload: Workload,
 }
 
 fn parse_args() -> anyhow::Result<Args> {
+    let mut args = parse_args_from(std::env::args().skip(1))?;
+    if let Workload::Cat(path) = &mut args.workload {
+        *path = path.canonicalize().context("the FILE to cat")?;
+    }
+    Ok(args)
+}
+
+fn parse_args_from(mut it: impl Iterator<Item = String>) -> anyhow::Result<Args> {
     let mut args = Args {
         runs: 5,
         cols: 103,
         rows: 28,
         hz: 60.0,
         scrollback: 10_000,
-        file: PathBuf::new(),
+        thread_stats: false,
+        workload: Workload::Cmd(String::new()),
     };
-    let mut it = std::env::args().skip(1);
     let mut file = None;
+    let mut cmd = None;
     while let Some(a) = it.next() {
         let mut value = || {
             it.next()
@@ -73,6 +96,8 @@ fn parse_args() -> anyhow::Result<Args> {
             "--runs" => args.runs = value()?.parse().context("--runs")?,
             "--hz" => args.hz = value()?.parse().context("--hz")?,
             "--scrollback" => args.scrollback = value()?.parse().context("--scrollback")?,
+            "--thread-stats" => args.thread_stats = true,
+            "--cmd" => cmd = Some(value()?),
             "--grid" => {
                 let v = value()?;
                 let (c, r) = v.split_once('x').context("--grid needs COLSxROWS")?;
@@ -87,14 +112,90 @@ fn parse_args() -> anyhow::Result<Args> {
             _ => bail!("unexpected argument {a}\n{USAGE}"),
         }
     }
-    args.file = file
-        .context(USAGE)?
-        .canonicalize()
-        .context("the FILE to cat")?;
+    args.workload = match (file, cmd) {
+        (Some(_), Some(_)) => bail!("give either FILE or --cmd, not both\n{USAGE}"),
+        (Some(f), None) => Workload::Cat(f),
+        (None, Some(c)) => Workload::Cmd(c),
+        (None, None) => bail!("{USAGE}"),
+    };
     if args.runs == 0 {
         bail!("--runs must be at least 1");
     }
     Ok(args)
+}
+
+/// One thread's cumulative counters, from `/proc/<pid>/task/<tid>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ThreadStat {
+    tid: u32,
+    /// The kernel's `comm`: at most 15 bytes, so every terminal's reader
+    /// shows as `jetty-pty-read-`.
+    name: String,
+    cpu_ns: u64,
+    vcsw: u64,
+    nvcsw: u64,
+}
+
+/// Run time in ns from a `schedstat` file (`run_ns wait_ns slices`).
+fn parse_schedstat(s: &str) -> Option<u64> {
+    s.split_whitespace().next()?.parse().ok()
+}
+
+/// `(voluntary, nonvoluntary)` context switches from a task `status` file.
+fn parse_ctxt(s: &str) -> Option<(u64, u64)> {
+    let field = |key: &str| {
+        s.lines()
+            .find_map(|l| l.strip_prefix(key))?
+            .trim()
+            .parse()
+            .ok()
+    };
+    Some((
+        field("voluntary_ctxt_switches:")?,
+        field("nonvoluntary_ctxt_switches:")?,
+    ))
+}
+
+/// Every thread of this process now. A thread that exits while being read is
+/// skipped.
+fn snapshot_threads() -> Vec<ThreadStat> {
+    let Ok(dir) = std::fs::read_dir("/proc/self/task") else {
+        return Vec::new();
+    };
+    dir.filter_map(|e| {
+        let e = e.ok()?;
+        let tid = e.file_name().to_str()?.parse().ok()?;
+        let read = |f: &str| std::fs::read_to_string(e.path().join(f)).ok();
+        let (vcsw, nvcsw) = parse_ctxt(&read("status")?)?;
+        Some(ThreadStat {
+            tid,
+            name: read("comm")?.trim_end().to_owned(),
+            cpu_ns: parse_schedstat(&read("schedstat")?)?,
+            vcsw,
+            nvcsw,
+        })
+    })
+    .collect()
+}
+
+/// What each thread in `after` did since `before`, paired by tid. A thread
+/// missing from `before` counts from zero; one missing from `after` is gone
+/// and not reported.
+fn deltas(before: &[ThreadStat], after: &[ThreadStat]) -> Vec<ThreadStat> {
+    after
+        .iter()
+        .map(|a| {
+            let b = before.iter().find(|b| b.tid == a.tid);
+            let sub = |f: fn(&ThreadStat) -> u64| f(a).saturating_sub(b.map_or(0, f));
+            ThreadStat {
+                tid: a.tid,
+                name: a.name.clone(),
+                cpu_ns: sub(|t| t.cpu_ns),
+                vcsw: sub(|t| t.vcsw),
+                nvcsw: sub(|t| t.nvcsw),
+            }
+        })
+        .collect()
 }
 
 /// `s` quoted for `sh`.
@@ -104,9 +205,12 @@ fn sh_quote(s: &str) -> String {
 
 fn main() -> anyhow::Result<()> {
     let args = parse_args()?;
+    let what = match &args.workload {
+        Workload::Cat(f) => format!("cat {}", f.display()),
+        Workload::Cmd(c) => format!("cmd {c}"),
+    };
     println!(
-        "jetty-drainbench: cat {} at {}x{}, {} runs, pid {}",
-        args.file.display(),
+        "jetty-drainbench: {what} at {}x{}, {} runs, pid {}",
         args.cols,
         args.rows,
         args.runs,
@@ -114,8 +218,16 @@ fn main() -> anyhow::Result<()> {
     );
     let mut drains = Vec::with_capacity(args.runs);
     for i in 1..=args.runs {
-        let ms = one_run(&args).with_context(|| format!("run {i}"))?;
+        let (ms, threads) = one_run(&args).with_context(|| format!("run {i}"))?;
         println!("run {i}: drain {ms:.1} ms");
+        for t in threads.iter().filter(|t| t.cpu_ns + t.vcsw + t.nvcsw > 0) {
+            #[allow(clippy::cast_precision_loss)] // ns spans well under 2^52
+            let cpu_ms = t.cpu_ns as f64 / 1e6;
+            println!(
+                "  thread tid={} name={} cpu_ms={cpu_ms:.1} vcsw={} nvcsw={}",
+                t.tid, t.name, t.vcsw, t.nvcsw
+            );
+        }
         drains.push(ms);
     }
     drains.sort_by(f64::total_cmp);
@@ -141,16 +253,20 @@ enum Seen {
     Size(u64, u16, u16),
 }
 
-/// One server, one client, one `cat`; returns the in-terminal drain time in ms.
-fn one_run(args: &Args) -> anyhow::Result<f64> {
+/// One server, one client, one workload; returns the in-terminal drain time in
+/// ms and, with `--thread-stats`, what each thread did meanwhile.
+fn one_run(args: &Args) -> anyhow::Result<(f64, Vec<ThreadStat>)> {
     let runtime = tempfile::tempdir().context("runtime dir")?;
     let state = tempfile::tempdir().context("state dir")?;
     let out = state.path().join("drain-times");
     let sock = socket_path_in(&runtime_dir_in(runtime.path())?);
     let listener = listen_at(&sock)?;
+    let work = match &args.workload {
+        Workload::Cat(f) => format!("cat {}", sh_quote(&f.to_string_lossy())),
+        Workload::Cmd(c) => c.clone(),
+    };
     let cmd = format!(
-        "read x; s=$(date +%s%N); cat {}; e=$(date +%s%N); echo $s $e >> {}",
-        sh_quote(&args.file.to_string_lossy()),
+        "read x; s=$(date +%s%N); {work}; e=$(date +%s%N); echo $s $e >> {}",
         sh_quote(&out.to_string_lossy())
     );
     let cfg = ServerConfig {
@@ -179,11 +295,23 @@ fn one_run(args: &Args) -> anyhow::Result<f64> {
         rows: args.rows,
     })?;
     client.wait_size(term, args.cols, args.rows)?;
+    let before = args.thread_stats.then(snapshot_threads);
     client.send(&ClientMsg::Input {
         term: TerminalId::from(term),
         bytes: b"\n".to_vec(),
     })?;
-    let ms = wait_times(&out)?;
+    // The terminal's reader thread exits as soon as the shell does, so keep
+    // the latest sample of every thread seen while waiting.
+    let mut latest: Vec<ThreadStat> = Vec::new();
+    let ms = wait_times(&out, || {
+        if before.is_some() {
+            merge_latest(&mut latest, snapshot_threads());
+        }
+    })?;
+    let threads = before.map_or_default(|b| {
+        merge_latest(&mut latest, snapshot_threads());
+        deltas(&b, &latest)
+    });
 
     // The shell has exited; end whatever is left and wait for the server.
     let _ = client.send(&ClientMsg::QuitAll);
@@ -191,11 +319,23 @@ fn one_run(args: &Args) -> anyhow::Result<f64> {
         Ok(r) => r.context("server")?,
         Err(_) => bail!("server did not exit"),
     }
-    Ok(ms)
+    Ok((ms, threads))
 }
 
-/// Waits until the shell wrote `s e` (ns) to `out`; returns `e - s` in ms.
-fn wait_times(out: &Path) -> anyhow::Result<f64> {
+/// Replaces or adds each of `fresh` in `latest`, by tid; threads absent from
+/// `fresh` keep their last sample.
+fn merge_latest(latest: &mut Vec<ThreadStat>, fresh: Vec<ThreadStat>) {
+    for f in fresh {
+        match latest.iter_mut().find(|t| t.tid == f.tid) {
+            Some(t) => *t = f,
+            None => latest.push(f),
+        }
+    }
+}
+
+/// Waits until the shell wrote `s e` (ns) to `out`, calling `poll` on every
+/// check; returns `e - s` in ms.
+fn wait_times(out: &Path, mut poll: impl FnMut()) -> anyhow::Result<f64> {
     let deadline = Instant::now() + STEP_TIMEOUT;
     loop {
         if let Ok(text) = std::fs::read_to_string(out)
@@ -209,8 +349,9 @@ fn wait_times(out: &Path) -> anyhow::Result<f64> {
             bail!("unexpected timing line {text:?}");
         }
         if Instant::now() > deadline {
-            bail!("the cat did not finish within {STEP_TIMEOUT:?}");
+            bail!("the workload did not finish within {STEP_TIMEOUT:?}");
         }
+        poll();
         thread::sleep(Duration::from_millis(5));
     }
 }
@@ -353,5 +494,79 @@ fn read_loop(
         };
         // The run may have finished and stopped listening; keep acking anyway.
         let _ = tx.send(seen);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(v: &[&str]) -> anyhow::Result<Args> {
+        parse_args_from(v.iter().map(|s| (*s).to_owned()))
+    }
+
+    fn stat(tid: u32, name: &str, cpu_ns: u64, vcsw: u64, nvcsw: u64) -> ThreadStat {
+        ThreadStat {
+            tid,
+            name: name.into(),
+            cpu_ns,
+            vcsw,
+            nvcsw,
+        }
+    }
+
+    #[test]
+    fn cmd_and_file_are_exclusive() {
+        assert!(args(&["--cmd", "true", "f"]).is_err());
+        assert_eq!(
+            args(&["--cmd", "true"]).unwrap().workload,
+            Workload::Cmd("true".into())
+        );
+        assert_eq!(
+            args(&["f"]).unwrap().workload,
+            Workload::Cat(PathBuf::from("f"))
+        );
+        assert!(args(&[]).is_err());
+    }
+
+    #[test]
+    fn schedstat_parses_runtime_ns() {
+        assert_eq!(parse_schedstat("123456789 42 7\n"), Some(123_456_789));
+        assert_eq!(parse_schedstat(""), None);
+    }
+
+    #[test]
+    fn status_parses_context_switches() {
+        let status = "Name:\tjetty-pty-read-\nState:\tS (sleeping)\n\
+                      voluntary_ctxt_switches:\t1234\n\
+                      nonvoluntary_ctxt_switches:\t56\n";
+        assert_eq!(parse_ctxt(status), Some((1234, 56)));
+        assert_eq!(parse_ctxt("Name:\tx\n"), None);
+    }
+
+    #[test]
+    fn thread_deltas_pair_by_tid() {
+        let before = [
+            stat(10, "jetty-pty-read-", 1_000_000, 5, 1),
+            stat(11, "jetty-pty-write", 200, 2, 0),
+            stat(12, "jetty-session-1", 3_000_000, 7, 3),
+        ];
+        let after = [
+            stat(12, "jetty-session-1", 5_000_000, 17, 4),
+            stat(10, "jetty-pty-read-", 4_000_000, 105, 2),
+            stat(13, "jetty-client-re", 800_000, 9, 1),
+            stat(14, "jetty-router", 100, 1, 0),
+            stat(15, "jetty-accept", 0, 0, 0),
+        ];
+        assert_eq!(
+            deltas(&before, &after),
+            [
+                stat(12, "jetty-session-1", 2_000_000, 10, 1),
+                stat(10, "jetty-pty-read-", 3_000_000, 100, 1),
+                stat(13, "jetty-client-re", 800_000, 9, 1),
+                stat(14, "jetty-router", 100, 1, 0),
+                stat(15, "jetty-accept", 0, 0, 0),
+            ]
+        );
     }
 }

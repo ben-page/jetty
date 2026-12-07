@@ -24,9 +24,13 @@ COLS="${COLS:-103}"
 ROWS="${ROWS:-28}"
 JETTY_GRID="--grid ${COLS}x${ROWS}"
 
-for f in "$ALACRITTY" "$HYPERFINE" "$DATA" "$VTE_BIN" "$SPIKE_CLIENT" "$SPIKE_SERVER" "$JETTY" "$JETTY_SERVER"; do
-  [ -e "$f" ] || { echo "missing: $f (build jetty with 'cargo build --release --workspace')" >&2; exit 1; }
-done
+# require FILE...: stop unless every file exists. Each script names the files it needs.
+require() {
+  local f
+  for f in "$@"; do
+    [ -e "$f" ] || { echo "missing: $f (build jetty with 'cargo build --release --workspace')" >&2; exit 1; }
+  done
+}
 mkdir -p "$OUT"
 
 # Windows must be able to reach the compositor even though XDG_RUNTIME_DIR is replaced.
@@ -40,15 +44,19 @@ fi
 export BENCH_TAG="${BENCH_TAG:-jetty-bench-$$-$RANDOM}"
 OWNER_PID="${OWNER_PID:-$$}"
 export OWNER_PID
-if [ -z "${JROOT:-}" ]; then
-  JROOT="$(mktemp -d)"
-  mkdir -p "$JROOT/run" "$JROOT/state" "$JROOT/cfg/jetty"
-  chmod 700 "$JROOT/run"
+# The private XDG environment is for scripts that start jetty; a headless script sets
+# BENCH_HEADLESS=1 before sourcing this file and gets none of it.
+if [ -z "${BENCH_HEADLESS:-}" ]; then
+  if [ -z "${JROOT:-}" ]; then
+    JROOT="$(mktemp -d)"
+    mkdir -p "$JROOT/run" "$JROOT/state" "$JROOT/cfg/jetty"
+    chmod 700 "$JROOT/run"
+  fi
+  export JROOT
+  JENV=(env "XDG_RUNTIME_DIR=$JROOT/run" "XDG_STATE_HOME=$JROOT/state" "XDG_CONFIG_HOME=$JROOT/cfg")
+  JENV_STR="XDG_RUNTIME_DIR=$JROOT/run XDG_STATE_HOME=$JROOT/state XDG_CONFIG_HOME=$JROOT/cfg"
+  SOCK="$JROOT/run/jetty/server.sock"
 fi
-export JROOT
-JENV=(env "XDG_RUNTIME_DIR=$JROOT/run" "XDG_STATE_HOME=$JROOT/state" "XDG_CONFIG_HOME=$JROOT/cfg")
-JENV_STR="XDG_RUNTIME_DIR=$JROOT/run XDG_STATE_HOME=$JROOT/state XDG_CONFIG_HOME=$JROOT/cfg"
-SOCK="$JROOT/run/jetty/server.sock"
 
 # own_pids [COMM]: PIDs of processes carrying our BENCH_TAG (optionally only those named COMM),
 # never this shell or its subshells.
@@ -86,7 +94,7 @@ kill_own() {
 
 cleanup_common() {
   kill_own
-  [ "$OWNER_PID" = "$$" ] && rm -rf "$JROOT"
+  [ "$OWNER_PID" = "$$" ] && [ -n "${JROOT:-}" ] && rm -rf "$JROOT"
   return 0
 }
 

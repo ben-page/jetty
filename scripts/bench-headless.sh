@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Headless server-path workloads: `jetty-drainbench` (an in-process server and a non-GUI client, no
+# window) runs `cat` of the 100 MB file and each vtebench case, A then B interleaved per round.
+# Prints per case the median for A (and B, and B/A; < 1.00 means B is faster) with sample counts.
+# `cat` is drainbench's own `drain` time; vtebench cases are the median of the `.dat` samples.
+# Usage: A=<drainbench> [B=<drainbench>] scripts/bench-headless.sh
+#   env: ROUNDS=5 MAX_SECS=3 CASES="cat scrolling ..." (default: cat and every vtebench case) OUT=dir
+set -euo pipefail
+export BENCH_HEADLESS=1
+source "$(dirname "${BASH_SOURCE[0]}")/bench-common.sh"
+
+A="${A:?set A=<path to a jetty-drainbench binary>}"
+B="${B:-}"
+ROUNDS="${ROUNDS:-5}"
+MAX_SECS="${MAX_SECS:-3}"
+require "$VTE_BIN" "$DATA" "$A" ${B:+"$B"}
+if [ -n "${CASES:-}" ]; then
+  read -r -a CASE_LIST <<<"$CASES"
+else
+  CASE_LIST=(cat)
+  while IFS= read -r c; do CASE_LIST+=("$c"); done < <(ls "$VTE_BENCHMARKS")
+fi
+rm -f "$OUT"/hl-*.dat "$OUT"/hl-*.log
+echo "== environment"; env_report
+echo "grid: ${COLS}x${ROWS}; rounds=$ROUNDS max-secs=$MAX_SECS cases: ${CASE_LIST[*]}"
+
+# run_one TAG BIN CASE ROUND: one drainbench run; a failing run prints its log and stops.
+run_one() {
+  local tag=$1 bin=$2 case=$3 round=$4 log="$OUT/hl-$1-$3-$4.log"
+  if [ "$case" = cat ]; then
+    "$bin" --runs 1 --grid "${COLS}x${ROWS}" "$DATA" >"$log" 2>&1 || { cat "$log" >&2; exit 1; }
+    grep -q '^drain median' "$log" || { echo "no drain time in $log" >&2; exit 1; }
+  else
+    "$bin" --runs 1 --grid "${COLS}x${ROWS}" --cmd \
+      "$VTE_BIN --max-secs $MAX_SECS -b $VTE_BENCHMARKS/$case --dat $OUT/hl-$tag-$case-$round.dat" \
+      >"$log" 2>&1 || { cat "$log" >&2; exit 1; }
+    [ -s "$OUT/hl-$tag-$case-$round.dat" ] || { echo "missing result $OUT/hl-$tag-$case-$round.dat" >&2; exit 1; }
+  fi
+}
+
+for round in $(seq 1 "$ROUNDS"); do
+  for c in "${CASE_LIST[@]}"; do
+    echo "round $round: $c"
+    run_one a "$A" "$c" "$round"
+    [ -z "$B" ] || run_one b "$B" "$c" "$round"
+  done
+done
+
+python3 -I - "$OUT" "${CASE_LIST[@]}" <<'PY'
+import re, statistics as st, sys, glob
+out, cases = sys.argv[1], sys.argv[2:]
+def samples(tag, case):
+    if case == "cat":
+        return [float(m.group(1)) for f in glob.glob(f"{out}/hl-{tag}-cat-*.log")
+                for m in re.finditer(r"^drain median ([0-9.]+) ms", open(f).read(), re.M)]
+    vals = []
+    for f in glob.glob(f"{out}/hl-{tag}-{case}-*.dat"):
+        for line in open(f).read().split("\n")[1:]:
+            vals += [float(v) for v in line.split() if v not in ("_", "")]
+    return vals
+tags = [t for t in ("a", "b") if samples(t, cases[0])]
+print("\n== results (median ms; B/A < 1.00 means B is faster)")
+for c in cases:
+    s = {t: samples(t, c) for t in tags}
+    m = {t: st.median(v) for t, v in s.items()}
+    line = f"{c:30} A={m['a']:9.1f} ms (n={len(s['a'])})"
+    if "b" in m:
+        line += f"  B={m['b']:9.1f} ms (n={len(s['b'])})  B/A={m['b'] / m['a']:5.2f}"
+    print(line)
+PY

@@ -5,6 +5,7 @@
 # Usage: scripts/bench-slice.sh   (env: ROUNDS=3 RUNS=2 MAX_SECS=3 COLS=103 ROWS=28 OUT=dir)
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/bench-common.sh"
+require "$ALACRITTY" "$HYPERFINE" "$DATA" "$VTE_BIN" "$SPIKE_CLIENT" "$SPIKE_SERVER" "$JETTY" "$JETTY_SERVER"
 trap cleanup_common EXIT
 trap 'exit 130' INT TERM
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
