@@ -58,23 +58,25 @@ fn payload(case: Case, cols: u16, rows: u16) -> Vec<u8> {
             }
         }
         Case::DenseCells => {
-            // Every cell of every frame: 256-colour fg and bg, then a character.
-            let mut n = 0usize;
+            // The vtebench `dense_cells` script: per frame, `ESC[H` then every cell with a
+            // 256-colour fg and bg plus bold, italic and underline, then the frame's letter
+            // (A..Z). No newlines: the cursor wraps. The script's bg formula reaches 355 at
+            // its extremes; it is kept verbatim.
+            let mut offset = 0usize;
             while out.len() < PAYLOAD_BYTES {
+                let letter = char::from(b'A' + u8::try_from(offset % 26).unwrap());
                 out.extend_from_slice(b"\x1b[H");
-                for row in 0..rows {
-                    for col in 0..cols {
-                        let fg = (n + col) % 256;
-                        let bg = (n + row + 128) % 256;
-                        let ch = b'!' + u8::try_from((row + col) % 94).unwrap();
-                        out.extend_from_slice(format!("\x1b[38;5;{fg};48;5;{bg}m").as_bytes());
-                        out.push(ch);
-                    }
-                    if row + 1 < rows {
-                        out.extend_from_slice(b"\r\n");
+                for line in 1..=rows {
+                    for column in 1..=cols {
+                        let index = line + column + offset;
+                        let fg = index % 156 + 100;
+                        let bg = 255 - index % 156 + 100;
+                        out.extend_from_slice(
+                            format!("\x1b[38;5;{fg};48;5;{bg};1;3;4m{letter}").as_bytes(),
+                        );
                     }
                 }
-                n += 1;
+                offset += 1;
             }
         }
         Case::Text => {
