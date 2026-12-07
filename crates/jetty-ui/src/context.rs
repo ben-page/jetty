@@ -91,7 +91,7 @@ mod tests {
     fn ctx(repo: &str, worktree: Option<&str>, branch: BranchView) -> ContextView {
         let mut c = ContextView::default();
         c.repo = repo.to_owned();
-        c.repo_name = repo.to_owned();
+        c.repo_name = format!("name-of-{}", worktree.unwrap_or("main"));
         c.worktree = worktree.map(str::to_owned);
         c.branch = branch;
         c
