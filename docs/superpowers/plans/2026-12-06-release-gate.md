@@ -185,3 +185,45 @@
   - Comment on #3 (the latency gate issue): from now on the latency gate runs per release through `scripts/release-gate.sh` (ADR <NNNN>, the landed sha).
   - File anything deferred, each as an issue linking this plan.
 - [ ] **Step 4: Land** with `scripts/land.sh` from the worktree. It runs `scripts/check.sh`, because the scripts changed. Report `land: LANDED <sha>` and check it with `git merge-base --is-ancestor <sha> main`.
+
+## Results
+
+Executed 2026-12-06/07 with subagent-driven development: one implementer and one task review per task, a whole-branch review on the most capable model, one fix wave, and a scoped re-review. Task 0 was done by the controller (lookups).
+
+**Tests** (after the last rebase onto `main` a382d7c):
+- `bash scripts/tests/release-gate.test.sh`: PASS 25, FAIL 0.
+- `bash scripts/tests/bench-ab.test.sh`: PASS 7, FAIL 0.
+- `bash scripts/tests/land.test.sh`: Passed 15, Failed 0. It was 14/1 before #76's executable bits were fixed.
+- `scripts/check.sh` (fix wave): exit 0, cargo test 734 passed, 0 failed, 6 ignored. `scripts/land.sh` runs it again on landing.
+- shellcheck: NOT RUN (not installed).
+
+**`bench-ab.sh` real runs** (headless, `CASES=cat`; none of them is a gate):
+
+| Run | Rounds | A ms | B ms | B/A | Load |
+|---|---|---|---|---|---|
+| Task 1, merge-base vs head (scripts-only difference) | 2 | 1252.8 | 1011.0 | 0.81 | 10–15 |
+| Controller re-run (exit 0, no worktree left) | 1 | 1042.3 | 964.2 | 0.93 | high |
+| Final review A/A, identical binaries | 6 | — | — | 1.24 (ranges 1380–6943 vs 2825–6865) | 6→35 |
+| Fix wave, `bench-ab.sh HEAD` after alternating the order | 2 | — | — | 0.99 | — |
+
+Identical code gave B/A from 0.81 to 1.24 under load. That's why `bench-headless.sh` now alternates the A/B order per round, the "faster" rule is symmetric to "slower", and a verdict needs an A/A noise-floor run first (R9).
+
+**`release-gate.sh` refusals, run for real** (Task 2 Step 6): `env -u REFRESH_HZ scripts/release-gate.sh` exited 2 with "set REFRESH_HZ to your monitor's refresh rate in Hz". `REFRESH_HZ=120 ALLOW_NOISY=1 scripts/release-gate.sh` exited 2 with "refuses ALLOW_NOISY=1 (not gate-grade)…". Neither created `target/gate`.
+
+**First real `release-gate.sh` run: NOT RUN.** The owner runs it at the first release or in a performance plan's closing session (ADR 0017).
+
+**Rulings:**
+- R1: ran alongside Plan B, by the owner's "just run it". Plan B's branch touched nothing under `scripts/`, `docs/rules/` or the probe.
+- R2: the controller did Task 0.
+- R3: no recorded windowed output existed, so the fixtures follow the scripts' print statements; the whole-branch review checked the parsers against the real formats.
+- R4: only the unrun agent plan was amended; Plan B was not.
+- R5: the executable bits were fixed here (`Fixes #76`).
+- R6: the gate that stops a run is NOT RUN with the headline `stopped: exit <rc>[, preflight refused]`, not ERROR or CANCELLED.
+- R7: Ctrl-C during the build exits 130.
+- R8: the owner's later decision 3413de2 governs: windowed gates go to performance plans and releases, both through `release-gate.sh`; `bench-ab.sh` is a performance-plan tool; feature plans run `check.sh` only.
+- R9: `bench-headless.sh` alternates the order, the "faster" rule is symmetric, and an A/A noise floor comes first.
+- R10: `release-gate.sh` holds a screen-lock inhibitor during the run.
+- R11: a build failure keeps exit 2.
+- R12: the Task 3 commit subject ("run per release") was left as is.
+
+**Deferred** (issues): #78 test gaps; #79 TERM/HUP lose the summary and may leave the inhibitor running; #80 check the governor and screen lock before the build.
