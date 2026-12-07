@@ -50,6 +50,8 @@ pub enum Command {
     FontSmaller,
     /// Font size back to the configured one.
     FontReset,
+    /// Write this window's font size to the config file as the default.
+    SaveFontSize,
     /// Change how the tab bar handles overflow.
     SetTabStyle(TabStyle),
     /// Put the tab bar at the top or the bottom of the window.

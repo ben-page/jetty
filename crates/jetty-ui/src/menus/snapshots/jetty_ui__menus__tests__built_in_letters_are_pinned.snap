@@ -46,6 +46,7 @@ View (v)
   f Font Bigger [Ctrl+Plus]
   s Font Smaller [Ctrl+Minus]
   r Font Reset [Ctrl+0]
+  d Save Font Size as Default
   ---
   t Tab Style ›
     w Wrap (selected)

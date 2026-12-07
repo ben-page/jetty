@@ -395,6 +395,7 @@ fn items_sit_in_their_noun_menus() {
         ("View", Command::FontBigger),
         ("View", Command::FontSmaller),
         ("View", Command::FontReset),
+        ("View", Command::SaveFontSize),
         ("View", Command::SetTabStyle(TabStyle::Wrap)),
         ("View", Command::SetTabPosition(TabPosition::Top)),
     ] {
@@ -481,7 +482,7 @@ fn close_window_and_quit_show_their_configured_shortcuts() {
 }
 
 /// Built-in entries with no `Action` yet, so no shortcut to show.
-const NO_ACTION: [&str; 8] = [
+const NO_ACTION: [&str; 9] = [
     "Close Other Tabs",
     "Wrap",
     "Scroll",
@@ -490,6 +491,7 @@ const NO_ACTION: [&str; 8] = [
     "Keyboard Shortcuts",
     "User Guides",
     "About Jetty",
+    "Save Font Size as Default",
 ];
 
 #[test]

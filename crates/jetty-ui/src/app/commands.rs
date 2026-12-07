@@ -2,7 +2,6 @@
 //! tabs (asking first when a program is running), Reopen, copying and
 //! selecting all, and opening the command palette.
 
-use jetty_config::FontSettings;
 use jetty_protocol::{
     ClientMsg, LaunchPlace, LayoutNode, SessionId, TabId, TabView, TerminalId, WorkspaceView,
 };
@@ -88,7 +87,8 @@ impl ClientApp {
             Command::SelectAll(term) => self.select_all(term),
             Command::FontBigger => self.set_font_px(self.font_px + 1.0),
             Command::FontSmaller => self.set_font_px(self.font_px - 1.0),
-            Command::FontReset => self.set_font_px(FontSettings::default().size_px),
+            Command::FontReset => self.reset_font_px(),
+            Command::SaveFontSize => self.save_font_size(),
             Command::SetTabStyle(style) => self.set_tab_style(style),
             Command::SetTabPosition(position) => self.set_tab_position(position),
             Command::ReopenClosed(session) => self.reopen(session),

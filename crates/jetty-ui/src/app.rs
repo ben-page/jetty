@@ -606,8 +606,16 @@ impl ClientApp {
                         self.render_changes.colors = true;
                     }
                     // Family, size or fallbacks: `set_font` applies all three.
-                    if new.font != self.settings.font {
-                        self.font_px = new.font.size_px;
+                    // A zoomed window keeps its size (D14); family or fallbacks apply.
+                    let next = view_settings::next_font_px(
+                        self.font_px,
+                        self.settings.font.size_px,
+                        new.font.size_px,
+                    );
+                    let mut same_size = new.font.clone();
+                    same_size.size_px = self.settings.font.size_px;
+                    if same_size != self.settings.font || next.to_bits() != self.font_px.to_bits() {
+                        self.font_px = next;
                         self.render_changes.font = true;
                     }
                     if new.emoji_font != self.settings.emoji_font {

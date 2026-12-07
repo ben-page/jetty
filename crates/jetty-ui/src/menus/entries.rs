@@ -231,6 +231,7 @@ pub(super) fn view_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
             Action::FontSmaller,
         ),
         bound(cx, "Font Reset", Command::FontReset, Action::FontReset),
+        Entry::command("Save Font Size as Default", Command::SaveFontSize).key('d'),
         Entry::separator(),
         Entry::submenu("Tab Style", styles),
         Entry::submenu("Tab Position", positions).key('o'),

@@ -1,4 +1,4 @@
-//! Saving View-menu choices (tab style, font size) to the config file.
+//! Saving View-menu choices (tab style, tab position, and the font size on request) to the config file.
 //!
 //! The file work runs on its own thread, never the UI thread. A change is
 //! written [`SAVE_DELAY`] after the last one, so holding Font Bigger writes
@@ -25,14 +25,18 @@ struct Pending {
     font_size: AtomicUsize,
     tab_style: AtomicUsize,
     tab_position: AtomicUsize,
+    /// Variants this crate does not know yet (`SettingChange` is `#[non_exhaustive]`).
+    /// Nothing reads it, so an unknown setting can hold back no other one.
+    other: AtomicUsize,
 }
 
 impl Pending {
     fn counter(&self, change: &SettingChange) -> &AtomicUsize {
         match change {
             SettingChange::FontSize(_) => &self.font_size,
+            SettingChange::TabStyle(_) => &self.tab_style,
             SettingChange::TabPosition(_) => &self.tab_position,
-            _ => &self.tab_style,
+            _ => &self.other,
         }
     }
 }
