@@ -1,0 +1,172 @@
+#!/usr/bin/env bash
+# Release gate: runs the three windowed gates in one sitting, then prints and saves a pass/fail summary.
+#   1. scripts/bench-idle-mem.sh   idle CPU and memory
+#   2. scripts/bench-slice.sh      scroll/cat throughput against Alacritty (its defaults)
+#   3. scripts/perf-latency.sh     keystroke latency against Alacritty, LATENCY_TARGET=jetty
+# Usage: REFRESH_HZ=<your monitor's Hz> scripts/release-gate.sh     (from a clean checkout; takes about 25 minutes)
+#   Prints `release-gate: <folder>` first and the summary table last; the folder is
+#   target/gate/<short sha>-<UTC time>/ (`.2`, `.3` appended if it exists) and holds env.txt (environment, full
+#   sha, date), idle.txt, slice.txt, latency.txt (each gate's stdout and stderr), summary.txt and slice/.
+#   It runs on any clean commit and does not check the branch (a release is a commit on main).
+# Refuses (exit 2, before building anything): uncommitted changes, REFRESH_HZ unset or empty, ALLOW_NOISY=1
+#   (a noisy run is not gate-grade; use the individual scripts for those).
+# Before each gate it waits up to RELEASE_GATE_LOAD_WAIT seconds (default 300, polling every 10 s) for the 1-minute
+# load average to fall under MAX_LOAD (default 1.0), then runs the preflight (governor, load, screen lock).
+# Gate outcomes: exit 0 with its result line present is PASS. Exit 1, exit 0 without a result line, or any other
+#   non-zero exit except 2 and 130 is FAIL, and the run continues. Exit 2 stops the run; so does 130. Gates after a
+#   stop are NOT RUN. The summary is printed and written in every case.
+# Exit:  0 all gates pass · 1 a gate failed · 2 refused, preflight refused, build failed or a gate reported an
+#   unfit environment · 130 cancelled (Ctrl-C)
+# Environment: REFRESH_HZ (required), MAX_LOAD, GOVERNOR_FILE, LOADAVG_FILE (as in bench-common.sh), and for tests:
+#   RELEASE_GATE_IDLE, RELEASE_GATE_SLICE, RELEASE_GATE_LATENCY   paths of the gate scripts
+#   RELEASE_GATE_BUILD      build command (default: cargo build --release --workspace)
+#   RELEASE_GATE_PREFLIGHT  command run before each gate (default: bench-common.sh's `preflight`, in a subshell)
+#   RELEASE_GATE_LOAD_WAIT  seconds
+# Needs a graphical Wayland session and /dev/uinput access. While it runs it opens terminal windows and types
+# into them, so do not touch the keyboard or mouse until it finishes, and keep the screen unlocked. The first
+# latency run opens a screen-share dialog (approve it; the choice is saved).
+# To abort: press Ctrl-C in the terminal running this script (exit 130); the folder and the summary are kept.
+set -uo pipefail
+
+SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(git rev-parse --show-toplevel)" || { echo "release-gate: not inside a git repository" >&2; exit 2; }
+cd "$ROOT" || exit 2
+
+# Refusals: before anything is built or created.
+[ -z "$(git status --porcelain)" ] || { echo "release-gate: uncommitted changes; commit or stash them first" >&2; exit 2; }
+[ -n "${REFRESH_HZ:-}" ] || { echo "release-gate: set REFRESH_HZ to your monitor's refresh rate in Hz" >&2; exit 2; }
+[ "${ALLOW_NOISY:-}" != 1 ] || { echo "release-gate: refuses ALLOW_NOISY=1 (not gate-grade); use the individual scripts for noisy runs" >&2; exit 2; }
+export REFRESH_HZ
+
+IDLE="${RELEASE_GATE_IDLE:-$SCRIPTS/bench-idle-mem.sh}"
+SLICE="${RELEASE_GATE_SLICE:-$SCRIPTS/bench-slice.sh}"
+LATENCY="${RELEASE_GATE_LATENCY:-$SCRIPTS/perf-latency.sh}"
+BUILD="${RELEASE_GATE_BUILD:-cargo build --release --workspace}"
+LOAD_WAIT="${RELEASE_GATE_LOAD_WAIT:-300}"
+
+INTERRUPTED=0
+trap 'INTERRUPTED=1' INT
+
+echo "release-gate: building" >&2
+bash -c "$BUILD" >&2 || { echo "release-gate: build failed" >&2; exit 2; }
+
+SHA="$(git rev-parse HEAD)"
+mkdir -p target/gate
+BASE="target/gate/$(git rev-parse --short HEAD)-$(date -u +%Y%m%dT%H%M%SZ)"
+RUN="$BASE"; n=1
+until mkdir "$RUN" 2>/dev/null; do n=$((n+1)); RUN="$BASE.$n"; done
+RUN="$ROOT/$RUN"
+echo "release-gate: $RUN"
+
+# bench-common.sh is only ever sourced in a subshell: it exports BENCH_TAG and OWNER_PID, and a gate script that
+# inherited OWNER_PID would treat its own shell as foreign.
+common() { ( BENCH_HEADLESS=1 OUT="$RUN/slice"; source "$SCRIPTS/bench-common.sh"; "$@" ); }
+{
+  common env_report
+  echo "sha: $SHA"
+  echo "date: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+} > "$RUN/env.txt" 2>&1
+
+run_preflight() {
+  if [ -n "${RELEASE_GATE_PREFLIGHT:-}" ]; then bash -c "$RELEASE_GATE_PREFLIGHT"; else common preflight; fi
+}
+
+# Waits up to LOAD_WAIT seconds for the load average to fall under MAX_LOAD; the preflight judges the result.
+wait_for_load() {
+  local waited=0 max="${MAX_LOAD:-1.0}" load
+  while :; do
+    load="$(cut -d' ' -f1 "${LOADAVG_FILE:-/proc/loadavg}" 2>/dev/null || echo 0)"
+    awk -v l="$load" -v m="$max" 'BEGIN { exit !(l < m) }' && return 0
+    [ "$waited" -lt "$LOAD_WAIT" ] || return 0
+    [ "$INTERRUPTED" = 0 ] || return 0
+    echo "release-gate: load average $load is not under $max; waiting ($waited of $LOAD_WAIT s)" >&2
+    sleep 10; waited=$((waited+10))
+  done
+}
+
+declare -A RESULT RC
+STOP=0     # 0, or the exit code the run stops with
+ANYFAIL=0
+GATES=(idle slice latency)
+
+# have_result <gate> <file>: does the output hold the gate's result line?
+have_result() {
+  case "$1" in
+    idle)    grep -Eq '^(PASS|FAIL) ' "$2" ;;
+    slice)   grep -Eq 'alacritty/jetty= *[0-9]' "$2" ;;
+    latency) grep -Eq '^gate: (PASS|FAIL)' "$2" ;;
+  esac
+}
+
+run_gate() {
+  local gate="$1" script="$2" out="$RUN/$1.txt" rc
+  [ "$STOP" = 0 ] || return 0
+  [ "$INTERRUPTED" = 0 ] || { STOP=130; return 0; }
+  wait_for_load
+  [ "$INTERRUPTED" = 0 ] || { STOP=130; return 0; }
+  run_preflight || { RESULT[$gate]=ERROR; RC[$gate]=$?; STOP=2; return 0; }
+  echo "release-gate: running $gate" >&2
+  # tee ignores INT so a Ctrl-C still lets it record what the gate printed before dying.
+  case "$gate" in
+    idle)    bash "$script" 2>&1 | ( trap '' INT; exec tee "$out" >&2 ) ;;
+    slice)   OUT="$RUN/slice" bash "$script" 2>&1 | ( trap '' INT; exec tee "$out" >&2 ) ;;
+    latency) LATENCY_TARGET=jetty bash "$script" 2>&1 | ( trap '' INT; exec tee "$out" >&2 ) ;;
+  esac
+  rc="${PIPESTATUS[0]}"; RC[$gate]=$rc
+  case "$rc" in
+    2)   RESULT[$gate]=ERROR; STOP=2 ;;
+    130) RESULT[$gate]=CANCELLED; STOP=130 ;;
+    0)   if have_result "$gate" "$out"; then RESULT[$gate]=PASS; else RESULT[$gate]=FAIL; ANYFAIL=1; fi ;;
+    *)   RESULT[$gate]=FAIL; ANYFAIL=1 ;;
+  esac
+  [ "$INTERRUPTED" = 0 ] || STOP=130
+}
+
+# headline <gate>: the one-line result for the summary row.
+headline() {
+  local gate="$1" out="$RUN/$1.txt" lines
+  if ! have_result "$gate" "$out" 2>/dev/null; then echo "no result (exit ${RC[$gate]})"; return; fi
+  case "$gate" in
+    idle)
+      lines="$(grep -Ec '^(PASS|FAIL) ' "$out")"
+      echo "$(grep -Ec '^PASS ' "$out") of $lines checks pass" ;;
+    slice)
+      grep 'alacritty/jetty=' "$out" | sed -E 's/^(.*[^ ]) +alacritty=.*alacritty\/jetty= *([0-9.]+).*/\2 \1/' \
+        | sort -g | head -1 | sed -E 's/^([0-9.]+) (.*)$/lowest alacritty\/jetty \1 (\2)/' ;;
+    latency)
+      sed -nE 's/^gate medians[^:]*: A ([0-9.]+) ms, B ([0-9.]+) ms; Δp50 = ([+-]?[0-9.]+) ms.*/A \1 ms, B \2 ms, Δp50 \3 ms/p' "$out" \
+        | head -1 | grep . || echo "gate line only; see latency.txt" ;;
+  esac
+}
+
+threshold() {
+  case "$1" in
+    idle)    echo "idle CPU <= 0.20 %; client RSS < 100,000,000 B; server RSS < 10,000,000 B, plus scrollback" ;;
+    slice)   echo "every case >= 0.80" ;;
+    latency) echo "Δp50 <= one frame at $REFRESH_HZ Hz" ;;
+  esac
+}
+
+summary() {
+  local gate res
+  echo "release-gate summary ($(git rev-parse --short HEAD), REFRESH_HZ=$REFRESH_HZ)"
+  for gate in "${GATES[@]}"; do
+    res="${RESULT[$gate]:-NOT RUN}"
+    case "$res" in
+      "NOT RUN") echo "$gate NOT RUN ($(threshold "$gate"))"; continue ;;
+      ERROR|CANCELLED) echo "$gate $res (exit ${RC[$gate]:-?}) ($(threshold "$gate"))" ;;
+      *) echo "$gate $res $(headline "$gate") ($(threshold "$gate"))" ;;
+    esac
+    [ "$res" = ERROR ] || [ "$res" = CANCELLED ] || [ "$gate" != idle ] || grep -E '^(PASS|FAIL) ' "$RUN/idle.txt" | sed 's/^/  /'
+    [ "$gate" != latency ] || [ "$res" = ERROR ] || [ "$res" = CANCELLED ] || grep -E '^  - ' "$RUN/latency.txt" 2>/dev/null
+  done
+}
+
+run_gate idle "$IDLE"
+run_gate slice "$SLICE"
+run_gate latency "$LATENCY"
+
+summary | tee "$RUN/summary.txt"
+if [ "$STOP" != 0 ]; then exit "$STOP"; fi
+[ "$ANYFAIL" = 0 ] || exit 1
+exit 0

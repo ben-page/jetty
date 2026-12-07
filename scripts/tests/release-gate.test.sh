@@ -1,0 +1,206 @@
+#!/usr/bin/env bash
+# Tests for scripts/release-gate.sh against throwaway repos in a temp directory, with stub gate scripts.
+# Run: bash scripts/tests/release-gate.test.sh   (prints PASS/FAIL per test and a total; exits non-zero on any failure)
+#
+# Safety: release-gate.sh finds "its" repository from the current directory, so every call runs inside a throwaway
+# repo, the whole run starts inside the temp directory, and any path that is empty or outside it aborts the run
+# before a git command can touch another repository. The real gate scripts are never run: the stubs replace them.
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+cd "$TMP" || exit 99
+export GIT_CEILING_DIRECTORIES="$TMP"
+PASS=0; FAIL=0; FAILED=()
+
+ok()  { PASS=$((PASS+1)); echo "PASS $1"; }
+bad() { FAIL=$((FAIL+1)); FAILED+=("$1"); echo "FAIL $1: $2"; }
+# Abort the whole run unless $1 is a non-empty path inside $TMP.
+inside() { case "${1:-}" in "$TMP"/?*) ;; *) echo "ABORT: path '${1:-}' is empty or outside $TMP" >&2; exit 99 ;; esac; }
+
+# Stubs live outside the repos. Each gate stub appends its name to $ORDER_LOG, writes its environment to
+# $STUB_ENV_DIR/<name>.env, prints canned output in the formats of the real gates and exits with $<NAME>_RC.
+STUBS="$TMP/stubs"; mkdir -p "$STUBS"
+cat > "$STUBS/gate.sh" <<'STUB'
+#!/usr/bin/env bash
+name="$(basename "$0" .sh)"; upper="$(tr a-z A-Z <<<"$name")"
+echo "$name" >> "$ORDER_LOG"
+env > "$STUB_ENV_DIR/$name.env"
+case "$name" in
+  idle)
+    [ "${IDLE_QUIET:-0}" = 1 ] || cat <<'OUT'
+INFO idle sample window 30 s
+PASS idle CPU over 30 s, server + client: 0.05 % (<= 0.20)
+PASS client RSS: 60000000 B (< 100000000)
+PASS server RSS, idle: 5000000 B (< 10000000)
+PASS server RSS after scrollback: 8000000 B (< 10000000)
+OUT
+    ;;
+  slice)
+    cat <<'OUT'
+scrolling                      alacritty=    100.0ms jetty=    105.3ms  alacritty/jetty= 0.95 (medians) PASS
+unicode                        alacritty=    100.0ms jetty=    123.5ms  alacritty/jetty= 0.81 (medians) PASS
+cat                            alacritty=    100.0ms jetty=     90.9ms  alacritty/jetty= 1.10 (medians) PASS
+
+PASS: every case at or above 0.80
+OUT
+    [ -z "${SLICE_READY:-}" ] || { touch "$SLICE_READY"; sleep 30; }
+    ;;
+  latency)
+    cat <<'OUT'
+gate medians (timeouts rank slowest): A 7.9 ms, B 11.1 ms; Δp50 = +3.2 ms; one frame at 120 Hz = 8.3 ms
+gate: PASS
+OUT
+    ;;
+esac
+rc_var="${upper}_RC"; exit "${!rc_var:-0}"
+STUB
+for g in idle slice latency; do cp "$STUBS/gate.sh" "$STUBS/$g.sh"; done
+# A build that leaves a marker, and a preflight that counts its calls and exits 2 on call $PREFLIGHT_FAIL_ON.
+cat > "$STUBS/build.sh" <<'STUB'
+#!/usr/bin/env bash
+touch "$BUILD_MARKER"
+STUB
+cat > "$STUBS/preflight.sh" <<'STUB'
+#!/usr/bin/env bash
+echo x >> "$PREFLIGHT_LOG"
+[ "$(wc -l < "$PREFLIGHT_LOG")" != "${PREFLIGHT_FAIL_ON:-0}" ] || { echo "preflight: stub refusal" >&2; exit 2; }
+STUB
+# A fake loginctl for the default preflight's lock check: the screen is unlocked.
+mkdir -p "$STUBS/bin"; printf '#!/usr/bin/env bash\necho no\n' > "$STUBS/bin/loginctl"; chmod +x "$STUBS/bin/loginctl"
+
+# A fresh repo R with a clean tree. Sets the environment every test shares; individual tests override it.
+setup() {
+  T="$TMP/$1"; R="$T/jetty"; inside "$R"; mkdir -p "$R" "$T/env"
+  git -C "$R" init -q -b main
+  git -C "$R" config user.email t@example.invalid; git -C "$R" config user.name Test
+  cp -r "$HERE/scripts" "$R/"; rm -rf "$R/scripts/tests"
+  echo 'target/' > "$R/.gitignore"
+  git -C "$R" add .gitignore scripts; git -C "$R" commit -q --no-verify -m one
+  SHA="$(git -C "$R" rev-parse HEAD)"
+  ORDER_LOG="$T/order.log"; STUB_ENV_DIR="$T/env"; BUILD_MARKER="$T/built"; PREFLIGHT_LOG="$T/preflight.log"
+  : > "$ORDER_LOG"; : > "$PREFLIGHT_LOG"
+  echo "0.10 0.10 0.10" > "$T/load.ok"; echo "9.00 9.00 9.00" > "$T/load.high"; echo performance > "$T/governor"
+  export ORDER_LOG STUB_ENV_DIR BUILD_MARKER PREFLIGHT_LOG
+  export RELEASE_GATE_IDLE="$STUBS/idle.sh" RELEASE_GATE_SLICE="$STUBS/slice.sh" RELEASE_GATE_LATENCY="$STUBS/latency.sh"
+  export RELEASE_GATE_BUILD="bash $STUBS/build.sh" RELEASE_GATE_PREFLIGHT=true RELEASE_GATE_LOAD_WAIT=0
+  export REFRESH_HZ=120 LOADAVG_FILE="$T/load.ok" GOVERNOR_FILE="$T/governor"
+  unset ALLOW_NOISY IDLE_RC SLICE_RC LATENCY_RC IDLE_QUIET SLICE_READY PREFLIGHT_FAIL_ON MAX_LOAD
+}
+# Run release-gate in R. Sets OUT_TXT (stdout), ERR_TXT (stderr), rc and RUN (the newest run folder, if any).
+gate() {
+  inside "$R"
+  OUT_TXT="$(cd "$R" && bash scripts/release-gate.sh 2>"$T/stderr")"; rc=$?
+  ERR_TXT="$(cat "$T/stderr")"
+  RUN="$(ls -d "$R"/target/gate/*/ 2>/dev/null | tail -1)"; RUN="${RUN%/}"
+}
+order() { tr '\n' ' ' < "$ORDER_LOG" | sed 's/ $//'; }
+row() { grep -E "^$1 " <<<"$OUT_TXT"; }
+
+t_all_pass_runs_in_order_and_exits_0() {
+  setup a; gate
+  [ $rc -eq 0 ] && [ "$(order)" = "idle slice latency" ] && [ "$(grep -c -E '^(idle|slice|latency) PASS ' <<<"$OUT_TXT")" = 3 ] \
+    && [ "$(head -1 <<<"$OUT_TXT")" = "release-gate: $RUN" ] \
+    && grep -q "$SHA" "$RUN/env.txt" && [ -s "$RUN/idle.txt" ] && [ -s "$RUN/slice.txt" ] && [ -s "$RUN/latency.txt" ] \
+    && [ "$(tail -n +2 <<<"$OUT_TXT")" = "$(cat "$RUN/summary.txt")" ] \
+    && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc order=$(order) out=$OUT_TXT"
+}
+t_failed_gate_continues_and_exits_1() {
+  setup b; SLICE_RC=1 gate
+  [ $rc -eq 1 ] && [ "$(order)" = "idle slice latency" ] && row slice | grep -q '^slice FAIL ' \
+    && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc order=$(order) out=$OUT_TXT"
+}
+t_missing_result_fails() {
+  setup c; IDLE_QUIET=1 gate
+  [ $rc -eq 1 ] && row idle | grep -q '^idle FAIL no result (exit 0) ' && [ "$(order)" = "idle slice latency" ] \
+    && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc out=$OUT_TXT"
+}
+t_other_exit_code_fails_and_continues() {
+  setup d; LATENCY_RC=101 gate
+  [ $rc -eq 1 ] && row latency | grep -q '^latency FAIL ' && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc out=$OUT_TXT"
+}
+t_environment_failure_stops_with_2() {
+  setup e; SLICE_RC=2 gate
+  [ $rc -eq 2 ] && [ "$(order)" = "idle slice" ] && row latency | grep -q '^latency NOT RUN' && [ -s "$RUN/summary.txt" ] \
+    && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc order=$(order) out=$OUT_TXT"
+}
+t_cancel_stops_with_130() {
+  setup f; IDLE_RC=130 gate
+  [ $rc -eq 130 ] && [ "$(order)" = "idle" ] && row slice | grep -q '^slice NOT RUN' && row latency | grep -q '^latency NOT RUN' \
+    && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc order=$(order) out=$OUT_TXT"
+}
+t_sigint_stops_and_keeps_partial_results() {
+  setup g; inside "$R"; ready="$T/slice.ready"
+  # A background job of a non-interactive shell starts with SIGINT ignored, and bash cannot trap what was ignored at
+  # entry; python resets it, makes a new session, and execs the script, so the signal is real.
+  (cd "$R" && SLICE_READY="$ready" exec python3 -I -c '
+import os, signal, sys
+signal.signal(signal.SIGINT, signal.SIG_DFL); os.setsid()
+os.execvp("bash", ["bash", "scripts/release-gate.sh"])' >"$T/stdout" 2>"$T/stderr") &
+  pid=$!
+  for _ in $(seq 100); do [ -e "$ready" ] && break; sleep 0.1; done
+  if [ ! -e "$ready" ]; then kill -KILL -- "-$pid" 2>/dev/null; wait "$pid" 2>/dev/null; bad "${FUNCNAME[0]}" "slice never became ready"; return; fi
+  kill -INT -- "-$pid"
+  wait "$pid"; rc=$?
+  OUT_TXT="$(cat "$T/stdout")"; RUN="$(ls -d "$R"/target/gate/*/ | tail -1)"; RUN="${RUN%/}"
+  [ $rc -eq 130 ] && [ "$(order)" = "idle slice" ] && row latency | grep -q '^latency NOT RUN' && [ -s "$RUN/summary.txt" ] \
+    && [ -s "$RUN/idle.txt" ] && row idle | grep -q '^idle PASS ' \
+    && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc order=$(order) out=$OUT_TXT"
+}
+# A refusal exits 2 before anything: no gate ran, no build, no run folder.
+refused() {
+  [ $rc -eq 2 ] && [ ! -s "$ORDER_LOG" ] && [ ! -e "$BUILD_MARKER" ] && [ ! -e "$R/target/gate" ] && [ -n "$ERR_TXT" ]
+}
+t_refuses_dirty_tree() {
+  setup h; echo junk > "$R/untracked.txt"; gate
+  refused && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc err=$ERR_TXT"
+}
+t_refuses_unset_refresh_hz() {
+  setup i; REFRESH_HZ= gate
+  refused && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc err=$ERR_TXT"
+}
+t_refuses_allow_noisy() {
+  setup j; ALLOW_NOISY=1 gate
+  refused && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc err=$ERR_TXT"
+}
+t_preflight_refusal_before_a_gate_stops() {
+  setup k; RELEASE_GATE_PREFLIGHT="bash $STUBS/preflight.sh" PREFLIGHT_FAIL_ON=2 gate
+  [ $rc -eq 2 ] && [ "$(order)" = "idle" ] && row slice | grep -q '^slice ERROR' && row latency | grep -q '^latency NOT RUN' \
+    && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc order=$(order) out=$OUT_TXT"
+}
+t_load_wait_times_out_into_preflight() {
+  setup l; unset RELEASE_GATE_PREFLIGHT; LOADAVG_FILE="$T/load.high" MAX_LOAD=1.0 PATH="$STUBS/bin:$PATH" gate
+  [ $rc -eq 2 ] && grep -q 'load average 9.00 is not under 1.0' <<<"$ERR_TXT" && [ ! -s "$ORDER_LOG" ] \
+    && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc err=$ERR_TXT"
+}
+t_latency_gets_jetty_and_refresh_hz() {
+  setup m; gate
+  grep -qx 'LATENCY_TARGET=jetty' "$STUB_ENV_DIR/latency.env" && grep -qx 'REFRESH_HZ=120' "$STUB_ENV_DIR/latency.env" \
+    && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "$(grep -E 'LATENCY|REFRESH' "$STUB_ENV_DIR/latency.env")"
+}
+t_slice_out_is_in_run_folder() {
+  setup n; gate
+  grep -qx "OUT=$RUN/slice" "$STUB_ENV_DIR/slice.env" && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "$(grep '^OUT=' "$STUB_ENV_DIR/slice.env") run=$RUN"
+}
+# The default preflight path (sources bench-common.sh in a subshell, with a fake loginctl on PATH for the lock check)
+# must leave none of its helper state in any gate's environment.
+t_gates_inherit_no_bench_state() {
+  setup o; unset RELEASE_GATE_PREFLIGHT; PATH="$STUBS/bin:$PATH" gate
+  leaked="$(cat "$STUB_ENV_DIR"/*.env | grep -E '^(BENCH_TAG|OWNER_PID|JROOT|BENCH_HEADLESS)=')"
+  [ $rc -eq 0 ] && [ "$(order)" = "idle slice latency" ] && [ -z "$leaked" ] \
+    && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc order=$(order) leaked=$leaked err=$ERR_TXT"
+}
+t_reruns_get_their_own_folders() {
+  setup p; gate; gate
+  [ "$(ls "$R/target/gate" | wc -l)" = 2 ] && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "$(ls "$R/target/gate")"
+}
+t_summary_headlines() {
+  setup q; gate
+  row slice | grep -q 'lowest alacritty/jetty 0.81 (unicode)' && row slice | grep -q '(every case >= 0.80)$' \
+    && row latency | grep -q 'A 7.9 ms, B 11.1 ms, Δp50 +3.2 ms (Δp50 <= one frame at 120 Hz)$' \
+    && [ "$(grep -c '^  PASS ' <<<"$OUT_TXT")" = 4 ] && grep -q '^  PASS client RSS: ' <<<"$OUT_TXT" \
+    && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "$OUT_TXT"
+}
+
+for t in $(declare -F | awk '$3 ~ /^t_/ {print $3}'); do "$t"; done
+echo "PASS $PASS, FAIL $FAIL"
+[ "$FAIL" -eq 0 ] || { echo "failed: ${FAILED[*]}"; exit 1; }
