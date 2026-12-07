@@ -378,6 +378,20 @@ Each push allocates a frame (`jetty_protocol::write_msg` builds a new `Vec`) and
 
 ## Results
 
+### Status: paused after Task 6 (owner, 2026-12-07)
+Features come first; the rest of this plan becomes a later, focused performance wave. Issue #5 stays open.
+- **On `main`:** Tasks 0-3 (headless and windowed tooling, the `jetty` latency preset, gate scripts), Task 1 and Task 2 baselines
+  (below), Task 6 (Recently closed written on the `jetty-persist` thread).
+- **Not landed — parked:** Task 7 (router to session terminal ops, including the shell-integration re-run's bracketed-paste read
+  made lock-free) is implemented on branch `plan/v1-perf-task7-parked` (`de07f59`, gate green: 743 passed, 0 failed); its task
+  review was in progress when the plan paused. The feature plans edit the router next, so it is rebased and reviewed when the wave
+  resumes, not landed now.
+- **Not started:** Task 4 (owner Session 1, windowed baseline), Task 5 (server-core gap, evidence-led; needs a quiet machine),
+  Tasks 8-10, the Task 11 rebase, Task 12 (owner Session 2, closing gate, ADR, results).
+- **Resuming:** rebase first; if the rebase changes any file under `crates/jetty-{term,pty,server,protocol,ui,render}`, re-run
+  `scripts/bench-headless.sh` and the Task 2 benches and use those as the before numbers (Global Constraints). Session 1 measures
+  the tree the wave starts from.
+
 ### Results: baseline (headless)
 Measured on `plan/v1-performance` rebased onto main ac14aa3 (fixes and shell-integration plans landed), release build, headless (`jetty-drainbench`, in-process server, 103x28, 10,000 scrollback). Raw logs: `target/profile/` (profiles) and the session scratchpad (`headless.log`, `threadstats.log`); neither is in the repo.
 
@@ -763,3 +777,9 @@ _Deviations from this plan, with the reason and the cost if wrong._
 - Baselines (Tasks 1, 2, 4) were measured after rebasing onto main with the shell-integration plan landed, not before it: Tasks 5-10 compare against this tree, and its OSC 133 scan is on the parse path — cost if wrong: none; a pre-shell-integration figure is in no comparison.
 - Task 2: the dense_cells payload is the vtebench script's verbatim, including its background index reaching 355 (outside 256 colours) (`crates/jetty-term/benches/pipeline.rs`: `bg = 255 - index % 156 + 100`, max 355 at index 0): the bench feeds the parser what vtebench sends — cost if wrong: none for ratios.
 - Task 1: bench-headless.sh prints per-case min/max sample ranges; Task 5's acceptance rule ("A and B sample ranges not overlapping") reads them.
+- Landed in two steps (Tasks 0-3 and baselines at `fccc12f`; Task 6 later), not once after Task 12: owner instruction ("land this
+  work") and then the owner's 2026-12-07 pause — cost if wrong: none, each landing ran the gate.
+- Task 5 deferred: every candidate is kept or reverted by a quiet-machine A/B, and none was available.
+- Task 7 Step 5 decided from Task 2: Select All lock hold 9.20 ms ≤ 16.7 ms, so no chunking.
+- Task 6: the slow-store test proves responsiveness structurally (the reply arrives while the store is blocked), with no
+  wall-clock bound, because this machine often runs at high load.
