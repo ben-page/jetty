@@ -306,6 +306,64 @@ impl Default for ShellIntegrationSettings {
     }
 }
 
+/// Where "new terminal" puts the terminal it opens.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum NewTerminal {
+    /// A new tab in the current window (default).
+    #[default]
+    Tab,
+    /// A new window.
+    Window,
+}
+
+impl NewTerminal {
+    /// The value as written in the config file.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Tab => "tab",
+            Self::Window => "window",
+        }
+    }
+}
+
+/// How a window shows workspaces.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum WindowMode {
+    /// Each window shows one workspace (default).
+    #[default]
+    Window,
+    /// A window switches between workspaces.
+    Switcher,
+}
+
+impl WindowMode {
+    /// The value as written in the config file.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Window => "window",
+            Self::Switcher => "switcher",
+        }
+    }
+}
+
+/// Workspace settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct WorkspaceSettings {
+    /// How a window shows workspaces. Default [`WindowMode::Window`].
+    pub window_mode: WindowMode,
+    /// Whether a terminal entering a git repository gets a workspace per
+    /// repository. Default `false`.
+    pub auto_per_repo: bool,
+}
+
 /// Terminal colors.
 ///
 /// Defaults are the v0 spike palette: foreground `#d8d8d8`, background
@@ -445,6 +503,10 @@ pub struct Settings {
     pub menus: MenuSettings,
     /// Window appearance.
     pub window: WindowSettings,
+    /// Where "new terminal" opens. Default [`NewTerminal::Tab`].
+    pub new_terminal: NewTerminal,
+    /// Workspaces.
+    pub workspaces: WorkspaceSettings,
 }
 
 impl Default for Settings {
@@ -463,6 +525,8 @@ impl Default for Settings {
             shell_integration: ShellIntegrationSettings::default(),
             menus: MenuSettings::default(),
             window: WindowSettings::default(),
+            new_terminal: NewTerminal::default(),
+            workspaces: WorkspaceSettings::default(),
         }
     }
 }
@@ -674,6 +738,9 @@ mod tests {
             "[cursor]\nstyle = \"Block\"\n",
             "[cursor]\nstyle = 1\n",
             "[cursor]\nblinking = true\n",
+            "new_terminal = \"pane\"\n",
+            "[workspaces]\nwindow_mode = \"tabs\"\n",
+            "[workspaces]\nauto = true\n",
         ] {
             let p = write(&dir, text);
             assert!(load(&p).is_err(), "should reject {text:?}");
@@ -995,6 +1062,29 @@ mod tests {
                 other => panic!("should reject {text:?}, got {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn workspace_settings_default_to_window_mode_tabs_and_no_auto() {
+        let s = Settings::default();
+        assert_eq!(s.new_terminal, NewTerminal::Tab);
+        assert_eq!(s.workspaces.window_mode, WindowMode::Window);
+        assert!(!s.workspaces.auto_per_repo);
+    }
+
+    #[test]
+    fn workspace_settings_parse() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = write(
+            &dir,
+            "new_terminal = \"window\"\n[workspaces]\nwindow_mode = \"switcher\"\nauto_per_repo = true\n",
+        );
+        let s = load(&p).unwrap();
+        assert_eq!(s.new_terminal, NewTerminal::Window);
+        assert_eq!(s.workspaces.window_mode, WindowMode::Switcher);
+        assert!(s.workspaces.auto_per_repo);
+        assert_eq!(NewTerminal::Window.as_str(), "window");
+        assert_eq!(WindowMode::Switcher.as_str(), "switcher");
     }
 
     #[test]
