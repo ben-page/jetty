@@ -18,7 +18,8 @@
 //! restarting the server) runs on a short-lived background thread.
 //!
 //! Submodules: `session` (connection lifecycle and server messages),
-//! `keys` (keyboard routing, shortcut actions), `commands` (menu and palette
+//! `keys` (keyboard routing, shortcut actions), `menu_mode` (the menu bar
+//! from the keyboard), `commands` (menu and palette
 //! commands), `dialogs` (the modal dialogs), `view_settings` (font size and
 //! tab style), `pointer` (mouse, wheel, separator drags), `view` (chrome and
 //! panes), `scratch` (the drop-down scratch terminal), `windows` (opening
@@ -27,6 +28,7 @@
 mod commands;
 mod dialogs;
 mod keys;
+mod menu_mode;
 mod persist;
 mod pointer;
 mod scratch;
@@ -61,6 +63,7 @@ use jetty_render::pipeline::{RenderResources, RenderShared};
 
 use crate::conn::{ConnState, Connection, SocketTransport, UiError};
 use crate::input_router::{ClickCounter, KeyRouter, WheelAccum};
+use crate::menu_keys::MenuNav;
 use crate::palette::{Palette, PaletteSource};
 use crate::panes::{RatioOverrides, Separator};
 use crate::profiles::{ProfileLabel, launch_spec, profile_labels};
@@ -325,6 +328,18 @@ struct ShotState {
     started: Instant,
 }
 
+impl ShotState {
+    /// A screenshot to take `plan.after` from now, if any.
+    fn new(plan: Option<Screenshot>) -> Self {
+        Self {
+            plan,
+            in_flight: false,
+            done: Arc::new(AtomicBool::new(false)),
+            started: Instant::now(),
+        }
+    }
+}
+
 /// The Jetty client window.
 pub struct ClientApp {
     ctx: egui::Context,
@@ -376,6 +391,8 @@ pub struct ClientApp {
     sep_drag: Option<SepDrag>,
     /// Resize mode (arrows move pane edges), tied to the tab it began in.
     resize_mode: Option<TabId>,
+    /// Menu mode: the menu bar driven from the keyboard.
+    menu: MenuNav,
     scratch: ScratchUi,
     windows: windows::WindowsUi,
     client_state: ClientState,
@@ -481,6 +498,7 @@ impl ClientApp {
             wheel: WheelAccum::default(),
             sep_drag: None,
             resize_mode: None,
+            menu: MenuNav::default(),
             scratch: ScratchUi::default(),
             windows: windows::WindowsUi::default(),
             client_state: opts.client_state,
@@ -491,12 +509,7 @@ impl ClientApp {
             notice: None,
             quitting: false,
             detached: false,
-            shot: ShotState {
-                plan: opts.screenshot,
-                in_flight: false,
-                done: Arc::new(AtomicBool::new(false)),
-                started: Instant::now(),
-            },
+            shot: ShotState::new(opts.screenshot),
             debug_actions: opts.debug_actions,
             palette_sources: opts.palette_sources,
             grid_fit: opts.grid.map(|target| GridFit {

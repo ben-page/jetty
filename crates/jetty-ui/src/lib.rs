@@ -7,7 +7,8 @@
 //! tab rows (`tabs::tab_rows`), split separators (`panes`), the window icon
 //! (`icon`), the scratch terminal's geometry and keyboard target (`scratch`),
 //! and dragging tabs between windows (`tab_drag`), and profiles resolved into launches (`profiles`),
-//! and the menu bar as data with its chord letters (`menu_tree`).
+//! the menu bar as data with its chord letters (`menu_tree`), and menu mode's
+//! keys (`menu_keys`).
 //!
 //! On top of that, the egui chrome (`tabs`, `menus`) and the eframe app
 //! (`app::ClientApp`), which draws grids with `jetty-render`. Nothing here
@@ -19,6 +20,7 @@ pub mod conn;
 mod icon;
 pub mod input;
 pub mod input_router;
+pub mod menu_keys;
 pub mod menu_tree;
 pub mod menus;
 pub mod palette;

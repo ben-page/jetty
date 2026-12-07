@@ -12,14 +12,15 @@ use crate::input_router::{ResizeKey, Routed, resize_key};
 use crate::menus::Command;
 
 impl ClientApp {
-    /// Routes this frame's keyboard events to shortcuts or the terminal the
-    /// keyboard drives (the scratch terminal when it has focus). Nothing goes
-    /// to the terminal while a dialog is open.
+    /// Routes this frame's keyboard events to menu mode, shortcuts or the
+    /// terminal the keyboard drives (the scratch terminal when it has focus).
+    /// Nothing goes to the terminal while a dialog is open or menu mode is on.
     pub(super) fn handle_keys(&mut self) {
         self.events.clear();
         let events = &mut self.events;
         self.ctx.input(|i| events.extend(i.events.iter().cloned()));
         self.end_stale_resize_mode();
+        self.end_stale_menu_mode();
         if self.dialog.is_some() {
             self.forward_clipboard_keys_to_dialog();
             return;
@@ -30,6 +31,10 @@ impl ClientApp {
             .map_or_default(|v| v.modes);
         let events = std::mem::take(&mut self.events);
         for ev in &events {
+            // Menu mode sees every event first; its keys reach nothing else.
+            if self.menu_mode_event(ev) {
+                continue;
+            }
             // In resize mode the arrows, Enter and Escape are the mode's.
             let mut leaves = false;
             if self.resize_mode.is_some()
@@ -223,6 +228,7 @@ impl ClientApp {
             Action::ResizeRight => Some(Command::Resize(FocusDir::Right)),
             Action::ResizeUp => Some(Command::Resize(FocusDir::Up)),
             Action::ResizeDown => Some(Command::Resize(FocusDir::Down)),
+            Action::MenuMode => return self.toggle_menu_mode(),
             _ => None,
         };
         if let Some(c) = cmd {

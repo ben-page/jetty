@@ -141,6 +141,29 @@ pub struct TabSettings {
     pub style: TabStyle,
 }
 
+/// How the menu bar is reached from the keyboard (D2). The `menu_mode`
+/// shortcut always works; these add the Alt key's ways in.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct MenuSettings {
+    /// A lone Alt tap (pressed and released with nothing else between)
+    /// enters menu mode. Default `true`.
+    pub alt_tap: bool,
+    /// Alt plus a menu's letter opens that menu, as in desktop apps; when
+    /// off, Alt+letter goes to the shell. Default `false`.
+    pub alt_letters: bool,
+}
+
+impl Default for MenuSettings {
+    fn default() -> Self {
+        Self {
+            alt_tap: true,
+            alt_letters: false,
+        }
+    }
+}
+
 /// Shell integration (prompt marks injected into launched shells).
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -241,6 +264,8 @@ pub struct Settings {
     pub default_profile: Option<String>,
     /// Shell integration.
     pub shell_integration: ShellIntegrationSettings,
+    /// Keyboard access to the menu bar.
+    pub menus: MenuSettings,
 }
 
 impl Default for Settings {
@@ -256,6 +281,7 @@ impl Default for Settings {
             profiles: default_profiles(),
             default_profile: None,
             shell_integration: ShellIntegrationSettings::default(),
+            menus: MenuSettings::default(),
         }
     }
 }
@@ -603,6 +629,22 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = write(&dir, "[shell_integration]\nenabled = false\n");
         assert!(!load(&p).unwrap().shell_integration.enabled);
+    }
+
+    #[test]
+    fn menus_settings_default_and_parse() {
+        let d = Settings::default();
+        assert!(d.menus.alt_tap);
+        assert!(!d.menus.alt_letters);
+        let dir = tempfile::tempdir().unwrap();
+        let p = write(&dir, "[menus]\nalt_letters = true\n");
+        let s = load(&p).unwrap();
+        assert!(s.menus.alt_letters);
+        assert!(s.menus.alt_tap, "an unset key keeps its default");
+        let p = write(&dir, "[menus]\nalt_tap = false\n");
+        assert!(!load(&p).unwrap().menus.alt_tap);
+        let p = write(&dir, "[menus]\nalt_tapp = false\n");
+        assert!(load(&p).is_err(), "an unknown key is rejected");
     }
 
     #[test]

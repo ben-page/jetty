@@ -95,6 +95,7 @@ pub fn action_label(a: Action) -> &'static str {
         Action::ResizeRight => "Resize Pane Right",
         Action::ResizeUp => "Resize Pane Up",
         Action::ResizeDown => "Resize Pane Down",
+        Action::MenuMode => "Menu Mode",
         _ => a.name(),
     }
 }

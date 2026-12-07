@@ -18,8 +18,8 @@ pub use profiles::{
     default_profiles, profile_bindings,
 };
 pub use settings::{
-    ColorScheme, ConfigError, FontSettings, KeyOverrides, Rgb, Settings, ShellIntegrationSettings,
-    TabSettings, TabStyle, load,
+    ColorScheme, ConfigError, FontSettings, KeyOverrides, MenuSettings, Rgb, Settings,
+    ShellIntegrationSettings, TabSettings, TabStyle, load,
 };
 pub use watch::{Watcher, watch};
 pub use write::{SettingChange, write_setting};

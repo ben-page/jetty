@@ -15,7 +15,7 @@ use std::cmp::Ordering;
 
 use super::{ClientApp, Confirmed, Dialog, Link, NOTICE_TIME};
 use crate::conn::ConnState;
-use crate::menus::{Command, MenuContext, menu_bar, pane_menu, scratch_menu};
+use crate::menus::{Command, menu_bar, pane_menu, scratch_menu};
 use crate::panes::{GRAB, PANE_PAD, separators};
 use crate::tabs::tab_bar;
 use crate::term_view::{grid_fit_delta, sel_range};
@@ -122,23 +122,14 @@ impl ClientApp {
     /// The menu bar, the banner, the tab bar and the notice line.
     pub(super) fn chrome(&mut self, ui: &mut Ui) {
         let mut picked: Option<Command> = None;
-        let ws = self.ws.as_ref();
         egui::Panel::top("jetty-menu").show(ui, |ui| {
-            let cx = MenuContext {
-                focused: self.focused,
-                key_target: self.key_target(),
-                closed: &self.closed,
-                tab_style: self.tab_style,
-                has_selection: self.selection.is_some(),
-                active_tab: ws.and_then(|w| usize::try_from(w.active_tab).ok()),
-                tab_count: ws.map_or(0, |w| w.tabs.len()),
-                has_scratch: ws.is_some_and(|w| w.scratch.is_some()),
-                bindings: &self.bindings,
-                profiles: &self.settings.profiles,
-                profile_bindings: &self.profiles.bindings,
-            };
-            picked = menu_bar(ui, &cx);
+            let cx = self.menu_context();
+            picked = menu_bar(ui, &cx, &self.menu.mode, self.menu.highlight);
         });
+        if picked.is_some() {
+            // Picked with the mouse from menu mode's drop-down.
+            self.menu.leave();
+        }
 
         if let Some((text, action)) = banner(&LinkStatus::of(&self.link)) {
             let mut clicked = false;

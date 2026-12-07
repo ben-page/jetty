@@ -1,0 +1,206 @@
+//! Menu mode in the window (D2): every input event passes through
+//! [`menu_event`] before the shortcuts and the terminal see it, and the mode
+//! ends when the window loses focus or a dialog opens.
+
+use egui::Event;
+
+use super::ClientApp;
+use crate::menu_keys::{MenuInput, MenuKey, MenuNav, menu_event};
+use crate::menu_tree::TOP_MENUS;
+use crate::menus::{Command, MenuContext, menu_popup_id, path_entries};
+
+impl ClientApp {
+    /// Gives `ev` to menu mode first: `true` when it belongs to menu mode
+    /// (every key and `Text` event while the mode is on), and the caller
+    /// skips it. Runs the command an entry's letter picked.
+    pub(super) fn menu_mode_event(&mut self, ev: &Event) -> bool {
+        let was_on = self.menu.is_on();
+        let mut nav = std::mem::take(&mut self.menu);
+        let (commands, consumed) = {
+            let cx = self.menu_context();
+            let open = |path: &[usize]| path_entries(path, &cx);
+            let depth = match &nav.mode {
+                crate::menu_keys::MenuBarMode::Open(path) => path.len(),
+                _ => 0,
+            };
+            let ctx = &self.ctx;
+            let inside = |pos| {
+                ctx.layer_id_at(pos)
+                    .is_some_and(|l| (0..depth).any(|d| l.id == menu_popup_id(d)))
+            };
+            let input = MenuInput {
+                tops: TOP_MENUS,
+                open_entries: &open,
+                bindings: &self.bindings,
+                alt_tap: self.settings.menus.alt_tap,
+                alt_letters: self.settings.menus.alt_letters,
+                inside_menu: &inside,
+            };
+            route_in_menu_mode(&mut nav, &input, std::slice::from_ref(ev))
+        };
+        self.menu = nav;
+        if !was_on && self.menu.is_on() {
+            // A menu opened with the mouse would sit under the keyboard's.
+            egui::Popup::close_all(&self.ctx);
+        }
+        for c in commands {
+            self.run(c);
+        }
+        consumed > 0
+    }
+
+    /// Ends menu mode when a dialog (the palette included) is open or the
+    /// window has lost focus; forgets an Alt press either way.
+    pub(super) fn end_stale_menu_mode(&mut self) {
+        let focused = self.ctx.input(|i| i.focused);
+        if self.dialog.is_some() || !focused {
+            self.menu.leave();
+            self.menu.reset_tap();
+        }
+    }
+
+    /// The `menu_mode` shortcut while the mode is off (while it is on,
+    /// [`menu_event`] takes the chord and leaves).
+    pub(super) fn toggle_menu_mode(&mut self) {
+        if self.menu.is_on() {
+            self.menu.leave();
+        } else {
+            egui::Popup::close_all(&self.ctx);
+            self.menu.enter();
+        }
+    }
+
+    /// What the menus need to know about the window.
+    pub(super) fn menu_context(&self) -> MenuContext<'_> {
+        let ws = self.ws.as_ref();
+        MenuContext {
+            focused: self.focused,
+            key_target: self.key_target(),
+            closed: &self.closed,
+            tab_style: self.tab_style,
+            has_selection: self.selection.is_some(),
+            active_tab: ws.and_then(|w| usize::try_from(w.active_tab).ok()),
+            tab_count: ws.map_or(0, |w| w.tabs.len()),
+            has_scratch: ws.is_some_and(|w| w.scratch.is_some()),
+            bindings: &self.bindings,
+            profiles: &self.settings.profiles,
+            profile_bindings: &self.profiles.bindings,
+        }
+    }
+}
+
+/// Routes `events` through menu mode: the commands picked, and how many
+/// events menu mode consumed (none of those reach a terminal).
+pub(super) fn route_in_menu_mode(
+    nav: &mut MenuNav,
+    input: &MenuInput<'_>,
+    events: &[Event],
+) -> (Vec<Command>, usize) {
+    let mut commands = Vec::new();
+    let mut consumed = 0;
+    for ev in events {
+        match menu_event(nav, input, ev) {
+            None => {}
+            Some(MenuKey::Run(c)) => {
+                commands.push(c);
+                consumed += 1;
+            }
+            Some(MenuKey::Consumed | MenuKey::Left) => consumed += 1,
+        }
+    }
+    (commands, consumed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::menu_keys::MenuBarMode;
+    use crate::menu_tree::Entry;
+    use egui::{Key, Modifiers, Pos2};
+    use jetty_config::default_bindings;
+
+    fn key(key: Key) -> Event {
+        Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    fn text(t: &str) -> Event {
+        Event::Text(t.to_owned())
+    }
+
+    fn window_menu(path: &[usize]) -> Vec<Entry> {
+        let mut v = match path {
+            [3] => vec![Entry::command("New Window", Command::NewWindow)],
+            _ => Vec::new(),
+        };
+        crate::menu_tree::assign_letters(&mut v);
+        v
+    }
+
+    fn route(nav: &mut MenuNav, events: &[Event]) -> (Vec<Command>, usize) {
+        let bindings = default_bindings();
+        let outside = |_: Pos2| false;
+        let input = MenuInput {
+            tops: TOP_MENUS,
+            open_entries: &window_menu,
+            bindings: &bindings,
+            alt_tap: true,
+            alt_letters: false,
+            inside_menu: &outside,
+        };
+        route_in_menu_mode(nav, &input, events)
+    }
+
+    fn bar() -> MenuNav {
+        let mut nav = MenuNav::default();
+        nav.enter();
+        nav
+    }
+
+    #[test]
+    fn menu_mode_swallows_every_key_and_text() {
+        let mut nav = bar();
+        let events = [key(Key::X), text("x"), key(Key::Escape), text("\u{1b}")];
+        assert_eq!(route(&mut nav, &events), (Vec::new(), events.len()));
+        assert_eq!(nav.mode, MenuBarMode::Off);
+    }
+
+    #[test]
+    fn the_text_of_the_key_that_runs_an_entry_is_swallowed() {
+        let mut nav = bar();
+        let events = [key(Key::N), text("n"), key(Key::N), text("n")];
+        assert_eq!(
+            route(&mut nav, &events),
+            (vec![Command::NewWindow], events.len())
+        );
+        assert_eq!(nav.mode, MenuBarMode::Off);
+        // The next fresh key is the terminal's again.
+        assert_eq!(route(&mut nav, &[key(Key::N), text("n")]), (Vec::new(), 0));
+    }
+
+    #[test]
+    fn keys_pass_through_while_off() {
+        let mut nav = MenuNav::default();
+        let events = [key(Key::X), text("x"), key(Key::Escape)];
+        assert_eq!(route(&mut nav, &events), (Vec::new(), 0));
+    }
+
+    #[test]
+    fn focus_loss_leaves_menu_mode() {
+        for mut nav in [bar(), {
+            let mut n = MenuNav::default();
+            n.open(3);
+            n
+        }] {
+            route(&mut nav, &[Event::WindowFocused(false)]);
+            assert_eq!(nav.mode, MenuBarMode::Off);
+            // Keys go to the terminal again.
+            assert_eq!(route(&mut nav, &[key(Key::X), text("x")]), (Vec::new(), 0));
+        }
+    }
+}

@@ -67,6 +67,7 @@ actions! {
     ResizeRight => "resize_right", "Move the focused pane's edge right.";
     ResizeUp => "resize_up", "Move the focused pane's edge up.";
     ResizeDown => "resize_down", "Move the focused pane's edge down.";
+    MenuMode => "menu_mode", "Drive the menu bar from the keyboard: letters pick menus and items.";
 }
 
 /// A key combination: modifiers plus one key name (lowercase, e.g. `"t"`, `"pageup"`).
@@ -195,6 +196,7 @@ pub fn default_bindings() -> Vec<(Chord, Action)> {
         (chord(true, true, false, "p"), CommandPalette),
         (chord(false, false, false, "f12"), ToggleScratch),
         (chord(true, true, false, "r"), ResizeMode),
+        (chord(true, true, false, "space"), MenuMode),
     ]
 }
 
@@ -286,6 +288,7 @@ mod tests {
             ("ctrl+shift+p", Action::CommandPalette),
             ("f12", Action::ToggleScratch),
             ("ctrl+shift+r", Action::ResizeMode),
+            ("ctrl+shift+space", Action::MenuMode),
         ];
         let expected: Vec<_> = table
             .iter()
@@ -293,10 +296,34 @@ mod tests {
             .collect();
         assert_eq!(default_bindings(), expected);
         assert_eq!(bindings(&KeyOverrides::default()).unwrap(), expected);
-        assert_eq!(Action::ALL.len(), 30);
+        assert_eq!(Action::ALL.len(), 31);
         for a in Action::ALL {
             assert_eq!(a.name().parse::<Action>().unwrap(), *a);
         }
+    }
+
+    #[test]
+    fn f10_is_unbound_by_default_and_bindable() {
+        // No default uses F1 to F11 (TUI programs use them); F12 stays on
+        // the scratch terminal (D2).
+        for (chord, action) in default_bindings() {
+            let f = chord
+                .key
+                .strip_prefix('f')
+                .and_then(|n| n.parse::<u8>().ok());
+            assert!(
+                f.is_none_or(|n| n == 12),
+                "{} uses {}",
+                action.name(),
+                chord.key
+            );
+        }
+        let b = bindings(&ov(&[("menu_mode", "f10")])).unwrap();
+        assert!(b.contains(&(parse_chord("f10").unwrap(), Action::MenuMode)));
+        assert!(
+            !b.iter()
+                .any(|(c, _)| *c == parse_chord("ctrl+shift+space").unwrap())
+        );
     }
 
     #[test]
@@ -330,7 +357,7 @@ mod tests {
     #[test]
     fn override_replaces_and_conflicts_rejected() {
         let b = bindings(&ov(&[("new_tab", "ctrl+shift+o")])).unwrap();
-        assert_eq!(b.len(), 22);
+        assert_eq!(b.len(), 23);
         assert!(b.contains(&(parse_chord("ctrl+shift+o").unwrap(), Action::NewTab)));
         assert!(
             !b.iter()

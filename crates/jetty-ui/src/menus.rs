@@ -4,7 +4,8 @@
 //!
 //! The bar's menus are arranged by noun (D3): Terminal, Tab, Workspace,
 //! Window, View. Each is built as [`Entry`] data by [`menu_entries`], with
-//! chord letters from [`crate::menu_tree`], and drawn from that data.
+//! chord letters from [`crate::menu_tree`], and drawn from that data. Menu
+//! mode ([`crate::menu_keys`]) draws the same entries with key badges.
 
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Button, Color32, Stroke, Ui};
@@ -12,9 +13,11 @@ use jetty_config::{Action, Chord, Profile, TabStyle};
 use jetty_core::FocusDir;
 use jetty_protocol::{SessionId, SessionView, SplitDir, TerminalId};
 
+use crate::menu_keys::MenuBarMode;
 use crate::menu_tree::{Entry, EntryKind, MenuId, TOP_MENUS, TopMenu, assign_letters, letter_span};
 
 mod entries;
+mod keyboard;
 
 /// Something the user asked for through a menu, the tab bar or a shortcut.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -112,19 +115,60 @@ pub struct MenuContext<'a> {
 
 /// The window's menu bar. Returns the command picked this frame, if any.
 ///
-/// With every menu closed it draws only the `&'static` titles: a menu's
-/// entries are built only inside its open closure.
-pub fn menu_bar(ui: &mut Ui, cx: &MenuContext<'_>) -> Option<Command> {
+/// With menu mode off and every menu closed it draws only the `&'static`
+/// titles: a menu's entries are built only inside its open closure. In menu
+/// mode (`Bar` or `Open`) the titles carry key badges, a breadcrumb follows
+/// them, and the open path (with `highlight` in its deepest level) drops
+/// down without a click.
+pub fn menu_bar(
+    ui: &mut Ui,
+    cx: &MenuContext<'_>,
+    mode: &MenuBarMode,
+    highlight: Option<usize>,
+) -> Option<Command> {
     let mut picked = None;
     egui::MenuBar::new().ui(ui, |ui| {
-        for top in TOP_MENUS {
-            ui.menu_button(top.title, |ui| {
-                let entries = menu_entries(top, cx);
-                draw_entries(ui, &entries, &mut picked);
-            });
+        if *mode == MenuBarMode::Off {
+            for top in TOP_MENUS {
+                ui.menu_button(top.title, |ui| {
+                    let entries = menu_entries(top, cx);
+                    draw_entries(ui, &entries, &mut picked);
+                });
+            }
+        } else {
+            keyboard::keyboard_bar(ui, cx, mode, highlight, &mut picked);
         }
     });
     picked
+}
+
+/// The entries of the level `path` opens (see
+/// [`MenuBarMode::Open`](crate::menu_keys::MenuBarMode::Open)): the top
+/// menu at `path[0]`, then each submenu along the rest. Empty for a path
+/// that leads nowhere.
+#[must_use]
+pub fn path_entries(path: &[usize], cx: &MenuContext<'_>) -> Vec<Entry> {
+    let Some((top, rest)) = path
+        .split_first()
+        .and_then(|(&i, rest)| Some((TOP_MENUS.get(i)?, rest)))
+    else {
+        return Vec::new();
+    };
+    let mut level = menu_entries(top, cx);
+    for &i in rest {
+        level = match level.into_iter().nth(i).map(|e| e.kind) {
+            Some(EntryKind::Submenu(children)) => children,
+            _ => return Vec::new(),
+        };
+    }
+    level
+}
+
+/// The id of menu mode's drop-down at `depth` of the open path (0: the top
+/// menu), so a click can be told inside or outside.
+#[must_use]
+pub fn menu_popup_id(depth: usize) -> egui::Id {
+    egui::Id::unique(("jetty-menu-mode", depth))
 }
 
 /// The entries of one top menu, with letters assigned.
