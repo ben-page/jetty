@@ -174,8 +174,29 @@ mod tests {
         adapter_conformance(&Quiet, &[sample]);
     }
 
-    struct Bad;
-    impl AgentAdapter for Bad {
+    #[derive(Clone, Copy)]
+    enum Flaw {
+        AcceptsGarbageIntegration,
+        DetectsEmptyContext,
+        ChattyMonitor,
+    }
+
+    struct Flawed(Flaw);
+    struct ChattyMonitor;
+
+    impl AgentMonitor for ChattyMonitor {
+        fn handle(&mut self, _: AgentInput) -> Vec<AgentOutput> {
+            vec![AgentOutput::Activity(
+                crate::agent::ActivityEvent::CommandStarted {
+                    key: crate::agent::ActivityKey::new("k").unwrap(),
+                    command: "x".into(),
+                    at_unix_ms: None,
+                },
+            )]
+        }
+    }
+
+    impl AgentAdapter for Flawed {
         fn id(&self) -> AdapterId {
             AdapterId::generic()
         }
@@ -183,10 +204,18 @@ mod tests {
             String::new()
         }
         fn detect(&self, _: &DetectContext) -> Detection {
-            Detection::No
+            if matches!(self.0, Flaw::DetectsEmptyContext) {
+                Detection::ByProfile
+            } else {
+                Detection::No
+            }
         }
         fn monitor(&self, _: MonitorContext) -> (Box<dyn AgentMonitor>, Vec<AgentOutput>) {
-            (Box::new(QuietMonitor), Vec::new())
+            if matches!(self.0, Flaw::ChattyMonitor) {
+                (Box::new(ChattyMonitor), Vec::new())
+            } else {
+                (Box::new(QuietMonitor), Vec::new())
+            }
         }
         fn launch_plan(&self, _: &LaunchRequest) -> Option<LaunchPlan> {
             None
@@ -201,13 +230,29 @@ mod tests {
             false
         }
         fn apply_integration(&self, c: Option<&[u8]>) -> Result<Vec<u8>, IntegrationError> {
-            Ok(c.unwrap_or_default().to_vec())
+            if matches!(self.0, Flaw::AcceptsGarbageIntegration) {
+                Ok(c.unwrap_or_default().to_vec())
+            } else {
+                Err(IntegrationError::Unsupported("none".into()))
+            }
         }
     }
 
     #[test]
     #[should_panic(expected = "refuse unparsable")]
     fn accepting_garbage_integration_fails_conformance() {
-        adapter_conformance(&Bad, &[]);
+        adapter_conformance(&Flawed(Flaw::AcceptsGarbageIntegration), &[]);
+    }
+
+    #[test]
+    #[should_panic(expected = "must not detect")]
+    fn detecting_an_empty_context_fails_conformance() {
+        adapter_conformance(&Flawed(Flaw::DetectsEmptyContext), &[]);
+    }
+
+    #[test]
+    #[should_panic(expected = "Activity from garbage")]
+    fn activity_from_garbage_fails_conformance() {
+        adapter_conformance(&Flawed(Flaw::ChattyMonitor), &[]);
     }
 }

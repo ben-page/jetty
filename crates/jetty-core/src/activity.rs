@@ -115,7 +115,8 @@ impl ActivityLog {
     }
 
     /// Applies an event; returns the entry it changed, or `None` if it was dropped (a duplicate
-    /// start, or a finish with no running entry for its key).
+    /// start, or a finish with no running entry for its key). Duplicate detection sees only the
+    /// entries still kept.
     pub fn apply(&mut self, ev: ActivityEvent) -> Option<ActivityEntryId> {
         match ev {
             ActivityEvent::CommandStarted {
@@ -363,6 +364,62 @@ mod tests {
         l.apply(finish("a", CommandOutcome::Passed, "", None));
         l.apply(finish("b", CommandOutcome::Passed, "", Some(10)));
         assert!(l.entries().all(|e| e.duration_ms.is_none()));
+    }
+
+    #[test]
+    fn duplicate_start_after_finish_is_ignored() {
+        let mut l = log();
+        l.apply(start("a", "ls", Some(1)));
+        l.apply(finish("a", CommandOutcome::Passed, "out", Some(2)));
+        assert_eq!(l.apply(start("a", "ls again", Some(9))), None);
+        assert_eq!(l.entries().count(), 1);
+        let e = l.entries().next().unwrap();
+        assert_eq!(
+            (e.command.as_str(), e.state, e.output.as_str()),
+            ("ls", EntryState::Passed, "out")
+        );
+    }
+
+    fn run(l: &mut ActivityLog, k: &str, output: &str) {
+        l.apply(start(k, k, None));
+        l.apply(finish(k, CommandOutcome::Passed, output, None));
+    }
+
+    fn outputs(l: &ActivityLog) -> Vec<&str> {
+        l.entries().map(|e| e.output.as_str()).collect()
+    }
+
+    #[test]
+    fn total_output_accounting_survives_eviction_and_reset() {
+        let limits = ActivityLimits {
+            max_entries: 2,
+            max_entry_output: 10,
+            max_total_output: 20,
+        };
+        let mut l = ActivityLog::new(limits);
+        run(&mut l, "a", "0123456789");
+        run(&mut l, "b", "0123456789");
+        // Evicts "a" (10 bytes of output): total is back to 10 before "c" arrives.
+        run(&mut l, "c", "0123456789");
+        assert_eq!(
+            outputs(&l),
+            ["0123456789", "0123456789"],
+            "exactly at the budget, none dropped"
+        );
+        run(&mut l, "d", "01");
+        // b evicted: total 10 + 2 = 12, fits; a stale total would have dropped c's output.
+        assert_eq!(outputs(&l), ["0123456789", "01"]);
+        run(&mut l, "e", "0123456789");
+        assert_eq!(outputs(&l), ["01", "0123456789"]);
+
+        l.reset();
+        run(&mut l, "f", "0123456789");
+        run(&mut l, "g", "0123456789");
+        assert_eq!(
+            outputs(&l),
+            ["0123456789", "0123456789"],
+            "reset zeroed the total"
+        );
     }
 
     #[test]
