@@ -41,33 +41,116 @@ pub struct TabBarResponse {
     pub picked: Option<Command>,
 }
 
+/// Caller-owned buffers reused across frames: short titles and widths are
+/// recomputed only when the tabs' titles, the font or the pixel density
+/// change ([`TabBarCache::refresh`] compares a cheap key: tab ids, title
+/// lengths and hashes, and the font's size, family and pixels per point).
+/// The rows are refilled every frame (they depend on the bar's width) into
+/// the same buffers.
+#[derive(Default)]
+pub struct TabBarCache {
+    titles: Vec<String>,
+    widths: Vec<f32>,
+    rows: Vec<std::ops::Range<usize>>,
+    order: Vec<usize>,
+    /// Per tab: id, title length, title hash.
+    key: Vec<(TabId, usize, u64)>,
+    /// Hash of everything besides the titles that a width depends on.
+    font_key: u64,
+}
+
+impl TabBarCache {
+    /// Brings the titles and widths up to date with `tabs`. `font_key` is a
+    /// hash of what a measurement depends on besides the text; `measure`
+    /// gives a short title's width and runs only when something changed.
+    /// Returns whether anything was recomputed.
+    pub fn refresh(
+        &mut self,
+        tabs: &[TabView],
+        font_key: u64,
+        mut measure: impl FnMut(&str) -> f32,
+    ) -> bool {
+        let same = self.font_key == font_key
+            && self.key.len() == tabs.len()
+            && self
+                .key
+                .iter()
+                .zip(tabs)
+                .all(|(k, t)| *k == (t.id, t.title.len(), title_hash(&t.title)));
+        if same {
+            return false;
+        }
+        self.font_key = font_key;
+        self.key.clear();
+        self.key.extend(
+            tabs.iter()
+                .map(|t| (t.id, t.title.len(), title_hash(&t.title))),
+        );
+        self.titles.resize_with(tabs.len(), String::new);
+        self.widths.clear();
+        for (slot, t) in self.titles.iter_mut().zip(tabs) {
+            short_title_into(&t.title, slot);
+            self.widths.push(measure(slot) + 2.0 * PAD + GAP);
+        }
+        true
+    }
+}
+
+fn title_hash(title: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    title.hash(&mut h);
+    h.finish()
+}
+
+fn font_hash(font: &FontId, pixels_per_point: f32) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    font.size.to_bits().hash(&mut h);
+    font.family.hash(&mut h);
+    pixels_per_point.to_bits().hash(&mut h);
+    h.finish()
+}
+
 /// Draws the tab bar. `profiles` are the rows of the "▾" list (one per
-/// profile, in order). `tab_rects` is cleared and refilled with where each
-/// tab was drawn, in index order (the "+" and "▾" buttons are not in it);
-/// the caller keeps it between frames so its capacity is reused.
+/// profile, in order). `cache` holds the titles, widths and rows between
+/// frames. `tab_rects` is cleared and refilled with where each tab was
+/// drawn, in index order (the "+" and "▾" buttons are not in it); the caller
+/// keeps both between frames so their capacity is reused.
 pub fn tab_bar(
     ui: &mut Ui,
     tabs: &[TabView],
     active: usize,
     style: TabStyle,
     profiles: &[ProfileLabel],
+    cache: &mut TabBarCache,
     tab_rects: &mut Vec<Rect>,
 ) -> TabBarResponse {
     let font = TextStyle::Button.resolve(ui.style());
-    let titles: Vec<String> = tabs.iter().map(|t| short_title(&t.title)).collect();
-    let widths: Vec<f32> = titles
-        .iter()
-        .map(|t| text_width(ui, t, &font) + 2.0 * PAD + GAP)
-        .collect();
+    let font_key = font_hash(&font, ui.ctx().pixels_per_point());
+    cache.refresh(tabs, font_key, |t| text_width(ui, t, &font));
     let available = (ui.available_width() - PLUS_W - DROP_W).max(1.0);
-    let rows = tab_rows(&widths, available, style);
+    tab_rows_into(
+        &cache.widths,
+        available,
+        style,
+        &mut cache.order,
+        &mut cache.rows,
+    );
+    let TabBarCache {
+        titles,
+        widths,
+        rows,
+        order,
+        ..
+    } = &*cache;
     let mut picked = None;
     tab_rects.clear();
     let mut draw_rows = |ui: &mut Ui| {
         for (r, row) in rows.iter().enumerate() {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
-                for &i in row {
+                for &i in &order[row.clone()] {
                     let tab = TabInput {
                         index: i,
                         id: tabs[i].id,
@@ -230,47 +313,119 @@ fn text_width(ui: &Ui, text: &str, font: &FontId) -> f32 {
 }
 
 /// The title cut to [`MAX_TITLE`] characters; an empty title shows as "Terminal".
-fn short_title(title: &str) -> String {
+/// Written into `out`, which keeps its capacity.
+fn short_title_into(title: &str, out: &mut String) {
+    out.clear();
     if title.is_empty() {
-        return "Terminal".to_owned();
+        out.push_str("Terminal");
+        return;
     }
     match title.char_indices().nth(MAX_TITLE) {
-        Some((cut, _)) => format!("{}…", &title[..cut]),
-        None => title.to_owned(),
+        Some((cut, _)) => {
+            out.push_str(&title[..cut]);
+            out.push('…');
+        }
+        None => out.push_str(title),
     }
 }
 
-/// Splits tabs of the given widths into rows for a bar `available` wide.
+/// Splits tabs of the given widths into rows for a bar `available` wide:
+/// `order` gets the tab indices, `rows` the ranges of `order` that make each
+/// row. Both are cleared first and keep their capacity.
 ///
 /// `Wrap` fills rows greedily, left to right; a tab wider than the bar gets
 /// a row of its own. `Scroll` keeps every tab on one row (the bar scrolls).
 /// No tabs gives no rows.
-#[must_use]
-pub fn tab_rows(widths: &[f32], available: f32, style: TabStyle) -> Vec<Vec<usize>> {
+pub fn tab_rows_into(
+    widths: &[f32],
+    available: f32,
+    style: TabStyle,
+    order: &mut Vec<usize>,
+    rows: &mut Vec<std::ops::Range<usize>>,
+) {
+    order.clear();
+    rows.clear();
     if widths.is_empty() {
-        return Vec::new();
+        return;
     }
+    order.extend(0..widths.len());
     if style == TabStyle::Scroll {
-        return vec![(0..widths.len()).collect()];
+        rows.push(0..widths.len());
+        return;
     }
-    let mut rows: Vec<Vec<usize>> = Vec::new();
-    let mut row: Vec<usize> = Vec::new();
+    let mut start = 0;
     let mut used = 0.0;
     for (i, &w) in widths.iter().enumerate() {
-        if !row.is_empty() && used + w > available {
-            rows.push(std::mem::take(&mut row));
+        if i > start && used + w > available {
+            rows.push(start..i);
+            start = i;
             used = 0.0;
         }
-        row.push(i);
         used += w;
     }
-    rows.push(row);
-    rows
+    rows.push(start..widths.len());
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tab_rows(widths: &[f32], available: f32, style: TabStyle) -> Vec<Vec<usize>> {
+        let (mut order, mut rows) = (Vec::new(), Vec::new());
+        tab_rows_into(widths, available, style, &mut order, &mut rows);
+        rows.iter().map(|r| order[r.clone()].to_vec()).collect()
+    }
+
+    fn short_title(title: &str) -> String {
+        let mut s = String::new();
+        short_title_into(title, &mut s);
+        s
+    }
+
+    fn tabs(titles: &[&str]) -> Vec<TabView> {
+        titles
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let mut v = TabView::default();
+                v.id = TabId::from(u64::try_from(i).unwrap());
+                v.title = (*t).to_owned();
+                v
+            })
+            .collect()
+    }
+
+    #[test]
+    fn tab_rows_into_reuses_capacity() {
+        let (mut order, mut rows) = (Vec::new(), Vec::new());
+        let w = [50.0; 6];
+        tab_rows_into(&w, 120.0, TabStyle::Wrap, &mut order, &mut rows);
+        let (o, r) = (order.as_ptr(), rows.as_ptr());
+        tab_rows_into(&w, 120.0, TabStyle::Wrap, &mut order, &mut rows);
+        assert_eq!((order.as_ptr(), rows.as_ptr()), (o, r));
+        assert_eq!(rows, vec![0..2, 2..4, 4..6]);
+    }
+
+    #[test]
+    #[allow(clippy::cast_precision_loss)]
+    fn cache_refreshes_only_on_change() {
+        let mut cache = TabBarCache::default();
+        let mut t = tabs(&["zsh", "vim"]);
+        assert!(cache.refresh(&t, 1, |s| s.chars().count() as f32));
+        let p = cache.titles[0].as_ptr();
+        assert!(!cache.refresh(&t, 1, |_| panic!("measured when unchanged")));
+        assert_eq!(cache.titles[0].as_ptr(), p);
+        t[1].title = "nvim".into();
+        assert!(cache.refresh(&t, 1, |s| s.chars().count() as f32));
+        assert_eq!(cache.titles[1], "nvim");
+        assert!(
+            cache.refresh(&t, 2, |s| s.chars().count() as f32),
+            "font change"
+        );
+        t.pop();
+        assert!(cache.refresh(&t, 2, |s| s.chars().count() as f32));
+        assert_eq!(cache.titles.len(), 1);
+    }
 
     #[test]
     fn wrap_puts_overflow_on_next_row() {

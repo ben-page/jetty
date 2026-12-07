@@ -31,6 +31,8 @@ pub(super) struct WindowsUi {
     /// Where each tab was drawn in the last frame, in index order; filled
     /// by the tab bar, which keeps its capacity (no allocation per frame).
     pub(super) tab_rects: Vec<Rect>,
+    /// The tab bar's titles, widths and rows, reused across frames.
+    pub(super) tab_bar_cache: crate::tabs::TabBarCache,
 }
 
 impl WindowsUi {
