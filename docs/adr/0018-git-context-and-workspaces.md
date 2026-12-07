@@ -97,7 +97,7 @@ on 2026-12-07.
   the common dir's name without a `.git` suffix (`proj.git` → `proj`, a submodule's `.git/modules/sub` → `sub`). The
   client picks a tab's tint by hashing the repo id (FNV-1a 32) into 12 ANSI palette slots of the colour scheme (D4),
   so worktrees of one repo share a tint in every window and across restarts.
-- **One protocol bump.** `PROTO_VERSION` 6: `ClientMsg` `SetPrefs` 30, `SwitchWorkspace` 31, `RenameWorkspace` 32,
+- **One protocol bump.** `PROTO_VERSION` 7 (6 is `CursorShape::Unset`, from the polish plan): `ClientMsg` `SetPrefs` 30, `SwitchWorkspace` 31, `RenameWorkspace` 32,
   `MoveTabToWorkspace` 33, `MoveTerminalToWorkspace` 34; `ServerMsg` `Workspaces` 11, `RepoOffer` 12;
   `WorkspaceView.terminals: Vec<TerminalView { id, context }>` and `WorkspaceView.repo`, all appended (ADR-0012).
   Git-derived names are cut to the wire caps (`jetty_core::MAX_WORKSPACE_NAME`, pinned at compile time to be at most

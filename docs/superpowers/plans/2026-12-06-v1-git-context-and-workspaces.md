@@ -641,10 +641,26 @@ Algorithm for `resolve(cwd)`:
 
 ## Results (as of 2026-12-07)
 
-Branch `plan/v1-git-context`, based on `main` a7174c9. 24 code commits (a7174c9..3839672) plus this docs commit; on a
-branch, not landed. **No rebase was needed:** `git merge-base main HEAD` and `git log main -1` were both a7174c9 when
-Task 14 started. The agent plan had not landed, so this plan created `TerminalView { id, context }`, and
-`PROTO_VERSION` 6 with `ClientMsg` 30–34 and `ServerMsg` 11–12 stand. ADR: `docs/adr/0018-git-context-and-workspaces.md`
+Branch `plan/v1-git-context`, first based on `main` a7174c9: 24 code commits (a7174c9..3839672) plus the docs commit.
+The agent plan had not landed, so this plan created `TerminalView { id, context }`; `ClientMsg` 30–34 and `ServerMsg`
+11–12 stand.
+
+**Rebased onto `main` 4809a40 at landing** (36 commits: the serde_json bump and v1 polish plan A). The commit shas in
+the table below are from before the rebase. What the rebase changed:
+- `PROTO_VERSION` is 7: polish A took 6 for `CursorShape::Unset`. The golden bytes, `proto_version_is_7` and the
+  About dialog's pinned "Protocol 7" follow.
+- The tab bar's width cache (`TabBarCache`, polish A) is keyed on each tab's branch label as well as its title, so a
+  branch change re-measures the tab (new test `cache_remeasures_when_a_branch_label_changes`, shown failing when the
+  key ignored the label). The bar's inputs became `TabBarModel` (clippy's 7-argument limit), and the tab bar keeps
+  polish A's top or bottom position with the switcher left of it.
+- The Workspace menu is built as `menu_tree` entries in polish A's noun menu (D3), so menu mode reaches it: New
+  Workspace, Rename Workspace…, Switch to Workspace (`w`), Move Tab and Move Pane to Workspace, then polish A's Scratch
+  Terminal (`s`) and Promote Scratch to Tab (`p`), whose letters are unchanged. A move that cannot happen shows a
+  note in its submenu instead of a disabled submenu. New tests: `switch_to_workspace_lists_every_workspace_and_marks_this_one`
+  and `move_to_workspace_offers_the_others_then_a_new_one`, shown failing before the entries existed; the letters
+  snapshot pins the new entries.
+- New Tab under `new_terminal = "window"` goes through polish A's launch queue, and its window starts in the
+  keyboard's terminal's folder, as New Tab does after polish A (D20), not the focused pane's. ADR: `docs/adr/0018-git-context-and-workspaces.md`
 (0018 is the next free number on `main`; the unlanded `plan/rio-vt-adr` also uses 0018, so whichever lands second
 renumbers). User guide: `docs/user/workspaces.md`. `docs/engineering/standards.md` is unchanged: no rule changed
 (§1.2 already names `context/`, §1.4 already puts context off the hot path).
@@ -669,15 +685,11 @@ renumbers). User guide: `docs/user/workspaces.md`. `docs/engineering/standards.m
 | Final review fixes | b67ce54..3839672 | Git-derived names cut to the wire caps (`MAX_WORKSPACE_NAME`); Ruling R7; protocol doc corrections and an exhaustive branch check; toast repaint on dismiss and its copy built once per offer. |
 | 14 | this commit | ADR 0018, `docs/user/workspaces.md`, these Results and the Rulings ledger. |
 
-**Gate.** `bash scripts/check.sh` on this commit's tree (code identical to 3839672): `cargo fmt --check` ok,
-`cargo clippy --workspace --all-targets -- -D warnings` ok, `cargo test --workspace` Passed: 885, Failed: 0, Ignored: 6
-(sum of 50 "test result" lines), then `cargo deny check`: "advisories FAILED, bans ok, licenses ok, sources ok", exit 1.
-
-**Blocker for landing: `cargo deny` advisories.** RUSTSEC-2026-0649 and RUSTSEC-2026-0650 on serde_json 1.0.154 (a
-dependency of `jetty-persist` and of criterion); both say upgrade to 1.0.157 or later. They reproduce on `main` a7174c9
-and are not this plan's change, but `scripts/land.sh` runs the gate, so the branch cannot land until the owner bumps
-serde_json in a separate change (an unlanded branch `plan/deps-serde-json` bumps it to 1.0.157) or adds an exception.
-After that lands, this branch rebases onto it and re-runs `scripts/check.sh`.
+**Gate.** Before the rebase (a7174c9 base): Passed: 885, Failed: 0, Ignored: 6 (50 "test result" lines); `cargo deny`
+failed on RUSTSEC-2026-0649 and -0650 (serde_json 1.0.154), which reproduced on `main` a7174c9. `main` 65669e0 bumped
+serde_json to 1.0.157. After the rebase onto 4809a40, `bash scripts/check.sh`: fmt ok, clippy ok, `cargo test
+--workspace` Passed: 1021, Failed: 0, Ignored: 6 (sum of 51 "test result" lines), `cargo deny check` "advisories ok,
+bans ok, licenses ok, sources ok", exit 0.
 
 **NOT MEASURED.**
 - No GUI run: the switcher's layout beside wrapped tab rows, the tint and label drawing, the toast's placement over a
@@ -687,8 +699,11 @@ After that lands, this branch rebases onto it and re-runs `scripts/check.sh`.
 - `cargo test -p jetty-server` passed three times in a row in the final fix wave (Passed: 145, Failed: 0 each);
   `jetty-platform socket::tests::stale_socket_is_replaced` (#40) failed once during Task 10's gate and passed on rerun.
 
-**For the owner.** b8be4a6 was committed before its gate passed (a clippy single-arm match), fixed by b67ce54; squash
-them before landing if you want every commit to pass the gate (history rewrites are yours). After landing, comment on
+**For the owner.** "refactor(jetty-ui): New Tab as a window is one delegating arm…" (b8be4a6 before the rebase) was
+committed before its gate passed (a clippy single-arm match) and is fixed by the next commit, "fix(jetty-ui): use if
+let for the new terminal target". The rebase also leaves intermediate commits that are not each gated (for example,
+the protocol bump to 7 updates the About dialog's pinned literal only in the tab decoration commit); only the tip ran
+the gate. After landing, comment on
 #14 and #48 with what shipped and the landed sha.
 
 **Draft issues (the owner files them; label in brackets).**
@@ -756,7 +771,7 @@ Deviations from this plan, each with the reason and the cost if wrong.
 | R1 | Line-number drift at a7174c9 (+1 in core, about +10 in the router) is not a pre-flight mismatch. | Every symbol and signature matched. | None. |
 | R2 | Task 9's `expire_placements` call is in `Router::run` in `router.rs`; `next_wake` stays in `router/windows.rs`. | The plan put `run` in `router/windows.rs`; it is in `router.rs`. | A one-line move. |
 | R3 | `jetty-context` takes `tracing-subscriber` (a workspace dependency, already in the lockfile) as a dev-dependency to check the one `info` line for a missing `git`. | The plan allowed it if no new crate entered the lockfile. | Drop the dev-dependency and record the check as unchecked. |
-| R4 | The Workspace menu sits between View and Window. | The polish plan's noun order has not landed; Task 11's fallback. | Reorder one line. |
+| R4 | The Workspace menu sits between View and Window. | The polish plan's noun order has not landed; Task 11's fallback. | Reorder one line. Superseded at the rebase: polish A landed the noun order, and the Workspace menu is its noun menu. |
 | Task 2 | `adopt_repo` keeps the brief's literal "exactly one terminal", which counts the scratch terminal. | The brief's wording. | A window that opened its scratch before its first context never adopts (draft issue; R7 made it also miss the offer). |
 | F3-1 | `watch` also lists `<git_dir>/reftable/tables.list`, not only `<common_dir>/reftable/tables.list`. | A linked reftable worktree keeps its `HEAD` in its own git dir's stack, so the plan's list missed its branch switches; spec §7.7 wants the worktree's branch right. | One extra `stat` per poll. |
 | F3-2 | `MAX_GIT_CHILDREN` (1) is a named constant though the plan's exact-constants list omitted it. | A gap in the plan's list; the wrapper rules name it. | None. |
