@@ -20,7 +20,11 @@
 - [the spike results](2026-12-07-rio-vt-spike.md);
 - upstream issues raphamorim/rio#2151 and #2152, and their fixes, PRs #2153 and #2154.
 
-## Owner decisions (recommendation first; the plan is written to the recommendation)
+## Owner decisions — approved
+
+The owner approved ADR-0018 and D1–D3 as recommended on 2026-12-07, and chose subagent-driven execution. Pre-flight still checks the facts each decision rests on; a fact that turns out false reopens its decision (stop and ask).
+
+## Decisions (as approved)
 
 - **D1. When the switch lands.** *Recommended:* Task 1 lands as soon as it is done. Tasks 2–3 land together, once a `rio-vt` release contains #2153 and #2154 (ADR-0018 decision 5).
   - Until then, the branch waits and is rebased onto `main` before landing.
@@ -101,7 +105,7 @@
 | `crates/jetty-term/src/lines.rs` | rewritten: the eviction counter, no sentinel |
 | `crates/jetty-term/src/tests.rs` | the rulings below, and new tests |
 | `crates/jetty-term/benches/pipeline.rs` | the `bare` variant on rio-vt |
-| `docs/engineering/standards.md` §1.2, `docs/superpowers/specs/2026-12-04-agent-terminal-design.md` (emulator lines), `docs/adr/0003-…md` (status) | Task 3 |
+| `docs/engineering/standards.md` §1.2, `docs/superpowers/specs/2026-12-04-agent-terminal-design.md` (emulator lines) | Task 3 |
 
 ---
 
@@ -219,7 +223,7 @@ One compile unit: removing `alacritty_terminal` touches `term.rs`, `encode.rs`, 
 ### Task 3: Upgrade to the fixed release, update docs, land
 
 **Files:**
-- modify: the workspace `Cargo.toml`/`Cargo.lock`, `crates/jetty-term/src/tests.rs`, `tools/vt-diff/verdicts.toml`, `docs/engineering/standards.md` (§1.2 `term/` line), the design spec's emulator lines (`2026-12-04-agent-terminal-design.md`: the "CHOSEN" line, the architecture box and the first-milestone line), `docs/adr/0003-…md` (`Status: Superseded by 0018`, if not already done when 0018 was accepted);
+- modify: the workspace `Cargo.toml`/`Cargo.lock`, `crates/jetty-term/src/tests.rs`, `tools/vt-diff/verdicts.toml`, `docs/engineering/standards.md` (§1.2 `term/` line), the design spec's emulator lines (`2026-12-04-agent-terminal-design.md`: the "CHOSEN" line, the architecture box and the first-milestone line);
 - delete: this plan, once its results are copied to the ADR (specs-and-plans "Retiring").
 
 - [ ] **Step 1: Upgrade.** Set the `=` pin to the release that contains both fixes. Remove the two `#[ignore]` marks. Run `cargo test -p jetty-term`; expected: both pass. Run `cargo test -p vt-diff`: the origin-mode and blank-line cases now match alacritty, except the reset step of origin mode, where alacritty is wrong. Update their verdicts (`alacritty-bug` for the reset step), so the test passes.

@@ -1,6 +1,6 @@
 # 0003. alacritty_terminal for VT emulation
 
-- Status: Accepted
+- Status: Superseded by [0018](0018-rio-vt-for-emulation.md)
 - Date: 2026-12-05
 - Deciders: owner, Claude session
 

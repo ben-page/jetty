@@ -1,6 +1,6 @@
 # 0018. rio-vt for VT emulation
 
-- Status: Proposed
+- Status: Accepted (2026-12-07)
 - Date: 2026-12-07
 - Deciders: owner, Claude session
 - Supersedes: [0003](0003-alacritty-terminal-for-emulation.md)
@@ -67,5 +67,4 @@ The spike also found two bugs in core VT behavior. Each was checked against the 
   - Port `jetty-term`. The plan is `docs/superpowers/plans/2026-12-07-jetty-term-rio-vt-port.md`.
   - Track the upstream PRs.
   - Judge every difference the harness reports, and record each verdict where the harness reads it.
-  - When this ADR is accepted, mark ADR-0003 "Superseded by 0018".
   - When the port lands, update the standards' workspace layout (§1.2) and the design spec's emulator lines.
