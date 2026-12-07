@@ -1,0 +1,220 @@
+//! Byte streams fed to both engines: targeted cases, the Plan B bench payloads, and random
+//! escape-sequence streams.
+
+#[derive(Clone)]
+pub enum Step {
+    Bytes(Vec<u8>),
+    Resize(usize, usize),
+}
+
+pub struct Case {
+    pub name: String,
+    pub cols: usize,
+    pub rows: usize,
+    pub steps: Vec<Step>,
+}
+
+impl Case {
+    pub fn bytes(name: impl Into<String>, cols: usize, rows: usize, bytes: Vec<u8>) -> Self {
+        Self { name: name.into(), cols, rows, steps: vec![Step::Bytes(bytes)] }
+    }
+}
+
+fn c(name: &str, cols: usize, rows: usize, s: &str) -> Case {
+    Case::bytes(name, cols, rows, s.as_bytes().to_vec())
+}
+
+pub fn builtin() -> Vec<Case> {
+    let mut v = vec![
+        c("plain_wrap", 10, 4, "abcdefghijklmnopqrstuvwxyz0123456789\r\nnext"),
+        c("lf_without_cr", 10, 4, "ab\ncd\nef"),
+        c("scroll_region", 10, 6, "1\r\n2\r\n3\r\n4\r\n5\r\n6\x1b[2;4r\x1b[4;1Hx\ny\nz\x1b[2;1H\x1bMup\x1b[r"),
+        c("insert_delete_chars", 12, 3, "abcdefghij\x1b[1;3H\x1b[2@XY\x1b[1;8H\x1b[3P\x1b[2;1Hhello world\x1b[2;3H\x1b[4X"),
+        c("insert_delete_lines", 8, 6, "1\r\n2\r\n3\r\n4\r\n5\r\n6\x1b[3;1H\x1b[2L\x1b[5;1H\x1b[1M"),
+        c("erase_display", 8, 5, "aaaaaaaa\r\nbbbbbbbb\r\ncccccccc\r\ndddddddd\x1b[2;4H\x1b[0J\x1b[1;4H\x1b[1K\x1b[3;1H\x1b[1J"),
+        c("erase_line", 10, 3, "0123456789\x1b[1;5H\x1b[0K\r\n0123456789\x1b[2;5H\x1b[1K\r\n0123456789\x1b[3;5H\x1b[2K"),
+        c("erase_saved_lines", 6, 3, "1\r\n2\r\n3\r\n4\r\n5\r\n6\x1b[3J"),
+        c("alt_screen", 10, 4, "main\r\nscreen\x1b[?1049halt\x1b[2;2Hmore\x1b[?1049lback"),
+        c("tabs", 30, 3, "a\tb\tc\x1b[3g\x1b[1;5H\x1bH\r\tX\x1b[2;1H\x1b[2Iy\x1b[Zz"),
+        c("origin_mode", 10, 6, "\x1b[2;4r\x1b[?6h\x1b[1;1Ho\x1b[10;1Hb\x1b[?6l\x1b[r"),
+        c("save_restore", 10, 4, "\x1b[2;3H\x1b[1;31m\x1b7\x1b[0m\x1b[4;8Hx\x1b8y\x1b[s\x1b[1;1Hz\x1b[uw"),
+        c("decaln", 6, 3, "\x1b#8"),
+        c("insert_mode", 10, 2, "abcdef\x1b[1;2H\x1b[4hXY\x1b[4l"),
+        c("autowrap_off", 6, 3, "\x1b[?7labcdefghij\x1b[?7h\r\nabcdefghij"),
+        c("repeat_char", 10, 2, "x\x1b[5b"),
+        c("cursor_motion", 10, 5, "\x1b[3;3Ha\x1b[2Ab\x1b[3Bc\x1b[4Dd\x1b[9Ce\x1b[Ff\x1b[2Eg\x1b[5Gh\x1b[2di"),
+        c("backspace_edges", 6, 2, "\x08\x08ab\x08\x08\x08c\x1b[1;6Hz\x08y"),
+        c("reverse_index_top", 6, 3, "a\r\nb\r\nc\x1b[1;1H\x1bM\x1bMtop"),
+        c("next_line_index", 6, 3, "a\x1bEb\x1bDc"),
+        // Colors and attributes.
+        c("sgr_basic", 40, 2, "\x1b[1mb\x1b[2md\x1b[3mi\x1b[4mu\x1b[5mk\x1b[7mr\x1b[8mh\x1b[9ms\x1b[0mn\x1b[21mD\x1b[22;23;24;27;28;29mx"),
+        c("sgr_colors", 40, 2, "\x1b[31mr\x1b[92mg\x1b[44mb\x1b[38;5;200mi\x1b[48;5;17mj\x1b[38;2;10;20;30mt\x1b[48;2;1;2;3mu\x1b[39;49md"),
+        c("sgr_colon_forms", 40, 2, "\x1b[38:2::10:20:30ma\x1b[38:5:99mb\x1b[4:3mc\x1b[4:0md\x1b[58:2::1:2:3me\x1b[59mf"),
+        c("erase_uses_bg", 10, 3, "\x1b[44m\x1b[2J\x1b[2;3H\x1b[41m\x1b[K\x1b[0m"),
+        // Unicode.
+        c("wide_cjk", 10, 3, "中文字符测试abc"),
+        c("wide_at_edge", 5, 3, "abcd中文"),
+        c("overwrite_wide_half", 10, 2, "中文\x1b[1;2Hx"),
+        c("emoji", 10, 2, "a😀b"),
+        c("combining", 10, 2, "e\u{301}a\u{308}\u{323}x"),
+        c("zwj_family", 12, 2, "👨\u{200d}👩\u{200d}👧!"),
+        c("vs16", 10, 2, "\u{2764}\u{fe0f}x\u{263a}\u{fe0f}y"),
+        c("zwj_family_mode2027", 12, 2, "\x1b[?2027h👨\u{200d}👩\u{200d}👧!"),
+    ];
+
+    // Reflow on resize.
+    let long = "The quick brown fox jumps over the lazy dog 0123456789 ".repeat(3);
+    v.push(Case {
+        name: "reflow_narrow_then_wide".into(),
+        cols: 30,
+        rows: 6,
+        steps: vec![Step::Bytes(format!("{long}\r\nshort\r\n{long}").into_bytes()), Step::Resize(17, 6), Step::Resize(41, 6)],
+    });
+    v.push(Case {
+        name: "reflow_wide_chars".into(),
+        cols: 11,
+        rows: 4,
+        steps: vec![Step::Bytes("中文字符测试中文字符测试".as_bytes().to_vec()), Step::Resize(7, 4), Step::Resize(13, 4)],
+    });
+    v.push(Case {
+        name: "resize_rows_with_history".into(),
+        cols: 10,
+        rows: 5,
+        steps: vec![
+            Step::Bytes((1..=20).map(|i| format!("line{i}\r\n")).collect::<String>().into_bytes()),
+            Step::Resize(10, 3),
+            Step::Resize(10, 8),
+        ],
+    });
+    v.push(Case {
+        name: "resize_cursor_mid_screen".into(),
+        cols: 10,
+        rows: 6,
+        steps: vec![Step::Bytes(b"1\r\n2\r\n3\x1b[2;1H".to_vec()), Step::Resize(10, 2), Step::Resize(10, 6)],
+    });
+
+    // More distinct styles than a u16 style id can name, all kept in scrollback.
+    let mut many = Vec::new();
+    for i in 0..70_000u32 {
+        many.extend_from_slice(format!("\x1b[38;2;{};{};{}mx", i & 0xff, (i >> 8) & 0xff, (i >> 16) & 0xff).as_bytes());
+        if i % 100 == 99 {
+            many.extend_from_slice(b"\r\n");
+        }
+    }
+    v.push(Case::bytes("styles_over_65536", 100, 10, many));
+
+    for (name, p) in bench_payloads(103, 28) {
+        v.push(Case::bytes(format!("bench_{name}"), 103, 28, p[..p.len().min(256 * 1024)].to_vec()));
+    }
+    v
+}
+
+/// The Plan B parse payloads (crates/jetty-term/benches/pipeline.rs), about 1 MiB each.
+pub fn bench_payloads(cols: usize, rows: usize) -> Vec<(&'static str, Vec<u8>)> {
+    const N: usize = 1 << 20;
+    let mut scrolling = Vec::new();
+    while scrolling.len() < N {
+        scrolling.extend_from_slice(b"y\r\n");
+    }
+    let mut full = Vec::new();
+    while full.len() < N {
+        for letter in b'A'..=b'Z' {
+            full.extend(std::iter::repeat_n(letter, cols));
+            full.extend_from_slice(b"\r\n");
+        }
+    }
+    let mut dense = Vec::new();
+    let mut offset = 0usize;
+    while dense.len() < N {
+        let letter = char::from(b'A' + (offset % 26) as u8);
+        dense.extend_from_slice(b"\x1b[H");
+        for line in 1..=rows {
+            for column in 1..=cols {
+                let index = line + column + offset;
+                let fg = index % 156 + 100;
+                let bg = 255 - index % 156 + 100;
+                dense.extend_from_slice(format!("\x1b[38;5;{fg};48;5;{bg};1;3;4m{letter}").as_bytes());
+            }
+        }
+        offset += 1;
+    }
+    let mut text = Vec::new();
+    let mut line = 0usize;
+    while text.len() < N {
+        text.extend((0..80).map(|i| b'a' + ((line + i) % 26) as u8));
+        text.extend_from_slice(b"\r\n");
+        line += 1;
+    }
+    let mut unicode = Vec::new();
+    while unicode.len() < N {
+        unicode.extend_from_slice("héllo wörld 中文字符 😀 ∑∫√ ".as_bytes());
+        unicode.extend_from_slice(b"\r\n");
+    }
+    vec![
+        ("scrolling", scrolling),
+        ("scrolling_fullscreen", full),
+        ("dense_cells", dense),
+        ("text", text),
+        ("unicode", unicode),
+    ]
+}
+
+/// xorshift64*: deterministic, no dependency.
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+}
+
+/// A random stream of well-formed sequences on a small grid, with occasional resizes.
+pub fn random(seed: u64) -> Case {
+    let mut g = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+    let (cols, rows) = (8 + g.below(16) as usize, 3 + g.below(8) as usize);
+    let mut steps = Vec::new();
+    let mut buf: Vec<u8> = Vec::new();
+    let texts = ["abc", "hello", "x", "中", "文字", "😀", "e\u{301}", "\u{2764}\u{fe0f}", "  ", "0123456789"];
+    for _ in 0..(20 + g.below(200)) {
+        let n = |g: &mut Rng, m: u64| g.below(m);
+        let s = match n(&mut g, 30) {
+            0..=7 => texts[n(&mut g, texts.len() as u64) as usize].to_string(),
+            8 => "\r".into(),
+            9 => "\n".into(),
+            10 => "\r\n".into(),
+            11 => "\x08".into(),
+            12 => "\t".into(),
+            13 => format!("\x1b[{};{}H", n(&mut g, rows as u64 + 2), n(&mut g, cols as u64 + 2)),
+            14 => format!("\x1b[{}{}", n(&mut g, 4), ["A", "B", "C", "D", "E", "F", "G", "d"][n(&mut g, 8) as usize]),
+            15 => format!("\x1b[{}{}", n(&mut g, 4), ["J", "K"][n(&mut g, 2) as usize]),
+            16 => format!("\x1b[{}{}", n(&mut g, 4), ["L", "M", "@", "P", "X", "S", "T", "b"][n(&mut g, 8) as usize]),
+            17 => {
+                let top = 1 + n(&mut g, rows as u64);
+                format!("\x1b[{};{}r", top, top + n(&mut g, rows as u64))
+            }
+            18 => "\x1b[r".into(),
+            19 => ["\x1bM", "\x1bD", "\x1bE", "\x1b7", "\x1b8", "\x1bH"][n(&mut g, 6) as usize].into(),
+            20 => format!("\x1b[{}m", [0, 1, 2, 3, 4, 7, 9, 22, 24, 27, 31, 42, 93, 104, 39, 49][n(&mut g, 16) as usize]),
+            21 => format!("\x1b[38;5;{}m", n(&mut g, 256)),
+            22 => format!("\x1b[48;2;{};{};{}m", n(&mut g, 256), n(&mut g, 256), n(&mut g, 256)),
+            23 => ["\x1b[?1049h", "\x1b[?1049l", "\x1b[?47h", "\x1b[?47l"][n(&mut g, 4) as usize].into(),
+            24 => ["\x1b[4h", "\x1b[4l", "\x1b[?7l", "\x1b[?7h", "\x1b[?6h", "\x1b[?6l"][n(&mut g, 6) as usize].into(),
+            25 => ["\x1b[g", "\x1b[3g", "\x1b[2I", "\x1b[Z"][n(&mut g, 4) as usize].into(),
+            26 => "\x1b#8".into(),
+            27 => "\x1b[s".into(),
+            28 => "\x1b[u".into(),
+            _ => {
+                steps.push(Step::Resize(4 + g.below(24) as usize, 2 + g.below(10) as usize));
+                continue;
+            }
+        };
+        steps.push(Step::Bytes(s.into_bytes()));
+    }
+    let _ = &mut buf;
+    Case { name: format!("random_{seed}"), cols, rows, steps }
+}
