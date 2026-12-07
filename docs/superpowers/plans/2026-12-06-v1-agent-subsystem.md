@@ -745,3 +745,126 @@ Reopening a Recently closed session starts the default shell in its folder (`Mod
   - Overview/tray/notifications: deliberately absent; status is exposed in `WorkspaceView.terminals`, and program notifications (OSC 9/99/777) reach the owning window as `ServerMsg::TerminalNotification` for the Overview plan to forward.
 - OSC 133/633 parsing and the command tracker are ADR-0016's (on `main`). This plan reads `CommandEvent` through `Router::on_command_event` and changes the bash script only for #49 (Task 1A).
 - #47 (reopen with profile): Tasks 4, 9A. #49 (extdebug): Tasks 1, 1A.
+
+## Ledger
+
+Base `main` a7174c9 (unmoved at the end: no rebase). `PROTO_VERSION` 5 to 6. ADR: [0018](../../adr/0018-agent-adapters-and-consent.md).
+
+### Task 0 findings
+
+- Bash `extdebug` and `set -T` reproduced #49 (2/2 prompts emitted `133;C`).
+- Claude's `--settings` hooks merge with project hooks; the user-level merge is inferred, not observed (R5).
+- Transcript and `~/.claude/sessions/<pid>.json` shapes match the research.
+- Last wire tags before this plan: `ClientMsg::Launch` 29, `ServerMsg::TabDropOffered` 10; golden pins in `jetty-protocol` renumbered once.
+- ADR 0017 was taken on `main`, so this plan's ADR is 0018.
+
+### Rulings (reason; cost if wrong)
+
+- **R1** Task 0's in-Jetty `printf` OSC 7501 check is covered by Task 3's and Task 6's tests; no manual run. Cost: what those tests miss.
+- **R2** Task 8 built the host with a logging sink; Task 9 replaced it with the router sink. Cost: one extra edit.
+- **R3** `encode_project_dir(cwd) -> Option<String>`, `None` over 200 characters (the rule text beat the shorthand signature). Cost: trivial.
+- **R4** D6 `ctrl+shift+y` stands: no clash with Jetty or KDE measured; Claude Code, Windows Terminal and Konsole NOT MEASURED. Cost: the owner rebinds one key.
+- **R5** Per-process hooks for launched agents go ahead on the observed project+flag merge. Cost: a user's own hooks shadowed in Jetty-launched `claude` only.
+- **R6** Bell and Notification count as blocked only while a 7501 record exists (D11 text), not after any report. Cost: none (fixed before review).
+- **R7** Task 1A test 3 uses `shopt -s extdebug` plus a DEBUG trap and no `set -e`: the brief's rc kills plain bash 5.3 at startup with no Jetty. Cost: the `set -e` plus skipping trap combination is untested (`bash_survives_set_e` covers `set -e`).
+- **R8** Controller commit `chore(deps): serde_json 1.0.157` (lockfile only) fixes RUSTSEC-2026-0649, which failed `cargo deny` at the merge-base. Cost: the owner may prefer it landed separately (single cherry-pickable commit).
+- **R9** The 4096-byte OSC cap counts the 2-byte ST, so a BEL-terminated exactly-4096 report is rejected (1 byte stricter than the protocol); a feed with a query runs `after_parse`/`drain` per piece. Open choices accepted: a bad value discards the report, OSC 99 without `i` is an empty id, unknown later `u`/`o` resets to None. Cost: a maximal BEL report dropped.
+- **R10** One `foreground_is_shell()` ioctl per terminal per poll, shared with `poll_busy` (ForegroundBusy up to 500 ms stale). `ForegroundShell(true)` is fed only on program-to-shell transitions. Cost: a program that reports working and exits within one poll keeps its record until the next prompt mark.
+- **R11** Task 7 accepts: workspace dep line in Task 8; `encode_project_dir` per UTF-16 unit; npm detection narrowed to `/@anthropic-ai/claude-code/cli.js`; `tool_input.command` kept to 2048 bytes; Bash hook events only while no transcript is watched; SessionStart resets on any new id. Cost: odd installs detected only by the status app.
+- **R12** Security: `resume_command` emits `--resume=<id>` and rejects ids outside `[A-Za-z0-9_-]` or with a leading `-` (argument injection). Cost: none (unused until v2). Claude CLI acceptance of `--resume=<id>` NOT MEASURED.
+- **R13** Hook `Watch` only when reads are allowed (ByStatusApp never reads). Cost: missed-by-process installs get activity only when detected otherwise.
+- **R14** (I4) `hooks_present(current, addition)` compares the exact current command; merge replaces stale Jetty-marked entries and keeps the user's. Cost: more merge code.
+- **R15** A stored `Added` whose integration is missing (stale path, user removed) asks again, never rewrites silently. Cost: one re-ask after a reinstall.
+- **R16** Task 8 accepts the `ProcessLookup` seam; the spoof test uses a readable config dir (mode 000 would make a wrong read silent); no `serde_json` in `apps/server`; extra modules `files.rs`, `host/consent.rs`, `host/terminal.rs`; `jetty-platform` helpers `open_read_no_follow`, `create_new_private_file`, `file_identity`. Cost: none known.
+- **R17** `TerminalIo::shell_pid()` is syscall-free; the poll derives shell-in-foreground as `foreground_pid == shell_pid`. Cost: one more trait method.
+- **R18** Late-bound sink (`ServerConfig.agent_events`, public `NoAgents`); `JETTY_HOOK_SOCKET` set empty when there is no socket; oversize consent dropped with a warning; agent name and title capped at `MAX_TITLE`. Cost: none known.
+- **R19** D10 wins over the plan's GenericAdapter text: the tab title's agent step uses only the session name, never the display name. Cost: an agent with no session name shows its program or status title instead of "Claude Code".
+- **R20** Painted check and cross marks (egui fonts lack the glyphs); a running row shows live elapsed time. Cost: none known.
+- **R21** `main` unmoved: no rebase, `PROTO_VERSION` 6, ADR 0018; the controller files issues after the final review and cites only landed shas. Cost: issues filed a step later.
+
+Owner decisions D13-D17 are in the Decisions section. D17 (flood guard, 10 per terminal per 10 s) is implemented in `router/status.rs`.
+
+### Commits by task
+
+| Task | Commits |
+|---|---|
+| 1 | b88afa9, fix ca93605 |
+| 1A | cba4ee1 |
+| 2 | 70b55a5, 7f93123 (R8), a969a63 |
+| 3 | de2fda7 |
+| 4 | 6a619ce |
+| 5 | 877b687, 82681c6 |
+| 6 | 052cbf1 |
+| 7 | 0ff8c4d, 0f516e2 |
+| 8 | e09f8ce |
+| 9 | 8276305, 902317f, f2aae7a |
+| 9A | 130f366, 0f06bc7 |
+| 10 | cf78c22, 76cd4aa |
+| 11 | c2ba9dc, c57fc31, c3b2d13 |
+| 12 | f9d5a97, be3477d |
+| 13 | this commit |
+
+### Gate (`scripts/check.sh`, exit 0, at be3477d plus the docs of Task 13)
+
+fmt, clippy `-D warnings` and `cargo deny` (advisories, bans, licenses, sources) ok. Passed / Failed per crate (unit, integration and doc tests summed; ignored in brackets):
+
+jetty-agents 52/0; jetty-config 38/0; jetty-core 148/0; jetty-latency-probe 116/0 [4]; jetty-persist 17/0; jetty-platform 28/0; jetty-protocol 41/0; jetty-pty 60/0 [1]; jetty-render 16/0 [1]; jetty-server 130/0; jetty-term 63/0; jetty-ui 199/0; apps client 9/0, server 4/0; jetty-drainbench 4/0. Total Passed 925, Failed 0. No benchmarks (the performance wave measures).
+
+### Deferred to issues (filed after the final review)
+
+From the brief:
+- RIS (`ESC c`) should clear OSC 7501 records (the scanner's fast path doesn't see it).
+- Subagent commands in the panel (D7).
+- Other tool calls in the panel (spec §7.5 "later setting").
+- A UI to remove Jetty's global hooks.
+- The Windows hook command (D12 uses `sh`).
+- Live reload of server settings (`[status]`; `config.toml` is read once at start).
+- An activity panel for the scratch terminal (D16), if the owner wants one.
+- Other agents' adapters, once their OSC 7501 support is verified.
+- Performance wave (one issue): unmeasured cost of the capability-query scan and segmented `parser.advance` in `TermState::feed` (m10), the `OutputActivity` bump in `ServerSink::damaged` (m19), the status poll over every live terminal, the host's 250 ms file polling, the router's 500 ms wake while terminals live, `poll_busy_all` building every tab title per poll per client (m40), and idle CPU with an idle `claude`.
+- After landing: comment on #15 with the sha, close #47 and #49 with it, comment on #48 that status thresholds and the activity-panel side shipped.
+
+From review minors:
+- m1 `TerminalNotification` public fields bypass `new` sanitising.
+- m2 a busy burst spans gaps shorter than `quiet_after`.
+- m3 `ForegroundShell(true)` without Prompt or Finished leaves Working latched.
+- m4 `snapshot()` clones the message twice per apply.
+- m5 rename Task 1A test 3 (`_with_set_e_` is no longer true) and assert `alive` is absent.
+- m6 a 7501 reply can precede DA/DSR replies issued inside a mode-2026 sync update.
+- m7 OSC 99 base64 is decoded per chunk (lossy UTF-8 when a chunk splits a character).
+- m8 a final OSC 99 chunk with an unknown `p` leaves the id pending.
+- m9 `progress=+40` is accepted.
+- m11 small polish in `osc.rs`, `program_status.rs`, `notify.rs`.
+- Task 2: conformance garbage lacks `Foreground(Some)` and large payloads; the id round-trip doc overstates (cannot fail by construction); duplicate detection sees only kept entries; `ChattyMonitor` inline path.
+- m12 no caps on `AgentView.name/title/session_id`, `ConsentView.agent_name`, `WorkspaceView.terminals.len()` (`MAX_FRAME` bounds the total).
+- m13 no golden pins for `ActivityOutput` (12, 31), `ConsentRequest`, `MarkSeen`.
+- m14 `proc_identity` reads comm, cmdline and stat separately (pid reuse could mix).
+- m15 user docs for `[status]` and `[activity_panel]` (no settings reference exists under `docs/user`).
+- m16 `publish_visibility` drops `apply()`'s changed flag (a timer fired inside Visible for another workspace waits for the next refresh).
+- m17 no tests for visible-to-hidden (tab switch or detach gives NewOutput) or "shown elsewhere".
+- m20 `router.rs` grew 668 to 726 lines.
+- m21 the global hook command appends `'jetty-server hook'` as `$0` (recorded in ADR-0018).
+- m22 a fresh `claude` start lists up to 1024 project dirs before falling back.
+- m23 re-following the same `claude` pid resets the pidfile edge trigger; keep the last followed pid across unfollow.
+- m24 a monitor restart on detection change emits `ActivityReset`.
+- m25 atomic rename keeps the file mode, not the owner.
+- m26 settings restore after a failed verify can clobber another writer or print a false "restored".
+- m27 `read_settings` checks metadata then opens blocking: a FIFO swap hangs the host thread (use `O_NONBLOCK` plus fstat).
+- m28 directory listing collects all names before the cap.
+- m29 no FIFO test.
+- m30 `not_now` has no observable effect beyond the pending ask.
+- m31 a failed `Never` save is only logged; show a notice.
+- m32 a hook-socket bind failure disables all agent features; retry with no hook socket.
+- m33 the capped-read pattern appears three times; one helper.
+- m34 read-only (0444) settings file behaviour unstated and untested.
+- m35 `current_exe` "(deleted)" after an upgrade: refuse to offer or write.
+- m36 a hook client panic prints to stderr; install a silent panic hook.
+- m37 host test "served within 2 s" may flake under load.
+- m38 an agent session is lost if the agent ends before the tab closes (`Ended` clears detected); v2 resume wants the last session.
+- m39 the bad `Launch.agent` debug log omits the id.
+- m41 no server test with a spec cwd different from the record cwd.
+- m42 `MAX_PROFILE_NAME` (256, persist) is hardcoded; pin it against `MAX_TITLE` in a `jetty-server` test.
+- m43 the status marker widens a tab by 14 pt (layout shift; owner call).
+- m44 selected activity output is selectable but not copyable (egui copy is disabled by the app).
+- m45 `AtlasState` reads `text_options` from the `Ui`, not the global style.
+- Task 11: exactly-one `Resize` per panel toggle is reasoned, not tested.

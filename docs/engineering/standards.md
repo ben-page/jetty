@@ -51,7 +51,7 @@ crates/
   config/      # settings schema (TOML), profiles, keybinding types, validation
   term/        # alacritty_terminal wrapper, OSC interception (7, 133/633, 7501, 9/99/777)
   pty/         # PTY spawning/IO behind a trait (portable-pty)
-  agents/      # AgentAdapter impls: osc7501 generic, claude_code
+  agents/      # AgentAdapter impls: osc7501 generic, claude_code, and the agent host thread
   context/     # ContextProvider impls: git
   persist/     # SessionStore and ClientStateStore impls: session records, recently closed, layout, client state (on disk)
   server/      # server orchestration (lib): event loop, client registry, flow control
@@ -100,6 +100,7 @@ A new crate needs a reason that its neighbors can't absorb. Prefer a module insi
 - PTY input is written on its own thread, never on the thread that drains PTY output (deadlock found in the v0 spike).
 - Cross-thread communication uses channels (`crossbeam-channel`), not shared mutable state. Where shared state is unavoidable, keep it behind one owner type with a narrow API.
 - Agent, context and plugin work runs off the hot path. It reaches the server event loop as messages, and has time limits.
+- The PTY reader's only agent-related work is one relaxed atomic increment per batch (the output-activity counter).
 - No async runtime: the server uses threads and channels (ADR-0011, provisional number).
 
 ### 1.5 Security of the local server
