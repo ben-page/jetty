@@ -379,7 +379,177 @@ Each push allocates a frame (`jetty_protocol::write_msg` builds a new `Vec`) and
 ## Results
 
 ### Results: baseline (headless)
-_Task 1._
+Measured on `plan/v1-performance` rebased onto main ac14aa3 (fixes and shell-integration plans landed), release build, headless (`jetty-drainbench`, in-process server, 103x28, 10,000 scrollback). Raw logs: `target/profile/` (profiles) and the session scratchpad (`headless.log`, `threadstats.log`); neither is in the repo.
+
+**Environment** (`env_report`; `preflight` passed, load 0.74 at start)
+
+| governor | load average (1/5/15 min) | kernel | cpu | session |
+|---|---|---|---|---|
+| performance | 0.74 1.91 1.77 | 7.3.7-2-cachyos | AMD RYZEN AI MAX+ PRO 395 w/ Radeon 8060S | wayland / KDE |
+
+`sqlservr` used about 30% of one core in the background throughout (also `plasma-systemmonitor` ~19%, `typesense-server` ~7% at the last check). `perf_event_paranoid` is 2: flat user-space profiles only. The 15-minute load average was still elevated by the preceding build.
+
+**Medians** (`A=target/release/jetty-drainbench ROUNDS=5 MAX_SECS=3 scripts/bench-headless.sh`; `cat` is the drain time of the 100 MB file in ms, n = rounds; vtebench cases are per-sample ms, n = samples over 5 rounds)
+
+| case | median ms | min | max | n |
+|---|---:|---:|---:|---:|
+| cat | 848.8 | 830.0 | 868.5 | 5 |
+| cursor_motion | 5.0 | 4.0 | 7.0 | 2821 |
+| dense_cells | 8.0 | 7.0 | 10.0 | 1846 |
+| light_cells | 5.0 | 4.0 | 9.0 | 2752 |
+| medium_cells | 6.0 | 5.0 | 10.0 | 2420 |
+| scrolling | 151.0 | 135.0 | 158.0 | 85 |
+| scrolling_bottom_region | 151.0 | 141.0 | 160.0 | 101 |
+| scrolling_bottom_small_region | 150.0 | 144.0 | 158.0 | 101 |
+| scrolling_fullscreen | 6.0 | 5.0 | 9.0 | 429 |
+| scrolling_top_region | 150.0 | 140.0 | 161.0 | 102 |
+| scrolling_top_small_region | 149.0 | 138.0 | 159.0 | 104 |
+| sync_medium_cells | 6.0 | 5.0 | 8.0 | 2371 |
+| unicode | 4.0 | 4.0 | 6.0 | 3090 |
+
+vtebench samples are whole milliseconds (the `.dat` resolution), so the sub-10 ms cases are coarse. The separate `--runs 5 --thread-stats` run of `cat` gave drain median 773.9 ms (min 754.8, max 843.3, n=5), 75 ms under the 848.8 ms above; the two were separate invocations (one run per process in the script, five in one process here).
+
+**Per-thread CPU and switches, `cat`** (`jetty-drainbench --runs 5 --thread-stats --grid 103x28 $DATA`; cpu_ms from `/proc/self/task/<tid>/schedstat`; `vcsw`/`nvcsw` voluntary/involuntary context switches; runs 1-5)
+
+| thread | cpu_ms (runs 1-5) | vcsw (runs 1-5) | nvcsw (runs 1-5) |
+|---|---|---|---|
+| jetty-pty-read- | 831.6, 838.7, 750.6, 769.2, 769.0 | 50, 51, 51, 57, 53 | 70, 18, 10, 27, 17 |
+| jetty-session-1 | 2.6, 2.6, 2.6, 2.5, 2.6 | 243, 246, 234, 237, 240 | 2, 3, 2, 5, 3 |
+| drainbench-clie (client) | 1.0, 0.8, 0.7, 0.8, 0.8 | 61, 80, 65, 60, 69 | 0, 0, 0, 2, 3 |
+| jetty-client-re | 0.3, 0.4, 0.3, 0.3, 0.4 | 99, 94, 84, 93, 88 | 0, 1, 0, 1, 1 |
+| jetty-drainbenc (main) | 2.0, 4.5, 2.9, 0.9, 0.8 | 165, 165, 149, 154, 154 | 2, 0, 2, 1, 0 |
+| jetty-router | 0.1, 0.0, 0.0, 0.1, 0.1 | 2 | 0 |
+| jetty-pty-write | 0.0 | 1 | 0 |
+
+Drain ms per run: 836.6, 843.3, 754.8, 773.9, 773.0. The reader thread carries 99% of the CPU; the session thread (damage, snapshot, encode) costs 2.6 ms for the whole 100 MB.
+
+**Per-thread `cycles:u` and `instructions:u`** (`perf stat -e cycles:u,instructions:u --per-thread -p <pid>` over the profile runs: `cat` = three passes of the file; vtebench cases = `MAX_SECS=10`). "CPU ms" is schedstat from the same run. Reader = `jetty-pty-read-`.
+
+| case | thread | cycles:u (M) | instructions:u (M) | IPC | CPU ms |
+|---|---|---:|---:|---:|---:|
+| cat x3 | reader | 10,581.8 | 37,024.7 | 3.50 | 2553.9 |
+| cat x3 | session | 44.2 | 109.1 | 2.47 | 20.2 |
+| cat x3 | client | 10.0 | 9.6 | 0.96 | 6.1 |
+| cat x3 | client-re | 2.4 | 0.1 | - | 3.4 |
+| scrolling | reader | 10,527.5 | 31,177.4 | 2.96 | 7920.3 |
+| scrolling | session | 139.8 | 416.7 | 2.98 | 50.3 |
+| scrolling | client | 15.2 | 17.7 | 1.17 | 9.0 |
+| scrolling | client-re | 3.6 | 0.5 | - | 5.4 |
+| scrolling_fullscreen | reader | 18,109.9 | 62,190.0 | 3.43 | 8231.7 |
+| scrolling_fullscreen | session | 126.8 | 397.3 | 3.13 | 50.3 |
+| scrolling_fullscreen | client | 19.8 | 17.2 | 0.87 | 11.6 |
+| scrolling_fullscreen | client-re | 4.4 | 0.5 | - | 6.5 |
+| dense_cells | reader | 35,502.9 | 176,557.9 | 4.97 | 9934.8 |
+| dense_cells | session | 383.5 | 1,354.4 | 3.53 | 103.1 |
+| dense_cells | client | 373.3 | 1,112.4 | 2.98 | 93.4 |
+| dense_cells | client-re | 2.9 | 0.5 | - | 5.2 |
+
+`jetty-router` is about 2 M cycles and 0.2 M instructions in every case.
+
+Switches (vcsw / nvcsw), reader thread: cat x3 159 / 83; scrolling **1,290,602** / 404; scrolling_fullscreen 978,660 / 334; dense_cells 2,613 / 422. Session thread vcsw / nvcsw: cat x3 736 / 13; scrolling 6,226 / 102; scrolling_fullscreen 5,610 / 109; dense_cells 4,057 / 79.
+
+**Kernel time method.** At paranoid 2 kernel time is invisible to perf, so per thread: user_ms = `cycles:u` / 5.1875 GHz (`cpuinfo_max_freq`, governor performance; an estimate, the real clock may be lower, which would make user time larger and kernel time smaller), kernel_ms = schedstat CPU ms - user_ms. Reader thread:
+
+| case | CPU ms | est. user ms | est. kernel ms | kernel share |
+|---|---:|---:|---:|---:|
+| cat x3 | 2553.9 | 2039.8 | 514 | 20% |
+| scrolling | 7920.3 | 2029.4 | 5891 | 74% |
+| scrolling_fullscreen | 8231.7 | 3491.0 | 4741 | 58% |
+| dense_cells | 9934.8 | 6843.8 | 3091 | 31% |
+
+scrolling is dominated by kernel time on the reader thread, with 1.29 M voluntary switches in 10 s: vtebench writes tiny chunks and the reader wakes once per chunk. Part of the 15% `[k] 0000000000000000` samples in the scrolling profile are the user-visible edge of that.
+
+**Profiles: top 15 symbols of the reader thread** (flat, `perf report --stdio --sort comm,dso,sym`, `-F 2999 -m 16`; shares are of all samples of the run, user-side only; the reader is 98%+ of them). Classes: P = alacritty parse (`vte` / `alacritty_terminal`), W = jetty wrapper (`jetty_term`, `jetty_pty`), D = damage and wake (`jetty_server::damage`, `crossbeam`, futex), L = libc / syscalls / vdso (user side), S = session snapshot and encode, K = unattributed kernel samples (`[k] 0000000000000000`), O = other std.
+
+`cat` (7,740 samples)
+
+| % | class | symbol |
+|---:|:-:|---|
+| 41.86 | P | `Term<Listener> as Handler>::input` |
+| 19.91 | P | `Row<Cell>::reset::<Color>` |
+| 14.90 | W | `jetty_term::term::TermState::feed` |
+| 5.67 | P | `vte::ansi::attrs_from_sgr_parameters` |
+| 3.55 | P | `Term as Handler>::terminal_attribute` |
+| 3.37 | O | `core::str::converts::from_utf8` |
+| 2.56 | P | `Term::scroll_up_relative` |
+| 2.42 | P | `vte::params::ParamsIter::next` |
+| 2.01 | P | `vte::Parser<1024>::action_csi_dispatch` |
+| 1.19 | O | `memchr_raw::find_avx2` (OSC scan) |
+| 0.60 | P | `Cell::set_underline_color` |
+| 0.53 | P | `Grid::scroll_up` |
+| 0.39 | P | `Performer as Perform>::execute` |
+| 0.16 | W | `LineTracker::update` |
+| 0.16 | K | `[k] 0000000000000000` |
+
+By class: P 79.6%, W 15.1% (feed + LineTracker; feed likely inlines part of the vte state machine, see note), O 4.6%, L 0.1%, K 0.2%, D under 0.1%. Session-1 (all under 0.12%): `RawRow::fill` 0.11, `RowBuilder::push_cell` 0.07, `crossbeam_channel::select::run_select` 0.02, `encode_rows` 0.01, `ServerMsg::serialize` 0.01. Client threads: postcard deserialize 0.03.
+
+`scrolling` (MAX_SECS=10)
+
+| % | class | symbol |
+|---:|:-:|---|
+| 21.39 | P | `Term::scroll_up_relative` |
+| 15.07 | K | `[k] 0000000000000000` |
+| 12.25 | W | `TermState::feed` |
+| 8.23 | L | `__vdso_clock_gettime` |
+| 7.89 | W | `LineTracker::update` |
+| 4.56 | P | `Row::reset::<Color>` |
+| 4.55 | P | `Term as Handler>::input` |
+| 4.12 | W | `jetty_pty::feed::Feeder::batch` |
+| 3.35 | P | `Performer as Perform>::execute` |
+| 2.22 | P | `Grid::scroll_up` |
+| 1.85 | P | `Vec<Row>::resize_with` (grid storage) |
+| 1.81 | O | `from_utf8` |
+| 1.54 | L | `Timespec::sub_timespec` |
+| 1.18 | L | libc `0xbc774` |
+| 1.01 | O | `memchr_raw::find_avx2` |
+
+By class: P 37.9%, W 24.3%, L 10.9% (clock reads, likely `Instant::now` per read in the feed loop; no call graph at paranoid 2, so not proved), K 15.1%, D under 0.1%. Session-1: `RawRow::fill` 0.42, `RowBuilder::finish` 0.18, `push_cell` 0.13, `park_timeout` 0.08, `take_damage` 0.03.
+
+`scrolling_fullscreen` (MAX_SECS=10)
+
+| % | class | symbol |
+|---:|:-:|---|
+| 39.87 | P | `Term as Handler>::input` |
+| 11.98 | P | `Term::scroll_up_relative` |
+| 9.55 | W | `TermState::feed` |
+| 6.33 | K | `[k] 0000000000000000` |
+| 4.66 | P | `Vec<Row>::resize_with` (grid storage) |
+| 3.63 | L | `__vdso_clock_gettime` |
+| 3.55 | W | `LineTracker::update` |
+| 2.75 | L | libc `0xbc774` |
+| 2.58 | P | `Row::reset::<Color>` |
+| 1.95 | L | libc `0xbe119` |
+| 1.62 | W | `Feeder::batch` |
+| 1.31 | P | `Grid::scroll_up` |
+| 1.24 | P | `Performer as Perform>::execute` |
+| 1.15 | P | `drop_glue::<Row<Cell>>` |
+| 0.89 | O | `from_utf8` |
+
+By class: P 62.8%, W 14.7%, L 8.3%, K 6.3%, D under 0.1%. Session-1: `RawRow::fill` 0.20, `Channel<()>::start_recv` 0.09, `push_cell` 0.08, `Channel<Control>::start_recv` 0.04, `finish` 0.03.
+
+`dense_cells` (MAX_SECS=10)
+
+| % | class | symbol |
+|---:|:-:|---|
+| 47.84 | W | `TermState::feed` |
+| 21.14 | P | `Term as Handler>::terminal_attribute` |
+| 10.50 | P | `vte::params::ParamsIter::next` |
+| 6.02 | P | `Term as Handler>::input` |
+| 3.36 | P | `vte::ansi::attrs_from_sgr_parameters` |
+| 1.98 | P | `Parser<1024>::action_csi_dispatch` |
+| 1.77 | P | `vte::ansi::parse_sgr_color` |
+| 1.72 | O | `from_utf8` |
+| 1.34 | P | `Map<ParamsIter, attrs_from_sgr_parameters>` |
+| 0.97 | O | `memchr_raw::find_avx2` |
+| 0.33 | O | `memchr packedpair::Finder::find_impl` |
+| 0.25 | P | `Map<ParamsIter, attrs_from_sgr_parameters>` (2nd instance) |
+| 0.22 | K | `[k] 0000000000000000` |
+| 0.12 | L | `__vdso_clock_gettime` |
+| 0.10 | L | `Timespec::sub_timespec` |
+
+By class: W 47.8% (feed), P 46.4%, O 3.0%, K 0.2%, L 0.2%, D 0%. Session-1 (all under 0.15%, mostly unsymbolised libc addresses): `RawRow::fill` 0.05, `Run::serialize` 0.05, `String::clone` 0.05, `RowBuilder::push_cell` 0.02. Client: `Run::deserialize` 0.21, `Color` seq 0.08.
+
+Notes. (1) `TermState::feed` self time (14.9% / 12.3% / 9.6% / 47.8%) very likely includes inlined `vte` parser code, so it is an upper bound on the wrapper; the criterion `term_state` / `bare` ratio below is the clean wrapper figure. (2) The `[k] 0000000000000000` samples are kernel-side samples the paranoid-2 recorder could not resolve. (3) Damage and wake (`jetty_server::damage`, `crossbeam`, futex) never exceeds 0.1% of any run; session, client and router threads together are under 2% of the reader's CPU in every case.
 
 ### Results: criterion baselines
 _Task 2._
@@ -398,3 +568,7 @@ _Task 12._
 
 ## Rulings ledger
 _Deviations from this plan, with the reason and the cost if wrong._
+- Task 0: base main ac14aa3 contains the fixes plan (ADR-0015) and the shell-integration plan (ADR-0016); `crates/jetty-protocol/src/lib.rs:37 pub const PROTO_VERSION: u32 = 5;` — this plan keeps 5. Task 12's ADR takes the next free number (0017 at this writing).
+- Baselines (Tasks 1, 2, 4) were measured after rebasing onto main with the shell-integration plan landed, not before it: Tasks 5-10 compare against this tree, and its OSC 133 scan is on the parse path — cost if wrong: none; a pre-shell-integration figure is in no comparison.
+- Task 2: the dense_cells payload is the vtebench script's verbatim, including its background index reaching 355 (outside 256 colours): the bench feeds the parser what vtebench sends — cost if wrong: none for ratios.
+- Task 1: bench-headless.sh prints per-case min/max sample ranges; Task 5's acceptance rule ("A and B sample ranges not overlapping") reads them.
