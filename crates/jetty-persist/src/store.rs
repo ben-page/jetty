@@ -5,8 +5,9 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
-use crate::atomic::{io_err, quarantine, write_atomic};
+use crate::atomic::{io_err, quarantine, remove_stale_temps, write_atomic};
 
 /// Stores Recently closed records in `<dir>/recently-closed.json`.
 pub struct JsonSessionStore {
@@ -73,6 +74,7 @@ impl From<RecordDto> for SessionRecord {
 
 impl SessionStore for JsonSessionStore {
     fn load(&self) -> Result<Vec<SessionRecord>, StoreError> {
+        remove_stale_temps(&self.path, SystemTime::now());
         let bytes = match fs::read(&self.path) {
             Ok(b) => b,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -236,5 +238,18 @@ mod tests {
         .unwrap();
         assert_eq!(v["version"], 1);
         assert_eq!(v["items"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn load_removes_stale_temp_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = JsonSessionStore::new(dir.path());
+        let stale = store.path.with_file_name("recently-closed.json.1.0.tmp");
+        let file = fs::File::create(&stale).unwrap();
+        file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600))
+            .unwrap();
+        drop(file);
+        store.load().unwrap();
+        assert!(!stale.exists());
     }
 }

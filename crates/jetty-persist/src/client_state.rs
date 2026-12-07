@@ -1,11 +1,12 @@
 //! The JSON-backed [`ClientStateStore`].
 
-use crate::atomic::{io_err, quarantine, write_atomic};
+use crate::atomic::{io_err, quarantine, remove_stale_temps, write_atomic};
 use jetty_core::{ClientState, ClientStateStore, StoreError};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 const FILE_NAME: &str = "client-state.json";
 const VERSION: u32 = 1;
@@ -33,6 +34,7 @@ struct FileDto {
 
 impl ClientStateStore for JsonClientStateStore {
     fn load(&self) -> Result<ClientState, StoreError> {
+        remove_stale_temps(&self.path, SystemTime::now());
         let bytes = match fs::read(&self.path) {
             Ok(b) => b,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(ClientState::default()),
@@ -118,5 +120,18 @@ mod tests {
         .unwrap();
         let store = JsonClientStateStore::new(dir.path());
         assert!((store.load().unwrap().scratch_height - 0.90).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn load_removes_stale_temp_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = JsonClientStateStore::new(dir.path());
+        let stale = store.path.with_file_name("client-state.json.1.0.tmp");
+        let file = fs::File::create(&stale).unwrap();
+        file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600))
+            .unwrap();
+        drop(file);
+        store.load().unwrap();
+        assert!(!stale.exists());
     }
 }
