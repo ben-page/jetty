@@ -87,9 +87,14 @@ fn serve() -> anyhow::Result<()> {
     init_tracing();
     // Installed before the socket exists, so any client that can reach this
     // server can rely on SIGTERM being a graceful quit. The handler only
-    // sends: the router ends everything on its own thread.
+    // sends: the router ends everything on its own thread. A second signal
+    // exits at once, so a wedged router cannot make the server unstoppable.
     let (shutdown_tx, shutdown) = crossbeam_channel::bounded(1);
+    let signals = std::sync::atomic::AtomicUsize::new(0);
     if let Err(e) = ctrlc::set_handler(move || {
+        if signals.fetch_add(1, std::sync::atomic::Ordering::AcqRel) > 0 {
+            std::process::exit(130);
+        }
         let _ = shutdown_tx.try_send(());
     }) {
         tracing::warn!(error = %e, "SIGTERM will end the server without recording sessions");
