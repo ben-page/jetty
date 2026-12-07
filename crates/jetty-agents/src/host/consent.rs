@@ -13,12 +13,14 @@ use jetty_core::ports::{ConsentState, ConsentStore};
 use crate::files::MAX_READ;
 use crate::service::AgentEvent;
 
-/// The user's consent answers: stored (`Added`, `Never`) and for this run ("not now", asked).
+/// The user's consent answers: stored (`Added`, `Never`) and for this run ("not now", asked,
+/// and the questions not yet answered).
 pub(super) struct Consent {
     store: Box<dyn ConsentStore + Send>,
     stored: Vec<(AdapterId, ConsentState)>,
     not_now: HashSet<AdapterId>,
     asked: HashSet<AdapterId>,
+    pending: HashSet<AdapterId>,
 }
 
 impl Consent {
@@ -32,6 +34,7 @@ impl Consent {
             stored,
             not_now: HashSet::new(),
             asked: HashSet::new(),
+            pending: HashSet::new(),
         }
     }
 
@@ -44,6 +47,12 @@ impl Consent {
             .iter()
             .any(|(a, s)| a == id && *s == ConsentState::Never);
         !never && !self.not_now.contains(id) && !self.asked.contains(id)
+    }
+
+    /// An answer about `id` arrived: true when a question about it was asked in this run and not
+    /// yet answered (it is answered now). Only such an answer may add the integration.
+    pub(super) fn answer(&mut self, id: &AdapterId) -> bool {
+        self.pending.remove(id)
     }
 
     pub(super) fn remember(&mut self, id: &AdapterId, state: ConsentState) {
@@ -90,6 +99,7 @@ impl Consent {
             return None;
         }
         self.asked.insert(id.clone());
+        self.pending.insert(id.clone());
         Some(AgentEvent::ConsentNeeded {
             terminal,
             adapter: id,

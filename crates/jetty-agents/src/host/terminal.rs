@@ -38,6 +38,9 @@ pub(super) struct Agent {
 pub(super) struct Terminal {
     pub(super) cwd: Option<String>,
     pub(super) profile_adapter: Option<AdapterId>,
+    /// The foreground pid the server last reported.
+    pub(super) foreground_pid: Option<u32>,
+    /// That process's identity when last looked up.
     pub(super) foreground: Option<ForegroundProcess>,
     pub(super) status_app: Option<String>,
     pub(super) agent: Option<Agent>,

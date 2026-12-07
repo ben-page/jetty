@@ -62,17 +62,30 @@ impl ConsentStore for MemStore {
     }
 }
 
-struct FakeProcs(HashMap<u32, ForegroundProcess>);
+/// The foreground processes the host sees; a test may rename one (an `exec`).
+#[derive(Clone)]
+struct FakeProcs(Arc<Mutex<HashMap<u32, ForegroundProcess>>>);
 
 impl ProcessLookup for FakeProcs {
     fn foreground(&self, pid: u32) -> Option<ForegroundProcess> {
-        self.0.get(&pid).cloned()
+        self.0.lock().unwrap().get(&pid).cloned()
+    }
+}
+
+impl FakeProcs {
+    /// The test's own pid now runs `name`, as after an `exec` (same pid and start time).
+    fn exec(&self, name: &str) {
+        let pid = std::process::id();
+        let mut map = self.0.lock().unwrap();
+        let p = map.get_mut(&pid).unwrap();
+        p.name = name.into();
+        p.argv = vec![name.into()];
     }
 }
 
 fn procs(name: &str) -> FakeProcs {
     let pid = std::process::id();
-    FakeProcs(HashMap::from([(
+    FakeProcs(Arc::new(Mutex::new(HashMap::from([(
         pid,
         ForegroundProcess {
             pid,
@@ -80,7 +93,7 @@ fn procs(name: &str) -> FakeProcs {
             argv: vec![name.into()],
             start_ticks: 1,
         },
-    )]))
+    )]))))
 }
 
 /// A Claude config folder: `sessions/<pid>.json` names session `s-1` in `/w/p`, whose transcript
@@ -168,6 +181,15 @@ impl Host {
         self.send(AgentCmd::Foreground {
             terminal: t(n),
             pid: Some(std::process::id()),
+        });
+    }
+
+    /// Starts terminal `n` with claude in the foreground and waits for the consent question
+    /// about Claude Code's global integration: an `Add` is honoured only while one is pending.
+    fn ask_consent(&self, n: u64) {
+        self.claude_in(n);
+        self.expect("ConsentNeeded", |e| {
+            matches!(e, AgentEvent::ConsentNeeded { .. })
         });
     }
 
@@ -361,6 +383,36 @@ fn spoofed_app_without_local_process_reads_nothing() {
     );
 }
 
+/// R22: a profile's command is `exec`ed by the login shell, so the foreground pid never changes
+/// while the process goes from `sh` to `claude`. The host looks the identity up again on ticks
+/// until the profile's monitor sees its agent, which then follows it: its pidfile names the
+/// session.
+#[test]
+fn profile_monitor_follows_its_agent_after_exec() {
+    let fx = fixture();
+    let p = procs("sh");
+    let h = fx.start(&MemStore::default(), None, p.clone());
+    h.send(AgentCmd::TerminalStarted {
+        terminal: t(1),
+        cwd: Some("/w/p".into()),
+        profile_adapter: Some(AdapterId::claude_code()),
+    });
+    h.send(AgentCmd::Foreground {
+        terminal: t(1),
+        pid: Some(std::process::id()),
+    });
+    h.expect("Detected", |e| matches!(e, AgentEvent::Detected { .. }));
+    let before = h.collect_for(Duration::from_millis(500));
+    assert!(
+        !before
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Session { .. })),
+        "the login shell is no claude: {before:?}"
+    );
+    p.exec("claude");
+    h.expect("Session s-1", |e| session(e, "s-1"));
+}
+
 #[test]
 fn consent_needed_once_and_never_persists() {
     let fx = fixture();
@@ -464,6 +516,34 @@ fn added_but_missing_integration_asks_again() {
     );
 }
 
+/// An `Add` with no question pending (none asked in this run, or already answered) writes
+/// nothing: only an answer to the dialog may change the user's settings.
+#[test]
+fn consent_add_needs_a_pending_question() {
+    let fx = fixture();
+    let store = MemStore::default();
+    let mut h = fx.start(&store, None, procs("claude"));
+    let add = AgentCmd::Consent {
+        adapter: AdapterId::claude_code(),
+        choice: ConsentChoiceCore::Add,
+    };
+    h.send(add.clone());
+    let seen = h.barrier();
+    assert!(seen.is_empty(), "{seen:?}");
+    assert!(!fx.settings().exists(), "no question was asked");
+    assert_eq!(store.items(), Vec::new());
+
+    h.ask_consent(1);
+    h.send(AgentCmd::Consent {
+        adapter: AdapterId::claude_code(),
+        choice: ConsentChoiceCore::NotNow,
+    });
+    h.send(add);
+    h.barrier();
+    assert!(!fx.settings().exists(), "the question was answered Not now");
+    assert_eq!(store.items(), Vec::new());
+}
+
 #[test]
 fn settings_write_backs_up_and_is_idempotent() {
     let fx = fixture();
@@ -475,6 +555,7 @@ fn settings_write_backs_up_and_is_idempotent() {
         adapter: AdapterId::claude_code(),
         choice: ConsentChoiceCore::Add,
     };
+    h.ask_consent(1);
     h.send(add.clone());
     let seen = h.barrier();
     assert!(seen.is_empty(), "{seen:?}");
@@ -490,7 +571,7 @@ fn settings_write_backs_up_and_is_idempotent() {
         vec![(AdapterId::claude_code(), ConsentState::Added)]
     );
 
-    // A second Add changes nothing and backs up nothing.
+    // A second Add (no question pending) changes nothing and backs up nothing.
     h.send(add);
     let seen = h.barrier();
     assert!(seen.is_empty(), "{seen:?}");
@@ -511,6 +592,7 @@ fn settings_write_creates_a_missing_file() {
     let fx = fixture();
     let store = MemStore::default();
     let mut h = fx.start(&store, None, procs("claude"));
+    h.ask_consent(1);
     h.send(AgentCmd::Consent {
         adapter: AdapterId::claude_code(),
         choice: ConsentChoiceCore::Add,
@@ -536,6 +618,7 @@ fn settings_write_keeps_symlink_and_mode() {
     std::os::unix::fs::symlink(&target, fx.settings()).unwrap();
 
     let mut h = fx.start(&MemStore::default(), None, procs("claude"));
+    h.ask_consent(1);
     h.send(AgentCmd::Consent {
         adapter: AdapterId::claude_code(),
         choice: ConsentChoiceCore::Add,
@@ -562,6 +645,7 @@ fn settings_write_refuses_invalid_json() {
     let original = b"{ \"hooks\": not json";
     fs::write(fx.settings(), original).unwrap();
     let mut h = fx.start(&store, None, procs("claude"));
+    h.ask_consent(1);
     h.send(AgentCmd::Consent {
         adapter: AdapterId::claude_code(),
         choice: ConsentChoiceCore::Add,
@@ -588,6 +672,7 @@ fn settings_write_failure_leaves_original() {
     fs::write(fx.settings(), original).unwrap();
     fs::set_permissions(&fx.config, fs::Permissions::from_mode(0o555)).unwrap();
     let mut h = fx.start(&store, None, procs("claude"));
+    h.ask_consent(1);
     h.send(AgentCmd::Consent {
         adapter: AdapterId::claude_code(),
         choice: ConsentChoiceCore::Add,

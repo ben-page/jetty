@@ -237,6 +237,7 @@ impl HostThread {
             AgentCmd::Foreground { terminal, pid } => {
                 let foreground = pid.and_then(|p| self.processes.foreground(p));
                 if let Some(t) = self.terminals.get_mut(&terminal) {
+                    t.foreground_pid = pid;
                     t.foreground = foreground;
                     self.detect(terminal, true);
                 }
@@ -335,7 +336,14 @@ impl HostThread {
         }
     }
 
+    /// The user's answer to the consent question about `id`. `Add` is honoured only as the
+    /// answer to a question asked in this run and not yet answered; "Not now" and "Never" only
+    /// ever ask less, so they count either way.
     fn on_consent(&mut self, id: &AdapterId, choice: ConsentChoiceCore) {
+        if !self.consent.answer(id) && choice == ConsentChoiceCore::Add {
+            tracing::warn!(adapter = %id, "Add with no consent question pending ignored");
+            return;
+        }
         match choice {
             ConsentChoiceCore::NotNow => self.consent.not_now(id),
             ConsentChoiceCore::Never => self.consent.remember(id, ConsentState::Never),
@@ -391,7 +399,47 @@ impl HostThread {
         }
     }
 
+    /// Whether `t`'s monitor was started for its profile and its foreground process is not yet
+    /// one its adapter would detect by itself: the login shell before it `exec`s the profile's
+    /// command, which keeps the pid, so the server reports no change (R22).
+    fn awaits_agent_process(&self, t: &Terminal) -> bool {
+        let Some(agent) = t.agent.as_ref() else {
+            return false;
+        };
+        if agent.detection != Detection::ByProfile || t.foreground_pid.is_none() {
+            return false;
+        }
+        let cx = DetectContext {
+            profile_adapter: None,
+            foreground: t.foreground.clone(),
+            status_app: None,
+        };
+        let a = &self.adapters[agent.adapter];
+        guarded("detect", || a.detect(&cx)) != Some(Detection::ByProcess)
+    }
+
+    /// Looks up again the foreground identity of every terminal awaiting its profile's agent
+    /// process; a changed one goes to its monitor.
+    fn refresh_foregrounds(&mut self) {
+        let waiting: Vec<(TerminalId, u32)> = self
+            .terminals
+            .iter()
+            .filter(|(_, t)| self.awaits_agent_process(t))
+            .filter_map(|(id, t)| Some((*id, t.foreground_pid?)))
+            .collect();
+        for (terminal, pid) in waiting {
+            let now = self.processes.foreground(pid);
+            if let Some(t) = self.terminals.get_mut(&terminal)
+                && t.foreground != now
+            {
+                t.foreground = now;
+                self.detect(terminal, true);
+            }
+        }
+    }
+
     fn tick(&mut self) {
+        self.refresh_foregrounds();
         for (&terminal, t) in &mut self.terminals {
             if t.agent.is_some() {
                 drive(
