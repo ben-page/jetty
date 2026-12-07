@@ -9,7 +9,9 @@ use std::thread;
 use std::time::Instant;
 
 use crossbeam_channel::Receiver;
-use jetty_protocol::{AttachTo, ClientMsg, LayoutNode, ServerMsg, TerminalId, WorkspaceView};
+use jetty_protocol::{
+    AttachTo, ClientMsg, LaunchSpec, LayoutNode, ServerMsg, TerminalId, WorkspaceView,
+};
 
 use super::{ClientApp, CopyTarget, DEFAULT_HZ, Link, StartServer};
 use crate::conn::{Connection, STOP_GRACE, SocketTransport, UiError, connect_or_start_server};
@@ -39,7 +41,12 @@ impl ClientApp {
     /// Starts the server if needed and connects again, forgetting the old
     /// session's state.
     pub(super) fn restart(&mut self) {
-        let rx = spawn_connect(&self.start_server, AttachTo::Default, &self.ctx);
+        let rx = spawn_connect(
+            &self.start_server,
+            AttachTo::Default,
+            self.profiles.default_launch(&self.settings),
+            &self.ctx,
+        );
         self.reset(rx);
     }
 
@@ -54,7 +61,8 @@ impl ClientApp {
             self.link = link;
             return;
         };
-        let rx = spawn_restart(conn, &self.start_server, &self.ctx);
+        let launch = self.profiles.default_launch(&self.settings);
+        let rx = spawn_restart(conn, &self.start_server, launch, &self.ctx);
         self.reset(rx);
     }
 
@@ -216,10 +224,12 @@ impl ClientApp {
     }
 }
 
-/// Connects (starting the server if needed) on a background thread.
+/// Connects (starting the server if needed) on a background thread;
+/// `launch` starts a workspace the attach creates.
 pub(super) fn spawn_connect(
     start: &StartServer,
     attach: AttachTo,
+    launch: Option<LaunchSpec>,
     ctx: &egui::Context,
 ) -> Receiver<Result<Connection<SocketTransport>, UiError>> {
     let (tx, rx) = crossbeam_channel::bounded(1);
@@ -231,6 +241,7 @@ pub(super) fn spawn_connect(
             let r = connect_or_start_server(
                 || start(),
                 attach,
+                launch,
                 Box::new(move || wake.request_repaint()),
             );
             let _ = tx.send(r);
@@ -244,10 +255,11 @@ pub(super) fn spawn_connect(
 }
 
 /// Stops the server `conn` reached, then connects (starting this version's
-/// server) on a background thread.
+/// server) on a background thread; `launch` as for [`spawn_connect`].
 fn spawn_restart(
     conn: Connection<SocketTransport>,
     start: &StartServer,
+    launch: Option<LaunchSpec>,
     ctx: &egui::Context,
 ) -> Receiver<Result<Connection<SocketTransport>, UiError>> {
     let (tx, rx) = crossbeam_channel::bounded(1);
@@ -264,6 +276,7 @@ fn spawn_restart(
                     connect_or_start_server(
                         || start(),
                         AttachTo::Default,
+                        launch,
                         Box::new(move || wake.request_repaint()),
                     )
                 }

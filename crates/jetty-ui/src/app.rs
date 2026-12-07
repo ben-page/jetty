@@ -50,7 +50,8 @@ use egui::Event;
 use jetty_config::{Action, Chord, ConfigError, Settings, TabStyle, Watcher};
 use jetty_core::{ClientState, ClientStateStore};
 use jetty_protocol::{
-    AttachTo, ClientMsg, ServerMsg, SessionView, TabId, TerminalId, WorkspaceId, WorkspaceView,
+    AttachTo, ClientMsg, LaunchSpec, ServerMsg, SessionId, SessionView, TabId, TerminalId,
+    WorkspaceId, WorkspaceView,
 };
 use jetty_render::pipeline::{RenderResources, RenderShared};
 
@@ -58,6 +59,7 @@ use crate::conn::{ConnState, Connection, SocketTransport, UiError};
 use crate::input_router::{ClickCounter, KeyRouter, WheelAccum};
 use crate::palette::{Palette, PaletteSource};
 use crate::panes::{RatioOverrides, Separator};
+use crate::profiles::{ProfileLabel, launch_spec, profile_labels};
 use crate::selection::Selection;
 use crate::term_view::{ResizeTracker, TermView};
 
@@ -207,6 +209,15 @@ enum Dialog {
     },
     /// The command palette.
     Palette(Palette),
+    /// Asks before reopening a session and running its last command again.
+    Rerun {
+        /// The session to reopen.
+        session: SessionId,
+        /// The command as shown: in full, control characters made visible.
+        command: String,
+        /// The question, naming the session.
+        label: String,
+    },
 }
 
 /// What the renderer must pick up the next time it is locked.
@@ -319,6 +330,8 @@ pub struct ClientApp {
 
     settings: Settings,
     bindings: Vec<(Chord, Action)>,
+    /// The profiles' shortcuts and tab bar rows, rebuilt with `bindings`.
+    profiles: ProfileState,
     _watcher: Option<Watcher>,
     /// Saves View-menu choices to the config file; `None` if its thread did not start.
     settings_writer: Option<persist::SettingsWriter>,
@@ -405,7 +418,7 @@ impl ClientApp {
             .callback_resources
             .insert(RenderResources::new(shared));
 
-        let bindings = load_bindings(s);
+        let profiles = ProfileState::load(s);
         let (tx, settings_rx) = unbounded();
         let wake = ctx.clone();
         let watcher = jetty_config::watch(&opts.settings_path, move |r| {
@@ -423,6 +436,7 @@ impl ClientApp {
         let link = Link::Connecting(session::spawn_connect(
             &opts.start_server,
             opts.attach,
+            profiles.default_launch(s),
             &ctx,
         ));
         Ok(Self {
@@ -431,8 +445,9 @@ impl ClientApp {
             link,
             tab_style: s.tabs.style,
             font_px: s.font.size_px,
+            bindings: load_bindings(s),
             settings: opts.settings,
-            bindings,
+            profiles,
             _watcher: watcher,
             settings_writer,
             settings_rx,
@@ -535,6 +550,7 @@ impl ClientApp {
                         self.render_changes.emoji = true;
                     }
                     self.bindings = load_bindings(&new);
+                    self.profiles.reload(&new);
                     if !tabs {
                         self.tab_style = new.tabs.style;
                     }
@@ -648,4 +664,51 @@ fn load_bindings(s: &Settings) -> Vec<(Chord, Action)> {
         tracing::warn!(error = %e, "bad key bindings; using the defaults");
         jetty_config::default_bindings()
     })
+}
+
+/// The profiles' shortcuts, or none if they are bad (the settings loader
+/// rejects bad ones, so this only guards against a mismatch).
+fn load_profile_bindings(s: &Settings) -> Vec<(Chord, usize)> {
+    jetty_config::profile_bindings(&s.profiles).unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "bad profile shortcuts; profiles have none");
+        Vec::new()
+    })
+}
+
+/// What a window derives from the profiles: their shortcuts and tab bar
+/// rows (rebuilt when the settings reload), and `HOME` for their folders.
+struct ProfileState {
+    /// The profiles' shortcuts (chord, profile index).
+    bindings: Vec<(Chord, usize)>,
+    /// The tab bar's profile list.
+    labels: Vec<ProfileLabel>,
+    /// `HOME` at start, for profiles that start in `~` or `~/…`.
+    home: Option<String>,
+}
+
+impl ProfileState {
+    /// The state for `s`, with `HOME` read now.
+    fn load(s: &Settings) -> Self {
+        let bindings = load_profile_bindings(s);
+        Self {
+            labels: profile_labels(&s.profiles, &bindings),
+            bindings,
+            home: std::env::var("HOME").ok().filter(|h| !h.is_empty()),
+        }
+    }
+
+    /// Rebuilds the shortcuts and rows from reloaded settings.
+    fn reload(&mut self, s: &Settings) {
+        self.bindings = load_profile_bindings(s);
+        self.labels = profile_labels(&s.profiles, &self.bindings);
+    }
+
+    /// The default profile's launch for a workspace this window's attach
+    /// creates (D8). No focused terminal: a `Current` folder is left to the
+    /// attach's `cwd_from` (New Window) or the server's default.
+    fn default_launch(&self, s: &Settings) -> Option<LaunchSpec> {
+        s.profiles
+            .get(s.default_profile_index())
+            .map(|p| launch_spec(p, None, self.home.as_deref(), s.shell_integration.enabled))
+    }
 }

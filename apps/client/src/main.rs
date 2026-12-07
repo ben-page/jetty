@@ -42,8 +42,8 @@ use jetty_core::{ClientState, ClientStateStore};
 use jetty_persist::JsonClientStateStore;
 use jetty_protocol::AttachTo;
 use jetty_ui::{
-    AppOptions, ClientApp, OpenWindow, Screenshot, StartServer, WindowLaunch, WindowTarget,
-    native_options,
+    AppOptions, ClientApp, OpenWindow, ProfileSource, Screenshot, StartServer, WindowLaunch,
+    WindowTarget, native_options,
 };
 
 const USAGE: &str =
@@ -269,7 +269,8 @@ fn main() -> anyhow::Result<ExitCode> {
         debug_actions: args.debug_actions,
         grid: args.grid,
         attach: args.attach,
-        palette_sources: Vec::new(),
+        // After the built-in actions: "New Tab: <profile>" entries.
+        palette_sources: vec![Box::new(ProfileSource)],
         client_state,
         client_state_store,
         open_window,

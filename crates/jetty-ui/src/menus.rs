@@ -3,15 +3,18 @@
 //! [`Command`] the user picked; the app carries it out.
 
 use egui::{Button, Ui};
-use jetty_config::{Action, Chord, TabStyle};
+use jetty_config::{Action, Chord, Profile, TabStyle};
 use jetty_core::FocusDir;
 use jetty_protocol::{SessionId, SessionView, SplitDir, TerminalId};
 
 /// Something the user asked for through a menu, the tab bar or a shortcut.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Command {
-    /// Open a tab (in the focused terminal's folder).
+    /// Open a tab with the default profile (in the focused terminal's
+    /// folder when the profile starts in the current folder).
     NewTab,
+    /// Open a tab with the profile at this index of the settings' profiles.
+    NewTabWith(usize),
     /// Open a window on a new workspace (its tab in the focused terminal's
     /// folder).
     NewWindow,
@@ -37,7 +40,8 @@ pub enum Command {
     FontReset,
     /// Change how the tab bar handles overflow.
     SetTabStyle(TabStyle),
-    /// Reopen a recently closed session.
+    /// Reopen a recently closed session (asking first whether to run its
+    /// last command again, when it has one).
     ReopenClosed(SessionId),
     /// Activate the tab at an index.
     SelectTab(usize),
@@ -91,6 +95,10 @@ pub struct MenuContext<'a> {
     pub has_scratch: bool,
     /// The shortcut bindings, for the labels.
     pub bindings: &'a [(Chord, Action)],
+    /// The configured profiles, for New Tab with Profile.
+    pub profiles: &'a [Profile],
+    /// The profiles' shortcuts (chord, profile index), for the labels.
+    pub profile_bindings: &'a [(Chord, usize)],
 }
 
 /// The window's menu bar. Returns the command picked this frame, if any.
@@ -125,6 +133,15 @@ fn file_menu(ui: &mut Ui, cx: &MenuContext<'_>, picked: &mut Option<Command>) {
     if item(ui, "New Tab", Some(Action::NewTab), cx, true) {
         *picked = Some(Command::NewTab);
     }
+    ui.menu_button("New Tab with Profile", |ui| {
+        for (i, p) in cx.profiles.iter().enumerate() {
+            let shortcut = profile_chord_label(cx.profile_bindings, i).unwrap_or_default();
+            let label = crate::profiles::item_text(p);
+            if ui.add(Button::new(label).shortcut_text(shortcut)).clicked() {
+                *picked = Some(Command::NewTabWith(i));
+            }
+        }
+    });
     if item(ui, "New Window", Some(Action::NewWindow), cx, true) {
         *picked = Some(Command::NewWindow);
     }
@@ -311,8 +328,8 @@ pub fn scratch_menu(ui: &mut Ui, term: TerminalId, has_selection: bool) -> Optio
     picked
 }
 
-/// "title — folder" for a Recently closed entry.
-fn session_label(s: &SessionView) -> String {
+/// "title — folder" for a Recently Closed entry.
+pub(crate) fn session_label(s: &SessionView) -> String {
     let title = if s.title.is_empty() {
         "(untitled)"
     } else {
@@ -328,6 +345,19 @@ fn session_label(s: &SessionView) -> String {
 #[must_use]
 pub fn chord_label(bindings: &[(Chord, Action)], action: Action) -> Option<String> {
     let (chord, _) = bindings.iter().find(|(_, a)| *a == action)?;
+    Some(chord_text(chord))
+}
+
+/// "Ctrl+Shift+L"-style text for the chord of the profile at `index`.
+#[must_use]
+pub fn profile_chord_label(bindings: &[(Chord, usize)], index: usize) -> Option<String> {
+    let (chord, _) = bindings.iter().find(|(_, i)| *i == index)?;
+    Some(chord_text(chord))
+}
+
+/// "Ctrl+Shift+T"-style text for a chord.
+#[must_use]
+pub fn chord_text(chord: &Chord) -> String {
     let mut s = String::new();
     for (on, name) in [
         (chord.ctrl, "Ctrl+"),
@@ -350,7 +380,7 @@ pub fn chord_label(bindings: &[(Chord, Action)], action: Action) -> Option<Strin
         }
     };
     s.push_str(&key);
-    Some(s)
+    s
 }
 
 #[cfg(test)]

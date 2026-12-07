@@ -66,7 +66,8 @@ pub fn default_profiles() -> Vec<Profile> {
         Profile {
             name: "Claude Code here".to_owned(),
             command: Some(vec!["claude".to_owned()]),
-            icon: Some("✳".to_owned()),
+            // Not "✳": egui's default fonts (the window chrome) lack it.
+            icon: Some("*".to_owned()),
             agent: Some("claude-code".to_owned()),
             ..Profile::default()
         },

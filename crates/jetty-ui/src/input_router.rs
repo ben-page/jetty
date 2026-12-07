@@ -12,6 +12,8 @@ use jetty_protocol::{Modes, MouseMode};
 pub enum Routed {
     /// A shortcut fired.
     Action(Action),
+    /// A profile's shortcut fired: open a tab with the profile at this index.
+    Profile(usize),
     /// Bytes for the focused terminal.
     Bytes(Vec<u8>),
     /// Clipboard text arrived (only ever requested by the paste action).
@@ -36,12 +38,14 @@ pub struct KeyRouter {
 }
 
 impl KeyRouter {
-    /// Routes one event. `bindings` are the configured shortcuts; `modes` are
-    /// the focused terminal's modes.
+    /// Routes one event. `bindings` are the configured shortcuts;
+    /// `profile_bindings` are the profiles' shortcuts (chord, profile index),
+    /// checked after `bindings`; `modes` are the focused terminal's modes.
     pub fn route(
         &mut self,
         ev: &Event,
         bindings: &[(Chord, Action)],
+        profile_bindings: &[(Chord, usize)],
         modes: &Modes,
     ) -> Option<Routed> {
         match ev {
@@ -51,7 +55,7 @@ impl KeyRouter {
                 modifiers,
                 ..
             } if !is_modifier_key(*key) => {
-                let routed = route_key(*key, *modifiers, bindings, *modes);
+                let routed = route_key(*key, *modifiers, bindings, profile_bindings, *modes);
                 self.suppress_text = routed.is_some();
                 self.alt_text = routed.is_none() && modifiers.alt && !modifiers.ctrl;
                 routed
@@ -99,10 +103,17 @@ fn route_key(
     key: Key,
     keymods: Modifiers,
     bindings: &[(Chord, Action)],
+    profile_bindings: &[(Chord, usize)],
     term: Modes,
 ) -> Option<Routed> {
     if let Some(action) = crate::shortcuts::match_action(bindings, key, keymods) {
         return Some(Routed::Action(action));
+    }
+    if let Some((_, i)) = profile_bindings
+        .iter()
+        .find(|(chord, _)| crate::shortcuts::chord_matches(chord, key, keymods))
+    {
+        return Some(Routed::Profile(*i));
     }
     if key == Key::Insert && keymods.shift && !keymods.ctrl && !keymods.alt {
         return Some(Routed::Action(Action::Paste));
@@ -303,7 +314,7 @@ mod tests {
         let mut r = KeyRouter::default();
         events
             .iter()
-            .filter_map(|e| r.route(e, &b, modes))
+            .filter_map(|e| r.route(e, &b, &[], modes))
             .collect()
     }
 
@@ -402,6 +413,33 @@ mod tests {
             vec![
                 Routed::Bytes(b"\x1b.".to_vec()),
                 Routed::Bytes(b"x".to_vec())
+            ]
+        );
+    }
+
+    #[test]
+    fn profile_shortcut_routes_to_profile() {
+        let b = default_bindings();
+        let profiles = [(jetty_config::parse_chord("ctrl+shift+l").unwrap(), 1)];
+        let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
+        let mut r = KeyRouter::default();
+        let got: Vec<_> = [
+            key(Key::L, ctrl_shift),
+            text("L"),
+            key(Key::T, ctrl_shift),
+            text("T"),
+            key(Key::A, Modifiers::NONE),
+            text("a"),
+        ]
+        .iter()
+        .filter_map(|e| r.route(e, &b, &profiles, &Modes::default()))
+        .collect();
+        assert_eq!(
+            got,
+            vec![
+                Routed::Profile(1),
+                Routed::Action(Action::NewTab),
+                Routed::Bytes(b"a".to_vec()),
             ]
         );
     }

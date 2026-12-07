@@ -1,0 +1,269 @@
+//! Profiles in the UI: resolving a configured [`Profile`] into the
+//! [`LaunchSpec`] the server runs, the labels the tab bar's profile list and
+//! the File menu show, and the command palette's "New Tab: <name>" entries.
+
+use jetty_config::{Chord, Profile, ProfileCwd, profile_bindings};
+use jetty_protocol::{LaunchCwd, LaunchSpec, TerminalId};
+
+use crate::menus::{Command, profile_chord_label};
+use crate::palette::{PaletteContext, PaletteEntry, PaletteSource, PaletteTarget};
+
+/// The launch for `profile`: its command (empty for the user's shell), its
+/// environment as pairs sorted by name, its agent id and name, and where it
+/// starts. A `Current` folder is `focused`'s folder (the server's default
+/// with no focused terminal); a fixed `~` or `~/…` is expanded against
+/// `home` (the server's default when `home` is unknown); an absolute path
+/// is sent as given.
+#[must_use]
+pub fn launch_spec(
+    profile: &Profile,
+    focused: Option<TerminalId>,
+    home: Option<&str>,
+    shell_integration: bool,
+) -> LaunchSpec {
+    let mut spec = LaunchSpec::default();
+    spec.profile.clone_from(&profile.name);
+    spec.command = profile.command.clone().unwrap_or_default();
+    spec.cwd = match &profile.cwd {
+        ProfileCwd::Fixed(path) => fixed_cwd(path, home),
+        // `Current` and any future kind: the focused terminal's folder.
+        _ => focused.map_or(LaunchCwd::Default, LaunchCwd::FromTerminal),
+    };
+    // A `BTreeMap` iterates in key order.
+    spec.env = profile
+        .env
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    spec.shell_integration = shell_integration;
+    spec.agent.clone_from(&profile.agent);
+    spec
+}
+
+/// A fixed folder: `~` and `~/…` expanded against `home`, else as given.
+fn fixed_cwd(path: &str, home: Option<&str>) -> LaunchCwd {
+    let rest = if path == "~" {
+        ""
+    } else if let Some(rest) = path.strip_prefix("~/") {
+        rest
+    } else {
+        return LaunchCwd::Path(path.to_owned());
+    };
+    let Some(home) = home.filter(|h| !h.is_empty()) else {
+        return LaunchCwd::Default;
+    };
+    let home = home.trim_end_matches('/');
+    LaunchCwd::Path(match (home.is_empty(), rest.is_empty()) {
+        (true, true) => "/".to_owned(),
+        (_, true) => home.to_owned(),
+        (_, false) => format!("{home}/{rest}"),
+    })
+}
+
+/// What a profile's row shows: its icon, if any, then its name.
+#[must_use]
+pub fn item_text(profile: &Profile) -> String {
+    match profile.icon.as_deref() {
+        Some(icon) if !icon.is_empty() => format!("{icon}  {}", profile.name),
+        _ => profile.name.clone(),
+    }
+}
+
+/// One row of the tab bar's profile list, built when the settings load (not
+/// every frame).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProfileLabel {
+    /// The icon and name ([`item_text`]).
+    pub text: String,
+    /// The profile's shortcut, as "Ctrl+Shift+L".
+    pub shortcut: Option<String>,
+}
+
+/// The rows of the profile list, one per profile, in order.
+#[must_use]
+pub fn profile_labels(profiles: &[Profile], bindings: &[(Chord, usize)]) -> Vec<ProfileLabel> {
+    profiles
+        .iter()
+        .enumerate()
+        .map(|(i, p)| ProfileLabel {
+            text: item_text(p),
+            shortcut: profile_chord_label(bindings, i),
+        })
+        .collect()
+}
+
+/// Command palette entries "New Tab: <name>", one per configured profile,
+/// with the profile's shortcut. Registered by the composition root after the
+/// built-in actions.
+pub struct ProfileSource;
+
+impl PaletteSource for ProfileSource {
+    fn entries(&self, cx: &PaletteContext<'_>, out: &mut Vec<PaletteEntry>) {
+        // The settings loader rejects bad shortcuts; a mismatch shows none.
+        let bindings = profile_bindings(&cx.settings.profiles).unwrap_or_default();
+        out.extend(
+            cx.settings
+                .profiles
+                .iter()
+                .enumerate()
+                .map(|(i, p)| PaletteEntry {
+                    label: format!("New Tab: {}", p.name),
+                    keywords: format!("profile {}", p.name),
+                    shortcut: profile_chord_label(&bindings, i),
+                    target: PaletteTarget::Command(Command::NewTabWith(i)),
+                }),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jetty_config::{ProfileCwd, Settings, default_bindings, default_profiles, parse_chord};
+    use jetty_protocol::LaunchCwd;
+
+    use crate::palette::{ActionSource, Palette};
+
+    fn t(n: u64) -> TerminalId {
+        TerminalId::from(n)
+    }
+
+    fn with_cwd(cwd: ProfileCwd) -> Profile {
+        let mut p = Profile::default();
+        p.name = "p".into();
+        p.cwd = cwd;
+        p
+    }
+
+    fn cwd_of(cwd: ProfileCwd, focused: Option<TerminalId>, home: Option<&str>) -> LaunchCwd {
+        launch_spec(&with_cwd(cwd), focused, home, true).cwd
+    }
+
+    #[test]
+    fn launch_spec_resolves_cwd_and_home() {
+        let home = Some("/home/u");
+        assert_eq!(
+            cwd_of(ProfileCwd::Current, Some(t(4)), home),
+            LaunchCwd::FromTerminal(t(4))
+        );
+        assert_eq!(cwd_of(ProfileCwd::Current, None, home), LaunchCwd::Default);
+        assert_eq!(
+            cwd_of(ProfileCwd::Fixed("~/logs".into()), Some(t(4)), home),
+            LaunchCwd::Path("/home/u/logs".into())
+        );
+        assert_eq!(
+            cwd_of(ProfileCwd::Fixed("~".into()), None, home),
+            LaunchCwd::Path("/home/u".into())
+        );
+        assert_eq!(
+            cwd_of(ProfileCwd::Fixed("~/x".into()), Some(t(4)), None),
+            LaunchCwd::Default
+        );
+        assert_eq!(
+            cwd_of(ProfileCwd::Fixed("/srv".into()), Some(t(4)), None),
+            LaunchCwd::Path("/srv".into())
+        );
+        // A trailing slash on HOME does not double up.
+        assert_eq!(
+            cwd_of(ProfileCwd::Fixed("~/logs".into()), None, Some("/home/u/")),
+            LaunchCwd::Path("/home/u/logs".into())
+        );
+
+        let mut p = with_cwd(ProfileCwd::Current);
+        p.name = "Logs".into();
+        p.env.insert("ZED".into(), "1".into());
+        p.env.insert("ALPHA".into(), "2".into());
+        let spec = launch_spec(&p, None, home, false);
+        assert_eq!(spec.command, Vec::<String>::new());
+        assert_eq!(
+            spec.env,
+            vec![("ALPHA".into(), "2".into()), ("ZED".into(), "1".into())]
+        );
+        assert!(!spec.shell_integration);
+        assert_eq!(spec.agent, None);
+        assert_eq!(spec.profile, "Logs");
+
+        let claude = &default_profiles()[1];
+        let spec = launch_spec(claude, Some(t(2)), home, true);
+        assert_eq!(spec.command, vec!["claude".to_owned()]);
+        assert_eq!(spec.agent.as_deref(), Some("claude-code"));
+        assert_eq!(spec.profile, "Claude Code here");
+        assert!(spec.shell_integration);
+        assert_eq!(spec.cwd, LaunchCwd::FromTerminal(t(2)));
+    }
+
+    #[test]
+    fn profile_source_lists_each_profile_as_new_tab() {
+        let mut s = Settings::default();
+        s.profiles = default_profiles();
+        s.profiles[1].shortcut = Some("ctrl+shift+l".into());
+        let b = default_bindings();
+        let cx = PaletteContext {
+            settings: &s,
+            bindings: &b,
+        };
+        let mut out = Vec::new();
+        ProfileSource.entries(&cx, &mut out);
+        let rows: Vec<_> = out
+            .iter()
+            .map(|e| (e.label.as_str(), e.shortcut.as_deref(), e.target.clone()))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                (
+                    "New Tab: Shell",
+                    None,
+                    PaletteTarget::Command(Command::NewTabWith(0))
+                ),
+                (
+                    "New Tab: Claude Code here",
+                    Some("Ctrl+Shift+L"),
+                    PaletteTarget::Command(Command::NewTabWith(1))
+                ),
+            ]
+        );
+        assert_eq!(out[1].keywords, "profile Claude Code here");
+
+        let mut all = Vec::new();
+        ActionSource.entries(&cx, &mut all);
+        ProfileSource.entries(&cx, &mut all);
+        let mut p = Palette::new(all);
+        p.set_query("claude");
+        assert_eq!(
+            p.chosen().map(|e| e.target.clone()),
+            Some(PaletteTarget::Command(Command::NewTabWith(1)))
+        );
+    }
+
+    #[test]
+    fn profile_labels_show_icon_name_and_shortcut() {
+        let mut ps = default_profiles();
+        ps[1].shortcut = Some("ctrl+shift+l".into());
+        let chord = parse_chord("ctrl+shift+l").unwrap();
+        let labels = profile_labels(&ps, &[(chord, 1)]);
+        assert_eq!(labels[0].text, ">_  Shell");
+        assert_eq!(labels[0].shortcut, None);
+        assert_eq!(labels[1].text, "*  Claude Code here");
+        assert_eq!(labels[1].shortcut.as_deref(), Some("Ctrl+Shift+L"));
+    }
+
+    #[test]
+    fn built_in_icons_and_the_profile_button_render_in_the_chrome_font() {
+        // The chrome uses egui's default fonts: a glyph they lack is drawn
+        // as a box. Buttons and menu rows use the proportional family; the
+        // "▾" button uses the monospace one (see `tabs`).
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
+        out.textures_delta.clear();
+        let proportional = egui::FontId::proportional(14.0);
+        for p in default_profiles() {
+            let icon = p.icon.unwrap_or_default();
+            assert!(
+                ctx.fonts_mut(|f| f.has_glyphs(&proportional, &icon)),
+                "{icon:?} has no glyph in the chrome font"
+            );
+        }
+        assert!(ctx.fonts_mut(|f| f.has_glyphs(&egui::FontId::monospace(14.0), "▾")));
+    }
+}

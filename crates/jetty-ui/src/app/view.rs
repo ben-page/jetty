@@ -134,6 +134,8 @@ impl ClientApp {
                 tab_count: ws.map_or(0, |w| w.tabs.len()),
                 has_scratch: ws.is_some_and(|w| w.scratch.is_some()),
                 bindings: &self.bindings,
+                profiles: &self.settings.profiles,
+                profile_bindings: &self.profiles.bindings,
             };
             picked = menu_bar(ui, &cx);
         });
@@ -171,9 +173,10 @@ impl ClientApp {
         if let Some(ws) = &self.ws {
             let active = usize::try_from(ws.active_tab).unwrap_or(usize::MAX);
             let tab_rects = &mut self.windows.tab_rects;
+            let profiles = &self.profiles.labels;
             let bar = egui::Panel::top("jetty-tabs").show(ui, |ui| {
                 ui.add_space(2.0);
-                let r = tab_bar(ui, &ws.tabs, active, self.tab_style, tab_rects);
+                let r = tab_bar(ui, &ws.tabs, active, self.tab_style, profiles, tab_rects);
                 ui.add_space(2.0);
                 r
             });

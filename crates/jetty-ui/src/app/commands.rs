@@ -6,21 +6,27 @@ use egui::{Id, Key, Modal};
 use jetty_config::{Action, FontSettings, SettingChange, TabStyle};
 use jetty_core::FocusDir;
 use jetty_protocol::{
-    ClientMsg, LayoutNode, MAX_TITLE, SplitDir, TabId, TabView, TerminalId, WorkspaceView,
+    ClientMsg, LaunchPlace, LayoutNode, MAX_TITLE, SessionId, SessionView, SplitDir, TabId,
+    TabView, TerminalId, WorkspaceView,
 };
 
 use super::{ClientApp, Confirmed, CopyTarget, Dialog};
 use crate::input::{PasteError, paste_bytes};
 use crate::input_router::{ResizeKey, Routed, resize_key};
-use crate::menus::Command;
+use crate::menus::{Command, session_label};
 use crate::palette::{
     self, ActionSource, Palette, PaletteContext, PaletteOutcome, PaletteSource, PaletteTarget,
 };
+use crate::profiles::launch_spec;
 use crate::selection::{SelKind, Selection};
 
 /// Font size limits (as validated in the settings).
 const FONT_MIN: f32 = 4.0;
 const FONT_MAX: f32 = 200.0;
+/// The re-run dialog's widest width and its command box's tallest height,
+/// in points (a longer command scrolls).
+const RERUN_WIDTH: f32 = 560.0;
+const RERUN_HEIGHT: f32 = 240.0;
 
 impl ClientApp {
     /// Routes this frame's keyboard events to shortcuts or the terminal the
@@ -63,7 +69,9 @@ impl ClientApp {
                     ResizeKey::Other => leaves = true,
                 }
             }
-            let routed = self.keys.route(ev, &self.bindings, &modes);
+            let routed = self
+                .keys
+                .route(ev, &self.bindings, &self.profiles.bindings, &modes);
             // The mode's own chord toggles it off (in `run`) instead.
             if leaves && !matches!(routed, Some(Routed::Action(Action::ResizeMode))) {
                 self.resize_mode = None;
@@ -74,6 +82,7 @@ impl ClientApp {
                 Some(Routed::Action(Action::CommandPalette))
                     if matches!(ev, egui::Event::Key { repeat: true, .. }) => {}
                 Some(Routed::Action(a)) => self.run_action(a),
+                Some(Routed::Profile(i)) => self.run(Command::NewTabWith(i)),
                 Some(Routed::Bytes(bytes)) => self.type_bytes(bytes),
                 Some(Routed::Paste(text)) => self.paste_text(&text),
                 None => {}
@@ -305,9 +314,8 @@ impl ClientApp {
     /// Carries out a command from a menu, the tab bar or a shortcut.
     pub(super) fn run(&mut self, cmd: Command) {
         match cmd {
-            Command::NewTab => self.send(ClientMsg::NewTab {
-                cwd_from: self.focused,
-            }),
+            Command::NewTab => self.launch_default(self.focused, LaunchPlace::NewTab),
+            Command::NewTabWith(i) => self.launch(i, self.focused, LaunchPlace::NewTab),
             // Like New Tab: the new window's tab starts in the focused
             // pane's folder. Commands run in `ui`, after this frame's
             // `logic`: the next frame asks for the activation token.
@@ -315,7 +323,9 @@ impl ClientApp {
                 self.windows.new_window(self.focused, Instant::now());
                 self.ctx.request_repaint();
             }
-            Command::Split(term, dir) => self.send(ClientMsg::Split { term, dir }),
+            Command::Split(term, dir) => {
+                self.launch_default(Some(term), LaunchPlace::Split { term, dir });
+            }
             Command::CloseTerminal(term) => {
                 let ended = self.ws.as_ref().map_or_else(
                     || Ended {
@@ -380,10 +390,7 @@ impl ClientApp {
             Command::FontSmaller => self.set_font_px(self.font_px - 1.0),
             Command::FontReset => self.set_font_px(FontSettings::default().size_px),
             Command::SetTabStyle(style) => self.set_tab_style(style),
-            Command::ReopenClosed(session) => self.send(ClientMsg::ReopenClosed {
-                session,
-                rerun: false,
-            }),
+            Command::ReopenClosed(session) => self.reopen(session),
             Command::SelectTab(i) => self.send(ClientMsg::SelectTab {
                 index: wire_index(i),
             }),
@@ -407,6 +414,46 @@ impl ClientApp {
                     });
                 }
             }
+        }
+    }
+
+    /// Starts the default profile at `place`; a `Current` folder is
+    /// `cwd_from`'s.
+    fn launch_default(&mut self, cwd_from: Option<TerminalId>, place: LaunchPlace) {
+        self.launch(self.settings.default_profile_index(), cwd_from, place);
+    }
+
+    /// Starts the profile at `index` at `place`; a `Current` folder is
+    /// `cwd_from`'s. An index the settings no longer have does nothing.
+    fn launch(&mut self, index: usize, cwd_from: Option<TerminalId>, place: LaunchPlace) {
+        let Some(profile) = self.settings.profiles.get(index) else {
+            return;
+        };
+        let spec = launch_spec(
+            profile,
+            cwd_from,
+            self.profiles.home.as_deref(),
+            self.settings.shell_integration.enabled,
+        );
+        self.send(ClientMsg::Launch { spec, place });
+    }
+
+    /// Reopens a recently closed session, asking first when it has a last
+    /// command to run again.
+    fn reopen(&mut self, session: SessionId) {
+        let Some(s) = self.closed.iter().find(|s| s.id == session) else {
+            // Gone from the list since the menu was drawn: the server says
+            // so if it no longer has it.
+            self.send(rerun_choice(session, false));
+            return;
+        };
+        match reopen_request(s) {
+            Reopen::Ask { command } => {
+                if self.dialog.is_none() {
+                    self.dialog = Some(rerun_dialog(s, &command));
+                }
+            }
+            Reopen::Send(msg) => self.send(msg),
         }
     }
 
@@ -598,6 +645,18 @@ impl ClientApp {
                 });
             }
             Dialog::Palette(_) => {}
+            Dialog::Rerun {
+                session,
+                command,
+                label,
+            } => match show_rerun(ui, command, label) {
+                RerunPick::Open => {}
+                RerunPick::Cancel => close = true,
+                RerunPick::Reopen { run } => {
+                    send.push(rerun_choice(*session, run));
+                    close = true;
+                }
+            },
             Dialog::Rename { tab, text } => {
                 ui.label("Rename tab (leave empty to use the program's title)");
                 let edit = ui.text_edit_singleline(text);
@@ -635,6 +694,48 @@ impl ClientApp {
     }
 }
 
+/// What the user did in the re-run dialog this frame.
+enum RerunPick {
+    /// Nothing yet.
+    Open,
+    /// Cancel or Escape.
+    Cancel,
+    /// "Reopen and Run" (`run`) or "Just Reopen".
+    Reopen {
+        /// Run the last command again.
+        run: bool,
+    },
+}
+
+/// The re-run dialog's contents: the question, the whole command in a
+/// monospace, wrapped, scrollable box, and its buttons (Escape is Cancel).
+fn show_rerun(ui: &mut egui::Ui, command: &str, label: &str) -> RerunPick {
+    ui.set_width(RERUN_WIDTH.min(ui.ctx().content_rect().width() * 0.9));
+    ui.label(label);
+    ui.add_space(6.0);
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        egui::ScrollArea::vertical()
+            .max_height(RERUN_HEIGHT)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.add(egui::Label::new(egui::RichText::new(command).monospace()).wrap());
+            });
+    });
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        let run = ui.button("Reopen and Run").clicked();
+        let reopen = ui.button("Just Reopen").clicked();
+        if run || reopen {
+            RerunPick::Reopen { run }
+        } else if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+            RerunPick::Cancel
+        } else {
+            RerunPick::Open
+        }
+    })
+    .inner
+}
+
 /// The confirmation Quit and End Everything always shows.
 fn quit_all_dialog() -> Dialog {
     Dialog::Confirm {
@@ -642,6 +743,68 @@ fn quit_all_dialog() -> Dialog {
         ok: "Quit and End Everything",
         then: Confirmed::QuitAll,
     }
+}
+
+/// What Reopen does with a recently closed session.
+#[derive(Debug, PartialEq)]
+pub(super) enum Reopen {
+    /// The session has a last command: ask whether to run it again.
+    Ask {
+        /// The command, as the server reported it.
+        command: String,
+    },
+    /// Reopen at once with this message.
+    Send(ClientMsg),
+}
+
+/// What reopening `s` does: ask first when it has a last command, else
+/// reopen it without running anything.
+pub(super) fn reopen_request(s: &SessionView) -> Reopen {
+    match s.last_command.as_deref() {
+        Some(command) if !command.is_empty() => Reopen::Ask {
+            command: command.to_owned(),
+        },
+        _ => Reopen::Send(rerun_choice(s.id, false)),
+    }
+}
+
+/// The message for the re-run dialog's choice: "Reopen and Run" (`run`) or
+/// "Just Reopen".
+pub(super) fn rerun_choice(session: SessionId, run: bool) -> ClientMsg {
+    ClientMsg::ReopenClosed {
+        session,
+        rerun: run,
+    }
+}
+
+/// The re-run dialog for `s`, showing `command` in full: never cut, with
+/// control characters other than newline and tab in caret notation (ESC as
+/// `^[`, CR as `^M`), so nothing in it hides what follows.
+pub(super) fn rerun_dialog(s: &SessionView, command: &str) -> Dialog {
+    Dialog::Rerun {
+        session: s.id,
+        command: visible_controls(command),
+        label: format!("Reopen “{}”? Its last command was:", session_label(s)),
+    }
+}
+
+/// `text` with C0 controls (but newline and tab) and DEL in caret notation
+/// (`^@` to `^_`, `^?`): plain ASCII, which every font draws (egui's default
+/// fonts lack the Control Pictures block).
+fn visible_controls(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\n' | '\t' => out.push(c),
+            '\u{0}'..='\u{1f}' | '\u{7f}' => {
+                out.push('^');
+                // XOR 0x40 maps 0x00..=0x1f to '@'..='_' and 0x7f to '?'.
+                out.push(char::from(u8::try_from(c).unwrap_or(b'?') ^ 0x40));
+            }
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 /// A tab index as the protocol carries it.
@@ -841,6 +1004,87 @@ mod tests {
             MoveTabOutcome::Move(TabId::from(8))
         );
         assert_eq!(move_tab_outcome(&two, 5), MoveTabOutcome::Nothing);
+    }
+
+    fn closed(id: u64, last_command: Option<&str>) -> SessionView {
+        let mut s = SessionView::default();
+        s.id = SessionId::from(id);
+        s.title = "logs".into();
+        s.cwd = Some("/var/log".into());
+        s.last_command = last_command.map(str::to_owned);
+        s
+    }
+
+    #[test]
+    fn reopen_with_a_last_command_asks_before_rerunning() {
+        assert_eq!(
+            reopen_request(&closed(3, Some("tail -f log"))),
+            Reopen::Ask {
+                command: "tail -f log".into()
+            }
+        );
+        assert_eq!(
+            reopen_request(&closed(3, None)),
+            Reopen::Send(ClientMsg::ReopenClosed {
+                session: SessionId::from(3),
+                rerun: false,
+            })
+        );
+    }
+
+    #[test]
+    fn rerun_dialog_buttons_send_the_choice() {
+        let s = SessionId::from(9);
+        assert_eq!(
+            rerun_choice(s, true),
+            ClientMsg::ReopenClosed {
+                session: s,
+                rerun: true
+            }
+        );
+        assert_eq!(
+            rerun_choice(s, false),
+            ClientMsg::ReopenClosed {
+                session: s,
+                rerun: false
+            }
+        );
+    }
+
+    #[test]
+    fn rerun_dialog_shows_the_whole_command() {
+        let line = "x".repeat(666);
+        let command = format!("{line}\n{line}\n{line}");
+        assert_eq!(command.chars().count(), 2000);
+        assert_eq!(command.lines().count(), 3);
+        let s = closed(4, Some(&command));
+        let Reopen::Ask { command: asked } = reopen_request(&s) else {
+            panic!("a session with a last command must ask");
+        };
+        let Dialog::Rerun {
+            session,
+            command: shown,
+            label,
+        } = rerun_dialog(&s, &asked)
+        else {
+            panic!("the re-run dialog");
+        };
+        assert_eq!(session, SessionId::from(4));
+        assert_eq!(shown, command, "shown unchanged and untruncated");
+        assert!(label.contains("logs — /var/log"), "{label}");
+    }
+
+    #[test]
+    fn rerun_dialog_makes_control_characters_visible() {
+        // A paste-end escape, a carriage return that would hide what follows
+        // it, a bell and DEL: each shown in caret notation (plain ASCII, so
+        // every font draws it), nothing dropped.
+        let command = "echo hi\u{1b}[201~\rrm -rf ~\u{7}\u{7f}\tend";
+        let s = closed(5, Some(command));
+        let Dialog::Rerun { command: shown, .. } = rerun_dialog(&s, command) else {
+            panic!("the re-run dialog");
+        };
+        assert_eq!(shown, "echo hi^[[201~^Mrm -rf ~^G^?\tend");
     }
 
     #[test]

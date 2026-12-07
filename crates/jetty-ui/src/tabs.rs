@@ -1,7 +1,8 @@
 //! The tab bar: row layout (pure, tested) and the egui widget.
 //!
 //! Click selects a tab, middle-click closes it, dragging one onto another
-//! moves it there, right-click opens the tab menu, and "+" opens a new tab.
+//! moves it there, right-click opens the tab menu, "+" opens a new tab with
+//! the default profile, and "▾" beside it lists the profiles.
 //! A tab dragged out of the window carries a [`TabDrag`] payload; the app
 //! decides what its release means (see [`crate::tab_drag`]).
 
@@ -10,6 +11,7 @@ use jetty_config::TabStyle;
 use jetty_protocol::{TabId, TabView};
 
 use crate::menus::{Command, tab_menu};
+use crate::profiles::ProfileLabel;
 
 /// Tab height, in points.
 const TAB_H: f32 = 24.0;
@@ -19,6 +21,8 @@ const PAD: f32 = 10.0;
 const GAP: f32 = 2.0;
 /// Width of the "+" button.
 const PLUS_W: f32 = 26.0;
+/// Width of the "▾" (profiles) button.
+const DROP_W: f32 = 18.0;
 /// Titles longer than this many characters are cut with an ellipsis.
 const MAX_TITLE: usize = 32;
 
@@ -37,14 +41,16 @@ pub struct TabBarResponse {
     pub picked: Option<Command>,
 }
 
-/// Draws the tab bar. `tab_rects` is cleared and refilled with where each
-/// tab was drawn, in index order; the caller keeps it between frames so its
-/// capacity is reused.
+/// Draws the tab bar. `profiles` are the rows of the "▾" list (one per
+/// profile, in order). `tab_rects` is cleared and refilled with where each
+/// tab was drawn, in index order (the "+" and "▾" buttons are not in it);
+/// the caller keeps it between frames so its capacity is reused.
 pub fn tab_bar(
     ui: &mut Ui,
     tabs: &[TabView],
     active: usize,
     style: TabStyle,
+    profiles: &[ProfileLabel],
     tab_rects: &mut Vec<Rect>,
 ) -> TabBarResponse {
     let font = TextStyle::Button.resolve(ui.style());
@@ -53,7 +59,7 @@ pub fn tab_bar(
         .iter()
         .map(|t| text_width(ui, t, &font) + 2.0 * PAD + GAP)
         .collect();
-    let available = (ui.available_width() - PLUS_W).max(1.0);
+    let available = (ui.available_width() - PLUS_W - DROP_W).max(1.0);
     let rows = tab_rows(&widths, available, style);
     let mut picked = None;
     tab_rects.clear();
@@ -78,13 +84,17 @@ pub fn tab_bar(
                     }
                     ui.add_space(GAP);
                 }
-                if r + 1 == rows.len() && plus_button(ui) {
-                    picked = Some(Command::NewTab);
+                if r + 1 == rows.len()
+                    && let Some(c) = new_tab_buttons(ui, profiles)
+                {
+                    picked = Some(c);
                 }
             });
         }
-        if rows.is_empty() && plus_button(ui) {
-            picked = Some(Command::NewTab);
+        if rows.is_empty()
+            && let Some(c) = ui.horizontal(|ui| new_tab_buttons(ui, profiles)).inner
+        {
+            picked = Some(c);
         }
     };
     if style == TabStyle::Scroll {
@@ -182,10 +192,34 @@ fn draw_tab(ui: &mut Ui, tab: &TabInput<'_>, font: &FontId) -> (Rect, Option<Com
     (rect, picked)
 }
 
-fn plus_button(ui: &mut Ui) -> bool {
-    ui.add_sized(vec2(PLUS_W, TAB_H), egui::Button::new("+").frame(false))
+/// The "+" button (New Tab with the default profile) and the "▾" button
+/// listing the profiles: icon, name and shortcut.
+fn new_tab_buttons(ui: &mut Ui, profiles: &[ProfileLabel]) -> Option<Command> {
+    let mut picked = None;
+    if ui
+        .add_sized(vec2(PLUS_W, TAB_H), egui::Button::new("+").frame(false))
         .on_hover_text("New Tab")
         .clicked()
+    {
+        picked = Some(Command::NewTab);
+    }
+    // Monospace: egui's default proportional font has no "▾".
+    let button = egui::Button::new(egui::RichText::new("▾").monospace())
+        .frame(false)
+        .min_size(vec2(DROP_W, TAB_H));
+    let (resp, _) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
+        for (i, p) in profiles.iter().enumerate() {
+            let shortcut = p.shortcut.as_deref().unwrap_or_default();
+            if ui
+                .add(egui::Button::new(p.text.as_str()).shortcut_text(shortcut))
+                .clicked()
+            {
+                picked = Some(Command::NewTabWith(i));
+            }
+        }
+    });
+    resp.on_hover_text("New Tab with Profile");
+    picked
 }
 
 fn text_width(ui: &Ui, text: &str, font: &FontId) -> f32 {
