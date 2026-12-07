@@ -231,6 +231,68 @@ pub fn process_name(pid: u32) -> Option<String> {
     Some(comm.trim_end_matches('\n').to_owned())
 }
 
+/// What identifies a process: enough to recognise a program and to tell a
+/// process from a later one that reused its pid.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProcIdentity {
+    /// The process name, as [`process_name`] reports it.
+    pub name: String,
+    /// The command line (`/proc/<pid>/cmdline`), at most 256 arguments from
+    /// the first 64 KiB, invalid UTF-8 replaced. Empty for a process that
+    /// hides its command line (kernel threads, zombies).
+    pub argv: Vec<String>,
+    /// When the process started, in clock ticks since boot (`/proc/<pid>/stat`
+    /// field 22). Together with the pid it names one process for the life of
+    /// the machine.
+    pub start_ticks: u64,
+}
+
+/// Most bytes of `/proc/<pid>/cmdline` read.
+const CMDLINE_MAX_BYTES: u64 = 64 * 1024;
+/// Most arguments kept from the command line.
+const CMDLINE_MAX_ARGS: usize = 256;
+
+/// The identity of process `pid`. `None` if the process is gone or any of
+/// its `/proc` files is unreadable or malformed. Reads three small files, so
+/// call it from a thread that may block briefly, not per frame.
+#[must_use]
+pub fn proc_identity(pid: u32) -> Option<ProcIdentity> {
+    use std::io::Read;
+    let name = process_name(pid)?;
+    let mut raw = Vec::new();
+    File::open(format!("/proc/{pid}/cmdline"))
+        .ok()?
+        .take(CMDLINE_MAX_BYTES)
+        .read_to_end(&mut raw)
+        .ok()?;
+    // Arguments are NUL-terminated; an empty command line has none.
+    let argv = if raw.is_empty() {
+        Vec::new()
+    } else {
+        raw.strip_suffix(&[0])
+            .unwrap_or(&raw)
+            .split(|&b| b == 0)
+            .take(CMDLINE_MAX_ARGS)
+            .map(|a| String::from_utf8_lossy(a).into_owned())
+            .collect()
+    };
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let start_ticks = parse_start_ticks(&stat)?;
+    Some(ProcIdentity {
+        name,
+        argv,
+        start_ticks,
+    })
+}
+
+/// Field 22 (start time) of a `/proc/<pid>/stat` line. The name (field 2) may
+/// contain spaces and parentheses, so the fields are counted from the last
+/// `)`; the field after it is field 3.
+fn parse_start_ticks(stat: &str) -> Option<u64> {
+    let after = &stat[stat.rfind(')')? + 1..];
+    after.split_whitespace().nth(22 - 3)?.parse().ok()
+}
+
 /// Creates (or truncates) `path` for writing with mode 0600.
 ///
 /// # Errors
@@ -270,6 +332,33 @@ mod tests {
     use super::*;
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn proc_identity_of_self() {
+        let id = proc_identity(std::process::id()).expect("own identity");
+        assert_ne!(id.name, "");
+        let exe = std::env::current_exe().expect("exe");
+        let exe_name = exe.file_name().expect("file name").to_string_lossy();
+        assert!(
+            id.argv[0].ends_with(&*exe_name),
+            "argv[0] {:?} vs {exe_name}",
+            id.argv[0]
+        );
+        assert!(id.start_ticks > 0);
+    }
+
+    #[test]
+    fn proc_identity_parses_comm_with_parens_and_spaces() {
+        let stat = "123 (a) b) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 424242 23 24";
+        assert_eq!(parse_start_ticks(stat), Some(424_242));
+        assert_eq!(parse_start_ticks("123 (a"), None);
+        assert_eq!(parse_start_ticks("123 (a) S 1"), None);
+    }
+
+    #[test]
+    fn proc_identity_of_missing_pid_is_none() {
+        assert_eq!(proc_identity(u32::MAX - 1), None);
+    }
 
     #[test]
     fn poll_readable_reports_data_and_timeout() {

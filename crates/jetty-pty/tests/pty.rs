@@ -155,6 +155,25 @@ fn foreground_is_shell_false_while_sleep_runs() {
 }
 
 #[test]
+fn foreground_pid_follows_child() {
+    let h = start(&["sh", "-i"]);
+    wait_until("shell to be foreground", Duration::from_secs(2), || {
+        h.io.foreground_is_shell()
+    });
+    let shell = h.io.foreground_pid().expect("shell pid");
+    h.io.write(b"sleep 5\r".to_vec());
+    wait_until(
+        "sleep to take the foreground",
+        Duration::from_secs(2),
+        || h.io.foreground_pid().is_some_and(|p| p != shell),
+    );
+    let fg = h.io.foreground_pid().expect("foreground pid");
+    let id = jetty_platform::proc_identity(fg).expect("identity of foreground");
+    assert_eq!(id.name, "sleep");
+    h.io.kill();
+}
+
+#[test]
 fn damaged_is_coalesced() {
     let bytes = 1_000_000usize;
     let h = start(&["sh", "-c", "head -c 1000000 /dev/zero | tr '\\0' y"]);

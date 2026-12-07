@@ -44,6 +44,9 @@ impl TerminalIo for PanickingIo {
     fn foreground_is_shell(&self) -> bool {
         self.inner.foreground_is_shell()
     }
+    fn foreground_pid(&self) -> Option<u32> {
+        self.inner.foreground_pid()
+    }
     fn cwd(&self) -> Option<String> {
         self.inner.cwd()
     }

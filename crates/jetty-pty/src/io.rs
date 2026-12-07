@@ -248,6 +248,16 @@ impl TerminalIo for TerminalHandle {
         }
     }
 
+    fn foreground_pid(&self) -> Option<u32> {
+        // Once the child has exited the pty has no foreground group worth
+        // naming (and its pid may name another process).
+        if self.pidfd.has_exited() {
+            return None;
+        }
+        let leader = self.master.lock().process_group_leader()?;
+        u32::try_from(leader).ok().filter(|&p| p > 0)
+    }
+
     fn cwd(&self) -> Option<String> {
         // Once the child has exited its pid may name another process.
         if self.pidfd.has_exited() {
