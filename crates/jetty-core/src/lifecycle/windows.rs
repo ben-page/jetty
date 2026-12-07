@@ -94,7 +94,7 @@ impl Model {
     }
 
     /// Removes `tab` from `ws`, keeping its active tab in range.
-    fn take_tab(&mut self, ws: WorkspaceId, tab: TabId) -> Option<crate::model::Tab> {
+    pub(super) fn take_tab(&mut self, ws: WorkspaceId, tab: TabId) -> Option<crate::model::Tab> {
         let wk = self.workspaces.get_mut(&ws)?;
         let idx = wk.tabs.iter().position(|t| t.id == tab)?;
         let moved = wk.tabs.remove(idx);
@@ -110,20 +110,11 @@ impl Model {
 mod tests {
     use crate::ids::{TabId, WorkspaceId};
     use crate::layout::SplitDir;
-    use crate::lifecycle::test_support::{first_terminal, spawned, w};
+    use crate::lifecycle::test_support::{first_terminal, spawned, two_windows, w};
     use crate::lifecycle::{Effect, Model};
     use crate::model::Launch;
 
     const NONE: [Effect; 0] = [];
-
-    /// Two windows (workspace-1, workspace-2); workspace-1 gets a second tab.
-    fn two_windows() -> (Model, WorkspaceId, WorkspaceId) {
-        let mut m = Model::new(vec![]);
-        let (a, _) = m.attach_window(w(1), 1);
-        let (b, _) = m.attach_window(w(2), 1);
-        m.new_tab(a, None);
-        (m, a, b)
-    }
 
     fn tab_ids(m: &Model, ws: WorkspaceId) -> Vec<TabId> {
         m.workspace(ws).unwrap().tabs.iter().map(|t| t.id).collect()

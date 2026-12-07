@@ -1,7 +1,7 @@
 //! Plain data types of the server-side model.
 
 use crate::command::CommandState;
-use crate::context::TerminalContext;
+use crate::context::{RepoId, TerminalContext};
 use crate::ids::{TabId, TerminalId, WindowId, WorkspaceId};
 use crate::layout::Layout;
 
@@ -89,8 +89,12 @@ pub struct Tab {
 pub struct Workspace {
     /// The workspace's id.
     pub id: WorkspaceId,
-    /// Display name, `workspace-N`.
+    /// Display name: `workspace-N` until renamed or adopted by a repo.
     pub name: String,
+    /// The repo this workspace belongs to, if any (see `Model::adopt_repo`).
+    pub repo: Option<RepoId>,
+    /// Whether the user named the workspace; a renamed name is never replaced.
+    pub renamed: bool,
     /// Tabs in display order.
     pub tabs: Vec<Tab>,
     /// Index of the active tab into `tabs`.

@@ -17,6 +17,9 @@ pub const DEFAULT_TITLE: &str = "terminal";
 mod command;
 mod scratch;
 mod windows;
+mod workspaces;
+
+pub use workspaces::WorkspaceDest;
 
 /// A side effect the adapter layer must carry out after a model change.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -119,6 +122,8 @@ impl Model {
             Workspace {
                 id,
                 name,
+                repo: None,
+                renamed: false,
                 tabs: Vec::new(),
                 active_tab: 0,
                 shown_in,
@@ -187,20 +192,28 @@ impl Model {
 
     /// Detaches the workspace shown in `w`; its terminals keep running.
     pub fn detach_window(&mut self, w: WindowId, now_unix: u64) -> Vec<Effect> {
-        let Some(wk) = self
+        if let Some(id) = self
             .workspaces
-            .values_mut()
+            .values()
             .find(|wk| wk.shown_in == Some(w))
-        else {
-            return Vec::new();
+            .map(|wk| wk.id)
+        {
+            self.detach_workspace(id, now_unix);
+        }
+        Vec::new()
+    }
+
+    /// Marks `id` detached: no window, `detached_at` set, scratch hidden, last in the detached list.
+    fn detach_workspace(&mut self, id: WorkspaceId, now_unix: u64) {
+        let Some(wk) = self.workspaces.get_mut(&id) else {
+            return;
         };
         wk.shown_in = None;
         wk.detached_at = Some(now_unix);
         if let Some(scratch) = &mut wk.scratch {
             scratch.shown = false;
         }
-        self.detached.push(wk.id);
-        Vec::new()
+        self.detached.push(id);
     }
 
     /// Appends a tab with one terminal and makes it active.
@@ -509,8 +522,15 @@ impl Model {
             .workspaces
             .values()
             .any(|wk| wk.scratch.is_some_and(|s| s.terminal == t));
-        // Workspaces have no repo yet; Task 2 sets this to the holding workspace's repo.
-        let holder_repo: Option<&RepoId> = None;
+        let holder_repo: Option<&RepoId> = self
+            .workspaces
+            .values()
+            .find(|wk| {
+                wk.tabs
+                    .iter()
+                    .any(|tab| tab.layout.terminals().contains(&t))
+            })
+            .and_then(|wk| wk.repo.as_ref());
         let offer = match &ctx.git {
             Some(git)
                 if !first && repo_changed && !is_scratch && holder_repo != Some(&git.repo) =>
@@ -672,6 +692,15 @@ pub(super) mod test_support {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Two windows (workspace-1, workspace-2); workspace-1 gets a second tab.
+    pub fn two_windows() -> (Model, WorkspaceId, WorkspaceId) {
+        let mut m = Model::new(vec![]);
+        let (a, _) = m.attach_window(w(1), 1);
+        let (b, _) = m.attach_window(w(2), 1);
+        m.new_tab(a, None);
+        (m, a, b)
     }
 
     pub fn first_terminal(m: &Model, ws: WorkspaceId) -> TerminalId {
