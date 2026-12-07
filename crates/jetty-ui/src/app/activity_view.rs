@@ -12,6 +12,7 @@ use std::collections::hash_map::Entry;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use egui::epaint::text::TextOptions;
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{
     Align, Color32, CornerRadius, FontId, Frame, Galley, Label, Layout, Margin, Rect, RichText,
@@ -68,12 +69,49 @@ struct Cached<T> {
     frame: u64,
 }
 
+/// egui's font atlas as a cached galley depends on it: a galley's glyphs
+/// point into the atlas, which egui clears (with its own galley cache) when
+/// it is over 80% full or when its [`TextOptions`] change (epaint
+/// `Fonts::begin_pass`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct AtlasState {
+    /// `font_atlas_fill_ratio`: it only grows until the atlas is cleared.
+    fill_ratio: f32,
+    /// The options egui builds the atlas with (the style's, with the
+    /// window's `max_texture_side`).
+    text_options: TextOptions,
+}
+
+impl AtlasState {
+    /// The atlas `ui`'s context draws with now.
+    fn of(ui: &Ui) -> Self {
+        let mut text_options = ui.visuals().text_options;
+        text_options.max_texture_side = ui.input(|i| i.max_texture_side);
+        Self {
+            fill_ratio: ui
+                .ctx()
+                .fonts(|f: &egui::epaint::FontsView<'_>| f.font_atlas_fill_ratio()),
+            text_options,
+        }
+    }
+}
+
+/// Whether egui rebuilt its font atlas since `before` (`None`: nothing
+/// seen yet): the fill ratio fell, or the text options changed. (Fonts are
+/// also rebuilt by `set_fonts`, `add_font` or a new rasterizer, which Jetty
+/// never calls; a rebuilt atlas starts empty, so its ratio falls too.)
+fn atlas_was_reset(before: Option<AtlasState>, now: AtlasState) -> bool {
+    before.is_some_and(|b| now.fill_ratio < b.fill_ratio || now.text_options != b.text_options)
+}
+
 /// Expanded entries' outputs, laid out once (an `Arc<Galley>` in the app)
 /// and kept while a frame draws them: a big output is not copied, hashed or
 /// laid out again every frame.
 pub(super) struct LayoutCache<T> {
     map: HashMap<(TerminalId, u64), Cached<T>>,
     frame: u64,
+    /// The atlas at the end of the last frame that kept something.
+    atlas: Option<AtlasState>,
 }
 
 impl<T> Default for LayoutCache<T> {
@@ -81,21 +119,28 @@ impl<T> Default for LayoutCache<T> {
         Self {
             map: HashMap::new(),
             frame: 0,
+            atlas: None,
         }
     }
 }
 
 impl<T> LayoutCache<T> {
-    /// Starts a frame.
-    fn begin_frame(&mut self) {
+    /// Starts a frame; `atlas` is read (only while something is cached) to
+    /// drop everything if egui rebuilt its font atlas since the last frame.
+    fn begin_frame(&mut self, atlas: impl FnOnce() -> AtlasState) {
         self.frame += 1;
+        if !self.map.is_empty() && atlas_was_reset(self.atlas, atlas()) {
+            self.map.clear();
+        }
     }
 
     /// Ends a frame: drops what it did not draw (collapsed, gone, or in a
-    /// panel no longer shown).
-    fn end_frame(&mut self) {
+    /// panel no longer shown), and notes the atlas (after this frame's
+    /// layouts, so a later fall means a rebuild) while something is cached.
+    fn end_frame(&mut self, atlas: impl FnOnce() -> AtlasState) {
         let frame = self.frame;
         self.map.retain(|_, c| c.frame == frame);
+        self.atlas = (!self.map.is_empty()).then(atlas);
     }
 
     /// Entry `id`'s laid-out output: the cached one if `key` is unchanged,
@@ -131,6 +176,18 @@ impl<T> LayoutCache<T> {
     fn len(&self) -> usize {
         self.map.len()
     }
+}
+
+/// One frame's drawing of one panel: what its parts read, and what they
+/// report.
+struct PanelFrame<'a> {
+    term: TerminalId,
+    /// Wall-clock milliseconds since the Unix epoch, for running rows.
+    now: u64,
+    /// The shown scratch terminal's rect, drawn over the panel.
+    covered: Option<Rect>,
+    galleys: &'a mut LayoutCache<Arc<Galley>>,
+    out: PanelOutcome,
 }
 
 /// What drawing one panel asked for.
@@ -195,10 +252,11 @@ impl ClientApp {
     /// Draws the active tab's open panels. Returns a command (a panel's
     /// close button); sends output requests for rows expanded this frame.
     pub(super) fn draw_activity_panels(&mut self, ui: &mut Ui) -> Option<Command> {
+        let atlas = || AtlasState::of(ui);
         let galleys = &mut self.activity.galleys;
-        galleys.begin_frame();
+        galleys.begin_frame(atlas);
         if self.geom.panels.is_empty() {
-            galleys.end_frame();
+            galleys.end_frame(atlas);
             return None;
         }
         let now = unix_ms_now();
@@ -209,8 +267,15 @@ impl ClientApp {
         for i in 0..self.geom.panels.len() {
             let (term, rect) = self.geom.panels[i];
             let panel = self.activity.panels.get(&term);
-            let galleys = &mut self.activity.galleys;
-            let out = panel_ui(ui, rect, side, term, panel, now, covered, galleys);
+            let mut frame = PanelFrame {
+                term,
+                now,
+                covered,
+                galleys: &mut self.activity.galleys,
+                out: PanelOutcome::default(),
+            };
+            panel_ui(ui, rect, side, panel, &mut frame);
+            let out = frame.out;
             ticking |= out.running_visible;
             if out.close {
                 picked = Some(Command::ToggleActivityPanel(term));
@@ -225,7 +290,7 @@ impl ClientApp {
                 self.send(msg);
             }
         }
-        self.activity.galleys.end_frame();
+        self.activity.galleys.end_frame(|| AtlasState::of(ui));
         if ticking {
             self.ctx.request_repaint_after(RUNNING_TICK);
         }
@@ -251,20 +316,14 @@ fn unix_ms_now() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-/// One panel in `rect`, its border on the terminal's side. `covered` is the
-/// shown scratch terminal's rect, drawn over it.
-#[allow(clippy::too_many_arguments)] // one caller; the panel's whole context
+/// One panel in `rect`, its border on the terminal's side.
 fn panel_ui(
     ui: &mut Ui,
     rect: Rect,
     side: PanelSide,
-    term: TerminalId,
     panel: Option<&ActivityPanel>,
-    now: u64,
-    covered: Option<Rect>,
-    galleys: &mut LayoutCache<Arc<Galley>>,
-) -> PanelOutcome {
-    let mut out = PanelOutcome::default();
+    f: &mut PanelFrame<'_>,
+) {
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, CornerRadius::ZERO, ui.visuals().panel_fill);
     let edge = if side == PanelSide::Left {
@@ -278,7 +337,7 @@ fn panel_ui(
     let inner = rect.shrink(PAD);
     let mut ui = ui.new_child(
         UiBuilder::new()
-            .id_salt(("jetty-activity", term.0))
+            .id_salt(("jetty-activity", f.term.0))
             .max_rect(inner)
             .layout(Layout::top_down(Align::Min)),
     );
@@ -291,33 +350,22 @@ fn panel_ui(
                 .on_hover_text("Hide the activity panel")
                 .clicked()
             {
-                out.close = true;
+                f.out.close = true;
             }
         });
     });
     ui.separator();
     match panel {
-        Some(p) if p.entries().len() > 0 => {
-            rows_ui(&mut ui, term, p, now, covered, galleys, &mut out);
-        }
+        Some(p) if p.entries().len() > 0 => rows_ui(&mut ui, p, f),
         _ => {
             ui.weak("No commands yet.");
         }
     }
-    out
 }
 
 /// The rows, newest at the bottom, following new rows unless the user has
 /// scrolled up. Row text is built only for rows on screen.
-fn rows_ui(
-    ui: &mut Ui,
-    term: TerminalId,
-    panel: &ActivityPanel,
-    now: u64,
-    covered: Option<Rect>,
-    galleys: &mut LayoutCache<Arc<Galley>>,
-    out: &mut PanelOutcome,
-) {
+fn rows_ui(ui: &mut Ui, panel: &ActivityPanel, f: &mut PanelFrame<'_>) {
     let body = TextStyle::Body.resolve(ui.style());
     let mono = TextStyle::Monospace.resolve(ui.style());
     let row_h = ui
@@ -325,18 +373,18 @@ fn rows_ui(
         .max(ui.text_style_height(&TextStyle::Monospace))
         + 6.0;
     ScrollArea::vertical()
-        .id_salt(("jetty-activity-rows", term.0))
+        .id_salt(("jetty-activity-rows", f.term.0))
         .auto_shrink(false)
         .stick_to_bottom(true)
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for row in panel.rows() {
                 let fonts = (&body, &mono);
-                if row_ui(ui, row, now, covered, row_h, fonts, out) {
-                    out.toggle = Some(row.entry.id);
+                if row_ui(ui, row, row_h, fonts, f) {
+                    f.out.toggle = Some(row.entry.id);
                 }
                 if row.expanded {
-                    output_ui(ui, term, row, &mono, galleys);
+                    output_ui(ui, row, &mono, f);
                 }
             }
         });
@@ -346,18 +394,17 @@ fn rows_ui(
 fn row_ui(
     ui: &mut Ui,
     row: RowView<'_>,
-    now: u64,
-    covered: Option<Rect>,
     row_h: f32,
     (body, mono): (&FontId, &FontId),
-    out: &mut PanelOutcome,
+    f: &mut PanelFrame<'_>,
 ) -> bool {
+    let (now, covered) = (f.now, f.covered);
     let width = ui.available_width();
     let (r, resp) = ui.allocate_exact_size(vec2(width, row_h), Sense::click());
     if ui.is_rect_visible(r) {
         let e = row.entry;
         if e.state == EntryStateView::Running && covered.is_none_or(|c| !c.contains_rect(r)) {
-            out.running_visible = true;
+            f.out.running_visible = true;
         }
         let visuals = ui.visuals();
         let painter = ui.painter();
@@ -414,13 +461,8 @@ fn row_ui(
 
 /// An expanded row's output: selectable monospace text in its own scroll
 /// area, at most [`OUTPUT_MAX_H`] high, laid out once into a galley.
-fn output_ui(
-    ui: &mut Ui,
-    term: TerminalId,
-    row: RowView<'_>,
-    mono: &FontId,
-    galleys: &mut LayoutCache<Arc<Galley>>,
-) {
+fn output_ui(ui: &mut Ui, row: RowView<'_>, mono: &FontId, f: &mut PanelFrame<'_>) {
+    let term = f.term;
     Frame::new()
         .fill(ui.visuals().extreme_bg_color)
         .inner_margin(Margin::same(4))
@@ -439,7 +481,7 @@ fn output_ui(
                     if output.text.is_empty() {
                         ui.weak("No output.");
                     } else {
-                        let galley = output_galley(ui, term, row.entry.id, output, mono, galleys);
+                        let galley = output_galley(ui, term, row.entry.id, output, mono, f.galleys);
                         ui.add(Label::new(galley).selectable(true));
                     }
                 });
@@ -533,7 +575,7 @@ mod tests {
                 layouts
             })
         };
-        cache.begin_frame();
+        cache.begin_frame(|| atlas(0.1));
         assert_eq!(get(&mut cache, 7, key(1, 300.0)), 1);
         assert_eq!(get(&mut cache, 7, key(1, 300.0)), 1, "same inputs: reused");
         assert_eq!(get(&mut cache, 7, key(2, 300.0)), 2, "a new fetch");
@@ -546,17 +588,74 @@ mod tests {
         k.color = Color32::BLACK;
         assert_eq!(get(&mut cache, 7, k.clone()), 6, "a new text color");
         assert_eq!(get(&mut cache, 8, key(1, 300.0)), 7, "another entry");
-        cache.end_frame();
+        cache.end_frame(|| atlas(0.1));
         assert_eq!(cache.len(), 2);
 
         // Only what a frame drew survives it.
-        cache.begin_frame();
+        cache.begin_frame(|| atlas(0.1));
         assert_eq!(get(&mut cache, 7, k), 6);
-        cache.end_frame();
+        cache.end_frame(|| atlas(0.1));
         assert_eq!(cache.len(), 1);
-        cache.begin_frame();
-        cache.end_frame();
+        cache.begin_frame(|| atlas(0.1));
+        cache.end_frame(|| atlas(0.1));
         assert_eq!(cache.len(), 0);
+    }
+
+    fn atlas(fill_ratio: f32) -> AtlasState {
+        AtlasState {
+            fill_ratio,
+            text_options: TextOptions::default(),
+        }
+    }
+
+    #[test]
+    fn a_reset_font_atlas_is_noticed() {
+        let at = |r| Some(atlas(r));
+        assert!(!atlas_was_reset(None, atlas(0.0)), "nothing seen yet");
+        assert!(!atlas_was_reset(at(0.4), atlas(0.4)), "unchanged");
+        assert!(!atlas_was_reset(at(0.4), atlas(0.5)), "glyphs added");
+        assert!(atlas_was_reset(at(0.85), atlas(0.1)), "cleared when full");
+        assert!(atlas_was_reset(at(0.4), atlas(0.39)), "any fall");
+        // New text options rebuild the atlas whatever its fill.
+        let mut other = atlas(0.4);
+        other.text_options.font_hinting = !other.text_options.font_hinting;
+        assert!(atlas_was_reset(at(0.4), other));
+        let mut bigger = atlas(0.4);
+        bigger.text_options.max_texture_side += 1;
+        assert!(atlas_was_reset(at(0.4), bigger));
+    }
+
+    #[test]
+    fn a_reset_font_atlas_empties_the_layout_cache() {
+        let mut cache: LayoutCache<u32> = LayoutCache::default();
+        let mut layouts = 0;
+        let mut get = |cache: &mut LayoutCache<u32>| {
+            *cache.get_or_layout((TerminalId::from(1), 1), key(1, 300.0), || {
+                layouts += 1;
+                layouts
+            })
+        };
+        cache.begin_frame(|| atlas(0.1));
+        assert_eq!(get(&mut cache), 1);
+        cache.end_frame(|| atlas(0.5));
+        // Equal or rising: kept.
+        cache.begin_frame(|| atlas(0.5));
+        assert_eq!(cache.len(), 1);
+        assert_eq!(get(&mut cache), 1);
+        cache.end_frame(|| atlas(0.7));
+        cache.begin_frame(|| atlas(0.75));
+        assert_eq!(get(&mut cache), 1);
+        cache.end_frame(|| atlas(0.82));
+        // egui cleared its atlas: the old galley points into it.
+        cache.begin_frame(|| atlas(0.05));
+        assert_eq!(cache.len(), 0);
+        assert_eq!(get(&mut cache), 2, "laid out again");
+        cache.end_frame(|| atlas(0.06));
+        // With nothing cached, the atlas is not even read.
+        cache.begin_frame(|| atlas(0.06));
+        cache.end_frame(|| atlas(0.06));
+        cache.begin_frame(|| panic!("read with nothing cached"));
+        cache.end_frame(|| panic!("read with nothing cached"));
     }
 
     #[test]
