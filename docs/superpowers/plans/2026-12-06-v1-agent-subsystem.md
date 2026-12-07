@@ -603,10 +603,8 @@ Decided: D1–D12 as recommended. D6's Ctrl+Shift+Y must still pass a clash chec
 - Modify: `docs/engineering/standards.md` (§1.2 note that `jetty-agents` exists and hosts the agent thread; §1.4: "the PTY reader's only agent-related work is one relaxed atomic increment per batch"), this plan (append `## Ledger`)
 
 - [ ] **Step 1: Rebase** onto `main` (`scripts/land.sh` rebases too; do it first to run the gates on the rebased tree). Re-read every file in the overlap table that `main` changed. Wire the second-lander arms: command marks to `StatusInput::Command`, and the profile adapter id to `agent_launch` and `TerminalStarted.profile_adapter`, if those plans have landed. Rebuild.
-- [ ] **Step 2: Gates.**
+- [ ] **Step 2: Gates.** (Amended: a feature plan runs `scripts/check.sh` only, standards §6 and ADR-0017; the slice and latency gates run in the next performance plan or release.)
   - `scripts/check.sh`: record Passed/Failed counts per crate.
-  - `scripts/bench-slice.sh` before (at `git merge-base main HEAD`) and after: `cat` 100 MB throughput within 10% (standards §3); record both numbers.
-  - `scripts/perf-latency.sh` with `LATENCY_TARGET` set to the client preset and `REFRESH_HZ` set to the monitor's rate: record the result, or write NOT MEASURED if no graphical session is available.
   - Idle CPU of the server with one detached shell and with one idle `claude`, over 60 s (`pidstat`): record both.
 - [ ] **Step 3: ADR.** Context: spec §7.4 and the research findings. Decision:
   - message-shaped `AgentAdapter`/`AgentMonitor` in core; adapters do no I/O;

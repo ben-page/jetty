@@ -155,9 +155,9 @@ A new crate needs a reason that its neighbors can't absorb. Prefer a module insi
 - **Conformance suites** cover every multi-impl trait (§1.3).
 - **Snapshot tests** (`insta`) cover text-level screen state and Overview/tree models. Never pixel snapshots in CI.
 - **Benchmarks** (`criterion`) cover hot paths: parse, damage→update, grid apply, and instance building. A regression of more than 10% on a hot-path bench needs a written justification in the commit.
-- **Latency gate:** performance plans pass `scripts/perf-latency.sh` before merge (§6). It needs a graphical Wayland session, so it isn't in CI (ADR-0013).
-  - Run `LATENCY_TARGET=jetty REFRESH_HZ=<monitor Hz> scripts/perf-latency.sh`; the `jetty` preset runs the release server and client in a private XDG environment, so it never touches a running Jetty. The default stays `spike` (ADR-0013 names it).
-  - Set `REFRESH_HZ` to the monitor's refresh rate (one frame is the threshold); the probe warns if it differs from the capture's negotiated rate.
+- **Quiet-machine gates:** the three windowed gates (throughput, idle and memory, latency) run through `scripts/release-gate.sh`: in a performance plan's closing session, before it merges (§6), and before every release ([releasing](../rules/process/releasing.md)). They need a graphical Wayland session, so they aren't in CI (ADR-0013).
+  - The latency gate runs with `LATENCY_TARGET=jetty`; that preset runs the release server and client in a private XDG environment, so it never touches a running Jetty. The default of `perf-latency.sh` stays `spike` (ADR-0013 names it).
+  - `REFRESH_HZ` is the monitor's refresh rate (one frame is the threshold); `release-gate.sh` requires it, and the probe warns if it differs from the capture's negotiated rate.
 - Tests are deterministic: no sleeps for synchronization (use channels and timeouts), and time comes in through an injected `Clock` port in `core`.
 
 ## 4. Documentation
@@ -177,7 +177,7 @@ A new crate needs a reason that its neighbors can't absorb. Prefer a module insi
 
 ## 6. Performance discipline
 
-- The §6 targets in the spec are requirements, not aspirations. They are met by **dedicated performance plans**, which run the hot-path benches, the latency gate and the slice gates and close the gaps they find.
+- The §6 targets in the spec are requirements, not aspirations. They are met by **dedicated performance plans**, which run the hot-path benches, the latency gate and the slice gates and close the gaps they find. A performance plan accepts or rejects a change with `scripts/bench-ab.sh` (headless A/B; "slower" is a B/A median above 1.10 with B's min above A's max).
 - **Feature plans** run the normal gate (`scripts/check.sh`) only: no benches, latency runs or windowed gates. They still follow the design rules, which are cheap now and expensive to retrofit: nothing blocks a PTY read loop or the render loop, no per-cell or per-frame allocation on hot paths, slow work (I/O, subprocesses, parsing large files) off those loops. A cost a feature plan suspects but doesn't measure becomes a `perf` issue for the next performance plan.
 - Measure before optimizing. Profile with `perf` or `cargo flamegraph`, and record results in the commit or the plan.
 

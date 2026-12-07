@@ -1,6 +1,6 @@
 # 0013. Wayland latency probe as the latency gate
 
-- Status: Accepted (2026-12-06, after the owner's first live gate run passed)
+- Status: Accepted (2026-12-06, after the owner's first live gate run passed); superseded in part by 0017 (gate cadence)
 - Date: 2026-12-05
 - Deciders: owner, Claude session
 

@@ -29,10 +29,10 @@
 #                   rate here, not with --refresh-hz: the script already
 #                   passes that flag, and clap rejects it given twice.
 #   LATENCY_TARGET  terminal B: a preset (spike, jetty) or a shell command (see
-#                   `latency-probe run --help`); default spike. v1 plans gate
-#                   the `jetty` preset (standards.md §3): it runs the release
-#                   server and client in a private XDG environment, so it never
-#                   touches a running Jetty.
+#                   `latency-probe run --help`); default spike. scripts/release-gate.sh
+#                   gates the `jetty` preset (standards.md §3): it runs the
+#                   release server and client in a private XDG environment, so
+#                   it never touches a running Jetty.
 # Extra arguments are passed to `latency-probe compare`.
 # Exit codes: the probe's (0 pass, 1 gate failed, 2 error, 130 cancelled);
 # if a build fails, cargo's exit code (usually 101).
