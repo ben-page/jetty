@@ -345,8 +345,22 @@ mod tests {
             command: vec!["claude".into()],
             ..Launch::default()
         };
-        let (again, fx) = m.attach_window_with(w(2), 3, launch);
+        let (again, fx) = m.attach_window_with(w(2), 3, Some("/x".into()), launch);
         assert_eq!(again, ws);
         assert_eq!(spawned(&fx), vec![]);
+    }
+
+    #[test]
+    fn attach_window_with_starts_a_new_workspace_in_cwd() {
+        let mut m = Model::new(vec![]);
+        let (_, fx) = m.attach_window_with(w(1), 1, Some("/work".into()), Launch::default());
+        let cwds: Vec<_> = fx
+            .iter()
+            .filter_map(|e| match e {
+                Effect::SpawnTerminal { cwd, .. } => Some(cwd.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(cwds, vec![Some("/work".to_owned())]);
     }
 }

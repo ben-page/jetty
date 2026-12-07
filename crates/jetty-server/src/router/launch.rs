@@ -39,6 +39,16 @@ pub(super) fn launch_of(spec: &LaunchSpec) -> Launch {
     }
 }
 
+/// The folder a launch on `Attach` names: only a path. `FromTerminal` is
+/// ignored there (`NewWorkspace.cwd_from` says the folder) and `Default`
+/// leaves the choice to it.
+pub(super) fn path_of(spec: &LaunchSpec) -> Option<String> {
+    match &spec.cwd {
+        LaunchCwd::Path(p) => Some(p.clone()),
+        _ => None,
+    }
+}
+
 /// `d` for people: whole seconds as `5 s`, anything else as `200 ms`.
 fn human(d: Duration) -> String {
     if d.subsec_millis() == 0 && d.as_secs() > 0 {

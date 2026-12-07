@@ -324,3 +324,31 @@ fn scratch_terminal_gets_the_nonce_and_records_its_command() {
     let rec = close_and_record(&mut c, s);
     assert_eq!(rec.last_command.as_deref(), Some("sleep 30"));
 }
+
+#[test]
+fn new_window_attach_uses_the_profile_path_cwd() {
+    let (_home, server) = server_with_home(|_| {});
+    let (_dir, path) = canonical_tempdir();
+    let in_path = || {
+        Some(spec(
+            &["sh", "-c", "pwd; sleep 30"],
+            &[],
+            LaunchCwd::Path(path.clone()),
+        ))
+    };
+    // `Default` with nothing detached creates the workspace.
+    let mut first = server.connect_with(ClientOptions {
+        launch: in_path(),
+        ..ClientOptions::default()
+    });
+    let ws = first.wait_workspace(|w| !w.tabs.is_empty());
+    first.wait_screen(active_terms(&ws)[0], &path);
+
+    let mut second = server.connect_with(ClientOptions {
+        attach: AttachTo::NewWorkspace { cwd_from: None },
+        launch: in_path(),
+        ..ClientOptions::default()
+    });
+    let ws = second.wait_workspace(|w| !w.tabs.is_empty());
+    second.wait_screen(active_terms(&ws)[0], &path);
+}

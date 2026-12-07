@@ -25,7 +25,7 @@ use crate::ServerConfig;
 use crate::client::{ClientLink, Shown};
 use crate::damage::{DamageMap, ServerSink};
 use crate::view::{session_views, tab_title, workspace_view};
-use launch::{PendingInput, launch_of};
+use launch::{PendingInput, launch_of, path_of};
 use windows::PendingDrop;
 
 /// How long a closing client gets to read its last message before the
@@ -249,6 +249,7 @@ impl Router {
     fn attach(&mut self, link: ClientLink) {
         let w = link.window;
         let launch = link.launch.as_deref().map_or_default(launch_of);
+        let launch_path = link.launch.as_deref().and_then(path_of);
         let (ws, fx) = match &link.attach {
             AttachTo::Workspace(id) => {
                 let id = WorkspaceId::from(id.0);
@@ -261,12 +262,14 @@ impl Router {
                 (id, fx)
             }
             AttachTo::NewWorkspace { cwd_from } => {
-                // Like New Tab: any terminal's folder may be read, even
-                // another window's.
-                let cwd = cwd_from.and_then(|t| self.known_cwd(t.into()));
+                // The profile's path, else like New Tab: any terminal's
+                // folder may be read, even another window's.
+                let cwd = launch_path.or_else(|| cwd_from.and_then(|t| self.known_cwd(t.into())));
                 self.model.attach_window_to_new(w, cwd, launch)
             }
-            _ => self.model.attach_window_with(w, now_unix(), launch),
+            _ => self
+                .model
+                .attach_window_with(w, now_unix(), launch_path, launch),
         };
         self.clients.insert(
             w,

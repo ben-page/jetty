@@ -81,15 +81,16 @@ impl Model {
     /// Shows a workspace in window `w`: the most recently detached one, else
     /// a new `workspace-N` with one tab.
     pub fn attach_window(&mut self, w: WindowId, now_unix: u64) -> (WorkspaceId, Vec<Effect>) {
-        self.attach_window_with(w, now_unix, Launch::default())
+        self.attach_window_with(w, now_unix, None, Launch::default())
     }
 
-    /// Like [`Model::attach_window`]; `launch` applies only when a new
-    /// workspace is created (a detached one is reattached as is).
+    /// Like [`Model::attach_window`]; `cwd` and `launch` apply only when a
+    /// new workspace is created (a detached one is reattached as is).
     pub fn attach_window_with(
         &mut self,
         w: WindowId,
         _now_unix: u64,
+        cwd: Option<String>,
         launch: Launch,
     ) -> (WorkspaceId, Vec<Effect>) {
         if let Some(ws) = self.detached.pop()
@@ -99,7 +100,7 @@ impl Model {
             wk.detached_at = None;
             return (ws, vec![Effect::WorkspaceChanged(ws)]);
         }
-        self.attach_window_to_new(w, None, launch)
+        self.attach_window_to_new(w, cwd, launch)
     }
 
     /// Creates an empty workspace with the lowest free `workspace-N` name.
