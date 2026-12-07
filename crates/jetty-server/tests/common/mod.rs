@@ -547,6 +547,20 @@ impl TerminalSpawner for HomeSpawner {
         sink: Arc<dyn TerminalSink>,
     ) -> Result<Box<dyn TerminalIo>, PtyError> {
         let home = self.home.to_str().expect("utf-8 home").to_owned();
+        // Pin everything zsh and fish read config from to the temp HOME, so an
+        // inherited ZDOTDIR or XDG_*_HOME cannot reach the user's own files.
+        // The injection already set ZDOTDIR (to ours); zsh's original goes in
+        // JETTY_ZSH_ZDOTDIR.
+        spec.env.retain(|(k, _)| k != "JETTY_ZSH_ZDOTDIR");
+        spec.env.push(("JETTY_ZSH_ZDOTDIR".into(), home.clone()));
+        for (key, sub) in [
+            ("XDG_CONFIG_HOME", ".config"),
+            ("XDG_DATA_HOME", ".local/share"),
+            ("XDG_STATE_HOME", ".local/state"),
+            ("XDG_CACHE_HOME", ".cache"),
+        ] {
+            spec.env.push((key.into(), format!("{home}/{sub}")));
+        }
         spec.env.push(("HOME".into(), home));
         PtySpawner.spawn(id, spec, sink)
     }

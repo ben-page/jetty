@@ -535,7 +535,9 @@ struct ShellCase {
     sleeper: &'static str,
     /// A command printing `wc`'s count of 5,000 bytes, then `DONE-42RR`.
     long: fn(&str) -> String,
-    /// A three-line `for` loop printing `ML-10` and `ML-20`.
+    /// A `for` loop printing `ML-10` and `ML-20`, then a `sleep` so the command
+    /// is still running when the tab is closed (the record keeps a running
+    /// command only).
     multi_line: &'static str,
 }
 
@@ -545,7 +547,7 @@ const ZSH: ShellCase = ShellCase {
     rc: &[(".zshrc", "PS2='CONT> '\n")],
     sleeper: "echo RERUN-$((40+2)); sleep 30",
     long: |x| format!("printf %s {x} | wc -c; echo DONE-$((40+2))RR"),
-    multi_line: "for i in 1 2\ndo echo ML-$((i*10))\ndone",
+    multi_line: "for i in 1 2\ndo echo ML-$((i*10))\ndone\nsleep 30",
 };
 
 const FISH: ShellCase = ShellCase {
@@ -553,7 +555,7 @@ const FISH: ShellCase = ShellCase {
     rc: &[(".config/fish/config.fish", "")],
     sleeper: "echo RERUN-(math 40+2); sleep 30",
     long: |x| format!("printf %s {x} | wc -c; echo DONE-(math 40+2)RR"),
-    multi_line: "for i in 1 2\necho ML-(math \"$i*10\")\nend",
+    multi_line: "for i in 1 2\necho ML-(math \"$i*10\")\nend\nsleep 30",
 };
 
 fn rerun_long(case: &ShellCase) {
@@ -581,6 +583,10 @@ fn rerun_multi_line(case: &ShellCase) {
     let screen = c.screen_text(t);
     assert!(screen.contains("ML-10"), "{screen}");
     assert!(!screen.contains("CONT> "), "ran line by line: {screen}");
+    // The shell reports the whole text as one command line: typed line by
+    // line, the loop would be reported in pieces (or the last piece only).
+    let rec = close_and_record(&mut c, t);
+    assert_eq!(rec.last_command.as_deref(), Some(case.multi_line));
 }
 
 fn rerun_after_reopen(case: &ShellCase) {
