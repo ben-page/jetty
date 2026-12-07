@@ -54,6 +54,9 @@ impl From<&SessionRecord> for RecordDto {
     }
 }
 
+/// A loaded record. A `last_command` core would not have kept (too long, or
+/// holding control characters) is dropped: it would fail every client's
+/// `ClosedSessions` validation, and the session is still worth reopening.
 impl From<RecordDto> for SessionRecord {
     fn from(r: RecordDto) -> Self {
         Self {
@@ -61,7 +64,9 @@ impl From<RecordDto> for SessionRecord {
             cwd: r.cwd,
             title: r.title,
             closed_at_unix: r.closed_at_unix,
-            last_command: r.last_command,
+            last_command: r
+                .last_command
+                .filter(|c| jetty_core::is_valid_command_text(c)),
         }
     }
 }
@@ -134,6 +139,26 @@ mod tests {
         )
         .unwrap();
         assert_eq!(store.load().unwrap()[0].last_command, None);
+    }
+
+    #[test]
+    fn a_last_command_core_would_not_keep_is_dropped_on_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = JsonSessionStore::new(dir.path());
+        let long = "a".repeat(jetty_core::MAX_COMMAND_LEN + 1);
+        let mut items = vec![rec(1), rec(2), rec(3)];
+        items[0].last_command = Some(long);
+        items[1].last_command = Some("rm\u{1b}[2J".into());
+        items[2].last_command = Some("make test".into());
+        store.save(&items).unwrap();
+        let loaded = store.load().expect("a bad command does not fail the load");
+        assert_eq!(loaded.len(), 3, "the sessions are kept");
+        assert!(loaded[0].last_command.is_none(), "over MAX_COMMAND_LEN");
+        assert!(
+            loaded[1].last_command.is_none(),
+            "holds a control character"
+        );
+        assert_eq!(loaded[2].last_command.as_deref(), Some("make test"));
     }
 
     #[test]
