@@ -160,6 +160,20 @@ mod tests {
         assert_eq!(v[0].cwd.as_deref(), Some("/w"));
     }
 
+    #[test]
+    fn session_views_carry_the_last_command() {
+        let rec = |id, last_command: Option<&str>| SessionRecord {
+            id: SessionId::from(id),
+            cwd: None,
+            title: "t".into(),
+            closed_at_unix: 1,
+            last_command: last_command.map(str::to_owned),
+        };
+        let v = session_views(&[rec(1, Some("make test")), rec(2, None)]);
+        assert_eq!(v[0].last_command.as_deref(), Some("make test"));
+        assert_eq!(v[1].last_command, None);
+    }
+
     fn active_terminal(m: &Model, ws: jetty_core::WorkspaceId) -> TerminalId {
         let wk = m.workspace(ws).expect("workspace");
         wk.tabs[wk.active_tab].focused

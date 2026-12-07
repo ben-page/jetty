@@ -119,7 +119,7 @@ impl TerminalSink for ServerSink {
 
     fn exited(&self, t: TerminalId, code: Option<i32>) {
         tracing::debug!(terminal = t.get(), ?code, "terminal exited");
-        let _ = self.router.send(RouterMsg::TermExited(t));
+        let _ = self.router.send(RouterMsg::TermExited(t, code));
     }
 }
 

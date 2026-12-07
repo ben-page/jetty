@@ -17,10 +17,10 @@ use jetty_platform::{
     Stream, connect_at, listen_at, runtime_dir_in, set_read_timeout, socket_path_in,
 };
 use jetty_protocol::{
-    AttachTo, ClientMsg, FrameReader, LayoutNode, PROTO_VERSION, ServerMsg, SessionView, TabView,
-    TermUpdate, TerminalId, WorkspaceView, write_msg,
+    AttachTo, ClientMsg, FrameReader, LaunchSpec, LayoutNode, PROTO_VERSION, ServerMsg,
+    SessionView, TabView, TermUpdate, TerminalId, WorkspaceView, write_msg,
 };
-use jetty_pty::PtySpawner;
+use jetty_pty::{PtyError, PtySpawner, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};
 use jetty_server::{QueueBudget, ServerConfig, ServerError, run_with_shutdown};
 use tempfile::TempDir;
 
@@ -88,6 +88,9 @@ impl TestServer {
             store: Box::new(JsonSessionStore::new(state)),
             spawner: Arc::new(PtySpawner),
             queue_budget: QueueBudget::default(),
+            integration_dir: None,
+            shell_integration: true,
+            rerun_prompt_timeout: Duration::from_secs(5),
         };
         tweak(&mut cfg);
         let (tx, done) = unbounded();
@@ -170,6 +173,8 @@ pub struct ClientOptions {
     pub read: bool,
     /// The workspace to attach to.
     pub attach: AttachTo,
+    /// What the first tab runs when the attach creates a workspace.
+    pub launch: Option<LaunchSpec>,
 }
 
 impl Default for ClientOptions {
@@ -179,6 +184,7 @@ impl Default for ClientOptions {
             draw_ms: 1.0,
             read: true,
             attach: AttachTo::Default,
+            launch: None,
         }
     }
 }
@@ -251,7 +257,7 @@ impl TestClient {
         send_on(&stream, &write_lock, &hello).expect("send Hello");
         let attach = ClientMsg::Attach {
             to: opts.attach,
-            launch: None,
+            launch: opts.launch,
         };
         send_on(&stream, &write_lock, &attach).expect("send Attach");
         set_read_timeout(&stream, Some(LIVENESS)).expect("timeout");
@@ -523,4 +529,24 @@ pub fn canonical_tempdir() -> (TempDir, String) {
 /// A view's scratch terminal as `(terminal, shown)`.
 pub fn scratch_of(ws: &WorkspaceView) -> Option<(u64, bool)> {
     ws.scratch.as_ref().map(|s| (s.term.0, s.shown))
+}
+
+/// Starts terminals on real PTYs with `HOME` set to `home`, so a shell reads
+/// no startup files of the user running the tests.
+pub struct HomeSpawner {
+    /// The `HOME` every terminal gets.
+    pub home: PathBuf,
+}
+
+impl TerminalSpawner for HomeSpawner {
+    fn spawn(
+        &self,
+        id: jetty_core::TerminalId,
+        mut spec: SpawnSpec,
+        sink: Arc<dyn TerminalSink>,
+    ) -> Result<Box<dyn TerminalIo>, PtyError> {
+        let home = self.home.to_str().expect("utf-8 home").to_owned();
+        spec.env.push(("HOME".into(), home));
+        PtySpawner.spawn(id, spec, sink)
+    }
 }

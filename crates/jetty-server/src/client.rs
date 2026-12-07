@@ -313,7 +313,6 @@ pub(crate) struct ClientLink {
     pub(crate) attach: AttachTo,
     /// What the first tab runs when the attach creates a workspace. Boxed:
     /// it would otherwise make every [`RouterMsg`] larger.
-    #[expect(dead_code, reason = "the router reads it in Task 7 (Launch)")]
     pub(crate) launch: Option<Box<LaunchSpec>>,
     /// The session thread, so the router can wait for a closing client's last
     /// message to be written before the server exits.

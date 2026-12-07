@@ -26,12 +26,12 @@ mod view;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, unbounded};
 use jetty_core::SessionStore;
 use jetty_platform::{Listener, shutdown_listener};
-use jetty_pty::TerminalSpawner;
+use jetty_pty::{IntegrationDir, TerminalSpawner};
 
 pub use client::QueueBudget;
 pub use error::ServerError;
@@ -57,6 +57,16 @@ pub struct ServerConfig {
     /// What one client may have queued before it is dropped
     /// (`QueueBudget::default()` in production).
     pub queue_budget: QueueBudget,
+    /// The installed shell integration scripts; `None` when they could not
+    /// be installed (shells then start without them).
+    pub integration_dir: Option<IntegrationDir>,
+    /// Whether shells get integration when a launch does not say: an
+    /// `Attach` without a launch, a plain new tab or split, the scratch
+    /// terminal, a reopened session.
+    pub shell_integration: bool,
+    /// How long a re-run waits for the reopened shell's first prompt before
+    /// it is dropped with a notice.
+    pub rerun_prompt_timeout: Duration,
 }
 
 /// The shell to start and its fallbacks: the `shell` setting if set (and not

@@ -160,6 +160,9 @@ fn one_run(args: &Args) -> anyhow::Result<f64> {
         store: Box::new(JsonSessionStore::new(state.path())),
         spawner: Arc::new(PtySpawner),
         queue_budget: QueueBudget::default(),
+        integration_dir: None,
+        shell_integration: false,
+        rerun_prompt_timeout: Duration::from_secs(5),
     };
     let (done_tx, done) = mpsc::channel();
     thread::Builder::new()

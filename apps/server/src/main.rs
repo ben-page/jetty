@@ -18,6 +18,7 @@ use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Context;
 use jetty_persist::JsonSessionStore;
@@ -25,10 +26,12 @@ use jetty_platform::{
     PlatformError, config_path, create_private_dir_all, listen_at, lock_server, runtime_dir,
     socket_path_in, state_dir,
 };
-use jetty_pty::PtySpawner;
+use jetty_pty::{PtySpawner, install_shell_integration};
 use jetty_server::{QueueBudget, ServerConfig, run_with_shutdown, shell_choice};
 
 const USAGE: &str = "usage: jetty-server [--foreground]";
+/// How long a re-run waits for the reopened shell's first prompt.
+const RERUN_PROMPT_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn main() -> anyhow::Result<ExitCode> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -127,6 +130,11 @@ fn serve() -> anyhow::Result<()> {
         }
         Err(e) => return Err(e).context("listen"),
     };
+    let integration_dir = install_shell_integration(&dir.join("shell-integration"))
+        .inspect_err(|e| {
+            tracing::warn!(error = %e, "could not install shell integration; shells start without it");
+        })
+        .ok();
     let state = state_dir();
     tracing::info!(shell = ?shell, pid = std::process::id(), "server starting");
     run_with_shutdown(
@@ -138,6 +146,9 @@ fn serve() -> anyhow::Result<()> {
             store: Box::new(JsonSessionStore::new(&state)),
             spawner: Arc::new(PtySpawner),
             queue_budget: QueueBudget::default(),
+            integration_dir,
+            shell_integration: settings.shell_integration.enabled,
+            rerun_prompt_timeout: RERUN_PROMPT_TIMEOUT,
         },
         shutdown,
     )

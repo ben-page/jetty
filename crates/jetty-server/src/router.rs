@@ -14,16 +14,18 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crossbeam_channel::{Receiver, Sender, never, select};
 use jetty_core::{Cwd, Effect, Launch, Model, SessionStore, TerminalId, WindowId, WorkspaceId};
 use jetty_protocol::{AttachTo, ClientMsg, ServerMsg};
-use jetty_pty::{PtyError, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};
+use jetty_pty::{IntegrationDir, PtyError, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};
 use jetty_term::TermEvent;
 
 mod commands;
+mod launch;
 mod windows;
 
 use crate::ServerConfig;
 use crate::client::{ClientLink, Shown};
 use crate::damage::{DamageMap, ServerSink};
 use crate::view::{session_views, tab_title, workspace_view};
+use launch::{PendingInput, launch_of};
 use windows::PendingDrop;
 
 /// How long a closing client gets to read its last message before the
@@ -45,8 +47,9 @@ pub(crate) enum RouterMsg {
     ClientGone(WindowId),
     /// Title / cwd / bell events from a terminal's reader.
     TermEvents(TerminalId, Vec<TermEvent>),
-    /// A terminal's process ended and its output is drained.
-    TermExited(TerminalId),
+    /// A terminal's process ended (with its exit code; `None` for a signal)
+    /// and its output is drained.
+    TermExited(TerminalId, Option<i32>),
 }
 
 /// Why the router's wait ended.
@@ -100,6 +103,17 @@ pub(crate) struct Router {
     closing: Vec<thread::JoinHandle<()>>,
     /// A tab dropped outside its window, offered to the others.
     pending_drop: Option<PendingDrop>,
+    /// The installed integration scripts, if any.
+    integration_dir: Option<IntegrationDir>,
+    /// Integration for launches that do not say.
+    shell_integration: bool,
+    /// How long a re-run waits for the first prompt.
+    rerun_prompt_timeout: Duration,
+    /// Commands to type at a reopened shell's first prompt.
+    pending_input: HashMap<TerminalId, PendingInput>,
+    /// Launched commands (not shells): when they started and how a notice
+    /// names them, for the notice when one fails at once.
+    started: HashMap<TerminalId, (Instant, String)>,
 }
 
 fn now_unix() -> u64 {
@@ -136,6 +150,11 @@ impl Router {
             had_client: false,
             closing: Vec::new(),
             pending_drop: None,
+            integration_dir: cfg.integration_dir,
+            shell_integration: cfg.shell_integration,
+            rerun_prompt_timeout: cfg.rerun_prompt_timeout,
+            pending_input: HashMap::new(),
+            started: HashMap::new(),
         }
     }
 
@@ -161,6 +180,7 @@ impl Router {
                 }
             }
             self.expire_drop();
+            self.expire_reruns();
             if Instant::now() >= next_poll {
                 self.poll_busy_all();
                 next_poll = Instant::now() + BUSY_POLL;
@@ -217,8 +237,9 @@ impl Router {
             RouterMsg::FromClient(w, m) => self.command(w, m),
             RouterMsg::ClientGone(w) => self.detach(w),
             RouterMsg::TermEvents(t, ev) => self.term_events(t, ev),
-            RouterMsg::TermExited(t) => {
+            RouterMsg::TermExited(t, code) => {
                 self.terms.remove(&t);
+                self.terminal_ended(t, code);
                 let fx = self.model.terminal_exited(t, now_unix());
                 self.apply(fx);
             }
@@ -227,6 +248,7 @@ impl Router {
 
     fn attach(&mut self, link: ClientLink) {
         let w = link.window;
+        let launch = link.launch.as_deref().map_or_default(launch_of);
         let (ws, fx) = match &link.attach {
             AttachTo::Workspace(id) => {
                 let id = WorkspaceId::from(id.0);
@@ -242,9 +264,9 @@ impl Router {
                 // Like New Tab: any terminal's folder may be read, even
                 // another window's.
                 let cwd = cwd_from.and_then(|t| self.known_cwd(t.into()));
-                self.model.attach_window_to_new(w, cwd, Launch::default())
+                self.model.attach_window_to_new(w, cwd, launch)
             }
-            _ => self.model.attach_window(w, now_unix()),
+            _ => self.model.attach_window_with(w, now_unix(), launch),
         };
         self.clients.insert(
             w,
@@ -334,8 +356,8 @@ impl Router {
         let mut persisted = false;
         while let Some(effect) = queue.pop_front() {
             match effect {
-                Effect::SpawnTerminal { id, cwd, launch: _ } => {
-                    if let Err(e) = self.spawn(id, cwd.as_deref()) {
+                Effect::SpawnTerminal { id, cwd, launch } => {
+                    if let Err(e) = self.spawn(id, cwd.as_deref(), &launch) {
                         tracing::error!(terminal = id.get(), error = %e, "could not start terminal");
                         self.broadcast(&ServerMsg::Notice {
                             text: format!("Could not start a terminal: {e}"),
@@ -343,11 +365,9 @@ impl Router {
                         queue.extend(self.model.terminal_exited(id, now_unix()));
                     }
                 }
-                Effect::TypeAtFirstPrompt { id, .. } => {
-                    // Task 7 types the command; until then it is dropped.
-                    tracing::debug!(terminal = id.get(), "re-run at first prompt not wired yet");
-                }
+                Effect::TypeAtFirstPrompt { id, text } => self.type_at_first_prompt(id, text),
                 Effect::KillTerminal(t) => {
+                    self.forget_terminal(t);
                     if let Some(h) = self.terms.remove(&t) {
                         h.kill();
                     }
@@ -377,20 +397,35 @@ impl Router {
         }
     }
 
-    /// Starts terminal `id` with the shell. If the shell cannot be started,
-    /// the fallback shells are tried in order; the first that starts becomes
-    /// the shell from then on, and every client gets a notice naming the
-    /// `shell` setting.
-    fn spawn(&mut self, id: TerminalId, cwd: Option<&str>) -> Result<(), PtyError> {
-        let first = match self.spawn_with(id, &self.shell, cwd) {
+    /// Starts terminal `id`: `launch.command` if it has one, else the shell
+    /// with a fresh integration nonce. If the shell cannot be started, the
+    /// fallback shells are tried in order; the first that starts becomes the
+    /// shell from then on, and every client gets a notice naming the `shell`
+    /// setting.
+    fn spawn(
+        &mut self,
+        id: TerminalId,
+        cwd: Option<&str>,
+        launch: &Launch,
+    ) -> Result<(), PtyError> {
+        if !launch.command.is_empty() {
+            return self.spawn_command(id, cwd, launch);
+        }
+        let nonce = jetty_platform::random_nonce()
+            .inspect_err(|e| tracing::warn!(error = %e, "no integration nonce"))
+            .ok();
+        let spec = self.shell_spec(&self.shell, cwd, launch, nonce.as_deref());
+        let first = match self.spawn_with(id, spec) {
             Ok(handle) => {
                 self.terms.insert(id, handle);
+                self.arm(id, nonce);
                 return Ok(());
             }
             Err(e) => e,
         };
         while let Some(shell) = self.fallback_shells.pop_front() {
-            match self.spawn_with(id, &shell, cwd) {
+            let spec = self.shell_spec(&shell, cwd, launch, nonce.as_deref());
+            match self.spawn_with(id, spec) {
                 Ok(handle) => {
                     tracing::warn!(bad = ?self.shell, using = ?shell, error = %first, "shell fell back");
                     let text = format!(
@@ -402,6 +437,7 @@ impl Router {
                     self.shell = shell;
                     self.broadcast(&ServerMsg::Notice { text });
                     self.terms.insert(id, handle);
+                    self.arm(id, nonce);
                     return Ok(());
                 }
                 Err(e) => tracing::debug!(shell = ?shell, error = %e, "fallback shell failed"),
@@ -410,29 +446,31 @@ impl Router {
         Err(first)
     }
 
-    /// Starts `shell` for terminal `id`; if a remembered folder is gone,
-    /// starts it in the server's folder instead.
-    fn spawn_with(
-        &self,
-        id: TerminalId,
-        shell: &[String],
-        cwd: Option<&str>,
-    ) -> Result<Box<dyn TerminalIo>, PtyError> {
-        let spec = |cwd: Option<&str>| SpawnSpec {
-            shell: shell.to_vec(),
+    /// A spec running `shell` in `cwd` at the initial size.
+    fn base_spec(&self, shell: Vec<String>, cwd: Option<&str>) -> SpawnSpec {
+        SpawnSpec {
+            shell,
             cwd: cwd.map(str::to_owned),
             cols: INITIAL_SIZE.0,
             rows: INITIAL_SIZE.1,
             scrollback: self.scrollback,
             ..SpawnSpec::default()
-        };
-        let had_cwd = cwd.is_some();
-        match self.spawner.spawn(id, spec(cwd), Arc::clone(&self.sink)) {
-            Err(e) if had_cwd => {
+        }
+    }
+
+    /// Starts `spec` for terminal `id`; if a remembered folder is gone,
+    /// starts it in the server's folder instead.
+    fn spawn_with(&self, id: TerminalId, spec: SpawnSpec) -> Result<Box<dyn TerminalIo>, PtyError> {
+        let retry = spec.cwd.is_some().then(|| SpawnSpec {
+            cwd: None,
+            ..spec.clone()
+        });
+        match (self.spawner.spawn(id, spec, Arc::clone(&self.sink)), retry) {
+            (Err(e), Some(retry)) => {
                 tracing::debug!(terminal = id.get(), error = %e, "retrying without cwd");
-                self.spawner.spawn(id, spec(None), Arc::clone(&self.sink))
+                self.spawner.spawn(id, retry, Arc::clone(&self.sink))
             }
-            r => r,
+            (r, _) => r,
         }
     }
 

@@ -11,7 +11,7 @@ use super::{Router, now_unix};
 
 impl Router {
     /// The terminal `t` if client `w`'s workspace contains it.
-    fn owned(&self, w: WindowId, t: TerminalId) -> Option<&dyn TerminalIo> {
+    pub(super) fn owned(&self, w: WindowId, t: TerminalId) -> Option<&dyn TerminalIo> {
         let c = self.clients.get(&w)?;
         if !c.terms.contains(&t) {
             return None;
@@ -120,6 +120,7 @@ impl Router {
                 self.model
                     .set_ratio(ws, tab.into(), a.into(), b.into(), ratio)
             }
+            ClientMsg::Launch { spec, place } => self.launch(w, ws, &spec, &place),
             ClientMsg::ReopenClosed { session, rerun } => {
                 self.model.reopen_closed(ws, session.into(), rerun)
             }
@@ -231,7 +232,6 @@ impl Router {
                 self.send(w, ServerMsg::SelectedText { text });
             }
             // Hello, Pace and FrameDone are handled by the client's threads;
-            // `Launch` is not handled yet (Task 7);
             // variants from a newer protocol are ignored.
             _ => {}
         }
@@ -256,6 +256,7 @@ impl Router {
                     self.model.set_cwd(t, cwd);
                     retitled = true;
                 }
+                TermEvent::Shell(mark) => self.shell_mark(t, mark),
                 // Bell has no protocol message yet; PtyWrite never reaches the
                 // sink (jetty-pty routes replies to the PTY itself).
                 _ => {}
