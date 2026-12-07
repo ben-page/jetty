@@ -67,7 +67,7 @@ impl fmt::Display for Rgb {
 }
 
 impl Rgb {
-    fn parse(s: &str) -> Result<Self, String> {
+    pub(crate) fn parse(s: &str) -> Result<Self, String> {
         let hex = s
             .strip_prefix('#')
             .filter(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -527,13 +527,37 @@ mod tests {
 
     #[test]
     fn default_is_jetty_dark() {
-        assert_eq!(
-            Settings::default().colors,
-            schemes::scheme("jetty-dark").unwrap()
-        );
+        let d = Settings::default().colors;
+        assert_eq!(d, schemes::scheme("jetty-dark").unwrap());
+        // The documented v0 look, so a change to the default is noticed.
+        assert_eq!(d.foreground, Rgb(0xd8, 0xd8, 0xd8));
+        assert_eq!(d.background, Rgb(0x18, 0x18, 0x18));
         let dir = tempfile::tempdir().unwrap();
         let p = write(&dir, "[colors]\nscheme = \"jetty-dark\"\n");
         assert_eq!(load(&p).unwrap().colors, ColorScheme::default());
+    }
+
+    #[test]
+    fn palette_overrides_the_named_scheme() {
+        let dir = tempfile::tempdir().unwrap();
+        let pal = vec!["\"#010203\""; 16].join(", ");
+        let p = write(
+            &dir,
+            &format!("[colors]\nscheme = \"gruvbox-dark\"\npalette = [{pal}]\n"),
+        );
+        let s = load(&p).unwrap();
+        assert_eq!(s.colors.palette, [Rgb(1, 2, 3); 16]);
+        assert_eq!(s.colors.background, Rgb(0x28, 0x28, 0x28));
+    }
+
+    #[test]
+    fn unknown_key_in_colors_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = write(
+            &dir,
+            "[colors]\nscheme = \"gruvbox-dark\"\nforegrund = \"#000000\"\n",
+        );
+        assert!(matches!(load(&p), Err(ConfigError::Parse { .. })));
     }
 
     fn profile_names(s: &Settings) -> Vec<&str> {

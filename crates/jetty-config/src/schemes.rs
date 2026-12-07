@@ -91,6 +91,7 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
 
+    /// "Readable" here means the foreground differs from the background.
     #[test]
     fn every_scheme_has_16_distinct_slots_and_readable_fg() {
         for name in SCHEME_NAMES {
@@ -101,15 +102,56 @@ mod tests {
         }
     }
 
+    /// Parses `#rrggbb` text from the task brief.
+    fn h(text: &str) -> Rgb {
+        Rgb::parse(text).unwrap()
+    }
+
+    fn pal(text: &str) -> [Rgb; 16] {
+        let v: Vec<Rgb> = text.split_whitespace().map(h).collect();
+        v.try_into().unwrap()
+    }
+
+    // The hex strings below are copied from the Task 13 brief.
+    const SOLARIZED_PAL: &str = "#073642 #dc322f #859900 #b58900 #268bd2 #d33682 #2aa198 #eee8d5 #002b36 #cb4b16 #586e75 #657b83 #839496 #6c71c4 #93a1a1 #fdf6e3";
+    const GRUVBOX_PAL: &str = "#282828 #cc241d #98971a #d79921 #458588 #b16286 #689d6a #a89984 #928374 #fb4934 #b8bb26 #fabd2f #83a598 #d3869b #8ec07c #ebdbb2";
+
     #[test]
     fn pinned_values() {
-        let d = scheme("solarized-dark").unwrap();
-        assert_eq!(d.background, Rgb(0x00, 0x2b, 0x36));
-        let l = scheme("solarized-light").unwrap();
-        assert_eq!(l.foreground, Rgb(0x65, 0x7b, 0x83));
-        assert_eq!(l.palette, d.palette);
-        let g = scheme("gruvbox-dark").unwrap();
-        assert_eq!(g.selection, Rgb(0x50, 0x49, 0x45));
+        let cases = [
+            (
+                "solarized-dark",
+                "#839496",
+                "#002b36",
+                "#93a1a1",
+                "#073642",
+                SOLARIZED_PAL,
+            ),
+            (
+                "solarized-light",
+                "#657b83",
+                "#fdf6e3",
+                "#586e75",
+                "#eee8d5",
+                SOLARIZED_PAL,
+            ),
+            (
+                "gruvbox-dark",
+                "#ebdbb2",
+                "#282828",
+                "#ebdbb2",
+                "#504945",
+                GRUVBOX_PAL,
+            ),
+        ];
+        for (name, fg, bg, cursor, sel, palette) in cases {
+            let s = scheme(name).unwrap();
+            assert_eq!(s.foreground, h(fg), "{name} foreground");
+            assert_eq!(s.background, h(bg), "{name} background");
+            assert_eq!(s.cursor, h(cursor), "{name} cursor");
+            assert_eq!(s.selection, h(sel), "{name} selection");
+            assert_eq!(s.palette, pal(palette), "{name} palette");
+        }
         assert_eq!(scheme("nope"), None);
     }
 }
