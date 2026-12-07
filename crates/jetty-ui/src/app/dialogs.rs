@@ -59,13 +59,14 @@ impl ClientApp {
                 self.run_palette_target(&target);
             }
         }
+        if self.dialog.is_none() && self.consent_queue.is_waiting() {
+            self.ctx.request_repaint();
+        }
     }
 
     /// Shows the open dialog, if any.
     pub(super) fn dialogs(&mut self) {
-        if self.dialog.is_none()
-            && let Some(v) = self.consent_queue.pop()
-        {
+        if let Some(v) = self.consent_queue.next(self.dialog.is_none()) {
             self.dialog = Some(Dialog::Consent(ConsentDialog::new(v)));
         }
         if matches!(self.dialog, Some(Dialog::Palette(_))) {
@@ -149,6 +150,10 @@ impl ClientApp {
         }
         if close {
             self.dialog = None;
+            if self.consent_queue.is_waiting() {
+                // The next consent dialog opens next frame, not on next input.
+                self.ctx.request_repaint();
+            }
         }
         if quit_all {
             self.quit_all();

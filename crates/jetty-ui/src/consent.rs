@@ -1,6 +1,8 @@
 //! The consent dialog's pure parts: its copy, what each answer sends, and
 //! the queue of requests that arrive while another dialog is open.
 
+use std::collections::VecDeque;
+
 use jetty_protocol::{ClientMsg, ConsentChoice, ConsentView};
 
 /// The dialog's heading and its whole body as plain text: the introduction
@@ -86,37 +88,62 @@ pub fn close_reply(adapter: &str) -> ClientMsg {
     }
 }
 
+/// Which dialog the window has open when a consent request arrives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenDialog<'a> {
+    /// None.
+    None,
+    /// A consent dialog, for this adapter.
+    Consent(&'a str),
+    /// Any other dialog.
+    Other,
+}
+
 /// Requests waiting for the open dialog to close: at most one per adapter,
 /// the latest winning, oldest adapter first.
 #[derive(Debug, Default)]
 pub struct ConsentQueue {
-    waiting: Vec<ConsentView>,
+    waiting: VecDeque<ConsentView>,
 }
 
 impl ConsentQueue {
-    /// Queues `v`, replacing a waiting request of the same adapter.
-    pub fn push(&mut self, v: ConsentView) {
-        match self.waiting.iter_mut().find(|w| w.adapter == v.adapter) {
-            Some(w) => *w = v,
-            None => self.waiting.push(v),
+    /// Takes a request arriving while `open` is open: the request to show
+    /// now (the oldest waiting, so arrival order holds), or `None` when it
+    /// waits or is dropped (the adapter's own dialog is already open).
+    pub fn arrive(&mut self, open: OpenDialog<'_>, v: ConsentView) -> Option<ConsentView> {
+        if open == OpenDialog::Consent(v.adapter.as_str()) {
+            return None;
+        }
+        self.push(v);
+        self.next(open == OpenDialog::None)
+    }
+
+    /// The request to show this frame: the oldest waiting, only when no
+    /// dialog is open.
+    pub fn next(&mut self, no_dialog_open: bool) -> Option<ConsentView> {
+        if no_dialog_open {
+            self.waiting.pop_front()
+        } else {
+            None
         }
     }
 
-    /// The next request to show.
-    pub fn pop(&mut self) -> Option<ConsentView> {
-        (!self.waiting.is_empty()).then(|| self.waiting.remove(0))
+    /// Whether any request waits (a repaint is due once a dialog closes).
+    #[must_use]
+    pub fn is_waiting(&self) -> bool {
+        !self.waiting.is_empty()
     }
 
-    /// How many are waiting.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.waiting.len()
+    /// Forgets every waiting request (a new connection's server never made them).
+    pub fn clear(&mut self) {
+        self.waiting.clear();
     }
 
-    /// Whether none are waiting.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.waiting.is_empty()
+    fn push(&mut self, v: ConsentView) {
+        match self.waiting.iter_mut().find(|w| w.adapter == v.adapter) {
+            Some(w) => *w = v,
+            None => self.waiting.push_back(v),
+        }
     }
 }
 
@@ -182,15 +209,46 @@ mod tests {
         );
     }
 
+    use OpenDialog::{Consent, None as NoDialog, Other};
+
     #[test]
-    fn queue_keeps_the_latest_per_adapter_in_arrival_order() {
+    fn arrival_shows_now_only_when_no_dialog_is_open() {
         let mut q = ConsentQueue::default();
-        q.push(view("a", "1"));
-        q.push(view("b", "2"));
-        q.push(view("a", "3"));
-        assert_eq!(q.len(), 2);
-        assert_eq!(q.pop().unwrap().addition, "3");
-        assert_eq!(q.pop().unwrap().adapter, "b");
-        assert!(q.pop().is_none() && q.is_empty());
+        assert_eq!(q.arrive(NoDialog, view("a", "1")).unwrap().addition, "1");
+        assert!(!q.is_waiting());
+        assert!(q.arrive(Other, view("a", "2")).is_none());
+        assert!(q.is_waiting());
+    }
+
+    #[test]
+    fn arrival_for_the_open_adapter_is_dropped_others_queue() {
+        let mut q = ConsentQueue::default();
+        assert!(q.arrive(Consent("a"), view("a", "1")).is_none());
+        assert!(!q.is_waiting());
+        assert!(q.arrive(Consent("a"), view("b", "2")).is_none());
+        assert!(q.is_waiting());
+    }
+
+    #[test]
+    fn next_waits_for_the_open_dialog_and_keeps_arrival_order() {
+        let mut q = ConsentQueue::default();
+        q.arrive(Other, view("a", "1"));
+        q.arrive(Other, view("b", "2"));
+        q.arrive(Other, view("a", "3"));
+        // A re-run dialog or palette closing later leaves them waiting.
+        assert!(q.next(false).is_none() && q.is_waiting());
+        assert_eq!(q.next(true).unwrap().addition, "3");
+        // A request arriving with no dialog open shows the oldest waiting.
+        assert_eq!(q.arrive(NoDialog, view("c", "4")).unwrap().adapter, "b");
+        assert_eq!(q.next(true).unwrap().adapter, "c");
+        assert!(q.next(true).is_none());
+    }
+
+    #[test]
+    fn clear_forgets_requests_from_the_old_connection() {
+        let mut q = ConsentQueue::default();
+        q.arrive(Other, view("a", "1"));
+        q.clear();
+        assert!(q.next(true).is_none());
     }
 }

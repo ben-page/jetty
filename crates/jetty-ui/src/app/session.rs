@@ -17,6 +17,7 @@ use super::commands::shows_in_tab;
 use super::scratch::selection_survives_scratch;
 use super::{ActivityState, ClientApp, CopyTarget, DEFAULT_HZ, Link, StartServer, StatusState};
 use crate::conn::{Connection, STOP_GRACE, SocketTransport, UiError, connect_or_start_server};
+use crate::consent::OpenDialog;
 use crate::scratch::scratch_focus_after;
 use crate::status::seen_to_send;
 
@@ -93,6 +94,8 @@ impl ClientApp {
         self.scratch.focus = false;
         self.ratios.clear();
         self.dialog = None;
+        // Requests from the old connection: the new server never made them.
+        self.consent_queue.clear();
         self.quitting = false;
         self.pending_paste = None;
         self.copy_targets.clear();
@@ -161,13 +164,15 @@ impl ClientApp {
     /// Shows a consent request now, or queues it behind the open dialog (a
     /// request for the adapter already being asked about is dropped).
     fn consent_request(&mut self, v: jetty_protocol::ConsentView) {
-        match &self.dialog {
-            None => {
-                let c = super::dialogs::ConsentDialog::new(v);
-                self.dialog = Some(super::Dialog::Consent(c));
-            }
-            Some(super::Dialog::Consent(c)) if c.view.adapter == v.adapter => {}
-            Some(_) => self.consent_queue.push(v),
+        let open = match &self.dialog {
+            None => OpenDialog::None,
+            Some(super::Dialog::Consent(c)) => OpenDialog::Consent(&c.view.adapter),
+            Some(_) => OpenDialog::Other,
+        };
+        if let Some(v) = self.consent_queue.arrive(open, v) {
+            self.dialog = Some(super::Dialog::Consent(super::dialogs::ConsentDialog::new(
+                v,
+            )));
         }
     }
 
