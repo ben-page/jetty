@@ -339,6 +339,18 @@ struct SepDrag {
     ratio: Option<f32>,
 }
 
+/// The window's copy of the terminals' statuses.
+#[derive(Default)]
+struct StatusState {
+    /// Each terminal's status, as the server last sent it.
+    terminals: HashMap<TerminalId, jetty_protocol::TerminalView>,
+    /// The status each terminal was last marked seen at (see
+    /// [`crate::status::seen_to_send`]).
+    seen_sent: HashMap<TerminalId, jetty_protocol::StatusView>,
+    /// Scratch list of the terminals in view, reused every frame.
+    visible: Vec<TerminalId>,
+}
+
 /// The window's side of the scratch terminal.
 #[derive(Default)]
 struct ScratchUi {
@@ -426,6 +438,8 @@ pub struct ClientApp {
     terms: HashMap<TerminalId, TermView>,
     closed: Vec<SessionView>,
     busy: HashMap<TerminalId, bool>,
+    /// Terminal statuses and what was marked seen.
+    statuses: StatusState,
     ratios: RatioOverrides,
     geom: Geometry,
     resizes: ResizeTracker,
@@ -549,6 +563,7 @@ impl ClientApp {
             terms: HashMap::new(),
             closed: Vec::new(),
             busy: HashMap::new(),
+            statuses: StatusState::default(),
             ratios: RatioOverrides::default(),
             geom: Geometry::default(),
             resizes: ResizeTracker::default(),
@@ -748,6 +763,7 @@ impl eframe::App for ClientApp {
         // Here rather than in `ui`: eframe calls only `logic` while the
         // window is hidden, and the reader thread keeps delivering.
         self.drain();
+        self.send_seen(ctx);
         self.launch_windows(frame);
         self.claim_dropped_tab();
         if self.conn_state() == Some(ConnState::Closed) {

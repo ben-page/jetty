@@ -9,13 +9,16 @@ use std::thread;
 use std::time::Instant;
 
 use crossbeam_channel::Receiver;
-use jetty_protocol::{AttachTo, ClientMsg, LaunchSpec, ServerMsg, TerminalId, WorkspaceView};
+use jetty_protocol::{
+    AttachTo, ClientMsg, LaunchSpec, LayoutNode, ServerMsg, TerminalId, WorkspaceView,
+};
 
 use super::commands::shows_in_tab;
 use super::scratch::selection_survives_scratch;
-use super::{ClientApp, CopyTarget, DEFAULT_HZ, Link, StartServer};
+use super::{ClientApp, CopyTarget, DEFAULT_HZ, Link, StartServer, StatusState};
 use crate::conn::{Connection, STOP_GRACE, SocketTransport, UiError, connect_or_start_server};
 use crate::scratch::scratch_focus_after;
+use crate::status::seen_to_send;
 
 impl ClientApp {
     /// Picks up a finished background connect.
@@ -76,6 +79,7 @@ impl ClientApp {
         self.removed.extend(self.terms.drain().map(|(t, _)| t));
         self.closed.clear();
         self.busy.clear();
+        self.statuses = StatusState::default();
         self.geom.valid = false;
         self.resizes.clear();
         self.seqs.clear();
@@ -168,6 +172,13 @@ impl ClientApp {
             self.removed.push(t);
         }
         self.busy.retain(|t, _| live(*t));
+        self.statuses.terminals = ws
+            .terminals
+            .iter()
+            .filter(|v| live(v.id))
+            .map(|v| (v.id, v.clone()))
+            .collect();
+        self.statuses.seen_sent.retain(|t, _| live(*t));
         self.resizes.retain(live);
         self.toasts.retain_terminals(live);
         if self
@@ -204,6 +215,36 @@ impl ClientApp {
     pub(super) fn refresh_tab_decos(&mut self) {
         if let Some(ws) = &self.ws {
             crate::context::tab_decos(ws, &self.settings.colors.palette, &mut self.tab_decos);
+        }
+    }
+
+    /// Marks the terminals in view seen (see [`seen_to_send`]): the active
+    /// tab's and the shown scratch terminal, while the window has focus.
+    pub(super) fn send_seen(&mut self, ctx: &egui::Context) {
+        let focused = ctx.input(|i| i.focused);
+        let Some(ws) = &self.ws else { return };
+        self.statuses.visible.clear();
+        if let Some(tab) = usize::try_from(ws.active_tab)
+            .ok()
+            .and_then(|i| ws.tabs.get(i))
+        {
+            self.statuses
+                .visible
+                .extend(tab.layout.nodes.iter().filter_map(|n| match n {
+                    LayoutNode::Leaf(t) => Some(*t),
+                    _ => None,
+                }));
+        }
+        if let Some(s) = self.shown_scratch() {
+            self.statuses.visible.push(s.term);
+        }
+        for msg in seen_to_send(
+            focused,
+            &self.statuses.visible,
+            &self.statuses.terminals,
+            &mut self.statuses.seen_sent,
+        ) {
+            self.send(msg);
         }
     }
 

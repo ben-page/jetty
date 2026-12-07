@@ -31,6 +31,7 @@ pub mod profiles;
 pub mod scratch;
 pub mod selection;
 pub mod shortcuts;
+pub mod status;
 pub mod tab_drag;
 pub mod tabs;
 pub mod term_view;

@@ -13,6 +13,7 @@ use jetty_protocol::{TabId, TabView};
 use crate::context::TabDeco;
 use crate::menus::{Command, tab_menu};
 use crate::profiles::ProfileLabel;
+use crate::status::{Marker, marker};
 use crate::workspaces::SwitcherEntry;
 
 /// Tab height, in points.
@@ -25,6 +26,10 @@ const GAP: f32 = 2.0;
 const PLUS_W: f32 = 26.0;
 /// Width of the "▾" (profiles) button.
 const DROP_W: f32 = 18.0;
+/// Width reserved after the title for a status marker.
+const MARK_W: f32 = 14.0;
+/// Radius of a status marker's circle (a small one is smaller).
+const MARK_R: f32 = 4.0;
 /// Titles longer than this many characters are cut with an ellipsis.
 const MAX_TITLE: usize = 32;
 
@@ -46,7 +51,8 @@ pub struct TabBarResponse {
 /// Caller-owned buffers reused across frames: short titles and widths are
 /// recomputed only when the tabs' titles, the font or the pixel density
 /// change ([`TabBarCache::refresh`] compares a cheap key: tab ids, title
-/// lengths and hashes, and the font's size, family and pixels per point).
+/// lengths and hashes, whether a tab shows a status marker, and the font's
+/// size, family and pixels per point).
 /// The rows are refilled every frame (they depend on the bar's width) into
 /// the same buffers.
 #[derive(Default)]
@@ -55,8 +61,9 @@ pub struct TabBarCache {
     widths: Vec<f32>,
     rows: Vec<std::ops::Range<usize>>,
     order: Vec<usize>,
-    /// Per tab: id, title length, hash of the title and branch label.
-    key: Vec<(TabId, usize, u64)>,
+    /// Per tab: id, title length, hash of the title and branch label,
+    /// whether it shows a status marker.
+    key: Vec<(TabId, usize, u64, bool)>,
     /// Hash of everything besides the titles that a width depends on.
     font_key: u64,
 }
@@ -97,7 +104,13 @@ impl TabBarCache {
         for (i, (slot, t)) in self.titles.iter_mut().zip(tabs).enumerate() {
             short_title_into(&t.title, slot);
             let label = branch_of(decos, i).map_or(0.0, |b| PAD / 2.0 + measure(b));
-            self.widths.push(measure(slot) + label + 2.0 * PAD + GAP);
+            let mark = if marker(t.status).is_some() {
+                MARK_W
+            } else {
+                0.0
+            };
+            self.widths
+                .push(measure(slot) + label + 2.0 * PAD + GAP + mark);
         }
         true
     }
@@ -107,12 +120,17 @@ fn branch_of(decos: &[TabDeco], i: usize) -> Option<&str> {
     decos.get(i).and_then(|d| d.branch.as_deref())
 }
 
-fn tab_key(tab: &TabView, branch: Option<&str>) -> (TabId, usize, u64) {
+fn tab_key(tab: &TabView, branch: Option<&str>) -> (TabId, usize, u64, bool) {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     tab.title.hash(&mut h);
     branch.hash(&mut h);
-    (tab.id, tab.title.len(), h.finish())
+    (
+        tab.id,
+        tab.title.len(),
+        h.finish(),
+        marker(tab.status).is_some(),
+    )
 }
 
 fn font_hash(font: &FontId, pixels_per_point: f32) -> u64 {
@@ -193,6 +211,7 @@ pub fn tab_bar(
                         active: i == active,
                         count: tabs.len(),
                         deco: decos.get(i).unwrap_or(&none),
+                        marker: marker(tabs[i].status),
                     };
                     let (rect, c) = draw_tab(ui, &tab, &font, workspaces);
                     tab_rects.push(rect);
@@ -233,6 +252,7 @@ struct TabInput<'a> {
     active: bool,
     count: usize,
     deco: &'a TabDeco,
+    marker: Option<Marker>,
 }
 
 /// Width of the repo tint stripe at a tab's left edge.
@@ -309,6 +329,10 @@ fn draw_tab(
         );
     }
 
+    if let Some(m) = &tab.marker {
+        draw_marker(painter, rect, m);
+    }
+
     let mut picked = None;
     if resp.clicked() {
         picked = Some(Command::SelectTab(tab.index));
@@ -339,8 +363,25 @@ fn draw_tab(
             egui::StrokeKind::Inside,
         );
     }
-    if tab.title != tab.full_title {
-        resp.clone().on_hover_text(tab.full_title);
+    // Built only when asked for: the tooltip while hovered, the label when
+    // an accessibility tree is being produced.
+    let marker = tab.marker;
+    resp.widget_info(|| {
+        let label = match marker {
+            Some(m) => format!("{}, {}", tab.full_title, m.label),
+            None => tab.full_title.to_owned(),
+        };
+        egui::WidgetInfo::labeled(egui::Role::Button, true, label)
+    });
+    if tab.title != tab.full_title || marker.is_some() {
+        resp.clone().on_hover_ui(|ui| {
+            if tab.title != tab.full_title {
+                ui.label(tab.full_title);
+            }
+            if let Some(m) = marker {
+                ui.label(m.label);
+            }
+        });
     }
     resp.context_menu(|ui| {
         if let Some(c) = tab_menu(ui, tab.index, tab.count, workspaces) {
@@ -348,6 +389,19 @@ fn draw_tab(
         }
     });
     (rect, picked)
+}
+
+/// Draws a status marker at the right end of a tab: a filled circle or a
+/// ring, smaller for New output. Painter shapes only, never animated.
+fn draw_marker(painter: &egui::Painter, tab: Rect, m: &Marker) {
+    let center = egui::pos2(tab.right() - PAD - MARK_R, tab.center().y);
+    if m.small {
+        painter.circle_filled(center, MARK_R * 0.5, m.color);
+    } else if m.filled {
+        painter.circle_filled(center, MARK_R, m.color);
+    } else {
+        painter.circle_stroke(center, MARK_R - 0.75, (1.5, m.color));
+    }
 }
 
 /// The "+" button (New Tab with the default profile) and the "▾" button
