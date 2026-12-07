@@ -155,6 +155,7 @@ These numbers are proposals; adjust them if measurement shows they're unrealisti
 - Right-click menus on tabs, terminals, and Overview rows.
 - **Command palette** listing every action with its shortcut.
 - Everything is reachable by both mouse and keyboard.
+- *Note (2026-12-07, owner decision, v1 polish plan A):* the menus are Terminal, Tab, Workspace, Window, View, Help, arranged by noun; this replaces "File, Edit, View, Workspace, Window, Help" above. Menu mode: Ctrl+Shift+Space (action `menu_mode`) or a lone Alt tap, then a letter picks a menu and a letter picks an entry; Esc backs out one level. Letters are assigned from the labels, shown as badges on the titles and entries, with a breadcrumb after the titles. Help has Keyboard Shortcuts, User Guides and About Jetty. User guides: `docs/user/keyboard.md`.
 - Chrome uses a proportional UI font; only terminal content is monospace.
 
 ### 7.2 Keyboard and text
@@ -238,6 +239,7 @@ These numbers are proposals; adjust them if measurement shows they're unrealisti
 - A settings file (format: **TOML**, my call), reloaded live when it changes.
 - v1 settings include: font family/size/fallbacks, ligatures on/off, color scheme (ships a few), tab bar style (wrap/scroll), tab position, activity panel side, keybindings, profiles, notification rules, status thresholds, scrollback size, cursor style, opacity, and default new-terminal target (tab vs. window), window mode (one workspace per window vs. switcher), and auto workspace per repo.
 - No settings screen in v1.
+- *Note (2026-12-07, v1 polish plan A):* implemented so far: `font.family`, `font.size_px`, `font.fallbacks`, `[colors] scheme` (jetty-dark, solarized-dark, solarized-light, gruvbox-dark, with per-field overrides), `tabs.style`, `tabs.position` (top or bottom only; vertical tabs are deferred), `cursor.style` (block, beam, underline; no blinking), `window.opacity`, `scrollback_lines`, `emoji_font`, `[keys]`, `[[profiles]]`, `default_profile`, `shell`, `shell_integration.enabled`, `[menus] alt_tap` and `alt_letters`. Ligatures belong to plan B. Every setting with its default and range: `docs/user/settings.md`.
 
 ## 8. Version 2 — worktree and agent conveniences
 - **Restore after reboot**, browser-style (§9), plus optional server start at login.

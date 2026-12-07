@@ -1,0 +1,125 @@
+# Settings
+
+Jetty reads `~/.config/jetty/config.toml` (or `$XDG_CONFIG_HOME/jetty/config.toml`) and reloads it when it changes.
+Every setting is optional: a missing one takes its default. A missing file means all defaults. An unknown key, a
+wrong type or an out-of-range value is an error, and the whole file is rejected. There is no settings screen.
+
+Settings are in tables. Top-level keys come first in the file, before any `[table]`.
+
+## Top level
+
+| Setting | Default | Range |
+|---|---|---|
+| `scrollback_lines` | `10000` | 0 to 1,000,000; lines of history per terminal |
+| `emoji_font` | `"Noto Color Emoji"` | a font family name |
+| `shell` | none (your login shell) | a list: the program, then its arguments; the program must not be empty |
+| `default_profile` | none (the first profile) | the `name` of a profile in `[[profiles]]` |
+
+## `[font]`
+
+| Setting | Default | Range |
+|---|---|---|
+| `family` | none (the system monospace font) | a font family name |
+| `size_px` | `14.0` | 4.0 to 200.0 |
+| `fallbacks` | `[]` | up to 16 family names, each 1 to 128 bytes with no NUL |
+
+`fallbacks` are tried in order for a character the main family cannot draw, before the platform's own fallback. A
+family that is not installed is skipped, with a warning in the log.
+
+Font Bigger, Font Smaller and Font Reset change one window only. View > Save Font Size as Default writes
+`font.size_px` and all windows follow.
+
+## `[colors]`
+
+| Setting | Default | Range |
+|---|---|---|
+| `scheme` | `"jetty-dark"` | `jetty-dark`, `solarized-dark`, `solarized-light`, `gruvbox-dark` |
+| `foreground`, `background`, `cursor`, `selection` | from the scheme | `"#rrggbb"` |
+| `palette` | from the scheme | exactly 16 colors, `"#rrggbb"`, ANSI 0 to 15 |
+
+Pick a scheme, then override any field of it:
+
+```toml
+[colors]
+scheme = "gruvbox-dark"
+cursor = "#ff8800"
+```
+
+`jetty-dark`: foreground `#d8d8d8`, background `#181818`, cursor `#d8d8d8`, selection `#373b41`.
+
+## `[tabs]`
+
+| Setting | Default | Range |
+|---|---|---|
+| `style` | `"wrap"` | `wrap` (tabs wrap onto more rows) or `scroll` |
+| `position` | `"top"` | `top` or `bottom` (no vertical tabs yet) |
+
+The View menu has Tab Style and Tab Position entries that write these.
+
+## `[cursor]`
+
+| Setting | Default | Range |
+|---|---|---|
+| `style` | `"block"` | `block`, `beam` or `underline` |
+
+This is the shape until the program in the terminal chooses its own (vim's beam in insert mode wins). There is no
+blinking cursor.
+
+## `[window]`
+
+| Setting | Default | Range |
+|---|---|---|
+| `opacity` | `1.0` | 0.1 to 1.0 |
+
+`opacity` applies to the terminal's default background only. A cell with a background of its own, and the chrome,
+stay opaque. A window opened with opacity 1.0 stays opaque until it is reopened; a window opened below 1.0 follows later changes. Below 1.0 needs a compositor that supports transparency. A cell whose explicit background
+has the same color as the scheme's background also turns translucent (a known limit).
+
+## `[menus]`
+
+| Setting | Default | Range |
+|---|---|---|
+| `alt_tap` | `true` | `true` or `false`; a lone Alt tap enters menu mode |
+| `alt_letters` | `false` | `true` or `false`; Alt plus a menu letter opens that menu |
+
+See [keyboard](keyboard.md).
+
+## `[shell_integration]`
+
+| Setting | Default | Range |
+|---|---|---|
+| `enabled` | `true` | `true` or `false` |
+
+See [shell integration](shell-integration.md).
+
+## `[keys]`
+
+Maps an action name to a chord, such as `new_tab = "ctrl+shift+t"`. Defaults, actions and chord syntax are in
+[keyboard](keyboard.md). Empty by default.
+
+## `[[profiles]]`
+
+A list of launchable profiles. If you write any, they replace the built-in ones (`Shell` and `Claude Code here`),
+and the list must not be empty. Each profile:
+
+| Key | Default | Range |
+|---|---|---|
+| `name` | required | 1 to 64 characters, unique |
+| `command` | none (your shell) | program then arguments; the program must not be empty; up to 256 arguments, each up to 4096 bytes |
+| `cwd` | `"current"` | `"current"` (the focused terminal's folder), `"~"`, `"~/..."` or an absolute path |
+| `env` | `{}` | up to 256 variables; names non-empty with no `=` |
+| `icon` | none | at most 4 characters |
+| `shortcut` | none | a chord; must not clash with another profile or an action |
+| `agent` | none | `[a-z0-9_-]`, 1 to 64 characters |
+
+```toml
+[[profiles]]
+name = "Shell"
+icon = ">_"
+
+[[profiles]]
+name = "Notes"
+command = ["nvim", "notes.md"]
+cwd = "~/notes"
+shortcut = "ctrl+shift+m"
+```
