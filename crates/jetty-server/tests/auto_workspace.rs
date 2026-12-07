@@ -19,8 +19,9 @@ use common::{
 };
 use jetty_core::{Branch, ContextKey, GitContext, RepoId, TerminalContext};
 use jetty_protocol::{
-    AttachTo, BranchView, ClientMsg, ClientPrefs, LaunchCwd, LaunchPlace, LaunchSpec, SplitDir,
-    TerminalId, WindowModeView, WorkspaceId, WorkspaceSummary, WorkspaceView,
+    AttachTo, BranchView, ClientMsg, ClientPrefs, LaunchCwd, LaunchPlace, LaunchSpec, MAX_TITLE,
+    ServerMsg, SplitDir, TerminalId, WindowModeView, WorkspaceId, WorkspaceSummary, WorkspaceView,
+    validate_server_msg,
 };
 use tempfile::TempDir;
 
@@ -166,6 +167,38 @@ fn branch_of(ws: &WorkspaceView, t: u64) -> Option<BranchView> {
         .map(|c| c.branch.clone())
 }
 
+/// Splits terminal `t` (shown by `c`) with a new pane starting in `dir`;
+/// returns the new pane once `c`'s view shows it.
+fn split_in(c: &mut TestClient, t: u64, dir: &str) -> u64 {
+    c.send(&ClientMsg::Launch {
+        spec: spec_in(dir),
+        place: LaunchPlace::Split {
+            term: TerminalId::from(t),
+            dir: SplitDir::Right,
+        },
+    });
+    let view = c.wait_workspace(|w| w.tabs.iter().any(|tab| leaves(tab).len() == 2));
+    view.tabs
+        .iter()
+        .flat_map(leaves)
+        .find(|p| *p != t)
+        .expect("the new pane")
+}
+
+/// A git context for the repository rooted at `root` whose name and branch
+/// are 300 characters: more than the wire carries.
+fn long_named(root: &str) -> TerminalContext {
+    let long = "\u{e9}".repeat(300);
+    TerminalContext {
+        git: Some(GitContext {
+            repo: RepoId::new(repo_id(root)),
+            repo_name: long.clone(),
+            worktree: Some(root.to_owned()),
+            branch: Branch::Named(long),
+        }),
+    }
+}
+
 /// Shell text printing an OSC 7 report of folder `path`.
 fn osc7(path: &str) -> String {
     format!("printf '\\033]7;file://localhost%s\\007' '{path}'\n")
@@ -239,6 +272,35 @@ fn prefs_sent_again_adopt_nothing_after_a_cd() {
     assert_eq!(view.repo, None, "adopted after a cd");
     assert_eq!(view.name, before.name);
     assert_eq!(entry(&c, view.id).and_then(|s| s.repo), None);
+}
+
+#[test]
+fn long_git_names_reach_the_window_within_the_caps() {
+    let rig = rig(true);
+    rig.map.insert(&rig.c, long_named(&rig.c));
+    let (mut c, t) = connect_in(&rig.server, &rig.c);
+    set_prefs(&c, WindowModeView::Window, true);
+    let c_repo = repo_id(&rig.c);
+    let view = c.wait_workspace(|w| w.repo.as_deref() == Some(c_repo.as_str()));
+    assert_eq!(repo_of(&view, t), Some(c_repo.clone()));
+    assert_eq!(
+        validate_server_msg(&ServerMsg::Workspace(view.clone())),
+        Ok(())
+    );
+    wait_entry(&mut c, view.id, |s| {
+        s.repo.as_deref() == Some(c_repo.as_str())
+    });
+    let list = c.workspaces.clone().expect("list");
+    assert_eq!(validate_server_msg(&ServerMsg::Workspaces(list)), Ok(()));
+
+    // An offer for that repo carries the name cut too.
+    let (mut d, u, _) = adopted_window(&rig, WindowModeView::Window);
+    let pane = split_in(&mut d, u, &rig.a);
+    d.type_str(pane, &osc7(&rig.c));
+    d.wait_until("an offer", |d| !d.repo_offers.is_empty());
+    let (term, repo, repo_name) = d.repo_offers[0].clone();
+    assert_eq!((term, repo.as_str()), (pane, c_repo.as_str()));
+    assert_eq!(repo_name, "\u{e9}".repeat(MAX_TITLE));
 }
 
 #[test]

@@ -4,8 +4,8 @@ use jetty_core::{
     Branch, Cwd, DEFAULT_TITLE, Model, SessionRecord, Tab, TerminalContext, TerminalId, Workspace,
 };
 use jetty_protocol::{
-    BranchView, ContextView, LayoutView, ScratchView, SessionView, TabView, TerminalView,
-    WorkspaceView,
+    BranchView, ContextView, LayoutView, MAX_ARG, MAX_TITLE, ScratchView, SessionView, TabView,
+    TerminalView, WorkspaceView,
 };
 
 /// The OS-reported working folder of a running terminal
@@ -34,8 +34,24 @@ pub(crate) fn workspace_view(wk: &Workspace, model: &Model, cwd_of: CwdOf<'_>) -
         .into_iter()
         .map(|t| terminal_view(t, model))
         .collect();
-    v.repo = wk.repo.as_ref().map(|r| r.as_str().to_owned());
+    v.repo = wk.repo.as_ref().and_then(|r| wire_path(r.as_str()));
     v
+}
+
+/// `s` cut to the wire's longest display name, [`MAX_TITLE`] characters
+/// (git accepts longer branch names, and folder names can be longer).
+pub(crate) fn wire_name(s: &str) -> String {
+    s.char_indices()
+        .nth(MAX_TITLE)
+        .map_or(s, |(i, _)| &s[..i])
+        .to_owned()
+}
+
+/// A repo id or worktree path for the wire; `None` when it is longer than
+/// the wire carries ([`MAX_ARG`] bytes): a cut path would name another
+/// folder.
+pub(crate) fn wire_path(s: &str) -> Option<String> {
+    (s.len() <= MAX_ARG).then(|| s.to_owned())
 }
 
 /// One terminal of a workspace, with its context if one is known.
@@ -50,16 +66,21 @@ fn terminal_view(t: TerminalId, model: &Model) -> TerminalView {
 }
 
 /// A terminal's context as clients see it: its git context, or `None`
-/// outside a repository.
+/// outside a repository. Names are cut to the wire's caps
+/// ([`wire_name`]); a repo id or worktree path longer than the wire
+/// carries gives no context at all ([`wire_path`]).
 pub(crate) fn context_view(ctx: &TerminalContext) -> Option<ContextView> {
     let git = ctx.git.as_ref()?;
     let mut v = ContextView::default();
-    git.repo.as_str().clone_into(&mut v.repo);
-    v.repo_name.clone_from(&git.repo_name);
-    v.worktree.clone_from(&git.worktree);
+    v.repo = wire_path(git.repo.as_str())?;
+    v.worktree = match &git.worktree {
+        Some(w) => Some(wire_path(w)?),
+        None => None,
+    };
+    v.repo_name = wire_name(&git.repo_name);
     v.branch = match &git.branch {
-        Branch::Named(b) => BranchView::Named(b.clone()),
-        Branch::Detached(id) => BranchView::Detached(id.clone()),
+        Branch::Named(b) => BranchView::Named(wire_name(b)),
+        Branch::Detached(id) => BranchView::Detached(wire_name(id)),
         Branch::Unknown => BranchView::Unknown,
     };
     Some(v)
@@ -252,6 +273,86 @@ mod tests {
             context_view(&with(Branch::Unknown)).expect("view").worktree,
             None
         );
+    }
+
+    fn long_git(
+        repo: String,
+        repo_name: String,
+        worktree: String,
+        branch: Branch,
+    ) -> TerminalContext {
+        use jetty_core::{GitContext, RepoId};
+        TerminalContext {
+            git: Some(GitContext {
+                repo: RepoId::new(repo),
+                repo_name,
+                worktree: Some(worktree),
+                branch,
+            }),
+        }
+    }
+
+    /// `ctx` as the only terminal context of a workspace message.
+    fn in_workspace_msg(ctx: Option<ContextView>) -> jetty_protocol::ServerMsg {
+        let mut term = TerminalView::default();
+        term.context = ctx;
+        let mut v = WorkspaceView::default();
+        v.terminals = vec![term];
+        jetty_protocol::ServerMsg::Workspace(v)
+    }
+
+    #[test]
+    fn context_view_cuts_long_names_to_the_wire_cap() {
+        use jetty_protocol::{MAX_TITLE, validate_server_msg};
+        let long = "\u{e9}".repeat(300);
+        for branch in [Branch::Named(long.clone()), Branch::Detached(long.clone())] {
+            let ctx = long_git("/x/.git".into(), long.clone(), "/x".into(), branch);
+            let v = context_view(&ctx).expect("view");
+            assert_eq!(v.repo_name, "\u{e9}".repeat(MAX_TITLE));
+            let (BranchView::Named(b) | BranchView::Detached(b)) = &v.branch else {
+                panic!("branch kind kept: {:?}", v.branch);
+            };
+            assert_eq!(*b, "\u{e9}".repeat(MAX_TITLE));
+            let msg = in_workspace_msg(Some(v));
+            assert_eq!(validate_server_msg(&msg), Ok(()));
+        }
+    }
+
+    #[test]
+    fn context_view_drops_an_over_long_repo_or_worktree() {
+        use jetty_protocol::MAX_ARG;
+        let at = "r".repeat(MAX_ARG);
+        let over = "r".repeat(MAX_ARG + 1);
+        let named = || Branch::Named("main".into());
+        let ok = long_git(at.clone(), "x".into(), at.clone(), named());
+        assert!(context_view(&ok).is_some(), "at the cap");
+        let repo = long_git(over.clone(), "x".into(), "/x".into(), named());
+        assert_eq!(context_view(&repo), None, "repo over the cap");
+        let worktree = long_git("/x/.git".into(), "x".into(), over, named());
+        assert_eq!(context_view(&worktree), None, "worktree over the cap");
+    }
+
+    #[test]
+    fn workspace_view_of_a_long_repo_name_is_valid() {
+        use jetty_core::{GitContext, RepoId};
+        use jetty_protocol::{ServerMsg, validate_server_msg};
+        let mut m = Model::new(Vec::new());
+        let git = GitContext {
+            repo: RepoId::new("/x/.git".into()),
+            repo_name: "\u{e9}".repeat(300),
+            worktree: Some("/x".into()),
+            branch: Branch::Unknown,
+        };
+        let first = m.create_repo_workspace(&git, 1);
+        let other = GitContext {
+            repo: RepoId::new("/y/.git".into()),
+            ..git.clone()
+        };
+        let second = m.create_repo_workspace(&other, 1);
+        for ws in [first, second] {
+            let v = workspace_view(m.workspace(ws).expect("workspace"), &m, &|_| None);
+            assert_eq!(validate_server_msg(&ServerMsg::Workspace(v)), Ok(()));
+        }
     }
 
     #[test]

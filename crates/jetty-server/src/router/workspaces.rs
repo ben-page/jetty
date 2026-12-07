@@ -26,6 +26,7 @@ use jetty_protocol::{
 
 use super::launch::launch_of;
 use super::{Router, now_unix};
+use crate::view::wire_path;
 
 /// How long a new tab waits for its folder's repo before it is placed in its
 /// window's workspace (plan decision D7).
@@ -259,7 +260,7 @@ impl Router {
                 s.id = wk.id.into();
                 s.name.clone_from(&wk.name);
                 s.shown = wk.shown_in.is_some();
-                s.repo = wk.repo.as_ref().map(|r| r.as_str().to_owned());
+                s.repo = wk.repo.as_ref().and_then(|r| wire_path(r.as_str()));
                 s.tabs = u32::try_from(wk.tabs.len()).unwrap_or(u32::MAX);
                 s
             })

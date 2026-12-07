@@ -84,12 +84,22 @@ pub struct Tab {
     pub custom_title: Option<String>,
 }
 
+/// The longest workspace name, in characters. Names are cut to it, so a
+/// workspace's name always fits on the wire.
+pub const MAX_WORKSPACE_NAME: usize = 256;
+
+/// `s` cut to at most `max` characters (on a character boundary).
+pub(crate) fn cut_chars(s: &str, max: usize) -> &str {
+    s.char_indices().nth(max).map_or(s, |(i, _)| &s[..i])
+}
+
 /// A workspace: tabs shown in at most one window.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Workspace {
     /// The workspace's id.
     pub id: WorkspaceId,
-    /// Display name: `workspace-N` until renamed or adopted by a repo.
+    /// Display name: `workspace-N` until renamed or adopted by a repo; at
+    /// most [`MAX_WORKSPACE_NAME`] characters.
     pub name: String,
     /// The repo this workspace belongs to, if any (see `Model::adopt_repo`).
     pub repo: Option<RepoId>,

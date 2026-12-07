@@ -13,6 +13,7 @@ use jetty_core::{ContextKey, ContextSink, Effect, GitContext, TerminalContext, T
 use jetty_protocol::ServerMsg;
 
 use super::{Router, RouterMsg};
+use crate::view::{wire_name, wire_path};
 
 /// The context service's sink: forwards every answer into the router's inbox.
 pub(super) struct ContextToRouter {
@@ -77,7 +78,8 @@ impl Router {
     }
 
     /// Offers the window showing terminal `t` a move to `git`'s repo
-    /// workspace, when that window has auto workspace per repo on.
+    /// workspace, when that window has auto workspace per repo on. The repo
+    /// name is cut to the wire's cap.
     fn offer_repo(&mut self, t: TerminalId, git: &GitContext) {
         let holder = self
             .clients
@@ -87,10 +89,15 @@ impl Router {
         let Some(w) = holder.filter(|w| self.auto_on(*w)) else {
             return;
         };
+        // A repo id longer than the wire carries gets no offer (its
+        // terminal shows no context either).
+        let Some(repo) = wire_path(git.repo.as_str()) else {
+            return;
+        };
         let msg = ServerMsg::RepoOffer {
             term: t.into(),
-            repo: git.repo.as_str().to_owned(),
-            repo_name: git.repo_name.clone(),
+            repo,
+            repo_name: wire_name(&git.repo_name),
         };
         self.send(w, msg);
     }

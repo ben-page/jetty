@@ -132,6 +132,9 @@ fn check_launch_spec(spec: &LaunchSpec) -> Result<(), CapError> {
     Ok(())
 }
 
+// The model cuts workspace names to `jetty_core::MAX_WORKSPACE_NAME`, so every name it holds passes `check_name`.
+const _: () = assert!(jetty_core::MAX_WORKSPACE_NAME <= MAX_TITLE);
+
 /// A display name: at most [`MAX_TITLE`] characters.
 fn check_name(field: &'static str, s: &str) -> Result<(), CapError> {
     check_len(field, s.chars().count(), MAX_TITLE)

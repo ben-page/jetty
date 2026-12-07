@@ -25,7 +25,7 @@ pub use context::{
 pub use ids::{IdGen, SessionId, TabId, TerminalId, WindowId, WorkspaceId};
 pub use layout::{FocusDir, Layout, MAX_SPLIT_DEPTH, Rect, Removal, SplitDir, grid_dims};
 pub use lifecycle::{DEFAULT_TITLE, Effect, Model, WorkspaceDest};
-pub use model::{Cwd, Launch, Scratch, Tab, TerminalInfo, Workspace};
+pub use model::{Cwd, Launch, MAX_WORKSPACE_NAME, Scratch, Tab, TerminalInfo, Workspace};
 pub use pacer::PushPacer;
 pub use ports::{
     ClientStateStore, ContextProvider, ContextService, ContextSink, ContextSpawner, SessionStore,

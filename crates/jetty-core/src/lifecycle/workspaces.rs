@@ -4,7 +4,7 @@ use super::{Effect, Model, push_unique};
 use crate::context::{GitContext, RepoId};
 use crate::ids::{TabId, TerminalId, WindowId, WorkspaceId};
 use crate::layout::Layout;
-use crate::model::{Launch, Tab, Workspace};
+use crate::model::{Launch, MAX_WORKSPACE_NAME, Tab, Workspace, cut_chars};
 
 /// Where a moved terminal or tab goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,22 +43,29 @@ impl Model {
         id
     }
 
-    /// `base`, or `base-2`, `base-3`, ... when a workspace already has the name.
+    /// `base`, or `base-2`, `base-3`, ... when a workspace already has the name. `base` is cut so the name stays
+    /// within [`MAX_WORKSPACE_NAME`] characters.
     fn repo_workspace_name(&self, base: &str) -> String {
         let taken = |name: &str| self.workspaces.values().any(|wk| wk.name == name);
-        if !taken(base) {
-            return base.to_owned();
+        let whole = cut_chars(base, MAX_WORKSPACE_NAME);
+        if !taken(whole) {
+            return whole.to_owned();
         }
         (2..=self.workspaces.len() + 2)
-            .map(|n| format!("{base}-{n}"))
+            .map(|n| {
+                let suffix = format!("-{n}");
+                let room = MAX_WORKSPACE_NAME.saturating_sub(suffix.len());
+                format!("{}{suffix}", cut_chars(base, room))
+            })
             .find(|name| !taken(name))
             .unwrap_or_default()
     }
 
-    /// Names `ws` as the user's choice (trimmed). Empty names and unknown workspaces change nothing.
+    /// Names `ws` as the user's choice (trimmed, cut to [`MAX_WORKSPACE_NAME`] characters). Empty names and unknown
+    /// workspaces change nothing.
     #[allow(clippy::needless_pass_by_value)] // The owned name is the router's message shape.
     pub fn rename_workspace(&mut self, ws: WorkspaceId, name: String) -> Vec<Effect> {
-        let name = name.trim();
+        let name = cut_chars(name.trim(), MAX_WORKSPACE_NAME);
         if name.is_empty() {
             return Vec::new();
         }
@@ -315,6 +322,48 @@ mod tests {
         assert_eq!(m.rename_workspace(a, String::new()), NONE);
         assert_eq!(m.rename_workspace(WorkspaceId::from(999), "x".into()), NONE);
         assert_eq!(m.workspace(a).unwrap().name, "build");
+    }
+
+    #[test]
+    fn workspace_names_never_exceed_the_cap() {
+        let (mut m, a, b) = two_windows();
+        let long = "\u{e9}".repeat(MAX_WORKSPACE_NAME + 44);
+        // A repo name over the cap for three repos (the third through
+        // adoption): each gets a distinct name within the cap.
+        let long_git = |repo: &str| GitContext {
+            repo: rid(repo),
+            repo_name: long.clone(),
+            worktree: None,
+            branch: Branch::Unknown,
+        };
+        let first = m.create_repo_workspace(&long_git("/r/1"), 1);
+        let second = m.create_repo_workspace(&long_git("/r/2"), 1);
+        let t = first_terminal(&m, b);
+        m.set_context(
+            t,
+            TerminalContext {
+                git: Some(long_git("/r/3")),
+            },
+        );
+        assert_eq!(m.adopt_repo(b), vec![Effect::WorkspaceChanged(b)]);
+        let names: Vec<String> = [first, second, b]
+            .iter()
+            .map(|ws| m.workspace(*ws).unwrap().name.clone())
+            .collect();
+        assert_eq!(names[0], "\u{e9}".repeat(MAX_WORKSPACE_NAME));
+        for name in &names {
+            assert!(name.chars().count() <= MAX_WORKSPACE_NAME, "{name}");
+        }
+        assert!(
+            names[1].ends_with("\u{e9}-2") && names[2].ends_with("\u{e9}-3"),
+            "{names:?}"
+        );
+        // A user's name is cut too.
+        m.rename_workspace(a, long);
+        assert_eq!(
+            m.workspace(a).unwrap().name,
+            "\u{e9}".repeat(MAX_WORKSPACE_NAME)
+        );
     }
 
     #[test]
