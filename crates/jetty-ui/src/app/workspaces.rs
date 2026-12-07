@@ -8,10 +8,13 @@ use jetty_protocol::{
     ClientMsg, ClientPrefs, TerminalId, WorkspaceSummary, WorkspaceTarget, WorkspaceView,
 };
 
+use std::time::Instant;
+
 use super::commands::{MoveTabOutcome, ONLY_ONE_TAB, move_tab_outcome, tab_terms};
 use super::{ClientApp, Dialog};
 use crate::conn::ConnState;
 use crate::menus::{Command, WorkspaceChoice};
+use crate::toast::toast_text;
 use crate::workspaces::{
     SwitcherEntry, WorkspaceOutcome, new_workspace, open_workspace, prefs_of, switcher_entries,
 };
@@ -63,6 +66,49 @@ impl ClientApp {
     pub(super) fn refresh_switcher(&mut self) {
         let current = self.ws.as_ref().map(|w| w.id);
         self.workspaces.switcher = switcher_entries(&self.workspaces.list, current);
+    }
+
+    /// Shows the offer to move `term` to its new repo's workspace (ignored
+    /// when auto workspace per repo is off here).
+    pub(super) fn offer_repo_move(&mut self, term: TerminalId, repo_name: String) {
+        let auto_on = self.settings.workspaces.auto_per_repo;
+        self.toasts.offer(term, repo_name, Instant::now(), auto_on);
+    }
+
+    /// Draws the toast over the bottom right corner (it never reflows the
+    /// panes) and asks for a repaint when it runs out. Not unit tested: egui
+    /// drawing has no test harness here (#39).
+    pub(super) fn draw_toast(&mut self) {
+        let now = Instant::now();
+        let Some(toast) = self.toasts.visible(now).cloned() else {
+            return;
+        };
+        let (text, button) = toast_text(&toast.repo_name);
+        let mut move_it = false;
+        let mut close = false;
+        egui::Area::new(egui::Id::unique("jetty-repo-toast"))
+            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-12.0, -12.0))
+            .order(egui::Order::Foreground)
+            .show(&self.ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(text);
+                        move_it = ui.button(button).clicked();
+                        close = ui.small_button("\u{d7}").clicked();
+                    });
+                });
+            });
+        if move_it {
+            self.send(ClientMsg::MoveTerminalToWorkspace {
+                term: toast.term,
+                to: WorkspaceTarget::Repo,
+            });
+        }
+        if move_it || close {
+            self.toasts.dismiss();
+        } else if let Some(left) = self.toasts.remaining(now) {
+            self.ctx.request_repaint_after(left);
+        }
     }
 
     /// Carries out a workspace command; other commands do nothing here.

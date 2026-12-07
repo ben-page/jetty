@@ -34,6 +34,7 @@ pub mod shortcuts;
 pub mod tab_drag;
 pub mod tabs;
 pub mod term_view;
+pub mod toast;
 pub mod workspaces;
 
 pub use app::{

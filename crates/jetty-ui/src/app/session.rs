@@ -142,6 +142,9 @@ impl ClientApp {
             ServerMsg::OpenWindow { workspace } => self.queue_window(workspace),
             ServerMsg::TabDropOffered { tab } => self.tab_drop_offered(tab),
             ServerMsg::Workspaces(list) => self.set_workspaces(list),
+            ServerMsg::RepoOffer {
+                term, repo_name, ..
+            } => self.offer_repo_move(term, repo_name),
             _ => {}
         }
     }
@@ -166,6 +169,7 @@ impl ClientApp {
         }
         self.busy.retain(|t, _| live(*t));
         self.resizes.retain(live);
+        self.toasts.retain_terminals(live);
         if self
             .selection
             .as_ref()

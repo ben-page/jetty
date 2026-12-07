@@ -458,6 +458,8 @@ pub struct ClientApp {
     palette_sources: Vec<Box<dyn PaletteSource>>,
     grid_fit: Option<GridFit>,
     workspaces: workspaces::WorkspacesUi,
+    /// The "Move to repo workspace" toast.
+    toasts: crate::toast::Toasts,
 }
 
 impl ClientApp {
@@ -573,6 +575,7 @@ impl ClientApp {
                 attempts: 0,
             }),
             workspaces: workspaces::WorkspacesUi::default(),
+            toasts: crate::toast::Toasts::default(),
             ctx,
         })
     }
@@ -764,6 +767,7 @@ impl eframe::App for ClientApp {
         self.chrome(ui);
         self.central(ui, frame);
         self.dialogs();
+        self.draw_toast();
         self.frame_done(frame_start);
         self.maybe_screenshot();
     }
