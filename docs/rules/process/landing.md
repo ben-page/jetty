@@ -20,7 +20,7 @@ Read when: landing a branch on `main`, or a landing that came back. Worktrees an
   `git merge-base --is-ancestor <sha> main`.** Only then remove the worktree.
 - **A red gate or a conflict leaves `main` untouched: fix it on the branch and run `scripts/land.sh` again.** Nothing
   retries on its own. A failure that comes and goes is a flaky test: file it as an issue before landing again.
-- **A performance plan runs `scripts/release-gate.sh` (owner-run) in its closing task, before `scripts/land.sh`, and
+- **A performance plan runs `scripts/release-gate.sh` (owner-run) or the gates its plan names in its closing task, before `scripts/land.sh`, and
   records the summary in the plan.** Feature plans run `scripts/check.sh` only (standards §6); the windowed gates also
   run before each release ([releasing](releasing.md)).
 - **Spell out judgment calls in the final commit message or the plan: the alternatives, and what evidence would have

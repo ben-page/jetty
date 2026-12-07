@@ -177,7 +177,7 @@ A new crate needs a reason that its neighbors can't absorb. Prefer a module insi
 
 ## 6. Performance discipline
 
-- The §6 targets in the spec are requirements, not aspirations. They are met by **dedicated performance plans**, which run the hot-path benches, the latency gate and the slice gates and close the gaps they find. A performance plan accepts or rejects a change with `scripts/bench-ab.sh` (headless A/B; "slower" is a B/A median above 1.10 with B's min above A's max).
+- The §6 targets in the spec are requirements, not aspirations. They are met by **dedicated performance plans**, which run the hot-path benches, the latency gate and the slice gates and close the gaps they find. A performance plan accepts or rejects a change with `scripts/bench-ab.sh` (headless A/B; "slower" is a B/A median above 1.10 with B's min above A's max, "faster" a median below 0.90 with B's max below A's min, anything else "no measurable change"). A verdict needs a noise floor: first run `scripts/bench-ab.sh HEAD` (identical binaries) with the same `CASES` and `ROUNDS` and record the load average; if that A/A run reads "slower" or "faster", the machine is too noisy for a verdict.
 - **Feature plans** run the normal gate (`scripts/check.sh`) only: no benches, latency runs or windowed gates. They still follow the design rules, which are cheap now and expensive to retrofit: nothing blocks a PTY read loop or the render loop, no per-cell or per-frame allocation on hot paths, slow work (I/O, subprocesses, parsing large files) off those loops. A cost a feature plan suspects but doesn't measure becomes a `perf` issue for the next performance plan.
 - Measure before optimizing. Profile with `perf` or `cargo flamegraph`, and record results in the commit or the plan.
 
