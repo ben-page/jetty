@@ -248,6 +248,26 @@ pub struct CursorSettings {
     pub style: CursorStyle,
 }
 
+/// The lowest `[window] opacity`: below this the window is hard to find.
+pub const MIN_OPACITY: f32 = 0.1;
+
+/// Window settings.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct WindowSettings {
+    /// How opaque the terminal's default background is, from [`MIN_OPACITY`]
+    /// (0.1) to 1.0. Cells with a background of their own, and the chrome,
+    /// stay opaque. Default 1.0.
+    pub opacity: f32,
+}
+
+impl Default for WindowSettings {
+    fn default() -> Self {
+        Self { opacity: 1.0 }
+    }
+}
+
 /// How the menu bar is reached from the keyboard (D2). The `menu_mode`
 /// shortcut always works; these add the Alt key's ways in.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -423,6 +443,8 @@ pub struct Settings {
     pub shell_integration: ShellIntegrationSettings,
     /// Keyboard access to the menu bar.
     pub menus: MenuSettings,
+    /// Window appearance.
+    pub window: WindowSettings,
 }
 
 impl Default for Settings {
@@ -440,6 +462,7 @@ impl Default for Settings {
             default_profile: None,
             shell_integration: ShellIntegrationSettings::default(),
             menus: MenuSettings::default(),
+            window: WindowSettings::default(),
         }
     }
 }
@@ -460,6 +483,12 @@ impl Settings {
             && shell.first().is_none_or(String::is_empty)
         {
             return Err("shell must name a program".to_owned());
+        }
+        if !(MIN_OPACITY..=1.0).contains(&self.window.opacity) {
+            return Err(format!(
+                "window.opacity {} is out of range {MIN_OPACITY}..=1.0",
+                self.window.opacity
+            ));
         }
         let bindings = keys::bindings(&self.keys).map_err(|e| e.to_string())?;
         profiles::validate(&self.profiles, &bindings, self.default_profile.as_deref())
@@ -557,6 +586,22 @@ mod tests {
         let p = write(&dir, "[tabs]\nposition = \"bottom\"\n");
         assert_eq!(load(&p).unwrap().tabs.position, TabPosition::Bottom);
         let p = write(&dir, "[tabs]\nposition = \"left\"\n");
+        assert!(load(&p).is_err());
+    }
+
+    #[test]
+    fn opacity_range() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!((load(&dir.path().join("none.toml")).unwrap().window.opacity - 1.0).abs() < 1e-6);
+        for ok in ["0.1", "0.85", "1.0"] {
+            let p = write(&dir, &format!("[window]\nopacity = {ok}\n"));
+            assert!(load(&p).is_ok(), "{ok} should parse");
+        }
+        for bad in ["0.05", "1.5", "nan", "-1.0"] {
+            let p = write(&dir, &format!("[window]\nopacity = {bad}\n"));
+            assert!(load(&p).is_err(), "{bad} should be rejected");
+        }
+        let p = write(&dir, "[window]\nbogus = 1\n");
         assert!(load(&p).is_err());
     }
 

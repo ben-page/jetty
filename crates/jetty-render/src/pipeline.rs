@@ -19,11 +19,11 @@
 use crate::atlas::{Atlas, Rect};
 use crate::color::Palette;
 use crate::grid::{
-    GridView, Instance, RowCtx, SLOTS_PER_CELL, build_row, cursor_instance, cursor_shape_of,
+    GridView, Instance, RowCtx, SLOTS_PER_CELL, build_row, cursor_instance, cursor_shape_of, premul,
 };
 use bytemuck::{Pod, Zeroable};
 use egui_wgpu::wgpu;
-use jetty_config::{ColorScheme, CursorStyle, FontSettings};
+use jetty_config::{ColorScheme, CursorStyle, FontSettings, Rgb};
 use jetty_protocol::{CursorShape, TerminalId, flags};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -60,6 +60,8 @@ pub struct RenderShared {
     palette: Palette,
     /// The shape drawn for a cursor the program left unset.
     cursor_shape: CursorShape,
+    /// How opaque the default background is, 0.1 to 1.0.
+    opacity: f32,
     color_epoch: u64,
     pending: Vec<Rect>,
 }
@@ -179,6 +181,7 @@ impl RenderShared {
             atlas,
             palette: Palette::new(colors),
             cursor_shape: CursorShape::Block,
+            opacity: 1.0,
             color_epoch: 0,
             pending: Vec::new(),
         }
@@ -240,6 +243,21 @@ impl RenderShared {
         let shape = cursor_shape_of(style);
         if shape != self.cursor_shape {
             self.cursor_shape = shape;
+            self.color_epoch += 1;
+        }
+    }
+
+    /// Applies the background opacity (clamped to 0.0..=1.0; settings keep it in 0.1..=1.0); all
+    /// grids rebuild on their next `prepare` when it changed. Only the default background takes
+    /// it: cells with a background of their own stay opaque.
+    pub fn set_opacity(&mut self, opacity: f32) {
+        let opacity = if opacity.is_nan() {
+            1.0
+        } else {
+            opacity.clamp(0.0, 1.0)
+        };
+        if opacity.to_bits() != self.opacity.to_bits() {
+            self.opacity = opacity;
             self.color_epoch += 1;
         }
     }
@@ -316,6 +334,12 @@ pub struct GridRenderer {
     last_cursor: Option<(jetty_protocol::CursorView, bool)>,
     scratch: Vec<Instance>,
     count: u32,
+}
+
+/// The clear's color: the default background, premultiplied by `opacity` (the pipeline blends
+/// premultiplied, and a transparent window's surface is premultiplied or post-multiplied alpha).
+fn clear_color(bg: Rgb, opacity: f32) -> [u8; 4] {
+    premul(bg, opacity)
 }
 
 fn make_instances(device: &wgpu::Device, count: u64) -> wgpu::Buffer {
@@ -412,10 +436,9 @@ impl GridRenderer {
                     _pad: [0.0; 2],
                 }),
             );
-            let bg = shared.palette.background;
             let clear = Instance {
                 size: viewport_px,
-                color: [bg.0, bg.1, bg.2, 255],
+                color: clear_color(shared.palette.background, shared.opacity),
                 ..Instance::default()
             };
             queue.write_buffer(&self.instances, 0, bytemuck::bytes_of(&clear));
@@ -644,5 +667,12 @@ mod until_stable_tests {
         });
         assert!(!ok);
         assert_eq!(calls, MAX_REBUILD_PASSES as u64);
+    }
+
+    #[test]
+    fn opacity_premultiplies_the_clear() {
+        let bg = jetty_config::Rgb(0x18, 0x40, 0xfe);
+        assert_eq!(clear_color(bg, 1.0), [0x18, 0x40, 0xfe, 255]);
+        assert_eq!(clear_color(bg, 0.5), [12, 32, 127, 128]);
     }
 }

@@ -151,13 +151,17 @@ pub struct AppOptions {
 /// that tie the window to `jetty.desktop`, and egui's
 /// clipboard shortcuts turned off so Ctrl+C, Ctrl+V and Ctrl+X reach the
 /// shell as keys (copy and paste are Ctrl+Shift+C/V, see `KeyRouter`).
+///
+/// `transparent` creates the window with an alpha surface (D12): pass `true` only when
+/// `[window] opacity` is below 1.0 at start, as an opaque surface is cheaper for the compositor.
 #[must_use]
-pub fn native_options() -> eframe::NativeOptions {
+pub fn native_options(transparent: bool) -> eframe::NativeOptions {
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([960.0, 600.0])
         .with_min_inner_size([240.0, 160.0])
         .with_title("Jetty")
-        .with_app_id(jetty_platform::APP_ID);
+        .with_app_id(jetty_platform::APP_ID)
+        .with_transparent(transparent);
     if let Some(icon) = crate::icon::window_icon() {
         viewport = viewport.with_icon(icon);
     }
@@ -247,6 +251,14 @@ struct RenderChanges {
     font: bool,
     emoji: bool,
     cursor: bool,
+    opacity: bool,
+}
+
+/// The notice for a changed `[window] opacity` (D12): a window opened opaque cannot turn
+/// transparent, so a value below 1.0 waits for a new window. A transparent window applies
+/// every change live and needs no notice.
+fn opacity_notice(opened_transparent: bool, new_opacity: f32) -> Option<&'static str> {
+    (!opened_transparent && new_opacity < 1.0).then_some("Opacity takes effect in new windows.")
 }
 
 /// Pane geometry of the active tab and the shown scratch terminal,
@@ -377,6 +389,9 @@ pub struct ClientApp {
     /// Cell size in physical pixels, from the renderer.
     cell_px: (f32, f32),
     render_changes: RenderChanges,
+    /// Whether the window was created with an alpha surface (opacity below 1.0 at start); it
+    /// cannot change afterwards (D12).
+    transparent: bool,
 
     ws: Option<WorkspaceView>,
     /// The active tab's layout as a core layout (ratio overrides applied).
@@ -434,6 +449,8 @@ impl ClientApp {
     ///
     /// # Errors
     /// [`AppError::NoWgpu`] if eframe runs without wgpu.
+    // One straight-line setup of every field; splitting it would only scatter the borrows.
+    #[allow(clippy::too_many_lines)]
     pub fn new(cc: &eframe::CreationContext<'_>, opts: AppOptions) -> Result<Self, AppError> {
         let ctx = cc.egui_ctx.clone();
         // Ctrl+Plus/Minus/0 are font-size shortcuts here, not egui zoom.
@@ -450,6 +467,8 @@ impl ClientApp {
             ppp,
         );
         shared.set_cursor_style(s.cursor.style);
+        let transparent = s.window.opacity < 1.0;
+        shared.set_opacity(s.window.opacity);
         let cell_px = shared.cell_size();
         rs.renderer
             .write()
@@ -494,6 +513,7 @@ impl ClientApp {
             ppp,
             cell_px,
             render_changes: RenderChanges::default(),
+            transparent,
             ws: None,
             active_layout: None,
             focused: None,
@@ -596,6 +616,12 @@ impl ClientApp {
                     if new.cursor != self.settings.cursor {
                         self.render_changes.cursor = true;
                     }
+                    if new.window.opacity.to_bits() != self.settings.window.opacity.to_bits() {
+                        self.render_changes.opacity = true;
+                        if let Some(text) = opacity_notice(self.transparent, new.window.opacity) {
+                            self.show_notice(text);
+                        }
+                    }
                     self.bindings = load_bindings(&new);
                     self.profiles.reload(&new);
                     if !tabs {
@@ -663,6 +689,17 @@ impl ClientApp {
 }
 
 impl eframe::App for ClientApp {
+    /// Nothing behind the panels when the window is transparent, so the desktop shows through
+    /// wherever nothing paints.
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        if self.transparent {
+            [0.0; 4]
+        } else {
+            // eframe's own default, kept for opaque windows.
+            egui::Color32::from_rgba_unmultiplied(12, 12, 12, 180).to_normalized_gamma_f32()
+        }
+    }
+
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.poll_link();
         // Here rather than in `ui`: eframe calls only `logic` while the
@@ -761,5 +798,21 @@ impl ProfileState {
         s.profiles
             .get(s.default_profile_index())
             .map(|p| launch_spec(p, None, self.home.as_deref(), s.shell_integration.enabled))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::opacity_notice;
+
+    #[test]
+    fn opacity_change_needs_a_new_window_notice() {
+        let notice = opacity_notice(false, 0.8);
+        assert_eq!(notice, Some("Opacity takes effect in new windows."));
+        // Back to opaque in an opaque window: nothing to wait for.
+        assert_eq!(opacity_notice(false, 1.0), None);
+        // A transparent window applies every change live.
+        assert_eq!(opacity_notice(true, 0.8), None);
+        assert_eq!(opacity_notice(true, 1.0), None);
     }
 }

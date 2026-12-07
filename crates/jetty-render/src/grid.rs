@@ -163,7 +163,7 @@ pub fn clip_quad(
 }
 
 /// Premultiplied RGBA8 for `c` at opacity `alpha`.
-fn premul(c: Rgb, alpha: f32) -> [u8; 4] {
+pub(crate) fn premul(c: Rgb, alpha: f32) -> [u8; 4] {
     let p = |v: u8| (f32::from(v) * alpha).round() as u8;
     [p(c.0), p(c.1), p(c.2), (alpha * 255.0).round() as u8]
 }

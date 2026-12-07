@@ -249,6 +249,8 @@ fn main() -> anyhow::Result<ExitCode> {
         tracing::warn!(error = %e, "could not load settings; using defaults");
         jetty_config::Settings::default()
     });
+    // The window is created transparent only when opacity is below 1.0 at start (D12).
+    let transparent = settings.window.opacity < 1.0;
     let client_state_store = Arc::new(JsonClientStateStore::new(&jetty_platform::state_dir()));
     let client_state = client_state_store.load().unwrap_or_else(|e| {
         tracing::warn!(error = %e, "could not load the client state; using defaults");
@@ -279,7 +281,7 @@ fn main() -> anyhow::Result<ExitCode> {
         open_window,
         open_url: Arc::new(jetty_platform::open_url),
     };
-    let mut native = native_options();
+    let mut native = native_options(transparent);
     if args.maximized {
         native.viewport = native.viewport.with_maximized(true);
     }

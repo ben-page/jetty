@@ -215,9 +215,20 @@ impl ClientApp {
         }
     }
 
+    /// The opacity actually drawn: a window opened opaque cannot show the desktop, so it stays
+    /// at 1.0 whatever the setting says (D12).
+    pub(super) fn window_opacity(&self) -> f32 {
+        if self.transparent {
+            self.settings.window.opacity
+        } else {
+            1.0
+        }
+    }
+
     /// The panes area.
     pub(super) fn central(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
-        let bg = color(self.settings.colors.background);
+        // Premultiplied, like the grid's clear: the default background only (D12).
+        let bg = color(self.settings.colors.background).gamma_multiply(self.window_opacity());
         egui::CentralPanel::default()
             .frame(Frame::NONE.fill(bg))
             .show(ui, |ui| self.panes(ui, frame));
@@ -300,10 +311,11 @@ impl ClientApp {
         });
     }
 
-    /// Applies color, font, emoji font, cursor style and scale changes to the renderer.
+    /// Applies color, font, emoji font, cursor style, opacity and scale changes to the renderer.
     fn apply_render_changes(&mut self, rs: &egui_wgpu::RenderState) {
         let changes = std::mem::take(&mut self.render_changes);
-        if !changes.colors && !changes.font && !changes.emoji && !changes.cursor {
+        if !changes.colors && !changes.font && !changes.emoji && !changes.cursor && !changes.opacity
+        {
             return;
         }
         let mut renderer = rs.renderer.write();
@@ -318,6 +330,9 @@ impl ClientApp {
         }
         if changes.cursor {
             res.shared.set_cursor_style(self.settings.cursor.style);
+        }
+        if changes.opacity {
+            res.shared.set_opacity(self.window_opacity());
         }
         if changes.font {
             let mut font = self.settings.font.clone();
