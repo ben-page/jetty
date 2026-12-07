@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::keys;
+use crate::profiles::{self, Profile, default_profiles};
 
 /// Errors from loading, validating or watching the configuration.
 #[derive(Debug, thiserror::Error)]
@@ -140,6 +141,21 @@ pub struct TabSettings {
     pub style: TabStyle,
 }
 
+/// Shell integration (prompt marks injected into launched shells).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct ShellIntegrationSettings {
+    /// Whether launched shells get integration scripts. Default `true`.
+    pub enabled: bool,
+}
+
+impl Default for ShellIntegrationSettings {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
 /// Terminal colors.
 ///
 /// Defaults are the v0 spike palette: foreground `#d8d8d8`, background
@@ -218,6 +234,13 @@ pub struct Settings {
     pub keys: KeyOverrides,
     /// Program and arguments to run instead of the login shell.
     pub shell: Option<Vec<String>>,
+    /// Launchable profiles. A list in the file replaces the built-ins; it must
+    /// not be empty. Default: [`default_profiles`].
+    pub profiles: Vec<Profile>,
+    /// Name of the profile a plain "new tab" uses; `None` selects the first.
+    pub default_profile: Option<String>,
+    /// Shell integration.
+    pub shell_integration: ShellIntegrationSettings,
 }
 
 impl Default for Settings {
@@ -230,6 +253,9 @@ impl Default for Settings {
             emoji_font: "Noto Color Emoji".to_owned(),
             keys: KeyOverrides::default(),
             shell: None,
+            profiles: default_profiles(),
+            default_profile: None,
+            shell_integration: ShellIntegrationSettings::default(),
         }
     }
 }
@@ -256,8 +282,18 @@ impl Settings {
         {
             return Err("shell must name a program".to_owned());
         }
-        keys::bindings(&self.keys).map_err(|e| e.to_string())?;
-        Ok(())
+        let bindings = keys::bindings(&self.keys).map_err(|e| e.to_string())?;
+        profiles::validate(&self.profiles, &bindings, self.default_profile.as_deref())
+    }
+
+    /// Index into [`Settings::profiles`] of the default profile: the one named
+    /// by `default_profile`, else the first.
+    #[must_use]
+    pub fn default_profile_index(&self) -> usize {
+        self.default_profile
+            .as_deref()
+            .and_then(|name| self.profiles.iter().position(|p| p.name == name))
+            .unwrap_or(0)
     }
 }
 
@@ -312,6 +348,7 @@ pub fn load(path: &Path) -> Result<Settings, ConfigError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ProfileCwd;
 
     fn write(dir: &tempfile::TempDir, text: &str) -> PathBuf {
         let p = dir.path().join("config.toml");
@@ -379,6 +416,122 @@ mod tests {
             let p = write(&dir, text);
             assert!(load(&p).is_err(), "should reject {text:?}");
         }
+    }
+
+    fn profile_names(s: &Settings) -> Vec<&str> {
+        s.profiles.iter().map(|p| p.name.as_str()).collect()
+    }
+
+    #[test]
+    fn defaults_have_shell_and_claude_code_here() {
+        let s = Settings::default();
+        assert_eq!(profile_names(&s), ["Shell", "Claude Code here"]);
+        assert_eq!(s.profiles[0].command, None);
+        assert_eq!(s.profiles[0].cwd, ProfileCwd::Current);
+        assert_eq!(s.profiles[1].command, Some(vec!["claude".to_owned()]));
+        assert_eq!(s.profiles[1].agent.as_deref(), Some("claude-code"));
+        assert_eq!(s.default_profile_index(), 0);
+        assert!(s.shell_integration.enabled);
+    }
+
+    #[test]
+    fn user_profiles_replace_the_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = write(
+            &dir,
+            "[[profiles]]\nname = \"Logs\"\ncommand = [\"tail\", \"-f\", \"/var/log/x\"]\ncwd = \"~/logs\"\nenv = { A = \"1\" }\nshortcut = \"ctrl+shift+l\"\n",
+        );
+        let s = load(&p).unwrap();
+        assert_eq!(s.profiles.len(), 1);
+        let l = &s.profiles[0];
+        assert_eq!(l.name, "Logs");
+        assert_eq!(l.command.as_deref().map(<[String]>::len), Some(3));
+        assert_eq!(l.cwd, ProfileCwd::Fixed("~/logs".to_owned()));
+        assert_eq!(l.env.get("A").map(String::as_str), Some("1"));
+        assert_eq!(l.shortcut.as_deref(), Some("ctrl+shift+l"));
+    }
+
+    #[test]
+    fn default_profile_selects_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = write(&dir, "default_profile = \"Claude Code here\"\n");
+        assert_eq!(load(&p).unwrap().default_profile_index(), 1);
+    }
+
+    #[test]
+    fn profile_validation_rejects() {
+        let dir = tempfile::tempdir().unwrap();
+        let long = "x".repeat(65);
+        for (text, needle) in [
+            (
+                "[[profiles]]\nname = \"A\"\n[[profiles]]\nname = \"A\"\n".to_owned(),
+                "duplicate",
+            ),
+            ("[[profiles]]\nname = \"\"\n".to_owned(), "name"),
+            (format!("[[profiles]]\nname = \"{long}\"\n"), "name"),
+            ("[[profiles]]\nname = \"A\"\ncommand = []\n".to_owned(), "command"),
+            ("[[profiles]]\nname = \"A\"\ncwd = \"relative/dir\"\n".to_owned(), "cwd"),
+            ("[[profiles]]\nname = \"A\"\nenv = { \"A=B\" = \"1\" }\n".to_owned(), "env"),
+            ("[[profiles]]\nname = \"A\"\nenv = { \"\" = \"1\" }\n".to_owned(), "env"),
+            ("[[profiles]]\nname = \"A\"\nicon = \"abcde\"\n".to_owned(), "icon"),
+            (
+                "[[profiles]]\nname = \"A\"\nshortcut = \"ctrl+l\"\n".to_owned(),
+                "reserved",
+            ),
+            (
+                "[[profiles]]\nname = \"A\"\nshortcut = \"ctrl+shift+t\"\n".to_owned(),
+                "new_tab",
+            ),
+            (
+                "[[profiles]]\nname = \"A\"\nshortcut = \"ctrl+shift+l\"\n[[profiles]]\nname = \"B\"\nshortcut = \"ctrl+shift+l\"\n".to_owned(),
+                "same shortcut",
+            ),
+            ("default_profile = \"Nope\"\n".to_owned(), "default_profile"),
+            ("[[profiles]]\nname = \"A\"\nagent = \"Bad Id!\"\n".to_owned(), "agent"),
+            ("profiles = []\n".to_owned(), "at least one"),
+            ("[[profiles]]\nname = \"A\"\nbogus = 1\n".to_owned(), "bogus"),
+        ] {
+            let p = write(&dir, &text);
+            let err = load(&p).expect_err(&format!("should reject {text:?}")).to_string();
+            assert!(err.contains(needle), "{text:?}: {err:?} should mention {needle:?}");
+        }
+    }
+
+    #[test]
+    fn profile_bindings_resolve_chords_to_indexes() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = write(
+            &dir,
+            "[[profiles]]\nname = \"A\"\n[[profiles]]\nname = \"B\"\nshortcut = \"ctrl+shift+l\"\n",
+        );
+        let s = load(&p).unwrap();
+        assert_eq!(
+            crate::profile_bindings(&s.profiles).unwrap(),
+            vec![(crate::parse_chord("ctrl+shift+l").unwrap(), 1)]
+        );
+    }
+
+    #[test]
+    fn shortcut_clash_follows_overridden_actions() {
+        let dir = tempfile::tempdir().unwrap();
+        let ok = write(
+            &dir,
+            "[keys]\nnew_tab = \"ctrl+shift+y\"\n[[profiles]]\nname = \"A\"\nshortcut = \"ctrl+shift+t\"\n",
+        );
+        assert!(load(&ok).is_ok());
+        let bad = write(
+            &dir,
+            "[keys]\nnew_tab = \"ctrl+shift+y\"\n[[profiles]]\nname = \"A\"\nshortcut = \"ctrl+shift+y\"\n",
+        );
+        let err = load(&bad).unwrap_err().to_string();
+        assert!(err.contains("new_tab"), "{err}");
+    }
+
+    #[test]
+    fn shell_integration_can_be_turned_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = write(&dir, "[shell_integration]\nenabled = false\n");
+        assert!(!load(&p).unwrap().shell_integration.enabled);
     }
 
     #[test]

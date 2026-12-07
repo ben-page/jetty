@@ -198,6 +198,27 @@ pub fn default_bindings() -> Vec<(Chord, Action)> {
     ]
 }
 
+/// Rejects bare Ctrl+letter chords, which belong to the terminal program.
+///
+/// `what` names the setting being checked and prefixes the error.
+///
+/// # Errors
+/// [`ConfigError::Binding`] when `chord` is Ctrl plus one lowercase letter and
+/// nothing else.
+pub(crate) fn check_reserved(chord: &Chord, what: &str) -> Result<(), ConfigError> {
+    if chord.ctrl
+        && !chord.shift
+        && !chord.alt
+        && chord.key.len() == 1
+        && chord.key.as_bytes()[0].is_ascii_lowercase()
+    {
+        return Err(ConfigError::Binding(format!(
+            "{what}: bare ctrl+letter is reserved for the terminal program"
+        )));
+    }
+    Ok(())
+}
+
 /// Applies `overrides` to the defaults: an override replaces that action's chord.
 ///
 /// # Errors
@@ -209,16 +230,7 @@ pub fn bindings(overrides: &KeyOverrides) -> Result<Vec<(Chord, Action)>, Config
     for (name, text) in &overrides.0 {
         let action: Action = name.parse()?;
         let chord = parse_chord(text)?;
-        if chord.ctrl
-            && !chord.shift
-            && !chord.alt
-            && chord.key.len() == 1
-            && chord.key.as_bytes()[0].is_ascii_lowercase()
-        {
-            return Err(ConfigError::Binding(format!(
-                "{name} = {text:?}: bare ctrl+letter is reserved for the terminal program"
-            )));
-        }
+        check_reserved(&chord, &format!("{name} = {text:?}"))?;
         if let Some(slot) = out.iter_mut().find(|(_, a)| *a == action) {
             slot.0 = chord;
         } else {

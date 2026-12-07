@@ -7,14 +7,16 @@
 #![forbid(unsafe_code)]
 
 mod keys;
+mod profiles;
 mod settings;
 mod watch;
 mod write;
 
 pub use keys::{Action, Chord, bindings, default_bindings, parse_chord};
+pub use profiles::{Profile, ProfileCwd, default_profiles, profile_bindings};
 pub use settings::{
-    ColorScheme, ConfigError, FontSettings, KeyOverrides, Rgb, Settings, TabSettings, TabStyle,
-    load,
+    ColorScheme, ConfigError, FontSettings, KeyOverrides, Rgb, Settings, ShellIntegrationSettings,
+    TabSettings, TabStyle, load,
 };
 pub use watch::{Watcher, watch};
 pub use write::{SettingChange, write_setting};
