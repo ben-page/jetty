@@ -4,7 +4,7 @@
 use egui::Key;
 use jetty_config::Action;
 use jetty_core::FocusDir;
-use jetty_protocol::{ClientMsg, SplitDir, TerminalId};
+use jetty_protocol::{ClientMsg, SessionId, SplitDir, TerminalId};
 
 use super::ClientApp;
 use crate::input::{PasteError, paste_bytes};
@@ -229,7 +229,15 @@ impl ClientApp {
             Action::ResizeUp => Some(Command::Resize(FocusDir::Up)),
             Action::ResizeDown => Some(Command::Resize(FocusDir::Down)),
             Action::MenuMode => return self.toggle_menu_mode(),
-            _ => None,
+            _ => {
+                let ws = self.ws.as_ref();
+                tab_action_command(
+                    action,
+                    ws.and_then(|w| usize::try_from(w.active_tab).ok()),
+                    ws.map_or(0, |w| w.tabs.len()),
+                    self.closed.first().map(|s| s.id),
+                )
+            }
         };
         if let Some(c) = cmd {
             self.run(c);
@@ -298,5 +306,101 @@ impl ClientApp {
             Some(delta) => ClientMsg::Scroll { term, delta },
             None => ClientMsg::ScrollToBottom { term },
         });
+    }
+}
+
+/// The command a tab action runs, given the active tab's index, how many
+/// tabs there are and the newest recently closed session (the closed list
+/// is newest first). `None` when there is nothing to act on: no such tab,
+/// either end of the tab bar for a move, an empty closed list, or an action
+/// that is not a tab action.
+#[must_use]
+pub(super) fn tab_action_command(
+    action: Action,
+    active: Option<usize>,
+    tab_count: usize,
+    newest_closed: Option<SessionId>,
+) -> Option<Command> {
+    let go_to = |n: usize| (n < tab_count).then_some(Command::SelectTab(n));
+    match action {
+        Action::CloseTab => active.map(Command::CloseTab),
+        Action::RenameTab => active.map(Command::RenameTab),
+        Action::ReopenClosed => newest_closed.map(Command::ReopenClosed),
+        Action::GoToTab1 => go_to(0),
+        Action::GoToTab2 => go_to(1),
+        Action::GoToTab3 => go_to(2),
+        Action::GoToTab4 => go_to(3),
+        Action::GoToTab5 => go_to(4),
+        Action::GoToTab6 => go_to(5),
+        Action::GoToTab7 => go_to(6),
+        Action::GoToTab8 => go_to(7),
+        Action::GoToLastTab => go_to(tab_count.checked_sub(1)?),
+        Action::MoveTabLeft => {
+            let from = active?;
+            Some(Command::MoveTab {
+                from,
+                to: from.checked_sub(1)?,
+            })
+        }
+        Action::MoveTabRight => {
+            let from = active?;
+            (from + 1 < tab_count).then_some(Command::MoveTab { from, to: from + 1 })
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tab_action_command_maps_and_clamps() {
+        let sid = SessionId::from(9);
+        // GoToTab3 with 2 tabs: no such tab.
+        assert_eq!(tab_action_command(Action::GoToTab3, Some(0), 2, None), None);
+        assert_eq!(
+            tab_action_command(Action::GoToTab2, Some(0), 2, None),
+            Some(Command::SelectTab(1))
+        );
+        assert_eq!(
+            tab_action_command(Action::GoToLastTab, Some(0), 4, None),
+            Some(Command::SelectTab(3))
+        );
+        assert_eq!(tab_action_command(Action::GoToLastTab, None, 0, None), None);
+        assert_eq!(
+            tab_action_command(Action::MoveTabLeft, Some(0), 3, None),
+            None
+        );
+        assert_eq!(
+            tab_action_command(Action::MoveTabLeft, Some(2), 3, None),
+            Some(Command::MoveTab { from: 2, to: 1 })
+        );
+        assert_eq!(
+            tab_action_command(Action::MoveTabRight, Some(1), 3, None),
+            Some(Command::MoveTab { from: 1, to: 2 })
+        );
+        assert_eq!(
+            tab_action_command(Action::MoveTabRight, Some(2), 3, None),
+            None
+        );
+        assert_eq!(
+            tab_action_command(Action::ReopenClosed, Some(0), 1, None),
+            None
+        );
+        assert_eq!(
+            tab_action_command(Action::ReopenClosed, None, 0, Some(sid)),
+            Some(Command::ReopenClosed(sid))
+        );
+        assert_eq!(tab_action_command(Action::CloseTab, None, 0, None), None);
+        assert_eq!(
+            tab_action_command(Action::CloseTab, Some(1), 2, None),
+            Some(Command::CloseTab(1))
+        );
+        assert_eq!(
+            tab_action_command(Action::RenameTab, Some(1), 2, None),
+            Some(Command::RenameTab(1))
+        );
+        assert_eq!(tab_action_command(Action::NewTab, Some(0), 1, None), None);
     }
 }

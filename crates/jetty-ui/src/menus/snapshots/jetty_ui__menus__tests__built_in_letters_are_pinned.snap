@@ -18,10 +18,18 @@ Tab (a)
     2 *  Claude Code here [Ctrl+Shift+L]
   ---
   r Rename Tab…
-  c Close Other Tabs
+  c Close Tab
+  o Close Other Tabs
+  ---
+  h Move Tab Left [Ctrl+Shift+Left] (disabled)
+  l Move Tab Right [Ctrl+Shift+Right]
   m Move Tab to New Window
   ---
-  e Recently Closed ›
+  g Go to Tab ›
+    1 zsh [Ctrl+Alt+1]
+    2 vim [Ctrl+Alt+2]
+  e Reopen Last Closed
+  y Recently Closed ›
     1 vim — /tmp
     2 htop
 Workspace (w)

@@ -68,6 +68,20 @@ actions! {
     ResizeUp => "resize_up", "Move the focused pane's edge up.";
     ResizeDown => "resize_down", "Move the focused pane's edge down.";
     MenuMode => "menu_mode", "Drive the menu bar from the keyboard: letters pick menus and items.";
+    CloseTab => "close_tab", "Close the active tab.";
+    RenameTab => "rename_tab", "Rename the active tab.";
+    ReopenClosed => "reopen_closed", "Reopen the most recently closed session.";
+    GoToTab1 => "go_to_tab_1", "Go to tab 1.";
+    GoToTab2 => "go_to_tab_2", "Go to tab 2.";
+    GoToTab3 => "go_to_tab_3", "Go to tab 3.";
+    GoToTab4 => "go_to_tab_4", "Go to tab 4.";
+    GoToTab5 => "go_to_tab_5", "Go to tab 5.";
+    GoToTab6 => "go_to_tab_6", "Go to tab 6.";
+    GoToTab7 => "go_to_tab_7", "Go to tab 7.";
+    GoToTab8 => "go_to_tab_8", "Go to tab 8.";
+    GoToLastTab => "go_to_last_tab", "Go to the last tab.";
+    MoveTabLeft => "move_tab_left", "Move the active tab one place left.";
+    MoveTabRight => "move_tab_right", "Move the active tab one place right.";
 }
 
 /// A key combination: modifiers plus one key name (lowercase, e.g. `"t"`, `"pageup"`).
@@ -197,6 +211,17 @@ pub fn default_bindings() -> Vec<(Chord, Action)> {
         (chord(false, false, false, "f12"), ToggleScratch),
         (chord(true, true, false, "r"), ResizeMode),
         (chord(true, true, false, "space"), MenuMode),
+        (chord(true, false, true, "1"), GoToTab1),
+        (chord(true, false, true, "2"), GoToTab2),
+        (chord(true, false, true, "3"), GoToTab3),
+        (chord(true, false, true, "4"), GoToTab4),
+        (chord(true, false, true, "5"), GoToTab5),
+        (chord(true, false, true, "6"), GoToTab6),
+        (chord(true, false, true, "7"), GoToTab7),
+        (chord(true, false, true, "8"), GoToTab8),
+        (chord(true, false, true, "9"), GoToLastTab),
+        (chord(true, true, false, "left"), MoveTabLeft),
+        (chord(true, true, false, "right"), MoveTabRight),
     ]
 }
 
@@ -289,6 +314,17 @@ mod tests {
             ("f12", Action::ToggleScratch),
             ("ctrl+shift+r", Action::ResizeMode),
             ("ctrl+shift+space", Action::MenuMode),
+            ("ctrl+alt+1", Action::GoToTab1),
+            ("ctrl+alt+2", Action::GoToTab2),
+            ("ctrl+alt+3", Action::GoToTab3),
+            ("ctrl+alt+4", Action::GoToTab4),
+            ("ctrl+alt+5", Action::GoToTab5),
+            ("ctrl+alt+6", Action::GoToTab6),
+            ("ctrl+alt+7", Action::GoToTab7),
+            ("ctrl+alt+8", Action::GoToTab8),
+            ("ctrl+alt+9", Action::GoToLastTab),
+            ("ctrl+shift+left", Action::MoveTabLeft),
+            ("ctrl+shift+right", Action::MoveTabRight),
         ];
         let expected: Vec<_> = table
             .iter()
@@ -296,9 +332,19 @@ mod tests {
             .collect();
         assert_eq!(default_bindings(), expected);
         assert_eq!(bindings(&KeyOverrides::default()).unwrap(), expected);
-        assert_eq!(Action::ALL.len(), 31);
+        assert_eq!(Action::ALL.len(), 45);
         for a in Action::ALL {
             assert_eq!(a.name().parse::<Action>().unwrap(), *a);
+        }
+    }
+
+    #[test]
+    fn tab_actions_do_not_clash_with_reserved_or_existing_chords() {
+        assert!(bindings(&KeyOverrides::default()).is_ok());
+        let defaults = default_bindings();
+        for (i, (c, _)) in defaults.iter().enumerate() {
+            assert!(check_reserved(c, "default").is_ok(), "{c:?}");
+            assert!(!defaults[..i].iter().any(|(o, _)| o == c), "{c:?} repeats");
         }
     }
 
@@ -357,7 +403,7 @@ mod tests {
     #[test]
     fn override_replaces_and_conflicts_rejected() {
         let b = bindings(&ov(&[("new_tab", "ctrl+shift+o")])).unwrap();
-        assert_eq!(b.len(), 23);
+        assert_eq!(b.len(), 34);
         assert!(b.contains(&(parse_chord("ctrl+shift+o").unwrap(), Action::NewTab)));
         assert!(
             !b.iter()

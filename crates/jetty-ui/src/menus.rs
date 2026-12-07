@@ -11,7 +11,7 @@ use egui::text::{LayoutJob, TextFormat};
 use egui::{Button, Color32, Stroke, Ui};
 use jetty_config::{Action, Chord, Profile, TabStyle};
 use jetty_core::FocusDir;
-use jetty_protocol::{SessionId, SessionView, SplitDir, TerminalId};
+use jetty_protocol::{SessionId, SessionView, SplitDir, TabView, TerminalId};
 
 use crate::menu_keys::MenuBarMode;
 use crate::menu_tree::{Entry, EntryKind, MenuId, TOP_MENUS, TopMenu, assign_letters, letter_span};
@@ -101,8 +101,8 @@ pub struct MenuContext<'a> {
     pub has_selection: bool,
     /// The active tab's index, if any.
     pub active_tab: Option<usize>,
-    /// How many tabs the workspace has.
-    pub tab_count: usize,
+    /// The workspace's tabs, in order (Go to Tab lists them).
+    pub tabs: &'a [TabView],
     /// Whether the workspace has a scratch terminal (shown or hidden).
     pub has_scratch: bool,
     /// The shortcut bindings, for the labels.

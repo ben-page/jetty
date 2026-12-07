@@ -2,6 +2,7 @@
 
 use super::*;
 use jetty_config::{default_bindings, default_profiles, parse_chord};
+use jetty_protocol::TabId;
 use std::fmt::Write as _;
 
 /// The window state the menu tests share: default bindings, two
@@ -12,6 +13,7 @@ struct Fixture {
     profiles: Vec<Profile>,
     profile_bindings: Vec<(Chord, usize)>,
     closed: Vec<SessionView>,
+    tabs: Vec<TabView>,
 }
 
 fn term() -> TerminalId {
@@ -26,6 +28,13 @@ fn closed_session(id: u64, title: &str, cwd: Option<&str>) -> SessionView {
     s
 }
 
+fn tab(id: u64, title: &str) -> TabView {
+    let mut t = TabView::default();
+    t.id = TabId::from(id);
+    t.title = title.to_owned();
+    t
+}
+
 fn fixture() -> Fixture {
     Fixture {
         bindings: default_bindings(),
@@ -35,6 +44,7 @@ fn fixture() -> Fixture {
             closed_session(7, "vim", Some("/tmp")),
             closed_session(8, "htop", None),
         ],
+        tabs: vec![tab(1, "zsh"), tab(2, "vim")],
     }
 }
 
@@ -46,7 +56,7 @@ fn full(f: &Fixture) -> MenuContext<'_> {
         tab_style: TabStyle::Wrap,
         has_selection: true,
         active_tab: Some(0),
-        tab_count: 2,
+        tabs: &f.tabs,
         has_scratch: true,
         bindings: &f.bindings,
         profiles: &f.profiles,
@@ -64,7 +74,7 @@ fn bare(f: &Fixture) -> MenuContext<'_> {
         tab_style: TabStyle::Scroll,
         has_selection: false,
         active_tab: None,
-        tab_count: 0,
+        tabs: &[],
         has_scratch: false,
         ..full(f)
     }
@@ -170,7 +180,7 @@ fn every_top_menu_has_entries() {
 }
 
 /// The submenus whose contents are dynamic lists: their length varies.
-const DYNAMIC: [&str; 2] = ["New Tab with Profile", "Recently Closed"];
+const DYNAMIC: [&str; 3] = ["New Tab with Profile", "Go to Tab", "Recently Closed"];
 
 /// Every lettered entry as (path, letter), dynamic lists' contents left out.
 fn letter_map(entries: &[Entry], path: &str, out: &mut Vec<(String, Option<char>)>) {
@@ -264,8 +274,8 @@ fn every_old_item_is_still_in_the_menus() {
         ("Promote Scratch to Tab", Command::PromoteScratch, true),
     ];
     for (label, command, on) in old {
-        let (_, e) = find(&cx, command).unwrap_or_else(|| panic!("{label} is missing"));
-        assert_eq!(e.label, label);
+        let (_, e) = find_label(&cx, label).unwrap_or_else(|| panic!("{label} is missing"));
+        assert_eq!(command_of(&e), Some(command), "{label}");
         assert_eq!(enabled(&e), on, "{label}");
     }
     let (_, wrap) = find(&cx, Command::SetTabStyle(TabStyle::Wrap)).unwrap();
@@ -284,7 +294,11 @@ fn every_old_item_is_still_in_the_menus() {
         ("Resize Panes", false),
         ("Close Pane", false),
         ("Rename Tab…", false),
+        ("Close Tab", false),
         ("Close Other Tabs", false),
+        ("Move Tab Left", false),
+        ("Move Tab Right", false),
+        ("Reopen Last Closed", false),
         ("Move Tab to New Window", false),
         ("Promote Scratch to Tab", false),
         ("New Tab", true),
@@ -328,7 +342,7 @@ fn tab_entries_act_on_the_active_tab() {
     }
     // One tab: nothing else to close or move away.
     let cx = MenuContext {
-        tab_count: 1,
+        tabs: &f.tabs[..1],
         ..full(&f)
     };
     assert!(!enabled(&find(&cx, Command::CloseOtherTabs(0)).unwrap().1));
@@ -362,6 +376,9 @@ fn items_sit_in_their_noun_menus() {
         ("Tab", Command::RenameTab(0)),
         ("Tab", Command::CloseOtherTabs(0)),
         ("Tab", Command::MoveTabToNewWindow(0)),
+        ("Tab", Command::CloseTab(0)),
+        ("Tab", Command::MoveTab { from: 0, to: 1 }),
+        ("Tab", Command::SelectTab(0)),
         ("Tab", Command::ReopenClosed(SessionId::from(7))),
         ("Workspace", Command::ToggleScratch),
         ("Workspace", Command::PromoteScratch),
@@ -435,7 +452,7 @@ fn close_window_and_quit_show_their_configured_shortcuts() {
 }
 
 /// Built-in entries with no `Action` yet, so no shortcut to show.
-const NO_ACTION: [&str; 4] = ["Rename Tab…", "Close Other Tabs", "Wrap", "Scroll"];
+const NO_ACTION: [&str; 3] = ["Close Other Tabs", "Wrap", "Scroll"];
 
 #[test]
 fn every_entry_with_an_action_shows_its_shortcut() {
@@ -458,7 +475,8 @@ fn every_entry_with_an_action_shows_its_shortcut() {
             // Dynamic lists: profiles show their own shortcuts (tested
             // above); closed sessions have none.
             let built_in = match command_of(e) {
-                Some(Command::NewTabWith(_) | Command::ReopenClosed(_)) | None => false,
+                Some(Command::NewTabWith(_) | Command::SelectTab(_)) | None => false,
+                Some(Command::ReopenClosed(_)) => e.label == "Reopen Last Closed",
                 Some(_) => !NO_ACTION.contains(&e.label.as_str()),
             };
             if built_in {
@@ -525,4 +543,112 @@ fn session_labels_show_the_folder() {
     s.cwd = None;
     s.title.clear();
     assert_eq!(session_label(&s), "(untitled)");
+}
+
+/// The entries of the Tab menu's submenu `label`.
+fn tab_sub(cx: &MenuContext<'_>, label: &str) -> Vec<Entry> {
+    let tab = menu_entries(top("Tab"), cx);
+    let e = tab.iter().find(|e| e.label == label).unwrap();
+    let EntryKind::Submenu(sub) = &e.kind else {
+        panic!("{label} is not a submenu");
+    };
+    sub.clone()
+}
+
+#[test]
+fn tab_keyboard_entries_follow_the_active_tab_and_show_shortcuts() {
+    let f = fixture();
+    let tab_labels = |cx: &MenuContext<'_>| -> Vec<String> {
+        menu_entries(top("Tab"), cx)
+            .iter()
+            .filter(|e| !matches!(e.kind, EntryKind::Separator))
+            .map(|e| e.label.clone())
+            .collect()
+    };
+    assert_eq!(
+        tab_labels(&full(&f)),
+        [
+            "New Tab",
+            "New Tab with Profile",
+            "Rename Tab…",
+            "Close Tab",
+            "Close Other Tabs",
+            "Move Tab Left",
+            "Move Tab Right",
+            "Move Tab to New Window",
+            "Go to Tab",
+            "Reopen Last Closed",
+            "Recently Closed",
+        ]
+    );
+    // First tab of two: can move right, not left.
+    let cx = full(&f);
+    let (_, left) = find_label(&cx, "Move Tab Left").unwrap();
+    assert!(!enabled(&left));
+    assert_eq!(left.letter, Some('h'));
+    let (_, right) = find(&cx, Command::MoveTab { from: 0, to: 1 }).unwrap();
+    assert!(enabled(&right));
+    assert_eq!(right.letter, Some('l'));
+    assert_eq!(right.shortcut.as_deref(), Some("Ctrl+Shift+Right"));
+    // Last tab of two: the other way round.
+    let cx = MenuContext {
+        active_tab: Some(1),
+        ..full(&f)
+    };
+    let (_, left) = find(&cx, Command::MoveTab { from: 1, to: 0 }).unwrap();
+    assert!(enabled(&left));
+    assert_eq!(left.shortcut.as_deref(), Some("Ctrl+Shift+Left"));
+    assert!(!enabled(&find_label(&cx, "Move Tab Right").unwrap().1));
+    // Close Tab and Reopen Last Closed.
+    let (_, close) = find(&cx, Command::CloseTab(1)).unwrap();
+    assert!(enabled(&close));
+    // The closed list is newest first: Reopen Last Closed reopens [0].
+    let (_, reopen) = find_label(&cx, "Reopen Last Closed").unwrap();
+    assert_eq!(
+        command_of(&reopen),
+        Some(Command::ReopenClosed(SessionId::from(7)))
+    );
+    assert!(enabled(&reopen));
+    assert!(!enabled(
+        &find_label(&bare(&f), "Reopen Last Closed").unwrap().1
+    ));
+}
+
+#[test]
+fn go_to_tab_lists_the_tabs_with_list_keys_and_stays_when_empty() {
+    let f = fixture();
+    let sub = tab_sub(&full(&f), "Go to Tab");
+    let got: Vec<_> = sub
+        .iter()
+        .map(|e| {
+            (
+                e.label.as_str(),
+                e.letter,
+                command_of(e),
+                e.shortcut.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (
+                "zsh",
+                Some('1'),
+                Some(Command::SelectTab(0)),
+                Some("Ctrl+Alt+1".into())
+            ),
+            (
+                "vim",
+                Some('2'),
+                Some(Command::SelectTab(1)),
+                Some("Ctrl+Alt+2".into())
+            ),
+        ]
+    );
+    // No tabs: the entry is still there, with a note.
+    assert_eq!(
+        tab_sub(&bare(&f), "Go to Tab").as_slice(),
+        [Entry::note("No tabs")]
+    );
 }

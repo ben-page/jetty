@@ -79,7 +79,7 @@ impl ClientApp {
             tab_style: self.tab_style,
             has_selection: self.selection.is_some(),
             active_tab: ws.and_then(|w| usize::try_from(w.active_tab).ok()),
-            tab_count: ws.map_or(0, |w| w.tabs.len()),
+            tabs: ws.map_or(&[], |w| w.tabs.as_slice()),
             has_scratch: ws.is_some_and(|w| w.scratch.is_some()),
             bindings: &self.bindings,
             profiles: &self.settings.profiles,

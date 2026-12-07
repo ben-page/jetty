@@ -4,7 +4,7 @@
 //! the window's state; one that cannot act now is disabled.
 
 use jetty_config::{Action, TabStyle};
-use jetty_protocol::SplitDir;
+use jetty_protocol::{SplitDir, TabView};
 
 use super::{Command, MenuContext, chord_label, profile_chord_label, session_label};
 use crate::menu_tree::{Entry, list_key};
@@ -21,6 +21,30 @@ fn bound(cx: &MenuContext<'_>, label: &str, command: Command, action: Action) ->
 fn targeted<T: Default>(target: Option<T>, make: impl FnOnce(T) -> Command) -> (Command, bool) {
     let exists = target.is_some();
     (make(target.unwrap_or_default()), exists)
+}
+
+/// A tab's title for Go to Tab; an untitled tab reads "(untitled)".
+fn tab_label(t: &TabView) -> &str {
+    if t.title.is_empty() {
+        "(untitled)"
+    } else {
+        &t.title
+    }
+}
+
+/// The action that goes to the tab at `index`, for the first eight tabs.
+fn go_to_action(index: usize) -> Option<Action> {
+    Some(match index {
+        0 => Action::GoToTab1,
+        1 => Action::GoToTab2,
+        2 => Action::GoToTab3,
+        3 => Action::GoToTab4,
+        4 => Action::GoToTab5,
+        5 => Action::GoToTab6,
+        6 => Action::GoToTab7,
+        7 => Action::GoToTab8,
+        _ => return None,
+    })
 }
 
 /// Copy, Paste, Select All; the panes.
@@ -42,7 +66,7 @@ pub(super) fn terminal_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
     ]
 }
 
-/// New tabs; the active tab; Recently Closed.
+/// New tabs; the active tab; moving and choosing tabs; reopening.
 pub(super) fn tab_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
     let profiles = cx
         .profiles
@@ -55,15 +79,50 @@ pub(super) fn tab_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
         })
         .collect();
     let (rename, has_tab) = targeted(cx.active_tab, Command::RenameTab);
+    let (close, _) = targeted(cx.active_tab, Command::CloseTab);
     let (close_others, _) = targeted(cx.active_tab, Command::CloseOtherTabs);
     let (move_away, _) = targeted(cx.active_tab, Command::MoveTabToNewWindow);
-    let others = has_tab && cx.tab_count > 1;
+    let count = cx.tabs.len();
+    let others = has_tab && count > 1;
+    let active = cx.active_tab.unwrap_or_default();
+    let can_left = has_tab && active > 0;
+    let can_right = has_tab && active + 1 < count;
+    let left = Command::MoveTab {
+        from: active,
+        to: active.saturating_sub(1),
+    };
+    let right = Command::MoveTab {
+        from: active,
+        to: active + 1,
+    };
+    let go_to = if cx.tabs.is_empty() {
+        vec![Entry::note("No tabs")]
+    } else {
+        cx.tabs
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                Entry::command(tab_label(t), Command::SelectTab(i))
+                    .key(list_key(i))
+                    .shortcut(go_to_action(i).and_then(|a| chord_label(cx.bindings, a)))
+            })
+            .collect()
+    };
+    let (reopen, has_closed) = targeted(cx.closed.first().map(|s| s.id), Command::ReopenClosed);
     let mut v = vec![
         bound(cx, "New Tab", Command::NewTab, Action::NewTab),
         Entry::submenu("New Tab with Profile", profiles),
         Entry::separator(),
-        Entry::command("Rename Tab…", rename).enabled(has_tab),
+        bound(cx, "Rename Tab…", rename, Action::RenameTab).enabled(has_tab),
+        bound(cx, "Close Tab", close, Action::CloseTab).enabled(has_tab),
         Entry::command("Close Other Tabs", close_others).enabled(others),
+        Entry::separator(),
+        bound(cx, "Move Tab Left", left, Action::MoveTabLeft)
+            .key(Some('h'))
+            .enabled(can_left),
+        bound(cx, "Move Tab Right", right, Action::MoveTabRight)
+            .key(Some('l'))
+            .enabled(can_right),
         bound(
             cx,
             "Move Tab to New Window",
@@ -72,6 +131,8 @@ pub(super) fn tab_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
         )
         .enabled(others),
         Entry::separator(),
+        Entry::submenu("Go to Tab", go_to),
+        bound(cx, "Reopen Last Closed", reopen, Action::ReopenClosed).enabled(has_closed),
     ];
     let closed = if cx.closed.is_empty() {
         vec![Entry::note("Nothing closed yet")]
