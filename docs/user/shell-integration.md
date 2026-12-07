@@ -153,8 +153,6 @@ agent = "claude-code"               # optional agent id: a-z, 0-9, _ and -, up t
 - **zsh `ZDOTDIR` in `/etc/zsh/zshenv`.** If the system file sets `ZDOTDIR`, zsh doesn't use Jetty's folder and gets no
   integration.
 - **zsh `precmd_functions`.** A `.zshrc` that assigns `precmd_functions=(...)` instead of appending removes the hook.
-- **bash `extdebug` and `set -T`.** They make the `DEBUG` trap fire inside Jetty's own prompt code, so every prompt
-  looks like a running command.
 - **bash repeated commands.** Under `ignoredups` or `erasedups` a repeated command leaves the history number unchanged,
   so Jetty takes it from the newest history entry when the line's first command begins that entry. It doesn't under
   `ignorespace` or `ignoreboth`, under `HISTIGNORE`, or with history off: there a repeat looks the same as a line kept

@@ -408,6 +408,58 @@ fn bash_survives_set_e() {
     }
 }
 
+/// Two empty lines must mark no command; then `true` marks exactly one
+/// start and a clean end, both authentic.
+fn assert_empty_prompts_are_not_commands(rc: &str) {
+    let mut sh = launch("bash", &[(".bashrc", rc)], true);
+    sh.wait_prompt();
+    for _ in 0..2 {
+        let from = sh.seen.len();
+        sh.h.io.write(b"\r".to_vec());
+        let prompt = sh.wait_event("the prompt after an empty line", from, STEP, |s, e| {
+            s.is_authentic(e, |k| *k == MarkKind::PromptStart)
+        });
+        let ev = &sh.seen[from..=prompt];
+        assert!(
+            !ev.iter()
+                .any(|e| sh.is_authentic(e, |k| *k == MarkKind::CommandStart)),
+            "an empty line marked a command: {ev:?}"
+        );
+    }
+    let ev = sh.run("true");
+    let starts = ev
+        .iter()
+        .filter(|e| **e == sh.authentic(MarkKind::CommandStart))
+        .count();
+    assert_eq!(starts, 1, "{ev:?}");
+    assert!(
+        ev.contains(&sh.authentic(MarkKind::CommandEnd { exit: Some(0) })),
+        "{ev:?}"
+    );
+}
+
+#[test]
+fn bash_extdebug_prompt_is_not_a_command() {
+    assert_empty_prompts_are_not_commands("shopt -s extdebug\n");
+}
+
+#[test]
+fn bash_set_t_prompt_is_not_a_command() {
+    assert_empty_prompts_are_not_commands("set -T\n");
+}
+
+#[test]
+fn bash_extdebug_with_set_e_and_a_skipping_trap_survives() {
+    // Under extdebug a non-zero DEBUG trap skips the command. The shell must
+    // not hang; whether `alive` prints is bash's choice. (`set -e` plus a
+    // failing user trap ends bash itself, with or without Jetty, so the
+    // errexit half is covered by `bash_survives_set_e`.)
+    let rc = "shopt -s extdebug\ntrap '[[ $BASH_COMMAND != \"echo alive\"* ]]' DEBUG\n";
+    let mut sh = launch("bash", &[(".bashrc", rc)], true);
+    sh.wait_prompt();
+    sh.run("echo alive");
+}
+
 #[test]
 fn bash_bind_x_is_not_a_command() {
     // A `bind -x` binding (fzf's Ctrl-R/Ctrl-T) runs at the prompt; it must

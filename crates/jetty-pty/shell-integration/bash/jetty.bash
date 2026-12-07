@@ -159,6 +159,9 @@ else
     # completion are not the user's command line.
     __jetty_debug() {
         builtin local s="$?"
+        # `extdebug` and `set -T` make functions inherit the trap, so it also
+        # fires inside this script's own prompt functions: not the user's.
+        [[ ${FUNCNAME[1]-} == __jetty_* ]] && builtin return "$s"
         if [[ -n $__jetty_armed && -z "${COMP_LINE-}" && -z "${READLINE_POINT+x}" ]]; then
             __jetty_armed=
             # An empty line: PROMPT_COMMAND runs again, no command ran.
