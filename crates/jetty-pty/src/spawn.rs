@@ -116,7 +116,7 @@ pub trait TerminalIo: Send + Sync {
     fn foreground_is_shell(&self) -> bool;
     /// The pid of the terminal's foreground process group leader: the shell
     /// itself, or the program it launched. `None` once the child has exited
-    /// or the OS does not say. Cheap (one system call, no file read); does
+    /// or the OS does not say. Cheap (a pidfd exit check plus one ioctl, no file read); does
     /// not block on the terminal.
     fn foreground_pid(&self) -> Option<u32>;
     /// The shell's current working folder as the OS reports it, for when the

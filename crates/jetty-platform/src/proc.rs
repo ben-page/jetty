@@ -265,17 +265,7 @@ pub fn proc_identity(pid: u32) -> Option<ProcIdentity> {
         .take(CMDLINE_MAX_BYTES)
         .read_to_end(&mut raw)
         .ok()?;
-    // Arguments are NUL-terminated; an empty command line has none.
-    let argv = if raw.is_empty() {
-        Vec::new()
-    } else {
-        raw.strip_suffix(&[0])
-            .unwrap_or(&raw)
-            .split(|&b| b == 0)
-            .take(CMDLINE_MAX_ARGS)
-            .map(|a| String::from_utf8_lossy(a).into_owned())
-            .collect()
-    };
+    let argv = parse_cmdline(&raw);
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let start_ticks = parse_start_ticks(&stat)?;
     Some(ProcIdentity {
@@ -283,6 +273,20 @@ pub fn proc_identity(pid: u32) -> Option<ProcIdentity> {
         argv,
         start_ticks,
     })
+}
+
+/// Splits a raw `/proc/<pid>/cmdline` into at most 256 arguments, replacing
+/// invalid UTF-8. Arguments are NUL-terminated; an empty command line has none.
+fn parse_cmdline(raw: &[u8]) -> Vec<String> {
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    raw.strip_suffix(&[0])
+        .unwrap_or(raw)
+        .split(|&b| b == 0)
+        .take(CMDLINE_MAX_ARGS)
+        .map(|a| String::from_utf8_lossy(a).into_owned())
+        .collect()
 }
 
 /// Field 22 (start time) of a `/proc/<pid>/stat` line. The name (field 2) may
@@ -340,9 +344,9 @@ mod tests {
         let exe = std::env::current_exe().expect("exe");
         let exe_name = exe.file_name().expect("file name").to_string_lossy();
         assert!(
-            id.argv[0].ends_with(&*exe_name),
-            "argv[0] {:?} vs {exe_name}",
-            id.argv[0]
+            id.argv.first().is_some_and(|a| a.ends_with(&*exe_name)),
+            "argv {:?} vs {exe_name}",
+            id.argv
         );
         assert!(id.start_ticks > 0);
     }
@@ -353,6 +357,16 @@ mod tests {
         assert_eq!(parse_start_ticks(stat), Some(424_242));
         assert_eq!(parse_start_ticks("123 (a"), None);
         assert_eq!(parse_start_ticks("123 (a) S 1"), None);
+    }
+
+    #[test]
+    fn parse_cmdline_splits_caps_and_decodes_lossily() {
+        assert_eq!(parse_cmdline(b""), Vec::<String>::new());
+        assert_eq!(parse_cmdline(b"a\0b c\0"), ["a", "b c"]);
+        assert_eq!(parse_cmdline(b"a\0\0b"), ["a", "", "b"]);
+        assert_eq!(parse_cmdline(b"x\xffy\0"), ["x\u{fffd}y"]);
+        let many = "a\0".repeat(CMDLINE_MAX_ARGS + 50);
+        assert_eq!(parse_cmdline(many.as_bytes()).len(), CMDLINE_MAX_ARGS);
     }
 
     #[test]

@@ -156,11 +156,23 @@ fn foreground_is_shell_false_while_sleep_runs() {
 
 #[test]
 fn foreground_pid_follows_child() {
-    let h = start(&["sh", "-i"]);
+    // `exec` keeps the pid, so the printed `$$` is the shell's real pid.
+    let h = start(&["sh", "-c", "echo shellpid=$$; exec sh -i"]);
+    let mut shell = 0u32;
+    wait_until("the shell to print its pid", Duration::from_secs(2), || {
+        screen(&*h.io)
+            .lines()
+            .find_map(|l| l.strip_prefix("shellpid="))
+            .and_then(|n| n.trim().parse().ok())
+            .is_some_and(|n| {
+                shell = n;
+                true
+            })
+    });
     wait_until("shell to be foreground", Duration::from_secs(2), || {
         h.io.foreground_is_shell()
     });
-    let shell = h.io.foreground_pid().expect("shell pid");
+    assert_eq!(h.io.foreground_pid(), Some(shell));
     h.io.write(b"sleep 5\r".to_vec());
     wait_until(
         "sleep to take the foreground",
