@@ -9,6 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::keys;
 use crate::profiles::{self, Profile, default_profiles};
+use crate::schemes;
 
 /// Errors from loading, validating or watching the configuration.
 #[derive(Debug, thiserror::Error)]
@@ -185,8 +186,12 @@ impl Default for ShellIntegrationSettings {
 /// `#181818`, the spike's 16 ANSI colors, cursor `#d8d8d8` (same as the
 /// foreground) and selection `#373b41` (a muted blue-grey that keeps text
 /// readable on the default background).
+///
+/// In the file this is the `[colors]` table: `scheme = "<name>"` picks a
+/// named scheme (see [`crate::SCHEME_NAMES`]; default `jetty-dark`) and any
+/// other key overrides that field of it.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(try_from = "ColorsFile")]
 #[non_exhaustive]
 pub struct ColorScheme {
     /// Default text color.
@@ -228,6 +233,50 @@ impl Default for ColorScheme {
                 p(0xea, 0xea, 0xea),
             ],
         }
+    }
+}
+
+/// The `[colors]` table as written in the file.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ColorsFile {
+    scheme: Option<String>,
+    foreground: Option<Rgb>,
+    background: Option<Rgb>,
+    cursor: Option<Rgb>,
+    selection: Option<Rgb>,
+    palette: Option<[Rgb; 16]>,
+}
+
+impl TryFrom<ColorsFile> for ColorScheme {
+    type Error = String;
+
+    fn try_from(f: ColorsFile) -> Result<Self, String> {
+        let mut s = match f.scheme.as_deref() {
+            None => Self::default(),
+            Some(name) => schemes::scheme(name).ok_or_else(|| {
+                format!(
+                    "unknown color scheme {name:?}; available: {}",
+                    schemes::SCHEME_NAMES.join(", ")
+                )
+            })?,
+        };
+        if let Some(v) = f.foreground {
+            s.foreground = v;
+        }
+        if let Some(v) = f.background {
+            s.background = v;
+        }
+        if let Some(v) = f.cursor {
+            s.cursor = v;
+        }
+        if let Some(v) = f.selection {
+            s.selection = v;
+        }
+        if let Some(v) = f.palette {
+            s.palette = v;
+        }
+        Ok(s)
     }
 }
 
@@ -443,6 +492,48 @@ mod tests {
             let p = write(&dir, text);
             assert!(load(&p).is_err(), "should reject {text:?}");
         }
+    }
+
+    #[test]
+    fn named_scheme_selects_its_colors() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = write(&dir, "[colors]\nscheme = \"gruvbox-dark\"\n");
+        let s = load(&p).unwrap();
+        assert_eq!(s.colors.background, Rgb(0x28, 0x28, 0x28));
+        assert_eq!(s.colors, schemes::scheme("gruvbox-dark").unwrap());
+    }
+
+    #[test]
+    fn fields_override_the_named_scheme() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = write(
+            &dir,
+            "[colors]\nscheme = \"gruvbox-dark\"\nbackground = \"#000000\"\n",
+        );
+        let s = load(&p).unwrap();
+        assert_eq!(s.colors.background, Rgb(0, 0, 0));
+        assert_eq!(s.colors.foreground, Rgb(0xeb, 0xdb, 0xb2));
+    }
+
+    #[test]
+    fn unknown_scheme_lists_the_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = write(&dir, "[colors]\nscheme = \"nope\"\n");
+        let msg = load(&p).unwrap_err().to_string();
+        for name in schemes::SCHEME_NAMES {
+            assert!(msg.contains(name), "{msg:?} lacks {name}");
+        }
+    }
+
+    #[test]
+    fn default_is_jetty_dark() {
+        assert_eq!(
+            Settings::default().colors,
+            schemes::scheme("jetty-dark").unwrap()
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let p = write(&dir, "[colors]\nscheme = \"jetty-dark\"\n");
+        assert_eq!(load(&p).unwrap().colors, ColorScheme::default());
     }
 
     fn profile_names(s: &Settings) -> Vec<&str> {

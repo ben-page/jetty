@@ -8,6 +8,7 @@
 
 mod keys;
 mod profiles;
+mod schemes;
 mod settings;
 mod watch;
 mod write;
@@ -17,6 +18,7 @@ pub use profiles::{
     MAX_PROFILE_AGENT, MAX_PROFILE_ARGS, MAX_PROFILE_ENV, MAX_PROFILE_TEXT, Profile, ProfileCwd,
     default_profiles, profile_bindings,
 };
+pub use schemes::{SCHEME_NAMES, scheme};
 pub use settings::{
     ColorScheme, ConfigError, FontSettings, KeyOverrides, MenuSettings, Rgb, Settings,
     ShellIntegrationSettings, TabSettings, TabStyle, load,
