@@ -520,6 +520,10 @@ impl ClientApp {
         while let Ok(r) = self.settings_rx.try_recv() {
             match r {
                 Ok(new) => {
+                    let (font, tabs) = self.settings_writer.as_ref().map_or((false, false), |w| {
+                        (w.font_size_pending(), w.tab_style_pending())
+                    });
+                    let new = persist::hold_pending(new, &self.settings, font, tabs);
                     if new.colors != self.settings.colors {
                         self.render_changes.colors = true;
                     }
@@ -531,7 +535,9 @@ impl ClientApp {
                         self.render_changes.emoji = true;
                     }
                     self.bindings = load_bindings(&new);
-                    self.tab_style = new.tabs.style;
+                    if !tabs {
+                        self.tab_style = new.tabs.style;
+                    }
                     self.settings = new;
                     tracing::info!("settings reloaded");
                 }

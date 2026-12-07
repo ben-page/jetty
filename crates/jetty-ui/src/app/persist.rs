@@ -8,19 +8,38 @@
 use std::io;
 use std::mem::discriminant;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use jetty_config::{ConfigError, SettingChange, write_setting};
+use jetty_config::{ConfigError, SettingChange, Settings, write_setting};
 
 /// How long after the last change the file is written.
 const SAVE_DELAY: Duration = Duration::from_millis(500);
 
+/// Changes queued or being written, per setting.
+#[derive(Default)]
+struct Pending {
+    font_size: AtomicUsize,
+    tab_style: AtomicUsize,
+}
+
+impl Pending {
+    fn counter(&self, change: &SettingChange) -> &AtomicUsize {
+        if matches!(change, SettingChange::FontSize(_)) {
+            &self.font_size
+        } else {
+            &self.tab_style
+        }
+    }
+}
+
 /// Writes setting changes to the config file on its own thread.
 pub(super) struct SettingsWriter {
     tx: Option<mpsc::Sender<SettingChange>>,
+    pending: Arc<Pending>,
     errors: Arc<Mutex<Vec<ConfigError>>>,
     thread: Option<JoinHandle<()>>,
 }
@@ -32,6 +51,8 @@ impl SettingsWriter {
         let (tx, rx) = mpsc::channel::<SettingChange>();
         let errors = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&errors);
+        let pending = Arc::new(Pending::default());
+        let done = Arc::clone(&pending);
         let thread = std::thread::Builder::new()
             .name("jetty-config-write".to_owned())
             .spawn(move || {
@@ -45,6 +66,7 @@ impl SettingsWriter {
                             Err(RecvTimeoutError::Disconnected) => break true,
                         }
                     };
+                    let queued = batch.clone();
                     for change in coalesce(batch) {
                         if let Err(e) = write_setting(&path, &change) {
                             tracing::warn!(error = %e, "settings not saved");
@@ -54,6 +76,11 @@ impl SettingsWriter {
                             wake.request_repaint();
                         }
                     }
+                    // Only now is the file current: a reload before this
+                    // would show an older value than the UI's.
+                    for change in &queued {
+                        done.counter(change).fetch_sub(1, Ordering::AcqRel);
+                    }
                     if closed {
                         return;
                     }
@@ -62,6 +89,7 @@ impl SettingsWriter {
         Ok(Self {
             tx: Some(tx),
             errors,
+            pending,
             thread: Some(thread),
         })
     }
@@ -69,8 +97,21 @@ impl SettingsWriter {
     /// Queues a change; the write happens off this thread.
     pub(super) fn save(&self, change: SettingChange) {
         if let Some(tx) = &self.tx {
-            let _ = tx.send(change);
+            self.pending.counter(&change).fetch_add(1, Ordering::AcqRel);
+            if let Err(e) = tx.send(change) {
+                self.pending.counter(&e.0).fetch_sub(1, Ordering::AcqRel);
+            }
         }
+    }
+
+    /// Whether a font-size change is queued or being written.
+    pub(super) fn font_size_pending(&self) -> bool {
+        self.pending.font_size.load(Ordering::Acquire) > 0
+    }
+
+    /// Whether a tab-style change is queued or being written.
+    pub(super) fn tab_style_pending(&self) -> bool {
+        self.pending.tab_style.load(Ordering::Acquire) > 0
     }
 
     /// The write errors since the last call.
@@ -90,6 +131,24 @@ impl Drop for SettingsWriter {
             let _ = t.join();
         }
     }
+}
+
+/// The reloaded settings to apply: a value with a save still pending keeps
+/// what the UI last saw, because the file holds an older choice than the one
+/// on screen. Edits made by hand while nothing is pending pass through.
+pub(super) fn hold_pending(
+    mut new: Settings,
+    old: &Settings,
+    font_pending: bool,
+    tab_style_pending: bool,
+) -> Settings {
+    if font_pending {
+        new.font.size_px = old.font.size_px;
+    }
+    if tab_style_pending {
+        new.tabs.style = old.tabs.style;
+    }
+    new
 }
 
 /// Keeps the last change of each kind, in the order the kinds first appeared.
@@ -112,6 +171,43 @@ mod tests {
     use jetty_config::TabStyle;
 
     use super::*;
+
+    #[test]
+    fn a_pending_save_holds_the_reloaded_value_back() {
+        let old = Settings::default();
+        let mut new = old.clone();
+        new.font.size_px += 3.0;
+        new.tabs.style = TabStyle::Wrap;
+        let held = hold_pending(new.clone(), &old, true, true);
+        assert_eq!(held, old);
+        // Nothing pending: a hand edit applies.
+        assert_eq!(hold_pending(new.clone(), &old, false, false), new);
+        // Each setting is held on its own.
+        let held = hold_pending(new.clone(), &old, true, false);
+        assert_eq!(held.font.size_px, old.font.size_px);
+        assert_eq!(held.tabs.style, TabStyle::Wrap);
+    }
+
+    #[test]
+    fn the_writer_reports_a_save_pending_until_the_file_is_written() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.toml");
+        let w = SettingsWriter::start(path.clone(), egui::Context::default()).expect("start");
+        assert!(!w.font_size_pending());
+        w.save(SettingChange::FontSize(15.0));
+        assert!(w.font_size_pending());
+        assert!(!w.tab_style_pending());
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        while w.font_size_pending() {
+            assert!(std::time::Instant::now() < end, "the write never finished");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            std::fs::read_to_string(&path)
+                .expect("written")
+                .contains("15")
+        );
+    }
 
     #[test]
     fn coalesce_keeps_the_last_of_each_kind() {
