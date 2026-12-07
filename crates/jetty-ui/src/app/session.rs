@@ -25,11 +25,13 @@ impl ClientApp {
             Ok(Ok(conn)) => self.link = Link::Live(conn),
             Ok(Err(e)) => {
                 tracing::warn!(error = %e, "could not connect");
-                self.link = Link::Failed(e.to_string());
+                self.link = Link::Failed(failure_text(&e));
             }
             Err(crossbeam_channel::TryRecvError::Empty) => {}
             Err(crossbeam_channel::TryRecvError::Disconnected) => {
-                self.link = Link::Failed("the connect thread ended".into());
+                self.link = Link::Failed(
+                    "Could not reach the Jetty server: the connect thread ended.".into(),
+                );
             }
         }
     }
@@ -280,6 +282,14 @@ fn spawn_restart(
     rx
 }
 
+/// The banner text for a failed connect or restart.
+fn failure_text(e: &UiError) -> String {
+    match e {
+        UiError::StopServer(cause) => format!("Could not stop the old Jetty server: {cause}."),
+        other => format!("Could not reach the Jetty server: {other}."),
+    }
+}
+
 /// Pops the target the answer belongs to; empty text consumes its target
 /// but sets nothing.
 fn route_selected_text(
@@ -293,6 +303,21 @@ fn route_selected_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::conn::StopError;
+
+    #[test]
+    fn a_stop_failure_is_not_called_unreachable() {
+        let text = failure_text(&UiError::StopServer(StopError::StillRunning));
+        assert_eq!(
+            text,
+            "Could not stop the old Jetty server: the server is still running after SIGKILL."
+        );
+        let text = failure_text(&UiError::UntrustedPeer);
+        assert_eq!(
+            text,
+            "Could not reach the Jetty server: the server socket belongs to another user."
+        );
+    }
 
     #[test]
     fn answers_go_to_their_targets_in_order() {

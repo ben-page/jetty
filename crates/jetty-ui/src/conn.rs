@@ -60,19 +60,25 @@ pub enum ConnState {
 pub enum UiError {
     /// No server is listening, even after starting one.
     #[error("could not connect to the Jetty server: {0}")]
-    Connect(#[source] PlatformError),
+    Connect(PlatformError),
     /// Starting the server failed.
     #[error("could not start the Jetty server: {0}")]
-    StartServer(#[source] io::Error),
+    StartServer(io::Error),
     /// The socket's owner is another user.
     #[error("the server socket belongs to another user")]
     UntrustedPeer,
     /// Setting up the connection threads or socket failed.
     #[error("connection setup failed: {0}")]
-    Io(#[from] io::Error),
+    Io(io::Error),
     /// Stopping an incompatible server failed.
     #[error("could not stop the old Jetty server: {0}")]
-    StopServer(#[source] StopError),
+    StopServer(StopError),
+}
+
+impl From<io::Error> for UiError {
+    fn from(e: io::Error) -> Self {
+        Self::Io(e)
+    }
 }
 
 /// Why [`Connection::stop_server`] did not stop the server.
@@ -91,7 +97,13 @@ pub enum StopError {
     StillRunning,
     /// Signalling or waiting failed.
     #[error("{0}")]
-    Io(#[from] io::Error),
+    Io(io::Error),
+}
+
+impl From<io::Error> for StopError {
+    fn from(e: io::Error) -> Self {
+        Self::Io(e)
+    }
 }
 
 /// How long [`Connection::stop_server`] gives the server to end after
