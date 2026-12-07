@@ -1,0 +1,422 @@
+//! The integration scripts in real bash, zsh and fish, each with a temporary
+//! `HOME` (the user's own dotfiles are never read or touched).
+#![allow(clippy::expect_used)]
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use common::{Harness, screen, start_spec};
+use jetty_core::{MarkKind, ShellMark};
+use jetty_pty::{SpawnSpec, install_shell_integration, prepare_shell};
+use jetty_term::TermEvent;
+use tempfile::TempDir;
+
+/// Shell start-up can be slow on a loaded machine; this only bounds a hang.
+const STARTUP: Duration = Duration::from_secs(20);
+const STEP: Duration = Duration::from_secs(15);
+
+/// The full path of a required dev tool, or a failure naming it.
+fn program(name: &str) -> String {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path)
+        .map(|d| d.join(name))
+        .find(|p| p.is_file())
+        .and_then(|p| p.to_str().map(str::to_owned))
+        .unwrap_or_else(|| {
+            panic!(
+                "{name} is not on PATH; it is a required dev tool for the shell integration tests"
+            )
+        })
+}
+
+struct Shell {
+    h: Harness,
+    tmp: TempDir,
+    nonce: String,
+    seen: Vec<TermEvent>,
+    /// The program and the environment it got before `prepare_shell`.
+    program: String,
+    env: Vec<(String, String)>,
+}
+
+/// Starts `name` with a temporary `HOME` holding `files`, prepared for
+/// integration (`inject`) or not.
+fn launch(name: &str, files: &[(&str, &str)], inject: bool) -> Shell {
+    launch_with(name, files, inject, &[])
+}
+
+/// [`launch`] with `extra` set in the spec's environment; a leading `~/` in
+/// a value is the temporary `HOME`.
+fn launch_with(name: &str, files: &[(&str, &str)], inject: bool, extra: &[(&str, &str)]) -> Shell {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let home = tmp.path().join("home");
+    for (rel, text) in files {
+        let path = home.join(rel);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&path, text).expect("write dotfile");
+    }
+    std::fs::create_dir_all(&home).expect("mkdir home");
+    let dir = install_shell_integration(&tmp.path().join("si")).expect("install");
+    let nonce = jetty_platform::random_nonce().expect("nonce");
+    let at = |rel: &str| home.join(rel).to_str().expect("utf-8 path").to_owned();
+    let mut spec = SpawnSpec {
+        shell: vec![program(name)],
+        cwd: Some(at("")),
+        cols: 80,
+        rows: 24,
+        scrollback: 1000,
+        env: vec![
+            ("HOME".into(), at("")),
+            ("XDG_CONFIG_HOME".into(), at(".config")),
+            ("XDG_DATA_HOME".into(), at(".local/share")),
+            ("XDG_STATE_HOME".into(), at(".local/state")),
+            ("XDG_CACHE_HOME".into(), at(".cache")),
+            ("HISTFILE".into(), at(".history")),
+            ("LC_ALL".into(), "C.UTF-8".into()),
+        ],
+    };
+    spec.env
+        .retain(|(k, _)| k != "ZDOTDIR" && k != "XDG_DATA_DIRS");
+    for (k, v) in extra {
+        let v = v.strip_prefix("~/").map_or_else(|| (*v).to_owned(), at);
+        spec.env.push(((*k).to_owned(), v));
+    }
+    let env = spec.env.clone();
+    let base = |k: &str| match k {
+        "ZDOTDIR" | "XDG_DATA_DIRS" => None,
+        _ => std::env::var(k).ok(),
+    };
+    prepare_shell(&mut spec, Some(&dir), Some(&nonce), inject, &base);
+    Shell {
+        h: start_spec(spec),
+        tmp,
+        nonce,
+        seen: Vec::new(),
+        program: program(name),
+        env,
+    }
+}
+
+impl Shell {
+    fn path(&self) -> &Path {
+        self.tmp.path()
+    }
+
+    /// What `-c script` prints in the same shell started without
+    /// integration, with `ZDOTDIR` and `XDG_DATA_DIRS` really unset.
+    fn baseline(&self, script: &str) -> String {
+        let out = std::process::Command::new(&self.program)
+            .args(["-c", script])
+            .envs(self.env.iter().map(|(k, v)| (k, v)))
+            .env_remove("ZDOTDIR")
+            .env_remove("XDG_DATA_DIRS")
+            .output()
+            .expect("run baseline shell");
+        assert!(out.status.success(), "baseline: {out:?}");
+        String::from_utf8(out.stdout)
+            .expect("utf-8")
+            .trim_end()
+            .to_owned()
+    }
+
+    /// A mark of `kind` carrying this terminal's nonce.
+    fn authentic(&self, kind: MarkKind) -> TermEvent {
+        TermEvent::Shell(ShellMark {
+            kind,
+            nonce: Some(self.nonce.clone()),
+        })
+    }
+
+    fn is_authentic(&self, ev: &TermEvent, want: impl Fn(&MarkKind) -> bool) -> bool {
+        matches!(ev, TermEvent::Shell(m) if m.nonce.as_deref() == Some(self.nonce.as_str()) && want(&m.kind))
+    }
+
+    /// Collects events until one at index `from` or later satisfies `pred`;
+    /// returns its index.
+    fn wait_event(
+        &mut self,
+        what: &str,
+        from: usize,
+        timeout: Duration,
+        pred: impl Fn(&Self, &TermEvent) -> bool,
+    ) -> usize {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(i) = self.seen[from..].iter().position(|e| pred(self, e)) {
+                return from + i;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.h.events.recv_timeout(left) {
+                Ok(ev) => self.seen.extend(ev),
+                Err(e) => panic!(
+                    "{e} waiting for {what}; events: {:?}\nscreen:\n{}",
+                    self.seen,
+                    screen(&*self.h.io)
+                ),
+            }
+        }
+    }
+
+    /// Waits for the first authentic prompt.
+    fn wait_prompt(&mut self) {
+        self.wait_event("the first prompt", 0, STARTUP, |s, e| {
+            s.is_authentic(e, |k| *k == MarkKind::PromptStart)
+        });
+    }
+
+    /// Types `line`, waits for its authentic end mark and the next prompt,
+    /// and returns the events from typing to that prompt.
+    fn run(&mut self, line: &str) -> Vec<TermEvent> {
+        let from = self.seen.len();
+        self.h.io.write(format!("{line}\r").into_bytes());
+        let end = self.wait_event(&format!("the end of {line:?}"), from, STEP, |s, e| {
+            s.is_authentic(e, |k| matches!(k, MarkKind::CommandEnd { .. }))
+        });
+        let prompt = self.wait_event(&format!("the prompt after {line:?}"), end, STEP, |s, e| {
+            s.is_authentic(e, |k| *k == MarkKind::PromptStart)
+        });
+        self.seen[from..=prompt].to_vec()
+    }
+
+    /// Waits until a screen line, trailing blanks trimmed, equals `want`.
+    fn wait_line(&self, want: &str) {
+        self.wait_screen(&format!("a line {want:?}"), |s| {
+            s.lines().any(|l| l.trim_end() == want)
+        });
+    }
+
+    fn wait_text(&self, want: &str) {
+        self.wait_screen(&format!("{want:?} on screen"), |s| s.contains(want));
+    }
+
+    fn wait_screen(&self, what: &str, cond: impl Fn(&str) -> bool) {
+        let deadline = Instant::now() + STEP;
+        while Instant::now() < deadline {
+            if cond(&screen(&*self.h.io)) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!(
+            "timed out waiting for {what}; screen:\n{}",
+            screen(&*self.h.io)
+        );
+    }
+}
+
+impl Drop for Shell {
+    fn drop(&mut self) {
+        self.h.io.kill();
+    }
+}
+
+fn str_of(p: &Path) -> &str {
+    p.to_str().expect("utf-8 path")
+}
+
+#[test]
+fn bash_reports_commands_exit_codes_and_cwd() {
+    let mut sh = launch("bash", &[(".bashrc", "PS1='$ '\n")], true);
+    sh.wait_prompt();
+    let target: PathBuf = sh.path().join("a b").join("é%;");
+    std::fs::create_dir_all(&target).expect("mkdir target");
+    let cd = format!("cd \"{}\"", str_of(&target));
+    let ev = sh.run(&cd);
+    assert!(
+        ev.contains(&sh.authentic(MarkKind::CommandLine(cd.clone()))),
+        "{ev:?}"
+    );
+    assert!(
+        sh.seen
+            .contains(&TermEvent::Cwd(str_of(&target).to_owned())),
+        "{:?}",
+        sh.seen
+    );
+
+    let ev = sh.run("false");
+    for kind in [
+        MarkKind::CommandLine("false".into()),
+        MarkKind::CommandStart,
+        MarkKind::CommandEnd { exit: Some(1) },
+        MarkKind::PromptStart,
+    ] {
+        assert!(
+            ev.contains(&sh.authentic(kind.clone())),
+            "{kind:?} in {ev:?}"
+        );
+    }
+    // E comes before C, and D after C.
+    let pos = |k: MarkKind| ev.iter().position(|e| *e == sh.authentic(k.clone()));
+    assert!(pos(MarkKind::CommandLine("false".into())) < pos(MarkKind::CommandStart));
+    assert!(pos(MarkKind::CommandStart) < pos(MarkKind::CommandEnd { exit: Some(1) }));
+}
+
+#[test]
+fn bash_keeps_user_prompt_command_and_status() {
+    let rc = "PROMPT_COMMAND='echo PC-RAN'\nPS1='[$?]\\$ '\nalias jj='echo RC-OK'\n";
+    let mut sh = launch("bash", &[(".bashrc", rc)], true);
+    sh.wait_prompt();
+    let ev = sh.run("jj");
+    assert!(ev.contains(&sh.authentic(MarkKind::CommandEnd { exit: Some(0) })));
+    sh.wait_line("RC-OK");
+    let ev = sh.run("false");
+    assert!(ev.contains(&sh.authentic(MarkKind::CommandEnd { exit: Some(1) })));
+    sh.wait_line("PC-RAN");
+    sh.wait_text("[1]$");
+}
+
+#[test]
+fn bash_ignorespace_never_reports_the_previous_command() {
+    let rc = "HISTCONTROL=ignorespace\nPS1='$ '\n";
+    let mut sh = launch("bash", &[(".bashrc", rc)], true);
+    sh.wait_prompt();
+    let ev = sh.run("echo a");
+    assert!(
+        ev.contains(&sh.authentic(MarkKind::CommandLine("echo a".into()))),
+        "{ev:?}"
+    );
+    // A subshell line goes into history without the DEBUG trap firing in
+    // the shell itself, so it gets no marks; it must not be reported later.
+    let from = sh.seen.len();
+    sh.h.io.write(b"(true)\r".to_vec());
+    sh.wait_event("the prompt after (true)", from, STEP, |s, e| {
+        s.is_authentic(e, |k| *k == MarkKind::PromptStart)
+    });
+    let ev = sh.run(" echo b");
+    assert!(ev.contains(&sh.authentic(MarkKind::CommandStart)), "{ev:?}");
+    assert!(
+        !ev.iter().any(|e| matches!(
+            e,
+            TermEvent::Shell(ShellMark {
+                kind: MarkKind::CommandLine(_),
+                ..
+            })
+        )),
+        "{ev:?}"
+    );
+}
+
+#[test]
+fn bash_children_do_not_inherit_the_nonce() {
+    let mut sh = launch("bash", &[(".bashrc", "PS1='$ '\n")], true);
+    sh.wait_prompt();
+    sh.run("env | grep -c JETTY_SHELL_INTEGRATION_NONCE");
+    sh.wait_line("0");
+}
+
+#[test]
+fn zsh_reports_commands_and_restores_zdotdir() {
+    let rc = "PS1='%# '\nalias jj='echo RC-OK'\n";
+    let mut sh = launch("zsh", &[(".zshrc", rc)], true);
+    sh.wait_prompt();
+    sh.run("jj");
+    sh.wait_line("RC-OK");
+    sh.run("print -r -- ${ZDOTDIR-unset}");
+    sh.wait_line("unset");
+    let ev = sh.run("false");
+    assert!(
+        ev.contains(&sh.authentic(MarkKind::CommandLine("false".into()))),
+        "{ev:?}"
+    );
+    assert!(
+        ev.contains(&sh.authentic(MarkKind::CommandEnd { exit: Some(1) })),
+        "{ev:?}"
+    );
+}
+
+#[test]
+fn fish_reports_commands_and_restores_xdg_data_dirs() {
+    let mut sh = launch("fish", &[(".config/fish/config.fish", "")], true);
+    sh.wait_prompt();
+    // Without other configuration this is `1` (unset stays unset). A system
+    // `vendor_conf.d` (such as flatpak's) may set XDG_DATA_DIRS in every
+    // fish, so compare with a fish that never had the integration dir.
+    let show = "set -q XDG_DATA_DIRS; echo $status; string join : -- $XDG_DATA_DIRS";
+    let want = sh.baseline(show);
+    assert!(!want.contains("si/fish"), "{want}");
+    let want = want.replace('\n', " ");
+    sh.run(&format!(
+        "if test (begin; {show}; end | string join ' ') = '{want}'; echo SAME; else; echo DIFFERENT; end"
+    ));
+    sh.wait_line("SAME");
+    sh.run("set -q JETTY_FISH_XDG_DATA_DIR JETTY_FISH_XDG_DATA_DIRS_UNSET JETTY_SHELL_INTEGRATION_NONCE; echo $status");
+    sh.wait_line("3");
+    let ev = sh.run("false");
+    assert!(
+        ev.contains(&sh.authentic(MarkKind::CommandLine("false".into()))),
+        "{ev:?}"
+    );
+    assert!(
+        ev.contains(&sh.authentic(MarkKind::CommandEnd { exit: Some(1) })),
+        "{ev:?}"
+    );
+}
+
+#[test]
+fn bash_chains_an_existing_debug_trap_under_set_u() {
+    // The user's trap marks the probe command before it runs; the probe's
+    // own expansion then shows whether the trap saw it.
+    let rc = "set -u\nPS1='$ '\ntrap '[[ $BASH_COMMAND == \"echo probe\"* ]] && SEEN=yes' DEBUG\n";
+    let mut sh = launch("bash", &[(".bashrc", rc)], true);
+    sh.wait_prompt();
+    let ev = sh.run("echo probe ${SEEN-no}");
+    assert!(
+        ev.contains(&sh.authentic(MarkKind::CommandLine("echo probe ${SEEN-no}".into()))),
+        "{ev:?}"
+    );
+    sh.wait_line("probe yes");
+    let ev = sh.run("false");
+    assert!(ev.contains(&sh.authentic(MarkKind::CommandEnd { exit: Some(1) })));
+    let screen = screen(&*sh.h.io);
+    assert!(!screen.contains("unbound"), "{screen}");
+}
+
+#[test]
+fn zsh_keeps_a_zdotdir_setup_and_nounset() {
+    let rc =
+        "setopt nounset\nPS1='%# '\nalias jj='echo ZRC-OK'\nprecmd() { print -r -- \"P=$?\" }\n";
+    let mut sh = launch_with(
+        "zsh",
+        &[
+            (".config/zsh/.zshenv", "export FROM_ZSHENV=yes\n"),
+            (".config/zsh/.zshrc", rc),
+        ],
+        true,
+        &[("ZDOTDIR", "~/.config/zsh")],
+    );
+    sh.wait_prompt();
+    sh.run("jj");
+    sh.wait_line("ZRC-OK");
+    let ev = sh.run("false");
+    assert!(ev.contains(&sh.authentic(MarkKind::CommandEnd { exit: Some(1) })));
+    // The user's own precmd still sees the command's status.
+    sh.wait_line("P=1");
+    let want = format!("{}/home/.config/zsh", str_of(sh.path()));
+    sh.run("print -r -- Z=$ZDOTDIR E=$FROM_ZSHENV ${+JETTY_ZSH_ZDOTDIR}");
+    sh.wait_line(&format!("Z={want} E=yes 0"));
+    let screen = screen(&*sh.h.io);
+    assert!(!screen.contains("parameter not set"), "{screen}");
+}
+
+#[test]
+fn integration_off_leaves_bash_untouched() {
+    let rc = "PS1='RDY$ '\nalias jj='echo RC-OK'\n";
+    let mut sh = launch("bash", &[(".bashrc", rc)], false);
+    sh.wait_text("RDY$");
+    sh.h.io.write(b"jj\r".to_vec());
+    sh.wait_line("RC-OK");
+    sh.h.io.write(b"false\r".to_vec());
+    sh.wait_screen("a third prompt", |s| s.matches("RDY$").count() >= 3);
+    while let Ok(ev) = sh.h.events.try_recv() {
+        sh.seen.extend(ev);
+    }
+    assert!(
+        !sh.seen
+            .iter()
+            .any(|e| matches!(e, TermEvent::Shell(m) if m.nonce.is_some())),
+        "{:?}",
+        sh.seen
+    );
+}

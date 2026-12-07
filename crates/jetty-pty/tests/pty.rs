@@ -1,93 +1,17 @@
 //! Integration tests against real PTYs.
 #![allow(clippy::expect_used)]
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+mod common;
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Receiver, Sender, unbounded};
+use common::{ID, TestSink, screen, start, start_sized, wait_until};
+use crossbeam_channel::{Sender, unbounded};
 use jetty_core::TerminalId;
-use jetty_pty::{PtySpawner, SpawnSpec, TerminalHandle, TerminalIo, TerminalSink, TerminalSpawner};
+use jetty_pty::{PtySpawner, SpawnSpec, TerminalHandle, TerminalSink, TerminalSpawner};
 use jetty_term::TermEvent;
-
-const ID: u64 = 7;
-
-struct TestSink {
-    damaged: AtomicUsize,
-    stamps: Mutex<Vec<Instant>>,
-    exited_tx: Sender<Option<i32>>,
-    events_tx: Sender<Vec<TermEvent>>,
-}
-
-impl TerminalSink for TestSink {
-    fn damaged(&self, t: TerminalId) {
-        assert_eq!(t.get(), ID);
-        self.damaged.fetch_add(1, Ordering::SeqCst);
-        self.stamps.lock().expect("stamps").push(Instant::now());
-    }
-    fn events(&self, _t: TerminalId, ev: Vec<TermEvent>) {
-        assert!(!matches!(ev.as_slice(), []), "sink got empty events");
-        let _ = self.events_tx.send(ev);
-    }
-    fn exited(&self, _t: TerminalId, code: Option<i32>) {
-        let _ = self.exited_tx.send(code);
-    }
-}
-
-struct Harness {
-    io: Box<dyn TerminalIo>,
-    sink: Arc<TestSink>,
-    exited: Receiver<Option<i32>>,
-    events: Receiver<Vec<TermEvent>>,
-}
-
-fn start(shell: &[&str]) -> Harness {
-    start_sized(shell, 80, 24)
-}
-
-fn start_sized(shell: &[&str], cols: u16, rows: u16) -> Harness {
-    let (exited_tx, exited) = unbounded();
-    let (events_tx, events) = unbounded();
-    let sink = Arc::new(TestSink {
-        damaged: AtomicUsize::new(0),
-        stamps: Mutex::new(Vec::new()),
-        exited_tx,
-        events_tx,
-    });
-    let spec = SpawnSpec {
-        shell: shell.iter().map(|s| (*s).to_string()).collect(),
-        cols,
-        rows,
-        scrollback: 1000,
-        ..SpawnSpec::default()
-    };
-    let io = PtySpawner
-        .spawn(TerminalId::from(ID), spec, sink.clone())
-        .expect("spawn");
-    Harness {
-        io,
-        sink,
-        exited,
-        events,
-    }
-}
-
-fn screen(io: &dyn TerminalIo) -> String {
-    let s = io.state().lock();
-    // Whole viewport: from the top row to the last, any column.
-    s.text_between((0, 0), (23, 999), false)
-}
-
-fn wait_until(what: &str, timeout: Duration, mut cond: impl FnMut() -> bool) {
-    let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        if cond() {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    panic!("timed out waiting for {what}");
-}
 
 #[test]
 fn echo_output_reaches_state() {
@@ -274,14 +198,7 @@ fn title_event_is_delivered_and_query_reply_goes_to_pty() {
 
 #[test]
 fn empty_shell_is_an_error() {
-    let (exited_tx, _r) = unbounded();
-    let (events_tx, _e) = unbounded();
-    let sink = Arc::new(TestSink {
-        damaged: AtomicUsize::new(0),
-        stamps: Mutex::new(Vec::new()),
-        exited_tx,
-        events_tx,
-    });
+    let (sink, _exited, _events) = TestSink::new();
     assert!(
         PtySpawner
             .spawn(TerminalId::from(ID), SpawnSpec::default(), sink)
@@ -317,14 +234,7 @@ fn kill_escalates_when_hup_ignored() {
 #[test]
 fn reply_flood_is_bounded() {
     // The program floods DA/DSR queries and never reads its stdin, so replies pile up.
-    let (exited_tx, _exited) = unbounded();
-    let (events_tx, _events) = unbounded();
-    let sink = Arc::new(TestSink {
-        damaged: AtomicUsize::new(0),
-        stamps: Mutex::new(Vec::new()),
-        exited_tx,
-        events_tx,
-    });
+    let (sink, _exited, _events) = TestSink::new();
     let spec = SpawnSpec {
         shell: vec![
             "sh".into(),

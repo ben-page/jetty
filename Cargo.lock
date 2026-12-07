@@ -1713,6 +1713,7 @@ dependencies = [
  "jetty-term",
  "parking_lot",
  "portable-pty",
+ "tempfile",
  "thiserror 2.0.21",
  "tracing",
 ]

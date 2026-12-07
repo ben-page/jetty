@@ -39,7 +39,7 @@ jetty-render = { version = "0.1.0", path = "crates/jetty-render" }
 jetty-ui = { version = "0.1.0", path = "crates/jetty-ui" }
 anyhow = "1"
 nix = { version = "0.32", default-features = false, features = ["user"] }
-rustix = { version = "1", default-features = false, features = ["std", "event", "process", "pipe", "fs", "net"] }
+rustix = { version = "1", default-features = false, features = ["std", "event", "process", "pipe", "fs", "net", "rand"] }
 serde_json = "1"
 tempfile = "3"
 tracing = "0.1"

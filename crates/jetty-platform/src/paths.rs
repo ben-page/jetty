@@ -29,6 +29,9 @@ pub enum PlatformError {
         /// The lock or socket path that is in use.
         path: PathBuf,
     },
+    /// The OS random number generator failed.
+    #[error("reading random bytes: {0}")]
+    Random(#[source] io::Error),
     /// An I/O operation failed.
     #[error("{context} {path}: {source}")]
     Io {

@@ -57,6 +57,17 @@ pub enum PtyError {
         #[source]
         source: std::io::Error,
     },
+    /// The shell integration scripts could not be installed.
+    #[error("installing shell integration: {op} {path} failed")]
+    Install {
+        /// What was being attempted.
+        op: &'static str,
+        /// The file or directory concerned.
+        path: std::path::PathBuf,
+        /// The underlying error.
+        #[source]
+        source: std::io::Error,
+    },
 }
 
 /// Receives notifications from a terminal's reader thread.

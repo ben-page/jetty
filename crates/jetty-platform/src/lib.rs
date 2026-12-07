@@ -1,4 +1,5 @@
-//! Linux OS integration for Jetty: paths, the server socket, fd polling.
+//! Linux OS integration for Jetty: paths, the server socket, fd polling,
+//! random nonces.
 //!
 //! This crate is the only place that talks to the OS directly. System calls go
 //! through `rustix` and peer credentials through `interprocess`. The one
@@ -7,6 +8,7 @@
 
 mod paths;
 mod proc;
+mod random;
 mod socket;
 mod user;
 
@@ -18,6 +20,7 @@ pub use proc::{
     PidFd, Ready, Signal, create_private_dir_all, create_private_file, dup_master_fd,
     poll_pty_and_child, poll_readable, proc_cwd, process_name,
 };
+pub use random::random_nonce;
 pub use socket::{
     ServerLock, accept, connect, connect_at, listen, listen_at, lock_server, own_euid, peer_is_us,
     peer_pid, set_read_timeout, shutdown_listener, shutdown_stream,
