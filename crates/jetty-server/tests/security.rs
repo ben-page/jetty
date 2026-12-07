@@ -205,6 +205,7 @@ fn attach_dripped_past_the_deadline_is_dropped() {
         &mut bytes,
         &ClientMsg::Attach {
             to: AttachTo::Default,
+            launch: None,
         },
     )
     .expect("encode");
@@ -264,13 +265,11 @@ fn client_that_stops_reading_is_dropped_not_buffered() {
     // A raw client: Hello and Attach, then read up to the first workspace view.
     let s = server.raw_stream();
     send_hello(&s);
-    write_msg(
-        &mut &s,
-        &ClientMsg::Attach {
-            to: AttachTo::Default,
-        },
-    )
-    .expect("send Attach");
+    let attach_msg = ClientMsg::Attach {
+        to: AttachTo::Default,
+        launch: None,
+    };
+    write_msg(&mut &s, &attach_msg).expect("send Attach");
     set_read_timeout(&s, Some(LIVENESS)).expect("timeout");
     let mut reader = FrameReader::new(&s);
     let (stuck_workspace, term) = loop {

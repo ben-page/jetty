@@ -116,16 +116,16 @@ fn handshake(
         tracing::debug!(error = %e, "could not send Welcome");
         return;
     }
-    let to = match reader.read_msg::<ClientMsg>() {
+    let (to, launch) = match reader.read_msg::<ClientMsg>() {
         Ok(Some(msg @ ClientMsg::Attach { .. })) => {
             if let Err(e) = validate_client_msg(&msg) {
                 tracing::debug!(error = %e, "invalid Attach");
                 return;
             }
-            let ClientMsg::Attach { to } = msg else {
+            let ClientMsg::Attach { to, launch } = msg else {
                 return;
             };
-            to
+            (to, launch)
         }
         Ok(Some(_)) => {
             tracing::debug!("message after Hello was not Attach");
@@ -142,7 +142,7 @@ fn handshake(
         tracing::debug!(error = %e, "could not clear the handshake timeout");
         return;
     }
-    if let Err(e) = client::start(window, to, &shared, reader, router, epoch, budget) {
+    if let Err(e) = client::start(window, to, launch, &shared, reader, router, epoch, budget) {
         tracing::warn!(error = %e, "could not start client threads");
     }
 }

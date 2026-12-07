@@ -11,15 +11,15 @@ pub mod messages;
 pub mod row;
 
 pub use caps::{
-    CapError, MAX_DIM, MAX_FRAME, MAX_INPUT, MAX_PASTE, MAX_TITLE, MAX_ZEROWIDTH_PER_CELL,
-    validate_client_msg, validate_server_msg,
+    CapError, MAX_AGENT_ID, MAX_ARG, MAX_ARGS, MAX_COMMAND, MAX_DIM, MAX_ENV, MAX_FRAME, MAX_INPUT,
+    MAX_PASTE, MAX_TITLE, MAX_ZEROWIDTH_PER_CELL, validate_client_msg, validate_server_msg,
 };
 pub use framing::{FrameReader, write_msg};
 pub use messages::{
-    AttachTo, ClientMsg, CursorShape, CursorView, LayoutError, LayoutNode, LayoutView,
-    MAX_LAYOUT_DEPTH, Modes, MouseEvent, MouseKind, MouseMode, ScratchView, ServerMsg, SessionId,
-    SessionView, SplitDir, TabId, TabView, TermUpdate, TerminalId, WindowId, WorkspaceId,
-    WorkspaceView,
+    AttachTo, ClientMsg, CursorShape, CursorView, LaunchCwd, LaunchPlace, LaunchSpec, LayoutError,
+    LayoutNode, LayoutView, MAX_LAYOUT_DEPTH, Modes, MouseEvent, MouseKind, MouseMode, ScratchView,
+    ServerMsg, SessionId, SessionView, SplitDir, TabId, TabView, TermUpdate, TerminalId, WindowId,
+    WorkspaceId, WorkspaceView,
 };
 pub use row::{Color, DecodedCell, EncodedRow, RowBuilder, Run, Style, decode_row, flags};
 
@@ -32,4 +32,6 @@ pub use row::{Color, DecodedCell, EncodedRow, RowBuilder, Run, Style, decode_row
 ///   `SelectText` lines.
 /// - 3: Attach handshake, tab moves between windows, scratch terminal.
 /// - 4: `TermUpdate::epoch` and `scrolled`, and `ClientMsg::SelectTextAbs`.
-pub const PROTO_VERSION: u32 = 4;
+/// - 5: `ClientMsg::Launch`, `Attach.launch`, `ReopenClosed.rerun`,
+///   `SessionView.last_command`.
+pub const PROTO_VERSION: u32 = 5;

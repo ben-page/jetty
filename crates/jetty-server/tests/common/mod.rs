@@ -150,6 +150,7 @@ impl Drop for TestServer {
                 &mut &s,
                 &ClientMsg::Attach {
                     to: AttachTo::Default,
+                    launch: None,
                 },
             );
             let _ = write_msg(&mut &s, &ClientMsg::QuitAll);
@@ -248,7 +249,10 @@ impl TestClient {
             client_version: "test".into(),
         };
         send_on(&stream, &write_lock, &hello).expect("send Hello");
-        let attach = ClientMsg::Attach { to: opts.attach };
+        let attach = ClientMsg::Attach {
+            to: opts.attach,
+            launch: None,
+        };
         send_on(&stream, &write_lock, &attach).expect("send Attach");
         set_read_timeout(&stream, Some(LIVENESS)).expect("timeout");
         let mut reader = FrameReader::new(ArcStream(Arc::clone(&stream)));

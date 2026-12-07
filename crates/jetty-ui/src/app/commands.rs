@@ -380,7 +380,10 @@ impl ClientApp {
             Command::FontSmaller => self.set_font_px(self.font_px - 1.0),
             Command::FontReset => self.set_font_px(FontSettings::default().size_px),
             Command::SetTabStyle(style) => self.set_tab_style(style),
-            Command::ReopenClosed(session) => self.send(ClientMsg::ReopenClosed { session }),
+            Command::ReopenClosed(session) => self.send(ClientMsg::ReopenClosed {
+                session,
+                rerun: false,
+            }),
             Command::SelectTab(i) => self.send(ClientMsg::SelectTab {
                 index: wire_index(i),
             }),

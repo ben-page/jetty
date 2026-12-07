@@ -1,6 +1,6 @@
 //! Size caps for peer-supplied data and the validation that enforces them.
 
-use crate::messages::{ClientMsg, ServerMsg};
+use crate::messages::{ClientMsg, LaunchCwd, LaunchSpec, ServerMsg};
 
 /// Largest frame body accepted or written (64 MiB).
 pub const MAX_FRAME: usize = 64 * 1024 * 1024;
@@ -17,6 +17,16 @@ pub const MAX_TITLE: usize = 256;
 pub const MAX_ZEROWIDTH_PER_CELL: usize = 16;
 /// Most nodes a tab's flat layout may carry.
 pub const MAX_LAYOUT_NODES: usize = 2 * 1024;
+/// Most arguments in a launch command.
+pub const MAX_ARGS: usize = 256;
+/// Longest launch argument, environment key or value, or path, in bytes.
+pub const MAX_ARG: usize = 4096;
+/// Most environment pairs in a launch.
+pub const MAX_ENV: usize = 256;
+/// Longest agent id, in bytes.
+pub const MAX_AGENT_ID: usize = 64;
+/// Longest command text carried in a closed session, in bytes.
+pub const MAX_COMMAND: usize = jetty_core::MAX_COMMAND_LEN;
 /// Longest `client_version` string, in bytes.
 const MAX_VERSION: usize = 64;
 
@@ -43,6 +53,13 @@ pub enum CapError {
         limit: u16,
         /// The value received.
         actual: u16,
+    },
+    /// A string held a character its field cannot carry (NUL, or an empty or
+    /// `=`-containing environment key).
+    #[error("{field} holds a character it cannot carry")]
+    BadText {
+        /// The offending field.
+        field: &'static str,
     },
     /// A float was NaN or infinite, or not positive where required.
     #[error("{field} is not an acceptable number")]
@@ -74,6 +91,43 @@ fn check_dim(field: &'static str, actual: u16) -> Result<(), CapError> {
             actual,
         })
     }
+}
+
+/// A launch string: within `limit` bytes and free of NUL, which no OS accepts
+/// in an argument, variable or path.
+fn check_launch_str(field: &'static str, s: &str, limit: usize) -> Result<(), CapError> {
+    check_len(field, s.len(), limit)?;
+    if s.contains('\0') {
+        return Err(CapError::BadText { field });
+    }
+    Ok(())
+}
+
+/// The shared checks for `Launch.spec` and `Attach.launch`.
+fn check_launch_spec(spec: &LaunchSpec) -> Result<(), CapError> {
+    check_len("profile", spec.profile.chars().count(), MAX_TITLE)?;
+    if spec.profile.contains('\0') {
+        return Err(CapError::BadText { field: "profile" });
+    }
+    check_len("command args", spec.command.len(), MAX_ARGS)?;
+    for arg in &spec.command {
+        check_launch_str("command arg", arg, MAX_ARG)?;
+    }
+    if let LaunchCwd::Path(path) = &spec.cwd {
+        check_launch_str("cwd path", path, MAX_ARG)?;
+    }
+    check_len("env pairs", spec.env.len(), MAX_ENV)?;
+    for (key, value) in &spec.env {
+        check_launch_str("env key", key, MAX_ARG)?;
+        if key.is_empty() || key.contains('=') {
+            return Err(CapError::BadText { field: "env key" });
+        }
+        check_launch_str("env value", value, MAX_ARG)?;
+    }
+    if let Some(agent) = &spec.agent {
+        check_launch_str("agent", agent, MAX_AGENT_ID)?;
+    }
+    Ok(())
 }
 
 /// Checks every peer-supplied size in `msg` against the caps.
@@ -117,6 +171,10 @@ pub fn validate_client_msg(msg: &ClientMsg) -> Result<(), CapError> {
                 Err(CapError::BadNumber { field: "ratio" })
             }
         }
+        ClientMsg::Launch { spec, .. }
+        | ClientMsg::Attach {
+            launch: Some(spec), ..
+        } => check_launch_spec(spec),
         _ => Ok(()),
     }
 }
@@ -148,6 +206,14 @@ pub fn validate_server_msg(msg: &ServerMsg) -> Result<(), CapError> {
             }
             Ok(())
         }
+        ServerMsg::ClosedSessions(sessions) => {
+            for s in sessions {
+                if let Some(cmd) = &s.last_command {
+                    check_len("last command", cmd.len(), MAX_COMMAND)?;
+                }
+            }
+            Ok(())
+        }
         _ => Ok(()),
     }
 }
@@ -166,14 +232,17 @@ mod tests {
         for msg in [
             ClientMsg::Attach {
                 to: AttachTo::Default,
+                launch: None,
             },
             ClientMsg::Attach {
                 to: AttachTo::Workspace(WorkspaceId(3)),
+                launch: None,
             },
             ClientMsg::Attach {
                 to: AttachTo::NewWorkspace {
                     cwd_from: Some(crate::TerminalId(3)),
                 },
+                launch: None,
             },
             ClientMsg::MoveTabToNewWindow { tab: TabId(1) },
             ClientMsg::DropTabOutside { tab: TabId(1) },
@@ -301,5 +370,121 @@ mod tests {
         assert!(ratio(7.0).is_ok(), "out of range is clamped, not rejected");
         assert!(ratio(f32::NAN).is_err());
         assert!(ratio(f32::INFINITY).is_err());
+    }
+
+    fn spec_at_limits() -> crate::LaunchSpec {
+        crate::LaunchSpec {
+            profile: "p".repeat(MAX_TITLE),
+            command: vec!["a".repeat(MAX_ARG); MAX_ARGS],
+            cwd: crate::LaunchCwd::Path("/".repeat(MAX_ARG)),
+            env: vec![("K".repeat(MAX_ARG), "v".repeat(MAX_ARG)); MAX_ENV],
+            shell_integration: true,
+            agent: Some("a".repeat(MAX_AGENT_ID)),
+        }
+    }
+
+    fn launch(spec: crate::LaunchSpec) -> ClientMsg {
+        ClientMsg::Launch {
+            spec,
+            place: crate::LaunchPlace::NewTab,
+        }
+    }
+
+    fn attach(spec: crate::LaunchSpec) -> ClientMsg {
+        ClientMsg::Attach {
+            to: crate::AttachTo::Default,
+            launch: Some(spec),
+        }
+    }
+
+    type Hurt = Box<dyn Fn(&mut crate::LaunchSpec)>;
+
+    #[test]
+    fn launch_caps_reject_hostile_specs() {
+        let hostile: Vec<(&str, Hurt)> = vec![
+            (
+                "257 args",
+                Box::new(|s| s.command = vec!["a".into(); MAX_ARGS + 1]),
+            ),
+            (
+                "long arg",
+                Box::new(|s| s.command = vec!["a".repeat(MAX_ARG + 1)]),
+            ),
+            ("NUL arg", Box::new(|s| s.command = vec!["a\0b".into()])),
+            (
+                "env key with =",
+                Box::new(|s| s.env = vec![("A=B".into(), "v".into())]),
+            ),
+            (
+                "empty env key",
+                Box::new(|s| s.env = vec![(String::new(), "v".into())]),
+            ),
+            (
+                "257 env pairs",
+                Box::new(|s| s.env = vec![("A".into(), "b".into()); MAX_ENV + 1]),
+            ),
+            (
+                "long env key",
+                Box::new(|s| s.env = vec![("K".repeat(MAX_ARG + 1), "v".into())]),
+            ),
+            (
+                "long env value",
+                Box::new(|s| s.env = vec![("K".into(), "v".repeat(MAX_ARG + 1))]),
+            ),
+            (
+                "NUL env value",
+                Box::new(|s| s.env = vec![("K".into(), "v\0".into())]),
+            ),
+            (
+                "NUL env key",
+                Box::new(|s| s.env = vec![("K\0".into(), "v".into())]),
+            ),
+            (
+                "long profile",
+                Box::new(|s| s.profile = "p".repeat(MAX_TITLE + 1)),
+            ),
+            ("NUL profile", Box::new(|s| s.profile = "p\0".into())),
+            (
+                "long agent",
+                Box::new(|s| s.agent = Some("a".repeat(MAX_AGENT_ID + 1))),
+            ),
+            ("NUL agent", Box::new(|s| s.agent = Some("a\0".into()))),
+            (
+                "NUL path",
+                Box::new(|s| s.cwd = crate::LaunchCwd::Path("/a\0".into())),
+            ),
+            (
+                "long path",
+                Box::new(|s| s.cwd = crate::LaunchCwd::Path("/".repeat(MAX_ARG + 1))),
+            ),
+        ];
+        for (name, hurt) in &hostile {
+            let mut spec = crate::LaunchSpec::default();
+            hurt(&mut spec);
+            assert!(
+                validate_client_msg(&launch(spec.clone())).is_err(),
+                "Launch: {name}"
+            );
+            assert!(
+                validate_client_msg(&attach(spec)).is_err(),
+                "Attach: {name}"
+            );
+        }
+        let ok = spec_at_limits();
+        assert!(validate_client_msg(&launch(ok.clone())).is_ok());
+        assert!(validate_client_msg(&attach(ok)).is_ok());
+    }
+
+    #[test]
+    fn closed_session_command_is_capped() {
+        let closed = |n| {
+            let v = crate::SessionView {
+                last_command: Some("c".repeat(n)),
+                ..crate::SessionView::default()
+            };
+            validate_server_msg(&ServerMsg::ClosedSessions(vec![v]))
+        };
+        assert!(closed(MAX_COMMAND).is_ok());
+        assert!(closed(MAX_COMMAND + 1).is_err());
     }
 }

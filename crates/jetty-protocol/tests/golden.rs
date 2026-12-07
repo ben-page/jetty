@@ -8,8 +8,9 @@
 #![allow(clippy::expect_used)]
 
 use jetty_protocol::{
-    AttachTo, ClientMsg, Color, CursorShape, EncodedRow, PROTO_VERSION, Run, ScratchView,
-    ServerMsg, Style, TabId, TermUpdate, TerminalId, WorkspaceId, WorkspaceView, flags, write_msg,
+    AttachTo, ClientMsg, Color, CursorShape, EncodedRow, LaunchCwd, LaunchPlace, LaunchSpec,
+    PROTO_VERSION, Run, ScratchView, ServerMsg, Style, TabId, TermUpdate, TerminalId, WorkspaceId,
+    WorkspaceView, flags, write_msg,
 };
 
 fn framed<T: serde::Serialize>(msg: &T) -> Vec<u8> {
@@ -31,8 +32,8 @@ fn assert_bytes<T: serde::Serialize>(msg: &T, want: &str) {
 }
 
 #[test]
-fn proto_version_is_4() {
-    assert_eq!(PROTO_VERSION, 4);
+fn proto_version_is_5() {
+    assert_eq!(PROTO_VERSION, 5);
 }
 
 #[test]
@@ -42,7 +43,7 @@ fn client_messages_are_pinned() {
             proto: PROTO_VERSION,
             client_version: "jetty".into(),
         },
-        "08 00 00 00 00 04 05 6a 65 74 74 79",
+        "08 00 00 00 00 05 05 6a 65 74 74 79",
     );
     assert_bytes(
         &ClientMsg::Input {
@@ -66,8 +67,9 @@ fn client_messages_are_pinned() {
     assert_bytes(
         &ClientMsg::Attach {
             to: AttachTo::Workspace(WorkspaceId::from(7)),
+            launch: None,
         },
-        "03 00 00 00 16 01 07",
+        "04 00 00 00 16 01 07 00",
     );
     // AttachTo::NewWorkspace is AttachTo variant 2, its `cwd_from` an Option.
     assert_bytes(
@@ -75,14 +77,16 @@ fn client_messages_are_pinned() {
             to: AttachTo::NewWorkspace {
                 cwd_from: Some(TerminalId::from(9)),
             },
+            launch: None,
         },
-        "04 00 00 00 16 02 01 09",
+        "05 00 00 00 16 02 01 09 00",
     );
     assert_bytes(
         &ClientMsg::Attach {
             to: AttachTo::NewWorkspace { cwd_from: None },
+            launch: None,
         },
-        "03 00 00 00 16 02 00",
+        "04 00 00 00 16 02 00 00",
     );
     assert_bytes(
         &ClientMsg::ClaimDroppedTab {
@@ -92,9 +96,8 @@ fn client_messages_are_pinned() {
         "04 00 00 00 19 05 01 02",
     );
     assert_bytes(&ClientMsg::PromoteScratch, "01 00 00 00 1b");
-    // Absolute lines since PROTO_VERSION 4. SelectTextAbs is ClientMsg
-    // variant 28 (0x1c), and the last variant: an insert before it (not an
-    // append) moves its index.
+    // Absolute lines since PROTO_VERSION 4: SelectTextAbs is ClientMsg
+    // variant 28 (0x1c).
     assert_bytes(
         &ClientMsg::SelectTextAbs {
             term: TerminalId::from(7),
@@ -104,6 +107,45 @@ fn client_messages_are_pinned() {
             block: false,
         },
         "0a 00 00 00 1c 07 02 ac 02 00 ad 02 4f 00",
+    );
+    // The last variant: an insert before it (not an append) moves its index.
+    assert_bytes(&empty_launch(), "08 00 00 00 1d 00 00 00 00 01 00 00");
+}
+
+/// An empty profile and command, the default folder, no env, shell integration
+/// on, no agent.
+fn empty_spec() -> LaunchSpec {
+    let mut spec = LaunchSpec::default();
+    spec.cwd = LaunchCwd::Default;
+    spec.shell_integration = true;
+    spec
+}
+
+fn empty_launch() -> ClientMsg {
+    ClientMsg::Launch {
+        spec: empty_spec(),
+        place: LaunchPlace::NewTab,
+    }
+}
+
+#[test]
+fn launch_and_reopen_are_pinned() {
+    // Appended in PROTO_VERSION 5: ReopenClosed (variant 18) gains `rerun`,
+    // Launch is variant 29 (0x1d), Attach (variant 22) gains `launch`.
+    assert_bytes(
+        &ClientMsg::ReopenClosed {
+            session: jetty_protocol::SessionId::from(8),
+            rerun: true,
+        },
+        "03 00 00 00 12 08 01",
+    );
+    assert_bytes(&empty_launch(), "08 00 00 00 1d 00 00 00 00 01 00 00");
+    assert_bytes(
+        &ClientMsg::Attach {
+            to: AttachTo::Default,
+            launch: Some(empty_spec()),
+        },
+        "09 00 00 00 16 00 01 00 00 00 00 01 00",
     );
 }
 

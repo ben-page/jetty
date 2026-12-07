@@ -120,8 +120,8 @@ impl Router {
                 self.model
                     .set_ratio(ws, tab.into(), a.into(), b.into(), ratio)
             }
-            ClientMsg::ReopenClosed { session } => {
-                self.model.reopen_closed(ws, session.into(), false)
+            ClientMsg::ReopenClosed { session, rerun } => {
+                self.model.reopen_closed(ws, session.into(), rerun)
             }
             ClientMsg::QuitAll => {
                 tracing::info!(window = w.get(), "quit all requested");
@@ -231,6 +231,7 @@ impl Router {
                 self.send(w, ServerMsg::SelectedText { text });
             }
             // Hello, Pace and FrameDone are handled by the client's threads;
+            // `Launch` is not handled yet (Task 7);
             // variants from a newer protocol are ignored.
             _ => {}
         }

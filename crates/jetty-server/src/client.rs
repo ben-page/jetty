@@ -26,7 +26,8 @@ use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use jetty_core::{TerminalId, WindowId};
 use jetty_platform::{Stream, set_read_timeout, shutdown_stream};
 use jetty_protocol::{
-    AttachTo, ClientMsg, FrameReader, ServerMsg, SessionView, WorkspaceView, validate_client_msg,
+    AttachTo, ClientMsg, FrameReader, LaunchSpec, ServerMsg, SessionView, WorkspaceView,
+    validate_client_msg,
 };
 use jetty_term::TermState;
 use parking_lot::Mutex;
@@ -310,6 +311,10 @@ pub(crate) struct ClientLink {
     pub(crate) stream: SharedStream,
     /// The workspace the client asked to show.
     pub(crate) attach: AttachTo,
+    /// What the first tab runs when the attach creates a workspace. Boxed:
+    /// it would otherwise make every [`RouterMsg`] larger.
+    #[expect(dead_code, reason = "the router reads it in Task 7 (Launch)")]
+    pub(crate) launch: Option<Box<LaunchSpec>>,
     /// The session thread, so the router can wait for a closing client's last
     /// message to be written before the server exits.
     pub(crate) session: thread::JoinHandle<()>,
@@ -318,9 +323,14 @@ pub(crate) struct ClientLink {
 /// Starts the session and reader threads of a client that completed the
 /// handshake, and registers it with the router. `reader` keeps any bytes the
 /// client sent after `Attach`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the handshake's results, each passed on once; a struct would only rename them"
+)]
 pub(crate) fn start(
     window: WindowId,
     attach: AttachTo,
+    launch: Option<LaunchSpec>,
     stream: &SharedStream,
     reader: FrameReader<SharedStream>,
     router: &Sender<RouterMsg>,
@@ -349,6 +359,7 @@ pub(crate) fn start(
         damage,
         stream: stream.clone(),
         attach,
+        launch: launch.map(Box::new),
         session,
     };
     if router.send(RouterMsg::Attach(link)).is_err() {

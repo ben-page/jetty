@@ -79,6 +79,7 @@ pub(crate) fn session_views(records: &[SessionRecord]) -> Vec<SessionView> {
             v.id = r.id.into();
             v.title.clone_from(&r.title);
             v.cwd.clone_from(&r.cwd);
+            v.last_command.clone_from(&r.last_command);
             v
         })
         .collect()

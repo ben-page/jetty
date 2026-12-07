@@ -397,6 +397,56 @@ pub struct SessionView {
     pub title: String,
     /// Working directory at close time.
     pub cwd: Option<String>,
+    /// The last command that ran in the session, if the shell reported one.
+    pub last_command: Option<String>,
+}
+
+/// Where a launched terminal starts.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum LaunchCwd {
+    /// The server's default folder.
+    #[default]
+    Default,
+    /// The working directory of this terminal (it may belong to another
+    /// window; only its folder is read). Unknown: the default folder.
+    FromTerminal(TerminalId),
+    /// This absolute path, already resolved by the client.
+    Path(String),
+}
+
+/// What to start: a profile resolved by the client, sent as plain data.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct LaunchSpec {
+    /// Profile name, for the tab title and diagnostics (at most 256 chars).
+    pub profile: String,
+    /// Program and arguments; empty means the user's shell.
+    pub command: Vec<String>,
+    /// Where it starts.
+    pub cwd: LaunchCwd,
+    /// Extra environment variables, applied in order.
+    pub env: Vec<(String, String)>,
+    /// Whether to inject shell integration when the program is a shell.
+    pub shell_integration: bool,
+    /// Opaque agent id (at most 64 bytes) when the profile hosts an agent.
+    pub agent: Option<String>,
+}
+
+/// Where a launched terminal goes.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum LaunchPlace {
+    /// A new tab.
+    #[default]
+    NewTab,
+    /// A split of an existing terminal.
+    Split {
+        /// Terminal to split.
+        term: TerminalId,
+        /// Split direction.
+        dir: SplitDir,
+    },
 }
 
 /// Messages from client to server.
@@ -531,6 +581,8 @@ pub enum ClientMsg {
     ReopenClosed {
         /// Session to reopen.
         session: SessionId,
+        /// Also re-run the session's last command once the shell is ready.
+        rerun: bool,
     },
     /// Close everything and stop the server.
     QuitAll,
@@ -553,6 +605,11 @@ pub enum ClientMsg {
     Attach {
         /// The workspace to show.
         to: AttachTo,
+        /// What the first tab runs when this attach creates a workspace
+        /// (`AttachTo::NewWorkspace`, or `Default` with nothing detached);
+        /// ignored otherwise. A `LaunchCwd::FromTerminal` in it is ignored:
+        /// `NewWorkspace.cwd_from` says the folder.
+        launch: Option<LaunchSpec>,
     },
     /// Move a tab of this window's workspace into a new window.
     MoveTabToNewWindow {
@@ -591,6 +648,13 @@ pub enum ClientMsg {
         end: (u64, u16),
         /// Rectangular selection.
         block: bool,
+    },
+    /// Start a terminal from a resolved profile.
+    Launch {
+        /// What to run.
+        spec: LaunchSpec,
+        /// Where it goes.
+        place: LaunchPlace,
     },
 }
 
@@ -662,6 +726,17 @@ mod tests {
         TerminalId(n)
     }
 
+    fn full_spec() -> LaunchSpec {
+        LaunchSpec {
+            profile: "Claude Code here".into(),
+            command: vec!["claude".into(), "--resume".into()],
+            cwd: LaunchCwd::FromTerminal(TerminalId(3)),
+            env: vec![("FOO".into(), "bar".into())],
+            shell_integration: true,
+            agent: Some("claude-code".into()),
+        }
+    }
+
     fn client_msgs() -> Vec<ClientMsg> {
         let mut msgs = vec![
             ClientMsg::Hello {
@@ -730,6 +805,7 @@ mod tests {
             },
             ClientMsg::ReopenClosed {
                 session: SessionId(8),
+                rerun: true,
             },
             ClientMsg::QuitAll,
             ClientMsg::Detach,
@@ -749,14 +825,21 @@ mod tests {
         vec![
             ClientMsg::Attach {
                 to: AttachTo::Default,
+                launch: None,
+            },
+            ClientMsg::Attach {
+                to: AttachTo::NewWorkspace { cwd_from: None },
+                launch: Some(full_spec()),
             },
             ClientMsg::Attach {
                 to: AttachTo::Workspace(WorkspaceId(7)),
+                launch: None,
             },
             ClientMsg::Attach {
                 to: AttachTo::NewWorkspace {
                     cwd_from: Some(t(3)),
                 },
+                launch: None,
             },
             ClientMsg::MoveTabToNewWindow { tab: TabId(4) },
             ClientMsg::DropTabOutside { tab: TabId(4) },
@@ -776,6 +859,17 @@ mod tests {
                 start: (300, 2),
                 end: (301, 9),
                 block: true,
+            },
+            ClientMsg::Launch {
+                spec: full_spec(),
+                place: LaunchPlace::Split {
+                    term: t(2),
+                    dir: SplitDir::Down,
+                },
+            },
+            ClientMsg::Launch {
+                spec: LaunchSpec::default(),
+                place: LaunchPlace::NewTab,
             },
         ]
     }
@@ -861,6 +955,7 @@ mod tests {
                 id: SessionId(5),
                 title: "vim".into(),
                 cwd: Some("/tmp".into()),
+                last_command: Some("cargo test".into()),
             }]),
             ServerMsg::ForegroundBusy {
                 term: t(1),
@@ -901,6 +996,7 @@ mod tests {
     fn attach_to_new_workspace_roundtrips_both_forms() {
         let attach = |cwd_from| ClientMsg::Attach {
             to: AttachTo::NewWorkspace { cwd_from },
+            launch: None,
         };
         roundtrip(vec![attach(None), attach(Some(t(7)))]);
     }

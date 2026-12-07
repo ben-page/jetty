@@ -202,7 +202,10 @@ impl<T: Transport> Connection<T> {
         };
         // Cannot fail: the receiver is alive.
         let _ = out.send(hello);
-        let _ = out.send(ClientMsg::Attach { to: attach });
+        let _ = out.send(ClientMsg::Attach {
+            to: attach,
+            launch: None,
+        });
         let repaint = Arc::new(Repaint(Mutex::new(repaint)));
         {
             let (t, s, r) = (
@@ -686,7 +689,7 @@ mod tests {
         }
         let sent = lock(&sent);
         assert!(matches!(sent[0], ClientMsg::Hello { .. }));
-        assert_eq!(sent[1], ClientMsg::Attach { to });
+        assert_eq!(sent[1], ClientMsg::Attach { to, launch: None });
     }
 
     #[test]

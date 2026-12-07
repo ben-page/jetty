@@ -252,6 +252,7 @@ impl Client {
             &write_lock,
             &ClientMsg::Attach {
                 to: AttachTo::Default,
+                launch: None,
             },
         )?;
         let mut reader = FrameReader::new(SharedStream(Arc::clone(&stream)));

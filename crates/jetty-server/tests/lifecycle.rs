@@ -63,7 +63,10 @@ fn reopen_closed_starts_in_cwd() {
         .clone();
     assert_eq!(rec.cwd.as_deref(), Some(path.as_str()));
 
-    c.send(&ClientMsg::ReopenClosed { session: rec.id });
+    c.send(&ClientMsg::ReopenClosed {
+        session: rec.id,
+        rerun: false,
+    });
     let ws = c.wait_workspace(|w| w.tabs.len() == 2);
     let t3 = leaves(&ws.tabs[1])[0];
     assert_ne!(t3, t2);

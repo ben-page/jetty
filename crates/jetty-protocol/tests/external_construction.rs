@@ -1,8 +1,9 @@
 //! Proves other crates can build the `non_exhaustive` types the way the server does.
 
 use jetty_protocol::{
-    AttachTo, ClientMsg, CursorShape, EncodedRow, Modes, MouseMode, RowBuilder, ScratchView,
-    ServerMsg, Style, TermUpdate, TerminalId, WorkspaceId, WorkspaceView, flags,
+    AttachTo, ClientMsg, CursorShape, EncodedRow, LaunchCwd, LaunchPlace, LaunchSpec, Modes,
+    MouseMode, RowBuilder, ScratchView, ServerMsg, Style, TermUpdate, TerminalId, WorkspaceId,
+    WorkspaceView, flags,
 };
 
 #[test]
@@ -47,11 +48,13 @@ fn server_can_build_scratch_and_attach_types() {
 
     let attach = ClientMsg::Attach {
         to: AttachTo::Workspace(WorkspaceId::from(7)),
+        launch: None,
     };
     assert!(matches!(
         attach,
         ClientMsg::Attach {
-            to: AttachTo::Workspace(_)
+            to: AttachTo::Workspace(_),
+            ..
         }
     ));
     assert_eq!(AttachTo::default(), AttachTo::Default);
@@ -64,4 +67,31 @@ fn server_can_build_scratch_and_attach_types() {
             cwd_from: Some(t)
         } if t == TerminalId::from(9)
     ));
+}
+
+#[test]
+fn client_can_build_a_launch() {
+    let mut spec = LaunchSpec::default();
+    spec.profile = "Claude Code here".into();
+    spec.command = vec!["claude".into()];
+    spec.cwd = LaunchCwd::FromTerminal(TerminalId::from(4));
+    spec.env = vec![("A".into(), "b".into())];
+    spec.shell_integration = true;
+    spec.agent = Some("claude-code".into());
+    let msg = ClientMsg::Launch {
+        spec: spec.clone(),
+        place: LaunchPlace::default(),
+    };
+    assert!(matches!(
+        msg,
+        ClientMsg::Launch {
+            place: LaunchPlace::NewTab,
+            ..
+        }
+    ));
+    let attach = ClientMsg::Attach {
+        to: AttachTo::default(),
+        launch: Some(spec),
+    };
+    assert!(jetty_protocol::validate_client_msg(&attach).is_ok());
 }
