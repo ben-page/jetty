@@ -9,10 +9,9 @@ use std::thread;
 use std::time::Instant;
 
 use crossbeam_channel::Receiver;
-use jetty_protocol::{
-    AttachTo, ClientMsg, LaunchSpec, LayoutNode, ServerMsg, TerminalId, WorkspaceView,
-};
+use jetty_protocol::{AttachTo, ClientMsg, LaunchSpec, ServerMsg, TerminalId, WorkspaceView};
 
+use super::commands::shows_in_tab;
 use super::scratch::selection_survives_scratch;
 use super::{ClientApp, CopyTarget, DEFAULT_HZ, Link, StartServer};
 use crate::conn::{Connection, STOP_GRACE, SocketTransport, UiError, connect_or_start_server};
@@ -156,13 +155,7 @@ impl ClientApp {
             self.ratios.apply(&mut tab.layout);
         }
         let live = |t: TerminalId| {
-            ws.scratch.as_ref().is_some_and(|s| s.term == t)
-                || ws.tabs.iter().any(|tab| {
-                    tab.layout
-                        .nodes
-                        .iter()
-                        .any(|n| matches!(n, LayoutNode::Leaf(x) if *x == t))
-                })
+            ws.scratch.as_ref().is_some_and(|s| s.term == t) || shows_in_tab(&ws, t)
         };
         let gone: Vec<TerminalId> = self.terms.keys().copied().filter(|t| !live(*t)).collect();
         for t in gone {

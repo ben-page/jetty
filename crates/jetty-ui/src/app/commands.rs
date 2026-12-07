@@ -399,6 +399,11 @@ fn launch_of(cmd: Command, keys: Option<TerminalId>) -> Option<Launch> {
     }
 }
 
+/// Whether some tab of `ws` shows terminal `t`.
+pub(super) fn shows_in_tab(ws: &WorkspaceView, t: TerminalId) -> bool {
+    ws.tabs.iter().any(|tab| tab_terms(tab).any(|x| x == t))
+}
+
 /// The terminal ids of a tab.
 pub(super) fn tab_terms(tab: &TabView) -> impl Iterator<Item = TerminalId> + '_ {
     tab.layout.nodes.iter().filter_map(|n| match n {

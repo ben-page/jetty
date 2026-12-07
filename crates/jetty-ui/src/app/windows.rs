@@ -12,6 +12,7 @@ use jetty_protocol::{ClientMsg, TabId, TerminalId, WorkspaceId};
 
 use super::commands::wire_index;
 use super::{ClientApp, OpenWindow, WindowLaunch, WindowTarget};
+use crate::ConnState;
 use crate::tab_drag::{DropOffers, Release, classify_release, insert_index};
 use crate::tabs::TabDrag;
 
@@ -104,6 +105,17 @@ impl LaunchQueue {
     }
 }
 
+/// Whether the launches still queued run when the window exits. Not after
+/// Quit and End Everything from this window (`quitting`): the server is
+/// ending, and a launch would start a fresh one for a workspace that no longer
+/// exists. Not when the server is gone or never answered: its ids mean nothing
+/// to the next one. A window the server closed on purpose (`Closed`: its last
+/// terminal ended) still opens them: a tab moved out just before is waiting
+/// for its window.
+fn flush_on_exit(quitting: bool, conn: Option<&ConnState>) -> bool {
+    !quitting && matches!(conn, Some(ConnState::Ready | ConnState::Closed))
+}
+
 /// Runs every queued launch through `open` (on exit, when no notice can be
 /// shown: `launch` logs a failure).
 fn flush_launches(open: &OpenWindow, queue: &mut LaunchQueue) {
@@ -133,8 +145,8 @@ fn launch(open: &OpenWindow, l: WindowLaunch) -> Option<String> {
 }
 
 impl ClientApp {
-    /// The server asked for a window on `workspace`: queue its launch; the
-    /// next `logic` pass asks for an activation token.
+    /// The server asked for a window on `workspace`: queue its launch. It
+    /// asks for an activation token once it is the oldest launch queued.
     pub(super) fn queue_window(&mut self, workspace: WorkspaceId) {
         self.windows
             .launches
@@ -217,9 +229,12 @@ impl ClientApp {
     }
 
     /// From `on_exit`: opens every window still waiting for its token, so
-    /// a tab moved to a new window is not left in a detached workspace.
+    /// a tab moved to a new window is not left in a detached workspace
+    /// (unless [`flush_on_exit`] says otherwise).
     pub(super) fn flush_launches(&mut self) {
-        flush_launches(&self.open_window, &mut self.windows.launches);
+        if flush_on_exit(self.quitting, self.conn_state().as_ref()) {
+            flush_launches(&self.open_window, &mut self.windows.launches);
+        }
     }
 
     /// Forgets offers and launches from a server that is gone (its ids mean
@@ -383,5 +398,19 @@ mod tests {
         );
         assert!(q.is_empty());
         assert!(q.drain_all().is_empty());
+    }
+
+    #[test]
+    fn quitting_or_a_gone_server_skips_the_flush() {
+        assert!(flush_on_exit(false, Some(&ConnState::Ready)));
+        assert!(
+            flush_on_exit(false, Some(&ConnState::Closed)),
+            "closed by its server: the moved tab still gets its window"
+        );
+        assert!(!flush_on_exit(true, Some(&ConnState::Ready)), "Quit All");
+        assert!(!flush_on_exit(true, Some(&ConnState::Closed)), "Quit All");
+        assert!(!flush_on_exit(false, Some(&ConnState::ServerGone)));
+        assert!(!flush_on_exit(false, Some(&ConnState::Connecting)));
+        assert!(!flush_on_exit(false, None));
     }
 }

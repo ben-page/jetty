@@ -7,10 +7,11 @@ use std::sync::Arc;
 use std::thread;
 
 use egui::{CornerRadius, Pos2, Rect, Stroke, Ui, pos2};
-use jetty_protocol::{LayoutNode, ScratchView, TerminalId, WorkspaceView};
+use jetty_protocol::{ScratchView, TerminalId, WorkspaceView};
 use jetty_render::pipeline::TermCallback;
 
 use super::ClientApp;
+use super::commands::shows_in_tab;
 use super::view::{color, grid_rect};
 use crate::scratch::{fraction_at, key_target, scratch_rect};
 
@@ -31,13 +32,7 @@ pub(super) fn selection_survives_scratch(sel_term: TerminalId, ws: &WorkspaceVie
         .scratch
         .as_ref()
         .is_some_and(|s| s.shown && s.term == sel_term);
-    shown_scratch
-        || ws.tabs.iter().any(|tab| {
-            tab.layout
-                .nodes
-                .iter()
-                .any(|n| matches!(n, LayoutNode::Leaf(t) if *t == sel_term))
-        })
+    shown_scratch || shows_in_tab(ws, sel_term)
 }
 
 impl ClientApp {
@@ -177,7 +172,7 @@ impl ClientApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jetty_protocol::TabView;
+    use jetty_protocol::{LayoutNode, TabView};
 
     fn t(n: u64) -> TerminalId {
         TerminalId::from(n)

@@ -546,7 +546,7 @@ mod tests {
         // 24 - 5 + 16 = 35.
         assert_eq!(score("sr", "split right"), Some(35));
         assert_eq!(
-            WORD_START + FIRST_CHAR - 5 + WORD_START,
+            WORD_START + FIRST_CHAR - 5 * SCATTERED + WORD_START,
             35,
             "the arithmetic above, from the constants"
         );
