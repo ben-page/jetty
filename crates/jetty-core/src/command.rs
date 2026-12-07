@@ -349,6 +349,7 @@ mod tests {
         feed(&mut s, MarkKind::PromptStart, n(), 1);
         assert_eq!(feed(&mut s, end(Some(0)), n(), 2), []);
         assert_eq!(s.last(), None);
+        assert_eq!(s.phase(), CommandPhase::Prompt);
     }
 
     #[test]
