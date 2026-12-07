@@ -374,6 +374,87 @@ fn bash_chains_an_existing_debug_trap_under_set_u() {
 }
 
 #[test]
+fn bash_survives_set_e() {
+    // Commands that leave $? non-zero without tripping errexit must not
+    // make the integration's own hooks trip it (with and without a user
+    // DEBUG trap to chain).
+    for trap in ["", "trap 'true' DEBUG\n"] {
+        let rc = format!("set -e\nPS1='[$?]$ '\n{trap}");
+        let mut sh = launch("bash", &[(".bashrc", &rc)], true);
+        sh.wait_prompt();
+        for line in ["[[ -f nofile ]] && cat nofile", "! true"] {
+            let ev = sh.run(line);
+            assert!(
+                ev.contains(&sh.authentic(MarkKind::CommandEnd { exit: Some(1) })),
+                "{trap:?} {line:?}: {ev:?}"
+            );
+        }
+        sh.wait_text("[1]$");
+        sh.run("echo alive");
+        sh.wait_line("alive");
+    }
+}
+
+#[test]
+fn bash_bind_x_is_not_a_command() {
+    // A `bind -x` binding (fzf's Ctrl-R/Ctrl-T) runs at the prompt; it must
+    // not mark a command, and the line typed after it must get its own E and C.
+    let rc = "PS1='$ '\nbind -x '\"\\C-t\": BOUND=yes'\n";
+    let mut sh = launch("bash", &[(".bashrc", rc)], true);
+    sh.wait_prompt();
+    let line = "echo hi ${BOUND-no}";
+    let from = sh.seen.len();
+    sh.h.io.write(format!("\x14{line}\r").into_bytes());
+    let end = sh.wait_event("the end of the line", from, STEP, |s, e| {
+        s.is_authentic(e, |k| matches!(k, MarkKind::CommandEnd { .. }))
+    });
+    sh.wait_line("hi yes");
+    let ev = &sh.seen[from..=end];
+    let starts: Vec<usize> = (0..ev.len())
+        .filter(|&i| ev[i] == sh.authentic(MarkKind::CommandStart))
+        .collect();
+    assert_eq!(starts.len(), 1, "{ev:?}");
+    let text = ev
+        .iter()
+        .position(|e| *e == sh.authentic(MarkKind::CommandLine(line.into())));
+    assert!(text.is_some_and(|t| t < starts[0]), "{ev:?}");
+}
+
+#[test]
+fn bash_history_baseline_follows_the_users_prompt_command() {
+    // The shared-history idiom reads other sessions' lines into history
+    // from PROMPT_COMMAND; an ignored line typed next must not be reported
+    // as one of them.
+    let rc = "HISTCONTROL=ignorespace\nPS1='$ '\n\
+              PROMPT_COMMAND='echo from-other-session >> \"$HISTFILE\"; history -n'\n";
+    let mut sh = launch("bash", &[(".bashrc", rc)], true);
+    sh.wait_prompt();
+    let ev = sh.run(" echo secret");
+    assert!(ev.contains(&sh.authentic(MarkKind::CommandStart)), "{ev:?}");
+    assert!(
+        !ev.iter().any(|e| matches!(
+            e,
+            TermEvent::Shell(ShellMark {
+                kind: MarkKind::CommandLine(_),
+                ..
+            })
+        )),
+        "{ev:?}"
+    );
+}
+
+#[test]
+fn bash_startup_files_do_not_see_the_nonce() {
+    // Whatever .bashrc starts (exec tmux, keychain) must not inherit it.
+    let rc = "env > \"$HOME/rc-env\"\nPS1='$ '\n";
+    let mut sh = launch("bash", &[(".bashrc", rc)], true);
+    sh.wait_prompt();
+    let env = std::fs::read_to_string(sh.path().join("home/rc-env")).expect("rc-env");
+    assert!(env.contains("JETTY_SHELL_INTEGRATION_DIR="), "{env}");
+    assert!(!env.contains("JETTY_SHELL_INTEGRATION_NONCE"), "{env}");
+}
+
+#[test]
 fn zsh_keeps_a_zdotdir_setup_and_nounset() {
     let rc =
         "setopt nounset\nPS1='%# '\nalias jj='echo ZRC-OK'\nprecmd() { print -r -- \"P=$?\" }\n";
