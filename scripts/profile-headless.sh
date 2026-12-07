@@ -36,7 +36,7 @@ data="$PROFILE/headless-$CASE.data"
 echo "== environment"; env_report
 echo "perf_event_paranoid: $paranoid"
 
-"$DRAINBENCH" --runs 1 --grid "${COLS}x${ROWS}" "${work[@]}" >"$PROFILE/headless-$CASE.run.txt" 2>&1 &
+"$DRAINBENCH" --runs 1 --grid "${COLS}x${ROWS}" --thread-stats "${work[@]}" >"$PROFILE/headless-$CASE.run.txt" 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true' EXIT
 # Attach once the terminal's reader thread exists, so perf sees the whole workload.

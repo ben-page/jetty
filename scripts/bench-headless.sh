@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Headless server-path workloads: `jetty-drainbench` (an in-process server and a non-GUI client, no
 # window) runs `cat` of the 100 MB file and each vtebench case, A then B interleaved per round.
-# Prints per case the median for A (and B, and B/A; < 1.00 means B is faster) with sample counts.
+# Prints per case the median, min, max and sample count for A (and B, and B/A; < 1.00 means B is faster).
 # `cat` is drainbench's own `drain` time; vtebench cases are the median of the `.dat` samples.
 # Usage: A=<drainbench> [B=<drainbench>] scripts/bench-headless.sh
 #   env: ROUNDS=5 MAX_SECS=3 CASES="cat scrolling ..." (default: cat and every vtebench case) OUT=dir
@@ -63,8 +63,10 @@ print("\n== results (median ms; B/A < 1.00 means B is faster)")
 for c in cases:
     s = {t: samples(t, c) for t in tags}
     m = {t: st.median(v) for t, v in s.items()}
-    line = f"{c:30} A={m['a']:9.1f} ms (n={len(s['a'])})"
+    def col(t):
+        return f"{t.upper()}={m[t]:9.1f} ms (min {min(s[t]):.1f}, max {max(s[t]):.1f}, n={len(s[t])})"
+    line = f"{c:30} {col('a')}"
     if "b" in m:
-        line += f"  B={m['b']:9.1f} ms (n={len(s['b'])})  B/A={m['b'] / m['a']:5.2f}"
+        line += f"  {col('b')}  B/A={m['b'] / m['a']:5.2f}"
     print(line)
 PY

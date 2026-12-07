@@ -15,9 +15,11 @@
 //! (`--cmd CMD` replaces `cat FILE` with any shell command.) The drain time
 //! is `e - s`, measured inside the terminal, the same method as the Plan A
 //! gate diagnosis. Prints every run and the median. With `--thread-stats`
-//! each run also prints per-thread CPU time and context switches, read from
-//! `/proc/self/task` just before the shell is released and just after it
-//! finishes.
+//! the shell command ends with `read y`, so the shell (and the terminal's
+//! reader thread) stays alive after the timestamps are written; the run
+//! snapshots `/proc/self/task` just before releasing the shell and again once
+//! the timestamps are in, prints per-thread CPU time and context switches
+//! between the two, and only then sends the second newline.
 //!
 //! ```text
 //! jetty-drainbench [--runs N] [--grid COLSxROWS] [--hz HZ] [--scrollback N] [--thread-stats] (FILE | --cmd CMD)
@@ -266,8 +268,10 @@ fn one_run(args: &Args) -> anyhow::Result<(f64, Vec<ThreadStat>)> {
         Workload::Cmd(c) => c.clone(),
     };
     let cmd = format!(
-        "read x; s=$(date +%s%N); {work}; e=$(date +%s%N); echo $s $e >> {}",
-        sh_quote(&out.to_string_lossy())
+        "read x; s=$(date +%s%N); {work}; e=$(date +%s%N); echo $s $e >> {}{}",
+        sh_quote(&out.to_string_lossy()),
+        // Keep the shell, and so the reader thread, alive for the snapshot.
+        if args.thread_stats { "; read y" } else { "" }
     );
     let cfg = ServerConfig {
         shell: vec!["sh".into(), "-c".into(), cmd],
@@ -300,18 +304,18 @@ fn one_run(args: &Args) -> anyhow::Result<(f64, Vec<ThreadStat>)> {
         term: TerminalId::from(term),
         bytes: b"\n".to_vec(),
     })?;
-    // The terminal's reader thread exits as soon as the shell does, so keep
-    // the latest sample of every thread seen while waiting.
-    let mut latest: Vec<ThreadStat> = Vec::new();
-    let ms = wait_times(&out, || {
-        if before.is_some() {
-            merge_latest(&mut latest, snapshot_threads());
-        }
-    })?;
-    let threads = before.map_or_default(|b| {
-        merge_latest(&mut latest, snapshot_threads());
-        deltas(&b, &latest)
-    });
+    let ms = wait_times(&out)?;
+    let threads = if let Some(before) = before {
+        let threads = deltas(&before, &snapshot_threads());
+        // Release the shell so it exits.
+        client.send(&ClientMsg::Input {
+            term: TerminalId::from(term),
+            bytes: b"\n".to_vec(),
+        })?;
+        threads
+    } else {
+        Vec::new()
+    };
 
     // The shell has exited; end whatever is left and wait for the server.
     let _ = client.send(&ClientMsg::QuitAll);
@@ -322,20 +326,8 @@ fn one_run(args: &Args) -> anyhow::Result<(f64, Vec<ThreadStat>)> {
     Ok((ms, threads))
 }
 
-/// Replaces or adds each of `fresh` in `latest`, by tid; threads absent from
-/// `fresh` keep their last sample.
-fn merge_latest(latest: &mut Vec<ThreadStat>, fresh: Vec<ThreadStat>) {
-    for f in fresh {
-        match latest.iter_mut().find(|t| t.tid == f.tid) {
-            Some(t) => *t = f,
-            None => latest.push(f),
-        }
-    }
-}
-
-/// Waits until the shell wrote `s e` (ns) to `out`, calling `poll` on every
-/// check; returns `e - s` in ms.
-fn wait_times(out: &Path, mut poll: impl FnMut()) -> anyhow::Result<f64> {
+/// Waits until the shell wrote `s e` (ns) to `out`; returns `e - s` in ms.
+fn wait_times(out: &Path) -> anyhow::Result<f64> {
     let deadline = Instant::now() + STEP_TIMEOUT;
     loop {
         if let Ok(text) = std::fs::read_to_string(out)
@@ -351,7 +343,6 @@ fn wait_times(out: &Path, mut poll: impl FnMut()) -> anyhow::Result<f64> {
         if Instant::now() > deadline {
             bail!("the workload did not finish within {STEP_TIMEOUT:?}");
         }
-        poll();
         thread::sleep(Duration::from_millis(5));
     }
 }
