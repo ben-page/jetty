@@ -7,12 +7,15 @@
 #   Prints `release-gate: <folder>` first and the summary table last; the folder is
 #   target/gate/<short sha>-<UTC time>/ (`.2`, `.3` appended if it exists) and holds env.txt (environment, full
 #   sha, date), idle.txt, slice.txt, latency.txt (each gate's stdout and stderr), summary.txt and slice/.
-#   It runs on any clean commit and does not check the branch (a release is a commit on main).
+#   It runs on any clean commit and does not check the branch (a release is a commit on main). It measures the
+#   checkout the script lives in (as the gate scripts do), so run it from that checkout's own copy.
 # Refuses (exit 2, before building anything): uncommitted changes, REFRESH_HZ unset or empty, ALLOW_NOISY=1
-#   (a noisy run is not gate-grade; use the individual scripts for those).
+#   (a noisy run is not gate-grade; use the individual scripts for those), being run from inside a different git
+#   checkout than the script's own.
 # Before each gate it waits up to RELEASE_GATE_LOAD_WAIT seconds (default 300, polling every 10 s) for the 1-minute
 # load average to fall under MAX_LOAD (default 1.0), then runs the preflight (governor, load, screen lock).
-# Gate outcomes: exit 0 with its result line present is PASS. Exit 1, exit 0 without a result line, or any other
+# Gate outcomes: exit 0 is PASS only with the gate's pass line present and no fail line (slice `PASS: every case`,
+#   idle a `PASS ` line and no `FAIL ` line, latency `gate: PASS`). Exit 1, any other exit 0, or any other
 #   non-zero exit except 2 and 130 is FAIL, and the run continues. Exit 2 stops the run; so does 130. Gates after a
 #   stop are NOT RUN. The summary is printed and written in every case.
 # Exit:  0 all gates pass · 1 a gate failed · 2 refused, preflight refused, build failed or a gate reported an
@@ -22,14 +25,23 @@
 #   RELEASE_GATE_BUILD      build command (default: cargo build --release --workspace)
 #   RELEASE_GATE_PREFLIGHT  command run before each gate (default: bench-common.sh's `preflight`, in a subshell)
 #   RELEASE_GATE_LOAD_WAIT  seconds
+#   RELEASE_GATE_INHIBIT    command that blocks until killed; held for the whole run, from after the build to every
+#                           exit, to stop the screen locking (default: `kde-inhibit --power --screenSaver sleep
+#                           infinity`, else `systemd-inhibit --what=idle:sleep ... sleep infinity`, else none with a
+#                           warning); `none` disables it
 # Needs a graphical Wayland session and /dev/uinput access. While it runs it opens terminal windows and types
-# into them, so do not touch the keyboard or mouse until it finishes, and keep the screen unlocked. The first
-# latency run opens a screen-share dialog (approve it; the choice is saved).
+# into them, so do not touch the keyboard or mouse until it finishes. It holds a screen-lock inhibitor (above); with
+# none available, turn off automatic screen locking first. The first latency run opens a screen-share dialog: approve
+# it beforehand with a separate `LATENCY_TARGET=jetty REFRESH_HZ=<Hz> scripts/perf-latency.sh` run (the choice is
+# saved), so it does not appear mid-run.
 # To abort: press Ctrl-C in the terminal running this script (exit 130); the folder and the summary are kept.
 set -uo pipefail
 
 SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT="$(git rev-parse --show-toplevel)" || { echo "release-gate: not inside a git repository" >&2; exit 2; }
+START="$PWD"
+# The root is the checkout this script lives in, as for the gate scripts: running it from another checkout must not
+# build and label one tree while measuring another.
+ROOT="$(git -C "$SCRIPTS" rev-parse --show-toplevel)" || { echo "release-gate: $SCRIPTS is not inside a git repository" >&2; exit 2; }
 cd "$ROOT" || exit 2
 
 # Refusals: before anything is built or created.
@@ -37,6 +49,9 @@ cd "$ROOT" || exit 2
 [ -n "${REFRESH_HZ:-}" ] || { echo "release-gate: set REFRESH_HZ to your monitor's refresh rate in Hz" >&2; exit 2; }
 [ "${ALLOW_NOISY:-}" != 1 ] || { echo "release-gate: refuses ALLOW_NOISY=1 (not gate-grade); use the individual scripts for noisy runs" >&2; exit 2; }
 export REFRESH_HZ
+# Run from a checkout other than the script's own: refuse (a git work tree's toplevel from the original directory).
+CWD_TOP="$(git -C "$START" rev-parse --show-toplevel 2>/dev/null)" || CWD_TOP=""
+[ -z "$CWD_TOP" ] || [ "$CWD_TOP" = "$ROOT" ] || { echo "release-gate: run from $CWD_TOP, but this script belongs to $ROOT; run it from its own checkout" >&2; exit 2; }
 
 IDLE="${RELEASE_GATE_IDLE:-$SCRIPTS/bench-idle-mem.sh}"
 SLICE="${RELEASE_GATE_SLICE:-$SCRIPTS/bench-slice.sh}"
@@ -53,10 +68,13 @@ bash -c "$BUILD" >&2; brc=$?
 [ "$brc" = 0 ] || { echo "release-gate: build failed" >&2; exit 2; }
 
 SHA="$(git rev-parse HEAD)"
-mkdir -p target/gate
+mkdir -p target/gate || { echo "release-gate: cannot create target/gate" >&2; exit 2; }
 BASE="target/gate/$(git rev-parse --short HEAD)-$(date -u +%Y%m%dT%H%M%SZ)"
 RUN="$BASE"; n=1
-until mkdir "$RUN" 2>/dev/null; do n=$((n+1)); RUN="$BASE.$n"; done
+until mkdir "$RUN" 2>/dev/null; do
+  n=$((n+1)); RUN="$BASE.$n"
+  [ "$n" -le 100 ] || { echo "release-gate: cannot create a run folder under $ROOT/target/gate" >&2; exit 2; }
+done
 RUN="$ROOT/$RUN"
 echo "release-gate: $RUN"
 
@@ -68,6 +86,26 @@ common() { ( BENCH_HEADLESS=1 OUT="$RUN/slice"; source "$SCRIPTS/bench-common.sh
   echo "sha: $SHA"
   echo "date: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 } > "$RUN/env.txt" 2>&1
+
+# Screen-lock inhibitor for the whole run (it blocks until killed); its own session, so the kill takes its children too.
+INHIBIT_PID=""
+start_inhibitor() {
+  local cmd="${RELEASE_GATE_INHIBIT:-}"
+  if [ -z "$cmd" ]; then
+    if command -v kde-inhibit >/dev/null 2>&1; then cmd="kde-inhibit --power --screenSaver sleep infinity"
+    elif command -v systemd-inhibit >/dev/null 2>&1; then cmd='systemd-inhibit --what=idle:sleep --who=release-gate --why="release gate running" sleep infinity'
+    else echo "release-gate: no kde-inhibit or systemd-inhibit; turn off automatic screen locking and blanking for this run" >&2; return 0
+    fi
+  fi
+  [ "$cmd" != none ] || return 0
+  setsid bash -c "$cmd" >/dev/null 2>&1 </dev/null &
+  INHIBIT_PID=$!
+}
+stop_inhibitor() {
+  [ -z "$INHIBIT_PID" ] || { kill -- "-$INHIBIT_PID" 2>/dev/null || kill "$INHIBIT_PID" 2>/dev/null; wait "$INHIBIT_PID" 2>/dev/null; }
+  INHIBIT_PID=""
+}
+trap stop_inhibitor EXIT
 
 run_preflight() {
   if [ -n "${RELEASE_GATE_PREFLIGHT:-}" ]; then bash -c "$RELEASE_GATE_PREFLIGHT"; else common preflight; fi
@@ -90,6 +128,15 @@ declare -A RESULT RC STOPNOTE
 STOP=0     # 0, or the exit code the run stops with
 ANYFAIL=0
 GATES=(idle slice latency)
+
+# passed <gate> <file>: exit 0 counts as PASS only with the gate's pass line present and no fail line.
+passed() {
+  case "$1" in
+    idle)    grep -Eq '^PASS ' "$2" && ! grep -Eq '^FAIL ' "$2" ;;
+    slice)   grep -Eq '^PASS: every case' "$2" && ! grep -Eq '(^FAIL: | FAIL$| FAIL \(no samples)' "$2" ;;
+    latency) grep -Eq '^gate: PASS' "$2" && ! grep -Eq '^gate: FAIL' "$2" ;;
+  esac
+}
 
 # have_result <gate> <file>: does the output hold the gate's result line?
 have_result() {
@@ -121,7 +168,7 @@ run_gate() {
   rc="${PIPESTATUS[0]}"; RC[$gate]=$rc
   case "$rc" in
     2|130) STOPNOTE[$gate]="stopped: exit $rc"; STOP=$rc ;;
-    0)   if have_result "$gate" "$out"; then RESULT[$gate]=PASS; else RESULT[$gate]=FAIL; ANYFAIL=1; fi ;;
+    0)   if passed "$gate" "$out"; then RESULT[$gate]=PASS; else RESULT[$gate]=FAIL; ANYFAIL=1; fi ;;
     *)   RESULT[$gate]=FAIL; ANYFAIL=1 ;;
   esac
   [ "$INTERRUPTED" = 0 ] || STOP=130
@@ -161,11 +208,13 @@ summary() {
       "NOT RUN") echo "$gate NOT RUN${STOPNOTE[$gate]:+ ${STOPNOTE[$gate]}} ($(threshold "$gate"))"; continue ;;
       *) echo "$gate $res $(headline "$gate") ($(threshold "$gate"))" ;;
     esac
+    [ "$gate" != slice ] || grep -E '( FAIL$|^FAIL: | FAIL \(no samples)' "$RUN/slice.txt" | sed 's/^/  /'
     [ "$gate" != idle ] || grep -E '^(PASS|FAIL) ' "$RUN/idle.txt" | sed 's/^/  /'
     [ "$gate" != latency ] || grep -E '^  - ' "$RUN/latency.txt" 2>/dev/null
   done
 }
 
+start_inhibitor
 run_gate idle "$IDLE"
 run_gate slice "$SLICE"
 run_gate latency "$LATENCY"

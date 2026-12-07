@@ -2,8 +2,8 @@
 # Tests for scripts/release-gate.sh against throwaway repos in a temp directory, with stub gate scripts.
 # Run: bash scripts/tests/release-gate.test.sh   (prints PASS/FAIL per test and a total; exits non-zero on any failure)
 #
-# Safety: release-gate.sh finds "its" repository from the current directory, so every call runs inside a throwaway
-# repo, the whole run starts inside the temp directory, and any path that is empty or outside it aborts the run
+# Safety: release-gate.sh finds its repository from its own path (a copy in each throwaway repo), and the tests
+# also run it from inside another throwaway repo; every call runs inside the temp directory, the whole run starts inside the temp directory, and any path that is empty or outside it aborts the run
 # before a git command can touch another repository. The real gate scripts are never run: the stubs replace them.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -25,6 +25,9 @@ cat > "$STUBS/gate.sh" <<'STUB'
 name="$(basename "$0" .sh)"; upper="$(tr a-z A-Z <<<"$name")"
 echo "$name" >> "$ORDER_LOG"
 env > "$STUB_ENV_DIR/$name.env"
+if [ -n "${INHIBIT_PID_FILE:-}" ]; then
+  if [ -s "$INHIBIT_PID_FILE" ] && kill -0 "$(cat "$INHIBIT_PID_FILE")" 2>/dev/null; then echo "$name alive" >> "$INHIBIT_LOG"; else echo "$name dead" >> "$INHIBIT_LOG"; fi
+fi
 case "$name" in
   idle)
     [ "${IDLE_QUIET:-0}" = 1 ] || cat <<'OUT'
@@ -34,8 +37,19 @@ PASS client RSS: 60000000 B (< 100000000)
 PASS server RSS, idle: 5000000 B (< 10000000)
 PASS server RSS after scrollback: 8000000 B (< 10000000)
 OUT
+    [ "${IDLE_FAILLINE:-0}" != 1 ] || echo "FAIL server RSS, idle: 12000000 B (needs < 10000000)"
     ;;
   slice)
+    if [ "${SLICE_FAILING:-0}" = 1 ]; then
+      cat <<'OUT'
+scrolling                      alacritty=    100.0ms jetty=    105.3ms  alacritty/jetty= 0.95 (medians) PASS
+unicode                        alacritty=    100.0ms jetty=    142.9ms  alacritty/jetty= 0.70 (medians) FAIL
+dense_cells                    FAIL (no samples: alacritty=0 jetty=3)
+
+FAIL: 2 case(s) below 0.80: unicode, dense_cells
+OUT
+      exit "${SLICE_RC:-1}"
+    fi
     cat <<'OUT'
 scrolling                      alacritty=    100.0ms jetty=    105.3ms  alacritty/jetty= 0.95 (medians) PASS
 unicode                        alacritty=    100.0ms jetty=    123.5ms  alacritty/jetty= 0.81 (medians) PASS
@@ -65,6 +79,15 @@ cat > "$STUBS/preflight.sh" <<'STUB'
 echo x >> "$PREFLIGHT_LOG"
 [ "$(wc -l < "$PREFLIGHT_LOG")" != "${PREFLIGHT_FAIL_ON:-0}" ] || { echo "preflight: stub refusal" >&2; exit 2; }
 STUB
+# A stub inhibitor: records its pid and its child's pid, then blocks until killed.
+cat > "$STUBS/inhibit.sh" <<'STUB'
+#!/usr/bin/env bash
+echo $$ > "$INHIBIT_PID_FILE"
+sleep 1000 & echo $! > "$INHIBIT_PID_FILE.child"
+wait
+STUB
+mkdir -p "$STUBS/inh"
+printf '#!/usr/bin/env bash\necho "$*" > "$INHIBIT_ARGS_FILE"\nexec sleep 1000\n' > "$STUBS/inh/kde-inhibit"; chmod +x "$STUBS/inh/kde-inhibit"
 # A fake loginctl for the default preflight's lock check: the screen is unlocked.
 mkdir -p "$STUBS/bin"; printf '#!/usr/bin/env bash\necho no\n' > "$STUBS/bin/loginctl"; chmod +x "$STUBS/bin/loginctl"
 
@@ -83,8 +106,9 @@ setup() {
   export ORDER_LOG STUB_ENV_DIR BUILD_MARKER PREFLIGHT_LOG
   export RELEASE_GATE_IDLE="$STUBS/idle.sh" RELEASE_GATE_SLICE="$STUBS/slice.sh" RELEASE_GATE_LATENCY="$STUBS/latency.sh"
   export RELEASE_GATE_BUILD="bash $STUBS/build.sh" RELEASE_GATE_PREFLIGHT=true RELEASE_GATE_LOAD_WAIT=0
+  export RELEASE_GATE_INHIBIT=none INHIBIT_PID_FILE="$T/inhibit.pid" INHIBIT_LOG="$T/inhibit.log" INHIBIT_ARGS_FILE="$T/inhibit.args"
   export REFRESH_HZ=120 LOADAVG_FILE="$T/load.ok" GOVERNOR_FILE="$T/governor"
-  unset ALLOW_NOISY IDLE_RC SLICE_RC LATENCY_RC IDLE_QUIET SLICE_READY PREFLIGHT_FAIL_ON MAX_LOAD
+  unset ALLOW_NOISY IDLE_RC SLICE_RC LATENCY_RC IDLE_QUIET SLICE_READY PREFLIGHT_FAIL_ON MAX_LOAD IDLE_FAILLINE SLICE_FAILING
 }
 # Run release-gate in R. Sets OUT_TXT (stdout), ERR_TXT (stderr), rc and RUN (the newest run folder, if any).
 gate() {
@@ -214,6 +238,49 @@ t_summary_headlines() {
     && row latency | grep -q 'A 7.9 ms, B 11.1 ms, Δp50 +3.2 ms (Δp50 <= one frame at 120 Hz)$' \
     && [ "$(grep -c '^  PASS ' <<<"$OUT_TXT")" = 4 ] && grep -q '^  PASS client RSS: ' <<<"$OUT_TXT" \
     && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "$OUT_TXT"
+}
+
+t_exit_0_with_fail_line_is_fail() {
+  setup r; IDLE_FAILLINE=1 gate
+  [ $rc -eq 1 ] && row idle | grep -q '^idle FAIL ' && [ "$(order)" = "idle slice latency" ] \
+    && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc out=$OUT_TXT"
+}
+t_slice_failures_listed_under_row() {
+  setup s; SLICE_FAILING=1 gate
+  [ $rc -eq 1 ] && row slice | grep -q '^slice FAIL ' \
+    && grep -q '^  unicode .* 0.70 (medians) FAIL$' <<<"$OUT_TXT" \
+    && grep -q '^  dense_cells  *FAIL (no samples: alacritty=0 jetty=3)$' <<<"$OUT_TXT" \
+    && grep -q '^  FAIL: 2 case(s) below 0.80: unicode, dense_cells$' <<<"$OUT_TXT" \
+    && ! grep -q '^  scrolling ' <<<"$OUT_TXT" \
+    && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc out=$OUT_TXT"
+}
+t_refuses_running_from_another_checkout() {
+  setup t; O="$T/other"; inside "$O"; mkdir -p "$O"; git -C "$O" init -q -b main
+  OUT_TXT="$(cd "$O" && bash "$R/scripts/release-gate.sh" 2>"$T/stderr")"; rc=$?; ERR_TXT="$(cat "$T/stderr")"
+  [ $rc -eq 2 ] && [ ! -s "$ORDER_LOG" ] && [ ! -e "$BUILD_MARKER" ] && [ ! -e "$R/target/gate" ] && [ ! -e "$O/target/gate" ] \
+    && grep -q "$R" <<<"$ERR_TXT" && grep -q "$O" <<<"$ERR_TXT" \
+    && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc err=$ERR_TXT"
+}
+# The inhibitor must be alive while each gate runs and gone (with its child) after the run.
+gone() { ! kill -0 "$(cat "$1")" 2>/dev/null; }
+t_inhibitor_runs_during_gates_and_is_stopped() {
+  setup u; RELEASE_GATE_INHIBIT="bash $STUBS/inhibit.sh" gate
+  [ $rc -eq 0 ] && [ "$(tr '\n' ' ' < "$INHIBIT_LOG")" = "idle alive slice alive latency alive " ] \
+    && gone "$INHIBIT_PID_FILE" && gone "$INHIBIT_PID_FILE.child" || { bad "${FUNCNAME[0]}" "success: rc=$rc log=$(cat "$INHIBIT_LOG") err=$ERR_TXT"; return; }
+  setup u2; IDLE_RC=130 RELEASE_GATE_INHIBIT="bash $STUBS/inhibit.sh" gate
+  [ $rc -eq 130 ] && [ "$(tr '\n' ' ' < "$INHIBIT_LOG")" = "idle alive " ] && gone "$INHIBIT_PID_FILE" && gone "$INHIBIT_PID_FILE.child" \
+    && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "stop: rc=$rc log=$(cat "$INHIBIT_LOG") err=$ERR_TXT"
+}
+t_inhibitor_not_started_when_refused_or_none() {
+  setup v; REFRESH_HZ= RELEASE_GATE_INHIBIT="bash $STUBS/inhibit.sh" gate; refused_rc=$rc
+  [ "$refused_rc" = 2 ] && [ ! -e "$INHIBIT_PID_FILE" ] || { bad "${FUNCNAME[0]}" "refused run started it"; return; }
+  setup v2; gate
+  [ $rc -eq 0 ] && [ ! -e "$INHIBIT_PID_FILE" ] && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc"
+}
+t_default_inhibitor_is_kde_inhibit_when_present() {
+  setup w; unset RELEASE_GATE_INHIBIT; PATH="$STUBS/inh:$PATH" gate
+  [ $rc -eq 0 ] && [ "$(cat "$INHIBIT_ARGS_FILE")" = "--power --screenSaver sleep infinity" ] \
+    && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc args=$(cat "$INHIBIT_ARGS_FILE" 2>&1)"
 }
 
 for t in $(declare -F | awk '$3 ~ /^t_/ {print $3}'); do "$t"; done
