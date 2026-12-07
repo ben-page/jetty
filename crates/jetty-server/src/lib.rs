@@ -276,4 +276,12 @@ mod wire_cap_pins {
             jetty_core::notify::MAX_NOTIFY_BODY
         );
     }
+
+    /// The session store's profile-name cap equals the wire's, so a profile
+    /// name the store keeps never fails a client's `ClosedSessions`
+    /// validation (`SessionView.profile` is checked against `MAX_TITLE`).
+    #[test]
+    fn profile_name_cap_matches_wire() {
+        assert_eq!(jetty_persist::MAX_PROFILE_NAME, jetty_protocol::MAX_TITLE);
+    }
 }

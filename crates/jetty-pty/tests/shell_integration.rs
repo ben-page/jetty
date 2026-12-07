@@ -449,15 +449,21 @@ fn bash_set_t_prompt_is_not_a_command() {
 }
 
 #[test]
-fn bash_extdebug_with_set_e_and_a_skipping_trap_survives() {
-    // Under extdebug a non-zero DEBUG trap skips the command. The shell must
-    // not hang; whether `alive` prints is bash's choice. (`set -e` plus a
-    // failing user trap ends bash itself, with or without Jetty, so the
-    // errexit half is covered by `bash_survives_set_e`.)
+fn bash_extdebug_skipping_trap_does_not_hang() {
+    // Under extdebug a non-zero DEBUG trap skips the command: the script
+    // chains the user's trap, so `echo alive` is skipped (never printed) and
+    // the shell reaches its next prompt. (`set -e` plus a failing user trap
+    // ends bash itself, with or without Jetty, so the errexit half is covered
+    // by `bash_survives_set_e`.)
     let rc = "shopt -s extdebug\ntrap '[[ $BASH_COMMAND != \"echo alive\"* ]]' DEBUG\n";
     let mut sh = launch("bash", &[(".bashrc", rc)], true);
     sh.wait_prompt();
     sh.run("echo alive");
+    let shown = screen(&*sh.h.io);
+    assert!(
+        !shown.lines().any(|l| l.trim_end() == "alive"),
+        "the trap skipped the command: {shown}"
+    );
 }
 
 #[test]

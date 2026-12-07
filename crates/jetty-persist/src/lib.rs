@@ -7,4 +7,4 @@ mod store;
 
 pub use client_state::JsonClientStateStore;
 pub use consent::JsonConsentStore;
-pub use store::JsonSessionStore;
+pub use store::{JsonSessionStore, MAX_PROFILE_NAME};

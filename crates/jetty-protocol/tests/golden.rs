@@ -9,11 +9,11 @@
 
 use jetty_protocol::{
     ActivityEntryView, AttachTo, BranchView, ClientMsg, ClientPrefs, Color, ConsentChoice,
-    ContextView, CursorShape, EncodedRow, EntryStateView, LaunchCwd, LaunchPlace, LaunchSpec,
-    NotificationView, NotifySourceView, OccasionView, PROTO_VERSION, Run, ScratchView, ServerMsg,
-    StatusView, Style, TabId, TabView, TermUpdate, TerminalId, TerminalView, UrgencyView,
-    WindowModeView, WorkspaceId, WorkspaceSummary, WorkspaceTarget, WorkspaceView, flags,
-    write_msg,
+    ConsentView, ContextView, CursorShape, EncodedRow, EntryStateView, LaunchCwd, LaunchPlace,
+    LaunchSpec, NotificationView, NotifySourceView, OccasionView, PROTO_VERSION, Run, ScratchView,
+    ServerMsg, StatusView, Style, TabId, TabView, TermUpdate, TerminalId, TerminalView,
+    UrgencyView, WindowModeView, WorkspaceId, WorkspaceSummary, WorkspaceTarget, WorkspaceView,
+    flags, write_msg,
 };
 
 fn framed<T: serde::Serialize>(msg: &T) -> Vec<u8> {
@@ -140,6 +140,15 @@ fn client_messages_are_pinned() {
             term: TerminalId::from(7),
         },
         "02 00 00 00 23 07",
+    );
+    // ActivityOutput is ClientMsg variant 36 (0x24); entry 300 is the
+    // varint ac 02.
+    assert_bytes(
+        &ClientMsg::ActivityOutput {
+            term: TerminalId::from(7),
+            entry: 300,
+        },
+        "04 00 00 00 24 07 ac 02",
     );
     // The last variant: an insert before it (not an append) moves its index.
     assert_bytes(
@@ -350,5 +359,31 @@ fn server_messages_are_pinned() {
     assert_bytes(
         &activity,
         "0e 00 00 00 10 07 01 01 02 68 69 02 6f 6b 01 02 01 01",
+    );
+}
+
+#[test]
+fn activity_output_and_consent_request_are_pinned() {
+    // ActivityOutput is ServerMsg variant 14 (0x0e): term 7, entry 3, text
+    // "ok" (length 2), truncated.
+    assert_bytes(
+        &ServerMsg::ActivityOutput {
+            term: TerminalId::from(7),
+            entry: 3,
+            text: "ok".into(),
+            truncated: true,
+        },
+        "07 00 00 00 0e 07 03 02 6f 6b 01",
+    );
+    // ConsentRequest is ServerMsg variant 15 (0x0f): four strings, each its
+    // length then its bytes ("a", "A", "/p", "{}").
+    let mut consent = ConsentView::default();
+    consent.adapter = "a".into();
+    consent.agent_name = "A".into();
+    consent.path = "/p".into();
+    consent.addition = "{}".into();
+    assert_bytes(
+        &ServerMsg::ConsentRequest(consent),
+        "0b 00 00 00 0f 01 61 01 41 02 2f 70 02 7b 7d",
     );
 }
