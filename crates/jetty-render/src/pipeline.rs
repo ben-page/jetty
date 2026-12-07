@@ -336,10 +336,16 @@ pub struct GridRenderer {
     count: u32,
 }
 
-/// The clear's color: the default background, premultiplied by `opacity` (the pipeline blends
-/// premultiplied, and a transparent window's surface is premultiplied or post-multiplied alpha).
+/// The clear's color. At full opacity it is the opaque default background. Below it the clear is
+/// fully transparent: the host's central panel is already filled with the default background at
+/// `opacity` (premultiplied) under every pane, and blending a second translucent clear over it
+/// would stack the two (0.85 would show as about 0.98 inside panes).
 fn clear_color(bg: Rgb, opacity: f32) -> [u8; 4] {
-    premul(bg, opacity)
+    if opacity >= 1.0 {
+        premul(bg, 1.0)
+    } else {
+        [0; 4]
+    }
 }
 
 fn make_instances(device: &wgpu::Device, count: u64) -> wgpu::Buffer {
@@ -669,10 +675,31 @@ mod until_stable_tests {
         assert_eq!(calls, MAX_REBUILD_PASSES as u64);
     }
 
+    /// "Over" compositing of premultiplied alpha.
+    fn over(under: f32, over: f32) -> f32 {
+        over + under * (1.0 - over)
+    }
+
     #[test]
     fn opacity_premultiplies_the_clear() {
         let bg = jetty_config::Rgb(0x18, 0x40, 0xfe);
+        // Full opacity: byte-for-byte the old opaque clear.
         assert_eq!(clear_color(bg, 1.0), [0x18, 0x40, 0xfe, 255]);
-        assert_eq!(clear_color(bg, 0.5), [12, 32, 127, 128]);
+        // Below it the panel fill supplies the color; the clear adds nothing.
+        assert_eq!(clear_color(bg, 0.5), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn default_background_ends_at_exactly_opacity_alpha() {
+        let bg = jetty_config::Rgb(0x18, 0x18, 0x18);
+        for opacity in [0.1_f32, 0.5, 0.85, 0.99, 1.0] {
+            // The panel fill under the pane has alpha `opacity`; the grid clear goes over it.
+            let clear_alpha = f32::from(clear_color(bg, opacity)[3]) / 255.0;
+            let effective = over(opacity, clear_alpha);
+            assert!(
+                (effective - opacity).abs() < 1e-6,
+                "{opacity}: effective {effective}"
+            );
+        }
     }
 }
