@@ -35,6 +35,12 @@ pub(crate) const BACKOFF_MAX: Duration = Duration::from_secs(300);
 pub(crate) const GIT_RECHECK: Duration = Duration::from_secs(60);
 /// A `HEAD` file longer than this is not understood.
 pub(crate) const MAX_HEAD_BYTES: usize = 4096;
+/// The most `git` children alive at once. Held by structure, not counted:
+/// [`GitRunner::run`] takes `&mut self` and returns only after its child has
+/// exited and been reaped, and the context host runs providers one after
+/// another on its single thread.
+pub(crate) const MAX_GIT_CHILDREN: usize = 1;
+const _: () = assert!(MAX_GIT_CHILDREN == 1, "GitRunner runs one child at a time");
 /// Discovered folders kept; the cache is cleared when it reaches this.
 const MAX_DISCOVERIES: usize = 256;
 
@@ -261,19 +267,29 @@ impl ContextProvider for GitProvider {
         }))
     }
 
-    /// `<git dir>/HEAD` for a context this provider reported, plus
-    /// `<common dir>/reftable/tables.list` when it exists.
+    /// `<git dir>/HEAD` for a context this provider reported, plus the
+    /// reftable stack lists that exist: `<git dir>/reftable/tables.list` (a
+    /// linked worktree keeps its own `HEAD` there, and in reftable its `HEAD`
+    /// file never changes) and `<common dir>/reftable/tables.list` (the
+    /// branches). The two are one file in the main worktree, listed once.
     fn watch(&self, fact: &ContextFact) -> Vec<String> {
         let ContextFact::Git(g) = fact else {
             return Vec::new();
         };
         let mut files = Vec::new();
-        if let Some(git_dir) = self.git_dirs.get(&(g.repo.clone(), g.worktree.clone())) {
+        let git_dir = self.git_dirs.get(&(g.repo.clone(), g.worktree.clone()));
+        if let Some(git_dir) = git_dir {
             files.push(format!("{git_dir}/HEAD"));
         }
-        let tables = format!("{}/reftable/tables.list", g.repo.as_str());
-        if Path::new(&tables).is_file() {
-            files.push(tables);
+        let stacks = git_dir
+            .map(String::as_str)
+            .into_iter()
+            .chain([g.repo.as_str()]);
+        for dir in stacks {
+            let tables = format!("{dir}/reftable/tables.list");
+            if !files.contains(&tables) && Path::new(&tables).is_file() {
+                files.push(tables);
+            }
         }
         files
     }
@@ -324,6 +340,7 @@ mod tests {
         assert_eq!(cfg.recheck, Duration::from_secs(60));
         assert_eq!(MAX_GIT_OUTPUT, 65_536);
         assert_eq!(MAX_HEAD_BYTES, 4096);
+        assert_eq!(MAX_GIT_CHILDREN, 1);
         assert_eq!(MAX_DISCOVERIES, 256);
         assert_eq!(GitProvider::new().id(), "git");
     }

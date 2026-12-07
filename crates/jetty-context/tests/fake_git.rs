@@ -243,15 +243,21 @@ fn hung_git_is_killed_and_reaped() {
         &program,
         &format!("echo $$ > '{}'\nexec sleep 30", pid_file.display()),
     );
+    // The fake writes its pid before it hangs. A 1 s timeout leaves a loaded
+    // machine ample time for `sh` to start and write it (writing it takes
+    // milliseconds), and the hang itself is 30 s, far past every bound here.
+    let timeout = Duration::from_secs(1);
     let mut cfg = config(&program, &FakeClock::new());
-    cfg.timeout = Duration::from_millis(300);
+    cfg.timeout = timeout;
     let mut p = GitProvider::with_config(cfg);
     let start = Instant::now();
     assert_eq!(p.resolve(&root), None);
     let took = start.elapsed();
-    assert!(took >= Duration::from_millis(300), "{took:?}");
-    assert!(took < Duration::from_secs(1), "{took:?}");
-    let pid = std::fs::read_to_string(&pid_file).unwrap();
+    assert!(took >= timeout, "returned before the timeout: {took:?}");
+    assert!(took < timeout + Duration::from_secs(1), "{took:?}");
+    let pid = std::fs::read_to_string(&pid_file)
+        .expect("the fake did not write its pid within the 1 s timeout");
+    assert!(!pid.trim().is_empty(), "empty pid file");
     let proc_dir = PathBuf::from(format!("/proc/{}", pid.trim()));
     assert!(!proc_dir.exists(), "{} still exists", proc_dir.display());
 }

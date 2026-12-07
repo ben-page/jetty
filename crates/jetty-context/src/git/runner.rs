@@ -78,7 +78,8 @@ struct Backoff {
     until: Instant,
 }
 
-/// Runs `git rev-parse` under the wrapper rules. One child at a time: `run`
+/// Runs `git rev-parse` under the wrapper rules. At most
+/// [`MAX_GIT_CHILDREN`](super::MAX_GIT_CHILDREN) (one) child at a time: `run` takes `&mut self` and
 /// returns only after the child has exited and been reaped.
 pub(crate) struct GitRunner {
     cfg: GitConfig,

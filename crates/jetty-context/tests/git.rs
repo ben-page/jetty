@@ -245,6 +245,39 @@ fn watch_names_the_reftable_list() {
 }
 
 #[test]
+fn reftable_worktree_switch_is_watched() {
+    if git_version() < (2, 45) {
+        println!("skipped: git older than 2.45 has no reftable format");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let main = tmp.path().join("main");
+    std::fs::create_dir_all(&main).unwrap();
+    git(&main, &["init", "-q", "--ref-format=reftable"]);
+    git(&main, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    git(&main, &["branch", "feat"]);
+    git(&main, &["branch", "other"]);
+    git(&main, &["worktree", "add", "-q", "../wt", "other"]);
+    let wt = tmp.path().join("wt");
+    let mut p = GitProvider::new();
+    assert_eq!(ctx(&mut p, &wt).branch, named("other"));
+    let fact = p.resolve(&canon(&wt)).unwrap();
+    let files = p.watch(&fact);
+    let git_dir = format!("{}/.git/worktrees/wt", canon(&main));
+    let own_stack = format!("{git_dir}/reftable/tables.list");
+    assert!(files.contains(&own_stack), "{files:?}");
+    let mut deduped = files.clone();
+    deduped.dedup();
+    assert_eq!(deduped, files);
+
+    let before: Vec<Option<Vec<u8>>> = files.iter().map(|f| std::fs::read(f).ok()).collect();
+    git(&wt, &["switch", "-q", "feat"]);
+    let after: Vec<Option<Vec<u8>>> = files.iter().map(|f| std::fs::read(f).ok()).collect();
+    assert_ne!(before, after, "no watched file changed: {files:?}");
+    assert_eq!(ctx(&mut p, &wt).branch, named("feat"));
+}
+
+#[test]
 fn a_known_folder_refreshes_without_spawning() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("r");
