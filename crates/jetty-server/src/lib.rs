@@ -33,6 +33,7 @@ use jetty_core::SessionStore;
 use jetty_platform::{Listener, shutdown_listener};
 use jetty_pty::TerminalSpawner;
 
+pub use client::QueueBudget;
 pub use error::ServerError;
 
 use crate::damage::DamageMap;
@@ -53,6 +54,9 @@ pub struct ServerConfig {
     pub store: Box<dyn SessionStore + Send>,
     /// Starts terminals.
     pub spawner: Arc<dyn TerminalSpawner>,
+    /// What one client may have queued before it is dropped
+    /// (`QueueBudget::default()` in production).
+    pub queue_budget: QueueBudget,
 }
 
 /// The shell to start and its fallbacks: the `shell` setting if set (and not
@@ -110,6 +114,7 @@ pub fn run_with_shutdown(
     shutdown: Receiver<()>,
 ) -> Result<(), ServerError> {
     let epoch = Instant::now();
+    let queue_budget = cfg.queue_budget;
     let (tx, rx) = unbounded();
     let listener = Arc::new(listener);
     let stop = Arc::new(AtomicBool::new(false));
@@ -119,7 +124,7 @@ pub fn run_with_shutdown(
             let listener = Arc::clone(&listener);
             let stop = Arc::clone(&stop);
             let tx = tx.clone();
-            move || listener::accept_loop(&listener, &tx, &stop, epoch)
+            move || listener::accept_loop(&listener, &tx, &stop, epoch, queue_budget)
         })
         .map_err(|source| ServerError::Thread {
             what: "accept",

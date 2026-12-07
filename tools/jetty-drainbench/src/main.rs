@@ -37,7 +37,7 @@ use jetty_protocol::{
     WorkspaceView, write_msg,
 };
 use jetty_pty::PtySpawner;
-use jetty_server::{ServerConfig, run};
+use jetty_server::{QueueBudget, ServerConfig, run};
 
 const USAGE: &str =
     "usage: jetty-drainbench [--runs N] [--grid COLSxROWS] [--hz HZ] [--scrollback N] FILE";
@@ -159,6 +159,7 @@ fn one_run(args: &Args) -> anyhow::Result<f64> {
         scrollback: args.scrollback,
         store: Box::new(JsonSessionStore::new(state.path())),
         spawner: Arc::new(PtySpawner),
+        queue_budget: QueueBudget::default(),
     };
     let (done_tx, done) = mpsc::channel();
     thread::Builder::new()

@@ -434,7 +434,7 @@ fn snapshot(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::outbox;
+    use crate::client::{QueueBudget, outbox};
     use crossbeam_channel::bounded;
     use jetty_platform::{accept, connect_at, listen_at, set_read_timeout};
     use jetty_protocol::FrameReader;
@@ -542,7 +542,7 @@ mod tests {
         let mut stream = SharedStream::new(accept(&listener).expect("accept"));
 
         let state = Mutex::new(TermState::new(80, 24, 0));
-        let (out_tx, inbox) = outbox();
+        let (out_tx, inbox) = outbox(QueueBudget::default());
         out_tx.show(Vec::new());
         assert!(out_tx.msg(ServerMsg::Notice { text: "hi".into() }));
         let (locked_tx, locked_rx) = bounded(0);
@@ -582,7 +582,7 @@ mod tests {
         let stream = SharedStream::new(accept(&listener).expect("accept"));
 
         // A client that is not reading: the router keeps queueing.
-        let (outbox, inbox) = outbox();
+        let (outbox, inbox) = outbox(QueueBudget::default());
         for i in 0..100u64 {
             let mut v = jetty_protocol::WorkspaceView::default();
             v.name = format!("v{i}");

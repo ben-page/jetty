@@ -45,6 +45,26 @@ pub(crate) const MAX_QUEUED_BYTES: usize = 64 * 1024 * 1024;
 /// Most counted messages queued for one client before it is dropped.
 pub(crate) const MAX_QUEUED_MSGS: usize = 4096;
 
+/// How much a client may have queued before it is dropped. The default is
+/// the production budget ([`MAX_QUEUED_BYTES`], [`MAX_QUEUED_MSGS`]); tests
+/// start a server with a small one so crossing it is cheap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QueueBudget {
+    /// Most bytes of counted messages queued for one client.
+    pub bytes: usize,
+    /// Most counted messages queued for one client.
+    pub msgs: usize,
+}
+
+impl Default for QueueBudget {
+    fn default() -> Self {
+        Self {
+            bytes: MAX_QUEUED_BYTES,
+            msgs: MAX_QUEUED_MSGS,
+        }
+    }
+}
+
 /// What a queued message weighs against the budgets: its text plus a
 /// per-message overhead.
 pub(crate) fn queued_size(msg: &ServerMsg) -> usize {
@@ -137,8 +157,8 @@ pub(crate) enum Outgoing {
 
 /// The newest workspace view, Recently closed list and busy flags not yet
 /// written, and the size of the counted messages queued.
-#[derive(Default)]
 pub(crate) struct Latest {
+    budget: QueueBudget,
     slot: Mutex<LatestSlot>,
     queued_bytes: AtomicUsize,
     queued_msgs: AtomicUsize,
@@ -155,6 +175,15 @@ struct LatestSlot {
 }
 
 impl Latest {
+    fn new(budget: QueueBudget) -> Self {
+        Self {
+            budget,
+            slot: Mutex::default(),
+            queued_bytes: AtomicUsize::new(0),
+            queued_msgs: AtomicUsize::new(0),
+        }
+    }
+
     /// Appends what is waiting to `out`: the workspace view, then the
     /// Recently closed list, then the busy flags. The next message put
     /// queues a fresh [`Outgoing::Latest`].
@@ -186,8 +215,8 @@ impl Latest {
     }
 
     fn over_budget(&self) -> bool {
-        self.queued_bytes.load(Ordering::Relaxed) > MAX_QUEUED_BYTES
-            || self.queued_msgs.load(Ordering::Relaxed) > MAX_QUEUED_MSGS
+        self.queued_bytes.load(Ordering::Relaxed) > self.budget.bytes
+            || self.queued_msgs.load(Ordering::Relaxed) > self.budget.msgs
     }
 }
 
@@ -206,10 +235,10 @@ pub(crate) struct Inbox {
     pub(crate) latest: Arc<Latest>,
 }
 
-/// A new outbox and the session's end of it.
-pub(crate) fn outbox() -> (Outbox, Inbox) {
+/// A new outbox, limited to `budget`, and the session's end of it.
+pub(crate) fn outbox(budget: QueueBudget) -> (Outbox, Inbox) {
     let (tx, rx) = unbounded();
-    let latest = Arc::new(Latest::default());
+    let latest = Arc::new(Latest::new(budget));
     let out = Outbox {
         tx,
         latest: Arc::clone(&latest),
@@ -296,8 +325,9 @@ pub(crate) fn start(
     reader: FrameReader<SharedStream>,
     router: &Sender<RouterMsg>,
     epoch: Instant,
+    budget: QueueBudget,
 ) -> io::Result<()> {
-    let (out_tx, inbox) = outbox();
+    let (out_tx, inbox) = outbox(budget);
     let (wake_tx, wake_rx) = bounded(1);
     let (ctl_tx, ctl_rx) = bounded(CONTROL_QUEUE);
     let damage = Arc::new(ClientDamage::new(wake_tx));
@@ -400,8 +430,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_configured_budget_limits_the_backlog() {
+        let (out, _inbox) = outbox(QueueBudget {
+            bytes: 2 * 1024 * 1024,
+            msgs: QueueBudget::default().msgs,
+        });
+        let big = || ServerMsg::SelectedText {
+            text: "x".repeat(1024 * 1024),
+        };
+        // The check is on the backlog already queued: two messages (2 MiB
+        // plus overhead) put it over, so the third is refused.
+        assert!(out.msg(big()) && out.msg(big()));
+        assert!(!out.msg(big()), "a third message is over 2 MiB");
+    }
+
+    #[test]
     fn stuck_client_overflows_and_is_refused() {
-        let (out, _inbox) = outbox();
+        let (out, _inbox) = outbox(QueueBudget::default());
         let big = || ServerMsg::SelectedText {
             text: "x".repeat(1024 * 1024),
         };
@@ -413,7 +458,7 @@ mod tests {
 
     #[test]
     fn taking_a_message_makes_room_for_the_next() {
-        let (out, inbox) = outbox();
+        let (out, inbox) = outbox(QueueBudget::default());
         let big = || ServerMsg::SelectedText {
             text: "x".repeat(1024 * 1024),
         };
@@ -433,7 +478,7 @@ mod tests {
 
     #[test]
     fn busy_flags_coalesce_per_terminal() {
-        let (out, inbox) = outbox();
+        let (out, inbox) = outbox(QueueBudget::default());
         // Terminal 1 ends false, terminal 2 ends true.
         for i in 0..100u64 {
             let (term, busy) = if i % 2 == 0 {
@@ -456,7 +501,7 @@ mod tests {
 
     #[test]
     fn busy_flags_of_departed_terminals_are_pruned() {
-        let (out, inbox) = outbox();
+        let (out, inbox) = outbox(QueueBudget::default());
         for t in 1..=3u64 {
             out.msg(ServerMsg::ForegroundBusy {
                 term: t.into(),

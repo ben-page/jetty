@@ -26,7 +26,7 @@ use jetty_platform::{
     socket_path_in, state_dir,
 };
 use jetty_pty::PtySpawner;
-use jetty_server::{ServerConfig, run_with_shutdown, shell_choice};
+use jetty_server::{QueueBudget, ServerConfig, run_with_shutdown, shell_choice};
 
 const USAGE: &str = "usage: jetty-server [--foreground]";
 
@@ -132,6 +132,7 @@ fn serve() -> anyhow::Result<()> {
             scrollback: settings.scrollback_lines,
             store: Box::new(JsonSessionStore::new(&state)),
             spawner: Arc::new(PtySpawner),
+            queue_budget: QueueBudget::default(),
         },
         shutdown,
     )

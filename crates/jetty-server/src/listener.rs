@@ -14,7 +14,7 @@ use jetty_protocol::{
     ClientMsg, FrameReader, PROTO_VERSION, ServerMsg, validate_client_msg, write_msg,
 };
 
-use crate::client::{self, SharedStream};
+use crate::client::{self, QueueBudget, SharedStream};
 use crate::router::RouterMsg;
 
 /// A client must complete the handshake (`Hello`, then `Attach`) within this
@@ -32,6 +32,7 @@ pub(crate) fn accept_loop(
     router: &Sender<RouterMsg>,
     stop: &AtomicBool,
     epoch: Instant,
+    budget: QueueBudget,
 ) {
     let _span = tracing::info_span!("accept").entered();
     let mut last_window = 0u64;
@@ -47,7 +48,7 @@ pub(crate) fn accept_loop(
                 let router = router.clone();
                 let spawned = thread::Builder::new()
                     .name(format!("jetty-hello-{last_window}"))
-                    .spawn(move || handshake(window, stream, &router, epoch));
+                    .spawn(move || handshake(window, stream, &router, epoch, budget));
                 if let Err(e) = spawned {
                     tracing::warn!(error = %e, "no handshake thread; connection dropped");
                 }
@@ -64,7 +65,13 @@ pub(crate) fn accept_loop(
 /// `Welcome` or `Incompatible`, expects `Attach` within the same deadline,
 /// then hands the client to [`client::start`]. Any failure drops the
 /// connection.
-fn handshake(window: WindowId, stream: Stream, router: &Sender<RouterMsg>, epoch: Instant) {
+fn handshake(
+    window: WindowId,
+    stream: Stream,
+    router: &Sender<RouterMsg>,
+    epoch: Instant,
+    budget: QueueBudget,
+) {
     let _span = tracing::info_span!("client", window = window.get()).entered();
     if !peer_is_us(&stream) {
         tracing::warn!("refused a connection from another user");
@@ -135,7 +142,7 @@ fn handshake(window: WindowId, stream: Stream, router: &Sender<RouterMsg>, epoch
         tracing::debug!(error = %e, "could not clear the handshake timeout");
         return;
     }
-    if let Err(e) = client::start(window, to, &shared, reader, router, epoch) {
+    if let Err(e) = client::start(window, to, &shared, reader, router, epoch, budget) {
         tracing::warn!(error = %e, "could not start client threads");
     }
 }

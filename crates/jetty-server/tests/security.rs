@@ -13,6 +13,7 @@ use jetty_platform::{set_read_timeout, shutdown_stream};
 use jetty_protocol::{
     AttachTo, ClientMsg, FrameReader, PROTO_VERSION, ServerMsg, TerminalId, write_msg,
 };
+use jetty_server::QueueBudget;
 
 #[test]
 fn silent_client_does_not_block_others() {
@@ -254,7 +255,15 @@ fn first_message_after_hello_must_be_attach() {
 #[test]
 fn client_that_stops_reading_is_dropped_not_buffered() {
     const LINES: u32 = 10_000;
-    let server = TestServer::start_with_config(|c| c.scrollback = LINES as usize + 100);
+    // A small queue budget (4 MiB), so a handful of ~1 MB replies crosses it;
+    // the production budget (64 MiB) has its own unit test.
+    let server = TestServer::start_with_config(|c| {
+        c.scrollback = LINES as usize + 100;
+        c.queue_budget = QueueBudget {
+            bytes: 4 * 1024 * 1024,
+            msgs: QueueBudget::default().msgs,
+        };
+    });
 
     // A raw client: Hello and Attach, then read up to the first workspace view.
     let s = server.raw_stream();
@@ -323,14 +332,15 @@ fn client_that_stops_reading_is_dropped_not_buffered() {
     // A second window, attached while the first still is.
     let (mut other, other_term) = attach(&server);
 
-    // Ask for the whole history 80 times (about 1 MB each) and never read.
+    // Ask for the whole history 16 times (about 1 MB each, 4 MiB budget) and
+    // never read.
     let select = ClientMsg::SelectText {
         term: TerminalId::from(term),
         start: (-i32::try_from(LINES).expect("lines"), 0),
         end: (0, 119),
         block: false,
     };
-    for _ in 0..80 {
+    for _ in 0..16 {
         if write_msg(&mut &s, &select).is_err() {
             break; // already dropped
         }

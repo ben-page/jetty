@@ -21,7 +21,7 @@ use jetty_protocol::{
     TermUpdate, TerminalId, WorkspaceView, write_msg,
 };
 use jetty_pty::PtySpawner;
-use jetty_server::{ServerConfig, ServerError, run_with_shutdown};
+use jetty_server::{QueueBudget, ServerConfig, ServerError, run_with_shutdown};
 use tempfile::TempDir;
 
 /// Upper bound for any wait. Generous so loaded machines don't flake.
@@ -87,6 +87,7 @@ impl TestServer {
             scrollback: 1000,
             store: Box::new(JsonSessionStore::new(state)),
             spawner: Arc::new(PtySpawner),
+            queue_budget: QueueBudget::default(),
         };
         tweak(&mut cfg);
         let (tx, done) = unbounded();
