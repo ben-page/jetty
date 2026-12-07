@@ -19,6 +19,8 @@
 //!   start, then close the window (the workspace stays, as with Close Window).
 //! - `--debug-action NAME` (repeatable): run a shortcut action, by its config
 //!   name (`split_right`, `select_all`, ...), once the first screen arrives.
+//! - `--maximized`: open the window maximized (the latency probe's `jetty`
+//!   preset uses it).
 //! - `--grid COLSxROWS` (not in the usage line; for benchmarks): size the
 //!   window at start so its first pane holds exactly that grid (for example
 //!   `--grid 103x28`, the v0 spike's grid), accounting for the menu bar, tab
@@ -46,8 +48,7 @@ use jetty_ui::{
     WindowTarget, native_options,
 };
 
-const USAGE: &str =
-    "usage: jetty [--foreground-server] [--screenshot FILE MS] [--debug-action NAME]...";
+const USAGE: &str = "usage: jetty [--foreground-server] [--maximized] [--screenshot FILE MS] [--debug-action NAME]...";
 
 /// Parsed command line.
 #[derive(Default)]
@@ -56,6 +57,7 @@ struct Args {
     screenshot: Option<(PathBuf, Duration)>,
     debug_actions: Vec<Action>,
     grid: Option<(u16, u16)>,
+    maximized: bool,
     attach: AttachTo,
 }
 
@@ -110,6 +112,7 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> anyhow::Result<Args> {
                 let spec = it.next().context("--grid needs COLSxROWS")?;
                 args.grid = Some(parse_grid(&spec)?);
             }
+            "--maximized" => args.maximized = true,
             "--attach-workspace" => {
                 attach_workspace = Some(parse_id(&arg, "ID", it.next())?);
             }
@@ -275,9 +278,13 @@ fn main() -> anyhow::Result<ExitCode> {
         client_state_store,
         open_window,
     };
+    let mut native = native_options();
+    if args.maximized {
+        native.viewport = native.viewport.with_maximized(true);
+    }
     eframe::run_native(
         "jetty",
-        native_options(),
+        native,
         Box::new(move |cc| Ok(Box::new(ClientApp::new(cc, options)?))),
     )
     .map_err(|e| anyhow!("window: {e}"))?;
@@ -319,6 +326,12 @@ mod tests {
             assert!(parse(&["--grid", bad]).is_err(), "{bad}");
         }
         assert!(parse(&["--grid"]).is_err());
+    }
+
+    #[test]
+    fn parses_maximized() {
+        assert!(parse(&["--maximized"]).unwrap().maximized);
+        assert!(!parse(&[]).unwrap().maximized);
     }
 
     #[test]
