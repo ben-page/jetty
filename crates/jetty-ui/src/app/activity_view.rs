@@ -74,7 +74,7 @@ struct Cached<T> {
 /// it is over 80% full or when its [`TextOptions`] change (epaint
 /// `Fonts::begin_pass`).
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct AtlasState {
+pub(super) struct AtlasState {
     /// `font_atlas_fill_ratio`: it only grows until the atlas is cleared.
     fill_ratio: f32,
     /// The options egui builds the atlas with (the style's, with the
@@ -84,7 +84,7 @@ struct AtlasState {
 
 impl AtlasState {
     /// The atlas `ui`'s context draws with now.
-    fn of(ui: &Ui) -> Self {
+    pub(super) fn of(ui: &Ui) -> Self {
         let mut text_options = ui.visuals().text_options;
         text_options.max_texture_side = ui.input(|i| i.max_texture_side);
         Self {
@@ -100,7 +100,7 @@ impl AtlasState {
 /// seen yet): the fill ratio fell, or the text options changed. (Fonts are
 /// also rebuilt by `set_fonts`, `add_font` or a new rasterizer, which Jetty
 /// never calls; a rebuilt atlas starts empty, so its ratio falls too.)
-fn atlas_was_reset(before: Option<AtlasState>, now: AtlasState) -> bool {
+pub(super) fn atlas_was_reset(before: Option<AtlasState>, now: AtlasState) -> bool {
     before.is_some_and(|b| now.fill_ratio < b.fill_ratio || now.text_options != b.text_options)
 }
 

@@ -19,6 +19,7 @@
 pub mod activity;
 pub mod app;
 pub mod conn;
+pub mod consent;
 pub mod context;
 pub mod help;
 mod icon;

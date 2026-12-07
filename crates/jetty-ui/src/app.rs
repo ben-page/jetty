@@ -266,6 +266,8 @@ enum Dialog {
         /// The text being edited.
         text: String,
     },
+    /// Asks before Jetty adds hooks to an agent's global settings.
+    Consent(dialogs::ConsentDialog),
 }
 
 /// What the renderer must pick up the next time it is locked.
@@ -496,6 +498,8 @@ pub struct ClientApp {
     copy_targets: VecDeque<CopyTarget>,
 
     dialog: Option<Dialog>,
+    /// Consent requests that arrived while a dialog was open.
+    consent_queue: crate::consent::ConsentQueue,
     notice: Option<(String, Instant)>,
     quitting: bool,
     detached: bool,
@@ -606,6 +610,7 @@ impl ClientApp {
             pending_paste: None,
             copy_targets: VecDeque::new(),
             dialog: None,
+            consent_queue: crate::consent::ConsentQueue::default(),
             notice: None,
             quitting: false,
             detached: false,
@@ -821,6 +826,12 @@ impl eframe::App for ClientApp {
 
     fn on_exit(&mut self) {
         self.flush_launches();
+        if let Some(Dialog::Consent(c)) = &self.dialog
+            && self.conn_state() == Some(ConnState::Ready)
+        {
+            // Closing the window means Not now.
+            self.send(crate::consent::close_reply(&c.view.adapter));
+        }
         if !std::mem::replace(&mut self.detached, true) {
             self.send(ClientMsg::Detach);
         }

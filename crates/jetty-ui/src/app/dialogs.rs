@@ -3,11 +3,15 @@
 //! carrying out its choice; building the Quit and End Everything
 //! confirmation and the re-run dialog for Reopen.
 
-use egui::{Id, Key, Modal};
+use std::sync::Arc;
+
+use egui::{Color32, FontId, Galley, Id, Key, Modal, Ui};
 use jetty_config::Action;
 use jetty_protocol::{ClientMsg, LaunchSpec, SessionId, SessionView};
 
+use super::activity_view::{AtlasState, atlas_was_reset};
 use super::{ClientApp, Confirmed, Dialog, help};
+use crate::consent::{self, ConsentPick};
 use crate::menus::{cut_name, session_label};
 use crate::palette::{self, PaletteOutcome, PaletteTarget};
 use crate::workspaces::rename_message;
@@ -36,23 +40,36 @@ impl ClientApp {
         }
     }
 
+    /// Shows the open command palette and carries out its outcome.
+    fn show_palette(&mut self) {
+        let Some(Dialog::Palette(p)) = &mut self.dialog else {
+            return;
+        };
+        let chord = self
+            .bindings
+            .iter()
+            .find(|(_, a)| *a == Action::CommandPalette)
+            .map(|(c, _)| c);
+        match palette::show(&self.ctx, p, chord) {
+            PaletteOutcome::Open => {}
+            PaletteOutcome::Close => self.dialog = None,
+            PaletteOutcome::Run(target) => {
+                // Closed first, so a target that opens a dialog shows it.
+                self.dialog = None;
+                self.run_palette_target(&target);
+            }
+        }
+    }
+
     /// Shows the open dialog, if any.
     pub(super) fn dialogs(&mut self) {
-        if let Some(Dialog::Palette(p)) = &mut self.dialog {
-            let chord = self
-                .bindings
-                .iter()
-                .find(|(_, a)| *a == Action::CommandPalette)
-                .map(|(c, _)| c);
-            match palette::show(&self.ctx, p, chord) {
-                PaletteOutcome::Open => {}
-                PaletteOutcome::Close => self.dialog = None,
-                PaletteOutcome::Run(target) => {
-                    // Closed first, so a target that opens a dialog shows it.
-                    self.dialog = None;
-                    self.run_palette_target(&target);
-                }
-            }
+        if self.dialog.is_none()
+            && let Some(v) = self.consent_queue.pop()
+        {
+            self.dialog = Some(Dialog::Consent(ConsentDialog::new(v)));
+        }
+        if matches!(self.dialog, Some(Dialog::Palette(_))) {
+            self.show_palette();
             return;
         }
         let Some(dialog) = &mut self.dialog else {
@@ -85,6 +102,11 @@ impl ClientApp {
             Dialog::Palette(_) => {}
             Dialog::Shortcuts(rows) => close = help::show_shortcuts(ui, rows),
             Dialog::About => close = help::show_about(ui),
+            Dialog::Consent(c) => {
+                let p = show_consent(ui, c);
+                send.extend(consent::reply(&c.view.adapter, p));
+                close = p != ConsentPick::Open;
+            }
             Dialog::Rerun {
                 session,
                 command,
@@ -164,6 +186,109 @@ fn rename_dialog(
         }
     });
     name
+}
+
+/// The consent dialog: a request, its fixed text, and its addition laid out
+/// once (so the up to 16 KiB text is not copied or laid out every frame).
+pub(super) struct ConsentDialog {
+    /// The request.
+    pub(super) view: jetty_protocol::ConsentView,
+    heading: String,
+    intro: String,
+    laid_out: Option<LaidOut>,
+}
+
+/// What a galley depends on besides the atlas.
+#[derive(PartialEq)]
+struct LayoutKey {
+    wrap_width: f32,
+    ppp: f32,
+    font: FontId,
+    color: Color32,
+}
+
+/// The addition's galley and what it was laid out for.
+struct LaidOut {
+    key: LayoutKey,
+    atlas: AtlasState,
+    galley: Arc<Galley>,
+}
+
+impl ConsentDialog {
+    pub(super) fn new(view: jetty_protocol::ConsentView) -> Self {
+        Self {
+            heading: consent::heading(&view),
+            intro: consent::intro(&view),
+            view,
+            laid_out: None,
+        }
+    }
+
+    /// The addition's galley for `ui`'s width, scale, font and color: the
+    /// cached one unless one of those changed or egui rebuilt its atlas.
+    fn galley(&mut self, ui: &Ui) -> Arc<Galley> {
+        let key = LayoutKey {
+            font: egui::TextStyle::Monospace.resolve(ui.style()),
+            wrap_width: ui.available_width(),
+            ppp: ui.pixels_per_point(),
+            color: ui.visuals().text_color(),
+        };
+        if let Some(l) = &self.laid_out
+            && l.key == key
+            && !atlas_was_reset(Some(l.atlas), AtlasState::of(ui))
+        {
+            return Arc::clone(&l.galley);
+        }
+        let galley = ui.painter().layout(
+            self.view.addition.clone(),
+            key.font.clone(),
+            key.color,
+            key.wrap_width,
+        );
+        // Read after the layout: a later fall of the fill ratio means a rebuild.
+        self.laid_out = Some(LaidOut {
+            key,
+            atlas: AtlasState::of(ui),
+            galley: Arc::clone(&galley),
+        });
+        galley
+    }
+}
+
+/// Draws the consent dialog: the exact path and addition (monospace,
+/// selectable, scrolling), then Add, Not now and Never.
+fn show_consent(ui: &mut Ui, c: &mut ConsentDialog) -> ConsentPick {
+    ui.set_width(RERUN_WIDTH.min(ui.ctx().content_rect().width() * 0.9));
+    ui.heading(c.heading.as_str());
+    ui.add_space(6.0);
+    ui.add(egui::Label::new(c.intro.as_str()).wrap());
+    ui.add_space(6.0);
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        egui::ScrollArea::vertical()
+            .max_height(RERUN_HEIGHT)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                let galley = c.galley(ui);
+                ui.add(egui::Label::new(galley).selectable(true));
+            });
+    });
+    ui.add_space(6.0);
+    ui.add(egui::Label::new(consent::outro()).wrap());
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        let mut button = None;
+        for (label, p) in [
+            ("Add", ConsentPick::Add),
+            ("Not now", ConsentPick::NotNow),
+            ("Never", ConsentPick::Never),
+        ] {
+            if ui.button(label).clicked() {
+                button = Some(p);
+            }
+        }
+        consent::pick(button, ui.input(|i| i.key_pressed(Key::Escape)))
+    })
+    .inner
 }
 
 /// What the user did in the re-run dialog this frame.

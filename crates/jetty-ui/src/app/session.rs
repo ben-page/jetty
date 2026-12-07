@@ -153,7 +153,21 @@ impl ClientApp {
             msg @ (ServerMsg::Activity { term, .. } | ServerMsg::ActivityOutput { term, .. }) => {
                 self.activity_message(term, &msg);
             }
+            ServerMsg::ConsentRequest(v) => self.consent_request(v),
             _ => {}
+        }
+    }
+
+    /// Shows a consent request now, or queues it behind the open dialog (a
+    /// request for the adapter already being asked about is dropped).
+    fn consent_request(&mut self, v: jetty_protocol::ConsentView) {
+        match &self.dialog {
+            None => {
+                let c = super::dialogs::ConsentDialog::new(v);
+                self.dialog = Some(super::Dialog::Consent(c));
+            }
+            Some(super::Dialog::Consent(c)) if c.view.adapter == v.adapter => {}
+            Some(_) => self.consent_queue.push(v),
         }
     }
 
