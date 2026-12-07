@@ -86,12 +86,69 @@ impl FakeMap {
     }
 }
 
+/// Holds a [`FakeContext`]'s answers for terminals while closed, so a test
+/// can have the router handle its own messages before a terminal's first
+/// context. Open by default.
+#[derive(Clone)]
+pub struct FakeGate(Arc<Mutex<GateState>>);
+
+struct GateState {
+    open: bool,
+    held: Vec<(ContextKey, TerminalContext)>,
+    sink: Option<Arc<dyn ContextSink>>,
+}
+
+impl FakeGate {
+    fn new() -> Self {
+        Self(Arc::new(Mutex::new(GateState {
+            open: true,
+            held: Vec::new(),
+            sink: None,
+        })))
+    }
+
+    /// Holds answers for terminals from now on.
+    pub fn close(&self) {
+        self.0.lock().expect("fake gate").open = false;
+    }
+
+    /// Sends every held answer, in order, and stops holding.
+    pub fn release(&self) {
+        let (held, sink) = {
+            let mut g = self.0.lock().expect("fake gate");
+            g.open = true;
+            (std::mem::take(&mut g.held), g.sink.clone())
+        };
+        if let Some(sink) = sink {
+            for (key, ctx) in held {
+                sink.context(key, ctx);
+            }
+        }
+    }
+
+    /// Sends a terminal's answer now, or holds it while closed.
+    fn answer(&self, key: ContextKey, ctx: TerminalContext) {
+        let sink = {
+            let mut g = self.0.lock().expect("fake gate");
+            if !g.open {
+                g.held.push((key, ctx));
+                return;
+            }
+            g.sink.clone()
+        };
+        if let Some(sink) = sink {
+            sink.context(key, ctx);
+        }
+    }
+}
+
 /// A [`ContextSpawner`] whose service answers `locate` at once, through the
 /// sink, with the context mapped to the folder (the default when unmapped),
 /// and answers `refresh` likewise for the terminal's last located folder.
 pub struct FakeContext {
     map: FakeMap,
     log: FakeLog,
+    gate: FakeGate,
     /// Whether `locate` for a `Probe` key is answered (default `true`).
     pub answer_probes: bool,
 }
@@ -103,6 +160,7 @@ impl FakeContext {
         let fake = Self {
             map: FakeMap(Arc::new(Mutex::new(map))),
             log: log.clone(),
+            gate: FakeGate::new(),
             answer_probes: true,
         };
         (fake, log)
@@ -112,6 +170,11 @@ impl FakeContext {
     pub fn map(&self) -> FakeMap {
         self.map.clone()
     }
+
+    /// The gate for answers about terminals (open until closed).
+    pub fn gate(&self) -> FakeGate {
+        self.gate.clone()
+    }
 }
 
 impl ContextSpawner for FakeContext {
@@ -119,11 +182,14 @@ impl ContextSpawner for FakeContext {
         let Self {
             map,
             log,
+            gate,
             answer_probes,
         } = *self;
+        gate.0.lock().expect("fake gate").sink = Some(Arc::clone(&sink));
         Box::new(FakeService {
             map,
             log,
+            gate,
             answer_probes,
             sink,
             located: Mutex::new(HashMap::new()),
@@ -134,6 +200,7 @@ impl ContextSpawner for FakeContext {
 struct FakeService {
     map: FakeMap,
     log: FakeLog,
+    gate: FakeGate,
     answer_probes: bool,
     sink: Arc<dyn ContextSink>,
     /// Each terminal's last located folder.
@@ -151,9 +218,12 @@ impl ContextService for FakeService {
                     .expect("fake located")
                     .insert(t, cwd.clone());
             }
-            ContextKey::Probe(_) => {}
+            ContextKey::Probe(_) => {
+                self.sink.context(key, self.map.get(&cwd));
+                return;
+            }
         }
-        self.sink.context(key, self.map.get(&cwd));
+        self.gate.answer(key, self.map.get(&cwd));
     }
 
     fn refresh(&self, terminal: TerminalId) {
@@ -165,8 +235,8 @@ impl ContextService for FakeService {
             .get(&terminal)
             .cloned();
         if let Some(cwd) = cwd {
-            self.sink
-                .context(ContextKey::Terminal(terminal), self.map.get(&cwd));
+            self.gate
+                .answer(ContextKey::Terminal(terminal), self.map.get(&cwd));
         }
     }
 

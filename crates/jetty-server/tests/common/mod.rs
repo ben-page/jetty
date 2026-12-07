@@ -28,7 +28,7 @@ use jetty_server::{NoContext, QueueBudget, ServerConfig, ServerError, run_with_s
 use tempfile::TempDir;
 
 #[allow(unused_imports)] // only some test binaries use the fake
-pub use context::{Call, FakeContext, FakeLog, FakeMap};
+pub use context::{Call, FakeContext, FakeGate, FakeLog, FakeMap};
 
 /// Upper bound for any wait. Generous so loaded machines don't flake.
 pub const LIVENESS: Duration = Duration::from_secs(20);

@@ -84,15 +84,18 @@ fn follows(dest: WorkspaceDest) -> bool {
 }
 
 impl Router {
-    /// Window `w`'s workspace preferences, as its client resolved them. With
-    /// auto workspace per repo on, its workspace may adopt its repo now (the
-    /// prefs may arrive after the first context).
+    /// Window `w`'s workspace preferences, as its client resolved them. When
+    /// auto workspace per repo turns on, its workspace may adopt its repo now
+    /// (the prefs may arrive after the first context). Prefs sent again with
+    /// it still on adopt nothing: adoption is for the first terminal's first
+    /// context, not a repo it entered later.
     pub(super) fn set_prefs(&mut self, w: WindowId, p: ClientPrefs) {
         let Some(c) = self.clients.get_mut(&w) else {
             return;
         };
+        let was_on = c.prefs.auto_workspace_per_repo;
         c.prefs = p;
-        if c.prefs.auto_workspace_per_repo {
+        if !was_on && c.prefs.auto_workspace_per_repo {
             let ws = c.workspace;
             self.maybe_adopt(ws);
         }
@@ -177,8 +180,8 @@ impl Router {
     /// Creates pending tab `p` in the workspace of `ctx`'s repo (created
     /// when missing), else in the workspace its window showed (if that
     /// workspace is gone, the tab is dropped). The new terminal starts with
-    /// `ctx`. Then, if its window is still attached, the tab is delivered
-    /// there (D6, following in switcher mode).
+    /// `ctx`. A tab placed by its repo is then delivered to its window, if
+    /// still attached (D6, following in switcher mode).
     pub(super) fn place_tab(&mut self, p: PendingTab, ctx: Option<TerminalContext>) {
         if let PendingWhat::Reopen { session, .. } = &p.what
             && !self
@@ -191,6 +194,7 @@ impl Router {
             return;
         }
         let git = ctx.as_ref().and_then(|c| c.git.as_ref());
+        let by_repo = git.is_some();
         let dest = match git {
             Some(g) => self
                 .model
@@ -216,7 +220,10 @@ impl Router {
             self.model.set_context(t, ctx);
         }
         self.apply(fx);
-        if self.clients.contains_key(&p.window) {
+        // Only a tab placed by its repo is followed. One that fell back to
+        // the workspace it was asked from stays there: if the window left
+        // that workspace meanwhile, it is not pulled back (D7: no jumps).
+        if by_repo && self.clients.contains_key(&p.window) {
             self.deliver(p.window, dest, true);
         }
     }

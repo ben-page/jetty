@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use common::{
-    Call, ClientOptions, FakeContext, FakeLog, FakeMap, LIVENESS, TestClient, TestServer,
+    Call, ClientOptions, FakeContext, FakeGate, FakeLog, FakeMap, LIVENESS, TestClient, TestServer,
     active_terms, canonical_tempdir, leaves,
 };
 use jetty_core::{Branch, ContextKey, GitContext, RepoId, TerminalContext};
@@ -53,6 +53,7 @@ struct Rig {
     server: TestServer,
     log: FakeLog,
     map: FakeMap,
+    gate: FakeGate,
     a: String,
     b: String,
     c: String,
@@ -60,6 +61,12 @@ struct Rig {
 }
 
 fn rig(answer_probes: bool) -> Rig {
+    rig_with(answer_probes, false)
+}
+
+/// Like [`rig`]; with `hold`, answers about terminals wait until the test
+/// opens the gate.
+fn rig_with(answer_probes: bool, hold: bool) -> Rig {
     let (da, a) = canonical_tempdir();
     let (db, b) = canonical_tempdir();
     let (dc, c) = canonical_tempdir();
@@ -69,11 +76,16 @@ fn rig(answer_probes: bool) -> Rig {
     ]));
     fake.answer_probes = answer_probes;
     let map = fake.map();
+    let gate = fake.gate();
+    if hold {
+        gate.close();
+    }
     let server = TestServer::start_with_config(move |cfg| cfg.context = Box::new(fake));
     Rig {
         server,
         log,
         map,
+        gate,
         a,
         b,
         c,
@@ -169,17 +181,28 @@ fn sync(c: &mut TestClient, t: u64, tag: &str) {
 
 #[test]
 fn first_window_adopts_its_repo() {
-    let rig = rig(true);
-    let (mut c, _t, view) = adopted_window(&rig, WindowModeView::Window);
-    assert_eq!(view.name, "a");
-    assert_eq!(view.repo, Some(repo_id(&rig.a)));
-    // The list clients show carries the adoption too.
+    // The prefs are handled before the first context: adoption comes with
+    // that context.
+    let rig = rig_with(true, true);
+    let (mut c, t) = connect_in(&rig.server, &rig.a);
+    set_prefs(&c, WindowModeView::Window, true);
+    sync(&mut c, t, "prefs");
+    let before = c.workspace.clone().expect("view");
+    assert_eq!(before.repo, None);
+    assert_eq!(repo_of(&before, t), None, "no context yet");
+
+    rig.gate.release();
     let a_repo = repo_id(&rig.a);
+    let view = c.wait_workspace(|w| w.repo.as_deref() == Some(a_repo.as_str()));
+    assert_eq!(view.id, before.id);
+    assert_eq!(view.name, "a");
+    // The list clients show carries the adoption too.
     wait_entry(&mut c, view.id, |s| {
         s.name == "a" && s.repo.as_deref() == Some(a_repo.as_str())
     });
 }
 
+/// The prefs are handled after the first context: adoption comes with them.
 #[test]
 fn first_window_adopts_its_repo_when_prefs_arrive_late() {
     let rig = rig(true);
@@ -195,6 +218,27 @@ fn first_window_adopts_its_repo_when_prefs_arrive_late() {
     wait_entry(&mut c, view.id, |s| {
         s.name == "a" && s.repo.as_deref() == Some(a_repo.as_str())
     });
+}
+
+#[test]
+fn prefs_sent_again_adopt_nothing_after_a_cd() {
+    // The first context is outside any repo, so nothing is adopted; a later
+    // `cd` into `b` must not be adopted when the prefs change.
+    let rig = rig(true);
+    let (mut c, t) = connect_in(&rig.server, &rig.c);
+    set_prefs(&c, WindowModeView::Window, true);
+    let b_repo = repo_id(&rig.b);
+    c.type_str(t, &osc7(&rig.b));
+    let before = c.wait_workspace(|w| repo_of(w, t).as_deref() == Some(b_repo.as_str()));
+    assert_eq!(before.repo, None);
+
+    set_prefs(&c, WindowModeView::Switcher, true);
+    sync(&mut c, t, "resent");
+    c.drain_quiet(QUIET);
+    let view = c.workspace.clone().expect("view");
+    assert_eq!(view.repo, None, "adopted after a cd");
+    assert_eq!(view.name, before.name);
+    assert_eq!(entry(&c, view.id).and_then(|s| s.repo), None);
 }
 
 #[test]
@@ -294,6 +338,8 @@ fn new_tab_outside_any_repo_stays_in_the_current_workspace() {
     assert!(c.opened.is_empty() && c.notices.is_empty());
 }
 
+/// The upper bound does not catch a missing placement deadline in the
+/// router's wake time: the 500 ms busy poll also wakes it within the bound.
 #[test]
 fn placement_falls_back_after_the_wait() {
     let rig = rig(false);
@@ -316,6 +362,29 @@ fn placement_falls_back_after_the_wait() {
         .any(|call| matches!(call, Call::Locate(ContextKey::Probe(_), p) if *p == rig.b));
     assert!(probed, "no probe for the folder: {:?}", rig.log.calls());
     assert!(c.opened.is_empty(), "no OpenWindow: {:?}", c.opened);
+}
+
+#[test]
+fn fallback_placement_does_not_pull_the_window_back() {
+    // The window shows another workspace when the wait ends: the tab goes
+    // to the workspace it was asked from, and the window stays where it is.
+    let rig = rig(false);
+    let (mut c, _t, view) = adopted_window(&rig, WindowModeView::Switcher);
+    launch_tab_in(&c, &rig.b);
+    c.send(&ClientMsg::SwitchWorkspace {
+        to: AttachTo::NewWorkspace { cwd_from: None },
+        launch: None,
+    });
+    let other = c.wait_workspace(|w| w.id != view.id && !w.tabs.is_empty());
+    // A pull back would be queued with the list that names the placed tab.
+    wait_entry(&mut c, view.id, |s| !s.shown && s.tabs == 2);
+    c.drain_quiet(QUIET);
+    assert_eq!(
+        c.workspace.as_ref().map(|w| w.id),
+        Some(other.id),
+        "pulled back"
+    );
+    assert!(c.opened.is_empty() && c.notices.is_empty());
 }
 
 #[test]
