@@ -21,6 +21,7 @@ pub fn shortcut_rows(
     bindings: &[(Chord, Action)],
     profiles: &[Profile],
     profile_bindings: &[(Chord, usize)],
+    alt_tap: bool,
 ) -> Vec<(String, String)> {
     let mut rows: Vec<(String, String)> = Action::ALL
         .iter()
@@ -35,11 +36,10 @@ pub fn shortcut_rows(
         }
     }
     // The chord that enters menu mode is the "Menu Mode" row above; the Alt
-    // tap is a setting this list cannot see, so the row says so.
-    rows.push((
-        "Menu mode".to_owned(),
-        "Tap Alt (unless turned off in settings)".to_owned(),
-    ));
+    // tap is the `[menus] alt_tap` setting.
+    if alt_tap {
+        rows.push(("Menu mode (Alt tap)".to_owned(), "Tap Alt".to_owned()));
+    }
     rows.push((
         "Resize mode".to_owned(),
         "Arrows move the pane's edge, Shift+Arrows move it further, Enter or Esc finishes"
@@ -76,7 +76,7 @@ mod tests {
         htop.name = "Htop".to_owned();
         let profiles = [Profile::default(), htop];
         let pb = [(parse_chord("ctrl+alt+h").unwrap(), 1)];
-        let rows = shortcut_rows(&bound, &profiles, &pb);
+        let rows = shortcut_rows(&bound, &profiles, &pb, true);
         let find = |what: &str| {
             rows.iter()
                 .find(|(w, _)| w == what)
@@ -87,8 +87,16 @@ mod tests {
         assert_eq!(find("New Tab: Htop"), Some("Ctrl+Alt+H"));
         assert_eq!(find("New Tab: "), None, "profile 0 has no shortcut");
         assert_eq!(find("Menu Mode"), Some("Ctrl+Shift+Space"));
-        assert!(find("Menu mode").is_some_and(|k| k.contains("Alt")));
+        assert_eq!(find("Menu mode (Alt tap)"), Some("Tap Alt"));
         assert!(find("Resize mode").is_some());
+    }
+
+    #[test]
+    fn alt_tap_row_is_absent_when_the_tap_is_off() {
+        let bound = bindings(&KeyOverrides::default()).unwrap();
+        let rows = shortcut_rows(&bound, &[], &[], false);
+        assert!(rows.iter().all(|(w, _)| !w.contains("Alt tap")));
+        assert!(rows.iter().any(|(w, _)| w == "Menu Mode"));
     }
 
     #[test]

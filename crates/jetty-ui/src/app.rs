@@ -20,8 +20,9 @@
 //! Submodules: `session` (connection lifecycle and server messages),
 //! `keys` (keyboard routing, shortcut actions), `menu_mode` (the menu bar
 //! from the keyboard), `commands` (menu and palette
-//! commands), `dialogs` (the modal dialogs), `view_settings` (font size and
-//! tab style), `pointer` (mouse, wheel, separator drags), `view` (chrome and
+//! commands), `dialogs` (the modal dialogs), `help` (the Help menu's dialogs), `persist`
+//! (saving settings), `view_settings` (font size, tab style, tab position, saving the font
+//! size), `pointer` (mouse, wheel, separator drags), `view` (chrome and
 //! panes), `scratch` (the drop-down scratch terminal), `windows` (opening
 //! windows, dragging tabs between them).
 

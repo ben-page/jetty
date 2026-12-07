@@ -45,7 +45,7 @@ impl ClientApp {
                 self.send(ClientMsg::Detach);
                 self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
-            // Always asks: it sits next to Close Window in the File menu and
+            // Always asks: it sits next to Close Window in the Tab menu and
             // ends detached workspaces too.
             Command::QuitAll => self.dialog = Some(quit_all_dialog()),
             Command::OpenPalette => self.open_palette(),

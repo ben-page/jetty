@@ -1,6 +1,6 @@
 //! Profiles in the UI: resolving a configured [`Profile`] into the
 //! [`LaunchSpec`] the server runs, the labels the tab bar's profile list and
-//! the File menu show, and the command palette's "New Tab: <name>" entries.
+//! the Tab menu show, and the command palette's "New Tab: <name>" entries.
 
 use jetty_config::{Chord, Profile, ProfileCwd, profile_bindings};
 use jetty_protocol::{LaunchCwd, LaunchSpec, TerminalId};

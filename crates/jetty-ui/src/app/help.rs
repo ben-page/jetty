@@ -19,6 +19,7 @@ impl ClientApp {
             &self.bindings,
             &self.settings.profiles,
             &self.profiles.bindings,
+            self.settings.menus.alt_tap,
         );
         self.dialog = Some(Dialog::Shortcuts(rows));
     }

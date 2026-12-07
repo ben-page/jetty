@@ -4,7 +4,7 @@
 //! (`conn`), key and paste encoding (`input`), shortcut matching
 //! (`shortcuts`), input routing (`input_router`), the selection model
 //! (`selection`), the client's copy of each terminal's screen (`term_view`),
-//! tab rows (`tabs::tab_rows`), split separators (`panes`), the window icon
+//! tab rows (`tabs::tab_rows_into`), split separators (`panes`), the window icon
 //! (`icon`), the scratch terminal's geometry and keyboard target (`scratch`),
 //! and dragging tabs between windows (`tab_drag`), and profiles resolved into launches (`profiles`),
 //! the menu bar as data with its chord letters (`menu_tree`), and menu mode's

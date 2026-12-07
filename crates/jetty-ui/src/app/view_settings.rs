@@ -1,5 +1,6 @@
-//! View-menu settings: the font size (zoom), the tab style and the tab position, applied at
-//! once and queued for the config file (see `persist`).
+//! View-menu settings: the font size (zoom, per window and never saved on its own), the tab
+//! style and the tab position, applied at once; the tab settings and Save Font Size as Default
+//! are queued for the config file (see `persist`).
 
 use jetty_config::{SettingChange, TabPosition, TabStyle};
 

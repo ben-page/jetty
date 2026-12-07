@@ -228,8 +228,8 @@ pub enum CursorStyle {
 
 impl CursorStyle {
     /// The value as written in the config file.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
+    #[cfg(test)]
+    fn as_str(self) -> &'static str {
         match self {
             Self::Block => "block",
             Self::Beam => "beam",

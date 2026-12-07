@@ -110,7 +110,7 @@ Control characters other than newline and tab are removed from the command befor
 ## Profiles
 
 A profile is a named way to start a terminal: a command, a folder, extra environment, an icon, a shortcut. Profiles
-appear in the new-tab dropdown, the File menu and the command palette. New windows start the default profile.
+appear in the new-tab dropdown, Tab › New Tab with Profile and the command palette. New windows start the default profile.
 
 Jetty has two built-in profiles:
 

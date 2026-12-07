@@ -343,7 +343,8 @@ impl Atlas {
     /// Switches the fallback families (tried in order for text the primary family cannot
     /// draw): a different list drops cached glyphs and bumps the epoch; the same list changes
     /// nothing. Families that are not installed are skipped, with a warning naming each.
-    pub fn set_fallbacks(&mut self, families: &[String]) {
+    #[cfg(test)]
+    fn set_fallbacks(&mut self, families: &[String]) {
         if self.fallbacks != families {
             self.fallbacks = families.to_vec();
             self.resolve_fallbacks();

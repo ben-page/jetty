@@ -675,13 +675,20 @@ mod until_stable_tests {
         assert_eq!(calls, MAX_REBUILD_PASSES as u64);
     }
 
-    /// "Over" compositing of premultiplied alpha.
+}
+
+#[cfg(test)]
+mod clear_color_tests {
+    use super::*;
+
+    /// "Over" compositing of premultiplied alpha (assumes the pipeline's
+    /// `PREMULTIPLIED_ALPHA_BLENDING` blend state).
     fn over(under: f32, over: f32) -> f32 {
         over + under * (1.0 - over)
     }
 
     #[test]
-    fn opacity_premultiplies_the_clear() {
+    fn clear_is_opaque_at_full_opacity_and_empty_below() {
         let bg = jetty_config::Rgb(0x18, 0x40, 0xfe);
         // Full opacity: byte-for-byte the old opaque clear.
         assert_eq!(clear_color(bg, 1.0), [0x18, 0x40, 0xfe, 255]);
