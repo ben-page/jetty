@@ -376,6 +376,74 @@ fn alt_tap_detects_only_a_lone_tap() {
 }
 
 #[test]
+fn held_letters_and_enter_do_not_repeat_but_arrows_do() {
+    let b = bindings();
+    let inp = input(&b, true, false);
+    let repeat = |key| Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed: true,
+        repeat: true,
+        modifiers: none(),
+    };
+    let mut n = nav(MenuBarMode::Bar);
+    assert_eq!(
+        menu_event(&mut n, &inp, &key_ev(Key::N, true, none())),
+        Some(MenuKey::Consumed)
+    );
+    assert_eq!(n.mode, opened(&[3]));
+    // The repeat of the N that opened Window must not pick New Window (n).
+    assert_eq!(
+        menu_event(&mut n, &inp, &repeat(Key::N)),
+        Some(MenuKey::Consumed)
+    );
+    assert_eq!(n.mode, opened(&[3]));
+    // Arrows repeat; Enter and Esc do not.
+    assert_eq!(
+        menu_event(&mut n, &inp, &repeat(Key::ArrowDown)),
+        Some(MenuKey::Consumed)
+    );
+    assert_eq!(n.highlight, Some(0));
+    assert_eq!(
+        menu_event(&mut n, &inp, &repeat(Key::Enter)),
+        Some(MenuKey::Consumed)
+    );
+    assert_eq!(
+        menu_event(&mut n, &inp, &repeat(Key::Escape)),
+        Some(MenuKey::Consumed)
+    );
+    assert_eq!((n.mode.clone(), n.highlight), (opened(&[3]), Some(0)));
+}
+
+#[test]
+fn alt_with_another_modifier_is_not_a_tap() {
+    // Ctrl or Shift held before Alt: the press shows it.
+    for other in [Modifiers::CTRL, Modifiers::SHIFT, Modifiers::COMMAND] {
+        let mut t = AltTap::default();
+        t.feed(&key_ev(Key::AltLeft, true, other));
+        assert!(
+            !t.feed(&key_ev(Key::AltLeft, false, other | Modifiers::ALT)),
+            "{other:?}"
+        );
+    }
+    // Pressed during the tap: a modifier change shows it, even with no
+    // key event (the Shift key's own event would disarm anyway).
+    let mut t = AltTap::default();
+    t.feed(&alt_down());
+    t.feed(&Event::ModifiersChanged(Modifiers::ALT | Modifiers::SHIFT));
+    t.feed(&Event::ModifiersChanged(Modifiers::ALT));
+    assert!(!t.feed(&alt_up()));
+    // Seen only on the release.
+    let mut t = AltTap::default();
+    t.feed(&alt_down());
+    assert!(!t.feed(&key_ev(
+        Key::AltLeft,
+        false,
+        Modifiers::ALT | Modifiers::CTRL
+    )));
+}
+
+#[test]
 fn altgr_is_not_a_tap() {
     // AltGr sends the right Alt key code, but never the Alt modifier.
     let mut t = AltTap::default();

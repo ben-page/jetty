@@ -5,7 +5,7 @@
 use egui::Event;
 
 use super::ClientApp;
-use crate::menu_keys::{MenuInput, MenuKey, MenuNav, menu_event};
+use crate::menu_keys::{MenuBarMode, MenuInput, MenuKey, MenuNav, menu_event};
 use crate::menu_tree::TOP_MENUS;
 use crate::menus::{Command, MenuContext, menu_popup_id, path_entries};
 
@@ -20,7 +20,7 @@ impl ClientApp {
             let cx = self.menu_context();
             let open = |path: &[usize]| path_entries(path, &cx);
             let depth = match &nav.mode {
-                crate::menu_keys::MenuBarMode::Open(path) => path.len(),
+                MenuBarMode::Open(path) => path.len(),
                 _ => 0,
             };
             let ctx = &self.ctx;
@@ -53,14 +53,13 @@ impl ClientApp {
     /// window has lost focus; forgets an Alt press either way.
     pub(super) fn end_stale_menu_mode(&mut self) {
         let focused = self.ctx.input(|i| i.focused);
-        if self.dialog.is_some() || !focused {
-            self.menu.leave();
-            self.menu.reset_tap();
-        }
+        end_if_stale(&mut self.menu, self.dialog.is_some(), focused);
     }
 
-    /// The `menu_mode` shortcut while the mode is off (while it is on,
-    /// [`menu_event`] takes the chord and leaves).
+    /// Runs the `menu_mode` action: enters menu mode when it is off, leaves
+    /// it when it is on. In practice it only enters: while the mode is on,
+    /// [`menu_event`] takes the chord first, and an open dialog (the
+    /// palette) has already ended it.
     pub(super) fn toggle_menu_mode(&mut self) {
         if self.menu.is_on() {
             self.menu.leave();
@@ -89,6 +88,15 @@ impl ClientApp {
     }
 }
 
+/// Ends menu mode and forgets an Alt press when a dialog is open or the
+/// window is not focused.
+pub(super) fn end_if_stale(nav: &mut MenuNav, dialog_open: bool, focused: bool) {
+    if dialog_open || !focused {
+        nav.leave();
+        nav.reset_tap();
+    }
+}
+
 /// Routes `events` through menu mode: the commands picked, and how many
 /// events menu mode consumed (none of those reach a terminal).
 pub(super) fn route_in_menu_mode(
@@ -114,7 +122,6 @@ pub(super) fn route_in_menu_mode(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::menu_keys::MenuBarMode;
     use crate::menu_tree::Entry;
     use egui::{Key, Modifiers, Pos2};
     use jetty_config::default_bindings;
@@ -188,6 +195,35 @@ mod tests {
         let mut nav = MenuNav::default();
         let events = [key(Key::X), text("x"), key(Key::Escape)];
         assert_eq!(route(&mut nav, &events), (Vec::new(), 0));
+    }
+
+    #[test]
+    fn a_dialog_or_lost_focus_ends_menu_mode_and_forgets_alt() {
+        let alt = |pressed, modifiers| Event::Key {
+            key: Key::AltLeft,
+            physical_key: Some(Key::AltLeft),
+            pressed,
+            repeat: false,
+            modifiers,
+        };
+        for (dialog_open, focused, stale) in [
+            (false, true, false),
+            (true, true, true),
+            (false, false, true),
+            (true, false, true),
+        ] {
+            let mut nav = bar();
+            end_if_stale(&mut nav, dialog_open, focused);
+            assert_eq!(nav.is_on(), !stale, "{dialog_open} {focused}");
+
+            // An Alt press before the dialog or the focus loss is forgotten:
+            // its release is not a tap.
+            let mut nav = MenuNav::default();
+            route(&mut nav, &[alt(true, Modifiers::NONE)]);
+            end_if_stale(&mut nav, dialog_open, focused);
+            route(&mut nav, &[alt(false, Modifiers::ALT)]);
+            assert_eq!(nav.is_on(), !stale, "{dialog_open} {focused}");
+        }
     }
 
     #[test]

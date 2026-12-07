@@ -53,8 +53,9 @@ pub enum MenuKey {
 }
 
 /// Detects a lone Alt tap: Alt pressed then released with no other key,
-/// pointer button or wheel event between, and with the Alt modifier seen
-/// at some point (`AltGr` sends the right Alt key code without it).
+/// pointer button or wheel event between, no Ctrl, Shift or Command held at
+/// any point, and with the Alt modifier seen at some point (`AltGr` sends
+/// the right Alt key code without it).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AltTap {
     /// Alt is down and nothing else has happened since.
@@ -82,19 +83,25 @@ impl AltTap {
                 if *pressed {
                     if !*repeat {
                         *self = Self {
-                            armed: true,
+                            armed: !other_modifier(*modifiers),
                             alt_seen: modifiers.alt,
                         };
                     }
                     false
                 } else {
-                    let tap = self.armed && (self.alt_seen || modifiers.alt);
+                    let tap = self.armed
+                        && (self.alt_seen || modifiers.alt)
+                        && !other_modifier(*modifiers);
                     self.reset();
                     tap
                 }
             }
             Event::ModifiersChanged(m) => {
-                self.alt_seen |= self.armed && m.alt;
+                if other_modifier(*m) {
+                    self.reset();
+                } else {
+                    self.alt_seen |= self.armed && m.alt;
+                }
                 false
             }
             Event::Key { .. }
@@ -118,6 +125,11 @@ impl AltTap {
     pub fn reset(&mut self) {
         *self = Self::default();
     }
+}
+
+/// Ctrl, Shift or Command held: Alt with it is part of a chord, not a tap.
+fn other_modifier(m: Modifiers) -> bool {
+    m.ctrl || m.shift || m.command || m.mac_cmd
 }
 
 /// With `alt_letters` on, Alt plus a top menu's letter opens that menu:
@@ -181,8 +193,8 @@ fn step(entries: &[Entry], from: Option<usize>, back: bool) -> Option<usize> {
 /// disabled entry is `Consumed`. Esc goes back one level (`Open([i])` →
 /// `Bar`, `Bar` → `Off` = `Left`). Up/Down move `highlight` and Enter
 /// activates it; Left/Right switch top menus, or close/open a submenu.
-/// Every other key is `Consumed`. The leader chord and the Alt tap are
-/// [`menu_event`]'s.
+/// Every other key is `Consumed`. The leader chord, the Alt tap and key
+/// repeats (only the arrows' act) are [`menu_event`]'s.
 ///
 /// `open_entries(path)` gives the entries of the level `path` opens.
 pub fn menu_key(
@@ -390,10 +402,16 @@ pub fn menu_event(nav: &mut MenuNav, input: &MenuInput<'_>, ev: &Event) -> Optio
         } => {
             let leader = crate::shortcuts::match_action(input.bindings, *key, *modifiers)
                 == Some(Action::MenuMode);
+            // A held key repeats: only the arrows act on repeats, so holding
+            // the letter that opened a menu never picks its entry.
+            let arrow = matches!(
+                key,
+                Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight
+            );
+            if *repeat && !arrow {
+                return Some(MenuKey::Consumed);
+            }
             let out = if leader {
-                if *repeat {
-                    return Some(MenuKey::Consumed);
-                }
                 nav.leave();
                 MenuKey::Left
             } else if let Some(i) = alt_letter(input, *key, *modifiers) {
