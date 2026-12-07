@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- **Starts after Plan B lands** (`docs/superpowers/plans/2026-12-06-v1-performance.md`): this plan's base is a `main` that contains Plan B's results. Task 0 checks this. Never base work on Plan B's unlanded branch.
+- **Runs alongside Plan B** (`docs/superpowers/plans/2026-12-06-v1-performance.md`), by the owner's decision of 2026-12-06. Plan B's script changes (its Tasks 1–3) are already on `main`, and its remaining tasks touch no file under `scripts/`. The one overlap is standards §3: Plan B's Task 12 names the hot-path benches there. Whichever plan lands second rebases and keeps both changes. Never base work on Plan B's unlanded branch.
 - **Agents never start a windowed script:** `scripts/bench-slice.sh`, `scripts/bench-idle-mem.sh`, `scripts/perf-latency.sh`, `scripts/profile-windowed.sh`, and `scripts/release-gate.sh` past its refusals. Tests run stubs only. An agent may run `scripts/release-gate.sh` only in the ways that are refused before anything is built or opened (Task 2 Step 6).
 - **What the gates measure and their thresholds don't change** (spec non-goals). Output lines may be added to a gate script or the probe only if a summary can't be parsed otherwise, and nothing they measure may change.
 - **`scripts/land.sh` and `scripts/check.sh` don't change** (spec, approach B rejected).
@@ -40,7 +40,7 @@
 
 ### Task 0: Pre-flight
 
-- [ ] **Step 1: Base.** `git log --oneline main` contains Plan B's results commit (its closing task). If it doesn't, stop: this plan waits for Plan B.
+- [ ] **Step 1: Base.** Confirm that Plan B's unlanded branch (`git diff --name-only main...plan/v1-performance`) changes nothing under `scripts/`, `docs/rules/` or `tools/jetty-latency-probe/`. If it does, record which files and rebase over them at Task 4.
 - [ ] **Step 2: Rebase** the worktree (`/home/ben-page/Solutions/jetty-release-gate`, branch `plan/release-gate`) onto `main` with rerere off (`git -c rerere.enabled=false rebase main`), then `scripts/check.sh` and name the counts.
 - [ ] **Step 3: Re-read what Plan B changed**, and record in the ledger the exact current lines that Task 2's summary parses (file:line for each):
   - `scripts/bench-slice.sh`: the per-case line containing `alacritty/jetty=` and the final `PASS:`/`FAIL:` line;
