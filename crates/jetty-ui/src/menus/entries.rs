@@ -7,7 +7,7 @@ use jetty_config::{Action, TabPosition, TabStyle};
 use jetty_protocol::{SplitDir, TabView};
 
 use super::{
-    ACTIVITY_PANEL, Command, MenuContext, WorkspaceChoice, chord_label, profile_chord_label,
+    Command, MenuContext, WorkspaceChoice, chord_label, panel_item_label, profile_chord_label,
     session_label,
 };
 use crate::menu_tree::{Entry, list_key};
@@ -295,10 +295,14 @@ pub(super) fn view_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
             Command::OpenPalette,
             Action::CommandPalette,
         ),
-        Entry::check(ACTIVITY_PANEL, toggle_panel, cx.activity_panel_open)
-            .shortcut(chord_label(cx.bindings, Action::ToggleActivityPanel))
-            .key('a')
-            .enabled(has_focus),
+        Entry::check(
+            panel_item_label(cx.activity_panel),
+            toggle_panel,
+            cx.activity_panel.open,
+        )
+        .shortcut(chord_label(cx.bindings, Action::ToggleActivityPanel))
+        .key('a')
+        .enabled(has_focus),
         Entry::separator(),
         bound(cx, "Font Bigger", Command::FontBigger, Action::FontBigger),
         bound(

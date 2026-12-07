@@ -14,7 +14,7 @@ use jetty_config::{Rgb, TabStyle};
 use jetty_protocol::{LayoutNode, TabId, TabView, TerminalId, TerminalView};
 
 use crate::context::TabDeco;
-use crate::menus::{Command, tab_menu};
+use crate::menus::{Command, PanelItem, tab_menu};
 use crate::profiles::ProfileLabel;
 use crate::status::{Marker, marker};
 use crate::workspaces::SwitcherEntry;
@@ -162,8 +162,8 @@ pub struct TabBarModel<'a> {
     /// Each terminal's status, for each tab's status message (see
     /// [`tab_message`]).
     pub terminals: &'a HashMap<TerminalId, TerminalView>,
-    /// Whether a terminal's activity panel is open (for the tab menu).
-    pub panel_open: &'a dyn Fn(TerminalId) -> bool,
+    /// A terminal's activity panel item (for the tab menu).
+    pub panel: &'a dyn Fn(TerminalId) -> PanelItem,
 }
 
 /// Draws the tab bar for `model`. `cache` holds the titles, widths and rows
@@ -184,7 +184,7 @@ pub fn tab_bar(
         profiles,
         workspaces,
         terminals,
-        panel_open,
+        panel,
     } = model;
     let font = TextStyle::Button.resolve(ui.style());
     let font_key = font_hash(&font, ui.ctx().pixels_per_point());
@@ -224,7 +224,7 @@ pub fn tab_bar(
                         marker: marker(tabs[i].status),
                         message: tab_message(&tabs[i], terminals),
                         focused: tabs[i].focused,
-                        panel_open: panel_open(tabs[i].focused),
+                        panel: panel(tabs[i].focused),
                     };
                     let (rect, c) = draw_tab(ui, &tab, &font, workspaces);
                     tab_rects.push(rect);
@@ -269,8 +269,8 @@ struct TabInput<'a> {
     message: Option<&'a str>,
     /// The tab's focused terminal.
     focused: TerminalId,
-    /// Whether that terminal's activity panel is open.
-    panel_open: bool,
+    /// That terminal's activity panel item.
+    panel: PanelItem,
 }
 
 /// Width of the repo tint stripe at a tab's left edge.
@@ -416,14 +416,7 @@ fn draw_tab(
     }
     describe_tab(&resp, tab);
     resp.context_menu(|ui| {
-        if let Some(c) = tab_menu(
-            ui,
-            tab.index,
-            tab.count,
-            workspaces,
-            tab.focused,
-            tab.panel_open,
-        ) {
+        if let Some(c) = tab_menu(ui, tab.index, tab.count, workspaces, tab.focused, tab.panel) {
             picked = Some(c);
         }
     });

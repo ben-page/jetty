@@ -8,7 +8,7 @@ use super::ClientApp;
 use super::workspaces::only_terminal;
 use crate::menu_keys::{MenuBarMode, MenuInput, MenuKey, MenuNav, menu_event};
 use crate::menu_tree::TOP_MENUS;
-use crate::menus::{Command, MenuContext, menu_popup_id, path_entries};
+use crate::menus::{Command, MenuContext, PanelItem, menu_popup_id, path_entries};
 
 impl ClientApp {
     /// Gives `ev` to menu mode first: `true` when it belongs to menu mode
@@ -90,7 +90,9 @@ impl ClientApp {
             focused_alone: ws
                 .zip(self.focused)
                 .is_some_and(|(w, t)| only_terminal(w, t)),
-            activity_panel_open: self.focused.is_some_and(|t| self.activity_panel_open(t)),
+            activity_panel: self
+                .focused
+                .map_or_else(PanelItem::default, |t| self.activity_panel_item(t)),
         }
     }
 }

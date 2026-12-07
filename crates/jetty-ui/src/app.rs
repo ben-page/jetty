@@ -367,6 +367,8 @@ struct ActivityState {
     panels: HashMap<TerminalId, ActivityPanel>,
     /// Which panels are open.
     open: PanelOpen,
+    /// Expanded outputs laid out, kept while drawn.
+    galleys: activity_view::LayoutCache<Arc<egui::Galley>>,
 }
 
 /// The window's side of the scratch terminal.

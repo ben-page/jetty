@@ -7,22 +7,26 @@
 //! Nothing here repaints on a timer except a visible running row, whose
 //! time so far is redrawn once a second.
 
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{
-    Align, Color32, CornerRadius, FontId, Frame, Label, Layout, Margin, Rect, RichText, Role,
-    ScrollArea, Sense, Stroke, TextStyle, Ui, UiBuilder, WidgetInfo, pos2, vec2,
+    Align, Color32, CornerRadius, FontId, Frame, Galley, Label, Layout, Margin, Rect, RichText,
+    Role, ScrollArea, Sense, Stroke, TextStyle, Ui, UiBuilder, WidgetInfo, pos2, vec2,
 };
 use jetty_config::PanelSide;
 use jetty_protocol::{EntryStateView, ServerMsg, TerminalId};
 
-use super::{ClientApp, Link};
-use crate::activity::{ActivityPanel, RowView, row_text};
-use crate::menus::Command;
+use super::{ClientApp, Geometry, Link};
+use crate::activity::{ActivityPanel, OutputView, RowView, row_text, running_duration};
+use crate::menus::{Command, PanelItem};
+use crate::panes::PANE_PAD;
 
 /// Columns a terminal keeps beside its panel; a narrower pane shows none.
-pub(super) const MIN_GRID_COLS: f32 = 20.0;
+const MIN_GRID_COLS: f32 = 20.0;
 /// The panel's header.
 const HEADER: &str = "Agent activity";
 /// Most height of an expanded entry's output, in points.
@@ -35,6 +39,99 @@ const PAD: f32 = 6.0;
 const MARK_W: f32 = 18.0;
 /// Space between a row's command and its duration, in points.
 const GAP: f32 = 8.0;
+
+/// The least width, in points, a pane keeps for its terminal beside a
+/// panel: [`MIN_GRID_COLS`] cells of `cell_w_px` physical pixels at `ppp`
+/// pixels per point, plus the pane padding on both sides and one physical
+/// pixel that snapping the grid rect to pixels may take.
+pub(super) fn min_grid_width(cell_w_px: f32, ppp: f32) -> f32 {
+    (MIN_GRID_COLS * cell_w_px + 1.0) / ppp + 2.0 * PANE_PAD
+}
+
+/// What an expanded entry's output was laid out with: a change in any of
+/// it lays the output out again.
+#[derive(Clone, Debug, PartialEq)]
+struct LayoutKey {
+    /// The answer laid out ([`OutputView::fetch`]).
+    fetch: u64,
+    wrap_width: f32,
+    ppp: f32,
+    font: FontId,
+    color: Color32,
+}
+
+/// What a laid-out output is cached as.
+struct Cached<T> {
+    key: LayoutKey,
+    value: T,
+    /// The frame that last drew it.
+    frame: u64,
+}
+
+/// Expanded entries' outputs, laid out once (an `Arc<Galley>` in the app)
+/// and kept while a frame draws them: a big output is not copied, hashed or
+/// laid out again every frame.
+pub(super) struct LayoutCache<T> {
+    map: HashMap<(TerminalId, u64), Cached<T>>,
+    frame: u64,
+}
+
+impl<T> Default for LayoutCache<T> {
+    fn default() -> Self {
+        Self {
+            map: HashMap::new(),
+            frame: 0,
+        }
+    }
+}
+
+impl<T> LayoutCache<T> {
+    /// Starts a frame.
+    fn begin_frame(&mut self) {
+        self.frame += 1;
+    }
+
+    /// Ends a frame: drops what it did not draw (collapsed, gone, or in a
+    /// panel no longer shown).
+    fn end_frame(&mut self) {
+        let frame = self.frame;
+        self.map.retain(|_, c| c.frame == frame);
+    }
+
+    /// Entry `id`'s laid-out output: the cached one if `key` is unchanged,
+    /// else `layout()`'s.
+    fn get_or_layout(
+        &mut self,
+        id: (TerminalId, u64),
+        key: LayoutKey,
+        layout: impl FnOnce() -> T,
+    ) -> &T {
+        let frame = self.frame;
+        let c = match self.map.entry(id) {
+            Entry::Occupied(o) => {
+                let c = o.into_mut();
+                if c.key != key {
+                    c.value = layout();
+                    c.key = key;
+                }
+                c
+            }
+            Entry::Vacant(v) => v.insert(Cached {
+                key,
+                value: layout(),
+                frame,
+            }),
+        };
+        c.frame = frame;
+        &c.value
+    }
+
+    /// How many outputs are cached.
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.map.len()
+    }
+}
 
 /// What drawing one panel asked for.
 #[derive(Default)]
@@ -74,6 +171,12 @@ impl ClientApp {
         )
     }
 
+    /// `term`'s activity panel as its menu items show it: open, and whether
+    /// its pane in the active tab is too narrow to show it.
+    pub(super) fn activity_panel_item(&self, term: TerminalId) -> PanelItem {
+        panel_item(term, self.activity_panel_open(term), &self.geom)
+    }
+
     /// Opens or closes `term`'s activity panel in this window. The scratch
     /// terminal has none (D16).
     pub(super) fn toggle_activity_panel(&mut self, term: TerminalId) {
@@ -92,7 +195,10 @@ impl ClientApp {
     /// Draws the active tab's open panels. Returns a command (a panel's
     /// close button); sends output requests for rows expanded this frame.
     pub(super) fn draw_activity_panels(&mut self, ui: &mut Ui) -> Option<Command> {
+        let galleys = &mut self.activity.galleys;
+        galleys.begin_frame();
         if self.geom.panels.is_empty() {
+            galleys.end_frame();
             return None;
         }
         let now = unix_ms_now();
@@ -103,7 +209,8 @@ impl ClientApp {
         for i in 0..self.geom.panels.len() {
             let (term, rect) = self.geom.panels[i];
             let panel = self.activity.panels.get(&term);
-            let out = panel_ui(ui, rect, side, term, panel, now, covered);
+            let galleys = &mut self.activity.galleys;
+            let out = panel_ui(ui, rect, side, term, panel, now, covered, galleys);
             ticking |= out.running_visible;
             if out.close {
                 picked = Some(Command::ToggleActivityPanel(term));
@@ -118,10 +225,22 @@ impl ClientApp {
                 self.send(msg);
             }
         }
+        self.activity.galleys.end_frame();
         if ticking {
             self.ctx.request_repaint_after(RUNNING_TICK);
         }
         picked
+    }
+}
+
+/// A panel's menu item: `open`, and too narrow when its pane is in the
+/// active tab (`geom`) but no panel was laid out for it.
+pub(super) fn panel_item(term: TerminalId, open: bool, geom: &Geometry) -> PanelItem {
+    let in_tab = geom.tab_panes().iter().any(|(t, _, _)| *t == term);
+    let shown = geom.panels.iter().any(|(t, _)| *t == term);
+    PanelItem {
+        open,
+        too_narrow: open && in_tab && !shown,
     }
 }
 
@@ -134,6 +253,7 @@ fn unix_ms_now() -> u64 {
 
 /// One panel in `rect`, its border on the terminal's side. `covered` is the
 /// shown scratch terminal's rect, drawn over it.
+#[allow(clippy::too_many_arguments)] // one caller; the panel's whole context
 fn panel_ui(
     ui: &mut Ui,
     rect: Rect,
@@ -142,6 +262,7 @@ fn panel_ui(
     panel: Option<&ActivityPanel>,
     now: u64,
     covered: Option<Rect>,
+    galleys: &mut LayoutCache<Arc<Galley>>,
 ) -> PanelOutcome {
     let mut out = PanelOutcome::default();
     let painter = ui.painter_at(rect);
@@ -176,7 +297,9 @@ fn panel_ui(
     });
     ui.separator();
     match panel {
-        Some(p) if p.entries().len() > 0 => rows_ui(&mut ui, term, p, now, covered, &mut out),
+        Some(p) if p.entries().len() > 0 => {
+            rows_ui(&mut ui, term, p, now, covered, galleys, &mut out);
+        }
         _ => {
             ui.weak("No commands yet.");
         }
@@ -192,6 +315,7 @@ fn rows_ui(
     panel: &ActivityPanel,
     now: u64,
     covered: Option<Rect>,
+    galleys: &mut LayoutCache<Arc<Galley>>,
     out: &mut PanelOutcome,
 ) {
     let body = TextStyle::Body.resolve(ui.style());
@@ -212,7 +336,7 @@ fn rows_ui(
                     out.toggle = Some(row.entry.id);
                 }
                 if row.expanded {
-                    output_ui(ui, term, row);
+                    output_ui(ui, term, row, &mono, galleys);
                 }
             }
         });
@@ -235,7 +359,6 @@ fn row_ui(
         if e.state == EntryStateView::Running && covered.is_none_or(|c| !c.contains_rect(r)) {
             out.running_visible = true;
         }
-        let text = row_text(e, now);
         let visuals = ui.visuals();
         let painter = ui.painter();
         if resp.hovered() {
@@ -251,11 +374,20 @@ fn row_ui(
         let mark_at = pos2(r.left() + MARK_W / 2.0 - 1.0, mid);
         paint_mark(painter, mark_at, body.size * 0.7, e.state);
         let weak = visuals.weak_text_color();
-        let duration = painter.layout_no_wrap(text.duration, body.clone(), weak);
+        // Only a running row's text is formatted per frame.
+        let duration = if e.state == EntryStateView::Running {
+            running_duration(e, now)
+        } else {
+            row.duration.to_owned()
+        };
+        let duration = painter.layout_no_wrap(duration, body.clone(), weak);
         let dur_x = r.right() - 2.0 - duration.size().x;
         let cmd_x = r.left() + MARK_W;
-        let mut job =
-            LayoutJob::simple_singleline(text.command, mono.clone(), visuals.text_color());
+        let mut job = LayoutJob::simple_singleline(
+            row.command.to_owned(),
+            mono.clone(),
+            visuals.text_color(),
+        );
         job.wrap = TextWrapping::truncate_at_width((dur_x - GAP - cmd_x).max(0.0));
         let command = painter.layout_job(job);
         let cmd_y = mid - command.size().y / 2.0;
@@ -281,15 +413,21 @@ fn row_ui(
 }
 
 /// An expanded row's output: selectable monospace text in its own scroll
-/// area, at most [`OUTPUT_MAX_H`] high.
-fn output_ui(ui: &mut Ui, term: TerminalId, row: RowView<'_>) {
+/// area, at most [`OUTPUT_MAX_H`] high, laid out once into a galley.
+fn output_ui(
+    ui: &mut Ui,
+    term: TerminalId,
+    row: RowView<'_>,
+    mono: &FontId,
+    galleys: &mut LayoutCache<Arc<Galley>>,
+) {
     Frame::new()
         .fill(ui.visuals().extreme_bg_color)
         .inner_margin(Margin::same(4))
         .corner_radius(CornerRadius::same(2))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let Some((text, truncated)) = row.output else {
+            let Some(output) = row.output else {
                 ui.weak("Loading…");
                 return;
             };
@@ -298,17 +436,44 @@ fn output_ui(ui: &mut Ui, term: TerminalId, row: RowView<'_>) {
                 .max_height(OUTPUT_MAX_H)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
-                    if text.is_empty() {
+                    if output.text.is_empty() {
                         ui.weak("No output.");
                     } else {
-                        ui.add(Label::new(RichText::new(text).monospace()).selectable(true));
+                        let galley = output_galley(ui, term, row.entry.id, output, mono, galleys);
+                        ui.add(Label::new(galley).selectable(true));
                     }
                 });
-            if truncated {
+            if output.truncated {
                 ui.weak("Output cut short.");
             }
         });
     ui.add_space(2.0);
+}
+
+/// Entry `id`'s output laid out for this frame's width, scale, font and
+/// text color: the cached galley unless one of those (or the answer)
+/// changed.
+fn output_galley(
+    ui: &Ui,
+    term: TerminalId,
+    id: u64,
+    output: OutputView<'_>,
+    mono: &FontId,
+    galleys: &mut LayoutCache<Arc<Galley>>,
+) -> Arc<Galley> {
+    let key = LayoutKey {
+        fetch: output.fetch,
+        wrap_width: ui.available_width(),
+        ppp: ui.pixels_per_point(),
+        font: mono.clone(),
+        color: ui.visuals().text_color(),
+    };
+    let (width, color) = (key.wrap_width, key.color);
+    let galley = galleys.get_or_layout((term, id), key, || {
+        ui.painter()
+            .layout(output.text.to_owned(), mono.clone(), color, width)
+    });
+    Arc::clone(galley)
 }
 
 /// Paints a row's mark, `size` points across, centred on `c`: ✓ passed,
@@ -338,6 +503,89 @@ fn paint_mark(painter: &egui::Painter, c: egui::Pos2, size: f32, state: EntrySta
             let fill = Color32::from_rgb(0x81, 0xa2, 0xbe);
             for x in [-0.75, 0.0, 0.75] {
                 painter.circle_filled(at(x, 0.0), 0.18 * size, fill);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::panes::panel_split;
+
+    fn key(fetch: u64, width: f32) -> LayoutKey {
+        LayoutKey {
+            fetch,
+            wrap_width: width,
+            ppp: 1.0,
+            font: FontId::monospace(13.0),
+            color: Color32::WHITE,
+        }
+    }
+
+    #[test]
+    fn output_layout_is_cached_until_its_inputs_change() {
+        let mut cache: LayoutCache<u32> = LayoutCache::default();
+        let mut layouts = 0;
+        let mut get = |cache: &mut LayoutCache<u32>, id: u64, k: LayoutKey| {
+            *cache.get_or_layout((TerminalId::from(1), id), k, || {
+                layouts += 1;
+                layouts
+            })
+        };
+        cache.begin_frame();
+        assert_eq!(get(&mut cache, 7, key(1, 300.0)), 1);
+        assert_eq!(get(&mut cache, 7, key(1, 300.0)), 1, "same inputs: reused");
+        assert_eq!(get(&mut cache, 7, key(2, 300.0)), 2, "a new fetch");
+        assert_eq!(get(&mut cache, 7, key(2, 280.0)), 3, "a new wrap width");
+        let mut k = key(2, 280.0);
+        k.ppp = 2.0;
+        assert_eq!(get(&mut cache, 7, k.clone()), 4, "a new scale");
+        k.font = FontId::monospace(15.0);
+        assert_eq!(get(&mut cache, 7, k.clone()), 5, "a new font");
+        k.color = Color32::BLACK;
+        assert_eq!(get(&mut cache, 7, k.clone()), 6, "a new text color");
+        assert_eq!(get(&mut cache, 8, key(1, 300.0)), 7, "another entry");
+        cache.end_frame();
+        assert_eq!(cache.len(), 2);
+
+        // Only what a frame drew survives it.
+        cache.begin_frame();
+        assert_eq!(get(&mut cache, 7, k), 6);
+        cache.end_frame();
+        assert_eq!(cache.len(), 1);
+        cache.begin_frame();
+        cache.end_frame();
+        assert_eq!(cache.len(), 0);
+    }
+
+    #[test]
+    fn min_grid_keeps_twenty_columns() {
+        for ppp in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            for cell_w in [7.0_f32, 8.4, 9.6, 17.0] {
+                for x in [0.0, 0.3, 100.37, 513.9] {
+                    let min_grid = min_grid_width(cell_w, ppp);
+                    // The narrowest pane that keeps a panel (0.01 pt for
+                    // the float error of `(x + w) - x`).
+                    let w = 360.0 + min_grid + 0.01;
+                    let pane = Rect::from_min_size(pos2(x, 10.0), vec2(w, 300.0));
+                    for side in [PanelSide::Left, PanelSide::Right] {
+                        let (term, panel) = panel_split(pane, side, 360.0, min_grid);
+                        assert!(panel.is_some());
+                        let grid = super::super::view::grid_rect(term, ppp);
+                        let px = jetty_core::Rect {
+                            x: 0.0,
+                            y: 0.0,
+                            w: grid.width() * ppp,
+                            h: grid.height() * ppp,
+                        };
+                        let (cols, _) = jetty_core::grid_dims(px, cell_w, 20.0);
+                        assert!(
+                            f32::from(cols) >= MIN_GRID_COLS,
+                            "ppp {ppp}, cell {cell_w}, x {x}, {side:?}: {cols} columns"
+                        );
+                    }
+                }
             }
         }
     }

@@ -156,8 +156,17 @@ pub struct MenuContext<'a> {
     /// Whether the focused pane is its workspace's only terminal (it cannot
     /// be moved to another workspace).
     pub focused_alone: bool,
-    /// Whether the focused pane's activity panel is open.
-    pub activity_panel_open: bool,
+    /// The focused pane's activity panel.
+    pub activity_panel: PanelItem,
+}
+
+/// A terminal's activity panel, as its menu item shows it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PanelItem {
+    /// The panel is open (the item is checked).
+    pub open: bool,
+    /// It is open, but the terminal is too narrow to show it.
+    pub too_narrow: bool,
 }
 
 /// The window's menu bar. Returns the command picked this frame, if any.
@@ -355,28 +364,35 @@ fn append(job: &mut LayoutJob, text: &str, format: &TextFormat) {
 }
 
 /// The "Activity panel" checkbox of the tab and pane menus.
-fn activity_panel_item(ui: &mut Ui, term: TerminalId, open: bool) -> Option<Command> {
-    let mut checked = open;
-    if ui.checkbox(&mut checked, ACTIVITY_PANEL).clicked() {
+fn activity_panel_item(ui: &mut Ui, term: TerminalId, panel: PanelItem) -> Option<Command> {
+    let mut checked = panel.open;
+    if ui.checkbox(&mut checked, panel_item_label(panel)).clicked() {
         ui.close();
         return Some(Command::ToggleActivityPanel(term));
     }
     None
 }
 
-/// The label of the activity panel's menu items.
-const ACTIVITY_PANEL: &str = "Activity panel";
+/// The label of an activity panel's menu item: it says so when the panel
+/// is open but its terminal is too narrow to show it.
+fn panel_item_label(panel: PanelItem) -> &'static str {
+    if panel.open && panel.too_narrow {
+        "Activity panel (terminal too narrow)"
+    } else {
+        "Activity panel"
+    }
+}
 
 /// The right-click menu of a tab; `workspaces` are the destinations of Move
 /// to Workspace; `focused` is the tab's focused terminal, whose activity
-/// panel is `panel_open`.
+/// panel is `panel`.
 pub fn tab_menu(
     ui: &mut Ui,
     index: usize,
     tab_count: usize,
     workspaces: &[SwitcherEntry],
     focused: TerminalId,
-    panel_open: bool,
+    panel: PanelItem,
 ) -> Option<Command> {
     let mut picked = None;
     if ui.button("Close").clicked() {
@@ -405,7 +421,7 @@ pub fn tab_menu(
         });
     });
     ui.separator();
-    if let Some(c) = activity_panel_item(ui, focused, panel_open) {
+    if let Some(c) = activity_panel_item(ui, focused, panel) {
         picked = Some(c);
     }
     picked
@@ -413,14 +429,14 @@ pub fn tab_menu(
 
 /// The right-click menu of a pane; `workspaces` are the destinations of
 /// Move Pane to Workspace, offered unless the pane is `alone` (its
-/// workspace's only terminal); its activity panel is `panel_open`.
+/// workspace's only terminal); its activity panel is `panel`.
 pub fn pane_menu(
     ui: &mut Ui,
     term: TerminalId,
     has_selection: bool,
     workspaces: &[SwitcherEntry],
     alone: bool,
-    panel_open: bool,
+    panel: PanelItem,
 ) -> Option<Command> {
     let mut picked = None;
     if ui.add_enabled(has_selection, Button::new("Copy")).clicked() {
@@ -443,7 +459,7 @@ pub fn pane_menu(
             }
         });
     });
-    if let Some(c) = activity_panel_item(ui, term, panel_open) {
+    if let Some(c) = activity_panel_item(ui, term, panel) {
         picked = Some(c);
     }
     ui.separator();

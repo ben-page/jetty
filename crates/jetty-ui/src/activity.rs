@@ -30,15 +30,45 @@ enum Output {
         text: String,
         /// Whether the server cut it short.
         truncated: bool,
+        /// This answer's number (see [`OutputView::fetch`]).
+        fetch: u64,
     },
 }
 
-/// One entry and its local state.
+/// One entry, the text its row shows, and its local state.
 #[derive(Debug)]
 struct Row {
     entry: ActivityEntryView,
+    /// [`RowText::command`], computed when the entry arrives or changes.
+    command: String,
+    /// An ended entry's [`RowText::duration`]; empty while it runs.
+    duration: String,
     expanded: bool,
     output: Output,
+}
+
+impl Row {
+    fn new(entry: &ActivityEntryView) -> Self {
+        Self {
+            command: command_text(&entry.command),
+            duration: ended_duration(entry),
+            entry: entry.clone(),
+            expanded: false,
+            output: Output::None,
+        }
+    }
+}
+
+/// A fetched output as the panel draws it.
+#[derive(Clone, Copy, Debug)]
+pub struct OutputView<'a> {
+    /// The output text.
+    pub text: &'a str,
+    /// Whether the server cut it short.
+    pub truncated: bool,
+    /// A number no other answer of this panel has, so a view can tell a new
+    /// answer from the one it laid out.
+    pub fetch: u64,
 }
 
 /// A row as the panel draws it.
@@ -46,11 +76,15 @@ struct Row {
 pub struct RowView<'a> {
     /// The entry.
     pub entry: &'a ActivityEntryView,
+    /// The command as the row shows it ([`RowText::command`]).
+    pub command: &'a str,
+    /// An ended entry's duration ([`RowText::duration`]); empty while it
+    /// runs (see [`running_duration`]).
+    pub duration: &'a str,
     /// Whether its output is shown.
     pub expanded: bool,
-    /// Its fetched output and whether the server cut it short; `None` while
-    /// it has not arrived.
-    pub output: Option<(&'a str, bool)>,
+    /// Its fetched output; `None` while it has not arrived.
+    pub output: Option<OutputView<'a>>,
 }
 
 /// One terminal's activity panel: its entries in arrival order (oldest
@@ -61,6 +95,8 @@ pub struct ActivityPanel {
     rows: VecDeque<Row>,
     /// Expanded entries that changed and whose output is asked for again.
     refetch: Vec<u64>,
+    /// Answers taken so far, numbering each.
+    fetches: u64,
 }
 
 impl ActivityPanel {
@@ -71,6 +107,7 @@ impl ActivityPanel {
             term,
             rows: VecDeque::new(),
             refetch: Vec::new(),
+            fetches: 0,
         }
     }
 
@@ -104,13 +141,16 @@ impl ActivityPanel {
                 text,
                 truncated,
             } if *term == self.term => {
+                let fetch = self.fetches + 1;
                 if let Some(row) = self.row_mut(*entry)
                     && matches!(row.output, Output::Requested)
                 {
                     row.output = Output::Fetched {
                         text: text.clone(),
                         truncated: *truncated,
+                        fetch,
                     };
+                    self.fetches = fetch;
                 }
             }
             _ => {}
@@ -119,11 +159,7 @@ impl ActivityPanel {
 
     fn upsert(&mut self, e: &ActivityEntryView) {
         let Some(row) = self.rows.iter_mut().rev().find(|r| r.entry.id == e.id) else {
-            self.rows.push_back(Row {
-                entry: e.clone(),
-                expanded: false,
-                output: Output::None,
-            });
+            self.rows.push_back(Row::new(e));
             return;
         };
         let changed = row.entry.state != e.state
@@ -137,6 +173,10 @@ impl ActivityPanel {
                 Output::None
             };
         }
+        if row.entry.command != e.command {
+            row.command = command_text(&e.command);
+        }
+        row.duration = ended_duration(e);
         row.entry.clone_from(e);
     }
 
@@ -162,9 +202,19 @@ impl ActivityPanel {
     pub fn rows(&self) -> impl ExactSizeIterator<Item = RowView<'_>> {
         self.rows.iter().map(|r| RowView {
             entry: &r.entry,
+            command: &r.command,
+            duration: &r.duration,
             expanded: r.expanded,
             output: match &r.output {
-                Output::Fetched { text, truncated } => Some((text.as_str(), *truncated)),
+                Output::Fetched {
+                    text,
+                    truncated,
+                    fetch,
+                } => Some(OutputView {
+                    text,
+                    truncated: *truncated,
+                    fetch: *fetch,
+                }),
                 Output::None | Output::Requested => None,
             },
         })
@@ -176,18 +226,21 @@ impl ActivityPanel {
         self.rows.iter().any(|r| r.entry.id == id && r.expanded)
     }
 
-    /// Expands or collapses entry `id`. Expanding an entry whose output was
-    /// never asked for returns the request for it; every other toggle (and
-    /// an unknown id) returns `None`.
+    /// Expands or collapses entry `id`. Expanding returns the request for
+    /// its output; collapsing lets go of the output (an answer still on its
+    /// way is dropped), so the window holds output only for expanded
+    /// entries. An unknown id toggles nothing.
     pub fn toggle(&mut self, id: u64) -> Option<ClientMsg> {
         let term = self.term;
         let row = self.row_mut(id)?;
         row.expanded = !row.expanded;
-        if row.expanded && matches!(row.output, Output::None) {
+        if row.expanded {
             row.output = Output::Requested;
-            return Some(ClientMsg::ActivityOutput { term, entry: id });
+            Some(ClientMsg::ActivityOutput { term, entry: id })
+        } else {
+            row.output = Output::None;
+            None
         }
-        None
     }
 
     /// Entry `id`'s fetched output, once it has arrived.
@@ -236,25 +289,40 @@ pub fn row_text(e: &ActivityEntryView, now_unix_ms: u64) -> RowText {
         _ => '⋯',
     };
     let duration = if e.state == EntryStateView::Running {
-        e.started_unix_ms.map_or_else(
-            || "(running)".to_owned(),
-            |start| {
-                let secs = now_unix_ms.saturating_sub(start) / 1000;
-                let so_far = if secs < 60 {
-                    format!("{secs}s")
-                } else {
-                    long_duration(secs)
-                };
-                format!("{so_far} (running)")
-            },
-        )
+        running_duration(e, now_unix_ms)
     } else {
-        e.duration_ms.map_or_else(String::new, duration_text)
+        ended_duration(e)
     };
     RowText {
         mark,
         command: command_text(&e.command),
         duration,
+    }
+}
+
+/// A running entry's time so far at `now_unix_ms`: "12s (running)", or
+/// "(running)" with no start time.
+#[must_use]
+pub fn running_duration(e: &ActivityEntryView, now_unix_ms: u64) -> String {
+    e.started_unix_ms.map_or_else(
+        || "(running)".to_owned(),
+        |start| {
+            let secs = now_unix_ms.saturating_sub(start) / 1000;
+            let so_far = if secs < 60 {
+                format!("{secs}s")
+            } else {
+                long_duration(secs)
+            };
+            format!("{so_far} (running)")
+        },
+    )
+}
+
+/// An ended entry's duration; empty while it runs or with none.
+fn ended_duration(e: &ActivityEntryView) -> String {
+    match (e.state, e.duration_ms) {
+        (EntryStateView::Running, _) | (_, None) => String::new(),
+        (_, Some(ms)) => duration_text(ms),
     }
 }
 
@@ -328,11 +396,6 @@ impl PanelOpen {
     /// Forgets the toggles of terminals that left the window.
     pub fn retain(&mut self, live: impl Fn(TerminalId) -> bool) {
         self.overrides.retain(|t, _| live(*t));
-    }
-
-    /// Forgets every toggle (a new connection).
-    pub fn clear(&mut self) {
-        self.overrides.clear();
     }
 }
 
@@ -450,11 +513,13 @@ mod tests {
         assert_eq!(p.toggle(1), Some(ask.clone()));
         assert!(p.is_expanded(1));
         assert_eq!(p.output(1), None);
-        // Collapsing and expanding again while the answer is on its way
-        // asks nothing more.
-        assert_eq!(p.toggle(1), None);
-        assert!(!p.is_expanded(1));
-        assert_eq!(p.toggle(1), None);
+        // Other entries changing ask nothing more for it.
+        p.apply(&activity(
+            4,
+            false,
+            vec![entry(3, "pwd", EntryStateView::Passed)],
+        ));
+        assert_eq!(p.take_requests().count(), 0);
         // An answer for another terminal, or for an entry never asked for,
         // is not taken.
         p.apply(&output(5, 1, "other"));
@@ -463,8 +528,8 @@ mod tests {
         assert_eq!(p.output(2), None);
         p.apply(&output(4, 1, "a\nb"));
         assert_eq!(p.output(1), Some("a\nb"));
-        assert_eq!(p.toggle(1), None);
-        assert_eq!(p.toggle(1), None);
+        // The same answer again (or a late duplicate) is not taken twice.
+        p.apply(&output(4, 1, "late"));
         assert_eq!(p.output(1), Some("a\nb"));
         // An unknown entry toggles nothing.
         assert_eq!(p.toggle(99), None);
@@ -498,6 +563,58 @@ mod tests {
         p.apply(&activity(4, false, vec![done]));
         assert_eq!(p.output(2), Some("finished"));
         assert_eq!(p.take_requests().count(), 0);
+    }
+
+    #[test]
+    fn collapse_drops_output() {
+        let mut p = ActivityPanel::new(t(4));
+        p.apply(&activity(
+            4,
+            true,
+            vec![entry(1, "ls", EntryStateView::Passed)],
+        ));
+        let ask = Some(ClientMsg::ActivityOutput {
+            term: t(4),
+            entry: 1,
+        });
+        assert_eq!(p.toggle(1), ask);
+        p.apply(&output(4, 1, "first"));
+        let first = p.rows().next().and_then(|r| r.output).map(|o| o.fetch);
+        assert_eq!(p.output(1), Some("first"));
+        // Collapsing lets go of the output; expanding asks again.
+        assert_eq!(p.toggle(1), None);
+        assert_eq!(p.output(1), None);
+        assert_eq!(p.toggle(1), ask);
+        p.apply(&output(4, 1, "second"));
+        assert_eq!(p.output(1), Some("second"));
+        // Each fetch is numbered, so a view can tell a new answer apart.
+        let second = p.rows().next().and_then(|r| r.output).map(|o| o.fetch);
+        assert!(first.is_some() && second.is_some() && first != second);
+        // Collapsed while the answer is on its way: the answer is dropped.
+        assert_eq!(p.toggle(1), None);
+        assert_eq!(p.toggle(1), ask);
+        assert_eq!(p.toggle(1), None);
+        p.apply(&output(4, 1, "late"));
+        assert_eq!(p.output(1), None);
+    }
+
+    #[test]
+    fn rows_carry_precomputed_text() {
+        let mut p = ActivityPanel::new(t(1));
+        let mut done = entry(1, "cargo build\ncargo test", EntryStateView::Passed);
+        done.duration_ms = Some(4200);
+        let mut running = entry(2, "make", EntryStateView::Running);
+        running.started_unix_ms = Some(1_000);
+        p.apply(&activity(1, true, vec![done, running.clone()]));
+        let rows: Vec<_> = p.rows().map(|r| (r.command, r.duration)).collect();
+        // A running entry's time so far is the view's to format each frame.
+        assert_eq!(rows, [("cargo build…", "4.2s"), ("make", "")]);
+        running.state = EntryStateView::Failed { exit: Some(2) };
+        running.duration_ms = Some(63_000);
+        running.command = "make all".into();
+        p.apply(&activity(1, false, vec![running]));
+        let last = p.rows().last().map(|r| (r.command, r.duration));
+        assert_eq!(last, Some(("make all", "1m 03s")));
     }
 
     #[test]

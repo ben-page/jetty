@@ -14,7 +14,7 @@ use jetty_protocol::{ClientMsg, MouseMode, PROTO_VERSION};
 use jetty_render::pipeline::{RenderResources, TermCallback};
 use std::cmp::Ordering;
 
-use super::activity_view::MIN_GRID_COLS;
+use super::activity_view::{min_grid_width, panel_item};
 use super::workspaces::only_terminal;
 use super::{ClientApp, Confirmed, Dialog, Link, NOTICE_TIME};
 use crate::conn::ConnState;
@@ -211,9 +211,9 @@ impl ClientApp {
         let cache = &mut self.windows.tab_bar_cache;
         let entries = self.workspaces.switcher.as_slice();
         let switcher = self.settings.workspaces.window_mode == WindowMode::Switcher;
-        let (open, terminals) = (&self.activity.open, &self.statuses.terminals);
+        let (open, terminals, geom) = (&self.activity.open, &self.statuses.terminals, &self.geom);
         let for_agents = self.settings.activity_panel.open_for_agents;
-        let panel_open = |t| open.is_open(t, terminals, for_agents);
+        let panel_of = |t| panel_item(t, open.is_open(t, terminals, for_agents), geom);
         let model = TabBarModel {
             tabs: &ws.tabs,
             decos: &self.tab_decos,
@@ -222,7 +222,7 @@ impl ClientApp {
             profiles: &self.profiles.labels,
             workspaces: entries,
             terminals: &self.statuses.terminals,
-            panel_open: &panel_open,
+            panel: &panel_of,
         };
         let panel = match self.tab_position {
             TabPosition::Bottom => egui::Panel::bottom("jetty-tabs"),
@@ -435,7 +435,7 @@ impl ClientApp {
             h: area.height(),
         };
         let ap = &self.settings.activity_panel;
-        let min_grid = MIN_GRID_COLS * self.cell_px.0 / self.ppp;
+        let min_grid = min_grid_width(self.cell_px.0, self.ppp);
         for (t, r) in layout.rects(core) {
             let term: jetty_protocol::TerminalId = t.into();
             let pane = egui::Rect::from_min_size(pos2(r.x, r.y), vec2(r.w, r.h));
@@ -487,14 +487,14 @@ impl ClientApp {
                 .is_some_and(|v| v.modes.mouse != MouseMode::Off);
             if !reporting || shift || resp.context_menu_opened() {
                 let has_selection = self.selection.is_some();
-                let panel_open = self.activity_panel_open(term);
+                let panel = self.activity_panel_item(term);
                 resp.context_menu(|ui| {
                     let c = if scratch == Some(term) {
                         scratch_menu(ui, term, has_selection)
                     } else {
                         let alone = self.ws.as_ref().is_some_and(|w| only_terminal(w, term));
                         let switcher = &self.workspaces.switcher;
-                        pane_menu(ui, term, has_selection, switcher, alone, panel_open)
+                        pane_menu(ui, term, has_selection, switcher, alone, panel)
                     };
                     if c.is_some() {
                         picked = c;

@@ -6,9 +6,10 @@
 //! (`selection`), the client's copy of each terminal's screen (`term_view`),
 //! tab rows (`tabs::tab_rows_into`), split separators (`panes`), the window icon
 //! (`icon`), the scratch terminal's geometry and keyboard target (`scratch`),
-//! and dragging tabs between windows (`tab_drag`), and profiles resolved into launches (`profiles`),
+//! dragging tabs between windows (`tab_drag`), profiles resolved into launches (`profiles`),
 //! the menu bar as data with its chord letters (`menu_tree`), menu mode's
-//! keys (`menu_keys`), and the workspace switcher's rules (`workspaces`).
+//! keys (`menu_keys`), the workspace switcher's rules (`workspaces`), and the
+//! activity panel's entries, row text and open state (`activity`).
 //!
 //! On top of that, the egui chrome (`tabs`, `menus`) and the eframe app
 //! (`app::ClientApp`), which draws grids with `jetty-render`. Nothing here

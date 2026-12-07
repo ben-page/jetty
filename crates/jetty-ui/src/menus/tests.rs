@@ -77,7 +77,10 @@ fn full(f: &Fixture) -> MenuContext<'_> {
         profile_bindings: &f.profile_bindings,
         workspaces: &f.workspaces,
         focused_alone: false,
-        activity_panel_open: true,
+        activity_panel: PanelItem {
+            open: true,
+            too_narrow: false,
+        },
     }
 }
 
@@ -96,7 +99,7 @@ fn bare(f: &Fixture) -> MenuContext<'_> {
         has_scratch: false,
         workspaces: &[],
         focused_alone: true,
-        activity_panel_open: false,
+        activity_panel: PanelItem::default(),
         ..full(f)
     }
 }
@@ -648,7 +651,7 @@ fn view_menu_checks_the_focused_terminals_activity_panel() {
     ));
     // Closed, or no focused terminal to act on.
     let cx = MenuContext {
-        activity_panel_open: false,
+        activity_panel: PanelItem::default(),
         ..full(&f)
     };
     let (_, e) = find(&cx, Command::ToggleActivityPanel(t)).unwrap();
@@ -698,6 +701,17 @@ fn chord_labels_read_like_shortcuts() {
         Some("Shift+PgUp")
     );
     assert_eq!(chord_label(&[], Action::NewTab), None);
+}
+
+#[test]
+fn panel_item_says_when_the_terminal_is_too_narrow() {
+    let item = |open, too_narrow| PanelItem { open, too_narrow };
+    assert_eq!(panel_item_label(item(false, false)), "Activity panel");
+    assert_eq!(panel_item_label(item(true, false)), "Activity panel");
+    assert_eq!(
+        panel_item_label(item(true, true)),
+        "Activity panel (terminal too narrow)"
+    );
 }
 
 #[test]
