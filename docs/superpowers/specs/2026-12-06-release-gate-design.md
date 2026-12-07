@@ -1,6 +1,6 @@
 # Release gate: the quiet-machine checks run once per release
 
-Status: approved by the owner (2026-12-06).
+Status: approved by the owner (2026-12-06). Amended 2026-12-07 by the owner's later decision (3413de2, standards §6): feature plans run `scripts/check.sh` only, and performance plans run the performance gates. So `scripts/bench-ab.sh` is a tool for performance plans, not something every plan records, and `scripts/release-gate.sh` also serves a performance plan's closing session. Where this document says otherwise, that decision governs.
 
 ## Why
 

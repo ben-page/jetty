@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** The quiet-machine gates (windowed throughput, idle and memory, latency) run once per release through one owner-run command, `scripts/release-gate.sh`. Plans record headless A/B evidence from one agent-run command, `scripts/bench-ab.sh`, instead.
+**Goal:** The quiet-machine gates (windowed throughput, idle and memory, latency) run through one owner-run command, `scripts/release-gate.sh`, before each release and in each performance plan's closing session. Performance plans judge individual changes with one agent-run command, `scripts/bench-ab.sh`.
 
 **Architecture:** Two new Bash scripts call the existing gate scripts as subprocesses, so those scripts stay runnable alone and what they measure doesn't change. Each new script has a throwaway-repo test in the style of `scripts/tests/land.test.sh`, with every expensive or windowed step replaced by a stub through an environment override. The rule files, standards §3 and a new ADR then say the same thing.
 
@@ -25,6 +25,7 @@
 - **Run folder:** `target/gate/<short sha>-<UTC %Y%m%dT%H%M%SZ>/`, with `.2`, `.3` appended if it exists. It holds `env.txt` (the `env_report` output, the full sha, the date), `idle.txt`, `slice.txt`, `latency.txt` (each gate's stdout and stderr), `summary.txt`, and `slice/` (the slice run's `OUT`).
 - **No helper state leaks into sub-scripts:** `release-gate.sh` sources `bench-common.sh` only inside a subshell, so `BENCH_TAG`, `OWNER_PID`, `JROOT` and `BENCH_HEADLESS` never reach a gate script. A gate script that inherited `OWNER_PID` would treat its own shell as foreign in `own_pids`/`kill_own`.
 - **`bench-ab.sh` rule:** "slower" means the B/A median is above 1.10 and B's min is above A's max (spec). The script prints the table; the verdict lines are the plan author's to record.
+- **Owner decision 3413de2 (2026-12-07), which is later than the spec and governs where they differ:** performance gates belong to performance plans; feature plans run `scripts/check.sh` only (standards §6). So `bench-ab.sh` is a performance-plan tool, not a per-plan requirement, and `release-gate.sh` serves performance plans' closing sessions as well as releases.
 - **Rules:** rule text states the rule, not its story. Each file under `docs/rules/` stays under 25 KB. The ADR is numbered at merge (the next free number in `docs/adr/`). ADR-0013 changes only in its status line (standards §4).
 - **Commits** as `Ben Page <744035+ben-page@users.noreply.github.com>`, stage by path, Conventional Commits (`chore(scripts): …`, `docs: …`).
 
@@ -139,33 +140,33 @@
 ### Task 3: Rules, ADR and plan amendments
 
 **Files:**
-- Create: `docs/rules/process/releasing.md`, `docs/adr/<NNNN>-quiet-machine-gates-per-release.md` (NNNN from Task 0 Step 5)
+- Create: `docs/rules/process/releasing.md`, `docs/adr/<NNNN>-quiet-machine-gates-one-command.md` (NNNN from Task 0 Step 5)
 - Modify: `docs/engineering/standards.md` (§3, the latency bullet), `docs/rules/process/landing.md` (the "merge gate beyond `scripts/check.sh`" bullet), `docs/rules/README.md` (index row), `docs/adr/0013-wayland-latency-probe.md` (status line only), `scripts/perf-latency.sh` (header comment only: "v1 plans gate the `jetty` preset (standards.md §3)" becomes the release-gate wording), and each unrun plan Task 0 Step 4 found.
 
 - [ ] **Step 1: `releasing.md`.** It opens "Read when: preparing a release, or running the windowed gates." Then the five owner steps and the release record (`docs/releases/<version>.md`: the summary table and `env.txt`, landed with `scripts/land.sh`), as in the spec's checklist section. It also states that `scripts/release-gate.sh` is owner-run, and that agents may prepare (`cargo build --release --workspace`) and record.
-- [ ] **Step 2: Standards §3.** Replace the "Latency gate" bullet and its two sub-bullets with a "Quiet-machine gates" bullet, keeping the `LATENCY_TARGET=jetty` and `REFRESH_HZ` facts:
-  - the three windowed gates run per release through `scripts/release-gate.sh` (link `releasing.md`), not per plan;
-  - they need a graphical Wayland session, so they aren't in CI (ADR-0013);
-  - a plan changing `crates/jetty-{render,ui,server,protocol,term,pty}` records `scripts/bench-ab.sh` in its results, with the "slower" rule and the 10% bar, and justifies or fixes any case that is slower.
-- [ ] **Step 3: `landing.md`.** The bullet "A plan with a merge gate beyond `scripts/check.sh` (benchmarks, latency) runs that gate in its closing task, before `scripts/land.sh`. Record the results in the plan." becomes: a plan touching those crates runs `scripts/bench-ab.sh` in its closing task, before `scripts/land.sh`, and records the table. Windowed gates belong to the release ([releasing](releasing.md)). A plan's results say that the next release gate covers the windowed gates, and carry no "latency NOT RUN" line.
+- [ ] **Step 2: Standards §3 and §6** (as on `main` after owner decision 3413de2, 2026-12-07: performance gates belong to performance plans; feature plans run `scripts/check.sh` only). Keep §6's wording. In §3, replace the "Latency gate" bullet and its two sub-bullets with a "Quiet-machine gates" bullet, keeping the `LATENCY_TARGET=jetty` and `REFRESH_HZ` facts:
+  - the three windowed gates (throughput, idle and memory, latency) run through `scripts/release-gate.sh`: in a performance plan's closing session, before it merges (§6), and before every release (link `releasing.md`);
+  - they need a graphical Wayland session, so they aren't in CI (ADR-0013).
+
+  In §6's performance-plans sentence, add that a performance plan accepts or rejects a change with `scripts/bench-ab.sh` (headless A/B), using the "slower" rule. Add no bench requirement for feature plans.
+- [ ] **Step 3: `landing.md`.** The bullet "A plan with a merge gate beyond `scripts/check.sh` (benchmarks, latency) runs that gate in its closing task, before `scripts/land.sh`. Record the results in the plan." becomes: a performance plan runs `scripts/release-gate.sh` (owner-run) in its closing task, before `scripts/land.sh`, and records the summary in the plan. Feature plans run `scripts/check.sh` only (standards §6); windowed gates also run before each release ([releasing](releasing.md)).
 - [ ] **Step 4: README row** in `docs/rules/README.md`: "preparing a release, running the windowed gates" points to `process/releasing.md`.
 - [ ] **Step 5: The ADR**, from `docs/adr/0000-template.md`:
   - Status: Accepted (date of landing).
   - Context: the per-plan rule that every plan skipped (cite the three plans by their Results).
-  - Decision: the quiet-machine gates run per release through `scripts/release-gate.sh`; plans record `scripts/bench-ab.sh`.
+  - Decision: the quiet-machine gates run through one owner-run command, `scripts/release-gate.sh`: in each performance plan's closing session (owner decision 3413de2, standards §6) and before every release. Feature plans run `scripts/check.sh` only. Performance plans judge individual changes with `scripts/bench-ab.sh`.
   - Alternatives: approaches B and C from the spec, with the reasons they were rejected.
-  - Consequences: a latency regression is found at release and found by bisecting with `release-gate.sh` on older commits; ADR-0013's "plans … must pass the gate before merge" is superseded; the probe stays the latency gate.
+  - Consequences: a latency regression from a feature plan is found by the next performance plan or release, and found by bisecting with `release-gate.sh` on older commits; ADR-0013's "plans … must pass the gate before merge" is superseded; the probe stays the latency gate.
 
   ADR-0013's status line gains `; superseded in part by <NNNN> (gate cadence)`.
-- [ ] **Step 6: Amend unrun plans** from Task 0 Step 4. In `2026-12-06-v1-agent-subsystem.md`'s closing Gates step:
-  - replace the `bench-slice.sh` before/after bullet with `scripts/bench-ab.sh` and the "slower" rule;
-  - delete the `perf-latency.sh` bullet;
-  - keep `scripts/check.sh` and the `pidstat` idle bullet.
+- [ ] **Step 6: Amend unrun plans** from Task 0 Step 4. `2026-12-06-v1-agent-subsystem.md` is a feature plan. Under standards §6 it runs `scripts/check.sh` only, so in its closing Gates step:
+  - delete the `bench-slice.sh` before/after bullet and the `perf-latency.sh` bullet;
+  - keep `scripts/check.sh` and the `pidstat` idle bullet (a headless check of its own agent thread).
 
-  Apply the same change to any other unrun plan found. Add one line to each amended plan noting the amendment and citing the ADR.
+  Add one line to the amended plan noting the amendment and citing standards §6 and the ADR.
 - [ ] **Step 7: Check.**
   - `wc -c docs/rules/process/*.md docs/rules/README.md`: each file under 25,000 bytes.
-  - `grep -rn "must pass \`scripts/perf-latency.sh\`\|before merge" docs/engineering/standards.md docs/rules`: no rule still requires the latency gate per plan.
+  - `grep -rn "perf-latency.sh\|bench-slice.sh\|bench-idle-mem.sh" docs/engineering/standards.md docs/rules`: every hit points at `release-gate.sh` or names it as a part of it; no rule asks a feature plan for a windowed gate.
   - `grep -rnE "bench-slice\.sh|perf-latency\.sh" docs/superpowers/plans/<each amended plan>`: no remaining windowed step.
 
   Record each command's output.
