@@ -239,6 +239,7 @@ pub(super) fn rerun_choice(session: SessionId, run: bool) -> ClientMsg {
     ClientMsg::ReopenClosed {
         session,
         rerun: run,
+        launch: None,
     }
 }
 
@@ -298,6 +299,7 @@ mod tests {
             Reopen::Send(ClientMsg::ReopenClosed {
                 session: SessionId::from(3),
                 rerun: false,
+                launch: None,
             })
         );
     }
@@ -309,14 +311,16 @@ mod tests {
             rerun_choice(s, true),
             ClientMsg::ReopenClosed {
                 session: s,
-                rerun: true
+                rerun: true,
+                launch: None
             }
         );
         assert_eq!(
             rerun_choice(s, false),
             ClientMsg::ReopenClosed {
                 session: s,
-                rerun: false
+                rerun: false,
+                launch: None
             }
         );
     }

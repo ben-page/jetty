@@ -182,6 +182,7 @@ fn reopen(c: &mut TestClient, rec: &SessionView, rerun: bool) -> u64 {
     c.send(&ClientMsg::ReopenClosed {
         session: rec.id,
         rerun,
+        launch: None,
     });
     let ws = c.wait_workspace(|w| w.tabs.len() == 2);
     leaves(&ws.tabs[1])[0]

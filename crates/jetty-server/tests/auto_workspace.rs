@@ -536,6 +536,7 @@ fn reopened_session_is_placed_by_repo() {
     c.send(&ClientMsg::ReopenClosed {
         session,
         rerun: false,
+        launch: None,
     });
     let back = c.wait_workspace(|w| w.id == b_view.id);
     assert_eq!(back.tabs.len(), 2, "{back:?}");

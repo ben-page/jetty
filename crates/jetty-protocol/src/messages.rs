@@ -343,6 +343,8 @@ pub struct TabView {
     pub layout: LayoutView,
     /// Focused terminal.
     pub focused: TerminalId,
+    /// The tab's status: the loudest of its terminals'.
+    pub status: StatusView,
 }
 
 /// A workspace, as shown to clients. Sent in full on every change.
@@ -359,7 +361,8 @@ pub struct WorkspaceView {
     pub active_tab: u32,
     /// The workspace's scratch terminal, once started.
     pub scratch: Option<ScratchView>,
-    /// Every terminal in the workspace, with its git context.
+    /// Every terminal in the workspace (the scratch terminal last), with
+    /// its git context, status and agent.
     pub terminals: Vec<TerminalView>,
     /// The id of the repository this workspace belongs to, if any (at most 4096 bytes): assigned when the server
     /// created it as that repo's workspace, or adopted from its only terminal. Its terminals may be in other repos.
@@ -403,6 +406,12 @@ pub struct TerminalView {
     /// Its git context; `None` outside a repository, before its first lookup answers, or when its repo id or
     /// worktree path is longer than the wire carries.
     pub context: Option<ContextView>,
+    /// Its status. Appended in `PROTO_VERSION` 8.
+    pub status: StatusView,
+    /// A short message with the status (at most 2048 bytes), if any.
+    pub status_msg: Option<String>,
+    /// The agent in it, if one was detected or launched.
+    pub agent: Option<AgentView>,
 }
 
 /// One workspace in the list of every workspace.
@@ -458,6 +467,164 @@ pub enum WorkspaceTarget {
     Repo,
 }
 
+/// A terminal's or tab's status, from quiet to loud (the server picks a
+/// tab's as its loudest terminal's).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum StatusView {
+    /// Nothing to report.
+    #[default]
+    Idle,
+    /// Output the user has not seen.
+    NewOutput,
+    /// A command or agent is working.
+    Working,
+    /// Working, then silent for a while.
+    GoneQuiet,
+    /// Finished successfully.
+    Done,
+    /// Finished with an error.
+    Failed,
+    /// Waiting for the user.
+    NeedsYou,
+}
+
+/// The agent running in a terminal.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct AgentView {
+    /// Adapter id (at most 64 bytes).
+    pub adapter: String,
+    /// Display name of the agent.
+    pub name: String,
+    /// The agent's own title for its work, if it reports one.
+    pub title: Option<String>,
+    /// The agent's session id, if known.
+    pub session_id: Option<String>,
+}
+
+/// How an activity entry ended.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum EntryStateView {
+    /// Still running.
+    #[default]
+    Running,
+    /// Exited with status 0.
+    Passed,
+    /// Exited with an error.
+    Failed {
+        /// The exit status, if known.
+        exit: Option<i32>,
+    },
+    /// Interrupted before it finished.
+    Interrupted,
+}
+
+/// One command in a terminal's activity log.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct ActivityEntryView {
+    /// Entry id, unique within its terminal.
+    pub id: u64,
+    /// The command line (at most 16 KiB).
+    pub command: String,
+    /// How it is going or ended.
+    pub state: EntryStateView,
+    /// When it started, in milliseconds since the Unix epoch, if known.
+    pub started_unix_ms: Option<u64>,
+    /// How long it ran, in milliseconds, once it ended.
+    pub duration_ms: Option<u64>,
+    /// Bytes of output kept for it.
+    pub output_bytes: u32,
+    /// Whether its output was cut short.
+    pub output_truncated: bool,
+}
+
+/// A request to add a Jetty hook to an agent's global settings.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct ConsentView {
+    /// Adapter id (at most 64 bytes).
+    pub adapter: String,
+    /// Display name of the agent.
+    pub agent_name: String,
+    /// The exact settings file the addition goes to.
+    pub path: String,
+    /// The exact text that would be added.
+    pub addition: String,
+}
+
+/// The user's answer to a [`ConsentView`].
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum ConsentChoice {
+    /// Write the addition.
+    #[default]
+    Add,
+    /// Ask again later.
+    NotNow,
+    /// Never ask for this adapter again.
+    Never,
+}
+
+/// Which escape sequence carried a notification.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum NotifySourceView {
+    /// `OSC 9`.
+    #[default]
+    Osc9,
+    /// `OSC 99` (kitty).
+    Osc99,
+    /// `OSC 777;notify` (urxvt).
+    Osc777,
+}
+
+/// A notification's urgency, when the program gave one.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum UrgencyView {
+    /// Low.
+    Low,
+    /// Normal.
+    #[default]
+    Normal,
+    /// Critical.
+    Critical,
+}
+
+/// When a notification should show, when the program gave one.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum OccasionView {
+    /// Always.
+    #[default]
+    Always,
+    /// While the window is not focused.
+    Unfocused,
+    /// While the terminal is not visible.
+    Invisible,
+}
+
+/// A desktop notification a terminal asked for. One per event, never merged.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct NotificationView {
+    /// The terminal that asked.
+    pub term: TerminalId,
+    /// The sequence that carried it.
+    pub source: NotifySourceView,
+    /// Title (at most 256 chars), if any.
+    pub title: Option<String>,
+    /// Body (at most 2048 chars).
+    pub body: String,
+    /// Urgency, if given.
+    pub urgency: Option<UrgencyView>,
+    /// Occasion, if given.
+    pub occasion: Option<OccasionView>,
+}
+
 /// A workspace's scratch terminal.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
 #[non_exhaustive]
@@ -501,6 +668,9 @@ pub struct SessionView {
     /// shell reported it through Jetty's integration (nonce-carrying marks).
     /// None for an idle shell, or a shell that exited on its own.
     pub last_command: Option<String>,
+    /// Name of the profile the terminal was launched from (at most 256
+    /// chars), if any.
+    pub profile: Option<String>,
 }
 
 /// Where a launched terminal starts.
@@ -687,6 +857,9 @@ pub enum ClientMsg {
         session: SessionId,
         /// Also re-run the session's last command once the shell is ready.
         rerun: bool,
+        /// Reopen through this launch (a profile) instead of the plain shell.
+        /// Validated as `Launch` is.
+        launch: Option<LaunchSpec>,
     },
     /// Close everything and stop the server.
     QuitAll,
@@ -790,6 +963,26 @@ pub enum ClientMsg {
         /// Where it goes.
         to: WorkspaceTarget,
     },
+    /// The user looked at this terminal: clear its unseen-output status.
+    MarkSeen {
+        /// The terminal.
+        term: TerminalId,
+    },
+    /// Ask for the kept output of an activity entry; answered with
+    /// `ServerMsg::ActivityOutput`.
+    ActivityOutput {
+        /// The terminal.
+        term: TerminalId,
+        /// The entry id.
+        entry: u64,
+    },
+    /// The user's answer to a `ServerMsg::ConsentRequest`.
+    Consent {
+        /// Adapter id the request named (at most 64 bytes).
+        adapter: String,
+        /// The answer.
+        choice: ConsentChoice,
+    },
 }
 
 /// Messages from server to client.
@@ -859,6 +1052,33 @@ pub enum ServerMsg {
         /// The repository's display name (at most 256 chars).
         repo_name: String,
     },
+    /// Changed entries of a terminal's activity log: each is inserted, or
+    /// replaces the entry with the same `id`.
+    Activity {
+        /// The terminal.
+        term: TerminalId,
+        /// Empty the terminal's list first.
+        reset: bool,
+        /// Entries to upsert (at most 1000).
+        entries: Vec<ActivityEntryView>,
+    },
+    /// The kept output of one activity entry.
+    ActivityOutput {
+        /// The terminal.
+        term: TerminalId,
+        /// The entry id.
+        entry: u64,
+        /// The output text (at most 1 MiB).
+        text: String,
+        /// Whether the output was cut short.
+        truncated: bool,
+    },
+    /// Ask the user before adding a Jetty hook to an agent's settings;
+    /// answered with `ClientMsg::Consent`.
+    ConsentRequest(ConsentView),
+    /// A terminal asked for a desktop notification. One message per event,
+    /// never merged.
+    TerminalNotification(NotificationView),
 }
 
 #[cfg(test)]
@@ -951,6 +1171,21 @@ mod tests {
             ClientMsg::ReopenClosed {
                 session: SessionId(8),
                 rerun: true,
+                launch: None,
+            },
+            ClientMsg::ReopenClosed {
+                session: SessionId(8),
+                rerun: false,
+                launch: Some(full_spec()),
+            },
+            ClientMsg::MarkSeen { term: t(3) },
+            ClientMsg::ActivityOutput {
+                term: t(3),
+                entry: 77,
+            },
+            ClientMsg::Consent {
+                adapter: "claude-code".into(),
+                choice: ConsentChoice::NotNow,
             },
             ClientMsg::QuitAll,
             ClientMsg::Detach,
@@ -1067,6 +1302,7 @@ mod tests {
                 title: "zsh".into(),
                 layout,
                 focused: t(2),
+                status: StatusView::NeedsYou,
             }],
             active_tab: 0,
             scratch: Some(ScratchView {
@@ -1082,6 +1318,7 @@ mod tests {
                         worktree: Some("/r/wt".into()),
                         branch: BranchView::Named("main".into()),
                     }),
+                    ..TerminalView::default()
                 },
                 TerminalView {
                     id: t(2),
@@ -1091,10 +1328,19 @@ mod tests {
                         worktree: None,
                         branch: BranchView::Detached("abc1234".into()),
                     }),
+                    status: StatusView::Working,
+                    status_msg: Some("thinking".into()),
+                    agent: Some(AgentView {
+                        adapter: "claude-code".into(),
+                        name: "Claude Code".into(),
+                        title: Some("fix the bug".into()),
+                        session_id: None,
+                    }),
                 },
                 TerminalView {
                     id: t(3),
                     context: Some(ContextView::default()),
+                    ..TerminalView::default()
                 },
                 TerminalView::default(),
             ],
@@ -1159,6 +1405,7 @@ mod tests {
                 title: "vim".into(),
                 cwd: Some("/tmp".into()),
                 last_command: Some("cargo test".into()),
+                profile: Some("Claude Code here".into()),
             }]),
             ServerMsg::ForegroundBusy {
                 term: t(1),
@@ -1184,6 +1431,7 @@ mod tests {
             },
         ];
         msgs.extend(server_msgs_since_5(update));
+        msgs.extend(server_msgs_since_7());
         msgs
     }
 
@@ -1192,6 +1440,53 @@ mod tests {
     fn server_msgs_since_5(mut update: TermUpdate) -> Vec<ServerMsg> {
         update.cursor.shape = CursorShape::Unset;
         vec![ServerMsg::TermUpdate(update)]
+    }
+
+    /// Server messages appended since `PROTO_VERSION` 7: activity, consent
+    /// and terminal notifications.
+    fn server_msgs_since_7() -> Vec<ServerMsg> {
+        let entry = |id, state| ActivityEntryView {
+            id,
+            command: "cargo test".into(),
+            state,
+            started_unix_ms: Some(1_700_000_000_000),
+            duration_ms: None,
+            output_bytes: 12,
+            output_truncated: true,
+        };
+        vec![
+            ServerMsg::Activity {
+                term: t(2),
+                reset: true,
+                entries: vec![
+                    entry(1, EntryStateView::Running),
+                    entry(2, EntryStateView::Passed),
+                    entry(3, EntryStateView::Failed { exit: Some(-1) }),
+                    entry(4, EntryStateView::Failed { exit: None }),
+                    entry(5, EntryStateView::Interrupted),
+                ],
+            },
+            ServerMsg::ActivityOutput {
+                term: t(2),
+                entry: 3,
+                text: "out".into(),
+                truncated: true,
+            },
+            ServerMsg::ConsentRequest(ConsentView {
+                adapter: "claude-code".into(),
+                agent_name: "Claude Code".into(),
+                path: "/home/u/.claude/settings.json".into(),
+                addition: "{}".into(),
+            }),
+            ServerMsg::TerminalNotification(NotificationView {
+                term: t(2),
+                source: NotifySourceView::Osc777,
+                title: None,
+                body: "done".into(),
+                urgency: Some(UrgencyView::Low),
+                occasion: Some(OccasionView::Invisible),
+            }),
+        ]
     }
 
     fn roundtrip<T>(values: Vec<T>)

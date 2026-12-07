@@ -68,6 +68,7 @@ fn reopen_closed_starts_in_cwd() {
     c.send(&ClientMsg::ReopenClosed {
         session: rec.id,
         rerun: false,
+        launch: None,
     });
     let ws = c.wait_workspace(|w| w.tabs.len() == 2);
     let t3 = leaves(&ws.tabs[1])[0];

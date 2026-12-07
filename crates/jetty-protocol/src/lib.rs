@@ -11,17 +11,20 @@ pub mod messages;
 pub mod row;
 
 pub use caps::{
-    CapError, MAX_AGENT_ID, MAX_ARG, MAX_ARGS, MAX_COMMAND, MAX_DIM, MAX_ENV, MAX_FRAME, MAX_INPUT,
-    MAX_LAYOUT_NODES, MAX_PASTE, MAX_TITLE, MAX_WORKSPACES, MAX_ZEROWIDTH_PER_CELL,
-    validate_client_msg, validate_server_msg,
+    CapError, MAX_ACTIVITY_ENTRIES, MAX_ACTIVITY_OUTPUT, MAX_AGENT_ID, MAX_ARG, MAX_ARGS,
+    MAX_COMMAND, MAX_CONSENT_TEXT, MAX_DIM, MAX_ENV, MAX_FRAME, MAX_INPUT, MAX_LAYOUT_NODES,
+    MAX_NOTIFY_BODY, MAX_NOTIFY_TITLE, MAX_PASTE, MAX_STATUS_MSG, MAX_TITLE, MAX_WORKSPACES,
+    MAX_ZEROWIDTH_PER_CELL, validate_client_msg, validate_server_msg,
 };
 pub use framing::{FrameReader, write_msg};
 pub use messages::{
-    AttachTo, BranchView, ClientMsg, ClientPrefs, ContextView, CursorShape, CursorView, LaunchCwd,
-    LaunchPlace, LaunchSpec, LayoutError, LayoutNode, LayoutView, MAX_LAYOUT_DEPTH, Modes,
-    MouseEvent, MouseKind, MouseMode, ScratchView, ServerMsg, SessionId, SessionView, SplitDir,
-    TabId, TabView, TermUpdate, TerminalId, TerminalView, WindowId, WindowModeView, WorkspaceId,
-    WorkspaceSummary, WorkspaceTarget, WorkspaceView,
+    ActivityEntryView, AgentView, AttachTo, BranchView, ClientMsg, ClientPrefs, ConsentChoice,
+    ConsentView, ContextView, CursorShape, CursorView, EntryStateView, LaunchCwd, LaunchPlace,
+    LaunchSpec, LayoutError, LayoutNode, LayoutView, MAX_LAYOUT_DEPTH, Modes, MouseEvent,
+    MouseKind, MouseMode, NotificationView, NotifySourceView, OccasionView, ScratchView, ServerMsg,
+    SessionId, SessionView, SplitDir, StatusView, TabId, TabView, TermUpdate, TerminalId,
+    TerminalView, UrgencyView, WindowId, WindowModeView, WorkspaceId, WorkspaceSummary,
+    WorkspaceTarget, WorkspaceView,
 };
 pub use row::{Color, DecodedCell, EncodedRow, RowBuilder, Run, Style, decode_row, flags};
 
@@ -38,4 +41,7 @@ pub use row::{Color, DecodedCell, EncodedRow, RowBuilder, Run, Style, decode_row
 ///   `SessionView.last_command`.
 /// - 6: `CursorShape::Unset`.
 /// - 7: workspace list, switching, renaming and moves; per-terminal git context; client prefs; repo offers.
-pub const PROTO_VERSION: u32 = 7;
+/// - 8: terminal status and agents (`TabView.status`, `TerminalView.status`, `status_msg` and
+///   `agent`), `Activity`/`ActivityOutput`, consent, `TerminalNotification`, `MarkSeen`,
+///   `SessionView.profile` and `ReopenClosed.launch`.
+pub const PROTO_VERSION: u32 = 8;

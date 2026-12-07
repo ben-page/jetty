@@ -125,7 +125,7 @@ impl Router {
                     .set_ratio(ws, tab.into(), a.into(), b.into(), ratio)
             }
             ClientMsg::Launch { spec, place } => self.launch(w, ws, &spec, &place),
-            ClientMsg::ReopenClosed { session, rerun } => {
+            ClientMsg::ReopenClosed { session, rerun, .. } => {
                 self.reopen_in(w, ws, session.into(), rerun)
             }
             ClientMsg::QuitAll => {

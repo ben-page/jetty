@@ -241,3 +241,20 @@ mod tests {
         assert_eq!(rest, vec![v(&["/bin/sh"])]);
     }
 }
+
+#[cfg(test)]
+mod wire_cap_pins {
+    /// The wire's notification caps equal the core's, so a notification the
+    /// parser accepts is never rejected by `validate_server_msg`.
+    #[test]
+    fn notification_caps_match_core() {
+        assert_eq!(
+            jetty_protocol::MAX_NOTIFY_TITLE,
+            jetty_core::notify::MAX_NOTIFY_TITLE
+        );
+        assert_eq!(
+            jetty_protocol::MAX_NOTIFY_BODY,
+            jetty_core::notify::MAX_NOTIFY_BODY
+        );
+    }
+}

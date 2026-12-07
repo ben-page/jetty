@@ -8,10 +8,12 @@
 #![allow(clippy::expect_used)]
 
 use jetty_protocol::{
-    AttachTo, BranchView, ClientMsg, ClientPrefs, Color, ContextView, CursorShape, EncodedRow,
-    LaunchCwd, LaunchPlace, LaunchSpec, PROTO_VERSION, Run, ScratchView, ServerMsg, Style, TabId,
-    TermUpdate, TerminalId, TerminalView, WindowModeView, WorkspaceId, WorkspaceSummary,
-    WorkspaceTarget, WorkspaceView, flags, write_msg,
+    ActivityEntryView, AttachTo, BranchView, ClientMsg, ClientPrefs, Color, ConsentChoice,
+    ContextView, CursorShape, EncodedRow, EntryStateView, LaunchCwd, LaunchPlace, LaunchSpec,
+    NotificationView, NotifySourceView, OccasionView, PROTO_VERSION, Run, ScratchView, ServerMsg,
+    StatusView, Style, TabId, TabView, TermUpdate, TerminalId, TerminalView, UrgencyView,
+    WindowModeView, WorkspaceId, WorkspaceSummary, WorkspaceTarget, WorkspaceView, flags,
+    write_msg,
 };
 
 fn framed<T: serde::Serialize>(msg: &T) -> Vec<u8> {
@@ -33,8 +35,8 @@ fn assert_bytes<T: serde::Serialize>(msg: &T, want: &str) {
 }
 
 #[test]
-fn proto_version_is_7() {
-    assert_eq!(PROTO_VERSION, 7);
+fn proto_version_is_8() {
+    assert_eq!(PROTO_VERSION, 8);
 }
 
 #[test]
@@ -44,7 +46,7 @@ fn client_messages_are_pinned() {
             proto: PROTO_VERSION,
             client_version: "jetty".into(),
         },
-        "08 00 00 00 00 07 05 6a 65 74 74 79",
+        "08 00 00 00 00 08 05 6a 65 74 74 79",
     );
     assert_bytes(
         &ClientMsg::Input {
@@ -124,13 +126,28 @@ fn client_messages_are_pinned() {
         },
         "04 00 00 00 1f 01 07 00",
     );
-    // The last variant: an insert before it (not an append) moves its index.
     assert_bytes(
         &ClientMsg::MoveTerminalToWorkspace {
             term: TerminalId::from(5),
             to: WorkspaceTarget::Repo,
         },
         "03 00 00 00 22 05 02",
+    );
+    // Appended in PROTO_VERSION 8: MarkSeen is ClientMsg variant 35 (0x23),
+    // Consent variant 37 (0x25).
+    assert_bytes(
+        &ClientMsg::MarkSeen {
+            term: TerminalId::from(7),
+        },
+        "02 00 00 00 23 07",
+    );
+    // The last variant: an insert before it (not an append) moves its index.
+    assert_bytes(
+        &ClientMsg::Consent {
+            adapter: "a".into(),
+            choice: ConsentChoice::Never,
+        },
+        "04 00 00 00 25 01 61 02",
     );
 }
 
@@ -158,8 +175,18 @@ fn launch_and_reopen_are_pinned() {
         &ClientMsg::ReopenClosed {
             session: jetty_protocol::SessionId::from(8),
             rerun: true,
+            launch: None,
         },
-        "03 00 00 00 12 08 01",
+        "04 00 00 00 12 08 01 00",
+    );
+    // Appended in PROTO_VERSION 8: ReopenClosed gains `launch`.
+    assert_bytes(
+        &ClientMsg::ReopenClosed {
+            session: jetty_protocol::SessionId::from(8),
+            rerun: true,
+            launch: Some(empty_spec()),
+        },
+        "0a 00 00 00 12 08 01 01 00 00 00 00 01 00",
     );
     assert_bytes(&empty_launch(), "08 00 00 00 1d 00 00 00 00 01 00 00");
     assert_bytes(
@@ -169,6 +196,19 @@ fn launch_and_reopen_are_pinned() {
         },
         "09 00 00 00 16 00 01 00 00 00 00 01 00",
     );
+}
+
+/// Source `Osc99` (variant 1), title "hi", body "ok", `Critical` (variant 2),
+/// `Unfocused` (variant 1).
+fn notification() -> NotificationView {
+    let mut n = NotificationView::default();
+    n.term = TerminalId::from(7);
+    n.source = NotifySourceView::Osc99;
+    n.title = Some("hi".into());
+    n.body = "ok".into();
+    n.urgency = Some(UrgencyView::Critical);
+    n.occasion = Some(OccasionView::Unfocused);
+    n
 }
 
 #[test]
@@ -250,7 +290,8 @@ fn server_messages_are_pinned() {
     );
     // The workspace gains `terminals` and `repo` after `scratch`; a terminal is
     // `id`, then `context: Option<ContextView { repo, repo_name, worktree, branch }>`,
-    // and `BranchView::Named` is variant 1.
+    // and `BranchView::Named` is variant 1. PROTO_VERSION 8 appends the terminal's
+    // `status` (Idle), `status_msg` and `agent` (both None): `00 00 00`.
     let mut ctx = ContextView::default();
     ctx.repo = "/r/.git".into();
     ctx.repo_name = "r".into();
@@ -263,9 +304,8 @@ fn server_messages_are_pinned() {
     ws.terminals = vec![term];
     assert_bytes(
         &ServerMsg::Workspace(ws),
-        "1b 00 00 00 02 07 00 00 00 00 01 09 01 07 2f 72 2f 2e 67 69 74 01 72 00 01 04 6d 61 69 6e 00",
+        "1e 00 00 00 02 07 00 00 00 00 01 09 01 07 2f 72 2f 2e 67 69 74 01 72 00 01 04 6d 61 69 6e 00 00 00 00",
     );
-    // The last variant: an insert before it (not an append) moves its index.
     assert_bytes(
         &ServerMsg::RepoOffer {
             term: TerminalId::from(5),
@@ -273,5 +313,42 @@ fn server_messages_are_pinned() {
             repo_name: "r".into(),
         },
         "0c 00 00 00 0c 05 07 2f 72 2f 2e 67 69 74 01 72",
+    );
+    // Appended in PROTO_VERSION 8: TabView gains `status` (NeedsYou is
+    // StatusView variant 6); the workspace ends with empty `terminals` and no
+    // `repo`.
+    let mut tab = TabView::default();
+    tab.status = StatusView::NeedsYou;
+    let mut ws = WorkspaceView::default();
+    ws.id = WorkspaceId::from(7);
+    ws.tabs = vec![tab];
+    assert_bytes(
+        &ServerMsg::Workspace(ws),
+        "0d 00 00 00 02 07 00 01 00 00 00 00 06 00 00 00 00",
+    );
+    // Activity is ServerMsg variant 13 (0x0d); Failed is EntryStateView
+    // variant 2; 1000 is the varint e8 07.
+    let mut entry = ActivityEntryView::default();
+    entry.id = 3;
+    entry.command = "ls".into();
+    entry.state = EntryStateView::Failed { exit: Some(1) };
+    entry.started_unix_ms = Some(1000);
+    entry.duration_ms = Some(5);
+    entry.output_bytes = 10;
+    entry.output_truncated = true;
+    let mut activity = ServerMsg::Activity {
+        term: TerminalId::from(7),
+        reset: false,
+        entries: vec![entry],
+    };
+    assert_bytes(
+        &activity,
+        "12 00 00 00 0d 07 00 01 03 02 6c 73 02 01 02 01 e8 07 01 05 0a 01",
+    );
+    activity = ServerMsg::TerminalNotification(notification());
+    // The last variant (16, 0x10): an insert before it (not an append) moves its index.
+    assert_bytes(
+        &activity,
+        "0e 00 00 00 10 07 01 01 02 68 69 02 6f 6b 01 02 01 01",
     );
 }

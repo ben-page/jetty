@@ -29,6 +29,20 @@ pub const MAX_AGENT_ID: usize = 64;
 pub const MAX_WORKSPACES: usize = 1024;
 /// Longest command text carried in a closed session, in bytes.
 pub const MAX_COMMAND: usize = jetty_core::MAX_COMMAND_LEN;
+/// Longest terminal status message, in bytes.
+pub const MAX_STATUS_MSG: usize = 2048;
+/// Most activity entries in one `Activity` message.
+pub const MAX_ACTIVITY_ENTRIES: usize = 1000;
+/// Longest activity output in one `ActivityOutput` message, in bytes (1 MiB).
+pub const MAX_ACTIVITY_OUTPUT: usize = 1_048_576;
+/// Longest consent path or addition, in bytes.
+pub const MAX_CONSENT_TEXT: usize = 16_384;
+/// Longest notification title, in characters; the server pins it equal to
+/// `jetty_core::notify::MAX_NOTIFY_TITLE`.
+pub const MAX_NOTIFY_TITLE: usize = MAX_TITLE;
+/// Longest notification body, in characters; the server pins it equal to
+/// `jetty_core::notify::MAX_NOTIFY_BODY`.
+pub const MAX_NOTIFY_BODY: usize = 2048;
 /// Longest `client_version` string, in bytes.
 const MAX_VERSION: usize = 64;
 
@@ -204,8 +218,12 @@ pub fn validate_client_msg(msg: &ClientMsg) -> Result<(), CapError> {
         }
         | ClientMsg::SwitchWorkspace {
             launch: Some(spec), ..
+        }
+        | ClientMsg::ReopenClosed {
+            launch: Some(spec), ..
         } => check_launch_spec(spec),
         ClientMsg::RenameWorkspace { name, .. } => check_name("workspace name", name),
+        ClientMsg::Consent { adapter, .. } => check_launch_str("adapter", adapter, MAX_AGENT_ID),
         _ => Ok(()),
     }
 }
@@ -240,6 +258,12 @@ pub fn validate_server_msg(msg: &ServerMsg) -> Result<(), CapError> {
                 if let Some(ctx) = &term.context {
                     check_context(ctx)?;
                 }
+                if let Some(msg) = &term.status_msg {
+                    check_len("status message", msg.len(), MAX_STATUS_MSG)?;
+                }
+                if let Some(agent) = &term.agent {
+                    check_len("agent adapter", agent.adapter.len(), MAX_AGENT_ID)?;
+                }
             }
             if let Some(repo) = &w.repo {
                 check_path("repo", repo)?;
@@ -262,10 +286,38 @@ pub fn validate_server_msg(msg: &ServerMsg) -> Result<(), CapError> {
             check_path("repo", repo)?;
             check_name("repo name", repo_name)
         }
+        ServerMsg::Activity { entries, .. } => {
+            check_len("activity entries", entries.len(), MAX_ACTIVITY_ENTRIES)?;
+            for e in entries {
+                check_len("command", e.command.len(), MAX_COMMAND)?;
+            }
+            Ok(())
+        }
+        ServerMsg::ActivityOutput { text, .. } => {
+            check_len("activity output", text.len(), MAX_ACTIVITY_OUTPUT)
+        }
+        ServerMsg::ConsentRequest(c) => {
+            check_len("consent adapter", c.adapter.len(), MAX_AGENT_ID)?;
+            check_len("consent path", c.path.len(), MAX_CONSENT_TEXT)?;
+            check_len("consent addition", c.addition.len(), MAX_CONSENT_TEXT)
+        }
+        ServerMsg::TerminalNotification(n) => {
+            if let Some(title) = &n.title {
+                check_len(
+                    "notification title",
+                    title.chars().count(),
+                    MAX_NOTIFY_TITLE,
+                )?;
+            }
+            check_len("notification body", n.body.chars().count(), MAX_NOTIFY_BODY)
+        }
         ServerMsg::ClosedSessions(sessions) => {
             for s in sessions {
                 if let Some(cmd) = &s.last_command {
                     check_len("last command", cmd.len(), MAX_COMMAND)?;
+                }
+                if let Some(profile) = &s.profile {
+                    check_len("profile", profile.chars().count(), MAX_TITLE)?;
                 }
             }
             Ok(())
@@ -676,5 +728,144 @@ mod tests {
         };
         assert!(closed(MAX_COMMAND).is_ok());
         assert!(closed(MAX_COMMAND + 1).is_err());
+    }
+
+    fn entry(command: String) -> crate::ActivityEntryView {
+        crate::ActivityEntryView {
+            command,
+            ..Default::default()
+        }
+    }
+
+    fn activity(entries: Vec<crate::ActivityEntryView>) -> ServerMsg {
+        ServerMsg::Activity {
+            term: term(),
+            reset: false,
+            entries,
+        }
+    }
+
+    #[test]
+    fn activity_caps_enforced() {
+        let n = |n| validate_server_msg(&activity(vec![entry("c".into()); n]));
+        assert!(n(MAX_ACTIVITY_ENTRIES).is_ok());
+        assert!(n(MAX_ACTIVITY_ENTRIES + 1).is_err());
+        let cmd = |n| validate_server_msg(&activity(vec![entry("c".repeat(n))]));
+        assert!(cmd(MAX_COMMAND).is_ok());
+        assert!(cmd(MAX_COMMAND + 1).is_err());
+        assert_eq!(MAX_COMMAND + 1, 16_385);
+        let out = |n| {
+            validate_server_msg(&ServerMsg::ActivityOutput {
+                term: term(),
+                entry: 1,
+                text: "o".repeat(n),
+                truncated: false,
+            })
+        };
+        assert!(out(MAX_ACTIVITY_OUTPUT).is_ok());
+        assert!(out(MAX_ACTIVITY_OUTPUT + 1).is_err());
+    }
+
+    #[test]
+    fn terminal_status_caps_enforced() {
+        let view = |msg: String, adapter: String| {
+            let t = crate::TerminalView {
+                status_msg: Some(msg),
+                agent: Some(crate::AgentView {
+                    adapter,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let mut ws = crate::WorkspaceView::default();
+            ws.terminals.push(t);
+            validate_server_msg(&ServerMsg::Workspace(ws))
+        };
+        assert!(view("m".repeat(MAX_STATUS_MSG), "a".repeat(MAX_AGENT_ID)).is_ok());
+        assert!(view("m".repeat(MAX_STATUS_MSG + 1), "a".into()).is_err());
+        assert!(view("m".into(), "a".repeat(MAX_AGENT_ID + 1)).is_err());
+    }
+
+    #[test]
+    fn consent_caps_enforced() {
+        let view = |n: usize, adapter: usize| {
+            let c = crate::ConsentView {
+                adapter: "a".repeat(adapter),
+                addition: "x".repeat(n),
+                ..Default::default()
+            };
+            validate_server_msg(&ServerMsg::ConsentRequest(c))
+        };
+        assert!(view(MAX_CONSENT_TEXT, MAX_AGENT_ID).is_ok());
+        assert!(view(MAX_CONSENT_TEXT + 1, 1).is_err());
+        assert!(view(1, MAX_AGENT_ID + 1).is_err());
+        let c = crate::ConsentView {
+            path: "p".repeat(MAX_CONSENT_TEXT + 1),
+            ..Default::default()
+        };
+        assert!(validate_server_msg(&ServerMsg::ConsentRequest(c)).is_err());
+    }
+
+    #[test]
+    fn notification_caps_enforced() {
+        let note = |title: usize, body: usize| {
+            let n = crate::NotificationView {
+                title: Some("é".repeat(title)),
+                body: "é".repeat(body),
+                ..Default::default()
+            };
+            validate_server_msg(&ServerMsg::TerminalNotification(n))
+        };
+        assert!(note(MAX_NOTIFY_TITLE, MAX_NOTIFY_BODY).is_ok());
+        assert!(note(MAX_NOTIFY_TITLE + 1, 0).is_err());
+        assert!(note(0, MAX_NOTIFY_BODY + 1).is_err());
+    }
+
+    #[test]
+    fn adapter_id_cap_enforced_on_client_consent() {
+        let consent = |n| {
+            validate_client_msg(&ClientMsg::Consent {
+                adapter: "a".repeat(n),
+                choice: crate::ConsentChoice::Add,
+            })
+        };
+        assert!(consent(MAX_AGENT_ID).is_ok());
+        assert!(consent(MAX_AGENT_ID + 1).is_err());
+    }
+
+    #[test]
+    fn reopen_launch_is_validated_like_launch() {
+        let reopen = |launch| {
+            validate_client_msg(&ClientMsg::ReopenClosed {
+                session: crate::SessionId(1),
+                rerun: false,
+                launch,
+            })
+        };
+        assert!(reopen(None).is_ok());
+        assert!(reopen(Some(spec_at_limits())).is_ok());
+        let bad = crate::LaunchSpec {
+            command: vec!["a\0b".into()],
+            ..Default::default()
+        };
+        assert!(reopen(Some(bad)).is_err());
+        let long = crate::LaunchSpec {
+            profile: "p".repeat(MAX_TITLE + 1),
+            ..Default::default()
+        };
+        assert!(reopen(Some(long)).is_err());
+    }
+
+    #[test]
+    fn session_profile_is_capped() {
+        let closed = |n| {
+            let v = crate::SessionView {
+                profile: Some("p".repeat(n)),
+                ..Default::default()
+            };
+            validate_server_msg(&ServerMsg::ClosedSessions(vec![v]))
+        };
+        assert!(closed(MAX_TITLE).is_ok());
+        assert!(closed(MAX_TITLE + 1).is_err());
     }
 }
