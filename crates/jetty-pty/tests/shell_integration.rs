@@ -481,6 +481,89 @@ fn zsh_keeps_a_zdotdir_setup_and_nounset() {
     assert!(!screen.contains("parameter not set"), "{screen}");
 }
 
+/// Whether `ev` holds a command-line (E) mark carrying `nonce` (fish also
+/// sends its own, without one).
+fn has_command_line(ev: &[TermEvent], nonce: &str) -> bool {
+    ev.iter().any(|e| {
+        matches!(
+            e,
+            TermEvent::Shell(ShellMark {
+                kind: MarkKind::CommandLine(_),
+                nonce: Some(n),
+            }) if n == nonce
+        )
+    })
+}
+
+#[test]
+fn zsh_hist_ignore_space_is_not_reported() {
+    // The user kept the line out of history on purpose.
+    let rc = "setopt hist_ignore_space\nPS1='%# '\n";
+    let mut sh = launch("zsh", &[(".zshrc", rc)], true);
+    sh.wait_prompt();
+    let ev = sh.run(" echo secret-pw");
+    assert!(ev.contains(&sh.authentic(MarkKind::CommandStart)), "{ev:?}");
+    assert!(!has_command_line(&ev, &sh.nonce), "{ev:?}");
+    let ev = sh.run("echo kept");
+    assert!(
+        ev.contains(&sh.authentic(MarkKind::CommandLine("echo kept".into()))),
+        "{ev:?}"
+    );
+}
+
+#[test]
+fn fish_leading_space_is_not_reported() {
+    // fish keeps a line that starts with a space out of history.
+    let mut sh = launch("fish", &[(".config/fish/config.fish", "")], true);
+    sh.wait_prompt();
+    let ev = sh.run(" echo secret-pw");
+    assert!(ev.contains(&sh.authentic(MarkKind::CommandStart)), "{ev:?}");
+    assert!(!has_command_line(&ev, &sh.nonce), "{ev:?}");
+    let ev = sh.run("echo kept");
+    assert!(
+        ev.contains(&sh.authentic(MarkKind::CommandLine("echo kept".into()))),
+        "{ev:?}"
+    );
+}
+
+#[test]
+fn zsh_children_do_not_inherit_the_nonce() {
+    // Under `setopt allexport` in the user's .zshenv every assignment after
+    // it is exported, the integration's own shell variables included.
+    for zshenv in ["", "setopt allexport\n"] {
+        let files = [(".zshenv", zshenv), (".zshrc", "PS1='%# '\n")];
+        let mut sh = launch("zsh", &files, true);
+        sh.wait_prompt();
+        let nonce = sh.nonce.clone();
+        sh.run(&format!("print -r -- N=$(env | grep -c {nonce})"));
+        sh.wait_screen("the count", |s| s.lines().any(|l| l.starts_with("N=")));
+        let screen = screen(&*sh.h.io);
+        assert!(
+            screen.lines().any(|l| l.trim_end() == "N=0"),
+            ".zshenv {zshenv:?}: {screen}"
+        );
+    }
+}
+
+#[test]
+fn zsh_startup_files_do_not_see_the_nonce() {
+    // Whatever .zshenv or .zshrc starts must not inherit it.
+    let files = [
+        (".zshenv", "env > \"$HOME/zshenv-env\"\n"),
+        (".zshrc", "env > \"$HOME/zshrc-env\"\nPS1='%# '\n"),
+    ];
+    let mut sh = launch("zsh", &files, true);
+    sh.wait_prompt();
+    for file in ["zshenv-env", "zshrc-env"] {
+        let env = std::fs::read_to_string(sh.path().join("home").join(file)).expect(file);
+        assert!(
+            env.contains("JETTY_SHELL_INTEGRATION_DIR="),
+            "{file}: {env}"
+        );
+        assert!(!env.contains(&sh.nonce), "{file} saw the nonce: {env}");
+    }
+}
+
 #[test]
 fn integration_off_leaves_bash_untouched() {
     let rc = "PS1='RDY$ '\nalias jj='echo RC-OK'\n";

@@ -44,6 +44,10 @@ if status is-interactive; and set -q JETTY_SHELL_INTEGRATION_NONCE; and not set 
         # Every `string` call gets exactly one argument: with none it would
         # read the terminal.
         set -l line "$argv[1]"
+        # fish keeps a line that starts with a space out of history: so do we.
+        if string match -q -- ' *' "$line"
+            set line ''
+        end
         if test -n "$line"
             set line (string replace -a -- '\\' '\\\\' "$line" | string collect)
             set line (string replace -a -- ';' '\\x3b' "$line" | string collect)

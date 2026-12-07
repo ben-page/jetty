@@ -9,13 +9,18 @@
 # (OSC 133/633 marks carrying the terminal's nonce) and the current folder
 # (OSC 7). It prints nothing else and leaves your prompt and $? alone.
 
-[[ -o interactive && -n ${JETTY_SHELL_INTEGRATION_NONCE-} ]] || builtin return 0
+# The nonce: from the environment, or taken out of it already by Jetty's
+# .zshenv (before your start-up files ran).
+[[ -o interactive && -n ${JETTY_SHELL_INTEGRATION_NONCE-${__jetty_zsh_nonce-}} ]] || builtin return 0
 # Loaded already.
 (( ${+__jetty_nonce} )) && builtin return 0
 
-builtin typeset -g __jetty_nonce=$JETTY_SHELL_INTEGRATION_NONCE
-builtin unset JETTY_SHELL_INTEGRATION_NONCE
+# Unexported after they are set: under allexport an assignment exports, even
+# `typeset +x v=…`. The hooks assign under `emulate -L zsh` (allexport off).
+builtin typeset -g __jetty_nonce=${JETTY_SHELL_INTEGRATION_NONCE-${__jetty_zsh_nonce-}}
 builtin typeset -gi __jetty_running=0  # 1 between a command's C and D marks
+builtin typeset -g +x __jetty_nonce __jetty_running
+builtin unset JETTY_SHELL_INTEGRATION_NONCE __jetty_zsh_nonce
 
 # OSC 7 with $PWD percent-encoded, byte by byte.
 __jetty_osc7() {
@@ -50,10 +55,12 @@ __jetty_precmd() {
     builtin return $s
 }
 
-# preexec hook; $1 is the command line as typed.
+# preexec hook; $1 is the command line as typed. A line hist_ignore_space
+# keeps out of history (a leading space) is not reported either.
 __jetty_preexec() {
-    builtin emulate -L zsh -o no_multibyte -o extended_glob
     builtin local line=$1 hex
+    [[ -o hist_ignore_space && $line == ' '* ]] && line=
+    builtin emulate -L zsh -o no_multibyte -o extended_glob
     if [[ -n $line ]]; then
         line=${line//\\/\\\\}
         line=${line//;/\\x3b}

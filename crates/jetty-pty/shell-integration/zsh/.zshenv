@@ -6,7 +6,18 @@
 # in interactive shells. zsh then reads your other start-up files as usual.
 # To load the integration yourself instead, see jetty-integration.zsh.
 
+# Take the nonce out of the environment before your .zshenv runs, so nothing
+# the start-up files start inherits it; jetty-integration.zsh picks it up
+# from here. Each variable is unexported after it is set: under allexport
+# (in /etc/zsh/zshenv, say) an assignment exports, even `typeset +x v=…`.
+if (( ${+JETTY_SHELL_INTEGRATION_NONCE} )); then
+    builtin typeset -g __jetty_zsh_nonce=$JETTY_SHELL_INTEGRATION_NONCE
+    builtin typeset -g +x __jetty_zsh_nonce
+    builtin unset JETTY_SHELL_INTEGRATION_NONCE
+fi
+
 builtin typeset -g __jetty_zsh_dir=${ZDOTDIR-}
+builtin typeset -g +x __jetty_zsh_dir
 if (( ${+JETTY_ZSH_ZDOTDIR} )); then
     ZDOTDIR=$JETTY_ZSH_ZDOTDIR
     builtin unset JETTY_ZSH_ZDOTDIR
@@ -21,4 +32,4 @@ fi
 if [[ -o interactive && -n "${__jetty_zsh_dir}" ]]; then
     builtin source "$__jetty_zsh_dir/jetty-integration.zsh"
 fi
-builtin unset __jetty_zsh_dir
+builtin unset __jetty_zsh_dir __jetty_zsh_nonce
