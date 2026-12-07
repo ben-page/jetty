@@ -207,6 +207,7 @@ fn serve() -> anyhow::Result<()> {
             integration_dir,
             shell_integration: settings.shell_integration.enabled,
             rerun_prompt_timeout: RERUN_PROMPT_TIMEOUT,
+            selection_limit: jetty_server::MAX_SELECTION_BYTES,
         },
         shutdown,
     )

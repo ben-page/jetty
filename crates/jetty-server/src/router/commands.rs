@@ -214,7 +214,7 @@ impl Router {
                         h.state().lock().text_between(start, end, block)
                     })
                     .unwrap_or_default();
-                self.send(w, ServerMsg::SelectedText { text });
+                self.send_selection(w, text);
             }
             ClientMsg::SelectTextAbs {
                 term,
@@ -229,7 +229,7 @@ impl Router {
                     })
                     .flatten()
                     .unwrap_or_default();
-                self.send(w, ServerMsg::SelectedText { text });
+                self.send_selection(w, text);
             }
             // Hello, Pace and FrameDone are handled by the client's threads;
             // variants from a newer protocol are ignored.

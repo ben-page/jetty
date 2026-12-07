@@ -112,6 +112,8 @@ pub(crate) struct Router {
     shell_integration: bool,
     /// How long a re-run waits for the first prompt.
     rerun_prompt_timeout: Duration,
+    /// Longest selection answered in full.
+    selection_limit: usize,
     /// Commands to type at a reopened shell's first prompt.
     pending_input: HashMap<TerminalId, PendingInput>,
     /// Launched commands (not shells): when they started and how a notice
@@ -160,6 +162,7 @@ impl Router {
             integration_dir: cfg.integration_dir,
             shell_integration: cfg.shell_integration,
             rerun_prompt_timeout: cfg.rerun_prompt_timeout,
+            selection_limit: cfg.selection_limit,
             pending_input: HashMap::new(),
             started: HashMap::new(),
         })
@@ -641,6 +644,16 @@ impl Router {
             .map(|s| s.terminal);
         if let Some(s) = scratch {
             self.observe_cwds(&[s]);
+        }
+    }
+
+    /// Answers a selection: the text (or an empty one over the limit), then
+    /// the notice if there is one.
+    fn send_selection(&mut self, w: WindowId, text: String) {
+        let (reply, notice) = crate::copy::selected_text_reply(text, self.selection_limit);
+        self.send(w, reply);
+        if let Some(n) = notice {
+            self.send(w, n);
         }
     }
 

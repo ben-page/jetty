@@ -474,3 +474,52 @@ fn shell_exiting_on_its_own_records_its_last_folder() {
             .is_some_and(|s| s.cwd.as_deref() == Some(dir.as_str()))
     });
 }
+
+/// A selection over the limit is answered empty with a notice, and the window
+/// stays connected (a later request is still answered). The limit is a small
+/// test one: a real 63 MiB selection needs gigabytes of cells.
+#[test]
+fn select_all_over_the_frame_cap_keeps_the_window_connected() {
+    const LIMIT: usize = 4096;
+    let server = TestServer::start_with_config(|cfg| {
+        cfg.selection_limit = LIMIT;
+        cfg.queue_budget = jetty_server::QueueBudget {
+            bytes: LIMIT,
+            msgs: 4096,
+        };
+    });
+    let (mut c, t) = attach(&server);
+    let term = TerminalId::from(t);
+    // 100 lines of 100 columns: over the limit once selected whole.
+    c.type_str(
+        t,
+        "i=0; while [ $i -lt 100 ]; do printf '%0100d\\n' $i; i=$((i+1)); done; echo done$((1+1))\n",
+    );
+    c.wait_screen(t, "done2");
+    c.drain_quiet(std::time::Duration::from_millis(300));
+
+    c.selected = None;
+    c.send(&ClientMsg::SelectText {
+        term,
+        start: (-100, 0),
+        end: (23, 79),
+        block: false,
+    });
+    c.wait_until("selected text", |c| c.selected.is_some());
+    assert_eq!(c.selected.as_deref(), Some(""), "over the limit: empty");
+    c.wait_until("notice", |c| {
+        c.notices
+            .iter()
+            .any(|n| n == "The selection is larger than 63 MiB and was not copied.")
+    });
+
+    // Still connected, and a small selection is still answered in full.
+    c.selected = None;
+    c.send(&ClientMsg::SelectText {
+        term,
+        start: (0, 0),
+        end: (0, 9),
+        block: false,
+    });
+    c.wait_until("second answer", |c| c.selected.is_some());
+}

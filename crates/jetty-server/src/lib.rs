@@ -16,6 +16,7 @@
 #![forbid(unsafe_code)]
 
 mod client;
+mod copy;
 mod damage;
 mod error;
 mod listener;
@@ -35,6 +36,7 @@ use jetty_platform::{Listener, shutdown_listener};
 use jetty_pty::{IntegrationDir, TerminalSpawner};
 
 pub use client::QueueBudget;
+pub use copy::MAX_SELECTION_BYTES;
 pub use error::ServerError;
 
 use crate::damage::DamageMap;
@@ -68,6 +70,10 @@ pub struct ServerConfig {
     /// How long a re-run waits for the reopened shell's first prompt before
     /// it is dropped with a notice.
     pub rerun_prompt_timeout: Duration,
+    /// Longest selection (bytes) answered in full; a longer one is answered
+    /// empty with a notice. Production: [`MAX_SELECTION_BYTES`]. Tests set a
+    /// small one, since filling a real 63 MiB takes gigabytes of cells.
+    pub selection_limit: usize,
 }
 
 /// The shell to start and its fallbacks: the `shell` setting if set (and not

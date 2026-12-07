@@ -92,6 +92,7 @@ impl TestServer {
             integration_dir: None,
             shell_integration: true,
             rerun_prompt_timeout: Duration::from_secs(5),
+            selection_limit: jetty_server::MAX_SELECTION_BYTES,
         };
         tweak(&mut cfg);
         let (tx, done) = unbounded();
