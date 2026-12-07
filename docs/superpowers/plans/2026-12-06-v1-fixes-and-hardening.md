@@ -792,3 +792,105 @@ pub fn write_setting(path: &Path, change: &SettingChange) -> Result<(), ConfigEr
 - [ ] **Step 6:** After `scripts/land.sh` prints `land: LANDED <sha>`:
   - comment on #29 with `gh issue comment 29 -R ben-page/jetty --body "PRIMARY, keyboard resize, restart, persisted View choices and live emoji font landed in <sha>; re-run on reopen remains (shell-integration plan)."`;
   - if `main` is not yet pushed, close #12, #24, #25, #26 and #28 with `gh issue close <n> --comment "landed in <sha>"` (tracker rule).
+
+## Results
+
+Branch `plan/v1-fixes-and-hardening`, head ae7d307 (37 commits on top of `main` 3e09572).
+
+### Task 1 (#12, the flood-paste stall)
+
+- Classification: timing only. The trace scenario never stalled; the old test's 2 s budget was too tight under load.
+- Idle, 50 runs: longest gap between progress events 2.26 s. Loaded (one `yes` per core, load average about 45), 50 runs: longest gap 2.52 s.
+- The original test failed 24 of 50 runs under load; the new progress-based test passed 50 of 50.
+- Rebase interplay: `main` landed 52b635b ("paste-deadlock test waits for progress") while this branch changed the same test. The merge keeps 52b635b's two-batch progress rule and comment, drops the 2 s sleep, uses a 30 s deadline and keeps the trace test (R18). The Task 1 commit refers to `Refs #12`.
+
+### Task 12 (drainbench, `LineBase` sentinel)
+
+- Interleaved wall-clock medians, parent vs commit, 100 MB file, 5 runs each: r1 1065.3 / 1051.6 (-1.3%); r2 1168.3 / 1241.3 (+6.2%, repeated); r3 void (load 3.9 to 46); r4 1078.9 / 1098.9 (+1.9%). All 15 valid runs: 1101.3 / 1098.9 (-0.2%).
+- `perf stat`, feed only: +2.3% user instructions, all in alacritty's `Selection::rotate` per scrolled line. The fix round's head measured +0.004% instructions against the first commit.
+- The plan's gate (medians within 2%) is met (R14).
+
+### Closing gate at ae7d307
+
+- `scripts/check.sh` exit 0: fmt, clippy and `cargo deny check` clean; 40 suites, Passed: 609, Failed: 0, Ignored: 6. Per-suite counts: `.superpowers/sdd/2026-12-06-v1-fixes-and-hardening/gate-task20-percrate.txt` (controller's ledger directory, not in git).
+- Earlier gates: after rebase 1, 37 suites, Passed: 465; after rebase 2 (1b5ff19), 39 suites, Passed: 574.
+
+### Latency gate: NOT RUN
+
+`scripts/perf-latency.sh` types through `/dev/uinput` and opens a screen-share dialog, so it takes over the desktop. It is the owner's run (R27). No `jetty` preset exists in the probe (presets: `alacritty`, `spike`), so the target is a command:
+
+```sh
+cargo build --release
+S=$(mktemp -d) && chmod 700 "$S" && mkdir -m 700 "$S/run" "$S/state" "$S/config"
+REFRESH_HZ=<monitor Hz> \
+LATENCY_TARGET="env XDG_RUNTIME_DIR=$S/run XDG_STATE_HOME=$S/state XDG_CONFIG_HOME=$S/config $PWD/target/release/jetty" \
+scripts/perf-latency.sh
+```
+
+The sandbox keeps the probe off the owner's live server socket and `config.toml`. Expected: exit 0 and a median within one frame of Alacritty's. Record the numbers here.
+
+### Owner checks: PENDING
+
+Every check runs in the sandbox above (`$S` dirs, release or debug build of this branch). Never use the live server or config.
+
+- Task 14 Step 5 (selection survives output): in a tab run `seq 1 30000`, then a loop printing `date` once a second; scroll into history, select a line, wait 10 s, copy, paste elsewhere. The pasted text equals the selected text.
+- Task 15 Step 5 (PRIMARY selection): select text, middle-click in another pane or tab and see it pasted; Ctrl+C and Ctrl+V clipboard still work independently. Run once on Wayland and once on X11 with `env -u WAYLAND_DISPLAY` (XWayland).
+- Task 17 Step 8 (Restart an incompatible server): the owner's installed server speaks `PROTO_VERSION` 3, this branch 4. Start an old-protocol server inside the sandbox (the `main` build's `jetty-server` with the same sandbox `XDG_*` dirs), start this branch's client against it, check the banner shows both protocol numbers, press Restart, and check the client reconnects to a new server of this branch. Never point the check at the live server.
+- Task 20 Step 4: #25 on a German layout (`setxkbmap de`, or the KDE layout switcher): AltGr+Q types `@`; Alt+. in bash inserts the last argument; Alt+= in fish works. #26: in bash, `cd /tmp` retitles the tab within about 1 s.
+- Task 16 (resize mode), by hand: enter resize mode, move a pane edge with the arrow keys, leave with Escape; check the hint, that other keys do nothing, and the PTY size after leaving. See #42 for the known reflow when the hint shows.
+
+### Issues filed for deferred work
+
+- #40: socket test flakes (`stale_socket_is_replaced`, `server_lock_is_exclusive`: fork-before-exec holding a listener fd; test isolation only).
+- #41: selection limitations (R15 residual at full history with mixed forward and reverse scroll; R16 scroll margins such as a tmux status line).
+- #42: the notice and resize hint use a panel that reflows the panes (possible SIGWINCH on each toggle).
+- #43: zoom in one window resizes every window (R29).
+- #44: a second termination signal counts SIGHUP, and exits 130 for SIGTERM (R31).
+- #45: grouped follow-ups (the deferred minors in the ledger).
+
+## Deviations
+
+Rulings in the order made. Cost is the cost if the ruling is wrong.
+
+| # | Ruling | Why | Cost |
+|---|---|---|---|
+| R1 | `Outbox::msg` refuses when the queued total is already over a budget before adding this message. | The plan's test (64 x 1 MiB accepted, 65th refused) needs it: 64 x (1 MiB + 64) already exceeds 64 MiB. | The bound is one message looser (at most +1 message). |
+| R2 | Owner-visible GUI checks (Tasks 14, 15, 17 and 20) are PENDING OWNER; the plan continued. | A CLI session cannot do them. | A GUI regression found later. |
+| R3 | A `SelectedText` over the 64 MiB frame cap is out of scope (#31); Task 13 still sends one (empty) answer if the write is refused. | The "one answer per request" guarantee must hold. | An oversized copy yields empty text. |
+| R4 | The plan's `cwd_of` is `jetty_platform::proc_cwd(pid: i32)` via `TerminalIo::cwd`. | Naming slip. | None. |
+| R5 | `poll_readable` lives in `jetty-platform` `proc.rs`; Task 2's `recheck` calls it there. | Naming slip. | None. |
+| R6 | Task 12: rotate never drops the `Line(-1)` sentinel on scroll, even at full history; only clears, alt screen, reset and column resize drop it (epoch bump). | Read from alacritty; the plan's design holds. | None. |
+| R7 | Task 18: `write_setting` creates an absent table as a standard `[table]` and carries the old value's trailing comment onto the new value. | `toml_edit` 0.25.21 drops that comment and makes an inline table; the plan demands "everything else byte for byte". | A little extra code. |
+| R8 | Task 11: winit 0.30.13 maps Alt to Mod1 only; AltGr is `ISO_Level3_Shift` (mod5), so the rule stands. | Verified in winit's xkb source. | The owner check (#25) would show it. |
+| R9 | Task 17 adds a crossbeam `select!` with the shutdown channel to the router loop. | The router used `recv()`; the plan expects it. | None. |
+| R10 | `write_update` takes `dropped: &mut bool`; the fix round replaced it with `WriteOutcome { dropped, written }`. | The brief's signature cannot report "one row still too large, needs full". Private fn. | API shape only. |
+| R11 | Tasks 4 and 16 wrote tests after the code; RED shown by mutation or after the fact. Task 4's `WriteOutcome` test could not be shown RED. | Process deviation, owner informed. | Weaker TDD evidence on private functions. |
+| R12 | `guarded` takes `&mut self` (brief: `&self`). | The Notice goes through `broadcast(&mut self)` (Task 5). | None beyond the signature. |
+| R13 | Root `Cargo.toml` gains `[profile.dev.package.<font crates>] opt-level = 3`. | The 20,000-glyph test runs in 4.9 s instead of 61 s; dev only, no release effect. | One-block revert; the test slows to about 61 s. |
+| R14 | Task 12 accepted at +1.9% (repeat) and -0.2% (all valid runs); +2.3% instructions are inherent to the sentinel design. | The plan's gate is interleaved medians within 2%. | About 2% drain throughput. |
+| R15 | Task 12: the epoch bumps when the sentinel ends at line >= 0 after a parse, and on the primary screen with history below its cap when delta differs from the history growth. Residual (history at cap, mixed forward and reverse feed with net zero or forward) is documented. | The plan's Review Focus 1 ("never copy other text") outranks step 5's "mirror alacritty's quirk". | A rare wrong copy after `less -X` reverse scroll at full history (#41). |
+| R16 | Scroll margins (DECSTBM with a bottom margin) are not detected. Task 14's survival check (changed live row text drops the selection) mitigates. | Margins are private in alacritty 0.26; detection needs a 71-method `vte` handler wrapper or a per-byte hot-path scan. | A selection below a scroll margin (tmux status line) can copy the wrong row if the copy races the scroll (#41). |
+| R17 | A rows-only shrink that discards non-blank rows below the cursor also bumps the epoch; rule (a) also fires on the alt screen. | Safety property; coarse but safe. | Selections die on such shrinks and on alt-screen scroll. |
+| R18 | Rebase 1 onto 52b635b: keep its progress rule, drop the 2 s sleep, 30 s deadline, keep the trace test. | See Results, Task 1. | The test differs slightly from either author's version. |
+| R19 | Task 14's history test uses reachable numbers (scrolled 100, selection 85..=86, +5 survive, the 6th drops). | The plan's numbers pass only through an unreachable `scrolled < history`. | None. |
+| R20 | `PROTO_VERSION` is 4, not 3 (Task 13's text says 3): `main` landed 3 first. `SelectTextAbs` is `ClientMsg` variant 28; `epoch` and `scrolled` follow main's last `TermUpdate` field; goldens re-derived by hand. | The plan's parallel-execution rule: the later branch takes the next number. | An installed protocol-3 server is incompatible (Task 17's Restart covers it). |
+| R21 | The handshake deadline is main's `SharedStream` whole-handshake deadline (total across `Hello` and `Attach`, disarmed after); Task 6's `HandshakeStream` is dropped, its trickled-`Hello` test kept. | One deadline mechanism, not two. | None; review verified the deadline is total. |
+| R22 | One cwd-precedence helper serves the first scratch toggle; the scratch folder is recorded via `observe_cwds`. | Main's scratch and move code must follow Task 10's precedence. | Three copies of the precedence rule remain (#45). |
+| R23 | Main's router features keep `&mut` send and drop semantics; new direct terminal calls are listed and guarded. | Task 5 and Task 7 semantics. | None. |
+| R24 | `Outbox` counts `OpenWindow` and `TabDropOffered` as queued messages. | They arrived with main's plan. | None. |
+| R25 | Task 16's `Action::ALL` test asserts 30 (25 after main plus 5 resize actions), not 23; `Ctrl+Shift+R` stays unbound. | Main's palette, scratch and window actions. | None. |
+| R26 | Follow-up 17b (54d3753, 39f32c2, 5ca8134): the client queue byte budget is a `ServerConfig` field (default `MAX_QUEUED_BYTES`), and child processes in `sigterm.rs` and `pidfd_sends_term` get kill-on-drop guards. | Task 5's stuck-client test took 21 to 31 s against a 30 s deadline and failed twice; now 2.9 to 3.9 s (RED at 30.67 s with the fix neutered). | One extra config knob. |
+| R27 | The latency gate is not run by the controller (see Results). | It takes over the desktop; no `jetty` preset exists. | Landing before it passes; landing is the owner's action. |
+| R28 | Final review: a reloaded `size_px` or tab style is ignored while a save is pending or in flight (5bdaea0). Parked residual: a hand edit of another font field during a pending size save can briefly snap `font_px` back; a writer-thread panic would hold reloads for the window's life. | Zoom snap-back on reload between saves. | Brief cosmetic snap-back. |
+| R29 | Zoom in one window zooms every window (shared config, per-window watchers); D2 stays as approved. | Owner's decision stands; flagged (#43). | Every window resizes (SIGWINCH, selections dropped) when one zooms. Alternative: per-window zoom plus "Save Font Size". |
+| R30 | The incompatible-server banner shows protocol numbers beside versions (55db58e), not only "version 0.1.0 is older than version 0.1.0". | Both crate versions are 0.1.0. | Wording differs from the plan's exact string. |
+| R31 | A second termination signal exits at once (551e0e6) and counts SIGHUP (ctrlc `termination` feature); exit code 130 for a second SIGTERM. | Accepted for now; options in #44 (time-gate the second signal, or count only repeated INT and TERM). | Sessions not recorded at logout for a server in a systemd scope with `SendSIGHUP=yes` (NOT MEASURED for the owner's). |
+
+### Deviations from the plan's text
+
+- Task 13 text says `PROTO_VERSION` 3; the branch ships 4 (R20).
+- Task 6's own `HandshakeStream` was dropped in favour of main's mechanism (R21).
+- Follow-up 17b added to the plan's task list (R26).
+- The final review's fix wave (5bdaea0, 55db58e, f0a8522, 551e0e6, 1609200, 0612b8f, ae7d307) covers R28, R30, R31, the stop-failure banner text without a doubled error cause, the modifier-key-alone Alt prefix (1609200), the reflowed `SAFETY` comment and the `write_setting` hard-link rustdoc.
+- Parked from the final review and not fixed here: R28's residual, R29, the exit code 130, and the deferred minors in #45 (cwd-precedence helper, duplicated child guards, `sleep 30` test leaks in `proc.rs`, no dir fsync after the settings rename, and the rest of the ledger's minor lists).
+- Task 8 widened the `glyph_cache_is_bounded` key from 14 to 18 bits so the test can pass the new 65,536 cap.
