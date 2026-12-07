@@ -50,7 +50,7 @@ impl KeyRouter {
                 pressed: true,
                 modifiers,
                 ..
-            } => {
+            } if !is_modifier_key(*key) => {
                 let routed = route_key(*key, *modifiers, bindings, *modes);
                 self.suppress_text = routed.is_some();
                 self.alt_text = routed.is_none() && modifiers.alt && !modifiers.ctrl;
@@ -76,6 +76,23 @@ impl KeyRouter {
             _ => None,
         }
     }
+}
+
+/// A lone modifier press (egui emits these as keys): it encodes to nothing
+/// and must not arm or clear the Alt flag, or a compose `Text` after it would
+/// be ESC-prefixed.
+fn is_modifier_key(key: Key) -> bool {
+    matches!(
+        key,
+        Key::ShiftLeft
+            | Key::ShiftRight
+            | Key::ControlLeft
+            | Key::ControlRight
+            | Key::AltLeft
+            | Key::AltRight
+            | Key::SuperLeft
+            | Key::SuperRight
+    )
 }
 
 fn route_key(
@@ -324,6 +341,19 @@ mod tests {
     fn alt_with_a_layout_character_sends_esc_and_the_character() {
         let got = one(&[key(Key::Semicolon, Modifiers::ALT), text("ö")]);
         assert_eq!(got, vec![Routed::Bytes("\x1bö".into())]);
+    }
+
+    #[test]
+    fn a_lone_alt_press_does_not_prefix_composed_text() {
+        let got = one(&[key(Key::AltLeft, Modifiers::ALT), text("é")]);
+        assert_eq!(got, vec![Routed::Bytes("é".as_bytes().to_vec())]);
+        // A modifier press between Alt+key and its text leaves the flag alone.
+        let got = one(&[
+            key(Key::Period, Modifiers::ALT),
+            key(Key::ShiftLeft, alt_shift()),
+            text("."),
+        ]);
+        assert_eq!(got, vec![Routed::Bytes(b"\x1b.".to_vec())]);
     }
 
     #[test]
