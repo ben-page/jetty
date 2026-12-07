@@ -1,6 +1,7 @@
 //! The router thread: sole owner of the domain [`Model`] and the terminal
 //! handles. It applies client commands, executes the model's [`Effect`]s,
-//! publishes visibility for damage routing and sends workspace views.
+//! publishes visibility for damage routing and sends workspace views and the
+//! list of every workspace.
 //!
 //! It never writes to a socket: everything for a client goes through that
 //! client's `Outbox` (views and busy flags coalesced, the rest budgeted), so a
@@ -16,7 +17,7 @@ use jetty_core::{
     ContextKey, ContextService, Cwd, Effect, Launch, Model, TerminalContext, TerminalId, WindowId,
     WorkspaceId,
 };
-use jetty_protocol::{AttachTo, ClientMsg, ServerMsg};
+use jetty_protocol::{AttachTo, ClientMsg, ClientPrefs, ServerMsg, WorkspaceSummary};
 use jetty_pty::{IntegrationDir, PtyError, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};
 use jetty_term::TermEvent;
 
@@ -25,6 +26,7 @@ mod context;
 mod launch;
 mod rerun;
 mod windows;
+mod workspaces;
 
 use crate::client::{ClientLink, Shown};
 use crate::damage::{DamageMap, ServerSink};
@@ -87,6 +89,8 @@ struct Client {
     busy: HashMap<TerminalId, bool>,
     /// Tab titles of the last workspace view sent.
     titles: Vec<String>,
+    /// The window's workspace preferences (`ClientMsg::SetPrefs`).
+    prefs: ClientPrefs,
 }
 
 pub(crate) struct Router {
@@ -129,6 +133,8 @@ pub(crate) struct Router {
     /// Resolves terminals' contexts off this thread; answers come back as
     /// [`RouterMsg::Context`].
     context: Box<dyn ContextService>,
+    /// The workspace list last given to every client.
+    sent_workspaces: Vec<WorkspaceSummary>,
 }
 
 fn now_unix() -> u64 {
@@ -179,6 +185,7 @@ impl Router {
             pending_input: HashMap::new(),
             started: HashMap::new(),
             context,
+            sent_workspaces: Vec::new(),
         })
     }
 
@@ -294,9 +301,7 @@ impl Router {
                 (id, fx)
             }
             AttachTo::NewWorkspace { cwd_from } => {
-                // The profile's path, else like New Tab: any terminal's
-                // folder may be read, even another window's.
-                let cwd = launch_path.or_else(|| cwd_from.and_then(|t| self.known_cwd(t.into())));
+                let cwd = self.new_workspace_cwd(link.launch.as_deref(), *cwd_from);
                 self.model.attach_window_to_new(w, cwd, launch)
             }
             _ => self
@@ -312,11 +317,13 @@ impl Router {
                 visible: Vec::new(),
                 busy: HashMap::new(),
                 titles: Vec::new(),
+                prefs: ClientPrefs::default(),
             },
         );
         self.had_client = true;
         tracing::info!(window = w.get(), workspace = ws.get(), "client attached");
         self.apply(fx);
+        self.give_workspaces(w);
         let closed = session_views(self.model.recently_closed());
         self.send(w, ServerMsg::ClosedSessions(closed));
         self.poll_busy(w);
@@ -431,6 +438,7 @@ impl Router {
             let closed = session_views(self.model.recently_closed());
             self.broadcast(&ServerMsg::ClosedSessions(closed));
         }
+        self.publish_workspaces();
     }
 
     /// Starts terminal `id`: `launch.command` if it has one, else the shell

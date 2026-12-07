@@ -21,7 +21,7 @@ use jetty_platform::{
 };
 use jetty_protocol::{
     AttachTo, ClientMsg, FrameReader, LaunchSpec, LayoutNode, PROTO_VERSION, ServerMsg,
-    SessionView, TabView, TermUpdate, TerminalId, WorkspaceView, write_msg,
+    SessionView, TabView, TermUpdate, TerminalId, WorkspaceSummary, WorkspaceView, write_msg,
 };
 use jetty_pty::{PtyError, PtySpawner, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};
 use jetty_server::{NoContext, QueueBudget, ServerConfig, ServerError, run_with_shutdown};
@@ -247,6 +247,8 @@ pub struct TestClient {
     pub offers: Vec<u64>,
     /// How many `TermUpdate`s arrived per terminal.
     pub updates: HashMap<u64, usize>,
+    /// The latest list of every workspace.
+    pub workspaces: Option<Vec<WorkspaceSummary>>,
 }
 
 fn send_on(stream: &Stream, lock: &Mutex<()>, msg: &ClientMsg) -> io::Result<()> {
@@ -292,6 +294,7 @@ impl TestClient {
             opened: Vec::new(),
             offers: Vec::new(),
             updates: HashMap::new(),
+            workspaces: None,
         };
         // A refused attach may already have ended the connection: the
         // write can fail, and the reader still sees `WindowClosed`, then EOF.
@@ -344,6 +347,7 @@ impl TestClient {
             ServerMsg::WindowClosed => self.window_closed = true,
             ServerMsg::OpenWindow { workspace } => self.opened.push(workspace.0),
             ServerMsg::TabDropOffered { tab } => self.offers.push(tab.0),
+            ServerMsg::Workspaces(list) => self.workspaces = Some(list.clone()),
             ServerMsg::ForegroundBusy { term, busy } => {
                 self.busy.insert(term.0, *busy);
             }

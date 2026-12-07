@@ -50,6 +50,10 @@ impl Router {
         None
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the client command dispatcher: one short arm per command, the behaviour lives in the modules it calls"
+    )]
     pub(super) fn command(&mut self, w: WindowId, msg: ClientMsg) {
         let Some(ws) = self.clients.get(&w).map(|c| c.workspace) else {
             return;
@@ -142,6 +146,26 @@ impl Router {
             }
             ClientMsg::ClaimDroppedTab { tab, index } => {
                 self.claim_dropped_tab(w, tab.into(), index);
+                return;
+            }
+            ClientMsg::SetPrefs(p) => {
+                self.set_prefs(w, p);
+                return;
+            }
+            ClientMsg::SwitchWorkspace { to, launch } => {
+                self.switch_workspace(w, &to, launch.as_ref());
+                return;
+            }
+            ClientMsg::RenameWorkspace { workspace, name } => {
+                self.rename_workspace(workspace.into(), name);
+                return;
+            }
+            ClientMsg::MoveTabToWorkspace { tab, to } => {
+                self.move_tab(w, tab.into(), &to);
+                return;
+            }
+            ClientMsg::MoveTerminalToWorkspace { term, to } => {
+                self.move_terminal(w, term.into(), &to);
                 return;
             }
             other => {

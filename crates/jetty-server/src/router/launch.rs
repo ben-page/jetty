@@ -70,6 +70,20 @@ impl Router {
         }
     }
 
+    /// The folder of a new workspace's first tab (`AttachTo::NewWorkspace`,
+    /// on `Attach` or `SwitchWorkspace`): the profile's path, else like New
+    /// Tab, `cwd_from`'s folder (any terminal's folder may be read, even
+    /// another window's).
+    pub(super) fn new_workspace_cwd(
+        &self,
+        launch: Option<&LaunchSpec>,
+        cwd_from: Option<jetty_protocol::TerminalId>,
+    ) -> Option<String> {
+        launch
+            .and_then(path_of)
+            .or_else(|| cwd_from.and_then(|t| self.known_cwd(t.into())))
+    }
+
     /// The folder a launch starts in: another terminal's (any window's;
     /// only its folder is read), a path the client resolved, or the default.
     fn launch_cwd(&self, cwd: &LaunchCwd) -> Option<String> {

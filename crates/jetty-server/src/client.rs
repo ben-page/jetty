@@ -7,8 +7,8 @@
 //!   that floods acks while not reading its socket only blocks its own reader.
 //! - reader → router (`RouterMsg`, unbounded): every other command.
 //! - router → session ([`Outbox`]): views, replies, visibility. The router
-//!   never blocks on a slow client. Workspace views, the Recently closed list
-//!   and busy flags are coalesced: a newer one replaces one not yet written,
+//!   never blocks on a slow client. Workspace views, the workspace list, the
+//!   Recently closed list and busy flags are coalesced: a newer one replaces one not yet written,
 //!   so a client that reads slowly (or not at all) gets the latest of each.
 //!   Every other message is counted; a client whose backlog is over
 //!   [`MAX_QUEUED_BYTES`] or [`MAX_QUEUED_MSGS`] is refused and dropped by
@@ -26,8 +26,8 @@ use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use jetty_core::{TerminalId, WindowId};
 use jetty_platform::{Stream, set_read_timeout, shutdown_stream};
 use jetty_protocol::{
-    AttachTo, ClientMsg, FrameReader, LaunchSpec, ServerMsg, SessionView, WorkspaceView,
-    validate_client_msg,
+    AttachTo, ClientMsg, FrameReader, LaunchSpec, ServerMsg, SessionView, WorkspaceSummary,
+    WorkspaceView, validate_client_msg,
 };
 use jetty_term::TermState;
 use parking_lot::Mutex;
@@ -151,13 +151,14 @@ pub(crate) enum Outgoing {
     /// Write this last message, then end the session (which closes the
     /// connection). Queued behind every message already sent.
     Close(ServerMsg),
-    /// Write whatever [`Latest`] holds now (the newest workspace view and
-    /// Recently closed list). At most one is queued at a time.
+    /// Write whatever [`Latest`] holds now (the newest workspace view,
+    /// workspace list and Recently closed list). At most one is queued at a
+    /// time.
     Latest,
 }
 
-/// The newest workspace view, Recently closed list and busy flags not yet
-/// written, and the size of the counted messages queued.
+/// The newest workspace view, workspace list, Recently closed list and busy
+/// flags not yet written, and the size of the counted messages queued.
 pub(crate) struct Latest {
     budget: QueueBudget,
     slot: Mutex<LatestSlot>,
@@ -168,6 +169,8 @@ pub(crate) struct Latest {
 #[derive(Default)]
 struct LatestSlot {
     workspace: Option<WorkspaceView>,
+    /// The list of every workspace.
+    workspaces: Option<Vec<WorkspaceSummary>>,
     closed: Option<Vec<SessionView>>,
     /// The newest flag per terminal.
     busy: BTreeMap<TerminalId, bool>,
@@ -186,12 +189,13 @@ impl Latest {
     }
 
     /// Appends what is waiting to `out`: the workspace view, then the
-    /// Recently closed list, then the busy flags. The next message put
+    /// workspace list, then the Recently closed list, then the busy flags. The next message put
     /// queues a fresh [`Outgoing::Latest`].
     pub(crate) fn take_into(&self, out: &mut Vec<ServerMsg>) {
         let mut slot = self.slot.lock();
         slot.queued = false;
         out.extend(slot.workspace.take().map(ServerMsg::Workspace));
+        out.extend(slot.workspaces.take().map(ServerMsg::Workspaces));
         out.extend(slot.closed.take().map(ServerMsg::ClosedSessions));
         out.extend(
             std::mem::take(&mut slot.busy)
@@ -278,6 +282,18 @@ impl Outbox {
         }
         slot.queued = true;
         self.tx.send(Outgoing::Latest).is_ok()
+    }
+
+    /// Queues the list of every workspace, coalesced like a workspace view:
+    /// it replaces a list still waiting and is written where the first was
+    /// queued. A session that has ended is noticed by its reader.
+    pub(crate) fn workspaces(&self, list: Vec<WorkspaceSummary>) {
+        let mut slot = self.latest.slot.lock();
+        slot.workspaces = Some(list);
+        if !slot.queued {
+            slot.queued = true;
+            let _ = self.tx.send(Outgoing::Latest);
+        }
     }
 
     /// Drops waiting busy flags of terminals not in `keep` (they left the
@@ -507,6 +523,22 @@ mod tests {
         assert_eq!(got.len(), 2, "{got:?}");
         assert!(matches!(&got[0], ServerMsg::ForegroundBusy { term, busy: false } if term.0 == 1));
         assert!(matches!(&got[1], ServerMsg::ForegroundBusy { term, busy: true } if term.0 == 2));
+    }
+
+    #[test]
+    fn workspaces_list_is_coalesced() {
+        let (out, inbox) = outbox(QueueBudget::default());
+        let list = |name: &str| {
+            let mut s = WorkspaceSummary::default();
+            s.name = name.to_owned();
+            vec![s]
+        };
+        out.workspaces(list("old"));
+        out.workspaces(list("new"));
+        assert_eq!(inbox.rx.len(), 1, "one Latest queued");
+        let mut got = Vec::new();
+        inbox.latest.take_into(&mut got);
+        assert_eq!(got, vec![ServerMsg::Workspaces(list("new"))]);
     }
 
     #[test]
