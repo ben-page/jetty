@@ -15,7 +15,11 @@ Menu mode drives the menu bar with letters, with no mouse.
 4. A breadcrumb after the titles shows where you are. The arrow keys move the highlight and Enter runs it.
 5. **Esc** backs out one level; from the bar it leaves menu mode.
 
-While menu mode is on, every key belongs to it and nothing reaches the terminal. A held key's repeats are ignored.
+While menu mode is on, every key belongs to it and nothing reaches the terminal. A held letter, digit, Enter or Esc
+does not repeat; held arrows keep moving the highlight.
+
+Menu mode also ends when you tap Alt again, press the menu-mode chord again, the window loses focus, a dialog opens,
+or you click outside the menus.
 
 Letters come from the labels and are the same every time you open a menu: an entry that cannot run now is shown
 greyed, not removed, so its letter stays. The built-in letters are pinned by a test.
