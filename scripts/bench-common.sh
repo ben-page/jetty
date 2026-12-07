@@ -159,3 +159,51 @@ env_report() {
   echo "cpu: $(awk -F': ' '/model name/ { print $2; exit }' /proc/cpuinfo)"
   echo "session: ${XDG_SESSION_TYPE:-?} / ${XDG_CURRENT_DESKTOP:-?}"
 }
+
+# screen_lock_hint: loginctl's LockedHint for this session (`no` when unlocked). Empty when it
+# cannot be read. A function so a check can stub it.
+screen_lock_hint() {
+  loginctl show-session "${XDG_SESSION_ID:-}" -p LockedHint --value 2>/dev/null || true
+}
+
+# preflight: the windowed scripts' checks before measuring (call it first; exit 2 on failure).
+# The CPU governor must be `performance` and the 1-minute load average under MAX_LOAD (default
+# 1.0); ALLOW_NOISY=1 turns those two into warnings. The screen must not be locked (a locked
+# screen composites nothing useful); that is never waived. GOVERNOR_FILE and LOADAVG_FILE name
+# the files read (defaults: sysfs and /proc), for checking the arithmetic.
+preflight() {
+  local gov load max="${MAX_LOAD:-1.0}" bad=0 lock
+  gov=$(cat "${GOVERNOR_FILE:-/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor}" 2>/dev/null || echo n/a)
+  load=$(cut -d' ' -f1 "${LOADAVG_FILE:-/proc/loadavg}")
+  if [ "$gov" != performance ]; then
+    echo "preflight: CPU governor is '$gov', not 'performance'" >&2
+    bad=1
+  fi
+  if awk -v l="$load" -v m="$max" 'BEGIN { exit !(l >= m) }'; then
+    echo "preflight: 1-minute load average $load is not under $max (MAX_LOAD)" >&2
+    bad=1
+  fi
+  if [ "$bad" = 1 ]; then
+    if [ "${ALLOW_NOISY:-}" = 1 ]; then
+      echo "preflight: continuing because ALLOW_NOISY=1; the numbers are not gate-grade" >&2
+    else
+      echo "preflight: set ALLOW_NOISY=1 to measure anyway (numbers are then not gate-grade)" >&2
+      exit 2
+    fi
+  fi
+  lock=$(screen_lock_hint)
+  if [ "$lock" != no ]; then
+    echo "preflight: the screen is locked or its state is unknown (LockedHint='$lock'); unlock it and keep it unlocked" >&2
+    exit 2
+  fi
+}
+
+# postflight: fail the run (exit 2) if the screen locked while it ran: the numbers are invalid.
+postflight() {
+  local lock
+  lock=$(screen_lock_hint)
+  if [ "$lock" != no ]; then
+    echo "postflight: the screen locked during the run (LockedHint='$lock'); discard these numbers" >&2
+    exit 2
+  fi
+}

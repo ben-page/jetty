@@ -156,7 +156,7 @@ A new crate needs a reason that its neighbors can't absorb. Prefer a module insi
 - **Snapshot tests** (`insta`) cover text-level screen state and Overview/tree models. Never pixel snapshots in CI.
 - **Benchmarks** (`criterion`) cover hot paths: parse, damage→update, grid apply, and instance building. A regression of more than 10% on a hot-path bench needs a written justification in the commit.
 - **Latency gate:** a plan touching `render`, `ui`, `server`, `protocol`, `term` or `pty` must pass `scripts/perf-latency.sh` before merge. It needs a graphical Wayland session, so it isn't in CI (ADR-0013).
-  - The script measures terminal B = `$LATENCY_TARGET` (default `spike`, the v0 spike) against Alacritty. The gate only means something for a v1 plan once `apps/client` exists and `latency-probe` has a preset for it: from then on, run it with `LATENCY_TARGET` set to that preset. Until then it gates the spike only.
+  - v1 plans run `LATENCY_TARGET=jetty REFRESH_HZ=<monitor Hz> scripts/perf-latency.sh`; the `jetty` preset runs the release server and client in a private XDG environment, so it never touches a running Jetty. The default stays `spike` (ADR-0013 names it).
   - Set `REFRESH_HZ` to the monitor's refresh rate (one frame is the threshold); the probe warns if it differs from the capture's negotiated rate.
 - Tests are deterministic: no sleeps for synchronization (use channels and timeouts), and time comes in through an injected `Clock` port in `core`.
 

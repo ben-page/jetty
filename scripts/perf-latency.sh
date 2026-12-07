@@ -2,7 +2,8 @@
 # Latency gate: keystroke-to-composited-frame latency, a terminal under test
 # (B) vs Alacritty (A). See docs/adr/0013-wayland-latency-probe.md.
 #
-# Builds the probe (and the spike, if B is the spike) in release mode, then
+# Builds the probe (and the spike, if B is the spike; the Jetty server and client, if B is
+# jetty) in release mode, then
 # runs
 #   latency-probe compare alacritty "$LATENCY_TARGET" --gate --refresh-hz "$REFRESH_HZ"
 # (4 blocks x 50 samples per terminal, interleaved). The gate fails if B's
@@ -27,10 +28,11 @@
 #                   rate and warns if this differs by more than 5%. Set the
 #                   rate here, not with --refresh-hz: the script already
 #                   passes that flag, and clap rejects it given twice.
-#   LATENCY_TARGET  terminal B: a preset (spike) or a shell command (see
-#                   `latency-probe run --help`); default spike. Once
-#                   apps/client exists and has a preset, set this to it: that
-#                   is the build v1 plans must gate (standards.md §3).
+#   LATENCY_TARGET  terminal B: a preset (spike, jetty) or a shell command (see
+#                   `latency-probe run --help`); default spike. v1 plans gate
+#                   the `jetty` preset (standards.md §3): it runs the release
+#                   server and client in a private XDG environment, so it never
+#                   touches a running Jetty.
 # Extra arguments are passed to `latency-probe compare`.
 # Exit codes: the probe's (0 pass, 1 gate failed, 2 error, 130 cancelled);
 # if a build fails, cargo's exit code (usually 101).
@@ -43,6 +45,9 @@ TARGET_B="${LATENCY_TARGET:-spike}"
 
 if [[ "$TARGET_B" == spike ]]; then
   (cd spike && cargo build --release --workspace)
+fi
+if [[ "$TARGET_B" == jetty ]]; then
+  cargo build --release -p jetty-server-app -p jetty-client-app
 fi
 cargo build --release -p jetty-latency-probe
 
