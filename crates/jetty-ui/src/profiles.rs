@@ -124,6 +124,40 @@ mod tests {
 
     use crate::palette::{ActionSource, Palette};
 
+    #[test]
+    fn profile_limits_are_the_wire_caps() {
+        // jetty-config cannot depend on jetty-protocol (both are leaf crates),
+        // so it repeats the numbers; a profile that loads must pass the
+        // server's launch validation.
+        assert_eq!(jetty_config::MAX_PROFILE_ARGS, jetty_protocol::MAX_ARGS);
+        assert_eq!(jetty_config::MAX_PROFILE_TEXT, jetty_protocol::MAX_ARG);
+        assert_eq!(jetty_config::MAX_PROFILE_ENV, jetty_protocol::MAX_ENV);
+        assert_eq!(
+            jetty_config::MAX_PROFILE_AGENT,
+            jetty_protocol::MAX_AGENT_ID
+        );
+    }
+
+    #[test]
+    fn a_profile_at_every_config_limit_passes_launch_validation() {
+        use jetty_config::{MAX_PROFILE_ARGS, MAX_PROFILE_ENV, MAX_PROFILE_TEXT};
+        let x = "x".repeat(MAX_PROFILE_TEXT);
+        let mut p = Profile::default();
+        p.name = "n".repeat(64);
+        p.command = Some(vec![x.clone(); MAX_PROFILE_ARGS]);
+        p.cwd = ProfileCwd::Fixed(format!("/{}", &x[1..]));
+        p.env = (0..MAX_PROFILE_ENV)
+            .map(|i| (format!("K{i}"), x.clone()))
+            .collect();
+        p.agent = Some("a".repeat(64));
+        let spec = launch_spec(&p, None, None, true);
+        let msg = jetty_protocol::ClientMsg::Launch {
+            spec,
+            place: jetty_protocol::LaunchPlace::NewTab,
+        };
+        assert_eq!(jetty_protocol::validate_client_msg(&msg), Ok(()));
+    }
+
     fn t(n: u64) -> TerminalId {
         TerminalId::from(n)
     }
