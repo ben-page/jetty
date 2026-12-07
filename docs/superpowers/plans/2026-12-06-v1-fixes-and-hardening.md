@@ -812,32 +812,26 @@ Branch `plan/v1-fixes-and-hardening`, head ae7d307 (37 commits on top of `main` 
 
 ### Closing gate at ae7d307
 
-- `scripts/check.sh` exit 0: fmt, clippy and `cargo deny check` clean; 40 suites, Passed: 609, Failed: 0, Ignored: 6. Per-suite counts: `.superpowers/sdd/2026-12-06-v1-fixes-and-hardening/gate-task20-percrate.txt` (controller's ledger directory, not in git).
+- `scripts/check.sh` exit 0: fmt, clippy and `cargo deny check` clean; 40 suites, Passed: 609, Failed: 0, Ignored: 6.
 - Earlier gates: after rebase 1, 37 suites, Passed: 465; after rebase 2 (1b5ff19), 39 suites, Passed: 574.
+- Landed as 532abdd (`scripts/land.sh` gate: Passed: 609, Failed: 0, Ignored: 6). The owner chose to land before the latency gate and the GUI checks, so other plans could build on it.
 
-### Latency gate: NOT RUN
+### Latency gate: FAILS, not a regression of this plan
 
-`scripts/perf-latency.sh` types through `/dev/uinput` and opens a screen-share dialog, so it takes over the desktop. It is the owner's run (R27). No `jetty` preset exists in the probe (presets: `alacritty`, `spike`), so the target is a command:
+Run after landing, on a heavily loaded machine (load average ~27-32 on 32 cores), 120 Hz eDP, KDE Plasma Wayland. Jetty ran sandboxed (temporary `XDG_RUNTIME_DIR`, `XDG_STATE_HOME`, `XDG_CONFIG_HOME`; an absolute `WAYLAND_DISPLAY`; a config `shell` of `sh -c "clear; exec cat > /dev/null"`, since Jetty has no `-e`).
 
-```sh
-cargo build --release
-S=$(mktemp -d) && chmod 700 "$S" && mkdir -m 700 "$S/run" "$S/state" "$S/config"
-REFRESH_HZ=<monitor Hz> \
-LATENCY_TARGET="env XDG_RUNTIME_DIR=$S/run XDG_STATE_HOME=$S/state XDG_CONFIG_HOME=$S/config $PWD/target/release/jetty" \
-scripts/perf-latency.sh
-```
+- Gate, Alacritty vs Jetty at 532abdd: Alacritty block p50s 35.1, 35.4, 36.4, 34.1 ms; Jetty 53.8, 57.5, 55.5 ms (the fourth Jetty block failed calibration: something else on screen changed). About 20 ms over Alacritty; the gate (one frame, 8.3 ms) fails.
+- Jetty before this plan (3e09572) vs after (532abdd), `latency-probe compare`, 4 alternating blocks of 50: p50 60.3 vs 60.7 ms (+0.3 ms), p95 76.3 vs 78.5, min 34.5 vs 34.4, 0 timeouts. This plan does not regress latency; the gap predates it.
+- Jetty's minimum matches Alacritty's median, so most keystrokes land 2-3 frames late: frame pacing or an extra round-trip, not render cost. Recorded on #3 for the performance plan; rerun on a quiet machine.
 
-The sandbox keeps the probe off the owner's live server socket and `config.toml`. Expected: exit 0 and a median within one frame of Alacritty's. Record the numbers here.
+### Owner checks
 
-### Owner checks: PENDING
+Run by the owner in a sandbox (temporary `XDG_*` dirs and a copy of the real config) against main at 532abdd.
 
-Every check runs in the sandbox above (`$S` dirs, release or debug build of this branch). Never use the live server or config.
-
-- Task 14 Step 5 (selection survives output): in a tab run `seq 1 30000`, then a loop printing `date` once a second; scroll into history, select a line, wait 10 s, copy, paste elsewhere. The pasted text equals the selected text.
-- Task 15 Step 5 (PRIMARY selection): select text, middle-click in another pane or tab and see it pasted; Ctrl+C and Ctrl+V clipboard still work independently. Run once on Wayland and once on X11 with `env -u WAYLAND_DISPLAY` (XWayland).
-- Task 17 Step 8 (Restart an incompatible server): the owner's installed server speaks `PROTO_VERSION` 3, this branch 4. Start an old-protocol server inside the sandbox (the `main` build's `jetty-server` with the same sandbox `XDG_*` dirs), start this branch's client against it, check the banner shows both protocol numbers, press Restart, and check the client reconnects to a new server of this branch. Never point the check at the live server.
-- Task 20 Step 4: #25 on a German layout (`setxkbmap de`, or the KDE layout switcher): AltGr+Q types `@`; Alt+. in bash inserts the last argument; Alt+= in fish works. #26: in bash, `cd /tmp` retitles the tab within about 1 s.
-- Task 16 (resize mode), by hand: enter resize mode, move a pane edge with the arrow keys, leave with Escape; check the hint, that other keys do nothing, and the PTY size after leaving. See #42 for the known reflow when the hint shows.
+- Task 17 Step 8: PASSED. An old-protocol server (3e09572, protocol 3) in the sandbox; this build's window showed the banner with both protocol numbers; Restart sent SIGTERM to the old pid, started a new server and reattached; only this build's processes remained. The live server was untouched.
+- Task 14 Step 5: PASSED. A selection in history held its lines while `seq 1 30000` and a `date` loop streamed, and Ctrl+Shift+C copied exactly those lines.
+- Task 15 Step 5 on Wayland: PASSED. Select in Jetty and middle-click elsewhere pastes; select elsewhere and middle-click in Jetty pastes; in vim with `mouse=a` the middle click goes to vim (vim pasted its own register), and Shift+middle-click pastes PRIMARY. X11 (`env -u WAYLAND_DISPLAY`) not run.
+- Still pending: Task 20 Step 4 (#25 on a German layout: AltGr+Q types `@`, Alt+. in bash, Alt+= in fish; #26: `cd /tmp` in bash retitles the tab within about 1 s) and Task 16 resize mode by hand (see #42).
 
 ### Issues filed for deferred work
 
