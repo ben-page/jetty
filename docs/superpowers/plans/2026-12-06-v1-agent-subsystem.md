@@ -748,7 +748,7 @@ Reopening a Recently closed session starts the default shell in its folder (`Mod
 
 ## Ledger
 
-Base `main` a7174c9, rebased onto `main` 080518b at landing (polish plan A had taken `PROTO_VERSION` 6 for `CursorShape::Unset`, the git-context plan 7 for workspaces and git context). `PROTO_VERSION` 7 to 8. ADR: [0018](../../adr/0018-agent-adapters-and-consent.md).
+Base `main` a7174c9, rebased onto `main` 080518b at landing (polish plan A had taken `PROTO_VERSION` 6 for `CursorShape::Unset`, the git-context plan 7 for workspaces and git context). `PROTO_VERSION` 7 to 8. ADR: [0019](../../adr/0019-agent-adapters-and-consent.md).
 
 ### Task 0 findings
 
@@ -756,7 +756,7 @@ Base `main` a7174c9, rebased onto `main` 080518b at landing (polish plan A had t
 - Claude's `--settings` hooks merge with project hooks; the user-level merge is inferred, not observed (R5).
 - Transcript and `~/.claude/sessions/<pid>.json` shapes match the research.
 - Last wire tags before this plan: `ClientMsg::Launch` 29, `ServerMsg::TabDropOffered` 10; golden pins in `jetty-protocol` renumbered once.
-- ADR 0017 was taken on `main`, so this plan's ADR is 0018.
+- ADRs 0017 and 0018 were taken on `main`, so this plan's ADR is 0019.
 
 ### Rulings (reason; cost if wrong)
 
@@ -780,13 +780,13 @@ Base `main` a7174c9, rebased onto `main` 080518b at landing (polish plan A had t
 - **R18** Late-bound sink (`ServerConfig.agent_events`, public `NoAgents`); `JETTY_HOOK_SOCKET` set empty when there is no socket; oversize consent dropped with a warning; agent name and title capped at `MAX_TITLE`. Cost: none known.
 - **R19** D10 wins over the plan's GenericAdapter text: the tab title's agent step uses only the session name, never the display name. Cost: an agent with no session name shows its program or status title instead of "Claude Code".
 - **R20** Painted check and cross marks (egui fonts lack the glyphs); a running row shows live elapsed time. Cost: none known.
-- **R21** `main` unmoved at the final review: no rebase then, `PROTO_VERSION` 6 (8 after the landing rebase), ADR 0018; the controller files issues after the final review and cites only landed shas. Cost: issues filed a step later.
+- **R21** `main` unmoved at the final review: no rebase then, `PROTO_VERSION` 6 (8 after the landing rebase), ADR 0019; the controller files issues after the final review and cites only landed shas. Cost: issues filed a step later.
 - **R22** (final review I1) A terminal started with a command (`spawn_command`) counts as a program in the foreground whatever its pid: the login shell `exec`s the command, keeping the shell's pid, so profile programs always read as the shell (no Needs you from a bell or OSC 9/99/777, no Gone quiet). The host looks the foreground identity up again on every tick while a ByProfile monitor has not yet seen its agent process (`exec` keeps the pid but changes the name). Cost: a profile command that is itself a shell reads as a program (only bell and quiet semantics; no Working-guard issue).
 - **R23** (I2, was m35) `current_exe()` reads `<path> (deleted)` after an upgrade in place: the mark is stripped when the stripped path exists, otherwise no hook command is built (no launch plan, no consent offer). Cost: none.
 - **R24** (I3, plan defect) The activity panel opens by default only once its terminal has at least one activity entry (and a detected agent, and `open_for_agents`): generic and status-app-only detection has no activity source and opened an empty 360 px panel. No wire change. Cost: an agent's panel appears at its first command rather than at detection.
 - **R25** (I4, was m43) Every tab reserves the marker width: a marker appearing changed the tab's width, so a Wrap row could gain or lose a tab and resize every terminal. Cost: 14 pt per tab.
 - **R26** (I5) Batching: one `AgentEvent::Activity` per `drive()` per terminal carries all its activity, and the router sends one `ServerMsg::Activity` with at most `MAX_ACTIVITY_ENTRIES` changed entries; one message per transcript event could overflow the 4096-message client queue and drop the window. Cost: an API change inside `jetty-agents` and `jetty-server`.
-- **R27** The cheap final-review items were folded into the single fix wave: m26, m32, m13, m42, m5, m27 with the ADR symlink sentence (monitor reads open `O_NOFOLLOW | O_NONBLOCK` and `fstat` a regular file; the settings write keeps following its symlink), the host requires a pending question for `Consent{Add}`, ADR 0018 corrections (symlink sentence, R17/R22 foreground rule, the m46 `[ -x ]` guard), and these ledger additions. The rest is deferred to issues. Cost: none beyond the wave.
+- **R27** The cheap final-review items were folded into the single fix wave: m26, m32, m13, m42, m5, m27 with the ADR symlink sentence (monitor reads open `O_NOFOLLOW | O_NONBLOCK` and `fstat` a regular file; the settings write keeps following its symlink), the host requires a pending question for `Consent{Add}`, ADR 0019 corrections (symlink sentence, R17/R22 foreground rule, the m46 `[ -x ]` guard), and these ledger additions. The rest is deferred to issues. Cost: none beyond the wave.
 
 Owner decisions D13-D17 are in the Decisions section. D17 (flood guard, 10 per terminal per 10 s) is implemented in `router/status.rs`.
 
@@ -856,7 +856,7 @@ From review minors:
 - m16 `publish_visibility` drops `apply()`'s changed flag (a timer fired inside Visible for another workspace waits for the next refresh).
 - m17 no tests for visible-to-hidden (tab switch or detach gives NewOutput) or "shown elsewhere".
 - m20 `router.rs` grew 668 to 726 lines.
-- m21 the global hook command appends `'jetty-server hook'` as `$0` (recorded in ADR-0018).
+- m21 the global hook command appends `'jetty-server hook'` as `$0` (recorded in ADR-0019).
 - m22 a fresh `claude` start lists up to 1024 project dirs before falling back.
 - m23 re-following the same `claude` pid resets the pidfile edge trigger; keep the last followed pid across unfollow.
 - m24 a monitor restart on detection change emits `ActivityReset`.

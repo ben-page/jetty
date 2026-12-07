@@ -1,4 +1,4 @@
-# 0018. Agent adapters, status and consent
+# 0019. Agent adapters, status and consent
 
 - Status: Accepted (2026-12-07)
 - Date: 2026-12-07
@@ -45,8 +45,8 @@ Spec §7.4 wants a per-terminal status (working, needs you, done, failed, gone q
 
 ## Consequences
 - A WASM shim implements the two traits; the host grants file capabilities.
-- The wire is protocol 8 (status, activity, consent, `ReopenClosed.launch`); 6 is `main`'s `CursorShape::Unset` and 7 its
-  workspaces and git context.
+- The wire is protocol 8 (status, activity, consent, `ReopenClosed.launch`); 6 is `CursorShape::Unset` and 7 workspaces and
+  git context.
 - The router wakes every 500 ms while terminals live; the status poll and the output-activity bump are unmeasured (performance wave).
 - A burst of more than 10 notifications per terminal per 10 s loses the excess.
 - A long loop of shell builtins never shows Working (D15).

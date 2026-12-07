@@ -262,7 +262,7 @@ pub(crate) mod tests {
     }
 
     /// A FIFO swapped in at a monitor's path never stalls the host thread, and a symlink is
-    /// never followed (ADR 0018): both answer `FileMissing`.
+    /// never followed (ADR 0019): both answer `FileMissing`.
     #[test]
     fn read_never_waits_on_a_fifo_and_refuses_symlinks() {
         let dir = tempfile::tempdir().unwrap();
