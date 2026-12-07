@@ -2,15 +2,14 @@
 //! user's answers.
 
 use std::collections::HashSet;
-use std::fs::File;
-use std::io::{self, Read};
+use std::io;
 use std::path::Path;
 
 use jetty_core::agent::{AdapterId, AgentAdapter};
 use jetty_core::ids::TerminalId;
 use jetty_core::ports::{ConsentState, ConsentStore};
 
-use crate::files::MAX_READ;
+use crate::files::{Symlink, read_regular};
 use crate::service::AgentEvent;
 
 /// The user's consent answers: stored (`Added`, `Never`) and for this run ("not now", asked,
@@ -109,15 +108,36 @@ impl Consent {
     }
 }
 
-/// A settings file's bytes (following a symlink), `None` if it does not exist.
+/// A settings file's bytes (following a symlink, never waiting on a FIFO), `None` if it does
+/// not exist; anything but a regular file is an error.
 fn read_settings(path: &Path) -> io::Result<Option<Vec<u8>>> {
-    match std::fs::metadata(path) {
-        Ok(m) if m.is_file() => {}
-        Ok(_) => return Err(io::Error::from(io::ErrorKind::InvalidInput)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
+    match read_regular(path, Symlink::Follow) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
     }
-    let mut bytes = Vec::new();
-    File::open(path)?.take(MAX_READ).read_to_end(&mut bytes)?;
-    Ok(Some(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::files::tests::{mkfifo, within_5s};
+
+    /// The settings file is read through a symlink (dotfiles keep it elsewhere), but a FIFO at
+    /// its path never stalls the host thread: it is unreadable, so nothing is asked.
+    #[test]
+    fn read_settings_follows_symlinks_and_never_waits_on_a_fifo() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target.json");
+        std::fs::write(&target, "{}").unwrap();
+        let link = dir.path().join("settings.json");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert_eq!(read_settings(&link).unwrap(), Some(b"{}".to_vec()));
+        assert_eq!(read_settings(&dir.path().join("none")).unwrap(), None);
+
+        let fifo = dir.path().join("fifo.json");
+        mkfifo(&fifo);
+        let answer = within_5s(move || read_settings(&fifo).map_err(|e| e.kind()));
+        assert_eq!(answer, Err(io::ErrorKind::InvalidInput));
+    }
 }

@@ -1,12 +1,12 @@
 //! The host's file access for monitors: one-off reads and polled watches (the host contract in
 //! the crate docs).
 
-use std::fs::{self, File};
+use std::fs::{File, Metadata};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use jetty_core::agent::{AgentInput, WatchFrom};
-use jetty_platform::{file_identity, open_read_no_follow};
+use jetty_platform::{file_identity, open_read_no_follow, open_read_nonblocking, utf8_entry_names};
 
 /// Most bytes a `Read` answers with: a longer file is cut, a longer listing loses its last names.
 pub(crate) const MAX_READ: u64 = 64 * 1024 * 1024;
@@ -14,17 +14,62 @@ pub(crate) const MAX_READ: u64 = 64 * 1024 * 1024;
 /// transcript is caught up without one huge buffer.
 const WATCH_CHUNK: u64 = 8 * 1024 * 1024;
 
-/// Answers [`AgentOutput::Read`](jetty_core::agent::AgentOutput::Read): a file's bytes, a folder's
-/// sorted entry names one per line, or `FileMissing` for anything else (missing, unreadable, not
-/// a regular file or folder).
-pub(crate) fn read(path: &str) -> AgentInput {
-    let p = Path::new(path);
-    let bytes = match fs::metadata(p) {
-        Ok(m) if m.is_dir() => list(p),
-        Ok(m) if m.is_file() => read_capped(p),
-        Ok(_) => Err(io::Error::from(io::ErrorKind::InvalidInput)),
-        Err(e) => Err(e),
+/// Whether a read follows a symlink at the path's last component.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Symlink {
+    /// A symlink fails to open (`ELOOP`): monitors' reads of files another program writes.
+    Refuse,
+    /// A symlink is followed: the user's own settings file.
+    Follow,
+}
+
+/// Opens `path` for reading without ever waiting on a FIFO (`O_NONBLOCK`), then `fstat`s what
+/// was opened: every later check is of that file, not of whatever the path names later.
+fn open_nonblocking(path: &Path, symlink: Symlink) -> io::Result<(File, Metadata)> {
+    let file = match symlink {
+        Symlink::Refuse => open_read_no_follow(path)?,
+        Symlink::Follow => open_read_nonblocking(path)?,
     };
+    let meta = file.metadata()?;
+    Ok((file, meta))
+}
+
+/// The regular file at `path`, opened as [`open_nonblocking`] does, with its metadata;
+/// `InvalidInput` for anything else (a folder, a FIFO, a device).
+pub(crate) fn open_regular(path: &Path, symlink: Symlink) -> io::Result<(File, Metadata)> {
+    let (file, meta) = open_nonblocking(path, symlink)?;
+    if !meta.is_file() {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    }
+    Ok((file, meta))
+}
+
+/// At most [`MAX_READ`] bytes of `file`.
+pub(crate) fn read_capped(file: File) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    file.take(MAX_READ).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// At most [`MAX_READ`] bytes of the regular file at `path` ([`open_regular`]).
+pub(crate) fn read_regular(path: &Path, symlink: Symlink) -> io::Result<Vec<u8>> {
+    read_capped(open_regular(path, symlink)?.0)
+}
+
+/// Answers [`AgentOutput::Read`](jetty_core::agent::AgentOutput::Read): a file's bytes, a folder's
+/// sorted entry names one per line, or `FileMissing` for anything else (missing, unreadable, a
+/// symlink, not a regular file or folder). The path is opened once, without following a symlink
+/// and without waiting on a FIFO, and what was opened is what is read.
+pub(crate) fn read(path: &str) -> AgentInput {
+    let bytes = open_nonblocking(Path::new(path), Symlink::Refuse).and_then(|(file, meta)| {
+        if meta.is_dir() {
+            list(file)
+        } else if meta.is_file() {
+            read_capped(file)
+        } else {
+            Err(io::Error::from(io::ErrorKind::InvalidInput))
+        }
+    });
     match bytes {
         Ok(bytes) => AgentInput::FileRead {
             path: path.to_owned(),
@@ -41,16 +86,11 @@ pub(crate) fn read(path: &str) -> AgentInput {
     }
 }
 
-fn read_capped(p: &Path) -> io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    File::open(p)?.take(MAX_READ).read_to_end(&mut bytes)?;
-    Ok(bytes)
-}
-
-/// The UTF-8 entry names of folder `p`, sorted, `\n`-separated, at most [`MAX_READ`] bytes.
-fn list(p: &Path) -> io::Result<Vec<u8>> {
-    let mut names: Vec<String> = fs::read_dir(p)?
-        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+/// The UTF-8 entry names of the open folder `dir`, sorted, `\n`-separated, at most [`MAX_READ`]
+/// bytes.
+fn list(dir: File) -> io::Result<Vec<u8>> {
+    let mut names: Vec<String> = utf8_entry_names(dir)?
+        .into_iter()
         .filter(|n| !n.contains('\n'))
         .collect();
     names.sort_unstable();
@@ -167,8 +207,9 @@ fn read_range(mut file: File, offset: u64, len: u64) -> io::Result<Vec<u8>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use std::fs;
     use std::io::Write;
 
     fn s(p: &Path) -> String {
@@ -198,6 +239,51 @@ mod tests {
         );
         let missing = s(&dir.path().join("none"));
         assert_eq!(read(&missing), AgentInput::FileMissing { path: missing });
+    }
+
+    /// Makes a FIFO at `path`.
+    pub(crate) fn mkfifo(path: &Path) {
+        let ok = std::process::Command::new("mkfifo")
+            .arg(path)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "mkfifo {}", path.display());
+    }
+
+    /// `f()` on another thread; panics if it has not returned within 5 s (it hung).
+    pub(crate) fn within_5s<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> R {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(5))
+            .expect("hung: a read waited for a FIFO's writer")
+    }
+
+    /// A FIFO swapped in at a monitor's path never stalls the host thread, and a symlink is
+    /// never followed (ADR 0018): both answer `FileMissing`.
+    #[test]
+    fn read_never_waits_on_a_fifo_and_refuses_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = s(&dir.path().join("fifo"));
+        mkfifo(Path::new(&fifo));
+        let answer = within_5s({
+            let fifo = fifo.clone();
+            move || read(&fifo)
+        });
+        assert_eq!(answer, AgentInput::FileMissing { path: fifo });
+
+        let file = dir.path().join("a");
+        fs::write(&file, "A").unwrap();
+        let link = s(&dir.path().join("link"));
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert_eq!(read(&link), AgentInput::FileMissing { path: link });
+        let sub = dir.path().join("sub");
+        fs::create_dir(&sub).unwrap();
+        let dir_link = s(&dir.path().join("dir-link"));
+        std::os::unix::fs::symlink(&sub, &dir_link).unwrap();
+        assert_eq!(read(&dir_link), AgentInput::FileMissing { path: dir_link });
     }
 
     fn appended(w: &mut Watch) -> Vec<u8> {

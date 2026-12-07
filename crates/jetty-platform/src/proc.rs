@@ -335,6 +335,40 @@ pub fn open_read_no_follow(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
+/// Opens `path` for reading, following symlinks, without waiting for a writer if it is a FIFO
+/// (`O_NONBLOCK`, which changes nothing for a regular file or a folder). Used for a file the user
+/// may keep behind a symlink, so a planted FIFO cannot stall the reader; check what was opened
+/// with [`File::metadata`] (one `fstat` of the open file).
+///
+/// # Errors
+/// Any I/O error from opening the file.
+pub fn open_read_nonblocking(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
+        .open(path)
+}
+
+/// The UTF-8 entry names of the folder open as `dir`, without `.` and `..`, in no particular
+/// order; a name that is not UTF-8 is skipped. Read from the open handle, so the folder listed is
+/// the one that was opened and checked.
+///
+/// # Errors
+/// Any I/O error from reading the folder (`ENOTDIR` if `dir` is not one).
+pub fn utf8_entry_names(dir: File) -> io::Result<Vec<String>> {
+    let mut names = Vec::new();
+    for entry in rustix::fs::Dir::new(OwnedFd::from(dir))? {
+        let entry = entry?;
+        if let Ok(name) = entry.file_name().to_str()
+            && name != "."
+            && name != ".."
+        {
+            names.push(name.to_owned());
+        }
+    }
+    Ok(names)
+}
+
 /// Creates `path` for writing with mode 0600, failing if anything (a symlink included) is
 /// already there.
 ///
@@ -371,7 +405,48 @@ pub fn create_private_dir_all(path: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
     use std::io::Write;
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+
+    #[test]
+    fn nonblocking_open_follows_symlinks_and_lists_folders() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fifo = dir.path().join("fifo");
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            &fifo,
+            rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+            0,
+        )
+        .expect("mkfifo");
+        // With no writer, a blocking open would wait forever.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = fifo.clone();
+        std::thread::spawn(move || {
+            let kinds = [open_read_nonblocking(&path), open_read_no_follow(&path)].map(|f| {
+                f.and_then(|f| f.metadata())
+                    .map(|m| m.file_type().is_fifo())
+            });
+            let _ = tx.send(kinds.map(Result::ok));
+        });
+        let kinds = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("an open waited for the FIFO's writer");
+        assert_eq!(kinds, [Some(true), Some(true)]);
+
+        std::fs::write(dir.path().join("a"), b"x").expect("write");
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(dir.path().join("a"), &link).expect("symlink");
+        let followed = open_read_nonblocking(&link).expect("a symlink is followed");
+        assert!(followed.metadata().expect("fstat").is_file());
+
+        let listed = open_read_nonblocking(dir.path()).expect("a folder opens");
+        let mut names = utf8_entry_names(listed).expect("list");
+        names.sort();
+        assert_eq!(names, ["a", "fifo", "link"]);
+        let file = open_read_nonblocking(&dir.path().join("a")).expect("open");
+        assert!(utf8_entry_names(file).is_err(), "a file is no folder");
+    }
 
     #[test]
     fn open_read_no_follow_refuses_symlinks_and_identity_tells_files_apart() {

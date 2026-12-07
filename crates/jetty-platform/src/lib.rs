@@ -21,7 +21,8 @@ pub use paths::{
 pub use proc::{
     PidFd, ProcIdentity, Ready, Signal, create_new_private_file, create_private_dir_all,
     create_private_file, dup_master_fd, file_identity, lower_thread_priority, open_read_no_follow,
-    poll_pty_and_child, poll_readable, proc_cwd, proc_identity, process_name,
+    open_read_nonblocking, poll_pty_and_child, poll_readable, proc_cwd, proc_identity,
+    process_name, utf8_entry_names,
 };
 pub use random::random_nonce;
 pub use socket::{

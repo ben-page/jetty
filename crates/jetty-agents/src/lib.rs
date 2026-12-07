@@ -13,7 +13,9 @@
 //!
 //! - `Read` of a file answers `FileRead` with its bytes (at most 64 MiB); `Read` of a directory
 //!   answers `FileRead` with its UTF-8 entry names, sorted, one per line (`\n`-separated, one
-//!   level, no `.`/`..`). A missing or unreadable path answers `FileMissing`.
+//!   level, no `.`/`..`). A missing or unreadable path, a symlink, and anything but a regular
+//!   file or folder answer `FileMissing`: reads never follow a symlink in the last component nor
+//!   wait on a FIFO (the path is opened once, `O_NOFOLLOW | O_NONBLOCK`, and checked by `fstat`).
 //! - `Watch` of a file that does not exist yet keeps watching: the host delivers its bytes once it
 //!   appears (Claude Code writes a new session's transcript only after the first message).
 //!   Watched files are opened without following a symlink and checked every
