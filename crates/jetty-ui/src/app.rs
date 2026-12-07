@@ -54,7 +54,7 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, unbounded};
 use egui::Event;
-use jetty_config::{Action, Chord, ConfigError, Settings, TabStyle, Watcher};
+use jetty_config::{Action, Chord, ConfigError, Settings, TabPosition, TabStyle, Watcher};
 use jetty_core::{ClientState, ClientStateStore};
 use jetty_protocol::{
     AttachTo, ClientMsg, LaunchSpec, ServerMsg, SessionId, SessionView, TabId, TerminalId,
@@ -368,6 +368,7 @@ pub struct ClientApp {
     settings_writer: Option<persist::SettingsWriter>,
     settings_rx: Receiver<Result<Settings, ConfigError>>,
     tab_style: TabStyle,
+    tab_position: TabPosition,
     font_px: f32,
     ppp: f32,
     /// Cell size in physical pixels, from the renderer.
@@ -478,6 +479,7 @@ impl ClientApp {
             open_url: opts.open_url,
             link,
             tab_style: s.tabs.style,
+            tab_position: s.tabs.position,
             font_px: s.font.size_px,
             bindings: load_bindings(s),
             settings: opts.settings,
@@ -565,10 +567,17 @@ impl ClientApp {
         while let Ok(r) = self.settings_rx.try_recv() {
             match r {
                 Ok(new) => {
-                    let (font, tabs) = self.settings_writer.as_ref().map_or((false, false), |w| {
-                        (w.font_size_pending(), w.tab_style_pending())
-                    });
-                    let new = persist::hold_pending(new, &self.settings, font, tabs);
+                    let (font, tabs, position) =
+                        self.settings_writer
+                            .as_ref()
+                            .map_or((false, false, false), |w| {
+                                (
+                                    w.font_size_pending(),
+                                    w.tab_style_pending(),
+                                    w.tab_position_pending(),
+                                )
+                            });
+                    let new = persist::hold_pending(new, &self.settings, font, tabs, position);
                     if new.colors != self.settings.colors {
                         self.render_changes.colors = true;
                     }
@@ -584,6 +593,9 @@ impl ClientApp {
                     self.profiles.reload(&new);
                     if !tabs {
                         self.tab_style = new.tabs.style;
+                    }
+                    if !position {
+                        self.tab_position = new.tabs.position;
                     }
                     self.settings = new;
                     tracing::info!("settings reloaded");

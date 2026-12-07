@@ -77,6 +77,7 @@ impl ClientApp {
             key_target: self.key_target(),
             closed: &self.closed,
             tab_style: self.tab_style,
+            tab_position: self.tab_position,
             has_selection: self.selection.is_some(),
             active_tab: ws.and_then(|w| usize::try_from(w.active_tab).ok()),
             tabs: ws.map_or(&[], |w| w.tabs.as_slice()),

@@ -7,7 +7,7 @@ use egui::{
     Color32, CornerRadius, EventFilter, Frame, Id, Margin, Sense, Stroke, StrokeKind, Ui, pos2,
     vec2,
 };
-use jetty_config::Rgb;
+use jetty_config::{Rgb, TabPosition};
 use jetty_core::grid_dims;
 use jetty_protocol::{ClientMsg, MouseMode, PROTO_VERSION};
 use jetty_render::pipeline::{RenderResources, TermCallback};
@@ -161,12 +161,36 @@ impl ClientApp {
             }
         }
 
+        if self.resize_mode.is_some() {
+            egui::Panel::bottom("jetty-notice").show(ui, |ui| {
+                ui.label(RESIZE_HINT);
+            });
+        } else if let Some((text, at)) = &self.notice {
+            let shown = at.elapsed();
+            if shown < NOTICE_TIME {
+                egui::Panel::bottom("jetty-notice").show(ui, |ui| {
+                    ui.label(text.as_str());
+                });
+                self.ctx
+                    .request_repaint_after(NOTICE_TIME.saturating_sub(shown));
+            } else {
+                self.notice = None;
+            }
+        }
+
+        // egui gives the first panel on an edge the outermost spot, so the
+        // notice (above) stays lowest when the tab bar is at the bottom.
         if let Some(ws) = &self.ws {
             let active = usize::try_from(ws.active_tab).unwrap_or(usize::MAX);
             let tab_rects = &mut self.windows.tab_rects;
             let cache = &mut self.windows.tab_bar_cache;
             let profiles = &self.profiles.labels;
-            let bar = egui::Panel::top("jetty-tabs").show(ui, |ui| {
+            let panel = match self.tab_position {
+                TabPosition::Bottom => egui::Panel::bottom("jetty-tabs"),
+                // Top, and any position added later until it is drawn.
+                _ => egui::Panel::top("jetty-tabs"),
+            };
+            let bar = panel.show(ui, |ui| {
                 ui.add_space(2.0);
                 let r = tab_bar(
                     ui,
@@ -184,23 +208,6 @@ impl ClientApp {
                 picked = bar.inner.picked;
             }
             self.tab_bar_drawn(bar.response.rect);
-        }
-
-        if self.resize_mode.is_some() {
-            egui::Panel::bottom("jetty-notice").show(ui, |ui| {
-                ui.label(RESIZE_HINT);
-            });
-        } else if let Some((text, at)) = &self.notice {
-            let shown = at.elapsed();
-            if shown < NOTICE_TIME {
-                egui::Panel::bottom("jetty-notice").show(ui, |ui| {
-                    ui.label(text.as_str());
-                });
-                self.ctx
-                    .request_repaint_after(NOTICE_TIME.saturating_sub(shown));
-            } else {
-                self.notice = None;
-            }
         }
 
         if let Some(c) = picked {

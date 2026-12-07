@@ -3,7 +3,7 @@
 //! Every built-in entry is always present, so its letter never depends on
 //! the window's state; one that cannot act now is disabled.
 
-use jetty_config::{Action, TabStyle};
+use jetty_config::{Action, TabPosition, TabStyle};
 use jetty_protocol::{SplitDir, TabView};
 
 use super::{Command, MenuContext, chord_label, profile_chord_label, session_label};
@@ -205,6 +205,16 @@ pub(super) fn view_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
             Entry::radio(label, Command::SetTabStyle(style), cx.tab_style == style)
         })
         .collect();
+    let positions = [(TabPosition::Top, "Top"), (TabPosition::Bottom, "Bottom")]
+        .into_iter()
+        .map(|(position, label)| {
+            Entry::radio(
+                label,
+                Command::SetTabPosition(position),
+                cx.tab_position == position,
+            )
+        })
+        .collect();
     vec![
         bound(
             cx,
@@ -223,5 +233,6 @@ pub(super) fn view_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
         bound(cx, "Font Reset", Command::FontReset, Action::FontReset),
         Entry::separator(),
         Entry::submenu("Tab Style", styles),
+        Entry::submenu("Tab Position", positions).key('o'),
     ]
 }

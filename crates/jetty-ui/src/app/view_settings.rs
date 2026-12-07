@@ -1,7 +1,7 @@
-//! View-menu settings: the font size (zoom) and the tab style, applied at
+//! View-menu settings: the font size (zoom), the tab style and the tab position, applied at
 //! once and queued for the config file (see `persist`).
 
-use jetty_config::{SettingChange, TabStyle};
+use jetty_config::{SettingChange, TabPosition, TabStyle};
 
 use super::ClientApp;
 
@@ -23,6 +23,13 @@ impl ClientApp {
         if style != self.tab_style {
             self.tab_style = style;
             self.save_setting(SettingChange::TabStyle(style));
+        }
+    }
+
+    pub(super) fn set_tab_position(&mut self, position: TabPosition) {
+        if position != self.tab_position {
+            self.tab_position = position;
+            self.save_setting(SettingChange::TabPosition(position));
         }
     }
 

@@ -24,14 +24,15 @@ const SAVE_DELAY: Duration = Duration::from_millis(500);
 struct Pending {
     font_size: AtomicUsize,
     tab_style: AtomicUsize,
+    tab_position: AtomicUsize,
 }
 
 impl Pending {
     fn counter(&self, change: &SettingChange) -> &AtomicUsize {
-        if matches!(change, SettingChange::FontSize(_)) {
-            &self.font_size
-        } else {
-            &self.tab_style
+        match change {
+            SettingChange::FontSize(_) => &self.font_size,
+            SettingChange::TabPosition(_) => &self.tab_position,
+            _ => &self.tab_style,
         }
     }
 }
@@ -114,6 +115,11 @@ impl SettingsWriter {
         self.pending.tab_style.load(Ordering::Acquire) > 0
     }
 
+    /// Whether a tab-position change is queued or being written.
+    pub(super) fn tab_position_pending(&self) -> bool {
+        self.pending.tab_position.load(Ordering::Acquire) > 0
+    }
+
     /// The write errors since the last call.
     pub(super) fn take_errors(&self) -> Vec<ConfigError> {
         self.errors
@@ -141,12 +147,16 @@ pub(super) fn hold_pending(
     old: &Settings,
     font_pending: bool,
     tab_style_pending: bool,
+    tab_position_pending: bool,
 ) -> Settings {
     if font_pending {
         new.font.size_px = old.font.size_px;
     }
     if tab_style_pending {
         new.tabs.style = old.tabs.style;
+    }
+    if tab_position_pending {
+        new.tabs.position = old.tabs.position;
     }
     new
 }
@@ -168,7 +178,7 @@ fn coalesce(changes: Vec<SettingChange>) -> Vec<SettingChange> {
 
 #[cfg(test)]
 mod tests {
-    use jetty_config::TabStyle;
+    use jetty_config::{TabPosition, TabStyle};
 
     use super::*;
 
@@ -178,14 +188,28 @@ mod tests {
         let mut new = old.clone();
         new.font.size_px += 3.0;
         new.tabs.style = TabStyle::Wrap;
-        let held = hold_pending(new.clone(), &old, true, true);
+        let held = hold_pending(new.clone(), &old, true, true, false);
         assert_eq!(held, old);
         // Nothing pending: a hand edit applies.
-        assert_eq!(hold_pending(new.clone(), &old, false, false), new);
+        assert_eq!(hold_pending(new.clone(), &old, false, false, false), new);
         // Each setting is held on its own.
-        let held = hold_pending(new.clone(), &old, true, false);
+        let held = hold_pending(new.clone(), &old, true, false, false);
         assert_eq!(held.font.size_px, old.font.size_px);
         assert_eq!(held.tabs.style, TabStyle::Wrap);
+    }
+
+    #[test]
+    fn a_pending_position_save_holds_the_reloaded_value_back() {
+        let old = Settings::default();
+        let mut new = old.clone();
+        new.tabs.position = TabPosition::Bottom;
+        let held = hold_pending(new.clone(), &old, false, false, true);
+        assert_eq!(held.tabs.position, TabPosition::Top);
+        // Nothing pending: a hand edit applies.
+        assert_eq!(hold_pending(new.clone(), &old, false, false, false), new);
+        // The style's pending flag does not hold the position.
+        let held = hold_pending(new, &old, false, true, false);
+        assert_eq!(held.tabs.position, TabPosition::Bottom);
     }
 
     #[test]
@@ -197,6 +221,7 @@ mod tests {
         w.save(SettingChange::FontSize(15.0));
         assert!(w.font_size_pending());
         assert!(!w.tab_style_pending());
+        assert!(!w.tab_position_pending());
         let end = std::time::Instant::now() + Duration::from_secs(10);
         while w.font_size_pending() {
             assert!(std::time::Instant::now() < end, "the write never finished");
@@ -215,7 +240,9 @@ mod tests {
             SettingChange::FontSize(15.0),
             SettingChange::TabStyle(TabStyle::Scroll),
             SettingChange::FontSize(16.0),
+            SettingChange::TabPosition(TabPosition::Bottom),
             SettingChange::TabStyle(TabStyle::Wrap),
+            SettingChange::TabPosition(TabPosition::Top),
             SettingChange::FontSize(17.0),
         ]);
         assert_eq!(
@@ -223,6 +250,7 @@ mod tests {
             vec![
                 SettingChange::FontSize(17.0),
                 SettingChange::TabStyle(TabStyle::Wrap),
+                SettingChange::TabPosition(TabPosition::Top),
             ]
         );
     }

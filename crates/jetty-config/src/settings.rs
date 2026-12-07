@@ -176,6 +176,29 @@ impl TabStyle {
     }
 }
 
+/// Which edge of the window holds the tab bar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum TabPosition {
+    /// Above the panes (default).
+    #[default]
+    Top,
+    /// Below the panes.
+    Bottom,
+}
+
+impl TabPosition {
+    /// The value as written in the config file.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Top => "top",
+            Self::Bottom => "bottom",
+        }
+    }
+}
+
 /// Tab bar settings.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -183,6 +206,8 @@ impl TabStyle {
 pub struct TabSettings {
     /// Overflow behaviour.
     pub style: TabStyle,
+    /// Which edge of the window holds the bar.
+    pub position: TabPosition,
 }
 
 /// How the menu bar is reached from the keyboard (D2). The `menu_mode`
@@ -479,6 +504,19 @@ mod tests {
         assert_eq!(s.emoji_font, "Noto Color Emoji");
         assert_eq!(s.font.size_px, 14.0);
         assert_eq!(s.tabs.style, TabStyle::Wrap);
+    }
+
+    #[test]
+    fn tab_position_parses_and_rejects_left() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            load(&dir.path().join("none.toml")).unwrap().tabs.position,
+            TabPosition::Top
+        );
+        let p = write(&dir, "[tabs]\nposition = \"bottom\"\n");
+        assert_eq!(load(&p).unwrap().tabs.position, TabPosition::Bottom);
+        let p = write(&dir, "[tabs]\nposition = \"left\"\n");
+        assert!(load(&p).is_err());
     }
 
     #[test]

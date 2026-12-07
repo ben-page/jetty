@@ -1,7 +1,7 @@
 //! Tests for the menu bar's entries and the chord labels.
 
 use super::*;
-use jetty_config::{default_bindings, default_profiles, parse_chord};
+use jetty_config::{TabPosition, default_bindings, default_profiles, parse_chord};
 use jetty_protocol::TabId;
 use std::fmt::Write as _;
 
@@ -54,6 +54,7 @@ fn full(f: &Fixture) -> MenuContext<'_> {
         key_target: Some(term()),
         closed: &f.closed,
         tab_style: TabStyle::Wrap,
+        tab_position: TabPosition::Top,
         has_selection: true,
         active_tab: Some(0),
         tabs: &f.tabs,
@@ -72,6 +73,7 @@ fn bare(f: &Fixture) -> MenuContext<'_> {
         key_target: None,
         closed: &[],
         tab_style: TabStyle::Scroll,
+        tab_position: TabPosition::Bottom,
         has_selection: false,
         active_tab: None,
         tabs: &[],
@@ -394,6 +396,7 @@ fn items_sit_in_their_noun_menus() {
         ("View", Command::FontSmaller),
         ("View", Command::FontReset),
         ("View", Command::SetTabStyle(TabStyle::Wrap)),
+        ("View", Command::SetTabPosition(TabPosition::Top)),
     ] {
         let (found, _) = find(&cx, command).unwrap_or_else(|| panic!("{command:?} is missing"));
         assert_eq!(found, menu, "{command:?}");
@@ -478,10 +481,12 @@ fn close_window_and_quit_show_their_configured_shortcuts() {
 }
 
 /// Built-in entries with no `Action` yet, so no shortcut to show.
-const NO_ACTION: [&str; 6] = [
+const NO_ACTION: [&str; 8] = [
     "Close Other Tabs",
     "Wrap",
     "Scroll",
+    "Top",
+    "Bottom",
     "Keyboard Shortcuts",
     "User Guides",
     "About Jetty",
@@ -521,6 +526,40 @@ fn every_entry_with_an_action_shows_its_shortcut() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn view_menu_offers_tab_position() {
+    let f = fixture();
+    for (cx, top_on, bottom_on) in [(full(&f), true, false), (bare(&f), false, true)] {
+        let view = menu_entries(top("View"), &cx);
+        let pos = view.iter().find(|e| e.label == "Tab Position").unwrap();
+        assert_eq!(pos.letter, Some('o'));
+        let EntryKind::Submenu(sub) = &pos.kind else {
+            panic!("Tab Position is not a submenu");
+        };
+        let sel = |label: &str| {
+            let e = sub.iter().find(|e| e.label == label).unwrap();
+            let EntryKind::Radio { selected, .. } = e.kind else {
+                panic!("{label} is not a radio");
+            };
+            (command_of(e), selected)
+        };
+        assert_eq!(
+            sel("Top"),
+            (Some(Command::SetTabPosition(TabPosition::Top)), top_on)
+        );
+        assert_eq!(
+            sel("Bottom"),
+            (
+                Some(Command::SetTabPosition(TabPosition::Bottom)),
+                bottom_on
+            )
+        );
+        // Tab Style comes first (D3).
+        let at = |l: &str| view.iter().position(|e| e.label == l).unwrap();
+        assert_eq!(at("Tab Position"), at("Tab Style") + 1);
     }
 }
 

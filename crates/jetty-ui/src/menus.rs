@@ -9,7 +9,7 @@
 
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Button, Color32, Stroke, Ui};
-use jetty_config::{Action, Chord, Profile, TabStyle};
+use jetty_config::{Action, Chord, Profile, TabPosition, TabStyle};
 use jetty_core::FocusDir;
 use jetty_protocol::{SessionId, SessionView, SplitDir, TabView, TerminalId};
 
@@ -52,6 +52,8 @@ pub enum Command {
     FontReset,
     /// Change how the tab bar handles overflow.
     SetTabStyle(TabStyle),
+    /// Put the tab bar at the top or the bottom of the window.
+    SetTabPosition(TabPosition),
     /// Reopen a recently closed session (asking first whether to run its
     /// last command again, when it has one).
     ReopenClosed(SessionId),
@@ -103,6 +105,8 @@ pub struct MenuContext<'a> {
     pub closed: &'a [SessionView],
     /// The current tab style.
     pub tab_style: TabStyle,
+    /// The current tab position.
+    pub tab_position: TabPosition,
     /// Whether there is a selection to copy.
     pub has_selection: bool,
     /// The active tab's index, if any.

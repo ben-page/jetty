@@ -158,6 +158,23 @@ mod tests {
     }
 
     #[test]
+    fn release_on_a_bottom_tab_bar_is_a_reorder_and_below_it_is_outside() {
+        let bottom = Rect::from_min_size(pos2(0.0, 572.0), vec2(800.0, 28.0));
+        assert_eq!(
+            classify_release(Some(pos2(100.0, 580.0)), window(), bottom),
+            Release::Reorder
+        );
+        assert_eq!(
+            classify_release(Some(pos2(100.0, 610.0)), window(), bottom),
+            Release::Outside
+        );
+        assert_eq!(
+            classify_release(Some(pos2(100.0, 30.0)), window(), bottom),
+            Release::Cancel
+        );
+    }
+
+    #[test]
     fn release_inside_off_the_bar_cancels() {
         for pos in [pos2(100.0, 300.0), pos2(100.0, 10.0)] {
             assert_eq!(

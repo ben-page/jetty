@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use toml_edit::{DocumentMut, Item, Table, Value};
 
-use crate::settings::{ConfigError, TabStyle, line_col, parse};
+use crate::settings::{ConfigError, TabPosition, TabStyle, line_col, parse};
 
 /// One setting the client saves.
 #[non_exhaustive]
@@ -16,6 +16,8 @@ use crate::settings::{ConfigError, TabStyle, line_col, parse};
 pub enum SettingChange {
     /// `tabs.style`.
     TabStyle(TabStyle),
+    /// `tabs.position`.
+    TabPosition(TabPosition),
     /// `font.size_px`.
     FontSize(f32),
 }
@@ -67,6 +69,7 @@ pub fn write_setting(path: &Path, change: &SettingChange) -> Result<(), ConfigEr
 fn apply(doc: &mut DocumentMut, change: &SettingChange) -> Result<(), String> {
     let (table, key, mut new) = match change {
         SettingChange::TabStyle(style) => ("tabs", "style", Value::from(style.as_str())),
+        SettingChange::TabPosition(pos) => ("tabs", "position", Value::from(pos.as_str())),
         // Through the shortest decimal form, so 14.5f32 is written 14.5.
         SettingChange::FontSize(px) => (
             "font",
@@ -284,6 +287,16 @@ mod tests {
         let p = file(&dir, "tabs.style = \"wrap\"\n");
         write_setting(&p, &scroll()).unwrap();
         assert_eq!(fs::read_to_string(&p).unwrap(), "tabs.style = \"scroll\"\n");
+    }
+
+    #[test]
+    fn write_setting_sets_tab_position() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = file(&dir, "[tabs]\nstyle = \"scroll\"\n");
+        write_setting(&p, &SettingChange::TabPosition(TabPosition::Bottom)).unwrap();
+        let s = load(&p).unwrap();
+        assert_eq!(s.tabs.position, TabPosition::Bottom);
+        assert_eq!(s.tabs.style, TabStyle::Scroll);
     }
 
     #[test]

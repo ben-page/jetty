@@ -50,6 +50,9 @@ View (v)
   t Tab Style ›
     w Wrap (selected)
     s Scroll
+  o Tab Position ›
+    t Top (selected)
+    b Bottom
 Help (h)
   k Keyboard Shortcuts
   u User Guides

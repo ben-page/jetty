@@ -90,6 +90,7 @@ impl ClientApp {
             Command::FontSmaller => self.set_font_px(self.font_px - 1.0),
             Command::FontReset => self.set_font_px(FontSettings::default().size_px),
             Command::SetTabStyle(style) => self.set_tab_style(style),
+            Command::SetTabPosition(position) => self.set_tab_position(position),
             Command::ReopenClosed(session) => self.reopen(session),
             Command::SelectTab(i) => self.send(ClientMsg::SelectTab {
                 index: wire_index(i),
