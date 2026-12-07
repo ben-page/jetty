@@ -2,7 +2,6 @@
 //! tabs (asking first when a program is running), Reopen, copying and
 //! selecting all, and opening the command palette.
 
-use jetty_config::NewTerminal;
 use jetty_protocol::{
     ClientMsg, LaunchPlace, LayoutNode, SessionId, TabId, TabView, TerminalId, WorkspaceView,
 };
@@ -22,14 +21,8 @@ impl ClientApp {
     )]
     pub(super) fn run(&mut self, cmd: Command) {
         match cmd {
-            Command::NewTab | Command::NewTabWith(_)
-                if self.settings.new_terminal == NewTerminal::Window =>
-            {
-                self.new_terminal(match cmd {
-                    Command::NewTabWith(i) => i,
-                    _ => self.settings.default_profile_index(),
-                });
-            }
+            // With `new_terminal = "window"` this opens a window instead.
+            Command::NewTab | Command::NewTabWith(_) if self.new_terminal(&cmd) => {}
             Command::NewTab | Command::NewTabWith(_) | Command::NewWindow | Command::Split(..) => {
                 if let Some(l) = launch_of(cmd, self.key_target()) {
                     self.start(l);

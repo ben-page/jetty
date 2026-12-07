@@ -35,8 +35,15 @@ pub(super) struct WindowsUi {
 }
 
 impl WindowsUi {
+    /// Queues a launch; it asks for its activation token once it is the
+    /// oldest queued.
+    pub(super) fn queue(&mut self, target: WindowTarget) {
+        self.launches.push(target);
+    }
+
     /// New Window: queues a window on a new workspace whose tab starts in
     /// `cwd_from`'s folder.
+    ///
     /// `profile` names the profile its first tab runs (`None`: the default).
     pub(super) fn new_window(&mut self, cwd_from: Option<TerminalId>, profile: Option<String>) {
         self.launches

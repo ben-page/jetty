@@ -10,6 +10,10 @@ use jetty_protocol::{
 
 use std::time::Instant;
 
+use jetty_config::{NewTerminal, Settings};
+
+use crate::WindowTarget;
+
 use super::commands::{MoveTabOutcome, ONLY_ONE_TAB, move_tab_outcome, tab_terms};
 use super::{ClientApp, Dialog};
 use crate::conn::ConnState;
@@ -18,6 +22,31 @@ use crate::toast::toast_text;
 use crate::workspaces::{
     SwitcherEntry, WorkspaceOutcome, new_workspace, open_workspace, prefs_of, switcher_entries,
 };
+
+/// The window a New Tab command opens under `new_terminal = "window"`: the
+/// profile it names (New Tab: the default) in the keyboard's terminal's
+/// folder, `keys` (as New Tab). `None` if
+/// the setting is `Tab`, the command is no New Tab, or the profile index is
+/// out of range.
+fn new_terminal_target(
+    settings: &Settings,
+    cmd: &Command,
+    keys: Option<TerminalId>,
+) -> Option<WindowTarget> {
+    if settings.new_terminal != NewTerminal::Window {
+        return None;
+    }
+    let index = match cmd {
+        Command::NewTab => settings.default_profile_index(),
+        Command::NewTabWith(i) => *i,
+        _ => return None,
+    };
+    let profile = settings.profiles.get(index)?;
+    Some(WindowTarget::NewWorkspace {
+        cwd_from: keys,
+        profile: Some(profile.name.clone()),
+    })
+}
 
 /// The window's workspace state.
 #[derive(Default)]
@@ -111,16 +140,21 @@ impl ClientApp {
         }
     }
 
-    /// New Tab (or New Tab with Profile) with `new_terminal = "window"`: a new
-    /// window running the profile at `profile` in the keyboard's terminal's
-    /// folder (as New Tab). An index the settings no longer have does nothing.
-    pub(super) fn new_terminal(&mut self, profile: usize) {
-        let Some(p) = self.settings.profiles.get(profile) else {
-            return;
-        };
-        self.windows
-            .new_window(self.key_target(), Some(p.name.clone()));
-        self.ctx.request_repaint();
+    /// New Tab or New Tab with Profile under `new_terminal = "window"`: opens
+    /// a window and returns `true`. Returns `false` under `"tab"`, leaving
+    /// the command to the tab path.
+    pub(super) fn new_terminal(&mut self, cmd: &Command) -> bool {
+        if self.settings.new_terminal != NewTerminal::Window {
+            return false;
+        }
+        match new_terminal_target(&self.settings, cmd, self.key_target()) {
+            Some(target) => {
+                self.windows.queue(target);
+                self.ctx.request_repaint();
+            }
+            None => tracing::debug!(?cmd, "new terminal: no such profile"),
+        }
+        true
     }
 
     /// Carries out a workspace command; other commands do nothing here.
@@ -201,6 +235,28 @@ mod tests {
 
     fn t(n: u64) -> TerminalId {
         TerminalId::from(n)
+    }
+
+    #[test]
+    fn new_terminal_target_follows_the_setting_and_the_profile() {
+        let mut s = Settings::default();
+        let name = |i: usize| s.profiles[i].name.clone();
+        let focused = Some(t(5));
+        let at = |s: &Settings, cmd| new_terminal_target(s, &cmd, focused);
+        assert_eq!(at(&s, Command::NewTab), None, "tab setting: the tab path");
+        assert_eq!(at(&s, Command::NewTabWith(1)), None);
+        let want = |p: String| {
+            Some(WindowTarget::NewWorkspace {
+                cwd_from: focused,
+                profile: Some(p),
+            })
+        };
+        let (default, second) = (name(s.default_profile_index()), name(1));
+        s.new_terminal = NewTerminal::Window;
+        assert_eq!(at(&s, Command::NewTab), want(default));
+        assert_eq!(at(&s, Command::NewTabWith(1)), want(second));
+        assert_eq!(at(&s, Command::NewTabWith(s.profiles.len())), None);
+        assert_eq!(at(&s, Command::NewWindow), None);
     }
 
     fn tab(terms: &[u64]) -> TabView {
