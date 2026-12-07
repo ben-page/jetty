@@ -395,6 +395,9 @@ pub struct ClientApp {
     transparent: bool,
 
     ws: Option<WorkspaceView>,
+    /// What each tab draws of its focused terminal's git context; recomputed
+    /// when a workspace view or the colour scheme arrives.
+    tab_decos: Vec<crate::context::TabDeco>,
     /// The active tab's layout as a core layout (ratio overrides applied).
     active_layout: Option<jetty_core::Layout>,
     focused: Option<TerminalId>,
@@ -476,8 +479,7 @@ impl ClientApp {
             .callback_resources
             .insert(RenderResources::new(shared));
 
-        let profiles = ProfileState::load(s);
-        let (tx, settings_rx) = unbounded();
+        let (profiles, (tx, settings_rx)) = (ProfileState::load(s), unbounded());
         let wake = ctx.clone();
         let watcher = jetty_config::watch(&opts.settings_path, move |r| {
             let _ = tx.send(r);
@@ -516,6 +518,7 @@ impl ClientApp {
             render_changes: RenderChanges::default(),
             transparent,
             ws: None,
+            tab_decos: Vec::new(),
             active_layout: None,
             focused: None,
             terms: HashMap::new(),
@@ -639,7 +642,11 @@ impl ClientApp {
                     if !position {
                         self.tab_position = new.tabs.position;
                     }
+                    let colors = self.render_changes.colors;
                     self.settings = new;
+                    if colors {
+                        self.refresh_tab_decos();
+                    }
                     tracing::info!("settings reloaded");
                 }
                 Err(e) => self.show_notice(format!("Settings not applied: {e}")),

@@ -17,7 +17,7 @@ use super::{ClientApp, Confirmed, Dialog, Link, NOTICE_TIME};
 use crate::conn::ConnState;
 use crate::menus::{Command, menu_bar, pane_menu, scratch_menu};
 use crate::panes::{GRAB, PANE_PAD, separators};
-use crate::tabs::tab_bar;
+use crate::tabs::{TabBarModel, tab_bar};
 use crate::term_view::{grid_fit_delta, sel_range};
 
 /// Window resizes tried for `--grid` before giving up.
@@ -192,15 +192,14 @@ impl ClientApp {
             };
             let bar = panel.show(ui, |ui| {
                 ui.add_space(2.0);
-                let r = tab_bar(
-                    ui,
-                    &ws.tabs,
+                let model = TabBarModel {
+                    tabs: &ws.tabs,
+                    decos: &self.tab_decos,
                     active,
-                    self.tab_style,
+                    style: self.tab_style,
                     profiles,
-                    cache,
-                    tab_rects,
-                );
+                };
+                let r = tab_bar(ui, &model, cache, tab_rects);
                 ui.add_space(2.0);
                 r
             });

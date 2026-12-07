@@ -7,9 +7,10 @@
 //! decides what its release means (see [`crate::tab_drag`]).
 
 use egui::{Align2, Color32, CornerRadius, FontId, Rect, Sense, TextStyle, Ui, vec2};
-use jetty_config::TabStyle;
+use jetty_config::{Rgb, TabStyle};
 use jetty_protocol::{TabId, TabView};
 
+use crate::context::TabDeco;
 use crate::menus::{Command, tab_menu};
 use crate::profiles::ProfileLabel;
 
@@ -53,20 +54,22 @@ pub struct TabBarCache {
     widths: Vec<f32>,
     rows: Vec<std::ops::Range<usize>>,
     order: Vec<usize>,
-    /// Per tab: id, title length, title hash.
+    /// Per tab: id, title length, hash of the title and branch label.
     key: Vec<(TabId, usize, u64)>,
     /// Hash of everything besides the titles that a width depends on.
     font_key: u64,
 }
 
 impl TabBarCache {
-    /// Brings the titles and widths up to date with `tabs`. `font_key` is a
-    /// hash of what a measurement depends on besides the text; `measure`
-    /// gives a short title's width and runs only when something changed.
-    /// Returns whether anything was recomputed.
+    /// Brings the titles and widths up to date with `tabs` and their branch
+    /// labels in `decos` (one per tab; a missing one has no label).
+    /// `font_key` is a hash of what a measurement depends on besides the
+    /// text; `measure` gives a text's width and runs only when something
+    /// changed. Returns whether anything was recomputed.
     pub fn refresh(
         &mut self,
         tabs: &[TabView],
+        decos: &[TabDeco],
         font_key: u64,
         mut measure: impl FnMut(&str) -> f32,
     ) -> bool {
@@ -76,7 +79,8 @@ impl TabBarCache {
                 .key
                 .iter()
                 .zip(tabs)
-                .all(|(k, t)| *k == (t.id, t.title.len(), title_hash(&t.title)));
+                .enumerate()
+                .all(|(i, (k, t))| *k == tab_key(t, branch_of(decos, i)));
         if same {
             return false;
         }
@@ -84,23 +88,30 @@ impl TabBarCache {
         self.key.clear();
         self.key.extend(
             tabs.iter()
-                .map(|t| (t.id, t.title.len(), title_hash(&t.title))),
+                .enumerate()
+                .map(|(i, t)| tab_key(t, branch_of(decos, i))),
         );
         self.titles.resize_with(tabs.len(), String::new);
         self.widths.clear();
-        for (slot, t) in self.titles.iter_mut().zip(tabs) {
+        for (i, (slot, t)) in self.titles.iter_mut().zip(tabs).enumerate() {
             short_title_into(&t.title, slot);
-            self.widths.push(measure(slot) + 2.0 * PAD + GAP);
+            let label = branch_of(decos, i).map_or(0.0, |b| PAD / 2.0 + measure(b));
+            self.widths.push(measure(slot) + label + 2.0 * PAD + GAP);
         }
         true
     }
 }
 
-fn title_hash(title: &str) -> u64 {
+fn branch_of(decos: &[TabDeco], i: usize) -> Option<&str> {
+    decos.get(i).and_then(|d| d.branch.as_deref())
+}
+
+fn tab_key(tab: &TabView, branch: Option<&str>) -> (TabId, usize, u64) {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    title.hash(&mut h);
-    h.finish()
+    tab.title.hash(&mut h);
+    branch.hash(&mut h);
+    (tab.id, tab.title.len(), h.finish())
 }
 
 fn font_hash(font: &FontId, pixels_per_point: f32) -> u64 {
@@ -112,23 +123,41 @@ fn font_hash(font: &FontId, pixels_per_point: f32) -> u64 {
     h.finish()
 }
 
-/// Draws the tab bar. `profiles` are the rows of the "▾" list (one per
-/// profile, in order). `cache` holds the titles, widths and rows between
-/// frames. `tab_rects` is cleared and refilled with where each tab was
-/// drawn, in index order (the "+" and "▾" buttons are not in it); the caller
-/// keeps both between frames so their capacity is reused.
+/// What the tab bar draws this frame.
+pub struct TabBarModel<'a> {
+    /// The workspace's tabs, in order.
+    pub tabs: &'a [TabView],
+    /// One [`TabDeco`] per tab; a missing one draws no decoration.
+    pub decos: &'a [TabDeco],
+    /// The active tab's index.
+    pub active: usize,
+    /// How tabs that do not fit are laid out.
+    pub style: TabStyle,
+    /// The rows of the "▾" list, one per profile, in order.
+    pub profiles: &'a [ProfileLabel],
+}
+
+/// Draws the tab bar for `model`. `cache` holds the titles, widths and rows
+/// between frames. `tab_rects` is cleared and refilled with where each tab
+/// was drawn, in index order (the "+" and "▾" buttons are not in it); the
+/// caller keeps both between frames so their capacity is reused.
 pub fn tab_bar(
     ui: &mut Ui,
-    tabs: &[TabView],
-    active: usize,
-    style: TabStyle,
-    profiles: &[ProfileLabel],
+    model: &TabBarModel<'_>,
     cache: &mut TabBarCache,
     tab_rects: &mut Vec<Rect>,
 ) -> TabBarResponse {
+    let &TabBarModel {
+        tabs,
+        decos,
+        active,
+        style,
+        profiles,
+    } = model;
     let font = TextStyle::Button.resolve(ui.style());
     let font_key = font_hash(&font, ui.ctx().pixels_per_point());
-    cache.refresh(tabs, font_key, |t| text_width(ui, t, &font));
+    cache.refresh(tabs, decos, font_key, |t| text_width(ui, t, &font));
+    let none = TabDeco::default();
     let available = (ui.available_width() - PLUS_W - DROP_W).max(1.0);
     tab_rows_into(
         &cache.widths,
@@ -159,6 +188,7 @@ pub fn tab_bar(
                         width: widths[i] - GAP,
                         active: i == active,
                         count: tabs.len(),
+                        deco: decos.get(i).unwrap_or(&none),
                     };
                     let (rect, c) = draw_tab(ui, &tab, &font);
                     tab_rects.push(rect);
@@ -198,6 +228,16 @@ struct TabInput<'a> {
     width: f32,
     active: bool,
     count: usize,
+    deco: &'a TabDeco,
+}
+
+/// Width of the repo tint stripe at a tab's left edge.
+const STRIPE_W: f32 = 3.0;
+/// How far the tab fill is blended toward the repo tint.
+const TINT_BLEND: f32 = 0.12;
+
+fn tint_color(c: Rgb) -> Color32 {
+    Color32::from_rgb(c.0, c.1, c.2)
 }
 
 /// Draws one tab; returns its rect and the command given to it, if any.
@@ -217,7 +257,24 @@ fn draw_tab(ui: &mut Ui, tab: &TabInput<'_>, font: &FontId) -> (Rect, Option<Com
         visuals.text_color()
     };
     let painter = ui.painter();
+    let fill = tab
+        .deco
+        .tint
+        .map_or(fill, |t| fill.lerp_to_gamma(tint_color(t), TINT_BLEND));
     painter.rect_filled(rect, CornerRadius::same(4), fill);
+    if let Some(t) = tab.deco.tint {
+        let stripe = Rect::from_min_size(rect.min, vec2(STRIPE_W, rect.height()));
+        painter.rect_filled(
+            stripe,
+            CornerRadius {
+                nw: 4,
+                sw: 4,
+                ne: 0,
+                se: 0,
+            },
+            tint_color(t),
+        );
+    }
     if tab.active {
         let accent = visuals.selection.bg_fill;
         let bar = egui::Rect::from_min_max(
@@ -226,13 +283,22 @@ fn draw_tab(ui: &mut Ui, tab: &TabInput<'_>, font: &FontId) -> (Rect, Option<Com
         );
         painter.rect_filled(bar, CornerRadius::ZERO, accent);
     }
-    painter.text(
+    let title_rect = painter.text(
         egui::pos2(rect.left() + PAD, rect.center().y),
         Align2::LEFT_CENTER,
         tab.title,
         font.clone(),
         text_color,
     );
+    if let Some(branch) = &tab.deco.branch {
+        painter.text(
+            egui::pos2(title_rect.right() + PAD / 2.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            branch,
+            font.clone(),
+            visuals.weak_text_color(),
+        );
+    }
 
     let mut picked = None;
     if resp.clicked() {
@@ -411,20 +477,41 @@ mod tests {
     fn cache_refreshes_only_on_change() {
         let mut cache = TabBarCache::default();
         let mut t = tabs(&["zsh", "vim"]);
-        assert!(cache.refresh(&t, 1, |s| s.chars().count() as f32));
+        assert!(cache.refresh(&t, &[], 1, |s| s.chars().count() as f32));
         let p = cache.titles[0].as_ptr();
-        assert!(!cache.refresh(&t, 1, |_| panic!("measured when unchanged")));
+        assert!(!cache.refresh(&t, &[], 1, |_| panic!("measured when unchanged")));
         assert_eq!(cache.titles[0].as_ptr(), p);
         t[1].title = "nvim".into();
-        assert!(cache.refresh(&t, 1, |s| s.chars().count() as f32));
+        assert!(cache.refresh(&t, &[], 1, |s| s.chars().count() as f32));
         assert_eq!(cache.titles[1], "nvim");
         assert!(
-            cache.refresh(&t, 2, |s| s.chars().count() as f32),
+            cache.refresh(&t, &[], 2, |s| s.chars().count() as f32),
             "font change"
         );
         t.pop();
-        assert!(cache.refresh(&t, 2, |s| s.chars().count() as f32));
+        assert!(cache.refresh(&t, &[], 2, |s| s.chars().count() as f32));
         assert_eq!(cache.titles.len(), 1);
+    }
+
+    #[test]
+    #[allow(clippy::cast_precision_loss)]
+    fn cache_remeasures_when_a_branch_label_changes() {
+        let measure = |s: &str| s.chars().count() as f32;
+        let mut cache = TabBarCache::default();
+        let t = tabs(&["zsh"]);
+        let deco = |b: Option<&str>| TabDeco {
+            branch: b.map(str::to_owned),
+            tint: None,
+        };
+        assert!(cache.refresh(&t, &[deco(None)], 1, measure));
+        let bare = cache.widths[0];
+        assert!(cache.refresh(&t, &[deco(Some("main"))], 1, measure));
+        assert_eq!(cache.widths[0], bare + PAD / 2.0 + 4.0, "label measured");
+        assert!(!cache.refresh(&t, &[deco(Some("main"))], 1, |_| panic!("unchanged")));
+        assert!(cache.refresh(&t, &[deco(Some("feature"))], 1, measure));
+        assert_eq!(cache.widths[0], bare + PAD / 2.0 + 7.0);
+        assert!(cache.refresh(&t, &[], 1, measure), "decoration gone");
+        assert_eq!(cache.widths[0], bare);
     }
 
     #[test]

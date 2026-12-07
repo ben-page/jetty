@@ -185,7 +185,16 @@ impl ClientApp {
             }
         });
         self.ws = Some(ws);
+        self.refresh_tab_decos();
         self.geom.valid = false;
+    }
+
+    /// Recomputes the tab decorations from the workspace view and the colour
+    /// scheme. Runs when either arrives, never per frame.
+    pub(super) fn refresh_tab_decos(&mut self) {
+        if let Some(ws) = &self.ws {
+            crate::context::tab_decos(ws, &self.settings.colors.palette, &mut self.tab_decos);
+        }
     }
 
     /// Re-derives the active layout after a local ratio change.
