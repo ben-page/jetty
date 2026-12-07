@@ -209,6 +209,7 @@ impl SessionStore for Preloaded {
             closed_at_unix: 1,
             last_command: Some(self.0.clone()),
             agent: None,
+            profile: None,
         }])
     }
 

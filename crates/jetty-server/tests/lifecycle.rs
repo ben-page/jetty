@@ -5,7 +5,7 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::{ClientOptions, GatedStore, TestServer, attach, canonical_tempdir, leaves};
-use jetty_protocol::{AttachTo, ClientMsg, SessionView, WorkspaceId};
+use jetty_protocol::{AttachTo, ClientMsg, LaunchPlace, LaunchSpec, SessionView, WorkspaceId};
 
 fn closed_with_title<'a>(
     closed: Option<&'a Vec<SessionView>>,
@@ -38,6 +38,44 @@ fn close_tab_records_recently_closed_and_survives_restart() {
     c.wait_until("closed sessions after restart", |c| {
         closed_with_title(c.closed.as_ref(), "keep-2").is_some()
     });
+}
+
+#[test]
+fn reopened_profile_session_runs_its_command() {
+    let server = TestServer::start();
+    let (mut c, _) = attach(&server);
+    let mut spec = LaunchSpec::default();
+    spec.profile = "Echo".into();
+    spec.command = vec!["sh".into(), "-c".into(), "echo profile-ran; exec sh".into()];
+    spec.shell_integration = false;
+    c.send(&ClientMsg::Launch {
+        spec: spec.clone(),
+        place: LaunchPlace::NewTab,
+    });
+    let ws = c.wait_workspace(|w| w.tabs.len() == 2);
+    c.wait_screen(leaves(&ws.tabs[1])[0], "profile-ran");
+
+    c.send(&ClientMsg::CloseTab { tab: ws.tabs[1].id });
+    c.wait_until("closed profile session", |c| {
+        c.closed
+            .as_ref()
+            .is_some_and(|v| v.iter().any(|s| s.profile.as_deref() == Some("Echo")))
+    });
+    let rec = c
+        .closed
+        .as_ref()
+        .and_then(|v| v.iter().find(|s| s.profile.as_deref() == Some("Echo")))
+        .expect("record")
+        .clone();
+
+    c.send(&ClientMsg::ReopenClosed {
+        session: rec.id,
+        rerun: false,
+        launch: Some(spec),
+    });
+    let ws = c.wait_workspace(|w| w.tabs.len() == 2);
+    let reopened = leaves(&ws.tabs[1])[0];
+    c.wait_screen(reopened, "profile-ran");
 }
 
 #[test]

@@ -298,6 +298,7 @@ pub(crate) fn session_views(records: &[SessionRecord]) -> Vec<SessionView> {
             v.title.clone_from(&r.title);
             v.cwd.clone_from(&r.cwd);
             v.last_command.clone_from(&r.last_command);
+            v.profile.clone_from(&r.profile);
             v
         })
         .collect()
@@ -660,6 +661,7 @@ mod tests {
             closed_at_unix: 1,
             last_command: None,
             agent: None,
+            profile: None,
         }];
         let v = session_views(&recs);
         assert_eq!(v.len(), 1);
@@ -676,6 +678,7 @@ mod tests {
             closed_at_unix: 1,
             last_command: last_command.map(str::to_owned),
             agent: None,
+            profile: None,
         };
         let v = session_views(&[rec(1, Some("make test")), rec(2, None)]);
         assert_eq!(v[0].last_command.as_deref(), Some("make test"));

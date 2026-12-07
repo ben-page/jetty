@@ -56,6 +56,8 @@ pub(super) enum PendingWhat {
         session: SessionId,
         /// Whether its last command runs again.
         rerun: bool,
+        /// The profile to start instead of a shell, if any.
+        launch: Option<Launch>,
     },
 }
 
@@ -133,9 +135,10 @@ impl Router {
         ws: WorkspaceId,
         session: SessionId,
         rerun: bool,
+        launch: Option<Launch>,
     ) -> Vec<Effect> {
         if !self.auto_on(w) {
-            return self.model.reopen_closed(ws, session, rerun);
+            return self.model.reopen_closed(ws, session, rerun, launch);
         }
         let Some(cwd) = self
             .model
@@ -146,7 +149,12 @@ impl Router {
         else {
             return Vec::new();
         };
-        self.request_tab(w, ws, cwd, PendingWhat::Reopen { session, rerun }, None);
+        let what = PendingWhat::Reopen {
+            session,
+            rerun,
+            launch,
+        };
+        self.request_tab(w, ws, cwd, what, None);
         Vec::new()
     }
 
@@ -216,9 +224,11 @@ impl Router {
         };
         let fx = match p.what {
             PendingWhat::Launch(launch) => self.model.new_tab_with(dest, p.cwd, launch),
-            PendingWhat::Reopen { session, rerun } => {
-                self.model.reopen_closed(dest, session, rerun)
-            }
+            PendingWhat::Reopen {
+                session,
+                rerun,
+                launch,
+            } => self.model.reopen_closed(dest, session, rerun, launch),
         };
         if let (Some(t), Some(ctx)) = (spawned(&fx), ctx) {
             self.model.set_context(t, ctx);

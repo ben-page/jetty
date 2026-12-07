@@ -22,6 +22,9 @@ pub struct SessionRecord {
     /// The agent session that ran in the terminal, when one was known at
     /// close time (for resuming it later).
     pub agent: Option<AgentSessionRef>,
+    /// The name of the profile the terminal was launched from, for starting
+    /// it again on reopen (the client resolves the name).
+    pub profile: Option<String>,
 }
 
 /// Names an agent's own session: the adapter that knows it, and its id.
@@ -88,6 +91,7 @@ mod tests {
             closed_at_unix: id,
             last_command: None,
             agent: None,
+            profile: None,
         }
     }
 

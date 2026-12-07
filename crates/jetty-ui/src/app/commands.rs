@@ -10,7 +10,7 @@ use super::dialogs::{Reopen, quit_all_dialog, reopen_request, rerun_choice, reru
 use super::{ClientApp, Confirmed, CopyTarget, Dialog};
 use crate::menus::Command;
 use crate::palette::{ActionSource, Palette, PaletteContext, PaletteSource};
-use crate::profiles::launch_spec;
+use crate::profiles::{launch_spec, reopen_launch};
 use crate::selection::{SelKind, Selection};
 
 impl ClientApp {
@@ -167,16 +167,30 @@ impl ClientApp {
     /// Reopens a recently closed session, asking first when it has a last
     /// command to run again.
     fn reopen(&mut self, session: SessionId) {
-        let Some(s) = self.closed.iter().find(|s| s.id == session) else {
+        let Some(s) = self.closed.iter().find(|s| s.id == session).cloned() else {
             // Gone from the list since the menu was drawn: the server says
             // so if it no longer has it.
-            self.send(rerun_choice(session, false));
+            self.send(rerun_choice(session, false, None));
             return;
         };
-        match reopen_request(s) {
-            Reopen::Ask { command } => {
+        let launch = match reopen_launch(
+            &s,
+            &self.settings.profiles,
+            self.profiles.home.as_deref(),
+            self.settings.shell_integration.enabled,
+        ) {
+            Ok(launch) => launch,
+            Err(name) => {
+                self.show_notice(format!(
+                    "Profile \"{name}\" no longer exists; reopened a shell instead."
+                ));
+                None
+            }
+        };
+        match reopen_request(&s, launch) {
+            Reopen::Ask { command, launch } => {
                 if self.dialog.is_none() {
-                    self.dialog = Some(rerun_dialog(s, &command));
+                    self.dialog = Some(rerun_dialog(&s, &command, launch));
                 }
             }
             Reopen::Send(msg) => self.send(msg),

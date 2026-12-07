@@ -7,6 +7,7 @@ use jetty_protocol::{ClientMsg, ServerMsg};
 use jetty_pty::TerminalIo;
 use jetty_term::TermEvent;
 
+use super::launch::launch_of;
 use super::{Router, now_unix};
 
 impl Router {
@@ -125,9 +126,12 @@ impl Router {
                     .set_ratio(ws, tab.into(), a.into(), b.into(), ratio)
             }
             ClientMsg::Launch { spec, place } => self.launch(w, ws, &spec, &place),
-            ClientMsg::ReopenClosed { session, rerun, .. } => {
-                self.reopen_in(w, ws, session.into(), rerun)
-            }
+            // The spec's folder is ignored: the record's folder is used.
+            ClientMsg::ReopenClosed {
+                session,
+                rerun,
+                launch,
+            } => self.reopen_in(w, ws, session.into(), rerun, launch.as_ref().map(launch_of)),
             ClientMsg::QuitAll => {
                 tracing::info!(window = w.get(), "quit all requested");
                 self.end_everything(now)

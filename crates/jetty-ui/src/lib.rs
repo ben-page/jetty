@@ -45,7 +45,7 @@ pub use conn::{
     ConnState, Connection, SocketTransport, StopError, Transport, UiError, connect_or_start_server,
 };
 pub use input::{PasteError, key_to_bytes, paste_bytes};
-pub use profiles::{ProfileSource, launch_spec};
+pub use profiles::{ProfileSource, launch_spec, reopen_launch};
 pub use selection::{SelKind, Selection};
 pub use shortcuts::match_action;
 pub use workspaces::WorkspaceSource;

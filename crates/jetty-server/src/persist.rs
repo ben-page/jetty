@@ -96,6 +96,7 @@ mod tests {
             closed_at_unix: n,
             last_command: None,
             agent: None,
+            profile: None,
         }]
     }
 

@@ -36,6 +36,7 @@ mod tests {
     use crate::ids::{TerminalId, WorkspaceId};
     use crate::lifecycle::test_support::{run_command, spawned, w};
     use crate::lifecycle::{Effect, Model};
+    use crate::model::Launch;
 
     fn mark(kind: MarkKind) -> ShellMark {
         ShellMark {
@@ -113,7 +114,7 @@ mod tests {
         run_command(&mut m, t, "tail -f log");
         m.close_terminal(t, 5);
         let sid = m.recently_closed()[0].id;
-        let fx = m.reopen_closed(ws, sid, true);
+        let fx = m.reopen_closed(ws, sid, true, None);
         let new = spawned(&fx)[0];
         assert!(fx.contains(&Effect::TypeAtFirstPrompt {
             id: new,
@@ -127,7 +128,7 @@ mod tests {
         run_command(&mut m, t, "tail -f log");
         m.close_terminal(t, 5);
         let sid = m.recently_closed()[0].id;
-        let fx = m.reopen_closed(ws, sid, false);
+        let fx = m.reopen_closed(ws, sid, false, None);
         assert!(
             !fx.iter()
                 .any(|e| matches!(e, Effect::TypeAtFirstPrompt { .. }))
@@ -144,10 +145,74 @@ mod tests {
             .terminals()[0];
         m.close_terminal(plain, 6);
         let sid = m.recently_closed()[0].id;
-        let fx = m.reopen_closed(ws, sid, true);
+        let fx = m.reopen_closed(ws, sid, true, None);
         assert_eq!(spawned(&fx).len(), 1);
         assert!(
             !fx.iter()
+                .any(|e| matches!(e, Effect::TypeAtFirstPrompt { .. }))
+        );
+    }
+
+    fn profile_launch(command: &[&str]) -> Launch {
+        Launch {
+            command: command.iter().map(|s| (*s).to_owned()).collect(),
+            profile: Some("Claude Code here".into()),
+            ..Launch::default()
+        }
+    }
+
+    #[test]
+    fn close_records_the_profile() {
+        let mut m = Model::new(vec![]);
+        let (ws, _) = m.attach_window(w(1), 1);
+        let fx = m.new_tab_with(ws, None, profile_launch(&["claude"]));
+        m.close_terminal(spawned(&fx)[0], 5);
+        assert_eq!(
+            m.recently_closed()[0].profile.as_deref(),
+            Some("Claude Code here")
+        );
+    }
+
+    #[test]
+    fn reopen_with_launch_starts_it_in_the_records_folder() {
+        let (mut m, ws, t) = two_tabs();
+        m.close_terminal(t, 5);
+        let sid = m.recently_closed()[0].id;
+        let launch = profile_launch(&["claude"]);
+        let fx = m.reopen_closed(ws, sid, false, Some(launch.clone()));
+        assert!(matches!(
+            &fx[0],
+            Effect::SpawnTerminal { cwd, launch: l, .. }
+                if cwd.as_deref() == Some("/proj") && *l == launch
+        ));
+        let new = spawned(&fx)[0];
+        assert_eq!(
+            m.terminal(new).unwrap().profile.as_deref(),
+            Some("Claude Code here")
+        );
+    }
+
+    #[test]
+    fn reopen_with_a_command_launch_does_not_rerun() {
+        let (mut m, ws, t) = two_tabs();
+        run_command(&mut m, t, "tail -f log");
+        m.close_terminal(t, 5);
+        let sid = m.recently_closed()[0].id;
+        let fx = m.reopen_closed(ws, sid, true, Some(profile_launch(&["claude"])));
+        assert_eq!(spawned(&fx).len(), 1);
+        assert!(
+            !fx.iter()
+                .any(|e| matches!(e, Effect::TypeAtFirstPrompt { .. }))
+        );
+
+        // A shell launch (empty command) still types it.
+        let (mut m, ws, t) = two_tabs();
+        run_command(&mut m, t, "tail -f log");
+        m.close_terminal(t, 5);
+        let sid = m.recently_closed()[0].id;
+        let fx = m.reopen_closed(ws, sid, true, Some(profile_launch(&[])));
+        assert!(
+            fx.iter()
                 .any(|e| matches!(e, Effect::TypeAtFirstPrompt { .. }))
         );
     }

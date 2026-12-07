@@ -249,6 +249,8 @@ enum Dialog {
         command: String,
         /// The question, naming the session.
         label: String,
+        /// The session's profile resolved, for starting it again.
+        launch: Option<LaunchSpec>,
     },
     /// Renames a workspace.
     RenameWorkspace {

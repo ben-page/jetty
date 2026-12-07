@@ -285,7 +285,7 @@ mod tests {
         let rec = &m.recently_closed()[0];
         assert_eq!(rec.last_command.as_deref(), Some("tail -f log"));
         let sid = rec.id;
-        let fx = m.reopen_closed(ws, sid, true);
+        let fx = m.reopen_closed(ws, sid, true, None);
         let wk = m.workspace(ws).unwrap();
         assert_eq!(wk.tabs.len(), 2);
         assert_eq!(wk.scratch, None);

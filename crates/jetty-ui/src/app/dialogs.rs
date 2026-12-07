@@ -5,7 +5,7 @@
 
 use egui::{Id, Key, Modal};
 use jetty_config::Action;
-use jetty_protocol::{ClientMsg, SessionId, SessionView};
+use jetty_protocol::{ClientMsg, LaunchSpec, SessionId, SessionView};
 
 use super::{ClientApp, Confirmed, Dialog, help};
 use crate::menus::{cut_name, session_label};
@@ -88,11 +88,12 @@ impl ClientApp {
                 session,
                 command,
                 label,
+                launch,
             } => match show_rerun(ui, command, label) {
                 RerunPick::Open => {}
                 RerunPick::Cancel => close = true,
                 RerunPick::Reopen { run } => {
-                    send.push(rerun_choice(*session, run));
+                    send.push(rerun_choice(*session, run, launch.clone()));
                     close = true;
                 }
             },
@@ -217,37 +218,41 @@ pub(super) enum Reopen {
     Ask {
         /// The command, as the server reported it.
         command: String,
+        /// The session's profile resolved, for starting it again.
+        launch: Option<LaunchSpec>,
     },
     /// Reopen at once with this message.
     Send(ClientMsg),
 }
 
-/// What reopening `s` does: ask first when it has a last command, else
-/// reopen it without running anything.
-pub(super) fn reopen_request(s: &SessionView) -> Reopen {
+/// What reopening `s` does with its resolved profile `launch`: ask first
+/// when it has a last command, else reopen it without running anything.
+pub(super) fn reopen_request(s: &SessionView, launch: Option<LaunchSpec>) -> Reopen {
     match s.last_command.as_deref() {
         Some(command) if !command.is_empty() => Reopen::Ask {
             command: command.to_owned(),
+            launch,
         },
-        _ => Reopen::Send(rerun_choice(s.id, false)),
+        _ => Reopen::Send(rerun_choice(s.id, false, launch)),
     }
 }
 
 /// The message for the re-run dialog's choice: "Reopen and Run" (`run`) or
-/// "Just Reopen".
-pub(super) fn rerun_choice(session: SessionId, run: bool) -> ClientMsg {
+/// "Just Reopen", starting `launch` (the session's profile) when given.
+pub(super) fn rerun_choice(session: SessionId, run: bool, launch: Option<LaunchSpec>) -> ClientMsg {
     ClientMsg::ReopenClosed {
         session,
         rerun: run,
-        launch: None,
+        launch,
     }
 }
 
 /// The re-run dialog for `s`, showing `command` in full: never cut, with
 /// control characters other than newline and tab in caret notation (ESC as
 /// `^[`, CR as `^M`), so nothing in it hides what follows.
-pub(super) fn rerun_dialog(s: &SessionView, command: &str) -> Dialog {
+pub(super) fn rerun_dialog(s: &SessionView, command: &str, launch: Option<LaunchSpec>) -> Dialog {
     Dialog::Rerun {
+        launch,
         session: s.id,
         command: visible_controls(command),
         label: format!("Reopen “{}”? Its last command was:", session_label(s)),
@@ -289,13 +294,14 @@ mod tests {
     #[test]
     fn reopen_with_a_last_command_asks_before_rerunning() {
         assert_eq!(
-            reopen_request(&closed(3, Some("tail -f log"))),
+            reopen_request(&closed(3, Some("tail -f log")), None),
             Reopen::Ask {
-                command: "tail -f log".into()
+                command: "tail -f log".into(),
+                launch: None,
             }
         );
         assert_eq!(
-            reopen_request(&closed(3, None)),
+            reopen_request(&closed(3, None), None),
             Reopen::Send(ClientMsg::ReopenClosed {
                 session: SessionId::from(3),
                 rerun: false,
@@ -308,7 +314,7 @@ mod tests {
     fn rerun_dialog_buttons_send_the_choice() {
         let s = SessionId::from(9);
         assert_eq!(
-            rerun_choice(s, true),
+            rerun_choice(s, true, None),
             ClientMsg::ReopenClosed {
                 session: s,
                 rerun: true,
@@ -316,7 +322,7 @@ mod tests {
             }
         );
         assert_eq!(
-            rerun_choice(s, false),
+            rerun_choice(s, false, None),
             ClientMsg::ReopenClosed {
                 session: s,
                 rerun: false,
@@ -332,14 +338,15 @@ mod tests {
         assert_eq!(command.chars().count(), 2000);
         assert_eq!(command.lines().count(), 3);
         let s = closed(4, Some(&command));
-        let Reopen::Ask { command: asked } = reopen_request(&s) else {
+        let Reopen::Ask { command: asked, .. } = reopen_request(&s, None) else {
             panic!("a session with a last command must ask");
         };
         let Dialog::Rerun {
             session,
             command: shown,
             label,
-        } = rerun_dialog(&s, &asked)
+            ..
+        } = rerun_dialog(&s, &asked, None)
         else {
             panic!("the re-run dialog");
         };
@@ -355,7 +362,7 @@ mod tests {
         // every font draws it), nothing dropped.
         let command = "echo hi\u{1b}[201~\rrm -rf ~\u{7}\u{7f}\tend";
         let s = closed(5, Some(command));
-        let Dialog::Rerun { command: shown, .. } = rerun_dialog(&s, command) else {
+        let Dialog::Rerun { command: shown, .. } = rerun_dialog(&s, command, None) else {
             panic!("the re-run dialog");
         };
         assert_eq!(shown, "echo hi^[[201~^Mrm -rf ~^G^?\tend");

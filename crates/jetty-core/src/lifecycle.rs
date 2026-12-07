@@ -175,6 +175,7 @@ impl Model {
         let last_command = ended
             .then(|| info.command.rerunnable().map(str::to_owned))
             .flatten();
+        let profile = info.profile;
         let agent = info.detected.and_then(|a| {
             a.session.map(|session| AgentSessionRef {
                 adapter: a.adapter,
@@ -188,6 +189,7 @@ impl Model {
             closed_at_unix: now_unix,
             last_command,
             agent,
+            profile,
         });
     }
 
@@ -464,12 +466,17 @@ impl Model {
     }
 
     /// Starts a new tab in a closed session's folder and forgets the record.
-    /// With `rerun` and a recorded command, also types it at the first prompt.
+    /// With a `launch` (the client's resolved profile) it starts that in the
+    /// record's folder, not the profile's; without, the shell. With `rerun`
+    /// and a recorded command, also types it at the first prompt, but only
+    /// when the launch runs a shell: a profile command records no command
+    /// and runs no integration.
     pub fn reopen_closed(
         &mut self,
         ws: WorkspaceId,
         session: SessionId,
         rerun: bool,
+        launch: Option<Launch>,
     ) -> Vec<Effect> {
         if !self.workspaces.contains_key(&ws) {
             return Vec::new();
@@ -477,8 +484,11 @@ impl Model {
         let Some(rec) = self.recently.take(session) else {
             return Vec::new();
         };
-        let mut fx = self.new_tab(ws, rec.cwd);
+        let launch = launch.unwrap_or_default();
+        let runs_shell = launch.command.is_empty();
+        let mut fx = self.new_tab_with(ws, rec.cwd, launch);
         if rerun
+            && runs_shell
             && let Some(text) = rec.last_command
             && let Some(id) = fx.iter().find_map(|e| match e {
                 Effect::SpawnTerminal { id, .. } => Some(*id),
@@ -1076,7 +1086,7 @@ mod tests {
         let t = m.workspace(ws).unwrap().tabs[1].layout.terminals()[0];
         m.close_terminal(t, 2);
         let sid = m.recently_closed()[0].id;
-        let fx = m.reopen_closed(ws, sid, false);
+        let fx = m.reopen_closed(ws, sid, false, None);
         assert!(matches!(
             &fx[0],
             Effect::SpawnTerminal { cwd: Some(c), .. } if c == "/proj"
@@ -1084,7 +1094,7 @@ mod tests {
         assert!(fx.contains(&Effect::PersistRecentlyClosed));
         assert_eq!(m.recently_closed().len(), 0);
         assert_eq!(m.workspace(ws).unwrap().tabs.len(), 2);
-        assert_eq!(m.reopen_closed(ws, sid, false), NONE);
+        assert_eq!(m.reopen_closed(ws, sid, false, None), NONE);
     }
 
     #[test]
@@ -1109,6 +1119,7 @@ mod tests {
             closed_at_unix: 0,
             last_command: None,
             agent: None,
+            profile: None,
         };
         let mut m = Model::new(vec![loaded]);
         let (ws, _) = m.attach_window(w(1), 1);

@@ -3,7 +3,7 @@
 //! the Tab menu show, and the command palette's "New Tab: <name>" entries.
 
 use jetty_config::{Chord, Profile, ProfileCwd, profile_bindings};
-use jetty_protocol::{LaunchCwd, LaunchSpec, TerminalId};
+use jetty_protocol::{LaunchCwd, LaunchSpec, SessionView, TerminalId};
 
 use crate::menus::{Command, profile_chord_label};
 use crate::palette::{PaletteContext, PaletteEntry, PaletteSource, PaletteTarget};
@@ -38,6 +38,29 @@ pub fn launch_spec(
     spec.shell_integration = shell_integration;
     spec.agent.clone_from(&profile.agent);
     spec
+}
+
+/// The launch that reopens the closed session `s`: `Ok(None)` when it ran no
+/// profile, else the profile of that name resolved as for any launch (the
+/// server keeps no profile table; it uses the record's folder, not the
+/// profile's). `Err(name)` when the profile no longer exists.
+///
+/// # Errors
+/// The profile's name, when `profiles` has no profile of that name.
+pub fn reopen_launch(
+    s: &SessionView,
+    profiles: &[Profile],
+    home: Option<&str>,
+    shell_integration: bool,
+) -> Result<Option<LaunchSpec>, String> {
+    let Some(name) = s.profile.as_deref() else {
+        return Ok(None);
+    };
+    profiles
+        .iter()
+        .find(|p| p.name == name)
+        .map(|p| Some(launch_spec(p, None, home, shell_integration)))
+        .ok_or_else(|| name.to_owned())
 }
 
 /// A fixed folder: `~` and `~/…` expanded against `home`, else as given.
@@ -156,6 +179,30 @@ mod tests {
             place: jetty_protocol::LaunchPlace::NewTab,
         };
         assert_eq!(jetty_protocol::validate_client_msg(&msg), Ok(()));
+    }
+
+    #[test]
+    fn reopen_launch_resolves_by_name_and_reports_a_missing_profile() {
+        let mut p = Profile::default();
+        p.name = "Claude Code here".into();
+        p.command = Some(vec!["claude".into()]);
+        let profiles = [p];
+        let mut s = SessionView::default();
+        assert_eq!(reopen_launch(&s, &profiles, None, true), Ok(None));
+
+        s.profile = Some("Claude Code here".into());
+        let spec = reopen_launch(&s, &profiles, None, false)
+            .unwrap()
+            .expect("a launch");
+        assert_eq!(spec.profile, "Claude Code here");
+        assert_eq!(spec.command, ["claude"]);
+        assert!(!spec.shell_integration);
+
+        s.profile = Some("Gone".into());
+        assert_eq!(
+            reopen_launch(&s, &profiles, None, true),
+            Err("Gone".to_owned())
+        );
     }
 
     fn t(n: u64) -> TerminalId {

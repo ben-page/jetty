@@ -45,6 +45,8 @@ struct RecordDto {
     last_command: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     agent: Option<AgentSessionDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    profile: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -81,6 +83,7 @@ impl From<&SessionRecord> for RecordDto {
             closed_at_unix: r.closed_at_unix,
             last_command: r.last_command.clone(),
             agent: r.agent.as_ref().map(AgentSessionDto::from),
+            profile: r.profile.clone(),
         }
     }
 }
@@ -100,6 +103,7 @@ impl From<RecordDto> for SessionRecord {
                 .last_command
                 .filter(|c| jetty_core::is_valid_command_text(c)),
             agent: r.agent.and_then(AgentSessionDto::into_core),
+            profile: r.profile,
         }
     }
 }
@@ -156,6 +160,7 @@ mod tests {
             closed_at_unix: 1_000 + n,
             last_command: None,
             agent: None,
+            profile: None,
         }
     }
 
@@ -174,6 +179,23 @@ mod tests {
         )
         .unwrap();
         assert_eq!(store.load().unwrap()[0].last_command, None);
+    }
+
+    #[test]
+    fn store_reads_a_file_without_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = JsonSessionStore::new(dir.path());
+        let mut r = rec(1);
+        r.profile = Some("Claude Code here".into());
+        store.save(std::slice::from_ref(&r)).unwrap();
+        assert_eq!(store.load().unwrap(), vec![r]);
+
+        fs::write(
+            dir.path().join("recently-closed.json"),
+            r#"{"version":1,"items":[{"id":4,"cwd":null,"title":"t","closed_at_unix":9}]}"#,
+        )
+        .unwrap();
+        assert_eq!(store.load().unwrap()[0].profile, None);
     }
 
     #[test]
