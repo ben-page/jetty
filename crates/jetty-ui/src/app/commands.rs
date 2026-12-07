@@ -85,6 +85,9 @@ impl ClientApp {
                 };
             }
             Command::Resize(dir) => self.nudge_pane(dir, 1),
+            Command::ShowShortcuts => self.show_shortcuts(),
+            Command::OpenUserGuides => self.open_user_guides(),
+            Command::ShowAbout => self.dialog = Some(Dialog::About),
             Command::Copy => self.copy(),
             Command::Paste(term) => {
                 self.pending_paste = Some(term);

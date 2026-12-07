@@ -212,7 +212,10 @@ fn built_in_letters_do_not_depend_on_window_state() {
 #[test]
 fn top_letters_are_unique() {
     let titles: Vec<&str> = TOP_MENUS.iter().map(|m| m.title).collect();
-    assert_eq!(titles, ["Terminal", "Tab", "Workspace", "Window", "View"]);
+    assert_eq!(
+        titles,
+        ["Terminal", "Tab", "Workspace", "Window", "View", "Help"]
+    );
     let ids: Vec<MenuId> = TOP_MENUS.iter().map(|m| m.id).collect();
     assert_eq!(
         ids,
@@ -221,11 +224,12 @@ fn top_letters_are_unique() {
             MenuId::Tab,
             MenuId::Workspace,
             MenuId::Window,
-            MenuId::View
+            MenuId::View,
+            MenuId::Help
         ]
     );
     let letters: Vec<char> = TOP_MENUS.iter().map(|m| m.letter).collect();
-    assert_eq!(letters, ['t', 'a', 'w', 'n', 'v']);
+    assert_eq!(letters, ['t', 'a', 'w', 'n', 'v', 'h']);
     for (i, a) in letters.iter().enumerate() {
         assert!(a.is_ascii_lowercase());
         assert!(!letters[i + 1..].contains(a), "{a:?} repeats");
@@ -426,6 +430,28 @@ fn render(out: &mut String, entries: &[Entry], depth: usize) {
 }
 
 #[test]
+fn help_menu_has_its_three_items() {
+    let f = fixture();
+    let entries = menu_entries(top("Help"), &full(&f));
+    let got: Vec<(&str, Option<char>, Option<Command>)> = entries
+        .iter()
+        .map(|e| (e.label.as_str(), e.letter, command_of(e)))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (
+                "Keyboard Shortcuts",
+                Some('k'),
+                Some(Command::ShowShortcuts)
+            ),
+            ("User Guides", Some('u'), Some(Command::OpenUserGuides)),
+            ("About Jetty", Some('a'), Some(Command::ShowAbout)),
+        ]
+    );
+}
+
+#[test]
 fn built_in_letters_are_pinned() {
     let f = fixture();
     let cx = full(&f);
@@ -452,7 +478,14 @@ fn close_window_and_quit_show_their_configured_shortcuts() {
 }
 
 /// Built-in entries with no `Action` yet, so no shortcut to show.
-const NO_ACTION: [&str; 3] = ["Close Other Tabs", "Wrap", "Scroll"];
+const NO_ACTION: [&str; 6] = [
+    "Close Other Tabs",
+    "Wrap",
+    "Scroll",
+    "Keyboard Shortcuts",
+    "User Guides",
+    "About Jetty",
+];
 
 #[test]
 fn every_entry_with_an_action_shows_its_shortcut() {

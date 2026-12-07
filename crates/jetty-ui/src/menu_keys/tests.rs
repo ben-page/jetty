@@ -214,14 +214,16 @@ fn arrows_and_enter_navigate() {
     press(&mut n, Key::ArrowRight);
     assert_eq!(n.mode, opened(&[4]));
     press(&mut n, Key::ArrowRight);
+    assert_eq!(n.mode, opened(&[5]));
+    press(&mut n, Key::ArrowRight);
     assert_eq!(n.mode, opened(&[0]));
     press(&mut n, Key::ArrowLeft);
-    assert_eq!(n.mode, opened(&[4]));
+    assert_eq!(n.mode, opened(&[5]));
 
     // In the bar, Left and Right move the highlight; Enter opens it.
     let mut n = nav(MenuBarMode::Bar);
     press(&mut n, Key::ArrowLeft);
-    assert_eq!(n.highlight, Some(4));
+    assert_eq!(n.highlight, Some(5));
     press(&mut n, Key::ArrowRight);
     assert_eq!(n.highlight, Some(0));
     press(&mut n, Key::ArrowRight);

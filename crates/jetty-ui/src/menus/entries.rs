@@ -188,6 +188,15 @@ pub(super) fn window_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
     ]
 }
 
+/// The shortcut list, the user guides, About.
+pub(super) fn help_entries() -> Vec<Entry> {
+    vec![
+        Entry::command("Keyboard Shortcuts", Command::ShowShortcuts),
+        Entry::command("User Guides", Command::OpenUserGuides),
+        Entry::command("About Jetty", Command::ShowAbout),
+    ]
+}
+
 /// The palette; the font size; the tab bar.
 pub(super) fn view_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
     let styles = [(TabStyle::Wrap, "Wrap"), (TabStyle::Scroll, "Scroll")]

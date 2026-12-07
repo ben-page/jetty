@@ -26,6 +26,8 @@ pub enum MenuId {
     Window,
     /// The palette, the font size and the tab bar.
     View,
+    /// Keyboard shortcuts, the user guides, About.
+    Help,
 }
 
 /// A menu in the bar: its title and the letter that opens it in menu mode.
@@ -40,7 +42,7 @@ pub struct TopMenu {
 }
 
 /// The bar, in order (D3): Terminal `t`, Tab `a`, Workspace `w`, Window
-/// `n`, View `v`. Help (`h`) joins when its items exist.
+/// `n`, View `v`, Help `h`.
 pub const TOP_MENUS: &[TopMenu] = &[
     TopMenu {
         id: MenuId::Terminal,
@@ -66,6 +68,11 @@ pub const TOP_MENUS: &[TopMenu] = &[
         id: MenuId::View,
         title: "View",
         letter: 'v',
+    },
+    TopMenu {
+        id: MenuId::Help,
+        title: "Help",
+        letter: 'h',
     },
 ];
 

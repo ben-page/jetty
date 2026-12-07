@@ -277,6 +277,7 @@ fn main() -> anyhow::Result<ExitCode> {
         client_state,
         client_state_store,
         open_window,
+        open_url: Arc::new(jetty_platform::open_url),
     };
     let mut native = native_options();
     if args.maximized {

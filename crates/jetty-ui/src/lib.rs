@@ -17,6 +17,7 @@
 
 pub mod app;
 pub mod conn;
+pub mod help;
 mod icon;
 pub mod input;
 pub mod input_router;

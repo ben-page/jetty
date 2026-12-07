@@ -7,7 +7,7 @@ use egui::{Id, Key, Modal};
 use jetty_config::Action;
 use jetty_protocol::{ClientMsg, MAX_TITLE, SessionId, SessionView};
 
-use super::{ClientApp, Confirmed, Dialog};
+use super::{ClientApp, Confirmed, Dialog, help};
 use crate::menus::session_label;
 use crate::palette::{self, PaletteOutcome, PaletteTarget};
 
@@ -81,6 +81,8 @@ impl ClientApp {
                 });
             }
             Dialog::Palette(_) => {}
+            Dialog::Shortcuts(rows) => close = help::show_shortcuts(ui, rows),
+            Dialog::About => close = help::show_about(ui),
             Dialog::Rerun {
                 session,
                 command,

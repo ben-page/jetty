@@ -27,6 +27,7 @@
 
 mod commands;
 mod dialogs;
+mod help;
 mod keys;
 mod menu_mode;
 mod persist;
@@ -100,6 +101,10 @@ pub struct WindowLaunch {
 /// process itself.
 pub type OpenWindow = Arc<dyn Fn(WindowLaunch) -> io::Result<()> + Send + Sync>;
 
+/// Opens a web address in the desktop's browser; the UI spawns no process
+/// itself. The composition root accepts only `https://`.
+pub type OpenUrl = Arc<dyn Fn(&str) -> io::Result<()> + Send + Sync>;
+
 /// Saves a screenshot (debug option `--screenshot`).
 pub struct Screenshot {
     /// How long after start to take it.
@@ -138,6 +143,8 @@ pub struct AppOptions {
     /// Opens a window as a new client process (when the server asks, for
     /// Move Tab to New Window or a tab dropped outside every window).
     pub open_window: OpenWindow,
+    /// Opens the user guides in the browser (Help › User Guides).
+    pub open_url: OpenUrl,
 }
 
 /// Window options the app relies on: the wgpu renderer, the app id and icon
@@ -216,6 +223,10 @@ enum Dialog {
     },
     /// The command palette.
     Palette(Palette),
+    /// The keyboard shortcuts, as (what, keys) rows built when it opened.
+    Shortcuts(Vec<(String, String)>),
+    /// Version and license.
+    About,
     /// Asks before reopening a session and running its last command again.
     Rerun {
         /// The session to reopen.
@@ -345,6 +356,7 @@ pub struct ClientApp {
     ctx: egui::Context,
     start_server: StartServer,
     open_window: OpenWindow,
+    open_url: OpenUrl,
     link: Link,
 
     settings: Settings,
@@ -463,6 +475,7 @@ impl ClientApp {
         Ok(Self {
             start_server: opts.start_server,
             open_window: opts.open_window,
+            open_url: opts.open_url,
             link,
             tab_style: s.tabs.style,
             font_px: s.font.size_px,
