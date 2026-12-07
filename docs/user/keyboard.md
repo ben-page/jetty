@@ -49,7 +49,8 @@ The menus are by noun.
   Tab to New Window, Go to Tab, Reopen Last Closed, Recently Closed.
 - **Workspace**: Scratch Terminal, Promote Scratch to Tab.
 - **Window**: New Window, Close Window, Quit and End Everything.
-- **View**: Command Palette, Font Bigger, Font Smaller, Font Reset, Save Font Size as Default, Tab Style, Tab Position.
+- **View**: Command Palette, Activity panel, Font Bigger, Font Smaller, Font Reset, Save Font Size as Default, Tab
+  Style, Tab Position.
 - **Help**: Keyboard Shortcuts (a dialog listing the shortcuts), User Guides (opens these guides), About Jetty.
 
 Font Bigger and Font Smaller change the size in this window only. Save Font Size as Default writes it to
@@ -85,6 +86,7 @@ Every shortcut can be remapped with `[keys]` in `config.toml`; see below.
 | `go_to_last_tab` | Ctrl+Alt+9 |
 | `move_tab_left` | Ctrl+Shift+Left |
 | `move_tab_right` | Ctrl+Shift+Right |
+| `toggle_activity_panel` | Ctrl+Shift+Y |
 
 A profile can have its own shortcut (`shortcut` in `[[profiles]]`, see [settings](settings.md)). None of the built-in
 profiles has one.

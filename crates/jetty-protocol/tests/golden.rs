@@ -133,6 +133,10 @@ fn client_messages_are_pinned() {
         },
         "03 00 00 00 22 05 02",
     );
+}
+
+#[test]
+fn agent_client_messages_are_pinned() {
     // Appended in PROTO_VERSION 8: MarkSeen is ClientMsg variant 35 (0x23),
     // Consent variant 37 (0x25).
     assert_bytes(
@@ -323,6 +327,10 @@ fn server_messages_are_pinned() {
         },
         "0c 00 00 00 0c 05 07 2f 72 2f 2e 67 69 74 01 72",
     );
+}
+
+#[test]
+fn agent_server_messages_are_pinned() {
     // Appended in PROTO_VERSION 8: TabView gains `status` (NeedsYou is
     // StatusView variant 6); the workspace ends with empty `terminals` and no
     // `repo`.

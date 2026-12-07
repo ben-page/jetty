@@ -93,6 +93,26 @@ See [keyboard](keyboard.md).
 
 See [shell integration](shell-integration.md).
 
+## `[status]`
+
+| Setting | Default | Range |
+|---|---|---|
+| `long_running_secs` | `10` | 1 to 86,400; a foreground command running this long counts as Working |
+| `quiet_after_secs` | `30` | 1 to 86,400; silence this long after busy output is Gone quiet |
+| `busy_min_secs` | `2` | 1 to 86,400; output must have flowed this long before silence counts |
+
+The server reads `[status]` once at start; a change needs a server restart.
+
+## `[activity_panel]`
+
+| Setting | Default | Range |
+|---|---|---|
+| `side` | `"right"` | `left` or `right` of the terminal |
+| `width_px` | `360.0` | 160.0 to 1200.0 |
+| `open_for_agents` | `true` | `true` or `false`; the panel opens by itself for a detected agent, at its first command |
+
+View > Activity panel (Ctrl+Shift+Y), or the tab and pane menus, show or hide one terminal's panel in this window.
+
 ## `[keys]`
 
 Maps an action name to a chord, such as `new_tab = "ctrl+shift+t"`. Defaults, actions and chord syntax are in
