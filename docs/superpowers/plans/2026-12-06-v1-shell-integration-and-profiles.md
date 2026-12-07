@@ -59,7 +59,7 @@ Smaller calls this plan makes itself (each is cheap to change): splits use the d
 - **Environment names (exact):** `JETTY_SHELL_INTEGRATION_NONCE` (32 lowercase hex chars, set for every shell launch; scripts copy it to a shell variable and unexport it), `JETTY_SHELL_INTEGRATION_DIR` (the installed script directory, set for every shell launch when installed), `JETTY_BASH_INJECT=1`, `JETTY_BASH_LOGIN=1`, `JETTY_ZSH_ZDOTDIR`, `JETTY_FISH_XDG_DATA_DIR`, `JETTY_FISH_XDG_DATA_DIRS_UNSET=1`. Profile `env` is applied **before** these and `TERM`/`COLORTERM`, so a profile can't override them.
 - **Marks (exact wire forms our scripts emit; ST = `ESC \`):** `OSC 133;A;jetty=<nonce> ST` at each prompt; `OSC 633;E;<escaped command>;<nonce> ST` then `OSC 133;C;jetty=<nonce> ST` before a command runs; `OSC 133;D;<exit>;jetty=<nonce> ST` after it; `OSC 7;file://<host><percent-encoded path> ST` at each prompt. Escaping in `E`: `\` → `\\`, `;` → `\x3b`, every byte < 0x20 and 0x7f → `\xHH` (lowercase hex). The parser also accepts VS Code's `633;A|B|C|D` as aliases of `133;…`, and kitty's `133;C;cmdline_url=<percent-encoded>` (untrusted text).
 - **Limits:** `jetty_core::MAX_COMMAND_LEN = 16 * 1024` bytes of command text (longer is dropped, never truncated). The OSC buffer is `4 * MAX_COMMAND_LEN + 1024` bytes. Re-run waits at most `ServerConfig::rerun_prompt_timeout` (default 5 s) for the first prompt. A launched command (not a shell) that exits non-zero within 2 s gets a `Notice`.
-- **Settings (exact TOML):** `default_profile = "<name>"` (optional; default: the first profile), `[shell_integration] enabled = true`, `[[profiles]]` with `name` (required, unique, 1–64 chars), `command` (array, optional: absent = the user's shell), `cwd` (`"current"` default, or `"~"`, `"~/…"`, or an absolute path), `env` (table of strings), `icon` (≤ 4 chars), `shortcut` (chord), `agent` (opaque id, `[a-z0-9_-]{1,64}`). Built-ins: `Shell` (icon `>_`) and `Claude Code here` (`command = ["claude"]`, `cwd = "current"`, `agent = "claude-code"`, icon `✳`; Task 8 checks the glyph renders in the chrome font and falls back to `*` if not). The agent plan must register its Claude Code adapter under the id `claude-code`.
+- **Settings (exact TOML):** `default_profile = "<name>"` (optional; default: the first profile), `[shell_integration] enabled = true`, `[[profiles]]` with `name` (required, unique, 1–64 chars), `command` (array, optional: absent = the user's shell), `cwd` (`"current"` default, or `"~"`, `"~/…"`, or an absolute path), `env` (table of strings), `icon` (≤ 4 chars), `shortcut` (chord), `agent` (opaque id, `[a-z0-9_-]{1,64}`). Built-ins: `Shell` (icon `>_`) and `Claude Code here` (`command = ["claude"]`, `cwd = "current"`, `agent = "claude-code"`, icon `*`: the chrome font has no `✳`, see Results). The agent plan must register its Claude Code adapter under the id `claude-code`.
 - **Wire evolution (ADR-0012):** every wire change in this plan lands in Task 5 under **one** `PROTO_VERSION` bump: main's value + 1 at landing (5 expected if the fixes plan lands first; main is 3, and the fixes plan takes 4). Append only: `ClientMsg::Launch` goes after the last existing variant, `launch` after `to` in `Attach` (D8), `rerun` after `session` in `ReopenClosed`, `last_command` after `cwd` in `SessionView`. Variant numbers in this plan are expected-at-landing: `Launch` = 29 (0x1d), after main's `PromoteScratch` (27) and the fixes plan's `SelectTextAbs` (28); 28 (0x1c) if this plan lands first. Re-derive them from the enum as it stands at landing: count `ClientMsg`'s variants from 0, then update the golden bytes and the last-variant pins in `golden.rs` (`client_messages_are_pinned`, `server_messages_are_pinned`).
 - **Persist format:** `recently-closed.json` stays version 1. `last_command` is an optional field (`#[serde(default, skip_serializing_if = "Option::is_none")]`), so old files load and old builds ignore it.
 - **Hot path (standards §1.4):** the OSC scanner keeps its `memchr` skip to `ESC ]`; new parsing runs only when an OSC ends. No new channel sends per PTY read: marks ride the existing per-batch `TerminalSink::events`.
@@ -122,7 +122,7 @@ Transition rules (the tests pin them; this is the table to implement):
 - **`CommandEnd { exit }`:** ignored unless `Running`. Otherwise move the run to `last`, phase becomes `Finished`, and emit `Finished`.
 - **`PromptEnd`:** ignored.
 
-- [ ] **Step 1: Write the failing tests** (in-module). With `n = || Some("n".to_owned())` and a helper `mark(kind, nonce)`:
+- [x] **Step 1: Write the failing tests** (in-module). With `n = || Some("n".to_owned())` and a helper `mark(kind, nonce)`:
   - `prompt_then_command_then_exit_produces_events`: armed `"n"`. `A@1` gives `[Prompt{at_ms:1}]`. `CommandLine("cargo test")@1` gives `[]`. `C@2` gives `[Started(CommandRun{text:Some("cargo test"), trusted:true, started_ms:2})]`. `D(Some(101))@5` gives `[Finished{text:Some("cargo test"), trusted:true, exit:Some(101), started_ms:2, ended_ms:5}]`. `A@6` gives `[Prompt{at_ms:6}]`. After that, `phase() == Prompt` and `last().unwrap().exit == Some(101)`.
   - `repeated_prompt_marks_are_one_prompt`: `A, A` gives one `Prompt`.
   - `prompt_while_running_finishes_with_unknown_exit`: `A, C, A` gives `Finished{exit:None,..}` then `Prompt`, in that order.
@@ -140,10 +140,10 @@ Transition rules (the tests pin them; this is the table to implement):
     assert_eq!(rerun_input("a\nb", false), b"a\rb\r");
     assert_eq!(rerun_input("echo\u{7}hi", false), b"echohi\r");
     ```
-- [ ] **Step 2: Run them and see them fail.** Run `cargo test -p jetty-core command::`. Expected: compile errors (the module doesn't exist).
-- [ ] **Step 3: Implement `crates/jetty-core/src/command.rs`** to the table above. `rerun_input` drops every `char::is_control` except `\n` and `\t`. In bracketed mode it wraps the result in `ESC[200~`…`ESC[201~` and keeps `\n`. Otherwise it maps `\n` to `\r`. Both end with `\r`.
-- [ ] **Step 4: Run them and see them pass.** Run `cargo test -p jetty-core`. Name the counts (Passed: N, Failed: 0).
-- [ ] **Step 5: Commit** `feat(jetty-core): command tracker for shell integration marks`, staging the two files by path.
+- [x] **Step 2: Run them and see them fail.** Run `cargo test -p jetty-core command::`. Expected: compile errors (the module doesn't exist).
+- [x] **Step 3: Implement `crates/jetty-core/src/command.rs`** to the table above. `rerun_input` drops every `char::is_control` except `\n` and `\t`. In bracketed mode it wraps the result in `ESC[200~`…`ESC[201~` and keeps `\n`. Otherwise it maps `\n` to `\r`. Both end with `\r`.
+- [x] **Step 4: Run them and see them pass.** Run `cargo test -p jetty-core`. Name the counts (Passed: N, Failed: 0).
+- [x] **Step 5: Commit** `feat(jetty-core): command tracker for shell integration marks`, staging the two files by path.
 
 ### Task 2: Model: launches, command state, last command in session records
 
@@ -165,7 +165,7 @@ Transition rules (the tests pin them; this is the table to implement):
   - `Model::arm_shell_integration(&mut self, t: TerminalId, nonce: String)` and `Model::shell_mark(&mut self, t: TerminalId, mark: ShellMark, now_ms: u64, out: &mut Vec<CommandEvent>)`. Unknown terminals are ignored by both.
   - `SessionRecord { …, pub last_command: Option<String> }`, filled from `info.command.rerunnable()` (D3) in `record_closed`, the one helper behind `end_one`, `retire_if_empty` (a retired workspace's scratch terminal) and `quit_all`.
 
-- [ ] **Step 1: Write the failing tests** (in `lifecycle.rs`'s test module; `attach_window` + `active_terminal`-style setup exists in `reopen_closed_spawns_in_cwd_and_removes_record`). Feed marks through `shell_mark` with nonce `"n"` after `arm_shell_integration(t, "n")`:
+- [x] **Step 1: Write the failing tests** (in `lifecycle.rs`'s test module; `attach_window` + `active_terminal`-style setup exists in `reopen_closed_spawns_in_cwd_and_removes_record`). Feed marks through `shell_mark` with nonce `"n"` after `arm_shell_integration(t, "n")`:
   - `closing_a_running_trusted_command_records_it`: `A, CommandLine("tail -f log"), C`, then `close_terminal`. Assert `recently_closed()[0].last_command == Some("tail -f log")`.
   - `closing_an_idle_shell_records_no_command`: `A, CommandLine("ls"), C, D(Some(0)), A`, then close. Assert `last_command == None`.
   - `quit_all_records_running_commands`: two terminals, one running `"npm run dev"`. After `quit_all`, exactly one record has `Some("npm run dev")`.
@@ -177,10 +177,10 @@ Transition rules (the tests pin them; this is the table to implement):
   - `retiring_a_workspace_records_its_scratch_command`: closing a workspace's last tab while its scratch runs `"npm run dev"` records that command.
   - `shell_mark_for_an_unknown_terminal_is_ignored`: no panic, and `out` is empty.
   - In `crates/jetty-persist/src/store.rs` tests: `last_command_round_trips_and_old_files_load`. Save a record with `last_command: Some("ssh host")` and load it back equal. Loading a hand-written version-1 file without the field gives `None`.
-- [ ] **Step 2: Run them and see them fail.** Run `cargo test -p jetty-core -p jetty-persist`. Expected: compile errors on the new names.
-- [ ] **Step 3: Implement** the Interfaces block. Update the existing tests that build or pattern-match `Effect::SpawnTerminal { id, cwd }` (`lifecycle.rs`, `lifecycle/scratch.rs`, `lifecycle/windows.rs`) to use `..` or `launch: Launch::default()`.
-- [ ] **Step 4: Run** `cargo test --workspace` (the server must still build and pass). Name the counts.
-- [ ] **Step 5: Commit** `feat(jetty-core): launches, per-terminal command state, last command in session records`, staging each file by path.
+- [x] **Step 2: Run them and see them fail.** Run `cargo test -p jetty-core -p jetty-persist`. Expected: compile errors on the new names.
+- [x] **Step 3: Implement** the Interfaces block. Update the existing tests that build or pattern-match `Effect::SpawnTerminal { id, cwd }` (`lifecycle.rs`, `lifecycle/scratch.rs`, `lifecycle/windows.rs`) to use `..` or `launch: Launch::default()`.
+- [x] **Step 4: Run** `cargo test --workspace` (the server must still build and pass). Name the counts.
+- [x] **Step 5: Commit** `feat(jetty-core): launches, per-terminal command state, last command in session records`, staging each file by path.
 
 ### Task 3: OSC 133/633 parsing in `jetty-term`
 
@@ -196,7 +196,7 @@ Parsing rules: split the payload on `;`.
 - `633;E;<escaped>[;<nonce>]` unescapes `\\` and `\xHH`. Any other backslash sequence, invalid UTF-8, or more than `MAX_COMMAND_LEN` bytes after unescaping drops the mark.
 - Other kinds (`133;P`, `133;L`, `633;P`, …) are ignored.
 
-- [ ] **Step 1: Write the failing tests** (in `src/tests.rs`, using its `term()` and `feed()` helpers; the OSC 7 tests show the pattern):
+- [x] **Step 1: Write the failing tests** (in `src/tests.rs`, using its `term()` and `feed()` helpers; the OSC 7 tests show the pattern):
   - `osc133_marks_and_exit_codes`: feeding `"\x1b]133;A;jetty=n\x07\x1b]133;C;jetty=n\x1b\\\x1b]133;D;2;jetty=n\x07"` gives exactly `[Shell(PromptStart,n), Shell(CommandStart,n), Shell(CommandEnd{exit:Some(2)},n)]`.
   - `osc133_d_without_exit_and_unknown_kinds`: `"\x1b]133;D\x07"` gives `CommandEnd{exit:None}` with nonce `None`. `133;P;k=i`, `133;L` and `133;Z` give no `Shell` event.
   - `osc633_e_unescapes_and_carries_nonce`: payload `633;E;echo a\x3bb \\ c\x0a;n` (backslashes literal in the bytes) gives `CommandLine("echo a;b \\ c\n")` (one real backslash, one newline) with nonce `Some("n")`.
@@ -205,10 +205,10 @@ Parsing rules: split the payload on `;`.
   - `osc633_e_split_across_feeds`: for every split point of the full `ESC ] 633;E;… ST` bytes, two `feed` calls give the same single event.
   - `long_command_line_up_to_cap_is_kept_and_over_cap_dropped`: `E` with `MAX_COMMAND_LEN` escaped `\x41` bytes (4× expansion) gives one event. `MAX_COMMAND_LEN + 1` gives none. A `133;A` fed right after either still parses.
   - `vscode_633_marks_alias_133`: `633;A` gives `PromptStart` and `633;D;0` gives `CommandEnd{exit:Some(0)}`.
-- [ ] **Step 2: Run them and see them fail.** Run `cargo test -p jetty-term`.
-- [ ] **Step 3: Implement** the rules in `osc.rs` and map `OscEvent` to `TermEvent` in `TermState::feed`. Update `TermEvent`'s rustdoc and the `TerminalSink::events` doc in `crates/jetty-pty/src/spawn.rs` ("title, working-directory, shell-mark or bell events").
-- [ ] **Step 4: Run** `cargo test --workspace`. Name the counts, and confirm the existing `osc7_*` tests are among the passes.
-- [ ] **Step 5: Commit** `feat(jetty-term): parse OSC 133/633 shell marks`.
+- [x] **Step 2: Run them and see them fail.** Run `cargo test -p jetty-term`.
+- [x] **Step 3: Implement** the rules in `osc.rs` and map `OscEvent` to `TermEvent` in `TermState::feed`. Update `TermEvent`'s rustdoc and the `TerminalSink::events` doc in `crates/jetty-pty/src/spawn.rs` ("title, working-directory, shell-mark or bell events").
+- [x] **Step 4: Run** `cargo test --workspace`. Name the counts, and confirm the existing `osc7_*` tests are among the passes.
+- [x] **Step 5: Commit** `feat(jetty-term): parse OSC 133/633 shell marks`.
 
 ### Task 4: Profiles and the shell integration setting in `jetty-config`
 
@@ -225,17 +225,17 @@ Parsing rules: split the payload on `;`.
   - `fn profile_bindings(profiles: &[Profile]) -> Result<Vec<(Chord, usize)>, ConfigError>` (the index into `profiles`).
   - `Settings` gains `pub profiles: Vec<Profile>` (default `default_profiles()`; a file list replaces it, D6), `pub default_profile: Option<String>`, `pub shell_integration: ShellIntegrationSettings`, and `pub fn default_profile_index(&self) -> usize`.
 
-- [ ] **Step 1: Write the failing tests** (in `profiles.rs` and `settings.rs`, using `settings.rs`'s `write()` helper):
+- [x] **Step 1: Write the failing tests** (in `profiles.rs` and `settings.rs`, using `settings.rs`'s `write()` helper):
   - `defaults_have_shell_and_claude_code_here`: names are `["Shell", "Claude Code here"]`. Shell has `command == None` and `cwd == Current`. Claude has `command == Some(vec!["claude"])` and `agent == Some("claude-code")`. `default_profile_index() == 0` and `shell_integration.enabled`.
   - `user_profiles_replace_the_defaults`: a file with one `[[profiles]]` (`name="Logs"`, `command=["tail","-f","/var/log/x"]`, `cwd="~/logs"`, `env={A="1"}`, `shortcut="ctrl+shift+l"`) loads exactly that profile, with `cwd == Fixed("~/logs")`.
   - `profile_validation_rejects` (each rejected by `load`): duplicate names; `name = ""`; `command = []`; `cwd = "relative/dir"`; env key `"A=B"`; env key `""`; `shortcut = "ctrl+l"`; `shortcut = "ctrl+shift+t"` (the `new_tab` chord); two profiles with the same shortcut; `default_profile = "Nope"`; `agent = "Bad Id!"`; `profiles = []`; an unknown key inside a profile.
   - `profile_bindings_resolve_chords_to_indexes`: a shortcut on the second profile gives `vec![(parse_chord("ctrl+shift+l")?, 1)]`.
   - `shortcut_clash_follows_overridden_actions`: with `[keys] new_tab = "ctrl+shift+y"`, a profile on `ctrl+shift+t` loads, and a profile on `ctrl+shift+y` fails with a message naming `new_tab`.
   - `shell_integration_can_be_turned_off`: `[shell_integration]\nenabled = false` loads with `enabled == false`.
-- [ ] **Step 2: Run them and see them fail.** Run `cargo test -p jetty-config`.
-- [ ] **Step 3: Implement.** Validation lives in `Settings::validate` and calls `profiles::validate(&self.profiles, &bindings, self.default_profile.as_deref())`.
-- [ ] **Step 4: Run** `cargo test -p jetty-config`, then `cargo test --workspace`. Name the counts.
-- [ ] **Step 5: Commit** `feat(jetty-config): profiles and the shell_integration setting`.
+- [x] **Step 2: Run them and see them fail.** Run `cargo test -p jetty-config`.
+- [x] **Step 3: Implement.** Validation lives in `Settings::validate` and calls `profiles::validate(&self.profiles, &bindings, self.default_profile.as_deref())`.
+- [x] **Step 4: Run** `cargo test -p jetty-config`, then `cargo test --workspace`. Name the counts.
+- [x] **Step 5: Commit** `feat(jetty-config): profiles and the shell_integration setting`.
 
 ### Task 5: Wire changes (one `PROTO_VERSION` bump)
 
@@ -255,15 +255,15 @@ Parsing rules: split the payload on `;`.
   - Caps: `pub const MAX_ARGS: usize = 256`, `pub const MAX_ARG: usize = 4096` (bytes; applies to each command arg, env key and value, and `LaunchCwd::Path`), `pub const MAX_ENV: usize = 256`, `pub const MAX_AGENT_ID: usize = 64`, `pub const MAX_COMMAND: usize = jetty_core::MAX_COMMAND_LEN`. The profile name is ≤ `MAX_TITLE` chars. Any NUL is rejected, and so are empty env keys or keys containing `=`. The same checks apply to `Attach.launch` (one shared `check_launch_spec`). `validate_server_msg` caps each `ClosedSessions` entry's `last_command` at `MAX_COMMAND`.
   - `PROTO_VERSION` = main's + 1 at landing (5 expected; see Wire evolution). Its doc list gains "N: `ClientMsg::Launch`, `Attach.launch`, `ReopenClosed.rerun`, `SessionView.last_command`."
 
-- [ ] **Step 1: Write the failing tests.** Byte strings below assume `PROTO_VERSION` 5 and `Launch` = variant 29; re-derive both at landing (Wire evolution).
+- [x] **Step 1: Write the failing tests.** Byte strings below assume `PROTO_VERSION` 5 and `Launch` = variant 29; re-derive both at landing (Wire evolution).
   - In `golden.rs`: rename `proto_version_is_<N-1>` to `proto_version_is_<N>`, and update the `Hello` bytes' version byte (`05`). Add `launch_and_reopen_are_pinned`. `ClientMsg::ReopenClosed { session: SessionId(8), rerun: true }` gives `"03 00 00 00 12 08 01"` (variant 18). A `ClientMsg::Launch` with an empty profile, empty command, `LaunchCwd::Default`, no env, `shell_integration: true`, no agent and `LaunchPlace::NewTab` gives `"08 00 00 00 1d 00 00 00 00 01 00 00"`. Move the last-variant pin in `client_messages_are_pinned` from `PromoteScratch` to `Launch`. The existing `Attach` pins (variant 22) gain a trailing `00` for `launch: None` (e.g. `"04 00 00 00 16 01 07 00"`); add one with `launch: Some(<the empty spec above>)`.
   - In `messages.rs`: add a `Launch` with every field set, a `Split` place, and an `Attach` with `launch: Some(..)`, to `client_msgs()`, so the existing round-trip test covers them.
   - In `caps.rs`: `launch_caps_reject_hostile_specs`. Each of these is rejected by `validate_client_msg`: 257 args; one arg of 4097 bytes; an arg containing `\0`; env key `"A=B"`; env key `""`; 257 env pairs; a profile of 257 chars; an agent of 65 bytes; `LaunchCwd::Path` containing `\0`. A spec at every limit is accepted. The same hostile spec inside `Attach.launch` is rejected too. Also `closed_session_command_is_capped` for `validate_server_msg`.
   - In `external_construction.rs`: build a `LaunchSpec` from outside the crate (`Default` plus field assignment), as `jetty-ui` will.
-- [ ] **Step 2: Run them and see them fail.** Run `cargo test -p jetty-protocol`.
-- [ ] **Step 3: Implement**, plus the mechanical server and ui edits listed under Files.
-- [ ] **Step 4: Run** `cargo test --workspace`. Name the counts.
-- [ ] **Step 5: Commit** `feat(jetty-protocol): Launch, launch on Attach, re-run on reopen and last command (protocol N)`, with N the number taken.
+- [x] **Step 2: Run them and see them fail.** Run `cargo test -p jetty-protocol`.
+- [x] **Step 3: Implement**, plus the mechanical server and ui edits listed under Files.
+- [x] **Step 4: Run** `cargo test --workspace`. Name the counts.
+- [x] **Step 5: Commit** `feat(jetty-protocol): Launch, launch on Attach, re-run on reopen and last command (protocol N)`, with N the number taken.
 
 ### Task 6: Shell integration scripts and injection (`jetty-pty`, `jetty-platform`)
 
@@ -291,7 +291,7 @@ Script requirements (the tests below check them; write the scripts against these
 - **fish:** always (even when not interactive) remove `JETTY_FISH_XDG_DATA_DIR` from `XDG_DATA_DIRS`, erasing the variable if `JETTY_FISH_XDG_DATA_DIRS_UNSET`. Then, if interactive, hook `fish_prompt`, `fish_preexec` (text is `$argv[1]`), `fish_postexec` (`$status`) and `--on-variable PWD`. Fish ≥ 4 emits its own un-nonced 133 marks and possibly OSC 7. The script still emits all of its own (the core ignores un-nonced marks once authenticated).
 - **Manual snippet:** each script's header has a comment with the one line that loads it from the user's rc file: `source "$JETTY_SHELL_INTEGRATION_DIR/<path>"` guarded by `[ -n "$JETTY_SHELL_INTEGRATION_DIR" ]` (fish: `set -q JETTY_SHELL_INTEGRATION_DIR; and source …`).
 
-- [ ] **Step 1: Write the failing unit tests** (in `integration.rs`, with a fake `base_env`):
+- [x] **Step 1: Write the failing unit tests** (in `integration.rs`, with a fake `base_env`):
   - `detect_shell_kinds`: `/usr/bin/bash` → Bash, `-zsh` → Zsh, `fish` → Fish; `bash5`, `/bin/sh`, `nu` → `None`.
   - `prepare_injects_bash_rcfile`: shell `["/bin/bash"]` becomes `["/bin/bash","--rcfile","<dir>/bash/jetty.bash"]`; env has `JETTY_BASH_INJECT=1`, the nonce and the dir.
   - `prepare_maps_bash_login_flag`: `["/bin/bash","-l"]` becomes the same argv plus `JETTY_BASH_LOGIN=1`.
@@ -303,7 +303,7 @@ Script requirements (the tests below check them; write the scripts against these
   - `install_writes_every_script_privately`: every script exists; the top dir is mode 0700; reinstalling over a modified file restores it.
   - `wrap_in_shell_passes_args_positionally`: `(["/usr/bin/fish"], ["claude","--x y"])` gives `["/usr/bin/fish","-l","-c","exec $argv","claude","--x y"]`; bash gives `["/bin/bash","-l","-c","exec \"$@\"","jetty","claude","--x y"]`; `["nu"]` gives the command unchanged.
   - In `jetty-platform`: `random_nonce_is_32_hex_and_varies` (two calls differ, both match `^[0-9a-f]{32}$`).
-- [ ] **Step 2: Write the failing real-shell tests** in `tests/shell_integration.rs`. Each test has a temporary `HOME` and `XDG_CONFIG_HOME`, has `ZDOTDIR` and `XDG_DATA_DIRS` removed from the spec env, installs into a tempdir, calls `prepare_shell`, starts with `start_spec`, and collects `TermEvent::Shell` from `TestSink`. A missing `bash`, `zsh` or `fish` fails the test with a message naming it (they are required dev tools).
+- [x] **Step 2: Write the failing real-shell tests** in `tests/shell_integration.rs`. Each test has a temporary `HOME` and `XDG_CONFIG_HOME`, has `ZDOTDIR` and `XDG_DATA_DIRS` removed from the spec env, installs into a tempdir, calls `prepare_shell`, starts with `start_spec`, and collects `TermEvent::Shell` from `TestSink`. A missing `bash`, `zsh` or `fish` fails the test with a message naming it (they are required dev tools).
   - `bash_reports_commands_exit_codes_and_cwd`: type `cd "<tmp>/a b/é%;"` then `false`. The events include `CommandLine("false")` with the nonce, `CommandStart`, `CommandEnd{exit:Some(1)}`, `PromptStart`, and `TermEvent::Cwd` equal to that path.
   - `bash_keeps_user_prompt_command_and_status`: `.bashrc` sets `PROMPT_COMMAND='echo PC-RAN'`, `PS1='[$?]\$ '` and `alias jj='echo RC-OK'`. After `jj` then `false`, the screen shows `RC-OK`, `PC-RAN` and `[1]$`.
   - `bash_ignorespace_never_reports_the_previous_command`: `HISTCONTROL=ignorespace`. Run `echo a`, then ` echo b`. The second command's `CommandLine` is never `"echo a"`.
@@ -311,10 +311,10 @@ Script requirements (the tests below check them; write the scripts against these
   - `zsh_reports_commands_and_restores_zdotdir`: `.zshrc` defines an alias that works. `print -r -- ${ZDOTDIR-unset}` prints `unset`, and `false` gives `CommandEnd{exit:Some(1)}` with the nonce.
   - `fish_reports_commands_and_restores_xdg_data_dirs`: `set -q XDG_DATA_DIRS; echo $status` prints `1`; `false` gives an authentic `CommandLine("false")` and `CommandEnd{exit:Some(1)}`.
   - `integration_off_leaves_bash_untouched`: with `inject = false`, bash starts, the alias from `.bashrc` works, and no `Shell` event carries the nonce.
-- [ ] **Step 3: Run both sets and see them fail.** Run `cargo test -p jetty-pty -p jetty-platform`.
-- [ ] **Step 4: Implement** `integration.rs`, `random.rs` and the scripts.
-- [ ] **Step 5: Run** `cargo test -p jetty-pty -p jetty-platform` three times in a row (shell startup timing; a failure that comes and goes gets an issue, per the landing rules). Name the counts.
-- [ ] **Step 6: Commit** `feat(jetty-pty): shell integration scripts for bash, zsh and fish, auto-injected`, and in the commit body justify the rustix feature (or the `/dev/urandom` choice).
+- [x] **Step 3: Run both sets and see them fail.** Run `cargo test -p jetty-pty -p jetty-platform`.
+- [x] **Step 4: Implement** `integration.rs`, `random.rs` and the scripts.
+- [x] **Step 5: Run** `cargo test -p jetty-pty -p jetty-platform` three times in a row (shell startup timing; a failure that comes and goes gets an issue, per the landing rules). Name the counts.
+- [x] **Step 6: Commit** `feat(jetty-pty): shell integration scripts for bash, zsh and fish, auto-injected`, and in the commit body justify the rustix feature (or the `/dev/urandom` choice).
 
 ### Task 7: Server wiring: launches, injection, marks, re-run
 
@@ -341,7 +341,7 @@ Behaviour:
 - **`Effect::TypeAtFirstPrompt`** → `pending_input`. On `Prompt`, write `rerun_input(text, modes().bracketed_paste)` with `TerminalIo::write`. The router wakes at the earliest deadline (`next_wake`), drops expired entries and sends `Notice { text: "Did not re-run `<cmd>`: the shell showed no prompt within 5 s (is shell integration off?)" }` to the client whose workspace holds the terminal. Entries for ended terminals are removed.
 - **`TermExited(t, code)`:** if `t` is in `started`, less than 2 s ago, with `code != Some(0)`, send to the client whose workspace holds `t` (each window is its own client process, ADR-0014) `Notice { text: "`<command>` (profile <name>) exited with status <code> right after starting. Check its command in config.toml." }`.
 
-- [ ] **Step 1: Write the failing tests** in `tests/shell_integration.rs`. Every test that starts `bash` keeps the owner's dotfiles out with `common::HomeSpawner { home: <tempdir> }`. It's a `TerminalSpawner` that pushes `HOME=<tempdir>` onto `spec.env` and delegates to `PtySpawner`, the same wrapping pattern as `RejectingSpawner` in `tests/shell.rs`. Don't call `std::env::set_var`: it's `unsafe` in edition 2024, and tests run in parallel. Use the default `/bin/sh` config unless stated; `/bin/sh` gets the nonce env too, so `printf` can emit authentic marks: `printf '\033]133;C;jetty=%s\033\\' "$JETTY_SHELL_INTEGRATION_NONCE"`. Base them on `lifecycle.rs::reopen_closed_starts_in_cwd` for the attach, close and `closed` plumbing.
+- [x] **Step 1: Write the failing tests** in `tests/shell_integration.rs`. Every test that starts `bash` keeps the owner's dotfiles out with `common::HomeSpawner { home: <tempdir> }`. It's a `TerminalSpawner` that pushes `HOME=<tempdir>` onto `spec.env` and delegates to `PtySpawner`, the same wrapping pattern as `RejectingSpawner` in `tests/shell.rs`. Don't call `std::env::set_var`: it's `unsafe` in edition 2024, and tests run in parallel. Use the default `/bin/sh` config unless stated; `/bin/sh` gets the nonce env too, so `printf` can emit authentic marks: `printf '\033]133;C;jetty=%s\033\\' "$JETTY_SHELL_INTEGRATION_NONCE"`. Base them on `lifecycle.rs::reopen_closed_starts_in_cwd` for the attach, close and `closed` plumbing.
   - `marks_from_the_shell_are_recorded_at_close`: emit `A`, `E "sleep 30"`, `C`, then `CloseTerminal`. The `ClosedSessions` entry has `last_command == Some("sleep 30")`.
   - `marks_without_the_nonce_are_not_rerunnable`: the same with `jetty=wrong`, giving `last_command == None`.
   - `reopen_with_rerun_types_the_command_after_the_first_prompt`: config `shell = ["bash"]`, `integration_dir` installed into a tempdir, `spawner: HomeSpawner`. Run `echo RERUN-$((40+2)); sleep 30`, close, then `ReopenClosed { rerun: true }`. The new terminal's screen shows `RERUN-42`.
@@ -354,10 +354,10 @@ Behaviour:
   - `new_window_attach_starts_the_launched_profile` (D8): a second client attaches with `AttachTo::NewWorkspace { cwd_from: None }` and `launch: Some(<sh -c 'echo NW=$PROF; sleep 30' with PROF=yes>)`. Its first tab shows `NW=yes`. The same attach with `launch: None` starts the shell.
   - `scratch_terminal_gets_the_nonce_and_records_its_command` (D9): `ToggleScratch`, then `printf` marks for `"sleep 30"` in the scratch terminal, then `CloseTerminal` on it. The `ClosedSessions` entry has `last_command == Some("sleep 30")`.
   - In `view.rs`: `session_views_carry_the_last_command`.
-- [ ] **Step 2: Run them and see them fail.** Run `cargo test -p jetty-server --test shell_integration`.
-- [ ] **Step 3: Implement** the Behaviour list, the `apps/server` install, and the new fields in the drainbench and test harness configs (drainbench: `integration_dir: None`, `shell_integration: false`).
-- [ ] **Step 4: Run** `cargo test --workspace` twice. Name the counts. Run `cargo run -p jetty-drainbench --release -- <100 MB file>` on this branch and at `git merge-base main HEAD`, interleaved, three runs each, and paste both medians into the commit body. A regression over 10% needs a justification there (standards §3).
-- [ ] **Step 5: Commit** `feat(jetty-server): profile launches, shell integration injection, command tracking and re-run`.
+- [x] **Step 2: Run them and see them fail.** Run `cargo test -p jetty-server --test shell_integration`.
+- [x] **Step 3: Implement** the Behaviour list, the `apps/server` install, and the new fields in the drainbench and test harness configs (drainbench: `integration_dir: None`, `shell_integration: false`).
+- [x] **Step 4: Run** `cargo test --workspace` twice. Name the counts. Run `cargo run -p jetty-drainbench --release -- <100 MB file>` on this branch and at `git merge-base main HEAD`, interleaved, three runs each, and paste both medians into the commit body. A regression over 10% needs a justification there (standards §3).
+- [x] **Step 5: Commit** `feat(jetty-server): profile launches, shell integration injection, command tracking and re-run`.
 
 ### Task 8: Client: profiles in the UI, re-run dialog
 
@@ -379,7 +379,7 @@ Behaviour:
   - The scratch terminal stays the shell (D9): `ToggleScratch` is unchanged.
   - `Command::ReopenClosed` goes through `reopen_request`. `Ask` opens `Dialog::Rerun`: the full command in a monospace, wrapped, scrollable label, and the buttons "Reopen and Run", "Just Reopen" and "Cancel" (Escape = Cancel).
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `profiles.rs`, `launch_spec_resolves_cwd_and_home`: `Current` with focused `Some(t)` → `FromTerminal(t)`; `Current` with `None` → `Default`; `Fixed("~/logs")` with home `/home/u` → `Path("/home/u/logs")`; `Fixed("~")` → `Path("/home/u")`; `Fixed("~/x")` with no home → `Default`; `Fixed("/srv")` → `Path("/srv")`; `command: None` → empty vec; the env map comes out as sorted pairs; the integration flag, agent and name pass through.
   - `profiles.rs`, `profile_source_lists_each_profile_as_new_tab`: with the built-ins and a shortcut on profile 1, `ProfileSource.entries` gives `"New Tab: Shell"` → `Command(NewTabWith(0))` and `"New Tab: Claude Code here"` → `Command(NewTabWith(1))` with that shortcut's label; a `Palette` built from `ActionSource` plus it finds the second by the query `"claude"`.
   - `conn.rs`, next to the existing attach tests: `attach_carries_the_launch`: the second message sent is `Attach { to, launch }` with the launch given to `Connection::new`.
@@ -388,10 +388,10 @@ Behaviour:
     - `reopen_with_a_last_command_asks_before_rerunning`: a `SessionView` with `last_command: Some("tail -f log")` gives `Reopen::Ask`; without one, `Send(ReopenClosed { rerun: false })`.
     - `rerun_dialog_buttons_send_the_choice`: `rerun_choice(s, true)` gives `rerun: true`, and `false` gives `false`.
     - `rerun_dialog_shows_the_whole_command`: the dialog label for a 3-line, 2,000-char command contains it unchanged (no truncation).
-- [ ] **Step 2: Run them and see them fail.** Run `cargo test -p jetty-ui`.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `cargo test --workspace`. Name the counts. Then, in a graphical session, run `cargo run -p jetty-client-app -- --screenshot <scratch>/menu.png 1500` with the dropdown open. Use `--debug-action` if an action can open it; otherwise check by hand and say so. Check the `✳` glyph renders, and switch the default to `*` if it doesn't.
-- [ ] **Step 5: Commit** `feat(jetty-ui): profiles in the new-tab dropdown, File menu, command palette, shortcuts and new windows; ask before re-running`.
+- [x] **Step 2: Run them and see them fail.** Run `cargo test -p jetty-ui`.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** `cargo test --workspace`. Name the counts. Then, in a graphical session, run `cargo run -p jetty-client-app -- --screenshot <scratch>/menu.png 1500` with the dropdown open. Use `--debug-action` if an action can open it; otherwise check by hand and say so. Check the `✳` glyph renders, and switch the default to `*` if it doesn't.
+- [x] **Step 5: Commit** `feat(jetty-ui): profiles in the new-tab dropdown, File menu, command palette, shortcuts and new windows; ask before re-running`.
 
 ### Task 9: Docs, ADR, gates, issues (closing)
 
@@ -399,9 +399,43 @@ Behaviour:
 - Create: `docs/user/shell-integration.md` (no home for user docs exists yet; this creates `docs/user/`), `docs/adr/NNNN-shell-integration-and-profiles.md` (next free number at landing: 0015 on main at 6b8274d; the fixes plan may take it first)
 - Modify: this plan (gate results), `docs/engineering/standards.md` only if a rule changed
 
-- [ ] **Step 1: Rebase first** (specs-and-plans rule: before the closing task). Then look for other plans that touched `messages.rs`, `golden.rs`, `lifecycle.rs`, `lifecycle/*.rs`, `router*.rs`, `router/*.rs`, `listener.rs`, `client.rs`, `conn.rs`, `osc.rs`, `menus.rs` or `settings.rs`, and re-read both sides; re-derive `PROTO_VERSION` and the variant numbers (Wire evolution). Rebuild and run `scripts/check.sh`. Name the counts.
-- [ ] **Step 2: Write `docs/user/shell-integration.md`:** what is injected and how (one paragraph per shell), how to turn it off (`[shell_integration] enabled = false`), the manual one-liners from the script headers, and what "re-run" offers and why only for commands from Jetty's scripts.
-- [ ] **Step 3: Write the ADR:** auto-injection without dotfile edits; nonce-authenticated marks; client-resolved profiles (D1 as decided, including the launch on `Attach`, D8); `last_command` = the running command (D3 as decided). Include the alternatives and the evidence that would make each wrong.
+- [x] **Step 1: Rebase first** (specs-and-plans rule: before the closing task). Then look for other plans that touched `messages.rs`, `golden.rs`, `lifecycle.rs`, `lifecycle/*.rs`, `router*.rs`, `router/*.rs`, `listener.rs`, `client.rs`, `conn.rs`, `osc.rs`, `menus.rs` or `settings.rs`, and re-read both sides; re-derive `PROTO_VERSION` and the variant numbers (Wire evolution). Rebuild and run `scripts/check.sh`. Name the counts.
+- [x] **Step 2: Write `docs/user/shell-integration.md`:** what is injected and how (one paragraph per shell), how to turn it off (`[shell_integration] enabled = false`), the manual one-liners from the script headers, and what "re-run" offers and why only for commands from Jetty's scripts.
+- [x] **Step 3: Write the ADR:** auto-injection without dotfile edits; nonce-authenticated marks; client-resolved profiles (D1 as decided, including the launch on `Attach`, D8); `last_command` = the running command (D3 as decided). Include the alternatives and the evidence that would make each wrong.
 - [ ] **Step 4: Latency gate** (standards §3: this plan touches term, pty, server, protocol and ui). Read `scripts/perf-latency.sh`'s header for the shell-command form of `LATENCY_TARGET`, and run it against the release client with `REFRESH_HZ` set to the monitor's rate. If that form can't launch Jetty, record NOT RUN here with the reason and link #3. Record the drainbench medians from Task 7 here too.
 - [ ] **Step 5: File issues:** re-run without shell integration (D7, if deferred); a reopened session doesn't use its profile or agent; the remaining §7.9 settings from #18 that this plan doesn't cover. Comment on #29 that its re-run item is done (with the sha after landing) and its other items are elsewhere. Label each issue per the tracker rules.
-- [ ] **Step 6: Commit** `docs: shell integration user guide and ADR`. Then land with `scripts/land.sh` and report the `land: LANDED <sha>` line.
+- [x] **Step 6: Commit** `docs: shell integration user guide and ADR`. Then land with `scripts/land.sh` and report the `land: LANDED <sha>` line.
+
+## Results (as of 2026-12-06)
+
+Twelve commits on main a523b3e (rebased after the fixes plan landed).
+
+**Gates.** `scripts/check.sh` exit 0 (fmt, clippy `-D warnings`, `cargo deny`). `cargo test --workspace`: Passed 705, Failed 0, Ignored 6, twice. The #12 flake (`large_paste_into_flooding_program_does_not_deadlock`) failed all session under load (load average 15 to 29), so Tasks 1 to 8 ran with it skipped (R6); it passed unskipped in both rebased runs. `PROTO_VERSION` 5, `ClientMsg::Launch` = 29 (0x1d) (R13).
+
+**Latency gate: NOT RUN.** `scripts/perf-latency.sh` runs the probe against a shell command in `LATENCY_TARGET`, which needs a release client with a profile that runs `cat > /dev/null`, no cursor blink, and an isolated server. The probe also opens a screen-share dialog that needs approval and types into the focused window, so it can't run unattended on the owner's live session (Wayland, 120 Hz panel; load average 13.8 on 32 cores at the time of writing). Run it with `REFRESH_HZ=120` and link the result on #3. The change adds no work to the PTY read path: marks ride the existing per-batch events.
+
+**Drainbench.** 100 MB base64 file, three interleaved runs of five each, base = merge-base a523b3e (a temporary detached worktree, removed afterwards), branch = this branch at 15b5ac7. Re-run after the rebase, load average 11 to 14 on 32 cores (not quiet: the bar was about 4; the builds beforehand and other sessions contributed):
+
+| run | base median | branch median |
+|---|---|---|
+| 1 | 1817.0 ms | 1785.4 ms |
+| 2 | 1809.9 ms | 1757.2 ms |
+| 3 | 1827.6 ms | 1725.4 ms |
+
+The branch was 1.7% to 5.6% faster in every pair; no regression, and well under the 10% bar. The earlier Task 7 run (before the rebase, load average 20 to 23, medians 6573.7 ms base and 6950.3 ms branch, +5.7%) was inconclusive. No read-path code changed: marks ride the existing per-batch events, and the bench's `cat` emits none. A run under load below 4 is still worth doing (draft issue).
+
+**Deviations and rulings that changed the plan.**
+- R2: a profile's `env` applies on both spawn paths (shell and command), before the integration variables and `TERM`/`COLORTERM`.
+- R3: the no-prompt notice shows the configured timeout, not a literal "5 s".
+- R7: the fish real-shell test compares `XDG_DATA_DIRS` with a fish started without integration instead of asserting "unset", because a vendor file on the test machine sets it in every fish.
+- R8 and fix round 1: bash unexports the nonce before sourcing the user's startup files, and the bash script survives shared history, `bind -x` and `set -e` (each with a failing-then-passing real-shell test).
+- R9: on `Attach` with a launch, `LaunchCwd::Path` is the first tab's folder. `attach_window_with` gained a `cwd` parameter, which D8 did not name.
+- R10: `integration_setting_off_sets_no_injection_env` checks `__jetty_loaded` on and off. The brief's `JETTY_BASH_INJECT` probe can never fail, because the script unsets it.
+- R11: a broken first-tab profile keeps its window: the router opens a default shell tab so the notice is visible, instead of closing the window.
+- R12: the built-in `Claude Code here` icon is `*`, not `✳`: the chrome font has no glyph for it (a font-coverage test pins this). Global Constraints now says so.
+- R13: protocol 5 and variant 29 (the fixes plan took 4 and 28). The rebase adopted the fixes plan's `Cwd` enum and `known_cwd` preference.
+- R15, R16: the `known_cwd` hunk was folded into the commit that needs it so every commit builds. The re-run write in `on_command_event` stays outside `guarded()` (flag reads and an unbounded send).
+
+**Tests beyond the brief.** jetty-config: name over 64 and icon over 4 characters rejected. jetty-pty: two real-shell tests (`bash_chains_an_existing_debug_trap_under_set_u`, `zsh_keeps_a_zdotdir_setup_and_nounset`) plus one per fix-round bug; nine real-shell tests before the fixes. jetty-server: a deliberate close clears quick-exit tracking (no false notice), no re-run is queued for a failed spawn, a re-run past its deadline is not typed, the R11 fallback tab. jetty-ui: control characters shown in caret notation, chrome font coverage for the icon. jetty-core: a phase pin after a stray command end (12 `command::` tests, mutation-checked).
+
+**Deferred to issues (draft only; the owner files them).** Re-run without shell integration (D7); a reopened session ignoring its profile and agent; the §7.9 settings #18 left; bash `extdebug`/`set -T`; bash-preexec baseline timing; splitting `app/commands.rs` (976 lines); a quiet-machine drainbench; the #29 comment after landing; #12's flake under load.
