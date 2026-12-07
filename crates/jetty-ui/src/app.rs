@@ -18,17 +18,21 @@
 //! restarting the server) runs on a short-lived background thread.
 //!
 //! Submodules: `session` (connection lifecycle and server messages),
-//! `commands` (shortcuts, menu commands, dialogs), `pointer` (mouse, wheel,
-//! separator drags), `view` (chrome and panes), `scratch` (the drop-down
-//! scratch terminal), `windows` (opening windows, dragging tabs between
-//! them).
+//! `keys` (keyboard routing, shortcut actions), `commands` (menu and palette
+//! commands), `dialogs` (the modal dialogs), `view_settings` (font size and
+//! tab style), `pointer` (mouse, wheel, separator drags), `view` (chrome and
+//! panes), `scratch` (the drop-down scratch terminal), `windows` (opening
+//! windows, dragging tabs between them).
 
 mod commands;
+mod dialogs;
+mod keys;
 mod persist;
 mod pointer;
 mod scratch;
 mod session;
 mod view;
+mod view_settings;
 mod windows;
 
 /// Where a requested text goes when the server answers.
