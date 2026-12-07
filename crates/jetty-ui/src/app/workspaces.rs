@@ -2,12 +2,10 @@
 //! switcher entries made from it, the preferences the server needs (sent once
 //! the connection is ready and again whenever the settings change them),
 //! carrying out workspace commands (new, rename, open, moving tabs and panes
-//! between workspaces), and the Rename Workspace dialog.
+//! between workspaces; the Rename Workspace dialog is in `dialogs`).
 
-use egui::{Key, Ui};
 use jetty_protocol::{
-    ClientMsg, ClientPrefs, TerminalId, WorkspaceId, WorkspaceSummary, WorkspaceTarget,
-    WorkspaceView,
+    ClientMsg, ClientPrefs, TerminalId, WorkspaceSummary, WorkspaceTarget, WorkspaceView,
 };
 
 use super::commands::{MoveTabOutcome, ONLY_ONE_TAB, move_tab_outcome, tab_terms};
@@ -15,8 +13,7 @@ use super::{ClientApp, Dialog};
 use crate::conn::ConnState;
 use crate::menus::{Command, WorkspaceChoice};
 use crate::workspaces::{
-    SwitcherEntry, WorkspaceOutcome, new_workspace, open_workspace, prefs_of, rename_message,
-    switcher_entries,
+    SwitcherEntry, WorkspaceOutcome, new_workspace, open_workspace, prefs_of, switcher_entries,
 };
 
 /// The window's workspace state.
@@ -80,6 +77,7 @@ impl ClientApp {
                 if let Some(ws) = &self.ws {
                     self.dialog = Some(Dialog::RenameWorkspace {
                         workspace: ws.id,
+                        current: ws.name.clone(),
                         text: ws.name.clone(),
                     });
                 }
@@ -138,38 +136,10 @@ pub(super) fn only_terminal(ws: &WorkspaceView, term: TerminalId) -> bool {
     }
 }
 
-/// The Rename Workspace dialog's contents for one frame. Sets `close` when
-/// the user is done; returns the rename to send, if any (empty text renames
-/// nothing).
-pub(super) fn rename_workspace_dialog(
-    ui: &mut Ui,
-    workspace: WorkspaceId,
-    text: &mut String,
-    close: &mut bool,
-) -> Option<ClientMsg> {
-    ui.label("Rename workspace");
-    let edit = ui.text_edit_singleline(text);
-    if !edit.has_focus() && !edit.lost_focus() {
-        edit.request_focus();
-    }
-    let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-    let mut msg = None;
-    ui.horizontal(|ui| {
-        if ui.button("Rename").clicked() || enter {
-            msg = rename_message(workspace, text);
-            *close = true;
-        }
-        if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
-            *close = true;
-        }
-    });
-    msg
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jetty_protocol::{LayoutNode, SplitDir, TabView};
+    use jetty_protocol::{LayoutNode, SplitDir, TabView, WorkspaceId};
 
     fn t(n: u64) -> TerminalId {
         TerminalId::from(n)

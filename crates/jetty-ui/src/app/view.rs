@@ -227,7 +227,7 @@ impl ClientApp {
             let mut tabs = |ui: &mut Ui| tab_bar(ui, &model, cache, tab_rects).picked;
             let picked = if switcher {
                 ui.horizontal_top(|ui| {
-                    let chosen = workspace_switcher(ui, entries);
+                    let chosen = workspace_switcher(ui, entries, &ws.name);
                     let from_tabs = ui.vertical(|ui| tabs(ui)).inner;
                     chosen.or(from_tabs)
                 })

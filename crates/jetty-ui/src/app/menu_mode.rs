@@ -87,7 +87,6 @@ impl ClientApp {
             profiles: &self.settings.profiles,
             profile_bindings: &self.profiles.bindings,
             workspaces: &self.workspaces.switcher,
-            window_mode: self.settings.workspaces.window_mode,
             focused_alone: ws
                 .zip(self.focused)
                 .is_some_and(|(w, t)| only_terminal(w, t)),

@@ -5,12 +5,12 @@
 
 use egui::{Id, Key, Modal};
 use jetty_config::Action;
-use jetty_protocol::{ClientMsg, MAX_TITLE, SessionId, SessionView};
+use jetty_protocol::{ClientMsg, SessionId, SessionView};
 
-use super::workspaces::rename_workspace_dialog;
 use super::{ClientApp, Confirmed, Dialog, help};
-use crate::menus::session_label;
+use crate::menus::{cut_name, session_label};
 use crate::palette::{self, PaletteOutcome, PaletteTarget};
+use crate::workspaces::rename_message;
 
 /// The re-run dialog's widest width and its command box's tallest height,
 /// in points (a longer command scrolls).
@@ -97,28 +97,22 @@ impl ClientApp {
                 }
             },
             Dialog::Rename { tab, text } => {
-                ui.label("Rename tab (leave empty to use the program's title)");
-                let edit = ui.text_edit_singleline(text);
-                if !edit.has_focus() && !edit.lost_focus() {
-                    edit.request_focus();
+                let prompt = "Rename tab (leave empty to use the program's title)";
+                if let Some(title) = rename_dialog(ui, prompt, text, &mut close) {
+                    send.push(ClientMsg::RenameTab {
+                        tab: *tab,
+                        title: (!title.is_empty()).then_some(title),
+                    });
                 }
-                let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                ui.horizontal(|ui| {
-                    if ui.button("Rename").clicked() || enter {
-                        let title: String = text.trim().chars().take(MAX_TITLE).collect();
-                        send.push(ClientMsg::RenameTab {
-                            tab: *tab,
-                            title: (!title.is_empty()).then_some(title),
-                        });
-                        close = true;
-                    }
-                    if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
-                        close = true;
-                    }
-                });
             }
-            Dialog::RenameWorkspace { workspace, text } => {
-                send.extend(rename_workspace_dialog(ui, *workspace, text, &mut close));
+            Dialog::RenameWorkspace {
+                workspace,
+                current,
+                text,
+            } => {
+                if let Some(name) = rename_dialog(ui, "Rename workspace", text, &mut close) {
+                    send.extend(rename_message(*workspace, current, &name));
+                }
             }
         });
         for m in send {
@@ -134,6 +128,35 @@ impl ClientApp {
             self.restart_server();
         }
     }
+}
+
+/// A rename dialog's contents for one frame: `prompt`, the text field
+/// (focused), Rename (or Enter) and Cancel (or Escape). Sets `close` when the
+/// user is done; returns the confirmed name, cut by [`cut_name`] (empty when
+/// the field was left empty).
+fn rename_dialog(
+    ui: &mut egui::Ui,
+    prompt: &str,
+    text: &mut String,
+    close: &mut bool,
+) -> Option<String> {
+    ui.label(prompt);
+    let edit = ui.text_edit_singleline(text);
+    if !edit.has_focus() && !edit.lost_focus() {
+        edit.request_focus();
+    }
+    let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+    let mut name = None;
+    ui.horizontal(|ui| {
+        if ui.button("Rename").clicked() || enter {
+            name = Some(cut_name(text));
+            *close = true;
+        }
+        if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+            *close = true;
+        }
+    });
+    name
 }
 
 /// What the user did in the re-run dialog this frame.

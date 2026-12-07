@@ -3,7 +3,7 @@
 //! Every built-in entry is always present, so its letter never depends on
 //! the window's state; one that cannot act now is disabled.
 
-use jetty_config::{Action, TabPosition, TabStyle, WindowMode};
+use jetty_config::{Action, TabPosition, TabStyle};
 use jetty_protocol::{SplitDir, TabView};
 
 use super::{
@@ -163,16 +163,7 @@ pub(super) fn workspace_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
             .iter()
             .enumerate()
             .map(|(i, e)| {
-                let label = entry_label(e).into_owned();
-                let open = Command::OpenWorkspace(e.id);
-                // One workspace per window: another window's workspace
-                // cannot come here.
-                if e.elsewhere && cx.window_mode == WindowMode::Window {
-                    Entry::command(label, open).enabled(false)
-                } else {
-                    Entry::radio(label, open, e.here)
-                }
-                .key(list_key(i))
+                Entry::radio(entry_label(e), Command::OpenWorkspace(e.id), e.here).key(list_key(i))
             })
             .collect()
     };

@@ -11,11 +11,11 @@ use std::borrow::Cow;
 use egui::Ui;
 use jetty_config::{Settings, WindowMode};
 use jetty_protocol::{
-    AttachTo, ClientMsg, ClientPrefs, LaunchSpec, MAX_TITLE, TerminalId, WindowModeView,
-    WorkspaceId, WorkspaceSummary,
+    AttachTo, ClientMsg, ClientPrefs, LaunchSpec, TerminalId, WindowModeView, WorkspaceId,
+    WorkspaceSummary,
 };
 
-use crate::menus::{Command, WorkspaceChoice};
+use crate::menus::{Command, WorkspaceChoice, cut_name};
 use crate::palette::{PaletteContext, PaletteEntry, PaletteSource, PaletteTarget};
 
 /// Shown when window mode is "one workspace per window" and the chosen
@@ -136,22 +136,25 @@ pub fn new_workspace(
     }
 }
 
-/// The rename for the dialog's `text`: trimmed and cut to what the server
-/// accepts; empty text renames nothing.
+/// The rename for the dialog's `text` (see [`cut_name`]). Empty text, or
+/// the workspace's `current` name, renames nothing: an unchanged name must
+/// not mark the workspace renamed (it would then never be named after its
+/// repo).
 #[must_use]
-pub fn rename_message(workspace: WorkspaceId, text: &str) -> Option<ClientMsg> {
-    let name: String = text.trim().chars().take(MAX_TITLE).collect();
-    (!name.is_empty()).then_some(ClientMsg::RenameWorkspace { workspace, name })
+pub fn rename_message(workspace: WorkspaceId, current: &str, text: &str) -> Option<ClientMsg> {
+    let name = cut_name(text);
+    (!name.is_empty() && name != current).then_some(ClientMsg::RenameWorkspace { workspace, name })
 }
 
 /// The switcher dropdown (switcher mode, left of the tab rows): this
-/// window's workspace, listing every workspace and New Workspace. Returns the
-/// command picked this frame, if any.
-pub fn workspace_switcher(ui: &mut Ui, entries: &[SwitcherEntry]) -> Option<Command> {
+/// window's workspace, listing every workspace and New Workspace. `name` is
+/// shown while this window's workspace is not in `entries` (the list has not
+/// arrived yet). Returns the command picked this frame, if any.
+pub fn workspace_switcher(ui: &mut Ui, entries: &[SwitcherEntry], name: &str) -> Option<Command> {
     let current = entries
         .iter()
         .find(|e| e.here)
-        .map_or("", |e| e.name.as_str());
+        .map_or(name, |e| e.name.as_str());
     let mut picked = None;
     egui::ComboBox::from_id_salt("jetty-workspace-switcher")
         .selected_text(current)
@@ -202,7 +205,7 @@ impl PaletteSource for WorkspaceSource {
 mod tests {
     use super::*;
     use jetty_config::default_bindings;
-    use jetty_protocol::LaunchCwd;
+    use jetty_protocol::{LaunchCwd, MAX_TITLE};
 
     fn id(n: u64) -> WorkspaceId {
         WorkspaceId::from(n)
@@ -326,20 +329,30 @@ mod tests {
     #[test]
     fn rename_message_trims_and_skips_empty() {
         assert_eq!(
-            rename_message(id(2), "  notes \n"),
+            rename_message(id(2), "jetty", "  notes \n"),
             Some(ClientMsg::RenameWorkspace {
                 workspace: id(2),
                 name: "notes".to_owned(),
             })
         );
-        assert_eq!(rename_message(id(2), ""), None);
-        assert_eq!(rename_message(id(2), " \t "), None);
+        assert_eq!(rename_message(id(2), "jetty", ""), None);
+        assert_eq!(rename_message(id(2), "jetty", " \t "), None);
         // Cut to what the server accepts.
         let long = "é".repeat(MAX_TITLE + 10);
-        let Some(ClientMsg::RenameWorkspace { name, .. }) = rename_message(id(2), &long) else {
+        let Some(ClientMsg::RenameWorkspace { name, .. }) = rename_message(id(2), "jetty", &long)
+        else {
             panic!("a long name is still a rename");
         };
         assert_eq!(name.chars().count(), MAX_TITLE);
+    }
+
+    #[test]
+    fn rename_message_skips_an_unchanged_name() {
+        // Confirming the dialog as opened must not mark the workspace
+        // renamed (the server would then never name it after its repo).
+        assert_eq!(rename_message(id(2), "jetty", "jetty"), None);
+        assert_eq!(rename_message(id(2), "jetty", "  jetty "), None);
+        assert!(rename_message(id(2), "jetty", "Jetty").is_some());
     }
 
     #[test]

@@ -9,9 +9,11 @@
 
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Button, Color32, Stroke, Ui};
-use jetty_config::{Action, Chord, Profile, TabPosition, TabStyle, WindowMode};
+use jetty_config::{Action, Chord, Profile, TabPosition, TabStyle};
 use jetty_core::FocusDir;
-use jetty_protocol::{SessionId, SessionView, SplitDir, TabView, TerminalId, WorkspaceId};
+use jetty_protocol::{
+    MAX_TITLE, SessionId, SessionView, SplitDir, TabView, TerminalId, WorkspaceId,
+};
 
 use crate::menu_keys::MenuBarMode;
 use crate::menu_tree::{Entry, EntryKind, MenuId, TOP_MENUS, TopMenu, assign_letters, letter_span};
@@ -149,8 +151,6 @@ pub struct MenuContext<'a> {
     pub profile_bindings: &'a [(Chord, usize)],
     /// Every workspace, as the switcher lists them.
     pub workspaces: &'a [SwitcherEntry],
-    /// How the window shows workspaces.
-    pub window_mode: WindowMode,
     /// Whether the focused pane is its workspace's only terminal (it cannot
     /// be moved to another workspace).
     pub focused_alone: bool,
@@ -422,6 +422,13 @@ pub fn scratch_menu(ui: &mut Ui, term: TerminalId, has_selection: bool) -> Optio
         picked = Some(Command::ToggleScratch);
     }
     picked
+}
+
+/// A name typed for a tab or a workspace: trimmed and cut to what the server
+/// accepts ([`MAX_TITLE`] chars). Empty means "no name".
+#[must_use]
+pub fn cut_name(text: &str) -> String {
+    text.trim().chars().take(MAX_TITLE).collect()
 }
 
 /// "title — folder" for a Recently Closed entry.

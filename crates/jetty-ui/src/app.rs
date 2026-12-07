@@ -247,6 +247,8 @@ enum Dialog {
     RenameWorkspace {
         /// The workspace.
         workspace: WorkspaceId,
+        /// Its name when the dialog opened.
+        current: String,
         /// The text being edited.
         text: String,
     },

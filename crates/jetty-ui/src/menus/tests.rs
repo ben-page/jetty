@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::workspaces::SwitcherEntry;
-use jetty_config::{TabPosition, WindowMode, default_bindings, default_profiles, parse_chord};
+use jetty_config::{TabPosition, default_bindings, default_profiles, parse_chord};
 use jetty_protocol::{TabId, WorkspaceId};
 use std::fmt::Write as _;
 
@@ -76,7 +76,6 @@ fn full(f: &Fixture) -> MenuContext<'_> {
         profiles: &f.profiles,
         profile_bindings: &f.profile_bindings,
         workspaces: &f.workspaces,
-        window_mode: WindowMode::Window,
         focused_alone: false,
     }
 }
@@ -795,28 +794,17 @@ fn summary(entries: &[Entry]) -> Vec<(String, Option<Command>, bool, bool)> {
 }
 
 #[test]
-fn switch_to_workspace_marks_this_one_and_greys_another_windows_in_window_mode() {
+fn switch_to_workspace_lists_every_workspace_and_marks_this_one() {
     let f = fixture();
-    let (here, other) = (WorkspaceId::from(1), WorkspaceId::from(2));
-    let row = |l: &str, id, on: bool, sel: bool| {
-        (l.to_owned(), Some(Command::OpenWorkspace(id)), on, sel)
+    let row = |l: &str, id: u64, sel: bool| {
+        let open = Command::OpenWorkspace(WorkspaceId::from(id));
+        (l.to_owned(), Some(open), true, sel)
     };
     assert_eq!(
         summary(&workspace_sub(&full(&f), "Switch to Workspace")),
         vec![
-            row("jetty", here, true, true),
-            row("notes (in another window)", other, false, false),
-        ]
-    );
-    let switcher = MenuContext {
-        window_mode: WindowMode::Switcher,
-        ..full(&f)
-    };
-    assert_eq!(
-        summary(&workspace_sub(&switcher, "Switch to Workspace")),
-        vec![
-            row("jetty", here, true, true),
-            row("notes (in another window)", other, true, false),
+            row("jetty", 1, true),
+            row("notes (in another window)", 2, false),
         ]
     );
     let none = workspace_sub(&bare(&f), "Switch to Workspace");
