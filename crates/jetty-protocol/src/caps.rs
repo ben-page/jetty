@@ -360,6 +360,80 @@ mod tests {
         assert!(validate_server_msg(&offer).is_err());
     }
 
+    /// Asserts `build(limit)` passes and `build(limit + 1)` is rejected.
+    #[track_caller]
+    fn at_and_over(limit: usize, build: impl Fn(usize) -> ServerMsg) {
+        assert!(validate_server_msg(&build(limit)).is_ok(), "at {limit}");
+        assert!(
+            validate_server_msg(&build(limit + 1)).is_err(),
+            "over {limit}"
+        );
+    }
+
+    #[test]
+    fn every_workspace_field_cap_is_enforced() {
+        use crate::{
+            BranchView, ContextView, TerminalView, WorkspaceId, WorkspaceSummary, WorkspaceView,
+        };
+        let in_ctx = |ctx: ContextView| {
+            ServerMsg::Workspace(WorkspaceView {
+                terminals: vec![TerminalView {
+                    context: Some(ctx),
+                    ..TerminalView::default()
+                }],
+                ..WorkspaceView::default()
+            })
+        };
+        at_and_over(MAX_ARG, |n| {
+            in_ctx(ContextView {
+                worktree: Some("w".repeat(n)),
+                ..ContextView::default()
+            })
+        });
+        at_and_over(MAX_TITLE, |n| {
+            in_ctx(ContextView {
+                repo_name: "n".repeat(n),
+                ..ContextView::default()
+            })
+        });
+        at_and_over(MAX_TITLE, |n| {
+            in_ctx(ContextView {
+                branch: BranchView::Named("\u{e9}".repeat(n)),
+                ..ContextView::default()
+            })
+        });
+        at_and_over(MAX_TITLE, |n| {
+            in_ctx(ContextView {
+                branch: BranchView::Detached("d".repeat(n)),
+                ..ContextView::default()
+            })
+        });
+        at_and_over(MAX_ARG, |n| {
+            ServerMsg::Workspace(WorkspaceView {
+                repo: Some("r".repeat(n)),
+                ..WorkspaceView::default()
+            })
+        });
+        at_and_over(MAX_TITLE, |n| {
+            ServerMsg::Workspace(WorkspaceView {
+                name: "n".repeat(n),
+                ..WorkspaceView::default()
+            })
+        });
+        at_and_over(MAX_ARG, |n| {
+            ServerMsg::Workspaces(vec![WorkspaceSummary {
+                id: WorkspaceId(1),
+                repo: Some("r".repeat(n)),
+                ..WorkspaceSummary::default()
+            }])
+        });
+        at_and_over(MAX_TITLE, |n| ServerMsg::RepoOffer {
+            term: crate::TerminalId(1),
+            repo: "r".into(),
+            repo_name: "n".repeat(n),
+        });
+    }
+
     #[test]
     fn switch_workspace_launch_is_validated() {
         use crate::AttachTo;
