@@ -1,6 +1,8 @@
 //! Jetty core: pure domain. Must not depend on I/O, threads, OS, GUI or serde.
 #![forbid(unsafe_code)]
 
+pub mod activity;
+pub mod agent;
 pub mod client_state;
 pub mod command;
 pub mod context;
@@ -14,6 +16,15 @@ pub mod ports;
 pub mod session;
 pub mod status;
 
+pub use activity::{
+    ActivityEntry, ActivityEntryId, ActivityLimits, ActivityLog, EntryState, MAX_COMMAND_CHARS,
+};
+pub use agent::{
+    ActivityEvent, ActivityKey, AdapterId, AgentAdapter, AgentError, AgentInput, AgentMonitor,
+    AgentOutput, AgentSessionId, CommandOutcome, ConsentChoiceCore, DetectContext, Detection,
+    ForegroundProcess, GlobalIntegration, IntegrationError, LaunchPlan, LaunchRequest,
+    MonitorContext, WatchFrom,
+};
 pub use client_state::{
     ClientState, DEFAULT_SCRATCH_HEIGHT, MAX_SCRATCH_HEIGHT, MIN_SCRATCH_HEIGHT,
 };
@@ -33,8 +44,8 @@ pub use notify::{
 };
 pub use pacer::PushPacer;
 pub use ports::{
-    ClientStateStore, ContextProvider, ContextService, ContextSink, ContextSpawner, SessionStore,
-    StoreError,
+    ClientStateStore, ConsentState, ConsentStore, ContextProvider, ContextService, ContextSink,
+    ContextSpawner, SessionStore, StoreError,
 };
 pub use session::{RECENTLY_CLOSED_CAP, RecentlyClosed, SessionRecord};
 pub use status::{

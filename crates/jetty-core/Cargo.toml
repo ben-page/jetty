@@ -11,3 +11,7 @@ thiserror.workspace = true
 
 [lints]
 workspace = true
+
+[features]
+# Exposes `agent::conformance`, the adapter contract suite, to adapter crates' tests.
+conformance = []

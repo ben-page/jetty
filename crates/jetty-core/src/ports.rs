@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use crate::agent::AdapterId;
 use crate::client_state::ClientState;
 use crate::context::{ContextFact, ContextKey, TerminalContext};
 use crate::ids::TerminalId;
@@ -88,4 +89,28 @@ pub trait ContextService: Send {
 pub trait ContextSpawner: Send {
     /// Starts the service.
     fn start(self: Box<Self>, sink: Arc<dyn ContextSink>) -> Box<dyn ContextService>;
+}
+
+/// The user's stored answer about adding an agent's global integration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConsentState {
+    /// The user let Jetty add the integration.
+    Added,
+    /// The user asked never to be offered it.
+    Never,
+}
+
+/// Persistence of agent integration consent. Called off the UI thread; a missing store loads empty.
+pub trait ConsentStore {
+    /// Loads the stored answers.
+    ///
+    /// # Errors
+    /// Returns [`StoreError`] if the store cannot be read or is corrupt.
+    fn load(&self) -> Result<Vec<(AdapterId, ConsentState)>, StoreError>;
+
+    /// Replaces the stored answers with `items`.
+    ///
+    /// # Errors
+    /// Returns [`StoreError`] if the store cannot be written.
+    fn save(&self, items: &[(AdapterId, ConsentState)]) -> Result<(), StoreError>;
 }
