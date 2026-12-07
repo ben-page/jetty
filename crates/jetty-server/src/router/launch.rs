@@ -150,7 +150,8 @@ impl Router {
     /// command first gets the launch plan of the agent the launch names
     /// ([`agent_launch`](Self::agent_launch)), before the wrap; the
     /// environment is the profile's, then the plan's, then the terminal's own
-    /// variables. Remembered for the quick-exit notice.
+    /// variables. Remembered for the quick-exit notice, and as a program in
+    /// the foreground for its status and busy flag whatever its pid (R22).
     pub(super) fn spawn_command(
         &mut self,
         id: TerminalId,
@@ -175,6 +176,7 @@ impl Router {
         spec.env = env;
         let handle = self.spawn_with(id, spec)?;
         self.terms.insert(id, handle);
+        self.status.mark_command(id);
         let command = launch.command.join(" ");
         let label = match &launch.profile {
             Some(p) => format!("`{command}` (profile {p})"),

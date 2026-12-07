@@ -40,6 +40,8 @@ struct Slot {
     notified: VecDeque<Duration>,
     /// Notifications the guard dropped, for the log.
     dropped: u64,
+    /// The terminal runs a launch's command, not a shell (R22).
+    command: bool,
 }
 
 /// The status engines of the live terminals. Times are durations since the
@@ -70,8 +72,30 @@ impl StatusBoard {
                 fg_shell: None,
                 notified: VecDeque::new(),
                 dropped: 0,
+                command: false,
             },
         );
+    }
+
+    /// Terminal `t` runs a launch's command rather than a shell: the login
+    /// shell `exec`s it, keeping the shell's pid, so its foreground pid is
+    /// the shell's for life, yet a program owns it (R22).
+    pub(crate) fn mark_command(&mut self, t: TerminalId) {
+        if let Some(s) = self.slots.get_mut(&t) {
+            s.command = true;
+        }
+    }
+
+    /// Whether `t` runs a launch's command ([`mark_command`](Self::mark_command)).
+    pub(crate) fn runs_command(&self, t: TerminalId) -> bool {
+        self.slots.get(&t).is_some_and(|s| s.command)
+    }
+
+    /// Whether the shell owns `t`'s foreground when its foreground process
+    /// group is `pid` and its shell is `shell_pid`: never for a terminal that
+    /// runs a launch's command (R22), else when the two are the same.
+    pub(crate) fn shell_owns(&self, t: TerminalId, pid: Option<u32>, shell_pid: u32) -> bool {
+        !self.runs_command(t) && pid == Some(shell_pid)
     }
 
     /// Forgets terminal `t`.
@@ -251,14 +275,15 @@ impl Router {
     /// every live terminal, attached or not (one `foreground_pid` ioctl
     /// each, shared with the busy flags of `poll_busy` and the agent host's
     /// foreground reports; the shell owns the foreground when that pid is
-    /// its own), reports status app changes to the agent host, and lets due
-    /// timers fire.
+    /// its own, except in a terminal running a launch's command, R22),
+    /// reports status app changes to the agent host, and lets due timers
+    /// fire.
     pub(super) fn poll_status(&mut self) {
         let now = self.since_start();
         let mut changed: Vec<TerminalId> = Vec::new();
         for (t, h) in &self.terms {
             let pid = h.foreground_pid();
-            let shell = pid.is_some_and(|p| p == h.shell_pid());
+            let shell = self.status.shell_owns(*t, pid, h.shell_pid());
             if self.status.sample(*t, &self.activity, shell, now) {
                 changed.push(*t);
             }
@@ -396,5 +421,23 @@ mod tests {
         }
         assert_eq!(changes, 1);
         assert_eq!(board.status(t), Status::NewOutput);
+    }
+
+    #[test]
+    fn a_command_terminal_never_has_the_shell_in_front() {
+        let (shell, command) = (TerminalId::from(1), TerminalId::from(2));
+        let mut board = StatusBoard::new(StatusThresholds::default());
+        board.register(shell, Duration::ZERO);
+        board.register(command, Duration::ZERO);
+        board.mark_command(command);
+        assert!(board.shell_owns(shell, Some(10), 10));
+        assert!(!board.shell_owns(shell, Some(11), 10));
+        assert!(!board.shell_owns(shell, None, 10));
+        assert!(
+            !board.shell_owns(command, Some(10), 10),
+            "exec kept the pid"
+        );
+        assert!(board.runs_command(command));
+        assert!(!board.runs_command(shell));
     }
 }

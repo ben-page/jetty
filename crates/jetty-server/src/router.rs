@@ -650,10 +650,10 @@ impl Router {
             };
             // The status poll's sample when there is one (one ioctl per
             // terminal per poll), else asked now.
-            let shell = self
-                .status
-                .foreground_is_shell(*t)
-                .unwrap_or_else(|| h.foreground_pid() == Some(h.shell_pid()));
+            let shell = self.status.foreground_is_shell(*t).unwrap_or_else(|| {
+                self.status
+                    .shell_owns(*t, h.foreground_pid(), h.shell_pid())
+            });
             let busy = !shell;
             if c.busy.insert(*t, busy) != Some(busy) {
                 let msg = ServerMsg::ForegroundBusy {

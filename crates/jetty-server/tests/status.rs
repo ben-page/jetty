@@ -9,7 +9,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::{HomeSpawner, TestClient, TestServer, attach, leaves};
-use jetty_protocol::{ClientMsg, NotifySourceView, StatusView, TerminalId};
+use jetty_protocol::{
+    ClientMsg, LaunchPlace, LaunchSpec, NotifySourceView, StatusView, TerminalId,
+};
 use jetty_pty::install_shell_integration;
 use jetty_server::ServerConfig;
 use tempfile::TempDir;
@@ -157,4 +159,30 @@ fn program_exit_drops_working() {
     // Two polls, plus slack for a loaded machine.
     let limit = 2 * POLL + Duration::from_secs(2);
     assert!(back.elapsed() < limit, "took {:?}", back.elapsed());
+}
+
+/// R22: a profile's command starts through the login shell, which `exec`s it,
+/// so its foreground pid is the shell's for life; it still counts as a
+/// program in the foreground, and its bell in a hidden tab raises Needs you
+/// (D11).
+#[test]
+fn profile_command_bell_in_hidden_tab_needs_you() {
+    let server = TestServer::start();
+    let (mut c, _) = attach(&server);
+    let mut spec = LaunchSpec::default();
+    spec.command = vec![
+        "sh".into(),
+        "-c".into(),
+        r#"sleep 2; printf "\a"; sleep 5"#.into(),
+    ];
+    c.send(&ClientMsg::Launch {
+        spec,
+        place: LaunchPlace::NewTab,
+    });
+    c.wait_workspace(|w| w.tabs.len() == 2);
+    c.send(&ClientMsg::SelectTab { index: 0 });
+    let ws = c.wait_workspace(|w| {
+        w.tabs.len() == 2 && w.active_tab == 0 && w.tabs[1].status == StatusView::NeedsYou
+    });
+    assert_eq!(ws.tabs[0].status, StatusView::Idle);
 }
