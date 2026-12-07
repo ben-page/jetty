@@ -5,6 +5,7 @@
 use egui::Event;
 
 use super::ClientApp;
+use super::workspaces::only_terminal;
 use crate::menu_keys::{MenuBarMode, MenuInput, MenuKey, MenuNav, menu_event};
 use crate::menu_tree::TOP_MENUS;
 use crate::menus::{Command, MenuContext, menu_popup_id, path_entries};
@@ -85,6 +86,11 @@ impl ClientApp {
             bindings: &self.bindings,
             profiles: &self.settings.profiles,
             profile_bindings: &self.profiles.bindings,
+            workspaces: &self.workspaces.switcher,
+            window_mode: self.settings.workspaces.window_mode,
+            focused_alone: ws
+                .zip(self.focused)
+                .is_some_and(|(w, t)| only_terminal(w, t)),
         }
     }
 }

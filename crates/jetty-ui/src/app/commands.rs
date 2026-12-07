@@ -15,6 +15,10 @@ use crate::selection::{SelKind, Selection};
 
 impl ClientApp {
     /// Carries out a command from a menu, the tab bar or a shortcut.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the command dispatcher: one short arm per command, the behaviour lives in the modules it calls"
+    )]
     pub(super) fn run(&mut self, cmd: Command) {
         match cmd {
             Command::NewTab | Command::NewTabWith(_) | Command::NewWindow | Command::Split(..) => {
@@ -107,6 +111,11 @@ impl ClientApp {
                 |j| j != i,
                 "A program is still running in another tab. Close the other tabs?",
             ),
+            Command::NewWorkspace
+            | Command::RenameWorkspace
+            | Command::OpenWorkspace(_)
+            | Command::MoveTabToWorkspace(..)
+            | Command::MovePaneToWorkspace(..) => self.run_workspace_command(cmd),
             Command::RenameTab(i) => {
                 if let Some(tab) = self.ws.as_ref().and_then(|w| w.tabs.get(i)) {
                     self.dialog = Some(Dialog::Rename {
@@ -264,6 +273,11 @@ impl ClientApp {
         let cx = PaletteContext {
             settings: &self.settings,
             bindings: &self.bindings,
+            workspaces: &self.workspaces.switcher,
+            active_tab: self
+                .ws
+                .as_ref()
+                .and_then(|w| usize::try_from(w.active_tab).ok()),
         };
         let mut entries = Vec::new();
         ActionSource.entries(&cx, &mut entries);

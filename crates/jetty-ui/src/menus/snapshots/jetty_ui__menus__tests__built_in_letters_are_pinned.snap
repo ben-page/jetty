@@ -33,6 +33,21 @@ Tab (a)
     1 vim — /tmp
     2 htop
 Workspace (w)
+  n New Workspace
+  r Rename Workspace…
+  w Switch to Workspace ›
+    1 jetty (selected)
+    2 notes (in another window) (disabled)
+  ---
+  m Move Tab to Workspace ›
+    1 notes (in another window)
+    ---
+    n New Workspace
+  t Move Pane to Workspace ›
+    1 notes (in another window)
+    ---
+    n New Workspace
+  ---
   s Scratch Terminal [F12]
   p Promote Scratch to Tab
 Window (n)

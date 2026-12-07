@@ -82,6 +82,8 @@ actions! {
     GoToLastTab => "go_to_last_tab", "Go to the last tab.";
     MoveTabLeft => "move_tab_left", "Move the active tab one place left.";
     MoveTabRight => "move_tab_right", "Move the active tab one place right.";
+    NewWorkspace => "new_workspace", "Start a new workspace (unbound by default).";
+    RenameWorkspace => "rename_workspace", "Rename this window's workspace (unbound by default).";
 }
 
 /// A key combination: modifiers plus one key name (lowercase, e.g. `"t"`, `"pageup"`).
@@ -332,7 +334,7 @@ mod tests {
             .collect();
         assert_eq!(default_bindings(), expected);
         assert_eq!(bindings(&KeyOverrides::default()).unwrap(), expected);
-        assert_eq!(Action::ALL.len(), 45);
+        assert_eq!(Action::ALL.len(), 47);
         for a in Action::ALL {
             assert_eq!(a.name().parse::<Action>().unwrap(), *a);
         }
@@ -423,6 +425,23 @@ mod tests {
             Action::MoveTabToNewWindow
         )));
         assert!(bindings(&ov(&[("toggle_scratch", "ctrl+shift+t")])).is_err());
+    }
+
+    #[test]
+    fn workspace_actions_parse_by_name_and_ship_unbound() {
+        assert_eq!(
+            "new_workspace".parse::<Action>().unwrap(),
+            Action::NewWorkspace
+        );
+        assert_eq!(
+            "rename_workspace".parse::<Action>().unwrap(),
+            Action::RenameWorkspace
+        );
+        for a in [Action::NewWorkspace, Action::RenameWorkspace] {
+            assert!(!default_bindings().iter().any(|(_, b)| *b == a), "{a:?}");
+        }
+        let b = bindings(&ov(&[("rename_workspace", "ctrl+alt+r")])).unwrap();
+        assert!(b.contains(&(parse_chord("ctrl+alt+r").unwrap(), Action::RenameWorkspace)));
     }
 
     #[test]

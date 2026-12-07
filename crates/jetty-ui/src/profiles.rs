@@ -235,6 +235,8 @@ mod tests {
         let cx = PaletteContext {
             settings: &s,
             bindings: &b,
+            workspaces: &[],
+            active_tab: None,
         };
         let mut out = Vec::new();
         ProfileSource.entries(&cx, &mut out);

@@ -24,7 +24,8 @@
 //! (saving settings), `view_settings` (font size, tab style, tab position, saving the font
 //! size), `pointer` (mouse, wheel, separator drags), `view` (chrome and
 //! panes), `scratch` (the drop-down scratch terminal), `windows` (opening
-//! windows, dragging tabs between them).
+//! windows, dragging tabs between them), `workspaces` (the workspace list,
+//! workspace commands, renaming, and the preferences the server needs).
 
 mod commands;
 mod dialogs;
@@ -38,6 +39,7 @@ mod session;
 mod view;
 mod view_settings;
 mod windows;
+mod workspaces;
 
 /// Where a requested text goes when the server answers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -240,6 +242,13 @@ enum Dialog {
         command: String,
         /// The question, naming the session.
         label: String,
+    },
+    /// Renames a workspace.
+    RenameWorkspace {
+        /// The workspace.
+        workspace: WorkspaceId,
+        /// The text being edited.
+        text: String,
     },
 }
 
@@ -446,6 +455,7 @@ pub struct ClientApp {
     debug_actions: Vec<Action>,
     palette_sources: Vec<Box<dyn PaletteSource>>,
     grid_fit: Option<GridFit>,
+    workspaces: workspaces::WorkspacesUi,
 }
 
 impl ClientApp {
@@ -560,6 +570,7 @@ impl ClientApp {
                 asked_at: None,
                 attempts: 0,
             }),
+            workspaces: workspaces::WorkspacesUi::default(),
             ctx,
         })
     }
@@ -744,6 +755,7 @@ impl eframe::App for ClientApp {
         self.reload_settings();
         if self.conn_state() == Some(ConnState::Ready) {
             self.pace();
+            self.sync_prefs();
         }
         self.run_debug_actions();
         self.handle_keys();

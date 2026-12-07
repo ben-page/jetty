@@ -1,0 +1,408 @@
+//! Workspaces as a window sees them: the switcher's entries (which workspace
+//! is here, which another window shows), what opening, starting and renaming
+//! a workspace does in each window mode, the window's preferences for the
+//! server, the switcher dropdown, and the palette's workspace entries.
+//!
+//! The rules are pure and tested without a window; [`workspace_switcher`] is
+//! egui glue. The app carries out a [`WorkspaceOutcome`].
+
+use std::borrow::Cow;
+
+use egui::Ui;
+use jetty_config::{Settings, WindowMode};
+use jetty_protocol::{
+    AttachTo, ClientMsg, ClientPrefs, LaunchSpec, MAX_TITLE, TerminalId, WindowModeView,
+    WorkspaceId, WorkspaceSummary,
+};
+
+use crate::menus::{Command, WorkspaceChoice};
+use crate::palette::{PaletteContext, PaletteEntry, PaletteSource, PaletteTarget};
+
+/// Shown when window mode is "one workspace per window" and the chosen
+/// workspace is already shown by another window.
+pub const IN_ANOTHER_WINDOW: &str = "That workspace is open in another window.";
+
+/// One workspace in the switcher, the Workspace menu and the palette.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SwitcherEntry {
+    /// The workspace.
+    pub id: WorkspaceId,
+    /// Its name.
+    pub name: String,
+    /// This window shows it.
+    pub here: bool,
+    /// Another window shows it.
+    pub elsewhere: bool,
+}
+
+/// The entries for the server's workspace list, in the server's order;
+/// `current` is the workspace this window shows (`None` before it is known).
+#[must_use]
+pub fn switcher_entries(
+    list: &[WorkspaceSummary],
+    current: Option<WorkspaceId>,
+) -> Vec<SwitcherEntry> {
+    list.iter()
+        .map(|w| {
+            let here = current == Some(w.id);
+            SwitcherEntry {
+                id: w.id,
+                name: w.name.clone(),
+                here,
+                elsewhere: w.shown && !here,
+            }
+        })
+        .collect()
+}
+
+/// An entry's text: its name, marked when another window shows it.
+#[must_use]
+pub fn entry_label(e: &SwitcherEntry) -> Cow<'_, str> {
+    if e.elsewhere {
+        Cow::Owned(format!("{} (in another window)", e.name))
+    } else {
+        Cow::Borrowed(&e.name)
+    }
+}
+
+/// The preferences the server needs from this window's settings.
+#[must_use]
+pub fn prefs_of(s: &Settings) -> ClientPrefs {
+    let mut p = ClientPrefs::default();
+    p.window_mode = match s.workspaces.window_mode {
+        WindowMode::Switcher => WindowModeView::Switcher,
+        _ => WindowModeView::Window,
+    };
+    p.auto_workspace_per_repo = s.workspaces.auto_per_repo;
+    p
+}
+
+/// What the app does for a workspace command.
+#[derive(Debug, PartialEq)]
+pub enum WorkspaceOutcome {
+    /// Send this to the server.
+    Send(ClientMsg),
+    /// Open a window on this workspace.
+    OpenWindow(WorkspaceId),
+    /// Open a window on a new workspace (as New Window does).
+    NewWindow,
+    /// Show this notice.
+    Notice(&'static str),
+    /// Nothing to do.
+    Nothing,
+}
+
+/// What choosing workspace `id` does. This window's workspace, or one no
+/// longer in `entries`: nothing. Switcher mode: this window shows it (one
+/// shown elsewhere is swapped by the server). Window mode: a window opens
+/// for a detached one; one shown elsewhere gets [`IN_ANOTHER_WINDOW`].
+#[must_use]
+pub fn open_workspace(
+    mode: WindowMode,
+    id: WorkspaceId,
+    entries: &[SwitcherEntry],
+) -> WorkspaceOutcome {
+    let Some(entry) = entries.iter().find(|e| e.id == id) else {
+        return WorkspaceOutcome::Nothing;
+    };
+    if entry.here {
+        return WorkspaceOutcome::Nothing;
+    }
+    match mode {
+        WindowMode::Switcher => WorkspaceOutcome::Send(ClientMsg::SwitchWorkspace {
+            to: AttachTo::Workspace(id),
+            launch: None,
+        }),
+        _ if entry.elsewhere => WorkspaceOutcome::Notice(IN_ANOTHER_WINDOW),
+        _ => WorkspaceOutcome::OpenWindow(id),
+    }
+}
+
+/// What New Workspace does: switcher mode shows a new workspace here, its
+/// tab running `launch` in `cwd_from`'s folder; window mode opens a new
+/// window (as New Window does).
+#[must_use]
+pub fn new_workspace(
+    mode: WindowMode,
+    cwd_from: Option<TerminalId>,
+    launch: Option<LaunchSpec>,
+) -> WorkspaceOutcome {
+    match mode {
+        WindowMode::Switcher => WorkspaceOutcome::Send(ClientMsg::SwitchWorkspace {
+            to: AttachTo::NewWorkspace { cwd_from },
+            launch,
+        }),
+        _ => WorkspaceOutcome::NewWindow,
+    }
+}
+
+/// The rename for the dialog's `text`: trimmed and cut to what the server
+/// accepts; empty text renames nothing.
+#[must_use]
+pub fn rename_message(workspace: WorkspaceId, text: &str) -> Option<ClientMsg> {
+    let name: String = text.trim().chars().take(MAX_TITLE).collect();
+    (!name.is_empty()).then_some(ClientMsg::RenameWorkspace { workspace, name })
+}
+
+/// The switcher dropdown (switcher mode, left of the tab rows): this
+/// window's workspace, listing every workspace and New Workspace. Returns the
+/// command picked this frame, if any.
+pub fn workspace_switcher(ui: &mut Ui, entries: &[SwitcherEntry]) -> Option<Command> {
+    let current = entries
+        .iter()
+        .find(|e| e.here)
+        .map_or("", |e| e.name.as_str());
+    let mut picked = None;
+    egui::ComboBox::from_id_salt("jetty-workspace-switcher")
+        .selected_text(current)
+        .show_ui(ui, |ui| {
+            for e in entries {
+                if ui.selectable_label(e.here, entry_label(e)).clicked() {
+                    picked = Some(Command::OpenWorkspace(e.id));
+                }
+            }
+            ui.separator();
+            if ui.selectable_label(false, "New Workspace").clicked() {
+                picked = Some(Command::NewWorkspace);
+            }
+        });
+    picked
+}
+
+/// Palette entries: "Switch to Workspace: *name*" for every workspace but
+/// this window's, then "Move Tab to Workspace: *name*" for each of them when
+/// there is an active tab. (New Workspace and Rename Workspace are actions.)
+pub struct WorkspaceSource;
+
+impl PaletteSource for WorkspaceSource {
+    fn entries(&self, cx: &PaletteContext<'_>, out: &mut Vec<PaletteEntry>) {
+        let others = || cx.workspaces.iter().filter(|e| !e.here);
+        out.extend(others().map(|e| PaletteEntry {
+            label: format!("Switch to Workspace: {}", e.name),
+            keywords: "workspace".to_owned(),
+            shortcut: None,
+            target: PaletteTarget::Command(Command::OpenWorkspace(e.id)),
+        }));
+        let Some(active) = cx.active_tab else {
+            return;
+        };
+        out.extend(others().map(|e| PaletteEntry {
+            label: format!("Move Tab to Workspace: {}", e.name),
+            keywords: "workspace".to_owned(),
+            shortcut: None,
+            target: PaletteTarget::Command(Command::MoveTabToWorkspace(
+                active,
+                WorkspaceChoice::Existing(e.id),
+            )),
+        }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jetty_config::default_bindings;
+    use jetty_protocol::LaunchCwd;
+
+    fn id(n: u64) -> WorkspaceId {
+        WorkspaceId::from(n)
+    }
+
+    fn summary(n: u64, name: &str, shown: bool) -> WorkspaceSummary {
+        let mut s = WorkspaceSummary::default();
+        s.id = id(n);
+        s.name = name.to_owned();
+        s.shown = shown;
+        s
+    }
+
+    fn entry(n: u64, name: &str, here: bool, elsewhere: bool) -> SwitcherEntry {
+        SwitcherEntry {
+            id: id(n),
+            name: name.to_owned(),
+            here,
+            elsewhere,
+        }
+    }
+
+    /// Workspace 1 is here, 2 is in another window, 3 is detached.
+    fn three() -> Vec<SwitcherEntry> {
+        vec![
+            entry(1, "jetty", true, false),
+            entry(2, "notes", false, true),
+            entry(3, "scratch", false, false),
+        ]
+    }
+
+    #[test]
+    fn switcher_marks_here_and_elsewhere() {
+        let list = vec![
+            summary(3, "scratch", false),
+            summary(1, "jetty", true),
+            summary(2, "notes", true),
+        ];
+        assert_eq!(
+            switcher_entries(&list, Some(id(1))),
+            vec![
+                entry(3, "scratch", false, false),
+                entry(1, "jetty", true, false),
+                entry(2, "notes", false, true),
+            ]
+        );
+        // Before this window's workspace is known, nothing is here.
+        let none = switcher_entries(&list, None);
+        assert!(none.iter().all(|e| !e.here));
+        assert_eq!(none.iter().filter(|e| e.elsewhere).count(), 2);
+        assert_eq!(entry_label(&three()[1]), "notes (in another window)");
+        assert_eq!(entry_label(&three()[2]), "scratch");
+    }
+
+    #[test]
+    fn open_in_switcher_mode_sends_switch() {
+        for n in [2, 3] {
+            assert_eq!(
+                open_workspace(WindowMode::Switcher, id(n), &three()),
+                WorkspaceOutcome::Send(ClientMsg::SwitchWorkspace {
+                    to: AttachTo::Workspace(id(n)),
+                    launch: None,
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn open_current_does_nothing() {
+        for mode in [WindowMode::Switcher, WindowMode::Window] {
+            assert_eq!(
+                open_workspace(mode, id(1), &three()),
+                WorkspaceOutcome::Nothing
+            );
+            // Gone from the list since the menu was drawn.
+            assert_eq!(
+                open_workspace(mode, id(9), &three()),
+                WorkspaceOutcome::Nothing
+            );
+        }
+    }
+
+    #[test]
+    fn open_in_window_mode_opens_a_window_for_detached() {
+        assert_eq!(
+            open_workspace(WindowMode::Window, id(3), &three()),
+            WorkspaceOutcome::OpenWindow(id(3))
+        );
+    }
+
+    #[test]
+    fn open_in_window_mode_names_another_window() {
+        assert_eq!(
+            open_workspace(WindowMode::Window, id(2), &three()),
+            WorkspaceOutcome::Notice(IN_ANOTHER_WINDOW)
+        );
+        assert_eq!(
+            IN_ANOTHER_WINDOW,
+            "That workspace is open in another window."
+        );
+    }
+
+    #[test]
+    fn new_workspace_by_mode() {
+        let t = TerminalId::from(4);
+        let mut launch = LaunchSpec::default();
+        launch.cwd = LaunchCwd::FromTerminal(t);
+        assert_eq!(
+            new_workspace(WindowMode::Switcher, Some(t), Some(launch.clone())),
+            WorkspaceOutcome::Send(ClientMsg::SwitchWorkspace {
+                to: AttachTo::NewWorkspace { cwd_from: Some(t) },
+                launch: Some(launch.clone()),
+            })
+        );
+        assert_eq!(
+            new_workspace(WindowMode::Window, Some(t), Some(launch)),
+            WorkspaceOutcome::NewWindow
+        );
+    }
+
+    #[test]
+    fn rename_message_trims_and_skips_empty() {
+        assert_eq!(
+            rename_message(id(2), "  notes \n"),
+            Some(ClientMsg::RenameWorkspace {
+                workspace: id(2),
+                name: "notes".to_owned(),
+            })
+        );
+        assert_eq!(rename_message(id(2), ""), None);
+        assert_eq!(rename_message(id(2), " \t "), None);
+        // Cut to what the server accepts.
+        let long = "é".repeat(MAX_TITLE + 10);
+        let Some(ClientMsg::RenameWorkspace { name, .. }) = rename_message(id(2), &long) else {
+            panic!("a long name is still a rename");
+        };
+        assert_eq!(name.chars().count(), MAX_TITLE);
+    }
+
+    #[test]
+    fn prefs_follow_settings() {
+        let mut s = Settings::default();
+        assert_eq!(prefs_of(&s), ClientPrefs::default());
+        s.workspaces.window_mode = WindowMode::Switcher;
+        s.workspaces.auto_per_repo = true;
+        let p = prefs_of(&s);
+        assert_eq!(p.window_mode, WindowModeView::Switcher);
+        assert!(p.auto_workspace_per_repo);
+        s.workspaces.window_mode = WindowMode::Window;
+        s.workspaces.auto_per_repo = false;
+        assert_eq!(prefs_of(&s).window_mode, WindowModeView::Window);
+        assert!(!prefs_of(&s).auto_workspace_per_repo);
+    }
+
+    fn palette_rows(active_tab: Option<usize>) -> Vec<(String, PaletteTarget)> {
+        let s = Settings::default();
+        let b = default_bindings();
+        let entries = three();
+        let cx = PaletteContext {
+            settings: &s,
+            bindings: &b,
+            workspaces: &entries,
+            active_tab,
+        };
+        let mut out = Vec::new();
+        WorkspaceSource.entries(&cx, &mut out);
+        out.into_iter().map(|e| (e.label, e.target)).collect()
+    }
+
+    #[test]
+    fn workspace_palette_entries() {
+        let cmd = PaletteTarget::Command;
+        assert_eq!(
+            palette_rows(Some(1)),
+            vec![
+                (
+                    "Switch to Workspace: notes".to_owned(),
+                    cmd(Command::OpenWorkspace(id(2)))
+                ),
+                (
+                    "Switch to Workspace: scratch".to_owned(),
+                    cmd(Command::OpenWorkspace(id(3)))
+                ),
+                (
+                    "Move Tab to Workspace: notes".to_owned(),
+                    cmd(Command::MoveTabToWorkspace(
+                        1,
+                        WorkspaceChoice::Existing(id(2))
+                    ))
+                ),
+                (
+                    "Move Tab to Workspace: scratch".to_owned(),
+                    cmd(Command::MoveTabToWorkspace(
+                        1,
+                        WorkspaceChoice::Existing(id(3))
+                    ))
+                ),
+            ]
+        );
+        // No tab, nothing to move.
+        assert_eq!(palette_rows(None).len(), 2);
+    }
+}

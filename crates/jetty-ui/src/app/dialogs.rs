@@ -1,12 +1,13 @@
 //! The modal dialogs: showing the open one (the command palette, a
-//! confirmation, the re-run dialog, renaming a tab) and carrying out its
-//! choice; building the Quit and End Everything confirmation and the re-run
-//! dialog for Reopen.
+//! confirmation, the re-run dialog, renaming a tab or a workspace) and
+//! carrying out its choice; building the Quit and End Everything
+//! confirmation and the re-run dialog for Reopen.
 
 use egui::{Id, Key, Modal};
 use jetty_config::Action;
 use jetty_protocol::{ClientMsg, MAX_TITLE, SessionId, SessionView};
 
+use super::workspaces::rename_workspace_dialog;
 use super::{ClientApp, Confirmed, Dialog, help};
 use crate::menus::session_label;
 use crate::palette::{self, PaletteOutcome, PaletteTarget};
@@ -115,6 +116,9 @@ impl ClientApp {
                         close = true;
                     }
                 });
+            }
+            Dialog::RenameWorkspace { workspace, text } => {
+                send.extend(rename_workspace_dialog(ui, *workspace, text, &mut close));
             }
         });
         for m in send {

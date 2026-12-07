@@ -9,12 +9,13 @@
 
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Button, Color32, Stroke, Ui};
-use jetty_config::{Action, Chord, Profile, TabPosition, TabStyle};
+use jetty_config::{Action, Chord, Profile, TabPosition, TabStyle, WindowMode};
 use jetty_core::FocusDir;
-use jetty_protocol::{SessionId, SessionView, SplitDir, TabView, TerminalId};
+use jetty_protocol::{SessionId, SessionView, SplitDir, TabView, TerminalId, WorkspaceId};
 
 use crate::menu_keys::MenuBarMode;
 use crate::menu_tree::{Entry, EntryKind, MenuId, TOP_MENUS, TopMenu, assign_letters, letter_span};
+use crate::workspaces::{SwitcherEntry, entry_label};
 
 mod entries;
 mod keyboard;
@@ -93,6 +94,29 @@ pub enum Command {
     OpenUserGuides,
     /// Show the About dialog.
     ShowAbout,
+    /// Start a new workspace: in switcher mode this window shows it, in
+    /// window mode a new window opens for it.
+    NewWorkspace,
+    /// Start renaming this window's workspace.
+    RenameWorkspace,
+    /// Show this workspace: in switcher mode here, in window mode in its own
+    /// window.
+    OpenWorkspace(WorkspaceId),
+    /// Move the tab at an index to a workspace (with one tab, a notice says
+    /// so instead).
+    MoveTabToWorkspace(usize, WorkspaceChoice),
+    /// Move a pane to a workspace (the workspace's only terminal: a notice
+    /// says so instead).
+    MovePaneToWorkspace(TerminalId, WorkspaceChoice),
+}
+
+/// Where a tab or pane moved from a menu goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkspaceChoice {
+    /// This workspace.
+    Existing(WorkspaceId),
+    /// A new workspace.
+    New,
 }
 
 /// What the menus need to know about the window.
@@ -123,6 +147,13 @@ pub struct MenuContext<'a> {
     pub profiles: &'a [Profile],
     /// The profiles' shortcuts (chord, profile index), for the labels.
     pub profile_bindings: &'a [(Chord, usize)],
+    /// Every workspace, as the switcher lists them.
+    pub workspaces: &'a [SwitcherEntry],
+    /// How the window shows workspaces.
+    pub window_mode: WindowMode,
+    /// Whether the focused pane is its workspace's only terminal (it cannot
+    /// be moved to another workspace).
+    pub focused_alone: bool,
 }
 
 /// The window's menu bar. Returns the command picked this frame, if any.
@@ -273,14 +304,40 @@ fn entry_text(ui: &Ui, e: &Entry) -> LayoutJob {
     job
 }
 
+/// The destinations of a move: every workspace but this window's, then New
+/// Workspace. Returns the one picked, if any.
+fn workspace_choices(ui: &mut Ui, workspaces: &[SwitcherEntry]) -> Option<WorkspaceChoice> {
+    let mut picked = None;
+    let mut others = workspaces.iter().filter(|e| !e.here).peekable();
+    let any = others.peek().is_some();
+    for e in others {
+        if ui.button(entry_label(e)).clicked() {
+            picked = Some(WorkspaceChoice::Existing(e.id));
+        }
+    }
+    if any {
+        ui.separator();
+    }
+    if ui.button("New Workspace").clicked() {
+        picked = Some(WorkspaceChoice::New);
+    }
+    picked
+}
+
 fn append(job: &mut LayoutJob, text: &str, format: &TextFormat) {
     if !text.is_empty() {
         job.append(text, 0.0, format.clone());
     }
 }
 
-/// The right-click menu of a tab.
-pub fn tab_menu(ui: &mut Ui, index: usize, tab_count: usize) -> Option<Command> {
+/// The right-click menu of a tab; `workspaces` are the destinations of Move
+/// to Workspace.
+pub fn tab_menu(
+    ui: &mut Ui,
+    index: usize,
+    tab_count: usize,
+    workspaces: &[SwitcherEntry],
+) -> Option<Command> {
     let mut picked = None;
     if ui.button("Close").clicked() {
         picked = Some(Command::CloseTab(index));
@@ -300,11 +357,26 @@ pub fn tab_menu(ui: &mut Ui, index: usize, tab_count: usize) -> Option<Command> 
     {
         picked = Some(Command::MoveTabToNewWindow(index));
     }
+    ui.add_enabled_ui(tab_count > 1, |ui| {
+        ui.menu_button("Move to Workspace", |ui| {
+            if let Some(c) = workspace_choices(ui, workspaces) {
+                picked = Some(Command::MoveTabToWorkspace(index, c));
+            }
+        });
+    });
     picked
 }
 
-/// The right-click menu of a pane.
-pub fn pane_menu(ui: &mut Ui, term: TerminalId, has_selection: bool) -> Option<Command> {
+/// The right-click menu of a pane; `workspaces` are the destinations of
+/// Move Pane to Workspace, offered unless the pane is `alone` (its
+/// workspace's only terminal).
+pub fn pane_menu(
+    ui: &mut Ui,
+    term: TerminalId,
+    has_selection: bool,
+    workspaces: &[SwitcherEntry],
+    alone: bool,
+) -> Option<Command> {
     let mut picked = None;
     if ui.add_enabled(has_selection, Button::new("Copy")).clicked() {
         picked = Some(Command::Copy);
@@ -319,6 +391,13 @@ pub fn pane_menu(ui: &mut Ui, term: TerminalId, has_selection: bool) -> Option<C
     if ui.button("Split Down").clicked() {
         picked = Some(Command::Split(term, SplitDir::Down));
     }
+    ui.add_enabled_ui(!alone, |ui| {
+        ui.menu_button("Move Pane to Workspace", |ui| {
+            if let Some(c) = workspace_choices(ui, workspaces) {
+                picked = Some(Command::MovePaneToWorkspace(term, c));
+            }
+        });
+    });
     ui.separator();
     if ui.button("Close").clicked() {
         picked = Some(Command::CloseTerminal(term));

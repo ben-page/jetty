@@ -6,6 +6,7 @@ use jetty_config::{Action, Chord, Settings};
 
 use crate::menus::{Command, chord_label};
 use crate::shortcuts::chord_matches;
+use crate::workspaces::SwitcherEntry;
 
 /// Rows shown at once.
 pub const MAX_ROWS: usize = 12;
@@ -39,6 +40,10 @@ pub struct PaletteContext<'a> {
     pub settings: &'a Settings,
     /// The shortcut bindings.
     pub bindings: &'a [(Chord, Action)],
+    /// Every workspace, as the switcher lists them.
+    pub workspaces: &'a [SwitcherEntry],
+    /// The active tab's index, if any.
+    pub active_tab: Option<usize>,
 }
 
 /// Contributes palette entries.
@@ -110,6 +115,8 @@ pub fn action_label(a: Action) -> &'static str {
         Action::GoToLastTab => "Go to Last Tab",
         Action::MoveTabLeft => "Move Tab Left",
         Action::MoveTabRight => "Move Tab Right",
+        Action::NewWorkspace => "New Workspace",
+        Action::RenameWorkspace => "Rename Workspace",
         _ => a.name(),
     }
 }
@@ -423,6 +430,8 @@ mod tests {
             &PaletteContext {
                 settings: &s,
                 bindings: &b,
+                workspaces: &[],
+                active_tab: None,
             },
             &mut out,
         );
@@ -700,6 +709,8 @@ mod tests {
         let cx = PaletteContext {
             settings: &s,
             bindings: &b,
+            workspaces: &[],
+            active_tab: None,
         };
         let sources: Vec<Box<dyn PaletteSource>> = vec![Box::new(ActionSource), Box::new(Profiles)];
         let mut out = Vec::new();

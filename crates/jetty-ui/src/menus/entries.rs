@@ -3,11 +3,14 @@
 //! Every built-in entry is always present, so its letter never depends on
 //! the window's state; one that cannot act now is disabled.
 
-use jetty_config::{Action, TabPosition, TabStyle};
+use jetty_config::{Action, TabPosition, TabStyle, WindowMode};
 use jetty_protocol::{SplitDir, TabView};
 
-use super::{Command, MenuContext, chord_label, profile_chord_label, session_label};
+use super::{
+    Command, MenuContext, WorkspaceChoice, chord_label, profile_chord_label, session_label,
+};
 use crate::menu_tree::{Entry, list_key};
+use crate::workspaces::{SwitcherEntry, entry_label};
 
 /// An entry for `command` showing `action`'s shortcut, if it has one.
 fn bound(cx: &MenuContext<'_>, label: &str, command: Command, action: Action) -> Entry {
@@ -149,23 +152,99 @@ pub(super) fn tab_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
     v
 }
 
-/// The scratch terminal, which belongs to the workspace (ADR-0014).
+/// New, rename and switch workspaces; move the active tab or the focused
+/// pane to another; the scratch terminal, which belongs to the workspace
+/// (ADR-0014).
 pub(super) fn workspace_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
+    let switch = if cx.workspaces.is_empty() {
+        vec![Entry::note("No workspaces")]
+    } else {
+        cx.workspaces
+            .iter()
+            .enumerate()
+            .map(|(i, e)| {
+                let label = entry_label(e).into_owned();
+                let open = Command::OpenWorkspace(e.id);
+                // One workspace per window: another window's workspace
+                // cannot come here.
+                if e.elsewhere && cx.window_mode == WindowMode::Window {
+                    Entry::command(label, open).enabled(false)
+                } else {
+                    Entry::radio(label, open, e.here)
+                }
+                .key(list_key(i))
+            })
+            .collect()
+    };
+    let movable_tab = cx.active_tab.filter(|_| cx.tabs.len() > 1);
+    let move_tab = match movable_tab {
+        Some(i) => move_choices(cx.workspaces, |c| Command::MoveTabToWorkspace(i, c)),
+        None => vec![Entry::note("The only tab cannot move")],
+    };
+    let movable_pane = cx.focused.filter(|_| !cx.focused_alone);
+    let move_pane = match movable_pane {
+        Some(t) => move_choices(cx.workspaces, |c| Command::MovePaneToWorkspace(t, c)),
+        None => vec![Entry::note("The only terminal cannot move")],
+    };
     vec![
+        bound(
+            cx,
+            "New Workspace",
+            Command::NewWorkspace,
+            Action::NewWorkspace,
+        ),
+        bound(
+            cx,
+            "Rename Workspace…",
+            Command::RenameWorkspace,
+            Action::RenameWorkspace,
+        ),
+        Entry::submenu("Switch to Workspace", switch).key('w'),
+        Entry::separator(),
+        Entry::submenu("Move Tab to Workspace", move_tab),
+        Entry::submenu("Move Pane to Workspace", move_pane),
+        Entry::separator(),
         bound(
             cx,
             "Scratch Terminal",
             Command::ToggleScratch,
             Action::ToggleScratch,
-        ),
+        )
+        .key('s'),
         bound(
             cx,
             "Promote Scratch to Tab",
             Command::PromoteScratch,
             Action::PromoteScratch,
         )
+        .key('p')
         .enabled(cx.has_scratch),
     ]
+}
+
+/// The destinations of a move: every workspace but this window's, then New
+/// Workspace.
+fn move_choices(
+    workspaces: &[SwitcherEntry],
+    make: impl Fn(WorkspaceChoice) -> Command,
+) -> Vec<Entry> {
+    let mut v: Vec<Entry> = workspaces
+        .iter()
+        .filter(|e| !e.here)
+        .enumerate()
+        .map(|(i, e)| {
+            Entry::command(
+                entry_label(e).into_owned(),
+                make(WorkspaceChoice::Existing(e.id)),
+            )
+            .key(list_key(i))
+        })
+        .collect();
+    if !v.is_empty() {
+        v.push(Entry::separator());
+    }
+    v.push(Entry::command("New Workspace", make(WorkspaceChoice::New)).key('n'));
+    v
 }
 
 /// New Window; Close Window and Quit side by side.

@@ -7,8 +7,8 @@
 //! tab rows (`tabs::tab_rows_into`), split separators (`panes`), the window icon
 //! (`icon`), the scratch terminal's geometry and keyboard target (`scratch`),
 //! and dragging tabs between windows (`tab_drag`), and profiles resolved into launches (`profiles`),
-//! the menu bar as data with its chord letters (`menu_tree`), and menu mode's
-//! keys (`menu_keys`).
+//! the menu bar as data with its chord letters (`menu_tree`), menu mode's
+//! keys (`menu_keys`), and the workspace switcher's rules (`workspaces`).
 //!
 //! On top of that, the egui chrome (`tabs`, `menus`) and the eframe app
 //! (`app::ClientApp`), which draws grids with `jetty-render`. Nothing here
@@ -34,6 +34,7 @@ pub mod shortcuts;
 pub mod tab_drag;
 pub mod tabs;
 pub mod term_view;
+pub mod workspaces;
 
 pub use app::{
     AppError, AppOptions, ClientApp, OpenWindow, Screenshot, StartServer, WindowLaunch,
@@ -46,3 +47,4 @@ pub use input::{PasteError, key_to_bytes, paste_bytes};
 pub use profiles::{ProfileSource, launch_spec};
 pub use selection::{SelKind, Selection};
 pub use shortcuts::match_action;
+pub use workspaces::WorkspaceSource;

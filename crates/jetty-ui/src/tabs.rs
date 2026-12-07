@@ -13,6 +13,7 @@ use jetty_protocol::{TabId, TabView};
 use crate::context::TabDeco;
 use crate::menus::{Command, tab_menu};
 use crate::profiles::ProfileLabel;
+use crate::workspaces::SwitcherEntry;
 
 /// Tab height, in points.
 const TAB_H: f32 = 24.0;
@@ -135,6 +136,8 @@ pub struct TabBarModel<'a> {
     pub style: TabStyle,
     /// The rows of the "▾" list, one per profile, in order.
     pub profiles: &'a [ProfileLabel],
+    /// The destinations the tab menu's Move to Workspace offers.
+    pub workspaces: &'a [SwitcherEntry],
 }
 
 /// Draws the tab bar for `model`. `cache` holds the titles, widths and rows
@@ -153,6 +156,7 @@ pub fn tab_bar(
         active,
         style,
         profiles,
+        workspaces,
     } = model;
     let font = TextStyle::Button.resolve(ui.style());
     let font_key = font_hash(&font, ui.ctx().pixels_per_point());
@@ -190,7 +194,7 @@ pub fn tab_bar(
                         count: tabs.len(),
                         deco: decos.get(i).unwrap_or(&none),
                     };
-                    let (rect, c) = draw_tab(ui, &tab, &font);
+                    let (rect, c) = draw_tab(ui, &tab, &font, workspaces);
                     tab_rects.push(rect);
                     if c.is_some() {
                         picked = c;
@@ -241,7 +245,12 @@ fn tint_color(c: Rgb) -> Color32 {
 }
 
 /// Draws one tab; returns its rect and the command given to it, if any.
-fn draw_tab(ui: &mut Ui, tab: &TabInput<'_>, font: &FontId) -> (Rect, Option<Command>) {
+fn draw_tab(
+    ui: &mut Ui,
+    tab: &TabInput<'_>,
+    font: &FontId,
+    workspaces: &[SwitcherEntry],
+) -> (Rect, Option<Command>) {
     let (rect, resp) = ui.allocate_exact_size(vec2(tab.width, TAB_H), Sense::CLICK | Sense::DRAG);
     let visuals = ui.visuals();
     let fill = if tab.active {
@@ -334,7 +343,7 @@ fn draw_tab(ui: &mut Ui, tab: &TabInput<'_>, font: &FontId) -> (Rect, Option<Com
         resp.clone().on_hover_text(tab.full_title);
     }
     resp.context_menu(|ui| {
-        if let Some(c) = tab_menu(ui, tab.index, tab.count) {
+        if let Some(c) = tab_menu(ui, tab.index, tab.count, workspaces) {
             picked = Some(c);
         }
     });

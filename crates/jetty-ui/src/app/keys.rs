@@ -234,6 +234,8 @@ impl ClientApp {
             Action::ResizeUp => Some(Command::Resize(FocusDir::Up)),
             Action::ResizeDown => Some(Command::Resize(FocusDir::Down)),
             Action::MenuMode => return self.toggle_menu_mode(),
+            Action::NewWorkspace => Some(Command::NewWorkspace),
+            Action::RenameWorkspace => Some(Command::RenameWorkspace),
             _ => {
                 let ws = self.ws.as_ref();
                 tab_action_command(

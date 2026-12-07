@@ -1,19 +1,31 @@
 //! Tests for the menu bar's entries and the chord labels.
 
 use super::*;
-use jetty_config::{TabPosition, default_bindings, default_profiles, parse_chord};
-use jetty_protocol::TabId;
+use crate::workspaces::SwitcherEntry;
+use jetty_config::{TabPosition, WindowMode, default_bindings, default_profiles, parse_chord};
+use jetty_protocol::{TabId, WorkspaceId};
 use std::fmt::Write as _;
 
 /// The window state the menu tests share: default bindings, two
 /// profiles (the second with a shortcut), two closed sessions, a
-/// focused terminal, a selection, two tabs and a scratch terminal.
+/// focused terminal, a selection, two tabs, a scratch terminal, and two
+/// workspaces (this window's, and one another window shows).
 struct Fixture {
     bindings: Vec<(Chord, Action)>,
     profiles: Vec<Profile>,
     profile_bindings: Vec<(Chord, usize)>,
     closed: Vec<SessionView>,
     tabs: Vec<TabView>,
+    workspaces: Vec<SwitcherEntry>,
+}
+
+fn workspace(id: u64, name: &str, here: bool) -> SwitcherEntry {
+    SwitcherEntry {
+        id: WorkspaceId::from(id),
+        name: name.to_owned(),
+        here,
+        elsewhere: !here,
+    }
 }
 
 fn term() -> TerminalId {
@@ -45,6 +57,7 @@ fn fixture() -> Fixture {
             closed_session(8, "htop", None),
         ],
         tabs: vec![tab(1, "zsh"), tab(2, "vim")],
+        workspaces: vec![workspace(1, "jetty", true), workspace(2, "notes", false)],
     }
 }
 
@@ -62,6 +75,9 @@ fn full(f: &Fixture) -> MenuContext<'_> {
         bindings: &f.bindings,
         profiles: &f.profiles,
         profile_bindings: &f.profile_bindings,
+        workspaces: &f.workspaces,
+        window_mode: WindowMode::Window,
+        focused_alone: false,
     }
 }
 
@@ -78,6 +94,8 @@ fn bare(f: &Fixture) -> MenuContext<'_> {
         active_tab: None,
         tabs: &[],
         has_scratch: false,
+        workspaces: &[],
+        focused_alone: true,
         ..full(f)
     }
 }
@@ -182,7 +200,14 @@ fn every_top_menu_has_entries() {
 }
 
 /// The submenus whose contents are dynamic lists: their length varies.
-const DYNAMIC: [&str; 3] = ["New Tab with Profile", "Go to Tab", "Recently Closed"];
+const DYNAMIC: [&str; 6] = [
+    "New Tab with Profile",
+    "Go to Tab",
+    "Recently Closed",
+    "Switch to Workspace",
+    "Move Tab to Workspace",
+    "Move Pane to Workspace",
+];
 
 /// Every lettered entry as (path, letter), dynamic lists' contents left out.
 fn letter_map(entries: &[Entry], path: &str, out: &mut Vec<(String, Option<char>)>) {
@@ -386,6 +411,17 @@ fn items_sit_in_their_noun_menus() {
         ("Tab", Command::MoveTab { from: 0, to: 1 }),
         ("Tab", Command::SelectTab(0)),
         ("Tab", Command::ReopenClosed(SessionId::from(7))),
+        ("Workspace", Command::NewWorkspace),
+        ("Workspace", Command::RenameWorkspace),
+        ("Workspace", Command::OpenWorkspace(WorkspaceId::from(1))),
+        (
+            "Workspace",
+            Command::MoveTabToWorkspace(0, WorkspaceChoice::New),
+        ),
+        (
+            "Workspace",
+            Command::MovePaneToWorkspace(t, WorkspaceChoice::New),
+        ),
         ("Workspace", Command::ToggleScratch),
         ("Workspace", Command::PromoteScratch),
         ("Window", Command::NewWindow),
@@ -513,9 +549,16 @@ fn every_entry_with_an_action_shows_its_shortcut() {
         let entries = menu_entries(m, &cx);
         for e in flat(&entries) {
             // Dynamic lists: profiles show their own shortcuts (tested
-            // above); closed sessions have none.
+            // above); closed sessions and workspaces have none.
             let built_in = match command_of(e) {
-                Some(Command::NewTabWith(_) | Command::SelectTab(_)) | None => false,
+                Some(
+                    Command::NewTabWith(_)
+                    | Command::SelectTab(_)
+                    | Command::OpenWorkspace(_)
+                    | Command::MoveTabToWorkspace(..)
+                    | Command::MovePaneToWorkspace(..),
+                )
+                | None => false,
                 Some(Command::ReopenClosed(_)) => e.label == "Reopen Last Closed",
                 Some(_) => !NO_ACTION.contains(&e.label.as_str()),
             };
@@ -725,4 +768,126 @@ fn go_to_tab_lists_the_tabs_with_list_keys_and_stays_when_empty() {
         tab_sub(&bare(&f), "Go to Tab").as_slice(),
         [Entry::note("No tabs")]
     );
+}
+
+fn workspace_sub(cx: &MenuContext<'_>, label: &str) -> Vec<Entry> {
+    let entries = menu_entries(top("Workspace"), cx);
+    match entries
+        .into_iter()
+        .find(|e| e.label == label)
+        .map(|e| e.kind)
+    {
+        Some(EntryKind::Submenu(sub)) => sub,
+        other => panic!("{label}: {other:?}"),
+    }
+}
+
+/// (label, command, enabled, radio mark) of each entry; separators and
+/// notes as their label alone.
+fn summary(entries: &[Entry]) -> Vec<(String, Option<Command>, bool, bool)> {
+    entries
+        .iter()
+        .map(|e| {
+            let selected = matches!(e.kind, EntryKind::Radio { selected: true, .. });
+            (e.label.clone(), command_of(e), enabled(e), selected)
+        })
+        .collect()
+}
+
+#[test]
+fn switch_to_workspace_marks_this_one_and_greys_another_windows_in_window_mode() {
+    let f = fixture();
+    let (here, other) = (WorkspaceId::from(1), WorkspaceId::from(2));
+    let row = |l: &str, id, on: bool, sel: bool| {
+        (l.to_owned(), Some(Command::OpenWorkspace(id)), on, sel)
+    };
+    assert_eq!(
+        summary(&workspace_sub(&full(&f), "Switch to Workspace")),
+        vec![
+            row("jetty", here, true, true),
+            row("notes (in another window)", other, false, false),
+        ]
+    );
+    let switcher = MenuContext {
+        window_mode: WindowMode::Switcher,
+        ..full(&f)
+    };
+    assert_eq!(
+        summary(&workspace_sub(&switcher, "Switch to Workspace")),
+        vec![
+            row("jetty", here, true, true),
+            row("notes (in another window)", other, true, false),
+        ]
+    );
+    let none = workspace_sub(&bare(&f), "Switch to Workspace");
+    assert!(matches!(
+        none[..],
+        [Entry {
+            kind: EntryKind::Note,
+            ..
+        }]
+    ));
+}
+
+#[test]
+fn move_to_workspace_offers_the_others_then_a_new_one() {
+    let f = fixture();
+    let t = term();
+    let other = WorkspaceChoice::Existing(WorkspaceId::from(2));
+    let sep = (String::new(), None, true, false);
+    assert_eq!(
+        summary(&workspace_sub(&full(&f), "Move Tab to Workspace")),
+        vec![
+            (
+                "notes (in another window)".to_owned(),
+                Some(Command::MoveTabToWorkspace(0, other)),
+                true,
+                false
+            ),
+            sep.clone(),
+            (
+                "New Workspace".to_owned(),
+                Some(Command::MoveTabToWorkspace(0, WorkspaceChoice::New)),
+                true,
+                false
+            ),
+        ]
+    );
+    assert_eq!(
+        summary(&workspace_sub(&full(&f), "Move Pane to Workspace")),
+        vec![
+            (
+                "notes (in another window)".to_owned(),
+                Some(Command::MovePaneToWorkspace(t, other)),
+                true,
+                false
+            ),
+            sep,
+            (
+                "New Workspace".to_owned(),
+                Some(Command::MovePaneToWorkspace(t, WorkspaceChoice::New)),
+                true,
+                false
+            ),
+        ]
+    );
+    // A lone tab, or a workspace's only terminal, cannot move: a note says so.
+    let lone = MenuContext {
+        tabs: &f.tabs[..1],
+        focused_alone: true,
+        ..full(&f)
+    };
+    for label in ["Move Tab to Workspace", "Move Pane to Workspace"] {
+        let sub = workspace_sub(&lone, label);
+        assert!(
+            matches!(
+                sub[..],
+                [Entry {
+                    kind: EntryKind::Note,
+                    ..
+                }]
+            ),
+            "{label}: {sub:?}"
+        );
+    }
 }

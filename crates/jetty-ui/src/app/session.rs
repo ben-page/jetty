@@ -93,6 +93,7 @@ impl ClientApp {
         self.copy_targets.clear();
         self.last_report_cell = None;
         self.reset_windows();
+        self.workspaces.reset();
     }
 
     /// Takes the messages that arrived and applies them (from `logic`, so
@@ -140,6 +141,7 @@ impl ClientApp {
             ServerMsg::Notice { text } => self.show_notice(text),
             ServerMsg::OpenWindow { workspace } => self.queue_window(workspace),
             ServerMsg::TabDropOffered { tab } => self.tab_drop_offered(tab),
+            ServerMsg::Workspaces(list) => self.set_workspaces(list),
             _ => {}
         }
     }
@@ -184,9 +186,13 @@ impl ClientApp {
                 None
             }
         });
+        let prev_id = self.ws.as_ref().map(|w| w.id);
         self.ws = Some(ws);
         self.refresh_tab_decos();
         self.geom.valid = false;
+        if prev_id != self.ws.as_ref().map(|w| w.id) {
+            self.refresh_switcher();
+        }
     }
 
     /// Recomputes the tab decorations from the workspace view and the colour

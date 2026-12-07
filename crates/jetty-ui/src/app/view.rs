@@ -7,18 +7,20 @@ use egui::{
     Color32, CornerRadius, EventFilter, Frame, Id, Margin, Sense, Stroke, StrokeKind, Ui, pos2,
     vec2,
 };
-use jetty_config::{Rgb, TabPosition};
+use jetty_config::{Rgb, TabPosition, WindowMode};
 use jetty_core::grid_dims;
 use jetty_protocol::{ClientMsg, MouseMode, PROTO_VERSION};
 use jetty_render::pipeline::{RenderResources, TermCallback};
 use std::cmp::Ordering;
 
+use super::workspaces::only_terminal;
 use super::{ClientApp, Confirmed, Dialog, Link, NOTICE_TIME};
 use crate::conn::ConnState;
 use crate::menus::{Command, menu_bar, pane_menu, scratch_menu};
 use crate::panes::{GRAB, PANE_PAD, separators};
 use crate::tabs::{TabBarModel, tab_bar};
 use crate::term_view::{grid_fit_delta, sel_range};
+use crate::workspaces::workspace_switcher;
 
 /// Window resizes tried for `--grid` before giving up.
 const MAX_FIT_ATTEMPTS: u8 = 5;
@@ -180,33 +182,8 @@ impl ClientApp {
 
         // egui gives the first panel on an edge the outermost spot, so the
         // notice (above) stays lowest when the tab bar is at the bottom.
-        if let Some(ws) = &self.ws {
-            let active = usize::try_from(ws.active_tab).unwrap_or(usize::MAX);
-            let tab_rects = &mut self.windows.tab_rects;
-            let cache = &mut self.windows.tab_bar_cache;
-            let profiles = &self.profiles.labels;
-            let panel = match self.tab_position {
-                TabPosition::Bottom => egui::Panel::bottom("jetty-tabs"),
-                // Top, and any position added later until it is drawn.
-                _ => egui::Panel::top("jetty-tabs"),
-            };
-            let bar = panel.show(ui, |ui| {
-                ui.add_space(2.0);
-                let model = TabBarModel {
-                    tabs: &ws.tabs,
-                    decos: &self.tab_decos,
-                    active,
-                    style: self.tab_style,
-                    profiles,
-                };
-                let r = tab_bar(ui, &model, cache, tab_rects);
-                ui.add_space(2.0);
-                r
-            });
-            if bar.inner.picked.is_some() {
-                picked = bar.inner.picked;
-            }
-            self.tab_bar_drawn(bar.response.rect);
+        if let Some(c) = self.tab_panel(ui) {
+            picked = Some(c);
         }
 
         if let Some(c) = picked {
@@ -222,6 +199,47 @@ impl ClientApp {
         } else {
             1.0
         }
+    }
+
+    /// The tab bar, at the top or bottom as set, with the workspace switcher
+    /// left of it in switcher mode (wrapped rows stay to its right). Returns the command picked, if any.
+    fn tab_panel(&mut self, ui: &mut Ui) -> Option<Command> {
+        let ws = self.ws.as_ref()?;
+        let tab_rects = &mut self.windows.tab_rects;
+        let cache = &mut self.windows.tab_bar_cache;
+        let entries = self.workspaces.switcher.as_slice();
+        let switcher = self.settings.workspaces.window_mode == WindowMode::Switcher;
+        let model = TabBarModel {
+            tabs: &ws.tabs,
+            decos: &self.tab_decos,
+            active: usize::try_from(ws.active_tab).unwrap_or(usize::MAX),
+            style: self.tab_style,
+            profiles: &self.profiles.labels,
+            workspaces: entries,
+        };
+        let panel = match self.tab_position {
+            TabPosition::Bottom => egui::Panel::bottom("jetty-tabs"),
+            // Top, and any position added later until it is drawn.
+            _ => egui::Panel::top("jetty-tabs"),
+        };
+        let bar = panel.show(ui, |ui| {
+            ui.add_space(2.0);
+            let mut tabs = |ui: &mut Ui| tab_bar(ui, &model, cache, tab_rects).picked;
+            let picked = if switcher {
+                ui.horizontal_top(|ui| {
+                    let chosen = workspace_switcher(ui, entries);
+                    let from_tabs = ui.vertical(|ui| tabs(ui)).inner;
+                    chosen.or(from_tabs)
+                })
+                .inner
+            } else {
+                tabs(ui)
+            };
+            ui.add_space(2.0);
+            picked
+        });
+        self.tab_bar_drawn(bar.response.rect);
+        bar.inner
     }
 
     /// The panes area.
@@ -445,7 +463,8 @@ impl ClientApp {
                     let c = if scratch == Some(term) {
                         scratch_menu(ui, term, has_selection)
                     } else {
-                        pane_menu(ui, term, has_selection)
+                        let alone = self.ws.as_ref().is_some_and(|w| only_terminal(w, term));
+                        pane_menu(ui, term, has_selection, &self.workspaces.switcher, alone)
                     };
                     if c.is_some() {
                         picked = c;
