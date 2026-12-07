@@ -552,7 +552,34 @@ By class: W 47.8% (feed), P 46.4%, O 3.0%, K 0.2%, L 0.2%, D 0%. Session-1 (all 
 Notes. (1) `TermState::feed` self time (14.9% / 12.3% / 9.6% / 47.8%) very likely includes inlined `vte` parser code, so it is an upper bound on the wrapper; the criterion `term_state` / `bare` ratio below is the clean wrapper figure. (2) The `[k] 0000000000000000` samples are kernel-side samples the paranoid-2 recorder could not resolve. (3) Damage and wake (`jetty_server::damage`, `crossbeam`, futex) never exceeds 0.1% of any run; session, client and router threads together are under 2% of the reader's CPU in every case.
 
 ### Results: criterion baselines
-_Task 2._
+Measured on the same tree as the headless baseline (`plan/v1-performance` on main ac14aa3), `cargo bench` with criterion defaults, one bench at a time after `preflight` passed (3rd try: load average 0.75 1.77 1.83, governor performance; `sqlservr` ~30% of one core in the background; two earlier tries refused on load from the preceding commit/build work, ALLOW_NOISY not set). Commands: `cargo bench -p jetty-term --bench pipeline`, `-p jetty-ui --bench grid_apply`, `-p jetty-render --bench prepare`; all exit 0. The render bench found a GPU adapter and ran. Values are criterion's median point estimate (`target/criterion/*/new/estimates.json`, not in the repo) with its 95% confidence interval; the throughput column is criterion's own point estimate for the ~1 MiB payload (its slope estimate, so it can differ from the median time by a percent or two).
+
+| id | median | 95% CI | throughput |
+|---|---:|---|---:|
+| parse/scrolling/bare | 5.334 ms | 5.328-5.342 ms | 187.0 MiB/s |
+| parse/scrolling/term_state | 6.348 ms | 6.337-6.353 ms | 157.6 MiB/s |
+| parse/scrolling_fullscreen/bare | 5.791 ms | 5.735-5.875 ms | 171.3 MiB/s |
+| parse/scrolling_fullscreen/term_state | 6.824 ms | 6.756-6.896 ms | 145.9 MiB/s |
+| parse/dense_cells/bare | 3.397 ms | 3.393-3.402 ms | 305.2 MiB/s |
+| parse/dense_cells/term_state | 3.666 ms | 3.642-3.700 ms | 281.9 MiB/s |
+| parse/text/bare | 5.859 ms | 5.782-5.918 ms | 167.8 MiB/s |
+| parse/text/term_state | 6.921 ms | 6.817-7.088 ms | 142.4 MiB/s |
+| update/full_103x28 | 94.66 us | 94.58-94.74 us | |
+| update/full_200x50 | 326.17 us | 325.99-326.40 us | |
+| frame/full_200x50 | 51.20 us | 51.14-51.34 us | |
+| select/text_between_10k_x_200 | 9.163 ms | 9.113-9.209 ms | |
+| select/text_between_abs_10k_x_200 | 9.201 ms | 9.150-9.251 ms | |
+| apply/full_200x50 | 45.74 us | 45.62-45.83 us | |
+| apply/one_row_200x50 | 891.4 ns | 890.7-893.3 ns | |
+| apply/full_200x50_with_selection | 52.14 us | 52.02-52.22 us | |
+| prepare/full_200x50 | 340.18 us | 339.19-340.67 us | |
+| prepare/one_row_200x50 | 7.254 us | 7.230-7.298 us | |
+
+**Wrapper overhead** per case = `term_state / bare - 1` (event swap, OSC scan and line tracking together, medians): scrolling +19.0%, scrolling_fullscreen +17.8%, dense_cells +7.9%, text +18.1%; range 7.9% to 19.0%.
+
+**Select All lock hold** = the larger of the two select ids: `text_between_abs_10k_x_200`, 9.20 ms (the other is 9.16 ms; the two paths are within 0.5% of each other, so Task 7's budget input is about 9.2 ms for 10,000 history lines at 200x50).
+
+Wide intervals worth knowing: `parse/scrolling_fullscreen/bare` and `parse/text/*` have CIs 1.5-4% wide (criterion flagged outliers); every other id is within 1%.
 
 ### Results: baseline (windowed)
 _Task 4._
