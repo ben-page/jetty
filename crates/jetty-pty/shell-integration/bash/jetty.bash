@@ -99,13 +99,15 @@ __jetty_precmd() {
 # Whether the line just read, which left the history number unchanged, is
 # the newest history entry again: ignoredups skipped it, or erasedups
 # dropped its older copy. $BASH_COMMAND (the line's first simple command)
-# must be the whole entry or end where a separator follows. Never under
-# ignorespace or ignoreboth: a leading-space line leaves the number
-# unchanged too, and nothing a DEBUG trap can read tells the two apart.
+# must be the whole entry or end where a separator follows. Never when
+# anything else may have kept the line out, since a kept-out line leaves
+# the number unchanged too and nothing a DEBUG trap can read tells it from
+# a repeat: ignorespace or ignoreboth, HISTIGNORE, or history off.
 __jetty_repeated() {
     builtin local sep=$'^[[:blank:]]*($|[;&|\n])'
     builtin local hc=":${HISTCONTROL-}:"
-    [[ $hc == *:ignoredups:* || $hc == *:ignoreboth:* || $hc == *:erasedups:* ]] &&
+    [[ -o history && -z ${HISTIGNORE-} ]] &&
+        [[ $hc == *:ignoredups:* || $hc == *:ignoreboth:* || $hc == *:erasedups:* ]] &&
         [[ $hc != *:ignorespace:* && $hc != *:ignoreboth:* ]] &&
         [[ -n $BASH_COMMAND && $__jetty_line == "$BASH_COMMAND"* ]] &&
         [[ ${__jetty_line:${#BASH_COMMAND}} =~ $sep ]]

@@ -651,8 +651,8 @@ fn bash_ignoreboth_never_reports_a_leading_space_repeat() {
 
 #[test]
 fn bash_ignoredups_never_reports_a_longer_previous_command() {
-    // HISTIGNORE keeps `echo` out of history; its first simple command is
-    // only the start of the newest entry's, so it is not a repeat.
+    // HISTIGNORE keeps `echo` out of history, and it is only the start of
+    // the newest entry's first command: it is not a repeat.
     let rc = "HISTCONTROL=ignoredups\nHISTIGNORE=echo\nPS1='$ '\n";
     let mut sh = launch("bash", &[(".bashrc", rc)], true);
     sh.wait_prompt();
@@ -676,6 +676,35 @@ fn bash_without_ignoredups_never_reports_an_unsaved_line() {
     let ev = sh.run("echo");
     assert!(ev.contains(&sh.authentic(MarkKind::CommandStart)), "{ev:?}");
     assert_eq!(command_lines(&ev, &sh.nonce), [] as [&str; 0], "{ev:?}");
+}
+
+#[test]
+fn bash_ignoredups_never_reports_a_histignore_line() {
+    // HISTIGNORE keeps the second line out of history; it begins with the
+    // newest entry, but the user did not run that entry again.
+    let rc = "HISTCONTROL=ignoredups\nHISTIGNORE='*secret*'\nPS1='$ '\n";
+    let mut sh = launch("bash", &[(".bashrc", rc)], true);
+    sh.wait_prompt();
+    let ev = sh.run("true");
+    assert_eq!(command_lines(&ev, &sh.nonce), ["true"], "{ev:?}");
+    let ev = sh.run("true && echo secret");
+    assert!(ev.contains(&sh.authentic(MarkKind::CommandStart)), "{ev:?}");
+    assert_eq!(command_lines(&ev, &sh.nonce), [] as [&str; 0], "{ev:?}");
+}
+
+#[test]
+fn bash_ignoredups_with_history_off_never_reports_a_repeat() {
+    // With history off nothing is added, so an unchanged number says
+    // nothing about the line typed; the newest entry is the loaded file's.
+    let rc = "HISTCONTROL=ignoredups\nset +o history\nPS1='$ '\n";
+    let files = [(".bashrc", rc), (".history", "ls; true\n")];
+    let mut sh = launch("bash", &files, true);
+    sh.wait_prompt();
+    for _ in 0..2 {
+        let ev = sh.run("ls");
+        assert!(ev.contains(&sh.authentic(MarkKind::CommandStart)), "{ev:?}");
+        assert_eq!(command_lines(&ev, &sh.nonce), [] as [&str; 0], "{ev:?}");
+    }
 }
 
 /// A two-line `for` loop holding `\`, `;`, a newline and a control

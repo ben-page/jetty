@@ -156,11 +156,10 @@ agent = "claude-code"               # optional agent id: a-z, 0-9, _ and -, up t
 - **bash `extdebug` and `set -T`.** They make the `DEBUG` trap fire inside Jetty's own prompt code, so every prompt
   looks like a running command.
 - **bash repeated commands.** Under `ignoredups` or `erasedups` a repeated command leaves the history number unchanged,
-  so Jetty takes it from the newest history entry when the line's first command begins that entry. With `ignorespace` or
-  `ignoreboth` as well, a repeat looks the same as a line you kept out with a leading space, so Jetty records no
-  command for it. A repeat that bash rewrites before Jetty sees it (`echo hi >f`, an `if` line) isn't recorded. A line
-  `HISTIGNORE` keeps out is recorded as the newest entry if that entry starts with it followed by `;`, `&` or `|`
-  (`ls` after `ls; pwd`).
+  so Jetty takes it from the newest history entry when the line's first command begins that entry. It doesn't under
+  `ignorespace` or `ignoreboth`, under `HISTIGNORE`, or with history off: there a repeat looks the same as a line kept
+  out of history, so Jetty records no command for it. A repeat that bash rewrites before Jetty sees it (`echo hi >f`,
+  an `if` line, a line starting with a space) isn't recorded either.
 - **Bracketed paste off.** If your line editor never turns bracketed paste on (bash's `set enable-bracketed-paste
   off`), a re-run is typed 150 ms after the prompt, and a multi-line command runs line by line.
 - **Prompt frameworks.** bash-preexec, starship and powerlevel10k haven't been measured. A shared-history
