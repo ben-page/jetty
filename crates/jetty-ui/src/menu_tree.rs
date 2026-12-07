@@ -12,9 +12,27 @@ use std::ops::Range;
 
 use crate::menus::Command;
 
+/// Which menu of the bar a [`TopMenu`] is, so building its entries is an
+/// exhaustive match.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuId {
+    /// The focused terminal: copy, paste, panes.
+    Terminal,
+    /// Tabs: new, rename, close, move, reopen.
+    Tab,
+    /// The workspace: the scratch terminal.
+    Workspace,
+    /// Windows: new, close, quit.
+    Window,
+    /// The palette, the font size and the tab bar.
+    View,
+}
+
 /// A menu in the bar: its title and the letter that opens it in menu mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TopMenu {
+    /// Which menu this is.
+    pub id: MenuId,
     /// The title shown in the bar.
     pub title: &'static str,
     /// The lowercase letter that opens it.
@@ -25,22 +43,27 @@ pub struct TopMenu {
 /// `n`, View `v`. Help (`h`) joins when its items exist.
 pub const TOP_MENUS: &[TopMenu] = &[
     TopMenu {
+        id: MenuId::Terminal,
         title: "Terminal",
         letter: 't',
     },
     TopMenu {
+        id: MenuId::Tab,
         title: "Tab",
         letter: 'a',
     },
     TopMenu {
+        id: MenuId::Workspace,
         title: "Workspace",
         letter: 'w',
     },
     TopMenu {
+        id: MenuId::Window,
         title: "Window",
         letter: 'n',
     },
     TopMenu {
+        id: MenuId::View,
         title: "View",
         letter: 'v',
     },

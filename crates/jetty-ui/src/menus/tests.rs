@@ -203,6 +203,17 @@ fn built_in_letters_do_not_depend_on_window_state() {
 fn top_letters_are_unique() {
     let titles: Vec<&str> = TOP_MENUS.iter().map(|m| m.title).collect();
     assert_eq!(titles, ["Terminal", "Tab", "Workspace", "Window", "View"]);
+    let ids: Vec<MenuId> = TOP_MENUS.iter().map(|m| m.id).collect();
+    assert_eq!(
+        ids,
+        [
+            MenuId::Terminal,
+            MenuId::Tab,
+            MenuId::Workspace,
+            MenuId::Window,
+            MenuId::View
+        ]
+    );
     let letters: Vec<char> = TOP_MENUS.iter().map(|m| m.letter).collect();
     assert_eq!(letters, ['t', 'a', 'w', 'n', 'v']);
     for (i, a) in letters.iter().enumerate() {
@@ -407,6 +418,59 @@ fn built_in_letters_are_pinned() {
         render(&mut out, &menu_entries(m, &cx), 0);
     }
     insta::assert_snapshot!(out);
+}
+
+#[test]
+fn close_window_and_quit_show_their_configured_shortcuts() {
+    let mut f = fixture();
+    f.bindings
+        .push((parse_chord("ctrl+shift+q").unwrap(), Action::QuitAll));
+    f.bindings
+        .push((parse_chord("ctrl+alt+w").unwrap(), Action::CloseWindow));
+    let cx = full(&f);
+    let (_, close) = find(&cx, Command::CloseWindow).unwrap();
+    let (_, quit) = find(&cx, Command::QuitAll).unwrap();
+    assert_eq!(close.shortcut.as_deref(), Some("Ctrl+Alt+W"));
+    assert_eq!(quit.shortcut.as_deref(), Some("Ctrl+Shift+Q"));
+}
+
+/// Built-in entries with no `Action` yet, so no shortcut to show.
+const NO_ACTION: [&str; 4] = ["Rename Tab…", "Close Other Tabs", "Wrap", "Scroll"];
+
+#[test]
+fn every_entry_with_an_action_shows_its_shortcut() {
+    let mut f = fixture();
+    // Every action bound, each to its own chord.
+    f.bindings = Action::ALL
+        .iter()
+        .enumerate()
+        .map(|(i, &a)| {
+            let mut chord = Chord::default();
+            chord.ctrl = true;
+            chord.key = format!("k{i}");
+            (chord, a)
+        })
+        .collect();
+    let cx = full(&f);
+    for m in TOP_MENUS {
+        let entries = menu_entries(m, &cx);
+        for e in flat(&entries) {
+            // Dynamic lists: profiles show their own shortcuts (tested
+            // above); closed sessions have none.
+            let built_in = match command_of(e) {
+                Some(Command::NewTabWith(_) | Command::ReopenClosed(_)) | None => false,
+                Some(_) => !NO_ACTION.contains(&e.label.as_str()),
+            };
+            if built_in {
+                assert!(
+                    e.shortcut.is_some(),
+                    "{} › {} shows no shortcut",
+                    m.title,
+                    e.label
+                );
+            }
+        }
+    }
 }
 
 #[test]
