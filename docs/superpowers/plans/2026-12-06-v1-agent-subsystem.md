@@ -781,8 +781,20 @@ Base `main` a7174c9 (unmoved at the end: no rebase). `PROTO_VERSION` 5 to 6. ADR
 - **R19** D10 wins over the plan's GenericAdapter text: the tab title's agent step uses only the session name, never the display name. Cost: an agent with no session name shows its program or status title instead of "Claude Code".
 - **R20** Painted check and cross marks (egui fonts lack the glyphs); a running row shows live elapsed time. Cost: none known.
 - **R21** `main` unmoved: no rebase, `PROTO_VERSION` 6, ADR 0018; the controller files issues after the final review and cites only landed shas. Cost: issues filed a step later.
+- **R22** (final review I1) A terminal started with a command (`spawn_command`) counts as a program in the foreground whatever its pid: the login shell `exec`s the command, keeping the shell's pid, so profile programs always read as the shell (no Needs you from a bell or OSC 9/99/777, no Gone quiet). The host looks the foreground identity up again on every tick while a ByProfile monitor has not yet seen its agent process (`exec` keeps the pid but changes the name). Cost: a profile command that is itself a shell reads as a program (only bell and quiet semantics; no Working-guard issue).
+- **R23** (I2, was m35) `current_exe()` reads `<path> (deleted)` after an upgrade in place: the mark is stripped when the stripped path exists, otherwise no hook command is built (no launch plan, no consent offer). Cost: none.
+- **R24** (I3, plan defect) The activity panel opens by default only once its terminal has at least one activity entry (and a detected agent, and `open_for_agents`): generic and status-app-only detection has no activity source and opened an empty 360 px panel. No wire change. Cost: an agent's panel appears at its first command rather than at detection.
+- **R25** (I4, was m43) Every tab reserves the marker width: a marker appearing changed the tab's width, so a Wrap row could gain or lose a tab and resize every terminal. Cost: 14 pt per tab.
+- **R26** (I5) Batching: one `AgentEvent::Activity` per `drive()` per terminal carries all its activity, and the router sends one `ServerMsg::Activity` with at most `MAX_ACTIVITY_ENTRIES` changed entries; one message per transcript event could overflow the 4096-message client queue and drop the window. Cost: an API change inside `jetty-agents` and `jetty-server`.
+- **R27** The cheap final-review items were folded into the single fix wave: m26, m32, m13, m42, m5, m27 with the ADR symlink sentence (monitor reads open `O_NOFOLLOW | O_NONBLOCK` and `fstat` a regular file; the settings write keeps following its symlink), the host requires a pending question for `Consent{Add}`, ADR 0018 corrections (symlink sentence, R17/R22 foreground rule, the m46 `[ -x ]` guard), and these ledger additions. The rest is deferred to issues. Cost: none beyond the wave.
 
 Owner decisions D13-D17 are in the Decisions section. D17 (flood guard, 10 per terminal per 10 s) is implemented in `router/status.rs`.
+
+### Notes
+
+- `jetty-platform` `socket::tests::stale_socket_is_replaced` is load-flaky (AlreadyRunning under heavy load; passes alone). Not checked at the merge-base.
+- Task 1A: the bash script chains the user's DEBUG trap; under `extdebug` a skipping trap keeps `echo alive` from running (`alive` is not printed, asserted since the final fix wave), and the shell does not hang.
+- m18 (the holder lookup duplicated three times) was resolved in Task 9 (`Router::holder_of`).
 
 ### Commits by task
 
@@ -802,13 +814,16 @@ Owner decisions D13-D17 are in the Decisions section. D17 (flood guard, 10 per t
 | 10 | cf78c22, 76cd4aa |
 | 11 | c2ba9dc, c57fc31, c3b2d13 |
 | 12 | f9d5a97, be3477d |
-| 13 | this commit |
+| 13 | 374c3b6 |
+| Final fix wave | 4b866ca, f4de5bd, 72fa6cd, f000acf, f344a08, 92a50e8, 484f4b9, and the docs commit |
 
 ### Gate (`scripts/check.sh`, exit 0, at be3477d plus the docs of Task 13)
 
 fmt, clippy `-D warnings` and `cargo deny` (advisories, bans, licenses, sources) ok. Passed / Failed per crate (unit, integration and doc tests summed; ignored in brackets):
 
 jetty-agents 52/0; jetty-config 38/0; jetty-core 148/0; jetty-latency-probe 116/0 [4]; jetty-persist 17/0; jetty-platform 28/0; jetty-protocol 41/0; jetty-pty 60/0 [1]; jetty-render 16/0 [1]; jetty-server 130/0; jetty-term 63/0; jetty-ui 199/0; apps client 9/0, server 4/0; jetty-drainbench 4/0. Total Passed 925, Failed 0. No benchmarks (the performance wave measures).
+
+After the final fix wave (`scripts/check.sh` exit 0 at 484f4b9): Passed 941, Failed 0, Ignored 6.
 
 ### Deferred to issues (filed after the final review)
 
@@ -829,7 +844,6 @@ From review minors:
 - m2 a busy burst spans gaps shorter than `quiet_after`.
 - m3 `ForegroundShell(true)` without Prompt or Finished leaves Working latched.
 - m4 `snapshot()` clones the message twice per apply.
-- m5 rename Task 1A test 3 (`_with_set_e_` is no longer true) and assert `alive` is absent.
 - m6 a 7501 reply can precede DA/DSR replies issued inside a mode-2026 sync update.
 - m7 OSC 99 base64 is decoded per chunk (lossy UTF-8 when a chunk splits a character).
 - m8 a final OSC 99 chunk with an unknown `p` leaves the id pending.
@@ -837,7 +851,6 @@ From review minors:
 - m11 small polish in `osc.rs`, `program_status.rs`, `notify.rs`.
 - Task 2: conformance garbage lacks `Foreground(Some)` and large payloads; the id round-trip doc overstates (cannot fail by construction); duplicate detection sees only kept entries; `ChattyMonitor` inline path.
 - m12 no caps on `AgentView.name/title/session_id`, `ConsentView.agent_name`, `WorkspaceView.terminals.len()` (`MAX_FRAME` bounds the total).
-- m13 no golden pins for `ActivityOutput` (12, 31), `ConsentRequest`, `MarkSeen`.
 - m14 `proc_identity` reads comm, cmdline and stat separately (pid reuse could mix).
 - m15 user docs for `[status]` and `[activity_panel]` (no settings reference exists under `docs/user`).
 - m16 `publish_visibility` drops `apply()`'s changed flag (a timer fired inside Visible for another workspace waits for the next refresh).
@@ -848,23 +861,23 @@ From review minors:
 - m23 re-following the same `claude` pid resets the pidfile edge trigger; keep the last followed pid across unfollow.
 - m24 a monitor restart on detection change emits `ActivityReset`.
 - m25 atomic rename keeps the file mode, not the owner.
-- m26 settings restore after a failed verify can clobber another writer or print a false "restored".
-- m27 `read_settings` checks metadata then opens blocking: a FIFO swap hangs the host thread (use `O_NONBLOCK` plus fstat).
 - m28 directory listing collects all names before the cap.
-- m29 no FIFO test.
 - m30 `not_now` has no observable effect beyond the pending ask.
 - m31 a failed `Never` save is only logged; show a notice.
-- m32 a hook-socket bind failure disables all agent features; retry with no hook socket.
-- m33 the capped-read pattern appears three times; one helper.
 - m34 read-only (0444) settings file behaviour unstated and untested.
-- m35 `current_exe` "(deleted)" after an upgrade: refuse to offer or write.
 - m36 a hook client panic prints to stderr; install a silent panic hook.
 - m37 host test "served within 2 s" may flake under load.
 - m38 an agent session is lost if the agent ends before the tab closes (`Ended` clears detected); v2 resume wants the last session.
 - m39 the bad `Launch.agent` debug log omits the id.
 - m41 no server test with a spec cwd different from the record cwd.
-- m42 `MAX_PROFILE_NAME` (256, persist) is hardcoded; pin it against `MAX_TITLE` in a `jetty-server` test.
-- m43 the status marker widens a tab by 14 pt (layout shift; owner call).
 - m44 selected activity output is selectable but not copyable (egui copy is disabled by the app).
 - m45 `AtlasState` reads `text_options` from the `Ui`, not the global style.
-- Task 11: exactly-one `Resize` per panel toggle is reasoned, not tested.
+- Task 11: exactly-one `Resize` per panel toggle is reasoned, not tested (nor the relayout when an `Activity` message flips a panel's default, R24).
+
+From the final review:
+- Duplicate hooks when per-process (`--settings`) and global integration are both present: a Jetty-launched `claude` with the global hooks added sends each hook event twice.
+- `queued_size` counts `ActivityOutput`, `Activity` and `ConsentRequest` as 64 bytes against the client's byte budget.
+- A consent question is lost when the client disconnects with the dialog open: the host counts it as asked (and pending) until the server restarts.
+- Per-row `String` copies in `activity_view` each frame.
+
+Fixed in the final fix wave (no issue): I1-I5 (R22-R26), m5, m13, m26, m27, m29, m32, m33, m35, m42, m43, m46, and `Consent{Add}` without a pending question.
