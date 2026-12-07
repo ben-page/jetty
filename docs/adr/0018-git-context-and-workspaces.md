@@ -1,6 +1,6 @@
 # 0018. Git context from the git CLI on a context thread; free-form workspaces placed by repo
 
-- Status: Accepted (the lone-terminal rule under "Offers and adoption" is proposed, awaiting owner confirmation)
+- Status: Accepted
 - Date: 2026-12-07
 - Deciders: owner, Claude session
 
@@ -88,11 +88,10 @@ on 2026-12-07.
   for a branch change, a move between worktrees of one repo, leaving a repo, or the scratch terminal. A workspace
   without a repo *adopts* its only terminal's repo (takes it as its own and, unless the user renamed it, the repo's
   name, `-2`, `-3`, … when taken) when no other workspace has that repo.
-  - **Proposed, awaiting owner confirmation (Ruling R7):** no offer for a terminal alone in its workspace (one tab
+  - **Lone terminal (Ruling R7, confirmed by the owner 2026-12-07):** no offer for a terminal alone in its workspace (one tab
     holding only it; the scratch terminal does not count), because the move it offers would be refused. Adoption runs
     on a lone terminal's every repo change, not only its first context, so a window opened in `~` that `cd`s into a
-    project adopts it. Spec §7.7 says any `cd` into a different repo shows the toast; under this rule a lone terminal
-    adopts or gets nothing. The spec edit is the owner's call.
+    project adopts it. A lone terminal adopts or gets nothing; spec §7.7 states this exception.
 - **Repo names and tints.** The repo name is the common dir's parent folder name when the common dir is `.git`, else
   the common dir's name without a `.git` suffix (`proj.git` → `proj`, a submodule's `.git/modules/sub` → `sub`). The
   client picks a tab's tint by hashing the repo id (FNV-1a 32) into 12 ANSI palette slots of the colour scheme (D4),
