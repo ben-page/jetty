@@ -1,0 +1,867 @@
+//! The context host: one `jetty-context` thread that runs every provider.
+//!
+//! The router talks to it only through [`ContextService`], whose methods send
+//! on an unbounded channel and return at once; answers arrive through the
+//! [`ContextSink`]. On its thread the host drains every queued request before
+//! resolving, resolves each distinct folder once per drain, holds a terminal's
+//! refreshes to one per [`HostConfig::refresh_min`], and polls the files its
+//! providers watch every [`HostConfig::watch_poll`]. Providers run one at a
+//! time, so at most one `git` child is ever alive (`MAX_GIT_CHILDREN`).
+
+use std::collections::HashMap;
+use std::fs;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant, SystemTime};
+
+use crossbeam_channel::{Receiver, Sender, select, unbounded};
+use jetty_core::{
+    ContextKey, ContextProvider, ContextService, ContextSink, ContextSpawner, TerminalContext,
+    TerminalId,
+};
+use tracing::{debug, error, warn};
+
+/// The nice value the context host thread (and so every `git` child it forks) runs at.
+pub(crate) const CONTEXT_NICE: i32 = 10;
+/// The context host thread's name.
+const THREAD_NAME: &str = "jetty-context";
+
+/// How often the context host polls and refreshes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct HostConfig {
+    /// How often watched files are checked for a changed modification time.
+    pub watch_poll: Duration,
+    /// The shortest time between two refresh-driven resolves of one terminal.
+    pub refresh_min: Duration,
+}
+
+impl HostConfig {
+    /// A configuration polling every `watch_poll` and refreshing a terminal at most once per `refresh_min`.
+    #[must_use]
+    pub fn new(watch_poll: Duration, refresh_min: Duration) -> Self {
+        Self {
+            watch_poll,
+            refresh_min,
+        }
+    }
+}
+
+impl Default for HostConfig {
+    /// Polls every 2 s and refreshes a terminal at most once a second.
+    fn default() -> Self {
+        Self::new(Duration::from_secs(2), Duration::from_secs(1))
+    }
+}
+
+/// Starts the context host thread with its providers. The composition root builds one.
+pub struct HostSpawner {
+    providers: Vec<Box<dyn ContextProvider>>,
+    cfg: HostConfig,
+}
+
+impl HostSpawner {
+    /// A spawner whose host runs `providers`, in this order, for every folder.
+    #[must_use]
+    pub fn new(providers: Vec<Box<dyn ContextProvider>>, cfg: HostConfig) -> Self {
+        Self { providers, cfg }
+    }
+}
+
+impl ContextSpawner for HostSpawner {
+    /// Spawns the `jetty-context` thread. If it cannot be spawned, logs a warning and returns a service that
+    /// answers nothing.
+    fn start(self: Box<Self>, sink: Arc<dyn ContextSink>) -> Box<dyn ContextService> {
+        let Self { providers, cfg } = *self;
+        let (tx, rx) = unbounded();
+        let spawned = thread::Builder::new()
+            .name(THREAD_NAME.to_owned())
+            .spawn(move || Host::new(providers, sink, cfg).run(&rx));
+        let thread = match spawned {
+            Ok(handle) => Some(handle),
+            Err(e) => {
+                // The closure, and with it the receiver, is gone: every send fails and is ignored.
+                warn!(error = %e, "context host thread did not start; terminals get no context");
+                None
+            }
+        };
+        Box::new(ContextHost { tx, thread })
+    }
+}
+
+/// A request to the host thread.
+enum Msg {
+    Locate(ContextKey, String),
+    Refresh(TerminalId),
+    Forget(TerminalId),
+    Stop,
+}
+
+/// The handle to the context host thread, returned boxed by [`HostSpawner`].
+///
+/// Every method sends and returns at once; a host that has stopped ignores them. Dropping it stops the thread
+/// and joins it, which waits at most for the resolve in progress (bounded by the providers' own timeouts).
+pub struct ContextHost {
+    tx: Sender<Msg>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl ContextService for ContextHost {
+    fn locate(&self, key: ContextKey, cwd: String) {
+        let _ = self.tx.send(Msg::Locate(key, cwd));
+    }
+
+    fn refresh(&self, terminal: TerminalId) {
+        let _ = self.tx.send(Msg::Refresh(terminal));
+    }
+
+    fn forget(&self, terminal: TerminalId) {
+        let _ = self.tx.send(Msg::Forget(terminal));
+    }
+}
+
+impl Drop for ContextHost {
+    fn drop(&mut self) {
+        let _ = self.tx.send(Msg::Stop);
+        if let Some(handle) = self.thread.take()
+            && handle.join().is_err()
+        {
+            error!("context host thread panicked");
+        }
+    }
+}
+
+/// A terminal the host keeps up to date.
+struct Tracked {
+    cwd: String,
+    /// The last context sent for it; `None` until the first.
+    sent: Option<TerminalContext>,
+    /// When its last resolve started.
+    last_resolve: Option<Instant>,
+    /// A coalesced refresh waiting for its interval to end.
+    due: Option<Instant>,
+    /// The files whose change re-resolves it.
+    watch: Vec<String>,
+}
+
+/// One resolve owed after a drain.
+#[derive(PartialEq, Eq)]
+enum Job {
+    Terminal(TerminalId),
+    Probe(u64, String),
+}
+
+/// The state of the host thread.
+struct Host {
+    providers: Vec<Box<dyn ContextProvider>>,
+    sink: Arc<dyn ContextSink>,
+    cfg: HostConfig,
+    terminals: HashMap<TerminalId, Tracked>,
+    /// Every watched file's last seen modification time (`None`: absent).
+    mtimes: HashMap<String, Option<SystemTime>>,
+    /// When watched files are checked next; `None` while nothing is watched.
+    next_poll: Option<Instant>,
+}
+
+impl Host {
+    fn new(
+        providers: Vec<Box<dyn ContextProvider>>,
+        sink: Arc<dyn ContextSink>,
+        cfg: HostConfig,
+    ) -> Self {
+        Self {
+            providers,
+            sink,
+            cfg,
+            terminals: HashMap::new(),
+            mtimes: HashMap::new(),
+            next_poll: None,
+        }
+    }
+
+    /// Serves requests until [`Msg::Stop`] or until every sender is gone.
+    fn run(mut self, rx: &Receiver<Msg>) {
+        if let Err(e) = jetty_platform::lower_thread_priority(CONTEXT_NICE) {
+            debug!(error = %e, "context host keeps its priority");
+        }
+        loop {
+            let first = match self.next_wake() {
+                None => match rx.recv() {
+                    Ok(msg) => Some(msg),
+                    Err(_) => return,
+                },
+                Some(at) => {
+                    let left = at.saturating_duration_since(Instant::now());
+                    select! {
+                        recv(rx) -> msg => match msg {
+                            Ok(msg) => Some(msg),
+                            Err(_) => return,
+                        },
+                        default(left) => None,
+                    }
+                }
+            };
+            let now = Instant::now();
+            let mut jobs = Vec::new();
+            for msg in first.into_iter().chain(rx.try_iter()) {
+                if !self.apply(msg, now, &mut jobs) {
+                    return;
+                }
+            }
+            self.take_due(now, &mut jobs);
+            self.poll(now, &mut jobs);
+            self.resolve_all(jobs);
+        }
+    }
+
+    /// The earliest of the next poll and every coalesced refresh.
+    fn next_wake(&self) -> Option<Instant> {
+        self.terminals
+            .values()
+            .filter_map(|t| t.due)
+            .chain(self.next_poll)
+            .min()
+    }
+
+    /// Applies one request; `false` means stop.
+    fn apply(&mut self, msg: Msg, now: Instant, jobs: &mut Vec<Job>) -> bool {
+        match msg {
+            Msg::Locate(ContextKey::Terminal(t), cwd) => {
+                let tracked = self.terminals.entry(t).or_insert_with(|| Tracked {
+                    cwd: String::new(),
+                    sent: None,
+                    last_resolve: None,
+                    due: None,
+                    watch: Vec::new(),
+                });
+                tracked.cwd = cwd;
+                tracked.due = None;
+                push_once(jobs, Job::Terminal(t));
+            }
+            Msg::Locate(ContextKey::Probe(id), cwd) => jobs.push(Job::Probe(id, cwd)),
+            Msg::Refresh(t) => {
+                let Some(tracked) = self.terminals.get_mut(&t) else {
+                    return true;
+                };
+                let job = Job::Terminal(t);
+                // A resolve already owed in this drain starts now, so it counts as the last one.
+                let last = if jobs.contains(&job) {
+                    Some(now)
+                } else {
+                    tracked.last_resolve
+                };
+                match last {
+                    Some(last) if now < last + self.cfg.refresh_min => {
+                        tracked.due.get_or_insert(last + self.cfg.refresh_min);
+                    }
+                    _ => {
+                        tracked.due = None;
+                        jobs.push(job);
+                    }
+                }
+            }
+            Msg::Forget(t) => {
+                self.terminals.remove(&t);
+                jobs.retain(|j| *j != Job::Terminal(t));
+            }
+            Msg::Stop => return false,
+        }
+        true
+    }
+
+    /// Owes a resolve to every terminal whose coalesced refresh is due.
+    fn take_due(&mut self, now: Instant, jobs: &mut Vec<Job>) {
+        for (&t, tracked) in &mut self.terminals {
+            if tracked.due.is_some_and(|due| due <= now) {
+                tracked.due = None;
+                push_once(jobs, Job::Terminal(t));
+            }
+        }
+    }
+
+    /// When the poll is due, checks each distinct watched file once and owes a resolve to every terminal that
+    /// watches a changed one.
+    fn poll(&mut self, now: Instant, jobs: &mut Vec<Job>) {
+        if self.next_poll.is_none_or(|at| at > now) {
+            return;
+        }
+        let mut watchers: HashMap<&str, Vec<TerminalId>> = HashMap::new();
+        for (&t, tracked) in &self.terminals {
+            for file in &tracked.watch {
+                watchers.entry(file.as_str()).or_default().push(t);
+            }
+        }
+        for (&file, terms) in &watchers {
+            let seen = modified(file);
+            let before = self.mtimes.insert(file.to_owned(), seen);
+            if before.is_some_and(|before| before != seen) {
+                for &t in terms {
+                    push_once(jobs, Job::Terminal(t));
+                }
+            }
+        }
+        self.mtimes
+            .retain(|file, _| watchers.contains_key(file.as_str()));
+        self.next_poll = (!watchers.is_empty()).then(|| now + self.cfg.watch_poll);
+    }
+
+    /// Resolves every owed job, each distinct folder once, and sends the answers.
+    fn resolve_all(&mut self, jobs: Vec<Job>) {
+        let mut done: HashMap<String, (Instant, TerminalContext, Vec<String>)> = HashMap::new();
+        for job in jobs {
+            match job {
+                Job::Probe(id, cwd) => {
+                    let (_, ctx, _) = self.resolve_once(&mut done, cwd);
+                    self.sink.context(ContextKey::Probe(id), ctx);
+                }
+                Job::Terminal(t) => {
+                    let Some(cwd) = self.terminals.get(&t).map(|tr| tr.cwd.clone()) else {
+                        continue;
+                    };
+                    let (started, ctx, watch) = self.resolve_once(&mut done, cwd);
+                    for file in &watch {
+                        if !self.mtimes.contains_key(file) {
+                            self.mtimes.insert(file.clone(), modified(file));
+                        }
+                    }
+                    if !watch.is_empty() && self.next_poll.is_none() {
+                        self.next_poll = Some(Instant::now() + self.cfg.watch_poll);
+                    }
+                    let Some(tracked) = self.terminals.get_mut(&t) else {
+                        continue;
+                    };
+                    // `due` stays: a refresh coalesced into this resolve still owes its trailing one.
+                    tracked.last_resolve = Some(started);
+                    tracked.watch = watch;
+                    if tracked.sent.as_ref() != Some(&ctx) {
+                        tracked.sent = Some(ctx.clone());
+                        self.sink.context(ContextKey::Terminal(t), ctx);
+                    }
+                }
+            }
+        }
+    }
+
+    /// `cwd`'s result from this drain, resolving it if it has none yet.
+    fn resolve_once(
+        &mut self,
+        done: &mut HashMap<String, (Instant, TerminalContext, Vec<String>)>,
+        cwd: String,
+    ) -> (Instant, TerminalContext, Vec<String>) {
+        if let Some(found) = done.get(&cwd) {
+            return found.clone();
+        }
+        let started = Instant::now();
+        let (ctx, watch) = self.resolve(&cwd);
+        done.insert(cwd, (started, ctx.clone(), watch.clone()));
+        (started, ctx, watch)
+    }
+
+    /// Runs every provider for `cwd`, one after another. A provider that panics logs an error and counts as no
+    /// fact.
+    fn resolve(&mut self, cwd: &str) -> (TerminalContext, Vec<String>) {
+        let mut facts = Vec::new();
+        let mut watch = Vec::new();
+        for provider in &mut self.providers {
+            let id = provider.id();
+            let found = catch_unwind(AssertUnwindSafe(|| {
+                let fact = provider.resolve(cwd)?;
+                let files = provider.watch(&fact);
+                Some((fact, files))
+            }));
+            match found {
+                Ok(Some((fact, files))) => {
+                    facts.push(fact);
+                    watch.extend(files);
+                }
+                Ok(None) => {}
+                Err(_) => error!(provider = id, cwd, "context provider panicked; no fact"),
+            }
+        }
+        watch.sort_unstable();
+        watch.dedup();
+        (TerminalContext::from_facts(facts), watch)
+    }
+}
+
+/// Adds `job` unless it is already owed.
+fn push_once(jobs: &mut Vec<Job>, job: Job) {
+    if !jobs.contains(&job) {
+        jobs.push(job);
+    }
+}
+
+/// `file`'s modification time, or `None` if it cannot be read (absent, for one).
+fn modified(file: &str) -> Option<SystemTime> {
+    fs::metadata(file).and_then(|m| m.modified()).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::fs::File;
+    use std::panic;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, SystemTime};
+
+    use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TryRecvError, unbounded};
+    use jetty_core::{
+        Branch, ContextFact, ContextKey, ContextProvider, ContextService, ContextSink,
+        ContextSpawner, GitContext, RepoId, TerminalContext, TerminalId,
+    };
+
+    use super::{HostConfig, HostSpawner};
+
+    /// Long enough that a missing message is a bug, not a slow machine.
+    const WAIT: Duration = Duration::from_secs(5);
+    /// How long to watch for a message that must not come.
+    const QUIET: Duration = Duration::from_millis(300);
+
+    fn fact(name: &str) -> ContextFact {
+        ContextFact::Git(GitContext {
+            repo: RepoId::new(format!("/r/{name}/.git")),
+            repo_name: name.to_owned(),
+            worktree: Some(format!("/r/{name}")),
+            branch: Branch::Named("main".to_owned()),
+        })
+    }
+
+    fn ctx(name: &str) -> TerminalContext {
+        TerminalContext::from_facts(vec![fact(name)])
+    }
+
+    fn term(n: u64) -> TerminalId {
+        TerminalId::from(n)
+    }
+
+    /// Answers from a shared map, records each call, and can block, panic or count calls in flight.
+    struct Fake {
+        answers: Arc<Mutex<HashMap<String, ContextFact>>>,
+        /// Watched files per repo id.
+        watches: HashMap<String, Vec<String>>,
+        calls: Sender<String>,
+        gate: Option<Receiver<()>>,
+        panic_on: Option<String>,
+        in_flight: Arc<AtomicUsize>,
+        most_in_flight: Arc<AtomicUsize>,
+        /// Closed when the fake is dropped.
+        _alive: Sender<()>,
+    }
+
+    impl ContextProvider for Fake {
+        fn id(&self) -> &'static str {
+            "fake"
+        }
+
+        fn resolve(&mut self, cwd: &str) -> Option<ContextFact> {
+            let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            self.most_in_flight.fetch_max(now, Ordering::SeqCst);
+            let _ = self.calls.send(cwd.to_owned());
+            if let Some(gate) = &self.gate {
+                let _ = gate.recv();
+            }
+            let out = self.answers.lock().unwrap().get(cwd).cloned();
+            self.in_flight.fetch_sub(1, Ordering::SeqCst);
+            assert!(
+                self.panic_on.as_deref() != Some(cwd),
+                "fake panics for {cwd}"
+            );
+            out
+        }
+
+        fn watch(&self, fact: &ContextFact) -> Vec<String> {
+            let ContextFact::Git(g) = fact else {
+                return Vec::new();
+            };
+            self.watches
+                .get(g.repo.as_str())
+                .cloned()
+                .unwrap_or_default()
+        }
+    }
+
+    struct ChannelSink(Sender<(ContextKey, TerminalContext)>);
+
+    impl ContextSink for ChannelSink {
+        fn context(&self, key: ContextKey, ctx: TerminalContext) {
+            let _ = self.0.send((key, ctx));
+        }
+    }
+
+    /// A started host around one [`Fake`], with the channels to observe it.
+    struct Rig {
+        host: Box<dyn ContextService>,
+        answers: Arc<Mutex<HashMap<String, ContextFact>>>,
+        calls: Receiver<String>,
+        sent: Receiver<(ContextKey, TerminalContext)>,
+        gate: Option<Sender<()>>,
+        most_in_flight: Arc<AtomicUsize>,
+        alive: Receiver<()>,
+    }
+
+    #[derive(Default)]
+    struct Setup {
+        folders: Vec<&'static str>,
+        watches: Vec<(&'static str, String)>,
+        gated: bool,
+        panic_on: Option<&'static str>,
+        cfg: Option<HostConfig>,
+    }
+
+    impl Setup {
+        /// Each folder `/f/<name>` answers `fact(<name>)`.
+        fn start(self) -> Rig {
+            let answers: HashMap<String, ContextFact> = self
+                .folders
+                .iter()
+                .map(|n| (format!("/f/{n}"), fact(n)))
+                .collect();
+            let answers = Arc::new(Mutex::new(answers));
+            let mut watches: HashMap<String, Vec<String>> = HashMap::new();
+            for (name, file) in self.watches {
+                watches
+                    .entry(format!("/r/{name}/.git"))
+                    .or_default()
+                    .push(file);
+            }
+            let (calls_tx, calls) = unbounded();
+            let (gate_tx, gate_rx) = unbounded();
+            let (alive_tx, alive) = unbounded();
+            let most_in_flight = Arc::new(AtomicUsize::new(0));
+            let fake = Fake {
+                answers: Arc::clone(&answers),
+                watches,
+                calls: calls_tx,
+                gate: self.gated.then_some(gate_rx),
+                panic_on: self.panic_on.map(str::to_owned),
+                in_flight: Arc::new(AtomicUsize::new(0)),
+                most_in_flight: Arc::clone(&most_in_flight),
+                _alive: alive_tx,
+            };
+            let (sent_tx, sent) = unbounded();
+            let spawner = HostSpawner::new(vec![Box::new(fake)], self.cfg.unwrap_or_default());
+            let host = Box::new(spawner).start(Arc::new(ChannelSink(sent_tx)));
+            Rig {
+                host,
+                answers,
+                calls,
+                sent,
+                gate: self.gated.then_some(gate_tx),
+                most_in_flight,
+                alive,
+            }
+        }
+    }
+
+    impl Rig {
+        fn call(&self) -> String {
+            self.calls.recv_timeout(WAIT).expect("a resolve")
+        }
+
+        fn answer(&self) -> (ContextKey, TerminalContext) {
+            self.sent.recv_timeout(WAIT).expect("an answer")
+        }
+
+        fn no_call(&self) {
+            assert_eq!(
+                self.calls.recv_timeout(QUIET),
+                Err(RecvTimeoutError::Timeout)
+            );
+        }
+
+        /// Waits until every message sent before it has been handled: a probe in folder `/f/barrier`.
+        fn barrier(&self, id: u64) {
+            self.host
+                .locate(ContextKey::Probe(id), "/f/barrier".to_owned());
+            assert_eq!(self.call(), "/f/barrier");
+            assert_eq!(
+                self.answer(),
+                (ContextKey::Probe(id), TerminalContext::default())
+            );
+        }
+    }
+
+    fn fast_poll() -> HostConfig {
+        HostConfig::new(Duration::from_millis(50), Duration::from_millis(200))
+    }
+
+    /// Moves `path`'s modification time to a time it never had.
+    fn touch(path: &str, secs: u64) {
+        let f = File::options().write(true).open(path).unwrap();
+        f.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(secs))
+            .unwrap();
+    }
+
+    fn temp_file(dir: &tempfile::TempDir, name: &str) -> String {
+        let path = dir.path().join(name);
+        File::create(&path).unwrap();
+        path.to_str().unwrap().to_owned()
+    }
+
+    #[test]
+    fn host_config_defaults_to_the_plan_values() {
+        let cfg = HostConfig::default();
+        assert_eq!(cfg.watch_poll, Duration::from_secs(2));
+        assert_eq!(cfg.refresh_min, Duration::from_secs(1));
+    }
+
+    #[test]
+    fn locate_reports_the_providers_fact() {
+        let rig = Setup {
+            folders: vec!["a"],
+            ..Setup::default()
+        }
+        .start();
+        rig.host
+            .locate(ContextKey::Terminal(term(1)), "/f/a".to_owned());
+        assert_eq!(rig.call(), "/f/a");
+        assert_eq!(rig.answer(), (ContextKey::Terminal(term(1)), ctx("a")));
+    }
+
+    #[test]
+    fn locate_for_a_probe_is_answered_once_and_not_tracked() {
+        let dir = tempfile::tempdir().unwrap();
+        let probe_file = temp_file(&dir, "probe-head");
+        let term_file = temp_file(&dir, "term-head");
+        let rig = Setup {
+            folders: vec!["p", "t"],
+            watches: vec![("p", probe_file.clone()), ("t", term_file.clone())],
+            cfg: Some(fast_poll()),
+            ..Setup::default()
+        }
+        .start();
+        rig.host.locate(ContextKey::Probe(7), "/f/p".to_owned());
+        assert_eq!(rig.call(), "/f/p");
+        assert_eq!(rig.answer(), (ContextKey::Probe(7), ctx("p")));
+        // A tracked terminal elsewhere keeps the poll running.
+        rig.host
+            .locate(ContextKey::Terminal(term(1)), "/f/t".to_owned());
+        assert_eq!(rig.call(), "/f/t");
+        assert_eq!(rig.answer(), (ContextKey::Terminal(term(1)), ctx("t")));
+
+        touch(&probe_file, 1_000_000);
+        rig.no_call();
+
+        // The poll is running: the terminal's file is seen.
+        touch(&term_file, 1_000_000);
+        assert_eq!(rig.call(), "/f/t");
+    }
+
+    #[test]
+    fn same_folder_burst_resolves_once() {
+        let mut rig = Setup {
+            folders: vec!["w"],
+            gated: true,
+            ..Setup::default()
+        }
+        .start();
+        rig.host
+            .locate(ContextKey::Terminal(term(0)), "/f/w".to_owned());
+        assert_eq!(rig.call(), "/f/w"); // held at the gate
+        for n in 1..=30 {
+            rig.host
+                .locate(ContextKey::Terminal(term(n)), "/f/w".to_owned());
+        }
+        drop(rig.gate.take()); // release every resolve
+        let mut answered = Vec::new();
+        for _ in 0..31 {
+            let (key, got) = rig.answer();
+            assert_eq!(got, ctx("w"));
+            answered.push(key);
+        }
+        answered.sort_by_key(|k| match k {
+            ContextKey::Terminal(t) => t.get(),
+            ContextKey::Probe(_) => u64::MAX,
+        });
+        let want: Vec<_> = (0..=30).map(|n| ContextKey::Terminal(term(n))).collect();
+        assert_eq!(answered, want);
+        assert_eq!(rig.call(), "/f/w"); // the second and last resolve
+        rig.no_call();
+    }
+
+    #[test]
+    fn refreshes_are_coalesced_to_one_per_interval() {
+        let rig = Setup {
+            folders: vec!["a"],
+            cfg: Some(fast_poll()),
+            ..Setup::default()
+        }
+        .start();
+        rig.host
+            .locate(ContextKey::Terminal(term(1)), "/f/a".to_owned());
+        assert_eq!(rig.call(), "/f/a");
+        rig.answer();
+        rig.no_call(); // longer than refresh_min: the next refresh may run at once
+
+        for _ in 0..5 {
+            rig.host.refresh(term(1));
+        }
+        let start = std::time::Instant::now();
+        assert_eq!(rig.call(), "/f/a"); // at once
+        assert_eq!(rig.call(), "/f/a"); // trailing, at the end of the interval
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert!(start.elapsed() >= Duration::from_millis(150));
+        rig.no_call();
+    }
+
+    #[test]
+    fn changed_watch_file_triggers_a_resolve() {
+        let dir = tempfile::tempdir().unwrap();
+        let head = temp_file(&dir, "HEAD");
+        let rig = Setup {
+            folders: vec!["a"],
+            watches: vec![("a", head.clone())],
+            cfg: Some(fast_poll()),
+            ..Setup::default()
+        }
+        .start();
+        rig.host
+            .locate(ContextKey::Terminal(term(1)), "/f/a".to_owned());
+        assert_eq!(rig.call(), "/f/a");
+        assert_eq!(rig.answer(), (ContextKey::Terminal(term(1)), ctx("a")));
+
+        rig.answers
+            .lock()
+            .unwrap()
+            .insert("/f/a".to_owned(), fact("a2"));
+        touch(&head, 1_000_000);
+        assert_eq!(rig.call(), "/f/a");
+        assert_eq!(rig.answer(), (ContextKey::Terminal(term(1)), ctx("a2")));
+        rig.no_call();
+        assert_eq!(rig.sent.try_recv(), Err(TryRecvError::Empty));
+    }
+
+    #[test]
+    fn a_vanishing_watch_file_triggers_a_resolve() {
+        let dir = tempfile::tempdir().unwrap();
+        let head = temp_file(&dir, "HEAD");
+        let rig = Setup {
+            folders: vec!["a"],
+            watches: vec![("a", head.clone())],
+            cfg: Some(fast_poll()),
+            ..Setup::default()
+        }
+        .start();
+        rig.host
+            .locate(ContextKey::Terminal(term(1)), "/f/a".to_owned());
+        assert_eq!(rig.call(), "/f/a");
+        rig.answer();
+        std::fs::remove_file(&head).unwrap();
+        assert_eq!(rig.call(), "/f/a");
+        File::create(&head).unwrap();
+        assert_eq!(rig.call(), "/f/a");
+    }
+
+    #[test]
+    fn unchanged_results_are_not_resent() {
+        let rig = Setup {
+            folders: vec!["a", "b"],
+            ..Setup::default()
+        }
+        .start();
+        let t = ContextKey::Terminal(term(1));
+        rig.host.locate(t, "/f/a".to_owned());
+        assert_eq!(rig.call(), "/f/a");
+        assert_eq!(rig.answer(), (t, ctx("a")));
+
+        rig.host.locate(t, "/f/a".to_owned());
+        assert_eq!(rig.call(), "/f/a");
+        rig.barrier(1); // its answer is the next one: nothing was resent
+
+        rig.host.locate(t, "/f/b".to_owned());
+        assert_eq!(rig.call(), "/f/b");
+        assert_eq!(rig.answer(), (t, ctx("b")));
+    }
+
+    #[test]
+    fn forget_stops_polling() {
+        let dir = tempfile::tempdir().unwrap();
+        let head = temp_file(&dir, "HEAD");
+        let rig = Setup {
+            folders: vec!["a"],
+            watches: vec![("a", head.clone())],
+            cfg: Some(fast_poll()),
+            ..Setup::default()
+        }
+        .start();
+        rig.host
+            .locate(ContextKey::Terminal(term(1)), "/f/a".to_owned());
+        assert_eq!(rig.call(), "/f/a");
+        rig.answer();
+
+        rig.host.forget(term(1));
+        rig.barrier(1);
+        touch(&head, 1_000_000);
+        rig.no_call();
+
+        rig.host.refresh(term(1)); // forgotten: nothing to refresh
+        rig.no_call();
+    }
+
+    #[test]
+    fn a_panicking_provider_does_not_kill_the_host() {
+        let rig = Setup {
+            folders: vec!["boom", "ok"],
+            panic_on: Some("/f/boom"),
+            ..Setup::default()
+        }
+        .start();
+        let hook = panic::take_hook();
+        panic::set_hook(Box::new(|_| {})); // keep the expected panic out of the test output
+        rig.host
+            .locate(ContextKey::Terminal(term(1)), "/f/boom".to_owned());
+        assert_eq!(rig.call(), "/f/boom");
+        let first = rig.answer();
+        panic::set_hook(hook);
+        assert_eq!(
+            first,
+            (ContextKey::Terminal(term(1)), TerminalContext::default())
+        );
+
+        rig.host
+            .locate(ContextKey::Terminal(term(2)), "/f/ok".to_owned());
+        assert_eq!(rig.call(), "/f/ok");
+        assert_eq!(rig.answer(), (ContextKey::Terminal(term(2)), ctx("ok")));
+    }
+
+    #[test]
+    fn resolves_never_overlap() {
+        let names = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"];
+        let mut rig = Setup {
+            folders: names.to_vec(),
+            gated: true,
+            ..Setup::default()
+        }
+        .start();
+        for (n, name) in (1..).zip(names) {
+            rig.host
+                .locate(ContextKey::Terminal(term(n)), format!("/f/{name}"));
+        }
+        rig.call(); // the first resolve, held at the gate
+        rig.no_call(); // no second one starts meanwhile
+        drop(rig.gate.take());
+        for _ in 0..names.len() {
+            rig.answer();
+        }
+        assert_eq!(rig.most_in_flight.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn drop_joins_the_thread() {
+        let rig = Setup {
+            folders: vec!["a"],
+            ..Setup::default()
+        }
+        .start();
+        rig.host
+            .locate(ContextKey::Terminal(term(1)), "/f/a".to_owned());
+        rig.answer();
+        let Rig { host, alive, .. } = rig;
+        assert_eq!(alive.try_recv(), Err(TryRecvError::Empty));
+        drop(host);
+        // Joined: the provider was dropped before `drop` returned.
+        assert_eq!(alive.try_recv(), Err(TryRecvError::Disconnected));
+    }
+}
