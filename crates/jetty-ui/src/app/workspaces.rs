@@ -147,12 +147,11 @@ impl ClientApp {
         if self.settings.new_terminal != NewTerminal::Window {
             return false;
         }
-        match new_terminal_target(&self.settings, cmd, self.key_target()) {
-            Some(target) => {
-                self.windows.queue(target);
-                self.ctx.request_repaint();
-            }
-            None => tracing::debug!(?cmd, "new terminal: no such profile"),
+        if let Some(target) = new_terminal_target(&self.settings, cmd, self.key_target()) {
+            self.windows.queue(target);
+            self.ctx.request_repaint();
+        } else {
+            tracing::debug!(?cmd, "new terminal: no such profile");
         }
         true
     }
