@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod client_state;
+pub mod command;
 pub mod ids;
 pub mod layout;
 pub mod lifecycle;
@@ -12,6 +13,10 @@ pub mod session;
 
 pub use client_state::{
     ClientState, DEFAULT_SCRATCH_HEIGHT, MAX_SCRATCH_HEIGHT, MIN_SCRATCH_HEIGHT,
+};
+pub use command::{
+    CommandEvent, CommandPhase, CommandRun, CommandState, FinishedCommand, MAX_COMMAND_LEN,
+    MarkKind, ShellMark, rerun_input,
 };
 pub use ids::{IdGen, SessionId, TabId, TerminalId, WindowId, WorkspaceId};
 pub use layout::{FocusDir, Layout, MAX_SPLIT_DEPTH, Rect, Removal, SplitDir, grid_dims};
