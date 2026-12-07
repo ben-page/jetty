@@ -2,7 +2,9 @@
 
 mod common;
 
-use common::{ClientOptions, TestServer, attach, canonical_tempdir, leaves};
+use std::time::{Duration, Instant};
+
+use common::{ClientOptions, GatedStore, TestServer, attach, canonical_tempdir, leaves};
 use jetty_protocol::{AttachTo, ClientMsg, SessionView, WorkspaceId};
 
 fn closed_with_title<'a>(
@@ -172,4 +174,41 @@ fn a_dropped_shutdown_sender_is_not_a_shutdown() {
     c.send(&ClientMsg::QuitAll);
     c.wait_eof();
     server.wait_exit();
+}
+
+#[test]
+fn slow_store_does_not_stall_commands() {
+    let (store, gate) = GatedStore::new();
+    let server = TestServer::start_with_config(|cfg| cfg.store = Box::new(store));
+    let (mut c, _) = attach(&server);
+    c.send(&ClientMsg::NewTab { cwd_from: None });
+    let ws = c.wait_workspace(|w| w.tabs.len() == 2);
+    let t2 = leaves(&ws.tabs[1])[0];
+    c.type_str(t2, "printf '\\033]2;slow-%s\\007' $((1+1))\n");
+    let ws = c.wait_workspace(|w| w.tabs.len() == 2 && w.tabs[1].title == "slow-2");
+
+    // The save for this close blocks in the store.
+    c.send(&ClientMsg::CloseTab { tab: ws.tabs[1].id });
+    c.wait_workspace(|w| w.tabs.len() == 1);
+
+    let sent = Instant::now();
+    c.send(&ClientMsg::NewTab { cwd_from: None });
+    c.wait_workspace(|w| w.tabs.len() == 2);
+    assert!(
+        sent.elapsed() < Duration::from_secs(1),
+        "the router waited for the store: {:?}",
+        sent.elapsed()
+    );
+    assert!(gate.saved().is_empty(), "the gate was closed");
+
+    gate.release();
+    let deadline = Instant::now() + common::LIVENESS;
+    while gate.saved().is_empty() {
+        assert!(Instant::now() < deadline, "nothing was saved");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let saved = gate.saved();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].len(), 1);
+    assert_eq!(saved[0][0].title, "slow-2");
 }

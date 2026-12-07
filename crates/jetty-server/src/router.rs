@@ -12,7 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crossbeam_channel::{Receiver, Sender, never, select};
-use jetty_core::{Cwd, Effect, Launch, Model, SessionStore, TerminalId, WindowId, WorkspaceId};
+use jetty_core::{Cwd, Effect, Launch, Model, TerminalId, WindowId, WorkspaceId};
 use jetty_protocol::{AttachTo, ClientMsg, ServerMsg};
 use jetty_pty::{IntegrationDir, PtyError, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};
 use jetty_term::TermEvent;
@@ -22,10 +22,11 @@ mod launch;
 mod rerun;
 mod windows;
 
-use crate::ServerConfig;
 use crate::client::{ClientLink, Shown};
 use crate::damage::{DamageMap, ServerSink};
+use crate::persist::PersistWriter;
 use crate::view::{session_views, tab_title, workspace_view};
+use crate::{ServerConfig, ServerError};
 use launch::{launch_of, path_of};
 use rerun::PendingInput;
 use windows::PendingDrop;
@@ -83,7 +84,7 @@ struct Client {
 
 pub(crate) struct Router {
     model: Model,
-    store: Box<dyn SessionStore + Send>,
+    persist: PersistWriter,
     spawner: Arc<dyn TerminalSpawner>,
     shell: Vec<String>,
     /// Shells to try when `shell` cannot be started.
@@ -131,14 +132,18 @@ impl Router {
         tx: Sender<RouterMsg>,
         shutdown: Receiver<()>,
         damage: Arc<DamageMap>,
-    ) -> Self {
+    ) -> Result<Self, ServerError> {
         let recent = cfg.store.load().unwrap_or_else(|e| {
             tracing::warn!(error = %e, "could not load Recently closed; starting empty");
             Vec::new()
         });
-        Self {
+        let persist = PersistWriter::spawn(cfg.store).map_err(|source| ServerError::Thread {
+            what: "persist",
+            source,
+        })?;
+        Ok(Self {
             model: Model::new(recent),
-            store: cfg.store,
+            persist,
             spawner: cfg.spawner,
             shell: cfg.shell,
             fallback_shells: cfg.fallback_shells.into(),
@@ -157,7 +162,7 @@ impl Router {
             rerun_prompt_timeout: cfg.rerun_prompt_timeout,
             pending_input: HashMap::new(),
             started: HashMap::new(),
-        }
+        })
     }
 
     /// Handles messages until the model allows the server to exit.
@@ -201,7 +206,13 @@ impl Router {
             // client's socket down.
             let _ = h.join();
         }
-        // Dropping the handles ends any remaining processes.
+        // The last Recently closed list is on disk before the server exits.
+        self.persist.finish();
+        // Sessions may share a handle, so dropping the router's copy need
+        // not be the last: end every process explicitly.
+        for h in self.terms.values() {
+            h.kill();
+        }
         self.terms.clear();
     }
 
@@ -378,9 +389,7 @@ impl Router {
                     }
                 }
                 Effect::PersistRecentlyClosed => {
-                    if let Err(e) = self.store.save(self.model.recently_closed()) {
-                        tracing::warn!(error = %e, "could not save Recently closed");
-                    }
+                    self.persist.save(self.model.recently_closed().to_vec());
                     persisted = true;
                 }
                 Effect::WorkspaceChanged(ws) => {

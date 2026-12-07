@@ -19,6 +19,7 @@ mod client;
 mod damage;
 mod error;
 mod listener;
+mod persist;
 mod router;
 mod session;
 mod view;
@@ -126,6 +127,14 @@ pub fn run_with_shutdown(
     let epoch = Instant::now();
     let queue_budget = cfg.queue_budget;
     let (tx, rx) = unbounded();
+    // Built before the accept thread so a failed writer spawn leaks nothing.
+    let state = Router::new(
+        cfg,
+        rx,
+        tx.clone(),
+        shutdown,
+        Arc::new(DamageMap::default()),
+    )?;
     let listener = Arc::new(listener);
     let stop = Arc::new(AtomicBool::new(false));
     let accept_thread = thread::Builder::new()
@@ -133,14 +142,12 @@ pub fn run_with_shutdown(
         .spawn({
             let listener = Arc::clone(&listener);
             let stop = Arc::clone(&stop);
-            let tx = tx.clone();
             move || listener::accept_loop(&listener, &tx, &stop, epoch, queue_budget)
         })
         .map_err(|source| ServerError::Thread {
             what: "accept",
             source,
         })?;
-    let state = Router::new(cfg, rx, tx, shutdown, Arc::new(DamageMap::default()));
     let outcome = thread::Builder::new()
         .name("jetty-router".into())
         .spawn(move || state.run())

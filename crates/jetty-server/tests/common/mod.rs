@@ -7,11 +7,12 @@ use std::collections::HashMap;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded, never, unbounded};
+use jetty_core::{SessionRecord, SessionStore, StoreError};
 use jetty_persist::JsonSessionStore;
 use jetty_platform::{
     Stream, connect_at, listen_at, runtime_dir_in, set_read_timeout, socket_path_in,
@@ -548,5 +549,64 @@ impl TerminalSpawner for HomeSpawner {
         let home = self.home.to_str().expect("utf-8 home").to_owned();
         spec.env.push(("HOME".into(), home));
         PtySpawner.spawn(id, spec, sink)
+    }
+}
+
+#[derive(Default)]
+struct GateState {
+    open: bool,
+    saved: Vec<Vec<SessionRecord>>,
+}
+
+type Shared = Arc<(Mutex<GateState>, Condvar)>;
+
+/// A [`SessionStore`] whose `save` blocks until its [`Gate`] is released.
+pub struct GatedStore(Shared);
+
+/// Opens a [`GatedStore`] and reads what it has saved.
+pub struct Gate(Shared);
+
+impl GatedStore {
+    /// A store and the gate that controls it.
+    pub fn new() -> (GatedStore, Gate) {
+        let shared: Shared = Arc::default();
+        (GatedStore(Arc::clone(&shared)), Gate(shared))
+    }
+}
+
+impl SessionStore for GatedStore {
+    fn load(&self) -> Result<Vec<SessionRecord>, StoreError> {
+        Ok(Vec::new())
+    }
+
+    fn save(&self, items: &[SessionRecord]) -> Result<(), StoreError> {
+        let (lock, cond) = &*self.0;
+        let mut state = lock.lock().expect("gate");
+        while !state.open {
+            state = cond.wait(state).expect("gate wait");
+        }
+        state.saved.push(items.to_vec());
+        Ok(())
+    }
+}
+
+impl Gate {
+    /// Lets every blocked and future `save` through.
+    pub fn release(&self) {
+        let (lock, cond) = &*self.0;
+        lock.lock().expect("gate").open = true;
+        cond.notify_all();
+    }
+
+    /// The lists written so far, in order.
+    pub fn saved(&self) -> Vec<Vec<SessionRecord>> {
+        self.0.0.lock().expect("gate").saved.clone()
+    }
+}
+
+impl Drop for Gate {
+    /// A test that fails early must not leave the server unable to exit.
+    fn drop(&mut self) {
+        self.release();
     }
 }
