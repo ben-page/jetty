@@ -1,0 +1,407 @@
+//! The agent host: one thread (`jetty-agents`) that detects agents, runs their monitors, does
+//! every file read and watch they ask for, takes hook events, and asks for and performs the
+//! consented settings write.
+//!
+//! The server talks to it through [`AgentService`] and hears back through an [`AgentSink`];
+//! nothing here runs on the router, a PTY reader or the render loop.
+
+mod consent;
+mod terminal;
+
+use std::collections::{HashMap, VecDeque};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
+
+use crossbeam_channel::{Receiver, Sender, never, select, tick, unbounded};
+use jetty_core::agent::{
+    AdapterId, AgentAdapter, AgentInput, ConsentChoiceCore, DetectContext, Detection,
+    ForegroundProcess, LaunchPlan, LaunchRequest, MonitorContext,
+};
+use jetty_core::ids::TerminalId;
+use jetty_core::ports::{ConsentState, ConsentStore};
+use jetty_platform::PlatformError;
+
+use self::consent::Consent;
+use self::terminal::{Agent, Terminal, drive, guarded};
+use crate::files::Watch;
+use crate::hook_listener::HookListener;
+use crate::service::{AgentCmd, AgentEvent, AgentService, AgentSink};
+use crate::{TICK_INTERVAL, settings_write};
+
+/// How often watched files are checked.
+pub const POLL_INTERVAL: Duration = Duration::from_millis(250);
+/// The host thread's name.
+const THREAD_NAME: &str = "jetty-agents";
+
+/// Why the agent host could not start.
+#[derive(Debug, thiserror::Error)]
+pub enum AgentsError {
+    /// The hook socket could not be bound.
+    #[error("cannot listen for hooks at {path}: {source}")]
+    Listen {
+        /// The socket path.
+        path: PathBuf,
+        /// The cause.
+        source: PlatformError,
+    },
+    /// A thread could not be started.
+    #[error("cannot start thread {name}: {source}")]
+    Thread {
+        /// The thread's name.
+        name: String,
+        /// The cause.
+        source: io::Error,
+    },
+}
+
+/// Looks up a terminal's foreground process. The host calls it on its own thread only.
+pub trait ProcessLookup: Send {
+    /// The identity of process `pid`, or `None` if it is gone.
+    fn foreground(&self, pid: u32) -> Option<ForegroundProcess>;
+}
+
+/// [`ProcessLookup`] from the OS (`/proc`).
+#[derive(Debug, Default)]
+pub struct SystemProcesses;
+
+impl ProcessLookup for SystemProcesses {
+    fn foreground(&self, pid: u32) -> Option<ForegroundProcess> {
+        jetty_platform::proc_identity(pid).map(|p| ForegroundProcess {
+            pid,
+            name: p.name,
+            argv: p.argv,
+            start_ticks: p.start_ticks,
+        })
+    }
+}
+
+/// What reaches the host thread.
+pub(crate) enum HostMsg {
+    Cmd(AgentCmd),
+    /// A hook line for a terminal: the event's JSON.
+    Hook {
+        terminal: TerminalId,
+        json: Vec<u8>,
+    },
+    Stop,
+}
+
+/// The running agent host. Dropping the last handle stops its thread and its hook socket.
+pub struct AgentHost {
+    tx: Sender<HostMsg>,
+    adapters: Vec<Arc<dyn AgentAdapter>>,
+    _hooks: Option<HookListener>,
+}
+
+impl AgentHost {
+    /// Starts the host thread, and the hook socket at `hook_socket` if given. Foreground
+    /// processes are read from the OS.
+    ///
+    /// # Errors
+    /// [`AgentsError::Listen`] if the hook socket cannot be bound (another server holds it);
+    /// [`AgentsError::Thread`] if a thread cannot start.
+    pub fn start(
+        adapters: Vec<Arc<dyn AgentAdapter>>,
+        consent: Box<dyn ConsentStore + Send>,
+        hook_socket: Option<PathBuf>,
+        sink: Arc<dyn AgentSink>,
+    ) -> Result<Arc<Self>, AgentsError> {
+        Self::start_with_processes(
+            adapters,
+            consent,
+            hook_socket,
+            sink,
+            Box::new(SystemProcesses),
+        )
+    }
+
+    /// [`start`](Self::start) with the foreground processes from `processes`: the seam tests use
+    /// to put a claude in the foreground.
+    ///
+    /// # Errors
+    /// As [`start`](Self::start).
+    pub fn start_with_processes(
+        adapters: Vec<Arc<dyn AgentAdapter>>,
+        consent: Box<dyn ConsentStore + Send>,
+        hook_socket: Option<PathBuf>,
+        sink: Arc<dyn AgentSink>,
+        processes: Box<dyn ProcessLookup>,
+    ) -> Result<Arc<Self>, AgentsError> {
+        let (tx, rx) = unbounded();
+        let hooks = hook_socket
+            .map(|p| HookListener::start(&p, tx.clone()))
+            .transpose()?;
+        let host = HostThread::new(adapters.clone(), consent, sink, processes);
+        thread::Builder::new()
+            .name(THREAD_NAME.to_owned())
+            .spawn(move || host.run(&rx))
+            .map_err(|source| AgentsError::Thread {
+                name: THREAD_NAME.to_owned(),
+                source,
+            })?;
+        Ok(Arc::new(Self {
+            tx,
+            adapters,
+            _hooks: hooks,
+        }))
+    }
+}
+
+impl Drop for AgentHost {
+    fn drop(&mut self) {
+        let _ = self.tx.send(HostMsg::Stop);
+    }
+}
+
+impl AgentService for AgentHost {
+    fn send(&self, cmd: AgentCmd) {
+        let _ = self.tx.send(HostMsg::Cmd(cmd));
+    }
+
+    fn launch_plan(&self, adapter: &AdapterId, req: &LaunchRequest) -> Option<LaunchPlan> {
+        self.adapters
+            .iter()
+            .find(|a| a.id() == *adapter)
+            .and_then(|a| a.launch_plan(req))
+    }
+}
+
+/// The state the host thread owns.
+struct HostThread {
+    /// Specific adapters first, generic last.
+    adapters: Vec<Arc<dyn AgentAdapter>>,
+    sink: Arc<dyn AgentSink>,
+    processes: Box<dyn ProcessLookup>,
+    consent: Consent,
+    terminals: HashMap<TerminalId, Terminal>,
+}
+
+impl HostThread {
+    fn new(
+        mut adapters: Vec<Arc<dyn AgentAdapter>>,
+        consent: Box<dyn ConsentStore + Send>,
+        sink: Arc<dyn AgentSink>,
+        processes: Box<dyn ProcessLookup>,
+    ) -> Self {
+        let generic = AdapterId::generic();
+        adapters.sort_by_key(|a| a.id() == generic);
+        Self {
+            adapters,
+            sink,
+            processes,
+            consent: Consent::new(consent),
+            terminals: HashMap::new(),
+        }
+    }
+
+    fn run(mut self, rx: &Receiver<HostMsg>) {
+        let (poll, wake, idle) = (tick(POLL_INTERVAL), tick(TICK_INTERVAL), never());
+        loop {
+            // With no monitor running there is nothing to poll: the thread sleeps until a command.
+            let busy = self.terminals.values().any(|t| t.agent.is_some());
+            let (poll, wake) = if busy { (&poll, &wake) } else { (&idle, &idle) };
+            select! {
+                recv(rx) -> msg => match msg {
+                    Ok(HostMsg::Cmd(cmd)) => self.on_cmd(cmd),
+                    Ok(HostMsg::Hook { terminal, json }) => {
+                        self.feed(terminal, AgentInput::Hook { json });
+                    }
+                    Ok(HostMsg::Stop) | Err(_) => break,
+                },
+                recv(poll) -> _ => self.poll_watches(),
+                recv(wake) -> _ => self.tick(),
+            }
+        }
+    }
+
+    fn on_cmd(&mut self, cmd: AgentCmd) {
+        match cmd {
+            AgentCmd::TerminalStarted {
+                terminal,
+                cwd,
+                profile_adapter,
+            } => {
+                self.terminals.insert(
+                    terminal,
+                    Terminal {
+                        cwd,
+                        profile_adapter,
+                        ..Terminal::default()
+                    },
+                );
+                self.detect(terminal, false);
+            }
+            AgentCmd::Foreground { terminal, pid } => {
+                let foreground = pid.and_then(|p| self.processes.foreground(p));
+                if let Some(t) = self.terminals.get_mut(&terminal) {
+                    t.foreground = foreground;
+                    self.detect(terminal, true);
+                }
+            }
+            AgentCmd::StatusApp { terminal, app } => {
+                if let Some(t) = self.terminals.get_mut(&terminal) {
+                    t.status_app = (!app.is_empty()).then_some(app);
+                    self.detect(terminal, false);
+                }
+            }
+            AgentCmd::TerminalEnded { terminal } => {
+                self.terminals.remove(&terminal);
+            }
+            AgentCmd::Consent { adapter, choice } => self.on_consent(&adapter, choice),
+        }
+    }
+
+    /// Re-runs detection for `terminal`: starts, replaces or ends its monitor, or tells the
+    /// running one about a new foreground process.
+    fn detect(&mut self, terminal: TerminalId, foreground_changed: bool) {
+        let Some(t) = self.terminals.get(&terminal) else {
+            return;
+        };
+        let cx = DetectContext {
+            profile_adapter: t.profile_adapter.clone(),
+            foreground: t.foreground.clone(),
+            status_app: t.status_app.clone(),
+        };
+        let found = self.adapters.iter().enumerate().find_map(|(i, a)| {
+            let d = guarded("detect", || a.detect(&cx)).unwrap_or(Detection::No);
+            (d != Detection::No).then_some((i, d))
+        });
+        let current = t.agent.as_ref().map(|a| (a.adapter, a.detection));
+        match (current, found) {
+            (Some(cur), Some(new)) if cur == new => {
+                if foreground_changed {
+                    self.feed(terminal, AgentInput::Foreground(cx.foreground));
+                }
+            }
+            (cur, Some((adapter, detection))) => {
+                self.start_monitor(terminal, adapter, detection, cur.is_some());
+            }
+            (Some(_), None) => {
+                if let Some(t) = self.terminals.get_mut(&terminal) {
+                    t.agent = None;
+                }
+                self.sink.event(AgentEvent::Ended { terminal });
+            }
+            (None, None) => {}
+        }
+    }
+
+    fn start_monitor(
+        &mut self,
+        terminal: TerminalId,
+        adapter: usize,
+        detection: Detection,
+        replacing: bool,
+    ) {
+        let Some(t) = self.terminals.get_mut(&terminal) else {
+            return;
+        };
+        let a = Arc::clone(&self.adapters[adapter]);
+        t.agent = None;
+        if replacing {
+            // The new monitor reads its sources again from the start.
+            self.sink.event(AgentEvent::ActivityReset { terminal });
+        }
+        let cx = MonitorContext {
+            terminal,
+            cwd: t.cwd.clone(),
+            detection,
+            // A profile launch is the only one given per-process hooks (Task 9).
+            hooks_per_process: detection == Detection::ByProfile,
+            foreground: t.foreground.clone(),
+        };
+        let Some((monitor, first)) = guarded("monitor", || a.monitor(cx)) else {
+            return;
+        };
+        t.agent = Some(Agent {
+            adapter,
+            detection,
+            monitor,
+            watches: Vec::new(),
+        });
+        self.sink.event(AgentEvent::Detected {
+            terminal,
+            adapter: a.id(),
+            name: a.display_name(),
+        });
+        drive(&*self.sink, terminal, t, VecDeque::new(), first);
+        if detection == Detection::ByProcess
+            && let Some(ask) = self.consent.offer(terminal, a.as_ref())
+        {
+            self.sink.event(ask);
+        }
+    }
+
+    fn on_consent(&mut self, id: &AdapterId, choice: ConsentChoiceCore) {
+        match choice {
+            ConsentChoiceCore::NotNow => self.consent.not_now(id),
+            ConsentChoiceCore::Never => self.consent.remember(id, ConsentState::Never),
+            ConsentChoiceCore::Add => {
+                let Some(adapter) = self.adapters.iter().find(|a| a.id() == *id).cloned() else {
+                    tracing::warn!(adapter = %id, "consent for an unknown adapter ignored");
+                    return;
+                };
+                let Some(integration) = adapter.global_integration() else {
+                    tracing::warn!(adapter = %id, "consent for an adapter with no integration");
+                    return;
+                };
+                match settings_write::apply(Path::new(&integration.path), adapter.as_ref()) {
+                    Ok(()) => {
+                        tracing::info!(adapter = %id, path = %integration.path, "agent integration added");
+                        self.consent.added(id);
+                    }
+                    Err(e) => {
+                        tracing::warn!(adapter = %id, error = %e, "agent integration not added");
+                        self.sink.event(AgentEvent::Notice(format!(
+                            "Could not add the {} integration: {e}",
+                            adapter.display_name()
+                        )));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Hands `input` to `terminal`'s monitor, if it has one.
+    fn feed(&mut self, terminal: TerminalId, input: AgentInput) {
+        if let Some(t) = self.terminals.get_mut(&terminal) {
+            drive(
+                &*self.sink,
+                terminal,
+                t,
+                VecDeque::from([input]),
+                Vec::new(),
+            );
+        }
+    }
+
+    fn poll_watches(&mut self) {
+        for (&terminal, t) in &mut self.terminals {
+            let Some(agent) = t.agent.as_mut() else {
+                continue;
+            };
+            let inputs: VecDeque<AgentInput> =
+                agent.watches.iter_mut().flat_map(Watch::poll).collect();
+            if !inputs.is_empty() {
+                drive(&*self.sink, terminal, t, inputs, Vec::new());
+            }
+        }
+    }
+
+    fn tick(&mut self) {
+        for (&terminal, t) in &mut self.terminals {
+            if t.agent.is_some() {
+                drive(
+                    &*self.sink,
+                    terminal,
+                    t,
+                    VecDeque::from([AgentInput::Tick]),
+                    Vec::new(),
+                );
+            }
+        }
+    }
+}

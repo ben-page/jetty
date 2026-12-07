@@ -1,0 +1,720 @@
+//! The agent host thread: detection, file feeds, consent, the settings write and the hook socket.
+//!
+//! Detection by process needs a claude in the foreground; the test binary is not one, so the
+//! host gets a fake [`ProcessLookup`] that names the test's own pid `claude` (or `bash`).
+#![allow(clippy::unwrap_used, clippy::match_wild_err_arm)]
+
+use std::collections::HashMap;
+use std::fs;
+use std::io::{Read, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crossbeam_channel::{Receiver, Sender, unbounded};
+use jetty_agents::{
+    AgentCmd, AgentEvent, AgentHost, AgentService, AgentSink, ClaudeCodeAdapter, ClaudeConfig,
+    GenericAdapter, ProcessLookup,
+};
+use jetty_core::agent::{
+    ActivityEvent, AdapterId, AgentAdapter, AgentSessionId, CommandOutcome, ConsentChoiceCore,
+    ForegroundProcess,
+};
+use jetty_core::ids::TerminalId;
+use jetty_core::ports::{ConsentState, ConsentStore, StoreError};
+
+/// Generous: the machine running the suite is often heavily loaded.
+const WAIT: Duration = Duration::from_secs(15);
+const BASH: &str = include_str!("fixtures/claude/bash.jsonl");
+const HOOK_COMMAND: [&str; 2] = ["/opt/jetty/jetty-server", "hook"];
+
+fn bash_line(n: usize) -> String {
+    format!("{}\n", BASH.lines().nth(n).unwrap())
+}
+
+struct ChanSink(Sender<AgentEvent>);
+
+impl AgentSink for ChanSink {
+    fn event(&self, ev: AgentEvent) {
+        let _ = self.0.send(ev);
+    }
+}
+
+#[derive(Clone, Default)]
+struct MemStore(Arc<Mutex<Vec<(AdapterId, ConsentState)>>>);
+
+impl MemStore {
+    fn items(&self) -> Vec<(AdapterId, ConsentState)> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+impl ConsentStore for MemStore {
+    fn load(&self) -> Result<Vec<(AdapterId, ConsentState)>, StoreError> {
+        Ok(self.items())
+    }
+    fn save(&self, items: &[(AdapterId, ConsentState)]) -> Result<(), StoreError> {
+        *self.0.lock().unwrap() = items.to_vec();
+        Ok(())
+    }
+}
+
+struct FakeProcs(HashMap<u32, ForegroundProcess>);
+
+impl ProcessLookup for FakeProcs {
+    fn foreground(&self, pid: u32) -> Option<ForegroundProcess> {
+        self.0.get(&pid).cloned()
+    }
+}
+
+fn procs(name: &str) -> FakeProcs {
+    let pid = std::process::id();
+    FakeProcs(HashMap::from([(
+        pid,
+        ForegroundProcess {
+            pid,
+            name: name.into(),
+            argv: vec![name.into()],
+            start_ticks: 1,
+        },
+    )]))
+}
+
+/// A Claude config folder: `sessions/<pid>.json` names session `s-1` in `/w/p`, whose transcript
+/// `projects/-w-p/s-1.jsonl` exists and is empty.
+struct Fixture {
+    dir: tempfile::TempDir,
+    config: PathBuf,
+    transcript: PathBuf,
+}
+
+fn fixture() -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("claude");
+    let pid = std::process::id();
+    fs::create_dir_all(config.join("sessions")).unwrap();
+    fs::write(
+        config.join(format!("sessions/{pid}.json")),
+        format!(r#"{{"pid":{pid},"sessionId":"s-1","cwd":"/w/p"}}"#),
+    )
+    .unwrap();
+    fs::create_dir_all(config.join("projects/-w-p")).unwrap();
+    let transcript = config.join("projects/-w-p/s-1.jsonl");
+    fs::write(&transcript, "").unwrap();
+    Fixture {
+        dir,
+        config,
+        transcript,
+    }
+}
+
+impl Fixture {
+    fn adapter(&self) -> ClaudeCodeAdapter {
+        ClaudeCodeAdapter::new(ClaudeConfig {
+            config_dir: self.config.clone(),
+            hook_command: HOOK_COMMAND.iter().map(|s| (*s).to_owned()).collect(),
+        })
+    }
+
+    fn settings(&self) -> PathBuf {
+        self.config.join("settings.json")
+    }
+
+    fn start(&self, store: &MemStore, hook_socket: Option<PathBuf>, procs: FakeProcs) -> Host {
+        let (tx, rx) = unbounded();
+        let adapters: Vec<Arc<dyn AgentAdapter>> =
+            vec![Arc::new(GenericAdapter::new()), Arc::new(self.adapter())];
+        let host = AgentHost::start_with_processes(
+            adapters,
+            Box::new(store.clone()),
+            hook_socket,
+            Arc::new(ChanSink(tx)),
+            Box::new(procs),
+        )
+        .unwrap();
+        Host {
+            service: host,
+            rx,
+            next_barrier: 1000,
+        }
+    }
+}
+
+struct Host {
+    service: Arc<AgentHost>,
+    rx: Receiver<AgentEvent>,
+    next_barrier: u64,
+}
+
+fn t(n: u64) -> TerminalId {
+    TerminalId::from(n)
+}
+
+impl Host {
+    fn send(&self, cmd: AgentCmd) {
+        self.service.send(cmd);
+    }
+
+    /// Starts terminal `n` in `/w/p` with claude (per the fake lookup) in the foreground.
+    fn claude_in(&self, n: u64) {
+        self.send(AgentCmd::TerminalStarted {
+            terminal: t(n),
+            cwd: Some("/w/p".into()),
+            profile_adapter: None,
+        });
+        self.send(AgentCmd::Foreground {
+            terminal: t(n),
+            pid: Some(std::process::id()),
+        });
+    }
+
+    /// The first event matching `want` within [`WAIT`], skipping others.
+    fn expect(&self, what: &str, want: impl Fn(&AgentEvent) -> bool) -> AgentEvent {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.rx.recv_timeout(left) {
+                Ok(ev) if want(&ev) => return ev,
+                Ok(_) => {}
+                Err(_) => panic!("no {what} within {WAIT:?}"),
+            }
+        }
+    }
+
+    /// Every event before the host has handled all commands sent so far: a generic profile
+    /// terminal is started and the events up to its `Detected` are returned.
+    fn barrier(&mut self) -> Vec<AgentEvent> {
+        self.next_barrier += 1;
+        let id = t(self.next_barrier);
+        self.send(AgentCmd::TerminalStarted {
+            terminal: id,
+            cwd: None,
+            profile_adapter: Some(AdapterId::generic()),
+        });
+        let deadline = Instant::now() + WAIT;
+        let mut seen = Vec::new();
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.rx.recv_timeout(left) {
+                Ok(AgentEvent::Detected { terminal, .. }) if terminal == id => return seen,
+                Ok(ev) => seen.push(ev),
+                Err(_) => panic!("barrier {id:?} not reached within {WAIT:?}; saw {seen:?}"),
+            }
+        }
+    }
+
+    /// Every event within `d`.
+    fn collect_for(&self, d: Duration) -> Vec<AgentEvent> {
+        let deadline = Instant::now() + d;
+        let mut seen = Vec::new();
+        while let Ok(ev) = self
+            .rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        {
+            seen.push(ev);
+        }
+        seen
+    }
+}
+
+fn is_activity(ev: &AgentEvent) -> bool {
+    matches!(ev, AgentEvent::Activity { .. })
+}
+
+fn started(ev: &AgentEvent, key: &str) -> bool {
+    matches!(ev, AgentEvent::Activity { event: ActivityEvent::CommandStarted { key: k, .. }, .. }
+        if k.as_str() == key)
+}
+
+fn session(ev: &AgentEvent, id: &str) -> bool {
+    matches!(ev, AgentEvent::Session { session, .. } if session.as_str() == id)
+}
+
+fn append(path: &Path, text: &str) {
+    let mut f = fs::OpenOptions::new().append(true).open(path).unwrap();
+    f.write_all(text.as_bytes()).unwrap();
+}
+
+fn backups(dir: &Path, stem: &str) -> Vec<PathBuf> {
+    let prefix = format!("{stem}.jetty-backup-");
+    let mut v: Vec<PathBuf> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.strip_prefix(&prefix))
+                .is_some_and(|ts| !ts.is_empty() && ts.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn detects_claude_by_process_and_streams_transcript() {
+    let fx = fixture();
+    let h = fx.start(&MemStore::default(), None, procs("claude"));
+    h.claude_in(1);
+    let detected = h.expect("Detected", |e| matches!(e, AgentEvent::Detected { .. }));
+    assert_eq!(
+        detected,
+        AgentEvent::Detected {
+            terminal: t(1),
+            adapter: AdapterId::claude_code(),
+            name: "Claude Code".into(),
+        }
+    );
+    h.expect("Session s-1", |e| session(e, "s-1"));
+
+    append(&fx.transcript, &(bash_line(2) + &bash_line(3)));
+    let first = h.expect("first Activity", is_activity);
+    let second = h.expect("second Activity", is_activity);
+    match (first, second) {
+        (
+            AgentEvent::Activity {
+                terminal: t1,
+                event: ActivityEvent::CommandStarted { key, command, .. },
+            },
+            AgentEvent::Activity {
+                terminal: t2,
+                event:
+                    ActivityEvent::CommandFinished {
+                        key: key2, outcome, ..
+                    },
+            },
+        ) => {
+            assert_eq!((t1, t2), (t(1), t(1)));
+            assert_eq!(key.as_str(), "toolu_pass");
+            assert_eq!(command, "make check");
+            assert_eq!(key2.as_str(), "toolu_pass");
+            assert_eq!(outcome, CommandOutcome::Passed);
+        }
+        other => panic!("unexpected activity order: {other:?}"),
+    }
+}
+
+#[test]
+fn transcript_truncation_resets_and_rereads() {
+    let fx = fixture();
+    let h = fx.start(&MemStore::default(), None, procs("claude"));
+    fs::write(&fx.transcript, bash_line(2) + &bash_line(3)).unwrap();
+    h.claude_in(1);
+    h.expect("toolu_pass started", |e| started(e, "toolu_pass"));
+
+    // Truncated and rewritten shorter: reset, then the new contents from the start.
+    fs::write(&fx.transcript, bash_line(4)).unwrap();
+    h.expect(
+        "ActivityReset after truncation",
+        |e| matches!(e, AgentEvent::ActivityReset { terminal } if *terminal == t(1)),
+    );
+    h.expect("toolu_fail started", |e| started(e, "toolu_fail"));
+
+    // Replaced by a new file (another inode), even a longer one: reset and re-read.
+    let tmp = fx.transcript.with_extension("tmp");
+    fs::write(
+        &tmp,
+        bash_line(6) + &bash_line(2) + &bash_line(3) + &bash_line(4),
+    )
+    .unwrap();
+    fs::rename(&tmp, &fx.transcript).unwrap();
+    h.expect(
+        "ActivityReset after replacement",
+        |e| matches!(e, AgentEvent::ActivityReset { terminal } if *terminal == t(1)),
+    );
+    h.expect("toolu_deny started", |e| started(e, "toolu_deny"));
+}
+
+/// A status record claiming `claude-code` with no claude in the foreground labels the terminal
+/// and nothing more. The config folder is readable and holds a pidfile for the foreground pid, a
+/// transcript and no settings file, so any read the host made would show: a pidfile read as
+/// `Session`, the transcript as `Activity`, the settings file as `ConsentNeeded`.
+#[test]
+fn spoofed_app_without_local_process_reads_nothing() {
+    let fx = fixture();
+    fs::write(&fx.transcript, bash_line(2) + &bash_line(3)).unwrap();
+    let h = fx.start(&MemStore::default(), None, procs("bash"));
+    h.claude_in(1);
+    h.send(AgentCmd::StatusApp {
+        terminal: t(1),
+        app: "claude-code".into(),
+    });
+    let detected = h.expect("Detected", |e| matches!(e, AgentEvent::Detected { .. }));
+    assert_eq!(
+        detected,
+        AgentEvent::Detected {
+            terminal: t(1),
+            adapter: AdapterId::claude_code(),
+            name: "Claude Code".into(),
+        }
+    );
+    // Past one tick (2 s), when a monitor re-reads its pidfile.
+    let later = h.collect_for(Duration::from_secs(3));
+    assert!(
+        later
+            .iter()
+            .all(|e| matches!(e, AgentEvent::Detected { .. })),
+        "a spoofed status app caused {later:?}"
+    );
+}
+
+#[test]
+fn consent_needed_once_and_never_persists() {
+    let fx = fixture();
+    let store = MemStore::default();
+    let mut h = fx.start(&store, None, procs("claude"));
+    h.claude_in(1);
+    let ev = h.expect("ConsentNeeded", |e| {
+        matches!(e, AgentEvent::ConsentNeeded { .. })
+    });
+    let integration = fx.adapter().global_integration().unwrap();
+    assert_eq!(integration.path, fx.settings().to_str().unwrap());
+    assert_eq!(
+        ev,
+        AgentEvent::ConsentNeeded {
+            terminal: t(1),
+            adapter: AdapterId::claude_code(),
+            agent_name: "Claude Code".into(),
+            integration,
+        }
+    );
+    // A second claude in the same server run is not asked about again.
+    h.claude_in(2);
+    let seen = h.barrier();
+    assert!(
+        seen.iter()
+            .any(|e| matches!(e, AgentEvent::Detected { terminal, .. } if *terminal == t(2))),
+        "{seen:?}"
+    );
+    assert!(
+        !seen
+            .iter()
+            .any(|e| matches!(e, AgentEvent::ConsentNeeded { .. })),
+        "{seen:?}"
+    );
+
+    // "Not now" is remembered in memory only.
+    h.send(AgentCmd::Consent {
+        adapter: AdapterId::claude_code(),
+        choice: ConsentChoiceCore::NotNow,
+    });
+    h.barrier();
+    assert_eq!(store.items(), Vec::new());
+
+    h.send(AgentCmd::Consent {
+        adapter: AdapterId::claude_code(),
+        choice: ConsentChoiceCore::Never,
+    });
+    h.barrier();
+    assert_eq!(
+        store.items(),
+        vec![(AdapterId::claude_code(), ConsentState::Never)]
+    );
+    drop(h);
+
+    // A restarted server never asks.
+    let mut h = fx.start(&store, None, procs("claude"));
+    h.claude_in(1);
+    let seen = h.barrier();
+    assert!(
+        seen.iter()
+            .any(|e| matches!(e, AgentEvent::Detected { terminal, .. } if *terminal == t(1))),
+        "{seen:?}"
+    );
+    assert!(
+        !seen
+            .iter()
+            .any(|e| matches!(e, AgentEvent::ConsentNeeded { .. })),
+        "{seen:?}"
+    );
+    assert!(!fx.settings().exists(), "nothing was written");
+}
+
+/// R15: a stored `Added` whose hooks are no longer in the file (the user removed them, or Jetty
+/// moved) asks again instead of writing silently; one whose hooks are there asks nothing.
+#[test]
+fn added_but_missing_integration_asks_again() {
+    let fx = fixture();
+    let store = MemStore::default();
+    store
+        .save(&[(AdapterId::claude_code(), ConsentState::Added)])
+        .unwrap();
+    fs::write(fx.settings(), "{}\n").unwrap();
+    let h = fx.start(&store, None, procs("claude"));
+    h.claude_in(1);
+    h.expect("ConsentNeeded", |e| {
+        matches!(e, AgentEvent::ConsentNeeded { .. })
+    });
+    assert_eq!(fs::read(fx.settings()).unwrap(), b"{}\n");
+    drop(h);
+
+    let applied = fx.adapter().apply_integration(Some(b"{}")).unwrap();
+    fs::write(fx.settings(), &applied).unwrap();
+    let mut h = fx.start(&store, None, procs("claude"));
+    h.claude_in(1);
+    let seen = h.barrier();
+    assert!(
+        !seen
+            .iter()
+            .any(|e| matches!(e, AgentEvent::ConsentNeeded { .. })),
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn settings_write_backs_up_and_is_idempotent() {
+    let fx = fixture();
+    let store = MemStore::default();
+    let original = b"{\n  \"theme\": \"dark\"\n}\n";
+    fs::write(fx.settings(), original).unwrap();
+    let mut h = fx.start(&store, None, procs("claude"));
+    let add = AgentCmd::Consent {
+        adapter: AdapterId::claude_code(),
+        choice: ConsentChoiceCore::Add,
+    };
+    h.send(add.clone());
+    let seen = h.barrier();
+    assert!(seen.is_empty(), "{seen:?}");
+
+    let written = fs::read(fx.settings()).unwrap();
+    assert!(fx.adapter().integration_present(Some(&written)));
+    assert!(String::from_utf8_lossy(&written).contains("\"theme\": \"dark\""));
+    let saved = backups(&fx.config, "settings.json");
+    assert_eq!(saved.len(), 1, "{saved:?}");
+    assert_eq!(fs::read(&saved[0]).unwrap(), original);
+    assert_eq!(
+        store.items(),
+        vec![(AdapterId::claude_code(), ConsentState::Added)]
+    );
+
+    // A second Add changes nothing and backs up nothing.
+    h.send(add);
+    let seen = h.barrier();
+    assert!(seen.is_empty(), "{seen:?}");
+    assert_eq!(fs::read(fx.settings()).unwrap(), written);
+    assert_eq!(backups(&fx.config, "settings.json"), saved);
+    assert!(
+        !fs::read_dir(&fx.config).unwrap().any(|e| e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .ends_with(".tmp")),
+        "no temp file left"
+    );
+}
+
+#[test]
+fn settings_write_creates_a_missing_file() {
+    let fx = fixture();
+    let store = MemStore::default();
+    let mut h = fx.start(&store, None, procs("claude"));
+    h.send(AgentCmd::Consent {
+        adapter: AdapterId::claude_code(),
+        choice: ConsentChoiceCore::Add,
+    });
+    let seen = h.barrier();
+    assert!(seen.is_empty(), "{seen:?}");
+    let written = fs::read(fx.settings()).unwrap();
+    assert!(fx.adapter().integration_present(Some(&written)));
+    assert_eq!(backups(&fx.config, "settings.json"), Vec::<PathBuf>::new());
+    let mode = fs::metadata(fx.settings()).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+}
+
+#[test]
+fn settings_write_keeps_symlink_and_mode() {
+    let fx = fixture();
+    let dotfiles = fx.dir.path().join("dotfiles");
+    fs::create_dir(&dotfiles).unwrap();
+    let target = dotfiles.join("claude-settings.json");
+    let original = b"{\"model\":\"opus\"}";
+    fs::write(&target, original).unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o640)).unwrap();
+    std::os::unix::fs::symlink(&target, fx.settings()).unwrap();
+
+    let mut h = fx.start(&MemStore::default(), None, procs("claude"));
+    h.send(AgentCmd::Consent {
+        adapter: AdapterId::claude_code(),
+        choice: ConsentChoiceCore::Add,
+    });
+    let seen = h.barrier();
+    assert!(seen.is_empty(), "{seen:?}");
+
+    let link = fs::symlink_metadata(fx.settings()).unwrap();
+    assert!(link.file_type().is_symlink(), "the symlink stays a symlink");
+    assert_eq!(fs::read_link(fx.settings()).unwrap(), target);
+    let written = fs::read(&target).unwrap();
+    assert!(fx.adapter().integration_present(Some(&written)));
+    let mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o640, "the target keeps its mode");
+    let saved = backups(&dotfiles, "claude-settings.json");
+    assert_eq!(saved.len(), 1, "the backup sits beside the target");
+    assert_eq!(fs::read(&saved[0]).unwrap(), original);
+}
+
+#[test]
+fn settings_write_refuses_invalid_json() {
+    let fx = fixture();
+    let store = MemStore::default();
+    let original = b"{ \"hooks\": not json";
+    fs::write(fx.settings(), original).unwrap();
+    let mut h = fx.start(&store, None, procs("claude"));
+    h.send(AgentCmd::Consent {
+        adapter: AdapterId::claude_code(),
+        choice: ConsentChoiceCore::Add,
+    });
+    let seen = h.barrier();
+    assert!(
+        matches!(seen.as_slice(), [AgentEvent::Notice(_)]),
+        "{seen:?}"
+    );
+    assert_eq!(fs::read(fx.settings()).unwrap(), original);
+    assert_eq!(backups(&fx.config, "settings.json"), Vec::<PathBuf>::new());
+    assert_eq!(store.items(), Vec::new());
+}
+
+#[test]
+fn settings_write_failure_leaves_original() {
+    if jetty_platform::own_euid() == 0 {
+        // Root ignores folder permissions; nothing to test.
+        return;
+    }
+    let fx = fixture();
+    let store = MemStore::default();
+    let original = b"{\"theme\":\"light\"}\n";
+    fs::write(fx.settings(), original).unwrap();
+    fs::set_permissions(&fx.config, fs::Permissions::from_mode(0o555)).unwrap();
+    let mut h = fx.start(&store, None, procs("claude"));
+    h.send(AgentCmd::Consent {
+        adapter: AdapterId::claude_code(),
+        choice: ConsentChoiceCore::Add,
+    });
+    let seen = h.barrier();
+    fs::set_permissions(&fx.config, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(
+        matches!(seen.as_slice(), [AgentEvent::Notice(_)]),
+        "{seen:?}"
+    );
+    assert_eq!(fs::read(fx.settings()).unwrap(), original);
+    let names: Vec<String> = fs::read_dir(&fx.config)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    let mut names = names;
+    names.sort();
+    assert_eq!(names, ["projects", "sessions", "settings.json"]);
+    assert_eq!(store.items(), Vec::new());
+}
+
+fn hook_line(terminal: u64, session_id: &str) -> String {
+    format!(
+        "{{\"terminal\":{terminal},\"event\":{{\"hook_event_name\":\"SessionStart\",\"session_id\":\"{session_id}\"}}}}\n"
+    )
+}
+
+#[test]
+fn hook_socket_rejects_oversize_and_slow_peers() {
+    let fx = fixture();
+    let socket = fx.dir.path().join("hooks.sock");
+    let h = fx.start(&MemStore::default(), Some(socket.clone()), procs("bash"));
+    // A status-app terminal: its monitor takes hooks (and reads nothing).
+    h.send(AgentCmd::TerminalStarted {
+        terminal: t(1),
+        cwd: None,
+        profile_adapter: None,
+    });
+    h.send(AgentCmd::StatusApp {
+        terminal: t(1),
+        app: "claude-code".into(),
+    });
+    h.expect("Detected", |e| matches!(e, AgentEvent::Detected { .. }));
+
+    // A silent peer, which speaks only after 3 s.
+    let silent_since = Instant::now();
+    let mut slow = UnixStream::connect(&socket).unwrap();
+    let late = hook_line(1, "s-late");
+    let slow_peer = thread::spawn(move || {
+        thread::sleep(Duration::from_secs(3)); // simulates the slow peer
+        let _ = slow.write_all(late.as_bytes());
+        slow.set_read_timeout(Some(WAIT)).unwrap();
+        let mut buf = [0u8; 1];
+        // The host closed the connection: end of file or a reset, never a hang.
+        matches!(slow.read(&mut buf), Ok(0) | Err(_))
+    });
+
+    // A second peer is served while the first is silent.
+    let mut quick = UnixStream::connect(&socket).unwrap();
+    quick.write_all(hook_line(1, "s-quick").as_bytes()).unwrap();
+    drop(quick);
+    h.expect("Session s-quick", |e| session(e, "s-quick"));
+    assert!(
+        silent_since.elapsed() < Duration::from_secs(2),
+        "the second peer waited for the silent one: {:?}",
+        silent_since.elapsed()
+    );
+
+    // A line over 64 KiB is dropped, however valid.
+    let pad = "x".repeat(65 * 1024);
+    let oversize = format!(
+        "{{\"terminal\":1,\"pad\":\"{pad}\",\"event\":{{\"hook_event_name\":\"SessionStart\",\"session_id\":\"s-big\"}}}}\n"
+    );
+    let mut big = UnixStream::connect(&socket).unwrap();
+    let _ = big.write_all(oversize.as_bytes());
+    drop(big);
+
+    assert!(slow_peer.join().unwrap(), "the silent peer was dropped");
+    // After both: a valid line is the next session the host reports.
+    let mut after = UnixStream::connect(&socket).unwrap();
+    after.write_all(hook_line(1, "s-after").as_bytes()).unwrap();
+    drop(after);
+    let next = h.expect("next Session", |e| matches!(e, AgentEvent::Session { .. }));
+    assert_eq!(
+        next,
+        AgentEvent::Session {
+            terminal: t(1),
+            session: AgentSessionId::new("s-after").unwrap(),
+        }
+    );
+}
+
+#[test]
+fn hook_for_an_unknown_terminal_is_ignored_and_host_drop_removes_socket() {
+    let fx = fixture();
+    let socket = fx.dir.path().join("hooks.sock");
+    let mut h = fx.start(&MemStore::default(), Some(socket.clone()), procs("bash"));
+    let mut s = UnixStream::connect(&socket).unwrap();
+    s.write_all(hook_line(77, "s-x").as_bytes()).unwrap();
+    drop(s);
+    assert!(
+        h.collect_for(Duration::from_millis(500)).is_empty(),
+        "no monitor, no event"
+    );
+    let seen = h.barrier();
+    assert!(seen.is_empty(), "{seen:?}");
+    drop(h);
+    assert!(!socket.exists(), "the hook socket goes with the host");
+}
+
+#[test]
+fn launch_plan_comes_from_the_named_adapter() {
+    let fx = fixture();
+    let h = fx.start(&MemStore::default(), None, procs("bash"));
+    let req = jetty_core::agent::LaunchRequest {
+        terminal: t(1),
+        argv: vec!["claude".into()],
+    };
+    let plan = h
+        .service
+        .launch_plan(&AdapterId::claude_code(), &req)
+        .unwrap();
+    assert_eq!(plan.args[0], "--settings");
+    assert_eq!(h.service.launch_plan(&AdapterId::generic(), &req), None);
+    assert_eq!(
+        h.service
+            .launch_plan(&AdapterId::new("nobody").unwrap(), &req),
+        None
+    );
+}

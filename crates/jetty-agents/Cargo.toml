@@ -8,12 +8,16 @@ publish.workspace = true
 
 [dependencies]
 jetty-core.workspace = true
+jetty-platform.workspace = true
+crossbeam-channel.workspace = true
+thiserror.workspace = true
 # Agents' settings files are user-edited: `preserve_order` keeps their key order on a merge.
 serde_json = { workspace = true, features = ["preserve_order"] }
 tracing.workspace = true
 
 [dev-dependencies]
 jetty-core = { workspace = true, features = ["conformance"] }
+tempfile.workspace = true
 
 [lints]
 workspace = true

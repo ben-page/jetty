@@ -1706,8 +1706,12 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 name = "jetty-agents"
 version = "0.1.0"
 dependencies = [
+ "crossbeam-channel",
  "jetty-core",
+ "jetty-platform",
  "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
  "tracing",
 ]
 
@@ -1881,6 +1885,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "crossbeam-channel",
+ "jetty-agents",
  "jetty-config",
  "jetty-context",
  "jetty-core",

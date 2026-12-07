@@ -37,6 +37,7 @@ jetty-config = { version = "0.1.0", path = "crates/jetty-config" }
 jetty-server = { version = "0.1.0", path = "crates/jetty-server" }
 jetty-render = { version = "0.1.0", path = "crates/jetty-render" }
 jetty-ui = { version = "0.1.0", path = "crates/jetty-ui" }
+jetty-agents = { version = "0.1.0", path = "crates/jetty-agents" }
 jetty-context = { version = "0.1.0", path = "crates/jetty-context" }
 anyhow = "1"
 nix = { version = "0.32", default-features = false, features = ["user"] }

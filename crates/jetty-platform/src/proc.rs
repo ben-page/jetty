@@ -320,6 +320,42 @@ pub(crate) fn open_private_no_truncate(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
+/// Opens `path` for reading without following a symlink in its last component (`O_NOFOLLOW`)
+/// and without waiting for a writer if it is a FIFO (`O_NONBLOCK`, which changes nothing for a
+/// regular file). Used for files another program writes, so a planted symlink cannot redirect a
+/// watch and a planted FIFO cannot stall the reader.
+///
+/// # Errors
+/// Any I/O error from opening the file; a symlink fails with `ELOOP`.
+pub fn open_read_no_follow(path: &Path) -> io::Result<File> {
+    let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(flags.bits().cast_signed())
+        .open(path)
+}
+
+/// Creates `path` for writing with mode 0600, failing if anything (a symlink included) is
+/// already there.
+///
+/// # Errors
+/// `AlreadyExists`, or any other I/O error from creating the file.
+pub fn create_new_private_file(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+}
+
+/// The device and inode of a file: two opens with the same identity reached the same file, so a
+/// file replaced by a rename shows a new one.
+#[must_use]
+pub fn file_identity(meta: &std::fs::Metadata) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    (meta.dev(), meta.ino())
+}
+
 /// Creates `path` and any missing parents; directories created get mode 0700.
 ///
 /// # Errors
@@ -336,6 +372,47 @@ mod tests {
     use super::*;
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn open_read_no_follow_refuses_symlinks_and_identity_tells_files_apart() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("a");
+        std::fs::write(&file, b"x").expect("write");
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&file, &link).expect("symlink");
+        let opened = open_read_no_follow(&file).expect("a plain file opens");
+        let first = file_identity(&opened.metadata().expect("metadata"));
+        assert!(open_read_no_follow(&link).is_err(), "a symlink is refused");
+        assert!(open_read_no_follow(&dir.path().join("missing")).is_err());
+
+        let other = dir.path().join("b");
+        std::fs::write(&other, b"y").expect("write");
+        std::fs::rename(&other, &file).expect("rename");
+        let replaced = open_read_no_follow(&file).expect("reopen");
+        assert_ne!(
+            file_identity(&replaced.metadata().expect("metadata")),
+            first
+        );
+
+        let fresh = dir.path().join("fresh");
+        create_new_private_file(&fresh).expect("a new file");
+        assert_eq!(
+            std::fs::metadata(&fresh)
+                .expect("metadata")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert!(
+            create_new_private_file(&fresh).is_err(),
+            "never reuses a file"
+        );
+        assert!(
+            create_new_private_file(&link).is_err(),
+            "never follows a symlink"
+        );
+    }
 
     #[test]
     fn proc_identity_of_self() {

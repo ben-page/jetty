@@ -13,30 +13,50 @@
 //!
 //! Log level: `JETTY_LOG` (`error`, `warn`, `info`, `debug`, `trace`;
 //! default `info`). Terminal content is only ever logged at `trace`.
+//!
+//! `jetty-server hook` is the agent hook client (D3): Claude Code runs it for
+//! each hook event with the event's JSON on stdin. It sends one reduced line to
+//! the hook socket named by `JETTY_HOOK_SOCKET` for the terminal named by
+//! `JETTY_TERMINAL_ID`, never starts a server, and always exits 0.
 
+use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
+use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
+use jetty_agents::{
+    AgentEvent, AgentHost, AgentSink, ClaudeCodeAdapter, ClaudeConfig, GenericAdapter,
+    reduce_hook_payload,
+};
 use jetty_config::StatusSettings;
 use jetty_context::{GitProvider, HostConfig, HostSpawner};
 use jetty_core::StatusThresholds;
-use jetty_persist::JsonSessionStore;
+use jetty_core::agent::AgentAdapter;
+use jetty_persist::{JsonConsentStore, JsonSessionStore};
 use jetty_platform::{
-    PlatformError, config_path, create_private_dir_all, listen_at, lock_server, runtime_dir,
-    socket_path_in, state_dir,
+    PlatformError, config_path, connect_at, create_private_dir_all, listen_at, lock_server,
+    peer_is_us, runtime_dir, socket_path_in, state_dir,
 };
 use jetty_pty::{PtySpawner, install_shell_integration};
 use jetty_server::{QueueBudget, ServerConfig, run_with_shutdown, shell_choice};
 
-const USAGE: &str = "usage: jetty-server [--foreground]";
+const USAGE: &str = "usage: jetty-server [--foreground | hook]";
 /// How long a re-run waits for the reopened shell's first prompt.
 const RERUN_PROMPT_TIMEOUT: Duration = Duration::from_secs(5);
+/// The hook socket's file name in the runtime directory.
+const HOOK_SOCKET: &str = "hooks.sock";
+/// Most bytes of a hook payload read from stdin.
+const HOOK_STDIN_MAX: u64 = 16 * 1024 * 1024;
+/// The longest line the hook socket accepts, newline excluded.
+const HOOK_LINE_MAX: usize = 64 * 1024;
+/// The hook client gives up after this long in total.
+const HOOK_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// The status engine's time limits from the `[status]` settings.
 fn status_thresholds(s: &StatusSettings) -> StatusThresholds {
@@ -53,11 +73,133 @@ fn main() -> anyhow::Result<ExitCode> {
     match args.as_slice() {
         [] => daemonize().map(|()| ExitCode::SUCCESS),
         [flag] if flag == "--foreground" => serve().map(|()| ExitCode::SUCCESS),
+        [cmd] if cmd == "hook" => Ok(hook_client(
+            std::io::stdin(),
+            std::env::var_os("JETTY_TERMINAL_ID"),
+            std::env::var_os("JETTY_HOOK_SOCKET"),
+        )),
         _ => {
             eprintln!("{USAGE}");
             Ok(ExitCode::from(2))
         }
     }
+}
+
+/// `jetty-server hook`: reads a hook payload from `stdin` (at most 16 MiB),
+/// reduces it, and sends `{"terminal":<id>,"event":{…}}` as one line to the
+/// hook socket after checking the server runs as this user. Runs before
+/// tracing is set up and prints nothing. Always exits 0, so a hook can never
+/// fail Claude: missing variables, a bad payload, no server, or more than
+/// [`HOOK_TIMEOUT`] in total all end it silently.
+fn hook_client(
+    stdin: impl Read + Send + 'static,
+    terminal: Option<OsString>,
+    socket: Option<OsString>,
+) -> ExitCode {
+    let (Some(terminal), Some(socket)) = (terminal, socket) else {
+        return ExitCode::SUCCESS;
+    };
+    let Some(terminal) = terminal.to_str().and_then(|t| t.parse::<u64>().ok()) else {
+        return ExitCode::SUCCESS;
+    };
+    let (done_tx, done) = crossbeam_channel::bounded(1);
+    let worker = std::thread::Builder::new()
+        .name("hook".to_owned())
+        .spawn(move || {
+            send_hook(stdin, terminal, Path::new(&socket));
+            let _ = done_tx.send(());
+        });
+    if worker.is_ok() {
+        // Returning ends the process, and with it a worker stuck on stdin or the socket.
+        let _ = done.recv_timeout(HOOK_TIMEOUT);
+    }
+    ExitCode::SUCCESS
+}
+
+/// The hook client's work; `None` wherever it gives up.
+fn send_hook(stdin: impl Read, terminal: u64, socket: &Path) -> Option<()> {
+    let mut payload = Vec::new();
+    stdin
+        .take(HOOK_STDIN_MAX + 1)
+        .read_to_end(&mut payload)
+        .ok()?;
+    if payload.len() as u64 > HOOK_STDIN_MAX {
+        return None;
+    }
+    let event = reduce_hook_payload(&payload)?;
+    let mut line = format!("{{\"terminal\":{terminal},\"event\":").into_bytes();
+    line.extend_from_slice(&event);
+    line.extend_from_slice(b"}\n");
+    if line.len() > HOOK_LINE_MAX + 1 {
+        return None;
+    }
+    let stream = connect_at(socket).ok()?;
+    if !peer_is_us(&stream) {
+        return None;
+    }
+    (&stream).write_all(&line).ok()
+}
+
+/// Logs agent events at `debug` and drops them, until the router takes them
+/// (Task 9). Only the kind and terminal are logged: activity carries command
+/// output.
+struct LogSink;
+
+impl AgentSink for LogSink {
+    fn event(&self, ev: AgentEvent) {
+        let (kind, terminal) = match &ev {
+            AgentEvent::Detected { terminal, .. } => ("detected", Some(terminal)),
+            AgentEvent::Ended { terminal } => ("ended", Some(terminal)),
+            AgentEvent::Title { terminal, .. } => ("title", Some(terminal)),
+            AgentEvent::Session { terminal, .. } => ("session", Some(terminal)),
+            AgentEvent::Activity { terminal, .. } => ("activity", Some(terminal)),
+            AgentEvent::ActivityReset { terminal } => ("activity reset", Some(terminal)),
+            AgentEvent::ConsentNeeded { terminal, .. } => ("consent needed", Some(terminal)),
+            AgentEvent::Notice(_) => ("notice", None),
+        };
+        tracing::debug!(
+            kind,
+            terminal = terminal.map(|t| t.get()),
+            "agent event not routed yet"
+        );
+    }
+}
+
+/// Claude Code's config folder: `CLAUDE_CONFIG_DIR`, else `~/.claude`.
+fn claude_config_dir() -> Option<PathBuf> {
+    let set = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
+    set("CLAUDE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .or_else(|| set("HOME").map(|h| PathBuf::from(h).join(".claude")))
+}
+
+/// Starts the agent host with the Claude Code and generic adapters, the
+/// consent store in `state`, and the hook socket in `runtime`. The caller
+/// keeps the handle for the server's lifetime. `None` (logged) if it cannot
+/// start: terminals then run without agent features.
+fn start_agents(runtime: &Path, state: &Path) -> Option<Arc<AgentHost>> {
+    let mut adapters: Vec<Arc<dyn AgentAdapter>> = Vec::new();
+    if let Some(config_dir) = claude_config_dir() {
+        // The global hook runs this executable by absolute path (D12); a
+        // non-UTF-8 path leaves Claude Code without hooks.
+        let hook_command = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.to_str().map(|s| vec![s.to_owned(), "hook".to_owned()]))
+            .unwrap_or_default();
+        adapters.push(Arc::new(ClaudeCodeAdapter::new(ClaudeConfig {
+            config_dir,
+            hook_command,
+        })));
+    }
+    adapters.push(Arc::new(GenericAdapter::new()));
+    AgentHost::start(
+        adapters,
+        Box::new(JsonConsentStore::new(state)),
+        Some(runtime.join(HOOK_SOCKET)),
+        Arc::new(LogSink),
+    )
+    .inspect_err(|e| tracing::warn!(error = %e, "agent host not started; no agent features"))
+    .ok()
 }
 
 /// Opens `path` for appending, creating it private to the user.
@@ -207,6 +349,9 @@ fn serve() -> anyhow::Result<()> {
         })
         .ok();
     let state = state_dir();
+    // After the lock and the main socket: a second server has exited by now,
+    // so it never takes the hook socket. Kept alive until `serve` returns.
+    let _agents = start_agents(&dir, &state);
     tracing::info!(shell = ?shell, pid = std::process::id(), "server starting");
     run_with_shutdown(
         listener,
@@ -237,6 +382,8 @@ fn serve() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{BufRead, BufReader, Cursor};
+    use std::time::Instant;
 
     #[test]
     fn second_signal_rules() {
@@ -245,5 +392,84 @@ mod tests {
         assert_eq!(on_signal(true, Sig::Int), SigAction::Exit(130));
         assert_eq!(on_signal(true, Sig::Term), SigAction::Exit(143));
         assert_eq!(on_signal(false, Sig::Term), SigAction::Quit);
+    }
+
+    const PAYLOAD: &str =
+        r#"{"hook_event_name":"SessionStart","session_id":"s-1","tool_response":"dropped"}"#;
+
+    #[test]
+    fn hook_client_exits_zero_without_env() {
+        let started = Instant::now();
+        assert_eq!(
+            hook_client(Cursor::new(PAYLOAD.as_bytes().to_vec()), None, None),
+            ExitCode::SUCCESS
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("hooks.sock").into_os_string();
+        // No server listening, a bad terminal id, or a payload that is not JSON: still 0.
+        for (terminal, socket, stdin) in [
+            (Some("5"), Some(missing.clone()), PAYLOAD),
+            (Some("x"), Some(missing.clone()), PAYLOAD),
+            (Some("5"), None, PAYLOAD),
+            (Some("5"), Some(missing.clone()), "not json"),
+        ] {
+            assert_eq!(
+                hook_client(
+                    Cursor::new(stdin.as_bytes().to_vec()),
+                    terminal.map(Into::into),
+                    socket
+                ),
+                ExitCode::SUCCESS
+            );
+        }
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn hook_client_sends_one_reduced_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hooks.sock");
+        let listener = listen_at(&path).unwrap();
+        assert_eq!(
+            hook_client(
+                Cursor::new(PAYLOAD.as_bytes().to_vec()),
+                Some("5".into()),
+                Some(path.clone().into_os_string())
+            ),
+            ExitCode::SUCCESS
+        );
+        let stream = jetty_platform::accept(&listener).unwrap();
+        let mut line = String::new();
+        BufReader::new(&stream).read_line(&mut line).unwrap();
+        assert_eq!(
+            line,
+            "{\"terminal\":5,\"event\":{\"hook_event_name\":\"SessionStart\",\"session_id\":\"s-1\"}}\n"
+        );
+    }
+
+    /// Stdin that never ends.
+    struct Endless(crossbeam_channel::Receiver<()>);
+
+    impl std::io::Read for Endless {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            let _ = self.0.recv();
+            Ok(0)
+        }
+    }
+
+    #[test]
+    fn hook_client_gives_up_after_a_second() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hooks.sock");
+        let _listener = listen_at(&path).unwrap();
+        let (_keep, rx) = crossbeam_channel::bounded(0);
+        let started = Instant::now();
+        assert_eq!(
+            hook_client(Endless(rx), Some("5".into()), Some(path.into_os_string())),
+            ExitCode::SUCCESS
+        );
+        let took = started.elapsed();
+        assert!(took >= Duration::from_millis(900), "{took:?}");
+        assert!(took < Duration::from_secs(5), "{took:?}");
     }
 }

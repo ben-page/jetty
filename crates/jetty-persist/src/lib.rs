@@ -2,7 +2,9 @@
 
 mod atomic;
 mod client_state;
+mod consent;
 mod store;
 
 pub use client_state::JsonClientStateStore;
+pub use consent::JsonConsentStore;
 pub use store::JsonSessionStore;
