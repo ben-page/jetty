@@ -359,6 +359,96 @@ pub struct WorkspaceView {
     pub active_tab: u32,
     /// The workspace's scratch terminal, once started.
     pub scratch: Option<ScratchView>,
+    /// Every terminal in the workspace, with its git context.
+    pub terminals: Vec<TerminalView>,
+    /// The repository id the terminals share, if they do (at most 4096 bytes).
+    pub repo: Option<String>,
+}
+
+/// A terminal's branch, as shown to clients.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum BranchView {
+    /// Not known (unborn, or not read yet).
+    #[default]
+    Unknown,
+    /// On this branch (at most 256 chars).
+    Named(String),
+    /// Detached at this short commit id (at most 256 chars).
+    Detached(String),
+}
+
+/// The git context of a terminal's folder.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct ContextView {
+    /// The repository id: its common git directory (at most 4096 bytes).
+    pub repo: String,
+    /// The repository's display name (at most 256 chars).
+    pub repo_name: String,
+    /// The linked worktree's path (at most 4096 bytes); `None` for the main one.
+    pub worktree: Option<String>,
+    /// The checked-out branch.
+    pub branch: BranchView,
+}
+
+/// A terminal, as shown to clients.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct TerminalView {
+    /// Terminal id.
+    pub id: TerminalId,
+    /// Its git context; `None` outside a repository.
+    pub context: Option<ContextView>,
+}
+
+/// One workspace in the list of every workspace.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct WorkspaceSummary {
+    /// Workspace id.
+    pub id: WorkspaceId,
+    /// Workspace name (at most 256 chars).
+    pub name: String,
+    /// Whether a window shows it.
+    pub shown: bool,
+    /// The repository id its terminals share, if they do (at most 4096 bytes).
+    pub repo: Option<String>,
+    /// How many tabs it has.
+    pub tabs: u32,
+}
+
+/// How a window shows its workspaces (mirrors the client setting).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum WindowModeView {
+    /// One workspace per window.
+    #[default]
+    Window,
+    /// A switcher moves the window between workspaces.
+    Switcher,
+}
+
+/// A window's workspace preferences.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct ClientPrefs {
+    /// How the window shows workspaces.
+    pub window_mode: WindowModeView,
+    /// Whether a terminal that enters a repo is offered that repo's workspace.
+    pub auto_workspace_per_repo: bool,
+}
+
+/// Where a moved tab or terminal goes.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WorkspaceTarget {
+    /// This workspace.
+    Existing(WorkspaceId),
+    /// A new workspace.
+    New,
+    /// The workspace for the moved terminal's repo.
+    Repo,
 }
 
 /// A workspace's scratch terminal.
@@ -663,6 +753,36 @@ pub enum ClientMsg {
         /// Where it goes.
         place: LaunchPlace,
     },
+    /// The window's workspace preferences; sent once the handshake completes, and again when they change.
+    SetPrefs(ClientPrefs),
+    /// Show another workspace in this window (`Default` is ignored). A workspace shown elsewhere is swapped.
+    SwitchWorkspace {
+        /// The workspace to show.
+        to: AttachTo,
+        /// A terminal to start in it, as for `Attach`.
+        launch: Option<LaunchSpec>,
+    },
+    /// Rename a workspace.
+    RenameWorkspace {
+        /// The workspace.
+        workspace: WorkspaceId,
+        /// The new name (at most 256 chars).
+        name: String,
+    },
+    /// Move a tab to another workspace.
+    MoveTabToWorkspace {
+        /// The tab.
+        tab: TabId,
+        /// Where it goes.
+        to: WorkspaceTarget,
+    },
+    /// Move a terminal to another workspace.
+    MoveTerminalToWorkspace {
+        /// The terminal.
+        term: TerminalId,
+        /// Where it goes.
+        to: WorkspaceTarget,
+    },
 }
 
 /// Messages from server to client.
@@ -720,6 +840,17 @@ pub enum ServerMsg {
     TabDropOffered {
         /// The offered tab.
         tab: TabId,
+    },
+    /// Every workspace, sent on attach and whenever the list, a name, or what is shown changes.
+    Workspaces(Vec<WorkspaceSummary>),
+    /// `term` moved into another repo; offer to move it to that repo's workspace.
+    RepoOffer {
+        /// The terminal that moved.
+        term: TerminalId,
+        /// The repository id (at most 4096 bytes).
+        repo: String,
+        /// The repository's display name (at most 256 chars).
+        repo_name: String,
     },
 }
 
@@ -878,7 +1009,90 @@ mod tests {
                 spec: LaunchSpec::default(),
                 place: LaunchPlace::NewTab,
             },
+            ClientMsg::SetPrefs(ClientPrefs {
+                window_mode: WindowModeView::Switcher,
+                auto_workspace_per_repo: true,
+            }),
+            ClientMsg::SetPrefs(ClientPrefs::default()),
+            ClientMsg::SwitchWorkspace {
+                to: AttachTo::Workspace(WorkspaceId(7)),
+                launch: None,
+            },
+            ClientMsg::SwitchWorkspace {
+                to: AttachTo::NewWorkspace { cwd_from: None },
+                launch: Some(full_spec()),
+            },
+            ClientMsg::RenameWorkspace {
+                workspace: WorkspaceId(7),
+                name: "jetty".into(),
+            },
+            ClientMsg::MoveTabToWorkspace {
+                tab: TabId(3),
+                to: WorkspaceTarget::Existing(WorkspaceId(2)),
+            },
+            ClientMsg::MoveTabToWorkspace {
+                tab: TabId(3),
+                to: WorkspaceTarget::New,
+            },
+            ClientMsg::MoveTerminalToWorkspace {
+                term: t(5),
+                to: WorkspaceTarget::Repo,
+            },
         ]
+    }
+
+    fn sample_workspace() -> WorkspaceView {
+        let layout = LayoutView {
+            nodes: vec![
+                LayoutNode::Split {
+                    dir: SplitDir::Right,
+                    ratio: 0.25,
+                },
+                LayoutNode::Leaf(t(1)),
+                LayoutNode::Leaf(t(2)),
+            ],
+        };
+        WorkspaceView {
+            id: WorkspaceId(1),
+            name: "workspace-1".into(),
+            tabs: vec![TabView {
+                id: TabId(1),
+                title: "zsh".into(),
+                layout,
+                focused: t(2),
+            }],
+            active_tab: 0,
+            scratch: Some(ScratchView {
+                term: t(9),
+                shown: true,
+            }),
+            terminals: vec![
+                TerminalView {
+                    id: t(1),
+                    context: Some(ContextView {
+                        repo: "/r/.git".into(),
+                        repo_name: "r".into(),
+                        worktree: Some("/r/wt".into()),
+                        branch: BranchView::Named("main".into()),
+                    }),
+                },
+                TerminalView {
+                    id: t(2),
+                    context: Some(ContextView {
+                        repo: "/r/.git".into(),
+                        repo_name: "r".into(),
+                        worktree: None,
+                        branch: BranchView::Detached("abc1234".into()),
+                    }),
+                },
+                TerminalView {
+                    id: t(3),
+                    context: Some(ContextView::default()),
+                },
+                TerminalView::default(),
+            ],
+            repo: Some("/r/.git".into()),
+        }
     }
 
     fn server_msgs() -> Vec<ServerMsg> {
@@ -921,31 +1135,6 @@ mod tests {
             epoch: 4,
             scrolled: 5000,
         };
-        let layout = LayoutView {
-            nodes: vec![
-                LayoutNode::Split {
-                    dir: SplitDir::Right,
-                    ratio: 0.25,
-                },
-                LayoutNode::Leaf(t(1)),
-                LayoutNode::Leaf(t(2)),
-            ],
-        };
-        let ws = WorkspaceView {
-            id: WorkspaceId(1),
-            name: "workspace-1".into(),
-            tabs: vec![TabView {
-                id: TabId(1),
-                title: "zsh".into(),
-                layout,
-                focused: t(2),
-            }],
-            active_tab: 0,
-            scratch: Some(ScratchView {
-                term: t(9),
-                shown: true,
-            }),
-        };
         let mut msgs = vec![
             ServerMsg::Welcome {
                 proto: 1,
@@ -955,7 +1144,7 @@ mod tests {
                 server_proto: 2,
                 server_version: "0.2.0".into(),
             },
-            ServerMsg::Workspace(ws),
+            ServerMsg::Workspace(sample_workspace()),
             ServerMsg::TermUpdate(update.clone()),
             ServerMsg::SelectedText { text: "sel".into() },
             ServerMsg::ClosedSessions(vec![SessionView {
@@ -974,6 +1163,18 @@ mod tests {
                 workspace: WorkspaceId(7),
             },
             ServerMsg::TabDropOffered { tab: TabId(4) },
+            ServerMsg::Workspaces(vec![WorkspaceSummary {
+                id: WorkspaceId(7),
+                name: "jetty".into(),
+                shown: true,
+                repo: Some("/r/.git".into()),
+                tabs: 2,
+            }]),
+            ServerMsg::RepoOffer {
+                term: t(5),
+                repo: "/r/.git".into(),
+                repo_name: "r".into(),
+            },
         ];
         msgs.extend(server_msgs_since_5(update));
         msgs

@@ -8,9 +8,10 @@
 #![allow(clippy::expect_used)]
 
 use jetty_protocol::{
-    AttachTo, ClientMsg, Color, CursorShape, EncodedRow, LaunchCwd, LaunchPlace, LaunchSpec,
-    PROTO_VERSION, Run, ScratchView, ServerMsg, Style, TabId, TermUpdate, TerminalId, WorkspaceId,
-    WorkspaceView, flags, write_msg,
+    AttachTo, BranchView, ClientMsg, ClientPrefs, Color, ContextView, CursorShape, EncodedRow,
+    LaunchCwd, LaunchPlace, LaunchSpec, PROTO_VERSION, Run, ScratchView, ServerMsg, Style, TabId,
+    TermUpdate, TerminalId, TerminalView, WindowModeView, WorkspaceId, WorkspaceSummary,
+    WorkspaceTarget, WorkspaceView, flags, write_msg,
 };
 
 fn framed<T: serde::Serialize>(msg: &T) -> Vec<u8> {
@@ -32,8 +33,8 @@ fn assert_bytes<T: serde::Serialize>(msg: &T, want: &str) {
 }
 
 #[test]
-fn proto_version_is_6() {
-    assert_eq!(PROTO_VERSION, 6);
+fn proto_version_is_7() {
+    assert_eq!(PROTO_VERSION, 7);
 }
 
 #[test]
@@ -43,7 +44,7 @@ fn client_messages_are_pinned() {
             proto: PROTO_VERSION,
             client_version: "jetty".into(),
         },
-        "08 00 00 00 00 06 05 6a 65 74 74 79",
+        "08 00 00 00 00 07 05 6a 65 74 74 79",
     );
     assert_bytes(
         &ClientMsg::Input {
@@ -108,8 +109,29 @@ fn client_messages_are_pinned() {
         },
         "0a 00 00 00 1c 07 02 ac 02 00 ad 02 4f 00",
     );
-    // The last variant: an insert before it (not an append) moves its index.
     assert_bytes(&empty_launch(), "08 00 00 00 1d 00 00 00 00 01 00 00");
+    // Appended in PROTO_VERSION 7: SetPrefs is variant 30 (0x1e), SwitchWorkspace 31
+    // (0x1f), MoveTerminalToWorkspace 34 (0x22); WindowModeView::Switcher is 1,
+    // WorkspaceTarget::Repo is 2.
+    let mut prefs = ClientPrefs::default();
+    prefs.window_mode = WindowModeView::Switcher;
+    prefs.auto_workspace_per_repo = true;
+    assert_bytes(&ClientMsg::SetPrefs(prefs), "03 00 00 00 1e 01 01");
+    assert_bytes(
+        &ClientMsg::SwitchWorkspace {
+            to: AttachTo::Workspace(WorkspaceId::from(7)),
+            launch: None,
+        },
+        "04 00 00 00 1f 01 07 00",
+    );
+    // The last variant: an insert before it (not an append) moves its index.
+    assert_bytes(
+        &ClientMsg::MoveTerminalToWorkspace {
+            term: TerminalId::from(5),
+            to: WorkspaceTarget::Repo,
+        },
+        "03 00 00 00 22 05 02",
+    );
 }
 
 /// An empty profile and command, the default folder, no env, shell integration
@@ -207,13 +229,49 @@ fn server_messages_are_pinned() {
     ws.scratch = Some(scratch);
     assert_bytes(
         &ServerMsg::Workspace(ws),
-        "08 00 00 00 02 07 00 00 00 01 09 01",
+        "0a 00 00 00 02 07 00 00 00 01 09 01 00 00",
     );
-    // The last variant: an insert before it (not an append) moves its index.
     assert_bytes(
         &ServerMsg::TabDropOffered {
             tab: TabId::from(5),
         },
         "02 00 00 00 0a 05",
+    );
+    // Appended in PROTO_VERSION 7: Workspaces is variant 11 (0x0b), RepoOffer 12 (0x0c).
+    let mut sum = WorkspaceSummary::default();
+    sum.id = WorkspaceId::from(7);
+    sum.name = "jetty".into();
+    sum.shown = true;
+    sum.repo = Some("/r/.git".into());
+    sum.tabs = 2;
+    assert_bytes(
+        &ServerMsg::Workspaces(vec![sum]),
+        "14 00 00 00 0b 01 07 05 6a 65 74 74 79 01 01 07 2f 72 2f 2e 67 69 74 02",
+    );
+    // The workspace gains `terminals` and `repo` after `scratch`; a terminal is
+    // `id`, then `context: Option<ContextView { repo, repo_name, worktree, branch }>`,
+    // and `BranchView::Named` is variant 1.
+    let mut ctx = ContextView::default();
+    ctx.repo = "/r/.git".into();
+    ctx.repo_name = "r".into();
+    ctx.branch = BranchView::Named("main".into());
+    let mut term = TerminalView::default();
+    term.id = TerminalId::from(9);
+    term.context = Some(ctx);
+    let mut ws = WorkspaceView::default();
+    ws.id = WorkspaceId::from(7);
+    ws.terminals = vec![term];
+    assert_bytes(
+        &ServerMsg::Workspace(ws),
+        "1b 00 00 00 02 07 00 00 00 00 01 09 01 07 2f 72 2f 2e 67 69 74 01 72 00 01 04 6d 61 69 6e 00",
+    );
+    // The last variant: an insert before it (not an append) moves its index.
+    assert_bytes(
+        &ServerMsg::RepoOffer {
+            term: TerminalId::from(5),
+            repo: "/r/.git".into(),
+            repo_name: "r".into(),
+        },
+        "0c 00 00 00 0c 05 07 2f 72 2f 2e 67 69 74 01 72",
     );
 }

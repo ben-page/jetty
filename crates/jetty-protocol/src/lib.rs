@@ -12,14 +12,16 @@ pub mod row;
 
 pub use caps::{
     CapError, MAX_AGENT_ID, MAX_ARG, MAX_ARGS, MAX_COMMAND, MAX_DIM, MAX_ENV, MAX_FRAME, MAX_INPUT,
-    MAX_PASTE, MAX_TITLE, MAX_ZEROWIDTH_PER_CELL, validate_client_msg, validate_server_msg,
+    MAX_LAYOUT_NODES, MAX_PASTE, MAX_TITLE, MAX_WORKSPACES, MAX_ZEROWIDTH_PER_CELL,
+    validate_client_msg, validate_server_msg,
 };
 pub use framing::{FrameReader, write_msg};
 pub use messages::{
-    AttachTo, ClientMsg, CursorShape, CursorView, LaunchCwd, LaunchPlace, LaunchSpec, LayoutError,
-    LayoutNode, LayoutView, MAX_LAYOUT_DEPTH, Modes, MouseEvent, MouseKind, MouseMode, ScratchView,
-    ServerMsg, SessionId, SessionView, SplitDir, TabId, TabView, TermUpdate, TerminalId, WindowId,
-    WorkspaceId, WorkspaceView,
+    AttachTo, BranchView, ClientMsg, ClientPrefs, ContextView, CursorShape, CursorView, LaunchCwd,
+    LaunchPlace, LaunchSpec, LayoutError, LayoutNode, LayoutView, MAX_LAYOUT_DEPTH, Modes,
+    MouseEvent, MouseKind, MouseMode, ScratchView, ServerMsg, SessionId, SessionView, SplitDir,
+    TabId, TabView, TermUpdate, TerminalId, TerminalView, WindowId, WindowModeView, WorkspaceId,
+    WorkspaceSummary, WorkspaceTarget, WorkspaceView,
 };
 pub use row::{Color, DecodedCell, EncodedRow, RowBuilder, Run, Style, decode_row, flags};
 
@@ -35,4 +37,5 @@ pub use row::{Color, DecodedCell, EncodedRow, RowBuilder, Run, Style, decode_row
 /// - 5: `ClientMsg::Launch`, `Attach.launch`, `ReopenClosed.rerun`,
 ///   `SessionView.last_command`.
 /// - 6: `CursorShape::Unset`.
-pub const PROTO_VERSION: u32 = 6;
+/// - 7: workspace list, switching, renaming and moves; per-terminal git context; client prefs; repo offers.
+pub const PROTO_VERSION: u32 = 7;

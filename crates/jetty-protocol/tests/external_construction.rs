@@ -1,9 +1,10 @@
 //! Proves other crates can build the `non_exhaustive` types the way the server does.
 
 use jetty_protocol::{
-    AttachTo, ClientMsg, CursorShape, EncodedRow, LaunchCwd, LaunchPlace, LaunchSpec, Modes,
-    MouseMode, RowBuilder, ScratchView, ServerMsg, Style, TermUpdate, TerminalId, WorkspaceId,
-    WorkspaceView, flags,
+    AttachTo, BranchView, ClientMsg, ClientPrefs, ContextView, CursorShape, EncodedRow, LaunchCwd,
+    LaunchPlace, LaunchSpec, Modes, MouseMode, RowBuilder, ScratchView, ServerMsg, Style,
+    TermUpdate, TerminalId, TerminalView, WindowModeView, WorkspaceId, WorkspaceSummary,
+    WorkspaceTarget, WorkspaceView, flags,
 };
 
 #[test]
@@ -94,4 +95,56 @@ fn client_can_build_a_launch() {
         launch: Some(spec),
     };
     assert!(jetty_protocol::validate_client_msg(&attach).is_ok());
+}
+
+#[test]
+fn client_and_server_can_build_workspace_types() {
+    let mut ctx = ContextView::default();
+    ctx.repo = "/r/.git".into();
+    ctx.repo_name = "r".into();
+    ctx.worktree = Some("/r/wt".into());
+    ctx.branch = BranchView::Detached("abc1234".into());
+    let mut term = TerminalView::default();
+    term.id = TerminalId::from(9);
+    term.context = Some(ctx);
+    let mut ws = WorkspaceView::default();
+    ws.terminals = vec![term];
+    ws.repo = Some("/r/.git".into());
+    assert_eq!(ws.terminals.len(), 1);
+
+    let mut sum = WorkspaceSummary::default();
+    sum.id = WorkspaceId::from(7);
+    sum.name = "jetty".into();
+    sum.shown = true;
+    sum.repo = None;
+    sum.tabs = 2;
+    let list = ServerMsg::Workspaces(vec![sum]);
+    assert!(jetty_protocol::validate_server_msg(&list).is_ok());
+
+    let mut prefs = ClientPrefs::default();
+    assert_eq!(prefs.window_mode, WindowModeView::Window);
+    prefs.window_mode = WindowModeView::Switcher;
+    prefs.auto_workspace_per_repo = true;
+    let msgs = [
+        ClientMsg::SetPrefs(prefs),
+        ClientMsg::SwitchWorkspace {
+            to: AttachTo::default(),
+            launch: None,
+        },
+        ClientMsg::RenameWorkspace {
+            workspace: WorkspaceId::from(7),
+            name: "x".into(),
+        },
+        ClientMsg::MoveTabToWorkspace {
+            tab: jetty_protocol::TabId::from(1),
+            to: WorkspaceTarget::New,
+        },
+        ClientMsg::MoveTerminalToWorkspace {
+            term: TerminalId::from(1),
+            to: WorkspaceTarget::Existing(WorkspaceId::from(7)),
+        },
+    ];
+    for m in &msgs {
+        assert!(jetty_protocol::validate_client_msg(m).is_ok(), "{m:?}");
+    }
 }

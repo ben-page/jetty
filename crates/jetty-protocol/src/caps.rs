@@ -1,6 +1,6 @@
 //! Size caps for peer-supplied data and the validation that enforces them.
 
-use crate::messages::{ClientMsg, LaunchCwd, LaunchSpec, ServerMsg};
+use crate::messages::{BranchView, ClientMsg, ContextView, LaunchCwd, LaunchSpec, ServerMsg};
 
 /// Largest frame body accepted or written (64 MiB).
 pub const MAX_FRAME: usize = 64 * 1024 * 1024;
@@ -25,6 +25,8 @@ pub const MAX_ARG: usize = 4096;
 pub const MAX_ENV: usize = 256;
 /// Longest agent id, in bytes.
 pub const MAX_AGENT_ID: usize = 64;
+/// Most workspaces a `Workspaces` list may carry.
+pub const MAX_WORKSPACES: usize = 1024;
 /// Longest command text carried in a closed session, in bytes.
 pub const MAX_COMMAND: usize = jetty_core::MAX_COMMAND_LEN;
 /// Longest `client_version` string, in bytes.
@@ -130,6 +132,28 @@ fn check_launch_spec(spec: &LaunchSpec) -> Result<(), CapError> {
     Ok(())
 }
 
+/// A display name: at most [`MAX_TITLE`] characters.
+fn check_name(field: &'static str, s: &str) -> Result<(), CapError> {
+    check_len(field, s.chars().count(), MAX_TITLE)
+}
+
+/// A repo id or worktree path: at most [`MAX_ARG`] bytes.
+fn check_path(field: &'static str, s: &str) -> Result<(), CapError> {
+    check_len(field, s.len(), MAX_ARG)
+}
+
+fn check_context(ctx: &ContextView) -> Result<(), CapError> {
+    check_path("repo", &ctx.repo)?;
+    check_name("repo name", &ctx.repo_name)?;
+    if let Some(worktree) = &ctx.worktree {
+        check_path("worktree", worktree)?;
+    }
+    match &ctx.branch {
+        BranchView::Named(b) | BranchView::Detached(b) => check_name("branch", b),
+        _ => Ok(()),
+    }
+}
+
 /// Checks every peer-supplied size in `msg` against the caps.
 ///
 /// # Errors
@@ -174,7 +198,11 @@ pub fn validate_client_msg(msg: &ClientMsg) -> Result<(), CapError> {
         ClientMsg::Launch { spec, .. }
         | ClientMsg::Attach {
             launch: Some(spec), ..
+        }
+        | ClientMsg::SwitchWorkspace {
+            launch: Some(spec), ..
         } => check_launch_spec(spec),
+        ClientMsg::RenameWorkspace { name, .. } => check_name("workspace name", name),
         _ => Ok(()),
     }
 }
@@ -204,7 +232,32 @@ pub fn validate_server_msg(msg: &ServerMsg) -> Result<(), CapError> {
             for tab in &w.tabs {
                 check_len("layout nodes", tab.layout.nodes.len(), MAX_LAYOUT_NODES)?;
             }
+            check_len("terminals", w.terminals.len(), MAX_LAYOUT_NODES)?;
+            for term in &w.terminals {
+                if let Some(ctx) = &term.context {
+                    check_context(ctx)?;
+                }
+            }
+            if let Some(repo) = &w.repo {
+                check_path("repo", repo)?;
+            }
+            check_name("workspace name", &w.name)
+        }
+        ServerMsg::Workspaces(list) => {
+            check_len("workspaces", list.len(), MAX_WORKSPACES)?;
+            for w in list {
+                check_name("workspace name", &w.name)?;
+                if let Some(repo) = &w.repo {
+                    check_path("repo", repo)?;
+                }
+            }
             Ok(())
+        }
+        ServerMsg::RepoOffer {
+            repo, repo_name, ..
+        } => {
+            check_path("repo", repo)?;
+            check_name("repo name", repo_name)
         }
         ServerMsg::ClosedSessions(sessions) => {
             for s in sessions {
@@ -259,6 +312,66 @@ mod tests {
         ] {
             assert!(validate_client_msg(&msg).is_ok(), "{msg:?}");
         }
+    }
+
+    fn workspace_with_repo(n: usize) -> ServerMsg {
+        use crate::{ContextView, TerminalView, WorkspaceView};
+        ServerMsg::Workspace(WorkspaceView {
+            terminals: vec![TerminalView {
+                context: Some(ContextView {
+                    repo: "r".repeat(n),
+                    ..ContextView::default()
+                }),
+                ..TerminalView::default()
+            }],
+            ..WorkspaceView::default()
+        })
+    }
+
+    #[test]
+    fn workspace_caps_enforced() {
+        use crate::{TerminalView, WorkspaceId, WorkspaceSummary, WorkspaceView};
+        let rename = |n: usize| ClientMsg::RenameWorkspace {
+            workspace: WorkspaceId(1),
+            name: "\u{e9}".repeat(n),
+        };
+        assert!(validate_client_msg(&rename(256)).is_ok());
+        assert!(validate_client_msg(&rename(257)).is_err());
+        let list = |n: usize| ServerMsg::Workspaces(vec![WorkspaceSummary::default(); n]);
+        assert!(validate_server_msg(&list(MAX_WORKSPACES)).is_ok());
+        assert!(validate_server_msg(&list(MAX_WORKSPACES + 1)).is_err());
+        let long_name = WorkspaceSummary {
+            name: "x".repeat(257),
+            ..WorkspaceSummary::default()
+        };
+        assert!(validate_server_msg(&ServerMsg::Workspaces(vec![long_name])).is_err());
+        assert!(validate_server_msg(&workspace_with_repo(4096)).is_ok());
+        assert!(validate_server_msg(&workspace_with_repo(4097)).is_err());
+        let many = ServerMsg::Workspace(WorkspaceView {
+            terminals: vec![TerminalView::default(); MAX_LAYOUT_NODES + 1],
+            ..WorkspaceView::default()
+        });
+        assert!(validate_server_msg(&many).is_err());
+        let offer = ServerMsg::RepoOffer {
+            term: crate::TerminalId(1),
+            repo: "r".repeat(4097),
+            repo_name: "r".into(),
+        };
+        assert!(validate_server_msg(&offer).is_err());
+    }
+
+    #[test]
+    fn switch_workspace_launch_is_validated() {
+        use crate::AttachTo;
+        let spec = LaunchSpec {
+            profile: "p".repeat(257),
+            ..LaunchSpec::default()
+        };
+        let msg = ClientMsg::SwitchWorkspace {
+            to: AttachTo::Default,
+            launch: Some(spec),
+        };
+        assert!(validate_client_msg(&msg).is_err());
     }
 
     #[test]
