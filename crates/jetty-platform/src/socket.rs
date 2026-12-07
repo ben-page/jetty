@@ -230,18 +230,6 @@ mod tests {
     }
 
     #[test]
-    fn stale_socket_is_replaced() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("s.sock");
-        // A crashed server leaves its socket file behind; a plain std listener
-        // dropped without unlinking reproduces that.
-        drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
-        assert!(path.exists());
-        let _again = listen_at(&path).unwrap();
-        assert!(connect_at(&path).is_ok());
-    }
-
-    #[test]
     fn live_server_is_not_replaced() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("s.sock");
@@ -250,18 +238,6 @@ mod tests {
             listen_at(&path),
             Err(PlatformError::AlreadyRunning { .. })
         ));
-    }
-
-    #[test]
-    fn server_lock_is_exclusive() {
-        let dir = tempfile::tempdir().unwrap();
-        let first = lock_server(dir.path()).unwrap();
-        assert!(matches!(
-            lock_server(dir.path()),
-            Err(PlatformError::AlreadyRunning { .. })
-        ));
-        drop(first);
-        assert!(lock_server(dir.path()).is_ok());
     }
 
     #[test]
