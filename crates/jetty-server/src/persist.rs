@@ -1,6 +1,7 @@
 //! Recently closed is written on its own thread: a slow disk (`fsync`, rename)
 //! must never stall the router (standards §1.4).
 
+use std::cell::Cell;
 use std::io;
 use std::thread;
 
@@ -12,6 +13,8 @@ use jetty_core::{SessionRecord, SessionStore};
 /// that has not been written yet.
 pub(crate) struct PersistWriter {
     tx: Option<Sender<Vec<SessionRecord>>>,
+    /// The loss of the thread was logged.
+    lost_reported: Cell<bool>,
     thread: Option<thread::JoinHandle<()>>,
 }
 
@@ -38,6 +41,7 @@ impl PersistWriter {
             })?;
         Ok(Self {
             tx: Some(tx),
+            lost_reported: Cell::new(false),
             thread: Some(thread),
         })
     }
@@ -45,8 +49,11 @@ impl PersistWriter {
     /// Queues `items` (newest first) to be written. Never blocks.
     pub(crate) fn save(&self, items: Vec<SessionRecord>) {
         if let Some(tx) = &self.tx {
-            // The thread only ends after `finish` closes the queue.
-            let _ = tx.send(items);
+            // The queue is only closed once the thread has ended: after
+            // `finish`, or because a store `save` panicked.
+            if tx.send(items).is_err() && !self.lost_reported.replace(true) {
+                tracing::error!("the persist thread is gone; Recently closed is no longer saved");
+            }
         }
     }
 

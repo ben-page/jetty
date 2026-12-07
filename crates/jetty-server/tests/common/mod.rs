@@ -566,6 +566,9 @@ pub struct GatedStore(Shared);
 /// Opens a [`GatedStore`] and reads what it has saved.
 pub struct Gate(Shared);
 
+/// Releases its [`GatedStore`] when dropped.
+pub struct ReleaseOnDrop(Shared);
+
 impl GatedStore {
     /// A store and the gate that controls it.
     pub fn new() -> (GatedStore, Gate) {
@@ -604,9 +607,17 @@ impl Gate {
     }
 }
 
-impl Drop for Gate {
-    /// A test that fails early must not leave the server unable to exit.
+impl Gate {
+    /// A guard that releases the store when dropped. Bind it after the
+    /// [`TestServer`] so that, when a test fails early, it drops first and
+    /// the server can exit instead of waiting on the blocked writer.
+    pub fn release_on_drop(&self) -> ReleaseOnDrop {
+        ReleaseOnDrop(Arc::clone(&self.0))
+    }
+}
+
+impl Drop for ReleaseOnDrop {
     fn drop(&mut self) {
-        self.release();
+        Gate(Arc::clone(&self.0)).release();
     }
 }

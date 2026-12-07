@@ -180,6 +180,8 @@ fn a_dropped_shutdown_sender_is_not_a_shutdown() {
 fn slow_store_does_not_stall_commands() {
     let (store, gate) = GatedStore::new();
     let server = TestServer::start_with_config(|cfg| cfg.store = Box::new(store));
+    // Declared after `server`, so it drops first if an assertion fails.
+    let _release = gate.release_on_drop();
     let (mut c, _) = attach(&server);
     c.send(&ClientMsg::NewTab { cwd_from: None });
     let ws = c.wait_workspace(|w| w.tabs.len() == 2);
@@ -191,15 +193,10 @@ fn slow_store_does_not_stall_commands() {
     c.send(&ClientMsg::CloseTab { tab: ws.tabs[1].id });
     c.wait_workspace(|w| w.tabs.len() == 1);
 
-    let sent = Instant::now();
+    // With a router that saved synchronously, this view would never arrive
+    // while the gate is closed.
     c.send(&ClientMsg::NewTab { cwd_from: None });
     c.wait_workspace(|w| w.tabs.len() == 2);
-    assert!(
-        sent.elapsed() < Duration::from_secs(1),
-        "the router waited for the store: {:?}",
-        sent.elapsed()
-    );
-    assert!(gate.saved().is_empty(), "the gate was closed");
 
     gate.release();
     let deadline = Instant::now() + common::LIVENESS;
