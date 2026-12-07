@@ -24,8 +24,9 @@ pub enum SettingChange {
 ///
 /// A missing file is an empty document. The file is replaced atomically (a
 /// temp file in the target's directory, then `rename`); a symlinked config
-/// file stays a link and its target changes. The result is checked with the
-/// normal loader before anything is written.
+/// file stays a link and its target changes, but a hard-linked file is replaced
+/// by a new inode (the hard link stops being shared). The result is checked
+/// with the normal loader before anything is written.
 ///
 /// # Errors
 /// [`ConfigError::Parse`] if the file does not parse (it is left untouched),
