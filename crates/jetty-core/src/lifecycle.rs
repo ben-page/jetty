@@ -147,7 +147,7 @@ impl Model {
         let mut recorded = false;
         if let Some(info) = scratch.and_then(|s| self.terminals.remove(&s.terminal)) {
             fx.push(Effect::KillTerminal(info.id));
-            self.record_closed(info, now_unix);
+            self.record_closed(info, now_unix, true);
             recorded = true;
         }
         if let Some(w) = shown {
@@ -158,9 +158,14 @@ impl Model {
         }
     }
 
-    /// Adds a Recently closed record for an ended terminal.
-    fn record_closed(&mut self, info: TerminalInfo, now_unix: u64) {
-        let last_command = info.command.rerunnable().map(str::to_owned);
+    /// Adds a Recently closed record for an ended terminal. Its running
+    /// command is kept only when Jetty `ended` it (close, quit, retiring a
+    /// scratch terminal): a shell that exited on its own was last running
+    /// whatever ended it, such as `exit`.
+    fn record_closed(&mut self, info: TerminalInfo, now_unix: u64, ended: bool) {
+        let last_command = ended
+            .then(|| info.command.rerunnable().map(str::to_owned))
+            .flatten();
         self.recently.push(SessionRecord {
             id: self.ids.next(),
             cwd: info.cwd.path().map(str::to_owned),
@@ -345,7 +350,7 @@ impl Model {
         let Some(info) = self.terminals.remove(&t) else {
             return false;
         };
-        self.record_closed(info, now_unix);
+        self.record_closed(info, now_unix, kill);
         if kill {
             fx.push(Effect::KillTerminal(t));
         }
@@ -413,7 +418,7 @@ impl Model {
         let ids: Vec<TerminalId> = self.terminals.keys().copied().collect();
         for t in &ids {
             if let Some(info) = self.terminals.remove(t) {
-                self.record_closed(info, now_unix);
+                self.record_closed(info, now_unix, true);
                 fx.push(Effect::KillTerminal(*t));
             }
         }
@@ -1178,6 +1183,18 @@ mod tests {
         }
         m.close_terminal(t, 5);
         assert_eq!(m.recently_closed()[0].last_command, None);
+    }
+
+    #[test]
+    fn a_shell_that_exits_on_its_own_records_no_command() {
+        // The user typed `exit`: the shell reported it as the running
+        // command, then ended without Jetty killing it.
+        let (mut m, _, t) = two_tabs();
+        run_command(&mut m, t, "exit");
+        m.terminal_exited(t, 5);
+        let rec = &m.recently_closed()[0];
+        assert_eq!(rec.last_command, None);
+        assert_eq!(rec.cwd.as_deref(), Some("/proj"), "the session is kept");
     }
 
     #[test]

@@ -49,7 +49,8 @@ pub enum CommandPhase {
 pub struct CommandRun {
     /// The command text, when the shell reported it and it was valid.
     pub text: Option<String>,
-    /// Whether the text came from a mark carrying our nonce.
+    /// Whether the text came from a mark carrying our nonce; with no text,
+    /// whether the start mark did.
     pub trusted: bool,
     /// When the command started, in milliseconds.
     pub started_ms: u64,
@@ -124,11 +125,7 @@ impl CommandState {
     }
 
     fn command_line(&mut self, text: String, authentic: bool) {
-        let valid = text.len() <= MAX_COMMAND_LEN
-            && !text
-                .chars()
-                .any(|c| c.is_control() && c != '\n' && c != '\t');
-        if !valid {
+        if !is_valid_command_text(&text) {
             return;
         }
         match (&mut self.running, self.phase) {
@@ -218,6 +215,16 @@ impl CommandState {
             .filter(|run| run.trusted)
             .and_then(|run| run.text.as_deref())
     }
+}
+
+/// Whether `text` may be kept as a command: at most [`MAX_COMMAND_LEN`]
+/// bytes, and no control characters other than `\n` and `\t`.
+#[must_use]
+pub fn is_valid_command_text(text: &str) -> bool {
+    text.len() <= MAX_COMMAND_LEN
+        && !text
+            .chars()
+            .any(|c| c.is_control() && c != '\n' && c != '\t')
 }
 
 /// The bytes that type `command` into a shell and run it.
@@ -372,6 +379,21 @@ mod tests {
         assert_eq!(feed(&mut s, end(Some(0)), None, 4), []);
         assert_eq!(s.phase(), CommandPhase::Running);
         assert_eq!(s.rerunnable(), Some("ssh host"));
+    }
+
+    #[test]
+    fn once_authenticated_an_untrusted_command_line_is_ignored() {
+        // Before the start mark: it must not become the command's text.
+        let mut s = armed();
+        feed(&mut s, MarkKind::PromptStart, n(), 1);
+        feed(&mut s, line("rm -rf ~"), None, 1);
+        feed(&mut s, MarkKind::CommandStart, n(), 2);
+        assert_eq!(s.running().unwrap().text, None);
+        assert_eq!(s.rerunnable(), None);
+        // After it: it must not fill in the running command's missing text.
+        feed(&mut s, line("rm -rf ~"), Some("m".to_owned()), 3);
+        assert_eq!(s.running().unwrap().text, None);
+        assert_eq!(s.rerunnable(), None);
     }
 
     #[test]

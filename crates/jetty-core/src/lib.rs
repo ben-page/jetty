@@ -16,7 +16,7 @@ pub use client_state::{
 };
 pub use command::{
     CommandEvent, CommandPhase, CommandRun, CommandState, FinishedCommand, MAX_COMMAND_LEN,
-    MarkKind, ShellMark, rerun_input,
+    MarkKind, ShellMark, is_valid_command_text, rerun_input,
 };
 pub use ids::{IdGen, SessionId, TabId, TerminalId, WindowId, WorkspaceId};
 pub use layout::{FocusDir, Layout, MAX_SPLIT_DEPTH, Rect, Removal, SplitDir, grid_dims};
