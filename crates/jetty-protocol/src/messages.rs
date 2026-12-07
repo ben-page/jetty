@@ -397,7 +397,9 @@ pub struct SessionView {
     pub title: String,
     /// Working directory at close time.
     pub cwd: Option<String>,
-    /// The last command that ran in the session, if the shell reported one.
+    /// The command that was running when Jetty closed the terminal, if its
+    /// shell reported it through Jetty's integration (nonce-carrying marks).
+    /// None for an idle shell, or a shell that exited on its own.
     pub last_command: Option<String>,
 }
 
@@ -419,7 +421,9 @@ pub enum LaunchCwd {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub struct LaunchSpec {
-    /// Profile name, for the tab title and diagnostics (at most 256 chars).
+    /// Profile name (at most 256 chars; empty for none): kept with the
+    /// terminal, and named in the notice when its command fails right after
+    /// starting.
     pub profile: String,
     /// Program and arguments; empty means the user's shell.
     pub command: Vec<String>,
