@@ -16,6 +16,11 @@ pub struct RepoToast {
     pub term: TerminalId,
     /// The repo's display name.
     pub repo_name: String,
+    /// The message, built once from `repo_name` ([`toast_text`]) so drawing
+    /// allocates nothing per frame.
+    pub text: String,
+    /// The button label, built with `text`.
+    pub button: String,
     /// When the toast appeared.
     pub shown_at: Instant,
 }
@@ -31,9 +36,12 @@ impl Toasts {
     /// auto workspace per repo is off.
     pub fn offer(&mut self, term: TerminalId, repo_name: String, now: Instant, auto_on: bool) {
         if auto_on {
+            let (text, button) = toast_text(&repo_name);
             self.slot = Some(RepoToast {
                 term,
                 repo_name,
+                text,
+                button,
                 shown_at: now,
             });
         }
@@ -135,6 +143,18 @@ mod tests {
         toasts.offer(t(1), "a".into(), t0, true);
         toasts.dismiss();
         assert!(toasts.visible(t0).is_none());
+    }
+
+    #[test]
+    fn offer_keeps_the_copy_to_draw() {
+        let t0 = Instant::now();
+        let mut toasts = Toasts::default();
+        toasts.offer(t(1), "jetty".into(), t0, true);
+        let shown = toasts.visible(t0).expect("toast");
+        assert_eq!(
+            (shown.text.clone(), shown.button.clone()),
+            toast_text("jetty")
+        );
     }
 
     #[test]
