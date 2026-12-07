@@ -20,7 +20,12 @@ thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
 tempfile.workspace = true
+
+[[bench]]
+name = "grid_apply"
+harness = false
 
 [lints]
 workspace = true

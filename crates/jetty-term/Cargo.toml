@@ -13,7 +13,12 @@ alacritty_terminal.workspace = true
 memchr.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
 insta.workspace = true
+
+[[bench]]
+name = "pipeline"
+harness = false
 
 [lints]
 workspace = true
