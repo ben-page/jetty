@@ -96,12 +96,28 @@ __jetty_precmd() {
     builtin return "$s"
 }
 
+# Whether the line just read, which left the history number unchanged, is
+# the newest history entry again: ignoredups skipped it, or erasedups
+# dropped its older copy. $BASH_COMMAND (the line's first simple command)
+# must be the whole entry or end where a separator follows. Never under
+# ignorespace or ignoreboth: a leading-space line leaves the number
+# unchanged too, and nothing a DEBUG trap can read tells the two apart.
+__jetty_repeated() {
+    builtin local sep=$'^[[:blank:]]*($|[;&|\n])'
+    builtin local hc=":${HISTCONTROL-}:"
+    [[ $hc == *:ignoredups:* || $hc == *:ignoreboth:* || $hc == *:erasedups:* ]] &&
+        [[ $hc != *:ignorespace:* && $hc != *:ignoreboth:* ]] &&
+        [[ -n $BASH_COMMAND && $__jetty_line == "$BASH_COMMAND"* ]] &&
+        [[ ${__jetty_line:${#BASH_COMMAND}} =~ $sep ]]
+}
+
 # Runs once a command line is read, before it runs. The command text comes
-# from history, only if the line was added to it (HISTCONTROL may skip it).
+# from history, only if the line was added to it (HISTCONTROL may skip it)
+# or repeats the newest entry.
 __jetty_preexec() {
     builtin local LC_ALL=C prev="$__jetty_histno" line hex
     __jetty_last_history
-    if [[ -n $__jetty_histno && $__jetty_histno != "$prev" ]]; then
+    if [[ -n $__jetty_histno ]] && { [[ $__jetty_histno != "$prev" ]] || __jetty_repeated; }; then
         line=${__jetty_line//\\/\\\\}
         line=${line//;/\\x3b}
         while [[ $line =~ [[:cntrl:]] ]]; do
