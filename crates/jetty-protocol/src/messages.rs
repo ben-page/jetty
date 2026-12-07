@@ -361,7 +361,8 @@ pub struct WorkspaceView {
     pub scratch: Option<ScratchView>,
     /// Every terminal in the workspace, with its git context.
     pub terminals: Vec<TerminalView>,
-    /// The repository id the terminals share, if they do (at most 4096 bytes).
+    /// The id of the repository this workspace belongs to, if any (at most 4096 bytes): assigned when the server
+    /// created it as that repo's workspace, or adopted from its only terminal. Its terminals may be in other repos.
     pub repo: Option<String>,
 }
 
@@ -372,9 +373,9 @@ pub enum BranchView {
     /// Not known (unborn, or not read yet).
     #[default]
     Unknown,
-    /// On this branch (at most 256 chars).
+    /// On this branch (at most 256 chars; the server cuts a longer name).
     Named(String),
-    /// Detached at this short commit id (at most 256 chars).
+    /// Detached at this short commit id (at most 256 chars; the server cuts a longer one).
     Detached(String),
 }
 
@@ -384,9 +385,10 @@ pub enum BranchView {
 pub struct ContextView {
     /// The repository id: its common git directory (at most 4096 bytes).
     pub repo: String,
-    /// The repository's display name (at most 256 chars).
+    /// The repository's display name (at most 256 chars; the server cuts a longer name).
     pub repo_name: String,
-    /// The linked worktree's path (at most 4096 bytes); `None` for the main one.
+    /// The root of the worktree the folder is in, main or linked (at most 4096 bytes); `None` only for a bare
+    /// repository or a folder inside the git directory.
     pub worktree: Option<String>,
     /// The checked-out branch.
     pub branch: BranchView,
@@ -398,7 +400,8 @@ pub struct ContextView {
 pub struct TerminalView {
     /// Terminal id.
     pub id: TerminalId,
-    /// Its git context; `None` outside a repository.
+    /// Its git context; `None` outside a repository, before its first lookup answers, or when its repo id or
+    /// worktree path is longer than the wire carries.
     pub context: Option<ContextView>,
 }
 
@@ -412,7 +415,8 @@ pub struct WorkspaceSummary {
     pub name: String,
     /// Whether a window shows it.
     pub shown: bool,
-    /// The repository id its terminals share, if they do (at most 4096 bytes).
+    /// The id of the repository this workspace belongs to, if any (at most 4096 bytes); as
+    /// [`WorkspaceView::repo`].
     pub repo: Option<String>,
     /// How many tabs it has.
     pub tabs: u32,
@@ -435,7 +439,10 @@ pub enum WindowModeView {
 pub struct ClientPrefs {
     /// How the window shows workspaces.
     pub window_mode: WindowModeView,
-    /// Whether a terminal that enters a repo is offered that repo's workspace.
+    /// Auto workspace per repo. When on, for this window: new tabs and reopened sessions are placed in their
+    /// folder's repo workspace (created when missing); its workspace adopts the repo its only terminal starts in or
+    /// enters, when that repo has no workspace; and a terminal that can move out and enters another repo gets a
+    /// [`ServerMsg::RepoOffer`].
     pub auto_workspace_per_repo: bool,
 }
 

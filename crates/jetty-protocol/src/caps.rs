@@ -153,7 +153,7 @@ fn check_context(ctx: &ContextView) -> Result<(), CapError> {
     }
     match &ctx.branch {
         BranchView::Named(b) | BranchView::Detached(b) => check_name("branch", b),
-        _ => Ok(()),
+        BranchView::Unknown => Ok(()),
     }
 }
 
