@@ -1,5 +1,6 @@
 //! Plain data types of the server-side model.
 
+use crate::agent::{AdapterId, AgentSessionId};
 use crate::command::CommandState;
 use crate::context::{RepoId, TerminalContext};
 use crate::ids::{TabId, TerminalId, WindowId, WorkspaceId};
@@ -54,6 +55,21 @@ pub struct TerminalInfo {
     pub agent: Option<String>,
     /// The terminal's context; `None` until the first answer.
     pub context: Option<TerminalContext>,
+    /// The agent detected in the terminal, if any.
+    pub detected: Option<AgentInfo>,
+}
+
+/// An agent detected in a terminal, and what it has said about itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentInfo {
+    /// The adapter that claimed the terminal.
+    pub adapter: AdapterId,
+    /// The adapter's name for the user.
+    pub name: String,
+    /// The agent's own title for its work (its session name), once reported.
+    pub title: Option<String>,
+    /// The agent's session id, once known.
+    pub session: Option<AgentSessionId>,
 }
 
 /// What to start in a new terminal. The default is the server's shell.

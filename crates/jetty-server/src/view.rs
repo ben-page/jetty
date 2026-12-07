@@ -543,6 +543,7 @@ mod tests {
             title: "t".into(),
             closed_at_unix: 1,
             last_command: None,
+            agent: None,
         }];
         let v = session_views(&recs);
         assert_eq!(v.len(), 1);
@@ -558,6 +559,7 @@ mod tests {
             title: "t".into(),
             closed_at_unix: 1,
             last_command: last_command.map(str::to_owned),
+            agent: None,
         };
         let v = session_views(&[rec(1, Some("make test")), rec(2, None)]);
         assert_eq!(v[0].last_command.as_deref(), Some("make test"));

@@ -3,12 +3,13 @@
 
 use std::collections::BTreeMap;
 
+use crate::agent::AgentSessionId;
 use crate::command::CommandState;
 use crate::context::{ContextChange, RepoId, TerminalContext};
 use crate::ids::{IdGen, SessionId, TabId, TerminalId, WindowId, WorkspaceId};
 use crate::layout::{Layout, MAX_SPLIT_DEPTH, Removal, SplitDir};
-use crate::model::{Cwd, Launch, Tab, TerminalInfo, Workspace};
-use crate::session::{RECENTLY_CLOSED_CAP, RecentlyClosed, SessionRecord};
+use crate::model::{AgentInfo, Cwd, Launch, Tab, TerminalInfo, Workspace};
+use crate::session::{AgentSessionRef, RECENTLY_CLOSED_CAP, RecentlyClosed, SessionRecord};
 
 /// Title given to a terminal before its program reports one (and after the
 /// program resets it). Views treat it as "no program title".
@@ -168,17 +169,25 @@ impl Model {
     /// Adds a Recently closed record for an ended terminal. Its running
     /// command is kept only when Jetty `ended` it (close, quit, retiring a
     /// scratch terminal): a shell that exited on its own was last running
-    /// whatever ended it, such as `exit`.
+    /// whatever ended it, such as `exit`. The detected agent's session goes
+    /// with it when known.
     fn record_closed(&mut self, info: TerminalInfo, now_unix: u64, ended: bool) {
         let last_command = ended
             .then(|| info.command.rerunnable().map(str::to_owned))
             .flatten();
+        let agent = info.detected.and_then(|a| {
+            a.session.map(|session| AgentSessionRef {
+                adapter: a.adapter,
+                session,
+            })
+        });
         self.recently.push(SessionRecord {
             id: self.ids.next(),
             cwd: info.cwd.path().map(str::to_owned),
             title: info.title,
             closed_at_unix: now_unix,
             last_command,
+            agent,
         });
     }
 
@@ -261,6 +270,7 @@ impl Model {
                 profile: launch.profile.clone(),
                 agent: launch.agent.clone(),
                 context: None,
+                detected: None,
             },
         );
         id
@@ -485,6 +495,30 @@ impl Model {
     pub fn set_title(&mut self, t: TerminalId, title: String) {
         if let Some(info) = self.terminals.get_mut(&t) {
             info.title = title;
+        }
+    }
+
+    /// Sets (or, with `None`, clears) the agent detected in terminal `t`;
+    /// unknown terminals are ignored.
+    pub fn set_detected_agent(&mut self, t: TerminalId, agent: Option<AgentInfo>) {
+        if let Some(info) = self.terminals.get_mut(&t) {
+            info.detected = agent;
+        }
+    }
+
+    /// Sets the detected agent's own title for terminal `t`; ignored when no
+    /// agent is detected there.
+    pub fn set_agent_title(&mut self, t: TerminalId, title: String) {
+        if let Some(a) = self.terminals.get_mut(&t).and_then(|i| i.detected.as_mut()) {
+            a.title = Some(title);
+        }
+    }
+
+    /// Sets the detected agent's session id for terminal `t`; ignored when no
+    /// agent is detected there.
+    pub fn set_agent_session(&mut self, t: TerminalId, session: AgentSessionId) {
+        if let Some(a) = self.terminals.get_mut(&t).and_then(|i| i.detected.as_mut()) {
+            a.session = Some(session);
         }
     }
 
@@ -1074,6 +1108,7 @@ mod tests {
             title: String::new(),
             closed_at_unix: 0,
             last_command: None,
+            agent: None,
         };
         let mut m = Model::new(vec![loaded]);
         let (ws, _) = m.attach_window(w(1), 1);

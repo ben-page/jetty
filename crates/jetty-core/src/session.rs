@@ -1,5 +1,6 @@
 //! Session records and the Recently closed list.
 
+use crate::agent::{AdapterId, AgentSessionId};
 use crate::ids::SessionId;
 
 /// Maximum number of Recently closed entries.
@@ -18,6 +19,18 @@ pub struct SessionRecord {
     pub closed_at_unix: u64,
     /// The trusted command that was still running at close time, for re-run.
     pub last_command: Option<String>,
+    /// The agent session that ran in the terminal, when one was known at
+    /// close time (for resuming it later).
+    pub agent: Option<AgentSessionRef>,
+}
+
+/// Names an agent's own session: the adapter that knows it, and its id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentSessionRef {
+    /// The adapter.
+    pub adapter: AdapterId,
+    /// The agent session.
+    pub session: AgentSessionId,
 }
 
 /// Bounded list of closed sessions, newest first.
@@ -74,6 +87,7 @@ mod tests {
             title: format!("t{id}"),
             closed_at_unix: id,
             last_command: None,
+            agent: None,
         }
     }
 
@@ -85,6 +99,52 @@ mod tests {
         r.push(rec(3));
         let ids: Vec<u64> = r.items().iter().map(|s| s.id.get()).collect();
         assert_eq!(ids, [3, 2]);
+    }
+
+    #[test]
+    fn record_carries_agent_session() {
+        use crate::agent::{AdapterId, AgentSessionId};
+        use crate::ids::WindowId;
+        use crate::lifecycle::Model;
+        use crate::model::AgentInfo;
+
+        let mut m = Model::new(Vec::new());
+        let (ws, _) = m.attach_window(WindowId::from(1), 1);
+        m.new_tab(ws, None);
+        let wk = m.workspace(ws).expect("workspace");
+        let (plain, agent) = (
+            wk.tabs[0].layout.terminals()[0],
+            wk.tabs[1].layout.terminals()[0],
+        );
+        m.set_detected_agent(
+            agent,
+            Some(AgentInfo {
+                adapter: AdapterId::claude_code(),
+                name: "Claude Code".into(),
+                title: None,
+                session: None,
+            }),
+        );
+        m.set_agent_title(agent, "fix the build".into());
+        let session = AgentSessionId::new("s-1").expect("session id");
+        m.set_agent_session(agent, session.clone());
+        let info = m.terminal(agent).and_then(|i| i.detected.clone());
+        assert_eq!(
+            info.as_ref().and_then(|a| a.title.as_deref()),
+            Some("fix the build")
+        );
+
+        m.close_terminal(agent, 2);
+        m.close_terminal(plain, 3);
+        let recs = m.recently_closed();
+        assert_eq!(recs[0].agent, None, "no agent detected, no agent session");
+        assert_eq!(
+            recs[1].agent,
+            Some(AgentSessionRef {
+                adapter: AdapterId::claude_code(),
+                session,
+            })
+        );
     }
 
     #[test]

@@ -38,7 +38,9 @@ pub use context::{
 pub use ids::{IdGen, SessionId, TabId, TerminalId, WindowId, WorkspaceId};
 pub use layout::{FocusDir, Layout, MAX_SPLIT_DEPTH, Rect, Removal, SplitDir, grid_dims};
 pub use lifecycle::{DEFAULT_TITLE, Effect, Model, WorkspaceDest};
-pub use model::{Cwd, Launch, MAX_WORKSPACE_NAME, Scratch, Tab, TerminalInfo, Workspace};
+pub use model::{
+    AgentInfo, Cwd, Launch, MAX_WORKSPACE_NAME, Scratch, Tab, TerminalInfo, Workspace,
+};
 pub use notify::{
     MAX_NOTIFY_BODY, MAX_NOTIFY_TITLE, NotifySource, Occasion, TerminalNotification, Urgency,
 };
@@ -47,7 +49,7 @@ pub use ports::{
     ClientStateStore, ConsentState, ConsentStore, ContextProvider, ContextService, ContextSink,
     ContextSpawner, SessionStore, StoreError,
 };
-pub use session::{RECENTLY_CLOSED_CAP, RecentlyClosed, SessionRecord};
+pub use session::{AgentSessionRef, RECENTLY_CLOSED_CAP, RecentlyClosed, SessionRecord};
 pub use status::{
     BlockedKind, MAX_RECORDS, ReportState, Status, StatusEngine, StatusInput, StatusReport,
     StatusThresholds, loudest,

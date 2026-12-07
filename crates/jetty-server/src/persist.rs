@@ -95,6 +95,7 @@ mod tests {
             title: format!("s{n}"),
             closed_at_unix: n,
             last_command: None,
+            agent: None,
         }]
     }
 

@@ -1,6 +1,8 @@
 //! The JSON-backed [`SessionStore`] for Recently closed.
 
-use jetty_core::{SessionId, SessionRecord, SessionStore, StoreError};
+use jetty_core::{
+    AdapterId, AgentSessionId, AgentSessionRef, SessionId, SessionRecord, SessionStore, StoreError,
+};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
@@ -41,6 +43,33 @@ struct RecordDto {
     closed_at_unix: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent: Option<AgentSessionDto>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct AgentSessionDto {
+    adapter: String,
+    session: String,
+}
+
+impl From<&AgentSessionRef> for AgentSessionDto {
+    fn from(a: &AgentSessionRef) -> Self {
+        Self {
+            adapter: a.adapter.as_str().to_owned(),
+            session: a.session.as_str().to_owned(),
+        }
+    }
+}
+
+impl AgentSessionDto {
+    /// The agent session, if core accepts both ids.
+    fn into_core(self) -> Option<AgentSessionRef> {
+        Some(AgentSessionRef {
+            adapter: AdapterId::new(&self.adapter).ok()?,
+            session: AgentSessionId::new(&self.session).ok()?,
+        })
+    }
 }
 
 impl From<&SessionRecord> for RecordDto {
@@ -51,6 +80,7 @@ impl From<&SessionRecord> for RecordDto {
             title: r.title.clone(),
             closed_at_unix: r.closed_at_unix,
             last_command: r.last_command.clone(),
+            agent: r.agent.as_ref().map(AgentSessionDto::from),
         }
     }
 }
@@ -58,6 +88,7 @@ impl From<&SessionRecord> for RecordDto {
 /// A loaded record. A `last_command` core would not have kept (too long, or
 /// holding control characters) is dropped: it would fail every client's
 /// `ClosedSessions` validation, and the session is still worth reopening.
+/// An agent session whose ids core rejects is dropped the same way.
 impl From<RecordDto> for SessionRecord {
     fn from(r: RecordDto) -> Self {
         Self {
@@ -68,6 +99,7 @@ impl From<RecordDto> for SessionRecord {
             last_command: r
                 .last_command
                 .filter(|c| jetty_core::is_valid_command_text(c)),
+            agent: r.agent.and_then(AgentSessionDto::into_core),
         }
     }
 }
@@ -123,6 +155,7 @@ mod tests {
             title: format!("title {n}"),
             closed_at_unix: 1_000 + n,
             last_command: None,
+            agent: None,
         }
     }
 
@@ -141,6 +174,43 @@ mod tests {
         )
         .unwrap();
         assert_eq!(store.load().unwrap()[0].last_command, None);
+    }
+
+    #[test]
+    fn store_reads_v1_file_without_agent_field() {
+        use jetty_core::{AdapterId, AgentSessionId, AgentSessionRef};
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("recently-closed.json");
+        fs::write(
+            &file,
+            r#"{"version":1,"items":[{"id":4,"cwd":null,"title":"t","closed_at_unix":9}]}"#,
+        )
+        .unwrap();
+        let store = JsonSessionStore::new(dir.path());
+        assert_eq!(store.load().unwrap()[0].agent, None);
+
+        // Written only when known, and read back.
+        let mut with = rec(1);
+        with.agent = Some(AgentSessionRef {
+            adapter: AdapterId::claude_code(),
+            session: AgentSessionId::new("s-1").unwrap(),
+        });
+        store.save(&[with.clone(), rec(2)]).unwrap();
+        let text = fs::read_to_string(&file).unwrap();
+        assert_eq!(text.matches("\"agent\"").count(), 1, "{text}");
+        assert_eq!(store.load().unwrap(), vec![with, rec(2)]);
+
+        // An id core would reject drops the agent session, not the record.
+        fs::write(
+            &file,
+            r#"{"version":1,"items":[{"id":4,"cwd":null,"title":"t","closed_at_unix":9,
+               "agent":{"adapter":"Not Valid","session":"s-1"}}]}"#,
+        )
+        .unwrap();
+        let loaded = store.load().unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].agent, None);
     }
 
     #[test]
