@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use common::{
     ClientOptions, TestClient, TestServer, active_terms, attach, canonical_tempdir, leaves,
+    scratch_of,
 };
 use jetty_protocol::{AttachTo, ClientMsg, TabId, TerminalId, WorkspaceId, WorkspaceView};
 
@@ -400,4 +401,45 @@ fn drop_of_a_tab_from_another_workspace_is_ignored() {
     assert!(b.offers.is_empty(), "no offer: {:?}", b.offers);
     assert!(a.offers.is_empty() && a.opened.is_empty() && b.opened.is_empty());
     assert_eq!(b.workspace.as_ref().map(tab_ids), Some(tab_ids(&b_view)));
+}
+
+#[test]
+fn only_tab_drop_refused_while_source_scratch_is_busy() {
+    let server = TestServer::start();
+    let (mut a, _) = attach(&server);
+    a.send(&ClientMsg::ToggleScratch);
+    let view = a.wait_workspace(|w| w.scratch.is_some());
+    let (scratch, _) = scratch_of(&view).expect("scratch terminal");
+    // Ended when the server drops: `TestServer`'s drop quits everything.
+    a.type_str(scratch, "sleep 30\n");
+    a.wait_until("the scratch terminal busy", |c| {
+        c.busy.get(&scratch) == Some(&true)
+    });
+    let (mut b, _) = attach(&server);
+    let b_tab = only_tab(&b);
+    let tab = only_tab(&a);
+
+    a.send(&ClientMsg::DropTabOutside { tab });
+    wait_offer(&mut b, tab);
+    b.send(&ClientMsg::ClaimDroppedTab { tab, index: None });
+    a.wait_until("Notice", |c| !c.notices.is_empty());
+    assert_eq!(
+        a.notices,
+        vec![
+            "The scratch terminal is running a program; close it or promote it to a tab first."
+                .to_owned()
+        ]
+    );
+    a.drain_quiet(PAST_CLAIM_WINDOW);
+    b.drain_quiet(Duration::from_millis(200));
+    assert!(!a.window_closed, "the source window stays open");
+    assert_eq!(only_tab(&a), tab, "the source keeps its tab");
+    assert_eq!(
+        scratch_of(a.workspace.as_ref().expect("view")).map(|(t, _)| t),
+        Some(scratch),
+        "and its scratch terminal"
+    );
+    assert_eq!(b.workspace.as_ref().map(tab_ids), Some(vec![b_tab]));
+    assert!(a.opened.is_empty() && b.opened.is_empty());
+    assert!(b.notices.is_empty(), "only the source is told");
 }

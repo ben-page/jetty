@@ -13,6 +13,7 @@ use jetty_protocol::{
     AttachTo, ClientMsg, LaunchSpec, LayoutNode, ServerMsg, TerminalId, WorkspaceView,
 };
 
+use super::scratch::selection_survives_scratch;
 use super::{ClientApp, CopyTarget, DEFAULT_HZ, Link, StartServer};
 use crate::conn::{Connection, STOP_GRACE, SocketTransport, UiError, connect_or_start_server};
 use crate::scratch::scratch_focus_after;
@@ -145,7 +146,8 @@ impl ClientApp {
     }
 
     /// Takes a new workspace view: applies the window's ratio overrides,
-    /// forgets terminals that are gone (a hidden scratch terminal is kept),
+    /// forgets terminals that are gone (a hidden scratch terminal is kept,
+    /// but not its selection),
     /// follows the server's focus, and gives the scratch terminal the
     /// keyboard when it turns shown.
     fn set_workspace(&mut self, mut ws: WorkspaceView) {
@@ -169,7 +171,11 @@ impl ClientApp {
         }
         self.busy.retain(|t, _| live(*t));
         self.resizes.retain(live);
-        if self.selection.as_ref().is_some_and(|s| !live(s.term)) {
+        if self
+            .selection
+            .as_ref()
+            .is_some_and(|s| !selection_survives_scratch(s.term, &ws))
+        {
             self.selection = None;
             self.sel_drag = None;
         }

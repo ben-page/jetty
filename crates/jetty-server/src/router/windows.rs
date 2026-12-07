@@ -9,7 +9,7 @@
 
 use std::time::{Duration, Instant};
 
-use jetty_core::{TabId, WindowId};
+use jetty_core::{TabId, WindowId, WorkspaceId};
 use jetty_protocol::ServerMsg;
 
 use super::commands::index_of;
@@ -17,6 +17,11 @@ use super::{Router, now_unix};
 
 /// How long the other windows have to claim a tab dropped outside its window.
 const DROP_CLAIM_WINDOW: Duration = Duration::from_millis(300);
+
+/// Told to the source window when a claim of its only tab is refused because
+/// the move would end its busy scratch terminal.
+const SCRATCH_BUSY_REFUSAL: &str =
+    "The scratch terminal is running a program; close it or promote it to a tab first.";
 
 /// A tab dropped outside window `from`, offered to the other windows until
 /// `deadline`.
@@ -77,6 +82,10 @@ impl Router {
     /// Window `w` takes the pending dropped `tab` at `index` (`None`
     /// appends). Counts only for the pending tab, from a window other than
     /// its source, before the deadline, while the source is attached.
+    ///
+    /// Refused when the move would retire the source's workspace (`tab` is
+    /// its only tab) while its scratch terminal runs a program: the source
+    /// keeps the tab and is told [`SCRATCH_BUSY_REFUSAL`].
     pub(super) fn claim_dropped_tab(&mut self, w: WindowId, tab: TabId, index: Option<u32>) {
         let Some(pending) = &self.pending_drop else {
             return;
@@ -90,13 +99,35 @@ impl Router {
         ) else {
             return;
         };
+        let from = pending.from;
         self.pending_drop = None;
+        if self.retires_busy_scratch(src, tab) {
+            self.send(
+                from,
+                ServerMsg::Notice {
+                    text: SCRATCH_BUSY_REFUSAL.to_owned(),
+                },
+            );
+            return;
+        }
         self.record_scratch_cwd_if_emptied(src, |t| t.id == tab);
         let index = index.map(index_of);
         let fx = self
             .model
             .move_tab_to_workspace(src, tab, dst, index, now_unix());
         self.apply(fx);
+    }
+
+    /// Whether moving `tab` out of `ws` retires the workspace (it is the only
+    /// tab) and so ends a scratch terminal that is running a program (the
+    /// `ForegroundBusy` check: the shell is not in the foreground).
+    fn retires_busy_scratch(&self, ws: WorkspaceId, tab: TabId) -> bool {
+        self.model
+            .workspace(ws)
+            .filter(|wk| wk.tabs.iter().all(|t| t.id == tab))
+            .and_then(|wk| wk.scratch)
+            .and_then(|s| self.terms.get(&s.terminal))
+            .is_some_and(|io| !io.foreground_is_shell())
     }
 
     /// When the router must next wake: at `next_poll`, or sooner when a

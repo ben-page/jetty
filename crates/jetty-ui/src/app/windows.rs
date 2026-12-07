@@ -4,6 +4,7 @@
 //! and claiming a tab another window dropped when the pointer has just
 //! entered this one (see [`crate::tab_drag`]).
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use egui::{DragAndDrop, Rect};
@@ -23,10 +24,7 @@ const TOKEN_POLL: Duration = Duration::from_millis(50);
 /// The window's side of opening windows and moving tabs between them.
 #[derive(Default)]
 pub(super) struct WindowsUi {
-    launches: PendingLaunches,
-    /// Activation tokens to ask for at the next `logic` pass (which has the
-    /// frame).
-    token_requests: usize,
+    launches: LaunchQueue,
     drops: DropOffers,
     /// Where each tab was drawn in the last frame, in index order; filled
     /// by the tab bar, which keeps its capacity (no allocation per frame).
@@ -36,48 +34,81 @@ pub(super) struct WindowsUi {
 }
 
 impl WindowsUi {
-    /// Queues a launch; the next `logic` pass asks for its activation token.
-    fn queue(&mut self, target: WindowTarget, now: Instant) {
-        self.launches.push(target, now);
-        self.token_requests += 1;
-    }
-
     /// New Window: queues a window on a new workspace whose tab starts in
     /// `cwd_from`'s folder.
-    pub(super) fn new_window(&mut self, cwd_from: Option<TerminalId>, now: Instant) {
-        self.queue(WindowTarget::NewWorkspace { cwd_from }, now);
+    pub(super) fn new_window(&mut self, cwd_from: Option<TerminalId>) {
+        self.launches.push(WindowTarget::NewWorkspace { cwd_from });
     }
 }
 
-/// Window launches waiting for an activation token, oldest first.
+/// Window launches, oldest first, run one at a time with an activation token
+/// each. eframe holds one token at a time (a second reply overwrites the
+/// first), so only the oldest launch asks for one: the next asks once it
+/// has run.
 #[derive(Default)]
-struct PendingLaunches {
-    /// `(target, queued at)`.
-    waiting: Vec<(WindowTarget, Instant)>,
+struct LaunchQueue {
+    /// `(target, when its token was asked for)`; only the oldest has asked.
+    waiting: VecDeque<(WindowTarget, Option<Instant>)>,
 }
 
-impl PendingLaunches {
-    fn push(&mut self, target: WindowTarget, now: Instant) {
-        self.waiting.push((target, now));
+impl LaunchQueue {
+    fn push(&mut self, target: WindowTarget) {
+        self.waiting.push_back((target, None));
+    }
+
+    /// Whether to ask for an activation token now: the oldest launch has
+    /// not asked yet (marked asked at `now`). Keeps one request in flight.
+    fn token_request(&mut self, now: Instant) -> bool {
+        match self.waiting.front_mut() {
+            Some((_, at @ None)) => {
+                *at = Some(now);
+                true
+            }
+            _ => false,
+        }
     }
 
     /// The next launch to run: the oldest, with `token` if one arrived, or
-    /// without one once it has waited [`TOKEN_WAIT`]. A token with no launch
-    /// waiting is dropped (tokens are single-use and expire).
+    /// without one once [`TOKEN_WAIT`] has passed since it asked. A token
+    /// with no launch waiting is dropped (tokens are single-use and expire);
+    /// one that arrives after its launch went without goes to the next.
     fn next(&mut self, token: Option<String>, now: Instant) -> Option<WindowLaunch> {
-        let &(target, queued) = self.waiting.first()?;
-        if token.is_none() && now.saturating_duration_since(queued) < TOKEN_WAIT {
-            return None;
+        let &(target, asked) = self.waiting.front()?;
+        if token.is_none() {
+            let at = asked?;
+            if now.saturating_duration_since(at) < TOKEN_WAIT {
+                return None;
+            }
         }
-        self.waiting.remove(0);
+        self.waiting.pop_front();
         Some(WindowLaunch {
             target,
             activation_token: token,
         })
     }
 
+    /// Every queued launch, oldest first, token or not: the window is
+    /// closing, so none can wait for one.
+    fn drain_all(&mut self) -> Vec<WindowLaunch> {
+        self.waiting
+            .drain(..)
+            .map(|(target, _)| WindowLaunch {
+                target,
+                activation_token: None,
+            })
+            .collect()
+    }
+
     fn is_empty(&self) -> bool {
         self.waiting.is_empty()
+    }
+}
+
+/// Runs every queued launch through `open` (on exit, when no notice can be
+/// shown: `launch` logs a failure).
+fn flush_launches(open: &OpenWindow, queue: &mut LaunchQueue) {
+    for l in queue.drain_all() {
+        let _ = launch(open, l);
     }
 }
 
@@ -106,7 +137,8 @@ impl ClientApp {
     /// next `logic` pass asks for an activation token.
     pub(super) fn queue_window(&mut self, workspace: WorkspaceId) {
         self.windows
-            .queue(WindowTarget::Workspace(workspace), Instant::now());
+            .launches
+            .push(WindowTarget::Workspace(workspace));
     }
 
     /// Another window dropped `tab` outside itself.
@@ -115,14 +147,11 @@ impl ClientApp {
         self.windows.drops.on_offer(tab, Instant::now());
     }
 
-    /// From `logic`: asks for the activation tokens of newly queued
-    /// launches, and runs each launch when its token arrives or after
-    /// [`TOKEN_WAIT`] without one, repainting every [`TOKEN_POLL`] while one
+    /// From `logic`: runs the oldest launch when its token arrives or after
+    /// [`TOKEN_WAIT`] without one, then asks for the next launch's token
+    /// (one request at a time), repainting every [`TOKEN_POLL`] while one
     /// waits.
     pub(super) fn launch_windows(&mut self, frame: &mut eframe::Frame) {
-        for _ in 0..std::mem::take(&mut self.windows.token_requests) {
-            frame.request_activation_token();
-        }
         let mut token = frame.take_activation_token();
         let now = Instant::now();
         while let Some(l) = self.windows.launches.next(token.take(), now) {
@@ -134,6 +163,9 @@ impl ClientApp {
             if let Some(notice) = launch(&self.open_window, l) {
                 self.show_notice(notice);
             }
+        }
+        if self.windows.launches.token_request(now) {
+            frame.request_activation_token();
         }
         if !self.windows.launches.is_empty() {
             self.ctx.request_repaint_after(TOKEN_POLL);
@@ -173,7 +205,7 @@ impl ClientApp {
         };
         let (released, pos) = self
             .ctx
-            .input(|i| (i.pointer.any_released(), i.pointer.latest_pos()));
+            .input(|i| (i.pointer.primary_released(), i.pointer.latest_pos()));
         if !released {
             return;
         }
@@ -184,11 +216,16 @@ impl ClientApp {
         }
     }
 
+    /// From `on_exit`: opens every window still waiting for its token, so
+    /// a tab moved to a new window is not left in a detached workspace.
+    pub(super) fn flush_launches(&mut self) {
+        flush_launches(&self.open_window, &mut self.windows.launches);
+    }
+
     /// Forgets offers and launches from a server that is gone (its ids mean
     /// nothing to the next one).
     pub(super) fn reset_windows(&mut self) {
-        self.windows.launches = PendingLaunches::default();
-        self.windows.token_requests = 0;
+        self.windows.launches = LaunchQueue::default();
         self.windows.drops = DropOffers::default();
     }
 }
@@ -196,7 +233,7 @@ impl ClientApp {
 #[cfg(test)]
 mod tests {
     use std::io;
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
 
     use super::*;
 
@@ -230,12 +267,20 @@ mod tests {
         );
     }
 
+    fn ws(n: u64) -> WindowTarget {
+        WindowTarget::Workspace(WorkspaceId::from(n))
+    }
+
+    fn as_pair(l: WindowLaunch) -> (WindowTarget, Option<String>) {
+        (l.target, l.activation_token)
+    }
+
     #[test]
     fn new_window_queues_a_launch_on_a_new_workspace() {
         let t = Instant::now();
         let mut w = WindowsUi::default();
-        w.new_window(Some(TerminalId::from(4)), t);
-        assert_eq!(w.token_requests, 1, "asks for an activation token");
+        w.new_window(Some(TerminalId::from(4)));
+        assert!(w.launches.token_request(t), "asks for an activation token");
         let l = w.launches.next(None, t + TOKEN_WAIT).expect("a launch");
         assert_eq!(
             l.target,
@@ -250,21 +295,93 @@ mod tests {
     fn a_launch_waits_for_its_token_then_goes_without() {
         let t = Instant::now();
         let ms = Duration::from_millis;
-        let mut q = PendingLaunches::default();
-        let ws = |n: u64| WindowTarget::Workspace(WorkspaceId::from(n));
-        q.push(ws(1), t);
-        q.push(ws(2), t);
-        let as_pair = |l: WindowLaunch| (l.target, l.activation_token);
+        let mut q = LaunchQueue::default();
+        q.push(ws(1));
+        assert!(q.next(None, t + TOKEN_WAIT).is_none(), "has not asked yet");
+        assert!(q.token_request(t));
         assert!(q.next(None, t + ms(100)).is_none(), "still waiting");
         assert_eq!(
             q.next(Some("tok".into()), t + ms(120)).map(as_pair),
             Some((ws(1), Some("tok".to_owned())))
         );
+        q.push(ws(2));
+        assert!(q.token_request(t + ms(120)));
+        assert!(
+            q.next(None, t + ms(400)).is_none(),
+            "waits from its own request"
+        );
         assert_eq!(
-            q.next(None, t + TOKEN_WAIT).map(as_pair),
+            q.next(None, t + ms(120) + TOKEN_WAIT).map(as_pair),
             Some((ws(2), None))
         );
         assert!(q.is_empty());
         assert!(q.next(Some("late".into()), t + TOKEN_WAIT).is_none());
+        assert!(!q.token_request(t + TOKEN_WAIT), "nothing to ask for");
+    }
+
+    #[test]
+    fn second_launch_waits_for_the_first_token() {
+        let t = Instant::now();
+        let ms = Duration::from_millis;
+        let mut w = WindowsUi::default();
+        // Two New Window commands in one frame.
+        w.new_window(Some(TerminalId::from(4)));
+        w.new_window(None);
+        assert!(w.launches.token_request(t), "the first launch asks");
+        assert!(
+            !w.launches.token_request(t + ms(50)),
+            "one request in flight: the second waits"
+        );
+        assert_eq!(
+            w.launches
+                .next(Some("tok-1".into()), t + ms(60))
+                .map(as_pair),
+            Some((
+                WindowTarget::NewWorkspace {
+                    cwd_from: Some(TerminalId::from(4))
+                },
+                Some("tok-1".to_owned())
+            ))
+        );
+        assert!(w.launches.next(None, t + ms(60)).is_none());
+        assert!(w.launches.token_request(t + ms(60)), "then the second asks");
+        assert_eq!(
+            w.launches
+                .next(Some("tok-2".into()), t + ms(90))
+                .map(as_pair),
+            Some((
+                WindowTarget::NewWorkspace { cwd_from: None },
+                Some("tok-2".to_owned())
+            ))
+        );
+        assert!(w.launches.is_empty());
+    }
+
+    #[test]
+    fn pending_launches_flush_on_exit() {
+        let t = Instant::now();
+        let mut q = LaunchQueue::default();
+        q.push(ws(1));
+        q.push(WindowTarget::NewWorkspace { cwd_from: None });
+        q.push(ws(2));
+        assert!(q.token_request(t), "the first is waiting for its token");
+        let opened = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&opened);
+        let open: OpenWindow = Arc::new(move |l: WindowLaunch| {
+            seen.lock().expect("lock").push(as_pair(l));
+            Ok(())
+        });
+        flush_launches(&open, &mut q);
+        assert_eq!(
+            *opened.lock().expect("lock"),
+            vec![
+                (ws(1), None),
+                (WindowTarget::NewWorkspace { cwd_from: None }, None),
+                (ws(2), None),
+            ],
+            "every launch, oldest first, token or not"
+        );
+        assert!(q.is_empty());
+        assert!(q.drain_all().is_empty());
     }
 }

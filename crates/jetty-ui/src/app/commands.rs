@@ -2,8 +2,6 @@
 //! tabs (asking first when a program is running), Reopen, copying and
 //! selecting all, and opening the command palette.
 
-use std::time::Instant;
-
 use jetty_config::FontSettings;
 use jetty_protocol::{
     ClientMsg, LaunchPlace, LayoutNode, SessionId, TabId, TabView, TerminalId, WorkspaceView,
@@ -20,17 +18,10 @@ impl ClientApp {
     /// Carries out a command from a menu, the tab bar or a shortcut.
     pub(super) fn run(&mut self, cmd: Command) {
         match cmd {
-            Command::NewTab => self.launch_default(self.focused, LaunchPlace::NewTab),
-            Command::NewTabWith(i) => self.launch(i, self.focused, LaunchPlace::NewTab),
-            // Like New Tab: the new window's tab starts in the focused
-            // pane's folder. Commands run in `ui`, after this frame's
-            // `logic`: the next frame asks for the activation token.
-            Command::NewWindow => {
-                self.windows.new_window(self.focused, Instant::now());
-                self.ctx.request_repaint();
-            }
-            Command::Split(term, dir) => {
-                self.launch_default(Some(term), LaunchPlace::Split { term, dir });
+            Command::NewTab | Command::NewTabWith(_) | Command::NewWindow | Command::Split(..) => {
+                if let Some(l) = launch_of(cmd, self.key_target()) {
+                    self.start(l);
+                }
             }
             Command::CloseTerminal(term) => {
                 let ended = self.ws.as_ref().map_or_else(
@@ -126,10 +117,24 @@ impl ClientApp {
         }
     }
 
-    /// Starts the default profile at `place`; a `Current` folder is
-    /// `cwd_from`'s.
-    fn launch_default(&mut self, cwd_from: Option<TerminalId>, place: LaunchPlace) {
-        self.launch(self.settings.default_profile_index(), cwd_from, place);
+    /// Starts what a launch command asked for.
+    fn start(&mut self, l: Launch) {
+        match l {
+            Launch::Terminal {
+                profile,
+                place,
+                cwd_from,
+            } => {
+                let index = profile.unwrap_or_else(|| self.settings.default_profile_index());
+                self.launch(index, cwd_from, place);
+            }
+            // Commands run in `ui`, after this frame's `logic`: the next
+            // frame asks for the activation token.
+            Launch::Window { cwd_from } => {
+                self.windows.new_window(cwd_from);
+                self.ctx.request_repaint();
+            }
+        }
     }
 
     /// Starts the profile at `index` at `place`; a `Current` folder is
@@ -361,6 +366,39 @@ pub(super) fn move_tab_outcome(ws: &WorkspaceView, i: usize) -> MoveTabOutcome {
     }
 }
 
+/// What a launch command starts.
+#[derive(Clone, Debug, PartialEq)]
+enum Launch {
+    /// The profile at `profile` (`None`: the default) at `place`; a
+    /// `Current` folder is `cwd_from`'s.
+    Terminal {
+        profile: Option<usize>,
+        place: LaunchPlace,
+        cwd_from: Option<TerminalId>,
+    },
+    /// A window on a new workspace whose tab starts in `cwd_from`'s folder.
+    Window { cwd_from: Option<TerminalId> },
+}
+
+/// The launch `cmd` starts (`None` for a command that launches nothing).
+/// Its folder is the keyboard's terminal's, `keys`: the scratch terminal's
+/// while it has the keyboard (D20). A split still goes beside the pane the
+/// command names.
+fn launch_of(cmd: Command, keys: Option<TerminalId>) -> Option<Launch> {
+    let terminal = |profile, place| Launch::Terminal {
+        profile,
+        place,
+        cwd_from: keys,
+    };
+    match cmd {
+        Command::NewTab => Some(terminal(None, LaunchPlace::NewTab)),
+        Command::NewTabWith(i) => Some(terminal(Some(i), LaunchPlace::NewTab)),
+        Command::Split(term, dir) => Some(terminal(None, LaunchPlace::Split { term, dir })),
+        Command::NewWindow => Some(Launch::Window { cwd_from: keys }),
+        _ => None,
+    }
+}
+
 /// The terminal ids of a tab.
 pub(super) fn tab_terms(tab: &TabView) -> impl Iterator<Item = TerminalId> + '_ {
     tab.layout.nodes.iter().filter_map(|n| match n {
@@ -465,5 +503,44 @@ mod tests {
             MoveTabOutcome::Move(TabId::from(8))
         );
         assert_eq!(move_tab_outcome(&two, 5), MoveTabOutcome::Nothing);
+    }
+
+    #[test]
+    fn new_tab_takes_the_keyboards_folder() {
+        // Pane 1 is focused; the scratch terminal 99 has the keyboard.
+        let keys = Some(t(99));
+        assert_eq!(
+            launch_of(Command::NewTab, keys),
+            Some(Launch::Terminal {
+                profile: None,
+                place: LaunchPlace::NewTab,
+                cwd_from: keys,
+            })
+        );
+        assert_eq!(
+            launch_of(Command::NewTabWith(2), keys),
+            Some(Launch::Terminal {
+                profile: Some(2),
+                place: LaunchPlace::NewTab,
+                cwd_from: keys,
+            })
+        );
+        assert_eq!(
+            launch_of(Command::NewWindow, keys),
+            Some(Launch::Window { cwd_from: keys })
+        );
+        // The split goes beside the focused pane, in the keyboard's folder.
+        assert_eq!(
+            launch_of(Command::Split(t(1), SplitDir::Down), keys),
+            Some(Launch::Terminal {
+                profile: None,
+                place: LaunchPlace::Split {
+                    term: t(1),
+                    dir: SplitDir::Down,
+                },
+                cwd_from: keys,
+            })
+        );
+        assert_eq!(launch_of(Command::Copy, keys), None);
     }
 }

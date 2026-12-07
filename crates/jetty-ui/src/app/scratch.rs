@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::thread;
 
 use egui::{CornerRadius, Pos2, Rect, Stroke, Ui, pos2};
-use jetty_protocol::{ScratchView, TerminalId};
+use jetty_protocol::{LayoutNode, ScratchView, TerminalId, WorkspaceView};
 use jetty_render::pipeline::TermCallback;
 
 use super::ClientApp;
@@ -20,6 +20,24 @@ const EDGE: f32 = 4.0;
 /// The bottom edge band of the scratch terminal's rect.
 fn edge_rect(scratch: Rect) -> Rect {
     Rect::from_min_max(pos2(scratch.min.x, scratch.max.y - EDGE), scratch.max)
+}
+
+/// Whether a selection in `sel_term` survives the new view `ws`: while a tab
+/// shows the terminal, or it is the shown scratch terminal. False when
+/// `sel_term` is the scratch terminal and the scratch is hidden or gone, so a
+/// hidden scratch terminal's selection cannot be copied.
+pub(super) fn selection_survives_scratch(sel_term: TerminalId, ws: &WorkspaceView) -> bool {
+    let shown_scratch = ws
+        .scratch
+        .as_ref()
+        .is_some_and(|s| s.shown && s.term == sel_term);
+    shown_scratch
+        || ws.tabs.iter().any(|tab| {
+            tab.layout
+                .nodes
+                .iter()
+                .any(|n| matches!(n, LayoutNode::Leaf(t) if *t == sel_term))
+        })
 }
 
 impl ClientApp {
@@ -153,5 +171,46 @@ impl ClientApp {
             outer.bottom() - 0.5,
             Stroke::new(1.0, line),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jetty_protocol::TabView;
+
+    fn t(n: u64) -> TerminalId {
+        TerminalId::from(n)
+    }
+
+    /// One tab showing terminal 1, and scratch terminal 9 if `scratch`
+    /// says whether it is shown.
+    fn ws(scratch: Option<bool>) -> WorkspaceView {
+        let mut ws = WorkspaceView::default();
+        let mut tab = TabView::default();
+        tab.layout.nodes.push(LayoutNode::Leaf(t(1)));
+        ws.tabs.push(tab);
+        ws.scratch = scratch.map(|shown| {
+            let mut s = ScratchView::default();
+            s.term = t(9);
+            s.shown = shown;
+            s
+        });
+        ws
+    }
+
+    #[test]
+    fn hidden_scratch_selection_is_dropped() {
+        assert!(selection_survives_scratch(t(9), &ws(Some(true))), "shown");
+        assert!(
+            !selection_survives_scratch(t(9), &ws(Some(false))),
+            "hidden"
+        );
+        assert!(!selection_survives_scratch(t(9), &ws(None)), "gone");
+        // A tab's terminal keeps its selection whatever the scratch does.
+        for scratch in [Some(true), Some(false), None] {
+            assert!(selection_survives_scratch(t(1), &ws(scratch)));
+        }
+        assert!(!selection_survives_scratch(t(2), &ws(None)), "a gone pane");
     }
 }

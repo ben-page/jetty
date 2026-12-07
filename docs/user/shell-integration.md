@@ -135,7 +135,7 @@ agent = "claude-code"               # optional agent id: a-z, 0-9, _ and -, up t
 ```
 
 - **A `[[profiles]]` list replaces the built-ins.** It does not merge with them. Copy the built-in you still want.
-- `cwd = "current"` starts in the focused terminal's folder.
+- `cwd = "current"` starts in the folder of the terminal that has the keyboard (the scratch terminal while it has it).
 - A command starts through your shell as a login shell, so the `PATH` from your login files applies.
 - `env` is applied before Jetty's own variables, so a profile can't change the nonce or the integration variables.
 - A shortcut may not be a bare Ctrl+letter, and may not clash with another profile or a Jetty action.

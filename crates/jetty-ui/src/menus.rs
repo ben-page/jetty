@@ -22,13 +22,13 @@ mod keyboard;
 /// Something the user asked for through a menu, the tab bar or a shortcut.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Command {
-    /// Open a tab with the default profile (in the focused terminal's
+    /// Open a tab with the default profile (in the keyboard's terminal's
     /// folder when the profile starts in the current folder).
     NewTab,
     /// Open a tab with the profile at this index of the settings' profiles.
     NewTabWith(usize),
-    /// Open a window on a new workspace (its tab in the focused terminal's
-    /// folder).
+    /// Open a window on a new workspace (its tab in the keyboard's
+    /// terminal's folder).
     NewWindow,
     /// Split a terminal.
     Split(TerminalId, SplitDir),

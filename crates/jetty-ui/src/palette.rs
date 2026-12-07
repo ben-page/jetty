@@ -249,18 +249,8 @@ impl Palette {
             .enumerate()
             .filter_map(|(i, h)| score_chars(&nq, h).map(|s| (s, i)))
             .collect();
-        let entries = &self.entries;
-        scored.sort_by(|(sa, ia), (sb, ib)| {
-            sb.cmp(sa)
-                .then_with(|| {
-                    entries[*ia]
-                        .label
-                        .chars()
-                        .count()
-                        .cmp(&entries[*ib].label.chars().count())
-                })
-                .then_with(|| ia.cmp(ib))
-        });
+        // Best score first; equal scores keep declaration order (D19).
+        scored.sort_by(|(sa, ia), (sb, ib)| sb.cmp(sa).then_with(|| ia.cmp(ib)));
         self.matches.clear();
         self.matches.extend(scored.into_iter().map(|(_, i)| i));
     }
@@ -305,6 +295,17 @@ pub enum PaletteOutcome {
 const PAGE: isize = 12;
 const WIDTH: f32 = 560.0;
 const ROW_HEIGHT: f32 = 24.0;
+
+/// The shortcut text's colour: weak on a plain row, strong on the
+/// highlighted row (weak text on the selection fill has too little
+/// contrast).
+fn shortcut_color(visuals: &egui::Visuals, highlighted: bool) -> egui::Color32 {
+    if highlighted {
+        visuals.strong_text_color()
+    } else {
+        visuals.weak_text_color()
+    }
+}
 
 /// Draws the palette as a modal and handles its keys and mouse.
 pub fn show(ctx: &egui::Context, p: &mut Palette, toggle_chord: Option<&Chord>) -> PaletteOutcome {
@@ -381,7 +382,7 @@ pub fn show(ctx: &egui::Context, p: &mut Palette, toggle_chord: Option<&Chord>) 
                     Align2::RIGHT_CENTER,
                     shortcut,
                     font,
-                    ui.visuals().weak_text_color(),
+                    shortcut_color(ui.visuals(), pos == p.selected),
                 );
             }
             if resp.hovered() && moved {
@@ -507,15 +508,56 @@ mod tests {
             first(&mut p, "split_right"),
             PaletteTarget::Action(Action::SplitRight)
         );
-        // Both scratch actions say "scratch" at a word start; the shorter label wins the tie.
-        assert_eq!(
-            first(&mut p, "scratch"),
-            PaletteTarget::Action(Action::PromoteScratch)
-        );
         assert_eq!(
             first(&mut p, "toggle_scratch"),
             PaletteTarget::Action(Action::ToggleScratch)
         );
+    }
+
+    #[test]
+    fn palette_ties_keep_declaration_order() {
+        let mut p = actions();
+        let toggle = "Toggle Scratch Terminal scratch";
+        let promote = "Promote Scratch to Tab scratch";
+        // Both say "scratch" at a word start: the same score.
+        assert_eq!(score("scratch", toggle), score("scratch", promote));
+        p.set_query("scratch");
+        let order: Vec<_> = p
+            .matches
+            .iter()
+            .map(|&i| p.entries[i].target.clone())
+            .collect();
+        let at = |a| order.iter().position(|t| *t == PaletteTarget::Action(a));
+        assert!(
+            at(Action::ToggleScratch).unwrap() < at(Action::PromoteScratch).unwrap(),
+            "declaration order, not the shorter label: {order:?}"
+        );
+        assert_eq!(
+            first(&mut p, "scratch"),
+            PaletteTarget::Action(Action::ToggleScratch)
+        );
+    }
+
+    #[test]
+    fn exact_scores_follow_the_rules() {
+        // "s" at index 0: a word start and the first char, 16 + 8 = 24.
+        // "r" at index 6, after a space: a word start, 16. Skipped between
+        // them: "plit " (indices 1 to 5), 5 chars at 1 point each, -5.
+        // 24 - 5 + 16 = 35.
+        assert_eq!(score("sr", "split right"), Some(35));
+        assert_eq!(
+            WORD_START + FIRST_CHAR - 5 + WORD_START,
+            35,
+            "the arithmetic above, from the constants"
+        );
+    }
+
+    #[test]
+    fn highlighted_row_shortcut_uses_strong_text() {
+        let v = egui::Visuals::dark();
+        assert_eq!(shortcut_color(&v, true), v.strong_text_color());
+        assert_eq!(shortcut_color(&v, false), v.weak_text_color());
+        assert_ne!(v.strong_text_color(), v.weak_text_color());
     }
 
     #[test]

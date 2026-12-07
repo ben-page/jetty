@@ -682,6 +682,7 @@ impl eframe::App for ClientApp {
     }
 
     fn on_exit(&mut self) {
+        self.flush_launches();
         if !std::mem::replace(&mut self.detached, true) {
             self.send(ClientMsg::Detach);
         }
