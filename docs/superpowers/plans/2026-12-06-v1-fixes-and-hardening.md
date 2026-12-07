@@ -831,7 +831,9 @@ Run by the owner in a sandbox (temporary `XDG_*` dirs and a copy of the real con
 - Task 17 Step 8: PASSED. An old-protocol server (3e09572, protocol 3) in the sandbox; this build's window showed the banner with both protocol numbers; Restart sent SIGTERM to the old pid, started a new server and reattached; only this build's processes remained. The live server was untouched.
 - Task 14 Step 5: PASSED. A selection in history held its lines while `seq 1 30000` and a `date` loop streamed, and Ctrl+Shift+C copied exactly those lines.
 - Task 15 Step 5 on Wayland: PASSED. Select in Jetty and middle-click elsewhere pastes; select elsewhere and middle-click in Jetty pastes; in vim with `mouse=a` the middle click goes to vim (vim pasted its own register), and Shift+middle-click pastes PRIMARY. X11 (`env -u WAYLAND_DISPLAY`) not run.
-- Still pending: Task 20 Step 4 (#25 on a German layout: AltGr+Q types `@`, Alt+. in bash, Alt+= in fish; #26: `cd /tmp` in bash retitles the tab within about 1 s) and Task 16 resize mode by hand (see #42).
+- Task 20 Step 4: PASSED, run in bash (fish reports OSC 7, which outranks the live folder). #25: AltGr+Q on the German layout types `@`; Alt+. in bash inserts the last argument; Alt+= sends `ESC =` (`cat -v` shows `^[=`). The plan's "Alt+= in fish" check does not apply: fish 4.9 binds nothing to Alt+= (that binding is readline's). #26: `cd /tmp` in bash retitles the tab.
+- Task 16 resize mode by hand: PASSED.
+- Not run: PRIMARY on X11 (`env -u WAYLAND_DISPLAY`).
 
 ### Issues filed for deferred work
 
