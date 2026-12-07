@@ -1857,12 +1857,12 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "crossbeam-channel",
- "ctrlc",
  "jetty-config",
  "jetty-persist",
  "jetty-platform",
  "jetty-pty",
  "jetty-server",
+ "signal-hook",
  "tempfile",
  "tracing",
  "tracing-subscriber",
