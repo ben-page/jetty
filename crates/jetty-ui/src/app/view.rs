@@ -58,10 +58,7 @@ fn banner(link: &LinkStatus) -> Option<(String, BannerAction)> {
         LinkStatus::Connecting | LinkStatus::Conn(ConnState::Connecting) => {
             Some(("Connecting to the Jetty server…".into(), BannerAction::None))
         }
-        LinkStatus::Failed(e) => Some((
-            format!("Could not reach the Jetty server: {e}"),
-            BannerAction::Reconnect,
-        )),
+        LinkStatus::Failed(text) => Some(((*text).to_owned(), BannerAction::Reconnect)),
         LinkStatus::Conn(ConnState::ServerGone) => {
             Some(("The Jetty server stopped.".into(), BannerAction::Reconnect))
         }
@@ -77,28 +74,27 @@ fn banner(link: &LinkStatus) -> Option<(String, BannerAction)> {
 /// can be restarted from here; for a newer one this window must go.
 fn incompatible_banner(server_version: &str, server_proto: u32) -> (String, BannerAction) {
     let ours = env!("CARGO_PKG_VERSION");
+    let theirs = format!("version {server_version}, protocol {server_proto}");
+    let this = format!("version {ours}, protocol {PROTO_VERSION}");
     match server_proto.cmp(&PROTO_VERSION) {
         Ordering::Less => (
             format!(
-                "The running Jetty server (version {server_version}) is older than this window \
-                 (version {ours}). Restarting it ends every terminal in every workspace."
+                "The running Jetty server ({theirs}) is older than this window ({this}). \
+                 Restarting it ends every terminal in every workspace."
             ),
             BannerAction::RestartServer,
         ),
         Ordering::Greater => (
             format!(
-                "This window (version {ours}) is older than the running server (version \
-                 {server_version}). Close it and start Jetty again."
+                "This window ({this}) is older than the running server ({theirs}). Close it and \
+                 start Jetty again."
             ),
             BannerAction::None,
         ),
         // A server of this protocol does not refuse this window; never offer
         // to stop it.
         Ordering::Equal => (
-            format!(
-                "The running Jetty server (version {server_version}) refused this window \
-                 (version {ours})."
-            ),
+            format!("The running Jetty server ({theirs}) refused this window ({this})."),
             BannerAction::None,
         ),
     }
@@ -503,15 +499,29 @@ mod tests {
     fn banner_offers_restart_only_for_an_older_server() {
         let (text, action) = banner(&incompatible(PROTO_VERSION - 1)).expect("banner");
         assert_eq!(action, BannerAction::RestartServer);
-        assert!(text.starts_with("The running Jetty server (version 0.0.9) is older than"));
+        assert_eq!(
+            text,
+            format!(
+                "The running Jetty server (version 0.0.9, protocol {}) is older than this window \
+                 (version {}, protocol {PROTO_VERSION}). Restarting it ends every terminal in \
+                 every workspace.",
+                PROTO_VERSION - 1,
+                env!("CARGO_PKG_VERSION"),
+            )
+        );
         assert!(text.ends_with("Restarting it ends every terminal in every workspace."));
 
         let (text, action) = banner(&incompatible(PROTO_VERSION + 1)).expect("banner");
         assert_eq!(action, BannerAction::None);
-        assert!(text.starts_with("This window (version "));
-        assert!(text.ends_with(
-            "is older than the running server (version 0.0.9). Close it and start Jetty again."
-        ));
+        assert_eq!(
+            text,
+            format!(
+                "This window (version {}, protocol {PROTO_VERSION}) is older than the running \
+                 server (version 0.0.9, protocol {}). Close it and start Jetty again.",
+                env!("CARGO_PKG_VERSION"),
+                PROTO_VERSION + 1,
+            )
+        );
 
         // The other states keep their actions.
         assert_eq!(
@@ -519,8 +529,8 @@ mod tests {
             Some(BannerAction::Reconnect)
         );
         assert_eq!(
-            banner(&LinkStatus::Failed("x")).map(|b| b.1),
-            Some(BannerAction::Reconnect)
+            banner(&LinkStatus::Failed("x")),
+            Some(("x".to_owned(), BannerAction::Reconnect))
         );
         assert_eq!(
             banner(&LinkStatus::Connecting).map(|b| b.1),
