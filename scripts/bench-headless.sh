@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Headless server-path workloads: `jetty-drainbench` (an in-process server and a non-GUI client, no
-# window) runs `cat` of the 100 MB file and each vtebench case, A then B interleaved per round.
+# window) runs `cat` of the 100 MB file and each vtebench case, A and B interleaved per round: odd rounds run A then B,
+# even rounds B then A (when B is set), so a warm-cache or clock effect does not always favour the same side.
 # Prints per case the median, min, max and sample count for A (and B, and B/A; < 1.00 means B is faster).
 # `cat` is drainbench's own `drain` time; vtebench cases are the median of the `.dat` samples.
 # Usage: A=<drainbench> [B=<drainbench>] scripts/bench-headless.sh
@@ -41,8 +42,13 @@ run_one() {
 for round in $(seq 1 "$ROUNDS"); do
   for c in "${CASE_LIST[@]}"; do
     echo "round $round: $c"
-    run_one a "$A" "$c" "$round"
-    [ -z "$B" ] || run_one b "$B" "$c" "$round"
+    if [ -z "$B" ]; then
+      run_one a "$A" "$c" "$round"
+    elif [ $((round % 2)) = 1 ]; then
+      run_one a "$A" "$c" "$round"; run_one b "$B" "$c" "$round"
+    else
+      run_one b "$B" "$c" "$round"; run_one a "$A" "$c" "$round"
+    fi
   done
 done
 

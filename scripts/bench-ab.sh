@@ -3,8 +3,11 @@
 # B=head. For agents: no window, so it is safe to run unattended. The windowed gates are the owner's (release-gate.sh).
 # Usage: scripts/bench-ab.sh [BASE]     (from a worktree root; BASE defaults to `git merge-base main HEAD`)
 #   Prints `bench-ab: A=<base sha> B=<head sha>` first, then bench-headless.sh's table (B/A < 1.00 means B is faster).
-#   "Slower" means the B/A median is above 1.10 and B's min is above A's max. The script prints the table; the
-#   verdict is the plan author's to record.
+#   Rounds alternate the order (A then B, then B then A). "Slower" means the B/A median is above 1.10 and B's min is
+#   above A's max; "faster" means it is below 0.90 and B's max is below A's min; anything else is "no measurable
+#   change". A verdict needs a noise floor first: run `scripts/bench-ab.sh HEAD` (A and B identical) with the same
+#   CASES and ROUNDS and record the load average; if that A/A run itself reads "slower" or "faster", the machine is
+#   too noisy for a verdict. The script prints the table; the verdict is the plan author's to record.
 # Env:   ROUNDS=5 (default) CASES MAX_SECS OUT   passed through to bench-headless.sh
 #        BENCH_AB_BUILD     replace the build command (default: cargo build --release -p jetty-drainbench); runs
 #                           in the source tree and must leave target/release/jetty-drainbench (base: under
@@ -27,8 +30,9 @@ echo "bench-ab: A=$BASE_SHA B=$HEAD_SHA"
 
 TMPD="$(mktemp -d)"; WT=""
 cleanup() {
-  [ -z "$WT" ] || git -C "$ROOT" worktree remove --force "$WT" >/dev/null 2>&1 || true
-  git -C "$ROOT" worktree prune
+  if [ -n "$WT" ] && ! git -C "$ROOT" worktree remove --force "$WT" >/dev/null 2>&1; then
+    git -C "$ROOT" worktree prune >/dev/null 2>&1 || true
+  fi
   rm -rf "$TMPD"
 }
 trap cleanup EXIT
@@ -40,6 +44,6 @@ git -C "$ROOT" worktree add -q --detach "$WT" "$BASE_SHA"
 mkdir -p "$ROOT/target/ab"
 (cd "$WT" && CARGO_TARGET_DIR="$ROOT/target/ab" bash -c "$BUILD") >&2
 cp "$ROOT/target/ab/release/jetty-drainbench" "$ROOT/target/ab/base-drainbench"
-(cd "$ROOT" && bash -c "$BUILD") >&2
+(cd "$ROOT" && CARGO_TARGET_DIR="$ROOT/target" bash -c "$BUILD") >&2
 
 A="$ROOT/target/ab/base-drainbench" B="$ROOT/target/release/jetty-drainbench" ROUNDS="${ROUNDS:-5}" bash -c "$HEADLESS"
