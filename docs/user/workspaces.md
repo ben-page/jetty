@@ -1,0 +1,139 @@
+# Workspaces and git context
+
+Jetty knows which git repository, worktree and branch each terminal is in. Tabs show the branch and a colour per
+repository. Workspaces group tabs: you can create, rename and switch them, and move tabs and panes between them. With
+auto workspace per repo on, new tabs go to their repository's workspace.
+
+## Settings
+
+In `~/.config/jetty/config.toml`:
+
+```toml
+new_terminal = "tab"        # "tab" (default) or "window"
+
+[workspaces]
+window_mode = "window"      # "window" (default) or "switcher"
+auto_per_repo = false       # true or false (default)
+```
+
+- **`new_terminal`.** With `"window"`, New Tab (its shortcut, the `+` button, the menu) and every New Tab with a
+  profile open a new window running that profile in the focused terminal's folder. Splits, New Window and reopening a
+  session are unchanged.
+- **`window_mode`.** How a window shows workspaces; see [Window modes](#window-modes).
+- **`auto_per_repo`.** Auto workspace per repo; see [Auto workspace per repo](#auto-workspace-per-repo).
+
+The settings live in the file only; there is no menu toggle. Jetty reloads the file as you save it, and a change
+applies to every open window. An unknown value or key is an error, like every other setting.
+
+## Branch label and tint
+
+Each tab shows the context of its focused terminal:
+
+- **The branch,** after the title: the branch name, cut to 24 characters with `…`. A detached `HEAD` shows `@` and
+  the first 7 digits of the commit id. A terminal outside a repository shows nothing.
+- **The tint:** a 3-pixel stripe on the tab's left edge and a faint wash of the same colour over the tab. The colour
+  comes from your colour scheme's palette (red, green, yellow, blue, magenta and cyan, normal and bright) and is chosen
+  by the repository, so it is the same in every window and after a restart. Two repositories can share a colour.
+
+## How repositories and worktrees are recognised
+
+Jetty asks `git` where a folder's repository keeps its data. One repository is one git common directory, so every
+worktree of a repository is the same repository: the worktrees share a tint and a workspace, and each shows its own
+branch.
+
+- A repository's name is the name of the folder that holds its `.git`, or for a bare repository its folder's name
+  without `.git` (`proj.git` is `proj`).
+- A submodule is a repository of its own, named after the submodule.
+- Inside a bare repository or inside `.git`, the terminal is in the repository but in no worktree.
+- A repository that `git` refuses to read, such as one owned by another user (`safe.directory`), shows nothing.
+
+The context updates when a terminal's folder changes, at each prompt (at most once a second per terminal), and within
+about 2 seconds of a branch switch made elsewhere, for example in another terminal or an editor.
+
+## Workspaces
+
+The **Workspace** menu holds:
+
+- **New Workspace** and **Rename Workspace…**.
+- **Switch to Workspace:** every workspace, the current one checked. One shown in another window is marked
+  "(in another window)".
+- **Move Tab to Workspace** and **Move Pane to Workspace:** the other workspaces, then New Workspace. A pane can move
+  only when it is not its workspace's only terminal.
+
+A tab's context menu has **Move to Workspace**, and a pane's has **Move Pane to Workspace**. The command palette has
+"Switch to Workspace: *name*", "Move Tab to Workspace: *name*", New Workspace and Rename Workspace. The actions
+`new_workspace` and `rename_workspace` have no shortcut by default; bind them under `[keys]`.
+
+A window's only tab can't be moved out; Jetty says "This window has only one tab." A moved pane becomes a new last tab
+of its destination. Nothing is closed or restarted by a move.
+
+Where a moved tab or pane ends up:
+
+| Destination | `window_mode = "window"` | `window_mode = "switcher"` |
+|---|---|---|
+| shown in this window | stays here | stays here |
+| shown in another window | goes there; this window says "Moved to *name*, open in another window." | same |
+| not shown, or new | a window opens for it | it waits in the switcher; for "Move to *repo* workspace" and auto placement, this window switches to it |
+
+## Window modes
+
+- **`"window"` (default): one workspace per window.** Switch to Workspace opens a workspace that no window shows in a
+  new window. One already shown elsewhere stays there, and Jetty says "That workspace is open in another window." New
+  Workspace opens a new window.
+- **`"switcher"`: a workspace dropdown left of the tabs.** Picking a workspace shows it in this window; the one it
+  showed stays in the list. Picking one that another window shows swaps them: that window now shows the workspace this
+  one was showing. New Workspace replaces this window's workspace with a new one, in the focused terminal's folder.
+
+## Auto workspace per repo
+
+With `auto_per_repo = true`:
+
+- **New tabs go to their repository's workspace.** A new tab, and a session reopened from Recently Closed, opens in
+  the workspace of its folder's repository; Jetty creates that workspace, named after the repository, if there is
+  none. A folder outside any repository opens in the current workspace. Where the tab is then seen follows the table
+  above. Splits and the scratch terminal always stay where they are.
+- **Placement waits up to 250 ms for the repository.** When New Tab starts in the focused terminal's folder and that
+  terminal's repository is known, the tab is placed at once. Otherwise Jetty waits for `git` to answer, at most
+  250 ms, then opens the tab in the current workspace. A tab never appears in one workspace and then jumps.
+- **A window's workspace adopts its repository.** A workspace with a single terminal and no repository of its own
+  takes that terminal's repository when the terminal's repository becomes known or changes, if no other workspace
+  belongs to that repository. It is renamed after the repository (`jetty`, or `jetty-2` when the name is taken),
+  unless you renamed it. A workspace adopts a repository at most once.
+
+### The move offer
+
+When a terminal `cd`s into a different repository, a toast appears at the bottom right for 8 seconds: "This terminal
+is now in *repo*", with a **Move to *repo* workspace** button and a close button. The button moves the terminal (its
+tab, if it is alone in the tab) to that repository's workspace, creating it if needed.
+
+The toast appears only with `auto_per_repo = true`, and not:
+
+- for a terminal alone in its workspace (one tab holding only it): its workspace adopts the repository instead, if it
+  can;
+- when the terminal's workspace already belongs to that repository;
+- for a branch switch, a move between worktrees of one repository, or leaving a repository;
+- for the scratch terminal;
+- again for the same terminal until its repository changes again.
+
+A newer offer replaces an older one.
+
+## `git` must be installed
+
+Jetty runs the `git` program found on the Jetty server's `PATH`, and your git configuration applies. Without it,
+terminals have no context: no branch labels, no tints, no placement by repository and no offers. Jetty shows no
+notice; the server logs one line and checks again every minute.
+
+Jetty only ever runs `git rev-parse`, at low priority, with a 2-second time limit and without prompts. It never runs
+hooks, takes locks or touches the network. Most refreshes read the branch from `HEAD` directly and start no process. A
+`git` that hangs, crashes or prints nonsense gives that folder no context for a while and never delays a terminal.
+
+## Known limits
+
+- **Hidden workspaces without shell integration.** A terminal in a workspace no window shows keeps its last context
+  until it is shown again, unless its shell reports its folder (OSC 7, which Jetty's
+  [shell integration](shell-integration.md) sends).
+- **The scratch terminal blocks adoption.** Once a window has opened its scratch terminal, its workspace counts two
+  terminals and no longer adopts a repository; and a terminal alone in such a workspace gets no offer either.
+- **A new repository inside a known one.** After `git init` or a submodule checkout in a subfolder of a folder Jetty
+  already looked up, that subfolder may show the outer repository until Jetty's lookup cache clears.
+- **Folders outside any repository** start `git` on every lookup.

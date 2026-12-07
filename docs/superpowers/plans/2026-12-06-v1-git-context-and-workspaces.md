@@ -113,16 +113,16 @@ Smaller calls this plan makes itself (each is cheap to change):
 ## Pre-flight (Task 0, no commit; verify before acting)
 
 A false claim is a ruling for the ledger. One that reopens an owner decision: stop and ask.
-- [ ] `git log main --oneline -30`. Note what landed from the performance, agent, Overview and polish plans, and #50.
-- [ ] Re-verify the symbols this plan cites, at the lines given (fccc12f): `Model::set_cwd` (`lifecycle.rs:477`, returns `()`), `Model::observe_cwd` (`:485`, returns `bool`), `create_workspace` (`:108`), `retire_if_empty` (`:136`), `free_workspace_name` (`:178`), `new_tab_with` (`:210`), `reopen_closed` (`:442`), `detach_window`, `windows.rs` `move_tab_to_new_workspace` (`:11`), `move_tab_to_workspace` (`:36`), `attach_window_to` (`:72`), `attach_window_to_new` (`:84`), `take_tab` (`:97`). `TerminalInfo` (`model.rs:39`), `Workspace` (`model.rs:86`). Router: `RouterMsg` (`router.rs:43`), `Client` (`:71`), `handle` (`:236`), `attach` (`:251`), `detach` (`:296`), `apply` (`:358`), `spawn` (`:410`), `refresh` (`:484`), `known_cwd` (`:598`), `observe_cwds` (`:609`), `term_events`'s `TermEvent::Cwd` arm (`commands.rs:255`), `Router::launch` (`launch.rs:50`), `on_command_event` (`launch.rs:148`), `next_wake` (`router/windows.rs:104`), `workspace_view` (`view.rs:11`).
-- [ ] **Performance plan** (paused; re-verify only what it landed before pausing): `Router::new`'s signature, `persist.rs` if present, `TestServer::start_with_config` and the `ServerConfig` literal in `tests/common/mod.rs`.
-- [ ] **Agent plan** (re-verify if landed): `TerminalView`, `WorkspaceView.terminals`, `TabView.status`, `RouterMsg::Agent`, `TerminalInfo.agent`'s type, the `tab_bar` signature, `ServerConfig.agents`, its `PROTO_VERSION`, its `ClientMsg`/`ServerMsg` last variants, its ADR number, and whether `jetty-core/Cargo.toml` gained features.
-- [ ] **#50 and the polish plan:** where `Command` is dispatched (`app/commands.rs:315` `run` at fccc12f), where `Dialog` lives (`app.rs:193`), how `PaletteContext` is built (`commands.rs:582`), and whether menu items gained letter overrides.
-- [ ] `PROTO_VERSION` on main (`crates/jetty-protocol/src/lib.rs:37`; 5 at fccc12f) and the last variant of each message enum.
-- [ ] Tools: `git --version` (≥ 2.45 for `--ref-format=reftable` in Task 3's test; 2.56.1 when written); that `git -C <bare repo> rev-parse … --show-toplevel` still prints four lines before exiting 128 (D1 relies on it; Task 3 pins it); and that `rev-parse --abbrev-ref HEAD` answers a branch name in a reftable repo.
-- [ ] `rustix::process::setpriority_process` exists with the workspace's rustix features (`process` is on; rustix 1.1.6 has it at `src/process/priority.rs:130`).
-- [ ] `jetty_platform::PidFd::{open, wait_exit, send_signal}` and `Signal::Kill` (`crates/jetty-platform/src/proc.rs:48-115`).
-- [ ] `wc -l crates/jetty-core/src/lifecycle.rs crates/jetty-server/src/router.rs crates/jetty-ui/src/app.rs crates/jetty-ui/src/app/commands.rs crates/jetty-protocol/src/messages.rs`: new code goes into the new modules named below, not into these files.
+- [x] `git log main --oneline -30`. Note what landed from the performance, agent, Overview and polish plans, and #50.
+- [x] Re-verify the symbols this plan cites, at the lines given (fccc12f): `Model::set_cwd` (`lifecycle.rs:477`, returns `()`), `Model::observe_cwd` (`:485`, returns `bool`), `create_workspace` (`:108`), `retire_if_empty` (`:136`), `free_workspace_name` (`:178`), `new_tab_with` (`:210`), `reopen_closed` (`:442`), `detach_window`, `windows.rs` `move_tab_to_new_workspace` (`:11`), `move_tab_to_workspace` (`:36`), `attach_window_to` (`:72`), `attach_window_to_new` (`:84`), `take_tab` (`:97`). `TerminalInfo` (`model.rs:39`), `Workspace` (`model.rs:86`). Router: `RouterMsg` (`router.rs:43`), `Client` (`:71`), `handle` (`:236`), `attach` (`:251`), `detach` (`:296`), `apply` (`:358`), `spawn` (`:410`), `refresh` (`:484`), `known_cwd` (`:598`), `observe_cwds` (`:609`), `term_events`'s `TermEvent::Cwd` arm (`commands.rs:255`), `Router::launch` (`launch.rs:50`), `on_command_event` (`launch.rs:148`), `next_wake` (`router/windows.rs:104`), `workspace_view` (`view.rs:11`).
+- [x] **Performance plan** (paused; re-verify only what it landed before pausing): `Router::new`'s signature, `persist.rs` if present, `TestServer::start_with_config` and the `ServerConfig` literal in `tests/common/mod.rs`.
+- [x] **Agent plan** (re-verify if landed): `TerminalView`, `WorkspaceView.terminals`, `TabView.status`, `RouterMsg::Agent`, `TerminalInfo.agent`'s type, the `tab_bar` signature, `ServerConfig.agents`, its `PROTO_VERSION`, its `ClientMsg`/`ServerMsg` last variants, its ADR number, and whether `jetty-core/Cargo.toml` gained features.
+- [x] **#50 and the polish plan:** where `Command` is dispatched (`app/commands.rs:315` `run` at fccc12f), where `Dialog` lives (`app.rs:193`), how `PaletteContext` is built (`commands.rs:582`), and whether menu items gained letter overrides.
+- [x] `PROTO_VERSION` on main (`crates/jetty-protocol/src/lib.rs:37`; 5 at fccc12f) and the last variant of each message enum.
+- [x] Tools: `git --version` (≥ 2.45 for `--ref-format=reftable` in Task 3's test; 2.56.1 when written); that `git -C <bare repo> rev-parse … --show-toplevel` still prints four lines before exiting 128 (D1 relies on it; Task 3 pins it); and that `rev-parse --abbrev-ref HEAD` answers a branch name in a reftable repo.
+- [x] `rustix::process::setpriority_process` exists with the workspace's rustix features (`process` is on; rustix 1.1.6 has it at `src/process/priority.rs:130`).
+- [x] `jetty_platform::PidFd::{open, wait_exit, send_signal}` and `Signal::Kill` (`crates/jetty-platform/src/proc.rs:48-115`).
+- [x] `wc -l crates/jetty-core/src/lifecycle.rs crates/jetty-server/src/router.rs crates/jetty-ui/src/app.rs crates/jetty-ui/src/app/commands.rs crates/jetty-protocol/src/messages.rs`: new code goes into the new modules named below, not into these files.
 
 ## Review Focus
 
@@ -175,7 +175,7 @@ A false claim is a ruling for the ledger. One that reopens an owner decision: st
 - `Model::set_cwd(&mut self, t: TerminalId, cwd: String) -> bool`: whether the folder changed (the same reported path again is `false`).
 - `Model::set_context(&mut self, t: TerminalId, ctx: TerminalContext) -> Option<ContextChange>`: `None` for an unknown terminal or an unchanged context. `first` when the previous was `None`. `repo_changed` when the repo id differs. `offer = Some(new git)` only when all hold: not `first`, the new repo is `Some(R)` and differs from the old repo, `t` is not a workspace's scratch terminal, and the holding workspace's `repo` (Task 2; treat as `None` until then) is not `Some(R)`.
 
-- [ ] **Step 1: Write the failing tests** in `context.rs` and `lifecycle.rs`'s test module (state as `close_terminal_records_session_and_persists` builds it; a helper `git(repo, worktree, branch) -> TerminalContext`):
+- [x] **Step 1: Write the failing tests** in `context.rs` and `lifecycle.rs`'s test module (state as `close_terminal_records_session_and_persists` builds it; a helper `git(repo, worktree, branch) -> TerminalContext`):
   - `from_facts_keeps_the_git_fact`.
   - `set_cwd_reports_change`: first `true`, the same path `false`, another `true`.
   - `first_context_is_first_and_never_offers`: `Some(ContextChange { first: true, offer: None, .. })`.
@@ -186,10 +186,10 @@ A false claim is a ruling for the ledger. One that reopens an owner decision: st
   - `leaving_a_repo_does_not_offer`: A, then no git: `repo_changed`, `offer == None`.
   - `scratch_terminals_never_get_offers` (`toggle_scratch` builds one).
   - `unknown_terminal_is_ignored`.
-- [ ] **Step 2: Run** `cargo test -p jetty-core context set_cwd set_context`. Expected: compile errors (the types don't exist).
-- [ ] **Step 3: Implement** the Interfaces block. Update `TerminalInfo` literals in tests with `context: None`.
-- [ ] **Step 4: Run** `cargo test --workspace` (the server must still build). Name the counts.
-- [ ] **Step 5: Commit** `feat(jetty-core): terminal context types and context ports`.
+- [x] **Step 2: Run** `cargo test -p jetty-core context set_cwd set_context`. Expected: compile errors (the types don't exist).
+- [x] **Step 3: Implement** the Interfaces block. Update `TerminalInfo` literals in tests with `context: None`.
+- [x] **Step 4: Run** `cargo test --workspace` (the server must still build). Name the counts.
+- [x] **Step 5: Commit** `feat(jetty-core): terminal context types and context ports`.
 
 ### Task 2: Core workspace operations
 
@@ -221,7 +221,7 @@ A false claim is a ruling for the ledger. One that reopens an owner decision: st
     - `switch_window(w, to)`: `None` when `w` shows nothing, `to` is unknown, or `to` is already `w`'s. A detached `to`: `w`'s current workspace is detached (as `detach_window` does: `detached_at`, scratch hidden, pushed on `detached`), and `to` is attached to `w` (as `attach_window_to`). A `to` shown in window `w2`: swap (D5): `to.shown_in = w`, `current.shown_in = w2`, both scratch terminals hidden, and it returns `Some(w2)`. Effects: `WorkspaceChanged` for both.
     - `switch_window_to_new`: detaches `w`'s current workspace, then `attach_window_to_new(w, cwd, launch)`.
 
-- [ ] **Step 1: Write the failing tests** in `workspaces.rs` (state: `test_support::two_windows()`, moved there first; run `cargo test -p jetty-core` after the move: same count, Failed: 0; set contexts with `set_context`):
+- [x] **Step 1: Write the failing tests** in `workspaces.rs` (state: `test_support::two_windows()`, moved there first; run `cargo test -p jetty-core` after the move: same count, Failed: 0; set contexts with `set_context`):
   - `rename_workspace_trims_and_marks_renamed`: `"  build "` gives `"build"` and `renamed`; `""` and an unknown id give no effects.
   - `adopt_repo_names_a_fresh_workspace_after_its_repo`: name `"jetty"`, `repo == Some(R)`.
   - `adopt_repo_needs_one_terminal_and_a_free_repo`: two terminals: no change; another workspace already has `R`: no change; a second call: no change.
@@ -237,10 +237,10 @@ A false claim is a ruling for the ledger. One that reopens an owner decision: st
   - `switch_to_unknown_or_current_is_refused`.
   - `switch_to_new_detaches_and_starts_one_tab` (one `SpawnTerminal` with the given cwd).
   - `offer_skips_a_terminal_already_in_its_repo_workspace` (completes Task 1's rule).
-- [ ] **Step 2: Run** `cargo test -p jetty-core workspaces`. Expected: compile errors.
-- [ ] **Step 3: Implement.** Factor the detach steps shared with `detach_window` into a private helper rather than copying them.
-- [ ] **Step 4: Run** `cargo test --workspace`. Name the counts.
-- [ ] **Step 5: Commit** `feat(jetty-core): free-form workspace operations and repo workspaces`.
+- [x] **Step 2: Run** `cargo test -p jetty-core workspaces`. Expected: compile errors.
+- [x] **Step 3: Implement.** Factor the detach steps shared with `detach_window` into a private helper rather than copying them.
+- [x] **Step 4: Run** `cargo test --workspace`. Name the counts.
+- [x] **Step 5: Commit** `feat(jetty-core): free-form workspace operations and repo workspaces`.
 
 ### Task 3: `jetty-context` crate and the git provider
 
@@ -264,7 +264,7 @@ Algorithm for `resolve(cwd)`:
 4. Read `<git_dir>/HEAD` (at most `MAX_HEAD_BYTES`). `Branch(x)` becomes `Branch::Named(x)` (strip `refs/heads/`; any other ref is kept without its leading `refs/`). `Detached(id)` becomes `Branch::Detached(first 7 chars)`. `Placeholder` runs `git rev-parse --abbrev-ref HEAD`: a branch name gives `Named`; `HEAD` runs `git rev-parse --short=7 HEAD` and gives `Detached`; exit 128 (an unborn branch) or anything else gives `Unknown`. `Unknown` stays `Unknown`.
 5. Return `ContextFact::Git(GitContext { repo: RepoId::new(common_dir), repo_name: repo_name(&common_dir), worktree, branch })`.
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
   - Unit (`git.rs`): `rev_parse_output_parses` (the five-line form; the four-line bare form gives `worktree: None`; three lines give `None`); `head_parses` (`b"ref: refs/heads/main\n"` → `Branch("main")`; `b"ref: refs/heads/.invalid\n"` → `Placeholder`; 40 and 64 hex digits → `Detached`; `b"junk"` → `Unknown`; 5000 bytes → `Unknown`); `repo_names` (`"/x/jetty/.git"` → `"jetty"`, `"/x/proj.git"` → `"proj"`, `"/x/jetty/.git/modules/sub"` → `"sub"`, `"/"` → `"/"`).
   - Integration (`tests/git.rs`), with real `git` in a `tempfile::tempdir()`. Each test sets `user.name`, `user.email` and `init.defaultBranch=main` through `-c`, never global config. Use `std::fs::canonicalize` on the temp path, since the provider reports git's absolute paths:
     - `plain_repo_has_repo_worktree_and_branch`: from a subfolder: `repo_name == <dir name>`, `worktree == Some(<root>)`, `branch == Named("main")`.
@@ -289,10 +289,10 @@ Algorithm for `resolve(cwd)`:
     - `not_a_repo_is_not_a_failure`: a fake that exits 128 with no output: `None`, and the next resolve spawns again at once (no back-off).
     - `reftable_fallback_uses_abbrev_ref`: a fake that prints a valid discovery whose git dir holds a placeholder `HEAD` and answers `rev-parse --abbrev-ref HEAD` with `topic`: `Named("topic")`.
   - `jetty-platform` unit test `lower_thread_priority_affects_only_this_thread`: after the call in a spawned thread, `getpriority_process(None)` there is 10, and the test's main thread is unchanged.
-- [ ] **Step 2: Run** `cargo test -p jetty-context` and `cargo test -p jetty-platform lower_thread_priority`. Expected: compile errors.
-- [ ] **Step 3: Implement** to the algorithm and the wrapper rules. Use `std::process::Command` with `env_clear()` and then `GitConfig.env` minus `GIT_*` plus the fixed variables. Wait with `jetty_platform::PidFd::open(child.id())` and `wait_exit(timeout)`; on expiry, `send_signal(Signal::Kill)` and then `child.wait()`. Read stdout after exit (the output is small; cap the read at `MAX_GIT_OUTPUT`).
-- [ ] **Step 4: Run** `cargo test -p jetty-context` three times. Name the counts each time (real processes; any flake is a bug).
-- [ ] **Step 5: Commit** `feat(jetty-context): git context provider` (the commit body states: no new external dependency; runs only `git rev-parse`, under the defensive wrapper).
+- [x] **Step 2: Run** `cargo test -p jetty-context` and `cargo test -p jetty-platform lower_thread_priority`. Expected: compile errors.
+- [x] **Step 3: Implement** to the algorithm and the wrapper rules. Use `std::process::Command` with `env_clear()` and then `GitConfig.env` minus `GIT_*` plus the fixed variables. Wait with `jetty_platform::PidFd::open(child.id())` and `wait_exit(timeout)`; on expiry, `send_signal(Signal::Kill)` and then `child.wait()`. Read stdout after exit (the output is small; cap the read at `MAX_GIT_OUTPUT`).
+- [x] **Step 4: Run** `cargo test -p jetty-context` three times. Name the counts each time (real processes; any flake is a bug).
+- [x] **Step 5: Commit** `feat(jetty-context): git context provider` (the commit body states: no new external dependency; runs only `git rev-parse`, under the defensive wrapper).
 
 ### Task 4: The context host thread
 
@@ -318,7 +318,7 @@ Algorithm for `resolve(cwd)`:
   - Providers run one at a time on this thread (`MAX_GIT_CHILDREN` = 1 follows from it). Never add a pool.
   - The thread waits with `select!` on the channel and a `default(timeout)` to the next due time. It never sleeps for synchronization.
 
-- [ ] **Step 1: Write the failing tests** in `host.rs`. The fake provider records each `resolve(cwd)` on a channel, answers from a `HashMap<String, ContextFact>`, can block on a gate channel, and can panic for one folder. The sink forwards to a channel. Use `recv_timeout` everywhere, never sleeps:
+- [x] **Step 1: Write the failing tests** in `host.rs`. The fake provider records each `resolve(cwd)` on a channel, answers from a `HashMap<String, ContextFact>`, can block on a gate channel, and can panic for one folder. The sink forwards to a channel. Use `recv_timeout` everywhere, never sleeps:
   - `locate_reports_the_providers_fact`.
   - `locate_for_a_probe_is_answered_once_and_not_tracked`: after a watched-file change, no second resolve for the probe.
   - `same_folder_burst_resolves_once`: the gate holds the first resolve; 30 `locate`s for 30 terminals in `/w` queue meanwhile; after the release, exactly 2 resolves in total and 31 answers.
@@ -329,10 +329,10 @@ Algorithm for `resolve(cwd)`:
   - `a_panicking_provider_does_not_kill_the_host`: the panicking folder gets `TerminalContext::default()`; a later `locate` for another folder is still answered.
   - `resolves_never_overlap`: the fake provider counts calls in flight (an `AtomicUsize` raised on entry and lowered on exit) and blocks briefly on a gate. With 10 terminals in 10 folders, the highest count seen is 1.
   - `drop_joins_the_thread`: after dropping the service, the fake provider (moved into the thread) is dropped too, observed through a channel closed in its `Drop`.
-- [ ] **Step 2: Run** `cargo test -p jetty-context host`. Expected: compile errors.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `cargo test -p jetty-context` three times. Name the counts.
-- [ ] **Step 5: Commit** `feat(jetty-context): context host thread with coalesced refreshes and file polling`.
+- [x] **Step 2: Run** `cargo test -p jetty-context host`. Expected: compile errors.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** `cargo test -p jetty-context` three times. Name the counts.
+- [x] **Step 5: Commit** `feat(jetty-context): context host thread with coalesced refreshes and file polling`.
 
 ### Task 5: Settings: window mode, auto workspace per repo, new-terminal target
 
@@ -346,14 +346,14 @@ Algorithm for `resolve(cwd)`:
   - `pub struct WorkspaceSettings { pub window_mode: WindowMode, pub auto_per_repo: bool }` (`#[serde(default, deny_unknown_fields)]`)
   - `Settings` gains `pub new_terminal: NewTerminal` and `pub workspaces: WorkspaceSettings` (appended after `shell_integration`).
 
-- [ ] **Step 1: Write the failing tests** (in `settings.rs` tests, with its `write` helper):
+- [x] **Step 1: Write the failing tests** (in `settings.rs` tests, with its `write` helper):
   - `workspace_settings_default_to_window_mode_tabs_and_no_auto`.
   - `workspace_settings_parse`: `new_terminal = "window"\n[workspaces]\nwindow_mode = "switcher"\nauto_per_repo = true\n`.
   - Extend `bad_values_rejected` with `new_terminal = "pane"`, `[workspaces]\nwindow_mode = "tabs"`, `[workspaces]\nauto = true`.
-- [ ] **Step 2: Run** `cargo test -p jetty-config`. Expected: FAIL.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `cargo test --workspace`. Name the counts.
-- [ ] **Step 5: Commit** `feat(jetty-config): window mode, auto workspace per repo and new-terminal target settings`.
+- [x] **Step 2: Run** `cargo test -p jetty-config`. Expected: FAIL.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** `cargo test --workspace`. Name the counts.
+- [x] **Step 5: Commit** `feat(jetty-config): window mode, auto workspace per repo and new-terminal target settings`.
 
 ### Task 6: Wire changes (one `PROTO_VERSION` bump)
 
@@ -390,15 +390,15 @@ Algorithm for `resolve(cwd)`:
 - Caps (`caps.rs`, enforced in `validate_client_msg` (`:137`) and `validate_server_msg` (`:186`)): workspace and repo names and branch names ≤ `MAX_TITLE` chars (256); repo ids and worktree paths ≤ `MAX_ARG` bytes (4096); `Workspaces` ≤ new `MAX_WORKSPACES = 1024` entries; `WorkspaceView.terminals` ≤ `MAX_LAYOUT_NODES` (2048); `SwitchWorkspace.launch` validated like `Launch`'s spec (reuse the existing spec check).
 - `PROTO_VERSION` = main + 1, with one doc line: "- N: workspace list, switching, renaming and moves; per-terminal git context; client prefs; repo offers."
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `golden.rs`: rename `proto_version_is_5` to `proto_version_is_N`. Pin `SetPrefs(ClientPrefs { window_mode: Switcher, auto_workspace_per_repo: true })`, `SwitchWorkspace { to: AttachTo::Workspace(7), launch: None }`, `MoveTerminalToWorkspace { term: 5, to: WorkspaceTarget::Repo }`, `ServerMsg::Workspaces(vec![<id 7, "jetty", shown, repo Some("/r/.git"), 2 tabs>])`, `RepoOffer { term: 5, repo: "/r/.git", repo_name: "r" }`, and a `Workspace` view with one `TerminalView { id: 9, context: Some(<branch Named("main")>) }`. Write the expected hex after reading postcard's output once, then check by hand: the first byte after the frame length is the variant index (expected 30 `0x1e`, 31 `0x1f`, 34 `0x22`; `ServerMsg` 11 `0x0b`, 12 `0x0c`, re-derived per Global Constraints), and postcard writes `Option` as `00`/`01`, strings as a varint length plus bytes, and enums as a varint index.
   - `caps.rs` tests: `workspace_caps_enforced` (a 257-char `RenameWorkspace` name rejected, 256 accepted; 1025 summaries rejected; a 4097-byte repo id in `ContextView` rejected); `switch_workspace_launch_is_validated` (an over-cap `launch` rejected).
   - `messages.rs` tests: round-trip every new variant and type.
   - `external_construction.rs`: build each new struct through `Default` and field assignment (proves `#[non_exhaustive]` usability from another crate).
-- [ ] **Step 2: Run** `cargo test -p jetty-protocol`. Expected: FAIL.
-- [ ] **Step 3: Implement.** The server's `command` match already routes unknown variants to `terminal_command`, which ignores them, and the UI's `handle` has a `_ => {}` arm (`app/session.rs:143`), so the tree builds without behaviour.
-- [ ] **Step 4: Run** `cargo test --workspace`. Name the counts.
-- [ ] **Step 5: Commit** `feat(jetty-protocol): workspace list, moves and per-terminal context (proto N)`.
+- [x] **Step 2: Run** `cargo test -p jetty-protocol`. Expected: FAIL.
+- [x] **Step 3: Implement.** The server's `command` match already routes unknown variants to `terminal_command`, which ignores them, and the UI's `handle` has a `_ => {}` arm (`app/session.rs:143`), so the tree builds without behaviour.
+- [x] **Step 4: Run** `cargo test --workspace`. Name the counts.
+- [x] **Step 5: Commit** `feat(jetty-protocol): workspace list, moves and per-terminal context (proto N)`.
 
 ### Task 7: Context in the server
 
@@ -416,7 +416,7 @@ Algorithm for `resolve(cwd)`:
   - `view.rs`: `pub(crate) fn context_view(ctx: &TerminalContext) -> Option<ContextView>`. `workspace_view` fills `terminals` with one `TerminalView` per `wk.terminals()` (tabs in order, then the scratch terminal) and `repo` from `wk.repo`.
   - `FakeContext` (tests): `FakeContext::new(map: HashMap<String, TerminalContext>) -> (FakeContext, FakeLog)`. Its service answers `locate` at once through the sink, from the map (missing → default). It records every `locate`/`refresh`/`forget` in `FakeLog` (an `Arc<Mutex<Vec<…>>>` with `wait_for(pred, timeout)`). An option `answer_probes: bool` (default `true`) is for Task 9.
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
   - `view.rs` unit `view_lists_every_terminal_with_its_context`: two tabs, a scratch terminal, one terminal with a git context: `terminals.len() == 3` in that order; only the one has `Some(ContextView { branch: Named("main"), .. })`; `repo == None`.
   - `tests/context.rs` (with `TestServer::start_with_config(|c| c.context = Box::new(fake))` and the `common::attach` helpers):
     - `context_reaches_the_workspace_view`: a `Launch` with `LaunchCwd::Path(<temp dir>)` mapped in the fake; a `Workspace` view arrives whose `terminals` hold that context.
@@ -424,10 +424,10 @@ Algorithm for `resolve(cwd)`:
     - `proc_observed_cd_is_located`: `cd <mapped dir>` in `/bin/sh` (no OSC 7) is located within 2 s (the 500 ms observation).
     - `prompt_requests_a_refresh`: `printf '\033]133;A\007'` logs a `refresh(t)` (unauthenticated marks still produce `Prompt`, `command.rs`).
     - `closing_a_terminal_forgets_its_context` and `an_exited_terminal_is_forgotten`.
-- [ ] **Step 2: Run** `cargo test -p jetty-server --test context` and `cargo test -p jetty-server view::`. Expected: compile errors.
-- [ ] **Step 3: Implement.** Do not change `tab_title`.
-- [ ] **Step 4: Run** `cargo test --workspace`. Name the counts. (Nothing new runs per PTY read: context calls happen only on a folder change, a prompt or a context answer. Throughput is not measured in this plan.)
-- [ ] **Step 5: Commit** `feat(jetty-server): terminal context from the context host, in workspace views`.
+- [x] **Step 2: Run** `cargo test -p jetty-server --test context` and `cargo test -p jetty-server view::`. Expected: compile errors.
+- [x] **Step 3: Implement.** Do not change `tab_title`.
+- [x] **Step 4: Run** `cargo test --workspace`. Name the counts. (Nothing new runs per PTY read: context calls happen only on a folder change, a prompt or a context answer. Throughput is not measured in this plan.)
+- [x] **Step 5: Commit** `feat(jetty-server): terminal context from the context host, in workspace views`.
 
 ### Task 8: Workspaces in the router
 
@@ -446,7 +446,7 @@ Algorithm for `resolve(cwd)`:
   - `fn deliver(&mut self, w: WindowId, dest: WorkspaceId, follow: bool)`, per D6. `dest` shown in `w`: nothing. Shown in another window: `send(w, Notice { text: format!("Moved to {name}, open in another window.") })`. Detached: with `w`'s prefs in `Window` mode, `send(w, OpenWindow { workspace: dest })`; in `Switcher` mode with `follow`, `switch_workspace(w, AttachTo::Workspace(dest), None)`; otherwise nothing.
   - Helper `fn dest_of(t: WorkspaceTarget) -> WorkspaceDest` (wire to core).
 
-- [ ] **Step 1: Write the failing tests** in `tests/workspaces.rs`. State: two clients through `common::attach`; a detached workspace made by attaching a second client and closing it. `SetPrefs` is sent explicitly where a mode matters.
+- [x] **Step 1: Write the failing tests** in `tests/workspaces.rs`. State: two clients through `common::attach`; a detached workspace made by attaching a second client and closing it. `SetPrefs` is sent explicitly where a mode matters.
   - `workspace_list_reaches_every_client`: both clients get `Workspaces` with two entries, both `shown`.
   - `rename_workspace_updates_view_and_list`: the view's `name` and the list entry both change.
   - `switch_to_a_detached_workspace`: client A's next view has the detached workspace's id; the list shows A's old one with `shown == false`.
@@ -459,10 +459,10 @@ Algorithm for `resolve(cwd)`:
   - `move_pane_out_of_a_split`: the moved terminal keeps running (its next screen update arrives in the destination window after a switch).
   - `move_tab_of_another_window_is_ignored`: A naming B's tab or terminal changes nothing.
   - `client.rs` unit `workspaces_list_is_coalesced`: two `Outbox::workspaces` calls before the session reads produce one `ServerMsg::Workspaces`, the newer.
-- [ ] **Step 2: Run** `cargo test -p jetty-server --test workspaces` and `cargo test -p jetty-server --lib workspaces_list`. Expected: FAIL.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `cargo test --workspace`. Name the counts.
-- [ ] **Step 5: Commit** `feat(jetty-server): workspace list, switching, renaming and moves`.
+- [x] **Step 2: Run** `cargo test -p jetty-server --test workspaces` and `cargo test -p jetty-server --lib workspaces_list`. Expected: FAIL.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** `cargo test --workspace`. Name the counts.
+- [x] **Step 5: Commit** `feat(jetty-server): workspace list, switching, renaming and moves`.
 
 ### Task 9: Auto workspace per repo: adoption, offers, placement
 
@@ -481,7 +481,7 @@ Algorithm for `resolve(cwd)`:
   - In `on_context`: a `Probe(id)` answer places its pending tab. A `Terminal(t)` change with `offer: Some(g)` sends `RepoOffer { term, repo, repo_name }` to the client holding `t` if that client's prefs have auto on. A `first` change calls `maybe_adopt` for the holding workspace.
   - `fn maybe_adopt(&mut self, ws: WorkspaceId)`: if the window showing `ws` has auto on, applies `model.adopt_repo(ws)`. `set_prefs` calls it for the client's workspace when auto turns on (the prefs may arrive after the first context).
 
-- [ ] **Step 1: Write the failing tests** in `tests/auto_workspace.rs`, with `FakeContext` mapping temp dirs A and B to repos `a` and `b`, and `SetPrefs { auto: true, mode }` sent first:
+- [x] **Step 1: Write the failing tests** in `tests/auto_workspace.rs`, with `FakeContext` mapping temp dirs A and B to repos `a` and `b`, and `SetPrefs { auto: true, mode }` sent first:
   - `first_window_adopts_its_repo`: attach with a launch in A; the view's `name == "a"` and `repo == Some(<a id>)`. Also with `SetPrefs` sent after the first context arrives.
   - `new_tab_in_the_same_repo_stays`.
   - `new_tab_in_another_repo_goes_to_that_repos_workspace`: `Switcher` mode, a `Launch` in B: the window's next view is a workspace named `b` holding the new tab; the list shows `a` detached.
@@ -493,10 +493,10 @@ Algorithm for `resolve(cwd)`:
   - `cd_into_another_repo_sends_one_offer`: the window starts in A, so its workspace adopts `a`. OSC 7 to B gives exactly one `RepoOffer { repo_name: "b" }`. A branch change in B (the fake's map changes, then `printf '\033]133;A\007'` for a refresh) gives none. OSC 7 back to A gives none, because the workspace is `a`'s. Then OSC 7 to B again gives a second offer (the repo changed again).
   - `move_to_repo_workspace_follows_in_switcher_mode`: `MoveTerminalToWorkspace { to: Repo }` for a split pane in B: the window switches to `b`, and the pane is a tab there.
   - `auto_off_never_places_or_offers`: prefs default (auto off): a `Launch` in B stays, a cd into B sends no `RepoOffer`, no adoption.
-- [ ] **Step 2: Run** `cargo test -p jetty-server --test auto_workspace`. Expected: FAIL.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `cargo test --workspace`. Name the counts.
-- [ ] **Step 5: Commit** `feat(jetty-server): auto workspace per repo with placement, adoption and move offers`.
+- [x] **Step 2: Run** `cargo test -p jetty-server --test auto_workspace`. Expected: FAIL.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** `cargo test --workspace`. Name the counts.
+- [x] **Step 5: Commit** `feat(jetty-server): auto workspace per repo with placement, adoption and move offers`.
 
 ### Task 10: Tab branch label and per-repo tint
 
@@ -518,7 +518,7 @@ Algorithm for `resolve(cwd)`:
   ```
 - Drawing: the tint stripe is 3 px wide at the tab's left edge, full height. The fill is the existing fill blended 0.12 toward the tint. The branch label follows the title after a gap of `PAD / 2`, in `visuals.weak_text_color()`, and counts in the width given to `tab_rows`. A tab without context draws exactly as today.
 
-- [ ] **Step 1: Write the failing tests** in `context.rs`:
+- [x] **Step 1: Write the failing tests** in `context.rs`:
   - `fnv1a_matches_reference_vectors`: `fnv1a32("") == 0x811c9dc5`, `fnv1a32("a") == 0xe40c292c`, `fnv1a32("foobar") == 0xbf9cf968`.
   - `tint_slot_is_stable_and_in_slots`: `tint_slot("a") == 5` (0xe40c292c mod 12 = 4; `TINT_SLOTS[4]` = 5); 100 random-looking ids all land in `TINT_SLOTS`.
   - `branch_labels`: `Named("main")` → `"main"`; a 30-char name → 24 chars plus `…`; `Detached("1a2b3c4d5")` → `"@1a2b3c4"`; `Unknown` → `None`.
@@ -526,10 +526,10 @@ Algorithm for `resolve(cwd)`:
   - `same_repo_tabs_share_a_tint_across_worktrees`: two tabs in two worktrees of one repo (same `repo`, different `worktree`) get equal tints.
   - `no_context_no_deco`.
   - Keep `tabs.rs`'s existing tests passing (`tab_rows` is unchanged).
-- [ ] **Step 2: Run** `cargo test -p jetty-ui context::`. Expected: compile errors.
-- [ ] **Step 3: Implement.** No allocation per frame: `tab_decos` runs in `set_workspace` and on a colour reload only.
-- [ ] **Step 4: Run** `cargo test --workspace`. Name the counts.
-- [ ] **Step 5: Commit** `feat(jetty-ui): branch label and per-repo tint on tabs`.
+- [x] **Step 2: Run** `cargo test -p jetty-ui context::`. Expected: compile errors.
+- [x] **Step 3: Implement.** No allocation per frame: `tab_decos` runs in `set_workspace` and on a colour reload only.
+- [x] **Step 4: Run** `cargo test --workspace`. Name the counts.
+- [x] **Step 5: Commit** `feat(jetty-ui): branch label and per-repo tint on tabs`.
 
 ### Task 11: Workspaces in the client: prefs, Workspace menu, switcher, rename, moves, palette
 
@@ -559,7 +559,7 @@ Algorithm for `resolve(cwd)`:
   - `WorkspaceSource` entries: "Switch to Workspace: *name*" → `OpenWorkspace(id)` for each workspace except the current one, and "Move Tab to Workspace: *name*" → `MoveTabToWorkspace(active, Existing(id))`. "New Workspace" and "Rename Workspace" come from `ActionSource` through the new actions.
   - App side (`app/workspaces.rs`): `fn sync_prefs(&mut self)` sends `SetPrefs(prefs_of(&self.settings))` once the connection is `Ready` and again whenever it differs from `sent_prefs` (covers reload and reconnect). `fn set_workspaces(&mut self, list)` recomputes `switcher`, which is also recomputed in `set_workspace` when the workspace id changes. `fn run_workspace_command(&mut self, c: Command)` carries out the outcomes: `OpenWindow` via `queue_window` (`app/windows.rs:105`), `NewWindow` via `Command::NewWindow`'s path, notices via `show_notice`. A move of the only tab uses `move_tab_outcome` (`app/commands.rs:895`) and shows `ONLY_ONE_TAB` (`:881`). A pane that is its workspace's only terminal shows the same notice. Moves send `MoveTabToWorkspace` or `MoveTerminalToWorkspace` with `WorkspaceTarget::{Existing, New}`.
 
-- [ ] **Step 1: Write the failing tests** in `workspaces.rs` (pure) and `keys.rs`/`palette.rs`:
+- [x] **Step 1: Write the failing tests** in `workspaces.rs` (pure) and `keys.rs`/`palette.rs`:
   - `switcher_marks_here_and_elsewhere`.
   - `open_in_switcher_mode_sends_switch`, `open_current_does_nothing`, `open_in_window_mode_opens_a_window_for_detached`, `open_in_window_mode_names_another_window`.
   - `new_workspace_by_mode`.
@@ -568,10 +568,10 @@ Algorithm for `resolve(cwd)`:
   - `workspace_palette_entries`: the current workspace is not offered; labels are exact.
   - The existing `action_labels_cover_every_action` and `action_entries_list_every_action_with_its_shortcut` pass with the new actions; `keys.rs`: the new actions parse by name and have no default chord.
   - The `ClientApp` glue (menu drawing, the switcher widget, the dialog) has no unit test, like the rest of the app glue (#39). Record that in the ledger.
-- [ ] **Step 2: Run** `cargo test -p jetty-ui workspaces:: palette::` and `cargo test -p jetty-config keys`. Expected: FAIL.
-- [ ] **Step 3: Implement.** Menu items go through `menus.rs`'s `item`/`menu_button` (Global Constraints, menus). In `Switcher` mode the switcher sits left of the tab rows, and wrapped rows stay to its right.
-- [ ] **Step 4: Run** `cargo test --workspace`. Name the counts.
-- [ ] **Step 5: Commit** `feat(jetty-ui): Workspace menu, switcher, renaming and moving tabs and panes between workspaces`.
+- [x] **Step 2: Run** `cargo test -p jetty-ui workspaces:: palette::` and `cargo test -p jetty-config keys`. Expected: FAIL.
+- [x] **Step 3: Implement.** Menu items go through `menus.rs`'s `item`/`menu_button` (Global Constraints, menus). In `Switcher` mode the switcher sits left of the tab rows, and wrapped rows stay to its right.
+- [x] **Step 4: Run** `cargo test --workspace`. Name the counts.
+- [x] **Step 5: Commit** `feat(jetty-ui): Workspace menu, switcher, renaming and moving tabs and panes between workspaces`.
 
 ### Task 12: The "Move to *repo* workspace" toast
 
@@ -597,16 +597,16 @@ Algorithm for `resolve(cwd)`:
   ```
 - The button sends `MoveTerminalToWorkspace { term, to: WorkspaceTarget::Repo }` and dismisses. The app repaints after `remaining` (no continuous repaint).
 
-- [ ] **Step 1: Write the failing tests** in `toast.rs`:
+- [x] **Step 1: Write the failing tests** in `toast.rs`:
   - `offer_shows_until_toast_time` (visible at +7.9 s, gone at +8 s).
   - `newer_offer_replaces_older`.
   - `offer_ignored_when_auto_is_off`.
   - `gone_terminal_clears_toast`.
   - `toast_copy`: `toast_text("jetty") == ("This terminal is now in jetty", "Move to jetty workspace")`.
-- [ ] **Step 2: Run** `cargo test -p jetty-ui toast::`. Expected: compile errors.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `cargo test --workspace`. Name the counts.
-- [ ] **Step 5: Commit** `feat(jetty-ui): offer to move a terminal to its new repo's workspace`.
+- [x] **Step 2: Run** `cargo test -p jetty-ui toast::`. Expected: compile errors.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** `cargo test --workspace`. Name the counts.
+- [x] **Step 5: Commit** `feat(jetty-ui): offer to move a terminal to its new repo's workspace`.
 
 ### Task 13: New terminals as windows (`new_terminal = "window"`)
 
@@ -617,14 +617,14 @@ Algorithm for `resolve(cwd)`:
 - Consumes: Task 5's `NewTerminal`.
 - Produces: with `new_terminal = "window"`, `Command::NewTab` and `Command::NewTabWith(i)` queue a window launch `WindowTarget::NewWorkspace { cwd_from: <focused>, profile: Some(<profile name>) }`. The new process's first tab uses that profile (an unknown name falls back to the default profile, logged at `warn`).
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `apps/client`: `parses_profile` (`--new-workspace --profile "Claude Code here"` gives `Some`; `--profile x` without `--new-workspace` is an error); `window_command_passes_the_profile`.
   - `app/windows.rs`: `new_window_carries_the_profile` (extends `new_window_queues_a_launch_on_a_new_workspace`).
   - `app.rs` or `profiles.rs`: `first_profile_selects_the_launch` (a named profile's `LaunchSpec`; an unknown name gives the default's).
-- [ ] **Step 2: Run** `cargo test -p jetty-client-app -p jetty-ui` (`jetty-client-app` is `apps/client`'s package at fccc12f). Expected: FAIL.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `cargo test --workspace`. Name the counts.
-- [ ] **Step 5: Commit** `feat(jetty-ui): open new terminals as windows when new_terminal is window`.
+- [x] **Step 2: Run** `cargo test -p jetty-client-app -p jetty-ui` (`jetty-client-app` is `apps/client`'s package at fccc12f). Expected: FAIL.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** `cargo test --workspace`. Name the counts.
+- [x] **Step 5: Commit** `feat(jetty-ui): open new terminals as windows when new_terminal is window`.
 
 ### Task 14: Closing: rebase, gates, ADR, docs, issues
 
@@ -632,17 +632,153 @@ Algorithm for `resolve(cwd)`:
 - Create: `docs/adr/NNNN-git-context-and-workspaces.md` (next free number at landing), `docs/user/workspaces.md`
 - Modify: this plan (Results, Rulings ledger); `docs/engineering/standards.md` only if a rule changed
 
-- [ ] **Step 1: Rebase first** (specs-and-plans rule: before the closing task). Look for every other plan that touched the ⚠ files in the table above, and re-read both sides. Merge `TerminalView` and `WorkspaceView.terminals` with the agent plan if it landed (Global Constraints). Re-derive `PROTO_VERSION` and the variant numbers, then regenerate the golden bytes. Rebuild and run `scripts/check.sh`. Name the counts.
+- [x] **Step 1: Rebase first** (specs-and-plans rule: before the closing task). Look for every other plan that touched the ⚠ files in the table above, and re-read both sides. Merge `TerminalView` and `WorkspaceView.terminals` with the agent plan if it landed (Global Constraints). Re-derive `PROTO_VERSION` and the variant numbers, then regenerate the golden bytes. Rebuild and run `scripts/check.sh`. Name the counts.
 - [ ] **Step 2: Gate.** `scripts/check.sh` on the rebased tree is the only gate (Global Constraints). Name the counts in Results.
-- [ ] **Step 3: Write the ADR:** D1 (git CLI discovery plus a direct `HEAD` read, the defensive wrapper's rules, the evidence and alternatives), D2 (the context host thread), D3 (refresh triggers), D5 (swap), D6 (delivery table), D7 (placement waits), and the client prefs on the wire. For each alternative, write the evidence that would make it right instead.
-- [ ] **Step 4: Write `docs/user/workspaces.md`:** the three settings with exact TOML, what auto workspace per repo does and when the toast appears, the two window modes, how repos and worktrees are recognised, and that `git` must be installed.
+- [x] **Step 3: Write the ADR:** D1 (git CLI discovery plus a direct `HEAD` read, the defensive wrapper's rules, the evidence and alternatives), D2 (the context host thread), D3 (refresh triggers), D5 (swap), D6 (delivery table), D7 (placement waits), and the client prefs on the wire. For each alternative, write the evidence that would make it right instead.
+- [x] **Step 4: Write `docs/user/workspaces.md`:** the three settings with exact TOML, what auto workspace per repo does and when the toast appears, the two window modes, how repos and worktrees are recognised, and that `git` must be installed.
 - [ ] **Step 5: Draft issues (the owner files them).** For the performance wave (label `perf`): (a) measure the context thread's cost with 30 terminals: discoveries at server start and restore (estimated 30–60 ms in all, from about 0.94 ms per `git rev-parse`), prompt refreshes, and the 2 s file poll's effect on the idle-CPU gate; (b) re-run the drainbench and the latency gate on this plan's tree (router and UI changed; nothing new per PTY read by design); (c) check that tab decorations add no per-frame allocation (with #38). Feature follow-ups: a per-repo colour setting (D4); menu toggles for the three settings; context for detached workspaces' terminals that report no OSC 7 (they aren't observed while detached); a negative-result cache if git spawns in non-repo folders ever show in profiles; inotify instead of polling if the 2 s lag annoys (D3). Comment on #14 and #48 with what shipped (sha after landing).
 - [ ] **Step 6: Commit** `docs: git context and workspaces ADR and user guide`. Land with `scripts/land.sh` and report the `land: LANDED <sha>` line.
 
-## Results
+## Results (as of 2026-12-07)
 
-Not started.
+Branch `plan/v1-git-context`, based on `main` a7174c9. 24 code commits (a7174c9..3839672) plus this docs commit; on a
+branch, not landed. **No rebase was needed:** `git merge-base main HEAD` and `git log main -1` were both a7174c9 when
+Task 14 started. The agent plan had not landed, so this plan created `TerminalView { id, context }`, and
+`PROTO_VERSION` 6 with `ClientMsg` 30–34 and `ServerMsg` 11–12 stand. ADR: `docs/adr/0018-git-context-and-workspaces.md`
+(0018 is the next free number on `main`; the unlanded `plan/rio-vt-adr` also uses 0018, so whichever lands second
+renumbers). User guide: `docs/user/workspaces.md`. `docs/engineering/standards.md` is unchanged: no rule changed
+(§1.2 already names `context/`, §1.4 already puts context off the hot path).
+
+**What shipped, by task** (commit ranges from the execution ledger):
+
+| Task | Commits | What |
+|---|---|---|
+| 1 | a7174c9..343c292 | Core context types (`RepoId`, `Branch`, `GitContext`, `TerminalContext`, `ContextChange`), the four context ports, `TerminalInfo.context`, `set_cwd -> bool`, `set_context` with the offer rule. |
+| 2 | 343c292..c7eeb09 | Free-form workspace operations: rename, adopt, repo workspaces, move terminal or tab, switch (detach or D5 swap), switch to new. |
+| 3 | c7eeb09..7cbe3ec | `jetty-context` crate, `GitProvider` under the defensive wrapper, `lower_thread_priority`; fix round: a linked worktree's own reftable stack is watched (F3-1), `MAX_GIT_CHILDREN`, the hung-git test flake. |
+| 4 | 7cbe3ec..f72f8e6 | The `jetty-context` host thread: per-drain dedup, coalesced refreshes, 2 s watch poll, `catch_unwind`, nice 10. |
+| 5 | f72f8e6..2edb526 | Settings `new_terminal`, `[workspaces] window_mode`, `auto_per_repo`. |
+| 6 | 2edb526..37dec38 | Wire: `PROTO_VERSION` 6, five `ClientMsg` and two `ServerMsg` variants, `TerminalView`, caps; fix round: every new cap shown failing. |
+| 7 | 37dec38..4e3d325 | Context in the server: `ServerConfig.context`, `NoContext`, locate on spawn and folder change, refresh on prompt, forget on kill and exit, context in workspace views. |
+| 8 | 4e3d325..e59314e | Workspace list, switching, renaming and moves in the router; D6 delivery. |
+| 9 | e59314e..3b2f97d | Auto workspace per repo: placement with the 250 ms wait, adoption, repo offers; fix round: adoption on auto off→on only, first-context adoption test, a fallback placement never pulls the window back. |
+| 10 | 3b2f97d..af2c55f | Branch label and per-repo tint on tabs; fix round: mutation evidence for every test. |
+| 11 | af2c55f..f1fdd97 | Workspace menu, switcher, rename dialog, tab and pane moves, palette entries, prefs sync; fix round: one shared rename dialog, unchanged names are not renames, switch entries enabled per the brief, switcher name fallback. |
+| 12 | f1fdd97..ce25db0 | The "Move to *repo* workspace" toast. |
+| 13 | ce25db0..b67ce54 | `new_terminal = "window"`: New Tab opens a window running the profile; fix round: one delegating arm, a tested pure `new_terminal_target`. |
+| Final review fixes | b67ce54..3839672 | Git-derived names cut to the wire caps (`MAX_WORKSPACE_NAME`); Ruling R7; protocol doc corrections and an exhaustive branch check; toast repaint on dismiss and its copy built once per offer. |
+| 14 | this commit | ADR 0018, `docs/user/workspaces.md`, these Results and the Rulings ledger. |
+
+**Gate.** `bash scripts/check.sh` on this commit's tree (code identical to 3839672): `cargo fmt --check` ok,
+`cargo clippy --workspace --all-targets -- -D warnings` ok, `cargo test --workspace` Passed: 885, Failed: 0, Ignored: 6
+(sum of 50 "test result" lines), then `cargo deny check`: "advisories FAILED, bans ok, licenses ok, sources ok", exit 1.
+
+**Blocker for landing: `cargo deny` advisories.** RUSTSEC-2026-0649 and RUSTSEC-2026-0650 on serde_json 1.0.154 (a
+dependency of `jetty-persist` and of criterion); both say upgrade to 1.0.157 or later. They reproduce on `main` a7174c9
+and are not this plan's change, but `scripts/land.sh` runs the gate, so the branch cannot land until the owner bumps
+serde_json in a separate change (an unlanded branch `plan/deps-serde-json` bumps it to 1.0.157) or adds an exception.
+After that lands, this branch rebases onto it and re-runs `scripts/check.sh`.
+
+**NOT MEASURED.**
+- No GUI run: the switcher's layout beside wrapped tab rows, the tint and label drawing, the toast's placement over a
+  modal, and the rename dialog are unseen. The app glue has no unit tests (#39).
+- No performance measurement (owner decision, features first): no drainbench, latency gate, idle-CPU or memory run;
+  the context thread's cost with 30 terminals is an estimate (draft issues below).
+- `cargo test -p jetty-server` passed three times in a row in the final fix wave (Passed: 145, Failed: 0 each);
+  `jetty-platform socket::tests::stale_socket_is_replaced` (#40) failed once during Task 10's gate and passed on rerun.
+
+**For the owner.** b8be4a6 was committed before its gate passed (a clippy single-arm match), fixed by b67ce54; squash
+them before landing if you want every commit to pass the gate (history rewrites are yours). After landing, comment on
+#14 and #48 with what shipped and the landed sha.
+
+**Draft issues (the owner files them; label in brackets).**
+- [perf] **Measure the context thread's cost with 30 terminals:** discoveries at server start and restore (estimated
+  30–60 ms in all, from about 0.94 ms per `git rev-parse`), prompt refreshes, and the 2 s watch poll's effect on the
+  idle-CPU gate.
+- [perf] **Re-run the drainbench and the latency gate on this plan's tree** (router and UI changed; nothing new per PTY
+  read by design). Links #3 and #51.
+- [perf] **Per-frame allocation in the tab bar and switcher (with #38):** check tab decorations add none; the switcher's
+  `selected_text` allocates a `String` per frame; the branch label's `text_width` and `painter.text` run per decorated
+  tab per frame; cache label widths with the decorations.
+- [perf] **Redundant context work per new terminal:** `set_cwd` counts `Observed(p)` → `Reported(p)` of the same path
+  as a change (two locates per new integrated terminal; the host drops the duplicate answer); `observe_cwds` →
+  `locate_terminal` → `known_cwd` reads `/proc` a second time; the locate after a spawn reads `/proc` though
+  `SpawnTerminal` carries the folder. Pass the folder in hand and compare paths in `set_cwd`.
+- [perf] **Negative-result cache for folders outside any repo,** if git spawns there ever show in profiles (every
+  lookup there spawns `git` today).
+- [feature] **Per-repo colour setting** (D4: today two repos share a tint with probability 1/12).
+- [feature] **Menu toggles for `new_terminal`, `window_mode` and `auto_per_repo`** (file-only today).
+- [feature] **Context for detached workspaces' terminals that report no OSC 7:** the `/proc` observation runs only for
+  shown terminals, so their context goes stale while detached.
+- [feature] **inotify instead of the 2 s watch poll** (D3), if the lag after an external branch switch annoys.
+- [bug] **The scratch terminal blocks adoption and offers:** `adopt_repo` counts the scratch terminal
+  (`Workspace::terminals()` includes it) but `alone_in` does not, so a lone terminal whose window has started its
+  scratch, entering a repo with no workspace, gets neither adoption nor an offer.
+- [bug] **The discovery cache misses a new repo inside a known one:** after `git init` or a submodule checkout in a
+  subfolder already looked up, the subfolder keeps the outer repo until the 256-entry cache clears.
+- [bug] **`watch` may name the wrong `HEAD`:** `git_dirs` is keyed by `(RepoId, worktree)`, so a bare repo's or the
+  main `.git`'s git dir and a linked worktree's git dir can both be `(repo, None)`.
+- [bug] **Context host timing edges:** the trailing refresh's due time comes from the drain time, so after a slow drain
+  it can run less than `refresh_min` after its coalesced resolve (fix: `due = max(due, started + refresh_min)`, with a
+  gated test); `HostConfig::new(Duration::MAX, …)` overflows `Instant + Duration`; `push` vs `push_once` with
+  `refresh_min` 0.
+- [bug] **`ContextHost::drop` joins while a drain's jobs run:** up to three 2 s timeouts per job, and a `stat` on a hung
+  NFS mount blocks. Check a stop flag between jobs or bound the join.
+- [bug] **A new tab can be placed by a stale context:** `known_context` can be stale against the `/proc` folder, so a
+  new tab goes to the old repo's workspace.
+- [bug] **Toast edges:** drawn at `Order::Foreground`, it may overlap an open modal; it stays if auto is turned off
+  while it shows.
+- [bug] **Notice copy for auto placement:** `deliver`'s "Moved to *name*, open in another window." is also sent for a
+  new tab that auto placement created in a workspace another window shows; nothing was moved.
+- [chore] **Context host tests:** the panic test swaps the process-global panic hook without a restore guard; move
+  `host.rs`'s tests (about 870 lines in all) to `host/tests.rs`; add tests for a same-drain locate plus refresh (one
+  trailing resolve) and a trailing refresh surviving a poll resolve; document the baseline-mtime race for a newly
+  watched file.
+- [chore] **Router test gaps:** `closing_a_terminal_forgets_its_context` can't tell the `KillTerminal` forget from the
+  `TermExited` forget; no tests for moving the only tab, moving to an `Existing` workspace that closed, or window mode
+  with an existing detached destination (`OpenWindow`); `next_wake`'s placement term is untested (the busy poll masks
+  it).
+- [chore] **Split `router/workspaces.rs`** (about 436 lines): placement into `router/placement.rs`.
+- [chore] **Split `Router::command` and `ClientApp::run`** (both under `#[expect(clippy::too_many_lines)]`, rulings R5
+  and R6); fold in the `ClientApp::new` tuple-let and the side-effecting `if self.new_terminal(&cmd)` match guard.
+- [chore] **`wire_name` in `jetty-server` `view.rs` duplicates `jetty-core`'s `cut_chars`.**
+- [docs] **Spec §7.7 against Ruling R7:** the spec says any `cd` into a different repo shows the toast; under R7 a lone
+  terminal adopts or gets nothing. Update the spec if the owner confirms R7.
+- Not a new issue: the `stale_socket_is_replaced` flake is #40 (add this branch's occurrence there). The serde_json
+  advisories are the landing blocker above (`plan/deps-serde-json`), not a new issue unless that branch stalls.
 
 ## Rulings ledger
 
-Deviations from this plan, each with the reason and the cost if wrong. Empty until execution starts.
+Deviations from this plan, each with the reason and the cost if wrong.
+
+| # | Ruling | Why | Cost if wrong |
+|---|---|---|---|
+| R1 | Line-number drift at a7174c9 (+1 in core, about +10 in the router) is not a pre-flight mismatch. | Every symbol and signature matched. | None. |
+| R2 | Task 9's `expire_placements` call is in `Router::run` in `router.rs`; `next_wake` stays in `router/windows.rs`. | The plan put `run` in `router/windows.rs`; it is in `router.rs`. | A one-line move. |
+| R3 | `jetty-context` takes `tracing-subscriber` (a workspace dependency, already in the lockfile) as a dev-dependency to check the one `info` line for a missing `git`. | The plan allowed it if no new crate entered the lockfile. | Drop the dev-dependency and record the check as unchecked. |
+| R4 | The Workspace menu sits between View and Window. | The polish plan's noun order has not landed; Task 11's fallback. | Reorder one line. |
+| Task 2 | `adopt_repo` keeps the brief's literal "exactly one terminal", which counts the scratch terminal. | The brief's wording. | A window that opened its scratch before its first context never adopts (draft issue; R7 made it also miss the offer). |
+| F3-1 | `watch` also lists `<git_dir>/reftable/tables.list`, not only `<common_dir>/reftable/tables.list`. | A linked reftable worktree keeps its `HEAD` in its own git dir's stack, so the plan's list missed its branch switches; spec §7.7 wants the worktree's branch right. | One extra `stat` per poll. |
+| F3-2 | `MAX_GIT_CHILDREN` (1) is a named constant though the plan's exact-constants list omitted it. | A gap in the plan's list; the wrapper rules name it. | None. |
+| F3-3 | `hung_git_is_killed_and_reaped` waits for the fake's pid file instead of assuming 300 ms is enough. | The plan says any flake in the real-process tests is a bug. | None. |
+| Task 6 | A fix round showed every new cap and round-trip check failing by mutation. | Core rule: show every new check failing once. | None. |
+| R5 | `Router::command` carries `#[expect(clippy::too_many_lines)]` (provisional, owner to confirm). | Splitting it by noun touches router code the agent and performance plans also edit. | One attribute to remove; the split is a draft issue. |
+| Task 9 | `set_prefs` adopts only when auto turns on (the brief), not on every `SetPrefs`; a fallback placement after the window switched away never switches it back. | The brief's wording; D7's "never jumps" makes the pull-back a spec gap. | None. |
+| Task 10 | A fix round showed five of six tests failing by mutation. | Same rule as Task 6. | None. |
+| R6 | Task 11's clippy-forced restructuring: a `WorkspacesUi` field, `ShotState::new`, `tab_panel()` split from `chrome`, and `#[expect(clippy::too_many_lines)]` on `ClientApp::run` beside its one delegating arm (provisional, owner to confirm). | Same reasoning as R5. | Small refactors; joins the split-dispatchers draft issue. |
+| Task 11 | In the fix round: an unchanged name is not a rename (no `RenameWorkspace`, and no `renamed` flag that would keep the repo's name off it at adoption); "Switch to Workspace" entries for a workspace in another window stay enabled so the notice fires, as the brief lists; the switcher falls back to the view's name before the list arrives. | The brief's wording; menu and palette agree. | Small UI behaviour. |
+| R7 | No offer for a terminal alone in its workspace (one tab holding only it; the scratch terminal does not count), and adoption runs on a lone terminal's every repo change, not only its first context (awaiting owner confirmation). | The final review found the toast offering a move the server refuses in the common case; a window opened in `~` that `cd`s into a project now adopts it. This widens the smaller call "first terminal's first context" and departs from spec §7.7's "any `cd`". | A lone-terminal window is renamed after a `cd` into a repo (the user can rename it; a workspace adopts at most once); a lone terminal leaving its adopted repo for another gets neither adoption nor an offer. |
+
+**Deviations from the plan's text.**
+- Task 2: `switch_window_to_new` also emits `WorkspaceChanged` for the old workspace; `take_tab` is `pub(super)`;
+  `move_tab_to` with `New` goes through `create_workspace` (equivalent).
+- Task 4: `CONTEXT_NICE` lives in `host.rs` (`pub(crate)`).
+- Task 6: workspace names are capped in the `Workspace` and `Workspaces` messages too (beyond the brief).
+- Task 8: reference parameters (clippy); `dest_of` returns `Option` (`WorkspaceTarget` is `#[non_exhaustive]`); no
+  extra publish after `remove_client` (detach's `apply` publishes); a shared `new_workspace_cwd` helper.
+- Task 9: `Router::next` also checks `pending_tabs.is_empty()`; the always-true `known_cwd == cwd` check was dropped.
+- Task 11: `cut_name` lives in `menus.rs`; `workspace_switcher` takes a `name` parameter.
+- Task 13: `default_launch` is unchanged and `ProfileState::first_launch` serves the first window only, so restarts and
+  New Workspace don't replay a one-off profile; `WindowTarget` lost `Copy`.
+- Final review: `jetty_core::MAX_WORKSPACE_NAME` (256) caps workspace names in the model, pinned at compile time to be
+  at most `MAX_TITLE`; a repo id or worktree over `MAX_ARG` gives no context on the wire.
