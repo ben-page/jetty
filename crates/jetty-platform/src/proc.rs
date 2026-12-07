@@ -47,6 +47,36 @@ pub fn poll_readable(fd: impl AsFd, timeout: Option<Duration>) -> io::Result<boo
     }
 }
 
+/// Lowers the calling thread's scheduling priority to nice value `nice`.
+///
+/// On Linux the nice value belongs to the thread, so only the calling thread
+/// changes, and every process it spawns from then on inherits the value. A
+/// thread that already runs at `nice` or lower priority is left alone: this
+/// never raises a priority (which would need privileges). Other platforms have
+/// no implementation yet and do nothing.
+///
+/// # Errors
+/// Reading or setting the priority failed.
+#[cfg(target_os = "linux")]
+pub fn lower_thread_priority(nice: i32) -> io::Result<()> {
+    use rustix::process::{getpriority_process, setpriority_process};
+    if getpriority_process(None)? >= nice {
+        return Ok(());
+    }
+    Ok(setpriority_process(None, nice)?)
+}
+
+/// Lowers the calling thread's scheduling priority to nice value `nice`.
+///
+/// Not implemented on this platform yet: it does nothing.
+///
+/// # Errors
+/// Never.
+#[cfg(not(target_os = "linux"))]
+pub fn lower_thread_priority(_nice: i32) -> io::Result<()> {
+    Ok(())
+}
+
 /// Signals [`PidFd::send_signal`] can deliver.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Signal {
@@ -350,6 +380,21 @@ mod tests {
         let cwd = std::env::current_dir().unwrap();
         assert_eq!(proc_cwd(pid).as_deref(), cwd.to_str());
         assert_eq!(proc_cwd(i32::MAX), None);
+    }
+
+    #[test]
+    fn lower_thread_priority_affects_only_this_thread() {
+        use rustix::process::getpriority_process;
+        let main_before = getpriority_process(None).unwrap();
+        let in_thread = std::thread::spawn(|| {
+            lower_thread_priority(10).unwrap();
+            getpriority_process(None).unwrap()
+        })
+        .join()
+        .unwrap();
+        // Never raises the priority of a thread that already runs lower.
+        assert_eq!(in_thread, main_before.max(10));
+        assert_eq!(getpriority_process(None).unwrap(), main_before);
     }
 
     #[test]

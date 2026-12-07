@@ -1,0 +1,195 @@
+//! Pure parsers for what git prints and stores: the discovery call's output,
+//! a `HEAD` file, and a repo's display name.
+
+use std::path::Path;
+
+use crate::git::MAX_HEAD_BYTES;
+
+/// Where a folder sits in git: what the discovery call found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Discovery {
+    /// The folder's git dir (a linked worktree has its own), absolute.
+    pub(crate) git_dir: String,
+    /// The repo's common git dir, shared by all its worktrees, absolute.
+    pub(crate) common_dir: String,
+    /// The worktree root; `None` in a bare repo or inside a git dir.
+    pub(crate) worktree: Option<String>,
+}
+
+/// What a `HEAD` file holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum HeadRef {
+    /// A symbolic ref: the branch's short name (`refs/heads/` stripped), or any
+    /// other ref without its leading `refs/`.
+    Branch(String),
+    /// Reftable's placeholder `ref: refs/heads/.invalid`; the real `HEAD` is
+    /// in the reftable stack, so ask git.
+    Placeholder,
+    /// A detached `HEAD`: the full object id (40 or 64 hex digits).
+    Detached(String),
+    /// Anything else, or too long.
+    Unknown,
+}
+
+/// The discovery call's output: the git dir, the common dir, `true|false`
+/// bare, `true|false` inside a work tree, then the toplevel when inside a
+/// work tree. Lines after those are ignored. `None` if a line is missing, a
+/// flag is not `true` or `false`, or a path is not absolute.
+pub(crate) fn parse_rev_parse(stdout: &str) -> Option<Discovery> {
+    let mut lines = stdout.lines();
+    let git_dir = absolute(lines.next()?)?;
+    let common_dir = absolute(lines.next()?)?;
+    let bare = flag(lines.next()?)?;
+    let inside = flag(lines.next()?)?;
+    let worktree = if inside {
+        Some(absolute(lines.next()?)?)
+    } else {
+        None
+    };
+    Some(Discovery {
+        git_dir,
+        common_dir,
+        worktree: if bare { None } else { worktree },
+    })
+}
+
+fn absolute(line: &str) -> Option<String> {
+    Path::new(line).is_absolute().then(|| line.to_owned())
+}
+
+fn flag(line: &str) -> Option<bool> {
+    match line {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+/// The ref a `HEAD` file holds. More than [`MAX_HEAD_BYTES`] bytes, or
+/// anything that is not one `ref: <name>` or object-id line, is
+/// [`HeadRef::Unknown`].
+pub(crate) fn parse_head(bytes: &[u8]) -> HeadRef {
+    if bytes.len() > MAX_HEAD_BYTES {
+        return HeadRef::Unknown;
+    }
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return HeadRef::Unknown;
+    };
+    let line = text.strip_suffix('\n').unwrap_or(text);
+    if let Some(name) = line.strip_prefix("ref: ") {
+        if name.is_empty() || name.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return HeadRef::Unknown;
+        }
+        return match name.strip_prefix("refs/heads/") {
+            Some(".invalid") => HeadRef::Placeholder,
+            Some(branch) if !branch.is_empty() => HeadRef::Branch(branch.to_owned()),
+            Some(_) => HeadRef::Unknown,
+            None => HeadRef::Branch(name.strip_prefix("refs/").unwrap_or(name).to_owned()),
+        };
+    }
+    if matches!(line.len(), 40 | 64) && line.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return HeadRef::Detached(line.to_owned());
+    }
+    HeadRef::Unknown
+}
+
+/// A repo's display name from its common dir: the parent folder's name when
+/// the common dir is called `.git`, otherwise the common dir's own name
+/// without a `.git` suffix (`proj.git` is `proj`; a submodule's
+/// `.git/modules/sub` is `sub`). A path with no name (`/`) is itself.
+pub(crate) fn repo_name(common_dir: &str) -> String {
+    let path = Path::new(common_dir);
+    let base = match path.file_name() {
+        Some(n) if n == ".git" => path.parent().unwrap_or(path),
+        _ => path,
+    };
+    let Some(name) = base.file_name().and_then(|n| n.to_str()) else {
+        return base.to_str().unwrap_or(common_dir).to_owned();
+    };
+    match name.strip_suffix(".git") {
+        Some(stem) if !stem.is_empty() => stem.to_owned(),
+        _ => name.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rev_parse_output_parses() {
+        let five = "/r/.git/worktrees/wt\n/r/.git\nfalse\ntrue\n/wt\n";
+        let d = parse_rev_parse(five).unwrap();
+        assert_eq!(d.git_dir, "/r/.git/worktrees/wt");
+        assert_eq!(d.common_dir, "/r/.git");
+        assert_eq!(d.worktree.as_deref(), Some("/wt"));
+
+        let bare = "/x/proj.git\n/x/proj.git\ntrue\nfalse\n";
+        let d = parse_rev_parse(bare).unwrap();
+        assert_eq!(d.git_dir, "/x/proj.git");
+        assert_eq!(d.common_dir, "/x/proj.git");
+        assert_eq!(d.worktree, None);
+
+        assert_eq!(parse_rev_parse("/r/.git\n/r/.git\nfalse\n"), None);
+        // Inside a work tree but no toplevel line.
+        assert_eq!(parse_rev_parse("/r/.git\n/r/.git\nfalse\ntrue\n"), None);
+        // Not booleans, relative paths, empty output.
+        assert_eq!(parse_rev_parse("/r/.git\n/r/.git\nyes\ntrue\n/r\n"), None);
+        assert_eq!(parse_rev_parse("r/.git\n/r/.git\nfalse\ntrue\n/r\n"), None);
+        assert_eq!(parse_rev_parse("/r/.git\n/r/.git\nfalse\ntrue\nr\n"), None);
+        assert_eq!(parse_rev_parse(""), None);
+        // Anything after the lines asked for is ignored.
+        let extra = format!("{five}junk\nmore junk\n");
+        assert_eq!(parse_rev_parse(&extra), parse_rev_parse(five));
+    }
+
+    #[test]
+    fn head_parses() {
+        assert_eq!(
+            parse_head(b"ref: refs/heads/main\n"),
+            HeadRef::Branch("main".into())
+        );
+        assert_eq!(
+            parse_head(b"ref: refs/heads/feat/x"),
+            HeadRef::Branch("feat/x".into())
+        );
+        assert_eq!(
+            parse_head(b"ref: refs/remotes/origin/main\n"),
+            HeadRef::Branch("remotes/origin/main".into())
+        );
+        assert_eq!(
+            parse_head(b"ref: refs/heads/.invalid\n"),
+            HeadRef::Placeholder
+        );
+        let sha1 = "0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(
+            parse_head(format!("{sha1}\n").as_bytes()),
+            HeadRef::Detached(sha1.into())
+        );
+        let sha256 = "0123456789abcdef".repeat(4);
+        assert_eq!(
+            parse_head(sha256.as_bytes()),
+            HeadRef::Detached(sha256.clone())
+        );
+        assert_eq!(parse_head(b"junk"), HeadRef::Unknown);
+        assert_eq!(parse_head(b""), HeadRef::Unknown);
+        assert_eq!(parse_head(b"ref: \n"), HeadRef::Unknown);
+        assert_eq!(parse_head(b"ref: refs/heads/a b\n"), HeadRef::Unknown);
+        assert_eq!(parse_head(&sha1.as_bytes()[..39]), HeadRef::Unknown);
+        assert_eq!(parse_head(b"\xff\xfe"), HeadRef::Unknown);
+        let mut big = b"ref: refs/heads/main\n".to_vec();
+        big.resize(5000, b' ');
+        assert_eq!(parse_head(&big), HeadRef::Unknown);
+    }
+
+    #[test]
+    fn repo_names() {
+        assert_eq!(repo_name("/x/jetty/.git"), "jetty");
+        assert_eq!(repo_name("/x/jetty/.git/"), "jetty");
+        assert_eq!(repo_name("/x/proj.git"), "proj");
+        assert_eq!(repo_name("/x/proj"), "proj");
+        assert_eq!(repo_name("/x/jetty/.git/modules/sub"), "sub");
+        assert_eq!(repo_name("/"), "/");
+        assert_eq!(repo_name("/.git"), "/");
+    }
+}

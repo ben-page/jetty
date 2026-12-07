@@ -20,7 +20,7 @@ pub use paths::{
 };
 pub use proc::{
     PidFd, Ready, Signal, create_private_dir_all, create_private_file, dup_master_fd,
-    poll_pty_and_child, poll_readable, proc_cwd, process_name,
+    lower_thread_priority, poll_pty_and_child, poll_readable, proc_cwd, process_name,
 };
 pub use random::random_nonce;
 pub use socket::{

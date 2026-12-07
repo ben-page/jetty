@@ -1733,6 +1733,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "jetty-context"
+version = "0.1.0"
+dependencies = [
+ "jetty-core",
+ "jetty-platform",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "jetty-core"
 version = "0.1.0"
 dependencies = [
