@@ -349,6 +349,7 @@ pub fn load(path: &Path) -> Result<Settings, ConfigError> {
 mod tests {
     use super::*;
     use crate::ProfileCwd;
+    use crate::profiles::{MAX_PROFILE_ARGS, MAX_PROFILE_ENV, MAX_PROFILE_TEXT};
 
     fn write(dir: &tempfile::TempDir, text: &str) -> PathBuf {
         let p = dir.path().join("config.toml");
@@ -495,6 +496,76 @@ mod tests {
             let err = load(&p).expect_err(&format!("should reject {text:?}")).to_string();
             assert!(err.contains(needle), "{text:?}: {err:?} should mention {needle:?}");
         }
+    }
+
+    /// A `[[profiles]]` entry named "A" with `body` after its name.
+    fn profile_a(body: &str) -> String {
+        format!("[[profiles]]\nname = \"A\"\n{body}")
+    }
+
+    /// TOML for a list of `n` copies of `item`.
+    fn toml_list(item: &str, n: usize) -> String {
+        format!("[{}]", vec![format!("\"{item}\""); n].join(", "))
+    }
+
+    /// TOML for an inline table of `n` env pairs `Kn = value`.
+    fn toml_env(n: usize, value: &str) -> String {
+        let pairs: Vec<String> = (0..n).map(|i| format!("K{i} = \"{value}\"")).collect();
+        format!("{{ {} }}", pairs.join(", "))
+    }
+
+    #[test]
+    fn profile_validation_enforces_the_launch_caps() {
+        // A profile the server's handshake would refuse must never load: the
+        // default profile rides on every window's Attach (R19).
+        let dir = tempfile::tempdir().unwrap();
+        let x = |n: usize| "x".repeat(n);
+        let over = MAX_PROFILE_TEXT + 1;
+        for (body, needle) in [
+            (
+                format!("command = {}\n", toml_list("a", MAX_PROFILE_ARGS + 1)),
+                "arguments",
+            ),
+            (format!("command = [\"{}\"]\n", x(over)), "argument"),
+            (format!("cwd = \"/{}\"\n", x(MAX_PROFILE_TEXT)), "cwd"),
+            (
+                format!("env = {}\n", toml_env(MAX_PROFILE_ENV + 1, "1")),
+                "env",
+            ),
+            (format!("env = {{ {} = \"1\" }}\n", x(over)), "env"),
+            (format!("env = {}\n", toml_env(1, &x(over))), "env"),
+            ("command = [\"a\\u0000b\"]\n".to_owned(), "NUL"),
+            ("cwd = \"/a\\u0000b\"\n".to_owned(), "NUL"),
+            ("env = { \"A\\u0000\" = \"1\" }\n".to_owned(), "NUL"),
+            ("env = { A = \"1\\u0000\" }\n".to_owned(), "NUL"),
+            ("icon = \"\\u0000\"\n".to_owned(), "NUL"),
+        ] {
+            let text = profile_a(&body);
+            let p = write(&dir, &text);
+            let err = load(&p)
+                .expect_err(&format!("should reject {body:.80?}"))
+                .to_string();
+            assert!(
+                err.contains("profile \"A\""),
+                "{body:.80?}: {err:.200?} names the profile"
+            );
+            assert!(
+                err.contains(needle),
+                "{body:.80?}: {err:.200?} should mention {needle:?}"
+            );
+        }
+        let p = write(&dir, "[[profiles]]\nname = \"A\\u0000\"\n");
+        let err = load(&p).expect_err("NUL in a name").to_string();
+        assert!(err.contains("NUL"), "{err}");
+
+        // At the limits it loads.
+        let at = profile_a(&format!(
+            "command = {}\nenv = {}\ncwd = \"/{}\"\n",
+            toml_list(&x(MAX_PROFILE_TEXT), MAX_PROFILE_ARGS),
+            toml_env(MAX_PROFILE_ENV, &x(MAX_PROFILE_TEXT)),
+            x(MAX_PROFILE_TEXT - 1),
+        ));
+        load(&write(&dir, &at)).expect("a profile at every limit loads");
     }
 
     #[test]

@@ -98,10 +98,65 @@ pub fn profile_bindings(profiles: &[Profile]) -> Result<Vec<(Chord, usize)>, Con
     Ok(out)
 }
 
+/// Most arguments in a profile's `command`: the wire's cap on a launch
+/// (`jetty_protocol::MAX_ARGS`), so a profile that loads always launches.
+pub const MAX_PROFILE_ARGS: usize = 256;
+/// Longest argument, env name or value, or `cwd`, in bytes
+/// (`jetty_protocol::MAX_ARG`).
+pub const MAX_PROFILE_TEXT: usize = 4096;
+/// Most `env` pairs (`jetty_protocol::MAX_ENV`).
+pub const MAX_PROFILE_ENV: usize = 256;
+/// Longest agent id, in bytes (`jetty_protocol::MAX_AGENT_ID`).
+pub const MAX_PROFILE_AGENT: usize = 64;
+
 fn valid_agent_id(s: &str) -> bool {
-    (1..=64).contains(&s.len())
+    (1..=MAX_PROFILE_AGENT).contains(&s.len())
         && s.bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
+/// Checks what a profile sends in a launch against the wire's caps: the
+/// counts and byte lengths, and no NUL in any text.
+fn check_launch_caps(p: &Profile) -> Result<(), String> {
+    let text = |field: &str, s: &str| {
+        if s.len() > MAX_PROFILE_TEXT {
+            Err(format!(
+                "{field} is {} bytes, over the limit of {MAX_PROFILE_TEXT}",
+                s.len()
+            ))
+        } else if s.contains('\0') {
+            Err(format!("{field} holds a NUL character"))
+        } else {
+            Ok(())
+        }
+    };
+    let args = p.command.as_deref().unwrap_or_default();
+    if args.len() > MAX_PROFILE_ARGS {
+        return Err(format!(
+            "command has {} arguments, over the limit of {MAX_PROFILE_ARGS}",
+            args.len()
+        ));
+    }
+    for arg in args {
+        text("a command argument", arg)?;
+    }
+    if let ProfileCwd::Fixed(cwd) = &p.cwd {
+        text("cwd", cwd)?;
+    }
+    if p.env.len() > MAX_PROFILE_ENV {
+        return Err(format!(
+            "env has {} variables, over the limit of {MAX_PROFILE_ENV}",
+            p.env.len()
+        ));
+    }
+    for (key, value) in &p.env {
+        text("an env name", key)?;
+        text(&format!("env {key:.64?}"), value)?;
+    }
+    if p.icon.as_deref().is_some_and(|i| i.contains('\0')) {
+        return Err("icon holds a NUL character".to_owned());
+    }
+    Ok(())
 }
 
 /// Checks the profile list: names, commands, env, icon, agent, shortcuts
@@ -126,6 +181,9 @@ pub(crate) fn validate(
             return Err(format!("duplicate profile name {:?}", p.name));
         }
         let what = format!("profile {:?}", p.name);
+        if p.name.contains('\0') {
+            return Err(format!("{what}: name holds a NUL character"));
+        }
         if let Some(cmd) = &p.command
             && cmd.first().is_none_or(String::is_empty)
         {
@@ -136,6 +194,7 @@ pub(crate) fn validate(
                 "{what}: env name {key:?} must be non-empty and contain no '='"
             ));
         }
+        check_launch_caps(p).map_err(|e| format!("{what}: {e}"))?;
         if let Some(icon) = &p.icon
             && icon.chars().count() > 4
         {

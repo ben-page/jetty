@@ -13,7 +13,10 @@ mod watch;
 mod write;
 
 pub use keys::{Action, Chord, bindings, default_bindings, parse_chord};
-pub use profiles::{Profile, ProfileCwd, default_profiles, profile_bindings};
+pub use profiles::{
+    MAX_PROFILE_AGENT, MAX_PROFILE_ARGS, MAX_PROFILE_ENV, MAX_PROFILE_TEXT, Profile, ProfileCwd,
+    default_profiles, profile_bindings,
+};
 pub use settings::{
     ColorScheme, ConfigError, FontSettings, KeyOverrides, Rgb, Settings, ShellIntegrationSettings,
     TabSettings, TabStyle, load,
