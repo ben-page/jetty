@@ -3,6 +3,7 @@
 use std::collections::VecDeque;
 
 use crate::agent::{ActivityEvent, ActivityKey, CommandOutcome};
+use crate::text::{truncate_bytes, truncate_chars};
 
 /// Longest command kept, in characters. 4096 chars is at most 16 KiB, the wire's command cap.
 ///
@@ -80,25 +81,6 @@ pub struct ActivityLog {
     total_output: usize,
     next_id: u64,
     generation: u64,
-}
-
-fn truncate_chars(s: &mut String, max_chars: usize) {
-    if let Some((i, _)) = s.char_indices().nth(max_chars) {
-        s.truncate(i);
-    }
-}
-
-/// Cuts `s` to at most `max` bytes on a char boundary; true if it cut.
-fn truncate_bytes(s: &mut String, max: usize) -> bool {
-    if s.len() <= max {
-        return false;
-    }
-    let mut end = max;
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    s.truncate(end);
-    true
 }
 
 impl ActivityLog {

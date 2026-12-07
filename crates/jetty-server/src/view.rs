@@ -242,18 +242,22 @@ pub(crate) fn notification_view(t: TerminalId, n: &TerminalNotification) -> Noti
 }
 
 /// A tab's title, first of (D10): its custom title; its focused terminal's
-/// detected agent's own title, else that agent's name; the title of that
-/// terminal's root status record (OSC 7501); its title from the program
-/// (OSC 0/2); the last part of its folder (as the shell reported it with
-/// OSC 7, else as the OS reports it now, else as last observed); `terminal`.
+/// detected agent's session name (the adapter's title, never its display
+/// name, which is for the UI); the title of that terminal's root status
+/// record (OSC 7501); its title from the program (OSC 0/2); the last part of
+/// its folder (as the shell reported it with OSC 7, else as the OS reports
+/// it now, else as last observed); `terminal`.
 pub(crate) fn tab_title(tab: &Tab, model: &Model, inputs: &ViewInputs<'_>) -> String {
     if let Some(t) = &tab.custom_title {
         return t.clone();
     }
     let info = model.terminal(tab.focused);
-    if let Some(a) = info.and_then(|i| i.detected.as_ref()) {
-        let title = a.title.as_deref().filter(|t| !t.is_empty());
-        return title.unwrap_or(&a.name).to_owned();
+    if let Some(t) = info
+        .and_then(|i| i.detected.as_ref())
+        .and_then(|a| a.title.as_deref())
+        .filter(|t| !t.is_empty())
+    {
+        return t.to_owned();
     }
     if let Some(t) = inputs.status.title(tab.focused).filter(|t| !t.is_empty()) {
         return t.to_owned();
@@ -527,7 +531,7 @@ mod tests {
     }
 
     #[test]
-    fn agent_name_beats_program_title_but_not_custom() {
+    fn agent_session_name_beats_program_title_but_not_custom() {
         use jetty_core::{
             AdapterId, AgentInfo, AgentSessionId, ReportState, StatusInput, StatusReport,
         };
@@ -545,6 +549,23 @@ mod tests {
             workspace_view(wk, m, &inputs(&|_| None, board))
         };
         assert_eq!(view(&m, &board).tabs[0].title, "proj");
+        // A detected agent with no session name leaves the title alone: its
+        // display name is for the UI (`TerminalView.agent`), never the tab.
+        m.set_detected_agent(
+            t,
+            Some(AgentInfo {
+                adapter: AdapterId::generic(),
+                name: "Generic".into(),
+                title: None,
+                session: None,
+            }),
+        );
+        let v = view(&m, &board);
+        assert_eq!(v.tabs[0].title, "proj");
+        let mut want = AgentView::default();
+        want.adapter = "generic".into();
+        want.name = "Generic".into();
+        assert_eq!(v.terminals[0].agent, Some(want.clone()));
         m.set_title(t, "vim".into());
         assert_eq!(view(&m, &board).tabs[0].title, "vim");
         // A status record's root title beats the program title.
@@ -559,22 +580,10 @@ mod tests {
         });
         board.apply(t, report, Duration::ZERO);
         assert_eq!(view(&m, &board).tabs[0].title, "indexing");
-        // The detected agent's name beats both, and its own title beats its name.
-        m.set_detected_agent(
-            t,
-            Some(AgentInfo {
-                adapter: AdapterId::claude_code(),
-                name: "Claude Code".into(),
-                title: None,
-                session: None,
-            }),
-        );
-        let v = view(&m, &board);
-        assert_eq!(v.tabs[0].title, "Claude Code");
-        let mut want = AgentView::default();
-        want.adapter = "claude-code".into();
-        want.name = "Claude Code".into();
-        assert_eq!(v.terminals[0].agent, Some(want.clone()));
+        // An empty session name counts as none.
+        m.set_agent_title(t, String::new());
+        assert_eq!(view(&m, &board).tabs[0].title, "indexing");
+        // The agent's session name beats both.
         m.set_agent_title(t, "fix the build".into());
         m.set_agent_session(t, AgentSessionId::new("s-1").expect("id"));
         let v = view(&m, &board);

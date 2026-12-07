@@ -218,7 +218,9 @@ fn detected_agent_names_tab_and_reaches_view() {
         adapter: AdapterId::claude_code(),
         name: "Claude Code".into(),
     });
-    let v = c.wait_workspace(|w| w.tabs[0].title == "Claude Code");
+    let v = c.wait_workspace(|w| w.terminals[0].agent.is_some());
+    // The display name is for the UI, never the tab (D10).
+    assert_ne!(v.tabs[0].title, "Claude Code");
     let agent = v.terminals[0].agent.clone().expect("agent view");
     assert_eq!(agent.adapter, "claude-code");
     assert_eq!(agent.name, "Claude Code");
@@ -545,4 +547,67 @@ fn status_app_is_reported_to_agents() {
             app: String::new(),
         }
     });
+}
+
+#[test]
+fn closing_a_terminal_tells_the_host_at_once_and_only_once() {
+    let h = Harness::start(None, None);
+    let (mut c, _) = attach(&h.server);
+    c.send(&ClientMsg::NewTab { cwd_from: None });
+    let view = c.wait_workspace(|w| w.tabs.len() == 2);
+    let t = leaves(&view.tabs[1])[0];
+    // The shell ignores SIGHUP, so its exit (and the reader's report of it)
+    // comes only with the SIGKILL 2 s after the close.
+    c.type_str(t, "trap '' HUP; echo trapped-$((40+2))\n");
+    c.wait_screen(t, "trapped-42");
+    // Only what follows the close counts.
+    while h.cmds.try_recv().is_ok() {}
+    c.send(&ClientMsg::CloseTerminal {
+        term: TerminalId::from(t),
+    });
+    c.send(&ClientMsg::NewTab { cwd_from: None });
+    // The router handles the close before the new tab: the host hears the
+    // end before the next start, not after the delayed exit.
+    let mut seen = Vec::new();
+    let deadline = Instant::now() + LIVENESS;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let cmd = h
+            .cmds
+            .recv_timeout(left)
+            .expect("the next terminal's start");
+        let next = matches!(&cmd, AgentCmd::TerminalStarted { .. });
+        seen.push(cmd);
+        if next {
+            break;
+        }
+    }
+    assert!(
+        seen.contains(&AgentCmd::TerminalEnded { terminal: id(t) }),
+        "TerminalEnded before the next start: {seen:?}"
+    );
+    // The delayed exit tells it nothing more.
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+        if let Ok(cmd) = h.cmds.recv_timeout(left) {
+            assert_ne!(
+                cmd,
+                AgentCmd::TerminalEnded { terminal: id(t) },
+                "told twice"
+            );
+        }
+    }
+}
+
+#[test]
+fn oversize_consent_request_is_dropped() {
+    let h = Harness::start(None, None);
+    let (mut c, t) = attach(&h.server);
+    let long = "/x".repeat(jetty_protocol::MAX_CONSENT_TEXT / 2 + 1);
+    h.inject(consent_needed(t, &long));
+    h.inject(consent_needed(t, "/home/me/.claude/settings.json"));
+    c.wait_until("a request", |c| !c.consents.is_empty());
+    c.drain_quiet(QUIET);
+    let paths: Vec<&str> = c.consents.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(paths, ["/home/me/.claude/settings.json"]);
 }

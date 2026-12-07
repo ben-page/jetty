@@ -310,22 +310,23 @@ impl Router {
     }
 
     /// Refreshes each workspace holding one of `ts` whose shown statuses
-    /// (tab statuses or terminal views) differ from the last view sent.
+    /// (tab statuses or terminal views) or tab titles (a status record's
+    /// title names its tab) differ from the last view sent.
     pub(super) fn status_changed(&mut self, ts: &[TerminalId]) {
         if ts.is_empty() {
             return;
         }
-        let stale: Vec<WorkspaceId> = self
-            .clients
-            .values()
-            .filter(|c| ts.iter().any(|t| c.terms.contains(t)))
-            .filter(|c| {
-                self.model
-                    .workspace(c.workspace)
-                    .is_some_and(|wk| status_parts(wk, &self.model, &self.status) != c.sent_status)
-            })
-            .map(|c| c.workspace)
-            .collect();
+        let stale: Vec<WorkspaceId> =
+            self.clients
+                .iter()
+                .filter(|(_, c)| ts.iter().any(|t| c.terms.contains(t)))
+                .filter(|(w, c)| {
+                    self.model.workspace(c.workspace).is_some_and(|wk| {
+                        status_parts(wk, &self.model, &self.status) != c.sent_status
+                    }) || self.titles_changed(**w)
+                })
+                .map(|(_, c)| c.workspace)
+                .collect();
         for ws in stale {
             self.refresh(ws);
         }

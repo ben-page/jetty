@@ -159,7 +159,16 @@ impl Router {
     ) -> Result<(), PtyError> {
         let mut argv = launch.command.clone();
         let mut env = launch.env.clone();
-        let adapter = launch.agent.as_deref().and_then(|a| AdapterId::new(a).ok());
+        let adapter = launch.agent.as_deref().and_then(|a| {
+            AdapterId::new(a)
+                .inspect_err(|_| {
+                    tracing::debug!(
+                        terminal = id.get(),
+                        "launch names an invalid agent id; no launch plan"
+                    );
+                })
+                .ok()
+        });
         self.agent_launch(id, adapter.as_ref(), &mut argv, &mut env);
         self.terminal_env(id, &mut env);
         let mut spec = self.base_spec(wrap_in_shell(&self.shell, &argv), cwd);

@@ -15,6 +15,7 @@ pub mod pacer;
 pub mod ports;
 pub mod session;
 pub mod status;
+pub mod text;
 
 pub use activity::{
     ActivityEntry, ActivityEntryId, ActivityLimits, ActivityLog, EntryState, MAX_COMMAND_CHARS,
