@@ -342,7 +342,7 @@ impl Atlas {
 
     /// Switches the fallback families (tried in order for text the primary family cannot
     /// draw): a different list drops cached glyphs and bumps the epoch; the same list changes
-    /// nothing. Families that are not installed are skipped.
+    /// nothing. Families that are not installed are skipped, with a warning naming each.
     pub fn set_fallbacks(&mut self, families: &[String]) {
         if self.fallbacks != families {
             self.fallbacks = families.to_vec();
@@ -351,14 +351,21 @@ impl Atlas {
         }
     }
 
+    /// Recomputes `usable_fallbacks`; runs once per list change, so each warning is logged
+    /// once per change. Names are compared exactly (case included), as fontdb does.
     fn resolve_fallbacks(&mut self) {
         let db = self.fonts.db();
-        self.usable_fallbacks = self
-            .fallbacks
-            .iter()
-            .filter(|f| fallback::is_installed(db, f))
-            .cloned()
-            .collect();
+        self.usable_fallbacks.clear();
+        for name in &self.fallbacks {
+            if fallback::is_installed(db, name) {
+                self.usable_fallbacks.push(name.clone());
+            } else {
+                tracing::warn!(
+                    "font fallback {name:?} is not installed (family names are case-sensitive); \
+                     skipped"
+                );
+            }
+        }
     }
 
     /// Switches the emoji font: a different name drops cached glyphs and bumps the epoch; the
@@ -685,22 +692,41 @@ mod tests {
     /// printed) when a family the test needs is not installed: these tests use the system
     /// fonts, like every other `Atlas` test.
     fn atlas_with(fallbacks: &[&str], needs: &[&str]) -> Option<Atlas> {
+        let dejavu = "DejaVu Sans Mono";
+        let needs: Vec<&str> = std::iter::once(dejavu)
+            .chain(needs.iter().copied())
+            .collect();
+        atlas_for(dejavu, fallbacks, &needs)
+    }
+
+    /// An atlas with primary `primary` and `fallbacks`, or `None` (reason printed) when a
+    /// family in `needs` is not installed.
+    fn atlas_for(primary: &str, fallbacks: &[&str], needs: &[&str]) -> Option<Atlas> {
         let mut font = FontSettings::default();
-        font.family = Some("DejaVu Sans Mono".to_owned());
+        font.family = Some(primary.to_owned());
         font.fallbacks = fallbacks.iter().map(|&f| f.to_owned()).collect();
         let atlas = Atlas::new(&font, "Noto Color Emoji", 1.0);
-        for family in ["DejaVu Sans Mono"].iter().chain(needs) {
-            let installed = atlas
-                .fonts
-                .db()
-                .faces()
-                .any(|f| f.families.iter().any(|(n, _)| n == family));
-            if !installed {
+        for family in needs {
+            if !fallback::is_installed(atlas.fonts.db(), family) {
                 eprintln!("skipped: font family {family:?} is not installed");
                 return None;
             }
         }
         Some(atlas)
+    }
+
+    #[test]
+    fn missing_primary_resolves_to_the_face_that_draws_latin() {
+        let (missing, cjk) = ("No Such Family 7f3a", "Noto Sans Mono CJK SC");
+        let Some(mut atlas) = atlas_for(missing, &[cjk], &[cjk]) else {
+            return;
+        };
+        assert_eq!(
+            atlas.family_used("a"),
+            None,
+            "Latin stays with the face cosmic-text chose for the missing primary"
+        );
+        assert_eq!(atlas.family_used("中").as_deref(), Some(cjk));
     }
 
     #[test]

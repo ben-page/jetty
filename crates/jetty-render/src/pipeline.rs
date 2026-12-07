@@ -240,13 +240,6 @@ impl RenderShared {
         self.atlas.set_emoji_font(emoji);
     }
 
-    /// Applies a new font fallback list alone (the cell size does not change); all grids
-    /// rebuild on their next `prepare` when the list changed. [`set_font`](Self::set_font) also
-    /// applies [`FontSettings::fallbacks`].
-    pub fn set_fallbacks(&mut self, families: &[String]) {
-        self.atlas.set_fallbacks(families);
-    }
-
     /// Changes when anything cached in instances became invalid.
     fn epoch(&self) -> u64 {
         self.atlas.epoch() + self.color_epoch
