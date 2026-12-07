@@ -674,7 +674,6 @@ mod until_stable_tests {
         assert!(!ok);
         assert_eq!(calls, MAX_REBUILD_PASSES as u64);
     }
-
 }
 
 #[cfg(test)]
