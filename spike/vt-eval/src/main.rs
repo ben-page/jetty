@@ -63,7 +63,11 @@ fn diff(files: &[String]) {
     let mut cases = corpus::builtin();
     for f in files {
         let bytes = std::fs::read(f).expect("read corpus file");
-        cases.push(corpus::Case::bytes(f.clone(), 120, 40, bytes));
+        let (cols, rows) = std::env::var("VT_SIZE")
+            .ok()
+            .and_then(|v| v.split_once('x').map(|(c, r)| (c.parse().unwrap(), r.parse().unwrap())))
+            .unwrap_or((120, 40));
+        cases.push(corpus::Case::bytes(f.clone(), cols, rows, bytes));
     }
     let (mut pass, mut fail) = (0, 0);
     for case in &cases {
