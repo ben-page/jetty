@@ -1,9 +1,10 @@
 //! Auto workspace per repo end to end, with a fake context service mapping
-//! two folders to repos `a` and `b`: a new window's workspace adopts its
-//! first terminal's repo, a new or reopened tab goes to its repo's workspace
-//! (waiting [`PLACEMENT_WAIT`] at most for the lookup), a terminal that
-//! enters another repo offers a move, and "Move to *repo* workspace" follows
-//! in switcher mode. With the setting off none of it happens.
+//! two folders to repos `a` and `b`: a window's workspace adopts the repo
+//! its only terminal starts in or enters, a new or reopened tab goes to its
+//! repo's workspace (waiting [`PLACEMENT_WAIT`] at most for the lookup), a
+//! terminal that enters another repo offers a move unless it is its
+//! workspace's only terminal, and "Move to *repo* workspace" follows in
+//! switcher mode. With the setting off none of it happens.
 //!
 //! [`PLACEMENT_WAIT`]: the router's 250 ms wait for a new tab's repo.
 
@@ -254,24 +255,54 @@ fn first_window_adopts_its_repo_when_prefs_arrive_late() {
 }
 
 #[test]
-fn prefs_sent_again_adopt_nothing_after_a_cd() {
-    // The first context is outside any repo, so nothing is adopted; a later
-    // `cd` into `b` must not be adopted when the prefs change.
+fn cd_from_outside_any_repo_adopts_the_repo() {
+    // The first context is outside any repo, so nothing is adopted; a `cd`
+    // into `a`, which has no workspace, is: the repo changed and the
+    // terminal is the workspace's only one. It is not offered a move.
     let rig = rig(true);
     let (mut c, t) = connect_in(&rig.server, &rig.c);
     set_prefs(&c, WindowModeView::Window, true);
-    let b_repo = repo_id(&rig.b);
-    c.type_str(t, &osc7(&rig.b));
-    let before = c.wait_workspace(|w| repo_of(w, t).as_deref() == Some(b_repo.as_str()));
+    sync(&mut c, t, "prefs");
+    let before = c.workspace.clone().expect("view");
     assert_eq!(before.repo, None);
 
-    set_prefs(&c, WindowModeView::Switcher, true);
-    sync(&mut c, t, "resent");
+    c.type_str(t, &osc7(&rig.a));
+    let a_repo = repo_id(&rig.a);
+    let view = c.wait_workspace(|w| w.repo.as_deref() == Some(a_repo.as_str()));
+    assert_eq!(view.id, before.id);
+    assert_eq!(view.name, "a");
+    assert_eq!(repo_of(&view, t), Some(a_repo.clone()));
+    wait_entry(&mut c, view.id, |s| {
+        s.name == "a" && s.repo.as_deref() == Some(a_repo.as_str())
+    });
+    sync(&mut c, t, "adopted");
     c.drain_quiet(QUIET);
+    assert!(c.repo_offers.is_empty(), "{:?}", c.repo_offers);
+}
+
+#[test]
+fn lone_terminal_entering_a_repo_with_a_workspace_gets_nothing() {
+    // `b` has a workspace in another window. A lone terminal that enters
+    // `b` cannot move there (it is its workspace's only terminal), and its
+    // workspace cannot adopt `b`: no offer, no adoption.
+    let rig = rig(true);
+    let (mut d, _u) = connect_in(&rig.server, &rig.b);
+    set_prefs(&d, WindowModeView::Window, true);
+    let b_repo = repo_id(&rig.b);
+    d.wait_workspace(|w| w.repo.as_deref() == Some(b_repo.as_str()));
+
+    let (mut c, t) = connect_in(&rig.server, &rig.c);
+    set_prefs(&c, WindowModeView::Window, true);
+    sync(&mut c, t, "prefs");
+    let before = c.workspace.clone().expect("view");
+    c.type_str(t, &osc7(&rig.b));
+    c.wait_workspace(|w| repo_of(w, t).as_deref() == Some(b_repo.as_str()));
+    sync(&mut c, t, "entered");
+    c.drain_quiet(QUIET);
+    assert!(c.repo_offers.is_empty(), "{:?}", c.repo_offers);
     let view = c.workspace.clone().expect("view");
-    assert_eq!(view.repo, None, "adopted after a cd");
+    assert_eq!(view.repo, None, "adopted a repo with a workspace");
     assert_eq!(view.name, before.name);
-    assert_eq!(entry(&c, view.id).and_then(|s| s.repo), None);
 }
 
 #[test]
@@ -516,6 +547,8 @@ fn cd_into_another_repo_sends_one_offer() {
     let rig = rig(true);
     let (mut c, t, _view) = adopted_window(&rig, WindowModeView::Window);
     let (a_repo, b_repo) = (repo_id(&rig.a), repo_id(&rig.b));
+    // A second terminal, so `t` is not alone in its workspace and can move.
+    split_in(&mut c, t, &rig.a);
 
     c.type_str(t, &osc7(&rig.b));
     c.wait_until("an offer", |c| !c.repo_offers.is_empty());

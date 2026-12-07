@@ -504,7 +504,8 @@ impl Model {
     ///
     /// The change is `first` when there was no previous context and `repo_changed` when the repo differs. It
     /// carries an `offer` (the new git context) only when the terminal moved into another repo, is not a
-    /// workspace's scratch terminal, and its workspace is not already that repo's.
+    /// workspace's scratch terminal, is not alone in its workspace (a move it could not make is never offered;
+    /// see [`Model::move_terminal_to_workspace`]), and its workspace is not already that repo's.
     pub fn set_context(&mut self, t: TerminalId, ctx: TerminalContext) -> Option<ContextChange> {
         let info = self.terminals.get_mut(&t)?;
         if info.context.as_ref() == Some(&ctx) {
@@ -518,23 +519,16 @@ impl Model {
             .map(|g| &g.repo);
         let new_repo = ctx.git.as_ref().map(|g| &g.repo);
         let repo_changed = old_repo != new_repo;
-        let is_scratch = self
-            .workspaces
-            .values()
-            .any(|wk| wk.scratch.is_some_and(|s| s.terminal == t));
-        let holder_repo: Option<&RepoId> = self
-            .workspaces
-            .values()
-            .find(|wk| {
-                wk.tabs
-                    .iter()
-                    .any(|tab| tab.layout.terminals().contains(&t))
-            })
-            .and_then(|wk| wk.repo.as_ref());
+        // A scratch terminal is in no tab, so it has no holder and is never offered a move.
+        let holder = self.workspaces.values().find(|wk| {
+            wk.tabs
+                .iter()
+                .any(|tab| tab.layout.terminals().contains(&t))
+        });
+        let movable = holder.is_some_and(|wk| !workspaces::alone_in(wk, t));
+        let holder_repo: Option<&RepoId> = holder.and_then(|wk| wk.repo.as_ref());
         let offer = match &ctx.git {
-            Some(git)
-                if !first && repo_changed && !is_scratch && holder_repo != Some(&git.repo) =>
-            {
+            Some(git) if !first && repo_changed && movable && holder_repo != Some(&git.repo) => {
                 Some(git.clone())
             }
             _ => None,
@@ -1305,15 +1299,46 @@ mod tests {
         assert_eq!(ch.offer, None);
     }
 
+    /// [`one_terminal`] with that terminal split, so it can move out.
+    fn split_terminal() -> (Model, TerminalId) {
+        let (mut m, t) = one_terminal();
+        let ws = m.workspaces.keys().copied().next().unwrap();
+        m.split(ws, t, SplitDir::Down, None);
+        (m, t)
+    }
+
     #[test]
     fn cd_into_another_repo_offers_once() {
-        let (mut m, t) = one_terminal();
+        let (mut m, t) = split_terminal();
         m.set_context(t, git("/r/a", "/r/a", "main"));
         let ch = m.set_context(t, git("/r/b", "/r/b", "main")).unwrap();
         assert!(ch.repo_changed);
         assert_eq!(ch.offer, git("/r/b", "/r/b", "main").git);
         let ch = m.set_context(t, git("/r/b", "/r/b", "dev")).unwrap();
         assert_eq!(ch.offer, None);
+        let ch = m.set_context(t, git("/r/a", "/r/a", "main")).unwrap();
+        assert_eq!(ch.offer, git("/r/a", "/r/a", "main").git);
+    }
+
+    #[test]
+    fn a_terminal_alone_in_its_workspace_never_gets_an_offer() {
+        // Its move would be refused: it is its workspace's only terminal.
+        let (mut m, t) = one_terminal();
+        let ws = m.workspaces.keys().copied().next().unwrap();
+        m.set_context(t, git("/r/a", "/r/a", "main"));
+        let ch = m.set_context(t, git("/r/b", "/r/b", "main")).unwrap();
+        assert!(ch.repo_changed);
+        assert_eq!(ch.offer, None);
+        // A scratch terminal does not count: the terminal is still alone.
+        m.toggle_scratch(ws, None);
+        let ch = m.set_context(t, git("/r/c", "/r/c", "main")).unwrap();
+        assert_eq!(ch.offer, None);
+        assert!(
+            m.move_terminal_to_workspace(t, WorkspaceDest::New, 1)
+                .is_none()
+        );
+        // Alone in its tab beside another tab: it can move, so it is offered.
+        m.new_tab(ws, None);
         let ch = m.set_context(t, git("/r/a", "/r/a", "main")).unwrap();
         assert_eq!(ch.offer, git("/r/a", "/r/a", "main").git);
     }

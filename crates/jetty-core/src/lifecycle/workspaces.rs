@@ -17,6 +17,15 @@ pub enum WorkspaceDest {
     Repo,
 }
 
+/// Whether `t` is `wk`'s only terminal (alone in its only tab; the scratch terminal does not count). Such a terminal
+/// cannot be moved out of `wk` ([`Model::move_terminal_to_workspace`]), so it is never offered a move.
+pub(super) fn alone_in(wk: &Workspace, t: TerminalId) -> bool {
+    match wk.tabs.as_slice() {
+        [only] => only.layout.terminals() == [t],
+        _ => false,
+    }
+}
+
 impl Model {
     /// Every workspace, in id order.
     pub fn workspaces(&self) -> impl Iterator<Item = &Workspace> {
@@ -127,10 +136,10 @@ impl Model {
             .tabs
             .iter()
             .find(|tab| tab.layout.terminals().contains(&t))?;
-        let alone = tab.layout.terminals().len() == 1;
-        if alone && src.tabs.len() < 2 {
+        if alone_in(src, t) {
             return None;
         }
+        let alone = tab.layout.terminals().len() == 1;
         let tab_id = tab.id;
         let git = self.git_of(t).cloned();
         let to = self.resolve_dest(from, dest, git.as_ref(), now_unix)?;
@@ -705,6 +714,8 @@ mod tests {
         let t = first_terminal(&m, b);
         m.set_context(t, ctx("/r/a"));
         m.adopt_repo(b);
+        // A second terminal, so `t` is not alone in its workspace.
+        m.split(b, t, SplitDir::Right, None);
         let ch = m.set_context(t, ctx("/r/b")).unwrap();
         assert_eq!(ch.offer, ctx("/r/b").git);
         let ch = m.set_context(t, ctx("/r/a")).unwrap();

@@ -93,7 +93,8 @@ pub struct ContextChange {
     pub first: bool,
     /// The repository differs from the previous one (including entering or leaving one).
     pub repo_changed: bool,
-    /// The new git context, when the terminal moved into another repo and a move to its workspace is worth offering.
+    /// The new git context, when the terminal moved into another repo and a move to its workspace is worth offering
+    /// (and would be accepted).
     pub offer: Option<GitContext>,
 }
 

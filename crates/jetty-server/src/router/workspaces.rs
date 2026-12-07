@@ -87,9 +87,10 @@ fn follows(dest: WorkspaceDest) -> bool {
 impl Router {
     /// Window `w`'s workspace preferences, as its client resolved them. When
     /// auto workspace per repo turns on, its workspace may adopt its repo now
-    /// (the prefs may arrive after the first context). Prefs sent again with
-    /// it still on adopt nothing: adoption is for the first terminal's first
-    /// context, not a repo it entered later.
+    /// (the prefs may arrive after the context). With it on, adoption also
+    /// follows every first context and change of repo
+    /// ([`on_context`](Self::on_context)); prefs sent again with it still on
+    /// adopt nothing.
     pub(super) fn set_prefs(&mut self, w: WindowId, p: ClientPrefs) {
         let Some(c) = self.clients.get_mut(&w) else {
             return;
@@ -112,6 +113,8 @@ impl Router {
     /// Makes `ws` its only terminal's repo's workspace, when the window
     /// showing it has auto workspace per repo on (the model decides whether
     /// it can: no repo yet, one terminal, no other workspace for that repo).
+    /// Called when auto turns on and whenever a terminal's repo changes,
+    /// including a repo it entered after its first context.
     pub(super) fn maybe_adopt(&mut self, ws: WorkspaceId) {
         let shown = self.model.workspace(ws).and_then(|wk| wk.shown_in);
         if !shown.is_some_and(|w| self.auto_on(w)) {

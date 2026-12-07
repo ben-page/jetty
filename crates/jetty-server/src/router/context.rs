@@ -1,9 +1,9 @@
 //! Terminal context in the router: a lookup asked of the context service
 //! whenever a terminal's folder changes, and the service's answers stored in
 //! the model and sent to the window showing the terminal. With auto
-//! workspace per repo on, a first context may make its workspace adopt the
-//! repo, a move into another repo is offered to the window, and a probe's
-//! answer places the tab that waited for it.
+//! workspace per repo on, a first context or a change of repo may make its
+//! workspace adopt the repo, a move into another repo is offered to the
+//! window, and a probe's answer places the tab that waited for it.
 //!
 //! The router never waits on the service: every call only sends, and answers
 //! come back as [`RouterMsg::Context`] through [`ContextToRouter`].
@@ -42,9 +42,11 @@ impl Router {
 
     /// An answer from the context service. A terminal's changed context is
     /// stored and the workspace holding it gets a new view (if a window shows
-    /// it). A first context may make that workspace adopt the repo, and a
-    /// move into another repo is offered to the window showing the terminal
-    /// ([`maybe_adopt`](Self::maybe_adopt), [`offer_repo`](Self::offer_repo)).
+    /// it). A first context or a change of repo may make that workspace
+    /// adopt the repo (when the terminal is its only one), and a move into
+    /// another repo is offered to the window showing the terminal (when it
+    /// can move out) ([`maybe_adopt`](Self::maybe_adopt),
+    /// [`offer_repo`](Self::offer_repo)).
     /// A probe's answer places the tab waiting for it. Answers for closed
     /// terminals and placed tabs change nothing.
     pub(super) fn on_context(&mut self, key: ContextKey, ctx: TerminalContext) {
@@ -62,7 +64,7 @@ impl Router {
                     return;
                 };
                 self.apply(vec![Effect::WorkspaceChanged(ws)]);
-                if change.first {
+                if change.first || change.repo_changed {
                     self.maybe_adopt(ws);
                 }
                 if let Some(git) = change.offer {
