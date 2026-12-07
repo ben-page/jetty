@@ -106,7 +106,7 @@ impl Router {
             .pending_drop
             .as_ref()
             .map_or(next_poll, |d| d.deadline.min(next_poll));
-        self.next_rerun_deadline().map_or(wake, |d| d.min(wake))
+        self.next_rerun_wake().map_or(wake, |d| d.min(wake))
     }
 
     /// Resolves a pending drop whose deadline passed unclaimed: the tab

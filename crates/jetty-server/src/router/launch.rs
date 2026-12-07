@@ -1,7 +1,7 @@
 //! Launches and command tracking: profile launches from clients, what a new
 //! terminal runs (the shell with integration, or a profile's command), shell
-//! marks turned into command events, re-run at a reopened shell's first
-//! prompt, and the notice for a launched command that fails at once.
+//! marks turned into command events (a prompt readies a pending re-run,
+//! `rerun.rs`), and the notice for a launched command that fails at once.
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -10,15 +10,10 @@ use jetty_protocol::{LaunchCwd, LaunchPlace, LaunchSpec, ServerMsg};
 use jetty_pty::{PtyError, SpawnSpec, prepare_shell, wrap_in_shell};
 
 use super::Router;
+use super::rerun::RerunStep;
 
 /// A launched command that exits non-zero sooner than this gets a notice.
 const QUICK_EXIT: Duration = Duration::from_secs(2);
-
-/// A command to type at a reopened shell's first prompt.
-pub(super) struct PendingInput {
-    text: String,
-    deadline: Instant,
-}
 
 /// Unix time in milliseconds.
 fn now_ms() -> u64 {
@@ -46,15 +41,6 @@ pub(super) fn path_of(spec: &LaunchSpec) -> Option<String> {
     match &spec.cwd {
         LaunchCwd::Path(p) => Some(p.clone()),
         _ => None,
-    }
-}
-
-/// `d` for people: whole seconds as `5 s`, anything else as `200 ms`.
-fn human(d: Duration) -> String {
-    if d.subsec_millis() == 0 && d.as_secs() > 0 {
-        format!("{} s", d.as_secs())
-    } else {
-        format!("{} ms", d.as_millis())
     }
 }
 
@@ -158,56 +144,17 @@ impl Router {
     }
 
     /// The single place command events land. The agent plan hooks its
-    /// status engine here. For now a prompt fires a pending re-run.
+    /// status engine here. For now a prompt readies a pending re-run.
     pub(super) fn on_command_event(&mut self, t: TerminalId, ev: &CommandEvent) {
-        if let CommandEvent::Prompt { .. } = ev
-            && let Some(p) = self.pending_input.remove(&t)
-            && Instant::now() < p.deadline
-            && let Some(h) = self.terms.get(&t)
-        {
-            let bracketed = h.state().lock().modes().bracketed_paste;
-            h.write(jetty_core::rerun_input(&p.text, bracketed));
-        }
-    }
-
-    /// `Effect::TypeAtFirstPrompt`: waits for terminal `id`'s first prompt.
-    /// Nothing waits for a terminal that failed to start.
-    pub(super) fn type_at_first_prompt(&mut self, id: TerminalId, text: String) {
-        if !self.terms.contains_key(&id) {
+        let CommandEvent::Prompt { .. } = ev else {
             return;
-        }
-        let deadline = Instant::now() + self.rerun_prompt_timeout;
-        self.pending_input
-            .insert(id, PendingInput { text, deadline });
-    }
-
-    /// The earliest re-run deadline, if any.
-    pub(super) fn next_rerun_deadline(&self) -> Option<Instant> {
-        self.pending_input.values().map(|p| p.deadline).min()
-    }
-
-    /// Drops re-runs whose shell showed no prompt in time, telling the
-    /// window that holds each terminal.
-    pub(super) fn expire_reruns(&mut self) {
-        let now = Instant::now();
-        let due: Vec<TerminalId> = self
-            .pending_input
-            .iter()
-            .filter(|(_, p)| now >= p.deadline)
-            .map(|(t, _)| *t)
-            .collect();
-        for t in due {
-            let Some(p) = self.pending_input.remove(&t) else {
-                continue;
-            };
-            tracing::info!(terminal = t.get(), "re-run dropped: no prompt");
-            let text = format!(
-                "Did not re-run `{}`: the shell showed no prompt within {} \
-                 (is shell integration off?)",
-                p.text,
-                human(self.rerun_prompt_timeout),
-            );
-            self.notify_holder(t, text);
+        };
+        let Some(p) = self.pending_input.get_mut(&t) else {
+            return;
+        };
+        match p.prompt(Instant::now()) {
+            RerunStep::Drop => self.drop_rerun(t),
+            _ => self.service_reruns(),
         }
     }
 
@@ -273,7 +220,7 @@ impl Router {
     /// Sends a notice to the window whose workspace holds terminal `t`
     /// (each window is its own client process), through
     /// [`send`](Self::send) so a client over its queue budget is dropped.
-    fn notify_holder(&mut self, t: TerminalId, text: String) {
+    pub(super) fn notify_holder(&mut self, t: TerminalId, text: String) {
         let holder = self
             .clients
             .iter()
@@ -304,12 +251,5 @@ mod tests {
         assert_eq!(l.profile, None, "an empty profile name is none");
         spec.profile = "Shell".into();
         assert_eq!(launch_of(&spec).profile.as_deref(), Some("Shell"));
-    }
-
-    #[test]
-    fn timeouts_read_as_people_write_them() {
-        assert_eq!(human(Duration::from_secs(5)), "5 s");
-        assert_eq!(human(Duration::from_millis(200)), "200 ms");
-        assert_eq!(human(Duration::from_millis(1500)), "1500 ms");
     }
 }

@@ -119,7 +119,7 @@ fn handshake(
     let (to, launch) = match reader.read_msg::<ClientMsg>() {
         Ok(Some(msg @ ClientMsg::Attach { .. })) => {
             if let Err(e) = validate_client_msg(&msg) {
-                tracing::debug!(error = %e, "invalid Attach");
+                tracing::warn!(error = %e, "invalid Attach; closing the connection");
                 return;
             }
             let ClientMsg::Attach { to, launch } = msg else {

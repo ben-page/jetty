@@ -19,13 +19,15 @@ use jetty_term::TermEvent;
 
 mod commands;
 mod launch;
+mod rerun;
 mod windows;
 
 use crate::ServerConfig;
 use crate::client::{ClientLink, Shown};
 use crate::damage::{DamageMap, ServerSink};
 use crate::view::{session_views, tab_title, workspace_view};
-use launch::{PendingInput, launch_of, path_of};
+use launch::{launch_of, path_of};
+use rerun::PendingInput;
 use windows::PendingDrop;
 
 /// How long a closing client gets to read its last message before the
@@ -180,7 +182,7 @@ impl Router {
                 }
             }
             self.expire_drop();
-            self.expire_reruns();
+            self.service_reruns();
             if Instant::now() >= next_poll {
                 self.poll_busy_all();
                 next_poll = Instant::now() + BUSY_POLL;

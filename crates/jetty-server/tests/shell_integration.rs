@@ -12,6 +12,7 @@ use common::{
     ClientOptions, HomeSpawner, TestClient, TestServer, active_terms, attach, canonical_tempdir,
     leaves,
 };
+use jetty_core::{SessionId, SessionRecord, SessionStore, StoreError};
 use jetty_protocol::{
     AttachTo, ClientMsg, LaunchCwd, LaunchPlace, LaunchSpec, SessionView, SplitDir, TerminalId,
 };
@@ -166,6 +167,68 @@ fn reopen_with_rerun_types_the_command_after_the_first_prompt() {
     c.wait_screen(t, "RERUN-42");
 }
 
+/// Recently closed holding one session with `command` as its last command.
+struct Preloaded(String);
+
+impl SessionStore for Preloaded {
+    fn load(&self) -> Result<Vec<SessionRecord>, StoreError> {
+        Ok(vec![SessionRecord {
+            id: SessionId::from(1),
+            cwd: None,
+            title: "bash".into(),
+            closed_at_unix: 1,
+            last_command: Some(self.0.clone()),
+        }])
+    }
+
+    fn save(&self, _: &[SessionRecord]) -> Result<(), StoreError> {
+        Ok(())
+    }
+}
+
+/// A bash server whose Recently closed holds `command`, a client attached
+/// to it, and the tab that re-runs `command`. `bashrc` is written to the
+/// temp `HOME` first.
+fn rerun_preloaded(command: &str, bashrc: &str) -> (TempDir, TempDir, TestServer, TestClient, u64) {
+    let command = command.to_owned();
+    let (scripts, home, server) = bash_server(move |cfg| cfg.store = Box::new(Preloaded(command)));
+    std::fs::write(home.path().join(".bashrc"), bashrc).expect("write .bashrc");
+    let (mut c, _) = attach(&server);
+    c.wait_until("the closed session", |c| {
+        c.closed.as_ref().is_some_and(|v| !v.is_empty())
+    });
+    let rec = c.closed.as_ref().expect("closed")[0].clone();
+    let t = reopen(&mut c, &rec, true);
+    (scripts, home, server, c, t)
+}
+
+#[test]
+fn a_long_command_is_rerun_in_full() {
+    // Over the tty's 4095-byte line buffer: typed before the line editor
+    // takes the terminal (cooked mode), the rest of the line is lost.
+    let x = "x".repeat(5000);
+    let command = format!("printf %s {x} | wc -c; echo DONE-$((40+2))RR");
+    let (_scripts, _home, _server, mut c, t) = rerun_preloaded(&command, "");
+    c.wait_screen(t, "DONE-42RR");
+    let screen = c.screen_text(t);
+    assert!(
+        screen.lines().any(|l| l.trim() == "5000"),
+        "wc saw every byte: {screen}"
+    );
+}
+
+#[test]
+fn a_multi_line_command_is_rerun_as_one_command_line() {
+    // Typed line by line, bash would ask for the loop's next line with PS2.
+    let command = "for i in 1 2\ndo echo ML-$((i*10))\ndone";
+    let bashrc = "PS2='CONT> '\n";
+    let (_scripts, _home, _server, mut c, t) = rerun_preloaded(command, bashrc);
+    c.wait_screen(t, "ML-20");
+    let screen = c.screen_text(t);
+    assert!(screen.contains("ML-10"), "{screen}");
+    assert!(!screen.contains("CONT> "), "ran line by line: {screen}");
+}
+
 #[test]
 fn reopen_without_rerun_runs_nothing() {
     let (_scripts, _home, server) = bash_server(|_| {});
@@ -250,6 +313,54 @@ fn launch_split_places_the_terminal_and_uses_the_given_cwd() {
         .find(|t| **t != first)
         .expect("new leaf");
     c.wait_screen(new, &path);
+}
+
+#[test]
+fn launch_split_of_a_terminal_the_client_does_not_own_is_refused() {
+    let (_home, server) = server_with_home(|_| {});
+    let (mut mine, _) = attach(&server);
+    let mut other = server.connect_with(ClientOptions {
+        attach: AttachTo::NewWorkspace { cwd_from: None },
+        ..ClientOptions::default()
+    });
+    let theirs = active_terms(&other.wait_workspace(|w| !w.tabs.is_empty()))[0];
+    let (_dir, path) = canonical_tempdir();
+    let marker = format!("{path}/spawned");
+    mine.send(&ClientMsg::Launch {
+        spec: spec(
+            &["sh", "-c", &format!("touch {marker}; sleep 30")],
+            &[],
+            LaunchCwd::Default,
+        ),
+        place: LaunchPlace::Split {
+            term: TerminalId::from(theirs),
+            dir: SplitDir::Down,
+        },
+    });
+    // A launch the client may make, handled after the refused one.
+    mine.send(&ClientMsg::Launch {
+        spec: spec(
+            &["sh", "-c", "echo OK-$((1+1)); sleep 30"],
+            &[],
+            LaunchCwd::Default,
+        ),
+        place: LaunchPlace::NewTab,
+    });
+    let ws = mine.wait_workspace(|w| w.tabs.len() == 2);
+    mine.wait_screen(leaves(&ws.tabs[1])[0], "OK-2");
+    assert_eq!(leaves(&ws.tabs[0]).len(), 1, "no split in its own window");
+    read_for(&mut other, Duration::from_millis(500));
+    let theirs_now = other.workspace.as_ref().expect("workspace");
+    assert_eq!(theirs_now.tabs.len(), 1);
+    assert_eq!(
+        leaves(&theirs_now.tabs[0]),
+        [theirs],
+        "no split in the other window"
+    );
+    assert!(
+        !std::path::Path::new(&marker).exists(),
+        "the refused command was started"
+    );
 }
 
 #[test]
