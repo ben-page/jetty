@@ -6,9 +6,12 @@
 //! A tab dragged out of the window carries a [`TabDrag`] payload; the app
 //! decides what its release means (see [`crate::tab_drag`]).
 
+use std::collections::HashMap;
+use std::hash::BuildHasher;
+
 use egui::{Align2, Color32, CornerRadius, FontId, Rect, Sense, TextStyle, Ui, vec2};
 use jetty_config::{Rgb, TabStyle};
-use jetty_protocol::{TabId, TabView};
+use jetty_protocol::{LayoutNode, TabId, TabView, TerminalId, TerminalView};
 
 use crate::context::TabDeco;
 use crate::menus::{Command, tab_menu};
@@ -156,6 +159,9 @@ pub struct TabBarModel<'a> {
     pub profiles: &'a [ProfileLabel],
     /// The destinations the tab menu's Move to Workspace offers.
     pub workspaces: &'a [SwitcherEntry],
+    /// Each terminal's status, for each tab's status message (see
+    /// [`tab_message`]).
+    pub terminals: &'a HashMap<TerminalId, TerminalView>,
 }
 
 /// Draws the tab bar for `model`. `cache` holds the titles, widths and rows
@@ -175,6 +181,7 @@ pub fn tab_bar(
         style,
         profiles,
         workspaces,
+        terminals,
     } = model;
     let font = TextStyle::Button.resolve(ui.style());
     let font_key = font_hash(&font, ui.ctx().pixels_per_point());
@@ -212,6 +219,7 @@ pub fn tab_bar(
                         count: tabs.len(),
                         deco: decos.get(i).unwrap_or(&none),
                         marker: marker(tabs[i].status),
+                        message: tab_message(&tabs[i], terminals),
                     };
                     let (rect, c) = draw_tab(ui, &tab, &font, workspaces);
                     tab_rects.push(rect);
@@ -253,6 +261,7 @@ struct TabInput<'a> {
     count: usize,
     deco: &'a TabDeco,
     marker: Option<Marker>,
+    message: Option<&'a str>,
 }
 
 /// Width of the repo tint stripe at a tab's left edge.
@@ -262,6 +271,36 @@ const TINT_BLEND: f32 = 0.12;
 
 fn tint_color(c: Rgb) -> Color32 {
     Color32::from_rgb(c.0, c.1, c.2)
+}
+
+/// A tab's accessibility label and tooltip: its full title, then its
+/// status and status message. Built only when asked for: the tooltip while
+/// hovered, the label when an accessibility tree is being produced.
+fn describe_tab(resp: &egui::Response, tab: &TabInput<'_>) {
+    let marker = tab.marker;
+    resp.widget_info(|| {
+        let label = match marker {
+            Some(m) => match tab.message {
+                Some(msg) => format!("{}, {}: {msg}", tab.full_title, m.label),
+                None => format!("{}, {}", tab.full_title, m.label),
+            },
+            None => tab.full_title.to_owned(),
+        };
+        egui::WidgetInfo::labeled(egui::Role::Button, true, label)
+    });
+    if tab.title != tab.full_title || marker.is_some() {
+        resp.clone().on_hover_ui(|ui| {
+            if tab.title != tab.full_title {
+                ui.label(tab.full_title);
+            }
+            if let Some(m) = marker {
+                match tab.message {
+                    Some(msg) => ui.label(format!("{}: {msg}", m.label)),
+                    None => ui.label(m.label),
+                };
+            }
+        });
+    }
 }
 
 /// Draws one tab; returns its rect and the command given to it, if any.
@@ -363,32 +402,29 @@ fn draw_tab(
             egui::StrokeKind::Inside,
         );
     }
-    // Built only when asked for: the tooltip while hovered, the label when
-    // an accessibility tree is being produced.
-    let marker = tab.marker;
-    resp.widget_info(|| {
-        let label = match marker {
-            Some(m) => format!("{}, {}", tab.full_title, m.label),
-            None => tab.full_title.to_owned(),
-        };
-        egui::WidgetInfo::labeled(egui::Role::Button, true, label)
-    });
-    if tab.title != tab.full_title || marker.is_some() {
-        resp.clone().on_hover_ui(|ui| {
-            if tab.title != tab.full_title {
-                ui.label(tab.full_title);
-            }
-            if let Some(m) = marker {
-                ui.label(m.label);
-            }
-        });
-    }
+    describe_tab(&resp, tab);
     resp.context_menu(|ui| {
         if let Some(c) = tab_menu(ui, tab.index, tab.count, workspaces) {
             picked = Some(c);
         }
     });
     (rect, picked)
+}
+
+/// The status message of a tab's loudest terminal: the first terminal of
+/// the tab whose status equals the tab's and that has a message.
+#[must_use]
+pub fn tab_message<'a, S: BuildHasher>(
+    tab: &TabView,
+    terminals: &'a HashMap<TerminalId, TerminalView, S>,
+) -> Option<&'a str> {
+    tab.layout.nodes.iter().find_map(|n| match n {
+        LayoutNode::Leaf(t) => terminals
+            .get(t)
+            .filter(|v| v.status == tab.status)
+            .and_then(|v| v.status_msg.as_deref()),
+        _ => None,
+    })
 }
 
 /// Draws a status marker at the right end of a tab: a filled circle or a
@@ -498,6 +534,35 @@ pub fn tab_rows_into(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jetty_protocol::StatusView;
+
+    #[test]
+    fn tab_message_comes_from_the_loudest_terminal() {
+        let t = TerminalId::from;
+        let mut tab = TabView::default();
+        tab.layout.nodes = vec![
+            LayoutNode::Leaf(t(1)),
+            LayoutNode::Leaf(t(2)),
+            LayoutNode::Leaf(t(3)),
+        ];
+        tab.status = StatusView::NeedsYou;
+        let view = |n: u64, status, msg: Option<&str>| {
+            let mut v = TerminalView::default();
+            v.id = t(n);
+            v.status = status;
+            v.status_msg = msg.map(str::to_owned);
+            (t(n), v)
+        };
+        let terms: HashMap<_, _> = [
+            view(1, StatusView::Working, Some("thinking")),
+            view(2, StatusView::NeedsYou, None),
+            view(3, StatusView::NeedsYou, Some("allow rm?")),
+        ]
+        .into();
+        assert_eq!(tab_message(&tab, &terms), Some("allow rm?"));
+        tab.status = StatusView::Done;
+        assert_eq!(tab_message(&tab, &terms), None);
+    }
 
     fn tab_rows(widths: &[f32], available: f32, style: TabStyle) -> Vec<Vec<usize>> {
         let (mut order, mut rows) = (Vec::new(), Vec::new());

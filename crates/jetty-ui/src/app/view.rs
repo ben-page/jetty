@@ -216,6 +216,7 @@ impl ClientApp {
             style: self.tab_style,
             profiles: &self.profiles.labels,
             workspaces: entries,
+            terminals: &self.statuses.terminals,
         };
         let panel = match self.tab_position {
             TabPosition::Bottom => egui::Panel::bottom("jetty-tabs"),

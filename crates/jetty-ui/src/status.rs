@@ -76,6 +76,8 @@ pub fn seen_to_send<S: BuildHasher, T: BuildHasher>(
     terminals: &HashMap<TerminalId, TerminalView, S>,
     sent: &mut HashMap<TerminalId, StatusView, T>,
 ) -> Vec<ClientMsg> {
+    // A status that moved since it was sent is a new one, seen or not.
+    sent.retain(|t, s| terminals.get(t).is_some_and(|v| v.status == *s));
     let mut out = Vec::new();
     if !window_focused {
         return out;
@@ -158,6 +160,7 @@ mod tests {
             )
         );
         assert!(!needs.small && !working.small);
+        assert!(!failed.small && !done.small && !quiet.small);
     }
 
     #[test]
@@ -183,6 +186,19 @@ mod tests {
         let idle = views(&[(1, StatusView::Idle)]);
         assert_eq!(seen_to_send(true, &[t(1)], &idle, &mut sent), none());
         assert_eq!(seen_to_send(true, &[t(1)], &failed, &mut sent).len(), 1);
+    }
+
+    #[test]
+    fn a_status_change_while_hidden_is_sent_again_on_return() {
+        let mut sent = HashMap::new();
+        let done = views(&[(1, StatusView::Done)]);
+        assert_eq!(seen_to_send(true, &[t(1)], &done, &mut sent).len(), 1);
+        // The tab is switched away: terminal 1 goes Working, then Done again.
+        let working = views(&[(1, StatusView::Working)]);
+        assert_eq!(seen_to_send(true, &[t(2)], &working, &mut sent), none());
+        assert_eq!(seen_to_send(true, &[t(2)], &done, &mut sent), none());
+        // Back on it: the new Done is marked seen.
+        assert_eq!(seen_to_send(true, &[t(1)], &done, &mut sent).len(), 1);
     }
 
     #[test]

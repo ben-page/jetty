@@ -518,14 +518,8 @@ impl ClientApp {
             .callback_resources
             .insert(RenderResources::new(shared));
 
-        let (profiles, (tx, settings_rx)) = (ProfileState::load(s), unbounded());
-        let wake = ctx.clone();
-        let watcher = jetty_config::watch(&opts.settings_path, move |r| {
-            let _ = tx.send(r);
-            wake.request_repaint();
-        })
-        .inspect_err(|e| tracing::warn!(error = %e, "settings will not reload live"))
-        .ok();
+        let profiles = ProfileState::load(s);
+        let (watcher, settings_rx) = watch_settings(&opts.settings_path, &ctx);
 
         let settings_writer =
             persist::SettingsWriter::start(opts.settings_path.clone(), ctx.clone())
@@ -805,6 +799,26 @@ impl eframe::App for ClientApp {
             self.send(ClientMsg::Detach);
         }
     }
+}
+
+/// Watches the settings file, waking `ctx` on a change; the watcher is
+/// `None` (logged) when it cannot start.
+fn watch_settings(
+    path: &std::path::Path,
+    ctx: &egui::Context,
+) -> (
+    Option<jetty_config::Watcher>,
+    Receiver<Result<Settings, ConfigError>>,
+) {
+    let (tx, rx) = unbounded();
+    let wake = ctx.clone();
+    let watcher = jetty_config::watch(path, move |r| {
+        let _ = tx.send(r);
+        wake.request_repaint();
+    })
+    .inspect_err(|e| tracing::warn!(error = %e, "settings will not reload live"))
+    .ok();
+    (watcher, rx)
 }
 
 /// The configured bindings, or the defaults if the configuration is bad.
