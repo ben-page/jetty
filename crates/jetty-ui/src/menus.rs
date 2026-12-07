@@ -129,9 +129,10 @@ pub fn menu_bar(ui: &mut Ui, cx: &MenuContext<'_>) -> Option<Command> {
 
 /// The entries of one top menu, with letters assigned.
 ///
-/// An entry whose target does not exist (no focused terminal, no active
-/// tab) is left out; one whose target exists but cannot act now is
-/// disabled.
+/// Every built-in entry is always present, so its letter never depends on
+/// the window's state: one that cannot act now (no selection, no focused
+/// terminal, no active tab) is disabled. Only the dynamic lists (profiles,
+/// Recently Closed) vary in length.
 #[must_use]
 pub fn menu_entries(menu: &TopMenu, cx: &MenuContext<'_>) -> Vec<Entry> {
     let mut entries = match menu.title {
@@ -151,38 +152,32 @@ fn bound(cx: &MenuContext<'_>, label: &str, command: Command, action: Action) ->
     Entry::command(label, command).shortcut(chord_label(cx.bindings, action))
 }
 
+/// The command for `target`, and whether there is one. Without a target the
+/// command carries a default placeholder (terminal 0, tab 0); the caller
+/// disables the entry, and a disabled entry never runs (it is drawn with
+/// `add_enabled(false, ..)`), so the placeholder never reaches the app.
+fn targeted<T: Default>(target: Option<T>, make: impl FnOnce(T) -> Command) -> (Command, bool) {
+    let exists = target.is_some();
+    (make(target.unwrap_or_default()), exists)
+}
+
 /// Copy, Paste, Select All; the panes.
 fn terminal_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
-    let mut v = vec![bound(cx, "Copy", Command::Copy, Action::Copy).enabled(cx.has_selection)];
-    if let Some(t) = cx.key_target {
-        v.push(bound(cx, "Paste", Command::Paste(t), Action::Paste));
-        v.push(bound(
-            cx,
-            "Select All",
-            Command::SelectAll(t),
-            Action::SelectAll,
-        ));
-    }
-    v.push(Entry::separator());
-    if let Some(t) = cx.focused {
-        let right = Command::Split(t, SplitDir::Right);
-        let down = Command::Split(t, SplitDir::Down);
-        v.push(bound(cx, "Split Right", right, Action::SplitRight));
-        v.push(bound(cx, "Split Down", down, Action::SplitDown));
-    }
-    v.push(
-        bound(cx, "Resize Panes", Command::ResizeMode, Action::ResizeMode)
-            .enabled(cx.focused.is_some()),
-    );
-    if let Some(t) = cx.key_target {
-        v.push(bound(
-            cx,
-            "Close Pane",
-            Command::CloseTerminal(t),
-            Action::ClosePane,
-        ));
-    }
-    v
+    let (paste, has_key_target) = targeted(cx.key_target, Command::Paste);
+    let (select_all, _) = targeted(cx.key_target, Command::SelectAll);
+    let (close, _) = targeted(cx.key_target, Command::CloseTerminal);
+    let (right, has_focus) = targeted(cx.focused, |t| Command::Split(t, SplitDir::Right));
+    let (down, _) = targeted(cx.focused, |t| Command::Split(t, SplitDir::Down));
+    vec![
+        bound(cx, "Copy", Command::Copy, Action::Copy).enabled(cx.has_selection),
+        bound(cx, "Paste", paste, Action::Paste).enabled(has_key_target),
+        bound(cx, "Select All", select_all, Action::SelectAll).enabled(has_key_target),
+        Entry::separator(),
+        bound(cx, "Split Right", right, Action::SplitRight).enabled(has_focus),
+        bound(cx, "Split Down", down, Action::SplitDown).enabled(has_focus),
+        bound(cx, "Resize Panes", Command::ResizeMode, Action::ResizeMode).enabled(has_focus),
+        bound(cx, "Close Pane", close, Action::ClosePane).enabled(has_key_target),
+    ]
 }
 
 /// New tabs; the active tab; Recently Closed.
@@ -197,26 +192,25 @@ fn tab_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
                 .shortcut(profile_chord_label(cx.profile_bindings, i))
         })
         .collect();
+    let (rename, has_tab) = targeted(cx.active_tab, Command::RenameTab);
+    let (close_others, _) = targeted(cx.active_tab, Command::CloseOtherTabs);
+    let (move_away, _) = targeted(cx.active_tab, Command::MoveTabToNewWindow);
+    let others = has_tab && cx.tab_count > 1;
     let mut v = vec![
         bound(cx, "New Tab", Command::NewTab, Action::NewTab),
         Entry::submenu("New Tab with Profile", profiles),
         Entry::separator(),
+        Entry::command("Rename Tab…", rename).enabled(has_tab),
+        Entry::command("Close Other Tabs", close_others).enabled(others),
+        bound(
+            cx,
+            "Move Tab to New Window",
+            move_away,
+            Action::MoveTabToNewWindow,
+        )
+        .enabled(others),
+        Entry::separator(),
     ];
-    if let Some(i) = cx.active_tab {
-        let others = cx.tab_count > 1;
-        v.push(Entry::command("Rename Tab…", Command::RenameTab(i)));
-        v.push(Entry::command("Close Other Tabs", Command::CloseOtherTabs(i)).enabled(others));
-        v.push(
-            bound(
-                cx,
-                "Move Tab to New Window",
-                Command::MoveTabToNewWindow(i),
-                Action::MoveTabToNewWindow,
-            )
-            .enabled(others),
-        );
-        v.push(Entry::separator());
-    }
     let closed = if cx.closed.is_empty() {
         vec![Entry::note("Nothing closed yet")]
     } else {

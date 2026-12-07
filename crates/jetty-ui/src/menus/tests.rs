@@ -54,7 +54,7 @@ fn full(f: &Fixture) -> MenuContext<'_> {
     }
 }
 
-/// No terminal, no selection, one tab, no scratch terminal, nothing
+/// No terminal, no selection, no tab, no scratch terminal, nothing
 /// closed, the Scroll tab style.
 fn bare(f: &Fixture) -> MenuContext<'_> {
     MenuContext {
@@ -63,7 +63,8 @@ fn bare(f: &Fixture) -> MenuContext<'_> {
         closed: &[],
         tab_style: TabStyle::Scroll,
         has_selection: false,
-        tab_count: 1,
+        active_tab: None,
+        tab_count: 0,
         has_scratch: false,
         ..full(f)
     }
@@ -99,6 +100,17 @@ fn find(cx: &MenuContext<'_>, command: Command) -> Option<(&'static str, Entry)>
         flat(&entries)
             .into_iter()
             .find(|e| command_of(e) == Some(command))
+            .map(|e| (m.title, e.clone()))
+    })
+}
+
+/// The top menu and the entry labeled `label`, if any menu has it.
+fn find_label(cx: &MenuContext<'_>, label: &str) -> Option<(&'static str, Entry)> {
+    TOP_MENUS.iter().find_map(|m| {
+        let entries = menu_entries(m, cx);
+        flat(&entries)
+            .into_iter()
+            .find(|e| e.label == label)
             .map(|e| (m.title, e.clone()))
     })
 }
@@ -154,6 +166,36 @@ fn every_top_menu_has_entries() {
             "{} is empty",
             m.title
         );
+    }
+}
+
+/// The submenus whose contents are dynamic lists: their length varies.
+const DYNAMIC: [&str; 2] = ["New Tab with Profile", "Recently Closed"];
+
+/// Every lettered entry as (path, letter), dynamic lists' contents left out.
+fn letter_map(entries: &[Entry], path: &str, out: &mut Vec<(String, Option<char>)>) {
+    for e in entries {
+        if matches!(e.kind, EntryKind::Separator | EntryKind::Note) {
+            continue;
+        }
+        let here = format!("{path} › {}", e.label);
+        out.push((here.clone(), e.letter));
+        if let EntryKind::Submenu(sub) = &e.kind
+            && !DYNAMIC.contains(&e.label.as_str())
+        {
+            letter_map(sub, &here, out);
+        }
+    }
+}
+
+#[test]
+fn built_in_letters_do_not_depend_on_window_state() {
+    let f = fixture();
+    for m in TOP_MENUS {
+        let (mut full_map, mut bare_map) = (Vec::new(), Vec::new());
+        letter_map(&menu_entries(m, &full(&f)), m.title, &mut full_map);
+        letter_map(&menu_entries(m, &bare(&f)), m.title, &mut bare_map);
+        assert_eq!(full_map, bare_map, "{}", m.title);
     }
 }
 
@@ -218,28 +260,31 @@ fn every_old_item_is_still_in_the_menus() {
     let (_, wrap) = find(&cx, Command::SetTabStyle(TabStyle::Wrap)).unwrap();
     assert!(matches!(wrap.kind, EntryKind::Radio { selected: true, .. }));
 
-    // The same items in the bare state: what needs a terminal is gone,
-    // what cannot act is disabled, as before.
+    // The bare state: every built-in item is still there (letters never
+    // depend on the window's state); what has no target or cannot act is
+    // disabled.
     let cx = bare(&f);
-    for gone in [
-        Command::Split(t, SplitDir::Right),
-        Command::Split(t, SplitDir::Down),
-        Command::CloseTerminal(t),
-        Command::Paste(t),
-        Command::SelectAll(t),
+    for (label, on) in [
+        ("Copy", false),
+        ("Paste", false),
+        ("Select All", false),
+        ("Split Right", false),
+        ("Split Down", false),
+        ("Resize Panes", false),
+        ("Close Pane", false),
+        ("Rename Tab…", false),
+        ("Close Other Tabs", false),
+        ("Move Tab to New Window", false),
+        ("Promote Scratch to Tab", false),
+        ("New Tab", true),
+        ("New Window", true),
+        ("Close Window", true),
+        ("Quit and End Everything", true),
+        ("Scratch Terminal", true),
+        ("Command Palette…", true),
     ] {
-        assert!(find(&cx, gone).is_none(), "{gone:?} is shown");
-    }
-    for (command, on) in [
-        (Command::Copy, false),
-        (Command::ResizeMode, false),
-        (Command::MoveTabToNewWindow(0), false),
-        (Command::PromoteScratch, false),
-        (Command::NewTab, true),
-        (Command::CloseWindow, true),
-    ] {
-        let (_, e) = find(&cx, command).unwrap();
-        assert_eq!(enabled(&e), on, "{command:?}");
+        let (_, e) = find_label(&cx, label).unwrap_or_else(|| panic!("{label} is missing"));
+        assert_eq!(enabled(&e), on, "{label}");
     }
     let (_, scroll) = find(&cx, Command::SetTabStyle(TabStyle::Scroll)).unwrap();
     assert!(matches!(
@@ -277,13 +322,15 @@ fn tab_entries_act_on_the_active_tab() {
     };
     assert!(!enabled(&find(&cx, Command::CloseOtherTabs(0)).unwrap().1));
     assert!(enabled(&find(&cx, Command::RenameTab(0)).unwrap().1));
-    // No active tab: no tab to act on.
+    // No active tab: no tab to act on, so shown but disabled.
     let cx = MenuContext {
         active_tab: None,
         ..full(&f)
     };
-    assert!(find(&cx, Command::RenameTab(0)).is_none());
-    assert!(find(&cx, Command::CloseOtherTabs(0)).is_none());
+    for label in ["Rename Tab…", "Close Other Tabs", "Move Tab to New Window"] {
+        let (_, e) = find_label(&cx, label).unwrap_or_else(|| panic!("{label} is missing"));
+        assert!(!enabled(&e), "{label}");
+    }
 }
 
 #[test]
