@@ -78,7 +78,7 @@ use crate::term_view::{ResizeTracker, TermView};
 pub type StartServer = Arc<dyn Fn() -> io::Result<()> + Send + Sync>;
 
 /// What a new window shows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WindowTarget {
     /// This detached workspace (Move Tab to New Window, a tab dropped
     /// outside every window).
@@ -88,6 +88,9 @@ pub enum WindowTarget {
     NewWorkspace {
         /// The terminal whose folder the tab starts in.
         cwd_from: Option<TerminalId>,
+        /// The profile the first tab runs (New Tab with
+        /// `new_terminal = "window"`); `None`: the default profile.
+        profile: Option<String>,
     },
 }
 
@@ -148,6 +151,10 @@ pub struct AppOptions {
     pub open_window: OpenWindow,
     /// Opens the user guides in the browser (Help › User Guides).
     pub open_url: OpenUrl,
+    /// The profile this window's first tab runs (a window opened by New Tab
+    /// with `new_terminal = "window"`); `None`, or a name no profile has:
+    /// the default profile.
+    pub first_profile: Option<String>,
 }
 
 /// Window options the app relies on: the wgpu renderer, the app id and icon
@@ -510,7 +517,7 @@ impl ClientApp {
         let link = Link::Connecting(session::spawn_connect(
             &opts.start_server,
             opts.attach,
-            profiles.default_launch(s),
+            profiles.first_launch(s, opts.first_profile.as_deref()),
             &ctx,
         ));
         Ok(Self {
@@ -829,15 +836,29 @@ impl ProfileState {
     /// creates (D8). No focused terminal: a `Current` folder is left to the
     /// attach's `cwd_from` (New Window) or the server's default.
     fn default_launch(&self, s: &Settings) -> Option<LaunchSpec> {
-        s.profiles
-            .get(s.default_profile_index())
+        self.first_launch(s, None)
+    }
+
+    /// The launch for this window's first workspace: the profile named
+    /// `first` if there is one, else the default's (an unknown name is
+    /// logged at `warn`).
+    fn first_launch(&self, s: &Settings, first: Option<&str>) -> Option<LaunchSpec> {
+        let named = first.and_then(|name| {
+            let found = s.profiles.iter().find(|p| p.name == name);
+            if found.is_none() {
+                tracing::warn!(profile = name, "unknown profile; using the default");
+            }
+            found
+        });
+        named
+            .or_else(|| s.profiles.get(s.default_profile_index()))
             .map(|p| launch_spec(p, None, self.home.as_deref(), s.shell_integration.enabled))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::opacity_notice;
+    use super::*;
 
     #[test]
     fn opacity_change_needs_a_new_window_notice() {
@@ -848,5 +869,22 @@ mod tests {
         // A transparent window applies every change live.
         assert_eq!(opacity_notice(true, 0.8), None);
         assert_eq!(opacity_notice(true, 1.0), None);
+    }
+
+    #[test]
+    fn first_profile_selects_the_launch() {
+        let s = Settings::default();
+        let state = ProfileState::load(&s);
+        let default = state.default_launch(&s).expect("a default profile");
+        let named = state
+            .first_launch(&s, Some("Claude Code here"))
+            .expect("a launch");
+        assert_eq!(named.profile, "Claude Code here");
+        assert_ne!(named.profile, default.profile);
+        assert_eq!(
+            state.first_launch(&s, Some("No such profile")),
+            Some(default.clone())
+        );
+        assert_eq!(state.first_launch(&s, None), Some(default));
     }
 }

@@ -37,8 +37,10 @@ pub(super) struct WindowsUi {
 impl WindowsUi {
     /// New Window: queues a window on a new workspace whose tab starts in
     /// `cwd_from`'s folder.
-    pub(super) fn new_window(&mut self, cwd_from: Option<TerminalId>) {
-        self.launches.push(WindowTarget::NewWorkspace { cwd_from });
+    /// `profile` names the profile its first tab runs (`None`: the default).
+    pub(super) fn new_window(&mut self, cwd_from: Option<TerminalId>, profile: Option<String>) {
+        self.launches
+            .push(WindowTarget::NewWorkspace { cwd_from, profile });
     }
 }
 
@@ -74,14 +76,14 @@ impl LaunchQueue {
     /// with no launch waiting is dropped (tokens are single-use and expire);
     /// one that arrives after its launch went without goes to the next.
     fn next(&mut self, token: Option<String>, now: Instant) -> Option<WindowLaunch> {
-        let &(target, asked) = self.waiting.front()?;
+        let asked = self.waiting.front()?.1;
         if token.is_none() {
             let at = asked?;
             if now.saturating_duration_since(at) < TOKEN_WAIT {
                 return None;
             }
         }
-        self.waiting.pop_front();
+        let (target, _) = self.waiting.pop_front()?;
         Some(WindowLaunch {
             target,
             activation_token: token,
@@ -126,7 +128,7 @@ fn flush_launches(open: &OpenWindow, queue: &mut LaunchQueue) {
 
 /// Runs `open`; on failure returns the notice to show.
 fn launch(open: &OpenWindow, l: WindowLaunch) -> Option<String> {
-    let shows = l.target;
+    let shows = l.target.clone();
     match open(l) {
         Ok(()) => None,
         Err(e) => {
@@ -273,7 +275,10 @@ mod tests {
         assert_eq!(launch(&working, launch_of(3)), None);
         // New Window moved no tab: the notice says only that it failed.
         let fresh = WindowLaunch {
-            target: WindowTarget::NewWorkspace { cwd_from: None },
+            target: WindowTarget::NewWorkspace {
+                cwd_from: None,
+                profile: None,
+            },
             activation_token: None,
         };
         assert_eq!(
@@ -294,16 +299,33 @@ mod tests {
     fn new_window_queues_a_launch_on_a_new_workspace() {
         let t = Instant::now();
         let mut w = WindowsUi::default();
-        w.new_window(Some(TerminalId::from(4)));
+        w.new_window(Some(TerminalId::from(4)), None);
         assert!(w.launches.token_request(t), "asks for an activation token");
         let l = w.launches.next(None, t + TOKEN_WAIT).expect("a launch");
         assert_eq!(
             l.target,
             WindowTarget::NewWorkspace {
-                cwd_from: Some(TerminalId::from(4))
+                cwd_from: Some(TerminalId::from(4)),
+                profile: None,
             }
         );
         assert!(w.launches.is_empty());
+    }
+
+    #[test]
+    fn new_window_carries_the_profile() {
+        let t = Instant::now();
+        let mut w = WindowsUi::default();
+        w.new_window(None, Some("Claude Code here".into()));
+        assert!(w.launches.token_request(t));
+        let l = w.launches.next(None, t + TOKEN_WAIT).expect("a launch");
+        assert_eq!(
+            l.target,
+            WindowTarget::NewWorkspace {
+                cwd_from: None,
+                profile: Some("Claude Code here".into()),
+            }
+        );
     }
 
     #[test]
@@ -340,8 +362,8 @@ mod tests {
         let ms = Duration::from_millis;
         let mut w = WindowsUi::default();
         // Two New Window commands in one frame.
-        w.new_window(Some(TerminalId::from(4)));
-        w.new_window(None);
+        w.new_window(Some(TerminalId::from(4)), None);
+        w.new_window(None, None);
         assert!(w.launches.token_request(t), "the first launch asks");
         assert!(
             !w.launches.token_request(t + ms(50)),
@@ -353,7 +375,8 @@ mod tests {
                 .map(as_pair),
             Some((
                 WindowTarget::NewWorkspace {
-                    cwd_from: Some(TerminalId::from(4))
+                    cwd_from: Some(TerminalId::from(4)),
+                    profile: None,
                 },
                 Some("tok-1".to_owned())
             ))
@@ -365,7 +388,10 @@ mod tests {
                 .next(Some("tok-2".into()), t + ms(90))
                 .map(as_pair),
             Some((
-                WindowTarget::NewWorkspace { cwd_from: None },
+                WindowTarget::NewWorkspace {
+                    cwd_from: None,
+                    profile: None,
+                },
                 Some("tok-2".to_owned())
             ))
         );
@@ -377,7 +403,10 @@ mod tests {
         let t = Instant::now();
         let mut q = LaunchQueue::default();
         q.push(ws(1));
-        q.push(WindowTarget::NewWorkspace { cwd_from: None });
+        q.push(WindowTarget::NewWorkspace {
+            cwd_from: None,
+            profile: None,
+        });
         q.push(ws(2));
         assert!(q.token_request(t), "the first is waiting for its token");
         let opened = Arc::new(Mutex::new(Vec::new()));
@@ -391,7 +420,13 @@ mod tests {
             *opened.lock().expect("lock"),
             vec![
                 (ws(1), None),
-                (WindowTarget::NewWorkspace { cwd_from: None }, None),
+                (
+                    WindowTarget::NewWorkspace {
+                        cwd_from: None,
+                        profile: None,
+                    },
+                    None
+                ),
                 (ws(2), None),
             ],
             "every launch, oldest first, token or not"

@@ -111,6 +111,18 @@ impl ClientApp {
         }
     }
 
+    /// New Tab (or New Tab with Profile) with `new_terminal = "window"`: a new
+    /// window running the profile at `profile` in the keyboard's terminal's
+    /// folder (as New Tab). An index the settings no longer have does nothing.
+    pub(super) fn new_terminal(&mut self, profile: usize) {
+        let Some(p) = self.settings.profiles.get(profile) else {
+            return;
+        };
+        self.windows
+            .new_window(self.key_target(), Some(p.name.clone()));
+        self.ctx.request_repaint();
+    }
+
     /// Carries out a workspace command; other commands do nothing here.
     pub(super) fn run_workspace_command(&mut self, cmd: Command) {
         let mode = self.settings.workspaces.window_mode;

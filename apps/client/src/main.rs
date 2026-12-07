@@ -59,6 +59,8 @@ struct Args {
     grid: Option<(u16, u16)>,
     maximized: bool,
     attach: AttachTo,
+    /// The profile the first tab starts with (hidden `--profile NAME`).
+    profile: Option<String>,
 }
 
 /// Parses `COLSxROWS` (each 2..=1000 columns, 1..=1000 rows).
@@ -92,6 +94,7 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> anyhow::Result<Args> {
     let mut attach_workspace = None;
     let mut new_workspace = false;
     let mut cwd_from = None;
+    let mut profile = None;
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--foreground-server" => args.foreground_server = true,
@@ -118,6 +121,7 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> anyhow::Result<Args> {
             }
             "--new-workspace" => new_workspace = true,
             "--cwd-from" => cwd_from = Some(parse_id(&arg, "TERMINAL", it.next())?),
+            "--profile" => profile = Some(it.next().context("--profile needs NAME")?),
             "-h" | "--help" => {
                 println!("{USAGE}");
                 std::process::exit(0);
@@ -134,6 +138,10 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> anyhow::Result<Args> {
         },
         (None, false, None) => AttachTo::Default,
     };
+    if profile.is_some() && !new_workspace {
+        bail!("--profile needs --new-workspace");
+    }
+    args.profile = profile;
     Ok(args)
 }
 
@@ -190,14 +198,17 @@ fn start_server(foreground: bool) -> io::Result<()> {
 fn window_command(exe: &Path, launch: &WindowLaunch) -> Command {
     const TOKEN_VARS: [&str; 2] = ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"];
     let mut cmd = Command::new(exe);
-    match launch.target {
+    match &launch.target {
         WindowTarget::Workspace(ws) => {
             cmd.arg("--attach-workspace").arg(ws.0.to_string());
         }
-        WindowTarget::NewWorkspace { cwd_from } => {
+        WindowTarget::NewWorkspace { cwd_from, profile } => {
             cmd.arg("--new-workspace");
             if let Some(t) = cwd_from {
                 cmd.arg("--cwd-from").arg(t.0.to_string());
+            }
+            if let Some(name) = profile {
+                cmd.arg("--profile").arg(name);
             }
         }
     }
@@ -280,6 +291,7 @@ fn main() -> anyhow::Result<ExitCode> {
         client_state_store,
         open_window,
         open_url: Arc::new(jetty_platform::open_url),
+        first_profile: args.profile,
     };
     let mut native = native_options(transparent);
     if args.maximized {
@@ -457,7 +469,10 @@ mod tests {
     #[test]
     fn window_command_for_a_new_workspace_passes_the_folder_terminal() {
         let launch = |cwd_from| WindowLaunch {
-            target: WindowTarget::NewWorkspace { cwd_from },
+            target: WindowTarget::NewWorkspace {
+                cwd_from,
+                profile: None,
+            },
             activation_token: Some("tok-2".into()),
         };
         let args_of = |l: &WindowLaunch| -> Vec<String> {
@@ -486,6 +501,44 @@ mod tests {
                 .iter()
                 .all(|(_, v)| v.as_deref() == Some("tok-2")),
             "the token goes to the new window"
+        );
+    }
+
+    #[test]
+    fn parses_profile() {
+        let a = parse(&["--new-workspace", "--profile", "Claude Code here"]).unwrap();
+        assert_eq!(a.profile.as_deref(), Some("Claude Code here"));
+        assert_eq!(parse(&["--new-workspace"]).unwrap().profile, None);
+        assert!(parse(&["--profile", "x"]).is_err());
+        assert!(parse(&["--new-workspace", "--profile"]).is_err());
+    }
+
+    #[test]
+    fn window_command_passes_the_profile() {
+        let l = WindowLaunch {
+            target: WindowTarget::NewWorkspace {
+                cwd_from: Some(9.into()),
+                profile: Some("Claude Code here".into()),
+            },
+            activation_token: None,
+        };
+        let args: Vec<String> = window_command(Path::new("jetty"), &l)
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            [
+                "--new-workspace",
+                "--cwd-from",
+                "9",
+                "--profile",
+                "Claude Code here"
+            ]
+        );
+        assert_eq!(
+            parse_args(args.into_iter()).unwrap().profile.as_deref(),
+            Some("Claude Code here")
         );
     }
 
