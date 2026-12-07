@@ -8,12 +8,13 @@ use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::{Config, LineDamageBounds, Term, TermDamage, TermMode};
 use alacritty_terminal::vte::ansi::Processor;
+use jetty_core::ShellMark;
 use jetty_protocol::{CursorView, Modes, MouseEvent};
 
 use crate::encode::RawRows;
 use crate::lines::{LineBase, LineTracker};
 use crate::modes::{modes_of, mouse_report, shape_of};
-use crate::osc::{OscScanner, sanitize_title};
+use crate::osc::{OscEvent, OscScanner, sanitize_title};
 
 /// Something the terminal wants the server to act on, produced by [`TermState::feed`].
 ///
@@ -33,6 +34,8 @@ pub enum TermEvent {
     PtyWrite(Vec<u8>),
     /// Bell.
     Bell,
+    /// OSC 133/633 shell mark (prompt, command start/end, command line).
+    Shell(ShellMark),
 }
 
 /// How much of the viewport changed since the last [`TermState::take_damage`].
@@ -142,7 +145,12 @@ impl TermState {
                 _ => {}
             }
         }
-        self.osc.scan(bytes, |cwd| events.push(TermEvent::Cwd(cwd)));
+        self.osc.scan(bytes, |ev| {
+            events.push(match ev {
+                OscEvent::Cwd(cwd) => TermEvent::Cwd(cwd),
+                OscEvent::Shell(mark) => TermEvent::Shell(mark),
+            });
+        });
     }
 
     /// When a synchronized update (mode 2026) started by the program must be given up, if one is

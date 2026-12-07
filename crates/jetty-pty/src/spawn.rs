@@ -74,7 +74,7 @@ pub trait TerminalSink: Send + Sync {
     /// output (up to 1 MiB) and after a synchronized-update flush; the sink is
     /// expected to coalesce.
     fn damaged(&self, t: TerminalId);
-    /// Title, working-directory or bell events from a batch. Never empty;
+    /// Title, working-directory, shell-mark or bell events from a batch. Never empty;
     /// query replies (`PtyWrite`) are routed to the PTY and not delivered.
     fn events(&self, t: TerminalId, ev: Vec<TermEvent>);
     /// The child exited and its output is fully drained. `None` if it was

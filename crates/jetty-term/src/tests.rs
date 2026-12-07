@@ -6,6 +6,8 @@ use jetty_protocol::{
     CursorShape, MAX_TITLE, MouseEvent, MouseKind, MouseMode, RowBuilder, decode_row,
 };
 
+use jetty_core::{MAX_COMMAND_LEN, MarkKind, ShellMark};
+
 use crate::{DamageKind, LineBase, RawRows, TermEvent, TermState, encode_rows, sanitize_title};
 
 fn term() -> TermState {
@@ -161,11 +163,131 @@ fn osc7_rejects_non_file_urls() {
 #[test]
 fn osc7_overlong_is_dropped() {
     let mut t = term();
-    let long = format!("\x1b]7;file:///{}\x07", "a".repeat(10_000));
+    let long = format!(
+        "\x1b]7;file:///{}\x07",
+        "a".repeat(4 * MAX_COMMAND_LEN + 2048)
+    );
     assert_eq!(feed(&mut t, &long), Vec::new());
     // The scanner recovers for the next sequence.
     let ev = feed(&mut t, "\x1b]7;file:///ok\x07");
     assert_eq!(ev, vec![TermEvent::Cwd("/ok".into())]);
+}
+
+fn mark(kind: MarkKind, nonce: Option<&str>) -> TermEvent {
+    TermEvent::Shell(ShellMark {
+        kind,
+        nonce: nonce.map(Into::into),
+    })
+}
+
+#[test]
+fn osc133_marks_and_exit_codes() {
+    let mut t = term();
+    let ev = feed(
+        &mut t,
+        "\x1b]133;A;jetty=n\x07\x1b]133;C;jetty=n\x1b\\\x1b]133;D;2;jetty=n\x07",
+    );
+    assert_eq!(
+        ev,
+        vec![
+            mark(MarkKind::PromptStart, Some("n")),
+            mark(MarkKind::CommandStart, Some("n")),
+            mark(MarkKind::CommandEnd { exit: Some(2) }, Some("n")),
+        ]
+    );
+}
+
+#[test]
+fn osc133_d_without_exit_and_unknown_kinds() {
+    let mut t = term();
+    assert_eq!(
+        feed(&mut t, "\x1b]133;D\x07"),
+        vec![mark(MarkKind::CommandEnd { exit: None }, None)]
+    );
+    assert_eq!(feed(&mut t, "\x1b]133;P;k=i\x07"), Vec::new());
+    assert_eq!(feed(&mut t, "\x1b]133;L\x07"), Vec::new());
+    assert_eq!(feed(&mut t, "\x1b]133;Z\x07"), Vec::new());
+}
+
+#[test]
+fn osc633_e_unescapes_and_carries_nonce() {
+    let mut t = term();
+    let ev = feed(&mut t, "\x1b]633;E;echo a\\x3bb \\\\ c\\x0a;n\x07");
+    assert_eq!(
+        ev,
+        vec![mark(
+            MarkKind::CommandLine("echo a;b \\ c\n".into()),
+            Some("n")
+        )]
+    );
+}
+
+#[test]
+fn osc633_e_bad_escape_is_dropped() {
+    let mut t = term();
+    assert_eq!(feed(&mut t, "\x1b]633;E;bad\\q;n\x07"), Vec::new());
+}
+
+#[test]
+fn osc133_c_cmdline_url_gives_untrusted_line_then_start() {
+    let mut t = term();
+    let ev = feed(&mut t, "\x1b]133;C;cmdline_url=git%20status\x07");
+    assert_eq!(
+        ev,
+        vec![
+            mark(MarkKind::CommandLine("git status".into()), None),
+            mark(MarkKind::CommandStart, None),
+        ]
+    );
+}
+
+#[test]
+fn osc633_e_split_across_feeds() {
+    let full = "\x1b]633;E;echo a\\x3bb \\\\ c;n\x1b\\";
+    let want = vec![mark(
+        MarkKind::CommandLine("echo a;b \\ c".into()),
+        Some("n"),
+    )];
+    for at in 0..=full.len() {
+        let mut t = term();
+        let mut ev = feed(&mut t, &full[..at]);
+        ev.extend(feed(&mut t, &full[at..]));
+        assert_eq!(ev, want, "split at {at}");
+    }
+}
+
+#[test]
+fn long_command_line_up_to_cap_is_kept_and_over_cap_dropped() {
+    let mut t = term();
+    let at_cap = format!("\x1b]633;E;{};n\x07", "\\x41".repeat(MAX_COMMAND_LEN));
+    let ev = feed(&mut t, &at_cap);
+    assert_eq!(
+        ev,
+        vec![mark(
+            MarkKind::CommandLine("A".repeat(MAX_COMMAND_LEN)),
+            Some("n")
+        )]
+    );
+    let ev = feed(&mut t, "\x1b]133;A\x07");
+    assert_eq!(ev, vec![mark(MarkKind::PromptStart, None)]);
+
+    let over = format!("\x1b]633;E;{};n\x07", "\\x41".repeat(MAX_COMMAND_LEN + 1));
+    assert_eq!(feed(&mut t, &over), Vec::new());
+    let ev = feed(&mut t, "\x1b]133;A\x07");
+    assert_eq!(ev, vec![mark(MarkKind::PromptStart, None)]);
+}
+
+#[test]
+fn vscode_633_marks_alias_133() {
+    let mut t = term();
+    let ev = feed(&mut t, "\x1b]633;A\x07\x1b]633;D;0\x07");
+    assert_eq!(
+        ev,
+        vec![
+            mark(MarkKind::PromptStart, None),
+            mark(MarkKind::CommandEnd { exit: Some(0) }, None),
+        ]
+    );
 }
 
 #[test]

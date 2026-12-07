@@ -1,13 +1,15 @@
-//! OSC 7 (working directory) sniffing and title sanitising.
+//! OSC 7 (working directory) and OSC 133/633 (shell marks) sniffing, and title sanitising.
 //!
-//! `alacritty_terminal` does not surface OSC 7, so [`OscScanner`] watches the raw byte stream.
+//! `alacritty_terminal` does not surface these, so [`OscScanner`] watches the raw byte stream.
 //! It is a tiny state machine that survives sequences split across `feed` calls.
 
+use jetty_core::{MAX_COMMAND_LEN, MarkKind, ShellMark};
 use jetty_protocol::MAX_TITLE;
 use memchr::memmem::Finder;
 
-/// Longest OSC payload buffered; longer sequences are dropped.
-const MAX_OSC_LEN: usize = 4096;
+/// Longest OSC payload buffered; longer sequences are dropped. A command line escapes to at
+/// most four bytes per byte (`\xHH`), plus room for the mark's other fields.
+const MAX_OSC_LEN: usize = 4 * MAX_COMMAND_LEN + 1024;
 
 const ESC: u8 = 0x1b;
 const BEL: u8 = 0x07;
@@ -26,7 +28,16 @@ enum State {
     OscEsc,
 }
 
-/// Extracts OSC 7 working-directory reports from a byte stream.
+/// Something the scanner found in the byte stream.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum OscEvent {
+    /// OSC 7 working-directory report.
+    Cwd(String),
+    /// OSC 133/633 shell mark.
+    Shell(ShellMark),
+}
+
+/// Extracts OSC 7 working-directory reports and OSC 133/633 shell marks from a byte stream.
 #[derive(Debug)]
 pub(crate) struct OscScanner {
     state: State,
@@ -46,10 +57,10 @@ impl OscScanner {
         }
     }
 
-    /// Scans `bytes`, calling `on_cwd` with each valid OSC 7 path found.
+    /// Scans `bytes`, calling `on_event` with each valid OSC 7 path or shell mark found.
     // Arms are kept separate per state so the transition table reads like the spec.
     #[allow(clippy::match_same_arms)]
-    pub(crate) fn scan(&mut self, bytes: &[u8], mut on_cwd: impl FnMut(String)) {
+    pub(crate) fn scan(&mut self, bytes: &[u8], mut on_event: impl FnMut(OscEvent)) {
         let mut i = 0;
         while i < bytes.len() {
             if self.state == State::Ground {
@@ -72,14 +83,14 @@ impl OscScanner {
                 (State::Ground | State::Esc, ESC) => State::Esc,
                 (State::Esc, b']') => self.begin_osc(),
                 (State::Ground | State::Esc, _) => State::Ground,
-                (State::Osc, BEL) => self.finish(&mut on_cwd),
+                (State::Osc, BEL) => self.finish(&mut on_event),
                 (State::Osc, ESC) => State::OscEsc,
                 (State::Osc, CAN | SUB) => State::Ground,
                 (State::Osc, _) => {
                     self.push(b);
                     State::Osc
                 }
-                (State::OscEsc, b'\\') => self.finish(&mut on_cwd),
+                (State::OscEsc, b'\\') => self.finish(&mut on_event),
                 (State::OscEsc, b']') => self.begin_osc(),
                 (State::OscEsc, ESC) => State::OscEsc,
                 (State::OscEsc, _) => State::Ground,
@@ -101,16 +112,102 @@ impl OscScanner {
         }
     }
 
-    fn finish(&mut self, on_cwd: &mut impl FnMut(String)) -> State {
-        if !self.overflow
-            && let Some(url) = self.buf.strip_prefix(b"7;")
-            && let Some(path) = parse_file_url(url)
-        {
-            on_cwd(path);
+    fn finish(&mut self, on_event: &mut impl FnMut(OscEvent)) -> State {
+        if !self.overflow {
+            if let Some(url) = self.buf.strip_prefix(b"7;") {
+                if let Some(path) = parse_file_url(url) {
+                    on_event(OscEvent::Cwd(path));
+                }
+            } else if let Some(rest) = self
+                .buf
+                .strip_prefix(b"133;")
+                .or_else(|| self.buf.strip_prefix(b"633;"))
+            {
+                parse_shell_mark(rest, on_event);
+            }
         }
         self.buf.clear();
         State::Ground
     }
+}
+
+/// Parses what follows `133;` or `633;`: a kind letter, then `;`-separated params.
+fn parse_shell_mark(rest: &[u8], on_event: &mut impl FnMut(OscEvent)) {
+    let mut fields = rest.split(|&b| b == b';');
+    let kind = fields.next().unwrap_or_default();
+    let mut send =
+        |kind, nonce: Option<String>| on_event(OscEvent::Shell(ShellMark { kind, nonce }));
+    if kind == b"E" {
+        // `E;<escaped>[;<nonce>]`; the escaping hides `;` so the split is safe.
+        let Some(text) = fields.next().and_then(unescape_command) else {
+            return;
+        };
+        let nonce = fields.next().and_then(|n| str::from_utf8(n).ok());
+        send(MarkKind::CommandLine(text), nonce.map(str::to_owned));
+        return;
+    }
+    let mut exit = None;
+    let mut nonce = None;
+    let mut cmdline = None;
+    for (i, param) in fields.enumerate() {
+        if let Some(eq) = param.iter().position(|&b| b == b'=') {
+            let (k, v) = (&param[..eq], &param[eq + 1..]);
+            match k {
+                b"jetty" => nonce = str::from_utf8(v).ok().map(str::to_owned),
+                b"cmdline_url" => cmdline = Some(v),
+                _ => {}
+            }
+        } else if i == 0 {
+            exit = str::from_utf8(param)
+                .ok()
+                .and_then(|p| p.parse::<i32>().ok());
+        }
+    }
+    match kind {
+        b"A" => send(MarkKind::PromptStart, nonce),
+        b"B" => send(MarkKind::PromptEnd, nonce),
+        b"C" => {
+            if let Some(text) = cmdline.and_then(cmdline_url) {
+                send(MarkKind::CommandLine(text), nonce.clone());
+            }
+            send(MarkKind::CommandStart, nonce);
+        }
+        b"D" => send(MarkKind::CommandEnd { exit }, nonce),
+        _ => {}
+    }
+}
+
+/// Undoes the `E` escaping: `\\` is a backslash and `\xHH` a byte. Anything else after a
+/// backslash, invalid UTF-8, or more than [`MAX_COMMAND_LEN`] bytes yields `None`.
+fn unescape_command(escaped: &[u8]) -> Option<String> {
+    let mut out = Vec::with_capacity(escaped.len());
+    let mut it = escaped.iter().copied();
+    while let Some(b) = it.next() {
+        if b != b'\\' {
+            out.push(b);
+            continue;
+        }
+        match it.next()? {
+            b'\\' => out.push(b'\\'),
+            b'x' => {
+                let hi = hex(it.next()?)?;
+                let lo = hex(it.next()?)?;
+                out.push(hi << 4 | lo);
+            }
+            _ => return None,
+        }
+    }
+    (out.len() <= MAX_COMMAND_LEN)
+        .then(|| String::from_utf8(out).ok())
+        .flatten()
+}
+
+/// Decodes kitty's percent-encoded `cmdline_url` value, subject to the same cap.
+fn cmdline_url(encoded: &[u8]) -> Option<String> {
+    let out = percent_decode(encoded)?;
+    (out.len() <= MAX_COMMAND_LEN)
+        .then(|| String::from_utf8(out).ok())
+        .flatten()
 }
 
 /// Accepts `file://<host>/<percent-encoded absolute path>`; the host is ignored.
@@ -118,6 +215,13 @@ fn parse_file_url(url: &[u8]) -> Option<String> {
     let rest = url.strip_prefix(b"file://")?;
     let slash = rest.iter().position(|&b| b == b'/')?;
     let encoded = &rest[slash..];
+    let out = percent_decode(encoded)?;
+    let path = String::from_utf8(out).ok()?;
+    (!path.chars().any(char::is_control)).then_some(path)
+}
+
+/// Decodes `%HH` escapes; `None` on a truncated or non-hex escape.
+fn percent_decode(encoded: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(encoded.len());
     let mut it = encoded.iter().copied();
     while let Some(b) = it.next() {
@@ -129,8 +233,7 @@ fn parse_file_url(url: &[u8]) -> Option<String> {
             out.push(b);
         }
     }
-    let path = String::from_utf8(out).ok()?;
-    (!path.chars().any(char::is_control)).then_some(path)
+    Some(out)
 }
 
 fn hex(b: u8) -> Option<u8> {
