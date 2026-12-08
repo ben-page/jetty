@@ -96,8 +96,7 @@ The owner approved ADR-0018 and D1–D3 as recommended on 2026-12-07, and chose 
 | File | Change |
 |---|---|
 | `Cargo.toml` (workspace) | add `rio-vt`; keep `alacritty_terminal` (used by `tools/vt-diff`) |
-| `tools/vt-diff/{Cargo.toml, src/main.rs, src/lib.rs, src/snap.rs, src/corpus.rs, tests/corpus.rs, verdicts.toml}` | new: the harness from `spike/vt-eval`, as a workspace tool |
-| `spike/vt-eval/` | deleted once `tools/vt-diff` has it all |
+| `tools/vt-diff/{Cargo.toml, src/main.rs, src/lib.rs, src/snap.rs, src/corpus.rs, tests/corpus.rs, verdicts.toml}` | new: the harness from the removed `spike/vt-eval` (restore it from git at `ba43231`), as a workspace tool |
 | `crates/jetty-term/Cargo.toml` | `alacritty_terminal` out, `rio-vt` in |
 | `crates/jetty-term/src/term.rs` | engine, event listener, damage, sync, cursor, text extraction |
 | `crates/jetty-term/src/encode.rs` | `RawRow::fill` from rio rows and the grid's style table |
@@ -133,7 +132,7 @@ The owner approved ADR-0018 and D1–D3 as recommended on 2026-12-07, and chose 
 
 ### Task 1: `tools/vt-diff` in the workspace
 
-**Files:** create `tools/vt-diff/*` (table above); modify the workspace `Cargo.toml` and `Cargo.lock`; delete `spike/vt-eval/` and its `.gitignore` line.
+**Files:** create `tools/vt-diff/*` (table above); modify the workspace `Cargo.toml` and `Cargo.lock`.
 
 **Interfaces:**
 - Produces:
@@ -144,7 +143,7 @@ The owner approved ADR-0018 and D1–D3 as recommended on 2026-12-07, and chose 
   Task 2 uses none of these at compile time. They are the regression check.
 
 - [ ] **Step 1: Move the harness.**
-  - Bring `spike/vt-eval/src/{main.rs, snap.rs, corpus.rs}` across, including the `VT_SIZE` override for file cases.
+  - Bring `spike/vt-eval/src/{main.rs, snap.rs, corpus.rs}` across from git (`git show ba43231:spike/vt-eval/src/<file>`; the directory was removed after the spike), including the `VT_SIZE` override for file cases.
   - Logic moves to `lib.rs`, following standards §1.2's tool rule: typed errors, no `println!` outside `main.rs`. `main.rs` stays a thin composition root.
   - Both engines are workspace dependencies. rio runs with grapheme clustering off.
 - [ ] **Step 2: Write the failing test.** In `tests/corpus.rs`, the test `corpus_differs_only_where_judged` runs `run_corpus()`. It asserts that the set of cases that differ equals the set of cases in `verdicts.toml`, and that every verdict has at least two `evidence` entries.
@@ -155,7 +154,7 @@ The owner approved ADR-0018 and D1–D3 as recommended on 2026-12-07, and chose 
   - The origin-mode verdict notes that alacritty is wrong on reset (it homes the cursor only on set).
   - Run the test. Expected: PASS, with the count of cases named.
 - [ ] **Step 4: Run the gate.** Run `scripts/check.sh`; `cargo deny check` must accept `rio-vt` in the main workspace. Then run `cargo run -p vt-diff --release -- fuzz 1 500` and record the count of identical streams (information only).
-- [ ] **Step 5: Commit.** `test(vt-diff): differential harness for rio-vt and alacritty_terminal as a workspace tool`. Delete `spike/vt-eval` in the same commit. Land it (D1).
+- [ ] **Step 5: Commit.** `test(vt-diff): differential harness for rio-vt and alacritty_terminal as a workspace tool`. Land it (D1).
 
 ### Task 2: Swap the engine inside `jetty-term`
 

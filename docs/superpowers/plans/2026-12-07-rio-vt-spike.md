@@ -1,6 +1,6 @@
 # rio-vt spike: results
 
-Issue #75, the first step of the ADR-0003 revisit (#57). Throwaway harness: `spike/vt-eval` (its own Cargo
+Issue #75, the first step of the ADR-0003 revisit (#57). Throwaway harness: `spike/vt-eval` (removed from the tree after the spike; in git at `ba43231`; its own Cargo
 workspace; not built by `scripts/check.sh`). No Jetty product code changed.
 
 **Question:** can `rio-vt` replace `alacritty_terminal` behind `jetty-term`, or should a separate engine (`piling`)
