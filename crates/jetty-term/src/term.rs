@@ -69,8 +69,10 @@ impl EventListener for Listener {
             RioEvent::Title(_, t) if t.is_empty() => TermEvent::ResetTitle,
             RioEvent::Title(_, t) => TermEvent::Title(sanitize_title(&t)),
             RioEvent::ResetTitle => TermEvent::ResetTitle,
-            RioEvent::PtyWrite(_, s) if is_suppressed_reply(&s) => return,
-            RioEvent::PtyWrite(_, s) => TermEvent::PtyWrite(s.into_bytes()),
+            RioEvent::PtyWrite(_, s) => match reply_alacritty_sent(s) {
+                Some(reply) => TermEvent::PtyWrite(reply),
+                None => return,
+            },
             RioEvent::Bell(_) => TermEvent::Bell,
             _ => return,
         };
@@ -80,18 +82,38 @@ impl EventListener for Listener {
     }
 }
 
-/// Replies rio-vt sends that alacritty never did, and that Jetty does not send yet:
-/// - `ESC [ ? <digits> u`, the kitty keyboard query reply: Jetty reports no kitty keyboard
-///   modes until #108;
-/// - `ESC _ G ...`, a kitty graphics reply (rio-vt answers OK even with `graphics` off): Jetty
-///   shows no images until #56;
-/// - `ESC P > | ...`, the XTVERSION reply naming Rio: Jetty will answer as itself later.
-fn is_suppressed_reply(s: &str) -> bool {
-    let kitty_keyboard = s
-        .strip_prefix("\x1b[?")
-        .and_then(|r| r.strip_suffix('u'))
-        .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()));
-    kitty_keyboard || s.starts_with("\x1b_G") || s.starts_with("\x1bP>|")
+/// Jetty's DA1 reply: alacritty's (VT102). rio-vt's advertises sixel and OSC 52, which Jetty
+/// does not support.
+const DA1_REPLY: &[u8] = b"\x1b[?6c";
+
+/// `s` as a query reply Jetty sends, or `None` to drop it. Only the reply kinds
+/// `alacritty_terminal` 0.26 sent are allowed, so a new rio-vt reply stays unsent until judged:
+/// - DA1 (`CSI c`): rewritten to [`DA1_REPLY`];
+/// - DA2 (`CSI > c`): `ESC [ > … c`, with the engine's version;
+/// - DSR 5 (`CSI 5 n`): `ESC [ 0 n`;
+/// - CPR (`CSI 6 n`): `ESC [ row ; col R`;
+/// - DECRQM (`CSI ? Ps $ p`, `CSI Ps $ p`): `ESC [ ? Ps ; state $ y`, `ESC [ Ps ; state $ y`;
+/// - text area size in cells (`CSI 18 t`): `ESC [ 8 ; rows ; cols t`.
+///
+/// Dropped among others: the kitty keyboard reply (until #108), kitty graphics and XTSMGRAPHICS
+/// replies (until #56), XTVERSION and XTGETTCAP (they name Rio; Jetty will answer as itself
+/// later), and the cell size in pixels (`CSI 16 t`, which rio-vt answers with 0x0).
+fn reply_alacritty_sent(s: String) -> Option<Vec<u8>> {
+    let params = |prefix: &str, end: &str| {
+        s.strip_prefix(prefix)
+            .and_then(|r| r.strip_suffix(end))
+            .is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit() || b == b';'))
+    };
+    if params("\x1b[?", "c") {
+        return Some(DA1_REPLY.to_vec());
+    }
+    let allowed = params("\x1b[>", "c")
+        || s == "\x1b[0n"
+        || params("\x1b[", "R")
+        || params("\x1b[?", "$y")
+        || params("\x1b[", "$y")
+        || params("\x1b[8;", "t");
+    allowed.then(|| s.into_bytes())
 }
 
 /// One emulated terminal: screen, scrollback, modes and the byte-stream sniffers.

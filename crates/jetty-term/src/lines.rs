@@ -18,11 +18,13 @@
 //! - clearing the scrollback (`CSI 3J`) and a full reset (`ESC c`) keep `scrolled`; the dropped
 //!   lines name nothing;
 //! - a rows-only grow pulls lines back out of history: `scrolled` falls by as many, and live row
-//!   `r` stays absolute line `scrolled + r`.
+//!   `r` stays absolute line `scrolled + r`. When the grow needs more rows than history holds and
+//!   more than the cap allows, rio-vt counts the blank rows it adds as evicted; no line left the
+//!   ring, so the tracker discounts that rise.
 //!
 //! The epoch advances only when:
-//! - the alternate screen is entered or left (a different grid, with its own count; a feed that
-//!   enters and leaves leaves the primary grid as it was);
+//! - the alternate screen is entered or left (a different grid, with its own count). A feed that
+//!   both enters and leaves it changes nothing: the primary grid is untouched meanwhile;
 //! - the columns change (reflow renumbers wrapped lines);
 //! - a rows-only shrink discards non-blank rows below the cursor (growing back brings blank
 //!   rows).
@@ -63,6 +65,8 @@ pub(crate) struct LineTracker {
     alt: bool,
     /// The pending resize renumbers lines: a column change, or a shrink that discards text.
     renumbers: bool,
+    /// `lines_evicted()` before a pending rows-only grow.
+    evicted_before_grow: Option<u64>,
 }
 
 impl LineTracker {
@@ -102,7 +106,11 @@ impl LineTracker {
             self.renumbers = true;
             return;
         }
-        if rows >= old_rows {
+        if rows > old_rows {
+            self.evicted_before_grow = Some(term.lines_evicted());
+            return;
+        }
+        if rows == old_rows {
             return;
         }
         let first = rows.max(usize::try_from(grid.cursor.pos.row.0).unwrap_or(0) + 1);
@@ -113,11 +121,17 @@ impl LineTracker {
 
     /// Accounts for lines a resize moved into or out of history. Call after every `resize`.
     pub(crate) fn after_resize<U: EventListener>(&mut self, term: &Crosswords<U>) {
+        let grow = self.evicted_before_grow.take();
         if std::mem::take(&mut self.renumbers) {
             self.new_epoch(term);
-        } else {
-            self.recount(term);
+            return;
         }
+        if let Some(before) = grow {
+            // A grow evicts no line: whatever rio-vt counted is blank rows (see the module doc).
+            let rise = term.lines_evicted().saturating_sub(before);
+            self.origin = self.origin.saturating_add(rise);
+        }
+        self.recount(term);
     }
 
     fn recount<U: EventListener>(&mut self, term: &Crosswords<U>) {

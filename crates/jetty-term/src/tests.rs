@@ -984,6 +984,48 @@ fn known_limitation_scroll_with_a_bottom_margin_renumbers_rows_below_it() {
     );
 }
 
+/// Every line of `t` from the oldest held to the bottom of the screen, as `(absolute line, text)`.
+fn all_texts(t: &TermState, rows: u16) -> Vec<(u64, Option<String>)> {
+    let base = t.line_base();
+    let oldest = base.scrolled - u64::from(t.history());
+    (oldest..base.scrolled + u64::from(rows))
+        .map(|abs| {
+            (
+                abs,
+                t.text_between_abs(base.epoch, (abs, 0), (abs, 9), false),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn rows_grow_past_the_scrollback_cap_keeps_numbers() {
+    // rio-vt counts blank rows as evicted when a grow needs more rows than history and its cap
+    // can give; the tracker discounts them, so every line keeps its number.
+    for (scrollback, lines, grown) in [(2, 10, 10), (20, 100, 30)] {
+        let mut t = TermState::new(10, 4, scrollback);
+        for i in 0..lines {
+            feed(&mut t, &format!("line {i}\r\n"));
+        }
+        let before = t.line_base();
+        let history = t.history();
+        let texts = all_texts(&t, 4);
+        t.resize(10, grown);
+        let after = t.line_base();
+        assert_eq!(after.epoch, before.epoch, "scrollback {scrollback}");
+        for (abs, text) in &texts {
+            let now = t.text_between_abs(after.epoch, (*abs, 0), (*abs, 9), false);
+            assert_eq!(now, *text, "scrollback {scrollback}, line {abs}");
+        }
+        // Lines pulled out of history: live row r is still absolute line `scrolled + r`.
+        assert_eq!(
+            after.scrolled + u64::from(history),
+            before.scrolled + u64::from(t.history()),
+            "scrollback {scrollback}"
+        );
+    }
+}
+
 #[test]
 fn text_between_abs_rejects_lines_below_the_screen() {
     // Shrinking drops the blank rows below the cursor; their absolute lines
@@ -1241,6 +1283,56 @@ fn kitty_keyboard_query_gets_no_reply() {
     // Kitty keyboard reporting is off until #108, so `CSI ? u` gets no reply.
     let mut t = term();
     let ev = feed(&mut t, "\x1b[?u");
+    assert!(writes(&ev).is_empty(), "{ev:?}");
+}
+
+#[test]
+fn da1_reply_matches_alacritty() {
+    // rio-vt's DA1 advertises sixel (4) and OSC 52 (52), neither of which Jetty supports; the
+    // reply is rewritten to the one alacritty sent. A richer DA1 is a separate decision.
+    let mut t = term();
+    assert_eq!(writes(&feed(&mut t, "\x1b[c")), vec![b"\x1b[?6c".to_vec()]);
+    assert_eq!(writes(&feed(&mut t, "\x1b[0c")), vec![b"\x1b[?6c".to_vec()]);
+}
+
+#[test]
+fn allowed_replies_match_alacritty() {
+    // Every reply kind alacritty_terminal 0.26 sent, with exact bytes.
+    let mut t = term();
+    let mut one = |q: &str, want: &[u8]| {
+        assert_eq!(writes(&feed(&mut t, q)), vec![want.to_vec()], "{q:?}");
+    };
+    // DA2 carries the engine's version (rio-vt 0.5.32 here); it changes on upgrade.
+    one("\x1b[>c", b"\x1b[>0;532;1c");
+    one("\x1b[5n", b"\x1b[0n");
+    one("ab\r\ncd\x1b[6n", b"\x1b[2;3R");
+    one("\x1b[?2004h\x1b[?2004$p", b"\x1b[?2004;1$y");
+    one("\x1b[4$p", b"\x1b[4;2$y");
+    one("\x1b[18t", b"\x1b[8;5;20t");
+}
+
+#[test]
+fn xtsmgraphics_gets_no_reply() {
+    // rio-vt reports sixel graphics attributes; Jetty shows no images until #56.
+    let mut t = term();
+    let ev = feed(&mut t, "\x1b[?1;1;0S");
+    assert!(writes(&ev).is_empty(), "{ev:?}");
+}
+
+#[test]
+fn xtgettcap_gets_no_reply() {
+    // rio-vt answers `TN=rio`, the identity XTVERSION is kept from leaking too.
+    let mut t = term();
+    let ev = feed(&mut t, "\x1bP+q544e\x1b\\");
+    assert!(writes(&ev).is_empty(), "{ev:?}");
+}
+
+#[test]
+fn cell_pixel_size_query_gets_no_reply() {
+    // rio-vt answers `CSI 16 t` with a 0x0-pixel cell (it knows no pixel sizes here); alacritty
+    // sent no reply.
+    let mut t = term();
+    let ev = feed(&mut t, "\x1b[16t");
     assert!(writes(&ev).is_empty(), "{ev:?}");
 }
 
