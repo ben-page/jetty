@@ -9,12 +9,20 @@
 //! eframe's event loop reads the shared socket; libwayland routes our objects' events to our queue, and
 //! [`Activator::pump`] only dispatches what is already there. It never reads the socket, so it never blocks and
 //! never takes eframe's events. Only [`Activator::new`] blocks, for one registry roundtrip at window start.
+//!
+//! The API is sound for safe callers: the connection is adopted from borrowed handles (valid for the call), every
+//! later call that touches Wayland takes the display handle again and proceeds only if it is the adopted display
+//! (so that display is live for the call), and the `Activator` stays on the window's thread (`!Send`, `!Sync`).
+//! [`Activator::close`] releases our objects with that proof; a plain drop has none, so it leaks them instead.
 
 use std::ffi::c_void;
 use std::io;
+use std::marker::PhantomData;
 use std::ptr::NonNull;
 
-use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
+use raw_window_handle::{
+    DisplayHandle, HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
+};
 use wayland_backend::client::{Backend, ObjectId, WaylandError};
 use wayland_client::globals::{GlobalList, GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_keyboard::{self, WlKeyboard};
@@ -42,10 +50,35 @@ const SEAT_VERSION: u32 = 5;
 /// Our own view of eframe's Wayland connection: a private event queue on the foreign display, our own `wl_seat`
 /// keyboard and pointer listeners (to learn the latest input serial on our surface), and `xdg_activation_v1`.
 ///
-/// Create it on the window's thread from the window's live handles, call [`pump`](Self::pump) once per frame on
-/// that thread, and drop it before the window (eframe drops the app before its event loop, which owns the
-/// connection). It never closes or takes over eframe's connection, and it never destroys the window's surface.
+/// Every method takes the window's display handle (eframe's `Frame` implements `HasDisplayHandle`) and touches
+/// Wayland only when it is the display this `Activator` was created on; with another display it does nothing (or
+/// returns an error, for [`activate`](Self::activate)). It never closes or takes over eframe's connection and never
+/// destroys the window's surface. It is `!Send` and `!Sync`: it stays on the window's thread.
+///
+/// Close it with [`close`](Self::close) while the window is open. Dropping it without `close` cannot prove the
+/// display is still live, so it leaks our Wayland objects and queue instead of touching a possibly freed display:
+/// harmless at exit (there is one `Activator` per window process), but our seat listeners keep queueing events
+/// that nobody dispatches, so a window that drops an `Activator` and keeps running should `close` it instead.
+///
+/// ```compile_fail
+/// fn on_another_thread<T: Send>() {}
+/// on_another_thread::<jetty_platform::Activator>();
+/// ```
+/// ```compile_fail
+/// fn shared_across_threads<T: Sync>() {}
+/// shared_across_threads::<jetty_platform::Activator>();
+/// ```
 pub struct Activator {
+    /// `None` once [`close`](Self::close) has released it (only `close` and `Drop` take it).
+    session: Option<Session>,
+    /// The adopted `wl_display`, only compared, never dereferenced.
+    display: NonNull<c_void>,
+    /// Keeps the `Activator` on the window's thread (`!Send`, `!Sync`), where the display is used.
+    _thread_bound: PhantomData<*const ()>,
+}
+
+/// Our objects on the foreign connection.
+struct Session {
     conn: Connection,
     queue: EventQueue<State>,
     qh: QueueHandle<State>,
@@ -63,7 +96,7 @@ struct State {
     tracker: SerialTracker,
     /// The token request in flight, if any.
     pending: Option<XdgActivationTokenV1>,
-    /// The token the compositor sent, until [`Activator::poll_token`] takes it.
+    /// The token the compositor sent (already checked by [`check_token`]), until [`Activator::poll_token`] takes it.
     token: Option<String>,
 }
 
@@ -79,22 +112,32 @@ struct Seat {
 impl Activator {
     /// None when the handles are not Wayland or the compositor lacks `xdg_activation_v1`.
     ///
-    /// The handles must be a live window's, on its thread (eframe's `HasDisplayHandle` and `HasWindowHandle`), and
-    /// the window must outlive the `Activator` (see the type docs). Blocks for one registry roundtrip.
+    /// `handles` is the window (eframe's `Frame`); call it on the window's thread. Blocks for one registry
+    /// roundtrip.
     ///
     /// # Errors
-    /// [`PlatformError::Wayland`] when the roundtrip fails or the window handle is not a `wl_surface`.
+    /// [`PlatformError::Wayland`] when a handle is unavailable, the roundtrip fails, or the window handle is not a
+    /// `wl_surface` that winit's wayland-backend manages.
     pub fn new(
-        display: RawDisplayHandle,
-        window: RawWindowHandle,
+        handles: &(impl HasDisplayHandle + HasWindowHandle),
     ) -> Result<Option<Self>, PlatformError> {
-        let (RawDisplayHandle::Wayland(display), RawWindowHandle::Wayland(window)) =
-            (display, window)
+        // Both borrowed handles stay alive for the whole call: the pointers they carry are valid until we return.
+        let display_handle = handles
+            .display_handle()
+            .map_err(|e| wayland_error("display handle", &e))?;
+        if !matches!(display_handle.as_raw(), RawDisplayHandle::Wayland(_)) {
+            return Ok(None);
+        }
+        let window_handle = handles
+            .window_handle()
+            .map_err(|e| wayland_error("window handle", &e))?;
+        let Some((display, surface)) =
+            wayland_pair(display_handle.as_raw(), window_handle.as_raw())
         else {
             return Ok(None);
         };
-        let conn = guest_connection(display.display);
-        let surface = foreign_surface(&conn, window.surface)?;
+        let conn = guest_connection(&display_handle, display);
+        let surface = foreign_surface(&conn, &window_handle, surface)?;
         let (globals, queue) = registry_queue_init::<State>(&conn)
             .map_err(|e| wayland_error("registry roundtrip", &e))?;
         let qh = queue.handle();
@@ -119,7 +162,7 @@ impl Activator {
             pending: None,
             token: None,
         };
-        let activator = Self {
+        let session = Session {
             conn,
             queue,
             qh,
@@ -127,63 +170,121 @@ impl Activator {
             state,
         };
         // Not fatal: eframe's loop flushes before it next waits.
-        let _ = activator.flush("flush");
-        Ok(Some(activator))
+        let _ = session.flush("flush");
+        Ok(Some(Self {
+            session: Some(session),
+            display,
+            _thread_bound: PhantomData,
+        }))
     }
 
     /// Once per frame: dispatches our queue without blocking (events eframe's loop already read from the socket).
-    pub fn pump(&mut self) {
+    /// Does nothing when `display` is not the adopted display.
+    pub fn pump(&mut self, display: &impl HasDisplayHandle) {
+        let Some(_live) = self.proof(display) else {
+            return;
+        };
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
         // A dispatch error means the connection is dead; libwayland keeps it, and the next `activate` reports it
         // from its flush. eframe's own loop fails on the same connection.
-        let _ = self.queue.dispatch_pending(&mut self.state);
+        let _ = session.queue.dispatch_pending(&mut session.state);
     }
 
     /// Starts a token request for our surface with the latest input serial and its seat.
     ///
     /// Without an input serial on our surface the request goes out without one; the compositor then decides
     /// whether the token may raise anything. A request still in flight is replaced. If the request cannot be sent
-    /// (the connection is dead), [`poll_token`](Self::poll_token) stays `None`.
-    pub fn request_token(&mut self) {
-        if let Some(old) = self.state.pending.take() {
+    /// (the connection is dead), [`poll_token`](Self::poll_token) stays `None`. Does nothing when `display` is not
+    /// the adopted display.
+    pub fn request_token(&mut self, display: &impl HasDisplayHandle) {
+        let Some(_live) = self.proof(display) else {
+            return;
+        };
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        let state = &mut session.state;
+        if let Some(old) = state.pending.take() {
             old.destroy();
         }
-        let token = self.state.activation.get_activation_token(&self.qh, ());
-        if let Some((serial, seat)) = self.state.tracker.latest()
-            && let Some(seat) = self.state.seats.iter().find(|s| s.name == seat)
+        let token = state.activation.get_activation_token(&session.qh, ());
+        if let Some((serial, seat)) = state.tracker.latest()
+            && let Some(seat) = state.seats.iter().find(|s| s.name == seat)
         {
             token.set_serial(serial, &seat.proxy);
         }
-        token.set_surface(&self.state.surface);
+        token.set_surface(&state.surface);
         token.commit();
-        self.state.pending = Some(token);
-        let _ = self.flush("flush");
+        state.pending = Some(token);
+        let _ = session.flush("flush");
     }
 
-    /// The token once the compositor answers; None while pending.
-    pub fn poll_token(&mut self) -> Option<String> {
-        self.state.token.take()
+    /// The token once the compositor answers; None while pending, and when `display` is not the adopted display
+    /// (the token is kept for a call with the right one). A token the compositor sent that breaks the activation
+    /// token rule is dropped, so this never returns one.
+    pub fn poll_token(&mut self, display: &impl HasDisplayHandle) -> Option<String> {
+        let _live = self.proof(display)?;
+        self.session.as_mut()?.state.token.take()
     }
 
     /// Activates our surface with a token another client obtained.
     ///
     /// # Errors
     /// [`PlatformError::InvalidActivationToken`] (before any Wayland request) when the token is empty, longer than
-    /// 256 bytes or not printable, non-space ASCII; [`PlatformError::Wayland`] when the surface is gone or the
-    /// connection failed.
-    pub fn activate(&mut self, token: &str) -> Result<(), PlatformError> {
+    /// 256 bytes or not printable, non-space ASCII; [`PlatformError::Wayland`] when `display` is not the adopted
+    /// display, the surface is gone or the connection failed.
+    pub fn activate(
+        &mut self,
+        display: &impl HasDisplayHandle,
+        token: &str,
+    ) -> Result<(), PlatformError> {
         check_token(token)?;
-        if !self.state.surface.is_alive() {
+        let not_live = || PlatformError::Wayland {
+            context: "activate",
+            message: "the display handle is not this window's Wayland display".to_owned(),
+        };
+        let _live = self.proof(display).ok_or_else(not_live)?;
+        let session = self.session.as_mut().ok_or_else(not_live)?;
+        let state = &session.state;
+        if !state.surface.is_alive() {
             return Err(PlatformError::Wayland {
                 context: "activate",
                 message: "the window's surface is gone".to_owned(),
             });
         }
-        self.state
-            .activation
-            .activate(token.to_owned(), &self.state.surface);
-        self.flush("activate")
+        state.activation.activate(token.to_owned(), &state.surface);
+        session.flush("activate")
     }
 
+    /// Destroys our Wayland objects and queue, after checking that `display` is the adopted display (so it is
+    /// live). With another display it leaks them, as a plain drop does (see the type docs).
+    pub fn close(mut self, display: &impl HasDisplayHandle) {
+        if let Some(_live) = self.proof(display) {
+            drop(self.session.take());
+        }
+    }
+
+    /// `display`'s handle if it is the adopted display: holding it keeps that display live (the handle's borrow
+    /// guarantees validity) while we use our connection.
+    fn proof<'d>(&self, display: &'d impl HasDisplayHandle) -> Option<DisplayHandle<'d>> {
+        let handle = display.display_handle().ok()?;
+        is_display(handle.as_raw(), self.display).then_some(handle)
+    }
+}
+
+impl Drop for Activator {
+    /// Without [`close`](Activator::close)'s proof that the display is live, touching our connection could use a
+    /// freed `wl_display`, so the session is leaked (see the type docs).
+    fn drop(&mut self) {
+        if let Some(session) = self.session.take() {
+            std::mem::forget(session);
+        }
+    }
+}
+
+impl Session {
     /// Sends our requests now. A full socket is not an error: eframe's loop flushes before it next waits.
     fn flush(&self, context: &'static str) -> Result<(), PlatformError> {
         match self.conn.flush() {
@@ -193,9 +294,10 @@ impl Activator {
     }
 }
 
-impl Drop for Activator {
+impl Drop for Session {
     /// Destroys every object we created (never the surface), so the compositor sends nothing more to a queue that
-    /// is about to go; the guest backend then forgets its proxies and leaves the connection open.
+    /// is about to go; the guest backend then forgets its proxies and leaves the connection open. Runs only from
+    /// [`Activator::close`], with the display proven live.
     fn drop(&mut self) {
         let state = &mut self.state;
         if let Some(token) = state.pending.take() {
@@ -210,6 +312,23 @@ impl Drop for Activator {
         }
         let _ = self.conn.flush();
     }
+}
+
+/// The display and surface pointers when both handles are Wayland; `None` for any other pair. Pure: the pointers
+/// are not dereferenced.
+fn wayland_pair(
+    display: RawDisplayHandle,
+    window: RawWindowHandle,
+) -> Option<(NonNull<c_void>, NonNull<c_void>)> {
+    match (display, window) {
+        (RawDisplayHandle::Wayland(d), RawWindowHandle::Wayland(w)) => Some((d.display, w.surface)),
+        _ => None,
+    }
+}
+
+/// Whether `handle` is the Wayland display at `adopted`. Pure: compares pointers, dereferences nothing.
+fn is_display(handle: RawDisplayHandle, adopted: NonNull<c_void>) -> bool {
+    matches!(handle, RawDisplayHandle::Wayland(d) if d.display == adopted)
 }
 
 impl Seat {
@@ -249,12 +368,14 @@ fn release_pointer(pointer: &WlPointer) {
 
 /// A connection on eframe's `wl_display`, in guest mode: dropping it never closes the display.
 #[allow(unsafe_code)]
-fn guest_connection(display: NonNull<c_void>) -> Connection {
-    // SAFETY: `from_foreign_display` needs the `wl_display` to stay live while the backend exists. The pointer is
-    // the display of a live eframe window (`new`'s contract: a live window's handle, on its thread), and the
-    // window, and so winit's connection, outlives the `Activator`, which owns the only clone of this backend
-    // (`Connection` and the queue hold it; neither escapes). Guest mode never calls `wl_display_disconnect`, and
-    // `Drop` destroys our objects first, as `from_foreign_display`'s docs ask.
+fn guest_connection(_handle: &DisplayHandle<'_>, display: NonNull<c_void>) -> Connection {
+    // SAFETY: `from_foreign_display` needs the `wl_display` to stay live while the backend exists. `display` comes
+    // from `_handle`, a borrowed handle, so it is live now. Afterwards the backend is used only inside `Activator`
+    // methods that first obtain a display handle with this same pointer and hold it for the call (`proof`), so the
+    // display is live whenever we touch it; `Activator` is `!Send`, so that happens on the window's thread; and
+    // without that proof the session is leaked, never dropped (`Drop for Activator`). The backend never escapes
+    // (`Connection` and the queue hold it, both inside the `Activator`). Guest mode never calls
+    // `wl_display_disconnect`, and `close` destroys our objects first, as `from_foreign_display`'s docs ask.
     let backend = unsafe { Backend::from_foreign_display(display.as_ptr().cast()) };
     Connection::from_backend(backend)
 }
@@ -263,15 +384,24 @@ fn guest_connection(display: NonNull<c_void>) -> Connection {
 #[allow(unsafe_code)]
 fn foreign_surface(
     conn: &Connection,
+    _handle: &raw_window_handle::WindowHandle<'_>,
     surface: NonNull<c_void>,
 ) -> Result<WlSurface, PlatformError> {
-    // SAFETY: `from_ptr` needs a valid `wl_proxy` for as long as it runs: the pointer is the live surface of the
-    // eframe window whose handle we were given, on its thread, so winit cannot destroy it concurrently. It checks
-    // the proxy's class is `wl_surface` (an error, not UB, otherwise). Afterwards the id is not a raw pointer use:
-    // winit's surface is managed by the same wayland-backend, so the id carries winit's liveness flag and every
-    // later request through it fails cleanly once winit destroys the surface.
+    // SAFETY: `from_ptr` needs a valid `wl_proxy` for as long as it runs: `surface` comes from `_handle`, a borrowed
+    // window handle held by our caller for the call, so the surface is live and winit (on this thread) cannot
+    // destroy it meanwhile. `from_ptr` checks the proxy's class is `wl_surface` (an error, not UB, otherwise).
     let id = unsafe { ObjectId::from_ptr(WlSurface::interface(), surface.as_ptr().cast()) }
         .map_err(|e| wayland_error("window surface", &e))?;
+    // After this call the raw pointer is never used unguarded: a proxy managed by wayland-rs (winit's, through the
+    // same wayland-backend build) gives the id winit's liveness flag, so requests through it fail cleanly once
+    // winit destroys the surface. An unmanaged proxy has no flag (`is_alive` would always say yes) and no object
+    // data, so we refuse it.
+    if conn.get_object_data(id.clone()).is_err() {
+        return Err(PlatformError::Wayland {
+            context: "window surface",
+            message: "the surface is not managed by this wayland-backend build".to_owned(),
+        });
+    }
     WlSurface::from_id(conn, id).map_err(|e| wayland_error("window surface", &e))
 }
 
@@ -457,7 +587,8 @@ impl Dispatch<XdgActivationTokenV1, ()> for State {
         if state.pending.as_ref() == Some(token) {
             state.pending = None;
             token.destroy();
-            state.token = Some(value);
+            // Tokens are checked before any use: one that breaks the rule is dropped, never handed on.
+            state.token = check_token(&value).is_ok().then_some(value);
         }
     }
 }
@@ -550,27 +681,107 @@ impl SerialTracker {
 mod tests {
     use std::num::NonZeroU32;
 
-    use raw_window_handle::{XcbWindowHandle, XlibDisplayHandle, XlibWindowHandle};
+    use raw_window_handle::{
+        HandleError, WaylandDisplayHandle, WaylandWindowHandle, XcbWindowHandle, XlibDisplayHandle,
+        XlibWindowHandle,
+    };
 
     use super::*;
 
+    /// Handles without pointers, so safe code can build them: a non-Wayland display, and no window at all (a
+    /// non-Wayland display must give `None` before the window is even asked for).
+    struct Handles(DisplayHandle<'static>);
+
+    impl HasDisplayHandle for Handles {
+        fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+            Ok(self.0)
+        }
+    }
+
+    impl HasWindowHandle for Handles {
+        fn window_handle(&self) -> Result<raw_window_handle::WindowHandle<'_>, HandleError> {
+            Err(HandleError::Unavailable)
+        }
+    }
+
+    fn wayland_display(p: NonNull<c_void>) -> RawDisplayHandle {
+        RawDisplayHandle::Wayland(WaylandDisplayHandle::new(p))
+    }
+
     #[test]
     fn non_wayland_handles_give_none() {
-        let display = RawDisplayHandle::Xlib(XlibDisplayHandle::new(None, 0));
-        let xlib = RawWindowHandle::Xlib(XlibWindowHandle::new(7));
-        assert!(
-            matches!(Activator::new(display, xlib), Ok(None)),
-            "an Xlib pair is not Wayland"
+        for display in [
+            DisplayHandle::windows(),
+            DisplayHandle::web(),
+            DisplayHandle::appkit(),
+        ] {
+            assert!(
+                matches!(Activator::new(&Handles(display)), Ok(None)),
+                "{display:?} is not Wayland"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_wayland_pair_is_adopted() {
+        // Raw handles: never dereferenced here, so dangling pointers are fine (and safe to build).
+        let display = NonNull::<u8>::dangling().cast::<c_void>();
+        let surface = NonNull::<u16>::dangling().cast::<c_void>();
+        let wl_window = RawWindowHandle::Wayland(WaylandWindowHandle::new(surface));
+        let xlib_display = RawDisplayHandle::Xlib(XlibDisplayHandle::new(None, 0));
+        let xlib_window = RawWindowHandle::Xlib(XlibWindowHandle::new(7));
+        let xcb_window = RawWindowHandle::Xcb(XcbWindowHandle::new(NonZeroU32::MIN));
+        assert_eq!(
+            wayland_pair(wayland_display(display), wl_window),
+            Some((display, surface)),
+            "a Wayland pair"
         );
-        let xcb = RawWindowHandle::Xcb(XcbWindowHandle::new(NonZeroU32::MIN));
-        assert!(
-            matches!(Activator::new(display, xcb), Ok(None)),
-            "an Xlib display with an Xcb window is not Wayland"
+        assert_eq!(
+            wayland_pair(wayland_display(display), xlib_window),
+            None,
+            "Wayland display, Xlib window"
+        );
+        assert_eq!(
+            wayland_pair(wayland_display(display), xcb_window),
+            None,
+            "Wayland display, Xcb window"
+        );
+        assert_eq!(
+            wayland_pair(xlib_display, wl_window),
+            None,
+            "Xlib display, Wayland window"
+        );
+        assert_eq!(
+            wayland_pair(xlib_display, xlib_window),
+            None,
+            "an Xlib pair"
         );
     }
 
     #[test]
-    fn activate_checks_the_token() {
+    fn only_the_adopted_display_is_live() {
+        let adopted = NonNull::<u8>::dangling().cast::<c_void>();
+        let other = NonNull::<u32>::dangling().cast::<c_void>();
+        assert_ne!(adopted, other, "the test needs two distinct pointers");
+        assert!(
+            is_display(wayland_display(adopted), adopted),
+            "the adopted display"
+        );
+        assert!(
+            !is_display(wayland_display(other), adopted),
+            "another Wayland display"
+        );
+        assert!(
+            !is_display(
+                RawDisplayHandle::Xlib(XlibDisplayHandle::new(None, 0)),
+                adopted
+            ),
+            "an X11 display"
+        );
+    }
+
+    #[test]
+    fn check_token_applies_the_protocol_rule() {
         let longest = "a".repeat(256);
         for good in ["x", "kwin-12345_abc.DEF~!", longest.as_str()] {
             assert!(check_token(good).is_ok(), "{good:?} is a valid token");
