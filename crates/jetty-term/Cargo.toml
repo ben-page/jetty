@@ -11,6 +11,7 @@ jetty-core.workspace = true
 jetty-protocol.workspace = true
 base64.workspace = true
 jetty-vt.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true

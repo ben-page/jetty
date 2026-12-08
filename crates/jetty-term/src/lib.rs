@@ -9,13 +9,16 @@
 mod decode;
 mod encode;
 mod events;
+mod input;
 mod lines;
 mod marks;
 mod modes;
 mod notify;
 mod policy;
 mod program_status;
+mod query;
 mod term;
+mod wire;
 
 #[cfg(test)]
 mod tests;
@@ -23,4 +26,5 @@ mod tests;
 pub use encode::{RawRows, encode_rows};
 pub use events::sanitize_title;
 pub use lines::LineBase;
+pub use query::{Chunk, QueryError, Search, SearchError};
 pub use term::{DamageKind, TermEvent, TermState};

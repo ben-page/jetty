@@ -1,0 +1,359 @@
+//! The adapter's wire-facing surface: positions, resumable queries and the engine's encoders.
+
+#![allow(clippy::expect_used)]
+
+use std::fmt::Write as _;
+
+use jetty_protocol::{
+    CaseMode, Direction, KeyCode, KeyEvent, KeyKind, KeyName, MouseEvent, MouseKind, PatternKind,
+    Pos, PosRange, ScreenView, SearchQuery, SpanKind,
+};
+use jetty_term::{Chunk, QueryError, Search, SearchError, TermState};
+
+fn term(cols: u16, rows: u16, scrollback: usize, input: &str) -> TermState {
+    let mut t = TermState::new(cols, rows, scrollback);
+    feed(&mut t, input);
+    t
+}
+
+fn feed(t: &mut TermState, input: &str) {
+    t.feed(input.as_bytes(), &mut Vec::new());
+}
+
+fn row_starts(t: &TermState) -> Vec<Pos> {
+    let mut out = Vec::new();
+    t.row_starts(&mut out);
+    out
+}
+
+fn at(p: Pos, offset: u32) -> Pos {
+    Pos::new(p.screen, p.line, offset)
+}
+
+/// The whole text of `range`, read in chunks of `budget` rows; also how many calls it took.
+fn read(t: &TermState, range: PosRange, block: bool, budget: usize) -> (String, usize) {
+    let mut out = String::new();
+    let mut current = range;
+    let mut calls = 0;
+    loop {
+        calls += 1;
+        match t.text_chunk(current, block, budget, &mut out) {
+            Ok(Chunk::Done(())) => return (out, calls),
+            Ok(Chunk::More(p)) => current = PosRange::new(p, range.start.max(range.end)),
+            Err(err) => panic!("text_chunk failed: {err}"),
+        }
+    }
+}
+
+fn text(t: &TermState, range: PosRange) -> String {
+    read(t, range, false, 512).0
+}
+
+#[test]
+fn row_starts_name_each_viewport_row() {
+    let t = term(5, 3, 0, "abcdefgh\r\nxy");
+    let s = row_starts(&t);
+    assert_eq!(s.len(), 3);
+    assert_eq!(s[1].line, s[0].line);
+    assert_eq!(s[1].offset, s[0].offset + 5);
+    assert!(s[2].line > s[0].line);
+    assert_eq!(s[2].offset, 0);
+    assert!(s.iter().all(|p| p.screen == ScreenView::Primary));
+}
+
+#[test]
+fn row_starts_follow_the_viewport_into_history() {
+    let mut t = term(5, 2, 10, "a\r\nb\r\nc\r\nd");
+    let before = row_starts(&t);
+    t.scroll(1);
+    let after = row_starts(&t);
+    assert_eq!(after.len(), 2);
+    assert_eq!(after[1], before[0]);
+}
+
+#[test]
+fn row_starts_replace_the_buffer_and_always_hold_one_per_row() {
+    let t = term(5, 3, 0, "x");
+    let mut out = vec![Pos::default(); 9];
+    t.row_starts(&mut out);
+    assert_eq!(out.len(), 3);
+}
+
+#[test]
+fn oldest_is_the_first_history_row() {
+    let t = term(5, 2, 10, "a\r\nb\r\nc");
+    let oldest = t.oldest();
+    assert_eq!(text(&t, PosRange::new(oldest, oldest)), "a");
+}
+
+#[test]
+fn oldest_without_history_is_the_top_row() {
+    let t = term(5, 2, 10, "");
+    assert_eq!(t.oldest(), row_starts(&t)[0]);
+}
+
+#[test]
+fn positions_survive_a_column_resize() {
+    let mut t = term(10, 3, 10, "hello world");
+    let p = row_starts(&t)[0];
+    t.resize(20, 3);
+    let end = at(p, p.offset + 10);
+    assert_eq!(text(&t, PosRange::new(p, end)), "hello world");
+}
+
+#[test]
+fn an_end_past_the_line_reads_to_the_line_end() {
+    let t = term(10, 2, 0, "abc\r\ndef");
+    let start = row_starts(&t)[0];
+    assert_eq!(text(&t, PosRange::new(start, at(start, u32::MAX))), "abc");
+}
+
+#[test]
+fn a_gone_position_is_an_error() {
+    let mut t = term(5, 2, 1, "a\r\n");
+    let p = row_starts(&t)[0];
+    feed(&mut t, "b\r\nc\r\nd\r\ne");
+    let mut out = String::new();
+    assert_eq!(
+        t.text_chunk(PosRange::new(p, p), false, 512, &mut out),
+        Err(QueryError::Gone)
+    );
+}
+
+#[test]
+fn a_position_on_the_other_screen_is_an_error() {
+    let t = term(5, 2, 0, "a");
+    let p = row_starts(&t)[0];
+    let other = Pos::new(ScreenView::Alternate, p.line, p.offset);
+    let mut out = String::new();
+    assert_eq!(
+        t.text_chunk(PosRange::new(other, other), false, 512, &mut out),
+        Err(QueryError::OtherScreen)
+    );
+}
+
+/// "L0", "L1" .. "L49", each followed by `end`.
+fn fifty_lines(end: &str) -> String {
+    let mut out = String::new();
+    for i in 0..50 {
+        write!(out, "L{i}{end}").expect("a String takes writes");
+    }
+    out
+}
+
+#[test]
+fn text_chunk_stops_at_the_budget_and_resumes() {
+    let t = term(5, 3, 100, &fifty_lines("\r\n"));
+    let range = PosRange::new(t.oldest(), *row_starts(&t).last().expect("rows"));
+    let expected = fifty_lines("\n");
+    let (got, calls) = read(&t, range, false, 10);
+    assert!(calls >= 5, "calls: {calls}");
+    assert_eq!(got, expected);
+}
+
+#[test]
+fn a_reversed_range_resumes_where_it_stopped() {
+    let t = term(5, 3, 100, &fifty_lines("\r\n"));
+    let forward = PosRange::new(t.oldest(), *row_starts(&t).last().expect("rows"));
+    let reversed = PosRange::new(forward.end, forward.start);
+    assert_eq!(read(&t, reversed, false, 10), read(&t, forward, false, 10));
+}
+
+#[test]
+fn a_block_reads_its_rectangle() {
+    let t = term(6, 3, 0, "abcdef\r\nghijkl\r\nmnopqr");
+    let s = row_starts(&t);
+    let range = PosRange::new(at(s[0], 1), at(s[2], 3));
+    assert_eq!(read(&t, range, true, 512).0, "bcd\nhij\nnop");
+}
+
+#[test]
+fn position_at_line_clamps_like_the_old_selection() {
+    let t = term(5, 3, 10, "a\r\nb\r\nc\r\nd\r\ne");
+    let s = row_starts(&t);
+    assert_eq!(t.position_at_line(0, 0), Some(s[0]));
+    assert_eq!(t.position_at_line(2, 4), Some(at(s[2], 4)));
+    assert_eq!(t.position_at_line(99, 99), Some(at(s[2], 4)));
+    assert_eq!(t.position_at_line(i32::MIN, 0), Some(t.oldest()));
+}
+
+#[test]
+fn span_finds_the_word() {
+    let t = term(20, 1, 0, "foo bar-baz qux");
+    let s = row_starts(&t)[0];
+    let range = t.span(at(s, 6), SpanKind::Word, "-").expect("a span");
+    assert_eq!(range, PosRange::new(at(s, 4), at(s, 10)));
+}
+
+#[test]
+fn span_of_a_line_covers_the_logical_line() {
+    let t = term(5, 3, 0, "abcdefgh\r\nxy");
+    let s = row_starts(&t);
+    let range = t.span(at(s[1], 1), SpanKind::Line, "").expect("a span");
+    assert_eq!(range.start, s[0]);
+    assert_eq!(range.start.line, range.end.line);
+}
+
+fn query(pattern: &str, from: Pos, direction: Direction) -> SearchQuery {
+    let mut q = SearchQuery::new(pattern.to_owned(), from);
+    q.direction = direction;
+    q
+}
+
+fn search(t: &TermState, q: &SearchQuery) -> Option<PosRange> {
+    let compiled = Search::new(q).expect("a valid pattern");
+    let mut from = q.from;
+    loop {
+        match t.search_chunk(&compiled, from, 512).expect("from is held") {
+            Chunk::Done(found) => return found,
+            Chunk::More(p) => from = p,
+        }
+    }
+}
+
+#[test]
+fn search_finds_backward_and_forward() {
+    let t = term(20, 3, 0, "abc\r\nxabc\r\nzz");
+    let s = row_starts(&t);
+    let expected = PosRange::new(at(s[1], 1), at(s[1], 3));
+    let back = query("abc", at(s[2], 0), Direction::Backward);
+    assert_eq!(search(&t, &back), Some(expected));
+    let forward = query("abc", at(s[0], 1), Direction::Forward);
+    assert_eq!(search(&t, &forward), Some(expected));
+}
+
+#[test]
+fn search_resumes_across_a_small_budget() {
+    let t = term(5, 3, 200, &fifty_lines("\r\n"));
+    let from = *row_starts(&t).last().expect("rows");
+    let q = query("L7", from, Direction::Backward);
+    let compiled = Search::new(&q).expect("valid");
+    let (mut chunks, mut at) = (0, from);
+    let found = loop {
+        chunks += 1;
+        match t.search_chunk(&compiled, at, 4).expect("held") {
+            Chunk::Done(found) => break found,
+            Chunk::More(p) => at = p,
+        }
+    };
+    assert!(chunks > 1, "chunks: {chunks}");
+    assert_eq!(found.map(|r| r.start.offset), Some(0));
+}
+
+#[test]
+fn search_without_a_match_is_done_none() {
+    let t = term(20, 3, 0, "abc");
+    let from = row_starts(&t)[2];
+    assert_eq!(search(&t, &query("zzzz", from, Direction::Backward)), None);
+}
+
+#[test]
+fn a_bad_regex_is_a_search_error() {
+    let mut q = query("(", Pos::default(), Direction::Backward);
+    q.kind = PatternKind::Regex;
+    assert!(matches!(Search::new(&q), Err(SearchError::Pattern(_))));
+}
+
+#[test]
+fn case_mode_reaches_the_engine() {
+    let t = term(20, 2, 0, "Abc");
+    let s = row_starts(&t);
+    let mut q = query("abc", at(s[1], 0), Direction::Backward);
+    q.case = CaseMode::Sensitive;
+    assert_eq!(search(&t, &q), None);
+    q.case = CaseMode::Insensitive;
+    assert!(search(&t, &q).is_some());
+}
+
+fn engine_term(input: &str) -> jetty_vt::Terminal {
+    let mut config = jetty_vt::Config::new(jetty_vt::Size::new(20, 5));
+    config.features.kitty_keyboard = false;
+    let mut t = jetty_vt::Terminal::new(config);
+    t.feed(
+        input.as_bytes(),
+        std::time::Instant::now(),
+        &mut jetty_vt::Discard,
+    );
+    t
+}
+
+#[test]
+fn encoders_match_the_engine() {
+    const MODES: &str = "\x1b[?1h\x1b[?2004h\x1b[?1004h\x1b[?1000h\x1b[?1006h";
+    let mut ours = TermState::new(20, 5, 0);
+    feed(&mut ours, MODES);
+    let engine = engine_term(MODES);
+
+    let key = KeyEvent::new(KeyCode::Named(KeyName::Up), KeyKind::Press);
+    let engine_key = jetty_vt::KeyEvent {
+        key: jetty_vt::Key::Named(jetty_vt::NamedKey::Up),
+        mods: jetty_vt::Modifiers::empty(),
+        kind: jetty_vt::KeyKind::Press,
+        text: String::new(),
+        shifted: None,
+        base_layout: None,
+    };
+    let mut mouse = MouseEvent::default();
+    mouse.kind = MouseKind::Press;
+    mouse.row = 0;
+    mouse.col = 4;
+    let engine_mouse = jetty_vt::MouseEvent {
+        kind: jetty_vt::MouseKind::Press,
+        button: jetty_vt::MouseButton::Left,
+        row: 0,
+        col: 4,
+        mods: jetty_vt::Modifiers::empty(),
+    };
+
+    let (mut a, mut b) = (Vec::new(), Vec::new());
+    ours.encode_key(&key, &mut a);
+    engine.encode_key(&engine_key, &mut b);
+    assert_eq!(a, b"\x1bOA");
+    assert_eq!(a, b);
+
+    let mut pairs: Vec<(Vec<u8>, Vec<u8>, &[u8])> = Vec::new();
+    let mut pair =
+        |ours_fn: &dyn Fn(&mut Vec<u8>), engine_fn: &dyn Fn(&mut Vec<u8>), want: &'static [u8]| {
+            let (mut a, mut b) = (Vec::new(), Vec::new());
+            ours_fn(&mut a);
+            engine_fn(&mut b);
+            pairs.push((a, b, want));
+        };
+    pair(
+        &|o| ours.encode_text("é", o),
+        &|o| engine.encode_text("é", o),
+        "é".as_bytes(),
+    );
+    pair(
+        &|o| ours.encode_paste("a\nb", o),
+        &|o| engine.encode_paste("a\nb", o),
+        b"\x1b[200~a\rb\x1b[201~",
+    );
+    pair(
+        &|o| ours.encode_focus(true, o),
+        &|o| engine.encode_focus(true, o),
+        b"\x1b[I",
+    );
+    pair(
+        &|o| ours.encode_mouse(&mouse, o),
+        &|o| engine.encode_mouse(&engine_mouse, o),
+        b"\x1b[<0;5;1M",
+    );
+    for (a, b, want) in pairs {
+        assert_eq!(a, b);
+        assert_eq!(a, want);
+    }
+}
+
+#[test]
+fn a_key_the_engine_does_not_report_sends_nothing() {
+    let t = term(20, 5, 0, "");
+    let mut out = Vec::new();
+    t.encode_key(
+        &KeyEvent::new(KeyCode::Named(KeyName::F(99)), KeyKind::Press),
+        &mut out,
+    );
+    t.encode_focus(true, &mut out);
+    t.encode_mouse(&MouseEvent::default(), &mut out);
+    assert_eq!(out, Vec::<u8>::new());
+}

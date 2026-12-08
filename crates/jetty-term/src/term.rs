@@ -9,15 +9,16 @@ use jetty_vt::{CellKind, Point, Size, TextProgress, TextShape};
 use crate::encode::RawRows;
 use crate::events::Events;
 use crate::lines::{LineBase, LineNumbers};
-use crate::modes::{modes_of, mouse_event, shape_of};
+use crate::modes::{modes_of, shape_of};
 use crate::notify::Osc99;
 use crate::policy::engine_config;
+use crate::wire;
 
 /// The rows one [`jetty_vt::Terminal::text`] call may visit.
 const TEXT_ROWS_PER_CALL: usize = 1024;
 
-/// Whether the kitty keyboard protocol is on for a new terminal: Jetty has no client-side encoder
-/// for it yet, so programs must keep seeing a terminal without it.
+/// Whether the kitty keyboard protocol is on for a new terminal. It stays off, so programs keep
+/// seeing a terminal without it, until the host setting that turns it on exists (design §5.1).
 const KITTY_DEFAULT: bool = false;
 
 /// Something the terminal wants the server to act on, produced by [`TermState::feed`].
@@ -58,7 +59,7 @@ pub enum DamageKind {
 
 /// One emulated terminal: screen, scrollback, modes and the policies for the engine's events.
 pub struct TermState {
-    term: jetty_vt::Terminal,
+    pub(crate) term: jetty_vt::Terminal,
     /// OSC 99 notification chunks still being assembled.
     osc99: Osc99,
     lines: LineNumbers,
@@ -296,7 +297,7 @@ impl TermState {
     /// the wire names a button the engine has none for.
     #[must_use]
     pub fn mouse_report(&self, ev: &MouseEvent) -> Option<Vec<u8>> {
-        let event = mouse_event(*ev)?;
+        let event = wire::mouse_event(*ev)?;
         let mut out = Vec::new();
         self.term.encode_mouse(&event, &mut out);
         (!out.is_empty()).then_some(out)

@@ -1931,6 +1931,7 @@ dependencies = [
  "jetty-core",
  "jetty-protocol",
  "jetty-vt",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
