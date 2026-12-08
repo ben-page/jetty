@@ -479,6 +479,7 @@ four hooks.
 
 Rules:
 - `Screens::new` builds the alternate grid with scrollback 0 (fix 01's body if it differs).
+- Add `Screens::get_mut(kind)` here, with its first caller (Task 2 left it out so it was not dead code until now).
 - `switch_to(to)`: if `to` is active return `false`. Else the target screen takes the active screen's cursor (position,
   pending wrap, pen and erase style), margins, tab stops (`clone_from`) and charsets; its saved cursor and kitty stack
   stay its own; `active = to`; every row of the target grid is marked damaged; return `true`.
