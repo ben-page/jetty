@@ -8,7 +8,7 @@ use crate::command::CommandState;
 use crate::context::{ContextChange, RepoId, TerminalContext};
 use crate::ids::{IdGen, SessionId, TabId, TerminalId, WindowId, WorkspaceId};
 use crate::layout::{Layout, MAX_SPLIT_DEPTH, Removal, SplitDir};
-use crate::model::{AgentInfo, Cwd, Launch, Tab, TerminalInfo, Workspace};
+use crate::model::{AgentInfo, Attention, Cwd, Launch, Tab, TerminalInfo, Workspace};
 use crate::session::{AgentSessionRef, RECENTLY_CLOSED_CAP, RecentlyClosed, SessionRecord};
 
 /// Title given to a terminal before its program reports one (and after the
@@ -16,6 +16,7 @@ use crate::session::{AgentSessionRef, RECENTLY_CLOSED_CAP, RecentlyClosed, Sessi
 pub const DEFAULT_TITLE: &str = "terminal";
 
 mod command;
+mod overview;
 mod scratch;
 mod windows;
 mod workspaces;
@@ -273,6 +274,7 @@ impl Model {
                 agent: launch.agent.clone(),
                 context: None,
                 detected: None,
+                attention: Attention::default(),
             },
         );
         id

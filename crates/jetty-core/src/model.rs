@@ -36,6 +36,18 @@ impl Cwd {
     }
 }
 
+/// How much a terminal's activity should draw the user's attention.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Attention {
+    /// The default.
+    #[default]
+    Normal,
+    /// The user does not want to be told about this terminal.
+    Muted,
+    /// The user wants to be told about this terminal.
+    Watched,
+}
+
 /// What the model knows about one terminal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TerminalInfo {
@@ -57,6 +69,8 @@ pub struct TerminalInfo {
     pub context: Option<TerminalContext>,
     /// The agent detected in the terminal, if any.
     pub detected: Option<AgentInfo>,
+    /// How much the terminal's activity should draw attention.
+    pub attention: Attention,
 }
 
 /// An agent detected in a terminal, and what it has said about itself.
