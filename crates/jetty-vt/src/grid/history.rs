@@ -101,7 +101,6 @@ impl History {
         }
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by plan 04 task 6"))]
     /// Removes and returns the newest row; live row 0 starts where it did.
     pub(crate) fn pop_newest(&mut self) -> Option<Row> {
         let index = self.rows.len().checked_sub(1)?;
@@ -109,6 +108,26 @@ impl History {
         let row = self.rows.pop_back()?;
         self.lines.pop_newest(index + 1, start);
         Some(row)
+    }
+
+    /// Applies `edit` to every held row, then renumbers the rows from the first one's start: an edit that changes
+    /// how many cells a wrapping row holds moves the starts of the rows after it.
+    pub(in crate::grid) fn edit_rows(&mut self, edit: impl FnMut(&mut Row)) {
+        let Some(first) = self.row_start(0) else {
+            return;
+        };
+        self.rows.iter_mut().for_each(edit);
+        let mut next = first;
+        let starts: Vec<LineOffset> = self
+            .rows
+            .iter()
+            .map(|row| {
+                let start = next;
+                next = start.after(row);
+                start
+            })
+            .collect();
+        self.lines.rebuild(&starts, next);
     }
 
     /// Drops every row. Line numbers are not reused.

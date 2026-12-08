@@ -47,11 +47,6 @@ impl Screens {
         }
     }
 
-    /// Both screens, for operations that treat them alike (resize).
-    pub(crate) fn each_mut(&mut self) -> impl Iterator<Item = &mut Screen> {
-        [&mut self.primary, &mut self.alternate].into_iter()
-    }
-
     /// Makes `to` the active screen; returns `false` when it already was.
     ///
     /// The target takes the cursor, margins, tab stops and charsets of the screen being left, as xterm's single

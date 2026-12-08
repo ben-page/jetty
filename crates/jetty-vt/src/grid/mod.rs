@@ -16,6 +16,7 @@ pub use damage::DamageReport;
 pub use history::History;
 pub(crate) use position::LineOffset;
 pub use position::Position;
+pub(crate) use reflow::{ColumnResize, GridCursor};
 #[cfg(test)]
 pub(crate) use row::MAX_ZERO_WIDTH_PER_CELL;
 pub use row::{MarkKinds, Row};

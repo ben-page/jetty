@@ -342,3 +342,32 @@ fn alternate_positions_end_with_their_session() {
     feed(&mut t, b"\x1b[?1049l\x1b[?1049h");
     assert_eq!(t.locate(q), None);
 }
+
+#[test]
+fn resize_to_the_same_size_changes_nothing() {
+    let mut t = terminal(10, 3);
+    feed(&mut t, b"ab");
+    damage(&mut t);
+    t.resize(Size::new(10, 3));
+    assert_eq!(damage(&mut t), (DamageReport::default(), Vec::new()));
+}
+
+#[test]
+fn resize_resets_origin_mode() {
+    let mut t = terminal(10, 3);
+    feed(&mut t, b"\x1b[?6h");
+    assert!(t.modes().dec(DecMode::Origin));
+    t.resize(Size::new(12, 3));
+    assert!(!t.modes().dec(DecMode::Origin));
+}
+
+#[test]
+fn resize_applies_to_both_screens() {
+    let mut t = terminal(5, 2);
+    feed(&mut t, b"a\r\nb\r\nc\x1b[?1049h");
+    t.resize(Size::new(5, 3));
+    assert_eq!(t.grid().size().rows(), 3);
+    feed(&mut t, b"\x1b[?1049l");
+    assert_eq!(shown(&t), text(&["a", "b", "c"]));
+    assert_eq!(t.grid().history().len(), 0);
+}
