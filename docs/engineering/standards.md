@@ -140,7 +140,7 @@ A new crate needs a reason that its neighbors can't absorb. Prefer a module insi
 - **Visibility:** default to private, `pub(crate)` next, and `pub` only for the crate's API. Each crate's `lib.rs` is a short, curated list of re-exports.
 - **Logging:** `tracing` everywhere, using spans per terminal and per client. No `println!` or `eprintln!` outside `apps/*` argument handling and tool binaries (`tools/*/src/main.rs`, which print their results).
 - **Unsafe:** `unsafe_code` is forbidden workspace-wide. `jetty-platform` is the only crate allowed `unsafe`: it has a crate-local `unsafe_code = "deny"` and an item-level `#[allow(unsafe_code)]` with a `// SAFETY:` comment on each block.
-- **Serde:** only in `protocol`, `config`, `persist` and `jetty-agents`, which parses agents' JSON formats. `core` types are converted at the boundary, so wire and file formats can evolve without rippling into the domain.
+- **Serde:** only in `protocol`, `config`, `persist` and `jetty-agents`, which parses agents' JSON formats, and in `tools/*`, which never ship (for example `vt-diff` loading its TOML corpus). `core` types are converted at the boundary, so wire and file formats can evolve without rippling into the domain.
 - **License:** `MIT OR Apache-2.0` (ADR-0008). Set `license.workspace = true` in every crate. Copyleft dependencies are forbidden, and `deny.toml` holds the allowlist.
 - **Dependencies:**
   - Declare them in `[workspace.dependencies]`; crates use `dep.workspace = true`.
