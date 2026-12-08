@@ -1,6 +1,9 @@
 //! Hot-path benches for the server side: parsing PTY output, building and encoding a screen
 //! update, writing its frame, and extracting selection text.
 //!
+//! The `bare` parse arm is the `jetty-vt` engine alone, fed into a discarding sink; `term_state`
+//! adds `jetty-term`'s policies on top.
+//!
 //! The parse payloads follow the vtebench scripts after the tty's ONLCR (`\n` becomes `\r\n`).
 //! Setup stays outside the timed region; ids are compared across plans, so do not rename them.
 
@@ -13,10 +16,7 @@ use std::time::{Duration, Instant};
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use jetty_protocol::{RowBuilder, ServerMsg, TermUpdate, write_msg};
 use jetty_term::{DamageKind, RawRows, TermState, encode_rows};
-use rio_vt::ansi::CursorShape;
-use rio_vt::crosswords::{Crosswords, CrosswordsSize};
-use rio_vt::event::{VoidListener, WindowId};
-use rio_vt::performer::handler::Processor;
+use jetty_vt::{Config, Discard, Size, Terminal};
 
 /// Payload size per parse case (about).
 const PAYLOAD_BYTES: usize = 1 << 20;
@@ -91,18 +91,11 @@ fn payload(case: Case, cols: u16, rows: u16) -> Vec<u8> {
     out
 }
 
-/// A bare rio-vt terminal, built as `TermState` builds its own.
-fn bare_term(cols: u16, rows: u16) -> Crosswords<VoidListener> {
-    let mut term = Crosswords::new(
-        CrosswordsSize::new(usize::from(cols), usize::from(rows)),
-        CursorShape::Hidden,
-        VoidListener,
-        WindowId::from(0),
-        0,
-        SCROLLBACK,
-    );
-    term.set_grapheme_clustering(false);
-    term
+/// A bare `jetty-vt` terminal with the same screen and scrollback as `TermState`'s.
+fn bare_term(cols: u16, rows: u16) -> Terminal {
+    let mut config = Config::new(Size::new(cols, rows));
+    config.scrollback = SCROLLBACK;
+    Terminal::new(config)
 }
 
 fn parse(c: &mut Criterion) {
@@ -111,9 +104,9 @@ fn parse(c: &mut Criterion) {
         let bytes = payload(case, 103, 28);
         group.throughput(Throughput::Bytes(bytes.len() as u64));
         let mut term = bare_term(103, 28);
-        let mut parser = Processor::default();
+        let now = Instant::now();
         group.bench_function(format!("{name}/bare"), |b| {
-            b.iter(|| parser.advance(&mut term, black_box(&bytes)));
+            b.iter(|| term.feed(black_box(&bytes), now, &mut Discard));
         });
         let mut state = TermState::new(103, 28, SCROLLBACK);
         let mut events = Vec::new();

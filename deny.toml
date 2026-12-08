@@ -61,5 +61,7 @@ deny = [
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
-# rio-vt with the #2153/#2154 fixes until a release has them (ADR-0018 decision 5, #112).
+# rio-vt 0.5.32 plus the origin-mode and blank-line fixes (raphamorim/rio#2153, #2154), from the
+# owner's fork: the comparison engine and speed baseline in `tools/vt-diff` (ADR-0020); no
+# product crate depends on it.
 allow-git = ["https://github.com/ben-page/rio"]

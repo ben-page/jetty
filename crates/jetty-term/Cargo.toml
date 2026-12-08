@@ -13,8 +13,6 @@ base64.workspace = true
 jetty-vt.workspace = true
 
 [dev-dependencies]
-# Only the pipeline bench still uses it, until it moves to jetty-vt.
-rio-vt.workspace = true
 criterion.workspace = true
 insta.workspace = true
 
