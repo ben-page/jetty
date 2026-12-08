@@ -4,12 +4,14 @@
 
 mod key;
 mod mouse;
+mod paste;
+mod seq;
 
 pub use key::{Key, KeyEvent, KeyKind, Modifiers, NamedKey};
 pub use mouse::{MouseButton, MouseEvent, MouseKind};
 
 use crate::grid::ScreenKind;
-use crate::state::{KittyFlags, Modes};
+use crate::state::{DecMode, KittyFlags, Modes};
 
 /// Appends the bytes `event` sends. Body: plan 05.
 pub(crate) fn encode_key(
@@ -20,11 +22,18 @@ pub(crate) fn encode_key(
 ) {
 }
 
-/// Appends the bytes pasting `text` sends. Body: plan 05.
-pub(crate) fn encode_paste(_modes: &Modes, _text: &str, _out: &mut Vec<u8>) {}
+/// Appends the bytes pasting `text` sends.
+pub(crate) fn encode_paste(modes: &Modes, text: &str, out: &mut Vec<u8>) {
+    paste::encode(modes, text, out);
+}
 
-/// Appends the bytes a focus change sends, if focus reporting is on. Body: plan 05.
-pub(crate) fn encode_focus(_modes: &Modes, _focused: bool, _out: &mut Vec<u8>) {}
+/// Appends the bytes a focus change sends, if focus reporting is on.
+pub(crate) fn encode_focus(modes: &Modes, focused: bool, out: &mut Vec<u8>) {
+    if modes.dec(DecMode::FocusEvents) {
+        seq::push_csi(out);
+        out.push(if focused { b'I' } else { b'O' });
+    }
+}
 
 /// Appends the bytes a mouse event sends; `screen` decides alternate scroll. Body: plan 05.
 #[expect(
@@ -41,3 +50,39 @@ pub(crate) fn encode_mouse(
 
 /// Appends the bytes committing `text` with no key sends (an IME commit). Body: plan 05.
 pub(crate) fn encode_text(_kitty: KittyFlags, _text: &str, _out: &mut Vec<u8>) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn focus_on() -> Modes {
+        let mut modes = Modes::default();
+        modes.set_dec(DecMode::FocusEvents, true);
+        modes
+    }
+
+    fn focus(modes: &Modes, focused: bool) -> Vec<u8> {
+        let mut out = Vec::new();
+        encode_focus(modes, focused, &mut out);
+        out
+    }
+
+    #[test]
+    fn focus_reports_when_enabled() {
+        assert_eq!(focus(&focus_on(), true), b"\x1b[I");
+        assert_eq!(focus(&focus_on(), false), b"\x1b[O");
+    }
+
+    #[test]
+    fn focus_is_silent_when_off() {
+        assert_eq!(focus(&Modes::default(), true), Vec::<u8>::new());
+        assert_eq!(focus(&Modes::default(), false), Vec::<u8>::new());
+    }
+
+    #[test]
+    fn encoders_append_and_keep_existing_bytes() {
+        let mut out = b"x".to_vec();
+        encode_focus(&focus_on(), true, &mut out);
+        assert_eq!(out, b"x\x1b[I");
+    }
+}
