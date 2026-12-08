@@ -14,10 +14,6 @@ use crate::term::TermEvent;
 const MAX_CWD_URL_BYTES: usize = 4 * MAX_COMMAND_LEN + 1024;
 
 /// A [`Sink`] that appends the [`TermEvent`]s the engine's events stand for, in order.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into TermState in Task 4")
-)]
 pub(crate) struct Events<'a> {
     out: &'a mut Vec<TermEvent>,
     osc99: &'a mut Osc99,
@@ -25,10 +21,6 @@ pub(crate) struct Events<'a> {
 
 impl<'a> Events<'a> {
     /// A sink appending to `out`, assembling OSC 99 chunks in `osc99`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "wired into TermState in Task 4")
-    )]
     #[must_use]
     pub(crate) fn new(out: &'a mut Vec<TermEvent>, osc99: &'a mut Osc99) -> Self {
         Self { out, osc99 }

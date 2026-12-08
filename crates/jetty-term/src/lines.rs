@@ -1,47 +1,20 @@
-//! Absolute line numbers: [`LineBase`] and the [`LineTracker`] that keeps it.
+//! Absolute line numbers: [`LineBase`] and the [`LineNumbers`] that keep it.
 //!
 //! **Safety property:** within one epoch, absolute line `N` always names the same text line.
-//! Whenever the tracker cannot guarantee that, it advances the epoch, and absolute lines from the
+//! Whenever the numbering cannot guarantee that, it advances the epoch, and absolute lines from the
 //! old epoch name nothing.
 //!
-//! rio-vt counts, per grid, the lines dropped from the scrollback ring (`lines_evicted`: history
-//! over its cap, the scrollback cleared by `CSI 3J` or `ESC c`, reflow overflow). A line pushed
-//! into history is either still held or dropped, so `lines_evicted + history_size` is the number
-//! of lines ever pushed into the active grid's history. After every parse and resize the tracker
-//! reads that sum: `scrolled` is the sum less its value when the epoch began, plus the history
-//! held then. So:
-//! - a forward scroll adds the lines it pushes, whether history grows or drops its oldest;
-//!   clearing the screen (`CSI 2J`) is one, as it pushes the screen into history;
-//! - a reverse scroll at the top (RI at row 0, `CSI T`, `CSI L` at row 0) shifts screen rows only
-//!   and leaves history alone: nothing changes, and the screen rows are rewritten in place, as a
-//!   redraw does;
-//! - clearing the scrollback (`CSI 3J`) and a full reset (`ESC c`) keep `scrolled`; the dropped
-//!   lines name nothing;
-//! - a rows-only grow pulls lines back out of history: `scrolled` falls by as many, and live row
-//!   `r` stays absolute line `scrolled + r`. When the grow needs more rows than history holds and
-//!   more than the cap allows, rio-vt counts the blank rows it adds as evicted; no line left the
-//!   ring, so the tracker discounts that rise.
+//! The engine does not count the rows it scrolled into history. [`LineNumbers`] holds one row
+//! through the engine's positions (the newest history row, or the top live row while history is
+//! empty) and reads where it is after every feed and resize; `scrolled` follows. Where that row is
+//! gone (the scrollback cleared by `CSI 3 J` or `ESC c`, a single feed that pushes more than the
+//! scrollback cap, a scroll-off on a screen without history) the epoch advances, which is always
+//! safe. It advances too when the screen changes (the alternate screen), the columns change
+//! (reflow renumbers wrapped lines) or a rows-only shrink cuts text from the bottom.
 //!
-//! The epoch advances only when:
-//! - the alternate screen is entered or left (a different grid, with its own count). A feed that
-//!   both enters and leaves it changes nothing: the primary grid is untouched meanwhile;
-//! - the columns change (reflow renumbers wrapped lines);
-//! - a rows-only shrink discards non-blank rows below the cursor (growing back brings blank
-//!   rows).
-//!
-//! A new epoch restarts `scrolled` so that the oldest held line is 0.
-//!
-//! **Known limitation** (pinned by a test named `known_limitation_*`): a scroll inside a region
-//! with top 0 and a bottom margin counts as a scroll of the whole screen (rio-vt pushes the top
-//! line into history, as alacritty did), but the rows below the margin stay put, so their
-//! absolute lines name other text. A scroll inside a region whose top is below row 0 is not
-//! counted at all: its rows change in place, like a redraw.
+//! This stands until the wire carries the engine's positions.
 
 use jetty_vt::{Point, Position, ScreenKind, Terminal};
-use rio_vt::crosswords::grid::Dimensions;
-use rio_vt::crosswords::pos::Line;
-use rio_vt::crosswords::{Crosswords, Mode};
-use rio_vt::event::EventListener;
 
 /// Where absolute line numbers stand. Within one epoch, absolute line
 /// `scrolled + l` is live-relative line `l` (0 = top of the live screen),
@@ -56,101 +29,6 @@ pub struct LineBase {
     pub scrolled: u64,
 }
 
-/// Keeps a terminal's [`LineBase`] from rio-vt's count of lines pushed into history.
-#[derive(Debug, Default)]
-pub(crate) struct LineTracker {
-    base: LineBase,
-    /// `lines_evicted()` when the epoch began.
-    origin: u64,
-    /// The alternate screen was active at the last update.
-    alt: bool,
-    /// The pending resize renumbers lines: a column change, or a shrink that discards text.
-    renumbers: bool,
-    /// `lines_evicted()` before a pending rows-only grow.
-    evicted_before_grow: Option<u64>,
-}
-
-impl LineTracker {
-    /// A tracker for a fresh terminal.
-    pub(crate) fn new() -> Self {
-        Self::default()
-    }
-
-    /// The current base.
-    pub(crate) fn base(&self) -> LineBase {
-        self.base
-    }
-
-    /// Accounts for lines the parser scrolled. Call after every parse.
-    pub(crate) fn after_parse<U: EventListener>(&mut self, term: &Crosswords<U>) {
-        let alt = term.mode().contains(Mode::ALT_SCREEN);
-        if alt == self.alt {
-            self.recount(term);
-        } else {
-            self.alt = alt;
-            self.new_epoch(term);
-        }
-    }
-
-    /// Notes whether resizing `term` to `cols` x `rows` renumbers lines. Call right before
-    /// `resize`. rio-vt keeps the cursor on screen and drops the rows below it that no longer
-    /// fit: rows `max(rows, cursor + 1)..` of the old screen.
-    pub(crate) fn before_resize<U: EventListener>(
-        &mut self,
-        term: &Crosswords<U>,
-        cols: usize,
-        rows: usize,
-    ) {
-        let grid = &term.grid;
-        let old_rows = grid.screen_lines();
-        if cols != grid.columns() {
-            self.renumbers = true;
-            return;
-        }
-        if rows > old_rows {
-            self.evicted_before_grow = Some(term.lines_evicted());
-            return;
-        }
-        if rows == old_rows {
-            return;
-        }
-        let first = rows.max(usize::try_from(grid.cursor.pos.row.0).unwrap_or(0) + 1);
-        self.renumbers = (first..old_rows)
-            .filter_map(|r| i32::try_from(r).ok())
-            .any(|r| !grid[Line(r)].is_clear());
-    }
-
-    /// Accounts for lines a resize moved into or out of history. Call after every `resize`.
-    pub(crate) fn after_resize<U: EventListener>(&mut self, term: &Crosswords<U>) {
-        let grow = self.evicted_before_grow.take();
-        if std::mem::take(&mut self.renumbers) {
-            self.new_epoch(term);
-            return;
-        }
-        if let Some(before) = grow {
-            // A grow evicts no line: whatever rio-vt counted is blank rows (see the module doc).
-            let rise = term.lines_evicted().saturating_sub(before);
-            self.origin = self.origin.saturating_add(rise);
-        }
-        self.recount(term);
-    }
-
-    fn recount<U: EventListener>(&mut self, term: &Crosswords<U>) {
-        let evicted = term.lines_evicted().saturating_sub(self.origin);
-        self.base.scrolled = evicted.saturating_add(history(term));
-    }
-
-    fn new_epoch<U: EventListener>(&mut self, term: &Crosswords<U>) {
-        self.base.epoch = self.base.epoch.wrapping_add(1);
-        self.origin = term.lines_evicted();
-        self.base.scrolled = history(term);
-    }
-}
-
-fn history<U: EventListener>(term: &Crosswords<U>) -> u64 {
-    u64::try_from(term.history_size()).unwrap_or(u64::MAX)
-}
-
 /// Keeps a terminal's [`LineBase`] by following one held row through `jetty-vt`'s positions.
 ///
 /// The anchor is the newest history row, or the top live row while history is empty. After every
@@ -158,10 +36,6 @@ fn history<U: EventListener>(term: &Crosswords<U>) -> u64 {
 /// scrollback cleared by `CSI 3 J` or `ESC c`, a single feed that pushes more than the cap, a
 /// scroll-off on a screen without history) the epoch advances, which is always safe. A screen
 /// switch or a column change advances it too: reflow renumbers wrapped lines.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into TermState in Task 4")
-)]
 #[derive(Debug)]
 pub(crate) struct LineNumbers {
     base: LineBase,
@@ -178,10 +52,6 @@ struct Anchor {
 }
 
 /// What [`LineNumbers::before_resize`] saw, for [`LineNumbers::after_resize`].
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into TermState in Task 4")
-)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ResizeNote {
     rows: u16,
@@ -190,10 +60,6 @@ pub(crate) struct ResizeNote {
     epoch: u32,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into TermState in Task 4")
-)]
 impl LineNumbers {
     /// Numbering for a fresh terminal: epoch 0, nothing scrolled.
     #[must_use]
@@ -208,6 +74,7 @@ impl LineNumbers {
     }
 
     /// The current base.
+    #[must_use]
     pub(crate) fn base(&self) -> LineBase {
         self.base
     }

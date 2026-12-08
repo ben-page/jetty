@@ -6,10 +6,6 @@ use jetty_vt::{Config, Identity, ReplyKind, ReplyKinds, Size};
 ///
 /// Without a client-side kitty encoder (`kitty_keyboard` false) the engine neither tracks the
 /// protocol's flags nor answers `CSI ? u`, so a program probing for it sees a terminal without it.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into TermState in Task 4")
-)]
 #[must_use]
 pub(crate) fn engine_config(
     cols: u16,

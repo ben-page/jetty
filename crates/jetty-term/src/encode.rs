@@ -1,11 +1,9 @@
 //! Row snapshots (taken under the terminal lock) and their encoding (outside it).
 
 use jetty_protocol::{Color, EncodedRow, MAX_ZEROWIDTH_PER_CELL, RowBuilder, Style, flags};
-use rio_vt::config::colors::{AnsiColor, NamedColor};
-use rio_vt::crosswords::grid::row::Row;
-use rio_vt::crosswords::grid::{Dimensions, Grid};
-use rio_vt::crosswords::square::{Square, Wide};
-use rio_vt::crosswords::style::{Style as RioStyle, StyleFlags};
+use jetty_vt::{
+    Attrs, CellKind, Color as VtColor, Row as VtRow, Style as VtStyle, Styles, Underline,
+};
 
 /// One cell, reduced to what the wire format needs.
 #[derive(Clone, Copy, Debug)]
@@ -80,44 +78,31 @@ pub(crate) struct RawRow {
 }
 
 impl RawRow {
-    /// Refills this row from `line` of `grid`, skipping wide-char spacer
-    /// cells and keeping at most [`MAX_ZEROWIDTH_PER_CELL`] zero-width chars
-    /// per cell (the renderer draws no more; a program stacking thousands of
-    /// marks on one cell must not bloat every update of its row).
-    ///
-    /// rio-vt stores a never-written or erased cell as NUL, and a cell that only
-    /// carries a background as a background-only cell; both become a space with
-    /// that background.
-    pub(crate) fn fill(&mut self, index: u16, grid: &Grid<Square>, line: &Row<Square>) {
+    /// Refills this row from `row`, skipping wide-character spacer cells and keeping at most
+    /// [`MAX_ZEROWIDTH_PER_CELL`] zero-width chars per cell (the renderer draws no more; a program
+    /// stacking thousands of marks on one cell must not bloat every update of its row).
+    pub(crate) fn fill(&mut self, index: u16, row: &VtRow, styles: &Styles) {
         self.index = index;
         self.cells.clear();
         self.zerowidth.clear();
-        for &sq in line.inner.iter().take(grid.columns()) {
-            let wide = sq.wide();
-            if wide == Wide::Spacer {
+        for (col, cell) in row.cells().iter().enumerate() {
+            let kind = cell.kind();
+            if kind == CellKind::Spacer {
                 continue;
             }
-            let zw = sq
-                .extras_id_checked()
-                .and_then(|id| grid.extras_table.get(id))
-                .map_or(&[][..], |e| e.zerowidth.as_slice());
-            let zw = &zw[..zw.len().min(MAX_ZEROWIDTH_PER_CELL)];
             let zw_start = u32::try_from(self.zerowidth.len()).unwrap_or(u32::MAX);
-            self.zerowidth.extend_from_slice(zw);
-            let ch = match sq.c() {
-                // No test reaches the background-only arm, and it stays: rio-vt documents the content
-                // tag as the contract (square.rs: for a bg-only cell the upper bits hold the
-                // background colour, so `c()` and the style id are not text), and `is_bg_only()` is
-                // that tag test. Do not rely on `c()` happening to be blank.
-                _ if sq.is_bg_only() || wide == Wide::LeadingSpacer => ' ',
-                '\0' => ' ',
-                ch => ch,
+            let zw = if cell.has_extras() {
+                row.zero_width(col)
+            } else {
+                ""
             };
+            self.zerowidth
+                .extend(zw.chars().take(MAX_ZEROWIDTH_PER_CELL));
             self.cells.push(RawCell {
-                ch,
-                style: style_of(&grid.style_of(&sq), wide == Wide::Wide),
+                ch: cell.ch(),
+                style: style_of(styles.get(cell.style()), kind == CellKind::Wide),
                 zw_start,
-                zw_len: u16::try_from(zw.len()).unwrap_or(u16::MAX),
+                zw_len: u16::try_from(self.zerowidth.len() - zw_start as usize).unwrap_or(u16::MAX),
             });
         }
     }
@@ -136,62 +121,37 @@ pub fn encode_rows(raw: &RawRows, builder: &mut RowBuilder, out: &mut Vec<Encode
     }
 }
 
-fn style_of(s: &RioStyle, wide: bool) -> Style {
-    let mut style = Style::default();
-    let (fg, fg_dim) = color_of(s.fg);
-    let (bg, bg_dim) = color_of(s.bg);
-    style.fg = fg;
-    style.bg = bg;
-    let f = s.flags;
+fn style_of(style: &VtStyle, wide: bool) -> Style {
     let mut bits = 0;
     for (from, to) in [
-        (StyleFlags::BOLD, flags::BOLD),
-        (StyleFlags::ITALIC, flags::ITALIC),
-        (StyleFlags::ALL_UNDERLINES, flags::UNDERLINE),
-        (StyleFlags::INVERSE, flags::INVERSE),
-        (StyleFlags::DIM, flags::DIM),
-        (StyleFlags::STRIKEOUT, flags::STRIKE),
-        (StyleFlags::HIDDEN, flags::HIDDEN),
+        (Attrs::BOLD, flags::BOLD),
+        (Attrs::FAINT, flags::DIM),
+        (Attrs::ITALIC, flags::ITALIC),
+        (Attrs::INVERSE, flags::INVERSE),
+        (Attrs::HIDDEN, flags::HIDDEN),
+        (Attrs::STRIKE, flags::STRIKE),
     ] {
-        if f.intersects(from) {
+        if style.attrs.contains(from) {
             bits |= to;
         }
+    }
+    if style.underline != Underline::None {
+        bits |= flags::UNDERLINE;
     }
     if wide {
         bits |= flags::WIDE;
     }
-    if fg_dim || bg_dim {
-        bits |= flags::DIM;
-    }
-    style.flags = bits;
-    style
+    let mut out = Style::default();
+    out.fg = color_of(style.fg);
+    out.bg = color_of(style.bg);
+    out.flags = bits;
+    out
 }
 
-/// Maps a rio-vt colour to a wire colour plus "needs the DIM flag".
-fn color_of(c: AnsiColor) -> (Color, bool) {
-    match c {
-        AnsiColor::Spec(rgb) => (Color::Rgb(rgb.r, rgb.g, rgb.b), false),
-        AnsiColor::Indexed(i) => (Color::Indexed(i), false),
-        AnsiColor::Named(n) => named(n),
-    }
-}
-
-fn named(n: NamedColor) -> (Color, bool) {
-    use NamedColor::{
-        Cursor, DimBlack, DimForeground, DimWhite, Foreground, LightForeground, LightWhite,
-    };
-    let v = n as usize;
-    if v <= LightWhite as usize {
-        // Black..LightWhite are 0..=15 (the Light* variants follow White).
-        return (Color::Indexed(u8::try_from(v).unwrap_or(0)), false);
-    }
-    match n {
-        DimForeground => (Color::Default, true),
-        Foreground | LightForeground | Cursor => (Color::Default, false),
-        _ if (DimBlack as usize..=DimWhite as usize).contains(&v) => (
-            Color::Indexed(u8::try_from(v - DimBlack as usize).unwrap_or(0)),
-            true,
-        ),
-        _ => (Color::Default, false),
+fn color_of(color: VtColor) -> Color {
+    match color {
+        VtColor::Default => Color::Default,
+        VtColor::Indexed(i) => Color::Indexed(i),
+        VtColor::Rgb(r, g, b) => Color::Rgb(r, g, b),
     }
 }

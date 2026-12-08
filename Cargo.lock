@@ -1931,7 +1931,6 @@ dependencies = [
  "jetty-core",
  "jetty-protocol",
  "jetty-vt",
- "memchr",
  "rio-vt",
 ]
 

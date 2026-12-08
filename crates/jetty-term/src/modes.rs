@@ -1,95 +1,72 @@
-//! Mode, cursor and mouse-report translation between rio-vt and the protocol.
+//! Mode, cursor shape and mouse-event translation between `jetty-vt` and the protocol.
 
-use jetty_protocol::{CursorShape, Modes, MouseEvent, MouseKind, MouseMode};
-use rio_vt::ansi::CursorShape as RioShape;
-use rio_vt::crosswords::Mode as TermMode;
+use jetty_protocol::{CursorShape, Modes, MouseKind, MouseMode};
+use jetty_vt::{
+    DecMode, Keypad, Modifiers, MouseButton, MouseEncoding, MouseEvent, MouseTracking, ScreenKind,
+    Terminal,
+};
 
-/// Largest coordinate the legacy X10 encoding can express (`32 + 223 = 255`).
-const X10_MAX_COORD: u16 = 223;
-/// Button value meaning "no button" in motion reports.
-const NO_BUTTON: u8 = 3;
-
-pub(crate) fn modes_of(m: TermMode) -> Modes {
+/// The modes a client needs for input encoding.
+#[must_use]
+pub(crate) fn modes_of(term: &Terminal) -> Modes {
+    let modes = term.modes();
     let mut out = Modes::default();
-    out.app_cursor = m.contains(TermMode::APP_CURSOR);
-    out.app_keypad = m.contains(TermMode::APP_KEYPAD);
-    out.bracketed_paste = m.contains(TermMode::BRACKETED_PASTE);
-    out.alt_screen = m.contains(TermMode::ALT_SCREEN);
-    out.mouse = mouse_mode(m);
-    out.sgr_mouse = m.contains(TermMode::SGR_MOUSE);
-    out.focus_events = m.contains(TermMode::FOCUS_IN_OUT);
+    out.app_cursor = modes.dec(DecMode::CursorKeys);
+    out.app_keypad = modes.keypad() == Keypad::Application;
+    out.bracketed_paste = modes.dec(DecMode::BracketedPaste);
+    out.alt_screen = term.screen_kind() == ScreenKind::Alternate;
+    out.mouse = match modes.mouse_tracking() {
+        MouseTracking::Off => MouseMode::Off,
+        // The client forwards presses and releases; the engine reports what mode 9 reports.
+        MouseTracking::X10 | MouseTracking::Click => MouseMode::Click,
+        MouseTracking::Drag => MouseMode::Drag,
+        MouseTracking::Motion => MouseMode::Motion,
+    };
+    out.sgr_mouse = modes.mouse_encoding() == MouseEncoding::Sgr;
+    out.focus_events = modes.dec(DecMode::FocusEvents);
     out
 }
 
-/// `MOUSE_REPORT_X10` (mode 9) is left unmapped: Jetty never knew mode 9 (alacritty did not
-/// parse it), so a program setting it still gets no reports.
-fn mouse_mode(m: TermMode) -> MouseMode {
-    if m.contains(TermMode::MOUSE_MOTION) {
-        MouseMode::Motion
-    } else if m.contains(TermMode::MOUSE_DRAG) {
-        MouseMode::Drag
-    } else if m.contains(TermMode::MOUSE_REPORT_CLICK) {
-        MouseMode::Click
-    } else {
-        MouseMode::Off
-    }
-}
-
-/// The default cursor shape the emulator is configured with. The parser never produces it
-/// (DECSCUSR and OSC 50 map only to block, underline and beam; hiding the cursor is the
-/// `SHOW_CURSOR` mode, not a shape), so it means "the program chose no shape".
-pub(crate) const UNSET_SHAPE: RioShape = RioShape::Hidden;
-
-/// [`UNSET_SHAPE`] becomes [`CursorShape::Unset`]: the client draws its configured style.
-pub(crate) fn shape_of(shape: RioShape) -> CursorShape {
+/// The wire's cursor shape for the engine's; unset means the client draws its configured style.
+#[must_use]
+pub(crate) fn shape_of(shape: jetty_vt::CursorShape) -> CursorShape {
     match shape {
-        RioShape::Hidden => CursorShape::Unset,
-        RioShape::Block => CursorShape::Block,
-        RioShape::Underline => CursorShape::Underline,
-        RioShape::Beam => CursorShape::Beam,
+        jetty_vt::CursorShape::Unset => CursorShape::Unset,
+        jetty_vt::CursorShape::Block => CursorShape::Block,
+        jetty_vt::CursorShape::Underline => CursorShape::Underline,
+        jetty_vt::CursorShape::Bar => CursorShape::Beam,
     }
 }
 
-/// Encodes `ev` for the program, or `None` if it should not be reported.
+/// The engine's mouse event for the wire's, or `None` when the wire describes one the engine cannot
+/// (a button other than 0 to 2 on a press or release).
 ///
-/// `MouseEvent::mods` bit layout: bit 0 shift, bit 1 alt, bit 2 ctrl. For `Move` events a
-/// `button` of 3 or more means "no button held" (xterm convention).
-pub(crate) fn mouse_report(mode: TermMode, ev: MouseEvent) -> Option<Vec<u8>> {
-    let mouse = mouse_mode(mode);
-    if mouse == MouseMode::Off {
-        return None;
-    }
-    let sgr = mode.contains(TermMode::SGR_MOUSE);
-    let held = ev.button.min(NO_BUTTON);
-    let (base, release) = match ev.kind {
-        MouseKind::Press => (held.min(2), false),
-        // X10 cannot say which button was released.
-        MouseKind::Release => (if sgr { held.min(2) } else { NO_BUTTON }, true),
-        MouseKind::Move => match mouse {
-            MouseMode::Drag if held >= NO_BUTTON => return None,
-            MouseMode::Drag | MouseMode::Motion => (32 + held, false),
-            _ => return None,
-        },
-        MouseKind::WheelUp => (64, false),
-        MouseKind::WheelDown => (65, false),
+/// `MouseEvent::mods` bit layout: bit 0 shift, bit 1 alt, bit 2 ctrl. For `Move` events a button
+/// other than 0 to 2 means no button is held.
+#[must_use]
+pub(crate) fn mouse_event(ev: jetty_protocol::MouseEvent) -> Option<MouseEvent> {
+    let button = match ev.button {
+        0 => Some(MouseButton::Left),
+        1 => Some(MouseButton::Middle),
+        2 => Some(MouseButton::Right),
+        _ => None,
+    };
+    let (kind, button) = match ev.kind {
+        MouseKind::Press => (jetty_vt::MouseKind::Press, button?),
+        MouseKind::Release => (jetty_vt::MouseKind::Release, button?),
+        MouseKind::Move => (
+            jetty_vt::MouseKind::Move,
+            button.unwrap_or(MouseButton::None),
+        ),
+        MouseKind::WheelUp => (jetty_vt::MouseKind::Press, MouseButton::WheelUp),
+        MouseKind::WheelDown => (jetty_vt::MouseKind::Press, MouseButton::WheelDown),
         _ => return None,
     };
-    let mut b = base;
-    if ev.mods & 1 != 0 {
-        b += 4;
-    }
-    if ev.mods & 2 != 0 {
-        b += 8;
-    }
-    if ev.mods & 4 != 0 {
-        b += 16;
-    }
-    let (x, y) = (ev.col.saturating_add(1), ev.row.saturating_add(1));
-    if sgr {
-        let end = if release { 'm' } else { 'M' };
-        Some(format!("\x1b[<{b};{x};{y}{end}").into_bytes())
-    } else {
-        let clamp = |v: u16| u8::try_from(32 + v.min(X10_MAX_COORD)).unwrap_or(u8::MAX);
-        Some(vec![0x1b, b'[', b'M', 32 + b, clamp(x), clamp(y)])
-    }
+    Some(MouseEvent {
+        kind,
+        button,
+        row: ev.row,
+        col: ev.col,
+        mods: Modifiers::from_bits_truncate(ev.mods),
+    })
 }

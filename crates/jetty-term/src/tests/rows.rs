@@ -231,25 +231,21 @@ fn cursor_on_a_wide_spacer_reports_the_wide_cell() {
 }
 
 #[test]
-fn grapheme_cluster_only_after_mode_2027() {
-    use jetty_protocol::flags;
+fn mode_2027_is_not_honored() {
+    // Grapheme clustering (mode 2027) is v2: every emoji takes its own wcwidth cells whether or
+    // not a program asks for the mode.
     const FAMILY: &str = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
     let mut t = TermState::new(20, 3, 100);
-    // Off by default: every emoji takes its own wcwidth cells, each ZWJ joins the cell before.
+    // Each ZWJ joins the cell before.
     feed(&mut t, FAMILY);
     assert_eq!(t.cursor().col, 6);
     let cells = decoded_row(&t, 0, 20);
     assert_eq!(cells[0].text, "\u{1f468}\u{200d}");
     assert_eq!(cells[2].text, "\u{1f469}\u{200d}");
     assert_eq!(cells[4].text, "\u{1f467}");
-    // Mode 2027: one wide cell, the rest as zero-width characters.
     feed(&mut t, &format!("\r\n\x1b[?2027h{FAMILY}"));
-    assert_eq!(t.cursor().col, 2);
-    let cells = decoded_row(&t, 1, 20);
-    assert_eq!(cells[0].text, FAMILY);
-    assert_eq!(cells[0].style.flags, flags::WIDE);
-    assert!(cells[1].wide_spacer);
-    assert_eq!(cells[2].text, " ");
+    assert_eq!(t.cursor().col, 6);
+    assert_eq!(decoded_row(&t, 1, 20), cells);
 }
 
 #[test]

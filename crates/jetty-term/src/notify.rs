@@ -1,5 +1,5 @@
-//! The only parser of the notification sequences: OSC 9 (iTerm2/ConEmu), OSC 777 (urxvt
-//! `notify`) and OSC 99 (kitty, the title/body subset).
+//! The notification policy: OSC 9 (iTerm2), OSC 777 (urxvt `notify`) and OSC 99 (kitty, the
+//! title/body subset) as the engine delivers them, turned into [`TerminalNotification`]s.
 //!
 //! Text that is not valid UTF-8 is replaced lossily; [`TerminalNotification::new`] then strips
 //! control characters and caps it.
@@ -17,31 +17,9 @@ const MAX_PENDING: usize = 4;
 /// The longest OSC 99 id.
 const MAX_ID: usize = 64;
 
-/// Parses the payload after `9;`. `ConEmu`'s numeric commands (digits, then `;` or the end) are
-/// not notifications.
-pub(crate) fn parse_osc9(payload: &[u8]) -> Option<TerminalNotification> {
-    let digits = payload.iter().take_while(|b| b.is_ascii_digit()).count();
-    if digits > 0 && matches!(payload.get(digits), None | Some(b';')) {
-        return None;
-    }
-    osc9(payload)
-}
-
 /// An OSC 9 notification with `body`. The engine has already split off `ConEmu` commands.
 pub(crate) fn osc9(body: &[u8]) -> Option<TerminalNotification> {
     TerminalNotification::new(NotifySource::Osc9, None, &lossy(body), None, None)
-}
-
-/// Parses the payload after `777;`: only `notify;<title>;<body>` is a notification.
-pub(crate) fn parse_osc777(payload: &[u8]) -> Option<TerminalNotification> {
-    let mut parts = payload.splitn(3, |&b| b == b';');
-    if parts.next()? != b"notify" {
-        return None;
-    }
-    osc777(
-        parts.next().unwrap_or_default(),
-        parts.next().unwrap_or_default(),
-    )
 }
 
 /// An OSC 777 `notify` notification.

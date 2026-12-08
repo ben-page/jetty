@@ -48,7 +48,7 @@ fn scroll_clamps_extreme_deltas() {
         feed(&mut t, &format!("line {i}\r\n"));
     }
     t.scroll(3);
-    // A peer-supplied delta must not overflow alacritty's offset arithmetic.
+    // A peer-supplied delta must not overflow the offset arithmetic.
     t.scroll(i32::MAX);
     assert_eq!(t.display_offset(), t.history());
     t.scroll(i32::MIN);
@@ -65,9 +65,7 @@ fn text_between_extracts_selection() {
     assert_eq!(t.text_between((0, 6), (1, 5), false), "world\nsecond");
     // Reversed endpoints are normalised.
     assert_eq!(t.text_between((1, 5), (0, 6), false), "world\nsecond");
-    // A block selection takes columns 5..=6 of each line. RULING: rio-vt drops blanks at the
-    // end of each range, written spaces included (crosswords/mod.rs:2725-2731); alacritty kept
-    // "d " here.
+    // A block selection takes columns 5..=6 of each line.
     assert_eq!(t.text_between((0, 6), (1, 5), true), " w\nd");
     // The same for a stream ending on a space.
     assert_eq!(t.text_between((0, 0), (0, 5), false), "hello");
@@ -155,8 +153,42 @@ fn mouse_x10_encoding_clamps() {
     ev.button = 2;
     ev.col = 5000;
     ev.row = 300;
+    // A position past the limit is the past-end marker NUL (ruled by corpus case
+    // default_encoding_limit_and_past_end).
     assert_eq!(
         t.mouse_report(&ev).unwrap(),
-        vec![0x1b, b'[', b'M', 34, 255, 255]
+        vec![0x1b, b'[', b'M', 34, 0, 0]
     );
+}
+
+#[test]
+fn mouse_events_outside_the_wire_buttons_are_dropped() {
+    let mut t = term();
+    feed(&mut t, "\x1b[?1000h\x1b[?1006h");
+    let mut ev = MouseEvent::default();
+    ev.kind = MouseKind::Press;
+    ev.button = 3;
+    assert_eq!(t.mouse_report(&ev), None, "press of button 3");
+    ev.kind = MouseKind::Release;
+    ev.button = 7;
+    assert_eq!(t.mouse_report(&ev), None, "release of button 7");
+    // Wheel up with shift, alt and ctrl: 64 + 4 + 8 + 16.
+    ev.kind = MouseKind::WheelUp;
+    ev.mods = 1 | 2 | 4;
+    assert_eq!(t.mouse_report(&ev).as_deref(), Some(&b"\x1b[<92;1;1M"[..]));
+    // Far outside the screen, in the default encoding: never a panic.
+    feed(&mut t, "\x1b[?1006l");
+    ev.kind = MouseKind::Press;
+    ev.button = 0;
+    ev.mods = 0;
+    ev.col = 5000;
+    ev.row = 300;
+    let _ = t.mouse_report(&ev);
+}
+
+#[test]
+fn x10_mouse_mode_reaches_the_wire_as_click() {
+    let mut t = term();
+    feed(&mut t, "\x1b[?9h");
+    assert_eq!(t.modes().mouse, MouseMode::Click);
 }

@@ -1,4 +1,4 @@
-//! Terminal emulation wrapper around `rio-vt`.
+//! Adapts the `jetty-vt` engine to Jetty: engine policy, event policies, wire rows and line numbers.
 //!
 //! [`TermState`] owns one emulated terminal. The server keeps it behind a mutex: the PTY reader
 //! [`TermState::feed`]s bytes under the lock, and a session thread takes damage and
@@ -13,7 +13,6 @@ mod lines;
 mod marks;
 mod modes;
 mod notify;
-mod osc;
 mod policy;
 mod program_status;
 mod term;

@@ -190,10 +190,7 @@ fn vscode_633_marks_alias_133() {
 #[test]
 fn title_is_sanitized_and_capped() {
     let mut t = term();
-    // RULING: at most 255 bytes, the longest title rio-vt 0.5.32 passes on (see
-    // `known_limitation_titles_over_255_bytes_are_dropped`).
     let raw = format!("{}\u{7f}\u{85}x{}", "a\x01".repeat(100), "b".repeat(50));
-    assert!(raw.len() <= 255);
     let ev = feed(&mut t, &format!("\x1b]2;{raw}\x07"));
     let [TermEvent::Title(title)] = ev.as_slice() else {
         panic!("expected one title event, got {ev:?}");
@@ -201,27 +198,23 @@ fn title_is_sanitized_and_capped() {
     assert!(!title.chars().any(char::is_control));
     assert!(title.starts_with("aaaa"));
     assert!(title.ends_with(&format!("x{}", "b".repeat(50))));
-    // The cap now applies only past rio-vt's limit, so it is exercised directly.
     assert_eq!(sanitize_title(&"t".repeat(1000)).chars().count(), MAX_TITLE);
     assert_eq!(sanitize_title("a\x1b[31mb\u{9b}c"), "a[31mbc");
 }
 
 #[test]
-fn known_limitation_titles_over_255_bytes_are_dropped() {
-    // KNOWN LIMITATION: rio-vt 0.5.32 ignores an OSC 0/2 title over 255 bytes or with invalid
-    // UTF-8 (performer/osc.rs, MAX_TITLE_BYTES), where alacritty passed it on and Jetty
-    // truncated it; the tab keeps its old title. Tracked in
-    // https://github.com/ben-page/jetty/issues/109.
-    // Handling OSC 0/2 in Jetty's own scanner was rejected for now: rio-vt's title stack
-    // (`CSI 22/23 t`) would still emit titles, giving two sources to order.
+fn long_titles_are_truncated_not_dropped() {
     let mut t = term();
-    let ev = feed(&mut t, &format!("\x1b]2;{}\x07", "a".repeat(255)));
-    assert_eq!(ev, vec![TermEvent::Title("a".repeat(255))]);
+    let ev = feed(&mut t, &format!("\x1b]2;{}\x07", "b".repeat(300)));
+    let [TermEvent::Title(title)] = ev.as_slice() else {
+        panic!("expected one title event, got {ev:?}");
+    };
+    assert!(!title.is_empty() && title.chars().all(|c| c == 'b'));
+    assert!(title.chars().count() <= MAX_TITLE);
     assert_eq!(
-        feed(&mut t, &format!("\x1b]2;{}\x07", "b".repeat(256))),
-        Vec::new()
+        feed_bytes(&mut t, b"\x1b]2;a\xffb\x07"),
+        vec![TermEvent::Title("a\u{FFFD}b".into())]
     );
-    assert_eq!(feed_bytes(&mut t, b"\x1b]2;a\xffb\x07"), Vec::new());
 }
 
 #[test]
@@ -229,13 +222,77 @@ fn reset_title_and_bell() {
     let mut t = term();
     let ev = feed(&mut t, "\x07");
     assert_eq!(ev, vec![TermEvent::Bell]);
-    // RULING: rio-vt emits a title only when it changes, so the pop restores a different title.
     feed(&mut t, "\x1b]2;one\x07\x1b[22;2t\x1b]2;two\x07");
     let ev = feed(&mut t, "\x1b[23;2t");
     assert_eq!(ev, vec![TermEvent::Title("one".into())]);
-    // An empty title resets to the default (rio-vt reports it as an empty title), and so does
-    // a full reset.
+    // An empty title resets to the default.
     assert_eq!(feed(&mut t, "\x1b]2;\x07"), vec![TermEvent::ResetTitle]);
+    // A full reset keeps the title (ruled by corpus case ris_keeps_the_title_stack).
     feed(&mut t, "\x1b]2;three\x07");
-    assert!(feed(&mut t, "\x1bc").contains(&TermEvent::ResetTitle));
+    assert!(!feed(&mut t, "\x1bc").contains(&TermEvent::ResetTitle));
+}
+
+fn policy_oscs() -> (String, Vec<TermEvent>) {
+    use jetty_core::{NotifySource, ReportState, StatusReport, TerminalNotification};
+
+    use crate::program_status::CAPABILITY_REPLY;
+
+    let notification = |source| {
+        TermEvent::Notification(
+            TerminalNotification::new(source, Some("T"), "B", None, None)
+                .expect("a plain title and body make a notification"),
+        )
+    };
+    let input = "\x1b]7;file://h/a\x1b\\\
+                 \x1b]133;C;cmdline_url=ls;jetty=n\x07\
+                 \x1b]633;E;x\\x3by;n\x07\
+                 \x1b]7501;state=idle\x1b\\\
+                 \x1b]7501;?\x1b\\\x1b[c\
+                 \x1b]99;i=1:d=0;T\x1b\\\x1b]99;i=1:p=body;B\x1b\\\
+                 \x1b]777;notify;T;B\x07";
+    let want = vec![
+        TermEvent::Cwd("/a".into()),
+        mark(MarkKind::CommandLine("ls".into()), Some("n")),
+        mark(MarkKind::CommandStart, Some("n")),
+        mark(MarkKind::CommandLine("x;y".into()), Some("n")),
+        TermEvent::ProgramStatus(StatusReport {
+            state: ReportState::Idle,
+            id: None,
+            kind: None,
+            progress: None,
+            app: None,
+            title: None,
+            msg: None,
+        }),
+        TermEvent::PtyWrite(CAPABILITY_REPLY.to_vec()),
+        TermEvent::PtyWrite(b"\x1b[?62;22c".to_vec()),
+        notification(NotifySource::Osc99),
+        notification(NotifySource::Osc777),
+    ];
+    (input.to_owned(), want)
+}
+
+#[test]
+fn every_policy_osc_survives_a_split_at_every_offset() {
+    let (full, want) = policy_oscs();
+    assert_eq!(feed(&mut term(), &full), want, "one feed");
+    for at in 0..=full.len() {
+        let mut t = term();
+        let mut ev = feed(&mut t, &full[..at]);
+        ev.extend(feed(&mut t, &full[at..]));
+        assert_eq!(ev, want, "split at {at}");
+    }
+}
+
+#[test]
+fn osc_events_come_in_byte_order_with_replies() {
+    let mut t = term();
+    assert_eq!(
+        feed(&mut t, "\x1b]7;file:///a\x1b\\\x1b[5n\x1b]133;A\x07"),
+        vec![
+            TermEvent::Cwd("/a".into()),
+            TermEvent::PtyWrite(b"\x1b[0n".to_vec()),
+            mark(MarkKind::PromptStart, None),
+        ]
+    );
 }

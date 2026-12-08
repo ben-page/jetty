@@ -19,9 +19,9 @@ fn feed_text_damages_row_0() {
 }
 
 #[test]
-fn cursor_and_mode_changes_damage_the_cursor_row() {
-    // A change that touches no cell (cursor visibility or shape, a mode) still reaches clients:
-    // every damage report includes the cursor's row, as alacritty's did.
+fn cursor_and_mode_changes_reach_clients_without_rows() {
+    // A change that touches no cell (cursor visibility or shape, a mode) still reaches clients,
+    // as an update with no rows.
     for seq in [
         "\x1b[?25l",
         "\x1b[5 q",
@@ -36,9 +36,9 @@ fn cursor_and_mode_changes_damage_the_cursor_row() {
         assert_eq!(t.take_damage(&mut rows), DamageKind::None, "{seq:?}");
         feed(&mut t, seq);
         assert_eq!(t.take_damage(&mut rows), DamageKind::Partial, "{seq:?}");
-        assert_eq!(rows, vec![1], "{seq:?}");
+        assert_eq!(rows, Vec::<u16>::new(), "{seq:?}");
     }
-    // Still held while a synchronized update is pending (D3).
+    // Still held while a synchronized update is pending.
     let mut t = term();
     let mut rows = Vec::new();
     t.take_damage(&mut rows);
@@ -82,10 +82,9 @@ fn no_sync_deadline_normally() {
 
 #[test]
 fn sync_update_holds_damage_until_flushed() {
-    // RULING (D3): rio-vt applies a synchronized update's bytes as they arrive (alacritty
-    // buffered them), so the screen holds them at once. Clients keep the previous frame because
-    // `take_damage` reports nothing while the update is pending, viewport scrolls and resizes
-    // included, and reports everything once it ends.
+    // The screen holds a synchronized update's bytes at once. Clients keep the previous frame
+    // because `take_damage` reports nothing while the update is pending, viewport scrolls and
+    // resizes included, and reports what accumulated once it ends.
     let mut t = term();
     for i in 0..30 {
         feed(&mut t, &format!("line {i}\r\n"));
@@ -114,13 +113,14 @@ fn sync_update_holds_damage_until_flushed() {
     t.scroll_to_bottom();
     assert!(screen_text(&t, 30, 6).contains("secret"));
 
-    // An update given up with only text written is a full report too.
+    // An update given up with only text written reports the rows it wrote (ruled by corpus case
+    // synchronized_update_reports_damage_when_it_ends).
     t.take_damage(&mut rows);
     feed(&mut t, "\x1b[?2026hmore");
     assert_eq!(t.take_damage(&mut rows), DamageKind::None);
     t.flush_sync();
-    assert_eq!(t.take_damage(&mut rows), DamageKind::Full);
-    assert_eq!(rows, vec![0, 1, 2, 3, 4, 5]);
+    assert_eq!(t.take_damage(&mut rows), DamageKind::Partial);
+    assert_eq!(rows, vec![5]);
 }
 
 #[test]
