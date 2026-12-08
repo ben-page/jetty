@@ -1,6 +1,6 @@
 # Jetty's own VT engine (`jetty-vt`): design
 
-Status: draft for the owner's review. As of 2026-12-07.
+Status: approved by the owner, 2026-12-07.
 
 What it must cover: [the VT engine inventory](2026-12-07-vt-engine-inventory.md) (tiers approved by the owner).
 The decision it records: [ADR-0020](../../adr/0020-own-vt-engine.md), which supersedes ADR-0018.

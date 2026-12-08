@@ -1,6 +1,6 @@
 # 0020. Jetty's own VT engine
 
-- Status: Proposed
+- Status: Accepted (2026-12-07)
 - Date: 2026-12-07
 - Deciders: owner, Claude session
 - Supersedes: [0018](0018-rio-vt-for-emulation.md)

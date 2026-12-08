@@ -1,6 +1,6 @@
 # 0018. rio-vt for VT emulation
 
-- Status: Accepted (2026-12-07)
+- Status: Superseded by [0020](0020-own-vt-engine.md)
 - Date: 2026-12-07
 - Deciders: owner, Claude session
 - Supersedes: [0003](0003-alacritty-terminal-for-emulation.md)
