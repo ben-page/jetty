@@ -67,7 +67,7 @@ mod tests {
     use super::*;
     use crate::config::{Config, Size};
     use crate::grid::{Color, Style};
-    use crate::state::{Charset, State};
+    use crate::state::Charset;
 
     #[test]
     fn soft_reset_resets_margins_charsets_pens_and_saved_cursor() {

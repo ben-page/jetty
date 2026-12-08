@@ -6,11 +6,15 @@ use crate::state::DecMode;
 /// Begins or ends a synchronized update from `DCS =1s` or `DCS =2s`. Both forms share the state of mode `?2026`.
 pub(crate) fn iterm2_sync(ctx: &mut Ctx<'_>, begin: bool) {
     ctx.state.modes.set_dec(DecMode::SyncOutput, begin);
-    mode_changed(ctx, begin, !begin);
+    set_hold(ctx, begin);
 }
 
 /// Begins or ends a synchronized update from mode `?2026`. A begin while one is pending re-arms the deadline.
 pub(crate) fn mode_changed(ctx: &mut Ctx<'_>, on: bool, _was: bool) {
+    set_hold(ctx, on);
+}
+
+fn set_hold(ctx: &mut Ctx<'_>, on: bool) {
     if on {
         ctx.state.sync.begin(ctx.now);
     } else {

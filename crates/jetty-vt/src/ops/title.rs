@@ -104,7 +104,8 @@ fn label(payload: &[u8]) -> Option<String> {
     if payload.is_empty() {
         return None;
     }
-    // A replacement character is three bytes, so this many input bytes always cover the kept prefix.
+    // A UTF-8 character is at most 4 bytes and lossy decoding never shortens the text, so any character that
+    // starts inside the kept prefix ends inside this slice.
     let head = &payload[..payload.len().min(MAX_TITLE_BYTES + 3)];
     let mut text = String::from_utf8_lossy(head).into_owned();
     text.truncate(text.floor_char_boundary(MAX_TITLE_BYTES));
