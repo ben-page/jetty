@@ -18,6 +18,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 anyhow.workspace = true
+jetty-protocol.workspace = true
 crossbeam-channel.workspace = true
 tempfile.workspace = true
 

@@ -3,19 +3,14 @@
 use std::time::Instant;
 
 use jetty_core::{ShellMark, StatusReport, TerminalNotification};
-use jetty_protocol::{CursorView, Modes, MouseEvent};
-use jetty_vt::{CellKind, Point, Size, TextProgress, TextShape};
+use jetty_protocol::{CursorView, Modes};
+use jetty_vt::{CellKind, Size};
 
 use crate::encode::RawRows;
 use crate::events::Events;
-use crate::lines::{LineBase, LineNumbers};
 use crate::modes::{modes_of, shape_of};
 use crate::notify::Osc99;
 use crate::policy::engine_config;
-use crate::wire;
-
-/// The rows one [`jetty_vt::Terminal::text`] call may visit.
-const TEXT_ROWS_PER_CALL: usize = 1024;
 
 /// Whether the kitty keyboard protocol is on for a new terminal. It stays off, so programs keep
 /// seeing a terminal without it, until the host setting that turns it on exists (design §5.1).
@@ -62,7 +57,6 @@ pub struct TermState {
     pub(crate) term: jetty_vt::Terminal,
     /// OSC 99 notification chunks still being assembled.
     osc99: Osc99,
-    lines: LineNumbers,
 }
 
 impl TermState {
@@ -70,11 +64,9 @@ impl TermState {
     #[must_use]
     pub fn new(cols: u16, rows: u16, scrollback: usize) -> Self {
         let term = jetty_vt::Terminal::new(engine_config(cols, rows, scrollback, KITTY_DEFAULT));
-        let lines = LineNumbers::new(&term);
         Self {
             term,
             osc99: Osc99::default(),
-            lines,
         }
     }
 
@@ -83,7 +75,6 @@ impl TermState {
     pub fn feed(&mut self, bytes: &[u8], events: &mut Vec<TermEvent>) {
         let mut sink = Events::new(events, &mut self.osc99);
         self.term.feed(bytes, Instant::now(), &mut sink);
-        self.lines.refresh(&self.term);
     }
 
     /// When a synchronized update (mode 2026) started by the program must be given up, if one is
@@ -108,9 +99,7 @@ impl TermState {
     /// Resizes the terminal (each dimension clamped to at least 1). A pending synchronized update
     /// stays pending, with its deadline.
     pub fn resize(&mut self, cols: u16, rows: u16) {
-        let note = self.lines.before_resize(&self.term);
         self.term.resize(Size::new(cols, rows));
-        self.lines.after_resize(&self.term, note);
     }
 
     /// The viewport size as `(cols, rows)`.
@@ -207,99 +196,5 @@ impl TermState {
     #[must_use]
     pub fn history(&self) -> u32 {
         u32::try_from(self.term.grid().history().len()).unwrap_or(u32::MAX)
-    }
-
-    /// Where absolute line numbers stand; see [`LineBase`].
-    #[must_use]
-    pub fn line_base(&self) -> LineBase {
-        self.lines.base()
-    }
-
-    /// Text between absolute positions; `None` if `epoch` is not current or
-    /// `start` is older than the oldest line held.
-    ///
-    /// Positions are `(absolute line, column)` (see [`LineBase`]); endpoints are normalised
-    /// first. `None` too if `start` is below the bottom of the live screen (a shrink dropped those
-    /// rows); `end` is clamped, as in [`text_between`](Self::text_between).
-    #[must_use]
-    pub fn text_between_abs(
-        &self,
-        epoch: u32,
-        start: (u64, u16),
-        end: (u64, u16),
-        block: bool,
-    ) -> Option<String> {
-        let base = self.lines.base();
-        if epoch != base.epoch {
-            return None;
-        }
-        let (start, end) = if start <= end {
-            (start, end)
-        } else {
-            (end, start)
-        };
-        let oldest = base.scrolled.checked_sub(u64::from(self.history()));
-        if oldest.is_some_and(|oldest| start.0 < oldest) {
-            return None;
-        }
-        let bottom = u64::from(self.term.size().rows()) - 1;
-        if start.0 > base.scrolled.saturating_add(bottom) {
-            return None;
-        }
-        // Live-relative; anything past the bottom is clamped by `text_between`.
-        let rel = |line: u64| {
-            let l = i128::from(line) - i128::from(base.scrolled);
-            i32::try_from(l).unwrap_or(if l < 0 { i32::MIN } else { i32::MAX })
-        };
-        Some(self.text_between((rel(start.0), start.1), (rel(end.0), end.1), block))
-    }
-
-    /// Text between two `(line, column)` positions. Lines are live-relative: 0 is the top row of
-    /// the live screen and negative lines are history, whatever the viewport is scrolled to (a
-    /// viewport row `r` is line `r - display_offset`). So a client never needs the current
-    /// display offset to name text. Endpoints are normalised and clamped to the buffer. `block`
-    /// selects a rectangle instead of a stream.
-    #[must_use]
-    pub fn text_between(&self, start: (i32, u16), end: (i32, u16), block: bool) -> String {
-        let shape = if block {
-            TextShape::Block
-        } else {
-            TextShape::Stream
-        };
-        let mut out = String::new();
-        let (Some(from), Some(to)) = (self.position(start), self.position(end)) else {
-            return out;
-        };
-        let (mut from, mut to) = (from, to);
-        // A stale position cannot occur under `&self`; an error ends the extraction.
-        while let Ok(TextProgress::More {
-            from: next,
-            to: last,
-        }) = self
-            .term
-            .text(from, to, shape, TEXT_ROWS_PER_CALL, &mut out)
-        {
-            (from, to) = (next, last);
-        }
-        out
-    }
-
-    /// The position of a live-relative `(line, column)`, clamped to the buffer.
-    fn position(&self, (line, col): (i32, u16)) -> Option<jetty_vt::Position> {
-        let oldest = -i64::try_from(self.term.grid().history().len()).unwrap_or(i64::MAX);
-        let row = i64::from(line).clamp(oldest, i64::from(self.term.size().rows()) - 1);
-        let col = col.min(self.term.size().cols() - 1);
-        self.term.position_at(Point { row, col })
-    }
-
-    /// Encodes a mouse event the way the program asked for (SGR when enabled, else X10), or
-    /// `None` when mouse reporting is off, the event kind is not reported in the current mode or
-    /// the wire names a button the engine has none for.
-    #[must_use]
-    pub fn mouse_report(&self, ev: &MouseEvent) -> Option<Vec<u8>> {
-        let event = wire::mouse_event(*ev)?;
-        let mut out = Vec::new();
-        self.term.encode_mouse(&event, &mut out);
-        (!out.is_empty()).then_some(out)
     }
 }

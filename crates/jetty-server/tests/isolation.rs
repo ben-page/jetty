@@ -7,7 +7,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use common::{TestServer, active_terms, attach};
 use jetty_core::TerminalId as CoreTerminalId;
-use jetty_protocol::{ClientMsg, KeyCode, KeyEvent, KeyKind, MouseEvent};
+use jetty_protocol::{
+    ClientMsg, KeyCode, KeyEvent, KeyKind, MouseEvent, Pos, PosRange, SearchOutcome, SearchQuery,
+    SpanKind,
+};
 use jetty_pty::{PtyError, PtySpawner, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};
 use jetty_term::TermState;
 use parking_lot::Mutex;
@@ -100,55 +103,84 @@ fn a_panicking_terminal_call_ends_that_terminal_not_the_server() {
     c.wait_screen(t, "alive2");
 }
 
+/// The request kinds that read a terminal's text.
+#[derive(Clone, Copy, Debug)]
+enum Query {
+    SelectText,
+    SelectRange,
+    Span,
+    Search,
+}
+
+fn query_msg(kind: Query, term: jetty_protocol::TerminalId, at: Pos) -> ClientMsg {
+    match kind {
+        Query::SelectText => ClientMsg::SelectText {
+            term,
+            start: (0, 0),
+            end: (1, 1),
+            block: false,
+        },
+        Query::SelectRange => ClientMsg::SelectRange {
+            term,
+            range: PosRange::new(at, at),
+            block: false,
+        },
+        Query::Span => ClientMsg::Span {
+            term,
+            request: 5,
+            at,
+            kind: SpanKind::Word,
+            word_chars: String::new(),
+        },
+        Query::Search => ClientMsg::Search {
+            term,
+            request: 5,
+            query: SearchQuery::new("x".to_owned(), at),
+        },
+    }
+}
+
 #[test]
-fn a_panic_while_copying_still_answers_once() {
+fn a_panic_while_querying_still_answers_once() {
     let spawner = PanickingSpawner::default();
     let armed = Arc::clone(&spawner.panic_on_state);
     let server = TestServer::start_with_config(|cfg| cfg.spawner = Arc::new(spawner));
     let (mut c, _first) = attach(&server);
 
-    let select = |term, abs: bool| {
-        if abs {
-            ClientMsg::SelectTextAbs {
-                term,
-                epoch: 0,
-                start: (0, 0),
-                end: (1, 1),
-                block: false,
-            }
-        } else {
-            ClientMsg::SelectText {
-                term,
-                start: (0, 0),
-                end: (1, 1),
-                block: false,
-            }
-        }
-    };
     // Each request gets its own live terminal, which the panic ends. The
     // first tab keeps the window alive.
-    for abs in [false, true] {
+    for kind in [
+        Query::SelectText,
+        Query::SelectRange,
+        Query::Span,
+        Query::Search,
+    ] {
         c.send(&ClientMsg::NewTab { cwd_from: None });
         let ws = c.wait_workspace(|w| w.tabs.len() == 2);
         let t = active_terms(&ws)[0];
         let term = jetty_protocol::TerminalId::from(t);
+        c.wait_until("the first update", |c| c.row_starts.contains_key(&t));
+        let at = c.row_starts[&t][0];
         // The router handles messages in order, so this answer proves it has
         // finished syncing the new tab (its own `state()` calls) before the
         // panic is armed; the armed panic is also keyed to this terminal.
         c.selected = None;
-        c.send(&select(term, false));
+        c.send(&query_msg(Query::SelectText, term, at));
         c.wait_until("a barrier answer", |c| c.selected.is_some());
 
         let notices = c.notices.len();
         c.selected = None;
+        c.spans.clear();
+        c.searches.clear();
         armed.store(t, Ordering::SeqCst);
-        c.send(&select(term, abs));
-        c.wait_until("an answer", |c| c.selected.is_some());
-        assert_eq!(c.selected.as_deref(), Some(""));
+        c.send(&query_msg(kind, term, at));
+        c.wait_until("an answer", |c| {
+            c.selected.is_some() || !c.spans.is_empty() || !c.searches.is_empty()
+        });
         assert_eq!(
             armed.load(Ordering::SeqCst),
             0,
-            "the panic fired (abs={abs})"
+            "the panic fired ({kind:?})"
         );
         c.wait_until("a notice", |c| c.notices.len() > notices);
         assert!(
@@ -157,6 +189,17 @@ fn a_panic_while_copying_still_answers_once() {
             c.notices
         );
         c.wait_workspace(|w| w.tabs.len() == 1);
+        // Exactly one answer, and an empty one.
+        match kind {
+            Query::SelectText | Query::SelectRange => assert_eq!(c.selected.as_deref(), Some("")),
+            Query::Span => assert_eq!(c.spans, [(5, None)]),
+            Query::Search => assert_eq!(c.searches, [(5, SearchOutcome::Gone)]),
+        }
+        assert_eq!(
+            usize::from(c.selected.is_some()) + c.spans.len() + c.searches.len(),
+            1,
+            "{kind:?}"
+        );
     }
 }
 
@@ -201,4 +244,43 @@ fn input_for_another_windows_terminal_is_ignored() {
     a.wait_screen(a_term, "alive");
     b.drain_quiet(std::time::Duration::from_millis(300));
     assert_eq!(b.screen_text(b_term), before);
+}
+
+#[test]
+fn queries_for_another_windows_terminal_answer_empty() {
+    let server = TestServer::start();
+    let (mut a, _a_term) = attach(&server);
+    let (mut b, b_term) = attach(&server);
+    b.wait_until("b's first update", |c| c.row_starts.contains_key(&b_term));
+    let at = b.row_starts[&b_term][0];
+    let range = PosRange::new(at, at);
+    for t in [b_term, 9999] {
+        let term = jetty_protocol::TerminalId::from(t);
+        a.selected = None;
+        a.spans.clear();
+        a.searches.clear();
+        a.send(&ClientMsg::SelectRange {
+            term,
+            range,
+            block: false,
+        });
+        a.send(&ClientMsg::Span {
+            term,
+            request: 11,
+            at,
+            kind: SpanKind::Word,
+            word_chars: String::new(),
+        });
+        a.send(&ClientMsg::Search {
+            term,
+            request: 12,
+            query: SearchQuery::new("x".to_owned(), at),
+        });
+        a.wait_until("three answers", |c| {
+            c.selected.is_some() && !c.spans.is_empty() && !c.searches.is_empty()
+        });
+        assert_eq!(a.selected.as_deref(), Some(""));
+        assert_eq!(a.spans, [(11, None)]);
+        assert_eq!(a.searches, [(12, SearchOutcome::Gone)]);
+    }
 }

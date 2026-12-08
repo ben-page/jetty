@@ -47,7 +47,7 @@ impl Router {
     }
 
     /// [`guarded_in`](Self::guarded_in) for client `w`'s workspace.
-    fn guarded<R>(
+    pub(super) fn guarded<R>(
         &mut self,
         window: WindowId,
         term: TerminalId,
@@ -284,36 +284,32 @@ impl Router {
                 }
             }
             ClientMsg::Mouse { term, event } => self.mouse(w, term, event),
-            // Always answers once, even for a terminal that is not the
-            // client's or whose call panicked: the client queues its copies.
+            // Every query is answered once, even for a terminal that is not
+            // the client's or whose call panicked: the client queues its
+            // copies.
             ClientMsg::SelectText {
                 term,
                 start,
                 end,
                 block,
-            } => {
-                let text = self
-                    .guarded(w, term.into(), "select text", |h| {
-                        h.state().lock().text_between(start, end, block)
-                    })
-                    .unwrap_or_default();
-                self.send_selection(w, text);
+            } => self.select_text(w, term, start, end, block),
+            ClientMsg::SelectRange { term, range, block } => {
+                self.select_range(w, term, range, block);
             }
-            ClientMsg::SelectTextAbs {
+            // Absolute lines and epochs are retired by `SelectRange`.
+            ClientMsg::SelectTextAbs { .. } => self.send_selection(w, String::new()),
+            ClientMsg::Span {
                 term,
-                epoch,
-                start,
-                end,
-                block,
-            } => {
-                let text = self
-                    .guarded(w, term.into(), "select text", |h| {
-                        h.state().lock().text_between_abs(epoch, start, end, block)
-                    })
-                    .flatten()
-                    .unwrap_or_default();
-                self.send_selection(w, text);
-            }
+                request,
+                at,
+                kind,
+                word_chars,
+            } => self.span(w, term, request, at, kind, &word_chars),
+            ClientMsg::Search {
+                term,
+                request,
+                query,
+            } => self.search(w, term, request, &query),
             // Hello, Pace and FrameDone are handled by the client's threads;
             // variants from a newer protocol are ignored.
             _ => {}

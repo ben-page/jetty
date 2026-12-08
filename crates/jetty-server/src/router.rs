@@ -31,6 +31,7 @@ mod input;
 mod launch;
 mod observers;
 mod overview_actions;
+mod queries;
 mod rerun;
 mod status;
 mod windows;

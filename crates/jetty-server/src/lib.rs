@@ -24,6 +24,7 @@ mod listener;
 mod output_activity;
 mod overview_view;
 mod persist;
+mod query;
 mod router;
 mod session;
 mod view;

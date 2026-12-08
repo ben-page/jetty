@@ -14,8 +14,8 @@ use std::io;
 use std::time::{Duration, Instant};
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
-use jetty_protocol::{RowBuilder, ServerMsg, TermUpdate, write_msg};
-use jetty_term::{DamageKind, RawRows, TermState, encode_rows};
+use jetty_protocol::{Pos, PosRange, RowBuilder, ServerMsg, TermUpdate, write_msg};
+use jetty_term::{Chunk, DamageKind, RawRows, TermState, encode_rows};
 use jetty_vt::{Config, Discard, Size, Terminal};
 
 /// Payload size per parse case (about).
@@ -193,22 +193,24 @@ fn select(c: &mut Criterion) {
     line.extend_from_slice(b"\r\n");
     state.feed(&line.repeat(SCROLLBACK + 100), &mut events);
     assert!(state.history() as usize >= SCROLLBACK);
-    let base = state.line_base();
-    let oldest = base.scrolled - u64::from(state.history());
+    let mut starts = Vec::new();
+    state.row_starts(&mut starts);
+    let last = *starts.last().expect("a viewport row");
+    let range = PosRange::new(state.oldest(), Pos::new(last.screen, last.line, u32::MAX));
     let mut group = c.benchmark_group("select");
     group.bench_function("text_between_10k_x_200", |b| {
-        b.iter(|| state.text_between(black_box((-10_000, 0)), (49, 199), false));
-    });
-    group.bench_function("text_between_abs_10k_x_200", |b| {
         b.iter(|| {
-            state
-                .text_between_abs(
-                    base.epoch,
-                    black_box((oldest, 0)),
-                    (base.scrolled + 49, 199),
-                    false,
-                )
-                .unwrap()
+            let mut out = String::new();
+            let mut from = range.start;
+            while let Ok(Chunk::More(next)) = state.text_chunk(
+                PosRange::new(from, black_box(range.end)),
+                false,
+                512,
+                &mut out,
+            ) {
+                from = next;
+            }
+            out
         });
     });
     group.finish();

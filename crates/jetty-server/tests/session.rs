@@ -3,7 +3,7 @@
 mod common;
 
 use common::{TestServer, active_terms, attach, canonical_tempdir, leaves};
-use jetty_protocol::{ClientMsg, LayoutNode, SplitDir, TabId, TerminalId};
+use jetty_protocol::{ClientMsg, LayoutNode, Pos, PosRange, SplitDir, TabId, TerminalId};
 
 #[test]
 fn attach_gets_workspace_and_full_update() {
@@ -281,11 +281,9 @@ fn selecting_in_a_terminal_that_is_not_the_clients_answers_empty() {
             end: (1, 1),
             block: false,
         },
-        ClientMsg::SelectTextAbs {
+        ClientMsg::SelectRange {
             term: TerminalId::from(9999),
-            epoch: 0,
-            start: (0, 0),
-            end: (1, 1),
+            range: PosRange::new(Pos::default(), Pos::default()),
             block: false,
         },
     ] {

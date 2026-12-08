@@ -72,25 +72,9 @@ pub(super) fn small_with_lines(n: usize) -> TermState {
     t
 }
 
-/// Every line of `t` from the oldest held to the bottom of the screen, as `(absolute line, text)`.
-pub(super) fn all_texts(t: &TermState, rows: u16) -> Vec<(u64, Option<String>)> {
-    let base = t.line_base();
-    let oldest = base.scrolled - u64::from(t.history());
-    (oldest..base.scrolled + u64::from(rows))
-        .map(|abs| {
-            (
-                abs,
-                t.text_between_abs(base.epoch, (abs, 0), (abs, 9), false),
-            )
-        })
-        .collect()
-}
-
 mod damage;
 mod events;
 mod input;
-mod lines;
-mod lines_resize;
 mod replies;
 mod rows;
 mod status;

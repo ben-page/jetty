@@ -22,8 +22,9 @@ use jetty_platform::{
 };
 use jetty_protocol::{
     ActivityEntryView, AttachTo, ClientMsg, ConsentView, FrameReader, LaunchSpec, LayoutNode,
-    NotificationView, OverviewRequest, OverviewView, PROTO_VERSION, Pos, ServerMsg, SessionView,
-    TabView, TermUpdate, TerminalId, WorkspaceSummary, WorkspaceView, write_msg,
+    NotificationView, OverviewRequest, OverviewView, PROTO_VERSION, Pos, PosRange, SearchOutcome,
+    ServerMsg, SessionView, TabView, TermUpdate, TerminalId, WorkspaceSummary, WorkspaceView,
+    write_msg,
 };
 use jetty_pty::{PtyError, PtySpawner, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};
 use jetty_server::{
@@ -243,6 +244,10 @@ pub struct TestClient {
     pub notices: Vec<String>,
     /// The latest selected text.
     pub selected: Option<String>,
+    /// `Span` answers as `(request, range)`, in order.
+    pub spans: Vec<(u32, Option<PosRange>)>,
+    /// `SearchResult` answers as `(request, outcome)`, in order.
+    pub searches: Vec<(u32, SearchOutcome)>,
     /// The latest `ForegroundBusy` per terminal.
     pub busy: HashMap<u64, bool>,
     screens: HashMap<u64, Screen>,
@@ -318,6 +323,8 @@ impl TestClient {
             closed: None,
             notices: Vec::new(),
             selected: None,
+            spans: Vec::new(),
+            searches: Vec::new(),
             busy: HashMap::new(),
             screens: HashMap::new(),
             row_starts: HashMap::new(),
@@ -392,6 +399,10 @@ impl TestClient {
             ServerMsg::ClosedSessions(s) => self.closed = Some(s.clone()),
             ServerMsg::Notice { text } => self.notices.push(text.clone()),
             ServerMsg::SelectedText { text } => self.selected = Some(text.clone()),
+            ServerMsg::Span { request, range, .. } => self.spans.push((*request, *range)),
+            ServerMsg::SearchResult {
+                request, outcome, ..
+            } => self.searches.push((*request, outcome.clone())),
             ServerMsg::WindowClosed => self.window_closed = true,
             ServerMsg::OpenWindow { workspace } => self.opened.push(workspace.0),
             ServerMsg::TabDropOffered { tab } => self.offers.push(tab.0),
