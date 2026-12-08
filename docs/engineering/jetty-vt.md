@@ -247,6 +247,35 @@ cells,.
 
 Rules, vectors and decisions: [plan 06](../superpowers/plans/2026-12-08-jetty-vt-06-text-search-marks.md).
 
+## Measuring speed and memory (plan 07)
+
+Design §7 gates the switch on speed and memory against rio-vt as Jetty builds it: the owner's fork, grapheme clustering
+off as in `jetty-term`. The thresholds, the exact rules and the recorded results are in
+[plan 07](../superpowers/plans/2026-12-08-jetty-vt-07-performance.md).
+
+**Speed is an in-process A/B.** rio-vt and `jetty-vt` run in one release binary on the same payload, rounds interleaved
+(the order alternates each round), so clock drift and cache warmth hit both sides and a ratio stays comparable across
+fixes. The verdict rule is `scripts/bench-ab.sh`'s: a median ratio past the threshold counts only when the two sample
+ranges do not overlap. An A/A run (rio against a second rio) first sets the noise floor: if it reads "slower" or
+"faster" on any payload, the machine is too noisy to judge anything.
+
+**Quiet machine.** The gate reads the CPU governor (`performance`) and the one-minute load average (under 1.00) before
+and after the run. A debug build, a machine that is not quiet, or a noisy A/A gives NOT MEASURED, which is not a
+verdict: the gate never changes the machine to obtain one.
+
+**Memory runs in child processes**, because resident memory does not shrink after a drop: `mem <engine>` feeds 200,000
+lines in a fresh process, and the gate compares the medians of five runs per engine, alternating, against rio-vt and
+the server's byte budget.
+
+**Commands.** `cargo run --release -p vt-diff -- gate` decides the gate; `bench` prints a quick throughput table over
+all three engines; `mem <engine>` is one memory run; `fingerprint <engine>` prints a hash of the engine's whole final
+snapshot per payload; `cargo bench -p vt-diff --bench feed` is the criterion bench of one payload for before and after
+baselines.
+
+**Measuring a fix.** A fix to `jetty-vt` lands with a criterion baseline comparison, unchanged fingerprints (the fix
+changed speed, not behavior) and a gate re-run on a quiet machine. The end-to-end `scripts/bench-ab.sh` check through
+the real server belongs to plan 08, the first plan in which the server runs `jetty-vt`.
+
 ## Embedding: jetty-term (plan 08)
 
 `jetty-term` is the only product crate that names `jetty_vt` types; it keeps `TermState`'s public API and the wire types.
