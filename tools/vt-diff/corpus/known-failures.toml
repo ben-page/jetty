@@ -32,13 +32,63 @@ reason = "ignores the top margin with origin mode off: CUU 9 from row 3 stops at
 
 [[failure]]
 engine = "alacritty"
+case = "da1_answers_vt220_with_ansi_color"
+reason = "answers CSI ? 6 c (VT102)"
+
+[[failure]]
+engine = "alacritty"
+case = "da2_reports_kind_version_and_zero"
+reason = "answers CSI > 0;2600;1 c (VT100, its own version, ROM 1)"
+
+[[failure]]
+engine = "alacritty"
 case = "dch_past_right_edge"
 reason = "clamps the count to the width, not the cells left, so DCH 5 at column 7 also erases f and g left of the cursor"
 
 [[failure]]
 engine = "alacritty"
+case = "deccolm_without_mode_40_changes_no_text"
+reason = "clears the screen and homes the cursor on DECCOLM without mode 40: X prints at column 0"
+
+[[failure]]
+engine = "alacritty"
+case = "decid_answers_like_da1"
+reason = "answers CSI ? 6 c (VT102)"
+
+[[failure]]
+engine = "alacritty"
 case = "decom_reset_homes_cursor"
 reason = "homes the cursor on DECOM set only: after reset the cursor stays at (3, 2); X lands there"
+
+[[failure]]
+engine = "alacritty"
+case = "decrqm_reports_mouse_modes_through_the_tracking_mode"
+reason = "answers 0 for ?9: the X10 mouse mode is not recognized"
+
+[[failure]]
+engine = "alacritty"
+case = "decrqm_reports_permanent_and_unknown_modes"
+reason = "answers 0 for the permanently reset modes (ANSI 1 and 13, DEC ?8)"
+
+[[failure]]
+engine = "alacritty"
+case = "decrqm_reports_synchronized_output"
+reason = "answers 2 for ?2026 while a synchronized update is pending"
+
+[[failure]]
+engine = "alacritty"
+case = "decstr_homes_the_saved_cursor"
+reason = "has no DECSTR: the saved cursor keeps row 2, column 3 and ESC 8 restores it"
+
+[[failure]]
+engine = "alacritty"
+case = "decstr_resets_sgr"
+reason = "has no DECSTR: the cell stays bold"
+
+[[failure]]
+engine = "alacritty"
+case = "dsr_6_is_origin_relative"
+reason = "reports the absolute row: CSI 3;3 R"
 
 [[failure]]
 engine = "alacritty"
@@ -49,6 +99,41 @@ reason = "keeps row 0: its ED 1 loop starts at row 1 (> 1 guard)"
 engine = "alacritty"
 case = "esc_ends_an_osc_without_dispatch"
 reason = "dispatches the OSC that ESC cut short: the title becomes \"abc\""
+
+[[failure]]
+engine = "alacritty"
+case = "invalid_utf8_in_a_title_is_replaced"
+reason = "drops the title and resets it (title-reset event)"
+
+[[failure]]
+engine = "alacritty"
+case = "kitty_flags_are_kept_per_screen"
+reason = "sends no reply to CSI ? u (kitty keyboard protocol off by default)"
+
+[[failure]]
+engine = "alacritty"
+case = "kitty_pop_past_the_bottom_resets_the_flags"
+reason = "sends no reply to CSI ? u (kitty keyboard protocol off by default)"
+
+[[failure]]
+engine = "alacritty"
+case = "kitty_push_and_pop"
+reason = "sends no reply to CSI ? u (kitty keyboard protocol off by default)"
+
+[[failure]]
+engine = "alacritty"
+case = "kitty_push_beyond_eight_drops_the_oldest"
+reason = "sends no reply to CSI ? u (kitty keyboard protocol off by default)"
+
+[[failure]]
+engine = "alacritty"
+case = "kitty_query_reports_the_current_flags"
+reason = "sends no reply to CSI ? u (kitty keyboard protocol off by default)"
+
+[[failure]]
+engine = "alacritty"
+case = "kitty_set_mode_2_adds_and_3_removes"
+reason = "sends no reply to CSI ? u (kitty keyboard protocol off by default)"
 
 [[failure]]
 engine = "alacritty"
@@ -72,6 +157,11 @@ reason = "drops the lone 0x9B byte instead of printing one U+FFFD"
 
 [[failure]]
 engine = "alacritty"
+case = "ris_keeps_the_title_stack"
+reason = "RIS clears the title stack: the pop after it restores nothing"
+
+[[failure]]
+engine = "alacritty"
 case = "sgr21_double_underline"
 reason = "reads SGR 21 as bold off, so the cell has no double underline"
 
@@ -79,6 +169,21 @@ reason = "reads SGR 21 as bold off, so the cell has no double underline"
 engine = "alacritty"
 case = "sub_cancels_a_csi_and_shows_the_error_glyph"
 reason = "shows no error glyph for SUB"
+
+[[failure]]
+engine = "alacritty"
+case = "synchronized_update_keeps_parsing"
+reason = "buffers the bytes of a synchronized update unparsed: the screen stays empty"
+
+[[failure]]
+engine = "alacritty"
+case = "title_past_the_osc_cap_is_truncated"
+reason = "sets the whole 1 MiB title: no limit on OSC length"
+
+[[failure]]
+engine = "alacritty"
+case = "title_stack_keeps_the_newest_ten"
+reason = "keeps a stack of 4096: all eleven pushes are restored, t1 last"
 
 [[failure]]
 engine = "alacritty"
@@ -112,8 +217,48 @@ reason = "ignores the top margin with origin mode off (move_up goes through goto
 
 [[failure]]
 engine = "rio"
+case = "da1_answers_vt220_with_ansi_color"
+reason = "answers CSI ? 62;4;6;22;52 c (claims sixel and selective erase)"
+
+[[failure]]
+engine = "rio"
+case = "da2_reports_kind_version_and_zero"
+reason = "answers CSI > 0;532;1 c (VT100, its own version, ROM 1)"
+
+[[failure]]
+engine = "rio"
 case = "dch_past_right_edge"
 reason = "clamps the count to the width, not the cells left (delete_chars), so DCH 5 at column 7 also erases f and g left of the cursor"
+
+[[failure]]
+engine = "rio"
+case = "deccolm_without_mode_40_changes_no_text"
+reason = "clears the screen and homes the cursor on DECCOLM without mode 40: X prints at column 0"
+
+[[failure]]
+engine = "rio"
+case = "decid_answers_like_da1"
+reason = "answers CSI ? 62;4;6;22;52 c (claims sixel and selective erase)"
+
+[[failure]]
+engine = "rio"
+case = "decrqm_reports_permanent_and_unknown_modes"
+reason = "answers 0 for the permanently reset modes (ANSI 1 and 13, DEC ?8)"
+
+[[failure]]
+engine = "rio"
+case = "decstr_homes_the_saved_cursor"
+reason = "has no DECSTR: the saved cursor keeps row 2, column 3 and ESC 8 restores it"
+
+[[failure]]
+engine = "rio"
+case = "decstr_resets_sgr"
+reason = "has no DECSTR: the cell stays bold"
+
+[[failure]]
+engine = "rio"
+case = "dsr_6_is_origin_relative"
+reason = "reports the absolute row: CSI 3;3 R"
 
 [[failure]]
 engine = "rio"
@@ -124,6 +269,16 @@ reason = "keeps row 0: its ED 1 loop starts at row 1 (> 1 guard)"
 engine = "rio"
 case = "esc_ends_an_osc_without_dispatch"
 reason = "dispatches the OSC that ESC cut short: the title becomes \"abc\""
+
+[[failure]]
+engine = "rio"
+case = "invalid_utf8_in_a_title_is_replaced"
+reason = "drops a title with invalid UTF-8: no event"
+
+[[failure]]
+engine = "rio"
+case = "kitty_push_beyond_eight_drops_the_oldest"
+reason = "keeps an 8-deep ring that overwrites: after ten pushes and a pop of 8 the flags read 0, not 2"
 
 [[failure]]
 engine = "rio"
@@ -142,6 +297,11 @@ reason = "drops the lone 0x9B byte instead of printing one U+FFFD"
 
 [[failure]]
 engine = "rio"
+case = "ris_keeps_the_title_stack"
+reason = "RIS clears the title stack and sends a title-reset event"
+
+[[failure]]
+engine = "rio"
 case = "sgr21_double_underline"
 reason = "reads SGR 21 as bold off, so the cell has no double underline"
 
@@ -152,8 +312,23 @@ reason = "shows no error glyph for SUB"
 
 [[failure]]
 engine = "rio"
+case = "title_past_the_osc_cap_is_truncated"
+reason = "drops the title over 255 bytes: no event"
+
+[[failure]]
+engine = "rio"
+case = "title_stack_keeps_the_newest_ten"
+reason = "keeps a stack of 4096 (all eleven restored, t1 last) and sends no event when the restored title equals the current one"
+
+[[failure]]
+engine = "rio"
 case = "utf8_maximal_subparts"
 reason = "prints two U+FFFD for the surrogate bytes ED A0 80, where Unicode 3.9.6 (Table 3-9) gives three"
+
+[[failure]]
+engine = "rio"
+case = "window_operations_and_title_reports_are_consumed"
+reason = "answers CSI 6 t with a 0x0 cell size report"
 
 [[failure]]
 engine = "jetty-vt"
@@ -172,8 +347,18 @@ reason = "DCH deletes nothing, so the row keeps all ten characters; body: plan 0
 
 [[failure]]
 engine = "jetty-vt"
+case = "dsr_6_is_origin_relative"
+reason = "DECSTBM sets no margins, DECOM no origin and CUP does not move, so the report is CSI 1;1 R; body: plan 02 (ops::scroll::set_margins)"
+
+[[failure]]
+engine = "jetty-vt"
 case = "ed1_cursor_row1_clears_row0"
 reason = "ED 1 erases nothing and CUP does not move the cursor, so both rows keep their text; body: plan 02 (ops::erase::erase_above)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "kitty_flags_are_kept_per_screen"
+reason = "the alternate screen shares the primary stack, so the second query reads 1 and 4 instead of 0 and 1; body: plan 04 (ops::altscreen::mode_1049)"
 
 [[failure]]
 engine = "jetty-vt"

@@ -1,0 +1,90 @@
+# Synchronized updates (plan 03). Case format: see src/spec/. Every expected value is a ruling
+# under design §6.1, with its sources (one quote per entry) and principle.
+# xterm source quotes: ThomasDickey/xterm-snapshots fe8ad11 (master, read 2026-12-08).
+
+[[case]]
+name = "synchronized_update_holds_damage"
+covers = ["`DECSET 2026`", "Synchronized updates"]
+size = [10, 3]
+steps = [ { bytes = 'ab' }, { take_damage = true }, { bytes = '\e[?2026hX' } ]
+principle = 4
+sources = [
+  "contour synchronized output (https://github.com/contour-terminal/vt-extensions/blob/master/synchronized-output.md), Using the feature: \"Use `CSI ? 2026 h` to enable batching output commands into a command queue.\"",
+  "iTerm2 synchronized updates spec (https://gitlab.com/gnachman/iterm2/-/wikis/synchronized-updates-spec): \"No new content should be rendered by the terminal emulator until the update ends, at which point any changes made during the update should be applied atomically.\"",
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"While a synchronized update is pending, damage accumulates and is reported when it ends. A resize keeps a pending synchronized update and its deadline.\"",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Synchronized updates: \"| Synchronized updates | Mode 2026 holds presentation, not parsing | Y | P | — | v1 |\"",
+]
+[case.expect]
+damage = { rows = [], full = false, cursor_or_modes = false }
+
+[[case]]
+name = "synchronized_update_reports_damage_when_it_ends"
+covers = ["`DECSET 2026`", "Synchronized updates"]
+size = [10, 3]
+steps = [ { bytes = 'ab' }, { take_damage = true }, { bytes = '\e[?2026hX' }, { take_damage = true }, { bytes = '\e[?2026l' } ]
+principle = 4
+sources = [
+  "contour synchronized output (https://github.com/contour-terminal/vt-extensions/blob/master/synchronized-output.md), Using the feature: \"Use `CSI ? 2026 l` when done with your current frame rendering, implicitly updating the render state by reading out the latest grid buffer state.\"",
+  "contour synchronized output (https://github.com/contour-terminal/vt-extensions/blob/master/synchronized-output.md), Semantics: \"When the synchronized update mode is disabled again the renderer may fetch the latest screen buffer state again, effectively avoiding the tearing effect\"",
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"While a synchronized update is pending, damage accumulates and is reported when it ends. A resize keeps a pending synchronized update and its deadline.\"",
+]
+[case.expect]
+damage = { rows = [0], full = false, cursor_or_modes = true }
+
+[[case]]
+name = "synchronized_update_keeps_parsing"
+covers = ["Synchronized updates"]
+size = [10, 1]
+steps = [ { bytes = '\e[?2026habc' } ]
+principle = 4
+sources = [
+  "contour synchronized output (https://github.com/contour-terminal/vt-extensions/blob/master/synchronized-output.md), Semantics: \"The terminal Emulator keeps processing incoming text and sequences.\"",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Synchronized updates: \"| Synchronized updates | Mode 2026 holds presentation, not parsing | Y | P | — | v1 |\"",
+]
+[case.expect]
+screen = ["abc"]
+
+[[case]]
+name = "synchronized_update_survives_a_resize"
+covers = ["Synchronized updates"]
+size = [10, 3]
+steps = [ { bytes = 'ab' }, { take_damage = true }, { bytes = '\e[?2026h' }, { resize = [8, 3] }, { take_damage = true }, { bytes = '\e[?2026l' } ]
+principle = 4
+sources = [
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"While a synchronized update is pending, damage accumulates and is reported when it ends. A resize keeps a pending synchronized update and its deadline.\"",
+  "iTerm2 synchronized updates spec (https://gitlab.com/gnachman/iterm2/-/wikis/synchronized-updates-spec), Optional Conditions: \"* The window size changes\"",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Synchronized updates: \"| Synchronized updates | Mode 2026 holds presentation, not parsing | Y | P | — | v1 |\"",
+]
+[case.expect]
+damage = { rows = [0, 1, 2], full = true, cursor_or_modes = false }
+
+[[case]]
+name = "dcs_synchronized_update_holds_damage"
+covers = ["`DCS = 1 s` · `DCS = 2 s`", "Synchronized updates"]
+size = [10, 3]
+steps = [ { bytes = 'ab' }, { take_damage = true }, { bytes = '\eP=1s\e\\X' } ]
+principle = 4
+sources = [
+  "iTerm2 synchronized updates spec (https://gitlab.com/gnachman/iterm2/-/wikis/synchronized-updates-spec), Control Sequence: \"`ESC P = 1 s ESC \\`\"",
+  "iTerm2 synchronized updates spec (https://gitlab.com/gnachman/iterm2/-/wikis/synchronized-updates-spec), DECSET/DECRESET: \"An alternate and generally preferred pair of codes to begin and end synchronized updates are:\"",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), DCS = 1 s: \"Same as DECSET 2026.\"",
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"While a synchronized update is pending, damage accumulates and is reported when it ends. A resize keeps a pending synchronized update and its deadline.\"",
+]
+[case.expect]
+damage = { rows = [], full = false, cursor_or_modes = false }
+modes = { set = ["?2026"] }
+
+[[case]]
+name = "dcs_synchronized_update_ends"
+covers = ["`DCS = 1 s` · `DCS = 2 s`"]
+size = [10, 3]
+steps = [ { bytes = 'ab' }, { take_damage = true }, { bytes = '\eP=1s\e\\X' }, { take_damage = true }, { bytes = '\eP=2s\e\\' } ]
+principle = 4
+sources = [
+  "iTerm2 synchronized updates spec (https://gitlab.com/gnachman/iterm2/-/wikis/synchronized-updates-spec), Control Sequence: \"`ESC P = 2 s ESC \\`\"",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), DCS = 1 s: \"Same as DECSET 2026.\"",
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"While a synchronized update is pending, damage accumulates and is reported when it ends. A resize keeps a pending synchronized update and its deadline.\"",
+]
+[case.expect]
+damage = { rows = [0], full = false, cursor_or_modes = true }
+modes = { reset = ["?2026"] }

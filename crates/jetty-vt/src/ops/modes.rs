@@ -23,9 +23,12 @@ pub(crate) fn set_cursor_style(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
     ctx.state.modes.set_dec(DecMode::CursorBlink, blink);
 }
 
-/// Does nothing for the 80/132 column mode (DECCOLM, `?3`): the flag is stored by the caller, and xterm acts on it
-/// only when its `c132` resource allows 132 columns, which defaults to off.
-pub(crate) fn column_mode_changed(_ctx: &mut Ctx<'_>, _on: bool, _was: bool) {}
+/// Handles the 80/132 column mode (DECCOLM, `?3`) as xterm does with its `c132` resource off, the default: it acts
+/// only when 132 columns are allowed, and the mode flag changes only then. The flag the caller stored is cleared, so
+/// DECRQM keeps answering "reset"; no text, cursor or margin changes.
+pub(crate) fn column_mode_changed(ctx: &mut Ctx<'_>, _on: bool, _was: bool) {
+    ctx.state.modes.set_dec(DecMode::Columns132, false);
+}
 
 /// Makes the cursor blink or not (`?12`), keeping its shape.
 pub(crate) fn blink_mode_changed(ctx: &mut Ctx<'_>, on: bool, _was: bool) {

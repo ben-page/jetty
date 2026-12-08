@@ -7,8 +7,6 @@
 `ESC E`
 `ESC H`
 `ESC M`
-`ESC Z`
-`ESC c`
 `ESC =` · `ESC >`
 `ESC \`
 `ESC ( B` · `) B` · `* B` · `+ B`
@@ -35,24 +33,12 @@
 `CSI Ps T`
 `CSI Ps X`
 `CSI Ps b`
-`CSI c` · `CSI 0 c`
-`CSI > c` · `CSI > 0 c`
 `CSI 0 g` · `CSI 3 g`
 `CSI Pm h` · `CSI Pm l`
 `CSI ? Pm h` · `CSI ? Pm l`
 `CSI Pm m`
-`CSI > 4 ; Pv m`
-`CSI 5 n`
-`CSI 6 n`
-`CSI Ps $ p` · `CSI ? Ps $ p`
-`CSI ! p`
-`CSI 0`-`6 SP q`
 `CSI s`
 `CSI u`
-`CSI ? u`
-`CSI = flags ; mode u`
-`CSI > flags u`
-`CSI < Pn u`
 `SGR` · `SGR 0`
 `SGR 1` · `SGR 2` · `SGR 3`
 `SGR 4` · `SGR 4:0` · `SGR 4:1`
@@ -68,48 +54,9 @@
 `SGR 58` (`;5`, `:5`, `;2`, `:2` forms) · `SGR 59`
 Sub-parameters on other codes (`1:2`, `3:1`)
 `SM 4`
-`DECSET 1`
-`DECSET 3`
-`DECSET 9`
-`DECSET 12`
-`DECSET 25`
 `DECSET 47`
-`DECSET 1000`
-`DECSET 1002`
-`DECSET 1003`
-`DECSET 1004`
-`DECSET 1005`
-`DECSET 1006`
-`DECSET 1007`
-`DECSET 1042`
 `DECSET 1047` · `1048`
 `DECSET 1049`
-`DECSET 2004`
-`DECSET 2026`
-`OSC 0` · `OSC 2`
-`OSC 1`
-`OSC 7`
-`OSC 9 ; text`
-`OSC 9 ; 4 ; st ; pr`
-`OSC 50 ; CursorShape=N`
-`OSC 99`
-`OSC 133 ; A` · `B` · `C` · `D`
-`OSC 133 ; N` · `P`
-`OSC 133` options: `aid=`, `cl=`, `k=`, `special_key=`, `cmdline=`, `cmdline_url=`, `jetty=`
-`OSC 633 ; A` · `B` · `C` · `D` · `E` · `P`
-`OSC 777 ; notify ; title ; body`
-`OSC 7501 ; k=v:…`
-`OSC 7501 ; ?`
-`DCS = 1 s` · `DCS = 2 s`
-DA1 reply `CSI ? 6x ; … c`
-DA2 reply `CSI > Pp ; Pv ; 0 c`
-`CSI 0 n`
-`CSI r ; c R`
-`CSI ? Ps ; Pm $ y` · `CSI Ps ; Pm $ y`
-`CSI ? flags u`
-`ESC ] 7501 ; ? … ST`
-`CSI 18 t` → `CSI 8 ; rows ; cols t`
-`CSI 22 ; 0\|1\|2 t` · `CSI 23 ; 0\|1\|2 t`
 `CSI 200 ~ … CSI 201 ~`
 Paste sanitizing
 `CSI I` · `CSI O`
@@ -136,13 +83,6 @@ Text extraction
 Word and line boundaries
 Regex search over scrollback
 Occupied line length
-Synchronized updates
-kitty keyboard stack
-modifyOtherKeys level
 Mouse modes and encodings
-Title and title stack
-Cursor shape and blink
-RIS contents
-DECSTR contents
 DECSC contents
 Prompt row marks

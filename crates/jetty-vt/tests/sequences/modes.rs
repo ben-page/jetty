@@ -2,7 +2,7 @@
 
 use jetty_vt::{CursorShape, DecMode};
 
-use crate::support::{feed, row_text, terminal};
+use crate::support::{feed, reply, row_text, terminal};
 
 fn style(input: &str) -> (CursorShape, bool) {
     let mut t = terminal(10, 1);
@@ -59,4 +59,12 @@ fn deccolm_changes_no_text_and_does_not_move_the_cursor() {
     feed(&mut t, b"\x1b[?3lY");
     assert_eq!(row_text(&t, 0), "abcXY");
     assert_eq!((t.cursor().row, t.cursor().col), (0, 5));
+}
+
+#[test]
+fn deccolm_is_not_stored_while_xterm_would_ignore_it() {
+    let mut t = terminal(10, 1);
+    let events = feed(&mut t, b"\x1b[?3h\x1b[?3$p");
+    assert!(!t.modes().dec(DecMode::Columns132));
+    assert_eq!(events, [reply("\x1b[?3;2$y")]);
 }

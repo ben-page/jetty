@@ -1,0 +1,172 @@
+# RIS and DECSTR (plan 03). Case format: see src/spec/. Every expected value is a ruling
+# under design §6.1, with its sources (one quote per entry) and principle.
+# xterm source quotes: ThomasDickey/xterm-snapshots fe8ad11 (master, read 2026-12-08).
+
+[[case]]
+name = "ris_restores_the_power_on_state"
+covers = ["`ESC c`", "RIS contents"]
+size = [10, 3]
+steps = [ { bytes = 'ab\e[?2004h\e[?25l\e[4h\e[?1h\e=\e[5 q\e[>4;2m\e[>1u\ecX' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), ESC c: \"ESC c Full Reset (RIS), VT100.\"",
+  "xterm charproc.c, case CASE_RIS (line 6202): 'case CASE_RIS: TRACE((\"CASE_RIS\\n\")); VTReset(xw, True, True);'",
+  "xterm charproc.c, ReallyReset() (line 14607): 'xw->flags = xw->initflags;'",
+  "xterm charproc.c, ReallyReset() (line 14474): '/* make cursor visible */ screen->cursor_set = ON; InitCursorShape(screen, screen); xtermSetCursorBox(screen);'",
+  "xterm charproc.c, ReallyReset() (line 14479): 'screen->cursor_blink_esc = 0; SetCursorBlink(xw, screen->cursor_blink_i);'",
+  "xterm charproc.c, ReallyReset() (line 14509): 'UIntClr(xw->keyboard.flags, (MODE_DECCKM | MODE_KAM | MODE_DECKPAM));'",
+  "xterm charproc.c, ReallyReset() (line 14516): '/* Reset modifier-resources to initial state */ xw->keyboard.modify_now = xw->keyboard.modify_1st;'",
+  "xterm charproc.c, ReallyReset() (line 14643): 'CursorSet(screen, 0, 0, xw->flags); CursorSave(xw); } else { /* DECSTR */'",
+  "xterm charproc.c, ReallyReset() (line 14621): 'screen->paste_brackets = OFF;'",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), RIS contents: \"| RIS contents | What a full reset resets | P | P | — | v1 |\"",
+]
+[case.expect]
+screen = ["X", "", ""]
+cursor = [0, 1]
+modes = { set = ["?7", "?25"], reset = ["?1", "?12", "?2004", "4", "keypad"] }
+cursor_shape = "unset"
+cursor_blink = false
+modify_other_keys = 0
+kitty_flags = 0
+
+[[case]]
+name = "ris_clears_the_scrollback"
+covers = ["`ESC c`", "RIS contents"]
+size = [5, 2]
+steps = [ { bytes = 'a\r\nb\r\nc\ec' } ]
+principle = 1
+sources = [
+  "xterm charproc.c, case CASE_RIS (line 6202): 'case CASE_RIS: TRACE((\"CASE_RIS\\n\")); VTReset(xw, True, True);'",
+  "xterm charproc.c, ReallyReset() (line 14469): 'if (saved) { screen->savedlines = 0; ScrollBarDrawThumb(xw, 0); }'",
+  "xterm charproc.c, ReallyReset() (line 14600): 'FromAlternate(xw, True); ClearScreen(xw); screen->cursor_state = OFF;'",
+]
+[case.expect]
+screen = ["", ""]
+scrollback = []
+
+[[case]]
+name = "ris_keeps_the_title_stack"
+covers = ["RIS contents", "Title and title stack"]
+size = [10, 1]
+steps = [ { bytes = '\e]2;t\x07\e[22;2t\ec\e[23;2t' } ]
+principle = 1
+sources = [
+  "xterm charproc.c, ReallyReset() (the stack, saved_titles, is never named in the function: grep of its body finds only this title line) (line 14568): 'screen->title_modes = screen->title_modes0; screen->pointer_mode = screen->pointer_mode0;'",
+  "xterm charproc.c, case CASE_RIS (line 6202): 'case CASE_RIS: TRACE((\"CASE_RIS\\n\")); VTReset(xw, True, True);'",
+  "xterm misc.c, xtermPushTitle() (line 8020): 'if (which-- <= 0) { which = screen->saved_titles.used++; which %= MAX_SAVED_TITLES; }'",
+]
+[case.expect]
+output = [ { event = 'title t' }, { event = 'title t' } ]
+
+[[case]]
+name = "ris_keeps_alternate_scroll_and_urgency"
+covers = ["RIS contents"]
+size = [10, 1]
+steps = [ { bytes = '\e[?1007l\e[?1042h\ec' } ]
+principle = 1
+sources = [
+  "xterm charproc.c, ReallyReset() (names neither alternateScroll nor bellIsUrgent: grep of its body finds neither, so a full reset leaves both as they are) (line 14621): 'screen->paste_brackets = OFF;'",
+  "xterm charproc.c, case CASE_RIS (line 6202): 'case CASE_RIS: TRACE((\"CASE_RIS\\n\")); VTReset(xw, True, True);'",
+  "xterm manual (xterm.man), alternateScroll resource (line 2549): \"If “true”, the scroll-back and scroll-forw actions send cursor-up and -down keys when xterm is displaying the alternate screen. The default is “false”.\"",
+]
+[case.expect]
+modes = { set = ["?1042"], reset = ["?1007"] }
+
+[[case]]
+name = "ris_ends_a_synchronized_update"
+covers = ["RIS contents", "Synchronized updates"]
+size = [10, 3]
+steps = [ { bytes = 'ab' }, { take_damage = true }, { bytes = '\e[?2026h\ec' } ]
+principle = 4
+sources = [
+  "xterm charproc.c, ReallyReset() (line 14607): 'xw->flags = xw->initflags;'",
+  "xterm charproc.c, case CASE_RIS (line 6202): 'case CASE_RIS: TRACE((\"CASE_RIS\\n\")); VTReset(xw, True, True);'",
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"While a synchronized update is pending, damage accumulates and is reported when it ends. A resize keeps a pending synchronized update and its deadline.\"",
+]
+[case.expect]
+damage = { rows = [0, 1, 2], full = true, cursor_or_modes = true }
+modes = { reset = ["?2026"] }
+
+[[case]]
+name = "ris_resets_the_character_sets"
+covers = ["RIS contents"]
+size = [10, 1]
+steps = [ { bytes = '\e(0\ecq' } ]
+principle = 1
+sources = [
+  "xterm charproc.c, ReallyReset() (line 14506): '/* Reset character-sets to initial state */ resetCharsets(screen);'",
+  "xterm charproc.c, case CASE_RIS (line 6202): 'case CASE_RIS: TRACE((\"CASE_RIS\\n\")); VTReset(xw, True, True);'",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), ESC c: \"ESC c Full Reset (RIS), VT100.\"",
+]
+[case.expect]
+screen = ["q"]
+
+[[case]]
+name = "decstr_resets_modes_and_keeps_the_screen"
+covers = ["`CSI ! p`", "DECSTR contents"]
+size = [10, 3]
+steps = [ { bytes = 'ab\e[4h\e[?25l\e[?7l\e[?1h\e=\e[5 q\e[>4;1m\e[!pX' } ]
+principle = 2
+sources = [
+  "xterm charproc.c, case CASE_DECSTR (line 6207): 'case CASE_DECSTR: TRACE((\"CASE_DECSTR\\n\")); VTReset(xw, False, False);'",
+  "xterm charproc.c, ReallyReset() (line 14646): 'bitcpy(&xw->flags, xw->initflags, WRAPAROUND | REVERSEWRAP | REVERSEWRAP2); bitclr(&xw->flags, INSERT | INVERSE | BOLD | BLINK | UNDERLINE | INVISIBLE);'",
+  "xterm charproc.c, ReallyReset() (line 14474): '/* make cursor visible */ screen->cursor_set = ON; InitCursorShape(screen, screen); xtermSetCursorBox(screen);'",
+  "xterm charproc.c, ReallyReset() (line 14479): 'screen->cursor_blink_esc = 0; SetCursorBlink(xw, screen->cursor_blink_i);'",
+  "xterm charproc.c, ReallyReset() (line 14509): 'UIntClr(xw->keyboard.flags, (MODE_DECCKM | MODE_KAM | MODE_DECKPAM));'",
+  "xterm charproc.c, ReallyReset() (line 14516): '/* Reset modifier-resources to initial state */ xw->keyboard.modify_now = xw->keyboard.modify_1st;'",
+  "xterm charproc.c, ReallyReset() (line 14494): '/* reset scrolling region */ resetMarginMode(xw); bitclr(&xw->flags, ORIGIN);'",
+  "VT510 RM, DECSTR (https://vt100.net/docs/vt510-rm/DECSTR.html), Table 5–9: \"Autowrap DECAWM No autowrap.\"",
+  "xterm manual (xterm.man), autoWrap resource: \"Specifies whether or not auto-wraparound should be enabled. This is the same as the VT102 DECAWM. The default is “true”.\"",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), DECSTR contents: \"| DECSTR contents | Soft reset per VT510: modes, SGR, margins, charsets, saved cursor; screen kept | N | N | — | v1 | Decision 1. |\"",
+]
+[case.expect]
+screen = ["abX", "", ""]
+cursor = [0, 3]
+modes = { set = ["?25", "?7"], reset = ["4", "?1", "?12", "keypad"] }
+cursor_shape = "unset"
+cursor_blink = false
+modify_other_keys = 0
+
+[[case]]
+name = "decstr_keeps_mouse_focus_and_paste_modes"
+covers = ["DECSTR contents"]
+size = [10, 1]
+steps = [ { bytes = '\e[?1000h\e[?1004h\e[?2004h\e[!p' } ]
+principle = 1
+sources = [
+  "xterm charproc.c, ReallyReset() (line 14529): 'if (full) { /* RIS */ if (screen->bellOnReset) Bell(xw, XkbBI_TerminalBell, 0); reset_displayed_graphics(screen); /* reset the mouse mode */ screen->send_mouse_pos = MOUSE_OFF;'",
+  "xterm charproc.c, ReallyReset() (line 14621): 'screen->paste_brackets = OFF;'",
+  "xterm charproc.c, case CASE_DECSTR (line 6207): 'case CASE_DECSTR: TRACE((\"CASE_DECSTR\\n\")); VTReset(xw, False, False);'",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), DECSTR contents: \"| DECSTR contents | Soft reset per VT510: modes, SGR, margins, charsets, saved cursor; screen kept | N | N | — | v1 | Decision 1. |\"",
+]
+[case.expect]
+modes = { set = ["?1000", "?1004", "?2004"] }
+
+[[case]]
+name = "decstr_homes_the_saved_cursor"
+covers = ["`CSI ! p`", "DECSTR contents"]
+size = [10, 3]
+steps = [ { bytes = '\e[2;3H\e7\e[!p\e8X' } ]
+principle = 1
+sources = [
+  "xterm charproc.c, ReallyReset() (line 14656): 'CursorSave(xw); screen->sc[screen->whichBuf].row = screen->sc[screen->whichBuf].col = 0; }'",
+  "VT510 RM, DECSTR (https://vt100.net/docs/vt510-rm/DECSTR.html), Table 5–9: \"Save cursor state DECSC Home position.\"",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI ! p: \"Soft terminal reset (DECSTR), VT220 and up.\"",
+]
+[case.expect]
+screen = ["X", "", ""]
+cursor = [0, 1]
+
+[[case]]
+name = "decstr_resets_sgr"
+covers = ["DECSTR contents"]
+size = [10, 1]
+steps = [ { bytes = '\e[1m\e[!pX' } ]
+principle = 1
+sources = [
+  "xterm charproc.c, ReallyReset() (line 14648): 'ResetItalics(xw); if_OPT_ISO_COLORS(screen, { reset_SGR_Colors(xw); });'",
+  "VT510 RM, DECSTR (https://vt100.net/docs/vt510-rm/DECSTR.html), Table 5–9: \"Select graphic rendition SGR Normal rendition.\"",
+  "xterm charproc.c, case CASE_DECSTR (line 6207): 'case CASE_DECSTR: TRACE((\"CASE_DECSTR\\n\")); VTReset(xw, False, False);'",
+]
+[case.expect]
+cells = [ { row = 0, col = 0, text = "X", attrs = [] } ]

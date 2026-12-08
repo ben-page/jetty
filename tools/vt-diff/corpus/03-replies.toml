@@ -1,0 +1,230 @@
+# Replies: device attributes, status reports, mode reports and the text area size (plan 03). Case format: see src/spec/. Every expected value is a ruling
+# under design §6.1, with its sources (one quote per entry) and principle.
+# xterm source quotes: ThomasDickey/xterm-snapshots fe8ad11 (master, read 2026-12-08).
+
+[[case]]
+name = "da1_answers_vt220_with_ansi_color"
+covers = ["`CSI c` · `CSI 0 c`", "DA1 reply `CSI ? 6x ; … c`"]
+size = [10, 1]
+steps = [ { bytes = '\e[c\e[0c' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI Ps c: \"Ps = 0 or omitted ⇒ request attributes from terminal.\"",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI Ps c: \"⇒ CSI ? 62 ; Ps c (\"VT220\")\"",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI Ps c: \"Ps = 22 ⇒ ANSI color, e.g., VT525.\"",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Decisions, 7: \"The DA1 answer: `CSI ? 62 ; 22 c` (VT220 with ANSI color).\"",
+]
+[case.expect]
+output = [ { reply = '\e[?62;22c' }, { reply = '\e[?62;22c' } ]
+
+[[case]]
+name = "da1_with_a_nonzero_parameter_is_ignored"
+covers = ["`CSI c` · `CSI 0 c`"]
+size = [10, 1]
+steps = [ { bytes = '\e[1cx' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI Ps c: \"Ps = 0 or omitted ⇒ request attributes from terminal.\"",
+  "xterm charproc.c, case CASE_DA1 (line 4149): 'case CASE_DA1: TRACE((\"CASE_DA1\\n\")); if (GetParam(0) <= 0) { /* less than means DEFAULT */'",
+]
+[case.expect]
+screen = ["x"]
+output = []
+
+[[case]]
+name = "decid_answers_like_da1"
+covers = ["`ESC Z`", "DA1 reply `CSI ? 6x ; … c`"]
+size = [10, 1]
+steps = [ { bytes = '\eZ' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), ESC Z: \"Return Terminal ID (DECID is 0x9a). Obsolete form of CSI c (DA).\"",
+  "xterm charproc.c, case CASE_DECID (line 4147): 'SetParam(0, DEFAULT); /* Default ID parameter */ /* FALLTHRU */ case CASE_DA1:'",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), ESC Z: \"| `ESC Z` | DECID | Y | Y | obsolete | v1 | Same reply as DA1. |\"",
+]
+[case.expect]
+output = [ { reply = '\e[?62;22c' } ]
+
+[[case]]
+name = "da2_reports_kind_version_and_zero"
+covers = ["`CSI > c` · `CSI > 0 c`", "DA2 reply `CSI > Pp ; Pv ; 0 c`"]
+size = [10, 1]
+steps = [ { bytes = '\e[>c\e[>0c\e[>1c' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI > Ps c: \"Ps = 0 or omitted ⇒ request the terminal's identification code.\"",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI > Ps c: \"Pp = 1 ⇒ \"VT220\".\"",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI > Ps c: \"In a DEC terminal, Pc indicates the ROM cartridge registration number and is always zero.\"",
+  "xterm charproc.c, case CASE_DA2 (line 4323): 'reply.a_param[count++] = XTERM_PATCH; /* Version */ reply.a_param[count++] = 0; /* options (none) */'",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), CSI > c: \"Reply carries Jetty's version.\"",
+]
+[case.expect]
+output = [ { reply = '\e[>1;0;0c' }, { reply = '\e[>1;0;0c' } ]
+
+[[case]]
+name = "dsr_5_reports_ok"
+covers = ["`CSI 5 n`", "`CSI 0 n`"]
+size = [10, 1]
+steps = [ { bytes = '\e[5n' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI Ps n: \"Ps = 5 ⇒ Status Report. Result (\"OK\") is CSI 0 n\"",
+  "xterm charproc.c, case CASE_DSR/CASE_CPR (line 4662): 'case 5: TRACE((\"...request operating status\\n\")); /* operating status */ reply.a_param[count++] = 0; /* (no malfunction ;-) */'",
+]
+[case.expect]
+output = [ { reply = '\e[0n' } ]
+
+[[case]]
+name = "dsr_6_reports_the_cursor_position"
+covers = ["`CSI 6 n`", "`CSI r ; c R`"]
+size = [10, 3]
+steps = [ { bytes = 'ab\r\ncde\e[6n' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI Ps n: \"Ps = 6 ⇒ Report Cursor Position (CPR) [row;column]. Result is CSI r ; c R\"",
+  "xterm charproc.c, case CASE_DSR/CASE_CPR (line 4674): 'value = screen->cur_row; if ((xw->flags & ORIGIN) != 0) { value -= screen->top_marg; }'",
+  "xterm charproc.c, case CASE_DSR/CASE_CPR (line 4684): 'value = (screen->cur_col + 1);'",
+]
+[case.expect]
+output = [ { reply = '\e[2;4R' } ]
+
+[[case]]
+name = "dsr_6_with_a_pending_wrap_reports_the_last_column"
+covers = ["`CSI r ; c R`"]
+size = [5, 2]
+steps = [ { bytes = 'abcde\e[6n' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI Ps n: \"Ps = 6 ⇒ Report Cursor Position (CPR) [row;column]. Result is CSI r ; c R\"",
+  "xterm charproc.c, case CASE_DSR/CASE_CPR (line 4684): 'value = (screen->cur_col + 1);'",
+  "xterm charproc.c, dotext() (line 7310): 'screen->do_wrap = (Boolean) (screen->cur_col < next_col);'",
+]
+[case.expect]
+output = [ { reply = '\e[1;5R' } ]
+pending_wrap = true
+
+[[case]]
+name = "dsr_6_is_origin_relative"
+covers = ["`CSI 6 n`", "`CSI r ; c R`"]
+size = [10, 5]
+steps = [ { bytes = '\e[2;4r\e[?6h\e[2;3H\e[6n' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI Ps n: \"Ps = 6 ⇒ Report Cursor Position (CPR) [row;column]. Result is CSI r ; c R\"",
+  "xterm charproc.c, case CASE_DSR/CASE_CPR (line 4674): 'value = screen->cur_row; if ((xw->flags & ORIGIN) != 0) { value -= screen->top_marg; }'",
+  "xterm charproc.c, case CASE_DSR/CASE_CPR (line 4684): 'value = (screen->cur_col + 1);'",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), CSI 6 n: \"Both report absolute positions in origin mode; xterm reports origin-relative.\"",
+]
+[case.expect]
+output = [ { reply = '\e[2;3R' } ]
+
+[[case]]
+name = "decrqm_reports_dec_modes"
+covers = ["`CSI Ps $ p` · `CSI ? Ps $ p`", "`CSI ? Ps ; Pm $ y` · `CSI Ps ; Pm $ y`", "`DECSET 2004`", "`DECSET 1004`"]
+size = [10, 1]
+steps = [ { bytes = '\e[?2004h\e[?2004$p\e[?1004$p\e[?7$p' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI ? Ps $ p: \"Request DEC private mode (DECRQM). For VT300 and up, reply DECRPM is CSI ? Ps ; Pm $ y where Ps is the mode number as in DECSET/DECRST, Pm is the mode value as in the ANSI DECRQM.\"",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI ? Pm h: \"Ps = 2004 ⇒ Set bracketed paste mode, xterm.\"",
+  "xterm misc.c, do_dec_rqm() (line 5794): 'result = MdBool(SCREEN_FLAG(screen, paste_brackets));'",
+  "xterm misc.c, do_dec_rqm() (line 5699): 'case srm_FOCUS_EVENT_MOUSE: result = MdBool(screen->send_focus_pos); break;'",
+  "xterm misc.c, do_dec_rqm() (line 5544): 'case srm_DECAWM: result = MdFlag(xw->flags, WRAPAROUND); break;'",
+  "xterm manual (xterm.man), autoWrap resource: \"Specifies whether or not auto-wraparound should be enabled. This is the same as the VT102 DECAWM. The default is “true”.\"",
+]
+[case.expect]
+output = [ { reply = '\e[?2004;1$y' }, { reply = '\e[?1004;2$y' }, { reply = '\e[?7;1$y' } ]
+
+[[case]]
+name = "decrqm_reports_mouse_modes_through_the_tracking_mode"
+covers = ["`CSI ? Ps ; Pm $ y` · `CSI Ps ; Pm $ y`", "`DECSET 1000`", "`DECSET 1002`", "`DECSET 9`", "`DECSET 1005`", "`DECSET 1006`"]
+size = [10, 1]
+steps = [ { bytes = '\e[?1002h\e[?1000$p\e[?1002$p\e[?9$p\e[?1006h\e[?1006$p\e[?1005$p' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI ? Ps $ p: \"Request DEC private mode (DECRQM). For VT300 and up, reply DECRPM is CSI ? Ps ; Pm $ y where Ps is the mode number as in DECSET/DECRST, Pm is the mode value as in the ANSI DECRQM.\"",
+  "xterm misc.c, do_dec_rqm() (line 5686): 'case srm_VT200_MOUSE: /* xterm bogus sequence */ result = MdBool(screen->send_mouse_pos == VT200_MOUSE);'",
+  "xterm misc.c, do_dec_rqm() (line 5692): 'case srm_BTN_EVENT_MOUSE: result = MdBool(screen->send_mouse_pos == BTN_EVENT_MOUSE);'",
+  "xterm misc.c, do_dec_rqm() (line 5550): 'case srm_X10_MOUSE: /* X10 mouse */ result = MdBool(screen->send_mouse_pos == X10_MOUSE);'",
+  "xterm misc.c, do_dec_rqm() (line 5710): 'result = MdBool(screen->extend_coords == params[0]);'",
+  "xterm charproc.c, really_set_mousemode() (line 7529): 'TScreenOf(xw)->send_mouse_pos = enabled ? mode : MOUSE_OFF;'",
+]
+[case.expect]
+output = [ { reply = '\e[?1000;2$y' }, { reply = '\e[?1002;1$y' }, { reply = '\e[?9;2$y' }, { reply = '\e[?1006;1$y' }, { reply = '\e[?1005;2$y' } ]
+
+[[case]]
+name = "decrqm_reports_synchronized_output"
+covers = ["`CSI ? Ps ; Pm $ y` · `CSI Ps ; Pm $ y`", "`DECSET 2026`"]
+size = [10, 1]
+steps = [ { bytes = '\e[?2026$p\e[?2026h\e[?2026$p\e[?2026l\e[?2026$p' } ]
+principle = 4
+sources = [
+  "contour synchronized output (https://github.com/contour-terminal/vt-extensions/blob/master/synchronized-output.md): \"Use `CSI ? 2026 $ p` to query the state of the (DEC) mode `2026`.\"",
+  "contour synchronized output (https://github.com/contour-terminal/vt-extensions/blob/master/synchronized-output.md): \"`1` | Set | supported and screen updates are not shown to the user until mode is disabled\"",
+  "contour synchronized output (https://github.com/contour-terminal/vt-extensions/blob/master/synchronized-output.md): \"`2` | Reset | supported and screen updates are shown as usual (e.g. as soon as they arrive)\"",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Synchronized updates: \"| Synchronized updates | Mode 2026 holds presentation, not parsing | Y | P | — | v1 |\"",
+]
+[case.expect]
+output = [ { reply = '\e[?2026;2$y' }, { reply = '\e[?2026;1$y' }, { reply = '\e[?2026;2$y' } ]
+
+[[case]]
+name = "decrqm_reports_ansi_modes"
+covers = ["`CSI Ps $ p` · `CSI ? Ps $ p`", "`CSI ? Ps ; Pm $ y` · `CSI Ps ; Pm $ y`"]
+size = [10, 1]
+steps = [ { bytes = '\e[4h\e[4$p\e[20$p' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI Ps $ p: \"Request ANSI mode (DECRQM). For VT300 and up, reply DECRPM is CSI Ps ; Pm $ y where Ps is the mode number as in SM/RM, and Pm is the mode value: 0 - not recognized 1 - set 2 - reset 3 - permanently set 4 - permanently reset\"",
+  "xterm misc.c, do_ansi_rqm() (line 5472): 'case 4: result = MdFlag(xw->flags, INSERT); break;'",
+  "xterm misc.c, do_ansi_rqm() (line 5493): 'case 20: result = MdFlag(xw->flags, LINEFEED); break;'",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI Pm h: \"Ps = 4 ⇒ Insert Mode (IRM).\"",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI Pm h: \"Ps = 20 ⇒ Automatic Newline (LNM).\"",
+]
+[case.expect]
+output = [ { reply = '\e[4;1$y' }, { reply = '\e[20;2$y' } ]
+
+[[case]]
+name = "decrqm_reports_permanent_and_unknown_modes"
+covers = ["`CSI Ps $ p` · `CSI ? Ps $ p`", "`CSI ? Ps ; Pm $ y` · `CSI Ps ; Pm $ y`"]
+size = [10, 1]
+steps = [ { bytes = '\e[1$p\e[13$p\e[?8$p\e[?9999$p\e[9999$p' } ]
+principle = 1
+sources = [
+  "xterm misc.c, mdUnknown..mdAlwaysReset (line 5430): 'mdUnknown = 0, mdMaybeSet = 1, mdMaybeReset = 2, mdAlwaysSet = 3, mdAlwaysReset = 4'",
+  "xterm misc.c, do_ansi_rqm() (line 5463): 'case 1: /* GATM */ result = mdAlwaysReset; break;'",
+  "xterm misc.c, do_ansi_rqm() (line 5484): 'case 13: /* FEAM */ case 14: /* FETM */ case 15: /* MATM */ case 16: /* TTM */ case 17: /* SATM */ case 18: /* TSM */ case 19: /* EBM */ result = mdAlwaysReset; break;'",
+  "xterm misc.c, do_dec_rqm() (line 5547): 'case srm_DECARM: result = mdAlwaysReset; break;'",
+  "xterm misc.c, do_dec_rqm() (line 5518): 'int result = mdUnknown; /* DECRQM can only ask about one mode at a time */ switch ((DECSET_codes) params[0]) {'",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), CSI Ps $ p: \"Neither reports 3/4 (permanent).\"",
+]
+[case.expect]
+output = [ { reply = '\e[1;4$y' }, { reply = '\e[13;4$y' }, { reply = '\e[?8;4$y' }, { reply = '\e[?9999;0$y' }, { reply = '\e[9999;0$y' } ]
+
+[[case]]
+name = "text_area_size_report"
+covers = ["`CSI 18 t` → `CSI 8 ; rows ; cols t`"]
+size = [10, 3]
+steps = [ { bytes = '\e[18t' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI Ps ; Ps ; Ps t: \"Ps = 18 ⇒ Report the size of the text area in characters. Result is CSI 8 ; height ; width t\"",
+  "xterm charproc.c, window_ops(), case ewGetWinSizeChars (line 9298): 'reply.a_param[0] = 8; reply.a_param[1] = (ParmType) MaxRows(screen); reply.a_param[2] = (ParmType) MaxCols(screen);'",
+]
+[case.expect]
+output = [ { reply = '\e[8;3;10t' } ]
+
+[[case]]
+name = "program_status_query_is_an_event_in_byte_order"
+covers = ["`OSC 7501 ; ?`", "`ESC ] 7501 ; ? … ST`"]
+size = [10, 1]
+steps = [ { bytes = '\e[5n\e]7501;?\x07\e[c' } ]
+principle = 4
+sources = [
+  "Program Status Protocol, OSC 7501 (https://www.superlogical.com/rex/docs/build/program-status), Feature detection: \"program → OSC 7501 ; ? ST\"",
+  "Program Status Protocol, OSC 7501 (https://www.superlogical.com/rex/docs/build/program-status), Feature detection: \"A supporting terminal MUST reply with ?.\"",
+  "Program Status Protocol, OSC 7501 (https://www.superlogical.com/rex/docs/build/program-status), Feature detection: \"To avoid waiting, send primary device attributes (CSI c) right after the query.\"",
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: \"Everything the host must see goes to `sink` as one ordered stream of events, in the byte order of what caused them\"",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), OSC 7501 ; ?: \"Jetty answers it today; the reply goes out in byte order (workaround 2).\"",
+]
+[case.expect]
+output = [ { reply = '\e[0n' }, { event = 'program-status-query' }, { reply = '\e[?62;22c' } ]

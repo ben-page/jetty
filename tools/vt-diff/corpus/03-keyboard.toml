@@ -1,0 +1,147 @@
+# modifyOtherKeys and the kitty keyboard protocol (plan 03). Case format: see src/spec/. Every expected value is a ruling
+# under design §6.1, with its sources (one quote per entry) and principle.
+# xterm source quotes: ThomasDickey/xterm-snapshots fe8ad11 (master, read 2026-12-08).
+
+[[case]]
+name = "xtmodkeys_sets_modify_other_keys"
+covers = ["`CSI > 4 ; Pv m`", "modifyOtherKeys level"]
+size = [10, 1]
+steps = [ { bytes = '\e[>4;1m\e[>4;2m' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI > Pp ; Pv m: \"Set/reset key modifier options (XTMODKEYS), xterm.\"",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI > Pp ; Pv m: \"Pp = 4 ⇒ modifyOtherKeys.\"",
+  "xterm charproc.c, set_mod_fkeys() (line 2436): 'case modifyOtherKeys: SET_MOD_FKEYS(other_keys, maxMokModes);'",
+  "xterm charproc.c, set_mod_fkeys() (line 2405): 'xw->keyboard.modify_now.field = ((what == DEFAULT) && enabled) \\ ? xw->keyboard.modify_1st.field \\ : what; \\'",
+]
+[case.expect]
+modify_other_keys = 2
+
+[[case]]
+name = "xtmodkeys_without_a_value_resets_it"
+covers = ["`CSI > 4 ; Pv m`", "modifyOtherKeys level"]
+size = [10, 1]
+steps = [ { bytes = '\e[>4;2m\e[>4m' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI > Pp ; Pv m: \"If the second parameter is omitted, the resource is reset to its initial value.\"",
+  "xterm charproc.c, set_mod_fkeys() (line 2405): 'xw->keyboard.modify_now.field = ((what == DEFAULT) && enabled) \\ ? xw->keyboard.modify_1st.field \\ : what; \\'",
+  "xterm manual (xterm.man), modifyOtherKeys resource: \"The default is “0”:\"",
+]
+[case.expect]
+modify_other_keys = 0
+
+[[case]]
+name = "xtmodkeys_other_resources_leave_it"
+covers = ["`CSI > 4 ; Pv m`", "modifyOtherKeys level"]
+size = [10, 1]
+steps = [ { bytes = '\e[>4;2m\e[>1;0m\e[>2;0m' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI > Pp ; Pv m: \"Pp = 1 ⇒ modifyCursorKeys.\"",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI > Pp ; Pv m: \"Pp = 4 ⇒ modifyOtherKeys.\"",
+  "xterm charproc.c, set_mod_fkeys() (line 2424): 'case modifyCursorKeys: SET_MOD_FKEYS(cursor_keys, maxMfkModes); break;'",
+  "xterm charproc.c, set_mod_fkeys() (line 2436): 'case modifyOtherKeys: SET_MOD_FKEYS(other_keys, maxMokModes);'",
+]
+[case.expect]
+modify_other_keys = 2
+
+[[case]]
+name = "kitty_query_reports_the_current_flags"
+covers = ["`CSI ? u`", "`CSI = flags ; mode u`", "`CSI ? flags u`"]
+size = [10, 1]
+steps = [ { bytes = '\e[?u\e[=5u\e[?u' } ]
+principle = 4
+sources = [
+  "kitty keyboard protocol (https://sw.kovidgoyal.net/kitty/keyboard-protocol/), Progressive enhancement: \"The program running in the terminal can query the terminal for the current values of the flags by sending: CSI ? u The terminal will reply with: CSI ? flags u\"",
+  "kitty keyboard protocol (https://sw.kovidgoyal.net/kitty/keyboard-protocol/), Progressive enhancement: \"The value 1 means all set bits are set and all unset bits are reset. The value 2 means all set bits are set, unset bits are left unchanged. The value 3 means all set bits are reset, unset bits are left unchanged.\"",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), CSI ? u: \"ala replies only with its off-by-default config. Reply `CSI ? flags u`.\"",
+]
+[case.expect]
+output = [ { reply = '\e[?0u' }, { reply = '\e[?5u' } ]
+
+[[case]]
+name = "kitty_set_mode_2_adds_and_3_removes"
+covers = ["`CSI = flags ; mode u`"]
+size = [10, 1]
+steps = [ { bytes = '\e[=5u\e[=2;2u\e[=1;3u\e[?u' } ]
+principle = 4
+sources = [
+  "kitty keyboard protocol (https://sw.kovidgoyal.net/kitty/keyboard-protocol/), Progressive enhancement: \"The value 1 means all set bits are set and all unset bits are reset. The value 2 means all set bits are set, unset bits are left unchanged. The value 3 means all set bits are reset, unset bits are left unchanged.\"",
+  "kitty keyboard protocol (https://sw.kovidgoyal.net/kitty/keyboard-protocol/), Progressive enhancement: \"The second, mode parameter is optional (defaulting to 1)\"",
+  "kitty keyboard protocol (https://sw.kovidgoyal.net/kitty/keyboard-protocol/), Progressive enhancement: \"The program running in the terminal can query the terminal for the current values of the flags by sending: CSI ? u The terminal will reply with: CSI ? flags u\"",
+]
+[case.expect]
+output = [ { reply = '\e[?6u' } ]
+
+[[case]]
+name = "kitty_push_and_pop"
+covers = ["`CSI > flags u`", "`CSI < Pn u`", "kitty keyboard stack"]
+size = [10, 1]
+steps = [ { bytes = '\e[>1u\e[>3u\e[?u\e[<u\e[?u\e[<u\e[?u' } ]
+principle = 4
+sources = [
+  "kitty keyboard protocol (https://sw.kovidgoyal.net/kitty/keyboard-protocol/), Progressive enhancement: \"CSI > flags u # for push, if flags omitted default to zero CSI < number u # to pop number entries, defaulting to 1 if unspecified\"",
+  "kitty keyboard protocol (https://sw.kovidgoyal.net/kitty/keyboard-protocol/), Progressive enhancement: \"The program running in the terminal can query the terminal for the current values of the flags by sending: CSI ? u The terminal will reply with: CSI ? flags u\"",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), kitty keyboard stack: \"| kitty keyboard stack | Per screen; overflow | P | P | — | v1 | Pick a depth and drop the oldest; no panic. |\"",
+]
+[case.expect]
+output = [ { reply = '\e[?3u' }, { reply = '\e[?1u' }, { reply = '\e[?0u' } ]
+
+[[case]]
+name = "kitty_pop_past_the_bottom_resets_the_flags"
+covers = ["`CSI < Pn u`", "kitty keyboard stack"]
+size = [10, 1]
+steps = [ { bytes = '\e[=7u\e[>1u\e[<5u\e[?u' } ]
+principle = 4
+sources = [
+  "kitty keyboard protocol (https://sw.kovidgoyal.net/kitty/keyboard-protocol/), Progressive enhancement: \"If a pop request is received that empties the stack, all flags are reset.\"",
+  "kitty keyboard protocol (https://sw.kovidgoyal.net/kitty/keyboard-protocol/), Progressive enhancement: \"CSI > flags u # for push, if flags omitted default to zero CSI < number u # to pop number entries, defaulting to 1 if unspecified\"",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), kitty keyboard stack: \"| kitty keyboard stack | Per screen; overflow | P | P | — | v1 | Pick a depth and drop the oldest; no panic. |\"",
+]
+[case.expect]
+output = [ { reply = '\e[?0u' } ]
+
+[[case]]
+name = "kitty_push_beyond_eight_drops_the_oldest"
+covers = ["`CSI > flags u`", "kitty keyboard stack"]
+size = [10, 1]
+steps = [ { bytes = '\e[>1u\e[>2u\e[>3u\e[>4u\e[>5u\e[>6u\e[>7u\e[>8u\e[>9u\e[>10u\e[<8u\e[?u\e[<u\e[?u' } ]
+principle = 4
+sources = [
+  "kitty keyboard protocol (https://sw.kovidgoyal.net/kitty/keyboard-protocol/), Progressive enhancement: \"If a push request is received and the stack is full, the oldest entry from the stack must be evicted.\"",
+  "kitty keyboard protocol (https://sw.kovidgoyal.net/kitty/keyboard-protocol/), Progressive enhancement: \"Terminals should limit the size of the stack as appropriate, to prevent Denial-of-Service attacks.\"",
+  "kitty keyboard protocol (https://sw.kovidgoyal.net/kitty/keyboard-protocol/), Progressive enhancement: \"If a pop request is received that empties the stack, all flags are reset.\"",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), kitty keyboard stack: \"| kitty keyboard stack | Per screen; overflow | P | P | — | v1 | Pick a depth and drop the oldest; no panic. |\"",
+]
+[case.expect]
+output = [ { reply = '\e[?2u' }, { reply = '\e[?0u' } ]
+
+[[case]]
+name = "kitty_flags_are_kept_per_screen"
+covers = ["kitty keyboard stack"]
+size = [10, 1]
+steps = [ { bytes = '\e[>1u\e[?1049h\e[?u\e[>4u\e[?1049l\e[?u' } ]
+principle = 4
+sources = [
+  "kitty keyboard protocol (https://sw.kovidgoyal.net/kitty/keyboard-protocol/), Progressive enhancement: \"Terminals must maintain separate stacks for the main and alternate screens.\"",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), kitty keyboard stack: \"| kitty keyboard stack | Per screen; overflow | P | P | — | v1 | Pick a depth and drop the oldest; no panic. |\"",
+]
+[case.expect]
+output = [ { reply = '\e[?0u' }, { reply = '\e[?1u' } ]
+
+[[case]]
+name = "kitty_keyboard_off_ignores_the_protocol"
+covers = ["`CSI ? u`", "`CSI = flags ; mode u`", "`CSI > flags u`"]
+size = [10, 1]
+config = { kitty_keyboard = false }
+steps = [ { bytes = '\e[>1u\e[=3u\e[?u' } ]
+principle = 4
+sources = [
+  "kitty keyboard protocol (https://sw.kovidgoyal.net/kitty/keyboard-protocol/), Detection of support: \"An application can query the terminal for support of this protocol by sending the escape code querying for the current progressive enhancement status followed by request for the primary device attributes.\"",
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5 The engine, Shape: \"feature switches the host owns: the kitty keyboard protocol (`[keyboard] kitty_protocol`), and later ones.\"",
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 3.1 What belongs in the engine: \"Where policy shapes a mechanism, the engine takes it as a parameter (the word characters, smart case, which replies are on) instead of leaving the mechanism outside.\"",
+]
+[case.expect]
+output = []
+kitty_flags = 0

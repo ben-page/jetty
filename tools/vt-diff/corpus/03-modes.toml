@@ -1,0 +1,294 @@
+# DEC private modes and the cursor style (plan 03). Case format: see src/spec/. Every expected value is a ruling
+# under design §6.1, with its sources (one quote per entry) and principle.
+# xterm source quotes: ThomasDickey/xterm-snapshots fe8ad11 (master, read 2026-12-08).
+
+[[case]]
+name = "decckm_sets"
+covers = ["`DECSET 1`"]
+size = [10, 1]
+steps = [ { bytes = '\e[?1h' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI ? Pm h: \"Ps = 1 ⇒ Application Cursor Keys (DECCKM), VT100.\"",
+  "xterm charproc.c, dpmodes(), case srm_DECCKM (line 7602): 'case srm_DECCKM: (*func) (&xw->keyboard.flags, MODE_DECCKM); update_appcursor(); break;'",
+]
+[case.expect]
+modes = { set = ["?1"] }
+
+[[case]]
+name = "x10_mouse_is_a_tracking_mode"
+covers = ["`DECSET 9`"]
+size = [10, 1]
+steps = [ { bytes = '\e[?1000h\e[?9h' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI ? Pm h: \"Ps = 9 ⇒ Send Mouse X & Y on button press.\"",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI ? Pm h: \"This is the X10 xterm mouse protocol.\"",
+  "xterm charproc.c, dpmodes(), case srm_X10_MOUSE (line 7706): 'case srm_X10_MOUSE: /* MIT bogus sequence */ MotionOff(screen, xw); set_mousemode(X10_MOUSE); break;'",
+  "xterm charproc.c, really_set_mousemode() (line 7529): 'TScreenOf(xw)->send_mouse_pos = enabled ? mode : MOUSE_OFF;'",
+  "xterm misc.c, do_dec_rqm() (line 5550): 'case srm_X10_MOUSE: /* X10 mouse */ result = MdBool(screen->send_mouse_pos == X10_MOUSE);'",
+]
+[case.expect]
+modes = { set = ["?9"], reset = ["?1000", "?1002", "?1003"] }
+
+[[case]]
+name = "mouse_tracking_modes_are_exclusive"
+covers = ["`DECSET 1000`", "`DECSET 1003`"]
+size = [10, 1]
+steps = [ { bytes = '\e[?1000h\e[?1003h' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI ? Pm h: \"Ps = 1000 ⇒ Send Mouse X & Y on button press and release.\"",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI ? Pm h: \"Ps = 1003 ⇒ Use All Motion Mouse Tracking, xterm.\"",
+  "xterm charproc.c, really_set_mousemode() (line 7529): 'TScreenOf(xw)->send_mouse_pos = enabled ? mode : MOUSE_OFF;'",
+  "xterm charproc.c, dpmodes(), case srm_ANY_EVENT_MOUSE (line 7912): 'case srm_ANY_EVENT_MOUSE: set_mousemode(ANY_EVENT_MOUSE);'",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), DECSET 1000: \"| `DECSET 1000` | Mouse: press and release | Y | Y | yes | v1 | Mouse modes are exclusive. |\"",
+]
+[case.expect]
+modes = { set = ["?1003"], reset = ["?9", "?1000", "?1002"] }
+
+[[case]]
+name = "resetting_any_tracking_mode_turns_tracking_off"
+covers = ["`DECSET 1002`"]
+size = [10, 1]
+steps = [ { bytes = '\e[?1002h\e[?1000l' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI ? Pm h: \"Ps = 1002 ⇒ Use Cell Motion Mouse Tracking, xterm.\"",
+  "xterm charproc.c, really_set_mousemode() (line 7529): 'TScreenOf(xw)->send_mouse_pos = enabled ? mode : MOUSE_OFF;'",
+  "xterm charproc.c, set_mousemode() (line 7534): '#define set_mousemode(mode) really_set_mousemode(xw, IsSM(), mode)'",
+  "xterm charproc.c, dpmodes(), case srm_VT200_MOUSE (line 7900): 'case srm_VT200_MOUSE: /* xterm bogus sequence */ MotionOff(screen, xw); set_mousemode(VT200_MOUSE); break;'",
+]
+[case.expect]
+modes = { reset = ["?9", "?1000", "?1002", "?1003"] }
+
+[[case]]
+name = "mouse_encodings_are_exclusive"
+covers = ["`DECSET 1005`", "`DECSET 1006`"]
+size = [10, 1]
+steps = [ { bytes = '\e[?1005h\e[?1006h\e[?1005l' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI ? Pm h: \"Ps = 1005 ⇒ Enable UTF-8 Mouse Mode, xterm.\"",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI ? Pm h: \"Ps = 1006 ⇒ Enable SGR Mouse Mode, xterm.\"",
+  "xterm charproc.c, dpmodes(), case srm_EXT_MODE_MOUSE (line 7933): '* Rather than choose an arbitrary precedence among the coordinate * modes, they are mutually exclusive. For consistency, a reset is * only effective against the matching mode.'",
+  "xterm charproc.c, dpmodes(), case srm_EXT_MODE_MOUSE (line 7937): 'if (IsSM()) { screen->extend_coords = code; } else if (screen->extend_coords == code) { screen->extend_coords = 0; }'",
+]
+[case.expect]
+modes = { set = ["?1006"], reset = ["?1005"] }
+
+[[case]]
+name = "focus_events_mode_sets"
+covers = ["`DECSET 1004`"]
+size = [10, 1]
+steps = [ { bytes = '\e[?1004h' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI ? Pm h: \"Ps = 1004 ⇒ Send FocusIn/FocusOut events, xterm.\"",
+  "xterm charproc.c, dpmodes(), case srm_FOCUS_EVENT_MOUSE (line 7921): 'case srm_FOCUS_EVENT_MOUSE: set_bool_mode(screen->send_focus_pos); break;'",
+]
+[case.expect]
+modes = { set = ["?1004"] }
+
+[[case]]
+name = "alternate_scroll_defaults_on"
+covers = ["`DECSET 1007`"]
+size = [10, 1]
+steps = [ { bytes = 'x' } ]
+principle = 3
+sources = [
+  "xterm manual (xterm.man), alternateScroll resource (line 2549): \"If “true”, the scroll-back and scroll-forw actions send cursor-up and -down keys when xterm is displaying the alternate screen. The default is “false”.\"",
+  "jetty-vt plan 01 (docs/superpowers/plans/2026-12-08-jetty-vt-01-foundation.md), Closing item 17: \"Alternate scroll (`?1007`) defaults on, as both engines do today and Jetty users rely on (principle 3); xterm's `alternateScroll` resource defaults off.\"",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), DECSET 1007: \"On by default in both.\"",
+]
+[case.expect]
+modes = { set = ["?1007"] }
+
+[[case]]
+name = "alternate_scroll_resets"
+covers = ["`DECSET 1007`"]
+size = [10, 1]
+steps = [ { bytes = '\e[?1007l' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI ? Pm h: \"Ps = 1007 ⇒ Enable Alternate Scroll Mode, xterm.\"",
+  "xterm charproc.c, dpmodes(), case srm_ALTERNATE_SCROLL (line 7943): 'case srm_ALTERNATE_SCROLL: set_bool_mode(screen->alternateScroll); break;'",
+]
+[case.expect]
+modes = { reset = ["?1007"] }
+
+[[case]]
+name = "urgency_on_bell_is_a_flag"
+covers = ["`DECSET 1042`"]
+size = [10, 1]
+steps = [ { bytes = '\e[?1042h\x07' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI ? Pm h: \"Ps = 1042 ⇒ Enable Urgency window manager hint when Control-G is received, xterm.\"",
+  "xterm charproc.c, dpmodes(), case srm_BELL_IS_URGENT (line 7987): 'case srm_BELL_IS_URGENT: set_bool_mode(screen->bellIsUrgent); update_bellIsUrgent(); break;'",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), DECSET 1042: \"Flag; the client acts on the bell.\"",
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: \"- **bell**;\"",
+]
+[case.expect]
+modes = { set = ["?1042"] }
+output = [ { event = 'bell' } ]
+
+[[case]]
+name = "bracketed_paste_mode_sets"
+covers = ["`DECSET 2004`"]
+size = [10, 1]
+steps = [ { bytes = '\e[?2004h' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI ? Pm h: \"Ps = 2004 ⇒ Set bracketed paste mode, xterm.\"",
+  "xterm charproc.c, dpmodes(), case srm_PASTE_IN_BRACKET (line 8048): 'case srm_PASTE_IN_BRACKET: set_mouseflag(paste_brackets); break;'",
+]
+[case.expect]
+modes = { set = ["?2004"] }
+
+[[case]]
+name = "dectcem_hides_the_cursor"
+covers = ["`DECSET 25`"]
+size = [10, 1]
+steps = [ { bytes = '\e[?25l' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI ? Pm l: \"Ps = 25 ⇒ Hide cursor (DECTCEM), VT220.\"",
+  "xterm charproc.c, dpmodes(), case srm_DECTCEM (line 7743): 'case srm_DECTCEM: /* Show/hide cursor (VT200) */ set_bool_mode(screen->cursor_set); break;'",
+]
+[case.expect]
+modes = { reset = ["?25"] }
+
+[[case]]
+name = "flag_modes_reset"
+covers = ["`DECSET 1`", "`DECSET 12`", "`DECSET 25`", "`DECSET 1004`", "`DECSET 1042`", "`DECSET 2004`"]
+size = [10, 1]
+steps = [ { bytes = '\e[?1;12;25;1004;1042;2004h\e[?1;12;25;1004;1042;2004l' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI ? Pm h: \"Ps = 1 ⇒ Application Cursor Keys (DECCKM), VT100.\"",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI ? Pm l: \"Ps = 12 ⇒ Stop blinking cursor (AT&T 610).\"",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI ? Pm l: \"Ps = 25 ⇒ Hide cursor (DECTCEM), VT220.\"",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI ? Pm h: \"Ps = 1004 ⇒ Send FocusIn/FocusOut events, xterm.\"",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI ? Pm h: \"Ps = 1042 ⇒ Enable Urgency window manager hint when Control-G is received, xterm.\"",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI ? Pm h: \"Ps = 2004 ⇒ Set bracketed paste mode, xterm.\"",
+  "xterm charproc.c, dpmodes(), case srm_DECCKM (line 7602): 'case srm_DECCKM: (*func) (&xw->keyboard.flags, MODE_DECCKM); update_appcursor(); break;'",
+  "xterm charproc.c, dpmodes(), case srm_ATT610_BLINK (line 7719): 'case srm_ATT610_BLINK: /* AT&T 610: Start/stop blinking cursor */ if (SettableCursorBlink(screen)) { set_bool_mode(screen->cursor_blink_esc); UpdateCursorBlink(xw); }'",
+]
+[case.expect]
+modes = { reset = ["?1", "?12", "?25", "?1004", "?1042", "?2004"] }
+
+[[case]]
+name = "deccolm_without_mode_40_changes_no_text"
+covers = ["`DECSET 3`"]
+size = [10, 2]
+steps = [ { bytes = 'abc\e[?3hX' } ]
+principle = 2
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI ? Pm h: \"Ps = 3 ⇒ 132 Column Mode (DECCOLM), VT100.\"",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI ? Pm h: \"Ps = 40 ⇒ Allow 80 ⇒ 132 mode, xterm.\"",
+  "xterm manual (xterm.man), c132 resource: \"Specifies whether or not the VT102 DECCOLM escape sequence, used to switch between 80 and 132 columns, should be honored. The default is “false”.\"",
+  "xterm charproc.c, dpmodes(), case srm_DECCOLM (line 7652): 'case srm_DECCOLM: if (screen->c132) {'",
+  "VT510 RM, DECCOLM (https://vt100.net/docs/vt510-rm/DECCOLM.html): \"Erases all data in page memory.\"",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), DECSET 3: \"Both reset margins, home and clear on set and reset, without changing width or requiring mode 40. Keep that, as both do.\"",
+]
+[case.expect]
+screen = ["abcX", ""]
+cursor = [0, 4]
+
+[[case]]
+name = "deccolm_without_mode_40_reports_reset"
+covers = ["`DECSET 3`", "`CSI Ps $ p` · `CSI ? Ps $ p`", "`CSI ? Ps ; Pm $ y` · `CSI Ps ; Pm $ y`"]
+size = [10, 1]
+steps = [ { bytes = '\e[?3h\e[?3$p' } ]
+principle = 2
+sources = [
+  "xterm manual (xterm.man), c132 resource: \"Specifies whether or not the VT102 DECCOLM escape sequence, used to switch between 80 and 132 columns, should be honored. The default is “false”.\"",
+  "xterm charproc.c, dpmodes(), case srm_DECCOLM (line 7652): 'case srm_DECCOLM: if (screen->c132) {'",
+  "xterm charproc.c, dpmodes(), case srm_DECCOLM (line 7668): 'if (AllowWindowOps(xw, ewColumnMode) && willResize) RequestResize(xw, -1, j, True); (*func) (&xw->flags, IN132COLUMNS); set_column_mode(xw); } break;'",
+  "xterm misc.c, do_dec_rqm() (line 5532): 'case srm_DECCOLM: result = MdFlag(xw->flags, IN132COLUMNS);'",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI ? Ps $ p: \"Request DEC private mode (DECRQM). For VT300 and up, reply DECRPM is CSI ? Ps ; Pm $ y where Ps is the mode number as in DECSET/DECRST, Pm is the mode value as in the ANSI DECRQM.\"",
+]
+[case.expect]
+modes = { reset = ["?3"] }
+output = [ { reply = '\e[?3;2$y' } ]
+
+[[case]]
+name = "decscusr_5_is_a_blinking_bar"
+covers = ["`CSI 0`-`6 SP q`", "Cursor shape and blink", "`DECSET 12`"]
+size = [10, 1]
+steps = [ { bytes = '\e[5 q' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI Ps SP q: \"Ps = 5 ⇒ blinking bar, xterm.\"",
+  "xterm charproc.c, case CASE_DECSCUSR (line 5033): 'case BLINK_BAR: blinks = True; screen->cursor_shape = CURSOR_BAR; break;'",
+  "xterm charproc.c, case CASE_DECSCUSR (line 5004): 'int blinks = screen->cursor_blink_esc;'",
+  "xterm charproc.c, dpmodes(), case srm_ATT610_BLINK (line 7719): 'case srm_ATT610_BLINK: /* AT&T 610: Start/stop blinking cursor */ if (SettableCursorBlink(screen)) { set_bool_mode(screen->cursor_blink_esc); UpdateCursorBlink(xw); }'",
+]
+[case.expect]
+cursor_shape = "bar"
+cursor_blink = true
+modes = { set = ["?12"] }
+
+[[case]]
+name = "decscusr_4_is_a_steady_underline"
+covers = ["`CSI 0`-`6 SP q`", "Cursor shape and blink"]
+size = [10, 1]
+steps = [ { bytes = '\e[3 q\e[4 q' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI Ps SP q: \"Ps = 4 ⇒ steady underline.\"",
+  "xterm charproc.c, case CASE_DECSCUSR (line 5029): 'case STEADY_UNDERLINE: blinks = False; screen->cursor_shape = CURSOR_UNDERLINE; break;'",
+  "xterm charproc.c, case CASE_DECSCUSR (line 5004): 'int blinks = screen->cursor_blink_esc;'",
+]
+[case.expect]
+cursor_shape = "underline"
+cursor_blink = false
+modes = { reset = ["?12"] }
+
+[[case]]
+name = "decscusr_2_is_a_steady_block"
+covers = ["`CSI 0`-`6 SP q`", "Cursor shape and blink"]
+size = [10, 1]
+steps = [ { bytes = '\e[1 q\e[2 q' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI Ps SP q: \"Ps = 2 ⇒ steady block.\"",
+  "xterm charproc.c, case CASE_DECSCUSR (line 5021): 'case STEADY_BLOCK: blinks = False; screen->cursor_shape = CURSOR_BLOCK; break;'",
+]
+[case.expect]
+cursor_shape = "block"
+cursor_blink = false
+
+[[case]]
+name = "decscusr_0_restores_the_host_cursor"
+covers = ["`CSI 0`-`6 SP q`", "Cursor shape and blink"]
+size = [10, 1]
+steps = [ { bytes = '\e[6 q\e[0 q' } ]
+principle = 3
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI Ps SP q: \"Ps = 0 ⇒ blinking block.\"",
+  "xterm charproc.c, case CASE_DECSCUSR (line 5013): 'case DEFAULT: /* FALLTHRU */ case DEFAULT_STYLE: /* FALLTHRU */ case BLINK_BLOCK: blinks = True; screen->cursor_shape = CURSOR_BLOCK; break;'",
+  "ncurses terminfo.src (https://github.com/ThomasDickey/ncurses-snapshots/blob/master/misc/terminfo.src), xterm+tmux: \"# Se resets the cursor style to the terminal power-on default.\"",
+  "ncurses terminfo.src (https://github.com/ThomasDickey/ncurses-snapshots/blob/master/misc/terminfo.src), xterm+tmux (used by xterm-256color through xterm-new): \"Ms=\\E]52;%p1%s;%p2%s\\007, Se=\\E[2 q, Ss=\\E[%p1%d q,\"",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), CSI 0-6 SP q: \"0 restores the user's configured cursor (iTerm2's reading; xterm: blinking block).\"",
+]
+[case.expect]
+cursor_shape = "unset"
+cursor_blink = false
+
+[[case]]
+name = "mode_12_blinks_and_keeps_the_shape"
+covers = ["`DECSET 12`", "Cursor shape and blink"]
+size = [10, 1]
+steps = [ { bytes = '\e[6 q\e[?12h' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI ? Pm h: \"Ps = 12 ⇒ Start blinking cursor (AT&T 610).\"",
+  "xterm charproc.c, dpmodes(), case srm_ATT610_BLINK (line 7719): 'case srm_ATT610_BLINK: /* AT&T 610: Start/stop blinking cursor */ if (SettableCursorBlink(screen)) { set_bool_mode(screen->cursor_blink_esc); UpdateCursorBlink(xw); }'",
+  "xterm charproc.c, case CASE_DECSCUSR (line 5004): 'int blinks = screen->cursor_blink_esc;'",
+]
+[case.expect]
+cursor_shape = "bar"
+cursor_blink = true
+modes = { set = ["?12"] }

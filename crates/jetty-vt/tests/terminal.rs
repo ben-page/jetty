@@ -90,7 +90,11 @@ fn sub_cancels_a_sequence_and_prints_the_error_character() {
 #[test]
 fn every_v1_dec_mode_sets_and_resets() {
     let mut t = terminal(10, 3);
-    for mode in DecMode::ALL {
+    // DECCOLM is never stored while 132 columns are not allowed (tests/sequences/modes.rs).
+    for mode in DecMode::ALL
+        .into_iter()
+        .filter(|mode| *mode != DecMode::Columns132)
+    {
         let set = format!("\x1b[?{}h", mode.number());
         let reset = format!("\x1b[?{}l", mode.number());
         feed(&mut t, set.as_bytes());
