@@ -11,7 +11,7 @@ use jetty_protocol::{
 use jetty_render::grid::GridView;
 
 use super::dialogs::OverviewDialog;
-use super::overlay::{Effect, Focus, OverviewState};
+use super::overlay::{Effect, Focus, OverviewState, UpdateRoute, route_update};
 use super::preview::PreviewGrid;
 use super::tests::{tab, term, view, ws};
 use super::{Row, StateFilter, quit_all_text, visible_rows};
@@ -86,7 +86,7 @@ fn mine() -> Option<WorkspaceId> {
 /// The overlay opened in window 1 with terminal 1 focused, the view in,
 /// and its opening messages taken.
 fn open() -> OverviewState {
-    let mut s = OverviewState::new(OverviewRequest::Show, Some(t(1)));
+    let mut s = OverviewState::new(OverviewRequest::Show, Some(t(1)), &default_bindings());
     s.set_view(sample());
     s.refresh(&[], mine());
     s.take_effects();
@@ -111,7 +111,7 @@ fn row_of(s: &OverviewState, id: u64) -> usize {
 }
 
 fn press(s: &mut OverviewState, ev: &Event) {
-    s.key(ev, &default_bindings(), Modes::default(), true);
+    s.key(ev, Modes::default(), true);
 }
 
 /// The overlay with terminal 3 (another window's) selected and the
@@ -217,9 +217,9 @@ fn preview_keys_go_to_the_terminal_except_overlay_chords() {
         parse_chord("shift+pageup").expect("chord"),
         Action::OpenOverview,
     ));
-    let modes = Modes::default();
-    s.key(&key(Key::O, CTRL_SHIFT), &rebound, modes, true);
-    s.key(&key(Key::PageUp, Modifiers::SHIFT), &rebound, modes, true);
+    s.set_bindings(&rebound);
+    press(&mut s, &key(Key::O, CTRL_SHIFT));
+    press(&mut s, &key(Key::PageUp, Modifiers::SHIFT));
     assert_eq!(
         s.take_effects(),
         vec![Effect::RunAction(Action::OpenOverview)]
@@ -231,12 +231,7 @@ fn preview_keys_use_the_terminal_modes() {
     let mut s = previewing_3();
     let mut app_cursor = Modes::default();
     app_cursor.app_cursor = true;
-    s.key(
-        &key(Key::ArrowUp, Modifiers::NONE),
-        &default_bindings(),
-        app_cursor,
-        true,
-    );
+    s.key(&key(Key::ArrowUp, Modifiers::NONE), app_cursor, true);
     let up = key_to_bytes(Key::ArrowUp, Modifiers::NONE, &app_cursor).expect("bytes");
     assert_eq!(up, b"\x1bOA");
     assert_eq!(s.take_effects(), vec![input(3, &up)]);
@@ -244,7 +239,7 @@ fn preview_keys_use_the_terminal_modes() {
 
 #[test]
 fn selection_change_sends_preview_once_and_not_for_own_terminals() {
-    let mut s = OverviewState::new(OverviewRequest::Show, Some(t(1)));
+    let mut s = OverviewState::new(OverviewRequest::Show, Some(t(1)), &default_bindings());
     s.set_view(sample());
     s.refresh(&[], mine());
     // Opened on this window's focused terminal: its screen is here already.
@@ -305,7 +300,7 @@ fn selection_follows_its_row_when_the_view_changes() {
 
 #[test]
 fn opening_and_closing_subscribe_and_unsubscribe() {
-    let mut s = OverviewState::new(OverviewRequest::Show, None);
+    let mut s = OverviewState::new(OverviewRequest::Show, None, &default_bindings());
     assert_eq!(
         s.take_effects(),
         vec![Effect::Send(ClientMsg::SubscribeOverview { on: true })]
@@ -322,7 +317,7 @@ fn opening_and_closing_subscribe_and_unsubscribe() {
 #[test]
 fn overlay_never_sends_resize() {
     let mut all = Vec::new();
-    let mut s = OverviewState::new(OverviewRequest::Show, Some(t(1)));
+    let mut s = OverviewState::new(OverviewRequest::Show, Some(t(1)), &default_bindings());
     s.set_view(sample());
     s.refresh(&[], mine());
     all.extend(sent(&mut s));
@@ -435,7 +430,7 @@ fn preview_grid_copies_the_rows_that_fit() {
 
 #[test]
 fn confirm_quit_all_request_opens_the_list_dialog() {
-    let mut s = OverviewState::new(OverviewRequest::ConfirmQuitAll, None);
+    let mut s = OverviewState::new(OverviewRequest::ConfirmQuitAll, None, &default_bindings());
     // The list needs the view, which follows the subscription.
     assert_eq!(s.dialog, None);
     s.set_view(sample());
@@ -650,4 +645,122 @@ fn outcomes_task_15_carries_out_reach_named_effects() {
             Effect::Close,
         ]
     );
+}
+
+#[test]
+fn late_updates_of_a_stopped_preview_are_dropped_and_the_live_screen_wins() {
+    let mut s = open();
+    let route = |s: &OverviewState, term: u64, stopped: &[TerminalId]| {
+        route_update(t(term), false, s.streamed(), stopped)
+    };
+    // A (terminal 3) is previewed: its updates go to the preview.
+    s.select(row_of(&s, 3));
+    s.take_effects();
+    assert_eq!(route(&s, 3, &[]), UpdateRoute::Preview);
+    let mut first = update(3, 1);
+    first.modes.app_cursor = true;
+    s.apply_preview(&first);
+
+    // B (terminal 4) is previewed: the window learns A's stream stopped,
+    // and an update for A still in flight is dropped (no copy is made).
+    s.select(row_of(&s, 4));
+    let effects = s.take_effects();
+    assert_eq!(effects[0], Effect::StreamStopped(t(3)));
+    let stopped = [t(3)];
+    assert_eq!(route(&s, 3, &stopped), UpdateRoute::Drop);
+    assert_eq!(route(&s, 4, &stopped), UpdateRoute::Preview);
+    // A terminal whose workspace view has not arrived yet is the window's.
+    assert_eq!(route(&s, 9, &stopped), UpdateRoute::Window);
+    // In the workspace: always the window's.
+    assert_eq!(
+        route_update(t(3), true, Some(t(3)), &stopped),
+        UpdateRoute::Window
+    );
+
+    // Back to A: streamed again, so its updates are the preview's even if
+    // still listed as stopped, and its screen (with its modes) is the live
+    // one, not a stale copy the window may hold.
+    s.select(row_of(&s, 3));
+    assert_eq!(route(&s, 3, &stopped), UpdateRoute::Preview);
+    s.apply_preview(&first);
+    // The window passes its copy only for its own terminals, so A's screen
+    // and modes are the preview's.
+    let screen = s.screen(None).expect("the live preview");
+    assert!(screen.modes.app_cursor);
+    assert_eq!(screen.grid.row(0)[0].text, "$");
+}
+
+#[test]
+fn a_paste_goes_only_to_the_terminal_it_was_asked_for() {
+    let mut s = previewing_3();
+    press(&mut s, &key(Key::V, CTRL_SHIFT));
+    assert_eq!(s.take_effects(), vec![Effect::RequestPaste]);
+    // The selection moves before the clipboard answers: dropped.
+    s.select(row_of(&s, 4));
+    s.take_effects();
+    press(&mut s, &Event::Paste("rm -rf ~\n".into()));
+    assert_eq!(s.take_effects(), vec![]);
+
+    // Asked and answered on the same terminal: pasted with its modes.
+    let mut s = previewing_3();
+    let mut bracketed = Modes::default();
+    bracketed.bracketed_paste = true;
+    press(&mut s, &key(Key::V, CTRL_SHIFT));
+    s.take_effects();
+    s.key(&Event::Paste("ls".into()), bracketed, true);
+    assert_eq!(
+        s.take_effects(),
+        vec![Effect::Send(ClientMsg::Paste {
+            term: t(3),
+            text: "\x1b[200~ls\x1b[201~".into(),
+        })]
+    );
+
+    // Answered after the keyboard left the preview: dropped, and a later
+    // paste in the preview is not taken as the answer.
+    let mut s = previewing_3();
+    press(&mut s, &key(Key::V, CTRL_SHIFT));
+    s.focus = Focus::List;
+    press(&mut s, &Event::Paste("x".into()));
+    s.focus = Focus::Preview;
+    press(&mut s, &Event::Paste("y".into()));
+    assert_eq!(s.take_effects(), vec![Effect::RequestPaste]);
+}
+
+#[test]
+fn recently_closed_folds_from_the_keyboard() {
+    let closed = [super::tests::session(7, "htop", Some("/tmp"), None)];
+    let mut s = OverviewState::new(OverviewRequest::Show, Some(t(1)), &default_bindings());
+    s.set_view(sample());
+    s.refresh(&closed, mine());
+    s.take_effects();
+    // End lands on the closed session, Up on the header above it.
+    press(&mut s, &key(Key::End, Modifiers::NONE));
+    press(&mut s, &key(Key::ArrowUp, Modifiers::NONE));
+    let header = |s: &OverviewState| {
+        s.rows()
+            .iter()
+            .find_map(|r| match r {
+                Row::ClosedHeader { collapsed, .. } => Some(*collapsed),
+                _ => None,
+            })
+            .expect("the header")
+    };
+    assert!(matches!(
+        s.rows()[s.selected.expect("selected")],
+        Row::ClosedHeader { .. }
+    ));
+    assert_eq!(s.preview, None);
+    press(&mut s, &key(Key::ArrowLeft, Modifiers::NONE));
+    s.refresh(&closed, mine());
+    assert!(header(&s));
+    assert!(!s.rows().iter().any(|r| matches!(r, Row::Closed { .. })));
+    // Still selected after the rebuild: Right (or Enter) opens it again.
+    press(&mut s, &key(Key::ArrowRight, Modifiers::NONE));
+    s.refresh(&closed, mine());
+    assert!(!header(&s));
+    press(&mut s, &key(Key::Enter, Modifiers::NONE));
+    s.refresh(&closed, mine());
+    assert!(header(&s));
+    assert_eq!(s.take_effects(), vec![]);
 }

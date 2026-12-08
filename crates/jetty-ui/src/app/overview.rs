@@ -16,8 +16,9 @@ use super::{ClientApp, Confirmed, Dialog};
 use crate::menus::Command;
 use crate::overview::dialogs::OverviewDialog;
 use crate::overview::frame::{self, OverlayRects};
-use crate::overview::overlay::{Effect, OverviewState};
+use crate::overview::overlay::{Effect, OverviewState, UpdateRoute, route_update};
 use crate::overview::preview::preview_key;
+use crate::term_view::TermView;
 
 impl ClientApp {
     /// Opens the overlay for `request`; already open, a Quit and End
@@ -26,7 +27,11 @@ impl ClientApp {
         if let Some(ov) = &mut self.overview {
             ov.request(request);
         } else {
-            self.overview = Some(OverviewState::new(request, self.key_target()));
+            self.overview = Some(OverviewState::new(
+                request,
+                self.key_target(),
+                &self.bindings,
+            ));
         }
         self.refresh_overview();
         self.ctx.request_repaint();
@@ -35,8 +40,14 @@ impl ClientApp {
     /// Closes the overlay: the subscription and the preview stop, and the
     /// preview's GPU state goes.
     pub(super) fn close_overview(&mut self) {
-        if self.overview.take().is_none() {
+        let Some(ov) = self.overview.take() else {
             return;
+        };
+        // Its updates still in flight are dropped, not kept as a stray copy.
+        if let Some(t) = ov.streamed()
+            && !self.stopped_previews.contains(&t)
+        {
+            self.stopped_previews.push(t);
         }
         for m in OverviewState::closing() {
             self.send(m);
@@ -69,24 +80,32 @@ impl ClientApp {
         })
     }
 
-    /// Takes a screen update meant for the preview (R16): the streamed
-    /// terminal outside this window's workspace. Returns whether it did; the
-    /// caller still acknowledges it.
-    pub(super) fn overview_takes(&mut self, u: &TermUpdate) -> bool {
-        let streamed = self.overview.as_ref().is_some_and(|ov| ov.streams(u.term));
-        if !streamed || self.in_workspace(u.term) {
-            return false;
-        }
+    /// Where a screen update for `term` goes (see [`route_update`]): the
+    /// preview's screen for the streamed terminal outside this workspace
+    /// (R16), nowhere for a stopped preview's late updates.
+    pub(super) fn update_route(&self, term: TerminalId) -> UpdateRoute {
+        let streamed = self.overview.as_ref().and_then(OverviewState::streamed);
+        route_update(
+            term,
+            self.in_workspace(term),
+            streamed,
+            &self.stopped_previews,
+        )
+    }
+
+    /// Applies an update routed to the preview.
+    pub(super) fn apply_preview(&mut self, u: &TermUpdate) {
         if let Some(ov) = &mut self.overview {
             ov.apply_preview(u);
         }
-        true
     }
 
-    /// The workspace view changed: rebuild the rows, and keep the screen of a
-    /// streamed terminal that just joined this workspace (its updates now go
-    /// to the window's own copy).
+    /// The workspace view changed: stopped previews are forgotten (their late
+    /// updates have arrived by now or are pruned with the next view), the
+    /// rows rebuild, and a streamed terminal that just joined this workspace
+    /// keeps its live screen (its updates now go to the window's own copy).
     pub(super) fn overview_workspace_changed(&mut self) {
+        self.stopped_previews.clear();
         let Some(t) = self.overview.as_ref().map(OverviewState::streamed) else {
             return;
         };
@@ -96,7 +115,18 @@ impl ClientApp {
         if let Some(t) = joined
             && let Some(v) = ov.preview_view.take()
         {
-            self.terms.entry(t).or_insert(v);
+            // The live screen wins over any copy the window made.
+            self.terms.insert(t, v);
+        }
+    }
+
+    /// The window's own copy of `term`, only while it is in this workspace
+    /// (a copy of any other terminal would be stale).
+    fn own_screen(&self, term: TerminalId) -> Option<&TermView> {
+        if self.in_workspace(term) {
+            self.terms.get(&term)
+        } else {
+            None
         }
     }
 
@@ -106,7 +136,10 @@ impl ClientApp {
     pub(super) fn refresh_overview(&mut self) {
         let mine = self.ws.as_ref().map(|w| w.id);
         let Some(ov) = &mut self.overview else { return };
-        ov.refresh(&self.closed, mine);
+        if ov.refresh(&self.closed, mine) {
+            // A change made while drawing (a click) shows next frame.
+            self.ctx.request_repaint();
+        }
         self.overview_effects();
     }
 
@@ -124,10 +157,8 @@ impl ClientApp {
         let Some(ov) = &self.overview else {
             return Modes::default();
         };
-        ov.preview
-            .and_then(|t| self.terms.get(&t))
-            .or(ov.preview_view.as_ref())
-            .map_or_default(|v| v.modes)
+        let own = ov.preview.and_then(|t| self.own_screen(t));
+        ov.screen(own).map_or_default(|v| v.modes)
     }
 
     /// Gives this frame's events to the overlay (menu mode first). Stops
@@ -144,11 +175,13 @@ impl ClientApp {
             }
             let modes = self.preview_modes();
             if let Some(ov) = &mut self.overview {
-                ov.key(ev, &self.bindings, modes, has_workspace);
+                ov.key(ev, modes, has_workspace);
             }
             self.overview_effects();
         }
         self.events = events;
+        // A filter or fold changed by a key shows in this frame's drawing.
+        self.refresh_overview();
     }
 
     /// The overlay's layout and the preview's grid rect (snapped like a
@@ -167,14 +200,15 @@ impl ClientApp {
         rs: &egui_wgpu::RenderState,
         grid: Rect,
     ) {
+        let Some(term) = self.overview.as_ref().and_then(|ov| ov.preview) else {
+            return;
+        };
+        let own = self.in_workspace(term);
         let Some(ov) = &mut self.overview else { return };
-        let Some(term) = ov.preview else { return };
-        let src = match self.terms.get(&term) {
-            Some(v) => &v.grid,
-            None => match &ov.preview_view {
-                Some(v) => &v.grid,
-                None => return,
-            },
+        // By ownership: the window's copy only for its own terminals.
+        let src = match (own, self.terms.get(&term), &ov.preview_view) {
+            (true, Some(v), _) | (false, _, Some(v)) => &v.grid,
+            _ => return,
         };
         let px = [grid.width() * self.ppp, grid.height() * self.ppp];
         let core = jetty_core::Rect {
@@ -194,8 +228,8 @@ impl ClientApp {
         let has_workspace = self.ws.is_some();
         let bg = color(self.settings.colors.background).gamma_multiply(self.window_opacity());
         let has_screen = self.overview.as_ref().is_some_and(|ov| {
-            ov.preview
-                .is_some_and(|t| self.terms.contains_key(&t) || ov.preview_view.is_some())
+            let own = ov.preview.and_then(|t| self.own_screen(t));
+            ov.preview.is_some() && ov.screen(own).is_some()
         });
         let Some(ov) = &mut self.overview else { return };
         frame::draw(
@@ -207,6 +241,8 @@ impl ClientApp {
             has_workspace,
         );
         self.overview_effects();
+        // Rebuild now what a click changed, repainting so it shows.
+        self.refresh_overview();
     }
 
     /// Carries out the overlay's effects, then shows its dialog when no
@@ -232,6 +268,11 @@ impl ClientApp {
                     self.ctx.request_repaint();
                 }
                 Effect::CloseWindow => self.close_empty_window(),
+                Effect::StreamStopped(t) => {
+                    if !self.stopped_previews.contains(&t) {
+                        self.stopped_previews.push(t);
+                    }
+                }
             }
         }
         self.show_overview_dialog();

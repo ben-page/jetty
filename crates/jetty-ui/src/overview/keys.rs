@@ -6,7 +6,7 @@
 //! the Overview and Paste (R15). No F-keys.
 
 use egui::{Event, Key, Modifiers};
-use jetty_config::{Action, Chord};
+use jetty_config::Action;
 use jetty_protocol::{ClientMsg, Modes};
 
 use super::actions::RowAction;
@@ -17,15 +17,8 @@ use crate::input_router::Routed;
 use crate::shortcuts::match_action;
 
 impl OverviewState {
-    /// Handles one input event. `bindings` are the configured shortcuts,
-    /// `modes` the previewed terminal's modes.
-    pub(crate) fn key(
-        &mut self,
-        ev: &Event,
-        bindings: &[(Chord, Action)],
-        modes: Modes,
-        has_workspace: bool,
-    ) {
+    /// Handles one input event; `modes` are the previewed terminal's modes.
+    pub(crate) fn key(&mut self, ev: &Event, modes: Modes, has_workspace: bool) {
         if let Event::Key {
             key: Key::Tab,
             pressed: true,
@@ -44,7 +37,12 @@ impl OverviewState {
             return;
         }
         if self.focus == Focus::Preview {
-            self.preview_event(ev, bindings, modes);
+            self.preview_event(ev, modes);
+            return;
+        }
+        if matches!(ev, Event::Paste(_)) {
+            // Asked for in the preview, arrived after the keyboard left it.
+            self.paste_for = None;
             return;
         }
         let Event::Key {
@@ -56,7 +54,7 @@ impl OverviewState {
         else {
             return;
         };
-        if match_action(bindings, *key, *modifiers) == Some(Action::OpenOverview) {
+        if match_action(&self.exempt, *key, *modifiers) == Some(Action::OpenOverview) {
             self.effects.push(Effect::RunAction(Action::OpenOverview));
         } else if self.menu.is_some() {
             self.menu_key(*key, has_workspace);
@@ -69,19 +67,15 @@ impl OverviewState {
 
     /// In the preview every key is the terminal's, but the Overview's and
     /// Paste's configured chords (R15) and Ctrl+Tab.
-    fn preview_event(&mut self, ev: &Event, bindings: &[(Chord, Action)], modes: Modes) {
-        let exempt: Vec<(Chord, Action)> = bindings
-            .iter()
-            .filter(|(_, a)| matches!(a, Action::OpenOverview | Action::Paste))
-            .cloned()
-            .collect();
+    fn preview_event(&mut self, ev: &Event, modes: Modes) {
         let term = self.preview;
-        match self.keys.route(ev, &exempt, &[], &modes) {
+        match self.keys.route(ev, &self.exempt, &[], &modes) {
             Some(Routed::Action(Action::OpenOverview)) => {
                 self.effects.push(Effect::RunAction(Action::OpenOverview));
             }
             Some(Routed::Action(Action::Paste)) if term.is_some() => {
-                self.paste_pending = true;
+                // Pinned now: the text may arrive after the selection moved.
+                self.paste_for = term;
                 self.effects.push(Effect::RequestPaste);
             }
             Some(Routed::Bytes(bytes)) => {
@@ -91,7 +85,9 @@ impl OverviewState {
                 }
             }
             Some(Routed::Paste(text)) => {
-                if let Some(term) = term.filter(|_| std::mem::take(&mut self.paste_pending)) {
+                // Only into the terminal it was asked for, still previewed
+                // (so `modes` are its modes); otherwise dropped.
+                if let Some(term) = self.paste_for.take().filter(|t| term == Some(*t)) {
                     self.effects.push(match paste_bytes(&text, &modes) {
                         Ok(bytes) => Effect::Send(ClientMsg::Paste {
                             term,
@@ -129,6 +125,7 @@ impl OverviewState {
             Key::Enter if mods.ctrl => self.open_menu(None),
             Key::Menu => self.open_menu(None),
             Key::Enter if mods.shift => self.choose(RowAction::OpenInNewWindow, has_workspace),
+            Key::Enter if self.closed_header_selected() => self.toggle_closed(),
             Key::Enter => {
                 if let Some(a) = self.primary_action() {
                     self.choose(a, has_workspace);
@@ -139,14 +136,25 @@ impl OverviewState {
         }
     }
 
-    /// Left folds the selected workspace section, Right opens it.
+    /// Left folds the selected workspace section (or Recently closed),
+    /// Right opens it.
     fn fold_selected(&mut self, fold: bool) {
-        if let Some(&Row::Workspace { id, collapsed, .. }) =
-            self.selected.and_then(|i| self.rows().get(i))
-            && collapsed != fold
-        {
-            self.toggle_workspace(id);
+        match self.selected.and_then(|i| self.rows().get(i)) {
+            Some(&Row::Workspace { id, collapsed, .. }) if collapsed != fold => {
+                self.toggle_workspace(id);
+            }
+            Some(&Row::ClosedHeader { collapsed, .. }) if collapsed != fold => {
+                self.toggle_closed();
+            }
+            _ => {}
         }
+    }
+
+    fn closed_header_selected(&self) -> bool {
+        matches!(
+            self.selected.and_then(|i| self.rows().get(i)),
+            Some(Row::ClosedHeader { .. })
+        )
     }
 
     /// What Enter (or a double click) does on the selected row.

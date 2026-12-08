@@ -9,7 +9,7 @@ use jetty_protocol::{AttentionView, OverviewView};
 
 use super::actions::RowAction;
 use super::model::{Place, Row, StateFilter};
-use super::overlay::{CHIPS, Focus, OverviewState};
+use super::overlay::{CHIPS, Effect, Focus, OverviewState};
 use crate::status::marker;
 
 /// A row's height, in points.
@@ -155,32 +155,45 @@ pub(super) fn action_label(a: RowAction, view: &OverviewView) -> String {
     }
 }
 
-/// The filter chips in `rect`; a click picks one and moves the keyboard there.
+/// The filter chips in `rect`, and a Close button at its right (the mouse's
+/// way out); a click on a chip picks it and moves the keyboard there.
 pub(super) fn chips(ui: &mut Ui, rect: Rect, s: &mut OverviewState) {
     let mut picked = None;
+    let mut close = false;
     let focus = s.focus == Focus::Filter;
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-        ui.horizontal_centered(|ui| {
-            for (f, label) in CHIPS.iter().zip(&s.chip_labels) {
-                let on = s.filter == *f;
-                let resp = ui.selectable_label(on, label.as_str());
-                if on && focus {
-                    ui.painter().rect_stroke(
-                        resp.rect.expand(1.0),
-                        CornerRadius::same(3),
-                        Stroke::new(1.0, ui.visuals().selection.stroke.color),
-                        egui::StrokeKind::Outside,
-                    );
+        // The Close button at the right first; the chips fill what is left
+        // of it, so they cannot push it out of view.
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            close = ui
+                .button("Close")
+                .on_hover_text("Close the Overview")
+                .clicked();
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                for (f, label) in CHIPS.iter().zip(&s.chip_labels) {
+                    let on = s.filter == *f;
+                    let resp = ui.selectable_label(on, label.as_str());
+                    if on && focus {
+                        ui.painter().rect_stroke(
+                            resp.rect.expand(1.0),
+                            CornerRadius::same(3),
+                            Stroke::new(1.0, ui.visuals().selection.stroke.color),
+                            egui::StrokeKind::Outside,
+                        );
+                    }
+                    if resp.clicked() {
+                        picked = Some(*f);
+                    }
                 }
-                if resp.clicked() {
-                    picked = Some(*f);
-                }
-            }
+            });
         });
     });
     if let Some(f) = picked {
         s.set_filter(f);
         s.focus = Focus::Filter;
+    }
+    if close {
+        s.effects.push(Effect::Close);
     }
 }
 

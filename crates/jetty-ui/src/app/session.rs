@@ -19,6 +19,7 @@ use super::scratch::selection_survives_scratch;
 use super::{ActivityState, ClientApp, CopyTarget, DEFAULT_HZ, Link, StartServer, StatusState};
 use crate::conn::{Connection, STOP_GRACE, SocketTransport, UiError, connect_or_start_server};
 use crate::consent::OpenDialog;
+use crate::overview::overlay::UpdateRoute;
 use crate::scratch::scratch_focus_after;
 use crate::status::seen_to_send;
 
@@ -104,6 +105,7 @@ impl ClientApp {
         self.reset_windows();
         self.workspaces.reset();
         // The new connection never subscribed.
+        self.stopped_previews.clear();
         if self.overview.take().is_some() {
             self.removed.push(crate::overview::preview::preview_key());
         }
@@ -126,9 +128,18 @@ impl ClientApp {
         match msg {
             ServerMsg::Workspace(ws) => self.set_workspace(ws),
             ServerMsg::TermUpdate(u) => {
-                if self.overview_takes(&u) {
-                    self.seqs.push(u.seq);
-                    return;
+                match self.update_route(u.term) {
+                    UpdateRoute::Window => {}
+                    UpdateRoute::Preview => {
+                        self.apply_preview(&u);
+                        self.seqs.push(u.seq);
+                        return;
+                    }
+                    // Still acknowledged, so the server's pacing goes on.
+                    UpdateRoute::Drop => {
+                        self.seqs.push(u.seq);
+                        return;
+                    }
                 }
                 let view = self.terms.entry(u.term).or_default();
                 if self

@@ -359,13 +359,17 @@ fn terminal_row(
 fn selectable(r: &Row) -> bool {
     matches!(
         r,
-        Row::Terminal { .. } | Row::Workspace { .. } | Row::Closed { .. }
+        Row::Terminal { .. }
+            | Row::Workspace { .. }
+            | Row::ClosedHeader { .. }
+            | Row::Closed { .. }
     )
 }
 
-/// The row `delta` selectable rows (terminals, workspaces, closed
-/// sessions) from `current`, stopping at the first and last; headers, notices
-/// and groups are skipped. From no selection (or a row that is not
+/// The row `delta` selectable rows (terminals, workspaces, the Recently
+/// closed header, closed sessions) from `current`, stopping at the first and
+/// last; notices and groups are skipped (the header is selectable so the
+/// keyboard can fold and open Recently closed). From no selection (or a row that is not
 /// selectable) a positive `delta` starts at the next selectable row, a
 /// negative one at the previous; `None` only when nothing is selectable.
 #[must_use]

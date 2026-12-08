@@ -515,6 +515,9 @@ pub struct ClientApp {
     toasts: crate::toast::Toasts,
     /// The Overview overlay, while open.
     overview: Option<crate::overview::overlay::OverviewState>,
+    /// Terminals the Overview stopped previewing since the last workspace
+    /// view: their late updates are dropped (see `overlay::route_update`).
+    stopped_previews: Vec<TerminalId>,
 }
 
 impl ClientApp {
@@ -629,6 +632,7 @@ impl ClientApp {
             workspaces: workspaces::WorkspacesUi::default(),
             toasts: crate::toast::Toasts::default(),
             overview: None,
+            stopped_previews: Vec::new(),
             ctx,
         })
     }
@@ -704,6 +708,9 @@ impl ClientApp {
                         }
                     }
                     self.bindings = load_bindings(&new);
+                    if let Some(ov) = &mut self.overview {
+                        ov.set_bindings(&self.bindings);
+                    }
                     self.profiles.reload(&new);
                     if !tabs {
                         self.tab_style = new.tabs.style;

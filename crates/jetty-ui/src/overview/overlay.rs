@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 
 use egui::Pos2;
-use jetty_config::Action;
+use jetty_config::{Action, Chord};
 use jetty_protocol::{
     AttachTo, ClientMsg, OverviewRequest, OverviewView, SessionId, SessionView, StatusView,
     TermUpdate, TerminalId, TerminalView, WorkspaceId,
@@ -95,6 +95,42 @@ pub(crate) enum Effect {
     Launch(WindowTarget),
     /// Close this window, which has no workspace (Task 15).
     CloseWindow,
+    /// The server stops streaming this terminal: updates for it still in
+    /// flight are dropped (see [`route_update`]).
+    StreamStopped(TerminalId),
+}
+
+/// Where a screen update goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UpdateRoute {
+    /// The window's own copy (`ClientApp::terms`).
+    Window,
+    /// The Overview's preview screen (R16).
+    Preview,
+    /// Nowhere (still acknowledged): a preview the window stopped, whose
+    /// updates were in flight.
+    Drop,
+}
+
+/// Where an update for `term` goes: the window's copy when the terminal is
+/// in its workspace, the preview when it is the streamed one, nowhere when
+/// its stream was stopped (`stopped`, until the next workspace view), else
+/// the window's copy (a terminal whose workspace view has not arrived yet).
+pub(crate) fn route_update(
+    term: TerminalId,
+    in_workspace: bool,
+    streamed: Option<TerminalId>,
+    stopped: &[TerminalId],
+) -> UpdateRoute {
+    if in_workspace {
+        UpdateRoute::Window
+    } else if streamed == Some(term) {
+        UpdateRoute::Preview
+    } else if stopped.contains(&term) {
+        UpdateRoute::Drop
+    } else {
+        UpdateRoute::Window
+    }
 }
 
 /// What identifies a selectable row across rebuilds.
@@ -103,6 +139,7 @@ enum RowKey {
     Terminal(TerminalId),
     Workspace(WorkspaceId),
     Closed(SessionId),
+    ClosedHeader,
 }
 
 fn key_of(r: &Row) -> Option<RowKey> {
@@ -110,7 +147,8 @@ fn key_of(r: &Row) -> Option<RowKey> {
         Row::Terminal { id, .. } => Some(RowKey::Terminal(*id)),
         Row::Workspace { id, .. } => Some(RowKey::Workspace(*id)),
         Row::Closed { session, .. } => Some(RowKey::Closed(*session)),
-        Row::Notice { .. } | Row::Group { .. } | Row::ClosedHeader { .. } => None,
+        Row::ClosedHeader { .. } => Some(RowKey::ClosedHeader),
+        Row::Notice { .. } | Row::Group { .. } => None,
     }
 }
 
@@ -167,7 +205,11 @@ pub(crate) struct OverviewState {
     streamed: Option<TerminalId>,
     /// A Quit and End Everything list waits for the view.
     quit_all: bool,
-    pub(super) paste_pending: bool,
+    /// The terminal a requested paste is for (the preview when asked).
+    pub(super) paste_for: Option<TerminalId>,
+    /// The configured chords the preview does not type: the Overview's and
+    /// Paste's (R15), kept from the bindings.
+    pub(super) exempt: Vec<(Chord, Action)>,
     pub(super) menu: Option<RowMenu>,
     pub(super) keys: KeyRouter,
     /// Every terminal's status from the view, for marking the preview seen.
@@ -186,10 +228,14 @@ pub(crate) struct OverviewState {
 
 impl OverviewState {
     /// The overlay as it opens for `request`, with `focus` (the window's
-    /// focused terminal) to select once the rows arrive. Its first effect
-    /// subscribes to the Overview.
-    pub(crate) fn new(request: OverviewRequest, focus: Option<TerminalId>) -> Self {
-        Self {
+    /// focused terminal) to select once the rows arrive and the configured
+    /// `bindings`. Its first effect subscribes to the Overview.
+    pub(crate) fn new(
+        request: OverviewRequest,
+        focus: Option<TerminalId>,
+        bindings: &[(Chord, Action)],
+    ) -> Self {
+        let mut s = Self {
             filter: StateFilter::All,
             collapsed: Collapsed::default(),
             selected: None,
@@ -209,7 +255,8 @@ impl OverviewState {
             initial: focus,
             streamed: None,
             quit_all: request == OverviewRequest::ConfirmQuitAll,
-            paste_pending: false,
+            paste_for: None,
+            exempt: Vec::new(),
             menu: None,
             keys: KeyRouter::default(),
             terminals: HashMap::new(),
@@ -219,7 +266,28 @@ impl OverviewState {
             scroll_to_selected: false,
             selected_rect: None,
             list_offset: 0.0,
-        }
+        };
+        s.set_bindings(bindings);
+        s
+    }
+
+    /// Keeps the chords the preview does not type (the Overview's and
+    /// Paste's) from the configured `bindings`; on open and on reload.
+    pub(crate) fn set_bindings(&mut self, bindings: &[(Chord, Action)]) {
+        self.exempt.clear();
+        self.exempt.extend(
+            bindings
+                .iter()
+                .filter(|(_, a)| matches!(a, Action::OpenOverview | Action::Paste))
+                .cloned(),
+        );
+    }
+
+    /// The previewed terminal's screen: `own`, the window's copy when the
+    /// terminal is in its workspace, else the streamed one. A window copy of
+    /// a terminal outside the workspace is never passed (it would be stale).
+    pub(crate) fn screen<'a>(&'a self, own: Option<&'a TermView>) -> Option<&'a TermView> {
+        own.or(self.preview_view.as_ref())
     }
 
     /// Opened again while open: a Quit and End Everything request raises
@@ -274,15 +342,16 @@ impl OverviewState {
 
     /// Rebuilds the rows if anything they depend on changed: `closed` is
     /// Recently closed, `mine` the workspace this window shows. Keeps the
-    /// selection on its row and follows it with the preview.
-    pub(crate) fn refresh(&mut self, closed: &[SessionView], mine: Option<WorkspaceId>) {
+    /// selection on its row and follows it with the preview. Returns whether
+    /// it rebuilt.
+    pub(crate) fn refresh(&mut self, closed: &[SessionView], mine: Option<WorkspaceId>) -> bool {
         if !self.stale {
-            return;
+            return false;
         }
         self.stale = false;
         self.rebuilds += 1;
         let Some(view) = &self.view else {
-            return;
+            return true;
         };
         let here = mine
             .and_then(|id| view.workspaces.iter().find(|w| w.id == id))
@@ -310,6 +379,7 @@ impl OverviewState {
             self.menu = None;
         }
         self.follow_selection();
+        true
     }
 
     /// The first selection: the window's focused terminal, else the first
@@ -373,6 +443,9 @@ impl OverviewState {
             .map_or_else(String::new, |t| t.heading.clone());
         let stream = preview.filter(|_| !own);
         if stream != self.streamed {
+            if let Some(old) = self.streamed {
+                self.effects.push(Effect::StreamStopped(old));
+            }
             self.streamed = stream;
             self.preview_view = None;
             self.effects
@@ -406,6 +479,7 @@ impl OverviewState {
     }
 
     /// Whether the server streams `term` to this overlay as its preview.
+    #[cfg(test)]
     pub(crate) fn streams(&self, term: TerminalId) -> bool {
         self.streamed == Some(term)
     }

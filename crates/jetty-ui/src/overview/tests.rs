@@ -335,12 +335,7 @@ fn select_next_skips_headers_and_clamps() {
     v.desktop = services(true, false, true);
     let r = all_rows(&v, &closed, Some(1));
     let sel: Vec<usize> = (0..r.len())
-        .filter(|&i| {
-            !matches!(
-                r[i],
-                Row::Notice { .. } | Row::Group { .. } | Row::ClosedHeader { .. }
-            )
-        })
+        .filter(|&i| !matches!(r[i], Row::Notice { .. } | Row::Group { .. }))
         .collect();
     // The notice at 0 is skipped; the first selectable row is the first workspace.
     assert_eq!(select_next(&r, None, 1), Some(sel[0]));
@@ -355,9 +350,10 @@ fn select_next_skips_headers_and_clamps() {
         .iter()
         .position(|x| matches!(x, Row::ClosedHeader { .. }))
         .unwrap();
-    // Down from the last terminal skips the header onto the closed session.
-    assert_eq!(select_next(&r, Some(header - 1), 1), Some(header + 1));
-    assert_eq!(select_next(&r, Some(header + 1), -1), Some(header - 1));
+    // The Recently closed header is selectable (the keyboard folds it).
+    assert_eq!(select_next(&r, Some(header - 1), 1), Some(header));
+    assert_eq!(select_next(&r, Some(header), 1), Some(header + 1));
+    assert_eq!(select_next(&r, Some(header + 1), -1), Some(header));
     assert_eq!(select_next(&[], Some(3), 1), None);
 }
 
