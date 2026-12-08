@@ -235,4 +235,70 @@ One compile unit: removing `alacritty_terminal` touches `term.rs`, `encode.rs`, 
 
 ## Results
 
-(Pre-flight, the rulings ledger, counts and measurements go here as the tasks run.)
+Executed 2026-12-07 with subagent-driven development: Tasks 1 and 2, a task review each, one fix round on Task 2, a whole-branch review and one fix wave. Task 3 is BLOCKED (D1): no `rio-vt` release contains #2153 and #2154. Commits 01041ac (Task 1), dc89a32, 604da56, a994395 and a6ecc63 (Task 2) are on `plan/jetty-term-rio-vt`, not landed.
+
+### Pre-flight
+
+- **Upstream** (as of 2026-12-07): the newest `rio-vt` is 0.5.32, and it contains neither fix. Issues #2151 and #2152 and PRs #2153 and #2154 are open. Tasks 1 and 2 use 0.5.32.
+- **API claims for 0.5.32.** Every signature is confirmed. The changed meanings:
+  - `Crosswords::new`: confirmed. `CrosswordsSize::new` takes columns first, and `WindowId::from(u64)` is a plain newtype.
+  - `set_grapheme_clustering`: confirmed. Clustering is on by default, a full reset restores the configured default, and DECSET/DECRST 2027 still override it.
+  - `lines_evicted`: **changed**. It counts only lines dropped from the ring: history over its cap, `clear_history` on `CSI 3J` and `ESC c`, and reflow overflow. So `lines_evicted + history_size` is the number of lines ever pushed into history. The count is per grid, and the alternate grid has its own.
+    - A rows-only grow pulls lines back from history without counting them.
+    - A grow larger than history and the cap together counts the blank rows it adds as evicted; `lines.rs` discounts them.
+  - `synchronized_output`, `sync_update_deadline`, `end_sync_update`: confirmed, with three caveats.
+    - The bytes of a synchronized update are applied as they arrive.
+    - The 1000 ms timeout lives in rio's PTY loop, not in `Crosswords`, so `TermState` owns the deadline.
+    - `end_sync_update` marks no damage, and `Crosswords::resize` ends a pending update.
+  - `damage`: confirmed, with a change. The damage is per line, and the cursor's line is no longer marked (alacritty marked it), so `take_damage` adds the cursor's row itself.
+  - `scroll_display`, `bounds_to_string(Pos, Pos)`: confirmed. `Pos` is `{row, col}`. `bounds_to_string` drops blanks at the end of each range.
+  - `grid.cursor.pos`, `cursor_shape`: confirmed. `Crosswords::cursor()` hides the cursor on any scrolled viewport, so it is not used.
+  - `EventListener::send_event(&self, RioEvent, WindowId)`: confirmed. Every method has a default body.
+  - `RioEvent::{Title, ResetTitle, PtyWrite, Bell}`: confirmed, with a change. rio never sends `ResetTitle`: it emits `Title("")`, and only when the title changes.
+  - `Grid::scroll_down` with scrollback: confirmed. It swaps screen rows only.
+  - `Grid::scroll_up`: pushes into history if and only if the region top is 0, whatever the bottom margin, as in alacritty.
+  - `performer::handler::Processor::advance`: confirmed. `Processor` is `Default`.
+  - Cells:
+    - `Square(u64)` gives `c()` (NUL when blank), `wide()` (`Narrow`, `Wide`, `Spacer`, `LeadingSpacer`), `is_bg_only()` and `extras_id_checked()` with `grid.extras_table`.
+    - `Grid::style_of` resolves a style; it is safe on background-only cells.
+    - The style id is a `u16`. Past `u16::MAX` styles, new styles get id 0.
+- **Encapsulation:** no crate outside `crates/jetty-term` names `rio_vt` or `alacritty_terminal`. The workspace `Cargo.toml` and `tools/vt-diff` name both. `tools/jetty-latency-probe` mentions alacritty only as a terminal binary.
+
+### Rulings
+
+| Ruling | Reason | Cost if wrong |
+|---|---|---|
+| D2 and D3 stay as approved | every changed API detail is consistent with them | the D2/D3 tests fail and surface it |
+| Clear screen, clear scrollback, a full reset and reverse scrolls keep the epoch (`clear_and_reset_keep_the_epoch`, `reverse_scroll_at_top_keeps_history_numbers`, `*_counts_exactly`); the alternate screen gives the new epoch in `text_between_abs_rejects_old_epoch_and_rotated_lines` | D2: the eviction count names lines exactly | a selection over history survives where it was dropped before |
+| `sync_update_holds_damage_until_flushed`: no damage while pending, after a scroll or resize too; `Full` after `flush_sync` | D3 | a client attaching mid-update sees the half-drawn frame |
+| A resize keeps a pending synchronized update and its deadline (`Handler::set_private_mode(SyncUpdate)` and the original start) | rio ends the update on resize, but D3 holds the frame | diverges from rio's own resize policy |
+| The bottom-margin known limitation is kept | rio pushes into history exactly as alacritty did | none |
+| `encode_rows_matches_screen` is unchanged | the snapshot did not change | none |
+| `decom_homes_the_cursor_on_set_and_reset` and `blank_lines_take_only_the_background` are ignored until #2151 and #2152 ship | upstream bugs in 0.5.32 | Task 3 removes the marks |
+| Titles over 255 bytes or with invalid UTF-8 are dropped: a known limitation, pinned by a test (#109) | rio's `MAX_TITLE_BYTES`; handling OSC 0/2 in Jetty would give two title sources (rio's title stack, and their order) | a long title leaves the old one shown |
+| rio's `Title("")` becomes `ResetTitle`, so `ESC c` and an empty OSC 2 reset the title | kitty and WezTerm treat an empty title as a reset | an explicit empty title shows the default |
+| The title pop test restores a different title | rio emits a title only when it changes | none |
+| Copy drops blanks at the end of a range (block `" w\nd"`, stream `"hello"`) | rio's `bounds_to_string` trims; owning text extraction in Jetty was declined | a selection ending in written spaces loses them |
+| Replies are allowlisted to the kinds alacritty 0.26 sent: DA1 rewritten to `ESC[?6c`; DA2 (carrying rio's version), DSR 5, CPR, DECRQM and `CSI 18 t` pass | "map rio events as alacritty's were"; rio's DA1 advertises sixel and OSC 52 | a useful later rio reply needs an explicit allow |
+| Dropped replies: kitty keyboard (#108), kitty graphics and XTSMGRAPHICS (#56), XTVERSION and XTGETTCAP (they name Rio; Jetty answers as itself later), `CSI 16 t` (a 0x0 cell) | alacritty sent none of them | none known |
+| `take_damage` damages the cursor's row on every report | rio dropped alacritty's cursor-line damage, so cursor-only and mode-only changes reached no client | none |
+| `styles_over_65536` is a `policy` verdict | ADR-0018 accepts the limit | the owner wants it filed as a rio bug |
+| Deferred minors go to #111, and fuzz differences to #110 | they can wait | delay only |
+
+### Counts
+
+- **Task 1:** 48 corpus cases, 8 that differ, all judged in `verdicts.toml`. `fuzz 1 500`: 350 of 500 streams identical.
+- **Task 2, Step 1 on alacritty:** Passed 69, Failed 4.
+  - `grapheme_cluster_only_after_mode_2027` and `decom_homes_the_cursor_on_set_and_reset` failed, as expected.
+  - `scroll_during_sync_update_holds_damage` failed, not predicted: alacritty buffered the update.
+  - `cursor_on_a_wide_spacer_reports_the_wide_cell` failed, not predicted: the old wrapper reported the spacer column.
+- **Task 2, final** (after the fix wave):
+  - `cargo test -p jetty-term`: Passed 82, Failed 0, Ignored 2.
+  - `cargo test -p vt-diff`: Passed 1, Failed 0.
+  - `cargo test -p jetty-pty -p jetty-server`: Passed 260, Failed 0, Ignored 1.
+  - `scripts/check.sh`: exit 0, cargo test Passed 1250, Failed 0, Ignored 8.
+- **Bench:** NOT MEASURED. The 1-minute load was 1.76 to 4.06 during the runs, and the bar is under 1.0.
+
+### Follow-ups
+
+#109 titles over 255 bytes; #110 triage of the fuzz differences; #111 deferred minors; #108 kitty keyboard flags at the port; Task 3 once a release contains #2153 and #2154.
