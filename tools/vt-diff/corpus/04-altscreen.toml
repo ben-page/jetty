@@ -1,0 +1,230 @@
+# Alternate screens: modes 47, 1047, 1048 and 1049, per-screen saved cursors and kitty flags (plan 04). Case format: see src/spec/. Every expected value is a ruling under
+# design §6.1, with its sources (one quote per entry) and principle.
+# xterm source quotes: ThomasDickey/xterm-snapshots fe8ad11 (master, read 2026-12-08). Ghostty main c459db3 and kitty master e970d21, read 2026-12-08.
+
+[[case]]
+name = "alt_1049_enters_a_cleared_screen"
+covers = ["`DECSET 1049`", "Alternate screen"]
+size = [10, 2]
+steps = [ { bytes = 'ab\e[?1049h' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), DECSET: \"Ps = 1 0 4 9 ⇒ Save cursor as in DECSC, xterm. After saving the cursor, switch to the Alternate Screen Buffer, clearing it first.\"; DECRST: \"Ps = 1 0 4 9 ⇒ Use Normal Screen Buffer and restore cursor as in DECRC, xterm.\"",
+  "xterm-snapshots fe8ad11 charproc.c, dpmodes() (line 7587), case srm_OPT_ALTBUF_CURSOR (line 7825): 'if (IsSM()) { CursorSave(xw); ToAlternate(xw, True); ClearScreen(xw); } else { FromAlternate(xw, False); CursorRestore(xw); }': the clear is on entry only",
+  "xterm-snapshots fe8ad11 charproc.c, SwitchBufs() (line 9657): 'screen->whichBuf = toBuf;' then 'SwitchBufPtrs(xw, toBuf);' swaps only the line pointers; it leaves screen->cur_row and screen->cur_col alone, so the cursor is one per terminal and carries across a switch",
+]
+[case.expect]
+screen = ["", ""]
+cursor = [0, 2]
+
+[[case]]
+name = "alt_1049_clears_on_every_entry"
+covers = ["`DECSET 1049`"]
+size = [10, 2]
+steps = [ { bytes = '\e[?1049hold\e[?1049l\e[?1049h' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), DECSET: \"Ps = 1 0 4 9 ⇒ Save cursor as in DECSC, xterm. After saving the cursor, switch to the Alternate Screen Buffer, clearing it first.\"; DECRST: \"Ps = 1 0 4 9 ⇒ Use Normal Screen Buffer and restore cursor as in DECRC, xterm.\"",
+  "xterm-snapshots fe8ad11 charproc.c, dpmodes() (line 7587), case srm_OPT_ALTBUF_CURSOR (line 7825): 'if (IsSM()) { CursorSave(xw); ToAlternate(xw, True); ClearScreen(xw); } else { FromAlternate(xw, False); CursorRestore(xw); }': the clear is on entry only",
+]
+[case.expect]
+screen = ["", ""]
+
+[[case]]
+name = "alt_1049_leaves_primary_text_and_scrollback"
+covers = ["`DECSET 1049`", "Alternate screen"]
+size = [5, 2]
+steps = [ { bytes = 'a\r\nb\r\nc\e[?1049h1\r\n2\r\n3\e[?1049l' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), DECSET: \"Ps = 1 0 4 9 ⇒ Save cursor as in DECSC, xterm. After saving the cursor, switch to the Alternate Screen Buffer, clearing it first.\"; DECRST: \"Ps = 1 0 4 9 ⇒ Use Normal Screen Buffer and restore cursor as in DECRC, xterm.\"",
+  "xterm-snapshots fe8ad11 charproc.c, dpmodes() (line 7587), case srm_OPT_ALTBUF_CURSOR (line 7825): 'if (IsSM()) { CursorSave(xw); ToAlternate(xw, True); ClearScreen(xw); } else { FromAlternate(xw, False); CursorRestore(xw); }': the clear is on entry only",
+  "xterm-snapshots fe8ad11 util.c, xtermScroll() (line 945), line 954: 'scroll_all_lines = (screen->scrollWidget && !screen->whichBuf && screen->top_marg == 0)': lines that scroll off the top are saved only on the main buffer (whichBuf is 0), never on the alternate one",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Alternate screen: \"Separate grid, no scrollback, own saved cursor and kitty stack, cleared on entry\"",
+]
+[case.expect]
+screen = ["b", "c"]
+scrollback = ["a"]
+
+[[case]]
+name = "alt_1049_restores_the_cursor"
+covers = ["`DECSET 1049`"]
+size = [10, 3]
+steps = [ { bytes = 'ab\r\ncd\e[?1049hXY\e[?1049lZ' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), DECSET: \"Ps = 1 0 4 9 ⇒ Save cursor as in DECSC, xterm. After saving the cursor, switch to the Alternate Screen Buffer, clearing it first.\"; DECRST: \"Ps = 1 0 4 9 ⇒ Use Normal Screen Buffer and restore cursor as in DECRC, xterm.\"",
+  "xterm-snapshots fe8ad11 charproc.c, dpmodes() (line 7587), case srm_OPT_ALTBUF_CURSOR (line 7825): 'if (IsSM()) { CursorSave(xw); ToAlternate(xw, True); ClearScreen(xw); } else { FromAlternate(xw, False); CursorRestore(xw); }': the clear is on entry only",
+  "xterm-snapshots fe8ad11 cursor.c, CursorSave() (line 438): 'CursorSave2(xw, &screen->sc[screen->whichBuf]);' and CursorRestore() (line 536): 'CursorRestoreFlags(xw, &screen->sc[screen->whichBuf], DECSC_FLAGS);': one saved-cursor slot per buffer, the one DECSC and DECRC use, so 1049 and 1048 share it with DECSC",
+]
+[case.expect]
+screen = ["ab", "cdZ", ""]
+cursor = [1, 3]
+
+[[case]]
+name = "alt_1049_saves_into_the_decsc_slot"
+covers = ["`DECSET 1049`"]
+size = [10, 3]
+steps = [ { bytes = '\e7\e[2;5H\e[?1049h\e[?1049l\e[1;1H\e8X' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), DECSET: \"Ps = 1 0 4 9 ⇒ Save cursor as in DECSC, xterm. After saving the cursor, switch to the Alternate Screen Buffer, clearing it first.\"; DECRST: \"Ps = 1 0 4 9 ⇒ Use Normal Screen Buffer and restore cursor as in DECRC, xterm.\"",
+  "xterm-snapshots fe8ad11 charproc.c, dpmodes() (line 7587), case srm_OPT_ALTBUF_CURSOR (line 7825): 'if (IsSM()) { CursorSave(xw); ToAlternate(xw, True); ClearScreen(xw); } else { FromAlternate(xw, False); CursorRestore(xw); }': the clear is on entry only",
+  "xterm-snapshots fe8ad11 cursor.c, CursorSave() (line 438): 'CursorSave2(xw, &screen->sc[screen->whichBuf]);' and CursorRestore() (line 536): 'CursorRestoreFlags(xw, &screen->sc[screen->whichBuf], DECSC_FLAGS);': one saved-cursor slot per buffer, the one DECSC and DECRC use, so 1049 and 1048 share it with DECSC",
+]
+[case.expect]
+screen = ["", "    X", ""]
+cursor = [1, 5]
+
+[[case]]
+name = "decsc_on_the_alternate_screen_has_its_own_slot"
+covers = ["Alternate screen"]
+size = [10, 3]
+steps = [ { bytes = '\e[2;2H\e7\e[?47h\e[3;3H\e7\e[?47l\e8X' } ]
+principle = 1
+sources = [
+  "xterm-snapshots fe8ad11 cursor.c, CursorSave() (line 438): 'CursorSave2(xw, &screen->sc[screen->whichBuf]);' and CursorRestore() (line 536): 'CursorRestoreFlags(xw, &screen->sc[screen->whichBuf], DECSC_FLAGS);': one saved-cursor slot per buffer, the one DECSC and DECRC use, so 1049 and 1048 share it with DECSC",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), DECSET/DECRST: \"Ps = 4 7 ⇒ Use Alternate Screen Buffer, xterm.\" and \"Ps = 4 7 ⇒ Use Normal Screen Buffer, xterm.\" (neither says to clear)",
+  "xterm-snapshots fe8ad11 charproc.c, dpmodes() (line 7587), case srm_ALTBUF (line 7852): 'if (IsSM()) { ToAlternate(xw, False); } else { FromAlternate(xw, False); }': mode 47 switches buffers and clears neither",
+]
+[case.expect]
+screen = ["", " X", ""]
+cursor = [1, 2]
+
+[[case]]
+name = "alt_47_switches_without_clearing"
+covers = ["`DECSET 47`", "Alternate screen"]
+size = [10, 2]
+steps = [ { bytes = '\e[?47hold\e[?47lab\e[?47h' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), DECSET/DECRST: \"Ps = 4 7 ⇒ Use Alternate Screen Buffer, xterm.\" and \"Ps = 4 7 ⇒ Use Normal Screen Buffer, xterm.\" (neither says to clear)",
+  "xterm-snapshots fe8ad11 charproc.c, dpmodes() (line 7587), case srm_ALTBUF (line 7852): 'if (IsSM()) { ToAlternate(xw, False); } else { FromAlternate(xw, False); }': mode 47 switches buffers and clears neither",
+  "xterm-snapshots fe8ad11 charproc.c, SwitchBufs() (line 9657): 'screen->whichBuf = toBuf;' then 'SwitchBufPtrs(xw, toBuf);' swaps only the line pointers; it leaves screen->cur_row and screen->cur_col alone, so the cursor is one per terminal and carries across a switch",
+]
+[case.expect]
+screen = ["old", ""]
+cursor = [0, 5]
+
+[[case]]
+name = "alt_1047_does_not_clear_on_entry"
+covers = ["`DECSET 1047` · `1048`"]
+size = [10, 2]
+steps = [ { bytes = '\e[?47hX\e[?47l\e[?1047h' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), DECSET/DECRST: \"Ps = 1 0 4 7 ⇒ Use Alternate Screen Buffer, xterm.\" and \"Ps = 1 0 4 7 ⇒ Use Normal Screen Buffer, xterm. Clear the screen first if in the Alternate Screen Buffer.\"",
+  "xterm-snapshots fe8ad11 charproc.c, dpmodes() (line 7587), case srm_OPT_ALTBUF (line 7839): 'if (IsSM()) { ToAlternate(xw, False); } else { if (screen->whichBuf) ClearScreen(xw); FromAlternate(xw, False); }': no clear on entry, a clear on exit from the alternate buffer",
+]
+[case.expect]
+screen = ["X", ""]
+cursor = [0, 1]
+
+[[case]]
+name = "alt_1047_clears_on_exit"
+covers = ["`DECSET 1047` · `1048`"]
+size = [10, 2]
+steps = [ { bytes = '\e[?1047hX\e[?1047l\e[?47h' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), DECSET/DECRST: \"Ps = 1 0 4 7 ⇒ Use Alternate Screen Buffer, xterm.\" and \"Ps = 1 0 4 7 ⇒ Use Normal Screen Buffer, xterm. Clear the screen first if in the Alternate Screen Buffer.\"",
+  "xterm-snapshots fe8ad11 charproc.c, dpmodes() (line 7587), case srm_OPT_ALTBUF (line 7839): 'if (IsSM()) { ToAlternate(xw, False); } else { if (screen->whichBuf) ClearScreen(xw); FromAlternate(xw, False); }': no clear on entry, a clear on exit from the alternate buffer",
+]
+[case.expect]
+screen = ["", ""]
+cursor = [0, 1]
+
+[[case]]
+name = "mode_1048_saves_and_restores_the_cursor"
+covers = ["`DECSET 1047` · `1048`"]
+size = [10, 3]
+steps = [ { bytes = '\e[2;3H\e[?1048h\e[3;5H\e[?1048lX' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), DECSET/DECRST: \"Ps = 1 0 4 8 ⇒ Save cursor as in DECSC, xterm.\" and \"Ps = 1 0 4 8 ⇒ Restore cursor as in DECRC, xterm.\"",
+  "xterm-snapshots fe8ad11 charproc.c, dpmodes() (line 7587), case srm_SAVE_CURSOR (line 8008): 'if (IsSM()) CursorSave(xw); else CursorRestore(xw);'",
+  "xterm-snapshots fe8ad11 cursor.c, CursorSave() (line 438): 'CursorSave2(xw, &screen->sc[screen->whichBuf]);' and CursorRestore() (line 536): 'CursorRestoreFlags(xw, &screen->sc[screen->whichBuf], DECSC_FLAGS);': one saved-cursor slot per buffer, the one DECSC and DECRC use, so 1049 and 1048 share it with DECSC",
+]
+[case.expect]
+screen = ["", "  X", ""]
+cursor = [1, 3]
+
+[[case]]
+name = "alt_flags_follow_the_active_screen"
+covers = ["`DECSET 47`", "`DECSET 1049`"]
+size = [10, 2]
+steps = [ { bytes = '\e[?1049h\e[?47l' } ]
+principle = 1
+sources = [
+  "xterm-snapshots fe8ad11 misc.c, do_dec_rqm() (line 5508), case srm_OPT_ALTBUF_CURSOR and srm_OPT_ALTBUF (line 5651): 'result = MdBool(screen->whichBuf);', and case srm_ALTBUF (line 5658) the same: modes 47, 1047 and 1049 all report whether the alternate buffer is active",
+  "xterm-snapshots fe8ad11 charproc.c, dpmodes() (line 7587), case srm_ALTBUF (line 7852): 'if (IsSM()) { ToAlternate(xw, False); } else { FromAlternate(xw, False); }': mode 47 switches buffers and clears neither",
+]
+[case.expect]
+modes = { reset = ["?47", "?1047", "?1049"] }
+
+[[case]]
+name = "alt_47_sets_every_alternate_flag"
+covers = ["`DECSET 47`"]
+size = [10, 2]
+steps = [ { bytes = '\e[?47h' } ]
+principle = 1
+sources = [
+  "xterm-snapshots fe8ad11 misc.c, do_dec_rqm() (line 5508), case srm_OPT_ALTBUF_CURSOR and srm_OPT_ALTBUF (line 5651): 'result = MdBool(screen->whichBuf);', and case srm_ALTBUF (line 5658) the same: modes 47, 1047 and 1049 all report whether the alternate buffer is active",
+]
+[case.expect]
+modes = { set = ["?47", "?1047", "?1049"] }
+
+[[case]]
+name = "alt_screen_has_no_scrollback"
+covers = ["Alternate screen"]
+size = [5, 2]
+steps = [ { bytes = '\e[?1049h1\r\n2\r\n3' } ]
+principle = 1
+sources = [
+  "xterm-snapshots fe8ad11 util.c, xtermScroll() (line 945), line 954: 'scroll_all_lines = (screen->scrollWidget && !screen->whichBuf && screen->top_marg == 0)': lines that scroll off the top are saved only on the main buffer (whichBuf is 0), never on the alternate one",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Alternate screen: \"Separate grid, no scrollback, own saved cursor and kitty stack, cleared on entry\"",
+]
+[case.expect]
+screen = ["2", "3"]
+scrollback = []
+
+[[case]]
+name = "alt_screen_keeps_its_own_kitty_flags"
+covers = ["Alternate screen"]
+size = [10, 2]
+config = { kitty_keyboard = true }
+steps = [ { bytes = '\e[>1u\e[?1049h' } ]
+principle = 4
+sources = [
+  "kitty keyboard protocol (https://sw.kovidgoyal.net/kitty/keyboard-protocol/): \"Terminals must maintain separate stacks for the main and alternate screens.\"",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Alternate screen: \"Separate grid, no scrollback, own saved cursor and kitty stack, cleared on entry\"",
+]
+[case.expect]
+kitty_flags = 0
+
+[[case]]
+name = "alt_exit_returns_the_main_kitty_flags"
+covers = ["Alternate screen"]
+size = [10, 2]
+config = { kitty_keyboard = true }
+steps = [ { bytes = '\e[>1u\e[?1049h\e[>5u\e[?1049l' } ]
+principle = 4
+sources = [
+  "kitty keyboard protocol (https://sw.kovidgoyal.net/kitty/keyboard-protocol/): \"Terminals must maintain separate stacks for the main and alternate screens.\"",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Alternate screen: \"Separate grid, no scrollback, own saved cursor and kitty stack, cleared on entry\"",
+]
+[case.expect]
+kitty_flags = 1
+
+[[case]]
+name = "alt_entry_damages_every_row"
+covers = ["Alternate screen"]
+size = [10, 3]
+steps = [ { bytes = 'ab' }, { take_damage = true }, { bytes = '\e[?1049h' } ]
+principle = 4
+sources = [
+  "xterm-snapshots fe8ad11 charproc.c, SwitchBufs() (line 9657), last statement (line 9686): 'ScrnUpdate(xw, 0, 0, rows, MaxCols(screen), False);': a buffer switch repaints every row",
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"Damage: rows changed since the last take, plus \\\"cursor or modes changed\\\", so the host never adds the cursor row by hand (workaround 5).\"",
+]
+[case.expect]
+damage = { rows = [0, 1, 2], full = true, cursor_or_modes = true }

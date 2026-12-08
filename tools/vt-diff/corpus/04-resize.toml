@@ -1,0 +1,410 @@
+# Resize: rows, columns by reflow, side effects and the minimum size (plan 04). Case format: see src/spec/. Every expected value is a ruling under
+# design §6.1, with its sources (one quote per entry) and principle.
+# xterm source quotes: ThomasDickey/xterm-snapshots fe8ad11 (master, read 2026-12-08). Ghostty main c459db3 and kitty master e970d21, read 2026-12-08.
+
+[[case]]
+name = "rows_shrink_pushes_lines_to_keep_the_cursor"
+covers = ["Resize: rows"]
+size = [5, 4]
+steps = [ { bytes = 'a\r\nb\r\nc\r\nd' }, { resize = [5, 2] } ]
+principle = 1
+sources = [
+  "xterm manual (xterm.man), resizeGravity: \"SouthWest The bottom line of text on the screen should not move (the default). If the window is made taller, additional saved lines will be scrolled down onto the screen; if the window is made shorter, lines will be scrolled off the top of the screen, and the top saved lines will be dropped.\"",
+  "xterm-snapshots fe8ad11 screen.c, ScreenResize() (line 2219), lines 2345-2352: 'int amount = ((MaxRows(screen) - (int) move_up - 1) - screen->cur_row); if (amount < 0) { saveEditBufLines(screen, (unsigned) -amount); move_down_by = amount; } else { move_down_by = 0; }': only enough top rows go into the saved lines to keep the cursor on the screen; when the cursor is already high enough nothing is saved, and the reallocation to fewer rows drops the rows below (the manual's \"scrolled off the top\" differs when the cursor is above the bottom row; the code decides)",
+]
+[case.expect]
+screen = ["c", "d"]
+scrollback = ["a", "b"]
+cursor = [1, 1]
+
+[[case]]
+name = "rows_shrink_drops_rows_below_the_cursor"
+covers = ["Resize: rows"]
+size = [5, 4]
+steps = [ { bytes = 'a\r\nb\r\nc\r\nd\e[2;1H' }, { resize = [5, 2] } ]
+principle = 1
+sources = [
+  "xterm-snapshots fe8ad11 screen.c, ScreenResize() (line 2219), lines 2345-2352: 'int amount = ((MaxRows(screen) - (int) move_up - 1) - screen->cur_row); if (amount < 0) { saveEditBufLines(screen, (unsigned) -amount); move_down_by = amount; } else { move_down_by = 0; }': only enough top rows go into the saved lines to keep the cursor on the screen; when the cursor is already high enough nothing is saved, and the reallocation to fewer rows drops the rows below (the manual's \"scrolled off the top\" differs when the cursor is above the bottom row; the code decides)",
+  "xterm manual (xterm.man), resizeGravity: \"SouthWest The bottom line of text on the screen should not move (the default). If the window is made taller, additional saved lines will be scrolled down onto the screen; if the window is made shorter, lines will be scrolled off the top of the screen, and the top saved lines will be dropped.\"",
+]
+[case.expect]
+screen = ["a", "b"]
+scrollback = []
+cursor = [1, 0]
+
+[[case]]
+name = "rows_grow_pulls_lines_back_from_scrollback"
+covers = ["Resize: rows"]
+size = [5, 2]
+steps = [ { bytes = 'a\r\nb\r\nc\r\nd' }, { resize = [5, 4] } ]
+principle = 1
+sources = [
+  "xterm manual (xterm.man), resizeGravity: \"SouthWest The bottom line of text on the screen should not move (the default). If the window is made taller, additional saved lines will be scrolled down onto the screen; if the window is made shorter, lines will be scrolled off the top of the screen, and the top saved lines will be dropped.\"",
+  "xterm-snapshots fe8ad11 screen.c, ScreenResize() (line 2219), lines 2370-2377: 'if ((int) move_down > screen->savedlines) { move_down = (unsigned) screen->savedlines; } move_down_by = (int) move_down;': a taller screen takes as many saved lines as exist, up to the growth; the rest of the new rows are blank, and the cursor row moves down by the lines taken (line 2453: 'set_cur_row(screen, screen->cur_row + move_down_by);')",
+]
+[case.expect]
+screen = ["a", "b", "c", "d"]
+scrollback = []
+cursor = [3, 1]
+
+[[case]]
+name = "rows_grow_past_scrollback_adds_blank_rows"
+covers = ["Resize: rows"]
+size = [5, 2]
+steps = [ { bytes = 'a\r\nb\r\nc' }, { resize = [5, 4] } ]
+principle = 1
+sources = [
+  "xterm-snapshots fe8ad11 screen.c, ScreenResize() (line 2219), lines 2370-2377: 'if ((int) move_down > screen->savedlines) { move_down = (unsigned) screen->savedlines; } move_down_by = (int) move_down;': a taller screen takes as many saved lines as exist, up to the growth; the rest of the new rows are blank, and the cursor row moves down by the lines taken (line 2453: 'set_cur_row(screen, screen->cur_row + move_down_by);')",
+  "xterm manual (xterm.man), resizeGravity: \"SouthWest The bottom line of text on the screen should not move (the default). If the window is made taller, additional saved lines will be scrolled down onto the screen; if the window is made shorter, lines will be scrolled off the top of the screen, and the top saved lines will be dropped.\"",
+]
+[case.expect]
+screen = ["a", "b", "c", ""]
+scrollback = []
+cursor = [2, 1]
+
+[[case]]
+name = "rows_shrink_on_the_alternate_screen_drops_top_rows"
+covers = ["Resize: rows", "Alternate screen"]
+size = [5, 3]
+steps = [ { bytes = '\e[?1049h1\r\n2\r\n3' }, { resize = [5, 2] } ]
+principle = 1
+sources = [
+  "xterm-snapshots fe8ad11 util.c, xtermScroll() (line 954): 'scroll_all_lines = (screen->scrollWidget && !screen->whichBuf && ...)': the alternate buffer never saves lines. ScreenResize() (screen.c line 2345) saves rows into the saved lines even while the alternate buffer is active, a defect against that rule that Jetty does not copy (principle 3)",
+  "xterm-snapshots fe8ad11 util.c, xtermScroll() (line 945), line 954: 'scroll_all_lines = (screen->scrollWidget && !screen->whichBuf && screen->top_marg == 0)': lines that scroll off the top are saved only on the main buffer (whichBuf is 0), never on the alternate one",
+  "xterm-snapshots fe8ad11 screen.c, ScreenResize() (line 2219), lines 2345-2352: 'int amount = ((MaxRows(screen) - (int) move_up - 1) - screen->cur_row); if (amount < 0) { saveEditBufLines(screen, (unsigned) -amount); move_down_by = amount; } else { move_down_by = 0; }': only enough top rows go into the saved lines to keep the cursor on the screen; when the cursor is already high enough nothing is saved, and the reallocation to fewer rows drops the rows below (the manual's \"scrolled off the top\" differs when the cursor is above the bottom row; the code decides)",
+]
+[case.expect]
+screen = ["2", "3"]
+scrollback = []
+cursor = [1, 1]
+
+[[case]]
+name = "rows_grow_on_the_alternate_screen_pulls_primary_scrollback"
+covers = ["Resize: rows"]
+size = [5, 2]
+steps = [ { bytes = 'a\r\nb\r\nc\e[?1049h' }, { resize = [5, 3] }, { bytes = '\e[?1049l' } ]
+principle = 3
+sources = [
+  "xterm-snapshots fe8ad11 screen.c, ScreenResize() (line 2322): \"The non-visible buffer is simple, since we will not copy data to/from the saved-lines.\" (xterm only reallocates the inactive buffer; Jetty applies the same rules to both, principle 3: no lost text and no scrollback from the alternate screen, as xtermScroll() util.c line 954 never saves from it)",
+  "xterm-snapshots fe8ad11 screen.c, ScreenResize() (line 2219), lines 2370-2377: 'if ((int) move_down > screen->savedlines) { move_down = (unsigned) screen->savedlines; } move_down_by = (int) move_down;': a taller screen takes as many saved lines as exist, up to the growth; the rest of the new rows are blank, and the cursor row moves down by the lines taken (line 2453: 'set_cur_row(screen, screen->cur_row + move_down_by);')",
+  "xterm manual (xterm.man), resizeGravity: \"SouthWest The bottom line of text on the screen should not move (the default). If the window is made taller, additional saved lines will be scrolled down onto the screen; if the window is made shorter, lines will be scrolled off the top of the screen, and the top saved lines will be dropped.\"",
+]
+[case.expect]
+screen = ["a", "b", "c"]
+scrollback = []
+
+[[case]]
+name = "cols_shrink_rewraps_a_long_line"
+covers = ["Resize: columns"]
+size = [10, 3]
+steps = [ { bytes = 'abcdefgh' }, { resize = [5, 3] } ]
+principle = 3
+sources = [
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 6.1 Ruling principles, principle 3: \"Where xterm has a limitation or a defect, Jetty may fix it (it does not reflow; it limits titles).\"",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Resize: columns: \"Reflow the primary screen by soft wraps; alternate screen truncates\" - \"The cursor reflows with its text; the saved cursor is only clamped.\"",
+  "Ghostty src/terminal/PageList.zig, resizeCols() (https://github.com/ghostty-org/ghostty, main c459db3 read 2026-12-08), line 1415: \"Resize the pagelist with reflow by adding or removing columns.\"",
+  "kitty kitty/screen.c, screen_resize() (https://github.com/kovidgoyal/kitty, master e970d21 read 2026-12-08): 'if (!rewrap(self, lines, columns, &num_content_lines_before, &num_content_lines_after, &cursor, &main_saved_cursor, &alt_saved_cursor, is_main)) return false;': the screen is rewrapped by soft wraps and the cursor is tracked through it",
+]
+[case.expect]
+screen = ["abcde", "fgh", ""]
+wrapped = [0]
+cursor = [1, 3]
+
+[[case]]
+name = "cols_grow_joins_soft_wrapped_rows"
+covers = ["Resize: columns"]
+size = [5, 3]
+steps = [ { bytes = 'abcdefgh' }, { resize = [10, 3] } ]
+principle = 3
+sources = [
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 6.1 Ruling principles, principle 3: \"Where xterm has a limitation or a defect, Jetty may fix it (it does not reflow; it limits titles).\"",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Resize: columns: \"Reflow the primary screen by soft wraps; alternate screen truncates\" - \"The cursor reflows with its text; the saved cursor is only clamped.\"",
+  "Ghostty src/terminal/PageList.zig, resizeCols() (https://github.com/ghostty-org/ghostty, main c459db3 read 2026-12-08), line 1415: \"Resize the pagelist with reflow by adding or removing columns.\"",
+  "kitty kitty/screen.c, screen_resize() (https://github.com/kovidgoyal/kitty, master e970d21 read 2026-12-08): 'if (!rewrap(self, lines, columns, &num_content_lines_before, &num_content_lines_after, &cursor, &main_saved_cursor, &alt_saved_cursor, is_main)) return false;': the screen is rewrapped by soft wraps and the cursor is tracked through it",
+]
+[case.expect]
+screen = ["abcdefgh", "", ""]
+wrapped = []
+cursor = [0, 8]
+
+[[case]]
+name = "cols_grow_keeps_hard_line_breaks"
+covers = ["Resize: columns"]
+size = [5, 3]
+steps = [ { bytes = 'abc\r\ndef' }, { resize = [10, 3] } ]
+principle = 3
+sources = [
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 6.1 Ruling principles, principle 3: \"Where xterm has a limitation or a defect, Jetty may fix it (it does not reflow; it limits titles).\"",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Resize: columns: \"Reflow the primary screen by soft wraps; alternate screen truncates\" - \"The cursor reflows with its text; the saved cursor is only clamped.\"",
+  "Ghostty src/terminal/PageList.zig, resizeCols() (https://github.com/ghostty-org/ghostty, main c459db3 read 2026-12-08), line 1415: \"Resize the pagelist with reflow by adding or removing columns.\"",
+]
+[case.expect]
+screen = ["abc", "def", ""]
+cursor = [1, 3]
+
+[[case]]
+name = "cols_shrink_moves_a_wide_char_whole"
+covers = ["Resize: columns"]
+size = [6, 3]
+steps = [ { bytes = 'ab中cd' }, { resize = [3, 3] } ]
+principle = 3
+sources = [
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 6.1 Ruling principles, principle 3: \"Where xterm has a limitation or a defect, Jetty may fix it (it does not reflow; it limits titles).\"",
+  "Ghostty PageList.zig, reflow cell copy (line 2347): \"If there's a wide character in the last column of the reflowed page then we need to insert a spacer head and wrap before handling it.\"",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Resize: columns: \"Reflow the primary screen by soft wraps; alternate screen truncates\" - \"The cursor reflows with its text; the saved cursor is only clamped.\"",
+]
+[case.expect]
+screen = ["ab", "中c", "d"]
+wrapped = [0, 1]
+cells = [
+  { row = 0, col = 2, kind = "spacer" },
+  { row = 1, col = 0, text = "中", kind = "wide" },
+]
+cursor = [2, 1]
+
+[[case]]
+name = "cols_shrink_pushes_overflow_into_scrollback"
+covers = ["Resize: columns"]
+size = [10, 2]
+steps = [ { bytes = '0123456789\r\nab' }, { resize = [5, 2] } ]
+principle = 3
+sources = [
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 6.1 Ruling principles, principle 3: \"Where xterm has a limitation or a defect, Jetty may fix it (it does not reflow; it limits titles).\"",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Resize: columns: \"Reflow the primary screen by soft wraps; alternate screen truncates\" - \"The cursor reflows with its text; the saved cursor is only clamped.\"",
+  "Ghostty src/terminal/PageList.zig, resizeCols() (https://github.com/ghostty-org/ghostty, main c459db3 read 2026-12-08), line 1415: \"Resize the pagelist with reflow by adding or removing columns.\"",
+]
+[case.expect]
+scrollback = ["01234"]
+screen = ["56789", "ab"]
+cursor = [1, 2]
+
+[[case]]
+name = "cols_grow_keeps_the_screen_top"
+covers = ["Resize: columns"]
+size = [5, 2]
+steps = [ { bytes = 'a\r\nbcdefgh' }, { resize = [10, 2] } ]
+principle = 4
+sources = [
+  "kitty kitty/screen.c, screen_resize() (https://github.com/kovidgoyal/kitty, master e970d21 read 2026-12-08): 'if (is_main && OPT(scrollback_fill_enlarged_window))' guards pulling history lines onto an enlarged screen, and kitty/options/definition.py declares 'scrollback_fill_enlarged_window' with default 'no': by default kitty does not pull scrollback down on a resize",
+  "Ghostty src/terminal/PageList.zig, resizeCols() (line 1424): \"The active area is always the last `rows` rows, so a reflow that changes the number of rows our text needs slides the active area over the content.\" with 'pull_scrollback: bool = true' (Resize options, line 1264): by default Ghostty pulls scrollback onto the screen (the two disagree, so the plan's rule stands: the screen top stays)",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Resize: columns: \"Reflow the primary screen by soft wraps; alternate screen truncates\" - \"The cursor reflows with its text; the saved cursor is only clamped.\"",
+]
+[case.expect]
+scrollback = ["a"]
+screen = ["bcdefgh", ""]
+cursor = [0, 7]
+
+[[case]]
+name = "cols_reflow_includes_scrollback"
+covers = ["Resize: columns"]
+size = [5, 2]
+steps = [ { bytes = 'abcdefgh\r\nx\r\ny' }, { resize = [10, 2] } ]
+principle = 3
+sources = [
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 6.1 Ruling principles, principle 3: \"Where xterm has a limitation or a defect, Jetty may fix it (it does not reflow; it limits titles).\"",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Resize: columns: \"Reflow the primary screen by soft wraps; alternate screen truncates\" - \"The cursor reflows with its text; the saved cursor is only clamped.\"",
+  "Ghostty src/terminal/PageList.zig, resizeCols() (https://github.com/ghostty-org/ghostty, main c459db3 read 2026-12-08), line 1415: \"Resize the pagelist with reflow by adding or removing columns.\"",
+  "kitty kitty/screen.c, screen_resize() (https://github.com/kovidgoyal/kitty, master e970d21 read 2026-12-08): 'if (!rewrap(self, lines, columns, &num_content_lines_before, &num_content_lines_after, &cursor, &main_saved_cursor, &alt_saved_cursor, is_main)) return false;': the screen is rewrapped by soft wraps and the cursor is tracked through it",
+]
+[case.expect]
+scrollback = ["abcdefgh"]
+screen = ["x", "y"]
+
+[[case]]
+name = "cols_reflow_keeps_combining_marks"
+covers = ["Resize: columns"]
+size = [4, 3]
+steps = [ { bytes = 'abce\xcc\x81f' }, { resize = [2, 3] } ]
+principle = 3
+sources = [
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 6.1 Ruling principles, principle 3: \"Where xterm has a limitation or a defect, Jetty may fix it (it does not reflow; it limits titles).\"",
+  "Ghostty PageList.zig, reflow cell copy (line 2340): 'case .codepoint, .codepoint_grapheme => switch (cell.wide) { .narrow => self.page_cell.* = cell.*,': a cell's combining marks (its grapheme data) travel with its base character",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Resize: columns: \"Reflow the primary screen by soft wraps; alternate screen truncates\" - \"The cursor reflows with its text; the saved cursor is only clamped.\"",
+]
+[case.expect]
+screen = ["ab", "cé", "f"]
+cells = [ { row = 1, col = 1, text = "é" } ]
+wrapped = [0, 1]
+cursor = [2, 1]
+
+[[case]]
+name = "cols_grow_moves_a_pending_wrap_after_its_char"
+covers = ["Resize: columns"]
+size = [5, 2]
+steps = [ { bytes = 'abcde' }, { resize = [10, 2] } ]
+principle = 3
+sources = [
+  "kitty kitty/screen.c, keep_pending_wrap() (line 2331): \"A cursor that was waiting to wrap and is still just past the end of a full row must stay there, so that the next char does not overwrite the last cell of the row\"",
+  "Ghostty src/terminal/Screen.zig, resize() (line 2238): \"If resize moved a cursor with pending wrap away from the right edge, advance to the next cell instead of wrapping on the next print.\"",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Resize: columns: \"Reflow the primary screen by soft wraps; alternate screen truncates\" - \"The cursor reflows with its text; the saved cursor is only clamped.\"",
+]
+[case.expect]
+screen = ["abcde", ""]
+cursor = [0, 5]
+pending_wrap = false
+
+[[case]]
+name = "cols_shrink_to_the_text_width_leaves_a_pending_wrap"
+covers = ["Resize: columns"]
+size = [10, 2]
+steps = [ { bytes = 'abcde' }, { resize = [5, 2] } ]
+principle = 3
+sources = [
+  "kitty kitty/screen.c, keep_pending_wrap() (line 2331): \"A cursor that was waiting to wrap and is still just past the end of a full row must stay there, so that the next char does not overwrite the last cell of the row\"",
+  "Ghostty src/terminal/Screen.zig, resize() (line 2238): \"If resize moved a cursor with pending wrap away from the right edge, advance to the next cell instead of wrapping on the next print.\"",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Resize: columns: \"Reflow the primary screen by soft wraps; alternate screen truncates\" - \"The cursor reflows with its text; the saved cursor is only clamped.\"",
+]
+[case.expect]
+cursor = [0, 4]
+pending_wrap = true
+
+[[case]]
+name = "cols_resize_of_the_alternate_screen_truncates"
+covers = ["Resize: columns", "Alternate screen"]
+size = [10, 2]
+steps = [ { bytes = '\e[?1049habcdefgh' }, { resize = [5, 2] }, { resize = [10, 2] } ]
+principle = 1
+sources = [
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 6.1 Ruling principles, principle 3: \"Where xterm has a limitation or a defect, Jetty may fix it (it does not reflow; it limits titles).\"",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Resize: columns: \"Reflow the primary screen by soft wraps; alternate screen truncates\" - \"The cursor reflows with its text; the saved cursor is only clamped.\"",
+]
+[case.expect]
+screen = ["abcde", ""]
+cursor = [0, 4]
+
+[[case]]
+name = "cols_and_rows_resize_together"
+covers = ["Resize: columns", "Resize: rows"]
+size = [10, 3]
+steps = [ { bytes = '0123456789\r\nk' }, { resize = [5, 2] } ]
+principle = 3
+sources = [
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 6.1 Ruling principles, principle 3: \"Where xterm has a limitation or a defect, Jetty may fix it (it does not reflow; it limits titles).\"",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Resize: columns: \"Reflow the primary screen by soft wraps; alternate screen truncates\" - \"The cursor reflows with its text; the saved cursor is only clamped.\"",
+  "xterm manual (xterm.man), resizeGravity: \"SouthWest The bottom line of text on the screen should not move (the default). If the window is made taller, additional saved lines will be scrolled down onto the screen; if the window is made shorter, lines will be scrolled off the top of the screen, and the top saved lines will be dropped.\"",
+  "xterm-snapshots fe8ad11 screen.c, ScreenResize() (line 2219), lines 2345-2352: 'int amount = ((MaxRows(screen) - (int) move_up - 1) - screen->cur_row); if (amount < 0) { saveEditBufLines(screen, (unsigned) -amount); move_down_by = amount; } else { move_down_by = 0; }': only enough top rows go into the saved lines to keep the cursor on the screen; when the cursor is already high enough nothing is saved, and the reallocation to fewer rows drops the rows below (the manual's \"scrolled off the top\" differs when the cursor is above the bottom row; the code decides)",
+]
+[case.expect]
+scrollback = ["01234"]
+screen = ["56789", "k"]
+cursor = [1, 1]
+
+[[case]]
+name = "resize_clamps_the_saved_cursor"
+covers = ["Resize: columns"]
+size = [10, 2]
+steps = [ { bytes = '\e[1;9H\e7\e[2;1H' }, { resize = [5, 2] }, { bytes = '\e8X' } ]
+principle = 1
+sources = [
+  "xterm-snapshots fe8ad11 cursor.c, CursorRestoreFlags() (line 486) ends 'CursorSet(screen, sc->row, sc->col, flags)' and CursorSet() (line 68) limits the column: 'set_cur_col(screen, (use_col <= max_col ? use_col : max_col));': a saved cursor beyond the new width is clamped when it is restored",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Resize: columns: \"Reflow the primary screen by soft wraps; alternate screen truncates\" - \"The cursor reflows with its text; the saved cursor is only clamped.\"",
+]
+[case.expect]
+screen = ["    X", ""]
+cursor = [0, 4]
+
+[[case]]
+name = "resize_resets_the_scroll_region"
+covers = ["Resize side effects"]
+size = [5, 4]
+steps = [ { bytes = 'a\e[2;3r' }, { resize = [5, 3] }, { bytes = '\e[3;1H\nb' } ]
+principle = 1
+sources = [
+  "xterm-snapshots fe8ad11 screen.c, ScreenResize() (line 2219), lines 2460-2461: '/* adjust scrolling region */ resetMargins(xw); UIntClr(*flags, ORIGIN);': a resize resets the scrolling region and clears origin mode",
+]
+[case.expect]
+screen = ["", "", "b"]
+scrollback = ["a"]
+
+[[case]]
+name = "resize_resets_origin_mode"
+covers = ["Resize side effects"]
+size = [10, 3]
+steps = [ { bytes = '\e[?6h' }, { resize = [12, 3] } ]
+principle = 1
+sources = [
+  "xterm-snapshots fe8ad11 screen.c, ScreenResize() (line 2219), lines 2460-2461: '/* adjust scrolling region */ resetMargins(xw); UIntClr(*flags, ORIGIN);': a resize resets the scrolling region and clears origin mode",
+]
+[case.expect]
+modes = { reset = ["?6"] }
+
+[[case]]
+name = "resize_extends_tab_stops"
+covers = ["Resize side effects"]
+size = [8, 1]
+steps = [ { resize = [20, 1] }, { bytes = '\t\tx' } ]
+principle = 1
+sources = [
+  "xterm-snapshots fe8ad11 tabs.c, TabReset() (line 71): 'for (i = 0; i < MAX_TABS; i += 8) TabSet(tabs, i);': the default stops are every 8 columns up to MAX_TABS, not up to the screen width, so a wider screen has them",
+]
+[case.expect]
+screen = ["                x"]
+cursor = [0, 17]
+
+[[case]]
+name = "resize_damages_every_row"
+covers = ["Resize side effects"]
+size = [10, 3]
+steps = [ { bytes = 'ab' }, { take_damage = true }, { resize = [12, 3] } ]
+principle = 4
+sources = [
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"Damage: rows changed since the last take\": a resize changes every row, so every row is reported and the full flag is set",
+]
+[case.expect]
+damage = { rows = [0, 1, 2], full = true, cursor_or_modes = false }
+
+[[case]]
+name = "resize_keeps_a_pending_synchronized_update"
+covers = ["Resize side effects"]
+size = [10, 3]
+steps = [ { bytes = '\e[?2026hx' }, { resize = [12, 3] } ]
+principle = 4
+sources = [
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"A resize keeps a pending synchronized update and its deadline.\"",
+]
+[case.expect]
+damage = { rows = [], full = false, cursor_or_modes = false }
+
+[[case]]
+name = "resize_to_the_same_size_changes_nothing"
+covers = ["Resize side effects"]
+size = [10, 3]
+steps = [ { bytes = 'ab' }, { take_damage = true }, { resize = [10, 3] } ]
+principle = 1
+sources = [
+  "xterm-snapshots fe8ad11 screen.c, ScreenResize() (line 2492): 'return;\t\t\t/* nothing has changed at all */' when the size is the same as before",
+]
+[case.expect]
+damage = { rows = [], full = false, cursor_or_modes = false }
+
+[[case]]
+name = "resize_to_one_by_one"
+covers = ["Minimum size"]
+size = [5, 2]
+steps = [ { bytes = 'ab\r\ncd' }, { resize = [1, 1] } ]
+principle = 4
+sources = [
+  "jetty-vt crates/jetty-vt/src/config.rs, Size: \"A terminal size in cells. Both dimensions are at least 1 by construction.\"; jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Minimum size: \"Engine accepts 1×1.\"",
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 6.1 Ruling principles, principle 3: \"Where xterm has a limitation or a defect, Jetty may fix it (it does not reflow; it limits titles).\"",
+]
+[case.expect]
+screen = ["d"]
+scrollback = ["a", "b", "c"]
+cursor = [0, 0]
+pending_wrap = true
+
+[[case]]
+name = "resize_back_from_one_by_one"
+covers = ["Minimum size", "Resize: columns"]
+size = [5, 2]
+steps = [ { bytes = 'ab\r\ncd' }, { resize = [1, 1] }, { resize = [5, 2] } ]
+principle = 4
+sources = [
+  "jetty-vt crates/jetty-vt/src/config.rs, Size: \"A terminal size in cells. Both dimensions are at least 1 by construction.\"; jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Minimum size: \"Engine accepts 1×1.\"",
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 6.1 Ruling principles, principle 3: \"Where xterm has a limitation or a defect, Jetty may fix it (it does not reflow; it limits titles).\"",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Resize: columns: \"Reflow the primary screen by soft wraps; alternate screen truncates\" - \"The cursor reflows with its text; the saved cursor is only clamped.\"",
+]
+[case.expect]
+screen = ["ab", "cd"]
+scrollback = []
+cursor = [1, 2]
