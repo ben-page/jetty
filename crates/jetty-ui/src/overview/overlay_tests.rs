@@ -172,6 +172,16 @@ fn focus_cycles_list_filter_preview() {
 }
 
 #[test]
+fn only_the_preview_with_the_keys_is_typed_into() {
+    let mut s = previewing_3();
+    assert_eq!(s.typing_target(), Some(t(3)));
+    s.focus = Focus::List;
+    assert_eq!(s.typing_target(), None);
+    s.focus = Focus::Filter;
+    assert_eq!(s.typing_target(), None);
+}
+
+#[test]
 fn escape_closes_only_from_list_or_filter() {
     let esc = key(Key::Escape, Modifiers::NONE);
     let mut s = open();

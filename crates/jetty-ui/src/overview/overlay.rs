@@ -308,6 +308,13 @@ impl OverviewState {
         );
     }
 
+    /// The terminal the keyboard types into: the previewed one while the
+    /// keys are in the preview, else none (the list and filter take them).
+    #[must_use]
+    pub(crate) fn typing_target(&self) -> Option<TerminalId> {
+        self.preview.filter(|_| self.focus == Focus::Preview)
+    }
+
     /// The previewed terminal's screen: `own`, the window's copy when the
     /// terminal is in its workspace, else the streamed one. A window copy of
     /// a terminal outside the workspace is never passed (it would be stale).

@@ -77,6 +77,7 @@ use jetty_render::pipeline::{RenderResources, RenderShared};
 
 use crate::activity::{ActivityPanel, PanelOpen};
 use crate::conn::{ConnState, Connection, SocketTransport, UiError};
+use crate::focus_report::{FocusState, focus_changes};
 use crate::input_router::{ClickCounter, KeyRouter, WheelAccum};
 use crate::menu_keys::MenuNav;
 use crate::palette::{Palette, PaletteSource};
@@ -495,6 +496,8 @@ pub struct ClientApp {
     inbox: Vec<ServerMsg>,
     events: Vec<Event>,
     keys: KeyRouter,
+    /// The focus last reported to the server.
+    focus: FocusState,
     selection: Option<Selection>,
     /// The terminal a selection drag is in.
     sel_drag: Option<TerminalId>,
@@ -625,6 +628,7 @@ impl ClientApp {
             inbox: Vec::new(),
             events: Vec::new(),
             keys: KeyRouter::default(),
+            focus: FocusState::default(),
             selection: None,
             sel_drag: None,
             clicks: ClickCounter::default(),
@@ -676,6 +680,31 @@ impl ClientApp {
     fn send(&self, msg: ClientMsg) {
         if let Link::Live(c) = &self.link {
             c.send(msg);
+        }
+    }
+
+    /// Tells the server which terminal gained or lost the keyboard's focus
+    /// this frame. A release owed to a terminal is dropped on any change: it
+    /// must not go to another terminal.
+    fn report_terminal_focus(&mut self) {
+        // While the Overview is open its preview has the keys, or nothing.
+        let target = self.overview.as_ref().map_or_else(
+            || self.key_target(),
+            crate::overview::overlay::OverviewState::typing_target,
+        );
+        let after = FocusState {
+            window: self.ctx.input(|i| i.focused),
+            target,
+        };
+        let mut changes = Vec::new();
+        focus_changes(self.focus, after, &mut changes);
+        self.focus = after;
+        if changes.is_empty() {
+            return;
+        }
+        self.keys.forget();
+        for (term, focused) in changes {
+            self.send(ClientMsg::FocusReport { term, focused });
         }
     }
 
@@ -864,6 +893,7 @@ impl eframe::App for ClientApp {
         self.chrome(ui);
         self.central(ui, frame);
         self.dialogs();
+        self.report_terminal_focus();
         self.draw_toast();
         // A token for a reveal clicked or keyed in this frame is asked for now.
         self.reveal_tokens(frame);
