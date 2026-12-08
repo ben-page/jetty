@@ -3,6 +3,7 @@
 mod charset;
 mod common;
 mod cursor;
+mod save;
 mod sgr;
 mod styles;
 mod tabs;

@@ -2,7 +2,7 @@
 
 use crate::ops::Ctx;
 use crate::parser::Sequence;
-use crate::state::{DecMode, Screen};
+use crate::state::{DecMode, SavedCursor, Screen};
 
 /// Moves the cursor to `row` and `col` (0-based) and clears the pending wrap.
 ///
@@ -50,11 +50,36 @@ fn move_down(screen: &mut Screen, n: u16) {
     screen.cursor.pending_wrap = false;
 }
 
-/// Saves the cursor (DECSC). Body: plan 02.
-pub(crate) fn save_cursor(_ctx: &mut Ctx<'_>) {}
+/// Saves the cursor (DECSC): position, pending wrap, pen and erase style, character sets and origin mode.
+pub(crate) fn save_cursor(ctx: &mut Ctx<'_>) {
+    let origin = origin(ctx);
+    let screen = ctx.screen();
+    screen.saved = Some(SavedCursor {
+        cursor: screen.cursor,
+        charsets: screen.charsets,
+        origin,
+    });
+}
 
-/// Restores the saved cursor (DECRC). Body: plan 02.
-pub(crate) fn restore_cursor(_ctx: &mut Ctx<'_>) {}
+/// Restores the saved cursor (DECRC).
+///
+/// Without a save the cursor homes, origin mode and the character sets reset, and the pen is cleared.
+pub(crate) fn restore_cursor(ctx: &mut Ctx<'_>) {
+    let saved = ctx.screen().saved.unwrap_or_default();
+    ctx.state.modes.set_dec(DecMode::Origin, saved.origin);
+    let screen = ctx.screen();
+    screen.charsets = saved.charsets;
+    // In origin mode the row counts from the top margin, which may now lie below the saved row.
+    let row = if saved.origin {
+        saved.cursor.row.saturating_sub(screen.margins.top)
+    } else {
+        saved.cursor.row
+    };
+    go_to(screen, saved.origin, row, saved.cursor.col);
+    screen.cursor.pending_wrap = saved.cursor.pending_wrap;
+    screen.cursor.pen = saved.cursor.pen;
+    screen.cursor.erase = saved.cursor.erase;
+}
 
 /// Moves the cursor up (CUU).
 pub(crate) fn up(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
@@ -132,11 +157,15 @@ pub(crate) fn position(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
     go_to(ctx.screen(), origin, row, col);
 }
 
-/// Saves the cursor (SCOSC, `CSI s`). Body: plan 02.
-pub(crate) fn save_cursor_sco(_ctx: &mut Ctx<'_>) {}
+/// Saves the cursor (SCOSC, `CSI s`): the same slot as DECSC.
+pub(crate) fn save_cursor_sco(ctx: &mut Ctx<'_>) {
+    save_cursor(ctx);
+}
 
-/// Restores the saved cursor (SCORC, `CSI u`). Body: plan 02.
-pub(crate) fn restore_cursor_sco(_ctx: &mut Ctx<'_>) {}
+/// Restores the saved cursor (SCORC, `CSI u`): the same slot as DECRC.
+pub(crate) fn restore_cursor_sco(ctx: &mut Ctx<'_>) {
+    restore_cursor(ctx);
+}
 
 /// Homes the cursor when origin mode (DECOM) is set or reset.
 pub(crate) fn origin_mode_changed(ctx: &mut Ctx<'_>, on: bool, _was: bool) {

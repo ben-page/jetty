@@ -34,8 +34,8 @@ impl Margins {
     }
 }
 
-/// What DECSC saves and DECRC restores.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What DECSC saves and DECRC restores. The default is what DECRC restores when nothing was saved.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SavedCursor {
     pub(crate) cursor: Cursor,
     pub(crate) charsets: Charsets,

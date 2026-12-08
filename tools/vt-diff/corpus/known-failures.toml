@@ -338,12 +338,7 @@ reason = "the title is never reported (set_title has no body), so the case sees 
 [[failure]]
 engine = "jetty-vt"
 case = "csi_s_with_a_parameter_does_not_save"
-reason = "CSI s saves nothing yet (stub); once implemented CSI 1 s will still save, because the CSI table passes no Sequence to save_cursor_sco and the parameter check cannot run; needs a routing fix in plan 01's dispatch/csi.rs (owner)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "csi_u_restores_the_decsc_slot"
-reason = "SCOSC and SCORC do nothing yet (screen row 0: expected \"\" got \"X\"); body: plan 02 (ops::cursor::restore_cursor_sco)"
+reason = "CSI 1 s saves: the CSI table passes no Sequence to save_cursor_sco, so the parameter check cannot run; needs a routing fix in plan 01's dispatch/csi.rs (owner)"
 
 [[failure]]
 engine = "jetty-vt"
@@ -364,36 +359,6 @@ reason = "DCH does nothing yet (screen row 0: expected \"a bcd\" got \"a中bcd\"
 engine = "jetty-vt"
 case = "decaln_fills_resets_margins_and_homes"
 reason = "DECALN does nothing yet (screen row 0: expected \"EEE\" got \"X\"); body: plan 02 (ops::edit::alignment_test)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "decrc_without_save_homes_and_resets"
-reason = "DECSC and DECRC do nothing yet (screen row 0: expected \"qX\" got \"abqX\"); body: plan 02 (ops::cursor::restore_cursor)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "decsc_decrc_restore_position_and_sgr"
-reason = "DECSC and DECRC do nothing yet (screen row 0: expected \"\" got \"XY\"); body: plan 02 (ops::cursor::restore_cursor)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "decsc_saves_charsets"
-reason = "DECSC and DECRC do nothing yet (screen row 0: expected \"─\" got \"qq\"); body: plan 02 (ops::cursor::restore_cursor)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "decsc_saves_gl"
-reason = "DECSC and DECRC do nothing yet (screen row 0: expected \"─\" got \"qq\"); body: plan 02 (ops::cursor::restore_cursor)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "decsc_saves_origin_mode"
-reason = "DECSC and DECRC do nothing yet (screen row 0: expected \"\" got \"X\"); body: plan 02 (ops::cursor::restore_cursor)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "decsc_saves_pending_wrap"
-reason = "DECSC and DECRC do nothing yet (screen row 0: expected \"Ybcde\" got \"abcde\"); body: plan 02 (ops::cursor::restore_cursor)"
 
 [[failure]]
 engine = "jetty-vt"
@@ -579,11 +544,6 @@ reason = "RI does nothing yet (screen row 1: expected \"X\" got \"b\"); body: pl
 engine = "jetty-vt"
 case = "ri_scrolls_down_at_the_top_margin"
 reason = "RI does nothing yet (screen row 0: expected \"c\" got \"a\"); body: plan 02 (ops::scroll::reverse_index)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "scosc_scorc_save_and_restore"
-reason = "SCOSC and SCORC do nothing yet (screen row 0: expected \"\" got \"XY\"); body: plan 02 (ops::cursor::restore_cursor_sco)"
 
 [[failure]]
 engine = "jetty-vt"

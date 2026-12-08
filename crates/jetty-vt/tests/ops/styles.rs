@@ -48,3 +48,14 @@ fn scrollback_styles_survive_a_collection() {
     let id = id.unwrap_or(StyleId::DEFAULT);
     assert_eq!(terminal.styles().get(id).fg, Color::Rgb(1, 2, 3));
 }
+
+#[test]
+fn a_saved_pen_survives_a_collection() {
+    let mut terminal = run(10, 1, b"\x1b[38;2;1;2;3m\x1b7\x1b[m");
+    for n in 0..70_000_u32 {
+        feed(&mut terminal, b"\r");
+        feed(&mut terminal, &paint(n + 1000));
+    }
+    feed(&mut terminal, b"\x1b8\rX");
+    assert_eq!(style(&terminal, 0, 0).fg, Color::Rgb(1, 2, 3));
+}
