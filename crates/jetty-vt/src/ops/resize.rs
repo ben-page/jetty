@@ -75,6 +75,19 @@ mod tests {
     }
 
     #[test]
+    fn resize_to_the_same_size_keeps_margins_and_origin_mode() {
+        let mut state = state();
+        let margins = &mut state.screens.get_mut(ScreenKind::Primary).margins;
+        margins.top = 1;
+        margins.bottom = 2;
+        state.modes.set_dec(DecMode::Origin, true);
+        resize(&mut state, Size::new(10, 4));
+        let margins = state.screens.get(ScreenKind::Primary).margins;
+        assert_eq!((margins.top, margins.bottom), (1, 2));
+        assert!(state.modes.dec(DecMode::Origin));
+    }
+
+    #[test]
     fn resize_extends_tab_stops() {
         let mut state = state();
         resize(&mut state, Size::new(20, 4));
