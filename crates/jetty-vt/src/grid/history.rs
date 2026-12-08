@@ -9,7 +9,6 @@ use super::position::{LineOffset, content_len};
 use lines::LineIndex;
 
 /// Where a text offset is, relative to the held rows.
-#[cfg_attr(not(test), expect(dead_code, reason = "used by plan 04 task 2"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::grid) enum HistoryHit {
     /// The row at this index (0 is the oldest) holds the offset.
@@ -119,13 +118,11 @@ impl History {
         self.rows.clear();
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by plan 04 task 2"))]
     /// Where live row 0 starts.
     pub(in crate::grid) fn live_start(&self) -> LineOffset {
         self.lines.live()
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by plan 04 task 2"))]
     /// Where the row `index` places after the oldest starts.
     pub(in crate::grid) fn row_start(&self, index: usize) -> Option<LineOffset> {
         let span = self
@@ -140,7 +137,6 @@ impl History {
         })
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by plan 04 task 2"))]
     /// The held row holding `at`: the last row of its line that starts at or before it.
     pub(in crate::grid) fn find(&self, at: LineOffset) -> HistoryHit {
         if at >= self.lines.live() {
@@ -180,6 +176,14 @@ impl History {
         self.rows.extend(rows.into_iter().skip(dropped));
         self.lines
             .rebuild(starts.get(dropped..).unwrap_or_default(), live);
+    }
+}
+
+#[cfg(test)]
+impl History {
+    /// Moves the live start, to test offsets near `u32::MAX`.
+    pub(in crate::grid) fn set_live_for_test(&mut self, at: LineOffset) {
+        self.lines.skip(at);
     }
 }
 
