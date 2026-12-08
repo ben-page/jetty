@@ -14,8 +14,8 @@ use std::io;
 use std::time::{Duration, Instant};
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
-use jetty_protocol::{Pos, PosRange, RowBuilder, ServerMsg, TermUpdate, write_msg};
-use jetty_term::{Chunk, DamageKind, RawRows, TermState, encode_rows};
+use jetty_protocol::{Pos, PosRange, RowBuilder, SearchQuery, ServerMsg, TermUpdate, write_msg};
+use jetty_term::{Chunk, DamageKind, RawRows, Search, TermState, encode_rows};
 use jetty_vt::{Config, Discard, Size, Terminal};
 
 /// Payload size per parse case (about).
@@ -185,7 +185,7 @@ fn frame(c: &mut Criterion) {
     });
 }
 
-/// Selection text over a 10,000-line history at 200x50.
+/// Selection text and search over a 10,000-line history at 200x50.
 fn select(c: &mut Criterion) {
     let mut state = TermState::new(200, 50, SCROLLBACK);
     let mut events = Vec::new();
@@ -211,6 +211,24 @@ fn select(c: &mut Criterion) {
                 from = next;
             }
             out
+        });
+    });
+    // A pattern absent from every line, searched backward from the last viewport row in 512-row
+    // chunks as `router/queries.rs` does, so every line of the history is visited.
+    let query = SearchQuery::new(
+        "needle".to_owned(),
+        Pos::new(last.screen, last.line, u32::MAX),
+    );
+    let search = Search::new(&query).unwrap();
+    group.bench_function("search_10k_x_200", |b| {
+        b.iter(|| {
+            let mut from = black_box(query.from);
+            loop {
+                match state.search_chunk(&search, from, 512).unwrap() {
+                    Chunk::More(next) => from = next,
+                    Chunk::Done(found) => break found,
+                }
+            }
         });
     });
     group.finish();
