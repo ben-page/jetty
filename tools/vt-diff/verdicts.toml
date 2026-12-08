@@ -70,10 +70,12 @@ upstream = "https://github.com/raphamorim/rio/issues/2152"
 
 [[verdict]]
 case = "styles_over_65536"
-verdict = "rio-bug"
+verdict = "policy"
 evidence = [
-  "docs/superpowers/plans/2026-12-07-rio-vt-spike.md, Correctness: rio interns styles with a u16 id; past 65,536 live styles new cells fall back to the default style, so colors are lost (truecolor images, gradients, lolcat-style output)",
+  "docs/adr/0018-rio-vt-for-emulation.md, Consequences, known limits of rio-vt 0.5.32 that Jetty accepts: 'Styles are interned per grid with a u16 id. Past 65,536 live styles, new cells fall back to the default style, so long truecolor gradients can lose their colors.'",
+  "rio-vt 0.5.32 src/crosswords/style.rs: 'pub type StyleId = u16' (line 19), DEFAULT_STYLE_ID = 0 (line 22); StyleSet::intern (line 286) -> intern_slow returns DEFAULT_STYLE_ID once styles.len() >= u16::MAX (lines 312-317), after reclaim_styles has swept unreferenced ids",
   "alacritty_terminal keeps every color: the case's color differences are each an Rgb foreground in alacritty_terminal against the default foreground in rio-vt 0.5.32",
+  "Jetty keeps the text: crates/jetty-term/src/tests.rs styles_past_the_cap_keep_text feeds 70,000 cells with distinct truecolor foregrounds and asserts every character survives the snapshot",
 ]
 upstream = ""
 
