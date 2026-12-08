@@ -276,6 +276,8 @@ principle = 3
 sources = [
   "xterm ctlseqs, Wheel mice: \"However if Alternate Scroll mode is set, then cursor up/down controls are sent when the terminal is displaying the Alternate Screen Buffer.\"",
   "xterm ctlseqs, DECSET: \"Ps = 1 0 0 7 ⇒ Enable Alternate Scroll Mode, xterm. This corresponds to the alternateScroll resource.\"",
+  "xterm scrollbar.c, AlternateScroll(): \"reply.a_type = ((xw->keyboard.flags & MODE_DECCKM) ? ANSI_SS3 : ANSI_CSI);\" and \"reply.a_final = 'B';\" (down) or \"reply.a_final = 'A';\" (up): cursor keys are SS3 under DECCKM, CSI otherwise",
+  "Count ruling: xterm sends \"while (amount-- > 0) { unparseseq(xw, &reply); }\" with \"amount /= FontHeight(screen);\", i.e. one key per line of scroll, and its default wheel binding is \"<Btn4Down>:scroll-back(5,line,m)\" (charproc.c), so a real notch sends 5 keys. Jetty sends one key per wheel press: the host sends one press per line it wants scrolled, so the count belongs to the host, not the encoder (principle 3, deliberate departure from xterm's fixed 5)",
   "xterm.man, alternateScroll: \"The default is “false”.\" (Jetty sets alternate scroll by default, as both engines do today; plan 01 ruling 17, principle 3)",
   "xterm ctlseqs, Wheel mice: \"By default, the wheel mouse events (buttons 4 and 5) are translated to scroll-back and scroll-forw actions, respectively.\"",
 ]
@@ -293,6 +295,8 @@ principle = 1
 sources = [
   "xterm ctlseqs, Wheel mice: \"However if Alternate Scroll mode is set, then cursor up/down controls are sent when the terminal is displaying the Alternate Screen Buffer.\"",
   "xterm ctlseqs, DECSET: \"Ps = 1 0 0 7 ⇒ Enable Alternate Scroll Mode, xterm. This corresponds to the alternateScroll resource.\"",
+  "xterm scrollbar.c, AlternateScroll(): \"reply.a_type = ((xw->keyboard.flags & MODE_DECCKM) ? ANSI_SS3 : ANSI_CSI);\" and \"reply.a_final = 'B';\" (down) or \"reply.a_final = 'A';\" (up): cursor keys are SS3 under DECCKM, CSI otherwise",
+  "Count ruling: xterm sends \"while (amount-- > 0) { unparseseq(xw, &reply); }\" with \"amount /= FontHeight(screen);\", i.e. one key per line of scroll, and its default wheel binding is \"<Btn4Down>:scroll-back(5,line,m)\" (charproc.c), so a real notch sends 5 keys. Jetty sends one key per wheel press: the host sends one press per line it wants scrolled, so the count belongs to the host, not the encoder (principle 3, deliberate departure from xterm's fixed 5)",
 ]
 [case.expect]
 output = [ { input = '\eOA' } ]

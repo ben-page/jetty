@@ -1091,8 +1091,10 @@ code points (nothing if none remain); otherwise the text's UTF-8 unchanged (the 
   10. **Ctrl and Alt act on the base layout key** when the typed character is not ASCII (principle 3).
   11. **Alternate scroll** sends one legacy cursor key per wheel press on the alternate screen while 1007 is set and
       no tracking mode is on; **text without a key** is a kitty text event (`CSI 0 ; ; cps u`) only under flags 8 + 16,
-      otherwise its UTF-8. The one-key-per-press count is NOT MEASURED against xterm `button.c` and kitty until
-      Task 7's `alternate_scroll_*` cases exist; until then it is unsourced.
+      otherwise its UTF-8. The one-key-per-press count is RULED (principle 3): xterm
+      `scrollbar.c` `AlternateScroll()` sends one key per scrolled line and its default wheel binding scrolls 5 lines,
+      so a real notch sends 5; Jetty sends one key per press and the host sends one press per line. Recorded in the
+      `alternate_scroll_*` cases.
   12. **Task 2's internal signatures differ from the plan text**: `alternate_scroll(...)` returns `()` (nothing read
       the planned `bool`), and `button_code(...)` returns `u32`, not `Option<u32>`, because the tracking filter runs
       first, and takes the encoding as well, because a release is code 3 outside SGR. Both take `MouseEvent` by value

@@ -116,7 +116,8 @@ breaks become CR), in one pass: pasted text must not end the bracket or
 type controls, whether or not the program asked for brackets.
 
 **Alternate scroll** (1007) is the one mouse path that reads the active screen: with no tracking, the alternate screen
-shown and 1007 set, a wheel press sends cursor up or down (`SS3` under DECCKM).
+shown and 1007 set, a wheel press sends one cursor up or down (`SS3` under DECCKM). xterm sends five per notch (its default
+`scroll-back(5,line)` binding); here the host sends one press per line it wants scrolled.
 
 **Text without a key** (an IME commit) goes through `encode_text`: with kitty flags 8 and 16 set it is
 `CSI 0 ; ; code-points u`; otherwise the text as typed.
