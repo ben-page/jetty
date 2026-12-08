@@ -11,9 +11,22 @@
 
 #[macro_use]
 mod flags;
+mod config;
+mod event;
 mod grid;
+mod state;
+
+pub use config::{Config, Features, Identity, ReplyKind, ReplyKinds, Size};
+pub use event::{
+    Discard, Event, MarkProtocol, Notification, NotifySource, ProgressReport, ProgressState,
+    ShellMark, Sink,
+};
 
 pub use grid::{
     Attrs, Blink, Cell, CellKind, Color, DamageReport, MarkKinds, Row, Style, StyleId, Styles,
     Underline,
+};
+pub use state::{
+    AnsiMode, CursorShape, DecMode, Keypad, KittyFlags, Modes, ModifyOtherKeys, MouseEncoding,
+    MouseTracking,
 };
