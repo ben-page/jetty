@@ -160,14 +160,19 @@ pub(crate) fn position(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
     go_to(ctx.screen(), origin, row, col);
 }
 
-/// Saves the cursor (SCOSC, `CSI s`): the same slot as DECSC.
-pub(crate) fn save_cursor_sco(ctx: &mut Ctx<'_>) {
-    save_cursor(ctx);
+/// Saves the cursor (SCOSC, `CSI s`): the same slot as DECSC. Any parameter makes it do nothing, as in xterm
+/// (`CSI Pl;Pr s` is DECSLRM there, which the engine does not support).
+pub(crate) fn save_cursor_sco(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
+    if seq.params.is_empty() {
+        save_cursor(ctx);
+    }
 }
 
-/// Restores the saved cursor (SCORC, `CSI u`): the same slot as DECRC.
-pub(crate) fn restore_cursor_sco(ctx: &mut Ctx<'_>) {
-    restore_cursor(ctx);
+/// Restores the saved cursor (SCORC, `CSI u`): the same slot as DECRC. Any parameter makes it do nothing.
+pub(crate) fn restore_cursor_sco(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
+    if seq.params.is_empty() {
+        restore_cursor(ctx);
+    }
 }
 
 /// Homes the cursor when origin mode (DECOM) is set or reset.

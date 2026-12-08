@@ -65,6 +65,16 @@ fn sco_forms_share_the_slot() {
 }
 
 #[test]
+fn sco_forms_with_a_parameter_do_nothing() {
+    let terminal = run(10, 3, b"\x1b[2;3H\x1b[s\x1b[3;5H\x1b[1s\x1b[u");
+    assert_eq!(at(&terminal), (1, 2, false));
+    let terminal = run(10, 3, b"\x1b[2;3H\x1b[s\x1b[3;5H\x1b[1u");
+    assert_eq!(at(&terminal), (2, 4, false));
+    let terminal = run(10, 3, b"\x1b[2;3H\x1b[0s\x1b[3;5H\x1b[u");
+    assert_eq!(at(&terminal), (0, 0, false));
+}
+
+#[test]
 fn decsc_keeps_pending_wrap() {
     let terminal = run(5, 2, b"abcde\x1b7X");
     assert_eq!(text(&terminal, 1), "X");

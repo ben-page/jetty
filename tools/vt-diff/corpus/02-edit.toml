@@ -396,6 +396,19 @@ screen = ["Xb", "", ""]
 cursor = [0, 1]
 
 [[case]]
+name = "csi_u_with_a_parameter_does_not_restore"
+covers = ["`CSI u`"]
+size = [10, 3]
+steps = [ { bytes = '\e[2;3H\e7\e[3;5H\e[1uX' } ]
+principle = 1
+sources = [
+  "xterm charproc.c, case CASE_ANSI_RC (line 4963): 'case CASE_ANSI_RC: if (!only_default()) break; /* FALLTHRU */ case CASE_DECRC: ... CursorRestore(xw);'",
+]
+[case.expect]
+screen = ["", "", "    X"]
+cursor = [2, 5]
+
+[[case]]
 name = "csi_u_restores_the_decsc_slot"
 covers = ["`CSI u`", "`ESC 7`"]
 size = [10, 3]
