@@ -135,6 +135,9 @@ impl Grid {
             .min(cursor_row);
         self.rows = out.split_off(screen_top);
         self.rows.truncate(rows);
+        if let Some(last) = self.rows.last_mut() {
+            last.set_wraps(false);
+        }
         let width = usize::from(cols);
         self.rows.resize_with(rows, || match spare.pop() {
             Some(mut row) => {

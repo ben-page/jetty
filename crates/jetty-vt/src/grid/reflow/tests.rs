@@ -190,6 +190,22 @@ fn zero_width_marks_move_with_their_cells() {
 }
 
 #[test]
+fn a_blank_carrying_a_mark_is_not_trailing() {
+    let mut grid = grid(4, 2, 10, &["a \u{301}", "b"]);
+    reflow(&mut grid, 3, cursor(0, 0));
+    assert_eq!(grid.rows()[0].zero_width(1), "\u{301}");
+}
+
+#[test]
+fn the_last_kept_row_does_not_wrap() {
+    let mut grid = grid(10, 2, 10, &["abcdefghij"]);
+    reflow(&mut grid, 3, cursor(0, 0));
+    assert_eq!(screen_text(&grid), ["abc", "def"]);
+    assert!(!grid.rows()[1].wraps());
+    check_invariants(&grid);
+}
+
+#[test]
 fn shell_marks_move_with_their_first_cell() {
     let mut grid = grid(6, 3, 10, &["ab", "cdefgh"]);
     grid.rows[1].set_marks(MarkKinds::PROMPT | MarkKinds::COMMAND_END);
