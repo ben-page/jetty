@@ -139,15 +139,20 @@ fn action_ids_are_the_callers_and_generated_ids_never_collide() {
 
 #[test]
 fn invalid_menus_are_refused() {
-    for items in [
+    for (case, items) in [
         vec![action(0, "the root's id")],
         vec![action(MAX_ACTION_ID + 1, "a generated id")],
         vec![action(1, "a"), action(1, "b")],
         (0..=MAX_MENU_ITEMS).map(|_| MenuItem::Separator).collect(),
-    ] {
+        // A label too long for the GetLayout reply to fit in one message.
+        vec![action(1, &"x".repeat(crate::MAX_MESSAGE))],
+    ]
+    .into_iter()
+    .enumerate()
+    {
         assert!(
             matches!(Menu::build(&items), Err(DbusError::InvalidValue(_))),
-            "{items:?}"
+            "case {case}"
         );
     }
     let mut deep = vec![action(1, "leaf")];
@@ -362,4 +367,72 @@ fn wrong_arguments_and_unknown_methods_are_errors() {
         bar.answer(&call("Nope", "", vec![]), &mut Vec::new()),
         Reply::Error(name, _) if name == error_name::UNKNOWN_METHOD
     ));
+}
+
+#[test]
+fn group_properties_answer_each_distinct_known_id_once() {
+    let bar = bar(sample());
+    let mut ids = vec![Value::I32(3); crate::MAX_ARRAY];
+    ids.push(Value::I32(99));
+    let mut wanted = vec![Value::Str("label".into()); 1000];
+    wanted.push(Value::Str("nope".into()));
+    let reply = bar.answer(
+        &call(
+            "GetGroupProperties",
+            "aias",
+            vec![
+                Value::Array(Signature::fixed("i"), ids),
+                Value::Array(Signature::fixed("s"), wanted),
+            ],
+        ),
+        &mut Vec::new(),
+    );
+    let expected = bar.answer(
+        &call(
+            "GetGroupProperties",
+            "aias",
+            vec![
+                Value::Array(Signature::fixed("i"), vec![Value::I32(3)]),
+                names(&["label"]),
+            ],
+        ),
+        &mut Vec::new(),
+    );
+    let Reply::Ok(_, body) = &reply else {
+        panic!("{reply:?}")
+    };
+    let [Value::Array(_, entries)] = body.as_slice() else {
+        panic!()
+    };
+    assert_eq!(entries.len(), 1, "one entry per distinct known id");
+    assert_eq!(
+        reply, expected,
+        "duplicate and unknown names change nothing"
+    );
+}
+
+#[test]
+fn one_event_group_reports_a_bounded_number_of_clicks() {
+    let bar = bar(sample());
+    let events = (0..1000)
+        .map(|_| {
+            Value::Struct(vec![
+                Value::I32(3),
+                Value::Str("clicked".into()),
+                Value::Variant(Box::new(Value::I32(0))),
+                Value::U32(0),
+            ])
+        })
+        .collect();
+    let mut clicks = Vec::new();
+    let reply = bar.answer(
+        &call(
+            "EventGroup",
+            "a(isvu)",
+            vec![Value::Array(Signature::fixed("(isvu)"), events)],
+        ),
+        &mut clicks,
+    );
+    assert!(matches!(reply, Reply::Ok(..)), "{reply:?}");
+    assert_eq!(clicks, vec![3; MAX_CLICKS_PER_CALL]);
 }

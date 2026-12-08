@@ -688,6 +688,16 @@ fn invalid_models_are_refused() {
             icon_pixmaps: vec![(MAX_PIXMAP_SIZE + 1, vec![])],
             ..model()
         },
+        // One side above 128: its `ay` would hold more than MAX_ARRAY bytes, which no message may carry.
+        TrayModel {
+            icon_pixmaps: vec![(129, vec![0; 129 * 129 * 4])],
+            ..model()
+        },
+        // A tooltip too long for the GetAll reply to fit in one message.
+        TrayModel {
+            tooltip: "x".repeat(crate::MAX_MESSAGE),
+            ..model()
+        },
         // Each pixmap is valid; together they are too many bytes for one message.
         TrayModel {
             icon_pixmaps: vec![(128, vec![0; 128 * 128 * 4]), (128, vec![0; 128 * 128 * 4])],
@@ -705,6 +715,26 @@ fn invalid_models_are_refused() {
     assert_eq!(
         get(&host, "IconPixmap"),
         pixmaps(vec![pixmap(2, &(0..16).collect::<Vec<u8>>())])
+    );
+}
+
+#[test]
+fn the_largest_accepted_pixmap_is_served() {
+    let bus = FakeBus::new();
+    let (_watcher, _calls) = watcher(&bus);
+    let c = bus.connect();
+    let host = bus.connect();
+    let item = StatusNotifier::start(&c, model(), unbounded().0).unwrap();
+    let side = MAX_PIXMAP_SIZE;
+    let bytes: Vec<u8> = (0..side * side * 4).map(|i| (i % 251) as u8).collect();
+    item.set(TrayModel {
+        icon_pixmaps: vec![(side, bytes.clone())],
+        ..model()
+    })
+    .unwrap();
+    assert_eq!(
+        get(&host, "IconPixmap"),
+        pixmaps(vec![pixmap(i32::try_from(side).unwrap(), &bytes)])
     );
 }
 

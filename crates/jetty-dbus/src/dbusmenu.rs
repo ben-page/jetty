@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::introspect::{self, INTROSPECTABLE_INTERFACE, introspection};
 use crate::object::error_name;
+use crate::wire::fits_in_a_reply;
 use crate::{DbusError, Message, Properties, Reply, Signature, Value};
 
 /// The menu object's path.
@@ -27,6 +28,8 @@ const FIRST_GENERATED_ID: i32 = 1 << 30;
 const MAX_MENU_ITEMS: usize = 1024;
 /// The deepest one menu may nest (the root's items are level 1). Each level nests three D-Bus containers.
 const MAX_MENU_DEPTH: usize = 8;
+/// The most clicks one call reports (an `EventGroup` may list many).
+const MAX_CLICKS_PER_CALL: usize = 16;
 /// The dbusmenu protocol version this menu speaks.
 const DBUSMENU_VERSION: u32 = 3;
 
@@ -93,7 +96,8 @@ impl Menu {
     ///
     /// # Errors
     /// [`DbusError::InvalidValue`] for an action id of 0 (the root's) or above [`MAX_ACTION_ID`], two actions
-    /// with one id, more than 1024 items, or nesting deeper than 8 levels.
+    /// with one id, more than 1024 items, nesting deeper than 8 levels, or labels so long the menu's layout
+    /// (`GetLayout`, the largest reply) would not fit in one message.
     pub(crate) fn build(items: &[MenuItem]) -> Result<Self, DbusError> {
         let mut menu = Self {
             nodes: vec![Node {
@@ -106,7 +110,15 @@ impl Menu {
         let mut next_generated = FIRST_GENERATED_ID;
         let mut action_ids = HashSet::new();
         menu.add(items, 0, 1, &mut next_generated, &mut action_ids)?;
-        Ok(menu)
+        let layout = menu
+            .layout(0, -1, Wanted::ALL)
+            .map(|layout| vec![Value::U32(0), layout]);
+        match layout {
+            Some(body) if fits_in_a_reply(&body, &Signature::fixed("u(ia{sv}av)")) => Ok(menu),
+            _ => Err(DbusError::InvalidValue(
+                "a menu whose layout would not fit in one message",
+            )),
+        }
     }
 
     /// Adds `items` as the children of node `parent`, at nesting level `level`.
@@ -182,7 +194,7 @@ impl Menu {
     }
 
     /// The layout `(ia{sv}av)` of item `id` and its descendants down to `depth` levels (`-1`: all).
-    fn layout(&self, id: i32, depth: i32, names: &[String]) -> Option<Value> {
+    fn layout(&self, id: i32, depth: i32, wanted: Wanted) -> Option<Value> {
         let node = self.node(id)?;
         let children = if depth == 0 {
             Vec::new()
@@ -191,13 +203,13 @@ impl Menu {
             node.children
                 .iter()
                 .filter_map(|&at| self.nodes.get(at))
-                .filter_map(|child| self.layout(child.id, below, names))
+                .filter_map(|child| self.layout(child.id, below, wanted))
                 .map(|child| Value::Variant(Box::new(child)))
                 .collect()
         };
         Some(Value::Struct(vec![
             Value::I32(node.id),
-            properties(node, names),
+            properties(node, wanted),
             Value::Array(Signature::fixed("v"), children),
         ]))
     }
@@ -226,8 +238,56 @@ fn escape_label(label: &str) -> String {
     label.replace('_', "__")
 }
 
-/// Item `node`'s properties: all of them when `names` is empty, else only those named.
-fn properties(node: &Node, names: &[String]) -> Value {
+/// The item property names this menu serves.
+const ITEM_PROPERTIES: [&str; 4] = ["label", "enabled", "children-display", "type"];
+
+/// Which item properties a call asks for (bit `i`: `ITEM_PROPERTIES[i]`). It is made once per call from the
+/// call's `propertyNames`, so filtering costs one pass over the names however long the list and however many
+/// items it is applied to; duplicate and unknown names change nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Wanted(u8);
+
+impl Wanted {
+    /// Every property (an empty `propertyNames`).
+    const ALL: Self = Self(u8::MAX);
+
+    /// From a `propertyNames` argument (`as`); `None` when it is not one.
+    fn from_names(v: &Value) -> Option<Self> {
+        let Value::Array(_, names) = v else {
+            return None;
+        };
+        if names.is_empty() {
+            return Some(Self::ALL);
+        }
+        let mut bits = 0;
+        for name in names {
+            let Value::Str(name) = name else {
+                return None;
+            };
+            bits |= Self::bit(name);
+        }
+        Some(Self(bits))
+    }
+
+    /// Only the property `name`.
+    fn one(name: &str) -> Self {
+        Self(Self::bit(name))
+    }
+
+    fn bit(name: &str) -> u8 {
+        ITEM_PROPERTIES
+            .iter()
+            .position(|p| *p == name)
+            .map_or(0, |i| 1 << i)
+    }
+
+    fn has(self, name: &str) -> bool {
+        self.0 & Self::bit(name) != 0
+    }
+}
+
+/// Item `node`'s properties that `wanted` asks for.
+fn properties(node: &Node, wanted: Wanted) -> Value {
     let all: Vec<(&str, Value)> = match &node.kind {
         Kind::Root => vec![("children-display", Value::Str("submenu".into()))],
         Kind::Action { label, enabled, .. } => vec![
@@ -244,24 +304,10 @@ fn properties(node: &Node, names: &[String]) -> Value {
         Signature::fixed("s"),
         Signature::fixed("v"),
         all.into_iter()
-            .filter(|(name, _)| names.is_empty() || names.iter().any(|n| n == name))
+            .filter(|(name, _)| wanted.has(name))
             .map(|(name, v)| (Value::Str(name.to_owned()), Value::Variant(Box::new(v))))
             .collect(),
     )
-}
-
-/// The strings of an `as` argument.
-fn string_list(v: &Value) -> Option<Vec<String>> {
-    let Value::Array(_, items) = v else {
-        return None;
-    };
-    items
-        .iter()
-        .map(|v| match v {
-            Value::Str(s) => Some(s.clone()),
-            _ => None,
-        })
-        .collect()
 }
 
 /// The ids of an `ai` argument.
@@ -367,7 +413,7 @@ impl MenuBar {
             Some("GetProperty") => self.get_property(body),
             Some("Event") => match body {
                 [Value::I32(id), Value::Str(event), _, Value::U32(_)] => {
-                    if self.event(*id, event, clicks) {
+                    if self.event(*id, event, clicks, &mut 0) {
                         Reply::empty()
                     } else {
                         unknown_id(*id)
@@ -407,10 +453,10 @@ impl MenuBar {
         let [Value::I32(parent), Value::I32(depth), names] = body else {
             return invalid_args("iias");
         };
-        let Some(names) = string_list(names) else {
+        let Some(wanted) = Wanted::from_names(names) else {
             return invalid_args("iias");
         };
-        match self.menu.layout(*parent, *depth, &names) {
+        match self.menu.layout(*parent, *depth, wanted) {
             Some(layout) => Reply::Ok(
                 Signature::fixed("u(ia{sv}av)"),
                 vec![Value::U32(self.revision), layout],
@@ -423,18 +469,23 @@ impl MenuBar {
         let [ids, names] = body else {
             return invalid_args("aias");
         };
-        let (Some(ids), Some(names)) = (id_list(ids), string_list(names)) else {
+        let (Some(ids), Some(wanted)) = (id_list(ids), Wanted::from_names(names)) else {
             return invalid_args("aias");
         };
-        // An empty list asks for every item.
+        // An empty list asks for every item. Otherwise each known id is answered once, however often it is
+        // listed: at most one entry per menu item.
         let nodes: Vec<&Node> = if ids.is_empty() {
             self.menu.nodes.iter().collect()
         } else {
-            ids.iter().filter_map(|id| self.menu.node(*id)).collect()
+            let mut seen = HashSet::new();
+            ids.iter()
+                .filter_map(|id| self.menu.node(*id))
+                .filter(|node| seen.insert(node.id))
+                .collect()
         };
         let entries = nodes
             .into_iter()
-            .map(|node| Value::Struct(vec![Value::I32(node.id), properties(node, &names)]))
+            .map(|node| Value::Struct(vec![Value::I32(node.id), properties(node, wanted)]))
             .collect();
         Reply::Ok(
             Signature::fixed("a(ia{sv})"),
@@ -449,7 +500,7 @@ impl MenuBar {
         let Some(node) = self.menu.node(*id) else {
             return unknown_id(*id);
         };
-        match properties(node, std::slice::from_ref(name)) {
+        match properties(node, Wanted::one(name)) {
             Value::Dict(_, _, mut entries) if !entries.is_empty() => {
                 let (_, value) = entries.swap_remove(0);
                 Reply::Ok(Signature::fixed("v"), vec![value])
@@ -461,15 +512,20 @@ impl MenuBar {
         }
     }
 
-    /// One event; returns whether the item exists. A `clicked` on an enabled action is pushed to `clicks`.
-    fn event(&self, id: i32, event: &str, clicks: &mut Vec<u32>) -> bool {
+    /// One event; returns whether the item exists. A `clicked` on an enabled action is pushed to `clicks`,
+    /// unless `clicks` already holds [`MAX_CLICKS_PER_CALL`]; then it is counted in `ignored`.
+    fn event(&self, id: i32, event: &str, clicks: &mut Vec<u32>, ignored: &mut usize) -> bool {
         if self.menu.node(id).is_none() {
             return false;
         }
         if event == "clicked"
             && let Some(action) = self.menu.clicked(id)
         {
-            clicks.push(action);
+            if clicks.len() < MAX_CLICKS_PER_CALL {
+                clicks.push(action);
+            } else {
+                *ignored += 1;
+            }
         }
         true
     }
@@ -479,6 +535,7 @@ impl MenuBar {
             return invalid_args("a(isvu)");
         };
         let mut errors = Vec::new();
+        let mut ignored = 0;
         for event in events {
             let Value::Struct(fields) = event else {
                 return invalid_args("a(isvu)");
@@ -486,9 +543,15 @@ impl MenuBar {
             let [Value::I32(id), Value::Str(kind), _, Value::U32(_)] = fields.as_slice() else {
                 return invalid_args("a(isvu)");
             };
-            if !self.event(*id, kind, clicks) {
+            if !self.event(*id, kind, clicks, &mut ignored) {
                 errors.push(*id);
             }
+        }
+        if ignored > 0 {
+            tracing::warn!(
+                ignored,
+                "a menu EventGroup listed more clicks than one call reports; ignoring the rest"
+            );
         }
         Reply::Ok(Signature::fixed("ai"), vec![ids_value(errors)])
     }

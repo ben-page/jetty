@@ -38,10 +38,11 @@ const WATCHER_PATH: &str = "/StatusNotifierWatcher";
 const ICON_NAME: &str = "jetty-symbolic";
 /// How long a provided activation token waits for the event it belongs to.
 const TOKEN_KEEP: Duration = Duration::from_millis(100);
-/// The largest side of a pixmap, in pixels.
-pub(crate) const MAX_PIXMAP_SIZE: u32 = 256;
-/// The most pixmap bytes one model may carry (icons and badge together), so `GetAll` always fits in one message
-/// (and in a host's decode budget): the 22, 24 and 32 px icons and a 32 px badge take about 12 KiB.
+/// The largest side of a pixmap, in pixels: 128 × 128 × 4 bytes is [`MAX_ARRAY`](crate::MAX_ARRAY), the most one
+/// `ay` may hold.
+pub(crate) const MAX_PIXMAP_SIZE: u32 = 128;
+/// The most pixmap bytes one model may carry (icons and badge together), which keeps `GetAll` within a host's
+/// decode budget: the 22, 24 and 32 px icons and a 32 px badge take about 12 KiB.
 pub(crate) const MAX_PIXMAP_BYTES: usize = 96 * 1024;
 /// How long a call to the watcher may take.
 const REGISTER_TIMEOUT: Duration = Duration::from_secs(5);
@@ -174,9 +175,11 @@ impl StatusNotifier {
     /// and `LayoutUpdated` with a new revision when the menu changed; nothing for an unchanged model.
     ///
     /// # Errors
-    /// [`DbusError::InvalidValue`], with nothing changed, when a pixmap's side is 0 or above 256 or its bytes are
-    /// not side × side × 4, the pixmaps hold more than 96 KiB together, or the menu is invalid (an action id of 0 or above [`crate::MAX_ACTION_ID`], two
-    /// actions with one id, more than 1024 items, nesting deeper than 8); what [`Connection::emit`] returns.
+    /// [`DbusError::InvalidValue`], with nothing changed, when a pixmap's side is 0 or above 128 or its bytes are
+    /// not side × side × 4, the pixmaps hold more than 96 KiB together, the item's properties (`GetAll`) or the
+    /// menu's layout (`GetLayout`) would not fit in one message, or the menu is invalid (an action id of 0 or
+    /// above [`crate::MAX_ACTION_ID`], two actions with one id, more than 1024 items, nesting deeper than 8); what
+    /// [`Connection::emit`] returns.
     pub fn set(&self, model: TrayModel) -> Result<(), DbusError> {
         let Rendered {
             status,

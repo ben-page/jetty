@@ -12,6 +12,16 @@ use crate::message::{MAX_ARRAY, MAX_MESSAGE, MAX_VALUES};
 use crate::value::{MAX_DEPTH, Type, is_object_path, parse_types};
 use crate::{DbusError, Signature, Value};
 
+/// Room left in [`MAX_MESSAGE`] for a reply's header (its fields take a few hundred bytes).
+const REPLY_HEADER_ROOM: usize = 4096;
+
+/// Whether a reply with body `values` of signature `sig` encodes and fits in one message, so state an object
+/// accepts can always be served.
+pub(crate) fn fits_in_a_reply(values: &[Value], sig: &Signature) -> bool {
+    let mut out = Vec::new();
+    encode_body(values, sig, &mut out).is_ok() && out.len() <= MAX_MESSAGE - REPLY_HEADER_ROOM
+}
+
 /// Appends `values`, marshalled little-endian against `sig`, to `out`. Alignment counts from `out`'s length on
 /// entry, which must be an 8-byte boundary of the message (true for a body).
 ///

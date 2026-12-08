@@ -137,8 +137,8 @@ impl Notifications {
     }
 
     /// Shows `n` as a new notification and returns its id. It carries the application name `Jetty`, the icon
-    /// `jetty`, the default action labelled `Show` (actions `["default", "Show"]`), and the hints `desktop-entry` (`jetty`) and `urgency`; the
-    /// server decides when it expires. Blocks up to 5 s.
+    /// `jetty`, the default action labelled `Show` (actions `["default", "Show"]`), and the hints `desktop-entry`
+    /// (`jetty`) and `urgency`; the server decides when it expires. Blocks up to 5 s.
     ///
     /// # Errors
     /// What [`Connection::call`] returns (`ServiceUnknown` when no server runs; [`DbusError::InvalidValue`] for

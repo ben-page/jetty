@@ -6,12 +6,17 @@ use std::sync::{Arc, Mutex};
 use crossbeam_channel::{Sender, TrySendError};
 
 use super::{
-    ICON_NAME, ITEM_INTERFACE, MAX_PIXMAP_BYTES, MAX_PIXMAP_SIZE, TrayEvent, TrayModel, lock,
+    ICON_NAME, ITEM_INTERFACE, ITEM_PATH, MAX_PIXMAP_BYTES, MAX_PIXMAP_SIZE, TrayEvent, TrayModel,
+    lock,
 };
 use crate::dbusmenu::{MENU_PATH, Menu, MenuBar};
 use crate::introspect::{self, INTROSPECTABLE_INTERFACE, introspection};
 use crate::token::{Clock, Pairing};
-use crate::{DbusError, Message, ObjectHandler, Properties, Reply, Signature, Value, error_name};
+use crate::wire::fits_in_a_reply;
+use crate::{
+    DbusError, Message, ObjectHandler, PROPERTIES_INTERFACE, Properties, Reply, Signature, Value,
+    error_name,
+};
 
 /// A model turned into property values, validated.
 pub(super) struct Rendered {
@@ -45,7 +50,7 @@ impl Rendered {
         } else {
             vec![pixmap(model.badge_size, &model.badge)?]
         };
-        Ok(Self {
+        let rendered = Self {
             status: if model.attention {
                 "NeedsAttention"
             } else {
@@ -61,16 +66,27 @@ impl Rendered {
             icon: pixmaps(icon),
             overlay: pixmaps(overlay),
             menu: Menu::build(&model.menu)?,
-        })
+        };
+        // What is accepted must be servable: the largest reply is GetAll's.
+        let mut get_all = Message::method_call(ITEM_PATH, "GetAll");
+        get_all.interface = Some(PROPERTIES_INTERFACE.to_owned());
+        get_all.signature = Signature::fixed("s");
+        get_all.body = vec![Value::Str(ITEM_INTERFACE.to_owned())];
+        match item_properties(&rendered).answer(&get_all) {
+            Some(Reply::Ok(sig, body)) if fits_in_a_reply(&body, &sig) => Ok(rendered),
+            _ => Err(DbusError::InvalidValue(
+                "the item's properties would not fit in one message",
+            )),
+        }
     }
 }
 
 /// One `(iiay)` pixmap: width, height, then the ARGB32 bytes as given (network byte order).
 fn pixmap(size: u32, bytes: &[u8]) -> Result<Value, DbusError> {
     if size == 0 || size > MAX_PIXMAP_SIZE {
-        return Err(DbusError::InvalidValue("a pixmap side of 0 or above 256"));
+        return Err(DbusError::InvalidValue("a pixmap side of 0 or above 128"));
     }
-    // At most 256 × 256 × 4: no overflow.
+    // At most 128 × 128 × 4: no overflow.
     if bytes.len() != (size * size * 4) as usize {
         return Err(DbusError::InvalidValue(
             "a pixmap whose bytes are not side × side × 4",
@@ -111,9 +127,11 @@ pub(super) fn item_properties(r: &Rendered) -> Properties {
 }
 
 impl Item {
-    /// Pairs the event with a provided token and sends it, never waiting: a full channel drops it.
-    fn report(&mut self, pending: Pending) {
+    /// Pairs the event with a provided token and sends it, never waiting: a full channel drops it. Returns how
+    /// many events were dropped that way, for the caller to report once per call.
+    fn report(&mut self, pending: Pending) -> usize {
         let now = (self.clock)();
+        let mut dropped = 0;
         for (pending, token) in self.pairing.action((), pending, now) {
             let event = match pending {
                 Pending::Activate => TrayEvent::Activated { token },
@@ -121,14 +139,20 @@ impl Item {
             };
             match self.events.try_send(event) {
                 Ok(()) => {}
-                Err(TrySendError::Full(_)) => {
-                    tracing::warn!("the tray event channel is full; dropping an event");
-                }
+                Err(TrySendError::Full(_)) => dropped += 1,
                 Err(TrySendError::Disconnected(_)) => {
-                    tracing::debug!("nobody receives tray events");
+                    tracing::trace!("nobody receives tray events");
                 }
             }
         }
+        dropped
+    }
+}
+
+/// One warning for the events a call dropped because the channel was full.
+fn warn_dropped(dropped: usize) {
+    if dropped > 0 {
+        tracing::warn!(dropped, "the tray event channel is full; dropping events");
     }
 }
 
@@ -156,7 +180,7 @@ impl ObjectHandler for ItemObject {
         match msg.member.as_deref() {
             // The click position is not used, so the arguments are not checked.
             Some("Activate") => {
-                item.report(Pending::Activate);
+                warn_dropped(item.report(Pending::Activate));
                 Reply::empty()
             }
             Some("SecondaryActivate" | "ContextMenu" | "Scroll") => Reply::empty(),
@@ -185,9 +209,11 @@ impl ObjectHandler for MenuObject {
         let mut item = lock(&self.0);
         let mut clicks = Vec::new();
         let reply = item.menu.answer(msg, &mut clicks);
-        for id in clicks {
-            item.report(Pending::Menu(id));
-        }
+        let dropped = clicks
+            .into_iter()
+            .map(|id| item.report(Pending::Menu(id)))
+            .sum();
+        warn_dropped(dropped);
         reply
     }
 }
