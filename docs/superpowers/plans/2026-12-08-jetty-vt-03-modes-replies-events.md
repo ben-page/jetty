@@ -998,3 +998,192 @@ Sources to fetch and quote (one per `sources` entry):
 - **02, 04:** the hand-off known failures in Task 8 Step 3 are theirs to clear when their bodies land.
 - **06:** `ops::osc::shell_mark` only emits; dispatch calls `ops::marks::record` first, so the mark is on its row
   before the host sees the event.
+
+## Rulings for review
+
+Decided overnight without the owner, for review in the morning. Each case below is in `tools/vt-diff/corpus/03-*.toml`
+with every source quoted in full; here: the expected value, the principle and the deciding quote (design §6.1).
+The corpus has 89 cases: replies 15, modes 19, keyboard 10, titles 11, osc 17, sync 6, reset 11.
+
+### Decisions
+
+1. **DECCOLM (`?3`) stores nothing while `c132` (mode 40) is off.** xterm's `srm_DECCOLM` toggles `IN132COLUMNS`
+   only inside `if (screen->c132)`, whose default is false (principle 2). The stored flag is cleared, so DECRQM `?3`
+   answers 2 (reset), and the inventory note "Keep that, as both do" is overridden. Cost if the owner prefers
+   VT510's clear, home and margin reset (as both engines do): `column_mode_changed` gains three lines and the two
+   `?3` cases flip.
+2. **DECRQM permanence follows xterm**: ANSI 1, 5, 7, 10, 11, 13-19 and DEC 8 answer 4 (`mdAlwaysReset` in
+   `do_ansi_rqm`/`do_dec_rqm`); modes Jetty does not implement and xterm does (KAM, CRM, SRM, DECANM, DECSCLM)
+   answer 0; no case covers those.
+3. **RIS clears the scrollback** (xterm `VTReset(xw, True, True)`), unlike ED 2.
+4. **Title stack**: depth 10 (`MAX_SAVED_TITLES`); a push saves both names whatever Ps is, a pop restores the names
+   Ps selects; the optional slot parameter makes the push or pop do nothing (xterm's slot form is a known difference
+   with no case); a pop emits an event per restored name, changed or not; RIS keeps titles and the stack.
+5. **Synchronized updates**: one timeout of 1 s (`SYNC_TIMEOUT`; no spec sets one), re-armed by each begin
+   (iTerm2's spec extends by the original duration instead); the hold ends on ESU, at the host's `flush_sync` or RIS,
+   never on resize; the 2026 flag survives `flush_sync`; `DCS = 1 s` and `= 2 s` set and reset the same flag.
+   DECSTR keeps a pending update. No synchronized-output spec mentions RIS (`ris_ends_a_synchronized_update` is
+   principle 4).
+6. **One blink state**: DECSCUSR writes `DecMode::CursorBlink`, as xterm's `cursor_blink_esc`; `CSI 0 SP q` is
+   `Unset`/steady rather than xterm's blinking block (principle 3: xterm-256color's terminfo sends `Se=\E[2 q`).
+7. **Kitty**: stack depth 8 saved entries beyond the current flags (`KITTY_STACK_DEPTH`); with the feature switch
+   off, set, push, pop and query do nothing and send nothing (the kitty spec's detection paragraph, query then DA1,
+   makes "no reply" valid); DECSTR keeps the flags; RIS empties both stacks. No source speaks to kitty flags and
+   RIS (xterm has none, the kitty spec is silent): `ris_empties_the_kitty_flag_stack` is principle 4 and names the
+   gap. The stack operations live in `ops::keyboard` over `KittyStack`'s `pub(crate)` fields; moving them onto
+   `KittyStack` as methods is a later cleanup.
+8. **modifyOtherKeys**: `CSI > m` (reset all) resets the level to `Off`; level 3 is ignored until v3.
+9. **OSC framing**: OSC 9 with leading digits then `;` or the end is a ConEmu command, never a notification (foot
+   would show `9;12` as a notification; principle 4); OSC 9;4 clamps the percent to 100 and reports it only for set,
+   error and paused; OSC 777 verbs other than `notify` (foot's osc.c, quoting urxvt) and OSC 50 values other than
+   `CursorShape=0..2` are ignored; every OSC 133/633 kind byte is reported; OSC 7, 7501 and 99 are reported raw,
+   empty included. `ESC ] 7501 ; ? ... ST` is the in-order `ProgramStatusQuery` event (plan 01's ruling 13).
+10. **Titles**: `MAX_TITLE_BYTES` = 1024 (xterm drops titles over 1000 bytes; Jetty truncates, #109); an empty OSC
+    0/1/2 resets to the host's default (principle 1: xterm's `do_osc` substitutes `xterm`, not principle 3 as
+    first planned). OSC 7 past the OSC cap is dropped.
+11. **XTVERSION** (`CSI > q`) stays unrouted: it is v2 and plan 01 tests that it produces nothing.
+
+Other values with no deciding source: DA2 `Pv` is 0 (the host sets its version); DA1 `62;22` is inventory decision 7;
+`kitty_keyboard_off_ignores_the_protocol` rests on design 5 ("feature switches the host owns").
+
+### Cases
+
+#### `03-keyboard.toml` (10 cases)
+
+- `xtmodkeys_sets_modify_other_keys` (principle 1): expects `{"modify_other_keys": 2}`. Quote: xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI > Pp ; Pv m: "Set/reset key modifier options (XTMODKEYS), xterm."
+- `xtmodkeys_without_a_value_resets_it` (principle 1): expects `{"modify_other_keys": 0}`. Quote: xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI > Pp ; Pv m: "If the second parameter is omitted, the resource is reset to its initial value."
+- `xtmodkeys_other_resources_leave_it` (principle 1): expects `{"modify_other_keys": 2}`. Quote: xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI > Pp ; Pv m: "Pp = 1 ⇒ modifyCursorKeys."
+- `kitty_query_reports_the_current_flags` (principle 4): expects `{"output": [{"reply": "\\e[?0u"}, {"reply": "\\e[?5u"}]}`. Quote: kitty keyboard protocol (https://sw.kovidgoyal.net/kitty/keyboard-protocol/), Progressive enhancement: "The program running in the terminal can query the terminal for the current values of the flags by sending: CSI ? u The terminal will reply with: CSI ? flags u"
+- `kitty_set_mode_2_adds_and_3_removes` (principle 4): expects `{"output": [{"reply": "\\e[?6u"}]}`. Quote: kitty keyboard protocol (https://sw.kovidgoyal.net/kitty/keyboard-protocol/), Progressive enhancement: "The value 1 means all set bits are set and all unset bits are reset. The value 2 means all set bits are set, unset bits are left unchanged. The value 3 means all set bits are reset, unset bits ...
+- `kitty_push_and_pop` (principle 4): expects `{"output": [{"reply": "\\e[?3u"}, {"reply": "\\e[?1u"}, {"reply": "\\e[?0u"}]}`. Quote: kitty keyboard protocol (https://sw.kovidgoyal.net/kitty/keyboard-protocol/), Progressive enhancement: "CSI > flags u # for push, if flags omitted default to zero CSI < number u # to pop number entries, defaulting to 1 if unspecified"
+- `kitty_pop_past_the_bottom_resets_the_flags` (principle 4): expects `{"output": [{"reply": "\\e[?0u"}]}`. Quote: kitty keyboard protocol (https://sw.kovidgoyal.net/kitty/keyboard-protocol/), Progressive enhancement: "If a pop request is received that empties the stack, all flags are reset."
+- `kitty_push_beyond_eight_drops_the_oldest` (principle 4): expects `{"output": [{"reply": "\\e[?2u"}, {"reply": "\\e[?0u"}]}`. Quote: kitty keyboard protocol (https://sw.kovidgoyal.net/kitty/keyboard-protocol/), Progressive enhancement: "If a push request is received and the stack is full, the oldest entry from the stack must be evicted."
+- `kitty_flags_are_kept_per_screen` (principle 4): expects `{"output": [{"reply": "\\e[?0u"}, {"reply": "\\e[?1u"}]}`. Quote: kitty keyboard protocol (https://sw.kovidgoyal.net/kitty/keyboard-protocol/), Progressive enhancement: "Terminals must maintain separate stacks for the main and alternate screens."
+- `kitty_keyboard_off_ignores_the_protocol` (principle 4): expects `{"output": [], "kitty_flags": 0}`. Quote: kitty keyboard protocol (https://sw.kovidgoyal.net/kitty/keyboard-protocol/), Detection of support: "An application can query the terminal for support of this protocol by sending the escape code querying for the current progressive enhancement status followed by request for the primary device att...
+
+#### `03-modes.toml` (19 cases)
+
+- `decckm_sets` (principle 1): expects `{"modes": {"set": ["?1"]}}`. Quote: xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI ? Pm h: "Ps = 1 ⇒ Application Cursor Keys (DECCKM), VT100."
+- `x10_mouse_is_a_tracking_mode` (principle 1): expects `{"modes": {"set": ["?9"], "reset": ["?1000", "?1002", "?1003"]}}`. Quote: xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI ? Pm h: "Ps = 9 ⇒ Send Mouse X & Y on button press."
+- `mouse_tracking_modes_are_exclusive` (principle 1): expects `{"modes": {"set": ["?1003"], "reset": ["?9", "?1000", "?1002"]}}`. Quote: xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI ? Pm h: "Ps = 1000 ⇒ Send Mouse X & Y on button press and release."
+- `resetting_any_tracking_mode_turns_tracking_off` (principle 1): expects `{"modes": {"reset": ["?9", "?1000", "?1002", "?1003"]}}`. Quote: xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI ? Pm h: "Ps = 1002 ⇒ Use Cell Motion Mouse Tracking, xterm."
+- `mouse_encodings_are_exclusive` (principle 1): expects `{"modes": {"set": ["?1006"], "reset": ["?1005"]}}`. Quote: xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI ? Pm h: "Ps = 1005 ⇒ Enable UTF-8 Mouse Mode, xterm."
+- `focus_events_mode_sets` (principle 1): expects `{"modes": {"set": ["?1004"]}}`. Quote: xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI ? Pm h: "Ps = 1004 ⇒ Send FocusIn/FocusOut events, xterm."
+- `alternate_scroll_defaults_on` (principle 3): expects `{"modes": {"set": ["?1007"]}}`. Quote: xterm manual (xterm.man), alternateScroll resource (line 2549): "If “true”, the scroll-back and scroll-forw actions send cursor-up and -down keys when xterm is displaying the alternate screen. The default is “false”."
+- `alternate_scroll_resets` (principle 1): expects `{"modes": {"reset": ["?1007"]}}`. Quote: xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI ? Pm h: "Ps = 1007 ⇒ Enable Alternate Scroll Mode, xterm."
+- `urgency_on_bell_is_a_flag` (principle 1): expects `{"modes": {"set": ["?1042"]}, "output": [{"event": "bell"}]}`. Quote: xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI ? Pm h: "Ps = 1042 ⇒ Enable Urgency window manager hint when Control-G is received, xterm."
+- `bracketed_paste_mode_sets` (principle 1): expects `{"modes": {"set": ["?2004"]}}`. Quote: xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI ? Pm h: "Ps = 2004 ⇒ Set bracketed paste mode, xterm."
+- `dectcem_hides_the_cursor` (principle 1): expects `{"modes": {"reset": ["?25"]}}`. Quote: xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI ? Pm l: "Ps = 25 ⇒ Hide cursor (DECTCEM), VT220."
+- `flag_modes_reset` (principle 1): expects `{"modes": {"reset": ["?1", "?12", "?25", "?1004", "?1042", "?2004"]}}`. Quote: xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI ? Pm h: "Ps = 1 ⇒ Application Cursor Keys (DECCKM), VT100."
+- `deccolm_without_mode_40_changes_no_text` (principle 2): expects `{"screen": ["abcX", ""], "cursor": [0, 4]}`. Quote: xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI ? Pm h: "Ps = 3 ⇒ 132 Column Mode (DECCOLM), VT100."
+- `deccolm_without_mode_40_reports_reset` (principle 2): expects `{"modes": {"reset": ["?3"]}, "output": [{"reply": "\\e[?3;2$y"}]}`. Quote: xterm manual (xterm.man), c132 resource: "Specifies whether or not the VT102 DECCOLM escape sequence, used to switch between 80 and 132 columns, should be honored. The default is “false”."
+- `decscusr_5_is_a_blinking_bar` (principle 1): expects `{"cursor_shape": "bar", "cursor_blink": true, "modes": {"set": ["?12"]}}`. Quote: xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI Ps SP q: "Ps = 5 ⇒ blinking bar, xterm."
+- `decscusr_4_is_a_steady_underline` (principle 1): expects `{"cursor_shape": "underline", "cursor_blink": false, "modes": {"reset": ["?12"]}}`. Quote: xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI Ps SP q: "Ps = 4 ⇒ steady underline."
+- `decscusr_2_is_a_steady_block` (principle 1): expects `{"cursor_shape": "block", "cursor_blink": false}`. Quote: xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI Ps SP q: "Ps = 2 ⇒ steady block."
+- `decscusr_0_restores_the_host_cursor` (principle 3): expects `{"cursor_shape": "unset", "cursor_blink": false}`. Quote: xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI Ps SP q: "Ps = 0 ⇒ blinking block."
+- `mode_12_blinks_and_keeps_the_shape` (principle 1): expects `{"cursor_shape": "bar", "cursor_blink": true, "modes": {"set": ["?12"]}}`. Quote: xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI ? Pm h: "Ps = 12 ⇒ Start blinking cursor (AT&T 610)."
+
+#### `03-osc.toml` (17 cases)
+
+- `osc7_reports_the_working_directory_raw` (principle 4): expects `{"output": [{"event": "cwd file://host/tmp/a%20b"}]}`. Quote: WezTerm shell integration (https://wezterm.org/shell-integration.html): "OSC 7 means Operating System Command number 7. This is an escape sequence that originated in the macOS Terminal application that is used to advise the terminal of the current working directory."
+- `osc7_past_the_osc_cap_is_dropped` (principle 4): expects `{"screen": ["x"], "output": []}`. Quote: jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.6 The parser: "String sequences (OSC, DCS, APC) have length limits; past a limit the sequence is consumed and either truncated (titles) or dropped (everything else), never mis-parsed."
+- `osc9_text_is_a_notification` (principle 4): expects `{"output": [{"event": "notify-9 build done"}]}`. Quote: iTerm2 escape codes (https://iterm2.com/documentation-escape-codes.html), Post a notification: "OSC 9 ; [Message content goes here] ST"
+- `osc9_conemu_commands_are_not_notifications` (principle 4): expects `{"screen": ["x"], "output": []}`. Quote: ConEmu ANSI escape codes (https://conemu.github.io/en/AnsiEscapeCodes.html), ConEmu specific OSC: "ESC ] 9 ; 1 ; ms ST Sleep. ms - number, milliseconds."
+- `osc9_4_reports_progress` (principle 4): expects `{"output": [{"event": "progress set 42"}, {"event": "progress indeterminate -"}, {"event": "progress error 100"}, {"event": "progress paused 7"}, {"event": "progress remove -"}]}`. Quote: ConEmu ANSI escape codes (https://conemu.github.io/en/AnsiEscapeCodes.html), ConEmu specific OSC: "ESC ] 9 ; 4 ; st ; pr ST Set progress state on Windows 7 taskbar and ConEmu title. When st is 0: remove progress. When st is 1: set progress value to pr (number, 0-100). When st is 2: set error stat...
+- `osc9_4_clamps_the_percent_and_drops_unknown_states` (principle 4): expects `{"output": [{"event": "progress set 100"}]}`. Quote: ConEmu ANSI escape codes (https://conemu.github.io/en/AnsiEscapeCodes.html), ConEmu specific OSC: "ESC ] 9 ; 4 ; st ; pr ST Set progress state on Windows 7 taskbar and ConEmu title. When st is 0: remove progress. When st is 1: set progress value to pr (number, 0-100). When st is 2: set error stat...
+- `osc50_cursor_shape_1_is_a_bar` (principle 4): expects `{"cursor_shape": "bar", "cursor_blink": true}`. Quote: Konsole Vt102Emulation.cpp (https://invent.kde.org/utilities/konsole) (line 1605): 'const QLatin1String cursorShapeStr("CursorShape=");'
+- `osc50_cursor_shape_2_is_an_underline` (principle 4): expects `{"cursor_shape": "underline"}`. Quote: Konsole Vt102Emulation.cpp (https://invent.kde.org/utilities/konsole) (line 1605): 'const QLatin1String cursorShapeStr("CursorShape=");'
+- `osc50_cursor_shape_0_is_a_block_and_fonts_are_ignored` (principle 4): expects `{"cursor_shape": "block"}`. Quote: Konsole Vt102Emulation.cpp (https://invent.kde.org/utilities/konsole) (line 1613): 'if (item.startsWith(cursorShapeStr)) { const int s = item.at(cursorShapeStr.size()).digitValue(); shape = static_cast<Enum::CursorShapeEnum>(s != -1 ? s : 0); styleChanged = true;'
+- `osc99_reports_each_chunk_raw` (principle 4): expects `{"output": [{"event": "notify-99 i=1:d=0;Hello"}, {"event": "notify-99 i=1:p=body;World"}]}`. Quote: kitty desktop notifications (https://sw.kovidgoyal.net/kitty/desktop-notifications/), the escape code: "<OSC> 99 ; metadata ; payload <terminator>"
+- `osc133_prompt_marks_are_events` (principle 4): expects `{"screen": ["$ ls", "out"], "output": [{"event": "shell-mark 133;A"}, {"event": "shell-mark 133;B"}, {"event": "shell-mark 133;C"}, {"event": "shell-mark 133;D;0"}]}`. Quote: semantic prompts (https://gitlab.freedesktop.org/Per_Bothner/specifications/blob/master/proposals/semantic-prompts.md), Commands: "Then start a new command, and enter prompt mode: Subsequent text"
+- `osc133_n_and_p_are_events` (principle 4): expects `{"output": [{"event": "shell-mark 133;N;aid=2"}, {"event": "shell-mark 133;P;k=s"}]}`. Quote: semantic prompts (https://gitlab.freedesktop.org/Per_Bothner/specifications/blob/master/proposals/semantic-prompts.md), Commands: "Same as 'OSC "133;A"' but may first implicitly terminate a previous command:"
+- `osc133_options_are_kept_raw` (principle 4): expects `{"output": [{"event": "shell-mark 133;C;aid=1;cl=line;k=s;special_key=1;cmdline=ls;cmdline_url=ls%20-a;jetty=n0nce"}]}`. Quote: semantic prompts (https://gitlab.freedesktop.org/Per_Bothner/specifications/blob/master/proposals/semantic-prompts.md), General options syntax: "Options have the general format: > _options_ ::= ('";"' _option_)*"
+- `osc633_marks_are_events` (principle 4): expects `{"output": [{"event": "shell-mark 633;A"}, {"event": "shell-mark 633;B"}, {"event": "shell-mark 633;E;echo\\\\x3bhi;n0nce"}, {"event": "shell-mark 633;C"}, {"event": "shell-mark 633;D;0"}, {"event": "shell-mark 633;P;Cwd=/tmp"}]}`. Quote: VS Code shell integration (https://code.visualstudio.com/docs/terminal/shell-integration), OSC 633: "OSC 633 ; A ST: Mark prompt start. OSC 633 ; B ST: Mark prompt end. OSC 633 ; C ST: Mark pre-execution. OSC 633 ; D [; <exitcode>] ST: Mark execution finished with an optional exit code."
+- `osc777_notify_is_a_notification` (principle 4): expects `{"output": [{"event": "notify-777 Build;done; 3 warnings"}]}`. Quote: foot osc.c (https://codeberg.org/dnkl/foot/src/branch/master/osc.c), osc_notify() (line 529): '* The 'notify' perl extension * (https://pub.phyks.me/scripts/urxvt/notify) is very simple:'
+- `osc777_other_verbs_are_ignored` (principle 4): expects `{"screen": ["x"], "output": []}`. Quote: foot osc.c (https://codeberg.org/dnkl/foot/src/branch/master/osc.c), case 777 (line 1672): '* We only recognize the 'notify' command, which is, if not * well established, at least fairly well known. */'
+- `osc7501_report_is_raw` (principle 4): expects `{"output": [{"event": "program-status state=working:app=claude-code"}]}`. Quote: Program Status Protocol, OSC 7501 (https://www.superlogical.com/rex/docs/build/program-status), Syntax: "OSC 7501 ; pairs ST report"
+
+#### `03-replies.toml` (15 cases)
+
+- `da1_answers_vt220_with_ansi_color` (principle 1): expects `{"output": [{"reply": "\\e[?62;22c"}, {"reply": "\\e[?62;22c"}]}`. Quote: xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI Ps c: "Ps = 0 or omitted ⇒ request attributes from terminal."
+- `da1_with_a_nonzero_parameter_is_ignored` (principle 1): expects `{"screen": ["x"], "output": []}`. Quote: xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI Ps c: "Ps = 0 or omitted ⇒ request attributes from terminal."
+- `decid_answers_like_da1` (principle 1): expects `{"output": [{"reply": "\\e[?62;22c"}]}`. Quote: xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), ESC Z: "Return Terminal ID (DECID is 0x9a). Obsolete form of CSI c (DA)."
+- `da2_reports_kind_version_and_zero` (principle 1): expects `{"output": [{"reply": "\\e[>1;0;0c"}, {"reply": "\\e[>1;0;0c"}]}`. Quote: xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI > Ps c: "Ps = 0 or omitted ⇒ request the terminal's identification code."
+- `dsr_5_reports_ok` (principle 1): expects `{"output": [{"reply": "\\e[0n"}]}`. Quote: xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI Ps n: "Ps = 5 ⇒ Status Report. Result ("OK") is CSI 0 n"
+- `dsr_6_reports_the_cursor_position` (principle 1): expects `{"output": [{"reply": "\\e[2;4R"}]}`. Quote: xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI Ps n: "Ps = 6 ⇒ Report Cursor Position (CPR) [row;column]. Result is CSI r ; c R"
+- `dsr_6_with_a_pending_wrap_reports_the_last_column` (principle 1): expects `{"output": [{"reply": "\\e[1;5R"}], "pending_wrap": true}`. Quote: xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI Ps n: "Ps = 6 ⇒ Report Cursor Position (CPR) [row;column]. Result is CSI r ; c R"
+- `dsr_6_is_origin_relative` (principle 1): expects `{"output": [{"reply": "\\e[2;3R"}]}`. Quote: xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI Ps n: "Ps = 6 ⇒ Report Cursor Position (CPR) [row;column]. Result is CSI r ; c R"
+- `decrqm_reports_dec_modes` (principle 1): expects `{"output": [{"reply": "\\e[?2004;1$y"}, {"reply": "\\e[?1004;2$y"}, {"reply": "\\e[?7;1$y"}]}`. Quote: xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI ? Ps $ p: "Request DEC private mode (DECRQM). For VT300 and up, reply DECRPM is CSI ? Ps ; Pm $ y where Ps is the mode number as in DECSET/DECRST, Pm is the mode value as in the ANSI DECRQM."
+- `decrqm_reports_mouse_modes_through_the_tracking_mode` (principle 1): expects `{"output": [{"reply": "\\e[?1000;2$y"}, {"reply": "\\e[?1002;1$y"}, {"reply": "\\e[?9;2$y"}, {"reply": "\\e[?1006;1$y"}, {"reply": "\\e[?1005;2$y"}]}`. Quote: xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI ? Ps $ p: "Request DEC private mode (DECRQM). For VT300 and up, reply DECRPM is CSI ? Ps ; Pm $ y where Ps is the mode number as in DECSET/DECRST, Pm is the mode value as in the ANSI DECRQM."
+- `decrqm_reports_synchronized_output` (principle 4): expects `{"output": [{"reply": "\\e[?2026;2$y"}, {"reply": "\\e[?2026;1$y"}, {"reply": "\\e[?2026;2$y"}]}`. Quote: contour synchronized output (https://github.com/contour-terminal/vt-extensions/blob/master/synchronized-output.md): "Use 'CSI ? 2026 $ p' to query the state of the (DEC) mode '2026'."
+- `decrqm_reports_ansi_modes` (principle 1): expects `{"output": [{"reply": "\\e[4;1$y"}, {"reply": "\\e[20;2$y"}]}`. Quote: xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI Ps $ p: "Request ANSI mode (DECRQM). For VT300 and up, reply DECRPM is CSI Ps ; Pm $ y where Ps is the mode number as in SM/RM, and Pm is the mode value: 0 - not recognized 1 - set 2 - reset 3 - permanently set 4 - perma...
+- `decrqm_reports_permanent_and_unknown_modes` (principle 1): expects `{"output": [{"reply": "\\e[1;4$y"}, {"reply": "\\e[13;4$y"}, {"reply": "\\e[?8;4$y"}, {"reply": "\\e[?9999;0$y"}, {"reply": "\\e[9999;0$y"}]}`. Quote: xterm misc.c, mdUnknown..mdAlwaysReset (line 5430): 'mdUnknown = 0, mdMaybeSet = 1, mdMaybeReset = 2, mdAlwaysSet = 3, mdAlwaysReset = 4'
+- `text_area_size_report` (principle 1): expects `{"output": [{"reply": "\\e[8;3;10t"}]}`. Quote: xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI Ps ; Ps ; Ps t: "Ps = 18 ⇒ Report the size of the text area in characters. Result is CSI 8 ; height ; width t"
+- `program_status_query_is_an_event_in_byte_order` (principle 4): expects `{"output": [{"reply": "\\e[0n"}, {"event": "program-status-query"}, {"reply": "\\e[?62;22c"}]}`. Quote: Program Status Protocol, OSC 7501 (https://www.superlogical.com/rex/docs/build/program-status), Feature detection: "program → OSC 7501 ; ? ST"
+
+#### `03-reset.toml` (11 cases)
+
+- `ris_restores_the_power_on_state` (principle 1): expects `{"screen": ["X", "", ""], "cursor": [0, 1], "modes": {"set": ["?7", "?25"], "reset": ["?1", "?12", "?2004", "4", "keypad"]}, "cursor_shape": "unset", "cursor_blink": false, "modify_other_keys": 0}`. Quote: xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), ESC c: "ESC c Full Reset (RIS), VT100."
+- `ris_empties_the_kitty_flag_stack` (principle 4): expects `{"kitty_flags": 0}`. Quote: xterm charproc.c, case CASE_RIS (line 6202): 'case CASE_RIS: TRACE(("CASE_RIS\n")); VTReset(xw, True, True);'
+- `ris_clears_the_scrollback` (principle 1): expects `{"screen": ["", ""], "scrollback": []}`. Quote: xterm charproc.c, case CASE_RIS (line 6202): 'case CASE_RIS: TRACE(("CASE_RIS\n")); VTReset(xw, True, True);'
+- `ris_keeps_the_title_stack` (principle 1): expects `{"output": [{"event": "title t"}, {"event": "title t"}]}`. Quote: xterm charproc.c, ReallyReset() (the stack, saved_titles, is never named in the function: grep of its body finds only this title line) (line 14568): 'screen->title_modes = screen->title_modes0; screen->pointer_mode = screen->pointer_mode0;'
+- `ris_keeps_alternate_scroll_and_urgency` (principle 1): expects `{"modes": {"set": ["?1042"], "reset": ["?1007"]}}`. Quote: xterm charproc.c, ReallyReset() (names neither alternateScroll nor bellIsUrgent: grep of its body finds neither, so a full reset leaves both as they are) (line 14621): 'screen->paste_brackets = OFF;'
+- `ris_ends_a_synchronized_update` (principle 4): expects `{"damage": {"rows": [0, 1, 2], "full": true, "cursor_or_modes": true}, "modes": {"reset": ["?2026"]}}`. Quote: xterm charproc.c, ReallyReset() (line 14607): 'xw->flags = xw->initflags;'
+- `ris_resets_the_character_sets` (principle 1): expects `{"screen": ["q"]}`. Quote: xterm charproc.c, ReallyReset() (line 14506): '/* Reset character-sets to initial state */ resetCharsets(screen);'
+- `decstr_resets_modes_and_keeps_the_screen` (principle 2): expects `{"screen": ["abX", "", ""], "cursor": [0, 3], "modes": {"set": ["?25", "?7"], "reset": ["4", "?1", "?12", "keypad"]}, "cursor_shape": "unset", "cursor_blink": false, "modify_other_keys": 0}`. Quote: xterm charproc.c, case CASE_DECSTR (line 6207): 'case CASE_DECSTR: TRACE(("CASE_DECSTR\n")); VTReset(xw, False, False);'
+- `decstr_keeps_mouse_focus_and_paste_modes` (principle 1): expects `{"modes": {"set": ["?1000", "?1004", "?2004"]}}`. Quote: xterm charproc.c, ReallyReset() (line 14529): 'if (full) { /* RIS */ if (screen->bellOnReset) Bell(xw, XkbBI_TerminalBell, 0); reset_displayed_graphics(screen); /* reset the mouse mode */ screen->send_mouse_pos = MOUSE_OFF;'
+- `decstr_homes_the_saved_cursor` (principle 1): expects `{"screen": ["X", "", ""], "cursor": [0, 1]}`. Quote: xterm charproc.c, ReallyReset() (line 14656): 'CursorSave(xw); screen->sc[screen->whichBuf].row = screen->sc[screen->whichBuf].col = 0; }'
+- `decstr_resets_sgr` (principle 1): expects `{"cells": [{"row": 0, "col": 0, "text": "X", "attrs": []}]}`. Quote: xterm charproc.c, ReallyReset() (line 14648): 'ResetItalics(xw); if_OPT_ISO_COLORS(screen, { reset_SGR_Colors(xw); });'
+
+#### `03-sync.toml` (6 cases)
+
+- `synchronized_update_holds_damage` (principle 4): expects `{"damage": {"rows": [], "full": false, "cursor_or_modes": false}}`. Quote: contour synchronized output (https://github.com/contour-terminal/vt-extensions/blob/master/synchronized-output.md), Using the feature: "Use 'CSI ? 2026 h' to enable batching output commands into a command queue."
+- `synchronized_update_reports_damage_when_it_ends` (principle 4): expects `{"damage": {"rows": [0], "full": false, "cursor_or_modes": true}}`. Quote: contour synchronized output (https://github.com/contour-terminal/vt-extensions/blob/master/synchronized-output.md), Using the feature: "Use 'CSI ? 2026 l' when done with your current frame rendering, implicitly updating the render state by reading out the latest grid buffer state."
+- `synchronized_update_keeps_parsing` (principle 4): expects `{"screen": ["abc"]}`. Quote: contour synchronized output (https://github.com/contour-terminal/vt-extensions/blob/master/synchronized-output.md), Semantics: "The terminal Emulator keeps processing incoming text and sequences."
+- `synchronized_update_survives_a_resize` (principle 4): expects `{"damage": {"rows": [0, 1, 2], "full": true, "cursor_or_modes": false}}`. Quote: iTerm2 synchronized updates spec (https://gitlab.com/gnachman/iterm2/-/wikis/synchronized-updates-spec), Optional Conditions: "* The window size changes"
+- `dcs_synchronized_update_holds_damage` (principle 4): expects `{"damage": {"rows": [], "full": false, "cursor_or_modes": false}, "modes": {"set": ["?2026"]}}`. Quote: iTerm2 synchronized updates spec (https://gitlab.com/gnachman/iterm2/-/wikis/synchronized-updates-spec), Control Sequence: "'ESC P = 1 s ESC \'"
+- `dcs_synchronized_update_ends` (principle 4): expects `{"damage": {"rows": [0], "full": false, "cursor_or_modes": true}, "modes": {"reset": ["?2026"]}}`. Quote: iTerm2 synchronized updates spec (https://gitlab.com/gnachman/iterm2/-/wikis/synchronized-updates-spec), Control Sequence: "'ESC P = 2 s ESC \'"
+
+#### `03-titles.toml` (11 cases)
+
+- `osc2_sets_the_title` (principle 1): expects `{"output": [{"event": "title vim main.rs"}]}`. Quote: xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), OSC Ps ; Pt: "Ps = 2 ⇒ Change Window Title to Pt."
+- `osc0_sets_the_icon_name_and_the_title` (principle 1): expects `{"output": [{"event": "icon-name top"}, {"event": "title top"}]}`. Quote: xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), OSC Ps ; Pt: "Ps = 0 ⇒ Change Icon Name and Window Title to Pt."
+- `osc1_sets_the_icon_name` (principle 1): expects `{"output": [{"event": "icon-name ic"}]}`. Quote: xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), OSC Ps ; Pt: "Ps = 1 ⇒ Change Icon Name to Pt."
+- `empty_osc_resets_the_title_and_icon_name` (principle 1): expects `{"output": [{"event": "title a"}, {"event": "title-reset"}, {"event": "icon-name-reset"}]}`. Quote: xterm misc.c, do_osc() (line 4175): 'if (IsEmpty(buf)) { if (need_data) { switch (mode) { case 0: case 1: case 2: buf = strcpy(temp, "xterm"); break;'
+- `invalid_utf8_in_a_title_is_replaced` (principle 3): expects `{"output": [{"event": "title a�b"}]}`. Quote: xterm misc.c, ChangeGroup() (line 6290): 'TRACE(("ChangeGroup: value is %sUTF-8\n", titleIsUTF8 ? "" : "NOT ")); if (xtermEnvUTF8() && !titleIsUTF8) {'
+- `title_stack_saves_and_restores` (principle 1): expects `{"output": [{"event": "title one"}, {"event": "title two"}, {"event": "title one"}]}`. Quote: xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI Ps ; Ps ; Ps t: "Ps = 22 ; 2 ⇒ Save xterm window title on stack."
+- `title_stack_restores_only_the_names_ps_selects` (principle 1): expects `{"output": [{"event": "icon-name i1"}, {"event": "title t1"}, {"event": "icon-name x"}, {"event": "title x"}, {"event": "title t1"}]}`. Quote: xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI Ps ; Ps ; Ps t: "Ps = 22 ; 0 ⇒ Save xterm icon and window title on stack. Ps = 22 ; 1 ⇒ Save xterm icon title on stack. Ps = 22 ; 2 ⇒ Save xterm window title on stack. Ps = 23 ; 0 ⇒ Restore xterm icon and window title fr...
+- `title_stack_pop_when_empty_does_nothing` (principle 1): expects `{"output": [{"event": "title a"}]}`. Quote: xterm misc.c, xtermPopTitle() (line 8043): '} else if (screen->saved_titles.used > 0) { which = ((--(screen->saved_titles.used) + MAX_SAVED_TITLES) % MAX_SAVED_TITLES); popped = True; } else { result = False; }'
+- `title_stack_keeps_the_newest_ten` (principle 1): expects `{"output": [{"event": "title t1"}, {"event": "title t2"}, {"event": "title t3"}, {"event": "title t4"}, {"event": "title t5"}, {"event": "title t6"}, {"event": "title t7"}, {"event": "title t8"}, {"event": "title t9"}, {"event": "title t10"}, {"event": "tit...`. Quote: xterm ptyx.h (line 2373): '#define MAX_SAVED_TITLES 10'
+- `window_operations_and_title_reports_are_consumed` (principle 5): expects `{"screen": ["x"], "output": []}`. Quote: jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Decisions, 10: "Window operations ('CSI 1'-'10 t', 'CSI 24+ t', 'CSI 8 ; h ; w t'): won't; parse and ignore** (owner, 2026-12-07). Programs don't move or resize Jetty's windows. Title reports ('CSI 20 t', 'CSI 21 t'): ...
+- `title_past_the_osc_cap_is_truncated` (principle 3): expects `{"screen": ["x"], "output": [{"event": "title aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa...`. Quote: xterm misc.c, ChangeGroup() (line 6184): '* Ignore empty or too-long requests. */ if (value == NULL || strlen(value) > 1000) return;'
+
+## Deviations from this plan
+
+- **Edits outside the ownership list**: `ops/mod.rs`, `state/modes.rs`, `state/screen.rs`, `state/screens.rs` and
+  `parser/params.rs` (Rulings 2-3); the `pub(crate)` re-exports in `state/mod.rs:17-22` of `Charsets`,
+  `KITTY_STACK_DEPTH`, `KittyStack`, `Cursor`, `Margins`, `SavedCursor`, `MAX_TITLE_BYTES` and `SavedTitles`, which no
+  ruling covers; the `Columns132` filter in `crates/jetty-vt/tests/terminal.rs:93`
+  (`every_v1_dec_mode_sets_and_resets`), forced by decision 1.
+- **`column_mode_changed` clears `Columns132`** (Ruling 8's outcome, decision 1): the plan's "stores its flag" became
+  "stores nothing while `c132` is off". New test `deccolm_is_not_stored_while_xterm_would_ignore_it`, new case
+  `deccolm_without_mode_40_reports_reset`. The dispatcher stores the flag first and the body clears it; a mode the
+  dispatcher never stores would be cleaner.
+- **Case count**: 89 cases, not 85 or 87: `03-modes` has 19, plus Ruling 6's `title_past_the_osc_cap_is_truncated` and
+  `osc7_past_the_osc_cap_is_dropped`, plus the DECCOLM case above, plus the review's
+  `ris_empties_the_kitty_flag_stack` (the kitty assertion moved out of `ris_restores_the_power_on_state`).
+- **Test counts**: the sequence tests of Tasks 1-7 number 69 (replies 12, modes 5, keyboard 12, titles 13, osc 11,
+  sync 9, reset 7), not the 75 Task 7 predicts (plan: 13, 5, 11, 16, 13, 9, 8); Task 8 adds `deccolm_is_not_stored_...`,
+  making 70 in `tests/sequences`. Keyboard has 12 where the plan says 11. 9 lib unit tests were added where the plan
+  names 7: `cursor_report_is_origin_relative` (1), `keyboard.rs` (2), `title` (3), `osc.rs` (2), `reset.rs` (1).
+- **Measured Step 2 counts** (stubs, before the bodies): replies 12 tests, 12 FAIL (plan 10: the two tests that expect
+  no reply were strengthened with a plain `CSI c` and `CSI 5 n`); modes 4 FAIL, 1 passes (`deccolm_...`); keyboard 10
+  FAIL, 2 pass (`kitty_disabled_ignores_the_protocol`, `pop_on_an_empty_stack_does_nothing`; plan 11 FAIL);
+  titles 10 FAIL, 3 pass (`pop_on_an_empty_stack_does_nothing`, `text_area_size_respects_the_policy`,
+  `window_operations_are_consumed`); osc 10 FAIL, 1 passes (`osc9_numeric_commands_are_not_notifications`; plan 11
+  FAIL); sync 7 FAIL, 2 pass; reset 7 FAIL, 0 pass.
+- **Gate** after the closing review: "Passed: 1508, Failed: 0" (66 `test result:` lines); conformance summary
+  `cases: 154, passing on jetty-vt: 147, rio: 64 (62 not supported), alacritty: 55 (62 not supported)`;
+  `uncovered.txt` 88 lines; jetty-vt known failures left: 5 for plan 02 (`cup_overwrite`, `cuu_stops_at_top_margin`,
+  `dch_past_right_edge`, `ed1_cursor_row1_clears_row0`, `sgr21_double_underline`), `dsr_6_is_origin_relative` (02)
+  and `kitty_flags_are_kept_per_screen` (04).
