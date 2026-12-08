@@ -17,9 +17,9 @@ use std::time::Duration;
 use common::{LIVENESS, TestClient, TestServer, active_terms, attach, attach_with, leaves};
 use jetty_platform::set_read_timeout;
 use jetty_protocol::{
-    AttachTo, AttentionView, ClientMsg, ClientPrefs, FrameReader, NotifySourceView,
-    OverviewRequest, OverviewTerminal, OverviewView, PROTO_VERSION, ServerMsg, StatusView,
-    TerminalId, WindowModeView, WorkspaceId, write_msg,
+    AttachTo, AttentionView, ClientMsg, ClientPrefs, FrameReader, KeyCode, KeyEvent, KeyKind,
+    KeyName, NotifySourceView, OverviewRequest, OverviewTerminal, OverviewView, PROTO_VERSION,
+    ServerMsg, StatusView, TerminalId, WindowModeView, WorkspaceId, write_msg,
 };
 
 const QUIET: Duration = Duration::from_millis(300);
@@ -363,6 +363,54 @@ fn input_to_a_terminal_neither_shown_nor_previewed_is_dropped() {
             "{tag} pasted:\n{screen}"
         );
     }
+}
+
+/// Types `s` into terminal `t` as key events, the way the client types; `\r` is Enter.
+fn key_str(c: &TestClient, t: u64, s: &str) {
+    for ch in s.chars() {
+        let event = if ch == '\r' {
+            KeyEvent::new(KeyCode::Named(KeyName::Enter), KeyKind::Press)
+        } else {
+            let mut e = KeyEvent::new(KeyCode::Char(ch), KeyKind::Press);
+            e.text = ch.to_string();
+            e
+        };
+        c.send(&ClientMsg::Key {
+            term: TerminalId::from(t),
+            event,
+        });
+    }
+}
+
+#[test]
+fn key_events_and_text_reach_a_previewed_terminal_only() {
+    let server = TestServer::start();
+    let (mut b, tb) = attach(&server);
+    let (mut a, _) = attach(&server);
+    let text = |c: &TestClient, s: &str| {
+        c.send(&ClientMsg::Text {
+            term: TerminalId::from(tb),
+            text: s.into(),
+        });
+        key_str(c, tb, "\r");
+    };
+
+    // Neither shown nor previewed: dropped.
+    key_str(&a, tb, "echo keys-out-$((40+2))\r");
+    text(&a, "echo text-out-$((40+2))");
+
+    a.send(&ClientMsg::SubscribeOverview { on: true });
+    preview(&a, Some(tb));
+    a.wait_until("the preview's first update", |c| c.size_of(tb).is_some());
+    key_str(&a, tb, "echo keys-in-$((40+2))\r");
+    b.wait_screen(tb, "keys-in-42");
+    text(&a, "echo text-in-$((40+2))");
+    b.wait_screen(tb, "text-in-42");
+
+    // `a` sent the dropped input first, so it would have printed first.
+    let screen = b.screen_text(tb);
+    assert!(!screen.contains("keys-out-42"), "keys typed:\n{screen}");
+    assert!(!screen.contains("text-out-42"), "text typed:\n{screen}");
 }
 
 #[test]

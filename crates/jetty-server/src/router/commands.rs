@@ -13,12 +13,12 @@ use super::{Router, now_unix};
 
 /// Which terminals a command from a connection may reach.
 #[derive(Clone, Copy)]
-enum Reach {
+pub(super) enum Reach {
     /// Those of its window's workspace: resizing, scrolling, clicking and
     /// selecting.
     Workspace,
-    /// Those it shows: its workspace's and its preview. Typing, pasting and
-    /// marking seen.
+    /// Those it shows: its workspace's and its preview. Typing (keys, text
+    /// and raw input), pasting, focus reports and marking seen.
     Shown,
 }
 
@@ -63,7 +63,7 @@ impl Router {
     /// terminal's bug does not end the router thread and every session.
     /// `None` when `w` cannot reach `t` or `f` panicked. Takes `&mut self`
     /// because the notice goes through `broadcast`.
-    fn guarded_in<R>(
+    pub(super) fn guarded_in<R>(
         &mut self,
         reach: Reach,
         window: WindowId,
@@ -246,16 +246,10 @@ impl Router {
                     self.status_input(t, StatusInput::UserInput);
                 }
             }
-            // The client applies bracketed-paste framing; the bytes go as given.
-            ClientMsg::Paste { term, text } => {
-                let t = term.into();
-                if self
-                    .guarded_in(Reach::Shown, w, t, "paste", |h| h.write(text.into_bytes()))
-                    .is_some()
-                {
-                    self.status_input(t, StatusInput::UserInput);
-                }
-            }
+            ClientMsg::Paste { term, text } => self.paste(w, term, &text),
+            ClientMsg::Key { term, event } => self.key(w, term, &event),
+            ClientMsg::Text { term, text } => self.text(w, term, &text),
+            ClientMsg::FocusReport { term, focused } => self.focus_report(w, term, focused),
             ClientMsg::MarkSeen { term } => {
                 let t = term.into();
                 if self.shown_to(w, t).is_some() {
@@ -289,14 +283,7 @@ impl Router {
                     self.damage.mark(t);
                 }
             }
-            ClientMsg::Mouse { term, event } => {
-                self.guarded(w, term.into(), "mouse", |h| {
-                    let report = h.state().lock().mouse_report(&event);
-                    if let Some(bytes) = report {
-                        h.write(bytes);
-                    }
-                });
-            }
+            ClientMsg::Mouse { term, event } => self.mouse(w, term, event),
             // Always answers once, even for a terminal that is not the
             // client's or whose call panicked: the client queues its copies.
             ClientMsg::SelectText {

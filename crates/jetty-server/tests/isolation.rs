@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use common::{TestServer, active_terms, attach};
 use jetty_core::TerminalId as CoreTerminalId;
-use jetty_protocol::ClientMsg;
+use jetty_protocol::{ClientMsg, KeyCode, KeyEvent, KeyKind, MouseEvent};
 use jetty_pty::{PtyError, PtySpawner, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};
 use jetty_term::TermState;
 use parking_lot::Mutex;
@@ -158,4 +158,47 @@ fn a_panic_while_copying_still_answers_once() {
         );
         c.wait_workspace(|w| w.tabs.len() == 1);
     }
+}
+
+#[test]
+fn input_for_another_windows_terminal_is_ignored() {
+    let server = TestServer::start();
+    let (mut a, a_term) = attach(&server);
+    let (mut b, b_term) = attach(&server);
+    assert_ne!(a_term, b_term);
+    a.type_str(a_term, "cat\n");
+    a.wait_screen(a_term, "cat");
+    b.wait_screen(b_term, "$");
+    let before = b.screen_text(b_term);
+
+    let mut event = KeyEvent::new(KeyCode::Char('x'), KeyKind::Press);
+    event.text = "x".to_owned();
+    for t in [b_term, 9999] {
+        let term = jetty_protocol::TerminalId::from(t);
+        a.send(&ClientMsg::Key {
+            term,
+            event: event.clone(),
+        });
+        a.send(&ClientMsg::Text {
+            term,
+            text: "yy".to_owned(),
+        });
+        a.send(&ClientMsg::Paste {
+            term,
+            text: "zz".to_owned(),
+        });
+        a.send(&ClientMsg::FocusReport {
+            term,
+            focused: true,
+        });
+        a.send(&ClientMsg::Mouse {
+            term,
+            event: MouseEvent::default(),
+        });
+    }
+    // The server is still up, and still types into a's own terminal.
+    a.type_str(a_term, "alive\n");
+    a.wait_screen(a_term, "alive");
+    b.drain_quiet(std::time::Duration::from_millis(300));
+    assert_eq!(b.screen_text(b_term), before);
 }

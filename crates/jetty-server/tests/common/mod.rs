@@ -22,7 +22,7 @@ use jetty_platform::{
 };
 use jetty_protocol::{
     ActivityEntryView, AttachTo, ClientMsg, ConsentView, FrameReader, LaunchSpec, LayoutNode,
-    NotificationView, OverviewRequest, OverviewView, PROTO_VERSION, ServerMsg, SessionView,
+    NotificationView, OverviewRequest, OverviewView, PROTO_VERSION, Pos, ServerMsg, SessionView,
     TabView, TermUpdate, TerminalId, WorkspaceSummary, WorkspaceView, write_msg,
 };
 use jetty_pty::{PtyError, PtySpawner, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};
@@ -246,6 +246,8 @@ pub struct TestClient {
     /// The latest `ForegroundBusy` per terminal.
     pub busy: HashMap<u64, bool>,
     screens: HashMap<u64, Screen>,
+    /// The row starts of the latest update for each terminal.
+    pub row_starts: HashMap<u64, Vec<Pos>>,
     /// The server closed the connection.
     pub eof: bool,
     /// `WindowClosed` arrived (the window was closed on purpose).
@@ -318,6 +320,7 @@ impl TestClient {
             selected: None,
             busy: HashMap::new(),
             screens: HashMap::new(),
+            row_starts: HashMap::new(),
             eof: false,
             window_closed: false,
             opened: Vec::new(),
@@ -427,6 +430,7 @@ impl TestClient {
             }
             ServerMsg::TermUpdate(u) => {
                 *self.updates.entry(u.term.0).or_default() += 1;
+                self.row_starts.insert(u.term.0, u.row_starts.clone());
                 let s = self.screens.entry(u.term.0).or_default();
                 s.cols = u.cols;
                 if u.full || s.rows.len() != usize::from(u.rows) {

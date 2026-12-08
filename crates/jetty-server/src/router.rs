@@ -27,6 +27,7 @@ use jetty_term::TermEvent;
 mod agents;
 mod commands;
 mod context;
+mod input;
 mod launch;
 mod observers;
 mod overview_actions;

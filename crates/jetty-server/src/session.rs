@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvError, select};
 use jetty_core::{PushPacer, TerminalId, WindowId};
-use jetty_protocol::{EncodedRow, RowBuilder, ServerMsg, TermUpdate, write_msg};
+use jetty_protocol::{EncodedRow, Pos, RowBuilder, ServerMsg, TermUpdate, write_msg};
 use jetty_term::{DamageKind, RawRows, TermState, encode_rows};
 use parking_lot::Mutex;
 use parking_lot::MutexGuard;
@@ -50,6 +50,8 @@ struct Scratch {
     raw: RawRows,
     builder: RowBuilder,
     encoded: Vec<EncodedRow>,
+    /// Row starts, recycled from the update last written.
+    row_starts: Vec<Pos>,
 }
 
 enum Event {
@@ -107,6 +109,7 @@ impl Session {
                 raw: RawRows::new(),
                 builder: RowBuilder::new(),
                 encoded: Vec::new(),
+                row_starts: Vec::new(),
             },
         }
     }
@@ -250,6 +253,7 @@ impl Session {
                 Ok(rows) => {
                     // Keep the row buffer for the next push.
                     self.scratch.encoded = rows;
+                    self.scratch.row_starts = std::mem::take(&mut out.row_starts);
                     sent |= out.written > 0;
                     if out.dropped {
                         v.needs_full = true;
@@ -284,6 +288,8 @@ struct WriteOutcome {
     dropped: bool,
     /// Frames written.
     written: u32,
+    /// The row-start buffer of the last update, for reuse.
+    row_starts: Vec<Pos>,
 }
 
 /// Writes `update`, splitting it in halves while a frame is too large
@@ -305,12 +311,14 @@ fn write_update<W>(
     match written {
         Ok(()) => {
             out.written += 1;
+            out.row_starts = std::mem::take(&mut u.row_starts);
             Ok(u.changed)
         }
         Err(e) if e.kind() == io::ErrorKind::InvalidData => {
             if u.changed.len() < 2 {
                 tracing::warn!(terminal = u.term.0, error = %e, "update dropped");
                 out.dropped = true;
+                out.row_starts = std::mem::take(&mut u.row_starts);
                 u.changed.clear();
                 return Ok(u.changed);
             }
@@ -442,9 +450,8 @@ fn snapshot(
     u.modes = st.modes();
     u.display_offset = st.display_offset();
     u.history = st.history();
-    let base = st.line_base();
-    u.epoch = base.epoch;
-    u.scrolled = base.scrolled;
+    st.row_starts(&mut s.row_starts);
+    u.oldest = st.oldest();
     drop(st);
     *needs_full = false;
     s.encoded.clear();
@@ -452,6 +459,7 @@ fn snapshot(
     u.term = id.into();
     u.seq = seq;
     u.changed = std::mem::take(&mut s.encoded);
+    u.row_starts = std::mem::take(&mut s.row_starts);
     Some(u)
 }
 
@@ -469,6 +477,7 @@ mod tests {
             raw: RawRows::new(),
             builder: RowBuilder::new(),
             encoded: Vec::new(),
+            row_starts: Vec::new(),
         }
     }
 
