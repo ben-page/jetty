@@ -26,10 +26,11 @@ The owner approved ADR-0018 and D1–D3 as recommended on 2026-12-07, and chose 
 
 ## Decisions (as approved)
 
-- **D1. When the switch lands.** *Recommended:* Task 1 lands as soon as it is done. Tasks 2–3 land together, once a `rio-vt` release contains #2153 and #2154 (ADR-0018 decision 5).
+- **D1. When the switch lands.** *Changed by the owner, 2026-12-07:* Task 1 landed (`01041ac`); Task 2 lands now on 0.5.32 with #2151 and #2152 as known regressions, pinned by two ignored tests. Task 3 moves to the fixed code: a `v0.5.32` build with both fixes from the owner's fork (`[patch.crates-io]`) as soon as it is pushed, then the upstream release. The text below is the original recommendation.
+- **D1 (original).** *Recommended:* Task 1 lands as soon as it is done. Tasks 2–3 land together, once a `rio-vt` release contains #2153 and #2154 (ADR-0018 decision 5).
   - Until then, the branch waits and is rebased onto `main` before landing.
   - The cost: the branch can go stale, and `crates/jetty-term` is a file other plans touch (see Overlaps).
-  - *Cheaper alternative:* land Task 2 on 0.5.32 with the two bugs as known regressions. Programs that rely on background color erase, such as vim with a colorscheme, then show default-background bars after a scroll, until they redraw.
+  - *Cheaper alternative:* land Task 2 on 0.5.32 with the two bugs as known regressions. Setting or resetting origin mode leaves the cursor in place (#2151), and lines blanked by a scroll, insert, delete or clear take the current inverse, underline or strikethrough (#2152). Plain background color erase already matches alacritty (final review).
 - **D2. Fewer epoch changes.**
   - rio-vt 0.5.32 counts every line that leaves scrollback (`lines_evicted`). A reverse scroll there (`ESC M` at row 0, `CSI T`, `CSI L`) swaps screen rows only and leaves history alone (`Grid::scroll_down`, swap branch). So `lines_evicted() + history_size()` names history lines exactly across:
     - reverse scrolls;
@@ -235,7 +236,7 @@ One compile unit: removing `alacritty_terminal` touches `term.rs`, `encode.rs`, 
 
 ## Results
 
-Executed 2026-12-07 with subagent-driven development: Tasks 1 and 2, a task review each, one fix round on Task 2, a whole-branch review and one fix wave. Task 3 is BLOCKED (D1): no `rio-vt` release contains #2153 and #2154. Commits 01041ac (Task 1), dc89a32, 604da56, a994395 and a6ecc63 (Task 2) are on `plan/jetty-term-rio-vt`, not landed.
+Executed 2026-12-07 with subagent-driven development: Tasks 1 and 2, a task review each, one fix round on Task 2, a whole-branch review and one fix wave. Task 1 landed as `01041ac`. Task 2 (dc89a32, 604da56, a994395, a6ecc63) lands on 0.5.32 under the changed D1. Task 3 waits for the fixed code: the owner's fork build, then a `rio-vt` release with #2153 and #2154. Task 3 Step 2 (standards, spec) was done with Task 2's landing.
 
 ### Pre-flight
 
