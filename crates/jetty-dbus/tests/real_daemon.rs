@@ -9,6 +9,7 @@ use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use jetty_dbus::{
@@ -38,25 +39,46 @@ impl Daemon {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir(&dir).unwrap();
-        let mut child = Command::new("dbus-daemon")
+        let child = match Command::new("dbus-daemon")
             .args(["--session", "--nofork", "--print-address=1"])
             .arg(format!("--address=unix:dir={}", dir.display()))
             .env_remove("DBUS_SESSION_BUS_ADDRESS")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .spawn()
-            .expect("dbus-daemon runs");
-        let mut line = String::new();
-        BufReader::new(child.stdout.take().unwrap())
-            .read_line(&mut line)
-            .unwrap();
-        let address = line.trim().to_owned();
-        assert!(address.starts_with("unix:"), "address: {address:?}");
-        Self {
+        {
+            Ok(child) => child,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                panic!("dbus-daemon runs: {e}");
+            }
+        };
+        // The guard exists before anything else can panic, so a failure below still kills the daemon.
+        let mut daemon = Self {
             child,
             dir,
-            address,
-        }
+            address: String::new(),
+        };
+        // Read the printed address on a thread, so a daemon that prints nothing fails the test in bounded time
+        // (killing the daemon ends the read).
+        let stdout = daemon.child.stdout.take().expect("a piped stdout");
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            let read = BufReader::new(stdout).read_line(&mut line).map(|_| line);
+            let _ = tx.send(read);
+        });
+        let line = rx
+            .recv_timeout(WAIT)
+            .expect("dbus-daemon printed its address in time")
+            .expect("reading dbus-daemon's address");
+        line.trim().clone_into(&mut daemon.address);
+        assert!(
+            daemon.address.starts_with("unix:"),
+            "address: {:?}",
+            daemon.address
+        );
+        daemon
     }
 
     /// The uid the daemon expects: ours, read from the directory we created.
@@ -211,4 +233,41 @@ fn real_call_round_trip() {
         client.call(get, WAIT).unwrap().body,
         vec![Value::Variant(Box::new(Value::Str("Jetty".into())))]
     );
+}
+
+#[test]
+#[ignore = "needs dbus-daemon; run with --ignored"]
+fn real_well_known_sender_is_checked_against_its_owner() {
+    let daemon = Daemon::start();
+    let owner = daemon.connect();
+    request_name(&owner, "org.jetty.Owner").unwrap();
+    let rogue = daemon.connect();
+    let listener = daemon.connect();
+    let rx = listener
+        .signals(MatchRule::new().sender("org.jetty.Owner").member("Act"))
+        .unwrap();
+    let sync = listener
+        .signals(MatchRule::new().sender(rogue.unique_name()).member("Sync"))
+        .unwrap();
+    // The daemon delivers a signal addressed to `listener` whatever its rules say.
+    for member in ["Act", "Sync"] {
+        let mut m = Message::signal("/t", "org.jetty.Test", member);
+        m.destination = Some(listener.unique_name().into());
+        m.signature = Signature::parse("s").unwrap();
+        m.body = vec![Value::Str("forged".into())];
+        rogue.send(m).unwrap();
+    }
+    sync.recv_timeout(WAIT).unwrap();
+    owner
+        .emit(
+            "/t",
+            "org.jetty.Test",
+            "Act",
+            "s",
+            vec![Value::Str("real".into())],
+        )
+        .unwrap();
+    let m = rx.recv_timeout(WAIT).unwrap();
+    assert_eq!(m.body, vec![Value::Str("real".into())]);
+    assert_eq!(m.sender.as_deref(), Some(owner.unique_name()));
 }

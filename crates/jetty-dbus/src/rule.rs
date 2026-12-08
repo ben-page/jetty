@@ -9,9 +9,12 @@ pub(crate) const BUS_NAME: &str = "org.freedesktop.DBus";
 /// `None` matches anything; the rule always has `type='signal'`.
 ///
 /// The connection sends the rule to the bus (`AddMatch`) and also applies it locally, because the bus delivers a
-/// signal once if it matches *any* of the connection's rules. Locally, `sender` is checked only when it is a
-/// unique name (`:1.42`) or the bus itself (`org.freedesktop.DBus`): a well-known name is resolved by the bus
-/// alone, since a signal carries its sender's unique name.
+/// signal once if it matches *any* of the connection's rules, and delivers a signal addressed to the connection
+/// (a destination) whatever its rules say. A signal carries its sender's unique name, so locally a `sender` that
+/// is a unique name (`:1.42`) or the bus itself (`org.freedesktop.DBus`) is compared directly, and a well-known
+/// name (`org.freedesktop.Notifications`) is compared against its current owner, which the connection resolves
+/// (`GetNameOwner`) and tracks (`NameOwnerChanged`). While a well-known name has no known owner, the rule
+/// matches nothing.
 ///
 /// ```
 /// use jetty_dbus::MatchRule;
@@ -100,17 +103,26 @@ impl MatchRule {
         out
     }
 
-    /// Whether `msg` is a signal this rule matches (with `sender` checked as described on the type).
-    pub fn matches(&self, msg: &Message) -> bool {
+    /// The rule's sender when it is a well-known name, which only its current owner may use.
+    pub(crate) fn well_known_sender(&self) -> Option<&str> {
+        self.sender
+            .as_deref()
+            .filter(|s| !s.starts_with(':') && *s != BUS_NAME)
+    }
+
+    /// Whether `msg` is a signal this rule matches. For a well-known `sender`, `owner` is that name's current
+    /// owner (`None`: unknown, so nothing matches); otherwise it is unused.
+    pub(crate) fn matches(&self, msg: &Message, owner: Option<&str>) -> bool {
         let field = |want: &Option<String>, got: &Option<String>| {
             want.as_ref().is_none_or(|w| got.as_ref() == Some(w))
         };
-        let sender_checked = self
-            .sender
-            .as_deref()
-            .is_some_and(|s| s.starts_with(':') || s == BUS_NAME);
+        let sender_ok = if self.well_known_sender().is_some() {
+            owner.is_some() && msg.sender.as_deref() == owner
+        } else {
+            field(&self.sender, &msg.sender)
+        };
         msg.kind == MessageType::Signal
-            && (!sender_checked || field(&self.sender, &msg.sender))
+            && sender_ok
             && field(&self.path, &msg.path)
             && field(&self.interface, &msg.interface)
             && field(&self.member, &msg.member)
@@ -119,6 +131,16 @@ impl MatchRule {
                 .as_ref()
                 .is_none_or(|a| matches!(msg.body.first(), Some(Value::Str(s)) if s == a))
     }
+}
+
+/// The rule for `name`'s `NameOwnerChanged` signals from the bus.
+pub(crate) fn owner_rule(name: &str) -> MatchRule {
+    MatchRule::new()
+        .sender(BUS_NAME)
+        .path("/org/freedesktop/DBus")
+        .interface(BUS_NAME)
+        .member("NameOwnerChanged")
+        .arg0(name)
 }
 
 #[cfg(test)]
@@ -137,10 +159,10 @@ mod tests {
     #[test]
     fn empty_rule_matches_every_signal_and_nothing_else() {
         assert_eq!(MatchRule::new().to_rule_string(), "type='signal'");
-        assert!(MatchRule::new().matches(&signal(":1.1", "M", "x")));
+        assert!(MatchRule::new().matches(&signal(":1.1", "M", "x"), None));
         let mut call = Message::method_call("/a", "M");
         call.sender = Some(":1.1".into());
-        assert!(!MatchRule::new().matches(&call));
+        assert!(!MatchRule::new().matches(&call, None));
     }
 
     #[test]
@@ -158,39 +180,30 @@ mod tests {
     }
 
     #[test]
-    fn sender_is_checked_only_for_unique_names_and_the_bus() {
-        assert!(
-            MatchRule::new()
-                .sender(":1.1")
-                .matches(&signal(":1.1", "M", "x"))
-        );
-        assert!(
-            !MatchRule::new()
-                .sender(":1.1")
-                .matches(&signal(":1.2", "M", "x"))
-        );
-        assert!(
-            !MatchRule::new()
-                .sender(BUS_NAME)
-                .matches(&signal(":1.2", "M", "x"))
-        );
-        // A well-known name is the bus's to resolve: the signal carries the owner's unique name.
-        assert!(
-            MatchRule::new()
-                .sender("org.example.Svc")
-                .matches(&signal(":1.2", "M", "x"))
-        );
+    fn sender_is_compared_directly_or_against_the_owner() {
+        let unique = MatchRule::new().sender(":1.1");
+        assert!(unique.matches(&signal(":1.1", "M", "x"), None));
+        assert!(!unique.matches(&signal(":1.2", "M", "x"), None));
+        let bus = MatchRule::new().sender(BUS_NAME);
+        assert!(!bus.matches(&signal(":1.2", "M", "x"), None));
+        assert_eq!(bus.well_known_sender(), None);
+        // A well-known name: only its current owner, and nothing while the owner is unknown.
+        let rule = MatchRule::new().sender("org.example.Svc");
+        assert_eq!(rule.well_known_sender(), Some("org.example.Svc"));
+        assert!(rule.matches(&signal(":1.2", "M", "x"), Some(":1.2")));
+        assert!(!rule.matches(&signal(":1.3", "M", "x"), Some(":1.2")));
+        assert!(!rule.matches(&signal(":1.2", "M", "x"), None));
     }
 
     #[test]
     fn arg0_needs_a_string_first_argument() {
         let rule = MatchRule::new().arg0("x");
-        assert!(rule.matches(&signal(":1.1", "M", "x")));
-        assert!(!rule.matches(&signal(":1.1", "M", "y")));
+        assert!(rule.matches(&signal(":1.1", "M", "x"), None));
+        assert!(!rule.matches(&signal(":1.1", "M", "y"), None));
         let mut m = signal(":1.1", "M", "x");
         m.body = vec![Value::U32(1)];
-        assert!(!rule.matches(&m));
+        assert!(!rule.matches(&m, None));
         m.body.clear();
-        assert!(!rule.matches(&m));
+        assert!(!rule.matches(&m, None));
     }
 }

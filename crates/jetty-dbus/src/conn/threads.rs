@@ -9,9 +9,9 @@ use std::sync::Arc;
 
 use crossbeam_channel::{Receiver, Sender, TrySendError};
 
+use super::describe;
 use super::handshake::{Frame, read_frame};
-use super::shared::{Delivery, Shared, lock};
-use super::{bus_method, describe};
+use super::shared::{Delivery, Shared, State, lock, owner_in};
 use crate::object::error_name;
 use crate::value::Type;
 use crate::{DbusError, Message, MessageType, Reply, Signature, Value};
@@ -21,6 +21,7 @@ pub(super) fn read_loop(
     mut reader: BufReader<UnixStream>,
     calls: &Sender<Message>,
 ) {
+    let mut guard = EndGuard { shared, why: None };
     let why = loop {
         match read_frame(&mut reader) {
             Ok(Frame::Message(bytes)) => match Message::decode(&bytes) {
@@ -36,7 +37,25 @@ pub(super) fn read_loop(
             Err(e) => break e,
         }
     };
-    shared.end(&why);
+    guard.why = Some(why);
+}
+
+/// Ends the connection when the reader stops, however it stops: a panic while routing still fails the pending
+/// calls and closes the signal channels.
+struct EndGuard<'a> {
+    shared: &'a Shared,
+    /// Why the reader stopped; `None` when it is unwinding from a panic.
+    why: Option<DbusError>,
+}
+
+impl Drop for EndGuard<'_> {
+    fn drop(&mut self) {
+        let why = self.why.take().unwrap_or_else(|| {
+            tracing::error!("the bus reader thread panicked; ending the connection");
+            DbusError::Disconnected
+        });
+        self.shared.end(&why);
+    }
 }
 
 fn route(shared: &Shared, calls: &Sender<Message>, msg: Message) {
@@ -73,14 +92,21 @@ fn route(shared: &Shared, calls: &Sender<Message>, msg: Message) {
     }
 }
 
-/// Offers a signal to every matching subscription; removes those whose consumer is gone and takes their rules
-/// off the bus (without waiting for the bus's answer: the reader never blocks on a reply).
+/// Applies an owner change, then offers a signal to every matching subscription; removes those whose consumer is
+/// gone and takes their rules off the bus (without waiting for the bus's answer: the reader never blocks on a
+/// reply).
 fn deliver(shared: &Shared, msg: &Message) {
     let mut gone = Vec::new();
     {
         let mut state = lock(&shared.state);
-        state.subscriptions.retain_mut(|sub| {
-            if !sub.rule.matches(msg) {
+        state.track_owner(msg);
+        let State {
+            subscriptions,
+            owners,
+            ..
+        } = &mut *state;
+        subscriptions.retain_mut(|sub| {
+            if !sub.rule.matches(msg, owner_in(owners, &sub.rule)) {
                 return true;
             }
             match (sub.sink)(msg) {
@@ -93,17 +119,16 @@ fn deliver(shared: &Shared, msg: &Message) {
                     true
                 }
                 Delivery::Closed => {
-                    gone.push(sub.rule.to_rule_string());
+                    gone.push(sub.rule.clone());
                     false
                 }
             }
         });
     }
     for rule in gone {
-        let mut remove = bus_method("RemoveMatch", vec![Value::Str(rule)]);
-        remove.no_reply = true;
-        if let Err(e) = shared.send(remove) {
-            tracing::debug!(error = %e, "cannot remove a match rule");
+        shared.remove_match(rule.to_rule_string());
+        if let Some(name) = rule.well_known_sender() {
+            shared.release_owner_watch(name);
         }
     }
 }
@@ -168,4 +193,29 @@ fn error_reply(serial: u32, name: &str, text: &str) -> Message {
     out.signature = Signature::of(&Type::Str);
     out.body = vec![Value::Str(text.to_owned())];
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_panicking_reader_still_ends_the_connection() {
+        let (shared, _peer) = Shared::for_test(1);
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        lock(&shared.state).pending.insert(5, tx);
+        let unwound = catch_unwind(AssertUnwindSafe(|| {
+            let _guard = EndGuard {
+                shared: &shared,
+                why: None,
+            };
+            panic!("a routing bug");
+        }));
+        assert!(unwound.is_err());
+        assert!(lock(&shared.state).closed, "the connection ended");
+        assert!(
+            rx.recv().is_err(),
+            "the pending call failed instead of waiting for its timeout"
+        );
+    }
 }

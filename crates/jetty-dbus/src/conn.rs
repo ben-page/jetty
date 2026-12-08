@@ -37,9 +37,9 @@ use crossbeam_channel::{Receiver, TrySendError, bounded};
 
 use self::handshake::{authenticate, connect, handshake_error, hello};
 pub(crate) use self::shared::{Delivery, Sink};
-use self::shared::{Shared, State, Subscription, lock};
+use self::shared::{OwnerWatch, Shared, State, Subscription, lock};
 use self::threads::{dispatch_loop, read_loop};
-use crate::rule::BUS_NAME;
+use crate::rule::{BUS_NAME, owner_rule};
 use crate::{
     BusAddress, DbusError, MatchRule, Message, MessageType, ObjectHandler, Signature, Value,
     session_addresses,
@@ -51,6 +51,8 @@ pub const SIGNAL_QUEUE: usize = 256;
 const DISPATCH_QUEUE: usize = 256;
 /// The longest the bus may take to answer each step of the handshake (SASL lines, the `Hello` reply).
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// The bus's error for `GetNameOwner` on a name nobody owns.
+const NAME_HAS_NO_OWNER: &str = "org.freedesktop.DBus.Error.NameHasNoOwner";
 /// The longest one write may block. A bus that stops reading for this long is treated as gone.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long the connection's own bus calls (`AddMatch`, `RemoveMatch`) wait.
@@ -253,25 +255,93 @@ impl Connection {
     }
 
     /// Registers `sink` for the signals `rule` matches, then adds the rule on the bus (in that order, so no signal
-    /// the bus starts sending is missed).
+    /// the bus starts sending is missed). A well-known sender's owner is resolved and tracked first.
     pub(crate) fn subscribe(&self, rule: MatchRule, sink: Sink) -> Result<(), DbusError> {
         let shared = self.shared();
+        let watched = rule.well_known_sender().map(str::to_owned);
+        if let Some(name) = &watched {
+            self.watch_owner(name)?;
+        }
         let id = shared.next_subscription.fetch_add(1, Ordering::Relaxed);
         let rule_string = rule.to_rule_string();
-        {
+        let registered = {
+            let mut state = lock(&shared.state);
+            if state.closed {
+                false
+            } else {
+                state.subscriptions.push(Subscription { id, rule, sink });
+                true
+            }
+        };
+        let result = if registered {
+            self.call(
+                bus_method("AddMatch", vec![Value::Str(rule_string)]),
+                BUS_CALL_TIMEOUT,
+            )
+            .map(|_| ())
+        } else {
+            Err(DbusError::Disconnected)
+        };
+        if result.is_err() {
+            shared.remove_subscription(id);
+            if let Some(name) = &watched {
+                shared.release_owner_watch(name);
+            }
+        }
+        result
+    }
+
+    /// Takes a reference to `name`'s owner watch. The first one adds the bus rule for its `NameOwnerChanged`
+    /// signals, then asks `GetNameOwner` (in that order, so no change is missed). A change the reader applies
+    /// before the reply arrives wins over the reply.
+    fn watch_owner(&self, name: &str) -> Result<(), DbusError> {
+        let shared = self.shared();
+        let first = {
             let mut state = lock(&shared.state);
             if state.closed {
                 return Err(DbusError::Disconnected);
             }
-            state.subscriptions.push(Subscription { id, rule, sink });
+            let watch = state.owners.entry(name.to_owned()).or_insert(OwnerWatch {
+                owner: None,
+                resolved: false,
+                refs: 0,
+            });
+            watch.refs += 1;
+            watch.refs == 1
+        };
+        if !first {
+            return Ok(());
         }
-        let result = self.call(
-            bus_method("AddMatch", vec![Value::Str(rule_string)]),
-            BUS_CALL_TIMEOUT,
-        );
-        if let Err(e) = result {
-            shared.remove_subscription(id);
-            return Err(e);
+        let owner = self
+            .call(
+                bus_method(
+                    "AddMatch",
+                    vec![Value::Str(owner_rule(name).to_rule_string())],
+                ),
+                BUS_CALL_TIMEOUT,
+            )
+            .and_then(|_| {
+                self.call(
+                    bus_method("GetNameOwner", vec![Value::Str(name.to_owned())]),
+                    BUS_CALL_TIMEOUT,
+                )
+            });
+        let owner = match owner {
+            Ok(reply) => match reply.body.first() {
+                Some(Value::Str(owner)) => Some(owner.clone()),
+                _ => None,
+            },
+            Err(DbusError::Remote { name: error, .. }) if error == NAME_HAS_NO_OWNER => None,
+            Err(e) => {
+                shared.release_owner_watch(name);
+                return Err(e);
+            }
+        };
+        if let Some(watch) = lock(&shared.state).owners.get_mut(name)
+            && !watch.resolved
+        {
+            watch.owner = owner;
+            watch.resolved = true;
         }
         Ok(())
     }
@@ -287,10 +357,12 @@ impl Connection {
             return Err(DbusError::InvalidValue("an invalid object path"));
         }
         let shared = self.shared();
+        // `objects` first, then `closed` while holding it: `end` sets `closed` before it takes the map (it never
+        // holds both), so a handler inserted here is either refused or dropped by `end`, never stranded.
+        let mut objects = lock(&shared.objects);
         if lock(&shared.state).closed {
             return Err(DbusError::Disconnected);
         }
-        let mut objects = lock(&shared.objects);
         if objects.contains_key(path) {
             return Err(DbusError::PathInUse(path.to_owned()));
         }
@@ -372,15 +444,7 @@ mod tests {
 
     #[test]
     fn serials_skip_zero() {
-        let (a, _b) = UnixStream::pair().unwrap();
-        let shared = Shared {
-            writer: Mutex::new(a.try_clone().unwrap()),
-            control: a,
-            serial: AtomicU32::new(u32::MAX),
-            next_subscription: AtomicU64::new(0),
-            state: Mutex::new(State::default()),
-            objects: Mutex::new(HashMap::new()),
-        };
+        let (shared, _peer) = Shared::for_test(u32::MAX);
         assert_eq!(shared.next_serial(), u32::MAX);
         assert_eq!(shared.next_serial(), 1);
     }

@@ -677,3 +677,100 @@ fn a_connection_debug_names_it() {
     let c: Connection = bus.connect();
     assert!(format!("{c:?}").contains(c.unique_name()));
 }
+
+/// A unicast signal (destination = our unique name) reaches us whatever our match rules say, so a rule's
+/// well-known sender must be checked locally against that name's current owner.
+#[test]
+fn well_known_sender_is_checked_against_its_current_owner() {
+    const NAME: &str = "org.example.Notify";
+    let bus = FakeBus::new();
+    let first = bus.peer(NAME);
+    let rogue = bus.connect();
+    let c = bus.connect();
+    let rx = c
+        .signals(
+            MatchRule::new()
+                .sender(NAME)
+                .interface("org.example.N")
+                .member("Act"),
+        )
+        .unwrap();
+    let sync = c.signals(MatchRule::new().member("Sync")).unwrap();
+    let owners = name_owner_changes(&c, NAME).unwrap();
+
+    // A signal sent straight to `c`, then a sync signal from the same sender: once the sync arrives, the
+    // first was handled.
+    let unicast = |from: &Connection, member: &str, text: &str| {
+        let mut m = Message::signal("/n", "org.example.N", member);
+        m.destination = Some(c.unique_name().to_owned());
+        m.signature = sig("s");
+        m.body = vec![Value::Str(text.into())];
+        from.send(m).unwrap();
+    };
+    let synced = |from: &Connection| {
+        unicast(from, "Sync", "");
+        sync.recv_timeout(WAIT).unwrap();
+    };
+
+    unicast(&rogue, "Act", "forged");
+    synced(&rogue);
+    first
+        .emit(
+            "/n",
+            "org.example.N",
+            "Act",
+            "s",
+            vec![Value::Str("first".into())],
+        )
+        .unwrap();
+    assert_eq!(first_str(&rx.recv_timeout(WAIT).unwrap()), "first");
+
+    // The name moves to another connection: the old owner's signals stop counting, the new one's count.
+    jetty_dbus::release_name(first.connection(), NAME).unwrap();
+    assert_eq!(
+        owners.recv_timeout(WAIT).unwrap(),
+        (Some(first.connection().unique_name().to_owned()), None)
+    );
+    let second = bus.peer(NAME);
+    assert_eq!(
+        owners.recv_timeout(WAIT).unwrap(),
+        (None, Some(second.connection().unique_name().to_owned()))
+    );
+    unicast(first.connection(), "Act", "stale");
+    synced(first.connection());
+    unicast(&rogue, "Act", "forged again");
+    synced(&rogue);
+    second
+        .emit(
+            "/n",
+            "org.example.N",
+            "Act",
+            "s",
+            vec![Value::Str("second".into())],
+        )
+        .unwrap();
+    assert_eq!(first_str(&rx.recv_timeout(WAIT).unwrap()), "second");
+    assert!(rx.try_recv().is_err(), "nothing else was delivered");
+}
+
+/// While the name has no owner, nothing matches a rule naming it.
+#[test]
+fn well_known_sender_without_an_owner_matches_nothing() {
+    let bus = FakeBus::new();
+    let rogue = bus.connect();
+    let c = bus.connect();
+    let rx = c
+        .signals(MatchRule::new().sender("org.example.Absent").member("Act"))
+        .unwrap();
+    let sync = c.signals(MatchRule::new().member("Sync")).unwrap();
+    for member in ["Act", "Sync"] {
+        let mut m = Message::signal("/n", "org.example.N", member);
+        m.destination = Some(c.unique_name().to_owned());
+        rogue.send(m).unwrap();
+    }
+    sync.recv_timeout(WAIT).unwrap();
+    assert!(
+        rx.try_recv().is_err(),
+        "an unowned name's rule matched a signal"
+    );
+}

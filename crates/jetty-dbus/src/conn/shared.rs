@@ -11,7 +11,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crossbeam_channel::Sender;
 
-use crate::{DbusError, MatchRule, Message, ObjectHandler};
+use super::bus_method;
+use crate::rule::{BUS_NAME, owner_rule};
+use crate::{DbusError, MatchRule, Message, ObjectHandler, Value};
 
 /// What a subscription does with a matching signal.
 pub(crate) enum Delivery {
@@ -34,11 +36,52 @@ pub(super) struct Subscription {
 
 pub(super) type Handler = Arc<Mutex<Box<dyn ObjectHandler>>>;
 
+/// The tracked owner of a well-known name some subscription's rule names as its sender.
+pub(super) struct OwnerWatch {
+    /// The owner's unique name; `None` while unknown or unowned.
+    pub(super) owner: Option<String>,
+    /// Whether a `NameOwnerChanged` or the `GetNameOwner` reply has set `owner` (a later reply must not
+    /// overwrite a change the reader already applied).
+    pub(super) resolved: bool,
+    /// How many subscriptions name it.
+    pub(super) refs: usize,
+}
+
 #[derive(Default)]
 pub(super) struct State {
     pub(super) closed: bool,
     pub(super) pending: HashMap<u32, Sender<Message>>,
     pub(super) subscriptions: Vec<Subscription>,
+    /// Well-known name → its tracked owner.
+    pub(super) owners: HashMap<String, OwnerWatch>,
+}
+
+impl State {
+    /// Applies a `NameOwnerChanged` from the bus to a watched name. Only the bus can send as
+    /// `org.freedesktop.DBus` (it sets every message's sender), so the signal is trusted.
+    pub(super) fn track_owner(&mut self, msg: &Message) {
+        let from_bus = msg.sender.as_deref() == Some(BUS_NAME)
+            && msg.interface.as_deref() == Some(BUS_NAME)
+            && msg.member.as_deref() == Some("NameOwnerChanged");
+        if !from_bus {
+            return;
+        }
+        let [Value::Str(name), Value::Str(_), Value::Str(new)] = msg.body.as_slice() else {
+            return;
+        };
+        if let Some(watch) = self.owners.get_mut(name) {
+            watch.owner = (!new.is_empty()).then(|| new.clone());
+            watch.resolved = true;
+        }
+    }
+}
+
+/// The tracked owner of `rule`'s well-known sender in `owners`, if it has one.
+pub(super) fn owner_in<'a>(
+    owners: &'a HashMap<String, OwnerWatch>,
+    rule: &MatchRule,
+) -> Option<&'a str> {
+    owners.get(rule.well_known_sender()?)?.owner.as_deref()
 }
 
 /// What the reader, the dispatch thread and the user-facing handle share.
@@ -119,9 +162,58 @@ impl Shared {
         self.shutdown();
     }
 
-    pub(super) fn remove_subscription(&self, id: u64) -> Option<MatchRule> {
+    pub(super) fn remove_subscription(&self, id: u64) {
         let mut state = lock(&self.state);
-        let at = state.subscriptions.iter().position(|s| s.id == id)?;
-        Some(state.subscriptions.remove(at).rule)
+        if let Some(at) = state.subscriptions.iter().position(|s| s.id == id) {
+            state.subscriptions.remove(at);
+        }
+    }
+
+    /// Drops one reference to `name`'s owner watch; the last one removes the watch and its rule on the bus
+    /// (without waiting for the bus's answer).
+    pub(super) fn release_owner_watch(&self, name: &str) {
+        let last = {
+            let mut state = lock(&self.state);
+            match state.owners.get_mut(name) {
+                Some(watch) if watch.refs > 1 => {
+                    watch.refs -= 1;
+                    false
+                }
+                Some(_) => {
+                    state.owners.remove(name);
+                    true
+                }
+                None => false,
+            }
+        };
+        if last {
+            self.remove_match(owner_rule(name).to_rule_string());
+        }
+    }
+
+    /// Sends `RemoveMatch` for `rule` without waiting for the answer.
+    pub(super) fn remove_match(&self, rule: String) {
+        let mut remove = bus_method("RemoveMatch", vec![Value::Str(rule)]);
+        remove.no_reply = true;
+        if let Err(e) = self.send(remove) {
+            tracing::debug!(error = %e, "cannot remove a match rule");
+        }
+    }
+}
+
+#[cfg(test)]
+impl Shared {
+    /// A `Shared` over one end of a socket pair, with serials starting at `serial`; the other end is returned.
+    pub(super) fn for_test(serial: u32) -> (Self, UnixStream) {
+        let (a, b) = UnixStream::pair().unwrap();
+        let shared = Self {
+            writer: Mutex::new(a.try_clone().unwrap()),
+            control: a,
+            serial: AtomicU32::new(serial),
+            next_subscription: AtomicU64::new(0),
+            state: Mutex::new(State::default()),
+            objects: Mutex::new(HashMap::new()),
+        };
+        (shared, b)
     }
 }

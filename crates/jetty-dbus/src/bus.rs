@@ -3,8 +3,8 @@
 use crossbeam_channel::{Receiver, TrySendError, bounded};
 
 use crate::conn::{BUS_CALL_TIMEOUT, Delivery, bus_method};
-use crate::rule::BUS_NAME;
-use crate::{Connection, DbusError, MatchRule, Message, SIGNAL_QUEUE, Value};
+use crate::rule::owner_rule;
+use crate::{Connection, DbusError, Message, SIGNAL_QUEUE, Value};
 
 /// `RequestName` flag: fail rather than wait in the queue when another connection owns the name.
 const DO_NOT_QUEUE: u32 = 0x4;
@@ -90,12 +90,7 @@ pub fn name_has_owner(c: &Connection, name: &str) -> Result<bool, DbusError> {
 /// # Errors
 /// What [`Connection::signals`] returns.
 pub fn name_owner_changes(c: &Connection, name: &str) -> Result<Receiver<OwnerChange>, DbusError> {
-    let rule = MatchRule::new()
-        .sender(BUS_NAME)
-        .path("/org/freedesktop/DBus")
-        .interface(BUS_NAME)
-        .member("NameOwnerChanged")
-        .arg0(name);
+    let rule = owner_rule(name);
     let (tx, rx) = bounded(SIGNAL_QUEUE);
     c.subscribe(
         rule,
