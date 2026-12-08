@@ -123,7 +123,7 @@ impl Report<'_> {
                 }
                 if let Some(text) = self.text {
                     out.push(b';');
-                    write_code_points(out, text);
+                    write_code_points(out, text.chars());
                 }
                 out.push(b'u');
             }
@@ -146,14 +146,32 @@ impl Report<'_> {
     }
 }
 
-/// `text`'s code points in decimal, joined by `:`.
-fn write_code_points(out: &mut Vec<u8>, text: &str) {
-    for (i, c) in text.chars().enumerate() {
+/// `code_points` in decimal, joined by `:`.
+fn write_code_points(out: &mut Vec<u8>, code_points: impl Iterator<Item = char>) {
+    for (i, c) in code_points.enumerate() {
         if i > 0 {
             out.push(b':');
         }
         push_decimal(out, u32::from(c));
     }
+}
+
+/// Appends `text` committed with no key. Under report-all-keys and report-text it is a text event, `CSI 0 ; ; code
+/// points u` with the control characters left out (nothing if none remain); under any other flags it is `text` as
+/// typed.
+pub(super) fn encode_text(flags: KittyFlags, text: &str, out: &mut Vec<u8>) {
+    if !flags.contains(KittyFlags::REPORT_ALL_AS_ESCAPES.union(KittyFlags::REPORT_TEXT)) {
+        out.extend_from_slice(text.as_bytes());
+        return;
+    }
+    let mut printable = text.chars().filter(|c| !c.is_control()).peekable();
+    if printable.peek().is_none() {
+        return;
+    }
+    push_csi(out);
+    out.extend_from_slice(b"0;;");
+    write_code_points(out, printable);
+    out.push(b'u');
 }
 
 fn holds_any(mods: Modifiers, set: Modifiers) -> bool {
@@ -356,7 +374,7 @@ fn report(flags: KittyFlags, event: &KeyEvent, form: KittyForm, mods: Modifiers)
 
 #[cfg(test)]
 mod tests {
-    use crate::input::{Key, KeyEvent, KeyKind, NamedKey, encode_key};
+    use crate::input::{Key, KeyEvent, KeyKind, NamedKey, encode_key, encode_text};
     use crate::state::{AnsiMode, DecMode, Keypad, KittyFlags, Modes};
 
     fn ch(c: char, mods: &str) -> KeyEvent {
@@ -678,5 +696,36 @@ mod tests {
         modes.set_ansi(AnsiMode::Newline, true);
         check_in(&modes, 1, vec![(named(NamedKey::Enter, ""), "\r\n")]);
         check_in(&modes, 9, vec![(named(NamedKey::Enter, ""), "\x1b[13u")]);
+    }
+
+    fn text_sent(flags: u8, text: &str) -> String {
+        let mut out = Vec::new();
+        encode_text(KittyFlags::from_bits_truncate(flags), text, &mut out);
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    #[test]
+    fn text_without_a_key_is_a_text_event_under_flags_8_and_16() {
+        assert_eq!(text_sent(25, "测试"), "\x1b[0;;27979:35797u");
+        assert_eq!(text_sent(31, "é"), "\x1b[0;;233u");
+    }
+
+    #[test]
+    fn text_without_a_key_is_utf8_without_both_flags() {
+        for flags in [0, 1, 9, 16, 23] {
+            assert_eq!(text_sent(flags, "测试\t"), "测试\t", "flags {flags}");
+        }
+    }
+
+    #[test]
+    fn text_events_leave_out_controls() {
+        assert_eq!(text_sent(25, "a\tb"), "\x1b[0;;97:98u");
+        assert_eq!(text_sent(25, "a\u{85}"), "\x1b[0;;97u");
+    }
+
+    #[test]
+    fn text_events_with_nothing_left_send_nothing() {
+        assert_eq!(text_sent(25, "\n"), "");
+        assert_eq!(text_sent(25, ""), "");
     }
 }

@@ -439,3 +439,13 @@ reason = "the alternate screen is never entered, so the wheel sends nothing; bod
 engine = "jetty-vt"
 case = "alternate_scroll_follows_decckm"
 reason = "the alternate screen is never entered, so the wheel sends nothing; body: plan 04 (ops::altscreen::mode_1049)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "commit_text_under_all_keys_and_text_is_a_text_event"
+reason = "the kitty flags are never set, so the commit stays UTF-8; body: plan 03 (ops::keyboard::kitty_push)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "commit_text_event_leaves_out_controls"
+reason = "the kitty flags are never set, so the commit stays UTF-8; body: plan 03 (ops::keyboard::kitty_push)"

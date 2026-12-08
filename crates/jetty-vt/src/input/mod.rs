@@ -87,8 +87,10 @@ pub(crate) fn encode_mouse(
     mouse_report::encode(modes, screen, *event, out);
 }
 
-/// Appends the bytes committing `text` with no key sends (an IME commit). Body: plan 05.
-pub(crate) fn encode_text(_kitty: KittyFlags, _text: &str, _out: &mut Vec<u8>) {}
+/// Appends the bytes committing `text` with no key sends (an IME commit).
+pub(crate) fn encode_text(kitty: KittyFlags, text: &str, out: &mut Vec<u8>) {
+    kitty::encode_text(kitty, text, out);
+}
 
 #[cfg(test)]
 mod tests {

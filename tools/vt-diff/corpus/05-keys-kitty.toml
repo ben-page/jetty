@@ -199,3 +199,75 @@ sources = [
 ]
 [case.expect]
 output = [ { input = '\e[A' }, { input = '\e[1;1:3A' }, { input = '\x01' }, { input = '\e' } ]
+
+[[case]]
+name = "commit_text_without_kitty_flags_is_utf8"
+covers = ['kitty key reports (`CSI … u` and friends)']
+size = [10, 1]
+steps = [
+  { commit = '日本' },
+]
+principle = 4
+sources = [
+  "kitty keyboard protocol, Report all keys as escape codes (https://sw.kovidgoyal.net/kitty/keyboard-protocol/): \"Key events that generate text, such as plain key presses without modifiers, result in just the text being sent, in the legacy protocol.\"",
+]
+[case.expect]
+output = [ { input = '日本' } ]
+
+[[case]]
+name = "commit_text_under_all_keys_and_text_is_a_text_event"
+covers = ['kitty key reports (`CSI … u` and friends)']
+size = [10, 1]
+steps = [
+  { bytes = '\e[>24u' }, { commit = '测试' },
+]
+principle = 4
+sources = [
+  "kitty keyboard protocol, Text as code points (https://sw.kovidgoyal.net/kitty/keyboard-protocol/): \"If no known key is associated with the text the key number 0 must be used.\"",
+  "kitty keyboard protocol, Text as code points (https://sw.kovidgoyal.net/kitty/keyboard-protocol/): \"If multiple code points are present, they must be separated by colons.\"",
+  "kitty keyboard protocol, Modifiers (https://sw.kovidgoyal.net/kitty/keyboard-protocol/): \"If the modifier field is not present in the escape code, its default value is 1 which means no modifiers.\"",
+]
+[case.expect]
+output = [ { input = '\e[0;;27979:35797u' } ]
+
+[[case]]
+name = "commit_text_under_all_keys_alone_is_utf8"
+covers = ['kitty key reports (`CSI … u` and friends)']
+size = [10, 1]
+steps = [
+  { bytes = '\e[>8u' }, { commit = 'é' },
+]
+principle = 4
+sources = [
+  "kitty keyboard protocol, Report all keys as escape codes (https://sw.kovidgoyal.net/kitty/keyboard-protocol/): \"If the text is needed as well, combine with the Report associated text enhancement below.\"",
+]
+[case.expect]
+output = [ { input = 'é' } ]
+
+[[case]]
+name = "commit_text_under_report_text_alone_is_utf8"
+covers = ['kitty key reports (`CSI … u` and friends)']
+size = [10, 1]
+steps = [
+  { bytes = '\e[>16u' }, { commit = 'é' },
+]
+principle = 4
+sources = [
+  "kitty keyboard protocol, Report associated text (https://sw.kovidgoyal.net/kitty/keyboard-protocol/): \"Note that this flag is an enhancement to Report all keys as escape codes and is undefined if used without it. (Undefined, so Jetty sends what it sends without the flag: the text.)\"",
+]
+[case.expect]
+output = [ { input = 'é' } ]
+
+[[case]]
+name = "commit_text_event_leaves_out_controls"
+covers = ['kitty key reports (`CSI … u` and friends)']
+size = [10, 1]
+steps = [
+  { bytes = '\e[>24u' }, { commit = 'a\tb' },
+]
+principle = 4
+sources = [
+  "kitty keyboard protocol, Text as code points (https://sw.kovidgoyal.net/kitty/keyboard-protocol/): \"The associated text must not contain control codes (control codes are code points below U+0020 and codepoints in the C0 and C1 blocks).\"",
+]
+[case.expect]
+output = [ { input = '\e[0;;97:98u' } ]

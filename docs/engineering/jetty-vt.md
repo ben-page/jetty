@@ -120,7 +120,8 @@ shown and 1007 set, a wheel press sends one cursor up or down (`SS3` under DECCK
 `scroll-back(5,line)` binding); here the host sends one press per line it wants scrolled.
 
 **Text without a key** (an IME commit) goes through `encode_text`: with kitty flags 8 and 16 set it is
-`CSI 0 ; ; code-points u`; otherwise the text as typed.
+`CSI 0 ; ; code-points u` with its control characters left out (nothing if none remain); otherwise the text as typed,
+controls included.
 
 The rulings are in `docs/superpowers/plans/2026-12-08-jetty-vt-05-input.md`.
 

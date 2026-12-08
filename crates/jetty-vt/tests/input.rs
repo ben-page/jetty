@@ -126,6 +126,17 @@ fn kitty_feature_off_keeps_legacy_keys() {
 }
 
 #[test]
+fn kitty_feature_off_sends_text_as_utf8() {
+    let mut config = Config::new(Size::new(10, 2));
+    config.features.kitty_keyboard = false;
+    let mut t = Terminal::new(config);
+    feed(&mut t, b"\x1b[>24u");
+    let mut out = Vec::new();
+    t.encode_text("测试", &mut out);
+    assert_eq!(out, "测试".as_bytes());
+}
+
+#[test]
 fn every_encoder_appends() {
     let mut t = term();
     feed(&mut t, b"\x1b[?1004h\x1b[?2004h\x1b[?1000h");
