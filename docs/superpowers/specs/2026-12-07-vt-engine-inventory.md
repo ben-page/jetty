@@ -46,9 +46,9 @@ Table rows by family and tier. A row may group sequences that share a tier (all 
 | DEC private modes (DECSET / DECRST) | 20 | 4 | 23 | 15 | 62 |
 | OSC | 15 | 8 | 20 | 10 | 53 |
 | DCS, APC, PM and SOS | 3 | 2 | 7 | 7 | 19 |
-| Replies | 16 | 10 | 14 | 6 | 46 |
+| Replies | 17 | 10 | 14 | 6 | 47 |
 | Engine behaviors | 47 | 4 | 2 | 4 | 57 |
-| **Total** | **192** | **35** | **100** | **79** | **406** |
+| **Total** | **193** | **35** | **100** | **79** | **407** |
 
 ## Decisions
 
@@ -530,19 +530,20 @@ intermediates, and drop a sequence that overflows (engine behaviors table).
 
 ### Input the program receives
 
-The client produces key input; the engine holds the modes. Mouse, focus and paste wrapping can come from the engine
-(workaround 6).
+The engine encodes all of these from host input against its current modes (design §5.3); the client sends key events,
+paste text, focus changes and mouse events.
 
 | Key | Name | rio | ala | xterm common? | Tier | Notes |
 |---|---|---|---|---|---|---|
-| `CSI 200 ~ … CSI 201 ~` | Bracketed paste | I | I | yes | v1 | Neither engine wraps; the embedder does. |
+| `CSI 200 ~ … CSI 201 ~` | Bracketed paste | I | I | yes | v1 | Neither engine wraps; the embedder does. Engine wraps. |
+| Paste sanitizing | Remove a pasted paste-end marker and unsafe controls | N | N | — | v1 | Stops pasted text from ending bracketed paste early and running as typed input. |
 | `CSI I` · `CSI O` | Focus in / out | I | I | yes | v1 | |
 | `CSI M Cb Cx Cy` | X10/normal mouse report (and 1005 UTF-8 coordinates) | I | I | yes | v1 | Jetty encodes X10 and SGR today; 1005 missing. |
 | `CSI < Pb ; Px ; Py M\|m` | SGR mouse report (1016: pixels) | I | I | yes | v1 | Pixel form v3. |
 | `CSI Pb ; Px ; Py M` | urxvt mouse report | N | N | rare | v3 | |
-| Cursor, function, editing and keypad keys; xterm modifier parameters | | I | I | yes | v1 | Client. The engine holds DECCKM, DECKPAM. |
-| `CSI 27 ; m ; k ~` | modifyOtherKeys report | I | I | yes | v1 | Client; the engine holds the level. |
-| kitty key reports (`CSI … u` and friends) | | I | I | yes | v1 | Client (#108); the engine holds the flags. |
+| Cursor, function, editing and keypad keys; xterm modifier parameters | | I | I | yes | v1 | Engine, from DECCKM and DECKPAM. |
+| `CSI 27 ; m ; k ~` | modifyOtherKeys report | I | I | yes | v1 | Engine, from the level it holds. |
+| kitty key reports (`CSI … u` and friends) | | I | I | yes | v1 | Engine, from the flags it holds (#108). |
 | `CSI k ; m u` formatOtherKeys · win32-input-mode reports | | N | N | rare | v3 | |
 | Highlight tracking, DEC locator, contour passive mouse and selection reports; VT52 keys; readline mouse output | | N | N | obsolete | won't | |
 
@@ -584,7 +585,7 @@ The client produces key input; the engine holds the modes. Mouse, focus and past
 | Absolute line numbers | Stable number per line, numbering epochs | P | N | — | v1 | rio: an eviction count only. Workaround 3. |
 | Text extraction | Stream and block; soft wraps joined; trailing blanks dropped; zero-width marks kept; tabs restored | Y | Y | — | v1 | Workaround 7. |
 | Word and line boundaries | For double-click and keyboard selection | Y | Y | — | v1 | Design spec §7.2. Word characters are a setting. |
-| Regex search over scrollback | Both directions; matches across soft wraps | Y | Y | — | v1 | Design spec §7.2. Smart case is the client's choice. |
+| Regex search over scrollback | Both directions; matches across soft wraps | Y | Y | — | v1 | Design spec §7.2. Engine, with `regex-automata`; smart case is a parameter. |
 | Occupied line length | Last non-blank cell, full width if soft-wrapped | Y | Y | — | v1 | For copy and search. |
 | Selection model (kinds, rotation with scrolling) | | Y | Y | — | won't | Jetty selects in the client by absolute position. |
 | Vi mode, bracket and inline-char searches | | Y | Y | — | won't | Client. |
@@ -599,7 +600,7 @@ The client produces key input; the engine holds the modes. Mouse, focus and past
 | DECSTR contents | Soft reset per VT510: modes, SGR, margins, charsets, saved cursor; screen kept | N | N | — | v1 | Decision 1. |
 | DECSC contents | Position, SGR, hyperlink, charsets, pending wrap, origin mode | P | P | — | v1 | Origin mode missing in both. |
 | Hyperlink storage | Id and URI per cell span | Y | Y | — | v2 | No 16-bit cap (constraint). |
-| Prompt row marks | OSC 133 marks kept with rows in scrollback | Y | N | — | v1 | For jumping between prompts and the command feed (design spec §7.5). |
+| Prompt row marks | OSC 133 marks kept with rows in scrollback | Y | N | — | v1 | For jumping between prompts and the command feed (design spec §7.5). They move with their rows through reflow. |
 | Typed events | Title, bell, cwd, shell marks, status, notifications, progress, clipboard, colors | P | P | — | v1 | rio mixes in Rio-app events. Workaround 1. |
 | Reply order | Replies in query byte order | P | P | — | v1 | Workaround 2. |
 | Reply policy | Identity and which replies are on | N | N | — | v1 | Workaround 4. |
