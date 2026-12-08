@@ -83,7 +83,7 @@ impl ClientApp {
                 }
             }
             Command::ResizeMode => {
-                self.resize_mode = if self.resize_mode.is_none()
+                let next = if self.resize_mode.is_none()
                     && self.focused.is_some()
                     && !self.scratch_has_keys()
                 {
@@ -91,6 +91,11 @@ impl ClientApp {
                 } else {
                     None
                 };
+                if next.is_some() {
+                    // One mode at a time (R-B4).
+                    self.end_modes();
+                }
+                self.resize_mode = next;
             }
             Command::Resize(dir) => self.nudge_pane(dir, 1),
             Command::ShowShortcuts => self.show_shortcuts(),

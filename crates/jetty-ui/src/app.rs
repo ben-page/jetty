@@ -555,7 +555,7 @@ pub struct ClientApp {
     /// Menu mode: the menu bar driven from the keyboard.
     menu: MenuNav,
     /// The search bar, while open (it takes every key first).
-    search: Option<crate::search::SearchBar>,
+    search: crate::search::SearchSlot,
     scratch: ScratchUi,
     windows: windows::WindowsUi,
     client_state: ClientState,
@@ -697,7 +697,7 @@ impl ClientApp {
             scroll_fades: HashMap::new(),
             resize_mode: None,
             menu: MenuNav::default(),
-            search: None,
+            search: crate::search::SearchSlot::default(),
             scratch: ScratchUi::default(),
             windows: windows::WindowsUi::default(),
             client_state: opts.client_state,

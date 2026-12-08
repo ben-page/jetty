@@ -150,6 +150,47 @@ pub struct SearchBar {
     suppress_text: bool,
 }
 
+/// The window's search bar, while open, and the request ids, which outlive
+/// each bar: a reopened bar never takes an answer meant for the one before.
+#[derive(Debug, Default)]
+pub struct SearchSlot {
+    bar: Option<SearchBar>,
+    /// The last request id a closed bar used.
+    last_id: u32,
+}
+
+impl SearchSlot {
+    /// The open bar.
+    #[must_use]
+    pub fn bar(&self) -> Option<&SearchBar> {
+        self.bar.as_ref()
+    }
+
+    /// The open bar, to change.
+    pub fn bar_mut(&mut self) -> Option<&mut SearchBar> {
+        self.bar.as_mut()
+    }
+
+    /// Opens a bar on `term`. An open bar on `term` stays as it is (its
+    /// query too); one on another terminal closes first.
+    pub fn open(&mut self, term: TerminalId) {
+        if self.bar.as_ref().is_some_and(|b| b.term == term) {
+            return;
+        }
+        self.close();
+        let mut bar = SearchBar::new(term);
+        bar.next_id = self.last_id;
+        self.bar = Some(bar);
+    }
+
+    /// Closes the bar, keeping its last request id.
+    pub fn close(&mut self) {
+        if let Some(bar) = self.bar.take() {
+            self.last_id = bar.next_id;
+        }
+    }
+}
+
 impl SearchBar {
     /// An empty bar for `term`. The `Text` of the chord that opened it, if
     /// one follows in the same frame, is dropped.
@@ -505,6 +546,54 @@ mod tests {
 
     fn type_query(b: &mut SearchBar, q: &str) -> u32 {
         searched(send(b, &text(q))).0
+    }
+
+    #[test]
+    fn a_reopened_bar_ignores_the_old_bars_answers() {
+        let rows = [p(19, 0), p(20, 0)];
+        let mut slot = SearchSlot::default();
+        slot.open(t());
+        let first = slot.bar_mut().unwrap();
+        first.finish_frame();
+        let old = type_query(first, "x");
+        let Some(ClientMsg::SearchVisible { request: old_v, .. }) = first.visible_request(&rows, 5)
+        else {
+            panic!("expected a visible request");
+        };
+        // Esc, then Ctrl+Shift+F again on the same terminal.
+        slot.close();
+        assert!(slot.bar().is_none());
+        slot.open(t());
+        let bar = slot.bar_mut().unwrap();
+        bar.finish_frame();
+        let new = type_query(bar, "y");
+        assert!(new != old && new != old_v, "ids are not reused");
+        assert_eq!(bar.on_result(old, SearchOutcome::NotFound, &edges()), None);
+        assert_eq!(bar.status, SearchStatus::Searching);
+        assert_eq!(
+            bar.on_result(old_v, SearchOutcome::Found(r(1, 0, 0)), &edges()),
+            None
+        );
+        let Some(ClientMsg::SearchVisible { request, .. }) = bar.visible_request(&rows, 5) else {
+            panic!("expected a visible request");
+        };
+        assert!(request != old && request != old_v);
+        bar.on_matches(old_v, &[r(19, 0, 0)]);
+        assert_eq!(bar.visible.len(), 0, "the old bar's highlights");
+        bar.on_matches(request, &[r(20, 0, 0)]);
+        assert_eq!(bar.visible, [r(20, 0, 0)]);
+
+        // Opening on the same terminal keeps the bar; on another, a new one
+        // that keeps counting.
+        slot.open(t());
+        assert_eq!(slot.bar().map(|b| b.query.as_str()), Some("y"));
+        slot.open(TerminalId::from(9));
+        let other = slot.bar_mut().unwrap();
+        other.finish_frame();
+        let BarKey::Send(ClientMsg::Search { request: z, .. }) = send(other, &text("z")) else {
+            panic!("expected a search");
+        };
+        assert!(z > request, "{z} after {request}");
     }
 
     #[test]

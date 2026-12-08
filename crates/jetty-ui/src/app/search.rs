@@ -19,22 +19,21 @@ const BAR_MARGIN: f32 = 8.0;
 const SHOWN_QUERY_CHARS: usize = 48;
 
 impl ClientApp {
-    /// Opens the search bar on `term`, ending menu mode and resize mode; an
+    /// Opens the search bar on `term`, ending the other modes (R-B4); an
     /// open bar on `term` keeps its query.
     pub(super) fn open_search(&mut self, term: TerminalId) {
-        self.menu.leave();
-        self.resize_mode = None;
-        if self.search.as_ref().is_some_and(|b| b.term == term) {
+        if self.search.bar().is_some_and(|b| b.term == term) {
             return;
         }
-        self.search = Some(SearchBar::new(term));
+        self.end_modes();
+        self.search.open(term);
     }
 
     /// Ends the search bar when its terminal no longer has the keyboard (it
     /// closed, or another pane or tab took over), a dialog or the Overview
     /// opened, or the window lost focus.
     pub(super) fn end_stale_search(&mut self) {
-        let Some(bar) = &self.search else { return };
+        let Some(bar) = self.search.bar() else { return };
         let focused = self.ctx.input(|i| i.focused);
         if search_ends(
             bar.term,
@@ -43,34 +42,36 @@ impl ClientApp {
             focused,
             self.overview.is_some(),
         ) {
-            self.search = None;
+            self.search.close();
         }
     }
 
     /// Gives `ev` to the search bar: `true` while the bar is open (it takes
     /// every event, so none reaches a terminal or a shortcut).
     pub(super) fn search_event(&mut self, ev: &Event) -> bool {
-        let Some(bar) = &mut self.search else {
+        let Some(bar) = self.search.bar_mut() else {
             return false;
         };
         let input = BarInput {
             bindings: &self.bindings,
             edges: edges_of(self.terms.get(&bar.term)),
         };
-        match bar.key(ev, &input) {
+        let outcome = bar.key(ev, &input);
+        self.pending_paste = pending_paste_after(ev, self.pending_paste);
+        match outcome {
             BarKey::Consumed => {}
             BarKey::Send(msg) => self.send(msg),
             BarKey::Paste => self
                 .ctx
                 .send_viewport_cmd(egui::ViewportCommand::RequestPaste),
-            BarKey::Close => self.search = None,
+            BarKey::Close => self.search.close(),
         }
         true
     }
 
     /// Ends the frame for the search bar.
     pub(super) fn finish_search_frame(&mut self) {
-        if let Some(bar) = &mut self.search {
+        if let Some(bar) = self.search.bar_mut() {
             bar.finish_frame();
         }
     }
@@ -79,7 +80,7 @@ impl ClientApp {
     /// asks for).
     pub(super) fn search_result(&mut self, term: TerminalId, request: u32, outcome: SearchOutcome) {
         let edges = edges_of(self.terms.get(&term));
-        let Some(bar) = self.search.as_mut().filter(|b| b.term == term) else {
+        let Some(bar) = self.search.bar_mut().filter(|b| b.term == term) else {
             return;
         };
         if let Some(msg) = bar.on_result(request, outcome, &edges) {
@@ -89,7 +90,7 @@ impl ClientApp {
 
     /// Takes the visible matches the server found.
     pub(super) fn search_matches(&mut self, term: TerminalId, request: u32, matches: &[PosRange]) {
-        if let Some(bar) = self.search.as_mut().filter(|b| b.term == term) {
+        if let Some(bar) = self.search.bar_mut().filter(|b| b.term == term) {
             bar.on_matches(request, matches);
         }
     }
@@ -97,14 +98,14 @@ impl ClientApp {
     /// Asks for the viewport's matches when it changed, and shows the bar's
     /// matches in its terminal's grid (clearing them elsewhere).
     pub(super) fn update_search_highlights(&mut self) {
-        let msg = self.search.as_mut().and_then(|bar| {
+        let msg = self.search.bar_mut().and_then(|bar| {
             let v = self.terms.get(&bar.term)?;
             bar.visible_request(&v.row_starts, v.grid.cols)
         });
         if let Some(msg) = msg {
             self.send(msg);
         }
-        let bar = self.search.as_ref();
+        let bar = self.search.bar();
         for (t, v) in &mut self.terms {
             let g = &mut v.grid;
             let cols = g.cols;
@@ -121,7 +122,7 @@ impl ClientApp {
 
     /// Draws the search bar at its pane's top-right corner.
     pub(super) fn draw_search_bar(&self, ui: &Ui) {
-        let Some(bar) = &self.search else { return };
+        let Some(bar) = self.search.bar() else { return };
         let Some((_, _, outer)) = self.geom.panes.iter().find(|(t, _, _)| *t == bar.term) else {
             return;
         };
@@ -160,6 +161,17 @@ pub(super) fn search_ends(
     overview_open: bool,
 ) -> bool {
     key_target != Some(bar_term) || dialog_open || !window_focused || overview_open
+}
+
+/// The paste still owed to a terminal after the search bar took `ev`: none
+/// once the bar took a paste (the clipboard text was asked for, from the
+/// menu or the paste chord, while the bar was open; it went into the query).
+fn pending_paste_after(ev: &Event, pending: Option<TerminalId>) -> Option<TerminalId> {
+    if matches!(ev, Event::Paste(_)) {
+        None
+    } else {
+        pending
+    }
 }
 
 /// Where searches in `view` start and wrap; a view with no screen yet gives
@@ -271,6 +283,20 @@ mod tests {
         map_highlights(None, &rows, 5, &mut current, &mut others);
         assert_eq!((current, others.len()), (None, 0));
         assert_eq!(others.capacity(), kept);
+    }
+
+    #[test]
+    fn a_paste_the_bar_took_is_owed_to_no_terminal() {
+        let pending = Some(t(1));
+        assert_eq!(
+            pending_paste_after(&Event::Paste("text".into()), pending),
+            None
+        );
+        assert_eq!(
+            pending_paste_after(&Event::Text("a".into()), pending),
+            pending
+        );
+        assert_eq!(pending_paste_after(&Event::Paste("x".into()), None), None);
     }
 
     #[test]

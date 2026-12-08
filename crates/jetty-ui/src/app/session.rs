@@ -114,7 +114,7 @@ impl ClientApp {
         self.scratch.focus = false;
         self.ratios.clear();
         self.dialog = None;
-        self.search = None;
+        self.search.close();
         // Requests from the old connection: the new server never made them.
         self.consent_queue.clear();
         self.quitting = false;

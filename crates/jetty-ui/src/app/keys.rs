@@ -4,12 +4,14 @@
 use egui::Key;
 use jetty_config::Action;
 use jetty_core::FocusDir;
-use jetty_protocol::{ClientMsg, KeyEvent, KeyKind, SessionId, SplitDir, TerminalId};
+use jetty_protocol::{ClientMsg, KeyEvent, KeyKind, SessionId, SplitDir, TabId, TerminalId};
 
 use super::ClientApp;
 use crate::input::{PasteError, check_paste, is_modifier};
 use crate::input_router::{ResizeKey, Routed, resize_key};
+use crate::menu_keys::MenuNav;
 use crate::menus::Command;
+use crate::search::SearchSlot;
 
 impl ClientApp {
     /// Routes this frame's keyboard events to the search bar, menu mode,
@@ -115,6 +117,11 @@ impl ClientApp {
         {
             self.resize_mode = None;
         }
+    }
+
+    /// Ends every keyboard mode before another turns on (see [`end_modes`]).
+    pub(super) fn end_modes(&mut self) {
+        end_modes(&mut self.menu, &mut self.resize_mode, &mut self.search);
     }
 
     /// Moves the focused pane's edge `cells` cells towards `dir` (the
@@ -369,6 +376,15 @@ impl ClientApp {
     }
 }
 
+/// Ends every keyboard mode: menu mode, resize mode and the search bar.
+/// Modes are mutually exclusive (R-B4): each mode's entry point calls this
+/// before turning itself on (select mode joins here).
+pub(super) fn end_modes(menu: &mut MenuNav, resize: &mut Option<TabId>, search: &mut SearchSlot) {
+    menu.leave();
+    *resize = None;
+    search.close();
+}
+
 /// The command a tab action runs, given the active tab's index, how many
 /// tabs there are and the newest recently closed session (the closed list
 /// is newest first). `None` when there is nothing to act on: no such tab,
@@ -413,6 +429,19 @@ pub(super) fn tab_action_command(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn entering_a_mode_ends_the_others() {
+        let mut menu = MenuNav::default();
+        menu.enter();
+        let mut resize = Some(TabId::from(3));
+        let mut search = SearchSlot::default();
+        search.open(TerminalId::from(1));
+        end_modes(&mut menu, &mut resize, &mut search);
+        assert!(!menu.is_on());
+        assert_eq!(resize, None);
+        assert!(search.bar().is_none(), "Resize Panes closes the search bar");
+    }
 
     #[test]
     fn tab_action_command_maps_and_clamps() {
