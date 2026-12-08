@@ -1220,7 +1220,104 @@ Verify rows:
   DECBKM is reset (terminfo `kbs=^?`) and `ModifyOtherKeys()` reports it as 127; the us-pc105 table shows 8 because
   its run had DECBKM set. The two sources describe different DECBKM states.
 
-Other deviations: `alternate_scroll(..)` returns `()`, not `bool` (nothing reads it); moves in two mouse cases change
-cell between events, since xterm reports motion only on a new cell; `kitty_report_all_keys` caps-lock carries its lock
-modifier (`\e[57358;65u`); three principle labels moved (1 to 4 or 3) with values unchanged; only two of the four
-flag-setting text cases fail before plan 03, so the known-failure list has the two.
+### Every ledger ruling
+
+The run's ledger holds 19 rulings. Those that changed this plan's text are items 1 to 6 above; the rest, in ledger
+order, with their cost if wrong:
+
+1. **Dead-code expects for items ahead of their caller** (`seq::push_ss3`, `push_decimal`; `NamedSpec::kitty` and
+   friends) carry `#[expect(dead_code, reason = "read by Task N")]`, deleted by the task that adds the reader (plan
+   01's convention). None at run time.
+2. **Mouse functions take `MouseEvent` by value** (item 1 above).
+3. **Kitty fallback is legacy bytes, never modifyOtherKeys** (item 2 above).
+4. **T6 writes the whole "Input encoding" section; T8 checks it against its code.** Doc wording only.
+5. **Known failures are recorded only for cases that fail on this base** (15 at T7, 2 more at T8); the plan's "four"
+   counted cases the stubs already satisfy. None; the test decides.
+6. **Task 0 records the conformance baseline** (65 cases) so T7 can compare. None.
+7. **A test that expects nothing is shown failing once** by inverting one expected value; a compile error does not
+   count. None.
+8. **`keymap::named` stays one `match`**, with a `too_many_lines` expect if clippy fires. Cost: a mechanical split
+   (no expect was needed in the end).
+9. **F13-F35 escape-coded under flag 2 alone; Menu keeps `CSI 29 ~`** (item 3 above).
+10. **`// v1-input <test>` comments are provenance only**; plan/v1-input is never read or cited (it is not landed).
+    Text only.
+11. **`default_encoding_limit_and_past_end` uses 401x2** (item 4 above).
+12. **xterm is fetched fresh and the version and revisions read are recorded**; quotes cite the function, line
+    numbers only when they match. Header text.
+13. **Kitty's GPL C source may be quoted in a `sources` string, never adapted** (design section 3.2). High cost if
+    broken (license contamination), hence stated.
+14. **The closing commit is `docs(plans)`** (design section 6.1). Commit subject only.
+15. **Gate result is the `Passed: N, Failed: 0` line plus the tail of `target/check.log`** showing `cargo deny check`
+    finished. None.
+16. **The `trivially_copy_pass_by_ref` expect on `input::encode_mouse` stays**; the lint comes from the contract
+    signature. None.
+17. **The run uses its own worktree** (`git worktree add`), runs no `land.sh`, pushes nothing, touches no other
+    worktree. None.
+18. **Paste controls become spaces; markers are removed whole** (item 5 above).
+19. **`kitty::encode` takes no `&Modes`** (item 6 above).
+
+## Deviations from this plan
+
+Places where the code or corpus deliberately differs from the plan's text (standards section 4). The values the owner
+should re-check are in "Rulings for review" above; these are the differences in shape.
+
+Code:
+
+1. `alternate_scroll(..)` returns `()`, not `bool`: nothing reads the bool (Closing item 12).
+2. `mouse_report::button_code` takes the encoding and returns `u32`, not `Option`: a release is code 3 outside SGR,
+   and `reported` already filters (Closing item 12).
+3. Internal mouse functions take `MouseEvent` by value; `encode_mouse` keeps `&MouseEvent` (Ruling 1 above).
+4. `kitty::encode(flags, event, out)` has no `&Modes` parameter (Ruling 6 above).
+5. The dead-code expects of ledger ruling 1 were not needed for T3's items (rustc counts the derived `PartialEq` as a
+   read; the expects failed as unfulfilled), and the `too_many_lines` expect on `keymap::named` was removed for the
+   same reason (the fn is under 100 lines).
+6. `legacy::ctrl_byte` maps `_` (VT100 Table 3-5), which the plan's table does not list, and has no vector for it.
+7. Test helpers: the plan's `l1`/`l2` became `mok(level)`; vectors use `.shifted(..)` where the plan wrote `^'!'`; a
+   parameter `modes` was renamed `held` in `named_key` (clippy `similar_names`). The `ch`/`named` helpers are one
+   `KeyEvent::char` and `::named` in `key.rs`.
+8. `NamedKey::FIXED` is `pub(super)`, only for a keymap test.
+9. `encode_text` in `input/mod.rs` is a one-line pass-through to `kitty::encode_text`; under flags 8+16 it drops
+   controls (`char::is_control`) and writes nothing if none remain.
+10. The "Input encoding" section of `docs/engineering/jetty-vt.md` was trimmed under the plan's 2.5 KB and rewrapped.
+
+Corpus and tests:
+
+11. `default_encoding_limit_and_past_end` is 401x2, not 300x2 (bytes unchanged).
+12. `button_event_tracking_reports_drags_only` moves at columns 3, 4, 5, expecting `\e[M@%!` and `\e[MB&!`;
+    `sgr_wheel_back_and_motion` moves to (1,2), expecting `\e[<40;3;2M` (was (1,1), `\e[<40;2;2M`): xterm reports
+    motion only on a new cell.
+13. `kitty_report_all_keys`: the caps-lock step carries its lock modifier, expecting `\e[57358;65u` (was `\e[57358u`).
+14. Three principle labels moved, values unchanged: `ctrl_maps_to_control_characters` 1 to 4,
+    `keys_without_a_legacy_form_send_nothing` 1 to 4, `alternate_scroll_sends_cursor_keys` 1 to 3.
+15. Alternate scroll sends one cursor key per wheel press; xterm's default binding sends 5 per notch (`scroll-back(5,
+    line,m)`). The host sends one press per line (Closing item 11).
+16. Only two of the four flag-setting text cases fail before plan 03 (`commit_text_under_all_keys_and_text_is_a_text_event`,
+    `commit_text_event_leaves_out_controls`); the known-failure list has those two. 17 of this plan's 67 cases are
+    known failures in all (12 kitty, 3 modifyOtherKeys, 2 alternate scroll).
+17. The case `kitty_flags_2_code_only_keys_are_escape_coded` was added after review (plan said 61 cases at T7, 66
+    after T8; 67 now) to pin the F13 ruling.
+18. Process: T1's implementation was written before its first red run; red was shown afterwards by stubbing the
+    bodies. `off_and_named_keys_are_never_reported` was shown failing by mutation in T4's fix round.
+19. `kitty_feature_off_keeps_legacy_keys` and `kitty_feature_off_sends_text_as_utf8` pass vacuously until plan 03's
+    `kitty_push` lands (flags stay empty either way); recheck them then.
+
+Deferred minor findings, left in place (25):
+
+- Task 1 (3): `paste.rs` marker skip length from `MARKER_TAILS[0].len()`; `seq.rs` `(rest % 10) as u8`; `push_body`
+  as one 35-line match.
+- Task 2 (5): `reported` mixes `held` with a five-arm match; `button_code` takes `tracking` only for X10;
+  `write_default`/`write_utf8` repeat the field triple; the UTF-8 limit `0x7FF` is a bare literal; the 5-way
+  `is_wheel`/`held` double classification.
+- Task 3 (3): `LegacyForm::Own` re-dispatch and its unreachable arm; `modifier_param` relies on `Modifiers` bit
+  values; `ctrl_byte` `_` without a vector.
+- Task 4 (3): `held` re-derives the modifier mask (`flags!` has no intersection); `_ => None` hides new `KeyClass`
+  values; `off_and_named_keys_are_never_reported` not shown failing by value inversion.
+- Task 5 (4): `holds_any` re-implements `intersects`; free fn `report` as a constructor; the `Plain` decision exists
+  only for keypad text; `legacy::encode` called from both branches in `mod.rs`.
+- Task 6 (2): the `Discard` sink declared after use and `Instant::now()` per feed; the vacuous kitty-off test
+  (deviation 19).
+- Task 7 (2): `paste_without_bracketing_is_bare` cites the button.c newline quote, and two paste cases quote the
+  same design sentence twice; mouse corpus quotes are normalized single-line paraphrases with line numbers at the
+  function start.
+- Task 8 (3): the implementer's note sits inside the quote marks of `commit_text_under_report_text_alone_is_utf8`;
+  `encode_text` is a pass-through (deviation 9); the vacuous kitty-off text test (deviation 19).
