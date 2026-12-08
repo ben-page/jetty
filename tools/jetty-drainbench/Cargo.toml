@@ -14,6 +14,8 @@ jetty-pty.workspace = true
 jetty-persist.workspace = true
 jetty-platform.workspace = true
 jetty-protocol.workspace = true
+jetty-context.workspace = true
+jetty-agents.workspace = true
 anyhow.workspace = true
 tempfile.workspace = true
 

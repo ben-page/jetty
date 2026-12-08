@@ -1787,6 +1787,8 @@ name = "jetty-drainbench"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "jetty-agents",
+ "jetty-context",
  "jetty-core",
  "jetty-persist",
  "jetty-platform",

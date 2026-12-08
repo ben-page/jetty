@@ -23,7 +23,17 @@
 //!
 //! ```text
 //! jetty-drainbench [--runs N] [--grid COLSxROWS] [--hz HZ] [--scrollback N] [--thread-stats] (FILE | --cmd CMD)
+//! jetty-drainbench --idle SECS [--terminals N] [--services] [--cwd DIR] [--cmd CMD]
 //! ```
+//!
+//! `--idle SECS` measures an idle server instead of a drain: it opens
+//! `--terminals` tabs (default 1) running `--cmd` (default `sleep infinity`)
+//! in `--cwd` (default the current folder), settles for 5 s, snapshots the
+//! threads, waits `SECS`, and prints every active thread's CPU time and
+//! context switches over that window plus their total as a percentage of one
+//! core. `--services` composes the git context host and the agent host as
+//! `jetty-server` does, instead of `NoContext`/`NoAgents`; the agent host
+//! never writes Claude Code's `settings.json` (see [`services`]).
 //!
 //! Profile with, for example, `perf record -m 16 -F 2999 -p <pid>` while it
 //! runs; the reader thread is `jetty-pty-read-<id>`.
@@ -36,7 +46,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
-use jetty_persist::JsonSessionStore;
+use jetty_agents::{AgentHost, ClaudeCodeAdapter, ClaudeConfig, GenericAdapter};
+use jetty_context::{GitProvider, HostConfig, HostSpawner};
+use jetty_core::agent::AgentAdapter;
+use jetty_persist::{JsonConsentStore, JsonSessionStore};
 use jetty_platform::{Stream, connect_at, listen_at, runtime_dir_in, socket_path_in};
 use jetty_protocol::{
     AttachTo, ClientMsg, FrameReader, LayoutNode, PROTO_VERSION, ServerMsg, TerminalId,
@@ -45,7 +58,7 @@ use jetty_protocol::{
 use jetty_pty::PtySpawner;
 use jetty_server::{QueueBudget, ServerConfig, run};
 
-const USAGE: &str = "usage: jetty-drainbench [--runs N] [--grid COLSxROWS] [--hz HZ] [--scrollback N] [--thread-stats] (FILE | --cmd CMD)";
+const USAGE: &str = "usage: jetty-drainbench [--runs N] [--grid COLSxROWS] [--hz HZ] [--scrollback N] [--thread-stats] (FILE | --cmd CMD)\n       jetty-drainbench --idle SECS [--terminals N] [--services] [--cwd DIR] [--cmd CMD]";
 /// Longest any one step may take before the run is abandoned.
 const STEP_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -56,6 +69,23 @@ enum Workload {
     Cat(PathBuf),
     /// An arbitrary shell command.
     Cmd(String),
+    /// `--idle`: no timed workload; measure the idle server instead.
+    Idle(Idle),
+}
+
+/// `--idle SECS` and its options.
+#[derive(Debug, PartialEq, Eq)]
+struct Idle {
+    /// How long the measured window lasts, after the 5 s settle.
+    secs: u64,
+    /// Terminals (tabs) to open.
+    terminals: usize,
+    /// Compose the git context host and the agent host, as `jetty-server` does.
+    services: bool,
+    /// The folder the terminals start in; `None` is the current folder.
+    cwd: Option<PathBuf>,
+    /// What each terminal runs.
+    cmd: String,
 }
 
 #[derive(Debug)]
@@ -89,6 +119,10 @@ fn parse_args_from(mut it: impl Iterator<Item = String>) -> anyhow::Result<Args>
     };
     let mut file = None;
     let mut cmd = None;
+    let mut idle_secs: Option<u64> = None;
+    let mut terminals: Option<usize> = None;
+    let mut services = false;
+    let mut cwd: Option<PathBuf> = None;
     while let Some(a) = it.next() {
         let mut value = || {
             it.next()
@@ -100,6 +134,10 @@ fn parse_args_from(mut it: impl Iterator<Item = String>) -> anyhow::Result<Args>
             "--scrollback" => args.scrollback = value()?.parse().context("--scrollback")?,
             "--thread-stats" => args.thread_stats = true,
             "--cmd" => cmd = Some(value()?),
+            "--idle" => idle_secs = Some(value()?.parse().context("--idle")?),
+            "--terminals" => terminals = Some(value()?.parse().context("--terminals")?),
+            "--services" => services = true,
+            "--cwd" => cwd = Some(PathBuf::from(value()?)),
             "--grid" => {
                 let v = value()?;
                 let (c, r) = v.split_once('x').context("--grid needs COLSxROWS")?;
@@ -114,11 +152,30 @@ fn parse_args_from(mut it: impl Iterator<Item = String>) -> anyhow::Result<Args>
             _ => bail!("unexpected argument {a}\n{USAGE}"),
         }
     }
-    args.workload = match (file, cmd) {
-        (Some(_), Some(_)) => bail!("give either FILE or --cmd, not both\n{USAGE}"),
-        (Some(f), None) => Workload::Cat(f),
-        (None, Some(c)) => Workload::Cmd(c),
-        (None, None) => bail!("{USAGE}"),
+    args.workload = if let Some(secs) = idle_secs {
+        if file.is_some() {
+            bail!("--idle and FILE are exclusive\n{USAGE}");
+        }
+        let terminals = terminals.unwrap_or(1);
+        if secs == 0 || terminals == 0 {
+            bail!("--idle and --terminals must be at least 1");
+        }
+        Workload::Idle(Idle {
+            secs,
+            terminals,
+            services,
+            cwd,
+            cmd: cmd.unwrap_or_else(|| "sleep infinity".into()),
+        })
+    } else if terminals.is_some() || services || cwd.is_some() {
+        bail!("--terminals, --services and --cwd go with --idle\n{USAGE}");
+    } else {
+        match (file, cmd) {
+            (Some(_), Some(_)) => bail!("give either FILE or --cmd, not both\n{USAGE}"),
+            (Some(f), None) => Workload::Cat(f),
+            (None, Some(c)) => Workload::Cmd(c),
+            (None, None) => bail!("{USAGE}"),
+        }
     };
     if args.runs == 0 {
         bail!("--runs must be at least 1");
@@ -205,11 +262,26 @@ fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
+fn print_threads(threads: &[ThreadStat]) {
+    for t in threads.iter().filter(|t| t.cpu_ns + t.vcsw + t.nvcsw > 0) {
+        #[allow(clippy::cast_precision_loss)] // ns spans well under 2^52
+        let cpu_ms = t.cpu_ns as f64 / 1e6;
+        println!(
+            "  thread tid={} name={} cpu_ms={cpu_ms:.1} vcsw={} nvcsw={}",
+            t.tid, t.name, t.vcsw, t.nvcsw
+        );
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     let args = parse_args()?;
+    if let Workload::Idle(idle) = &args.workload {
+        return idle_main(&args, idle);
+    }
     let what = match &args.workload {
         Workload::Cat(f) => format!("cat {}", f.display()),
         Workload::Cmd(c) => format!("cmd {c}"),
+        Workload::Idle(_) => unreachable!("handled above"),
     };
     println!(
         "jetty-drainbench: {what} at {}x{}, {} runs, pid {}",
@@ -222,14 +294,7 @@ fn main() -> anyhow::Result<()> {
     for i in 1..=args.runs {
         let (ms, threads) = one_run(&args).with_context(|| format!("run {i}"))?;
         println!("run {i}: drain {ms:.1} ms");
-        for t in threads.iter().filter(|t| t.cpu_ns + t.vcsw + t.nvcsw > 0) {
-            #[allow(clippy::cast_precision_loss)] // ns spans well under 2^52
-            let cpu_ms = t.cpu_ns as f64 / 1e6;
-            println!(
-                "  thread tid={} name={} cpu_ms={cpu_ms:.1} vcsw={} nvcsw={}",
-                t.tid, t.name, t.vcsw, t.nvcsw
-            );
-        }
+        print_threads(&threads);
         drains.push(ms);
     }
     drains.sort_by(f64::total_cmp);
@@ -247,10 +312,159 @@ fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A server running `sh -c cmd` in every terminal, with no context host, no
+/// agent host and no tray helper.
+fn server_config(cmd: String, scrollback: usize, state: &Path) -> ServerConfig {
+    ServerConfig {
+        shell: vec!["sh".into(), "-c".into(), cmd],
+        fallback_shells: Vec::new(),
+        scrollback,
+        kitty_keyboard: true,
+        store: Box::new(JsonSessionStore::new(state)),
+        spawner: Arc::new(PtySpawner),
+        queue_budget: QueueBudget::default(),
+        integration_dir: None,
+        shell_integration: false,
+        rerun_prompt_timeout: Duration::from_secs(5),
+        selection_limit: jetty_server::MAX_SELECTION_BYTES,
+        context: Box::new(jetty_server::NoContext),
+        status: jetty_core::StatusThresholds::default(),
+        agents: Arc::new(jetty_server::NoAgents),
+        agent_events: jetty_server::AgentEvents::default(),
+        hook_socket: None,
+        helper: None,
+    }
+}
+
+/// How long `--idle` lets the server settle before the first snapshot.
+const IDLE_SETTLE: Duration = Duration::from_secs(5);
+
+/// The context host and the agent host as `apps/server/src/main.rs` composes
+/// them: its `HostSpawner::new(vec![Box::new(GitProvider::new())],
+/// HostConfig::default())` (`run`), and the adapters, consent store, hook
+/// socket and `AgentHost::start` of its `start_agents`.
+///
+/// Safety: this bench must never write the owner's Claude Code configuration.
+/// The Claude adapter reads the owner's real config folder (the same
+/// `claude_config_dir` resolution as the server) so its monitor polls as in
+/// daily use, but `hook_command` is empty, which makes
+/// `ClaudeCodeAdapter::global_integration` return `None`: no `settings.json`
+/// edit can be offered or made. The consent store and the hook socket live in
+/// this run's temporary state and runtime folders.
+fn services(cfg: &mut ServerConfig, runtime: &Path, state: &Path) -> anyhow::Result<()> {
+    let events = jetty_server::AgentEvents::default();
+    let mut adapters: Vec<Arc<dyn AgentAdapter>> = Vec::new();
+    if let Some(config_dir) = claude_config_dir() {
+        adapters.push(Arc::new(ClaudeCodeAdapter::new(ClaudeConfig {
+            config_dir,
+            hook_command: Vec::new(),
+        })));
+    }
+    adapters.push(Arc::new(GenericAdapter::new()));
+    let socket = runtime.join("hooks.sock");
+    let host = AgentHost::start(
+        adapters,
+        Box::new(JsonConsentStore::new(state)),
+        Some(socket.clone()),
+        Arc::new(events.clone()),
+    )
+    .context("start the agent host")?;
+    cfg.context = Box::new(HostSpawner::new(
+        vec![Box::new(GitProvider::new())],
+        HostConfig::default(),
+    ));
+    cfg.agents = host;
+    cfg.agent_events = events;
+    cfg.hook_socket = socket.to_str().map(str::to_owned);
+    Ok(())
+}
+
+/// Claude Code's config folder: `CLAUDE_CONFIG_DIR`, else `~/.claude`
+/// (`claude_config_dir` in `apps/server/src/main.rs`).
+fn claude_config_dir() -> Option<PathBuf> {
+    let set = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
+    set("CLAUDE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .or_else(|| set("HOME").map(|h| PathBuf::from(h).join(".claude")))
+}
+
+/// The `--idle` run: the in-process server with `idle.terminals` tabs, then
+/// the threads' CPU over `idle.secs`. The terminals start in `idle.cwd` by a
+/// `cd` ahead of the command: the server starts every terminal from its
+/// configured shell command, and `ClientMsg::NewTab` only inherits another
+/// terminal's folder.
+fn idle_main(args: &Args, idle: &Idle) -> anyhow::Result<()> {
+    let cwd = match &idle.cwd {
+        Some(d) => d.canonicalize().context("--cwd")?,
+        None => std::env::current_dir().context("the current folder")?,
+    };
+    println!(
+        "jetty-drainbench: idle {} s, {} terminal(s) running {:?} in {}, services {}, pid {}",
+        idle.secs,
+        idle.terminals,
+        idle.cmd,
+        cwd.display(),
+        if idle.services { "on" } else { "off" },
+        std::process::id()
+    );
+    let runtime = tempfile::tempdir().context("runtime dir")?;
+    let state = tempfile::tempdir().context("state dir")?;
+    let dir = runtime_dir_in(runtime.path())?;
+    let sock = socket_path_in(&dir);
+    let listener = listen_at(&sock)?;
+    let cmd = format!("cd {} && {}", sh_quote(&cwd.to_string_lossy()), idle.cmd);
+    let mut cfg = server_config(cmd, args.scrollback, state.path());
+    if idle.services {
+        services(&mut cfg, &dir, state.path())?;
+    }
+    let (done_tx, done) = mpsc::channel();
+    thread::Builder::new()
+        .name("drainbench-server".into())
+        .spawn(move || {
+            let _ = done_tx.send(run(listener, cfg));
+        })?;
+
+    let client = Client::connect(&sock, args.hz)?;
+    let term = client.wait_terminal()?;
+    client.send(&ClientMsg::Resize {
+        term: TerminalId::from(term),
+        cols: args.cols,
+        rows: args.rows,
+    })?;
+    client.wait_size(term, args.cols, args.rows)?;
+    for _ in 1..idle.terminals {
+        client.send(&ClientMsg::NewTab { cwd_from: None })?;
+    }
+    client.wait_tabs(idle.terminals)?;
+    thread::sleep(IDLE_SETTLE);
+    let before = snapshot_threads();
+    let start = Instant::now();
+    thread::sleep(Duration::from_secs(idle.secs));
+    let after = snapshot_threads();
+    let elapsed = start.elapsed();
+    let threads = deltas(&before, &after);
+    print_threads(&threads);
+    let busy_ns: u64 = threads.iter().map(|t| t.cpu_ns).sum();
+    #[allow(clippy::cast_precision_loss)] // ns spans well under 2^52
+    let total_ms = busy_ns as f64 / 1e6;
+    let percent = total_ms / 1e3 / elapsed.as_secs_f64() * 100.0;
+    println!(
+        "total cpu {total_ms:.1} ms over {:.1} s = {percent:.2}% of one core",
+        elapsed.as_secs_f64()
+    );
+
+    let _ = client.send(&ClientMsg::QuitAll);
+    match done.recv_timeout(STEP_TIMEOUT) {
+        Ok(r) => r.context("server")?,
+        Err(_) => bail!("server did not exit"),
+    }
+    Ok(())
+}
+
 /// What the client's reader thread tells the run.
 enum Seen {
-    /// Terminals of the active tab.
-    Workspace(Vec<u64>),
+    /// Terminals of the active tab, and how many tabs there are.
+    Workspace(Vec<u64>, usize),
     /// A terminal's size from an update.
     Size(u64, u16, u16),
 }
@@ -266,6 +480,7 @@ fn one_run(args: &Args) -> anyhow::Result<(f64, Vec<ThreadStat>)> {
     let work = match &args.workload {
         Workload::Cat(f) => format!("cat {}", sh_quote(&f.to_string_lossy())),
         Workload::Cmd(c) => c.clone(),
+        Workload::Idle(_) => unreachable!("idle runs go through idle_main"),
     };
     let cmd = format!(
         "read x; s=$(date +%s%N); {work}; e=$(date +%s%N); echo $s $e >> {}{}",
@@ -273,25 +488,7 @@ fn one_run(args: &Args) -> anyhow::Result<(f64, Vec<ThreadStat>)> {
         // Keep the shell, and so the reader thread, alive for the snapshot.
         if args.thread_stats { "; read y" } else { "" }
     );
-    let cfg = ServerConfig {
-        shell: vec!["sh".into(), "-c".into(), cmd],
-        fallback_shells: Vec::new(),
-        scrollback: args.scrollback,
-        kitty_keyboard: true,
-        store: Box::new(JsonSessionStore::new(state.path())),
-        spawner: Arc::new(PtySpawner),
-        queue_budget: QueueBudget::default(),
-        integration_dir: None,
-        shell_integration: false,
-        rerun_prompt_timeout: Duration::from_secs(5),
-        selection_limit: jetty_server::MAX_SELECTION_BYTES,
-        context: Box::new(jetty_server::NoContext),
-        status: jetty_core::StatusThresholds::default(),
-        agents: Arc::new(jetty_server::NoAgents),
-        agent_events: jetty_server::AgentEvents::default(),
-        hook_socket: None,
-        helper: None,
-    };
+    let cfg = server_config(cmd, args.scrollback, state.path());
     let (done_tx, done) = mpsc::channel();
     thread::Builder::new()
         .name("drainbench-server".into())
@@ -436,10 +633,22 @@ impl Client {
     fn wait_terminal(&self) -> anyhow::Result<u64> {
         let deadline = Instant::now() + STEP_TIMEOUT;
         loop {
-            if let Seen::Workspace(terms) = self.next("a terminal", deadline)?
+            if let Seen::Workspace(terms, _) = self.next("a terminal", deadline)?
                 && let Some(&t) = terms.first()
             {
                 return Ok(t);
+            }
+        }
+    }
+
+    /// Waits until the workspace has `n` tabs.
+    fn wait_tabs(&self, n: usize) -> anyhow::Result<()> {
+        let deadline = Instant::now() + STEP_TIMEOUT;
+        loop {
+            if let Seen::Workspace(_, tabs) = self.next("the tabs", deadline)?
+                && tabs >= n
+            {
+                return Ok(());
             }
         }
     }
@@ -488,7 +697,7 @@ fn read_loop(
                 }
                 Seen::Size(u.term.0, u.cols, u.rows)
             }
-            ServerMsg::Workspace(w) => Seen::Workspace(active_terms(&w)),
+            ServerMsg::Workspace(w) => Seen::Workspace(active_terms(&w), w.tabs.len()),
             _ => continue,
         };
         // The run may have finished and stopped listening; keep acking anyway.
@@ -526,6 +735,57 @@ mod tests {
             Workload::Cat(PathBuf::from("f"))
         );
         assert!(args(&[]).is_err());
+    }
+
+    #[test]
+    fn idle_and_cat_are_exclusive() {
+        assert!(args(&["--idle", "30", "f"]).is_err());
+        assert!(args(&["f", "--idle", "30"]).is_err());
+    }
+
+    #[test]
+    fn idle_parses_terminals_services_and_cwd() {
+        let a = args(&[
+            "--idle",
+            "30",
+            "--terminals",
+            "4",
+            "--services",
+            "--cwd",
+            "/work",
+            "--cmd",
+            "cat",
+        ])
+        .unwrap();
+        assert_eq!(
+            a.workload,
+            Workload::Idle(Idle {
+                secs: 30,
+                terminals: 4,
+                services: true,
+                cwd: Some(PathBuf::from("/work")),
+                cmd: "cat".into(),
+            })
+        );
+        // The idle-only options mean nothing to a timed workload.
+        assert!(args(&["--terminals", "2", "f"]).is_err());
+        assert!(args(&["--services", "f"]).is_err());
+        assert!(args(&["--cwd", "/x", "--cmd", "true"]).is_err());
+        assert!(args(&["--idle", "5", "--terminals", "0"]).is_err());
+    }
+
+    #[test]
+    fn idle_defaults_to_one_sleeping_terminal() {
+        assert_eq!(
+            args(&["--idle", "10"]).unwrap().workload,
+            Workload::Idle(Idle {
+                secs: 10,
+                terminals: 1,
+                services: false,
+                cwd: None,
+                cmd: "sleep infinity".into(),
+            })
+        );
     }
 
     #[test]
