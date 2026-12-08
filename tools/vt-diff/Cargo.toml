@@ -9,6 +9,7 @@ description = "Test bench for Jetty's VT engine: a differential harness over rio
 
 [dependencies]
 alacritty_terminal.workspace = true
+jetty-vt.workspace = true
 rio-vt.workspace = true
 thiserror.workspace = true
 anyhow.workspace = true

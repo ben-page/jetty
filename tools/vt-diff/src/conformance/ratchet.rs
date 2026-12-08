@@ -137,6 +137,7 @@ mod tests {
             rows: 3,
             steps: vec![],
             expect: crate::spec::Expect::default(),
+            config: crate::spec::CaseConfig::default(),
             sources: vec!["s".into()],
             principle: 1,
         }

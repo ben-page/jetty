@@ -1,4 +1,6 @@
-//! The escape language of `bytes` steps.
+//! The escape language of case bytes: `\e`, `\r`, `\n`, `\t`, `\\` and `\xNN`; everything else is itself.
+
+use std::fmt::Write as _;
 
 /// Decodes the escapes allowed in `bytes`: `\e`, `\r`, `\n`, `\t`, `\\` and `\xNN`.
 ///
@@ -35,6 +37,43 @@ pub fn unescape(s: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// Encodes `bytes` in the escape language; the inverse of [`unescape`]. Controls and bytes that are not
+/// valid UTF-8 become `\e`, `\r`, `\n`, `\t` or `\xNN`.
+#[must_use]
+pub fn escape(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        for c in chunk.valid().chars() {
+            match c {
+                '\\' => out.push_str("\\\\"),
+                c if c.is_control() => {
+                    let mut buf = [0u8; 4];
+                    for b in c.encode_utf8(&mut buf).bytes() {
+                        push_escaped(&mut out, b);
+                    }
+                }
+                c => out.push(c),
+            }
+        }
+        for &b in chunk.invalid() {
+            push_escaped(&mut out, b);
+        }
+    }
+    out
+}
+
+fn push_escaped(out: &mut String, byte: u8) {
+    match byte {
+        0x1b => out.push_str("\\e"),
+        b'\r' => out.push_str("\\r"),
+        b'\n' => out.push_str("\\n"),
+        b'\t' => out.push_str("\\t"),
+        other => {
+            let _ = write!(out, "\\x{other:02x}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -53,5 +92,15 @@ mod tests {
         assert!(unescape(r"\x4").is_err());
         assert!(unescape(r"\x+1").is_err());
         assert!(unescape(r"\x-1").is_err());
+    }
+
+    #[test]
+    fn escape_round_trips() {
+        for byte in 0..=255u8 {
+            assert_eq!(unescape(&escape(&[byte])).unwrap(), [byte], "{byte:#04x}");
+        }
+        let all: Vec<u8> = (0..=255).collect();
+        assert_eq!(unescape(&escape(&all)).unwrap(), all);
+        assert_eq!(escape("a\\é\x1b".as_bytes()), "a\\\\é\\e");
     }
 }

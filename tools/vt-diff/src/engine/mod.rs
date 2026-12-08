@@ -30,6 +30,10 @@ pub mod attr {
     pub const WIDE: u16 = 512;
     pub const SPACER: u16 = 1024;
     pub const WRAP: u16 = 2048;
+    pub const BLINK: u16 = 4096;
+    pub const RAPID_BLINK: u16 = 8192;
+    pub const DOTTED_UNDERLINE: u16 = 16384;
+    pub const DASHED_UNDERLINE: u16 = 32768;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

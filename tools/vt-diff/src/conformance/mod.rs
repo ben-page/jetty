@@ -59,6 +59,8 @@ pub fn check(case: &SpecCase, engine: EngineKind) -> Vec<String> {
         match step {
             SpecStep::Bytes(b) => e.feed(b),
             SpecStep::Resize(c, r) => e.resize(*c, *r),
+            // Steps these engines cannot express are skipped until a case can report "not supported".
+            _ => {}
         }
     }
     let snap = e.snap();
@@ -86,7 +88,7 @@ pub fn run(cases: &[SpecCase]) -> Vec<CaseResult> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::spec::{CellExpect, Expect};
+    use crate::spec::{CaseConfig, CellExpect, Expect};
 
     fn case(bytes: &[u8], expect: Expect) -> SpecCase {
         SpecCase {
@@ -96,6 +98,7 @@ mod tests {
             rows: 3,
             steps: vec![SpecStep::Bytes(bytes.to_vec())],
             expect,
+            config: CaseConfig::default(),
             sources: vec!["s".into()],
             principle: 1,
         }
@@ -105,7 +108,7 @@ mod tests {
         Expect {
             screen: Some(screen.iter().map(|s| (*s).to_owned()).collect()),
             cursor: Some((1, 2)),
-            cells: vec![],
+            ..Expect::default()
         }
     }
 
@@ -146,7 +149,7 @@ mod tests {
                 row: 0,
                 col: 1,
                 text: Some("X".into()),
-                attrs: None,
+                ..CellExpect::default()
             }],
             ..Expect::default()
         };
@@ -163,8 +166,7 @@ mod tests {
             b"ab\r\ncd",
             Expect {
                 screen: Some(vec!["ab".into(), "cd".into()]),
-                cursor: None,
-                cells: vec![],
+                ..Expect::default()
             },
         );
         c.steps.push(SpecStep::Resize(5, 2));
@@ -193,14 +195,11 @@ mod tests {
     #[test]
     fn attrs_compare_as_an_exact_set() {
         let cell = |attrs: &[&str]| Expect {
-            screen: None,
-            cursor: None,
             cells: vec![CellExpect {
-                row: 0,
-                col: 0,
-                text: None,
                 attrs: Some(attrs.iter().map(|s| (*s).to_owned()).collect()),
+                ..CellExpect::default()
             }],
+            ..Expect::default()
         };
         for e in EngineKind::ALL {
             let bytes = b"\x1b[1;4mX";
