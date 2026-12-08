@@ -281,6 +281,7 @@ pub fn builtin() -> Vec<Case> {
     v
 }
 
+#[allow(clippy::cast_possible_truncation)] // `% 26` fits u8
 /// The Plan B parse payloads (crates/jetty-term/benches/pipeline.rs), about 1 MiB each.
 pub fn bench_payloads(cols: usize, rows: usize) -> Vec<(&'static str, Vec<u8>)> {
     const N: usize = 1 << 20;
@@ -347,6 +348,7 @@ impl Rng {
     }
 }
 
+#[allow(clippy::cast_possible_truncation)] // values are below small bounds (rows, cols, table lengths)
 /// A random stream of well-formed sequences on a small grid, with occasional resizes.
 pub fn random(seed: u64) -> Case {
     let mut g = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);

@@ -42,6 +42,7 @@ pub struct Snap {
 }
 
 impl Snap {
+    #[allow(clippy::cast_possible_wrap)] // line counts are far below i64::MAX
     /// Differences, each prefixed with its kind (`size`, `cursor`, `text`, `color`, `attrs`).
     pub fn diff(a: &Snap, r: &Snap) -> Vec<String> {
         let mut out = Vec::new();
@@ -184,6 +185,7 @@ impl Alacritty {
     }
 }
 
+#[allow(clippy::cast_possible_truncation)] // guarded by `< 16`
 fn a_col(c: a::Color) -> Col {
     match c {
         a::Color::Named(n) if (n as usize) < 16 => Col::Indexed(n as u8),
@@ -202,6 +204,7 @@ impl Engine for Alacritty {
         self.term.resize(ASize(cols, rows));
     }
 
+    #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)] // grid sizes are far below i32::MAX
     fn snap(&self) -> Snap {
         use a::Dimensions as _;
         let grid = self.term.grid();
@@ -302,6 +305,7 @@ impl Rio {
     }
 }
 
+#[allow(clippy::cast_possible_truncation)] // guarded by `< 16`
 fn r_col(c: r::AnsiColor) -> Col {
     match c {
         r::AnsiColor::Named(n) if (n as usize) < 16 => Col::Indexed(n as u8),
@@ -320,6 +324,7 @@ impl Engine for Rio {
         self.term.resize(r::CrosswordsSize::new(cols, rows));
     }
 
+    #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)] // grid sizes are far below i32::MAX
     fn snap(&self) -> Snap {
         use r::Dimensions as _;
         let grid = &self.term.grid;

@@ -13,7 +13,9 @@ verdict = "alacritty-bug"
 evidence = [
   "Reset: VT100 User Guide, chapter 3, DECOM: Origin Mode (https://vt100.net/docs/vt100-ug/chapter3.html#DECOM): \"The cursor is moved to the new home position when this mode is set or reset.\"",
   "Reset: VT510 Programmer Reference Manual, DECOM (https://vt100.net/docs/vt510-rm/DECOM.html): \"When DECOM is set, the home cursor position is at the upper-left corner of the screen, within the margins\"; \"When DECOM is reset, the home cursor position is at the upper-left corner of the screen\"",
-  "Reset: xterm charproc.c, dpmodes() (line 7587), case srm_DECOM (line 7691): applies the flag with func (set or reset) and then calls CursorSet(screen, 0, 0, xw->flags), so both directions home the cursor; tmux input.c: input_csi_dispatch_sm_private (line 2222), case 6 DECOM (line 2241): screen_write_mode_set(MODE_ORIGIN) then screen_write_cursormove(sctx, 0, 0, 1); input_csi_dispatch_rm_private (line 2125), case 6 (line 2143): screen_write_mode_clear(MODE_ORIGIN) then the same cursormove; Ghostty src/terminal/stream_terminal.zig, Handler.setMode (line 2062): '.origin => self.terminal.setCursorPos(1, 1)' for both enable and disable",
+  "Reset: xterm charproc.c, dpmodes() (line 7587), case srm_DECOM (line 7691): applies the flag with func (set or reset) and then calls CursorSet(screen, 0, 0, xw->flags), so both directions home the cursor",
+  "Reset: tmux input.c: input_csi_dispatch_sm_private (line 2222), case 6 DECOM (line 2241): screen_write_mode_set(MODE_ORIGIN) then screen_write_cursormove(sctx, 0, 0, 1); input_csi_dispatch_rm_private (line 2125), case 6 (line 2143): screen_write_mode_clear(MODE_ORIGIN) then the same cursormove",
+  "Reset: Ghostty src/terminal/stream_terminal.zig, Handler.setMode (line 2062): '.origin => self.terminal.setCursorPos(1, 1)' for both enable and disable",
   "With rio-vt 0.5.32 plus #2153 (the fork build Jetty uses, ADR-0018 decision 5) rio-vt homes on set and on reset; alacritty_terminal 0.26 homes on set only, so only the reset step differs and alacritty_terminal is the one that is wrong (this harness, dump of this case)",
 ]
 upstream = ""
@@ -35,6 +37,8 @@ verdict = "policy"
 evidence = [
   "docs/superpowers/plans/2026-12-07-rio-vt-spike.md, Correctness: after a reflow, alacritty_terminal drops a trailing space that spilled onto its own row; rio-vt keeps the row (one more history line); judged harmless",
   "Fuzz reproducer '0123456789<space><space> \\r\\n' then a narrow resize shows the same difference (spike write-up, fuzz table: policy difference, harmless)",
+  "Reference terminals trim, so the rio-vt behaviour is the outlier: kitty kitty/resize.c, init_src_line() (read 2026-12-07, kitty 5db21cf): '// Trim trailing blanks' then 'while (r->src_x_limit && r->src.line.cpu_cells[r->src_x_limit - 1].ch_and_idx == BLANK_CHAR) r->src_x_limit--;', so blank cells at the end of a source line are not copied into the rewrapped lines",
+  "Ghostty src/terminal/PageList.zig, ReflowCursor.reflowRow() (read 2026-12-07, ghostty c459db3): 'First up we trim non-semantic rightmost blanks.' It walks cols_len back over empty cells when the row is not a wrapped row ('if (!src_row.wrap)'); a trailing blank run is not reflowed. This agrees with alacritty_terminal here. The verdict stays policy because the extra row is harmless to Jetty (ADR-0018, spike write-up); it is not claimed to match kitty or Ghostty",
 ]
 upstream = ""
 
@@ -44,5 +48,7 @@ verdict = "expected"
 evidence = [
   "rio-vt honours mode 2027 (grapheme clustering): a ZWJ family is one two-cell cluster; alacritty_terminal has no mode 2027 and gives the wcwidth sum (spike write-up, Correctness)",
   "The harness runs rio with grapheme clustering off by default (Jetty would use set_grapheme_clustering(false)); this case turns it on explicitly, so the difference is the point of the case",
+  "Mode 2027 spec, contour-terminal/terminal-unicode-core spec/terminal-unicode-core.tex (read 2026-12-07, commit 64f5385), section Semantics, Grapheme Cluster: 'With this mode enabled, the terminal MUST support grapheme clusters'; section Emoji: 'ZWJ emoji are required to be displayed as a single image with a width of 2 grid cells.'; section Mode Switching: set the mode with SM for conformance, reset with RM for 'undefined behavior'",
+  "Ghostty implements it: src/terminal/modes.zig lists '.{ .name = \"grapheme_cluster\", .value = 2027 }' (read 2026-12-07, ghostty c459db3), and src/terminal/Terminal.zig, print path (line 670) reads 'const grapheme_cluster = self.modes.get(.grapheme_cluster)' and branches on it ('if (grapheme_cluster and screen.cursor.x != 0)', line 809), so clustering is gated by mode 2027",
 ]
 upstream = ""

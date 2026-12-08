@@ -1,42 +1,35 @@
-//! `vt-diff diff [FILE..] | fuzz SEED N | bench | mem <alacritty|rio> | dump CASE`
+//! `vt-diff diff [FILE..] | fuzz [SEED [N]] | bench | mem <alacritty|rio> | dump CASE`
 //!
 //! - `diff [FILE..]`       differential test over the built-in corpus and the given byte files
 //!   (`VT_SIZE=COLSxROWS` sets the file grid, default 120x40)
-//! - `fuzz SEED N`         differential test over N random escape-sequence streams
+//! - `fuzz [SEED [N]]`     differential test over N random escape-sequence streams (defaults 1, 1000)
 //! - `bench`               parse throughput on the Plan B payloads, both engines
 //! - `mem <alacritty|rio>` RSS after 200,000 lines into 10,000 lines of scrollback at 103x28
-//! - `dump CASE`           both engines' snapshots for one built-in case
+//! - `dump CASE`           both engines' snapshots for one built-in case (a name from the corpus, not a file)
 
 use std::path::PathBuf;
 
 use anyhow::Result;
-use vt_diff::Which;
+use vt_diff::{Command, Which};
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.first().map(String::as_str) {
-        Some("diff") => diff(&args[1..])?,
-        Some("bench") => bench(),
-        Some("dump") => print!("{}", vt_diff::dump(args.get(1).map_or("", String::as_str))?),
-        Some("mem") => mem(args.get(1).map_or("alacritty", String::as_str))?,
-        Some("fuzz") => fuzz(
-            args.get(1).and_then(|s| s.parse().ok()).unwrap_or(1),
-            args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1000),
-        ),
-        _ => eprintln!(
-            "usage: vt-diff diff [FILE..] | fuzz SEED N | bench | mem <alacritty|rio> | dump CASE"
-        ),
+    match vt_diff::parse_command(&args)? {
+        Command::Diff(files) => diff(&files)?,
+        Command::Bench => bench(),
+        Command::Dump(case) => print!("{}", vt_diff::dump(&case)?),
+        Command::Mem(which) => mem(which)?,
+        Command::Fuzz { seed, n } => fuzz(seed, n),
     }
     Ok(())
 }
 
-fn diff(files: &[String]) -> Result<()> {
+fn diff(files: &[PathBuf]) -> Result<()> {
     let size = std::env::var("VT_SIZE")
         .ok()
         .map(|v| vt_diff::parse_size(&v))
         .transpose()?;
-    let files: Vec<PathBuf> = files.iter().map(PathBuf::from).collect();
-    let results = vt_diff::run_files(&files, size)?;
+    let results = vt_diff::run_files(files, size)?;
     let different = results.iter().filter(|(_, d)| !d.is_empty()).count();
     for (name, d) in &results {
         if d.is_empty() {
@@ -84,11 +77,10 @@ fn bench() {
     }
 }
 
-fn mem(engine: &str) -> Result<()> {
-    let which = if engine == "rio" {
-        Which::Rio
-    } else {
-        Which::Alacritty
+fn mem(which: Which) -> Result<()> {
+    let engine = match which {
+        Which::Rio => "rio",
+        Which::Alacritty => "alacritty",
     };
     let m = vt_diff::mem(which)?;
     println!(

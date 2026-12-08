@@ -4,14 +4,6 @@
 //!
 //! This library holds the logic and returns data; `main.rs` is the only place that prints.
 
-// The corpus and snapshots hold small grid coordinates and sizes; these casts cannot truncate.
-#![allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss
-)]
-
 mod corpus;
 mod snap;
 
@@ -45,9 +37,94 @@ pub enum Error {
     /// No built-in case has this name.
     #[error("no built-in case named {0:?}")]
     UnknownCase(String),
+    /// `/proc/self/status` could not be read.
+    #[error("cannot read /proc/self/status")]
+    ReadRss(#[source] std::io::Error),
     /// `/proc/self/status` has no resident-set size.
-    #[error("cannot read the resident set size from /proc/self/status")]
+    #[error("no VmRSS line in /proc/self/status")]
     NoRss,
+    /// The subcommand is missing or unknown, or has the wrong arguments.
+    #[error("{0}\n{USAGE}")]
+    Usage(String),
+    /// An argument has the wrong form.
+    #[error("bad {name} {value:?}: expected {expected}")]
+    BadArgument {
+        /// What the argument is.
+        name: &'static str,
+        /// What was given.
+        value: String,
+        /// What was expected.
+        expected: &'static str,
+    },
+}
+
+/// The command line synopsis.
+pub const USAGE: &str =
+    "usage: vt-diff diff [FILE..] | fuzz [SEED [N]] | bench | mem <alacritty|rio> | dump CASE";
+
+/// A parsed command line.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Command {
+    /// Differential test over the built-in corpus and these byte files.
+    Diff(Vec<PathBuf>),
+    /// Differential test over `n` random streams from `seed`.
+    Fuzz {
+        /// Generator seed.
+        seed: u64,
+        /// Number of streams.
+        n: usize,
+    },
+    /// Parse throughput of both engines.
+    Bench,
+    /// Memory of one engine.
+    Mem(Which),
+    /// Both engines' snapshots of one built-in case.
+    Dump(String),
+}
+
+/// Parses the arguments after the program name.
+///
+/// # Errors
+/// [`Error::Usage`] for a missing or unknown subcommand or a wrong argument count;
+/// [`Error::BadArgument`] when an argument does not parse.
+pub fn parse_command(args: &[String]) -> Result<Command, Error> {
+    fn number<T: std::str::FromStr>(
+        name: &'static str,
+        text: Option<&String>,
+        default: T,
+    ) -> Result<T, Error> {
+        text.map_or(Ok(default), |t| {
+            t.parse().map_err(|_| Error::BadArgument {
+                name,
+                value: t.clone(),
+                expected: "a non-negative integer",
+            })
+        })
+    }
+    let usage = |why: &str| Error::Usage(why.to_string());
+    let (name, rest) = args
+        .split_first()
+        .ok_or_else(|| usage("missing subcommand"))?;
+    match (name.as_str(), rest) {
+        ("diff", files) => Ok(Command::Diff(files.iter().map(PathBuf::from).collect())),
+        ("fuzz", [] | [_] | [_, _]) => Ok(Command::Fuzz {
+            seed: number("SEED", rest.first(), 1)?,
+            n: number("N", rest.get(1), 1000)?,
+        }),
+        ("bench", []) => Ok(Command::Bench),
+        ("mem", [engine]) => match engine.as_str() {
+            "alacritty" => Ok(Command::Mem(Which::Alacritty)),
+            "rio" => Ok(Command::Mem(Which::Rio)),
+            _ => Err(Error::BadArgument {
+                name: "engine",
+                value: engine.clone(),
+                expected: "alacritty or rio",
+            }),
+        },
+        ("dump", [case]) => Ok(Command::Dump(case.clone())),
+        ("fuzz" | "bench" | "mem" | "dump", _) => Err(usage("wrong number of arguments")),
+        (other, _) => Err(Error::Usage(format!("unknown subcommand {other:?}"))),
+    }
 }
 
 /// Parses `COLSxROWS`.
@@ -224,6 +301,7 @@ pub struct BenchRow {
 
 /// Parse throughput on the Plan B payloads, both engines (best of seven rounds).
 #[must_use]
+#[allow(clippy::cast_precision_loss)] // payload sizes are far below 2^52
 pub fn bench() -> Vec<BenchRow> {
     const ROUNDS: usize = 7;
     let mut rows = Vec::new();
@@ -275,7 +353,7 @@ pub struct MemReport {
 /// Measures one engine's memory.
 ///
 /// # Errors
-/// [`Error::NoRss`] when the resident set size cannot be read.
+/// [`Error::ReadRss`] or [`Error::NoRss`] when the resident set size cannot be read.
 pub fn mem(which: Which) -> Result<MemReport, Error> {
     let mut payload = Vec::new();
     for i in 1..=200_000u32 {
@@ -300,8 +378,7 @@ pub fn mem(which: Which) -> Result<MemReport, Error> {
 }
 
 fn rss_kib() -> Result<u64, Error> {
-    let status =
-        std::fs::read_to_string(Path::new("/proc/self/status")).map_err(|_| Error::NoRss)?;
+    let status = std::fs::read_to_string(Path::new("/proc/self/status")).map_err(Error::ReadRss)?;
     status
         .lines()
         .find(|l| l.starts_with("VmRSS:"))
@@ -310,6 +387,7 @@ fn rss_kib() -> Result<u64, Error> {
         .ok_or(Error::NoRss)
 }
 
+#[allow(clippy::cast_possible_wrap)] // line counts are far below i64::MAX
 /// Both engines' full snapshots for one built-in case, as text.
 ///
 /// # Errors
@@ -336,4 +414,58 @@ pub fn dump(name: &str) -> Result<String, Error> {
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(line: &str) -> Result<Command, Error> {
+        let args: Vec<String> = line.split_whitespace().map(String::from).collect();
+        parse_command(&args)
+    }
+
+    #[test]
+    fn good_command_lines_parse() {
+        assert_eq!(parse("fuzz").unwrap(), Command::Fuzz { seed: 1, n: 1000 });
+        assert_eq!(
+            parse("fuzz 7 50").unwrap(),
+            Command::Fuzz { seed: 7, n: 50 }
+        );
+        assert_eq!(parse("mem rio").unwrap(), Command::Mem(Which::Rio));
+        assert_eq!(
+            parse("mem alacritty").unwrap(),
+            Command::Mem(Which::Alacritty)
+        );
+        assert_eq!(parse("bench").unwrap(), Command::Bench);
+        assert_eq!(parse("dump a").unwrap(), Command::Dump("a".into()));
+        assert_eq!(
+            parse("diff x y").unwrap(),
+            Command::Diff(vec!["x".into(), "y".into()])
+        );
+    }
+
+    #[test]
+    fn bad_command_lines_are_errors() {
+        for line in [
+            "",
+            "frobnicate",
+            "fuzz abc",
+            "fuzz 1 -5",
+            "fuzz 1 2 3",
+            "mem",
+            "mem rio2",
+            "mem alacrity",
+            "dump",
+            "bench now",
+        ] {
+            assert!(parse(line).is_err(), "{line:?} was accepted");
+        }
+    }
+
+    #[test]
+    fn rss_io_error_keeps_its_source() {
+        let e = Error::ReadRss(std::io::Error::other("boom"));
+        assert!(std::error::Error::source(&e).is_some());
+    }
 }
