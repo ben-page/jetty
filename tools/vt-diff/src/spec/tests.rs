@@ -11,7 +11,8 @@ use super::expect::{
     CellExpect, DamageExpect, KindExpect, ModeName, ModesExpect, OutputExpect, PositionExpect,
     ViewportExpect,
 };
-use super::steps::{At, Query, QueryResult, ViewportScroll};
+use super::query::{At, Query, QueryResult};
+use super::steps::ViewportScroll;
 use super::*;
 
 const DOC: &str = r#"

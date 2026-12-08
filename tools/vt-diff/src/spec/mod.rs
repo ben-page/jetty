@@ -3,6 +3,7 @@
 
 mod escape;
 mod expect;
+mod query;
 mod steps;
 
 use std::collections::BTreeSet;
@@ -19,7 +20,8 @@ pub use expect::{
     CellExpect, DamageExpect, Expect, KindExpect, ModeName, ModesExpect, OutputExpect,
     PositionExpect, ViewportExpect, mode_names,
 };
-pub use steps::{At, Query, QueryResult, SpecStep, ViewportScroll};
+pub use query::{At, Query, QueryResult};
+pub use steps::{SpecStep, ViewportScroll};
 
 /// Files in a case directory that are not case files.
 const RESERVED_FILES: [&str; 2] = ["known-failures.toml", "not-engine.toml"];
