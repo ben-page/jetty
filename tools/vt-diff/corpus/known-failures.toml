@@ -497,11 +497,6 @@ reason = "EL does nothing yet (screen row 0: expected \"\" got \"abc\"); body: p
 
 [[failure]]
 engine = "jetty-vt"
-case = "esc_esc_restarts_the_escape"
-reason = "SGR does nothing yet (cell (0, 0) attrs: expected [\"bold\"] got []); body: plan 02 (ops::sgr::sgr)"
-
-[[failure]]
-engine = "jetty-vt"
 case = "ht_does_not_erase"
 reason = "HT does nothing yet (screen row 0: expected \"abcdefghXj\" got \"Xbcdefghij\"); body: plan 02 (ops::tabs::horizontal_tab)"
 
@@ -557,11 +552,6 @@ reason = "IND does nothing yet (screen row 0: expected \"\" got \"ab\"); body: p
 
 [[failure]]
 engine = "jetty-vt"
-case = "introducers_start_their_sequences"
-reason = "SGR does nothing yet (cell (0, 0) attrs: expected [\"bold\"] got []); body: plan 02 (ops::sgr::sgr)"
-
-[[failure]]
-engine = "jetty-vt"
 case = "irm_drops_characters_past_the_edge"
 reason = "insert mode does nothing yet (screen row 0: expected \"Xabcd\" got \"X\"); body: plan 02 (ops::edit::make_room)"
 
@@ -579,11 +569,6 @@ reason = "insert mode does nothing yet (screen row 0: expected \"Xabc\" got \"X\
 engine = "jetty-vt"
 case = "irm_reset_replaces_again"
 reason = "insert mode does nothing yet (screen row 0: expected \"XYbc\" got \"abcXY\"); body: plan 02 (ops::edit::make_room)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "lf_scroll_fills_with_the_background"
-reason = "SGR does nothing yet (cell (1, 0) bg: expected Indexed(4) got Some(Named(\"Background\"))); body: plan 02 (ops::sgr::sgr)"
 
 [[failure]]
 engine = "jetty-vt"
@@ -664,116 +649,6 @@ reason = "SD does nothing yet (screen row 1: expected \"\" got \"b\"); body: pla
 engine = "jetty-vt"
 case = "sd_scrolls_down"
 reason = "SD does nothing yet (screen row 0: expected \"\" got \"a\"); body: plan 02 (ops::scroll::down)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "sgr0_resets_everything"
-reason = "SGR does nothing yet (cell (0, 0) attrs: expected [\"bold\", \"inverse\", \"italic\", \"underline\"] got []); body: plan 02 (ops::sgr::sgr)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "sgr21_double_underline"
-reason = "SGR sets no attribute, so the cell has no double underline; body: plan 02 (ops::sgr::sgr)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "sgr24_ends_every_underline_kind"
-reason = "SGR does nothing yet (cell (0, 0) attrs: expected [\"double-underline\"] got []); body: plan 02 (ops::sgr::sgr)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "sgr_256_color_out_of_range_is_ignored"
-reason = "SGR does nothing yet (cell (0, 0) fg: expected Indexed(1) got Some(Named(\"Foreground\"))); body: plan 02 (ops::sgr::sgr)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "sgr_256_colors_both_forms"
-reason = "SGR does nothing yet (cell (0, 0) fg: expected Indexed(196) got Some(Named(\"Foreground\"))); body: plan 02 (ops::sgr::sgr)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "sgr_attribute_off_codes"
-reason = "SGR does nothing yet (cell (0, 0) attrs: expected [\"blink\", \"hidden\", \"inverse\", \"italic\", \"strike\", \"underline\"] got []); body: plan 02 (ops::sgr::sgr)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "sgr_blink"
-reason = "SGR does nothing yet (cell (0, 0) attrs: expected [\"blink\"] got []); body: plan 02 (ops::sgr::sgr)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "sgr_bold_faint_italic"
-reason = "SGR does nothing yet (cell (0, 0) attrs: expected [\"bold\"] got []); body: plan 02 (ops::sgr::sgr)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "sgr_empty_parameter_is_zero"
-reason = "SGR does nothing yet (cell (0, 0) attrs: expected [\"italic\"] got []); body: plan 02 (ops::sgr::sgr)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "sgr_inverse_hidden_strike"
-reason = "SGR does nothing yet (cell (0, 0) attrs: expected [\"inverse\"] got []); body: plan 02 (ops::sgr::sgr)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "sgr_many_parameters_in_one_sequence"
-reason = "SGR does nothing yet (cell (0, 0) attrs: expected [\"bold\", \"dim\", \"hidden\", \"inverse\", \"italic\", \"strike\", \"underline\"] got []); body: plan 02 (ops::sgr::sgr)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "sgr_mixed_separator_forms"
-reason = "SGR does nothing yet (cell (0, 0) fg: expected Indexed(9) got Some(Named(\"Foreground\"))); body: plan 02 (ops::sgr::sgr)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "sgr_palette_background"
-reason = "SGR does nothing yet (cell (0, 0) bg: expected Indexed(0) got Some(Named(\"Background\"))); body: plan 02 (ops::sgr::sgr)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "sgr_palette_foreground"
-reason = "SGR does nothing yet (cell (0, 0) fg: expected Indexed(0) got Some(Named(\"Foreground\"))); body: plan 02 (ops::sgr::sgr)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "sgr_parameters_after_a_color_apply"
-reason = "SGR does nothing yet (cell (0, 0) attrs: expected [\"bold\"] got []); body: plan 02 (ops::sgr::sgr)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "sgr_styled_underlines"
-reason = "SGR does nothing yet (cell (0, 0) attrs: expected [\"double-underline\"] got []); body: plan 02 (ops::sgr::sgr)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "sgr_subparameters_on_other_codes_are_ignored"
-reason = "SGR does nothing yet (cell (0, 0) attrs: expected [\"italic\"] got []); body: plan 02 (ops::sgr::sgr)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "sgr_truecolor_all_forms"
-reason = "SGR does nothing yet (cell (0, 0) fg: expected Rgb(1, 2, 3) got Some(Named(\"Foreground\"))); body: plan 02 (ops::sgr::sgr)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "sgr_underline_color"
-reason = "SGR does nothing yet (cell (0, 0) underline_color: expected Indexed(196) got Some(Named(\"Foreground\"))); body: plan 02 (ops::sgr::sgr)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "sgr_underline_on_off_single"
-reason = "SGR does nothing yet (cell (0, 0) attrs: expected [\"underline\"] got []); body: plan 02 (ops::sgr::sgr)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "sgr_unknown_codes_are_ignored"
-reason = "SGR does nothing yet (cell (0, 0) attrs: expected [\"bold\", \"underline\"] got []); body: plan 02 (ops::sgr::sgr)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "sgr_unsupported_color_spaces_are_consumed"
-reason = "SGR does nothing yet (cell (0, 0) fg: expected Indexed(1) got Some(Named(\"Foreground\"))); body: plan 02 (ops::sgr::sgr)"
 
 [[failure]]
 engine = "jetty-vt"

@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use jetty_vt::{Config, Discard, Size, Terminal};
+use jetty_vt::{Config, Discard, Size, Style, Terminal};
 
 /// A terminal of `cols` x `rows` that has been fed `bytes`.
 pub fn run(cols: u16, rows: u16, bytes: &[u8]) -> Terminal {
@@ -31,4 +31,10 @@ pub fn text(terminal: &Terminal, row: usize) -> String {
 pub fn at(terminal: &Terminal) -> (u16, u16, bool) {
     let cursor = terminal.cursor();
     (cursor.row, cursor.col, cursor.pending_wrap)
+}
+
+/// The style of the cell at `row`, `col`.
+pub fn style(terminal: &Terminal, row: usize, col: usize) -> Style {
+    let id = terminal.grid().rows()[row].cells()[col].style();
+    *terminal.styles().get(id)
 }

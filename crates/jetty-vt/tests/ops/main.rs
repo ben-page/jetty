@@ -2,3 +2,4 @@
 
 mod common;
 mod cursor;
+mod sgr;

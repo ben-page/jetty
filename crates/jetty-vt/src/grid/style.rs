@@ -101,7 +101,6 @@ const DEFAULT_STYLE: Style = Style {
 #[derive(Debug)]
 pub struct Styles {
     by_id: Vec<Style>,
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by plan 02"))]
     ids: BTreeMap<Style, StyleId>,
 }
 
@@ -114,7 +113,6 @@ impl Styles {
         }
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by plan 02"))]
     /// The id of `style`, adding it to the table when new.
     pub(crate) fn intern(&mut self, style: &Style) -> StyleId {
         if let Some(&id) = self.ids.get(style) {
