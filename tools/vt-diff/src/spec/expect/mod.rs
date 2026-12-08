@@ -62,7 +62,7 @@ pub struct CellExpect {
     pub text: Option<String>,
     /// The cell's width kind, if checked.
     pub kind: Option<KindExpect>,
-    /// The exact set of attribute names (from [`ATTR_NAMES`]), if checked.
+    /// The exact set of attribute names (from [`ATTR_NAMES`](super::ATTR_NAMES)), if checked.
     pub attrs: Option<Vec<String>>,
     /// The foreground, if checked.
     pub fg: Option<Color>,
