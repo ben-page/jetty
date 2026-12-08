@@ -850,7 +850,7 @@ git commit -m "feat(jetty-vt): crate with 8-byte cells, styles, rows and damage"
 
 ### Task 2: Configuration, events and mode storage
 
-**Files:** create `crates/jetty-vt/src/config.rs`, `src/event.rs`, `src/state/mod.rs` (module declarations only),
+**Files:** create `crates/jetty-vt/src/config.rs`, `src/event.rs`, `src/state/mod.rs` (module declarations and re-exports),
 `src/state/modes.rs`; modify `src/lib.rs`.
 
 **Produces:** `Size`, `Config`, `Identity`, `ReplyKind`, `ReplyKinds`, `Features`, `Event` and its payload types,
