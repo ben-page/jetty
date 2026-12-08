@@ -1091,7 +1091,12 @@ code points (nothing if none remain); otherwise the text's UTF-8 unchanged (the 
   10. **Ctrl and Alt act on the base layout key** when the typed character is not ASCII (principle 3).
   11. **Alternate scroll** sends one legacy cursor key per wheel press on the alternate screen while 1007 is set and
       no tracking mode is on; **text without a key** is a kitty text event (`CSI 0 ; ; cps u`) only under flags 8 + 16,
-      otherwise its UTF-8.
+      otherwise its UTF-8. The one-key-per-press count is NOT MEASURED against xterm `button.c` and kitty until
+      Task 7's `alternate_scroll_*` cases exist; until then it is unsourced.
+  12. **Task 2's internal signatures differ from the plan text**: `alternate_scroll(...)` returns `()` (nothing read
+      the planned `bool`), and `button_code(...)` returns `u32`, not `Option<u32>`, because the tracking filter runs
+      first, and takes the encoding as well, because a release is code 3 outside SGR. Both take `MouseEvent` by value
+      (Ruling 2).
 - [ ] Report: commits (sha and subject), the final gate line, the conformance summary, the known-failure entries
   added, `U0` and the new `uncovered.txt` count, every ruling that changed a proposed value. The branch
   lands only when the owner asks.
