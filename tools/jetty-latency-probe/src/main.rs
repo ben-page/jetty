@@ -244,6 +244,7 @@ fn run(args: &RunArgs) -> anyhow::Result<ExitCode> {
     print_summary(
         target.label(),
         &jetty_latency_probe::summarize(&result.samples),
+        result.evicted,
     );
     if let Some(path) = &args.csv {
         let mut out = BufWriter::new(
@@ -299,8 +300,8 @@ fn compare(args: &CompareArgs) -> anyhow::Result<ExitCode> {
         r => r?,
     };
 
-    print_summary(&format!("A {}", a.label()), &report.a);
-    print_summary(&format!("B {}", b.label()), &report.b);
+    print_summary(&format!("A {}", a.label()), &report.a, report.evicted_a);
+    print_summary(&format!("B {}", b.label()), &report.b, report.evicted_b);
     let gate = &report.gate;
     println!(
         "gate medians (timeouts rank slowest): A {:.1} ms, B {:.1} ms; Δp50 = {:+.1} ms; \
@@ -365,9 +366,10 @@ fn print_progress(progress: Progress<'_>) {
     }
 }
 
-fn print_summary(label: &str, s: &Summary) {
+fn print_summary(label: &str, s: &Summary, evicted: u64) {
     println!(
         "{label}: n={} timeouts={} | min {:.1}  p50 {:.1}  p95 {:.1}  max {:.1}  mean {:.1}  sd {:.1} ms",
         s.n, s.timeouts, s.min_ms, s.p50_ms, s.p95_ms, s.max_ms, s.mean_ms, s.stddev_ms
     );
+    println!("{label}: evicted frames: {evicted}");
 }

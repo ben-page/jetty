@@ -104,6 +104,8 @@ pub struct BlockResult {
     pub region: Region,
     /// One entry per sample: the latency, or `None` for a timeout.
     pub samples: Vec<Option<Duration>>,
+    /// Frames the capture dropped (its queue was full) during the block.
+    pub evicted: u64,
 }
 
 /// The outcome of a comparison.
@@ -117,6 +119,10 @@ pub struct CompareReport {
     pub samples_a: Vec<Option<Duration>>,
     /// Target B's samples, blocks in order.
     pub samples_b: Vec<Option<Duration>>,
+    /// Frames dropped during target A's blocks.
+    pub evicted_a: u64,
+    /// Frames dropped during target B's blocks.
+    pub evicted_b: u64,
     /// The gate's verdict on these samples ([`gate::evaluate`]).
     pub gate: Gate,
 }
@@ -273,13 +279,20 @@ where
     };
     let of = compare_options.blocks.saturating_mul(2);
     let (mut samples_a, mut samples_b) = (Vec::new(), Vec::new());
+    let (mut evicted_a, mut evicted_b) = (0, 0);
     for round in 0..compare_options.blocks {
-        samples_a.extend(ports.block(a, 2 * round + 1, of)?.samples);
-        samples_b.extend(ports.block(b, 2 * round + 2, of)?.samples);
+        let block = ports.block(a, 2 * round + 1, of)?;
+        samples_a.extend(block.samples);
+        evicted_a += block.evicted;
+        let block = ports.block(b, 2 * round + 2, of)?;
+        samples_b.extend(block.samples);
+        evicted_b += block.evicted;
     }
     Ok(CompareReport {
         a: stats::summarize(&samples_a),
         b: stats::summarize(&samples_b),
+        evicted_a,
+        evicted_b,
         gate: gate::evaluate(&samples_a, &samples_b, compare_options.refresh_hz),
         samples_a,
         samples_b,
@@ -315,6 +328,7 @@ impl<S: FrameSource, K: Keyboard, R: Rng> Ports<'_, S, K, R> {
             return Err(MeasureError::Cancelled);
         }
         (self.progress)(Progress::Launching { label, block, of });
+        let evicted_before = self.source.evicted_frames();
         let mut running =
             target
                 .launch(self.options.maximized)
@@ -388,7 +402,12 @@ impl<S: FrameSource, K: Keyboard, R: Rng> Ports<'_, S, K, R> {
             samples: &samples,
         });
         drop(running);
-        Ok(BlockResult { region, samples })
+        let evicted = self.source.evicted_frames().saturating_sub(evicted_before);
+        Ok(BlockResult {
+            region,
+            samples,
+            evicted,
+        })
     }
 }
 

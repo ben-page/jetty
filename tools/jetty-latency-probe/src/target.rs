@@ -384,6 +384,9 @@ fn jetty_env(
         ("XDG_RUNTIME_DIR".into(), root.join("run").into_os_string()),
         ("XDG_STATE_HOME".into(), root.join("state").into_os_string()),
         ("XDG_CONFIG_HOME".into(), root.join("cfg").into_os_string()),
+        // The tray helper reaches the session bus through `DBUS_SESSION_BUS_ADDRESS`, which the private
+        // runtime directory does not hide: it would add a second icon to the owner's tray.
+        ("JETTY_TRAY".into(), "0".into()),
     ];
     let display = wayland_display.map(Path::new).and_then(|d| {
         if d.is_absolute() {
@@ -623,6 +626,13 @@ mod tests {
     }
 
     #[test]
+    fn jetty_env_disables_the_tray_helper() {
+        let env = jetty_env(Path::new("/tmp/probe-root"), None, None);
+        let tray = env.iter().find(|(name, _)| name == "JETTY_TRAY");
+        assert_eq!(tray.map(|(_, v)| v.as_os_str()), Some(OsStr::new("0")));
+    }
+
+    #[test]
     fn jetty_env_is_private_and_wayland_absolute() {
         let root = Path::new("/tmp/probe-root");
         let env = jetty_env(
@@ -637,9 +647,10 @@ mod tests {
             env_value(&env, "WAYLAND_DISPLAY"),
             Some(PathBuf::from("/run/user/1000/wayland-0"))
         );
-        // Nothing but the compositor socket points outside the private root.
+        // Nothing but the compositor socket points outside the private root
+        // (the tray flag is not a path).
         for (name, value) in &env {
-            if name != "WAYLAND_DISPLAY" {
+            if name != "WAYLAND_DISPLAY" && name != "JETTY_TRAY" {
                 assert!(Path::new(value).starts_with(root), "{name:?}");
             }
         }

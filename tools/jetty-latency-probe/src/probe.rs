@@ -54,6 +54,12 @@ pub trait FrameSource {
     /// [`ProbeError::Source`] if the capture stream failed or no frame ever
     /// arrived within `timeout`.
     fn current(&mut self, timeout: Duration) -> Result<Frame, ProbeError>;
+
+    /// How many frames the source has dropped so far because the probe fell
+    /// behind (a drop-oldest queue). Sources that never drop report 0.
+    fn evicted_frames(&self) -> u64 {
+        0
+    }
 }
 
 /// The only keys the probe ever types.

@@ -3,6 +3,8 @@
 //! Pure (no `PipeWire`), so the [`FrameSource`](crate::FrameSource) contract
 //! is unit-tested here with synthetic frames.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TryRecvError, TrySendError};
@@ -25,6 +27,8 @@ pub(super) struct LatestSender {
     tx: Sender<Item>,
     /// A clone of the consumer's receiver, used only to evict the oldest item.
     evict: Receiver<Item>,
+    /// How many items were evicted so far; shared with the consumer.
+    evicted: Arc<AtomicU64>,
 }
 
 impl LatestSender {
@@ -35,7 +39,9 @@ impl LatestSender {
             Err(TrySendError::Full(item)) => {
                 // This is the only producer, so after one eviction there is
                 // room unless the consumer is gone; either way never block.
-                let _ = self.evict.try_recv();
+                if self.evict.try_recv().is_ok() {
+                    self.evicted.fetch_add(1, Ordering::Relaxed);
+                }
                 let _ = self.tx.try_send(item);
             }
         }
@@ -45,12 +51,15 @@ impl LatestSender {
 /// Creates a connected producer and consumer.
 pub(super) fn channel() -> (LatestSender, FrameQueue) {
     let (tx, rx) = crossbeam_channel::bounded(CAPACITY);
+    let evicted = Arc::new(AtomicU64::new(0));
     let sender = LatestSender {
         tx,
         evict: rx.clone(),
+        evicted: Arc::clone(&evicted),
     };
     let queue = FrameQueue {
         rx,
+        evicted,
         last: None,
         failed: None,
     };
@@ -61,6 +70,8 @@ pub(super) fn channel() -> (LatestSender, FrameQueue) {
 /// contract over the channel.
 pub(super) struct FrameQueue {
     rx: Receiver<Item>,
+    /// Items the producer dropped because the channel was full.
+    evicted: Arc<AtomicU64>,
     /// The newest frame seen so far, for [`FrameQueue::current`] on an idle
     /// screen. Its buffer is reused on every update, so keeping it costs a
     /// copy per frame but no allocation.
@@ -70,6 +81,11 @@ pub(super) struct FrameQueue {
 }
 
 impl FrameQueue {
+    /// How many queued items the producer has evicted so far (the consumer fell behind).
+    pub(super) fn evicted(&self) -> u64 {
+        self.evicted.load(Ordering::Relaxed)
+    }
+
     /// See [`FrameSource::next_frame`](crate::FrameSource::next_frame).
     pub(super) fn next_frame(&mut self, timeout: Duration) -> Result<Option<Frame>, ProbeError> {
         self.check_failed()?;
@@ -205,6 +221,16 @@ mod tests {
             .map(|f| tag(&f))
             .collect();
         assert_eq!(got, vec![3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn evicted_frames_are_counted() {
+        let (tx, q) = channel();
+        assert_eq!(q.evicted(), 0);
+        for t in 1..=u8::try_from(CAPACITY).unwrap() + 2 {
+            tx.send(Ok(frame(t)));
+        }
+        assert_eq!(q.evicted(), 2);
     }
 
     #[test]

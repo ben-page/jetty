@@ -167,6 +167,10 @@ impl FrameSource for PortalCapture {
     fn current(&mut self, timeout: Duration) -> Result<Frame, ProbeError> {
         self.frames.current(timeout)
     }
+
+    fn evicted_frames(&self) -> u64 {
+        self.frames.evicted()
+    }
 }
 
 impl Drop for PortalCapture {
