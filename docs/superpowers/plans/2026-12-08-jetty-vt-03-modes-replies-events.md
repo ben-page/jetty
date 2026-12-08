@@ -1046,6 +1046,40 @@ The corpus has 89 cases: replies 15, modes 19, keyboard 10, titles 11, osc 17, s
 Other values with no deciding source: DA2 `Pv` is 0 (the host sets its version); DA1 `62;22` is inventory decision 7;
 `kitty_keyboard_off_ignores_the_protocol` rests on design 5 ("feature switches the host owns").
 
+### Process rulings
+
+Made while executing; none has a corpus case. Cost if wrong is in each line.
+
+12. **Signatures**: `kitty_query(ctx)` and `soft_reset(ctx)` take no `seq`, as on the branch. The routing table (plan 01's,
+    untouchable) calls them without it and neither body reads one; the plan's Interfaces text is what is wrong. Cost: none.
+13. **Plan 03 lint markers are deleted by the commit that fulfils them**, outside the ownership list: `Ctx::reply`
+    (Task 1), `Ctx::now` (Task 6), `Modes::set_modify_other_keys` (Task 3), `State::title` (Task 4), `Screens::reset`
+    (Task 7). An unfulfilled `expect` fails `clippy -D warnings`, and the gate binds every commit. Cost: one-line edits in
+    01's and 04's files; the `screens.rs` line may give 04 a one-line rebase conflict (keep it deleted).
+14. **Markers that name plan 02** are edited the least needed: Task 3 deletes the `expect` on `Params::value_or` (and
+    `is_empty`, now used); Task 7 first proposed `cfg_attr(not(test), expect(...))` on `Screen::saved` and deleted it
+    entirely, since the lib build reported it unfulfilled. Cost: attribute lines in 01's files; a rebase takes either side.
+15. **Every new test that passes on the stubs gets one assertion that observes its operation**, so it is seen failing
+    first: `decscusr_0_and_no_parameter_restore_the_host_cursor`, `kitty_pop_past_the_bottom_resets`,
+    `esu_clears_the_deadline`, `flush_sync_releases_damage_and_keeps_the_mode`,
+    `ris_keeps_titles_the_title_stack_and_resource_modes`, `decstr_keeps_text_position_and_other_modes`; Task 1 also
+    strengthened `da1_with_a_nonzero_parameter_is_ignored` and `dsr_unknown_codes_are_ignored` with a plain query. Pure
+    no-op tests are named in their task reports; where a body has a guard, the guard's test was seen failing before it
+    (`kitty_disabled_ignores_the_protocol`). Cost: six extra assertions.
+16. **Step 2 fail counts are reported as measured**, not as the plan states (see Deviations).
+17. **Cases handed over by plan 01**: `title_past_the_osc_cap_is_truncated` (principle 3) and
+    `osc7_past_the_osc_cap_is_dropped` (principle 4); the `uncovered.txt` check removes exactly the 60 tagged keys.
+    `alternate_scroll_defaults_on` cites plan 01's decision by its text, not "ruling 17" (01's appendix numbers another).
+18. **Run mechanics**: the worktree came from `git worktree add ... -b plan/vt-03 plan/vt-plans`, not
+    `scripts/new-worktree.sh`; no task runs `scripts/land.sh`; only the orchestrator integrates into `plan/vt-plans`, and the
+    owner lands on `main`. `cargo deny check` would fall back to `--disable-fetch` only if the advisory DB could not be
+    fetched (never needed). Task 8 read primary sources read-only over the network; an unreadable source would be listed
+    "NOT VERIFIED" (none was; a generator refused any quote not found in the fetched text, and it is uncommitted).
+19. **Hand-off known failures** are those found at the base (02 and 04 unlanded): `dsr_6_is_origin_relative` (02) and
+    `kitty_flags_are_kept_per_screen` (04); `decstr_homes_the_saved_cursor` passes vacuously and is not recorded. The
+    orchestrator applies the roadmap's rebase rule at integration. Cost: one stale entry that
+    `failures_match_known_failures` reports after a rebase.
+
 ### Cases
 
 #### `03-keyboard.toml` (10 cases)
@@ -1187,3 +1221,25 @@ Other values with no deciding source: DA2 `Pv` is 0 (the host sets its version);
   `uncovered.txt` 88 lines; jetty-vt known failures left: 5 for plan 02 (`cup_overwrite`, `cuu_stops_at_top_margin`,
   `dch_past_right_edge`, `ed1_cursor_row1_clears_row0`, `sgr21_double_underline`), `dsr_6_is_origin_relative` (02)
   and `kitty_flags_are_kept_per_screen` (04).
+- **Signatures**: `kitty_query` and `soft_reset` have no `seq` parameter (Ruling 12); the plan's Interfaces text shows one.
+- **Marker deletions** outside the ownership list (Rulings 13-14): the `expect` attributes on `Ctx::reply`, `Ctx::now`,
+  `Modes::set_modify_other_keys`, `State::title`, `Screens::reset`, `Screen::saved` (deleted, not `cfg_attr`), and on
+  `Params::value_or` and `Params::is_empty`. Task 3 also made `KittyStack` and `KITTY_STACK_DEPTH` reachable for
+  `ops::keyboard`.
+- **Test additions**: six strengthened assertions and two strengthened plan tests (Ruling 15); `text_area_size_reports_rows_and_columns`
+  carries the body's check, `text_area_size_respects_the_policy` passes on the stub because the policy is in `Ctx::reply`.
+- **Soft reset** has one fewer concern than planned: RIS builds a throwaway `Screens` inside `State::new` and then
+  `Screens::reset` runs on the old ones (needed so plan 04's reset keeps line numbers).
+- **Scope**: commit `bc897a1` is scoped `test(vt-diff)` but also changes `jetty-vt` behavior (`column_mode_changed`) and
+  `tests/terminal.rs`; history is not rewritten.
+- **Deferred minor findings left in place** (the closing review marked each "may stay"): `send_primary_attributes`
+  collects a `Vec<String>` to join; `ModeReport` has no `#[repr(u8)]`; push/pop mutate `KittyStack`'s `pub(crate)` fields
+  from `ops::keyboard` (open a tracker issue at landing); the `kitty_enabled` guard is repeated in four bodies;
+  `window_op` calls `stack_operand(seq).is_some()`; `set_icon_and_title` clones the label; `progress` has an unreachable
+  `unwrap_or(100)`; `osc::osc9` and `osc::osc777` stutter (fixed by 01's routing table); `SyncState::flush` only delegates
+  to `end` (plan contract); RIS builds `Screens` twice; no test that RIS from the alternate screen returns to the primary
+  (hand to plan 04 with `mode_1049`); `reset.rs:41` comment names a ruling's source; `column_mode_changed` stores then
+  clears (see above); `tests/terminal.rs:93` uses an inline filter rather than a named constant; `Margins { top: 0,
+  bottom: rows - 1 }` is built in three places (`Margins::full(rows)` would serve plan 02 too); corpus quotes are
+  whitespace-normalized and the verifying generator is uncommitted; `docs/engineering/jetty-vt.md` does not state that
+  the 2026 flag survives `flush_sync` or that DECSTR keeps kitty flags and a pending update.
