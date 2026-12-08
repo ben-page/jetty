@@ -187,10 +187,10 @@ fn visible_matches(h: &dyn TerminalIo, query: &SearchQuery, within: PosRange) ->
     };
     let mut out = Vec::new();
     // The scan finds matches that start after its `from`, so the one at `within.start` is looked for apart.
-    if let Ok(Some(first)) = h.state().lock().match_at(&search, within.start)
-        && first.start <= within.end
-    {
-        out.push(first);
+    match h.state().lock().match_at(&search, within.start) {
+        Ok(Some(first)) if first.start <= within.end => out.push(first),
+        Ok(_) => {}
+        Err(_) => return Vec::new(),
     }
     let scanned = run_chunked(
         || h.state().lock(),

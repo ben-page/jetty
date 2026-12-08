@@ -452,3 +452,58 @@ fn scroll_to_reveals_a_history_position() {
     assert!(!t.scroll_to(Pos::new(ScreenView::Alternate, 0, 0)));
     assert_eq!(t.display_offset(), before);
 }
+
+/// The matches that start in `within`, for a literal `pattern`.
+fn matches_in(t: &TermState, pattern: &str, within: PosRange) -> Vec<PosRange> {
+    let q = SearchQuery::new(pattern.to_owned(), within.start);
+    visible(t, &q, within, 1024, 512)
+}
+
+#[test]
+fn a_wide_character_at_the_start_of_the_oldest_line_is_found() {
+    let t = term(10, 2, 0, "中x");
+    let s = row_starts(&t);
+    let found = matches_in(&t, "中", PosRange::new(s[0], s[1]));
+    assert_eq!(found, [PosRange::new(at(s[0], 0), at(s[0], 1))]);
+}
+
+#[test]
+fn a_wide_character_at_the_start_of_a_later_line_is_found() {
+    let t = term(10, 3, 0, "a\r\n中x");
+    let s = row_starts(&t);
+    let found = matches_in(&t, "中", PosRange::new(s[1], s[2]));
+    assert_eq!(found, [PosRange::new(at(s[1], 0), at(s[1], 1))]);
+}
+
+#[test]
+fn a_wide_character_in_the_middle_of_a_line_is_found_from_its_start() {
+    let t = term(10, 2, 0, "ab中x");
+    let s = row_starts(&t);
+    let found = matches_in(&t, "中", PosRange::new(at(s[0], 2), s[1]));
+    assert_eq!(found, [PosRange::new(at(s[0], 2), at(s[0], 3))]);
+}
+
+#[test]
+fn a_match_on_the_last_cell_of_a_row_is_found_from_that_cell() {
+    let t = term(5, 2, 0, "abcde");
+    let s = row_starts(&t);
+    let found = matches_in(&t, "e", PosRange::new(at(s[0], 4), s[1]));
+    assert_eq!(found, [PosRange::new(at(s[0], 4), at(s[0], 4))]);
+}
+
+#[test]
+fn a_match_in_a_one_column_terminal_is_found_at_a_line_start() {
+    let t = term(1, 3, 0, "a\r\nb\r\nc");
+    let s = row_starts(&t);
+    let found = matches_in(&t, "b", PosRange::new(s[1], s[2]));
+    assert_eq!(found, [PosRange::new(s[1], s[1])]);
+}
+
+#[test]
+fn a_gone_start_is_an_error_not_no_match() {
+    let t = term(5, 3, 0, "abc");
+    let q = SearchQuery::new("a".to_owned(), Pos::default());
+    let search = VisibleSearch::new(&q).expect("valid");
+    let gone = Pos::new(ScreenView::Primary, u64::MAX / 2, 3);
+    assert!(t.match_at(&search, gone).is_err());
+}

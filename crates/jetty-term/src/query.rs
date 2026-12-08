@@ -213,25 +213,53 @@ impl TermState {
     /// The match that starts exactly at `at`, if any. Looks at the logical line holding `at` and at most one
     /// neighbour, so it costs a line, never the scrollback.
     ///
+    /// The engine finds a match that starts strictly after (forward) or before (backward) a cell, and names a
+    /// wide character by its first cell, so the probe needs a cell strictly on the far side of `at`'s character:
+    /// - with a cell before `at` in its line, search forward from it (correct for any width, and for a match on the
+    ///   line's last cell, which has no cell after it);
+    /// - at the first cell of a line, search forward from the end of the previous line, when it is held;
+    /// - at the first cell of the oldest line held, search backward from the next cell, or the one after it
+    ///   when `at` is a wide character. This cannot see a match when the terminal is so narrow that no cell
+    ///   follows the character (one column, or two for a wide character).
+    ///
     /// # Errors
     ///
-    /// None today: a position that is gone has no match. The `Result` leaves room for the engine to say more.
+    /// [`QueryError`] when `at` is gone or on the other screen.
     pub fn match_at(
         &self,
         search: &VisibleSearch,
         at: Pos,
     ) -> Result<Option<PosRange>, QueryError> {
-        // A backward search finds the last match that starts before its `from`: one cell on is the first
-        // that can start at `at`. That cell may not exist (the line's last cell), which means no match there.
-        let past = Pos::new(at.screen, at.line, at.offset.saturating_add(1));
-        Ok(match self.search_chunk(&search.backward, past, 1) {
-            Ok(Chunk::Done(Some(found))) if found.start == at => Some(found),
-            _ => None,
-        })
+        let first_after = |from: Pos| -> Result<Option<PosRange>, QueryError> {
+            Ok(match self.search_chunk(&search.forward, from, 1)? {
+                Chunk::Done(found) => found,
+                Chunk::More(_) => None,
+            })
+        };
+        let starts_at = |found: Option<PosRange>| found.filter(|m| m.start == at);
+        if let Some(before) = at.offset.checked_sub(1) {
+            return first_after(Pos::new(at.screen, at.line, before)).map(starts_at);
+        }
+        if let Some(line) = at.line.checked_sub(1)
+            && let Ok(found) = first_after(Pos::new(at.screen, line, u32::MAX))
+        {
+            return Ok(starts_at(found));
+        }
+        for step in 1..=2 {
+            let past = Pos::new(at.screen, at.line, step);
+            let found = match self.search_chunk(&search.backward, past, 1)? {
+                Chunk::Done(found) => found,
+                Chunk::More(_) => None,
+            };
+            if let Some(found) = starts_at(found) {
+                return Ok(Some(found));
+            }
+        }
+        Ok(None)
     }
 
     /// Appends to `out` the matches of `search` that start after `from` and no later than `end`, visiting at
-    /// most `budget` rows, and stops once `out` holds `cap` matches. Matches may overlap. Done when the matches
+    /// most `budget` rows, and stops once `out` holds `cap` matches. Matches do not overlap (the engine tiles each line from its start). Done when the matches
     /// are past `end`; otherwise call again from the position in [`Chunk::More`].
     ///
     /// # Errors
