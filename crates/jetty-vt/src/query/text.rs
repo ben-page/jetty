@@ -159,7 +159,7 @@ impl Writer<'_> {
 mod tests {
     use super::*;
     use crate::config::{Config, Size};
-    use crate::grid::ScreenKind;
+    use crate::grid::{Cell, ScreenKind, StyleId};
 
     /// 01's grid keeps the tab-start bit, but nothing writes it yet (plan 02 R2 follow-up), so the test sets it.
     #[test]
@@ -168,7 +168,7 @@ mod tests {
         let grid = &mut screens.get_mut(ScreenKind::Primary).grid;
         let row = grid.row_mut(0);
         for (col, ch) in [(0, 'a'), (8, 'b')] {
-            row.cells_mut()[col] = crate::grid::Cell::new(ch, crate::grid::StyleId::DEFAULT);
+            row.cells_mut()[col] = Cell::new(ch, StyleId::DEFAULT);
         }
         let start = row.cells()[1].with_tab_start(true);
         row.cells_mut()[1] = start;
@@ -181,7 +181,7 @@ mod tests {
         assert_eq!(all(&screens), "a\tb");
 
         let row = screens.get_mut(ScreenKind::Primary).grid.row_mut(0);
-        row.cells_mut()[4] = crate::grid::Cell::new('X', crate::grid::StyleId::DEFAULT);
+        row.cells_mut()[4] = Cell::new('X', StyleId::DEFAULT);
         assert_eq!(all(&screens), "a   X   b");
     }
 }
