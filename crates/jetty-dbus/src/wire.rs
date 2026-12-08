@@ -5,10 +5,10 @@
 //! from its first element, after the padding that aligns it.
 //!
 //! The decoder never trusts a length: each one is checked against the bytes present (and [`MAX_MESSAGE`],
-//! [`MAX_ARRAY`]) before it is used, nothing is pre-allocated from a length, and nesting is capped at 64
-//! containers, so recursion is bounded too.
+//! [`MAX_ARRAY`]) before it is used, nothing is pre-allocated from a length, nesting is capped at 64 containers, so
+//! recursion is bounded too, and one message may build at most [`MAX_VALUES`] values.
 
-use crate::message::{MAX_ARRAY, MAX_MESSAGE};
+use crate::message::{MAX_ARRAY, MAX_MESSAGE, MAX_VALUES};
 use crate::value::{MAX_DEPTH, Type, is_object_path, parse_types};
 use crate::{DbusError, Signature, Value};
 
@@ -38,17 +38,28 @@ pub fn encode_body(values: &[Value], sig: &Signature, out: &mut Vec<u8>) -> Resu
 /// [`DbusError::TooLarge`] for a body over [`MAX_MESSAGE`] or a length past a cap; [`DbusError::Truncated`] when a
 /// value runs past the end; [`DbusError::TooDeep`] past 64 nested containers; [`DbusError::Malformed`] for invalid
 /// bytes (non-zero padding, a boolean other than 0 or 1, a string that is not UTF-8 or holds NUL, a bad object path
-/// or signature, bytes left over).
+/// or signature, bytes left over); [`DbusError::TooManyValues`] past [`MAX_VALUES`] values.
 pub fn decode_body(
     bytes: &[u8],
     big_endian: bool,
     sig: &Signature,
+) -> Result<Vec<Value>, DbusError> {
+    decode_values(bytes, big_endian, sig, MAX_VALUES)
+}
+
+/// [`decode_body`] with at most `budget` values left of the message's [`MAX_VALUES`].
+pub(crate) fn decode_values(
+    bytes: &[u8],
+    big_endian: bool,
+    sig: &Signature,
+    budget: usize,
 ) -> Result<Vec<Value>, DbusError> {
     if bytes.len() > MAX_MESSAGE {
         return Err(too_large("body length", bytes.len(), MAX_MESSAGE));
     }
     let types = sig.types()?;
     let mut decoder = Decoder::new(bytes, 0, big_endian);
+    decoder.values_left = budget.min(MAX_VALUES);
     let values = types
         .iter()
         .map(|t| decoder.value(t))
@@ -235,6 +246,8 @@ pub(crate) struct Decoder<'a> {
     pos: usize,
     big_endian: bool,
     depth: usize,
+    /// How many more values this decoder may build (the decode budget, [`MAX_VALUES`] per message).
+    values_left: usize,
 }
 
 impl<'a> Decoder<'a> {
@@ -245,7 +258,13 @@ impl<'a> Decoder<'a> {
             pos,
             big_endian,
             depth: 0,
+            values_left: MAX_VALUES,
         }
+    }
+
+    /// How many more values this decoder may build.
+    pub(crate) fn values_left(&self) -> usize {
+        self.values_left
     }
 
     /// The current offset.
@@ -342,8 +361,12 @@ impl<'a> Decoder<'a> {
         Ok(text.to_owned())
     }
 
-    /// Unmarshals one value of type `t`.
+    /// Unmarshals one value of type `t`, counting it against the budget before reading it.
     pub(crate) fn value(&mut self, t: &Type) -> Result<Value, DbusError> {
+        self.values_left = self
+            .values_left
+            .checked_sub(1)
+            .ok_or(DbusError::TooManyValues(MAX_VALUES))?;
         Ok(match t {
             Type::Byte => {
                 let [b] = self.fixed()?;

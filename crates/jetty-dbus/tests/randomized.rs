@@ -5,7 +5,8 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use jetty_dbus::{
-    DbusError, MAX_ARRAY, MAX_MESSAGE, Message, Signature, Value, decode_body, encode_body,
+    DbusError, MAX_ARRAY, MAX_MESSAGE, MAX_VALUES, Message, Signature, Value, decode_body,
+    encode_body,
 };
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
@@ -494,4 +495,47 @@ fn needed_rejects_oversize() {
     let mut b = header(0, 0);
     b[3] = 2;
     assert!(matches!(Message::needed(&b), Err(DbusError::Malformed(_))));
+}
+
+/// A body `aay` whose inner arrays hold `lens` bytes: `1 + lens.len() + sum(lens)` decoded values.
+fn byte_arrays(lens: &[usize]) -> Vec<Value> {
+    let inner = lens
+        .iter()
+        .map(|&n| Value::Array(sig("y"), vec![Value::Byte(7); n]))
+        .collect();
+    vec![Value::Array(sig("ay"), inner)]
+}
+
+/// The decoder counts every value it builds (containers included) and refuses a message past `MAX_VALUES`, so a
+/// legal-sized message cannot expand into tens of megabytes of `Value`s.
+#[test]
+fn decoded_values_are_capped() {
+    assert_eq!(MAX_VALUES, MAX_MESSAGE / 8);
+    // 1 outer array + 2 inner arrays + the bytes: exactly MAX_VALUES.
+    let first = MAX_ARRAY;
+    let second = MAX_VALUES - 3 - first;
+    let mut at_cap = Vec::new();
+    encode_body(&byte_arrays(&[first, second]), &sig("aay"), &mut at_cap).unwrap();
+    assert_eq!(
+        decode_body(&at_cap, false, &sig("aay")).unwrap(),
+        byte_arrays(&[first, second])
+    );
+
+    let mut over = Vec::new();
+    encode_body(&byte_arrays(&[first, second + 1]), &sig("aay"), &mut over).unwrap();
+    assert!(matches!(
+        decode_body(&over, false, &sig("aay")),
+        Err(DbusError::TooManyValues(MAX_VALUES))
+    ));
+
+    // In a message the header's values count against the same budget: a body at the cap is one too many.
+    let mut m = Message::signal("/a", "org.example.I", "M");
+    m.serial = 1;
+    m.signature = sig("aay");
+    m.body = byte_arrays(&[first, second]);
+    let bytes = m.encode().unwrap();
+    assert!(matches!(
+        Message::decode(&bytes),
+        Err(DbusError::TooManyValues(MAX_VALUES))
+    ));
 }

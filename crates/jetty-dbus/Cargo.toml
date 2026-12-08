@@ -6,11 +6,18 @@ license.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+# `testing::FakeBus`, an in-process bus for tests; dev-dependents enable it.
+testing = []
+
 [dependencies]
+crossbeam-channel.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+# This crate's own tests use the fake bus.
+jetty-dbus = { path = ".", features = ["testing"] }
 rand.workspace = true
 
 [lints]

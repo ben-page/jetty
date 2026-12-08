@@ -4,7 +4,7 @@
 //! `a(yv)` (whose length is the u32 at offset 12), padding to 8, and the body.
 
 use crate::value::{Type, is_object_path};
-use crate::wire::{Decoder, Encoder, decode_body, encode_body, too_large};
+use crate::wire::{Decoder, Encoder, decode_values, encode_body, too_large};
 use crate::{DbusError, Signature, Value};
 
 /// The largest message this client sends or accepts (1 MiB): far above what the tray exchanges. A larger one is an
@@ -12,6 +12,13 @@ use crate::{DbusError, Signature, Value};
 pub const MAX_MESSAGE: usize = 1 << 20;
 /// The most elements one array may hold.
 pub const MAX_ARRAY: usize = 1 << 16;
+/// The most values decoding one message may build, containers and header fields included (`MAX_MESSAGE / 8`).
+///
+/// Every value takes at least one byte on the wire but 72 bytes as a [`Value`], so without this a
+/// legal 1 MiB message of tiny values could expand to about 90 MB. At one value per 8 wire bytes the worst case is
+/// about 9 MB of values (plus the vectors' growth slack), and a dense legitimate body still fits: a full set of
+/// tray icon pixmaps (`a(iiay)`, 16 to 128 px ARGB32) is about 100k byte values.
+pub const MAX_VALUES: usize = MAX_MESSAGE / 8;
 
 /// The fixed part of the header: everything before the header fields' contents.
 const FIXED_HEADER: usize = 16;
@@ -185,8 +192,10 @@ impl Message {
     ///
     /// # Errors
     /// [`DbusError::Truncated`] when `bytes` holds less than the whole message; what [`Message::needed`] returns
-    /// for the fixed header; [`DbusError::Malformed`] for invalid header fields; [`DbusError::BadHeader`] for a
-    /// missing required field or an invalid name or path; what [`decode_body`] returns for the body.
+    /// for the fixed header; [`DbusError::UnknownMessageType`] for a type above 4 (skip the frame: its length is
+    /// valid); [`DbusError::Malformed`] for type 0 or invalid header fields; [`DbusError::BadHeader`] for a missing
+    /// required field or an invalid name or path; what [`decode_body`](crate::decode_body) returns for the body;
+    /// [`DbusError::TooManyValues`] when the header and body together hold more than [`MAX_VALUES`] values.
     pub fn decode(bytes: &[u8]) -> Result<(Message, usize), DbusError> {
         let total =
             Self::needed(bytes)?.ok_or(DbusError::Truncated("fewer than 16 bytes of header"))?;
@@ -194,8 +203,11 @@ impl Message {
             .get(..total)
             .ok_or(DbusError::Truncated("an incomplete message"))?;
         let fixed = FixedHeader::read(bytes)?;
-        let kind = MessageType::from_code(fixed.kind)
-            .ok_or(DbusError::Malformed("an unknown message type"))?;
+        let kind = match MessageType::from_code(fixed.kind) {
+            Some(kind) => kind,
+            None if fixed.kind == 0 => return Err(DbusError::Malformed("message type 0")),
+            None => return Err(DbusError::UnknownMessageType(fixed.kind)),
+        };
         if fixed.serial == 0 {
             return Err(DbusError::Malformed("serial 0"));
         }
@@ -207,6 +219,7 @@ impl Message {
         let mut decoder = Decoder::new(header, 12, fixed.big_endian);
         let fields = decoder.value(&header_fields_type())?;
         decoder.finish()?;
+        let budget = decoder.values_left();
 
         let mut decoder = Decoder::new(bytes, fixed.fields_end, fixed.big_endian);
         decoder.align(8)?;
@@ -219,7 +232,7 @@ impl Message {
         message.no_reply = fixed.flags & NO_REPLY_EXPECTED != 0;
         message.read_fields(fields)?;
         message.validate()?;
-        message.body = decode_body(body, fixed.big_endian, &message.signature)?;
+        message.body = decode_values(body, fixed.big_endian, &message.signature, budget)?;
         Ok((message, total))
     }
 
@@ -400,6 +413,46 @@ struct FixedHeader {
 
 impl FixedHeader {
     fn read(bytes: &[u8]) -> Result<Self, DbusError> {
+        let raw = RawHeader::read(bytes)?;
+        let cap = MAX_MESSAGE as u64;
+        if raw.total > cap {
+            return Err(DbusError::TooLarge {
+                what: "message length",
+                len: raw.total,
+                cap,
+            });
+        }
+        // Both fit in usize: they are at most MAX_MESSAGE.
+        let to_usize = |v: u64| {
+            usize::try_from(v).map_err(|_| DbusError::TooLarge {
+                what: "message length",
+                len: v,
+                cap,
+            })
+        };
+        Ok(Self {
+            big_endian: raw.big_endian,
+            kind: raw.kind,
+            flags: raw.flags,
+            serial: raw.serial,
+            fields_end: to_usize(raw.fields_end)?,
+            total: to_usize(raw.total)?,
+        })
+    }
+}
+
+/// The fixed 16 bytes with the lengths as given, before any cap.
+struct RawHeader {
+    big_endian: bool,
+    kind: u8,
+    flags: u8,
+    serial: u32,
+    fields_end: u64,
+    total: u64,
+}
+
+impl RawHeader {
+    fn read(bytes: &[u8]) -> Result<Self, DbusError> {
         let Some(&[order, kind, flags, version, ..]) = bytes.get(..FIXED_HEADER) else {
             return Err(DbusError::Truncated("fewer than 16 bytes of header"));
         };
@@ -418,31 +471,25 @@ impl FixedHeader {
         // u64 cannot overflow: at most 16 + 2^32 + 7 + 2^32.
         let fields_end = 16 + fields_len;
         let total = fields_end.next_multiple_of(8) + body_len;
-        let cap = MAX_MESSAGE as u64;
-        if total > cap {
-            return Err(DbusError::TooLarge {
-                what: "message length",
-                len: total,
-                cap,
-            });
-        }
-        // Both fit in usize: they are at most MAX_MESSAGE.
-        let to_usize = |v: u64| {
-            usize::try_from(v).map_err(|_| DbusError::TooLarge {
-                what: "message length",
-                len: v,
-                cap,
-            })
-        };
         Ok(Self {
             big_endian,
             kind,
             flags,
             serial,
-            fields_end: to_usize(fields_end)?,
-            total: to_usize(total)?,
+            fields_end,
+            total,
         })
     }
+}
+
+/// A frame's whole length from its first 16 bytes, without the [`MAX_MESSAGE`] cap, so a reader can skip a frame
+/// too large to decode without storing it.
+///
+/// # Errors
+/// [`DbusError::Truncated`] below 16 bytes; [`DbusError::Malformed`] for an unknown byte order or protocol version
+/// (nothing after such a prefix can be trusted to start a frame).
+pub(crate) fn frame_length(prefix: &[u8]) -> Result<u64, DbusError> {
+    RawHeader::read(prefix).map(|h| h.total)
 }
 
 /// `a(yv)`

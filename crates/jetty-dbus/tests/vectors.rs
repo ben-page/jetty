@@ -475,3 +475,25 @@ fn signatures_follow_the_spec() {
     assert!(Signature::parse(&structs(32)).is_ok());
     assert!(Signature::parse(&structs(33)).is_err());
 }
+
+#[test]
+fn unknown_message_type_is_its_own_error() {
+    // The Hello call with its type byte changed: the spec says a message of unknown type is ignored, so the
+    // error must be distinct and `needed` must still give the length to skip.
+    let mut m = Message::method_call("/org/freedesktop/DBus", "Hello");
+    m.serial = 1;
+    let mut bytes = m.encode().unwrap();
+    let len = bytes.len();
+    bytes[1] = 9;
+    assert_eq!(Message::needed(&bytes).unwrap(), Some(len));
+    assert!(matches!(
+        Message::decode(&bytes),
+        Err(DbusError::UnknownMessageType(9))
+    ));
+    // Type 0 is invalid, not unknown.
+    bytes[1] = 0;
+    assert!(matches!(
+        Message::decode(&bytes),
+        Err(DbusError::Malformed(_))
+    ));
+}

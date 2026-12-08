@@ -1,23 +1,43 @@
 //! A minimal session-bus D-Bus client for Jetty's tray helper (`jetty-tray`): bus addresses, SASL EXTERNAL
-//! authentication and the D-Bus wire format.
+//! authentication, the D-Bus wire format, and a [`Connection`] that makes calls, receives signals and exports
+//! objects.
 //!
-//! This crate is used only by the tray helper. It is never a dependency of the server, `jetty-core` or the UI.
+//! This crate is used only by the tray helper. It is never a dependency of the server, `jetty-core` or the UI. It
+//! depends on no other Jetty crate: the caller supplies the uid to authenticate as.
 //!
-//! Everything here is pure: no sockets, no threads. Decoding treats every byte as hostile: a truncated frame, a huge
-//! length, deep nesting or a wrong-endian header is a [`DbusError`], never a panic, and no allocation is sized from
-//! the input before that size is checked against the bytes actually present and the caps ([`MAX_MESSAGE`],
-//! [`MAX_ARRAY`]).
+//! The wire layer (`address`, `auth`, `value`, `wire`, `message`) is pure. Decoding treats every byte as hostile: a
+//! truncated frame, a huge length, deep nesting or a wrong-endian header is a [`DbusError`], never a panic, and no
+//! allocation is sized from the input before that size is checked against the bytes actually present and the caps
+//! ([`MAX_MESSAGE`], [`MAX_ARRAY`], [`MAX_VALUES`]).
+//!
+//! The connection layer (unix only) uses threads and channels, no async runtime (ADR-0011): per connection a
+//! reader thread and a dispatch thread (see [`Connection`]). With the `testing` feature,
+//! `testing::FakeBus` is an in-process bus for tests.
 #![forbid(unsafe_code)]
 
 mod address;
 mod auth;
+#[cfg(unix)]
+mod bus;
+#[cfg(unix)]
+mod conn;
 mod message;
+mod object;
+mod rule;
+#[cfg(all(unix, feature = "testing"))]
+pub mod testing;
 mod value;
 mod wire;
 
 pub use address::{BusAddress, parse_addresses, session_addresses};
 pub use auth::{SaslClient, SaslStep};
-pub use message::{MAX_ARRAY, MAX_MESSAGE, Message, MessageType};
+#[cfg(unix)]
+pub use bus::{RequestNameReply, name_has_owner, name_owner_changes, release_name, request_name};
+#[cfg(unix)]
+pub use conn::{Connection, SIGNAL_QUEUE};
+pub use message::{MAX_ARRAY, MAX_MESSAGE, MAX_VALUES, Message, MessageType};
+pub use object::{ObjectHandler, PROPERTIES_INTERFACE, Properties, Reply, error_name};
+pub use rule::MatchRule;
 pub use value::{Signature, Value};
 pub use wire::{decode_body, encode_body};
 
@@ -69,15 +89,42 @@ pub enum DbusError {
     /// Containers (arrays, structs, dict entries, variants) are nested deeper than the spec allows.
     #[error("containers nested deeper than {0}")]
     TooDeep(usize),
+    /// Decoding one message would build more than this many values (the decode budget, [`MAX_VALUES`]).
+    #[error("a message holding more than {0} values")]
+    TooManyValues(usize),
     /// Bytes that are not a valid D-Bus message or value.
     #[error("malformed message: {0}")]
     Malformed(&'static str),
+    /// A message of a type this client does not know (5 and up). The spec says to ignore it: its frame length is
+    /// valid ([`Message::needed`]), so a reader skips exactly that frame.
+    #[error("a message of unknown type {0}")]
+    UnknownMessageType(u8),
     /// A value to encode is invalid (a string holding NUL, a bad object path, an empty struct).
     #[error("invalid value: {0}")]
     InvalidValue(&'static str),
     /// A value to encode does not match the signature it is encoded against.
     #[error("value does not match signature `{0}`")]
     TypeMismatch(String),
+    /// A socket error (connecting, reading, writing), or a thread that cannot be started.
+    #[error("bus I/O: {0}")]
+    Io(#[from] std::io::Error),
+    /// The connection has ended: the bus closed it, it was closed, or its stream broke.
+    #[error("the bus connection has ended")]
+    Disconnected,
+    /// No answer in time; names the call (`interface.member`) or the handshake.
+    #[error("no reply in time to {0}")]
+    Timeout(String),
+    /// The peer answered with an error reply.
+    #[error("{name}: {message}")]
+    Remote {
+        /// The error's name (`org.freedesktop.DBus.Error.UnknownMethod`).
+        name: String,
+        /// The error's message (its first string argument), empty when it has none.
+        message: String,
+    },
+    /// An object is already exported at this path.
+    #[error("an object is already exported at {0}")]
+    PathInUse(String),
     /// A message lacks a header field its type requires, or a header field is malformed.
     #[error("{kind:?} message: {reason}")]
     BadHeader {

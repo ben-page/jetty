@@ -17,11 +17,13 @@ pub enum BusAddress {
 /// Parses a `;`-separated list of D-Bus addresses, in order.
 ///
 /// Values are `%`-unescaped. `guid` and other keys are ignored. Transports other than `unix:path` and
-/// `unix:abstract` are skipped.
+/// `unix:abstract` are skipped without reading their keys, so a malformed entry of another transport does not
+/// fail the list.
 ///
 /// # Errors
-/// [`DbusError::BadAddress`] for malformed text (no `:`, a key without `=`, a bad `%` escape, a unix address with
-/// both `path` and `abstract`); [`DbusError::NoUsableAddress`] when nothing usable remains.
+/// [`DbusError::BadAddress`] for malformed text (no `:`, or in a `unix:` entry a key without `=`, a bad `%`
+/// escape, both `path` and `abstract`, or an empty one); [`DbusError::NoUsableAddress`] when nothing usable
+/// remains.
 pub fn parse_addresses(s: &str) -> Result<Vec<BusAddress>, DbusError> {
     let mut found = Vec::new();
     for entry in s.split(';').filter(|e| !e.is_empty()) {
@@ -44,6 +46,14 @@ fn parse_one(entry: &str) -> Result<Option<BusAddress>, DbusError> {
     let (transport, pairs) = entry
         .split_once(':')
         .ok_or_else(|| bad("no `:` after the transport"))?;
+    // Another transport's keys and escapes are its own business: skip it before reading them.
+    if transport != "unix" {
+        tracing::debug!(
+            transport,
+            "skipping a bus address with an unsupported transport"
+        );
+        return Ok(None);
+    }
     let mut path = None;
     let mut abstract_name = None;
     for pair in pairs.split(',').filter(|p| !p.is_empty()) {
@@ -54,18 +64,13 @@ fn parse_one(entry: &str) -> Result<Option<BusAddress>, DbusError> {
         match key {
             "path" => path = Some(value),
             "abstract" => abstract_name = Some(value),
-            _ => {} // guid, and keys of other transports
+            _ => {} // guid, tmpdir and other keys this client does not use
         }
-    }
-    if transport != "unix" {
-        tracing::debug!(
-            transport,
-            "skipping a bus address with an unsupported transport"
-        );
-        return Ok(None);
     }
     match (path, abstract_name) {
         (Some(_), Some(_)) => Err(bad("both `path` and `abstract`")),
+        (Some(p), None) if p.is_empty() => Err(bad("an empty `path`")),
+        (None, Some(a)) if a.is_empty() => Err(bad("an empty `abstract`")),
         (Some(p), None) => {
             let p = String::from_utf8(p).map_err(|_| bad("a path that is not UTF-8"))?;
             Ok(Some(BusAddress::UnixPath(PathBuf::from(p))))
@@ -167,6 +172,25 @@ mod tests {
             assert!(
                 matches!(parse_addresses(none), Err(DbusError::NoUsableAddress(_))),
                 "`{none}` has no usable address"
+            );
+        }
+    }
+
+    #[test]
+    fn skipped_transports_are_not_unescaped() {
+        // A bad escape in an entry this client skips must not fail the whole list.
+        assert_eq!(
+            parse_addresses("tcp:host=%zz,port=1;unix:path=/a").unwrap(),
+            vec![BusAddress::UnixPath("/a".into())]
+        );
+    }
+
+    #[test]
+    fn empty_unix_path_or_abstract_is_refused() {
+        for bad in ["unix:path=", "unix:abstract=", "unix:path=,guid=00"] {
+            assert!(
+                matches!(parse_addresses(bad), Err(DbusError::BadAddress { .. })),
+                "`{bad}` should be malformed"
             );
         }
     }
