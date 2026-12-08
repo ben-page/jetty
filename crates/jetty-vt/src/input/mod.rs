@@ -4,6 +4,7 @@
 
 mod key;
 mod keymap;
+mod kitty;
 mod legacy;
 mod modify_other_keys;
 mod mouse;
@@ -18,11 +19,15 @@ use crate::grid::ScreenKind;
 use crate::state::{AnsiMode, DecMode, KittyFlags, Modes};
 
 /// Appends the bytes `event` sends.
-pub(crate) fn encode_key(modes: &Modes, _kitty: KittyFlags, event: &KeyEvent, out: &mut Vec<u8>) {
+pub(crate) fn encode_key(modes: &Modes, kitty: KittyFlags, event: &KeyEvent, out: &mut Vec<u8>) {
     let start = out.len();
-    if event.kind != KeyKind::Release
-        && !modify_other_keys::encode(modes.modify_other_keys(), event, out)
-    {
+    if kitty.is_empty() {
+        if event.kind != KeyKind::Release
+            && !modify_other_keys::encode(modes.modify_other_keys(), event, out)
+        {
+            legacy::encode(modes, event, out);
+        }
+    } else if !kitty::encode(kitty, event, out) {
         legacy::encode(modes, event, out);
     }
     if modes.ansi(AnsiMode::Newline) {
