@@ -34,7 +34,6 @@ use crate::state::{Screen, State};
 pub(crate) struct Ctx<'a> {
     pub(crate) state: &'a mut State,
     pub(crate) sink: &'a mut dyn Sink,
-    #[expect(dead_code, reason = "read by plan 03's synchronized-update deadline")]
     pub(crate) now: Instant,
 }
 

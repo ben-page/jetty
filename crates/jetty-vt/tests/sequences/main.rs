@@ -5,4 +5,5 @@ mod modes;
 mod osc;
 mod replies;
 mod support;
+mod sync;
 mod titles;

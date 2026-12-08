@@ -1,25 +1,39 @@
 //! `SyncState`: synchronized updates, which hold the display until the program finishes a frame.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-/// Whether output is held, and until when. Body: plan 03.
+/// How long a synchronized update may hold the display before the host releases it.
+pub(crate) const SYNC_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Whether output is held, and until when.
 #[derive(Debug, Default)]
-pub(crate) struct SyncState {}
+pub(crate) struct SyncState {
+    deadline: Option<Instant>,
+}
 
 impl SyncState {
+    /// Starts holding damage; every begin re-arms the deadline from `now`.
+    pub(crate) fn begin(&mut self, now: Instant) {
+        self.deadline = Some(now.checked_add(SYNC_TIMEOUT).unwrap_or(now));
+    }
+
+    /// Stops holding damage.
+    pub(crate) fn end(&mut self) {
+        self.deadline = None;
+    }
+
     /// Whether damage is being held back.
-    #[expect(clippy::unused_self, reason = "body: plan 03")]
     pub(crate) fn holds(&self) -> bool {
-        false
+        self.deadline.is_some()
     }
 
     /// When the hold ends by itself.
-    #[expect(clippy::unused_self, reason = "body: plan 03")]
     pub(crate) fn deadline(&self) -> Option<Instant> {
-        None
+        self.deadline
     }
 
     /// Ends the hold now.
-    #[expect(clippy::unused_self, reason = "body: plan 03")]
-    pub(crate) fn flush(&mut self) {}
+    pub(crate) fn flush(&mut self) {
+        self.end();
+    }
 }

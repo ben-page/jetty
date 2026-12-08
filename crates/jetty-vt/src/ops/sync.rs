@@ -1,9 +1,19 @@
 //! Synchronized updates: `?2026` and the iTerm2 `DCS =1s` and `DCS =2s`.
 
 use crate::ops::Ctx;
+use crate::state::DecMode;
 
-/// Begins or ends a synchronized update from `DCS =1s` or `DCS =2s`. Body: plan 03.
-pub(crate) fn iterm2_sync(_ctx: &mut Ctx<'_>, _begin: bool) {}
+/// Begins or ends a synchronized update from `DCS =1s` or `DCS =2s`. Both forms share the state of mode `?2026`.
+pub(crate) fn iterm2_sync(ctx: &mut Ctx<'_>, begin: bool) {
+    ctx.state.modes.set_dec(DecMode::SyncOutput, begin);
+    mode_changed(ctx, begin, !begin);
+}
 
-/// Begins or ends a synchronized update from mode `?2026`. Body: plan 03.
-pub(crate) fn mode_changed(_ctx: &mut Ctx<'_>, _on: bool, _was: bool) {}
+/// Begins or ends a synchronized update from mode `?2026`. A begin while one is pending re-arms the deadline.
+pub(crate) fn mode_changed(ctx: &mut Ctx<'_>, on: bool, _was: bool) {
+    if on {
+        ctx.state.sync.begin(ctx.now);
+    } else {
+        ctx.state.sync.end();
+    }
+}
