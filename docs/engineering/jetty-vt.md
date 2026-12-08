@@ -98,3 +98,18 @@ a corpus case in `tools/vt-diff/corpus/01-*.toml` with the quotes.
   nothing.
 - **A wide character in the last column with autowrap off is dropped**, and the cursor stays (inventory; Ghostty).
 - **A zero-width mark at column 0 is dropped**, also right after a soft wrap.
+
+## Modes, replies, events and synchronized updates (plan 03)
+
+Rulings: [plan 03](../superpowers/plans/2026-12-08-jetty-vt-03-modes-replies-events.md).
+
+- **Replies** are built in `ops::reply` (device attributes, status and mode reports, text-area size) and, for the
+  kitty query, in `ops::keyboard`. All go through `Ctx::reply`, which applies the `Config::replies` policy.
+- **OSC payloads are reported raw** and the host validates them (design §3.1). The engine parses two: OSC 9;4
+  progress and OSC 50 cursor shape. It bounds one: titles (`MAX_TITLE_BYTES`, `TITLE_STACK_DEPTH`).
+- **Synchronized updates.** The `?2026` flag records the program's request; `SyncState` holds presentation until the
+  program ends the update, the deadline passes or the host calls `flush_sync`. The deadline is computed from the
+  caller's `now`, and `ops::resize` never touches it.
+- **One blink state.** DECSCUSR and `?12` both read and write `DecMode::CursorBlink`.
+- **Resets.** RIS rebuilds `State` from the configuration at the current size and keeps the titles and xterm's
+  resource-backed modes. DECSTR acts on the active screen only; modes are terminal-wide.
