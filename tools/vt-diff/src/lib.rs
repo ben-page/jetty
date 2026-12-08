@@ -4,6 +4,7 @@
 //!
 //! This library holds the logic and returns data; `main.rs` is the only place that prints.
 
+pub mod conformance;
 mod corpus;
 pub mod inventory;
 mod snap;

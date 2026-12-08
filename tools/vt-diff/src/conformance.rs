@@ -1,0 +1,237 @@
+//! Runs conformance cases on the two engines and compares the result with each case's expectation.
+
+use crate::SCROLLBACK;
+use crate::snap::{Alacritty, Cell, Engine, Rio, Snap, attr};
+use crate::spec::{ATTR_NAMES, SpecCase, SpecStep};
+
+/// An engine a case runs on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EngineKind {
+    /// `alacritty_terminal`.
+    Alacritty,
+    /// `rio-vt`.
+    Rio,
+}
+
+impl EngineKind {
+    /// Every engine.
+    pub const ALL: [EngineKind; 2] = [EngineKind::Alacritty, EngineKind::Rio];
+
+    /// The engine's name as printed in reports.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            EngineKind::Alacritty => "alacritty",
+            EngineKind::Rio => "rio",
+        }
+    }
+
+    fn build(self, cols: usize, rows: usize) -> Box<dyn Engine> {
+        match self {
+            EngineKind::Alacritty => Box::new(Alacritty::new(cols, rows, SCROLLBACK)),
+            EngineKind::Rio => Box::new(Rio::new(cols, rows, SCROLLBACK)),
+        }
+    }
+}
+
+/// The result of one case across all engines.
+#[derive(Debug)]
+pub struct CaseResult {
+    /// The case name.
+    pub name: String,
+    /// The engines that failed the case, each with its mismatches.
+    pub failures: Vec<(EngineKind, Vec<String>)>,
+}
+
+/// A row's text: cells joined, spacer cells skipped, trailing spaces trimmed.
+fn row_text(row: &[Cell]) -> String {
+    let text: String = row
+        .iter()
+        .filter(|c| c.attrs & attr::SPACER == 0)
+        .map(|c| c.text.as_str())
+        .collect();
+    text.trim_end_matches(' ').to_owned()
+}
+
+/// The names of the attributes set in `bits`, sorted.
+fn attr_names(bits: u16) -> Vec<&'static str> {
+    let mut names: Vec<&'static str> = ATTR_NAMES
+        .iter()
+        .filter(|(_, b)| bits & b != 0)
+        .map(|(n, _)| *n)
+        .collect();
+    names.sort_unstable();
+    names
+}
+
+/// Runs `case` on `engine` and returns the mismatches; empty when the case passes.
+#[must_use]
+pub fn check(case: &SpecCase, engine: EngineKind) -> Vec<String> {
+    let mut e = engine.build(case.cols, case.rows);
+    for step in &case.steps {
+        match step {
+            SpecStep::Bytes(b) => e.feed(b),
+            SpecStep::Resize(c, r) => e.resize(*c, *r),
+        }
+    }
+    let snap = e.snap();
+    compare(case, &snap)
+}
+
+fn compare(case: &SpecCase, snap: &Snap) -> Vec<String> {
+    let mut out = Vec::new();
+    let top = snap.lines.len().saturating_sub(rows_now(case));
+    let screen = &snap.lines[top..];
+    let expect = &case.expect;
+    if let Some(rows) = &expect.screen {
+        if rows.len() != screen.len() {
+            out.push(format!(
+                "screen rows: expected {} got {}",
+                rows.len(),
+                screen.len()
+            ));
+        }
+        for (i, want) in rows.iter().enumerate() {
+            let got = screen.get(i).map(|r| row_text(r));
+            if got.as_deref() != Some(want.as_str()) {
+                out.push(format!(
+                    "screen row {i}: expected {want:?} got {:?}",
+                    got.unwrap_or_default()
+                ));
+            }
+        }
+    }
+    if let Some((row, col)) = expect.cursor {
+        let got = (i64::from(snap.cursor.0), snap.cursor.1);
+        if got != (i64::try_from(row).unwrap_or(i64::MAX), col) {
+            out.push(format!("cursor: expected ({row}, {col}) got {got:?}"));
+        }
+    }
+    for c in &expect.cells {
+        let Some(cell) = screen.get(c.row).and_then(|r| r.get(c.col)) else {
+            out.push(format!("cell ({}, {}): outside the screen", c.row, c.col));
+            continue;
+        };
+        if let Some(text) = &c.text
+            && cell.text != *text
+        {
+            out.push(format!(
+                "cell ({}, {}) text: expected {text:?} got {:?}",
+                c.row, c.col, cell.text
+            ));
+        }
+        if let Some(attrs) = &c.attrs {
+            let mut want: Vec<&str> = attrs.iter().map(String::as_str).collect();
+            want.sort_unstable();
+            want.dedup();
+            let got = attr_names(cell.attrs);
+            if want != got {
+                out.push(format!(
+                    "cell ({}, {}) attrs: expected {want:?} got {got:?}",
+                    c.row, c.col
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// The screen height after the case's steps: the last resize, else the initial size.
+fn rows_now(case: &SpecCase) -> usize {
+    case.steps.iter().fold(case.rows, |rows, s| match s {
+        SpecStep::Resize(_, r) => *r,
+        SpecStep::Bytes(_) => rows,
+    })
+}
+
+/// Runs every case on every engine; only engines with mismatches appear in `failures`.
+#[must_use]
+pub fn run(cases: &[SpecCase]) -> Vec<CaseResult> {
+    cases
+        .iter()
+        .map(|case| CaseResult {
+            name: case.name.clone(),
+            failures: EngineKind::ALL
+                .into_iter()
+                .filter_map(|e| {
+                    let m = check(case, e);
+                    (!m.is_empty()).then_some((e, m))
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::spec::{CellExpect, Expect};
+
+    fn case(bytes: &[u8], expect: Expect) -> SpecCase {
+        SpecCase {
+            name: "t".into(),
+            covers: vec!["x".into()],
+            cols: 10,
+            rows: 3,
+            steps: vec![SpecStep::Bytes(bytes.to_vec())],
+            expect,
+            sources: vec!["s".into()],
+            principle: 1,
+        }
+    }
+
+    fn plain(screen: &[&str]) -> Expect {
+        Expect {
+            screen: Some(screen.iter().map(|s| (*s).to_owned()).collect()),
+            cursor: Some((1, 2)),
+            cells: vec![],
+        }
+    }
+
+    #[test]
+    fn a_plain_case_passes_on_both_engines() {
+        let c = case(b"ab\r\ncd", plain(&["ab", "cd", ""]));
+        for e in EngineKind::ALL {
+            assert_eq!(check(&c, e), Vec::<String>::new(), "{}", e.name());
+        }
+    }
+
+    #[test]
+    fn a_wrong_expectation_is_reported() {
+        let c = case(b"ab\r\ncd", plain(&["ab", "XX", ""]));
+        for e in EngineKind::ALL {
+            let m = check(&c, e);
+            assert_eq!(m.len(), 1, "{}: {m:?}", e.name());
+            assert!(m[0].starts_with("screen row 1"), "{}", m[0]);
+        }
+    }
+
+    #[test]
+    fn attrs_compare_as_an_exact_set() {
+        let cell = |attrs: &[&str]| Expect {
+            screen: None,
+            cursor: None,
+            cells: vec![CellExpect {
+                row: 0,
+                col: 0,
+                text: None,
+                attrs: Some(attrs.iter().map(|s| (*s).to_owned()).collect()),
+            }],
+        };
+        for e in EngineKind::ALL {
+            let bytes = b"\x1b[1;4mX";
+            assert_eq!(
+                check(&case(bytes, cell(&["bold"])), e).len(),
+                1,
+                "{}",
+                e.name()
+            );
+            assert_eq!(
+                check(&case(bytes, cell(&["bold", "underline", "bold"])), e),
+                Vec::<String>::new(),
+                "{}",
+                e.name()
+            );
+        }
+    }
+}
