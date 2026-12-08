@@ -5,6 +5,7 @@
 //! This library holds the logic and returns data; `main.rs` is the only place that prints.
 
 mod corpus;
+pub mod inventory;
 mod snap;
 
 use std::collections::BTreeMap;
@@ -43,6 +44,9 @@ pub enum Error {
     /// `/proc/self/status` has no resident-set size.
     #[error("no VmRSS line in /proc/self/status")]
     NoRss,
+    /// The inventory document has a malformed row.
+    #[error("inventory: {0}")]
+    Inventory(String),
     /// The subcommand is missing or unknown, or has the wrong arguments.
     #[error("{0}\n{USAGE}")]
     Usage(String),
