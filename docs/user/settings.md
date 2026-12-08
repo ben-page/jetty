@@ -113,6 +113,18 @@ The server reads `[status]` once at start; a change needs a server restart.
 
 View > Activity panel (Ctrl+Shift+Y), or the tab and pane menus, show or hide one terminal's panel in this window.
 
+## `[notifications]` and `[tray]`
+
+| Setting | Default | Range |
+|---|---|---|
+| `notifications.enabled` | `true` | master switch |
+| `notifications.when` | `"unfocused"` | `unfocused` (no Jetty window has focus) or `always` |
+| `notifications.needs_you`, `failed`, `done`, `program` | `true` | `true` or `false` |
+| `notifications.gone_quiet`, `working`, `new_output` | `false` | `true` or `false` |
+| `tray.enabled` | `true` | `true` or `false`; read when the helper starts |
+
+See [The Overview, notifications and the tray](notifications-and-tray.md).
+
 ## `[keys]`
 
 Maps an action name to a chord, such as `new_tab = "ctrl+shift+t"`. Defaults, actions and chord syntax are in

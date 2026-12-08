@@ -10,10 +10,12 @@
 //! [`Activator::pump`] only dispatches what is already there. It never reads the socket, so it never blocks and
 //! never takes eframe's events. Only [`Activator::new`] blocks, for one registry roundtrip at window start.
 //!
-//! The API is sound for safe callers: the connection is adopted from borrowed handles (valid for the call), every
-//! later call that touches Wayland takes the display handle again and proceeds only if it is the adopted display
-//! (so that display is live for the call), and the `Activator` stays on the window's thread (`!Send`, `!Sync`).
-//! [`Activator::close`] releases our objects with that proof; a plain drop has none, so it leaks them instead.
+//! The connection is adopted from borrowed handles (valid for the call). Every later call that touches Wayland takes
+//! the display handle again and proceeds only if it is the adopted display, so a handle to another live display is
+//! refused. The check compares addresses, so it assumes one Wayland connection per process: a display freed and
+//! another allocated at the same address, and a display and surface taken from different connections, are not
+//! detected. The `Activator` stays on the window's thread (`!Send`, `!Sync`). [`Activator::close`] releases our
+//! objects given the display; a plain drop has no display to use, so it leaks them instead.
 
 use std::ffi::c_void;
 use std::io;

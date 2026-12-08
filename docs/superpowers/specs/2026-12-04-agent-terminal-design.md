@@ -219,6 +219,11 @@ These numbers are proposals; adjust them if measurement shows they're unrealisti
 - **Tray icon (v1)** with a "needs you" count; clicking it opens the Overview. On Linux this uses StatusNotifierItem. Some desktops (e.g. stock GNOME) need an extension to show tray icons, so the Overview must always be reachable without the tray.
 - **No "jump to next" shortcut** (owner's decision); the Overview and tray cover it.
 - Desktop notifications, configurable per state, with "only when the terminal isn't visible and focused" as the default.
+- **As built (ADR-0021; user guide `docs/user/notifications-and-tray.md`):**
+  - The Overview is an overlay inside the window it is opened from (Ctrl+Shift+O, Window → Open Overview, the palette), not a separate window. Opened from the tray with no window open, a new window shows only the Overview and attaches whatever you pick in place. There is no pop-out window.
+  - A small helper, `jetty-tray`, owns the tray icon and the desktop notifications, so both work with no window open. The server starts it and restarts it a bounded number of times.
+  - **Mute** silences a terminal and drops it from the tray count; **Watch** notifies on every change into a state other than Idle.
+  - Notifications stack (one per event) and are withdrawn when someone looks at the terminal or it ends. Programs' own notifications (OSC 9, 99, 777) are forwarded under the same rules, with their own setting (`program`).
 
 ### 7.7 Workspaces, windows and context
 - **Git context:** the main repo is resolved through git's common dir, so all worktrees of a repo are recognised as one repo; then worktree and branch. If a terminal moves its folder (`cd`) to another worktree, its context and its Overview sub-group update automatically, but its workspace doesn't change.

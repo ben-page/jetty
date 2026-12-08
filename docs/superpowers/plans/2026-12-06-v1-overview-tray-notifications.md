@@ -1,6 +1,6 @@
 # V1 Overview, Tray and Notifications Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** An Overview (inbox and session manager) that opens as an overlay in any window: every workspace and terminal
 with its status, filter by state, a live preview you can type into, row actions, detached workspaces and Recently
@@ -265,10 +265,10 @@ Checked at `fccc12f`; re-check, they may have moved:
 
 **Files:** none. Findings go into the Rulings ledger (written in Task 16's commit).
 
-- [ ] **Step 1: Landed state.** `git log main --oneline -30`. Record `PROTO_VERSION`, the last `ClientMsg`,
+- [x] **Step 1: Landed state.** `git log main --oneline -30`. Record `PROTO_VERSION`, the last `ClientMsg`,
   `ServerMsg` and `AttachTo` variants, and which of the agent, git-context, fixes, polish and #50 work has landed.
   Re-check every claim in Pre-flight; a moved line is a note, a missing symbol a ruling.
-- [ ] **Step 2: Agent plan interfaces.** Find each name in "Depends on → Agent subsystem" with `grep -rn` in
+- [x] **Step 2: Agent plan interfaces.** Find each name in "Depends on → Agent subsystem" with `grep -rn` in
   `crates/`. Record: whether `MarkSeen` is limited to owned terminals (Task 5 widens it); where
   `StatusInput::Visible` is published (Task 4 adds previews); the one place a status change is noticed (Task 4 hooks
   the dirty flag there). **Notifications: the agent plan owns OSC 9/99/777 and BEL parsing in `jetty-term`; this plan
@@ -278,24 +278,24 @@ Checked at `fccc12f`; re-check, they may have moved:
   landed, whether D17's guard landed and where in `term_events` it sits (Task 5 fans out after it). A name that differs
   is a ruling; nothing here changes `jetty-term`. If the agent plan has not landed, **stop**: this plan needs status
   and notifications on the wire.
-- [ ] **Step 3: Git plan interfaces.** Landed: record the context type and where the server holds it, and the exact
+- [x] **Step 3: Git plan interfaces.** Landed: record the context type and where the server holds it, and the exact
   names of its workspace messages. Not landed: record "flat Overview, no Move to Workspace".
-- [ ] **Step 4: UI layout.** `wc -l crates/jetty-ui/src/app/*.rs crates/jetty-server/src/router.rs
+- [x] **Step 4: UI layout.** `wc -l crates/jetty-ui/src/app/*.rs crates/jetty-server/src/router.rs
   crates/jetty-core/src/lifecycle.rs`; where `Command` dispatch, dialogs and `quit_all_dialog` live (#50); the noun
   menus in `menus.rs` as landed (polish plan) and where Window's items go.
-- [ ] **Step 5: Shortcut.** Ctrl+Shift+O unbound on main and in the defaults of Windows Terminal, Konsole and Claude
+- [x] **Step 5: Shortcut.** Ctrl+Shift+O unbound on main and in the defaults of Windows Terminal, Konsole and Claude
   Code; a clash reopens only the chord.
-- [ ] **Step 6: Protocols.** Read the D-Bus specification (wire format, alignment, header fields, SASL, `Hello`, the
+- [x] **Step 6: Protocols.** Read the D-Bus specification (wire format, alignment, header fields, SASL, `Hello`, the
   maximum message and array sizes), the freedesktop Notifications spec (1.2+: `ActivationToken` ordering relative to
   `ActionInvoked`; capabilities `actions`, `body-markup`), the KDE StatusNotifierItem spec (properties, `NewIcon`,
   `NewStatus`, `NewToolTip`, `NewOverlayIcon`, `ProvideXdgActivationToken`), `com.canonical.dbusmenu` (`GetLayout`,
   `GetGroupProperties`, `Event`, `AboutToShow`, `LayoutUpdated`), and `xdg-activation-v1`. Read Zellij's files named
   under **Spec** for ideas (MIT; no code copied); record useful design points (watcher re-registration, token
   handling, service checks) as notes.
-- [ ] **Step 7: Wayland.** Confirm the winit facts in Pre-flight, and that the lock's `wayland-backend` is built with
+- [x] **Step 7: Wayland.** Confirm the winit facts in Pre-flight, and that the lock's `wayland-backend` is built with
   `client_system` (directly or through `dlopen`), which `from_foreign_display` needs. If not, decision 4 falls back to
   attention only: stop and ask.
-- [ ] **Step 8: Real bus.** `which dbus-daemon` (needed for the ignored tests); note the owner's notification server
+- [x] **Step 8: Real bus.** `which dbus-daemon` (needed for the ignored tests); note the owner's notification server
   and tray host (Plasma) for Task 16.
 
 ### Task 1: Core — attention, reveal, reopen into a new workspace, enumeration
@@ -323,7 +323,7 @@ impl Model {
 }
 ```
 
-- [ ] **Step 1: Failing tests** in `overview.rs` (state built as `lifecycle/windows.rs` tests build it, with
+- [x] **Step 1: Failing tests** in `overview.rs` (state built as `lifecycle/windows.rs` tests build it, with
   `test_support::{w, spawned, first_terminal}`):
   - `workspaces_iterate_in_id_order_and_detached_follows_detach_order`: attach w1, w2, w3; detach w3 then w1:
     `detached() == [ws3, ws1]`; `workspaces()` yields ws1, ws2, ws3.
@@ -338,11 +338,11 @@ impl Model {
     the revealed tab active.
   - `reopen_closed_detached_makes_a_detached_workspace`: one tab with the record's cwd, the record gone, effects with
     `PersistRecentlyClosed`; with `rerun` and a last command, `TypeAtFirstPrompt`. Unknown session: `None`, no change.
-- [ ] **Step 2:** `cargo test -p jetty-core overview` → FAIL to compile.
-- [ ] **Step 3:** Implement. `reveal` reuses `select_tab` and `focus`; `reopen_closed_detached` uses the private
+- [x] **Step 2:** `cargo test -p jetty-core overview` → FAIL to compile.
+- [x] **Step 3:** Implement. `reveal` reuses `select_tab` and `focus`; `reopen_closed_detached` uses the private
   `create_workspace(None, Some(now))` then `reopen_closed`.
-- [ ] **Step 4:** `cargo test -p jetty-core`; record "Passed: N, Failed: 0".
-- [ ] **Step 5:** Commit `feat(jetty-core): attention, reveal and reopening into a new workspace`.
+- [x] **Step 4:** `cargo test -p jetty-core`; record "Passed: N, Failed: 0".
+- [x] **Step 5:** Commit `feat(jetty-core): attention, reveal and reopening into a new workspace`.
 
 ### Task 2: Config — notification rules, tray switch, the Overview action
 
@@ -365,15 +365,15 @@ pub struct TraySettings { pub enabled: bool }          // [tray], default true
 // default ctrl+shift+o. write.rs: SettingChange::TrayEnabled(bool) writes `tray.enabled`.
 ```
 
-- [ ] **Step 1: Failing tests:** `notification_defaults` (the values above; `tray.enabled`);
+- [x] **Step 1: Failing tests:** `notification_defaults` (the values above; `tray.enabled`);
   `notifications_parse_and_reject_unknown_keys` (`when = "always"`, `program = false` parse; `seen = true` is a
   `ConfigError` naming `seen`; `when = "never"` errors); `open_overview_is_bound_to_ctrl_shift_o`;
   `write_tray_enabled_keeps_the_rest_of_the_file` (following the existing `write.rs` tests: comments preserved).
-- [ ] **Step 2:** `cargo test -p jetty-config` → FAIL.
-- [ ] **Step 3:** Implement; add `Action::OpenOverview => "Open Overview"` to `palette.rs`'s `action_label` so the tree
+- [x] **Step 2:** `cargo test -p jetty-config` → FAIL.
+- [x] **Step 3:** Implement; add `Action::OpenOverview => "Open Overview"` to `palette.rs`'s `action_label` so the tree
   builds (dispatch arrives in Task 15).
-- [ ] **Step 4:** `bash scripts/check.sh`; record counts.
-- [ ] **Step 5:** Commit `feat(jetty-config): notification rules, tray switch and the open_overview action`.
+- [x] **Step 4:** `bash scripts/check.sh`; record counts.
+- [x] **Step 5:** Commit `feat(jetty-config): notification rules, tray switch and the open_overview action`.
 
 ### Task 3: Protocol — the Overview view, workspace-less attaches, raise (one `PROTO_VERSION` bump)
 
@@ -422,7 +422,7 @@ pub const MAX_ACTIVATION_TOKEN: usize = 256;
 pub const MAX_OVERVIEW_TERMINALS: usize = 4096;
 ```
 
-- [ ] **Step 1: Failing tests.**
+- [x] **Step 1: Failing tests.**
   - `golden.rs`: `proto_version_is_N` (main + 1). Pinned bytes written from postcard's varint layout (never pasted
     unchecked): `Attach { to: AttachTo::Overview, launch: None }`; `Reveal { term: 7, activation_token: Some("t") }`;
     `Raise { activation_token: None }`; an `OverviewView` with one detached workspace, one tab, one terminal
@@ -431,11 +431,11 @@ pub const MAX_OVERVIEW_TERMINALS: usize = 4096;
     `Reveal`, `ShowOverview`, `Raise`; `overview_caps` (4097 terminals, an over-long title, an over-cap `status_msg`
     rejected); `desktop_hint_cap`. (Notification text caps are the agent plan's.)
   - `messages.rs`: round-trip every new variant; `Hello` still decodes with an unchanged layout.
-- [ ] **Step 2:** `cargo test -p jetty-protocol` → FAIL.
-- [ ] **Step 3:** Implement types and caps; add the `PROTO_VERSION` doc line.
-- [ ] **Step 4:** `bash scripts/check.sh` (a non-exhaustive match that breaks gets an explicit ignore arm, logged at
+- [x] **Step 2:** `cargo test -p jetty-protocol` → FAIL.
+- [x] **Step 3:** Implement types and caps; add the `PROTO_VERSION` doc line.
+- [x] **Step 4:** `bash scripts/check.sh` (a non-exhaustive match that breaks gets an explicit ignore arm, logged at
   `debug`); record counts.
-- [ ] **Step 5:** Commit `feat(jetty-protocol): the Overview view, workspace-less attaches and raise (proto N)`.
+- [x] **Step 5:** Commit `feat(jetty-protocol): the Overview view, workspace-less attaches and raise (proto N)`.
 
 ### Task 4: Server — workspace-less connections, the Overview subscription, who is looking
 
@@ -468,7 +468,7 @@ pub const MAX_OVERVIEW_TERMINALS: usize = 4096;
     window) previews `t`.
   - `should_exit` keeps counting `self.clients` only.
 
-- [ ] **Step 1: Failing tests.**
+- [x] **Step 1: Failing tests.**
   - `overview_view.rs` unit tests: `view_lists_shown_and_detached_workspaces`, `view_carries_status_attention_and_looking`,
     `scratch_terminal_is_listed_separately`.
   - `tests/overview.rs` (real shell, `TestServer::start`, `attach` from `tests/common`):
@@ -482,10 +482,10 @@ pub const MAX_OVERVIEW_TERMINALS: usize = 4096;
       final title.
     - `empty_window_commands_for_workspaces_are_ignored`: `NewTab`, `Resize`, `Scroll` from an empty window change
       nothing and it stays connected.
-- [ ] **Step 2:** `cargo test -p jetty-server overview` → FAIL.
-- [ ] **Step 3:** Implement; logic in `router/observers.rs`, only fields and calls in `router.rs`.
-- [ ] **Step 4:** `bash scripts/check.sh`; record counts.
-- [ ] **Step 5:** Commit `feat(jetty-server): the Overview subscription and workspace-less connections`.
+- [x] **Step 2:** `cargo test -p jetty-server overview` → FAIL.
+- [x] **Step 3:** Implement; logic in `router/observers.rs`, only fields and calls in `router.rs`.
+- [x] **Step 4:** `bash scripts/check.sh`; record counts.
+- [x] **Step 5:** Commit `feat(jetty-server): the Overview subscription and workspace-less connections`.
 
 ### Task 5: Server — preview, typing, reveal and raise, attention, row actions, program notifications
 
@@ -525,7 +525,7 @@ pub const MAX_OVERVIEW_TERMINALS: usize = 4096;
   focused window, or is held for the next window that attaches, then dropped.
 - `Detach` from an observer sets `goodbye` and closes it.
 
-- [ ] **Step 1: Failing tests** in `tests/overview.rs`:
+- [x] **Step 1: Failing tests** in `tests/overview.rs`:
   - `preview_streams_screen_and_typing_reaches_it`: window A previews a terminal of window B's workspace; `type_str`
     of `echo preview-ok\r` from A appears on A's preview screen and on B's.
   - `input_to_a_terminal_neither_shown_nor_previewed_is_dropped` (a sentinel typed afterwards by its own window proves
@@ -546,10 +546,10 @@ pub const MAX_OVERVIEW_TERMINALS: usize = 4096;
   - `program_notification_flood_is_capped_for_the_tray`: 20 in a burst give the tray 10.
   - `desktop_hint_is_one_notice_and_is_held_without_a_window`.
   - `attention_is_in_the_view`.
-- [ ] **Step 2:** `cargo test -p jetty-server overview` → FAIL.
-- [ ] **Step 3:** Implement.
-- [ ] **Step 4:** `bash scripts/check.sh`; record counts.
-- [ ] **Step 5:** Commit `feat(jetty-server): preview, reveal and raise, row actions and program notifications`.
+- [x] **Step 2:** `cargo test -p jetty-server overview` → FAIL.
+- [x] **Step 3:** Implement.
+- [x] **Step 4:** `bash scripts/check.sh`; record counts.
+- [x] **Step 5:** Commit `feat(jetty-server): preview, reveal and raise, row actions and program notifications`.
 
 ### Task 6: Server — starting the tray helper
 
@@ -568,14 +568,14 @@ impl RespawnBudget { pub(crate) fn try_take(&mut self, now: Instant) -> bool; }
 Launch once when the first window with a workspace attaches; again when a `Tray` observer leaves without `goodbye`
 while the server runs, if the budget allows (a refusal is logged at `warn`). A launch error counts.
 
-- [ ] **Step 1: Failing tests:** `respawn_budget_allows_three_per_window`; with a fake launcher (channel):
+- [x] **Step 1: Failing tests:** `respawn_budget_allows_three_per_window`; with a fake launcher (channel):
   `helper_starts_after_the_first_real_window_only` (empty window and tray first: none; first real window: one; second:
   none), `helper_restarts_after_an_unannounced_exit`, `helper_goodbye_is_not_restarted`; `apps/server`
   `jetty_tray_0_disables_the_helper`.
-- [ ] **Step 2:** `cargo test -p jetty-server -p jetty-server-app` → FAIL.
-- [ ] **Step 3:** Implement. The launcher spawns with null stdio and reaps on a thread named `jetty-tray-wait`.
-- [ ] **Step 4:** `bash scripts/check.sh`; record counts.
-- [ ] **Step 5:** Commit `feat(jetty-server): start and restart the tray helper`.
+- [x] **Step 2:** `cargo test -p jetty-server -p jetty-server-app` → FAIL.
+- [x] **Step 3:** Implement. The launcher spawns with null stdio and reaps on a thread named `jetty-tray-wait`.
+- [x] **Step 4:** `bash scripts/check.sh`; record counts.
+- [x] **Step 5:** Commit `feat(jetty-server): start and restart the tray helper`.
 
 ### Task 7: `jetty-dbus` — address, SASL EXTERNAL, the wire format (pure)
 
@@ -622,7 +622,7 @@ pub const MAX_ARRAY: usize = 1 << 16;     // elements per array
 ```
 Unix fds (`h`) are an unsupported type (error).
 
-- [ ] **Step 1: Failing tests:**
+- [x] **Step 1: Failing tests:**
   - `address.rs`: `parses_path_abstract_escapes_and_lists`; `skips_other_transports` (`tcp:` skipped; none usable →
     error); `default_is_runtime_dir_bus`.
   - `auth.rs`: `external_handshake` (`start` is exactly `\0AUTH EXTERNAL 31303030\r\n` for uid 1000; `OK 1234abcd`
@@ -636,11 +636,11 @@ Unix fds (`h`) are an unsupported type (error).
     `hostile_lengths_are_refused` (array length `0xFFFF_FFF0`, a string length past the end, nesting 64 deep, a header
     field array claiming 1 GiB → `Err` with no allocation beyond `MAX_MESSAGE`); `needed_rejects_oversize` (a header
     claiming 2 MiB → `Err`).
-- [ ] **Step 2:** `cargo test -p jetty-dbus` → FAIL.
-- [ ] **Step 3:** Implement. Every count and length is checked against the remaining input and the caps before any
+- [x] **Step 2:** `cargo test -p jetty-dbus` → FAIL.
+- [x] **Step 3:** Implement. Every count and length is checked against the remaining input and the caps before any
   `Vec::with_capacity`.
-- [ ] **Step 4:** `bash scripts/check.sh`; record counts.
-- [ ] **Step 5:** Commit `feat(jetty-dbus): bus address, SASL EXTERNAL and the D-Bus wire format`.
+- [x] **Step 4:** `bash scripts/check.sh`; record counts.
+- [x] **Step 5:** Commit `feat(jetty-dbus): bus address, SASL EXTERNAL and the D-Bus wire format`.
 
 ### Task 8: `jetty-dbus` — connection, bus calls, exported objects, the fake bus
 
@@ -683,7 +683,7 @@ one-shot channel), signals (subscriber channels) and method calls, which go to a
 serials are an atomic counter skipping 0. A timed-out call removes its pending entry and a late reply is dropped. The
 connection ending fails every pending call and closes every signal channel.
 
-- [ ] **Step 1: Failing tests** (all on `FakeBus`): `hello_gives_a_unique_name`;
+- [x] **Step 1: Failing tests** (all on `FakeBus`): `hello_gives_a_unique_name`;
   `call_matches_reply_by_serial_out_of_order`; `call_times_out_and_late_reply_is_dropped`;
   `error_reply_is_an_error_with_its_name`; `signals_are_filtered_by_rule`;
   `exported_object_answers_and_unknown_method_is_an_error` (`org.freedesktop.DBus.Error.UnknownMethod`);
@@ -691,10 +691,10 @@ connection ending fails every pending call and closes every signal channel.
   `tests/real_daemon.rs`, each `#[ignore = "needs dbus-daemon; run with --ignored"]`, each starting `dbus-daemon
   --session --nofork --print-address=1 --address=unix:dir=<tempdir>` and connecting with `Connection::over` (never the
   user's session bus): `real_hello_and_request_name`, `real_name_has_owner`, `real_signal_round_trip`.
-- [ ] **Step 2:** `cargo test -p jetty-dbus` and `cargo test -p jetty-dbus -- --ignored --test-threads=1` → FAIL.
-- [ ] **Step 3:** Implement.
-- [ ] **Step 4:** both pass; `bash scripts/check.sh`; record counts (ignored included).
-- [ ] **Step 5:** Commit `feat(jetty-dbus): connection, bus calls, exported objects and a fake bus`.
+- [x] **Step 2:** `cargo test -p jetty-dbus` and `cargo test -p jetty-dbus -- --ignored --test-threads=1` → FAIL.
+- [x] **Step 3:** Implement.
+- [x] **Step 4:** both pass; `bash scripts/check.sh`; record counts (ignored included).
+- [x] **Step 5:** Commit `feat(jetty-dbus): connection, bus calls, exported objects and a fake bus`.
 
 ### Task 9: `jetty-dbus` — Notifications, StatusNotifierItem and dbusmenu
 
@@ -737,7 +737,7 @@ impl StatusNotifier {
   `NameOwnerChanged` gives the watcher a new owner. A token from `ProvideXdgActivationToken` attaches to the next
   `Activate` or menu `Event` within 100 ms.
 
-- [ ] **Step 1: Failing tests** (`FakeBus` with a fake notification server and a fake watcher as `FakePeer`s):
+- [x] **Step 1: Failing tests** (`FakeBus` with a fake notification server and a fake watcher as `FakePeer`s):
   `notify_sends_the_fields_and_returns_the_id` (app name, icon, actions, `desktop-entry` hint, urgency byte);
   `notifications_stack` (two `notify` calls → two ids, `replaces_id` 0 both times); `close_calls_close_notification`;
   `click_carries_the_token` (`ActivationToken` then `ActionInvoked`); `click_without_token`;
@@ -747,11 +747,11 @@ impl StatusNotifier {
   lists labels and submenus with ids; `Event(id, "clicked")` → `Menu { id }`; a new menu bumps the revision and emits
   `LayoutUpdated`); `hide_releases_the_name_until_show`. Ignored, private daemon:
   `real_notify_against_a_fake_server`, `real_sni_registration`.
-- [ ] **Step 2:** `cargo test -p jetty-dbus` (and `-- --ignored --test-threads=1`) → FAIL.
-- [ ] **Step 3:** Implement.
-- [ ] **Step 4:** both pass; `bash scripts/check.sh`; `cargo tree -p jetty-server -i jetty-dbus` prints nothing; record
+- [x] **Step 2:** `cargo test -p jetty-dbus` (and `-- --ignored --test-threads=1`) → FAIL.
+- [x] **Step 3:** Implement.
+- [x] **Step 4:** both pass; `bash scripts/check.sh`; `cargo tree -p jetty-server -i jetty-dbus` prints nothing; record
   counts.
-- [ ] **Step 5:** Commit `feat(jetty-dbus): notifications, StatusNotifierItem and dbusmenu`.
+- [x] **Step 5:** Commit `feat(jetty-dbus): notifications, StatusNotifierItem and dbusmenu`.
 
 ### Task 10: `jetty-tray` — notification policy, tray menu, badge (pure)
 
@@ -794,7 +794,7 @@ terminal's) and body, and map `urgency` (`Low` 0, `Normal` or `None` 1, `Critica
 suppresses the status notification of a Needs-you transition of the same terminal within 2 s (one event, one
 notification); while paused nothing shows (events are consumed, not queued); `enabled = false` shows nothing.
 
-- [ ] **Step 1: Failing tests** (fixtures in `lib.rs`'s `#[cfg(test)] mod fixtures`):
+- [x] **Step 1: Failing tests** (fixtures in `lib.rs`'s `#[cfg(test)] mod fixtures`):
   - `policy.rs`: `first_view_primes_without_notifying`; `transition_into_an_enabled_state_notifies` (summary the title,
     body starts `Needs you`; Done with `done = false` → nothing); `events_stack` (Working → NeedsYou → Working → Failed
     → two `Show`s, both ids tracked after `shown`); `looking_suppresses_and_never_fires_later`;
@@ -815,10 +815,10 @@ notification); while paused nothing shows (events are consumed, not queued); `en
   - `badge.rs`: `zero_is_empty`; `badge_has_the_right_size_and_corner_disc` (size 32 → 4096 bytes; disc centre alpha
     255 in `#e5a50a`, the agent plan's Needs-you colour; an outside corner alpha 0); `digits_differ` (1, 7, 12 differ;
     12 and 99 identical, "9+").
-- [ ] **Step 2:** `cargo test -p jetty-tray` → FAIL.
-- [ ] **Step 3:** Implement (a const 3x5 bitmap for 0–9 and `+`; the disc covers the lower-right 60%).
-- [ ] **Step 4:** `bash scripts/check.sh`; record counts.
-- [ ] **Step 5:** Commit `feat(jetty-tray): notification policy, tray menu and badge`.
+- [x] **Step 2:** `cargo test -p jetty-tray` → FAIL.
+- [x] **Step 3:** Implement (a const 3x5 bitmap for 0–9 and `+`; the disc covers the lower-right 60%).
+- [x] **Step 4:** `bash scripts/check.sh`; record counts.
+- [x] **Step 5:** Commit `feat(jetty-tray): notification policy, tray menu and badge`.
 
 ### Task 11: The tray helper — service loop, connection, launches, service check, `apps/tray`
 
@@ -877,7 +877,7 @@ disabled) and `StatusNotifier` (unless the tray is disabled) with the embedded 2
 ID`, `--new-workspace` or `--overview [--confirm-quit-all]` and the token in `XDG_ACTIVATION_TOKEN` /
 `DESKTOP_STARTUP_ID`, as `window_command` in `apps/client/src/main.rs` does.
 
-- [ ] **Step 1: Failing tests:**
+- [x] **Step 1: Failing tests:**
   - `localtime.rs`: `next_midnight_is_after_now_and_within_a_day`.
   - `hints.rs`: `missing_file_is_nothing_told`, `round_trip`, `unknown_lines_are_ignored`.
   - `service.rs` (fakes record calls; every wait `recv_timeout(2 s)`; injected clock): `click_reveals_with_the_token`;
@@ -893,10 +893,10 @@ ID`, `--new-workspace` or `--overview [--confirm-quit-all]` and the token in `XD
   - `conn.rs`: `connect_tray_reports_incompatible`, `connect_tray_attaches_as_tray` (an in-process server through
     `jetty_server::run` on a temp socket; `jetty-server` as a dev-dependency only).
   - `apps/tray`: `overview_launch_args` (`["--overview", "--confirm-quit-all"]`).
-- [ ] **Step 2:** `cargo test -p jetty-tray -p jetty-tray-app -p jetty-platform` → FAIL.
-- [ ] **Step 3:** Implement.
-- [ ] **Step 4:** `bash scripts/check.sh`; `cargo tree -p jetty-server -i jetty-tray` prints nothing; record counts.
-- [ ] **Step 5:** Commit `feat(jetty-tray): the tray helper process`.
+- [x] **Step 2:** `cargo test -p jetty-tray -p jetty-tray-app -p jetty-platform` → FAIL.
+- [x] **Step 3:** Implement.
+- [x] **Step 4:** `bash scripts/check.sh`; `cargo tree -p jetty-server -i jetty-tray` prints nothing; record counts.
+- [x] **Step 5:** Commit `feat(jetty-tray): the tray helper process`.
 
 ### Task 12: `jetty-platform` — the Wayland activator (feature `wayland-activation`)
 
@@ -928,15 +928,15 @@ pub(crate) struct SerialTracker;   // pure bookkeeping of (serial, seat) from en
 close the display connection). No blocking on the render path: the registry and seat setup happen once in `new` at
 window start; tokens are polled.
 
-- [ ] **Step 1: Failing tests:** `non_wayland_handles_give_none` (an Xlib pair → `Ok(None)`, no unsafe path);
+- [x] **Step 1: Failing tests:** `non_wayland_handles_give_none` (an Xlib pair → `Ok(None)`, no unsafe path);
   `activate_checks_the_token` (empty or non-printable → `Err` before any Wayland call); `serial_tracker_keeps_latest`
   (synthetic enter/key/button events: the latest serial and its seat win; leave clears). Real activation is a by-hand
   check (Task 16).
-- [ ] **Step 2:** `cargo test -p jetty-platform --features wayland-activation` → FAIL.
-- [ ] **Step 3:** Implement.
-- [ ] **Step 4:** `bash scripts/check.sh`; `cargo tree -p jetty-server -e features -i wayland-client` shows no path from
+- [x] **Step 2:** `cargo test -p jetty-platform --features wayland-activation` → FAIL.
+- [x] **Step 3:** Implement.
+- [x] **Step 4:** `bash scripts/check.sh`; `cargo tree -p jetty-server -e features -i wayland-client` shows no path from
   `jetty-server`. Record counts.
-- [ ] **Step 5:** Commit `feat(jetty-platform): Wayland activation tokens with input serials, and activation`.
+- [x] **Step 5:** Commit `feat(jetty-platform): Wayland activation tokens with input serials, and activation`.
 
 ### Task 13: UI — the Overview model (pure)
 
@@ -981,7 +981,7 @@ workspace-less window `AttachHere(Workspace(id))` then `Send(Reveal)`, else `Sen
 detached workspace row: workspace-less → `AttachHere`, else `Launch(Workspace(id))`. `Restore` with a last command =
 `RerunDialog`, else `Send(ReopenClosed { rerun: false })`. `MoveToWorkspace` only with the git plan's message.
 
-- [ ] **Step 1: Failing tests:** `insta` text snapshots (one line per row, indented by depth):
+- [x] **Step 1: Failing tests:** `insta` text snapshots (one line per row, indented by depth):
   `snapshot_two_windows_and_a_detached`, `snapshot_filter_needs_you`, `snapshot_collapsed_and_closed`,
   `snapshot_scratch_last`, `snapshot_missing_services_notice`, and only with the git plan landed
   `snapshot_grouped_by_worktree` (the spec §7.6 sketch). Plus `select_next_skips_headers_and_clamps`,
@@ -989,10 +989,10 @@ detached workspace row: workspace-less → `AttachHere`, else `Launch(Workspace(
   `open_elsewhere_needs_a_token`, `open_elsewhere_from_an_empty_window_closes_it`,
   `open_detached_from_an_empty_window_attaches_here`, `only_tab_new_window_is_open`, `end_busy_asks_first`,
   `mute_toggles_attention`, `restore_with_command_asks`, `quit_all_text_lists_every_terminal_by_workspace`.
-- [ ] **Step 2:** `cargo test -p jetty-ui overview` → FAIL. Snapshots are accepted only after reading each `.snap.new`.
-- [ ] **Step 3:** Implement.
-- [ ] **Step 4:** `bash scripts/check.sh`; record counts.
-- [ ] **Step 5:** Commit `feat(jetty-ui): the Overview model`.
+- [x] **Step 2:** `cargo test -p jetty-ui overview` → FAIL. Snapshots are accepted only after reading each `.snap.new`.
+- [x] **Step 3:** Implement.
+- [x] **Step 4:** `bash scripts/check.sh`; record counts.
+- [x] **Step 5:** Commit `feat(jetty-ui): the Overview model`.
 
 ### Task 14: UI — the Overview overlay in a window
 
@@ -1026,15 +1026,15 @@ detached workspace row: workspace-less → `AttachHere`, else `Launch(Workspace(
     other key goes to the terminal through `key_to_bytes` with its `modes`, and Ctrl+Shift+V pastes. Right-click a row
     = the row menu.
   - Sends the agent plan's `seen_to_send` for the previewed terminal while the window is focused.
-- [ ] **Step 1: Failing tests** (logic level; GUI checks are the owner's): `focus_cycles_list_filter_preview`;
+- [x] **Step 1: Failing tests** (logic level; GUI checks are the owner's): `focus_cycles_list_filter_preview`;
   `escape_closes_only_from_list_or_filter`; `preview_keys_go_to_the_terminal_except_overlay_chords`;
   `selection_change_sends_preview_once_and_not_for_own_terminals`; `opening_and_closing_subscribe_and_unsubscribe`;
   `overlay_never_sends_resize` (a recorded message list across open, select, close);
   `visible_rows_keeps_the_cursor_row`; `confirm_quit_all_request_opens_the_list_dialog`.
-- [ ] **Step 2:** `cargo test -p jetty-ui overview` → FAIL.
-- [ ] **Step 3:** Implement. Rows are rebuilt only when the view, filter or collapse state changes.
-- [ ] **Step 4:** `bash scripts/check.sh`; record counts.
-- [ ] **Step 5:** Commit `feat(jetty-ui): the Overview overlay`.
+- [x] **Step 2:** `cargo test -p jetty-ui overview` → FAIL.
+- [x] **Step 3:** Implement. Rows are rebuilt only when the view, filter or collapse state changes.
+- [x] **Step 4:** `bash scripts/check.sh`; record counts.
+- [x] **Step 5:** Commit `feat(jetty-ui): the Overview overlay`.
 
 ### Task 15: UI — opening the Overview, workspace-less windows, raise and tokens
 
@@ -1059,16 +1059,16 @@ detached workspace row: workspace-less → `AttachHere`, else `Launch(Workspace(
   (300 ms), then `Reveal { t, token }` (or `None`); with no activator (X11) at once with `None`. `Activator::pump`
   runs once per frame.
 - `WindowFocused { focused }` sent once per change of `ctx.input(|i| i.focused)` and once after connecting.
-- [ ] **Step 1: Failing tests:** `overview_window_has_no_workspace_until_it_attaches`;
+- [x] **Step 1: Failing tests:** `overview_window_has_no_workspace_until_it_attaches`;
   `closing_an_empty_overview_window_exits`; `attach_here_sends_attach_workspace`;
   `open_elsewhere_closes_an_empty_window`; `open_overview_toggles_locally`; `overview_request_opens_the_overlay`;
   `open_overview_reply_queues_a_launch`; `token_request_waits_then_sends`; `raise_without_token_asks_for_attention`;
   `focus_changes_send_window_focused_once`; `window_menu_has_open_overview_with_its_shortcut`; `apps/client`
   `parses_overview`, `overview_excludes_attach_options`, `window_command_for_overview`.
-- [ ] **Step 2:** `cargo test -p jetty-ui -p jetty-client-app` → FAIL.
-- [ ] **Step 3:** Implement.
-- [ ] **Step 4:** `bash scripts/check.sh`; record counts.
-- [ ] **Step 5:** Commit `feat(jetty-ui): open the Overview anywhere; raise other windows with activation tokens`.
+- [x] **Step 2:** `cargo test -p jetty-ui -p jetty-client-app` → FAIL.
+- [x] **Step 3:** Implement.
+- [x] **Step 4:** `bash scripts/check.sh`; record counts.
+- [x] **Step 5:** Commit `feat(jetty-ui): open the Overview anywhere; raise other windows with activation tokens`.
 
 ### Task 16: Closing — ADR, docs, gate, tracker
 
@@ -1077,29 +1077,29 @@ detached workspace row: workspace-less → `AttachHere`, else `Launch(Workspace(
 §7.6 (notes: the Overview is an in-window overlay; the helper owns tray and notifications; mute/watch; stacking
 notifications; program notifications), this plan (Results, Rulings).
 
-- [ ] **Step 1: Rebase** onto `main` (before this task); re-read every ⚠ file other plans changed; re-take
+- [x] **Step 1: Rebase** onto `main` (before this task); re-read every ⚠ file other plans changed; re-take
   `PROTO_VERSION` and regenerate golden bytes if another bump landed; rebuild; `bash scripts/check.sh`.
-- [ ] **Step 2: ADR:** connections without a workspace and the Overview subscription; the overlay and workspace-less
+- [x] **Step 2: ADR:** connections without a workspace and the Overview subscription; the overlay and workspace-less
   windows (F1); the tray helper (decision 1); our own D-Bus client and why (decision 3, ADR-0011); Wayland activation
   with input-serial tokens (decision 4); consequences (`jetty-tray` must stay the helper's process name;
   `JETTY_TRAY=0`; the server never links `jetty-dbus`; the decoder's caps).
-- [ ] **Step 3: User doc:** `[notifications]` (including `program`) and `[tray]` with defaults; mute, watch, pause,
+- [x] **Step 3: User doc:** `[notifications]` (including `program`) and `[tray]` with defaults; mute, watch, pause,
   clear, hide; reaching everything without a tray (Window → Open Overview, Ctrl+Shift+O, the palette); what to install
   (the GNOME AppIndicator extension; waybar, mako or dunst); `JETTY_TRAY=0`.
-- [ ] **Step 4: Gate:** `bash scripts/check.sh` (record fmt, clippy, "Passed: N, Failed: 0" per test binary, deny);
+- [x] **Step 4: Gate:** `bash scripts/check.sh` (record fmt, clippy, "Passed: N, Failed: 0" per test binary, deny);
   `cargo test -p jetty-dbus -- --ignored --test-threads=1` (record counts). Nothing else.
-- [ ] **Step 5: By-hand checklist for the owner** (not run by the agent): tray icon, count and menu on Plasma Wayland
+- [x] **Step 5: By-hand checklist for the owner** (not run by the agent): tray icon, count and menu on Plasma Wayland
   (jump to a shown and a detached workspace, New Window, Clear, Pause, Hide, Close All…); a Needs-you notification from
   `printf '\033]7501;state=blocked:app=demo\033\\'` in a background tab, and a program one from
   `printf '\033]777;notify;Build;done\007'`; clicking either focuses that window and tab; several stack; looking at the
   terminal withdraws them; the overlay preview accepts typing; Open on a terminal in another window raises it; the
   tray's Open Overview with no window open; GNOME without the extension: one hint, everything reachable from Window →
   Open Overview.
-- [ ] **Step 6: Tracker:** issues for what this plan deferred (an Overview pop-out window; a `[tray] enabled` change
+- [x] **Step 6: Tracker:** issues for what this plan deferred (an Overview pop-out window; a `[tray] enabled` change
   without restart; anything NOT MEASURED), and one for the performance wave (the RSS of `jetty-tray` and its binary
   size); comment on #16 with what shipped; tick #48's "notification rules"; tell the owner that F12 (scratch, the
   windows plan) is an F-key default. Write Results and the Rulings ledger.
-- [ ] **Step 7:** Commit `docs: Overview, tray and notifications ADR, user doc and results`.
+- [x] **Step 7:** Commit `docs: Overview, tray and notifications ADR, user doc and results`.
 
 ## Review Focus
 
@@ -1125,15 +1125,115 @@ notifications; program notifications), this plan (Results, Rulings).
    `everything_disabled_says_goodbye`; Task 5 test `empty_window_attaches_a_chosen_workspace`; Task 6 test
    `helper_goodbye_is_not_restarted`; Task 4 test `empty_window_and_tray_do_not_keep_the_server_alive`.
 
-## Results (as of 2026-12-07)
+## Results (as of 2026-12-08)
 
-Not started. Task 16 fills in: commits per task, `scripts/check.sh` and ignored-test counts, and the owner's by-hand
-checklist outcome.
+Built on branch `plan/v1-overview-tray`, rebased onto `main` at `c645e4f` (main's changes were VT work; no conflicts).
+`PROTO_VERSION` is 9 (main was at 8; no other bump landed). Not landed: the owner lands it.
+
+Commits per task (the final review's fixes are listed last):
+
+| Task | Commits |
+|---|---|
+| 1 core | `ac1a6dd` |
+| 2 config | `1cf59d1` |
+| 3 protocol | `f67b12d` |
+| 4 server, observers | `dec6edd` |
+| 5 server, preview and row actions | `4187845`, `274b3e5` |
+| 6 server, helper start | `5af83fb`, `6cf6ac4` |
+| 7 jetty-dbus wire | `adff7f9` |
+| 8 jetty-dbus connection | `c91bc0f`, `99591e4` |
+| 9 jetty-dbus services | `5ed144e`, `e9cd3d6` |
+| 10 jetty-tray policy | `38407bc`, `4071588` |
+| 11 tray helper | `98e1672`, `72e8af3` |
+| 12 Wayland activator | `68ab57f`, `b02b1ee` |
+| 13 Overview model | `9345e82`, `d07011e` |
+| 14 Overview overlay | `881fd7c`, `d43e790` |
+| 15 open, raise, tokens | `98271b2` |
+| final review | `4a63706`, `8f408f4` (reverted by `1ad6db2`), `c24ab8c` |
+| 16 closing | the revert `1ad6db2`, then the docs commit |
+
+Gate on the rebased tree (`bash scripts/check.sh`): fmt clean, clippy `-D warnings` clean, `cargo deny check` ok
+(the `thiserror-impl` duplicate warning is pre-existing). Tests: Passed: 1596, Failed: 0, Ignored: 13 (summed over
+every test binary and doc-test). Per changed crate, all its binaries and doc-tests summed: jetty-core 188,
+jetty-config 62, jetty-protocol 54 (41 unit, `golden` 8, `external_construction` 5), jetty-server 228 (56 unit, 172
+integration, `overview` 29), jetty-dbus 100 (61 unit, `fake_bus` 21, `randomized` 5, `vectors` 12, 1 doc-test),
+jetty-tray 70 (69 unit, `fake_bus` 1), jetty-tray-app 4, jetty-platform 40 (36 unit, `exclusive` 2, 2 doc-tests),
+jetty-ui 363, jetty-client-app 14, jetty-server-app 8; each with Failed: 0. Ignored tests against a private `dbus-daemon`: `cargo test -p jetty-dbus -- --ignored
+--test-threads=1`: 7 passed, 0 failed (`tests/real_daemon.rs`). The server tree has no `jetty-dbus` or `jetty-tray`
+(`cargo tree -p jetty-server -e all | grep -c jetty-dbus` prints 0).
+
+By-hand checklist for the owner (pending the owner; nothing below was run by the agent):
+
+- Tray icon, count and menu on Plasma Wayland: jump to a shown and a detached workspace, New Window, Clear, Pause,
+  Hide, Close All…
+- A Needs-you notification from `printf '\033]7501;state=blocked:app=demo\033\\'` in a background tab, and a program
+  one from `printf '\033]777;notify;Build;done\007'`; clicking either focuses that window and tab; several stack;
+  looking at the terminal withdraws them.
+- The overlay preview accepts typing; dwell-to-mark-seen in the preview (a Done terminal selected under the Done
+  filter is marked seen after about a second, the next row is not marked just by selection, and typing marks at once).
+- Open on a terminal in another window raises it (Wayland); X11 Raise with a token only asks for attention (owner
+  decision: whether to do more, #126).
+- The tray's Open Overview with no window open.
+- GNOME without the extension: one hint, everything reachable from Window → Open Overview.
+- Tell the owner: F12 (scratch, the windows plan) is an F-key default, against decision 7.
+
+Tracker (all linked to this plan): #118 Overview pop-out window; #119 `[tray] enabled` live; #120 jetty-dbus
+follow-ups; #121 jetty-tray polish; #122 Overview UI polish and test gaps; #123 server Overview caps; #124 server
+Overview follow-ups; #125 protocol goldens and empty token; #126 platform ports and X11 raise; #127 Reveal/Detach flush
+on close; #128 panes behind an open overlay still count as looked at (the follow-up to the reverted `6b6161c`); #129
+double New Window in an empty window; #130 palette dead actions in an empty window; #131 performance wave; #132 NOT
+MEASURED real desktops. #16 has a comment; #48's "notification rules" has a comment (its list is not a task list).
 
 ## Rulings ledger
 
-Deviations from this plan's text while executing, each with the reason and the cost if wrong. Task 0 starts it.
+Deviations from this plan's text while executing, each with the reason and the cost if wrong. R1–R25 are Task 0's
+rulings (`task-0-findings.md`, adopted as written); the rest were made by the controller while executing.
 
 | # | Task | Ruling | Reason | Cost if wrong |
 |---|---|---|---|---|
-| — | — | — | — | — |
+| R1 | 3 | `PROTO_VERSION` 8 → 9; discriminants appended (ClientMsg 38–45, ServerMsg 17–20, `AttachTo::Overview` 3, `Tray` 4) | main was at 8, the plan assumed 5 | a golden test fails at once |
+| R2 | 1 | No new `workspaces()`; `reopen_closed_detached` takes `launch` | it exists; a profile reopen must work from the Overview | a compile error, or a reopen ignoring its profile |
+| R3 | 3, 13 | `OverviewTerminal` embeds `TerminalView` | `seen_to_send` takes it unchanged | a later bump to add context |
+| R4 | 5, 13 | Move to Workspace offered, by widening `MoveTerminalToWorkspace`/`MoveTabToWorkspace` to resolve the source by id | spec §7.6 lists it | more Task 5 tests; else a spec gap |
+| R5 | 5, 15 | Workspace-less attach reuses `SwitchWorkspace{to, launch}`, no `AttachWorkspace` | one variant fewer, carries `launch` | a variant's meaning depends on the connection kind (documented) |
+| R6 | 5 | `program_notification` guards once, then fans out to the holder and every tray | D17's guard was skipped for detached terminals | the detached-terminal test cannot pass |
+| R7 | 4 | Overview dirty hook at the top of `Router::status_changed` and the other funnels | the one funnel for status changes | a missed update path |
+| R8 | 4 | `busy` from `foreground_is_shell == Some(false)` | already sampled per poll, no new ioctls | `busy` lags one poll (500 ms) |
+| R9 | 4, 5 | Previews count as visible and as shown elsewhere | a holder's refresh would clear `Visible` under a preview | visibility flicker |
+| R10 | 4 | Observer routing explicit in `handle`/`attach`/`command` | the wildcard arms swallowed observers | observers silently ignored |
+| R11 | 4 | `terminal_title` extracted from `tab_title` | no duplicated title logic | duplicated logic |
+| R12 | 5 | Reveal of a detached terminal uses `deliver` semantics | switcher mode landed after the plan | wrong window mode behaviour |
+| R13 | 2 | Ctrl+Shift+O tests move to another chord; `help.rs` joins Task 2 | the chord is now bound | three tests fail |
+| R14 | 15 | Menu and dispatch locations named (`menus/entries.rs`, `keys.rs`, `commands.rs`) | the plan predates the menu split | none |
+| R15 | 14 | One owner for the Overview chord: the binding; the overlay hardcodes nothing; Preview exempts the configured chords | rebindable action, no double toggle | a double toggle |
+| R16 | 14 | Preview `TermUpdate`s bypass `self.terms` | `set_workspace` prunes them and the server then sends only damage | a frozen preview |
+| R17 | 11, 12 | `nix::libc` for local time; wayland deps in `[workspace.dependencies]` | standards require workspace-declared deps | one dependency line |
+| R18 | 13 | Task 13 does not edit `jetty-ui/Cargo.toml` | `insta` is already a dev-dependency | none |
+| R19 | 6 | `helper_enabled(Option<&str>) -> bool` is pure | `set_var` is unsafe in edition 2024 | none |
+| R20 | 9, 10 | Summary never escaped; body escaped only with `body-markup` | the spec; escaping shows `&amp;` literally | ugly text, not unsafe |
+| R21 | 11 | Activatable names count in the service check; tray host = watcher owned and host registered | dunst, mako ship `.service` files | a false "install mako" hint |
+| R22 | 9, 10, 11 | dbusmenu ids 1-based; amended: ids are stable (fixed actions reserved, terminals derive from `TerminalId`, unknown ids ignored) | `Event` carries no revision, so sequential ids let a stale click run another action | menu.rs and its tests change |
+| R23 | 10 | `Occasion::Always` notifies even while looking; others use the looking rule | `looking` is the only signal in the view | a rare key behaves as default |
+| R24 | 12 | Feature unification accepted: the workspace build enables `wayland-activation` for every dependent; the server tree has no path | a separate crate needs a second place for `unsafe` | `cargo install --path apps/server` is the only check |
+| R25 | 4, 15 | `jetty --overview` that starts the server attaches as `Default` and opens the overlay; observers set `had_client` | only a CLI user can hit it | an observers-only server lingers |
+| — | 3 | `MAX_DESKTOP_HINT` = 2048 bytes | the brief named none; same order as the body cap | one constant |
+| — | 4/5 | `QuitAll` from an empty window is honoured | Close All… with no window open confirms in one | one match arm |
+| — | 4/5 | Task 4 minors 1, 5, 6 carried into Task 5 | Task 5 rewrites `observers.rs` | a larger Task 5 diff |
+| — | 5 | `ReopenClosed` from a window with a workspace reopens into it | the wire is frozen; the same message serves Recently closed | one router branch |
+| — | 5 | Tab move between windows reclassified Important (new window misses rows); stale-preview test added | a regression in an existing feature | a fix-round item |
+| — | 6 | No integration test that a promoted empty window is the first launch | unreachable: an observers-only server exits | one untested path |
+| — | 6 | "Show a new check failing once" applies to the budget and `helper_enabled` tests | core rule | a mutation run |
+| — | 7 | Nesting: 64 containers allowed, the 65th refused | matches the D-Bus spec and libdbus | one constant |
+| — | 7 | Task 7 minors 1–3 carried into Task 8's reader | it decodes every incoming message | small additions |
+| — | 8 | Well-known sender checked locally against the owner | `AddMatch` does not filter unicast signals (a forged `ActionInvoked`) | first subscription costs two bus calls; early signals dropped until the owner is known |
+| — | 9 | "`cargo tree -p jetty-server -i jetty-dbus` prints nothing" read as "did not match any packages" plus a grep count of 0 | the same fact | none |
+| — | 9 | Round 1 also took dedupe, click cap and trial encode | peer-controlled amplification | small |
+| — | 10 | Withdraw on the looking edge, for every `when` and occasion | level-triggered withdrawal closes notifications shown while looking | a notification lingers until clicked |
+| — | 10 | Clean-then-fall-back summary, consumed 2 s dedup | rejected or missed notifications | small |
+| — | 11 | Round 1 took hide priority, in-flight close and token recheck | user-visible or security | small |
+| — | 12 | Fully sound `Activator` (borrowed handles, `!Send`, `close(self, &display)`, drop leaks) instead of the raw-handle signature | the plan's signature is unsound from safe code | Task 15 passes `frame` to each call; a leak at exit |
+| — | 13 | Round 1 took CloseOverlay after attach, workspace-row open raises, quit order | the interface Tasks 14 and 15 consume | small |
+| — | 14 | Round 1 took the per-event `Vec`, keyboard Recently Closed, a Close button | no per-frame allocation; spec §7.1 | small |
+| — | final | Review fixes first, then Task 16 | the issues and the ledger need the triage | a later rebase conflict (none came) |
+| — | final | Revert `6b6161c`; track the real fix (#128) | its regression (a window's own previewed terminal stopped counting as looking) is worse than the minor it fixed | panes behind an open overlay keep suppressing their notifications until #128 |
+| — | 16 | The `Activator` module doc states its limit (one Wayland connection per process) instead of "unconditionally sound" | the pointer-equality proof misses address reuse and cross-connection pairs | a doc only |

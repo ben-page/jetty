@@ -53,17 +53,22 @@ crates/
   pty/         # PTY spawning/IO behind a trait (portable-pty)
   agents/      # AgentAdapter impls: osc7501 generic, claude_code, and the agent host thread
   context/     # ContextProvider impls: git
+  dbus/        # our own D-Bus client (SASL, wire format, connection) with Notifications, StatusNotifierItem and dbusmenu; no OS code, no unsafe
   persist/     # SessionStore and ClientStateStore impls: session records, recently closed, layout, client state (on disk)
   server/      # server orchestration (lib): event loop, client registry, flow control
   render/      # wgpu terminal grid renderer, glyph atlas, shaping
+  tray/        # the tray helper's decisions and service loop (notification policy, tray menu, badge); depends on dbus; the server never links it
   ui/          # egui chrome: tabs, panes, menus, palette, Overview, activity panel
-  platform/    # OS integration behind traits: IPC transport, process cwd, notifications, tray
+  platform/    # OS integration behind traits: IPC transport, process cwd, Wayland activation (feature wayland-activation)
 apps/
   server/      # thin main: parse args, build adapters, run server
   client/      # thin main: parse args, build adapters, run UI
+  tray/        # thin main of the tray helper (binary jetty-tray; the name is part of the server's contract, ADR-0021)
 tools/         # dev binaries (benchmarks, latency probe); composition roots like apps/*, never shipped
 tests/         # cross-crate end-to-end tests (spawn real server + headless client)
 ```
+
+`jetty-server` never depends on `jetty-dbus` or `jetty-tray` (check: `cargo tree -p jetty-server -e all | grep -c jetty-dbus` prints 0); only `apps/tray` does.
 
 **Tools** (`tools/*`) sit outside the layering in §1.1: no product crate depends on a tool, and a tool may use any crate. A tool's `src/main.rs` is a composition root with the `apps/*` allowances: `anyhow`, `println!`/`eprintln!` for output, and construction of the concrete adapters. A tool with a library (`src/lib.rs`, e.g. `jetty-latency-probe`) keeps its logic and tests there, and that library follows §2 in full (typed errors with `thiserror`, no `println!`, rustdoc, lints).
 
