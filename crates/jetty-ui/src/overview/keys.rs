@@ -80,6 +80,7 @@ impl OverviewState {
             }
             Some(Routed::Bytes(bytes)) => {
                 if let Some(term) = term {
+                    self.typed = Some(term);
                     self.effects
                         .push(Effect::Send(ClientMsg::Input { term, bytes }));
                 }
@@ -88,6 +89,7 @@ impl OverviewState {
                 // Only into the terminal it was asked for, still previewed
                 // (so `modes` are its modes); otherwise dropped.
                 if let Some(term) = self.paste_for.take().filter(|t| term == Some(*t)) {
+                    self.typed = Some(term);
                     self.effects.push(match paste_bytes(&text, &modes) {
                         Ok(bytes) => Effect::Send(ClientMsg::Paste {
                             term,

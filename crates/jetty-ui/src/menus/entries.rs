@@ -1,7 +1,9 @@
 //! The bar's menus as entries, one builder per noun (D3).
 //!
 //! Every built-in entry is always present, so its letter never depends on
-//! the window's state; one that cannot act now is disabled.
+//! the window's state; one that cannot act now is disabled, and so is all
+//! that acts on a workspace in a window that has none (New Tab, New Window
+//! and New Workspace attach one in place there).
 
 use jetty_config::{Action, TabPosition, TabStyle};
 use jetty_protocol::{SplitDir, TabView};
@@ -18,12 +20,17 @@ fn bound(cx: &MenuContext<'_>, label: &str, command: Command, action: Action) ->
     Entry::command(label, command).shortcut(chord_label(cx.bindings, action))
 }
 
-/// The command for `target`, and whether there is one. Without a target the
+/// The command for `target`, and whether there is one (in a window with a
+/// workspace). Without a target the
 /// command carries a default placeholder (terminal 0, tab 0); the caller
 /// disables the entry, and a disabled entry never runs (it is drawn with
 /// `add_enabled(false, ..)`), so the placeholder never reaches the app.
-fn targeted<T: Default>(target: Option<T>, make: impl FnOnce(T) -> Command) -> (Command, bool) {
-    let exists = target.is_some();
+fn targeted<T: Default>(
+    cx: &MenuContext<'_>,
+    target: Option<T>,
+    make: impl FnOnce(T) -> Command,
+) -> (Command, bool) {
+    let exists = cx.has_workspace && target.is_some();
     (make(target.unwrap_or_default()), exists)
 }
 
@@ -53,13 +60,14 @@ fn go_to_action(index: usize) -> Option<Action> {
 
 /// Copy, Paste, Select All; the panes.
 pub(super) fn terminal_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
-    let (paste, has_key_target) = targeted(cx.key_target, Command::Paste);
-    let (select_all, _) = targeted(cx.key_target, Command::SelectAll);
-    let (close, _) = targeted(cx.key_target, Command::CloseTerminal);
-    let (right, has_focus) = targeted(cx.focused, |t| Command::Split(t, SplitDir::Right));
-    let (down, _) = targeted(cx.focused, |t| Command::Split(t, SplitDir::Down));
+    let (paste, has_key_target) = targeted(cx, cx.key_target, Command::Paste);
+    let (select_all, _) = targeted(cx, cx.key_target, Command::SelectAll);
+    let (close, _) = targeted(cx, cx.key_target, Command::CloseTerminal);
+    let (right, has_focus) = targeted(cx, cx.focused, |t| Command::Split(t, SplitDir::Right));
+    let (down, _) = targeted(cx, cx.focused, |t| Command::Split(t, SplitDir::Down));
     vec![
-        bound(cx, "Copy", Command::Copy, Action::Copy).enabled(cx.has_selection),
+        bound(cx, "Copy", Command::Copy, Action::Copy)
+            .enabled(cx.has_workspace && cx.has_selection),
         bound(cx, "Paste", paste, Action::Paste).enabled(has_key_target),
         bound(cx, "Select All", select_all, Action::SelectAll).enabled(has_key_target),
         Entry::separator(),
@@ -82,10 +90,10 @@ pub(super) fn tab_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
                 .shortcut(profile_chord_label(cx.profile_bindings, i))
         })
         .collect();
-    let (rename, has_tab) = targeted(cx.active_tab, Command::RenameTab);
-    let (close, _) = targeted(cx.active_tab, Command::CloseTab);
-    let (close_others, _) = targeted(cx.active_tab, Command::CloseOtherTabs);
-    let (move_away, _) = targeted(cx.active_tab, Command::MoveTabToNewWindow);
+    let (rename, has_tab) = targeted(cx, cx.active_tab, Command::RenameTab);
+    let (close, _) = targeted(cx, cx.active_tab, Command::CloseTab);
+    let (close_others, _) = targeted(cx, cx.active_tab, Command::CloseOtherTabs);
+    let (move_away, _) = targeted(cx, cx.active_tab, Command::MoveTabToNewWindow);
     let count = cx.tabs.len();
     let others = has_tab && count > 1;
     let active = cx.active_tab.unwrap_or_default();
@@ -109,10 +117,14 @@ pub(super) fn tab_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
                 Entry::command(tab_label(t), Command::SelectTab(i))
                     .key(list_key(i))
                     .shortcut(go_to_action(i).and_then(|a| chord_label(cx.bindings, a)))
+                    .enabled(cx.has_workspace)
             })
             .collect()
     };
-    let (reopen, has_closed) = targeted(cx.closed.first().map(|s| s.id), Command::ReopenClosed);
+    // Reopening needs no workspace: the server opens the session for this
+    // window either way.
+    let reopen = Command::ReopenClosed(cx.closed.first().map_or_default(|s| s.id));
+    let has_closed = !cx.closed.is_empty();
     let mut v = vec![
         bound(cx, "New Tab", Command::NewTab, Action::NewTab),
         Entry::submenu("New Tab with Profile", profiles),
@@ -168,12 +180,14 @@ pub(super) fn workspace_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
             })
             .collect()
     };
-    let movable_tab = cx.active_tab.filter(|_| cx.tabs.len() > 1);
+    let movable_tab = cx
+        .active_tab
+        .filter(|_| cx.has_workspace && cx.tabs.len() > 1);
     let move_tab = match movable_tab {
         Some(i) => move_choices(cx.workspaces, |c| Command::MoveTabToWorkspace(i, c)),
         None => vec![Entry::note("The only tab cannot move")],
     };
-    let movable_pane = cx.focused.filter(|_| !cx.focused_alone);
+    let movable_pane = cx.focused.filter(|_| cx.has_workspace && !cx.focused_alone);
     let move_pane = match movable_pane {
         Some(t) => move_choices(cx.workspaces, |c| Command::MovePaneToWorkspace(t, c)),
         None => vec![Entry::note("The only terminal cannot move")],
@@ -190,7 +204,8 @@ pub(super) fn workspace_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
             "Rename Workspace…",
             Command::RenameWorkspace,
             Action::RenameWorkspace,
-        ),
+        )
+        .enabled(cx.has_workspace),
         Entry::submenu("Switch to Workspace", switch).key('w'),
         Entry::separator(),
         Entry::submenu("Move Tab to Workspace", move_tab),
@@ -202,7 +217,8 @@ pub(super) fn workspace_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
             Command::ToggleScratch,
             Action::ToggleScratch,
         )
-        .key('s'),
+        .key('s')
+        .enabled(cx.has_workspace),
         bound(
             cx,
             "Promote Scratch to Tab",
@@ -210,7 +226,7 @@ pub(super) fn workspace_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
             Action::PromoteScratch,
         )
         .key('p')
-        .enabled(cx.has_scratch),
+        .enabled(cx.has_workspace && cx.has_scratch),
     ]
 }
 
@@ -277,7 +293,7 @@ pub(super) fn help_entries() -> Vec<Entry> {
 /// The palette and the focused terminal's activity panel; the font size;
 /// the tab bar.
 pub(super) fn view_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
-    let (toggle_panel, has_focus) = targeted(cx.focused, Command::ToggleActivityPanel);
+    let (toggle_panel, has_focus) = targeted(cx, cx.focused, Command::ToggleActivityPanel);
     let styles = [(TabStyle::Wrap, "Wrap"), (TabStyle::Scroll, "Scroll")]
         .into_iter()
         .map(|(style, label)| {

@@ -81,6 +81,7 @@ fn full(f: &Fixture) -> MenuContext<'_> {
             open: true,
             too_narrow: false,
         },
+        has_workspace: true,
     }
 }
 
@@ -977,5 +978,61 @@ fn move_to_workspace_offers_the_others_then_a_new_one() {
             ),
             "{label}: {sub:?}"
         );
+    }
+}
+
+#[test]
+fn a_window_with_no_workspace_disables_what_needs_one() {
+    let f = fixture();
+    // Even with stale targets: nothing here may act on a workspace.
+    let cx = MenuContext {
+        has_workspace: false,
+        ..full(&f)
+    };
+    let t = term();
+    for command in [
+        Command::Copy,
+        Command::Paste(t),
+        Command::SelectAll(t),
+        Command::Split(t, SplitDir::Right),
+        Command::Split(t, SplitDir::Down),
+        Command::ResizeMode,
+        Command::CloseTerminal(t),
+        Command::RenameTab(0),
+        Command::CloseTab(0),
+        Command::CloseOtherTabs(0),
+        Command::MoveTab { from: 0, to: 1 },
+        Command::MoveTabToNewWindow(0),
+        Command::SelectTab(1),
+        Command::RenameWorkspace,
+        Command::ToggleScratch,
+        Command::PromoteScratch,
+        Command::ToggleActivityPanel(t),
+    ] {
+        let (_, e) = find(&cx, command).unwrap_or_else(|| panic!("{command:?} is missing"));
+        assert!(!enabled(&e), "{command:?} is enabled");
+    }
+    // The moves offer no destination (a note stands in their submenus).
+    for command in [
+        Command::MoveTabToWorkspace(0, WorkspaceChoice::New),
+        Command::MovePaneToWorkspace(t, WorkspaceChoice::New),
+    ] {
+        assert!(find(&cx, command).is_none(), "{command:?} is offered");
+    }
+    // What attaches a new workspace in place, and what needs none, stays.
+    for command in [
+        Command::NewTab,
+        Command::NewTabWith(0),
+        Command::NewWorkspace,
+        Command::NewWindow,
+        Command::OpenOverview,
+        Command::CloseWindow,
+        Command::QuitAll,
+        Command::ReopenClosed(f.closed[0].id),
+        Command::OpenPalette,
+        Command::FontBigger,
+    ] {
+        let (_, e) = find(&cx, command).unwrap_or_else(|| panic!("{command:?} is missing"));
+        assert!(enabled(&e), "{command:?} is disabled");
     }
 }

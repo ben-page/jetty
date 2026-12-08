@@ -127,6 +127,10 @@ pub enum WorkspaceChoice {
 }
 
 /// What the menus need to know about the window.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts the menus read about the window, not one state"
+)]
 pub struct MenuContext<'a> {
     /// The focused pane, if any (what splits act on).
     pub focused: Option<TerminalId>,
@@ -161,6 +165,9 @@ pub struct MenuContext<'a> {
     pub focused_alone: bool,
     /// The focused pane's activity panel.
     pub activity_panel: PanelItem,
+    /// Whether the window shows a workspace (a window showing only the
+    /// Overview has none: what acts on a workspace is disabled there).
+    pub has_workspace: bool,
 }
 
 /// A terminal's activity panel, as its menu item shows it.

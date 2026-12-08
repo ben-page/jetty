@@ -23,6 +23,17 @@ pub enum StateFilter {
     Only(StatusView),
 }
 
+impl StateFilter {
+    /// Whether a terminal in `status` matches.
+    #[must_use]
+    pub fn shows(self, status: StatusView) -> bool {
+        match self {
+            Self::All => true,
+            Self::Only(s) => s == status,
+        }
+    }
+}
+
 /// Where a workspace is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
@@ -158,8 +169,9 @@ pub(super) fn terminal_title(t: &OverviewTerminal, tab_title: &str) -> String {
 /// detached ones, newest detached first) with its terminals, then Recently
 /// closed.
 ///
-/// A terminal row shows only when it matches `filter`; a workspace with
-/// none left disappears, and so does Recently closed. Inside a workspace the
+/// A terminal row shows only when it matches `filter` or is `keep` (the
+/// selected row, pinned while its status no longer matches); a workspace
+/// with none left disappears, and so does Recently closed. Inside a workspace the
 /// terminals are grouped by worktree when any has git context, those without
 /// context follow ungrouped, and the scratch terminal is last. `here` is the
 /// window drawing the list (`None` for a window with no workspace).
@@ -170,6 +182,7 @@ pub fn rows(
     filter: StateFilter,
     collapsed: &Collapsed,
     here: Option<WindowId>,
+    keep: Option<TerminalId>,
 ) -> Vec<Row> {
     let mut out = Vec::new();
     if view.desktop.checked {
@@ -195,7 +208,8 @@ pub fn rows(
         order.sort_by_key(|w| w.window != here);
     }
     for ws in order {
-        workspace_rows(ws, filter, collapsed, here, &mut out);
+        let shown = |t: &OverviewTerminal| filter.shows(t.view.status) || keep == Some(t.view.id);
+        workspace_rows(ws, filter, &shown, collapsed, here, &mut out);
     }
 
     if filter == StateFilter::All && !closed.is_empty() {
@@ -234,16 +248,10 @@ pub(super) fn ordered_workspaces(view: &OverviewView) -> Vec<&OverviewWorkspace>
     ordered
 }
 
-fn matches(filter: StateFilter, status: StatusView) -> bool {
-    match filter {
-        StateFilter::All => true,
-        StateFilter::Only(s) => s == status,
-    }
-}
-
 fn workspace_rows(
     ws: &OverviewWorkspace,
     filter: StateFilter,
+    shown: &dyn Fn(&OverviewTerminal) -> bool,
     collapsed: &Collapsed,
     here: Option<WindowId>,
     out: &mut Vec<Row>,
@@ -258,12 +266,9 @@ fn workspace_rows(
                 title: terminal_title(t, &tab.title),
             })
         })
-        .filter(|e| matches(filter, e.term.view.status))
+        .filter(|e| shown(e.term))
         .collect();
-    let scratch = ws
-        .scratch_terminal
-        .as_ref()
-        .filter(|t| matches(filter, t.view.status));
+    let scratch = ws.scratch_terminal.as_ref().filter(|t| shown(t));
     if filter != StateFilter::All && entries.is_empty() && scratch.is_none() {
         return;
     }

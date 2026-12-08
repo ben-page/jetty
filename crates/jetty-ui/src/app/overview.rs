@@ -3,6 +3,8 @@
 //! pane area, and carrying out what it asks for. The overlay never changes
 //! pane geometry, so nothing here sends `Resize`, `Scroll` or `Mouse`.
 
+use std::time::Instant;
+
 use egui::Rect;
 use jetty_core::grid_dims;
 use jetty_protocol::{Modes, OverviewRequest, OverviewView, TermUpdate, TerminalId};
@@ -74,7 +76,7 @@ impl ClientApp {
     /// Closes the overlay, or the window when the overlay is all it shows
     /// (`after_attach`: a workspace was chosen in the same step, so the
     /// overlay waits for its view).
-    fn close_overlay(&mut self, after_attach: bool) {
+    pub(super) fn close_overlay(&mut self, after_attach: bool) {
         let step = self.empty.close_step(after_attach);
         self.apply_close(step);
     }
@@ -166,11 +168,18 @@ impl ClientApp {
         self.overview_effects();
     }
 
-    /// `MarkSeen` for the previewed terminal while the window has focus; the
-    /// panes under the overlay are not in view.
+    /// `MarkSeen` for the previewed terminal once it has been on screen for
+    /// the dwell while the window has focus, or was typed into; the panes
+    /// under the overlay are not in view. A running dwell repaints when it
+    /// ends, so the mark goes out without input.
     pub(super) fn overview_seen(&mut self, window_focused: bool) {
+        let now = Instant::now();
         let Some(ov) = &mut self.overview else { return };
-        for m in ov.seen(window_focused) {
+        let msgs = ov.seen(window_focused, now);
+        if let Some(left) = ov.dwell_left(now) {
+            self.ctx.request_repaint_after(left);
+        }
+        for m in msgs {
             self.send(m);
         }
     }

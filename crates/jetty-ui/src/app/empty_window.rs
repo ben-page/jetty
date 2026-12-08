@@ -3,11 +3,14 @@
 //! only the Overview, with no tab bar or panes. Closing the overlay closes
 //! the window. Choosing a workspace here (`AttachHere`) sends
 //! `SwitchWorkspace` (R5); the `Workspace` view that follows makes it a
-//! normal window, with the overlay closed.
+//! normal window, with the overlay closed. New Window, New Tab and New
+//! Workspace attach a new workspace in place the same way (Fork F1).
 
-use jetty_protocol::{AttachTo, ClientMsg, OverviewRequest};
+use jetty_protocol::{AttachTo, ClientMsg, LaunchSpec, OverviewRequest};
 
 use super::ClientApp;
+use crate::menus::Command;
+use crate::profiles::launch_spec;
 
 /// Whether this window still has no workspace.
 #[derive(Default)]
@@ -61,6 +64,15 @@ impl EmptyWindow {
         ClientMsg::SwitchWorkspace { to, launch: None }
     }
 
+    /// The message that attaches a new workspace here, its one tab running
+    /// `launch` (R5: `SwitchWorkspace` from a window with no workspace).
+    pub(super) fn attach_new(launch: LaunchSpec) -> ClientMsg {
+        ClientMsg::SwitchWorkspace {
+            to: AttachTo::NewWorkspace { cwd_from: None },
+            launch: Some(launch),
+        }
+    }
+
     /// Closing the overlay: `after_attach` when a workspace was chosen in
     /// the same step (the Overview closes after `AttachHere`).
     pub(super) fn close_step(&mut self, after_attach: bool) -> CloseStep {
@@ -91,6 +103,19 @@ impl EmptyWindow {
     }
 }
 
+/// The profile a launch command starts in a window with no workspace,
+/// where it attaches a new workspace in place running that profile (Fork
+/// F1: never a stray window or shell): New Window, New Tab and New
+/// Workspace the `default` profile, New Tab with Profile its own. `None`
+/// for every other command.
+pub(super) fn attach_new_profile(cmd: &Command, default: usize) -> Option<usize> {
+    match cmd {
+        Command::NewWindow | Command::NewTab | Command::NewWorkspace => Some(default),
+        Command::NewTabWith(i) => Some(*i),
+        _ => None,
+    }
+}
+
 impl ClientApp {
     /// Whether this window has a workspace, for the Overview's choices (a
     /// normal window counts as having one before its first view arrives).
@@ -101,6 +126,24 @@ impl ClientApp {
     /// A window with no workspace attaches `to` (`AttachHere`).
     pub(super) fn attach_here(&mut self, to: AttachTo) {
         self.send(EmptyWindow::attach(to));
+    }
+
+    /// A window with no workspace attaches a new one here running the
+    /// profile at `index` (as New Tab builds its launch, in the profile's
+    /// own folder); the overlay closes when its view arrives. An index the
+    /// settings no longer have does nothing.
+    pub(super) fn attach_new_here(&mut self, index: usize) {
+        let Some(profile) = self.settings.profiles.get(index) else {
+            return;
+        };
+        let spec = launch_spec(
+            profile,
+            None,
+            self.profiles.home.as_deref(),
+            self.settings.shell_integration.enabled,
+        );
+        self.send(EmptyWindow::attach_new(spec));
+        self.close_overlay(true);
     }
 
     /// Closes a window with no workspace: there is nothing to detach (the
@@ -122,7 +165,7 @@ impl ClientApp {
 
 #[cfg(test)]
 mod tests {
-    use jetty_protocol::WorkspaceId;
+    use jetty_protocol::{LaunchSpec, SplitDir, TerminalId, WorkspaceId};
 
     use super::*;
 
@@ -171,6 +214,35 @@ mod tests {
         assert_eq!(
             EmptyWindow::attach(to.clone()),
             ClientMsg::SwitchWorkspace { to, launch: None }
+        );
+    }
+
+    #[test]
+    fn new_window_tab_and_workspace_attach_a_new_workspace_in_place() {
+        let default = 2;
+        for cmd in [Command::NewWindow, Command::NewTab, Command::NewWorkspace] {
+            assert_eq!(attach_new_profile(&cmd, default), Some(2), "{cmd:?}");
+        }
+        assert_eq!(
+            attach_new_profile(&Command::NewTabWith(4), default),
+            Some(4)
+        );
+        for other in [
+            Command::Split(TerminalId::from(1), SplitDir::Right),
+            Command::ToggleScratch,
+            Command::OpenOverview,
+            Command::RenameWorkspace,
+        ] {
+            assert_eq!(attach_new_profile(&other, default), None, "{other:?}");
+        }
+        let mut spec = LaunchSpec::default();
+        spec.profile = "Claude".into();
+        assert_eq!(
+            EmptyWindow::attach_new(spec.clone()),
+            ClientMsg::SwitchWorkspace {
+                to: AttachTo::NewWorkspace { cwd_from: None },
+                launch: Some(spec),
+            }
         );
     }
 

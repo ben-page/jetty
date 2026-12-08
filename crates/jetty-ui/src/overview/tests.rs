@@ -83,6 +83,7 @@ fn all_rows(v: &OverviewView, closed: &[SessionView], here: Option<u64>) -> Vec<
         StateFilter::All,
         &Collapsed::default(),
         here.map(WindowId::from),
+        None,
     )
 }
 
@@ -223,6 +224,7 @@ fn snapshot_filter_needs_you() {
         StateFilter::Only(StatusView::NeedsYou),
         &Collapsed::default(),
         Some(WindowId::from(1)),
+        None,
     );
     insta::assert_snapshot!(render(&r));
 }
@@ -236,10 +238,10 @@ fn snapshot_collapsed_and_closed() {
         session(9, "htop", Some("/tmp"), None),
         session(8, "npm start", Some("/web"), Some("npm start")),
     ];
-    let r = rows(&sample(), &closed, StateFilter::All, &c, None);
+    let r = rows(&sample(), &closed, StateFilter::All, &c, None, None);
     insta::assert_snapshot!(render(&r));
     c.toggle_closed();
-    let r = rows(&sample(), &closed, StateFilter::All, &c, None);
+    let r = rows(&sample(), &closed, StateFilter::All, &c, None, None);
     insta::assert_snapshot!("snapshot_collapsed_and_closed_open_closed", render(&r));
 }
 
@@ -364,6 +366,7 @@ fn filter_with_no_match_is_empty_not_a_panic() {
         &[session(9, "htop", None, None)],
         StateFilter::Only(StatusView::Failed),
         &Collapsed::default(),
+        None,
         None,
     );
     assert_eq!(r.len(), 0);

@@ -19,7 +19,7 @@ use super::scratch::selection_survives_scratch;
 use super::{ActivityState, ClientApp, CopyTarget, DEFAULT_HZ, Link, StartServer, StatusState};
 use crate::conn::{Connection, STOP_GRACE, SocketTransport, UiError, connect_or_start_server};
 use crate::consent::OpenDialog;
-use crate::overview::overlay::UpdateRoute;
+use crate::overview::overlay::{OverviewState, UpdateRoute};
 use crate::scratch::scratch_focus_after;
 use crate::status::seen_to_send;
 
@@ -32,6 +32,15 @@ impl ClientApp {
         match rx.try_recv() {
             Ok(Ok(conn)) => {
                 self.link = Link::Live(conn);
+                // An overlay opened while connecting: what it sent was
+                // dropped.
+                let again = self
+                    .overview
+                    .as_ref()
+                    .map_or_else(Vec::new, OverviewState::resubscribe);
+                for m in again {
+                    self.send(m);
+                }
                 // `jetty --overview`: queued after the attach.
                 if let Some(request) = self.pending_overview.take() {
                     self.open_overview(request);

@@ -9,6 +9,7 @@ use jetty_protocol::{
 use super::dialogs::{
     Reopen, missing_profile_notice, quit_all_dialog, reopen_request, rerun_choice, rerun_dialog,
 };
+use super::empty_window::attach_new_profile;
 use super::{ClientApp, Confirmed, CopyTarget, Dialog};
 use crate::menus::Command;
 use crate::palette::{ActionSource, Palette, PaletteContext, PaletteSource};
@@ -22,6 +23,13 @@ impl ClientApp {
         reason = "the command dispatcher: one short arm per command, the behaviour lives in the modules it calls"
     )]
     pub(super) fn run(&mut self, cmd: Command) {
+        if !self.has_workspace()
+            && let Some(index) = attach_new_profile(&cmd, self.settings.default_profile_index())
+        {
+            // No workspace here: a new one attaches in place (Fork F1).
+            self.attach_new_here(index);
+            return;
+        }
         match cmd {
             // With `new_terminal = "window"` this opens a window instead.
             Command::NewTab | Command::NewTabWith(_) if self.new_terminal(&cmd) => {}

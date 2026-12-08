@@ -8,6 +8,7 @@
 //! (Recently closed, its workspace) change, never per frame.
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use egui::Pos2;
 use jetty_config::{Action, Chord};
@@ -70,6 +71,10 @@ pub(super) const CHIPS: [StateFilter; 7] = [
     StateFilter::Only(StatusView::GoneQuiet),
     StateFilter::Only(StatusView::NewOutput),
 ];
+
+/// How long a preview is on screen in a focused window before it counts as
+/// seen.
+pub(crate) const SEEN_DWELL: Duration = Duration::from_secs(1);
 
 /// Rows a page key moves before the list has been drawn.
 const DEFAULT_PAGE: usize = 10;
@@ -206,6 +211,9 @@ pub(crate) struct OverviewState {
     /// The preview's heading, rebuilt when the preview or rows change.
     pub(super) title: String,
     stale: bool,
+    /// The filter the rows were last built with: a selected row is pinned
+    /// only while the filter stays (its status changed, not the filter).
+    built_filter: StateFilter,
     rebuilds: u64,
     selected_key: Option<RowKey>,
     /// The terminal to select first (the window's focused one).
@@ -224,6 +232,11 @@ pub(crate) struct OverviewState {
     /// Every terminal's status from the view, for marking the preview seen.
     terminals: HashMap<TerminalId, TerminalView>,
     seen_sent: HashMap<TerminalId, StatusView>,
+    /// The previewed terminal and since when it has been on screen in the
+    /// focused window (see [`SEEN_DWELL`]).
+    dwell: Option<(TerminalId, Instant)>,
+    /// The previewed terminal was typed or pasted into: it is seen at once.
+    pub(super) typed: Option<TerminalId>,
     pub(super) effects: Vec<Effect>,
     /// Rows a page key moves (the list's visible rows, set when drawn).
     pub(super) page: usize,
@@ -259,6 +272,7 @@ impl OverviewState {
             chip_labels: list::chip_labels(None),
             title: String::new(),
             stale: true,
+            built_filter: StateFilter::All,
             rebuilds: 0,
             selected_key: None,
             initial: focus,
@@ -270,6 +284,8 @@ impl OverviewState {
             keys: KeyRouter::default(),
             terminals: HashMap::new(),
             seen_sent: HashMap::new(),
+            dwell: None,
+            typed: None,
             effects: vec![Effect::Send(ClientMsg::SubscribeOverview { on: true })],
             page: DEFAULT_PAGE,
             scroll_to_selected: false,
@@ -315,6 +331,17 @@ impl OverviewState {
             ClientMsg::SubscribeOverview { on: false },
             ClientMsg::Preview { term: None },
         ]
+    }
+
+    /// What the overlay asks of a link that just became live: the window
+    /// drops messages while it is not, so a subscribe (and preview) sent
+    /// while connecting never reached the server.
+    pub(crate) fn resubscribe(&self) -> Vec<ClientMsg> {
+        let mut out = vec![ClientMsg::SubscribeOverview { on: true }];
+        if let Some(term) = self.streamed {
+            out.push(ClientMsg::Preview { term: Some(term) });
+        }
+        out
     }
 
     /// Takes a new view from the server.
@@ -365,7 +392,15 @@ impl OverviewState {
         let here = mine
             .and_then(|id| view.workspaces.iter().find(|w| w.id == id))
             .and_then(|w| w.window);
-        self.rows = rows(view, closed, self.filter, &self.collapsed, here);
+        // A selected terminal that stops matching the filter stays until
+        // the selection leaves it: the list never moves on by itself
+        // because looking at a row cleared it.
+        let keep = match self.selected_key {
+            Some(RowKey::Terminal(t)) if self.filter == self.built_filter => Some(t),
+            _ => None,
+        };
+        self.built_filter = self.filter;
+        self.rows = rows(view, closed, self.filter, &self.collapsed, here, keep);
         self.texts = list::texts(&self.rows);
 
         let old = self.selected;
@@ -421,10 +456,23 @@ impl OverviewState {
         if self.menu.as_ref().is_some_and(|m| m.key != key) {
             self.menu = None;
         }
+        if self.selected_key != Some(key) && self.pinned_selected() {
+            // The pinned row goes once the selection leaves it.
+            self.stale = true;
+        }
         self.selected = Some(i);
         self.selected_key = Some(key);
         self.scroll_to_selected = true;
         self.follow_selection();
+    }
+
+    /// Whether the selected row is a terminal the filter no longer matches
+    /// (kept only because it is selected).
+    fn pinned_selected(&self) -> bool {
+        matches!(
+            self.selected.and_then(|i| self.rows.get(i)),
+            Some(Row::Terminal { status, .. }) if !self.filter.shows(*status)
+        )
     }
 
     pub(super) fn move_selection(&mut self, delta: isize) {
@@ -443,6 +491,7 @@ impl OverviewState {
         };
         if preview != self.preview {
             self.preview = preview;
+            self.typed = None;
             self.shown.mark_stale();
         }
         self.title = self
@@ -513,15 +562,39 @@ impl OverviewState {
         }
     }
 
-    /// `MarkSeen` for the previewed terminal while the window has focus
-    /// (see [`seen_to_send`]).
-    pub(crate) fn seen(&mut self, window_focused: bool) -> Vec<ClientMsg> {
+    /// `MarkSeen` for the previewed terminal (see [`seen_to_send`]) once it
+    /// has been on screen for [`SEEN_DWELL`] while the window has focus, or
+    /// at once after a key or paste was typed into it. Selecting a row
+    /// alone never clears its status, so walking the list (or a filter
+    /// that the clearing would drain) marks nothing. `now` is injected.
+    pub(crate) fn seen(&mut self, window_focused: bool, now: Instant) -> Vec<ClientMsg> {
+        let looked_at = self.preview.filter(|_| window_focused);
+        match looked_at {
+            None => self.dwell = None,
+            Some(t) if self.dwell.is_none_or(|(d, _)| d != t) => self.dwell = Some((t, now)),
+            Some(_) => {}
+        }
+        let ready = looked_at.filter(|t| {
+            self.typed == Some(*t)
+                || self
+                    .dwell
+                    .is_some_and(|(_, since)| now.saturating_duration_since(since) >= SEEN_DWELL)
+        });
         seen_to_send(
             window_focused,
-            self.preview.as_slice(),
+            ready.as_slice(),
             &self.terminals,
             &mut self.seen_sent,
         )
+    }
+
+    /// How long until the preview's dwell is over, while one runs (the
+    /// window repaints then, so [`seen`](Self::seen) runs without input).
+    pub(crate) fn dwell_left(&self, now: Instant) -> Option<Duration> {
+        let (_, since) = self.dwell?;
+        SEEN_DWELL
+            .checked_sub(now.saturating_duration_since(since))
+            .filter(|d| !d.is_zero())
     }
 
     /// The open row menu's entries.

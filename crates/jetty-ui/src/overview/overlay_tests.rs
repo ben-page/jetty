@@ -2,6 +2,8 @@
 //! closing, dialogs and the outcomes Task 15 carries out. Logic level only:
 //! drawing is checked by hand.
 
+use std::time::{Duration, Instant};
+
 use egui::{Event, Key, Modifiers};
 use jetty_config::{Action, Chord, default_bindings, parse_chord};
 use jetty_protocol::{
@@ -11,7 +13,7 @@ use jetty_protocol::{
 use jetty_render::grid::GridView;
 
 use super::dialogs::OverviewDialog;
-use super::overlay::{Effect, Focus, OverviewState, UpdateRoute, route_update};
+use super::overlay::{Effect, Focus, OverviewState, SEEN_DWELL, UpdateRoute, route_update};
 use super::preview::PreviewGrid;
 use super::tests::{tab, term, view, ws};
 use super::{Row, StateFilter, quit_all_text, visible_rows};
@@ -315,6 +317,27 @@ fn opening_and_closing_subscribe_and_unsubscribe() {
 }
 
 #[test]
+fn a_link_that_becomes_live_gets_the_subscription_and_preview_again() {
+    // Opened before the link was live: the opening subscribe was dropped.
+    let s = OverviewState::new(OverviewRequest::Show, None, &default_bindings());
+    assert_eq!(
+        s.resubscribe(),
+        vec![ClientMsg::SubscribeOverview { on: true }]
+    );
+    // A streamed preview is asked for again too.
+    let mut s = open();
+    s.select(row_of(&s, 4));
+    s.take_effects();
+    assert_eq!(
+        s.resubscribe(),
+        vec![
+            ClientMsg::SubscribeOverview { on: true },
+            ClientMsg::Preview { term: Some(t(4)) },
+        ]
+    );
+}
+
+#[test]
 fn overlay_never_sends_resize() {
     let mut all = Vec::new();
     let mut s = OverviewState::new(OverviewRequest::Show, Some(t(1)), &default_bindings());
@@ -597,16 +620,104 @@ fn the_previewed_terminal_streams_into_the_preview_view() {
 }
 
 #[test]
-fn the_preview_is_marked_seen_while_the_window_is_focused() {
+fn the_preview_is_marked_seen_after_a_focused_dwell() {
+    let t0 = Instant::now();
     let mut s = open();
     s.select(row_of(&s, 4));
     s.take_effects();
-    assert_eq!(s.seen(false), vec![]);
-    assert_eq!(s.seen(true), vec![ClientMsg::MarkSeen { term: t(4) }]);
-    assert_eq!(s.seen(true), vec![]);
+    // Unfocused time does not count.
+    assert_eq!(s.seen(false, t0), vec![]);
+    assert_eq!(s.seen(false, t0 + SEEN_DWELL * 2), vec![]);
+    let focused_at = t0 + SEEN_DWELL * 2;
+    assert_eq!(s.seen(true, focused_at), vec![]);
+    assert_eq!(s.dwell_left(focused_at), Some(SEEN_DWELL));
+    let almost = focused_at + SEEN_DWELL.saturating_sub(Duration::from_millis(1));
+    assert_eq!(s.seen(true, almost), vec![]);
+    let due = focused_at + SEEN_DWELL;
+    assert_eq!(s.seen(true, due), vec![ClientMsg::MarkSeen { term: t(4) }]);
+    assert_eq!(s.seen(true, due), vec![]);
+    assert_eq!(s.dwell_left(due), None);
     // Needs you is not cleared by looking.
     s.select(row_of(&s, 3));
-    assert_eq!(s.seen(true), vec![]);
+    assert_eq!(s.seen(true, due + SEEN_DWELL * 2), vec![]);
+}
+
+/// The sample with a second Done terminal (5) in the detached workspace,
+/// and terminal 4 as `four`.
+fn two_done(four: StatusView) -> OverviewView {
+    let mut v = sample();
+    v.workspaces[2].tabs[0].terminals = vec![term(4, "logs", four)];
+    v.workspaces[2]
+        .tabs
+        .push(tab(31, "tests", vec![term(5, "tests", StatusView::Done)]));
+    v
+}
+
+#[test]
+fn under_the_done_filter_only_the_dwelled_on_row_is_marked_seen_and_stays() {
+    let t0 = Instant::now();
+    let mut s = OverviewState::new(OverviewRequest::Show, Some(t(1)), &default_bindings());
+    s.set_view(two_done(StatusView::Done));
+    s.set_filter(StateFilter::Only(StatusView::Done));
+    s.refresh(&[], mine());
+    s.take_effects();
+    assert_eq!(s.preview, Some(t(4)));
+    assert_eq!(s.seen(true, t0), vec![], "not on sight");
+    let due = t0 + SEEN_DWELL;
+    assert_eq!(s.seen(true, due), vec![ClientMsg::MarkSeen { term: t(4) }]);
+
+    // The server clears it: the row stays selected (pinned), nothing moves
+    // on to terminal 5, and 5 is never marked seen while not dwelled on.
+    s.set_view(two_done(StatusView::Idle));
+    s.refresh(&[], mine());
+    assert_eq!(s.selected, Some(row_of(&s, 4)));
+    assert_eq!(s.preview, Some(t(4)));
+    assert_eq!(sent(&mut s), vec![], "no new preview");
+    assert_eq!(s.seen(true, due + SEEN_DWELL * 5), vec![]);
+
+    // The selection leaving it releases the pin; 5 waits for its own dwell.
+    press(&mut s, &key(Key::ArrowDown, Modifiers::NONE));
+    s.refresh(&[], mine());
+    assert_eq!(s.preview, Some(t(5)));
+    assert!(
+        !s.rows()
+            .iter()
+            .any(|r| matches!(r, Row::Terminal { id, .. } if *id == t(4))),
+        "the cleared row went with the selection"
+    );
+    let moved = due + SEEN_DWELL * 5;
+    assert_eq!(s.seen(true, moved), vec![]);
+    assert_eq!(
+        s.seen(true, moved + SEEN_DWELL),
+        vec![ClientMsg::MarkSeen { term: t(5) }]
+    );
+}
+
+#[test]
+fn a_filter_change_never_pins_the_selected_row() {
+    let mut s = open();
+    // Terminal 1 (Idle) is selected; Only(Done) does not keep it.
+    s.set_filter(StateFilter::Only(StatusView::Done));
+    s.refresh(&[], mine());
+    assert!(
+        !s.rows()
+            .iter()
+            .any(|r| matches!(r, Row::Terminal { id, .. } if *id == t(1)))
+    );
+    assert_eq!(s.preview, Some(t(4)));
+}
+
+#[test]
+fn typing_into_the_preview_marks_it_seen_at_once() {
+    let t0 = Instant::now();
+    let mut s = open();
+    s.select(row_of(&s, 4));
+    s.focus = Focus::Preview;
+    s.take_effects();
+    assert_eq!(s.seen(true, t0), vec![]);
+    press(&mut s, &Event::Text("x".into()));
+    assert_eq!(s.take_effects(), vec![input(4, b"x")]);
+    assert_eq!(s.seen(true, t0), vec![ClientMsg::MarkSeen { term: t(4) }]);
 }
 
 #[test]
