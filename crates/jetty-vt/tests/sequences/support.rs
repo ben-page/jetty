@@ -22,3 +22,14 @@ pub fn feed(terminal: &mut Terminal, bytes: &[u8]) -> Vec<Event> {
 pub fn reply(text: &str) -> Event {
     Event::Reply(text.as_bytes().to_vec())
 }
+
+/// The text of screen row `row`: each cell's character, with trailing spaces trimmed.
+pub fn row_text(terminal: &Terminal, row: usize) -> String {
+    let text: String = terminal.grid().rows()[row]
+        .cells()
+        .iter()
+        .filter(|cell| !cell.is_spacer())
+        .map(|cell| cell.ch())
+        .collect();
+    text.trim_end().to_string()
+}
