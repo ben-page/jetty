@@ -1,68 +1,9 @@
-`HT`
-`SO` · `SI`
-`ESC 7`
-`ESC 8`
-`ESC # 8`
-`ESC D`
-`ESC E`
-`ESC H`
-`ESC M`
-`ESC =` · `ESC >`
-`ESC \`
-`ESC ( B` · `) B` · `* B` · `+ B`
-`ESC ( 0` · `) 0` · `* 0` · `+ 0`
-`ESC SP F`
-`ESC [` · `ESC ]` · `ESC P` · `ESC _` · `ESC ^` · `ESC X`
-`ESC ESC`
-`CSI Ps @`
-`CSI Ps B` · `CSI Ps e`
-`CSI Ps C` · `CSI Ps a`
-`CSI Ps D`
-`CSI Ps E` · `CSI Ps F`
-`CSI Ps G` · ``CSI Ps ` ``
-`CSI Ps d`
-`CSI Ps I` · `CSI Ps Z`
-`CSI 0 J`
 `CSI 2 J`
 `CSI 3 J`
-`CSI 0 K`
-`CSI 1 K` · `CSI 2 K`
-`CSI Ps L`
-`CSI Ps M`
-`CSI Ps S`
-`CSI Ps T`
-`CSI Ps X`
-`CSI Ps b`
-`CSI 0 g` · `CSI 3 g`
-`CSI Pm h` · `CSI Pm l`
-`CSI ? Pm h` · `CSI ? Pm l`
-`CSI Pm m`
-`CSI s`
-`CSI u`
-`SGR` · `SGR 0`
-`SGR 1` · `SGR 2` · `SGR 3`
-`SGR 4` · `SGR 4:0` · `SGR 4:1`
-`SGR 4:2` · `4:3` · `4:4` · `4:5`
-`SGR 5` · `SGR 6`
-`SGR 7` · `SGR 8` · `SGR 9`
-`SGR 22` · `23` · `24` · `25` · `27` · `28` · `29`
-`SGR 30`-`37` · `90`-`97` · `39`
-`SGR 40`-`47` · `100`-`107` · `49`
-`SGR 38;5;n` · `38:5:n` · `48;5;n` · `48:5:n`
-`SGR 38;2;r;g;b` · `38:2:cs:r:g:b` · `38:2::r:g:b` · `38:2:r:g:b` (and 48)
-`SGR 38:0` · `38:1` · `38:3` · `38:4` (and 48)
-`SGR 58` (`;5`, `:5`, `;2`, `:2` forms) · `SGR 59`
-Sub-parameters on other codes (`1:2`, `3:1`)
-`SM 4`
 `DECSET 47`
 `DECSET 1047` · `1048`
 `DECSET 1049`
-Insert mode printing
-Character sets
-Tab stops
-Scroll region (top/bottom)
 Scroll region into scrollback
-Background color erase
 Scrollback storage
 Viewport
 Alternate screen
@@ -75,5 +16,4 @@ Text extraction
 Word and line boundaries
 Regex search over scrollback
 Occupied line length
-DECSC contents
 Prompt row marks

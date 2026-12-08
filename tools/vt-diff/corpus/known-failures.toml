@@ -69,6 +69,9 @@ reason = "clears the screen and homes the cursor on DECCOLM without mode 40: X p
 engine = "alacritty"
 case = "decid_answers_like_da1"
 reason = "answers CSI ? 6 c (VT102)"
+
+[[failure]]
+engine = "alacritty"
 case = "dch_repairs_a_split_wide_char"
 reason = "DCH deletes the spacer and leaves the head of the wide character (a中bcd)"
 
@@ -111,6 +114,9 @@ reason = "has no DECSTR: the cell stays bold"
 engine = "alacritty"
 case = "dsr_6_is_origin_relative"
 reason = "reports the absolute row: CSI 3;3 R"
+
+[[failure]]
+engine = "alacritty"
 case = "decsc_saves_gl"
 reason = "does not save the shift state in DECSC: DECRC restores GL as G0, so q prints as q"
 
@@ -188,6 +194,9 @@ reason = "sends no reply to CSI ? u (kitty keyboard protocol off by default)"
 engine = "alacritty"
 case = "kitty_set_mode_2_adds_and_3_removes"
 reason = "sends no reply to CSI ? u (kitty keyboard protocol off by default)"
+
+[[failure]]
+engine = "alacritty"
 case = "ht_moves_to_the_next_stop"
 reason = "stores the tab as a \\t character in the cell, so the screen text holds tabs where the case expects spaces"
 
@@ -255,6 +264,9 @@ reason = "drops the lone 0x9B byte instead of printing one U+FFFD"
 engine = "alacritty"
 case = "ris_keeps_the_title_stack"
 reason = "RIS clears the title stack: the pop after it restores nothing"
+
+[[failure]]
+engine = "alacritty"
 case = "rep_after_a_control_does_nothing"
 reason = "REP repeats after a control character: the CR does not clear the repeated character, so aaaX results"
 
@@ -302,6 +314,9 @@ reason = "sets the whole 1 MiB title: no limit on OSC length"
 engine = "alacritty"
 case = "title_stack_keeps_the_newest_ten"
 reason = "keeps a stack of 4096: all eleven pushes are restored, t1 last"
+
+[[failure]]
+engine = "alacritty"
 case = "tab_stops_survive_a_resize"
 reason = "stores tabs as \\t characters and resets the tab stops on resize: the second HT stops at column 16, not 24"
 
@@ -332,28 +347,8 @@ reason = "scrolls down by the first parameter instead of consuming the XTHIMOUSE
 
 [[failure]]
 engine = "jetty-vt"
-case = "c0_inside_osc_is_ignored"
-reason = "the title is never reported (set_title has no body), so the case sees no event; body: plan 03 (ops::title::set_title)"
-
-[[failure]]
-engine = "jetty-vt"
 case = "csi_s_with_a_parameter_does_not_save"
 reason = "CSI 1 s saves: the CSI table passes no Sequence to save_cursor_sco, so the parameter check cannot run; needs a routing fix in plan 01's dispatch/csi.rs (owner)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "osc_title_keeps_every_semicolon"
-reason = "the title is never reported (set_title has no body); body: plan 03 (ops::title::set_title)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "reply_order_follows_query_order"
-reason = "CSI 5 n and CSI 6 n send no reply, so only the bell appears; body: plan 03 (ops::reply::device_status)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "reply_policy_turns_a_kind_off"
-reason = "CSI 6 n sends no reply, so the cursor-position reply is missing; body: plan 03 (ops::reply::device_status)"
 
 [[failure]]
 engine = "rio"
@@ -439,6 +434,9 @@ reason = "has no DECSTR: the cell stays bold"
 engine = "rio"
 case = "dsr_6_is_origin_relative"
 reason = "reports the absolute row: CSI 3;3 R"
+
+[[failure]]
+engine = "rio"
 case = "decaln_fills_resets_margins_and_homes"
 reason = "DECALN keeps the scroll margins and the bold rendition: the later LF pushes no row into scrollback and Y prints bold"
 
@@ -486,6 +484,9 @@ reason = "drops a title with invalid UTF-8: no event"
 engine = "rio"
 case = "kitty_push_beyond_eight_drops_the_oldest"
 reason = "keeps an 8-deep ring that overwrites: after ten pushes and a pop of 8 the flags read 0, not 2"
+
+[[failure]]
+engine = "rio"
 case = "ht_moves_to_the_next_stop"
 reason = "stores the tab as a \\t character in the cell, so the screen text holds tabs where the case expects spaces"
 
@@ -543,6 +544,9 @@ reason = "drops the lone 0x9B byte instead of printing one U+FFFD"
 engine = "rio"
 case = "ris_keeps_the_title_stack"
 reason = "RIS clears the title stack and sends a title-reset event"
+
+[[failure]]
+engine = "rio"
 case = "rep_after_a_control_does_nothing"
 reason = "REP repeats after a control character: the CR does not clear the repeated character, so aaaX results"
 
@@ -585,6 +589,9 @@ reason = "drops the title over 255 bytes: no event"
 engine = "rio"
 case = "title_stack_keeps_the_newest_ten"
 reason = "keeps a stack of 4096 (all eleven restored, t1 last) and sends no event when the restored title equals the current one"
+
+[[failure]]
+engine = "rio"
 case = "tab_stops_survive_a_resize"
 reason = "stores tabs as \\t characters and resets the tab stops on resize: the second HT stops at column 16, not 24"
 
@@ -615,38 +622,8 @@ reason = "answers CSI 6 t with a 0x0 cell size report"
 
 [[failure]]
 engine = "jetty-vt"
-case = "cup_overwrite"
-reason = "CUP does not move the cursor, so X prints at the cursor after f; body: plan 02 (ops::cursor::position)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "cuu_stops_at_top_margin"
-reason = "CUU does not move the cursor and DECSTBM sets no margins, so X prints on row 0; body: plan 02 (ops::cursor::up)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "dch_past_right_edge"
-reason = "DCH deletes nothing, so the row keeps all ten characters; body: plan 02 (ops::edit::delete_chars)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "dsr_6_is_origin_relative"
-reason = "DECSTBM sets no margins, DECOM no origin and CUP does not move, so the report is CSI 1;1 R; body: plan 02 (ops::scroll::set_margins)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "ed1_cursor_row1_clears_row0"
-reason = "ED 1 erases nothing and CUP does not move the cursor, so both rows keep their text; body: plan 02 (ops::erase::erase_above)"
-
-[[failure]]
-engine = "jetty-vt"
 case = "kitty_flags_are_kept_per_screen"
 reason = "the alternate screen shares the primary stack, so the second query reads 1 and 4 instead of 0 and 1; body: plan 04 (ops::altscreen::mode_1049)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "sgr21_double_underline"
-reason = "SGR sets no attribute, so the cell has no double underline; body: plan 02 (ops::sgr::sgr)"
 
 [[failure]]
 engine = "jetty-vt"
@@ -657,5 +634,8 @@ reason = "the alternate screen is never entered, so the wheel sends nothing; bod
 engine = "jetty-vt"
 case = "alternate_scroll_follows_decckm"
 reason = "the alternate screen is never entered, so the wheel sends nothing; body: plan 04 (ops::altscreen::mode_1049)"
+
+[[failure]]
+engine = "rio"
 case = "xthimouse_form_is_consumed"
 reason = "scrolls down by the first parameter instead of consuming the XTHIMOUSE form"
