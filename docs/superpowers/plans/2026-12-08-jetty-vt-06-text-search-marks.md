@@ -1034,6 +1034,13 @@ Copied from "Decisions for the owner" above, updated by what Task 7 changed (ita
 9. **Hand-off for 04 or 07 (R13).** `History::{row_start, find}` walk a logical line's rows, so each text call costs
    O(budget + rows of `from`'s line) and a fully chunked megabyte-line copy is O(rows^2 / budget) (~0.8M row steps).
    A per-line row index would fix it; 06 does not edit `grid/history.rs`.
+10. **Documentation typo not parked (review ruling T8).** The stray comma in `docs/engineering/jetty-vt.md` ("cells,.")
+    is a punctuation fix with no meaning to decide, so the controller fixes it in one docs commit on this branch rather
+    than leaving it for the owner. Cost if wrong: one reverted line.
+11. **Search panic fixed at review.** The final review found `Terminal::search` panicking on `(?-u:\B)` over "aéb"
+    (an empty match between the bytes of a multi-byte char). Fixed in `fix(jetty-vt): skip continuation bytes after an
+    empty search match`; `char_len` is gone and `an_empty_match_inside_a_multibyte_char_does_not_panic` pins both
+    directions. A differential fuzz against `regex` 1.13 (about 1.94M searches) found no other mismatch.
 
 Conformance after Task 7: "cases: 465, passing on jetty-vt: 463, rio: 189 (208 not supported), alacritty: 176 (208
 not supported)"; `uncovered.txt` 5 lines to 0; jetty-vt known failures 1 to 2 (SCO, `text_restores_tabs`).
@@ -1063,4 +1070,19 @@ not supported)"; `uncovered.txt` 5 lines to 0; jetty-vt known failures 1 to 2 (S
   marked GAP in "Corpus cases" for the owner.
 - **Process:** every task's tests were seen failing first; Task 7's cases were set from sources and the plan's table,
   and 42 of 43 passed unchanged on first run.
-
+- **D11, review fix** (supersedes the `char_len` minor finding): `skip_char` advances past continuation bytes bounded
+  by the cell and `char_len` is deleted; the finding was raised from deferred to must-fix by the final review.
+- **D12, doc wording at review:** `docs/engineering/jetty-vt.md` no longer says "(Decision 5)" (now "created per search
+  call", with a plan link) and says "Text may split a logical line between rows" instead of "resumes inside a row".
+- **Further deferred minor findings** (left in place, review triage "may stay"): `has_unescaped_uppercase` treats hex
+  digits and group names as uppercase (ruling 7); `skip_property_name` clones an iterator to peek; `Line::between` only
+  forwards to `text_cells`; `Found.end: Option<End>` hides its meaning; `u16::try_from(head(..)).unwrap_or` fallback in
+  the driver; `tests/support/query.rs` has a file-wide `allow(clippy::expect_used)`; tests unwrap Results instead of
+  comparing `Ok(..)`; no test of a block `More` with a wide char cut at a chunk edge (D8); `nothing_beyond` rescans one
+  line on a forward resume at a last-column spacer; `lines.cols() - 1` in `marks.rs` lacks `saturating_sub`; corpus
+  quotes for `search_stops_at_a_hard_break`, `search_skips_empty_matches`, `search_trailing_blanks_are_not_text`,
+  `word_span_keeps_wide_chars`, `word_span_on_blanks` and `text_blank_rows_are_empty_lines` do not state the deciding
+  behavior (GAP-marked above); the Corpus cases list prints doubled escapes (`ab\\ncd`) for the corpus's literal strings.
+- **Owner decision:** D2 changes 01's public `TextProgress::More(Position)` to `More { from, to }` and edits
+  `tools/vt-diff/src/engine/jetty/query.rs`, outside 06's file scope; the owner approves it or asks for ordered
+  endpoints only.
