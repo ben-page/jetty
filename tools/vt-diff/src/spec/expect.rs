@@ -115,14 +115,27 @@ impl ModeName {
     }
 }
 
+impl ModeName {
+    /// The name a case writes: `?N`, `N` or `keypad`.
+    #[must_use]
+    pub fn name(self) -> String {
+        match self {
+            Self::Dec(mode) => format!("?{}", mode.number()),
+            Self::Ansi(mode) => mode.number().to_string(),
+            Self::Keypad => "keypad".to_owned(),
+        }
+    }
+}
+
 /// Every mode name a case may use: `?N` for each v1 DEC mode, `N` for each ANSI mode, and `keypad`.
 #[must_use]
 pub fn mode_names() -> Vec<String> {
     DecMode::ALL
-        .iter()
-        .map(|m| format!("?{}", m.number()))
-        .chain(AnsiMode::ALL.iter().map(|m| m.number().to_string()))
-        .chain(["keypad".to_owned()])
+        .into_iter()
+        .map(ModeName::Dec)
+        .chain(AnsiMode::ALL.into_iter().map(ModeName::Ansi))
+        .chain([ModeName::Keypad])
+        .map(ModeName::name)
         .collect()
 }
 
@@ -410,6 +423,27 @@ fn modify_other_keys(level: u8) -> Result<ModifyOtherKeys, String> {
         1 => Ok(ModifyOtherKeys::Level1),
         2 => Ok(ModifyOtherKeys::Level2),
         other => Err(format!("modify_other_keys {other} is not 0, 1 or 2")),
+    }
+}
+
+/// The `modify_other_keys` number a level is written as.
+#[must_use]
+pub fn modify_other_keys_level(level: ModifyOtherKeys) -> u8 {
+    match level {
+        ModifyOtherKeys::Off => 0,
+        ModifyOtherKeys::Level1 => 1,
+        ModifyOtherKeys::Level2 => 2,
+    }
+}
+
+/// The `cursor_shape` name a shape is written as.
+#[must_use]
+pub fn cursor_shape_name(shape: CursorShape) -> &'static str {
+    match shape {
+        CursorShape::Block => "block",
+        CursorShape::Underline => "underline",
+        CursorShape::Bar => "bar",
+        CursorShape::Unset => "unset",
     }
 }
 

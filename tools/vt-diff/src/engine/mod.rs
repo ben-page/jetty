@@ -2,11 +2,17 @@
 //! every line of scrollback and screen, every cell's text, colors and attributes, plus the cursor.
 
 mod alacritty;
+mod jetty;
+mod output;
 mod rio;
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
+use crate::spec::{PositionExpect, Query, QueryResult, SpecStep, ViewportScroll};
+
 pub use alacritty::Alacritty;
+pub use jetty::JettyVt;
 pub use rio::Rio;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,6 +48,18 @@ pub struct Cell {
     pub fg: Col,
     pub bg: Col,
     pub attrs: u16,
+    /// The underline color; `None` when the engine cannot say.
+    pub ul: Option<Col>,
+}
+
+/// A row's text: cells joined, spacer cells skipped, trailing spaces trimmed.
+pub fn row_text(row: &[Cell]) -> String {
+    let text: String = row
+        .iter()
+        .filter(|c| c.attrs & attr::SPACER == 0)
+        .map(|c| c.text.as_str())
+        .collect();
+    text.trim_end_matches(' ').to_owned()
 }
 
 #[derive(Debug)]
@@ -49,6 +67,8 @@ pub struct Snap {
     pub history: usize,
     pub lines: Vec<Vec<Cell>>,
     pub cursor: (i32, usize),
+    /// The cursor waits to wrap before the next printed character.
+    pub pending_wrap: bool,
 }
 
 impl Snap {
@@ -99,6 +119,7 @@ impl Snap {
         let a = &Snap {
             history: a.history,
             cursor: a.cursor,
+            pending_wrap: a.pending_wrap,
             lines: a
                 .lines
                 .iter()
@@ -108,6 +129,7 @@ impl Snap {
         let r = &Snap {
             history: r.history,
             cursor: r.cursor,
+            pending_wrap: r.pending_wrap,
             lines: r
                 .lines
                 .iter()
@@ -147,8 +169,86 @@ impl Snap {
     }
 }
 
+/// One thing an engine sent the host, in order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Output {
+    /// Bytes for the program (a reply to a query).
+    Reply(Vec<u8>),
+    /// Bytes a host-input step produced.
+    Input(Vec<u8>),
+    /// Any other event, as its canonical text.
+    Event(String),
+}
+
+/// The state beyond the screen that an engine can report.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EngineState {
+    /// Whether each mode is set, keyed by `spec::mode_names()`.
+    pub modes: BTreeMap<String, bool>,
+    /// The kitty keyboard flags in force.
+    pub kitty_flags: u8,
+    /// The `modifyOtherKeys` level.
+    pub modify_other_keys: u8,
+    /// The cursor shape's case name (`unset`, `block`, `underline`, `bar`).
+    pub cursor_shape: &'static str,
+    /// Whether the cursor blinks.
+    pub cursor_blink: bool,
+}
+
+/// What one damage take reported.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DamageSnap {
+    /// The damaged rows.
+    pub rows: Vec<usize>,
+    /// Everything changed.
+    pub full: bool,
+    /// The cursor or a mode changed.
+    pub cursor_or_modes: bool,
+}
+
+/// The viewport as an engine shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViewportSnap {
+    /// Rows scrolled into history.
+    pub offset: usize,
+    /// Each viewport row's text, trailing spaces trimmed.
+    pub rows: Vec<String>,
+}
+
+/// An engine under test. The first three methods every engine has; the rest default to "cannot
+/// express this", which `conformance::EngineKind::supports` checks before a case runs.
 pub trait Engine {
     fn feed(&mut self, bytes: &[u8]);
     fn resize(&mut self, cols: usize, rows: usize);
     fn snap(&self) -> Snap;
+    /// Everything sent since the last call: replies, bell, title, title reset.
+    fn take_output(&mut self) -> Vec<Output>;
+    fn state(&self) -> Option<EngineState> {
+        None
+    }
+    fn take_damage(&mut self) -> Option<DamageSnap> {
+        None
+    }
+    /// The bytes a Key, Paste, Commit, Focus or Mouse step produces.
+    fn host(&mut self, _step: &SpecStep) -> Option<Vec<u8>> {
+        None
+    }
+    fn scroll_viewport(&mut self, _scroll: ViewportScroll) -> Option<()> {
+        None
+    }
+    fn viewport(&self) -> Option<ViewportSnap> {
+        None
+    }
+    /// Names the position at (row, col); row 0 is the live top, negative rows are history.
+    fn mark(&mut self, _name: &str, _at: (i64, usize)) -> Option<()> {
+        None
+    }
+    /// Where a mark is now, or that its text is gone; `None` when the engine cannot say.
+    fn position(&self, _name: &str) -> Option<PositionExpect> {
+        None
+    }
+    /// The answer to a query; `None` when the engine cannot answer.
+    fn query(&mut self, _query: &Query) -> Option<QueryResult> {
+        None
+    }
 }

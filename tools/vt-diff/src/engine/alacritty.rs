@@ -1,9 +1,10 @@
 //! Adapter for `alacritty_terminal`.
 
-use super::{Cell, Col, Engine, Snap, attr};
+use super::output::SharedOutput;
+use super::{Cell, Col, Engine, Output, Snap, attr};
 
 mod a {
-    pub use alacritty_terminal::event::VoidListener;
+    pub use alacritty_terminal::event::{Event, EventListener};
     pub use alacritty_terminal::grid::Dimensions;
     pub use alacritty_terminal::index::{Column, Line};
     pub use alacritty_terminal::term::cell::Flags;
@@ -24,9 +25,25 @@ impl a::Dimensions for ASize {
     }
 }
 
+/// Forwards the events the case format can express: replies, bell and title changes.
+struct Listener(SharedOutput);
+
+impl a::EventListener for Listener {
+    fn send_event(&self, event: a::Event) {
+        match event {
+            a::Event::PtyWrite(text) => self.0.reply(text),
+            a::Event::Bell => self.0.bell(),
+            a::Event::Title(title) => self.0.title(&title),
+            a::Event::ResetTitle => self.0.title_reset(),
+            _ => {}
+        }
+    }
+}
+
 pub struct Alacritty {
-    term: a::Term<a::VoidListener>,
+    term: a::Term<Listener>,
     parser: a::Processor,
+    output: SharedOutput,
 }
 
 impl Alacritty {
@@ -35,9 +52,11 @@ impl Alacritty {
             scrolling_history: scrollback,
             ..a::Config::default()
         };
+        let output = SharedOutput::default();
         Self {
-            term: a::Term::new(config, &ASize(cols, rows), a::VoidListener),
+            term: a::Term::new(config, &ASize(cols, rows), Listener(output.clone())),
             parser: a::Processor::new(),
+            output,
         }
     }
 }
@@ -110,6 +129,7 @@ impl Engine for Alacritty {
                     fg: a_col(cell.fg),
                     bg: a_col(cell.bg),
                     attrs,
+                    ul: None,
                 });
             }
             lines.push(cells);
@@ -119,6 +139,11 @@ impl Engine for Alacritty {
             history,
             lines,
             cursor: (p.line.0, p.column.0),
+            pending_wrap: grid.cursor.input_needs_wrap,
         }
+    }
+
+    fn take_output(&mut self) -> Vec<Output> {
+        self.output.take()
     }
 }

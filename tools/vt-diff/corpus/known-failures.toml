@@ -59,3 +59,28 @@ reason = "stores LNM but LF ignores it: LF keeps the column, so cd starts at col
 engine = "rio"
 case = "sgr21_double_underline"
 reason = "reads SGR 21 as bold off, so the cell has no double underline"
+
+[[failure]]
+engine = "jetty-vt"
+case = "cup_overwrite"
+reason = "CUP does not move the cursor, so X prints at the cursor after f; body: plan 02 (ops::cursor::position)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "cuu_stops_at_top_margin"
+reason = "CUU does not move the cursor and DECSTBM sets no margins, so X prints on row 0; body: plan 02 (ops::cursor::up)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "dch_past_right_edge"
+reason = "DCH deletes nothing, so the row keeps all ten characters; body: plan 02 (ops::edit::delete_chars)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "ed1_cursor_row1_clears_row0"
+reason = "ED 1 erases nothing and CUP does not move the cursor, so both rows keep their text; body: plan 02 (ops::erase::erase_above)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "sgr21_double_underline"
+reason = "SGR sets no attribute, so the cell has no double underline; body: plan 02 (ops::sgr::sgr)"

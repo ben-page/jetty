@@ -5,13 +5,14 @@
 //! - `fuzz [SEED [N]]`     differential test over N random escape-sequence streams (defaults 1, 1000)
 //! - `bench`               parse throughput on the Plan B payloads, both engines
 //! - `mem <alacritty|rio>` RSS after 200,000 lines into 10,000 lines of scrollback at 103x28
-//! - `conformance`        runs the conformance corpus on both engines
+//! - `conformance`        runs the conformance corpus on all three engines
 //! - `uncovered`          v1 inventory rows no case covers, one per line
 //! - `dump CASE`           both engines' snapshots for one built-in case (a name from the corpus, not a file)
 
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
+use vt_diff::conformance::EngineKind;
 use vt_diff::{Command, Which};
 
 fn main() -> Result<()> {
@@ -116,17 +117,21 @@ fn conformance() -> Result<()> {
             }
         }
     }
-    let passing = |name: &str| {
+    let passing = |engine: EngineKind| results.iter().filter(|r| r.passes(engine)).count();
+    let unsupported = |engine: EngineKind| {
         results
             .iter()
-            .filter(|r| r.failures.iter().all(|(e, _)| e.name() != name))
+            .filter(|r| r.unsupported.iter().any(|(e, _)| *e == engine))
             .count()
     };
     println!(
-        "cases: {}, passing on rio: {}, passing on alacritty: {}",
+        "cases: {}, passing on jetty-vt: {}, rio: {} ({} not supported), alacritty: {} ({} not supported)",
         results.len(),
-        passing("rio"),
-        passing("alacritty")
+        passing(EngineKind::JettyVt),
+        passing(EngineKind::Rio),
+        unsupported(EngineKind::Rio),
+        passing(EngineKind::Alacritty),
+        unsupported(EngineKind::Alacritty),
     );
     Ok(())
 }

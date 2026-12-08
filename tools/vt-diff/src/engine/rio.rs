@@ -1,6 +1,7 @@
 //! Adapter for `rio-vt`.
 
-use super::{Cell, Col, Engine, Snap, attr};
+use super::output::SharedOutput;
+use super::{Cell, Col, Engine, Output, Snap, attr};
 
 mod r {
     pub use rio_vt::ansi::CursorShape;
@@ -10,22 +11,39 @@ mod r {
     pub use rio_vt::crosswords::square::Wide;
     pub use rio_vt::crosswords::style::StyleFlags;
     pub use rio_vt::crosswords::{Crosswords, CrosswordsSize};
-    pub use rio_vt::event::{VoidListener, WindowId};
+    pub use rio_vt::event::{EventListener, RioEvent, WindowId};
     pub use rio_vt::performer::handler::Processor;
 }
 
+/// Forwards the events the case format can express: replies, bell and title changes.
+struct Listener(SharedOutput);
+
+impl r::EventListener for Listener {
+    fn send_event(&self, event: r::RioEvent, _id: r::WindowId) {
+        match event {
+            r::RioEvent::PtyWrite(_, text) => self.0.reply(text),
+            r::RioEvent::Bell(_) => self.0.bell(),
+            r::RioEvent::Title(_, title) => self.0.title(&title),
+            r::RioEvent::ResetTitle => self.0.title_reset(),
+            _ => {}
+        }
+    }
+}
+
 pub struct Rio {
-    term: r::Crosswords<r::VoidListener>,
+    term: r::Crosswords<Listener>,
     parser: r::Processor,
+    output: SharedOutput,
 }
 
 impl Rio {
     pub fn new(cols: usize, rows: usize, scrollback: usize) -> Self {
         let size = r::CrosswordsSize::new(cols, rows);
+        let output = SharedOutput::default();
         let mut term = r::Crosswords::new(
             size,
             r::CursorShape::Block,
-            r::VoidListener,
+            Listener(output.clone()),
             r::WindowId::from(0),
             0,
             scrollback,
@@ -35,6 +53,7 @@ impl Rio {
         Self {
             term,
             parser: r::Processor::default(),
+            output,
         }
     }
 }
@@ -115,6 +134,7 @@ impl Engine for Rio {
                     fg: r_col(style.fg),
                     bg: r_col(style.bg),
                     attrs,
+                    ul: None,
                 });
             }
             lines.push(cells);
@@ -124,6 +144,11 @@ impl Engine for Rio {
             history,
             lines,
             cursor: (p.row.0, p.col.0),
+            pending_wrap: grid.cursor.should_wrap,
         }
+    }
+
+    fn take_output(&mut self) -> Vec<Output> {
+        self.output.take()
     }
 }

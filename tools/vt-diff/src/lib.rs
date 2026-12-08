@@ -1,7 +1,7 @@
 //! `vt-diff`: the test bench for Jetty's VT engine. It is a differential harness (the same bytes
 //! into `rio-vt` and `alacritty_terminal`, reporting where the two differ; every difference in the
 //! built-in corpus carries a judged verdict in `verdicts.toml`) and a conformance runner (the spec
-//! corpus in `corpus/`, whose expectations come from primary sources, run on both engines, with a
+//! corpus in `corpus/`, whose expectations come from primary sources, run on the engines, with a
 //! coverage ratchet over the v1 inventory rows).
 //!
 //! This library holds the logic and returns data; `main.rs` is the only place that prints.
@@ -99,7 +99,7 @@ pub enum Command {
     Mem(Which),
     /// Both engines' snapshots of one built-in case.
     Dump(String),
-    /// Runs the conformance corpus on both engines.
+    /// Runs the conformance corpus on every engine.
     Conformance,
     /// Lists the v1 inventory rows no case covers.
     Uncovered,
