@@ -58,6 +58,23 @@ over the screens. Input goes the other way: `encode_key`, `encode_paste`, `encod
 - **Operations name `parser::Sequence`** only as the shape of their parameters; they never drive the parser.
 - **The public API is one curated list** in `lib.rs`; everything else is `pub(crate)` or private.
 
+## Parser
+
+The table follows Paul Williams' DEC parser (`vt100.net/emu/dec_ansi_parser`). It departs from it in these places:
+
+- **BEL ends an OSC**, as well as ST, because shells and programs terminate OSC strings with BEL.
+- **`:` makes sub-parameters** (`38:2::255:0:0`, kitty and curly underlines) instead of sending the sequence to
+  `csi_ignore`.
+- **Bytes `0x80`-`0x9F` are decoded as UTF-8**, not run as C1 controls: the stream is UTF-8, where they are
+  continuation bytes.
+- **ESC inside an OSC or DCS string** goes through `OscEsc` or `DcsEsc`. A following `\` is an ST; any other byte
+  abandons the string and is read again in `Escape`.
+- **A third intermediate** makes the sequence ignored: `Intermediates` keeps two; once a third arrives the final
+  byte dispatches nothing for ESC and CSI, and a DCS goes to `dcs_ignore`.
+- **BEL inside DCS passthrough** is both put and executed, as in xterm: the consumer sees the byte and the bell
+  rings. This is a special case in the `Put` arm (`parser/mod.rs`), not a table entry, because the table packs an
+  action and a next state into one byte, 4 bits each, and its 16 actions already use every value.
+
 ## Contracts and stubs
 
 The signatures in the plan's § Interfaces are a contract many plans code against: a wrong one stops the work. Every

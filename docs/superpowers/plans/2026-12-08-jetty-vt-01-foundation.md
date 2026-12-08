@@ -1451,7 +1451,7 @@ Sources to quote (read each; copy the deciding sentence):
 
 ### Closing
 
-- [ ] Append "Rulings for review" to this plan (design §6.1): every case of Task 9 with its expected value,
+- [x] Append "Rulings for review" to this plan (design §6.1): every case of Task 9 with its expected value,
   principle and deciding quote, and these decisions for the owner:
   1. The layers (`parser` → `dispatch` → `ops` → `state` → `grid`, leaves `config`, `event`, `width`, `flags`) and
      the module map; the roadmap's Ownership column was rewritten to match it before this plan ran.
@@ -1496,6 +1496,97 @@ Sources to quote (read each; copy the deciding sentence):
       calls it, 04 keeps positions unique through it); `CSI e` routed to its own `ops::cursor::row_relative`;
       `flags!` `difference`; `Viewport::offset` takes the grid; history rows leave top row first; `State::new` builds
       per-plan state with `default()`; no test of what a stub returns.
-- [ ] Note deviations from this plan under "Deviations from this plan".
+- [x] Note deviations from this plan under "Deviations from this plan".
 - [ ] Report: commits (shas), test counts by crate, the conformance summary line, `uncovered.txt` line count, and the
   ruling list. The branch lands only when the owner asks.
+
+## Rulings for review
+
+### Task 9: the per-case rulings
+
+Where the sources decided against the plan's proposal, or confirmed it. P is the principle of design §6.1.
+
+| Case | Plan proposal | Ruling | Deciding source | P |
+|---|---|---|---|---|
+| `lf_clears_pending_wrap` | clears (verify) | clears, confirmed | xterm `cursor.c` `CursorDown`: `set_cur_row(screen, next); ResetWrap(screen);`, reached by every `xtermIndex` branch | 1 (plan 2) |
+| `sub_cancels_a_csi_and_shows_the_error_glyph` (was `sub_cancels_a_csi`) | no glyph | `["␦Xab"]`, cursor (0,4) | `charproc.c` CASE_SUB: `(screen->terminal_id > 200) ? 0x2426 : 0x2592`, default `DFT_DECID` "420"; Williams: "SUB will also display the error character" | 1 |
+| `can_cancels_a_csi` | no glyph | confirmed: the CAN glyph appears only for terminal_id 100-199 | `charproc.c` CASE_CAN | 2 |
+| `esc_ends_an_osc_without_dispatch` (was `esc_ends_an_osc`) | no dispatch (verify) | confirmed; Williams' `osc_end` on exit differs, xterm wins | `charproc.c`: only CASE_BELL and CASE_ST dispatch | 1 (plan 2) |
+| `bel_inside_dcs_rings_the_bell` (was `bel_inside_dcs_is_data`) | output `[]` | `[bell]`; the byte is still DCS data | `charproc.c` CASE_BELL: `else { /* bell */ Bell(...) }` for non-OSC strings | 1 |
+| `apc_pm_sos_are_consumed_to_st` | output `[]` | `[bell]` (one BEL inside the APC) | same | 1 (plan 2) |
+| `wide_char_at_the_right_edge_without_autowrap` | `["abc中"]` (alternative `["abcd"]`) | `["abcd"]`, cursor (0,4) | inventory "Without: both drop the char"; Ghostty "we don't print this character at all ... This is how xterm behaves."; xterm itself depends on run chunking | 3 |
+| `combining_at_column_zero_is_dropped` | dropped (verify) | dropped, also after a soft wrap (code simplified) | Ghostty `print`: "malformed data and we don't print anything"; xterm makes a lone base cell | 3 (plan 4) |
+| `combining_after_a_wide_char_attaches_to_its_head` | P 1 | P 4: xterm records the spacer column as last written and is silent on which half owns the mark | Ghostty | 4 |
+| `c0_inside_osc_is_ignored` | P 2 | P 4: xterm appends C0 to its string buffer and says nothing visible; Williams and both engines ignore | Williams, osc string | 4 |
+| `values_past_thirty_two_are_dropped`, `thirty_two_values_are_kept` | verify xterm NPARAM | xterm NPARAM is 30 and folds later digits into the last slot (a defect); Jetty keeps 32 and drops extras whole | `ptyx.h` line 426, `charproc.c` 3903/3915 | 3 |
+| `string_size_cap_drops_a_long_osc` | P 4 | confirmed; xterm also drops over-long strings (`string_skip`) | design §5.6 | 4 |
+| `autowrap_off_overwrites_the_last_column` | pending_wrap false | confirmed (xterm leaves `do_wrap` false on this path) | DECAWM reset text; `dotext` line 7245 | 2 |
+| `unused_esc_fe_forms_are_consumed` | | confirmed; ESC F moves the cursor only with `hpLowerleftBugCompat` (default false) | `esc_table`, `xterm.man` | 1 |
+
+The other 41 cases keep the plan table's values. Cell text for combining cases is stored decomposed; xterm precomposes
+(`normalizedChars`), Jetty does not (design §5.4: marks come through the cell's extras).
+
+### Decisions for the owner
+
+The 20 numbered decisions of Closing are the plan's own rulings. The night's run added these, each with its cost if
+wrong:
+
+1. Tasks 1-5 carry a scaffold `#![allow(dead_code)]` in `lib.rs` that Task 6 deletes: clippy with `-D warnings` fails
+   every commit before `Terminal` uses the items.
+2. Cargo takes one test filter, so the Task 2 and Task 5 commands put the filters after `--`.
+3. The parser keeps its 16 states; the ST's `\` becomes `esc_dispatch("", '\\')`, which the ESC table routes to a
+   no-op. Absorbing it would need a 17th state and a `u16` `Transition`.
+4. `ops::edit::note_control` is written in Task 6, with `State`.
+5. `NamedKey::name` and `from_name` have full bodies in Task 6 (plan 05 does not write them); `from_name` is the exact
+   inverse of `name`: `f05` and `f+5` are unknown.
+6. `attr::{BLINK, RAPID_BLINK, DOTTED_UNDERLINE, DASHED_UNDERLINE}` land in Task 7, not Task 8.
+7. The marker `Body: plan 0N.` appears only in stub doc comments inside files plan 0N owns.
+8. The over-long-OSC rule (only OSC 0, 1 and 2 dispatch when truncated) is one private helper in `dispatch/osc.rs`,
+   with a test; plan 03 adds the over-cap OSC 7 case.
+9. Task 7's module split stages `tools/vt-diff/src` and checks the test count against the measured baseline.
+10. Task 8 ports the landed conformance tests to `Outcome`.
+11. The root manifest gives `jetty-vt` and `unicode-width` explicit versions (`deny.toml` forbids wildcards).
+12. If `cargo deny check` fails only because it cannot fetch the advisory DB, `--disable-fetch` against the cached DB
+    stands in for the night.
+13. The run's worktrees branch from `plan/vt-plans`; no task runs `scripts/land.sh`.
+14. `KeyEvent` has no physical key (decision 15 stands).
+15. `Modes` is one per terminal; only cursor, saved cursor, margins, tab stops, charsets and the kitty stack are per
+    screen (the inventory's Alternate screen row).
+16. Soft wrap is stored on the row only (decision 9 stands).
+17. `width()` returns `None` only where the pinned table does; unassigned code points print at the table's width.
+18. Task 9 read its sources over the network; a row whose source was unreadable would be listed NOT VERIFIED (none
+    was).
+19. `frame_mark` accepts `133;` and `633;` marks only when the kind byte is followed by nothing or by `;`: `Axyz` is
+    no mark. Dispatch belongs to this plan, and later plans never edit the tables.
+20. `Row::put` and `Row::write_ascii` clear zero-width marks themselves, so the has-extras and tab-start invariants
+    hold in `grid`, and `Row::cells_mut` is test-only.
+
+Known and open: in `Escape` and the CSI and DCS header states, bytes `0x80`-`0xFF` are ignored and the state is
+kept, so `ESC` followed by a UTF-8 character swallows the next ASCII byte (`\e\xc3\xa9abc` prints `bc`). No
+inventory row covers it; it needs an issue.
+
+## Deviations from this plan
+
+- **Task 9's four behaviors** differ from the plan text, each on a quoted source (the table above):
+  1. BEL inside DCS passthrough rings the bell and is also `put` as data; BEL inside APC, PM, SOS and an ignored DCS
+     rings (plan: data).
+  2. SUB cancels the sequence and prints U+2426 (plan: nothing).
+  3. A wide character in the last column with autowrap off is dropped (plan proposed `abc中`).
+  4. A zero-width mark at column 0 is dropped, also after a soft wrap.
+- **Three cases were renamed** to match: `bel_inside_dcs_is_data` to `bel_inside_dcs_rings_the_bell`,
+  `esc_ends_an_osc` to `esc_ends_an_osc_without_dispatch`, `sub_cancels_a_csi` to
+  `sub_cancels_a_csi_and_shows_the_error_glyph`.
+- **Test expectation and counts.** `apc_pm_sos_are_consumed_to_st` in Task 4 expects the `esc_dispatch` of each ST
+  (decision 3 above); with the over-long-OSC test and `named_key_names_round_trip`, Task 4's count is 19 and Task 6's
+  is Tasks 1-5 plus 15; Task 7's baseline is 34 (lib 28, conformance 5, corpus 1).
+- **Rulings 1-13 above** change the plan text where it says otherwise (scaffold allow, test filters, `note_control` in
+  Task 6, key names in Task 6, attribute constants in Task 7, stage paths, manifest versions, the `deny` fallback, the
+  branch and landing convention).
+- **Extra modules** beyond the plan's file lists: `spec/query.rs`, `spec/value.rs`, `spec/expect/{mod,parse}.rs`,
+  `conformance/{observe,support}.rs`, `engine/output.rs` and `engine/jetty/{events,query,snap}.rs`; they keep each
+  file under the ~400-line rule.
+- **`Engine::position`** returns `Option<PositionExpect>` (`Gone` when a mark scrolled out), not a bare position.
+- **`grid/mod.rs` re-exports** its public types (`Cell`, `CellKind`, `Row`, `StyleId`, ...) at the module root, so
+  `lib.rs` re-exports from `grid` alone.
+- **`JettyVt`** has `new(cols, rows, scrollback)`, `with_config(Config)` and `for_case(&SpecCase)`, which builds its
+  `Config` from the case and calls `with_config`.
