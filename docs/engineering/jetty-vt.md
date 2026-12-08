@@ -149,3 +149,26 @@ Rulings: [plan 03](../superpowers/plans/2026-12-08-jetty-vt-03-modes-replies-eve
 - **One blink state.** DECSCUSR and `?12` both read and write `DecMode::CursorBlink`.
 - **Resets.** RIS rebuilds `State` from the configuration at the current size and keeps the titles and xterm's
   resource-backed modes. DECSTR acts on the active screen only; modes are terminal-wide.
+
+## Grid operations (plan 02)
+
+- `ops::cursor` motion, `go_to`, DECSC/DECRC; `ops::scroll` margins, IND, NEL, RI, SU, SD; `ops::erase` ED, EL, ECH;
+  `ops::edit` ICH, DCH, IL, DL, REP, DECALN, insert mode; `ops::tabs` HT, CHT, CBT, HTS, TBC; `ops::charset` SO, SI,
+  designate; `ops::sgr` the pen and style collection. `state::tabs` holds the stops, `state::charset` G0-G3, GL and
+  DEC Special Graphics.
+- An operation changes the screen only through `Grid` and `Row` primitives, so no operation indexes cells itself.
+  Blanks are `Screen::blank()`: the pen's background only, never its attributes.
+- Every span an erase, insert or delete cuts repairs the wide pair at each end (`Grid::clear_wide_pair`); half a
+  wide character is never left behind. Erasing a row's last column clears its soft wrap; shell marks never change.
+- Which operations clear the pending wrap is the table in
+  [plan 02 § Pending-wrap rule](../superpowers/plans/2026-12-08-jetty-vt-02-grid.md#pending-wrap-rule-xterm-resetwrap-call-sites-fe8ad11).
+  `ops::cursor::go_to` is the one place that places the cursor: with origin mode on, rows are relative to the top
+  margin and clamped to the margins; otherwise they clamp to the screen.
+- `Styles` interns each distinct `Style` once. A collection is due when the table passes twice its size at the last
+  collection (never below a floor); `ops::sgr::collect_styles` marks the styles of every cell, history row, pen,
+  erase style and saved cursor of both screens, and frees the rest for reuse. Any new holder of a `StyleId` outside
+  those must join the roots, and an embedder must not keep an id across feeds (D4).
+- `TabStops` mirrors xterm's fixed array: column 0 never holds a stop, shrinking forgets nothing, TBC 3 also covers
+  columns a later grow adds, and untracked columns get a stop every eighth column (D3).
+- `note_control` runs before every control, ESC, CSI other than REP, OSC and DCS and forgets `last_printed`, so REP
+  repeats the last graphic character only if nothing but printing came between.
