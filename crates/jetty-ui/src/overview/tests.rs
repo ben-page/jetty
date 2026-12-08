@@ -10,7 +10,7 @@ use jetty_protocol::{
 use super::*;
 use crate::app::WindowTarget;
 
-fn term(id: u64, title: &str, status: StatusView) -> OverviewTerminal {
+pub(super) fn term(id: u64, title: &str, status: StatusView) -> OverviewTerminal {
     let mut t = OverviewTerminal::default();
     t.view.id = TerminalId::from(id);
     t.view.status = status;
@@ -28,7 +28,7 @@ fn in_repo(mut t: OverviewTerminal, worktree: Option<&str>, branch: &str) -> Ove
     t
 }
 
-fn tab(id: u64, title: &str, terminals: Vec<OverviewTerminal>) -> OverviewTab {
+pub(super) fn tab(id: u64, title: &str, terminals: Vec<OverviewTerminal>) -> OverviewTab {
     let mut t = OverviewTab::default();
     t.id = TabId::from(id);
     t.title = title.to_owned();
@@ -36,7 +36,7 @@ fn tab(id: u64, title: &str, terminals: Vec<OverviewTerminal>) -> OverviewTab {
     t
 }
 
-fn ws(
+pub(super) fn ws(
     id: u64,
     name: &str,
     window: Option<u64>,
@@ -52,7 +52,7 @@ fn ws(
     w
 }
 
-fn view(workspaces: Vec<OverviewWorkspace>) -> OverviewView {
+pub(super) fn view(workspaces: Vec<OverviewWorkspace>) -> OverviewView {
     let mut v = OverviewView::default();
     v.workspaces = workspaces;
     v.desktop = services(true, true, true);
@@ -67,7 +67,7 @@ fn services(checked: bool, tray_host: bool, notification_service: bool) -> Deskt
     d
 }
 
-fn session(id: u64, title: &str, cwd: Option<&str>, cmd: Option<&str>) -> SessionView {
+pub(super) fn session(id: u64, title: &str, cwd: Option<&str>, cmd: Option<&str>) -> SessionView {
     let mut s = SessionView::default();
     s.id = SessionId::from(id);
     s.title = title.to_owned();

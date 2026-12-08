@@ -1,7 +1,8 @@
 //! The connection's lifecycle (background connect, restart) and the
 //! server's messages: workspace views, screen updates, copied text, Recently
 //! closed, busy flags, notices, windows to open, tabs other windows dropped
-//! and activity; plus `Pace` and `FrameDone`.
+//! and activity; the Overview's views, requests and preview updates; plus
+//! `Pace` and `FrameDone`.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -102,6 +103,10 @@ impl ClientApp {
         self.last_report_cell = None;
         self.reset_windows();
         self.workspaces.reset();
+        // The new connection never subscribed.
+        if self.overview.take().is_some() {
+            self.removed.push(crate::overview::preview::preview_key());
+        }
     }
 
     /// Takes the messages that arrived and applies them (from `logic`, so
@@ -121,6 +126,10 @@ impl ClientApp {
         match msg {
             ServerMsg::Workspace(ws) => self.set_workspace(ws),
             ServerMsg::TermUpdate(u) => {
+                if self.overview_takes(&u) {
+                    self.seqs.push(u.seq);
+                    return;
+                }
                 let view = self.terms.entry(u.term).or_default();
                 if self
                     .selection
@@ -132,6 +141,9 @@ impl ClientApp {
                 }
                 view.apply(&u);
                 self.seqs.push(u.seq);
+                if let Some(ov) = &mut self.overview {
+                    ov.screen_changed(u.term);
+                }
             }
             ServerMsg::SelectedText { text } => {
                 match route_selected_text(&mut self.copy_targets, text) {
@@ -142,7 +154,12 @@ impl ClientApp {
                     None => {}
                 }
             }
-            ServerMsg::ClosedSessions(list) => self.closed = list,
+            ServerMsg::ClosedSessions(list) => {
+                self.closed = list;
+                if let Some(ov) = &mut self.overview {
+                    ov.invalidate();
+                }
+            }
             ServerMsg::ForegroundBusy { term, busy } => {
                 self.busy.insert(term, busy);
             }
@@ -157,6 +174,8 @@ impl ClientApp {
                 self.activity_message(term, &msg);
             }
             ServerMsg::ConsentRequest(v) => self.consent_request(v),
+            ServerMsg::Overview(view) => self.overview_view(view),
+            ServerMsg::OverviewRequest(request) => self.open_overview(request),
             _ => {}
         }
     }
@@ -233,6 +252,7 @@ impl ClientApp {
         if prev_id != self.ws.as_ref().map(|w| w.id) {
             self.refresh_switcher();
         }
+        self.overview_workspace_changed();
     }
 
     /// Recomputes the tab decorations from the workspace view and the colour
@@ -247,6 +267,11 @@ impl ClientApp {
     /// tab's and the shown scratch terminal, while the window has focus.
     pub(super) fn send_seen(&mut self, ctx: &egui::Context) {
         let focused = ctx.input(|i| i.focused);
+        if self.overview.is_some() {
+            // The overlay covers the panes: only its preview is in view.
+            self.overview_seen(focused);
+            return;
+        }
         let Some(ws) = &self.ws else { return };
         self.statuses.visible.clear();
         if let Some(tab) = usize::try_from(ws.active_tab)

@@ -1,0 +1,653 @@
+//! The overlay's tests: focus, keys, preview subscription, opening and
+//! closing, dialogs and the outcomes Task 15 carries out. Logic level only:
+//! drawing is checked by hand.
+
+use egui::{Event, Key, Modifiers};
+use jetty_config::{Action, Chord, default_bindings, parse_chord};
+use jetty_protocol::{
+    AttachTo, ClientMsg, CursorView, Modes, OverviewRequest, OverviewView, RowBuilder, StatusView,
+    Style, TermUpdate, TerminalId, WorkspaceId,
+};
+use jetty_render::grid::GridView;
+
+use super::dialogs::OverviewDialog;
+use super::overlay::{Effect, Focus, OverviewState};
+use super::preview::PreviewGrid;
+use super::tests::{tab, term, view, ws};
+use super::{Row, StateFilter, quit_all_text, visible_rows};
+use crate::app::WindowTarget;
+use crate::input::key_to_bytes;
+
+const CTRL_SHIFT: Modifiers = Modifiers {
+    alt: false,
+    ctrl: true,
+    shift: true,
+    mac_cmd: false,
+    command: true,
+};
+
+fn t(n: u64) -> TerminalId {
+    TerminalId::from(n)
+}
+
+fn key(key: Key, modifiers: Modifiers) -> Event {
+    Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    }
+}
+
+/// This window shows workspace 1 (terminals 1 and 2, in two tabs, 2 busy);
+/// window 2 shows workspace 2 (terminal 3 needs you); workspace 3 is
+/// detached (terminal 4 done).
+fn sample() -> OverviewView {
+    let mut busy = term(2, "cargo watch", StatusView::Working);
+    busy.busy = true;
+    view(vec![
+        ws(
+            1,
+            "jetty",
+            Some(1),
+            None,
+            vec![
+                tab(10, "zsh", vec![term(1, "zsh", StatusView::Idle)]),
+                tab(11, "build", vec![busy]),
+            ],
+        ),
+        ws(
+            2,
+            "docs",
+            Some(2),
+            None,
+            vec![tab(
+                20,
+                "claude",
+                vec![term(3, "claude", StatusView::NeedsYou)],
+            )],
+        ),
+        ws(
+            3,
+            "ops",
+            None,
+            Some(100),
+            vec![tab(30, "logs", vec![term(4, "logs", StatusView::Done)])],
+        ),
+    ])
+}
+
+#[allow(clippy::unnecessary_wraps)] // reads as the argument it stands for
+fn mine() -> Option<WorkspaceId> {
+    Some(WorkspaceId::from(1))
+}
+
+/// The overlay opened in window 1 with terminal 1 focused, the view in,
+/// and its opening messages taken.
+fn open() -> OverviewState {
+    let mut s = OverviewState::new(OverviewRequest::Show, Some(t(1)));
+    s.set_view(sample());
+    s.refresh(&[], mine());
+    s.take_effects();
+    s
+}
+
+fn sent(s: &mut OverviewState) -> Vec<ClientMsg> {
+    s.take_effects()
+        .into_iter()
+        .filter_map(|e| match e {
+            Effect::Send(m) => Some(m),
+            _ => None,
+        })
+        .collect()
+}
+
+fn row_of(s: &OverviewState, id: u64) -> usize {
+    s.rows()
+        .iter()
+        .position(|r| matches!(r, Row::Terminal { id: x, .. } if *x == t(id)))
+        .expect("the terminal's row")
+}
+
+fn press(s: &mut OverviewState, ev: &Event) {
+    s.key(ev, &default_bindings(), Modes::default(), true);
+}
+
+/// The overlay with terminal 3 (another window's) selected and the
+/// keyboard in the preview.
+fn previewing_3() -> OverviewState {
+    let mut s = open();
+    s.select(row_of(&s, 3));
+    s.focus = Focus::Preview;
+    s.take_effects();
+    s
+}
+
+fn input(term: u64, bytes: &[u8]) -> Effect {
+    Effect::Send(ClientMsg::Input {
+        term: t(term),
+        bytes: bytes.to_vec(),
+    })
+}
+
+#[test]
+fn focus_cycles_list_filter_preview() {
+    assert_eq!(Focus::List.next(), Focus::Filter);
+    assert_eq!(Focus::Filter.next(), Focus::Preview);
+    assert_eq!(Focus::Preview.next(), Focus::List);
+    assert_eq!(Focus::List.prev(), Focus::Preview);
+    assert_eq!(Focus::Preview.prev(), Focus::Filter);
+    assert_eq!(Focus::Filter.prev(), Focus::List);
+
+    let mut s = open();
+    assert_eq!(s.focus, Focus::List);
+    let ctrl_tab = key(Key::Tab, Modifiers::CTRL);
+    press(&mut s, &ctrl_tab);
+    assert_eq!(s.focus, Focus::Filter);
+    press(&mut s, &ctrl_tab);
+    assert_eq!(s.focus, Focus::Preview);
+    // In the preview Ctrl+Tab still cycles: it never reaches the terminal.
+    press(&mut s, &ctrl_tab);
+    assert_eq!(s.focus, Focus::List);
+    press(&mut s, &key(Key::Tab, CTRL_SHIFT));
+    assert_eq!(s.focus, Focus::Preview);
+    assert_eq!(s.take_effects(), vec![]);
+}
+
+#[test]
+fn escape_closes_only_from_list_or_filter() {
+    let esc = key(Key::Escape, Modifiers::NONE);
+    let mut s = open();
+    press(&mut s, &esc);
+    assert_eq!(s.take_effects(), vec![Effect::Close]);
+
+    s.focus = Focus::Filter;
+    press(&mut s, &esc);
+    assert_eq!(s.take_effects(), vec![Effect::Close]);
+
+    let mut s = previewing_3();
+    press(&mut s, &esc);
+    assert_eq!(s.take_effects(), vec![input(3, b"\x1b")]);
+}
+
+#[test]
+fn preview_keys_go_to_the_terminal_except_overlay_chords() {
+    let mut s = previewing_3();
+    press(&mut s, &Event::Text("a".into()));
+    press(&mut s, &key(Key::C, Modifiers::CTRL));
+    // Another action's chord (Scroll Page Up) is the terminal's here.
+    press(&mut s, &key(Key::PageUp, Modifiers::SHIFT));
+    let page_up = key_to_bytes(Key::PageUp, Modifiers::SHIFT, &Modes::default()).expect("bytes");
+    assert_eq!(page_up, b"\x1b[5;2~");
+    assert_eq!(
+        s.take_effects(),
+        vec![input(3, b"a"), input(3, b"\x03"), input(3, &page_up)]
+    );
+
+    // The Overview's binding toggles it through the one owner (R15).
+    press(&mut s, &key(Key::O, CTRL_SHIFT));
+    assert_eq!(
+        s.take_effects(),
+        vec![Effect::RunAction(Action::OpenOverview)]
+    );
+
+    // Paste asks for the clipboard; the text goes to the previewed terminal.
+    press(&mut s, &key(Key::V, CTRL_SHIFT));
+    assert_eq!(s.take_effects(), vec![Effect::RequestPaste]);
+    press(&mut s, &Event::Paste("hi".into()));
+    assert_eq!(
+        s.take_effects(),
+        vec![Effect::Send(ClientMsg::Paste {
+            term: t(3),
+            text: "hi".into(),
+        })]
+    );
+    // A paste nobody asked for is dropped.
+    press(&mut s, &Event::Paste("stray".into()));
+    assert_eq!(s.take_effects(), vec![]);
+
+    // Rebound to Shift+Page Up: that chord now toggles instead of being
+    // typed, and Ctrl+Shift+O is the terminal's (it encodes to nothing).
+    let mut rebound: Vec<(Chord, Action)> = default_bindings()
+        .into_iter()
+        .filter(|(_, a)| *a != Action::OpenOverview)
+        .collect();
+    rebound.push((
+        parse_chord("shift+pageup").expect("chord"),
+        Action::OpenOverview,
+    ));
+    let modes = Modes::default();
+    s.key(&key(Key::O, CTRL_SHIFT), &rebound, modes, true);
+    s.key(&key(Key::PageUp, Modifiers::SHIFT), &rebound, modes, true);
+    assert_eq!(
+        s.take_effects(),
+        vec![Effect::RunAction(Action::OpenOverview)]
+    );
+}
+
+#[test]
+fn preview_keys_use_the_terminal_modes() {
+    let mut s = previewing_3();
+    let mut app_cursor = Modes::default();
+    app_cursor.app_cursor = true;
+    s.key(
+        &key(Key::ArrowUp, Modifiers::NONE),
+        &default_bindings(),
+        app_cursor,
+        true,
+    );
+    let up = key_to_bytes(Key::ArrowUp, Modifiers::NONE, &app_cursor).expect("bytes");
+    assert_eq!(up, b"\x1bOA");
+    assert_eq!(s.take_effects(), vec![input(3, &up)]);
+}
+
+#[test]
+fn selection_change_sends_preview_once_and_not_for_own_terminals() {
+    let mut s = OverviewState::new(OverviewRequest::Show, Some(t(1)));
+    s.set_view(sample());
+    s.refresh(&[], mine());
+    // Opened on this window's focused terminal: its screen is here already.
+    assert_eq!(s.preview, Some(t(1)));
+    assert_eq!(
+        sent(&mut s),
+        vec![ClientMsg::SubscribeOverview { on: true }]
+    );
+
+    s.select(row_of(&s, 3));
+    assert_eq!(s.preview, Some(t(3)));
+    assert_eq!(sent(&mut s), vec![ClientMsg::Preview { term: Some(t(3)) }]);
+    s.select(row_of(&s, 3));
+    // A new view with the same selection: nothing again.
+    s.set_view(sample());
+    s.refresh(&[], mine());
+    assert_eq!(sent(&mut s), vec![]);
+
+    // Back to one of this window's terminals: the stream stops.
+    s.select(row_of(&s, 2));
+    assert_eq!(s.preview, Some(t(2)));
+    assert_eq!(sent(&mut s), vec![ClientMsg::Preview { term: None }]);
+    s.select(row_of(&s, 1));
+    assert_eq!(sent(&mut s), vec![]);
+
+    // Down from terminal 2 lands on the docs section, then terminal 3.
+    s.select(row_of(&s, 2));
+    press(&mut s, &key(Key::ArrowDown, Modifiers::NONE));
+    assert_eq!(s.preview, None);
+    press(&mut s, &key(Key::ArrowDown, Modifiers::NONE));
+    assert_eq!(s.preview, Some(t(3)));
+    assert_eq!(sent(&mut s), vec![ClientMsg::Preview { term: Some(t(3)) }]);
+}
+
+#[test]
+fn selection_follows_its_row_when_the_view_changes() {
+    let mut s = open();
+    s.select(row_of(&s, 4));
+    s.take_effects();
+    let mut v = sample();
+    // A new workspace shown first moves every row down.
+    v.workspaces.insert(
+        0,
+        ws(
+            9,
+            "new",
+            Some(9),
+            None,
+            vec![tab(90, "x", vec![term(9, "x", StatusView::Idle)])],
+        ),
+    );
+    s.set_view(v);
+    s.refresh(&[], mine());
+    assert_eq!(s.selected, Some(row_of(&s, 4)));
+    assert_eq!(s.preview, Some(t(4)));
+    assert_eq!(sent(&mut s), vec![]);
+}
+
+#[test]
+fn opening_and_closing_subscribe_and_unsubscribe() {
+    let mut s = OverviewState::new(OverviewRequest::Show, None);
+    assert_eq!(
+        s.take_effects(),
+        vec![Effect::Send(ClientMsg::SubscribeOverview { on: true })]
+    );
+    assert_eq!(
+        OverviewState::closing(),
+        [
+            ClientMsg::SubscribeOverview { on: false },
+            ClientMsg::Preview { term: None },
+        ]
+    );
+}
+
+#[test]
+fn overlay_never_sends_resize() {
+    let mut all = Vec::new();
+    let mut s = OverviewState::new(OverviewRequest::Show, Some(t(1)));
+    s.set_view(sample());
+    s.refresh(&[], mine());
+    all.extend(sent(&mut s));
+    for i in 0..s.rows().len() {
+        s.select(i);
+        all.extend(sent(&mut s));
+    }
+    for k in [
+        Key::ArrowUp,
+        Key::ArrowDown,
+        Key::PageUp,
+        Key::PageDown,
+        Key::Home,
+        Key::End,
+    ] {
+        press(&mut s, &key(k, Modifiers::NONE));
+        all.extend(sent(&mut s));
+    }
+    s.select(row_of(&s, 3));
+    s.focus = Focus::Preview;
+    for k in [Key::PageUp, Key::PageDown, Key::ArrowUp, Key::Enter] {
+        press(&mut s, &key(k, Modifiers::NONE));
+        press(&mut s, &key(k, Modifiers::SHIFT));
+    }
+    all.extend(sent(&mut s));
+    all.extend(OverviewState::closing());
+    assert!(all.contains(&ClientMsg::Preview { term: Some(t(3)) }));
+    let bad: Vec<&ClientMsg> = all
+        .iter()
+        .filter(|m| {
+            matches!(
+                m,
+                ClientMsg::Resize { .. }
+                    | ClientMsg::Scroll { .. }
+                    | ClientMsg::ScrollToBottom { .. }
+                    | ClientMsg::Mouse { .. }
+            )
+        })
+        .collect();
+    assert!(bad.is_empty(), "{bad:?}");
+}
+
+#[test]
+fn visible_rows_keeps_the_cursor_row() {
+    // The grid fits: every row.
+    assert_eq!(visible_rows(10, 24, 3), 0..10);
+    assert_eq!(visible_rows(24, 24, 23), 0..24);
+    // Cursor near the bottom: bottom-anchored.
+    assert_eq!(visible_rows(50, 20, 49), 30..50);
+    assert_eq!(visible_rows(50, 20, 35), 30..50);
+    assert_eq!(visible_rows(50, 20, 30), 30..50);
+    // Cursor higher up: the view ends at the cursor row.
+    assert_eq!(visible_rows(50, 20, 29), 10..30);
+    assert_eq!(visible_rows(50, 20, 5), 0..20);
+    assert_eq!(visible_rows(50, 20, 0), 0..20);
+    // A cursor past the grid counts as its last row; nothing fits: nothing.
+    assert_eq!(visible_rows(50, 20, 900), 30..50);
+    assert_eq!(visible_rows(50, 0, 10), 0..0);
+    assert_eq!(visible_rows(0, 20, 0), 0..0);
+}
+
+/// A grid of `rows` rows, row `r` reading `r` in its first cell.
+fn numbered(cols: u16, rows: u16, cursor_row: u16) -> GridView {
+    let mut g = GridView::new(cols, rows);
+    for r in 0..rows {
+        let i = usize::from(r) * usize::from(cols);
+        g.cells[i].text = r.to_string();
+    }
+    g.cursor.row = cursor_row;
+    g.cursor.col = 1;
+    g.cursor.visible = true;
+    g.dirty_rows.clear();
+    g
+}
+
+fn first_cells(g: &GridView) -> Vec<String> {
+    (0..g.rows).map(|r| g.row(r)[0].text.clone()).collect()
+}
+
+#[test]
+fn preview_grid_copies_the_rows_that_fit() {
+    let src = numbered(80, 10, 9);
+    let mut p = PreviewGrid::default();
+    p.sync(t(3), &src, (40, 4));
+    assert_eq!((p.grid.cols, p.grid.rows), (40, 4));
+    assert_eq!(first_cells(&p.grid), ["6", "7", "8", "9"]);
+    assert_eq!((p.grid.cursor.row, p.grid.cursor.col), (3, 1));
+    assert!(p.grid.cursor.visible);
+
+    // Nothing changed: nothing copied, nothing dirty.
+    p.grid.dirty_rows.clear();
+    p.sync(t(3), &src, (40, 4));
+    assert_eq!(p.grid.dirty_rows, Vec::<u16>::new());
+
+    // An update marks it stale: only the changed row is dirty.
+    let mut src = src;
+    src.cells[usize::from(8u16) * 80].text = "x".into();
+    p.mark_stale();
+    p.sync(t(3), &src, (40, 4));
+    assert_eq!(p.grid.dirty_rows, [2]);
+    assert_eq!(first_cells(&p.grid), ["6", "7", "x", "9"]);
+
+    // A cursor past the shown columns is hidden; a grid that fits is whole.
+    let mut narrow = numbered(80, 3, 0);
+    narrow.cursor.col = 60;
+    p.sync(t(4), &narrow, (40, 4));
+    assert_eq!((p.grid.cols, p.grid.rows), (40, 3));
+    assert!(!p.grid.cursor.visible);
+}
+
+#[test]
+fn confirm_quit_all_request_opens_the_list_dialog() {
+    let mut s = OverviewState::new(OverviewRequest::ConfirmQuitAll, None);
+    // The list needs the view, which follows the subscription.
+    assert_eq!(s.dialog, None);
+    s.set_view(sample());
+    assert_eq!(
+        s.dialog,
+        Some(OverviewDialog::QuitAll {
+            text: quit_all_text(&sample())
+        })
+    );
+    // Only once.
+    s.dialog = None;
+    s.set_view(sample());
+    assert_eq!(s.dialog, None);
+
+    // Asked again while open: at once.
+    let mut s = open();
+    s.request(OverviewRequest::ConfirmQuitAll);
+    assert!(matches!(s.dialog, Some(OverviewDialog::QuitAll { .. })));
+    let mut s = open();
+    s.request(OverviewRequest::Show);
+    assert_eq!(s.dialog, None);
+}
+
+#[test]
+fn list_keys_open_end_and_rename() {
+    let mut s = open();
+    // Enter on this window's terminal: reveal it and close.
+    press(&mut s, &key(Key::Enter, Modifiers::NONE));
+    assert_eq!(
+        s.take_effects(),
+        vec![
+            Effect::Send(ClientMsg::Reveal {
+                term: t(1),
+                activation_token: None,
+            }),
+            Effect::Close,
+        ]
+    );
+    // Delete on a busy terminal asks first.
+    s.select(row_of(&s, 2));
+    s.take_effects();
+    press(&mut s, &key(Key::Delete, Modifiers::NONE));
+    assert_eq!(s.take_effects(), vec![]);
+    assert_eq!(
+        s.dialog,
+        Some(OverviewDialog::ConfirmEnd {
+            text: "\"cargo watch\" is still running. End it?".into(),
+            then: ClientMsg::CloseTerminal { term: t(2) },
+        })
+    );
+    // Delete on an idle one ends it at once.
+    s.dialog = None;
+    s.select(row_of(&s, 1));
+    press(&mut s, &key(Key::Delete, Modifiers::NONE));
+    assert_eq!(
+        s.take_effects(),
+        vec![Effect::Send(ClientMsg::CloseTerminal { term: t(1) })]
+    );
+}
+
+#[test]
+fn row_menu_opens_from_the_keyboard_and_runs_its_entry() {
+    let mut s = open();
+    s.select(row_of(&s, 3));
+    s.take_effects();
+    press(&mut s, &key(Key::Enter, Modifiers::CTRL));
+    let menu = s.menu_actions().expect("the row menu is open").to_vec();
+    assert_eq!(menu[0], super::RowAction::Open);
+    // Escape closes the menu, not the overlay.
+    press(&mut s, &key(Key::Escape, Modifiers::NONE));
+    assert!(s.menu_actions().is_none());
+    assert_eq!(s.take_effects(), vec![]);
+
+    // The Menu key opens it too; Down then Enter runs the second entry.
+    press(&mut s, &key(Key::Menu, Modifiers::NONE));
+    let second = s.menu_actions().expect("open")[1];
+    assert_eq!(second, super::RowAction::Rename);
+    press(&mut s, &key(Key::ArrowDown, Modifiers::NONE));
+    press(&mut s, &key(Key::Enter, Modifiers::NONE));
+    assert!(s.menu_actions().is_none());
+    assert_eq!(
+        s.dialog,
+        Some(OverviewDialog::Rename {
+            tab: jetty_protocol::TabId::from(20),
+            title: "claude".into(),
+        })
+    );
+}
+
+#[test]
+fn filter_keys_change_the_filter() {
+    let mut s = open();
+    s.focus = Focus::Filter;
+    press(&mut s, &key(Key::ArrowRight, Modifiers::NONE));
+    assert_eq!(s.filter, StateFilter::Only(StatusView::NeedsYou));
+    s.refresh(&[], mine());
+    let terminals: Vec<TerminalId> = s
+        .rows()
+        .iter()
+        .filter_map(|r| match r {
+            Row::Terminal { id, .. } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(terminals, [t(3)]);
+    press(&mut s, &key(Key::ArrowLeft, Modifiers::NONE));
+    assert_eq!(s.filter, StateFilter::All);
+    press(&mut s, &key(Key::ArrowLeft, Modifiers::NONE));
+    assert_eq!(s.filter, StateFilter::Only(StatusView::NewOutput));
+}
+
+#[test]
+fn rows_are_rebuilt_only_when_their_inputs_change() {
+    let mut s = open();
+    let built = s.rebuilds();
+    s.refresh(&[], mine());
+    s.refresh(&[], mine());
+    assert_eq!(s.rebuilds(), built);
+    s.set_filter(StateFilter::Only(StatusView::Done));
+    s.refresh(&[], mine());
+    assert_eq!(s.rebuilds(), built + 1);
+    s.toggle_workspace(WorkspaceId::from(3));
+    s.refresh(&[], mine());
+    assert_eq!(s.rebuilds(), built + 2);
+    s.set_view(sample());
+    s.refresh(&[], mine());
+    assert_eq!(s.rebuilds(), built + 3);
+    s.invalidate();
+    s.refresh(&[], mine());
+    assert_eq!(s.rebuilds(), built + 4);
+}
+
+fn update(term: u64, seq: u64) -> TermUpdate {
+    let mut b = RowBuilder::new();
+    b.push_cell('$', &[], Style::default());
+    let first = b.finish(0);
+    let second = b.finish(1);
+    let mut u = TermUpdate::default();
+    u.term = t(term);
+    u.seq = seq;
+    u.cols = 4;
+    u.rows = 2;
+    u.full = true;
+    u.changed = vec![first, second];
+    u.cursor = CursorView::default();
+    u
+}
+
+#[test]
+fn the_previewed_terminal_streams_into_the_preview_view() {
+    let mut s = open();
+    // This window's own terminal is not streamed: its screen is here.
+    assert!(!s.streams(t(1)));
+    s.select(row_of(&s, 3));
+    assert!(s.streams(t(3)));
+    assert!(!s.streams(t(4)));
+    s.apply_preview(&update(3, 7));
+    let v = s.preview_view.as_ref().expect("the preview's screen");
+    assert_eq!((v.grid.cols, v.grid.rows), (4, 2));
+    assert_eq!(v.grid.row(0)[0].text, "$");
+    // Another terminal selected: the old screen is dropped.
+    s.select(row_of(&s, 4));
+    assert!(s.preview_view.is_none());
+}
+
+#[test]
+fn the_preview_is_marked_seen_while_the_window_is_focused() {
+    let mut s = open();
+    s.select(row_of(&s, 4));
+    s.take_effects();
+    assert_eq!(s.seen(false), vec![]);
+    assert_eq!(s.seen(true), vec![ClientMsg::MarkSeen { term: t(4) }]);
+    assert_eq!(s.seen(true), vec![]);
+    // Needs you is not cleared by looking.
+    s.select(row_of(&s, 3));
+    assert_eq!(s.seen(true), vec![]);
+}
+
+#[test]
+fn outcomes_task_15_carries_out_reach_named_effects() {
+    // Hand-off: Task 15 implements these effects' handlers in the app.
+    let mut s = open();
+    s.select(row_of(&s, 3));
+    s.take_effects();
+    s.choose(super::RowAction::Open, true);
+    assert_eq!(s.take_effects(), vec![Effect::Reveal(t(3))]);
+    s.choose(super::RowAction::Open, false);
+    assert_eq!(
+        s.take_effects(),
+        vec![Effect::Reveal(t(3)), Effect::CloseWindow]
+    );
+
+    let ops = s
+        .rows()
+        .iter()
+        .position(|r| matches!(r, Row::Workspace { id, .. } if *id == WorkspaceId::from(3)))
+        .expect("the detached workspace");
+    s.select(ops);
+    s.take_effects();
+    s.choose(super::RowAction::OpenWorkspace, true);
+    assert_eq!(
+        s.take_effects(),
+        vec![Effect::Launch(WindowTarget::Workspace(WorkspaceId::from(
+            3
+        )))]
+    );
+    s.choose(super::RowAction::OpenWorkspace, false);
+    assert_eq!(
+        s.take_effects(),
+        vec![
+            Effect::AttachHere(AttachTo::Workspace(WorkspaceId::from(3))),
+            Effect::Close,
+        ]
+    );
+}

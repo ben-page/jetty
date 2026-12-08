@@ -84,7 +84,12 @@ impl ClientApp {
         let ctx = self.ctx.clone();
         Modal::new(Id::unique("jetty-dialog")).show(&ctx, |ui| match dialog {
             Dialog::Confirm { text, ok, then } => {
-                ui.label(text.as_str());
+                // A long question (the Overview's Quit and End Everything
+                // list) scrolls, keeping the buttons on screen.
+                egui::ScrollArea::vertical()
+                    .max_height(ctx.content_rect().height() * 0.6)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| ui.label(text.as_str()));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if ui.button(*ok).clicked() {

@@ -20,7 +20,8 @@ impl ClientApp {
     /// Handles this frame's pointer events. `layer` is the panes' layer; a
     /// press over anything drawn above it (a menu, a popup) is not ours.
     pub(super) fn pointer(&mut self, layer: LayerId) {
-        if self.dialog.is_some() {
+        // The Overview covers the panes; the preview takes no mouse input.
+        if self.dialog.is_some() || self.overview.is_some() {
             self.sel_drag = None;
             self.end_sep_drag();
             self.end_edge_drag();

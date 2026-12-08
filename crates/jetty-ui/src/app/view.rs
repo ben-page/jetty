@@ -2,7 +2,8 @@
 //! and the panes (geometry, resizes, grid preparation, paint callbacks,
 //! separators and the focus border). Open activity panels are carved from
 //! their panes here and drawn by `activity_view`. The scratch terminal is
-//! drawn last, over them (see `scratch`).
+//! drawn over them (see `scratch`), and the Overview overlay last, over
+//! everything in the pane area (see `overview`).
 
 use egui::{
     Color32, CornerRadius, EventFilter, Frame, Id, Margin, Sense, Stroke, StrokeKind, Ui, pos2,
@@ -277,6 +278,7 @@ impl ClientApp {
             self.layout_geometry(area);
         }
         self.fit_grid();
+        let overview = self.overview_layout(area);
 
         // Before the pane widgets, so the scratch terminal's (registered
         // last) takes the clicks where it covers a panel.
@@ -292,6 +294,9 @@ impl ClientApp {
             };
             for t in self.removed.drain(..) {
                 res.remove(t);
+            }
+            if let Some((_, grid)) = overview {
+                self.prepare_overview(res, rs, grid);
             }
             for (term, inner, _) in &self.geom.panes {
                 if let Some(v) = self.terms.get_mut(term) {
@@ -310,6 +315,9 @@ impl ClientApp {
         }
         self.draw_lines(ui);
         self.draw_scratch(ui);
+        if let Some((rects, grid)) = overview {
+            self.draw_overview(&rects, grid);
+        }
         if let Some(c) = picked {
             self.run(c);
         }

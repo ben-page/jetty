@@ -13,7 +13,8 @@ use crate::menus::Command;
 
 impl ClientApp {
     /// Routes this frame's keyboard events to menu mode, shortcuts or the
-    /// terminal the keyboard drives (the scratch terminal when it has focus).
+    /// terminal the keyboard drives (the scratch terminal when it has focus);
+    /// to the Overview overlay while it is open.
     /// Nothing goes to the terminal while a dialog is open or menu mode is on.
     pub(super) fn handle_keys(&mut self) {
         self.events.clear();
@@ -25,6 +26,10 @@ impl ClientApp {
             self.forward_clipboard_keys_to_dialog();
             return;
         }
+        if self.overview.is_some() {
+            self.overview_keys();
+            return;
+        }
         let modes = self
             .key_target()
             .and_then(|t| self.terms.get(&t))
@@ -33,7 +38,8 @@ impl ClientApp {
         for ev in &events {
             // A dialog opened by an earlier event of this frame takes the rest
             // (its text field gets focus next frame); nothing reaches a terminal.
-            if self.dialog.is_some() {
+            // So does the Overview opened by an earlier event.
+            if self.dialog.is_some() || self.overview.is_some() {
                 break;
             }
             // Menu mode sees every event first; its keys reach nothing else.
@@ -237,6 +243,7 @@ impl ClientApp {
             Action::MenuMode => return self.toggle_menu_mode(),
             Action::NewWorkspace => Some(Command::NewWorkspace),
             Action::RenameWorkspace => Some(Command::RenameWorkspace),
+            Action::OpenOverview => return self.toggle_overview(),
             _ => {
                 let ws = self.ws.as_ref();
                 tab_action_command(

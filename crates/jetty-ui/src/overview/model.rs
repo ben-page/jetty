@@ -153,9 +153,10 @@ pub(super) fn terminal_title(t: &OverviewTerminal, tab_title: &str) -> String {
     }
 }
 
-/// The rows of the list: the desktop notices, then every workspace (shown
-/// ones in the server's order, then detached ones, newest detached first)
-/// with its terminals, then Recently closed.
+/// The rows of the list: the desktop notices, then every workspace (this
+/// window's first, then the other shown ones in the server's order, then
+/// detached ones, newest detached first) with its terminals, then Recently
+/// closed.
 ///
 /// A terminal row shows only when it matches `filter`; a workspace with
 /// none left disappears, and so does Recently closed. Inside a workspace the
@@ -188,7 +189,12 @@ pub fn rows(
         }
     }
 
-    for ws in ordered_workspaces(view) {
+    let mut order = ordered_workspaces(view);
+    if here.is_some() {
+        // Stable: the rest keep their order.
+        order.sort_by_key(|w| w.window != here);
+    }
+    for ws in order {
         workspace_rows(ws, filter, collapsed, here, &mut out);
     }
 

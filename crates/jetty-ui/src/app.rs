@@ -26,7 +26,8 @@
 //! panes), `scratch` (the drop-down scratch terminal), `windows` (opening
 //! windows, dragging tabs between them), `workspaces` (the workspace list,
 //! workspace commands, renaming, and the preferences the server needs),
-//! `activity_view` (the activity panel beside agent terminals).
+//! `activity_view` (the activity panel beside agent terminals), `overview`
+//! (the Overview overlay over the pane area).
 
 mod activity_view;
 mod commands;
@@ -34,6 +35,7 @@ mod dialogs;
 mod help;
 mod keys;
 mod menu_mode;
+mod overview;
 mod persist;
 mod pointer;
 mod scratch;
@@ -511,6 +513,8 @@ pub struct ClientApp {
     workspaces: workspaces::WorkspacesUi,
     /// The "Move to repo workspace" toast.
     toasts: crate::toast::Toasts,
+    /// The Overview overlay, while open.
+    overview: Option<crate::overview::overlay::OverviewState>,
 }
 
 impl ClientApp {
@@ -624,6 +628,7 @@ impl ClientApp {
             }),
             workspaces: workspaces::WorkspacesUi::default(),
             toasts: crate::toast::Toasts::default(),
+            overview: None,
             ctx,
         })
     }
@@ -788,6 +793,7 @@ impl eframe::App for ClientApp {
         // Here rather than in `ui`: eframe calls only `logic` while the
         // window is hidden, and the reader thread keeps delivering.
         self.drain();
+        self.refresh_overview();
         self.send_seen(ctx);
         self.launch_windows(frame);
         self.claim_dropped_tab();
