@@ -332,11 +332,6 @@ reason = "scrolls down by the first parameter instead of consuming the XTHIMOUSE
 
 [[failure]]
 engine = "jetty-vt"
-case = "ascii_into_g1"
-reason = "SO and SI do nothing yet (screen row 0: expected \"─q\" got \"qq\"); body: plan 02 (ops::charset::shift_out)"
-
-[[failure]]
-engine = "jetty-vt"
 case = "c0_inside_osc_is_ignored"
 reason = "the title is never reported (set_title has no body), so the case sees no event; body: plan 03 (ops::title::set_title)"
 
@@ -364,16 +359,6 @@ reason = "DCH deletes nothing, so the row keeps all ten characters; body: plan 0
 engine = "jetty-vt"
 case = "dch_repairs_a_split_wide_char"
 reason = "DCH does nothing yet (screen row 0: expected \"a bcd\" got \"a中bcd\"); body: plan 02 (ops::edit::delete_chars)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "dec_graphics_into_g0"
-reason = "SCS does nothing yet (screen row 0: expected \"┌─┐│q\" got \"lqkxq\"); body: plan 02 (ops::charset::designate)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "dec_graphics_into_g1_with_so_si"
-reason = "SO and SI do nothing yet (screen row 0: expected \"qq─q\" got \"qqqq\"); body: plan 02 (ops::charset::shift_out)"
 
 [[failure]]
 engine = "jetty-vt"

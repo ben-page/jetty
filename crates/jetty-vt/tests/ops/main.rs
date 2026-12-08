@@ -1,5 +1,6 @@
 //! Behavior of the grid operations through the public API, one module per operation family.
 
+mod charset;
 mod common;
 mod cursor;
 mod sgr;
