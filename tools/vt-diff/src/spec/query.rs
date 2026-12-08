@@ -6,7 +6,8 @@ use jetty_vt::{CaseMode, SpanKind};
 use serde::Deserialize;
 use toml::Value;
 
-use super::steps::{RawStep, SpecStep, lookup, utf8};
+use super::steps::SpecStep;
+use super::value::{lookup, point, range, utf8};
 
 /// A position in a query: a cell or a named mark.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -122,6 +123,16 @@ pub(super) struct RawCommandOutput {
     at: Value,
 }
 
+/// The query fields of a step, as written.
+pub(super) struct RawQuery {
+    pub(super) text: Option<RawText>,
+    pub(super) search: Option<RawSearch>,
+    pub(super) span: Option<RawSpan>,
+    pub(super) prompt: Option<RawPrompt>,
+    pub(super) command_output: Option<RawCommandOutput>,
+    pub(super) result: Option<Value>,
+}
+
 const CASE_MODES: [(&str, CaseMode); 3] = [
     ("sensitive", CaseMode::Sensitive),
     ("insensitive", CaseMode::Insensitive),
@@ -141,22 +152,7 @@ fn at(value: &Value, marks: &BTreeSet<String>) -> Result<At, String> {
     }
 }
 
-/// `[row, col]` with a column that is not negative.
-fn point(value: &Value) -> Option<(i64, usize)> {
-    let [row, col] = value.as_array()?.as_slice() else {
-        return None;
-    };
-    Some((row.as_integer()?, usize::try_from(col.as_integer()?).ok()?))
-}
-
-fn range(value: &Value) -> Option<((i64, usize), (i64, usize))> {
-    let [start, end] = value.as_array()?.as_slice() else {
-        return None;
-    };
-    Some((point(start)?, point(end)?))
-}
-
-pub(super) fn parse(step: RawStep, marks: &BTreeSet<String>) -> Result<SpecStep, String> {
+pub(super) fn parse(step: RawQuery, marks: &BTreeSet<String>) -> Result<SpecStep, String> {
     let Some(result) = step.result else {
         return Err("a query needs a result".to_owned());
     };

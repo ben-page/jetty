@@ -7,8 +7,9 @@ use serde::Deserialize;
 use toml::Value;
 
 use super::query::{
-    self, Query, QueryResult, RawCommandOutput, RawPrompt, RawSearch, RawSpan, RawText,
+    self, Query, QueryResult, RawCommandOutput, RawPrompt, RawQuery, RawSearch, RawSpan, RawText,
 };
+use super::value::{lookup, utf8};
 use super::{MAX_CASE_BYTES, unescape};
 
 /// One step of a case.
@@ -86,12 +87,12 @@ pub(super) struct RawStep {
     scroll_viewport: Option<Value>,
     mark: Option<String>,
     at: Option<[i64; 2]>,
-    pub(super) text: Option<RawText>,
-    pub(super) search: Option<RawSearch>,
-    pub(super) span: Option<RawSpan>,
-    pub(super) prompt: Option<RawPrompt>,
-    pub(super) command_output: Option<RawCommandOutput>,
-    pub(super) result: Option<Value>,
+    text: Option<RawText>,
+    search: Option<RawSearch>,
+    span: Option<RawSpan>,
+    prompt: Option<RawPrompt>,
+    command_output: Option<RawCommandOutput>,
+    result: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -154,14 +155,6 @@ const MOUSE_BUTTONS: [(&str, MouseButton); 10] = [
     ("forward", MouseButton::Forward),
 ];
 
-/// The value named `name` in `table`, or an error naming the `what` it is not.
-pub(super) fn lookup<T: Copy>(table: &[(&str, T)], what: &str, name: &str) -> Result<T, String> {
-    table
-        .iter()
-        .find_map(|&(n, value)| (n == name).then_some(value))
-        .ok_or_else(|| format!("unknown {what} {name:?}"))
-}
-
 /// Parses a step list: validates each step, expands `repeat` within [`MAX_CASE_BYTES`] and checks that every mark
 /// is defined once and before use.
 ///
@@ -178,7 +171,17 @@ pub(super) fn parse(raw: Vec<RawStep>) -> Result<ParsedSteps, String> {
         let n = i + 1;
         let one = step_kind(&step).map_err(|m| format!("step {n}: {m}"))?;
         let converted = match one {
-            StepKind::Query => query::parse(step, &parsed.marks),
+            StepKind::Query => query::parse(
+                RawQuery {
+                    text: step.text,
+                    search: step.search,
+                    span: step.span,
+                    prompt: step.prompt,
+                    command_output: step.command_output,
+                    result: step.result,
+                },
+                &parsed.marks,
+            ),
             StepKind::Mark => mark_step(step, &mut parsed.marks),
             StepKind::Plain => plain_step(step, &mut budget),
         };
@@ -312,11 +315,6 @@ fn plain_step(step: RawStep, budget: &mut usize) -> Result<SpecStep, String> {
         }
         _ => Err("scroll_viewport is an integer or \"bottom\"".to_owned()),
     }
-}
-
-/// Decodes the escape language to text; the result must be valid UTF-8.
-pub(super) fn utf8(text: &str, what: &str) -> Result<String, String> {
-    String::from_utf8(unescape(text)?).map_err(|_| format!("{what} is not valid UTF-8"))
 }
 
 fn modifiers(names: &[String]) -> Result<Modifiers, String> {

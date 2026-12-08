@@ -7,9 +7,7 @@ mod snap;
 use std::collections::BTreeMap;
 use std::time::Instant;
 
-use jetty_vt::{
-    AnsiMode, Config, DecMode, Event, Keypad, Point, Position, ReplyKinds, Size, Terminal,
-};
+use jetty_vt::{Config, Event, Keypad, Point, Position, ReplyKinds, Size, Terminal};
 
 use super::{DamageSnap, Engine, EngineState, Output, Snap, ViewportSnap, row_text};
 use crate::SCROLLBACK;
@@ -35,6 +33,29 @@ fn size(cols: usize, rows: usize) -> Size {
 }
 
 impl JettyVt {
+    /// An engine of this size and scrollback, with the default reply policy and features.
+    #[must_use]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the benchmarks of plan 07 build engines by size")
+    )]
+    pub fn new(cols: usize, rows: usize, scrollback: usize) -> Self {
+        let mut config = Config::new(size(cols, rows));
+        config.scrollback = scrollback;
+        Self::with_config(config)
+    }
+
+    /// An engine built from `config`.
+    #[must_use]
+    pub fn with_config(config: Config) -> Self {
+        Self {
+            term: Terminal::new(config),
+            events: Vec::new(),
+            now: Instant::now(),
+            marks: BTreeMap::new(),
+        }
+    }
+
     /// An engine of the case's size, with the scrollback, reply policy and features the case asks for.
     #[must_use]
     pub fn for_case(case: &SpecCase) -> Self {
@@ -48,12 +69,7 @@ impl JettyVt {
         if let Some(on) = case.config.kitty_keyboard {
             config.features.kitty_keyboard = on;
         }
-        Self {
-            term: Terminal::new(config),
-            events: Vec::new(),
-            now: Instant::now(),
-            marks: BTreeMap::new(),
-        }
+        Self::with_config(config)
     }
 
     fn point(row: i64, col: usize) -> Point {
@@ -88,14 +104,11 @@ impl Engine for JettyVt {
             ModeName::Ansi(mode) => modes.ansi(mode),
             ModeName::Keypad => modes.keypad() == Keypad::Application,
         };
-        let names = DecMode::ALL
-            .map(ModeName::Dec)
-            .into_iter()
-            .chain(AnsiMode::ALL.map(ModeName::Ansi))
-            .chain([ModeName::Keypad]);
         let cursor = self.term.cursor();
         Some(EngineState {
-            modes: names.map(|name| (name.name(), mode_set(name))).collect(),
+            modes: ModeName::all()
+                .map(|name| (name.name(), mode_set(name)))
+                .collect(),
             kitty_flags: self.term.kitty_flags().bits(),
             modify_other_keys: modify_other_keys_level(modes.modify_other_keys()),
             cursor_shape: cursor_shape_name(cursor.shape),
@@ -168,5 +181,33 @@ impl Engine for JettyVt {
 
     fn query(&mut self, query: &Query) -> Option<QueryResult> {
         query::answer(self, query)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use jetty_vt::{Config, Size};
+
+    use super::{Engine, JettyVt};
+
+    fn run(mut engine: JettyVt) -> Vec<Vec<String>> {
+        engine.feed(b"ab");
+        engine
+            .snap()
+            .lines
+            .iter()
+            .map(|line| line.iter().map(|cell| cell.text.clone()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn new_and_with_config_build_the_same_engine() {
+        let by_new = run(JettyVt::new(5, 2, 10));
+        let mut config = Config::new(Size::new(5, 2));
+        config.scrollback = 10;
+        let by_config = run(JettyVt::with_config(config));
+        assert_eq!(by_new, by_config);
+        assert_eq!(by_new.len(), 2);
+        assert_eq!(by_new[0][..2], ["a", "b"]);
     }
 }

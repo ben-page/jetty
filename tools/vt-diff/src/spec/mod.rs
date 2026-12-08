@@ -5,6 +5,7 @@ mod escape;
 mod expect;
 mod query;
 mod steps;
+mod value;
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -145,10 +146,21 @@ struct RawConfig {
 ///
 /// # Errors
 ///
-/// Returns [`Error::Spec`] for malformed TOML, unknown fields, bad escapes, or a case that
-/// breaks a rule (no expectation, wrong `screen` length, empty `covers` or `sources`,
-/// `principle` outside 1..=5, unknown attribute, zero-sized resize, position or screen length outside the size after
-/// the last resize).
+/// Returns [`Error::Spec`], with a message naming the case and the broken rule, for:
+///
+/// - malformed TOML, an unknown field or a bad escape;
+/// - a zero-sized `size`, an empty `covers` or `sources`, or a `principle` outside 1..=5;
+/// - an unknown reply kind in `config.replies_off`;
+/// - a step that does not have exactly one action, a `repeat` outside a `bytes` step, an `at` without a `mark` (or
+///   the reverse), a `result` without a query (or the reverse), an unknown key, modifier or mouse name, a zero-sized
+///   `resize`, or `bytes` that expand past [`MAX_CASE_BYTES`] with `repeat`;
+/// - a mark defined twice, or a query that names a mark no earlier step defines;
+/// - a query result of the wrong shape for its query;
+/// - an expectation that is empty (unless the case has a query step), or whose `screen`, `viewport.rows`, `cursor`,
+///   `cells`, `wrapped` or `damage.rows` fall outside the size after the last resize;
+/// - an unknown attribute, cell kind, color, mode, event, cursor shape, `kitty_flags` bit or `modify_other_keys`
+///   level; a mode in both `set` and `reset`; an `output` entry that is not exactly one of `reply`, `input` and
+///   `event`; or a `positions` entry for a mark no step defines.
 pub fn parse_file(name: &str, toml: &str) -> Result<Vec<SpecCase>, Error> {
     let raw: RawFile = ::toml::from_str(toml).map_err(|e| spec_err(name, e.to_string()))?;
     raw.case.into_iter().map(|c| convert(name, c)).collect()
@@ -179,7 +191,7 @@ fn convert(file: &str, c: RawCase) -> Result<SpecCase, Error> {
     let config = c
         .config
         .as_ref()
-        .map(config)
+        .map(case_config)
         .transpose()
         .map_err(|m| fail(&m))?;
     let parsed = steps::parse(c.steps).map_err(|m| fail(&m))?;
@@ -208,7 +220,7 @@ fn convert(file: &str, c: RawCase) -> Result<SpecCase, Error> {
     })
 }
 
-fn config(raw: &RawConfig) -> Result<CaseConfig, String> {
+fn case_config(raw: &RawConfig) -> Result<CaseConfig, String> {
     let replies_off = raw
         .replies_off
         .iter()
