@@ -3,6 +3,7 @@
 mod charset;
 mod common;
 mod cursor;
+mod edit;
 mod erase;
 mod save;
 mod scroll;

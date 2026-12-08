@@ -200,7 +200,6 @@ impl Row {
         }
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by plan 02"))]
     /// Inserts `n` copies of `blank` at `col`; the cells to its right move right with their zero-width
     /// characters, and the ones pushed off the end are dropped.
     pub(crate) fn insert_cells(&mut self, col: usize, n: usize, blank: Cell) {
@@ -220,7 +219,6 @@ impl Row {
         });
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by plan 02"))]
     /// Removes `n` cells at `col`; the cells to its right move left with their zero-width characters and
     /// `blank` fills the end.
     pub(crate) fn delete_cells(&mut self, col: usize, n: usize, blank: Cell) {
@@ -257,7 +255,6 @@ impl Row {
         self.cells.resize(cols, plain(blank));
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by plan 02"))]
     /// Moves every zero-width entry to the column `map` returns, dropping those it maps to `None`. `map` must
     /// preserve order.
     fn remap_zero_width(&mut self, map: impl Fn(usize) -> Option<usize>) {
