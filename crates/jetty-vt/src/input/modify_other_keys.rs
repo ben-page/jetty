@@ -75,14 +75,6 @@ mod tests {
     use super::*;
     use crate::input::NamedKey;
 
-    fn ch(c: char, mods: &str) -> KeyEvent {
-        KeyEvent::press(Key::Char(c)).mods(mods)
-    }
-
-    fn named(key: NamedKey, mods: &str) -> KeyEvent {
-        KeyEvent::press(Key::Named(key)).mods(mods)
-    }
-
     /// Each vector's expected bytes; empty means "not reported".
     fn check(level: ModifyOtherKeys, vectors: Vec<(KeyEvent, &str)>) {
         for (event, expected) in vectors {
@@ -102,21 +94,21 @@ mod tests {
         check(
             ModifyOtherKeys::Level2,
             vec![
-                (ch('a', "C"), "\x1b[27;5;97~"),
-                (ch('a', "S"), "\x1b[27;2;65~"),
-                (ch('a', "SC"), "\x1b[27;6;65~"),
-                (ch('a', "A"), "\x1b[27;3;97~"),
-                (ch('a', "SAC"), "\x1b[27;8;65~"),
-                (ch('a', ""), ""),
-                (ch('1', "S").shifted('!'), ""),
-                (ch('1', "C"), "\x1b[27;5;49~"),
-                (ch('1', "SC").shifted('!'), "\x1b[27;6;33~"),
-                (ch('2', "C"), "\x1b[27;5;50~"),
-                (ch('2', "SC").shifted('@'), "\x1b[27;6;64~"),
-                (ch(',', "SA").shifted('<'), "\x1b[27;4;60~"),
-                (ch(' ', "S"), "\x1b[27;2;32~"),
-                (ch(' ', "C"), "\x1b[27;5;32~"),
-                (ch('a', "U"), ""),
+                (KeyEvent::char('a', "C"), "\x1b[27;5;97~"),
+                (KeyEvent::char('a', "S"), "\x1b[27;2;65~"),
+                (KeyEvent::char('a', "SC"), "\x1b[27;6;65~"),
+                (KeyEvent::char('a', "A"), "\x1b[27;3;97~"),
+                (KeyEvent::char('a', "SAC"), "\x1b[27;8;65~"),
+                (KeyEvent::char('a', ""), ""),
+                (KeyEvent::char('1', "S").shifted('!'), ""),
+                (KeyEvent::char('1', "C"), "\x1b[27;5;49~"),
+                (KeyEvent::char('1', "SC").shifted('!'), "\x1b[27;6;33~"),
+                (KeyEvent::char('2', "C"), "\x1b[27;5;50~"),
+                (KeyEvent::char('2', "SC").shifted('@'), "\x1b[27;6;64~"),
+                (KeyEvent::char(',', "SA").shifted('<'), "\x1b[27;4;60~"),
+                (KeyEvent::char(' ', "S"), "\x1b[27;2;32~"),
+                (KeyEvent::char(' ', "C"), "\x1b[27;5;32~"),
+                (KeyEvent::char('a', "U"), ""),
             ],
         );
     }
@@ -126,18 +118,18 @@ mod tests {
         check(
             ModifyOtherKeys::Level2,
             vec![
-                (named(NamedKey::Escape, "S"), "\x1b[27;2;27~"),
-                (named(NamedKey::Escape, "C"), "\x1b[27;5;27~"),
-                (named(NamedKey::Enter, "S"), "\x1b[27;2;13~"),
-                (named(NamedKey::Enter, "C"), "\x1b[27;5;13~"),
-                (named(NamedKey::Tab, "S"), ""),
-                (named(NamedKey::Tab, "C"), "\x1b[27;5;9~"),
-                (named(NamedKey::Tab, "SC"), "\x1b[27;6;9~"),
-                (named(NamedKey::Backspace, "C"), ""),
-                (named(NamedKey::Backspace, "S"), "\x1b[27;2;127~"),
-                (named(NamedKey::Backspace, "A"), "\x1b[27;3;127~"),
-                (named(NamedKey::Backspace, "SC"), "\x1b[27;6;8~"),
-                (named(NamedKey::Escape, ""), ""),
+                (KeyEvent::named(NamedKey::Escape, "S"), "\x1b[27;2;27~"),
+                (KeyEvent::named(NamedKey::Escape, "C"), "\x1b[27;5;27~"),
+                (KeyEvent::named(NamedKey::Enter, "S"), "\x1b[27;2;13~"),
+                (KeyEvent::named(NamedKey::Enter, "C"), "\x1b[27;5;13~"),
+                (KeyEvent::named(NamedKey::Tab, "S"), ""),
+                (KeyEvent::named(NamedKey::Tab, "C"), "\x1b[27;5;9~"),
+                (KeyEvent::named(NamedKey::Tab, "SC"), "\x1b[27;6;9~"),
+                (KeyEvent::named(NamedKey::Backspace, "C"), ""),
+                (KeyEvent::named(NamedKey::Backspace, "S"), "\x1b[27;2;127~"),
+                (KeyEvent::named(NamedKey::Backspace, "A"), "\x1b[27;3;127~"),
+                (KeyEvent::named(NamedKey::Backspace, "SC"), "\x1b[27;6;8~"),
+                (KeyEvent::named(NamedKey::Escape, ""), ""),
             ],
         );
     }
@@ -147,42 +139,42 @@ mod tests {
         check(
             ModifyOtherKeys::Level1,
             vec![
-                (ch('a', "C"), ""),
-                (ch('a', "SC").shifted('A'), ""),
-                (ch('a', "S"), ""),
-                (ch('a', "A"), "\x1b[27;3;97~"),
-                (ch('a', "SA"), "\x1b[27;4;65~"),
-                (ch('a', "AC"), "\x1b[27;7;97~"),
-                (ch('1', "C"), "\x1b[27;5;49~"),
-                (ch('1', "SC").shifted('!'), "\x1b[27;6;33~"),
-                (ch('2', "C"), ""),
-                (ch('2', "SC").shifted('@'), ""),
-                (ch(';', "C"), "\x1b[27;5;59~"),
-                (ch('/', "C"), ""),
-                (ch(' ', "C"), ""),
-                (ch(' ', "A"), "\x1b[27;3;32~"),
-                (ch(' ', "S"), ""),
-                (named(NamedKey::Escape, "C"), ""),
-                (named(NamedKey::Escape, "A"), "\x1b[27;3;27~"),
-                (named(NamedKey::Enter, "S"), "\x1b[27;2;13~"),
-                (named(NamedKey::Enter, "C"), "\x1b[27;5;13~"),
-                (named(NamedKey::Tab, "S"), ""),
-                (named(NamedKey::Tab, "A"), "\x1b[27;3;9~"),
-                (named(NamedKey::Tab, "C"), "\x1b[27;5;9~"),
-                (named(NamedKey::Backspace, "A"), ""),
+                (KeyEvent::char('a', "C"), ""),
+                (KeyEvent::char('a', "SC").shifted('A'), ""),
+                (KeyEvent::char('a', "S"), ""),
+                (KeyEvent::char('a', "A"), "\x1b[27;3;97~"),
+                (KeyEvent::char('a', "SA"), "\x1b[27;4;65~"),
+                (KeyEvent::char('a', "AC"), "\x1b[27;7;97~"),
+                (KeyEvent::char('1', "C"), "\x1b[27;5;49~"),
+                (KeyEvent::char('1', "SC").shifted('!'), "\x1b[27;6;33~"),
+                (KeyEvent::char('2', "C"), ""),
+                (KeyEvent::char('2', "SC").shifted('@'), ""),
+                (KeyEvent::char(';', "C"), "\x1b[27;5;59~"),
+                (KeyEvent::char('/', "C"), ""),
+                (KeyEvent::char(' ', "C"), ""),
+                (KeyEvent::char(' ', "A"), "\x1b[27;3;32~"),
+                (KeyEvent::char(' ', "S"), ""),
+                (KeyEvent::named(NamedKey::Escape, "C"), ""),
+                (KeyEvent::named(NamedKey::Escape, "A"), "\x1b[27;3;27~"),
+                (KeyEvent::named(NamedKey::Enter, "S"), "\x1b[27;2;13~"),
+                (KeyEvent::named(NamedKey::Enter, "C"), "\x1b[27;5;13~"),
+                (KeyEvent::named(NamedKey::Tab, "S"), ""),
+                (KeyEvent::named(NamedKey::Tab, "A"), "\x1b[27;3;9~"),
+                (KeyEvent::named(NamedKey::Tab, "C"), "\x1b[27;5;9~"),
+                (KeyEvent::named(NamedKey::Backspace, "A"), ""),
             ],
         );
     }
 
     #[test]
     fn off_and_named_keys_are_never_reported() {
-        check(ModifyOtherKeys::Off, vec![(ch('a', "C"), "")]);
+        check(ModifyOtherKeys::Off, vec![(KeyEvent::char('a', "C"), "")]);
         check(
             ModifyOtherKeys::Level2,
             vec![
-                (named(NamedKey::Up, "C"), ""),
-                (named(NamedKey::F(5), "S"), ""),
-                (named(NamedKey::Kp5, "C"), ""),
+                (KeyEvent::named(NamedKey::Up, "C"), ""),
+                (KeyEvent::named(NamedKey::F(5), "S"), ""),
+                (KeyEvent::named(NamedKey::Kp5, "C"), ""),
             ],
         );
     }

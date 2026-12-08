@@ -178,14 +178,6 @@ mod tests {
         modes
     }
 
-    fn named(key: NamedKey, mods: &str) -> KeyEvent {
-        KeyEvent::press(Key::Named(key)).mods(mods)
-    }
-
-    fn ch(c: char, mods: &str) -> KeyEvent {
-        KeyEvent::press(Key::Char(c)).mods(mods)
-    }
-
     fn check(mode: Mode, vectors: Vec<(KeyEvent, &str)>) {
         for (event, expected) in vectors {
             let mut out = Vec::new();
@@ -204,29 +196,29 @@ mod tests {
         check(
             Mode::Default,
             vec![
-                (named(K::Up, ""), "\x1b[A"),
-                (named(K::Down, ""), "\x1b[B"),
-                (named(K::Right, ""), "\x1b[C"),
-                (named(K::Left, ""), "\x1b[D"),
-                (named(K::Home, ""), "\x1b[H"),
-                (named(K::End, ""), "\x1b[F"),
-                (named(K::Up, "S"), "\x1b[1;2A"),
-                (named(K::Up, "A"), "\x1b[1;3A"),
-                (named(K::Up, "C"), "\x1b[1;5A"),
-                (named(K::Up, "SAC"), "\x1b[1;8A"),
-                (named(K::End, "SA"), "\x1b[1;4F"),
-                (named(K::Up, "U"), "\x1b[A"),
-                (named(K::Up, "K"), "\x1b[A"),
-                (named(K::Up, "N"), "\x1b[A"),
+                (KeyEvent::named(K::Up, ""), "\x1b[A"),
+                (KeyEvent::named(K::Down, ""), "\x1b[B"),
+                (KeyEvent::named(K::Right, ""), "\x1b[C"),
+                (KeyEvent::named(K::Left, ""), "\x1b[D"),
+                (KeyEvent::named(K::Home, ""), "\x1b[H"),
+                (KeyEvent::named(K::End, ""), "\x1b[F"),
+                (KeyEvent::named(K::Up, "S"), "\x1b[1;2A"),
+                (KeyEvent::named(K::Up, "A"), "\x1b[1;3A"),
+                (KeyEvent::named(K::Up, "C"), "\x1b[1;5A"),
+                (KeyEvent::named(K::Up, "SAC"), "\x1b[1;8A"),
+                (KeyEvent::named(K::End, "SA"), "\x1b[1;4F"),
+                (KeyEvent::named(K::Up, "U"), "\x1b[A"),
+                (KeyEvent::named(K::Up, "K"), "\x1b[A"),
+                (KeyEvent::named(K::Up, "N"), "\x1b[A"),
             ],
         );
         check(
             Mode::Ckm,
             vec![
-                (named(K::Up, ""), "\x1bOA"),
-                (named(K::Home, ""), "\x1bOH"),
-                (named(K::End, ""), "\x1bOF"),
-                (named(K::Up, "S"), "\x1b[1;2A"),
+                (KeyEvent::named(K::Up, ""), "\x1bOA"),
+                (KeyEvent::named(K::Home, ""), "\x1bOH"),
+                (KeyEvent::named(K::End, ""), "\x1bOF"),
+                (KeyEvent::named(K::Up, "S"), "\x1b[1;2A"),
             ],
         );
     }
@@ -234,7 +226,7 @@ mod tests {
     #[test]
     fn function_and_editing_keys() {
         use NamedKey as K;
-        let f = |n, mods| named(K::F(n), mods);
+        let f = |n, mods| KeyEvent::named(K::F(n), mods);
         check(
             Mode::Default,
             vec![
@@ -259,13 +251,13 @@ mod tests {
                 (f(21, ""), "\x1b[42~"),
                 (f(35, ""), "\x1b[56~"),
                 (f(36, ""), ""),
-                (named(K::Insert, ""), "\x1b[2~"),
-                (named(K::Delete, ""), "\x1b[3~"),
-                (named(K::PageUp, ""), "\x1b[5~"),
-                (named(K::PageDown, ""), "\x1b[6~"),
-                (named(K::PageDown, "C"), "\x1b[6;5~"),
-                (named(K::Delete, "S"), "\x1b[3;2~"),
-                (named(K::Menu, ""), "\x1b[29~"),
+                (KeyEvent::named(K::Insert, ""), "\x1b[2~"),
+                (KeyEvent::named(K::Delete, ""), "\x1b[3~"),
+                (KeyEvent::named(K::PageUp, ""), "\x1b[5~"),
+                (KeyEvent::named(K::PageDown, ""), "\x1b[6~"),
+                (KeyEvent::named(K::PageDown, "C"), "\x1b[6;5~"),
+                (KeyEvent::named(K::Delete, "S"), "\x1b[3;2~"),
+                (KeyEvent::named(K::Menu, ""), "\x1b[29~"),
             ],
         );
     }
@@ -276,25 +268,25 @@ mod tests {
         check(
             Mode::Default,
             vec![
-                (named(K::Escape, ""), "\x1b"),
-                (named(K::Escape, "A"), "\x1b\x1b"),
-                (named(K::Escape, "C"), "\x1b"),
-                (named(K::Escape, "S"), "\x1b"),
-                (named(K::Enter, ""), "\r"),
-                (named(K::Enter, "A"), "\x1b\r"),
-                (named(K::Enter, "S"), "\r"),
-                (named(K::Enter, "C"), "\r"),
-                (named(K::Tab, ""), "\t"),
-                (named(K::Tab, "S"), "\x1b[Z"),
-                (named(K::Tab, "A"), "\x1b\t"),
-                (named(K::Tab, "SA"), "\x1b\x1b[Z"),
-                (named(K::Tab, "C"), "\t"),
-                (named(K::Tab, "SC"), "\x1b[Z"),
-                (named(K::Backspace, ""), "\x7f"),
-                (named(K::Backspace, "C"), "\x08"),
-                (named(K::Backspace, "A"), "\x1b\x7f"),
-                (named(K::Backspace, "AC"), "\x1b\x08"),
-                (named(K::Backspace, "S"), "\x7f"),
+                (KeyEvent::named(K::Escape, ""), "\x1b"),
+                (KeyEvent::named(K::Escape, "A"), "\x1b\x1b"),
+                (KeyEvent::named(K::Escape, "C"), "\x1b"),
+                (KeyEvent::named(K::Escape, "S"), "\x1b"),
+                (KeyEvent::named(K::Enter, ""), "\r"),
+                (KeyEvent::named(K::Enter, "A"), "\x1b\r"),
+                (KeyEvent::named(K::Enter, "S"), "\r"),
+                (KeyEvent::named(K::Enter, "C"), "\r"),
+                (KeyEvent::named(K::Tab, ""), "\t"),
+                (KeyEvent::named(K::Tab, "S"), "\x1b[Z"),
+                (KeyEvent::named(K::Tab, "A"), "\x1b\t"),
+                (KeyEvent::named(K::Tab, "SA"), "\x1b\x1b[Z"),
+                (KeyEvent::named(K::Tab, "C"), "\t"),
+                (KeyEvent::named(K::Tab, "SC"), "\x1b[Z"),
+                (KeyEvent::named(K::Backspace, ""), "\x7f"),
+                (KeyEvent::named(K::Backspace, "C"), "\x08"),
+                (KeyEvent::named(K::Backspace, "A"), "\x1b\x7f"),
+                (KeyEvent::named(K::Backspace, "AC"), "\x1b\x08"),
+                (KeyEvent::named(K::Backspace, "S"), "\x7f"),
             ],
         );
     }
@@ -304,18 +296,18 @@ mod tests {
         check(
             Mode::Default,
             vec![
-                (ch('a', "").text("a"), "a"),
-                (ch('a', ""), "a"),
-                (ch('a', "S").text("A").shifted('A'), "A"),
-                (ch('a', "S"), "A"),
-                (ch('a', "K").text("A"), "A"),
-                (ch(' ', "").text(" "), " "),
-                (ch('é', "").text("é"), "é"),
-                (ch('a', "U").text("a"), "a"),
-                (ch('a', "M").text("a"), "a"),
-                (ch('с', "").text("с"), "с"),
-                (ch('1', "S").text("!").shifted('!'), "!"),
-                (ch('a', "").text("ab"), "ab"),
+                (KeyEvent::char('a', "").text("a"), "a"),
+                (KeyEvent::char('a', ""), "a"),
+                (KeyEvent::char('a', "S").text("A").shifted('A'), "A"),
+                (KeyEvent::char('a', "S"), "A"),
+                (KeyEvent::char('a', "K").text("A"), "A"),
+                (KeyEvent::char(' ', "").text(" "), " "),
+                (KeyEvent::char('é', "").text("é"), "é"),
+                (KeyEvent::char('a', "U").text("a"), "a"),
+                (KeyEvent::char('a', "M").text("a"), "a"),
+                (KeyEvent::char('с', "").text("с"), "с"),
+                (KeyEvent::char('1', "S").text("!").shifted('!'), "!"),
+                (KeyEvent::char('a', "").text("ab"), "ab"),
             ],
         );
     }
@@ -325,31 +317,31 @@ mod tests {
         check(
             Mode::Default,
             vec![
-                (ch('a', "C"), "\x01"),
-                (ch('a', "SC").shifted('A'), "\x01"),
-                (ch('z', "C"), "\x1a"),
-                (ch(' ', "C"), "\x00"),
-                (ch(' ', "SC"), "\x00"),
-                (ch('2', "C"), "\x00"),
-                (ch('2', "SC").shifted('@'), "\x00"),
-                (ch('3', "C"), "\x1b"),
-                (ch('4', "C"), "\x1c"),
-                (ch('5', "C"), "\x1d"),
-                (ch('6', "C"), "\x1e"),
-                (ch('6', "SC").shifted('^'), "\x1e"),
-                (ch('7', "C"), "\x1f"),
-                (ch('8', "C"), "\x7f"),
-                (ch('/', "C"), "\x1f"),
-                (ch('[', "C"), "\x1b"),
-                (ch('\\', "C"), "\x1c"),
-                (ch(']', "C"), "\x1d"),
-                (ch('~', "C"), "\x1e"),
-                (ch('?', "C"), "\x7f"),
-                (ch('i', "C"), "\t"),
-                (ch('1', "C"), "1"),
-                (ch(';', "C"), ";"),
-                (ch('9', "C"), "9"),
-                (ch('é', "C"), "é"),
+                (KeyEvent::char('a', "C"), "\x01"),
+                (KeyEvent::char('a', "SC").shifted('A'), "\x01"),
+                (KeyEvent::char('z', "C"), "\x1a"),
+                (KeyEvent::char(' ', "C"), "\x00"),
+                (KeyEvent::char(' ', "SC"), "\x00"),
+                (KeyEvent::char('2', "C"), "\x00"),
+                (KeyEvent::char('2', "SC").shifted('@'), "\x00"),
+                (KeyEvent::char('3', "C"), "\x1b"),
+                (KeyEvent::char('4', "C"), "\x1c"),
+                (KeyEvent::char('5', "C"), "\x1d"),
+                (KeyEvent::char('6', "C"), "\x1e"),
+                (KeyEvent::char('6', "SC").shifted('^'), "\x1e"),
+                (KeyEvent::char('7', "C"), "\x1f"),
+                (KeyEvent::char('8', "C"), "\x7f"),
+                (KeyEvent::char('/', "C"), "\x1f"),
+                (KeyEvent::char('[', "C"), "\x1b"),
+                (KeyEvent::char('\\', "C"), "\x1c"),
+                (KeyEvent::char(']', "C"), "\x1d"),
+                (KeyEvent::char('~', "C"), "\x1e"),
+                (KeyEvent::char('?', "C"), "\x7f"),
+                (KeyEvent::char('i', "C"), "\t"),
+                (KeyEvent::char('1', "C"), "1"),
+                (KeyEvent::char(';', "C"), ";"),
+                (KeyEvent::char('9', "C"), "9"),
+                (KeyEvent::char('é', "C"), "é"),
             ],
         );
     }
@@ -359,13 +351,13 @@ mod tests {
         check(
             Mode::Default,
             vec![
-                (ch('a', "A").text("a"), "\x1ba"),
-                (ch('a', "SA").text("A").shifted('A'), "\x1bA"),
-                (ch('a', "AC"), "\x1b\x01"),
-                (ch(' ', "A"), "\x1b "),
-                (ch(' ', "AC"), "\x1b\x00"),
-                (ch('1', "SA").shifted('!'), "\x1b!"),
-                (ch('a', "A").text("å"), "\x1ba"),
+                (KeyEvent::char('a', "A").text("a"), "\x1ba"),
+                (KeyEvent::char('a', "SA").text("A").shifted('A'), "\x1bA"),
+                (KeyEvent::char('a', "AC"), "\x1b\x01"),
+                (KeyEvent::char(' ', "A"), "\x1b "),
+                (KeyEvent::char(' ', "AC"), "\x1b\x00"),
+                (KeyEvent::char('1', "SA").shifted('!'), "\x1b!"),
+                (KeyEvent::char('a', "A").text("å"), "\x1ba"),
             ],
         );
     }
@@ -375,10 +367,10 @@ mod tests {
         check(
             Mode::Default,
             vec![
-                (ch('с', "C").base('c'), "\x03"),
-                (ch('с', "A").text("с").base('c'), "\x1bc"),
-                (ch('с', "C"), "с"),
-                (ch('é', "C").base('2'), "\x00"),
+                (KeyEvent::char('с', "C").base('c'), "\x03"),
+                (KeyEvent::char('с', "A").text("с").base('c'), "\x1bc"),
+                (KeyEvent::char('с', "C"), "с"),
+                (KeyEvent::char('é', "C").base('2'), "\x00"),
             ],
         );
     }
@@ -388,9 +380,9 @@ mod tests {
         check(
             Mode::Default,
             vec![
-                (ch('a', "").text("\r"), "a"),
-                (ch('m', "").text("\x0d"), "m"),
-                (ch('a', "").text("a\x1b[31m"), "a"),
+                (KeyEvent::char('a', "").text("\r"), "a"),
+                (KeyEvent::char('m', "").text("\x0d"), "m"),
+                (KeyEvent::char('a', "").text("a\x1b[31m"), "a"),
             ],
         );
     }
@@ -401,37 +393,37 @@ mod tests {
         check(
             Mode::Default,
             vec![
-                (named(K::Kp5, ""), "5"),
-                (named(K::Kp0, ""), "0"),
-                (named(K::KpDecimal, ""), "."),
-                (named(K::KpDivide, ""), "/"),
-                (named(K::KpMultiply, ""), "*"),
-                (named(K::KpSubtract, ""), "-"),
-                (named(K::KpAdd, ""), "+"),
-                (named(K::KpEnter, ""), "\r"),
-                (named(K::KpEqual, ""), "="),
-                (named(K::KpSeparator, ""), ","),
-                (named(K::Kp5, "C"), "5"),
+                (KeyEvent::named(K::Kp5, ""), "5"),
+                (KeyEvent::named(K::Kp0, ""), "0"),
+                (KeyEvent::named(K::KpDecimal, ""), "."),
+                (KeyEvent::named(K::KpDivide, ""), "/"),
+                (KeyEvent::named(K::KpMultiply, ""), "*"),
+                (KeyEvent::named(K::KpSubtract, ""), "-"),
+                (KeyEvent::named(K::KpAdd, ""), "+"),
+                (KeyEvent::named(K::KpEnter, ""), "\r"),
+                (KeyEvent::named(K::KpEqual, ""), "="),
+                (KeyEvent::named(K::KpSeparator, ""), ","),
+                (KeyEvent::named(K::Kp5, "C"), "5"),
             ],
         );
         check(
             Mode::Kpam,
             vec![
-                (named(K::Kp0, ""), "\x1bOp"),
-                (named(K::Kp5, ""), "\x1bOu"),
-                (named(K::Kp9, ""), "\x1bOy"),
-                (named(K::KpDecimal, ""), "\x1bOn"),
-                (named(K::KpDivide, ""), "\x1bOo"),
-                (named(K::KpMultiply, ""), "\x1bOj"),
-                (named(K::KpSubtract, ""), "\x1bOm"),
-                (named(K::KpAdd, ""), "\x1bOk"),
-                (named(K::KpEnter, ""), "\x1bOM"),
-                (named(K::KpEqual, ""), "\x1bOX"),
-                (named(K::KpSeparator, ""), "\x1bOl"),
-                (named(K::KpMultiply, "C"), "\x1bO5j"),
-                (named(K::Kp5, "N"), "5"),
-                (named(K::KpEnter, "N"), "\r"),
-                (named(K::KpMultiply, "NC"), "*"),
+                (KeyEvent::named(K::Kp0, ""), "\x1bOp"),
+                (KeyEvent::named(K::Kp5, ""), "\x1bOu"),
+                (KeyEvent::named(K::Kp9, ""), "\x1bOy"),
+                (KeyEvent::named(K::KpDecimal, ""), "\x1bOn"),
+                (KeyEvent::named(K::KpDivide, ""), "\x1bOo"),
+                (KeyEvent::named(K::KpMultiply, ""), "\x1bOj"),
+                (KeyEvent::named(K::KpSubtract, ""), "\x1bOm"),
+                (KeyEvent::named(K::KpAdd, ""), "\x1bOk"),
+                (KeyEvent::named(K::KpEnter, ""), "\x1bOM"),
+                (KeyEvent::named(K::KpEqual, ""), "\x1bOX"),
+                (KeyEvent::named(K::KpSeparator, ""), "\x1bOl"),
+                (KeyEvent::named(K::KpMultiply, "C"), "\x1bO5j"),
+                (KeyEvent::named(K::Kp5, "N"), "5"),
+                (KeyEvent::named(K::KpEnter, "N"), "\r"),
+                (KeyEvent::named(K::KpMultiply, "NC"), "*"),
             ],
         );
     }
@@ -442,25 +434,25 @@ mod tests {
         check(
             Mode::Default,
             vec![
-                (named(K::KpUp, ""), "\x1b[A"),
-                (named(K::KpHome, ""), "\x1b[H"),
-                (named(K::KpEnd, ""), "\x1b[F"),
-                (named(K::KpBegin, ""), "\x1b[E"),
-                (named(K::KpInsert, ""), "\x1b[2~"),
-                (named(K::KpDelete, ""), "\x1b[3~"),
-                (named(K::KpPageUp, ""), "\x1b[5~"),
-                (named(K::KpPageDown, "C"), "\x1b[6;5~"),
-                (named(K::KpLeft, "S"), "\x1b[1;2D"),
+                (KeyEvent::named(K::KpUp, ""), "\x1b[A"),
+                (KeyEvent::named(K::KpHome, ""), "\x1b[H"),
+                (KeyEvent::named(K::KpEnd, ""), "\x1b[F"),
+                (KeyEvent::named(K::KpBegin, ""), "\x1b[E"),
+                (KeyEvent::named(K::KpInsert, ""), "\x1b[2~"),
+                (KeyEvent::named(K::KpDelete, ""), "\x1b[3~"),
+                (KeyEvent::named(K::KpPageUp, ""), "\x1b[5~"),
+                (KeyEvent::named(K::KpPageDown, "C"), "\x1b[6;5~"),
+                (KeyEvent::named(K::KpLeft, "S"), "\x1b[1;2D"),
             ],
         );
         check(
             Mode::Ckm,
             vec![
-                (named(K::KpUp, ""), "\x1bOA"),
-                (named(K::KpBegin, ""), "\x1bOE"),
+                (KeyEvent::named(K::KpUp, ""), "\x1bOA"),
+                (KeyEvent::named(K::KpBegin, ""), "\x1bOE"),
             ],
         );
-        check(Mode::Kpam, vec![(named(K::KpUp, ""), "\x1b[A")]);
+        check(Mode::Kpam, vec![(KeyEvent::named(K::KpUp, ""), "\x1b[A")]);
     }
 
     #[test]
@@ -469,20 +461,20 @@ mod tests {
         check(
             Mode::Default,
             vec![
-                (named(K::CapsLock, ""), ""),
-                (named(K::ScrollLock, ""), ""),
-                (named(K::NumLock, ""), ""),
-                (named(K::PrintScreen, ""), ""),
-                (named(K::Pause, ""), ""),
-                (named(K::MediaPlay, ""), ""),
-                (named(K::MediaPlayPause, ""), ""),
-                (named(K::LowerVolume, ""), ""),
-                (named(K::MuteVolume, ""), ""),
-                (named(K::LeftShift, "S"), ""),
-                (named(K::RightControl, "C"), ""),
-                (named(K::LeftSuper, ""), ""),
-                (named(K::IsoLevel3Shift, ""), ""),
-                (named(K::F(36), ""), ""),
+                (KeyEvent::named(K::CapsLock, ""), ""),
+                (KeyEvent::named(K::ScrollLock, ""), ""),
+                (KeyEvent::named(K::NumLock, ""), ""),
+                (KeyEvent::named(K::PrintScreen, ""), ""),
+                (KeyEvent::named(K::Pause, ""), ""),
+                (KeyEvent::named(K::MediaPlay, ""), ""),
+                (KeyEvent::named(K::MediaPlayPause, ""), ""),
+                (KeyEvent::named(K::LowerVolume, ""), ""),
+                (KeyEvent::named(K::MuteVolume, ""), ""),
+                (KeyEvent::named(K::LeftShift, "S"), ""),
+                (KeyEvent::named(K::RightControl, "C"), ""),
+                (KeyEvent::named(K::LeftSuper, ""), ""),
+                (KeyEvent::named(K::IsoLevel3Shift, ""), ""),
+                (KeyEvent::named(K::F(36), ""), ""),
             ],
         );
     }

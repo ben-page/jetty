@@ -192,6 +192,16 @@ mod tests {
             }
         }
 
+        /// A press of the character key `c` with the modifiers spelled by `mods` (see [`Self::mods`]).
+        pub(in crate::input) fn char(c: char, mods: &str) -> Self {
+            Self::press(Key::Char(c)).mods(mods)
+        }
+
+        /// A press of the named key with the modifiers spelled by `mods`.
+        pub(in crate::input) fn named(key: NamedKey, mods: &str) -> Self {
+            Self::press(Key::Named(key)).mods(mods)
+        }
+
         /// This event with the modifiers spelled by letters: S A C U(super) H M K(caps) N(num).
         pub(in crate::input) fn mods(mut self, letters: &str) -> Self {
             for letter in letters.chars() {

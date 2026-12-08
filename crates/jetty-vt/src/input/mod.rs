@@ -146,26 +146,27 @@ mod tests {
         out
     }
 
-    fn ch(c: char, mods: &str) -> KeyEvent {
-        KeyEvent::press(Key::Char(c)).mods(mods)
-    }
-
-    fn named(key: NamedKey, mods: &str) -> KeyEvent {
-        KeyEvent::press(Key::Named(key)).mods(mods)
-    }
-
     #[test]
     fn modify_other_keys_falls_back_to_legacy() {
         let l2 = mok(ModifyOtherKeys::Level2);
-        assert_eq!(key(&l2, &ch('a', "")), b"a");
-        assert_eq!(key(&l2, &ch('1', "S").shifted('!').text("!")), b"!");
-        assert_eq!(key(&l2, &named(NamedKey::Backspace, "C")), b"\x08");
-        assert_eq!(key(&l2, &named(NamedKey::Tab, "S")), b"\x1b[Z");
-        assert_eq!(key(&l2, &named(NamedKey::Up, "C")), b"\x1b[1;5A");
+        assert_eq!(key(&l2, &KeyEvent::char('a', "")), b"a");
+        assert_eq!(
+            key(&l2, &KeyEvent::char('1', "S").shifted('!').text("!")),
+            b"!"
+        );
+        assert_eq!(
+            key(&l2, &KeyEvent::named(NamedKey::Backspace, "C")),
+            b"\x08"
+        );
+        assert_eq!(key(&l2, &KeyEvent::named(NamedKey::Tab, "S")), b"\x1b[Z");
+        assert_eq!(key(&l2, &KeyEvent::named(NamedKey::Up, "C")), b"\x1b[1;5A");
         let l1 = mok(ModifyOtherKeys::Level1);
-        assert_eq!(key(&l1, &ch('a', "C")), b"\x01");
-        assert_eq!(key(&l1, &named(NamedKey::Backspace, "A")), b"\x1b\x7f");
-        let release = ch('a', "C").kind(KeyKind::Release);
+        assert_eq!(key(&l1, &KeyEvent::char('a', "C")), b"\x01");
+        assert_eq!(
+            key(&l1, &KeyEvent::named(NamedKey::Backspace, "A")),
+            b"\x1b\x7f"
+        );
+        let release = KeyEvent::char('a', "C").kind(KeyKind::Release);
         assert_eq!(key(&l1, &release), b"");
         assert_eq!(key(&mok(ModifyOtherKeys::Level2), &release), b"");
     }
@@ -173,13 +174,19 @@ mod tests {
     #[test]
     fn newline_mode_sends_cr_lf() {
         let lnm = lnm();
-        assert_eq!(key(&lnm, &named(NamedKey::Enter, "")), b"\r\n");
-        assert_eq!(key(&lnm, &named(NamedKey::Enter, "A")), b"\x1b\r\n");
-        assert_eq!(key(&lnm, &ch('m', "C")), b"\r\n");
-        assert_eq!(key(&lnm, &named(NamedKey::KpEnter, "")), b"\r\n");
-        assert_eq!(key(&lnm, &named(NamedKey::Up, "")), b"\x1b[A");
-        assert_eq!(key(&lnm, &ch('a', "")), b"a");
-        assert_eq!(key(&Modes::default(), &named(NamedKey::Enter, "")), b"\r");
+        assert_eq!(key(&lnm, &KeyEvent::named(NamedKey::Enter, "")), b"\r\n");
+        assert_eq!(
+            key(&lnm, &KeyEvent::named(NamedKey::Enter, "A")),
+            b"\x1b\r\n"
+        );
+        assert_eq!(key(&lnm, &KeyEvent::char('m', "C")), b"\r\n");
+        assert_eq!(key(&lnm, &KeyEvent::named(NamedKey::KpEnter, "")), b"\r\n");
+        assert_eq!(key(&lnm, &KeyEvent::named(NamedKey::Up, "")), b"\x1b[A");
+        assert_eq!(key(&lnm, &KeyEvent::char('a', "")), b"a");
+        assert_eq!(
+            key(&Modes::default(), &KeyEvent::named(NamedKey::Enter, "")),
+            b"\r"
+        );
     }
 
     #[test]
@@ -188,7 +195,7 @@ mod tests {
         encode_key(
             &lnm(),
             KittyFlags::empty(),
-            &named(NamedKey::Enter, ""),
+            &KeyEvent::named(NamedKey::Enter, ""),
             &mut out,
         );
         assert_eq!(out, b"\r\r\n");
