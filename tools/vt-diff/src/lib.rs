@@ -8,16 +8,17 @@
 
 pub mod conformance;
 mod corpus;
+mod engine;
 pub mod inventory;
-mod snap;
+mod measure;
 pub mod spec;
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::path::PathBuf;
 
 pub use corpus::{Case, Step};
-use snap::{Engine, Snap};
+use engine::{Engine, Snap};
+pub use measure::{BenchRow, MemReport, Which, bench, mem};
 
 /// Scrollback lines both engines keep.
 pub const SCROLLBACK: usize = 10_000;
@@ -175,9 +176,9 @@ fn send_check() {
 }
 
 /// Runs a case through both engines and returns them with the case's steps applied.
-fn run_both(case: &Case) -> (snap::Alacritty, snap::Rio) {
-    let mut a = snap::Alacritty::new(case.cols, case.rows, SCROLLBACK);
-    let mut r = snap::Rio::new(case.cols, case.rows, SCROLLBACK);
+fn run_both(case: &Case) -> (engine::Alacritty, engine::Rio) {
+    let mut a = engine::Alacritty::new(case.cols, case.rows, SCROLLBACK);
+    let mut r = engine::Rio::new(case.cols, case.rows, SCROLLBACK);
     for step in &case.steps {
         match step {
             Step::Bytes(b) => {
@@ -314,105 +315,6 @@ fn show(case: &Case) -> String {
         .collect()
 }
 
-/// One row of the parse-throughput table.
-#[derive(Debug)]
-pub struct BenchRow {
-    /// Payload name.
-    pub name: &'static str,
-    /// `alacritty_terminal`, MiB/s.
-    pub alacritty: f64,
-    /// `rio-vt`, MiB/s.
-    pub rio: f64,
-}
-
-/// Parse throughput on the Plan B payloads, both engines (best of seven rounds).
-#[must_use]
-#[allow(clippy::cast_precision_loss)] // payload sizes are far below 2^52
-pub fn bench() -> Vec<BenchRow> {
-    const ROUNDS: usize = 7;
-    let mut rows = Vec::new();
-    for (name, payload) in corpus::bench_payloads(103, 28) {
-        let mib = payload.len() as f64 / (1024.0 * 1024.0);
-        let mut a = snap::Alacritty::new(103, 28, SCROLLBACK);
-        let mut r = snap::Rio::new(103, 28, SCROLLBACK);
-        // Warm both: fills scrollback so every round measures the steady state.
-        a.feed(&payload);
-        r.feed(&payload);
-        let best = |engine: &mut dyn Engine| {
-            let mut best = f64::MAX;
-            for _ in 0..ROUNDS {
-                let t = Instant::now();
-                engine.feed(&payload);
-                best = best.min(t.elapsed().as_secs_f64());
-            }
-            best
-        };
-        let ta = best(&mut a);
-        let tr = best(&mut r);
-        rows.push(BenchRow {
-            name,
-            alacritty: mib / ta,
-            rio: mib / tr,
-        });
-    }
-    rows
-}
-
-/// Which engine `mem` measures.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Which {
-    /// `alacritty_terminal`.
-    Alacritty,
-    /// `rio-vt`.
-    Rio,
-}
-
-/// Resident-set growth after 200,000 lines into 10,000 lines of scrollback at 103x28.
-#[derive(Debug)]
-pub struct MemReport {
-    /// RSS before the engine exists, KiB.
-    pub before: u64,
-    /// RSS after the lines were fed, KiB.
-    pub after: u64,
-}
-
-/// Measures one engine's memory.
-///
-/// # Errors
-/// [`Error::ReadRss`] or [`Error::NoRss`] when the resident set size cannot be read.
-pub fn mem(which: Which) -> Result<MemReport, Error> {
-    let mut payload = Vec::new();
-    for i in 1..=200_000u32 {
-        payload.extend_from_slice(format!("{i}\r\n").as_bytes());
-    }
-    let before = rss_kib()?;
-    let held: Box<dyn std::any::Any> = match which {
-        Which::Rio => {
-            let mut r = snap::Rio::new(103, 28, SCROLLBACK);
-            r.feed(&payload);
-            Box::new(r)
-        }
-        Which::Alacritty => {
-            let mut a = snap::Alacritty::new(103, 28, SCROLLBACK);
-            a.feed(&payload);
-            Box::new(a)
-        }
-    };
-    let after = rss_kib()?;
-    std::hint::black_box(held);
-    Ok(MemReport { before, after })
-}
-
-fn rss_kib() -> Result<u64, Error> {
-    let status = std::fs::read_to_string(Path::new("/proc/self/status")).map_err(Error::ReadRss)?;
-    status
-        .lines()
-        .find(|l| l.starts_with("VmRSS:"))
-        .and_then(|l| l.split_whitespace().nth(1))
-        .and_then(|v| v.parse().ok())
-        .ok_or(Error::NoRss)
-}
-
 #[allow(clippy::cast_possible_wrap)] // line counts are far below i64::MAX
 /// Both engines' full snapshots for one built-in case, as text.
 ///
@@ -430,7 +332,7 @@ pub fn dump(name: &str) -> Result<String, Error> {
         let _ = writeln!(out, "{label}: history {} cursor {:?}", s.history, s.cursor);
         for (i, l) in s.lines.iter().enumerate() {
             let t: String = l.iter().map(|c| c.text.as_str()).collect();
-            let wraps = l.last().is_some_and(|c| c.attrs & snap::attr::WRAP != 0);
+            let wraps = l.last().is_some_and(|c| c.attrs & engine::attr::WRAP != 0);
             let _ = writeln!(
                 out,
                 "  {:>3} |{t}|{}",
