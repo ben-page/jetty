@@ -523,7 +523,7 @@ impl ClientApp {
                 .selection
                 .as_ref()
                 .filter(|s| s.term == *t)
-                .and_then(|s| sel_range(s, v.top_line(), v.grid.cols, v.grid.rows));
+                .and_then(|s| sel_range(s, &v.row_starts, v.grid.cols));
         }
     }
 

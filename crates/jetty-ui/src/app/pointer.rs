@@ -5,7 +5,9 @@
 //! when shown, is the topmost pane.
 
 use egui::{CursorIcon, Event, LayerId, Modifiers, MouseWheelUnit, PointerButton, Pos2, Vec2};
-use jetty_protocol::{ClientMsg, LayoutNode, MouseEvent, MouseKind, MouseMode, TabId, TerminalId};
+use jetty_protocol::{
+    ClientMsg, LayoutNode, MouseEvent, MouseKind, MouseMode, Pos, TabId, TerminalId,
+};
 
 use super::{ClientApp, CopyTarget, ReportedPress, SepDrag};
 use crate::input_router::{WheelAction, cell_at, middle_paste_target, mouse_mods, wheel_action};
@@ -110,12 +112,9 @@ impl ClientApp {
         Some(cell_at(rel, self.cell_px, v.grid.cols, v.grid.rows))
     }
 
-    /// A viewport row as an absolute selection line, the form
-    /// `SelectTextAbs` takes.
-    fn line_of(&self, term: TerminalId, row: u16) -> u64 {
-        self.terms
-            .get(&term)
-            .map_or(0, |v| v.top_line() + u64::from(row))
+    /// The position of the cell (`col`, `row`) of `term`.
+    fn pos_of(&self, term: TerminalId, cell: (u16, u16)) -> Option<Pos> {
+        self.terms.get(&term)?.pos_at(cell.1, cell.0)
     }
 
     fn reporting(&self, term: TerminalId, mods: Modifiers) -> bool {
@@ -187,14 +186,15 @@ impl ClientApp {
         if button != PointerButton::Primary {
             return; // right-click opens the pane menu (see `view`)
         }
-        let line = self.line_of(term, cell.1);
-        let epoch = self.terms.get(&term).map_or(0, |v| v.epoch);
-        let mut sel = Selection::new(term, epoch, (line, cell.0));
-        match self.clicks.press(time, (line, cell.0)) {
+        let Some(at) = self.pos_of(term, cell) else {
+            return;
+        };
+        let mut sel = Selection::new(term, at);
+        self.pending_span = None;
+        match self.clicks.press(time, at) {
             2 => {
-                if let Some(v) = self.terms.get(&term) {
-                    sel.extend_word(v.grid.row(cell.1));
-                }
+                sel.kind = SelKind::Word;
+                self.request_span(term, at);
             }
             3 => sel.kind = SelKind::Line,
             _ => {}
@@ -219,6 +219,8 @@ impl ClientApp {
         if button == PointerButton::Primary && self.sel_drag.take().is_some() {
             match self.selection.clone() {
                 Some(sel) if sel.is_empty() => self.selection = None,
+                // The word span is not here yet; its answer offers the text.
+                Some(_) if self.pending_span.is_some() => {}
                 // The selection settled: offer it as PRIMARY.
                 Some(sel) => self.request_text(&sel, CopyTarget::Primary),
                 None => {}
@@ -254,9 +256,9 @@ impl ClientApp {
         }
         if let Some(term) = self.sel_drag {
             if let Some(cell) = self.cell(term, pos) {
-                let line = self.line_of(term, cell.1);
-                if let Some(sel) = &mut self.selection {
-                    sel.head = (line, cell.0);
+                let head = self.pos_of(term, cell);
+                if let (Some(sel), Some(head)) = (&mut self.selection, head) {
+                    sel.head = head;
                 }
             }
             return;

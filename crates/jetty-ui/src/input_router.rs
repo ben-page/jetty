@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use egui::{Event, Key, Modifiers};
 use jetty_config::{Action, Chord};
 use jetty_core::FocusDir;
-use jetty_protocol::{KeyEvent, KeyKind, MAX_KEY_TEXT, Modes, MouseMode};
+use jetty_protocol::{KeyEvent, KeyKind, MAX_KEY_TEXT, Modes, MouseMode, Pos};
 
 use crate::input::{key_event, may_type_text};
 
@@ -328,14 +328,14 @@ pub const MULTI_CLICK_SECS: f64 = 0.4;
 /// Counts single, double and triple clicks at one cell.
 #[derive(Debug, Default)]
 pub struct ClickCounter {
-    last: Option<(f64, (u64, u16))>,
+    last: Option<(f64, Pos)>,
     count: u8,
 }
 
 impl ClickCounter {
-    /// Registers a press at `at` (line, column) at time `now` (seconds) and
-    /// returns the click count: 1, 2 or 3 (a fourth click starts over).
-    pub fn press(&mut self, now: f64, at: (u64, u16)) -> u8 {
+    /// Registers a press at `at` at time `now` (seconds) and returns the
+    /// click count: 1, 2 or 3 (a fourth click starts over).
+    pub fn press(&mut self, now: f64, at: Pos) -> u8 {
         let continues = self
             .last
             .is_some_and(|(t, pos)| pos == at && now - t <= MULTI_CLICK_SECS);
@@ -745,16 +745,20 @@ mod tests {
         assert_eq!(w.add(-0.4), -1);
     }
 
+    fn at(line: u64, offset: u32) -> Pos {
+        Pos::new(jetty_protocol::ScreenView::Primary, line, offset)
+    }
+
     #[test]
     fn clicks_count_to_three_then_start_over() {
         let mut c = ClickCounter::default();
-        assert_eq!(c.press(0.0, (1, 1)), 1);
-        assert_eq!(c.press(0.1, (1, 1)), 2);
-        assert_eq!(c.press(0.2, (1, 1)), 3);
-        assert_eq!(c.press(0.3, (1, 1)), 1);
+        assert_eq!(c.press(0.0, at(1, 1)), 1);
+        assert_eq!(c.press(0.1, at(1, 1)), 2);
+        assert_eq!(c.press(0.2, at(1, 1)), 3);
+        assert_eq!(c.press(0.3, at(1, 1)), 1);
         // Too slow, or somewhere else: a new single click.
-        assert_eq!(c.press(2.0, (1, 1)), 1);
-        assert_eq!(c.press(2.1, (4, 1)), 1);
+        assert_eq!(c.press(2.0, at(1, 1)), 1);
+        assert_eq!(c.press(2.1, at(4, 1)), 1);
     }
 
     #[test]

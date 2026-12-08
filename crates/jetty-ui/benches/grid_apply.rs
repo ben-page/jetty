@@ -8,12 +8,17 @@
 use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use jetty_protocol::{Color, RowBuilder, Style, TermUpdate, TerminalId, flags};
+use jetty_protocol::{Color, Pos, RowBuilder, ScreenView, Style, TermUpdate, TerminalId, flags};
 use jetty_ui::Selection;
 use jetty_ui::term_view::TermView;
 
 const COLS: u16 = 200;
 const ROWS: u16 = 50;
+
+/// The position of the first cell of logical line `line`.
+fn line_start(line: u64) -> Pos {
+    Pos::new(ScreenView::Primary, line, 0)
+}
 
 /// A full 200x50 update with mixed colours and attributes.
 fn full_update() -> TermUpdate {
@@ -45,6 +50,7 @@ fn full_update() -> TermUpdate {
     u.rows = ROWS;
     u.full = true;
     u.changed = changed;
+    u.row_starts = (0..ROWS).map(|row| line_start(u64::from(row))).collect();
     u
 }
 
@@ -72,9 +78,9 @@ fn apply(c: &mut Criterion) {
         });
     });
 
-    // Ten lines on the live screen: absolute line == screen row while nothing has scrolled.
-    let mut sel = Selection::new(TerminalId::from(1), 0, (20, 0));
-    sel.head = (29, COLS - 1);
+    // Ten lines on the live screen: every row is its own logical line here.
+    let mut sel = Selection::new(TerminalId::from(1), line_start(20));
+    sel.head = Pos::new(ScreenView::Primary, 29, u32::from(COLS - 1));
     let mut view = TermView::default();
     view.apply(&full);
     assert!(

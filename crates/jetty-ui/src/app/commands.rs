@@ -3,7 +3,8 @@
 //! selecting all, and opening the command palette.
 
 use jetty_protocol::{
-    ClientMsg, LaunchPlace, LayoutNode, SessionId, TabId, TabView, TerminalId, WorkspaceView,
+    ClientMsg, LaunchPlace, LayoutNode, Pos, SessionId, SpanKind, TabId, TabView, TerminalId,
+    WorkspaceView,
 };
 
 use super::dialogs::{
@@ -14,7 +15,7 @@ use super::{ClientApp, Confirmed, CopyTarget, Dialog};
 use crate::menus::Command;
 use crate::palette::{ActionSource, Palette, PaletteContext, PaletteSource};
 use crate::profiles::{launch_spec, reopen_launch};
-use crate::selection::{SelKind, Selection};
+use crate::selection::{SelKind, Selection, WORD_CHARS};
 
 impl ClientApp {
     /// Carries out a command from a menu, the tab bar or a shortcut.
@@ -250,8 +251,8 @@ impl ClientApp {
     }
 
     /// Asks the server for the selected text; it is copied when it arrives.
-    /// Selection lines are absolute, as `SelectTextAbs` expects, so output
-    /// arriving meanwhile cannot shift them.
+    /// The selection names positions, so output arriving meanwhile cannot
+    /// shift it.
     fn copy(&mut self) {
         let Some(sel) = self.selection.clone() else {
             return;
@@ -260,21 +261,32 @@ impl ClientApp {
     }
 
     /// Queues `target` for the answer and asks the server for the text of
-    /// `sel`. Every `SelectTextAbs` goes through here: answers arrive once
+    /// `sel`. Every `SelectRange` goes through here: answers arrive once
     /// each, in order, and `SelectedText` pops the queue.
     pub(super) fn request_text(&mut self, sel: &Selection, target: CopyTarget) {
-        let Some(v) = self.terms.get(&sel.term) else {
+        if !self.terms.contains_key(&sel.term) {
             return;
-        };
-        let last_col = v.grid.cols.saturating_sub(1);
-        let ((l0, c0), (l1, c1)) = sel.range();
+        }
         self.copy_targets.push_back(target);
-        self.send(ClientMsg::SelectTextAbs {
+        self.send(ClientMsg::SelectRange {
             term: sel.term,
-            epoch: sel.epoch,
-            start: (l0, c0.min(last_col)),
-            end: (l1, c1.min(last_col)),
+            range: sel.range(),
             block: false,
+        });
+    }
+
+    /// Asks the server for the word around `at`; [`ClientApp::pending_span`]
+    /// remembers which answer is wanted.
+    pub(super) fn request_span(&mut self, term: TerminalId, at: Pos) {
+        let request = self.next_request;
+        self.next_request = request.wrapping_add(1);
+        self.pending_span = Some((term, request));
+        self.send(ClientMsg::Span {
+            term,
+            request,
+            at,
+            kind: SpanKind::Word,
+            word_chars: WORD_CHARS.to_owned(),
         });
     }
 
@@ -282,13 +294,13 @@ impl ClientApp {
         let Some(v) = self.terms.get(&term) else {
             return;
         };
-        let oldest = v.scrolled.saturating_sub(u64::from(v.history));
-        let last = v.scrolled + u64::from(v.grid.rows.saturating_sub(1));
+        let Some(last) = v.row_starts.last() else {
+            return;
+        };
         self.selection = Some(Selection {
             term,
-            epoch: v.epoch,
-            anchor: (oldest, 0),
-            head: (last, u16::MAX),
+            anchor: v.oldest,
+            head: Pos::new(last.screen, last.line, u32::MAX),
             kind: SelKind::Line,
         });
         if let Some(sel) = self.selection.clone() {

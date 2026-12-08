@@ -502,6 +502,10 @@ pub struct ClientApp {
     /// The terminal a selection drag is in.
     sel_drag: Option<TerminalId>,
     clicks: ClickCounter,
+    /// The id the next `Span` or `Search` request carries.
+    next_request: u32,
+    /// The word-span request whose answer is still wanted: its terminal and id.
+    pending_span: Option<(TerminalId, u32)>,
     reported: Option<ReportedPress>,
     last_report_cell: Option<(u16, u16)>,
     wheel: WheelAccum,
@@ -632,6 +636,8 @@ impl ClientApp {
             selection: None,
             sel_drag: None,
             clicks: ClickCounter::default(),
+            next_request: 0,
+            pending_span: None,
             reported: None,
             last_report_cell: None,
             wheel: WheelAccum::default(),

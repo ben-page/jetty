@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use jetty_protocol::{DecodedCell, Modes, Style, TermUpdate, TerminalId, decode_row};
+use jetty_protocol::{DecodedCell, Modes, Pos, Style, TermUpdate, TerminalId, decode_row};
 use jetty_render::grid::{GridView, SelRange};
 
 use crate::selection::Selection;
@@ -20,10 +20,10 @@ pub struct TermView {
     pub display_offset: u32,
     /// Lines of scrollback available.
     pub history: u32,
-    /// The terminal's epoch: absolute lines are comparable within one.
-    pub epoch: u32,
-    /// Lines scrolled off the top of the live screen since the epoch began.
-    pub scrolled: u64,
+    /// The position of every viewport row's first cell.
+    pub row_starts: Vec<Pos>,
+    /// The oldest position the terminal's screen still holds.
+    pub oldest: Pos,
     /// Decode buffer, reused so a row update allocates nothing.
     scratch: Vec<DecodedCell>,
     /// Rows a full update carried (reused).
@@ -93,67 +93,79 @@ impl TermView {
         self.modes = u.modes;
         self.display_offset = u.display_offset;
         self.history = u.history;
-        self.epoch = u.epoch;
-        self.scrolled = u.scrolled;
+        self.row_starts.clone_from(&u.row_starts);
+        self.oldest = u.oldest;
     }
 
-    /// The absolute line of the top viewport row.
+    /// The position of the cell at viewport (`row`, `col`): its row's start
+    /// plus the column. `None` outside the grid.
     #[must_use]
-    pub fn top_line(&self) -> u64 {
-        self.scrolled.saturating_sub(u64::from(self.display_offset))
+    pub fn pos_at(&self, row: u16, col: u16) -> Option<Pos> {
+        if col >= self.grid.cols {
+            return None;
+        }
+        let start = self.row_starts.get(usize::from(row))?;
+        Some(Pos::new(
+            start.screen,
+            start.line,
+            start.offset + u32::from(col),
+        ))
     }
 
     /// Whether `sel` still names the text it was made on once update `u` is
-    /// applied (`self` still holds the state before `u`). Absolute lines
-    /// survive output that scrolls the screen, so a non-empty selection is
-    /// lost only when:
-    /// 1. the epoch or the column count changed;
-    /// 2. its first line has rotated out of the scrollback;
-    /// 3. a changed row of `u` covers a selected line on the live screen
-    ///    that was visible before, and the row's text differs from the old
-    ///    text at that absolute line (rows below a scroll margin can be
-    ///    renumbered without an epoch change). History lines are immutable,
-    ///    so they are never compared; a line not visible before cannot be
-    ///    compared and is kept.
+    /// applied (`self` still holds the state before `u`). Positions survive
+    /// output that scrolls the screen and a resize that reflows it, so a
+    /// non-empty selection is lost only when:
+    /// 1. the update is for another screen;
+    /// 2. the text at its start has been evicted (`u.oldest`);
+    /// 3. a changed live row that was on screen before, at the same start
+    ///    position, overlaps it with different text (a program edited the
+    ///    row in place). Skipped when the size changed: a reflowed row
+    ///    cannot be compared cell by cell. History rows are immutable, so
+    ///    they are never compared.
     ///
-    /// An empty selection (a click) survives unless the epoch or columns changed. A method because it
-    /// reuses the decode buffer.
+    /// An empty selection (a click) survives anything on its screen. A
+    /// method because it reuses the decode buffer.
     #[must_use]
     pub fn selection_survives(&mut self, sel: &Selection, u: &TermUpdate) -> bool {
-        // Before the empty check: a click that outlives an epoch change
-        // must not become a drag carrying the old epoch.
-        if u.epoch != sel.epoch || u.cols != self.grid.cols {
+        if u.row_starts
+            .first()
+            .is_some_and(|s| s.screen != sel.anchor.screen)
+        {
             return false;
         }
         if sel.is_empty() {
             return true;
         }
-        let ((first, _), (last, _)) = sel.range();
-        if first < u.scrolled.saturating_sub(u64::from(u.history)) {
+        let range = sel.range();
+        if range.start < u.oldest {
             return false;
         }
-        let old_top = self.top_line();
-        let new_top = u.scrolled.saturating_sub(u64::from(u.display_offset));
-        let cols = usize::from(self.grid.cols);
+        if (u.cols, u.rows) != (self.grid.cols, self.grid.rows) || !self.grid.is_consistent() {
+            return true;
+        }
+        let cols = usize::from(u.cols);
         for r in &u.changed {
-            if r.index >= u.rows {
+            if r.index >= u.rows || u32::from(r.index) < u.display_offset {
                 continue;
             }
-            let line = new_top + u64::from(r.index);
-            // Only live-screen lines can change in place, and only lines
-            // that were visible before can be compared.
-            if line < u.scrolled || line < first || line > last || line < old_top {
-                continue;
-            }
-            let Ok(old_row) = u16::try_from(line - old_top) else {
+            let Some(&start) = u.row_starts.get(usize::from(r.index)) else {
                 continue;
             };
-            if old_row >= self.grid.rows || !self.grid.is_consistent() {
+            let last = Pos::new(
+                start.screen,
+                start.line,
+                start.offset + u32::from(u.cols) - 1,
+            );
+            if last < range.start || start > range.end {
                 continue;
             }
+            let Some(old_row) = self.row_starts.iter().position(|s| *s == start) else {
+                continue;
+            };
             decode_row(r, u.cols, &mut self.scratch);
-            let start = usize::from(old_row) * cols;
-            let Some(old) = self.grid.cells.get(start..start + cols) else {
+            let from = old_row * cols;
+            let Some(old) = self.grid.cells.get(from..from + cols) else {
                 continue;
             };
             let same = self.scratch.len() == old.len()
@@ -166,40 +178,41 @@ impl TermView {
     }
 }
 
-/// The part of `sel` visible in a `cols` x `rows` viewport whose top row is
-/// absolute line `top_line`, in viewport cells; `None` if nothing of it is
-/// visible or it is empty.
+/// The part of `sel` visible in a viewport of `cols` columns whose rows start
+/// at `row_starts`, in viewport cells; `None` if nothing of it is visible or
+/// it is empty.
 #[must_use]
-pub fn sel_range(sel: &Selection, top_line: u64, cols: u16, rows: u16) -> Option<SelRange> {
-    if sel.is_empty() || cols == 0 || rows == 0 {
+pub fn sel_range(sel: &Selection, row_starts: &[Pos], cols: u16) -> Option<SelRange> {
+    if sel.is_empty() || cols == 0 {
         return None;
     }
-    let ((l0, c0), (l1, c1)) = sel.range();
-    let last_row = u64::from(rows) - 1;
-    if l1 < top_line || l0 > top_line + last_row {
-        return None;
-    }
+    let range = sel.range();
     let last_col = cols - 1;
-    let start = if l0 < top_line {
-        (0, 0)
-    } else {
-        (to_u16(l0 - top_line), c0.min(last_col))
-    };
-    let end = if l1 - top_line > last_row {
-        (rows - 1, last_col)
-    } else {
-        (to_u16(l1 - top_line), c1.min(last_col))
+    let last_cell =
+        |start: Pos| Pos::new(start.screen, start.line, start.offset + u32::from(last_col));
+    let overlaps = |start: &Pos| last_cell(*start) >= range.start && *start <= range.end;
+    let first = row_starts.iter().position(overlaps)?;
+    let last = row_starts.iter().rposition(overlaps)?;
+    let col_in = |start: Pos, at: Pos| {
+        if at <= start {
+            0
+        } else if at >= last_cell(start) {
+            last_col
+        } else {
+            u16::try_from(at.offset - start.offset).unwrap_or(last_col)
+        }
     };
     Some(SelRange {
-        start,
-        end,
+        start: (
+            u16::try_from(first).ok()?,
+            col_in(*row_starts.get(first)?, range.start),
+        ),
+        end: (
+            u16::try_from(last).ok()?,
+            col_in(*row_starts.get(last)?, range.end),
+        ),
         block: false,
     })
-}
-
-/// A row already known to be within `0..rows`.
-fn to_u16(v: u64) -> u16 {
-    u16::try_from(v).unwrap_or(u16::MAX)
 }
 
 /// How much to grow (or shrink, if negative) a pane's grid area, in
@@ -255,7 +268,7 @@ impl ResizeTracker {
 mod tests {
     use super::*;
     use crate::selection::SelKind;
-    use jetty_protocol::{EncodedRow, Run};
+    use jetty_protocol::{EncodedRow, Run, ScreenView};
 
     fn row(index: u16, text: &str) -> EncodedRow {
         let mut run = Run::default();
@@ -371,197 +384,172 @@ mod tests {
         assert_eq!(text(&v, 3), "z");
     }
 
-    fn sel(anchor: (u64, u16), head: (u64, u16), kind: SelKind) -> Selection {
+    fn p(line: u64, offset: u32) -> Pos {
+        Pos::new(ScreenView::Primary, line, offset)
+    }
+
+    fn sel(anchor: Pos, head: Pos, kind: SelKind) -> Selection {
         Selection {
             term: TerminalId::from(1),
-            epoch: 0,
             anchor,
             head,
             kind,
         }
     }
 
-    #[test]
-    fn sel_range_maps_absolute_lines_to_viewport_rows() {
-        let s = sel((101, 2), (102, 5), SelKind::Cell);
-        let got = sel_range(&s, 100, 10, 5).unwrap();
-        assert_eq!((got.start, got.end, got.block), ((1, 2), (2, 5), false));
-        // Scrolled back 2 lines: the top row is line 98.
-        let got = sel_range(&s, 98, 10, 5).unwrap();
-        assert_eq!((got.start, got.end), ((3, 2), (4, 5)));
-        // Starts above the viewport, ends below it.
-        let s = sel((97, 4), (109, 1), SelKind::Cell);
-        let got = sel_range(&s, 100, 10, 5).unwrap();
-        assert_eq!((got.start, got.end), ((0, 0), (4, 9)));
-        // Line selections end at the last column.
-        let s = sel((101, 4), (101, 4), SelKind::Line);
-        let got = sel_range(&s, 100, 10, 5).unwrap();
-        assert_eq!((got.start, got.end), ((1, 0), (1, 9)));
-        // Entirely above or below the viewport, or empty: nothing to draw.
-        assert!(sel_range(&sel((90, 0), (91, 3), SelKind::Cell), 100, 10, 5).is_none());
-        assert!(sel_range(&sel((105, 0), (106, 3), SelKind::Cell), 100, 10, 5).is_none());
-        assert!(sel_range(&sel((101, 1), (101, 1), SelKind::Cell), 100, 10, 5).is_none());
+    fn starts() -> Vec<Pos> {
+        vec![p(7, 0), p(7, 5), p(8, 0)]
     }
 
-    #[test]
-    fn top_line_is_scrolled_minus_display_offset() {
-        let mut v = TermView {
-            scrolled: 10,
-            display_offset: 3,
-            ..TermView::default()
-        };
-        assert_eq!(v.top_line(), 7);
-        v.display_offset = 30;
-        assert_eq!(v.top_line(), 0, "saturates");
-    }
-
-    /// A view of `rows` rows, the given rows holding `texts`, at `scrolled`.
-    fn view_with(rows: u16, scrolled: u64, history: u32, texts: &[&str]) -> TermView {
-        let mut v = TermView::default();
+    /// A 5-column view of three rows holding `texts`, starting at `starts()`.
+    fn view_with(texts: &[&str]) -> TermView {
         let changed = texts
             .iter()
             .enumerate()
             .map(|(i, t)| row(u16::try_from(i).unwrap(), t))
             .collect();
-        let mut u = update(10, rows, true, changed);
-        u.scrolled = scrolled;
-        u.history = history;
+        let mut u = update(5, 3, true, changed);
+        u.row_starts = starts();
+        let mut v = TermView::default();
         v.apply(&u);
         v
     }
 
-    /// An update of a 10 x `rows` terminal at `scrolled` changing the given
-    /// `(row, text)` pairs.
-    fn next(rows: u16, scrolled: u64, history: u32, changed: &[(u16, &str)]) -> TermUpdate {
+    /// An update of the view's shape changing the given `(row, text)` pairs.
+    fn next(changed: &[(u16, &str)]) -> TermUpdate {
         let mut u = update(
-            10,
-            rows,
+            5,
+            3,
             false,
             changed.iter().map(|&(r, t)| row(r, t)).collect(),
         );
-        u.scrolled = scrolled;
-        u.history = history;
+        u.row_starts = starts();
         u
     }
 
     #[test]
-    fn history_selection_survives_streaming_output() {
-        // History is full (20): each update scrolls one line out of the top,
-        // so the oldest held line (scrolled - 20) climbs from 81 to 85. The
-        // selection on lines 85..=86 survives until line 85 itself rotates out.
-        let mut v = view_with(5, 100, 20, &["a", "b", "c", "d", "e"]);
-        let s = sel((85, 0), (86, 4), SelKind::Cell);
-        for i in 1..=6u64 {
-            let rows: Vec<(u16, &str)> = (0..5).map(|r| (r, "new")).collect();
-            let mut u = next(5, 100 + i, 20, &rows);
-            u.full = true;
-            // Oldest held line is 80 + i: held through 85, gone at 86.
-            assert_eq!(v.selection_survives(&s, &u), i <= 5, "update {i}");
-            v.apply(&u);
-        }
+    fn pos_at_adds_the_column_to_the_row_start() {
+        let v = view_with(&["abcde", "fghij", "klmno"]);
+        assert_eq!(v.pos_at(1, 2), Some(p(7, 7)));
+        assert_eq!(v.pos_at(2, 0), Some(p(8, 0)));
     }
 
     #[test]
-    fn click_does_not_survive_an_epoch_change() {
-        let mut v = view_with(5, 100, 20, &[]);
-        let click = sel((101, 3), (101, 3), SelKind::Cell);
-        assert!(v.selection_survives(&click, &next(5, 100, 20, &[])));
-        let mut u = next(5, 100, 20, &[]);
-        u.epoch = 1;
-        assert!(!v.selection_survives(&click, &u));
+    fn pos_at_outside_the_grid_is_none() {
+        let v = view_with(&["abcde", "fghij", "klmno"]);
+        assert_eq!(v.pos_at(3, 0), None);
+        assert_eq!(v.pos_at(0, 5), None);
     }
 
     #[test]
-    fn live_line_is_compared_while_scrolled_back() {
-        // scrolled 100, display_offset 2: viewport row r is line 98 + r, so
-        // live line 101 is old row 3.
+    fn sel_range_maps_positions_to_cells() {
+        let s = sel(p(7, 3), p(7, 7), SelKind::Cell);
+        let got = sel_range(&s, &starts(), 5).unwrap();
+        assert_eq!((got.start, got.end, got.block), ((0, 3), (1, 2), false));
+        // A line selection covers whole rows of its logical line.
+        let s = sel(p(7, 3), p(7, 3), SelKind::Line);
+        let got = sel_range(&s, &starts(), 5).unwrap();
+        assert_eq!((got.start, got.end), ((0, 0), (1, 4)));
+    }
+
+    #[test]
+    fn sel_range_clips_at_the_viewport() {
+        let s = sel(p(2, 0), p(7, 1), SelKind::Cell);
+        let got = sel_range(&s, &starts(), 5).unwrap();
+        assert_eq!((got.start, got.end), ((0, 0), (0, 1)));
+        let s = sel(p(8, 3), p(20, 0), SelKind::Cell);
+        let got = sel_range(&s, &starts(), 5).unwrap();
+        assert_eq!((got.start, got.end), ((2, 3), (2, 4)));
+        assert!(sel_range(&sel(p(9, 0), p(9, 3), SelKind::Cell), &starts(), 5).is_none());
+        assert!(sel_range(&sel(p(7, 1), p(7, 1), SelKind::Cell), &starts(), 5).is_none());
+    }
+
+    #[test]
+    fn sel_range_of_another_screen_is_none() {
+        let alt = |line, offset| Pos::new(ScreenView::Alternate, line, offset);
+        let s = sel(alt(7, 0), alt(8, 2), SelKind::Cell);
+        assert!(sel_range(&s, &starts(), 5).is_none());
+    }
+
+    #[test]
+    fn selection_survives_output_that_scrolls() {
+        let mut v = view_with(&["abcde", "fghij", "klmno"]);
+        let s = sel(p(7, 6), p(8, 2), SelKind::Cell);
+        // One line scrolled off: the rows now start one row later, text moved up.
+        let mut u = next(&[(0, "fghij"), (1, "klmno"), (2, "pqrst")]);
+        u.full = true;
+        u.row_starts = vec![p(7, 5), p(8, 0), p(9, 0)];
+        assert!(v.selection_survives(&s, &u));
+    }
+
+    #[test]
+    fn selection_survives_a_resize() {
+        let mut v = view_with(&["abcde", "fghij", "klmno"]);
+        let s = sel(p(7, 3), p(7, 7), SelKind::Cell);
         let mut u = update(
             10,
-            5,
+            3,
             true,
-            ["a", "b", "c", "d", "e"]
-                .iter()
-                .enumerate()
-                .map(|(i, t)| row(u16::try_from(i).unwrap(), t))
-                .collect(),
+            vec![row(0, "abcdefghij"), row(1, "klmno"), row(2, "")],
         );
-        u.scrolled = 100;
-        u.display_offset = 2;
-        u.history = 20;
-        let mut v = TermView::default();
-        v.apply(&u);
-        let s = sel((101, 0), (101, 4), SelKind::Cell);
-        let mut changed = next(5, 100, 20, &[(3, "zzz")]);
-        changed.display_offset = 2;
-        assert!(!v.selection_survives(&s, &changed));
-        let mut same = next(5, 100, 20, &[(3, "d")]);
-        same.display_offset = 2;
-        assert!(v.selection_survives(&s, &same));
-    }
-
-    #[test]
-    fn selection_rotated_out_of_history_is_dropped() {
-        let mut v = view_with(5, 22, 20, &["a", "b", "c", "d", "e"]);
-        let s = sel((2, 0), (3, 4), SelKind::Cell);
-        // Oldest held line is 22 - 20 = 2: still there.
-        assert!(v.selection_survives(&s, &next(5, 22, 20, &[])));
-        // Oldest held line is 3: line 2 has rotated out.
-        assert!(!v.selection_survives(&s, &next(5, 23, 20, &[])));
-    }
-
-    #[test]
-    fn selection_dies_with_its_epoch() {
-        let mut v = view_with(5, 100, 20, &[]);
-        let s = sel((90, 0), (91, 4), SelKind::Cell);
-        assert!(v.selection_survives(&s, &next(5, 100, 20, &[])));
-        let mut u = next(5, 100, 20, &[]);
-        u.epoch = 1;
-        assert!(!v.selection_survives(&s, &u));
-        let mut u = next(5, 100, 20, &[]);
-        u.cols = 12;
-        assert!(!v.selection_survives(&s, &u));
-    }
-
-    #[test]
-    fn live_line_rewritten_in_place_drops_the_selection() {
-        let mut v = view_with(5, 100, 20, &["a", "b", "c", "d", "e"]);
-        // Live line 101 is viewport row 1.
-        let s = sel((101, 0), (102, 4), SelKind::Cell);
-        assert!(!v.selection_survives(&s, &next(5, 100, 20, &[(1, "zzz")])));
-        // The same text again is not a change.
-        assert!(v.selection_survives(&s, &next(5, 100, 20, &[(1, "b")])));
-        // A changed row outside the selection is fine.
-        assert!(v.selection_survives(&s, &next(5, 100, 20, &[(4, "zzz")])));
-    }
-
-    #[test]
-    fn live_line_moved_up_unchanged_keeps_the_selection() {
-        let mut v = view_with(5, 100, 20, &["a", "b", "c", "d", "e"]);
-        // Line 102 holds "c". After one scroll it sits at row 1 of the new
-        // screen (scrolled 101), and the update carries every row.
-        let s = sel((102, 0), (102, 4), SelKind::Cell);
-        let rows = [(0, "b"), (1, "c"), (2, "d"), (3, "e"), (4, "f")];
-        let mut u = next(5, 101, 21, &rows);
-        u.full = true;
+        u.row_starts = vec![p(7, 0), p(8, 0), p(9, 0)];
         assert!(v.selection_survives(&s, &u));
-        // Had line 102 changed instead, it would be dropped.
-        let rows = [(0, "b"), (1, "q"), (2, "d"), (3, "e"), (4, "f")];
-        let mut u = next(5, 101, 21, &rows);
-        u.full = true;
+        // A height change reflows too: a row that keeps its start but holds
+        // other text is not a program's edit.
+        let mut u = update(5, 2, true, vec![row(0, "abcde"), row(1, "ZZZZZ")]);
+        u.row_starts = vec![p(7, 0), p(7, 5)];
+        assert!(v.selection_survives(&s, &u));
+    }
+
+    #[test]
+    fn selection_is_lost_when_its_text_is_evicted() {
+        let mut v = view_with(&["abcde", "fghij", "klmno"]);
+        let s = sel(p(7, 1), p(8, 2), SelKind::Cell);
+        let mut u = next(&[]);
+        u.oldest = p(8, 0);
+        assert!(!v.selection_survives(&s, &u));
+        u.oldest = p(7, 1);
+        assert!(v.selection_survives(&s, &u));
+    }
+
+    #[test]
+    fn selection_is_lost_on_a_screen_switch() {
+        let mut v = view_with(&["abcde", "fghij", "klmno"]);
+        let s = sel(p(7, 1), p(8, 2), SelKind::Cell);
+        let mut u = next(&[]);
+        u.row_starts = (0..3)
+            .map(|r| Pos::new(ScreenView::Alternate, r, 0))
+            .collect();
         assert!(!v.selection_survives(&s, &u));
     }
 
     #[test]
-    fn user_scroll_keeps_the_selection() {
-        let mut v = view_with(5, 100, 20, &["a", "b", "c", "d", "e"]);
-        let s = sel((95, 0), (96, 4), SelKind::Cell);
-        let rows: Vec<(u16, &str)> = (0..5).map(|r| (r, "h")).collect();
-        let mut u = next(5, 100, 20, &rows);
-        u.full = true;
-        u.display_offset = 6;
+    fn selection_is_lost_when_a_live_row_changes_under_it() {
+        let mut v = view_with(&["abcde", "fghij", "klmno"]);
+        let s = sel(p(7, 1), p(7, 3), SelKind::Cell);
+        assert!(!v.selection_survives(&s, &next(&[(0, "xbcde")])));
+        // The same text is no change; a row outside the selection is fine.
+        assert!(v.selection_survives(&s, &next(&[(0, "abcde")])));
+        assert!(v.selection_survives(&s, &next(&[(2, "zzzzz")])));
+    }
+
+    #[test]
+    fn history_rows_are_never_compared() {
+        let mut v = view_with(&["abcde", "fghij", "klmno"]);
+        let s = sel(p(7, 1), p(7, 3), SelKind::Cell);
+        let mut u = next(&[(0, "xbcde")]);
+        u.display_offset = 1;
         assert!(v.selection_survives(&s, &u));
-        v.apply(&u);
-        assert_eq!(v.top_line(), 94);
+    }
+
+    #[test]
+    fn an_empty_selection_survives_output() {
+        let mut v = view_with(&["abcde", "fghij", "klmno"]);
+        let click = sel(p(7, 1), p(7, 1), SelKind::Cell);
+        assert!(v.selection_survives(&click, &next(&[(0, "xxxxx")])));
+        let mut u = next(&[]);
+        u.oldest = p(9, 0);
+        assert!(v.selection_survives(&click, &u));
     }
 
     #[test]

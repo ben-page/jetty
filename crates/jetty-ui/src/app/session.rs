@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use crossbeam_channel::Receiver;
 use jetty_protocol::{
-    AttachTo, ClientMsg, LaunchSpec, LayoutNode, ServerMsg, TerminalId, WorkspaceView,
+    AttachTo, ClientMsg, LaunchSpec, LayoutNode, PosRange, ServerMsg, TerminalId, WorkspaceView,
 };
 
 use super::commands::shows_in_tab;
@@ -119,6 +119,7 @@ impl ClientApp {
         self.quitting = false;
         self.pending_paste = None;
         self.copy_targets.clear();
+        self.pending_span = None;
         self.last_report_cell = None;
         self.reset_windows();
         self.workspaces.reset();
@@ -186,6 +187,20 @@ impl ClientApp {
                     None => {}
                 }
             }
+            ServerMsg::Span {
+                term,
+                request,
+                range,
+            } => self.apply_span(term, request, range),
+            ServerMsg::SearchResult {
+                term,
+                request,
+                outcome,
+            } => {
+                // The search bar is not built yet; it will draw `Found` ranges
+                // through `sel_range`.
+                tracing::debug!(?term, request, ?outcome, "search result");
+            }
             ServerMsg::ClosedSessions(list) => {
                 self.closed = list;
                 if let Some(ov) = &mut self.overview {
@@ -211,6 +226,29 @@ impl ClientApp {
             | ServerMsg::OverviewRequest(_)
             | ServerMsg::OpenOverview { .. }) => self.summoned(msg),
             _ => {}
+        }
+    }
+
+    /// Applies the answer to a word-span request: the selection becomes the
+    /// word, and, if the button is already up, is offered as PRIMARY. An
+    /// answer for any other request changes nothing.
+    fn apply_span(&mut self, term: TerminalId, request: u32, range: Option<PosRange>) {
+        if !span_answer(&mut self.pending_span, term, request) {
+            return;
+        }
+        let Some(sel) = self.selection.as_mut().filter(|s| s.term == term) else {
+            return;
+        };
+        match range {
+            Some(range) => sel.apply_span(range),
+            // Nothing to select: drop the click the word was to grow from.
+            None if sel.anchor == sel.head => self.selection = None,
+            None => {}
+        }
+        if self.sel_drag.is_none()
+            && let Some(sel) = self.selection.clone()
+        {
+            self.request_text(&sel, CopyTarget::Primary);
         }
     }
 
@@ -448,6 +486,17 @@ fn failure_text(e: &UiError) -> String {
     }
 }
 
+/// Whether a `Span` answer is the one wanted: it is for the pending request,
+/// which is then done. Any other answer leaves `pending` as it was.
+fn span_answer(pending: &mut Option<(TerminalId, u32)>, term: TerminalId, request: u32) -> bool {
+    if *pending == Some((term, request)) {
+        *pending = None;
+        true
+    } else {
+        false
+    }
+}
+
 /// Pops the target the answer belongs to; empty text consumes its target
 /// but sets nothing.
 fn route_selected_text(
@@ -462,6 +511,21 @@ fn route_selected_text(
 mod tests {
     use super::*;
     use crate::conn::StopError;
+
+    #[test]
+    fn span_answer_applies_only_to_the_pending_request() {
+        let t = TerminalId::from(1);
+        let mut pending = Some((t, 7));
+        assert!(!span_answer(&mut pending, t, 6), "an older request");
+        assert!(
+            !span_answer(&mut pending, TerminalId::from(2), 7),
+            "another terminal"
+        );
+        assert_eq!(pending, Some((t, 7)));
+        assert!(span_answer(&mut pending, t, 7));
+        assert_eq!(pending, None);
+        assert!(!span_answer(&mut pending, t, 7), "answered once");
+    }
 
     #[test]
     fn a_stop_failure_is_not_called_unreachable() {
