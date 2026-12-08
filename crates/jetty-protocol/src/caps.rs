@@ -1,6 +1,9 @@
 //! Size caps for peer-supplied data and the validation that enforces them.
 
-use crate::messages::{BranchView, ClientMsg, ContextView, LaunchCwd, LaunchSpec, ServerMsg};
+use crate::messages::{
+    BranchView, ClientMsg, ContextView, LaunchCwd, LaunchSpec, OverviewTerminal, ServerMsg,
+    TerminalView,
+};
 
 /// Largest frame body accepted or written (64 MiB).
 pub const MAX_FRAME: usize = 64 * 1024 * 1024;
@@ -43,6 +46,12 @@ pub const MAX_NOTIFY_TITLE: usize = MAX_TITLE;
 /// Longest notification body, in characters; the server pins it equal to
 /// `jetty_core::notify::MAX_NOTIFY_BODY`.
 pub const MAX_NOTIFY_BODY: usize = 2048;
+/// Longest desktop activation token, in bytes.
+pub const MAX_ACTIVATION_TOKEN: usize = 256;
+/// Most terminals (and, separately, tabs) in one `ServerMsg::Overview`.
+pub const MAX_OVERVIEW_TERMINALS: usize = 4096;
+/// Longest `DesktopServices` hint, in bytes.
+pub const MAX_DESKTOP_HINT: usize = 2048;
 /// Longest `client_version` string, in bytes.
 const MAX_VERSION: usize = 64;
 
@@ -159,6 +168,42 @@ fn check_path(field: &'static str, s: &str) -> Result<(), CapError> {
     check_len(field, s.len(), MAX_ARG)
 }
 
+/// An activation token: at most [`MAX_ACTIVATION_TOKEN`] bytes of printable, non-space ASCII.
+fn check_token(token: Option<&String>) -> Result<(), CapError> {
+    let Some(token) = token else { return Ok(()) };
+    check_len("activation token", token.len(), MAX_ACTIVATION_TOKEN)?;
+    if token.bytes().all(|b| b.is_ascii_graphic()) {
+        Ok(())
+    } else {
+        Err(CapError::BadText {
+            field: "activation token",
+        })
+    }
+}
+
+/// The per-terminal caps shared by the workspace and the Overview.
+fn check_terminal_view(term: &TerminalView) -> Result<(), CapError> {
+    if let Some(ctx) = &term.context {
+        check_context(ctx)?;
+    }
+    if let Some(msg) = &term.status_msg {
+        check_len("status message", msg.len(), MAX_STATUS_MSG)?;
+    }
+    if let Some(agent) = &term.agent {
+        check_len("agent adapter", agent.adapter.len(), MAX_AGENT_ID)?;
+    }
+    Ok(())
+}
+
+fn check_overview_terminal(term: &OverviewTerminal) -> Result<(), CapError> {
+    check_terminal_view(&term.view)?;
+    check_name("terminal title", &term.title)?;
+    if let Some(cwd) = &term.cwd {
+        check_path("cwd", cwd)?;
+    }
+    Ok(())
+}
+
 fn check_context(ctx: &ContextView) -> Result<(), CapError> {
     check_path("repo", &ctx.repo)?;
     check_name("repo name", &ctx.repo_name)?;
@@ -169,6 +214,32 @@ fn check_context(ctx: &ContextView) -> Result<(), CapError> {
         BranchView::Named(b) | BranchView::Detached(b) => check_name("branch", b),
         BranchView::Unknown => Ok(()),
     }
+}
+
+/// The caps on an Overview: counts across the whole view, then each field.
+fn check_overview(view: &crate::OverviewView) -> Result<(), CapError> {
+    check_len("overview workspaces", view.workspaces.len(), MAX_WORKSPACES)?;
+    let mut tabs = 0usize;
+    let mut terminals = 0usize;
+    for w in &view.workspaces {
+        check_name("workspace name", &w.name)?;
+        tabs = tabs.saturating_add(w.tabs.len());
+        check_len("overview tabs", tabs, MAX_OVERVIEW_TERMINALS)?;
+        for tab in &w.tabs {
+            check_name("tab title", &tab.title)?;
+            terminals = terminals.saturating_add(tab.terminals.len());
+            check_len("overview terminals", terminals, MAX_OVERVIEW_TERMINALS)?;
+            for term in &tab.terminals {
+                check_overview_terminal(term)?;
+            }
+        }
+        if let Some(scratch) = &w.scratch_terminal {
+            terminals = terminals.saturating_add(1);
+            check_len("overview terminals", terminals, MAX_OVERVIEW_TERMINALS)?;
+            check_overview_terminal(scratch)?;
+        }
+    }
+    Ok(())
 }
 
 /// Checks every peer-supplied size in `msg` against the caps.
@@ -223,6 +294,15 @@ pub fn validate_client_msg(msg: &ClientMsg) -> Result<(), CapError> {
             launch: Some(spec), ..
         } => check_launch_spec(spec),
         ClientMsg::RenameWorkspace { name, .. } => check_name("workspace name", name),
+        ClientMsg::Reveal {
+            activation_token, ..
+        }
+        | ClientMsg::ShowOverview {
+            activation_token, ..
+        } => check_token(activation_token.as_ref()),
+        ClientMsg::DesktopServices {
+            hint: Some(hint), ..
+        } => check_len("desktop hint", hint.len(), MAX_DESKTOP_HINT),
         ClientMsg::Consent { adapter, .. } => check_launch_str("adapter", adapter, MAX_AGENT_ID),
         _ => Ok(()),
     }
@@ -255,15 +335,7 @@ pub fn validate_server_msg(msg: &ServerMsg) -> Result<(), CapError> {
             }
             check_len("terminals", w.terminals.len(), MAX_LAYOUT_NODES)?;
             for term in &w.terminals {
-                if let Some(ctx) = &term.context {
-                    check_context(ctx)?;
-                }
-                if let Some(msg) = &term.status_msg {
-                    check_len("status message", msg.len(), MAX_STATUS_MSG)?;
-                }
-                if let Some(agent) = &term.agent {
-                    check_len("agent adapter", agent.adapter.len(), MAX_AGENT_ID)?;
-                }
+                check_terminal_view(term)?;
             }
             if let Some(repo) = &w.repo {
                 check_path("repo", repo)?;
@@ -311,6 +383,8 @@ pub fn validate_server_msg(msg: &ServerMsg) -> Result<(), CapError> {
             }
             check_len("notification body", n.body.chars().count(), MAX_NOTIFY_BODY)
         }
+        ServerMsg::Overview(view) => check_overview(view),
+        ServerMsg::Raise { activation_token } => check_token(activation_token.as_ref()),
         ServerMsg::ClosedSessions(sessions) => {
             for s in sessions {
                 if let Some(cmd) = &s.last_command {
@@ -867,5 +941,124 @@ mod tests {
         };
         assert!(closed(MAX_TITLE).is_ok());
         assert!(closed(MAX_TITLE + 1).is_err());
+    }
+
+    fn token_msgs(token: String) -> [ClientMsg; 2] {
+        [
+            ClientMsg::Reveal {
+                term: term(),
+                activation_token: Some(token.clone()),
+            },
+            ClientMsg::ShowOverview {
+                activation_token: Some(token),
+                request: crate::OverviewRequest::Show,
+            },
+        ]
+    }
+
+    #[test]
+    fn activation_token_cap_and_charset() {
+        for m in token_msgs("a".repeat(MAX_ACTIVATION_TOKEN)) {
+            assert!(validate_client_msg(&m).is_ok(), "{m:?}");
+        }
+        for bad in [
+            "a".repeat(MAX_ACTIVATION_TOKEN + 1),
+            "a b".into(),
+            "a\nb".into(),
+            "caf\u{e9}".into(),
+        ] {
+            for m in token_msgs(bad) {
+                assert!(validate_client_msg(&m).is_err(), "{m:?}");
+            }
+        }
+        let raise = |t: String| ServerMsg::Raise {
+            activation_token: Some(t),
+        };
+        assert!(validate_server_msg(&raise("a".repeat(MAX_ACTIVATION_TOKEN))).is_ok());
+        assert!(validate_server_msg(&raise("a".repeat(MAX_ACTIVATION_TOKEN + 1))).is_err());
+        assert!(validate_server_msg(&raise("a b".into())).is_err());
+        assert!(validate_server_msg(&raise("a\n".into())).is_err());
+        assert!(
+            validate_server_msg(&ServerMsg::Raise {
+                activation_token: None
+            })
+            .is_ok()
+        );
+    }
+
+    fn overview_of(ws: crate::OverviewWorkspace) -> ServerMsg {
+        ServerMsg::Overview(crate::OverviewView {
+            workspaces: vec![ws],
+            ..Default::default()
+        })
+    }
+
+    fn overview_with(terminals: usize, edit: impl Fn(&mut crate::OverviewTerminal)) -> ServerMsg {
+        let mut t = crate::OverviewTerminal::default();
+        edit(&mut t);
+        overview_of(crate::OverviewWorkspace {
+            tabs: vec![crate::OverviewTab {
+                terminals: vec![t; terminals],
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn overview_caps() {
+        let same = |_: &mut crate::OverviewTerminal| {};
+        assert!(validate_server_msg(&overview_with(MAX_OVERVIEW_TERMINALS, same)).is_ok());
+        assert!(validate_server_msg(&overview_with(MAX_OVERVIEW_TERMINALS + 1, same)).is_err());
+        let title = |n: usize| overview_with(1, move |t| t.title = "t".repeat(n));
+        assert!(validate_server_msg(&title(MAX_TITLE)).is_ok());
+        assert!(validate_server_msg(&title(MAX_TITLE + 1)).is_err());
+        let cwd = |n: usize| overview_with(1, move |t| t.cwd = Some("c".repeat(n)));
+        assert!(validate_server_msg(&cwd(MAX_ARG)).is_ok());
+        assert!(validate_server_msg(&cwd(MAX_ARG + 1)).is_err());
+        // The embedded terminal view reuses the Workspace caps.
+        let msg = |n: usize| overview_with(1, move |t| t.view.status_msg = Some("m".repeat(n)));
+        assert!(validate_server_msg(&msg(MAX_STATUS_MSG)).is_ok());
+        assert!(validate_server_msg(&msg(MAX_STATUS_MSG + 1)).is_err());
+        let agent = |n: usize| {
+            overview_with(1, move |t| {
+                t.view.agent = Some(crate::AgentView {
+                    adapter: "a".repeat(n),
+                    ..Default::default()
+                });
+            })
+        };
+        assert!(validate_server_msg(&agent(MAX_AGENT_ID)).is_ok());
+        assert!(validate_server_msg(&agent(MAX_AGENT_ID + 1)).is_err());
+        // The scratch terminal and the workspace name are checked too.
+        let scratch = crate::OverviewTerminal {
+            title: "t".repeat(MAX_TITLE + 1),
+            ..Default::default()
+        };
+        assert!(
+            validate_server_msg(&overview_of(crate::OverviewWorkspace {
+                scratch_terminal: Some(scratch),
+                ..Default::default()
+            }))
+            .is_err()
+        );
+        assert!(
+            validate_server_msg(&overview_of(crate::OverviewWorkspace {
+                name: "n".repeat(MAX_TITLE + 1),
+                ..Default::default()
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn desktop_hint_cap() {
+        let hint = |n: usize| ClientMsg::DesktopServices {
+            tray_host: false,
+            notification_service: true,
+            hint: Some("h".repeat(n)),
+        };
+        assert!(validate_client_msg(&hint(MAX_DESKTOP_HINT)).is_ok());
+        assert!(validate_client_msg(&hint(MAX_DESKTOP_HINT + 1)).is_err());
     }
 }

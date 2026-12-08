@@ -148,3 +148,39 @@ fn client_and_server_can_build_workspace_types() {
         assert!(jetty_protocol::validate_client_msg(m).is_ok(), "{m:?}");
     }
 }
+
+#[test]
+fn server_and_client_can_build_overview_types() {
+    use jetty_protocol::{
+        AttentionView, DesktopServicesView, OverviewRequest, OverviewTab, OverviewTerminal,
+        OverviewView, OverviewWorkspace, StatusView, TabId,
+    };
+    let mut term = OverviewTerminal::default();
+    term.view.id = TerminalId::from(4);
+    term.view.status = StatusView::NeedsYou;
+    term.title = "zsh".into();
+    term.cwd = Some("/home".into());
+    term.attention = AttentionView::Muted;
+    term.looking = true;
+    term.busy = true;
+    let mut tab = OverviewTab::default();
+    tab.id = TabId::from(1);
+    tab.terminals = vec![term.clone()];
+    let mut ws = OverviewWorkspace::default();
+    ws.id = WorkspaceId::from(7);
+    ws.tabs = vec![tab];
+    ws.scratch_terminal = Some(term);
+    let mut desktop = DesktopServicesView::default();
+    desktop.checked = true;
+    let mut view = OverviewView::default();
+    view.workspaces = vec![ws];
+    view.desktop = desktop;
+    assert!(jetty_protocol::validate_server_msg(&ServerMsg::Overview(view)).is_ok());
+    assert_eq!(OverviewRequest::default(), OverviewRequest::Show);
+    assert_eq!(AttentionView::default(), AttentionView::Normal);
+    let reveal = ClientMsg::Reveal {
+        term: TerminalId::from(4),
+        activation_token: Some("tok".into()),
+    };
+    assert!(jetty_protocol::validate_client_msg(&reveal).is_ok());
+}

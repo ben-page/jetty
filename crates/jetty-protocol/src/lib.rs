@@ -11,20 +11,22 @@ pub mod messages;
 pub mod row;
 
 pub use caps::{
-    CapError, MAX_ACTIVITY_ENTRIES, MAX_ACTIVITY_OUTPUT, MAX_AGENT_ID, MAX_ARG, MAX_ARGS,
-    MAX_COMMAND, MAX_CONSENT_TEXT, MAX_DIM, MAX_ENV, MAX_FRAME, MAX_INPUT, MAX_LAYOUT_NODES,
-    MAX_NOTIFY_BODY, MAX_NOTIFY_TITLE, MAX_PASTE, MAX_STATUS_MSG, MAX_TITLE, MAX_WORKSPACES,
+    CapError, MAX_ACTIVATION_TOKEN, MAX_ACTIVITY_ENTRIES, MAX_ACTIVITY_OUTPUT, MAX_AGENT_ID,
+    MAX_ARG, MAX_ARGS, MAX_COMMAND, MAX_CONSENT_TEXT, MAX_DESKTOP_HINT, MAX_DIM, MAX_ENV,
+    MAX_FRAME, MAX_INPUT, MAX_LAYOUT_NODES, MAX_NOTIFY_BODY, MAX_NOTIFY_TITLE,
+    MAX_OVERVIEW_TERMINALS, MAX_PASTE, MAX_STATUS_MSG, MAX_TITLE, MAX_WORKSPACES,
     MAX_ZEROWIDTH_PER_CELL, validate_client_msg, validate_server_msg,
 };
 pub use framing::{FrameReader, write_msg};
 pub use messages::{
-    ActivityEntryView, AgentView, AttachTo, BranchView, ClientMsg, ClientPrefs, ConsentChoice,
-    ConsentView, ContextView, CursorShape, CursorView, EntryStateView, LaunchCwd, LaunchPlace,
-    LaunchSpec, LayoutError, LayoutNode, LayoutView, MAX_LAYOUT_DEPTH, Modes, MouseEvent,
-    MouseKind, MouseMode, NotificationView, NotifySourceView, OccasionView, ScratchView, ServerMsg,
-    SessionId, SessionView, SplitDir, StatusView, TabId, TabView, TermUpdate, TerminalId,
-    TerminalView, UrgencyView, WindowId, WindowModeView, WorkspaceId, WorkspaceSummary,
-    WorkspaceTarget, WorkspaceView,
+    ActivityEntryView, AgentView, AttachTo, AttentionView, BranchView, ClientMsg, ClientPrefs,
+    ConsentChoice, ConsentView, ContextView, CursorShape, CursorView, DesktopServicesView,
+    EntryStateView, LaunchCwd, LaunchPlace, LaunchSpec, LayoutError, LayoutNode, LayoutView,
+    MAX_LAYOUT_DEPTH, Modes, MouseEvent, MouseKind, MouseMode, NotificationView, NotifySourceView,
+    OccasionView, OverviewRequest, OverviewTab, OverviewTerminal, OverviewView, OverviewWorkspace,
+    ScratchView, ServerMsg, SessionId, SessionView, SplitDir, StatusView, TabId, TabView,
+    TermUpdate, TerminalId, TerminalView, UrgencyView, WindowId, WindowModeView, WorkspaceId,
+    WorkspaceSummary, WorkspaceTarget, WorkspaceView,
 };
 pub use row::{Color, DecodedCell, EncodedRow, RowBuilder, Run, Style, decode_row, flags};
 
@@ -44,4 +46,7 @@ pub use row::{Color, DecodedCell, EncodedRow, RowBuilder, Run, Style, decode_row
 /// - 8: terminal status and agents (`TabView.status`, `TerminalView.status`, `status_msg` and
 ///   `agent`), `Activity`/`ActivityOutput`, consent, `TerminalNotification`, `MarkSeen`,
 ///   `SessionView.profile` and `ReopenClosed.launch`.
-pub const PROTO_VERSION: u32 = 8;
+/// - 9: the Overview (`ServerMsg::Overview`, `SubscribeOverview`, `Preview`, `SetAttention`), workspace-less
+///   attaches (`AttachTo::Overview`, `AttachTo::Tray`), raising (`Reveal`, `Raise`, `ShowOverview`,
+///   `OpenOverview`, `OverviewRequest`), `WindowFocused` and `DesktopServices`.
+pub const PROTO_VERSION: u32 = 9;

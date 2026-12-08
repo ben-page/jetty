@@ -8,12 +8,13 @@
 #![allow(clippy::expect_used)]
 
 use jetty_protocol::{
-    ActivityEntryView, AttachTo, BranchView, ClientMsg, ClientPrefs, Color, ConsentChoice,
-    ConsentView, ContextView, CursorShape, EncodedRow, EntryStateView, LaunchCwd, LaunchPlace,
-    LaunchSpec, NotificationView, NotifySourceView, OccasionView, PROTO_VERSION, Run, ScratchView,
-    ServerMsg, StatusView, Style, TabId, TabView, TermUpdate, TerminalId, TerminalView,
-    UrgencyView, WindowModeView, WorkspaceId, WorkspaceSummary, WorkspaceTarget, WorkspaceView,
-    flags, write_msg,
+    ActivityEntryView, AttachTo, AttentionView, BranchView, ClientMsg, ClientPrefs, Color,
+    ConsentChoice, ConsentView, ContextView, CursorShape, EncodedRow, EntryStateView, LaunchCwd,
+    LaunchPlace, LaunchSpec, NotificationView, NotifySourceView, OccasionView, OverviewTab,
+    OverviewTerminal, OverviewView, OverviewWorkspace, PROTO_VERSION, Run, ScratchView, ServerMsg,
+    StatusView, Style, TabId, TabView, TermUpdate, TerminalId, TerminalView, UrgencyView,
+    WindowModeView, WorkspaceId, WorkspaceSummary, WorkspaceTarget, WorkspaceView, flags,
+    write_msg,
 };
 
 fn framed<T: serde::Serialize>(msg: &T) -> Vec<u8> {
@@ -35,8 +36,8 @@ fn assert_bytes<T: serde::Serialize>(msg: &T, want: &str) {
 }
 
 #[test]
-fn proto_version_is_8() {
-    assert_eq!(PROTO_VERSION, 8);
+fn proto_version_is_9() {
+    assert_eq!(PROTO_VERSION, 9);
 }
 
 #[test]
@@ -46,7 +47,7 @@ fn client_messages_are_pinned() {
             proto: PROTO_VERSION,
             client_version: "jetty".into(),
         },
-        "08 00 00 00 00 08 05 6a 65 74 74 79",
+        "08 00 00 00 00 09 05 6a 65 74 74 79",
     );
     assert_bytes(
         &ClientMsg::Input {
@@ -393,5 +394,61 @@ fn activity_output_and_consent_request_are_pinned() {
     assert_bytes(
         &ServerMsg::ConsentRequest(consent),
         "0b 00 00 00 0f 01 61 01 41 02 2f 70 02 7b 7d",
+    );
+}
+
+#[test]
+fn overview_messages_are_pinned() {
+    // Appended in PROTO_VERSION 9: AttachTo::Overview is variant 3; Reveal is
+    // ClientMsg variant 40 (0x28), its token an Option<String>.
+    assert_bytes(
+        &ClientMsg::Attach {
+            to: AttachTo::Overview,
+            launch: None,
+        },
+        "03 00 00 00 16 03 00",
+    );
+    assert_bytes(
+        &ClientMsg::Reveal {
+            term: TerminalId::from(7),
+            activation_token: Some("t".into()),
+        },
+        "05 00 00 00 28 07 01 01 74",
+    );
+    // Raise is ServerMsg variant 18 (0x12); Overview is 17 (0x11).
+    assert_bytes(
+        &ServerMsg::Raise {
+            activation_token: None,
+        },
+        "02 00 00 00 12 00",
+    );
+    let mut view = TerminalView::default();
+    view.id = TerminalId::from(5);
+    view.status = StatusView::NeedsYou;
+    let mut term = OverviewTerminal::default();
+    term.view = view;
+    term.title = "sh".into();
+    term.attention = AttentionView::Muted;
+    term.busy = true;
+    let mut tab = OverviewTab::default();
+    tab.id = TabId::from(3);
+    tab.title = "t".into();
+    tab.status = StatusView::NeedsYou;
+    tab.terminals = vec![term];
+    let mut ws = OverviewWorkspace::default();
+    ws.id = WorkspaceId::from(7);
+    ws.name = "w".into();
+    ws.detached_at_unix = Some(1000);
+    ws.tabs = vec![tab];
+    let mut overview = OverviewView::default();
+    overview.workspaces = vec![ws];
+    // workspaces: len 1; workspace: id 7, name "w", window None, detached
+    // Some(1000 = e8 07), active_tab 0, tabs len 1; tab: id 3, title "t",
+    // status 6, terminals len 1; terminal: view (id 5, context None, status 6,
+    // no message, no agent), title "sh", cwd None, attention 1 (Muted),
+    // looking false, busy true; scratch None; desktop: three false bools.
+    assert_bytes(
+        &ServerMsg::Overview(overview),
+        "20 00 00 00 11 01 07 01 77 00 01 e8 07 00 01 03 01 74 06 01 05 00 06 00 00 02 73 68 00 01 00 01 00 00 00 00",
     );
 }

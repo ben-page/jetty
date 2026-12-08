@@ -652,6 +652,111 @@ pub enum AttachTo {
         /// default folder.
         cwd_from: Option<TerminalId>,
     },
+    /// A window with no workspace yet, showing only the Overview. Appended in
+    /// `PROTO_VERSION` 9; only `Attach` takes it. The window then picks a workspace with
+    /// `SwitchWorkspace`.
+    Overview,
+    /// The tray helper: no window, no workspace; it receives the Overview and raises. Appended in
+    /// `PROTO_VERSION` 9; only `Attach` takes it.
+    Tray,
+}
+
+/// What the Overview is opened for.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum OverviewRequest {
+    /// Just show it.
+    #[default]
+    Show,
+    /// Show it with the "quit Jetty" confirmation raised.
+    ConfirmQuitAll,
+}
+
+/// How much a terminal may interrupt the user.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum AttentionView {
+    /// Notifies by the configured rules.
+    #[default]
+    Normal,
+    /// Never notifies.
+    Muted,
+    /// Notifies on every change of status.
+    Watched,
+}
+
+/// Which desktop services the tray helper found. Appended in `PROTO_VERSION` 9.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct DesktopServicesView {
+    /// Whether a tray helper has reported yet.
+    pub checked: bool,
+    /// Whether a tray host (status notifier) is present.
+    pub tray_host: bool,
+    /// Whether a notification service is present.
+    pub notification_service: bool,
+}
+
+/// One terminal in the Overview.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct OverviewTerminal {
+    /// The terminal as every window sees it: id, context, status, status message and agent.
+    pub view: TerminalView,
+    /// Its title (at most 256 chars).
+    pub title: String,
+    /// Its working directory (at most 4096 bytes).
+    pub cwd: Option<String>,
+    /// Its attention setting.
+    pub attention: AttentionView,
+    /// Shown in a focused window's active tab, or previewed in a focused window's open Overview.
+    pub looking: bool,
+    /// The foreground process is not the shell.
+    pub busy: bool,
+}
+
+/// One tab in the Overview.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct OverviewTab {
+    /// Tab id.
+    pub id: TabId,
+    /// Display title (at most 256 chars).
+    pub title: String,
+    /// The loudest status of its terminals.
+    pub status: StatusView,
+    /// Its terminals.
+    pub terminals: Vec<OverviewTerminal>,
+}
+
+/// One workspace in the Overview.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct OverviewWorkspace {
+    /// Workspace id.
+    pub id: WorkspaceId,
+    /// Workspace name (at most 256 chars).
+    pub name: String,
+    /// The window showing it, or `None` when detached.
+    pub window: Option<WindowId>,
+    /// When it was detached, in seconds since the Unix epoch.
+    pub detached_at_unix: Option<u64>,
+    /// Index of its active tab.
+    pub active_tab: u32,
+    /// Its tabs.
+    pub tabs: Vec<OverviewTab>,
+    /// Its scratch terminal, if it has one.
+    pub scratch_terminal: Option<OverviewTerminal>,
+}
+
+/// Every workspace with its tabs and terminals, for the Overview and the tray.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct OverviewView {
+    /// All workspaces, shown and detached.
+    pub workspaces: Vec<OverviewWorkspace>,
+    /// What the tray helper found on the desktop.
+    pub desktop: DesktopServicesView,
 }
 
 /// A recently closed session.
@@ -936,6 +1041,10 @@ pub enum ClientMsg {
     /// The window's workspace preferences; sent once the handshake completes, and again when they change.
     SetPrefs(ClientPrefs),
     /// Show another workspace in this window (`Default` is ignored). A workspace shown elsewhere is swapped.
+    ///
+    /// From a workspace-less window (attached with `AttachTo::Overview`) it attaches the chosen
+    /// detached workspace, or a new one, into this window; a workspace shown in another window is
+    /// refused with a notice, never swapped.
     SwitchWorkspace {
         /// The workspace to show.
         to: AttachTo,
@@ -982,6 +1091,53 @@ pub enum ClientMsg {
         adapter: String,
         /// The answer.
         choice: ConsentChoice,
+    },
+    /// Start or stop receiving `ServerMsg::Overview`; sent by a window showing the Overview and by the
+    /// tray. Appended in `PROTO_VERSION` 9.
+    SubscribeOverview {
+        /// Whether to receive it.
+        on: bool,
+    },
+    /// The Overview previews this terminal (or none): it counts as looked at while the window is
+    /// focused.
+    Preview {
+        /// The terminal, or `None` to stop.
+        term: Option<TerminalId>,
+    },
+    /// Bring a terminal to the front: show it in a window, reopening its workspace if detached.
+    Reveal {
+        /// The terminal.
+        term: TerminalId,
+        /// A desktop activation token to pass to the window raise (at most 256 bytes of printable ASCII).
+        activation_token: Option<String>,
+    },
+    /// Set a terminal's attention.
+    SetAttention {
+        /// The terminal.
+        term: TerminalId,
+        /// The new attention.
+        attention: AttentionView,
+    },
+    /// This window gained or lost focus.
+    WindowFocused {
+        /// Whether it has focus now.
+        focused: bool,
+    },
+    /// Open the Overview in a window (any window, or a new one).
+    ShowOverview {
+        /// A desktop activation token, as for `Reveal`.
+        activation_token: Option<String>,
+        /// What to open it for.
+        request: OverviewRequest,
+    },
+    /// From the tray helper only: which desktop services it found.
+    DesktopServices {
+        /// Whether a tray host is present.
+        tray_host: bool,
+        /// Whether a notification service is present.
+        notification_service: bool,
+        /// A short hint for the user when something is missing (at most 2048 bytes).
+        hint: Option<String>,
     },
 }
 
@@ -1079,6 +1235,20 @@ pub enum ServerMsg {
     /// A terminal asked for a desktop notification. One message per event,
     /// never merged.
     TerminalNotification(NotificationView),
+    /// The Overview; sent to subscribers on every change. Appended in `PROTO_VERSION` 9.
+    Overview(OverviewView),
+    /// Raise this window to the front.
+    Raise {
+        /// A desktop activation token (at most 256 bytes of printable ASCII).
+        activation_token: Option<String>,
+    },
+    /// There is no window to show the Overview in: the requester spawns `jetty --overview`.
+    OpenOverview {
+        /// What to open it for.
+        request: OverviewRequest,
+    },
+    /// Open the Overview in this window with this request.
+    OverviewRequest(OverviewRequest),
 }
 
 #[cfg(test)]
@@ -1280,6 +1450,108 @@ mod tests {
                 term: t(5),
                 to: WorkspaceTarget::Repo,
             },
+        ]
+    }
+
+    /// Client messages appended in `PROTO_VERSION` 9.
+    fn client_msgs_since_9() -> Vec<ClientMsg> {
+        vec![
+            ClientMsg::Attach {
+                to: AttachTo::Overview,
+                launch: None,
+            },
+            ClientMsg::Attach {
+                to: AttachTo::Tray,
+                launch: None,
+            },
+            ClientMsg::SwitchWorkspace {
+                to: AttachTo::Workspace(WorkspaceId(2)),
+                launch: None,
+            },
+            ClientMsg::SubscribeOverview { on: true },
+            ClientMsg::Preview { term: Some(t(4)) },
+            ClientMsg::Preview { term: None },
+            ClientMsg::Reveal {
+                term: t(7),
+                activation_token: Some("tok".into()),
+            },
+            ClientMsg::Reveal {
+                term: t(7),
+                activation_token: None,
+            },
+            ClientMsg::SetAttention {
+                term: t(7),
+                attention: AttentionView::Watched,
+            },
+            ClientMsg::WindowFocused { focused: true },
+            ClientMsg::ShowOverview {
+                activation_token: Some("tok".into()),
+                request: OverviewRequest::ConfirmQuitAll,
+            },
+            ClientMsg::ShowOverview {
+                activation_token: None,
+                request: OverviewRequest::Show,
+            },
+            ClientMsg::DesktopServices {
+                tray_host: true,
+                notification_service: false,
+                hint: Some("no tray host".into()),
+            },
+        ]
+    }
+
+    /// Server messages appended in `PROTO_VERSION` 9.
+    fn server_msgs_since_9() -> Vec<ServerMsg> {
+        let term = OverviewTerminal {
+            view: TerminalView {
+                id: t(3),
+                status: StatusView::Working,
+                status_msg: Some("busy".into()),
+                ..TerminalView::default()
+            },
+            title: "zsh".into(),
+            cwd: Some("/home".into()),
+            attention: AttentionView::Watched,
+            looking: true,
+            busy: true,
+        };
+        let view = OverviewView {
+            workspaces: vec![
+                OverviewWorkspace {
+                    id: WorkspaceId(1),
+                    name: "one".into(),
+                    window: Some(WindowId(2)),
+                    detached_at_unix: None,
+                    active_tab: 1,
+                    tabs: vec![OverviewTab {
+                        id: TabId(4),
+                        title: "tab".into(),
+                        status: StatusView::Done,
+                        terminals: vec![term.clone()],
+                    }],
+                    scratch_terminal: Some(term),
+                },
+                OverviewWorkspace::default(),
+            ],
+            desktop: DesktopServicesView {
+                checked: true,
+                tray_host: true,
+                notification_service: false,
+            },
+        };
+        vec![
+            ServerMsg::Overview(view),
+            ServerMsg::Overview(OverviewView::default()),
+            ServerMsg::Raise {
+                activation_token: Some("tok".into()),
+            },
+            ServerMsg::Raise {
+                activation_token: None,
+            },
+            ServerMsg::OpenOverview {
+                request: OverviewRequest::ConfirmQuitAll,
+            },
+            ServerMsg::OverviewRequest(OverviewRequest::Show),
         ]
     }
 
@@ -1509,6 +1781,29 @@ mod tests {
         // Extend these two lists when a variant is added.
         roundtrip(client_msgs());
         roundtrip(server_msgs());
+        roundtrip(client_msgs_since_9());
+        roundtrip(server_msgs_since_9());
+    }
+
+    #[test]
+    fn hello_layout_is_unchanged() {
+        let mut wire = Vec::new();
+        write_msg(
+            &mut wire,
+            &ClientMsg::Hello {
+                proto: 8,
+                client_version: "jetty".into(),
+            },
+        )
+        .unwrap();
+        let mut r = FrameReader::new(wire.as_slice());
+        assert_eq!(
+            r.read_msg::<ClientMsg>().unwrap(),
+            Some(ClientMsg::Hello {
+                proto: 8,
+                client_version: "jetty".into(),
+            })
+        );
     }
 
     #[test]
