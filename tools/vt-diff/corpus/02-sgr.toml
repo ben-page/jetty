@@ -1,0 +1,395 @@
+# Select graphic rendition (plan 02). Case format: see src/spec/. Every expected value is a ruling under
+# design §6.1, with its sources (one quote per entry) and principle.
+# xterm source quotes: ThomasDickey/xterm-snapshots fe8ad11 (master, read 2026-12-08).
+
+[[case]]
+name = "sgr0_resets_everything"
+covers = ["`SGR` · `SGR 0`"]
+size = [10, 1]
+steps = [ { bytes = '\e[1;3;4;7;31;42mA\e[0mB\e[1mC\e[mD' } ]
+principle = 2
+sources = [
+  "ECMA-48 5th edition (June 1991), 8.3.117 SGR (https://ecma-international.org/wp-content/uploads/ECMA-48_5th_edition_june_1991.pdf): \"0 default rendition (implementation-defined), cancels the effect of any preceding occurrence of SGR in the data stream regardless of the setting of the GRAPHIC RENDITION COMBINATION MODE (GRCM)\"",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"Ps = 0 ⇒ Normal (default), VT100.\"",
+  "xterm charproc.c, case CASE_SGR (line 4405): 'case DEFAULT: /* FALLTHRU */ case 0: resetRendition(xw);'",
+]
+[case.expect]
+cells = [
+  { row = 0, col = 0, attrs = ["bold", "italic", "underline", "inverse"], fg = "1", bg = "2" },
+  { row = 0, col = 1, attrs = [], fg = "default", bg = "default" },
+  { row = 0, col = 2, attrs = ["bold"] },
+  { row = 0, col = 3, attrs = [], fg = "default", bg = "default" },
+]
+
+[[case]]
+name = "sgr_empty_parameter_is_zero"
+covers = ["`SGR` · `SGR 0`"]
+size = [10, 1]
+steps = [ { bytes = '\e[1m\e[;3mA' } ]
+principle = 1
+sources = [
+  "ECMA-48 5th edition (June 1991), 8.3.117 SGR (https://ecma-international.org/wp-content/uploads/ECMA-48_5th_edition_june_1991.pdf): \"Parameter default value: Ps = 0\"",
+  "xterm charproc.c, case CASE_SGR (line 4405): 'case DEFAULT: /* FALLTHRU */ case 0: resetRendition(xw);'",
+]
+[case.expect]
+cells = [
+  { row = 0, col = 0, attrs = ["italic"] },
+]
+
+[[case]]
+name = "sgr_bold_faint_italic"
+covers = ["`SGR 1` · `SGR 2` · `SGR 3`", "`SGR 22` · `23` · `24` · `25` · `27` · `28` · `29`"]
+size = [10, 1]
+steps = [ { bytes = '\e[1mA\e[2mB\e[22;3mC' } ]
+principle = 1
+sources = [
+  "ECMA-48 5th edition (June 1991), 8.3.117 SGR (https://ecma-international.org/wp-content/uploads/ECMA-48_5th_edition_june_1991.pdf): \"1 bold or increased intensity 2 faint, decreased intensity or second colour 3 italicized 4 singly underlined\"",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"Ps = 1 ⇒ Bold, VT100. Ps = 2 ⇒ Faint, decreased intensity, ECMA-48 2nd. Ps = 3 ⇒ Italicized, ECMA-48 2nd. Ps = 4 ⇒ Underlined, VT100.\"",
+  "xterm charproc.c, case CASE_SGR, SGR 2 and 3 (line 4420): 'case 2: /* faint, decreased intensity or second colour */ UIntSet(xw->flags, ATR_FAINT);'",
+  "xterm charproc.c, case CASE_SGR, SGR 22 (line 4468): 'case 22: /* reset 'bold' */ UIntClr(xw->flags, BOLD); ... UIntClr(xw->flags, ATR_FAINT);'",
+]
+[case.expect]
+cells = [
+  { row = 0, col = 0, attrs = ["bold"] },
+  { row = 0, col = 1, attrs = ["bold", "dim"] },
+  { row = 0, col = 2, attrs = ["italic"] },
+]
+
+[[case]]
+name = "sgr_underline_on_off_single"
+covers = ["`SGR 4` · `SGR 4:0` · `SGR 4:1`"]
+size = [10, 1]
+steps = [ { bytes = '\e[4mA\e[4:0mB\e[4:1mC\e[24mD' } ]
+principle = 4
+sources = [
+  "kitty, Colored and styled underlines (https://sw.kovidgoyal.net/kitty/underlines/): \"< ESC > [ 4 : 0 m # no underline < ESC > [ 4 : 1 m # straight underline < ESC > [ 4 : 2 m # double underline < ESC > [ 4 : 3 m # curly underline < ESC > [ 4 : 4 m # dotted underline < ESC > [ 4 : 5 m # dashed underline < ESC > [ 4 m # straight underline (for backwards compat) < ESC > [ 24 m # no underline (for backwards compat)\"",
+]
+[case.expect]
+cells = [
+  { row = 0, col = 0, attrs = ["underline"] },
+  { row = 0, col = 1, attrs = [] },
+  { row = 0, col = 2, attrs = ["underline"] },
+  { row = 0, col = 3, attrs = [] },
+]
+
+[[case]]
+name = "sgr_styled_underlines"
+covers = ["`SGR 4:2` · `4:3` · `4:4` · `4:5`"]
+size = [10, 1]
+steps = [ { bytes = '\e[4:2mA\e[4:3mB\e[4:4mC\e[4:5mD' } ]
+principle = 4
+sources = [
+  "kitty, Colored and styled underlines (https://sw.kovidgoyal.net/kitty/underlines/): \"< ESC > [ 4 : 0 m # no underline < ESC > [ 4 : 1 m # straight underline < ESC > [ 4 : 2 m # double underline < ESC > [ 4 : 3 m # curly underline < ESC > [ 4 : 4 m # dotted underline < ESC > [ 4 : 5 m # dashed underline < ESC > [ 4 m # straight underline (for backwards compat) < ESC > [ 24 m # no underline (for backwards compat)\"",
+]
+[case.expect]
+cells = [
+  { row = 0, col = 0, attrs = ["double-underline"] },
+  { row = 0, col = 1, attrs = ["undercurl"] },
+  { row = 0, col = 2, attrs = ["dotted-underline"] },
+  { row = 0, col = 3, attrs = ["dashed-underline"] },
+]
+
+[[case]]
+name = "sgr_blink"
+covers = ["`SGR 5` · `SGR 6`", "`SGR 22` · `23` · `24` · `25` · `27` · `28` · `29`"]
+size = [10, 1]
+steps = [ { bytes = '\e[5mA\e[6mB\e[25mC' } ]
+principle = 3
+sources = [
+  "ECMA-48 5th edition (June 1991), 8.3.117 SGR (https://ecma-international.org/wp-content/uploads/ECMA-48_5th_edition_june_1991.pdf): \"5 slowly blinking (less then 150 per minute) 6 rapidly blinking (150 per minute or more)\"",
+  "ECMA-48 5th edition (June 1991), 8.3.117 SGR (https://ecma-international.org/wp-content/uploads/ECMA-48_5th_edition_june_1991.pdf): \"22 normal colour or normal intensity (neither bold nor faint) 23 not italicized, not fraktur 24 not underlined (neither singly nor doubly) 25 steady (not blinking)\"",
+  "xterm charproc.c, case CASE_SGR, SGR 5 and 6 (line 4440): 'case 5: /* Blink (less than 150 per minute) */ /* FALLTHRU */ case 6: /* Blink (150 per minute, or more) */ UIntSet(xw->flags, BLINK);'",
+  "xterm charproc.c, case CASE_SGR, SGR 25 (line 4494): 'case 25: /* reset 'blink' */ UIntClr(xw->flags, BLINK);'",
+]
+[case.expect]
+cells = [
+  { row = 0, col = 0, attrs = ["blink"] },
+  { row = 0, col = 1, attrs = ["rapid-blink"] },
+  { row = 0, col = 2, attrs = [] },
+]
+
+[[case]]
+name = "sgr_inverse_hidden_strike"
+covers = ["`SGR 7` · `SGR 8` · `SGR 9`", "`SGR 22` · `23` · `24` · `25` · `27` · `28` · `29`"]
+size = [10, 1]
+steps = [ { bytes = '\e[7mA\e[8mB\e[9mC\e[27;28;29mD' } ]
+principle = 1
+sources = [
+  "ECMA-48 5th edition (June 1991), 8.3.117 SGR (https://ecma-international.org/wp-content/uploads/ECMA-48_5th_edition_june_1991.pdf): \"7 negative image 8 concealed characters 9 crossed-out (characters still legible but marked as to be deleted)\"",
+  "ECMA-48 5th edition (June 1991), 8.3.117 SGR (https://ecma-international.org/wp-content/uploads/ECMA-48_5th_edition_june_1991.pdf): \"27 positive image 28 revealed characters\"",
+  "xterm charproc.c, case CASE_SGR, SGR 7, 8, 9 (line 4449): 'case 7: UIntSet(xw->flags, INVERSE); ... case 8: UIntSet(xw->flags, INVISIBLE); ... case 9: /* crossed-out characters */ UIntSet(xw->flags, ATR_STRIKEOUT);'",
+  "xterm charproc.c, case CASE_SGR, SGR 27, 28, 29 (line 4500): 'case 27: UIntClr(xw->flags, INVERSE); ... case 28: UIntClr(xw->flags, INVISIBLE); ... case 29: /* not crossed out */ UIntClr(xw->flags, ATR_STRIKEOUT);'",
+]
+[case.expect]
+cells = [
+  { row = 0, col = 0, attrs = ["inverse"] },
+  { row = 0, col = 1, attrs = ["inverse", "hidden"] },
+  { row = 0, col = 2, attrs = ["inverse", "hidden", "strike"] },
+  { row = 0, col = 3, attrs = [] },
+]
+
+[[case]]
+name = "sgr_attribute_off_codes"
+covers = ["`SGR 22` · `23` · `24` · `25` · `27` · `28` · `29`"]
+size = [10, 1]
+steps = [ { bytes = '\e[1;2;3;4;5;7;8;9m\e[22mA\e[23mB\e[24mC\e[25mD\e[27mE\e[28mF\e[29mG' } ]
+principle = 1
+sources = [
+  "ECMA-48 5th edition (June 1991), 8.3.117 SGR (https://ecma-international.org/wp-content/uploads/ECMA-48_5th_edition_june_1991.pdf): \"22 normal colour or normal intensity (neither bold nor faint) 23 not italicized, not fraktur 24 not underlined (neither singly nor doubly) 25 steady (not blinking)\"",
+  "ECMA-48 5th edition (June 1991), 8.3.117 SGR (https://ecma-international.org/wp-content/uploads/ECMA-48_5th_edition_june_1991.pdf): \"27 positive image 28 revealed characters\"",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"Ps = 22 ⇒ Normal (neither bold nor faint), ECMA-48 3rd. Ps = 23 ⇒ Not italicized, ECMA-48 3rd. Ps = 24 ⇒ Not underlined, ECMA-48 3rd. Ps = 25 ⇒ Steady (not blinking), ECMA-48 3rd. Ps = 27 ⇒ Positive (not inverse), ECMA-48 3rd.\"",
+  "xterm charproc.c, case CASE_SGR, SGR 22 (line 4468): 'case 22: /* reset 'bold' */ UIntClr(xw->flags, BOLD); ... UIntClr(xw->flags, ATR_FAINT);'",
+  "xterm charproc.c, case CASE_SGR, SGR 23 (line 4478): 'case 23: /* not italicized */ ResetItalics(xw);'",
+  "xterm charproc.c, case CASE_SGR, SGR 24 (line 4485): 'case 24: UIntClr(xw->flags, UNDERLINE); ... UIntClr(xw->flags, ATR_DBL_UNDER);'",
+  "xterm charproc.c, case CASE_SGR, SGR 25 (line 4494): 'case 25: /* reset 'blink' */ UIntClr(xw->flags, BLINK);'",
+  "xterm charproc.c, case CASE_SGR, SGR 27, 28, 29 (line 4500): 'case 27: UIntClr(xw->flags, INVERSE); ... case 28: UIntClr(xw->flags, INVISIBLE); ... case 29: /* not crossed out */ UIntClr(xw->flags, ATR_STRIKEOUT);'",
+]
+[case.expect]
+cells = [
+  { row = 0, col = 0, attrs = ["italic", "underline", "blink", "inverse", "hidden", "strike"] },
+  { row = 0, col = 1, attrs = ["underline", "blink", "inverse", "hidden", "strike"] },
+  { row = 0, col = 2, attrs = ["blink", "inverse", "hidden", "strike"] },
+  { row = 0, col = 3, attrs = ["inverse", "hidden", "strike"] },
+  { row = 0, col = 4, attrs = ["hidden", "strike"] },
+  { row = 0, col = 5, attrs = ["strike"] },
+  { row = 0, col = 6, attrs = [] },
+]
+
+[[case]]
+name = "sgr24_ends_every_underline_kind"
+covers = ["`SGR 22` · `23` · `24` · `25` · `27` · `28` · `29`"]
+size = [10, 1]
+steps = [ { bytes = '\e[21mA\e[24mB\e[4:3mC\e[24mD' } ]
+principle = 1
+sources = [
+  "ECMA-48 5th edition (June 1991), 8.3.117 SGR (https://ecma-international.org/wp-content/uploads/ECMA-48_5th_edition_june_1991.pdf): \"22 normal colour or normal intensity (neither bold nor faint) 23 not italicized, not fraktur 24 not underlined (neither singly nor doubly) 25 steady (not blinking)\"",
+  "ECMA-48 5th edition (June 1991), 8.3.117 SGR (https://ecma-international.org/wp-content/uploads/ECMA-48_5th_edition_june_1991.pdf): \"21 doubly underlined\"",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"Ps = 21 ⇒ Doubly-underlined, ECMA-48 3rd.\"",
+  "xterm charproc.c, case CASE_SGR, SGR 24 (line 4485): 'case 24: UIntClr(xw->flags, UNDERLINE); ... UIntClr(xw->flags, ATR_DBL_UNDER);'",
+  "kitty, Colored and styled underlines (https://sw.kovidgoyal.net/kitty/underlines/): \"< ESC > [ 4 : 0 m # no underline < ESC > [ 4 : 1 m # straight underline < ESC > [ 4 : 2 m # double underline < ESC > [ 4 : 3 m # curly underline < ESC > [ 4 : 4 m # dotted underline < ESC > [ 4 : 5 m # dashed underline < ESC > [ 4 m # straight underline (for backwards compat) < ESC > [ 24 m # no underline (for backwards compat)\"",
+]
+[case.expect]
+cells = [
+  { row = 0, col = 0, attrs = ["double-underline"] },
+  { row = 0, col = 1, attrs = [] },
+  { row = 0, col = 2, attrs = ["undercurl"] },
+  { row = 0, col = 3, attrs = [] },
+]
+
+[[case]]
+name = "sgr_palette_foreground"
+covers = ["`SGR 30`-`37` · `90`-`97` · `39`"]
+size = [10, 1]
+steps = [ { bytes = '\e[30mA\e[37mB\e[90mC\e[97mD\e[39mE' } ]
+principle = 1
+sources = [
+  "ECMA-48 5th edition (June 1991), 8.3.117 SGR (https://ecma-international.org/wp-content/uploads/ECMA-48_5th_edition_june_1991.pdf): \"30 black display 31 red display 32 green display 33 yellow display 34 blue display 35 magenta display 36 cyan display 37 white display\"",
+  "ECMA-48 5th edition (June 1991), 8.3.117 SGR (https://ecma-international.org/wp-content/uploads/ECMA-48_5th_edition_june_1991.pdf): \"39 default display colour (implementation-defined)\"",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"Ps = 30 ⇒ Set foreground color to Black.\"",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"Ps = 90 ⇒ Set foreground color to Black.\"",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"Ps = 39 ⇒ Set foreground color to default, ECMA-48 3rd.\"",
+  "xterm charproc.c, case CASE_SGR, SGR 30-37 and 39 (line 4530): 'xw->sgr_foreground = (op - 30); ... case 39: if_OPT_ISO_COLORS(screen, { reset_SGR_Foreground(xw); });'",
+  "xterm charproc.c, case CASE_SGR, SGR 90-97 and 100-107 (line 4609): 'xw->sgr_foreground = (op - 90 + 8); ... xw->sgr_background = (op - 100 + 8);'",
+]
+[case.expect]
+cells = [
+  { row = 0, col = 0, fg = "0" },
+  { row = 0, col = 1, fg = "7" },
+  { row = 0, col = 2, fg = "8" },
+  { row = 0, col = 3, fg = "15" },
+  { row = 0, col = 4, fg = "default" },
+]
+
+[[case]]
+name = "sgr_palette_background"
+covers = ["`SGR 40`-`47` · `100`-`107` · `49`"]
+size = [10, 1]
+steps = [ { bytes = '\e[40mA\e[47mB\e[100mC\e[107mD\e[49mE' } ]
+principle = 1
+sources = [
+  "ECMA-48 5th edition (June 1991), 8.3.117 SGR (https://ecma-international.org/wp-content/uploads/ECMA-48_5th_edition_june_1991.pdf): \"40 black background 41 red background 42 green background 43 yellow background 44 blue background 45 magenta background 46 cyan background 47 white background\"",
+  "ECMA-48 5th edition (June 1991), 8.3.117 SGR (https://ecma-international.org/wp-content/uploads/ECMA-48_5th_edition_june_1991.pdf): \"49 default background colour (implementation-defined)\"",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"Ps = 40 ⇒ Set background color to Black.\"",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"Ps = 100 ⇒ Set background color to Black.\"",
+  "xterm charproc.c, case CASE_SGR, SGR 40-47 and 49 (line 4572): 'xw->sgr_background = (op - 40); ... case 49: if_OPT_ISO_COLORS(screen, { reset_SGR_Background(xw); });'",
+  "xterm charproc.c, case CASE_SGR, SGR 90-97 and 100-107 (line 4609): 'xw->sgr_foreground = (op - 90 + 8); ... xw->sgr_background = (op - 100 + 8);'",
+]
+[case.expect]
+cells = [
+  { row = 0, col = 0, bg = "0" },
+  { row = 0, col = 1, bg = "7" },
+  { row = 0, col = 2, bg = "8" },
+  { row = 0, col = 3, bg = "15" },
+  { row = 0, col = 4, bg = "default" },
+]
+
+[[case]]
+name = "sgr_256_colors_both_forms"
+covers = ["`SGR 38;5;n` · `38:5:n` · `48;5;n` · `48:5:n`"]
+size = [10, 1]
+steps = [ { bytes = '\e[38;5;196mA\e[38:5:21mB\e[48;5;46mC\e[48:5:226mD' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"Ps = 38 : 5 : Ps ⇒ Set foreground color to Ps , using indexed color.\"",
+  "xterm charproc.c, parse_extended_colors() (line 2162): '/* accept CSI 38 : 5 : 1 m */ /* accept CSI 38 : 2 : 1 : 2 : 3 m */ ... /* accept CSI 38 ; 5 : 1 m */ /* accept CSI 38 ; 2 : 1 : 2 : 3 m */ ... /* accept CSI 38 ; 5 ; 1 m */ /* accept CSI 38 ; 2 ; 1 ; 2 ; 3 m */'",
+  "xterm charproc.c, parse_extended_colors(), indexed color (line 2216): 'case 5: /* indexed color */ *colorp = values[0]; result = okIndexedColor(*colorp); break;'",
+]
+[case.expect]
+cells = [
+  { row = 0, col = 0, fg = "196" },
+  { row = 0, col = 1, fg = "21" },
+  { row = 0, col = 2, fg = "21", bg = "46" },
+  { row = 0, col = 3, fg = "21", bg = "226" },
+]
+
+[[case]]
+name = "sgr_256_color_out_of_range_is_ignored"
+covers = ["`SGR 38;5;n` · `38:5:n` · `48;5;n` · `48:5:n`"]
+size = [10, 1]
+steps = [ { bytes = '\e[31m\e[38;5;300mA' } ]
+principle = 1
+sources = [
+  "xterm charproc.c, parse_extended_colors(), indexed color (line 2216): 'case 5: /* indexed color */ *colorp = values[0]; result = okIndexedColor(*colorp); break;'",
+  "xterm charproc.c, case CASE_SGR, SGR 38 (line 4537): 'This is more complicated than I'd like, but it should properly eat all the parameters for unsupported modes.'",
+]
+[case.expect]
+cells = [
+  { row = 0, col = 0, fg = "1" },
+]
+
+[[case]]
+name = "sgr_truecolor_all_forms"
+covers = ["`SGR 38;2;r;g;b` · `38:2:cs:r:g:b` · `38:2::r:g:b` · `38:2:r:g:b` (and 48)"]
+size = [10, 1]
+steps = [ { bytes = '\e[38;2;1;2;3mA\e[38:2::4:5:6mB\e[38:2:0:7:8:9mC\e[38:2:10:11:12mD\e[48;2;13;14;15mE' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"Ps = 38 : 2 : Pi : Pr : Pg : Pb ⇒ Set foreground color using RGB values.\"",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"The color space identifier Pi is ignored.\"",
+  "xterm charproc.c, parse_extended_colors() (line 2162): '/* accept CSI 38 : 5 : 1 m */ /* accept CSI 38 : 2 : 1 : 2 : 3 m */ ... /* accept CSI 38 ; 5 : 1 m */ /* accept CSI 38 ; 2 : 1 : 2 : 3 m */ ... /* accept CSI 38 ; 5 ; 1 m */ /* accept CSI 38 ; 2 ; 1 ; 2 ; 3 m */'",
+  "xterm charproc.c, parse_extended_colors(), colorspace id (line 2168): 'values[n] = get_subparam(base, 2 + n + (have > 4));'",
+  "xterm charproc.c, parse_extended_colors(), direct color (line 2198): 'if ((values[0] >= 0 && values[0] < 256) && (values[1] >= 0 && values[1] < 256) && (values[2] >= 0 && values[2] < 256)) {'",
+]
+[case.expect]
+cells = [
+  { row = 0, col = 0, fg = "#010203" },
+  { row = 0, col = 1, fg = "#040506" },
+  { row = 0, col = 2, fg = "#070809" },
+  { row = 0, col = 3, fg = "#0a0b0c" },
+  { row = 0, col = 4, bg = "#0d0e0f" },
+]
+
+[[case]]
+name = "sgr_mixed_separator_forms"
+covers = ["`SGR 38;5;n` · `38:5:n` · `48;5;n` · `48:5:n`", "`SGR 38;2;r;g;b` · `38:2:cs:r:g:b` · `38:2::r:g:b` · `38:2:r:g:b` (and 48)"]
+size = [10, 1]
+steps = [ { bytes = '\e[38;5:9mA\e[38;2:1:2:3mB' } ]
+principle = 1
+sources = [
+  "xterm charproc.c, parse_extended_colors(), mixed forms (line 2173): '/* accept CSI 38 ; 5 : 1 m */ /* accept CSI 38 ; 2 : 1 : 2 : 3 m */'",
+  "xterm charproc.c, parse_extended_colors() (line 2162): '/* accept CSI 38 : 5 : 1 m */ /* accept CSI 38 : 2 : 1 : 2 : 3 m */ ... /* accept CSI 38 ; 5 : 1 m */ /* accept CSI 38 ; 2 : 1 : 2 : 3 m */ ... /* accept CSI 38 ; 5 ; 1 m */ /* accept CSI 38 ; 2 ; 1 ; 2 ; 3 m */'",
+]
+[case.expect]
+cells = [
+  { row = 0, col = 0, fg = "9" },
+  { row = 0, col = 1, fg = "#010203" },
+]
+
+[[case]]
+name = "sgr_parameters_after_a_color_apply"
+covers = ["`SGR 38;2;r;g;b` · `38:2:cs:r:g:b` · `38:2::r:g:b` · `38:2:r:g:b` (and 48)"]
+size = [10, 1]
+steps = [ { bytes = '\e[38;2;1;2;3;1mA' } ]
+principle = 1
+sources = [
+  "xterm charproc.c, extended_colors_limit (line 2142): '#define extended_colors_limit(n) ((n) == 5 ? 1 : ((n) == 2 ? 3 : 0))'",
+  "xterm charproc.c, parse_extended_colors() (line 2162): '/* accept CSI 38 : 5 : 1 m */ /* accept CSI 38 : 2 : 1 : 2 : 3 m */ ... /* accept CSI 38 ; 5 : 1 m */ /* accept CSI 38 ; 2 : 1 : 2 : 3 m */ ... /* accept CSI 38 ; 5 ; 1 m */ /* accept CSI 38 ; 2 ; 1 ; 2 ; 3 m */'",
+]
+[case.expect]
+cells = [
+  { row = 0, col = 0, attrs = ["bold"], fg = "#010203" },
+]
+
+[[case]]
+name = "sgr_unsupported_color_spaces_are_consumed"
+covers = ["`SGR 38:0` · `38:1` · `38:3` · `38:4` (and 48)"]
+size = [10, 1]
+steps = [ { bytes = '\e[31;42m\e[38:1mA\e[38:3:0:1:2:3mB\e[48:4:0:1:2:3:4mC\e[38:0mD' } ]
+principle = 1
+sources = [
+  "xterm charproc.c, extended_colors_limit (line 2142): '#define extended_colors_limit(n) ((n) == 5 ? 1 : ((n) == 2 ? 3 : 0))'",
+  "xterm charproc.c, parse_extended_colors(), other codes (line 2221): 'default: *colorp = -1; break; } ... *itemp = item; return result;'",
+  "xterm charproc.c, case CASE_SGR, SGR 38 (line 4537): 'This is more complicated than I'd like, but it should properly eat all the parameters for unsupported modes.'",
+]
+[case.expect]
+cells = [
+  { row = 0, col = 0, attrs = [], fg = "1", bg = "2" },
+  { row = 0, col = 1, attrs = [], fg = "1", bg = "2" },
+  { row = 0, col = 2, attrs = [], fg = "1", bg = "2" },
+  { row = 0, col = 3, attrs = [], fg = "1", bg = "2" },
+]
+
+[[case]]
+name = "sgr_underline_color"
+covers = ["`SGR 58` (`;5`, `:5`, `;2`, `:2` forms) · `SGR 59`"]
+size = [10, 1]
+steps = [ { bytes = '\e[58;5;196mA\e[58:2::1:2:3mB\e[58:5:21mC\e[58;2;4;5;6mD\e[59mE' } ]
+principle = 4
+sources = [
+  "kitty, Colored and styled underlines (https://sw.kovidgoyal.net/kitty/underlines/): \"< ESC > [ 58. .. m This works exactly like the codes 38, 48 that are used to set foreground and background color respectively.\"",
+  "kitty, Colored and styled underlines (https://sw.kovidgoyal.net/kitty/underlines/): \"To reset the underline color (also previously reserved and unused): < ESC > [ 59 m\"",
+]
+[case.expect]
+cells = [
+  { row = 0, col = 0, underline_color = "196" },
+  { row = 0, col = 1, underline_color = "#010203" },
+  { row = 0, col = 2, underline_color = "21" },
+  { row = 0, col = 3, underline_color = "#040506" },
+  { row = 0, col = 4, underline_color = "default" },
+]
+
+[[case]]
+name = "sgr_subparameters_on_other_codes_are_ignored"
+covers = ["Sub-parameters on other codes (`1:2`, `3:1`)"]
+size = [10, 1]
+steps = [ { bytes = '\e[1:2;3mA\e[3:1;4mB' } ]
+principle = 1
+sources = [
+  "xterm charproc.c, case CASE_SGR, sub-parameters (line 4384): 'Only SGR 38/48 accept subparameters, and in those cases the values will not be seen at this point. ... TRACE((\"...unexpected subparameter in SGR\\n\")); item += skip; /* ignore this */ op = 9999; /* will never use this, anyway */'",
+]
+[case.expect]
+cells = [
+  { row = 0, col = 0, attrs = ["italic"] },
+  { row = 0, col = 1, attrs = ["italic", "underline"] },
+]
+
+[[case]]
+name = "sgr_unknown_codes_are_ignored"
+covers = ["`CSI Pm m`"]
+size = [10, 1]
+steps = [ { bytes = '\e[1;10;26;50;53;73;221;4mA' } ]
+principle = 1
+sources = [
+  "xterm charproc.c, case CASE_SGR, unknown codes (line 4641): 'default: /* later: skip += NPARAM; */ break;'",
+  "ECMA-48 5th edition (June 1991), 8.3.117 SGR (https://ecma-international.org/wp-content/uploads/ECMA-48_5th_edition_june_1991.pdf): \"26 (reserved for proportional spacing as specified in CCITT Recommendation T.61)\"",
+]
+[case.expect]
+cells = [
+  { row = 0, col = 0, attrs = ["bold", "underline"] },
+]
+
+[[case]]
+name = "sgr_many_parameters_in_one_sequence"
+covers = ["`CSI Pm m`"]
+size = [10, 1]
+steps = [ { bytes = '\e[1;2;3;4;7;8;9;31;42mA' } ]
+principle = 2
+sources = [
+  "ECMA-48 5th edition (June 1991), 8.3.117 SGR (https://ecma-international.org/wp-content/uploads/ECMA-48_5th_edition_june_1991.pdf): \"1 bold or increased intensity 2 faint, decreased intensity or second colour 3 italicized 4 singly underlined\"",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"Ps = 1 ⇒ Bold, VT100. Ps = 2 ⇒ Faint, decreased intensity, ECMA-48 2nd. Ps = 3 ⇒ Italicized, ECMA-48 2nd. Ps = 4 ⇒ Underlined, VT100.\"",
+  "xterm charproc.c, case CASE_SGR, SGR 7, 8, 9 (line 4449): 'case 7: UIntSet(xw->flags, INVERSE); ... case 8: UIntSet(xw->flags, INVISIBLE); ... case 9: /* crossed-out characters */ UIntSet(xw->flags, ATR_STRIKEOUT);'",
+]
+[case.expect]
+cells = [
+  { row = 0, col = 0, attrs = ["bold", "dim", "italic", "underline", "inverse", "hidden", "strike"], fg = "1", bg = "2" },
+]

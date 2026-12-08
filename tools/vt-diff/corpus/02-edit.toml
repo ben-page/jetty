@@ -1,0 +1,410 @@
+# Insert, delete, insert mode, REP, save and restore (plan 02). Case format: see src/spec/. Every expected value is a ruling under
+# design §6.1, with its sources (one quote per entry) and principle.
+# xterm source quotes: ThomasDickey/xterm-snapshots fe8ad11 (master, read 2026-12-08).
+
+[[case]]
+name = "ich_inserts_blanks_and_drops_off_the_edge"
+covers = ["`CSI Ps @`"]
+size = [6, 1]
+steps = [ { bytes = 'abcdef\e[3G\e[2@' } ]
+principle = 2
+sources = [
+  "VT510 RM, ICH (https://vt100.net/docs/vt510-rm/ICH.html): \"Text between the cursor and right margin moves to the right. Characters scrolled past the right margin are lost.\"",
+  "xterm charproc.c, case CASE_ICH (line 3966): 'InsertChar(xw, (unsigned) one_if_default(0));'",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"CSI Ps @ Insert Ps (Blank) Character(s) (default = 1) (ICH).\"",
+  "xterm util.c, InsertChar() (line 1889): 'Insert 'amount' blanks at the cursor's position, no wraparound ... ResetWrap(screen); limit = (unsigned) (right + 1 - screen->cur_col); if (amount > limit) amount = limit;'",
+]
+[case.expect]
+screen = ["ab  cd"]
+cursor = [0, 2]
+
+[[case]]
+name = "ich_blanks_take_only_the_background"
+covers = ["`CSI Ps @`", "Background color erase"]
+size = [6, 1]
+steps = [ { bytes = 'abc\e[1;44m\e[1G\e[@' } ]
+principle = 1
+sources = [
+  "xterm terminfo source (xterm-basic, which xterm-256color reaches through xterm-new and xterm+nofkeys, line 1202): 'bce,'",
+  "xterm util.c, ClearCurBackground() (line 5947): 'Using the \"current\" SGR background, clear a rectangle.'",
+  "xterm screen.c, ClearCells() (line 863): 'flags = (int) ((unsigned) flags | TERM_COLOR_FLAGS(xw)); ... CellColor p = xtermColorPair(xw);'",
+]
+[case.expect]
+screen = [" abc"]
+cursor = [0, 0]
+cells = [
+  { row = 0, col = 0, attrs = [], bg = "4" },
+]
+
+[[case]]
+name = "ich_repairs_a_wide_char_pushed_off_the_edge"
+covers = ["`CSI Ps @`", "Overwriting half a wide char"]
+size = [5, 1]
+steps = [ { bytes = 'abc中\e[1G\e[@' } ]
+principle = 1
+sources = [
+  "VT510 RM, ICH (https://vt100.net/docs/vt510-rm/ICH.html): \"Text between the cursor and right margin moves to the right. Characters scrolled past the right margin are lost.\"",
+  "xterm util.c, InsertChar(), wide characters (line 1941): 'If we shift part of a multi-column character, fill the rest of it with blanks. Do similar repair for the text which will be shifted into the right-margin.'",
+  "xterm util.c, DamagedCells() (line 171): 'We will modify the 'n' cells beginning at the current position. Some of those cells may be part of multi-column characters, including carryover from the left. Find the limits of the multi-column characters that we should fill with blanks, return true if filling is needed.'",
+]
+[case.expect]
+screen = [" abc"]
+cursor = [0, 0]
+cells = [
+  { row = 0, col = 4, kind = "narrow" },
+]
+
+[[case]]
+name = "dch_fills_with_the_background"
+covers = ["`CSI Ps P`", "Background color erase"]
+size = [6, 1]
+steps = [ { bytes = 'abcdef\e[44m\e[1G\e[2P' } ]
+principle = 1
+sources = [
+  "xterm terminfo source (xterm-basic, which xterm-256color reaches through xterm-new and xterm+nofkeys, line 1202): 'bce,'",
+  "xterm util.c, ClearCurBackground() (line 5947): 'Using the \"current\" SGR background, clear a rectangle.'",
+  "xterm screen.c, ClearCells() (line 863): 'flags = (int) ((unsigned) flags | TERM_COLOR_FLAGS(xw)); ... CellColor p = xtermColorPair(xw);'",
+]
+[case.expect]
+screen = ["cdef"]
+cursor = [0, 0]
+cells = [
+  { row = 0, col = 4, bg = "4" },
+  { row = 0, col = 5, bg = "4" },
+]
+
+[[case]]
+name = "dch_repairs_a_split_wide_char"
+covers = ["`CSI Ps P`", "Overwriting half a wide char"]
+size = [6, 1]
+steps = [ { bytes = 'a中bcd\e[3G\e[P' } ]
+principle = 1
+sources = [
+  "VT510 RM, DCH (https://vt100.net/docs/vt510-rm/DCH.html): \"If Pn is greater than the number of characters between the cursor and the right margin, then DCH only deletes the remaining characters.\"",
+  "xterm util.c, DeleteChar(), wide characters (line 2040): 'If we delete part of a multi-column character, fill the rest of it with blanks.'",
+  "xterm util.c, DamagedCells() (line 171): 'We will modify the 'n' cells beginning at the current position. Some of those cells may be part of multi-column characters, including carryover from the left. Find the limits of the multi-column characters that we should fill with blanks, return true if filling is needed.'",
+]
+[case.expect]
+screen = ["a bcd"]
+cursor = [0, 2]
+cells = [
+  { row = 0, col = 1, kind = "narrow" },
+]
+
+[[case]]
+name = "il_inserts_lines_at_column_zero"
+covers = ["`CSI Ps L`"]
+size = [5, 4]
+steps = [ { bytes = 'a\r\nb\r\nc\r\nd\e[2;3H\e[L' } ]
+principle = 1
+sources = [
+  "VT510 RM, IL (https://vt100.net/docs/vt510-rm/IL.html): \"As lines are inserted, lines below the cursor and in the scrolling region move down. Lines scrolled off the page are lost. IL has no effect outside the page margins.\"",
+  "xterm util.c, InsertLine() (line 1648): 'if (!ScrnIsRowInMargins(screen, screen->cur_row) || screen->cur_col < left || screen->cur_col > right) return; ... set_cur_col(screen, ScrnLeftMargin(xw)); if (amount > (i = screen->bot_marg - screen->cur_row + 1)) amount = i;'",
+  "xterm charproc.c, case CASE_IL (line 4065): 'InsertLine(xw, one_if_default(0));'",
+]
+[case.expect]
+screen = ["a", "", "b", "c"]
+cursor = [1, 0]
+
+[[case]]
+name = "il_in_a_region_drops_lines_at_the_bottom_margin"
+covers = ["`CSI Ps L`", "Scroll region (top/bottom)"]
+size = [5, 5]
+steps = [ { bytes = 'a\r\nb\r\nc\r\nd\r\ne\e[2;4r\e[2;1H\e[2L' } ]
+principle = 2
+sources = [
+  "VT510 RM, IL (https://vt100.net/docs/vt510-rm/IL.html): \"As lines are inserted, lines below the cursor and in the scrolling region move down. Lines scrolled off the page are lost. IL has no effect outside the page margins.\"",
+  "xterm util.c, InsertLine() (line 1648): 'if (!ScrnIsRowInMargins(screen, screen->cur_row) || screen->cur_col < left || screen->cur_col > right) return; ... set_cur_col(screen, ScrnLeftMargin(xw)); if (amount > (i = screen->bot_marg - screen->cur_row + 1)) amount = i;'",
+  "xterm util.c, InsertLine(), ResetWrap (line 1672): 'ResetWrap(screen); if (scroll_full_line) { ScrnInsertLine(xw, screen->visbuf, screen->bot_marg, screen->cur_row, (unsigned) amount);'",
+]
+[case.expect]
+screen = ["a", "", "", "b", "e"]
+cursor = [1, 0]
+
+[[case]]
+name = "il_outside_the_region_does_nothing"
+covers = ["`CSI Ps L`", "Scroll region (top/bottom)"]
+size = [5, 4]
+steps = [ { bytes = 'a\r\nb\r\nc\r\nd\e[1;2r\e[4;3H\e[L' } ]
+principle = 2
+sources = [
+  "VT510 RM, IL (https://vt100.net/docs/vt510-rm/IL.html): \"As lines are inserted, lines below the cursor and in the scrolling region move down. Lines scrolled off the page are lost. IL has no effect outside the page margins.\"",
+  "xterm util.c, InsertLine() (line 1648): 'if (!ScrnIsRowInMargins(screen, screen->cur_row) || screen->cur_col < left || screen->cur_col > right) return; ... set_cur_col(screen, ScrnLeftMargin(xw)); if (amount > (i = screen->bot_marg - screen->cur_row + 1)) amount = i;'",
+]
+[case.expect]
+screen = ["a", "b", "c", "d"]
+cursor = [3, 2]
+
+[[case]]
+name = "il_blanks_take_only_the_background"
+covers = ["`CSI Ps L`", "Background color erase"]
+size = [5, 2]
+steps = [ { bytes = 'ab\e[1;41m\e[L' } ]
+principle = 1
+sources = [
+  "xterm terminfo source (xterm-basic, which xterm-256color reaches through xterm-new and xterm+nofkeys, line 1202): 'bce,'",
+  "xterm screen.c, ScrnClearLines() (line 1089): 'ScrnClearLines(XtermWidget xw, ScrnBuf sb, int where, unsigned n, unsigned size) ... memset(work->charData, 0, clearSize * sizeof(CharData)); if (TERM_COLOR_FLAGS(xw)) { FillIAttr(work->attribs, flags, (size_t) clearSize); ... CellColor p = xtermColorPair(xw);'",
+  "xterm util.c, InsertLine(), ResetWrap (line 1672): 'ResetWrap(screen); if (scroll_full_line) { ScrnInsertLine(xw, screen->visbuf, screen->bot_marg, screen->cur_row, (unsigned) amount);'",
+]
+[case.expect]
+screen = ["", "ab"]
+cursor = [0, 0]
+cells = [
+  { row = 0, col = 0, attrs = [], bg = "1" },
+]
+
+[[case]]
+name = "dl_deletes_lines_at_column_zero"
+covers = ["`CSI Ps M`"]
+size = [5, 4]
+steps = [ { bytes = 'a\r\nb\r\nc\r\nd\e[2;3H\e[M' } ]
+principle = 1
+sources = [
+  "VT510 RM, DL (https://vt100.net/docs/vt510-rm/DL.html): \"As lines are deleted, lines below the cursor and in the scrolling region move up.\"",
+  "xterm util.c, DeleteLine() (line 1759): 'if (!ScrnIsRowInMargins(screen, screen->cur_row) || !ScrnIsColInMargins(screen, screen->cur_col)) return; ... set_cur_col(screen, ScrnLeftMargin(xw)); if (amount > (i = screen->bot_marg - screen->cur_row + 1)) amount = i;'",
+  "xterm charproc.c, case CASE_DL (line 4071): 'DeleteLine(xw, one_if_default(0), True);'",
+]
+[case.expect]
+screen = ["a", "c", "d", ""]
+cursor = [1, 0]
+
+[[case]]
+name = "dl_in_a_region"
+covers = ["`CSI Ps M`", "Scroll region (top/bottom)"]
+size = [5, 5]
+steps = [ { bytes = 'a\r\nb\r\nc\r\nd\r\ne\e[2;4r\e[2;1H\e[2M' } ]
+principle = 2
+sources = [
+  "VT510 RM, DL (https://vt100.net/docs/vt510-rm/DL.html): \"As lines are deleted, lines below the cursor and in the scrolling region move up.\"",
+  "VT510 RM, DL (https://vt100.net/docs/vt510-rm/DL.html): \"The terminal adds blank lines with no visual character attributes at the bottom of the scrolling region.\"",
+  "xterm util.c, DeleteLine() (line 1759): 'if (!ScrnIsRowInMargins(screen, screen->cur_row) || !ScrnIsColInMargins(screen, screen->cur_col)) return; ... set_cur_col(screen, ScrnLeftMargin(xw)); if (amount > (i = screen->bot_marg - screen->cur_row + 1)) amount = i;'",
+  "xterm util.c, DeleteLine(), full-line delete (line 1785): 'ResetWrap(screen); if (!scroll_full_line) { scrollInMargins(xw, amount, screen->cur_row); } else { if (canSave && scroll_all_lines) {'",
+]
+[case.expect]
+screen = ["a", "d", "", "", "e"]
+cursor = [1, 0]
+
+[[case]]
+name = "dl_outside_the_region_does_nothing"
+covers = ["`CSI Ps M`", "Scroll region (top/bottom)"]
+size = [5, 4]
+steps = [ { bytes = 'a\r\nb\r\nc\r\nd\e[1;2r\e[4;3H\e[M' } ]
+principle = 2
+sources = [
+  "VT510 RM, DL (https://vt100.net/docs/vt510-rm/DL.html): \"DL has no effect outside the scrolling margins.\"",
+  "xterm util.c, DeleteLine() (line 1759): 'if (!ScrnIsRowInMargins(screen, screen->cur_row) || !ScrnIsColInMargins(screen, screen->cur_col)) return; ... set_cur_col(screen, ScrnLeftMargin(xw)); if (amount > (i = screen->bot_marg - screen->cur_row + 1)) amount = i;'",
+]
+[case.expect]
+screen = ["a", "b", "c", "d"]
+cursor = [3, 2]
+
+[[case]]
+name = "rep_repeats_the_last_printed_char"
+covers = ["`CSI Ps b`"]
+size = [10, 1]
+steps = [ { bytes = 'a\e[3b' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"CSI Ps b Repeat the preceding graphic character Ps times (REP).\"",
+  "ECMA-48 5th edition (June 1991), 8.3.103 REP (https://ecma-international.org/wp-content/uploads/ECMA-48_5th_edition_june_1991.pdf): \"REP is used to indicate that the preceding character in the data stream, if it is a graphic character (represented by one or more bit combinations) including SPACE, is to be repeated n times, where n equals the value of Pn. If the character preceding REP is a control function or part of a control function, the effect of REP is not defined by this Standard.\"",
+  "xterm charproc.c, case CASE_REP (line 6214): 'if (CharWidth(screen, sp->lastchar) > 0) { ... repeated[0] = (IChar) sp->lastchar; while (count-- > 0) { dotext(xw, screen->gsets[(int) (screen->curgl)], repeated, 1); }'",
+]
+[case.expect]
+screen = ["aaaa"]
+cursor = [0, 4]
+
+[[case]]
+name = "rep_after_a_control_does_nothing"
+covers = ["`CSI Ps b`"]
+size = [10, 1]
+steps = [ { bytes = 'a\e[2b\r\e[3bX' } ]
+principle = 1
+sources = [
+  "xterm charproc.c, doparsing(), end of the parse (line 6577): 'if (sp->parsestate == sp->groundtable) sp->lastchar = thischar; ... int thischar = -1;'",
+  "xterm charproc.c, case CASE_REP (line 6214): 'if (CharWidth(screen, sp->lastchar) > 0) { ... repeated[0] = (IChar) sp->lastchar; while (count-- > 0) { dotext(xw, screen->gsets[(int) (screen->curgl)], repeated, 1); }'",
+  "ECMA-48 5th edition (June 1991), 8.3.103 REP (https://ecma-international.org/wp-content/uploads/ECMA-48_5th_edition_june_1991.pdf): \"REP is used to indicate that the preceding character in the data stream, if it is a graphic character (represented by one or more bit combinations) including SPACE, is to be repeated n times, where n equals the value of Pn. If the character preceding REP is a control function or part of a control function, the effect of REP is not defined by this Standard.\"",
+]
+[case.expect]
+screen = ["Xaa"]
+cursor = [0, 1]
+
+[[case]]
+name = "rep_after_a_sequence_does_nothing"
+covers = ["`CSI Ps b`"]
+size = [10, 1]
+steps = [ { bytes = 'ab\e[b\e[1m\e[3b' } ]
+principle = 1
+sources = [
+  "xterm charproc.c, doparsing(), end of the parse (line 6577): 'if (sp->parsestate == sp->groundtable) sp->lastchar = thischar; ... int thischar = -1;'",
+  "ECMA-48 5th edition (June 1991), 8.3.103 REP (https://ecma-international.org/wp-content/uploads/ECMA-48_5th_edition_june_1991.pdf): \"REP is used to indicate that the preceding character in the data stream, if it is a graphic character (represented by one or more bit combinations) including SPACE, is to be repeated n times, where n equals the value of Pn. If the character preceding REP is a control function or part of a control function, the effect of REP is not defined by this Standard.\"",
+]
+[case.expect]
+screen = ["abb"]
+cursor = [0, 3]
+
+[[case]]
+name = "rep_twice_repeats_once"
+covers = ["`CSI Ps b`"]
+size = [10, 1]
+steps = [ { bytes = 'a\e[2b\e[2b' } ]
+principle = 1
+sources = [
+  "xterm charproc.c, doparsing(), end of the parse (line 6577): 'if (sp->parsestate == sp->groundtable) sp->lastchar = thischar; ... int thischar = -1;'",
+  "xterm charproc.c, doparsing(), printable text (line 3419): 'sp->print_area[sp->print_used++] = (IChar) c; sp->lastchar = thischar = (int) c;'",
+]
+[case.expect]
+screen = ["aaa"]
+cursor = [0, 3]
+
+[[case]]
+name = "rep_repeats_a_wide_char"
+covers = ["`CSI Ps b`"]
+size = [10, 1]
+steps = [ { bytes = '中\e[2b' } ]
+principle = 1
+sources = [
+  "xterm charproc.c, case CASE_REP (line 6214): 'if (CharWidth(screen, sp->lastchar) > 0) { ... repeated[0] = (IChar) sp->lastchar; while (count-- > 0) { dotext(xw, screen->gsets[(int) (screen->curgl)], repeated, 1); }'",
+]
+[case.expect]
+screen = ["中中中"]
+cursor = [0, 6]
+
+[[case]]
+name = "rep_wraps_like_printing"
+covers = ["`CSI Ps b`"]
+size = [5, 2]
+steps = [ { bytes = 'a\e[6b' } ]
+principle = 1
+sources = [
+  "xterm charproc.c, case CASE_REP (line 6214): 'if (CharWidth(screen, sp->lastchar) > 0) { ... repeated[0] = (IChar) sp->lastchar; while (count-- > 0) { dotext(xw, screen->gsets[(int) (screen->curgl)], repeated, 1); }'",
+  "xterm charproc.c, dotext() (line 7291): 'if (screen->do_wrap) { screen->do_wrap = False; if ((xw->flags & WRAPAROUND)) { WrapLine(xw); }'",
+]
+[case.expect]
+screen = ["aaaaa", "aa"]
+cursor = [1, 2]
+wrapped = [0]
+
+[[case]]
+name = "irm_inserts_before_printing"
+covers = ["`SM 4`", "Insert mode printing"]
+size = [6, 1]
+steps = [ { bytes = 'abcd\e[1G\e[4hXY' } ]
+principle = 2
+sources = [
+  "VT510 RM, IRM (https://vt100.net/docs/vt510-rm/IRM.html): \"If IRM mode is set, then new characters move characters in page memory to the right. Characters moved past the page's right border are lost. If IRM mode is reset, then new characters replace the character at the cursor position.\"",
+  "xterm charproc.c, ansi_modes() case 4 (line 7503): 'case 4: /* IRM */ (*func) (&xw->flags, INSERT);'",
+  "xterm util.c, WriteText() (line 1554): 'if we are in insert-mode, reserve space for the new cells ... if (attr_flags & INSERT) { InsertChar(xw, cells); }'",
+]
+[case.expect]
+screen = ["XYabcd"]
+cursor = [0, 2]
+
+[[case]]
+name = "irm_drops_characters_past_the_edge"
+covers = ["`SM 4`", "Insert mode printing"]
+size = [5, 1]
+steps = [ { bytes = 'abcde\e[1G\e[4hX' } ]
+principle = 2
+sources = [
+  "VT510 RM, IRM (https://vt100.net/docs/vt510-rm/IRM.html): \"If IRM mode is set, then new characters move characters in page memory to the right. Characters moved past the page's right border are lost. If IRM mode is reset, then new characters replace the character at the cursor position.\"",
+  "xterm util.c, WriteText() (line 1554): 'if we are in insert-mode, reserve space for the new cells ... if (attr_flags & INSERT) { InsertChar(xw, cells); }'",
+  "xterm util.c, InsertChar() (line 1889): 'Insert 'amount' blanks at the cursor's position, no wraparound ... ResetWrap(screen); limit = (unsigned) (right + 1 - screen->cur_col); if (amount > limit) amount = limit;'",
+]
+[case.expect]
+screen = ["Xabcd"]
+cursor = [0, 1]
+
+[[case]]
+name = "irm_repairs_a_wide_char_pushed_off"
+covers = ["Insert mode printing", "Overwriting half a wide char"]
+size = [5, 1]
+steps = [ { bytes = 'abc中\e[1G\e[4hX' } ]
+principle = 1
+sources = [
+  "xterm util.c, WriteText() (line 1554): 'if we are in insert-mode, reserve space for the new cells ... if (attr_flags & INSERT) { InsertChar(xw, cells); }'",
+  "xterm util.c, InsertChar(), wide characters (line 1941): 'If we shift part of a multi-column character, fill the rest of it with blanks. Do similar repair for the text which will be shifted into the right-margin.'",
+  "xterm util.c, DamagedCells() (line 171): 'We will modify the 'n' cells beginning at the current position. Some of those cells may be part of multi-column characters, including carryover from the left. Find the limits of the multi-column characters that we should fill with blanks, return true if filling is needed.'",
+]
+[case.expect]
+screen = ["Xabc"]
+cursor = [0, 1]
+cells = [
+  { row = 0, col = 4, kind = "narrow" },
+]
+
+[[case]]
+name = "irm_reset_replaces_again"
+covers = ["`SM 4`"]
+size = [5, 1]
+steps = [ { bytes = 'abc\e[1G\e[4hX\e[4lY' } ]
+principle = 2
+sources = [
+  "VT510 RM, IRM (https://vt100.net/docs/vt510-rm/IRM.html): \"If IRM mode is set, then new characters move characters in page memory to the right. Characters moved past the page's right border are lost. If IRM mode is reset, then new characters replace the character at the cursor position.\"",
+  "xterm charproc.c, ansi_modes() case 4 (line 7503): 'case 4: /* IRM */ (*func) (&xw->flags, INSERT);'",
+]
+[case.expect]
+screen = ["XYbc"]
+cursor = [0, 2]
+
+[[case]]
+name = "irm_damages_only_the_written_row"
+covers = ["`SM 4`", "Damage tracking"]
+size = [10, 3]
+steps = [ { bytes = '\e[4h' }, { take_damage = true }, { bytes = '\e[2;1Hx' } ]
+principle = 4
+sources = [
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"rows changed since the last take, plus \"cursor or modes changed\", so the host never adds the cursor row by hand (workaround 5).\"",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Damage tracking: \"Report cursor and mode changes too (workaround 5).\"",
+]
+[case.expect]
+damage = { rows = [1], full = false, cursor_or_modes = true }
+
+[[case]]
+name = "scosc_scorc_save_and_restore"
+covers = ["`CSI s`", "`CSI u`"]
+size = [10, 3]
+steps = [ { bytes = '\e[2;3H\e[1m\e[s\e[m\e[3;5HX\e[uY' } ]
+principle = 2
+sources = [
+  "VT510 RM, SCOSC (https://vt100.net/docs/vt510-rm/SCOSC.html): \"This command acts the same as the DECSC command, except that the page number where the cursor is located is not saved as a result of executing the command.\"",
+  "VT510 RM, SCORC (https://vt100.net/docs/vt510-rm/SCORC.html): \"This command acts the same as the DECRC command, except that the cursor stays at the same page instead of moving to a page where the cursor was saved.\"",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"CSI s Save cursor, available only when DECLRMM is disabled (SCOSC, also ANSI.SYS).\"",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"CSI u Restore cursor (SCORC, also ANSI.SYS).\"",
+  "xterm charproc.c, case CASE_ANSI_SC (line 4950): '} else if (only_default()) { TRACE((\"CASE_ANSI_SC - save cursor\\n\")); CursorSave(xw);'",
+]
+[case.expect]
+screen = ["", "  Y", "    X"]
+cursor = [1, 3]
+cells = [
+  { row = 1, col = 2, attrs = ["bold"] },
+  { row = 2, col = 4, attrs = [] },
+]
+
+[[case]]
+name = "csi_s_with_a_parameter_does_not_save"
+covers = ["`CSI s`"]
+size = [10, 3]
+steps = [ { bytes = 'ab\e[2;3H\e[1s\e[3;5H\e[uX' } ]
+principle = 1
+sources = [
+  "xterm charproc.c, case CASE_ANSI_SC (line 4950): '} else if (only_default()) { TRACE((\"CASE_ANSI_SC - save cursor\\n\")); CursorSave(xw);'",
+  "xterm charproc.c, case CASE_ANSI_RC (line 4963): 'case CASE_ANSI_RC: if (!only_default()) break; /* FALLTHRU */ case CASE_DECRC: ... CursorRestore(xw);'",
+  "VT510 RM, DECRC (https://vt100.net/docs/vt510-rm/DECRC.html): \"If nothing was saved by DECSC, then DECRC performs the following actions: Moves the cursor to the home position (upper left of screen). Resets origin mode (DECOM). Turns all character attributes off (normal setting). Maps the ASCII character set into GL, and the DEC Supplemental Graphic set into GR.\"",
+]
+[case.expect]
+screen = ["Xb", "", ""]
+cursor = [0, 1]
+
+[[case]]
+name = "csi_u_restores_the_decsc_slot"
+covers = ["`CSI u`", "`ESC 7`"]
+size = [10, 3]
+steps = [ { bytes = '\e[2;3H\e7\e[3;5H\e[uX' } ]
+principle = 1
+sources = [
+  "xterm charproc.c, case CASE_ANSI_RC (line 4963): 'case CASE_ANSI_RC: if (!only_default()) break; /* FALLTHRU */ case CASE_DECRC: ... CursorRestore(xw);'",
+  "VT510 RM, SCORC (https://vt100.net/docs/vt510-rm/SCORC.html): \"This command acts the same as the DECRC command, except that the cursor stays at the same page instead of moving to a page where the cursor was saved.\"",
+]
+[case.expect]
+screen = ["", "  X", ""]
+cursor = [1, 3]

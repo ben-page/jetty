@@ -1,0 +1,175 @@
+# Tab stops and tabulation (plan 02). Case format: see src/spec/. Every expected value is a ruling under
+# design §6.1, with its sources (one quote per entry) and principle.
+# xterm source quotes: ThomasDickey/xterm-snapshots fe8ad11 (master, read 2026-12-08).
+
+[[case]]
+name = "ht_moves_to_the_next_stop"
+covers = ["`HT`", "Tab stops"]
+size = [20, 1]
+steps = [ { bytes = 'a\tb\tc' } ]
+principle = 2
+sources = [
+  "VT100 User Guide, chapter 3, Table 3-10 (https://vt100.net/docs/vt100-ug/chapter3.html): \"HT 011 Move the cursor to the next tab stop, or to the right margin if no further tab stops are present on the line.\"",
+  "xterm tabs.c, TabReset() (line 68): 'places tabstops at only every 8 columns ... for (i = 0; i < MAX_TABS; i += 8) TabSet(tabs, i);'",
+  "xterm charproc.c, case CASE_TAB (line 3820): 'case CASE_TAB: /* tab */ TabToNextStop(xw);'",
+]
+[case.expect]
+screen = ["a       b       c"]
+cursor = [0, 17]
+
+[[case]]
+name = "ht_stops_at_the_last_column"
+covers = ["`HT`"]
+size = [10, 1]
+steps = [ { bytes = 'a\t\t\tX' } ]
+principle = 2
+sources = [
+  "VT100 User Guide, chapter 3, Table 3-10 (https://vt100.net/docs/vt100-ug/chapter3.html): \"HT 011 Move the cursor to the next tab stop, or to the right margin if no further tab stops are present on the line.\"",
+  "xterm tabs.c, TabNext() (line 104): 'returns the column of the next tabstop (or MAX_TABS - 1 if there are no more). ... A tabstop at col is ignored. ... return (MAX_TABS - 1);'",
+  "xterm tabs.c, TabToNextStop() (line 149): 'int next = TabNext(xw, xw->tabs, screen->cur_col); ... if (next > max) next = max; set_cur_col(screen, next); return (screen->cur_col > saved_column);'",
+]
+[case.expect]
+screen = ["a        X"]
+cursor = [0, 9]
+pending_wrap = true
+
+[[case]]
+name = "ht_with_pending_wrap_stays_at_the_margin"
+covers = ["`HT`", "Pending wrap"]
+size = [5, 2]
+steps = [ { bytes = 'abcde\tX' } ]
+principle = 1
+sources = [
+  "xterm tabs.c, TabToNextStop() (line 149): 'int next = TabNext(xw, xw->tabs, screen->cur_col); ... if (next > max) next = max; set_cur_col(screen, next); return (screen->cur_col > saved_column);'",
+  "xterm charproc.c, case CASE_TAB (line 3820): 'case CASE_TAB: /* tab */ TabToNextStop(xw);'",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), row `HT`: \"Both wrap to the next line when a wrap is pending; xterm stays at the margin.\"",
+]
+[case.expect]
+screen = ["abcde", "X"]
+cursor = [1, 1]
+wrapped = [0]
+
+[[case]]
+name = "ht_does_not_erase"
+covers = ["`HT`"]
+size = [10, 1]
+steps = [ { bytes = 'abcdefghij\r\tX' } ]
+principle = 2
+sources = [
+  "VT100 User Guide, chapter 3, Table 3-10 (https://vt100.net/docs/vt100-ug/chapter3.html): \"HT 011 Move the cursor to the next tab stop, or to the right margin if no further tab stops are present on the line.\"",
+  "xterm tabs.c, TabToNextStop() (line 149): 'int next = TabNext(xw, xw->tabs, screen->cur_col); ... if (next > max) next = max; set_cur_col(screen, next); return (screen->cur_col > saved_column);'",
+]
+[case.expect]
+screen = ["abcdefghXj"]
+cursor = [0, 9]
+
+[[case]]
+name = "cht_moves_forward_n_stops"
+covers = ["`CSI Ps I` · `CSI Ps Z`"]
+size = [30, 1]
+steps = [ { bytes = '\e[2IX' } ]
+principle = 2
+sources = [
+  "VT510 RM, CHT (https://vt100.net/docs/vt510-rm/CHT.html): \"The active position is moved to the character position corresponding to the following n-th horizontal tabulation stop.\"",
+  "xterm charproc.c, case CASE_CHT (line 3815): 'while ((count-- > 0) && (TabToNextStop(xw))) ;'",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"CSI Ps I Cursor Forward Tabulation Ps tab stops (default = 1) (CHT).\"",
+  "xterm tabs.c, TabNext() (line 104): 'returns the column of the next tabstop (or MAX_TABS - 1 if there are no more). ... A tabstop at col is ignored. ... return (MAX_TABS - 1);'",
+]
+[case.expect]
+screen = ["                X"]
+cursor = [0, 17]
+
+[[case]]
+name = "cbt_moves_back_n_stops"
+covers = ["`CSI Ps I` · `CSI Ps Z`"]
+size = [30, 1]
+steps = [ { bytes = '\e[20G\e[2ZX' } ]
+principle = 2
+sources = [
+  "VT510 RM, CBT (https://vt100.net/docs/vt510-rm/CBT.html): \"If an attempt is made to move the active position past the first character position on the line, then the active position stays at column one.\"",
+  "xterm charproc.c, case CASE_CBT (line 3806): 'while ((count-- > 0) && (TabToPrevStop(xw))) ;'",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"CSI Ps Z Cursor Backward Tabulation Ps tab stops (default = 1) (CBT).\"",
+  "xterm tabs.c, TabPrev() (line 127): 'returns the column of the previous tabstop (or 0 if there are no more). ... A tabstop at col is ignored.'",
+]
+[case.expect]
+screen = ["        X"]
+cursor = [0, 9]
+
+[[case]]
+name = "cbt_stops_at_column_zero"
+covers = ["`CSI Ps I` · `CSI Ps Z`"]
+size = [30, 1]
+steps = [ { bytes = 'abcd\e[3ZX' } ]
+principle = 2
+sources = [
+  "VT510 RM, CBT (https://vt100.net/docs/vt510-rm/CBT.html): \"If an attempt is made to move the active position past the first character position on the line, then the active position stays at column one.\"",
+  "xterm tabs.c, TabPrev() (line 127): 'returns the column of the previous tabstop (or 0 if there are no more). ... A tabstop at col is ignored.'",
+]
+[case.expect]
+screen = ["Xbcd"]
+cursor = [0, 1]
+
+[[case]]
+name = "tbc_clears_the_stop_at_the_cursor"
+covers = ["`CSI 0 g` · `CSI 3 g`"]
+size = [30, 1]
+steps = [ { bytes = '\e[9G\e[g\r\tX' } ]
+principle = 2
+sources = [
+  "VT510 RM, TBC (https://vt100.net/docs/vt510-rm/TBC.html): \"0 or none (default) The terminal only clears the tab stop at the cursor. 3 The terminal clears all tab stops.\"",
+  "xterm charproc.c, case CASE_TBC (line 4354): 'if ((value = GetParam(0)) <= 0) /* less than means default */ TabClear(xw->tabs, screen->cur_col); else if (value == 3) TabZonk(xw->tabs);'",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"Ps = 0 ⇒ Clear Current Column (default).\"",
+]
+[case.expect]
+screen = ["                X"]
+cursor = [0, 17]
+
+[[case]]
+name = "tbc3_clears_every_stop"
+covers = ["`CSI 0 g` · `CSI 3 g`", "Tab stops"]
+size = [30, 1]
+steps = [ { bytes = '\e[3g\tX' } ]
+principle = 2
+sources = [
+  "VT510 RM, TBC (https://vt100.net/docs/vt510-rm/TBC.html): \"0 or none (default) The terminal only clears the tab stop at the cursor. 3 The terminal clears all tab stops.\"",
+  "xterm charproc.c, case CASE_TBC (line 4354): 'if ((value = GetParam(0)) <= 0) /* less than means default */ TabClear(xw->tabs, screen->cur_col); else if (value == 3) TabZonk(xw->tabs);'",
+  "xterm tabs.c, TabZonk() (line 183): 'clears all tabs ... memset(tabs, 0, sizeof(*tabs) * TAB_ARRAY_SIZE);'",
+  "xterm tabs.c, TabNext() (line 104): 'returns the column of the next tabstop (or MAX_TABS - 1 if there are no more). ... A tabstop at col is ignored. ... return (MAX_TABS - 1);'",
+  "xterm tabs.c, TabToNextStop() (line 149): 'int next = TabNext(xw, xw->tabs, screen->cur_col); ... if (next > max) next = max; set_cur_col(screen, next); return (screen->cur_col > saved_column);'",
+]
+[case.expect]
+screen = ["                             X"]
+cursor = [0, 29]
+pending_wrap = true
+
+[[case]]
+name = "tab_stops_survive_a_resize"
+covers = ["Tab stops"]
+size = [20, 1]
+steps = [ { bytes = '\e[17G\e[g' }, { resize = [10, 1] }, { resize = [30, 1] }, { bytes = '\r\t\tX' } ]
+principle = 1
+sources = [
+  "xterm charproc.c, VTRealize() (line 12817): 'TRACE((\"VTRealize \" TRACE_L \"\\n\")); TabReset(xw->tabs);'",
+  "xterm charproc.c, VTReset() (RIS and DECSTR path) (line 14544): 'xtermShowPointer(xw, True); TabReset(xw->tabs); xw->keyboard.flags |= MODE_SRM;'",
+  "xterm ptyx.h, MAX_TABS (line 3637): '#define TAB_ARRAY_SIZE (1024 / TAB_BITS_WIDTH) ... #define MAX_TABS (TAB_BITS_WIDTH * TAB_ARRAY_SIZE)'",
+  "xterm charproc.c, case CASE_TBC (line 4354): 'if ((value = GetParam(0)) <= 0) /* less than means default */ TabClear(xw->tabs, screen->cur_col); else if (value == 3) TabZonk(xw->tabs);'",
+]
+[case.expect]
+screen = ["                        X"]
+cursor = [0, 25]
+
+[[case]]
+name = "tbc3_then_grow_adds_no_stops"
+covers = ["Tab stops", "`CSI 0 g` · `CSI 3 g`"]
+size = [10, 1]
+steps = [ { bytes = '\e[3g' }, { resize = [20, 1] }, { bytes = '\tX' } ]
+principle = 1
+sources = [
+  "xterm tabs.c, TabZonk() (line 183): 'clears all tabs ... memset(tabs, 0, sizeof(*tabs) * TAB_ARRAY_SIZE);'",
+  "xterm tabs.c, TabNext() (line 104): 'returns the column of the next tabstop (or MAX_TABS - 1 if there are no more). ... A tabstop at col is ignored. ... return (MAX_TABS - 1);'",
+  "xterm ptyx.h, MAX_TABS (line 3637): '#define TAB_ARRAY_SIZE (1024 / TAB_BITS_WIDTH) ... #define MAX_TABS (TAB_BITS_WIDTH * TAB_ARRAY_SIZE)'",
+]
+[case.expect]
+screen = ["                   X"]
+cursor = [0, 19]
+pending_wrap = true

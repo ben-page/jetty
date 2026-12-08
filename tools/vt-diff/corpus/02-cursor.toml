@@ -1,0 +1,337 @@
+# Cursor motion, margins and origin mode (plan 02). Case format: see src/spec/. Every expected value is a ruling under
+# design §6.1, with its sources (one quote per entry) and principle.
+# xterm source quotes: ThomasDickey/xterm-snapshots fe8ad11 (master, read 2026-12-08).
+
+[[case]]
+name = "cud_stops_at_the_bottom_margin"
+covers = ["`CSI Ps B` · `CSI Ps e`", "Scroll region (top/bottom)"]
+size = [10, 6]
+steps = [ { bytes = '\e[2;4r\e[2;1H\e[9BX' } ]
+principle = 2
+sources = [
+  "VT510 RM, CUD (https://vt100.net/docs/vt510-rm/CUD.html): \"The cursor stops at the bottom margin. If the cursor is already below the bottom margin, then the cursor stops at the bottom line.\"",
+  "xterm cursor.c, CursorDown() (line 248): 'Won't pass bottom margin or bottom of screen. ... max = (screen->cur_row > screen->bot_marg ? screen->max_row : screen->bot_marg); if (next > max) next = max; ... set_cur_row(screen, next); ResetWrap(screen);'",
+  "xterm charproc.c, case CASE_CUD (line 3978): 'CursorDown(screen, one_if_default(0));'",
+]
+[case.expect]
+screen = ["", "", "", "X", "", ""]
+cursor = [3, 1]
+
+[[case]]
+name = "cud_below_the_bottom_margin_stops_at_the_last_line"
+covers = ["`CSI Ps B` · `CSI Ps e`"]
+size = [10, 6]
+steps = [ { bytes = '\e[2;3r\e[5;1H\e[9BX' } ]
+principle = 2
+sources = [
+  "VT510 RM, CUD (https://vt100.net/docs/vt510-rm/CUD.html): \"The cursor stops at the bottom margin. If the cursor is already below the bottom margin, then the cursor stops at the bottom line.\"",
+  "xterm cursor.c, CursorDown() (line 248): 'Won't pass bottom margin or bottom of screen. ... max = (screen->cur_row > screen->bot_marg ? screen->max_row : screen->bot_marg); if (next > max) next = max; ... set_cur_row(screen, next); ResetWrap(screen);'",
+]
+[case.expect]
+screen = ["", "", "", "", "", "X"]
+cursor = [5, 1]
+
+[[case]]
+name = "vpr_passes_the_bottom_margin"
+covers = ["`CSI Ps B` · `CSI Ps e`"]
+size = [10, 6]
+steps = [ { bytes = '\e[2;3r\e[2;1H\e[9eX' } ]
+principle = 2
+sources = [
+  "VT510 RM, VPR (https://vt100.net/docs/vt510-rm/VPR.html): \"If an attempt is made to move the active position below the last line, the active position stops at the last line.\"",
+  "xterm charproc.c, case CASE_VPR (line 4017): 'CursorSet(screen, CursorRow(xw) + one_if_default(0), CursorCol(xw), xw->flags);'",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"CSI Ps e Line Position Relative [rows] (default = [row+1,column]) (VPR).\"",
+  "xterm cursor.c, CursorSet() (line 90): 'use_row = (use_row < 0 ? 0 : use_row); set_cur_row(screen, (use_row <= max_row ? use_row : max_row)); ResetWrap(screen);'",
+]
+[case.expect]
+screen = ["", "", "", "", "", "X"]
+cursor = [5, 1]
+
+[[case]]
+name = "cuf_stops_at_the_last_column"
+covers = ["`CSI Ps C` · `CSI Ps a`"]
+size = [5, 1]
+steps = [ { bytes = 'ab\e[9CX' } ]
+principle = 2
+sources = [
+  "VT510 RM, CUF (https://vt100.net/docs/vt510-rm/CUF.html): \"The cursor stops at the right border of the page.\"",
+  "xterm cursor.c, CursorForward() (line 208): 'moves the cursor forward n, no wraparound ... if (next > max) next = max; set_cur_col(screen, next); ... ResetWrap(screen); }'",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"CSI Ps C Cursor Forward Ps Times (default = 1) (CUF).\"",
+]
+[case.expect]
+screen = ["ab  X"]
+cursor = [0, 4]
+pending_wrap = true
+
+[[case]]
+name = "cuf_clears_pending_wrap"
+covers = ["`CSI Ps C` · `CSI Ps a`", "Pending wrap"]
+size = [5, 2]
+steps = [ { bytes = 'abcde\e[CX' } ]
+principle = 1
+sources = [
+  "xterm cursor.c, CursorForward() (line 208): 'moves the cursor forward n, no wraparound ... if (next > max) next = max; set_cur_col(screen, next); ... ResetWrap(screen); }'",
+  "xterm ptyx.h, ResetWrap (line 3281): '#define ResetWrap(screen) \\ (screen)->do_wrap = False'",
+]
+[case.expect]
+screen = ["abcdX", ""]
+cursor = [0, 4]
+
+[[case]]
+name = "cuf_and_hpr_move_right"
+covers = ["`CSI Ps C` · `CSI Ps a`"]
+size = [10, 1]
+steps = [ { bytes = 'ab\e[2CX\e[2aY' } ]
+principle = 2
+sources = [
+  "VT510 RM, HPR (https://vt100.net/docs/vt510-rm/HPR.html): \"HPR causes the active position to be moved to the n-th following horizontal position of the active line.\"",
+  "xterm charproc.c, case CASE_HPR (line 4026): 'CursorSet(screen, CursorRow(xw), CursorCol(xw) + one_if_default(0), xw->flags);'",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"CSI Ps a Character Position Relative [columns] (default = [row,col+1]) (HPR).\"",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"CSI Ps C Cursor Forward Ps Times (default = 1) (CUF).\"",
+]
+[case.expect]
+screen = ["ab  X  Y"]
+cursor = [0, 8]
+
+[[case]]
+name = "cub_stops_at_column_zero"
+covers = ["`CSI Ps D`"]
+size = [5, 1]
+steps = [ { bytes = 'abc\e[9DX' } ]
+principle = 2
+sources = [
+  "VT510 RM, CUB (https://vt100.net/docs/vt510-rm/CUB.html): \"The cursor stops at the left border of the page.\"",
+  "xterm cursor.c, CursorBack() (line 147): 'if the cursor is already before the left-margin, we have to let it go ... } else if (!rev) { col = left; break; } ... do_xevents(xw); ResetWrap(screen); }'",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"CSI Ps D Cursor Backward Ps Times (default = 1) (CUB).\"",
+]
+[case.expect]
+screen = ["Xbc"]
+cursor = [0, 1]
+
+[[case]]
+name = "cub_clears_pending_wrap"
+covers = ["`CSI Ps D`", "Pending wrap"]
+size = [5, 2]
+steps = [ { bytes = 'abcde\e[DX' } ]
+principle = 1
+sources = [
+  "xterm cursor.c, CursorBack() (line 147): 'if the cursor is already before the left-margin, we have to let it go ... } else if (!rev) { col = left; break; } ... do_xevents(xw); ResetWrap(screen); }'",
+  "xterm ptyx.h, ResetWrap (line 3281): '#define ResetWrap(screen) \\ (screen)->do_wrap = False'",
+]
+[case.expect]
+screen = ["abcXe", ""]
+cursor = [0, 4]
+pending_wrap = false
+
+[[case]]
+name = "cnl_cpl_go_to_column_zero"
+covers = ["`CSI Ps E` · `CSI Ps F`"]
+size = [10, 4]
+steps = [ { bytes = 'ab\e[2Ec\e[Fd' } ]
+principle = 2
+sources = [
+  "VT510 RM, CNL (https://vt100.net/docs/vt510-rm/CNL.html): \"The active position is moved to the first character of the n-th following line.\"",
+  "VT510 RM, CPL (https://vt100.net/docs/vt510-rm/CPL.html): \"The active position is moved to the first character of the n-th preceding line.\"",
+  "xterm cursor.c, CursorNextLine() (line 543): 'Move the cursor to the first column of the n-th next line. ... CursorDown(screen, count < 1 ? 1 : count); CarriageReturn(xw);'",
+  "xterm cursor.c, CursorPrevLine() (line 555): 'Move the cursor to the first column of the n-th previous line. ... CursorUp(screen, count < 1 ? 1 : count); CarriageReturn(xw);'",
+]
+[case.expect]
+screen = ["ab", "d", "c", ""]
+cursor = [1, 1]
+
+[[case]]
+name = "cnl_stops_at_the_bottom_margin"
+covers = ["`CSI Ps E` · `CSI Ps F`", "Scroll region (top/bottom)"]
+size = [10, 5]
+steps = [ { bytes = '\e[1;3r\e[9EX' } ]
+principle = 1
+sources = [
+  "xterm cursor.c, CursorNextLine() (line 543): 'Move the cursor to the first column of the n-th next line. ... CursorDown(screen, count < 1 ? 1 : count); CarriageReturn(xw);'",
+  "xterm cursor.c, CursorDown() (line 248): 'Won't pass bottom margin or bottom of screen. ... max = (screen->cur_row > screen->bot_marg ? screen->max_row : screen->bot_marg); if (next > max) next = max; ... set_cur_row(screen, next); ResetWrap(screen);'",
+]
+[case.expect]
+screen = ["", "", "X", "", ""]
+cursor = [2, 1]
+
+[[case]]
+name = "cha_hpa_set_the_column"
+covers = ["`CSI Ps G` · ``CSI Ps ` ``"]
+size = [10, 1]
+steps = [ { bytes = 'abcdef\e[3GX\e[8`Y' } ]
+principle = 2
+sources = [
+  "VT510 RM, CHA (https://vt100.net/docs/vt510-rm/CHA.html): \"The active position is moved to the n-th character position of the active line.\"",
+  "VT510 RM, HPA (https://vt100.net/docs/vt510-rm/HPA.html): \"If an attempt is made to move the active position past the last position on the line, then the active position stops at the last position on the line.\"",
+  "xterm charproc.c, case CASE_HPA (line 4011): 'CursorSet(screen, CursorRow(xw), one_if_default(0) - 1, xw->flags);'",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"CSI Ps G Cursor Character Absolute [column] (default = [row,1]) (CHA).\"",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"CSI Ps ` Character Position Absolute [column] (default = [row,1]) (HPA).\"",
+]
+[case.expect]
+screen = ["abXdef Y"]
+cursor = [0, 8]
+
+[[case]]
+name = "cha_clamps_to_the_last_column"
+covers = ["`CSI Ps G` · ``CSI Ps ` ``"]
+size = [5, 1]
+steps = [ { bytes = '\e[99GX' } ]
+principle = 2
+sources = [
+  "VT510 RM, HPA (https://vt100.net/docs/vt510-rm/HPA.html): \"If an attempt is made to move the active position past the last position on the line, then the active position stops at the last position on the line.\"",
+  "xterm cursor.c, CursorSet() (line 90): 'use_row = (use_row < 0 ? 0 : use_row); set_cur_row(screen, (use_row <= max_row ? use_row : max_row)); ResetWrap(screen);'",
+]
+[case.expect]
+screen = ["    X"]
+cursor = [0, 4]
+pending_wrap = true
+
+[[case]]
+name = "vpa_keeps_the_column"
+covers = ["`CSI Ps d`"]
+size = [10, 4]
+steps = [ { bytes = 'abc\e[3dX' } ]
+principle = 2
+sources = [
+  "VT510 RM, VPA (https://vt100.net/docs/vt510-rm/VPA.html): \"VPA causes the active position to be moved to the corresponding horizontal position at vertical position Pn.\"",
+  "xterm charproc.c, case CASE_VPA (line 4005): 'CursorSet(screen, one_if_default(0) - 1, CursorCol(xw), xw->flags);'",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"CSI Ps d Line Position Absolute [row] (default = [1,column]) (VPA).\"",
+]
+[case.expect]
+screen = ["abc", "", "   X", ""]
+cursor = [2, 4]
+
+[[case]]
+name = "vpa_is_origin_relative"
+covers = ["`CSI Ps d`", "`DECSET 6`"]
+size = [10, 5]
+steps = [ { bytes = '\e[2;4r\e[?6h\e[2dX' } ]
+principle = 2
+sources = [
+  "VT510 RM, DECOM (https://vt100.net/docs/vt510-rm/DECOM.html): \"When DECOM is set, the home cursor position is at the upper-left corner of the screen, within the margins. The starting point for line numbers depends on the current top margin setting. The cursor cannot move outside of the margins.\"",
+  "xterm charproc.c, case CASE_VPA (line 4005): 'CursorSet(screen, one_if_default(0) - 1, CursorCol(xw), xw->flags);'",
+  "xterm cursor.c, CursorSet(), origin mode (line 86): 'if (flags & ORIGIN) { use_row += screen->top_marg; max_row = screen->bot_marg; }'",
+]
+[case.expect]
+screen = ["", "", "X", "", ""]
+cursor = [2, 1]
+
+[[case]]
+name = "cup_is_origin_relative_and_clamped"
+covers = ["`CSI Ps ; Ps H` · `CSI Ps ; Ps f`", "`DECSET 6`"]
+size = [10, 5]
+steps = [ { bytes = '\e[2;4r\e[?6h\e[9;9HX' } ]
+principle = 2
+sources = [
+  "VT510 RM, CUP (https://vt100.net/docs/vt510-rm/CUP.html): \"If Pl is 0 or 1, then the cursor moves to line 1.\"",
+  "VT510 RM, HVP (https://vt100.net/docs/vt510-rm/HVP.html): \"This control function works the same as the cursor position (CUP) function.\"",
+  "VT510 RM, DECOM (https://vt100.net/docs/vt510-rm/DECOM.html): \"When DECOM is set, the home cursor position is at the upper-left corner of the screen, within the margins. The starting point for line numbers depends on the current top margin setting. The cursor cannot move outside of the margins.\"",
+  "xterm cursor.c, CursorSet(), origin mode (line 86): 'if (flags & ORIGIN) { use_row += screen->top_marg; max_row = screen->bot_marg; }'",
+  "xterm cursor.c, CursorSet() (line 90): 'use_row = (use_row < 0 ? 0 : use_row); set_cur_row(screen, (use_row <= max_row ? use_row : max_row)); ResetWrap(screen);'",
+]
+[case.expect]
+screen = ["", "", "", "        X", ""]
+cursor = [3, 9]
+
+[[case]]
+name = "hvp_moves_like_cup"
+covers = ["`CSI Ps ; Ps H` · `CSI Ps ; Ps f`"]
+size = [10, 3]
+steps = [ { bytes = '\e[2;4fX\e[fY' } ]
+principle = 2
+sources = [
+  "VT510 RM, HVP (https://vt100.net/docs/vt510-rm/HVP.html): \"This control function works the same as the cursor position (CUP) function.\"",
+  "VT510 RM, HVP (https://vt100.net/docs/vt510-rm/HVP.html): \"If Pl or Pc is not selected or selected as 0, then the cursor moves to the first line or column, respectively.\"",
+]
+[case.expect]
+screen = ["Y", "   X", ""]
+cursor = [0, 1]
+
+[[case]]
+name = "cup_zero_parameters_mean_one"
+covers = ["`CSI Ps ; Ps H` · `CSI Ps ; Ps f`"]
+size = [10, 3]
+steps = [ { bytes = 'abc\e[2;0HX\e[0;3HY' } ]
+principle = 2
+sources = [
+  "VT510 RM, CUP (https://vt100.net/docs/vt510-rm/CUP.html): \"If Pl is 0 or 1, then the cursor moves to line 1.\"",
+  "VT510 RM, CUP (https://vt100.net/docs/vt510-rm/CUP.html): \"If Pc is 0 or 1, then the cursor moves to column 1.\"",
+  "VT510 RM, HVP (https://vt100.net/docs/vt510-rm/HVP.html): \"If Pl or Pc is not selected or selected as 0, then the cursor moves to the first line or column, respectively.\"",
+  "xterm charproc.c, case CASE_CUP (line 3999): 'CursorSet(screen, one_if_default(0) - 1, one_if_default(1) - 1, xw->flags);'",
+]
+[case.expect]
+screen = ["abY", "X", ""]
+cursor = [0, 3]
+
+[[case]]
+name = "decom_set_homes_to_the_top_margin"
+covers = ["`DECSET 6`"]
+size = [10, 5]
+steps = [ { bytes = '\e[2;4r\e[5;5H\e[?6hX' } ]
+principle = 2
+sources = [
+  "VT100 User Guide, chapter 3, DECOM: Origin Mode (https://vt100.net/docs/vt100-ug/chapter3.html): \"The reset state causes the origin to be at the upper-left character position on the screen.\"",
+  "VT510 RM, DECOM (https://vt100.net/docs/vt510-rm/DECOM.html): \"When DECOM is set, the home cursor position is at the upper-left corner of the screen, within the margins. The starting point for line numbers depends on the current top margin setting. The cursor cannot move outside of the margins.\"",
+  "xterm charproc.c, dpmodes() case srm_DECOM (line 7692): '(*func) (&xw->flags, ORIGIN); CursorSet(screen, 0, 0, xw->flags);'",
+]
+[case.expect]
+screen = ["", "X", "", "", ""]
+cursor = [1, 1]
+
+[[case]]
+name = "decstbm_rejects_top_not_above_bottom"
+covers = ["`CSI Pt ; Pb r`"]
+size = [5, 3]
+steps = [ { bytes = '\e[2;1HX\e[3;3r\nY' } ]
+principle = 2
+sources = [
+  "VT510 RM, DECSTBM (https://vt100.net/docs/vt510-rm/DECSTBM.html): \"The value of the top margin ( Pt ) must be less than the bottom margin ( Pb ). The maximum size of the scrolling region is the page size. DECSTBM moves the cursor to column 1, line 1 of the page.\"",
+  "xterm charproc.c, case CASE_DECSTBM (line 4830): 'if (nparam < 2 || (bot = GetParam(1)) == DEFAULT || bot > MaxRows(screen) || bot == 0) bot = MaxRows(screen); if (bot > top) { ScrollJump(xw, screen->scroll_amt); set_tb_margins(screen, top - 1, bot - 1); CursorSet(screen, 0, 0, xw->flags); }'",
+]
+[case.expect]
+screen = ["", "X", " Y"]
+cursor = [2, 2]
+
+[[case]]
+name = "decstbm_without_parameters_selects_the_whole_screen"
+covers = ["`CSI Pt ; Pb r`"]
+size = [5, 3]
+steps = [ { bytes = '\e[2;3r\e[3;1Hxy\e[ra\r\nb\r\nc\r\nd' } ]
+principle = 2
+sources = [
+  "VT510 RM, DECSTBM (https://vt100.net/docs/vt510-rm/DECSTBM.html): \"The value of the top margin ( Pt ) must be less than the bottom margin ( Pb ). The maximum size of the scrolling region is the page size. DECSTBM moves the cursor to column 1, line 1 of the page.\"",
+  "VT510 RM, DECSTBM (https://vt100.net/docs/vt510-rm/DECSTBM.html): \"Default: Margins are at the page limits.\"",
+  "xterm charproc.c, case CASE_DECSTBM (line 4830): 'if (nparam < 2 || (bot = GetParam(1)) == DEFAULT || bot > MaxRows(screen) || bot == 0) bot = MaxRows(screen); if (bot > top) { ScrollJump(xw, screen->scroll_amt); set_tb_margins(screen, top - 1, bot - 1); CursorSet(screen, 0, 0, xw->flags); }'",
+]
+[case.expect]
+screen = ["b", "cy", "d"]
+scrollback = ["a"]
+cursor = [2, 1]
+
+[[case]]
+name = "decstbm_homes_to_the_margin_in_origin_mode"
+covers = ["`CSI Pt ; Pb r`", "`DECSET 6`"]
+size = [10, 5]
+steps = [ { bytes = '\e[?6h\e[2;4rX' } ]
+principle = 1
+sources = [
+  "VT510 RM, DECOM (https://vt100.net/docs/vt510-rm/DECOM.html): \"When DECOM is set, the home cursor position is at the upper-left corner of the screen, within the margins. The starting point for line numbers depends on the current top margin setting. The cursor cannot move outside of the margins.\"",
+  "xterm charproc.c, case CASE_DECSTBM (line 4830): 'if (nparam < 2 || (bot = GetParam(1)) == DEFAULT || bot > MaxRows(screen) || bot == 0) bot = MaxRows(screen); if (bot > top) { ScrollJump(xw, screen->scroll_amt); set_tb_margins(screen, top - 1, bot - 1); CursorSet(screen, 0, 0, xw->flags); }'",
+]
+[case.expect]
+screen = ["", "X", "", "", ""]
+cursor = [1, 1]
+
+[[case]]
+name = "lf_below_the_region_stops_at_the_last_row"
+covers = ["Scroll region (top/bottom)"]
+size = [5, 4]
+steps = [ { bytes = '\e[1;2r\e[4;1Ha\nb' } ]
+principle = 2
+sources = [
+  "xterm cursor.c, xtermIndex() (line 297): 'indexing when below scrolling region is cursor down. ... if (screen->cur_row > screen->bot_marg || screen->cur_row + amount <= screen->bot_marg ... CursorDown(screen, j = screen->bot_marg - screen->cur_row); xtermScroll(xw, amount - j);'",
+  "xterm charproc.c, case CASE_VMOT (line 3795): 'xtermIndex(xw, 1); if (xw->flags & LINEFEED) CarriageReturn(xw);'",
+]
+[case.expect]
+screen = ["", "", "", "ab"]
+scrollback = []
+cursor = [3, 2]

@@ -1,0 +1,189 @@
+# Erase in display, erase in line, erase characters (plan 02). Case format: see src/spec/. Every expected value is a ruling under
+# design §6.1, with its sources (one quote per entry) and principle.
+# xterm source quotes: ThomasDickey/xterm-snapshots fe8ad11 (master, read 2026-12-08).
+
+[[case]]
+name = "ed0_erases_from_the_cursor_down"
+covers = ["`CSI 0 J`"]
+size = [5, 3]
+steps = [ { bytes = 'aaaaa\r\nbbbbb\r\nccccc\e[2;3H\e[J' } ]
+principle = 2
+sources = [
+  "VT510 RM, ED (https://vt100.net/docs/vt510-rm/ED.html): \"Ps Area Erased 0 (default) From the cursor through the end of the display 1 From the beginning of the display through the cursor 2 The complete display\"",
+  "xterm util.c, ClearBelow() (line 2124): 'Clear from cursor position to end of display, inclusive. ... ClearRight(xw, -1);'",
+]
+[case.expect]
+screen = ["aaaaa", "bb", ""]
+cursor = [1, 2]
+
+[[case]]
+name = "ed0_blanks_take_only_the_background"
+covers = ["`CSI 0 J`", "Background color erase"]
+size = [5, 2]
+steps = [ { bytes = 'ab\e[1;4;41m\e[1;1H\e[J' } ]
+principle = 1
+sources = [
+  "xterm terminfo source (xterm-basic, which xterm-256color reaches through xterm-new and xterm+nofkeys, line 1202): 'bce,'",
+  "xterm util.c, ClearCurBackground() (line 5947): 'Using the \"current\" SGR background, clear a rectangle.'",
+  "xterm screen.c, ClearCells() (line 863): 'flags = (int) ((unsigned) flags | TERM_COLOR_FLAGS(xw)); ... CellColor p = xtermColorPair(xw);'",
+  "xterm util.c, ClearBelow() (line 2124): 'Clear from cursor position to end of display, inclusive. ... ClearRight(xw, -1);'",
+]
+[case.expect]
+screen = ["", ""]
+cells = [
+  { row = 0, col = 0, attrs = [], bg = "1" },
+  { row = 1, col = 4, attrs = [], bg = "1" },
+]
+
+[[case]]
+name = "ed0_clears_pending_wrap"
+covers = ["`CSI 0 J`", "Pending wrap"]
+size = [5, 2]
+steps = [ { bytes = 'abcde\e[JX' } ]
+principle = 1
+sources = [
+  "xterm util.c, ClearBelow() (line 2124): 'Clear from cursor position to end of display, inclusive. ... ClearRight(xw, -1);'",
+  "xterm util.c, ClearRight(), wrap flag (line 2316): 'with the right part cleared, we can't be wrapping ... LineClrWrapped(ld); ShowWrapMarks(xw, screen->cur_row, ld); ResetWrap(screen);'",
+]
+[case.expect]
+screen = ["abcdX", ""]
+cursor = [0, 4]
+
+[[case]]
+name = "el0_erases_to_the_end_of_the_line"
+covers = ["`CSI 0 K`"]
+size = [10, 1]
+steps = [ { bytes = 'abcdefgh\e[4G\e[K' } ]
+principle = 2
+sources = [
+  "VT510 RM, EL (https://vt100.net/docs/vt510-rm/EL.html): \"Ps Section Erased 0 (default) From the cursor through the end of the line 1 From the beginning of the line through the cursor 2 The complete line\"",
+  "xterm util.c, ClearRight() (line 2272): 'Clear the next n characters on the cursor's line, including the cursor's position. ... if (len > (unsigned) n) len = (unsigned) n; ... with the right part cleared, we can't be wrapping'",
+]
+[case.expect]
+screen = ["abc"]
+cursor = [0, 3]
+
+[[case]]
+name = "el0_with_pending_wrap_erases_the_last_column"
+covers = ["`CSI 0 K`", "Pending wrap"]
+size = [5, 2]
+steps = [ { bytes = 'abcde\e[K' } ]
+principle = 1
+sources = [
+  "xterm util.c, ClearRight() (line 2272): 'Clear the next n characters on the cursor's line, including the cursor's position. ... if (len > (unsigned) n) len = (unsigned) n; ... with the right part cleared, we can't be wrapping'",
+  "xterm util.c, ClearRight(), wrap flag (line 2316): 'with the right part cleared, we can't be wrapping ... LineClrWrapped(ld); ShowWrapMarks(xw, screen->cur_row, ld); ResetWrap(screen);'",
+]
+[case.expect]
+screen = ["abcd", ""]
+cursor = [0, 4]
+pending_wrap = false
+
+[[case]]
+name = "el1_erases_through_the_cursor"
+covers = ["`CSI 1 K` · `CSI 2 K`"]
+size = [10, 1]
+steps = [ { bytes = 'abcdefgh\e[4G\e[1K' } ]
+principle = 2
+sources = [
+  "VT510 RM, EL (https://vt100.net/docs/vt510-rm/EL.html): \"Ps Section Erased 0 (default) From the cursor through the end of the line 1 From the beginning of the line through the cursor 2 The complete line\"",
+  "xterm util.c, ClearLeft() (line 2323): 'Clear first part of cursor's line, inclusive. ... unsigned len = (unsigned) screen->cur_col + 1;'",
+]
+[case.expect]
+screen = ["    efgh"]
+cursor = [0, 3]
+
+[[case]]
+name = "el2_erases_the_line"
+covers = ["`CSI 1 K` · `CSI 2 K`"]
+size = [10, 2]
+steps = [ { bytes = 'abc\r\ndef\e[1;2H\e[2K' } ]
+principle = 2
+sources = [
+  "VT510 RM, EL (https://vt100.net/docs/vt510-rm/EL.html): \"Ps Section Erased 0 (default) From the cursor through the end of the line 1 From the beginning of the line through the cursor 2 The complete line\"",
+  "xterm util.c, ClearLine() (line 2348): 'Erase the cursor's line. ... unsigned len = (unsigned) MaxCols(screen);'",
+]
+[case.expect]
+screen = ["", "def"]
+cursor = [0, 1]
+
+[[case]]
+name = "el0_repairs_a_split_wide_char"
+covers = ["`CSI 0 K`", "Overwriting half a wide char"]
+size = [10, 1]
+steps = [ { bytes = 'a中b\e[3G\e[K' } ]
+principle = 1
+sources = [
+  "xterm util.c, ClearRight(), wide characters (line 2298): 'if (DamagedCurCells(screen, len, &kl, &kr) && kr >= kl) {'",
+  "xterm util.c, DamagedCells() (line 171): 'We will modify the 'n' cells beginning at the current position. Some of those cells may be part of multi-column characters, including carryover from the left. Find the limits of the multi-column characters that we should fill with blanks, return true if filling is needed.'",
+]
+[case.expect]
+screen = ["a"]
+cursor = [0, 2]
+cells = [
+  { row = 0, col = 1, kind = "narrow" },
+]
+
+[[case]]
+name = "ech_erases_without_moving"
+covers = ["`CSI Ps X`"]
+size = [10, 1]
+steps = [ { bytes = 'abcdefgh\e[3G\e[3X' } ]
+principle = 2
+sources = [
+  "VT510 RM, ECH (https://vt100.net/docs/vt510-rm/ECH.html): \"ECH clears character attributes from erased character positions. ECH works inside or outside the scrolling margins.\"",
+  "xterm charproc.c, case CASE_ECH (line 4059): 'do_erase_char(xw, one_if_default(0), OFF_PROTECT);'",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"CSI Ps X Erase Ps Character(s) (default = 1) (ECH).\"",
+]
+[case.expect]
+screen = ["ab   fgh"]
+cursor = [0, 2]
+
+[[case]]
+name = "ech_repairs_a_wide_char_at_its_end"
+covers = ["`CSI Ps X`", "Overwriting half a wide char"]
+size = [6, 1]
+steps = [ { bytes = 'ab中cd\e[2G\e[2X' } ]
+principle = 1
+sources = [
+  "xterm util.c, ClearRight(), wide characters (line 2298): 'if (DamagedCurCells(screen, len, &kl, &kr) && kr >= kl) {'",
+  "xterm util.c, DamagedCells() (line 171): 'We will modify the 'n' cells beginning at the current position. Some of those cells may be part of multi-column characters, including carryover from the left. Find the limits of the multi-column characters that we should fill with blanks, return true if filling is needed.'",
+]
+[case.expect]
+screen = ["a   cd"]
+cursor = [0, 1]
+cells = [
+  { row = 0, col = 3, kind = "narrow" },
+]
+
+[[case]]
+name = "ech_stops_at_the_end_of_the_line"
+covers = ["`CSI Ps X`"]
+size = [5, 2]
+steps = [ { bytes = 'abcde\r\nfg\e[1;3H\e[99X' } ]
+principle = 2
+sources = [
+  "xterm charproc.c, case CASE_ECH (line 4059): 'do_erase_char(xw, one_if_default(0), OFF_PROTECT);'",
+  "xterm util.c, ClearRight() (line 2272): 'Clear the next n characters on the cursor's line, including the cursor's position. ... if (len > (unsigned) n) len = (unsigned) n; ... with the right part cleared, we can't be wrapping'",
+]
+[case.expect]
+screen = ["ab", "fg"]
+cursor = [0, 2]
+
+[[case]]
+name = "lf_scroll_fills_with_the_background"
+covers = ["Background color erase"]
+size = [5, 2]
+steps = [ { bytes = 'a\e[44m\r\n\r\n' } ]
+principle = 1
+sources = [
+  "xterm terminfo source (xterm-basic, which xterm-256color reaches through xterm-new and xterm+nofkeys, line 1202): 'bce,'",
+  "xterm util.c, ClearCurBackground() (line 5947): 'Using the \"current\" SGR background, clear a rectangle.'",
+  "xterm screen.c, ScrnClearLines() (line 1089): 'ScrnClearLines(XtermWidget xw, ScrnBuf sb, int where, unsigned n, unsigned size) ... memset(work->charData, 0, clearSize * sizeof(CharData)); if (TERM_COLOR_FLAGS(xw)) { FillIAttr(work->attribs, flags, (size_t) clearSize); ... CellColor p = xtermColorPair(xw);'",
+]
+[case.expect]
+screen = ["", ""]
+scrollback = ["a"]
+cells = [
+  { row = 0, col = 0, bg = "default" },
+  { row = 1, col = 0, bg = "4" },
+]

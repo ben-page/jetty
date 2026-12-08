@@ -27,6 +27,21 @@ reason = "dispatches the OSC that CAN cut short: the title becomes \"title\""
 
 [[failure]]
 engine = "alacritty"
+case = "cnl_stops_at_the_bottom_margin"
+reason = "CNL passes the bottom margin: the cursor ends on row 4 instead of stopping at row 2"
+
+[[failure]]
+engine = "alacritty"
+case = "csi_s_with_a_parameter_does_not_save"
+reason = "CSI 1 s saves the cursor like CSI s, where xterm ignores a parameter"
+
+[[failure]]
+engine = "alacritty"
+case = "cud_stops_at_the_bottom_margin"
+reason = "CUD passes the bottom margin: the cursor ends on the last row instead of stopping at row 3"
+
+[[failure]]
+engine = "alacritty"
 case = "cuu_stops_at_top_margin"
 reason = "ignores the top margin with origin mode off: CUU 9 from row 3 stops at row 0, not the margin row 2"
 
@@ -54,6 +69,13 @@ reason = "clears the screen and homes the cursor on DECCOLM without mode 40: X p
 engine = "alacritty"
 case = "decid_answers_like_da1"
 reason = "answers CSI ? 6 c (VT102)"
+case = "dch_repairs_a_split_wide_char"
+reason = "DCH deletes the spacer and leaves the head of the wide character (a中bcd)"
+
+[[failure]]
+engine = "alacritty"
+case = "decaln_fills_resets_margins_and_homes"
+reason = "DECALN keeps the scroll margins and the bold rendition: the later LF pushes no row into scrollback and Y prints bold"
 
 [[failure]]
 engine = "alacritty"
@@ -89,11 +111,43 @@ reason = "has no DECSTR: the cell stays bold"
 engine = "alacritty"
 case = "dsr_6_is_origin_relative"
 reason = "reports the absolute row: CSI 3;3 R"
+case = "decsc_saves_gl"
+reason = "does not save the shift state in DECSC: DECRC restores GL as G0, so q prints as q"
+
+[[failure]]
+engine = "alacritty"
+case = "decsc_saves_origin_mode"
+reason = "does not save origin mode in DECSC: DECRC restores with origin mode off, so the final home lands on row 0"
+
+[[failure]]
+engine = "alacritty"
+case = "dl_deletes_lines_at_column_zero"
+reason = "DL leaves the cursor in its column instead of moving it to column 0"
+
+[[failure]]
+engine = "alacritty"
+case = "ech_repairs_a_wide_char_at_its_end"
+reason = "ECH erases the head of the wide character but leaves its spacer cell: a  cd"
+
+[[failure]]
+engine = "alacritty"
+case = "ed0_clears_pending_wrap"
+reason = "ED 0 keeps the pending wrap, so X wraps to the next row"
 
 [[failure]]
 engine = "alacritty"
 case = "ed1_cursor_row1_clears_row0"
 reason = "keeps row 0: its ED 1 loop starts at row 1 (> 1 guard)"
+
+[[failure]]
+engine = "alacritty"
+case = "el0_repairs_a_split_wide_char"
+reason = "EL 0 leaves the head of the wide character in place: the cell stays wide (a中)"
+
+[[failure]]
+engine = "alacritty"
+case = "el0_with_pending_wrap_erases_the_last_column"
+reason = "EL 0 keeps the pending wrap and does not erase the last column: e stays"
 
 [[failure]]
 engine = "alacritty"
@@ -134,11 +188,53 @@ reason = "sends no reply to CSI ? u (kitty keyboard protocol off by default)"
 engine = "alacritty"
 case = "kitty_set_mode_2_adds_and_3_removes"
 reason = "sends no reply to CSI ? u (kitty keyboard protocol off by default)"
+case = "ht_moves_to_the_next_stop"
+reason = "stores the tab as a \\t character in the cell, so the screen text holds tabs where the case expects spaces"
+
+[[failure]]
+engine = "alacritty"
+case = "ht_stops_at_the_last_column"
+reason = "stores the tab as a \\t character in the cell, so the screen text holds tabs where the case expects spaces"
+
+[[failure]]
+engine = "alacritty"
+case = "hts_sets_a_stop"
+reason = "stores the tab as a \\t character in the cell, so the screen text holds a tab where the case expects spaces"
+
+[[failure]]
+engine = "alacritty"
+case = "ich_repairs_a_wide_char_pushed_off_the_edge"
+reason = "ICH pushes the wide character partly off the edge and leaves its head at the last column"
+
+[[failure]]
+engine = "alacritty"
+case = "il_blanks_take_only_the_background"
+reason = "IL leaves the cursor in its column instead of moving it to column 0"
+
+[[failure]]
+engine = "alacritty"
+case = "il_inserts_lines_at_column_zero"
+reason = "IL leaves the cursor in its column instead of moving it to column 0"
+
+[[failure]]
+engine = "alacritty"
+case = "ind_scrolls_at_the_bottom_margin"
+reason = "pushes the row scrolled out of a region whose top margin is row 0 into scrollback (design decision 9: only a whole-screen region does)"
+
+[[failure]]
+engine = "alacritty"
+case = "irm_repairs_a_wide_char_pushed_off"
+reason = "insert mode leaves the wide character pushed to the right edge instead of repairing it: Xabc中"
 
 [[failure]]
 engine = "alacritty"
 case = "lf_clears_pending_wrap"
 reason = "LF keeps the pending wrap, so X wraps to row 2 instead of landing in the last column of row 1"
+
+[[failure]]
+engine = "alacritty"
+case = "lnm_applies_to_vt_and_ff"
+reason = "LNM does not apply to VT and FF: the cursor keeps its column after them"
 
 [[failure]]
 engine = "alacritty"
@@ -159,11 +255,33 @@ reason = "drops the lone 0x9B byte instead of printing one U+FFFD"
 engine = "alacritty"
 case = "ris_keeps_the_title_stack"
 reason = "RIS clears the title stack: the pop after it restores nothing"
+case = "rep_after_a_control_does_nothing"
+reason = "REP repeats after a control character: the CR does not clear the repeated character, so aaaX results"
+
+[[failure]]
+engine = "alacritty"
+case = "rep_after_a_sequence_does_nothing"
+reason = "REP repeats after a CSI sequence: the SGR does not clear the repeated character, so abbbbb results"
+
+[[failure]]
+engine = "alacritty"
+case = "rep_twice_repeats_once"
+reason = "REP repeats after a REP: the second REP repeats again, so aaaaa results"
 
 [[failure]]
 engine = "alacritty"
 case = "sgr21_double_underline"
 reason = "reads SGR 21 as bold off, so the cell has no double underline"
+
+[[failure]]
+engine = "alacritty"
+case = "sgr24_ends_every_underline_kind"
+reason = "reads SGR 21 as bold off, so the cell has no double underline"
+
+[[failure]]
+engine = "alacritty"
+case = "sgr_mixed_separator_forms"
+reason = "does not accept the mixed 38;5:n and 38;2:r:g:b forms: the foreground stays default"
 
 [[failure]]
 engine = "alacritty"
@@ -184,11 +302,648 @@ reason = "sets the whole 1 MiB title: no limit on OSC length"
 engine = "alacritty"
 case = "title_stack_keeps_the_newest_ten"
 reason = "keeps a stack of 4096: all eleven pushes are restored, t1 last"
+case = "tab_stops_survive_a_resize"
+reason = "stores tabs as \\t characters and resets the tab stops on resize: the second HT stops at column 16, not 24"
+
+[[failure]]
+engine = "alacritty"
+case = "tbc3_clears_every_stop"
+reason = "stores the tab as a \\t character in the cell, so the screen text holds a tab where the case expects spaces"
+
+[[failure]]
+engine = "alacritty"
+case = "tbc3_then_grow_adds_no_stops"
+reason = "stores the tab as a \\t character and puts the default stops back after TBC 3 and a grow: HT stops at column 16, not the last column"
+
+[[failure]]
+engine = "alacritty"
+case = "tbc_clears_the_stop_at_the_cursor"
+reason = "stores the tab as a \\t character in the cell, so the screen text holds a tab where the case expects spaces"
 
 [[failure]]
 engine = "alacritty"
 case = "utf8_maximal_subparts"
 reason = "prints two U+FFFD for the surrogate bytes ED A0 80, where Unicode 3.9.6 (Table 3-9) gives three"
+
+[[failure]]
+engine = "alacritty"
+case = "xthimouse_form_is_consumed"
+reason = "scrolls down by the first parameter instead of consuming the XTHIMOUSE form"
+
+[[failure]]
+engine = "jetty-vt"
+case = "ascii_into_g1"
+reason = "SO and SI do nothing yet (screen row 0: expected \"─q\" got \"qq\"); body: plan 02 (ops::charset::shift_out)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "c0_inside_osc_is_ignored"
+reason = "the title is never reported (set_title has no body), so the case sees no event; body: plan 03 (ops::title::set_title)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "cbt_moves_back_n_stops"
+reason = "CBT does nothing yet (screen row 0: expected \"        X\" got \"X\"); body: plan 02 (ops::tabs::backward_tab)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "cbt_stops_at_column_zero"
+reason = "CBT does nothing yet (screen row 0: expected \"Xbcd\" got \"abcdX\"); body: plan 02 (ops::tabs::backward_tab)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "cha_clamps_to_the_last_column"
+reason = "CHA and HPA do nothing yet (screen row 0: expected \"    X\" got \"X\"); body: plan 02 (ops::cursor::column)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "cha_hpa_set_the_column"
+reason = "CHA and HPA do nothing yet (screen row 0: expected \"abXdef Y\" got \"abcdefXY\"); body: plan 02 (ops::cursor::column)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "cht_moves_forward_n_stops"
+reason = "CHT does nothing yet (screen row 0: expected \"                X\" got \"X\"); body: plan 02 (ops::tabs::forward_tab)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "cnl_cpl_go_to_column_zero"
+reason = "CNL and CPL do nothing yet (screen row 0: expected \"ab\" got \"abcd\"); body: plan 02 (ops::cursor::next_line)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "cnl_stops_at_the_bottom_margin"
+reason = "CNL and CPL do nothing yet (screen row 0: expected \"\" got \"X\"); body: plan 02 (ops::cursor::next_line)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "csi_s_with_a_parameter_does_not_save"
+reason = "CSI s saves nothing yet (stub); once implemented CSI 1 s will still save, because the CSI table passes no Sequence to save_cursor_sco and the parameter check cannot run; needs a routing fix in plan 01's dispatch/csi.rs (owner)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "csi_u_restores_the_decsc_slot"
+reason = "SCOSC and SCORC do nothing yet (screen row 0: expected \"\" got \"X\"); body: plan 02 (ops::cursor::restore_cursor_sco)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "cub_clears_pending_wrap"
+reason = "CUB does nothing yet (screen row 0: expected \"abcXe\" got \"abcde\"); body: plan 02 (ops::cursor::backward)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "cub_stops_at_column_zero"
+reason = "CUB does nothing yet (screen row 0: expected \"Xbc\" got \"abcX\"); body: plan 02 (ops::cursor::backward)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "cud_below_the_bottom_margin_stops_at_the_last_line"
+reason = "CUD does nothing yet (screen row 0: expected \"\" got \"X\"); body: plan 02 (ops::cursor::down)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "cud_stops_at_the_bottom_margin"
+reason = "CUD does nothing yet (screen row 0: expected \"\" got \"X\"); body: plan 02 (ops::cursor::down)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "cuf_and_hpr_move_right"
+reason = "CUF and HPR do nothing yet (screen row 0: expected \"ab  X  Y\" got \"abXY\"); body: plan 02 (ops::cursor::forward)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "cuf_clears_pending_wrap"
+reason = "CUF and HPR do nothing yet (screen row 0: expected \"abcdX\" got \"abcde\"); body: plan 02 (ops::cursor::forward)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "cuf_stops_at_the_last_column"
+reason = "CUF and HPR do nothing yet (screen row 0: expected \"ab  X\" got \"abX\"); body: plan 02 (ops::cursor::forward)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "cup_is_origin_relative_and_clamped"
+reason = "CUP, HVP and DECSTBM do nothing yet (screen row 0: expected \"\" got \"X\"); body: plan 02 (ops::cursor::position)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "cup_overwrite"
+reason = "CUP does not move the cursor, so X prints at the cursor after f; body: plan 02 (ops::cursor::position)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "cup_zero_parameters_mean_one"
+reason = "CUP, HVP and DECSTBM do nothing yet (screen row 0: expected \"abY\" got \"abcXY\"); body: plan 02 (ops::cursor::position)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "cuu_stops_at_top_margin"
+reason = "CUU does not move the cursor and DECSTBM sets no margins, so X prints on row 0; body: plan 02 (ops::cursor::up)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "dch_fills_with_the_background"
+reason = "DCH does nothing yet (screen row 0: expected \"cdef\" got \"abcdef\"); body: plan 02 (ops::edit::delete_chars)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "dch_past_right_edge"
+reason = "DCH deletes nothing, so the row keeps all ten characters; body: plan 02 (ops::edit::delete_chars)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "dch_repairs_a_split_wide_char"
+reason = "DCH does nothing yet (screen row 0: expected \"a bcd\" got \"a中bcd\"); body: plan 02 (ops::edit::delete_chars)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "dec_graphics_into_g0"
+reason = "SCS does nothing yet (screen row 0: expected \"┌─┐│q\" got \"lqkxq\"); body: plan 02 (ops::charset::designate)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "dec_graphics_into_g1_with_so_si"
+reason = "SO and SI do nothing yet (screen row 0: expected \"qq─q\" got \"qqqq\"); body: plan 02 (ops::charset::shift_out)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "decaln_fills_resets_margins_and_homes"
+reason = "DECALN does nothing yet (screen row 0: expected \"EEE\" got \"X\"); body: plan 02 (ops::edit::alignment_test)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "decom_set_homes_to_the_top_margin"
+reason = "DECOM does nothing yet (screen row 0: expected \"\" got \"X\"); body: plan 02 (ops::cursor::origin_mode_changed)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "decrc_without_save_homes_and_resets"
+reason = "DECSC and DECRC do nothing yet (screen row 0: expected \"qX\" got \"abqX\"); body: plan 02 (ops::cursor::restore_cursor)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "decsc_decrc_restore_position_and_sgr"
+reason = "DECSC and DECRC do nothing yet (screen row 0: expected \"\" got \"XY\"); body: plan 02 (ops::cursor::restore_cursor)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "decsc_saves_charsets"
+reason = "DECSC and DECRC do nothing yet (screen row 0: expected \"─\" got \"qq\"); body: plan 02 (ops::cursor::restore_cursor)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "decsc_saves_gl"
+reason = "DECSC and DECRC do nothing yet (screen row 0: expected \"─\" got \"qq\"); body: plan 02 (ops::cursor::restore_cursor)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "decsc_saves_origin_mode"
+reason = "DECSC and DECRC do nothing yet (screen row 0: expected \"\" got \"X\"); body: plan 02 (ops::cursor::restore_cursor)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "decsc_saves_pending_wrap"
+reason = "DECSC and DECRC do nothing yet (screen row 0: expected \"Ybcde\" got \"abcde\"); body: plan 02 (ops::cursor::restore_cursor)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "decstbm_homes_to_the_margin_in_origin_mode"
+reason = "DECSTBM does nothing yet (screen row 0: expected \"\" got \"X\"); body: plan 02 (ops::scroll::set_margins)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "decstbm_rejects_top_not_above_bottom"
+reason = "DECSTBM does nothing yet (screen row 0: expected \"\" got \"X\"); body: plan 02 (ops::scroll::set_margins)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "decstbm_without_parameters_selects_the_whole_screen"
+reason = "DECSTBM does nothing yet (screen row 1: expected \"cy\" got \"c\"); body: plan 02 (ops::scroll::set_margins)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "dl_deletes_lines_at_column_zero"
+reason = "DL does nothing yet (screen row 1: expected \"c\" got \"b\"); body: plan 02 (ops::edit::delete_lines)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "dl_in_a_region"
+reason = "DL does nothing yet (screen row 1: expected \"d\" got \"b\"); body: plan 02 (ops::edit::delete_lines)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "dl_outside_the_region_does_nothing"
+reason = "CUP, HVP and DECSTBM do nothing yet (cursor: expected (3, 2) got (3, 1)); body: plan 02 (ops::cursor::position)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "ech_erases_without_moving"
+reason = "ECH does nothing yet (screen row 0: expected \"ab   fgh\" got \"abcdefgh\"); body: plan 02 (ops::erase::erase_chars)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "ech_repairs_a_wide_char_at_its_end"
+reason = "ECH does nothing yet (screen row 0: expected \"a   cd\" got \"ab中cd\"); body: plan 02 (ops::erase::erase_chars)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "ech_stops_at_the_end_of_the_line"
+reason = "ECH does nothing yet (screen row 0: expected \"ab\" got \"abcde\"); body: plan 02 (ops::erase::erase_chars)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "ed0_blanks_take_only_the_background"
+reason = "ED does nothing yet (screen row 0: expected \"\" got \"ab\"); body: plan 02 (ops::erase::erase_below)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "ed0_clears_pending_wrap"
+reason = "ED does nothing yet (screen row 0: expected \"abcdX\" got \"abcde\"); body: plan 02 (ops::erase::erase_below)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "ed0_erases_from_the_cursor_down"
+reason = "ED does nothing yet (screen row 1: expected \"bb\" got \"bbbbb\"); body: plan 02 (ops::erase::erase_below)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "ed1_cursor_row1_clears_row0"
+reason = "ED 1 erases nothing and CUP does not move the cursor, so both rows keep their text; body: plan 02 (ops::erase::erase_above)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "el0_erases_to_the_end_of_the_line"
+reason = "EL does nothing yet (screen row 0: expected \"abc\" got \"abcdefgh\"); body: plan 02 (ops::erase::erase_line)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "el0_repairs_a_split_wide_char"
+reason = "EL does nothing yet (screen row 0: expected \"a\" got \"a中b\"); body: plan 02 (ops::erase::erase_line)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "el0_with_pending_wrap_erases_the_last_column"
+reason = "EL does nothing yet (screen row 0: expected \"abcd\" got \"abcde\"); body: plan 02 (ops::erase::erase_line)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "el1_erases_through_the_cursor"
+reason = "EL does nothing yet (screen row 0: expected \"    efgh\" got \"abcdefgh\"); body: plan 02 (ops::erase::erase_line)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "el2_erases_the_line"
+reason = "EL does nothing yet (screen row 0: expected \"\" got \"abc\"); body: plan 02 (ops::erase::erase_line)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "esc_esc_restarts_the_escape"
+reason = "SGR does nothing yet (cell (0, 0) attrs: expected [\"bold\"] got []); body: plan 02 (ops::sgr::sgr)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "ht_does_not_erase"
+reason = "HT does nothing yet (screen row 0: expected \"abcdefghXj\" got \"Xbcdefghij\"); body: plan 02 (ops::tabs::horizontal_tab)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "ht_moves_to_the_next_stop"
+reason = "HT does nothing yet (screen row 0: expected \"a       b       c\" got \"abc\"); body: plan 02 (ops::tabs::horizontal_tab)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "ht_stops_at_the_last_column"
+reason = "HT does nothing yet (screen row 0: expected \"a        X\" got \"aX\"); body: plan 02 (ops::tabs::horizontal_tab)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "hts_sets_a_stop"
+reason = "HTS does nothing yet (screen row 0: expected \"    X\" got \"X\"); body: plan 02 (ops::tabs::set_tab_stop)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "hvp_moves_like_cup"
+reason = "CUP, HVP and DECSTBM do nothing yet (screen row 0: expected \"Y\" got \"XY\"); body: plan 02 (ops::cursor::position)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "ich_blanks_take_only_the_background"
+reason = "ICH does nothing yet (screen row 0: expected \" abc\" got \"abc\"); body: plan 02 (ops::edit::insert_chars)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "ich_inserts_blanks_and_drops_off_the_edge"
+reason = "ICH does nothing yet (screen row 0: expected \"ab  cd\" got \"abcdef\"); body: plan 02 (ops::edit::insert_chars)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "ich_repairs_a_wide_char_pushed_off_the_edge"
+reason = "ICH does nothing yet (screen row 0: expected \" abc\" got \"abc中\"); body: plan 02 (ops::edit::insert_chars)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "il_blanks_take_only_the_background"
+reason = "IL does nothing yet (screen row 0: expected \"\" got \"ab\"); body: plan 02 (ops::edit::insert_lines)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "il_in_a_region_drops_lines_at_the_bottom_margin"
+reason = "IL does nothing yet (screen row 1: expected \"\" got \"b\"); body: plan 02 (ops::edit::insert_lines)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "il_inserts_lines_at_column_zero"
+reason = "IL does nothing yet (screen row 1: expected \"\" got \"b\"); body: plan 02 (ops::edit::insert_lines)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "il_outside_the_region_does_nothing"
+reason = "CUP, HVP and DECSTBM do nothing yet (cursor: expected (3, 2) got (3, 1)); body: plan 02 (ops::cursor::position)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "ind_scrolls_at_the_bottom_margin"
+reason = "IND does nothing yet (screen row 0: expected \"\" got \"ab\"); body: plan 02 (ops::scroll::index)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "introducers_start_their_sequences"
+reason = "SGR does nothing yet (cell (0, 0) attrs: expected [\"bold\"] got []); body: plan 02 (ops::sgr::sgr)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "irm_damages_only_the_written_row"
+reason = "insert mode does nothing yet (damage rows: expected [1] got [0]); body: plan 02 (ops::edit::make_room)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "irm_drops_characters_past_the_edge"
+reason = "insert mode does nothing yet (screen row 0: expected \"Xabcd\" got \"X\"); body: plan 02 (ops::edit::make_room)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "irm_inserts_before_printing"
+reason = "insert mode does nothing yet (screen row 0: expected \"XYabcd\" got \"abcdXY\"); body: plan 02 (ops::edit::make_room)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "irm_repairs_a_wide_char_pushed_off"
+reason = "insert mode does nothing yet (screen row 0: expected \"Xabc\" got \"X\"); body: plan 02 (ops::edit::make_room)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "irm_reset_replaces_again"
+reason = "insert mode does nothing yet (screen row 0: expected \"XYbc\" got \"abcXY\"); body: plan 02 (ops::edit::make_room)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "lf_below_the_region_stops_at_the_last_row"
+reason = "CUP, HVP and DECSTBM do nothing yet (screen row 0: expected \"\" got \"a\"); body: plan 02 (ops::cursor::position)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "lf_scroll_fills_with_the_background"
+reason = "SGR does nothing yet (cell (1, 0) bg: expected Indexed(4) got Some(Named(\"Background\"))); body: plan 02 (ops::sgr::sgr)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "nel_returns_and_scrolls"
+reason = "NEL does nothing yet (screen row 0: expected \"c\" got \"abcd\"); body: plan 02 (ops::scroll::newline)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "osc_title_keeps_every_semicolon"
+reason = "the title is never reported (set_title has no body); body: plan 03 (ops::title::set_title)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "rep_after_a_control_does_nothing"
+reason = "REP does nothing yet (screen row 0: expected \"Xaa\" got \"X\"); body: plan 02 (ops::edit::repeat)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "rep_after_a_sequence_does_nothing"
+reason = "REP does nothing yet (screen row 0: expected \"abb\" got \"ab\"); body: plan 02 (ops::edit::repeat)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "rep_repeats_a_wide_char"
+reason = "REP does nothing yet (screen row 0: expected \"中中中\" got \"中\"); body: plan 02 (ops::edit::repeat)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "rep_repeats_the_last_printed_char"
+reason = "REP does nothing yet (screen row 0: expected \"aaaa\" got \"a\"); body: plan 02 (ops::edit::repeat)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "rep_twice_repeats_once"
+reason = "REP does nothing yet (screen row 0: expected \"aaa\" got \"a\"); body: plan 02 (ops::edit::repeat)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "rep_wraps_like_printing"
+reason = "REP does nothing yet (screen row 0: expected \"aaaaa\" got \"a\"); body: plan 02 (ops::edit::repeat)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "reply_order_follows_query_order"
+reason = "CSI 5 n and CSI 6 n send no reply, so only the bell appears; body: plan 03 (ops::reply::device_status)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "reply_policy_turns_a_kind_off"
+reason = "CSI 6 n sends no reply, so the cursor-position reply is missing; body: plan 03 (ops::reply::device_status)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "ri_in_a_region"
+reason = "RI does nothing yet (screen row 1: expected \"X\" got \"b\"); body: plan 02 (ops::scroll::reverse_index)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "ri_scrolls_down_at_the_top_margin"
+reason = "RI does nothing yet (screen row 0: expected \"c\" got \"a\"); body: plan 02 (ops::scroll::reverse_index)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "scosc_scorc_save_and_restore"
+reason = "SCOSC and SCORC do nothing yet (screen row 0: expected \"\" got \"XY\"); body: plan 02 (ops::cursor::restore_cursor_sco)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "sd_blanks_take_the_background"
+reason = "SD does nothing yet (screen row 0: expected \"\" got \"a\"); body: plan 02 (ops::scroll::down)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "sd_in_a_region"
+reason = "SD does nothing yet (screen row 1: expected \"\" got \"b\"); body: plan 02 (ops::scroll::down)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "sd_scrolls_down"
+reason = "SD does nothing yet (screen row 0: expected \"\" got \"a\"); body: plan 02 (ops::scroll::down)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "sgr0_resets_everything"
+reason = "SGR does nothing yet (cell (0, 0) attrs: expected [\"bold\", \"inverse\", \"italic\", \"underline\"] got []); body: plan 02 (ops::sgr::sgr)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "sgr21_double_underline"
+reason = "SGR sets no attribute, so the cell has no double underline; body: plan 02 (ops::sgr::sgr)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "sgr24_ends_every_underline_kind"
+reason = "SGR does nothing yet (cell (0, 0) attrs: expected [\"double-underline\"] got []); body: plan 02 (ops::sgr::sgr)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "sgr_256_color_out_of_range_is_ignored"
+reason = "SGR does nothing yet (cell (0, 0) fg: expected Indexed(1) got Some(Named(\"Foreground\"))); body: plan 02 (ops::sgr::sgr)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "sgr_256_colors_both_forms"
+reason = "SGR does nothing yet (cell (0, 0) fg: expected Indexed(196) got Some(Named(\"Foreground\"))); body: plan 02 (ops::sgr::sgr)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "sgr_attribute_off_codes"
+reason = "SGR does nothing yet (cell (0, 0) attrs: expected [\"blink\", \"hidden\", \"inverse\", \"italic\", \"strike\", \"underline\"] got []); body: plan 02 (ops::sgr::sgr)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "sgr_blink"
+reason = "SGR does nothing yet (cell (0, 0) attrs: expected [\"blink\"] got []); body: plan 02 (ops::sgr::sgr)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "sgr_bold_faint_italic"
+reason = "SGR does nothing yet (cell (0, 0) attrs: expected [\"bold\"] got []); body: plan 02 (ops::sgr::sgr)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "sgr_empty_parameter_is_zero"
+reason = "SGR does nothing yet (cell (0, 0) attrs: expected [\"italic\"] got []); body: plan 02 (ops::sgr::sgr)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "sgr_inverse_hidden_strike"
+reason = "SGR does nothing yet (cell (0, 0) attrs: expected [\"inverse\"] got []); body: plan 02 (ops::sgr::sgr)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "sgr_many_parameters_in_one_sequence"
+reason = "SGR does nothing yet (cell (0, 0) attrs: expected [\"bold\", \"dim\", \"hidden\", \"inverse\", \"italic\", \"strike\", \"underline\"] got []); body: plan 02 (ops::sgr::sgr)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "sgr_mixed_separator_forms"
+reason = "SGR does nothing yet (cell (0, 0) fg: expected Indexed(9) got Some(Named(\"Foreground\"))); body: plan 02 (ops::sgr::sgr)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "sgr_palette_background"
+reason = "SGR does nothing yet (cell (0, 0) bg: expected Indexed(0) got Some(Named(\"Background\"))); body: plan 02 (ops::sgr::sgr)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "sgr_palette_foreground"
+reason = "SGR does nothing yet (cell (0, 0) fg: expected Indexed(0) got Some(Named(\"Foreground\"))); body: plan 02 (ops::sgr::sgr)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "sgr_parameters_after_a_color_apply"
+reason = "SGR does nothing yet (cell (0, 0) attrs: expected [\"bold\"] got []); body: plan 02 (ops::sgr::sgr)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "sgr_styled_underlines"
+reason = "SGR does nothing yet (cell (0, 0) attrs: expected [\"double-underline\"] got []); body: plan 02 (ops::sgr::sgr)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "sgr_subparameters_on_other_codes_are_ignored"
+reason = "SGR does nothing yet (cell (0, 0) attrs: expected [\"italic\"] got []); body: plan 02 (ops::sgr::sgr)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "sgr_truecolor_all_forms"
+reason = "SGR does nothing yet (cell (0, 0) fg: expected Rgb(1, 2, 3) got Some(Named(\"Foreground\"))); body: plan 02 (ops::sgr::sgr)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "sgr_underline_color"
+reason = "SGR does nothing yet (cell (0, 0) underline_color: expected Indexed(196) got Some(Named(\"Foreground\"))); body: plan 02 (ops::sgr::sgr)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "sgr_underline_on_off_single"
+reason = "SGR does nothing yet (cell (0, 0) attrs: expected [\"underline\"] got []); body: plan 02 (ops::sgr::sgr)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "sgr_unknown_codes_are_ignored"
+reason = "SGR does nothing yet (cell (0, 0) attrs: expected [\"bold\", \"underline\"] got []); body: plan 02 (ops::sgr::sgr)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "sgr_unsupported_color_spaces_are_consumed"
+reason = "SGR does nothing yet (cell (0, 0) fg: expected Indexed(1) got Some(Named(\"Foreground\"))); body: plan 02 (ops::sgr::sgr)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "su_clamps_its_count_to_the_region"
+reason = "SU does nothing yet (screen row 0: expected \"\" got \"a\"); body: plan 02 (ops::scroll::up)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "su_in_a_region_keeps_scrollback_empty"
+reason = "SU does nothing yet (screen row 1: expected \"c\" got \"b\"); body: plan 02 (ops::scroll::up)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "su_scrolls_into_scrollback"
+reason = "SU does nothing yet (screen row 0: expected \"c\" got \"a\"); body: plan 02 (ops::scroll::up)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "tab_stops_survive_a_resize"
+reason = "TBC and HT do nothing yet (screen row 0: expected \"                        X\" got \"X\"); body: plan 02 (ops::tabs::clear_tab_stops)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "tbc3_clears_every_stop"
+reason = "TBC and HT do nothing yet (screen row 0: expected \"                             X\" got \"X\"); body: plan 02 (ops::tabs::clear_tab_stops)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "tbc3_then_grow_adds_no_stops"
+reason = "TBC and HT do nothing yet (screen row 0: expected \"                   X\" got \"X\"); body: plan 02 (ops::tabs::clear_tab_stops)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "tbc_clears_the_stop_at_the_cursor"
+reason = "TBC and HT do nothing yet (screen row 0: expected \"                X\" got \"X\"); body: plan 02 (ops::tabs::clear_tab_stops)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "vpa_is_origin_relative"
+reason = "VPA does nothing yet (screen row 0: expected \"\" got \"X\"); body: plan 02 (ops::cursor::row)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "vpa_keeps_the_column"
+reason = "VPA does nothing yet (screen row 0: expected \"abc\" got \"abcX\"); body: plan 02 (ops::cursor::row)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "vpr_passes_the_bottom_margin"
+reason = "VPR does nothing yet (screen row 0: expected \"\" got \"X\"); body: plan 02 (ops::cursor::row_relative)"
 
 [[failure]]
 engine = "rio"
@@ -209,6 +964,21 @@ reason = "ignores a BEL inside a DCS: no bell (xterm rings it)"
 engine = "rio"
 case = "can_cancels_an_osc_without_dispatch"
 reason = "dispatches the OSC that CAN cut short: the title becomes \"title\""
+
+[[failure]]
+engine = "rio"
+case = "cnl_stops_at_the_bottom_margin"
+reason = "CNL passes the bottom margin: the cursor ends on row 4 instead of stopping at row 2"
+
+[[failure]]
+engine = "rio"
+case = "csi_s_with_a_parameter_does_not_save"
+reason = "CSI 1 s saves the cursor like CSI s, where xterm ignores a parameter"
+
+[[failure]]
+engine = "rio"
+case = "cud_stops_at_the_bottom_margin"
+reason = "CUD passes the bottom margin: the cursor ends on the last row instead of stopping at row 3"
 
 [[failure]]
 engine = "rio"
@@ -259,11 +1029,38 @@ reason = "has no DECSTR: the cell stays bold"
 engine = "rio"
 case = "dsr_6_is_origin_relative"
 reason = "reports the absolute row: CSI 3;3 R"
+case = "decaln_fills_resets_margins_and_homes"
+reason = "DECALN keeps the scroll margins and the bold rendition: the later LF pushes no row into scrollback and Y prints bold"
+
+[[failure]]
+engine = "rio"
+case = "decsc_saves_gl"
+reason = "does not save the shift state in DECSC: DECRC restores GL as G0, so q prints as q"
+
+[[failure]]
+engine = "rio"
+case = "decsc_saves_origin_mode"
+reason = "does not save origin mode in DECSC: DECRC restores with origin mode off, so the final home lands on row 0"
+
+[[failure]]
+engine = "rio"
+case = "dl_deletes_lines_at_column_zero"
+reason = "DL leaves the cursor in its column instead of moving it to column 0"
+
+[[failure]]
+engine = "rio"
+case = "ed0_clears_pending_wrap"
+reason = "ED 0 keeps the pending wrap, so X wraps to the next row"
 
 [[failure]]
 engine = "rio"
 case = "ed1_cursor_row1_clears_row0"
 reason = "keeps row 0: its ED 1 loop starts at row 1 (> 1 guard)"
+
+[[failure]]
+engine = "rio"
+case = "el0_with_pending_wrap_erases_the_last_column"
+reason = "EL 0 keeps the pending wrap and does not erase the last column: e stays"
 
 [[failure]]
 engine = "rio"
@@ -279,11 +1076,48 @@ reason = "drops a title with invalid UTF-8: no event"
 engine = "rio"
 case = "kitty_push_beyond_eight_drops_the_oldest"
 reason = "keeps an 8-deep ring that overwrites: after ten pushes and a pop of 8 the flags read 0, not 2"
+case = "ht_moves_to_the_next_stop"
+reason = "stores the tab as a \\t character in the cell, so the screen text holds tabs where the case expects spaces"
+
+[[failure]]
+engine = "rio"
+case = "ht_stops_at_the_last_column"
+reason = "stores the tab as a \\t character in the cell, so the screen text holds tabs where the case expects spaces"
+
+[[failure]]
+engine = "rio"
+case = "hts_sets_a_stop"
+reason = "stores the tab as a \\t character in the cell, so the screen text holds a tab where the case expects spaces"
+
+[[failure]]
+engine = "rio"
+case = "il_blanks_take_only_the_background"
+reason = "IL leaves the cursor in its column instead of moving it to column 0"
+
+[[failure]]
+engine = "rio"
+case = "il_inserts_lines_at_column_zero"
+reason = "IL leaves the cursor in its column instead of moving it to column 0"
+
+[[failure]]
+engine = "rio"
+case = "ind_scrolls_at_the_bottom_margin"
+reason = "pushes the row scrolled out of a region whose top margin is row 0 into scrollback (design decision 9: only a whole-screen region does)"
+
+[[failure]]
+engine = "rio"
+case = "irm_repairs_a_wide_char_pushed_off"
+reason = "insert mode leaves the wide character pushed to the right edge instead of repairing it: Xabc中"
 
 [[failure]]
 engine = "rio"
 case = "lf_clears_pending_wrap"
 reason = "LF keeps the pending wrap, so X wraps to row 2 instead of landing in the last column of row 1"
+
+[[failure]]
+engine = "rio"
+case = "lnm_applies_to_vt_and_ff"
+reason = "LNM does not apply to VT and FF: the cursor keeps its column after them"
 
 [[failure]]
 engine = "rio"
@@ -299,11 +1133,33 @@ reason = "drops the lone 0x9B byte instead of printing one U+FFFD"
 engine = "rio"
 case = "ris_keeps_the_title_stack"
 reason = "RIS clears the title stack and sends a title-reset event"
+case = "rep_after_a_control_does_nothing"
+reason = "REP repeats after a control character: the CR does not clear the repeated character, so aaaX results"
+
+[[failure]]
+engine = "rio"
+case = "rep_after_a_sequence_does_nothing"
+reason = "REP repeats after a CSI sequence: the SGR does not clear the repeated character, so abbbbb results"
+
+[[failure]]
+engine = "rio"
+case = "rep_twice_repeats_once"
+reason = "REP repeats after a REP: the second REP repeats again, so aaaaa results"
 
 [[failure]]
 engine = "rio"
 case = "sgr21_double_underline"
 reason = "reads SGR 21 as bold off, so the cell has no double underline"
+
+[[failure]]
+engine = "rio"
+case = "sgr24_ends_every_underline_kind"
+reason = "reads SGR 21 as bold off, so the cell has no double underline"
+
+[[failure]]
+engine = "rio"
+case = "sgr_mixed_separator_forms"
+reason = "does not accept the mixed 38;5:n and 38;2:r:g:b forms: the foreground stays default"
 
 [[failure]]
 engine = "rio"
@@ -319,6 +1175,23 @@ reason = "drops the title over 255 bytes: no event"
 engine = "rio"
 case = "title_stack_keeps_the_newest_ten"
 reason = "keeps a stack of 4096 (all eleven restored, t1 last) and sends no event when the restored title equals the current one"
+case = "tab_stops_survive_a_resize"
+reason = "stores tabs as \\t characters and resets the tab stops on resize: the second HT stops at column 16, not 24"
+
+[[failure]]
+engine = "rio"
+case = "tbc3_clears_every_stop"
+reason = "stores the tab as a \\t character in the cell, so the screen text holds a tab where the case expects spaces"
+
+[[failure]]
+engine = "rio"
+case = "tbc3_then_grow_adds_no_stops"
+reason = "stores the tab as a \\t character and puts the default stops back after TBC 3 and a grow: HT stops at column 16, not the last column"
+
+[[failure]]
+engine = "rio"
+case = "tbc_clears_the_stop_at_the_cursor"
+reason = "stores the tab as a \\t character in the cell, so the screen text holds a tab where the case expects spaces"
 
 [[failure]]
 engine = "rio"
@@ -374,3 +1247,5 @@ reason = "the alternate screen is never entered, so the wheel sends nothing; bod
 engine = "jetty-vt"
 case = "alternate_scroll_follows_decckm"
 reason = "the alternate screen is never entered, so the wheel sends nothing; body: plan 04 (ops::altscreen::mode_1049)"
+case = "xthimouse_form_is_consumed"
+reason = "scrolls down by the first parameter instead of consuming the XTHIMOUSE form"

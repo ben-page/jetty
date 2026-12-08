@@ -1,0 +1,61 @@
+# Line feed mode and multi-mode set and reset (plan 02). Case format: see src/spec/. Every expected value is a ruling under
+# design §6.1, with its sources (one quote per entry) and principle.
+# xterm source quotes: ThomasDickey/xterm-snapshots fe8ad11 (master, read 2026-12-08).
+
+[[case]]
+name = "lnm_applies_to_vt_and_ff"
+covers = ["`SM 20`", "`LF` · `VT` · `FF`"]
+size = [10, 3]
+steps = [ { bytes = '\e[20hab\x0bcd\x0cef' } ]
+principle = 2
+sources = [
+  "VT510 RM, LNM (https://vt100.net/docs/vt510-rm/LNM.html): \"If LNM is set, then the cursor moves to the first column on the next line when the terminal receives an LF, FF, or VT character.\"",
+  "xterm charproc.c, case CASE_VMOT (line 3795): 'xtermIndex(xw, 1); if (xw->flags & LINEFEED) CarriageReturn(xw);'",
+]
+[case.expect]
+screen = ["ab", "cd", "ef"]
+cursor = [2, 2]
+
+[[case]]
+name = "lnm_reset_restores_plain_linefeed"
+covers = ["`SM 20`"]
+size = [10, 3]
+steps = [ { bytes = '\e[20h\e[20lab\ncd' } ]
+principle = 2
+sources = [
+  "VT510 RM, LNM (https://vt100.net/docs/vt510-rm/LNM.html): \"If LNM is reset, then the cursor moves to the current column on the next line when the terminal receives an LF, FF, or VT character.\"",
+  "xterm charproc.c, case CASE_VMOT (line 3795): 'xtermIndex(xw, 1); if (xw->flags & LINEFEED) CarriageReturn(xw);'",
+]
+[case.expect]
+screen = ["ab", "  cd", ""]
+cursor = [1, 4]
+
+[[case]]
+name = "sm_rm_set_and_reset_several_modes"
+covers = ["`CSI Pm h` · `CSI Pm l`"]
+size = [10, 1]
+steps = [ { bytes = '\e[4;20h\e[4l' } ]
+principle = 2
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"CSI Pm h Set Mode (SM). Ps = 2 ⇒ Keyboard Action Mode (KAM). Ps = 4 ⇒ Insert Mode (IRM). Ps = 12 ⇒ Send/receive (SRM). Ps = 20 ⇒ Automatic Newline (LNM).\"",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"CSI Pm l Reset Mode (RM). Ps = 2 ⇒ Keyboard Action Mode (KAM). Ps = 4 ⇒ Replace Mode (IRM).\"",
+  "ECMA-48 5th edition (June 1991), 8.3.125 SM (https://ecma-international.org/wp-content/uploads/ECMA-48_5th_edition_june_1991.pdf): \"SM causes the modes of the receiving device to be set as specified by the parameter values: 1 GUARDED AREA TRANSFER MODE (GATM) 2 KEYBOARD ACTION MODE (KAM) 3 CONTROL REPRESENTATION MODE (CRM) 4 INSERTION REPLACEMENT MODE (IRM)\"",
+  "ECMA-48 5th edition (June 1991), 8.3.106 RM (https://ecma-international.org/wp-content/uploads/ECMA-48_5th_edition_june_1991.pdf): \"RM causes the modes of the receiving device to be reset as specified by the parameter values: 1 GUARDED AREA TRANSFER MODE (GATM) 2 KEYBOARD ACTION MODE (KAM) 3 CONTROL REPRESENTATION MODE (CRM) 4 INSERTION REPLACEMENT MODE (IRM)\"",
+]
+[case.expect]
+modes = { set = ["20"], reset = ["4"] }
+
+[[case]]
+name = "decset_decrst_several_modes"
+covers = ["`CSI ? Pm h` · `CSI ? Pm l`"]
+size = [10, 1]
+steps = [ { bytes = '\e[?6;2004h\e[?6l' } ]
+principle = 2
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"CSI ? Pm h DEC Private Mode Set (DECSET).\"",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"CSI ? Pm l DEC Private Mode Reset (DECRST).\"",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"Ps = 6 ⇒ Normal Cursor Mode (DECOM), VT100.\"",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"Ps = 2004 ⇒ Set bracketed paste mode, xterm .\"",
+]
+[case.expect]
+modes = { set = ["?2004"], reset = ["?6"] }

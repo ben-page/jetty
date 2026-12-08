@@ -1,0 +1,356 @@
+# Escape sequences: save and restore cursor, index, tab set, character sets, keypad (plan 02). Case format: see src/spec/. Every expected value is a ruling under
+# design §6.1, with its sources (one quote per entry) and principle.
+# xterm source quotes: ThomasDickey/xterm-snapshots fe8ad11 (master, read 2026-12-08).
+
+[[case]]
+name = "decsc_decrc_restore_position_and_sgr"
+covers = ["`ESC 7`", "`ESC 8`", "DECSC contents"]
+size = [10, 3]
+steps = [ { bytes = '\e[2;3H\e[1m\e7\e[m\e[3;5HX\e8Y' } ]
+principle = 2
+sources = [
+  "VT510 RM, DECSC (https://vt100.net/docs/vt510-rm/DECSC.html): \"Saves the following items in the terminal's memory: Cursor position Character attributes set by the SGR command Character sets (G0, G1, G2, or G3) currently in GL and GR Wrap flag (autowrap or no autowrap) State of origin mode (DECOM)\"",
+  "VT510 RM, DECRC (https://vt100.net/docs/vt510-rm/DECRC.html): \"Restores the terminal to the state saved by the save cursor (DECSC) function.\"",
+  "xterm cursor.c, CursorSave2() (line 422): 'sc->row = screen->cur_row; sc->col = screen->cur_col; sc->flags = xw->flags; sc->curgl = screen->curgl; sc->curgr = screen->curgr; sc->wrap_flag = screen->do_wrap; ... saveCharsets(screen, sc->gsets);'",
+  "xterm cursor.c, CursorRestoreFlags() (line 493): 'if (sc->saved) { restoreCharsets(screen, sc->gsets); screen->curgl = sc->curgl; screen->curgr = sc->curgr; } else { resetCharsets(screen); } ... UIntClr(xw->flags, our_flags); UIntSet(xw->flags, sc->flags & our_flags);'",
+  "xterm charproc.c, case CASE_DECSC (line 4958): 'TRACE((\"CASE_DECSC - save cursor\\n\")); CursorSave(xw);'",
+]
+[case.expect]
+screen = ["", "  Y", "    X"]
+cursor = [1, 3]
+cells = [
+  { row = 1, col = 2, text = "Y", attrs = ["bold"] },
+  { row = 2, col = 4, text = "X", attrs = [] },
+]
+
+[[case]]
+name = "decsc_saves_origin_mode"
+covers = ["`ESC 7`", "DECSC contents"]
+size = [10, 5]
+steps = [ { bytes = '\e[2;4r\e[?6h\e7\e[?6l\e8\e[HX' } ]
+principle = 2
+sources = [
+  "VT510 RM, DECSC (https://vt100.net/docs/vt510-rm/DECSC.html): \"Saves the following items in the terminal's memory: Cursor position Character attributes set by the SGR command Character sets (G0, G1, G2, or G3) currently in GL and GR Wrap flag (autowrap or no autowrap) State of origin mode (DECOM)\"",
+  "xterm cursor.c, DECSC_FLAGS (line 480): '#define DECSC_FLAGS (ATTRIBUTES|ORIGIN|PROTECTED)'",
+  "xterm cursor.c, CursorRestoreFlags(), origin mode (line 503): 'if ((xw->flags & ORIGIN)) { CursorSet(screen, sc->row - screen->top_marg,'",
+  "xterm cursor.c, CursorSet(), origin mode (line 86): 'if (flags & ORIGIN) { use_row += screen->top_marg; max_row = screen->bot_marg; }'",
+]
+[case.expect]
+screen = ["", "X", "", "", ""]
+cursor = [1, 1]
+
+[[case]]
+name = "decsc_saves_pending_wrap"
+covers = ["DECSC contents", "Pending wrap"]
+size = [5, 2]
+steps = [ { bytes = 'abcde\e7\e[1;1HY\e8X' } ]
+principle = 1
+sources = [
+  "VT510 RM, DECSC (https://vt100.net/docs/vt510-rm/DECSC.html): \"Saves the following items in the terminal's memory: Cursor position Character attributes set by the SGR command Character sets (G0, G1, G2, or G3) currently in GL and GR Wrap flag (autowrap or no autowrap) State of origin mode (DECOM)\"",
+  "xterm cursor.c, CursorSave2() (line 422): 'sc->row = screen->cur_row; sc->col = screen->cur_col; sc->flags = xw->flags; sc->curgl = screen->curgl; sc->curgr = screen->curgr; sc->wrap_flag = screen->do_wrap; ... saveCharsets(screen, sc->gsets);'",
+  "xterm cursor.c, CursorRestoreFlags(), wrap (line 513): 'screen->do_wrap = sc->wrap_flag; /* after CursorSet/ResetWrap */'",
+  "xterm cursor.c, the DECSC comment block (line 445): 'We save/restore all visible attributes, plus wrapping, origin mode, and the selective erase attribute. ... The LCF is saved/restored by the Save/Restore Cursor (DECSC/DECRC) control sequences.'",
+]
+[case.expect]
+screen = ["Ybcde", "X"]
+cursor = [1, 1]
+wrapped = [0]
+
+[[case]]
+name = "decsc_saves_charsets"
+covers = ["`ESC 8`", "DECSC contents", "Character sets"]
+size = [10, 1]
+steps = [ { bytes = '\e(0\e7\e(Bq\e8q' } ]
+principle = 2
+sources = [
+  "VT510 RM, DECSC (https://vt100.net/docs/vt510-rm/DECSC.html): \"Saves the following items in the terminal's memory: Cursor position Character attributes set by the SGR command Character sets (G0, G1, G2, or G3) currently in GL and GR Wrap flag (autowrap or no autowrap) State of origin mode (DECOM)\"",
+  "xterm cursor.c, CursorSave2() (line 422): 'sc->row = screen->cur_row; sc->col = screen->cur_col; sc->flags = xw->flags; sc->curgl = screen->curgl; sc->curgr = screen->curgr; sc->wrap_flag = screen->do_wrap; ... saveCharsets(screen, sc->gsets);'",
+  "xterm cursor.c, CursorRestoreFlags() (line 493): 'if (sc->saved) { restoreCharsets(screen, sc->gsets); screen->curgl = sc->curgl; screen->curgr = sc->curgr; } else { resetCharsets(screen); } ... UIntClr(xw->flags, our_flags); UIntSet(xw->flags, sc->flags & our_flags);'",
+]
+[case.expect]
+screen = ["─"]
+cursor = [0, 1]
+
+[[case]]
+name = "decsc_saves_gl"
+covers = ["DECSC contents", "`SO` · `SI`"]
+size = [10, 1]
+steps = [ { bytes = '\e)0\x0e\e7\x0fq\e8q' } ]
+principle = 2
+sources = [
+  "VT510 RM, DECSC (https://vt100.net/docs/vt510-rm/DECSC.html): \"Saves the following items in the terminal's memory: Cursor position Character attributes set by the SGR command Character sets (G0, G1, G2, or G3) currently in GL and GR Wrap flag (autowrap or no autowrap) State of origin mode (DECOM)\"",
+  "xterm cursor.c, CursorSave2() (line 422): 'sc->row = screen->cur_row; sc->col = screen->cur_col; sc->flags = xw->flags; sc->curgl = screen->curgl; sc->curgr = screen->curgr; sc->wrap_flag = screen->do_wrap; ... saveCharsets(screen, sc->gsets);'",
+  "xterm cursor.c, CursorRestoreFlags() (line 493): 'if (sc->saved) { restoreCharsets(screen, sc->gsets); screen->curgl = sc->curgl; screen->curgr = sc->curgr; } else { resetCharsets(screen); } ... UIntClr(xw->flags, our_flags); UIntSet(xw->flags, sc->flags & our_flags);'",
+  "xterm charproc.c, case CASE_SO (line 3832): 'case CASE_SO: screen->curgl = 1;'",
+]
+[case.expect]
+screen = ["─"]
+cursor = [0, 1]
+
+[[case]]
+name = "decrc_without_save_homes_and_resets"
+covers = ["`ESC 8`"]
+size = [10, 3]
+steps = [ { bytes = 'ab\e[1m\e(0\e[2;5H\e8qX' } ]
+principle = 2
+sources = [
+  "VT510 RM, DECRC (https://vt100.net/docs/vt510-rm/DECRC.html): \"If nothing was saved by DECSC, then DECRC performs the following actions: Moves the cursor to the home position (upper left of screen). Resets origin mode (DECOM). Turns all character attributes off (normal setting). Maps the ASCII character set into GL, and the DEC Supplemental Graphic set into GR.\"",
+  "xterm cursor.c, CursorRestoreFlags() (line 493): 'if (sc->saved) { restoreCharsets(screen, sc->gsets); screen->curgl = sc->curgl; screen->curgr = sc->curgr; } else { resetCharsets(screen); } ... UIntClr(xw->flags, our_flags); UIntSet(xw->flags, sc->flags & our_flags);'",
+]
+[case.expect]
+screen = ["qX", "", ""]
+cursor = [0, 2]
+cells = [
+  { row = 0, col = 0, text = "q", attrs = [] },
+]
+
+[[case]]
+name = "decaln_fills_resets_margins_and_homes"
+covers = ["`ESC # 8`"]
+size = [3, 3]
+steps = [ { bytes = '\e[2;3r\e[2;2H\e[1m\e#8X\e[3;1H\nY' } ]
+principle = 2
+sources = [
+  "VT510 RM, DECALN (https://vt100.net/docs/vt510-rm/DECALN.html): \"This control function fills the complete screen area with a test pattern used for adjusting screen alignment.\"",
+  "VT510 RM, DECALN (https://vt100.net/docs/vt510-rm/DECALN.html): \"DECALN sets the margins to the extremes of the page, and moves the cursor to the home position.\"",
+  "xterm charproc.c, case CASE_DECALN (line 4897): 'UIntClr(xw->flags, ORIGIN); screen->do_wrap = False; resetRendition(xw); resetMargins(xw); xterm_ResetDouble(xw); CursorSet(screen, 0, 0, xw->flags); ... ScrnFillRectangle(xw, &myRect, 'E', nrc_ASCII, 0, False);'",
+]
+[case.expect]
+screen = ["EEE", "EEE", "Y"]
+scrollback = ["XEE"]
+cursor = [2, 1]
+cells = [
+  { row = 2, col = 0, text = "Y", attrs = [] },
+]
+
+[[case]]
+name = "ind_scrolls_at_the_bottom_margin"
+covers = ["`ESC D`", "Scroll region (top/bottom)"]
+size = [5, 3]
+steps = [ { bytes = '\e[1;2ra\eD\eDb' } ]
+principle = 3
+sources = [
+  "VT510 RM, IND (https://vt100.net/docs/vt510-rm/IND.html): \"IND moves the cursor down one line in the same column. If the cursor is at the bottom margin, then the screen performs a scroll-up.\"",
+  "xterm charproc.c, case CASE_IND (line 5484): 'TRACE((\"CASE_IND - index\\n\")); xtermIndex(xw, 1);'",
+  "xterm cursor.c, xtermIndex() (line 297): 'indexing when below scrolling region is cursor down. ... if (screen->cur_row > screen->bot_marg || screen->cur_row + amount <= screen->bot_marg ... CursorDown(screen, j = screen->bot_marg - screen->cur_row); xtermScroll(xw, amount - j);'",
+  "xterm util.c, xtermScroll() (line 968): 'limit = screen->bot_marg - screen->top_marg + 1; if (amount > limit) amount = limit; if (amount <= 0) return; ... Boolean scroll_all_lines = (Boolean) (screen->scrollWidget && !screen->whichBuf && screen->top_marg == 0);'",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), decision 9: \"9. **A scroll region pushes lines into scrollback only when it covers the whole screen.** Both engines push whenever the top margin is row 0, which leaves the rows below a bottom margin with the wrong line numbers (#41).\"",
+]
+[case.expect]
+screen = ["", " b", ""]
+scrollback = []
+cursor = [1, 2]
+
+[[case]]
+name = "nel_returns_and_scrolls"
+covers = ["`ESC E`"]
+size = [5, 2]
+steps = [ { bytes = 'ab\eEc\eEd' } ]
+principle = 2
+sources = [
+  "VT510 RM, NEL (https://vt100.net/docs/vt510-rm/NEL.html): \"Moves cursor to first position on next line. If cursor is at bottom margin, then screen performs a scroll-up.\"",
+  "xterm charproc.c, case CASE_NEL (line 5504): 'xtermIndex(xw, 1); CarriageReturn(xw);'",
+  "xterm cursor.c, xtermIndex() (line 297): 'indexing when below scrolling region is cursor down. ... if (screen->cur_row > screen->bot_marg || screen->cur_row + amount <= screen->bot_marg ... CursorDown(screen, j = screen->bot_marg - screen->cur_row); xtermScroll(xw, amount - j);'",
+]
+[case.expect]
+screen = ["c", "d"]
+scrollback = ["ab"]
+cursor = [1, 1]
+
+[[case]]
+name = "ri_scrolls_down_at_the_top_margin"
+covers = ["`ESC M`"]
+size = [5, 3]
+steps = [ { bytes = 'a\r\nb\e[1;1H\eMc' } ]
+principle = 2
+sources = [
+  "VT100 User Guide, chapter 3, RI (https://vt100.net/docs/vt100-ug/chapter3.html): \"RI – Reverse Index ESC M Move the active position to the same horizontal position on the preceding line. If the active position is at the top margin, a scroll down is performed.\"",
+  "xterm charproc.c, case CASE_RI (line 5529): 'TRACE((\"CASE_RI - reverse index\\n\")); RevIndex(xw, 1);'",
+  "xterm cursor.c, RevIndex() (line 324): 'reverse indexing when above scrolling region is cursor up. ... if (screen->cur_row < screen->top_marg || screen->cur_row - amount >= screen->top_marg ... RevScroll(xw, amount - (screen->cur_row - screen->top_marg)); CursorUp(screen, screen->cur_row - screen->top_marg);'",
+]
+[case.expect]
+screen = ["c", "a", "b"]
+scrollback = []
+cursor = [0, 1]
+
+[[case]]
+name = "ri_in_a_region"
+covers = ["`ESC M`", "Scroll region (top/bottom)"]
+size = [5, 4]
+steps = [ { bytes = 'a\r\nb\r\nc\r\nd\e[2;3r\e[2;1H\eMX' } ]
+principle = 2
+sources = [
+  "VT100 User Guide, chapter 3, RI (https://vt100.net/docs/vt100-ug/chapter3.html): \"RI – Reverse Index ESC M Move the active position to the same horizontal position on the preceding line. If the active position is at the top margin, a scroll down is performed.\"",
+  "xterm cursor.c, RevIndex() (line 324): 'reverse indexing when above scrolling region is cursor up. ... if (screen->cur_row < screen->top_marg || screen->cur_row - amount >= screen->top_marg ... RevScroll(xw, amount - (screen->cur_row - screen->top_marg)); CursorUp(screen, screen->cur_row - screen->top_marg);'",
+  "xterm util.c, RevScroll() (line 1267): 'TRACE((\"RevScroll count=%d\\n\", amount)); ... limit = screen->bot_marg - screen->top_marg + 1; if (amount > limit) amount = limit; if (amount <= 0) return;'",
+]
+[case.expect]
+screen = ["a", "X", "b", "d"]
+cursor = [1, 1]
+
+[[case]]
+name = "hts_sets_a_stop"
+covers = ["`ESC H`", "`CSI 0 g` · `CSI 3 g`", "`HT`"]
+size = [20, 1]
+steps = [ { bytes = '\e[3g\e[5G\eH\r\tX' } ]
+principle = 2
+sources = [
+  "VT510 RM, HTS (https://vt100.net/docs/vt510-rm/HTS.html): \"HTS sets a horizontal tab stop at the column position indicated by the value of the active column when the terminal receives an HTS.\"",
+  "VT510 RM, TBC (https://vt100.net/docs/vt510-rm/TBC.html): \"0 or none (default) The terminal only clears the tab stop at the cursor. 3 The terminal clears all tab stops.\"",
+  "xterm charproc.c, case CASE_HTS (line 5511): 'TabSet(xw->tabs, screen->cur_col);'",
+  "xterm tabs.c, TabNext() (line 104): 'returns the column of the next tabstop (or MAX_TABS - 1 if there are no more). ... A tabstop at col is ignored. ... return (MAX_TABS - 1);'",
+]
+[case.expect]
+screen = ["    X"]
+cursor = [0, 5]
+
+[[case]]
+name = "deckpam_sets_application_keypad"
+covers = ["`ESC =` · `ESC >`"]
+size = [5, 1]
+steps = [ { bytes = '\e=' } ]
+principle = 2
+sources = [
+  "VT510 RM, DECKPAM (https://vt100.net/docs/vt510-rm/DECKPAM.html): \"DECKPAM enables the numeric keypad to send application sequences to the host.\"",
+  "xterm charproc.c, case CASE_DECKPAM (line 4978): 'TRACE((\"CASE_DECKPAM\\n\")); xw->keyboard.flags |= MODE_DECKPAM;'",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"ESC = Application Keypad (DECKPAM). ESC > Normal Keypad (DECKPNM), VT100.\"",
+]
+[case.expect]
+modes = { set = ["keypad"] }
+
+[[case]]
+name = "deckpnm_resets_numeric_keypad"
+covers = ["`ESC =` · `ESC >`"]
+size = [5, 1]
+steps = [ { bytes = '\e=\e>' } ]
+principle = 2
+sources = [
+  "VT510 RM, DECKPNM (https://vt100.net/docs/vt510-rm/DECKPNM.html): \"DECKPNM enables the keypad to send numeric characters to the host.\"",
+  "xterm charproc.c, case CASE_DECKPNM (line 4986): 'UIntClr(xw->keyboard.flags, MODE_DECKPAM);'",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"ESC = Application Keypad (DECKPAM). ESC > Normal Keypad (DECKPNM), VT100.\"",
+]
+[case.expect]
+modes = { reset = ["keypad"] }
+
+[[case]]
+name = "st_outside_a_string_is_a_no_op"
+covers = ["`ESC \\`"]
+size = [5, 1]
+steps = [ { bytes = 'a\e\\b' } ]
+principle = 2
+sources = [
+  "ECMA-48 5th edition (June 1991), 8.3.143 ST (https://ecma-international.org/wp-content/uploads/ECMA-48_5th_edition_june_1991.pdf): \"ST is used as the closing delimiter of a control string opened by APPLICATION PROGRAM COMMAND (APC), DEVICE CONTROL STRING (DCS), OPERATING SYSTEM COMMAND (OSC), PRIVACY MESSAGE (PM), or START OF STRING (SOS).\"",
+  "xterm charproc.c, case CASE_ST (line 5343): 'if (!sp->string_used && !sp->string_args) { ResetState(sp); break; }'",
+  "Paul Williams, DEC ANSI parser (https://vt100.net/emu/dec_ansi_parser), escape state: \"receiving the ESC character will “cancel” the control string, so the ST control function that is invoked by the arrival of the following “\\” is essentially a “no-op” function.\"",
+]
+[case.expect]
+screen = ["ab"]
+cursor = [0, 2]
+output = []
+
+[[case]]
+name = "dec_graphics_into_g0"
+covers = ["`ESC ( 0` · `) 0` · `* 0` · `+ 0`", "`ESC ( B` · `) B` · `* B` · `+ B`", "Character sets"]
+size = [10, 1]
+steps = [ { bytes = '\e(0lqkx\e(Bq' } ]
+principle = 2
+sources = [
+  "VT100 User Guide, chapter 3, Table 3-9 (https://vt100.net/docs/vt100-ug/chapter3.html): \"154 l Upper-left corner\"",
+  "VT100 User Guide, chapter 3, Table 3-9 (https://vt100.net/docs/vt100-ug/chapter3.html): \"161 q Horizontal line - Scan 5\"",
+  "VT100 User Guide, chapter 3, Table 3-9 (https://vt100.net/docs/vt100-ug/chapter3.html): \"153 k Upper-right corner\"",
+  "VT100 User Guide, chapter 3, Table 3-9 (https://vt100.net/docs/vt100-ug/chapter3.html): \"170 x | Vertical bar\"",
+  "VT510 RM, SCS (https://vt100.net/docs/vt510-rm/SCS.html): \"0 DEC Special Graphic\"",
+  "xterm charsets.c, nrc_DEC_Spec_Graphic (line 426): 'case nrc_DEC_Spec_Graphic: if (seven > 0x5f && seven <= 0x7e) { ... chr = (int) dec2ucs(screen, (unsigned) (seven - 0x5f)); ... } else if (chr == 0x5f) { chr = 0;'",
+  "xterm fontutils.c, dec2ucs() (line 4927): 'dec2ucs(TScreen *screen, unsigned ch) ... MY_UCS(0x250c, 13); /* box drawings light down and right */ ... MY_UCS(0x2500, 18); /* box drawings light horizontal */'",
+  "xterm fontutils.c, dec2ucs() (line 4927): 'dec2ucs(TScreen *screen, unsigned ch) ... MY_UCS(0x2510, 12); /* box drawings light down and left */ ... MY_UCS(0x2502, 25); /* box drawings light vertical */'",
+]
+[case.expect]
+screen = ["┌─┐│q"]
+cursor = [0, 5]
+
+[[case]]
+name = "dec_graphics_into_g1_with_so_si"
+covers = ["`ESC ( 0` · `) 0` · `* 0` · `+ 0`", "`SO` · `SI`", "Character sets"]
+size = [10, 1]
+steps = [ { bytes = '\e*0\e+0q\e)0q\x0eq\x0fq' } ]
+principle = 2
+sources = [
+  "VT510 RM, SCS (https://vt100.net/docs/vt510-rm/SCS.html): \"I 94-Character G-set ( G0 ) G1 * G2 + G3\"",
+  "VT100 User Guide, chapter 3, Table 3-10 (https://vt100.net/docs/vt100-ug/chapter3.html): \"SO 016 Invoke G1 character set, as designated by SCS control sequence. SI 017 Select G0 character set, as selected by ESC ( sequence.\"",
+  "xterm charproc.c, case CASE_SO (line 3832): 'case CASE_SO: screen->curgl = 1;'",
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"ESC ) C Designate G1 Character Set, ISO 2022, VT100. The same character sets apply as for ESC ( C . ESC * C Designate G2 Character Set, ISO 2022, VT220. The same character sets apply as for ESC ( C . ESC + C Designate G3 Character Set, ISO 2022, VT220.\"",
+  "xterm fontutils.c, dec2ucs() (line 4927): 'dec2ucs(TScreen *screen, unsigned ch) ... MY_UCS(0x250c, 13); /* box drawings light down and right */ ... MY_UCS(0x2500, 18); /* box drawings light horizontal */'",
+]
+[case.expect]
+screen = ["qq─q"]
+cursor = [0, 4]
+
+[[case]]
+name = "ascii_into_g1"
+covers = ["`ESC ( B` · `) B` · `* B` · `+ B`", "`SO` · `SI`"]
+size = [10, 1]
+steps = [ { bytes = '\e)0\x0eq\e)Bq' } ]
+principle = 2
+sources = [
+  "VT510 RM, SCS (https://vt100.net/docs/vt510-rm/SCS.html): \"I 94-Character G-set ( G0 ) G1 * G2 + G3\"",
+  "VT100 User Guide, chapter 3, Table 3-10 (https://vt100.net/docs/vt100-ug/chapter3.html): \"SO 016 Invoke G1 character set, as designated by SCS control sequence. SI 017 Select G0 character set, as selected by ESC ( sequence.\"",
+  "xterm charproc.c, case CASE_SO (line 3832): 'case CASE_SO: screen->curgl = 1;'",
+  "VT100 User Guide, chapter 3, Table 3-9 (https://vt100.net/docs/vt100-ug/chapter3.html): \"161 q Horizontal line - Scan 5\"",
+]
+[case.expect]
+screen = ["─q"]
+cursor = [0, 2]
+
+[[case]]
+name = "s7c1t_is_accepted"
+covers = ["`ESC SP F`"]
+size = [5, 1]
+steps = [ { bytes = 'a\e Fb' } ]
+principle = 2
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"ESC SP F 7-bit controls (S7C1T), VT220.\"",
+  "xterm charproc.c, case CASE_S7C1T (line 6183): 'if (screen->vtXX_level >= 2) { show_8bit_control(False); ResetState(sp); }'",
+]
+[case.expect]
+screen = ["ab"]
+output = []
+
+[[case]]
+name = "introducers_start_their_sequences"
+covers = ["`ESC [` · `ESC ]` · `ESC P` · `ESC _` · `ESC ^` · `ESC X`"]
+size = [10, 1]
+steps = [ { bytes = '\e[1mA\e[m\e]5555;x\x07\eP$z\e\\\e_x\e\\\e^y\e\\\eXz\e\\B' } ]
+principle = 2
+sources = [
+  "ECMA-48 5th edition (June 1991), 8.3.16 CSI (https://ecma-international.org/wp-content/uploads/ECMA-48_5th_edition_june_1991.pdf): \"CSI is used as the first character of a control sequence, see 5.4.\"",
+  "ECMA-48 5th edition (June 1991), 8.3.89 OSC (https://ecma-international.org/wp-content/uploads/ECMA-48_5th_edition_june_1991.pdf): \"OSC is used as the opening delimiter of a control string for operating system use.\"",
+  "ECMA-48 5th edition (June 1991), 8.3.27 DCS (https://ecma-international.org/wp-content/uploads/ECMA-48_5th_edition_june_1991.pdf): \"DCS is used as the opening delimiter of a control string for device control use.\"",
+  "ECMA-48 5th edition (June 1991), 8.3.2 APC (https://ecma-international.org/wp-content/uploads/ECMA-48_5th_edition_june_1991.pdf): \"APC is used as the opening delimiter of a control string for application program use.\"",
+  "ECMA-48 5th edition (June 1991), 8.3.94 PM (https://ecma-international.org/wp-content/uploads/ECMA-48_5th_edition_june_1991.pdf): \"PM is used as the opening delimiter of a control string for privacy message use.\"",
+  "ECMA-48 5th edition (June 1991), 8.3.128 SOS (https://ecma-international.org/wp-content/uploads/ECMA-48_5th_edition_june_1991.pdf): \"SOS is used as the opening delimiter of a control string.\"",
+  "Paul Williams, DEC ANSI parser (https://vt100.net/emu/dec_ansi_parser), escape state: \"This will immediately cancel any escape sequence, control sequence or control string in progress.\"",
+]
+[case.expect]
+screen = ["AB"]
+cursor = [0, 2]
+output = []
+cells = [
+  { row = 0, col = 0, attrs = ["bold"] },
+  { row = 0, col = 1, attrs = [] },
+]
+
+[[case]]
+name = "esc_esc_restarts_the_escape"
+covers = ["`ESC ESC`"]
+size = [10, 1]
+steps = [ { bytes = '\e\e[1mA' } ]
+principle = 2
+sources = [
+  "Paul Williams, DEC ANSI parser (https://vt100.net/emu/dec_ansi_parser), escape state: \"This will immediately cancel any escape sequence, control sequence or control string in progress.\"",
+  "Paul Williams, DEC ANSI parser (https://vt100.net/emu/dec_ansi_parser), escape state: \"anywhere 1B escape entry / clear\"",
+]
+[case.expect]
+screen = ["A"]
+cells = [
+  { row = 0, col = 0, text = "A", attrs = ["bold"] },
+]

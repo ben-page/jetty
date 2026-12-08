@@ -1,0 +1,113 @@
+# Scroll up and down (plan 02). Case format: see src/spec/. Every expected value is a ruling under
+# design §6.1, with its sources (one quote per entry) and principle.
+# xterm source quotes: ThomasDickey/xterm-snapshots fe8ad11 (master, read 2026-12-08).
+
+[[case]]
+name = "xthimouse_form_is_consumed"
+covers = ["`CSI Ps T`"]
+size = [5, 3]
+steps = [ { bytes = 'a\r\nb\r\nc\e[1;2;3;4;5T' } ]
+principle = 3
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"CSI Ps ; Ps ; Ps ; Ps ; Ps T Initiate highlight mouse tracking (XTHIMOUSE), xterm.\"",
+  "xterm charproc.c, case CASE_TRACK_MOUSE (line 4083): 'A single parameter other than zero is always scroll-down. ... if (nparam > 1 || GetParam(0) == 0) {'",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), row XTHIMOUSE: \"| `CSI Ps ; Ps ; Ps ; Ps ; Ps T` | XTHIMOUSE | P | P | obsolete | won't | Both scroll down by the first parameter instead; consume it. |\"",
+]
+[case.expect]
+screen = ["a", "b", "c"]
+cursor = [2, 1]
+
+[[case]]
+name = "su_scrolls_into_scrollback"
+covers = ["`CSI Ps S`"]
+size = [5, 3]
+steps = [ { bytes = 'a\r\nb\r\nc\e[2S' } ]
+principle = 2
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"CSI Ps S Scroll up Ps lines (default = 1) (SU), VT420, ECMA-48.\"",
+  "xterm charproc.c, case CASE_SU (line 5435): 'xtermScroll(xw, one_if_default(0));'",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), row `CSI Ps S`: \"| `CSI Ps S` | SU scroll up | Y | Y | yes | v1 | Lines go to scrollback per decision 9. |\"",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), decision 9: \"9. **A scroll region pushes lines into scrollback only when it covers the whole screen.** Both engines push whenever the top margin is row 0, which leaves the rows below a bottom margin with the wrong line numbers (#41).\"",
+]
+[case.expect]
+screen = ["c", "", ""]
+scrollback = ["a", "b"]
+cursor = [2, 1]
+
+[[case]]
+name = "su_in_a_region_keeps_scrollback_empty"
+covers = ["`CSI Ps S`", "Scroll region (top/bottom)"]
+size = [5, 4]
+steps = [ { bytes = 'a\r\nb\r\nc\r\nd\e[2;3r\e[S' } ]
+principle = 2
+sources = [
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), decision 9: \"9. **A scroll region pushes lines into scrollback only when it covers the whole screen.** Both engines push whenever the top margin is row 0, which leaves the rows below a bottom margin with the wrong line numbers (#41).\"",
+  "xterm util.c, xtermScroll() (line 968): 'limit = screen->bot_marg - screen->top_marg + 1; if (amount > limit) amount = limit; if (amount <= 0) return; ... Boolean scroll_all_lines = (Boolean) (screen->scrollWidget && !screen->whichBuf && screen->top_marg == 0);'",
+]
+[case.expect]
+screen = ["a", "c", "", "d"]
+scrollback = []
+cursor = [0, 0]
+
+[[case]]
+name = "su_clamps_its_count_to_the_region"
+covers = ["`CSI Ps S`"]
+size = [5, 3]
+steps = [ { bytes = 'a\r\nb\r\nc\e[9S' } ]
+principle = 1
+sources = [
+  "xterm util.c, xtermScroll() (line 968): 'limit = screen->bot_marg - screen->top_marg + 1; if (amount > limit) amount = limit; if (amount <= 0) return; ... Boolean scroll_all_lines = (Boolean) (screen->scrollWidget && !screen->whichBuf && screen->top_marg == 0);'",
+  "xterm charproc.c, case CASE_SU (line 5435): 'xtermScroll(xw, one_if_default(0));'",
+]
+[case.expect]
+screen = ["", "", ""]
+scrollback = ["a", "b", "c"]
+cursor = [2, 1]
+
+[[case]]
+name = "sd_scrolls_down"
+covers = ["`CSI Ps T`"]
+size = [5, 3]
+steps = [ { bytes = 'a\r\nb\r\nc\e[T' } ]
+principle = 2
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"CSI Ps T Scroll down Ps lines (default = 1) (SD), VT420.\"",
+  "xterm charproc.c, case CASE_SD (line 4111): 'Cater to ECMA-48's typographical error... ... RevScroll(xw, one_if_default(0));'",
+  "xterm util.c, RevScroll() (line 1267): 'TRACE((\"RevScroll count=%d\\n\", amount)); ... limit = screen->bot_marg - screen->top_marg + 1; if (amount > limit) amount = limit; if (amount <= 0) return;'",
+]
+[case.expect]
+screen = ["", "a", "b"]
+scrollback = []
+cursor = [2, 1]
+
+[[case]]
+name = "sd_in_a_region"
+covers = ["`CSI Ps T`", "Scroll region (top/bottom)"]
+size = [5, 4]
+steps = [ { bytes = 'a\r\nb\r\nc\r\nd\e[2;3r\e[T' } ]
+principle = 2
+sources = [
+  "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"CSI Ps T Scroll down Ps lines (default = 1) (SD), VT420.\"",
+  "xterm util.c, RevScroll() (line 1267): 'TRACE((\"RevScroll count=%d\\n\", amount)); ... limit = screen->bot_marg - screen->top_marg + 1; if (amount > limit) amount = limit; if (amount <= 0) return;'",
+]
+[case.expect]
+screen = ["a", "", "b", "d"]
+cursor = [0, 0]
+
+[[case]]
+name = "sd_blanks_take_the_background"
+covers = ["`CSI Ps T`", "Background color erase"]
+size = [5, 2]
+steps = [ { bytes = 'a\e[41m\e[T' } ]
+principle = 1
+sources = [
+  "xterm terminfo source (xterm-basic, which xterm-256color reaches through xterm-new and xterm+nofkeys, line 1202): 'bce,'",
+  "xterm util.c, ClearCurBackground() (line 5947): 'Using the \"current\" SGR background, clear a rectangle.'",
+  "xterm screen.c, ScrnClearLines() (line 1089): 'ScrnClearLines(XtermWidget xw, ScrnBuf sb, int where, unsigned n, unsigned size) ... memset(work->charData, 0, clearSize * sizeof(CharData)); if (TERM_COLOR_FLAGS(xw)) { FillIAttr(work->attribs, flags, (size_t) clearSize); ... CellColor p = xtermColorPair(xw);'",
+]
+[case.expect]
+screen = ["", "a"]
+cursor = [0, 1]
+cells = [
+  { row = 0, col = 0, bg = "1" },
+]
