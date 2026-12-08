@@ -1,0 +1,302 @@
+//! What a row offers and what choosing it does, as data.
+
+use jetty_protocol::{
+    AttachTo, AttentionView, ClientMsg, OverviewTerminal, OverviewView, OverviewWorkspace,
+    SessionId, StatusView, TabId, TerminalId, WorkspaceId, WorkspaceTarget,
+};
+
+use super::model::{Place, Row, SCRATCH_TITLE, terminal_title};
+use crate::app::WindowTarget;
+
+/// One thing a row can do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowAction {
+    /// Show the terminal.
+    Open,
+    /// Show the terminal's tab in a window of its own.
+    OpenInNewWindow,
+    /// Move the terminal into this workspace.
+    MoveToWorkspace(WorkspaceId),
+    /// Rename the terminal's tab.
+    Rename,
+    /// Clear Done, Failed or New output.
+    MarkSeen,
+    /// Never notify for the terminal.
+    Mute,
+    /// Notify for the terminal by the rules again.
+    Unmute,
+    /// Notify on every status change of the terminal.
+    Watch,
+    /// Stop notifying on every change.
+    Unwatch,
+    /// Close the terminal.
+    End,
+    /// Show a detached workspace.
+    OpenWorkspace,
+    /// Reopen a recently closed session.
+    Restore,
+}
+
+/// What the overlay does for a chosen action, in order.
+///
+/// `AttachHere` is the window with no workspace taking one in place; the app
+/// sends `SwitchWorkspace { to, launch: None }` for it (the server attaches
+/// an `AttachTo::Overview` connection instead of swapping a window's workspace).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Outcome {
+    /// Send this message.
+    Send(ClientMsg),
+    /// Send `Reveal` for this terminal with a fresh desktop activation token
+    /// (the app asks the platform for one; it may have none).
+    RevealWithToken(TerminalId),
+    /// Attach this window, which has no workspace, to this one.
+    AttachHere(AttachTo),
+    /// Open a window for this target.
+    Launch(WindowTarget),
+    /// Ask first; send `then` on confirmation.
+    Confirm {
+        /// The question.
+        text: String,
+        /// Sent when the user agrees.
+        then: ClientMsg,
+    },
+    /// Ask for this tab's new name.
+    RenameDialog(TabId),
+    /// Ask whether to run this session's last command again.
+    RerunDialog(SessionId),
+    /// Close the Overview, keeping the window.
+    CloseOverlay,
+    /// Close this window (it has no workspace and the Overview was its only content).
+    CloseWindow,
+}
+
+fn workspace(view: &OverviewView, id: WorkspaceId) -> Option<&OverviewWorkspace> {
+    view.workspaces.iter().find(|w| w.id == id)
+}
+
+/// The actions `row` offers, in menu order. Headers, groups and notices
+/// offer none.
+#[must_use]
+pub fn row_actions(row: &Row, view: &OverviewView) -> Vec<RowAction> {
+    match row {
+        Row::Terminal {
+            ws,
+            tab,
+            status,
+            attention,
+            ..
+        } => {
+            let mut out = vec![RowAction::Open];
+            let Some(wk) = workspace(view, *ws) else {
+                return out;
+            };
+            if tab.is_some() {
+                if wk.tabs.len() > 1 {
+                    out.push(RowAction::OpenInNewWindow);
+                }
+                // The server leaves a workspace's only terminal where it is.
+                let terminals: usize = wk.tabs.iter().map(|t| t.terminals.len()).sum();
+                if terminals > 1 {
+                    out.extend(
+                        view.workspaces
+                            .iter()
+                            .filter(|w| w.id != *ws)
+                            .map(|w| RowAction::MoveToWorkspace(w.id)),
+                    );
+                }
+                out.push(RowAction::Rename);
+            }
+            if matches!(
+                status,
+                StatusView::NewOutput | StatusView::Done | StatusView::Failed
+            ) {
+                out.push(RowAction::MarkSeen);
+            }
+            out.push(if *attention == AttentionView::Muted {
+                RowAction::Unmute
+            } else {
+                RowAction::Mute
+            });
+            out.push(if *attention == AttentionView::Watched {
+                RowAction::Unwatch
+            } else {
+                RowAction::Watch
+            });
+            if tab.is_some() {
+                out.push(RowAction::End);
+            }
+            out
+        }
+        Row::Workspace {
+            place: Place::Detached,
+            ..
+        } => vec![RowAction::OpenWorkspace],
+        Row::Closed { .. } => vec![RowAction::Restore],
+        Row::Workspace { .. }
+        | Row::Group { .. }
+        | Row::Notice { .. }
+        | Row::ClosedHeader { .. } => Vec::new(),
+    }
+}
+
+/// What choosing `action` on `row` does. `has_workspace` is false in a
+/// window that shows only the Overview. An action the row does not offer
+/// does nothing (empty).
+#[must_use]
+pub fn outcome(
+    action: RowAction,
+    row: &Row,
+    view: &OverviewView,
+    has_workspace: bool,
+) -> Vec<Outcome> {
+    match (action, row) {
+        (RowAction::Open, Row::Terminal { id, ws, here, .. }) => {
+            let reveal = ClientMsg::Reveal {
+                term: *id,
+                activation_token: None,
+            };
+            if *here {
+                return vec![Outcome::Send(reveal), Outcome::CloseOverlay];
+            }
+            match workspace(view, *ws).map(|w| w.window.is_some()) {
+                Some(true) if has_workspace => vec![Outcome::RevealWithToken(*id)],
+                Some(true) => vec![Outcome::RevealWithToken(*id), Outcome::CloseWindow],
+                Some(false) if has_workspace => vec![Outcome::Send(reveal)],
+                Some(false) => vec![
+                    Outcome::AttachHere(AttachTo::Workspace(*ws)),
+                    Outcome::Send(reveal),
+                ],
+                None => Vec::new(),
+            }
+        }
+        (RowAction::Open | RowAction::OpenWorkspace, Row::Workspace { id, place, .. }) => {
+            match place {
+                Place::Window(_) => Vec::new(),
+                Place::Detached if has_workspace => {
+                    vec![Outcome::Launch(WindowTarget::Workspace(*id))]
+                }
+                Place::Detached => vec![Outcome::AttachHere(AttachTo::Workspace(*id))],
+            }
+        }
+        (RowAction::OpenInNewWindow, Row::Terminal { ws, tab, .. }) => {
+            let only_tab = workspace(view, *ws).is_some_and(|w| w.tabs.len() <= 1);
+            match tab {
+                Some(tab) if !only_tab => {
+                    vec![Outcome::Send(ClientMsg::MoveTabToNewWindow { tab: *tab })]
+                }
+                _ => outcome(RowAction::Open, row, view, has_workspace),
+            }
+        }
+        (RowAction::MoveToWorkspace(to), Row::Terminal { id, .. }) => {
+            // The server moves the terminal's tab with it when it is alone there.
+            vec![Outcome::Send(ClientMsg::MoveTerminalToWorkspace {
+                term: *id,
+                to: WorkspaceTarget::Existing(to),
+            })]
+        }
+        (RowAction::Rename, Row::Terminal { tab: Some(tab), .. }) => {
+            vec![Outcome::RenameDialog(*tab)]
+        }
+        (RowAction::MarkSeen, Row::Terminal { id, .. }) => {
+            vec![Outcome::Send(ClientMsg::MarkSeen { term: *id })]
+        }
+        (RowAction::Mute, Row::Terminal { id, .. }) => attention(*id, AttentionView::Muted),
+        (RowAction::Watch, Row::Terminal { id, .. }) => attention(*id, AttentionView::Watched),
+        (RowAction::Unmute | RowAction::Unwatch, Row::Terminal { id, .. }) => {
+            attention(*id, AttentionView::Normal)
+        }
+        (
+            RowAction::End,
+            Row::Terminal {
+                id,
+                tab: Some(_),
+                title,
+                busy,
+                ..
+            },
+        ) => {
+            let close = ClientMsg::CloseTerminal { term: *id };
+            if *busy {
+                vec![Outcome::Confirm {
+                    text: format!("\"{title}\" is still running. End it?"),
+                    then: close,
+                }]
+            } else {
+                vec![Outcome::Send(close)]
+            }
+        }
+        (
+            RowAction::Restore | RowAction::Open,
+            Row::Closed {
+                session,
+                has_command,
+                ..
+            },
+        ) => {
+            // The server reopens into this window's workspace, or into a new
+            // detached one attached in place when the window has none.
+            if *has_command {
+                vec![Outcome::RerunDialog(*session)]
+            } else {
+                vec![Outcome::Send(ClientMsg::ReopenClosed {
+                    session: *session,
+                    rerun: false,
+                    launch: None,
+                })]
+            }
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn attention(term: TerminalId, attention: AttentionView) -> Vec<Outcome> {
+    vec![Outcome::Send(ClientMsg::SetAttention { term, attention })]
+}
+
+/// The list the "Quit and End Everything" confirmation shows: every
+/// terminal of every workspace, shown and detached, grouped by workspace.
+#[must_use]
+pub fn quit_all_text(view: &OverviewView) -> String {
+    let mut out =
+        String::from("This ends every terminal in every workspace, including detached ones.\n");
+    let mut any = false;
+    for ws in &view.workspaces {
+        let titles: Vec<String> = ws
+            .tabs
+            .iter()
+            .flat_map(|tab| {
+                tab.terminals
+                    .iter()
+                    .map(|t| line(t, &terminal_title(t, &tab.title)))
+            })
+            .chain(ws.scratch_terminal.iter().map(|t| line(t, SCRATCH_TITLE)))
+            .collect();
+        if titles.is_empty() {
+            continue;
+        }
+        any = true;
+        out.push('\n');
+        out.push_str(&ws.name);
+        if ws.window.is_none() {
+            out.push_str(" (detached)");
+        }
+        out.push('\n');
+        for t in titles {
+            out.push_str("  ");
+            out.push_str(&t);
+            out.push('\n');
+        }
+    }
+    if !any {
+        out.push_str("\nThere are no terminals.\n");
+    }
+    out
+}
+
+fn line(t: &OverviewTerminal, title: &str) -> String {
+    if t.busy {
+        format!("{title} (running)")
+    } else {
+        title.to_owned()
+    }
+}

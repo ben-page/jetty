@@ -1,0 +1,15 @@
+---
+source: crates/jetty-ui/src/overview/tests.rs
+assertion_line: 246
+expression: render(&r)
+---
+▸ terminal-emulator  window 1
+▾ docs  window 2
+  vim notes  [Done]
+▾ ops  detached
+  psql staging  [Idle]  muted
+▾ old  detached
+  ssh box  [Idle]
+▾ Recently Closed (2)
+  htop  /tmp
+  npm start  /web  has command

@@ -1,0 +1,8 @@
+---
+source: crates/jetty-ui/src/overview/tests.rs
+assertion_line: 259
+expression: "render(&all_rows(&view(vec![w]), &[], Some(1)))"
+---
+▾ main  window 1 (here)
+  zsh  [Idle]
+  scratch  [NewOutput]  (scratch terminal)

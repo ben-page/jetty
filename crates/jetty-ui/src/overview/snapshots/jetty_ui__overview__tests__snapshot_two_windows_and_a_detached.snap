@@ -1,0 +1,16 @@
+---
+source: crates/jetty-ui/src/overview/tests.rs
+assertion_line: 218
+expression: "render(&all_rows(&sample(), &closed, Some(2)))"
+---
+▾ terminal-emulator  window 1
+  claude: plan  [NeedsYou]
+  cargo watch  [Working]  busy
+▾ docs  window 2 (here)
+  vim notes  [Done]
+▾ ops  detached
+  psql staging  [Idle]  muted
+▾ old  detached
+  ssh box  [Idle]
+▾ Recently Closed (1)
+  htop  /tmp

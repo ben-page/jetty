@@ -1,0 +1,20 @@
+---
+source: crates/jetty-ui/src/overview/tests.rs
+assertion_line: 650
+expression: quit_all_text(&v)
+---
+This ends every terminal in every workspace, including detached ones.
+
+terminal-emulator
+  claude: plan
+  cargo watch (running)
+
+docs
+  vim notes
+  scratch
+
+old (detached)
+  ssh box
+
+ops (detached)
+  psql staging

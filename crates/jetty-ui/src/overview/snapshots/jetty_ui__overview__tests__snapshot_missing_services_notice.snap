@@ -1,0 +1,16 @@
+---
+source: crates/jetty-ui/src/overview/tests.rs
+assertion_line: 266
+expression: "render(&all_rows(&v, &[], Some(1)))"
+---
+! No system tray found: the tray icon needs a StatusNotifier host (GNOME needs the AppIndicator extension).
+! No notification service found: install one, such as mako or dunst, for desktop notifications.
+▾ terminal-emulator  window 1 (here)
+  claude: plan  [NeedsYou]
+  cargo watch  [Working]  busy
+▾ docs  window 2
+  vim notes  [Done]
+▾ ops  detached
+  psql staging  [Idle]  muted
+▾ old  detached
+  ssh box  [Idle]

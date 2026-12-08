@@ -1,0 +1,653 @@
+//! The Overview model's tests: row snapshots (one line per row, indented by
+//! depth), selection, actions and outcomes.
+
+use jetty_protocol::{
+    AttachTo, AttentionView, BranchView, ClientMsg, ContextView, DesktopServicesView, OverviewTab,
+    OverviewTerminal, OverviewView, OverviewWorkspace, SessionId, SessionView, StatusView, TabId,
+    TerminalId, WindowId, WorkspaceId, WorkspaceTarget,
+};
+
+use super::*;
+use crate::app::WindowTarget;
+
+fn term(id: u64, title: &str, status: StatusView) -> OverviewTerminal {
+    let mut t = OverviewTerminal::default();
+    t.view.id = TerminalId::from(id);
+    t.view.status = status;
+    t.title = title.to_owned();
+    t
+}
+
+fn in_repo(mut t: OverviewTerminal, worktree: Option<&str>, branch: &str) -> OverviewTerminal {
+    let mut c = ContextView::default();
+    c.repo = "/src/jetty/.git".to_owned();
+    c.repo_name = "jetty".to_owned();
+    c.worktree = worktree.map(str::to_owned);
+    c.branch = BranchView::Named(branch.to_owned());
+    t.view.context = Some(c);
+    t
+}
+
+fn tab(id: u64, title: &str, terminals: Vec<OverviewTerminal>) -> OverviewTab {
+    let mut t = OverviewTab::default();
+    t.id = TabId::from(id);
+    t.title = title.to_owned();
+    t.terminals = terminals;
+    t
+}
+
+fn ws(
+    id: u64,
+    name: &str,
+    window: Option<u64>,
+    detached_at: Option<u64>,
+    tabs: Vec<OverviewTab>,
+) -> OverviewWorkspace {
+    let mut w = OverviewWorkspace::default();
+    w.id = WorkspaceId::from(id);
+    w.name = name.to_owned();
+    w.window = window.map(WindowId::from);
+    w.detached_at_unix = detached_at;
+    w.tabs = tabs;
+    w
+}
+
+fn view(workspaces: Vec<OverviewWorkspace>) -> OverviewView {
+    let mut v = OverviewView::default();
+    v.workspaces = workspaces;
+    v.desktop = services(true, true, true);
+    v
+}
+
+fn services(checked: bool, tray_host: bool, notification_service: bool) -> DesktopServicesView {
+    let mut d = DesktopServicesView::default();
+    d.checked = checked;
+    d.tray_host = tray_host;
+    d.notification_service = notification_service;
+    d
+}
+
+fn session(id: u64, title: &str, cwd: Option<&str>, cmd: Option<&str>) -> SessionView {
+    let mut s = SessionView::default();
+    s.id = SessionId::from(id);
+    s.title = title.to_owned();
+    s.cwd = cwd.map(str::to_owned);
+    s.last_command = cmd.map(str::to_owned);
+    s
+}
+
+fn all_rows(v: &OverviewView, closed: &[SessionView], here: Option<u64>) -> Vec<Row> {
+    rows(
+        v,
+        closed,
+        StateFilter::All,
+        &Collapsed::default(),
+        here.map(WindowId::from),
+    )
+}
+
+/// One line per row, indented by depth: sections and notices at 0, groups
+/// and ungrouped terminals at 1, grouped terminals at 2.
+fn render(rows: &[Row]) -> String {
+    let mut out = String::new();
+    let mut in_group = false;
+    for r in rows {
+        let (depth, text) = match r {
+            Row::Notice { text } => (0, format!("! {text}")),
+            Row::Workspace {
+                name,
+                place,
+                here,
+                collapsed,
+                ..
+            } => {
+                in_group = false;
+                let place = match place {
+                    Place::Window(w) if *here => format!("window {} (here)", w.0),
+                    Place::Window(w) => format!("window {}", w.0),
+                    Place::Detached => "detached".to_owned(),
+                };
+                (0, format!("{} {name}  {place}", fold(*collapsed)))
+            }
+            Row::Group { label } => {
+                in_group = true;
+                (1, label.clone())
+            }
+            Row::Terminal {
+                title,
+                status,
+                branch,
+                attention,
+                busy,
+                tab,
+                ..
+            } => {
+                let depth = if in_group && branch.is_some() { 2 } else { 1 };
+                let mut s = format!("{title}  [{status:?}]");
+                if let Some(b) = branch {
+                    s.push_str("  ");
+                    s.push_str(b);
+                }
+                match attention {
+                    AttentionView::Muted => s.push_str("  muted"),
+                    AttentionView::Watched => s.push_str("  watched"),
+                    _ => {}
+                }
+                if *busy {
+                    s.push_str("  busy");
+                }
+                if tab.is_none() {
+                    s.push_str("  (scratch terminal)");
+                }
+                (depth, s)
+            }
+            Row::ClosedHeader { count, collapsed } => {
+                (0, format!("{} Recently Closed ({count})", fold(*collapsed)))
+            }
+            Row::Closed {
+                title,
+                cwd,
+                has_command,
+                ..
+            } => (
+                1,
+                format!(
+                    "{title}  {}{}",
+                    cwd.as_deref().unwrap_or("-"),
+                    if *has_command { "  has command" } else { "" }
+                ),
+            ),
+        };
+        out.push_str(&"  ".repeat(depth));
+        out.push_str(&text);
+        out.push('\n');
+    }
+    out
+}
+
+fn fold(collapsed: bool) -> char {
+    if collapsed { '▸' } else { '▾' }
+}
+
+/// A busy terminal and an agent that needs the user, in two shown windows
+/// and two detached workspaces.
+fn sample() -> OverviewView {
+    let mut busy = term(2, "cargo watch", StatusView::Working);
+    busy.busy = true;
+    let mut muted = term(3, "psql staging", StatusView::Idle);
+    muted.attention = AttentionView::Muted;
+    view(vec![
+        ws(
+            1,
+            "terminal-emulator",
+            Some(1),
+            None,
+            vec![
+                tab(
+                    10,
+                    "claude",
+                    vec![term(1, "claude: plan", StatusView::NeedsYou)],
+                ),
+                tab(11, "build", vec![busy]),
+            ],
+        ),
+        ws(
+            2,
+            "docs",
+            Some(2),
+            None,
+            vec![tab(
+                12,
+                "notes",
+                vec![term(4, "vim notes", StatusView::Done)],
+            )],
+        ),
+        ws(
+            3,
+            "old",
+            None,
+            Some(100),
+            vec![tab(13, "ssh", vec![term(5, "ssh box", StatusView::Idle)])],
+        ),
+        ws(4, "ops", None, Some(200), vec![tab(14, "db", vec![muted])]),
+    ])
+}
+
+#[test]
+fn snapshot_two_windows_and_a_detached() {
+    let closed = [session(9, "htop", Some("/tmp"), None)];
+    insta::assert_snapshot!(render(&all_rows(&sample(), &closed, Some(2))));
+}
+
+#[test]
+fn snapshot_filter_needs_you() {
+    let r = rows(
+        &sample(),
+        &[session(9, "htop", None, None)],
+        StateFilter::Only(StatusView::NeedsYou),
+        &Collapsed::default(),
+        Some(WindowId::from(1)),
+    );
+    insta::assert_snapshot!(render(&r));
+}
+
+#[test]
+fn snapshot_collapsed_and_closed() {
+    let mut c = Collapsed::default();
+    c.toggle_workspace(WorkspaceId::from(1));
+    c.toggle_closed();
+    let closed = [
+        session(9, "htop", Some("/tmp"), None),
+        session(8, "npm start", Some("/web"), Some("npm start")),
+    ];
+    let r = rows(&sample(), &closed, StateFilter::All, &c, None);
+    insta::assert_snapshot!(render(&r));
+    c.toggle_closed();
+    let r = rows(&sample(), &closed, StateFilter::All, &c, None);
+    insta::assert_snapshot!("snapshot_collapsed_and_closed_open_closed", render(&r));
+}
+
+#[test]
+fn snapshot_scratch_last() {
+    let mut w = ws(
+        1,
+        "main",
+        Some(1),
+        None,
+        vec![tab(10, "zsh", vec![term(1, "zsh", StatusView::Idle)])],
+    );
+    w.scratch_terminal = Some(term(2, "ignored title", StatusView::NewOutput));
+    insta::assert_snapshot!(render(&all_rows(&view(vec![w]), &[], Some(1))));
+}
+
+#[test]
+fn snapshot_missing_services_notice() {
+    let mut v = sample();
+    v.desktop = services(true, false, false);
+    insta::assert_snapshot!(render(&all_rows(&v, &[], Some(1))));
+    // Not checked yet: no notice.
+    v.desktop = services(false, false, false);
+    assert!(
+        all_rows(&v, &[], Some(1))
+            .iter()
+            .all(|r| !matches!(r, Row::Notice { .. }))
+    );
+}
+
+#[test]
+fn snapshot_grouped_by_worktree() {
+    let mut w = ws(
+        1,
+        "jetty",
+        Some(1),
+        None,
+        vec![
+            tab(
+                10,
+                "a",
+                vec![in_repo(
+                    term(1, "claude: plan-architecture", StatusView::Idle),
+                    Some("/src/jetty"),
+                    "main",
+                )],
+            ),
+            tab(
+                11,
+                "b",
+                vec![in_repo(
+                    term(2, "claude: multiline-tabs", StatusView::NeedsYou),
+                    Some("/src/jetty-feat-tabs"),
+                    "feat-tabs",
+                )],
+            ),
+            tab(12, "c", vec![term(3, "zsh", StatusView::Idle)]),
+            tab(
+                13,
+                "d",
+                vec![in_repo(
+                    term(4, "cargo test", StatusView::Working),
+                    Some("/src/jetty"),
+                    "main",
+                )],
+            ),
+        ],
+    );
+    w.scratch_terminal = Some(term(5, "", StatusView::Idle));
+    insta::assert_snapshot!(render(&all_rows(&view(vec![w]), &[], Some(1))));
+}
+
+#[test]
+fn select_next_skips_headers_and_clamps() {
+    let closed = [session(9, "htop", None, None)];
+    let mut v = sample();
+    v.desktop = services(true, false, true);
+    let r = all_rows(&v, &closed, Some(1));
+    let sel: Vec<usize> = (0..r.len())
+        .filter(|&i| {
+            !matches!(
+                r[i],
+                Row::Notice { .. } | Row::Group { .. } | Row::ClosedHeader { .. }
+            )
+        })
+        .collect();
+    // The notice at 0 is skipped; the first selectable row is the first workspace.
+    assert_eq!(select_next(&r, None, 1), Some(sel[0]));
+    assert_eq!(select_next(&r, None, -1), Some(*sel.last().unwrap()));
+    assert_eq!(select_next(&r, Some(sel[0]), -1), Some(sel[0]));
+    assert_eq!(select_next(&r, Some(sel[0]), 1), Some(sel[1]));
+    assert_eq!(
+        select_next(&r, Some(sel[0]), 1000),
+        Some(*sel.last().unwrap())
+    );
+    let header = r
+        .iter()
+        .position(|x| matches!(x, Row::ClosedHeader { .. }))
+        .unwrap();
+    // Down from the last terminal skips the header onto the closed session.
+    assert_eq!(select_next(&r, Some(header - 1), 1), Some(header + 1));
+    assert_eq!(select_next(&r, Some(header + 1), -1), Some(header - 1));
+    assert_eq!(select_next(&[], Some(3), 1), None);
+}
+
+#[test]
+fn filter_with_no_match_is_empty_not_a_panic() {
+    let r = rows(
+        &sample(),
+        &[session(9, "htop", None, None)],
+        StateFilter::Only(StatusView::Failed),
+        &Collapsed::default(),
+        None,
+    );
+    assert_eq!(r.len(), 0);
+    assert_eq!(select_next(&r, None, 1), None);
+    assert_eq!(select_next(&r, Some(0), -1), None);
+}
+
+fn row_of(rows: &[Row], id: u64) -> Row {
+    rows.iter()
+        .find(|r| matches!(r, Row::Terminal { id: t, .. } if t.0 == id))
+        .cloned()
+        .expect("terminal row")
+}
+
+fn ws_row(rows: &[Row], id: u64) -> Row {
+    rows.iter()
+        .find(|r| matches!(r, Row::Workspace { id: w, .. } if w.0 == id))
+        .cloned()
+        .expect("workspace row")
+}
+
+#[test]
+fn row_actions_by_row_kind() {
+    use RowAction::*;
+    let v = sample();
+    let r = all_rows(&v, &[session(9, "x", None, Some("ls"))], Some(1));
+    // A needs-you terminal with a split-free tab among two tabs, four other workspaces' worth of targets.
+    assert_eq!(
+        row_actions(&row_of(&r, 1), &v),
+        vec![
+            Open,
+            OpenInNewWindow,
+            MoveToWorkspace(WorkspaceId::from(2)),
+            MoveToWorkspace(WorkspaceId::from(3)),
+            MoveToWorkspace(WorkspaceId::from(4)),
+            Rename,
+            Mute,
+            Watch,
+            End
+        ]
+    );
+    // A Done terminal alone in its workspace: no new window, no move; Mark Seen.
+    assert_eq!(
+        row_actions(&row_of(&r, 4), &v),
+        vec![Open, Rename, MarkSeen, Mute, Watch, End]
+    );
+    // Muted shows Unmute.
+    assert!(row_actions(&row_of(&r, 3), &v).contains(&Unmute));
+    assert_eq!(row_actions(&ws_row(&r, 3), &v), vec![OpenWorkspace]);
+    assert_eq!(row_actions(&ws_row(&r, 1), &v).len(), 0);
+    let closed = r.iter().find(|x| matches!(x, Row::Closed { .. })).unwrap();
+    assert_eq!(row_actions(closed, &v), vec![Restore]);
+    let header = r
+        .iter()
+        .find(|x| matches!(x, Row::ClosedHeader { .. }))
+        .unwrap();
+    assert_eq!(row_actions(header, &v).len(), 0);
+}
+
+#[test]
+fn scratch_terminal_offers_no_tab_actions() {
+    let mut w = ws(
+        1,
+        "main",
+        Some(1),
+        None,
+        vec![tab(10, "zsh", vec![term(1, "zsh", StatusView::Idle)])],
+    );
+    w.scratch_terminal = Some(term(2, "", StatusView::Idle));
+    let v = view(vec![w]);
+    let r = all_rows(&v, &[], Some(1));
+    assert_eq!(
+        row_actions(&row_of(&r, 2), &v),
+        vec![RowAction::Open, RowAction::Mute, RowAction::Watch]
+    );
+    assert_eq!(outcome(RowAction::End, &row_of(&r, 2), &v, true), vec![]);
+}
+
+fn reveal(t: u64) -> ClientMsg {
+    ClientMsg::Reveal {
+        term: TerminalId::from(t),
+        activation_token: None,
+    }
+}
+
+#[test]
+fn open_here_reveals_and_closes() {
+    let v = sample();
+    let r = all_rows(&v, &[], Some(1));
+    assert_eq!(
+        outcome(RowAction::Open, &row_of(&r, 1), &v, true),
+        vec![Outcome::Send(reveal(1)), Outcome::CloseOverlay]
+    );
+}
+
+#[test]
+fn open_elsewhere_needs_a_token() {
+    let v = sample();
+    let r = all_rows(&v, &[], Some(1));
+    assert_eq!(
+        outcome(RowAction::Open, &row_of(&r, 4), &v, true),
+        vec![Outcome::RevealWithToken(TerminalId::from(4))]
+    );
+}
+
+#[test]
+fn open_elsewhere_from_an_empty_window_closes_it() {
+    let v = sample();
+    let r = all_rows(&v, &[], None);
+    assert_eq!(
+        outcome(RowAction::Open, &row_of(&r, 4), &v, false),
+        vec![
+            Outcome::RevealWithToken(TerminalId::from(4)),
+            Outcome::CloseWindow
+        ]
+    );
+}
+
+#[test]
+fn open_detached_from_an_empty_window_attaches_here() {
+    let v = sample();
+    let r = all_rows(&v, &[], None);
+    assert_eq!(
+        outcome(RowAction::Open, &row_of(&r, 5), &v, false),
+        vec![
+            Outcome::AttachHere(AttachTo::Workspace(WorkspaceId::from(3))),
+            Outcome::Send(reveal(5))
+        ]
+    );
+    // From a window with a workspace the server answers with OpenWindow.
+    let r = all_rows(&v, &[], Some(1));
+    assert_eq!(
+        outcome(RowAction::Open, &row_of(&r, 5), &v, true),
+        vec![Outcome::Send(reveal(5))]
+    );
+    // Opening the workspace row itself.
+    assert_eq!(
+        outcome(RowAction::OpenWorkspace, &ws_row(&r, 3), &v, true),
+        vec![Outcome::Launch(WindowTarget::Workspace(WorkspaceId::from(
+            3
+        )))]
+    );
+    let r = all_rows(&v, &[], None);
+    assert_eq!(
+        outcome(RowAction::OpenWorkspace, &ws_row(&r, 3), &v, false),
+        vec![Outcome::AttachHere(AttachTo::Workspace(WorkspaceId::from(
+            3
+        )))]
+    );
+}
+
+#[test]
+fn only_tab_new_window_is_open() {
+    let v = sample();
+    let r = all_rows(&v, &[], Some(2));
+    let only = row_of(&r, 4);
+    assert_eq!(
+        outcome(RowAction::OpenInNewWindow, &only, &v, true),
+        outcome(RowAction::Open, &only, &v, true)
+    );
+    // One of two tabs moves to a window of its own.
+    let r = all_rows(&v, &[], Some(1));
+    assert_eq!(
+        outcome(RowAction::OpenInNewWindow, &row_of(&r, 2), &v, true),
+        vec![Outcome::Send(ClientMsg::MoveTabToNewWindow {
+            tab: TabId::from(11)
+        })]
+    );
+}
+
+#[test]
+fn end_busy_asks_first() {
+    let v = sample();
+    let r = all_rows(&v, &[], Some(1));
+    let close = |t: u64| ClientMsg::CloseTerminal {
+        term: TerminalId::from(t),
+    };
+    assert_eq!(
+        outcome(RowAction::End, &row_of(&r, 1), &v, true),
+        vec![Outcome::Send(close(1))]
+    );
+    assert_eq!(
+        outcome(RowAction::End, &row_of(&r, 2), &v, true),
+        vec![Outcome::Confirm {
+            text: "\"cargo watch\" is still running. End it?".to_owned(),
+            then: close(2)
+        }]
+    );
+}
+
+#[test]
+fn mute_toggles_attention() {
+    let v = sample();
+    let r = all_rows(&v, &[], Some(1));
+    let set = |t: u64, a| {
+        vec![Outcome::Send(ClientMsg::SetAttention {
+            term: TerminalId::from(t),
+            attention: a,
+        })]
+    };
+    assert_eq!(
+        outcome(RowAction::Mute, &row_of(&r, 1), &v, true),
+        set(1, AttentionView::Muted)
+    );
+    assert_eq!(
+        outcome(RowAction::Unmute, &row_of(&r, 3), &v, true),
+        set(3, AttentionView::Normal)
+    );
+    assert_eq!(
+        outcome(RowAction::Watch, &row_of(&r, 1), &v, true),
+        set(1, AttentionView::Watched)
+    );
+    assert_eq!(
+        outcome(RowAction::Unwatch, &row_of(&r, 1), &v, true),
+        set(1, AttentionView::Normal)
+    );
+}
+
+#[test]
+fn move_sends_the_terminal_move_to_the_workspace() {
+    let v = sample();
+    let r = all_rows(&v, &[], Some(1));
+    assert_eq!(
+        outcome(
+            RowAction::MoveToWorkspace(WorkspaceId::from(2)),
+            &row_of(&r, 2),
+            &v,
+            true
+        ),
+        vec![Outcome::Send(ClientMsg::MoveTerminalToWorkspace {
+            term: TerminalId::from(2),
+            to: WorkspaceTarget::Existing(WorkspaceId::from(2))
+        })]
+    );
+}
+
+#[test]
+fn rename_and_mark_seen() {
+    let v = sample();
+    let r = all_rows(&v, &[], Some(1));
+    assert_eq!(
+        outcome(RowAction::Rename, &row_of(&r, 2), &v, true),
+        vec![Outcome::RenameDialog(TabId::from(11))]
+    );
+    assert_eq!(
+        outcome(RowAction::MarkSeen, &row_of(&r, 4), &v, true),
+        vec![Outcome::Send(ClientMsg::MarkSeen {
+            term: TerminalId::from(4)
+        })]
+    );
+}
+
+#[test]
+fn restore_with_command_asks() {
+    let v = sample();
+    let closed = [
+        session(8, "npm start", None, Some("npm start")),
+        session(9, "htop", None, None),
+        session(7, "idle", None, Some("")),
+    ];
+    let r = all_rows(&v, &closed, Some(1));
+    let closed_rows: Vec<&Row> = r
+        .iter()
+        .filter(|x| matches!(x, Row::Closed { .. }))
+        .collect();
+    assert_eq!(
+        outcome(RowAction::Restore, closed_rows[0], &v, true),
+        vec![Outcome::RerunDialog(SessionId::from(8))]
+    );
+    let plain = |s: u64| {
+        vec![Outcome::Send(ClientMsg::ReopenClosed {
+            session: SessionId::from(s),
+            rerun: false,
+            launch: None,
+        })]
+    };
+    assert_eq!(
+        outcome(RowAction::Restore, closed_rows[1], &v, true),
+        plain(9)
+    );
+    // An empty command is no command; and a window without a workspace sends the same message.
+    assert_eq!(
+        outcome(RowAction::Restore, closed_rows[2], &v, false),
+        plain(7)
+    );
+}
+
+#[test]
+fn quit_all_text_lists_every_terminal_by_workspace() {
+    let mut v = sample();
+    v.workspaces[1].scratch_terminal = Some(term(6, "ignored", StatusView::Idle));
+    v.workspaces.push(ws(9, "empty", None, Some(1), vec![]));
+    insta::assert_snapshot!(quit_all_text(&v));
+    assert!(quit_all_text(&OverviewView::default()).contains("There are no terminals."));
+}

@@ -1,0 +1,13 @@
+---
+source: crates/jetty-ui/src/overview/tests.rs
+assertion_line: 315
+expression: "render(&all_rows(&view(vec![w]), &[], Some(1)))"
+---
+▾ jetty  window 1 (here)
+  jetty
+    claude: plan-architecture  [Idle]  main
+    cargo test  [Working]  main
+  jetty-feat-tabs
+    claude: multiline-tabs  [NeedsYou]  feat-tabs
+  zsh  [Idle]
+  scratch  [Idle]  (scratch terminal)

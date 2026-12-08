@@ -1,0 +1,7 @@
+---
+source: crates/jetty-ui/src/overview/tests.rs
+assertion_line: 230
+expression: render(&r)
+---
+▾ terminal-emulator  window 1 (here)
+  claude: plan  [NeedsYou]
