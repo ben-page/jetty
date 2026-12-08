@@ -427,3 +427,36 @@ events, modes and scrollback; the `jetty-vt` engine arm; the tmux second-opinion
   principle and deciding quote, appended to this plan under "Rulings for review".
 - [ ] Report: commits, test counts, the conformance summary, and the ruling list. The branch lands only when the owner
   asks.
+
+## Rulings for review
+
+Design §6.1: every expected value below is a ruling from a primary source (VT510 RM and VT100 User Guide at
+vt100.net, xterm ctlseqs and xterm.man, xterm source at ThomasDickey/xterm-snapshots fe8ad11, ECMA-48 5th edition),
+never engine output. P is the principle (1-5). The VT510 RM has no CR or LF page; the VT100 User Guide Table 3-10 and
+the VT510 LNM page stand in.
+
+| Case | Expected | P | Deciding quote(s), with source |
+|---|---|---|---|
+| `print_crlf` | `["ab","cd",""]`, cursor (1,2) | 1 | ctlseqs: "CR Carriage Return (CR is Ctrl-M)." / "LF Line Feed or New Line (NL)."; xterm `CASE_VMOT` (charproc.c 3789): `xtermIndex(xw, 1)`, then CR only `if (xw->flags & LINEFEED)`; VT100 UG Table 3-10, CR: "Move cursor to the left margin on the current line."; VT510 LNM: "If LNM is reset, then the cursor moves to the current column on the next line when the terminal receives an LF, FF, or VT character." |
+| `cup_overwrite` | `["abXdef","",""]`, cursor (0,3) | 2 | VT510 CUP: "This control function moves the cursor to the specified line and column."; ctlseqs: "CSI Ps ; Ps H Cursor Position [row;column] (default = [1,1]) (CUP)."; xterm `CASE_CUP` (3994): `CursorSet(screen, one_if_default(0) - 1, one_if_default(1) - 1, …)` |
+| `autowrap_pending_then_print` | `["abcde","f",""]`, cursor (1,1) | 2 | xterm.man, autoWrap: "Specifies whether or not auto-wraparound should be enabled. This is the same as the VT102 DECAWM. The default is “true”."; DEC's default differs (VT510 DECAWM: "Default: No autowrap"), and xterm's resource default is a deliberate difference (§6.1 principle 2); xterm.man -aw: "Auto-wraparound allows the cursor to automatically wrap to the beginning of the next line when it is at the rightmost position of a line and text is output."; VT510 DECAWM: "If the DECAWM function is set, then graphic characters received when the cursor is at the right border of the page appear at the beginning of the next line."; xterm `dotext()`: "If screen->cur_col is less than next_col, we must have hit the right margin - so set the do_wrap flag." |
+| `ed1_cursor_row1_clears_row0` | `["","   bb","ccccc"]`, cursor (1,2) | 2 | VT510 ED, Ps 1: "From the beginning of the display through the cursor"; VT100 UG ED, 1: "Erase from start of the screen to the active position, inclusive"; ctlseqs: "Ps = 1 ⇒ Erase Above."; xterm `ClearAbove()` (util.c 2079): `ClearBufRows(xw, 0, screen->cur_row - 1)` then `ClearLeft()`, which clears `cur_col + 1` cells |
+| `dch_past_right_edge` | `["abcdefg",""]`, cursor (0,7) | 2 | VT510 DCH: "If Pn is greater than the number of characters between the cursor and the right margin, then DCH only deletes the remaining characters."; ctlseqs: "CSI Ps P Delete Ps Character(s) (default = 1) (DCH)."; xterm `DeleteChar()` (util.c 1992): `limit = right + 1 - cur_col; if (n > limit) n = limit;` |
+| `cuu_stops_at_top_margin` | row 2 `"X"`, others `""`, cursor (2,1) | 2 | VT510 CUU: "The cursor stops at the top margin. If the cursor is already above the top margin, then the cursor stops at the top line."; VT100 UG CUU: "If an attempt is made to move the cursor above the top margin, the cursor stops at the top margin."; ctlseqs CUU headline; xterm `CursorUp()` (cursor.c 271): `min = (cur_row < top_marg) ? 0 : top_marg`; VT510 DECSTBM: "DECSTBM moves the cursor to column 1, line 1 of the page."; xterm `CASE_DECSTBM` (4824): `CursorSet(screen, 0, 0, …)` |
+| `lnm_lf_also_returns` | `["ab","cd",""]`, cursor (1,2) | 2 | VT100 UG LNM: "The set state causes the LF to imply movement to the first position of the following line and causes the RETURN key to send the two codes (CR, LF)."; VT510 LNM: "If LNM is set, then the cursor moves to the first column on the next line when the terminal receives an LF, FF, or VT character."; ctlseqs: "Ps = 2 0 ⇒ Automatic Newline (LNM)."; xterm `ansi_modes()` case 20 sets `LINEFEED`, and `CASE_VMOT` then calls `CarriageReturn` |
+| `decom_reset_homes_cursor` | `["X","","","",""]`, cursor (0,1) | 2 | VT100 UG DECOM: "The cursor is moved to the new home position when this mode is set or reset."; VT510 DECOM: "When DECOM is reset, the home cursor position is at the upper-left corner of the screen. The starting point for line numbers is independent of the margins."; xterm `dpmodes()` `srm_DECOM` (7691): `(*func)(&xw->flags, ORIGIN); CursorSet(screen, 0, 0, xw->flags);`; ctlseqs DECRST: "Ps = 6 ⇒ Normal Cursor Mode (DECOM), VT100." |
+| `sgr21_double_underline` | cell (0,0) `X`, attrs `["double-underline"]` | 1 | ctlseqs: "Ps = 2 1 ⇒ Doubly-underlined, ECMA-48 3rd."; ECMA-48 5th ed. 8.3.117: "21 doubly underlined"; xterm `CASE_SGR` (under `#if OPT_WIDE_ATTRS`, on in standard builds) `case 21: /* doubly-underlined */` (4464): `UIntSet(xw->flags, ATR_DBL_UNDER);`, a separate flag from `UNDERLINE`, so the exact attribute set is `["double-underline"]` alone |
+| `autowrap_pending_state` | `["abcde","",""]`, cursor (0,4) | 2 | Same quotes as `autowrap_pending_then_print`, with `CSI ? 7 h` sent first so the case does not rely on xterm's default: ctlseqs: "Ps = 7 ⇒ Auto-Wrap Mode (DECAWM), VT100."; xterm `dotext()`: "If screen->cur_col is less than next_col, we must have hit the right margin - so set the do_wrap flag." (the cursor stays on the last column, 4, with the wrap pending; nothing is printed on the next row); VT510 DECAWM: "If the DECAWM function is set, then graphic characters received when the cursor is at the right border of the page appear at the beginning of the next line." |
+
+## Deviations from this plan
+
+- rio-vt fails 5 cases, not 3: it shares alacritty's DCH bug and ignores the CUU top margin.
+- The conformance summary is rio 4 and alacritty 3 as planned; with `autowrap_pending_state` (passing on both) it is
+  rio 5 and alacritty 4.
+- `corpus_loads` checks the corpus is non-empty instead of exactly 9 cases.
+- The inventory's `CSI Ps P` rio column was corrected Y to P, and the `DECSET 6` note updated for the fork build.
+- Extra loader validations: each step has exactly one of bytes/resize, size nonzero, positions inside the final size,
+  resize nonzero.
+- The pending-wrap state is checked through the cursor column (design §6.2 lists a pending-wrap field; a later plan
+  adds it).
+- The extra case `autowrap_pending_state`.
