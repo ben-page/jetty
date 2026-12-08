@@ -813,3 +813,119 @@ fn detach_from_an_observer_closes_it() {
     }
     sync(&mut a, ta, "alive");
 }
+
+#[test]
+fn a_slow_tray_gets_the_notification_before_the_overview_it_caused() {
+    const TABS: usize = 32;
+    const RENAMES: usize = 50;
+    let server = TestServer::start();
+    let (mut a, ta) = attach(&server);
+    for _ in 1..TABS {
+        a.send(&ClientMsg::NewTab { cwd_from: None });
+    }
+    let ws = a.wait_workspace(|w| w.tabs.len() == TABS);
+    // Big titles make each Overview large (about 1 KiB a tab).
+    let big = |i: usize| format!("{i:03}{}", "\u{1f600}".repeat(253));
+    for (i, tab) in ws.tabs.iter().enumerate() {
+        a.send(&ClientMsg::RenameTab {
+            tab: tab.id,
+            title: Some(big(900 + i)),
+        });
+    }
+    let last_setup = big(900 + TABS - 1);
+    a.wait_workspace(|w| w.tabs[TABS - 1].title == last_setup);
+    a.send(&ClientMsg::SubscribeOverview { on: true });
+
+    // A tray that reads its first Overview, then nothing for a while.
+    let stream = server.raw_stream();
+    let hello = ClientMsg::Hello {
+        proto: PROTO_VERSION,
+        client_version: "test".into(),
+    };
+    write_msg(&mut &stream, &hello).expect("hello");
+    let attach_msg = ClientMsg::Attach {
+        to: AttachTo::Tray,
+        launch: None,
+    };
+    write_msg(&mut &stream, &attach_msg).expect("attach");
+    set_read_timeout(&stream, Some(LIVENESS)).expect("timeout");
+    let mut reader = FrameReader::new(&stream);
+    while !matches!(
+        reader.read_msg::<ServerMsg>().expect("read").expect("eof"),
+        ServerMsg::Overview(_)
+    ) {}
+
+    // Far more view bytes than a socket buffer holds: the tray's session is
+    // stuck writing, with a later view waiting to be written.
+    let tab0 = ws.tabs[0].id;
+    for i in 0..RENAMES {
+        a.send(&ClientMsg::RenameTab {
+            tab: tab0,
+            title: Some(big(i)),
+        });
+    }
+    let last = big(RENAMES - 1);
+    a.wait_workspace(|w| w.tabs[0].title == last);
+    // The notification, then a title: the view showing the title is caused
+    // after the notification.
+    let title = r"printf '\033]2;after-notify\007'";
+    a.type_str(ta, &format!("{NOTIFY}; {title}\r"));
+    a.wait_overview(|v| terminal(v, ta).is_some_and(|t| t.title == "after-notify"));
+
+    let mut notified = false;
+    loop {
+        match reader.read_msg::<ServerMsg>().expect("read").expect("eof") {
+            ServerMsg::TerminalNotification(n) => {
+                assert_eq!(n.body, "done");
+                notified = true;
+            }
+            ServerMsg::Overview(v)
+                if terminal(&v, ta).is_some_and(|t| t.title == "after-notify") =>
+            {
+                assert!(notified, "the Overview came before the notification");
+                break;
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn a_preview_of_a_terminal_that_ends_is_cleared() {
+    let server = TestServer::start();
+    let (mut b, tb) = attach(&server);
+    let (mut a, _) = attach(&server);
+    a.send(&ClientMsg::SubscribeOverview { on: true });
+    let updates = |c: &TestClient, t: u64| c.updates.get(&t).copied().unwrap_or(0);
+
+    // Killed (closed by its window), then exited (typed `exit` through the
+    // preview).
+    let mut ended = vec![tb];
+    for how in ["killed", "exited"] {
+        b.send(&ClientMsg::NewTab { cwd_from: None });
+        let ws = b.wait_workspace(|w| !ended.contains(&active_terms(w)[0]));
+        let t = active_terms(&ws)[0];
+        ended.push(t);
+        preview(&a, Some(t));
+        a.wait_until("the preview's first update", |c| c.size_of(t).is_some());
+        if how == "killed" {
+            b.send(&ClientMsg::CloseTerminal {
+                term: TerminalId::from(t),
+            });
+        } else {
+            a.type_str(t, "exit\r");
+        }
+        a.wait_overview(|v| terminal(v, t).is_none());
+        let seen = updates(&a, t);
+        a.type_str(t, "echo stale-$((40+2))\r");
+        round_trip(&mut a);
+        a.drain_quiet(QUIET);
+        assert_eq!(updates(&a, t), seen, "{how}: the preview still streams");
+        assert!(!a.eof && !a.window_closed, "{how}");
+    }
+    // The preview works again afterwards, and nothing typed above reached
+    // a live terminal.
+    preview(&a, Some(tb));
+    sync(&mut a, tb, "again");
+    assert!(!b.screen_text(tb).contains("stale-42"));
+}

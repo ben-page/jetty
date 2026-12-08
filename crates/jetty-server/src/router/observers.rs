@@ -112,7 +112,7 @@ impl Router {
             return false;
         };
         let preview = o.preview.as_slice();
-        self.damage.set_shown(&o.link.damage, preview, &[]);
+        self.damage.set_shown(&o.link.damage, preview, &[], None);
         let now = self.since_start();
         let elsewhere = shown_elsewhere(&self.clients, &self.observers, w);
         publish_visibility(&mut self.status, elsewhere, (preview, &[]), now);

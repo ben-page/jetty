@@ -10,6 +10,8 @@
 //!   never blocks on a slow client. Workspace views, the workspace list, the
 //!   Recently closed list, the Overview and busy flags are coalesced: a newer one replaces one not yet written,
 //!   so a client that reads slowly (or not at all) gets the latest of each.
+//!   Program notifications wait beside them and are written just before the
+//!   Overview, so no Overview queued after a notification overtakes it.
 //!   Every other message is counted; a client whose backlog is over
 //!   [`MAX_QUEUED_BYTES`] or [`MAX_QUEUED_MSGS`] is refused and dropped by
 //!   the router, so a client that stops reading cannot grow the server
@@ -26,8 +28,8 @@ use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use jetty_core::{TerminalId, WindowId};
 use jetty_platform::{Stream, set_read_timeout, shutdown_stream};
 use jetty_protocol::{
-    AttachTo, ClientMsg, FrameReader, LaunchSpec, OverviewView, ServerMsg, SessionView,
-    WorkspaceSummary, WorkspaceView, validate_client_msg,
+    AttachTo, ClientMsg, FrameReader, LaunchSpec, NotificationView, OverviewView, ServerMsg,
+    SessionView, WorkspaceSummary, WorkspaceView, validate_client_msg,
 };
 use jetty_term::TermState;
 use parking_lot::Mutex;
@@ -73,6 +75,9 @@ pub(crate) fn queued_size(msg: &ServerMsg) -> usize {
     OVERHEAD
         + match msg {
             ServerMsg::SelectedText { text } | ServerMsg::Notice { text } => text.len(),
+            ServerMsg::TerminalNotification(n) => {
+                n.body.len() + n.title.as_ref().map_or(0, String::len)
+            }
             _ => 0,
         }
 }
@@ -140,9 +145,6 @@ impl Write for SharedStream {
 pub(crate) struct Shown {
     pub(crate) id: TerminalId,
     pub(crate) state: Arc<Mutex<TermState>>,
-    /// Only previewed: another session (its window's) may take its damage,
-    /// so every update carries every row and leaves the damage alone.
-    pub(crate) preview: bool,
 }
 
 /// What the router sends a session thread.
@@ -155,8 +157,8 @@ pub(crate) enum Outgoing {
     /// connection). Queued behind every message already sent.
     Close(ServerMsg),
     /// Write whatever [`Latest`] holds now (the newest workspace view,
-    /// workspace list, Recently closed list and Overview). At most one is
-    /// queued at a time.
+    /// workspace list, Recently closed list, waiting notifications and
+    /// Overview). At most one is queued at a time.
     Latest,
 }
 
@@ -175,6 +177,8 @@ struct LatestSlot {
     /// The list of every workspace.
     workspaces: Option<Vec<WorkspaceSummary>>,
     closed: Option<Vec<SessionView>>,
+    /// Program notifications not yet written, in order (not coalesced).
+    notifications: Vec<NotificationView>,
     overview: Option<OverviewView>,
     /// The newest flag per terminal.
     busy: BTreeMap<TerminalId, bool>,
@@ -193,15 +197,20 @@ impl Latest {
     }
 
     /// Appends what is waiting to `out`: the workspace view, then the
-    /// workspace list, then the Recently closed list, then the Overview, then
-    /// the busy flags. The next message put queues a fresh
-    /// [`Outgoing::Latest`].
+    /// workspace list, then the Recently closed list, then the notifications,
+    /// then the Overview, then the busy flags. The next message put queues a
+    /// fresh [`Outgoing::Latest`].
     pub(crate) fn take_into(&self, out: &mut Vec<ServerMsg>) {
         let mut slot = self.slot.lock();
         slot.queued = false;
         out.extend(slot.workspace.take().map(ServerMsg::Workspace));
         out.extend(slot.workspaces.take().map(ServerMsg::Workspaces));
         out.extend(slot.closed.take().map(ServerMsg::ClosedSessions));
+        for n in slot.notifications.drain(..) {
+            let m = ServerMsg::TerminalNotification(n);
+            self.uncount(&m);
+            out.push(m);
+        }
         out.extend(slot.overview.take().map(ServerMsg::Overview));
         out.extend(
             std::mem::take(&mut slot.busy)
@@ -261,14 +270,27 @@ impl Outbox {
     /// Queues `msg`, written in order and unpaced. A workspace view, a
     /// Recently closed list, an Overview or a busy flag replaces one still
     /// waiting (the same terminal's, for a flag) and is written where the first of them
-    /// was queued. Returns false once the session has ended, or once the
-    /// client's backlog is already over a budget: the caller drops it.
+    /// was queued. A program notification waits with them, counted, and is
+    /// written before the Overview: an Overview queued after it (one that
+    /// shows the status it caused) can join a `Latest` queued before it, but
+    /// is never written first (the tray helper relies on it). Returns false
+    /// once the session has ended, or once the client's backlog is already
+    /// over a budget: the caller drops it.
     pub(crate) fn msg(&self, msg: ServerMsg) -> bool {
         let mut slot = self.latest.slot.lock();
         match msg {
             ServerMsg::Workspace(v) => slot.workspace = Some(v),
             ServerMsg::ClosedSessions(list) => slot.closed = Some(list),
             ServerMsg::Overview(v) => slot.overview = Some(v),
+            ServerMsg::TerminalNotification(n) => {
+                if self.latest.over_budget() {
+                    return false;
+                }
+                let size = queued_size(&ServerMsg::TerminalNotification(n.clone()));
+                self.latest.queued_bytes.fetch_add(size, Ordering::Relaxed);
+                self.latest.queued_msgs.fetch_add(1, Ordering::Relaxed);
+                slot.notifications.push(n);
+            }
             ServerMsg::ForegroundBusy { term, busy } => {
                 slot.busy.insert(term.into(), busy);
             }
@@ -572,6 +594,49 @@ mod tests {
         assert_eq!(got, vec![ServerMsg::Overview(view("new"))]);
         drop(inbox);
         assert!(!out.overview(view("gone")), "the session has ended");
+    }
+
+    /// The session's writes, in order, for what `inbox` holds now.
+    fn written(inbox: &Inbox) -> Vec<ServerMsg> {
+        let mut got = Vec::new();
+        while let Ok(o) = inbox.rx.try_recv() {
+            match o {
+                Outgoing::Msg(m) => got.push(m),
+                Outgoing::Latest => inbox.latest.take_into(&mut got),
+                _ => {}
+            }
+        }
+        got
+    }
+
+    #[test]
+    fn a_notification_is_written_before_a_later_overview() {
+        let (out, inbox) = outbox(QueueBudget::default());
+        let view = |name: &str| {
+            let mut w = jetty_protocol::OverviewWorkspace::default();
+            w.name = name.to_owned();
+            let mut v = OverviewView::default();
+            v.workspaces = vec![w];
+            v
+        };
+        let mut n = jetty_protocol::NotificationView::default();
+        n.body = "done".into();
+        // A view waits (its `Latest` queued, not yet written), then the
+        // notification, then the view it caused.
+        assert!(out.overview(view("before")));
+        assert!(out.msg(ServerMsg::TerminalNotification(n.clone())));
+        assert!(out.overview(view("after")));
+        let got = written(&inbox);
+        let at = |pred: &dyn Fn(&ServerMsg) -> bool| got.iter().position(pred);
+        let note = at(&|m| matches!(m, ServerMsg::TerminalNotification(_)));
+        let after = at(&|m| m == &ServerMsg::Overview(view("after")));
+        assert!(note.is_some() && after.is_some(), "{got:?}");
+        assert!(
+            note < after,
+            "notification after the view it caused: {got:?}"
+        );
+        // Counted while waiting, uncounted once taken.
+        assert_eq!(inbox.latest.queued_msgs.load(Ordering::Relaxed), 0);
     }
 
     #[test]

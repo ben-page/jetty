@@ -108,8 +108,8 @@ struct Client {
     /// What its session streams: `visible` plus the preview (see
     /// [`shown_set`]).
     shown: Vec<TerminalId>,
-    /// The preview while the window does not also show it: its session
-    /// streams it in full, leaving its damage to the window showing it.
+    /// The preview while the window does not also show it: its session does
+    /// not consume its damage (see `crate::damage`).
     preview_only: Option<TerminalId>,
     /// Last `ForegroundBusy` sent per terminal.
     busy: HashMap<TerminalId, bool>,
@@ -490,7 +490,7 @@ impl Router {
         let Some(c) = self.clients.remove(&w) else {
             return false;
         };
-        self.damage.set_shown(&c.link.damage, &c.shown, &[]);
+        self.damage.set_shown(&c.link.damage, &c.shown, &[], None);
         let now = self.since_start();
         let elsewhere = shown_elsewhere(&self.clients, &self.observers, w);
         publish_visibility(&mut self.status, elsewhere, (&c.shown, &[]), now);
@@ -507,7 +507,7 @@ impl Router {
         let Some(c) = self.clients.remove(&w) else {
             return;
         };
-        self.damage.set_shown(&c.link.damage, &c.shown, &[]);
+        self.damage.set_shown(&c.link.damage, &c.shown, &[], None);
         let now = self.since_start();
         let elsewhere = shown_elsewhere(&self.clients, &self.observers, w);
         publish_visibility(&mut self.status, elsewhere, (&c.shown, &[]), now);
@@ -922,10 +922,11 @@ impl Router {
 }
 
 /// Tells connection `link`'s damage routing and session that it streams
-/// `new` instead of `old`, `preview_only` among them in full: newly streamed
-/// terminals get a full update, then updates on damage. The damage map
-/// learns it before the session, so no damage is missed: the session treats
-/// newly shown terminals as fully dirty anyway.
+/// `new` instead of `old`: newly streamed terminals get a full update, then
+/// updates on damage. It consumes the damage of each except `preview_only`
+/// (see `crate::damage`). The damage map learns it before the session, so
+/// no damage is missed: the session treats newly shown terminals as fully
+/// dirty anyway.
 fn stream(
     damage: &DamageMap,
     terms: &HashMap<TerminalId, Box<dyn TerminalIo>>,
@@ -933,14 +934,13 @@ fn stream(
     (old, new): (&[TerminalId], &[TerminalId]),
     preview_only: Option<TerminalId>,
 ) {
-    damage.set_shown(&link.damage, old, new);
+    damage.set_shown(&link.damage, old, new, preview_only);
     let shown = new
         .iter()
         .filter_map(|t| {
             terms.get(t).map(|h| Shown {
                 id: *t,
                 state: Arc::clone(h.state()),
-                preview: preview_only == Some(*t),
             })
         })
         .collect();

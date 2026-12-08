@@ -37,9 +37,10 @@ struct Visible {
     /// The next update must carry every row (newly shown, or an update was
     /// dropped).
     needs_full: bool,
-    /// Only previewed: every update carries every row, and the terminal's
-    /// damage is left to the session of the window showing it.
-    preview: bool,
+    /// Whether this session consumed the terminal's damage at its last
+    /// update (see `crate::damage`). Becoming the consumer forces a full
+    /// update: damage the previous consumer took is not in this one.
+    primary: bool,
 }
 
 /// Buffers reused by every push (no per-push allocation once grown, apart
@@ -207,7 +208,7 @@ impl Session {
                 id: s.id,
                 state: s.state,
                 needs_full: before.is_none_or(|v| v.needs_full),
-                preview: s.preview,
+                primary: before.is_some_and(|v| v.primary),
             });
         }
         let visible = &self.visible;
@@ -232,7 +233,13 @@ impl Session {
                         break;
                     }
                 };
-            let full = (&mut v.needs_full, v.preview);
+            // Asked under the terminal's lock (see `crate::damage`).
+            let primary = self.damage.is_primary(v.id);
+            if primary && !v.primary {
+                v.needs_full = true;
+            }
+            v.primary = primary;
+            let full = (&mut v.needs_full, primary);
             let Some(update) = snapshot(guard, v.id, full, seq, &mut self.scratch) else {
                 continue;
             };
@@ -398,19 +405,18 @@ fn lock_responsive<'a>(
 
 /// Takes the terminal's damage and copies the changed rows under its lock
 /// (`st`), then encodes them outside it. `None` if nothing changed. A
-/// preview (`preview`) copies every row and leaves the damage to the session
-/// of the window showing the terminal: one terminal's damage has one
-/// consumer.
+/// session that is not the terminal's damage consumer (`primary`, see
+/// `crate::damage`) copies every row and leaves the damage alone.
 fn snapshot(
     mut st: MutexGuard<'_, TermState>,
     id: TerminalId,
-    (needs_full, preview): (&mut bool, bool),
+    (needs_full, primary): (&mut bool, bool),
     seq: u64,
     s: &mut Scratch,
 ) -> Option<TermUpdate> {
     let mut u = TermUpdate::default();
     let (cols, rows) = st.size();
-    let kind = if !preview {
+    let kind = if primary {
         st.take_damage(&mut s.rows)
     } else if st.sync_deadline().is_some() {
         // Mid synchronized update: keep the previous frame, as
@@ -456,6 +462,35 @@ mod tests {
     use crossbeam_channel::bounded;
     use jetty_platform::{accept, connect_at, listen_at, set_read_timeout};
     use jetty_protocol::FrameReader;
+
+    fn scratch() -> Scratch {
+        Scratch {
+            rows: Vec::new(),
+            raw: RawRows::new(),
+            builder: RowBuilder::new(),
+            encoded: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn only_the_primary_takes_the_damage() {
+        let state = Mutex::new(TermState::new(10, 3, 0));
+        let t = TerminalId::from(1);
+        let mut s = scratch();
+        let mut full = false;
+        // Whatever a new terminal starts with is taken.
+        let _ = snapshot(state.lock(), t, (&mut full, true), 1, &mut s);
+        state.lock().feed(b"hi", &mut Vec::new());
+
+        // A session that is not the consumer: every row, damage left alone.
+        let u = snapshot(state.lock(), t, (&mut full, false), 2, &mut s).expect("an update");
+        assert!(u.full);
+        assert_eq!(u.changed.len(), 3);
+        // The consumer still finds it, and takes it.
+        let u = snapshot(state.lock(), t, (&mut full, true), 3, &mut s).expect("damage left");
+        assert!(!u.full && !u.changed.is_empty(), "{u:?}");
+        assert!(snapshot(state.lock(), t, (&mut full, true), 4, &mut s).is_none());
+    }
 
     fn fake_update(rows: u16) -> TermUpdate {
         let mut u = TermUpdate::default();
