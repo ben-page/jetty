@@ -299,41 +299,32 @@ fn move_pane_out_of_a_split() {
 }
 
 #[test]
-fn move_tab_of_another_window_is_ignored() {
+fn move_tab_and_terminal_of_another_window_by_id() {
     let server = TestServer::start();
     let (mut a, a_view) = attach_with_two_tabs(&server);
-    let (mut b, b_view) = attach_with_two_tabs(&server);
-    // The new tab is active: only its terminal's screen is sent.
-    let a_term = active_terms(&a_view)[0];
-    let b_tab: TabId = b_view.tabs[1].id;
-    let b_term = leaves(&b_view.tabs[1])[0];
-    a.wait_until("both workspaces listed with two tabs", |c| {
-        c.workspaces
-            .as_ref()
-            .is_some_and(|l| l.len() == 2 && l.iter().all(|s| s.tabs == 2))
-    });
-    let list = a.workspaces.clone();
+    let (mut b, _) = attach_with_two_tabs(&server);
+    b.send(&ClientMsg::NewTab { cwd_from: None });
+    let b_view = b.wait_workspace(|w| w.tabs.len() == 3);
 
-    for to in [WorkspaceTarget::Existing(a_view.id), WorkspaceTarget::New] {
-        a.send(&ClientMsg::MoveTabToWorkspace {
-            tab: b_tab,
-            to: to.clone(),
-        });
-        a.send(&ClientMsg::MoveTerminalToWorkspace {
-            term: TerminalId::from(b_term),
-            to,
-        });
-    }
-    sync(&mut a, a_term, "after");
-    a.drain_quiet(QUIET);
-    b.drain_quiet(QUIET);
-    assert_eq!(a.workspace.as_ref().map(|w| w.tabs.len()), Some(2));
-    let tabs = |v: &WorkspaceView| v.tabs.iter().map(|t| t.id).collect::<Vec<_>>();
-    assert_eq!(
-        b.workspace.as_ref().map(tabs),
-        Some(tabs(&b_view)),
-        "b's tabs unchanged"
-    );
-    assert_eq!(a.workspaces, list, "no workspace created");
-    assert!(a.opened.is_empty() && a.notices.is_empty());
+    // A tab of b's workspace into a's (the Overview resolves it by id): a
+    // shows it.
+    let b_tab: TabId = b_view.tabs[1].id;
+    a.send(&ClientMsg::MoveTabToWorkspace {
+        tab: b_tab,
+        to: WorkspaceTarget::Existing(a_view.id),
+    });
+    let a_after = a.wait_workspace(|w| w.tabs.len() == 3);
+    assert_eq!(a_after.tabs[2].id, b_tab);
+    b.wait_workspace(|w| w.tabs.len() == 2);
+
+    // A terminal of b's workspace into a new one: the requester, in window
+    // mode, is told to open a window for it.
+    a.send(&ClientMsg::MoveTerminalToWorkspace {
+        term: TerminalId::from(leaves(&b_view.tabs[2])[0]),
+        to: WorkspaceTarget::New,
+    });
+    a.wait_until("OpenWindow", |c| !c.opened.is_empty());
+    b.wait_workspace(|w| w.tabs.len() == 1);
+    assert!(a.notices.is_empty(), "{:?}", a.notices);
+    assert!(b.opened.is_empty(), "the source is not told");
 }

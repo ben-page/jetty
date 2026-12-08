@@ -29,6 +29,7 @@ mod commands;
 mod context;
 mod launch;
 mod observers;
+mod overview_actions;
 mod rerun;
 mod status;
 mod windows;
@@ -39,7 +40,7 @@ pub use agents::{AgentEvents, NoAgents};
 pub(crate) use status::StatusBoard;
 use status::publish_visibility;
 
-use crate::client::{ClientLink, Shown};
+use crate::client::{ClientLink, Outbox, Shown};
 use crate::damage::{DamageMap, ServerSink};
 use crate::output_activity::OutputActivity;
 use crate::persist::PersistWriter;
@@ -49,7 +50,7 @@ use crate::view::{
 use crate::{ServerConfig, ServerError};
 use context::ContextToRouter;
 use launch::{launch_of, path_of};
-use observers::Observer;
+use observers::{Observer, shown_elsewhere};
 use rerun::PendingInput;
 use windows::PendingDrop;
 use workspaces::PendingTab;
@@ -102,8 +103,14 @@ struct Client {
     workspace: WorkspaceId,
     /// Every terminal in the client's workspace (commands are limited to these).
     terms: Vec<TerminalId>,
-    /// Terminals of the active tab.
+    /// Terminals of the active tab, plus the scratch terminal while shown.
     visible: Vec<TerminalId>,
+    /// What its session streams: `visible` plus the preview (see
+    /// [`shown_set`]).
+    shown: Vec<TerminalId>,
+    /// The preview while the window does not also show it: its session
+    /// streams it in full, leaving its damage to the window showing it.
+    preview_only: Option<TerminalId>,
     /// Last `ForegroundBusy` sent per terminal.
     busy: HashMap<TerminalId, bool>,
     /// Tab titles of the last workspace view sent.
@@ -114,12 +121,36 @@ struct Client {
     sent_status: StatusParts,
     /// The window receives the Overview (`ClientMsg::SubscribeOverview`).
     subscribed: bool,
-    /// The terminal its open Overview previews, if any.
+    /// The terminal its open Overview previews, if any (only while
+    /// subscribed).
     preview: Option<TerminalId>,
     /// Whether the window has focus (`ClientMsg::WindowFocused`).
     focused: bool,
     /// When the window last gained focus.
     focused_at: Option<Instant>,
+}
+
+/// What a new client starts with: defaults for a window that attached, the
+/// state of an empty window that chose a workspace.
+#[derive(Default)]
+struct Carried {
+    prefs: ClientPrefs,
+    subscribed: bool,
+    preview: Option<TerminalId>,
+    focused: bool,
+    focused_at: Option<Instant>,
+}
+
+/// The terminals a window streams: those it shows (`visible`) and the one
+/// its Overview previews, once each; and the preview when only previewed.
+fn shown_set(
+    visible: &[TerminalId],
+    preview: Option<TerminalId>,
+) -> (Vec<TerminalId>, Option<TerminalId>) {
+    let only = preview.filter(|p| !visible.contains(p));
+    let mut shown = visible.to_vec();
+    shown.extend(only);
+    (shown, only)
 }
 
 pub(crate) struct Router {
@@ -139,8 +170,14 @@ pub(crate) struct Router {
     overview_dirty: bool,
     /// The Overview last published to subscribers.
     last_overview: Option<OverviewView>,
+    /// Subscribers that asked for the Overview (they just attached or
+    /// subscribed): the next publish sends them its view even when it equals
+    /// the last one.
+    fresh_overview: Vec<WindowId>,
     /// What the tray helper last reported about the desktop.
     desktop: DesktopServicesView,
+    /// The tray helper's hint, held until a window attaches.
+    held_hint: Option<String>,
     rx: Receiver<RouterMsg>,
     /// A message here ends everything (`SIGTERM`); replaced by `never()`
     /// once its sender is gone.
@@ -226,7 +263,9 @@ impl Router {
             observers: BTreeMap::new(),
             overview_dirty: false,
             last_overview: None,
+            fresh_overview: Vec::new(),
             desktop: DesktopServicesView::default(),
+            held_hint: None,
             rx,
             shutdown,
             sink: Arc::new(ServerSink::new(
@@ -348,6 +387,7 @@ impl Router {
             RouterMsg::TermEvents(t, ev) => self.term_events(t, ev),
             RouterMsg::TermExited(t, code) => {
                 self.terms.remove(&t);
+                self.forget_previews(t);
                 self.context.forget(t);
                 self.terminal_ended(t, code);
                 let fx = self.model.terminal_exited(t, now_unix());
@@ -385,6 +425,20 @@ impl Router {
                 .model
                 .attach_window_with(w, now_unix(), launch_path, launch),
         };
+        self.register_client(w, link, ws, fx, Carried::default());
+    }
+
+    /// Registers window `w`, which the model shows `ws` in, applies `fx` and
+    /// gives it what a window gets on attach: the workspace list, Recently
+    /// closed, busy flags and a held desktop hint.
+    fn register_client(
+        &mut self,
+        w: WindowId,
+        link: ClientLink,
+        ws: WorkspaceId,
+        fx: Vec<Effect>,
+        carried: Carried,
+    ) {
         self.clients.insert(
             w,
             Client {
@@ -392,14 +446,17 @@ impl Router {
                 workspace: ws,
                 terms: Vec::new(),
                 visible: Vec::new(),
+                // An empty window's session already streams its preview.
+                shown: carried.preview.into_iter().collect(),
+                preview_only: carried.preview,
                 busy: HashMap::new(),
                 titles: Vec::new(),
-                prefs: ClientPrefs::default(),
+                prefs: carried.prefs,
                 sent_status: StatusParts::default(),
-                subscribed: false,
-                preview: None,
-                focused: false,
-                focused_at: None,
+                subscribed: carried.subscribed,
+                preview: carried.preview,
+                focused: carried.focused,
+                focused_at: carried.focused_at,
             },
         );
         self.had_client = true;
@@ -409,6 +466,7 @@ impl Router {
         let closed = session_views(self.model.recently_closed());
         self.send(w, ServerMsg::ClosedSessions(closed));
         self.poll_busy(w);
+        self.give_held_hint(w);
     }
 
     /// The client left (`Detach` or connection end): its workspace stays.
@@ -432,9 +490,10 @@ impl Router {
         let Some(c) = self.clients.remove(&w) else {
             return false;
         };
-        self.damage.set_shown(&c.link.damage, &c.visible, &[]);
+        self.damage.set_shown(&c.link.damage, &c.shown, &[]);
         let now = self.since_start();
-        publish_visibility(&mut self.status, &self.clients, w, (&c.visible, &[]), now);
+        let elsewhere = shown_elsewhere(&self.clients, &self.observers, w);
+        publish_visibility(&mut self.status, elsewhere, (&c.shown, &[]), now);
         // Also unblocks a session thread stuck writing to a client that
         // stopped reading.
         c.link.stream.shutdown();
@@ -448,9 +507,10 @@ impl Router {
         let Some(c) = self.clients.remove(&w) else {
             return;
         };
-        self.damage.set_shown(&c.link.damage, &c.visible, &[]);
+        self.damage.set_shown(&c.link.damage, &c.shown, &[]);
         let now = self.since_start();
-        publish_visibility(&mut self.status, &self.clients, w, (&c.visible, &[]), now);
+        let elsewhere = shown_elsewhere(&self.clients, &self.observers, w);
+        publish_visibility(&mut self.status, elsewhere, (&c.shown, &[]), now);
         self.close_link(w, c.link);
     }
 
@@ -508,6 +568,7 @@ impl Router {
                 }
                 Effect::TypeAtFirstPrompt { id, text } => self.type_at_first_prompt(id, text),
                 Effect::KillTerminal(t) => {
+                    self.forget_previews(t);
                     self.forget_terminal(t);
                     self.context.forget(t);
                     if let Some(h) = self.terms.remove(&t) {
@@ -634,11 +695,13 @@ impl Router {
             .get(wk.active_tab)
             .map_or_default(|t| t.layout.terminals());
         visible.extend(wk.scratch.iter().filter(|s| s.shown).map(|s| s.terminal));
-        let Some(old) = self.clients.get(&w).map(|c| c.visible.as_slice()) else {
+        let Some(c) = self.clients.get(&w) else {
             return;
         };
+        let (shown, only) = shown_set(&visible, c.preview);
         // Before the view, so a status timer this lets fire is in it.
-        publish_visibility(&mut self.status, &self.clients, w, (old, &visible), now);
+        let elsewhere = shown_elsewhere(&self.clients, &self.observers, w);
+        publish_visibility(&mut self.status, elsewhere, (&c.shown, &shown), now);
         let Some(c) = self.clients.get_mut(&w) else {
             return;
         };
@@ -659,27 +722,28 @@ impl Router {
             .collect();
         c.terms = terms;
         let reshown = visible != c.visible;
-        if reshown {
-            // Publish before telling the session, so no damage is missed: the
-            // session treats newly visible terminals as fully dirty anyway.
-            self.damage.set_shown(&c.link.damage, &c.visible, &visible);
-            let shown = visible
-                .iter()
-                .filter_map(|t| {
-                    self.terms.get(t).map(|h| Shown {
-                        id: *t,
-                        state: Arc::clone(h.state()),
-                    })
-                })
-                .collect();
-            c.link.out.show(shown);
-            c.visible = visible;
-        }
+        c.visible = visible;
+        self.stream_shown(w, shown, only);
         // After the view, so the window knows the terminals first.
         self.terminals_entered(w, &entered);
         if reshown {
             self.poll_busy(w);
         }
+    }
+
+    /// Makes window `w`'s session stream `shown`, with `only` (the preview,
+    /// when only previewed) in full (see [`shown_set`]). Statuses are the
+    /// caller's (`publish_visibility`).
+    fn stream_shown(&mut self, w: WindowId, shown: Vec<TerminalId>, only: Option<TerminalId>) {
+        let Some(c) = self.clients.get_mut(&w) else {
+            return;
+        };
+        if shown == c.shown && only == c.preview_only {
+            return;
+        }
+        stream(&self.damage, &self.terms, &c.link, (&c.shown, &shown), only);
+        c.shown = shown;
+        c.preview_only = only;
     }
 
     /// Sends `ForegroundBusy` for every terminal in client `w`'s workspace
@@ -816,10 +880,19 @@ impl Router {
         }
     }
 
-    /// Queues `msg` for client `w`; a client over its backlog budget is
-    /// dropped like a lost connection.
+    /// The outbox of connection `w`: a window or an observer.
+    fn outbox(&self, w: WindowId) -> Option<&Outbox> {
+        match (self.clients.get(&w), self.observers.get(&w)) {
+            (Some(c), _) => Some(&c.link.out),
+            (None, Some(o)) => Some(&o.link.out),
+            (None, None) => None,
+        }
+    }
+
+    /// Queues `msg` for connection `w` (a window or an observer); one over
+    /// its backlog budget is dropped like a lost connection.
     fn send(&mut self, w: WindowId, msg: ServerMsg) {
-        if self.clients.get(&w).is_some_and(|c| !c.link.out.msg(msg)) {
+        if self.outbox(w).is_some_and(|out| !out.msg(msg)) {
             self.drop_overflowed(w);
         }
     }
@@ -846,4 +919,30 @@ impl Router {
         );
         self.detach(w);
     }
+}
+
+/// Tells connection `link`'s damage routing and session that it streams
+/// `new` instead of `old`, `preview_only` among them in full: newly streamed
+/// terminals get a full update, then updates on damage. The damage map
+/// learns it before the session, so no damage is missed: the session treats
+/// newly shown terminals as fully dirty anyway.
+fn stream(
+    damage: &DamageMap,
+    terms: &HashMap<TerminalId, Box<dyn TerminalIo>>,
+    link: &ClientLink,
+    (old, new): (&[TerminalId], &[TerminalId]),
+    preview_only: Option<TerminalId>,
+) {
+    damage.set_shown(&link.damage, old, new);
+    let shown = new
+        .iter()
+        .filter_map(|t| {
+            terms.get(t).map(|h| Shown {
+                id: *t,
+                state: Arc::clone(h.state()),
+                preview: preview_only == Some(*t),
+            })
+        })
+        .collect();
+    link.out.show(shown);
 }

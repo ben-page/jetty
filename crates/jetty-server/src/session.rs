@@ -37,6 +37,9 @@ struct Visible {
     /// The next update must carry every row (newly shown, or an update was
     /// dropped).
     needs_full: bool,
+    /// Only previewed: every update carries every row, and the terminal's
+    /// damage is left to the session of the window showing it.
+    preview: bool,
 }
 
 /// Buffers reused by every push (no per-push allocation once grown, apart
@@ -204,6 +207,7 @@ impl Session {
                 id: s.id,
                 state: s.state,
                 needs_full: before.is_none_or(|v| v.needs_full),
+                preview: s.preview,
             });
         }
         let visible = &self.visible;
@@ -228,8 +232,8 @@ impl Session {
                         break;
                     }
                 };
-            let Some(update) = snapshot(guard, v.id, &mut v.needs_full, seq, &mut self.scratch)
-            else {
+            let full = (&mut v.needs_full, v.preview);
+            let Some(update) = snapshot(guard, v.id, full, seq, &mut self.scratch) else {
                 continue;
             };
             let mut out = WriteOutcome::default();
@@ -393,17 +397,31 @@ fn lock_responsive<'a>(
 }
 
 /// Takes the terminal's damage and copies the changed rows under its lock
-/// (`st`), then encodes them outside it. `None` if nothing changed.
+/// (`st`), then encodes them outside it. `None` if nothing changed. A
+/// preview (`preview`) copies every row and leaves the damage to the session
+/// of the window showing the terminal: one terminal's damage has one
+/// consumer.
 fn snapshot(
     mut st: MutexGuard<'_, TermState>,
     id: TerminalId,
-    needs_full: &mut bool,
+    (needs_full, preview): (&mut bool, bool),
     seq: u64,
     s: &mut Scratch,
 ) -> Option<TermUpdate> {
     let mut u = TermUpdate::default();
-    let kind = st.take_damage(&mut s.rows);
     let (cols, rows) = st.size();
+    let kind = if !preview {
+        st.take_damage(&mut s.rows)
+    } else if st.sync_deadline().is_some() {
+        // Mid synchronized update: keep the previous frame, as
+        // `take_damage` does; its end marks the terminal again.
+        DamageKind::None
+    } else {
+        // Another session may take the damage: every row, damage untouched.
+        s.rows.clear();
+        s.rows.extend(0..rows);
+        DamageKind::Full
+    };
     if *needs_full {
         s.rows.clear();
         s.rows.extend(0..rows);

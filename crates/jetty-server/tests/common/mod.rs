@@ -21,8 +21,8 @@ use jetty_platform::{
 };
 use jetty_protocol::{
     ActivityEntryView, AttachTo, ClientMsg, ConsentView, FrameReader, LaunchSpec, LayoutNode,
-    NotificationView, OverviewView, PROTO_VERSION, ServerMsg, SessionView, TabView, TermUpdate,
-    TerminalId, WorkspaceSummary, WorkspaceView, write_msg,
+    NotificationView, OverviewRequest, OverviewView, PROTO_VERSION, ServerMsg, SessionView,
+    TabView, TermUpdate, TerminalId, WorkspaceSummary, WorkspaceView, write_msg,
 };
 use jetty_pty::{PtyError, PtySpawner, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};
 use jetty_server::{
@@ -270,6 +270,12 @@ pub struct TestClient {
     pub overview: Option<OverviewView>,
     /// How many Overviews arrived.
     pub overviews: usize,
+    /// Activation tokens of `Raise`s, in order.
+    pub raises: Vec<Option<String>>,
+    /// Requests of `OverviewRequest`s, in order.
+    pub overview_requests: Vec<OverviewRequest>,
+    /// Requests of `OpenOverview`s, in order.
+    pub open_overviews: Vec<OverviewRequest>,
 }
 
 fn send_on(stream: &Stream, lock: &Mutex<()>, msg: &ClientMsg) -> io::Result<()> {
@@ -323,6 +329,9 @@ impl TestClient {
             consents: Vec::new(),
             overview: None,
             overviews: 0,
+            raises: Vec::new(),
+            overview_requests: Vec::new(),
+            open_overviews: Vec::new(),
         };
         // A refused attach may already have ended the connection: the
         // write can fail, and the reader still sees `WindowClosed`, then EOF.
@@ -403,6 +412,9 @@ impl TestClient {
                 self.overview = Some(v.clone());
                 self.overviews += 1;
             }
+            ServerMsg::Raise { activation_token } => self.raises.push(activation_token.clone()),
+            ServerMsg::OverviewRequest(r) => self.overview_requests.push(*r),
+            ServerMsg::OpenOverview { request } => self.open_overviews.push(*request),
             ServerMsg::ForegroundBusy { term, busy } => {
                 self.busy.insert(term.0, *busy);
             }

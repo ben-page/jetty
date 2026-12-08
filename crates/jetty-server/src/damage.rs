@@ -59,23 +59,25 @@ impl ClientDamage {
     }
 }
 
-/// Which client shows which terminal. A terminal is shown by at most one
-/// client: a workspace is shown in at most one window (ADR-0006).
+/// Which clients show which terminal: the window whose workspace shows it,
+/// and any connection whose Overview previews it.
 #[derive(Default)]
 pub(crate) struct DamageMap {
-    shown_by: RwLock<HashMap<TerminalId, Arc<ClientDamage>>>,
+    shown_by: RwLock<HashMap<TerminalId, Vec<Arc<ClientDamage>>>>,
 }
 
 impl DamageMap {
-    /// Marks `t` dirty for the client showing it, if any.
+    /// Marks `t` dirty for every client showing it.
     pub(crate) fn mark(&self, t: TerminalId) {
-        if let Some(c) = self.shown_by.read().get(&t) {
-            c.mark(t);
+        if let Some(clients) = self.shown_by.read().get(&t) {
+            for c in clients {
+                c.mark(t);
+            }
         }
     }
 
-    /// Replaces the terminals `client` shows: `old` entries are removed (if
-    /// they still point at `client`), `new` entries are added.
+    /// Replaces the terminals `client` shows: it stops showing `old` and
+    /// shows `new`. Other clients showing the same terminals are kept.
     pub(crate) fn set_shown(
         &self,
         client: &Arc<ClientDamage>,
@@ -84,12 +86,18 @@ impl DamageMap {
     ) {
         let mut map = self.shown_by.write();
         for t in old {
-            if map.get(t).is_some_and(|c| Arc::ptr_eq(c, client)) {
-                map.remove(t);
+            if let Some(clients) = map.get_mut(t) {
+                clients.retain(|c| !Arc::ptr_eq(c, client));
+                if clients.is_empty() {
+                    map.remove(t);
+                }
             }
         }
         for t in new {
-            map.insert(*t, Arc::clone(client));
+            let clients = map.entry(*t).or_default();
+            if !clients.iter().any(|c| Arc::ptr_eq(c, client)) {
+                clients.push(Arc::clone(client));
+            }
         }
     }
 }
@@ -177,5 +185,24 @@ mod tests {
         map.mark(t);
         assert!(rx1.is_empty());
         assert_eq!(rx2.len(), 1);
+    }
+
+    #[test]
+    fn a_terminal_shown_by_two_clients_wakes_both() {
+        let (tx1, rx1) = bounded(1);
+        let (tx2, rx2) = bounded(1);
+        let c1 = Arc::new(ClientDamage::new(tx1));
+        let c2 = Arc::new(ClientDamage::new(tx2));
+        let map = DamageMap::default();
+        let t = TerminalId::from(5);
+        // Its window, and a connection previewing it (twice: no duplicate).
+        map.set_shown(&c1, &[], &[t]);
+        map.set_shown(&c2, &[], &[t]);
+        map.set_shown(&c2, &[t], &[t]);
+        map.mark(t);
+        assert_eq!((rx1.len(), rx2.len()), (1, 1));
+        let mut out = Vec::new();
+        c2.take_into(&mut out);
+        assert_eq!(out, vec![t]);
     }
 }

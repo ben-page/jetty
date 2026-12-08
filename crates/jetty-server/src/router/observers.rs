@@ -1,18 +1,30 @@
 //! Connections without a workspace (an empty window showing only the
-//! Overview, and the tray helper), the Overview subscription, and who is
-//! looking at a terminal.
+//! Overview, and the tray helper), the Overview subscription, previews, and
+//! who is looking at a terminal.
 //!
 //! The Overview is built once per router iteration, when something it shows
 //! may have changed (`overview_dirty`) and someone receives it: windows that
 //! subscribed, and every observer (they are always subscribed). A view equal
-//! to the last one published is not sent again.
+//! to the last one published is sent only to subscribers that just asked for
+//! it (`fresh_overview`).
+//!
+//! A preview streams a terminal to a connection that does not show it: a
+//! window with its Overview open, or an empty window. The terminal then counts
+//! as visible (R9), and the connection may type into it, but never resizes,
+//! scrolls or clicks it: those stay with the window showing it.
 
+use std::collections::BTreeMap;
 use std::time::Instant;
 
-use jetty_core::{TerminalId, WindowId};
-use jetty_protocol::{AttachTo, ClientMsg, OverviewView, ServerMsg};
+use jetty_core::{TerminalId, WindowId, WorkspaceId};
+use jetty_protocol::{
+    AttachTo, ClientMsg, ClientPrefs, LaunchSpec, OverviewView, ServerMsg, WindowModeView,
+};
 
-use super::Router;
+use super::launch::launch_of;
+use super::overview_actions::is_row_action;
+use super::status::publish_visibility;
+use super::{Carried, Client, Router, now_unix, shown_set, stream};
 use crate::client::ClientLink;
 use crate::overview_view::overview_view;
 use crate::view::{ViewInputs, session_views};
@@ -30,25 +42,40 @@ pub(super) enum Role {
 pub(super) struct Observer {
     pub(super) link: ClientLink,
     pub(super) role: Role,
-    /// The terminal its Overview previews, if any.
+    /// The terminal its Overview previews, if any (an empty window only):
+    /// all its session streams.
     pub(super) preview: Option<TerminalId>,
     /// Whether the window has focus (`ClientMsg::WindowFocused`).
     pub(super) focused: bool,
     /// When the window last gained focus.
     pub(super) focused_at: Option<Instant>,
     /// It said goodbye (`Detach`) before leaving, so it is not restarted.
-    #[expect(
-        dead_code,
-        reason = "set by an observer's Detach and read when the tray helper leaves, neither handled yet"
-    )]
     pub(super) goodbye: bool,
+    /// An empty window's workspace preferences, kept for when it shows one.
+    pub(super) prefs: ClientPrefs,
+}
+
+/// Whether a connection other than `w` streams terminal `t`: a window
+/// showing it or previewing it, or an empty window previewing it.
+pub(super) fn shown_elsewhere<'a>(
+    clients: &'a BTreeMap<WindowId, Client>,
+    observers: &'a BTreeMap<WindowId, Observer>,
+    w: WindowId,
+) -> impl Fn(TerminalId) -> bool + 'a {
+    move |t| {
+        clients.iter().any(|(o, c)| *o != w && c.shown.contains(&t))
+            || observers
+                .iter()
+                .any(|(o, ob)| *o != w && ob.preview == Some(t))
+    }
 }
 
 impl Router {
     /// A connection without a workspace attached: no model change. It gets
-    /// the Recently closed list and a first Overview, and is subscribed from
-    /// now on. It counts as a client for the server's start (an observer
-    /// alone does not keep a server without terminals alive).
+    /// the Recently closed list, a first Overview at the end of this router
+    /// iteration, and (an empty window) a held desktop hint; it is
+    /// subscribed from now on. It counts as a client for the server's start
+    /// (an observer alone does not keep a server without terminals alive).
     pub(super) fn attach_observer(&mut self, link: ClientLink) {
         let w = link.window;
         let role = if link.attach == AttachTo::Tray {
@@ -57,9 +84,6 @@ impl Router {
             Role::EmptyWindow
         };
         self.had_client = true;
-        let closed = session_views(self.model.recently_closed());
-        let ok = link.out.msg(ServerMsg::ClosedSessions(closed))
-            && link.out.overview(self.overview_now());
         self.observers.insert(
             w,
             Observer {
@@ -69,11 +93,15 @@ impl Router {
                 focused: false,
                 focused_at: None,
                 goodbye: false,
+                prefs: ClientPrefs::default(),
             },
         );
         tracing::info!(window = w.get(), ?role, "observer attached");
-        if !ok {
-            self.remove_observer(w);
+        let closed = session_views(self.model.recently_closed());
+        self.send(w, ServerMsg::ClosedSessions(closed));
+        self.want_fresh_overview(w);
+        if role == Role::EmptyWindow {
+            self.give_held_hint(w);
         }
     }
 
@@ -83,10 +111,15 @@ impl Router {
         let Some(o) = self.observers.remove(&w) else {
             return false;
         };
+        let preview = o.preview.as_slice();
+        self.damage.set_shown(&o.link.damage, preview, &[]);
+        let now = self.since_start();
+        let elsewhere = shown_elsewhere(&self.clients, &self.observers, w);
+        publish_visibility(&mut self.status, elsewhere, (preview, &[]), now);
         o.link.stream.shutdown();
         // A focused empty window may have been looking at its preview.
         self.overview_dirty = true;
-        tracing::info!(window = w.get(), "observer removed");
+        tracing::info!(window = w.get(), goodbye = o.goodbye, "observer removed");
         true
     }
 
@@ -98,26 +131,216 @@ impl Router {
         }
     }
 
-    /// A command from observer `w`. Commands that act on a workspace are
-    /// ignored: it has none.
-    pub(super) fn observer_command(&mut self, w: WindowId, msg: &ClientMsg) {
-        match *msg {
+    /// A command from observer `w`. Both roles may subscribe, report focus,
+    /// leave, reveal a terminal, set attention, ask for the Overview and
+    /// reopen a closed session; the tray reports desktop services; an empty
+    /// window also previews and types into terminals, takes row actions,
+    /// chooses a workspace and may quit everything. The rest is ignored: it
+    /// has no workspace.
+    pub(super) fn observer_command(&mut self, w: WindowId, msg: ClientMsg) {
+        let Some(role) = self.observers.get(&w).map(|o| o.role) else {
+            return;
+        };
+        match msg {
             // Always subscribed: `on` asks for a fresh view, `off` is ignored.
-            ClientMsg::SubscribeOverview { on: true } => self.send_fresh_overview(w),
+            ClientMsg::SubscribeOverview { on: true } => self.want_fresh_overview(w),
             ClientMsg::WindowFocused { focused } => self.window_focused(w, focused),
+            ClientMsg::Detach => {
+                if let Some(o) = self.observers.get_mut(&w) {
+                    o.goodbye = true;
+                }
+                self.remove_observer(w);
+            }
+            ClientMsg::Reveal {
+                term,
+                activation_token,
+            } => self.reveal(w, term.into(), activation_token),
+            ClientMsg::SetAttention { term, attention } => {
+                self.set_attention(term.into(), attention);
+            }
+            ClientMsg::ShowOverview {
+                activation_token,
+                request,
+            } => self.show_overview(w, activation_token, request),
+            ClientMsg::ReopenClosed {
+                session,
+                rerun,
+                launch,
+            } => self.reopen_detached(w, session.into(), rerun, launch.as_ref().map(launch_of)),
+            ClientMsg::DesktopServices {
+                tray_host,
+                notification_service,
+                hint,
+            } if role == Role::Tray => self.desktop_services(tray_host, notification_service, hint),
+            msg if role == Role::EmptyWindow => self.empty_window_command(w, msg),
             _ => {}
         }
     }
 
+    /// What only an empty window may do.
+    fn empty_window_command(&mut self, w: WindowId, msg: ClientMsg) {
+        match msg {
+            ClientMsg::Preview { term } => self.set_preview(w, term.map(Into::into)),
+            ClientMsg::SwitchWorkspace { to, launch } => {
+                self.attach_empty_window(w, &to, launch.as_ref());
+            }
+            ClientMsg::SetPrefs(p) => {
+                if let Some(o) = self.observers.get_mut(&w) {
+                    o.prefs = p;
+                }
+            }
+            // "Close All…" from the tray confirms in an empty window when no
+            // window is open.
+            ClientMsg::QuitAll => {
+                tracing::info!(window = w.get(), "quit all requested from an empty window");
+                let fx = self.end_everything(now_unix());
+                self.apply(fx);
+            }
+            // Limited to its preview there.
+            msg @ (ClientMsg::Input { .. }
+            | ClientMsg::Paste { .. }
+            | ClientMsg::MarkSeen { .. }) => {
+                self.terminal_command(w, msg);
+            }
+            msg if is_row_action(&msg) => self.row_action(w, msg),
+            _ => {}
+        }
+    }
+
+    /// Empty window `w` chose a workspace (`SwitchWorkspace`, R5): a
+    /// detached one, or a new one with one tab running `launch` (its folder
+    /// as for `Attach`). It then becomes a window (same id, same connection)
+    /// and gets its workspace view. A workspace shown in another window, or
+    /// gone, is refused with a notice and `w` stays empty.
+    pub(super) fn attach_empty_window(
+        &mut self,
+        w: WindowId,
+        to: &AttachTo,
+        launch: Option<&LaunchSpec>,
+    ) {
+        if !self.observers.contains_key(&w) {
+            return;
+        }
+        let (ws, fx) = match to {
+            AttachTo::Workspace(id) => {
+                let ws = WorkspaceId::from(*id);
+                let Some(fx) = self.model.attach_window_to(w, ws) else {
+                    let text = self.model.workspace(ws).map_or_else(
+                        || "That workspace is closed.".to_owned(),
+                        |wk| format!("{} is open in another window.", wk.name),
+                    );
+                    self.send(w, ServerMsg::Notice { text });
+                    return;
+                };
+                (ws, fx)
+            }
+            AttachTo::NewWorkspace { cwd_from } => {
+                let cwd = self.new_workspace_cwd(launch, *cwd_from);
+                let launch = launch.map_or_default(launch_of);
+                self.model.attach_window_to_new(w, cwd, launch)
+            }
+            _ => return,
+        };
+        let Some(o) = self.observers.remove(&w) else {
+            return;
+        };
+        tracing::info!(
+            window = w.get(),
+            workspace = ws.get(),
+            "empty window shows a workspace"
+        );
+        let carried = Carried {
+            prefs: o.prefs,
+            // Its Overview is open until it says otherwise.
+            subscribed: true,
+            preview: o.preview,
+            focused: o.focused,
+            focused_at: o.focused_at,
+        };
+        self.register_client(w, o.link, ws, fx, carried);
+    }
+
+    /// How a workspace reaches connection `w` when it asked for one that is
+    /// detached ([`deliver`](Self::deliver)): a window by its mode, an empty
+    /// window in place (as in switcher mode), the tray by opening a window
+    /// (as in window mode).
+    pub(super) fn delivery_mode(&self, w: WindowId) -> Option<WindowModeView> {
+        match (self.clients.get(&w), self.observers.get(&w).map(|o| o.role)) {
+            (Some(c), _) => Some(c.prefs.window_mode),
+            (None, Some(Role::EmptyWindow)) => Some(WindowModeView::Switcher),
+            (None, Some(Role::Tray)) => Some(WindowModeView::Window),
+            (None, None) => None,
+        }
+    }
+
     /// Window `w` starts or stops receiving the Overview; starting sends a
-    /// fresh view at once.
+    /// fresh view, stopping ends its preview.
     pub(super) fn subscribe_overview(&mut self, w: WindowId, on: bool) {
+        if !on {
+            self.set_preview(w, None);
+        }
         let Some(c) = self.clients.get_mut(&w) else {
             return;
         };
         c.subscribed = on;
         if on {
-            self.send_fresh_overview(w);
+            self.want_fresh_overview(w);
+        }
+    }
+
+    /// Connection `w` previews `term` (or nothing): a subscribed window or an
+    /// empty window. Its session streams the terminal (a full update, then
+    /// damage) and the terminal counts as visible. An unknown or exited
+    /// terminal clears the preview.
+    pub(super) fn set_preview(&mut self, w: WindowId, term: Option<TerminalId>) {
+        let term = term.filter(|t| self.terms.contains_key(t));
+        let now = self.since_start();
+        if let Some(c) = self.clients.get(&w) {
+            if !c.subscribed && term.is_some() {
+                return;
+            }
+            let (shown, only) = shown_set(&c.visible, term);
+            let elsewhere = shown_elsewhere(&self.clients, &self.observers, w);
+            publish_visibility(&mut self.status, elsewhere, (&c.shown, &shown), now);
+            if let Some(c) = self.clients.get_mut(&w) {
+                c.preview = term;
+            }
+            self.stream_shown(w, shown, only);
+        } else if let Some(o) = self
+            .observers
+            .get(&w)
+            .filter(|o| o.role == Role::EmptyWindow && o.preview != term)
+        {
+            let (old, new) = (o.preview.as_slice(), term.as_slice());
+            let elsewhere = shown_elsewhere(&self.clients, &self.observers, w);
+            publish_visibility(&mut self.status, elsewhere, (old, new), now);
+            stream(&self.damage, &self.terms, &o.link, (old, new), term);
+            if let Some(o) = self.observers.get_mut(&w) {
+                o.preview = term;
+            }
+        } else {
+            return;
+        }
+        // Whether someone looks at it may have changed.
+        self.overview_dirty = true;
+    }
+
+    /// Terminal `t` ended: no connection previews it any more.
+    pub(super) fn forget_previews(&mut self, t: TerminalId) {
+        let previewing: Vec<WindowId> = self
+            .clients
+            .iter()
+            .filter(|(_, c)| c.preview == Some(t))
+            .map(|(w, _)| *w)
+            .chain(
+                self.observers
+                    .iter()
+                    .filter(|(_, o)| o.preview == Some(t))
+                    .map(|(w, _)| *w),
+            )
+            .collect();
+        for w in previewing {
+            self.set_preview(w, None);
         }
     }
 
@@ -134,6 +357,19 @@ impl Router {
             return;
         }
         self.overview_dirty = true;
+    }
+
+    /// The window (with a workspace or empty) that gained focus most
+    /// recently; one that never reported focus counts as the oldest. `None`
+    /// with no window open (the tray is not one).
+    pub(super) fn last_focused_window(&self) -> Option<WindowId> {
+        let windows = self.clients.iter().map(|(w, c)| (c.focused_at, *w));
+        let empty = self
+            .observers
+            .iter()
+            .filter(|(_, o)| o.role == Role::EmptyWindow)
+            .map(|(w, o)| (o.focused_at, *w));
+        windows.chain(empty).max().map(|(_, w)| w)
     }
 
     /// Whether someone is looking at terminal `t`: a focused window shows
@@ -153,6 +389,20 @@ impl Router {
         !self.observers.is_empty() || self.clients.values().any(|c| c.subscribed)
     }
 
+    /// Whether connection `w` receives the Overview.
+    fn is_subscriber(&self, w: WindowId) -> bool {
+        self.observers.contains_key(&w) || self.clients.get(&w).is_some_and(|c| c.subscribed)
+    }
+
+    /// Subscriber `w` gets the Overview at the next publish, even if it did
+    /// not change.
+    fn want_fresh_overview(&mut self, w: WindowId) {
+        if !self.fresh_overview.contains(&w) {
+            self.fresh_overview.push(w);
+        }
+        self.overview_dirty = true;
+    }
+
     /// The Overview as it stands.
     fn overview_now(&self) -> OverviewView {
         let terms = &self.terms;
@@ -169,64 +419,65 @@ impl Router {
         )
     }
 
-    /// Sends connection `w` the Overview as it stands.
-    fn send_fresh_overview(&mut self, w: WindowId) {
-        let view = self.overview_now();
-        self.send_overview(&[w], &view);
-    }
-
     /// Once per router iteration: when something the Overview shows may have
     /// changed and anyone receives it, builds one view and sends it to every
-    /// subscriber, unless it equals the last one sent.
+    /// subscriber, unless it equals the last one sent; then only subscribers
+    /// that asked for a fresh view get it.
     pub(super) fn publish_overview(&mut self) {
         if !std::mem::take(&mut self.overview_dirty) {
             return;
         }
+        let fresh = std::mem::take(&mut self.fresh_overview);
         if !self.has_subscribers() {
             self.last_overview = None;
             return;
         }
         let view = self.overview_now();
-        if self.last_overview.as_ref() == Some(&view) {
-            return;
-        }
-        let to: Vec<WindowId> = self
-            .clients
-            .iter()
-            .filter(|(_, c)| c.subscribed)
-            .map(|(w, _)| *w)
-            .chain(self.observers.keys().copied())
-            .collect();
-        self.send_overview(&to, &view);
-        self.last_overview = Some(view);
-    }
-
-    /// Queues `view` for each of `to` (windows or observers); one whose
-    /// session has ended is dropped.
-    fn send_overview(&mut self, to: &[WindowId], view: &OverviewView) {
-        for &w in to {
-            let out = match (self.clients.get(&w), self.observers.get(&w)) {
-                (Some(c), _) => &c.link.out,
-                (None, Some(o)) => &o.link.out,
-                (None, None) => continue,
-            };
-            if !out.overview(view.clone()) {
+        let to: Vec<WindowId> = if self.last_overview.as_ref() == Some(&view) {
+            fresh
+                .into_iter()
+                .filter(|w| self.is_subscriber(*w))
+                .collect()
+        } else {
+            self.clients
+                .iter()
+                .filter(|(_, c)| c.subscribed)
+                .map(|(w, _)| *w)
+                .chain(self.observers.keys().copied())
+                .collect()
+        };
+        for w in to {
+            if self
+                .outbox(w)
+                .is_some_and(|out| !out.overview(view.clone()))
+            {
                 // Observers too: `detach` removes them.
                 self.drop_overflowed(w);
             }
         }
+        self.last_overview = Some(view);
     }
 
     /// Sends `msg` to every observer; one whose queue refuses it is dropped.
     pub(super) fn tell_observers(&mut self, msg: &ServerMsg) {
+        self.tell_observers_where(msg, |_| true);
+    }
+
+    /// Sends `msg` to every tray helper; one whose queue refuses it is
+    /// dropped.
+    pub(super) fn tell_trays(&mut self, msg: &ServerMsg) {
+        self.tell_observers_where(msg, |o| o.role == Role::Tray);
+    }
+
+    fn tell_observers_where(&mut self, msg: &ServerMsg, pick: impl Fn(&Observer) -> bool) {
         let full: Vec<WindowId> = self
             .observers
             .iter()
-            .filter(|(_, o)| !o.link.out.msg(msg.clone()))
+            .filter(|(_, o)| pick(o) && !o.link.out.msg(msg.clone()))
             .map(|(w, _)| *w)
             .collect();
         for w in full {
-            self.remove_observer(w);
+            self.drop_overflowed(w);
         }
     }
 }

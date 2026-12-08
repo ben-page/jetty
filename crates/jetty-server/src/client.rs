@@ -140,6 +140,9 @@ impl Write for SharedStream {
 pub(crate) struct Shown {
     pub(crate) id: TerminalId,
     pub(crate) state: Arc<Mutex<TermState>>,
+    /// Only previewed: another session (its window's) may take its damage,
+    /// so every update carries every row and leaves the damage alone.
+    pub(crate) preview: bool,
 }
 
 /// What the router sends a session thread.

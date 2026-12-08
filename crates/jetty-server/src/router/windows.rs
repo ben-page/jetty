@@ -32,11 +32,12 @@ pub(super) struct PendingDrop {
 }
 
 impl Router {
-    /// Moves `tab` out of window `w`'s workspace into a new detached
-    /// workspace and tells `w` to open a window for it. Nothing happens when
-    /// `tab` is not in `w`'s workspace or is its only tab.
+    /// Moves `tab` out of whichever workspace holds it (the requester's own,
+    /// or any from the Overview) into a new detached workspace and tells
+    /// requester `w` to open a window for it. Nothing happens when `tab` is
+    /// unknown or its workspace's only tab.
     pub(super) fn move_tab_to_new_window(&mut self, w: WindowId, tab: TabId) {
-        let Some(ws) = self.clients.get(&w).map(|c| c.workspace) else {
+        let Some(ws) = self.model.workspace_of_tab(tab) else {
             return;
         };
         let Some((new, fx)) = self.model.move_tab_to_new_workspace(ws, tab, now_unix()) else {

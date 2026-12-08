@@ -8,22 +8,23 @@
 //! foreground process. A change refreshes the workspace showing the
 //! terminal only when a status it shows actually changed.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use jetty_core::{
     Status, StatusEngine, StatusInput, StatusThresholds, Tab, TerminalId, TerminalNotification,
-    WindowId, WorkspaceId, loudest,
+    WorkspaceId, loudest,
 };
 use jetty_protocol::ServerMsg;
 
-use super::{Client, Router};
+use super::Router;
 use crate::output_activity::OutputActivity;
 use crate::view::{notification_view, status_parts};
 
-/// At most this many notifications per terminal per [`NOTIFY_WINDOW`] reach
-/// its window; the rest are dropped (D17), so a program printing them in a
-/// loop cannot overflow its window's queue and get the window dropped.
+/// At most this many notifications per terminal per [`NOTIFY_WINDOW`] leave
+/// the server (to its window and the tray helper); the rest are dropped
+/// (D17), so a program printing them in a loop cannot overflow a queue and
+/// get its window or the helper dropped.
 const NOTIFY_LIMIT: usize = 10;
 /// The span [`NOTIFY_LIMIT`] applies to.
 const NOTIFY_WINDOW: Duration = Duration::from_secs(10);
@@ -218,25 +219,17 @@ impl StatusBoard {
     }
 }
 
-/// Tells the engines that window `w` now shows `new` instead of `old`. A
-/// terminal leaving `w` stays visible while another window shows it (a tab
-/// moved between windows may be shown by its new window first).
+/// Tells the engines that a connection now shows `new` instead of `old`. A
+/// terminal it stops showing stays visible while `elsewhere` says another
+/// connection shows it: a window (a tab moved between windows may be shown
+/// by its new window first) or a preview (R9).
 pub(super) fn publish_visibility(
     status: &mut StatusBoard,
-    clients: &BTreeMap<WindowId, Client>,
-    w: WindowId,
+    elsewhere: impl Fn(TerminalId) -> bool,
     (old, new): (&[TerminalId], &[TerminalId]),
     now: Duration,
 ) {
-    let shown_elsewhere = |t: &TerminalId| {
-        clients
-            .iter()
-            .any(|(o, c)| *o != w && c.visible.contains(t))
-    };
-    for t in old
-        .iter()
-        .filter(|t| !new.contains(t) && !shown_elsewhere(t))
-    {
+    for t in old.iter().filter(|t| !new.contains(t) && !elsewhere(**t)) {
         status.apply(*t, StatusInput::Visible(false), now);
     }
     for t in new.iter().filter(|t| !old.contains(t)) {
@@ -315,10 +308,14 @@ impl Router {
         self.status.next_deadline().map(|d| self.epoch + d)
     }
 
-    /// A notification from terminal `t`'s program: it feeds `t`'s status and
-    /// goes, as one `TerminalNotification`, to the window whose workspace
-    /// holds `t`, within the flood guard. A terminal no window holds drops
-    /// it. True when `t`'s status or message changed.
+    /// A notification from terminal `t`'s program: it feeds `t`'s status
+    /// and, within the flood guard (consulted once per event), goes as one
+    /// `TerminalNotification` to the window whose workspace holds `t` (which
+    /// ignores it) and to every tray helper (the only source of desktop
+    /// notifications), whether or not a window holds `t`. With neither it is
+    /// dropped. Sent before the loop publishes the Overview, so the helper
+    /// sees it before the status it may cause. True when `t`'s status or
+    /// message changed.
     pub(super) fn program_notification(
         &mut self,
         t: TerminalId,
@@ -328,10 +325,12 @@ impl Router {
         let changed = self
             .status
             .apply(t, StatusInput::Notification(n.status_text()), now);
-        if let Some(w) = self.holder_of(t)
-            && self.status.allow_notification(t, now)
-        {
-            self.send(w, ServerMsg::TerminalNotification(notification_view(t, n)));
+        if self.status.allow_notification(t, now) {
+            let msg = ServerMsg::TerminalNotification(notification_view(t, n));
+            if let Some(w) = self.holder_of(t) {
+                self.send(w, msg.clone());
+            }
+            self.tell_trays(&msg);
         }
         changed
     }
@@ -402,6 +401,24 @@ mod tests {
         assert_eq!(board.status(a), Status::Working);
         assert_eq!(board.status(b), Status::Done);
         assert_eq!(board.tab_status(&tab), Status::Done);
+    }
+
+    #[test]
+    fn a_terminal_shown_elsewhere_stays_visible() {
+        let t = TerminalId::from(1);
+        let mut board = StatusBoard::new(StatusThresholds::default());
+        board.register(t, Duration::ZERO);
+        let now = Duration::ZERO;
+        publish_visibility(&mut board, |_| false, (&[], &[t]), now);
+        // It leaves this connection, but a preview (or another window) shows it.
+        publish_visibility(&mut board, |_| true, (&[t], &[]), now);
+        board.apply(t, StatusInput::Output, now);
+        assert_eq!(board.status(t), Status::Idle, "still visible");
+        // Shown nowhere else: hidden, so output is new.
+        publish_visibility(&mut board, |_| true, (&[], &[t]), now);
+        publish_visibility(&mut board, |_| false, (&[t], &[]), now);
+        board.apply(t, StatusInput::Output, now);
+        assert_eq!(board.status(t), Status::NewOutput);
     }
 
     #[test]

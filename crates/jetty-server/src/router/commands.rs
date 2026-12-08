@@ -8,7 +8,19 @@ use jetty_pty::TerminalIo;
 use jetty_term::TermEvent;
 
 use super::launch::launch_of;
+use super::overview_actions::is_row_action;
 use super::{Router, now_unix};
+
+/// Which terminals a command from a connection may reach.
+#[derive(Clone, Copy)]
+enum Reach {
+    /// Those of its window's workspace: resizing, scrolling, clicking and
+    /// selecting.
+    Workspace,
+    /// Those it shows: its workspace's and its preview. Typing, pasting and
+    /// marking seen.
+    Shown,
+}
 
 impl Router {
     /// The terminal `t` if client `w`'s workspace contains it.
@@ -20,12 +32,21 @@ impl Router {
         self.terms.get(&t).map(AsRef::as_ref)
     }
 
-    /// Runs `f` on terminal `t` if client `w`'s workspace contains it, with
-    /// a panic in `f` contained: the terminal is killed (its reader then
-    /// reports it exited as usual) and every client gets a notice, so one
-    /// terminal's bug does not end the router thread and every session.
-    /// `None` when `t` is not `w`'s or `f` panicked. Takes `&mut self`
-    /// because the notice goes through `broadcast`.
+    /// The terminal `t` if connection `w` shows it: its window's workspace
+    /// holds it, or its Overview previews it (a window or an empty window).
+    fn shown_to(&self, w: WindowId, t: TerminalId) -> Option<&dyn TerminalIo> {
+        let shows = match (self.clients.get(&w), self.observers.get(&w)) {
+            (Some(c), _) => c.terms.contains(&t) || c.preview == Some(t),
+            (None, Some(o)) => o.preview == Some(t),
+            (None, None) => false,
+        };
+        if !shows {
+            return None;
+        }
+        self.terms.get(&t).map(AsRef::as_ref)
+    }
+
+    /// [`guarded_in`](Self::guarded_in) for client `w`'s workspace.
     fn guarded<R>(
         &mut self,
         window: WindowId,
@@ -33,7 +54,27 @@ impl Router {
         what: &'static str,
         call: impl FnOnce(&dyn TerminalIo) -> R,
     ) -> Option<R> {
-        let handle = self.owned(window, term)?;
+        self.guarded_in(Reach::Workspace, window, term, what, call)
+    }
+
+    /// Runs `f` on terminal `t` if connection `w` can `reach` it, with
+    /// a panic in `f` contained: the terminal is killed (its reader then
+    /// reports it exited as usual) and every client gets a notice, so one
+    /// terminal's bug does not end the router thread and every session.
+    /// `None` when `w` cannot reach `t` or `f` panicked. Takes `&mut self`
+    /// because the notice goes through `broadcast`.
+    fn guarded_in<R>(
+        &mut self,
+        reach: Reach,
+        window: WindowId,
+        term: TerminalId,
+        what: &'static str,
+        call: impl FnOnce(&dyn TerminalIo) -> R,
+    ) -> Option<R> {
+        let handle = match reach {
+            Reach::Workspace => self.owned(window, term),
+            Reach::Shown => self.shown_to(window, term),
+        }?;
         // The emulator lock is a `parking_lot` mutex: it unlocks on unwind
         // and does not poison, so the state stays usable for the kill.
         if let Ok(r) = panic::catch_unwind(AssertUnwindSafe(|| call(handle))) {
@@ -57,12 +98,17 @@ impl Router {
     )]
     pub(super) fn command(&mut self, w: WindowId, msg: ClientMsg) {
         if self.observers.contains_key(&w) {
-            self.observer_command(w, &msg);
+            self.observer_command(w, msg);
             return;
         }
         let Some(ws) = self.clients.get(&w).map(|c| c.workspace) else {
             return;
         };
+        // Overview rows name their tab or terminal by id, in any workspace.
+        if is_row_action(&msg) {
+            self.row_action(w, msg);
+            return;
+        }
         let now = now_unix();
         let fx = match msg {
             ClientMsg::NewTab { cwd_from } => {
@@ -96,33 +142,11 @@ impl Router {
                 self.model.toggle_scratch(ws, live)
             }
             ClientMsg::PromoteScratch => self.model.promote_scratch(ws),
-            ClientMsg::CloseTerminal { term } => {
-                let t = term.into();
-                if self.owned(w, t).is_some() {
-                    self.observe_cwds(&[t]);
-                    self.record_scratch_cwd_if_emptied(ws, |tab| tab.layout.terminals() == [t]);
-                    self.model.close_terminal(t, now)
-                } else {
-                    Vec::new()
-                }
-            }
-            ClientMsg::CloseTab { tab } => {
-                let tab = tab.into();
-                let ts = self
-                    .model
-                    .workspace(ws)
-                    .and_then(|wk| wk.tabs.iter().find(|t| t.id == tab))
-                    .map_or_default(|t| t.layout.terminals());
-                self.observe_cwds(&ts);
-                self.record_scratch_cwd_if_emptied(ws, |t| t.id == tab);
-                self.model.close_tab(ws, tab, now)
-            }
             ClientMsg::Focus { term } => self.model.focus(ws, term.into()),
             ClientMsg::SelectTab { index } => self.model.select_tab(ws, index_of(index)),
             ClientMsg::MoveTab { from, to } => {
                 self.model.move_tab(ws, index_of(from), index_of(to))
             }
-            ClientMsg::RenameTab { tab, title } => self.model.rename_tab(ws, tab.into(), title),
             // Only within the client's own workspace (`ws`): the model looks
             // the tab up there.
             ClientMsg::SetRatio { tab, a, b, ratio } => {
@@ -142,10 +166,6 @@ impl Router {
             }
             ClientMsg::Detach => {
                 self.detach(w);
-                return;
-            }
-            ClientMsg::MoveTabToNewWindow { tab } => {
-                self.move_tab_to_new_window(w, tab.into());
                 return;
             }
             ClientMsg::DropTabOutside { tab } => {
@@ -168,20 +188,34 @@ impl Router {
                 self.rename_workspace(workspace.into(), name);
                 return;
             }
-            ClientMsg::MoveTabToWorkspace { tab, to } => {
-                self.move_tab(w, tab.into(), &to);
-                return;
-            }
-            ClientMsg::MoveTerminalToWorkspace { term, to } => {
-                self.move_terminal(w, term.into(), &to);
-                return;
-            }
             ClientMsg::SubscribeOverview { on } => {
                 self.subscribe_overview(w, on);
                 return;
             }
             ClientMsg::WindowFocused { focused } => {
                 self.window_focused(w, focused);
+                return;
+            }
+            ClientMsg::Preview { term } => {
+                self.set_preview(w, term.map(Into::into));
+                return;
+            }
+            ClientMsg::Reveal {
+                term,
+                activation_token,
+            } => {
+                self.reveal(w, term.into(), activation_token);
+                return;
+            }
+            ClientMsg::SetAttention { term, attention } => {
+                self.set_attention(term.into(), attention);
+                return;
+            }
+            ClientMsg::ShowOverview {
+                activation_token,
+                request,
+            } => {
+                self.show_overview(w, activation_token, request);
                 return;
             }
             other => {
@@ -193,8 +227,11 @@ impl Router {
     }
 
     /// Commands aimed at one terminal's PTY, emulator state or activity log,
-    /// and the answer to a consent request.
-    fn terminal_command(&mut self, w: WindowId, msg: ClientMsg) {
+    /// and the answer to a consent request. Typing, pasting and marking seen
+    /// reach the terminals connection `w` shows (its workspace's and its
+    /// preview); everything else only its workspace's, so a preview never
+    /// resizes, scrolls or clicks the real terminal.
+    pub(super) fn terminal_command(&mut self, w: WindowId, msg: ClientMsg) {
         match msg {
             ClientMsg::ActivityOutput { term, entry } => {
                 self.activity_output(w, term.into(), entry);
@@ -202,25 +239,26 @@ impl Router {
             ClientMsg::Consent { adapter, choice } => self.consent(&adapter, choice),
             ClientMsg::Input { term, bytes } => {
                 let t = term.into();
-                let Some(h) = self.owned(w, t) else {
-                    return;
-                };
-                h.write(bytes);
-                self.status_input(t, StatusInput::UserInput);
+                if self
+                    .guarded_in(Reach::Shown, w, t, "input", |h| h.write(bytes))
+                    .is_some()
+                {
+                    self.status_input(t, StatusInput::UserInput);
+                }
             }
             // The client applies bracketed-paste framing; the bytes go as given.
             ClientMsg::Paste { term, text } => {
                 let t = term.into();
-                let Some(h) = self.owned(w, t) else {
-                    return;
-                };
-                h.write(text.into_bytes());
-                self.status_input(t, StatusInput::UserInput);
+                if self
+                    .guarded_in(Reach::Shown, w, t, "paste", |h| h.write(text.into_bytes()))
+                    .is_some()
+                {
+                    self.status_input(t, StatusInput::UserInput);
+                }
             }
-            // Only for a terminal the client's workspace holds.
             ClientMsg::MarkSeen { term } => {
                 let t = term.into();
-                if self.owned(w, t).is_some() {
+                if self.shown_to(w, t).is_some() {
                     self.status_input(t, StatusInput::Seen);
                 }
             }

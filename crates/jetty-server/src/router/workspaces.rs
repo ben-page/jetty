@@ -368,12 +368,12 @@ impl Router {
         self.apply(fx);
     }
 
-    /// Moves `tab` of window `w`'s workspace to `to`, then delivers it (D6).
-    /// A tab of another workspace, the only tab, or a destination that is
-    /// `w`'s workspace changes nothing.
+    /// Moves `tab`, in whichever workspace holds it (a window's own, or any
+    /// from the Overview, R4), to `to`, then delivers it to requester `w`
+    /// (D6). An unknown tab, its workspace's only tab, or a destination that
+    /// is its own workspace changes nothing.
     pub(super) fn move_tab(&mut self, w: WindowId, tab: TabId, to: &WorkspaceTarget) {
-        let (Some(ws), Some(dest)) = (self.clients.get(&w).map(|c| c.workspace), dest_of(to))
-        else {
+        let (Some(ws), Some(dest)) = (self.model.workspace_of_tab(tab), dest_of(to)) else {
             return;
         };
         let terms = self
@@ -393,16 +393,16 @@ impl Router {
         self.deliver(w, to, follows(dest));
     }
 
-    /// Moves terminal `t`, which window `w`'s workspace contains, to `to`
-    /// (alone in its tab, the tab goes; from a split, it becomes a new tab),
-    /// then delivers it (D6). Another window's terminal, the scratch
-    /// terminal, the workspace's only terminal, or a destination that is
-    /// `w`'s workspace changes nothing.
+    /// Moves live terminal `t`, in whichever workspace holds it (R4), to
+    /// `to` (alone in its tab, the tab goes; from a split, it becomes a new
+    /// tab), then delivers it to requester `w` (D6). The scratch terminal,
+    /// its workspace's only terminal, or a destination that is its own
+    /// workspace changes nothing.
     pub(super) fn move_terminal(&mut self, w: WindowId, t: TerminalId, to: &WorkspaceTarget) {
         let Some(dest) = dest_of(to) else {
             return;
         };
-        if self.owned(w, t).is_none() {
+        if !self.terms.contains_key(&t) {
             return;
         }
         let Some((to, fx)) = self.model.move_terminal_to_workspace(t, dest, now_unix()) else {
@@ -414,12 +414,14 @@ impl Router {
         self.deliver(w, to, follows(dest));
     }
 
-    /// Where something window `w` moved or placed into workspace `dest` is
-    /// seen (plan decision D6). Shown in `w`: nothing more. Shown in another
-    /// window: `w` gets a notice. Detached: in window mode `w` is told to
-    /// open a window for it; in switcher mode `w` switches to it when
-    /// `follow` (auto placement, "Move to *repo* workspace"), else it stays
-    /// detached in the switcher list.
+    /// Where something connection `w` moved, placed or revealed into
+    /// workspace `dest` is seen (plan decision D6). Shown in `w`: nothing
+    /// more. Shown in another window: `w` gets a notice. Detached: in window
+    /// mode `w` is told to open a window for it; in switcher mode `w`
+    /// switches to it when `follow` (auto placement, "Move to *repo*
+    /// workspace", a reveal), else it stays detached in the switcher list.
+    /// An empty window counts as in switcher mode (it shows the workspace in
+    /// place), the tray as in window mode ([`delivery_mode`](Self::delivery_mode)).
     pub(super) fn deliver(&mut self, w: WindowId, dest: WorkspaceId, follow: bool) {
         let Some(wk) = self.model.workspace(dest) else {
             return;
@@ -431,16 +433,19 @@ impl Router {
                 self.send(w, ServerMsg::Notice { text });
             }
             None => {
-                let mode = self.clients.get(&w).map(|c| c.prefs.window_mode);
-                match mode {
+                let to = AttachTo::Workspace(dest.into());
+                match self.delivery_mode(w) {
                     Some(WindowModeView::Window) => self.send(
                         w,
                         ServerMsg::OpenWindow {
                             workspace: dest.into(),
                         },
                     ),
+                    Some(WindowModeView::Switcher) if follow && self.clients.contains_key(&w) => {
+                        self.switch_workspace(w, &to, None);
+                    }
                     Some(WindowModeView::Switcher) if follow => {
-                        self.switch_workspace(w, &AttachTo::Workspace(dest.into()), None);
+                        self.attach_empty_window(w, &to, None);
                     }
                     _ => {}
                 }
