@@ -2,6 +2,7 @@
 
 mod keyboard;
 mod modes;
+mod osc;
 mod replies;
 mod support;
 mod titles;
