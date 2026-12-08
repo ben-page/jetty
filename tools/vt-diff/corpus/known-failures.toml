@@ -18,7 +18,7 @@ reason = "clamps the count to the width, not the cells left, so DCH 5 at column 
 [[failure]]
 engine = "alacritty"
 case = "decom_reset_homes_cursor"
-reason = "homes the cursor on DECOM set only: after reset it stays at (3, 3) and X lands there"
+reason = "homes the cursor on DECOM set only: after reset the cursor stays at (3, 2); X lands there"
 
 [[failure]]
 engine = "alacritty"

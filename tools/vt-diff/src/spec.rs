@@ -46,6 +46,21 @@ pub struct SpecCase {
     pub principle: u8,
 }
 
+impl SpecCase {
+    /// The grid size (columns, rows) after all steps: the last resize, else the initial size.
+    #[must_use]
+    pub fn final_size(&self) -> (usize, usize) {
+        final_size(self.cols, self.rows, &self.steps)
+    }
+}
+
+fn final_size(cols: usize, rows: usize, steps: &[SpecStep]) -> (usize, usize) {
+    steps.iter().fold((cols, rows), |size, s| match s {
+        SpecStep::Resize(c, r) => (*c, *r),
+        SpecStep::Bytes(_) => size,
+    })
+}
+
 /// One step of a case.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SpecStep {
@@ -144,7 +159,7 @@ pub fn unescape(s: &str) -> Result<Vec<u8>, String> {
             Some('\\') => out.push(b'\\'),
             Some('x') => {
                 let hex: String = chars.by_ref().take(2).collect();
-                let byte = (hex.len() == 2)
+                let byte = (hex.len() == 2 && hex.chars().all(|h| h.is_ascii_hexdigit()))
                     .then(|| u8::from_str_radix(&hex, 16).ok())
                     .flatten()
                     .ok_or_else(|| format!("bad \\x escape {hex:?}: expected two hex digits"))?;
@@ -163,7 +178,8 @@ pub fn unescape(s: &str) -> Result<Vec<u8>, String> {
 ///
 /// Returns [`Error::Spec`] for malformed TOML, unknown fields, bad escapes, or a case that
 /// breaks a rule (no expectation, wrong `screen` length, empty `covers` or `sources`,
-/// `principle` outside 1..=5, unknown attribute, position outside the size).
+/// `principle` outside 1..=5, unknown attribute, zero-sized resize, position or screen length outside the size after
+/// the last resize).
 pub fn parse_file(name: &str, toml: &str) -> Result<Vec<SpecCase>, Error> {
     let raw: RawFile = ::toml::from_str(toml).map_err(|e| spec_err(name, e.to_string()))?;
     raw.case.into_iter().map(|c| convert(name, c)).collect()
@@ -191,28 +207,40 @@ fn convert(file: &str, c: RawCase) -> Result<SpecCase, Error> {
     if !(1..=5).contains(&c.principle) {
         return Err(fail("principle must be in 1..=5"));
     }
+    let mut steps = Vec::with_capacity(c.steps.len());
+    for step in c.steps {
+        steps.push(match (step.bytes, step.resize) {
+            (Some(b), None) => SpecStep::Bytes(unescape(&b).map_err(|m| fail(&m))?),
+            (None, Some([w, h])) if w == 0 || h == 0 => {
+                return Err(fail("resize must be positive"));
+            }
+            (None, Some([w, h])) => SpecStep::Resize(w, h),
+            _ => return Err(fail("a step has exactly one of bytes, resize")),
+        });
+    }
+    let (final_cols, final_rows) = final_size(cols, rows, &steps);
     let e = c.expect;
     if e.screen.is_none() && e.cursor.is_none() && e.cells.is_empty() {
         return Err(fail("expect needs at least one of screen, cursor, cells"));
     }
     if let Some(screen) = &e.screen
-        && screen.len() != rows
+        && screen.len() != final_rows
     {
         return Err(fail(&format!(
-            "screen has {} lines, expected {rows}",
+            "screen has {} lines, expected {final_rows} (the size after the last resize)",
             screen.len()
         )));
     }
     if let Some([r, col]) = e.cursor
-        && (r >= rows || col >= cols)
+        && (r >= final_rows || col >= final_cols)
     {
-        return Err(fail("cursor is outside the size"));
+        return Err(fail("cursor is outside the final size"));
     }
     let mut cells = Vec::with_capacity(e.cells.len());
     for cell in e.cells {
-        if cell.row >= rows || cell.col >= cols {
+        if cell.row >= final_rows || cell.col >= final_cols {
             return Err(fail(&format!(
-                "cell ({}, {}) is outside the size",
+                "cell ({}, {}) is outside the final size",
                 cell.row, cell.col
             )));
         }
@@ -228,14 +256,6 @@ fn convert(file: &str, c: RawCase) -> Result<SpecCase, Error> {
             col: cell.col,
             text: cell.text,
             attrs: cell.attrs,
-        });
-    }
-    let mut steps = Vec::with_capacity(c.steps.len());
-    for step in c.steps {
-        steps.push(match (step.bytes, step.resize) {
-            (Some(b), None) => SpecStep::Bytes(unescape(&b).map_err(|m| fail(&m))?),
-            (None, Some([w, h])) => SpecStep::Resize(w, h),
-            _ => return Err(fail("a step has exactly one of bytes, resize")),
         });
     }
     Ok(SpecCase {
@@ -304,7 +324,7 @@ mod tests {
 name = "ed1_cursor_row1_clears_row0"
 covers = ["`CSI 1 J`"]
 size = [5, 3]
-steps = [ { bytes = 'aaaaa\r\nbbbbb\r\nccccc\e[2;3H\e[1J' }, { resize = [4, 2] } ]
+steps = [ { bytes = 'aaaaa\r\nbbbbb\r\nccccc\e[2;3H\e[1J' }, { resize = [4, 3] } ]
 principle = 2
 sources = ["VT510 RM, ED: quote"]
 [case.expect]
@@ -332,6 +352,8 @@ cells = [ { row = 0, col = 0, text = "X", attrs = ["double-underline"] } ]
     fn unknown_escape_is_an_error() {
         assert!(unescape(r"\q").is_err());
         assert!(unescape(r"\x4").is_err());
+        assert!(unescape(r"\x+1").is_err());
+        assert!(unescape(r"\x-1").is_err());
     }
 
     #[test]
@@ -345,7 +367,7 @@ cells = [ { row = 0, col = 0, text = "X", attrs = ["double-underline"] } ]
             c.steps[0],
             SpecStep::Bytes(b"aaaaa\r\nbbbbb\r\nccccc\x1b[2;3H\x1b[1J".to_vec())
         );
-        assert_eq!(c.steps[1], SpecStep::Resize(4, 2));
+        assert_eq!(c.steps[1], SpecStep::Resize(4, 3));
         assert_eq!(
             c.expect.screen.as_deref(),
             Some(&[String::new(), "   bb".into(), "ccccc".into()][..])
@@ -422,6 +444,43 @@ sources = ["s"]
             let doc = DOC.replace(from, to);
             assert!(
                 matches!(parse_file("t.toml", &doc), Err(Error::Spec { .. })),
+                "{to}"
+            );
+        }
+    }
+
+    #[test]
+    fn expectations_are_validated_against_the_final_size() {
+        // 5x3 resized to 4x2: a 2-line screen and a cursor inside 2x4 are valid.
+        let doc = DOC.replace("resize = [4, 3]", "resize = [4, 2]").replace(
+            r#"screen = ["", "   bb", "ccccc"]"#,
+            r#"screen = ["", "   bb"]"#,
+        );
+        let cases = parse_file("t.toml", &doc).unwrap();
+        assert_eq!(cases[0].final_size(), (4, 2));
+        // Row 2 and column 4 exist initially but not after the resize.
+        for (from, to) in [
+            ("cursor = [1, 2]", "cursor = [2, 0]"),
+            ("cursor = [1, 2]", "cursor = [0, 4]"),
+            ("row = 0, col = 0", "row = 2, col = 0"),
+        ] {
+            let bad = doc.replace(from, to);
+            assert!(
+                matches!(parse_file("t.toml", &bad), Err(Error::Spec { .. })),
+                "{to}"
+            );
+        }
+        // The initial three lines no longer match the final two rows.
+        let three = doc.replace(r#"screen = ["", "   bb"]"#, r#"screen = ["", "   bb", ""]"#);
+        assert!(err_message(parse_file("t.toml", &three)).contains("screen"));
+    }
+
+    #[test]
+    fn zero_sized_resize_is_an_error() {
+        for to in ["resize = [0, 2]", "resize = [4, 0]"] {
+            let doc = DOC.replace("resize = [4, 3]", to);
+            assert!(
+                err_message(parse_file("t.toml", &doc)).contains("resize"),
                 "{to}"
             );
         }

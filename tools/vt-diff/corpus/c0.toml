@@ -34,3 +34,20 @@ sources = [
 [case.expect]
 screen = ["abcde", "f", ""]
 cursor = [1, 1]
+
+[[case]]
+name = "autowrap_pending_state"
+covers = ["Pending wrap", "`DECSET 7`"]
+size = [5, 3]
+steps = [ { bytes = '\e[?7habcde' } ]
+principle = 2
+sources = [
+  "xterm manual, autoWrap resource (xterm.man, line 2648): \"Specifies whether or not auto-wraparound should be enabled. This is the same as the VT102 DECAWM. The default is “true”.\" (DEC's power-up default differs, VT510 RM DECAWM \"Default: No autowrap\"; xterm deliberately enables it by resource default, so autowrap is on here)",
+  "xterm manual, -aw option (xterm.man): \"Auto-wraparound allows the cursor to automatically wrap to the beginning of the next line when it is at the rightmost position of a line and text is output.\"",
+  "VT510 RM, DECAWM (https://vt100.net/docs/vt510-rm/DECAWM.html): \"If the DECAWM function is set, then graphic characters received when the cursor is at the right border of the page appear at the beginning of the next line.\"",
+  "xterm charproc.c, dotext() (line 7089): after WriteText, 'If screen->cur_col is less than next_col, we must have hit the right margin - so set the do_wrap flag.' (line 7310 'screen->do_wrap = (Boolean) (screen->cur_col < next_col);'); the next print does 'if (screen->do_wrap) { screen->do_wrap = False; if ((xw->flags & WRAPAROUND)) { WrapLine(xw); }' (line 7291): 'e' fills the last column and leaves the cursor there, 'f' wraps",
+  "xterm ctlseqs, DECSET (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"Ps = 7 ⇒ Auto-Wrap Mode (DECAWM), VT100.\"",
+]
+[case.expect]
+screen = ["abcde", "", ""]
+cursor = [0, 4]

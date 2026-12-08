@@ -92,7 +92,7 @@ pub fn check(case: &SpecCase, engine: EngineKind) -> Vec<String> {
 
 fn compare(case: &SpecCase, snap: &Snap) -> Vec<String> {
     let mut out = Vec::new();
-    let top = snap.lines.len().saturating_sub(rows_now(case));
+    let top = snap.lines.len().saturating_sub(case.final_size().1);
     let screen = &snap.lines[top..];
     let expect = &case.expect;
     if let Some(rows) = &expect.screen {
@@ -103,13 +103,13 @@ fn compare(case: &SpecCase, snap: &Snap) -> Vec<String> {
                 screen.len()
             ));
         }
-        for (i, want) in rows.iter().enumerate() {
-            let got = screen.get(i).map(|r| row_text(r));
-            if got.as_deref() != Some(want.as_str()) {
-                out.push(format!(
-                    "screen row {i}: expected {want:?} got {:?}",
-                    got.unwrap_or_default()
-                ));
+        // With different heights only the height is reported: the rows do not line up.
+        if rows.len() == screen.len() {
+            for (i, (want, got)) in rows.iter().zip(screen).enumerate() {
+                let got = row_text(got);
+                if got != *want {
+                    out.push(format!("screen row {i}: expected {want:?} got {got:?}"));
+                }
             }
         }
     }
@@ -146,14 +146,6 @@ fn compare(case: &SpecCase, snap: &Snap) -> Vec<String> {
         }
     }
     out
-}
-
-/// The screen height after the case's steps: the last resize, else the initial size.
-fn rows_now(case: &SpecCase) -> usize {
-    case.steps.iter().fold(case.rows, |rows, s| match s {
-        SpecStep::Resize(_, r) => *r,
-        SpecStep::Bytes(_) => rows,
-    })
 }
 
 /// Runs every case on every engine; only engines with mismatches appear in `failures`.
@@ -198,7 +190,7 @@ struct RawKnownFailures {
 /// # Errors
 ///
 /// Returns [`Error::Spec`] (file `known-failures.toml`) for malformed TOML, a missing or
-/// unknown field, or an engine that is not one of [`EngineKind::ALL`].
+/// unknown field, an empty reason, or an engine that is not one of [`EngineKind::ALL`].
 pub fn load_known_failures(toml: &str) -> Result<Vec<KnownFailure>, Error> {
     let err = |message: String| Error::Spec {
         file: KNOWN_FAILURES_FILE.to_owned(),
@@ -206,6 +198,12 @@ pub fn load_known_failures(toml: &str) -> Result<Vec<KnownFailure>, Error> {
     };
     let raw: RawKnownFailures = ::toml::from_str(toml).map_err(|e| err(e.to_string()))?;
     for f in &raw.failure {
+        if f.reason.trim().is_empty() {
+            return Err(err(format!(
+                "case {:?} on {}: empty reason",
+                f.case, f.engine
+            )));
+        }
         if !EngineKind::ALL.iter().any(|e| e.name() == f.engine) {
             return Err(err(format!(
                 "case {:?}: unknown engine {:?}",
@@ -321,6 +319,69 @@ mod tests {
     }
 
     #[test]
+    fn a_wrong_cursor_is_reported() {
+        let want = Expect {
+            cursor: Some((0, 0)),
+            ..Expect::default()
+        };
+        for e in EngineKind::ALL {
+            let m = check(&case(b"ab\r\ncd", want.clone()), e);
+            assert_eq!(m, ["cursor: expected (0, 0) got (1, 2)"], "{}", e.name());
+        }
+    }
+
+    #[test]
+    fn a_wrong_cell_text_is_reported() {
+        let want = Expect {
+            cells: vec![CellExpect {
+                row: 0,
+                col: 1,
+                text: Some("X".into()),
+                attrs: None,
+            }],
+            ..Expect::default()
+        };
+        for e in EngineKind::ALL {
+            let m = check(&case(b"ab", want.clone()), e);
+            assert_eq!(m.len(), 1, "{}: {m:?}", e.name());
+            assert!(m[0].starts_with("cell (0, 1) text"), "{}", m[0]);
+        }
+    }
+
+    #[test]
+    fn a_resize_changes_the_screen_that_is_compared() {
+        let mut c = case(
+            b"ab\r\ncd",
+            Expect {
+                screen: Some(vec!["ab".into(), "cd".into()]),
+                cursor: None,
+                cells: vec![],
+            },
+        );
+        c.steps.push(SpecStep::Resize(5, 2));
+        for e in EngineKind::ALL {
+            assert_eq!(check(&c, e), Vec::<String>::new(), "{}", e.name());
+        }
+    }
+
+    #[test]
+    fn a_height_mismatch_reports_only_the_height() {
+        let mut c = case(b"ab", plain(&["ab", ""]));
+        c.rows = 3;
+        for e in EngineKind::ALL {
+            assert_eq!(
+                check(&c, e),
+                [
+                    "screen rows: expected 2 got 3",
+                    "cursor: expected (1, 2) got (0, 2)"
+                ],
+                "{}",
+                e.name()
+            );
+        }
+    }
+
+    #[test]
     fn attrs_compare_as_an_exact_set() {
         let cell = |attrs: &[&str]| Expect {
             screen: None,
@@ -371,6 +432,7 @@ reason = "does something else"
             doc.replace("\"rio\"", "\"xterm\""),
             doc.replace("reason =", "why ="),
             doc.replace("case = \"c\"\n", ""),
+            doc.replace("does something else", " "),
         ] {
             match load_known_failures(&bad) {
                 Err(crate::Error::Spec { file, .. }) => assert_eq!(file, "known-failures.toml"),

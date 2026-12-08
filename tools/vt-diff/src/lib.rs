@@ -1,6 +1,8 @@
-//! `vt-diff`: feeds the same bytes to `rio-vt` and `alacritty_terminal` and reports where the two
-//! terminals differ. The built-in corpus is the regression check for Jetty's engine; every
-//! difference in it carries a judged verdict in `verdicts.toml`.
+//! `vt-diff`: the test bench for Jetty's VT engine. It is a differential harness (the same bytes
+//! into `rio-vt` and `alacritty_terminal`, reporting where the two differ; every difference in the
+//! built-in corpus carries a judged verdict in `verdicts.toml`) and a conformance runner (the spec
+//! corpus in `corpus/`, whose expectations come from primary sources, run on both engines, with a
+//! coverage ratchet over the v1 inventory rows).
 //!
 //! This library holds the logic and returns data; `main.rs` is the only place that prints.
 
@@ -462,6 +464,8 @@ mod tests {
             Command::Mem(Which::Alacritty)
         );
         assert_eq!(parse("bench").unwrap(), Command::Bench);
+        assert_eq!(parse("conformance").unwrap(), Command::Conformance);
+        assert_eq!(parse("uncovered").unwrap(), Command::Uncovered);
         assert_eq!(parse("dump a").unwrap(), Command::Dump("a".into()));
         assert_eq!(
             parse("diff x y").unwrap(),
@@ -482,6 +486,9 @@ mod tests {
             "mem alacrity",
             "dump",
             "bench now",
+            "conformance x",
+            "uncovered x",
+            "uncovered x y",
         ] {
             assert!(parse(line).is_err(), "{line:?} was accepted");
         }

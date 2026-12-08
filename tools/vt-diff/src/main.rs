@@ -109,6 +109,11 @@ fn conformance() -> Result<()> {
         } else {
             let engines: Vec<&str> = r.failures.iter().map(|(e, _)| e.name()).collect();
             println!("FAIL  {}  ({})", r.name, engines.join(", "));
+            for (engine, mismatches) in &r.failures {
+                for m in mismatches {
+                    println!("        {}: {m}", engine.name());
+                }
+            }
         }
     }
     let passing = |name: &str| {
