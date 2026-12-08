@@ -382,11 +382,19 @@ impl Router {
     }
 
     /// Whether someone is looking at terminal `t`: a focused window shows
-    /// it in its active tab (or as its shown scratch), or a focused window
-    /// with its Overview open, or a focused empty window, previews it.
+    /// it in its active tab (or as its shown scratch) with its Overview
+    /// closed, or a focused window with its Overview open, or a focused
+    /// empty window, previews it. A window's subscription is its open
+    /// Overview (it subscribes on opening, unsubscribes on closing), which
+    /// covers its panes: then only its preview is in view.
     pub(super) fn looking(&self, t: TerminalId) -> bool {
         self.clients.values().any(|c| {
-            c.focused && (c.visible.contains(&t) || (c.subscribed && c.preview == Some(t)))
+            c.focused
+                && if c.subscribed {
+                    c.preview == Some(t)
+                } else {
+                    c.visible.contains(&t)
+                }
         }) || self
             .observers
             .values()

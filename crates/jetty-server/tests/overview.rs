@@ -17,7 +17,7 @@ use std::time::Duration;
 use common::{LIVENESS, TestClient, TestServer, active_terms, attach, attach_with, leaves};
 use jetty_platform::set_read_timeout;
 use jetty_protocol::{
-    AttachTo, AttentionView, ClientMsg, ClientPrefs, FrameReader, NotifySourceView,
+    AttachTo, AttentionView, ClientMsg, ClientPrefs, FrameReader, LaunchSpec, NotifySourceView,
     OverviewRequest, OverviewTerminal, OverviewView, PROTO_VERSION, ServerMsg, StatusView,
     TerminalId, WindowModeView, WorkspaceId, write_msg,
 };
@@ -177,27 +177,54 @@ fn empty_window_and_tray_do_not_keep_the_server_alive() {
 fn looking_follows_window_focus_and_active_tab() {
     let server = TestServer::start();
     let (mut a, t1) = attach(&server);
-    a.send(&ClientMsg::SubscribeOverview { on: true });
-    let v = a.wait_overview(|v| v.workspaces.len() == 1);
+    // Watched through the tray: a window's own subscription means its
+    // Overview is open, which hides its panes.
+    let mut tray = attach_with(&server, AttachTo::Tray);
+    let v = tray.wait_overview(|v| v.workspaces.len() == 1);
     assert_eq!(looking(&v), Vec::<u64>::new(), "an unfocused window");
 
     a.send(&ClientMsg::WindowFocused { focused: true });
-    a.wait_overview(|v| looking(v) == [t1]);
+    tray.wait_overview(|v| looking(v) == [t1]);
 
     a.send(&ClientMsg::NewTab { cwd_from: None });
     let ws = a.wait_workspace(|w| w.tabs.len() == 2);
     let t2 = active_terms(&ws)[0];
-    a.wait_overview(|v| looking(v) == [t2]);
+    tray.wait_overview(|v| looking(v) == [t2]);
 
     a.send(&ClientMsg::SelectTab { index: 0 });
-    a.wait_overview(|v| looking(v) == [t1]);
+    tray.wait_overview(|v| looking(v) == [t1]);
 
     // An empty window, focused, previews nothing: it looks at nothing.
     let mut empty = attach_with(&server, AttachTo::Overview);
     empty.send(&ClientMsg::WindowFocused { focused: true });
     a.send(&ClientMsg::WindowFocused { focused: false });
-    a.wait_overview(|v| looking(v).is_empty());
+    tray.wait_overview(|v| looking(v).is_empty());
     empty.wait_overview(|v| looking(v).is_empty());
+}
+
+#[test]
+fn an_open_overview_hides_its_windows_panes_from_looking() {
+    let server = TestServer::start();
+    // `tb`'s window stays open (unfocused) for the whole test.
+    let (_b, tb) = attach(&server);
+    let (a, ta) = attach(&server);
+    let mut tray = attach_with(&server, AttachTo::Tray);
+    a.send(&ClientMsg::WindowFocused { focused: true });
+    tray.wait_overview(|v| looking(v) == [ta]);
+
+    // The overlay opens: it covers the panes and previews nothing yet.
+    a.send(&ClientMsg::SubscribeOverview { on: true });
+    tray.wait_overview(|v| looking(v).is_empty());
+    // Only its preview is looked at: another window's terminal, or its own.
+    preview(&a, Some(tb));
+    tray.wait_overview(|v| looking(v) == [tb]);
+    preview(&a, Some(ta));
+    tray.wait_overview(|v| looking(v) == [ta]);
+    preview(&a, None);
+    tray.wait_overview(|v| looking(v).is_empty());
+    // Closed: its active tab is in view again.
+    a.send(&ClientMsg::SubscribeOverview { on: false });
+    tray.wait_overview(|v| looking(v) == [ta]);
 }
 
 #[test]
@@ -350,10 +377,37 @@ fn input_to_a_terminal_neither_shown_nor_previewed_is_dropped() {
     e.type_str(ta, "echo e-sync-$((40+2))\r");
     a.wait_screen(ta, "e-sync-42");
 
+    // The tray: it never previews, types, resizes or takes row actions.
+    b.wait_until("first update", |c| c.size_of(tb).is_some());
+    let size = b.size_of(tb);
+    let tab = b.workspace.as_ref().expect("view").tabs[0].clone();
+    let mut tray = attach_with(&server, AttachTo::Tray);
+    let term = TerminalId::from(tb);
+    tray.send(&ClientMsg::Preview { term: Some(term) });
+    intrude(&tray, "tray");
+    tray.send(&ClientMsg::Resize {
+        term,
+        cols: 100,
+        rows: 40,
+    });
+    tray.send(&ClientMsg::RenameTab {
+        tab: tab.id,
+        title: Some("tray-renamed".into()),
+    });
+    tray.send(&ClientMsg::CloseTerminal { term });
+    // Handled in order: the fresh view proves the tray is still connected.
+    round_trip(&mut tray);
+    assert!(!tray.eof, "the tray was dropped");
+    assert_eq!(tray.size_of(tb), None, "the tray got the terminal's screen");
+
     // Sent after all of that, so an intruder's line would print first.
     sync(&mut b, tb, "owner");
+    let ws = b.workspace.as_ref().expect("view");
+    assert_eq!(ws.tabs[0].id, tab.id, "the tray closed the tab");
+    assert_eq!(ws.tabs[0].title, tab.title, "the tray renamed the tab");
+    assert_eq!(b.size_of(tb), size, "the tray resized the terminal");
     let screen = b.screen_text(tb);
-    for tag in ["window", "stopped", "observer"] {
+    for tag in ["window", "stopped", "observer", "tray"] {
         assert!(
             !screen.contains(&format!("{tag}-42")),
             "{tag} typed:\n{screen}"
@@ -530,6 +584,73 @@ fn empty_window_attaches_a_chosen_workspace() {
     });
     let ws = e2.wait_workspace(|w| w.tabs.len() == 1);
     assert!(ws.id != d && ws.id != ws_of(&a));
+}
+
+#[test]
+fn empty_window_new_workspace_runs_the_launch_in_place() {
+    let server = TestServer::start();
+    let (a, _) = attach(&server);
+    let mut e = attach_with(&server, AttachTo::Overview);
+    round_trip(&mut e);
+    let mut spec = LaunchSpec::default();
+    spec.profile = "Echo".into();
+    spec.command = vec![
+        "sh".into(),
+        "-c".into(),
+        "echo profile-$((40+2)); exec sh".into(),
+    ];
+    spec.shell_integration = false;
+    e.send(&ClientMsg::SwitchWorkspace {
+        to: AttachTo::NewWorkspace { cwd_from: None },
+        launch: Some(spec),
+    });
+    // In place: this connection gets the workspace view, no window opens.
+    let ws = e.wait_workspace(|w| w.tabs.len() == 1);
+    assert!(ws.id != ws_of(&a), "a new workspace");
+    let t = leaves(&ws.tabs[0])[0];
+    e.wait_screen(t, "profile-42");
+    assert!(e.opened.is_empty() && !e.eof, "a window was opened instead");
+    // It is a window now: it types into its own terminal.
+    sync(&mut e, t, "attached");
+}
+
+#[test]
+fn an_empty_window_previewing_a_detached_terminal_promotes_to_its_workspace() {
+    let server = TestServer::start();
+    let (_a, _) = attach(&server);
+    let (d, td) = detached_workspace(&server);
+    let mut e = attach_with(&server, AttachTo::Overview);
+    e.wait_overview(|v| is_detached(v, d));
+    preview(&e, Some(td));
+    e.wait_until("the preview's first update", |c| c.size_of(td).is_some());
+    e.type_str(td, "echo before-$((40+2))\r");
+    e.wait_screen(td, "before-42");
+
+    e.send(&ClientMsg::SwitchWorkspace {
+        to: AttachTo::Workspace(d),
+        launch: None,
+    });
+    let ws = e.wait_workspace(|w| w.id == d);
+    assert_eq!(leaves(&ws.tabs[0]), [td]);
+    // Still streaming, now as the window's own terminal: later output
+    // appears, again and again (no frozen screen).
+    for n in 1..=3 {
+        e.type_str(td, &format!("echo after{n}-$((40+2))\r"));
+        e.wait_screen(td, &format!("after{n}-42"));
+    }
+    // The window owns it now: its resize applies (a preview's never does).
+    e.send(&ClientMsg::Resize {
+        term: TerminalId::from(td),
+        cols: 91,
+        rows: 27,
+    });
+    e.wait_until("the window's resize", |c| c.size_of(td) == Some((91, 27)));
+    e.type_str(td, "echo resized-$((40+2))\r");
+    e.wait_screen(td, "resized-42");
+    // And it takes the damage (its primary): a keystroke sends only the
+    // rows it changed, where a preview's update carries every row.
+    e.type_str(td, "x");
+    e.wait_update(td, |u| u.changed.len() < usize::from(u.rows));
 }
 
 #[test]
