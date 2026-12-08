@@ -1,6 +1,6 @@
 //! Select Graphic Rendition: the pen.
 
-use crate::grid::{Attrs, Blink, Color, Style, Underline};
+use crate::grid::{Attrs, Blink, Color, Row, ScreenKind, Style, Underline};
 use crate::ops::Ctx;
 use crate::parser::Sequence;
 use crate::state::State;
@@ -11,6 +11,28 @@ pub(crate) fn sgr(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
     let mut style = *state.styles.get(state.screens.active_mut().cursor.pen);
     apply(&mut style, seq.params.iter());
     set_pen(state, style);
+    if state.styles.wants_collect() {
+        collect_styles(state);
+    }
+}
+
+/// Frees the styles that no cell, pen, erase style or saved cursor of either screen refers to.
+pub(crate) fn collect_styles(state: &mut State) {
+    let kinds = [ScreenKind::Primary, ScreenKind::Alternate];
+    let live = kinds.into_iter().flat_map(|kind| {
+        let screen = state.screens.get(kind);
+        let history = screen.grid.history().iter();
+        let cells = screen
+            .grid
+            .rows()
+            .iter()
+            .chain(history)
+            .flat_map(Row::cells);
+        let cursors = [Some(screen.cursor), screen.saved.map(|saved| saved.cursor)];
+        let pens = cursors.into_iter().flatten().flat_map(|c| [c.pen, c.erase]);
+        cells.map(|cell| cell.style()).chain(pens)
+    });
+    state.styles.collect(live);
 }
 
 /// Makes `style` the pen of the active screen; blanks keep only its background.
@@ -152,6 +174,9 @@ fn rgb(r: u16, g: u16, b: u16) -> Option<Color> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{Config, Size};
+    use crate::grid::StyleId;
+    use crate::state::SavedCursor;
 
     fn applied(start: Style, groups: &[&[u16]]) -> Style {
         let mut style = start;
@@ -175,6 +200,26 @@ mod tests {
             attrs,
             ..Style::default()
         }
+    }
+
+    #[test]
+    fn a_saved_cursors_pens_survive_a_collection() {
+        let mut state = State::new(Config::new(Size::new(4, 2)));
+        let pen = state.styles.intern(&fg(Color::Rgb(1, 2, 3)));
+        let erase = state.styles.intern(&fg(Color::Rgb(4, 5, 6)));
+        let screen = state.screens.active_mut();
+        screen.cursor.pen = pen;
+        screen.cursor.erase = erase;
+        screen.saved = Some(SavedCursor {
+            cursor: screen.cursor,
+            charsets: screen.charsets,
+            origin: false,
+        });
+        screen.cursor.pen = StyleId::DEFAULT;
+        screen.cursor.erase = StyleId::DEFAULT;
+        collect_styles(&mut state);
+        assert_eq!(*state.styles.get(pen), fg(Color::Rgb(1, 2, 3)));
+        assert_eq!(*state.styles.get(erase), fg(Color::Rgb(4, 5, 6)));
     }
 
     #[test]
