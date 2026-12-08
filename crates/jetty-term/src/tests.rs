@@ -79,6 +79,34 @@ fn feed_text_damages_row_0() {
 }
 
 #[test]
+fn cursor_and_mode_changes_damage_the_cursor_row() {
+    // A change that touches no cell (cursor visibility or shape, a mode) still reaches clients:
+    // every damage report includes the cursor's row, as alacritty's did.
+    for seq in [
+        "\x1b[?25l",
+        "\x1b[5 q",
+        "\x1b[?1000h",
+        "\x1b[?2004h",
+        "\x1b[?1h",
+    ] {
+        let mut t = term();
+        feed(&mut t, "ab\r\ncd");
+        let mut rows = Vec::new();
+        t.take_damage(&mut rows);
+        assert_eq!(t.take_damage(&mut rows), DamageKind::None, "{seq:?}");
+        feed(&mut t, seq);
+        assert_eq!(t.take_damage(&mut rows), DamageKind::Partial, "{seq:?}");
+        assert_eq!(rows, vec![1], "{seq:?}");
+    }
+    // Still held while a synchronized update is pending (D3).
+    let mut t = term();
+    let mut rows = Vec::new();
+    t.take_damage(&mut rows);
+    feed(&mut t, "\x1b[?2026h\x1b[?25l");
+    assert_eq!(t.take_damage(&mut rows), DamageKind::None);
+}
+
+#[test]
 fn resize_and_scroll_force_full_damage() {
     let mut t = term();
     let mut rows = vec![99];
@@ -318,7 +346,8 @@ fn title_is_sanitized_and_capped() {
 fn known_limitation_titles_over_255_bytes_are_dropped() {
     // KNOWN LIMITATION: rio-vt 0.5.32 ignores an OSC 0/2 title over 255 bytes or with invalid
     // UTF-8 (performer/osc.rs, MAX_TITLE_BYTES), where alacritty passed it on and Jetty
-    // truncated it; the tab keeps its old title. Upstream issue to be filed by the owner.
+    // truncated it; the tab keeps its old title. Tracked in
+    // https://github.com/ben-page/jetty/issues/109.
     // Handling OSC 0/2 in Jetty's own scanner was rejected for now: rio-vt's title stack
     // (`CSI 22/23 t`) would still emit titles, giving two sources to order.
     let mut t = term();
@@ -840,22 +869,19 @@ fn clear_and_reset_keep_the_epoch() {
         feed(&mut t, seq);
         let after = t.line_base();
         assert_eq!(after.epoch, before.epoch, "{seq:?}");
+        // A history line still held reads its old text; one dropped (cap, 3J, ESC c) is None.
+        let oldest = after.scrolled - u64::from(t.history());
         for (abs, text) in &history {
             let now = t.text_between_abs(after.epoch, (*abs, 0), (*abs, 9), false);
-            assert!(
-                now.is_none() || now == *text,
-                "{seq:?} line {abs}: {now:?} {text:?}"
-            );
+            let want = if *abs < oldest { None } else { text.clone() };
+            assert_eq!(now, want, "{seq:?} line {abs}");
         }
         if seq == "\x1b[2J" {
             // The screen went into history under the same numbers.
             assert!(after.scrolled > before.scrolled, "{seq:?}");
             for (abs, text) in &screen {
                 let now = t.text_between_abs(after.epoch, (*abs, 0), (*abs, 9), false);
-                assert!(
-                    now.is_none() || now == *text,
-                    "{seq:?} line {abs}: {now:?} {text:?}"
-                );
+                assert_eq!(now, *text, "{seq:?} line {abs}");
             }
         } else {
             // History dropped, nothing scrolled.

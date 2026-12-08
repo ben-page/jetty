@@ -310,6 +310,11 @@ impl TermState {
             return DamageKind::None;
         }
         let screen = u16::try_from(self.term.screen_lines()).unwrap_or(u16::MAX);
+        let grid = &self.term.grid;
+        let cursor_row = usize::try_from(grid.cursor.pos.row.0)
+            .ok()
+            .and_then(|r| u16::try_from(r + grid.display_offset()).ok())
+            .filter(|&r| r < screen);
         let full = matches!(self.term.damage(), TermDamage::Full) || self.full;
         let kind = if full {
             rows.extend(0..screen);
@@ -319,6 +324,14 @@ impl TermState {
                 it.filter_map(|d| u16::try_from(d.line).ok())
                     .filter(|&l| l < screen),
             );
+            // The cursor's row is always damaged, as alacritty did: a change to no cell (cursor
+            // shape or visibility, a mode) reaches clients only through it. rio-vt leaves this
+            // out (crosswords/mod.rs:645-646, commented out).
+            if let Some(r) = cursor_row
+                && let Err(at) = rows.binary_search(&r)
+            {
+                rows.insert(at, r);
+            }
             if rows.is_empty() {
                 DamageKind::None
             } else {
