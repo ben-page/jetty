@@ -1162,8 +1162,8 @@ Each is decided by the quotes of the cases named; no ruling has a quote that is 
 
 | Ruling | Value | Where its quotes are |
 |---|---|---|
-| Pending wrap, clearing set | CUU, CUD, VPR, CUF, CUB, CNL, CPL, CHA, HPA, VPA, CUP, HVP, DECSTBM, DECOM, IND, NEL, RI, ICH, DCH, IL, DL (inside the region), ED 0, EL 0, ECH and DECALN clear it (xterm `ResetWrap` call sites, fe8ad11) | the `*_clears_pending_wrap` and `*_keeps_pending_wrap` cases of `02-cursor`, `02-erase`, `02-edit`, `02-scroll`, `02-esc` |
-| Pending wrap, kept set | HT, CHT, ED 1, EL 1, EL 2, SU, SD, SGR, HTS, TBC, SO, SI, designate, DECSC, IL and DL outside the region | same cases; HT in `02-tabs` |
+| Pending wrap, clearing set | CUU, CUD, VPR, CUF, CUB, CNL, CPL, CHA, HPA, VPA, CUP, HVP, DECSTBM, DECOM, IND, NEL, RI, ICH, DCH, IL, DL (inside the region), ED 0, EL 0, ECH and DECALN clear it (xterm `ResetWrap` call sites, fe8ad11) | the pending-wrap cases of `02-cursor`, `02-erase`, `02-esc` |
+| Pending wrap, kept set | HT, CHT, ED 1, EL 1, EL 2, SU, SD, SGR, HTS, TBC, SO, SI, designate, DECSC, IL and DL outside the region | same files; HT in `02-tabs` |
 | CBT clears the pending wrap | principle 3: xterm `TabToPrevStop` has no `ResetWrap`, so a wrap left mid-line would wrap from the wrong column; no Task 1 case asserts it, `cbt_clears_pending_wrap` in `tests/ops/tabs.rs` does | unit test only |
 | Wraps flag | an erase clears a row's soft wrap only when it blanks the last column (principle 3); xterm's `ClearRight` clears it on every ECH | `02-erase` |
 | VPR passes the bottom margin | VT510 VPR "stops at the last line"; xterm `CASE_VPR` uses `CursorSet` | `vpr_passes_the_bottom_margin` |
@@ -1173,7 +1173,7 @@ Each is decided by the quotes of the cases named; no ruling has a quote that is 
 | DECALN resets SGR, origin and margins | xterm `CASE_DECALN` | `02-esc` |
 | DECRC with nothing saved | VT510 DECRC: home, origin off, default pen, ASCII sets | `02-esc` |
 | DECSC saves GL | xterm `CursorSave2` saves `curgl` | `02-esc` |
-| `CSI s`/`CSI u` act only without parameters | xterm `only_default()`; engine gap R1 | `02-modes`, `02-esc` |
+| `CSI s`/`CSI u` act only without parameters | xterm `only_default()`; engine gap R1 | `02-edit` |
 | Tab stops: fixed array, TBC 3, column 0, resize | xterm `OkTAB` (`c > 0`), `TabReset` only at init and RIS (D3) | `02-tabs` |
 | HT at the last column with a pending wrap | stays, wrap pending (xterm `TabToNextStop`) | `02-tabs` |
 | DEC Special Graphics | 0x60-0x7E as `dec2ucs`; 0x5F blank (VT100 User Guide Table 3-9) | `02-esc` |
