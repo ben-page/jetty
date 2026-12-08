@@ -352,28 +352,8 @@ reason = "CBT does nothing yet (screen row 0: expected \"Xbcd\" got \"abcdX\"); 
 
 [[failure]]
 engine = "jetty-vt"
-case = "cha_clamps_to_the_last_column"
-reason = "CHA and HPA do nothing yet (screen row 0: expected \"    X\" got \"X\"); body: plan 02 (ops::cursor::column)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "cha_hpa_set_the_column"
-reason = "CHA and HPA do nothing yet (screen row 0: expected \"abXdef Y\" got \"abcdefXY\"); body: plan 02 (ops::cursor::column)"
-
-[[failure]]
-engine = "jetty-vt"
 case = "cht_moves_forward_n_stops"
 reason = "CHT does nothing yet (screen row 0: expected \"                X\" got \"X\"); body: plan 02 (ops::tabs::forward_tab)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "cnl_cpl_go_to_column_zero"
-reason = "CNL and CPL do nothing yet (screen row 0: expected \"ab\" got \"abcd\"); body: plan 02 (ops::cursor::next_line)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "cnl_stops_at_the_bottom_margin"
-reason = "CNL and CPL do nothing yet (screen row 0: expected \"\" got \"X\"); body: plan 02 (ops::cursor::next_line)"
 
 [[failure]]
 engine = "jetty-vt"
@@ -384,61 +364,6 @@ reason = "CSI s saves nothing yet (stub); once implemented CSI 1 s will still sa
 engine = "jetty-vt"
 case = "csi_u_restores_the_decsc_slot"
 reason = "SCOSC and SCORC do nothing yet (screen row 0: expected \"\" got \"X\"); body: plan 02 (ops::cursor::restore_cursor_sco)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "cub_clears_pending_wrap"
-reason = "CUB does nothing yet (screen row 0: expected \"abcXe\" got \"abcde\"); body: plan 02 (ops::cursor::backward)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "cub_stops_at_column_zero"
-reason = "CUB does nothing yet (screen row 0: expected \"Xbc\" got \"abcX\"); body: plan 02 (ops::cursor::backward)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "cud_below_the_bottom_margin_stops_at_the_last_line"
-reason = "CUD does nothing yet (screen row 0: expected \"\" got \"X\"); body: plan 02 (ops::cursor::down)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "cud_stops_at_the_bottom_margin"
-reason = "CUD does nothing yet (screen row 0: expected \"\" got \"X\"); body: plan 02 (ops::cursor::down)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "cuf_and_hpr_move_right"
-reason = "CUF and HPR do nothing yet (screen row 0: expected \"ab  X  Y\" got \"abXY\"); body: plan 02 (ops::cursor::forward)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "cuf_clears_pending_wrap"
-reason = "CUF and HPR do nothing yet (screen row 0: expected \"abcdX\" got \"abcde\"); body: plan 02 (ops::cursor::forward)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "cuf_stops_at_the_last_column"
-reason = "CUF and HPR do nothing yet (screen row 0: expected \"ab  X\" got \"abX\"); body: plan 02 (ops::cursor::forward)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "cup_is_origin_relative_and_clamped"
-reason = "CUP, HVP and DECSTBM do nothing yet (screen row 0: expected \"\" got \"X\"); body: plan 02 (ops::cursor::position)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "cup_overwrite"
-reason = "CUP does not move the cursor, so X prints at the cursor after f; body: plan 02 (ops::cursor::position)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "cup_zero_parameters_mean_one"
-reason = "CUP, HVP and DECSTBM do nothing yet (screen row 0: expected \"abY\" got \"abcXY\"); body: plan 02 (ops::cursor::position)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "cuu_stops_at_top_margin"
-reason = "CUU does not move the cursor and DECSTBM sets no margins, so X prints on row 0; body: plan 02 (ops::cursor::up)"
 
 [[failure]]
 engine = "jetty-vt"
@@ -472,11 +397,6 @@ reason = "DECALN does nothing yet (screen row 0: expected \"EEE\" got \"X\"); bo
 
 [[failure]]
 engine = "jetty-vt"
-case = "decom_set_homes_to_the_top_margin"
-reason = "DECOM does nothing yet (screen row 0: expected \"\" got \"X\"); body: plan 02 (ops::cursor::origin_mode_changed)"
-
-[[failure]]
-engine = "jetty-vt"
 case = "decrc_without_save_homes_and_resets"
 reason = "DECSC and DECRC do nothing yet (screen row 0: expected \"qX\" got \"abqX\"); body: plan 02 (ops::cursor::restore_cursor)"
 
@@ -507,21 +427,6 @@ reason = "DECSC and DECRC do nothing yet (screen row 0: expected \"Ybcde\" got \
 
 [[failure]]
 engine = "jetty-vt"
-case = "decstbm_homes_to_the_margin_in_origin_mode"
-reason = "DECSTBM does nothing yet (screen row 0: expected \"\" got \"X\"); body: plan 02 (ops::scroll::set_margins)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "decstbm_rejects_top_not_above_bottom"
-reason = "DECSTBM does nothing yet (screen row 0: expected \"\" got \"X\"); body: plan 02 (ops::scroll::set_margins)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "decstbm_without_parameters_selects_the_whole_screen"
-reason = "DECSTBM does nothing yet (screen row 1: expected \"cy\" got \"c\"); body: plan 02 (ops::scroll::set_margins)"
-
-[[failure]]
-engine = "jetty-vt"
 case = "dl_deletes_lines_at_column_zero"
 reason = "DL does nothing yet (screen row 1: expected \"c\" got \"b\"); body: plan 02 (ops::edit::delete_lines)"
 
@@ -529,11 +434,6 @@ reason = "DL does nothing yet (screen row 1: expected \"c\" got \"b\"); body: pl
 engine = "jetty-vt"
 case = "dl_in_a_region"
 reason = "DL does nothing yet (screen row 1: expected \"d\" got \"b\"); body: plan 02 (ops::edit::delete_lines)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "dl_outside_the_region_does_nothing"
-reason = "CUP, HVP and DECSTBM do nothing yet (cursor: expected (3, 2) got (3, 1)); body: plan 02 (ops::cursor::position)"
 
 [[failure]]
 engine = "jetty-vt"
@@ -622,11 +522,6 @@ reason = "HTS does nothing yet (screen row 0: expected \"    X\" got \"X\"); bod
 
 [[failure]]
 engine = "jetty-vt"
-case = "hvp_moves_like_cup"
-reason = "CUP, HVP and DECSTBM do nothing yet (screen row 0: expected \"Y\" got \"XY\"); body: plan 02 (ops::cursor::position)"
-
-[[failure]]
-engine = "jetty-vt"
 case = "ich_blanks_take_only_the_background"
 reason = "ICH does nothing yet (screen row 0: expected \" abc\" got \"abc\"); body: plan 02 (ops::edit::insert_chars)"
 
@@ -657,11 +552,6 @@ reason = "IL does nothing yet (screen row 1: expected \"\" got \"b\"); body: pla
 
 [[failure]]
 engine = "jetty-vt"
-case = "il_outside_the_region_does_nothing"
-reason = "CUP, HVP and DECSTBM do nothing yet (cursor: expected (3, 2) got (3, 1)); body: plan 02 (ops::cursor::position)"
-
-[[failure]]
-engine = "jetty-vt"
 case = "ind_scrolls_at_the_bottom_margin"
 reason = "IND does nothing yet (screen row 0: expected \"\" got \"ab\"); body: plan 02 (ops::scroll::index)"
 
@@ -669,11 +559,6 @@ reason = "IND does nothing yet (screen row 0: expected \"\" got \"ab\"); body: p
 engine = "jetty-vt"
 case = "introducers_start_their_sequences"
 reason = "SGR does nothing yet (cell (0, 0) attrs: expected [\"bold\"] got []); body: plan 02 (ops::sgr::sgr)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "irm_damages_only_the_written_row"
-reason = "insert mode does nothing yet (damage rows: expected [1] got [0]); body: plan 02 (ops::edit::make_room)"
 
 [[failure]]
 engine = "jetty-vt"
@@ -694,11 +579,6 @@ reason = "insert mode does nothing yet (screen row 0: expected \"Xabc\" got \"X\
 engine = "jetty-vt"
 case = "irm_reset_replaces_again"
 reason = "insert mode does nothing yet (screen row 0: expected \"XYbc\" got \"abcXY\"); body: plan 02 (ops::edit::make_room)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "lf_below_the_region_stops_at_the_last_row"
-reason = "CUP, HVP and DECSTBM do nothing yet (screen row 0: expected \"\" got \"a\"); body: plan 02 (ops::cursor::position)"
 
 [[failure]]
 engine = "jetty-vt"
@@ -929,21 +809,6 @@ reason = "TBC and HT do nothing yet (screen row 0: expected \"                  
 engine = "jetty-vt"
 case = "tbc_clears_the_stop_at_the_cursor"
 reason = "TBC and HT do nothing yet (screen row 0: expected \"                X\" got \"X\"); body: plan 02 (ops::tabs::clear_tab_stops)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "vpa_is_origin_relative"
-reason = "VPA does nothing yet (screen row 0: expected \"\" got \"X\"); body: plan 02 (ops::cursor::row)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "vpa_keeps_the_column"
-reason = "VPA does nothing yet (screen row 0: expected \"abc\" got \"abcX\"); body: plan 02 (ops::cursor::row)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "vpr_passes_the_bottom_margin"
-reason = "VPR does nothing yet (screen row 0: expected \"\" got \"X\"); body: plan 02 (ops::cursor::row_relative)"
 
 [[failure]]
 engine = "rio"

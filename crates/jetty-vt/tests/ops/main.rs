@@ -1,0 +1,4 @@
+//! Behavior of the grid operations through the public API, one module per operation family.
+
+mod common;
+mod cursor;
