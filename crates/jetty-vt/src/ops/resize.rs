@@ -19,6 +19,10 @@ pub(crate) fn resize(state: &mut State, size: Size) {
     }
     state.modes.set_dec(DecMode::Origin, false);
     state.config.size = size;
+    // A view whose top text now sits on the live screen follows the live screen again.
+    if state.viewport.offset(&state.screens.active().grid) == 0 {
+        state.viewport.scroll_to_bottom();
+    }
 }
 
 fn resize_screen(screen: &mut Screen, size: Size, how: ColumnResize) {

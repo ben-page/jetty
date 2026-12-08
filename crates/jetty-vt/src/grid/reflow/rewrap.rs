@@ -162,15 +162,20 @@ impl Rewrapper {
             (Some(&start), Some(row)) => start.after(row),
             _ => self.first,
         };
-        let row = match self.spare.pop() {
-            Some(mut row) => {
-                row.reset(self.cols, Cell::BLANK);
-                row
-            }
-            None => Row::new(self.cols, Cell::BLANK),
-        };
+        let row = take_row(&mut self.spare, self.cols);
         self.rows.push(row);
         self.starts.push(start);
         self.fill = 0;
+    }
+}
+
+/// A blank row of `width` cells, reusing a buffer from `spare` when there is one.
+pub(super) fn take_row(spare: &mut Vec<Row>, width: usize) -> Row {
+    match spare.pop() {
+        Some(mut row) => {
+            row.reset(width, Cell::BLANK);
+            row
+        }
+        None => Row::new(width, Cell::BLANK),
     }
 }

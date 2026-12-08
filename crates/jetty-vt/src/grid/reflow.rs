@@ -7,7 +7,7 @@ use std::mem;
 use super::history::is_blank;
 use super::{Cell, CellKind, Grid, LineOffset, Point, Row};
 use crate::config::Size;
-use rewrap::{Rewrapped, Rewrapper};
+use rewrap::{Rewrapped, Rewrapper, take_row};
 
 /// A cursor as the grid sees it: a place on the screen and whether the next character wraps first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +47,9 @@ impl Grid {
                 self.history.push(row);
             }
             self.rows.truncate(usize::from(rows));
+            if let Some(last) = self.rows.last_mut() {
+                last.set_wraps(false);
+            }
             (cursor.row - pushed, -i32::from(pushed))
         } else {
             let wanted = usize::from(rows - old);
@@ -129,6 +132,8 @@ impl Grid {
                 .partition_point(|start| *start <= at)
                 .saturating_sub(1)
         };
+        // `starts` is never empty: `used_rows` is at least 1, so at least one row was pushed. `holding` and the
+        // clamps below keep `cursor_row` and `screen_top` inside it.
         let cursor_row = holding(cursor_at);
         let screen_top = holding(top)
             .max(out.len().saturating_sub(rows))
@@ -139,13 +144,7 @@ impl Grid {
             last.set_wraps(false);
         }
         let width = usize::from(cols);
-        self.rows.resize_with(rows, || match spare.pop() {
-            Some(mut row) => {
-                row.reset(width, Cell::BLANK);
-                row
-            }
-            None => Row::new(width, Cell::BLANK),
-        });
+        self.rows.resize_with(rows, || take_row(&mut spare, width));
         self.history
             .rebuild(out, &starts[..screen_top], starts[screen_top]);
 

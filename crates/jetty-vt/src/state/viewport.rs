@@ -19,14 +19,7 @@ impl Viewport {
         let max = i64::try_from(held).unwrap_or(i64::MAX);
         let current = i64::try_from(self.offset(grid)).unwrap_or(i64::MAX);
         let target = current.saturating_add(delta).clamp(0, max);
-        self.top = (target > 0)
-            .then(|| {
-                grid.position_at(Point {
-                    row: -target,
-                    col: 0,
-                })
-            })
-            .flatten();
+        self.top = history_start(grid, usize::try_from(target).unwrap_or(usize::MAX));
     }
 
     /// Returns to the live screen.
@@ -62,18 +55,12 @@ impl Viewport {
     /// Appends the screen rows that changed to `out`; returns whether every row did.
     pub(crate) fn take_damage(&mut self, grid: &mut Grid, out: &mut Vec<u16>) -> bool {
         let offset = self.offset(grid);
-        let top = (offset > 0)
-            .then(|| {
-                grid.position_at(Point {
-                    row: -i64::try_from(offset).unwrap_or(i64::MAX),
-                    col: 0,
-                })
-            })
-            .flatten();
+        let top = history_start(grid, offset);
+        let base = out.len();
         let full = grid.take_damage(out);
         if top != self.shown {
             self.shown = top;
-            out.clear();
+            out.truncate(base);
             out.extend(0..grid.size().rows());
             return true;
         }
@@ -81,7 +68,8 @@ impl Viewport {
             return full;
         }
         let rows = usize::from(grid.size().rows());
-        out.retain_mut(|row| {
+        let mut tail = out.split_off(base);
+        tail.retain_mut(|row| {
             let shifted = usize::from(*row) + offset;
             match u16::try_from(shifted) {
                 Ok(shifted) if usize::from(shifted) < rows => {
@@ -91,6 +79,15 @@ impl Viewport {
                 _ => false,
             }
         });
+        out.extend(tail);
         false
     }
+}
+
+/// Where the history row `n` rows above the live screen starts; `None` for 0 or a row that is not held.
+fn history_start(grid: &Grid, n: usize) -> Option<LineOffset> {
+    let row = -i64::try_from(n).unwrap_or(i64::MAX);
+    (n > 0)
+        .then(|| grid.position_at(Point { row, col: 0 }))
+        .flatten()
 }

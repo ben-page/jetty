@@ -406,3 +406,39 @@ fn a_position_taken_before_ris_names_nothing_after() {
     feed(&mut t, b"\x1bcxy");
     assert_eq!(t.locate(p), None);
 }
+
+#[test]
+fn viewport_follows_again_once_a_rows_grow_puts_its_top_on_the_live_screen() {
+    let mut t = two_rows_of_history();
+    t.scroll_viewport(1);
+    t.resize(Size::new(5, 4));
+    assert_eq!(t.viewport_offset(), 0);
+    feed(&mut t, b"\r\n5\r\n6");
+    assert_eq!(t.viewport_offset(), 0);
+    assert_eq!(shown(&t), text(&["3", "4", "5", "6"]));
+}
+
+#[test]
+fn returning_to_the_bottom_reports_every_row() {
+    let mut t = two_rows_of_history();
+    t.scroll_viewport(1);
+    let _ = damage(&mut t);
+    t.scroll_viewport_to_bottom();
+    let (report, rows) = damage(&mut t);
+    assert!(report.full);
+    assert_eq!(rows, [0, 1]);
+    assert_eq!(damage(&mut t), (DamageReport::default(), Vec::new()));
+}
+
+#[test]
+fn evicting_the_top_text_of_a_scrolled_view_reports_every_row() {
+    let mut t = terminal_with_scrollback(5, 2, 3);
+    feed(&mut t, b"1\r\n2\r\n3\r\n4\r\n5");
+    t.scroll_viewport(3);
+    let _ = damage(&mut t);
+    feed(&mut t, b"\r\n6");
+    assert_eq!(shown(&t), text(&["2", "3"]));
+    let (report, rows) = damage(&mut t);
+    assert!(report.full);
+    assert_eq!(rows, [0, 1]);
+}

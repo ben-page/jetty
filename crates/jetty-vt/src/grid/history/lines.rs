@@ -18,7 +18,7 @@ pub(super) struct LineSpan {
 
 /// Line bookkeeping for a ring of rows: the first held row of every held line, the number and offset of the oldest
 /// held row, and where the live screen starts. Rows are counted by sequence number so that evicting the oldest
-/// changes no stored value but `head`.
+/// moves no index: only `head` and the oldest line's bookkeeping change.
 #[derive(Debug, Default)]
 pub(super) struct LineIndex {
     /// Per held line, the sequence number of its first held row; oldest line first.

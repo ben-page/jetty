@@ -45,6 +45,15 @@ fn rows_shrink_drops_rows_below_the_cursor() {
 }
 
 #[test]
+fn rows_shrink_ends_the_line_at_the_last_kept_row() {
+    let mut grid = grid(5, 4, 10, &["abcde+", "fgh"]);
+    let _ = grid.resize_rows(1, cursor(0, 0));
+    assert_eq!(screen_text(&grid), ["abcde"]);
+    assert_eq!(wrapped(&grid), Vec::<u16>::new());
+    check_invariants(&grid);
+}
+
+#[test]
 fn rows_grow_pulls_from_history() {
     let mut grid = grid(5, 2, 10, &["a", "b", "c", "d"]);
     let resized = grid.resize_rows(4, cursor(1, 1));
