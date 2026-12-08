@@ -81,17 +81,12 @@ fn write_char(screen: &mut Screen, c: char, width: Width, opts: PrintOpts) {
     screen.grid.clear_wide_pair(row, col + span - 1);
     let pen = screen.cursor.pen;
     let cells = screen.grid.row_mut(row);
+    let col = usize::from(col);
     if span == 2 {
-        cells.fill(
-            usize::from(col)..usize::from(col) + 1,
-            Cell::new(c, pen).with_kind(CellKind::Wide),
-        );
-        cells.fill(
-            usize::from(col) + 1..usize::from(col) + 2,
-            Cell::new(' ', pen).with_kind(CellKind::Spacer),
-        );
+        cells.put(col, Cell::new(c, pen).with_kind(CellKind::Wide));
+        cells.put(col + 1, Cell::new(' ', pen).with_kind(CellKind::Spacer));
     } else {
-        cells.fill(usize::from(col)..usize::from(col) + 1, Cell::new(c, pen));
+        cells.put(col, Cell::new(c, pen));
     }
     advance(screen, span, opts);
 }
@@ -117,12 +112,10 @@ fn write_ascii(screen: &mut Screen, run: &[u8], opts: PrintOpts) {
         screen.grid.clear_wide_pair(row, col);
         screen.grid.clear_wide_pair(row, col + take - 1);
         let pen = screen.cursor.pen;
-        let first = usize::from(col);
-        let cells = screen.grid.row_mut(row);
-        cells.clear_zero_width(first..first + chunk.len());
-        for (cell, &byte) in cells.cells_mut()[first..].iter_mut().zip(chunk) {
-            *cell = Cell::new(char::from(byte), pen);
-        }
+        screen
+            .grid
+            .row_mut(row)
+            .write_ascii(usize::from(col), chunk, pen);
         advance(screen, take, opts);
     }
 }

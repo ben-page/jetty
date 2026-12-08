@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use super::Cell;
+use super::{Cell, StyleId};
 
 /// The most zero-width characters one cell keeps; further marks are dropped.
 pub(crate) const MAX_ZERO_WIDTH_PER_CELL: usize = 32;
@@ -117,6 +117,7 @@ impl Row {
         text.trim_end().to_owned()
     }
 
+    #[cfg(test)]
     pub(crate) fn cells_mut(&mut self) -> &mut [Cell] {
         &mut self.cells
     }
@@ -182,6 +183,21 @@ impl Row {
         let cols = cols.start.min(end)..end;
         self.clear_zero_width(cols.clone());
         self.cells[cols].fill(plain(cell));
+    }
+
+    /// Writes `cell` at `col`, dropping its zero-width characters. A column past the row is ignored.
+    pub(crate) fn put(&mut self, col: usize, cell: Cell) {
+        self.fill(col..col + 1, cell);
+    }
+
+    /// Writes the printable ASCII bytes of `run` as plain cells in `style` from `col`, dropping the zero-width
+    /// characters they replace. Bytes past the end of the row are ignored.
+    pub(crate) fn write_ascii(&mut self, col: usize, run: &[u8], style: StyleId) {
+        self.clear_zero_width(col..col + run.len());
+        let cells = self.cells.get_mut(col..).unwrap_or_default();
+        for (cell, &byte) in cells.iter_mut().zip(run) {
+            *cell = Cell::new(char::from(byte), style);
+        }
     }
 
     #[cfg_attr(not(test), expect(dead_code, reason = "used by plan 02"))]
@@ -331,6 +347,25 @@ mod tests {
         assert!(!row.cells()[0].has_extras());
         assert_eq!(row.zero_width(2), "\u{302}");
         assert!(row.cells()[2].has_extras());
+    }
+
+    #[test]
+    fn write_ascii_and_put_drop_the_marks_they_overwrite() {
+        let mut row = row_of("abcd");
+        for col in 0..4 {
+            row.push_zero_width(col, '\u{301}');
+        }
+        row.write_ascii(1, b"xy", StyleId::DEFAULT);
+        row.put(3, Cell::new('z', StyleId::DEFAULT));
+        assert_eq!(text(&row), "axyz");
+        assert_eq!(row.zero_width(0), "\u{301}");
+        for col in 1..4 {
+            assert_eq!(row.zero_width(col), "", "col {col}");
+            assert!(!row.cells()[col].has_extras(), "col {col}");
+        }
+        row.write_ascii(3, b"pqr", StyleId::DEFAULT);
+        row.put(9, Cell::BLANK);
+        assert_eq!(text(&row), "axyp");
     }
 
     #[test]
