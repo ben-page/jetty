@@ -339,9 +339,10 @@ Plans 01, 04 and 05 build them; 09 edits no `jetty-vt` or `vt-diff` file.
 
 - [ ] **Step 1: Run their tests.** `cargo test -p jetty-vt --test storage positions_` (04's
   `positions_count_cells_within_a_logical_line` and `positions_survive_output_through_the_public_api`, which
-  round-trips `Position::new(p.screen(), p.line(), p.offset())`) and `cargo test -p jetty-vt encode_text` (05's
-  Task 8 tests) → all pass; name the counts. A missing test or a failure: **STOP** and report (D2 needs the cell
-  count within a logical line; D4 needs the text event).
+  round-trips `Position::new(p.screen(), p.line(), p.offset())`), `cargo test -p jetty-vt text_event` (05's three
+  kitty.rs text-event tests) and `cargo test -p jetty-vt --test input kitty_feature_off_sends_text_as_utf8` → all
+  pass; name the counts. A count of 0, a missing test or a failure: **STOP** and report (D2 needs the cell count
+  within a logical line; D4 needs the text event). A filter that matches nothing exits 0, so it is not evidence.
 - [ ] **Step 2: Check the text-event cases.** `grep -c 'commit = ' tools/vt-diff/corpus/05-keys-kitty.toml` → 5, and
   `cargo run -p vt-diff -- conformance` → jetty-vt passes them (P3 already showed no jetty-vt known failure). Record the
   total case count C.
