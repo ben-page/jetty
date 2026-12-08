@@ -1,14 +1,34 @@
-//! `History`: the rows that scrolled off the top of a screen, oldest first.
+//! `History`: the rows that scrolled off the top of a screen, oldest first, and the numbering of their lines.
+
+mod lines;
 
 use std::collections::VecDeque;
 
 use super::Row;
+use super::position::{LineOffset, content_len};
+use lines::LineIndex;
+
+/// Where a text offset is, relative to the held rows.
+#[cfg_attr(not(test), expect(dead_code, reason = "used by plan 04 task 2"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::grid) enum HistoryHit {
+    /// The row at this index (0 is the oldest) holds the offset.
+    Row(usize),
+    /// The text was evicted or cleared.
+    Gone,
+    /// The text is at or after live row 0.
+    Later,
+}
 
 /// Scrollback: a bounded queue of rows, the oldest evicted first.
+///
+/// History also numbers the logical lines of its grid: every held row has a start (a line number and the offset in
+/// that line), and the start of live row 0 is kept so numbers continue upward after rows are evicted or cleared.
 #[derive(Debug)]
 pub struct History {
     rows: VecDeque<Row>,
     cap: usize,
+    lines: LineIndex,
 }
 
 impl History {
@@ -16,6 +36,7 @@ impl History {
         Self {
             rows: VecDeque::new(),
             cap,
+            lines: LineIndex::default(),
         }
     }
 
@@ -48,30 +69,263 @@ impl History {
         self.rows.iter()
     }
 
-    /// Adds `row` as the newest. Returns a row whose buffer the caller can reuse: the evicted oldest row, or `row`
-    /// itself when the history keeps nothing.
+    /// Adds `row` as the newest, numbered as live row 0 was. Returns a row whose buffer the caller can reuse: the
+    /// evicted oldest row, or `row` itself when the history keeps nothing.
     pub(crate) fn push(&mut self, row: Row) -> Option<Row> {
+        let live = self.lines.live().after(&row);
         if self.cap == 0 {
+            self.lines.skip(live);
             return Some(row);
         }
-        let evicted = if self.rows.len() == self.cap {
-            self.rows.pop_front()
-        } else {
-            None
-        };
+        let evicted = self.evict_if_full();
+        self.make_room();
+        self.lines.push(self.rows.len(), live);
         self.rows.push_back(row);
         evicted
     }
 
-    #[expect(dead_code, reason = "used by plan 04")]
-    /// Removes and returns the newest row.
-    pub(crate) fn pop_newest(&mut self) -> Option<Row> {
-        self.rows.pop_back()
+    fn evict_if_full(&mut self) -> Option<Row> {
+        if self.rows.len() < self.cap {
+            return None;
+        }
+        let held = self.rows.len();
+        let oldest = self.rows.pop_front()?;
+        self.lines.evict_oldest(held, content_len(&oldest));
+        Some(oldest)
     }
 
-    #[expect(dead_code, reason = "used by plan 04")]
-    /// Drops every row.
+    /// Grows the ring by doubling, never past the cap.
+    fn make_room(&mut self) {
+        let len = self.rows.len();
+        if len == self.rows.capacity() && len < self.cap {
+            self.rows.reserve_exact(len.max(16).min(self.cap - len));
+        }
+    }
+
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by plan 04 task 6"))]
+    /// Removes and returns the newest row; live row 0 starts where it did.
+    pub(crate) fn pop_newest(&mut self) -> Option<Row> {
+        let index = self.rows.len().checked_sub(1)?;
+        let start = self.row_start(index)?;
+        let row = self.rows.pop_back()?;
+        self.lines.pop_newest(index + 1, start);
+        Some(row)
+    }
+
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by plan 04 task 4"))]
+    /// Drops every row. Line numbers are not reused.
     pub(crate) fn clear(&mut self) {
+        self.lines.clear(self.rows.len());
         self.rows.clear();
+    }
+
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by plan 04 task 2"))]
+    /// Where live row 0 starts.
+    pub(in crate::grid) fn live_start(&self) -> LineOffset {
+        self.lines.live()
+    }
+
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by plan 04 task 2"))]
+    /// Where the row `index` places after the oldest starts.
+    pub(in crate::grid) fn row_start(&self, index: usize) -> Option<LineOffset> {
+        let span = self
+            .lines
+            .span_of_row(index, self.rows.len())
+            .filter(|_| index < self.rows.len())?;
+        let before = self.rows.range(span.first..index).map(content_len);
+        let offset = before.fold(span.base, u32::saturating_add);
+        Some(LineOffset {
+            line: span.line,
+            offset,
+        })
+    }
+
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by plan 04 task 2"))]
+    /// The held row holding `at`: the last row of its line that starts at or before it.
+    pub(in crate::grid) fn find(&self, at: LineOffset) -> HistoryHit {
+        if at >= self.lines.live() {
+            return HistoryHit::Later;
+        }
+        let Some(span) = self.lines.span_of_line(at.line, self.rows.len()) else {
+            return HistoryHit::Gone;
+        };
+        if at.offset < span.base {
+            return HistoryHit::Gone;
+        }
+        let mut hit = span.first;
+        let mut start = span.base;
+        for (index, row) in self.rows.range(span.first..span.end).enumerate() {
+            if start > at.offset {
+                break;
+            }
+            hit = span.first + index;
+            start = start.saturating_add(content_len(row));
+        }
+        HistoryHit::Row(hit)
+    }
+
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by plan 04 task 7"))]
+    /// Replaces the held rows with `rows`, which start at `starts`, keeping the newest `cap`; live row 0 starts at
+    /// `live`. Used after a reflow.
+    pub(in crate::grid) fn rebuild(
+        &mut self,
+        rows: Vec<Row>,
+        starts: &[LineOffset],
+        live: LineOffset,
+    ) {
+        debug_assert_eq!(rows.len(), starts.len(), "every row needs a start");
+        let dropped = rows.len().saturating_sub(self.cap);
+        self.rows.clear();
+        self.rows.reserve_exact(rows.len() - dropped);
+        self.rows.extend(rows.into_iter().skip(dropped));
+        self.lines.rebuild(&starts[dropped..], live);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::position::testing::row;
+    use super::*;
+
+    fn at(line: u64, offset: u32) -> LineOffset {
+        LineOffset { line, offset }
+    }
+
+    fn texts(history: &History) -> Vec<String> {
+        history.iter().map(Row::text).collect()
+    }
+
+    fn history(cap: usize, rows: &[&str]) -> History {
+        let mut history = History::new(cap);
+        for text in rows {
+            history.push(row(5, text));
+        }
+        history
+    }
+
+    #[test]
+    fn push_below_the_cap_keeps_every_row() {
+        let mut history = History::new(3);
+        assert!(history.push(row(5, "a")).is_none());
+        assert!(history.push(row(5, "b")).is_none());
+        assert_eq!(history.len(), 2);
+        assert_eq!(history.get(0).map(Row::text).as_deref(), Some("a"));
+        assert_eq!(texts(&history), ["a", "b"]);
+    }
+
+    #[test]
+    fn push_at_the_cap_returns_the_oldest_for_reuse() {
+        let mut history = History::new(2);
+        history.push(row(5, "a"));
+        history.push(row(5, "b"));
+        let evicted = history.push(row(5, "c"));
+        assert_eq!(evicted.as_ref().map(Row::text).as_deref(), Some("a"));
+        assert_eq!(texts(&history), ["b", "c"]);
+    }
+
+    #[test]
+    fn cap_zero_returns_the_pushed_row() {
+        let mut history = History::new(0);
+        let returned = history.push(row(5, "a"));
+        assert_eq!(returned.as_ref().map(Row::text).as_deref(), Some("a"));
+        assert_eq!(history.len(), 0);
+        assert_eq!(history.live_start(), at(1, 0));
+    }
+
+    #[test]
+    fn capacity_never_exceeds_the_cap() {
+        let mut capped = History::new(100);
+        for _ in 0..1_000 {
+            capped.push(row(5, "x"));
+        }
+        assert!(capped.rows.capacity() <= 100);
+        let mut roomy = History::new(10_000);
+        for _ in 0..20 {
+            roomy.push(row(5, "x"));
+        }
+        assert!(
+            (20..=32).contains(&roomy.rows.capacity()),
+            "{}",
+            roomy.rows.capacity()
+        );
+    }
+
+    #[test]
+    fn pushed_rows_are_numbered_from_the_live_line() {
+        let history = history(9, &["a", "bcdef+", "gh"]);
+        assert_eq!(history.row_start(0), Some(at(0, 0)));
+        assert_eq!(history.row_start(1), Some(at(1, 0)));
+        assert_eq!(history.row_start(2), Some(at(1, 5)));
+        assert_eq!(history.live_start(), at(2, 0));
+        assert_eq!(history.row_start(3), None);
+    }
+
+    #[test]
+    fn a_leading_spacer_is_not_counted() {
+        let history = history(9, &["abcd>+", "中"]);
+        assert_eq!(history.row_start(1), Some(at(0, 4)));
+        assert_eq!(content_len(history.get(0).expect("row 0")), 4);
+    }
+
+    #[test]
+    fn evicting_a_line_head_keeps_its_offsets() {
+        let history = history(2, &["abcde+", "fghij+", "k"]);
+        assert_eq!(texts(&history), ["fghij", "k"]);
+        assert_eq!(history.row_start(0), Some(at(0, 5)));
+        assert_eq!(history.row_start(1), Some(at(0, 10)));
+    }
+
+    #[test]
+    fn evicting_whole_lines_moves_the_oldest_line() {
+        let history = history(1, &["a", "b", "c"]);
+        assert_eq!(history.row_start(0), Some(at(2, 0)));
+    }
+
+    #[test]
+    fn pop_newest_returns_rows_to_the_live_screen() {
+        let mut history = history(9, &["a", "bcdef+", "gh"]);
+        let mut popped = Vec::new();
+        while let Some(row) = history.pop_newest() {
+            popped.push((row.text(), history.live_start()));
+        }
+        let expected = [("gh", at(1, 5)), ("bcdef", at(1, 0)), ("a", at(0, 0))];
+        assert_eq!(popped.len(), expected.len());
+        for ((text, live), (want_text, want_live)) in popped.iter().zip(expected) {
+            assert_eq!((text.as_str(), *live), (want_text, want_live));
+        }
+        assert!(history.pop_newest().is_none());
+    }
+
+    #[test]
+    fn clear_forgets_rows_but_not_numbers() {
+        let mut history = history(9, &["a", "b", "c"]);
+        history.clear();
+        assert_eq!(history.len(), 0);
+        assert_eq!(history.live_start(), at(3, 0));
+        history.push(row(5, "d"));
+        assert_eq!(history.row_start(0), Some(at(3, 0)));
+    }
+
+    #[test]
+    fn find_names_the_row_holding_an_offset() {
+        let mut history = history(3, &["abcde+", "fgh", "x"]);
+        assert_eq!(history.find(at(0, 7)), HistoryHit::Row(1));
+        assert_eq!(history.find(at(0, 99)), HistoryHit::Row(1));
+        assert_eq!(history.find(at(1, 0)), HistoryHit::Row(2));
+        assert_eq!(history.find(at(2, 0)), HistoryHit::Later);
+        history.push(row(5, "y"));
+        assert_eq!(history.find(at(0, 2)), HistoryHit::Gone);
+        assert_eq!(history.find(at(0, 7)), HistoryHit::Row(0));
+    }
+
+    #[test]
+    fn rebuild_keeps_the_newest_cap_rows() {
+        let mut history = History::new(2);
+        let rows = vec![row(2, "ab+"), row(2, "cd+"), row(2, "e")];
+        history.rebuild(rows, &[at(4, 0), at(4, 2), at(4, 4)], at(5, 0));
+        assert_eq!(texts(&history), ["cd", "e"]);
+        assert_eq!(history.row_start(0), Some(at(4, 2)));
+        assert_eq!(history.row_start(1), Some(at(4, 4)));
+        assert_eq!(history.live_start(), at(5, 0));
     }
 }
