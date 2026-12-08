@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use jetty_vt::{Config, DamageReport, Point, Position, Row, Size, Terminal};
+use jetty_vt::{Config, DamageReport, DecMode, Point, Position, Row, ScreenKind, Size, Terminal};
 
 fn terminal(cols: u16, rows: u16) -> Terminal {
     Terminal::new(Config::new(Size::new(cols, rows)))
@@ -233,4 +233,112 @@ fn erased_scrollback_positions_are_gone_and_never_reused() {
     let history = history_text(&t);
     assert_eq!(history, ["b", "c"]);
     assert_eq!(t.locate(p), None);
+}
+
+fn alt_flags(terminal: &Terminal) -> [bool; 3] {
+    let modes = terminal.modes();
+    [
+        modes.dec(DecMode::AltScreen47),
+        modes.dec(DecMode::AltScreen1047),
+        modes.dec(DecMode::AltScreen1049),
+    ]
+}
+
+#[test]
+fn mode_1049_enters_a_cleared_alternate_screen() {
+    let mut t = terminal(10, 2);
+    feed(&mut t, b"ab\x1b[?1049h");
+    assert_eq!(t.screen_kind(), ScreenKind::Alternate);
+    assert_eq!(shown(&t), text(&["", ""]));
+    let cursor = t.cursor();
+    assert_eq!((cursor.row, cursor.col), (0, 2));
+    assert_eq!(alt_flags(&t), [true; 3]);
+}
+
+#[test]
+fn mode_1049_clears_on_every_entry() {
+    let mut t = terminal(10, 2);
+    feed(&mut t, b"\x1b[?1049hold\x1b[?1049l\x1b[?1049h");
+    assert_eq!(shown(&t), text(&["", ""]));
+}
+
+#[test]
+fn mode_1049_leaves_primary_text_and_scrollback() {
+    let mut t = terminal(5, 2);
+    feed(&mut t, b"a\r\nb\r\nc\x1b[?1049h1\r\n2\r\n3\x1b[?1049l");
+    assert_eq!(t.screen_kind(), ScreenKind::Primary);
+    assert_eq!(shown(&t), text(&["b", "c"]));
+    assert_eq!(history_text(&t), ["a"]);
+    assert_eq!(alt_flags(&t), [false; 3]);
+}
+
+#[test]
+fn mode_47_switches_without_clearing() {
+    let mut t = terminal(10, 2);
+    feed(&mut t, b"\x1b[?47hold\x1b[?47lab\x1b[?47h");
+    assert_eq!(t.screen_kind(), ScreenKind::Alternate);
+    assert_eq!(shown(&t)[0].as_deref(), Some("old"));
+    assert_eq!(t.cursor().col, 5);
+}
+
+#[test]
+fn mode_1047_clears_on_exit_only() {
+    let mut t = terminal(10, 2);
+    feed(&mut t, b"\x1b[?47hX\x1b[?47l\x1b[?1047h");
+    assert_eq!(shown(&t)[0].as_deref(), Some("X"));
+    feed(&mut t, b"\x1b[?1047l\x1b[?47h");
+    assert_eq!(shown(&t)[0].as_deref(), Some(""));
+}
+
+#[test]
+fn leaving_through_another_mode_updates_every_flag() {
+    let mut t = terminal(10, 2);
+    feed(&mut t, b"\x1b[?1049h\x1b[?47l");
+    assert_eq!(t.screen_kind(), ScreenKind::Primary);
+    assert_eq!(alt_flags(&t), [false; 3]);
+}
+
+#[test]
+fn switching_returns_the_viewport_to_the_bottom() {
+    let mut t = two_rows_of_history();
+    t.scroll_viewport(1);
+    feed(&mut t, b"\x1b[?1049h");
+    assert_eq!(t.viewport_offset(), 0);
+}
+
+#[test]
+fn the_alternate_screen_scrolls_without_history() {
+    let mut t = terminal(5, 2);
+    feed(&mut t, b"\x1b[?1049h1\r\n2\r\n3");
+    assert_eq!(t.grid().history().len(), 0);
+    assert_eq!(shown(&t), text(&["2", "3"]));
+}
+
+#[test]
+fn erase_display_on_the_alternate_screen_leaves_primary_history_alone() {
+    let mut t = terminal(5, 2);
+    feed(&mut t, b"x\x1b[?1049habc\x1b[2J\x1b[?1049l");
+    assert_eq!(t.grid().history().len(), 0);
+    assert_eq!(shown(&t), text(&["x", ""]));
+}
+
+#[test]
+fn primary_positions_survive_an_alternate_visit() {
+    let mut t = terminal(5, 2);
+    feed(&mut t, b"ab");
+    let p = t.position_at(point(0, 1)).unwrap();
+    feed(&mut t, b"\x1b[?1049h");
+    assert_eq!(t.locate(p), None);
+    feed(&mut t, b"xyz\x1b[?1049l");
+    assert_eq!(t.locate(p), Some(point(0, 1)));
+}
+
+#[test]
+fn alternate_positions_end_with_their_session() {
+    let mut t = terminal(5, 2);
+    feed(&mut t, b"\x1b[?1049hab");
+    let q = t.position_at(point(0, 1)).unwrap();
+    assert_eq!(q.screen(), ScreenKind::Alternate);
+    feed(&mut t, b"\x1b[?1049l\x1b[?1049h");
+    assert_eq!(t.locate(q), None);
 }

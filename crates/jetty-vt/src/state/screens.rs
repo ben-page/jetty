@@ -30,7 +30,11 @@ impl Screens {
     }
 
     pub(crate) fn active_mut(&mut self) -> &mut Screen {
-        match self.active {
+        self.get_mut(self.active)
+    }
+
+    pub(crate) fn get_mut(&mut self, kind: ScreenKind) -> &mut Screen {
+        match kind {
             ScreenKind::Primary => &mut self.primary,
             ScreenKind::Alternate => &mut self.alternate,
         }
@@ -46,6 +50,27 @@ impl Screens {
     /// Both screens, for operations that treat them alike (resize).
     pub(crate) fn each_mut(&mut self) -> impl Iterator<Item = &mut Screen> {
         [&mut self.primary, &mut self.alternate].into_iter()
+    }
+
+    /// Makes `to` the active screen; returns `false` when it already was.
+    ///
+    /// The target takes the cursor, margins, tab stops and charsets of the screen being left, as xterm's single
+    /// cursor does; its saved cursor and kitty stack stay its own. Every row of the target is damaged.
+    pub(crate) fn switch_to(&mut self, to: ScreenKind) -> bool {
+        if to == self.active {
+            return false;
+        }
+        let (from, target) = match to {
+            ScreenKind::Alternate => (&self.primary, &mut self.alternate),
+            ScreenKind::Primary => (&self.alternate, &mut self.primary),
+        };
+        target.cursor = from.cursor;
+        target.margins = from.margins;
+        target.tabs.clone_from(&from.tabs);
+        target.charsets = from.charsets;
+        target.grid.mark_all();
+        self.active = to;
+        true
     }
 
     /// The stable position of `point` on the active screen.
@@ -72,6 +97,9 @@ impl Screens {
 mod tests {
     use super::*;
     use crate::config::Size;
+    use crate::state::Charset;
+    use crate::state::screen::Margins;
+    use crate::state::tabs::TabStops;
 
     fn screens() -> Screens {
         Screens::new(&Config::new(Size::new(5, 2)))
@@ -91,5 +119,60 @@ mod tests {
         assert_eq!(screens.locate(other), None);
         let own = Position::new(ScreenKind::Primary, 0, 0);
         assert_eq!(screens.locate(own), Some(Point { row: 0, col: 0 }));
+    }
+
+    #[test]
+    fn the_alternate_grid_holds_no_history() {
+        let mut config = Config::new(Size::new(5, 2));
+        config.scrollback = 100;
+        let screens = Screens::new(&config);
+        assert_eq!(screens.get(ScreenKind::Primary).grid.history().cap(), 100);
+        assert_eq!(screens.get(ScreenKind::Alternate).grid.history().cap(), 0);
+    }
+
+    #[test]
+    fn switch_to_carries_cursor_margins_tabs_and_charsets() {
+        let mut screens = screens();
+        let primary = screens.get_mut(ScreenKind::Primary);
+        primary.cursor.row = 1;
+        primary.cursor.col = 2;
+        primary.cursor.pending_wrap = true;
+        primary.margins = Margins { top: 0, bottom: 1 };
+        primary.tabs = TabStops::new(10);
+        primary.charsets.g[0] = Charset::DecSpecialGraphics;
+        let expected = (
+            primary.cursor,
+            primary.margins,
+            primary.tabs.clone(),
+            primary.charsets,
+        );
+
+        assert!(screens.switch_to(ScreenKind::Alternate));
+        assert_eq!(screens.kind(), ScreenKind::Alternate);
+        let alternate = screens.get(ScreenKind::Alternate);
+        assert_eq!(
+            (
+                alternate.cursor,
+                alternate.margins,
+                alternate.tabs.clone(),
+                alternate.charsets
+            ),
+            expected
+        );
+        assert_eq!(alternate.saved, None);
+        assert!(!screens.switch_to(ScreenKind::Alternate));
+    }
+
+    #[test]
+    fn switching_marks_every_row_of_the_new_screen() {
+        let mut screens = screens();
+        screens
+            .get_mut(ScreenKind::Alternate)
+            .grid
+            .take_damage(&mut Vec::new());
+        screens.switch_to(ScreenKind::Alternate);
+        let mut rows = Vec::new();
+        let full = screens.active_mut().grid.take_damage(&mut rows);
+        assert_eq!((full, rows), (true, vec![0, 1]));
     }
 }

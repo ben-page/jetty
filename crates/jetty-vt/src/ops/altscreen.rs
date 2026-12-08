@@ -1,15 +1,68 @@
-//! The alternate-screen modes.
+//! The alternate-screen modes: 47, 1047, 1048 and 1049.
 
-use crate::ops::Ctx;
+use super::{Ctx, cursor, scrollback};
+use crate::grid::ScreenKind;
+use crate::state::DecMode;
 
-/// Switches screens (`?47`). Body: plan 04.
-pub(crate) fn mode_47(_ctx: &mut Ctx<'_>, _on: bool, _was: bool) {}
+/// Switches screens without clearing (`?47`).
+pub(crate) fn mode_47(ctx: &mut Ctx<'_>, on: bool, _was: bool) {
+    switch(ctx, target(on));
+}
 
-/// Switches screens, clearing the alternate on leaving (`?1047`). Body: plan 04.
-pub(crate) fn mode_1047(_ctx: &mut Ctx<'_>, _on: bool, _was: bool) {}
+/// Switches screens; leaving clears the alternate screen first (`?1047`).
+pub(crate) fn mode_1047(ctx: &mut Ctx<'_>, on: bool, _was: bool) {
+    if !on && ctx.state.screens.kind() == ScreenKind::Alternate {
+        scrollback::clear(ctx.screen());
+    }
+    switch(ctx, target(on));
+}
 
-/// Saves or restores the cursor (`?1048`). Body: plan 04.
-pub(crate) fn mode_1048(_ctx: &mut Ctx<'_>, _on: bool, _was: bool) {}
+/// Saves or restores the cursor in the active screen's own slot (`?1048`).
+pub(crate) fn mode_1048(ctx: &mut Ctx<'_>, on: bool, _was: bool) {
+    if on {
+        cursor::save_cursor(ctx);
+    } else {
+        cursor::restore_cursor(ctx);
+    }
+    report_active_screen(ctx);
+}
 
-/// Saves the cursor and switches screens (`?1049`). Body: plan 04.
-pub(crate) fn mode_1049(_ctx: &mut Ctx<'_>, _on: bool, _was: bool) {}
+/// Saves the cursor and enters a cleared alternate screen; leaving restores the cursor (`?1049`).
+pub(crate) fn mode_1049(ctx: &mut Ctx<'_>, on: bool, _was: bool) {
+    if on {
+        cursor::save_cursor(ctx);
+        switch(ctx, ScreenKind::Alternate);
+        scrollback::clear(ctx.screen());
+    } else {
+        switch(ctx, ScreenKind::Primary);
+        cursor::restore_cursor(ctx);
+    }
+}
+
+fn target(on: bool) -> ScreenKind {
+    if on {
+        ScreenKind::Alternate
+    } else {
+        ScreenKind::Primary
+    }
+}
+
+/// Switches to `to`, bringing the viewport back to the live screen, and reports the result in every flag.
+fn switch(ctx: &mut Ctx<'_>, to: ScreenKind) {
+    if ctx.state.screens.switch_to(to) {
+        ctx.state.viewport.scroll_to_bottom();
+    }
+    report_active_screen(ctx);
+}
+
+/// xterm reports all three modes from the buffer in use, whichever mode switched it.
+fn report_active_screen(ctx: &mut Ctx<'_>) {
+    let alternate = ctx.state.screens.kind() == ScreenKind::Alternate;
+    for mode in [
+        DecMode::AltScreen47,
+        DecMode::AltScreen1047,
+        DecMode::AltScreen1049,
+    ] {
+        ctx.state.modes.set_dec(mode, alternate);
+    }
+}

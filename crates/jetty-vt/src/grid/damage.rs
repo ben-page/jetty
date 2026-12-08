@@ -51,7 +51,6 @@ impl Damage {
         }
     }
 
-    #[expect(dead_code, reason = "used by plan 04")]
     /// Marks every row.
     pub(crate) fn mark_all(&mut self) {
         self.full = true;

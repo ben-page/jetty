@@ -96,6 +96,11 @@ impl Grid {
         self.damage.mark_range(rows);
     }
 
+    /// Marks every row damaged.
+    pub(crate) fn mark_all(&mut self) {
+        self.damage.mark_all();
+    }
+
     /// Appends the damaged rows to `out` and clears the damage; returns whether every row was damaged.
     pub(crate) fn take_damage(&mut self, out: &mut Vec<u16>) -> bool {
         self.damage.take(out)
