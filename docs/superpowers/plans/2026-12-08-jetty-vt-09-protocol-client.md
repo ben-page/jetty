@@ -868,3 +868,97 @@ MEASURED. Plan 09 added no conformance case, so it made no section 6.1 expected-
 - Deferred minor findings are listed in the ledger (`overnight/09.md`), among them: the pointer and app wiring for
   spans and focus has no unit test; the server has no test crossing a 512-row chunk; `messages.rs` is over 1700 lines
   (R7).
+
+## Rulings for review
+
+Source: the overnight ledger `overnight/09.md` (34 `Ruling:` lines: R1 to R32, plus the amended R13 and a second line
+numbered R20). Each states its reason and the cost if wrong in the ledger; the one-line form is here.
+
+| Ruling | Decision |
+|---|---|
+| R1 | Run proceeds on base f3d86e2 with tasks 1-2, 3 to 10 in order. |
+| R2 | P2 passes: jetty-term has no rio dependency; the plan's `grep -c rio` hit is `criterion`. The check reads `grep -cE '^rio\|rio-vt\|rio_vt'` -> 0. |
+| R3 | P3's STOP is overridden: the 2 jetty-vt known failures (`csi_s_with_a_parameter_does_not_save`, plan 01; `text_restores_tabs`, plan 02) are recorded and the run continues; 09 edits no engine or vt-diff file (D9). |
+| R4 | Task 10 reports the known-failure count as 2, not 0, and plan 07 as unlanded (speed and memory gate NOT MEASURED). |
+| R5 | Tasks 1-2 Step 1 runs three real filters (`--test storage positions_` expect 2; `text_event` expect 3; `--test input kitty_feature_off_sends_text_as_utf8` expect 1) and STOPs on 0; the plan's `encode_text` filter matches no test. |
+| R6 | `PROTO_VERSION` becomes 9 with variant indices and golden hex counted from the base; main's Overview also uses 9, so the rebase makes it 10 (conflicts in messages.rs, lib.rs, golden.rs). |
+| R7 | New protocol types go in new modules `keys.rs`, `positions.rs` (and `search.rs`); existing oversized files are not split. |
+| R8 | 08's `modes::mouse_event` moves to `wire::mouse_event`, keeping its by-value signature; Task 6 deletes only `TermState::mouse_report`. |
+| R9 | `KITTY_DEFAULT` stays `false`; its rustdoc now says the switch waits for the host setting `[keyboard] kitty_protocol` (design §5.1). |
+| R10 | `row_starts` always has exactly `rows` entries (a row with no position takes the previous entry's); the client drops the connection otherwise. |
+| R11 | The caps test `validate_server_rejects_bad_update` gets 24 row starts for its 24-row update. |
+| R12 | `ScreenView` and `Pos` derive `Default` beside `PartialOrd, Ord, Hash`. |
+| R13 | (Amended below.) `text_chunk` orders its endpoints by `Pos`. |
+| R13 (amended) | `text_chunk` does not order its endpoints; the engine's `More { from, to }` is already ordered. `run_chunked` MUST resume with `PosRange(p, range.start.max(range.end))`. Pinned by `a_reversed_range_resumes_where_it_stopped`. |
+| R14 | `position_at_line` clamps as `text_between` did (line to `[-history, rows-1]`, col to `cols-1`); `SelectText` tests keep their expected text. |
+| R15 | No adapter walk to clamp an end past its logical line; the engine's `Grid::locate` does it, pinned by `an_end_past_the_line_reads_to_the_line_end`. |
+| R16 | jetty-term gains `thiserror.workspace = true`. |
+| R17 | `row_starts` is recycled through `Scratch` like `changed`. |
+| R18 | Input methods encode into a fresh `Vec<u8>` per event; the lock is dropped before the write. |
+| R19 | The five `router/input.rs` methods encode through `guarded`, so an encoder panic kills one terminal, not the router thread. |
+| R20 | jetty-pty's three test-only `text_between` calls are rewritten to read through `row_starts` and `text_chunk` (outside roadmap row 09). |
+| R20 (second line) | Protocol enums are `non_exhaustive`: unknown key name -> None, unknown screen -> Primary, unknown span -> Word. |
+| R21 | Task 6 Step 4's grep excludes `jetty-vt` and `vt-diff` and matches `\.mouse_report\(\|fn mouse_report`. |
+| R22 | The rewritten panic test also checks `Span` answers `(request, None)` and `Search` answers `(request, Gone)` exactly once. |
+| R23 | `ClickCounter::press(now, at)` takes a `Pos`. |
+| R24 | `KeyRouter::forget()` runs whenever `focus_changes` reports any change. |
+| R25 | Task 7 Step 4's grep excludes `vt-diff`; the term_view.rs test that set `u.modes.bracketed_paste` uses `alt_screen`. |
+| R26 | Wheel on the alternate screen with reporting off sends `ClientMsg::Mouse` wheel presses; the engine's alternate scroll (DECSET 1007, DECCKM) decides. `WheelAction::Arrows` becomes `AlternateScroll { up, count }`. |
+| R27 | No IME commit is wired (`app/ime.rs` absent); `ClientMsg::Text` is sent for egui `Text` with no waiting press. |
+| R28 | `selection_survives` compares a changed live row's text only when the update keeps the old column and row counts; after a resize it trusts positions. |
+| R29 | Select all ends at the viewport's last row start; scrolled back it stops there (a `newest` field would fix it). |
+| R30 | Task 10 Step 2 edits only a file named exactly `0021-kitty-keyboard-and-input-methods.md`; absent on the base, so skipped. |
+| R31 | Triple-click stays client-side as a `Line` selection from offset 0 to `u32::MAX`, which names the same text as `SpanKind::Line`. |
+| R32 | The stale `Terminal::resize` rustdoc ("Text does not reflow yet") is left untouched (D9); plan 04's owner. |
+
+### Conformance cases added
+
+None. Plan 09 added no case to the conformance corpus (it edits no `jetty-vt` or `vt-diff` file, D9), so there is no
+section 6.1 expected-value row: case, expected value, principle and deciding quotes are all not applicable.
+Totals at the branch head: `cases: 482, passing on jetty-vt: 480, rio: 190, alacritty: 178`.
+
+## Deviations from this plan
+
+Each is a place the code deliberately differs from the plan's text (standards section 4). The ruling or report that
+decided it is in brackets. Count: 22 deviations, then the deferred minor findings.
+
+1. `mouse_event` is `wire::mouse_event(MouseEvent)` by value; the plan wrote `&MouseEvent` [R8].
+2. Task 6 deletes only `TermState::mouse_report`; the "helper in modes.rs" moved to `wire.rs` instead of being deleted [R8].
+3. `Chunk::More` and `text_chunk` do not order endpoints (plan: order by `Pos`); callers resume with `range.start.max(range.end)` [R13 amended].
+4. Protocol-side matches carry wildcards (plan: exhaustive), because the enums are `non_exhaustive`; unknown values coerce [R20 second line].
+5. Shift with a non-ASCII layout char takes the char as the key (spec rule applied with Shift too) [Task 7 report, D3].
+6. A shifted symbol with no physical key falls back to its unshifted neighbour; the plan was silent [Task 7 report].
+7. Super is not mapped to a mod bit, although D3 says mods are kitty's; browser, launch, copy, cut and paste keys send nothing [Task 7 report].
+8. Wheel on the alternate screen sends wheel `Mouse` presses and the engine's alternate scroll decides (plan: `Named(Up/Down)` key events). After the final review, with reporting on, Shift held and the alternate screen, `wheel_action` returns None [R26, final report fix 1].
+9. `selection_survives` skips the changed-row text rule after a resize (plan rule 4 as written kills every selection on resize) [R28].
+10. Select all stops at the viewport's last row when scrolled back [R29].
+11. `row_starts` pads rows with no position and is recycled through `Scratch` (plan: moved like `changed`, no padding) [R10, R17].
+12. Input methods encode into a fresh `Vec` and run through `guarded` (plan: `owned`, reused buffer) [R18, R19].
+13. `position_at_line` clamps like `text_between`; no adapter walk for an end past its line [R14, R15].
+14. jetty-term gains a `thiserror` dependency (plan: none new) [R16].
+15. New protocol types in new modules; messages.rs, caps.rs, router.rs and session.rs stay over the ~400-line rule [R7].
+16. `KITTY_DEFAULT` stays `false`; Review Focus 6 is pinned only by the engine's tests and `ClientMsg::Text` reaching `encode_text` [R9].
+17. Three jetty-pty test call sites rewritten, outside roadmap row 09 [R20].
+18. Pre-flight and step checks were reworded: P2's grep, Task 1-2's test filters, Task 6 Step 4's grep, Task 7 Step 4's grep, and the P3 STOP overridden [R2, R3, R5, R21, R25].
+19. `KeyRouter::forget()` is called on any focus change and focus state does not advance while the link is down (plan: no caller named) [R24, Task 8 fix].
+20. No IME commit wiring and no ADR-0021 edit; Task 10 commits one doc, and its "known failures" count is 2, not 0 [R27, R30, R4].
+21. Task 5 deleted `tests/session.rs copy_by_absolute_lines_survives_output` (it needs `epoch`/`scrolled`; Task 6 carries the `SelectRange` equivalent) and split `focus_reports_only_when_the_program_asked` into two tests [Task 5 report].
+22. Bench id `text_between_10k_x_200` kept for baseline continuity though it now measures chunked reads [Task 6 report]; the existing caps test was edited [R11]; `PROTO_VERSION` is 9 on this branch and becomes 10 on rebase [R6].
+
+### Deferred minor findings left in place
+
+Triaged "may stay" by the final review (ledger lines for Tasks 3 to 10); 39 ledger entries, of which the final review fixed 6 (below):
+
+- Task 3: F key out of range reports `CapError::BadNumber`; per-variant docs restate the name and `mods` is a bare `u8`; new modules are `pub mod` and also re-exported; caps tests spell `crate::KeyEvent` inline.
+- Task 4: unknown `ScreenView`, `PatternKind`, `CaseMode`, `Direction` coerce silently; a `KeyName` missing from `named_key_map!` converts to None and only the count (76) is pinned; `term` is `pub(crate)`; the `row_starts`/`oldest` fallback to `Pos::default()` is untested; the resume rule is copied in tests/wire.rs.
+- Task 5: `text_is_typed_as_given` does not pin `Text` reaching `encode_text` (kitty off); `updates_carry_row_starts` checks length only; split updates clone `row_starts`; three tests were never shown failing (`input_for_another_windows_terminal_is_ignored`, `a_release_alone_types_nothing`, `mouse_reports_come_from_the_engine`); `typed()` helper name.
+- Task 6: queries.rs `Err(other)` arm and `read_range` outcome naming; the `each_chunk_takes_the_lock_afresh` power resolved; bench id names a deleted API; `viewport_text` duplicated in jetty-pty; jetty-pty dev-dependency order; late duplicate answers unseen in the isolation tests.
+- Task 7: `may_type_text`/`is_modifier` are `pub`; tests written with the code were not all shown failing; `suppress_text` lingers in the frame; an over-long text sends key and text; Super unmapped; overlong rustdoc line.
+- Task 8: the `none()` test helper; `report_focus` has no test.
+- Task 9: press with no position keeps the old selection; PRIMARY skipped while a span is pending, wiring untested; `selection_survives` length; `sel_range` relies on screen-first ordering.
+- Task 10: plan D3 entry says "as written" while listing deviations (see items 5 to 7).
+
+Fixed by the final review (commit c6c58cd) and so not deferred: the Shift+wheel rule, the jetty-vt.md wording and
+`TEXT_ROWS_PER_CALL`/`modes` row, the search conversions moved into `wire.rs`, `mouse_mods` moved into `input.rs`,
+`select_all` clearing `pending_span`, and a server test crossing a chunk
+(`a_reversed_range_longer_than_one_chunk_reads_in_order`). Not measured: `select_all` clearing `pending_span` has no test.
