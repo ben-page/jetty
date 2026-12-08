@@ -1,0 +1,35 @@
+# ANSI and DEC private modes. Case format: see src/spec.rs. Every expected value is a ruling under
+# design §6.1, with its sources (one quote per entry) and principle.
+# xterm source quotes: ThomasDickey/xterm-snapshots fe8ad11 (master, read 2026-12-07).
+
+[[case]]
+name = "lnm_lf_also_returns"
+covers = ["`SM 20`"]
+size = [10, 3]
+steps = [ { bytes = '\e[20hab\ncd' } ]
+principle = 2
+sources = [
+  "VT100 User Guide, chapter 3, LNM (https://vt100.net/docs/vt100-ug/chapter3.html): \"The set state causes the LF to imply movement to the first position of the following line and causes the RETURN key to send the two codes (CR, LF). This is the New Line (NL) option.\"",
+  "VT510 RM, LNM (https://vt100.net/docs/vt510-rm/LNM.html): \"If LNM is set, then the cursor moves to the first column on the next line when the terminal receives an LF, FF, or VT character.\"",
+  "xterm ctlseqs, SM (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"Ps = 2 0 ⇒ Automatic Newline (LNM).\"",
+  "xterm charproc.c, ansi_modes() (line 7493), case 20 LNM (line 7511): '(*func) (&xw->flags, LINEFEED);'; case CASE_VMOT (line 3789): 'xtermIndex(xw, 1); if (xw->flags & LINEFEED) CarriageReturn(xw);'",
+]
+[case.expect]
+screen = ["ab", "cd", ""]
+cursor = [1, 2]
+
+[[case]]
+name = "decom_reset_homes_cursor"
+covers = ["`DECSET 6`"]
+size = [10, 5]
+steps = [ { bytes = '\e[2;4r\e[?6h\e[3;3H\e[?6lX' } ]
+principle = 2
+sources = [
+  "VT100 User Guide, chapter 3, DECOM: Origin Mode (https://vt100.net/docs/vt100-ug/chapter3.html#DECOM): \"The cursor is moved to the new home position when this mode is set or reset.\"",
+  "VT510 RM, DECOM (https://vt100.net/docs/vt510-rm/DECOM.html): \"When DECOM is reset, the home cursor position is at the upper-left corner of the screen. The starting point for line numbers is independent of the margins.\"",
+  "xterm charproc.c, dpmodes() (line 7587), case srm_DECOM (line 7691): '(*func) (&xw->flags, ORIGIN); CursorSet(screen, 0, 0, xw->flags);', so reset homes the cursor to row 0, column 0 of the screen",
+  "xterm ctlseqs, DECRST (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"Ps = 6 ⇒ Normal Cursor Mode (DECOM), VT100.\"",
+]
+[case.expect]
+screen = ["X", "", "", "", ""]
+cursor = [0, 1]

@@ -1,8 +1,13 @@
 //! Runs conformance cases on the two engines and compares the result with each case's expectation.
 
-use crate::SCROLLBACK;
+use serde::Deserialize;
+
 use crate::snap::{Alacritty, Cell, Engine, Rio, Snap, attr};
 use crate::spec::{ATTR_NAMES, SpecCase, SpecStep};
+use crate::{Error, SCROLLBACK};
+
+/// The file, in a case directory, that lists the cases each engine is known to fail.
+pub const KNOWN_FAILURES_FILE: &str = "known-failures.toml";
 
 /// An engine a case runs on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -162,6 +167,48 @@ pub fn run(cases: &[SpecCase]) -> Vec<CaseResult> {
         .collect()
 }
 
+/// A case an engine is known to fail, from `known-failures.toml`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KnownFailure {
+    /// The engine's [`EngineKind::name`].
+    pub engine: String,
+    /// The case name.
+    pub case: String,
+    /// One line: what the engine does instead.
+    pub reason: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawKnownFailures {
+    #[serde(default)]
+    failure: Vec<KnownFailure>,
+}
+
+/// Parses `known-failures.toml`: `[[failure]]` tables of `engine`, `case` and `reason`.
+///
+/// # Errors
+///
+/// Returns [`Error::Spec`] (file `known-failures.toml`) for malformed TOML, a missing or
+/// unknown field, or an engine that is not one of [`EngineKind::ALL`].
+pub fn load_known_failures(toml: &str) -> Result<Vec<KnownFailure>, Error> {
+    let err = |message: String| Error::Spec {
+        file: KNOWN_FAILURES_FILE.to_owned(),
+        message,
+    };
+    let raw: RawKnownFailures = ::toml::from_str(toml).map_err(|e| err(e.to_string()))?;
+    for f in &raw.failure {
+        if !EngineKind::ALL.iter().any(|e| e.name() == f.engine) {
+            return Err(err(format!(
+                "case {:?}: unknown engine {:?}",
+                f.case, f.engine
+            )));
+        }
+    }
+    Ok(raw.failure)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -232,6 +279,36 @@ mod tests {
                 "{}",
                 e.name()
             );
+        }
+    }
+
+    #[test]
+    fn known_failures_parse_and_reject_bad_entries() {
+        let doc = r#"
+# header comment
+[[failure]]
+engine = "rio"
+case = "c"
+reason = "does something else"
+"#;
+        assert_eq!(
+            load_known_failures(doc).unwrap(),
+            vec![KnownFailure {
+                engine: "rio".into(),
+                case: "c".into(),
+                reason: "does something else".into(),
+            }]
+        );
+        assert_eq!(load_known_failures("# only a comment\n").unwrap(), vec![]);
+        for bad in [
+            doc.replace("\"rio\"", "\"xterm\""),
+            doc.replace("reason =", "why ="),
+            doc.replace("case = \"c\"\n", ""),
+        ] {
+            match load_known_failures(&bad) {
+                Err(crate::Error::Spec { file, .. }) => assert_eq!(file, "known-failures.toml"),
+                other => panic!("{bad}: expected Error::Spec, got {other:?}"),
+            }
         }
     }
 }

@@ -1,0 +1,36 @@
+# C0 controls and printing. Case format: see src/spec.rs. Every expected value is a ruling under
+# design §6.1, with its sources (one quote per entry) and principle.
+# xterm source quotes: ThomasDickey/xterm-snapshots fe8ad11 (master, read 2026-12-07).
+
+[[case]]
+name = "print_crlf"
+covers = ["`CR`", "`LF` · `VT` · `FF`"]
+size = [10, 3]
+steps = [ { bytes = 'ab\r\ncd' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs, Single-character functions (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"CR Carriage Return (CR is Ctrl-M).\"; \"LF Line Feed or New Line (NL). (LF is Ctrl-J).\"",
+  "xterm cursor.c, CarriageReturn() (line 345): '* Moves Cursor To First Column In Line'; charproc.c case CASE_VMOT (line 3789), '* form feed, line feed, vertical tab': 'xtermIndex(xw, 1);' then CarriageReturn() only 'if (xw->flags & LINEFEED)' (LNM), so with LNM reset LF moves down and keeps the column",
+  "VT100 User Guide, chapter 3, Table 3-10 Control Characters (https://vt100.net/docs/vt100-ug/chapter3.html): CR \"Move cursor to the left margin on the current line.\"; LF \"This code causes a line feed or a new line operation. (See new line mode).\"",
+  "VT510 RM, LNM (https://vt100.net/docs/vt510-rm/LNM.html): \"If LNM is reset, then the cursor moves to the current column on the next line when the terminal receives an LF, FF, or VT character.\"",
+]
+[case.expect]
+screen = ["ab", "cd", ""]
+cursor = [1, 2]
+
+[[case]]
+name = "autowrap_pending_then_print"
+covers = ["Pending wrap", "`DECSET 7`"]
+size = [5, 3]
+steps = [ { bytes = 'abcdef' } ]
+principle = 2
+sources = [
+  "xterm manual, autoWrap resource (xterm.man, line 2648): \"Specifies whether or not auto-wraparound should be enabled. This is the same as the VT102 DECAWM. The default is “true”.\" (DEC's power-up default differs, VT510 RM DECAWM \"Default: No autowrap\"; xterm deliberately enables it by resource default, so autowrap is on here)",
+  "xterm manual, -aw option (xterm.man): \"Auto-wraparound allows the cursor to automatically wrap to the beginning of the next line when it is at the rightmost position of a line and text is output.\"",
+  "VT510 RM, DECAWM (https://vt100.net/docs/vt510-rm/DECAWM.html): \"If the DECAWM function is set, then graphic characters received when the cursor is at the right border of the page appear at the beginning of the next line.\"",
+  "xterm charproc.c, dotext() (line 7089): after WriteText, 'If screen->cur_col is less than next_col, we must have hit the right margin - so set the do_wrap flag.' (line 7310 'screen->do_wrap = (Boolean) (screen->cur_col < next_col);'); the next print does 'if (screen->do_wrap) { screen->do_wrap = False; if ((xw->flags & WRAPAROUND)) { WrapLine(xw); }' (line 7291): 'e' fills the last column and leaves the cursor there, 'f' wraps",
+  "xterm ctlseqs, DECSET (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"Ps = 7 ⇒ Auto-Wrap Mode (DECAWM), VT100.\"",
+]
+[case.expect]
+screen = ["abcde", "f", ""]
+cursor = [1, 1]

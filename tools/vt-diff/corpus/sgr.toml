@@ -1,0 +1,20 @@
+# Select graphic rendition. Case format: see src/spec.rs. Every expected value is a ruling under
+# design §6.1, with its sources (one quote per entry) and principle.
+# xterm source quotes: ThomasDickey/xterm-snapshots fe8ad11 (master, read 2026-12-07).
+
+[[case]]
+name = "sgr21_double_underline"
+covers = ["`SGR 21`"]
+size = [10, 2]
+steps = [ { bytes = '\e[21mX' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs, SGR (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"Ps = 2 1 ⇒ Doubly-underlined, ECMA-48 3rd.\"",
+  "ECMA-48 5th edition (June 1991), 8.3.117 SGR - SELECT GRAPHIC RENDITION (https://ecma-international.org/wp-content/uploads/ECMA-48_5th_edition_june_1991.pdf): \"21 doubly underlined\"",
+  "xterm charproc.c, case CASE_SGR (line 4373), 'case 21: /* doubly-underlined */' (line 4464): 'UIntSet(xw->flags, ATR_DBL_UNDER);', the double-underline flag alone (single underline is the separate UNDERLINE flag, SGR 4)",
+]
+[[case.expect.cells]]
+row = 0
+col = 0
+text = "X"
+attrs = ["double-underline"]

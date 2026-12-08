@@ -1,0 +1,61 @@
+# The conformance cases each engine is known to fail (tests/conformance.rs keeps this list exact).
+#
+# [[failure]]
+# engine = "rio" | "alacritty"
+# case   = "<case name>"
+# reason = "<one line: what the engine does instead>"
+
+[[failure]]
+engine = "alacritty"
+case = "cuu_stops_at_top_margin"
+reason = "ignores the top margin with origin mode off: CUU 9 from row 3 stops at row 0, not the margin row 2"
+
+[[failure]]
+engine = "alacritty"
+case = "dch_past_right_edge"
+reason = "clamps the count to the width, not the cells left, so DCH 5 at column 7 also erases f and g left of the cursor"
+
+[[failure]]
+engine = "alacritty"
+case = "decom_reset_homes_cursor"
+reason = "homes the cursor on DECOM set only: after reset it stays at (3, 3) and X lands there"
+
+[[failure]]
+engine = "alacritty"
+case = "ed1_cursor_row1_clears_row0"
+reason = "keeps row 0: its ED 1 loop starts at row 1 (> 1 guard)"
+
+[[failure]]
+engine = "alacritty"
+case = "lnm_lf_also_returns"
+reason = "stores LNM but LF ignores it: LF keeps the column, so cd starts at column 2"
+
+[[failure]]
+engine = "alacritty"
+case = "sgr21_double_underline"
+reason = "reads SGR 21 as bold off, so the cell has no double underline"
+
+[[failure]]
+engine = "rio"
+case = "cuu_stops_at_top_margin"
+reason = "ignores the top margin with origin mode off (move_up goes through goto, clamped to row 0): X lands on row 0"
+
+[[failure]]
+engine = "rio"
+case = "dch_past_right_edge"
+reason = "clamps the count to the width, not the cells left (delete_chars), so DCH 5 at column 7 also erases f and g left of the cursor"
+
+[[failure]]
+engine = "rio"
+case = "ed1_cursor_row1_clears_row0"
+reason = "keeps row 0: its ED 1 loop starts at row 1 (> 1 guard)"
+
+[[failure]]
+engine = "rio"
+case = "lnm_lf_also_returns"
+reason = "stores LNM but LF ignores it: LF keeps the column, so cd starts at column 2"
+
+[[failure]]
+engine = "rio"
+case = "sgr21_double_underline"
+reason = "reads SGR 21 as bold off, so the cell has no double underline"

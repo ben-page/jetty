@@ -216,7 +216,7 @@ intermediates, and drop a sequence that overflows (engine behaviors table).
 | `CSI 1 K` · `CSI 2 K` | EL erase left / line | Y | Y | yes | v1 | |
 | `CSI Ps L` | IL insert lines | P | P | yes | v1 | Neither moves the cursor to the left margin; VT510 IL does. rio: new lines keep the full template (rio#2152). No-op outside the region. |
 | `CSI Ps M` | DL delete lines | P | P | yes | v1 | Same as IL. |
-| `CSI Ps P` | DCH delete characters | Y | P | yes | v1 | ala clamps the count to the width, not the cells left, and erases left of the cursor. |
+| `CSI Ps P` | DCH delete characters | P | P | yes | v1 | Both clamp the count to the width, not the cells left, so when Pn exceeds the cells to the right margin they erase cells left of the cursor. |
 | `CSI Ps S` | SU scroll up | Y | Y | yes | v1 | Lines go to scrollback per decision 9. |
 | `CSI Ps T` | SD scroll down | Y | Y | yes | v1 | |
 | `CSI Ps ; Ps ; Ps ; Ps ; Ps T` | XTHIMOUSE | P | P | obsolete | won't | Both scroll down by the first parameter instead; consume it. |
@@ -335,7 +335,7 @@ intermediates, and drop a sequence that overflows (engine behaviors table).
 | `DECSET 3` | DECCOLM 132 columns | P | P | rare | v1 | Both reset margins, home and clear on set and reset, without changing width or requiring mode 40. Keep that, as both do. |
 | `DECSET 4` | DECSCLM smooth scroll | N | N | rare | won't | Accept, no effect. |
 | `DECSET 5` | DECSCNM reverse video | N | N | rare | v2 | Decision 11. |
-| `DECSET 6` | DECOM origin mode | P | P | rare | v1 | rio never homes (rio#2151); ala homes on set only. VT100 User Guide: home on set and reset. |
+| `DECSET 6` | DECOM origin mode | P | P | rare | v1 | rio 0.5.32 never homes (rio#2151); the fork build Jetty uses homes on set and reset; ala homes on set only. VT100 User Guide: home on set and reset. |
 | `DECSET 7` | DECAWM autowrap | Y | Y | yes | v1 | |
 | `DECSET 8` | DECARM autorepeat | N | N | obsolete | won't | |
 | `DECSET 9` | X10 mouse | Y | N | rare | v1 | Jetty leaves it unmapped today. |
