@@ -451,7 +451,7 @@ fn serve(inner: &BusInner, stream: UnixStream) {
 }
 
 /// The server side of SASL EXTERNAL: accepts any uid.
-fn accept_sasl(reader: &mut BufReader<UnixStream>, writer: &Mutex<UnixStream>) -> bool {
+pub(crate) fn accept_sasl(reader: &mut BufReader<UnixStream>, writer: &Mutex<UnixStream>) -> bool {
     let mut line = Vec::new();
     for _ in 0..16 {
         line.clear();
@@ -478,7 +478,7 @@ fn accept_sasl(reader: &mut BufReader<UnixStream>, writer: &Mutex<UnixStream>) -
 
 /// The next message, or `None` when the client went away or sent something that does not decode (a real bus
 /// disconnects such a client).
-fn read_message(reader: &mut impl Read) -> Option<Message> {
+pub(crate) fn read_message(reader: &mut impl Read) -> Option<Message> {
     let mut prefix = [0u8; 16];
     reader.read_exact(&mut prefix).ok()?;
     let total = Message::needed(&prefix).ok()??;

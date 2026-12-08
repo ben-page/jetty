@@ -45,6 +45,13 @@ impl Signature {
         parse_types(&self.0)
     }
 
+    /// A signature written as a literal in this crate's source.
+    #[allow(clippy::expect_used)]
+    pub(crate) fn fixed(s: &'static str) -> Self {
+        Self::parse(s)
+            .expect("a signature literal in this crate's source is valid (tests send every one)")
+    }
+
     /// The signature of a type that came from a validated signature (any sub-type of one is valid too).
     pub(crate) fn of(t: &Type) -> Self {
         Self(t.signature())

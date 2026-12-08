@@ -774,3 +774,53 @@ fn well_known_sender_without_an_owner_matches_nothing() {
         "an unowned name's rule matched a signal"
     );
 }
+
+#[test]
+fn peer_ping_and_machine_id_are_answered_on_any_path() {
+    let bus = FakeBus::new();
+    let server = bus.connect();
+    let (handler, calls) = recording_echo();
+    server.export("/obj", Box::new(handler)).unwrap();
+    let client = bus.connect();
+    for path in ["/obj", "/nowhere", "/"] {
+        let ping = call_to(
+            server.unique_name(),
+            path,
+            "org.freedesktop.DBus.Peer",
+            "Ping",
+        );
+        let reply = client.call(ping, WAIT).unwrap();
+        assert_eq!(reply.kind, MessageType::MethodReturn, "Ping on {path}");
+        assert_eq!(reply.body, Vec::<Value>::new());
+    }
+    assert!(
+        calls.try_recv().is_err(),
+        "the object's handler never saw Ping"
+    );
+    let id = call_to(
+        server.unique_name(),
+        "/nowhere",
+        "org.freedesktop.DBus.Peer",
+        "GetMachineId",
+    );
+    // A machine without a machine id gets an error, never a made-up id.
+    match client.call(id, WAIT) {
+        Ok(reply) => {
+            let id = first_str(&reply);
+            assert_eq!(id.len(), 32, "{id}");
+            assert!(id.bytes().all(|b| b.is_ascii_hexdigit()), "{id}");
+        }
+        Err(DbusError::Remote { name, .. }) => assert_eq!(name, error_name::FAILED),
+        Err(e) => panic!("{e:?}"),
+    }
+    let other = call_to(
+        server.unique_name(),
+        "/nowhere",
+        "org.freedesktop.DBus.Peer",
+        "Nope",
+    );
+    match client.call(other, WAIT) {
+        Err(DbusError::Remote { name, .. }) => assert_eq!(name, error_name::UNKNOWN_METHOD),
+        other => panic!("{other:?}"),
+    }
+}

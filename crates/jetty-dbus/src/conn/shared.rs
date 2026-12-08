@@ -7,7 +7,7 @@ use std::mem;
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use crossbeam_channel::Sender;
 
@@ -36,6 +36,17 @@ pub(super) struct Subscription {
 
 pub(super) type Handler = Arc<Mutex<Box<dyn ObjectHandler>>>;
 
+/// Where an [`OwnerWatch`] is in setting itself up on the bus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum WatchPhase {
+    /// Not set up: the next subscriber to take a reference sets it up.
+    Idle,
+    /// One subscriber is adding its rule and asking `GetNameOwner`; the others wait for it.
+    InFlight,
+    /// Set up: the owner is known (or known to be absent) and changes are tracked.
+    Watching,
+}
+
 /// The tracked owner of a well-known name some subscription's rule names as its sender.
 pub(super) struct OwnerWatch {
     /// The owner's unique name; `None` while unknown or unowned.
@@ -45,6 +56,19 @@ pub(super) struct OwnerWatch {
     pub(super) resolved: bool,
     /// How many subscriptions name it.
     pub(super) refs: usize,
+    /// Whether it is set up on the bus.
+    pub(super) phase: WatchPhase,
+}
+
+impl OwnerWatch {
+    pub(super) fn new() -> Self {
+        Self {
+            owner: None,
+            resolved: false,
+            refs: 0,
+            phase: WatchPhase::Idle,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -92,6 +116,8 @@ pub(super) struct Shared {
     pub(super) serial: AtomicU32,
     pub(super) next_subscription: AtomicU64,
     pub(super) state: Mutex<State>,
+    /// Signalled (with `state`) when an owner watch leaves [`WatchPhase::InFlight`] or the connection ends.
+    pub(super) owner_settled: Condvar,
     pub(super) objects: Mutex<HashMap<String, Handler>>,
 }
 
@@ -155,6 +181,7 @@ impl Shared {
                 mem::take(&mut state.subscriptions),
             )
         };
+        self.owner_settled.notify_all();
         drop(pending);
         drop(subscriptions);
         let objects = mem::take(&mut *lock(&self.objects));
@@ -212,6 +239,7 @@ impl Shared {
             serial: AtomicU32::new(serial),
             next_subscription: AtomicU64::new(0),
             state: Mutex::new(State::default()),
+            owner_settled: Condvar::new(),
             objects: Mutex::new(HashMap::new()),
         };
         (shared, b)

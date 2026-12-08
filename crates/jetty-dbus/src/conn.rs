@@ -21,6 +21,7 @@
 //! [`DbusError::Disconnected`], closes every signal channel and drops every exported handler.
 
 mod handshake;
+mod owners;
 mod shared;
 mod threads;
 
@@ -29,7 +30,7 @@ use std::io::BufReader;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 use std::{fmt, thread};
 
@@ -37,9 +38,9 @@ use crossbeam_channel::{Receiver, TrySendError, bounded};
 
 use self::handshake::{authenticate, connect, handshake_error, hello};
 pub(crate) use self::shared::{Delivery, Sink};
-use self::shared::{OwnerWatch, Shared, State, Subscription, lock};
+use self::shared::{Shared, State, Subscription, lock};
 use self::threads::{dispatch_loop, read_loop};
-use crate::rule::{BUS_NAME, owner_rule};
+use crate::rule::BUS_NAME;
 use crate::{
     BusAddress, DbusError, MatchRule, Message, MessageType, ObjectHandler, Signature, Value,
     session_addresses,
@@ -51,8 +52,6 @@ pub const SIGNAL_QUEUE: usize = 256;
 const DISPATCH_QUEUE: usize = 256;
 /// The longest the bus may take to answer each step of the handshake (SASL lines, the `Hello` reply).
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
-/// The bus's error for `GetNameOwner` on a name nobody owns.
-const NAME_HAS_NO_OWNER: &str = "org.freedesktop.DBus.Error.NameHasNoOwner";
 /// The longest one write may block. A bus that stops reading for this long is treated as gone.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long the connection's own bus calls (`AddMatch`, `RemoveMatch`) wait.
@@ -150,6 +149,7 @@ impl Connection {
             serial: AtomicU32::new(2), // 1 was Hello
             next_subscription: AtomicU64::new(0),
             state: Mutex::new(State::default()),
+            owner_settled: Condvar::new(),
             objects: Mutex::new(HashMap::new()),
         });
         let (calls_tx, calls_rx) = bounded(DISPATCH_QUEUE);
@@ -291,61 +291,6 @@ impl Connection {
         result
     }
 
-    /// Takes a reference to `name`'s owner watch. The first one adds the bus rule for its `NameOwnerChanged`
-    /// signals, then asks `GetNameOwner` (in that order, so no change is missed). A change the reader applies
-    /// before the reply arrives wins over the reply.
-    fn watch_owner(&self, name: &str) -> Result<(), DbusError> {
-        let shared = self.shared();
-        let first = {
-            let mut state = lock(&shared.state);
-            if state.closed {
-                return Err(DbusError::Disconnected);
-            }
-            let watch = state.owners.entry(name.to_owned()).or_insert(OwnerWatch {
-                owner: None,
-                resolved: false,
-                refs: 0,
-            });
-            watch.refs += 1;
-            watch.refs == 1
-        };
-        if !first {
-            return Ok(());
-        }
-        let owner = self
-            .call(
-                bus_method(
-                    "AddMatch",
-                    vec![Value::Str(owner_rule(name).to_rule_string())],
-                ),
-                BUS_CALL_TIMEOUT,
-            )
-            .and_then(|_| {
-                self.call(
-                    bus_method("GetNameOwner", vec![Value::Str(name.to_owned())]),
-                    BUS_CALL_TIMEOUT,
-                )
-            });
-        let owner = match owner {
-            Ok(reply) => match reply.body.first() {
-                Some(Value::Str(owner)) => Some(owner.clone()),
-                _ => None,
-            },
-            Err(DbusError::Remote { name: error, .. }) if error == NAME_HAS_NO_OWNER => None,
-            Err(e) => {
-                shared.release_owner_watch(name);
-                return Err(e);
-            }
-        };
-        if let Some(watch) = lock(&shared.state).owners.get_mut(name)
-            && !watch.resolved
-        {
-            watch.owner = owner;
-            watch.resolved = true;
-        }
-        Ok(())
-    }
-
     /// Exports `handler` at object path `path`: method calls to that path go to it, on the dispatch thread. Calls
     /// to a path with no handler are answered `org.freedesktop.DBus.Error.UnknownObject`.
     ///
@@ -368,6 +313,12 @@ impl Connection {
         }
         objects.insert(path.to_owned(), Arc::new(Mutex::new(handler)));
         Ok(())
+    }
+
+    /// Removes the handler exported at `path`, if any; later calls to `path` are answered `UnknownObject`. A call
+    /// the dispatch thread is running finishes first. Returns whether a handler was removed.
+    pub fn unexport(&self, path: &str) -> bool {
+        lock(&self.shared().objects).remove(path).is_some()
     }
 
     /// Emits the signal `interface.member` from `path`, with body `body` of signature `sig`.

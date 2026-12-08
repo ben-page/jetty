@@ -1,0 +1,291 @@
+//! Desktop notifications: the client side of the freedesktop Notifications specification
+//! (`org.freedesktop.Notifications`).
+//!
+//! [`Notifications::notify`] shows one notification and returns the id the server gave it; every call is a new
+//! notification (`replaces_id` 0), so they stack. A worker thread (`jetty-dbus-notify`) turns the server's
+//! signals into [`NotificationEvent`]s: a click on the notification (its default action, labelled "Show"), with the XDG
+//! activation token the server sent for it, and the notification closing.
+//!
+//! Text goes to the server as given. The specification lets a server that lists `body-markup` in its
+//! capabilities parse the body as markup, so the caller escapes the body only for such a server
+//! ([`Notifications::capabilities`]); the summary is always plain text and is never escaped.
+
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crossbeam_channel::{Receiver, Sender, after, bounded, never, select};
+
+use crate::token::{Clock, Pairing, system_clock};
+use crate::{Connection, DbusError, MatchRule, Message, Signature, Value};
+
+/// The notification server's bus name, which is also its interface's name.
+const NAME: &str = "org.freedesktop.Notifications";
+/// The notification server's object.
+const PATH: &str = "/org/freedesktop/Notifications";
+/// The application name every notification carries.
+const APP_NAME: &str = "Jetty";
+/// The icon every notification carries (the installed `jetty` icon).
+const APP_ICON: &str = "jetty";
+/// The `desktop-entry` hint: the installed `jetty.desktop`, without its suffix.
+const DESKTOP_ENTRY: &str = "jetty";
+/// The actions every notification offers, as the specification's key/label pairs: one, the default action (a
+/// click on the notification), labelled "Show" (servers that draw buttons show it as one).
+const ACTIONS: [&str; 2] = ["default", "Show"];
+/// The action keys that count as a click: `default`, and `Show` from a server that reports the label.
+const CLICK_KEYS: [&str; 2] = ["default", "Show"];
+/// The highest urgency the specification defines (critical).
+const MAX_URGENCY: u8 = 2;
+/// How long a click waits for its activation token when the server sends the token after the click.
+const CLICK_GRACE: Duration = Duration::from_millis(50);
+/// How long a call to the server may take. A server started on demand by the bus answers its first call late.
+const CALL_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// One notification to show.
+///
+/// Its fields are public so callers build it as a literal; it is not `#[non_exhaustive]` for that reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notification {
+    /// The summary (the title line): plain text, never parsed as markup.
+    pub summary: String,
+    /// The body. A server that lists `body-markup` parses it as markup: escape it for such a server.
+    pub body: String,
+    /// The urgency: 0 low, 1 normal, 2 critical; anything higher is sent as critical.
+    pub urgency: u8,
+}
+
+/// What the notification server reports about the notifications.
+///
+/// A server that broadcasts its signals reports other applications' notifications too: ignore an id that
+/// [`Notifications::notify`] did not return.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NotificationEvent {
+    /// The user clicked the notification (or its "Show" button).
+    Clicked {
+        /// The notification's id.
+        id: u32,
+        /// The XDG activation token the server sent for the click, to raise a window with; `None` when the
+        /// server sent none (or an invalid one) in time.
+        token: Option<String>,
+    },
+    /// The notification closed: it expired, the user dismissed it, or it was closed by a call.
+    Closed {
+        /// The notification's id.
+        id: u32,
+    },
+}
+
+/// The connection's notification client. Dropping it stops its events.
+#[derive(Debug)]
+pub struct Notifications {
+    conn: Connection,
+    /// Dropped with `self`, which ends the worker thread.
+    _stop: Sender<()>,
+}
+
+impl Notifications {
+    /// Subscribes to the server's `ActivationToken`, `ActionInvoked` and `NotificationClosed` signals (one rule
+    /// for the server's interface, so they arrive in the order the server sent them) and starts the worker that
+    /// sends their [`NotificationEvent`]s to `events`. Only signals from the current owner of
+    /// `org.freedesktop.Notifications` count. No server needs to be running yet.
+    ///
+    /// An `ActivationToken` is paired with the next click of the same id; one arriving up to 50 ms after the
+    /// click still joins it, and after that the click is sent without a token.
+    ///
+    /// # Errors
+    /// What [`Connection::signals`] returns; [`DbusError::Io`] when the worker thread cannot start.
+    pub fn new(c: &Connection, events: Sender<NotificationEvent>) -> Result<Self, DbusError> {
+        Self::with_clock(c, events, system_clock())
+    }
+
+    /// [`Notifications::new`] with the clock the click grace is measured by.
+    pub(crate) fn with_clock(
+        c: &Connection,
+        events: Sender<NotificationEvent>,
+        clock: Clock,
+    ) -> Result<Self, DbusError> {
+        let signals = c.signals(MatchRule::new().sender(NAME).path(PATH).interface(NAME))?;
+        let (stop, stopped) = bounded(0);
+        thread::Builder::new()
+            .name("jetty-dbus-notify".into())
+            .spawn(move || pair_signals(&signals, &stopped, &events, &clock))?;
+        Ok(Self {
+            conn: c.clone(),
+            _stop: stop,
+        })
+    }
+
+    /// The server's capabilities (`GetCapabilities`), such as `actions` and `body-markup`. Blocks up to 5 s.
+    ///
+    /// # Errors
+    /// What [`Connection::call`] returns (`ServiceUnknown` when no server runs); [`DbusError::Malformed`] for a
+    /// reply that is not a list of strings.
+    pub fn capabilities(&self) -> Result<Vec<String>, DbusError> {
+        let reply = self.call("GetCapabilities", "", Vec::new())?;
+        match reply.body.first() {
+            Some(Value::Array(_, items)) => items
+                .iter()
+                .map(|v| match v {
+                    Value::Str(s) => Ok(s.clone()),
+                    _ => Err(DbusError::Malformed("a capability that is not a string")),
+                })
+                .collect(),
+            _ => Err(DbusError::Malformed(
+                "a GetCapabilities reply without its list",
+            )),
+        }
+    }
+
+    /// Shows `n` as a new notification and returns its id. It carries the application name `Jetty`, the icon
+    /// `jetty`, the default action labelled `Show` (actions `["default", "Show"]`), and the hints `desktop-entry` (`jetty`) and `urgency`; the
+    /// server decides when it expires. Blocks up to 5 s.
+    ///
+    /// # Errors
+    /// What [`Connection::call`] returns (`ServiceUnknown` when no server runs; [`DbusError::InvalidValue`] for
+    /// text holding NUL); [`DbusError::Malformed`] for a reply without an id.
+    pub fn notify(&self, n: &Notification) -> Result<u32, DbusError> {
+        let hints = Value::Dict(
+            Signature::fixed("s"),
+            Signature::fixed("v"),
+            vec![
+                (
+                    Value::Str("desktop-entry".to_owned()),
+                    Value::Variant(Box::new(Value::Str(DESKTOP_ENTRY.to_owned()))),
+                ),
+                (
+                    Value::Str("urgency".to_owned()),
+                    Value::Variant(Box::new(Value::Byte(n.urgency.min(MAX_URGENCY)))),
+                ),
+            ],
+        );
+        let body = vec![
+            Value::Str(APP_NAME.to_owned()),
+            Value::U32(0), // replaces_id: always a new notification
+            Value::Str(APP_ICON.to_owned()),
+            Value::Str(n.summary.clone()),
+            Value::Str(n.body.clone()),
+            strings(&ACTIONS),
+            hints,
+            Value::I32(-1), // expire_timeout: the server's default
+        ];
+        let reply = self.call("Notify", "susssasa{sv}i", body)?;
+        match reply.body.first() {
+            Some(Value::U32(id)) => Ok(*id),
+            _ => Err(DbusError::Malformed("a Notify reply without its id")),
+        }
+    }
+
+    /// Closes the notification `id` (`CloseNotification`). Blocks up to 5 s.
+    ///
+    /// # Errors
+    /// What [`Connection::call`] returns.
+    pub fn close(&self, id: u32) -> Result<(), DbusError> {
+        self.call("CloseNotification", "u", vec![Value::U32(id)])
+            .map(|_| ())
+    }
+
+    /// Calls the server's method `member` with `body` of signature `sig`.
+    fn call(
+        &self,
+        member: &str,
+        sig: &'static str,
+        body: Vec<Value>,
+    ) -> Result<Message, DbusError> {
+        let mut m = Message::method_call(PATH, member);
+        m.destination = Some(NAME.to_owned());
+        m.interface = Some(NAME.to_owned());
+        m.signature = Signature::fixed(sig);
+        m.body = body;
+        self.conn.call(m, CALL_TIMEOUT)
+    }
+}
+
+/// What one of the server's signals says.
+enum ServerSignal {
+    Token(u32, String),
+    Clicked(u32),
+    Closed(u32),
+}
+
+/// Reads one of the server's signals; `None` for one of no interest (another action, another member, or
+/// arguments that do not match the specification).
+fn read_signal(msg: &Message) -> Option<ServerSignal> {
+    match (msg.member.as_deref()?, msg.body.as_slice()) {
+        ("ActivationToken", [Value::U32(id), Value::Str(token)]) => {
+            Some(ServerSignal::Token(*id, token.clone()))
+        }
+        ("ActionInvoked", [Value::U32(id), Value::Str(key)])
+            if CLICK_KEYS.contains(&key.as_str()) =>
+        {
+            Some(ServerSignal::Clicked(*id))
+        }
+        ("NotificationClosed", [Value::U32(id), Value::U32(_reason)]) => {
+            Some(ServerSignal::Closed(*id))
+        }
+        (member, _) => {
+            tracing::trace!(member, "ignoring a notification server signal");
+            None
+        }
+    }
+}
+
+/// The worker: pairs tokens with clicks and sends the events, until `stop` is dropped, the connection ends, or
+/// nobody receives the events.
+fn pair_signals(
+    signals: &Receiver<Message>,
+    stop: &Receiver<()>,
+    events: &Sender<NotificationEvent>,
+    clock: &Clock,
+) {
+    let mut pairing: Pairing<u32, u32> = Pairing::new(None, CLICK_GRACE);
+    loop {
+        let timer = pairing
+            .deadline()
+            .map_or_else(never, |d| after(d.saturating_duration_since(clock())));
+        let signal = select! {
+            recv(signals) -> msg => match msg {
+                Ok(msg) => Some(msg),
+                Err(_) => return,
+            },
+            recv(stop) -> _ => return,
+            recv(timer) -> _ => None,
+        };
+        let now: Instant = clock();
+        // A click whose grace has passed goes first: a token arriving now is too late for it.
+        let mut ready: Vec<NotificationEvent> =
+            pairing.expire(now).into_iter().map(clicked).collect();
+        match signal.as_ref().and_then(read_signal) {
+            Some(ServerSignal::Token(id, token)) => {
+                ready.extend(pairing.token(id, &token, now).map(clicked));
+            }
+            Some(ServerSignal::Clicked(id)) => {
+                ready.extend(pairing.action(id, id, now).into_iter().map(clicked));
+            }
+            Some(ServerSignal::Closed(id)) => {
+                ready.extend(pairing.forget(&id).map(clicked));
+                ready.push(NotificationEvent::Closed { id });
+            }
+            None => {}
+        }
+        for event in ready {
+            if events.send(event).is_err() {
+                return;
+            }
+        }
+    }
+}
+
+fn clicked((id, token): (u32, Option<String>)) -> NotificationEvent {
+    NotificationEvent::Clicked { id, token }
+}
+
+/// An `as` value.
+fn strings(items: &[&str]) -> Value {
+    Value::Array(
+        Signature::fixed("s"),
+        items.iter().map(|s| Value::Str((*s).to_owned())).collect(),
+    )
+}
+
+#[cfg(test)]
+mod tests;

@@ -21,11 +21,18 @@ mod auth;
 mod bus;
 #[cfg(unix)]
 mod conn;
+mod dbusmenu;
+mod introspect;
 mod message;
+#[cfg(unix)]
+mod notifications;
 mod object;
 mod rule;
+#[cfg(unix)]
+mod sni;
 #[cfg(all(unix, feature = "testing"))]
 pub mod testing;
+mod token;
 mod value;
 mod wire;
 
@@ -35,9 +42,14 @@ pub use auth::{SaslClient, SaslStep};
 pub use bus::{RequestNameReply, name_has_owner, name_owner_changes, release_name, request_name};
 #[cfg(unix)]
 pub use conn::{Connection, SIGNAL_QUEUE};
+pub use dbusmenu::{MAX_ACTION_ID, MenuItem};
 pub use message::{MAX_ARRAY, MAX_MESSAGE, MAX_VALUES, Message, MessageType};
+#[cfg(unix)]
+pub use notifications::{Notification, NotificationEvent, Notifications};
 pub use object::{ObjectHandler, PROPERTIES_INTERFACE, Properties, Reply, error_name};
 pub use rule::MatchRule;
+#[cfg(unix)]
+pub use sni::{StatusNotifier, TrayEvent, TrayModel};
 pub use value::{Signature, Value};
 pub use wire::{decode_body, encode_body};
 
@@ -122,6 +134,9 @@ pub enum DbusError {
         /// The error's message (its first string argument), empty when it has none.
         message: String,
     },
+    /// A well-known bus name this client needs is owned by another connection.
+    #[error("the bus name {0} is owned by another connection")]
+    NameTaken(String),
     /// An object is already exported at this path.
     #[error("an object is already exported at {0}")]
     PathInUse(String),

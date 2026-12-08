@@ -2,7 +2,8 @@
 //! consumer, and the dispatcher (`jetty-dbus-dispatch`), which runs exported objects' handlers and sends their
 //! replies.
 
-use std::io::BufReader;
+use std::fs::File;
+use std::io::{BufReader, Read};
 use std::os::unix::net::UnixStream;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -141,7 +142,11 @@ pub(super) fn dispatch_loop(shared: &Shared, calls: &Receiver<Message>) {
 }
 
 /// The handler's reply to `msg`, or `UnknownObject`, or `Failed` when the handler panics.
+/// `org.freedesktop.DBus.Peer` is answered here, for every path, as the specification asks.
 fn run_handler(shared: &Shared, msg: &Message) -> Reply {
+    if msg.interface.as_deref() == Some(PEER_INTERFACE) {
+        return peer(msg);
+    }
     let path = msg.path.as_deref().unwrap_or_default();
     let handler = lock(&shared.objects).get(path).cloned();
     let Some(handler) = handler else {
@@ -157,6 +162,38 @@ fn run_handler(shared: &Shared, msg: &Message) -> Reply {
             error_name::FAILED.to_owned(),
             "the handler failed".to_owned(),
         )
+    })
+}
+
+/// The interface every object answers, whatever its path.
+const PEER_INTERFACE: &str = "org.freedesktop.DBus.Peer";
+/// Where the machine id is kept: systemd's file, then D-Bus's own.
+const MACHINE_ID_FILES: [&str; 2] = ["/etc/machine-id", "/var/lib/dbus/machine-id"];
+
+/// `org.freedesktop.DBus.Peer`: `Ping` and `GetMachineId`.
+fn peer(msg: &Message) -> Reply {
+    match msg.member.as_deref() {
+        Some("Ping") => Reply::empty(),
+        Some("GetMachineId") => match machine_id() {
+            Some(id) => Reply::Ok(Signature::of(&Type::Str), vec![Value::Str(id)]),
+            None => Reply::Error(
+                error_name::FAILED.to_owned(),
+                "no machine id on this system".to_owned(),
+            ),
+        },
+        _ => Reply::unknown_method(msg),
+    }
+}
+
+/// The machine id (32 hex digits) from the first file that holds one; at most 64 bytes of each file are read.
+fn machine_id() -> Option<String> {
+    MACHINE_ID_FILES.iter().find_map(|path| {
+        let mut text = String::new();
+        File::open(path)
+            .and_then(|f| f.take(64).read_to_string(&mut text))
+            .ok()?;
+        let id = text.trim();
+        (id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())).then(|| id.to_owned())
     })
 }
 
