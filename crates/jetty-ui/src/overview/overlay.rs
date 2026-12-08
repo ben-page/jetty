@@ -492,6 +492,8 @@ impl OverviewState {
         if preview != self.preview {
             self.preview = preview;
             self.typed = None;
+            // A release owed to the old preview must not reach the new one.
+            self.keys.forget();
             self.shown.mark_stale();
         }
         self.title = self

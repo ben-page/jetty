@@ -290,7 +290,7 @@ mod tests {
         u.cursor.visible = true;
         u.display_offset = 3;
         u.history = 10;
-        u.modes.bracketed_paste = true;
+        u.modes.alt_screen = true;
         v.apply(&u);
         assert_eq!((v.grid.cols, v.grid.rows), (4, 2));
         assert!(v.grid.is_consistent());
@@ -298,7 +298,7 @@ mod tests {
         assert_eq!(text(&v, 1), "cd");
         assert_eq!((v.grid.cursor.row, v.grid.cursor.col), (1, 2));
         assert_eq!((v.display_offset, v.history), (3, 10));
-        assert!(v.modes.bracketed_paste);
+        assert!(v.modes.alt_screen);
         let mut dirty = v.grid.dirty_rows.clone();
         dirty.sort_unstable();
         dirty.dedup();

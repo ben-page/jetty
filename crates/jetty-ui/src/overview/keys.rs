@@ -7,18 +7,25 @@
 
 use egui::{Event, Key, Modifiers};
 use jetty_config::Action;
-use jetty_protocol::{ClientMsg, Modes};
+use jetty_protocol::{ClientMsg, KeyKind};
 
 use super::actions::RowAction;
 use super::model::{Place, Row, select_next};
 use super::overlay::{CHIPS, Effect, Focus, OverviewState};
-use crate::input::paste_bytes;
+use crate::input::{check_paste, is_modifier};
 use crate::input_router::Routed;
 use crate::shortcuts::match_action;
 
 impl OverviewState {
-    /// Handles one input event; `modes` are the previewed terminal's modes.
-    pub(crate) fn key(&mut self, ev: &Event, modes: Modes, has_workspace: bool) {
+    /// Handles one input event. Call [`finish_keys`](Self::finish_keys)
+    /// after the frame's last event.
+    pub(crate) fn key(&mut self, ev: &Event, has_workspace: bool) {
+        // The key router's order: a press waiting for its text, then a
+        // release owed to the preview, whatever the focus is now.
+        let mut routed = Vec::new();
+        self.keys.flush_pending(ev, &mut routed);
+        self.keys.owed_release(ev, &mut routed);
+        self.preview_routed(routed);
         if let Event::Key {
             key: Key::Tab,
             pressed: true,
@@ -37,7 +44,9 @@ impl OverviewState {
             return;
         }
         if self.focus == Focus::Preview {
-            self.preview_event(ev, modes);
+            let mut routed = Vec::new();
+            self.keys.route(ev, &self.exempt, &[], &mut routed);
+            self.preview_routed(routed);
             return;
         }
         if matches!(ev, Event::Paste(_)) {
@@ -65,43 +74,58 @@ impl OverviewState {
         }
     }
 
+    /// Sends the preview's key press still waiting for its text, at the end
+    /// of the frame.
+    pub(crate) fn finish_keys(&mut self) {
+        let mut routed = Vec::new();
+        self.keys.finish_frame(&mut routed);
+        self.preview_routed(routed);
+    }
+
     /// In the preview every key is the terminal's, but the Overview's and
-    /// Paste's configured chords (R15) and Ctrl+Tab.
-    fn preview_event(&mut self, ev: &Event, modes: Modes) {
+    /// Paste's configured chords (R15) and Ctrl+Tab. The server's engine
+    /// encodes the keys, text and paste for the terminal's modes.
+    fn preview_routed(&mut self, routed: Vec<Routed>) {
         let term = self.preview;
-        match self.keys.route(ev, &self.exempt, &[], &modes) {
-            Some(Routed::Action(Action::OpenOverview)) => {
-                self.effects.push(Effect::RunAction(Action::OpenOverview));
-            }
-            Some(Routed::Action(Action::Paste)) if term.is_some() => {
-                // Pinned now: the text may arrive after the selection moved.
-                self.paste_for = term;
-                self.effects.push(Effect::RequestPaste);
-            }
-            Some(Routed::Bytes(bytes)) => {
-                if let Some(term) = term {
-                    self.typed = Some(term);
-                    self.effects
-                        .push(Effect::Send(ClientMsg::Input { term, bytes }));
+        for item in routed {
+            match item {
+                Routed::Action(Action::OpenOverview) => {
+                    self.effects.push(Effect::RunAction(Action::OpenOverview));
                 }
-            }
-            Some(Routed::Paste(text)) => {
-                // Only into the terminal it was asked for, still previewed
-                // (so `modes` are its modes); otherwise dropped.
-                if let Some(term) = self.paste_for.take().filter(|t| term == Some(*t)) {
-                    self.typed = Some(term);
-                    self.effects.push(match paste_bytes(&text, &modes) {
-                        Ok(bytes) => Effect::Send(ClientMsg::Paste {
-                            term,
-                            text: String::from_utf8(bytes).unwrap_or_else(|e| {
-                                String::from_utf8_lossy(e.as_bytes()).into_owned()
-                            }),
-                        }),
-                        Err(e) => Effect::Notice(format!("Not pasted: {e}")),
-                    });
+                Routed::Action(Action::Paste) if term.is_some() => {
+                    // Pinned now: the text may arrive after the selection moved.
+                    self.paste_for = term;
+                    self.effects.push(Effect::RequestPaste);
                 }
+                Routed::Key(event) => {
+                    if let Some(term) = term {
+                        if event.kind != KeyKind::Release && !is_modifier(&event) {
+                            self.typed = Some(term);
+                        }
+                        self.effects
+                            .push(Effect::Send(ClientMsg::Key { term, event }));
+                    }
+                }
+                Routed::Text(text) => {
+                    if let Some(term) = term {
+                        self.typed = Some(term);
+                        self.effects
+                            .push(Effect::Send(ClientMsg::Text { term, text }));
+                    }
+                }
+                Routed::Paste(text) => {
+                    // Only into the terminal it was asked for, still
+                    // previewed; otherwise dropped.
+                    if let Some(term) = self.paste_for.take().filter(|t| term == Some(*t)) {
+                        self.typed = Some(term);
+                        self.effects.push(match check_paste(&text) {
+                            Ok(()) => Effect::Send(ClientMsg::Paste { term, text }),
+                            Err(e) => Effect::Notice(format!("Not pasted: {e}")),
+                        });
+                    }
+                }
+                _ => {}
             }
-            _ => {}
         }
     }
 

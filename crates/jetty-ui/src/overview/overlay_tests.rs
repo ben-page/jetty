@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use egui::{Event, Key, Modifiers};
 use jetty_config::{Action, Chord, default_bindings, parse_chord};
 use jetty_protocol::{
-    AttachTo, ClientMsg, CursorView, Modes, OverviewRequest, OverviewView, RowBuilder, StatusView,
-    Style, TermUpdate, TerminalId, WorkspaceId,
+    AttachTo, ClientMsg, CursorView, KeyEvent, KeyKind, OverviewRequest, OverviewView, RowBuilder,
+    StatusView, Style, TermUpdate, TerminalId, WorkspaceId,
 };
 use jetty_render::grid::GridView;
 
@@ -18,7 +18,7 @@ use super::preview::PreviewGrid;
 use super::tests::{tab, term, view, ws};
 use super::{Row, StateFilter, quit_all_text, visible_rows};
 use crate::app::WindowTarget;
-use crate::input::key_to_bytes;
+use crate::input::key_event;
 
 const CTRL_SHIFT: Modifiers = Modifiers {
     alt: false,
@@ -112,8 +112,10 @@ fn row_of(s: &OverviewState, id: u64) -> usize {
         .expect("the terminal's row")
 }
 
+/// One event in a frame of its own.
 fn press(s: &mut OverviewState, ev: &Event) {
-    s.key(ev, Modes::default(), true);
+    s.key(ev, true);
+    s.finish_keys();
 }
 
 /// The overlay with terminal 3 (another window's) selected and the
@@ -126,10 +128,22 @@ fn previewing_3() -> OverviewState {
     s
 }
 
-fn input(term: u64, bytes: &[u8]) -> Effect {
-    Effect::Send(ClientMsg::Input {
+/// The key event the client sends for a press of `key` that types nothing.
+fn key_press(key: Key, modifiers: Modifiers) -> KeyEvent {
+    key_event(key, None, modifiers, KeyKind::Press, "").expect("a key event")
+}
+
+fn send_key(term: u64, event: KeyEvent) -> Effect {
+    Effect::Send(ClientMsg::Key {
         term: t(term),
-        bytes: bytes.to_vec(),
+        event,
+    })
+}
+
+fn send_text(term: u64, text: &str) -> Effect {
+    Effect::Send(ClientMsg::Text {
+        term: t(term),
+        text: text.into(),
     })
 }
 
@@ -170,7 +184,10 @@ fn escape_closes_only_from_list_or_filter() {
 
     let mut s = previewing_3();
     press(&mut s, &esc);
-    assert_eq!(s.take_effects(), vec![input(3, b"\x1b")]);
+    assert_eq!(
+        s.take_effects(),
+        vec![send_key(3, key_press(Key::Escape, Modifiers::NONE))]
+    );
 }
 
 #[test]
@@ -180,11 +197,13 @@ fn preview_keys_go_to_the_terminal_except_overlay_chords() {
     press(&mut s, &key(Key::C, Modifiers::CTRL));
     // Another action's chord (Scroll Page Up) is the terminal's here.
     press(&mut s, &key(Key::PageUp, Modifiers::SHIFT));
-    let page_up = key_to_bytes(Key::PageUp, Modifiers::SHIFT, &Modes::default()).expect("bytes");
-    assert_eq!(page_up, b"\x1b[5;2~");
     assert_eq!(
         s.take_effects(),
-        vec![input(3, b"a"), input(3, b"\x03"), input(3, &page_up)]
+        vec![
+            send_text(3, "a"),
+            send_key(3, key_press(Key::C, Modifiers::CTRL)),
+            send_key(3, key_press(Key::PageUp, Modifiers::SHIFT)),
+        ]
     );
 
     // The Overview's binding toggles it through the one owner (R15).
@@ -210,7 +229,8 @@ fn preview_keys_go_to_the_terminal_except_overlay_chords() {
     assert_eq!(s.take_effects(), vec![]);
 
     // Rebound to Shift+Page Up: that chord now toggles instead of being
-    // typed, and Ctrl+Shift+O is the terminal's (it encodes to nothing).
+    // typed, and Ctrl+Shift+O is the terminal's (its engine decides what it
+    // sends).
     let mut rebound: Vec<(Chord, Action)> = default_bindings()
         .into_iter()
         .filter(|(_, a)| *a != Action::OpenOverview)
@@ -224,19 +244,46 @@ fn preview_keys_go_to_the_terminal_except_overlay_chords() {
     press(&mut s, &key(Key::PageUp, Modifiers::SHIFT));
     assert_eq!(
         s.take_effects(),
-        vec![Effect::RunAction(Action::OpenOverview)]
+        vec![
+            send_key(3, key_press(Key::O, CTRL_SHIFT)),
+            Effect::RunAction(Action::OpenOverview),
+        ]
     );
 }
 
 #[test]
-fn preview_keys_use_the_terminal_modes() {
+fn a_preview_key_goes_with_its_text_and_owes_its_release() {
     let mut s = previewing_3();
-    let mut app_cursor = Modes::default();
-    app_cursor.app_cursor = true;
-    s.key(&key(Key::ArrowUp, Modifiers::NONE), app_cursor, true);
-    let up = key_to_bytes(Key::ArrowUp, Modifiers::NONE, &app_cursor).expect("bytes");
-    assert_eq!(up, b"\x1bOA");
-    assert_eq!(s.take_effects(), vec![input(3, &up)]);
+    let release = |k| Event::Key {
+        key: k,
+        physical_key: None,
+        pressed: false,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    // One frame: the press and the text it typed are one key event.
+    s.key(&key(Key::A, Modifiers::NONE), true);
+    s.key(&Event::Text("a".into()), true);
+    s.finish_keys();
+    let a = key_event(Key::A, None, Modifiers::NONE, KeyKind::Press, "a").expect("event");
+    assert_eq!(s.take_effects(), vec![send_key(3, a)]);
+    assert_eq!(s.typed, Some(t(3)));
+
+    // Its release is sent, even with the keyboard out of the preview.
+    s.focus = Focus::List;
+    press(&mut s, &release(Key::A));
+    let a_up = key_event(Key::A, None, Modifiers::NONE, KeyKind::Release, "").expect("event");
+    assert_eq!(s.take_effects(), vec![send_key(3, a_up)]);
+
+    // A press whose preview changes before the release: the release is not
+    // sent to the new preview.
+    s.focus = Focus::Preview;
+    press(&mut s, &key(Key::Escape, Modifiers::NONE));
+    s.take_effects();
+    s.select(row_of(&s, 4));
+    s.take_effects();
+    press(&mut s, &release(Key::Escape));
+    assert_eq!(s.take_effects(), vec![]);
 }
 
 #[test]
@@ -716,7 +763,7 @@ fn typing_into_the_preview_marks_it_seen_at_once() {
     s.take_effects();
     assert_eq!(s.seen(true, t0), vec![]);
     press(&mut s, &Event::Text("x".into()));
-    assert_eq!(s.take_effects(), vec![input(4, b"x")]);
+    assert_eq!(s.take_effects(), vec![send_text(4, "x")]);
     assert_eq!(s.seen(true, t0), vec![ClientMsg::MarkSeen { term: t(4) }]);
 }
 
@@ -819,18 +866,17 @@ fn a_paste_goes_only_to_the_terminal_it_was_asked_for() {
     press(&mut s, &Event::Paste("rm -rf ~\n".into()));
     assert_eq!(s.take_effects(), vec![]);
 
-    // Asked and answered on the same terminal: pasted with its modes.
+    // Asked and answered on the same terminal: pasted raw (the server
+    // frames it for the terminal's modes).
     let mut s = previewing_3();
-    let mut bracketed = Modes::default();
-    bracketed.bracketed_paste = true;
     press(&mut s, &key(Key::V, CTRL_SHIFT));
     s.take_effects();
-    s.key(&Event::Paste("ls".into()), bracketed, true);
+    press(&mut s, &Event::Paste("ls".into()));
     assert_eq!(
         s.take_effects(),
         vec![Effect::Send(ClientMsg::Paste {
             term: t(3),
-            text: "\x1b[200~ls\x1b[201~".into(),
+            text: "ls".into(),
         })]
     );
 

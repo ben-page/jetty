@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use egui::Rect;
 use jetty_core::grid_dims;
-use jetty_protocol::{Modes, OverviewRequest, OverviewView, TermUpdate, TerminalId};
+use jetty_protocol::{OverviewRequest, OverviewView, TermUpdate, TerminalId};
 use jetty_render::pipeline::RenderResources;
 
 use super::commands::shows_in_tab;
@@ -184,15 +184,6 @@ impl ClientApp {
         }
     }
 
-    /// The previewed terminal's modes, for encoding keys typed into it.
-    fn preview_modes(&self) -> Modes {
-        let Some(ov) = &self.overview else {
-            return Modes::default();
-        };
-        let own = ov.preview.and_then(|t| self.own_screen(t));
-        ov.screen(own).map_or_default(|v| v.modes)
-    }
-
     /// Gives this frame's events to the overlay (menu mode first). Stops
     /// when the overlay closes or a dialog opens.
     pub(super) fn overview_keys(&mut self) {
@@ -205,12 +196,15 @@ impl ClientApp {
             if self.menu_mode_event(ev) {
                 continue;
             }
-            let modes = self.preview_modes();
             if let Some(ov) = &mut self.overview {
-                ov.key(ev, modes, has_workspace);
+                ov.key(ev, has_workspace);
             }
             self.overview_effects();
         }
+        if let Some(ov) = &mut self.overview {
+            ov.finish_keys();
+        }
+        self.overview_effects();
         self.events = events;
         // A filter or fold changed by a key shows in this frame's drawing.
         self.refresh_overview();

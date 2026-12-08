@@ -8,7 +8,6 @@ use egui::{CursorIcon, Event, LayerId, Modifiers, MouseWheelUnit, PointerButton,
 use jetty_protocol::{ClientMsg, LayoutNode, MouseEvent, MouseKind, MouseMode, TabId, TerminalId};
 
 use super::{ClientApp, CopyTarget, ReportedPress, SepDrag};
-use crate::input::key_to_bytes;
 use crate::input_router::{WheelAction, cell_at, middle_paste_target, mouse_mods, wheel_action};
 use crate::panes::{Separator, drag_ratio};
 use crate::selection::{SelKind, Selection};
@@ -311,34 +310,29 @@ impl ClientApp {
         let n = self.wheel.add(notches);
         match wheel_action(&modes, keymods.shift, n) {
             Some(WheelAction::Report { up, count }) => {
-                let Some(cell) = self.cell(term, pos) else {
-                    return;
-                };
-                let kind = if up {
-                    MouseKind::WheelUp
-                } else {
-                    MouseKind::WheelDown
-                };
-                for _ in 0..count.min(100) {
-                    self.report(term, kind, 0, cell, keymods);
-                }
+                self.report_wheel(term, pos, up, count.min(100), keymods);
             }
-            Some(WheelAction::Arrows { up, count }) => {
-                let key = if up {
-                    egui::Key::ArrowUp
-                } else {
-                    egui::Key::ArrowDown
-                };
-                if let Some(seq) = key_to_bytes(key, Modifiers::NONE, &modes) {
-                    let n = usize::try_from(count.min(300)).unwrap_or(0);
-                    self.send(ClientMsg::Input {
-                        term,
-                        bytes: seq.repeat(n),
-                    });
-                }
+            Some(WheelAction::AlternateScroll { up, count }) => {
+                self.report_wheel(term, pos, up, count.min(300), keymods);
             }
             Some(WheelAction::Scroll(delta)) => self.scroll(term, Some(delta)),
             None => {}
+        }
+    }
+
+    /// Sends `count` wheel steps at the pointer's cell; the engine decides
+    /// what the program receives.
+    fn report_wheel(&self, term: TerminalId, pos: Pos2, up: bool, count: u32, mods: Modifiers) {
+        let Some(cell) = self.cell(term, pos) else {
+            return;
+        };
+        let kind = if up {
+            MouseKind::WheelUp
+        } else {
+            MouseKind::WheelDown
+        };
+        for _ in 0..count {
+            self.report(term, kind, 0, cell, mods);
         }
     }
 

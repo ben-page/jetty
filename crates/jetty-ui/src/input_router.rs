@@ -1,11 +1,15 @@
 //! Deciding where keyboard and mouse input goes (pure, tested): shortcuts
-//! versus terminal bytes, the wheel routing rule, click counting and pointer
-//! to cell mapping.
+//! versus key events for the terminal, the wheel routing rule, click counting
+//! and pointer to cell mapping.
+
+use std::collections::HashMap;
 
 use egui::{Event, Key, Modifiers};
 use jetty_config::{Action, Chord};
 use jetty_core::FocusDir;
-use jetty_protocol::{Modes, MouseMode};
+use jetty_protocol::{KeyEvent, KeyKind, MAX_KEY_TEXT, Modes, MouseMode};
+
+use crate::input::{key_event, may_type_text};
 
 /// What one input event turned into.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -14,97 +18,193 @@ pub enum Routed {
     Action(Action),
     /// A profile's shortcut fired: open a tab with the profile at this index.
     Profile(usize),
-    /// Bytes for the focused terminal.
-    Bytes(Vec<u8>),
+    /// A key event for the focused terminal.
+    Key(KeyEvent),
+    /// Text with no key behind it (a compose or input-method result) for the
+    /// focused terminal.
+    Text(String),
     /// Clipboard text arrived (only ever requested by the paste action).
     Paste(String),
 }
 
-/// Turns egui input events into shortcuts and terminal bytes.
+/// A press of a key that types text, waiting for the `Text` event that follows it.
+#[derive(Clone, Copy, Debug)]
+struct WaitingPress {
+    key: Key,
+    physical: Option<Key>,
+    mods: Modifiers,
+    kind: KeyKind,
+}
+
+/// Turns egui input events into shortcuts and key events.
 ///
 /// egui reports a key press both as a `Key` event and, for keys that type
-/// something, as a following `Text` event. When the key press was used (a
-/// shortcut fired, or the key was encoded, such as Alt+letter as ESC+letter),
-/// the `Text` that follows it is dropped so nothing is sent twice.
+/// something, as a following `Text` event. The router sends one key event for
+/// the pair. It also owns two rules the server cannot know: a key used by a
+/// shortcut never reaches the terminal (its `Text` and its release are
+/// dropped), and only the releases of presses it sent are sent.
 ///
-/// Alt plus a key that encodes to nothing (punctuation, layout characters)
-/// follows xterm's `metaSendsEscape`: the `Text` that follows goes out as ESC
-/// plus its UTF-8 bytes, so the layout's character is sent (`>` for
-/// Alt+Shift+.). `AltGr` is not Alt in egui-winit, so `AltGr` text stays bare.
+/// Call order for each event: [`flush_pending`](Self::flush_pending),
+/// [`owed_release`](Self::owed_release), [`route`](Self::route); after the
+/// frame's last event, [`finish_frame`](Self::finish_frame).
 #[derive(Debug, Default)]
 pub struct KeyRouter {
+    waiting: Option<WaitingPress>,
     suppress_text: bool,
-    alt_text: bool,
+    /// The presses sent and not yet released, by physical key (the logical
+    /// key when egui has no physical one).
+    held: HashMap<Key, KeyEvent>,
 }
 
 impl KeyRouter {
+    /// Sends the press waiting for its text, without text, unless `ev` is the
+    /// text itself.
+    pub fn flush_pending(&mut self, ev: &Event, out: &mut Vec<Routed>) {
+        if !matches!(ev, Event::Text(_)) {
+            self.send_waiting(out);
+        }
+    }
+
+    /// Sends the release of a press this router sent. A release of any other
+    /// press (a shortcut's, or one from before [`forget`](Self::forget)) is
+    /// not sent.
+    pub fn owed_release(&mut self, ev: &Event, out: &mut Vec<Routed>) {
+        let Event::Key {
+            key,
+            physical_key,
+            pressed: false,
+            modifiers,
+            ..
+        } = ev
+        else {
+            return;
+        };
+        if let Some(press) = self.held.remove(&physical_key.unwrap_or(*key)) {
+            let mut release = KeyEvent::new(press.key, KeyKind::Release);
+            release.mods = mouse_mods(*modifiers);
+            release.base_layout = press.base_layout;
+            out.push(Routed::Key(release));
+        }
+    }
+
     /// Routes one event. `bindings` are the configured shortcuts;
     /// `profile_bindings` are the profiles' shortcuts (chord, profile index),
-    /// checked after `bindings`; `modes` are the focused terminal's modes.
+    /// checked after `bindings`.
     pub fn route(
         &mut self,
         ev: &Event,
         bindings: &[(Chord, Action)],
         profile_bindings: &[(Chord, usize)],
-        modes: &Modes,
-    ) -> Option<Routed> {
+        out: &mut Vec<Routed>,
+    ) {
         match ev {
             Event::Key {
                 key,
+                physical_key,
                 pressed: true,
+                repeat,
                 modifiers,
-                ..
-            } if !is_modifier_key(*key) => {
-                let routed = route_key(*key, *modifiers, bindings, profile_bindings, *modes);
-                self.suppress_text = routed.is_some();
-                self.alt_text = routed.is_none() && modifiers.alt && !modifiers.ctrl;
-                routed
-            }
-            Event::Text(t) => {
-                let suppressed = std::mem::take(&mut self.suppress_text);
-                let alt = std::mem::take(&mut self.alt_text);
-                if suppressed || t.is_empty() {
-                    None
-                } else if alt {
-                    let mut bytes = Vec::with_capacity(t.len() + 1);
-                    bytes.push(0x1b);
-                    bytes.extend_from_slice(t.as_bytes());
-                    Some(Routed::Bytes(bytes))
+            } => {
+                let kind = if *repeat {
+                    KeyKind::Repeat
                 } else {
-                    Some(Routed::Bytes(t.as_bytes().to_vec()))
-                }
+                    KeyKind::Press
+                };
+                self.route_press(
+                    WaitingPress {
+                        key: *key,
+                        physical: *physical_key,
+                        mods: *modifiers,
+                        kind,
+                    },
+                    bindings,
+                    profile_bindings,
+                    out,
+                );
             }
-            Event::Paste(t) => Some(Routed::Paste(t.clone())),
-            // Copy/Cut only arrive when egui's clipboard shortcuts are on; the
-            // app turns them off so Ctrl+C and Ctrl+X reach the shell as keys.
-            _ => None,
+            Event::Text(text) => self.route_text(text, out),
+            Event::Paste(text) => out.push(Routed::Paste(text.clone())),
+            // Releases are `owed_release`'s. Copy/Cut only arrive when egui's
+            // clipboard shortcuts are on; the app turns them off so Ctrl+C and
+            // Ctrl+X reach the shell as keys.
+            _ => {}
         }
+    }
+
+    /// Sends the press still waiting for its text, at the end of the frame.
+    pub fn finish_frame(&mut self, out: &mut Vec<Routed>) {
+        self.send_waiting(out);
+        self.suppress_text = false;
+    }
+
+    /// Forgets the presses sent and not released, so their releases are not
+    /// sent (for a focus change: a release owed to one terminal must not reach
+    /// another).
+    pub fn forget(&mut self) {
+        self.held.clear();
+        self.waiting = None;
+        self.suppress_text = false;
+    }
+
+    fn route_press(
+        &mut self,
+        press: WaitingPress,
+        bindings: &[(Chord, Action)],
+        profile_bindings: &[(Chord, usize)],
+        out: &mut Vec<Routed>,
+    ) {
+        if let Some(shortcut) = shortcut(press.key, press.mods, bindings, profile_bindings) {
+            self.suppress_text = true;
+            out.push(shortcut);
+        } else if may_type_text(press.key) && !press.mods.ctrl {
+            self.suppress_text = false;
+            self.waiting = Some(press);
+        } else {
+            // A Ctrl chord types nothing, even where the platform sends text.
+            self.suppress_text = press.mods.ctrl;
+            self.send_press(press, "", out);
+        }
+    }
+
+    fn route_text(&mut self, text: &str, out: &mut Vec<Routed>) {
+        if text.is_empty() {
+            return;
+        }
+        if let Some(press) = self.waiting.take() {
+            if text.len() <= MAX_KEY_TEXT {
+                self.send_press(press, text, out);
+            } else {
+                self.send_press(press, "", out);
+                out.push(Routed::Text(text.to_owned()));
+            }
+        } else if !std::mem::take(&mut self.suppress_text) {
+            out.push(Routed::Text(text.to_owned()));
+        }
+    }
+
+    fn send_waiting(&mut self, out: &mut Vec<Routed>) {
+        if let Some(press) = self.waiting.take() {
+            self.send_press(press, "", out);
+        }
+    }
+
+    /// Sends the press as a key event and owes its release.
+    fn send_press(&mut self, press: WaitingPress, text: &str, out: &mut Vec<Routed>) {
+        let Some(event) = key_event(press.key, press.physical, press.mods, press.kind, text) else {
+            return;
+        };
+        self.held
+            .insert(press.physical.unwrap_or(press.key), event.clone());
+        out.push(Routed::Key(event));
     }
 }
 
-/// A lone modifier press (egui emits these as keys): it encodes to nothing
-/// and must not arm or clear the Alt flag, or a compose `Text` after it would
-/// be ESC-prefixed.
-fn is_modifier_key(key: Key) -> bool {
-    matches!(
-        key,
-        Key::ShiftLeft
-            | Key::ShiftRight
-            | Key::ControlLeft
-            | Key::ControlRight
-            | Key::AltLeft
-            | Key::AltRight
-            | Key::SuperLeft
-            | Key::SuperRight
-    )
-}
-
-fn route_key(
+/// The shortcut a key press fires, if any.
+fn shortcut(
     key: Key,
     keymods: Modifiers,
     bindings: &[(Chord, Action)],
     profile_bindings: &[(Chord, usize)],
-    term: Modes,
 ) -> Option<Routed> {
     if let Some(action) = crate::shortcuts::match_action(bindings, key, keymods) {
         return Some(Routed::Action(action));
@@ -118,7 +218,7 @@ fn route_key(
     if key == Key::Insert && keymods.shift && !keymods.ctrl && !keymods.alt {
         return Some(Routed::Action(Action::Paste));
     }
-    crate::input::key_to_bytes(key, keymods, &term).map(Routed::Bytes)
+    None
 }
 
 /// What a key press means in resize mode.
@@ -154,7 +254,7 @@ pub fn resize_key(key: Key, mods: Modifiers) -> ResizeKey {
     ResizeKey::Nudge(dir, if mods.shift { BIG_STEP } else { STEP })
 }
 
-/// Lines scrolled (or arrow keys sent) per wheel notch.
+/// Lines scrolled (or wheel steps sent) per wheel notch.
 pub const LINES_PER_NOTCH: i32 = 3;
 
 /// What a wheel movement over a terminal does.
@@ -167,11 +267,12 @@ pub enum WheelAction {
         /// Notches.
         count: u32,
     },
-    /// Send arrow keys (alternate screen without mouse reporting).
-    Arrows {
-        /// Up arrows.
+    /// Send wheel steps the engine turns into arrow keys (alternate screen
+    /// without mouse reporting, when the program allows alternate scroll).
+    AlternateScroll {
+        /// Toward older lines (wheel up).
         up: bool,
-        /// Number of key presses.
+        /// Number of wheel steps.
         count: u32,
     },
     /// Scroll the viewport by this many lines (positive: toward older lines).
@@ -179,8 +280,8 @@ pub enum WheelAction {
 }
 
 /// The wheel rule: with mouse reporting on and Shift not held, report the
-/// wheel; else on the alternate screen send [`LINES_PER_NOTCH`] arrow keys
-/// per notch; else scroll the scrollback. `notches` > 0 is wheel up. Zero
+/// wheel; else on the alternate screen send [`LINES_PER_NOTCH`] wheel steps
+/// per notch for the engine's alternate scroll; else scroll the scrollback. `notches` > 0 is wheel up. Zero
 /// notches do nothing.
 #[must_use]
 pub fn wheel_action(modes: &Modes, shift: bool, notches: i32) -> Option<WheelAction> {
@@ -192,7 +293,7 @@ pub fn wheel_action(modes: &Modes, shift: bool, notches: i32) -> Option<WheelAct
     Some(if modes.mouse != MouseMode::Off && !shift {
         WheelAction::Report { up, count }
     } else if modes.alt_screen {
-        WheelAction::Arrows {
+        WheelAction::AlternateScroll {
             up,
             count: count.saturating_mul(LINES_PER_NOTCH.unsigned_abs()),
         }
@@ -282,6 +383,7 @@ pub fn mouse_mods(m: Modifiers) -> u8 {
 mod tests {
     use super::*;
     use jetty_config::default_bindings;
+    use jetty_protocol::{KeyCode, KeyName};
 
     #[test]
     fn middle_click_pastes_primary_unless_reporting() {
@@ -297,8 +399,18 @@ mod tests {
     fn key(key: Key, modifiers: Modifiers) -> Event {
         Event::Key {
             key,
-            physical_key: None,
+            physical_key: Some(key),
             pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    fn release(key: Key, modifiers: Modifiers) -> Event {
+        Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: false,
             repeat: false,
             modifiers,
         }
@@ -308,112 +420,224 @@ mod tests {
         Event::Text(s.into())
     }
 
-    #[allow(clippy::trivially_copy_pass_by_ref)] // mirrors `KeyRouter::route`
-    fn route_all(events: &[Event], modes: &Modes) -> Vec<Routed> {
+    /// Feeds the events through a router as the app does, then ends the frame.
+    fn run_with(router: &mut KeyRouter, events: &[Event]) -> Vec<Routed> {
         let b = default_bindings();
-        let mut r = KeyRouter::default();
-        events
-            .iter()
-            .filter_map(|e| r.route(e, &b, &[], modes))
-            .collect()
-    }
-
-    fn alt_shift() -> Modifiers {
-        Modifiers {
-            alt: true,
-            shift: true,
-            ..Modifiers::NONE
+        let mut out = Vec::new();
+        for ev in events {
+            router.flush_pending(ev, &mut out);
+            router.owed_release(ev, &mut out);
+            router.route(ev, &b, &[], &mut out);
         }
+        router.finish_frame(&mut out);
+        out
     }
 
-    fn one(events: &[Event]) -> Vec<Routed> {
-        route_all(events, &Modes::default())
+    fn run(events: &[Event]) -> Vec<Routed> {
+        run_with(&mut KeyRouter::default(), events)
     }
 
-    #[test]
-    fn alt_punctuation_sends_esc_prefix() {
-        let got = one(&[key(Key::Period, Modifiers::ALT), text(".")]);
-        assert_eq!(got, vec![Routed::Bytes(b"\x1b.".to_vec())]);
+    /// A key event as the router should send it.
+    fn sent(code: KeyCode, mods: u8, kind: KeyKind, text: &str) -> Routed {
+        let mut e = KeyEvent::new(code, kind);
+        e.mods = mods;
+        e.text = text.into();
+        e.base_layout = match code {
+            KeyCode::Char(c) => Some(c),
+            _ => None,
+        };
+        Routed::Key(e)
     }
 
-    #[test]
-    fn alt_shift_punctuation_uses_the_typed_character() {
-        let got = one(&[key(Key::Period, alt_shift()), text(">")]);
-        assert_eq!(got, vec![Routed::Bytes(b"\x1b>".to_vec())]);
-    }
-
-    #[test]
-    fn alt_equals_reaches_readline() {
-        let got = one(&[key(Key::Equals, Modifiers::ALT), text("=")]);
-        assert_eq!(got, vec![Routed::Bytes(b"\x1b=".to_vec())]);
-    }
-
-    #[test]
-    fn alt_with_a_layout_character_sends_esc_and_the_character() {
-        let got = one(&[key(Key::Semicolon, Modifiers::ALT), text("ö")]);
-        assert_eq!(got, vec![Routed::Bytes("\x1bö".into())]);
+    fn named(name: KeyName) -> KeyCode {
+        KeyCode::Named(name)
     }
 
     #[test]
-    fn a_lone_alt_press_does_not_prefix_composed_text() {
-        let got = one(&[key(Key::AltLeft, Modifiers::ALT), text("é")]);
-        assert_eq!(got, vec![Routed::Bytes("é".as_bytes().to_vec())]);
-        // A modifier press between Alt+key and its text leaves the flag alone.
-        let got = one(&[
-            key(Key::Period, Modifiers::ALT),
-            key(Key::ShiftLeft, alt_shift()),
-            text("."),
-        ]);
-        assert_eq!(got, vec![Routed::Bytes(b"\x1b.".to_vec())]);
+    fn plain_key_waits_for_its_text() {
+        let got = run(&[key(Key::A, Modifiers::NONE), text("a")]);
+        assert_eq!(got, vec![sent(KeyCode::Char('a'), 0, KeyKind::Press, "a")]);
     }
 
     #[test]
-    fn altgr_text_is_not_prefixed() {
-        let got = one(&[key(Key::Q, Modifiers::NONE), text("@")]);
-        assert_eq!(got, vec![Routed::Bytes(b"@".to_vec())]);
+    fn a_press_without_text_goes_at_frame_end() {
+        let got = run(&[key(Key::A, Modifiers::NONE)]);
+        assert_eq!(got, vec![sent(KeyCode::Char('a'), 0, KeyKind::Press, "")]);
     }
 
     #[test]
-    fn alt_flag_does_not_leak_to_the_next_key() {
-        let got = one(&[
-            key(Key::Period, Modifiers::ALT),
-            text("."),
-            key(Key::A, Modifiers::NONE),
-            text("a"),
-        ]);
+    fn named_key_goes_at_once() {
+        let mut r = KeyRouter::default();
+        let b = default_bindings();
+        let mut out = Vec::new();
+        r.route(&key(Key::ArrowUp, Modifiers::NONE), &b, &[], &mut out);
+        assert_eq!(out, vec![sent(named(KeyName::Up), 0, KeyKind::Press, "")]);
+    }
+
+    #[test]
+    fn ctrl_letter_goes_at_once() {
+        let mut r = KeyRouter::default();
+        let b = default_bindings();
+        let mut out = Vec::new();
+        r.route(&key(Key::C, Modifiers::CTRL), &b, &[], &mut out);
+        assert_eq!(out, vec![sent(KeyCode::Char('c'), 4, KeyKind::Press, "")]);
+    }
+
+    #[test]
+    fn text_without_a_key_is_text() {
+        assert_eq!(run(&[text("日本")]), vec![Routed::Text("日本".into())]);
+    }
+
+    #[test]
+    fn text_too_long_for_a_key_event_is_sent_as_text() {
+        let long = "é".repeat(MAX_KEY_TEXT);
+        let got = run(&[key(Key::E, Modifiers::NONE), text(&long)]);
         assert_eq!(
             got,
             vec![
-                Routed::Bytes(b"\x1b.".to_vec()),
-                Routed::Bytes(b"a".to_vec())
+                sent(KeyCode::Char('e'), 0, KeyKind::Press, ""),
+                Routed::Text(long)
             ]
         );
     }
 
     #[test]
-    fn key_release_between_alt_press_and_text_keeps_the_prefix() {
-        let release = Event::Key {
-            key: Key::Period,
-            physical_key: None,
-            pressed: false,
-            repeat: false,
-            modifiers: Modifiers::ALT,
-        };
-        let got = one(&[key(Key::Period, Modifiers::ALT), release, text(".")]);
-        assert_eq!(got, vec![Routed::Bytes(b"\x1b.".to_vec())]);
-    }
-
-    #[test]
-    fn text_without_a_key_press_is_bare_and_prefix_applies_once() {
-        let got = one(&[text("é")]);
-        assert_eq!(got, vec![Routed::Bytes("é".into())]);
-        let got = one(&[key(Key::Period, Modifiers::ALT), text("."), text("x")]);
+    fn release_of_a_sent_press_is_sent() {
+        let got = run(&[
+            key(Key::ArrowUp, Modifiers::NONE),
+            release(Key::ArrowUp, Modifiers::NONE),
+        ]);
         assert_eq!(
             got,
             vec![
-                Routed::Bytes(b"\x1b.".to_vec()),
-                Routed::Bytes(b"x".to_vec())
+                sent(named(KeyName::Up), 0, KeyKind::Press, ""),
+                sent(named(KeyName::Up), 0, KeyKind::Release, ""),
             ]
+        );
+    }
+
+    #[test]
+    fn a_release_carries_the_presss_key_and_the_current_mods() {
+        let got = run(&[
+            key(Key::A, Modifiers::NONE),
+            text("a"),
+            release(Key::A, Modifiers::CTRL),
+        ]);
+        assert_eq!(got[1], sent(KeyCode::Char('a'), 4, KeyKind::Release, ""));
+    }
+
+    #[test]
+    fn release_of_a_shortcut_press_is_not_sent() {
+        let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
+        let got = run(&[key(Key::T, ctrl_shift), release(Key::T, ctrl_shift)]);
+        assert_eq!(got, vec![Routed::Action(Action::NewTab)]);
+    }
+
+    #[test]
+    fn forget_drops_owed_releases() {
+        let mut r = KeyRouter::default();
+        let got = run_with(&mut r, &[key(Key::ArrowUp, Modifiers::NONE)]);
+        assert_eq!(got.len(), 1);
+        r.forget();
+        assert_eq!(
+            run_with(&mut r, &[release(Key::ArrowUp, Modifiers::NONE)]),
+            []
+        );
+    }
+
+    #[test]
+    fn modifier_keys_are_sent_as_key_events() {
+        let got = run(&[
+            key(Key::ShiftLeft, Modifiers::SHIFT),
+            release(Key::ShiftLeft, Modifiers::NONE),
+        ]);
+        let named_shift = |kind, mods| {
+            let mut e = KeyEvent::new(named(KeyName::LeftShift), kind);
+            e.mods = mods;
+            Routed::Key(e)
+        };
+        assert_eq!(
+            got,
+            vec![
+                named_shift(KeyKind::Press, 1),
+                named_shift(KeyKind::Release, 0)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_shortcut_flushes_the_waiting_press_first() {
+        let got = run(&[
+            key(Key::A, Modifiers::NONE),
+            key(Key::T, Modifiers::CTRL | Modifiers::SHIFT),
+        ]);
+        assert_eq!(
+            got,
+            vec![
+                sent(KeyCode::Char('a'), 0, KeyKind::Press, ""),
+                Routed::Action(Action::NewTab)
+            ]
+        );
+    }
+
+    #[test]
+    fn alt_punctuation_carries_its_text() {
+        let alt_shift = Modifiers::ALT | Modifiers::SHIFT;
+        let got = run(&[key(Key::Period, alt_shift), text(">")]);
+        let mut want = KeyEvent::new(KeyCode::Char('.'), KeyKind::Press);
+        want.mods = 3;
+        want.text = ">".into();
+        want.shifted = Some('>');
+        want.base_layout = Some('.');
+        assert_eq!(got, vec![Routed::Key(want)]);
+    }
+
+    #[test]
+    fn repeat_is_a_repeat() {
+        let repeat = Event::Key {
+            key: Key::A,
+            physical_key: Some(Key::A),
+            pressed: true,
+            repeat: true,
+            modifiers: Modifiers::NONE,
+        };
+        let got = run(&[repeat, text("a")]);
+        assert_eq!(got, vec![sent(KeyCode::Char('a'), 0, KeyKind::Repeat, "a")]);
+    }
+
+    #[test]
+    fn a_shortcut_swallows_its_text() {
+        // Some platforms send a text event alongside a modified key (egui-winit
+        // notes this for Ctrl chords); the shortcut must swallow it.
+        let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
+        let got = run(&[key(Key::T, ctrl_shift), text("T")]);
+        assert_eq!(got, vec![Routed::Action(Action::NewTab)]);
+    }
+
+    #[test]
+    fn suppression_ends_at_the_next_key() {
+        let got = run(&[
+            key(Key::Enter, Modifiers::NONE),
+            key(Key::B, Modifiers::NONE),
+            text("b"),
+        ]);
+        assert_eq!(
+            got,
+            vec![
+                sent(named(KeyName::Enter), 0, KeyKind::Press, ""),
+                sent(KeyCode::Char('b'), 0, KeyKind::Press, "b"),
+            ]
+        );
+    }
+
+    #[test]
+    fn suppression_ends_with_the_frame() {
+        let mut r = KeyRouter::default();
+        let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
+        run_with(&mut r, &[key(Key::T, ctrl_shift)]);
+        assert_eq!(
+            run_with(&mut r, &[text("é")]),
+            vec![Routed::Text("é".into())]
         );
     }
 
@@ -423,119 +647,54 @@ mod tests {
         let profiles = [(jetty_config::parse_chord("ctrl+shift+l").unwrap(), 1)];
         let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
         let mut r = KeyRouter::default();
-        let got: Vec<_> = [
-            key(Key::L, ctrl_shift),
-            text("L"),
-            key(Key::T, ctrl_shift),
-            text("T"),
-            key(Key::A, Modifiers::NONE),
-            text("a"),
-        ]
-        .iter()
-        .filter_map(|e| r.route(e, &b, &profiles, &Modes::default()))
-        .collect();
+        let mut out = Vec::new();
+        for ev in [key(Key::L, ctrl_shift), key(Key::T, ctrl_shift)] {
+            r.route(&ev, &b, &profiles, &mut out);
+        }
+        assert_eq!(
+            out,
+            vec![Routed::Profile(1), Routed::Action(Action::NewTab)]
+        );
+    }
+
+    #[test]
+    fn ctrl_minus_stays_a_shortcut() {
+        // The font shortcut is matched before the key reaches the engine.
+        let got = run(&[key(Key::Minus, Modifiers::CTRL)]);
+        assert_eq!(got, vec![Routed::Action(Action::FontSmaller)]);
+    }
+
+    #[test]
+    fn ctrl_c_and_ctrl_v_go_to_the_shell() {
+        let got = run(&[key(Key::C, Modifiers::CTRL), key(Key::V, Modifiers::CTRL)]);
         assert_eq!(
             got,
             vec![
-                Routed::Profile(1),
-                Routed::Action(Action::NewTab),
-                Routed::Bytes(b"a".to_vec()),
+                sent(KeyCode::Char('c'), 4, KeyKind::Press, ""),
+                sent(KeyCode::Char('v'), 4, KeyKind::Press, ""),
             ]
         );
     }
 
     #[test]
-    fn plain_text_goes_to_the_terminal() {
-        let got = route_all(
-            &[key(Key::A, Modifiers::NONE), text("a")],
-            &Modes::default(),
-        );
-        assert_eq!(got, vec![Routed::Bytes(b"a".to_vec())]);
-    }
-
-    #[test]
-    fn alt_letter_is_sent_once() {
-        let got = route_all(&[key(Key::A, Modifiers::ALT), text("a")], &Modes::default());
-        assert_eq!(got, vec![Routed::Bytes(b"\x1ba".to_vec())]);
-    }
-
-    #[test]
-    fn ctrl_minus_stays_a_shortcut() {
-        // Ctrl+- would be 0x1f in xterm; the font shortcut is matched first.
-        let got = route_all(&[key(Key::Minus, Modifiers::CTRL)], &Modes::default());
-        assert_eq!(got, vec![Routed::Action(Action::FontSmaller)]);
-        let got = route_all(&[key(Key::Slash, Modifiers::CTRL)], &Modes::default());
-        assert_eq!(got, vec![Routed::Bytes(vec![0x1f])]);
-    }
-
-    #[test]
-    fn a_shortcut_swallows_its_text() {
-        // Some platforms send a text event alongside a modified key (egui-winit
-        // notes this for Ctrl chords); the shortcut must swallow it.
-        let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
-        let got = route_all(&[key(Key::T, ctrl_shift), text("T")], &Modes::default());
-        assert_eq!(got, vec![Routed::Action(Action::NewTab)]);
-    }
-
-    #[test]
-    fn suppression_ends_at_the_next_key() {
-        // Enter has no text event; the next key's text must still go through.
-        let got = route_all(
-            &[
-                key(Key::Enter, Modifiers::NONE),
-                key(Key::B, Modifiers::NONE),
-                text("b"),
-            ],
-            &Modes::default(),
-        );
-        assert_eq!(
-            got,
-            vec![Routed::Bytes(b"\r".to_vec()), Routed::Bytes(b"b".to_vec())]
-        );
-    }
-
-    #[test]
-    fn ctrl_c_and_ctrl_v_go_to_the_shell() {
-        let got = route_all(
-            &[key(Key::C, Modifiers::CTRL), key(Key::V, Modifiers::CTRL)],
-            &Modes::default(),
-        );
-        assert_eq!(
-            got,
-            vec![Routed::Bytes(vec![0x03]), Routed::Bytes(vec![0x16])]
-        );
-    }
-
-    #[test]
     fn paste_binding_and_shift_insert_paste() {
-        let got = route_all(
-            &[
-                key(Key::V, Modifiers::CTRL | Modifiers::SHIFT),
-                key(Key::Insert, Modifiers::SHIFT),
-            ],
-            &Modes::default(),
-        );
+        let got = run(&[
+            key(Key::V, Modifiers::CTRL | Modifiers::SHIFT),
+            key(Key::Insert, Modifiers::SHIFT),
+        ]);
         assert_eq!(
             got,
             vec![Routed::Action(Action::Paste), Routed::Action(Action::Paste)]
         );
-        let got = route_all(&[Event::Paste("hi".into())], &Modes::default());
-        assert_eq!(got, vec![Routed::Paste("hi".into())]);
+        assert_eq!(
+            run(&[Event::Paste("hi".into())]),
+            vec![Routed::Paste("hi".into())]
+        );
     }
 
     #[test]
-    fn releases_and_clipboard_events_are_ignored() {
-        let release = Event::Key {
-            key: Key::A,
-            physical_key: None,
-            pressed: false,
-            repeat: false,
-            modifiers: Modifiers::NONE,
-        };
-        assert_eq!(
-            route_all(&[release, Event::Copy, Event::Cut], &Modes::default()),
-            Vec::new()
-        );
+    fn clipboard_events_are_ignored() {
+        assert_eq!(run(&[Event::Copy, Event::Cut]), Vec::new());
     }
 
     fn modes(mouse: MouseMode, alt_screen: bool) -> Modes {
@@ -552,10 +711,10 @@ mod tests {
             wheel_action(&m, false, 2),
             Some(WheelAction::Report { up: true, count: 2 })
         );
-        // Shift overrides reporting: alternate screen, so arrow keys.
+        // Shift overrides reporting: alternate screen, so alternate scroll.
         assert_eq!(
             wheel_action(&m, true, -1),
-            Some(WheelAction::Arrows {
+            Some(WheelAction::AlternateScroll {
                 up: false,
                 count: 3
             })
@@ -571,7 +730,7 @@ mod tests {
         let m = modes(MouseMode::Off, true);
         assert_eq!(
             wheel_action(&m, false, 1),
-            Some(WheelAction::Arrows { up: true, count: 3 })
+            Some(WheelAction::AlternateScroll { up: true, count: 3 })
         );
     }
 

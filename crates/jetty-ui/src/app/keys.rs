@@ -1,13 +1,13 @@
-//! Keyboard routing and shortcut actions: resize mode, typed bytes, paste,
+//! Keyboard routing and shortcut actions: resize mode, key events, paste,
 //! pane focus, tab cycling and scrolling.
 
 use egui::Key;
 use jetty_config::Action;
 use jetty_core::FocusDir;
-use jetty_protocol::{ClientMsg, SessionId, SplitDir, TerminalId};
+use jetty_protocol::{ClientMsg, KeyEvent, KeyKind, SessionId, SplitDir, TerminalId};
 
 use super::ClientApp;
-use crate::input::{PasteError, paste_bytes};
+use crate::input::{PasteError, check_paste, is_modifier};
 use crate::input_router::{ResizeKey, Routed, resize_key};
 use crate::menus::Command;
 
@@ -23,18 +23,19 @@ impl ClientApp {
         self.end_stale_resize_mode();
         self.end_stale_menu_mode();
         if self.dialog.is_some() {
+            self.keys.forget();
             self.forward_clipboard_keys_to_dialog();
             return;
         }
         if self.overview.is_some() {
+            // The overlay routes its own keys: a release owed to a terminal
+            // before it opened must not reach another after it closes.
+            self.keys.forget();
             self.overview_keys();
             return;
         }
-        let modes = self
-            .key_target()
-            .and_then(|t| self.terms.get(&t))
-            .map_or_default(|v| v.modes);
         let events = std::mem::take(&mut self.events);
+        let mut routed = Vec::new();
         for ev in &events {
             // A dialog opened by an earlier event of this frame takes the rest
             // (its text field gets focus next frame); nothing reaches a terminal.
@@ -42,6 +43,11 @@ impl ClientApp {
             if self.dialog.is_some() || self.overview.is_some() {
                 break;
             }
+            // A release owed to the terminal is sent even when menu mode takes
+            // the event.
+            self.keys.flush_pending(ev, &mut routed);
+            self.keys.owed_release(ev, &mut routed);
+            self.dispatch(&mut routed);
             // Menu mode sees every event first; its keys reach nothing else.
             if self.menu_mode_event(ev) {
                 continue;
@@ -68,25 +74,24 @@ impl ClientApp {
                     ResizeKey::Other => leaves = true,
                 }
             }
-            let routed = self
-                .keys
-                .route(ev, &self.bindings, &self.profiles.bindings, &modes);
+            self.keys
+                .route(ev, &self.bindings, &self.profiles.bindings, &mut routed);
             // The mode's own chord toggles it off (in `run`) instead.
-            if leaves && !matches!(routed, Some(Routed::Action(Action::ResizeMode))) {
+            if leaves
+                && !routed
+                    .iter()
+                    .any(|r| matches!(r, Routed::Action(Action::ResizeMode)))
+            {
                 self.resize_mode = None;
             }
-            match routed {
-                // Holding the chord that just closed the palette must not
-                // reopen it.
-                Some(Routed::Action(Action::CommandPalette))
-                    if matches!(ev, egui::Event::Key { repeat: true, .. }) => {}
-                Some(Routed::Action(a)) => self.run_action(a),
-                Some(Routed::Profile(i)) => self.run(Command::NewTabWith(i)),
-                Some(Routed::Bytes(bytes)) => self.type_bytes(bytes),
-                Some(Routed::Paste(text)) => self.paste_text(&text),
-                None => {}
+            // Holding the chord that just closed the palette must not reopen it.
+            if matches!(ev, egui::Event::Key { repeat: true, .. }) {
+                routed.retain(|r| !matches!(r, Routed::Action(Action::CommandPalette)));
             }
+            self.dispatch(&mut routed);
         }
+        self.keys.finish_frame(&mut routed);
+        self.dispatch(&mut routed);
         self.events = events;
     }
 
@@ -160,17 +165,49 @@ impl ClientApp {
         }
     }
 
-    /// Sends typed bytes to the keyboard's terminal, returning it to the live
-    /// screen first if it was scrolled back.
-    fn type_bytes(&mut self, bytes: Vec<u8>) {
+    /// Carries out what the router made of the frame's events, in order.
+    fn dispatch(&mut self, routed: &mut Vec<Routed>) {
+        for item in routed.drain(..) {
+            match item {
+                Routed::Action(a) => self.run_action(a),
+                Routed::Profile(i) => self.run(Command::NewTabWith(i)),
+                Routed::Key(event) => self.send_key(event),
+                Routed::Text(text) => self.send_text(text),
+                Routed::Paste(text) => self.paste_text(&text),
+            }
+        }
+    }
+
+    /// Sends a key event to the keyboard's terminal. A press that types
+    /// returns the terminal to the live screen first and clears the
+    /// selection; releases and modifier keys are just sent.
+    fn send_key(&mut self, event: KeyEvent) {
         let Some(term) = self.key_target() else {
             return;
         };
+        if event.kind != KeyKind::Release && !is_modifier(&event) {
+            self.start_typing(term);
+        }
+        self.send(ClientMsg::Key { term, event });
+    }
+
+    /// Sends text with no key behind it (a compose result) to the keyboard's
+    /// terminal.
+    fn send_text(&mut self, text: String) {
+        let Some(term) = self.key_target() else {
+            return;
+        };
+        self.start_typing(term);
+        self.send(ClientMsg::Text { term, text });
+    }
+
+    /// Typing returns a scrolled-back terminal to the live screen and drops
+    /// the selection.
+    fn start_typing(&mut self, term: TerminalId) {
         if self.terms.get(&term).is_some_and(|v| v.display_offset > 0) {
             self.scroll(term, None);
         }
         self.selection = None;
-        self.send(ClientMsg::Input { term, bytes });
     }
 
     /// Clipboard text arrived; it is pasted only if the paste action asked
@@ -182,17 +219,17 @@ impl ClientApp {
         self.paste_to(term, text);
     }
 
-    /// Pastes `text` into `term` with its paste modes.
+    /// Pastes `text` into `term`; the server frames it for the program.
     pub(super) fn paste_to(&mut self, term: TerminalId, text: &str) {
-        let modes = self.terms.get(&term).map_or_default(|v| v.modes);
-        match paste_bytes(text, &modes) {
-            Ok(bytes) => {
-                let text = String::from_utf8(bytes)
-                    .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+        match check_paste(text) {
+            Ok(()) => {
                 if self.terms.get(&term).is_some_and(|v| v.display_offset > 0) {
                     self.scroll(term, None);
                 }
-                self.send(ClientMsg::Paste { term, text });
+                self.send(ClientMsg::Paste {
+                    term,
+                    text: text.to_owned(),
+                });
             }
             Err(e @ PasteError::TooLarge { .. }) => self.show_notice(format!("Not pasted: {e}")),
         }

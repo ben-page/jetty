@@ -1,7 +1,7 @@
 //! The Jetty client window.
 //!
 //! Pure client logic, tested without a window: the connection state machine
-//! (`conn`), key and paste encoding (`input`), shortcut matching
+//! (`conn`), key events and paste checks (`input`), shortcut matching
 //! (`shortcuts`), tab branch labels and repo tints (`context`), input routing (`input_router`), the selection model
 //! (`selection`), the client's copy of each terminal's screen (`term_view`),
 //! tab rows (`tabs::tab_rows_into`), split separators (`panes`), the window icon
@@ -50,7 +50,7 @@ pub use app::{
 pub use conn::{
     ConnState, Connection, SocketTransport, StopError, Transport, UiError, connect_or_start_server,
 };
-pub use input::{PasteError, key_to_bytes, paste_bytes};
+pub use input::{PasteError, check_paste, key_event};
 pub use profiles::{ProfileSource, launch_spec, reopen_launch};
 pub use selection::{SelKind, Selection};
 pub use shortcuts::match_action;
