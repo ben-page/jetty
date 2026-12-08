@@ -28,7 +28,7 @@ principle = 3
 sources = [
   "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), decision 8: \"ED 2 keeps pushing the screen into scrollback, as both engines do; xterm discards it. Users expect `clear` not to lose history.\" (owner's ruling)",
   "Ghostty src/terminal/PageList.zig, scrollClear() (https://github.com/ghostty-org/ghostty, main c459db3 read 2026-12-08), line 3804: \"Go through the active area backwards to find the first non-empty row. We use this to determine how many rows to scroll up.\": rows below the last non-empty row are not pushed, rows above it (blank or not) are",
-  "xterm manual (xterm.man), cdXtraScroll: \"trim (2) the current screen is added to the scrollback, but repeated blank lines are trimmed (reduced to a single blank line).\" (xterm's own variants differ on blanks; the default \"true\" pushes all of them, so Jetty follows Ghostty on the trailing ones)",
+  "xterm manual (xterm.man), cdXtraScroll: \"trim (2) the current screen is added to the scrollback, but repeated blank lines are trimmed (reduced to a single blank line).\" (xterm's own variants differ on blanks; the setting \"true\" pushes all of them, so Jetty follows Ghostty on the trailing ones)",
   "VT510 RM, ED (https://vt100.net/docs/vt510-rm/ED.html), the Ps table: \"2 The complete display\" (the area erased); the page names no cursor movement, and xterm's ClearScreen() (util.c line 2361) assigns neither screen->cur_row nor screen->cur_col",
 ]
 [case.expect]
