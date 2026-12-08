@@ -772,6 +772,55 @@ Task 7 (ledger R1, R14):
   inventory. The BCE quote is xterm-basic's `bce` line. `port_position_in_evicted_text_is_gone` also asserts screen
   `["c"]`. Source heading names are dropped where unverifiable.
 
+Elsewhere in the plan (ledger rulings and task reports; Task 7's entries are above):
+
+- **Task 0 / Closing (R1, R2):** the plan's stop-and-report on a corpus gate with known failures is overridden: the run
+  continued and the branch is not landed (spec §6.2, §7 make the gate a condition of landing).
+- **Task 0 (R13):** K = no and S = no, so Task 5 is skipped, D2 and every K branch and the K test are skipped,
+  `KITTY_DEFAULT` is false, and there is no `thiserror`. Overlaps are recorded, not rebased.
+- **Task 2 (R7, R10):** item-level `#[cfg_attr(not(test), expect(dead_code, ...))]` on every item only `policy.rs` or
+  `events.rs` reaches (removed in Task 4); `Event::Notification(Notification { source, title, body })` is the tuple
+  variant of `event.rs`, not the struct variant the table writes.
+- **Task 1 (R8, R9):** the snapshot moves by `git mv` to `src/tests/snapshots/` with its `source:` header updated; files
+  over 400 lines split (`tests/lines_resize.rs`; in-module tests to child `tests.rs` files).
+- **Task 3 (R5, R6):** `clear_screen_keeps_numbering` asserts scrolled + 3, not + 4 (corpus case
+  `ed2_leaves_trailing_blank_rows_out`); the filter `lines::tests::` replaces `lines::`, and the run shows 11 passed,
+  not 10: an eleventh test covers the shrink-cut restart that none of the plan's ten exercises (mutation shown red).
+- **Task 4 (R4):** `rio-vt` moves from `[dependencies]` to `[dev-dependencies]` of `jetty-term` in Task 4 (the bench
+  still uses it) and is deleted in Task 6. `modes.rs::mouse_event` takes the wire event by value (clippy
+  `trivially_copy_pass_by_ref` denies the plan's `&`). Class (b) test edits (`mouse_x10_encoding_clamps`,
+  `reset_title_and_bell`, the sync half of `sync_update_holds_damage_until_flushed`) were shown red afterward, not first.
+- **Task 6 (R11):** the comment above `[patch.crates-io]` is rewritten although Global Constraints list only `memchr`.
+- **Task 7 (R14, R15):** `(j)` cases are "not supported" on rio and alacritty and get no known-failures entry.
+- **Task 8 (R3, R16):** NOT MEASURED, plan 07's `vt-diff gate` is absent from the base and the machine was busy; no
+  basing on `plan/vt-07`. `scripts/bench-ab.sh` was permitted to prune its own worktree metadata.
+- **Task 9 (R12):** design §11c does not exist on this base, so its edit is skipped; the `rio-vt` grep prints exactly
+  the new §4.4 line.
+- **Closing (R17):** the stale rustdoc of `Terminal::resize` is listed for the owner, not edited (jetty-vt is outside
+  08's files).
+- **Final review fixes:** `styles_past_the_cap_keep_text` renamed `styles_past_65536_keep_text_and_color` with the two
+  colour assertions the plan's table specifies (missed in Task 4); the `LineBase::epoch` rustdoc lists every restart;
+  `docs/engineering/jetty-vt.md` says "the only product crate"; rio issue references removed from `rows.rs`.
+
+Deferred minor findings, left in place:
+
+- Task 0: the "84 jetty-term tests" count has one test outside `tests.rs` (83 there).
+- Task 1: `tests/mod.rs` declares `mod`s after the helpers; the "Engine behaviours the rio-vt port must keep" section
+  comment is gone.
+- Task 2: `events.rs` comment cites "#63"; `cwd` and `sanitize_title` sit in the Sink module (plan placement), and `cwd`
+  is `pub(crate)` though only `events.rs` uses it; cap boundary (exactly the maximum kept, +1 dropped) is not tested;
+  the red for the 13 tests was a compile error only.
+- Task 3: the property test `line_numbers_never_name_other_text` remembers history rows only.
+- Task 4: `encode.rs` `zw_len` subtracts with an `as` cast (unreachable overflow; count chars appended instead);
+  `text_between` ends on any `Err` silently; `reset_title_and_bell` asserts only `!contains(ResetTitle)`.
+- Task 6: the bench's `bare_term` uses the default `Config` where `TermState` uses `engine_config`.
+- Task 7: `08-port.toml` header lines run 170+ columns; `port_xtversion_stays_unanswered` and the `(j)` cases were
+  not mutation-checked; `port_osc7_reports_any_host` also quotes WezTerm, a URL-form claim.
+- Task 9: `jetty-vt.md` "nonce read here and checked by the server" is ambiguous; its rio-vt sentence in Bench is
+  unrelated to the bench.
+- Final review: `TermEvent` is defined in `term.rs` though `events.rs` and `marks.rs` produce it; the restart list is
+  repeated in the `lines.rs` module doc, the `LineNumbers` doc and `docs/engineering/jetty-vt.md`.
+
 
 ## Results
 
@@ -806,29 +855,84 @@ Task 7 (ledger R1, R14):
 ## Rulings for review
 
 Principles are design §6.1: 1 xterm is the reference, 4 xterm is silent (protocol spec, then modern terminals, then
-this design). Cases are in `tools/vt-diff/corpus/08-port.toml`, which holds every quote in full.
+this design). The 17 cases are in `tools/vt-diff/corpus/08-port.toml`; the quotes below are copied from its
+`sources` lists. Expected values are the TOML `expect` blocks (JSON form; `\\` is one backslash in the TOML text).
 
-| Case | Expected value | P | Deciding quote |
-|---|---|---|---|
-| `port_osc133_options_reach_the_host_raw` | event `shell-mark 133;C;cmdline_url=git%20status;jetty=n0nce` | 4 | design 5.2: "**OSC 133/633 shell marks** with every option as raw key/value pairs" |
-| `port_osc633_e_keeps_its_escaped_fields` | event `shell-mark 633;E;echo a\x3bb;n` | 4 | VS Code: "It's required to escape semicolons (0x3b) and characters 0x20 and below" |
-| `port_osc7_reports_any_host` | event `cwd file://otherhost/tmp/a%20b` | 4 | inventory OSC 7: "Jetty ignores the host. Typed event" |
-| `port_status_report_reaches_the_host_raw` | event `program-status state=working:id=a/b` | 4 | OSC 7501: "The body is a list of key=value pairs separated by : and nothing else." |
-| `port_kitty_notification_chunks_are_events` | two `notify-99` events, one per chunk | 4 | kitty: "The design of the escape code is fundamentally chunked" |
-| `port_progress_is_an_event` | event `progress set 50` | 4 | ConEmu: "When st is 1: set progress value to pr (number, 0-100)." |
-| `port_status_query_precedes_a_later_da_reply` | `[event program-status-query, reply \e[?62;22c]` | 4 | design 5.2: "one ordered stream of events, in the byte order of what caused them" |
-| `port_da1_answers_with_jettys_identity` | reply `\e[?62;22c` | 1 | xterm: "CSI ? 6 2 ; Ps c ("VT220")"; "Ps = 2 2 ANSI color, e.g., VT525." |
-| `port_xtversion_stays_unanswered` | no output, screen `ab` | 4 | inventory decision 2: "Until v2 Jetty sends no reply, as it does today." |
-| `port_resize_keeps_a_pending_synchronized_update` | no damage, mode `?2026` still set | 4 | design 5.4: "A resize keeps a pending synchronized update and its deadline." |
-| `port_held_damage_is_reported_when_the_update_ends` | rows 0-3, full, cursor or modes | 4 | design 5.4: "damage accumulates and is reported when it ends" |
-| `port_position_survives_scrolling_into_history` | mark at `[-2, 0]`, screen `three`/`four`, scrollback `one`/`two` | 4 | design 5.4: "a line keeps its identity from the moment it is written until it is evicted" |
-| `port_position_survives_a_column_change` | mark at `[1, 2]` after reflow to 4 columns | 4 | design 5.4: "A selection, search match or mark made before a resize names the same text after it" |
-| `port_position_in_evicted_text_is_gone` | mark `gone`, screen `c`, scrollback `b` | 4 | design 5.4: "a position names its text or nothing" |
-| `port_text_joins_a_soft_wrap_and_maps_a_wide_spacer` | text `abcd中` | 4 | design 5.4: "joining soft wraps; the second cell of a wide character maps to the first" |
-| `port_mouse_utf8_coordinates` | input `\e[M \xc3\xa9!` (col 200) | 1 | xterm: "expanding the maximum encodable position from 223 to 2015" |
-| `port_erased_cells_are_spaces_with_the_background` | spaces with bg 4 | 1 | xterm terminfo xterm-basic: "OTbs, am, bce, km, mir, msgr, xenl, AX, XT," |
+### Conformance cases added (17)
 
-Decisions:
+- `port_osc133_options_reach_the_host_raw`: expected output `[{"event": "shell-mark 133;C;cmdline_url=git%20status;jetty=n0nce"}]`; principle 4.
+  - kitty shell integration (https://sw.kovidgoyal.net/kitty/shell-integration/): "<OSC>133;C;cmdline_url=cmdline as UTF-8 URL %-escaped text<ST>"
+  - jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: "**OSC 133/633 shell marks** with every option as raw key/value pairs (Jetty checks `jetty=` and reads `cmdline_url`)"
+  - jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: "each typed but unvalidated beyond framing;"
+- `port_osc633_e_keeps_its_escaped_fields`: expected output `[{"event": "shell-mark 633;E;echo a\\\\x3bb;n"}]`; principle 4.
+  - VS Code terminal shell integration (https://code.visualstudio.com/docs/terminal/shell-integration): "OSC 633 ; E ; <commandline> [; <nonce>] ST: Explicitly set the command line with an optional nonce."
+  - VS Code terminal shell integration (https://code.visualstudio.com/docs/terminal/shell-integration): "It's required to escape semicolons (0x3b) and characters 0x20 and below, which is particularly important for newlines and semicolons."
+  - jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: "each typed but unvalidated beyond framing;"
+- `port_osc7_reports_any_host`: expected output `[{"event": "cwd file://otherhost/tmp/a%20b"}]`; principle 4.
+  - WezTerm shell integration (https://wezterm.org/shell-integration.html): "The current working directory can be specified as a URL like this: printf "\033]7;file://HOSTNAME/CURRENT/DIR\033\\""
+  - jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), OSC 7: "rio refuses remote hosts; Jetty ignores the host. Typed event (workaround 1)."
+- `port_status_report_reaches_the_host_raw`: expected output `[{"event": "program-status state=working:id=a/b"}]`; principle 4.
+  - Program Status Protocol, OSC 7501 (https://www.superlogical.com/rex/docs/build/program-status): "The body is a list of key=value pairs separated by : and nothing else."
+  - Program Status Protocol, OSC 7501 (https://www.superlogical.com/rex/docs/build/program-status): "value := [A-Za-z0-9_.,+/=-]*"
+  - jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: "each typed but unvalidated beyond framing;"
+- `port_kitty_notification_chunks_are_events`: expected output `[{"event": "notify-99 i=1:d=0;Hello"}, {"event": "notify-99 i=1:p=body;World"}]`; principle 4.
+  - kitty desktop notifications (https://sw.kovidgoyal.net/kitty/desktop-notifications/): "The design of the escape code is fundamentally chunked, this is because different terminal emulators have different limits on how large a single escape code can be."
+  - kitty desktop notifications (https://sw.kovidgoyal.net/kitty/desktop-notifications/): "A value of 0 means the notification is not yet done and the terminal emulator should hold off displaying it."
+  - jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: "each typed but unvalidated beyond framing;"
+- `port_progress_is_an_event`: expected output `[{"event": "progress set 50"}]`; principle 4.
+  - ConEmu ANSI escape codes (https://conemu.github.io/en/AnsiEscapeCodes.html): "ESC ] 9 ; 4 ; st ; pr ST Set progress state on Windows 7 taskbar and ConEmu title. When st is 0: remove progress. When st is 1: set progress value to pr (number, 0-100)."
+  - jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: "**OSC 9;4** progress, each typed but unvalidated beyond framing;"
+- `port_status_query_precedes_a_later_da_reply`: expected output `[{"event": "program-status-query"}, {"reply": "\\e[?62;22c"}]`; principle 4.
+  - Program Status Protocol, OSC 7501 (https://www.superlogical.com/rex/docs/build/program-status): "To avoid waiting, send primary device attributes (CSI c) right after the query."
+  - jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: "Everything the host must see goes to `sink` as one ordered stream of events, in the byte order of what caused them:"
+- `port_da1_answers_with_jettys_identity`: expected output `[{"reply": "\\e[?62;22c"}]`; principle 1.
+  - xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), Send Device Attributes (Primary DA): "⇒  CSI ? 6 2 ; Ps c ("VT220")"
+  - xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), Send Device Attributes (Primary DA): "Ps = 2 2 ⇒  ANSI color, e.g., VT525."
+  - jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Decisions, 7: "The DA1 answer: `CSI ? 62 ; 22 c` (VT220 with ANSI color)."
+- `port_xtversion_stays_unanswered`: expected screen `["ab"]`; output `[]`; principle 4.
+  - jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Decisions, 2: "Until v2 Jetty sends no reply, as it does today."
+  - jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.1 Input to the program: "which reply kinds are on (the host turns off what it has not judged);"
+- `port_resize_keeps_a_pending_synchronized_update`: expected damage `{"rows": [], "full": false, "cursor_or_modes": false}`; modes `{"set": ["?2026"]}`; principle 4.
+  - jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: "While a synchronized update is pending, damage accumulates and is reported when it ends. A resize keeps a pending synchronized update and its deadline."
+- `port_held_damage_is_reported_when_the_update_ends`: expected damage `{"rows": [0, 1, 2, 3], "full": true, "cursor_or_modes": true}`; principle 4.
+  - jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: "While a synchronized update is pending, damage accumulates and is reported when it ends. A resize keeps a pending synchronized update and its deadline."
+  - jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: "**Damage:** rows changed since the last take, plus "cursor or modes changed", so the host never adds the cursor row by hand (workaround 5)."
+- `port_position_survives_scrolling_into_history`: expected screen `["three", "four"]`; scrollback `["one", "two"]`; positions `{"a": [-2, 0]}`; principle 4.
+  - jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: "a line keeps its identity from the moment it is written until it is evicted, through scrolling into history and through reflow on a column change."
+- `port_position_survives_a_column_change`: expected screen `["abcd", "efgh", "x"]`; positions `{"a": [1, 2]}`; principle 4.
+  - jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: "A selection, search match or mark made before a resize names the same text after it;"
+- `port_position_in_evicted_text_is_gone`: expected screen `["c"]`; scrollback `["b"]`; positions `{"a": "gone"}`; principle 4.
+  - jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: "numbers are never reused, so a position names its text or nothing, and the epochs of today's `LineBase` go away;"
+- `port_text_joins_a_soft_wrap_and_maps_a_wide_spacer`: expected text `abcd中`; principle 4.
+  - jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: "**Text:** stream and block text between positions, joining soft wraps; the second cell of a wide character maps to the first (workaround 7)."
+- `port_mouse_utf8_coordinates`: expected output `[{"input": "\\e[M \\xc3\\xa9!"}]`; principle 1.
+  - xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), Mouse Tracking: "This enables UTF-8 encoding for Cx and Cy under all tracking modes, expanding the maximum encodable position from 223 to 2015."
+  - xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), Mouse Tracking: "encode numeric parameters in a single character as value+32."
+  - xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), Mouse Tracking: "The upper left character position on the terminal is denoted as 1,1."
+- `port_erased_cells_are_spaces_with_the_background`: expected cells `[{"row": 0, "col": 0, "text": " ", "kind": "narrow", "fg": "default", "bg": "4", "attrs": []}, {"row": 0, "col": 4, "text": " ", "kind": "narrow", "fg": "default", "bg": "4", "attrs": []}]`; principle 1.
+  - xterm terminfo source (https://invisible-island.net/xterm/terminfo.html), xterm-basic, used by xterm-256color through xterm-new: "OTbs, am, bce, km, mir, msgr, xenl, AX, XT,"
+
+### Rulings made while executing (ledger `overnight/08.md`, R1 to R17)
+
+- **R1.** The corpus side of the switch gate is unmet at the base: two jetty-vt known failures (`csi_s_with_a_parameter_does_not_save`, a routing fix in plan 01's dispatch/csi.rs; `text_restores_tabs`, plan 02's HT tab-start bit). Task 0 Step 3 records them and the run continues. Tasks 1-6 and 9 run as written. Task 7 writes and passes its port_ cases, leaves those two entries untouched, and its Step 5 records "corpus gate NOT MET: 2 jetty-vt known failures (names, owners)" instead of stopping - why: spec §6.2 and §7 make "no known failures" a condition of the switch, which means landing, not of starting the work; the port touches no engine module and neither case reaches jetty-term; the owner already has both (02 R1, 06 R1) - cost if wrong: the branch waits for the two engine fixes, then one rebase and a gate re-run; nothing lands in the meantime (R2).
+- **R2.** plan/vt-08 lands on plan/vt-plans tonight only if every switch-gate condition holds: corpus gate met, plan 07 landed with its gate PASS, Task 8 PASS. Otherwise it stays on plan/vt-08 for the owner's morning review, with the Closing's results and rulings committed there. Plan 09, which depends on 08, then cannot start from plan/vt-plans tonight - why: spec §7 and §6.2, roadmap row 08 ("lands after 07 passes"), and the plan's Global Constraints ("Land only when the owner asks") - cost if wrong: one night of plan 09 lost; landing 08 is one command in the morning.
+- **R3.** Plan 07 is not on the base (no tools/vt-diff/src/gate.rs; plan/vt-07 unlanded). Task 0 Step 2 records "07: not landed", because its plan-file `ls` proves nothing. Task 8 never bases on or cherry-picks plan/vt-07. If 07 has landed on plan/vt-plans when Task 8 starts, rebase plan/vt-08 onto plan/vt-plans (Cargo.lock: take the base's side and rebuild), re-run `scripts/check.sh` and Task 7 Step 5, then run Task 8. Otherwise record "NOT MEASURED: plan 07's gate command is not on plan/vt-plans" and go on to Task 9 instead of stopping the plan - why: core rules forbid basing work on another session's unlanded branch; Task 8 changes no file, so the rest of the plan does not depend on it; 07's own ledger (R13) expects NOT MEASURED tonight (governor powersave, load 2.6) - cost if wrong: speed and memory stay unmeasured until the owner runs Task 8.
+- **R4.** Task 4 does not delete jetty-term's rio-vt dependency outright. It moves `rio-vt.workspace = true` from [dependencies] to [dev-dependencies] (only benches/pipeline.rs uses it), and Task 6 Step 1 deletes that line when the bare arm moves to jetty-vt. So Task 4 Step 5 expects the src grep to print nothing and the Cargo.toml grep to print only the dev-dependency line. Task 6 Step 3's `cargo tree -e normal,build,dev` stays the final proof. `memchr` goes in Task 4 as planned - why: check.sh's `clippy --workspace --all-targets` compiles benches, so removing the dependency while the bench still uses rio_vt fails Task 4's gate - cost if wrong: one commit in which jetty-term dev-depends on rio-vt. The alternative, porting the bench inside Task 4, costs a larger Task 4 commit.
+- **R5.** Task 3's `clear_screen_keeps_numbering` asserts scrolled + 3 after 10 lines then `\e[2J` on 10x4, not + 4: ED 2 pushes rows through the last non-blank row and the fourth row is the blank cursor row. The other assertions (same epoch, old screen lines read their old text from history) are unchanged. T4's `clear_screen_keeps_the_epoch` (only `>`) needs no change - why: the landed corpus case `ed2_leaves_trailing_blank_rows_out` (plan 04; Ghostty scrollClear quote, decision 8) rules that value, and jetty-term follows the engine - cost if wrong: one number.
+- **R6.** Task 3 Step 4 runs `cargo test -p jetty-term lines::tests::` and expects "10 passed". The plan's filter `lines::` also matches Task 1's `tests::lines::*` and would read about 30 - cost if wrong: none.
+- **R7.** In Task 2, every item that only policy.rs or events.rs reaches (`marks::push_shell_marks`, `notify::osc9`, `notify::osc777`, and any decode or notify item only events.rs calls) carries the item-level `#[cfg_attr(not(test), expect(dead_code, reason = "wired into TermState in Task 4"))]`. Task 4 deletes them, and an unfulfilled expect then fails clippy, which proves the wiring - why: dead_code fires where an item is defined, not where its dead caller lives, so the module-level expects alone fail `clippy -D warnings` at Task 2's gate - cost if wrong: a few attributes.
+- **R8.** Task 1 moves the snapshot with `git mv` to crates/jetty-term/src/tests/snapshots/jetty_term__tests__rows__encode_rows_matches_screen.snap (insta's directory beside src/tests/rows.rs) and updates its `source:` header to crates/jetty-term/src/tests/rows.rs. Step 2 also checks that `cargo test -p jetty-term encode_rows_matches_screen` passes and leaves no `.snap.new` file - cost if wrong: one path.
+- **R9.** The ~400-line limit applies to every file the plan writes, not only events.rs. tests/lines.rs splits into lines.rs (numbering) and lines_resize.rs (resize cases) when it passes 400 lines, and Task 1 Step 2's count check covers both. In-module tests of lines.rs, events.rs and marks.rs move to a child file (`#[cfg(test)] mod tests;` with src/<module>/tests.rs) when the module would pass 400 lines - why: Global Constraints (owner's code-quality bar); the lines subject is about 390 lines before Task 4 adds to it, and lines.rs holds LineTracker plus LineNumbers plus 10 tests during Task 3 - cost if wrong: file layout only.
+- **R10.** Code and tests use `Event::Notification(Notification { source, title, body })`, the tuple variant in crates/jetty-vt/src/event.rs, where the Task 2 table writes a struct variant. Events::event keeps a wildcard arm because Event is #[non_exhaustive] - cost if wrong: none.
+- **R11.** Task 6 Step 2 may rewrite the comment above `[patch.crates-io]` in root Cargo.toml as its text gives, although Global Constraints list only the memchr entry for that file - why: the task text is the specific instruction, and it is a comment only - cost if wrong: none.
+- **R12.** Task 9 Step 2 expects `grep -n 'rio-vt' docs/superpowers/specs/2026-12-04-agent-terminal-design.md` to print exactly the new §4.4 line, which names `rio-vt` as replaced, and nothing in §5. §10 never mentions rio-vt, and §11c does not exist on this base, so its edit is skipped and recorded - cost if wrong: none.
+- **R13.** Task 0 facts fixed now: K=no and S=no. So Task 5 is "skipped: S=no"; D2, every K branch and the K test are skipped; KITTY_DEFAULT is false; there is no thiserror. Overlaps (main...branch over the plan's paths): plan/v1-input (jetty-term term.rs, tests.rs 4 lines, tests/kitty_keyboard.rs; jetty-server router and tests; design spec 1 line); plan/v1-polish-b (jetty-term Cargo.toml, lib.rs, search.rs, term.rs, tests.rs +368, which conflicts heavily with Task 1's split and Task 4's rewrite); plan/v1-overview-tray (jetty-server session, view and tests; standards §1.2 crate list next to the `term/` line; design spec); plan/spec-terminal-survey (design spec §11c, "rio-vt parses them (ADR-0018)"); plan/v1-perf-task7-parked (jetty-server); plan/v1-performance (none). Recorded for the Closing; this plan rebases none of them - cost if wrong: none.
+- **R14.** Every expected corpus value in Task 7 is still checked against fetched sources (Step 1). A source that overrides a proposed value is recorded in § Deviations from this plan, and the run does not stop. Two sources disagreeing is the only stop - why: Global Constraints and design §6.1 - cost if wrong: none.
+- **R15.** Task 7 Step 4 records only real rio and alacritty failures. The "(j)" cases are "not supported" on those engines (spec §6.2) and get no known-failures entry - cost if wrong: `failures_match_known_failures` names any mismatch, and the entry is fixed then.
+- **R16.** scripts/bench-ab.sh may run in Task 8 although it creates and removes its own temporary detached worktree and may run `git worktree prune` - why: it touches no session's worktree, and prune drops only the metadata of worktrees whose directories are gone (all listed worktrees exist); it is headless with private XDG dirs, so it does not touch the owner's live Jetty - cost if wrong: none expected; if any other worktree's metadata changes, report it.
+- **R17.** The stale rustdoc on `Terminal::resize` ("Text does not reflow yet", crates/jetty-vt/src/terminal.rs) is listed under the Closing's "For the owner" and not edited - why: jetty-vt is outside 08's files (stop-and-report scope, but a doc nit does not block the port) - cost if wrong: doc only.
+
+### Decisions
 
 1. DA1 is `CSI ? 62 ; 22 c` (was `CSI ? 6 c`); DA2 follows jetty-vt's identity (was rio's `>0;532;1c`); the reply
    set is `V1_DEFAULT` (the same kinds Jetty sent, plus the kitty reply only with K).
