@@ -21,8 +21,10 @@ use jetty_vt::{Point, Position, ScreenKind, Terminal};
 /// and the oldest line still held is `scrolled - history`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LineBase {
-    /// Advances whenever lines can no longer be followed (alternate screen, column resize, a
-    /// shrink that discards text); absolute lines from another epoch name nothing.
+    /// Advances whenever lines can no longer be followed: a screen switch, a column resize, a
+    /// shrink that discards text, `CSI 3 J`, `ESC c`, a single feed that pushes more lines than
+    /// the scrollback holds, or a scroll-off on a screen without history (alternate screen,
+    /// scrollback 0). Absolute lines from another epoch name nothing.
     pub epoch: u32,
     /// Lines scrolled into history during this epoch, counted from the oldest line held when it
     /// began.

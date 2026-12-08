@@ -245,7 +245,7 @@ Rules, vectors and decisions: [plan 06](../superpowers/plans/2026-12-08-jetty-vt
 
 ## Embedding: jetty-term (plan 08)
 
-`jetty-term` is the only crate that names `jetty_vt` types; it keeps `TermState`'s public API and the wire types.
+`jetty-term` is the only product crate that names `jetty_vt` types; it keeps `TermState`'s public API and the wire types.
 The engine takes policy as parameters (design §3.1), so everything Jetty-specific lives in the adapter: which
 identity and reply kinds the engine answers with, which OSC payloads become events, and how rows reach the wire.
 

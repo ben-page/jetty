@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use jetty_protocol::{CursorShape, RowBuilder};
+use jetty_protocol::{Color, CursorShape, RowBuilder};
 
 use super::{decoded_row, feed, screen_text, small_with_lines, term};
 use crate::{RawRows, TermState, encode_rows};
@@ -87,7 +87,7 @@ fn encode_rows_matches_screen() {
 
 #[test]
 fn encode_rows_carries_styles_and_zero_width() {
-    use jetty_protocol::{Color, flags};
+    use jetty_protocol::flags;
     let mut t = TermState::new(12, 3, 100);
     feed(&mut t, "\x1b[1;31mA\x1b[2;38;5;200mB\x1b[0m日e\u{301}");
     let mut raw = RawRows::new();
@@ -173,9 +173,7 @@ fn cursor_stays_visible_when_scrolled_but_on_screen() {
 }
 
 #[test]
-fn styles_past_the_cap_keep_text() {
-    // More distinct styles than a u16 style id can name: the overflow may lose its colours
-    // (ADR-0018 known limit), never its text.
+fn styles_past_65536_keep_text_and_color() {
     const CELLS: u32 = 70_000;
     const COLS: u16 = 300;
     const ROWS: u16 = 240;
@@ -195,11 +193,16 @@ fn styles_past_the_cap_keep_text() {
         want.push('\n');
     }
     assert_eq!(screen_text(&t, COLS, ROWS), want);
+    // Cell 69_999 (row 233, col 99) is `[1, 17, 111]`; cell 0 is black.
+    assert_eq!(
+        decoded_row(&t, 233, COLS)[99].style.fg,
+        Color::Rgb(1, 17, 111)
+    );
+    assert_eq!(decoded_row(&t, 0, COLS)[0].style.fg, Color::Rgb(0, 0, 0));
 }
 
 #[test]
 fn erased_cells_encode_as_spaces_with_background() {
-    use jetty_protocol::Color;
     let mut t = term();
     feed(&mut t, "\x1b[44m\x1b[2J");
     let cells = decoded_row(&t, 0, 20);
@@ -251,7 +254,7 @@ fn mode_2027_is_not_honored() {
 #[test]
 fn decom_homes_the_cursor_on_set_and_reset() {
     // VT100 and VT510 DECOM, xterm, tmux and Ghostty: setting or resetting origin mode moves the
-    // cursor to the home position (raphamorim/rio#2151).
+    // cursor to the home position.
     let pos = |t: &TermState| {
         let c = t.cursor();
         (c.row, c.col)
@@ -274,9 +277,7 @@ fn decom_homes_the_cursor_on_set_and_reset() {
 #[test]
 fn blank_lines_take_only_the_background() {
     // VT510 DL/ED, xterm ClearCells, tmux and Ghostty: blank lines from deleting, erasing or
-    // scrolling take only the current background, never inverse, underline or strike
-    // (raphamorim/rio#2152).
-    use jetty_protocol::Color;
+    // scrolling take only the current background, never inverse, underline or strike.
     let blank = |cells: &[jetty_protocol::DecodedCell], bg: Color, what: &str| {
         for (col, cell) in cells.iter().enumerate() {
             assert_eq!(cell.text, " ", "{what} col {col}");
