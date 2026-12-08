@@ -242,3 +242,47 @@ primitives and 04's reflow move them with their row. Prompt navigation and comma
 cells,.
 
 Rules, vectors and decisions: [plan 06](../superpowers/plans/2026-12-08-jetty-vt-06-text-search-marks.md).
+
+## Embedding: jetty-term (plan 08)
+
+`jetty-term` is the only crate that names `jetty_vt` types; it keeps `TermState`'s public API and the wire types.
+The engine takes policy as parameters (design §3.1), so everything Jetty-specific lives in the adapter: which
+identity and reply kinds the engine answers with, which OSC payloads become events, and how rows reach the wire.
+
+| Module | Responsibility |
+|---|---|
+| `policy` | `engine_config`: identity (DA1 `62;22`), `V1_DEFAULT` reply kinds, the kitty keyboard switch |
+| `events` | a `jetty_vt::Sink` turning engine events into `TermEvent`s in byte order |
+| `marks` | OSC 133/633 raw marks as `ShellMark`s |
+| `notify` | OSC 9 and 777 notifications, and OSC 99 chunk assembly |
+| `program_status` | OSC 7501 reports and the capability query |
+| `decode` | byte decoders shared by the policies |
+| `encode` | viewport rows copied under the lock, encoded outside it |
+| `modes` | modes, cursor shape and mouse events between engine and wire |
+| `lines` | the wire's `LineBase`, rebuilt from engine positions |
+| `term` | the `TermState` facade; each method delegates and translates types |
+
+**Event policy.** The shell mark's nonce is read here and checked by the server, not by the adapter. A 7501 report
+that breaks a limit, fails to decode or holds a control character is discarded whole. OSC 99 chunks are assembled in
+`notify` (at most four pending, ids up to 64 bytes). Jetty's caps (title, command line, notification title and body,
+mark and URL bytes) apply after the engine's own, so a long title is truncated, not dropped. Progress and icon-name
+events have no consumer and are dropped.
+
+**Feed and locking.** One `feed` per PTY read, stamped with `Instant::now()`. Viewport rows are copied under the
+terminal lock into `RawRows` and encoded outside it, so encoding never blocks the read loop. Text is read in chunks
+of `TEXT_ROWS_PER_CALL` rows per engine call.
+
+**LineBase adapter.** The wire counts absolute lines; the engine counts positions. `LineNumbers` anchors on one row
+(the newest history row, or the top live row while history is empty) and re-reads its position after every feed and
+resize. Where the anchor is gone (`CSI 3 J`, `ESC c`, a feed that pushes more than the scrollback cap, a scroll-off
+without history, a screen switch or column change) the epoch advances, so a line number never names other text within
+an epoch. Plan 09 puts positions on the wire and deletes the adapter.
+
+**Wide-character cursor.** The engine's cursor column is the raw column. On the second cell of a wide character
+`TermState` reports the first cell's column, so the cursor sits on the glyph.
+
+**Kitty keyboard.** Off by default (`KITTY_DEFAULT`): Jetty has no client-side encoder yet, so programs must keep
+seeing a terminal without it. The wire `Modes` carry no kitty field.
+
+**Bench.** `crates/jetty-term/benches/pipeline.rs` measures the bare engine and `TermState` over the same bytes;
+rio-vt remains only inside `vt-diff` as a comparison engine.

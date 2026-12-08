@@ -69,7 +69,7 @@ Zed + delta was considered as an alternative and rejected. As far as we could te
 - **Hard rule:** plugins are event-driven and never sit on the input or render path. Every call has a time limit. A slow plugin can delay a label update, never a keystroke.
 
 ### 4.4 Terminal emulation
-- `rio-vt` for VT parsing and grid state (CHOSEN; ADR-0018, which replaced `alacritty_terminal`, ADR-0003).
+- `jetty-vt`, Jetty's own engine, for VT parsing and grid state (CHOSEN; ADR-0020, which replaced `rio-vt`, ADR-0018, itself replacing `alacritty_terminal`, ADR-0003).
 
 ### 4.5 Restore after reboot
 - **Browser-style (CHOSEN):** remember where each pane was and what it was, not its process state (§9). The alternative, snapshotting scrollback and auto-relaunching commands, was rejected as heavier and riskier.
@@ -87,7 +87,7 @@ Zed + delta was considered as an alternative and rejected. As far as we could te
 ┌───────────────┴──────────────────────────────▼───────────────────┐
 │ Server (background, one per user)                                 │
 │ PTYs (portable-pty; ConPTY on Windows)                            │
-│ rio-vt grid per pane + OSC interception (7501, 7,                 │
+│ jetty-vt grid per pane, typed OSC events (7501, 7,                │
 │   9/99/777, 133/633, title)                                       │
 │ Model: workspaces/tabs/terminals/sessions, profiles               │
 │ Agent subsystem: status engine + adapters (Claude Code first)     │

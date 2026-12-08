@@ -49,7 +49,8 @@ crates/
   core/        # domain model, state machines, ports (traits). No I/O.
   protocol/    # client↔server wire types, versioning, framing
   config/      # settings schema (TOML), profiles, keybinding types, validation
-  term/        # rio-vt wrapper, OSC interception (7, 133/633, 7501, 9/99/777)
+  vt/          # jetty-vt: the VT engine (parser, grid, modes, replies, input encoding, search). Pure; no Jetty crate.
+  term/        # adapts jetty-vt to Jetty: engine policy (identity, replies), event policy (OSC 7, 133/633, 7501, 9/99/777), wire rows
   pty/         # PTY spawning/IO behind a trait (portable-pty)
   agents/      # AgentAdapter impls: osc7501 generic, claude_code, and the agent host thread
   context/     # ContextProvider impls: git
