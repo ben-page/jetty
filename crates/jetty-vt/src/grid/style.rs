@@ -99,7 +99,7 @@ const DEFAULT_STYLE: Style = Style {
 };
 
 /// The slots a table keeps before it first collects, and the smallest size a collection sets for the next one.
-pub(crate) const COLLECT_FLOOR: usize = 1 << 16;
+const COLLECT_FLOOR: usize = 1 << 16;
 
 /// The styles of one terminal, interned: equal styles share an id.
 ///
@@ -196,11 +196,7 @@ impl Styles {
                 continue;
             }
             let style = std::mem::replace(&mut self.slots[id], DEFAULT_STYLE);
-            if self
-                .index
-                .get(&style)
-                .is_some_and(|found| found.0 as usize == id)
-            {
+            if style != DEFAULT_STYLE {
                 self.index.remove(&style);
             }
         }

@@ -34,7 +34,7 @@ fn set_pen(state: &mut State, style: Style) {
 }
 
 /// Applies SGR parameter groups, each a parameter with its sub-parameters, to `style`; no groups reset it.
-pub(crate) fn apply<'p>(style: &mut Style, params: impl IntoIterator<Item = &'p [u16]>) {
+fn apply<'p>(style: &mut Style, params: impl IntoIterator<Item = &'p [u16]>) {
     let mut groups = params.into_iter().peekable();
     if groups.peek().is_none() {
         *style = Style::default();

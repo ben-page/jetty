@@ -104,19 +104,24 @@ pub(crate) fn row_relative(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
     go_to(screen, origin, relative.saturating_add(count(seq)), col);
 }
 
+/// Places the cursor in `col`, clamped to the last column, and clears the pending wrap.
+fn set_col(screen: &mut Screen, col: u16) {
+    screen.cursor.col = col.min(screen.grid.size().cols() - 1);
+    screen.cursor.pending_wrap = false;
+}
+
 /// Moves the cursor right (CUF, HPR).
 pub(crate) fn forward(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
     let screen = ctx.screen();
-    let last = screen.grid.size().cols() - 1;
-    screen.cursor.col = screen.cursor.col.saturating_add(count(seq)).min(last);
-    screen.cursor.pending_wrap = false;
+    let col = screen.cursor.col.saturating_add(count(seq));
+    set_col(screen, col);
 }
 
 /// Moves the cursor left (CUB).
 pub(crate) fn backward(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
     let screen = ctx.screen();
-    screen.cursor.col = screen.cursor.col.saturating_sub(count(seq));
-    screen.cursor.pending_wrap = false;
+    let col = screen.cursor.col.saturating_sub(count(seq));
+    set_col(screen, col);
 }
 
 /// Moves down and to column 0 (CNL).
@@ -136,9 +141,7 @@ pub(crate) fn previous_line(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
 /// Moves to a column (CHA, HPA).
 pub(crate) fn column(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
     let screen = ctx.screen();
-    let last = screen.grid.size().cols() - 1;
-    screen.cursor.col = (count(seq) - 1).min(last);
-    screen.cursor.pending_wrap = false;
+    set_col(screen, count(seq) - 1);
 }
 
 /// Moves to a row (VPA).

@@ -2,17 +2,13 @@
 
 use jetty_vt::{CellKind, Color, Style};
 
-use crate::common::{at, feed, run, style, text};
+use crate::common::{at, cell, feed, run, style, text};
 
 fn rows(cols: u16, rows: u16, bytes: &str) -> Vec<String> {
     let terminal = run(cols, rows, bytes.as_bytes());
     (0..usize::from(rows))
         .map(|row| text(&terminal, row))
         .collect()
-}
-
-fn kind(bytes: &str, cols: u16, col: usize) -> CellKind {
-    run(cols, 1, bytes.as_bytes()).grid().rows()[0].cells()[col].kind()
 }
 
 #[test]
@@ -56,16 +52,16 @@ fn erase_uses_the_background_only() {
 #[test]
 fn erase_repairs_wide_pairs_at_both_ends() {
     let terminal = run(10, 1, "a中b\x1b[3G\x1b[K".as_bytes());
-    assert_eq!(terminal.grid().rows()[0].cells()[1].ch(), ' ');
-    assert_eq!(kind("a中b\x1b[3G\x1b[K", 10, 1), CellKind::Narrow);
+    assert_eq!(cell(&terminal, 0, 1).ch(), ' ');
+    assert_eq!(cell(&terminal, 0, 1).kind(), CellKind::Narrow);
 
     let terminal = run(6, 1, "ab中cd\x1b[2G\x1b[2X".as_bytes());
-    assert_eq!(terminal.grid().rows()[0].cells()[3].ch(), ' ');
-    assert_eq!(kind("ab中cd\x1b[2G\x1b[2X", 6, 3), CellKind::Narrow);
+    assert_eq!(cell(&terminal, 0, 3).ch(), ' ');
+    assert_eq!(cell(&terminal, 0, 3).kind(), CellKind::Narrow);
     assert_eq!(text(&terminal, 0), "a   cd");
 
     let terminal = run(6, 1, "a中bcd\x1b[2G\x1b[1K".as_bytes());
-    assert_eq!(kind("a中bcd\x1b[2G\x1b[1K", 6, 2), CellKind::Narrow);
+    assert_eq!(cell(&terminal, 0, 2).kind(), CellKind::Narrow);
     assert_eq!(text(&terminal, 0), "   bcd");
 }
 

@@ -2,17 +2,7 @@
 
 use jetty_vt::{CellKind, Color, DecMode, Terminal};
 
-use crate::common::{at, row_text, run, style, text};
-
-fn rows(terminal: &Terminal) -> Vec<String> {
-    (0..terminal.grid().rows().len())
-        .map(|row| text(terminal, row))
-        .collect()
-}
-
-fn history(terminal: &Terminal) -> Vec<String> {
-    terminal.grid().history().iter().map(row_text).collect()
-}
+use crate::common::{at, cell, history_text, rows, run, style, text};
 
 /// Characters and kinds of row 0, one pair per cell.
 fn cells(terminal: &Terminal) -> Vec<(char, CellKind)> {
@@ -45,11 +35,8 @@ fn ich_and_dch_shift_and_clamp() {
 fn ich_and_dch_repair_wide_pairs() {
     let terminal = run(5, 1, b"abc\xe4\xb8\xad\x1b[1G\x1b[@");
     assert_eq!(text(&terminal, 0), " abc");
-    assert_eq!(terminal.grid().rows()[0].cells()[4].ch(), ' ');
-    assert_eq!(
-        terminal.grid().rows()[0].cells()[4].kind(),
-        CellKind::Narrow
-    );
+    assert_eq!(cell(&terminal, 0, 4).ch(), ' ');
+    assert_eq!(cell(&terminal, 0, 4).kind(), CellKind::Narrow);
 
     for cursor in [b"\x1b[3G", b"\x1b[2G"] {
         let mut bytes = "a中bcd".as_bytes().to_vec();
@@ -68,11 +55,8 @@ fn ich_and_dch_repair_wide_pairs() {
 fn insert_mode_repairs_a_wide_char_pushed_off() {
     let terminal = run(5, 1, "abc中\x1b[1G\x1b[4hX".as_bytes());
     assert_eq!(text(&terminal, 0), "Xabc");
-    assert_eq!(terminal.grid().rows()[0].cells()[4].ch(), ' ');
-    assert_eq!(
-        terminal.grid().rows()[0].cells()[4].kind(),
-        CellKind::Narrow
-    );
+    assert_eq!(cell(&terminal, 0, 4).ch(), ' ');
+    assert_eq!(cell(&terminal, 0, 4).kind(), CellKind::Narrow);
 }
 
 #[test]
@@ -113,7 +97,7 @@ fn il_dl_outside_the_region_do_nothing() {
 fn dl_at_the_top_of_a_full_screen_region_pushes_history() {
     let terminal = run(5, 3, b"a\r\nb\r\nc\x1b[H\x1b[M");
     assert_eq!(rows(&terminal), ["b", "c", ""]);
-    assert_eq!(history(&terminal), ["a"]);
+    assert_eq!(history_text(&terminal), ["a"]);
 }
 
 #[test]
@@ -165,7 +149,7 @@ fn decaln_fills_and_resets() {
     crate::common::feed(&mut terminal, b"X");
     assert!(style(&terminal, 0, 0).attrs.is_empty());
     crate::common::feed(&mut terminal, b"\x1b[3;1H\n");
-    assert_eq!(history(&terminal), ["XEE"]);
+    assert_eq!(history_text(&terminal), ["XEE"]);
 }
 
 #[test]

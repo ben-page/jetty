@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use jetty_vt::{Config, Discard, Row, Size, Style, Terminal};
+use jetty_vt::{Cell, Config, Discard, Row, Size, Style, Terminal};
 
 /// A terminal of `cols` x `rows` that has been fed `bytes`.
 pub fn run(cols: u16, rows: u16, bytes: &[u8]) -> Terminal {
@@ -42,4 +42,21 @@ pub fn at(terminal: &Terminal) -> (u16, u16, bool) {
 pub fn style(terminal: &Terminal, row: usize, col: usize) -> Style {
     let id = terminal.grid().rows()[row].cells()[col].style();
     *terminal.styles().get(id)
+}
+
+/// The cell at `row`, `col`.
+pub fn cell(terminal: &Terminal, row: usize, col: usize) -> Cell {
+    terminal.grid().rows()[row].cells()[col]
+}
+
+/// The text of every screen row, in order.
+pub fn rows(terminal: &Terminal) -> Vec<String> {
+    (0..terminal.grid().rows().len())
+        .map(|row| text(terminal, row))
+        .collect()
+}
+
+/// The text of every scrollback row, oldest first.
+pub fn history_text(terminal: &Terminal) -> Vec<String> {
+    terminal.grid().history().iter().map(row_text).collect()
 }

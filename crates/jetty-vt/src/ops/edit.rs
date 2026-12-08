@@ -5,7 +5,7 @@
 //! nothing at all.
 
 use crate::grid::{Cell, CellKind, StyleId};
-use crate::ops::{Ctx, print};
+use crate::ops::{Ctx, cursor, print};
 use crate::parser::Sequence;
 use crate::state::{DecMode, Screen, State};
 use crate::width::{Width, width};
@@ -83,9 +83,7 @@ pub(crate) fn alignment_test(ctx: &mut Ctx<'_>) {
         line.fill(0..usize::from(size.cols()), fill);
         line.set_wraps(false);
     }
-    screen.cursor.row = 0;
-    screen.cursor.col = 0;
-    screen.cursor.pending_wrap = false;
+    cursor::go_to(screen, false, 0, 0);
 }
 
 /// Opens `n` blank cells at the cursor, clamped to the line; what is pushed past the last column is lost.
