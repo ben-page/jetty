@@ -155,9 +155,15 @@ mod tests {
 
     #[test]
     fn default_style_is_the_default_id() {
-        let styles = Styles::new();
-        assert_eq!(*styles.get(StyleId::DEFAULT), Style::default());
+        let mut styles = Styles::new();
         assert_eq!(styles.len(), 1);
+        let bold = Style {
+            attrs: Attrs::BOLD,
+            ..Style::default()
+        };
+        let bold_id = styles.intern(&bold);
+        assert_eq!(*styles.get(StyleId::DEFAULT), Style::default());
+        assert_eq!(*styles.get(bold_id), bold);
     }
 
     #[test]
@@ -192,6 +198,11 @@ mod tests {
 
     #[test]
     fn unknown_id_reads_as_default() {
-        assert_eq!(*Styles::new().get(StyleId(9)), Style::default());
+        let mut styles = Styles::new();
+        styles.intern(&Style {
+            attrs: Attrs::BOLD,
+            ..Style::default()
+        });
+        assert_eq!(*styles.get(StyleId(9)), Style::default());
     }
 }
