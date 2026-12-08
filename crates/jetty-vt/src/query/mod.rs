@@ -1,5 +1,6 @@
 //! Read-only questions about the text a terminal holds: extraction, search, spans and shell marks.
 
+mod lines;
 mod marks;
 mod search;
 mod spans;
@@ -14,7 +15,8 @@ pub(crate) use search::search;
 pub(crate) use spans::span;
 pub(crate) use text::text;
 
-use crate::grid::Position;
+use crate::grid::{Point, Position};
+use crate::state::Screens;
 
 /// Which way a search or a prompt lookup goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,4 +46,19 @@ pub enum QueryError {
     /// The position belongs to the screen that is not active.
     #[error("the position is on the other screen")]
     OtherScreen,
+}
+
+/// Where `position` is on the active screen now.
+#[expect(dead_code, reason = "used by plan 06 Task 2")]
+fn active_point(screens: &Screens, position: Position) -> Result<Point, QueryError> {
+    if position.screen() != screens.kind() {
+        return Err(QueryError::OtherScreen);
+    }
+    screens.locate(position).ok_or(QueryError::Stale)
+}
+
+/// The position of `point` on the active screen.
+#[expect(dead_code, reason = "used by plan 06 Task 2")]
+fn to_position(screens: &Screens, point: Point) -> Result<Position, QueryError> {
+    screens.position_at(point).ok_or(QueryError::Stale)
 }
