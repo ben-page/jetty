@@ -72,6 +72,13 @@ pub(crate) fn request_dec_mode(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
     ctx.reply(ReplyKind::ModeReport, text.as_bytes());
 }
 
+/// Reports the text area size in characters (`CSI 18 t`): `CSI 8 ; rows ; cols t`.
+pub(crate) fn text_area_size(ctx: &mut Ctx<'_>) {
+    let size = ctx.screen().grid.size();
+    let text = format!("\x1b[8;{};{}t", size.rows(), size.cols());
+    ctx.reply(ReplyKind::TextAreaSize, text.as_bytes());
+}
+
 fn send_primary_attributes(ctx: &mut Ctx<'_>) {
     let parameters: Vec<String> = ctx
         .state

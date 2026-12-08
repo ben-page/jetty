@@ -19,7 +19,7 @@ pub(crate) use modes::{CursorStyle, KITTY_STACK_DEPTH, KittyStack};
 pub(crate) use screen::Screen;
 pub(crate) use screens::Screens;
 pub(crate) use sync::SyncState;
-pub(crate) use title::TitleState;
+pub(crate) use title::{MAX_TITLE_BYTES, SavedTitles, TitleState};
 pub(crate) use viewport::Viewport;
 
 use crate::config::Config;
@@ -37,7 +37,6 @@ pub(crate) struct State {
     pub(crate) cursor_style: CursorStyle,
     /// The last character printed, for `REP`.
     pub(crate) last_printed: Option<char>,
-    #[expect(dead_code, reason = "used by plan 03")]
     pub(crate) title: TitleState,
     pub(crate) sync: SyncState,
     pub(crate) viewport: Viewport,

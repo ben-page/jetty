@@ -157,11 +157,6 @@ reason = "prints two U+FFFD for the surrogate bytes ED A0 80, where Unicode 3.9.
 
 [[failure]]
 engine = "jetty-vt"
-case = "c0_inside_osc_is_ignored"
-reason = "the title is never reported (set_title has no body), so the case sees no event; body: plan 03 (ops::title::set_title)"
-
-[[failure]]
-engine = "jetty-vt"
 case = "cup_overwrite"
 reason = "CUP does not move the cursor, so X prints at the cursor after f; body: plan 02 (ops::cursor::position)"
 
@@ -179,11 +174,6 @@ reason = "DCH deletes nothing, so the row keeps all ten characters; body: plan 0
 engine = "jetty-vt"
 case = "ed1_cursor_row1_clears_row0"
 reason = "ED 1 erases nothing and CUP does not move the cursor, so both rows keep their text; body: plan 02 (ops::erase::erase_above)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "osc_title_keeps_every_semicolon"
-reason = "the title is never reported (set_title has no body); body: plan 03 (ops::title::set_title)"
 
 [[failure]]
 engine = "jetty-vt"

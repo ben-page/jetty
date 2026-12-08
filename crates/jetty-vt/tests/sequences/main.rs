@@ -4,3 +4,4 @@ mod keyboard;
 mod modes;
 mod replies;
 mod support;
+mod titles;
