@@ -259,7 +259,9 @@ identity and reply kinds the engine answers with, which OSC payloads become even
 | `decode` | byte decoders shared by the policies |
 | `encode` | viewport rows copied under the lock, encoded outside it |
 | `modes` | modes, cursor shape and mouse events between engine and wire |
-| `lines` | the wire's `LineBase`, rebuilt from engine positions |
+| `wire` | wire types to engine types and back: keys, positions, spans, search, mouse events |
+| `input` | the engine's key, text, paste, focus and mouse encoders behind `TermState` |
+| `query` | text, span and search in resumable chunks; each viewport row's position |
 | `term` | the `TermState` facade; each method delegates and translates types |
 
 **Event policy.** The shell mark's nonce is read here and checked by the server, not by the adapter. A 7501 report
@@ -272,17 +274,49 @@ events have no consumer and are dropped.
 terminal lock into `RawRows` and encoded outside it, so encoding never blocks the read loop. Text is read in chunks
 of `TEXT_ROWS_PER_CALL` rows per engine call.
 
-**LineBase adapter.** The wire counts absolute lines; the engine counts positions. `LineNumbers` anchors on one row
-(the newest history row, or the top live row while history is empty) and re-reads its position after every feed and
-resize. Where the anchor is gone (`CSI 3 J`, `ESC c`, a feed that pushes more than the scrollback cap, a scroll-off
-without history, a screen switch or column change) the epoch advances, so a line number never names other text within
-an epoch. Plan 09 puts positions on the wire and deletes the adapter.
-
 **Wide-character cursor.** The engine's cursor column is the raw column. On the second cell of a wide character
 `TermState` reports the first cell's column, so the cursor sits on the glyph.
 
-**Kitty keyboard.** Off by default (`KITTY_DEFAULT`): Jetty has no client-side encoder yet, so programs must keep
-seeing a terminal without it. The wire `Modes` carry no kitty field.
+**Kitty keyboard.** Off by default (`KITTY_DEFAULT`): programs keep seeing a terminal without the protocol until the
+host setting (`[keyboard] kitty_protocol`, design §5.1) turns it on. The client already sends full key events, so the
+switch is policy only. The wire `Modes` carry no kitty field.
 
 **Bench.** `crates/jetty-term/benches/pipeline.rs` measures the bare engine and `TermState` over the same bytes;
 rio-vt remains only inside `vt-diff` as a comparison engine.
+
+### Over the wire (plan 09)
+
+**Host input is encoded by the server.** The client sends portable key events (`ClientMsg::Key`), committed text with
+no key (`Text`), raw paste text (`Paste`), focus changes (`FocusReport`) and mouse events (`Mouse`). The server's
+`router/input.rs` encodes each under the terminal's lock, with the modes the program has set at that moment, into a
+fresh buffer, then drops the lock and writes to the PTY. The client cannot know the modes in force when a key is
+processed: its copy is a frame old, and a program that changes a mode and reads a key can race it. The engine is also
+the one place that knows kitty, legacy and application-mode encodings. A panic in an encoder kills one terminal, not
+the router (`guarded`).
+
+**Positions on the wire.** `Pos { screen, line, offset }` mirrors `jetty_vt::Position`: the screen, a logical line
+number, and a cell offset within that line. `TermUpdate::row_starts` holds the position of every viewport row's first
+cell (always `rows` entries), and the client computes a cell's position as its row's start plus its column. That needs
+the engine's numbering to count cells within a logical line, not rows; `positions_count_cells_within_a_logical_line`
+in `jetty-vt` pins it. `TermUpdate::oldest` is the first position the screen still holds, so the client sees eviction.
+Both cost about 7 bytes per viewport row per update. Selections are `PosRange`s, so they survive a resize, a reflow and
+scrolling, which absolute line numbers did not.
+
+**Queries.** `SelectRange` (text), `Span` (word, line or block around a position) and `Search` are requests answered
+by the server. Text and search run in chunks of `QUERY_BUDGET_ROWS` (512) rows, and the terminal's lock is taken
+again for every chunk (`query::run_chunked`), so the PTY reader waits for one chunk, never a whole scrollback. A
+`Chunk::More` resumes from the later of the range's endpoints. A span is one engine call. The router thread runs the
+query and waits for it, so a very large scrollback delays other requests to that router; a worker thread is the
+remedy if that ever matters. A position the engine does not know (forged, or evicted) answers empty, `None` or
+`Stale`; a panicking query still answers exactly once.
+
+**Conversions live in `jetty-term`.** `wire.rs` is the only place that converts between `jetty-protocol` and
+`jetty-vt` types; `jetty-server` and `jetty-ui` never name an engine type, and `jetty-protocol` has no engine
+dependency. Protocol enums are `#[non_exhaustive]`, so conversions carry wildcards: an unknown key name sends nothing,
+an unknown screen reads as primary, an unknown span as a word. The list of key names in `wire.rs` is the one place to
+extend when the protocol gains a key.
+
+**The old wire's leftovers (ADR-0012: append only).** `ClientMsg::Input` stays, raw bytes written as given, for tests
+and tools. `Paste` now carries raw text the server encodes. `SelectText` (live-relative lines) is answered through
+positions. `SelectTextAbs` is answered with one empty `SelectedText`. `TermUpdate::epoch` and `scrolled` are always 0.
+The `Modes` fields the client no longer reads are still filled truthfully. `PROTO_VERSION` went up by one.
