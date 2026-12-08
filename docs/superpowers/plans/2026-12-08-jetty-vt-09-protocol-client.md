@@ -814,3 +814,55 @@ exists), and this plan file in the worktree (rulings).
 - [ ] `git log --oneline plan/vt-plans..plan/vt-09` shows nine commits (one per task for Tasks 3 to 9, two for
   Task 10; Tasks 1-2 commit nothing). `git status --short` is clean. Report the
   branch as "on a branch, not landed", with the counts.
+
+## Rulings for review
+
+Counts at the branch head: `scripts/check.sh` passes (fmt, clippy -D warnings, cargo deny); `cargo test --workspace`:
+Passed: 1969, Failed: 0. Conformance: `cases: 482, passing on jetty-vt: 480, rio: 190, alacritty: 178`. jetty-vt
+known failures: **2, not 0** (`csi_s_with_a_parameter_does_not_save`, plan 01; `text_restores_tabs`, plan 02), carried
+from the base; 09 edits no engine or vt-diff file (D9). Plan 07 has not landed, so the speed and memory gate is NOT
+MEASURED. Plan 09 added no conformance case, so it made no section 6.1 expected-value ruling.
+
+### D1 to D9 as executed
+
+- **D1.** As written. `Input` stays; `Paste` carries raw text; `Mouse` is encoded by the engine and `mouse_report` is
+  gone; `SelectText` answers through positions; `SelectTextAbs` answers one empty `SelectedText`; `epoch` and
+  `scrolled` are always 0; the unread `Modes` fields are still filled.
+- **D2.** As written. `row_starts` always has `rows` entries (a row with no position takes the previous entry's, so
+  the client's length check holds); both vectors are recycled through `Scratch`.
+- **D3.** As written. Deviations: Shift with a non-ASCII layout char takes the char as the key; a shifted symbol with
+  no physical key falls back to its unshifted neighbour; Super is not mapped to a mod bit.
+- **D4.** As written (`ClientMsg::Text` to `encode_text`; the client sends it for egui `Text` with no waiting press).
+- **D5.** As written, plus: `KeyRouter::forget()` runs on any focus change (R24), and focus state is not advanced
+  while the link is not live, so a reconnect re-sends it.
+- **D6.** As written. Triple-click stays client-side (R31). Dragging after a double-click moves the head cell-wise;
+  word-by-word growth would need a span request per move.
+- **D7.** Protocol and server only; polish B's search bar is absent, so the client logs `SearchResult` at debug.
+- **D8.** As written (512 rows, lock retaken per chunk, router thread waits).
+- **D9.** As written: no `jetty-vt` or `vt-diff` file edited. jetty-pty's three test-only `text_between` calls were
+  rewritten (R20).
+
+### Pre-flight findings
+
+- **P5.** The v1 input branch has not landed (no `input/kitty.rs`, no `kitty_keyboard` in the protocol). No IME
+  commit is wired; plan/v1-input must rebase onto these messages (R27).
+- **P6.** Polish B's search has not landed; `Direction` was added as planned (F9).
+- **P9.** `text_between`, `text_between_abs`, `line_base`, `LineBase` and `mouse_report` were present and are deleted;
+  08's `modes::mouse_event` moved to `wire::mouse_event` by value (R8).
+- **P10.** Overlaps recorded, none touched: main (Overview; PROTO_VERSION 9 there, so this branch's 9 becomes 10 on
+  rebase and its variants and golden hex move: one conflict each in messages.rs, lib.rs and golden.rs, R6),
+  plan/v1-input (jetty-ui input, term_view), plan/v1-polish-b (`SearchDirection`, search.rs on rio-vt).
+
+### For the owner
+
+- `KITTY_DEFAULT` stays `false` (R9): the switch is the host setting `[keyboard] kitty_protocol` (design §5.1), and
+  turning it on changes what every program sees. The client already sends full key events.
+- Select all stops at the viewport's last row when scrolled back (R29); a `newest` field on `TermUpdate` would fix it.
+- Protocol enums are `non_exhaustive`, so conversions coerce unknown values (R20); `text_chunk` does not order its
+  range, so `run_chunked` resumes from `start.max(end)` (R13 amended).
+- `Terminal::resize`'s rustdoc still says "Text does not reflow yet" (R32): plan 04's owner.
+- `ADR-0021` is absent on this base, so its "superseded in part" line was not written (R30); add it when the
+  Overview ADR's number is settled after the rebase.
+- Deferred minor findings are listed in the ledger (`overnight/09.md`), among them: the pointer and app wiring for
+  spans and focus has no unit test; the server has no test crossing a 512-row chunk; `messages.rs` is over 1700 lines
+  (R7).
