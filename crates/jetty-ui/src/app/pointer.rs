@@ -182,6 +182,7 @@ impl ClientApp {
         let Some((term, _)) = self.pane_at(pos) else {
             return;
         };
+        self.end_select_mode_on_press();
         self.click_focus(term);
         let Some(btn) = button_number(button) else {
             return;

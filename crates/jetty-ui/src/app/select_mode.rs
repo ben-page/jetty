@@ -5,7 +5,7 @@
 //! model is [`crate::select_mode`].
 
 use egui::{Align2, Event, Frame, Id, Ui, vec2};
-use jetty_protocol::{CursorShape, CursorView, Pos, TerminalId};
+use jetty_protocol::{ClientMsg, CursorShape, CursorView, Pos, TerminalId};
 
 use super::search::pending_paste_after;
 use super::{ClientApp, CopyTarget};
@@ -37,6 +37,8 @@ impl ClientApp {
         };
         self.end_modes();
         self.pending_span = None;
+        // A drag still under way would fight the mode over the selection.
+        self.sel_drag = None;
         self.select = Some(MarkMode::new(term, start));
         self.selection = None;
     }
@@ -77,26 +79,15 @@ impl ClientApp {
             bindings: &self.bindings,
             view: mark_view(v),
         };
-        match mode.key(ev, &input) {
-            MarkOutcome::Consumed => {}
-            MarkOutcome::Moved => self.selection = mode.selection(),
-            MarkOutcome::Scroll(rows) => {
-                self.selection = mode.selection();
-                self.scroll(term, Some(rows));
-            }
-            MarkOutcome::Copy(sel) => {
-                self.request_text(&sel, CopyTarget::Clipboard);
-                self.leave_select_mode();
-            }
-            MarkOutcome::Exit => self.leave_select_mode(),
-        }
+        let outcome = mode.key(ev, &input);
+        self.carry_out_select(term, outcome);
         true
     }
 
-    /// After an update to `term` was applied: moves select mode's cursor by
-    /// the rows it owes from a scroll, and keeps the selection in step (a
-    /// selection the update dropped, because a program rewrote its text,
-    /// drops the mode's anchor too).
+    /// After an update to `term` was applied: lets select mode apply the
+    /// moves it owes (or ask for the scroll or reveal they still need), and
+    /// keeps the selection in step (a selection the update dropped, because
+    /// a program rewrote its text, drops the mode's anchor too).
     pub(super) fn select_mode_updated(&mut self, term: TerminalId) {
         let Some(mode) = self.select.as_mut().filter(|m| m.term == term) else {
             return;
@@ -107,9 +98,37 @@ impl ClientApp {
         if mode.anchor.is_some() && self.selection.is_none() {
             mode.anchor = None;
         }
-        if mode.on_view(&mark_view(v)) {
-            self.selection = mode.selection();
+        let outcome = mode.on_view(&mark_view(v));
+        self.carry_out_select(term, outcome);
+    }
+
+    /// Does what select mode asked for: shows its selection, scrolls or
+    /// reveals its cursor, copies, or leaves.
+    fn carry_out_select(&mut self, term: TerminalId, outcome: MarkOutcome) {
+        let selection = self.select.as_ref().and_then(MarkMode::selection);
+        match outcome {
+            MarkOutcome::Consumed => {}
+            MarkOutcome::Moved => self.selection = selection,
+            MarkOutcome::Scroll(rows) => {
+                self.selection = selection;
+                self.scroll(term, Some(rows));
+            }
+            MarkOutcome::Reveal(at) => {
+                self.selection = selection;
+                self.send(ClientMsg::ScrollTo { term, at });
+            }
+            MarkOutcome::Copy(sel) => {
+                self.request_text(&sel, CopyTarget::Clipboard);
+                self.leave_select_mode();
+            }
+            MarkOutcome::Exit => self.leave_select_mode(),
         }
+    }
+
+    /// A pointer press in a pane ends select mode: the mouse takes over its
+    /// selection (R-B18).
+    pub(super) fn end_select_mode_on_press(&mut self) {
+        self.select = None;
     }
 
     /// Leaves select mode, dropping its selection.
