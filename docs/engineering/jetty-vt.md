@@ -269,8 +269,8 @@ the server's byte budget.
 
 **Commands.** `cargo run --release -p vt-diff -- gate` decides the gate; `bench` prints a quick throughput table over
 all three engines; `mem <engine>` is one memory run; `fingerprint <engine>` prints a hash of the engine's whole final
-snapshot per payload; `cargo bench -p vt-diff --bench feed` is the criterion bench of one payload for before and after
-baselines.
+snapshot per payload, taken on a fresh engine fed that payload once; `cargo bench -p vt-diff --bench feed` is the
+criterion bench of all five payloads on both engines (ids `feed/{payload}/{engine}`), for before and after baselines.
 
 **Measuring a fix.** A fix to `jetty-vt` lands with a criterion baseline comparison, unchanged fingerprints (the fix
 changed speed, not behavior) and a gate re-run on a quiet machine. The end-to-end `scripts/bench-ab.sh` check through
