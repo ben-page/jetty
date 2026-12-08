@@ -35,6 +35,7 @@ Zed + delta was considered as an alternative and rejected. As far as we could te
 - Multiplayer / shared workspaces, a web client, and remote attach over the network.
 - Zellij-style modal keybindings.
 - Being an editor.
+- Warp-style AI command input: the agents running in the terminal already do that job.
 - Restoring process state across reboots (restore is browser-style, §9).
 
 **Anti-goals (failure even if it "works")**
@@ -161,7 +162,9 @@ These numbers are proposals; adjust them if measurement shows they're unrealisti
 ### 7.2 Keyboard and text
 - Default shortcuts follow Windows Terminal and Konsole conventions (e.g. Ctrl+Shift+T new tab on Win/Linux, Cmd+T on macOS). No modes. All shortcuts can be remapped.
 - Keyboard select-and-copy mode, plus mouse selection.
-- Scrollback search.
+- Scrollback search, with regular expressions and every match highlighted (#60).
+- Kitty keyboard protocol (#58), so programs such as Claude Code and Neovim can tell keys like Shift+Enter from Enter.
+- IME input with the preedit text drawn in the terminal (#59), for CJK and other composed input.
 
 ### 7.3 Profiles
 - The client resolves a profile into full launch details (command, args, folder, environment) and sends them to the server; the server doesn't read or watch the settings file (owner decision). Profile commands start through the user's login shell so `claude` resolves when Jetty is launched from the desktop.
@@ -254,6 +257,16 @@ These numbers are proposals; adjust them if measurement shows they're unrealisti
 - Saved layouts (e.g. agent pane + activity panel + shell below) usable as profiles. Swap layouts are optional.
 - Stacked panes, pinned floating panes, break a pane out to a new tab, and broadcast input to every terminal in a tab or workspace.
 - CLI control: run, act, and stream events as JSON.
+- From other terminals (survey, 2026-12-06; each issue names the terminals that have it):
+  - OSC 8 hyperlinks, drawn and clickable (#61).
+  - Prompt navigation from shell-integration marks: jump between prompts, select or copy a command's output (#62).
+  - OSC 9;4 progress shown in the tab (#63).
+  - Pane zoom and directional pane navigation (#64).
+  - Quick-select hints: pick a hash, path or URL on screen from the keyboard (#65).
+  - Drag and drop files to paste their paths (#66).
+  - Paste safety: warn on multi-line and large pastes (#67).
+  - Follow the system light/dark theme (#68).
+  - Screen reader access to terminal text (#69).
 
 ## 9. Restore design (v2)
 - Saved continuously (debounced): workspaces with their tabs/terminal layout, window assignment, plus each terminal's **session** (§5.1):
@@ -285,6 +298,14 @@ These numbers are proposals; adjust them if measurement shows they're unrealisti
 - In-app settings screen and theme editor.
 - **Getting-started window** (my call to place it here; the owner said "eventually"). On first run it detects installed agents and offers their integrations (e.g. Claude hooks), explaining each change. It sets up shell integration, then picks font, theme and tab style. New users will just type `claude`, so the out-of-the-box experience depends on this.
 - Open scrollback in `$EDITOR`.
+- From other terminals (survey, 2026-12-06):
+  - Output triggers: regex rules that highlight, notify or set status (#70).
+  - Shell integration over ssh (#71).
+  - Appearance settings: minimum contrast, font features, visual bell, background blur (#72).
+  - Cursor trail animation, off by default (#73).
+  - tmux control mode (`tmux -CC`): remote tmux windows as Jetty tabs (#74). This is a client feature; §4.1 rejects tmux only as Jetty's own server.
+  - Command blocks: each command and its output as one unit, as in Warp (#115).
+  - Inline images: the kitty graphics protocol, sixel and iTerm2's OSC 1337 (#56). The engine inventory puts them in v3; jetty-vt parses them, places them on absolute lines, and the protocol and renderer carry them.
 
 ## 11a. Later — Windows (after Linux is in good shape)
 - ConPTY via portable-pty, named-pipe IPC, PowerShell shell integration (required for folder tracking), Windows notifications and tray, and an installer.
