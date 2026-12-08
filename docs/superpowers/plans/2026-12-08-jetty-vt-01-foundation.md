@@ -1001,8 +1001,9 @@ byte-wise path alone must produce the same calls (the split test enforces it).
     // "\eP=1s\e\\" -> [Hook { marker '=', params [[1]], fin 's' }, Unhook(St)];
     // "\ePqa\x07b\e\\" -> [Hook.., Put('a'), Put(0x07), Put('b'), Unhook(St)]
 }
-#[test] fn apc_pm_sos_are_consumed_to_st() { /* "\e_x\x07y\e\\a\e^p\e\\b\eXs\e\\c" -> [PrintAscii("abc")] */ }
+#[test] fn apc_pm_sos_are_consumed_to_st() { /* "\e_x\x07y\e\\a\e^p\e\\b\eXs\e\\c" -> [Esc("", '\\'), PrintAscii("a"), Esc("", '\\'), PrintAscii("b"), Esc("", '\\'), PrintAscii("c")]: the string ends at ESC, the ST's `\` is an ESC dispatch that routes to nothing */ }
 #[test] fn del_is_ignored_everywhere() { /* "a\x7fb" -> PrintAscii("ab"); "\e[2\x7fJ" -> Csi [[2]] 'J' */ }
+#[test] fn esc_inside_dcs_aborts_it_unless_it_is_an_st() { /* "\ePqa\e7" -> [Hook.., Put('a'), Unhook(Aborted), Esc("", '7')] */ }
 #[test] fn utf8_in_ground() { /* "é中" -> [Print('é'), Print('中')]; "\xff" -> [Print(FFFD)] */ }
 #[test] fn control_interrupting_utf8_yields_one_replacement() { /* "\xe4\r" -> [Print(FFFD), Execute(0x0d)] */ }
 #[test] fn utf8_inside_osc_is_data() { /* "\e]2;é\x07" -> [Osc("2;é", false)] */ }
@@ -1020,7 +1021,7 @@ byte-wise path alone must produce the same calls (the split test enforces it).
 
 - [ ] **Step 2: Run and see them fail.** `cargo test -p jetty-vt parser` → compile errors.
 - [ ] **Step 3: Implement `table.rs`, `osc.rs`, `Parser` and `Perform`** as specified.
-- [ ] **Step 4: Run and see them pass.** `cargo test -p jetty-vt parser` → 31 passed, 0 failed (12 from Task 3).
+- [ ] **Step 4: Run and see them pass.** `cargo test -p jetty-vt parser` → 32 passed, 0 failed (12 from Task 3).
 - [ ] **Step 5: Gate and commit:** `feat(jetty-vt): table-driven parser with a bulk ground path` (stage
   `crates/jetty-vt/src/parser`).
 
