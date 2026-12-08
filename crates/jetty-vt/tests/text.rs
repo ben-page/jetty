@@ -1,6 +1,6 @@
 //! Stream and block text extraction through `Terminal::text`.
 
-use jetty_vt::{QueryError, Size, TextProgress, TextShape};
+use jetty_vt::{Position, QueryError, Size, Terminal, TextProgress, TextShape};
 
 #[path = "support/query.rs"]
 mod support;
@@ -12,7 +12,7 @@ const B: TextShape = TextShape::Block;
 
 /// The text from `a` to `b` (row, column), extracted as `shape`.
 fn extract(
-    t: &jetty_vt::Terminal,
+    t: &Terminal,
     a: (i64, u16),
     b: (i64, u16),
     shape: TextShape,
@@ -152,9 +152,9 @@ fn budget_chunks_and_resumes() {
         &mut t,
         b"r0\r\nr1\r\nr2\r\nr3\r\nr4\r\nr5\r\nr6\r\nr7\r\nr8\r\nr9",
     );
-    let (mut from, to) = (p(&t, 0, 0), p(&t, 9, 4));
+    let (mut from, mut to) = (p(&t, 0, 0), p(&t, 9, 4));
     let mut out = String::new();
-    let TextProgress::More(next) = t.text(from, to, S, 3, &mut out).unwrap() else {
+    let TextProgress::More { from: next, .. } = t.text(from, to, S, 3, &mut out).unwrap() else {
         panic!("the first call must run out of budget");
     };
     assert_eq!((out.as_str(), at(&t, next)), ("r0\nr1\nr2\n", (3, 0)));
@@ -163,7 +163,7 @@ fn budget_chunks_and_resumes() {
     loop {
         calls += 1;
         match t.text(from, to, S, 3, &mut out).unwrap() {
-            TextProgress::More(next) => from = next,
+            TextProgress::More { from: f, to: u } => (from, to) = (f, u),
             TextProgress::Done => break,
         }
     }
@@ -174,11 +174,11 @@ fn budget_chunks_and_resumes() {
 #[test]
 fn block_chunks_keep_the_rectangle() {
     let t = fed(10, 4, 0, "abcd\r\nefgh\r\nijkl\r\nmnop");
-    let (mut from, to) = (p(&t, 0, 1), p(&t, 3, 2));
+    let (mut from, mut to) = (p(&t, 0, 1), p(&t, 3, 2));
     let mut out = String::new();
     let mut calls = 0;
-    while let TextProgress::More(next) = t.text(from, to, B, 1, &mut out).unwrap() {
-        from = next;
+    while let TextProgress::More { from: f, to: u } = t.text(from, to, B, 1, &mut out).unwrap() {
+        (from, to) = (f, u);
         calls += 1;
     }
     assert_eq!((calls + 1, out.as_str()), (4, "bc\nfg\njk\nno"));
@@ -187,27 +187,74 @@ fn block_chunks_keep_the_rectangle() {
 #[test]
 fn block_chunks_keep_the_rectangle_when_the_start_is_the_right_edge() {
     let t = fed(10, 3, 0, "abcd\r\nefgh\r\nijkl");
-    let (mut from, to) = (p(&t, 0, 2), p(&t, 2, 1));
+    let (mut from, mut to) = (p(&t, 0, 2), p(&t, 2, 1));
     let mut out = String::new();
-    while let TextProgress::More(next) = t.text(from, to, B, 1, &mut out).unwrap() {
-        from = next;
+    while let TextProgress::More { from: f, to: u } = t.text(from, to, B, 1, &mut out).unwrap() {
+        (from, to) = (f, u);
     }
     assert_eq!(out, "bc\nfg\njk");
+}
+
+/// Runs `text` in one-row chunks, feeding each `More` back in, and gives the text and the number of calls.
+fn chunked(
+    t: &Terminal,
+    from: Position,
+    to: Position,
+    shape: TextShape,
+) -> Result<(String, usize), QueryError> {
+    let (mut from, mut to) = (from, to);
+    let mut out = String::new();
+    for calls in 1..=20 {
+        match t.text(from, to, shape, 1, &mut out)? {
+            TextProgress::More { from: f, to: u } => (from, to) = (f, u),
+            TextProgress::Done => return Ok((out, calls)),
+        }
+    }
+    panic!("the chunked extraction never finished: {out:?}");
+}
+
+#[test]
+fn a_reversed_stream_resumes_to_the_end() {
+    let t = fed(10, 4, 0, "abcd\r\nefgh\r\nijkl\r\nmnop");
+    let (from, to) = (p(&t, 2, 1), p(&t, 0, 2));
+    assert_eq!(
+        chunked(&t, from, to, S).unwrap(),
+        ("cd\nefgh\nij".to_owned(), 3)
+    );
+}
+
+#[test]
+fn a_reversed_block_resumes_to_the_end() {
+    let t = fed(10, 4, 0, "abcd\r\nefgh\r\nijkl\r\nmnop");
+    let (from, to) = (p(&t, 3, 2), p(&t, 0, 1));
+    assert_eq!(
+        chunked(&t, from, to, B).unwrap(),
+        ("bc\nfg\njk\nno".to_owned(), 4)
+    );
+    let (from, to) = (p(&t, 3, 1), p(&t, 0, 2));
+    assert_eq!(
+        chunked(&t, from, to, B).unwrap(),
+        ("bc\nfg\njk\nno".to_owned(), 4)
+    );
 }
 
 #[test]
 fn budget_zero_moves_one_row() {
     let t = fed(5, 3, 0, "a\r\nb\r\nc");
-    let (mut from, to) = (p(&t, 0, 0), p(&t, 2, 4));
+    let (mut from, mut to) = (p(&t, 0, 0), p(&t, 2, 4));
     let mut out = String::new();
-    let TextProgress::More(next) = t.text(from, to, S, 0, &mut out).unwrap() else {
+    let TextProgress::More {
+        from: next,
+        to: end,
+    } = t.text(from, to, S, 0, &mut out).unwrap()
+    else {
         panic!("a zero budget still moves one row and then stops");
     };
     assert_eq!(out, "a\n");
-    from = next;
+    (from, to) = (next, end);
     let mut calls = 1;
-    while let TextProgress::More(next) = t.text(from, to, S, 0, &mut out).unwrap() {
-        from = next;
+    while let TextProgress::More { from: f, to: u } = t.text(from, to, S, 0, &mut out).unwrap() {
+        (from, to) = (f, u);
         calls += 1;
     }
     assert_eq!((calls + 1, out.as_str()), (3, "a\nb\nc"));
@@ -233,11 +280,12 @@ fn a_stale_resume_position_is_an_error() {
     let mut t = fed(5, 3, 2, "r0\r\nr1\r\nr2\r\nr3\r\nr4");
     let to = p(&t, 2, 4);
     let mut out = String::new();
-    let TextProgress::More(q) = t.text(p(&t, -2, 0), to, S, 1, &mut out).unwrap() else {
+    let TextProgress::More { from: q, to: end } = t.text(p(&t, -2, 0), to, S, 1, &mut out).unwrap()
+    else {
         panic!("one row of budget cannot cover five rows");
     };
     feed(&mut t, b"\r\nx\r\nx\r\nx\r\nx");
-    assert_eq!(t.text(q, to, S, 1, &mut out), Err(QueryError::Stale));
+    assert_eq!(t.text(q, end, S, 1, &mut out), Err(QueryError::Stale));
 }
 
 #[test]
@@ -245,11 +293,11 @@ fn a_megabyte_line_is_chunked_linearly() {
     let mut t = term(100, 10, 20_000);
     feed(&mut t, "a".repeat(1_000_000).as_bytes());
     feed(&mut t, b"\r\nb");
-    let (mut from, to) = (p(&t, -9991, 0), p(&t, 8, 99));
+    let (mut from, mut to) = (p(&t, -9991, 0), p(&t, 8, 99));
     let mut out = String::new();
     let mut calls = 1;
-    while let TextProgress::More(next) = t.text(from, to, S, 64, &mut out).unwrap() {
-        from = next;
+    while let TextProgress::More { from: f, to: u } = t.text(from, to, S, 64, &mut out).unwrap() {
+        (from, to) = (f, u);
         calls += 1;
     }
     assert_eq!(calls, 157);

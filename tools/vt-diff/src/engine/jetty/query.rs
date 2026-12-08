@@ -32,11 +32,14 @@ pub(super) fn answer(engine: &JettyVt, query: &Query) -> Option<QueryResult> {
             } else {
                 TextShape::Stream
             };
-            let (mut from, to) = (position(from)?, position(to)?);
+            let (mut from, mut to) = (position(from)?, position(to)?);
             let mut text = String::new();
             loop {
                 match term.text(from, to, shape, QUERY_BUDGET, &mut text) {
-                    Ok(TextProgress::More(next)) => from = next,
+                    Ok(TextProgress::More {
+                        from: next,
+                        to: end,
+                    }) => (from, to) = (next, end),
                     Ok(_) => break Ok(Some(QueryResult::Text(text))),
                     Err(error) => break Err(error),
                 }

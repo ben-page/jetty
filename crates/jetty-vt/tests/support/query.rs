@@ -50,9 +50,9 @@ pub fn text_all(
     shape: TextShape,
 ) -> Result<String, QueryError> {
     let mut out = String::new();
-    let mut from = from;
-    while let TextProgress::More(next) = t.text(from, to, shape, 64, &mut out)? {
-        from = next;
+    let (mut from, mut to) = (from, to);
+    while let TextProgress::More { from: f, to: u } = t.text(from, to, shape, 64, &mut out)? {
+        (from, to) = (f, u);
     }
     Ok(out)
 }

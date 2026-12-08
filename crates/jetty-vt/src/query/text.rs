@@ -21,15 +21,23 @@ pub enum TextShape {
 pub enum TextProgress {
     /// The whole range was extracted.
     Done,
-    /// The row budget ran out; call again from this position.
-    More(Position),
+    /// The row budget ran out; call again with these endpoints, the same shape and a new budget.
+    ///
+    /// The endpoints are ordered (the earlier of a stream, the upper of a block, comes first), so resuming never
+    /// depends on which way the original call was given.
+    More {
+        /// Where the next call starts.
+        from: Position,
+        /// Where the next call ends.
+        to: Position,
+    },
 }
 
 /// Appends the text from `from` to `to` to `out`, visiting at most `budget` rows (0 behaves as 1).
 ///
 /// A stream reads from the earlier endpoint to the later; a block reads the rows and columns the endpoints span.
-/// To continue after [`TextProgress::More`], call again with the position it carries as `from` and the same `to`
-/// and shape, with `from` the earlier endpoint of a stream or the upper endpoint of a block.
+/// The endpoints may be given in either order. To continue after [`TextProgress::More`], call again with the
+/// endpoints it carries and the same shape.
 pub(crate) fn text(
     screens: &Screens,
     from: Position,
@@ -40,6 +48,7 @@ pub(crate) fn text(
 ) -> Result<TextProgress, QueryError> {
     let from = active_point(screens, from)?;
     let to = active_point(screens, to)?;
+    let (first, last) = ordered(from, to, shape);
     let screen = screens.active();
     let writer = Writer {
         lines: Lines::new(&screen.grid),
@@ -47,13 +56,25 @@ pub(crate) fn text(
     };
     let budget = budget.max(1);
     let resume = match shape {
-        TextShape::Stream => writer.stream(from, to, budget, out),
-        TextShape::Block => writer.block(from, to, budget, out),
+        TextShape::Stream => writer.stream(first, last, budget, out),
+        TextShape::Block => writer.block(first, last, budget, out),
     };
     match resume {
-        Some(point) => to_position(screens, point).map(TextProgress::More),
+        Some(point) => Ok(TextProgress::More {
+            from: to_position(screens, point)?,
+            to: to_position(screens, last)?,
+        }),
         None => Ok(TextProgress::Done),
     }
+}
+
+/// Orders the endpoints: a stream by (row, column), a block by row, keeping each endpoint's own column.
+fn ordered(from: Point, to: Point, shape: TextShape) -> (Point, Point) {
+    let reversed = match shape {
+        TextShape::Stream => (to.row, to.col) < (from.row, from.col),
+        TextShape::Block => to.row < from.row,
+    };
+    if reversed { (to, from) } else { (from, to) }
 }
 
 /// Writes rows of one screen as text.
@@ -63,13 +84,9 @@ struct Writer<'a> {
 }
 
 impl Writer<'_> {
-    /// Writes the rows from `from` to `to`, joining soft wraps; returns where to resume if the budget ran out.
-    fn stream(&self, from: Point, to: Point, budget: usize, out: &mut String) -> Option<Point> {
-        let (first, last) = if (to.row, to.col) < (from.row, from.col) {
-            (to, from)
-        } else {
-            (from, to)
-        };
+    /// Writes the rows from `first` to `last` (already ordered), joining soft wraps; returns where to resume if the
+    /// budget ran out.
+    fn stream(&self, first: Point, last: Point, budget: usize, out: &mut String) -> Option<Point> {
         let last_col = self.lines.cols().saturating_sub(1);
         for (written, row) in (first.row..=last.row).enumerate() {
             if written == budget {
@@ -85,17 +102,19 @@ impl Writer<'_> {
         None
     }
 
-    /// Writes the rectangle spanned by `from` and `to`, one line per row; returns where to resume if the budget
-    /// ran out.
-    fn block(&self, from: Point, to: Point, budget: usize, out: &mut String) -> Option<Point> {
-        let cols = from.col.min(to.col)..=from.col.max(to.col);
-        let (first, last) = (from.row.min(to.row), from.row.max(to.row));
-        for (written, row) in (first..=last).enumerate() {
+    /// Writes the rectangle spanned by `first` and `last` (`first` the upper), one line per row; returns where to
+    /// resume if the budget ran out.
+    fn block(&self, first: Point, last: Point, budget: usize, out: &mut String) -> Option<Point> {
+        let cols = first.col.min(last.col)..=first.col.max(last.col);
+        for (written, row) in (first.row..=last.row).enumerate() {
             if written == budget {
-                return Some(Point { row, col: from.col });
+                return Some(Point {
+                    row,
+                    col: first.col,
+                });
             }
             self.segment(out, row, cols.clone());
-            if row != last {
+            if row != last.row {
                 out.push('\n');
             }
         }
