@@ -1,5 +1,5 @@
 ---
-source: crates/jetty-term/src/tests.rs
+source: crates/jetty-term/src/tests/rows.rs
 expression: "screen_text(&t, 12, 4)"
 ---
 plain
