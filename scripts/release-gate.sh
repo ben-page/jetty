@@ -11,7 +11,8 @@
 #   checkout the script lives in (as the gate scripts do), so run it from that checkout's own copy.
 # Refuses (exit 2, before building anything): uncommitted changes, REFRESH_HZ unset or empty, ALLOW_NOISY=1
 #   (a noisy run is not gate-grade; use the individual scripts for those), being run from inside a different git
-#   checkout than the script's own.
+#   checkout than the script's own, a CPU governor other than `performance`, a locked screen (checked last, so a
+#   refused run builds nothing).
 # Before each gate it waits up to RELEASE_GATE_LOAD_WAIT seconds (default 300, polling every 10 s) for the 1-minute
 # load average to fall under MAX_LOAD (default 1.0), then runs the preflight (governor, load, screen lock).
 # Gate outcomes: exit 0 is PASS only with the gate's pass line present and no fail line (slice `PASS: every case`,
@@ -52,6 +53,12 @@ export REFRESH_HZ
 # Run from a checkout other than the script's own: refuse (a git work tree's toplevel from the original directory).
 CWD_TOP="$(git -C "$START" rev-parse --show-toplevel 2>/dev/null)" || CWD_TOP=""
 [ -z "$CWD_TOP" ] || [ "$CWD_TOP" = "$ROOT" ] || { echo "release-gate: run from $CWD_TOP, but this script belongs to $ROOT; run it from its own checkout" >&2; exit 2; }
+# The machine must be fit to measure, checked before the build: the governor must be `performance` and the screen
+# unlocked (as bench-common.sh's `preflight` judges them). Same exit code (2) as the refusals above.
+GOV="$(cat "${GOVERNOR_FILE:-/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor}" 2>/dev/null || echo n/a)"
+[ "$GOV" = performance ] || { echo "release-gate: CPU governor is '$GOV', not 'performance'; set it before a release gate" >&2; exit 2; }
+LOCK="$(loginctl show-session "${XDG_SESSION_ID:-}" -p LockedHint --value 2>/dev/null || true)"
+[ "$LOCK" = no ] || { echo "release-gate: the screen is locked or its state is unknown (LockedHint='$LOCK'); unlock it and keep it unlocked" >&2; exit 2; }
 
 IDLE="${RELEASE_GATE_IDLE:-$SCRIPTS/bench-idle-mem.sh}"
 SLICE="${RELEASE_GATE_SLICE:-$SCRIPTS/bench-slice.sh}"
@@ -193,7 +200,7 @@ headline() {
 
 threshold() {
   case "$1" in
-    idle)    echo "idle CPU <= 0.20 %; client RSS < 100,000,000 B; server RSS < 10,000,000 B, plus scrollback" ;;
+    idle)    echo "idle CPU <= 0.20 % (server + client; tray NOT MEASURED); client RSS < 100,000,000 B; server RSS < 10,000,000 B, plus scrollback" ;;
     slice)   echo "every case >= 0.80" ;;
     latency) echo "Δp50 <= one frame at $REFRESH_HZ Hz" ;;
   esac

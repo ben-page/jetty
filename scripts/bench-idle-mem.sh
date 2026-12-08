@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 # Windowed idle gates for jetty (server + one client window, one idle shell), as PASS/FAIL lines:
-#   idle CPU over 30 s (server + client)          <= 0.20 %
+#   idle CPU over 30 s (server + client; tray NOT MEASURED, see TRAY_RUNS below) <= 0.20 %
 #   client RSS                                    <  100,000,000 bytes
 #   server RSS, idle                              <  10,000,000 bytes
 #   server RSS after 200,000 lines of scrollback  <  10,000,000 + 10,000 x COLS x 24 bytes
 # Then, for information only (INFO lines; they never change the exit code): idle CPU and RSS
 # with two windows open, each having shown and hidden its scratch terminal, and Alacritty
-# idle for reference. Exit 1 if any gate fails; exit 2 if the environment is unfit (preflight).
-# Usage: scripts/bench-idle-mem.sh   (env: COLS=103 ROWS=28 ALLOW_NOISY=1 MAX_LOAD=1.0)
+# idle for reference; per-thread CPU and voluntary context switches over the 30 s for each measured
+# process (top 10 by CPU); and bytes per cell of scrollback = (scrollback RSS - idle server RSS) /
+# (10,000 x COLS). IDLE_AGENT=1 (owner present; off by default) adds an INFO run with `claude`
+# idle in the terminal. Exit 1 if any gate fails; exit 2 if the environment is unfit (preflight).
+# Usage: scripts/bench-idle-mem.sh   (env: COLS=103 ROWS=28 ALLOW_NOISY=1 MAX_LOAD=1.0 IDLE_AGENT=1)
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/bench-common.sh"
 require "$ALACRITTY" "$JETTY" "$JETTY_SERVER"
@@ -19,6 +22,19 @@ rss_bytes() { awk '/VmRSS/ { print $2 * 1024 }' "/proc/$1/status" 2>/dev/null ||
 sum() { awk 'BEGIN { s = 0 } { s += $1 } END { print s }'; }
 
 FAILS=0
+
+# The tray helper does not run in this script's one-window idle run: jetty-tray reaches the session bus
+# through DBUS_SESSION_BUS_ADDRESS, which the private XDG_RUNTIME_DIR does not hide, so it would put a
+# second Jetty icon in the owner's tray (crates/jetty-dbus/src/sni.rs, apps/tray/src/main.rs:223). Its
+# idle cost is NOT MEASURED. Set TRAY_RUNS=1 only on a machine where that cannot happen (no session bus);
+# the gate then counts the tray and INFO lines report it.
+TRAY_RUNS=0
+export BENCH_TRAY=$TRAY_RUNS
+
+# The shells run in the repository, so the server's context host has a git folder to watch and poll.
+IN_ROOT="cd '$ROOT' && "
+SNAP="$JROOT/snap"
+mkdir -p "$SNAP"
 # alive PID...: true when every PID is a number naming a running process.
 alive() {
   local p
@@ -51,6 +67,32 @@ gate() {
   fi
 }
 
+# thread_snap PID: one `tid|comm|cpu ns|voluntary switches` line per thread of PID, from
+# /proc/PID/task/*/{comm,schedstat,status}.
+thread_snap() {
+  local t
+  for t in /proc/"$1"/task/*; do
+    printf '%s|%s|%s|%s\n' "${t##*/}" "$(cat "$t/comm" 2>/dev/null)" \
+      "$(awk '{ print $1 }' "$t/schedstat" 2>/dev/null)" \
+      "$(awk '/^voluntary_ctxt_switches/ { print $2 }' "$t/status" 2>/dev/null)"
+  done
+}
+
+# thread_report PID: INFO lines for the 10 threads of PID that used the most CPU between the snapshots
+# idle_cpu took (threads present in both): CPU ms and voluntary context switches over the 30 s.
+thread_report() {
+  local name
+  [ -r "$SNAP/$1.before" ] && [ -r "$SNAP/$1.after" ] || { echo "INFO threads of pid $1: no snapshots"; return 0; }
+  name=$(basename "$(readlink "/proc/$1/exe" 2>/dev/null)" 2>/dev/null || echo "$1")
+  awk -F'|' -v name="$name" -v pid="$1" '
+    NR == FNR { cpu[$1] = $3; vol[$1] = $4; next }
+    ($1 in cpu) { printf "%.3f %d %s %s\n", ($3 - cpu[$1]) / 1e6, $4 - vol[$1], $1, $2 }
+  ' "$SNAP/$1.before" "$SNAP/$1.after" | sort -rg | head -n 10 \
+    | while read -r ms vol tid comm; do
+      echo "INFO thread $name($1) ${comm}[${tid}]: cpu ${ms} ms, voluntary switches $vol over 30 s"
+    done
+}
+
 # idle_cpu PID...: after 5 s to settle, CPU of the processes together over 30 s, in percent,
 # unrounded. Prints nothing (so a gate fails) if any process is not running at the start or
 # the end.
@@ -58,8 +100,10 @@ idle_cpu() {
   local before after p
   alive "$@" || { echo "a measured process is not running" >&2; return 0; }
   sleep 5
+  for p in "$@"; do thread_snap "$p" >"$SNAP/$p.before"; done
   before=$(for p in "$@"; do cpu_secs "$p"; done | sum)
   sleep 30
+  for p in "$@"; do thread_snap "$p" >"$SNAP/$p.after"; done
   after=$(for p in "$@"; do cpu_secs "$p"; done | sum)
   alive "$@" || { echo "a measured process exited during the measurement" >&2; return 0; }
   awk -v a="$after" -v b="$before" 'BEGIN { printf "%.10g", (a - b) / 30 * 100 }'
@@ -119,22 +163,41 @@ preflight
 echo "== environment"; env_report
 
 echo "== idle: one window"
-jetty_config "sleep 60"
+jetty_config "${IN_ROOT}sleep 60"
 jetty_server_start
 server_pid=$(own_pids jetty-server | head -n1)
 jetty_client
 sleep 1
-cpu=$(idle_cpu "$server_pid" "$client_pid")
-gate "idle CPU over 30 s, server + client" "$cpu" 0.20 "<=" "%"
+tray_pid=""
+if [ "$TRAY_RUNS" = 1 ]; then
+  wait_count jetty-tray 1 10 || echo "INFO the tray helper did not start; its numbers are not valid"
+  tray_pid=$(own_pids jetty-tray | head -n1)
+fi
+# $tray_pid is empty (and so left out) while the tray does not run.
+# shellcheck disable=SC2086
+cpu=$(idle_cpu "$server_pid" "$client_pid" $tray_pid)
+if [ "$TRAY_RUNS" = 1 ]; then
+  gate "idle CPU over 30 s, server + client + tray" "$cpu" 0.20 "<=" "%"
+else
+  gate "idle CPU over 30 s, server + client (tray NOT MEASURED)" "$cpu" 0.20 "<=" "%"
+fi
 gate "client RSS" "$(measured_rss "$client_pid")" 100000000 "<" "bytes"
-gate "server RSS, idle" "$(measured_rss "$server_pid")" 10000000 "<" "bytes"
+idle_server_rss=$(measured_rss "$server_pid")
+gate "server RSS, idle" "$idle_server_rss" 10000000 "<" "bytes"
+if [ -n "$tray_pid" ]; then
+  echo "INFO tray RSS (bytes): $(measured_rss "$tray_pid")"
+else
+  echo "INFO tray RSS: NOT MEASURED (the helper does not run here; see TRAY_RUNS)"
+fi
+# shellcheck disable=SC2086
+for p in "$server_pid" "$client_pid" $tray_pid; do thread_report "$p"; done
 kill "$client_pid" 2>/dev/null || true
 kill "$server_pid" 2>/dev/null || true
 wait_own_gone jetty-server 10
 wait_own_gone sleep 10
 
 echo "== scrollback: 200000 lines"
-jetty_config "seq 1 200000; exec sleep 60"
+jetty_config "${IN_ROOT}seq 1 200000; exec sleep 60"
 jetty_server_start
 server_pid=$(own_pids jetty-server | head -n1)
 jetty_client
@@ -147,13 +210,37 @@ else
   rss=""
 fi
 gate "server RSS after scrollback" "$rss" "$budget" "<" "bytes"
+# The scrollback holds 10,000 lines of COLS cells; what it costs over the idle server, per cell.
+if [ -n "$rss" ] && [ -n "$idle_server_rss" ]; then
+  echo "INFO bytes per cell: $(awk -v s="$rss" -v i="$idle_server_rss" -v c="$COLS" 'BEGIN { printf "%.2f", (s - i) / (10000 * c) }')"
+else
+  echo "INFO bytes per cell: n/a (a server RSS is missing)"
+fi
 kill "$client_pid" 2>/dev/null || true
 kill "$server_pid" 2>/dev/null || true
 wait_own_gone jetty-server 10
 wait_own_gone sleep 10
 
+if [ "${IDLE_AGENT:-0}" = 1 ]; then
+  # Owner present: `claude` runs in the terminal (it may ask to sign in or trust the folder; leave it idle).
+  echo "== information only: claude idle in the terminal (IDLE_AGENT=1)"
+  jetty_config "${IN_ROOT}claude"
+  jetty_server_start
+  server_pid=$(own_pids jetty-server | head -n1)
+  jetty_client
+  sleep 15
+  cpu=$(idle_cpu "$server_pid" "$client_pid")
+  echo "INFO agent idle CPU over 30 s, server + client: $(pct2 "$cpu")%"
+  echo "INFO agent idle RSS (bytes):$(rss_report "$server_pid" "$client_pid")"
+  for p in "$server_pid" "$client_pid"; do thread_report "$p"; done
+  kill "$client_pid" 2>/dev/null || true
+  kill "$server_pid" 2>/dev/null || true
+  wait_own_gone jetty-server 10
+  wait_own_gone claude 10
+fi
+
 echo "== information only: two windows, scratch terminals shown then hidden"
-jetty_config "sleep 60"
+jetty_config "${IN_ROOT}sleep 60"
 jetty_server_start
 server_pid=$(own_pids jetty-server | head -n1)
 # Each window runs toggle_scratch twice: shown, then hidden. The scratch terminal's shell

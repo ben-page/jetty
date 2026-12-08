@@ -125,10 +125,12 @@ listening_unix() {
 
 # Start a background jetty server in the private environment: wait for the previous one to be
 # gone, remove the stale socket file, start, then wait until the socket is really listening.
+# The tray helper is off unless BENCH_TRAY=1: it talks to the session bus, which the private
+# XDG_RUNTIME_DIR does not hide (DBUS_SESSION_BUS_ADDRESS wins), so it could reach the owner's tray.
 jetty_server_start() {
   wait_own_gone jetty-server 10
   rm -f "$SOCK"
-  (setsid "${JENV[@]}" "$JETTY_SERVER" --foreground >/dev/null 2>&1 &)
+  (setsid "${JENV[@]}" "JETTY_TRAY=${BENCH_TRAY:-0}" "$JETTY_SERVER" --foreground >/dev/null 2>&1 &)
   local i
   for i in $(seq 1 100); do
     listening_unix "$SOCK" && return 0

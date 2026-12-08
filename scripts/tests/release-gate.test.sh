@@ -90,6 +90,8 @@ mkdir -p "$STUBS/inh"
 printf '#!/usr/bin/env bash\necho "$*" > "$INHIBIT_ARGS_FILE"\nexec sleep 1000\n' > "$STUBS/inh/kde-inhibit"; chmod +x "$STUBS/inh/kde-inhibit"
 # A fake loginctl for the default preflight's lock check: the screen is unlocked.
 mkdir -p "$STUBS/bin"; printf '#!/usr/bin/env bash\necho no\n' > "$STUBS/bin/loginctl"; chmod +x "$STUBS/bin/loginctl"
+# The refusals before the build read the screen lock through loginctl: every test sees the unlocked one.
+export PATH="$STUBS/bin:$PATH"
 
 # A fresh repo R with a clean tree. Sets the environment every test shares; individual tests override it.
 setup() {
@@ -210,6 +212,17 @@ t_load_wait_times_out_into_preflight() {
   setup l; unset RELEASE_GATE_PREFLIGHT; LOADAVG_FILE="$T/load.high" MAX_LOAD=1.0 PATH="$STUBS/bin:$PATH" gate
   [ $rc -eq 2 ] && grep -q 'load average 9.00 is not under 1.0' <<<"$ERR_TXT" && [ ! -s "$ORDER_LOG" ] \
     && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc err=$ERR_TXT"
+}
+# The governor and the screen lock are checked after the other refusals and before the build, so a refused run
+# builds nothing (#80): exit 2, the build stub never ran, no gate ran.
+t_governor_checked_before_build() {
+  setup g1; echo powersave > "$T/governor"; gate
+  refused && grep -q 'powersave' <<<"$ERR_TXT" && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc err=$ERR_TXT built=$(ls "$BUILD_MARKER" 2>&1)"
+}
+t_screen_lock_checked_before_build() {
+  setup g2; mkdir -p "$T/lockbin"; printf '#!/usr/bin/env bash\necho yes\n' > "$T/lockbin/loginctl"; chmod +x "$T/lockbin/loginctl"
+  PATH="$T/lockbin:$PATH" gate
+  refused && grep -q 'locked' <<<"$ERR_TXT" && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc err=$ERR_TXT built=$(ls "$BUILD_MARKER" 2>&1)"
 }
 t_latency_gets_jetty_and_refresh_hz() {
   setup m; gate
