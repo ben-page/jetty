@@ -105,11 +105,7 @@ impl TermView {
             return None;
         }
         let start = self.row_starts.get(usize::from(row))?;
-        Some(Pos::new(
-            start.screen,
-            start.line,
-            start.offset + u32::from(col),
-        ))
+        Some(cell_pos(*start, col))
     }
 
     /// Whether `sel` still names the text it was made on once update `u` is
@@ -152,11 +148,7 @@ impl TermView {
             let Some(&start) = u.row_starts.get(usize::from(r.index)) else {
                 continue;
             };
-            let last = Pos::new(
-                start.screen,
-                start.line,
-                start.offset + u32::from(u.cols) - 1,
-            );
+            let last = cell_pos(start, u.cols.saturating_sub(1));
             if last < range.start || start > range.end {
                 continue;
             }
@@ -178,6 +170,15 @@ impl TermView {
     }
 }
 
+/// The position of the cell `col` cells after the row start `start`.
+fn cell_pos(start: Pos, col: u16) -> Pos {
+    Pos::new(
+        start.screen,
+        start.line,
+        start.offset.saturating_add(u32::from(col)),
+    )
+}
+
 /// The part of `sel` visible in a viewport of `cols` columns whose rows start
 /// at `row_starts`, in viewport cells; `None` if nothing of it is visible or
 /// it is empty.
@@ -188,8 +189,7 @@ pub fn sel_range(sel: &Selection, row_starts: &[Pos], cols: u16) -> Option<SelRa
     }
     let range = sel.range();
     let last_col = cols - 1;
-    let last_cell =
-        |start: Pos| Pos::new(start.screen, start.line, start.offset + u32::from(last_col));
+    let last_cell = |start: Pos| cell_pos(start, last_col);
     let overlaps = |start: &Pos| last_cell(*start) >= range.start && *start <= range.end;
     let first = row_starts.iter().position(overlaps)?;
     let last = row_starts.iter().rposition(overlaps)?;
