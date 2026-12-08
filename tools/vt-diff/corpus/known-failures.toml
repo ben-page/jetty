@@ -364,3 +364,78 @@ reason = "the alternate screen shares the primary stack, so the second query rea
 engine = "jetty-vt"
 case = "sgr21_double_underline"
 reason = "SGR sets no attribute, so the cell has no double underline; body: plan 02 (ops::sgr::sgr)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "modify_other_keys_2_reports_modified_keys"
+reason = "the modifyOtherKeys level is never set, so keys keep their legacy bytes; body: plan 03 (ops::keyboard::set_modify_other_keys)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "modify_other_keys_2_space_tab_backspace"
+reason = "the modifyOtherKeys level is never set, so keys keep their legacy bytes; body: plan 03 (ops::keyboard::set_modify_other_keys)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "modify_other_keys_1_keeps_control_characters"
+reason = "the modifyOtherKeys level is never set, so keys keep their legacy bytes; body: plan 03 (ops::keyboard::set_modify_other_keys)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "kitty_disambiguate"
+reason = "the kitty flags are never set, so keys keep their legacy bytes; body: plan 03 (ops::keyboard::kitty_push)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "kitty_disambiguate_ignores_cursor_key_mode"
+reason = "the kitty flags are never set, so keys keep their legacy bytes; body: plan 03 (ops::keyboard::kitty_push)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "kitty_disambiguate_keypad_keys"
+reason = "the kitty flags are never set, so keys keep their legacy bytes; body: plan 03 (ops::keyboard::kitty_push)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "kitty_event_types"
+reason = "the kitty flags are never set, so keys keep their legacy bytes; body: plan 03 (ops::keyboard::kitty_push)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "kitty_alternate_keys"
+reason = "the kitty flags are never set, so keys keep their legacy bytes; body: plan 03 (ops::keyboard::kitty_push)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "kitty_report_all_keys"
+reason = "the kitty flags are never set, so keys keep their legacy bytes; body: plan 03 (ops::keyboard::kitty_push)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "kitty_modifier_key_release_clears_its_bit"
+reason = "the kitty flags are never set, so keys keep their legacy bytes; body: plan 03 (ops::keyboard::kitty_push)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "kitty_associated_text"
+reason = "the kitty flags are never set, so keys keep their legacy bytes; body: plan 03 (ops::keyboard::kitty_push)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "kitty_lock_modifiers"
+reason = "the kitty flags are never set, so keys keep their legacy bytes; body: plan 03 (ops::keyboard::kitty_push)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "kitty_flags_2_keep_legacy_presses"
+reason = "the kitty flags are never set, so keys keep their legacy bytes; body: plan 03 (ops::keyboard::kitty_push)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "alternate_scroll_sends_cursor_keys"
+reason = "the alternate screen is never entered, so the wheel sends nothing; body: plan 04 (ops::altscreen::mode_1049)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "alternate_scroll_follows_decckm"
+reason = "the alternate screen is never entered, so the wheel sends nothing; body: plan 04 (ops::altscreen::mode_1049)"

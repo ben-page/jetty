@@ -1,0 +1,303 @@
+# Legacy key encoding (plan 05). Case format: see src/spec/mod.rs. Every expected value is a ruling under design §6.1,
+# with its sources (one quote per entry) and principle. The output list holds one entry per host-input step
+# that produced bytes, in order.
+# Versions read (2026-12-08): xterm 414 (button.c 1.686, input.c 1.394, charproc.c 1.2157, xterm.man) from
+# https://invisible-island.net/datafiles/release/xterm.tar.gz; xterm ctlseqs as served at
+# https://invisible-island.net/xterm/ctlseqs/ctlseqs.html (HEAD); modified-keys-us-pc105 as served; VT100 User Guide
+# chapter 3; the kitty keyboard protocol page as served at https://sw.kovidgoyal.net/kitty/keyboard-protocol/;
+# kitty source kitty/key_encoding.c and kitty/keys.c at commit e970d21 (quoted for rulings only, no code adapted).
+
+
+[[case]]
+name = "cursor_keys_follow_decckm"
+covers = ['Cursor, function, editing and keypad keys; xterm modifier parameters']
+size = [10, 2]
+steps = [
+  { key = { key = "up" } }, { key = { key = "home" } }, { bytes = '\e[?1h' },
+  { key = { key = "up" } }, { key = { key = "end" } },
+]
+principle = 1
+sources = [
+  "xterm ctlseqs, PC-Style Function Keys: \"The cursor keys transmit the following escape sequences depending on the mode specified via the DECCKM escape sequence.\"; \"Cursor Up | CSI A | SS3 A\"",
+  "xterm ctlseqs, PC-Style Function Keys: \"The home- and end-keys (unlike PageUp and other keys also on the 6-key editing keypad) are considered \"cursor keys\" by xterm. Their mode is also controlled by the DECCKM escape sequence:\"; \"Home | CSI H | SS3 H\"; \"End | CSI F | SS3 F\"",
+]
+[case.expect]
+output = [ { input = '\e[A' }, { input = '\e[H' }, { input = '\eOA' }, { input = '\eOF' } ]
+
+[[case]]
+name = "cursor_keys_with_modifiers"
+covers = ['Cursor, function, editing and keypad keys; xterm modifier parameters']
+size = [10, 2]
+steps = [
+  { bytes = '\e[?1h' }, { key = { key = "up", mods = ["ctrl"] } }, { key = { key = "end", mods = ["shift", "alt"] } },
+  { key = { key = "left", mods = ["shift", "alt", "ctrl"] } },
+]
+principle = 1
+sources = [
+  "xterm ctlseqs, PC-Style Function Keys: \"xterm encodes function key modifiers as parameters appended before the final character of the control sequence.\"; \"5 | Control\"; \"8 | Shift + Alt + Control\"",
+  "xterm ctlseqs, PC-Style Function Keys: \"4 | Shift + Alt\"; \"8 | Shift + Alt + Control\"",
+  "xterm.man, modifyCursorKeys: \"The default is “2”:\"; \"forces the modifier to be the second parameter if it would otherwise be the first.\"",
+  "xterm input.c, modifyCursorKey() (line 788): \"/* SS3 should not have params */\": with a modifier, SS3 becomes CSI",
+]
+[case.expect]
+output = [ { input = '\e[1;5A' }, { input = '\e[1;4F' }, { input = '\e[1;8D' } ]
+
+[[case]]
+name = "function_keys"
+covers = ['Cursor, function, editing and keypad keys; xterm modifier parameters']
+size = [10, 2]
+steps = [
+  { key = { key = "f1" } }, { key = { key = "f4" } }, { key = { key = "f5" } },
+  { key = { key = "f12" } }, { key = { key = "f13" } }, { key = { key = "f20" } },
+  { key = { key = "f21" } },
+]
+principle = 1
+sources = [
+  "xterm ctlseqs, PC-Style Function Keys: \"F1 | SS3 P\"; \"F4 | SS3 S\"; \"F5 | CSI 1 5 ~\"; \"F12 | CSI 2 4 ~\"",
+  "xterm ctlseqs, VT220-Style Function Keys: \"F13 | CSI 2 5 ~\"; \"F20 | CSI 3 4 ~\"",
+  "xterm input.c, decfuncvalue() (line 1608): \"after F20 the codes are made up and do not correspond to any real terminal. So they are simply numbered sequentially.\"; \"result = 42 + (int) (kd->keysym - XK_Fn(21));\"",
+]
+[case.expect]
+output = [ { input = '\eOP' }, { input = '\eOS' }, { input = '\e[15~' }, { input = '\e[24~' }, { input = '\e[25~' }, { input = '\e[34~' }, { input = '\e[42~' } ]
+
+[[case]]
+name = "function_keys_with_modifiers"
+covers = ['Cursor, function, editing and keypad keys; xterm modifier parameters']
+size = [10, 2]
+steps = [
+  { key = { key = "f1", mods = ["shift"] } }, { key = { key = "f5", mods = ["shift"] } }, { key = { key = "f12", mods = ["ctrl"] } },
+]
+principle = 1
+sources = [
+  "xterm ctlseqs, PC-Style Function Keys: \"As a special case, the SS3 sent before F1 through F4 is altered to CSI when sending a function key modifier as a parameter.\"; \"For example, shift-F5 would be sent as CSI 1 5 ; 2 ~\"",
+  "xterm ctlseqs, PC-Style Function Keys: \"2 | Shift\"; \"5 | Control\"",
+]
+[case.expect]
+output = [ { input = '\e[1;2P' }, { input = '\e[15;2~' }, { input = '\e[24;5~' } ]
+
+[[case]]
+name = "editing_keys"
+covers = ['Cursor, function, editing and keypad keys; xterm modifier parameters']
+size = [10, 2]
+steps = [
+  { key = { key = "insert" } }, { key = { key = "delete" } }, { key = { key = "page-up" } },
+  { key = { key = "page-down", mods = ["ctrl"] } }, { key = { key = "menu" } },
+]
+principle = 1
+sources = [
+  "xterm ctlseqs, VT220-Style Function Keys: \"Insert | CSI 2 ~ | CSI 2 ~\"; \"Delete | CSI 3 ~ | CSI 3 ~\"; \"PageUp | CSI 5 ~ | CSI 5 ~\"; \"PageDown | CSI 6 ~ | CSI 6 ~\" (Home and End follow the PC-style cursor-key table: xterm keeps TERM=xterm-256color's khome and kend)",
+  "terminfo xterm-256color from ncurses 6.6.20251230 (`infocmp -1 xterm-256color`): \"kbs=^?\"; \"kcbt=\\E[Z\"; \"kdch1=\\E[3~\"",
+  "xterm input.c, decfuncvalue() (line 1608): \"MAP(XK_Menu, 29);\": the Menu key is code 29, CSI 29 ~",
+  "xterm ctlseqs, PC-Style Function Keys: \"2 | Shift\"; \"5 | Control\"",
+]
+[case.expect]
+output = [ { input = '\e[2~' }, { input = '\e[3~' }, { input = '\e[5~' }, { input = '\e[6;5~' }, { input = '\e[29~' } ]
+
+[[case]]
+name = "keypad_numeric_mode_sends_characters"
+covers = ['Cursor, function, editing and keypad keys; xterm modifier parameters']
+size = [10, 2]
+steps = [
+  { key = { key = "kp-5", text = '5' } }, { key = { key = "kp-enter" } }, { key = { key = "kp-add", text = '+' } },
+]
+principle = 1
+sources = [
+  "xterm ctlseqs, VT220-Style Function Keys: \"Enter | CR | SS3 M | yes\"; \"+ (add) | + | SS3 k | no\"",
+  "xterm input.c, Input() (line 993), keypad branch: \"unparseputc(xw, kypd_num[kd.keysym - XK_KP_Space]);\": with the keypad in numeric mode the key sends its own character, and Enter sends CR",
+]
+[case.expect]
+output = [ { input = '5' }, { input = '\r' }, { input = '+' } ]
+
+[[case]]
+name = "keypad_application_mode"
+covers = ['Cursor, function, editing and keypad keys; xterm modifier parameters']
+size = [10, 2]
+steps = [
+  { bytes = '\e=' }, { key = { key = "kp-5" } }, { key = { key = "kp-enter" } },
+  { key = { key = "kp-multiply" } }, { key = { key = "kp-decimal" } },
+]
+principle = 1
+sources = [
+  "xterm ctlseqs, VT220-Style Function Keys: \"5 | 5 | SS3 u | yes\"; \"Enter | CR | SS3 M | yes\"; \"* (multiply) | * | SS3 j | no\"; \". (period) | . | SS3 n | yes\"",
+  "xterm input.c, Input() (line 993), keypad branch: \"if (keypad_mode) { reply.a_type = ANSI_SS3; reply.a_final = (Char) (kypd_apl[kd.keysym - XK_KP_Space]);\"",
+  "xterm ctlseqs, PC-Style Function Keys: \"The application keypad transmits the following escape sequences depending on the mode specified via the DECKPNM and DECKPAM escape sequences. Use the NumLock key to override the application mode.\"",
+]
+[case.expect]
+output = [ { input = '\eOu' }, { input = '\eOM' }, { input = '\eOj' }, { input = '\eOn' } ]
+
+[[case]]
+name = "num_lock_overrides_application_keypad"
+covers = ['Cursor, function, editing and keypad keys; xterm modifier parameters']
+size = [10, 2]
+steps = [
+  { bytes = '\e=' }, { key = { key = "kp-5", mods = ["num-lock"], text = '5' } }, { key = { key = "kp-enter", mods = ["num-lock"] } },
+]
+principle = 2
+sources = [
+  "xterm ctlseqs, PC-Style Function Keys: \"The application keypad transmits the following escape sequences depending on the mode specified via the DECKPNM and DECKPAM escape sequences. Use the NumLock key to override the application mode.\"",
+  "xterm input.c, Input() (line 1133): \"if (kd.nbytes == 1 && IsKeypadKey(kd.keysym) && xw->misc.real_NumLock && (xw->work.num_lock & evt_state) != 0) { keypad_mode = 0;\"",
+  "VT100 User Guide, chapter 3 (https://vt100.net/docs/vt100-ug/chapter3.html): \"None of the keys are affected by pressing the SHIFT, CAPS LOCK, or CTRL keys.\" (the VT100 keypad ignores modifiers; xterm deliberately differs, principle 2: it lets NumLock override application mode and adds a modifier parameter)",
+]
+[case.expect]
+output = [ { input = '5' }, { input = '\r' } ]
+
+[[case]]
+name = "keypad_application_mode_with_modifiers"
+covers = ['Cursor, function, editing and keypad keys; xterm modifier parameters']
+size = [10, 2]
+steps = [
+  { bytes = '\e=' }, { key = { key = "kp-multiply", mods = ["ctrl"] } },
+]
+principle = 1
+sources = [
+  "xterm input.c, Input(), keypad branch: \"else if (IsKeypadKey(kd.keysym)) { if (keypad_mode) { reply.a_type = ANSI_SS3; reply.a_final = (Char) (kypd_apl[kd.keysym - XK_KP_Space]); VT52_KEYPAD; MODIFIER_PARM; unparseseq(xw, &reply);\"",
+  "xterm input.c, allowModifierParm() (line 404): \"else if (IsKeypadKey(kd->keysym)) { result = LegacyAllows(1);\"",
+  "xterm charproc.c, unparseseq() (line 9461): \"if (c == ANSI_ESC || c == ANSI_DCS || c == ANSI_CSI || c == ANSI_OSC || c == ANSI_PM || c == ANSI_APC || c == ANSI_SS3) {\"; \"for (i = 0; i < ap->a_nparam; ++i) {\": the parameters of an SS3 sequence are written between SS3 and the final character, so Ctrl+KP* is ESC O 5 j",
+]
+[case.expect]
+output = [ { input = '\eO5j' } ]
+
+[[case]]
+name = "keypad_navigation_keys_act_as_cursor_keys"
+covers = ['Cursor, function, editing and keypad keys; xterm modifier parameters']
+size = [10, 2]
+steps = [
+  { key = { key = "kp-up" } }, { key = { key = "kp-home" } }, { key = { key = "kp-begin" } },
+  { key = { key = "kp-page-up" } }, { bytes = '\e[?1h' }, { key = { key = "kp-up" } },
+]
+principle = 1
+sources = [
+  "xterm input.c, Input() (line 993): \"kd.keysym += (KeySym) (XK_Home - XK_KP_Home);\": the keypad navigation keys become Home, Left, Up, Right, Down, Prior, Next, End and Begin, then follow the cursor-key rules",
+  "xterm ctlseqs, PC-Style Function Keys: \"5 (Begin) | 5 | CSI E | kb2 | K2\"; \"9 (PageUp) | 9 | CSI 5 ~ | ka3 | K3\"",
+  "xterm ctlseqs, PC-Style Function Keys: \"The cursor keys transmit the following escape sequences depending on the mode specified via the DECCKM escape sequence.\"; \"Cursor Up | CSI A | SS3 A\"",
+]
+[case.expect]
+output = [ { input = '\e[A' }, { input = '\e[H' }, { input = '\e[E' }, { input = '\e[5~' }, { input = '\eOA' } ]
+
+[[case]]
+name = "enter_tab_backspace_escape"
+covers = ['Cursor, function, editing and keypad keys; xterm modifier parameters']
+size = [10, 2]
+steps = [
+  { key = { key = "enter" } }, { key = { key = "tab" } }, { key = { key = "tab", mods = ["shift"] } },
+  { key = { key = "backspace" } }, { key = { key = "backspace", mods = ["ctrl"] } }, { key = { key = "escape" } },
+]
+principle = 1
+sources = [
+  "terminfo xterm-256color from ncurses 6.6.20251230 (`infocmp -1 xterm-256color`): \"kbs=^?\"; \"kcbt=\\E[Z\"; \"kdch1=\\E[3~\"",
+  "xterm.man, backarrowKey: \"Pressing the control key toggles this behavior.\"",
+  "kitty keyboard protocol, Legacy key event encoding, C0 controls (https://sw.kovidgoyal.net/kitty/keyboard-protocol/): \"Enter 0xd 0xd 0x1b 0xd 0xd 0xd 0x1b 0xd 0x1b 0xd\"; \"Tab 0x9 0x9 0x1b 0x9 CSI Z CSI Z 0x1b CSI Z 0x1b 0x9\"; \"Backspace 0x7f 0x8 0x1b 0x7f 0x7f 0x8 0x1b 0x7f 0x1b 0x8\" (columns: no mods, ctrl, alt, shift, ctrl+shift, alt+shift, ctrl+alt)",
+  "kitty keyboard protocol, Legacy key event encoding, C0 controls (https://sw.kovidgoyal.net/kitty/keyboard-protocol/): \"Escape 0x1b 0x1b 0x1b 0x1b 0x1b 0x1b 0x1b 0x1b\"",
+]
+[case.expect]
+output = [ { input = '\r' }, { input = '\t' }, { input = '\e[Z' }, { input = '\x7f' }, { input = '\x08' }, { input = '\e' } ]
+
+[[case]]
+name = "alt_prefixes_escape"
+covers = ['Cursor, function, editing and keypad keys; xterm modifier parameters']
+size = [10, 2]
+steps = [
+  { key = { key = "enter", mods = ["alt"] } }, { key = { key = "backspace", mods = ["alt"] } }, { key = { key = "a", mods = ["alt"], text = 'a' } },
+  { key = { key = "tab", mods = ["shift", "alt"] } },
+]
+principle = 3
+sources = [
+  "xterm.man, metaSendsEscape: \"Meta characters (a character combined with the Meta modifier key) are converted into a two-character sequence with the character itself preceded by ESC.\"",
+  "kitty keyboard protocol, Legacy text keys (https://sw.kovidgoyal.net/kitty/keyboard-protocol/): \"If the alt key is pressed output the byte for ESC (0x1b)\"",
+  "kitty keyboard protocol, Legacy key event encoding, C0 controls (https://sw.kovidgoyal.net/kitty/keyboard-protocol/): \"Enter 0xd 0xd 0x1b 0xd 0xd 0xd 0x1b 0xd 0x1b 0xd\"; \"Tab 0x9 0x9 0x1b 0x9 CSI Z CSI Z 0x1b CSI Z 0x1b 0x9\"; \"Backspace 0x7f 0x8 0x1b 0x7f 0x7f 0x8 0x1b 0x7f 0x1b 0x8\" (columns: no mods, ctrl, alt, shift, ctrl+shift, alt+shift, ctrl+alt)",
+]
+[case.expect]
+output = [ { input = '\e\r' }, { input = '\e\x7f' }, { input = '\ea' }, { input = '\e\e[Z' } ]
+
+[[case]]
+name = "ctrl_maps_to_control_characters"
+covers = ['Cursor, function, editing and keypad keys; xterm modifier parameters']
+size = [10, 2]
+steps = [
+  { key = { key = "a", mods = ["ctrl"] } }, { key = { key = "a", mods = ["ctrl", "shift"], shifted = "A" } }, { key = { key = " ", mods = ["ctrl"] } },
+  { key = { key = "2", mods = ["ctrl"] } }, { key = { key = "3", mods = ["ctrl"] } }, { key = { key = "/", mods = ["ctrl"] } },
+  { key = { key = "1", mods = ["ctrl"] } }, { key = { key = "i", mods = ["ctrl"] } },
+]
+principle = 4
+sources = [
+  "VT100 User Guide, chapter 3, Table 3-5 Control Codes Generated (https://vt100.net/docs/vt100-ug/chapter3.html): \"If the CTRL key is held down when any of the keys in Table 3-5 are typed, the code actually transmitted is in the range 0008-0378.\"; \"Key Pressed with CTRL key down (shifted or unshifted)\"",
+  "VT100 User Guide, chapter 3, Table 3-5: \"A 001 SOH\"; \"Space Bar 000 NUL\"; \"I 011 HT\"",
+  "kitty keyboard protocol, Legacy ctrl mapping of ASCII keys (https://sw.kovidgoyal.net/kitty/keyboard-protocol/): \"The table below provides a mapping that is a commonly used superset of the table above. Any ASCII keys not in the table must be left untouched by ctrl.\"; \"/ 31 0 48 1 49 2 0 3 27\"",
+  "kitty keyboard protocol, Legacy text keys (https://sw.kovidgoyal.net/kitty/keyboard-protocol/): \"If the ctrl modifier is pressed map the key using the table in Legacy ctrl mapping of ASCII keys.\"; \"Additionally, ctrl+space is output as the NULL byte (0x0).\"",
+]
+[case.expect]
+output = [ { input = '\x01' }, { input = '\x01' }, { input = '\x00' }, { input = '\x00' }, { input = '\x1b' }, { input = '\x1f' }, { input = '1' }, { input = '\t' } ]
+
+[[case]]
+name = "ctrl_on_a_non_latin_layout_uses_the_base_key"
+covers = ['Cursor, function, editing and keypad keys; xterm modifier parameters']
+size = [10, 2]
+steps = [
+  { key = { key = "с", mods = ["ctrl"], base = "c" } },
+]
+principle = 3
+sources = [
+  "kitty keyboard protocol, Key codes (https://sw.kovidgoyal.net/kitty/keyboard-protocol/): \"So the terminal should send the base layout key as 99 corresponding to the c key.\"",
+  "kitty kitty/key_encoding.c, encode_key() (line 399, commit e970d21): \"if ((mods == CTRL || mods == ALT || mods == (CTRL | ALT)) && ev->alternate_key && !is_legacy_ascii_key(ev->key) && is_legacy_ascii_key(ev->alternate_key)) {\": the base layout key stands in for a key that is not ASCII (the code is read, not adapted)",
+]
+[case.expect]
+output = [ { input = '\x03' } ]
+
+[[case]]
+name = "enter_sends_cr_lf_in_newline_mode"
+covers = ['Cursor, function, editing and keypad keys; xterm modifier parameters']
+size = [10, 2]
+steps = [
+  { bytes = '\e[20h' }, { key = { key = "enter" } }, { key = { key = "m", mods = ["ctrl"] } },
+]
+principle = 1
+sources = [
+  "VT100 User Guide, chapter 3, LNM (https://vt100.net/docs/vt100-ug/chapter3.html): \"and causes the RETURN key (CR) to send the single code CR. The set state causes the LF to imply movement to the first position of the following line and causes the RETURN key to send the two codes (CR, LF).\"",
+  "xterm charproc.c, unparseputc() (line 9549): \"if ((buf[len++] = (IChar) c) == '\\r' && (xw->flags & LINEFEED)) { buf[len++] = '\\n';\"",
+]
+[case.expect]
+output = [ { input = '\r\n' }, { input = '\r\n' } ]
+
+[[case]]
+name = "text_keys_send_their_text"
+covers = ['Cursor, function, editing and keypad keys; xterm modifier parameters']
+size = [10, 2]
+steps = [
+  { key = { key = "a", text = 'a' } }, { key = { key = "a", mods = ["shift"], text = 'A', shifted = "A" } }, { key = { key = "é", text = 'é' } },
+]
+principle = 1
+sources = [
+  "xterm input.c, Input() (line 993), final branch: \"for (j = 0; j < kd.nbytes; ++j) unparseputc(xw, CharOf(kd.strbuf[j]));\": a key that types text sends its bytes",
+  "kitty keyboard protocol, Legacy key event encoding (https://sw.kovidgoyal.net/kitty/keyboard-protocol/): \"Text is sent directly as UTF-8 bytes.\"",
+]
+[case.expect]
+output = [ { input = 'a' }, { input = 'A' }, { input = 'é' } ]
+
+[[case]]
+name = "keys_without_a_legacy_form_send_nothing"
+covers = ['Cursor, function, editing and keypad keys; xterm modifier parameters']
+size = [10, 2]
+steps = [
+  { key = { key = "media-play" } }, { key = { key = "left-shift", mods = ["shift"] } }, { key = { key = "caps-lock" } },
+  { key = { key = "print-screen" } },
+]
+principle = 4
+sources = [
+  "kitty keyboard protocol, Legacy functional keys (https://sw.kovidgoyal.net/kitty/keyboard-protocol/): \"Terminals may choose what they want to do about functional keys that have no legacy encoding.\"; \"However, terminals may instead choose to ignore such keys in legacy mode instead, or have an option to control this behavior.\"",
+]
+[case.expect]
+output = []
+
+[[case]]
+name = "releases_send_nothing_and_repeats_resend"
+covers = ['Cursor, function, editing and keypad keys; xterm modifier parameters']
+size = [10, 2]
+steps = [
+  { key = { key = "up", kind = "release" } }, { key = { key = "a", text = 'a', kind = "release" } }, { key = { key = "up", kind = "repeat" } },
+]
+principle = 4
+sources = [
+  "kitty keyboard protocol, Legacy key event encoding (https://sw.kovidgoyal.net/kitty/keyboard-protocol/): \"In this encoding, only key press and repeat events are sent and there is no way to distinguish between them.\"",
+]
+[case.expect]
+output = [ { input = '\e[A' } ]

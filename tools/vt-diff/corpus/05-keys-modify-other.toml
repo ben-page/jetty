@@ -1,0 +1,87 @@
+# modifyOtherKeys reports (plan 05). Case format: see src/spec/mod.rs. Every expected value is a ruling under design §6.1,
+# with its sources (one quote per entry) and principle. The output list holds one entry per host-input step
+# that produced bytes, in order.
+# Versions read (2026-12-08): xterm 414 (button.c 1.686, input.c 1.394, charproc.c 1.2157, xterm.man) from
+# https://invisible-island.net/datafiles/release/xterm.tar.gz; xterm ctlseqs as served at
+# https://invisible-island.net/xterm/ctlseqs/ctlseqs.html (HEAD); modified-keys-us-pc105 as served; VT100 User Guide
+# chapter 3; the kitty keyboard protocol page as served at https://sw.kovidgoyal.net/kitty/keyboard-protocol/;
+# kitty source kitty/key_encoding.c and kitty/keys.c at commit e970d21 (quoted for rulings only, no code adapted).
+
+
+[[case]]
+name = "modify_other_keys_2_reports_modified_keys"
+covers = ['`CSI 27 ; m ; k ~`']
+size = [10, 2]
+steps = [
+  { bytes = '\e[>4;2m' }, { key = { key = "a", mods = ["ctrl"] } }, { key = { key = "a", mods = ["shift"], text = 'A', shifted = "A" } },
+  { key = { key = "1", mods = ["shift"], text = '!', shifted = "!" } }, { key = { key = "2", mods = ["ctrl", "shift"], shifted = "@" } }, { key = { key = "enter", mods = ["ctrl"] } },
+  { key = { key = "escape", mods = ["alt"] } },
+]
+principle = 1
+sources = [
+  "xterm modified-keys-us-pc105 (https://invisible-island.net/xterm/modified-keys-us-pc105.html), \"Other modified-key escapes\", columns Mode 0, Mode 1, Mode 2: \"XK_a 97\"; \"-a-- a\\E[27;3;97~\\E[27;3;97~\"; \"--c- ^A^A\\E[27;5;97~\"",
+  "xterm modified-keys-us-pc105 (https://invisible-island.net/xterm/modified-keys-us-pc105.html), \"Other modified-key escapes\", columns Mode 0, Mode 1, Mode 2: \"XK_a 97\"; \"s--- AA\\E[27;2;65~\"; \"s-c- ^A^A\\E[27;6;65~\" (Mode 2 reports Shift+a as 65; Mode 0 and 1 send A)",
+  "xterm modified-keys-us-pc105 (https://invisible-island.net/xterm/modified-keys-us-pc105.html), \"Other modified-key escapes\", columns Mode 0, Mode 1, Mode 2: \"XK_1 49\"; \"s--- !!!\"; \"-a-- 1\\E[27;3;49~\\E[27;3;49~\"; \"--c- 1\\E[27;5;49~\\E[27;5;49~\" (Shift+1 sends the typed \"!\" in every mode; Ctrl+1 is reported in Modes 1 and 2)",
+  "xterm modified-keys-us-pc105 (https://invisible-island.net/xterm/modified-keys-us-pc105.html), \"Other modified-key escapes\", columns Mode 0, Mode 1, Mode 2: \"XK_2 50\"; \"s-c- ^@^@\\E[27;6;64~\"",
+  "xterm modified-keys-us-pc105 (https://invisible-island.net/xterm/modified-keys-us-pc105.html), \"Other modified-key escapes\", columns Mode 0, Mode 1, Mode 2: \"XK_Return 65293\"; \"--c- \\r\\E[27;5;13~\\E[27;5;13~\"; \"s--- \\r\\E[27;2;13~\\E[27;2;13~\"",
+  "xterm modified-keys-us-pc105 (https://invisible-island.net/xterm/modified-keys-us-pc105.html), \"Other modified-key escapes\", columns Mode 0, Mode 1, Mode 2: \"XK_Escape 65307\"; \"-a-- \\E\\E[27;3;27~\\E[27;3;27~\"; \"--c- \\E\\E\\E[27;5;27~\" (Mode 2 reports Alt+Escape and Ctrl+Escape; Mode 1 sends Escape only for Ctrl)",
+]
+[case.expect]
+output = [ { input = '\e[27;5;97~' }, { input = '\e[27;2;65~' }, { input = '!' }, { input = '\e[27;6;64~' }, { input = '\e[27;5;13~' }, { input = '\e[27;3;27~' } ]
+
+[[case]]
+name = "modify_other_keys_2_space_tab_backspace"
+covers = ['`CSI 27 ; m ; k ~`']
+size = [10, 2]
+steps = [
+  { bytes = '\e[>4;2m' }, { key = { key = " ", mods = ["shift"] } }, { key = { key = "tab", mods = ["shift"] } },
+  { key = { key = "tab", mods = ["ctrl", "shift"] } }, { key = { key = "backspace", mods = ["ctrl"] } }, { key = { key = "backspace", mods = ["alt"] } },
+]
+principle = 1
+sources = [
+  "xterm modified-keys-us-pc105 (https://invisible-island.net/xterm/modified-keys-us-pc105.html), \"Other modified-key escapes\", columns Mode 0, Mode 1, Mode 2: \"XK_space 32\"; \"s--- \\s\\s\\E[27;2;32~\"",
+  "xterm modified-keys-us-pc105 (https://invisible-island.net/xterm/modified-keys-us-pc105.html), \"Other modified-key escapes\", columns Mode 0, Mode 1, Mode 2: \"XK_ISO_Left_Tab 65056\"; \"s--- 2:edit-key2:edit-key2:edit-key\" (Shift+Tab is an edit key in every mode: it sends CSI Z)",
+  "xterm modified-keys-us-pc105 (https://invisible-island.net/xterm/modified-keys-us-pc105.html), \"Other modified-key escapes\", columns Mode 0, Mode 1, Mode 2: \"XK_Tab 65289\"; \"s-c- \\t\\E[27;6;9~\\E[27;6;9~\" (Mode 2 column: \\E[27;6;9~)",
+  "xterm modified-keys-us-pc105 (https://invisible-island.net/xterm/modified-keys-us-pc105.html), \"Other modified-key escapes\", columns Mode 0, Mode 1, Mode 2: \"XK_BackSpace 65288\"; \"--c- \\b\\b\\b\" (Ctrl+Backspace is never reported)",
+  "xterm input.c, ModifyOtherKeys() (line 647), Input() (lines 1174 and 1450): \"if (IsBackarrowToggle(keyboard, kd->keysym, state)) { kd->keysym = XK_Delete; SIntClr(state, ControlMask); }\"; \"kd.strbuf[0] = ANSI_DEL;\"; \"input_char = ((kd.keysym < 256) ? (int) kd.keysym : ((kd.nbytes == 1) ? CharOf(kd.strbuf[0]) : -1));\" (VERIFY: with DECBKM reset, the state the engine models and the terminfo `kbs=^?` promises, Alt+Backspace is toggled to Delete and reported with the DEL byte, 127. The us-pc105 table row XK_BackSpace shows 8 because its run had DECBKM set.)",
+  "terminfo xterm-256color (`infocmp -1 xterm-256color`): \"kbs=^?\"",
+]
+[case.expect]
+output = [ { input = '\e[27;2;32~' }, { input = '\e[Z' }, { input = '\e[27;6;9~' }, { input = '\x08' }, { input = '\e[27;3;127~' } ]
+
+[[case]]
+name = "modify_other_keys_1_keeps_control_characters"
+covers = ['`CSI 27 ; m ; k ~`']
+size = [10, 2]
+steps = [
+  { bytes = '\e[>4;1m' }, { key = { key = "a", mods = ["ctrl"] } }, { key = { key = "a", mods = ["ctrl", "shift"], shifted = "A" } },
+  { key = { key = "1", mods = ["ctrl"] } }, { key = { key = "a", mods = ["alt"], text = 'a' } }, { key = { key = ";", mods = ["ctrl"] } },
+  { key = { key = "enter", mods = ["shift"] } }, { key = { key = "escape", mods = ["ctrl"] } },
+]
+principle = 1
+sources = [
+  "xterm.man, modifyOtherKeys: \"The Alt- and Meta- modifiers do not cause xterm to send escape sequences.\" under level 1 is contradicted by the table's Mode 1 Alt rows (XK_a -a-- sends \\E[27;3;97~ in Mode 1); the table records what xterm's code does, so it decides",
+  "xterm modified-keys-us-pc105 (https://invisible-island.net/xterm/modified-keys-us-pc105.html), \"Other modified-key escapes\", columns Mode 0, Mode 1, Mode 2: \"XK_a 97\"; \"-a-- a\\E[27;3;97~\\E[27;3;97~\"; \"--c- ^A^A\\E[27;5;97~\"",
+  "xterm modified-keys-us-pc105 (https://invisible-island.net/xterm/modified-keys-us-pc105.html), \"Other modified-key escapes\", columns Mode 0, Mode 1, Mode 2: \"XK_1 49\"; \"s--- !!!\"; \"-a-- 1\\E[27;3;49~\\E[27;3;49~\"; \"--c- 1\\E[27;5;49~\\E[27;5;49~\" (Shift+1 sends the typed \"!\" in every mode; Ctrl+1 is reported in Modes 1 and 2)",
+  "xterm modified-keys-us-pc105 (https://invisible-island.net/xterm/modified-keys-us-pc105.html), \"Other modified-key escapes\", columns Mode 0, Mode 1, Mode 2: \"XK_semicolon 59\"; \"--c- ;\\E[27;5;59~\\E[27;5;59~\"",
+  "xterm modified-keys-us-pc105 (https://invisible-island.net/xterm/modified-keys-us-pc105.html), \"Other modified-key escapes\", columns Mode 0, Mode 1, Mode 2: \"XK_Return 65293\"; \"--c- \\r\\E[27;5;13~\\E[27;5;13~\"; \"s--- \\r\\E[27;2;13~\\E[27;2;13~\"",
+  "xterm modified-keys-us-pc105 (https://invisible-island.net/xterm/modified-keys-us-pc105.html), \"Other modified-key escapes\", columns Mode 0, Mode 1, Mode 2: \"XK_Escape 65307\"; \"-a-- \\E\\E[27;3;27~\\E[27;3;27~\"; \"--c- \\E\\E\\E[27;5;27~\" (Mode 2 reports Alt+Escape and Ctrl+Escape; Mode 1 sends Escape only for Ctrl)",
+]
+[case.expect]
+output = [ { input = '\x01' }, { input = '\x01' }, { input = '\e[27;5;49~' }, { input = '\e[27;3;97~' }, { input = '\e[27;5;59~' }, { input = '\e[27;2;13~' }, { input = '\e' } ]
+
+[[case]]
+name = "modify_other_keys_leaves_function_keys"
+covers = ['`CSI 27 ; m ; k ~`', 'Cursor, function, editing and keypad keys; xterm modifier parameters']
+size = [10, 2]
+steps = [
+  { bytes = '\e[>4;2m' }, { key = { key = "up", mods = ["ctrl"] } }, { key = { key = "f5", mods = ["shift"] } },
+]
+principle = 1
+sources = [
+  "xterm input.c, ModifyOtherKeys() (line 647): \"if (!IsOrdinaryKey(xw, kd)) { result = False; }\"",
+  "xterm input.c, Input() (line 993): \"&& !ModifyOtherKeys(xw, (int) evt_state, &kd, modify_parm)\": cursor and function keys are not \"other\" keys; ModifyOtherKeys() returns False for them (!IsOrdinaryKey) and they keep their modified-parameter form",
+  "xterm ctlseqs, PC-Style Function Keys: \"For example, shift-F5 would be sent as CSI 1 5 ; 2 ~\"",
+]
+[case.expect]
+output = [ { input = '\e[1;5A' }, { input = '\e[15;2~' } ]
