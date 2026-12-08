@@ -5,7 +5,7 @@ use jetty_protocol::{
     SessionId, StatusView, TabId, TerminalId, WorkspaceId, WorkspaceTarget,
 };
 
-use super::model::{Place, Row, SCRATCH_TITLE, terminal_title};
+use super::model::{Place, Row, SCRATCH_TITLE, ordered_workspaces, terminal_title};
 use crate::app::WindowTarget;
 
 /// One thing a row can do.
@@ -131,6 +131,11 @@ pub fn row_actions(row: &Row, view: &OverviewView) -> Vec<RowAction> {
             place: Place::Detached,
             ..
         } => vec![RowAction::OpenWorkspace],
+        Row::Workspace {
+            place: Place::Window(_),
+            here: false,
+            ..
+        } => vec![RowAction::Open],
         Row::Closed { .. } => vec![RowAction::Restore],
         Row::Workspace { .. }
         | Row::Group { .. }
@@ -165,19 +170,17 @@ pub fn outcome(
                 Some(false) => vec![
                     Outcome::AttachHere(AttachTo::Workspace(*ws)),
                     Outcome::Send(reveal),
+                    Outcome::CloseOverlay,
                 ],
                 None => Vec::new(),
             }
         }
-        (RowAction::Open | RowAction::OpenWorkspace, Row::Workspace { id, place, .. }) => {
-            match place {
-                Place::Window(_) => Vec::new(),
-                Place::Detached if has_workspace => {
-                    vec![Outcome::Launch(WindowTarget::Workspace(*id))]
-                }
-                Place::Detached => vec![Outcome::AttachHere(AttachTo::Workspace(*id))],
-            }
-        }
+        (
+            RowAction::Open | RowAction::OpenWorkspace,
+            Row::Workspace {
+                id, place, here, ..
+            },
+        ) => open_workspace(*id, *place, *here, view, has_workspace),
         (RowAction::OpenInNewWindow, Row::Terminal { ws, tab, .. }) => {
             let only_tab = workspace(view, *ws).is_some_and(|w| w.tabs.len() <= 1);
             match tab {
@@ -249,6 +252,40 @@ pub fn outcome(
     }
 }
 
+/// Opening a workspace row: raise its window, or show it (detached) here or in
+/// a new window.
+fn open_workspace(
+    id: WorkspaceId,
+    place: Place,
+    here: bool,
+    view: &OverviewView,
+    has_workspace: bool,
+) -> Vec<Outcome> {
+    match place {
+        Place::Window(_) if here => vec![Outcome::CloseOverlay],
+        Place::Window(_) => {
+            // Raise its window at its active tab's first terminal, else its first.
+            let target = workspace(view, id).and_then(|w| {
+                w.tabs
+                    .get(w.active_tab as usize)
+                    .and_then(|t| t.terminals.first())
+                    .or_else(|| w.tabs.iter().find_map(|t| t.terminals.first()))
+                    .map(|t| t.view.id)
+            });
+            match target {
+                Some(t) if has_workspace => vec![Outcome::RevealWithToken(t)],
+                Some(t) => vec![Outcome::RevealWithToken(t), Outcome::CloseWindow],
+                None => Vec::new(),
+            }
+        }
+        Place::Detached if has_workspace => vec![Outcome::Launch(WindowTarget::Workspace(id))],
+        Place::Detached => vec![
+            Outcome::AttachHere(AttachTo::Workspace(id)),
+            Outcome::CloseOverlay,
+        ],
+    }
+}
+
 fn attention(term: TerminalId, attention: AttentionView) -> Vec<Outcome> {
     vec![Outcome::Send(ClientMsg::SetAttention { term, attention })]
 }
@@ -260,7 +297,7 @@ pub fn quit_all_text(view: &OverviewView) -> String {
     let mut out =
         String::from("This ends every terminal in every workspace, including detached ones.\n");
     let mut any = false;
-    for ws in &view.workspaces {
+    for ws in ordered_workspaces(view) {
         let titles: Vec<String> = ws
             .tabs
             .iter()

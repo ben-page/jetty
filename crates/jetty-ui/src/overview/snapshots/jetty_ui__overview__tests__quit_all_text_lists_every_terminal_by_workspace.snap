@@ -1,6 +1,6 @@
 ---
 source: crates/jetty-ui/src/overview/tests.rs
-assertion_line: 650
+assertion_line: 664
 expression: quit_all_text(&v)
 ---
 This ends every terminal in every workspace, including detached ones.
@@ -13,8 +13,8 @@ docs
   vim notes
   scratch
 
-old (detached)
-  ssh box
-
 ops (detached)
   psql staging
+
+old (detached)
+  ssh box

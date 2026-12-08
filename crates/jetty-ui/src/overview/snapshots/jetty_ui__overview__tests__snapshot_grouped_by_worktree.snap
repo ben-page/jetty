@@ -1,6 +1,6 @@
 ---
 source: crates/jetty-ui/src/overview/tests.rs
-assertion_line: 315
+assertion_line: 328
 expression: "render(&all_rows(&view(vec![w]), &[], Some(1)))"
 ---
 ▾ jetty  window 1 (here)
@@ -9,5 +9,6 @@ expression: "render(&all_rows(&view(vec![w]), &[], Some(1)))"
     cargo test  [Working]  main
   jetty-feat-tabs
     claude: multiline-tabs  [NeedsYou]  feat-tabs
+    just cloned  [Idle]
   zsh  [Idle]
   scratch  [Idle]  (scratch terminal)

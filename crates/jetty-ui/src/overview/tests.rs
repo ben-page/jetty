@@ -90,7 +90,6 @@ fn all_rows(v: &OverviewView, closed: &[SessionView], here: Option<u64>) -> Vec<
 /// and ungrouped terminals at 1, grouped terminals at 2.
 fn render(rows: &[Row]) -> String {
     let mut out = String::new();
-    let mut in_group = false;
     for r in rows {
         let (depth, text) = match r {
             Row::Notice { text } => (0, format!("! {text}")),
@@ -101,7 +100,6 @@ fn render(rows: &[Row]) -> String {
                 collapsed,
                 ..
             } => {
-                in_group = false;
                 let place = match place {
                     Place::Window(w) if *here => format!("window {} (here)", w.0),
                     Place::Window(w) => format!("window {}", w.0),
@@ -109,10 +107,7 @@ fn render(rows: &[Row]) -> String {
                 };
                 (0, format!("{} {name}  {place}", fold(*collapsed)))
             }
-            Row::Group { label } => {
-                in_group = true;
-                (1, label.clone())
-            }
+            Row::Group { label } => (1, label.clone()),
             Row::Terminal {
                 title,
                 status,
@@ -120,9 +115,10 @@ fn render(rows: &[Row]) -> String {
                 attention,
                 busy,
                 tab,
+                grouped,
                 ..
             } => {
-                let depth = if in_group && branch.is_some() { 2 } else { 1 };
+                let depth = if *grouped { 2 } else { 1 };
                 let mut s = format!("{title}  [{status:?}]");
                 if let Some(b) = branch {
                     s.push_str("  ");
@@ -299,6 +295,22 @@ fn snapshot_grouped_by_worktree() {
                     Some("/src/jetty-feat-tabs"),
                     "feat-tabs",
                 )],
+            ),
+            tab(
+                14,
+                "e",
+                vec![{
+                    // Context whose branch is not known yet: still in its group.
+                    let mut t = in_repo(
+                        term(6, "just cloned", StatusView::Idle),
+                        Some("/src/jetty-feat-tabs"),
+                        "x",
+                    );
+                    if let Some(c) = t.view.context.as_mut() {
+                        c.branch = BranchView::Unknown;
+                    }
+                    t
+                }],
             ),
             tab(12, "c", vec![term(3, "zsh", StatusView::Idle)]),
             tab(
@@ -482,7 +494,8 @@ fn open_detached_from_an_empty_window_attaches_here() {
         outcome(RowAction::Open, &row_of(&r, 5), &v, false),
         vec![
             Outcome::AttachHere(AttachTo::Workspace(WorkspaceId::from(3))),
-            Outcome::Send(reveal(5))
+            Outcome::Send(reveal(5)),
+            Outcome::CloseOverlay
         ]
     );
     // From a window with a workspace the server answers with OpenWindow.
@@ -501,9 +514,36 @@ fn open_detached_from_an_empty_window_attaches_here() {
     let r = all_rows(&v, &[], None);
     assert_eq!(
         outcome(RowAction::OpenWorkspace, &ws_row(&r, 3), &v, false),
-        vec![Outcome::AttachHere(AttachTo::Workspace(WorkspaceId::from(
-            3
-        )))]
+        vec![
+            Outcome::AttachHere(AttachTo::Workspace(WorkspaceId::from(3))),
+            Outcome::CloseOverlay
+        ]
+    );
+}
+
+#[test]
+fn open_a_workspace_shown_elsewhere_raises_its_window() {
+    let mut v = sample();
+    // Active tab 1 of workspace 1 holds terminal 2.
+    v.workspaces[0].active_tab = 1;
+    let r = all_rows(&v, &[], Some(2));
+    assert_eq!(
+        outcome(RowAction::Open, &ws_row(&r, 1), &v, true),
+        vec![Outcome::RevealWithToken(TerminalId::from(2))]
+    );
+    // An out-of-range active tab falls back to the first terminal.
+    v.workspaces[0].active_tab = 9;
+    assert_eq!(
+        outcome(RowAction::Open, &ws_row(&r, 1), &v, false),
+        vec![
+            Outcome::RevealWithToken(TerminalId::from(1)),
+            Outcome::CloseWindow
+        ]
+    );
+    // Its own workspace just closes the overlay.
+    assert_eq!(
+        outcome(RowAction::Open, &ws_row(&r, 2), &v, true),
+        vec![Outcome::CloseOverlay]
     );
 }
 

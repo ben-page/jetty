@@ -79,6 +79,8 @@ pub enum Row {
         busy: bool,
         /// In the window this list is drawn in.
         here: bool,
+        /// Listed under a [`Row::Group`] (drawn one level deeper).
+        grouped: bool,
     },
     /// The Recently closed header.
     ClosedHeader {
@@ -186,20 +188,7 @@ pub fn rows(
         }
     }
 
-    let mut ordered: Vec<&OverviewWorkspace> = view
-        .workspaces
-        .iter()
-        .filter(|w| w.window.is_some())
-        .collect();
-    let mut detached: Vec<&OverviewWorkspace> = view
-        .workspaces
-        .iter()
-        .filter(|w| w.window.is_none())
-        .collect();
-    detached.sort_by_key(|w| std::cmp::Reverse(w.detached_at_unix));
-    ordered.extend(detached);
-
-    for ws in ordered {
+    for ws in ordered_workspaces(view) {
         workspace_rows(ws, filter, collapsed, here, &mut out);
     }
 
@@ -219,6 +208,24 @@ pub fn rows(
         }
     }
     out
+}
+
+/// The workspaces in list order: shown ones as the server sent them, then
+/// detached ones, newest detached first.
+pub(super) fn ordered_workspaces(view: &OverviewView) -> Vec<&OverviewWorkspace> {
+    let mut ordered: Vec<&OverviewWorkspace> = view
+        .workspaces
+        .iter()
+        .filter(|w| w.window.is_some())
+        .collect();
+    let mut detached: Vec<&OverviewWorkspace> = view
+        .workspaces
+        .iter()
+        .filter(|w| w.window.is_none())
+        .collect();
+    detached.sort_by_key(|w| std::cmp::Reverse(w.detached_at_unix));
+    ordered.extend(detached);
+    ordered
 }
 
 fn matches(filter: StateFilter, status: StatusView) -> bool {
@@ -300,20 +307,20 @@ fn workspace_rows(
                     .as_ref()
                     .is_some_and(|c| c.worktree.as_deref().unwrap_or(&c.repo) == key);
                 if in_group {
-                    out.push(terminal_row(ws.id, e.tab, &e.title, e.term, is_here));
+                    out.push(terminal_row(ws.id, e.tab, &e.title, e.term, is_here, true));
                 }
             }
         }
         for e in entries.iter().filter(|e| e.term.view.context.is_none()) {
-            out.push(terminal_row(ws.id, e.tab, &e.title, e.term, is_here));
+            out.push(terminal_row(ws.id, e.tab, &e.title, e.term, is_here, false));
         }
     } else {
         for e in &entries {
-            out.push(terminal_row(ws.id, e.tab, &e.title, e.term, is_here));
+            out.push(terminal_row(ws.id, e.tab, &e.title, e.term, is_here, false));
         }
     }
     if let Some(t) = scratch {
-        out.push(terminal_row(ws.id, None, SCRATCH_TITLE, t, is_here));
+        out.push(terminal_row(ws.id, None, SCRATCH_TITLE, t, is_here, false));
     }
 }
 
@@ -323,6 +330,7 @@ fn terminal_row(
     title: &str,
     t: &OverviewTerminal,
     here: bool,
+    grouped: bool,
 ) -> Row {
     Row::Terminal {
         id: t.view.id,
@@ -338,6 +346,7 @@ fn terminal_row(
         attention: t.attention,
         busy: t.busy,
         here,
+        grouped,
     }
 }
 
