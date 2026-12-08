@@ -962,3 +962,47 @@ keys; wc -l < tools/vt-diff/corpus/uncovered.txt                       # expect 
 - [ ] Note any departure from this plan under "Deviations from this plan".
 - [ ] Report: commits (shas), test counts by crate, the conformance summary line, `uncovered.txt` line count, the
   known failures added (and which plan clears each), and the ruling list. The branch lands only when the owner asks.
+
+## Deviations from this plan
+
+Edits outside plan 04's own files (overnight Ruling 2), each needed because the code would not build or pass clippy
+`-D warnings` without it:
+
+- `grid/mod.rs`: re-exports `pub(crate) use position::LineOffset;` and
+  `pub(crate) use reflow::{ColumnResize, GridCursor, RowsResized};` (`mod position` and `mod reflow` are private, and
+  `ops::resize` and `state/viewport.rs` name these types), and `Grid::mark_all` beside `mark_rows`.
+- The `#[expect(dead_code)]` expectations deleted because plan 04 now uses the item (each would otherwise be an
+  unfulfilled expectation): `Screen::saved` in `state/screen.rs`, `Row::{set_marks, set_exit_status}` in `grid/row.rs`
+  and `Damage::mark_all` in `grid/damage.rs`.
+- `state/mod.rs:20`: the test-only `pub(crate) use screen::{Cursor, SavedCursor};`. This is outside Ruling 2's closed
+  list; the `ops::resize` tests build a saved cursor with it. Flagged for the owner.
+
+Other departures: Ruling 14 (one-column reflow: see decision 17 below) and Ruling 16 (reflow placement wording).
+
+## Rulings for review
+
+Every Task 9 case is in `tools/vt-diff/corpus/04-altscreen.toml`, `04-scrollback.toml`, `04-resize.toml` and
+`04-positions.toml` (77 cases) with its expected value, principle and deciding quotes; the full ruling text is in the
+overnight ledger. The decisions numbered in Closing stand as written, except:
+
+- Decision 17, restated per Ruling 14: in a one-column reflow a wide character becomes two blank cells in its style
+  (its zero-width marks dropped), not "dropped". Dropping two cells would either break the start invariant or shift every
+  later offset in the line by two, so positions would name other text.
+- Decision 13, per Ruling 16: reflow placement keeps the screen-top text on screen and brings the rest of that logical
+  line with it, so history rows joined to it can move onto the screen; scrollback is not otherwise pulled down.
+
+Contradicted (Ruling 17), for the owner to confirm:
+
+- `cols_grow_keeps_the_screen_top`: kitty (`scrollback_fill_enlarged_window`, default `no`, e970d21) and Ghostty
+  (`pull_scrollback`, default true, c459db3) disagree on whether a wider or taller screen pulls scrollback back in. The
+  case keeps jetty-vt's rule (principle 4) and quotes both.
+- ED 2 leaves the cursor where it is (VT510 names no movement; xterm `ClearScreen` assigns neither row nor column).
+  Ghostty's `scrollClear` moves the cursor to the top-left when its row scrolls into history. The cases keep the cursor.
+
+Known and open:
+
+- `Terminal::resize` rustdoc at `crates/jetty-vt/src/terminal.rs:92` still says "Text does not reflow yet." It is plan
+  01's file and Ruling 2's list is closed (Ruling 21).
+- `Damage::is_empty` is unused and keeps its `used by plan 04` attribute; plan 04 needs no emptiness check (Ruling 22).
+- A rows shrink that drops rows below the cursor (decision 12, `rows_shrink_drops_rows_below_the_cursor`) follows xterm's
+  code against the inventory row's "shrink pushes them in" (Ruling 20).
