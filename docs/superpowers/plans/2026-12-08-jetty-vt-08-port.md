@@ -772,3 +772,90 @@ Task 7 (ledger R1, R14):
   inventory. The BCE quote is xterm-basic's `bce` line. `port_position_in_evicted_text_is_gone` also asserts screen
   `["c"]`. Source heading names are dropped where unverifiable.
 
+
+## Results
+
+- **Task 0 facts:** K = no (the client kitty encoder of plan/v1-input is not on this base), S = no (no scrollback
+  search on `Terminal` is wanted yet, so Task 5 was skipped). Baseline gate: Passed: 1898, Failed: 0 (jetty-term: 84
+  unit tests). Plan 07 is not landed: `vt-diff gate` does not exist on `plan/vt-plans` (ledger R3).
+- **Task 4 test classification** (11 failures on the first run of the moved suite):
+  - (a) the old test pinned a rio-vt limit; the test follows the design: `known_limitation_titles_over_255_bytes_are_dropped`
+    -> `long_titles_are_truncated_not_dropped`; `title_is_sanitized_and_capped` (ruling comment dropped);
+    `da1_reply_matches_alacritty` -> `da1_reply_is_jettys_identity`; `allowed_replies_match_alacritty` ->
+    `allowed_replies_follow_the_reply_policy`; `cursor_and_mode_changes_damage_the_cursor_row` ->
+    `..._reach_clients_without_rows`; `known_limitation_scroll_with_a_bottom_margin...` ->
+    `scroll_with_a_bottom_margin_keeps_the_rows_below_it`; `one_feed_far_past_history_counts_every_line` ->
+    `one_feed_far_past_history_restarts_numbering`; `clear_and_reset_keep_the_epoch` ->
+    `clear_screen_keeps_the_epoch` + `clear_scrollback_and_reset_restart_numbering`;
+    `grapheme_cluster_only_after_mode_2027` -> `mode_2027_is_not_honored`; `styles_past_the_cap_keep_text` ->
+    `styles_past_65536_keep_text_and_color` (now also asserts the colours; fixed in the final review).
+  - (b) assertion changed to the corpus ruling: `sync_update_holds_damage_until_flushed`,
+    `mouse_x10_encoding_clamps`, `reset_title_and_bell`.
+  - (c) none removed. Stale rio-vt and alacritty comments in the tests were rewritten.
+- **Task 6 dependency proof:** `cargo tree -p <package> -i rio-vt` and `-i alacritty_terminal` over all 17 packages
+  print "package ID specification ... did not match any packages", so neither is in the product's tree; `memchr` is
+  in no `Cargo.toml`. rio-vt remains only in `tools/vt-diff`.
+- **Task 7 conformance:** `cases: 482, passing on jetty-vt: 480, rio: 190 (222 not supported), alacritty: 178 (222 not
+  supported)`. The 2 jetty-vt failures are the known ones (below); all 17 `port_` cases pass on jetty-vt.
+  **Corpus gate NOT MET** (2 known failures).
+- **Task 8:** speed and memory NOT MEASURED (plan 07's `vt-diff gate` is absent, and the machine was busy: load average
+  6.4 to 17.5 against a limit of 1.0). Switch gate not met.
+- **Final gate:** `scripts/check.sh`: Passed: 1928, Failed: 0 (baseline 1898; +30 from the tests added and split),
+  `cargo deny` ok.
+
+## Rulings for review
+
+Principles are design §6.1: 1 xterm is the reference, 4 xterm is silent (protocol spec, then modern terminals, then
+this design). Cases are in `tools/vt-diff/corpus/08-port.toml`, which holds every quote in full.
+
+| Case | Expected value | P | Deciding quote |
+|---|---|---|---|
+| `port_osc133_options_reach_the_host_raw` | event `shell-mark 133;C;cmdline_url=git%20status;jetty=n0nce` | 4 | design 5.2: "**OSC 133/633 shell marks** with every option as raw key/value pairs" |
+| `port_osc633_e_keeps_its_escaped_fields` | event `shell-mark 633;E;echo a\x3bb;n` | 4 | VS Code: "It's required to escape semicolons (0x3b) and characters 0x20 and below" |
+| `port_osc7_reports_any_host` | event `cwd file://otherhost/tmp/a%20b` | 4 | inventory OSC 7: "Jetty ignores the host. Typed event" |
+| `port_status_report_reaches_the_host_raw` | event `program-status state=working:id=a/b` | 4 | OSC 7501: "The body is a list of key=value pairs separated by : and nothing else." |
+| `port_kitty_notification_chunks_are_events` | two `notify-99` events, one per chunk | 4 | kitty: "The design of the escape code is fundamentally chunked" |
+| `port_progress_is_an_event` | event `progress set 50` | 4 | ConEmu: "When st is 1: set progress value to pr (number, 0-100)." |
+| `port_status_query_precedes_a_later_da_reply` | `[event program-status-query, reply \e[?62;22c]` | 4 | design 5.2: "one ordered stream of events, in the byte order of what caused them" |
+| `port_da1_answers_with_jettys_identity` | reply `\e[?62;22c` | 1 | xterm: "CSI ? 6 2 ; Ps c ("VT220")"; "Ps = 2 2 ANSI color, e.g., VT525." |
+| `port_xtversion_stays_unanswered` | no output, screen `ab` | 4 | inventory decision 2: "Until v2 Jetty sends no reply, as it does today." |
+| `port_resize_keeps_a_pending_synchronized_update` | no damage, mode `?2026` still set | 4 | design 5.4: "A resize keeps a pending synchronized update and its deadline." |
+| `port_held_damage_is_reported_when_the_update_ends` | rows 0-3, full, cursor or modes | 4 | design 5.4: "damage accumulates and is reported when it ends" |
+| `port_position_survives_scrolling_into_history` | mark at `[-2, 0]`, screen `three`/`four`, scrollback `one`/`two` | 4 | design 5.4: "a line keeps its identity from the moment it is written until it is evicted" |
+| `port_position_survives_a_column_change` | mark at `[1, 2]` after reflow to 4 columns | 4 | design 5.4: "A selection, search match or mark made before a resize names the same text after it" |
+| `port_position_in_evicted_text_is_gone` | mark `gone`, screen `c`, scrollback `b` | 4 | design 5.4: "a position names its text or nothing" |
+| `port_text_joins_a_soft_wrap_and_maps_a_wide_spacer` | text `abcd中` | 4 | design 5.4: "joining soft wraps; the second cell of a wide character maps to the first" |
+| `port_mouse_utf8_coordinates` | input `\e[M \xc3\xa9!` (col 200) | 1 | xterm: "expanding the maximum encodable position from 223 to 2015" |
+| `port_erased_cells_are_spaces_with_the_background` | spaces with bg 4 | 1 | xterm terminfo xterm-basic: "OTbs, am, bce, km, mir, msgr, xenl, AX, XT," |
+
+Decisions:
+
+1. DA1 is `CSI ? 62 ; 22 c` (was `CSI ? 6 c`); DA2 follows jetty-vt's identity (was rio's `>0;532;1c`); the reply
+   set is `V1_DEFAULT` (the same kinds Jetty sent, plus the kitty reply only with K).
+2. Kitty keyboard: off in the engine without plan/v1-input's client encoder (not K); on by default with it (K).
+3. Mode 9 (X10 mouse) reaches the wire as `Click`; the engine encodes what mode 9 reports.
+4. A cursor- or mode-only change is `DamageKind::Partial` with no rows (was the cursor row).
+5. OSC events now come in byte order among replies and other events (were appended after the feed's).
+6. `LineBase` restart cases of D1 (`CSI 3 J`, `ESC c`, past-the-cap feeds, scroll-off without history), until 09.
+7. Mode 2027 is no longer honored (decision 4); long titles are truncated, not dropped (#109).
+8. Progress and icon-name events are dropped by `jetty-term` (D4); OSC 99 chunks are assembled in `jetty-term`.
+
+Product behaviour changes that follow corpus rulings: `ESC c` no longer emits a title reset (the tab keeps its title);
+X10 positions past 223 encode as NUL instead of 255; a synchronized update ends with a `Partial` report of the rows
+written, not `Full`.
+
+## For the owner
+
+GitHub is the owner's; nothing was pushed or posted.
+
+- **Issues the switch closes or changes** (design §7): #113 (closed: one parse), #108 (kitty flags and encoder are in
+  jetty-vt), #109 (fixed by truncation), #41 (closed: decision 9 in the engine), #111 (what remains folds into the
+  runner).
+- **Switch gate unmet:** the corpus gate (2 known failures) and the speed and memory gate (NOT MEASURED).
+- **The R1 pair:** `csi_s_with_a_parameter_does_not_save` (plan 01, `dispatch/csi.rs` routing) and `text_restores_tabs`
+  (plan 02, HT tab-start bit) are untouched and still fail on jetty-vt.
+- **R17:** the rustdoc of `Terminal::resize` is stale.
+- **Overlapping branches** (Task 0 Step 4): `plan/v1-input` (jetty-term `term.rs`, `tests.rs`, kitty tests; jetty-pty;
+  jetty-server), `plan/v1-polish-b` (jetty-term `search.rs`, `term.rs`, `tests.rs`, `Cargo.toml`, `lib.rs`),
+  `plan/spec-terminal-survey` (design spec) and `plan/v1-perf-task7-parked` (jetty-server). Rebase whichever lands
+  second onto the other; `plan/v1-input` and `plan/v1-polish-b` touch the same jetty-term files.
