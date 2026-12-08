@@ -166,7 +166,8 @@ impl Writer<'_> {
         if !started || cell.ch != ' ' || !cell.marks.is_empty() {
             return None;
         }
-        let stop = usize::from(self.screen.tabs.next(cell.point.col, self.lines.cols()));
+        let last = self.lines.cols().saturating_sub(1);
+        let stop = usize::from(self.screen.tabs.next(cell.point.col, last));
         let end = stop.min(occupied_len(row));
         (col + 1..end)
             .all(|next| is_blank(row, next))
@@ -180,7 +181,7 @@ mod tests {
     use crate::config::{Config, Size};
     use crate::grid::{Cell, ScreenKind, StyleId};
 
-    /// 01's grid keeps the tab-start bit, but nothing writes it yet (plan 02 R2 follow-up), so the test sets it.
+    /// The bit is set by hand here; `tests/text.rs` covers it set by HT.
     #[test]
     fn a_tab_start_cell_with_blanks_to_the_stop_is_a_tab() {
         let mut screens = Screens::new(&Config::new(Size::new(20, 1)));

@@ -19,11 +19,7 @@ pub(super) fn occupied_len(row: &Row) -> usize {
 /// Whether the cell at `col` is a space that carries no zero-width mark.
 #[must_use]
 pub(super) fn is_blank(row: &Row, col: usize) -> bool {
-    row.cells().get(col).is_none_or(|cell| {
-        cell.ch() == ' '
-            && matches!(cell.kind(), CellKind::Narrow | CellKind::LeadingSpacer)
-            && row.zero_width(col).is_empty()
-    })
+    row.is_blank(col)
 }
 
 /// The column of the cell holding the character that `col` belongs to: a spacer's wide character.

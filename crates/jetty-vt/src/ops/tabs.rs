@@ -15,9 +15,16 @@ fn tab_forward(screen: &mut Screen) {
     screen.cursor.col = screen.tabs.next(screen.cursor.col, last);
 }
 
-/// Moves to the next tab stop (HT).
+/// Moves to the next tab stop (HT), marking the blank cells it crosses so text extraction can restore the tab.
 pub(crate) fn horizontal_tab(ctx: &mut Ctx<'_>) {
-    tab_forward(ctx.screen());
+    let screen = ctx.screen();
+    let from = screen.cursor.col;
+    tab_forward(screen);
+    let to = screen.cursor.col;
+    let row = screen.cursor.row;
+    screen
+        .grid
+        .mark_tab_start(row, usize::from(from)..usize::from(to));
 }
 
 /// Sets a tab stop at the cursor (HTS).

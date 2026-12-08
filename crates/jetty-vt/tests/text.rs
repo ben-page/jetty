@@ -109,11 +109,28 @@ fn a_leading_spacer_is_not_text() {
 }
 
 #[test]
-#[ignore = "HT sets no tab-start bit: plan 02 R2 follow-up (Row::mark_tab_start)"]
 fn tabs_are_restored() {
     let t = fed(20, 2, 0, "a\tb\r\n\tc");
     assert_eq!(extract(&t, (0, 0), (1, 19), S).unwrap(), "a\tb\n\tc");
     assert_eq!(extract(&t, (0, 0), (0, 8), B).unwrap(), "a\tb");
+}
+
+#[test]
+fn a_tab_over_existing_text_is_not_restored() {
+    let t = fed(20, 1, 0, "abcdefghij\r\tX");
+    assert_eq!(extract(&t, (0, 0), (0, 19), S).unwrap(), "abcdefghXj");
+}
+
+#[test]
+fn a_tab_at_the_last_column_stays_put() {
+    let t = fed(10, 1, 0, "a\t\t\t\tb");
+    assert_eq!(extract(&t, (0, 0), (0, 9), S).unwrap(), "a\t\tb");
+}
+
+#[test]
+fn a_tab_start_overwritten_is_spaces() {
+    let t = fed(20, 1, 0, "a\t\x1b[2GX");
+    assert_eq!(extract(&t, (0, 0), (0, 19), S).unwrap(), "aX");
 }
 
 #[test]

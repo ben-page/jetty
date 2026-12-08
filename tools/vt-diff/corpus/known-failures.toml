@@ -421,11 +421,6 @@ case = "xthimouse_form_is_consumed"
 reason = "scrolls down by the first parameter instead of consuming the XTHIMOUSE form"
 
 [[failure]]
-engine = "jetty-vt"
-case = "text_restores_tabs"
-reason = "HT sets no tab-start bit; body: plan 02 R2 follow-up (grid::row mark_tab_start, ops::tabs::horizontal_tab)"
-
-[[failure]]
 engine = "rio"
 case = "alt_1047_clears_on_exit"
 reason = "ignores mode 1047 (and 47, 1048): it stays on one screen, so the X written under 1047 is still there when 47 is set"

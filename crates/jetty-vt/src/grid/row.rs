@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use super::{Cell, StyleId};
+use super::{Cell, CellKind, StyleId};
 
 /// The most zero-width characters one cell keeps; further marks are dropped.
 pub(crate) const MAX_ZERO_WIDTH_PER_CELL: usize = 32;
@@ -120,6 +120,27 @@ impl Row {
     #[cfg(test)]
     pub(crate) fn cells_mut(&mut self) -> &mut [Cell] {
         &mut self.cells
+    }
+
+    /// Whether the cell at `col` is a space without zero-width marks; a column past the row counts as blank.
+    #[must_use]
+    pub(crate) fn is_blank(&self, col: usize) -> bool {
+        self.cells.get(col).is_none_or(|cell| {
+            cell.ch() == ' '
+                && matches!(cell.kind(), CellKind::Narrow | CellKind::LeadingSpacer)
+                && self.zero_width(col).is_empty()
+        })
+    }
+
+    /// Records that a horizontal tab crossed `cols`, if they are all blank: text extraction can then restore the
+    /// tab. The bit sits on the first cell and lasts until that cell is written.
+    pub(crate) fn mark_tab_start(&mut self, cols: Range<usize>) {
+        if !cols.is_empty()
+            && cols.clone().all(|col| self.is_blank(col))
+            && let Some(cell) = self.cells.get_mut(cols.start)
+        {
+            *cell = cell.with_tab_start(true);
+        }
     }
 
     pub(crate) fn set_wraps(&mut self, on: bool) {

@@ -223,7 +223,9 @@ other-screen and stale positions are typed errors.
 **One definition of a row's text.** `query::lines` (`Lines`, text cells, occupied length) is shared by extraction and
 search, so a match is always copyable text: trailing blanks are dropped except where a soft wrap ends a row, a wide
 character's spacer maps to its first cell, zero-width marks stay with their character. Extraction alone restores tabs
-(search matches the spaces the cells hold).
+(search matches the spaces the cells hold): HT sets the tab-start bit on the first cell it crosses when every crossed
+cell is blank, any write to that cell clears it, and extraction emits a tab only while the blanks still reach the next
+stop.
 
 **Budgets and resume.** `text` and `search` take a work budget and return `More` with where to resume, so a call stays
 short on a huge scrollback. Text may split a logical line between rows; search counts whole logical lines, because DFA state cannot live
