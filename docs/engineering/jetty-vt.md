@@ -213,3 +213,32 @@ column a wide character becomes two blanks, so no later offset shifts.
 
 **`GridCursor`.** `grid` cannot name `state`, so the cursor crosses the boundary as a `GridCursor` (row, column,
 pending wrap) that `ops::resize` builds and unpacks.
+
+## Queries and shell marks (plan 06)
+
+**`query` is read-only.** It takes `&Screens` and never mutates; `ops` is the only writer. Results name positions on the
+active screen only (`position_at` names active points; a point on the other screen could not be converted back), so
+other-screen and stale positions are typed errors.
+
+**One definition of a row's text.** `query::lines` (`Lines`, text cells, occupied length) is shared by extraction and
+search, so a match is always copyable text: trailing blanks are dropped except where a soft wrap ends a row, a wide
+character's spacer maps to its first cell, zero-width marks stay with their character. Extraction alone restores tabs
+(search matches the spaces the cells hold).
+
+**Budgets and resume.** `text` and `search` take a work budget and return `More` with where to resume, so a call stays
+short on a huge scrollback. Text resumes inside a row; search counts whole logical lines, because DFA state cannot live
+in a `Position`, so a line is never split and a megabyte line is scanned in one call.
+
+**Search** compiles the pattern to two lazy DFAs (regex-automata `hybrid`), a forward one that finds a match end and a
+reverse one that, bounded by the forward start, finds its start. Both are stepped over cells' UTF-8 bytes. Caches are
+per call (Decision 5), so `Search` is immutable, `Send` and `Sync`. A match never crosses a hard line break and is never
+empty.
+
+**Spans** classify cells as blanks, word characters (alphanumerics plus the host's set) or single-character
+punctuation classes, and join soft-wrapped rows; a line span is whole rows of the logical line.
+
+**Marks are row metadata.** `ops::marks` sets them before the mark's event (A and N fresh-line first); the grid's row
+primitives and 04's reflow move them with their row. Prompt navigation and command output read row metadata only, never
+cells,.
+
+Rules, vectors and decisions: [plan 06](../superpowers/plans/2026-12-08-jetty-vt-06-text-search-marks.md).
