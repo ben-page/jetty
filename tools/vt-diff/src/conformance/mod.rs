@@ -126,8 +126,8 @@ pub fn run(cases: &[SpecCase]) -> Vec<CaseResult> {
 mod tests {
     use super::*;
     use crate::spec::{
-        CaseConfig, CellExpect, DamageExpect, Expect, ModesExpect, OutputExpect, SpecStep,
-        ViewportExpect, ViewportScroll,
+        CaseConfig, CellExpect, DamageExpect, Expect, KindExpect, ModesExpect, OutputExpect,
+        SpecStep, ViewportExpect, ViewportScroll,
     };
 
     fn case(bytes: &[u8], expect: Expect) -> SpecCase {
@@ -432,5 +432,41 @@ mod tests {
         );
         damage.steps.insert(0, SpecStep::TakeDamage);
         assert_eq!(check(&damage, EngineKind::JettyVt), Outcome::Pass);
+    }
+
+    #[test]
+    fn wide_cells_and_default_colors_compare_on_every_engine() {
+        let cell = |col, text: Option<&str>, kind, fg, bg| CellExpect {
+            row: 0,
+            col,
+            text: text.map(Into::into),
+            kind: Some(kind),
+            fg,
+            bg,
+            ..CellExpect::default()
+        };
+        let default = Some(jetty_vt::Color::Default);
+        let c = case(
+            "\u{4e2d}a".as_bytes(),
+            Expect {
+                cells: vec![
+                    cell(0, Some("\u{4e2d}"), KindExpect::Wide, default, default),
+                    cell(1, Some(""), KindExpect::Spacer, default, default),
+                    cell(2, Some("a"), KindExpect::Narrow, default, default),
+                ],
+                ..Expect::default()
+            },
+        );
+        for e in EngineKind::ALL {
+            assert_eq!(check(&c, e), Outcome::Pass, "{}", e.name());
+        }
+    }
+
+    #[test]
+    fn jetty_vt_reports_the_bell_as_output() {
+        let c = case(b"\x07", output(vec![OutputExpect::Event("bell".into())]));
+        for e in EngineKind::ALL {
+            assert_eq!(check(&c, e), Outcome::Pass, "{}", e.name());
+        }
     }
 }
