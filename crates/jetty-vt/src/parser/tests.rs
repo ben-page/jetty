@@ -355,3 +355,17 @@ fn hostile_input_is_bounded() {
     assert!(matches!(sink.0.as_slice(), [Event::Osc(data, true)] if data.len() == MAX_OSC_BYTES));
     assert!(parser.osc.capacity() <= 4096, "{}", parser.osc.capacity());
 }
+
+#[test]
+fn invalid_utf8_runs_take_linear_time() {
+    const LEN: usize = 10 << 20;
+    let mut sink = Log::default();
+    let mut parser = Parser::new();
+    parser.advance(&vec![0xFF; LEN], &mut sink);
+    assert_eq!(sink.0.len(), LEN);
+
+    let mut sink = Log::default();
+    let mut parser = Parser::new();
+    parser.advance(&b"a\xff".repeat(LEN / 2), &mut sink);
+    assert!(sink.0.len() >= LEN / 2);
+}

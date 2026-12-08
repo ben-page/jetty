@@ -123,34 +123,37 @@ impl Parser {
 
     /// Prints the text at the start of `bytes` (Ground, no partial UTF-8, `bytes[0]` is text) and returns the rest.
     ///
-    /// Valid UTF-8 up to the next control goes out whole. At the first invalid or incomplete byte one byte goes
-    /// through the decoder, which then takes the following continuation bytes one at a time.
+    /// The run up to the next control is decoded in one pass: valid text goes out whole, each invalid sequence
+    /// becomes one U+FFFD, and a sequence cut off by the end of the run is left to the incremental decoder.
     fn ground_run<'b, P: Perform>(&mut self, bytes: &'b [u8], performer: &mut P) -> &'b [u8] {
         let end = bytes
             .iter()
             .position(|&b| !is_text(b))
             .unwrap_or(bytes.len());
-        let run = &bytes[..end];
-        let valid = match std::str::from_utf8(run) {
-            Ok(text) => {
-                print_text(text, performer);
-                return &bytes[end..];
+        let (mut run, rest) = bytes.split_at(end);
+        while !run.is_empty() {
+            match std::str::from_utf8(run) {
+                Ok(text) => {
+                    print_text(text, performer);
+                    break;
+                }
+                Err(error) => {
+                    let (valid, tail) = run.split_at(error.valid_up_to());
+                    if let Ok(text) = std::str::from_utf8(valid) {
+                        print_text(text, performer);
+                    }
+                    let Some(len) = error.error_len() else {
+                        for &byte in tail {
+                            self.step(byte, performer);
+                        }
+                        break;
+                    };
+                    performer.print(char::REPLACEMENT_CHARACTER);
+                    run = &tail[len..];
+                }
             }
-            Err(error) => error.valid_up_to(),
-        };
-        if valid > 0 {
-            if let Ok(text) = std::str::from_utf8(&run[..valid]) {
-                print_text(text, performer);
-            }
-            return &bytes[valid..];
         }
-        match bytes.split_first() {
-            Some((&byte, rest)) => {
-                self.step(byte, performer);
-                rest
-            }
-            None => bytes,
-        }
+        rest
     }
 
     /// Runs one byte through the table.
