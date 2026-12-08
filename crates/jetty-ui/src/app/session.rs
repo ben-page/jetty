@@ -19,6 +19,7 @@ use super::scratch::selection_survives_scratch;
 use super::{ActivityState, ClientApp, CopyTarget, DEFAULT_HZ, Link, StartServer, StatusState};
 use crate::conn::{Connection, STOP_GRACE, SocketTransport, UiError, connect_or_start_server};
 use crate::consent::OpenDialog;
+use crate::focus_report::FocusState;
 use crate::overview::overlay::{OverviewState, UpdateRoute};
 use crate::scratch::scratch_focus_after;
 use crate::status::seen_to_send;
@@ -31,6 +32,8 @@ impl ClientApp {
         };
         match rx.try_recv() {
             Ok(Ok(conn)) => {
+                // The new connection has heard no focus report.
+                self.focus = FocusState::default();
                 self.link = Link::Live(conn);
                 // An overlay opened while connecting: what it sent was
                 // dropped.

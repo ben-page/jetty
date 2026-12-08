@@ -77,7 +77,7 @@ use jetty_render::pipeline::{RenderResources, RenderShared};
 
 use crate::activity::{ActivityPanel, PanelOpen};
 use crate::conn::{ConnState, Connection, SocketTransport, UiError};
-use crate::focus_report::{FocusState, focus_changes};
+use crate::focus_report::{FocusState, focus_changes, remembered_focus};
 use crate::input_router::{ClickCounter, KeyRouter, WheelAccum};
 use crate::menu_keys::MenuNav;
 use crate::palette::{Palette, PaletteSource};
@@ -684,7 +684,7 @@ impl ClientApp {
     }
 
     /// Tells the server which terminal gained or lost the keyboard's focus
-    /// this frame. A release owed to a terminal is dropped on any change: it
+    /// this frame, once the link is live. A release owed to a terminal is dropped on any change: it
     /// must not go to another terminal.
     fn report_terminal_focus(&mut self) {
         // While the Overview is open its preview has the keys, or nothing.
@@ -696,10 +696,11 @@ impl ClientApp {
             window: self.ctx.input(|i| i.focused),
             target,
         };
+        let live = matches!(self.link, Link::Live(_));
         let mut changes = Vec::new();
         focus_changes(self.focus, after, &mut changes);
-        self.focus = after;
-        if changes.is_empty() {
+        self.focus = remembered_focus(self.focus, after, live);
+        if changes.is_empty() || !live {
             return;
         }
         self.keys.forget();

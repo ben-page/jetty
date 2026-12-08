@@ -35,6 +35,14 @@ pub fn focus_changes(before: FocusState, after: FocusState, out: &mut Vec<(Termi
     out.extend(is.map(|t| (t, true)));
 }
 
+/// The focus to remember after a frame that observed `after`. While the link
+/// is not `live` a report would be dropped, so the state stays at `before`
+/// and the change is reported once the link is up.
+#[must_use]
+pub fn remembered_focus(before: FocusState, after: FocusState, live: bool) -> FocusState {
+    if live { after } else { before }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -103,5 +111,12 @@ mod tests {
     #[test]
     fn no_change_reports_nothing() {
         assert_eq!(changes(state(true, Some(1)), state(true, Some(1))), none());
+    }
+
+    #[test]
+    fn focus_is_not_remembered_while_the_link_is_down() {
+        let (before, after) = (FocusState::default(), state(true, Some(1)));
+        assert_eq!(remembered_focus(before, after, false), before);
+        assert_eq!(remembered_focus(before, after, true), after);
     }
 }
