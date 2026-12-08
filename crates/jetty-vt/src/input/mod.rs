@@ -5,6 +5,7 @@
 mod key;
 mod keymap;
 mod legacy;
+mod modify_other_keys;
 mod mouse;
 mod mouse_report;
 mod paste;
@@ -14,12 +15,43 @@ pub use key::{Key, KeyEvent, KeyKind, Modifiers, NamedKey};
 pub use mouse::{MouseButton, MouseEvent, MouseKind};
 
 use crate::grid::ScreenKind;
-use crate::state::{DecMode, KittyFlags, Modes};
+use crate::state::{AnsiMode, DecMode, KittyFlags, Modes};
 
 /// Appends the bytes `event` sends.
 pub(crate) fn encode_key(modes: &Modes, _kitty: KittyFlags, event: &KeyEvent, out: &mut Vec<u8>) {
-    if event.kind != KeyKind::Release {
+    let start = out.len();
+    if event.kind != KeyKind::Release
+        && !modify_other_keys::encode(modes.modify_other_keys(), event, out)
+    {
         legacy::encode(modes, event, out);
+    }
+    if modes.ansi(AnsiMode::Newline) {
+        expand_carriage_returns(out, start);
+    }
+}
+
+/// Turns every CR in `out[from..]` into CR LF, in place (Enter under newline mode).
+fn expand_carriage_returns(out: &mut Vec<u8>, from: usize) {
+    let carriage_returns: usize = out[from..]
+        .iter()
+        .map(|&byte| usize::from(byte == b'\r'))
+        .sum();
+    if carriage_returns == 0 {
+        return;
+    }
+    let mut read = out.len();
+    out.resize(read + carriage_returns, 0);
+    let mut write = out.len();
+    while read > from {
+        read -= 1;
+        write -= 1;
+        if out[read] == b'\r' {
+            out[write] = b'\n';
+            write -= 1;
+            out[write] = b'\r';
+        } else {
+            out[write] = out[read];
+        }
     }
 }
 
@@ -56,6 +88,7 @@ pub(crate) fn encode_text(_kitty: KittyFlags, _text: &str, _out: &mut Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::ModifyOtherKeys;
 
     fn focus_on() -> Modes {
         let mut modes = Modes::default();
@@ -86,5 +119,71 @@ mod tests {
         let mut out = b"x".to_vec();
         encode_focus(&focus_on(), true, &mut out);
         assert_eq!(out, b"x\x1b[I");
+    }
+
+    fn lnm() -> Modes {
+        let mut modes = Modes::default();
+        modes.set_ansi(AnsiMode::Newline, true);
+        modes
+    }
+
+    fn mok(level: ModifyOtherKeys) -> Modes {
+        let mut modes = Modes::default();
+        modes.set_modify_other_keys(level);
+        modes
+    }
+
+    fn key(modes: &Modes, event: &KeyEvent) -> Vec<u8> {
+        let mut out = Vec::new();
+        encode_key(modes, KittyFlags::empty(), event, &mut out);
+        out
+    }
+
+    fn ch(c: char, mods: &str) -> KeyEvent {
+        KeyEvent::press(Key::Char(c)).mods(mods)
+    }
+
+    fn named(key: NamedKey, mods: &str) -> KeyEvent {
+        KeyEvent::press(Key::Named(key)).mods(mods)
+    }
+
+    #[test]
+    fn modify_other_keys_falls_back_to_legacy() {
+        let l2 = mok(ModifyOtherKeys::Level2);
+        assert_eq!(key(&l2, &ch('a', "")), b"a");
+        assert_eq!(key(&l2, &ch('1', "S").shifted('!').text("!")), b"!");
+        assert_eq!(key(&l2, &named(NamedKey::Backspace, "C")), b"\x08");
+        assert_eq!(key(&l2, &named(NamedKey::Tab, "S")), b"\x1b[Z");
+        assert_eq!(key(&l2, &named(NamedKey::Up, "C")), b"\x1b[1;5A");
+        let l1 = mok(ModifyOtherKeys::Level1);
+        assert_eq!(key(&l1, &ch('a', "C")), b"\x01");
+        assert_eq!(key(&l1, &named(NamedKey::Backspace, "A")), b"\x1b\x7f");
+        let release = ch('a', "C").kind(KeyKind::Release);
+        assert_eq!(key(&l1, &release), b"");
+        assert_eq!(key(&mok(ModifyOtherKeys::Level2), &release), b"");
+    }
+
+    #[test]
+    fn newline_mode_sends_cr_lf() {
+        let lnm = lnm();
+        assert_eq!(key(&lnm, &named(NamedKey::Enter, "")), b"\r\n");
+        assert_eq!(key(&lnm, &named(NamedKey::Enter, "A")), b"\x1b\r\n");
+        assert_eq!(key(&lnm, &ch('m', "C")), b"\r\n");
+        assert_eq!(key(&lnm, &named(NamedKey::KpEnter, "")), b"\r\n");
+        assert_eq!(key(&lnm, &named(NamedKey::Up, "")), b"\x1b[A");
+        assert_eq!(key(&lnm, &ch('a', "")), b"a");
+        assert_eq!(key(&Modes::default(), &named(NamedKey::Enter, "")), b"\r");
+    }
+
+    #[test]
+    fn newline_mode_leaves_earlier_bytes_alone() {
+        let mut out = b"\r".to_vec();
+        encode_key(
+            &lnm(),
+            KittyFlags::empty(),
+            &named(NamedKey::Enter, ""),
+            &mut out,
+        );
+        assert_eq!(out, b"\r\r\n");
     }
 }
