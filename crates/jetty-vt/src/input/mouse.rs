@@ -3,6 +3,11 @@
 use super::Modifiers;
 
 /// A mouse event at a cell of the live screen.
+///
+/// The host's half of the contract: `row` and `col` are 0-based cells of the live screen; send [`MouseKind::Move`]
+/// only when the pointer enters a different cell; a move's `button` is the lowest button held, or
+/// [`MouseButton::None`]; wheel buttons arrive as [`MouseKind::Press`] only. On the alternate screen with no mouse
+/// tracking, a wheel press may come back as a cursor key (DECSET 1007).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MouseEvent {
     /// What happened.

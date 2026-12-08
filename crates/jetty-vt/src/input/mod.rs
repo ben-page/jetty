@@ -4,6 +4,7 @@
 
 mod key;
 mod mouse;
+mod mouse_report;
 mod paste;
 mod seq;
 
@@ -35,17 +36,18 @@ pub(crate) fn encode_focus(modes: &Modes, focused: bool, out: &mut Vec<u8>) {
     }
 }
 
-/// Appends the bytes a mouse event sends; `screen` decides alternate scroll. Body: plan 05.
+/// Appends the bytes a mouse event sends; `screen` decides alternate scroll.
 #[expect(
     clippy::trivially_copy_pass_by_ref,
     reason = "the contract takes a reference"
 )]
 pub(crate) fn encode_mouse(
-    _modes: &Modes,
-    _screen: ScreenKind,
-    _event: &MouseEvent,
-    _out: &mut Vec<u8>,
+    modes: &Modes,
+    screen: ScreenKind,
+    event: &MouseEvent,
+    out: &mut Vec<u8>,
 ) {
+    mouse_report::encode(modes, screen, *event, out);
 }
 
 /// Appends the bytes committing `text` with no key sends (an IME commit). Body: plan 05.

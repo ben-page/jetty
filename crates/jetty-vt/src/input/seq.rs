@@ -9,19 +9,11 @@ pub(super) fn push_csi(out: &mut Vec<u8>) {
 }
 
 /// Appends the single shift 3 introducer, `ESC O`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "read by Task 2 (mouse reports)")
-)]
 pub(super) fn push_ss3(out: &mut Vec<u8>) {
     out.extend_from_slice(&[ESC, b'O']);
 }
 
 /// Appends `n` in ASCII decimal with no leading zeros.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "read by Task 2 (mouse reports)")
-)]
 pub(super) fn push_decimal(out: &mut Vec<u8>, n: u32) {
     let mut digits = [0u8; 10];
     let mut start = digits.len();
