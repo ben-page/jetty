@@ -1,4 +1,4 @@
-//! Positions in a terminal's text, and the spans and searches that name them.
+//! Positions in a terminal's text, and the ranges and spans that name them.
 //!
 //! A [`Pos`] mirrors the engine's position: it counts cells within a logical line, so it survives a resize and
 //! names the same text until the engine evicts it.

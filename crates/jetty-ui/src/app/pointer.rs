@@ -10,7 +10,8 @@ use jetty_protocol::{
 };
 
 use super::{ClientApp, CopyTarget, ReportedPress, SepDrag};
-use crate::input_router::{WheelAction, cell_at, middle_paste_target, mouse_mods, wheel_action};
+use crate::input::mouse_mods;
+use crate::input_router::{WheelAction, cell_at, middle_paste_target, wheel_action};
 use crate::panes::{Separator, drag_ratio};
 use crate::selection::{SelKind, Selection};
 

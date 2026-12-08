@@ -9,7 +9,7 @@ use jetty_config::{Action, Chord};
 use jetty_core::FocusDir;
 use jetty_protocol::{KeyEvent, KeyKind, MAX_KEY_TEXT, Modes, MouseMode, Pos};
 
-use crate::input::{key_event, may_type_text};
+use crate::input::{key_event, may_type_text, mouse_mods};
 
 /// What one input event turned into.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -268,7 +268,7 @@ pub enum WheelAction {
         count: u32,
     },
     /// Send wheel steps the engine turns into arrow keys (alternate screen
-    /// without mouse reporting, when the program allows alternate scroll).
+    /// with mouse reporting off, when the program allows alternate scroll).
     AlternateScroll {
         /// Toward older lines (wheel up).
         up: bool,
@@ -280,9 +280,12 @@ pub enum WheelAction {
 }
 
 /// The wheel rule: with mouse reporting on and Shift not held, report the
-/// wheel; else on the alternate screen send [`LINES_PER_NOTCH`] wheel steps
-/// per notch for the engine's alternate scroll; else scroll the scrollback. `notches` > 0 is wheel up. Zero
-/// notches do nothing.
+/// wheel. With reporting off on the alternate screen, send [`LINES_PER_NOTCH`]
+/// wheel steps per notch for the engine's alternate scroll. With reporting on,
+/// Shift held and the alternate screen, do nothing: the engine's alternate
+/// scroll only runs with reporting off, so steps would reach the program as
+/// shifted wheel reports. Otherwise scroll the scrollback. `notches` > 0 is
+/// wheel up; zero notches do nothing.
 #[must_use]
 pub fn wheel_action(modes: &Modes, shift: bool, notches: i32) -> Option<WheelAction> {
     if notches == 0 {
@@ -290,8 +293,11 @@ pub fn wheel_action(modes: &Modes, shift: bool, notches: i32) -> Option<WheelAct
     }
     let up = notches > 0;
     let count = notches.unsigned_abs();
-    Some(if modes.mouse != MouseMode::Off && !shift {
+    let reporting = modes.mouse != MouseMode::Off;
+    Some(if reporting && !shift {
         WheelAction::Report { up, count }
+    } else if modes.alt_screen && reporting {
+        return None;
     } else if modes.alt_screen {
         WheelAction::AlternateScroll {
             up,
@@ -371,12 +377,6 @@ pub fn cell_at(rel: (f32, f32), cell: (f32, f32), cols: u16, rows: u16) -> (u16,
 #[must_use]
 pub fn middle_paste_target(reporting: bool, shift: bool) -> bool {
     !reporting || shift
-}
-
-/// Mouse report modifier bits: 1 Shift, 2 Alt, 4 Ctrl.
-#[must_use]
-pub fn mouse_mods(m: Modifiers) -> u8 {
-    u8::from(m.shift) | (u8::from(m.alt) << 1) | (u8::from(m.ctrl) << 2)
 }
 
 #[cfg(test)]
@@ -711,14 +711,12 @@ mod tests {
             wheel_action(&m, false, 2),
             Some(WheelAction::Report { up: true, count: 2 })
         );
-        // Shift overrides reporting: alternate screen, so alternate scroll.
-        assert_eq!(
-            wheel_action(&m, true, -1),
-            Some(WheelAction::AlternateScroll {
-                up: false,
-                count: 3
-            })
-        );
+        // Shift on the alternate screen with reporting on: the engine's
+        // alternate scroll would not run, so nothing is sent.
+        assert_eq!(wheel_action(&m, true, -1), None);
+        // Shift on the main screen still scrolls the scrollback.
+        let main = modes(MouseMode::Click, false);
+        assert_eq!(wheel_action(&main, true, 1), Some(WheelAction::Scroll(3)));
     }
 
     #[test]
@@ -766,13 +764,6 @@ mod tests {
         assert_eq!(cell_at((25.0, 41.0), (10.0, 20.0), 80, 24), (2, 2));
         assert_eq!(cell_at((-5.0, -5.0), (10.0, 20.0), 80, 24), (0, 0));
         assert_eq!(cell_at((9999.0, 9999.0), (10.0, 20.0), 80, 24), (79, 23));
-    }
-
-    #[test]
-    fn mouse_mods_bits() {
-        assert_eq!(mouse_mods(Modifiers::NONE), 0);
-        assert_eq!(mouse_mods(Modifiers::SHIFT | Modifiers::CTRL), 5);
-        assert_eq!(mouse_mods(Modifiers::ALT), 2);
     }
 
     #[test]

@@ -3,7 +3,11 @@
 use egui::{Key, Modifiers};
 use jetty_protocol::{KeyCode, KeyEvent, KeyKind, KeyName, MAX_PASTE};
 
-use crate::input_router::mouse_mods;
+/// Mouse report modifier bits: 1 Shift, 2 Alt, 4 Ctrl.
+#[must_use]
+pub fn mouse_mods(m: Modifiers) -> u8 {
+    u8::from(m.shift) | (u8::from(m.alt) << 1) | (u8::from(m.ctrl) << 2)
+}
 
 /// Why a paste was refused.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]

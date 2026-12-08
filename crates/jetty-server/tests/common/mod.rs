@@ -253,6 +253,8 @@ pub struct TestClient {
     screens: HashMap<u64, Screen>,
     /// The row starts of the latest update for each terminal.
     pub row_starts: HashMap<u64, Vec<Pos>>,
+    /// The first position each terminal's screen still holds, as of its latest update.
+    pub oldest: HashMap<u64, Pos>,
     /// The server closed the connection.
     pub eof: bool,
     /// `WindowClosed` arrived (the window was closed on purpose).
@@ -328,6 +330,7 @@ impl TestClient {
             busy: HashMap::new(),
             screens: HashMap::new(),
             row_starts: HashMap::new(),
+            oldest: HashMap::new(),
             eof: false,
             window_closed: false,
             opened: Vec::new(),
@@ -442,6 +445,7 @@ impl TestClient {
             ServerMsg::TermUpdate(u) => {
                 *self.updates.entry(u.term.0).or_default() += 1;
                 self.row_starts.insert(u.term.0, u.row_starts.clone());
+                self.oldest.insert(u.term.0, u.oldest);
                 let s = self.screens.entry(u.term.0).or_default();
                 s.cols = u.cols;
                 if u.full || s.rows.len() != usize::from(u.rows) {

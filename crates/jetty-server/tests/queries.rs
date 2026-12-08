@@ -223,3 +223,28 @@ fn search_reports_a_bad_pattern() {
     assert_ne!(message, "");
     assert!(message.len() <= MAX_SEARCH_ERROR, "{}", message.len());
 }
+
+#[test]
+fn a_reversed_range_longer_than_one_chunk_reads_in_order() {
+    let server = TestServer::start();
+    let (mut c, t) = attach(&server);
+    run(
+        &mut c,
+        t,
+        "i=0; while [ $i -lt 700 ]; do echo N$i; i=$((i+1)); done",
+        "N699",
+    );
+    let r = wait_row(&mut c, t, "N699");
+    let oldest = c.oldest[&t];
+    let range = PosRange::new(pos(&c, t, r, 3), oldest);
+    let text = select_range(&mut c, t, range);
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(lines.len() > 512, "read {} lines", lines.len());
+    assert_eq!(lines.last(), Some(&"N699"));
+    let numbered: Vec<u32> = lines
+        .iter()
+        .filter_map(|l| l.strip_prefix('N')?.parse().ok())
+        .collect();
+    assert_eq!(numbered.len(), 700);
+    assert!(numbered.windows(2).all(|w| w[1] == w[0] + 1));
+}

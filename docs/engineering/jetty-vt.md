@@ -258,7 +258,7 @@ identity and reply kinds the engine answers with, which OSC payloads become even
 | `program_status` | OSC 7501 reports and the capability query |
 | `decode` | byte decoders shared by the policies |
 | `encode` | viewport rows copied under the lock, encoded outside it |
-| `modes` | modes, cursor shape and mouse events between engine and wire |
+| `modes` | modes and cursor shape between engine and wire |
 | `wire` | wire types to engine types and back: keys, positions, spans, search, mouse events |
 | `input` | the engine's key, text, paste, focus and mouse encoders behind `TermState` |
 | `query` | text, span and search in resumable chunks; each viewport row's position |
@@ -271,8 +271,7 @@ mark and URL bytes) apply after the engine's own, so a long title is truncated, 
 events have no consumer and are dropped.
 
 **Feed and locking.** One `feed` per PTY read, stamped with `Instant::now()`. Viewport rows are copied under the
-terminal lock into `RawRows` and encoded outside it, so encoding never blocks the read loop. Text is read in chunks
-of `TEXT_ROWS_PER_CALL` rows per engine call.
+terminal lock into `RawRows` and encoded outside it, so encoding never blocks the read loop.
 
 **Wide-character cursor.** The engine's cursor column is the raw column. On the second cell of a wide character
 `TermState` reports the first cell's column, so the cursor sits on the glyph.
@@ -302,13 +301,13 @@ in `jetty-vt` pins it. `TermUpdate::oldest` is the first position the screen sti
 Both cost about 7 bytes per viewport row per update. Selections are `PosRange`s, so they survive a resize, a reflow and
 scrolling, which absolute line numbers did not.
 
-**Queries.** `SelectRange` (text), `Span` (word, line or block around a position) and `Search` are requests answered
+**Queries.** `SelectRange` (text), `Span` (word or line around a position) and `Search` are requests answered
 by the server. Text and search run in chunks of `QUERY_BUDGET_ROWS` (512) rows, and the terminal's lock is taken
 again for every chunk (`query::run_chunked`), so the PTY reader waits for one chunk, never a whole scrollback. A
-`Chunk::More` resumes from the later of the range's endpoints. A span is one engine call. The router thread runs the
-query and waits for it, so a very large scrollback delays other requests to that router; a worker thread is the
+`Chunk::More` resumes from the returned position, toward the later endpoint. A span is one engine call. The router
+thread runs the query and waits for it, so a very large scrollback delays other requests to that router; a worker thread is the
 remedy if that ever matters. A position the engine does not know (forged, or evicted) answers empty, `None` or
-`Stale`; a panicking query still answers exactly once.
+`Gone`; a panicking query still answers exactly once.
 
 **Conversions live in `jetty-term`.** `wire.rs` is the only place that converts between `jetty-protocol` and
 `jetty-vt` types; `jetty-server` and `jetty-ui` never name an engine type, and `jetty-protocol` has no engine

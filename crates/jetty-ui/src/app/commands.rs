@@ -297,6 +297,7 @@ impl ClientApp {
         let Some(last) = v.row_starts.last() else {
             return;
         };
+        self.pending_span = None;
         self.selection = Some(Selection {
             term,
             anchor: v.oldest,

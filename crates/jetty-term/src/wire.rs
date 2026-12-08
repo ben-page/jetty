@@ -128,5 +128,33 @@ pub(crate) fn span_kind(kind: WireSpanKind) -> jetty_vt::SpanKind {
     }
 }
 
+/// The engine's pattern kind for the wire's.
+#[must_use]
+pub(crate) fn pattern_kind(kind: jetty_protocol::PatternKind) -> jetty_vt::PatternKind {
+    match kind {
+        jetty_protocol::PatternKind::Regex => jetty_vt::PatternKind::Regex,
+        _ => jetty_vt::PatternKind::Literal,
+    }
+}
+
+/// The engine's case mode for the wire's.
+#[must_use]
+pub(crate) fn case_mode(case: jetty_protocol::CaseMode) -> jetty_vt::CaseMode {
+    match case {
+        jetty_protocol::CaseMode::Sensitive => jetty_vt::CaseMode::Sensitive,
+        jetty_protocol::CaseMode::Insensitive => jetty_vt::CaseMode::Insensitive,
+        _ => jetty_vt::CaseMode::Smart,
+    }
+}
+
+/// The engine's search direction for the wire's.
+#[must_use]
+pub(crate) fn direction(direction: jetty_protocol::Direction) -> jetty_vt::Direction {
+    match direction {
+        jetty_protocol::Direction::Forward => jetty_vt::Direction::Forward,
+        _ => jetty_vt::Direction::Backward,
+    }
+}
+
 #[cfg(test)]
 mod tests;

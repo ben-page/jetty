@@ -11,7 +11,7 @@ pub const WORD_CHARS: &str = "_-./~:@";
 pub enum SelKind {
     /// Cell by cell.
     Cell,
-    /// Word by word.
+    /// Whole words under the pointer.
     Word,
     /// Whole lines.
     Line,

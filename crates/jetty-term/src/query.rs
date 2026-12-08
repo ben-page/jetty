@@ -7,7 +7,7 @@ use jetty_protocol::{Pos, PosRange, SearchQuery, SpanKind};
 use jetty_vt::{Point, SearchStep, TextProgress, TextShape};
 
 use crate::term::TermState;
-use crate::wire::{from_wire, span_kind, to_wire};
+use crate::wire::{self, from_wire, span_kind, to_wire};
 
 /// How far a chunked query got.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,24 +66,19 @@ impl Search {
     ///
     /// [`SearchError::Pattern`] when a regular expression does not compile.
     pub fn new(query: &SearchQuery) -> Result<Self, SearchError> {
-        let kind = match query.kind {
-            jetty_protocol::PatternKind::Regex => jetty_vt::PatternKind::Regex,
-            _ => jetty_vt::PatternKind::Literal,
-        };
-        let case = match query.case {
-            jetty_protocol::CaseMode::Sensitive => jetty_vt::CaseMode::Sensitive,
-            jetty_protocol::CaseMode::Insensitive => jetty_vt::CaseMode::Insensitive,
-            _ => jetty_vt::CaseMode::Smart,
-        };
-        let direction = match query.direction {
-            jetty_protocol::Direction::Forward => jetty_vt::Direction::Forward,
-            _ => jetty_vt::Direction::Backward,
-        };
-        let inner = jetty_vt::Search::new(&query.pattern, kind, case).map_err(|err| match err {
+        let inner = jetty_vt::Search::new(
+            &query.pattern,
+            wire::pattern_kind(query.kind),
+            wire::case_mode(query.case),
+        )
+        .map_err(|err| match err {
             jetty_vt::SearchError::Pattern(why) => SearchError::Pattern(why),
             other => SearchError::Pattern(other.to_string()),
         })?;
-        Ok(Self { inner, direction })
+        Ok(Self {
+            inner,
+            direction: wire::direction(query.direction),
+        })
     }
 }
 
