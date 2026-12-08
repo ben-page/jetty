@@ -1,4 +1,5 @@
-//! Requests for text the terminal holds: a selection, the word or line around a position, a search.
+//! Requests for text the terminal holds: a selection, the word or line around a position, a search, the matches in
+//! a range.
 //!
 //! Every request is answered exactly once, empty when the terminal is not the client's, its call panicked, or the
 //! position names nothing. A range is read in chunks of at most [`QUERY_BUDGET_ROWS`] rows, the terminal's lock
@@ -6,10 +7,11 @@
 
 use jetty_core::WindowId;
 use jetty_protocol::{
-    MAX_SEARCH_ERROR, Pos, PosRange, SearchOutcome, SearchQuery, ServerMsg, SpanKind, TerminalId,
+    MAX_SEARCH_ERROR, MAX_VISIBLE_MATCHES, Pos, PosRange, SearchOutcome, SearchQuery, ServerMsg,
+    SpanKind, TerminalId,
 };
 use jetty_pty::TerminalIo;
-use jetty_term::{Chunk, QueryError, Search, SearchError};
+use jetty_term::{Chunk, QueryError, Search, SearchError, VisibleSearch};
 
 use super::Router;
 use crate::query::{QUERY_BUDGET_ROWS, run_chunked};
@@ -101,6 +103,30 @@ impl Router {
             },
         );
     }
+
+    /// Answers with the matches that start in `within`, empty for a terminal that is not the client's.
+    pub(super) fn search_visible(
+        &mut self,
+        w: WindowId,
+        term: TerminalId,
+        request: u32,
+        query: &SearchQuery,
+        within: PosRange,
+    ) {
+        let matches = self
+            .guarded(w, term.into(), "search visible", |h| {
+                visible_matches(h, query, within)
+            })
+            .unwrap_or_default();
+        self.send(
+            w,
+            ServerMsg::SearchMatches {
+                term,
+                request,
+                matches,
+            },
+        );
+    }
 }
 
 /// The text of `range`, or empty when a position is gone. Reading stops once the text is past `limit` bytes; the
@@ -148,6 +174,39 @@ fn search_outcome(h: &dyn TerminalIo, query: &SearchQuery) -> SearchOutcome {
         Ok(None) => SearchOutcome::NotFound,
         Err(_) => SearchOutcome::Gone,
     }
+}
+
+/// The matches of `query` that start in `within`, in text order and at most `MAX_VISIBLE_MATCHES`; empty for a bad
+/// pattern or a position that is gone. Scans forward from `within.start` and stops past `within.end`.
+fn visible_matches(h: &dyn TerminalIo, query: &SearchQuery, within: PosRange) -> Vec<PosRange> {
+    if query.pattern.is_empty() {
+        return Vec::new();
+    }
+    let Ok(search) = VisibleSearch::new(query) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    // The scan finds matches that start after its `from`, so the one at `within.start` is looked for apart.
+    if let Ok(Some(first)) = h.state().lock().match_at(&search, within.start)
+        && first.start <= within.end
+    {
+        out.push(first);
+    }
+    let scanned = run_chunked(
+        || h.state().lock(),
+        within.start,
+        |state, from| {
+            state.matches_chunk(
+                &search,
+                from,
+                within.end,
+                MAX_VISIBLE_MATCHES,
+                QUERY_BUDGET_ROWS,
+                &mut out,
+            )
+        },
+    );
+    if scanned.is_ok() { out } else { Vec::new() }
 }
 
 /// `message` cut to the wire's limit on a character boundary.

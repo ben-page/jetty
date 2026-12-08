@@ -248,6 +248,8 @@ pub struct TestClient {
     pub spans: Vec<(u32, Option<PosRange>)>,
     /// `SearchResult` answers as `(request, outcome)`, in order.
     pub searches: Vec<(u32, SearchOutcome)>,
+    /// `SearchMatches` answers as `(request, matches)`, in order.
+    pub visible_matches: Vec<(u32, Vec<PosRange>)>,
     /// The latest `ForegroundBusy` per terminal.
     pub busy: HashMap<u64, bool>,
     screens: HashMap<u64, Screen>,
@@ -329,6 +331,7 @@ impl TestClient {
             selected: None,
             spans: Vec::new(),
             searches: Vec::new(),
+            visible_matches: Vec::new(),
             busy: HashMap::new(),
             screens: HashMap::new(),
             row_starts: HashMap::new(),
@@ -409,6 +412,9 @@ impl TestClient {
             ServerMsg::SearchResult {
                 request, outcome, ..
             } => self.searches.push((*request, outcome.clone())),
+            ServerMsg::SearchMatches {
+                request, matches, ..
+            } => self.visible_matches.push((*request, matches.clone())),
             ServerMsg::WindowClosed => self.window_closed = true,
             ServerMsg::OpenWindow { workspace } => self.opened.push(workspace.0),
             ServerMsg::TabDropOffered { tab } => self.offers.push(tab.0),

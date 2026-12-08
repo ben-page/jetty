@@ -37,8 +37,8 @@ fn assert_bytes<T: serde::Serialize>(msg: &T, want: &str) {
 }
 
 #[test]
-fn proto_version_is_11() {
-    assert_eq!(PROTO_VERSION, 11);
+fn proto_version_is_12() {
+    assert_eq!(PROTO_VERSION, 12);
 }
 
 #[test]
@@ -48,7 +48,7 @@ fn client_messages_are_pinned() {
             proto: PROTO_VERSION,
             client_version: "jetty".into(),
         },
-        "08 00 00 00 00 0b 05 6a 65 74 74 79",
+        "08 00 00 00 00 0c 05 6a 65 74 74 79",
     );
     assert_bytes(
         &ClientMsg::Input {
@@ -568,5 +568,39 @@ fn query_messages_are_pinned() {
     assert_bytes(
         &result(SearchOutcome::BadPattern("x".into())),
         "06 00 00 00 16 07 04 03 01 78",
+    );
+    // Appended in PROTO_VERSION 12: SearchVisible is ClientMsg variant 51 (0x33) and ScrollTo 52 (0x34);
+    // SearchMatches is ServerMsg variant 24 (0x18).
+    assert_bytes(
+        &ClientMsg::SearchVisible {
+            term,
+            request: 5,
+            query: SearchQuery::new("ab".into(), at(300, 5)),
+            within: range,
+        },
+        "15 00 00 00 33 07 05 02 61 62 00 02 00 ac 02 05 01 00 ac 02 05 00 ac 02 09",
+    );
+    assert_bytes(
+        &ClientMsg::ScrollTo {
+            term,
+            at: at(300, 5),
+        },
+        "06 00 00 00 34 07 00 ac 02 05",
+    );
+    assert_bytes(
+        &ServerMsg::SearchMatches {
+            term,
+            request: 5,
+            matches: vec![range],
+        },
+        "0c 00 00 00 18 07 05 01 00 ac 02 05 00 ac 02 09",
+    );
+    assert_bytes(
+        &ServerMsg::SearchMatches {
+            term,
+            request: 5,
+            matches: vec![],
+        },
+        "04 00 00 00 18 07 05 00",
     );
 }

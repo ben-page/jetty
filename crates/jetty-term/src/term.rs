@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use jetty_core::{ShellMark, StatusReport, TerminalNotification};
-use jetty_protocol::{CursorView, Modes};
+use jetty_protocol::{CursorView, Modes, Pos};
 use jetty_vt::{CellKind, Size};
 
 use crate::encode::RawRows;
@@ -11,6 +11,7 @@ use crate::events::Events;
 use crate::modes::{modes_of, shape_of};
 use crate::notify::Osc99;
 use crate::policy::engine_config;
+use crate::wire::from_wire;
 
 /// Whether the kitty keyboard protocol is on for a new terminal. It stays off, so programs keep
 /// seeing a terminal without it, until the host setting that turns it on exists (design §5.1).
@@ -113,6 +114,22 @@ impl TermState {
     /// history held.
     pub fn scroll(&mut self, delta: i32) {
         self.term.scroll_viewport(i64::from(delta));
+    }
+
+    /// Scrolls the viewport so `at`'s row is visible: unchanged if it already is; otherwise `at`'s row goes to
+    /// the viewport's middle row, clamped to the scrollback. `false` when `at` is gone or on the other screen.
+    pub fn scroll_to(&mut self, at: Pos) -> bool {
+        let Some(point) = self.term.locate(from_wire(at)) else {
+            return false;
+        };
+        let offset = i64::try_from(self.term.viewport_offset()).unwrap_or(i64::MAX);
+        let rows = i64::from(self.term.size().rows());
+        let shown = point.row.saturating_add(offset);
+        if !(0..rows).contains(&shown) {
+            let want = (rows / 2).saturating_sub(point.row).max(0);
+            self.term.scroll_viewport(want.saturating_sub(offset));
+        }
+        true
     }
 
     /// Returns the viewport to the live screen.

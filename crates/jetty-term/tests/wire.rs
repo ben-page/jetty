@@ -8,7 +8,7 @@ use jetty_protocol::{
     CaseMode, Direction, KeyCode, KeyEvent, KeyKind, KeyName, MouseEvent, MouseKind, PatternKind,
     Pos, PosRange, ScreenView, SearchQuery, SpanKind,
 };
-use jetty_term::{Chunk, QueryError, Search, SearchError, TermState};
+use jetty_term::{Chunk, QueryError, Search, SearchError, TermState, VisibleSearch};
 
 fn term(cols: u16, rows: u16, scrollback: usize, input: &str) -> TermState {
     let mut t = TermState::new(cols, rows, scrollback);
@@ -356,4 +356,99 @@ fn a_key_the_engine_does_not_report_sends_nothing() {
     t.encode_focus(true, &mut out);
     t.encode_mouse(&MouseEvent::default(), &mut out);
     assert_eq!(out, Vec::<u8>::new());
+}
+
+/// Every match that starts in `within`, read the way the server reads it: the match at its start, then chunks.
+fn visible(
+    t: &TermState,
+    q: &SearchQuery,
+    within: PosRange,
+    cap: usize,
+    budget: usize,
+) -> Vec<PosRange> {
+    let search = VisibleSearch::new(q).expect("a valid pattern");
+    let mut out = Vec::new();
+    if let Some(m) = t.match_at(&search, within.start).expect("held") {
+        out.push(m);
+    }
+    let mut from = within.start;
+    loop {
+        match t
+            .matches_chunk(&search, from, within.end, cap, budget, &mut out)
+            .expect("held")
+        {
+            Chunk::Done(()) => return out,
+            Chunk::More(p) => from = p,
+        }
+    }
+}
+
+#[test]
+fn visible_matches_are_bounded_to_within() {
+    let t = term(20, 6, 0, "ab\r\nab\r\nab\r\nab\r\nab\r\nab");
+    let s = row_starts(&t);
+    let q = SearchQuery::new("ab".to_owned(), s[0]);
+    // The first row starts exactly at `within.start`; rows 0 and 4 and 5 lie outside.
+    let within = PosRange::new(s[1], at(s[3], 1));
+    let found = visible(&t, &q, within, 100, 512);
+    let want: Vec<_> = (1..=3).map(|i| PosRange::new(s[i], at(s[i], 1))).collect();
+    assert_eq!(found, want);
+}
+
+#[test]
+fn visible_matches_cap() {
+    let t = term(20, 6, 0, "ab\r\nab\r\nab\r\nab\r\nab\r\nab");
+    let s = row_starts(&t);
+    let q = SearchQuery::new("ab".to_owned(), s[0]);
+    let found = visible(&t, &q, PosRange::new(s[0], s[5]), 2, 512);
+    assert_eq!(found.len(), 2);
+    assert_eq!(found[0].start, s[0]);
+}
+
+#[test]
+fn visible_matches_stop_at_the_end_of_within_with_a_small_budget() {
+    let t = term(5, 3, 200, &fifty_lines("\r\n"));
+    let s = row_starts(&t);
+    let q = SearchQuery::new("L".to_owned(), s[0]);
+    let found = visible(&t, &q, PosRange::new(s[0], s[2]), 1024, 1);
+    // The last row is empty: "L48" and "L49" are the matches, and nothing past `within` is looked for.
+    assert_eq!(
+        found,
+        [PosRange::new(s[0], s[0]), PosRange::new(s[1], s[1])]
+    );
+}
+
+#[test]
+fn visible_matches_cross_a_soft_wrap() {
+    let t = term(5, 3, 0, "abcdefgh\r\nxy");
+    let s = row_starts(&t);
+    let q = SearchQuery::new("defg".to_owned(), s[0]);
+    let found = visible(&t, &q, PosRange::new(s[0], s[2]), 1024, 512);
+    assert_eq!(found, [PosRange::new(at(s[0], 3), at(s[0], 6))]);
+}
+
+#[test]
+fn scroll_to_reveals_a_history_position() {
+    let mut t = term(5, 3, 200, &fifty_lines("\r\n"));
+    let old = t.position_at_line(-30, 0).expect("held");
+    assert_eq!(t.display_offset(), 0);
+    assert!(t.scroll_to(old));
+    assert_eq!(row_starts(&t)[1], old, "the middle row");
+    // Already visible: unchanged.
+    let offset = t.display_offset();
+    let shown = row_starts(&t)[2];
+    assert!(t.scroll_to(shown));
+    assert_eq!(t.display_offset(), offset);
+    // The oldest row clamps to the scrollback.
+    assert!(t.scroll_to(t.oldest()));
+    assert_eq!(t.display_offset(), t.history());
+    // The newest row cannot go to the middle: the viewport stops at the live screen.
+    let last = t.position_at_line(2, 0).expect("held");
+    assert!(t.scroll_to(last));
+    assert_eq!(t.display_offset(), 0);
+    // Gone, and on the other screen.
+    let before = t.display_offset();
+    assert!(!t.scroll_to(Pos::new(ScreenView::Primary, u64::MAX / 2, 0)));
+    assert!(!t.scroll_to(Pos::new(ScreenView::Alternate, 0, 0)));
+    assert_eq!(t.display_offset(), before);
 }

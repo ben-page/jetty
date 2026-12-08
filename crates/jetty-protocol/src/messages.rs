@@ -1215,6 +1215,30 @@ pub enum ClientMsg {
         /// What to search for, and from where.
         query: SearchQuery,
     },
+    /// Every match of a pattern whose first cell lies in a range. Answered with
+    /// exactly one [`ServerMsg::SearchMatches`] carrying the same `request`.
+    /// `query.from` and `query.direction` are ignored. Appended in
+    /// `PROTO_VERSION` 12.
+    SearchVisible {
+        /// Target terminal.
+        term: TerminalId,
+        /// The client's id for this request, echoed in the answer.
+        request: u32,
+        /// What to search for.
+        query: SearchQuery,
+        /// Where matches may start, both ends included.
+        within: PosRange,
+    },
+    /// Scroll the viewport so the row of `at` shows: unchanged when it already
+    /// does, otherwise that row goes to the viewport's middle. No answer; a
+    /// position the terminal no longer holds does nothing. Appended in
+    /// `PROTO_VERSION` 12.
+    ScrollTo {
+        /// Target terminal.
+        term: TerminalId,
+        /// The position to reveal.
+        at: Pos,
+    },
 }
 
 /// Messages from server to client.
@@ -1351,6 +1375,18 @@ pub enum ServerMsg {
         /// The count.
         count: u32,
     },
+    /// The answer to [`ClientMsg::SearchVisible`]: the matches that start in
+    /// its range, in text order, at most `MAX_VISIBLE_MATCHES`; empty when
+    /// the pattern is bad or the position is gone. Appended in
+    /// `PROTO_VERSION` 12.
+    SearchMatches {
+        /// The terminal.
+        term: TerminalId,
+        /// The request's id.
+        request: u32,
+        /// The matches, both ends included.
+        matches: Vec<PosRange>,
+    },
 }
 
 #[cfg(test)]
@@ -1470,7 +1506,27 @@ mod tests {
         ];
         msgs.extend(client_msgs_since_3());
         msgs.extend(client_msgs_since_10());
+        msgs.extend(client_msgs_since_12());
         msgs
+    }
+
+    /// Client messages appended in `PROTO_VERSION` 12.
+    fn client_msgs_since_12() -> Vec<ClientMsg> {
+        vec![
+            ClientMsg::SearchVisible {
+                term: t(1),
+                request: 4,
+                query: SearchQuery::new("a.c".into(), Pos::default()),
+                within: PosRange::new(
+                    Pos::new(ScreenView::Primary, 4, 0),
+                    Pos::new(ScreenView::Primary, 9, 0),
+                ),
+            },
+            ClientMsg::ScrollTo {
+                term: t(1),
+                at: Pos::new(ScreenView::Primary, 4, 3),
+            },
+        ]
     }
 
     /// Client messages appended in `PROTO_VERSION` 10.
@@ -1915,6 +1971,14 @@ mod tests {
                 term: t(1),
                 request: 3,
                 outcome: SearchOutcome::BadPattern("unclosed group".into()),
+            },
+            ServerMsg::SearchMatches {
+                term: t(1),
+                request: 4,
+                matches: vec![PosRange::new(
+                    Pos::new(ScreenView::Primary, 4, 3),
+                    Pos::new(ScreenView::Primary, 4, 5),
+                )],
             },
         ]
     }

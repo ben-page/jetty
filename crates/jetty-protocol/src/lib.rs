@@ -18,8 +18,8 @@ pub use caps::{
     MAX_ARG, MAX_ARGS, MAX_COMMAND, MAX_CONSENT_TEXT, MAX_DESKTOP_HINT, MAX_DIM, MAX_ENV,
     MAX_FRAME, MAX_INPUT, MAX_KEY_TEXT, MAX_LAYOUT_NODES, MAX_NOTIFY_BODY, MAX_NOTIFY_TITLE,
     MAX_OVERVIEW_TERMINALS, MAX_PASTE, MAX_SEARCH_ERROR, MAX_SEARCH_PATTERN, MAX_STATUS_MSG,
-    MAX_TITLE, MAX_WORD_CHARS, MAX_WORKSPACES, MAX_ZEROWIDTH_PER_CELL, valid_activation_token,
-    validate_client_msg, validate_server_msg,
+    MAX_TITLE, MAX_VISIBLE_MATCHES, MAX_WORD_CHARS, MAX_WORKSPACES, MAX_ZEROWIDTH_PER_CELL,
+    valid_activation_token, validate_client_msg, validate_server_msg,
 };
 pub use framing::{FrameReader, write_msg};
 pub use keys::{KeyCode, KeyEvent, KeyKind, KeyName};
@@ -61,4 +61,5 @@ pub use search::{CaseMode, Direction, PatternKind, SearchOutcome, SearchQuery};
 ///   `TermUpdate::row_starts` and `oldest`. `Paste` is now raw text. `SelectTextAbs`, `epoch` and
 ///   `scrolled` are retired.
 /// - 11: `ServerMsg::NeedsYou`, the count of terminals that need the user.
-pub const PROTO_VERSION: u32 = 11;
+/// - 12: `SearchVisible` with `ServerMsg::SearchMatches`, and `ScrollTo`.
+pub const PROTO_VERSION: u32 = 12;

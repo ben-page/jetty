@@ -62,6 +62,8 @@ pub const MAX_WORD_CHARS: usize = 256;
 pub const MAX_SEARCH_PATTERN: usize = 4096;
 /// Longest `SearchOutcome::BadPattern` message, in bytes.
 pub const MAX_SEARCH_ERROR: usize = 1024;
+/// Most matches in one `ServerMsg::SearchMatches`.
+pub const MAX_VISIBLE_MATCHES: usize = 1024;
 /// Function keys the engine names, `F1` to `F35`.
 const FUNCTION_KEYS: std::ops::RangeInclusive<u8> = 1..=35;
 /// Longest `client_version` string, in bytes.
@@ -313,7 +315,7 @@ pub fn validate_client_msg(msg: &ClientMsg) -> Result<(), CapError> {
         ClientMsg::Span { word_chars, .. } => {
             check_len("word chars", word_chars.len(), MAX_WORD_CHARS)
         }
-        ClientMsg::Search { query, .. } => {
+        ClientMsg::Search { query, .. } | ClientMsg::SearchVisible { query, .. } => {
             check_len("search pattern", query.pattern.len(), MAX_SEARCH_PATTERN)
         }
         ClientMsg::Resize { cols, rows, .. } => {
@@ -390,6 +392,9 @@ pub fn validate_server_msg(msg: &ServerMsg) -> Result<(), CapError> {
             outcome: SearchOutcome::BadPattern(message),
             ..
         } => check_len("search error", message.len(), MAX_SEARCH_ERROR),
+        ServerMsg::SearchMatches { matches, .. } => {
+            check_len("search matches", matches.len(), MAX_VISIBLE_MATCHES)
+        }
         ServerMsg::Workspace(w) => {
             for tab in &w.tabs {
                 check_len("layout nodes", tab.layout.nodes.len(), MAX_LAYOUT_NODES)?;
@@ -730,6 +735,29 @@ mod tests {
         };
         assert!(validate_client_msg(&search(MAX_SEARCH_PATTERN)).is_ok());
         assert!(validate_client_msg(&search(MAX_SEARCH_PATTERN + 1)).is_err());
+    }
+
+    #[test]
+    fn validate_rejects_long_visible_search_pattern() {
+        let search = |len| ClientMsg::SearchVisible {
+            term: term(),
+            request: 1,
+            query: crate::SearchQuery::new("x".repeat(len), crate::Pos::default()),
+            within: crate::PosRange::default(),
+        };
+        assert!(validate_client_msg(&search(MAX_SEARCH_PATTERN)).is_ok());
+        assert!(validate_client_msg(&search(MAX_SEARCH_PATTERN + 1)).is_err());
+    }
+
+    #[test]
+    fn visible_matches_over_the_cap_are_refused() {
+        let matches = |n| ServerMsg::SearchMatches {
+            term: term(),
+            request: 1,
+            matches: vec![crate::PosRange::default(); n],
+        };
+        assert!(validate_server_msg(&matches(MAX_VISIBLE_MATCHES)).is_ok());
+        assert!(validate_server_msg(&matches(MAX_VISIBLE_MATCHES + 1)).is_err());
     }
 
     #[test]

@@ -24,5 +24,5 @@ mod tests;
 
 pub use encode::{RawRows, encode_rows};
 pub use events::sanitize_title;
-pub use query::{Chunk, QueryError, Search, SearchError};
+pub use query::{Chunk, QueryError, Search, SearchError, VisibleSearch};
 pub use term::{DamageKind, TermEvent, TermState};

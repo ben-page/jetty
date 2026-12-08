@@ -248,3 +248,99 @@ fn a_reversed_range_longer_than_one_chunk_reads_in_order() {
     assert_eq!(numbered.len(), 700);
     assert!(numbered.windows(2).all(|w| w[1] == w[0] + 1));
 }
+
+/// The matches `SearchVisible` answered for `request`, after waiting (bounded) for the one answer.
+fn search_visible(
+    c: &mut TestClient,
+    t: u64,
+    request: u32,
+    pattern: &str,
+    within: PosRange,
+) -> Vec<PosRange> {
+    c.send(&ClientMsg::SearchVisible {
+        term: TerminalId::from(t),
+        request,
+        query: SearchQuery::new(pattern.to_owned(), within.end),
+        within,
+    });
+    c.wait_until("visible matches", |c| {
+        c.visible_matches.iter().any(|(r, _)| *r == request)
+    });
+    let answers: Vec<_> = c
+        .visible_matches
+        .iter()
+        .filter(|(r, _)| *r == request)
+        .collect();
+    assert_eq!(answers.len(), 1, "exactly one answer");
+    answers[0].1.clone()
+}
+
+#[test]
+fn search_visible_answers_once() {
+    let server = TestServer::start();
+    let (mut c, t) = attach(&server);
+    run(&mut c, t, "seq 1 300", "300");
+    let rows = c.screen_rows(t);
+    let last = rows.len() - 1;
+    let within = PosRange::new(pos(&c, t, 0, 0), pos(&c, t, last, 0));
+    let mut expected = Vec::new();
+    for (r, text) in rows.iter().enumerate() {
+        for (col, ch) in text.char_indices() {
+            let start = pos(&c, t, r, u32::try_from(col).expect("a column"));
+            if ch == '1' && start <= within.end {
+                let end = Pos::new(start.screen, start.line, start.offset);
+                expected.push(PosRange::new(start, end));
+            }
+        }
+    }
+    assert!(
+        expected.len() >= 2,
+        "the screen holds some matches: {}",
+        expected.len()
+    );
+    assert_eq!(search_visible(&mut c, t, 6, "1", within), expected);
+    // A second request is answered separately.
+    assert_eq!(search_visible(&mut c, t, 7, "1", within), expected);
+    assert_eq!(c.visible_matches.len(), 2);
+}
+
+#[test]
+fn search_visible_in_a_terminal_not_the_clients_answers_empty() {
+    let server = TestServer::start();
+    let (mut c, t) = attach(&server);
+    c.type_str(t, "echo ready\n");
+    wait_row(&mut c, t, "ready");
+    let within = PosRange::new(pos(&c, t, 0, 0), pos(&c, t, 1, 0));
+    let stranger = t + 1000;
+    assert_eq!(search_visible(&mut c, stranger, 8, "ready", within), []);
+    // An empty pattern is a bad pattern and answers empty.
+    assert_eq!(search_visible(&mut c, t, 9, "", within), []);
+}
+
+#[test]
+fn scroll_to_pushes_a_revealed_viewport() {
+    let server = TestServer::start();
+    let (mut c, t) = attach(&server);
+    c.type_str(t, "printf 'needle\\n'\n");
+    let r = wait_row(&mut c, t, "needle");
+    let expected = PosRange::new(pos(&c, t, r, 0), pos(&c, t, r, 5));
+    run(
+        &mut c,
+        t,
+        "i=0; while [ $i -lt 300 ]; do echo y$i; i=$((i+1)); done",
+        "y299",
+    );
+    let SearchOutcome::Found(found) = search(&mut c, t, 11, "needle", false) else {
+        panic!("the old line is found");
+    };
+    assert_eq!(found, expected);
+    assert!(!c.row_starts[&t].contains(&found.start), "off screen first");
+    c.send(&ClientMsg::ScrollTo {
+        term: TerminalId::from(t),
+        at: found.start,
+    });
+    c.wait_until("the revealed viewport", |c| {
+        c.row_starts[&t].contains(&found.start)
+    });
+    c.wait_screen(t, "needle");
+}

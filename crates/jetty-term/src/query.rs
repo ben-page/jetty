@@ -3,7 +3,7 @@
 //! A query visits a bounded number of rows per call and returns [`Chunk::More`] when the budget ran out, so the
 //! caller can drop the terminal's lock between chunks.
 
-use jetty_protocol::{Pos, PosRange, SearchQuery, SpanKind};
+use jetty_protocol::{Direction, Pos, PosRange, SearchQuery, SpanKind};
 use jetty_vt::{Point, SearchStep, TextProgress, TextShape};
 
 use crate::term::TermState;
@@ -78,6 +78,34 @@ impl Search {
         Ok(Self {
             inner,
             direction: wire::direction(query.direction),
+        })
+    }
+}
+
+/// A compiled search read forward from a range's start, as [`TermState::matches_chunk`] needs it, with the
+/// backward twin that finds a match starting exactly at the range's start.
+///
+/// The query's `from` and `direction` are ignored.
+#[derive(Debug)]
+pub struct VisibleSearch {
+    forward: Search,
+    backward: Search,
+}
+
+impl VisibleSearch {
+    /// Compiles the pattern of `query` for both directions.
+    ///
+    /// # Errors
+    ///
+    /// [`SearchError::Pattern`] when a regular expression does not compile.
+    pub fn new(query: &SearchQuery) -> Result<Self, SearchError> {
+        let mut query = query.clone();
+        query.direction = Direction::Forward;
+        let forward = Search::new(&query)?;
+        query.direction = Direction::Backward;
+        Ok(Self {
+            forward,
+            backward: Search::new(&query)?,
         })
     }
 }
@@ -179,6 +207,59 @@ impl TermState {
             SearchStep::Found(range) => Chunk::Done(Some(range_of(range))),
             SearchStep::More(at) => Chunk::More(to_wire(at)),
             SearchStep::NotFound => Chunk::Done(None),
+        })
+    }
+
+    /// The match that starts exactly at `at`, if any. Looks at the logical line holding `at` and at most one
+    /// neighbour, so it costs a line, never the scrollback.
+    ///
+    /// # Errors
+    ///
+    /// None today: a position that is gone has no match. The `Result` leaves room for the engine to say more.
+    pub fn match_at(
+        &self,
+        search: &VisibleSearch,
+        at: Pos,
+    ) -> Result<Option<PosRange>, QueryError> {
+        // A backward search finds the last match that starts before its `from`: one cell on is the first
+        // that can start at `at`. That cell may not exist (the line's last cell), which means no match there.
+        let past = Pos::new(at.screen, at.line, at.offset.saturating_add(1));
+        Ok(match self.search_chunk(&search.backward, past, 1) {
+            Ok(Chunk::Done(Some(found))) if found.start == at => Some(found),
+            _ => None,
+        })
+    }
+
+    /// Appends to `out` the matches of `search` that start after `from` and no later than `end`, visiting at
+    /// most `budget` rows, and stops once `out` holds `cap` matches. Matches may overlap. Done when the matches
+    /// are past `end`; otherwise call again from the position in [`Chunk::More`].
+    ///
+    /// # Errors
+    ///
+    /// [`QueryError`] when `from` is gone or on the other screen.
+    pub fn matches_chunk(
+        &self,
+        search: &VisibleSearch,
+        from: Pos,
+        end: Pos,
+        cap: usize,
+        budget: usize,
+        out: &mut Vec<PosRange>,
+    ) -> Result<Chunk<()>, QueryError> {
+        if out.len() >= cap {
+            return Ok(Chunk::Done(()));
+        }
+        Ok(match self.search_chunk(&search.forward, from, budget)? {
+            Chunk::Done(Some(found)) if found.start <= end => {
+                out.push(found);
+                if out.len() >= cap {
+                    Chunk::Done(())
+                } else {
+                    Chunk::More(found.start)
+                }
+            }
+            Chunk::More(next) if next <= end => Chunk::More(next),
+            _ => Chunk::Done(()),
         })
     }
 

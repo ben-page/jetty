@@ -310,6 +310,23 @@ impl Router {
                 request,
                 query,
             } => self.search(w, term, request, &query),
+            ClientMsg::SearchVisible {
+                term,
+                request,
+                query,
+                within,
+            } => self.search_visible(w, term, request, &query, within),
+            ClientMsg::ScrollTo { term, at } => {
+                let t = term.into();
+                let moved = self.guarded(w, t, "scroll to", |h| {
+                    let mut state = h.state().lock();
+                    let before = state.display_offset();
+                    state.scroll_to(at) && state.display_offset() != before
+                });
+                if moved == Some(true) {
+                    self.damage.mark(t);
+                }
+            }
             // Hello, Pace and FrameDone are handled by the client's threads;
             // variants from a newer protocol are ignored.
             _ => {}
