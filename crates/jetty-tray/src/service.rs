@@ -480,7 +480,8 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
     }
 
     /// Reports the services to the server with a hint for what is missing, once ever per service. A service the
-    /// helper does not use (disabled, or failed to start) gets no hint.
+    /// helper does not use (disabled, or failed to start) gets no hint and is reported as present: nothing is
+    /// missing for what the user turned off, so the Overview shows no standing line for it.
     fn desktop_services(&mut self, c: ServiceCheck) {
         let wanted = ServiceCheck {
             tray_host: c.tray_host || self.icon.is_none(),
@@ -496,8 +497,8 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
             }
         }
         let _ = self.out.send(ClientMsg::DesktopServices {
-            tray_host: c.tray_host,
-            notification_service: c.notification_service,
+            tray_host: wanted.tray_host,
+            notification_service: wanted.notification_service,
             hint,
         });
     }

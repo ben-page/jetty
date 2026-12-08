@@ -733,10 +733,12 @@ fn no_hint_for_a_service_the_helper_does_not_use() {
             notification_service: true,
         })
         .unwrap();
+    // Reported as not missing: no standing "install a tray host" line for
+    // an icon the user turned off.
     assert_eq!(
         h.next_out(),
         ClientMsg::DesktopServices {
-            tray_host: false,
+            tray_host: true,
             notification_service: true,
             hint: None,
         }
@@ -759,7 +761,7 @@ fn no_hint_for_notifications_when_they_are_off() {
         h.next_out(),
         ClientMsg::DesktopServices {
             tray_host: true,
-            notification_service: false,
+            notification_service: true,
             hint: None,
         }
     );
