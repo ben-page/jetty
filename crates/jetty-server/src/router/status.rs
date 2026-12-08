@@ -284,6 +284,8 @@ impl Router {
         for (t, h) in &self.terms {
             let pid = h.foreground_pid();
             let shell = self.status.shell_owns(*t, pid, h.shell_pid());
+            // The Overview shows each terminal's busy flag.
+            self.overview_dirty |= self.status.foreground_is_shell(*t) != Some(shell);
             if self.status.sample(*t, &self.activity, shell, now) {
                 changed.push(*t);
             }
@@ -334,13 +336,17 @@ impl Router {
         changed
     }
 
-    /// Refreshes each workspace holding one of `ts` whose shown statuses
-    /// (tab statuses or terminal views) or tab titles (a status record's
-    /// title names its tab) differ from the last view sent.
+    /// Marks the Overview stale, and refreshes each workspace holding one of
+    /// `ts` whose shown statuses (tab statuses or terminal views) or tab
+    /// titles (a status record's title names its tab) differ from the last
+    /// view sent.
     pub(super) fn status_changed(&mut self, ts: &[TerminalId]) {
         if ts.is_empty() {
             return;
         }
+        // The Overview shows every terminal, so it is stale even when no
+        // window holds one of `ts`.
+        self.overview_dirty = true;
         let stale: Vec<WorkspaceId> =
             self.clients
                 .iter()

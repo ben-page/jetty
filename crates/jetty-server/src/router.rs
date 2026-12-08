@@ -1,7 +1,7 @@
 //! The router thread: sole owner of the domain [`Model`] and the terminal
 //! handles. It applies client commands, executes the model's [`Effect`]s,
-//! publishes visibility for damage routing and sends workspace views and the
-//! list of every workspace.
+//! publishes visibility for damage routing and sends workspace views, the
+//! list of every workspace and the Overview.
 //!
 //! It never writes to a socket: everything for a client goes through that
 //! client's `Outbox` (views and busy flags coalesced, the rest budgeted), so a
@@ -14,10 +14,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crossbeam_channel::{Receiver, Sender, never, select};
 use jetty_core::{
-    ContextKey, ContextService, Cwd, Effect, Launch, Model, TerminalContext, TerminalId, WindowId,
+    ContextKey, ContextService, Effect, Launch, Model, TerminalContext, TerminalId, WindowId,
     WorkspaceId,
 };
-use jetty_protocol::{AttachTo, ClientMsg, ClientPrefs, ServerMsg, WorkspaceSummary};
+use jetty_protocol::{
+    AttachTo, ClientMsg, ClientPrefs, DesktopServicesView, OverviewView, ServerMsg,
+    WorkspaceSummary,
+};
 use jetty_pty::{IntegrationDir, PtyError, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};
 use jetty_term::TermEvent;
 
@@ -25,6 +28,7 @@ mod agents;
 mod commands;
 mod context;
 mod launch;
+mod observers;
 mod rerun;
 mod status;
 mod windows;
@@ -39,10 +43,13 @@ use crate::client::{ClientLink, Shown};
 use crate::damage::{DamageMap, ServerSink};
 use crate::output_activity::OutputActivity;
 use crate::persist::PersistWriter;
-use crate::view::{StatusParts, ViewInputs, session_views, tab_title, workspace_view};
+use crate::view::{
+    StatusParts, ViewInputs, session_views, tab_title, terminal_cwd, workspace_view,
+};
 use crate::{ServerConfig, ServerError};
 use context::ContextToRouter;
 use launch::{launch_of, path_of};
+use observers::Observer;
 use rerun::PendingInput;
 use windows::PendingDrop;
 use workspaces::PendingTab;
@@ -105,6 +112,14 @@ struct Client {
     prefs: ClientPrefs,
     /// Statuses of the last workspace view sent.
     sent_status: StatusParts,
+    /// The window receives the Overview (`ClientMsg::SubscribeOverview`).
+    subscribed: bool,
+    /// The terminal its open Overview previews, if any.
+    preview: Option<TerminalId>,
+    /// Whether the window has focus (`ClientMsg::WindowFocused`).
+    focused: bool,
+    /// When the window last gained focus.
+    focused_at: Option<Instant>,
 }
 
 pub(crate) struct Router {
@@ -117,6 +132,15 @@ pub(crate) struct Router {
     scrollback: usize,
     terms: HashMap<TerminalId, Box<dyn TerminalIo>>,
     clients: BTreeMap<WindowId, Client>,
+    /// Connections without a workspace: empty windows and the tray helper.
+    observers: BTreeMap<WindowId, Observer>,
+    /// Something the Overview shows may have changed since it was last
+    /// published.
+    overview_dirty: bool,
+    /// The Overview last published to subscribers.
+    last_overview: Option<OverviewView>,
+    /// What the tray helper last reported about the desktop.
+    desktop: DesktopServicesView,
     rx: Receiver<RouterMsg>,
     /// A message here ends everything (`SIGTERM`); replaced by `never()`
     /// once its sender is gone.
@@ -199,6 +223,10 @@ impl Router {
             scrollback: cfg.scrollback,
             terms: HashMap::new(),
             clients: BTreeMap::new(),
+            observers: BTreeMap::new(),
+            overview_dirty: false,
+            last_overview: None,
+            desktop: DesktopServicesView::default(),
             rx,
             shutdown,
             sink: Arc::new(ServerSink::new(
@@ -257,6 +285,7 @@ impl Router {
                 self.poll_busy_all();
                 next_poll = Instant::now() + BUSY_POLL;
             }
+            self.publish_overview();
             if self.had_client && self.model.should_exit(self.clients.len()) {
                 tracing::info!("no terminals and no clients left; exiting");
                 break;
@@ -266,6 +295,7 @@ impl Router {
         for w in windows {
             self.remove_client(w);
         }
+        self.close_observers();
         for h in self.closing.drain(..) {
             // Bounded: `close_window` arms a watchdog that shuts a stuck
             // client's socket down.
@@ -347,6 +377,10 @@ impl Router {
                 let cwd = self.new_workspace_cwd(link.launch.as_deref(), *cwd_from);
                 self.model.attach_window_to_new(w, cwd, launch)
             }
+            AttachTo::Overview | AttachTo::Tray => {
+                self.attach_observer(link);
+                return;
+            }
             _ => self
                 .model
                 .attach_window_with(w, now_unix(), launch_path, launch),
@@ -362,6 +396,10 @@ impl Router {
                 titles: Vec::new(),
                 prefs: ClientPrefs::default(),
                 sent_status: StatusParts::default(),
+                subscribed: false,
+                preview: None,
+                focused: false,
+                focused_at: None,
             },
         );
         self.had_client = true;
@@ -374,7 +412,11 @@ impl Router {
     }
 
     /// The client left (`Detach` or connection end): its workspace stays.
+    /// An observer is just forgotten.
     fn detach(&mut self, w: WindowId) {
+        if self.remove_observer(w) {
+            return;
+        }
         self.cancel_drop_from(w);
         // The terminals stay unobserved while detached: note their folders now.
         let terms = self.clients.get(&w).map_or_default(|c| c.terms.clone());
@@ -441,6 +483,7 @@ impl Router {
     /// Executes effects in order; effects produced while doing so (a failed
     /// spawn ends its terminal) are appended. Views are sent once at the end.
     fn apply(&mut self, fx: Vec<Effect>) {
+        self.overview_dirty = true;
         let mut queue: VecDeque<Effect> = fx.into();
         let mut changed: Vec<WorkspaceId> = Vec::new();
         let mut persisted = false;
@@ -489,8 +532,9 @@ impl Router {
             self.refresh(ws);
         }
         if persisted {
-            let closed = session_views(self.model.recently_closed());
-            self.broadcast(&ServerMsg::ClosedSessions(closed));
+            let msg = ServerMsg::ClosedSessions(session_views(self.model.recently_closed()));
+            self.broadcast(&msg);
+            self.tell_observers(&msg);
         }
         self.publish_workspaces();
     }
@@ -575,6 +619,8 @@ impl Router {
     /// Sends workspace `ws`'s view to the client showing it and updates what
     /// that client sees. A workspace removed meanwhile is skipped.
     fn refresh(&mut self, ws: WorkspaceId) {
+        // Titles that follow a folder change through here without `apply`.
+        self.overview_dirty = true;
         let now = self.since_start();
         let Some(wk) = self.model.workspace(ws) else {
             return;
@@ -720,11 +766,7 @@ impl Router {
     /// The folder known for terminal `t`: reported by its shell (OSC 7),
     /// else as the OS reports it now, else as last observed.
     fn known_cwd(&self, t: TerminalId) -> Option<String> {
-        match self.model.terminal(t).map(|i| &i.cwd) {
-            Some(Cwd::Reported(p)) => Some(p.clone()),
-            Some(Cwd::Observed(p)) => self.io_cwd(t).or_else(|| Some(p.clone())),
-            _ => self.io_cwd(t),
-        }
+        terminal_cwd(t, &self.model, &|t| self.io_cwd(t))
     }
 
     /// Records the folders the OS reports for `ts` (one `/proc` read each),

@@ -104,15 +104,19 @@ fn tab_view(tab: &Tab, model: &Model, inputs: &ViewInputs<'_>) -> TabView {
 fn terminal_views(wk: &Workspace, model: &Model, status: &StatusBoard) -> Vec<TerminalView> {
     wk.terminals()
         .into_iter()
-        .map(|t| {
-            let mut v = status_terminal_view(t, model, status);
-            v.context = model
-                .terminal(t)
-                .and_then(|i| i.context.as_ref())
-                .and_then(context_view);
-            v
-        })
+        .map(|t| terminal_view(t, model, status))
         .collect()
+}
+
+/// One terminal's view: its status, detected agent and context, if one is
+/// known. The workspace view and the Overview both send it.
+pub(crate) fn terminal_view(t: TerminalId, model: &Model, status: &StatusBoard) -> TerminalView {
+    let mut v = status_terminal_view(t, model, status);
+    v.context = model
+        .terminal(t)
+        .and_then(|i| i.context.as_ref())
+        .and_then(context_view);
+    v
 }
 
 /// One terminal's status part of its view (its status and detected agent):
@@ -241,42 +245,51 @@ pub(crate) fn notification_view(t: TerminalId, n: &TerminalNotification) -> Noti
     v
 }
 
-/// A tab's title, first of (D10): its custom title; its focused terminal's
-/// detected agent's session name (the adapter's title, never its display
-/// name, which is for the UI); the title of that terminal's root status
-/// record (OSC 7501); its title from the program (OSC 0/2); the last part of
-/// its folder (as the shell reported it with OSC 7, else as the OS reports
-/// it now, else as last observed); `terminal`.
+/// A tab's title, first of (D10): its custom title, else its focused
+/// terminal's [`terminal_title`].
 pub(crate) fn tab_title(tab: &Tab, model: &Model, inputs: &ViewInputs<'_>) -> String {
     if let Some(t) = &tab.custom_title {
         return t.clone();
     }
-    let info = model.terminal(tab.focused);
-    if let Some(t) = info
+    terminal_title(tab.focused, model, inputs)
+}
+
+/// A terminal's title, first of (D10): its detected agent's session name
+/// (the adapter's title, never its display name, which is for the UI); the
+/// title of its root status record (OSC 7501); its title from the program
+/// (OSC 0/2); the last part of its folder ([`terminal_cwd`]); `terminal`.
+pub(crate) fn terminal_title(t: TerminalId, model: &Model, inputs: &ViewInputs<'_>) -> String {
+    let info = model.terminal(t);
+    if let Some(title) = info
         .and_then(|i| i.detected.as_ref())
         .and_then(|a| a.title.as_deref())
         .filter(|t| !t.is_empty())
     {
-        return t.to_owned();
+        return title.to_owned();
     }
-    if let Some(t) = inputs.status.title(tab.focused).filter(|t| !t.is_empty()) {
-        return t.to_owned();
+    if let Some(title) = inputs.status.title(t).filter(|t| !t.is_empty()) {
+        return title.to_owned();
     }
-    if let Some(t) = info
+    if let Some(title) = info
         .map(|i| i.title.as_str())
         .filter(|t| !t.is_empty() && *t != DEFAULT_TITLE)
     {
-        return t.to_owned();
+        return title.to_owned();
     }
-    let cwd_of = inputs.cwd_of;
-    let cwd = match info.map(|i| &i.cwd) {
-        Some(Cwd::Reported(p)) => Some(p.clone()),
-        Some(Cwd::Observed(p)) => cwd_of(tab.focused).or_else(|| Some(p.clone())),
-        _ => cwd_of(tab.focused),
-    };
-    cwd.as_deref()
+    terminal_cwd(t, model, inputs.cwd_of)
+        .as_deref()
         .and_then(folder_name)
         .unwrap_or_else(|| DEFAULT_TITLE.to_owned())
+}
+
+/// A terminal's folder: as its shell reported it (OSC 7), else as the OS
+/// reports it now, else as last observed.
+pub(crate) fn terminal_cwd(t: TerminalId, model: &Model, cwd_of: CwdOf<'_>) -> Option<String> {
+    match model.terminal(t).map(|i| &i.cwd) {
+        Some(Cwd::Reported(p)) => Some(p.clone()),
+        Some(Cwd::Observed(p)) => cwd_of(t).or_else(|| Some(p.clone())),
+        _ => cwd_of(t),
+    }
 }
 
 /// The last part of a folder path (`/` for the root); `None` if empty.

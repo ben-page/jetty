@@ -8,7 +8,7 @@
 //! - reader → router (`RouterMsg`, unbounded): every other command.
 //! - router → session ([`Outbox`]): views, replies, visibility. The router
 //!   never blocks on a slow client. Workspace views, the workspace list, the
-//!   Recently closed list and busy flags are coalesced: a newer one replaces one not yet written,
+//!   Recently closed list, the Overview and busy flags are coalesced: a newer one replaces one not yet written,
 //!   so a client that reads slowly (or not at all) gets the latest of each.
 //!   Every other message is counted; a client whose backlog is over
 //!   [`MAX_QUEUED_BYTES`] or [`MAX_QUEUED_MSGS`] is refused and dropped by
@@ -26,8 +26,8 @@ use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use jetty_core::{TerminalId, WindowId};
 use jetty_platform::{Stream, set_read_timeout, shutdown_stream};
 use jetty_protocol::{
-    AttachTo, ClientMsg, FrameReader, LaunchSpec, ServerMsg, SessionView, WorkspaceSummary,
-    WorkspaceView, validate_client_msg,
+    AttachTo, ClientMsg, FrameReader, LaunchSpec, OverviewView, ServerMsg, SessionView,
+    WorkspaceSummary, WorkspaceView, validate_client_msg,
 };
 use jetty_term::TermState;
 use parking_lot::Mutex;
@@ -152,13 +152,13 @@ pub(crate) enum Outgoing {
     /// connection). Queued behind every message already sent.
     Close(ServerMsg),
     /// Write whatever [`Latest`] holds now (the newest workspace view,
-    /// workspace list and Recently closed list). At most one is queued at a
-    /// time.
+    /// workspace list, Recently closed list and Overview). At most one is
+    /// queued at a time.
     Latest,
 }
 
-/// The newest workspace view, workspace list, Recently closed list and busy
-/// flags not yet written, and the size of the counted messages queued.
+/// The newest workspace view, workspace list, Recently closed list, Overview
+/// and busy flags not yet written, and the size of the counted messages queued.
 pub(crate) struct Latest {
     budget: QueueBudget,
     slot: Mutex<LatestSlot>,
@@ -172,6 +172,7 @@ struct LatestSlot {
     /// The list of every workspace.
     workspaces: Option<Vec<WorkspaceSummary>>,
     closed: Option<Vec<SessionView>>,
+    overview: Option<OverviewView>,
     /// The newest flag per terminal.
     busy: BTreeMap<TerminalId, bool>,
     /// An [`Outgoing::Latest`] is queued and not yet taken.
@@ -189,14 +190,16 @@ impl Latest {
     }
 
     /// Appends what is waiting to `out`: the workspace view, then the
-    /// workspace list, then the Recently closed list, then the busy flags. The next message put
-    /// queues a fresh [`Outgoing::Latest`].
+    /// workspace list, then the Recently closed list, then the Overview, then
+    /// the busy flags. The next message put queues a fresh
+    /// [`Outgoing::Latest`].
     pub(crate) fn take_into(&self, out: &mut Vec<ServerMsg>) {
         let mut slot = self.slot.lock();
         slot.queued = false;
         out.extend(slot.workspace.take().map(ServerMsg::Workspace));
         out.extend(slot.workspaces.take().map(ServerMsg::Workspaces));
         out.extend(slot.closed.take().map(ServerMsg::ClosedSessions));
+        out.extend(slot.overview.take().map(ServerMsg::Overview));
         out.extend(
             std::mem::take(&mut slot.busy)
                 .into_iter()
@@ -253,8 +256,8 @@ pub(crate) fn outbox(budget: QueueBudget) -> (Outbox, Inbox) {
 
 impl Outbox {
     /// Queues `msg`, written in order and unpaced. A workspace view, a
-    /// Recently closed list or a busy flag replaces one still waiting (the
-    /// same terminal's, for a flag) and is written where the first of them
+    /// Recently closed list, an Overview or a busy flag replaces one still
+    /// waiting (the same terminal's, for a flag) and is written where the first of them
     /// was queued. Returns false once the session has ended, or once the
     /// client's backlog is already over a budget: the caller drops it.
     pub(crate) fn msg(&self, msg: ServerMsg) -> bool {
@@ -262,6 +265,7 @@ impl Outbox {
         match msg {
             ServerMsg::Workspace(v) => slot.workspace = Some(v),
             ServerMsg::ClosedSessions(list) => slot.closed = Some(list),
+            ServerMsg::Overview(v) => slot.overview = Some(v),
             ServerMsg::ForegroundBusy { term, busy } => {
                 slot.busy.insert(term.into(), busy);
             }
@@ -294,6 +298,12 @@ impl Outbox {
             slot.queued = true;
             let _ = self.tx.send(Outgoing::Latest);
         }
+    }
+
+    /// Queues an Overview, coalesced: it replaces one still waiting and is
+    /// written where the first was queued. False once the session has ended.
+    pub(crate) fn overview(&self, v: OverviewView) -> bool {
+        self.msg(ServerMsg::Overview(v))
     }
 
     /// Drops waiting busy flags of terminals not in `keep` (they left the
@@ -539,6 +549,26 @@ mod tests {
         let mut got = Vec::new();
         inbox.latest.take_into(&mut got);
         assert_eq!(got, vec![ServerMsg::Workspaces(list("new"))]);
+    }
+
+    #[test]
+    fn overview_is_coalesced() {
+        let (out, inbox) = outbox(QueueBudget::default());
+        let view = |name: &str| {
+            let mut w = jetty_protocol::OverviewWorkspace::default();
+            w.name = name.to_owned();
+            let mut v = OverviewView::default();
+            v.workspaces = vec![w];
+            v
+        };
+        assert!(out.overview(view("old")));
+        assert!(out.overview(view("new")));
+        assert_eq!(inbox.rx.len(), 1, "one Latest queued");
+        let mut got = Vec::new();
+        inbox.latest.take_into(&mut got);
+        assert_eq!(got, vec![ServerMsg::Overview(view("new"))]);
+        drop(inbox);
+        assert!(!out.overview(view("gone")), "the session has ended");
     }
 
     #[test]

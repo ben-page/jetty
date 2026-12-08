@@ -56,6 +56,10 @@ impl Router {
         reason = "the client command dispatcher: one short arm per command, the behaviour lives in the modules it calls"
     )]
     pub(super) fn command(&mut self, w: WindowId, msg: ClientMsg) {
+        if self.observers.contains_key(&w) {
+            self.observer_command(w, &msg);
+            return;
+        }
         let Some(ws) = self.clients.get(&w).map(|c| c.workspace) else {
             return;
         };
@@ -170,6 +174,14 @@ impl Router {
             }
             ClientMsg::MoveTerminalToWorkspace { term, to } => {
                 self.move_terminal(w, term.into(), &to);
+                return;
+            }
+            ClientMsg::SubscribeOverview { on } => {
+                self.subscribe_overview(w, on);
+                return;
+            }
+            ClientMsg::WindowFocused { focused } => {
+                self.window_focused(w, focused);
                 return;
             }
             other => {
@@ -332,6 +344,8 @@ impl Router {
             // A status record's title names the tab.
             retitled = true;
         }
+        // The Overview shows every terminal's title and folder, attached or not.
+        self.overview_dirty |= retitled;
         // A tab shows its focused terminal's title, so only that terminal
         // can change the view, and only a changed title is sent (a pane
         // retitling itself in a loop must not flood the client with views).

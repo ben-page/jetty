@@ -21,8 +21,8 @@ use jetty_platform::{
 };
 use jetty_protocol::{
     ActivityEntryView, AttachTo, ClientMsg, ConsentView, FrameReader, LaunchSpec, LayoutNode,
-    NotificationView, PROTO_VERSION, ServerMsg, SessionView, TabView, TermUpdate, TerminalId,
-    WorkspaceSummary, WorkspaceView, write_msg,
+    NotificationView, OverviewView, PROTO_VERSION, ServerMsg, SessionView, TabView, TermUpdate,
+    TerminalId, WorkspaceSummary, WorkspaceView, write_msg,
 };
 use jetty_pty::{PtyError, PtySpawner, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};
 use jetty_server::{
@@ -266,6 +266,10 @@ pub struct TestClient {
     pub activity_outputs: Vec<(u64, u64, String, bool)>,
     /// `ConsentRequest`s, in order.
     pub consents: Vec<ConsentView>,
+    /// The latest Overview.
+    pub overview: Option<OverviewView>,
+    /// How many Overviews arrived.
+    pub overviews: usize,
 }
 
 fn send_on(stream: &Stream, lock: &Mutex<()>, msg: &ClientMsg) -> io::Result<()> {
@@ -317,13 +321,16 @@ impl TestClient {
             activity: Vec::new(),
             activity_outputs: Vec::new(),
             consents: Vec::new(),
+            overview: None,
+            overviews: 0,
         };
         // A refused attach may already have ended the connection: the
         // write can fail, and the reader still sees `WindowClosed`, then EOF.
         let _ = send_on(&stream, &write_lock, &ClientMsg::Pace { refresh_hz: 60.0 });
         if !opts.read {
-            // Read up to the first workspace view, then stop reading forever.
-            while client.workspace.is_none() {
+            // Read up to the first workspace view (the first Overview for a
+            // connection without a workspace), then stop reading forever.
+            while client.workspace.is_none() && client.overview.is_none() {
                 let msg = reader
                     .read_msg::<ServerMsg>()
                     .expect("read")
@@ -392,6 +399,10 @@ impl TestClient {
                 .activity_outputs
                 .push((term.0, *entry, text.clone(), *truncated)),
             ServerMsg::ConsentRequest(c) => self.consents.push(c.clone()),
+            ServerMsg::Overview(v) => {
+                self.overview = Some(v.clone());
+                self.overviews += 1;
+            }
             ServerMsg::ForegroundBusy { term, busy } => {
                 self.busy.insert(term.0, *busy);
             }
@@ -461,6 +472,12 @@ impl TestClient {
             c.workspace.as_ref().is_some_and(&cond)
         });
         self.workspace.clone().expect("workspace")
+    }
+
+    /// Waits for an Overview satisfying `cond` and returns it.
+    pub fn wait_overview(&mut self, cond: impl Fn(&OverviewView) -> bool) -> OverviewView {
+        self.wait_until("overview", |c| c.overview.as_ref().is_some_and(&cond));
+        self.overview.clone().expect("overview")
     }
 
     /// Waits until terminal `t`'s screen contains `needle`.
@@ -572,6 +589,15 @@ pub fn attach(server: &TestServer) -> (TestClient, u64) {
     let ws = c.wait_workspace(|w| !w.tabs.is_empty());
     let t = active_terms(&ws)[0];
     (c, t)
+}
+
+/// Connects with `to` (an empty window or the tray, say) and the default
+/// options otherwise.
+pub fn attach_with(server: &TestServer, to: AttachTo) -> TestClient {
+    server.connect_with(ClientOptions {
+        attach: to,
+        ..ClientOptions::default()
+    })
 }
 
 /// A canonical temp dir (so `pwd` prints exactly this path).

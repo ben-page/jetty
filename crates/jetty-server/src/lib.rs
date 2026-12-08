@@ -21,6 +21,7 @@ mod damage;
 mod error;
 mod listener;
 mod output_activity;
+mod overview_view;
 mod persist;
 mod router;
 mod session;
