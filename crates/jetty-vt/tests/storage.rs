@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use jetty_vt::{Config, DamageReport, Point, Position, Size, Terminal};
+use jetty_vt::{Config, DamageReport, Point, Position, Row, Size, Terminal};
 
 fn terminal(cols: u16, rows: u16) -> Terminal {
     Terminal::new(Config::new(Size::new(cols, rows)))
@@ -51,15 +51,22 @@ fn terminal_with_scrollback(cols: u16, rows: u16, scrollback: usize) -> Terminal
 }
 
 fn viewport_text(terminal: &Terminal, row: u16) -> Option<String> {
-    let row = terminal.viewport_row(row)?;
-    let text: String = row.cells().iter().map(|cell| cell.ch()).collect();
-    Some(text.trim_end().to_owned())
+    terminal.viewport_row(row).map(row_text)
 }
 
 fn shown(terminal: &Terminal) -> Vec<Option<String>> {
     (0..terminal.size().rows())
         .map(|row| viewport_text(terminal, row))
         .collect()
+}
+
+fn history_text(terminal: &Terminal) -> Vec<String> {
+    terminal.grid().history().iter().map(row_text).collect()
+}
+
+fn row_text(row: &Row) -> String {
+    let text: String = row.cells().iter().map(|cell| cell.ch()).collect();
+    text.trim_end().to_owned()
 }
 
 fn text(rows: &[&str]) -> Vec<Option<String>> {
@@ -165,4 +172,65 @@ fn viewport_damage_maps_live_rows() {
     let (report, rows) = damage(&mut t);
     assert!(!report.full);
     assert_eq!(rows, [2]);
+}
+
+#[test]
+fn erase_display_pushes_and_keeps_the_cursor() {
+    let mut t = terminal(5, 3);
+    feed(&mut t, b"a\r\nb\r\nc\x1b[2J");
+    let history = history_text(&t);
+    assert_eq!(history, ["a", "b", "c"]);
+    assert_eq!(shown(&t), text(&["", "", ""]));
+    let cursor = t.cursor();
+    assert_eq!((cursor.row, cursor.col), (2, 1));
+}
+
+#[test]
+fn erase_display_clears_pending_wrap() {
+    let mut t = terminal(5, 2);
+    feed(&mut t, b"abcde\x1b[2JX");
+    assert_eq!(shown(&t), text(&["    X", ""]));
+    let cursor = t.cursor();
+    assert_eq!((cursor.row, cursor.col, cursor.pending_wrap), (0, 4, true));
+    assert_eq!(t.grid().history().len(), 1);
+    assert_eq!(history_text(&t), ["abcde"]);
+}
+
+#[test]
+fn erase_display_with_scrollback_zero() {
+    let mut t = terminal_with_scrollback(5, 2, 0);
+    feed(&mut t, b"a\x1b[2J");
+    assert_eq!(t.grid().history().len(), 0);
+    assert_eq!(shown(&t), text(&["", ""]));
+}
+
+#[test]
+fn erase_scrollback_clears_history_only() {
+    let mut t = terminal(5, 2);
+    feed(&mut t, b"a\r\nb\r\nc\x1b[3J");
+    assert_eq!(t.grid().history().len(), 0);
+    assert_eq!(shown(&t), text(&["b", "c"]));
+    let cursor = t.cursor();
+    assert_eq!((cursor.row, cursor.col), (1, 1));
+}
+
+#[test]
+fn erase_scrollback_returns_the_viewport_to_the_bottom() {
+    let mut t = two_rows_of_history();
+    t.scroll_viewport(1);
+    feed(&mut t, b"\x1b[3J");
+    assert_eq!(t.viewport_offset(), 0);
+    feed(&mut t, b"\r\n5");
+    assert_eq!(t.viewport_offset(), 0);
+}
+
+#[test]
+fn erased_scrollback_positions_are_gone_and_never_reused() {
+    let mut t = terminal(5, 2);
+    feed(&mut t, b"a\r\nb\r\nc");
+    let p = t.position_at(point(-1, 0)).unwrap();
+    feed(&mut t, b"\x1b[3J\r\nd\r\ne");
+    let history = history_text(&t);
+    assert_eq!(history, ["b", "c"]);
+    assert_eq!(t.locate(p), None);
 }

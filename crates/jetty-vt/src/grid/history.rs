@@ -4,8 +4,8 @@ mod lines;
 
 use std::collections::VecDeque;
 
-use super::Row;
 use super::position::{LineOffset, content_len};
+use super::{Cell, Grid, Row};
 use lines::LineIndex;
 
 /// Where a text offset is, relative to the held rows.
@@ -111,7 +111,6 @@ impl History {
         Some(row)
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by plan 04 task 4"))]
     /// Drops every row. Line numbers are not reused.
     pub(crate) fn clear(&mut self) {
         self.lines.clear(self.rows.len());
@@ -179,6 +178,38 @@ impl History {
     }
 }
 
+impl Grid {
+    /// Pushes the screen's text into history, then blanks every row with `blank`. Rows after the last one holding
+    /// text are not pushed.
+    pub(crate) fn push_screen(&mut self, blank: Cell) {
+        let pushed = self
+            .rows
+            .iter()
+            .rposition(|row| !is_blank(row))
+            .map_or(0, |last| last + 1);
+        if let (Some(last), Ok(n)) = (self.size.rows().checked_sub(1), u16::try_from(pushed)) {
+            self.scroll_up(0..=last, n, blank);
+        }
+        let cols = usize::from(self.size.cols());
+        for row in &mut self.rows {
+            row.reset(cols, blank);
+        }
+        self.damage.mark_range(0..self.size.rows());
+    }
+
+    /// Drops the scrollback; line numbers are not reused.
+    pub(crate) fn clear_history(&mut self) {
+        self.history.clear();
+    }
+}
+
+/// Whether the row holds no text: every cell is a space with nothing attached.
+fn is_blank(row: &Row) -> bool {
+    row.cells()
+        .iter()
+        .all(|cell| cell.ch() == ' ' && !cell.has_extras())
+}
+
 #[cfg(test)]
 impl History {
     /// Moves the live start, to test offsets near `u32::MAX`.
@@ -189,7 +220,8 @@ impl History {
 
 #[cfg(test)]
 mod tests {
-    use super::super::position::testing::row;
+    use super::super::position::testing::{grid, history_text, row, screen_text};
+    use super::super::{Color, Style, Styles};
     use super::*;
 
     fn at(line: u64, offset: u32) -> LineOffset {
@@ -332,5 +364,48 @@ mod tests {
         assert_eq!(history.row_start(0), Some(at(4, 2)));
         assert_eq!(history.row_start(1), Some(at(4, 4)));
         assert_eq!(history.live_start(), at(5, 0));
+    }
+
+    #[test]
+    fn push_screen_pushes_rows_up_to_the_last_non_blank() {
+        let mut grid = grid(5, 4, 10, &["a", "", "b", ""]);
+        grid.push_screen(Cell::BLANK);
+        assert_eq!(history_text(&grid), ["a", "", "b"]);
+        assert_eq!(screen_text(&grid), ["", "", "", ""]);
+        assert_eq!(grid.history().live_start(), at(3, 0));
+    }
+
+    #[test]
+    fn push_screen_of_a_blank_screen_pushes_nothing() {
+        let mut grid = grid(5, 2, 10, &[]);
+        grid.push_screen(Cell::BLANK);
+        assert!(grid.history().is_empty());
+        assert_eq!(grid.history().live_start(), at(0, 0));
+    }
+
+    #[test]
+    fn push_screen_keeps_a_wrapped_line_whole() {
+        let mut grid = grid(5, 3, 10, &["abcde+", "fg", ""]);
+        grid.push_screen(Cell::BLANK);
+        assert_eq!(history_text(&grid), ["abcde", "fg"]);
+        assert!(grid.history().get(0).is_some_and(Row::wraps));
+        assert_eq!(grid.history().row_start(1), Some(at(0, 5)));
+    }
+
+    #[test]
+    fn push_screen_fills_with_the_blank_cell() {
+        let mut styles = Styles::new();
+        let blue = styles.intern(&Style {
+            bg: Color::Indexed(4),
+            ..Style::default()
+        });
+        let blank = Cell::new(' ', blue);
+        let mut grid = grid(5, 3, 10, &["a", "b"]);
+        grid.push_screen(blank);
+        assert!(
+            grid.rows()
+                .iter()
+                .all(|row| row.cells().iter().all(|cell| *cell == blank))
+        );
     }
 }
