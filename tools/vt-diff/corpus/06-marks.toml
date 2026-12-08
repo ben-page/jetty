@@ -1,0 +1,101 @@
+# Shell marks on rows (OSC 133 and 633) (plan 06). Case format: see src/spec/. Every expected value is a ruling under
+# design §6.1, with its sources (one quote per entry) and principle. All cases are query cases: rio-vt and alacritty report them not supported.
+# Sources read 2026-12-08: xterm(1), kitty changelog, Vim options, VS Code shell integration, the semantic prompts proposal (raw text), the jetty-vt design and inventory.
+
+[[case]]
+name = "prompt_marks_navigate"
+covers = ["Prompt row marks"]
+size = [20, 6]
+steps = [ { bytes = '\e]133;A\x07$ \e]133;B\x07ls\r\n\e]133;C\x07out1\r\nout2\r\n\e]133;D;0\x07\e]133;A\x07$ \e]133;B\x07' }, { prompt = { from = [3, 0], backward = true }, result = [0, 0] }, { prompt = { from = [0, 0] }, result = [3, 0] }, { prompt = { from = [0, 0], backward = true }, result = "none" } ]
+principle = 4
+sources = [
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Shell marks: \"The engine answers \"previous or next prompt from here\" and \"the output range of a command\".\"",
+  "semantic prompts proposal (https://gitlab.freedesktop.org/Per_Bothner/specifications/-/raw/master/proposals/semantic-prompts.md): \"First do a _fresh-line_. Then start a new command, and enter prompt mode\"",
+]
+
+[[case]]
+name = "command_output_is_the_output_rows"
+covers = ["Prompt row marks"]
+size = [20, 6]
+steps = [ { bytes = '\e]133;A\x07$ \e]133;B\x07ls\r\n\e]133;C\x07out1\r\nout2\r\n\e]133;D;0\x07\e]133;A\x07$ \e]133;B\x07' }, { command_output = { at = [0, 1] }, result = [[1, 0], [2, 19]] }, { text = { from = [1, 0], to = [2, 19] }, result = 'out1\nout2' } ]
+principle = 4
+sources = [
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Shell marks: \"The engine answers \"previous or next prompt from here\" and \"the output range of a command\".\"",
+  "semantic prompts proposal (https://gitlab.freedesktop.org/Per_Bothner/specifications/-/raw/master/proposals/semantic-prompts.md): \"End of input, and start of output.\"",
+  "semantic prompts proposal (https://gitlab.freedesktop.org/Per_Bothner/specifications/-/raw/master/proposals/semantic-prompts.md): \"End of current command.\"",
+]
+
+[[case]]
+name = "prompt_start_does_a_fresh_line"
+covers = ["Prompt row marks"]
+size = [10, 3]
+steps = [ { bytes = 'abc\e]133;A\x07$ ' }, { prompt = { from = [2, 0], backward = true }, result = [1, 0] } ]
+principle = 4
+sources = [
+  "semantic prompts proposal (https://gitlab.freedesktop.org/Per_Bothner/specifications/-/raw/master/proposals/semantic-prompts.md): \"First do a _fresh-line_. Then start a new command, and enter prompt mode\"",
+  "semantic prompts proposal (https://gitlab.freedesktop.org/Per_Bothner/specifications/-/raw/master/proposals/semantic-prompts.md): \"Do a _fresh-line_: If the cursor is the initial column (left, assuming left-to-right writing), do nothing. Otherwise, do the equivalent of `\"\\r\\n\"`.\"",
+]
+[case.expect]
+screen = ["abc", "$", ""]
+cursor = [1, 2]
+
+[[case]]
+name = "continuation_prompt_is_not_a_prompt"
+covers = ["Prompt row marks"]
+size = [20, 4]
+steps = [ { bytes = '\e]133;A\x07$ for x\r\n\e]133;P;k=c\x07> done' }, { prompt = { from = [1, 0], backward = true }, result = [0, 0] }, { prompt = { from = [0, 0] }, result = "none" } ]
+principle = 4
+sources = [
+  "semantic prompts proposal (https://gitlab.freedesktop.org/Per_Bothner/specifications/-/raw/master/proposals/semantic-prompts.md): \"Explicit start of prompt. Optional after an `A` or `N` command. The `k` (kind) option specifies the type of prompt: regular primary prompt (`k=i` or default), right-side prompts (`k=r`), or prompts for continuation lines (`k=c` or `k=s`).\"",
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Shell marks: \"The engine answers \"previous or next prompt from here\" and \"the output range of a command\".\"",
+]
+
+[[case]]
+name = "prompt_marks_move_into_scrollback"
+covers = ["Prompt row marks"]
+size = [10, 3]
+config = { scrollback = 20 }
+steps = [ { bytes = '\e]133;A\x07$ a\r\n' }, { bytes = 'x\r\n', repeat = 4 }, { bytes = 'y' }, { prompt = { from = [2, 0], backward = true }, result = [-3, 0] } ]
+principle = 4
+sources = [
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Shell marks: \"move with them through reflow and eviction\"",
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 4: \"Marks must move with their lines through reflow and eviction, and only the engine reflows.\"",
+]
+
+[[case]]
+name = "prompt_marks_leave_with_evicted_rows"
+covers = ["Prompt row marks"]
+size = [10, 2]
+config = { scrollback = 1 }
+steps = [ { bytes = '\e]133;A\x07$\r\nx\r\ny\r\nz' }, { prompt = { from = [1, 0], backward = true }, result = "none" } ]
+principle = 4
+sources = [
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Shell marks: \"move with them through reflow and eviction\"",
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Positions: \"A selection, search match or mark made before a resize names the same text after it\"",
+]
+
+[[case]]
+name = "prompt_marks_move_through_reflow"
+covers = ["Prompt row marks"]
+size = [10, 10]
+config = { scrollback = 100 }
+steps = [ { bytes = '\e]133;A\x07$ ' }, { bytes = 'x', repeat = 15 }, { bytes = '\r\n\e]133;A\x07$ ' }, { resize = [5, 10] }, { prompt = { from = [9, 0], backward = true }, result = [4, 0] }, { prompt = { from = [4, 0], backward = true }, result = [0, 0] } ]
+principle = 4
+sources = [
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Shell marks: \"move with them through reflow and eviction\"",
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 4: \"Marks must move with their lines through reflow and eviction, and only the engine reflows.\"",
+]
+[case.expect]
+screen = ["$ xxx", "xxxxx", "xxxxx", "xx", "$", "", "", "", "", ""]
+
+[[case]]
+name = "osc_633_marks_navigate"
+covers = ["Prompt row marks"]
+size = [20, 6]
+steps = [ { bytes = '\e]633;A\x07$ \e]633;B\x07ls\r\n\e]633;C\x07out\r\n\e]633;D;1\x07\e]633;A\x07$ ' }, { command_output = { at = [0, 0] }, result = [[1, 0], [1, 19]] }, { prompt = { from = [2, 0], backward = true }, result = [0, 0] } ]
+principle = 4
+sources = [
+  "VS Code shell integration (https://code.visualstudio.com/docs/terminal/shell-integration): \"OSC 633 ; A ST : Mark prompt start.\"",
+  "VS Code shell integration (https://code.visualstudio.com/docs/terminal/shell-integration): \"OSC 633 ; C ST : Mark pre-execution.\"",
+  "VS Code shell integration (https://code.visualstudio.com/docs/terminal/shell-integration): \"OSC 633 ; D [; <exitcode>] ST : Mark execution finished with an optional exit code.\"",
+]

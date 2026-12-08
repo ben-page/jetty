@@ -1,0 +1,92 @@
+# Word and line spans (plan 06). Case format: see src/spec/. Every expected value is a ruling under
+# design §6.1, with its sources (one quote per entry) and principle. All cases are query cases: rio-vt and alacritty report them not supported.
+# Sources read 2026-12-08: xterm(1), kitty changelog, Vim options, VS Code shell integration, the semantic prompts proposal (raw text), the jetty-vt design and inventory.
+# Principle 4 on the word cases: design 3.1 decides which characters belong to a word (the host's word characters), xterm's CHARACTER CLASSES decide the shape. xterm's default table puts `_` with the letters; Jetty's engine counts alphanumerics only and leaves `_` to the word characters, so word_span_without_word_chars stops at `foo`.
+
+[[case]]
+name = "word_span_with_word_chars"
+covers = ["Word and line boundaries"]
+size = [30, 1]
+steps = [ { bytes = 'echo foo_bar/baz.rs  next' }, { span = { kind = "word", at = [0, 9], word_chars = '_-./~:@' }, result = [[0, 5], [0, 18]] } ]
+principle = 4
+sources = [
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 3.1: \"the engine takes it as a parameter (the word characters, smart case, which replies are on) instead of leaving the mechanism outside\"",
+  "xterm(1) (https://invisible-island.net/xterm/manpage/xterm.html), CHARACTER CLASSES: \"Clicking the left pointer button twice in rapid succession (double- clicking) causes all characters of the same class (e.g., letters, white space, punctuation) to be selected as a \"word\".\"",
+]
+
+[[case]]
+name = "word_span_without_word_chars"
+covers = ["Word and line boundaries"]
+size = [30, 1]
+steps = [ { bytes = 'echo foo_bar/baz.rs  next' }, { span = { kind = "word", at = [0, 9] }, result = [[0, 9], [0, 11]] } ]
+principle = 4
+sources = [
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 3.1: \"the engine takes it as a parameter (the word characters, smart case, which replies are on) instead of leaving the mechanism outside\"",
+  "xterm(1) (https://invisible-island.net/xterm/manpage/xterm.html), CHARACTER CLASSES: \"Clicking the left pointer button twice in rapid succession (double- clicking) causes all characters of the same class (e.g., letters, white space, punctuation) to be selected as a \"word\".\"",
+]
+
+[[case]]
+name = "word_span_on_blanks"
+covers = ["Word and line boundaries"]
+size = [10, 1]
+steps = [ { bytes = 'a   b' }, { span = { kind = "word", at = [0, 2] }, result = [[0, 1], [0, 3]] } ]
+principle = 4
+sources = [
+  "xterm(1) (https://invisible-island.net/xterm/manpage/xterm.html), CHARACTER CLASSES: \"Clicking the left pointer button twice in rapid succession (double- clicking) causes all characters of the same class (e.g., letters, white space, punctuation) to be selected as a \"word\".\"",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Word and line boundaries: \"For double-click and keyboard selection\"",
+]
+
+[[case]]
+name = "word_span_punctuation_classes"
+covers = ["Word and line boundaries"]
+size = [10, 1]
+steps = [ { bytes = 'a((b(]c' }, { span = { kind = "word", at = [0, 1] }, result = [[0, 1], [0, 2]] }, { span = { kind = "word", at = [0, 4] }, result = [[0, 4], [0, 4]] } ]
+principle = 4
+sources = [
+  "xterm(1) (https://invisible-island.net/xterm/manpage/xterm.html), CHARACTER CLASSES: \"Clicking the left pointer button twice in rapid succession (double- clicking) causes all characters of the same class (e.g., letters, white space, punctuation) to be selected as a \"word\".\"",
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Selection boundaries: \"the word, logical line and (v2) URL or path span around a position, with the word characters as a parameter (a setting)\"",
+]
+
+[[case]]
+name = "word_span_crosses_a_soft_wrap"
+covers = ["Word and line boundaries"]
+size = [5, 2]
+steps = [ { bytes = 'abcdefg h' }, { span = { kind = "word", at = [1, 0] }, result = [[0, 0], [1, 1]] } ]
+principle = 4
+sources = [
+  "xterm(1) (https://invisible-island.net/xterm/manpage/xterm.html), pointer button one: \"Logical words and lines selected by double- or triple- clicking may wrap across more than one screen line if lines were wrapped by xterm itself rather than by the application running in the window.\"",
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Selection boundaries: \"the word, logical line and (v2) URL or path span around a position, with the word characters as a parameter (a setting)\"",
+]
+
+[[case]]
+name = "word_span_stops_at_a_hard_break"
+covers = ["Word and line boundaries"]
+size = [10, 2]
+steps = [ { bytes = 'abc\r\ndef' }, { span = { kind = "word", at = [1, 0] }, result = [[1, 0], [1, 2]] } ]
+principle = 4
+sources = [
+  "xterm(1) (https://invisible-island.net/xterm/manpage/xterm.html), pointer button one: \"Logical words and lines selected by double- or triple- clicking may wrap across more than one screen line if lines were wrapped by xterm itself rather than by the application running in the window.\"",
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Selection boundaries: \"the word, logical line and (v2) URL or path span around a position, with the word characters as a parameter (a setting)\"",
+]
+
+[[case]]
+name = "word_span_keeps_wide_chars"
+covers = ["Word and line boundaries"]
+size = [10, 1]
+steps = [ { bytes = 'x世 y' }, { span = { kind = "word", at = [0, 2] }, result = [[0, 0], [0, 2]] } ]
+principle = 4
+sources = [
+  "xterm(1) (https://invisible-island.net/xterm/manpage/xterm.html), CHARACTER CLASSES: \"Clicking the left pointer button twice in rapid succession (double- clicking) causes all characters of the same class (e.g., letters, white space, punctuation) to be selected as a \"word\".\"",
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Selection boundaries: \"the word, logical line and (v2) URL or path span around a position, with the word characters as a parameter (a setting)\"",
+]
+
+[[case]]
+name = "line_span_is_the_logical_line"
+covers = ["Word and line boundaries"]
+size = [5, 3]
+steps = [ { bytes = 'abcdefg\r\nhi' }, { span = { kind = "line", at = [0, 3] }, result = [[0, 0], [1, 4]] }, { span = { kind = "line", at = [2, 0] }, result = [[2, 0], [2, 4]] } ]
+principle = 1
+sources = [
+  "xterm(1) (https://invisible-island.net/xterm/manpage/xterm.html), pointer button one: \"Triple-clicking selects by lines.\"",
+  "xterm(1) (https://invisible-island.net/xterm/manpage/xterm.html), pointer button one: \"Logical words and lines selected by double- or triple- clicking may wrap across more than one screen line if lines were wrapped by xterm itself rather than by the application running in the window.\"",
+]

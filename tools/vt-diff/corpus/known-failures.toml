@@ -416,6 +416,11 @@ case = "csi_s_with_a_parameter_does_not_save"
 reason = "CSI 1 s saves: the CSI table passes no Sequence to save_cursor_sco, so the parameter check cannot run; needs a routing fix in plan 01's dispatch/csi.rs (owner)"
 
 [[failure]]
+engine = "jetty-vt"
+case = "text_restores_tabs"
+reason = "HT sets no tab-start bit; body: plan 02 R2 follow-up (grid::row mark_tab_start, ops::tabs::horizontal_tab)"
+
+[[failure]]
 engine = "rio"
 case = "alt_1047_clears_on_exit"
 reason = "ignores mode 1047 (and 47, 1048): it stays on one screen, so the X written under 1047 is still there when 47 is set"

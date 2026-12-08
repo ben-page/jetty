@@ -1,5 +1,0 @@
-Text extraction
-Word and line boundaries
-Regex search over scrollback
-Occupied line length
-Prompt row marks
