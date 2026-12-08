@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::keys;
+use crate::notifications::{NotificationSettings, TraySettings};
 use crate::profiles::{self, Profile, default_profiles};
 use crate::schemes;
 
@@ -606,6 +607,10 @@ pub struct Settings {
     pub status: StatusSettings,
     /// The activity panel (`[activity_panel]`).
     pub activity_panel: ActivityPanelSettings,
+    /// Which attention changes notify (`[notifications]`).
+    pub notifications: NotificationSettings,
+    /// The tray icon (`[tray]`).
+    pub tray: TraySettings,
 }
 
 impl Default for Settings {
@@ -628,6 +633,8 @@ impl Default for Settings {
             workspaces: WorkspaceSettings::default(),
             status: StatusSettings::default(),
             activity_panel: ActivityPanelSettings::default(),
+            notifications: NotificationSettings::default(),
+            tray: TraySettings::default(),
         }
     }
 }
@@ -1084,12 +1091,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ok = write(
             &dir,
-            "[keys]\nnew_tab = \"ctrl+shift+o\"\n[[profiles]]\nname = \"A\"\nshortcut = \"ctrl+shift+t\"\n",
+            "[keys]\nnew_tab = \"ctrl+shift+k\"\n[[profiles]]\nname = \"A\"\nshortcut = \"ctrl+shift+t\"\n",
         );
         assert!(load(&ok).is_ok());
         let bad = write(
             &dir,
-            "[keys]\nnew_tab = \"ctrl+shift+o\"\n[[profiles]]\nname = \"A\"\nshortcut = \"ctrl+shift+o\"\n",
+            "[keys]\nnew_tab = \"ctrl+shift+k\"\n[[profiles]]\nname = \"A\"\nshortcut = \"ctrl+shift+k\"\n",
         );
         let err = load(&bad).unwrap_err().to_string();
         assert!(err.contains("new_tab"), "{err}");
@@ -1263,5 +1270,38 @@ mod tests {
     fn rgb_roundtrip() {
         assert_eq!(Rgb::parse("#0aFF10").unwrap(), Rgb(10, 255, 16));
         assert_eq!(Rgb(10, 255, 16).to_string(), "#0aff10");
+    }
+
+    #[test]
+    fn notification_defaults() {
+        let d = Settings::default();
+        let n = &d.notifications;
+        assert!(n.enabled);
+        assert_eq!(n.when, crate::NotifyWhen::Unfocused);
+        assert!(n.needs_you && n.failed && n.done && n.program);
+        assert!(!n.gone_quiet && !n.working && !n.new_output);
+        assert!(d.tray.enabled);
+    }
+
+    #[test]
+    fn notifications_parse_and_reject_unknown_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = write(
+            &dir,
+            "[notifications]\nwhen = \"always\"\nprogram = false\ngone_quiet = true\n[tray]\nenabled = false\n",
+        );
+        let s = load(&p).unwrap();
+        assert_eq!(s.notifications.when, crate::NotifyWhen::Always);
+        assert!(!s.notifications.program);
+        assert!(s.notifications.gone_quiet);
+        assert!(s.notifications.done, "unset keys keep their defaults");
+        assert!(!s.tray.enabled);
+        let p = write(&dir, "[notifications]\nseen = true\n");
+        let err = load(&p).unwrap_err().to_string();
+        assert!(err.contains("seen"), "{err}");
+        let p = write(&dir, "[notifications]\nwhen = \"never\"\n");
+        assert!(load(&p).is_err());
+        let p = write(&dir, "[tray]\nbogus = 1\n");
+        assert!(load(&p).is_err());
     }
 }

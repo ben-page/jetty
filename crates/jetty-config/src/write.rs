@@ -20,6 +20,8 @@ pub enum SettingChange {
     TabPosition(TabPosition),
     /// `font.size_px`.
     FontSize(f32),
+    /// `tray.enabled`.
+    TrayEnabled(bool),
 }
 
 /// Sets one value in the config file, keeping everything else byte for byte.
@@ -70,6 +72,7 @@ fn apply(doc: &mut DocumentMut, change: &SettingChange) -> Result<(), String> {
     let (table, key, mut new) = match change {
         SettingChange::TabStyle(style) => ("tabs", "style", Value::from(style.as_str())),
         SettingChange::TabPosition(pos) => ("tabs", "position", Value::from(pos.as_str())),
+        SettingChange::TrayEnabled(on) => ("tray", "enabled", Value::from(*on)),
         // Through the shortest decimal form, so 14.5f32 is written 14.5.
         SettingChange::FontSize(px) => (
             "font",
@@ -308,5 +311,26 @@ mod tests {
         let s = load(&p).unwrap();
         assert_eq!(s.tabs.style, TabStyle::Scroll);
         assert!((s.font.size_px - 18.5).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn write_tray_enabled_keeps_the_rest_of_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = file(
+            &dir,
+            "# mine\n[tray]\nenabled = true  # on\n\n[font]\nsize_px = 15.0\n",
+        );
+        write_setting(&p, &SettingChange::TrayEnabled(false)).unwrap();
+        assert_eq!(
+            fs::read_to_string(&p).unwrap(),
+            "# mine\n[tray]\nenabled = false  # on\n\n[font]\nsize_px = 15.0\n"
+        );
+        let p = file(&dir, "# c\nscrollback_lines = 500\n");
+        write_setting(&p, &SettingChange::TrayEnabled(false)).unwrap();
+        assert_eq!(
+            fs::read_to_string(&p).unwrap(),
+            "# c\nscrollback_lines = 500\n\n[tray]\nenabled = false\n"
+        );
+        assert!(!load(&p).unwrap().tray.enabled);
     }
 }

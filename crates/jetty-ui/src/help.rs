@@ -69,7 +69,7 @@ mod tests {
     fn shortcut_rows_follow_bindings_and_profiles() {
         let mut keys = KeyOverrides::default();
         keys.0
-            .insert("new_tab".to_owned(), "ctrl+shift+o".to_owned());
+            .insert("new_tab".to_owned(), "ctrl+shift+k".to_owned());
         let mut bound = bindings(&keys).unwrap();
         bound.retain(|(_, a)| *a != Action::ClosePane);
         let mut htop = Profile::default();
@@ -82,7 +82,7 @@ mod tests {
                 .find(|(w, _)| w == what)
                 .map(|(_, k)| k.as_str())
         };
-        assert_eq!(find("New Tab"), Some("Ctrl+Shift+O"));
+        assert_eq!(find("New Tab"), Some("Ctrl+Shift+K"));
         assert_eq!(find(action_label(Action::ClosePane)), None);
         assert_eq!(find("New Tab: Htop"), Some("Ctrl+Alt+H"));
         assert_eq!(find("New Tab: "), None, "profile 0 has no shortcut");
