@@ -949,10 +949,13 @@ fn server_with_helper() -> (TestServer, crossbeam_channel::Receiver<()>) {
 }
 
 #[test]
-fn helper_starts_after_the_first_real_window_only() {
-    // Connections without a workspace cannot be attached first: they do not
-    // keep a server alive. So the first window starts it, and neither an
-    // empty window, the tray nor a second window starts it again.
+fn helper_starts_once_per_server_lifetime() {
+    // Proves once-per-lifetime only: the first window starts it, and neither
+    // an empty window, the tray nor a second window starts it again. That
+    // observers alone never launch is the Helper unit tests' job (a server
+    // with only observers has no terminals and exits, so none can be
+    // attached first), and so is the empty window promoted by choosing a
+    // workspace: it reaches the same `register_client` call.
     let (server, launches) = server_with_helper();
     let (_w1, _) = attach(&server);
     assert!(

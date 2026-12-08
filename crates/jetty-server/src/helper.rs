@@ -103,6 +103,60 @@ impl Helper {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Counts launches.
+    #[derive(Default)]
+    struct Count(AtomicUsize);
+
+    impl HelperLauncher for Count {
+        fn launch(&self) -> io::Result<()> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    fn helper() -> (Helper, Arc<Count>) {
+        let count = Arc::new(Count::default());
+        (Helper::new(Some(count.clone())), count)
+    }
+
+    fn launches(c: &Count) -> usize {
+        c.0.load(Ordering::SeqCst)
+    }
+
+    /// Observers never call `start_once`; a tray leaving unannounced before
+    /// any real window started the helper launches nothing.
+    #[test]
+    fn a_tray_leaving_before_the_first_real_window_launches_nothing() {
+        let (mut h, count) = helper();
+        let t0 = Instant::now();
+        h.restart(t0);
+        h.restart(t0 + Duration::from_secs(1));
+        assert_eq!(launches(&count), 0);
+        h.start_once(t0);
+        assert_eq!(launches(&count), 1, "the first real window starts it");
+    }
+
+    #[test]
+    fn start_once_launches_once_and_restart_is_bounded() {
+        let (mut h, count) = helper();
+        let t0 = Instant::now();
+        h.start_once(t0);
+        h.start_once(t0 + Duration::from_secs(1));
+        assert_eq!(launches(&count), 1, "once per lifetime");
+        h.restart(t0 + Duration::from_secs(2));
+        h.restart(t0 + Duration::from_secs(3));
+        h.restart(t0 + Duration::from_secs(4));
+        assert_eq!(launches(&count), 3, "the budget is three per window");
+    }
+
+    #[test]
+    fn no_launcher_launches_nothing() {
+        let mut h = Helper::new(None);
+        h.start_once(Instant::now());
+        h.restart(Instant::now());
+    }
 
     #[test]
     fn respawn_budget_allows_three_per_window() {

@@ -493,9 +493,6 @@ mod tests {
         assert_eq!(hook_exe(deleted, gone), None);
     }
 
-    /// m32: a hook socket that cannot be bound leaves the agent host running
-    /// without one (transcripts still feed the activity) instead of no agent
-    /// features at all.
     #[test]
     fn jetty_tray_0_disables_the_helper() {
         assert!(helper_enabled(None));
@@ -507,6 +504,9 @@ mod tests {
         assert!(!helper_enabled(Some("OFF")));
     }
 
+    /// m32: a hook socket that cannot be bound leaves the agent host running
+    /// without one (transcripts still feed the activity) instead of no agent
+    /// features at all.
     #[test]
     fn agent_host_starts_without_a_hook_socket_it_cannot_bind() {
         let dir = tempfile::tempdir().unwrap();
