@@ -1,10 +1,11 @@
 //! Proves other crates can build the `non_exhaustive` types the way the server does.
 
 use jetty_protocol::{
-    AttachTo, BranchView, ClientMsg, ClientPrefs, ContextView, CursorShape, EncodedRow, LaunchCwd,
-    LaunchPlace, LaunchSpec, Modes, MouseMode, RowBuilder, ScratchView, ServerMsg, Style,
-    TermUpdate, TerminalId, TerminalView, WindowModeView, WorkspaceId, WorkspaceSummary,
-    WorkspaceTarget, WorkspaceView, flags,
+    AttachTo, BranchView, CaseMode, ClientMsg, ClientPrefs, ContextView, CursorShape, Direction,
+    EncodedRow, KeyCode, KeyEvent, KeyKind, KeyName, LaunchCwd, LaunchPlace, LaunchSpec, Modes,
+    MouseMode, PatternKind, Pos, PosRange, RowBuilder, ScratchView, ScreenView, SearchOutcome,
+    SearchQuery, ServerMsg, Style, TermUpdate, TerminalId, TerminalView, WindowModeView,
+    WorkspaceId, WorkspaceSummary, WorkspaceTarget, WorkspaceView, flags,
 };
 
 #[test]
@@ -183,4 +184,53 @@ fn server_and_client_can_build_overview_types() {
         activation_token: Some("tok".into()),
     };
     assert!(jetty_protocol::validate_client_msg(&reveal).is_ok());
+}
+
+#[test]
+fn new_wire_types_are_constructible() {
+    let start = Pos::new(ScreenView::Alternate, 4, 2);
+    let mut end = Pos::new(ScreenView::Alternate, 4, 9);
+    end.offset = 10;
+    let range = PosRange::new(start, end);
+
+    let mut event = KeyEvent::new(KeyCode::Named(KeyName::Enter), KeyKind::Repeat);
+    event.mods = 1;
+    event.text = "\r".into();
+    event.shifted = Some('A');
+    event.base_layout = Some('a');
+
+    let mut query = SearchQuery::new("a+".into(), start);
+    query.kind = PatternKind::Regex;
+    query.case = CaseMode::Insensitive;
+    query.direction = Direction::Forward;
+
+    let msgs = [
+        ClientMsg::Key {
+            term: TerminalId::from(1),
+            event,
+        },
+        ClientMsg::Text {
+            term: TerminalId::from(1),
+            text: "x".into(),
+        },
+        ClientMsg::SelectRange {
+            term: TerminalId::from(1),
+            range,
+            block: false,
+        },
+        ClientMsg::Search {
+            term: TerminalId::from(1),
+            request: 1,
+            query,
+        },
+    ];
+    for m in &msgs {
+        assert!(jetty_protocol::validate_client_msg(m).is_ok(), "{m:?}");
+    }
+    let found = ServerMsg::SearchResult {
+        term: TerminalId::from(1),
+        request: 1,
+        outcome: SearchOutcome::Found(range),
+    };
+    assert!(jetty_protocol::validate_server_msg(&found).is_ok());
 }

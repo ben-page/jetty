@@ -9,12 +9,13 @@
 
 use jetty_protocol::{
     ActivityEntryView, AttachTo, AttentionView, BranchView, ClientMsg, ClientPrefs, Color,
-    ConsentChoice, ConsentView, ContextView, CursorShape, EncodedRow, EntryStateView, LaunchCwd,
-    LaunchPlace, LaunchSpec, NotificationView, NotifySourceView, OccasionView, OverviewTab,
-    OverviewTerminal, OverviewView, OverviewWorkspace, PROTO_VERSION, Run, ScratchView, ServerMsg,
-    StatusView, Style, TabId, TabView, TermUpdate, TerminalId, TerminalView, UrgencyView,
-    WindowModeView, WorkspaceId, WorkspaceSummary, WorkspaceTarget, WorkspaceView, flags,
-    write_msg,
+    ConsentChoice, ConsentView, ContextView, CursorShape, EncodedRow, EntryStateView, KeyCode,
+    KeyEvent, KeyKind, KeyName, LaunchCwd, LaunchPlace, LaunchSpec, NotificationView,
+    NotifySourceView, OccasionView, OverviewTab, OverviewTerminal, OverviewView, OverviewWorkspace,
+    PROTO_VERSION, Pos, PosRange, Run, ScratchView, ScreenView, SearchOutcome, SearchQuery,
+    ServerMsg, SpanKind, StatusView, Style, TabId, TabView, TermUpdate, TerminalId, TerminalView,
+    UrgencyView, WindowModeView, WorkspaceId, WorkspaceSummary, WorkspaceTarget, WorkspaceView,
+    flags, write_msg,
 };
 
 fn framed<T: serde::Serialize>(msg: &T) -> Vec<u8> {
@@ -36,8 +37,8 @@ fn assert_bytes<T: serde::Serialize>(msg: &T, want: &str) {
 }
 
 #[test]
-fn proto_version_is_9() {
-    assert_eq!(PROTO_VERSION, 9);
+fn proto_version_is_10() {
+    assert_eq!(PROTO_VERSION, 10);
 }
 
 #[test]
@@ -47,7 +48,7 @@ fn client_messages_are_pinned() {
             proto: PROTO_VERSION,
             client_version: "jetty".into(),
         },
-        "08 00 00 00 00 09 05 6a 65 74 74 79",
+        "08 00 00 00 00 0a 05 6a 65 74 74 79",
     );
     assert_bytes(
         &ClientMsg::Input {
@@ -253,17 +254,22 @@ fn server_messages_are_pinned() {
     u.history = 5;
     u.epoch = 1;
     u.scrolled = 300;
+    u.row_starts = vec![
+        Pos::new(ScreenView::Primary, 300, 0),
+        Pos::new(ScreenView::Primary, 300, 80),
+    ];
+    u.oldest = Pos::new(ScreenView::Primary, 12, 0);
     let mut unset = u.clone();
     assert_bytes(
         &ServerMsg::TermUpdate(u),
-        "29 00 00 00 03 07 ac 02 04 02 01 01 01 01 01 02 01 02 03 01 02 68 69 01 01 02 cc 81 00 01 02 01 00 00 00 01 00 00 00 00 00 05 01 ac 02",
+        "35 00 00 00 03 07 ac 02 04 02 01 01 01 01 01 02 01 02 03 01 02 68 69 01 01 02 cc 81 00 01 02 01 00 00 00 01 00 00 00 00 00 05 01 ac 02 02 00 ac 02 00 00 ac 02 50 00 0c 00",
     );
     // Appended in PROTO_VERSION 6: `CursorShape::Unset` is variant 3, the
     // cursor's last byte (after row 1, col 2, visible).
     unset.cursor.shape = CursorShape::Unset;
     assert_bytes(
         &ServerMsg::TermUpdate(unset),
-        "29 00 00 00 03 07 ac 02 04 02 01 01 01 01 01 02 01 02 03 01 02 68 69 01 01 02 cc 81 00 01 02 01 03 00 00 01 00 00 00 00 00 05 01 ac 02",
+        "35 00 00 00 03 07 ac 02 04 02 01 01 01 01 01 02 01 02 03 01 02 68 69 01 01 02 cc 81 00 01 02 01 03 00 00 01 00 00 00 00 00 05 01 ac 02 02 00 ac 02 00 00 ac 02 50 00 0c 00",
     );
     assert_bytes(&CursorShape::Unset, "01 00 00 00 03");
     assert_bytes(&ServerMsg::WindowClosed, "01 00 00 00 08");
@@ -450,5 +456,115 @@ fn overview_messages_are_pinned() {
     assert_bytes(
         &ServerMsg::Overview(overview),
         "20 00 00 00 11 01 07 01 77 00 01 e8 07 00 01 03 01 74 06 01 05 00 06 00 00 02 73 68 00 01 00 01 00 00 00 00",
+    );
+}
+
+fn at(line: u64, offset: u32) -> Pos {
+    Pos::new(ScreenView::Primary, line, offset)
+}
+
+#[test]
+fn key_and_text_messages_are_pinned() {
+    // Appended in PROTO_VERSION 10, after the Overview's seven: Key is ClientMsg variant 45 (0x2d),
+    // Text 46, FocusReport 47. A `Char` key is `KeyCode` variant 0 then the char as a
+    // length-prefixed string; `Named` is variant 1, and `KeyName::F` is variant 76 (0x4c).
+    let mut event = KeyEvent::new(KeyCode::Char('a'), KeyKind::Press);
+    event.mods = 5;
+    event.text = "a".into();
+    event.shifted = Some('A');
+    event.base_layout = Some('a');
+    assert_bytes(
+        &ClientMsg::Key {
+            term: TerminalId::from(7),
+            event,
+        },
+        "0f 00 00 00 2d 07 00 01 61 05 00 01 61 01 01 41 01 01 61",
+    );
+    assert_bytes(
+        &ClientMsg::Key {
+            term: TerminalId::from(7),
+            event: KeyEvent::new(KeyCode::Named(KeyName::F(12)), KeyKind::Release),
+        },
+        "0a 00 00 00 2d 07 01 4c 0c 00 02 00 00 00",
+    );
+    assert_bytes(
+        &ClientMsg::Text {
+            term: TerminalId::from(7),
+            text: "日本".into(),
+        },
+        "09 00 00 00 2e 07 06 e6 97 a5 e6 9c ac",
+    );
+    assert_bytes(
+        &ClientMsg::FocusReport {
+            term: TerminalId::from(7),
+            focused: true,
+        },
+        "03 00 00 00 2f 07 01",
+    );
+}
+
+#[test]
+fn query_messages_are_pinned() {
+    let term = TerminalId::from(7);
+    let range = PosRange::new(at(300, 5), at(300, 9));
+    // ClientMsg variants 48 (0x30) to 50. A `Pos` is screen (0 primary), line varint, offset varint.
+    assert_bytes(
+        &ClientMsg::SelectRange {
+            term,
+            range: PosRange::new(at(300, 5), Pos::new(ScreenView::Alternate, 2, 0)),
+            block: true,
+        },
+        "0a 00 00 00 30 07 00 ac 02 05 01 02 00 01",
+    );
+    assert_bytes(
+        &ClientMsg::Span {
+            term,
+            request: 3,
+            at: at(300, 5),
+            kind: SpanKind::Line,
+            word_chars: "-_".into(),
+        },
+        "0b 00 00 00 31 07 03 00 ac 02 05 01 02 2d 5f",
+    );
+    // The query is pattern, kind (literal), case (smart is 2), from, direction (backward is 1).
+    assert_bytes(
+        &ClientMsg::Search {
+            term,
+            request: 4,
+            query: SearchQuery::new("ab".into(), at(300, 5)),
+        },
+        "0d 00 00 00 32 07 04 02 61 62 00 02 00 ac 02 05 01",
+    );
+    // ServerMsg variants 21 (0x15) and 22, after the Overview's four.
+    assert_bytes(
+        &ServerMsg::Span {
+            term,
+            request: 3,
+            range: Some(range),
+        },
+        "0c 00 00 00 15 07 03 01 00 ac 02 05 00 ac 02 09",
+    );
+    assert_bytes(
+        &ServerMsg::Span {
+            term,
+            request: 3,
+            range: None,
+        },
+        "04 00 00 00 15 07 03 00",
+    );
+    let result = |outcome| ServerMsg::SearchResult {
+        term,
+        request: 4,
+        outcome,
+    };
+    assert_bytes(
+        &result(SearchOutcome::Found(range)),
+        "0c 00 00 00 16 07 04 00 00 ac 02 05 00 ac 02 09",
+    );
+    assert_bytes(&result(SearchOutcome::NotFound), "04 00 00 00 16 07 04 01");
+    assert_bytes(&result(SearchOutcome::Gone), "04 00 00 00 16 07 04 02");
+    assert_bytes(
+        &result(SearchOutcome::BadPattern("x".into())),
+        "06 00 00 00 16 07 04 03 01 78",
     );
 }

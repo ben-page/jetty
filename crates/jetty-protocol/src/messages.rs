@@ -4,7 +4,10 @@
 //! `From` conversions exist both ways. All public enums and structs are `#[non_exhaustive]`:
 //! match enums with a `_` arm, and build structs with `Default` plus field assignment.
 
+use crate::keys::KeyEvent;
+use crate::positions::{Pos, PosRange, SpanKind};
 use crate::row::EncodedRow;
+use crate::search::{SearchOutcome, SearchQuery};
 use serde::{Deserialize, Serialize};
 
 macro_rules! wire_id {
@@ -99,7 +102,9 @@ pub enum MouseMode {
     Motion,
 }
 
-/// Terminal modes the client needs to encode input.
+/// Terminal modes. The client reads `mouse` and `alt_screen`; the server
+/// encodes input (since `PROTO_VERSION` 10), so the other fields are filled
+/// truthfully but no longer drive the client.
 // Independent protocol flags; a state machine would not model them.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -208,13 +213,19 @@ pub struct TermUpdate {
     pub display_offset: u32,
     /// Lines of scrollback available.
     pub history: u32,
-    /// The terminal's line epoch: absolute lines of one epoch name the same
-    /// text; a clear or resize starts a new one.
+    /// Retired in `PROTO_VERSION` 10: always 0. Positions ([`Pos`]) replace
+    /// epochs; they survive a resize and a clear.
     pub epoch: u32,
-    /// Lines scrolled off the top of the live screen in this epoch. The live
-    /// screen's top row is absolute line `scrolled`; viewport row `r` at
-    /// `display_offset` is line `scrolled - display_offset + r`.
+    /// Retired in `PROTO_VERSION` 10: always 0 (see [`TermUpdate::row_starts`]).
     pub scrolled: u64,
+    /// The position of each viewport row's first cell, one per row. A cell's
+    /// position is its row's start plus its column. Appended in
+    /// `PROTO_VERSION` 10.
+    pub row_starts: Vec<Pos>,
+    /// The oldest position the update's screen holds: its first history row,
+    /// or its top row with no history. A selection starting before it has been
+    /// evicted. Appended in `PROTO_VERSION` 10.
+    pub oldest: Pos,
 }
 
 /// Deepest layout tree [`LayoutView::to_layout`] accepts.
@@ -851,15 +862,18 @@ pub enum ClientMsg {
         /// Time spent drawing, in milliseconds.
         draw_ms: f32,
     },
-    /// Keyboard input bytes for a terminal.
+    /// Keyboard input bytes for a terminal, written as given. The Jetty
+    /// client sends [`ClientMsg::Key`] and [`ClientMsg::Text`] instead since
+    /// `PROTO_VERSION` 10; tests and tools still use this.
     Input {
         /// Target terminal.
         term: TerminalId,
         /// Bytes to write to the PTY.
         bytes: Vec<u8>,
     },
-    /// Text to paste, already framed by the client (bracketed when the
-    /// terminal enabled bracketed paste); the server writes it as given.
+    /// Text to paste: raw text, which the server encodes for the terminal's
+    /// modes (bracketed when the program asked for it). Meaning changed in
+    /// `PROTO_VERSION` 10; before it the client framed the text itself.
     Paste {
         /// Target terminal.
         term: TerminalId,
@@ -1015,10 +1029,9 @@ pub enum ClientMsg {
     ToggleScratch,
     /// Turn this window's scratch terminal into a tab.
     PromoteScratch,
-    /// Like [`ClientMsg::SelectText`], with absolute lines (see
-    /// [`TermUpdate::scrolled`]) that output cannot shift. Answered with
-    /// exactly one [`ServerMsg::SelectedText`], empty if `epoch` is stale or
-    /// the lines have rotated out of the scrollback.
+    /// Retired in `PROTO_VERSION` 10: answered with exactly one empty
+    /// [`ServerMsg::SelectedText`]. Use [`ClientMsg::SelectRange`]. It was
+    /// [`ClientMsg::SelectText`] with absolute lines that output cannot shift.
     SelectTextAbs {
         /// Target terminal.
         term: TerminalId,
@@ -1139,6 +1152,69 @@ pub enum ClientMsg {
         /// A short hint for the user when something is missing (at most 2048 bytes).
         hint: Option<String>,
     },
+    /// A key event for a terminal; the server's engine decides which bytes
+    /// the program receives. Appended in `PROTO_VERSION` 10.
+    Key {
+        /// Target terminal.
+        term: TerminalId,
+        /// The event.
+        event: KeyEvent,
+    },
+    /// Text with no key behind it, such as an input-method commit. Appended in
+    /// `PROTO_VERSION` 10.
+    Text {
+        /// Target terminal.
+        term: TerminalId,
+        /// The text (at most `MAX_INPUT` bytes).
+        text: String,
+    },
+    /// The terminal gained or lost the keyboard's focus. The server sends the
+    /// program a focus report if it asked for them. Appended in
+    /// `PROTO_VERSION` 10.
+    FocusReport {
+        /// Target terminal.
+        term: TerminalId,
+        /// Whether it has focus.
+        focused: bool,
+    },
+    /// Ask for the text between two positions. Answered with exactly one
+    /// [`ServerMsg::SelectedText`], empty if a position names text the
+    /// terminal no longer holds. Appended in `PROTO_VERSION` 10.
+    SelectRange {
+        /// Target terminal.
+        term: TerminalId,
+        /// The range, both ends included.
+        range: PosRange,
+        /// Rectangular selection.
+        block: bool,
+    },
+    /// Ask for the word or line around a position. Answered with exactly one
+    /// [`ServerMsg::Span`] carrying the same `request`. Appended in
+    /// `PROTO_VERSION` 10.
+    Span {
+        /// Target terminal.
+        term: TerminalId,
+        /// The client's id for this request, echoed in the answer.
+        request: u32,
+        /// The position.
+        at: Pos,
+        /// Word or line.
+        kind: SpanKind,
+        /// Characters besides letters and digits that belong to a word (at
+        /// most `MAX_WORD_CHARS` bytes).
+        word_chars: String,
+    },
+    /// Search a terminal's text. Answered with exactly one
+    /// [`ServerMsg::SearchResult`] carrying the same `request`. Appended in
+    /// `PROTO_VERSION` 10.
+    Search {
+        /// Target terminal.
+        term: TerminalId,
+        /// The client's id for this request, echoed in the answer.
+        request: u32,
+        /// What to search for, and from where.
+        query: SearchQuery,
+    },
 }
 
 /// Messages from server to client.
@@ -1249,13 +1325,32 @@ pub enum ServerMsg {
     },
     /// Open the Overview in this window with this request.
     OverviewRequest(OverviewRequest),
+    /// The answer to [`ClientMsg::Span`]; `None` when the position names no
+    /// text. Appended in `PROTO_VERSION` 10.
+    Span {
+        /// The terminal.
+        term: TerminalId,
+        /// The request's id.
+        request: u32,
+        /// The span, both ends included.
+        range: Option<PosRange>,
+    },
+    /// The answer to [`ClientMsg::Search`]. Appended in `PROTO_VERSION` 10.
+    SearchResult {
+        /// The terminal.
+        term: TerminalId,
+        /// The request's id.
+        request: u32,
+        /// What the search found.
+        outcome: SearchOutcome,
+    },
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::row::{Color, Run, Style};
-    use crate::{FrameReader, write_msg};
+    use crate::{FrameReader, KeyCode, KeyKind, KeyName, ScreenView, write_msg};
 
     fn t(n: u64) -> TerminalId {
         TerminalId(n)
@@ -1367,7 +1462,46 @@ mod tests {
             },
         ];
         msgs.extend(client_msgs_since_3());
+        msgs.extend(client_msgs_since_10());
         msgs
+    }
+
+    /// Client messages appended in `PROTO_VERSION` 10.
+    fn client_msgs_since_10() -> Vec<ClientMsg> {
+        vec![
+            ClientMsg::Key {
+                term: t(1),
+                event: KeyEvent::new(KeyCode::Named(KeyName::PageUp), KeyKind::Repeat),
+            },
+            ClientMsg::Text {
+                term: t(1),
+                text: "日本".into(),
+            },
+            ClientMsg::FocusReport {
+                term: t(1),
+                focused: false,
+            },
+            ClientMsg::SelectRange {
+                term: t(1),
+                range: PosRange::new(
+                    Pos::new(ScreenView::Primary, 4, 0),
+                    Pos::new(ScreenView::Primary, 6, 9),
+                ),
+                block: true,
+            },
+            ClientMsg::Span {
+                term: t(1),
+                request: 2,
+                at: Pos::new(ScreenView::Primary, 4, 3),
+                kind: SpanKind::Word,
+                word_chars: "-_".into(),
+            },
+            ClientMsg::Search {
+                term: t(1),
+                request: 3,
+                query: SearchQuery::new("a.c".into(), Pos::new(ScreenView::Primary, 4, 3)),
+            },
+        ]
     }
 
     /// The client messages appended since `PROTO_VERSION` 3.
@@ -1657,8 +1791,12 @@ mod tests {
             },
             display_offset: 12,
             history: 3400,
-            epoch: 4,
-            scrolled: 5000,
+            epoch: 0,
+            scrolled: 0,
+            row_starts: (0..24)
+                .map(|r| Pos::new(ScreenView::Alternate, 90 + r, 0))
+                .collect(),
+            oldest: Pos::new(ScreenView::Alternate, 7, 3),
         };
         let mut msgs = vec![
             ServerMsg::Welcome {
@@ -1758,6 +1896,19 @@ mod tests {
                 urgency: Some(UrgencyView::Low),
                 occasion: Some(OccasionView::Invisible),
             }),
+            ServerMsg::Span {
+                term: t(1),
+                request: 2,
+                range: Some(PosRange::new(
+                    Pos::new(ScreenView::Primary, 4, 3),
+                    Pos::new(ScreenView::Primary, 4, 7),
+                )),
+            },
+            ServerMsg::SearchResult {
+                term: t(1),
+                request: 3,
+                outcome: SearchOutcome::BadPattern("unclosed group".into()),
+            },
         ]
     }
 

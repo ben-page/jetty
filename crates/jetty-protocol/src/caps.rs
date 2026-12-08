@@ -1,9 +1,11 @@
 //! Size caps for peer-supplied data and the validation that enforces them.
 
+use crate::keys::{KeyCode, KeyEvent, KeyName};
 use crate::messages::{
     BranchView, ClientMsg, ContextView, LaunchCwd, LaunchSpec, OverviewTerminal, ServerMsg,
-    TerminalView,
+    TermUpdate, TerminalView,
 };
+use crate::search::SearchOutcome;
 
 /// Largest frame body accepted or written (64 MiB).
 pub const MAX_FRAME: usize = 64 * 1024 * 1024;
@@ -52,6 +54,16 @@ pub const MAX_ACTIVATION_TOKEN: usize = 256;
 pub const MAX_OVERVIEW_TERMINALS: usize = 4096;
 /// Longest `DesktopServices` hint, in bytes.
 pub const MAX_DESKTOP_HINT: usize = 2048;
+/// Longest `KeyEvent::text`, in bytes.
+pub const MAX_KEY_TEXT: usize = 64;
+/// Longest `Span::word_chars`, in bytes.
+pub const MAX_WORD_CHARS: usize = 256;
+/// Longest `SearchQuery::pattern`, in bytes.
+pub const MAX_SEARCH_PATTERN: usize = 4096;
+/// Longest `SearchOutcome::BadPattern` message, in bytes.
+pub const MAX_SEARCH_ERROR: usize = 1024;
+/// Function keys the engine names, `F1` to `F35`.
+const FUNCTION_KEYS: std::ops::RangeInclusive<u8> = 1..=35;
 /// Longest `client_version` string, in bytes.
 const MAX_VERSION: usize = 64;
 
@@ -86,6 +98,16 @@ pub enum CapError {
         /// The offending field.
         field: &'static str,
     },
+    /// A list did not hold the number of entries it must.
+    #[error("{field} holds {actual}, expected {expected}")]
+    CountMismatch {
+        /// The offending field.
+        field: &'static str,
+        /// The count it must hold.
+        expected: usize,
+        /// The count received.
+        actual: usize,
+    },
     /// A float was NaN or infinite, or not positive where required.
     #[error("{field} is not an acceptable number")]
     BadNumber {
@@ -103,6 +125,16 @@ fn check_len(field: &'static str, actual: usize, limit: usize) -> Result<(), Cap
         })
     } else {
         Ok(())
+    }
+}
+
+fn check_key(event: &KeyEvent) -> Result<(), CapError> {
+    check_len("key text", event.text.len(), MAX_KEY_TEXT)?;
+    match event.key {
+        KeyCode::Named(KeyName::F(n)) if !FUNCTION_KEYS.contains(&n) => Err(CapError::BadNumber {
+            field: "function key",
+        }),
+        _ => Ok(()),
     }
 }
 
@@ -276,6 +308,14 @@ pub fn validate_client_msg(msg: &ClientMsg) -> Result<(), CapError> {
         }
         ClientMsg::Input { bytes, .. } => check_len("input", bytes.len(), MAX_INPUT),
         ClientMsg::Paste { text, .. } => check_len("paste", text.len(), MAX_PASTE),
+        ClientMsg::Key { event, .. } => check_key(event),
+        ClientMsg::Text { text, .. } => check_len("text", text.len(), MAX_INPUT),
+        ClientMsg::Span { word_chars, .. } => {
+            check_len("word chars", word_chars.len(), MAX_WORD_CHARS)
+        }
+        ClientMsg::Search { query, .. } => {
+            check_len("search pattern", query.pattern.len(), MAX_SEARCH_PATTERN)
+        }
         ClientMsg::Resize { cols, rows, .. } => {
             check_dim("cols", *cols)?;
             check_dim("rows", *rows)
@@ -315,27 +355,41 @@ pub fn validate_client_msg(msg: &ClientMsg) -> Result<(), CapError> {
     }
 }
 
+/// A screen update's dimensions and counts agree with each other.
+fn check_update(u: &TermUpdate) -> Result<(), CapError> {
+    check_dim("cols", u.cols)?;
+    check_dim("rows", u.rows)?;
+    check_len("changed rows", u.changed.len(), usize::from(u.rows))?;
+    for row in &u.changed {
+        if row.index >= u.rows {
+            return Err(CapError::TooLarge {
+                field: "row index",
+                limit: usize::from(u.rows) - 1,
+                actual: usize::from(row.index),
+            });
+        }
+    }
+    if u.row_starts.len() != usize::from(u.rows) {
+        return Err(CapError::CountMismatch {
+            field: "row starts",
+            expected: usize::from(u.rows),
+            actual: u.row_starts.len(),
+        });
+    }
+    Ok(())
+}
+
 /// Checks the sizes in a server message before the client allocates or indexes by them.
 ///
 /// # Errors
 /// Returns the first [`CapError`] found.
 pub fn validate_server_msg(msg: &ServerMsg) -> Result<(), CapError> {
     match msg {
-        ServerMsg::TermUpdate(u) => {
-            check_dim("cols", u.cols)?;
-            check_dim("rows", u.rows)?;
-            check_len("changed rows", u.changed.len(), usize::from(u.rows))?;
-            for row in &u.changed {
-                if row.index >= u.rows {
-                    return Err(CapError::TooLarge {
-                        field: "row index",
-                        limit: usize::from(u.rows) - 1,
-                        actual: usize::from(row.index),
-                    });
-                }
-            }
-            Ok(())
-        }
+        ServerMsg::TermUpdate(u) => check_update(u),
+        ServerMsg::SearchResult {
+            outcome: SearchOutcome::BadPattern(message),
+            ..
+        } => check_len("search error", message.len(), MAX_SEARCH_ERROR),
         ServerMsg::Workspace(w) => {
             for tab in &w.tabs {
                 check_len("layout nodes", tab.layout.nodes.len(), MAX_LAYOUT_NODES)?;
@@ -604,12 +658,120 @@ mod tests {
         assert!(validate_client_msg(&paste).is_err());
     }
 
+    fn key_msg(event: crate::KeyEvent) -> ClientMsg {
+        ClientMsg::Key {
+            term: term(),
+            event,
+        }
+    }
+
+    fn key_with_text(len: usize) -> ClientMsg {
+        let mut event = crate::KeyEvent::new(crate::KeyCode::Char('a'), crate::KeyKind::Press);
+        event.text = "x".repeat(len);
+        key_msg(event)
+    }
+
+    #[test]
+    fn key_text_over_the_cap_is_refused() {
+        assert!(validate_client_msg(&key_with_text(MAX_KEY_TEXT)).is_ok());
+        assert_eq!(
+            validate_client_msg(&key_with_text(MAX_KEY_TEXT + 1)),
+            Err(CapError::TooLarge {
+                field: "key text",
+                limit: MAX_KEY_TEXT,
+                actual: MAX_KEY_TEXT + 1
+            })
+        );
+    }
+
+    #[test]
+    fn f_key_out_of_range_is_refused() {
+        let f = |n| {
+            key_msg(crate::KeyEvent::new(
+                crate::KeyCode::Named(crate::KeyName::F(n)),
+                crate::KeyKind::Press,
+            ))
+        };
+        assert!(validate_client_msg(&f(1)).is_ok());
+        assert!(validate_client_msg(&f(35)).is_ok());
+        assert!(validate_client_msg(&f(0)).is_err());
+        assert!(validate_client_msg(&f(36)).is_err());
+    }
+
+    #[test]
+    fn text_over_max_input_is_refused() {
+        let text = |len| ClientMsg::Text {
+            term: term(),
+            text: "x".repeat(len),
+        };
+        assert!(validate_client_msg(&text(MAX_INPUT)).is_ok());
+        assert!(validate_client_msg(&text(MAX_INPUT + 1)).is_err());
+    }
+
+    #[test]
+    fn word_chars_over_the_cap_is_refused() {
+        let span = |len| ClientMsg::Span {
+            term: term(),
+            request: 1,
+            at: crate::Pos::default(),
+            kind: crate::SpanKind::Word,
+            word_chars: "x".repeat(len),
+        };
+        assert!(validate_client_msg(&span(MAX_WORD_CHARS)).is_ok());
+        assert!(validate_client_msg(&span(MAX_WORD_CHARS + 1)).is_err());
+    }
+
+    #[test]
+    fn search_pattern_over_the_cap_is_refused() {
+        let search = |len| ClientMsg::Search {
+            term: term(),
+            request: 1,
+            query: crate::SearchQuery::new("x".repeat(len), crate::Pos::default()),
+        };
+        assert!(validate_client_msg(&search(MAX_SEARCH_PATTERN)).is_ok());
+        assert!(validate_client_msg(&search(MAX_SEARCH_PATTERN + 1)).is_err());
+    }
+
+    #[test]
+    fn bad_pattern_message_over_the_cap_is_refused() {
+        let result = |len| ServerMsg::SearchResult {
+            term: term(),
+            request: 1,
+            outcome: crate::SearchOutcome::BadPattern("x".repeat(len)),
+        };
+        assert!(validate_server_msg(&result(MAX_SEARCH_ERROR)).is_ok());
+        assert!(validate_server_msg(&result(MAX_SEARCH_ERROR + 1)).is_err());
+    }
+
+    #[test]
+    fn row_starts_must_match_rows() {
+        let update = |starts: usize| {
+            ServerMsg::TermUpdate(crate::TermUpdate {
+                cols: 80,
+                rows: 3,
+                row_starts: vec![crate::Pos::default(); starts],
+                ..crate::TermUpdate::default()
+            })
+        };
+        assert!(validate_server_msg(&update(3)).is_ok());
+        assert_eq!(
+            validate_server_msg(&update(2)),
+            Err(CapError::CountMismatch {
+                field: "row starts",
+                expected: 3,
+                actual: 2
+            })
+        );
+        assert!(validate_server_msg(&update(4)).is_err());
+    }
+
     #[test]
     fn validate_server_rejects_bad_update() {
         use crate::{EncodedRow, TermUpdate};
         let mut u = TermUpdate {
             cols: 80,
             rows: 24,
+            row_starts: vec![crate::Pos::default(); 24],
             ..TermUpdate::default()
         };
         assert!(validate_server_msg(&ServerMsg::TermUpdate(u.clone())).is_ok());
@@ -621,6 +783,7 @@ mod tests {
         assert!(validate_server_msg(&ServerMsg::TermUpdate(u.clone())).is_err());
         u.changed.clear();
         u.rows = 0;
+        u.row_starts.clear();
         assert!(validate_server_msg(&ServerMsg::TermUpdate(u.clone())).is_err());
         u.rows = 2000;
         assert!(validate_server_msg(&ServerMsg::TermUpdate(u.clone())).is_err());
