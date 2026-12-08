@@ -895,3 +895,125 @@ Made while planning; Task 8 copies them into the rulings list.
 
 - **To plan 04** (only if Task 6 Step 4 finds it): reflow must carry `Row::marks` and `Row::exit_status` with the
   logical line's first row. Recorded as an ignored test and a known failure naming `grid::reflow`.
+
+---
+
+## Rulings for review
+
+Design §6.1. Every Task 7 corpus case (principle number per the design's list; each case carries its full quoted
+sources in `tools/vt-diff/corpus/`), then the decisions the run made, updated by what execution changed. The run was
+unattended; the owner reviews all of it. Expected values come from the sources and the plan's table, never from rio-vt
+or alacritty output; every case is a query case, so both report it not supported.
+
+### Corpus cases
+
+  `06-text.toml`:
+  - `text_stream_joins_soft_wraps` (principle 4): expects "abcdefgh". Deciding source: jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Text: "stream and block text between positions, joining soft wraps; the second cell of a wide character maps to the first"
+  - `text_hard_breaks_are_newlines` (principle 4): expects "ab\\ncd". Deciding source: jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Text: "stream and block text between positions, joining soft wraps; the second cell of a wide character maps to the first"
+  - `text_drops_trailing_blanks` (principle 3): expects "ab   c\\nd". Deciding source: xterm(1) (https://invisible-island.net/xterm/manpage/xterm.html), resource trimSelection: "If this resource is true, xterm will trim trailing spaces from text which is selected. It does not affect spaces which result in a wrapped line, nor will it trim the trailing newline from your selection. The default is "false"."
+  - `text_keeps_blanks_at_a_soft_wrap` (principle 3): expects "abcd efgh". Deciding source: xterm(1) (https://invisible-island.net/xterm/manpage/xterm.html), resource trimSelection: "If this resource is true, xterm will trim trailing spaces from text which is selected. It does not affect spaces which result in a wrapped line, nor will it trim the trailing newline from your selection. The default is "false"."
+  - `text_blank_rows_are_empty_lines` (principle 3): expects "a\\n\\nb". Deciding source: xterm(1) (https://invisible-island.net/xterm/manpage/xterm.html), resource trimSelection: "If this resource is true, xterm will trim trailing spaces from text which is selected. It does not affect spaces which result in a wrapped line, nor will it trim the trailing newline from your selection. The default is "false"."
+  - `text_block_is_a_rectangle` (principle 4): expects "bcd\\nhij\\nnop". Deciding source: jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Text: "stream and block text between positions, joining soft wraps; the second cell of a wide character maps to the first"
+  - `text_block_keeps_wrapped_rows_apart` (principle 4): expects "abcde\\nfgh". Deciding source: jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Text: "stream and block text between positions, joining soft wraps; the second cell of a wide character maps to the first"
+  - `text_spacer_maps_to_its_wide_char` (principle 4): expects "中b". Deciding source: jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Text: "stream and block text between positions, joining soft wraps; the second cell of a wide character maps to the first"
+  - `text_keeps_zero_width_marks` (principle 4): expects "e\\xcc\\x81x". Deciding source: jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Text extraction: "Stream and block; soft wraps joined; trailing blanks dropped; zero-width marks kept; tabs restored"
+  - `text_skips_a_leading_spacer` (principle 4): expects "abcd中". Deciding source: jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Text: "stream and block text between positions, joining soft wraps; the second cell of a wide character maps to the first"
+  - `text_reaches_into_scrollback` (principle 4): expects "a\\nb\\nc". Deciding source: jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Text: "stream and block text between positions, joining soft wraps; the second cell of a wide character maps to the first"
+  - `text_follows_its_line_into_scrollback` (principle 4): expects "ab". Deciding source: jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Positions: "A selection, search match or mark made before a resize names the same text after it"
+  - `text_follows_reflow` (principle 4): expects "abcdefghijkl". Deciding source: jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Positions: "A selection, search match or mark made before a resize names the same text after it"
+  - `text_restores_tabs` (principle 3): expects "a\\tb". Deciding source: kitty changelog 0.14.5 (https://sw.kovidgoyal.net/kitty/changelog/): "Implement a hack to (mostly) preserve tabs when cat-ting a file with them and then copying the text or passing screen contents to another program"
+
+  `06-search.toml`:
+  - `search_forward_after_from` (principle 4): expects [[0, 4], [0, 6]]. Deciding source: jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: "forward and backward over scrollback and screen with `regex-automata`, matching across soft wraps and wide characters"
+  - `search_excludes_from` (principle 4): expects [[1, 0], [1, 2]]. Deciding source: jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: "forward and backward over scrollback and screen with `regex-automata`, matching across soft wraps and wide characters"
+  - `search_backward_before_from` (principle 4): expects [[1, 0], [1, 2]]. Deciding source: jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: "forward and backward over scrollback and screen with `regex-automata`, matching across soft wraps and wide characters"
+  - `search_matches_across_a_soft_wrap` (principle 4): expects [[0, 3], [1, 0]]. Deciding source: jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: "forward and backward over scrollback and screen with `regex-automata`, matching across soft wraps and wide characters"
+  - `search_stops_at_a_hard_break` (principle 4): expects "none". Deciding source: jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: "forward and backward over scrollback and screen with `regex-automata`, matching across soft wraps and wide characters"
+  - `search_reaches_scrollback` (principle 4): expects [[-2, 0], [-2, 5]]. Deciding source: jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: "forward and backward over scrollback and screen with `regex-automata`, matching across soft wraps and wide characters"
+  - `search_resumes_across_calls` (principle 4): expects [[-97, 0], [-97, 5]]. Deciding source: jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: "forward and backward over scrollback and screen with `regex-automata`, matching across soft wraps and wide characters"
+  - `search_smart_case` (principle 4): expects [[0, 1], [0, 3]]. Deciding source: jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: "Smart case and literal versus regex are parameters."
+  - `search_smart_case_with_uppercase` (principle 4): expects [[0, 5], [0, 7]]. Deciding source: jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: "Smart case and literal versus regex are parameters."
+  - `search_literal_and_regex` (principle 4): expects [[0, 5], [0, 7]]; [[0, 1], [0, 3]]. Deciding source: jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: "Smart case and literal versus regex are parameters."
+  - `search_wide_chars` (principle 4): expects [[0, 3], [0, 5]]; [[0, 1], [0, 2]]. Deciding source: jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: "forward and backward over scrollback and screen with `regex-automata`, matching across soft wraps and wide characters"
+  - `search_skips_empty_matches` (principle 4): expects [[0, 2], [0, 3]]. Deciding source: jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: "forward and backward over scrollback and screen with `regex-automata`, matching across soft wraps and wide characters"
+  - `search_trailing_blanks_are_not_text` (principle 4): expects "none"; [[0, 1], [0, 1]]. Deciding source: jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: "forward and backward over scrollback and screen with `regex-automata`, matching across soft wraps and wide characters"
+
+  `06-spans.toml`:
+  - `word_span_with_word_chars` (principle 4): expects [[0, 5], [0, 18]]. Deciding source: jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 3.1: "the engine takes it as a parameter (the word characters, smart case, which replies are on) instead of leaving the mechanism outside"
+  - `word_span_without_word_chars` (principle 4): expects [[0, 9], [0, 11]]. Deciding source: jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 3.1: "the engine takes it as a parameter (the word characters, smart case, which replies are on) instead of leaving the mechanism outside"
+  - `word_span_on_blanks` (principle 4): expects [[0, 1], [0, 3]]. Deciding source: xterm(1) (https://invisible-island.net/xterm/manpage/xterm.html), CHARACTER CLASSES: "Clicking the left pointer button twice in rapid succession (double- clicking) causes all characters of the same class (e.g., letters, white space, punctuation) to be selected as a "word"."
+  - `word_span_punctuation_classes` (principle 4): expects [[0, 1], [0, 2]]; [[0, 4], [0, 4]]. Deciding source: xterm(1) (https://invisible-island.net/xterm/manpage/xterm.html), CHARACTER CLASSES: "Clicking the left pointer button twice in rapid succession (double- clicking) causes all characters of the same class (e.g., letters, white space, punctuation) to be selected as a "word"."
+  - `word_span_crosses_a_soft_wrap` (principle 4): expects [[0, 0], [1, 1]]. Deciding source: xterm(1) (https://invisible-island.net/xterm/manpage/xterm.html), pointer button one: "Logical words and lines selected by double- or triple- clicking may wrap across more than one screen line if lines were wrapped by xterm itself rather than by the application running in the window."
+  - `word_span_stops_at_a_hard_break` (principle 4): expects [[1, 0], [1, 2]]. Deciding source: xterm(1) (https://invisible-island.net/xterm/manpage/xterm.html), pointer button one: "Logical words and lines selected by double- or triple- clicking may wrap across more than one screen line if lines were wrapped by xterm itself rather than by the application running in the window."
+  - `word_span_keeps_wide_chars` (principle 4): expects [[0, 0], [0, 2]]. Deciding source: xterm(1) (https://invisible-island.net/xterm/manpage/xterm.html), CHARACTER CLASSES: "Clicking the left pointer button twice in rapid succession (double- clicking) causes all characters of the same class (e.g., letters, white space, punctuation) to be selected as a "word"."
+  - `line_span_is_the_logical_line` (principle 1): expects [[0, 0], [1, 4]]; [[2, 0], [2, 4]]. Deciding source: xterm(1) (https://invisible-island.net/xterm/manpage/xterm.html), pointer button one: "Triple-clicking selects by lines."
+
+  `06-marks.toml`:
+  - `prompt_marks_navigate` (principle 4): expects [0, 0]; [3, 0]; "none". Deciding source: jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Shell marks: "The engine answers "previous or next prompt from here" and "the output range of a command"."
+  - `command_output_is_the_output_rows` (principle 4): expects [[1, 0], [2, 19]]; "out1\\nout2". Deciding source: jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Shell marks: "The engine answers "previous or next prompt from here" and "the output range of a command"."
+  - `prompt_start_does_a_fresh_line` (principle 4): expects [1, 0]. Deciding source: semantic prompts proposal (https://gitlab.freedesktop.org/Per_Bothner/specifications/-/raw/master/proposals/semantic-prompts.md): "First do a _fresh-line_. Then start a new command, and enter prompt mode"
+  - `continuation_prompt_is_not_a_prompt` (principle 4): expects [0, 0]; "none". Deciding source: semantic prompts proposal (https://gitlab.freedesktop.org/Per_Bothner/specifications/-/raw/master/proposals/semantic-prompts.md): "Explicit start of prompt. Optional after an `A` or `N` command. The `k` (kind) option specifies the type of prompt: regular primary prompt (`k=i` or default), right-side prompts (`k=r`), or prompts for continuation lines (`k=c` or `k=s`)."
+  - `prompt_marks_move_into_scrollback` (principle 4): expects [-3, 0]. Deciding source: jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Shell marks: "move with them through reflow and eviction"
+  - `prompt_marks_leave_with_evicted_rows` (principle 4): expects "none". Deciding source: jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Shell marks: "move with them through reflow and eviction"
+  - `prompt_marks_move_through_reflow` (principle 4): expects [4, 0]; [0, 0]. Deciding source: jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Shell marks: "move with them through reflow and eviction"
+  - `osc_633_marks_navigate` (principle 4): expects [[1, 0], [1, 19]]; [0, 0]. Deciding source: VS Code shell integration (https://code.visualstudio.com/docs/terminal/shell-integration): "OSC 633 ; A ST : Mark prompt start."
+
+### Decisions the owner reviews
+
+Plan Decisions 1-17 above stand except where changed here; the run's rulings:
+
+1. Decisions 1-7, 9, 10, 12, 15-17 are implemented as written.
+2. **Tabs (changes Decision 11 and D1).** Plan 02 did not implement the HT tab-start bit, so nothing sets it. Text
+   extraction reads it (via `TabStops` and the cell bit) and one in-module test proves that with `cells_mut`; search
+   matches the spaces the cells hold, so "search sees the same text" no longer holds for tabs (R3). `tabs_are_restored`
+   is `#[ignore]`d and the corpus case `text_restores_tabs` is a jetty-vt known failure. Fix: a ~6-line
+   `Row::mark_tab_start` plus a call in `ops::tabs::horizontal_tab` (plan 02 R2 follow-up), then delete the ignore and
+   the known failure. **This blocks plan 08's no-known-failures gate.**
+3. **Word classes (Decision 8, ruling R10).** Design §3.1 makes the word characters a host parameter and is binding;
+   xterm's default table puts `_` with letters, Jetty's base set does not, so `word_span_without_word_chars` stays
+   ((0,9),(0,11)) and the word-span cases are principle 4.
+4. **Exit status (changes Decision 14, R8).** The semantic-prompts spec says a non-legacy terminal gives `err=`
+   precedence and "any non-empty value should be displayed as an error, even 0". So `err=` empty is `Some(0)`, a
+   non-zero integer is itself, any other non-empty `err=` yields the exit-code field if non-zero, else `None`, never
+   `Some(0)`.
+5. **`133;L` and `133;I` do nothing** (R9): the inventory tiers them v3 though the protocol defines a fresh-line and
+   an input start. Cost if wrong: one `classify` arm each and a case.
+6. **Search matching (R7).** Forward scan keeps the latest match end and continues to a dead state; reverse scan
+   keeps the smallest start; the byte cursor can start between a char and its zero-width marks.
+7. **Smart case** (Decision 7) counts hex digits in `\xFF`, `\u{1F}` and group names `(?P<Name>` as uppercase; a
+   deferred minor finding.
+8. **Reflow carries marks** (04's rewrap does), so no hand-off to plan 04 fired and no reflow known failure exists.
+9. **Hand-off for 04 or 07 (R13).** `History::{row_start, find}` walk a logical line's rows, so each text call costs
+   O(budget + rows of `from`'s line) and a fully chunked megabyte-line copy is O(rows^2 / budget) (~0.8M row steps).
+   A per-line row index would fix it; 06 does not edit `grid/history.rs`.
+
+Conformance after Task 7: "cases: 465, passing on jetty-vt: 463, rio: 189 (208 not supported), alacritty: 176 (208
+not supported)"; `uncovered.txt` 5 lines to 0; jetty-vt known failures 1 to 2 (SCO, `text_restores_tabs`).
+
+## Deviations from this plan
+
+- **D2, `TextProgress::More` carries both endpoints** (`More { from, to }`, ordered), not `More(Position)`: after a
+  reversed call the remainder is `[p, original from]` and `original from` cannot be recovered from `p` and `to`.
+  Callers feed both back; `text` accepts endpoints in either order. A block resume keeps the upper endpoint's own
+  column so the right edge survives. `tools/vt-diff` and `tests/support/query.rs` follow.
+- **D3, tabs** (supersedes D1): see decision 2; tabs are written but unreachable end to end until a writer exists.
+- **D4, one line outside 06's files:** the `#[cfg_attr(not(test), expect(dead_code, ...))]` on `Cell::is_tab_start` in
+  `grid/cell.rs` is deleted, since extraction now reads it (as plan 02 R3 did for its own markers).
+- **D5, dead code between tasks:** items with no reader at a task's commit carry `expect(dead_code)` with a reason,
+  removed in the commit that reads them (R4).
+- **D6, `TabStops::next`** is used instead of `is_stop` (which is `cfg(test)`), reached through `&Screen`.
+- **D7, gate counts:** the plan's "N0 + k" for `check.sh` mixed crate and workspace totals; reports give the workspace
+  total and per-crate counts (R6). Task 5 adds 23 tests, not 73.
+- **D8, limitation:** a block whose left column is the last column, chunked at a row ending in a leading spacer, cannot
+  return `More` on that row; resume points never land on a leading spacer (R14). Untested.
+- **D9, search bench** joins its 10,050 lines with `\r\n` and no trailing newline so "line 00000" is held (R15).
+- **D10, search cases** write `case = "sensitive"` explicitly because the runner's default is smart (R12).
+- **Deferred minor findings** (ledger): `to_i64` saturation in `lines.rs`; untested out-of-range `text_cells`; the
+  `segment` function carries four concerns; `Walker::glyph` repeats `head`'s spacer mapping; `has_unescaped_uppercase`
+  counts hex digits; `forward_end` is a ~45-line labeled loop; driver `Step` mirrors `SearchStep`; `Point` lacks `Ord`;
+  `exit_status` test shadows the fn; three corpus cases cite quotes that do not state the deciding behavior
+  (`search_stops_at_a_hard_break`, `search_skips_empty_matches`, `search_trailing_blanks_are_not_text`, the wide-char and
+  blank word spans, `text_blank_rows_are_empty_lines`).
+- **Process:** every task's tests were seen failing first; Task 7's cases were set from sources and the plan's table,
+  and 42 of 43 passed unchanged on first run.
+
