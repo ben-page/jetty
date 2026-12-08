@@ -35,7 +35,6 @@ pub(super) fn head(row: &Row, col: usize) -> usize {
     }
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "used by plan 06 Task 3"))]
 fn to_i64(n: usize) -> i64 {
     i64::try_from(n).unwrap_or(i64::MAX)
 }
@@ -52,13 +51,11 @@ impl<'a> Lines<'a> {
         Self { grid }
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by plan 06 Task 3"))]
     /// The oldest row: 0 when there is no history.
     pub(super) fn top(self) -> i64 {
         -to_i64(self.grid.history().len())
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by plan 06 Task 3"))]
     /// The last live row.
     pub(super) fn bottom(self) -> i64 {
         to_i64(self.grid.rows().len()) - 1
@@ -79,7 +76,6 @@ impl<'a> Lines<'a> {
         }
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by plan 06 Task 3"))]
     /// The rows of the logical line holding `row`: the rows joined to it by soft wraps, clamped to the grid.
     pub(super) fn logical(self, row: i64) -> RangeInclusive<i64> {
         let (top, bottom) = (self.top(), self.bottom());
