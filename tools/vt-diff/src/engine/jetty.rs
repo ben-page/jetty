@@ -35,10 +35,6 @@ fn size(cols: usize, rows: usize) -> Size {
 impl JettyVt {
     /// An engine of this size and scrollback, with the default reply policy and features.
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the benchmarks of plan 07 build engines by size")
-    )]
     pub fn new(cols: usize, rows: usize, scrollback: usize) -> Self {
         let mut config = Config::new(size(cols, rows));
         config.scrollback = scrollback;

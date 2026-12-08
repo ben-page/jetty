@@ -1,10 +1,10 @@
-//! `vt-diff diff [FILE..] | fuzz [SEED [N]] | bench | mem <alacritty|rio> | dump CASE | conformance | uncovered`
+//! `vt-diff diff [FILE..] | fuzz [SEED [N]] | bench | mem <alacritty|rio|jetty-vt> | dump CASE | conformance | uncovered`
 //!
 //! - `diff [FILE..]`       differential test over the built-in corpus and the given byte files
 //!   (`VT_SIZE=COLSxROWS` sets the file grid, default 120x40)
 //! - `fuzz [SEED [N]]`     differential test over N random escape-sequence streams (defaults 1, 1000)
-//! - `bench`               parse throughput on the Plan B payloads, both engines
-//! - `mem <alacritty|rio>` RSS after 200,000 lines into 10,000 lines of scrollback at 103x28
+//! - `bench`               parse throughput on the Plan B payloads, every engine
+//! - `mem <alacritty|rio|jetty-vt>` RSS after 200,000 lines into 10,000 lines of scrollback at 103x28
 //! - `conformance`        runs the conformance corpus on all three engines
 //! - `uncovered`          v1 inventory rows no case covers, one per line
 //! - `dump CASE`           both engines' snapshots for one built-in case (a name from the corpus, not a file)
@@ -12,8 +12,8 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
+use vt_diff::Command;
 use vt_diff::conformance::EngineKind;
-use vt_diff::{Command, Which};
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -21,7 +21,7 @@ fn main() -> Result<()> {
         Command::Diff(files) => diff(&files)?,
         Command::Bench => bench(),
         Command::Dump(case) => print!("{}", vt_diff::dump(&case)?),
-        Command::Mem(which) => mem(which)?,
+        Command::Mem(kind) => mem(kind)?,
         Command::Conformance => conformance()?,
         Command::Uncovered => {
             for key in vt_diff::conformance::uncovered_in(Path::new(vt_diff::CORPUS_DIR))? {
@@ -74,30 +74,22 @@ fn fuzz(seed: u64, n: usize) {
 }
 
 fn bench() {
-    println!("case                  alacritty MiB/s   rio MiB/s   rio/alacritty");
-    for row in vt_diff::bench() {
+    println!("case                  alacritty MiB/s   rio MiB/s   jetty-vt MiB/s   jetty-vt/rio");
+    for row in vt_diff::measure::bench() {
         println!(
-            "{:<22}{:>15.1}{:>12.1}{:>16.2}",
+            "{:<22}{:>15.1}{:>12.1}{:>17.1}{:>15.2}",
             row.name,
             row.alacritty,
             row.rio,
-            row.rio / row.alacritty
+            row.jetty_vt,
+            row.jetty_vt / row.rio
         );
     }
 }
 
-fn mem(which: Which) -> Result<()> {
-    let engine = match which {
-        Which::Rio => "rio",
-        Which::Alacritty => "alacritty",
-    };
-    let m = vt_diff::mem(which)?;
-    println!(
-        "{engine}: rss before {} KiB, after {} KiB, engine ~{} KiB",
-        m.before,
-        m.after,
-        m.after.saturating_sub(m.before)
-    );
+fn mem(kind: EngineKind) -> Result<()> {
+    let report = vt_diff::measure::mem(kind)?;
+    println!("{}", vt_diff::measure::format_mem_line(kind, &report));
     Ok(())
 }
 

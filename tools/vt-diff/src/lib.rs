@@ -10,15 +10,15 @@ pub mod conformance;
 mod corpus;
 mod engine;
 pub mod inventory;
-mod measure;
+pub mod measure;
 pub mod spec;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use conformance::EngineKind;
 pub use corpus::{Case, Step};
 use engine::{Engine, Snap};
-pub use measure::{BenchRow, MemReport, Which, bench, mem};
 
 /// Scrollback lines both engines keep.
 pub const SCROLLBACK: usize = 10_000;
@@ -79,7 +79,7 @@ pub enum Error {
 }
 
 /// The command line synopsis.
-pub const USAGE: &str = "usage: vt-diff diff [FILE..] | fuzz [SEED [N]] | bench | mem <alacritty|rio> | dump CASE | conformance | uncovered";
+pub const USAGE: &str = "usage: vt-diff diff [FILE..] | fuzz [SEED [N]] | bench | mem <alacritty|rio|jetty-vt> | dump CASE | conformance | uncovered";
 
 /// A parsed command line.
 #[derive(Debug, PartialEq, Eq)]
@@ -93,10 +93,10 @@ pub enum Command {
         /// Number of streams.
         n: usize,
     },
-    /// Parse throughput of both engines.
+    /// Parse throughput of every engine.
     Bench,
     /// Memory of one engine.
-    Mem(Which),
+    Mem(EngineKind),
     /// Both engines' snapshots of one built-in case.
     Dump(String),
     /// Runs the conformance corpus on every engine.
@@ -135,15 +135,15 @@ pub fn parse_command(args: &[String]) -> Result<Command, Error> {
             n: number("N", rest.get(1), 1000)?,
         }),
         ("bench", []) => Ok(Command::Bench),
-        ("mem", [engine]) => match engine.as_str() {
-            "alacritty" => Ok(Command::Mem(Which::Alacritty)),
-            "rio" => Ok(Command::Mem(Which::Rio)),
-            _ => Err(Error::BadArgument {
+        ("mem", [engine]) => EngineKind::ALL
+            .into_iter()
+            .find(|kind| kind.name() == engine)
+            .map(Command::Mem)
+            .ok_or_else(|| Error::BadArgument {
                 name: "engine",
                 value: engine.clone(),
-                expected: "alacritty or rio",
+                expected: "alacritty, rio or jetty-vt",
             }),
-        },
         ("conformance", []) => Ok(Command::Conformance),
         ("uncovered", []) => Ok(Command::Uncovered),
         ("dump", [case]) => Ok(Command::Dump(case.clone())),
@@ -360,10 +360,14 @@ mod tests {
             parse("fuzz 7 50").unwrap(),
             Command::Fuzz { seed: 7, n: 50 }
         );
-        assert_eq!(parse("mem rio").unwrap(), Command::Mem(Which::Rio));
+        assert_eq!(parse("mem rio").unwrap(), Command::Mem(EngineKind::Rio));
         assert_eq!(
             parse("mem alacritty").unwrap(),
-            Command::Mem(Which::Alacritty)
+            Command::Mem(EngineKind::Alacritty)
+        );
+        assert_eq!(
+            parse("mem jetty-vt").unwrap(),
+            Command::Mem(EngineKind::JettyVt)
         );
         assert_eq!(parse("bench").unwrap(), Command::Bench);
         assert_eq!(parse("conformance").unwrap(), Command::Conformance);
@@ -386,6 +390,8 @@ mod tests {
             "mem",
             "mem rio2",
             "mem alacrity",
+            "mem jetty",
+            "mem jetty-vt x",
             "dump",
             "bench now",
             "conformance x",
