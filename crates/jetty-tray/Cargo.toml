@@ -9,7 +9,21 @@ publish.workspace = true
 [dependencies]
 jetty-config.workspace = true
 jetty-dbus.workspace = true
+jetty-platform.workspace = true
 jetty-protocol.workspace = true
+crossbeam-channel.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+# The fake bus for the adapter tests.
+jetty-dbus = { workspace = true, features = ["testing"] }
+# An in-process server for the connection tests (dev only: the server never links the tray).
+jetty-server.workspace = true
+jetty-core.workspace = true
+jetty-pty.workspace = true
+jetty-persist.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

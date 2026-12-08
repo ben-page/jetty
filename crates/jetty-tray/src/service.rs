@@ -1,0 +1,486 @@
+//! The helper's service loop: server messages and desktop events in, notifications, the tray icon, window
+//! launches and server messages out.
+//!
+//! # Threads
+//!
+//! [`TrayService::run`] runs on the caller's thread and never makes a bus call itself: the [`Notifier`] and the
+//! [`TrayIcon`] each live on a worker thread (`jetty-tray-notify`, `jetty-tray-icon`) that the loop feeds through
+//! bounded queues, so a hung notification server or tray host (each bus call may block for seconds) never stops
+//! the loop from reading the server. Notification ids come back from the worker over a channel. The
+//! [`Launcher`] and the [`ConfigWriter`] run on the loop's thread: they only spawn a process or replace a file.
+
+mod worker;
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use crossbeam_channel::{Receiver, Sender, never, select};
+use jetty_config::NotificationSettings;
+use jetty_dbus::{Notification, NotificationEvent, TrayEvent, TrayModel};
+use jetty_protocol::{ClientMsg, OverviewRequest, OverviewView, ServerMsg, TerminalId};
+
+use crate::Hints;
+use crate::launch::{Launch, Launcher};
+use crate::menu::{MenuState, TrayAction, tray_model};
+use crate::policy::{NotifyAction, NotifyPolicy};
+use crate::ports::{ConfigWriter, Notifier, TrayIcon};
+use crate::services_check::{ServiceCheck, hint_for};
+use worker::{Early, IconWorker, NoteDone, NoteWorker};
+
+/// How long the activation token of a desktop event is kept for the window launch it may cause.
+const TOKEN_KEEP: Duration = Duration::from_secs(5);
+/// How long "Pause Notifications → For 1 Hour" pauses.
+const PAUSE_HOUR: Duration = Duration::from_hours(1);
+/// The pause "Until Tomorrow" falls back to when the local midnight is unknown.
+const PAUSE_DAY: Duration = Duration::from_hours(24);
+
+/// What the service listens to besides the server. A closed channel is simply no longer listened to.
+#[derive(Debug)]
+pub struct Inputs {
+    /// Server messages; the loop ends when this closes.
+    pub server: Receiver<ServerMsg>,
+    /// What the notification server reports.
+    pub notes: Receiver<NotificationEvent>,
+    /// What the user does with the tray icon.
+    pub tray: Receiver<TrayEvent>,
+    /// The `[notifications]` settings after each reload; they apply from the next event on.
+    pub settings: Receiver<NotificationSettings>,
+    /// The desktop-services check, sent once about 3 s after start.
+    pub check: Receiver<ServiceCheck>,
+}
+
+/// The tray helper's service.
+pub struct TrayService<N: Notifier, T: TrayIcon, L: Launcher, W: ConfigWriter> {
+    notifier: Option<N>,
+    tray: Option<T>,
+    launcher: L,
+    writer: W,
+    settings: NotificationSettings,
+    hints: Hints,
+    hints_path: PathBuf,
+}
+
+impl<N, T, L, W> TrayService<N, T, L, W>
+where
+    N: Notifier + 'static,
+    T: TrayIcon + 'static,
+    L: Launcher,
+    W: ConfigWriter,
+{
+    /// A service with the notification service `notifier` and the tray icon `tray` (each `None` when disabled or
+    /// unavailable), the hints already given and the file they are kept in.
+    pub fn new(
+        notifier: Option<N>,
+        tray: Option<T>,
+        launcher: L,
+        writer: W,
+        settings: NotificationSettings,
+        hints: Hints,
+        hints_path: PathBuf,
+    ) -> Self {
+        Self {
+            notifier,
+            tray,
+            launcher,
+            writer,
+            settings,
+            hints,
+            hints_path,
+        }
+    }
+
+    /// Runs until the server connection ends or the server sends `WindowClosed`; with neither a notifier nor a
+    /// tray it sends `Detach` (a goodbye: the server will not restart the helper) and returns at once. `clock`
+    /// is the time; `midnight` the next local midnight, for "Pause Notifications → Until Tomorrow". Never
+    /// panics on bad input.
+    pub fn run(
+        self,
+        out: Sender<ClientMsg>,
+        inputs: Inputs,
+        clock: &dyn Fn() -> Instant,
+        midnight: &dyn Fn() -> Option<Instant>,
+    ) {
+        let notes = self
+            .notifier
+            .and_then(|n| started("notification", NoteWorker::start(n)));
+        let icon = self
+            .tray
+            .and_then(|t| started("tray", IconWorker::start(t)));
+        if notes.is_none() && icon.is_none() {
+            tracing::info!("neither notifications nor a tray icon: saying goodbye");
+            let _ = out.send(ClientMsg::Detach);
+            return;
+        }
+        let mut policy = NotifyPolicy::new();
+        // Until the server's capabilities are known, assume it renders markup: escaping for a server that does
+        // not shows `&amp;`, while not escaping for one that does lets terminal output inject markup.
+        policy.set_markup(true);
+        let view = OverviewView::default();
+        let actions = tray_model(&view, &MenuState::default()).1;
+        let mut state = Loop {
+            out,
+            launcher: self.launcher,
+            writer: self.writer,
+            notes,
+            icon,
+            policy,
+            settings: self.settings,
+            hints: self.hints,
+            hints_path: self.hints_path,
+            view,
+            model: None,
+            actions,
+            token: None,
+            early: Early::default(),
+            midnight,
+        };
+        state.serve(inputs, clock);
+    }
+}
+
+/// The worker `r` started, or `None` (logged) when its thread could not start.
+fn started<T>(what: &str, r: std::io::Result<T>) -> Option<T> {
+    r.inspect_err(|e| tracing::warn!(error = %e, "could not start the {what} worker"))
+        .ok()
+}
+
+/// The loop's state.
+struct Loop<'a, L, W> {
+    out: Sender<ClientMsg>,
+    launcher: L,
+    writer: W,
+    notes: Option<NoteWorker>,
+    icon: Option<IconWorker>,
+    policy: NotifyPolicy,
+    settings: NotificationSettings,
+    hints: Hints,
+    hints_path: PathBuf,
+    /// The last Overview.
+    view: OverviewView,
+    /// The last model given to the tray.
+    model: Option<TrayModel>,
+    /// What each menu id does (id = index + 1).
+    actions: Vec<TrayAction>,
+    /// The activation token of the last desktop event that asked the server for something, and when.
+    token: Option<(String, Instant)>,
+    early: Early,
+    midnight: &'a dyn Fn() -> Option<Instant>,
+}
+
+/// One thing the loop reacts to.
+enum Event {
+    Server(ServerMsg),
+    Note(NotificationEvent),
+    Tray(TrayEvent),
+    Check(ServiceCheck),
+    Done(NoteDone),
+}
+
+/// Whether the loop goes on.
+#[derive(PartialEq, Eq)]
+enum Next {
+    Continue,
+    Stop,
+}
+
+impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
+    fn serve(&mut self, inputs: Inputs, clock: &dyn Fn() -> Instant) {
+        let Inputs {
+            server,
+            mut notes,
+            mut tray,
+            mut settings,
+            mut check,
+        } = inputs;
+        let mut done = self.notes.as_ref().map_or_else(never, |w| w.done.clone());
+        loop {
+            let event = select! {
+                recv(server) -> m => {
+                    let Ok(m) = m else {
+                        tracing::info!("the server connection ended");
+                        return;
+                    };
+                    Event::Server(m)
+                },
+                recv(notes) -> e => {
+                    let Ok(e) = e else { notes = never(); continue; };
+                    Event::Note(e)
+                },
+                recv(tray) -> e => {
+                    let Ok(e) = e else { tray = never(); continue; };
+                    Event::Tray(e)
+                },
+                recv(check) -> c => {
+                    let Ok(c) = c else { check = never(); continue; };
+                    Event::Check(c)
+                },
+                recv(done) -> d => {
+                    let Ok(d) = d else { done = never(); continue; };
+                    Event::Done(d)
+                },
+                recv(settings) -> s => {
+                    match s {
+                        Ok(s) => self.settings = s,
+                        Err(_) => settings = never(),
+                    }
+                    continue;
+                },
+            };
+            // Whatever arrived before this event applies first: a settings reload, and the worker's results (an
+            // id the event may refer to).
+            for s in settings.try_iter() {
+                self.settings = s;
+            }
+            let now = clock();
+            if !matches!(event, Event::Done(_)) {
+                for d in done.try_iter().collect::<Vec<_>>() {
+                    self.worker_done(d, now);
+                }
+            }
+            if self.handle(event, now) == Next::Stop {
+                return;
+            }
+        }
+    }
+
+    fn handle(&mut self, event: Event, now: Instant) -> Next {
+        match event {
+            Event::Server(m) => return self.server(m, now),
+            Event::Note(e) => self.note(e, now),
+            Event::Tray(TrayEvent::Activated { token }) => {
+                self.ask(token, now, |activation_token| ClientMsg::ShowOverview {
+                    activation_token,
+                    request: OverviewRequest::Show,
+                });
+            }
+            Event::Tray(TrayEvent::Menu { id, token }) => self.menu(id, token, now),
+            Event::Tray(_) => {}
+            Event::Check(c) => self.desktop_services(c),
+            Event::Done(d) => self.worker_done(d, now),
+        }
+        Next::Continue
+    }
+
+    fn server(&mut self, msg: ServerMsg, now: Instant) -> Next {
+        match msg {
+            ServerMsg::Overview(view) => {
+                if self.notes.is_some() {
+                    let actions = self.policy.on_view(&view, &self.settings, now);
+                    self.apply(actions);
+                }
+                self.view = view;
+                self.refresh_tray(now);
+            }
+            ServerMsg::TerminalNotification(n) => {
+                if self.notes.is_some() {
+                    let actions = self.policy.on_program(&n, &self.view, &self.settings, now);
+                    self.apply(actions);
+                }
+            }
+            ServerMsg::OpenWindow { workspace } => {
+                let token = self.take_token(now);
+                self.launch(Launch::AttachWorkspace(workspace), token);
+            }
+            ServerMsg::OpenOverview { request } => {
+                let token = self.take_token(now);
+                self.launch(Launch::Overview(request), token);
+            }
+            ServerMsg::WindowClosed => {
+                tracing::info!("the server closed the tray's connection");
+                return Next::Stop;
+            }
+            _ => {}
+        }
+        Next::Continue
+    }
+
+    fn note(&mut self, event: NotificationEvent, now: Instant) {
+        match event {
+            NotificationEvent::Clicked { id, token } => match self.policy.term_of(id) {
+                Some(term) => self.reveal(term, token, now),
+                None => self
+                    .early
+                    .push(id, NotificationEvent::Clicked { id, token }, now),
+            },
+            NotificationEvent::Closed { id } => {
+                if self.policy.term_of(id).is_some() {
+                    self.policy.closed(id);
+                } else {
+                    self.early.push(id, NotificationEvent::Closed { id }, now);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn worker_done(&mut self, done: NoteDone, now: Instant) {
+        match done {
+            NoteDone::Markup(markup) => self.policy.set_markup(markup),
+            NoteDone::Shown { term, id } => {
+                self.policy.shown(term, id);
+                for e in self.early.take(id, now) {
+                    self.note(e, now);
+                }
+            }
+        }
+    }
+
+    fn menu(&mut self, id: u32, token: Option<String>, now: Instant) {
+        let action = usize::try_from(id)
+            .ok()
+            .and_then(|i| i.checked_sub(1))
+            .and_then(|i| self.actions.get(i))
+            .cloned();
+        let Some(action) = action else {
+            tracing::debug!(id, "a menu id this menu does not have");
+            return;
+        };
+        match action {
+            TrayAction::Reveal(term) => self.reveal(term, token, now),
+            TrayAction::OpenOverview => {
+                self.ask(token, now, |activation_token| ClientMsg::ShowOverview {
+                    activation_token,
+                    request: OverviewRequest::Show,
+                });
+            }
+            TrayAction::CloseAll => {
+                self.ask(token, now, |activation_token| ClientMsg::ShowOverview {
+                    activation_token,
+                    request: OverviewRequest::ConfirmQuitAll,
+                });
+            }
+            TrayAction::NewWindow => self.launch(Launch::NewWorkspace, token),
+            TrayAction::ClearNotifications => {
+                let actions = self.policy.clear_all();
+                self.apply(actions);
+            }
+            TrayAction::PauseHour => self.pause(Some(now + PAUSE_HOUR), now),
+            TrayAction::PauseUntilTomorrow => {
+                let until = (self.midnight)().unwrap_or_else(|| {
+                    tracing::warn!("the local midnight is unknown; pausing for a day");
+                    now + PAUSE_DAY
+                });
+                self.pause(Some(until), now);
+            }
+            TrayAction::Resume => self.pause(None, now),
+            TrayAction::HideUntilRestart => self.hide(),
+            TrayAction::HidePermanently => {
+                if let Err(e) = self.writer.hide_permanently() {
+                    tracing::warn!(error = %e, "could not turn the tray icon off in the settings");
+                }
+                self.hide();
+            }
+        }
+    }
+
+    fn reveal(&mut self, term: TerminalId, token: Option<String>, now: Instant) {
+        self.ask(token, now, |activation_token| ClientMsg::Reveal {
+            term,
+            activation_token,
+        });
+    }
+
+    /// Sends the server the message `msg` builds around `token`, and keeps the token for the window launch the
+    /// server may ask for in reply (`OpenWindow`, `OpenOverview`).
+    fn ask(
+        &mut self,
+        token: Option<String>,
+        now: Instant,
+        msg: impl FnOnce(Option<String>) -> ClientMsg,
+    ) {
+        self.token = token.clone().map(|t| (t, now));
+        let _ = self.out.send(msg(token));
+    }
+
+    /// The kept token, if it is at most [`TOKEN_KEEP`] old; it is used once.
+    fn take_token(&mut self, now: Instant) -> Option<String> {
+        self.token
+            .take()
+            .filter(|(_, at)| now.saturating_duration_since(*at) <= TOKEN_KEEP)
+            .map(|(t, _)| t)
+    }
+
+    fn launch(&self, what: Launch, token: Option<String>) {
+        if let Err(e) = self.launcher.launch(what, token) {
+            tracing::warn!(error = %e, "could not open a window");
+        }
+    }
+
+    fn apply(&self, actions: Vec<NotifyAction>) {
+        let Some(notes) = &self.notes else {
+            return;
+        };
+        for a in actions {
+            match a {
+                NotifyAction::Show {
+                    term,
+                    summary,
+                    body,
+                    urgency,
+                } => notes.show(
+                    term,
+                    Notification {
+                        summary,
+                        body,
+                        urgency,
+                    },
+                ),
+                NotifyAction::Close(id) => notes.close(id),
+            }
+        }
+    }
+
+    fn pause(&mut self, until: Option<Instant>, now: Instant) {
+        self.policy.pause_until(until);
+        self.refresh_tray(now);
+    }
+
+    fn hide(&self) {
+        if let Some(icon) = &self.icon {
+            icon.hide();
+        }
+    }
+
+    /// Rebuilds the menu from the last view; the tray gets the model only when it changed.
+    fn refresh_tray(&mut self, now: Instant) {
+        let Some(icon) = &self.icon else {
+            return;
+        };
+        let state = MenuState {
+            paused: self.policy.paused(now),
+        };
+        let (model, actions) = tray_model(&self.view, &state);
+        // Always taken: equal labels can stand for other terminals.
+        self.actions = actions;
+        if self.model.as_ref() != Some(&model) {
+            icon.set(model.clone());
+            self.model = Some(model);
+        }
+    }
+
+    /// Reports the services to the server with a hint for what is missing, once ever per service. A service the
+    /// helper does not use (disabled, or failed to start) gets no hint.
+    fn desktop_services(&mut self, c: ServiceCheck) {
+        let wanted = ServiceCheck {
+            tray_host: c.tray_host || self.icon.is_none(),
+            notification_service: c.notification_service || self.notes.is_none(),
+        };
+        let hint = hint_for(&wanted, &self.hints);
+        // Recorded first, so a crash right after the message never repeats the hint.
+        if hint.is_some() {
+            self.hints.told_tray |= !wanted.tray_host;
+            self.hints.told_notifications |= !wanted.notification_service;
+            if let Err(e) = self.hints.save(&self.hints_path) {
+                tracing::warn!(error = %e, "could not record the desktop-services hint");
+            }
+        }
+        let _ = self.out.send(ClientMsg::DesktopServices {
+            tray_host: c.tray_host,
+            notification_service: c.notification_service,
+            hint,
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests;

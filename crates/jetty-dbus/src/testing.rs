@@ -52,6 +52,8 @@ struct BusState {
     names: HashMap<String, String>,
     log: Vec<Message>,
     next_client: u32,
+    /// Names `ListActivatableNames` reports after the bus's own.
+    activatable: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -120,6 +122,12 @@ impl FakeBus {
     /// itself sent.
     pub fn log(&self) -> Vec<Message> {
         lock(&self.inner.state).log.clone()
+    }
+
+    /// Sets the names `ListActivatableNames` reports after `org.freedesktop.DBus` (which a real bus always lists).
+    /// The fake never starts anything: an activatable name stays unowned until a client requests it.
+    pub fn set_activatable(&self, names: &[&str]) {
+        lock(&self.inner.state).activatable = names.iter().map(|&n| n.to_owned()).collect();
     }
 
     /// Writes `bytes` as they are to the client `to` (a unique or owned well-known name), for tests of how a
@@ -406,6 +414,21 @@ impl BusInner {
                         "no owner",
                     ),
                 }
+            }
+            Some("ListActivatableNames") => {
+                let names = std::iter::once(BUS_NAME.to_owned())
+                    .chain(lock(&self.state).activatable.iter().cloned())
+                    .map(Value::Str)
+                    .collect();
+                self.reply(
+                    msg,
+                    sender,
+                    vec![Value::Array(
+                        Signature::parse("s").expect("a fixed signature"),
+                        names,
+                    )],
+                    "as",
+                );
             }
             Some("AddMatch" | "RemoveMatch") => self.reply(msg, sender, vec![], ""),
             Some("Hello") => self.error(msg, sender, error_name::FAILED, "already said Hello"),

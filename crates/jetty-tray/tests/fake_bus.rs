@@ -1,0 +1,207 @@
+//! The real service on the real D-Bus adapters (`Notifications`, `StatusNotifier` behind `SniTray`), against a
+//! fake notification server and a fake `StatusNotifierWatcher` on the in-process bus. Never the user's bus.
+#![cfg(unix)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crossbeam_channel::{Receiver, never, unbounded};
+use jetty_config::NotificationSettings;
+use jetty_dbus::testing::{FakeBus, FakePeer};
+use jetty_dbus::{Message, Notifications, Reply, Signature, StatusNotifier, Value};
+use jetty_protocol::{
+    ClientMsg, OverviewRequest, OverviewTab, OverviewTerminal, OverviewView, OverviewWorkspace,
+    ServerMsg, StatusView, TerminalId, WorkspaceId,
+};
+use jetty_tray::{
+    ConfigWriter, Hints, Inputs, Launch, Launcher, MenuState, SniTray, TrayError, TrayService,
+    tray_model,
+};
+
+const WAIT: Duration = Duration::from_secs(5);
+const NOTIFICATIONS: &str = "org.freedesktop.Notifications";
+const NOTIFICATIONS_PATH: &str = "/org/freedesktop/Notifications";
+const WATCHER: &str = "org.kde.StatusNotifierWatcher";
+
+fn sig(s: &str) -> Signature {
+    Signature::parse(s).unwrap()
+}
+
+/// A notification server: every call to the returned channel, `Notify` answered with ids 1, 2, ….
+fn notification_server(bus: &FakeBus) -> (FakePeer, Receiver<Message>) {
+    let peer = bus.peer(NOTIFICATIONS);
+    let (tx, rx) = unbounded();
+    let next = AtomicU32::new(1);
+    peer.handle(NOTIFICATIONS_PATH, move |m: &Message| {
+        tx.send(m.clone()).unwrap();
+        match m.member.as_deref() {
+            Some("Notify") => Reply::Ok(
+                sig("u"),
+                vec![Value::U32(next.fetch_add(1, Ordering::SeqCst))],
+            ),
+            Some("GetCapabilities") => Reply::Ok(
+                sig("as"),
+                vec![Value::Array(sig("s"), vec![Value::Str("actions".into())])],
+            ),
+            Some("CloseNotification") => Reply::empty(),
+            _ => Reply::unknown_method(m),
+        }
+    });
+    (peer, rx)
+}
+
+/// A watcher: every call to the returned channel, each answered empty.
+fn watcher(bus: &FakeBus) -> (FakePeer, Receiver<Message>) {
+    let peer = bus.peer(WATCHER);
+    let (tx, rx) = unbounded();
+    peer.handle("/StatusNotifierWatcher", move |m: &Message| {
+        tx.send(m.clone()).unwrap();
+        Reply::empty()
+    });
+    (peer, rx)
+}
+
+fn signal(peer: &FakePeer, member: &str, id: u32, text: &str) {
+    peer.emit(
+        NOTIFICATIONS_PATH,
+        NOTIFICATIONS,
+        member,
+        "us",
+        vec![Value::U32(id), Value::Str(text.into())],
+    )
+    .unwrap();
+}
+
+struct NoLaunch;
+
+impl Launcher for NoLaunch {
+    fn launch(&self, what: Launch, _token: Option<String>) -> std::io::Result<()> {
+        panic!("nothing should be launched: {what:?}");
+    }
+}
+
+struct NoWrite;
+
+impl ConfigWriter for NoWrite {
+    fn hide_permanently(&self) -> Result<(), TrayError> {
+        panic!("nothing should be written");
+    }
+}
+
+fn view(status: StatusView) -> OverviewView {
+    let mut t = OverviewTerminal::default();
+    t.view.id = TerminalId::from(7);
+    t.view.status = status;
+    t.title = "agent".into();
+    let mut tab = OverviewTab::default();
+    tab.terminals = vec![t];
+    let mut w = OverviewWorkspace::default();
+    w.id = WorkspaceId::from(1);
+    w.name = "repo".into();
+    w.tabs = vec![tab];
+    let mut v = OverviewView::default();
+    v.workspaces = vec![w];
+    v
+}
+
+fn next_member(calls: &Receiver<Message>, member: &str) -> Message {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let m = calls
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap_or_else(|_| panic!("a {member} call"));
+        if m.member.as_deref() == Some(member) {
+            return m;
+        }
+    }
+}
+
+#[test]
+fn overview_notifies_and_a_click_reveals_through_the_bus() {
+    let bus = FakeBus::new();
+    let (server, server_calls) = notification_server(&bus);
+    let (watcher, watcher_calls) = watcher(&bus);
+    let conn = bus.connect();
+
+    let (notes_tx, notes) = unbounded();
+    let notifications = Notifications::new(&conn, notes_tx).unwrap();
+    let (tray_tx, tray) = unbounded();
+    let start_model = tray_model(&OverviewView::default(), &MenuState::default()).0;
+    let item = StatusNotifier::start(&conn, start_model, tray_tx).unwrap();
+    let register = next_member(&watcher_calls, "RegisterStatusNotifierItem");
+    let Some(Value::Str(item_name)) = register.body.first().cloned() else {
+        panic!("the item registers with its name");
+    };
+
+    let (out_tx, out) = unbounded();
+    let (server_tx, server_msgs) = unbounded();
+    let service = TrayService::new(
+        Some(notifications),
+        Some(SniTray::new(item, Vec::new())),
+        NoLaunch,
+        NoWrite,
+        NotificationSettings::default(),
+        Hints::default(),
+        std::env::temp_dir().join("jetty-tray-test-unused-hints"),
+    );
+    let runner = thread::spawn(move || {
+        service.run(
+            out_tx,
+            Inputs {
+                server: server_msgs,
+                notes,
+                tray,
+                settings: never(),
+                check: never(),
+            },
+            &Instant::now,
+            &|| None,
+        );
+    });
+
+    // A first view only primes; a terminal then needing you is notified.
+    server_tx
+        .send(ServerMsg::Overview(view(StatusView::Idle)))
+        .unwrap();
+    server_tx
+        .send(ServerMsg::Overview(view(StatusView::NeedsYou)))
+        .unwrap();
+    let notify = next_member(&server_calls, "Notify");
+    assert_eq!(notify.body[3], Value::Str("agent".into()), "the summary");
+    assert_eq!(
+        notify.body[4],
+        Value::Str("Needs you\nrepo".into()),
+        "the body"
+    );
+
+    // The user clicks it; the server sent an activation token first.
+    signal(&server, "ActivationToken", 1, "tok-1");
+    signal(&server, "ActionInvoked", 1, "default");
+    assert_eq!(
+        out.recv_timeout(WAIT).unwrap(),
+        ClientMsg::Reveal {
+            term: TerminalId::from(7),
+            activation_token: Some("tok-1".into()),
+        }
+    );
+
+    // The panel activates the tray item: the Overview is asked for.
+    let mut activate = Message::method_call("/StatusNotifierItem", "Activate");
+    activate.destination = Some(item_name);
+    activate.interface = Some("org.kde.StatusNotifierItem".into());
+    activate.signature = sig("ii");
+    activate.body = vec![Value::I32(0), Value::I32(0)];
+    watcher.connection().call(activate, WAIT).unwrap();
+    assert_eq!(
+        out.recv_timeout(WAIT).unwrap(),
+        ClientMsg::ShowOverview {
+            activation_token: None,
+            request: OverviewRequest::Show,
+        }
+    );
+
+    drop(server_tx);
+    runner.join().unwrap();
+}

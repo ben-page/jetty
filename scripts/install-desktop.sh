@@ -5,7 +5,7 @@
 #                                                lacks ~/.cargo/bin, which shell startup files add)
 #   $XDG_DATA_HOME/icons/hicolor/<size>/apps/jetty.png, scalable/apps/jetty.svg, symbolic/apps/jetty-symbolic.svg
 # Idempotent. `--uninstall` removes exactly those files. Refreshes the icon and desktop caches when the tools exist.
-# Install the binaries first: cargo install --path apps/client && cargo install --path apps/server
+# Install the binaries first: cargo install --path apps/client && cargo install --path apps/server && cargo install --path apps/tray
 set -euo pipefail
 usage() { echo "usage: $0 [--uninstall]" >&2; exit 2; }
 [ $# -le 1 ] || usage
@@ -54,7 +54,7 @@ bin="$(command -v jetty || true)"
 case "$bin" in
   /*) ;;
   *) echo "install-desktop: jetty not found on PATH; install the binaries first:" >&2
-     echo "  cargo install --path apps/client && cargo install --path apps/server" >&2
+     echo "  cargo install --path apps/client && cargo install --path apps/server && cargo install --path apps/tray" >&2
      exit 1 ;;
 esac
 # Exec quotes the path; refuse the characters the desktop entry spec would need escaped inside quotes.

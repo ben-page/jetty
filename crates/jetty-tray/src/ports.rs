@@ -1,0 +1,59 @@
+//! The ports the service drives: the notification service, the tray icon and the settings file. Their
+//! implementations on Jetty's own D-Bus client are in `dbus.rs`; the binary supplies the settings writer.
+
+use jetty_dbus::{Notification, TrayModel};
+
+use crate::TrayError;
+
+/// The notification service.
+///
+/// Contract: each call may block (a bus call, up to seconds against a hung server); the service makes them on its
+/// own worker thread, one at a time, in the order it decided them.
+pub trait Notifier: Send {
+    /// The server's capabilities (`GetCapabilities`), such as `body-markup`.
+    ///
+    /// # Errors
+    /// The call failed (no server, a timeout, a bad reply).
+    fn capabilities(&self) -> Result<Vec<String>, TrayError>;
+
+    /// Shows `n` and returns the server's id for it.
+    ///
+    /// # Errors
+    /// The call failed.
+    fn notify(&self, n: &Notification) -> Result<u32, TrayError>;
+
+    /// Closes the notification `id`.
+    ///
+    /// # Errors
+    /// The call failed.
+    fn close(&self, id: u32) -> Result<(), TrayError>;
+}
+
+/// The tray icon.
+///
+/// Contract: as [`Notifier`]: each call may block, and the service makes them on its own worker thread in order.
+/// `set` gets the model without icon pixmaps; the implementation adds its artwork.
+pub trait TrayIcon: Send {
+    /// Shows `m`.
+    ///
+    /// # Errors
+    /// The model is invalid or the host could not be told.
+    fn set(&self, m: TrayModel) -> Result<(), TrayError>;
+
+    /// Hides the icon until the helper restarts.
+    ///
+    /// # Errors
+    /// The bus call failed.
+    fn hide(&self) -> Result<(), TrayError>;
+}
+
+/// Changes the settings file.
+///
+/// Contract: called on the service's thread; it replaces a small local file and returns.
+pub trait ConfigWriter: Send {
+    /// Turns the tray icon off for good (`[tray] enabled = false`).
+    ///
+    /// # Errors
+    /// The file could not be read or written.
+    fn hide_permanently(&self) -> Result<(), TrayError>;
+}

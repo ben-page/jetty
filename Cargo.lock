@@ -1934,9 +1934,34 @@ dependencies = [
 name = "jetty-tray"
 version = "0.1.0"
 dependencies = [
+ "crossbeam-channel",
+ "jetty-config",
+ "jetty-core",
+ "jetty-dbus",
+ "jetty-persist",
+ "jetty-platform",
+ "jetty-protocol",
+ "jetty-pty",
+ "jetty-server",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "jetty-tray-app"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "crossbeam-channel",
  "jetty-config",
  "jetty-dbus",
+ "jetty-platform",
  "jetty-protocol",
+ "jetty-tray",
+ "png",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

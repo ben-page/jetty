@@ -824,3 +824,32 @@ fn peer_ping_and_machine_id_are_answered_on_any_path() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn activatable_names_are_listed() {
+    let bus = FakeBus::new();
+    let c = bus.connect();
+    assert_eq!(
+        jetty_dbus::list_activatable_names(&c).unwrap(),
+        vec!["org.freedesktop.DBus".to_owned()],
+        "the bus itself is always activatable"
+    );
+    bus.set_activatable(&["org.freedesktop.Notifications", "org.example.Other"]);
+    let names = jetty_dbus::list_activatable_names(&c).unwrap();
+    assert_eq!(
+        names,
+        [
+            "org.freedesktop.DBus",
+            "org.freedesktop.Notifications",
+            "org.example.Other"
+        ]
+    );
+    // Activatable is not owned: nobody owns the name until it is called.
+    assert!(!jetty_dbus::name_has_owner(&c, "org.freedesktop.Notifications").unwrap());
+    let call = bus
+        .log()
+        .into_iter()
+        .rfind(|m| m.member.as_deref() == Some("ListActivatableNames"))
+        .unwrap();
+    assert_eq!(call.interface.as_deref(), Some("org.freedesktop.DBus"));
+}

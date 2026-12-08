@@ -84,6 +84,29 @@ pub fn name_has_owner(c: &Connection, name: &str) -> Result<bool, DbusError> {
     }
 }
 
+/// The names the bus can start a service for on demand (`ListActivatableNames`): services that ship a D-Bus
+/// `.service` file, such as most notification daemons, own their name only once something calls them.
+///
+/// # Errors
+/// What [`Connection::call`] returns; [`DbusError::Malformed`] for a reply that is not a list of strings.
+pub fn list_activatable_names(c: &Connection) -> Result<Vec<String>, DbusError> {
+    let reply = call(c, "ListActivatableNames", Vec::new())?;
+    match reply.body.first() {
+        Some(Value::Array(_, items)) => items
+            .iter()
+            .map(|v| match v {
+                Value::Str(s) => Ok(s.clone()),
+                _ => Err(DbusError::Malformed(
+                    "an activatable name that is not a string",
+                )),
+            })
+            .collect(),
+        _ => Err(DbusError::Malformed(
+            "a ListActivatableNames reply without its list",
+        )),
+    }
+}
+
 /// Watches `name`'s owner: each `NameOwnerChanged` for it as `(old owner, new owner)`, `None` for no owner. The
 /// channel holds [`SIGNAL_QUEUE`] changes and closes when the connection ends.
 ///

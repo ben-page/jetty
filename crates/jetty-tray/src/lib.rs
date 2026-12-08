@@ -1,14 +1,64 @@
-//! The decisions of the tray helper: which desktop notifications to show, what the tray menu lists and what the
-//! badge looks like. Everything here is pure: no I/O, and time arrives as `Instant` arguments.
+//! The tray helper (`jetty-tray`): a headless client that attaches to the server as the tray and turns the
+//! Overview into desktop notifications and a tray icon, and desktop events back into server messages.
+//!
+//! The decisions are pure (no I/O; time arrives as `Instant` arguments): which desktop notifications to show
+//! ([`policy`]), what the tray menu lists ([`menu`]) and what the badge looks like ([`badge`]). Around them:
+//! the server connection ([`connect_tray`]), the service loop ([`TrayService`]) and its ports ([`Notifier`],
+//! [`TrayIcon`], [`Launcher`], [`ConfigWriter`]) with their implementations on Jetty's own D-Bus client, the
+//! desktop-services check and the record of hints given.
+//!
+//! The server never depends on this crate (nor on `jetty-dbus`); only the `apps/tray` binary does.
 
 pub mod badge;
+mod conn;
+mod dbus;
+mod hints;
+mod launch;
 pub mod menu;
 pub mod policy;
+mod ports;
+mod service;
+mod services_check;
 
 pub use badge::badge_argb;
+pub use conn::{TrayConnection, connect_tray};
+pub use dbus::SniTray;
+pub use hints::Hints;
+pub use launch::{Launch, Launcher};
 pub use menu::{MenuState, TrayAction, needs_you_count, tray_model};
-
 pub use policy::{NotifyAction, NotifyPolicy, notification_text};
+pub use ports::{ConfigWriter, Notifier, TrayIcon};
+pub use service::{Inputs, TrayService};
+pub use services_check::{ServiceCheck, check_services, hint_for};
+
+/// Everything that can go wrong in the helper.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum TrayError {
+    /// A socket or file operation failed, or a thread could not start.
+    #[error("{0}")]
+    Io(#[from] std::io::Error),
+    /// A D-Bus call failed.
+    #[error("D-Bus: {0}")]
+    Dbus(#[from] jetty_dbus::DbusError),
+    /// The settings file could not be changed.
+    #[error("settings: {0}")]
+    Config(#[from] jetty_config::ConfigError),
+    /// The server socket belongs to another user.
+    #[error("the server socket belongs to another user")]
+    UntrustedPeer,
+    /// The server speaks another protocol version.
+    #[error("the server (version {server_version}, protocol {server_proto}) is incompatible")]
+    Incompatible {
+        /// The server's version string.
+        server_version: String,
+        /// The server's protocol version.
+        server_proto: u32,
+    },
+    /// The server did not complete the handshake.
+    #[error("handshake with the server failed: {0}")]
+    Handshake(&'static str),
+}
 
 #[cfg(test)]
 mod fixtures {

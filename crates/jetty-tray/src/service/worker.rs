@@ -1,0 +1,259 @@
+//! The worker threads that make the desktop's bus calls, so a hung notification server or tray host never stalls
+//! the service loop: it only queues work here and reads results back over a channel.
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crossbeam_channel::{Receiver, Sender, TrySendError, bounded, unbounded};
+use jetty_dbus::{Notification, NotificationEvent, TrayModel};
+use jetty_protocol::TerminalId;
+
+use crate::ports::{Notifier, TrayIcon};
+
+/// The most notification calls queued for a slow server; more are dropped.
+const NOTIFY_QUEUE: usize = 64;
+/// The most tray calls queued for a slow host; more are dropped (the latest model is kept regardless).
+const ICON_QUEUE: usize = 16;
+/// The capability that says the server renders markup in bodies.
+const BODY_MARKUP: &str = "body-markup";
+
+/// A call for the notification worker.
+enum NoteJob {
+    Show {
+        term: TerminalId,
+        note: Notification,
+    },
+    Close(u32),
+}
+
+/// What the notification worker reports back.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum NoteDone {
+    /// The server's capabilities are known: whether it renders body markup.
+    Markup(bool),
+    /// A notification for `term` was shown with the server's `id`.
+    Shown { term: TerminalId, id: u32 },
+}
+
+/// The thread that owns the [`Notifier`].
+pub(super) struct NoteWorker {
+    jobs: Sender<NoteJob>,
+    /// Results, in the order the calls finished.
+    pub(super) done: Receiver<NoteDone>,
+}
+
+impl NoteWorker {
+    /// Starts `jetty-tray-notify` owning `n`. It asks for the capabilities first, and again before a notification
+    /// while it has no answer. It ends when the worker is dropped (after the call in progress).
+    pub(super) fn start<N: Notifier + 'static>(n: N) -> std::io::Result<Self> {
+        let (jobs, rx) = bounded(NOTIFY_QUEUE);
+        let (tx, done) = unbounded();
+        thread::Builder::new()
+            .name("jetty-tray-notify".into())
+            .spawn(move || serve_notes(&n, &rx, &tx))?;
+        Ok(Self { jobs, done })
+    }
+
+    /// Queues a notification for `term`; dropped with a warning when the server has fallen behind.
+    pub(super) fn show(&self, term: TerminalId, note: Notification) {
+        self.queue(NoteJob::Show { term, note });
+    }
+
+    /// Queues closing the notification `id`.
+    pub(super) fn close(&self, id: u32) {
+        self.queue(NoteJob::Close(id));
+    }
+
+    fn queue(&self, job: NoteJob) {
+        match self.jobs.try_send(job) {
+            Ok(()) => {}
+            Err(TrySendError::Full(_)) => {
+                tracing::warn!("the notification service is not keeping up; dropping a call");
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                tracing::warn!("the notification worker has stopped");
+            }
+        }
+    }
+}
+
+/// Asks `n` for its capabilities and reports whether it renders markup; whether it answered.
+fn report_markup<N: Notifier>(n: &N, done: &Sender<NoteDone>) -> bool {
+    match n.capabilities() {
+        Ok(caps) => {
+            let _ = done.send(NoteDone::Markup(caps.iter().any(|c| c == BODY_MARKUP)));
+            true
+        }
+        Err(e) => {
+            tracing::debug!(error = %e, "no notification capabilities yet");
+            false
+        }
+    }
+}
+
+fn serve_notes<N: Notifier>(n: &N, jobs: &Receiver<NoteJob>, done: &Sender<NoteDone>) {
+    let mut known = report_markup(n, done);
+    for job in jobs {
+        match job {
+            NoteJob::Show { term, note } => {
+                if !known {
+                    known = report_markup(n, done);
+                }
+                match n.notify(&note) {
+                    Ok(id) => {
+                        if done.send(NoteDone::Shown { term, id }).is_err() {
+                            return;
+                        }
+                    }
+                    Err(e) => tracing::warn!(error = %e, "a notification could not be shown"),
+                }
+            }
+            NoteJob::Close(id) => {
+                if let Err(e) = n.close(id) {
+                    tracing::debug!(error = %e, id, "a notification could not be closed");
+                }
+            }
+        }
+    }
+}
+
+/// A call for the tray worker. `Set` applies the latest model, whatever it is when the worker gets there.
+enum IconJob {
+    Set,
+    Hide,
+}
+
+/// The thread that owns the [`TrayIcon`].
+pub(super) struct IconWorker {
+    jobs: Sender<IconJob>,
+    latest: Arc<Mutex<Option<TrayModel>>>,
+}
+
+impl IconWorker {
+    /// Starts `jetty-tray-icon` owning `t`; it ends when the worker is dropped (after the call in progress).
+    pub(super) fn start<T: TrayIcon + 'static>(t: T) -> std::io::Result<Self> {
+        let (jobs, rx) = bounded(ICON_QUEUE);
+        let latest = Arc::new(Mutex::new(None));
+        let slot = Arc::clone(&latest);
+        thread::Builder::new()
+            .name("jetty-tray-icon".into())
+            .spawn(move || serve_icon(&t, &rx, &slot))?;
+        Ok(Self { jobs, latest })
+    }
+
+    /// Shows `model`: it replaces any model not yet applied, so a slow host only ever gets the latest.
+    pub(super) fn set(&self, model: TrayModel) {
+        *self.latest.lock().unwrap_or_else(PoisonError::into_inner) = Some(model);
+        self.queue(IconJob::Set);
+    }
+
+    /// Hides the icon, after every model queued before.
+    pub(super) fn hide(&self) {
+        self.queue(IconJob::Hide);
+    }
+
+    fn queue(&self, job: IconJob) {
+        match self.jobs.try_send(job) {
+            Ok(()) => {}
+            Err(TrySendError::Full(_)) => {
+                tracing::warn!("the tray host is not keeping up; dropping a call");
+            }
+            Err(TrySendError::Disconnected(_)) => tracing::warn!("the tray worker has stopped"),
+        }
+    }
+}
+
+fn serve_icon<T: TrayIcon>(t: &T, jobs: &Receiver<IconJob>, latest: &Mutex<Option<TrayModel>>) {
+    for job in jobs {
+        let result = match job {
+            IconJob::Set => {
+                let model = latest.lock().unwrap_or_else(PoisonError::into_inner).take();
+                model.map_or(Ok(()), |m| t.set(m))
+            }
+            IconJob::Hide => t.hide(),
+        };
+        if let Err(e) = result {
+            tracing::warn!(error = %e, "the tray icon could not be updated");
+        }
+    }
+}
+
+/// Notification events for ids the service does not know yet. The server's signal (a click) and the reply that
+/// carries the id travel on different channels, so a click can overtake its id; such events wait here briefly and
+/// replay once the id is known. Ids of other applications' notifications (a server may broadcast its signals)
+/// never match and expire.
+#[derive(Debug, Default)]
+pub(super) struct Early(VecDeque<(u32, NotificationEvent, Instant)>);
+
+impl Early {
+    /// How long an event waits for its id.
+    const KEEP: Duration = Duration::from_secs(2);
+    /// The most events kept; the oldest goes first.
+    const MAX: usize = 16;
+
+    /// Keeps `event` for notification `id`, seen at `now`.
+    pub(super) fn push(&mut self, id: u32, event: NotificationEvent, now: Instant) {
+        self.0
+            .retain(|(_, _, at)| now.saturating_duration_since(*at) <= Self::KEEP);
+        if self.0.len() == Self::MAX {
+            self.0.pop_front();
+        }
+        self.0.push_back((id, event, now));
+    }
+
+    /// The kept events for `id` that are still fresh at `now`, oldest first.
+    pub(super) fn take(&mut self, id: u32, now: Instant) -> Vec<NotificationEvent> {
+        let mut out = Vec::new();
+        self.0.retain(|(i, e, at)| {
+            if *i == id {
+                if now.saturating_duration_since(*at) <= Self::KEEP {
+                    out.push(e.clone());
+                }
+                false
+            } else {
+                true
+            }
+        });
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn click(id: u32) -> NotificationEvent {
+        NotificationEvent::Clicked { id, token: None }
+    }
+
+    #[test]
+    fn early_events_replay_in_order_for_their_id_only() {
+        let t0 = Instant::now();
+        let mut e = Early::default();
+        e.push(1, click(1), t0);
+        e.push(2, click(2), t0);
+        e.push(1, NotificationEvent::Closed { id: 1 }, t0);
+        assert_eq!(
+            e.take(1, t0),
+            [click(1), NotificationEvent::Closed { id: 1 }]
+        );
+        assert_eq!(e.take(1, t0), []);
+        assert_eq!(e.take(2, t0), [click(2)]);
+    }
+
+    #[test]
+    fn early_events_expire_and_are_capped() {
+        let t0 = Instant::now();
+        let mut e = Early::default();
+        e.push(1, click(1), t0);
+        assert_eq!(e.take(1, t0 + Early::KEEP + Duration::from_millis(1)), []);
+        for id in 0..40 {
+            e.push(id, click(id), t0);
+        }
+        assert_eq!(e.0.len(), Early::MAX);
+        assert_eq!(e.take(0, t0), [], "the oldest were pushed out");
+        assert_eq!(e.take(39, t0), [click(39)]);
+    }
+}

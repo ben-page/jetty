@@ -2,10 +2,13 @@
 //! random nonces.
 //!
 //! This crate is the only place that talks to the OS directly. System calls go
-//! through `rustix` and peer credentials through `interprocess`. The one
-//! `unsafe` item is [`dup_master_fd`], documented at its definition.
+//! through `rustix` and peer credentials through `interprocess`; local time
+//! goes through the C library (`nix::libc`). The `unsafe` items are
+//! [`dup_master_fd`] and the `localtime_r`/`mktime` calls behind
+//! [`next_local_midnight`], each documented at its definition.
 #![deny(unsafe_code)]
 
+mod localtime;
 mod open;
 mod paths;
 mod proc;
@@ -13,6 +16,7 @@ mod random;
 mod socket;
 mod user;
 
+pub use localtime::next_local_midnight;
 pub use open::open_url;
 pub use paths::{
     APP_ID, PlatformError, config_path, config_path_from, runtime_dir, runtime_dir_in, socket_path,

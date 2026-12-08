@@ -1,0 +1,769 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use super::*;
+use crate::TrayError;
+use crate::fixtures::{one, term, tid};
+use crate::ports::{ConfigWriter, Notifier, TrayIcon};
+use jetty_protocol::{NotificationView, StatusView, WorkspaceId};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+use crossbeam_channel::{bounded, unbounded};
+
+/// Every wait for something that should happen.
+const WAIT: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone, PartialEq)]
+enum NoteCall {
+    Notify(Notification),
+    Close(u32),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum IconCall {
+    Set(TrayModel),
+    Hide,
+}
+
+/// Records calls and numbers notifications 1, 2, … . With a gate, `notify` waits for one message on it first.
+struct FakeNotifier {
+    calls: Sender<NoteCall>,
+    next: AtomicU32,
+    /// `None`: `capabilities` fails (no answer yet).
+    caps: Option<Vec<String>>,
+    gate: Option<Receiver<()>>,
+}
+
+impl Notifier for FakeNotifier {
+    fn capabilities(&self) -> Result<Vec<String>, TrayError> {
+        self.caps
+            .clone()
+            .ok_or(TrayError::Handshake("no capabilities in this test"))
+    }
+
+    fn notify(&self, n: &Notification) -> Result<u32, TrayError> {
+        self.calls.send(NoteCall::Notify(n.clone())).unwrap();
+        if let Some(g) = &self.gate {
+            let _ = g.recv();
+        }
+        Ok(self.next.fetch_add(1, Ordering::SeqCst) + 1)
+    }
+
+    fn close(&self, id: u32) -> Result<(), TrayError> {
+        self.calls.send(NoteCall::Close(id)).unwrap();
+        Ok(())
+    }
+}
+
+struct FakeIcon(Sender<IconCall>);
+
+impl TrayIcon for FakeIcon {
+    fn set(&self, m: TrayModel) -> Result<(), TrayError> {
+        self.0.send(IconCall::Set(m)).unwrap();
+        Ok(())
+    }
+
+    fn hide(&self) -> Result<(), TrayError> {
+        self.0.send(IconCall::Hide).unwrap();
+        Ok(())
+    }
+}
+
+struct FakeLauncher(Sender<(Launch, Option<String>)>);
+
+impl Launcher for FakeLauncher {
+    fn launch(&self, what: Launch, token: Option<String>) -> std::io::Result<()> {
+        self.0.send((what, token)).unwrap();
+        Ok(())
+    }
+}
+
+struct FakeWriter(Sender<()>);
+
+impl ConfigWriter for FakeWriter {
+    fn hide_permanently(&self) -> Result<(), TrayError> {
+        self.0.send(()).unwrap();
+        Ok(())
+    }
+}
+
+/// How a test's service is built.
+struct Options {
+    notifier: bool,
+    tray: bool,
+    caps: Option<Vec<String>>,
+    gate: Option<Receiver<()>>,
+    settings: NotificationSettings,
+    hints: Hints,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            notifier: true,
+            tray: true,
+            caps: None,
+            gate: None,
+            settings: NotificationSettings::default(),
+            hints: Hints::default(),
+        }
+    }
+}
+
+/// A running service and both ends of everything it talks to. The clock starts at `t0` and moves only when the
+/// test moves it; the next local midnight is `t0 + 5 h`.
+struct Harness {
+    out: Receiver<ClientMsg>,
+    server: Option<Sender<ServerMsg>>,
+    notes: Sender<NotificationEvent>,
+    tray: Sender<TrayEvent>,
+    settings: Sender<NotificationSettings>,
+    check: Sender<ServiceCheck>,
+    note_calls: Receiver<NoteCall>,
+    icon_calls: Receiver<IconCall>,
+    launches: Receiver<(Launch, Option<String>)>,
+    writes: Receiver<()>,
+    now: Arc<Mutex<Instant>>,
+    ended: Receiver<()>,
+    hints_dir: tempfile::TempDir,
+}
+
+const MIDNIGHT: Duration = Duration::from_hours(5);
+
+fn start(o: Options) -> Harness {
+    let (out_tx, out) = unbounded();
+    let (server_tx, server) = unbounded();
+    let (notes_tx, notes) = unbounded();
+    let (tray_tx, tray) = unbounded();
+    let (settings_tx, settings) = unbounded();
+    let (check_tx, check) = unbounded();
+    let (nc_tx, note_calls) = unbounded();
+    let (ic_tx, icon_calls) = unbounded();
+    let (l_tx, launches) = unbounded();
+    let (w_tx, writes) = unbounded();
+    let hints_dir = tempfile::tempdir().unwrap();
+    let t0 = Instant::now();
+    let now = Arc::new(Mutex::new(t0));
+    let notifier = o.notifier.then(|| FakeNotifier {
+        calls: nc_tx,
+        next: AtomicU32::new(0),
+        caps: o.caps,
+        gate: o.gate,
+    });
+    let icon = o.tray.then(|| FakeIcon(ic_tx));
+    let service = TrayService::new(
+        notifier,
+        icon,
+        FakeLauncher(l_tx),
+        FakeWriter(w_tx),
+        o.settings,
+        o.hints,
+        hints_dir.path().join("tray-hints"),
+    );
+    let (ended_tx, ended) = bounded(1);
+    let clock_now = Arc::clone(&now);
+    thread::spawn(move || {
+        let clock = move || *clock_now.lock().unwrap();
+        let midnight = move || Some(t0 + MIDNIGHT);
+        service.run(
+            out_tx,
+            Inputs {
+                server,
+                notes,
+                tray,
+                settings,
+                check,
+            },
+            &clock,
+            &midnight,
+        );
+        let _ = ended_tx.send(());
+    });
+    Harness {
+        out,
+        server: Some(server_tx),
+        notes: notes_tx,
+        tray: tray_tx,
+        settings: settings_tx,
+        check: check_tx,
+        note_calls,
+        icon_calls,
+        launches,
+        writes,
+        now,
+        ended,
+        hints_dir,
+    }
+}
+
+impl Harness {
+    fn send(&self, m: ServerMsg) {
+        self.server.as_ref().unwrap().send(m).unwrap();
+    }
+
+    fn view(&self, v: OverviewView) {
+        self.send(ServerMsg::Overview(v));
+    }
+
+    fn advance(&self, d: Duration) {
+        *self.now.lock().unwrap() += d;
+    }
+
+    fn next_out(&self) -> ClientMsg {
+        self.out
+            .recv_timeout(WAIT)
+            .expect("a message to the server")
+    }
+
+    fn next_note(&self) -> NoteCall {
+        self.note_calls
+            .recv_timeout(WAIT)
+            .expect("a notification call")
+    }
+
+    fn next_icon(&self) -> IconCall {
+        self.icon_calls.recv_timeout(WAIT).expect("a tray call")
+    }
+
+    /// Skips tray calls until one that `ok` accepts.
+    fn icon_until(&self, ok: impl Fn(&IconCall) -> bool) -> IconCall {
+        loop {
+            let c = self.next_icon();
+            if ok(&c) {
+                return c;
+            }
+        }
+    }
+
+    /// Waits until the tray shows the model for `v`: the service has taken `v` and its menu.
+    fn taken(&self, v: &OverviewView, paused: bool) {
+        let want = IconCall::Set(tray_model(v, &MenuState { paused }).0);
+        self.icon_until(|c| *c == want);
+    }
+
+    fn next_launch(&self) -> (Launch, Option<String>) {
+        self.launches.recv_timeout(WAIT).expect("a launch")
+    }
+
+    fn menu(&self, v: &OverviewView, paused: bool, action: &TrayAction, token: Option<&str>) {
+        let id = menu_id(v, paused, action);
+        self.tray
+            .send(TrayEvent::Menu {
+                id,
+                token: token.map(str::to_owned),
+            })
+            .unwrap();
+    }
+
+    fn ended(&self) {
+        self.ended.recv_timeout(WAIT).expect("the loop ended");
+    }
+}
+
+/// The menu id of `action` in the menu for `v` (the first entry doing it).
+fn menu_id(v: &OverviewView, paused: bool, action: &TrayAction) -> u32 {
+    let (_, actions) = tray_model(v, &MenuState { paused });
+    // Skip the disabled header, which also holds `OpenOverview`.
+    let i = actions
+        .iter()
+        .skip(1)
+        .position(|a| a == action)
+        .expect("the action is in the menu")
+        + 1;
+    u32::try_from(i + 1).unwrap()
+}
+
+/// `t1` idle (a first view, which only primes), then `t1` in `status`; returns once the service has taken the
+/// second view (its menu is the tray's), so menu ids from it are valid.
+fn prime_then(h: &Harness, status: StatusView) -> OverviewView {
+    h.view(one(vec![term(1, StatusView::Idle)]));
+    let v = one(vec![term(1, status)]);
+    h.view(v.clone());
+    h.taken(&v, false);
+    v
+}
+
+fn notified(c: &NoteCall) -> &Notification {
+    match c {
+        NoteCall::Notify(n) => n,
+        other @ NoteCall::Close(_) => panic!("expected a notification, got {other:?}"),
+    }
+}
+
+#[test]
+fn click_reveals_with_the_token() {
+    let h = start(Options::default());
+    prime_then(&h, StatusView::NeedsYou);
+    let n = h.next_note();
+    assert_eq!(notified(&n).summary, "t1");
+    h.notes
+        .send(NotificationEvent::Clicked {
+            id: 1,
+            token: Some("tok".into()),
+        })
+        .unwrap();
+    assert_eq!(
+        h.next_out(),
+        ClientMsg::Reveal {
+            term: tid(1),
+            activation_token: Some("tok".into()),
+        }
+    );
+}
+
+#[test]
+fn a_click_that_overtakes_its_id_still_reveals() {
+    let (gate_tx, gate) = unbounded();
+    let h = start(Options {
+        gate: Some(gate),
+        ..Options::default()
+    });
+    prime_then(&h, StatusView::NeedsYou);
+    // The notification is on its way; its id is not back yet when the click comes.
+    h.next_note();
+    h.notes
+        .send(NotificationEvent::Clicked {
+            id: 1,
+            token: Some("early".into()),
+        })
+        .unwrap();
+    gate_tx.send(()).unwrap();
+    assert_eq!(
+        h.next_out(),
+        ClientMsg::Reveal {
+            term: tid(1),
+            activation_token: Some("early".into()),
+        }
+    );
+}
+
+#[test]
+fn a_hung_notification_server_does_not_stall_the_loop() {
+    let (gate_tx, gate) = unbounded();
+    let h = start(Options {
+        gate: Some(gate),
+        ..Options::default()
+    });
+    prime_then(&h, StatusView::NeedsYou);
+    h.next_note(); // now blocked inside `notify`
+    h.tray
+        .send(TrayEvent::Activated {
+            token: Some("a".into()),
+        })
+        .unwrap();
+    assert!(matches!(h.next_out(), ClientMsg::ShowOverview { .. }));
+    gate_tx.send(()).unwrap();
+}
+
+#[test]
+fn reveal_of_detached_launches_with_the_saved_token() {
+    let h = start(Options::default());
+    let v = prime_then(&h, StatusView::Idle);
+    h.menu(&v, false, &TrayAction::Reveal(tid(1)), Some("tok"));
+    assert_eq!(
+        h.next_out(),
+        ClientMsg::Reveal {
+            term: tid(1),
+            activation_token: Some("tok".into()),
+        }
+    );
+    // The terminal's workspace was detached: the server asks for a window.
+    h.send(ServerMsg::OpenWindow {
+        workspace: WorkspaceId::from(3),
+    });
+    assert_eq!(
+        h.next_launch(),
+        (
+            Launch::AttachWorkspace(WorkspaceId::from(3)),
+            Some("tok".into())
+        )
+    );
+    // A token is used once.
+    h.send(ServerMsg::OpenWindow {
+        workspace: WorkspaceId::from(4),
+    });
+    assert_eq!(
+        h.next_launch(),
+        (Launch::AttachWorkspace(WorkspaceId::from(4)), None)
+    );
+
+    // Too late: a token is kept 5 s.
+    h.menu(&v, false, &TrayAction::Reveal(tid(1)), Some("tok2"));
+    h.next_out();
+    h.advance(Duration::from_secs(6));
+    h.send(ServerMsg::OpenWindow {
+        workspace: WorkspaceId::from(3),
+    });
+    assert_eq!(
+        h.next_launch(),
+        (Launch::AttachWorkspace(WorkspaceId::from(3)), None)
+    );
+}
+
+#[test]
+fn tray_click_and_close_all_ask_for_the_overview() {
+    let h = start(Options::default());
+    h.tray
+        .send(TrayEvent::Activated {
+            token: Some("a".into()),
+        })
+        .unwrap();
+    assert_eq!(
+        h.next_out(),
+        ClientMsg::ShowOverview {
+            activation_token: Some("a".into()),
+            request: OverviewRequest::Show,
+        }
+    );
+    // Before any view the menu is the empty one.
+    let empty = OverviewView::default();
+    h.menu(&empty, false, &TrayAction::CloseAll, Some("b"));
+    assert_eq!(
+        h.next_out(),
+        ClientMsg::ShowOverview {
+            activation_token: Some("b".into()),
+            request: OverviewRequest::ConfirmQuitAll,
+        }
+    );
+    h.menu(&empty, false, &TrayAction::NewWindow, Some("c"));
+    assert_eq!(h.next_launch(), (Launch::NewWorkspace, Some("c".into())));
+}
+
+#[test]
+fn open_overview_reply_launches_it() {
+    let h = start(Options::default());
+    let empty = OverviewView::default();
+    h.menu(&empty, false, &TrayAction::OpenOverview, Some("o"));
+    assert_eq!(
+        h.next_out(),
+        ClientMsg::ShowOverview {
+            activation_token: Some("o".into()),
+            request: OverviewRequest::Show,
+        }
+    );
+    // No window is open: the server asks the tray to open one for the Overview.
+    h.send(ServerMsg::OpenOverview {
+        request: OverviewRequest::ConfirmQuitAll,
+    });
+    assert_eq!(
+        h.next_launch(),
+        (
+            Launch::Overview(OverviewRequest::ConfirmQuitAll),
+            Some("o".into())
+        )
+    );
+}
+
+#[test]
+fn tray_model_is_set_only_on_change() {
+    let h = start(Options::default());
+    let v1 = one(vec![term(1, StatusView::Idle)]);
+    h.view(v1.clone());
+    assert_eq!(
+        h.next_icon(),
+        IconCall::Set(tray_model(&v1, &MenuState::default()).0)
+    );
+    h.view(v1.clone());
+    // The tray worker handles calls in order: had the repeat set the model, that call would come first.
+    h.menu(&v1, false, &TrayAction::HideUntilRestart, None);
+    assert_eq!(h.next_icon(), IconCall::Hide);
+    let v2 = one(vec![term(1, StatusView::NeedsYou)]);
+    h.view(v2.clone());
+    let IconCall::Set(m2) = h.next_icon() else {
+        panic!("expected the new model");
+    };
+    assert_eq!(m2, tray_model(&v2, &MenuState::default()).0);
+    assert!(m2.attention, "a terminal needs you");
+}
+
+#[test]
+fn clear_pause_resume_from_the_menu() {
+    let (gate_tx, gate) = unbounded();
+    let release = |n| (0..n).for_each(|_| gate_tx.send(()).unwrap());
+    release(2);
+    let h = start(Options {
+        gate: Some(gate),
+        ..Options::default()
+    });
+    h.view(one(vec![
+        term(1, StatusView::Idle),
+        term(2, StatusView::Idle),
+    ]));
+    h.view(one(vec![
+        term(1, StatusView::NeedsYou),
+        term(2, StatusView::Failed),
+    ]));
+    let shown: Vec<_> = (0..2)
+        .map(|_| notified(&h.next_note()).summary.clone())
+        .collect();
+    assert_eq!(shown, ["t1", "t2"]);
+    // A third notification, held inside `notify`: the worker reported the first two ids before taking it.
+    let v = one(vec![
+        term(1, StatusView::NeedsYou),
+        term(2, StatusView::Done),
+    ]);
+    h.view(v.clone());
+    h.next_note();
+    h.taken(&v, false);
+    h.menu(&v, false, &TrayAction::ClearNotifications, None);
+    // Paused for an hour: the menu offers Resume. Menu clicks are handled in order, so Clear was handled
+    // before this model was set, while the third id was still unknown.
+    h.menu(&v, false, &TrayAction::PauseHour, None);
+    h.taken(&v, true);
+    release(100);
+    assert_eq!(h.next_note(), NoteCall::Close(1));
+    assert_eq!(h.next_note(), NoteCall::Close(2));
+
+    // Changes notify nothing while paused.
+    let quiet = one(vec![term(1, StatusView::Done), term(2, StatusView::Done)]);
+    h.view(quiet.clone());
+    h.taken(&quiet, true);
+    h.menu(&quiet, true, &TrayAction::Resume, None);
+    // Resumed (menu clicks and views arrive on different channels: wait for the unpaused menu).
+    h.taken(&quiet, false);
+    let v = one(vec![
+        term(1, StatusView::Done),
+        term(2, StatusView::NeedsYou),
+    ]);
+    h.view(v.clone());
+    // The next notification is the one after Resume: t1's Done during the pause was dropped.
+    let n = h.next_note();
+    assert_eq!(notified(&n).summary, "t2");
+    assert!(notified(&n).body.starts_with("Needs you"));
+
+    // Until tomorrow: quiet until the local midnight, then notifying again.
+    h.taken(&v, false);
+    h.menu(&v, false, &TrayAction::PauseUntilTomorrow, None);
+    h.taken(&v, true);
+    h.advance(MIDNIGHT.checked_sub(Duration::from_secs(1)).unwrap());
+    let before = one(vec![
+        term(1, StatusView::Failed),
+        term(2, StatusView::NeedsYou),
+    ]);
+    h.view(before.clone());
+    h.taken(&before, true);
+    h.advance(Duration::from_secs(2));
+    h.view(one(vec![
+        term(1, StatusView::Failed),
+        term(2, StatusView::Done),
+    ]));
+    let n = h.next_note();
+    assert_eq!(
+        notified(&n).summary,
+        "t2",
+        "t1's Failed came before midnight"
+    );
+}
+
+#[test]
+fn hide_until_restart_and_permanently() {
+    let h = start(Options::default());
+    let empty = OverviewView::default();
+    h.menu(&empty, false, &TrayAction::HideUntilRestart, None);
+    assert_eq!(h.next_icon(), IconCall::Hide);
+    // The writer runs before the hide is queued, so a write would be visible by now.
+    assert!(
+        h.writes.try_recv().is_err(),
+        "until restart leaves the settings alone"
+    );
+    h.menu(&empty, false, &TrayAction::HidePermanently, None);
+    assert_eq!(h.next_icon(), IconCall::Hide);
+    h.writes
+        .try_recv()
+        .expect("permanently turns the setting off");
+}
+
+#[test]
+fn program_notification_is_shown() {
+    let h = start(Options::default());
+    h.view(one(vec![term(1, StatusView::Idle)]));
+    let mut n = NotificationView::default();
+    n.term = tid(1);
+    n.title = Some("Build".into());
+    n.body = "done <ok>".into();
+    h.send(ServerMsg::TerminalNotification(n));
+    let call = h.next_note();
+    assert_eq!(notified(&call).summary, "Build");
+    // Escaped: until the capabilities say otherwise, the server is assumed to render markup.
+    assert_eq!(notified(&call).body, "done &lt;ok&gt;\nw");
+}
+
+#[test]
+fn bodies_are_plain_for_a_server_without_markup() {
+    let (gate_tx, gate) = unbounded();
+    let h = start(Options {
+        caps: Some(vec!["actions".into()]),
+        gate: Some(gate),
+        ..Options::default()
+    });
+    h.view(one(vec![term(1, StatusView::Idle)]));
+    let program = |body: &str| {
+        let mut n = NotificationView::default();
+        n.term = tid(1);
+        n.body = body.into();
+        ServerMsg::TerminalNotification(n)
+    };
+    // The capabilities are asked first, so their answer is back once the first notification is shown.
+    h.send(program("first"));
+    h.next_note();
+    gate_tx.send(()).unwrap();
+    h.send(program("a <b>"));
+    let call = h.next_note();
+    assert_eq!(notified(&call).body, "a <b>\nw");
+    gate_tx.send(()).unwrap();
+}
+
+#[test]
+fn server_gone_ends_the_loop() {
+    let mut h = start(Options::default());
+    h.server = None;
+    h.ended();
+}
+
+#[test]
+fn window_closed_ends_the_loop() {
+    let h = start(Options::default());
+    h.send(ServerMsg::WindowClosed);
+    h.ended();
+}
+
+#[test]
+fn everything_disabled_says_goodbye() {
+    let h = start(Options {
+        notifier: false,
+        tray: false,
+        ..Options::default()
+    });
+    assert_eq!(h.next_out(), ClientMsg::Detach);
+    h.ended();
+}
+
+#[test]
+fn settings_reload_applies_to_the_next_view() {
+    let h = start(Options::default());
+    h.view(one(vec![term(1, StatusView::Idle)]));
+    let mut s = NotificationSettings::default();
+    s.needs_you = false;
+    h.settings.send(s).unwrap();
+    h.view(one(vec![term(1, StatusView::NeedsYou)]));
+    h.view(one(vec![term(1, StatusView::Failed)]));
+    let n = h.next_note();
+    assert!(
+        notified(&n).body.starts_with("Failed"),
+        "Needs you was off: {:?}",
+        notified(&n).body
+    );
+}
+
+#[test]
+fn service_check_hint_once() {
+    let h = start(Options::default());
+    h.check
+        .send(ServiceCheck {
+            tray_host: false,
+            notification_service: true,
+        })
+        .unwrap();
+    let ClientMsg::DesktopServices {
+        tray_host,
+        notification_service,
+        hint,
+    } = h.next_out()
+    else {
+        panic!("expected DesktopServices");
+    };
+    assert!(!tray_host && notification_service);
+    assert!(
+        hint.expect("a hint the first time")
+            .contains("AppIndicator")
+    );
+    let path = h.hints_dir.path().join("tray-hints");
+    let told = Hints::load(&path);
+    assert!(told.told_tray && !told.told_notifications, "{told:?}");
+
+    // The next helper start has been told already.
+    let h = start(Options {
+        hints: told,
+        ..Options::default()
+    });
+    h.check
+        .send(ServiceCheck {
+            tray_host: false,
+            notification_service: true,
+        })
+        .unwrap();
+    assert_eq!(
+        h.next_out(),
+        ClientMsg::DesktopServices {
+            tray_host: false,
+            notification_service: true,
+            hint: None,
+        }
+    );
+
+    // Both present: nothing to say.
+    let h = start(Options::default());
+    h.check
+        .send(ServiceCheck {
+            tray_host: true,
+            notification_service: true,
+        })
+        .unwrap();
+    assert_eq!(
+        h.next_out(),
+        ClientMsg::DesktopServices {
+            tray_host: true,
+            notification_service: true,
+            hint: None,
+        }
+    );
+    assert_eq!(
+        Hints::load(&h.hints_dir.path().join("tray-hints")),
+        Hints::default()
+    );
+}
+
+#[test]
+fn no_hint_for_a_service_the_helper_does_not_use() {
+    let h = start(Options {
+        tray: false,
+        ..Options::default()
+    });
+    h.check
+        .send(ServiceCheck {
+            tray_host: false,
+            notification_service: true,
+        })
+        .unwrap();
+    assert_eq!(
+        h.next_out(),
+        ClientMsg::DesktopServices {
+            tray_host: false,
+            notification_service: true,
+            hint: None,
+        }
+    );
+}
+
+#[test]
+fn no_hint_for_notifications_when_they_are_off() {
+    let h = start(Options {
+        notifier: false,
+        ..Options::default()
+    });
+    h.check
+        .send(ServiceCheck {
+            tray_host: true,
+            notification_service: false,
+        })
+        .unwrap();
+    assert_eq!(
+        h.next_out(),
+        ClientMsg::DesktopServices {
+            tray_host: true,
+            notification_service: false,
+            hint: None,
+        }
+    );
+}

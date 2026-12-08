@@ -39,7 +39,10 @@ mod wire;
 pub use address::{BusAddress, parse_addresses, session_addresses};
 pub use auth::{SaslClient, SaslStep};
 #[cfg(unix)]
-pub use bus::{RequestNameReply, name_has_owner, name_owner_changes, release_name, request_name};
+pub use bus::{
+    RequestNameReply, list_activatable_names, name_has_owner, name_owner_changes, release_name,
+    request_name,
+};
 #[cfg(unix)]
 pub use conn::{Connection, SIGNAL_QUEUE};
 pub use dbusmenu::{MAX_ACTION_ID, MenuItem};

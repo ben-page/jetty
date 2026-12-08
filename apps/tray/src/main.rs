@@ -1,0 +1,370 @@
+//! `jetty-tray`: the tray helper. The server starts it (a sibling of `jetty-server`) once a window opens; it
+//! attaches as the tray, shows desktop notifications and the tray icon through Jetty's own D-Bus client, and
+//! opens windows by starting the sibling `jetty`. It never starts a server: with none running it exits.
+//!
+//! Settings: `[tray] enabled` is read at start, `[notifications]` follows the settings file live. With neither a
+//! notification client nor a tray icon (both disabled, or no session bus) it says goodbye (`Detach`), so the
+//! server does not restart it.
+//!
+//! Log level: `JETTY_LOG` (`error`, `warn`, `info`, `debug`, `trace`; default `warn`), to stderr.
+
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
+
+use anyhow::Context;
+use crossbeam_channel::{Sender, bounded, unbounded};
+use jetty_config::{NotificationSettings, SettingChange, Settings};
+use jetty_dbus::{Connection, Notifications, StatusNotifier};
+use jetty_protocol::{OverviewRequest, OverviewView};
+use jetty_tray::{
+    ConfigWriter, Hints, Inputs, Launch, Launcher, MenuState, ServiceCheck, SniTray, TrayError,
+    TrayService, check_services, connect_tray, tray_model,
+};
+
+/// The window program: a sibling of this executable.
+const CLIENT_PROGRAM: &str = "jetty";
+/// How long after start the desktop services are checked (a panel or notification daemon started with the
+/// session may come up after the helper).
+const CHECK_DELAY: Duration = Duration::from_secs(3);
+/// How long the last messages to the server may take to go out at exit.
+const FLUSH_WAIT: Duration = Duration::from_secs(2);
+/// The icon as pixmaps for hosts that cannot find `jetty-symbolic` in the icon theme.
+const ICONS: [(u32, &[u8]); 3] = [
+    (
+        22,
+        include_bytes!("../../../assets/icons/hicolor/22x22/apps/jetty.png"),
+    ),
+    (
+        24,
+        include_bytes!("../../../assets/icons/hicolor/24x24/apps/jetty.png"),
+    ),
+    (
+        32,
+        include_bytes!("../../../assets/icons/hicolor/32x32/apps/jetty.png"),
+    ),
+];
+
+fn init_tracing() {
+    let level = std::env::var("JETTY_LOG")
+        .ok()
+        .and_then(|v| v.parse::<tracing::Level>().ok())
+        .unwrap_or(tracing::Level::WARN);
+    tracing_subscriber::fmt()
+        .with_max_level(level)
+        .with_writer(std::io::stderr)
+        .with_thread_names(true)
+        .init();
+}
+
+/// `png` as a square ARGB32 pixmap in network byte order (A R G B per pixel), as the `StatusNotifierItem` wants.
+fn argb_pixmap(png: &[u8]) -> anyhow::Result<(u32, Vec<u8>)> {
+    let mut decoder = png::Decoder::new(Cursor::new(png));
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder.read_info()?;
+    let mut rgba = vec![0; reader.output_buffer_size().context("image too large")?];
+    let info = reader.next_frame(&mut rgba)?;
+    anyhow::ensure!(
+        info.color_type == png::ColorType::Rgba && info.width == info.height,
+        "the icon is not a square RGBA image"
+    );
+    rgba.truncate(info.buffer_size());
+    let argb = rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|&[r, g, b, a]| [a, r, g, b])
+        .collect();
+    Ok((info.width, argb))
+}
+
+/// The embedded icons, decoded once; an icon that does not decode is left out (logged).
+fn icon_pixmaps() -> Vec<(u32, Vec<u8>)> {
+    ICONS
+        .iter()
+        .filter_map(|(size, png)| {
+            argb_pixmap(png)
+                .inspect_err(
+                    |e| tracing::warn!(error = %e, size, "an embedded icon did not decode"),
+                )
+                .ok()
+        })
+        .collect()
+}
+
+/// `jetty` next to this executable if it is there, else from `PATH`.
+fn client_binary() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .map(|p| p.with_file_name(CLIENT_PROGRAM))
+        .filter(|p| p.exists())
+        .unwrap_or_else(|| PathBuf::from(CLIENT_PROGRAM))
+}
+
+/// The command that opens a window on `what`: `exe` with `--attach-workspace ID`, `--new-workspace` or
+/// `--overview [--confirm-quit-all]`, stdin closed, and the activation token in `XDG_ACTIVATION_TOKEN` (Wayland)
+/// and `DESKTOP_STARTUP_ID` (X11); with no token both are removed, so the window never reuses one this process
+/// was started with (as `window_command` in `apps/client` does).
+fn launch_command(exe: &Path, what: &Launch, token: Option<&str>) -> Command {
+    const TOKEN_VARS: [&str; 2] = ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"];
+    let mut cmd = Command::new(exe);
+    match what {
+        Launch::AttachWorkspace(ws) => {
+            cmd.arg("--attach-workspace").arg(ws.0.to_string());
+        }
+        Launch::NewWorkspace => {
+            cmd.arg("--new-workspace");
+        }
+        Launch::Overview(request) => {
+            cmd.arg("--overview");
+            if *request == OverviewRequest::ConfirmQuitAll {
+                cmd.arg("--confirm-quit-all");
+            }
+        }
+    }
+    cmd.stdin(Stdio::null());
+    for var in TOKEN_VARS {
+        match token {
+            Some(t) => cmd.env(var, t),
+            None => cmd.env_remove(var),
+        };
+    }
+    cmd
+}
+
+/// Starts windows as `jetty` processes; a detached thread reaps each, so none lingers as a zombie.
+struct ProcessLauncher {
+    exe: PathBuf,
+}
+
+impl Launcher for ProcessLauncher {
+    fn launch(&self, what: Launch, token: Option<String>) -> std::io::Result<()> {
+        let mut child = launch_command(&self.exe, &what, token.as_deref()).spawn()?;
+        let waiter = thread::Builder::new()
+            .name("jetty-tray-reap".into())
+            .spawn(move || {
+                if let Err(e) = child.wait() {
+                    tracing::warn!(error = %e, "could not wait for a window process");
+                }
+            });
+        if let Err(e) = waiter {
+            // The window opened; only its exit status goes unreaped.
+            tracing::warn!(error = %e, "could not start the thread that waits for a window");
+        }
+        Ok(())
+    }
+}
+
+/// Writes the settings file.
+struct FileConfigWriter {
+    path: PathBuf,
+}
+
+impl ConfigWriter for FileConfigWriter {
+    fn hide_permanently(&self) -> Result<(), TrayError> {
+        Ok(jetty_config::write_setting(
+            &self.path,
+            &SettingChange::TrayEnabled(false),
+        )?)
+    }
+}
+
+/// The next local midnight as an `Instant`.
+fn next_midnight() -> Option<Instant> {
+    let now = SystemTime::now();
+    let at = jetty_platform::next_local_midnight(now)?;
+    Some(Instant::now() + at.duration_since(now).ok()?)
+}
+
+/// The tray item, started with the empty menu and the icons; `None` (logged) when it cannot start.
+fn start_tray(bus: &Connection, events: Sender<jetty_dbus::TrayEvent>) -> Option<SniTray> {
+    let icons = icon_pixmaps();
+    let mut model = tray_model(&OverviewView::default(), &MenuState::default()).0;
+    model.icon_pixmaps.clone_from(&icons);
+    StatusNotifier::start(bus, model, events)
+        .inspect_err(|e| tracing::warn!(error = %e, "could not start the tray icon"))
+        .ok()
+        .map(|item| SniTray::new(item, icons))
+}
+
+/// Sends the desktop-services check once, [`CHECK_DELAY`] after start, from its own thread.
+fn schedule_check(bus: Connection, check: Sender<ServiceCheck>) {
+    let spawned = thread::Builder::new()
+        .name("jetty-tray-check".into())
+        .spawn(move || {
+            thread::sleep(CHECK_DELAY);
+            let _ = check.send(check_services(&bus));
+        });
+    if let Err(e) = spawned {
+        tracing::warn!(error = %e, "could not start the desktop-services check");
+    }
+}
+
+fn main() -> anyhow::Result<ExitCode> {
+    init_tracing();
+    let config_path = jetty_platform::config_path();
+    let settings = jetty_config::load(&config_path).unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "could not load settings; using defaults");
+        Settings::default()
+    });
+    let stream = match jetty_platform::connect() {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::info!(error = %e, "no server is running; nothing to do");
+            return Ok(ExitCode::SUCCESS);
+        }
+    };
+    let conn = connect_tray(stream).context("attach to the server")?;
+
+    let bus = Connection::session(jetty_platform::own_euid())
+        .inspect_err(
+            |e| tracing::warn!(error = %e, "no session bus: no notifications or tray icon"),
+        )
+        .ok();
+    let (notes_tx, notes) = bounded(256);
+    let (tray_tx, tray) = bounded(256);
+    let (check_tx, check) = bounded(1);
+    let notifier = bus
+        .as_ref()
+        .filter(|_| settings.notifications.enabled)
+        .and_then(|b| {
+            Notifications::new(b, notes_tx)
+                .inspect_err(|e| tracing::warn!(error = %e, "could not start notifications"))
+                .ok()
+        });
+    let icon = bus
+        .as_ref()
+        .filter(|_| settings.tray.enabled)
+        .and_then(|b| start_tray(b, tray_tx));
+    if let Some(b) = bus {
+        schedule_check(b, check_tx);
+    }
+
+    let (settings_tx, settings_rx) = unbounded::<NotificationSettings>();
+    let _watcher = jetty_config::watch(&config_path, move |r| match r {
+        Ok(s) => {
+            let _ = settings_tx.send(s.notifications);
+        }
+        Err(e) => tracing::warn!(error = %e, "the settings file did not reload"),
+    })
+    .inspect_err(|e| tracing::warn!(error = %e, "settings will not follow the file"))
+    .ok();
+
+    let hints_path = jetty_platform::state_dir().join("tray-hints");
+    let service = TrayService::new(
+        notifier,
+        icon,
+        ProcessLauncher {
+            exe: client_binary(),
+        },
+        FileConfigWriter {
+            path: config_path.clone(),
+        },
+        settings.notifications,
+        Hints::load(&hints_path),
+        hints_path,
+    );
+    service.run(
+        conn.out,
+        Inputs {
+            server: conn.incoming,
+            notes,
+            tray,
+            settings: settings_rx,
+            check,
+        },
+        &Instant::now,
+        &next_midnight,
+    );
+    // The writer ends once the service's sender is gone; give a last `Detach` the time to go out.
+    let _ = conn.flushed.recv_timeout(FLUSH_WAIT);
+    Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jetty_protocol::WorkspaceId;
+
+    fn args(cmd: &Command) -> Vec<String> {
+        cmd.get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    fn envs(cmd: &Command) -> Vec<(String, Option<String>)> {
+        let mut v: Vec<_> = cmd
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|v| v.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn overview_launch_args() {
+        let exe = Path::new("/opt/jetty/jetty");
+        let quit = launch_command(
+            exe,
+            &Launch::Overview(OverviewRequest::ConfirmQuitAll),
+            Some("t"),
+        );
+        assert_eq!(quit.get_program(), exe);
+        assert_eq!(args(&quit), ["--overview", "--confirm-quit-all"]);
+        let show = launch_command(exe, &Launch::Overview(OverviewRequest::Show), None);
+        assert_eq!(args(&show), ["--overview"]);
+    }
+
+    #[test]
+    fn window_launch_args_and_token() {
+        let exe = Path::new("jetty");
+        let attach = launch_command(
+            exe,
+            &Launch::AttachWorkspace(WorkspaceId::from(7)),
+            Some("tok-1"),
+        );
+        assert_eq!(args(&attach), ["--attach-workspace", "7"]);
+        let set = |v: &str| Some(v.to_owned());
+        assert_eq!(
+            envs(&attach),
+            [
+                ("DESKTOP_STARTUP_ID".to_owned(), set("tok-1")),
+                ("XDG_ACTIVATION_TOKEN".to_owned(), set("tok-1")),
+            ]
+        );
+        let new = launch_command(exe, &Launch::NewWorkspace, None);
+        assert_eq!(args(&new), ["--new-workspace"]);
+        assert_eq!(
+            envs(&new),
+            [
+                ("DESKTOP_STARTUP_ID".to_owned(), None),
+                ("XDG_ACTIVATION_TOKEN".to_owned(), None),
+            ],
+            "an inherited token is never passed on"
+        );
+    }
+
+    #[test]
+    fn embedded_icons_decode_to_argb() {
+        let icons = icon_pixmaps();
+        assert_eq!(
+            icons.iter().map(|(s, _)| *s).collect::<Vec<_>>(),
+            [22, 24, 32]
+        );
+        for (size, argb) in &icons {
+            assert_eq!(argb.len(), (size * size * 4) as usize);
+            let centre = ((size / 2 * size + size / 2) * 4) as usize;
+            assert_eq!(
+                argb[centre], 255,
+                "{size} px: opaque at its centre (alpha first)"
+            );
+        }
+    }
+}
