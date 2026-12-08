@@ -178,7 +178,8 @@ impl History {
         self.rows.clear();
         self.rows.reserve_exact(rows.len() - dropped);
         self.rows.extend(rows.into_iter().skip(dropped));
-        self.lines.rebuild(&starts[dropped..], live);
+        self.lines
+            .rebuild(starts.get(dropped..).unwrap_or_default(), live);
     }
 }
 
