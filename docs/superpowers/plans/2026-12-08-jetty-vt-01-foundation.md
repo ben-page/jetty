@@ -889,13 +889,13 @@ git commit -m "feat(jetty-vt): crate with 8-byte cells, styles, rows and damage"
 
 ### Task 3: UTF-8 decoder and parameters
 
-**Files:** create `crates/jetty-vt/src/parser/mod.rs` (module declarations only), `src/parser/utf8.rs`,
+**Files:** create `crates/jetty-vt/src/parser/mod.rs` (module declarations and re-exports), `src/parser/utf8.rs`,
 `src/parser/params.rs`.
 
 **Produces:** `Params`, `MAX_PARAMS` (§ Interfaces) with the builder the parser uses (`clear`, `digit(d)`,
 `separator()` for `;`, `sub_separator()` for `:`, `finish()`, `overflowed()`); and
 `pub(crate) struct Utf8`, `pub(crate) enum Utf8Step { Char(char), Pending, Invalid, InvalidRetry }` (`InvalidRetry`:
-emit U+FFFD, then push the same byte again), `impl Utf8 { fn push(&mut self, b: u8) -> Utf8Step; fn is_pending(&self)
+emit U+FFFD, then push the same byte again), `impl Utf8 { fn push(&mut self, b: u8) -> Utf8Step; fn is_pending(self)
 -> bool; fn reset(&mut self) -> bool }` (`reset` drops a partial sequence and returns whether there was one: the caller
 emits one U+FFFD).
 
@@ -926,7 +926,7 @@ U+FFFD and is decoded again from the start.
 
 - [ ] **Step 2: Run and see them fail.** `cargo test -p jetty-vt parser` → compile errors.
 - [ ] **Step 3: Implement `Utf8` and `Params`.**
-- [ ] **Step 4: Run and see them pass.** `cargo test -p jetty-vt parser` → 10 passed, 0 failed.
+- [ ] **Step 4: Run and see them pass.** `cargo test -p jetty-vt parser` → 12 passed, 0 failed.
 - [ ] **Step 5: Gate and commit:** `feat(jetty-vt): UTF-8 decoding by maximal subparts and CSI parameters`.
 
 ### Task 4: The parser state machine
@@ -1020,7 +1020,7 @@ byte-wise path alone must produce the same calls (the split test enforces it).
 
 - [ ] **Step 2: Run and see them fail.** `cargo test -p jetty-vt parser` → compile errors.
 - [ ] **Step 3: Implement `table.rs`, `osc.rs`, `Parser` and `Perform`** as specified.
-- [ ] **Step 4: Run and see them pass.** `cargo test -p jetty-vt parser` → 29 passed, 0 failed (10 from Task 3).
+- [ ] **Step 4: Run and see them pass.** `cargo test -p jetty-vt parser` → 31 passed, 0 failed (12 from Task 3).
 - [ ] **Step 5: Gate and commit:** `feat(jetty-vt): table-driven parser with a bulk ground path` (stage
   `crates/jetty-vt/src/parser`).
 
