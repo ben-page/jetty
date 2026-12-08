@@ -32,6 +32,7 @@ impl TabStops {
         self.cols = cols;
     }
 
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by plan 02"))]
     /// Whether a tab stops at `col`.
     pub(crate) fn is_stop(&self, col: u16) -> bool {
         self.stops

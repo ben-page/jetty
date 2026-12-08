@@ -1,0 +1,112 @@
+//! The OSC table.
+
+use crate::event::{MarkProtocol, ShellMark};
+use crate::ops::{Ctx, marks, osc, title};
+
+/// The only OSC numbers kept when the string passed the size cap: the titles.
+const TITLE_NUMBERS: std::ops::RangeInclusive<u32> = 0..=2;
+
+/// Routes an OSC string. `data` is the whole string, number included.
+pub(super) fn dispatch(ctx: &mut Ctx<'_>, data: &[u8], truncated: bool) {
+    let Some((number, payload)) = split(data, truncated) else {
+        return;
+    };
+    match number {
+        0 => title::set_icon_and_title(ctx, payload),
+        1 => title::set_icon_name(ctx, payload),
+        2 => title::set_title(ctx, payload),
+        7 => osc::cwd(ctx, payload),
+        9 => osc::osc9(ctx, payload),
+        50 => osc::osc50(ctx, payload),
+        99 => osc::kitty_notification(ctx, payload),
+        133 => shell_mark(ctx, MarkProtocol::Osc133, payload),
+        633 => shell_mark(ctx, MarkProtocol::Osc633, payload),
+        777 => osc::osc777(ctx, payload),
+        7501 => osc::program_status(ctx, payload),
+        _ => {}
+    }
+}
+
+/// Splits an OSC string into its number and the payload after the first `;` (empty without one). `None` when the
+/// number is missing or not all digits, and when the string was cut at the size cap and is not a title: a
+/// truncated payload of any other OSC would mislead its consumer (design 5.6).
+fn split(data: &[u8], truncated: bool) -> Option<(u32, &[u8])> {
+    let (digits, payload) = match data.iter().position(|&byte| byte == b';') {
+        Some(at) => (&data[..at], &data[at + 1..]),
+        None => (data, &data[data.len()..]),
+    };
+    if digits.is_empty() {
+        return None;
+    }
+    let number = digits.iter().try_fold(0u32, |number, &byte| {
+        let digit = char::from(byte).to_digit(10)?;
+        number.checked_mul(10)?.checked_add(digit)
+    })?;
+    (!truncated || TITLE_NUMBERS.contains(&number)).then_some((number, payload))
+}
+
+/// Frames `OSC 133` and `OSC 633` and hands the mark to the recorder and to the event.
+fn shell_mark(ctx: &mut Ctx<'_>, protocol: MarkProtocol, payload: &[u8]) {
+    if let Some(mark) = frame_mark(protocol, payload) {
+        marks::record(ctx, &mark);
+        osc::shell_mark(ctx, mark);
+    }
+}
+
+/// The kind byte and the `;`-separated fields after it. An empty payload is no mark.
+fn frame_mark(protocol: MarkProtocol, payload: &[u8]) -> Option<ShellMark> {
+    let (&kind, rest) = payload.split_first()?;
+    let fields = if rest.is_empty() {
+        Vec::new()
+    } else {
+        let rest = rest.strip_prefix(b";").unwrap_or(rest);
+        rest.split(|&byte| byte == b';')
+            .map(<[u8]>::to_vec)
+            .collect()
+    };
+    Some(ShellMark {
+        protocol,
+        kind,
+        fields,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn over_long_osc_reaches_only_titles() {
+        for kept in [&b"2;title"[..], b"0;title", b"1;icon"] {
+            assert!(split(kept, true).is_some(), "{kept:?}");
+        }
+        for dropped in [&b"7;file:///"[..], b"133;A", b"5555;x", b"99;x"] {
+            assert!(split(dropped, true).is_none(), "{dropped:?}");
+            assert!(split(dropped, false).is_some(), "{dropped:?} untruncated");
+        }
+    }
+
+    #[test]
+    fn numbers_and_payloads_split_at_the_first_semicolon() {
+        assert_eq!(split(b"2;a;b", false), Some((2, &b"a;b"[..])));
+        assert_eq!(split(b"7", false), Some((7, &b""[..])));
+        for unknown in [&b""[..], b";x", b"a;x", b"2a;x", b"99999999999;x"] {
+            assert_eq!(split(unknown, false), None, "{unknown:?}");
+        }
+    }
+
+    #[test]
+    fn shell_marks_are_framed() {
+        let mark = frame_mark(MarkProtocol::Osc133, b"D;0;aid=1").expect("a mark");
+        assert_eq!(
+            (mark.kind, mark.fields),
+            (b'D', vec![b"0".to_vec(), b"aid=1".to_vec()])
+        );
+        let bare = frame_mark(MarkProtocol::Osc633, b"A").expect("a mark");
+        assert_eq!(
+            (bare.protocol, bare.kind, bare.fields),
+            (MarkProtocol::Osc633, b'A', vec![])
+        );
+        assert_eq!(frame_mark(MarkProtocol::Osc133, b""), None);
+    }
+}

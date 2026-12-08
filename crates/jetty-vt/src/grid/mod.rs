@@ -3,6 +3,8 @@
 mod cell;
 mod damage;
 mod history;
+mod position;
+mod reflow;
 mod row;
 mod style;
 
@@ -12,6 +14,7 @@ use std::ops::{Range, RangeInclusive};
 pub use cell::{Cell, CellKind};
 pub use damage::DamageReport;
 pub use history::History;
+pub use position::Position;
 #[cfg(test)]
 pub(crate) use row::MAX_ZERO_WIDTH_PER_CELL;
 pub use row::{MarkKinds, Row};
@@ -86,6 +89,7 @@ impl Grid {
         &mut self.rows[usize::from(row)]
     }
 
+    #[expect(dead_code, reason = "used by plan 02")]
     /// Marks `rows` damaged.
     pub(crate) fn mark_rows(&mut self, rows: Range<u16>) {
         self.damage.mark_range(rows);
@@ -136,6 +140,7 @@ impl Grid {
             .mark_range(*region.start()..region.end().saturating_add(1));
     }
 
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by plan 02"))]
     /// Scrolls `region` down by `n` rows, blanking the rows that open at the top with `blank`. Rows
     /// that leave are dropped.
     pub(crate) fn scroll_down(&mut self, region: RangeInclusive<u16>, n: u16, blank: Cell) {

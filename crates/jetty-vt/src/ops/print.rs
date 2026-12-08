@@ -2,8 +2,8 @@
 
 use super::edit::make_room;
 use crate::grid::{Cell, CellKind};
-use crate::state::Screen;
-use crate::width::Width;
+use crate::state::{AnsiMode, DecMode, Modes, Screen, State};
+use crate::width::{Width, width};
 
 /// The modes that shape how a character is written.
 #[derive(Clone, Copy, Debug)]
@@ -12,6 +12,45 @@ struct PrintOpts {
     autowrap: bool,
     /// IRM: characters push the rest of the row right instead of overwriting.
     insert: bool,
+}
+
+impl PrintOpts {
+    fn of(modes: &Modes) -> Self {
+        Self {
+            autowrap: modes.dec(DecMode::AutoWrap),
+            insert: modes.ansi(AnsiMode::Insert),
+        }
+    }
+}
+
+/// Prints `c` on the active screen: through the charset in GL, then by width. Characters that never print are
+/// dropped.
+pub(crate) fn print(state: &mut State, c: char) {
+    let opts = PrintOpts::of(&state.modes);
+    let screen = state.screens.active_mut();
+    let c = if screen.charsets.is_ascii() {
+        c
+    } else {
+        screen.charsets.translate(c)
+    };
+    if let Some(width) = width(c) {
+        write_char(screen, c, width, opts);
+        state.last_printed = Some(c);
+    }
+}
+
+/// Prints a run of bytes in 0x20..=0x7E. It is written in bulk when GL is ASCII and insert mode is off.
+pub(crate) fn print_ascii(state: &mut State, run: &[u8]) {
+    let opts = PrintOpts::of(&state.modes);
+    let screen = state.screens.active_mut();
+    if screen.charsets.is_ascii() && !opts.insert {
+        write_ascii(screen, run, opts);
+        state.last_printed = run.last().copied().map(char::from);
+    } else {
+        for &byte in run {
+            print(state, char::from(byte));
+        }
+    }
 }
 
 /// Writes `c` at the cursor, `width` columns wide, and advances. A zero-width `c` attaches to the previous cell

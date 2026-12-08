@@ -63,11 +63,13 @@ impl History {
         evicted
     }
 
+    #[expect(dead_code, reason = "used by plan 04")]
     /// Removes and returns the newest row.
     pub(crate) fn pop_newest(&mut self) -> Option<Row> {
         self.rows.pop_back()
     }
 
+    #[expect(dead_code, reason = "used by plan 04")]
     /// Drops every row.
     pub(crate) fn clear(&mut self) {
         self.rows.clear();

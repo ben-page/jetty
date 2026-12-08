@@ -47,6 +47,7 @@ pub(crate) struct SavedCursor {
 pub(crate) struct Screen {
     pub(crate) grid: Grid,
     pub(crate) cursor: Cursor,
+    #[expect(dead_code, reason = "used by plan 02")]
     pub(crate) saved: Option<SavedCursor>,
     pub(crate) margins: Margins,
     pub(crate) tabs: TabStops,

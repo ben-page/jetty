@@ -86,6 +86,7 @@ impl Params {
         self.dangling = false;
     }
 
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by plan 02"))]
     /// Whether any value was dropped for lack of room.
     #[must_use]
     pub(crate) const fn overflowed(&self) -> bool {
@@ -98,6 +99,7 @@ impl Params {
         self.starts.count_ones() as usize
     }
 
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by plan 02"))]
     #[must_use]
     pub(crate) const fn is_empty(&self) -> bool {
         self.starts == 0
@@ -124,6 +126,7 @@ impl Params {
         self.get(i).map_or(0, |parameter| parameter[0])
     }
 
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by plan 02"))]
     /// [`value`](Self::value), or `default` when that is 0.
     #[must_use]
     pub(crate) fn value_or(&self, i: usize, default: u16) -> u16 {
