@@ -105,6 +105,10 @@ impl RawRow {
             let zw_start = u32::try_from(self.zerowidth.len()).unwrap_or(u32::MAX);
             self.zerowidth.extend_from_slice(zw);
             let ch = match sq.c() {
+                // No test reaches the background-only arm, and it stays: rio-vt documents the content
+                // tag as the contract (square.rs: for a bg-only cell the upper bits hold the
+                // background colour, so `c()` and the style id are not text), and `is_bg_only()` is
+                // that tag test. Do not rely on `c()` happening to be blank.
                 _ if sq.is_bg_only() || wide == Wide::LeadingSpacer => ' ',
                 '\0' => ' ',
                 ch => ch,
