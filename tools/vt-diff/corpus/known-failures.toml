@@ -307,6 +307,11 @@ reason = "cuts the title after the 16th parameter: it ends at \"o\""
 
 [[failure]]
 engine = "alacritty"
+case = "port_da1_answers_with_jettys_identity"
+reason = "answers `CSI ? 6 c` (VT102), not `CSI ? 62 ; 22 c`"
+
+[[failure]]
+engine = "alacritty"
 case = "raw_c1_byte_is_invalid_utf8"
 reason = "drops the lone 0x9B byte instead of printing one U+FFFD"
 
@@ -654,6 +659,16 @@ reason = "stores LNM but LF ignores it: LF keeps the column, so cd starts at col
 engine = "rio"
 case = "mode_1048_saves_and_restores_the_cursor"
 reason = "ignores mode 1048: nothing is saved, so the restore does not move the cursor and X lands at (2, 4)"
+
+[[failure]]
+engine = "rio"
+case = "port_da1_answers_with_jettys_identity"
+reason = "answers `CSI ? 62 ; 4 ; 6 ; 22 ; 52 c`: it claims sixel, selective erase and clipboard"
+
+[[failure]]
+engine = "rio"
+case = "port_xtversion_stays_unanswered"
+reason = "answers XTVERSION with `DCS > | Rio 0.5.32 ST`"
 
 [[failure]]
 engine = "rio"
