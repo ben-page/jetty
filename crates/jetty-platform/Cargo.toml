@@ -12,6 +12,16 @@ nix.workspace = true
 portable-pty.workspace = true
 rustix.workspace = true
 thiserror.workspace = true
+# Feature `wayland-activation` (the Wayland activator for client windows). `client_system` puts our objects on the
+# libwayland connection eframe already opened; `dlopen` loads libwayland at run time, as winit does.
+wayland-client = { workspace = true, optional = true }
+wayland-backend = { workspace = true, optional = true, features = ["client_system", "dlopen"] }
+wayland-protocols = { workspace = true, optional = true, features = ["client", "staging"] }
+raw-window-handle = { workspace = true, optional = true }
+
+[features]
+## xdg-activation on eframe's Wayland connection: tokens with input serials, and activation (`Activator`).
+wayland-activation = ["dep:wayland-client", "dep:wayland-backend", "dep:wayland-protocols", "dep:raw-window-handle"]
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -4,10 +4,14 @@
 //! This crate is the only place that talks to the OS directly. System calls go
 //! through `rustix` and peer credentials through `interprocess`; local time
 //! goes through the C library (`nix::libc`). The `unsafe` items are
-//! [`dup_master_fd`] and the `localtime_r`/`mktime` calls behind
-//! [`next_local_midnight`], each documented at its definition.
+//! [`dup_master_fd`], the `localtime_r`/`mktime` calls behind
+//! [`next_local_midnight`] and, with feature `wayland-activation`, the two
+//! foreign-pointer adoptions behind `Activator::new` (eframe's `wl_display`
+//! and the window's `wl_surface`), each documented at its definition.
 #![deny(unsafe_code)]
 
+#[cfg(feature = "wayland-activation")]
+mod activation;
 mod localtime;
 mod open;
 mod paths;
@@ -16,6 +20,8 @@ mod random;
 mod socket;
 mod user;
 
+#[cfg(feature = "wayland-activation")]
+pub use activation::Activator;
 pub use localtime::next_local_midnight;
 pub use open::open_url;
 pub use paths::{
