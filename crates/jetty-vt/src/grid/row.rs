@@ -124,7 +124,7 @@ impl Row {
 
     /// Whether the cell at `col` is a space without zero-width marks; a column past the row counts as blank.
     #[must_use]
-    pub(crate) fn is_blank(&self, col: usize) -> bool {
+    pub(crate) fn is_blank_at(&self, col: usize) -> bool {
         self.cells.get(col).is_none_or(|cell| {
             cell.ch() == ' '
                 && matches!(cell.kind(), CellKind::Narrow | CellKind::LeadingSpacer)
@@ -132,13 +132,9 @@ impl Row {
         })
     }
 
-    /// Records that a horizontal tab crossed `cols`, if they are all blank: text extraction can then restore the
-    /// tab. The bit sits on the first cell and lasts until that cell is written.
-    pub(crate) fn mark_tab_start(&mut self, cols: Range<usize>) {
-        if !cols.is_empty()
-            && cols.clone().all(|col| self.is_blank(col))
-            && let Some(cell) = self.cells.get_mut(cols.start)
-        {
+    /// Sets the tab-start bit of the cell at `col`; a write to the cell clears it. A column past the row is ignored.
+    pub(crate) fn set_tab_start(&mut self, col: usize) {
+        if let Some(cell) = self.cells.get_mut(col) {
             *cell = cell.with_tab_start(true);
         }
     }

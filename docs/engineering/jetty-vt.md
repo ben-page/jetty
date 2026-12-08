@@ -36,7 +36,8 @@ dispatcher (print, execute, ESC, CSI, OSC, DCS); the dispatcher matches the rout
 function; that function changes `State` and may call `Ctx::emit` or `Ctx::reply`. Both go straight to the `Sink`, so
 replies and events arrive in the byte order of what caused them; `Ctx::reply` first checks `Config::replies`. A DCS
 in progress is kept in `Hooked` on the `Terminal`, and the parser keeps its own place, so a feed may end anywhere.
-Every operation that changes a row marks it in the grid's `Damage`.
+Every operation that changes what a row shows marks it in the grid's `Damage`; setting the tab-start bit is the one row
+change that does not, because the bit is invisible.
 
 ## How the host reads
 
@@ -225,7 +226,8 @@ search, so a match is always copyable text: trailing blanks are dropped except w
 character's spacer maps to its first cell, zero-width marks stay with their character. Extraction alone restores tabs
 (search matches the spaces the cells hold): HT sets the tab-start bit on the first cell it crosses when every crossed
 cell is blank, any write to that cell clears it, and extraction emits a tab only while the blanks still reach the next
-stop.
+stop. ICH, DCH and insert mode move the bit with its cell, which is safe for that reason; reflow drops it, so text
+copied after a resize holds spaces.
 
 **Budgets and resume.** `text` and `search` take a work budget and return `More` with where to resume, so a call stays
 short on a huge scrollback. Text may split a logical line between rows; search counts whole logical lines, because DFA state cannot live

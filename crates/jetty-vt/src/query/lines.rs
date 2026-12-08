@@ -12,14 +12,8 @@ pub(super) fn occupied_len(row: &Row) -> usize {
     }
     (0..row.len())
         .rev()
-        .find(|&col| !is_blank(row, col))
+        .find(|&col| !row.is_blank_at(col))
         .map_or(0, |col| col + 1)
-}
-
-/// Whether the cell at `col` is a space that carries no zero-width mark.
-#[must_use]
-pub(super) fn is_blank(row: &Row, col: usize) -> bool {
-    row.is_blank(col)
 }
 
 /// The column of the cell holding the character that `col` belongs to: a spacer's wide character.

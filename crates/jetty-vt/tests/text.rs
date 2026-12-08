@@ -122,9 +122,16 @@ fn a_tab_over_existing_text_is_not_restored() {
 }
 
 #[test]
-fn a_tab_at_the_last_column_stays_put() {
+fn a_tab_clamped_to_the_last_column_is_restored() {
     let t = fed(10, 1, 0, "a\t\t\t\tb");
     assert_eq!(extract(&t, (0, 0), (0, 9), S).unwrap(), "a\t\tb");
+}
+
+#[test]
+fn a_selection_ending_inside_a_tab_drops_the_tab() {
+    let t = fed(20, 2, 0, "a\tb\r\n\tc");
+    assert_eq!(extract(&t, (0, 0), (0, 3), S).unwrap(), "a");
+    assert_eq!(extract(&t, (0, 0), (1, 3), B).unwrap(), "a\n");
 }
 
 #[test]

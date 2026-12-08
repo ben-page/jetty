@@ -2,7 +2,7 @@
 
 use std::ops::RangeInclusive;
 
-use super::lines::{Lines, TextCell, is_blank, occupied_len};
+use super::lines::{Lines, TextCell, occupied_len};
 use super::{QueryError, active_point, to_position};
 use crate::grid::{Point, Position, Row};
 use crate::state::{Screen, Screens};
@@ -153,7 +153,7 @@ impl Writer<'_> {
         }
         let wraps_through = found.wraps() && *cols.end() >= self.lines.cols().saturating_sub(1);
         if !wraps_through {
-            let kept = out[start..].trim_end_matches(' ').len();
+            let kept = out[start..].trim_end_matches([' ', '\t']).len();
             out.truncate(start + kept);
         }
     }
@@ -170,7 +170,7 @@ impl Writer<'_> {
         let stop = usize::from(self.screen.tabs.next(cell.point.col, last));
         let end = stop.min(occupied_len(row));
         (col + 1..end)
-            .all(|next| is_blank(row, next))
+            .all(|next| row.is_blank_at(next))
             .then_some(end.max(col + 1))
     }
 }

@@ -91,10 +91,9 @@ impl Grid {
         &mut self.rows[usize::from(row)]
     }
 
-    /// Records a horizontal tab over `cols` of row `row` (see [`Row::mark_tab_start`]). The bit is invisible, so
-    /// the row is not damaged.
-    pub(crate) fn mark_tab_start(&mut self, row: u16, cols: Range<usize>) {
-        self.rows[usize::from(row)].mark_tab_start(cols);
+    /// Sets the tab-start bit of a cell. The bit is invisible, so the row is not damaged.
+    pub(crate) fn set_tab_start(&mut self, row: u16, col: usize) {
+        self.rows[usize::from(row)].set_tab_start(col);
     }
 
     #[expect(dead_code, reason = "used by plan 02")]
