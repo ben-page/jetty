@@ -57,14 +57,6 @@ Sub-parameters on other codes (`1:2`, `3:1`)
 `DECSET 47`
 `DECSET 1047` · `1048`
 `DECSET 1049`
-`CSI 200 ~ … CSI 201 ~`
-Paste sanitizing
-`CSI I` · `CSI O`
-`CSI M Cb Cx Cy`
-`CSI < Pb ; Px ; Py M\|m`
-Cursor, function, editing and keypad keys; xterm modifier parameters
-`CSI 27 ; m ; k ~`
-kitty key reports (`CSI … u` and friends)
 Insert mode printing
 Character sets
 Tab stops
@@ -83,6 +75,5 @@ Text extraction
 Word and line boundaries
 Regex search over scrollback
 Occupied line length
-Mouse modes and encodings
 DECSC contents
 Prompt row marks
