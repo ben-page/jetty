@@ -1102,3 +1102,125 @@ code points (nothing if none remain); otherwise the text's UTF-8 unchanged (the 
 - [ ] Report: commits (sha and subject), the final gate line, the conformance summary, the known-failure entries
   added, `U0` and the new `uncovered.txt` count, every ruling that changed a proposed value. The branch
   lands only when the owner asks.
+
+## Rulings for review
+
+Design §6.1. Every Task 7 and Task 8 corpus case (principle number per the design's list; each case carries its full
+quoted sources in `tools/vt-diff/corpus/`), then the decisions the run made that changed this plan's text, and the
+outcomes of the two rows marked verify. The run was unattended; the owner reviews all of it.
+
+### Corpus cases
+
+  `05-paste-focus.toml`:
+  - `bracketed_paste_wraps_the_text` (principle 1): `\e[200~ls -l\e[201~`. Deciding source: "When bracketed paste mode is set, pasted text is bracketed with control sequences so that the program can differentiate pasted text from typed-in text."
+  - `paste_without_bracketing_is_bare` (principle 1): `ls -l`. Deciding source: "When bracketed paste mode is set, pasted text is bracketed with control sequences so that the program can differentiate pasted text from typed-in text."
+  - `paste_newlines_become_carriage_returns` (principle 3): `a\rb\rc`. Deciding source: "if (line[n] == '\n') { line[n] = '\r'; }": every pasted newline is sent as a carriage return
+  - `paste_end_marker_is_removed` (principle 5): `\e[200~arm -rf ~b\e[201~`. Deciding source: "with any embedded paste-end marker and other unsafe controls removed"
+  - `paste_controls_become_spaces` (principle 5): `a b c d e f\tg`. Deciding source: "with any embedded paste-end marker and other unsafe controls removed"
+  - `paste_marker_rebuilt_by_removal_stays_inert` (principle 5): `\e[200~ [201~x\e[201~`. Deciding source: "with any embedded paste-end marker and other unsafe controls removed"
+  - `focus_in_and_out_are_reported` (principle 1): `\e[I`, `\e[O`. Deciding source: "When set, it causes xterm to send CSI I when the terminal gains focus, and CSI O when it loses focus."
+  - `focus_is_silent_when_off` (principle 1): nothing. Deciding source: "When set, it causes xterm to send CSI I when the terminal gains focus, and CSI O when it loses focus."
+
+  `05-mouse.toml`:
+  - `x10_reports_presses_without_modifiers` (principle 1): `\e[M %#`. Deciding source: xterm ctlseqs, X10 compatibility mode: "X10 compatibility mode sends an escape sequence only on button press, encoding the location and the mouse button pressed."; "Cb is button-1, where button is 1, 2 or 3."
+  - `normal_tracking_reports_press_and_release` (principle 1): `\e[M !!`, `\e[M#!!`. Deciding source: xterm ctlseqs, Normal tracking mode: "Normal tracking mode sends an escape sequence on both button press and release. Modifier key (shift, ctrl, meta) information is also sent."; "On button press or release, xterm sends CSI M ...
+  - `normal_tracking_adds_modifiers` (principle 1): `\e[M6"!`, `\e[M)!!`. Deciding source: xterm ctlseqs, Normal tracking mode: "Normal tracking mode sends an escape sequence on both button press and release. Modifier key (shift, ctrl, meta) information is also sent."; "On button press or release, xterm sends CSI M ...
+  - `wheel_and_extra_buttons` (principle 1): `\e[M'!!`, `\e[Ma!!`, `\e[Mc!!`, `\e[M\xa0!!`, `\e[M#!!`. Deciding source: xterm ctlseqs, Wheel mice: "Those buttons are represented by the same event codes as buttons 1 and 2 respectively, except that 64 is added to the event code. Release events for the wheel buttons are not reported."
+  - `button_event_tracking_reports_drags_only` (principle 1): `\e[M@%!`, `\e[MB&!`. Deciding source: xterm ctlseqs, Button-event tracking: "Button-event tracking is essentially the same as normal tracking, but xterm also reports button-motion events."; "On button-motion events, xterm adds 32 to the event code (the third ...
+  - `any_event_tracking_reports_bare_motion` (principle 1): `\e[MC!!`. Deciding source: xterm ctlseqs, Any-event tracking: "Any-event mode is the same as button-event mode, except that all motion events are reported, even if no mouse button is down."
+  - `default_encoding_limit_and_past_end` (principle 1): `\e[M \xff!`, `\e[M \x00!`, `\e[M \x00"`. Deciding source: xterm ctlseqs, Extended coordinates: "The original X10 mouse protocol limits the Cx and Cy ordinates to 223 (=255 - 32)."
+  - `utf8_encoding_extends_coordinates` (principle 1): `\e[M \x7f!`, `\e[M \xc2\x80!`, `\e[M \xc4\x9b!`, `\e[M\xc2\xa0!!`. Deciding source: "This enables UTF-8 encoding for Cx and Cy under all tracking modes, expanding the maximum encodable position from 223 to 2015."; "Likewise, Cb will be UTF-8 encoded, to reduce confusion with wheel mouse events."
+  - `utf8_encoding_past_2015_sends_nul` (principle 1): `\e[M \xdf\xbf!`, `\e[M \x00!`. Deciding source: "This enables UTF-8 encoding for Cx and Cy under all tracking modes, expanding the maximum encodable position from 223 to 2015."; "Likewise, Cb will be UTF-8 encoded, to reduce confusion with wheel mouse events."
+  - `sgr_keeps_the_released_button` (principle 1): `\e[<5;10;5M`, `\e[<5;10;5m`. Deciding source: "a final character which is M for button press and m for button release."; "The encoded button value in this case does not add 32"; "A different final character is used for button release to resolve the X10 ambiguity regarding ...
+  - `sgr_wheel_back_and_motion` (principle 1): `\e[<65;1;1M`, `\e[<128;1;1M`, `\e[<128;1;1m`, `\e[<35;2;2M`, `\e[<40;3;2M`. Deciding source: "a final character which is M for button press and m for button release."; "The encoded button value in this case does not add 32"; "A different final character is used for button release to resolve the X10 ambiguity regarding ...
+  - `sgr_has_no_coordinate_limit` (principle 1): `\e[<0;301;6M`. Deciding source: "a final character which is M for button press and m for button release."; "The encoded button value in this case does not add 32"; "A different final character is used for button release to resolve the X10 ambiguity regarding ...
+  - `sgr_in_x10_mode_reports_presses_only` (principle 1): `\e[<0;1;1M`. Deciding source: "case SET_SGR_EXT_MODE_MOUSE: case SET_PIXEL_POSITION_MOUSE: value -= 32; /* encoding starts at zero */": in X10 mode the code (button + 32, no modifiers) loses its 32 and the report is CSI < button ; col ; row M
+  - `resetting_the_encoding_returns_to_default` (principle 1): `\e[M !!`. Deciding source: xterm ctlseqs, DECRST: "Ps = 1 0 0 6 ⇒ Disable SGR Mouse Mode, xterm."
+  - `tracking_off_reports_nothing` (principle 1): nothing. Deciding source: "If send_mouse_pos mode isn't on, we shouldn't be here"
+  - `alternate_scroll_sends_cursor_keys` (principle 3): `\e[A`, `\e[B`. Deciding source: xterm ctlseqs, Wheel mice: "However if Alternate Scroll mode is set, then cursor up/down controls are sent when the terminal is displaying the Alternate Screen Buffer."
+  - `alternate_scroll_follows_decckm` (principle 1): `\eOA`. Deciding source: xterm ctlseqs, Wheel mice: "However if Alternate Scroll mode is set, then cursor up/down controls are sent when the terminal is displaying the Alternate Screen Buffer."
+  - `alternate_scroll_is_off_on_the_primary_screen` (principle 1): nothing. Deciding source: xterm ctlseqs, Wheel mice: "However if Alternate Scroll mode is set, then cursor up/down controls are sent when the terminal is displaying the Alternate Screen Buffer."
+  - `alternate_scroll_yields_to_mouse_tracking` (principle 1): `\e[M'!!`. Deciding source: "Returns true if we handled the event here, and nothing more is needed.": with mouse tracking set, the wheel is reported to the program as a button event, so the scroll-back and scroll-forw actions (and alternate scroll) are not ...
+  - `alternate_scroll_reset_sends_nothing` (principle 1): nothing. Deciding source: xterm ctlseqs, Wheel mice: "However if Alternate Scroll mode is set, then cursor up/down controls are sent when the terminal is displaying the Alternate Screen Buffer."
+
+  `05-keys-legacy.toml`:
+  - `cursor_keys_follow_decckm` (principle 1): `\e[A`, `\e[H`, `\eOA`, `\eOF`. Deciding source: xterm ctlseqs, PC-Style Function Keys: "The cursor keys transmit the following escape sequences depending on the mode specified via the DECCKM escape sequence."; "Cursor Up | CSI A | SS3 A"
+  - `cursor_keys_with_modifiers` (principle 1): `\e[1;5A`, `\e[1;4F`, `\e[1;8D`. Deciding source: xterm ctlseqs, PC-Style Function Keys: "xterm encodes function key modifiers as parameters appended before the final character of the control sequence."; "5 | Control"; "8 | Shift + Alt + Control"
+  - `function_keys` (principle 1): `\eOP`, `\eOS`, `\e[15~`, `\e[24~`, `\e[25~`, `\e[34~`, `\e[42~`. Deciding source: xterm ctlseqs, PC-Style Function Keys: "F1 | SS3 P"; "F4 | SS3 S"; "F5 | CSI 1 5 ~"; "F12 | CSI 2 4 ~"
+  - `function_keys_with_modifiers` (principle 1): `\e[1;2P`, `\e[15;2~`, `\e[24;5~`. Deciding source: xterm ctlseqs, PC-Style Function Keys: "As a special case, the SS3 sent before F1 through F4 is altered to CSI when sending a function key modifier as a parameter."; "For example, shift-F5 would be sent as CSI 1 5 ; 2 ~"
+  - `editing_keys` (principle 1): `\e[2~`, `\e[3~`, `\e[5~`, `\e[6;5~`, `\e[29~`. Deciding source: xterm ctlseqs, VT220-Style Function Keys: "Insert | CSI 2 ~ | CSI 2 ~"; "Delete | CSI 3 ~ | CSI 3 ~"; "PageUp | CSI 5 ~ | CSI 5 ~"; "PageDown | CSI 6 ~ | CSI 6 ~" (Home and End follow the PC-style cursor-key table: xterm keeps ...
+  - `keypad_numeric_mode_sends_characters` (principle 1): `5`, `\r`, `+`. Deciding source: xterm ctlseqs, VT220-Style Function Keys: "Enter | CR | SS3 M | yes"; "+ (add) | + | SS3 k | no"
+  - `keypad_application_mode` (principle 1): `\eOu`, `\eOM`, `\eOj`, `\eOn`. Deciding source: xterm ctlseqs, VT220-Style Function Keys: "5 | 5 | SS3 u | yes"; "Enter | CR | SS3 M | yes"; "* (multiply) | * | SS3 j | no"; ". (period) | . | SS3 n | yes"
+  - `num_lock_overrides_application_keypad` (principle 2): `5`, `\r`. Deciding source: xterm ctlseqs, PC-Style Function Keys: "The application keypad transmits the following escape sequences depending on the mode specified via the DECKPNM and DECKPAM escape sequences. Use the NumLock key to override the application ...
+  - `keypad_application_mode_with_modifiers` (principle 1): `\eO5j`. Deciding source: xterm input.c, Input(), keypad branch: "else if (IsKeypadKey(kd.keysym)) { if (keypad_mode) { reply.a_type = ANSI_SS3; reply.a_final = (Char) (kypd_apl[kd.keysym - XK_KP_Space]); VT52_KEYPAD; MODIFIER_PARM; unparseseq(xw, ...
+  - `keypad_navigation_keys_act_as_cursor_keys` (principle 1): `\e[A`, `\e[H`, `\e[E`, `\e[5~`, `\eOA`. Deciding source: "kd.keysym += (KeySym) (XK_Home - XK_KP_Home);": the keypad navigation keys become Home, Left, Up, Right, Down, Prior, Next, End and Begin, then follow the cursor-key rules
+  - `enter_tab_backspace_escape` (principle 1): `\r`, `\t`, `\e[Z`, `\x7f`, `\x08`, `\e`. Deciding source: "kbs=^?"; "kcbt=\E[Z"; "kdch1=\E[3~"
+  - `alt_prefixes_escape` (principle 3): `\e\r`, `\e\x7f`, `\ea`, `\e\e[Z`. Deciding source: xterm.man, metaSendsEscape: "Meta characters (a character combined with the Meta modifier key) are converted into a two-character sequence with the character itself preceded by ESC."
+  - `ctrl_maps_to_control_characters` (principle 4): `\x01`, `\x01`, `\x00`, `\x00`, `\x1b`, `\x1f`, `1`, `\t`. Deciding source: "If the CTRL key is held down when any of the keys in Table 3-5 are typed, the code actually transmitted is in the range 0008-0378."; "Key Pressed with CTRL key down (shifted or unshifted)"
+  - `ctrl_on_a_non_latin_layout_uses_the_base_key` (principle 3): `\x03`. Deciding source: "So the terminal should send the base layout key as 99 corresponding to the c key."
+  - `enter_sends_cr_lf_in_newline_mode` (principle 1): `\r\n`, `\r\n`. Deciding source: "and causes the RETURN key (CR) to send the single code CR. The set state causes the LF to imply movement to the first position of the following line and causes the RETURN key to send the two codes (CR, LF)."
+  - `text_keys_send_their_text` (principle 1): `a`, `A`, `é`. Deciding source: xterm input.c, Input() (line 993), final branch: "for (j = 0; j < kd.nbytes; ++j) unparseputc(xw, CharOf(kd.strbuf[j]));": a key that types text sends its bytes
+  - `keys_without_a_legacy_form_send_nothing` (principle 4): nothing. Deciding source: "Terminals may choose what they want to do about functional keys that have no legacy encoding."; "However, terminals may instead choose to ignore such keys in legacy mode instead, or have an option to control this behavior."
+  - `releases_send_nothing_and_repeats_resend` (principle 4): `\e[A`. Deciding source: "In this encoding, only key press and repeat events are sent and there is no way to distinguish between them."
+
+  `05-keys-modify-other.toml`:
+  - `modify_other_keys_2_reports_modified_keys` (principle 1): `\e[27;5;97~`, `\e[27;2;65~`, `!`, `\e[27;6;64~`, `\e[27;5;13~`, `\e[27;3;27~`. Deciding source: xterm modified-keys-us-pc105 (https://invisible-island.net/xterm/modified-keys-us-pc105.html), "Other modified-key escapes", columns Mode 0, Mode 1, Mode 2: "XK_a 97"; "-a-- a\E[27;3;97~\E[27;3;97~"; "--c- ^A^A\E[27;5;97~"
+  - `modify_other_keys_2_space_tab_backspace` (principle 1): `\e[27;2;32~`, `\e[Z`, `\e[27;6;9~`, `\x08`, `\e[27;3;127~`. Deciding source: xterm modified-keys-us-pc105 (https://invisible-island.net/xterm/modified-keys-us-pc105.html), "Other modified-key escapes", columns Mode 0, Mode 1, Mode 2: "XK_space 32"; "s--- \s\s\E[27;2;32~"
+  - `modify_other_keys_1_keeps_control_characters` (principle 1): `\x01`, `\x01`, `\e[27;5;49~`, `\e[27;3;97~`, `\e[27;5;59~`, `\e[27;2;13~`, `\e`. Deciding source: xterm.man, modifyOtherKeys: "The Alt- and Meta- modifiers do not cause xterm to send escape sequences." under level 1 is contradicted by the table's Mode 1 Alt rows (XK_a -a-- sends \E[27;3;97~ in Mode 1); the table records what ...
+  - `modify_other_keys_leaves_function_keys` (principle 1): `\e[1;5A`, `\e[15;2~`. Deciding source: "if (!IsOrdinaryKey(xw, kd)) { result = False; }"
+
+  `05-keys-kitty.toml`:
+  - `kitty_disambiguate` (principle 4): `\e[27u`, `\e[99;5u`, `\e[97;3u`, `a`, `\r`, `\e[13;2u`, `\e[A`, `\e[13~`, `\e[57376u`. Deciding source: "Turning on this flag will cause the terminal to report the Esc, alt+key, ctrl+key, ctrl+alt+key, shift+alt+key keys using CSI u sequences instead of legacy ones."
+  - `kitty_disambiguate_ignores_cursor_key_mode` (principle 4): `\e[A`. Deciding source: "With this flag turned on, all key events that do not generate text are represented in one of the following two forms: CSI number; modifier u CSI 1; modifier [~ABCDEFHPQS]"
+  - `kitty_disambiguate_keypad_keys` (principle 4): `5`, `\e[57414u`, `\e[57419u`, `\e[E`. Deciding source: "Additionally, all non text keypad keys will be reported as separate keys with CSI u encoding, using dedicated numbers from the table below."
+  - `kitty_event_types` (principle 4): `\e[27;1:2u`, `\e[27;1:3u`, `\e[99;5:3u`, `\e[1;1:3A`. Deciding source: "They are reported (if requested 0b10) as a sub-field of the modifiers field (separated by a colon)."; "The press event type has value 1 and is the default if no event type sub field is present. The repeat type is 2 and the ...
+  - `kitty_alternate_keys` (principle 4): `\e[97:65;6u`, `\e[1089::99;3u`, `\e[59:58;4u`. Deciding source: "Note that the shifted key must be present only if shift is also present in the modifiers."; "If only one alternate key is present, it is the shifted key. If the terminal wants to send only a base layout key but no shifted key, ...
+  - `kitty_report_all_keys` (principle 4): `\e[97u`, `\e[97;2u`, `\e[13u`, `\e[57441;2u`, `\e[57358;65u`. Deciding source: "This progressive enhancement (0b1000) turns on key reporting even for key events that generate text. When it is enabled, text will not be sent, instead only key events are sent."; "Additionally, with this mode, events for ...
+  - `kitty_modifier_key_release_clears_its_bit` (principle 4): `\e[57441;1:3u`, `\e[13;1:3u`. Deciding source: "When the key event is related to an actual modifier key, the corresponding modifier’s bit must be set to the modifier state including the effect for the current event. For example, when pressing the LEFT_CONTROL key, the ctrl ...
+  - `kitty_associated_text` (principle 4): `\e[97;;97u`, `\e[97;2;65u`, `\e[13u`. Deciding source: "shift+a -> CSI 97 ; 2 ; 65 u # The text 'A' is reported as 65"; "The associated text must not contain control codes"
+  - `kitty_lock_modifiers` (principle 4): `\e[1;129A`, `A`. Deciding source: "shift 0b1 (1) alt 0b10 (2) ctrl 0b100 (4)"; "caps_lock 0b1000000 (64) num_lock 0b10000000 (128)"; "In the escape code, the modifier value is encoded as a decimal number which is 1 + actual modifiers."
+  - `kitty_protocol_switched_off` (principle 4): `\e`. Deciding source: "feature switches the host owns: the kitty keyboard protocol"
+  - `kitty_flags_2_keep_legacy_presses` (principle 4): `\e[A`, `\e[1;1:3A`, `\x01`, `\e`. Deciding source: "This progressive enhancement (0b10) causes the terminal to report key repeat and key release events. Normally only key press events are reported and key repeat events are treated as key press events."
+  - `kitty_flags_2_code_only_keys_are_escape_coded` (principle 4): `\e[57376u`, `\e[57428u`, `\e[29~`. Deciding source: "Terminals may choose what they want to do about functional keys that have no legacy encoding. kitty chooses to encode these using CSI u encoding even in legacy mode, so that they become usable even in programs that do not ...
+  - `commit_text_without_kitty_flags_is_utf8` (principle 4): `日本`. Deciding source: "Key events that generate text, such as plain key presses without modifiers, result in just the text being sent, in the legacy protocol."
+  - `commit_text_under_all_keys_and_text_is_a_text_event` (principle 4): `\e[0;;27979:35797u`. Deciding source: "If no known key is associated with the text the key number 0 must be used."
+  - `commit_text_under_all_keys_alone_is_utf8` (principle 4): `é`. Deciding source: "If the text is needed as well, combine with the Report associated text enhancement below."
+  - `commit_text_under_report_text_alone_is_utf8` (principle 4): `é`. Deciding source: "Note that this flag is an enhancement to Report all keys as escape codes and is undefined if used without it. (Undefined, so Jetty sends what it sends without the flag: the text.)"
+  - `commit_text_event_leaves_out_controls` (principle 4): `\e[0;;97:98u`. Deciding source: "The associated text must not contain control codes (control codes are code points below U+0020 and codepoints in the C0 and C1 blocks)."
+
+### Decisions the owner reviews
+
+The twelve decisions in Closing above stand as ruled, with Item 11's alternate-scroll count departing from xterm's 5.
+These changed the plan's text:
+
+1. **Mouse functions take `MouseEvent` by value** (internal). `mouse_report::encode`, `reported`, `button_code`, the
+   writers and `alternate_scroll` take the 8-byte `Copy` type by value: clippy pedantic `trivially_copy_pass_by_ref`
+   fails the gate otherwise. `input::encode_mouse` keeps `&MouseEvent` (plan 01's contract). Cost if wrong: none.
+2. **The kitty fallback never runs modifyOtherKeys.** A key `kitty::encode` does not code is sent as `legacy::encode`
+   bytes, then the newline pass (Closing decision 3). Ctrl+1 under kitty flag 2 with modifyOtherKeys 2 sends `1`, not
+   `CSI 27;5;49~`.
+3. **F13-F35 are escape-coded under flag 2 alone** (`CSI 57376 u`), as are media keys; Menu keeps `CSI 29 ~`. The
+   kitty spec: "Terminals may choose what they want to do about functional keys that have no legacy encoding", and its
+   legacy table lists F1-F12 and MENU only; kitty's own encoder gives `CSI u`. Owner decision: the case
+   `kitty_flags_2_code_only_keys_are_escape_coded` records it (known failure until plan 03's `kitty_push`). Cost if
+   wrong: one condition and one vector (`event_types_alone_keep_legacy_presses`).
+4. **`default_encoding_limit_and_past_end` uses size 401x2**, not 300x2, so every press is on a cell of the live
+   screen, as the `MouseEvent` contract says. The bytes are unchanged.
+5. **Paste controls become spaces** (not deletions), with bracketing on or off, as xterm's `disallowedPasteControls`
+   does ("converting each into a space"); the two markers are removed whole, in one pass. Cost if wrong: one byte per
+   control in `paste.rs` and a few vectors.
+6. **`kitty::encode(flags, event, out)` takes no `&Modes`** (the plan listed one): nothing in the kitty encoder reads a
+   mode; the fallback and the LNM pass run in `input/mod.rs`, which holds `&Modes`.
+
+Verify rows:
+
+- `keypad_application_mode_with_modifiers`: `\eO5j` CONFIRMED. xterm 414 `input.c` keypad branch carries
+  `MODIFIER_PARM`; `unparseseq` writes the parameter for SS3.
+- `modify_other_keys_2_space_tab_backspace`: Alt+Backspace is `\e[27;3;127~` KEPT. `Input()` sets the key to DEL when
+  DECBKM is reset (terminfo `kbs=^?`) and `ModifyOtherKeys()` reports it as 127; the us-pc105 table shows 8 because
+  its run had DECBKM set. The two sources describe different DECBKM states.
+
+Other deviations: `alternate_scroll(..)` returns `()`, not `bool` (nothing reads it); moves in two mouse cases change
+cell between events, since xterm reports motion only on a new cell; `kitty_report_all_keys` caps-lock carries its lock
+modifier (`\e[57358;65u`); three principle labels moved (1 to 4 or 3) with values unchanged; only two of the four
+flag-setting text cases fail before plan 03, so the known-failure list has the two.

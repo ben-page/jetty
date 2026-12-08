@@ -93,10 +93,12 @@ bodies the tables name and never edit the tables.
 live `Modes`, `KittyFlags` (and for the mouse the active `ScreenKind`) and appends to `out`.
 
 - `mod.rs`: the five entry points, focus, and the newline-mode pass. `seq.rs`: `CSI`/`SS3`/decimal writers.
-- `paste.rs`: bracketing and sanitizing. `mouse_report.rs`: tracking filter, button codes, the three encodings, alternate scroll.
+- `paste.rs`: bracketing and sanitizing. `mouse_report.rs`: tracking filter, button codes, the three encodings,
+  alternate scroll (reads tracking level, encoding, DECCKM, 1007 and the screen kind).
 - `key.rs`, `mouse.rs`: the public event types; their rustdoc is the host's half of the contract. `keymap.rs`: one
   table row per `NamedKey` (class, legacy form, kitty form).
-- `legacy.rs`: xterm key bytes. `modify_other_keys.rs`: `CSI 27 ; m ; k ~`. `kitty.rs`: the kitty keyboard protocol.
+- `legacy.rs`: xterm key bytes (DECCKM, DECKPAM). `modify_other_keys.rs`: `CSI 27 ; m ; k ~`. `kitty.rs`: the kitty
+  keyboard protocol.
 
 **Key pipeline.** With kitty flags set, `kitty::encode` writes the escape-coded keys; a key it does not code falls
 back to `legacy::encode`. With no flag, a release produces nothing, then modifyOtherKeys (level 1 or 2) reports what
@@ -104,24 +106,20 @@ it covers, then `legacy::encode` writes the rest. Last, if newline mode (LNM) is
 modifyOtherKeys never runs while a kitty flag is set. `kitty::encode` takes `KittyFlags` and no `&Modes`: it reads no
 mode, and the fallback and LNM pass run in `mod.rs`, which holds `&Modes`.
 
-**Modes read.** Keys: DECCKM, the keypad mode (DECKPAM), modifyOtherKeys, LNM. Paste: bracketed paste. Focus: 1004.
-Mouse: tracking level, encoding, DECCKM and 1007, and the screen kind.
-
-**The host's half.** The encoders are stateless, so the contract lives in `KeyEvent` and
-`MouseEvent`: send a move only when the pointer changes cell, put the held button in `Move`, report keypad keys by
-Num Lock, and give `Key::Char` the unshifted character.
+**The host's half.** The encoders are stateless, so the contract lives in `KeyEvent` and `MouseEvent`: send a move
+only when the pointer changes cell, put the held button in `Move`, report keypad keys by Num Lock, and give
+`Key::Char` the unshifted character.
 
 **Paste** has its markers (`ESC [ 200 ~`, `ESC [ 201 ~`) removed and every other control turned into a space (line
-breaks become CR), in one pass: pasted text must not end the bracket or
-type controls, whether or not the program asked for brackets.
+breaks become CR), in one pass: pasted text must not end the bracket or type controls, whether or not the program
+asked for brackets.
 
-**Alternate scroll** (1007) is the one mouse path that reads the active screen: with no tracking, the alternate screen
-shown and 1007 set, a wheel press sends one cursor up or down (`SS3` under DECCKM). xterm sends five per notch (its default
-`scroll-back(5,line)` binding); here the host sends one press per line it wants scrolled.
+**Alternate scroll** (1007) is the one mouse path that reads the active screen: with no tracking, the alternate
+screen shown and 1007 set, a wheel press sends one cursor up or down (`SS3` under DECCKM). xterm sends five per
+notch (its default `scroll-back(5,line)` binding); here the host sends one press per line it wants scrolled.
 
 **Text without a key** (an IME commit) goes through `encode_text`: with kitty flags 8 and 16 set it is
-`CSI 0 ; ; code-points u` with its control characters left out (nothing if none remain); otherwise the text as typed,
-controls included.
+`CSI 0 ; ; code-points u` with its control characters left out (nothing if none remain); otherwise the text as typed.
 
 The rulings are in `docs/superpowers/plans/2026-12-08-jetty-vt-05-input.md`.
 
