@@ -9,11 +9,13 @@
 pub mod conformance;
 mod corpus;
 mod engine;
+pub mod gate;
 pub mod inventory;
 pub mod measure;
 pub mod spec;
 
 use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
 use conformance::EngineKind;
@@ -52,6 +54,12 @@ pub enum Error {
     /// `/proc/self/status` has no resident-set size.
     #[error("no VmRSS line in /proc/self/status")]
     NoRss,
+    /// `/proc/loadavg` could not be read.
+    #[error("cannot read /proc/loadavg")]
+    ReadLoadAvg(#[source] std::io::Error),
+    /// `/proc/loadavg` does not start with three numbers.
+    #[error("cannot parse /proc/loadavg: {0:?}")]
+    LoadAvg(String),
     /// The inventory document has a malformed row.
     #[error("inventory: {0}")]
     Inventory(String),
@@ -79,7 +87,7 @@ pub enum Error {
 }
 
 /// The command line synopsis.
-pub const USAGE: &str = "usage: vt-diff diff [FILE..] | fuzz [SEED [N]] | bench | mem <alacritty|rio|jetty-vt> | dump CASE | conformance | uncovered";
+pub const USAGE: &str = "usage: vt-diff diff [FILE..] | fuzz [SEED [N]] | bench | mem <alacritty|rio|jetty-vt> | gate [ROUNDS] | dump CASE | conformance | uncovered";
 
 /// A parsed command line.
 #[derive(Debug, PartialEq, Eq)]
@@ -97,6 +105,11 @@ pub enum Command {
     Bench,
     /// Memory of one engine.
     Mem(EngineKind),
+    /// The speed and memory gate (design section 7), `rounds` interleaved rounds per payload.
+    Gate {
+        /// Rounds per payload, at least [`gate::MIN_ROUNDS`].
+        rounds: NonZeroUsize,
+    },
     /// Both engines' snapshots of one built-in case.
     Dump(String),
     /// Runs the conformance corpus on every engine.
@@ -144,14 +157,32 @@ pub fn parse_command(args: &[String]) -> Result<Command, Error> {
                 value: engine.clone(),
                 expected: "alacritty, rio or jetty-vt",
             }),
+        ("gate", [] | [_]) => rounds(rest.first()).map(|rounds| Command::Gate { rounds }),
         ("conformance", []) => Ok(Command::Conformance),
         ("uncovered", []) => Ok(Command::Uncovered),
         ("dump", [case]) => Ok(Command::Dump(case.clone())),
-        ("fuzz" | "bench" | "mem" | "dump" | "conformance" | "uncovered", _) => {
+        ("fuzz" | "bench" | "mem" | "gate" | "dump" | "conformance" | "uncovered", _) => {
             Err(usage("wrong number of arguments"))
         }
         (other, _) => Err(Error::Usage(format!("unknown subcommand {other:?}"))),
     }
+}
+
+fn rounds(text: Option<&String>) -> Result<NonZeroUsize, Error> {
+    let default = NonZeroUsize::new(gate::DEFAULT_ROUNDS);
+    let parsed = match text {
+        None => default,
+        Some(t) => t
+            .parse()
+            .ok()
+            .filter(|n: &usize| *n >= gate::MIN_ROUNDS)
+            .and_then(NonZeroUsize::new),
+    };
+    parsed.ok_or_else(|| Error::BadArgument {
+        name: "ROUNDS",
+        value: text.cloned().unwrap_or_default(),
+        expected: "an integer of at least 3",
+    })
 }
 
 /// Parses `COLSxROWS`.
@@ -370,6 +401,18 @@ mod tests {
             Command::Mem(EngineKind::JettyVt)
         );
         assert_eq!(parse("bench").unwrap(), Command::Bench);
+        assert_eq!(
+            parse("gate").unwrap(),
+            Command::Gate {
+                rounds: NonZeroUsize::new(5).unwrap()
+            }
+        );
+        assert_eq!(
+            parse("gate 7").unwrap(),
+            Command::Gate {
+                rounds: NonZeroUsize::new(7).unwrap()
+            }
+        );
         assert_eq!(parse("conformance").unwrap(), Command::Conformance);
         assert_eq!(parse("uncovered").unwrap(), Command::Uncovered);
         assert_eq!(parse("dump a").unwrap(), Command::Dump("a".into()));
@@ -393,6 +436,9 @@ mod tests {
             "mem jetty",
             "mem jetty-vt x",
             "dump",
+            "gate 2",
+            "gate x",
+            "gate 5 6",
             "bench now",
             "conformance x",
             "uncovered x",

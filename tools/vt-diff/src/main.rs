@@ -1,21 +1,26 @@
-//! `vt-diff diff [FILE..] | fuzz [SEED [N]] | bench | mem <alacritty|rio|jetty-vt> | dump CASE | conformance | uncovered`
+//! `vt-diff diff [FILE..] | fuzz [SEED [N]] | bench | mem <alacritty|rio|jetty-vt> | gate [ROUNDS] | dump CASE | conformance | uncovered`
 //!
 //! - `diff [FILE..]`       differential test over the built-in corpus and the given byte files
 //!   (`VT_SIZE=COLSxROWS` sets the file grid, default 120x40)
 //! - `fuzz [SEED [N]]`     differential test over N random escape-sequence streams (defaults 1, 1000)
 //! - `bench`               parse throughput on the Plan B payloads, every engine
 //! - `mem <alacritty|rio|jetty-vt>` RSS after 200,000 lines into 10,000 lines of scrollback at 103x28
+//! - `gate [ROUNDS]`       design section 7's speed and memory gate: PASS (exit 0), NOT MEASURED (2) or FAIL (3)
 //! - `conformance`        runs the conformance corpus on all three engines
 //! - `uncovered`          v1 inventory rows no case covers, one per line
 //! - `dump CASE`           both engines' snapshots for one built-in case (a name from the corpus, not a file)
 
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use vt_diff::Command;
 use vt_diff::conformance::EngineKind;
+use vt_diff::gate::{self, Build, GateInput, Machine};
+use vt_diff::measure;
 
-fn main() -> Result<()> {
+fn main() -> Result<ExitCode> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match vt_diff::parse_command(&args)? {
         Command::Diff(files) => diff(&files)?,
@@ -29,8 +34,9 @@ fn main() -> Result<()> {
             }
         }
         Command::Fuzz { seed, n } => fuzz(seed, n),
+        Command::Gate { rounds } => return gate(rounds),
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 fn diff(files: &[PathBuf]) -> Result<()> {
@@ -91,6 +97,62 @@ fn mem(kind: EngineKind) -> Result<()> {
     let report = vt_diff::measure::mem(kind)?;
     println!("{}", vt_diff::measure::format_mem_line(kind, &report));
     Ok(())
+}
+
+fn gate(rounds: NonZeroUsize) -> Result<ExitCode> {
+    let build = Build::current();
+    let before = Machine::read()?;
+    let (mut aa, mut ab, mut rio_kib, mut jetty_kib) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    if build == Build::Release {
+        aa = measure::bench_ab(EngineKind::Rio, EngineKind::Rio, rounds);
+        ab = measure::bench_ab(EngineKind::Rio, EngineKind::JettyVt, rounds);
+        for run in 0..gate::MEM_RUNS {
+            let order = if run % 2 == 0 {
+                [EngineKind::Rio, EngineKind::JettyVt]
+            } else {
+                [EngineKind::JettyVt, EngineKind::Rio]
+            };
+            for kind in order {
+                let kib = mem_in_child(kind)?;
+                match kind {
+                    EngineKind::Rio => rio_kib.push(kib),
+                    _ => jetty_kib.push(kib),
+                }
+            }
+        }
+    }
+    let input = GateInput {
+        build,
+        rounds,
+        before,
+        after: Machine::read()?,
+        aa,
+        ab,
+        rio_kib,
+        jetty_kib,
+    };
+    let verdict = gate::decide(&input);
+    println!("{}", gate::report(&input, &verdict));
+    Ok(ExitCode::from(verdict.exit_code()))
+}
+
+/// Runs `vt-diff mem <engine>` in a fresh process, so the engine's memory is not mixed with the gate's own.
+fn mem_in_child(kind: EngineKind) -> Result<u64> {
+    let output = std::process::Command::new(std::env::current_exe()?)
+        .args(["mem", kind.name()])
+        .output()?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    if !output.status.success() {
+        bail!("`mem {}` failed ({}): {stdout}", kind.name(), output.status);
+    }
+    match measure::parse_mem_line(stdout.trim_end()) {
+        Some((reported, kib)) if reported == kind => Ok(kib),
+        _ => bail!(
+            "`mem {}` printed an unexpected line: {stdout:?}",
+            kind.name()
+        ),
+    }
 }
 
 fn conformance() -> Result<()> {
