@@ -371,3 +371,28 @@ fn resize_applies_to_both_screens() {
     assert_eq!(shown(&t), text(&["a", "b", "c"]));
     assert_eq!(t.grid().history().len(), 0);
 }
+
+#[test]
+fn resize_to_one_by_one_and_back() {
+    let mut t = terminal(5, 2);
+    feed(&mut t, b"ab\r\ncd");
+    t.resize(Size::new(1, 1));
+    assert_eq!(shown(&t), text(&["d"]));
+    assert_eq!(history_text(&t), ["a", "b", "c"]);
+    let cursor = t.cursor();
+    assert_eq!((cursor.row, cursor.col, cursor.pending_wrap), (0, 0, true));
+    t.resize(Size::new(5, 2));
+    assert_eq!(shown(&t), text(&["ab", "cd"]));
+    assert_eq!(history_text(&t), Vec::<String>::new());
+    let cursor = t.cursor();
+    assert_eq!((cursor.row, cursor.col, cursor.pending_wrap), (1, 2, false));
+}
+
+#[test]
+fn resize_on_the_alternate_screen_reflows_the_primary() {
+    let mut t = terminal(5, 2);
+    feed(&mut t, b"abcdefgh\x1b[?1049h");
+    t.resize(Size::new(10, 2));
+    feed(&mut t, b"\x1b[?1049l");
+    assert_eq!(shown(&t), text(&["abcdefgh", ""]));
+}

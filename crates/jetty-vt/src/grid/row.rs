@@ -126,12 +126,10 @@ impl Row {
         self.wraps = on;
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by plan 06"))]
     pub(crate) fn set_marks(&mut self, marks: MarkKinds) {
         self.marks = marks;
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by plan 06"))]
     pub(crate) fn set_exit_status(&mut self, status: Option<i32>) {
         if status.is_some() {
             self.extras.get_or_insert_with(Box::default).exit_status = status;

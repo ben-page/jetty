@@ -1,7 +1,13 @@
-//! Resizing a grid: the rows by xterm's rules, the columns by truncation (reflow follows).
+//! Resizing a grid: the rows by xterm's rules, the columns by reflow or truncation.
 
-use super::{Cell, CellKind, Grid, Row};
+mod rewrap;
+
+use std::mem;
+
+use super::history::is_blank;
+use super::{Cell, CellKind, Grid, LineOffset, Point, Row};
 use crate::config::Size;
+use rewrap::{Rewrapped, Rewrapper};
 
 /// A cursor as the grid sees it: a place on the screen and whether the next character wraps first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,11 +82,103 @@ impl Grid {
         how: ColumnResize,
         cursor: GridCursor,
     ) -> GridCursor {
-        match how {
-            ColumnResize::Reflow | ColumnResize::Truncate => self.truncate_cols(cols),
-        }
+        let cursor = match how {
+            ColumnResize::Reflow => self.reflow_cols(cols, cursor),
+            ColumnResize::Truncate => self.truncate_cols(cols, cursor),
+        };
         self.size = Size::new(cols, self.size.rows());
         self.damage.resize(self.size.rows());
+        cursor
+    }
+
+    /// Re-splits every soft-wrapped line, scrollback included, at `cols`. The screen keeps the text at its top
+    /// where it can, and the cursor stays on its character. Rows that overflow the screen go to history.
+    fn reflow_cols(&mut self, cols: u16, cursor: GridCursor) -> GridCursor {
+        let rows = usize::from(self.size.rows());
+        let used = self.used_rows(cursor.row);
+        let top = self.history.live_start();
+        let cursor_at = self
+            .position_at(Point {
+                row: i64::from(cursor.row),
+                col: 0,
+            })
+            .map_or(top, |start| LineOffset {
+                offset: start
+                    .offset
+                    .saturating_add(u32::from(cursor.col) + u32::from(cursor.pending_wrap)),
+                ..start
+            });
+
+        let (first, held) = self.history.take_rows();
+        let mut rewrapper = Rewrapper::new(cols, first);
+        let mut screen = mem::take(&mut self.rows);
+        for row in screen.split_off(used) {
+            rewrapper.recycle(row);
+        }
+        for row in held.into_iter().chain(screen) {
+            rewrapper.push(row);
+        }
+        let Rewrapped {
+            rows: mut out,
+            starts,
+            mut spare,
+        } = rewrapper.finish();
+
+        let holding = |at: LineOffset| {
+            starts
+                .partition_point(|start| *start <= at)
+                .saturating_sub(1)
+        };
+        let cursor_row = holding(cursor_at);
+        let screen_top = holding(top)
+            .max(out.len().saturating_sub(rows))
+            .min(cursor_row);
+        self.rows = out.split_off(screen_top);
+        self.rows.truncate(rows);
+        let width = usize::from(cols);
+        self.rows.resize_with(rows, || match spare.pop() {
+            Some(mut row) => {
+                row.reset(width, Cell::BLANK);
+                row
+            }
+            None => Row::new(width, Cell::BLANK),
+        });
+        self.history
+            .rebuild(out, &starts[..screen_top], starts[screen_top]);
+
+        let column = cursor_at.offset.saturating_sub(starts[cursor_row].offset);
+        let row = u16::try_from(cursor_row - screen_top).unwrap_or(self.size.rows() - 1);
+        match u16::try_from(column) {
+            Ok(col) if col < cols => GridCursor {
+                row,
+                col,
+                pending_wrap: false,
+            },
+            _ => GridCursor {
+                row,
+                col: cols - 1,
+                pending_wrap: column == u32::from(cols),
+            },
+        }
+    }
+
+    /// The number of top screen rows holding text: through the cursor row or the last row with content, and on
+    /// through the rows that line wraps onto.
+    fn used_rows(&self, cursor_row: u16) -> usize {
+        let content = self.rows.iter().rposition(|row| !is_blank(row));
+        let mut last = content.unwrap_or(0).max(usize::from(cursor_row));
+        while self.rows[last].wraps() && last + 1 < self.rows.len() {
+            last += 1;
+        }
+        last + 1
+    }
+
+    /// Cuts or pads every row at `cols` and clamps the cursor.
+    fn truncate_cols(&mut self, cols: u16, cursor: GridCursor) -> GridCursor {
+        let width = usize::from(cols);
+        let cut = |row: &mut Row| cut_row(row, width);
+        self.history.edit_rows(cut);
+        self.rows.iter_mut().for_each(cut);
         let logical = cursor.col + u16::from(cursor.pending_wrap);
         if logical < cols {
             GridCursor {
@@ -94,13 +192,6 @@ impl Grid {
                 ..cursor
             }
         }
-    }
-
-    fn truncate_cols(&mut self, cols: u16) {
-        let cols = usize::from(cols);
-        let cut = |row: &mut Row| cut_row(row, cols);
-        self.history.edit_rows(cut);
-        self.rows.iter_mut().for_each(cut);
     }
 }
 
@@ -122,110 +213,4 @@ fn cut_row(row: &mut Row, cols: usize) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::super::position::testing::{check_invariants, grid, history_text, screen_text};
-    use super::super::{Cell, CellKind, LineOffset, Point};
-    use super::*;
-
-    fn cursor(row: u16, col: u16) -> GridCursor {
-        GridCursor {
-            row,
-            col,
-            pending_wrap: false,
-        }
-    }
-
-    fn pending(row: u16, col: u16) -> GridCursor {
-        GridCursor {
-            pending_wrap: true,
-            ..cursor(row, col)
-        }
-    }
-
-    #[test]
-    fn rows_shrink_pushes_only_to_keep_the_cursor() {
-        let mut grid = grid(5, 4, 10, &["a", "b", "c", "d"]);
-        let resized = grid.resize_rows(2, cursor(3, 1));
-        assert_eq!(resized.cursor, cursor(1, 1));
-        assert_eq!(resized.moved, -2);
-        assert_eq!(screen_text(&grid), ["c", "d"]);
-        assert_eq!(history_text(&grid), ["a", "b"]);
-        check_invariants(&grid);
-    }
-
-    #[test]
-    fn rows_shrink_drops_rows_below_the_cursor() {
-        let mut grid = grid(5, 4, 10, &["a", "b", "c", "d"]);
-        let resized = grid.resize_rows(2, cursor(1, 0));
-        assert_eq!(resized.cursor, cursor(1, 0));
-        assert_eq!(resized.moved, 0);
-        assert_eq!(screen_text(&grid), ["a", "b"]);
-        assert_eq!(history_text(&grid), Vec::<String>::new());
-        check_invariants(&grid);
-    }
-
-    #[test]
-    fn rows_grow_pulls_from_history() {
-        let mut grid = grid(5, 2, 10, &["a", "b", "c", "d"]);
-        let resized = grid.resize_rows(4, cursor(1, 1));
-        assert_eq!(resized.cursor, cursor(3, 1));
-        assert_eq!(resized.moved, 2);
-        assert_eq!(screen_text(&grid), ["a", "b", "c", "d"]);
-        assert_eq!(history_text(&grid), Vec::<String>::new());
-        check_invariants(&grid);
-    }
-
-    #[test]
-    fn rows_grow_past_history_appends_blank_rows() {
-        let mut grid = grid(5, 2, 10, &["a", "b", "c"]);
-        let resized = grid.resize_rows(4, cursor(1, 1));
-        assert_eq!(screen_text(&grid), ["a", "b", "c", ""]);
-        assert_eq!(resized.cursor, cursor(2, 1));
-        assert_eq!(resized.moved, 1);
-        check_invariants(&grid);
-    }
-
-    #[test]
-    fn rows_resize_keeps_numbers() {
-        let mut grid = grid(5, 2, 10, &["a", "b", "c"]);
-        let p = grid.position_at(Point { row: -1, col: 0 }).unwrap();
-        let _ = grid.resize_rows(3, cursor(1, 0));
-        assert_eq!(grid.locate(p), Some(Point { row: 0, col: 0 }));
-        check_invariants(&grid);
-    }
-
-    #[test]
-    fn rows_shrink_with_cap_zero_drops_rows() {
-        let mut grid = grid(5, 3, 0, &["a", "b", "c"]);
-        let _ = grid.resize_rows(1, cursor(2, 1));
-        assert_eq!(screen_text(&grid), ["c"]);
-        assert_eq!(history_text(&grid), Vec::<String>::new());
-        assert_eq!(
-            grid.history().live_start(),
-            LineOffset { line: 2, offset: 0 }
-        );
-    }
-
-    #[test]
-    fn truncate_clamps_the_cursor_and_blanks_a_split_wide_char() {
-        let mut grid = grid(5, 1, 0, &["abc中"]);
-        let cursor_after = grid.resize_cols(4, ColumnResize::Truncate, cursor(0, 4));
-        assert_eq!(cursor_after, cursor(0, 3));
-        let cell = grid.rows()[0].cells()[3];
-        assert_eq!((cell, cell.kind()), (Cell::BLANK, CellKind::Narrow));
-        check_invariants(&grid);
-
-        let mut grid = self::grid(4, 1, 0, &["abcd"]);
-        let cursor_after = grid.resize_cols(6, ColumnResize::Truncate, pending(0, 3));
-        assert_eq!(cursor_after, cursor(0, 4));
-    }
-
-    #[test]
-    fn truncate_cuts_history_rows_and_keeps_numbering_whole() {
-        let mut grid = grid(6, 2, 10, &["abcdef+", "ghijkl", "m"]);
-        let _ = grid.resize_cols(4, ColumnResize::Truncate, cursor(1, 0));
-        assert_eq!(history_text(&grid), ["abcd"]);
-        assert_eq!(screen_text(&grid), ["ghij", "m"]);
-        check_invariants(&grid);
-    }
-}
+mod tests;

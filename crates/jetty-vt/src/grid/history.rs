@@ -178,7 +178,15 @@ impl History {
         HistoryHit::Row(hit)
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by plan 04 task 7"))]
+    /// Removes every held row and returns them oldest first, with where the first starts (or where the live screen
+    /// starts when none was held). Line numbers are kept, as in [`clear`](Self::clear). Used by a reflow, which
+    /// puts the rewrapped rows back with [`rebuild`](Self::rebuild).
+    pub(in crate::grid) fn take_rows(&mut self) -> (LineOffset, Vec<Row>) {
+        let first = self.row_start(0).unwrap_or_else(|| self.lines.live());
+        self.lines.clear(self.rows.len());
+        (first, self.rows.drain(..).collect())
+    }
+
     /// Replaces the held rows with `rows`, which start at `starts`, keeping the newest `cap`; live row 0 starts at
     /// `live`. Used after a reflow.
     pub(in crate::grid) fn rebuild(
@@ -223,7 +231,7 @@ impl Grid {
 }
 
 /// Whether the row is untouched: every cell blank, no marks, no exit status and not wrapping.
-fn is_blank(row: &Row) -> bool {
+pub(in crate::grid) fn is_blank(row: &Row) -> bool {
     !row.wraps()
         && row.marks().is_empty()
         && row.exit_status().is_none()
