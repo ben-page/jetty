@@ -74,6 +74,13 @@ Inputs: `docs/superpowers/plans/2026-12-08-jetty-vt-07-performance.md` (the engi
 | 12 Owner Session 2, ADR, landing | not started | W16 |
 | — | new | W1 dispatcher split, W2–W4 tooling, W5 baselines, W14 feature-wave costs |
 
+## Owner decisions — approved (2026-12-08)
+
+The owner approved D1 to D14 of this refresh as recommended on 2026-12-08, including D4 (the jetty-vt `InputModes`
+addition), D6 (the tray helper counts in idle CPU; its memory budget is set after Session 1), D7 (the scrollback budget
+at 12 B per cell; W16 updates the slice spec §7) and D8 (jetty-vt uses no more memory than rio-vt). W0 still checks
+the facts each decision rests on; a fact that turns out false reopens its decision (stop and ask).
+
 ## Owner decisions — approved (2026-12-06), with today's status
 
 The owner approved every recommendation of this plan on 2026-12-06. Those that still apply carry over to the wave's
