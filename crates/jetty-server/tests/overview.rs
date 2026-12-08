@@ -929,3 +929,65 @@ fn a_preview_of_a_terminal_that_ends_is_cleared() {
     sync(&mut a, tb, "again");
     assert!(!b.screen_text(tb).contains("stale-42"));
 }
+
+/// A launcher that reports each launch on a channel.
+struct FakeLauncher(crossbeam_channel::Sender<()>);
+
+impl jetty_server::HelperLauncher for FakeLauncher {
+    fn launch(&self) -> std::io::Result<()> {
+        let _ = self.0.send(());
+        Ok(())
+    }
+}
+
+fn server_with_helper() -> (TestServer, crossbeam_channel::Receiver<()>) {
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let server = TestServer::start_with_config(|c| {
+        c.helper = Some(std::sync::Arc::new(FakeLauncher(tx)));
+    });
+    (server, rx)
+}
+
+#[test]
+fn helper_starts_after_the_first_real_window_only() {
+    // Connections without a workspace cannot be attached first: they do not
+    // keep a server alive. So the first window starts it, and neither an
+    // empty window, the tray nor a second window starts it again.
+    let (server, launches) = server_with_helper();
+    let (_w1, _) = attach(&server);
+    assert!(
+        launches.recv_timeout(LIVENESS).is_ok(),
+        "the first real window starts it"
+    );
+    let _empty = attach_with(&server, AttachTo::Overview);
+    let _tray = attach_with(&server, AttachTo::Tray);
+    let (_w2, _) = attach(&server);
+    assert!(
+        launches.recv_timeout(QUIET).is_err(),
+        "nothing else starts it"
+    );
+}
+
+#[test]
+fn helper_restarts_after_an_unannounced_exit() {
+    let (server, launches) = server_with_helper();
+    let (_w, _) = attach(&server);
+    assert!(launches.recv_timeout(LIVENESS).is_ok());
+    let mut tray = attach_with(&server, AttachTo::Tray);
+    tray.wait_overview(|_| true);
+    tray.disconnect();
+    assert!(launches.recv_timeout(LIVENESS).is_ok(), "restarted");
+}
+
+#[test]
+fn helper_goodbye_is_not_restarted() {
+    let (server, launches) = server_with_helper();
+    let (_w, _) = attach(&server);
+    assert!(launches.recv_timeout(LIVENESS).is_ok());
+    let mut tray = attach_with(&server, AttachTo::Tray);
+    tray.wait_overview(|_| true);
+    tray.send(&ClientMsg::Detach);
+    tray.wait_eof();
+    drop(tray);
+    assert!(launches.recv_timeout(QUIET).is_err(), "said goodbye");
+}

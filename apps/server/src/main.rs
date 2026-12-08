@@ -45,7 +45,8 @@ use jetty_platform::{
 };
 use jetty_pty::{PtySpawner, install_shell_integration};
 use jetty_server::{
-    AgentEvents, NoAgents, QueueBudget, ServerConfig, run_with_shutdown, shell_choice,
+    AgentEvents, HelperLauncher, NoAgents, QueueBudget, ServerConfig, run_with_shutdown,
+    shell_choice,
 };
 
 const USAGE: &str = "usage: jetty-server [--foreground | hook]";
@@ -230,6 +231,53 @@ fn start_host(
     }
 }
 
+/// The tray helper's program: a sibling of this executable.
+const TRAY_PROGRAM: &str = "jetty-tray";
+
+/// Whether the tray helper starts, given `JETTY_TRAY`: unset or anything but
+/// `0`, `false`, `off` or `no` (any case) leaves it on.
+fn helper_enabled(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| {
+        let v = v.trim();
+        ["0", "false", "off", "no"]
+            .iter()
+            .any(|off| v.eq_ignore_ascii_case(off))
+    })
+}
+
+/// Starts `jetty-tray` from this executable's directory with no stdio.
+struct TrayLauncher;
+
+impl HelperLauncher for TrayLauncher {
+    fn launch(&self) -> std::io::Result<()> {
+        let exe = std::env::current_exe()?;
+        let program = exe
+            .parent()
+            .map_or_else(|| PathBuf::from(TRAY_PROGRAM), |d| d.join(TRAY_PROGRAM));
+        let mut child = Command::new(program)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        // Reaped so an exited helper is not left a zombie; never waited on
+        // by the caller.
+        let waiter = std::thread::Builder::new()
+            .name("jetty-tray-wait".into())
+            .spawn(move || {
+                let _ = child.wait();
+            });
+        if let Err(e) = waiter {
+            tracing::warn!(error = %e, "could not start the tray reaper thread");
+        }
+        Ok(())
+    }
+}
+
+/// The launcher for `JETTY_TRAY`'s value, or none when it disables the helper.
+fn tray_launcher(value: Option<&str>) -> Option<Arc<dyn HelperLauncher>> {
+    helper_enabled(value).then(|| Arc::new(TrayLauncher) as Arc<dyn HelperLauncher>)
+}
+
 /// Opens `path` for appending, creating it private to the user.
 fn open_log(path: &Path) -> anyhow::Result<File> {
     OpenOptions::new()
@@ -404,6 +452,7 @@ fn serve() -> anyhow::Result<()> {
             agents,
             agent_events,
             hook_socket,
+            helper: tray_launcher(std::env::var("JETTY_TRAY").ok().as_deref()),
         },
         shutdown,
     )
@@ -447,6 +496,17 @@ mod tests {
     /// m32: a hook socket that cannot be bound leaves the agent host running
     /// without one (transcripts still feed the activity) instead of no agent
     /// features at all.
+    #[test]
+    fn jetty_tray_0_disables_the_helper() {
+        assert!(helper_enabled(None));
+        assert!(helper_enabled(Some("1")));
+        assert!(helper_enabled(Some("")));
+        assert!(!helper_enabled(Some("0")));
+        assert!(!helper_enabled(Some(" 0 ")));
+        assert!(!helper_enabled(Some("false")));
+        assert!(!helper_enabled(Some("OFF")));
+    }
+
     #[test]
     fn agent_host_starts_without_a_hook_socket_it_cannot_bind() {
         let dir = tempfile::tempdir().unwrap();

@@ -120,7 +120,16 @@ impl Router {
         // A focused empty window may have been looking at its preview.
         self.overview_dirty = true;
         tracing::info!(window = w.get(), goodbye = o.goodbye, "observer removed");
+        if o.role == Role::Tray && !o.goodbye {
+            self.helper.restart(Instant::now());
+        }
         true
+    }
+
+    /// The first window with a workspace attached: starts the tray helper,
+    /// once per server lifetime.
+    pub(super) fn start_helper_once(&mut self) {
+        self.helper.start_once(Instant::now());
     }
 
     /// The server is exiting: every observer is told its window is closed.

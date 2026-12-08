@@ -42,6 +42,7 @@ use status::publish_visibility;
 
 use crate::client::{ClientLink, Outbox, Shown};
 use crate::damage::{DamageMap, ServerSink};
+use crate::helper::Helper;
 use crate::output_activity::OutputActivity;
 use crate::persist::PersistWriter;
 use crate::view::{
@@ -222,6 +223,8 @@ pub(crate) struct Router {
     activity: Arc<OutputActivity>,
     /// The agent host and the activity feed.
     agents: Agents,
+    /// The tray helper's launcher and launch bookkeeping.
+    helper: Helper,
 }
 
 fn now_unix() -> u64 {
@@ -291,6 +294,7 @@ impl Router {
             status: StatusBoard::new(cfg.status),
             activity,
             agents: Agents::new(cfg.agents, cfg.hook_socket),
+            helper: Helper::new(cfg.helper),
         })
     }
 
@@ -461,6 +465,7 @@ impl Router {
         );
         self.had_client = true;
         tracing::info!(window = w.get(), workspace = ws.get(), "client attached");
+        self.start_helper_once();
         self.apply(fx);
         self.give_workspaces(w);
         let closed = session_views(self.model.recently_closed());

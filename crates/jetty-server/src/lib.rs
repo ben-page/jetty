@@ -19,6 +19,7 @@ mod client;
 mod copy;
 mod damage;
 mod error;
+mod helper;
 mod listener;
 mod output_activity;
 mod overview_view;
@@ -44,6 +45,7 @@ use jetty_pty::{IntegrationDir, TerminalSpawner};
 pub use client::QueueBudget;
 pub use copy::MAX_SELECTION_BYTES;
 pub use error::ServerError;
+pub use helper::HelperLauncher;
 pub use router::{AgentEvents, NoAgents};
 
 use crate::damage::DamageMap;
@@ -96,6 +98,10 @@ pub struct ServerConfig {
     /// set empty, so one inherited from the server's environment never
     /// leaks through).
     pub hook_socket: Option<String>,
+    /// Starts the tray helper once the first window with a workspace
+    /// attaches, and again when it leaves unannounced (bounded); `None` for
+    /// no helper.
+    pub helper: Option<Arc<dyn HelperLauncher>>,
 }
 
 /// A [`ContextSpawner`] whose service resolves nothing: terminals never get

@@ -17,7 +17,8 @@ use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded, never, unbo
 use jetty_core::{SessionRecord, SessionStore, StatusThresholds, StoreError};
 use jetty_persist::JsonSessionStore;
 use jetty_platform::{
-    Stream, connect_at, listen_at, runtime_dir_in, set_read_timeout, socket_path_in,
+    Stream, connect_at, listen_at, runtime_dir_in, set_read_timeout, shutdown_stream,
+    socket_path_in,
 };
 use jetty_protocol::{
     ActivityEntryView, AttachTo, ClientMsg, ConsentView, FrameReader, LaunchSpec, LayoutNode,
@@ -106,6 +107,7 @@ impl TestServer {
             agents: Arc::new(NoAgents),
             agent_events: AgentEvents::default(),
             hook_socket: None,
+            helper: None,
         };
         tweak(&mut cfg);
         let (tx, done) = unbounded();
@@ -356,6 +358,11 @@ impl TestClient {
             .spawn(move || read_loop(reader, &tx, &stream, &write_lock, &acking, draw_ms))
             .expect("spawn reader");
         client
+    }
+
+    /// Drops the connection without a `Detach`, as a crashed process does.
+    pub fn disconnect(&self) {
+        let _ = shutdown_stream(&self.stream);
     }
 
     /// Sends `msg`, panicking on failure.
