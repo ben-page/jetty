@@ -1,13 +1,20 @@
 //! Runs conformance cases on the two engines and compares the result with each case's expectation.
 
+use std::collections::BTreeSet;
+use std::path::Path;
+
 use serde::Deserialize;
 
+use crate::inventory::{self, INVENTORY, Row, Tier};
 use crate::snap::{Alacritty, Cell, Engine, Rio, Snap, attr};
-use crate::spec::{ATTR_NAMES, SpecCase, SpecStep};
+use crate::spec::{self, ATTR_NAMES, SpecCase, SpecStep};
 use crate::{Error, SCROLLBACK};
 
 /// The file, in a case directory, that lists the cases each engine is known to fail.
 pub const KNOWN_FAILURES_FILE: &str = "known-failures.toml";
+
+/// The file, in a case directory, that lists the v1 rows whose home is not the engine.
+pub const NOT_ENGINE_FILE: &str = "not-engine.toml";
 
 /// An engine a case runs on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -209,6 +216,66 @@ pub fn load_known_failures(toml: &str) -> Result<Vec<KnownFailure>, Error> {
     Ok(raw.failure)
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NotEngineRow {
+    key: String,
+    reason: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawNotEngine {
+    #[serde(default)]
+    row: Vec<NotEngineRow>,
+}
+
+/// Parses `not-engine.toml`: `[[row]]` tables of `key` and a non-empty `reason`; returns the keys.
+///
+/// # Errors
+///
+/// Returns [`Error::Spec`] (file `not-engine.toml`) for malformed TOML, a missing or unknown
+/// field, or an empty reason.
+pub fn load_not_engine(toml: &str) -> Result<Vec<String>, Error> {
+    let err = |message: String| Error::Spec {
+        file: NOT_ENGINE_FILE.to_owned(),
+        message,
+    };
+    let raw: RawNotEngine = ::toml::from_str(toml).map_err(|e| err(e.to_string()))?;
+    if let Some(r) = raw.row.iter().find(|r| r.reason.trim().is_empty()) {
+        return Err(err(format!("row {:?}: empty reason", r.key)));
+    }
+    Ok(raw.row.into_iter().map(|r| r.key).collect())
+}
+
+/// The keys of v1 rows that no case's `covers` names and `not_engine` does not exclude, in
+/// inventory order.
+#[must_use]
+pub fn uncovered_v1(rows: &[Row], cases: &[SpecCase], not_engine: &[String]) -> Vec<String> {
+    let covered: BTreeSet<&str> = cases
+        .iter()
+        .flat_map(|c| c.covers.iter().map(String::as_str))
+        .chain(not_engine.iter().map(String::as_str))
+        .collect();
+    rows.iter()
+        .filter(|r| r.tier == Tier::V1 && !covered.contains(r.key.as_str()))
+        .map(|r| r.key.clone())
+        .collect()
+}
+
+/// [`uncovered_v1`] over the built-in inventory and the corpus in `dir`.
+///
+/// # Errors
+///
+/// Any error from loading the inventory, the cases or `not-engine.toml`.
+pub fn uncovered_in(dir: &Path) -> Result<Vec<String>, Error> {
+    let rows = inventory::parse(INVENTORY)?;
+    let cases = spec::load_dir(dir)?;
+    let path = dir.join(NOT_ENGINE_FILE);
+    let text = std::fs::read_to_string(&path).map_err(|source| Error::Read { path, source })?;
+    Ok(uncovered_v1(&rows, &cases, &load_not_engine(&text)?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -310,5 +377,32 @@ reason = "does something else"
                 other => panic!("{bad}: expected Error::Spec, got {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn uncovered_skips_covered_and_not_engine_rows() {
+        let row = |key: &str, tier| Row {
+            family: "f".into(),
+            key: key.into(),
+            tier,
+        };
+        let rows = [
+            row("A", Tier::V1),
+            row("B", Tier::V1),
+            row("C", Tier::V1),
+            row("D", Tier::V2),
+        ];
+        let mut c = case(b"", plain(&[""]));
+        c.covers = vec!["A".into()];
+        assert_eq!(uncovered_v1(&rows, &[c], &["C".into()]), ["B"]);
+    }
+
+    #[test]
+    fn not_engine_needs_a_reason() {
+        assert!(load_not_engine("[[row]]\nkey = \"A\"\nreason = \" \"\n").is_err());
+        assert_eq!(
+            load_not_engine("[[row]]\nkey = \"A\"\nreason = \"r\"\n").unwrap(),
+            ["A"]
+        );
     }
 }

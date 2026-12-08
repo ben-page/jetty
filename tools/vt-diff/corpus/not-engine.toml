@@ -1,0 +1,6 @@
+# v1 inventory rows whose home is not the engine (for example, handled by the client or server),
+# each with a reason. Design section 6.2 expects this list to stay empty or nearly so.
+#
+# [[row]]
+# key = "`...`"
+# reason = "why the engine is not where this is tested"

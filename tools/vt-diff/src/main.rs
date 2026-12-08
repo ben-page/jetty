@@ -1,13 +1,15 @@
-//! `vt-diff diff [FILE..] | fuzz [SEED [N]] | bench | mem <alacritty|rio> | dump CASE`
+//! `vt-diff diff [FILE..] | fuzz [SEED [N]] | bench | mem <alacritty|rio> | dump CASE | conformance | uncovered`
 //!
 //! - `diff [FILE..]`       differential test over the built-in corpus and the given byte files
 //!   (`VT_SIZE=COLSxROWS` sets the file grid, default 120x40)
 //! - `fuzz [SEED [N]]`     differential test over N random escape-sequence streams (defaults 1, 1000)
 //! - `bench`               parse throughput on the Plan B payloads, both engines
 //! - `mem <alacritty|rio>` RSS after 200,000 lines into 10,000 lines of scrollback at 103x28
+//! - `conformance`        runs the conformance corpus on both engines
+//! - `uncovered`          v1 inventory rows no case covers, one per line
 //! - `dump CASE`           both engines' snapshots for one built-in case (a name from the corpus, not a file)
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use vt_diff::{Command, Which};
@@ -19,6 +21,12 @@ fn main() -> Result<()> {
         Command::Bench => bench(),
         Command::Dump(case) => print!("{}", vt_diff::dump(&case)?),
         Command::Mem(which) => mem(which)?,
+        Command::Conformance => conformance()?,
+        Command::Uncovered => {
+            for key in vt_diff::conformance::uncovered_in(Path::new(vt_diff::CORPUS_DIR))? {
+                println!("{key}");
+            }
+        }
         Command::Fuzz { seed, n } => fuzz(seed, n),
     }
     Ok(())
@@ -88,6 +96,32 @@ fn mem(which: Which) -> Result<()> {
         m.before,
         m.after,
         m.after.saturating_sub(m.before)
+    );
+    Ok(())
+}
+
+fn conformance() -> Result<()> {
+    let cases = vt_diff::spec::load_dir(Path::new(vt_diff::CORPUS_DIR))?;
+    let results = vt_diff::conformance::run(&cases);
+    for r in &results {
+        if r.failures.is_empty() {
+            println!("PASS  {}", r.name);
+        } else {
+            let engines: Vec<&str> = r.failures.iter().map(|(e, _)| e.name()).collect();
+            println!("FAIL  {}  ({})", r.name, engines.join(", "));
+        }
+    }
+    let passing = |name: &str| {
+        results
+            .iter()
+            .filter(|r| r.failures.iter().all(|(e, _)| e.name() != name))
+            .count()
+    };
+    println!(
+        "cases: {}, passing on rio: {}, passing on alacritty: {}",
+        results.len(),
+        passing("rio"),
+        passing("alacritty")
     );
     Ok(())
 }

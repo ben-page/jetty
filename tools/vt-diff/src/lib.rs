@@ -20,6 +20,9 @@ use snap::{Engine, Snap};
 /// Scrollback lines both engines keep.
 pub const SCROLLBACK: usize = 10_000;
 
+/// The conformance corpus directory of this checkout (a dev tool, run from the repo).
+pub const CORPUS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/corpus");
+
 /// Grid size for byte files when `VT_SIZE` is not set.
 pub const DEFAULT_FILE_SIZE: (usize, usize) = (120, 40);
 
@@ -73,8 +76,7 @@ pub enum Error {
 }
 
 /// The command line synopsis.
-pub const USAGE: &str =
-    "usage: vt-diff diff [FILE..] | fuzz [SEED [N]] | bench | mem <alacritty|rio> | dump CASE";
+pub const USAGE: &str = "usage: vt-diff diff [FILE..] | fuzz [SEED [N]] | bench | mem <alacritty|rio> | dump CASE | conformance | uncovered";
 
 /// A parsed command line.
 #[derive(Debug, PartialEq, Eq)]
@@ -94,6 +96,10 @@ pub enum Command {
     Mem(Which),
     /// Both engines' snapshots of one built-in case.
     Dump(String),
+    /// Runs the conformance corpus on both engines.
+    Conformance,
+    /// Lists the v1 inventory rows no case covers.
+    Uncovered,
 }
 
 /// Parses the arguments after the program name.
@@ -135,8 +141,12 @@ pub fn parse_command(args: &[String]) -> Result<Command, Error> {
                 expected: "alacritty or rio",
             }),
         },
+        ("conformance", []) => Ok(Command::Conformance),
+        ("uncovered", []) => Ok(Command::Uncovered),
         ("dump", [case]) => Ok(Command::Dump(case.clone())),
-        ("fuzz" | "bench" | "mem" | "dump", _) => Err(usage("wrong number of arguments")),
+        ("fuzz" | "bench" | "mem" | "dump" | "conformance" | "uncovered", _) => {
+            Err(usage("wrong number of arguments"))
+        }
         (other, _) => Err(Error::Usage(format!("unknown subcommand {other:?}"))),
     }
 }
