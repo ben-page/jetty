@@ -43,6 +43,8 @@ The spike also found two bugs in core VT behavior. Each was checked against the 
    - keep waiting.
 
    *Owner decision, 2026-12-07:* switch now on 0.5.32 with the two bugs as known regressions (raphamorim/rio#2151, #2152; two ignored `jetty-term` tests pin them). Move to a 0.5.32 build with both fixes from the owner's fork, then to the upstream release that contains them.
+
+   *Done the same day:* Jetty uses `rio-vt` from the fork **`github.com/ben-page/rio`, branch `jetty/rio-vt-0.5.32-fixes`**: the `v0.5.32` tag plus #2153 and #2154, backported unchanged. It enters through the workspace `[patch.crates-io]` at a pinned `rev`, and `deny.toml` allows that one git repository (`allow-git`). It is a patch branch, not the `piling` fork of decision 4: Jetty carries no other changes, and the patch and the `allow-git` entry go when an upstream release contains both fixes (#112). The files taken from Alacritty keep their Apache-2.0 headers.
 6. **Keep the differential harness as a regression check.** It feeds the same bytes to `rio-vt` and `alacritty_terminal` and compares the grids.
    - A difference is a lead, not a verdict. Before either side is called a bug, it is judged against the DEC manuals (VT100, VT510), xterm, and at least one other independent terminal (tmux, kitty or Ghostty).
    - The spike showed why: on reset of origin mode alacritty is the one that's wrong.
@@ -65,7 +67,7 @@ The spike also found two bugs in core VT behavior. Each was checked against the 
   - `RioEvent` mixes terminal events with Rio-app actions, so `jetty-term` must filter it.
   - The crate is labelled MIT, but its grid, selection, search and image files carry Alacritty's Apache-2.0 headers. Jetty already meets Apache-2.0 obligations for `alacritty_terminal`. The labelling is upstream's to fix.
   - One maintainer wrote almost all of it, so the bus factor is one.
-  - Until the fixes ship (decision 5): setting or resetting origin mode leaves the cursor in place (#2151); lines blanked by a scroll, insert, delete or clear take the current inverse, underline or strikethrough (#2152).
+  - Until an upstream release has the origin-mode and blank-line fixes, Jetty builds `rio-vt` from the fork branch of decision 5 (a git dependency and a `cargo deny` exception).
   - Titles over 255 bytes or with invalid UTF-8 are dropped (#109).
   - Benchmark figures for the port: NOT MEASURED (the load average stayed above the plan's 1.0 bar).
 - **What we now must do:**

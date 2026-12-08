@@ -1238,7 +1238,6 @@ fn grapheme_cluster_only_after_mode_2027() {
 }
 
 #[test]
-#[ignore = "rio-vt 0.5.32: raphamorim/rio#2151"]
 fn decom_homes_the_cursor_on_set_and_reset() {
     // VT100 and VT510 DECOM, xterm, tmux and Ghostty: setting or resetting origin mode moves the
     // cursor to the home position (raphamorim/rio#2151).
@@ -1262,7 +1261,6 @@ fn decom_homes_the_cursor_on_set_and_reset() {
 }
 
 #[test]
-#[ignore = "rio-vt 0.5.32: raphamorim/rio#2152"]
 fn blank_lines_take_only_the_background() {
     // VT510 DL/ED, xterm ClearCells, tmux and Ghostty: blank lines from deleting, erasing or
     // scrolling take only the current background, never inverse, underline or strike

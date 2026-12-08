@@ -26,7 +26,7 @@ The owner approved ADR-0018 and D1–D3 as recommended on 2026-12-07, and chose 
 
 ## Decisions (as approved)
 
-- **D1. When the switch lands.** *Changed by the owner, 2026-12-07:* Task 1 landed (`01041ac`); Task 2 lands now on 0.5.32 with #2151 and #2152 as known regressions, pinned by two ignored tests. Task 3 moves to the fixed code: a `v0.5.32` build with both fixes from the owner's fork (`[patch.crates-io]`) as soon as it is pushed, then the upstream release. The text below is the original recommendation.
+- **D1. When the switch lands.** *Changed by the owner, 2026-12-07:* Task 1 landed (`01041ac`); Task 2 lands now on 0.5.32 with #2151 and #2152 as known regressions, pinned by two ignored tests. Task 3 moves to the fixed code in two steps: Step 0, the owner's fork branch `jetty/rio-vt-0.5.32-fixes` on `github.com/ben-page/rio` (`v0.5.32` plus both fixes) through `[patch.crates-io]` (done the same day); then Step 1, the upstream release. The text below is the original recommendation.
 - **D1 (original).** *Recommended:* Task 1 lands as soon as it is done. Tasks 2–3 land together, once a `rio-vt` release contains #2153 and #2154 (ADR-0018 decision 5).
   - Until then, the branch waits and is rebased onto `main` before landing.
   - The cost: the branch can go stale, and `crates/jetty-term` is a file other plans touch (see Overlaps).
@@ -226,7 +226,8 @@ One compile unit: removing `alacritty_terminal` touches `term.rs`, `encode.rs`, 
 - modify: the workspace `Cargo.toml`/`Cargo.lock`, `crates/jetty-term/src/tests.rs`, `tools/vt-diff/verdicts.toml`, `docs/engineering/standards.md` (§1.2 `term/` line), the design spec's emulator lines (`2026-12-04-agent-terminal-design.md`: the "CHOSEN" line, the architecture box and the first-milestone line);
 - delete: this plan, once its results are copied to the ADR (specs-and-plans "Retiring").
 
-- [ ] **Step 1: Upgrade.** Set the `=` pin to the release that contains both fixes. Remove the two `#[ignore]` marks. Run `cargo test -p jetty-term`; expected: both pass. Run `cargo test -p vt-diff`: the origin-mode and blank-line cases now match alacritty, except the reset step of origin mode, where alacritty is wrong. Update their verdicts (`alacritty-bug` for the reset step), so the test passes.
+- [x] **Step 0: The fork build.** `[patch.crates-io] rio-vt = { git = "https://github.com/ben-page/rio", rev = … }` (branch `jetty/rio-vt-0.5.32-fixes`), `allow-git` for that repository in `deny.toml`, the two `#[ignore]` marks removed, and the verdicts updated as Step 1 describes (ADR-0018 decision 5).
+- [ ] **Step 1: Upgrade.** Remove the `[patch.crates-io]` entry and the `allow-git` line. Set the `=` pin to the release that contains both fixes. Remove the two `#[ignore]` marks. Run `cargo test -p jetty-term`; expected: both pass. Run `cargo test -p vt-diff`: the origin-mode and blank-line cases now match alacritty, except the reset step of origin mode, where alacritty is wrong. Update their verdicts (`alacritty-bug` for the reset step), so the test passes.
 - [ ] **Step 2: Docs.**
   - standards §1.2: `term/  # rio-vt wrapper, OSC 7 and 133/633 scan`.
   - The spec names `rio-vt`, with a pointer to ADR-0018.
