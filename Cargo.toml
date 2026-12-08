@@ -17,6 +17,7 @@ portable-pty = "0.9"
 interprocess = "2.4"
 crossbeam-channel = "0.5"
 memchr = "2"
+regex-automata = { version = "0.4.19", default-features = false, features = ["std", "syntax", "unicode", "hybrid", "perf-inline"] }
 parking_lot = "0.12"
 serde = { version = "1", features = ["derive"] }
 postcard = { version = "1", default-features = false, features = ["use-std"] }

@@ -8,6 +8,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+regex-automata.workspace = true
 thiserror.workspace = true
 unicode-width.workspace = true
 

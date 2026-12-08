@@ -1992,6 +1992,7 @@ dependencies = [
 name = "jetty-vt"
 version = "0.1.0"
 dependencies = [
+ "regex-automata",
  "thiserror 2.0.21",
  "unicode-width",
 ]
