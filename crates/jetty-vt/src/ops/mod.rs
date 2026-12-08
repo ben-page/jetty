@@ -49,7 +49,6 @@ impl Ctx<'_> {
         self.sink.event(event);
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by plan 03"))]
     /// Sends `bytes` to the program as a reply of `kind`, unless the configuration turns that kind off.
     pub(crate) fn reply(&mut self, kind: ReplyKind, bytes: &[u8]) {
         if self.state.config.replies.contains(kind) {

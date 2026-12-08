@@ -187,15 +187,5 @@ reason = "the title is never reported (set_title has no body); body: plan 03 (op
 
 [[failure]]
 engine = "jetty-vt"
-case = "reply_order_follows_query_order"
-reason = "CSI 5 n and CSI 6 n send no reply, so only the bell appears; body: plan 03 (ops::reply::device_status)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "reply_policy_turns_a_kind_off"
-reason = "CSI 6 n sends no reply, so the cursor-position reply is missing; body: plan 03 (ops::reply::device_status)"
-
-[[failure]]
-engine = "jetty-vt"
 case = "sgr21_double_underline"
 reason = "SGR sets no attribute, so the cell has no double underline; body: plan 02 (ops::sgr::sgr)"
