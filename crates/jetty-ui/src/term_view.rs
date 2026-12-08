@@ -4,7 +4,9 @@
 
 use std::collections::HashMap;
 
-use jetty_protocol::{DecodedCell, Modes, Pos, Style, TermUpdate, TerminalId, decode_row};
+use jetty_protocol::{
+    DecodedCell, Modes, Pos, PosRange, Style, TermUpdate, TerminalId, decode_row,
+};
 use jetty_render::grid::{GridView, SelRange};
 
 use crate::selection::Selection;
@@ -24,6 +26,11 @@ pub struct TermView {
     pub row_starts: Vec<Pos>,
     /// The oldest position the terminal's screen still holds.
     pub oldest: Pos,
+    /// The last row start of the latest update shown at the live bottom
+    /// (`display_offset == 0`), at its last cell (`offset: u32::MAX`, which
+    /// the server clamps to the row's end): the newest text this client has
+    /// seen, where a backward search wraps from. `None` until such an update.
+    pub live_bottom: Option<Pos>,
     /// Decode buffer, reused so a row update allocates nothing.
     scratch: Vec<DecodedCell>,
     /// Rows a full update carried (reused).
@@ -95,6 +102,11 @@ impl TermView {
         self.history = u.history;
         self.row_starts.clone_from(&u.row_starts);
         self.oldest = u.oldest;
+        if u.display_offset == 0
+            && let Some(last) = u.row_starts.last()
+        {
+            self.live_bottom = Some(Pos::new(last.screen, last.line, u32::MAX));
+        }
     }
 
     /// The position of the cell at viewport (`row`, `col`): its row's start
@@ -179,15 +191,14 @@ fn cell_pos(start: Pos, col: u16) -> Pos {
     )
 }
 
-/// The part of `sel` visible in a viewport of `cols` columns whose rows start
-/// at `row_starts`, in viewport cells; `None` if nothing of it is visible or
-/// it is empty.
+/// The part of `range` visible in a viewport of `cols` columns whose rows
+/// start at `row_starts`, in viewport cells; `None` if nothing of it is
+/// visible. A one-cell range is one cell (unlike an empty selection).
 #[must_use]
-pub fn sel_range(sel: &Selection, row_starts: &[Pos], cols: u16) -> Option<SelRange> {
-    if sel.is_empty() || cols == 0 {
+pub fn range_cells(range: PosRange, row_starts: &[Pos], cols: u16) -> Option<SelRange> {
+    if cols == 0 {
         return None;
     }
-    let range = sel.range();
     let last_col = cols - 1;
     let last_cell = |start: Pos| cell_pos(start, last_col);
     let overlaps = |start: &Pos| last_cell(*start) >= range.start && *start <= range.end;
@@ -213,6 +224,17 @@ pub fn sel_range(sel: &Selection, row_starts: &[Pos], cols: u16) -> Option<SelRa
         ),
         block: false,
     })
+}
+
+/// The part of `sel` visible in a viewport of `cols` columns whose rows start
+/// at `row_starts`, in viewport cells; `None` if nothing of it is visible or
+/// it is empty.
+#[must_use]
+pub fn sel_range(sel: &Selection, row_starts: &[Pos], cols: u16) -> Option<SelRange> {
+    if sel.is_empty() {
+        return None;
+    }
+    range_cells(sel.range(), row_starts, cols)
 }
 
 /// How much to grow (or shrink, if negative) a pane's grid area, in
@@ -550,6 +572,39 @@ mod tests {
         let mut u = next(&[]);
         u.oldest = p(9, 0);
         assert!(v.selection_survives(&click, &u));
+    }
+
+    #[test]
+    fn live_bottom_follows_live_updates_only() {
+        let mut v = view_with(&["abcde", "fghij", "klmno"]);
+        assert_eq!(v.live_bottom, Some(p(8, u32::MAX)));
+        // Scrolled back: the live bottom stays where it was last seen.
+        let mut u = next(&[]);
+        u.display_offset = 4;
+        u.row_starts = vec![p(3, 0), p(4, 0), p(5, 0)];
+        v.apply(&u);
+        assert_eq!(v.live_bottom, Some(p(8, u32::MAX)));
+        // Back at the bottom, after more output.
+        let mut u = next(&[]);
+        u.row_starts = vec![p(9, 0), p(9, 5), p(10, 5)];
+        v.apply(&u);
+        assert_eq!(v.live_bottom, Some(p(10, u32::MAX)));
+        // Never live yet: unknown.
+        let mut v = TermView::default();
+        let mut u = next(&[]);
+        u.display_offset = 1;
+        v.apply(&u);
+        assert_eq!(v.live_bottom, None);
+    }
+
+    #[test]
+    fn range_cells_maps_one_cell_ranges_too() {
+        let one = PosRange::new(p(7, 6), p(7, 6));
+        let got = range_cells(one, &starts(), 5).unwrap();
+        assert_eq!((got.start, got.end), ((1, 1), (1, 1)));
+        // Above or below the viewport: nothing.
+        assert!(range_cells(PosRange::new(p(2, 0), p(2, 3)), &starts(), 5).is_none());
+        assert!(range_cells(PosRange::new(p(9, 0), p(9, 0)), &starts(), 5).is_none());
     }
 
     #[test]

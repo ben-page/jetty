@@ -51,6 +51,8 @@ pub enum Command {
     Paste(TerminalId),
     /// Select everything in a terminal, scrollback included.
     SelectAll(TerminalId),
+    /// Open the search bar on a terminal.
+    Find(TerminalId),
     /// Font size up.
     FontBigger,
     /// Font size down.

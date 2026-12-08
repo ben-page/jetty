@@ -18,6 +18,10 @@ const GLYPH_SLOTS: usize = 4;
 /// Selection tint: `bg + (selection - bg) * 3/5`.
 const SEL_NUM: u32 = 3;
 const SEL_DEN: u32 = 5;
+/// The other search matches' tint: `bg + (search_tint - bg) * 1/3` (the current match takes the
+/// selection's 3/5).
+const MATCH_NUM: u32 = 1;
+const MATCH_DEN: u32 = 3;
 /// Opacity of the block cursor overlay (premultiplied; the glyph below stays visible).
 const CURSOR_BLOCK_ALPHA: f32 = 0.6;
 
@@ -94,6 +98,11 @@ pub struct GridView {
     pub dirty_rows: Vec<u16>,
     /// Current selection, if any. Changing it needs no dirty-row bookkeeping.
     pub selection: Option<SelRange>,
+    /// The search bar's current match, if visible. Changing it needs no dirty-row bookkeeping.
+    pub search_current: Option<SelRange>,
+    /// The other search matches visible (reused: the app clears and refills it). Changing them
+    /// needs no dirty-row bookkeeping.
+    pub search_matches: Vec<SelRange>,
 }
 
 impl GridView {
@@ -178,6 +187,51 @@ fn fill(x: f32, y: f32, w: f32, h: f32, color: [u8; 4]) -> Instance {
     }
 }
 
+/// The search highlights on one row, as column ranges `[c0, c1)`: the current match's and the
+/// other matches'. Empty while the search bar is closed.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct RowSearch<'a> {
+    pub current: Option<(u16, u16)>,
+    pub others: &'a [(u16, u16)],
+}
+
+impl RowSearch<'_> {
+    fn is_empty(&self) -> bool {
+        self.current.is_none() && self.others.is_empty()
+    }
+}
+
+/// The background of the cell at `col` under the search highlights: the current match tinted
+/// like a selection, the other matches lighter; `bg` elsewhere.
+fn search_bg(bg: Rgb, col: u16, search: &RowSearch<'_>, palette: &Palette) -> Rgb {
+    let inside = |&(a, b): &(u16, u16)| col >= a && col < b;
+    if search.current.as_ref().is_some_and(inside) {
+        mix(bg, palette.search_tint(), SEL_NUM, SEL_DEN)
+    } else if search.others.iter().any(inside) {
+        mix(bg, palette.search_tint(), MATCH_NUM, MATCH_DEN)
+    } else {
+        bg
+    }
+}
+
+/// A cell's background after the selection and the search highlights (`None` while the search
+/// bar shows nothing on this row): the selection wins.
+fn cell_bg(
+    bg: Rgb,
+    col: u16,
+    selected: Option<(u16, u16)>,
+    search: Option<&RowSearch<'_>>,
+    palette: &Palette,
+) -> Rgb {
+    if selected.is_some_and(|(a, b)| col >= a && col < b) {
+        mix(bg, palette.selection, SEL_NUM, SEL_DEN)
+    } else if let Some(search) = search {
+        search_bg(bg, col, search, palette)
+    } else {
+        bg
+    }
+}
+
 /// Shared inputs for building rows.
 pub(crate) struct RowCtx<'a> {
     pub atlas: &'a mut Atlas,
@@ -185,16 +239,19 @@ pub(crate) struct RowCtx<'a> {
 }
 
 /// Appends exactly `cells.len() * SLOTS_PER_CELL` instances for one row. `selected` is the
-/// selected column range `[c0, c1)` on this row.
+/// selected column range `[c0, c1)` on this row; `search` the search highlights on it (the
+/// selection is drawn over them).
 pub(crate) fn build_row(
     ctx: &mut RowCtx<'_>,
     cells: &[DecodedCell],
     row: u16,
     selected: Option<(u16, u16)>,
+    search: RowSearch<'_>,
     out: &mut Vec<Instance>,
 ) {
     let m: CellMetrics = ctx.atlas.metrics;
     let y = f32::from(row) * m.h;
+    let search = (!search.is_empty()).then_some(&search);
     for (c, cell) in cells.iter().enumerate() {
         let start = out.len();
         out.resize(start + SLOTS_PER_CELL, Instance::default());
@@ -209,10 +266,8 @@ pub(crate) fn build_row(
             1
         };
         let width = m.w * f32::from(span);
-        let (fg, mut bg) = ctx.palette.resolve(&cell.style);
-        if selected.is_some_and(|(a, b)| col >= a && col < b) {
-            bg = mix(bg, ctx.palette.selection, SEL_NUM, SEL_DEN);
-        }
+        let (fg, bg) = ctx.palette.resolve(&cell.style);
+        let bg = cell_bg(bg, col, selected, search, ctx.palette);
         let slots = &mut out[start..start + SLOTS_PER_CELL];
         if bg != ctx.palette.background {
             slots[0] = fill(x, y, width, m.h, premul(bg, 1.0));
@@ -400,6 +455,36 @@ mod tests {
         assert_eq!(g.row(1).len() + g.row(2).len(), 0);
         g.cells.clear();
         assert_eq!(g.row(0).len(), 0);
+    }
+
+    #[test]
+    fn search_tints_and_selection_wins() {
+        let palette = Palette::new(&jetty_config::ColorScheme::default());
+        let bg = palette.background;
+        let others = [(0, 2), (6, 8)];
+        let search = RowSearch {
+            current: Some((3, 5)),
+            others: &others,
+        };
+        let tint = palette.search_tint();
+        let current = search_bg(bg, 3, &search, &palette);
+        let other = search_bg(bg, 7, &search, &palette);
+        assert_eq!(current, mix(bg, tint, 3, 5));
+        assert_eq!(other, mix(bg, tint, 1, 3));
+        assert_ne!(current, other);
+        assert_eq!(search_bg(bg, 5, &search, &palette), bg, "between matches");
+        // The current match wins where it overlaps another.
+        let overlap = RowSearch {
+            current: Some((0, 1)),
+            others: &others,
+        };
+        assert_eq!(search_bg(bg, 0, &overlap, &palette), current);
+        // The selection is drawn over both, as before.
+        let selected = cell_bg(bg, 3, Some((3, 4)), Some(&search), &palette);
+        assert_eq!(selected, mix(bg, palette.selection, SEL_NUM, SEL_DEN));
+        assert_eq!(cell_bg(bg, 3, None, Some(&search), &palette), current);
+        assert_eq!(cell_bg(bg, 3, None, None, &palette), bg);
+        assert!(RowSearch::default().is_empty());
     }
 
     #[test]

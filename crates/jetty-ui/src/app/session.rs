@@ -1,7 +1,7 @@
 //! The connection's lifecycle (background connect, restart) and the
 //! server's messages: workspace views, screen updates, copied text, Recently
-//! closed, busy flags, notices, windows to open, tabs other windows dropped
-//! and activity; the Overview's views, requests and preview updates; raises
+//! closed, busy flags, notices, windows to open, tabs other windows dropped,
+//! search answers (for the search bar) and activity; the Overview's views, requests and preview updates; raises
 //! and Overview requests (see `raise`); plus `Pace` and `FrameDone`.
 
 use std::collections::VecDeque;
@@ -114,6 +114,7 @@ impl ClientApp {
         self.scratch.focus = false;
         self.ratios.clear();
         self.dialog = None;
+        self.search = None;
         // Requests from the old connection: the new server never made them.
         self.consent_queue.clear();
         self.quitting = false;
@@ -196,11 +197,12 @@ impl ClientApp {
                 term,
                 request,
                 outcome,
-            } => {
-                // The search bar is not built yet; it will draw `Found` ranges
-                // through `sel_range`.
-                tracing::debug!(?term, request, ?outcome, "search result");
-            }
+            } => self.search_result(term, request, outcome),
+            ServerMsg::SearchMatches {
+                term,
+                request,
+                matches,
+            } => self.search_matches(term, request, &matches),
             ServerMsg::ClosedSessions(list) => {
                 self.closed = list;
                 if let Some(ov) = &mut self.overview {

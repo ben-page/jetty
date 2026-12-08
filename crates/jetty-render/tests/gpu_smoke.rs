@@ -221,3 +221,149 @@ fn renders_grid_offscreen() {
         std::fs::write(path, ppm).expect("dump");
     }
 }
+
+/// Prepares `grid` and draws it offscreen; returns the pixels (RGBA rows of `row_bytes`).
+fn draw_offscreen(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    res: &mut RenderResources,
+    grid: &mut GridView,
+    (w, h): (u32, u32),
+) -> (Vec<u8>, u32) {
+    res.prepare(
+        TerminalId::from(1),
+        device,
+        queue,
+        grid,
+        [w as f32, h as f32],
+    );
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = tex.create_view(&Default::default());
+    let row_bytes = (w * 4).next_multiple_of(256);
+    let buf = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: u64::from(row_bytes * h),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut enc = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = enc
+            .begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            })
+            .forget_lifetime();
+        res.paint_for_test(TerminalId::from(1), &mut pass);
+    }
+    enc.copy_texture_to_buffer(
+        tex.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buf,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(row_bytes),
+                rows_per_image: None,
+            },
+        },
+        wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit([enc.finish()]);
+    buf.slice(..)
+        .map_async(wgpu::MapMode::Read, |r| r.expect("map"));
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
+    let data = buf.slice(..).get_mapped_range().expect("range").to_vec();
+    (data, row_bytes)
+}
+
+#[test]
+#[ignore = "needs a GPU and system fonts"]
+fn search_match_tints_its_cells() {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+        .expect("adapter");
+    let (device, queue) =
+        block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("device");
+    let colors = ColorScheme::default();
+    let shared = RenderShared::new(
+        &device,
+        wgpu::TextureFormat::Rgba8Unorm,
+        &FontSettings::default(),
+        "Noto Color Emoji",
+        &colors,
+        1.0,
+    );
+    let (cw, ch) = shared.cell_size();
+    let mut res = RenderResources::new(shared);
+    // Blank cells: only the backgrounds differ.
+    let mut grid = GridView::new(4, 3);
+    let one = |row, col| SelRange {
+        start: (row, col),
+        end: (row, col),
+        block: false,
+    };
+    grid.selection = Some(one(0, 1));
+    grid.search_current = Some(one(1, 1));
+    grid.search_matches = vec![one(1, 1), one(2, 1), one(0, 1)];
+    let size = ((cw * 4.0) as u32, (ch * 3.0) as u32);
+    let (data, row_bytes) = draw_offscreen(&device, &queue, &mut res, &mut grid, size);
+    let px = |col: f32, row: f32| {
+        let (x, y) = ((cw * (col + 0.5)) as u32, (ch * (row + 0.5)) as u32);
+        let i = (y * row_bytes + x * 4) as usize;
+        [data[i], data[i + 1], data[i + 2]]
+    };
+    let bg = colors.background;
+    let plain = px(0.0, 1.0);
+    let selected = px(1.0, 0.0);
+    let current = px(1.0, 1.0);
+    let other = px(1.0, 2.0);
+    assert_eq!(plain, [bg.0, bg.1, bg.2], "no highlight");
+    for (what, c) in [
+        ("selection", selected),
+        ("current match", current),
+        ("other match", other),
+    ] {
+        assert_ne!(c, plain, "{what} tinted");
+    }
+    assert_ne!(current, other, "the current match stands out");
+    assert_ne!(current, selected, "a match is not a selection");
+    assert_ne!(other, selected, "a match is not a selection");
+
+    // Closing the bar clears the tint (the rows are rebuilt).
+    grid.search_current = None;
+    grid.search_matches.clear();
+    let (data, row_bytes) = draw_offscreen(&device, &queue, &mut res, &mut grid, size);
+    let i = ((ch * 1.5) as u32 * row_bytes + (cw * 1.5) as u32 * 4) as usize;
+    assert_eq!(&data[i..i + 3], &[bg.0, bg.1, bg.2], "highlight cleared");
+}

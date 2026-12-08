@@ -58,10 +58,11 @@ fn go_to_action(index: usize) -> Option<Action> {
     })
 }
 
-/// Copy, Paste, Select All; the panes.
+/// Copy, Paste, Select All, Find; the panes.
 pub(super) fn terminal_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
     let (paste, has_key_target) = targeted(cx, cx.key_target, Command::Paste);
     let (select_all, _) = targeted(cx, cx.key_target, Command::SelectAll);
+    let (find, _) = targeted(cx, cx.key_target, Command::Find);
     let (close, _) = targeted(cx, cx.key_target, Command::CloseTerminal);
     let (right, has_focus) = targeted(cx, cx.focused, |t| Command::Split(t, SplitDir::Right));
     let (down, _) = targeted(cx, cx.focused, |t| Command::Split(t, SplitDir::Down));
@@ -70,6 +71,7 @@ pub(super) fn terminal_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
             .enabled(cx.has_workspace && cx.has_selection),
         bound(cx, "Paste", paste, Action::Paste).enabled(has_key_target),
         bound(cx, "Select All", select_all, Action::SelectAll).enabled(has_key_target),
+        bound(cx, "Find…", find, Action::Find).enabled(has_key_target),
         Entry::separator(),
         bound(cx, "Split Right", right, Action::SplitRight).enabled(has_focus),
         bound(cx, "Split Down", down, Action::SplitDown).enabled(has_focus),

@@ -10,8 +10,9 @@
 //! dragging tabs between windows (`tab_drag`), profiles resolved into launches (`profiles`),
 //! the menu bar as data with its chord letters (`menu_tree`), menu mode's
 //! keys (`menu_keys`), the workspace switcher's rules (`workspaces`), and the
-//! activity panel's entries, row text and open state (`activity`), and the
-//! Overview's rows, actions and outcomes (`overview`).
+//! activity panel's entries, row text and open state (`activity`), the
+//! Overview's rows, actions and outcomes (`overview`), and the search bar's
+//! query, matches and requests (`search`).
 //!
 //! On top of that, the egui chrome (`tabs`, `menus`) and the eframe app
 //! (`app::ClientApp`), which draws grids with `jetty-render`. Nothing here
@@ -39,6 +40,7 @@ pub mod panes;
 pub mod profiles;
 pub mod scratch;
 pub mod scrollbar;
+pub mod search;
 pub mod selection;
 pub mod shortcuts;
 pub mod status;

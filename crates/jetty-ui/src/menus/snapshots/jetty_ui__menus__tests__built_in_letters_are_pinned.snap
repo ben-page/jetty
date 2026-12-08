@@ -6,6 +6,7 @@ Terminal (t)
   c Copy [Ctrl+Shift+C]
   p Paste [Ctrl+Shift+V]
   s Select All [Ctrl+Shift+A]
+  f Find… [Ctrl+Shift+F]
   ---
   r Split Right [Alt+Shift+Right]
   d Split Down [Alt+Shift+Down]

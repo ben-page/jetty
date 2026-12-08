@@ -15,7 +15,7 @@ pub const REPOSITORY_URL: &str = "https://github.com/ben-page/jetty";
 
 /// Every shortcut as (what, keys): the actions that have a binding, in
 /// [`Action::ALL`] order; then the profiles' shortcuts ("New Tab: name");
-/// then the fixed mode keys.
+/// then the fixed mode and search bar keys.
 #[must_use]
 pub fn shortcut_rows(
     bindings: &[(Chord, Action)],
@@ -44,6 +44,13 @@ pub fn shortcut_rows(
         "Resize mode".to_owned(),
         "Arrows move the pane's edge, Shift+Arrows move it further, Enter or Esc finishes"
             .to_owned(),
+    ));
+    // The search bar's own keys; the chord that opens it is the "Find" row.
+    rows.push(("Find Next".to_owned(), "Enter".to_owned()));
+    rows.push(("Find Previous".to_owned(), "Shift+Enter".to_owned()));
+    rows.push((
+        "Search bar".to_owned(),
+        "Type to search, Alt+R turns regex on or off, Esc closes".to_owned(),
     ));
     rows
 }
@@ -89,6 +96,21 @@ mod tests {
         assert_eq!(find("Menu Mode"), Some("Ctrl+Shift+Space"));
         assert_eq!(find("Menu mode (Alt tap)"), Some("Tap Alt"));
         assert!(find("Resize mode").is_some());
+    }
+
+    #[test]
+    fn search_bar_keys_are_listed() {
+        let bound = bindings(&KeyOverrides::default()).unwrap();
+        let rows = shortcut_rows(&bound, &[], &[], true);
+        let find = |what: &str| {
+            rows.iter()
+                .find(|(w, _)| w == what)
+                .map(|(_, k)| k.as_str())
+        };
+        assert_eq!(find("Find"), Some("Ctrl+Shift+F"));
+        assert_eq!(find("Find Next"), Some("Enter"));
+        assert_eq!(find("Find Previous"), Some("Shift+Enter"));
+        assert!(find("Search bar").is_some_and(|k| k.contains("Alt+R") && k.contains("Esc")));
     }
 
     #[test]

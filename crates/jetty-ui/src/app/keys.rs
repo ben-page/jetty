@@ -12,16 +12,18 @@ use crate::input_router::{ResizeKey, Routed, resize_key};
 use crate::menus::Command;
 
 impl ClientApp {
-    /// Routes this frame's keyboard events to menu mode, shortcuts or the
-    /// terminal the keyboard drives (the scratch terminal when it has focus);
-    /// to the Overview overlay while it is open.
-    /// Nothing goes to the terminal while a dialog is open or menu mode is on.
+    /// Routes this frame's keyboard events to the search bar, menu mode,
+    /// shortcuts or the terminal the keyboard drives (the scratch terminal
+    /// when it has focus); to the Overview overlay while it is open.
+    /// Nothing goes to the terminal while a dialog is open, the search bar
+    /// is open or menu mode is on.
     pub(super) fn handle_keys(&mut self) {
         self.events.clear();
         let events = &mut self.events;
         self.ctx.input(|i| events.extend(i.events.iter().cloned()));
         self.end_stale_resize_mode();
         self.end_stale_menu_mode();
+        self.end_stale_search();
         if self.dialog.is_some() {
             self.keys.forget();
             self.forward_clipboard_keys_to_dialog();
@@ -48,6 +50,10 @@ impl ClientApp {
             self.keys.flush_pending(ev, &mut routed);
             self.keys.owed_release(ev, &mut routed);
             self.dispatch(&mut routed);
+            // The open search bar takes every event (R-B4).
+            if self.search_event(ev) {
+                continue;
+            }
             // Menu mode sees every event first; its keys reach nothing else.
             if self.menu_mode_event(ev) {
                 continue;
@@ -92,6 +98,7 @@ impl ClientApp {
         }
         self.keys.finish_frame(&mut routed);
         self.dispatch(&mut routed);
+        self.finish_search_frame();
         self.events = events;
     }
 
@@ -281,6 +288,7 @@ impl ClientApp {
             Action::NewWorkspace => Some(Command::NewWorkspace),
             Action::RenameWorkspace => Some(Command::RenameWorkspace),
             Action::OpenOverview => Some(Command::OpenOverview),
+            Action::Find => keys.map(Command::Find),
             _ => {
                 let ws = self.ws.as_ref();
                 tab_action_command(

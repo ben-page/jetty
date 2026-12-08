@@ -119,6 +119,7 @@ pub fn action_label(a: Action) -> &'static str {
         Action::RenameWorkspace => "Rename Workspace",
         Action::ToggleActivityPanel => "Toggle Activity Panel",
         Action::OpenOverview => "Open Overview",
+        Action::Find => "Find",
         _ => a.name(),
     }
 }

@@ -55,6 +55,12 @@ impl Palette {
         }
     }
 
+    /// The search highlights' tint: the scheme's bright yellow (`ansi[11]`).
+    #[must_use]
+    pub fn search_tint(&self) -> Rgb {
+        self.ansi[11]
+    }
+
     /// Resolves one color; `fg` selects which default `Color::Default` means.
     #[must_use]
     pub fn color(&self, c: Color, fg: bool) -> Rgb {

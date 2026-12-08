@@ -31,7 +31,8 @@
 //! `activity_view` (the activity panel beside agent terminals), `overview`
 //! (the Overview overlay over the pane area), `empty_window` (a window with
 //! no workspace, showing only the Overview), `raise` (raising this window
-//! and others with activation tokens, reporting focus).
+//! and others with activation tokens, reporting focus), `search` (the search
+//! bar: its keys, the server's answers, the highlights and the overlay).
 
 mod activity_view;
 mod commands;
@@ -46,6 +47,7 @@ mod pointer;
 mod raise;
 mod scratch;
 mod scrollbar_view;
+mod search;
 mod session;
 mod view;
 mod view_settings;
@@ -552,6 +554,8 @@ pub struct ClientApp {
     resize_mode: Option<TabId>,
     /// Menu mode: the menu bar driven from the keyboard.
     menu: MenuNav,
+    /// The search bar, while open (it takes every key first).
+    search: Option<crate::search::SearchBar>,
     scratch: ScratchUi,
     windows: windows::WindowsUi,
     client_state: ClientState,
@@ -693,6 +697,7 @@ impl ClientApp {
             scroll_fades: HashMap::new(),
             resize_mode: None,
             menu: MenuNav::default(),
+            search: None,
             scratch: ScratchUi::default(),
             windows: windows::WindowsUi::default(),
             client_state: opts.client_state,

@@ -1,0 +1,284 @@
+//! The search bar in the window: opening and ending it (one mode at a time,
+//! R-B4), giving it every input event while it is open, routing the
+//! server's answers to it, asking for the viewport's matches, filling the
+//! grids' highlights, and drawing it over its terminal's pane (an overlay:
+//! it never resizes the panes). The model is [`crate::search`].
+
+use egui::{Align2, Event, Frame, Id, RichText, Ui, vec2};
+use jetty_protocol::{Pos, PosRange, SearchOutcome, TerminalId};
+use jetty_render::grid::SelRange;
+
+use super::ClientApp;
+use crate::search::{BarInput, BarKey, SearchBar, SearchEdges};
+use crate::term_view::{TermView, range_cells};
+
+/// Space between the bar and its pane's top-right corner, in points.
+const BAR_MARGIN: f32 = 8.0;
+/// The most characters of the query the bar shows (its end, where typing
+/// happens).
+const SHOWN_QUERY_CHARS: usize = 48;
+
+impl ClientApp {
+    /// Opens the search bar on `term`, ending menu mode and resize mode; an
+    /// open bar on `term` keeps its query.
+    pub(super) fn open_search(&mut self, term: TerminalId) {
+        self.menu.leave();
+        self.resize_mode = None;
+        if self.search.as_ref().is_some_and(|b| b.term == term) {
+            return;
+        }
+        self.search = Some(SearchBar::new(term));
+    }
+
+    /// Ends the search bar when its terminal no longer has the keyboard (it
+    /// closed, or another pane or tab took over), a dialog or the Overview
+    /// opened, or the window lost focus.
+    pub(super) fn end_stale_search(&mut self) {
+        let Some(bar) = &self.search else { return };
+        let focused = self.ctx.input(|i| i.focused);
+        if search_ends(
+            bar.term,
+            self.key_target(),
+            self.dialog.is_some(),
+            focused,
+            self.overview.is_some(),
+        ) {
+            self.search = None;
+        }
+    }
+
+    /// Gives `ev` to the search bar: `true` while the bar is open (it takes
+    /// every event, so none reaches a terminal or a shortcut).
+    pub(super) fn search_event(&mut self, ev: &Event) -> bool {
+        let Some(bar) = &mut self.search else {
+            return false;
+        };
+        let input = BarInput {
+            bindings: &self.bindings,
+            edges: edges_of(self.terms.get(&bar.term)),
+        };
+        match bar.key(ev, &input) {
+            BarKey::Consumed => {}
+            BarKey::Send(msg) => self.send(msg),
+            BarKey::Paste => self
+                .ctx
+                .send_viewport_cmd(egui::ViewportCommand::RequestPaste),
+            BarKey::Close => self.search = None,
+        }
+        true
+    }
+
+    /// Ends the frame for the search bar.
+    pub(super) fn finish_search_frame(&mut self) {
+        if let Some(bar) = &mut self.search {
+            bar.finish_frame();
+        }
+    }
+
+    /// Takes the answer to a search (and sends the wrap or the reveal it
+    /// asks for).
+    pub(super) fn search_result(&mut self, term: TerminalId, request: u32, outcome: SearchOutcome) {
+        let edges = edges_of(self.terms.get(&term));
+        let Some(bar) = self.search.as_mut().filter(|b| b.term == term) else {
+            return;
+        };
+        if let Some(msg) = bar.on_result(request, outcome, &edges) {
+            self.send(msg);
+        }
+    }
+
+    /// Takes the visible matches the server found.
+    pub(super) fn search_matches(&mut self, term: TerminalId, request: u32, matches: &[PosRange]) {
+        if let Some(bar) = self.search.as_mut().filter(|b| b.term == term) {
+            bar.on_matches(request, matches);
+        }
+    }
+
+    /// Asks for the viewport's matches when it changed, and shows the bar's
+    /// matches in its terminal's grid (clearing them elsewhere).
+    pub(super) fn update_search_highlights(&mut self) {
+        let msg = self.search.as_mut().and_then(|bar| {
+            let v = self.terms.get(&bar.term)?;
+            bar.visible_request(&v.row_starts, v.grid.cols)
+        });
+        if let Some(msg) = msg {
+            self.send(msg);
+        }
+        let bar = self.search.as_ref();
+        for (t, v) in &mut self.terms {
+            let g = &mut v.grid;
+            let cols = g.cols;
+            let current = &mut g.search_current;
+            map_highlights(
+                bar.filter(|b| b.term == *t),
+                &v.row_starts,
+                cols,
+                current,
+                &mut g.search_matches,
+            );
+        }
+    }
+
+    /// Draws the search bar at its pane's top-right corner.
+    pub(super) fn draw_search_bar(&self, ui: &Ui) {
+        let Some(bar) = &self.search else { return };
+        let Some((_, _, outer)) = self.geom.panes.iter().find(|(t, _, _)| *t == bar.term) else {
+            return;
+        };
+        egui::Area::new(Id::unique("jetty-search-bar"))
+            .pivot(Align2::RIGHT_TOP)
+            .fixed_pos(outer.right_top() + vec2(-BAR_MARGIN, BAR_MARGIN))
+            .interactable(false)
+            .show(ui.ctx(), |ui| {
+                Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Find");
+                        let (cut, tail) = query_tail(&bar.query, SHOWN_QUERY_CHARS);
+                        let ellipsis = if cut { "…" } else { "" };
+                        ui.label(RichText::new(format!("{ellipsis}{tail}\u{258f}")).monospace());
+                        if bar.regex {
+                            ui.label(RichText::new(".*").monospace().strong());
+                        }
+                        let status = bar.status.text();
+                        if !status.is_empty() {
+                            ui.weak(status);
+                        }
+                    });
+                });
+            });
+    }
+}
+
+/// Whether the search bar of `bar_term` ends: its terminal no longer has the
+/// keyboard (`key_target`), a dialog or the Overview is open, or the window
+/// is not focused.
+pub(super) fn search_ends(
+    bar_term: TerminalId,
+    key_target: Option<TerminalId>,
+    dialog_open: bool,
+    window_focused: bool,
+    overview_open: bool,
+) -> bool {
+    key_target != Some(bar_term) || dialog_open || !window_focused || overview_open
+}
+
+/// Where searches in `view` start and wrap; a view with no screen yet gives
+/// the default position for each (the server answers `NotFound` or `Gone`).
+fn edges_of(view: Option<&TermView>) -> SearchEdges {
+    view.and_then(|v| SearchEdges::of(&v.row_starts, v.live_bottom, v.oldest))
+        .unwrap_or(SearchEdges {
+            start: Pos::default(),
+            newest: Pos::default(),
+            oldest: Pos::default(),
+        })
+}
+
+/// Fills a grid's highlights from `bar` (the bar of this grid's terminal, if
+/// any) for a viewport whose rows start at `row_starts`, `cols` wide: the
+/// current match into `current`, the visible matches into `others`
+/// (cleared first, its allocation kept). Matches outside the viewport give
+/// nothing.
+pub(super) fn map_highlights(
+    bar: Option<&SearchBar>,
+    row_starts: &[Pos],
+    cols: u16,
+    current: &mut Option<SelRange>,
+    others: &mut Vec<SelRange>,
+) {
+    others.clear();
+    let Some(bar) = bar else {
+        *current = None;
+        return;
+    };
+    *current = bar.current.and_then(|r| range_cells(r, row_starts, cols));
+    others.extend(
+        bar.visible
+            .iter()
+            .filter_map(|r| range_cells(*r, row_starts, cols)),
+    );
+}
+
+/// The end of `query` the bar shows: at most `max` characters, and whether
+/// any were cut from the front.
+fn query_tail(query: &str, max: usize) -> (bool, &str) {
+    match query.char_indices().rev().nth(max.saturating_sub(1)) {
+        Some((i, _)) if i > 0 => (true, &query[i..]),
+        _ => (false, query),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jetty_protocol::ScreenView;
+
+    fn t(n: u64) -> TerminalId {
+        TerminalId::from(n)
+    }
+
+    fn p(line: u64, offset: u32) -> Pos {
+        Pos::new(ScreenView::Primary, line, offset)
+    }
+
+    #[test]
+    fn search_ends_when_its_terminal_goes() {
+        assert!(!search_ends(t(1), Some(t(1)), false, true, false));
+        assert!(search_ends(t(1), None, false, true, false), "terminal gone");
+        assert!(
+            search_ends(t(1), Some(t(2)), false, true, false),
+            "another pane or tab has the keyboard"
+        );
+    }
+
+    #[test]
+    fn search_ends_on_a_dialog_focus_loss_or_the_overview() {
+        assert!(search_ends(t(1), Some(t(1)), true, true, false), "dialog");
+        assert!(search_ends(t(1), Some(t(1)), false, false, false), "focus");
+        assert!(search_ends(t(1), Some(t(1)), false, true, true), "Overview");
+    }
+
+    #[test]
+    fn highlight_maps_matches_to_rows() {
+        // Three 5-column rows: line 7 wraps onto a second row.
+        let rows = [p(7, 0), p(7, 5), p(8, 0)];
+        let mut bar = SearchBar::new(t(1));
+        bar.current = Some(PosRange::new(p(7, 3), p(7, 6)));
+        bar.visible = vec![
+            PosRange::new(p(7, 3), p(7, 6)),
+            PosRange::new(p(8, 2), p(8, 2)),
+            // Above the viewport.
+            PosRange::new(p(5, 0), p(5, 2)),
+        ];
+        let mut current = None;
+        let mut others = Vec::new();
+        map_highlights(Some(&bar), &rows, 5, &mut current, &mut others);
+        let cells = |start, end| SelRange {
+            start,
+            end,
+            block: false,
+        };
+        assert_eq!(current, Some(cells((0, 3), (1, 1))));
+        assert_eq!(others, [cells((0, 3), (1, 1)), cells((2, 2), (2, 2))]);
+
+        // A current match above the viewport shows nothing.
+        bar.current = Some(PosRange::new(p(2, 0), p(2, 1)));
+        map_highlights(Some(&bar), &rows, 5, &mut current, &mut others);
+        assert_eq!(current, None);
+        assert_eq!(others.len(), 2);
+
+        // No bar on this terminal: cleared, allocation kept.
+        let kept = others.capacity();
+        map_highlights(None, &rows, 5, &mut current, &mut others);
+        assert_eq!((current, others.len()), (None, 0));
+        assert_eq!(others.capacity(), kept);
+    }
+
+    #[test]
+    fn the_bar_shows_the_end_of_a_long_query() {
+        assert_eq!(query_tail("abc", 5), (false, "abc"));
+        assert_eq!(query_tail("abcdef", 3), (true, "def"));
+        assert_eq!(query_tail("ééé", 3), (false, "ééé"));
+        assert_eq!(query_tail("aééé", 2), (true, "éé"));
+        assert_eq!(query_tail("", 3), (false, ""));
+    }
+}

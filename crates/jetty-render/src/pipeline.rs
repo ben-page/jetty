@@ -19,7 +19,8 @@
 use crate::atlas::{Atlas, Rect};
 use crate::color::Palette;
 use crate::grid::{
-    GridView, Instance, RowCtx, SLOTS_PER_CELL, build_row, cursor_instance, cursor_shape_of, premul,
+    GridView, Instance, RowCtx, RowSearch, SLOTS_PER_CELL, build_row, cursor_instance,
+    cursor_shape_of, premul,
 };
 use bytemuck::{Pod, Zeroable};
 use egui_wgpu::wgpu;
@@ -331,6 +332,11 @@ pub struct GridRenderer {
     viewport_px: [f32; 2],
     seen_epoch: Option<u64>,
     last_selection: Option<crate::grid::SelRange>,
+    /// The search highlights last built, tracked like `last_selection` (reused).
+    last_search_current: Option<crate::grid::SelRange>,
+    last_search_matches: Vec<crate::grid::SelRange>,
+    /// One row's other-match columns, rebuilt per row (reused).
+    row_matches: Vec<(u16, u16)>,
     last_cursor: Option<(jetty_protocol::CursorView, bool)>,
     scratch: Vec<Instance>,
     count: u32,
@@ -375,6 +381,9 @@ impl GridRenderer {
             viewport_px: [0.0; 2],
             seen_epoch: None,
             last_selection: None,
+            last_search_current: None,
+            last_search_matches: Vec::new(),
+            row_matches: Vec::new(),
             last_cursor: None,
             scratch: Vec::new(),
             count: 0,
@@ -457,6 +466,20 @@ impl GridRenderer {
             }
             self.last_selection = grid.selection;
         }
+        if grid.search_current != self.last_search_current
+            || grid.search_matches != self.last_search_matches
+        {
+            let old = self
+                .last_search_current
+                .iter()
+                .chain(&self.last_search_matches);
+            let new = grid.search_current.iter().chain(&grid.search_matches);
+            for s in old.chain(new) {
+                grid.dirty_rows.extend(s.start.0..=s.end.0.min(rows - 1));
+            }
+            self.last_search_current = grid.search_current;
+            self.last_search_matches.clone_from(&grid.search_matches);
+        }
         grid.dirty_rows.sort_unstable();
         grid.dirty_rows.dedup();
 
@@ -532,7 +555,21 @@ impl GridRenderer {
             }
             self.scratch.clear();
             let sel = grid.selection.and_then(|s| s.cols_on_row(r, grid.cols));
-            build_row(&mut ctx, grid.row(r), r, sel, &mut self.scratch);
+            self.row_matches.clear();
+            if !grid.search_matches.is_empty() {
+                self.row_matches.extend(
+                    grid.search_matches
+                        .iter()
+                        .filter_map(|m| m.cols_on_row(r, grid.cols)),
+                );
+            }
+            let search = RowSearch {
+                current: grid
+                    .search_current
+                    .and_then(|s| s.cols_on_row(r, grid.cols)),
+                others: &self.row_matches,
+            };
+            build_row(&mut ctx, grid.row(r), r, sel, search, &mut self.scratch);
             let offset = (1 + usize::from(r) * row_slots) as u64 * INSTANCE_SIZE;
             queue.write_buffer(&self.instances, offset, bytemuck::cast_slice(&self.scratch));
             stats.rows_rebuilt += 1;
