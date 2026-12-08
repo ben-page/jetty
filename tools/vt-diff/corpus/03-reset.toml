@@ -6,7 +6,7 @@
 name = "ris_restores_the_power_on_state"
 covers = ["`ESC c`", "RIS contents"]
 size = [10, 3]
-steps = [ { bytes = 'ab\e[?2004h\e[?25l\e[4h\e[?1h\e=\e[5 q\e[>4;2m\e[>1u\ecX' } ]
+steps = [ { bytes = 'ab\e[?2004h\e[?25l\e[4h\e[?1h\e=\e[5 q\e[>4;2m\ecX' } ]
 principle = 1
 sources = [
   "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), ESC c: \"ESC c Full Reset (RIS), VT100.\"",
@@ -27,6 +27,21 @@ modes = { set = ["?7", "?25"], reset = ["?1", "?12", "?2004", "4", "keypad"] }
 cursor_shape = "unset"
 cursor_blink = false
 modify_other_keys = 0
+
+# No source speaks to kitty flags and RIS: xterm has no kitty keyboard protocol and the kitty specification does not
+# mention a full reset. The expected value follows the inventory's RIS row (a full reset resets everything the
+# program set) and design 5.4 (the engine owns its state); the owner confirms it in the plan's rulings.
+[[case]]
+name = "ris_empties_the_kitty_flag_stack"
+covers = ["`ESC c`", "RIS contents"]
+size = [10, 3]
+steps = [ { bytes = '\e[>1u\e[>2u\ec' } ]
+principle = 4
+sources = [
+  "xterm charproc.c, case CASE_RIS (line 6202): 'case CASE_RIS: TRACE((\"CASE_RIS\\n\")); VTReset(xw, True, True);'",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), RIS contents: \"| RIS contents | What a full reset resets | P | P | — | v1 |\"",
+]
+[case.expect]
 kitty_flags = 0
 
 [[case]]
