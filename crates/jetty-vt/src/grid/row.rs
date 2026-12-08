@@ -105,6 +105,18 @@ impl Row {
             .map_or("", |(_, marks)| marks.as_str())
     }
 
+    /// The row's text for tests: spacers and zero-width marks skipped, trailing spaces trimmed.
+    #[cfg(test)]
+    pub(crate) fn text(&self) -> String {
+        let text: String = self
+            .cells
+            .iter()
+            .filter(|cell| !cell.is_spacer())
+            .map(|cell| cell.ch())
+            .collect();
+        text.trim_end().to_owned()
+    }
+
     pub(crate) fn cells_mut(&mut self) -> &mut [Cell] {
         &mut self.cells
     }

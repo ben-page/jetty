@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 /// A style's id, unique within one terminal. It is 32 bits wide, so no realistic stream exhausts it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct StyleId(pub(crate) u32);
 
 impl StyleId {
