@@ -5,7 +5,6 @@ use std::ops::RangeInclusive;
 use crate::grid::{CellKind, Grid, Point, Row};
 
 /// The cells of `row` that are text: all of them when the row wraps, else up to the last non-blank cell.
-#[cfg_attr(not(test), expect(dead_code, reason = "used by plan 06 Task 2"))]
 #[must_use]
 pub(super) fn occupied_len(row: &Row) -> usize {
     if row.wraps() {
@@ -19,7 +18,7 @@ pub(super) fn occupied_len(row: &Row) -> usize {
 
 /// Whether the cell at `col` is a space that carries no zero-width mark.
 #[must_use]
-fn is_blank(row: &Row, col: usize) -> bool {
+pub(super) fn is_blank(row: &Row, col: usize) -> bool {
     row.cells().get(col).is_none_or(|cell| {
         cell.ch() == ' '
             && matches!(cell.kind(), CellKind::Narrow | CellKind::LeadingSpacer)
@@ -28,7 +27,6 @@ fn is_blank(row: &Row, col: usize) -> bool {
 }
 
 /// The column of the cell holding the character that `col` belongs to: a spacer's wide character.
-#[cfg_attr(not(test), expect(dead_code, reason = "used by plan 06 Task 2"))]
 #[must_use]
 pub(super) fn head(row: &Row, col: usize) -> usize {
     match row.cells().get(col).map(|cell| cell.kind()) {
@@ -37,6 +35,7 @@ pub(super) fn head(row: &Row, col: usize) -> usize {
     }
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "used by plan 06 Task 3"))]
 fn to_i64(n: usize) -> i64 {
     i64::try_from(n).unwrap_or(i64::MAX)
 }
@@ -44,22 +43,22 @@ fn to_i64(n: usize) -> i64 {
 /// One grid's rows, history first, numbered as [`Point`] rows: the oldest history row is [`top`](Self::top), the
 /// first live row is 0.
 #[derive(Clone, Copy, Debug)]
-#[cfg_attr(not(test), expect(dead_code, reason = "used by plan 06 Task 2"))]
 pub(super) struct Lines<'a> {
     grid: &'a Grid,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "used by plan 06 Task 2"))]
 impl<'a> Lines<'a> {
     pub(super) fn new(grid: &'a Grid) -> Self {
         Self { grid }
     }
 
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by plan 06 Task 3"))]
     /// The oldest row: 0 when there is no history.
     pub(super) fn top(self) -> i64 {
         -to_i64(self.grid.history().len())
     }
 
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by plan 06 Task 3"))]
     /// The last live row.
     pub(super) fn bottom(self) -> i64 {
         to_i64(self.grid.rows().len()) - 1
@@ -80,6 +79,7 @@ impl<'a> Lines<'a> {
         }
     }
 
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by plan 06 Task 3"))]
     /// The rows of the logical line holding `row`: the rows joined to it by soft wraps, clamped to the grid.
     pub(super) fn logical(self, row: i64) -> RangeInclusive<i64> {
         let (top, bottom) = (self.top(), self.bottom());
@@ -130,11 +130,11 @@ impl<'a> Lines<'a> {
 
 /// A character of text with the cell that holds it.
 #[derive(Clone, Copy, Debug)]
-#[cfg_attr(not(test), expect(dead_code, reason = "used by plan 06 Task 2"))]
 pub(super) struct TextCell<'a> {
     /// The cell holding the character.
     pub(super) point: Point,
     /// The last column the character covers: a wide character's spacer.
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by plan 06 Task 3"))]
     pub(super) last: u16,
     pub(super) ch: char,
     /// The zero-width characters attached to the cell.
@@ -143,7 +143,6 @@ pub(super) struct TextCell<'a> {
 
 /// One end of a [`TextCells`] walk: a row, a column and the row's occupied length.
 #[derive(Clone, Copy, Debug)]
-#[cfg_attr(not(test), expect(dead_code, reason = "used by plan 06 Task 2"))]
 struct Edge {
     row: i64,
     /// The next column to read at the front; one past the next column to read at the back.
@@ -153,14 +152,12 @@ struct Edge {
 
 /// The text cells of a range: every cell below its row's occupied length that is not a spacer.
 #[derive(Clone, Debug)]
-#[cfg_attr(not(test), expect(dead_code, reason = "used by plan 06 Task 2"))]
 pub(super) struct TextCells<'a> {
     lines: Lines<'a>,
     front: Edge,
     back: Edge,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "used by plan 06 Task 2"))]
 impl<'a> TextCells<'a> {
     fn cell(&self, row: i64, col: usize) -> Option<TextCell<'a>> {
         let found = self.lines.row(row)?;

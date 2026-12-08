@@ -1,0 +1,257 @@
+//! Stream and block text extraction through `Terminal::text`.
+
+use jetty_vt::{QueryError, Size, TextProgress, TextShape};
+
+#[path = "support/query.rs"]
+mod support;
+
+use support::{at, feed, p, term, text_all};
+
+const S: TextShape = TextShape::Stream;
+const B: TextShape = TextShape::Block;
+
+/// The text from `a` to `b` (row, column), extracted as `shape`.
+fn extract(
+    t: &jetty_vt::Terminal,
+    a: (i64, u16),
+    b: (i64, u16),
+    shape: TextShape,
+) -> Result<String, QueryError> {
+    text_all(t, p(t, a.0, a.1), p(t, b.0, b.1), shape)
+}
+
+fn fed(cols: u16, rows: u16, scrollback: usize, input: &str) -> jetty_vt::Terminal {
+    let mut t = term(cols, rows, scrollback);
+    feed(&mut t, input.as_bytes());
+    t
+}
+
+#[test]
+fn stream_joins_soft_wraps() {
+    let t = fed(5, 3, 0, "abcdefgh");
+    assert_eq!(extract(&t, (0, 0), (1, 4), S).unwrap(), "abcdefgh");
+}
+
+#[test]
+fn stream_turns_hard_breaks_into_newlines() {
+    let t = fed(10, 3, 0, "ab\r\ncd");
+    assert_eq!(extract(&t, (0, 0), (1, 9), S).unwrap(), "ab\ncd");
+}
+
+#[test]
+fn stream_drops_trailing_blanks_but_keeps_inner_ones() {
+    let t = fed(10, 2, 0, "ab   c   \r\nd");
+    assert_eq!(extract(&t, (0, 0), (1, 9), S).unwrap(), "ab   c\nd");
+}
+
+#[test]
+fn stream_keeps_blanks_at_a_soft_wrap() {
+    let t = fed(5, 2, 0, "abcd efgh");
+    assert_eq!(extract(&t, (0, 0), (1, 4), S).unwrap(), "abcd efgh");
+}
+
+#[test]
+fn stream_starts_and_ends_mid_row() {
+    let t = fed(10, 2, 0, "abcdef\r\nghijkl");
+    assert_eq!(extract(&t, (0, 2), (1, 3), S).unwrap(), "cdef\nghij");
+}
+
+#[test]
+fn empty_rows_are_empty_lines() {
+    let t = fed(5, 3, 0, "a\r\n\r\nb");
+    assert_eq!(extract(&t, (0, 0), (2, 4), S).unwrap(), "a\n\nb");
+}
+
+#[test]
+fn reversed_endpoints_are_ordered() {
+    let t = fed(10, 2, 0, "abcdef\r\nghijkl");
+    assert_eq!(extract(&t, (1, 3), (0, 2), S).unwrap(), "cdef\nghij");
+}
+
+#[test]
+fn block_takes_a_rectangle() {
+    let t = fed(10, 3, 0, "abcdef\r\nghijkl\r\nmnopqr");
+    for (a, b) in [((0, 1), (2, 3)), ((2, 3), (0, 1)), ((0, 3), (2, 1))] {
+        assert_eq!(extract(&t, a, b, B).unwrap(), "bcd\nhij\nnop");
+    }
+}
+
+#[test]
+fn block_does_not_join_soft_wraps() {
+    let t = fed(5, 2, 0, "abcdefgh");
+    assert_eq!(extract(&t, (0, 0), (1, 4), B).unwrap(), "abcde\nfgh");
+}
+
+#[test]
+fn block_edges_keep_wide_chars_whole() {
+    let t = fed(10, 2, 0, "a中b\r\nxyzw");
+    assert_eq!(extract(&t, (0, 2), (1, 2), B).unwrap(), "中\nz");
+}
+
+#[test]
+fn a_spacer_endpoint_maps_to_its_wide_char() {
+    let t = fed(10, 1, 0, "a中b");
+    assert_eq!(extract(&t, (0, 2), (0, 2), S).unwrap(), "中");
+    assert_eq!(extract(&t, (0, 0), (0, 1), S).unwrap(), "a中");
+    assert_eq!(extract(&t, (0, 2), (0, 3), S).unwrap(), "中b");
+}
+
+#[test]
+fn zero_width_marks_are_kept() {
+    let t = fed(5, 1, 0, "e\u{301}x");
+    assert_eq!(extract(&t, (0, 0), (0, 1), S).unwrap(), "e\u{301}x");
+}
+
+#[test]
+fn a_leading_spacer_is_not_text() {
+    let t = fed(5, 2, 0, "abcd中");
+    assert_eq!(extract(&t, (0, 0), (1, 1), S).unwrap(), "abcd中");
+}
+
+#[test]
+#[ignore = "HT sets no tab-start bit: plan 02 R2 follow-up (Row::mark_tab_start)"]
+fn tabs_are_restored() {
+    let t = fed(20, 2, 0, "a\tb\r\n\tc");
+    assert_eq!(extract(&t, (0, 0), (1, 19), S).unwrap(), "a\tb\n\tc");
+    assert_eq!(extract(&t, (0, 0), (0, 8), B).unwrap(), "a\tb");
+}
+
+#[test]
+fn a_tab_overwritten_inside_its_span_is_spaces() {
+    let t = fed(20, 1, 0, "a\tb\x1b[4GX");
+    assert_eq!(extract(&t, (0, 0), (0, 19), S).unwrap(), "a  X    b");
+}
+
+#[test]
+fn history_rows_are_text() {
+    let t = fed(5, 2, 10, "a\r\nb\r\nc");
+    assert_eq!(extract(&t, (-1, 0), (1, 0), S).unwrap(), "a\nb\nc");
+}
+
+#[test]
+fn positions_follow_their_text_into_history() {
+    let mut t = fed(10, 2, 10, "ab");
+    let (from, to) = (p(&t, 0, 0), p(&t, 0, 1));
+    feed(&mut t, b"\r\nc\r\nd\r\n");
+    assert_eq!(text_all(&t, from, to, S).unwrap(), "ab");
+    assert_eq!(at(&t, from), (-2, 0));
+}
+
+#[test]
+fn positions_follow_reflow() {
+    let mut t = fed(10, 3, 10, "abcdefghijkl");
+    let (from, to) = (p(&t, 0, 0), p(&t, 1, 1));
+    t.resize(Size::new(5, 3));
+    assert_eq!(text_all(&t, from, to, S).unwrap(), "abcdefghijkl");
+}
+
+#[test]
+fn budget_chunks_and_resumes() {
+    let mut t = term(5, 10, 0);
+    feed(
+        &mut t,
+        b"r0\r\nr1\r\nr2\r\nr3\r\nr4\r\nr5\r\nr6\r\nr7\r\nr8\r\nr9",
+    );
+    let (mut from, to) = (p(&t, 0, 0), p(&t, 9, 4));
+    let mut out = String::new();
+    let TextProgress::More(next) = t.text(from, to, S, 3, &mut out).unwrap() else {
+        panic!("the first call must run out of budget");
+    };
+    assert_eq!((out.as_str(), at(&t, next)), ("r0\nr1\nr2\n", (3, 0)));
+    let mut out = String::new();
+    let mut calls = 0;
+    loop {
+        calls += 1;
+        match t.text(from, to, S, 3, &mut out).unwrap() {
+            TextProgress::More(next) => from = next,
+            TextProgress::Done => break,
+        }
+    }
+    assert_eq!(calls, 4);
+    assert_eq!(out, "r0\nr1\nr2\nr3\nr4\nr5\nr6\nr7\nr8\nr9");
+}
+
+#[test]
+fn block_chunks_keep_the_rectangle() {
+    let t = fed(10, 4, 0, "abcd\r\nefgh\r\nijkl\r\nmnop");
+    let (mut from, to) = (p(&t, 0, 1), p(&t, 3, 2));
+    let mut out = String::new();
+    let mut calls = 0;
+    while let TextProgress::More(next) = t.text(from, to, B, 1, &mut out).unwrap() {
+        from = next;
+        calls += 1;
+    }
+    assert_eq!((calls + 1, out.as_str()), (4, "bc\nfg\njk\nno"));
+}
+
+#[test]
+fn block_chunks_keep_the_rectangle_when_the_start_is_the_right_edge() {
+    let t = fed(10, 3, 0, "abcd\r\nefgh\r\nijkl");
+    let (mut from, to) = (p(&t, 0, 2), p(&t, 2, 1));
+    let mut out = String::new();
+    while let TextProgress::More(next) = t.text(from, to, B, 1, &mut out).unwrap() {
+        from = next;
+    }
+    assert_eq!(out, "bc\nfg\njk");
+}
+
+#[test]
+fn budget_zero_moves_one_row() {
+    let t = fed(5, 3, 0, "a\r\nb\r\nc");
+    let (mut from, to) = (p(&t, 0, 0), p(&t, 2, 4));
+    let mut out = String::new();
+    let TextProgress::More(next) = t.text(from, to, S, 0, &mut out).unwrap() else {
+        panic!("a zero budget still moves one row and then stops");
+    };
+    assert_eq!(out, "a\n");
+    from = next;
+    let mut calls = 1;
+    while let TextProgress::More(next) = t.text(from, to, S, 0, &mut out).unwrap() {
+        from = next;
+        calls += 1;
+    }
+    assert_eq!((calls + 1, out.as_str()), (3, "a\nb\nc"));
+}
+
+#[test]
+fn stale_and_other_screen_positions_are_errors() {
+    let mut t = fed(5, 2, 1, "a");
+    let q = p(&t, 0, 0);
+    feed(&mut t, b"\r\nb\r\nc\r\nd");
+    let mut out = String::new();
+    assert_eq!(t.text(q, q, S, 64, &mut out), Err(QueryError::Stale));
+    let r = p(&t, 1, 0);
+    feed(&mut t, b"\x1b[?1049h");
+    assert_eq!(t.text(r, r, S, 64, &mut out), Err(QueryError::OtherScreen));
+    let s = p(&t, 0, 0);
+    assert_eq!(t.text(r, s, S, 64, &mut out), Err(QueryError::OtherScreen));
+    assert_eq!(t.text(s, r, S, 64, &mut out), Err(QueryError::OtherScreen));
+}
+
+#[test]
+fn a_stale_resume_position_is_an_error() {
+    let mut t = fed(5, 3, 2, "r0\r\nr1\r\nr2\r\nr3\r\nr4");
+    let to = p(&t, 2, 4);
+    let mut out = String::new();
+    let TextProgress::More(q) = t.text(p(&t, -2, 0), to, S, 1, &mut out).unwrap() else {
+        panic!("one row of budget cannot cover five rows");
+    };
+    feed(&mut t, b"\r\nx\r\nx\r\nx\r\nx");
+    assert_eq!(t.text(q, to, S, 1, &mut out), Err(QueryError::Stale));
+}
+
+#[test]
+fn a_megabyte_line_is_chunked_linearly() {
+    let mut t = term(100, 10, 20_000);
+    feed(&mut t, "a".repeat(1_000_000).as_bytes());
+    feed(&mut t, b"\r\nb");
+    let (mut from, to) = (p(&t, -9991, 0), p(&t, 8, 99));
+    let mut out = String::new();
+    let mut calls = 1;
+    while let TextProgress::More(next) = t.text(from, to, S, 64, &mut out).unwrap() {
+        from = next;
+        calls += 1;
+    }
+    assert_eq!(calls, 157);
+    assert_eq!(out, "a".repeat(1_000_000));
+}

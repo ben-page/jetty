@@ -96,7 +96,6 @@ impl Cell {
         self.word & EXTRAS != 0
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by plan 02"))]
     /// Whether horizontal tab produced the cell, so text extraction can restore the tab.
     pub(crate) fn is_tab_start(self) -> bool {
         self.word & TAB_START != 0

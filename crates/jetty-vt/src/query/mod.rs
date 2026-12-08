@@ -49,7 +49,6 @@ pub enum QueryError {
 }
 
 /// Where `position` is on the active screen now.
-#[expect(dead_code, reason = "used by plan 06 Task 2")]
 fn active_point(screens: &Screens, position: Position) -> Result<Point, QueryError> {
     if position.screen() != screens.kind() {
         return Err(QueryError::OtherScreen);
@@ -58,7 +57,6 @@ fn active_point(screens: &Screens, position: Position) -> Result<Point, QueryErr
 }
 
 /// The position of `point` on the active screen.
-#[expect(dead_code, reason = "used by plan 06 Task 2")]
 fn to_position(screens: &Screens, point: Point) -> Result<Position, QueryError> {
     screens.position_at(point).ok_or(QueryError::Stale)
 }

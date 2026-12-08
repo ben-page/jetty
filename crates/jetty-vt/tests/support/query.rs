@@ -1,12 +1,16 @@
 //! Helpers for the query tests: build a terminal, feed it, name positions and loop over resumable queries.
 //! Included with `#[path = "support/query.rs"] mod support;`.
-#![allow(dead_code, reason = "each query test file uses some of the helpers")]
+#![allow(
+    dead_code,
+    clippy::expect_used,
+    reason = "each query test file uses some of the helpers; the helpers fail the test on a bad fixture"
+)]
 
 use std::time::Instant;
 
 use jetty_vt::{
-    CaseMode, Config, Direction, PatternKind, Point, Position, QueryError, Search, SearchStep, Size,
-    Terminal, TextProgress, TextRange, TextShape,
+    CaseMode, Config, Direction, PatternKind, Point, Position, QueryError, Search, SearchStep,
+    Size, Terminal, TextProgress, TextRange, TextShape,
 };
 
 /// A terminal of `cols` by `rows` keeping `scrollback` rows of history.
@@ -65,7 +69,10 @@ pub fn find(
     let search = Search::new(pattern, kind, case).expect("the pattern compiles");
     let mut from = p(t, from.0, from.1);
     loop {
-        match t.search(&search, from, direction, 64).expect("from is held") {
+        match t
+            .search(&search, from, direction, 64)
+            .expect("from is held")
+        {
             SearchStep::Found(r) => return Some(range(t, r)),
             SearchStep::NotFound => return None,
             SearchStep::More(next) => from = next,
