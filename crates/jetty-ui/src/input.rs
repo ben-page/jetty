@@ -357,6 +357,85 @@ mod tests {
     }
 
     #[test]
+    fn shifted_is_reported_only_with_shift_held_and_a_different_char() {
+        let caps = press(Key::A, Key::A, Modifiers::NONE, "A").unwrap();
+        assert_eq!(caps.shifted, None);
+        let same = press(Key::A, Key::A, Modifiers::SHIFT, "a").unwrap();
+        assert_eq!(same.shifted, None);
+    }
+
+    #[test]
+    fn a_shifted_symbol_takes_the_physical_key_not_its_own() {
+        let got = press(Key::Colon, Key::Period, Modifiers::SHIFT, ":");
+        assert_eq!(
+            got,
+            Some(ev(KeyCode::Char('.'), 1, ":", Some(':'), Some('.')))
+        );
+    }
+
+    #[test]
+    fn exclamation_without_a_physical_key_is_digit_one() {
+        let got = key_event(
+            Key::Exclamationmark,
+            None,
+            Modifiers::SHIFT,
+            KeyKind::Press,
+            "!",
+        );
+        assert_eq!(got, Some(ev(KeyCode::Char('1'), 1, "!", Some('!'), None)));
+    }
+
+    #[test]
+    fn volume_keys_map_to_their_own_names() {
+        let n = Modifiers::NONE;
+        let name = |key| key_event(key, None, n, KeyKind::Press, "").map(|e| e.key);
+        assert_eq!(
+            name(Key::AudioVolumeUp),
+            Some(KeyCode::Named(KeyName::RaiseVolume))
+        );
+        assert_eq!(
+            name(Key::AudioVolumeDown),
+            Some(KeyCode::Named(KeyName::LowerVolume))
+        );
+        assert_eq!(
+            name(Key::AudioVolumeMute),
+            Some(KeyCode::Named(KeyName::MuteVolume))
+        );
+    }
+
+    #[test]
+    fn every_modifier_name_is_a_modifier_and_no_other_is() {
+        for name in [
+            KeyName::LeftShift,
+            KeyName::LeftControl,
+            KeyName::LeftAlt,
+            KeyName::LeftSuper,
+            KeyName::LeftHyper,
+            KeyName::LeftMeta,
+            KeyName::RightShift,
+            KeyName::RightControl,
+            KeyName::RightAlt,
+            KeyName::RightSuper,
+            KeyName::RightHyper,
+            KeyName::RightMeta,
+            KeyName::IsoLevel3Shift,
+            KeyName::IsoLevel5Shift,
+        ] {
+            let event = KeyEvent::new(KeyCode::Named(name), KeyKind::Press);
+            assert!(is_modifier(&event), "{name:?}");
+        }
+        for key in [KeyCode::Named(KeyName::Enter), KeyCode::Char('a')] {
+            assert!(!is_modifier(&KeyEvent::new(key, KeyKind::Press)));
+        }
+    }
+
+    #[test]
+    fn control_text_is_dropped_but_printable_text_beside_it_stays() {
+        let got = press(Key::A, Key::A, Modifiers::NONE, "a\n");
+        assert_eq!(got.map(|e| e.text), Some("a".to_owned()));
+    }
+
+    #[test]
     fn paste_over_the_cap_is_refused() {
         let big = "x".repeat(MAX_PASTE + 1);
         assert_eq!(
