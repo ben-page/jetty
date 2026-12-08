@@ -312,7 +312,10 @@ impl<'a> Line<'a> {
         let mut cells = self.cells(at.spot.cell);
         let cell = cells.next()?;
         let bytes = CellBytes::new(&cell);
-        let after = at.spot.inner + bytes.char_len(at.spot.inner);
+        // An empty match can sit between the bytes of a character: step over its continuation bytes.
+        let after = (at.spot.inner + 1..bytes.len())
+            .find(|&i| bytes.get(i) & 0xc0 != 0x80)
+            .unwrap_or(bytes.len());
         let from = if after < bytes.len() {
             Spot {
                 cell: cell.point,
@@ -357,16 +360,6 @@ impl<'a> CellBytes<'a> {
         match index.checked_sub(self.head_len) {
             None => self.head[index],
             Some(mark) => self.marks[mark],
-        }
-    }
-
-    /// The length of the UTF-8 character that starts at byte `index`.
-    fn char_len(&self, index: usize) -> usize {
-        match self.get(index) {
-            0x00..=0x7f => 1,
-            0xc0..=0xdf => 2,
-            0xe0..=0xef => 3,
-            _ => 4,
         }
     }
 }

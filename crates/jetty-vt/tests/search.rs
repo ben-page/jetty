@@ -169,6 +169,13 @@ fn empty_matches_are_never_reported() {
 }
 
 #[test]
+fn an_empty_match_inside_a_multibyte_char_does_not_panic() {
+    let t = fed(10, 1, 0, "a\u{e9}b");
+    assert_eq!(find(&t, r"(?-u:\B)", Re, (0, 0), F), None);
+    assert_eq!(find(&t, r"(?-u:\B)", Re, (0, 9), Bk), None);
+}
+
+#[test]
 fn a_match_at_a_line_start_is_found_after_resuming() {
     let t = fed(10, 5, 0, "aaa\r\nbbb\r\nneedle");
     let s = search("needle");

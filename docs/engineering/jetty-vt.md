@@ -226,12 +226,12 @@ character's spacer maps to its first cell, zero-width marks stay with their char
 (search matches the spaces the cells hold).
 
 **Budgets and resume.** `text` and `search` take a work budget and return `More` with where to resume, so a call stays
-short on a huge scrollback. Text resumes inside a row; search counts whole logical lines, because DFA state cannot live
+short on a huge scrollback. Text may split a logical line between rows; search counts whole logical lines, because DFA state cannot live
 in a `Position`, so a line is never split and a megabyte line is scanned in one call.
 
 **Search** compiles the pattern to two lazy DFAs (regex-automata `hybrid`), a forward one that finds a match end and a
 reverse one that, bounded by the forward start, finds its start. Both are stepped over cells' UTF-8 bytes. Caches are
-per call (Decision 5), so `Search` is immutable, `Send` and `Sync`. A match never crosses a hard line break and is never
+created per search call (see [plan 06](../superpowers/plans/2026-12-08-jetty-vt-06-text-search-marks.md)), so `Search` is immutable, `Send` and `Sync`. A match never crosses a hard line break and is never
 empty.
 
 **Spans** classify cells as blanks, word characters (alphanumerics plus the host's set) or single-character
