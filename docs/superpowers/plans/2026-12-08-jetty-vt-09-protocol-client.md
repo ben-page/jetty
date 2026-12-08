@@ -861,8 +861,10 @@ MEASURED. Plan 09 added no conformance case, so it made no section 6.1 expected-
 - Protocol enums are `non_exhaustive`, so conversions coerce unknown values (R20); `text_chunk` does not order its
   range, so `run_chunked` resumes from `start.max(end)` (R13 amended).
 - `Terminal::resize`'s rustdoc still says "Text does not reflow yet" (R32): plan 04's owner.
-- `ADR-0021` is absent on this base, so its "superseded in part" line was not written (R30); add it when the
-  Overview ADR's number is settled after the rebase.
+- The kitty-keyboard ADR (`0021-kitty-keyboard-and-input-methods.md`) exists only on the unlanded branch
+  `plan/v1-input`; `main`'s 0021 is the Overview ADR, so the number will change when `plan/v1-input` rebases. Its
+  "superseded in part by ADR-0020" line was therefore not written (R30): add it to that file, under its Status line,
+  in the `plan/v1-input` landing.
 - Deferred minor findings are listed in the ledger (`overnight/09.md`), among them: the pointer and app wiring for
   spans and focus has no unit test; the server has no test crossing a 512-row chunk; `messages.rs` is over 1700 lines
   (R7).
