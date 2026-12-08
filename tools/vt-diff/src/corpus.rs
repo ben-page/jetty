@@ -203,6 +203,35 @@ pub fn builtin() -> Vec<Case> {
             6,
             "x\x1b[2;4r\x1b[48;2;1;2;3m\x1b[2;1H\x1b[1T\x1b[4;1H\n\x1b[0m\x1b[r",
         ),
+        // Harness check: a rio-vt background-only cell keeps its blue channel where other cells
+        // keep an extras id, so a blue of 1 must not read as extras slot 1 (the combining mark).
+        c(
+            "bg_only_cells_beside_combining_mark",
+            10,
+            2,
+            "\x1b[48;2;0;0;1m\x1b[2Je\u{301}\x1b[0m",
+        ),
+        // Fuzz difference classes (issue #110), one minimal case each.
+        // Writing over the right half of a wide char blanks its left half; xterm keeps that
+        // cell's colors and Ghostty gives it the current background (both blue here).
+        c(
+            "overwrite_wide_right_half_bce",
+            10,
+            2,
+            "\x1b[44m中\x1b[1;2Hx\x1b[0m",
+        ),
+        // Insert mode pushes 😀 past the right margin and rotates its head to the cursor;
+        // overwriting that stray head unmarks the next cell, here the head of 中.
+        c(
+            "insert_mode_wide_past_margin",
+            4,
+            1,
+            "中😀\x1b[1;1H\x1b[4hxy\x1b[4l",
+        ),
+        // Erasing from the right half of a wide char erases the whole char.
+        c("erase_line_from_wide_right_half", 6, 2, "中\x1b[1;2H\x1b[K"),
+        // A variation selector with no character before it on the row.
+        c("vs16_at_column_zero", 10, 2, "❤\x1b[1;1H\u{fe0f}"),
     ];
 
     // Reflow on resize.
@@ -239,6 +268,17 @@ pub fn builtin() -> Vec<Case> {
             ),
             Step::Resize(10, 3),
             Step::Resize(10, 8),
+        ],
+    });
+    // Rows erased with a background color, then a narrower window: rio-vt's no-reflow fast path
+    // drops the colored cells that its full reflow path would wrap.
+    v.push(Case {
+        name: "resize_narrow_bce_erased_rows".into(),
+        cols: 6,
+        rows: 2,
+        steps: vec![
+            Step::Bytes(b"\x1b[44m\x1b[2J\x1b[0m".to_vec()),
+            Step::Resize(3, 2),
         ],
     });
     v.push(Case {

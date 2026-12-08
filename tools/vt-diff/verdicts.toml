@@ -4,7 +4,9 @@
 # evidence: one entry per source consulted; at least two. A difference is a lead, not a verdict (ADR-0018):
 #           it is judged against the DEC manuals, xterm and another independent terminal. The rio-bug verdicts cite the VT100 User
 #           Guide and VT510 manual, xterm (ThomasDickey/xterm-snapshots master, read 2026-12-07) and tmux or Ghostty
-#           source, each as read from the primary source; line numbers are those of that read.
+#           source, each as read from the primary source; line numbers are those of that read. The issue #110 verdicts
+#           (the fuzz difference classes) read xterm-snapshots fe8ad11, Ghostty c459db3, kitty 5db21cf, tmux 68469b6,
+#           rio-vt at the fork rev in the workspace [patch.crates-io] (b054f40) and alacritty_terminal 0.26.0.
 # upstream: the issue URL, or "".
 
 [[verdict]]
@@ -37,8 +39,9 @@ verdict = "policy"
 evidence = [
   "docs/superpowers/plans/2026-12-07-rio-vt-spike.md, Correctness: after a reflow, alacritty_terminal drops a trailing space that spilled onto its own row; rio-vt keeps the row (one more history line); judged harmless",
   "Fuzz reproducer '0123456789<space><space> \\r\\n' then a narrow resize shows the same difference (spike write-up, fuzz table: policy difference, harmless)",
-  "Reference terminals trim, so the rio-vt behaviour is the outlier: kitty kitty/resize.c, init_src_line() (read 2026-12-07, kitty 5db21cf): '// Trim trailing blanks' then 'while (r->src_x_limit && r->src.line.cpu_cells[r->src_x_limit - 1].ch_and_idx == BLANK_CHAR) r->src_x_limit--;', so blank cells at the end of a source line are not copied into the rewrapped lines",
-  "Ghostty src/terminal/PageList.zig, ReflowCursor.reflowRow() (read 2026-12-07, ghostty c459db3): 'First up we trim non-semantic rightmost blanks.' It walks cols_len back over empty cells when the row is not a wrapped row ('if (!src_row.wrap)'); a trailing blank run is not reflowed. This agrees with alacritty_terminal here. The verdict stays policy because the extra row is harmless to Jetty (ADR-0018, spike write-up); it is not claimed to match kitty or Ghostty",
+  "kitty kitty/resize.c, init_src_line() (lines 89-90, kitty 5db21cf): '// Trim trailing blanks' then 'while (r->src_x_limit && r->src.line.cpu_cells[r->src_x_limit - 1].ch_and_idx == BLANK_CHAR) r->src_x_limit--;', and kitty/data-types.h line 179 '#define BLANK_CHAR 0': only never-written or erased cells (codepoint 0) are trimmed, so a typed space (U+0020), the spilled cell in this case, is kept, as rio-vt keeps it (corrected 2026-12-07, issue #110: an earlier reading took this as agreeing with alacritty_terminal)",
+  "Ghostty src/terminal/PageList.zig, ReflowCursor.reflowRow() (line 1746, ghostty c459db3): 'First up we trim non-semantic rightmost blanks', walking back while cells[cols_len - 1].isEmpty(); src/terminal/page.zig Cell.isEmpty (line 2689) is isBlank() for codepoint cells, and Cell.hasText (line 2652) is 'self.content.codepoint.data != 0', so a typed space is text and is kept, as in rio-vt",
+  "alacritty_terminal 0.26 src/term/cell.rs, GridCell::is_empty (line 226): '(self.c == ' ' || self.c == '\\t')' with default colors and flags counts as empty; alacritty_terminal stores an erased cell as a space, so it cannot tell a typed space from an erased cell and drops both. alacritty_terminal is the outlier; the verdict stays policy because no DEC or xterm text covers reflow and the extra row is harmless to Jetty",
 ]
 upstream = ""
 
@@ -50,5 +53,68 @@ evidence = [
   "The harness runs rio with grapheme clustering off by default (Jetty would use set_grapheme_clustering(false)); this case turns it on explicitly, so the difference is the point of the case",
   "Mode 2027 spec, contour-terminal/terminal-unicode-core spec/terminal-unicode-core.tex (read 2026-12-07, commit 64f5385), section Semantics, Grapheme Cluster: 'With this mode enabled, the terminal MUST support grapheme clusters'; section Emoji: 'ZWJ emoji are required to be displayed as a single image with a width of 2 grid cells.'; section Mode Switching: set the mode with SM for conformance, reset with RM for 'undefined behavior'",
   "Ghostty implements it: src/terminal/modes.zig lists '.{ .name = \"grapheme_cluster\", .value = 2027 }' (read 2026-12-07, ghostty c459db3), and src/terminal/Terminal.zig, print path (line 670) reads 'const grapheme_cluster = self.modes.get(.grapheme_cluster)' and branches on it ('if (grapheme_cluster and screen.cursor.x != 0)', line 809), so clustering is gated by mode 2027",
+]
+upstream = ""
+
+# The fuzz difference classes (issue #110). `fuzz 1 500` gave 79 differing streams; each class below has its count
+# and minimal reproducer in the commit that added it.
+
+[[verdict]]
+case = "overwrite_wide_right_half_bce"
+verdict = "rio-bug"
+evidence = [
+  "xterm screen.c, ScrnWriteText() (line 933): '/* if we are overwriting the right hand half of a wide character, make the other half vanish */' sets only 'chars[-1] = (CharData) ' ''; FillIAttr and the color loop then cover only the written cells from cur_col, so the blanked left half keeps its own attributes and colors (blue here)",
+  "Ghostty src/terminal/Terminal.zig, writeCell() (line 2305), case '.spacer_tail' (line 2350): clearCells() on the wide cell to the left; src/terminal/Screen.zig clearCells() (line 1891) fills with blankCell() (line 2070), 'self.cursor.style.bgCell()', the current background (blue here)",
+  "alacritty_terminal 0.26 src/term/mod.rs, write_at_cursor() (line 984): 'self.grid[point.line][point.column - 1].clear_wide()' (line 1001); src/term/cell.rs clear_wide() (line 171) removes WIDE_CHAR and sets c = ' ', keeping fg, bg and flags: blue, as xterm",
+  "rio-vt (fork b054f40) src/crosswords/mod.rs, write_cell() (line 1800): 'self.grid[point.row][point.col - 1].clear()' (line 1837); Square::clear (square.rs) is 'Square(0)', the default style, so the left half loses the blue that xterm, Ghostty and alacritty_terminal all show",
+  "DEC VT510 manual pages read for this triage (EL, IRM, DECAWM at vt100.net/docs/vt510-rm/) say nothing about two-column characters; DEC is silent on wide-character halves",
+]
+upstream = ""
+
+[[verdict]]
+case = "insert_mode_wide_past_margin"
+verdict = "rio-bug"
+evidence = [
+  "VT510 Programmer Reference Manual, IRM (https://vt100.net/docs/vt510-rm/IRM.html): 'If IRM mode is set, then new characters move characters in page memory to the right.' and 'Characters moved past the page's right border are lost.'",
+  "xterm util.c, WriteText() (line 1514): in insert mode 'InsertChar(xw, cells)' (line 1555); InsertChar() (line 1892) and screen.c ScrnInsertChar() (line 1329) call DamagedCells() and ClearCells() on the cells at 'kr = last - (int) n + 1', so a wide char split by the right margin is cleared whole and no half of it survives",
+  "Ghostty src/terminal/Terminal.zig: print in insert mode calls insertBlanks(width) (line 2205); insertBlanks (line 4136): 'If the cell at the right margin is wide, its spacer tail is outside the scroll region and would be orphaned by either the shift or the clear. Clean up both halves up front.'",
+  "alacritty_terminal 0.26 src/term/mod.rs, input() (line 1062): insert mode rotates the row with 'row.swap(col + width, col)' (line 1100), so the halves of the pushed-out wide char land at the cursor; overwriting the stray head it does 'flags.remove(Flags::WIDE_CHAR_SPACER)' on the next cell (line 999), a no-op on the head of 中, which stays wide. It shares the rotation bug (in the fuzz reproducers both engines blank the character before the cursor), so it is not correct either",
+  "rio-vt (fork b054f40) src/crosswords/mod.rs, input(): the same rotation (line 3819); write_cell() then does 'self.grid[point.row][point.col + 1].set_wide(Wide::Narrow)' (line 1835) without checking that the next cell is a spacer, so the head of 中 becomes narrow beside its own spacer, and 'self.grid[point.row][point.col - 1].clear()' (line 1837) without checking the previous cell is a wide head. Of the two, only rio-vt corrupts a pair the program never touched",
+]
+upstream = ""
+
+[[verdict]]
+case = "erase_line_from_wide_right_half"
+verdict = "alacritty-bug"
+evidence = [
+  "VT510 Programmer Reference Manual, EL (https://vt100.net/docs/vt510-rm/EL.html): 'This control function erases characters on the line that has the cursor.'; silent on two-column characters",
+  "xterm util.c, ClearRight() (line 2276): DamagedCurCells() then ClearInLine2() from kl, the left half; screen.c ClearCells() (line 839): 'if (col > 0 && ld->charData[col] == HIDDEN_CHAR) { len++; col--; }', so erasing from the right half erases the whole character (ICH and DCH use DamagedCells the same way, screen.c lines 1329 and 1391)",
+  "Ghostty src/terminal/Terminal.zig, eraseLine() (line 4391), mode .right: 'If our X is a wide spacer tail then we need to erase the previous cell too so we don't split a multi-cell character.'; eraseChars() (line 4339) calls splitCellBoundary() on both edges",
+  "rio-vt (fork b054f40) src/crosswords/mod.rs, split_wide_seam() (line 1569), used by clear_line, erase_chars and the insert and delete paths: 'Erasing half a wide char erases the whole char (the xterm convention).'",
+  "alacritty_terminal 0.26 src/term/mod.rs, clear_line() (line 1635) and erase_chars() (line 1519) overwrite only row[left..right] with the background, leaving a WIDE_CHAR head with no spacer; the fuzz found the same for ED 0, ECH, ICH and DCH",
+]
+upstream = ""
+
+[[verdict]]
+case = "resize_narrow_bce_erased_rows"
+verdict = "rio-bug"
+evidence = [
+  "rio-vt (fork b054f40) src/crosswords/square.rs, GridSquare::is_empty for Square (line 519): 'A cell with an inline bg is NOT empty even if everything else looks default.', so its full reflow path (grid/row.rs Row::shrink, which keeps cells up to the last non-empty one) wraps background-only cells",
+  "rio-vt (fork b054f40) src/crosswords/grid/row.rs, Row::reset() (line 203) sets 'self.occ = 0' (line 230) even when the template is a background-only cell; grid/resize.rs shrink_columns() (line 303) truncates instead of reflowing when 'self.raw.rows().all(|row| row.occ <= columns)' (line 315), so the colored cells are dropped. rio-vt disagrees with itself: with an unrelated row 'abcdef' past the new width the full path runs and rio-vt wraps the colored rows exactly as alacritty_terminal does (this harness, 6x3 to 3x3)",
+  "Ghostty src/terminal/page.zig, Cell.isEmpty (line 2689): '.bg_color_palette, .bg_color_rgb => false'; PageList.zig reflowRow() (line 1746) trims only isEmpty cells, so background-colored erased cells are rewrapped, as alacritty_terminal does",
+  "kitty kitty/resize.c, init_src_line() (lines 89-90) trims cells whose ch_and_idx == BLANK_CHAR (0, data-types.h line 179) whatever their colors, so kitty would drop these cells like rio-vt's fast path; reference terminals differ, and the verdict rests on rio-vt's two paths disagreeing",
+  "alacritty_terminal 0.26 src/term/cell.rs, GridCell::is_empty (line 226): a cell is empty only with 'self.bg == Color::Named(NamedColor::Background)', so these cells wrap. DEC manuals and xterm: no reflow on resize to compare (not read)",
+]
+upstream = ""
+
+[[verdict]]
+case = "vs16_at_column_zero"
+verdict = "policy"
+evidence = [
+  "xterm charproc.c, zero-width handling in doparsing (lines 3140-3200): 'use_col = (screen->char_was_written ? screen->last_written_col : screen->cur_col)' and addXtermCombining() when that cell holds a character; cursor.c CursorSet() (line 68) calls ResetWrap() (line 93), which clears char_was_written (ptyx.h line 3276), so after CUP 1;1 xterm attaches U+FE0F to the ❤ under the cursor: alacritty_terminal's result",
+  "Ghostty src/terminal/Terminal.zig, print (line 2145): 'If we're at cell zero and not pending a wrap, then this is malformed data and we don't print anything or even store this.'; variation selectors attach only when 'prev_props.grapheme_break == .extended_pictographic': rio-vt's result",
+  "tmux screen-write.c, screen_write_combine() (line 3296): '/* Cannot combine empty character or at left. */ if (ud->size < 2 || cx == 0) return (zero_width);', a variation selector at column 0 is discarded: rio-vt's result",
+  "alacritty_terminal 0.26 src/term/mod.rs, input() (line 1062): a zero-width char goes to 'column.saturating_sub(1)' and push_zerowidth (line 1083), so at column 0 it joins the cell under the cursor, whatever that cell holds",
+  "rio-vt (fork b054f40) src/crosswords/mod.rs, input(): 'Selectors only attach after an emoji base' (line 3787), found with prev_cell_col() (line 2093), which uses 'col.checked_sub(1)?' and so finds no base at column 0; the input is malformed, the references split (xterm attaches, Ghostty and tmux discard), and rio-vt sides with Ghostty and tmux",
 ]
 upstream = ""

@@ -341,7 +341,11 @@ impl Engine for Rio {
                 if !spacer {
                     // rio stores an empty cell as NUL; alacritty as a space.
                     text.push(if sq.c() == '\0' { ' ' } else { sq.c() });
-                    if let Some(e) = sq.extras_id().and_then(|id| grid.extras_table.get(id)) {
+                    // Checked: a background-only cell keeps its blue channel in the extras-id bits.
+                    if let Some(e) = sq
+                        .extras_id_checked()
+                        .and_then(|id| grid.extras_table.get(id))
+                    {
                         text.extend(e.zerowidth.iter());
                     }
                 }
