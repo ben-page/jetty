@@ -1930,6 +1930,7 @@ dependencies = [
  "insta",
  "jetty-core",
  "jetty-protocol",
+ "jetty-vt",
  "memchr",
  "rio-vt",
 ]

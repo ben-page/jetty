@@ -6,7 +6,7 @@
 
 use jetty_core::{BlockedKind, ReportState, StatusReport};
 
-use crate::osc::base64_decode;
+use crate::decode::base64_decode;
 
 /// The reply to the capability query: the minimal valid answer, meaning the default states and
 /// kinds.

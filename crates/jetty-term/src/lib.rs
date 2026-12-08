@@ -6,11 +6,15 @@
 //! No threads, PTYs or sockets live here.
 #![forbid(unsafe_code)]
 
+mod decode;
 mod encode;
+mod events;
 mod lines;
+mod marks;
 mod modes;
 mod notify;
 mod osc;
+mod policy;
 mod program_status;
 mod term;
 
@@ -18,6 +22,6 @@ mod term;
 mod tests;
 
 pub use encode::{RawRows, encode_rows};
+pub use events::sanitize_title;
 pub use lines::LineBase;
-pub use osc::sanitize_title;
 pub use term::{DamageKind, TermEvent, TermState};

@@ -12,6 +12,7 @@ jetty-protocol.workspace = true
 rio-vt.workspace = true
 memchr.workspace = true
 base64.workspace = true
+jetty-vt.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true

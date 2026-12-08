@@ -14,9 +14,10 @@ use rio_vt::event::{EventListener, RioEvent, WindowId};
 use rio_vt::performer::handler::{Handler, Processor};
 
 use crate::encode::RawRows;
+use crate::events::sanitize_title;
 use crate::lines::{LineBase, LineTracker};
 use crate::modes::{UNSET_SHAPE, modes_of, mouse_report, shape_of};
-use crate::osc::{OscEvent, OscScanner, sanitize_title};
+use crate::osc::{OscEvent, OscScanner};
 use crate::program_status::CAPABILITY_REPLY;
 
 /// Something the terminal wants the server to act on, produced by [`TermState::feed`].

@@ -10,7 +10,7 @@ fn feed_text_damages_row_0() {
     // Drain the initial full damage.
     t.take_damage(&mut rows);
     assert_eq!(t.take_damage(&mut rows), DamageKind::None);
-    assert_eq!(rows, Vec::new());
+    assert_eq!(rows, Vec::<u16>::new());
 
     feed(&mut t, "hello");
     assert_eq!(t.take_damage(&mut rows), DamageKind::Partial);

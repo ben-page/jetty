@@ -4,21 +4,15 @@
 //! `alacritty_terminal` does not surface these, so [`OscScanner`] watches the raw byte stream.
 //! It is a tiny state machine that survives sequences split across `feed` calls.
 
-use base64::Engine as _;
-use base64::alphabet;
-use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
-use jetty_core::{MAX_COMMAND_LEN, MarkKind, ShellMark, StatusReport, TerminalNotification};
-use jetty_protocol::MAX_TITLE;
+use jetty_core::{MAX_COMMAND_LEN, ShellMark, StatusReport, TerminalNotification};
+use jetty_vt::{MarkProtocol, ShellMark as EngineMark};
 use memchr::memmem::Finder;
 
+use crate::events::cwd;
+use crate::marks::push_shell_marks;
 use crate::notify::{Osc99, parse_osc9, parse_osc777};
 use crate::program_status::parse_program_status;
-
-/// The standard base64 alphabet; padding optional.
-const BASE64: GeneralPurpose = GeneralPurpose::new(
-    &alphabet::STANDARD,
-    GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent),
-);
+use crate::term::TermEvent;
 
 /// Longest OSC payload buffered; longer sequences are dropped. A command line escapes to at
 /// most four bytes per byte (`\xHH`), plus room for the mark's other fields.
@@ -147,7 +141,7 @@ impl OscScanner {
             };
             match number {
                 b"7" => {
-                    if let Some(path) = parse_file_url(rest) {
+                    if let Some(path) = cwd(rest) {
                         on_event(OscEvent::Cwd(path));
                     }
                 }
@@ -161,7 +155,10 @@ impl OscScanner {
                 b"9" | b"99" | b"777" => {
                     let n = match number {
                         b"9" => parse_osc9(rest),
-                        b"99" => self.osc99.feed(rest),
+                        b"99" => rest
+                            .iter()
+                            .position(|&b| b == b';')
+                            .and_then(|sep| self.osc99.feed(&rest[..sep], &rest[sep + 1..])),
                         _ => parse_osc777(rest),
                     };
                     if let Some(n) = n {
@@ -176,128 +173,22 @@ impl OscScanner {
     }
 }
 
-/// Parses what follows `133;` or `633;`: a kind letter, then `;`-separated params.
+/// Parses what follows `133;` or `633;`: a kind byte, then `;`-separated fields.
 fn parse_shell_mark(rest: &[u8], on_event: &mut impl FnMut(OscEvent)) {
     let mut fields = rest.split(|&b| b == b';');
-    let kind = fields.next().unwrap_or_default();
-    let mut send =
-        |kind, nonce: Option<String>| on_event(OscEvent::Shell(ShellMark { kind, nonce }));
-    if kind == b"E" {
-        // `E;<escaped>[;<nonce>]`; the escaping hides `;` so the split is safe.
-        let Some(text) = fields.next().and_then(unescape_command) else {
-            return;
-        };
-        let nonce = fields.next().and_then(|n| str::from_utf8(n).ok());
-        send(MarkKind::CommandLine(text), nonce.map(str::to_owned));
+    let &[kind] = fields.next().unwrap_or_default() else {
         return;
-    }
-    let mut exit = None;
-    let mut nonce = None;
-    let mut cmdline = None;
-    for (i, param) in fields.enumerate() {
-        if let Some(eq) = param.iter().position(|&b| b == b'=') {
-            let (k, v) = (&param[..eq], &param[eq + 1..]);
-            match k {
-                b"jetty" => nonce = str::from_utf8(v).ok().map(str::to_owned),
-                b"cmdline_url" => cmdline = Some(v),
-                _ => {}
-            }
-        } else if i == 0 {
-            exit = str::from_utf8(param)
-                .ok()
-                .and_then(|p| p.parse::<i32>().ok());
+    };
+    let mark = EngineMark {
+        protocol: MarkProtocol::Osc133,
+        kind,
+        fields: fields.map(<[u8]>::to_vec).collect(),
+    };
+    let mut marks = Vec::new();
+    push_shell_marks(&mark, &mut marks);
+    for event in marks {
+        if let TermEvent::Shell(mark) = event {
+            on_event(OscEvent::Shell(mark));
         }
     }
-    match kind {
-        b"A" => send(MarkKind::PromptStart, nonce),
-        b"B" => send(MarkKind::PromptEnd, nonce),
-        b"C" => {
-            if let Some(text) = cmdline.and_then(cmdline_url) {
-                send(MarkKind::CommandLine(text), nonce.clone());
-            }
-            send(MarkKind::CommandStart, nonce);
-        }
-        b"D" => send(MarkKind::CommandEnd { exit }, nonce),
-        _ => {}
-    }
-}
-
-/// Undoes the `E` escaping: `\\` is a backslash and `\xHH` a byte. Anything else after a
-/// backslash, invalid UTF-8, or more than [`MAX_COMMAND_LEN`] bytes yields `None`.
-fn unescape_command(escaped: &[u8]) -> Option<String> {
-    let mut out = Vec::with_capacity(escaped.len());
-    let mut it = escaped.iter().copied();
-    while let Some(b) = it.next() {
-        if b != b'\\' {
-            out.push(b);
-            continue;
-        }
-        match it.next()? {
-            b'\\' => out.push(b'\\'),
-            b'x' => {
-                let hi = hex(it.next()?)?;
-                let lo = hex(it.next()?)?;
-                out.push(hi << 4 | lo);
-            }
-            _ => return None,
-        }
-    }
-    (out.len() <= MAX_COMMAND_LEN)
-        .then(|| String::from_utf8(out).ok())
-        .flatten()
-}
-
-/// Decodes kitty's percent-encoded `cmdline_url` value, subject to the same cap.
-fn cmdline_url(encoded: &[u8]) -> Option<String> {
-    let out = percent_decode(encoded)?;
-    (out.len() <= MAX_COMMAND_LEN)
-        .then(|| String::from_utf8(out).ok())
-        .flatten()
-}
-
-/// Accepts `file://<host>/<percent-encoded absolute path>`; the host is ignored.
-fn parse_file_url(url: &[u8]) -> Option<String> {
-    let rest = url.strip_prefix(b"file://")?;
-    let slash = rest.iter().position(|&b| b == b'/')?;
-    let encoded = &rest[slash..];
-    let out = percent_decode(encoded)?;
-    let path = String::from_utf8(out).ok()?;
-    (!path.chars().any(char::is_control)).then_some(path)
-}
-
-/// Decodes `%HH` escapes; `None` on a truncated or non-hex escape.
-fn percent_decode(encoded: &[u8]) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(encoded.len());
-    let mut it = encoded.iter().copied();
-    while let Some(b) = it.next() {
-        if b == b'%' {
-            let hi = hex(it.next()?)?;
-            let lo = hex(it.next()?)?;
-            out.push(hi << 4 | lo);
-        } else {
-            out.push(b);
-        }
-    }
-    Some(out)
-}
-
-/// Decodes standard base64, padding optional; `None` when invalid.
-pub(crate) fn base64_decode(encoded: &[u8]) -> Option<Vec<u8>> {
-    BASE64.decode(encoded).ok()
-}
-
-fn hex(b: u8) -> Option<u8> {
-    char::from(b)
-        .to_digit(16)
-        .and_then(|d| u8::try_from(d).ok())
-}
-
-/// Strips C0 (including ESC and DEL) and C1 control characters and caps the title at
-/// [`MAX_TITLE`] characters.
-#[must_use]
-pub fn sanitize_title(s: &str) -> String {
-    s.chars()
-        .filter(|c| !c.is_control())
-        .take(MAX_TITLE)
-        .collect()
 }

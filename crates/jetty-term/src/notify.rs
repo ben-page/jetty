@@ -10,7 +10,7 @@ use jetty_core::{
     MAX_NOTIFY_BODY, MAX_NOTIFY_TITLE, NotifySource, Occasion, TerminalNotification, Urgency,
 };
 
-use crate::osc::base64_decode;
+use crate::decode::base64_decode;
 
 /// The most OSC 99 ids with chunks pending per terminal; opening another drops the oldest.
 const MAX_PENDING: usize = 4;
@@ -24,7 +24,12 @@ pub(crate) fn parse_osc9(payload: &[u8]) -> Option<TerminalNotification> {
     if digits > 0 && matches!(payload.get(digits), None | Some(b';')) {
         return None;
     }
-    TerminalNotification::new(NotifySource::Osc9, None, &lossy(payload), None, None)
+    osc9(payload)
+}
+
+/// An OSC 9 notification with `body`. The engine has already split off `ConEmu` commands.
+pub(crate) fn osc9(body: &[u8]) -> Option<TerminalNotification> {
+    TerminalNotification::new(NotifySource::Osc9, None, &lossy(body), None, None)
 }
 
 /// Parses the payload after `777;`: only `notify;<title>;<body>` is a notification.
@@ -33,9 +38,21 @@ pub(crate) fn parse_osc777(payload: &[u8]) -> Option<TerminalNotification> {
     if parts.next()? != b"notify" {
         return None;
     }
-    let title = lossy(parts.next().unwrap_or_default());
-    let body = lossy(parts.next().unwrap_or_default());
-    TerminalNotification::new(NotifySource::Osc777, Some(&title), &body, None, None)
+    osc777(
+        parts.next().unwrap_or_default(),
+        parts.next().unwrap_or_default(),
+    )
+}
+
+/// An OSC 777 `notify` notification.
+pub(crate) fn osc777(title: &[u8], body: &[u8]) -> Option<TerminalNotification> {
+    TerminalNotification::new(
+        NotifySource::Osc777,
+        Some(&lossy(title)),
+        &lossy(body),
+        None,
+        None,
+    )
 }
 
 /// Which part of a notification an OSC 99 chunk carries.
@@ -183,13 +200,11 @@ pub(crate) struct Osc99 {
 }
 
 impl Osc99 {
-    /// Takes the payload after `99;`; returns the notification once an id's last chunk
-    /// (`d=1`, the default) arrives. Queries, icons, buttons and other payload types are
-    /// ignored and never answered.
-    pub(crate) fn feed(&mut self, payload: &[u8]) -> Option<TerminalNotification> {
-        let sep = payload.iter().position(|&b| b == b';')?;
-        let chunk = Chunk::parse(&payload[..sep])?;
-        let data = &payload[sep + 1..];
+    /// Takes one chunk's `key=value` metadata and its payload; returns the notification once an
+    /// id's last chunk (`d=1`, the default) arrives. Queries, icons, buttons and other payload
+    /// types are ignored and never answered.
+    pub(crate) fn feed(&mut self, metadata: &[u8], data: &[u8]) -> Option<TerminalNotification> {
+        let chunk = Chunk::parse(metadata)?;
         let decoded;
         let data = if chunk.base64 {
             decoded = base64_decode(data)?;
@@ -230,11 +245,11 @@ mod tests {
     #[test]
     fn pending_text_is_capped_while_accumulating() {
         let mut osc99 = Osc99::default();
-        let body = format!("i=a:d=0:p=body;{}", "y".repeat(1000));
-        let title = format!("i=a:d=0;{}", "t".repeat(1000));
+        let body = "y".repeat(1000);
+        let title = "t".repeat(1000);
         for _ in 0..10 {
-            assert_eq!(osc99.feed(body.as_bytes()), None);
-            assert_eq!(osc99.feed(title.as_bytes()), None);
+            assert_eq!(osc99.feed(b"i=a:d=0:p=body", body.as_bytes()), None);
+            assert_eq!(osc99.feed(b"i=a:d=0", title.as_bytes()), None);
         }
         let p = &osc99.pending[0];
         assert_eq!(p.body.chars().count(), MAX_NOTIFY_BODY);
