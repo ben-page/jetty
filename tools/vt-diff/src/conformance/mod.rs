@@ -336,7 +336,14 @@ mod tests {
         };
         let mut replies_off = case(b"x", plain(&["x", "", ""]));
         replies_off.config.replies_off = vec![jetty_vt::ReplyKind::Status];
+        let mut kitty_config = case(b"x", plain(&["x", "", ""]));
+        kitty_config.config.kitty_keyboard = Some(true);
         let cases = [
+            ("config kitty_keyboard", kitty_config),
+            (
+                "output input entry",
+                expecting(output(vec![OutputExpect::Input(b"x".to_vec())])),
+            ),
             ("step paste", step(SpecStep::Paste("p".into()))),
             ("step commit", step(SpecStep::Commit("c".into()))),
             (
