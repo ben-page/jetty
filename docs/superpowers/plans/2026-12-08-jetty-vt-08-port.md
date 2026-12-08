@@ -758,4 +758,17 @@ each run, else wait 10 minutes and retry once, then record "NOT MEASURED: machin
 
 ## Deviations from this plan
 
-(Filled in during execution.)
+Task 7 (ledger R1, R14):
+
+- **Corpus gate NOT MET** (Task 7 Step 5 asks for 0 jetty-vt known failures): 2 remain, untouched:
+  `csi_s_with_a_parameter_does_not_save` (plan 01, dispatch/csi.rs routing) and `text_restores_tabs` (plan 02, HT
+  tab-start bit). All 17 `port_` cases pass on jetty-vt. The switch gate is unmet until both are fixed.
+- **DA1 source:** the VT510 page the plan names lists only the `64;...` response, with no 62 or 22. The case quotes
+  xterm ctlseqs ("CSI ? 6 2 ; Ps c (VT220)", "Ps = 2 2 ANSI color, e.g., VT525") and inventory decision 7. Value unchanged.
+- **iTerm2 quote dropped** from the resize case: the wiki page is JS-rendered and could not be fetched. Design §5.4
+  alone rules the case.
+- `port_status_query_precedes_a_later_da_reply` expects `[event, reply \e[?62;22c]` as the plan's steps give; no
+  leading `\e[5n`. `port_xtversion_stays_unanswered` has no config (V1_DEFAULT leaves `Version` off) and quotes the
+  inventory. The BCE quote is xterm-basic's `bce` line. `port_position_in_evicted_text_is_gone` also asserts screen
+  `["c"]`. Source heading names are dropped where unverifiable.
+
