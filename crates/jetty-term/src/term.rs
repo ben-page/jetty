@@ -3,13 +3,15 @@
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use alacritty_terminal::event::{Event, EventListener};
-use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::index::{Column, Line, Point};
-use alacritty_terminal::term::{Config, LineDamageBounds, Term, TermDamage, TermMode};
-use alacritty_terminal::vte::ansi::{CursorStyle, Processor};
 use jetty_core::{ShellMark, StatusReport, TerminalNotification};
 use jetty_protocol::{CursorView, Modes, MouseEvent};
+use rio_vt::ansi::mode::{NamedPrivateMode, PrivateMode};
+use rio_vt::crosswords::grid::{Dimensions, Scroll};
+use rio_vt::crosswords::pos::{Column, Line, Pos};
+use rio_vt::crosswords::square::Wide;
+use rio_vt::crosswords::{Crosswords, CrosswordsSize, Mode, TermDamage};
+use rio_vt::event::{EventListener, RioEvent, WindowId};
+use rio_vt::performer::handler::{Handler, Processor};
 
 use crate::encode::RawRows;
 use crate::lines::{LineBase, LineTracker};
@@ -19,9 +21,10 @@ use crate::program_status::CAPABILITY_REPLY;
 
 /// Something the terminal wants the server to act on, produced by [`TermState::feed`].
 ///
-/// Alacritty events not listed here are deliberately ignored in this slice: clipboard
-/// (OSC 52), colour queries and palette changes (OSC 4/10/11), text-area-size requests,
-/// cursor blinking, mouse-cursor and wakeup notifications, and exit requests.
+/// rio-vt events not listed here are deliberately ignored in this slice: clipboard (OSC 52),
+/// colour queries and palette changes (OSC 4/10/11), size requests, cursor blinking, mouse
+/// cursor, Rio-app actions, progress, program status, notifications and command-finished.
+/// OSC 7, 133/633, 7501, 9, 99 and 777 come from Jetty's own scanner (`osc`), not rio-vt.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TermEvent {
@@ -54,62 +57,65 @@ pub enum DamageKind {
     Full,
 }
 
-/// Collects alacritty events until the next drain.
+/// Collects the rio-vt events Jetty acts on, already mapped, until the next drain.
 #[derive(Clone, Default)]
-struct Listener(Arc<Mutex<Vec<Event>>>);
+struct Listener(Arc<Mutex<Vec<TermEvent>>>);
 
 impl EventListener for Listener {
-    fn send_event(&self, event: Event) {
+    fn send_event(&self, event: RioEvent, _id: WindowId) {
+        let ev = match event {
+            // rio-vt reports a reset (`ESC c`) and an empty OSC 0/2 as an empty title; like kitty
+            // and WezTerm, Jetty treats it as a reset to the default title.
+            RioEvent::Title(_, t) if t.is_empty() => TermEvent::ResetTitle,
+            RioEvent::Title(_, t) => TermEvent::Title(sanitize_title(&t)),
+            RioEvent::ResetTitle => TermEvent::ResetTitle,
+            RioEvent::PtyWrite(_, s) if is_suppressed_reply(&s) => return,
+            RioEvent::PtyWrite(_, s) => TermEvent::PtyWrite(s.into_bytes()),
+            RioEvent::Bell(_) => TermEvent::Bell,
+            _ => return,
+        };
         if let Ok(mut q) = self.0.lock() {
-            q.push(event);
+            q.push(ev);
         }
     }
 }
 
+/// Replies rio-vt sends that alacritty never did, and that Jetty does not send yet:
+/// - `ESC [ ? <digits> u`, the kitty keyboard query reply: Jetty reports no kitty keyboard
+///   modes until #108;
+/// - `ESC _ G ...`, a kitty graphics reply (rio-vt answers OK even with `graphics` off): Jetty
+///   shows no images until #56;
+/// - `ESC P > | ...`, the XTVERSION reply naming Rio: Jetty will answer as itself later.
+fn is_suppressed_reply(s: &str) -> bool {
+    let kitty_keyboard = s
+        .strip_prefix("\x1b[?")
+        .and_then(|r| r.strip_suffix('u'))
+        .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()));
+    kitty_keyboard || s.starts_with("\x1b_G") || s.starts_with("\x1bP>|")
+}
+
 /// One emulated terminal: screen, scrollback, modes and the byte-stream sniffers.
 pub struct TermState {
-    term: Term<Listener>,
+    term: Crosswords<Listener>,
     parser: Processor,
     osc: OscScanner,
-    events: Arc<Mutex<Vec<Event>>>,
-    scratch: Vec<Event>,
-    /// Scanner events of the current `feed`, emitted after alacritty's; reused across feeds.
+    /// The listener's queue, drained after every parse.
+    events: Arc<Mutex<Vec<TermEvent>>>,
+    /// Scanner events of the current `feed`, emitted after rio-vt's; reused across feeds.
     osc_events: Vec<TermEvent>,
     /// End offsets of the OSC 7501 capability queries in the current `feed`; reused.
     query_ends: Vec<usize>,
     /// Something may have changed since the last `take_damage`.
     dirty: bool,
-    /// The next damage report must be full (resize, viewport scroll).
+    /// The next damage report must be full (resize, viewport scroll, synchronized update end).
     full: bool,
-    /// Absolute line numbering; owns `term.selection` (see `lines`).
+    /// Absolute line numbering (see `lines`).
     lines: LineTracker,
 }
 
-/// Terminal size for alacritty.
-struct Size {
-    cols: usize,
-    rows: usize,
-}
-
-impl Dimensions for Size {
-    fn total_lines(&self) -> usize {
-        self.rows
-    }
-    fn screen_lines(&self) -> usize {
-        self.rows
-    }
-    fn columns(&self) -> usize {
-        self.cols
-    }
-}
-
-impl Size {
-    fn new(cols: u16, rows: u16) -> Self {
-        Self {
-            cols: usize::from(cols.max(1)),
-            rows: usize::from(rows.max(1)),
-        }
-    }
+/// Terminal size for rio-vt, each dimension at least 1.
+fn size(cols: u16, rows: u16) -> CrosswordsSize {
+    CrosswordsSize::new(usize::from(cols.max(1)), usize::from(rows.max(1)))
 }
 
 impl TermState {
@@ -118,30 +124,26 @@ impl TermState {
     pub fn new(cols: u16, rows: u16, scrollback: usize) -> Self {
         let listener = Listener::default();
         let events = Arc::clone(&listener.0);
-        let config = Config {
-            scrolling_history: scrollback,
-            // The parser never produces a hollow block, so it marks "the program chose no
-            // shape" (`shape_of` turns it into `CursorShape::Unset`).
-            default_cursor_style: CursorStyle {
-                shape: UNSET_SHAPE,
-                blinking: false,
-            },
-            ..Config::default()
-        };
-        let mut term = Term::new(config, &Size::new(cols, rows), listener);
-        let lines = LineTracker::new(scrollback);
-        lines.install(&mut term);
+        let mut term = Crosswords::new(
+            size(cols, rows),
+            UNSET_SHAPE,
+            listener,
+            WindowId::from(0),
+            0,
+            scrollback,
+        );
+        // Mode 2027 stays off until a program asks for it (ADR-0018 decision 2).
+        term.set_grapheme_clustering(false);
         Self {
             term,
-            parser: Processor::new(),
+            parser: Processor::default(),
             osc: OscScanner::new(),
             events,
-            scratch: Vec::new(),
             osc_events: Vec::new(),
             query_ends: Vec::new(),
             dirty: true,
             full: true,
-            lines,
+            lines: LineTracker::new(),
         }
     }
 
@@ -152,7 +154,7 @@ impl TermState {
     /// program that sees the DA reply first decides the protocol is unsupported). So the
     /// scanner runs first, and when it found a capability query the parser advances in segments
     /// split just past each query, with the query's reply pushed between them. Other scanner
-    /// events follow alacritty's, as before.
+    /// events follow rio-vt's, as before.
     pub fn feed(&mut self, bytes: &[u8], events: &mut Vec<TermEvent>) {
         let osc_events = &mut self.osc_events;
         let query_ends = &mut self.query_ends;
@@ -182,51 +184,63 @@ impl TermState {
         events.append(&mut self.osc_events);
     }
 
-    /// Runs `bytes` through the parser and appends alacritty's events to `events`.
+    /// Runs `bytes` through the parser and appends rio-vt's events to `events`.
     fn advance(&mut self, bytes: &[u8], events: &mut Vec<TermEvent>) {
         self.parser.advance(&mut self.term, bytes);
-        self.lines.after_parse(&mut self.term);
+        self.lines.after_parse(&self.term);
         self.dirty = true;
         if let Ok(mut q) = self.events.lock() {
-            std::mem::swap(&mut *q, &mut self.scratch);
-        }
-        for ev in self.scratch.drain(..) {
-            match ev {
-                Event::Title(t) => events.push(TermEvent::Title(sanitize_title(&t))),
-                Event::ResetTitle => events.push(TermEvent::ResetTitle),
-                Event::PtyWrite(s) => events.push(TermEvent::PtyWrite(s.into_bytes())),
-                Event::Bell => events.push(TermEvent::Bell),
-                _ => {}
-            }
+            events.append(&mut q);
         }
     }
 
     /// When a synchronized update (mode 2026) started by the program must be given up, if one is
-    /// pending. While it is pending, [`feed`](Self::feed) buffers output and the screen does not
-    /// change.
+    /// pending. While it is pending, [`feed`](Self::feed) still applies output to the screen, but
+    /// [`take_damage`](Self::take_damage) reports nothing, so clients keep the previous frame.
     ///
     /// Contract: the PTY reader waits for readability only until this deadline, then calls
     /// [`flush_sync`](Self::flush_sync). Otherwise a program that begins an update and dies
     /// mid-frame would freeze the screen.
     #[must_use]
     pub fn sync_deadline(&self) -> Option<Instant> {
-        self.parser.sync_timeout().sync_timeout()
+        self.term.sync_update_deadline()
     }
 
-    /// Ends a pending synchronized update, applying the buffered output. Call it when
-    /// [`sync_deadline`](Self::sync_deadline) has passed. Does nothing if none is pending.
+    /// Ends a pending synchronized update; the next [`take_damage`](Self::take_damage) is
+    /// full. Call it when [`sync_deadline`](Self::sync_deadline) has passed. Does nothing if
+    /// none is pending.
     pub fn flush_sync(&mut self) {
-        self.parser.stop_sync(&mut self.term);
-        self.lines.after_parse(&mut self.term);
-        self.dirty = true;
+        if self.term.synchronized_output() {
+            self.term.end_sync_update();
+            self.dirty = true;
+            self.full = true;
+        }
     }
 
     /// Resizes the terminal (each dimension clamped to at least 1).
+    ///
+    /// rio-vt ends a pending synchronized update on resize; Jetty keeps it, with its deadline,
+    /// until the program ends it or [`flush_sync`](Self::flush_sync) gives it up, so a resize
+    /// does not publish a half-drawn frame.
     pub fn resize(&mut self, cols: u16, rows: u16) {
-        let size = Size::new(cols, rows);
-        self.lines.before_resize(&self.term, size.cols, size.rows);
+        let size = size(cols, rows);
+        let sync = self
+            .term
+            .sync_update_started
+            .filter(|_| self.term.synchronized_output());
+        self.lines
+            .before_resize(&self.term, size.columns, size.screen_lines);
         self.term.resize(size);
-        self.lines.after_resize(&mut self.term);
+        // rio-vt's resize ends a pending synchronized update (crosswords/mod.rs:885): its own
+        // renderer redraws then. Jetty holds the previous frame until the program ends the update
+        // or its deadline passes (D3), so it restores the update with its original start time.
+        // Only an update pending before the resize is restored; none is started.
+        if let Some(started) = sync {
+            self.term
+                .set_private_mode(PrivateMode::Named(NamedPrivateMode::SyncUpdate));
+            self.term.sync_update_started = Some(started);
+        }
+        self.lines.after_resize(&self.term);
         self.dirty = true;
         self.full = true;
     }
@@ -242,7 +256,7 @@ impl TermState {
 
     /// Scrolls the viewport; positive moves back into history. `delta` is
     /// clamped to ±(history + rows) first: anything beyond that scrolls no
-    /// further, and alacritty adds it to the current offset unchecked.
+    /// further, and rio-vt adds it to the current offset as an unchecked `i32`.
     pub fn scroll(&mut self, delta: i32) {
         let reach = self.term.history_size() + self.term.screen_lines();
         let reach = i32::try_from(reach).unwrap_or(i32::MAX);
@@ -255,9 +269,9 @@ impl TermState {
     }
 
     fn scroll_by(&mut self, scroll: Scroll) {
-        let before = self.term.grid().display_offset();
+        let before = self.term.display_offset();
         self.term.scroll_display(scroll);
-        if self.term.grid().display_offset() != before {
+        if self.term.display_offset() != before {
             self.dirty = true;
             self.full = true;
         }
@@ -265,9 +279,12 @@ impl TermState {
 
     /// Fills `rows` (cleared first) with the viewport rows that changed and resets damage.
     /// All rows are returned for [`DamageKind::Full`].
+    ///
+    /// While a synchronized update is pending it reports [`DamageKind::None`] and keeps the
+    /// damage, viewport scrolls and resizes included, for the report after the update ends.
     pub fn take_damage(&mut self, rows: &mut Vec<u16>) -> DamageKind {
         rows.clear();
-        if !self.dirty {
+        if !self.dirty || self.term.synchronized_output() {
             return DamageKind::None;
         }
         let screen = u16::try_from(self.term.screen_lines()).unwrap_or(u16::MAX);
@@ -277,8 +294,7 @@ impl TermState {
             DamageKind::Full
         } else if let TermDamage::Partial(it) = self.term.damage() {
             rows.extend(
-                it.filter(LineDamageBounds::is_damaged)
-                    .filter_map(|d| u16::try_from(d.line).ok())
+                it.filter_map(|d| u16::try_from(d.line).ok())
                     .filter(|&l| l < screen),
             );
             if rows.is_empty() {
@@ -298,45 +314,55 @@ impl TermState {
     /// Copies viewport `rows` into `out`, replacing its previous contents and reusing its pooled
     /// buffers; rows past the screen are skipped.
     pub fn snapshot_rows(&self, rows: &[u16], out: &mut RawRows) {
-        let grid = self.term.grid();
+        let grid = &self.term.grid;
         let offset = i32::try_from(grid.display_offset()).unwrap_or(i32::MAX);
         let screen = grid.screen_lines();
-        let cols = grid.columns();
         out.clear();
         for &r in rows.iter().filter(|&&r| usize::from(r) < screen) {
-            let line = &grid[Line(i32::from(r) - offset)];
-            out.next_row().fill(r, (0..cols).map(|c| &line[Column(c)]));
+            out.next_row()
+                .fill(r, grid, &grid[Line(i32::from(r) - offset)]);
         }
     }
 
     /// Cursor position (viewport-relative) and look. Hidden when the program hides it or the
-    /// viewport is scrolled so that it is off screen.
+    /// viewport is scrolled so that it is off screen; a scrolled viewport that still shows it
+    /// keeps it visible. On the second cell of a wide char, it names the first.
+    ///
+    /// Reads the grid's cursor rather than `Crosswords::cursor()`, which hides the cursor on
+    /// any scrolled viewport.
     #[must_use]
     pub fn cursor(&self) -> CursorView {
-        let grid = self.term.grid();
-        let point = grid.cursor.point;
-        let row = point.line.0 + i32::try_from(grid.display_offset()).unwrap_or(i32::MAX);
-        let shape = shape_of(self.term.cursor_style().shape);
+        let grid = &self.term.grid;
+        let pos = grid.cursor.pos;
+        let row = pos.row.0 + i32::try_from(grid.display_offset()).unwrap_or(i32::MAX);
+        let on_spacer = grid[pos.row]
+            .inner
+            .get(pos.col.0)
+            .is_some_and(|sq| sq.wide() == Wide::Spacer);
+        let col = if on_spacer {
+            pos.col.0.saturating_sub(1)
+        } else {
+            pos.col.0
+        };
         let on_screen = usize::try_from(row).is_ok_and(|r| r < grid.screen_lines());
         let mut view = CursorView::default();
         view.row = u16::try_from(row).unwrap_or(0);
-        view.col = u16::try_from(point.column.0).unwrap_or(0);
-        view.visible =
-            on_screen && shape.is_some() && self.term.mode().contains(TermMode::SHOW_CURSOR);
-        view.shape = shape.unwrap_or_default();
+        view.col = u16::try_from(col).unwrap_or(0);
+        view.visible = on_screen && self.term.mode().contains(Mode::SHOW_CURSOR);
+        view.shape = shape_of(self.term.cursor_shape);
         view
     }
 
     /// Terminal modes the client needs for input encoding.
     #[must_use]
     pub fn modes(&self) -> Modes {
-        modes_of(*self.term.mode())
+        modes_of(self.term.mode())
     }
 
     /// Lines the viewport is scrolled back from the bottom (0 = live).
     #[must_use]
     pub fn display_offset(&self) -> u32 {
-        u32::try_from(self.term.grid().display_offset()).unwrap_or(u32::MAX)
+        u32::try_from(self.term.display_offset()).unwrap_or(u32::MAX)
     }
 
     /// Scrollback lines currently stored.
@@ -405,25 +431,23 @@ impl TermState {
         let top = self.term.topmost_line().0;
         let bottom = self.term.bottommost_line().0;
         let last_col = self.term.columns().saturating_sub(1);
-        let point = |(line, col): (i32, u16), col_override: Option<usize>| {
-            Point::new(
+        let point = |(line, col): (i32, u16)| {
+            Pos::new(
                 Line(line.clamp(top, bottom)),
-                Column(col_override.unwrap_or(usize::from(col)).min(last_col)),
+                Column(usize::from(col).min(last_col)),
             )
         };
         if !block {
-            return self
-                .term
-                .bounds_to_string(point(start, None), point(end, None));
+            return self.term.bounds_to_string(point(start), point(end));
         }
         let (left, right) = (start.1.min(end.1), start.1.max(end.1));
-        let first = point(start, None).line.0;
-        let last = point(end, None).line.0;
+        let first = point(start).row.0;
+        let last = point(end).row.0;
         let lines: Vec<String> = (first..=last)
             .map(|l| {
                 self.term.bounds_to_string(
-                    Point::new(Line(l), Column(usize::from(left).min(last_col))),
-                    Point::new(Line(l), Column(usize::from(right).min(last_col))),
+                    Pos::new(Line(l), Column(usize::from(left).min(last_col))),
+                    Pos::new(Line(l), Column(usize::from(right).min(last_col))),
                 )
             })
             .collect();
@@ -434,6 +458,6 @@ impl TermState {
     /// `None` when mouse reporting is off or the event kind is not reported in the current mode.
     #[must_use]
     pub fn mouse_report(&self, ev: &MouseEvent) -> Option<Vec<u8>> {
-        mouse_report(*self.term.mode(), *ev)
+        mouse_report(self.term.mode(), *ev)
     }
 }

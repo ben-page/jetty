@@ -298,15 +298,37 @@ fn vscode_633_marks_alias_133() {
 #[test]
 fn title_is_sanitized_and_capped() {
     let mut t = term();
-    let raw = format!("{}\u{7f}\u{85}x{}", "a\x01".repeat(500), "b".repeat(500));
+    // RULING: at most 255 bytes, the longest title rio-vt 0.5.32 passes on (see
+    // `known_limitation_titles_over_255_bytes_are_dropped`).
+    let raw = format!("{}\u{7f}\u{85}x{}", "a\x01".repeat(100), "b".repeat(50));
+    assert!(raw.len() <= 255);
     let ev = feed(&mut t, &format!("\x1b]2;{raw}\x07"));
     let [TermEvent::Title(title)] = ev.as_slice() else {
         panic!("expected one title event, got {ev:?}");
     };
-    assert!(title.chars().count() <= MAX_TITLE);
     assert!(!title.chars().any(char::is_control));
     assert!(title.starts_with("aaaa"));
+    assert!(title.ends_with(&format!("x{}", "b".repeat(50))));
+    // The cap now applies only past rio-vt's limit, so it is exercised directly.
+    assert_eq!(sanitize_title(&"t".repeat(1000)).chars().count(), MAX_TITLE);
     assert_eq!(sanitize_title("a\x1b[31mb\u{9b}c"), "a[31mbc");
+}
+
+#[test]
+fn known_limitation_titles_over_255_bytes_are_dropped() {
+    // KNOWN LIMITATION: rio-vt 0.5.32 ignores an OSC 0/2 title over 255 bytes or with invalid
+    // UTF-8 (performer/osc.rs, MAX_TITLE_BYTES), where alacritty passed it on and Jetty
+    // truncated it; the tab keeps its old title. Upstream issue to be filed by the owner.
+    // Handling OSC 0/2 in Jetty's own scanner was rejected for now: rio-vt's title stack
+    // (`CSI 22/23 t`) would still emit titles, giving two sources to order.
+    let mut t = term();
+    let ev = feed(&mut t, &format!("\x1b]2;{}\x07", "a".repeat(255)));
+    assert_eq!(ev, vec![TermEvent::Title("a".repeat(255))]);
+    assert_eq!(
+        feed(&mut t, &format!("\x1b]2;{}\x07", "b".repeat(256))),
+        Vec::new()
+    );
+    assert_eq!(feed_bytes(&mut t, b"\x1b]2;a\xffb\x07"), Vec::new());
 }
 
 #[test]
@@ -314,12 +336,15 @@ fn reset_title_and_bell() {
     let mut t = term();
     let ev = feed(&mut t, "\x07");
     assert_eq!(ev, vec![TermEvent::Bell]);
-    feed(&mut t, "\x1b]2;one\x07\x1b[22;2t");
+    // RULING: rio-vt emits a title only when it changes, so the pop restores a different title.
+    feed(&mut t, "\x1b]2;one\x07\x1b[22;2t\x1b]2;two\x07");
     let ev = feed(&mut t, "\x1b[23;2t");
-    assert!(
-        ev.contains(&TermEvent::ResetTitle) || ev.contains(&TermEvent::Title("one".into())),
-        "{ev:?}"
-    );
+    assert_eq!(ev, vec![TermEvent::Title("one".into())]);
+    // An empty title resets to the default (rio-vt reports it as an empty title), and so does
+    // a full reset.
+    assert_eq!(feed(&mut t, "\x1b]2;\x07"), vec![TermEvent::ResetTitle]);
+    feed(&mut t, "\x1b]2;three\x07");
+    assert!(feed(&mut t, "\x1bc").contains(&TermEvent::ResetTitle));
 }
 
 #[test]
@@ -375,8 +400,12 @@ fn text_between_extracts_selection() {
     assert_eq!(t.text_between((0, 6), (1, 5), false), "world\nsecond");
     // Reversed endpoints are normalised.
     assert_eq!(t.text_between((1, 5), (0, 6), false), "world\nsecond");
-    // A block selection takes columns 5..=6 of each line.
-    assert_eq!(t.text_between((0, 6), (1, 5), true), " w\nd ");
+    // A block selection takes columns 5..=6 of each line. RULING: rio-vt drops blanks at the
+    // end of each range, written spaces included (crosswords/mod.rs:2725-2731); alacritty kept
+    // "d " here.
+    assert_eq!(t.text_between((0, 6), (1, 5), true), " w\nd");
+    // The same for a stream ending on a space.
+    assert_eq!(t.text_between((0, 0), (0, 5), false), "hello");
     assert_eq!(t.text_between((0, 0), (2, 1), true), "he\nse\nth");
     // Out-of-range positions are clamped rather than panicking.
     assert_eq!(t.text_between((0, 0), (0, 500), false), "hello world");
@@ -609,23 +638,58 @@ fn no_sync_deadline_normally() {
     assert!(t.sync_deadline().is_none());
     feed(&mut t, "hello");
     assert!(t.sync_deadline().is_none());
+    // A resize starts no update, before or after one has ended.
+    let mut rows = Vec::new();
+    t.resize(30, 6);
+    assert!(t.sync_deadline().is_none());
+    assert_eq!(t.take_damage(&mut rows), DamageKind::Full);
+    feed(&mut t, "\x1b[?2026hx\x1b[?2026l");
+    t.resize(20, 5);
+    assert!(t.sync_deadline().is_none());
+    assert_eq!(t.take_damage(&mut rows), DamageKind::Full);
 }
 
 #[test]
-fn sync_update_hidden_until_flushed() {
+fn sync_update_holds_damage_until_flushed() {
+    // RULING (D3): rio-vt applies a synchronized update's bytes as they arrive (alacritty
+    // buffered them), so the screen holds them at once. Clients keep the previous frame because
+    // `take_damage` reports nothing while the update is pending, viewport scrolls and resizes
+    // included, and reports everything once it ends.
     let mut t = term();
+    for i in 0..30 {
+        feed(&mut t, &format!("line {i}\r\n"));
+    }
     let mut rows = Vec::new();
     t.take_damage(&mut rows);
     feed(&mut t, "\x1b[?2026hsecret");
     assert!(t.sync_deadline().is_some());
-    assert!(!screen_text(&t, 20, 5).contains("secret"));
-    t.take_damage(&mut rows);
+    assert_eq!(t.take_damage(&mut rows), DamageKind::None);
+    t.scroll(3);
+    assert_eq!(t.take_damage(&mut rows), DamageKind::None, "after a scroll");
+    let deadline = t.sync_deadline();
+    t.resize(30, 6);
+    assert_eq!(t.take_damage(&mut rows), DamageKind::None, "after a resize");
+    assert_eq!(rows, Vec::<u16>::new());
+    assert_eq!(
+        t.sync_deadline(),
+        deadline,
+        "a resize keeps the update and its deadline"
+    );
 
     t.flush_sync();
     assert!(t.sync_deadline().is_none());
-    assert!(screen_text(&t, 20, 5).starts_with("secret"));
-    assert_ne!(t.take_damage(&mut rows), DamageKind::None);
-    assert!(rows.contains(&0));
+    assert_eq!(t.take_damage(&mut rows), DamageKind::Full);
+    assert_eq!(rows, vec![0, 1, 2, 3, 4, 5]);
+    t.scroll_to_bottom();
+    assert!(screen_text(&t, 30, 6).contains("secret"));
+
+    // An update given up with only text written is a full report too.
+    t.take_damage(&mut rows);
+    feed(&mut t, "\x1b[?2026hmore");
+    assert_eq!(t.take_damage(&mut rows), DamageKind::None);
+    t.flush_sync();
+    assert_eq!(t.take_damage(&mut rows), DamageKind::Full);
+    assert_eq!(rows, vec![0, 1, 2, 3, 4, 5]);
 }
 
 /// A 10x4 terminal keeping 20 history lines, with `n` lines `line N` fed one feed each and the
@@ -636,6 +700,20 @@ fn small_with_lines(n: usize) -> TermState {
         feed(&mut t, &format!("line {i}\r\n"));
     }
     t
+}
+
+/// Every history line of `t` as `(absolute line, text)`, oldest first.
+fn history_texts(t: &TermState) -> Vec<(u64, Option<String>)> {
+    let base = t.line_base();
+    let oldest = base.scrolled - u64::from(t.history());
+    (oldest..base.scrolled)
+        .map(|abs| {
+            (
+                abs,
+                t.text_between_abs(base.epoch, (abs, 0), (abs, 9), false),
+            )
+        })
+        .collect()
 }
 
 #[test]
@@ -718,10 +796,9 @@ fn rows_only_resize_keeps_the_epoch_and_tracks_lines() {
 }
 
 #[test]
-fn epoch_changes_on_clear_reset_alt_screen_and_column_resize() {
+fn epoch_changes_on_alt_screen_and_column_resize() {
     let mut t = small_with_lines(10);
-    for seq in ["\x1b[2J", "\x1b[3J", "\x1bc", "\x1b[?1049h", "\x1b[?1049l"] {
-        // Every case starts with history present (`3J` is a no-op without it).
+    for seq in ["\x1b[?1049h", "\x1b[?1049l"] {
         for i in 0..10 {
             feed(&mut t, &format!("line {i}\r\n"));
         }
@@ -735,6 +812,63 @@ fn epoch_changes_on_clear_reset_alt_screen_and_column_resize() {
     t.resize(12, 4);
     assert_eq!(t.line_base().epoch, before.epoch + 1, "column resize");
     assert_eq!(t.line_base().scrolled, u64::from(t.history()));
+}
+
+#[test]
+fn clear_and_reset_keep_the_epoch() {
+    // RULING (D2): rio-vt counts the lines dropped from history, so `scrolled` (lines dropped
+    // plus lines held) keeps naming the same lines across clear screen (which pushes the screen
+    // into history), clear scrollback and full reset. alacritty kept no count, so these advanced
+    // the epoch.
+    let mut t = small_with_lines(10);
+    for seq in ["\x1b[2J", "\x1b[3J", "\x1bc"] {
+        // Every case starts with history present (`3J` is a no-op without it).
+        for i in 0..10 {
+            feed(&mut t, &format!("line {i}\r\n"));
+        }
+        let before = t.line_base();
+        let history = history_texts(&t);
+        let screen: Vec<_> = (0..4u64)
+            .map(|r| before.scrolled + r)
+            .map(|abs| {
+                (
+                    abs,
+                    t.text_between_abs(before.epoch, (abs, 0), (abs, 9), false),
+                )
+            })
+            .collect();
+        feed(&mut t, seq);
+        let after = t.line_base();
+        assert_eq!(after.epoch, before.epoch, "{seq:?}");
+        for (abs, text) in &history {
+            let now = t.text_between_abs(after.epoch, (*abs, 0), (*abs, 9), false);
+            assert!(
+                now.is_none() || now == *text,
+                "{seq:?} line {abs}: {now:?} {text:?}"
+            );
+        }
+        if seq == "\x1b[2J" {
+            // The screen went into history under the same numbers.
+            assert!(after.scrolled > before.scrolled, "{seq:?}");
+            for (abs, text) in &screen {
+                let now = t.text_between_abs(after.epoch, (*abs, 0), (*abs, 9), false);
+                assert!(
+                    now.is_none() || now == *text,
+                    "{seq:?} line {abs}: {now:?} {text:?}"
+                );
+            }
+        } else {
+            // History dropped, nothing scrolled.
+            assert_eq!(t.history(), 0, "{seq:?}");
+            assert_eq!(after.scrolled, before.scrolled, "{seq:?}");
+            let oldest = history.first().map_or(0, |h| h.0);
+            assert_eq!(
+                t.text_between_abs(after.epoch, (oldest, 0), (oldest, 9), false),
+                None,
+                "{seq:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -756,8 +890,8 @@ fn text_between_abs_rejects_old_epoch_and_rotated_lines() {
         t.text_between_abs(base.epoch, (oldest, 9), (oldest - 1, 0), false),
         None
     );
-    // An old epoch.
-    feed(&mut t, "\x1b[2J");
+    // An old epoch. RULING (D2): clear screen keeps the epoch now; the alternate screen does not.
+    feed(&mut t, "\x1b[?1049h");
     assert_ne!(t.line_base().epoch, base.epoch);
     assert_eq!(
         t.text_between_abs(base.epoch, (oldest, 0), (oldest, 9), false),
@@ -766,10 +900,10 @@ fn text_between_abs_rejects_old_epoch_and_rotated_lines() {
 }
 
 #[test]
-fn reverse_scroll_at_top_bumps_the_epoch() {
-    // A reverse scroll at the top of the screen shifts only screen rows, but
-    // alacritty rotates the sentinel over history too; following it would
-    // renumber history lines, so the epoch advances instead.
+fn reverse_scroll_at_top_keeps_history_numbers() {
+    // RULING (D2): a reverse scroll at the top of the screen shifts only screen rows. rio-vt
+    // leaves history alone and counts nothing, so history lines keep their numbers and text.
+    // (alacritty rotated the line-tracking sentinel over history too, so the epoch advanced.)
     for (seq, history) in [
         ("\x1b[H\x1bM", 10),      // RI at row 0
         ("\x1b[H\x1bM\x1bM", 10), // two RIs
@@ -780,47 +914,53 @@ fn reverse_scroll_at_top_bumps_the_epoch() {
         let mut t = small_with_lines(history);
         assert!(t.history() > 0);
         let before = t.line_base();
+        let texts = history_texts(&t);
         feed(&mut t, seq);
-        let after = t.line_base();
-        assert_eq!(
-            after.epoch,
-            before.epoch + 1,
-            "{seq:?} after {history} lines"
-        );
-        assert_eq!(after.scrolled, u64::from(t.history()), "{seq:?}");
+        assert_eq!(t.line_base(), before, "{seq:?} after {history} lines");
+        assert_eq!(history_texts(&t), texts, "{seq:?} after {history} lines");
     }
 }
 
 #[test]
-fn forward_then_reverse_scroll_in_one_feed_bumps_the_epoch() {
-    // Net +1 scroll while history grows by 2: the sentinel ends at a
-    // plausible line, but the counts disagree.
+fn forward_then_reverse_scroll_counts_exactly() {
+    // RULING (D2): two lines scroll into history and the reverse scroll touches only the screen.
     let mut t = small_with_lines(10);
     let before = t.line_base();
-    feed(&mut t, "x\r\ny\r\n\x1b[H\x1bM");
-    assert_eq!(t.line_base().epoch, before.epoch + 1);
-}
-
-#[test]
-fn known_limitation_mixed_scroll_at_full_history() {
-    // KNOWN LIMITATION (documented in `lines`): with history at its cap, a
-    // feed that scrolls forward and reverse with a forward net cannot be told
-    // from a plain forward scroll, so history lines are renumbered by the
-    // reverse part without an epoch change.
-    let mut t = small_with_lines(100);
-    let before = t.line_base();
+    let texts = history_texts(&t);
     feed(&mut t, "x\r\ny\r\n\x1b[H\x1bM");
     let after = t.line_base();
     assert_eq!(after.epoch, before.epoch);
-    assert_eq!(after.scrolled, before.scrolled + 1);
+    assert_eq!(after.scrolled, before.scrolled + 2);
+    assert_eq!(history_texts(&t)[..texts.len()], texts[..]);
+}
+
+#[test]
+fn mixed_scroll_at_full_history_counts_exactly() {
+    // RULING (D2): with history at its cap the same feed drops the two oldest lines; the rest
+    // keep their numbers and text (alacritty could not tell this from a plain forward scroll).
+    let mut t = small_with_lines(100);
+    let before = t.line_base();
+    let texts = history_texts(&t);
+    feed(&mut t, "x\r\ny\r\n\x1b[H\x1bM");
+    let after = t.line_base();
+    assert_eq!(after.epoch, before.epoch);
+    assert_eq!(after.scrolled, before.scrolled + 2);
+    for (abs, text) in &texts {
+        let now = t.text_between_abs(after.epoch, (*abs, 0), (*abs, 9), false);
+        if *abs < before.scrolled - u64::from(t.history()) + 2 {
+            assert_eq!(now, None, "line {abs} dropped");
+        } else {
+            assert_eq!(now, *text, "line {abs}");
+        }
+    }
 }
 
 #[test]
 fn known_limitation_scroll_with_a_bottom_margin_renumbers_rows_below_it() {
     // KNOWN LIMITATION (documented in `lines`): a scroll inside a region
-    // with top 0 and a bottom margin counts as a scroll of the whole screen,
-    // but rows below the margin stay put, so their absolute lines name other
-    // text. alacritty 0.26 keeps the margins private.
+    // with top 0 and a bottom margin counts as a scroll of the whole screen
+    // (rio-vt pushes the top line into history, as alacritty did), but rows
+    // below the margin stay put, so their absolute lines name other text.
     let mut t = TermState::new(10, 4, 20);
     feed(&mut t, "\x1b[1;3ra\r\nb\r\nc\x1b[4;1Hstatus\x1b[3;1H");
     let before = t.line_base();
@@ -902,6 +1042,227 @@ fn one_feed_far_past_history_counts_every_line() {
         t.text_between_abs(base.epoch, (oldest, 0), (oldest, 9), false)
             .as_deref(),
         Some("l4977")
+    );
+}
+
+// --- Engine behaviours the rio-vt port must keep or fix (ADR-0018) ---
+
+/// Viewport row `row` decoded into `cols` cells.
+fn decoded_row(t: &TermState, row: u16, cols: u16) -> Vec<jetty_protocol::DecodedCell> {
+    let mut raw = RawRows::new();
+    t.snapshot_rows(&[row], &mut raw);
+    let mut enc = Vec::new();
+    encode_rows(&raw, &mut RowBuilder::new(), &mut enc);
+    let mut cells = Vec::new();
+    decode_row(&enc[0], cols, &mut cells);
+    cells
+}
+
+#[test]
+fn cursor_stays_visible_when_scrolled_but_on_screen() {
+    let mut t = small_with_lines(30);
+    feed(&mut t, "\x1b[2;1H");
+    assert_eq!(t.cursor().row, 1);
+    t.scroll(1);
+    let c = t.cursor();
+    assert!(c.visible, "the viewport still shows the cursor's row");
+    assert_eq!(c.row, 2);
+    t.scroll(10);
+    assert!(!t.cursor().visible, "cursor scrolled out of the viewport");
+}
+
+#[test]
+fn scroll_during_sync_update_holds_damage() {
+    let mut t = small_with_lines(30);
+    let mut rows = Vec::new();
+    t.take_damage(&mut rows);
+    feed(&mut t, "\x1b[?2026hhalf");
+    t.scroll(3);
+    assert_eq!(
+        t.take_damage(&mut rows),
+        DamageKind::None,
+        "held while pending"
+    );
+    assert_eq!(rows, Vec::<u16>::new());
+    t.flush_sync();
+    assert_eq!(t.take_damage(&mut rows), DamageKind::Full);
+    assert_eq!(rows, vec![0, 1, 2, 3]);
+}
+
+#[test]
+fn styles_past_the_cap_keep_text() {
+    // More distinct styles than a u16 style id can name: the overflow may lose its colours
+    // (ADR-0018 known limit), never its text.
+    const CELLS: u32 = 70_000;
+    const COLS: u16 = 300;
+    const ROWS: u16 = 240;
+    let mut t = TermState::new(COLS, ROWS, 0);
+    let letter = |i: u32| char::from(b'a' + u8::try_from(i % 26).unwrap_or(0));
+    let mut bytes = String::new();
+    for i in 0..CELLS {
+        let [_, r, g, b] = i.to_be_bytes();
+        write!(bytes, "\x1b[38;2;{r};{g};{b}m{}", letter(i)).expect("writing to a String");
+    }
+    feed(&mut t, &bytes);
+    let mut want = String::new();
+    for row in 0..u32::from(ROWS) {
+        let start = row * u32::from(COLS);
+        let end = (start + u32::from(COLS)).min(CELLS);
+        want.extend((start..end).map(letter));
+        want.push('\n');
+    }
+    assert_eq!(screen_text(&t, COLS, ROWS), want);
+}
+
+#[test]
+fn erased_cells_encode_as_spaces_with_background() {
+    use jetty_protocol::Color;
+    let mut t = term();
+    feed(&mut t, "\x1b[44m\x1b[2J");
+    let cells = decoded_row(&t, 0, 20);
+    for (col, cell) in cells.iter().enumerate() {
+        assert_eq!(cell.text, " ", "col {col}");
+        assert_eq!(cell.style.bg, Color::Indexed(4), "col {col}");
+        assert_eq!(cell.style.fg, Color::Default, "col {col}");
+        assert_eq!(cell.style.flags, 0, "col {col}");
+        assert!(!cell.wide_spacer, "col {col}");
+    }
+}
+
+#[test]
+fn cursor_on_a_wide_spacer_reports_the_wide_cell() {
+    use jetty_protocol::flags;
+    // A wide char in the last two columns leaves the cursor on its spacer (pending wrap).
+    let mut t = TermState::new(10, 3, 100);
+    feed(&mut t, "abcdefgh日");
+    let c = t.cursor();
+    assert_eq!((c.row, c.col), (0, 8));
+    let cells = decoded_row(&t, 0, 10);
+    assert_eq!(cells[8].text, "日");
+    assert_eq!(cells[8].style.flags, flags::WIDE);
+    assert!(cells[9].wide_spacer, "the snapshot skips the spacer");
+    // A cursor moved onto a spacer mid-row reports the wide cell too.
+    feed(&mut t, "\r\n日x\x1b[2;2H");
+    let c = t.cursor();
+    assert_eq!((c.row, c.col), (1, 0));
+}
+
+#[test]
+fn grapheme_cluster_only_after_mode_2027() {
+    use jetty_protocol::flags;
+    const FAMILY: &str = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+    let mut t = TermState::new(20, 3, 100);
+    // Off by default: every emoji takes its own wcwidth cells, each ZWJ joins the cell before.
+    feed(&mut t, FAMILY);
+    assert_eq!(t.cursor().col, 6);
+    let cells = decoded_row(&t, 0, 20);
+    assert_eq!(cells[0].text, "\u{1f468}\u{200d}");
+    assert_eq!(cells[2].text, "\u{1f469}\u{200d}");
+    assert_eq!(cells[4].text, "\u{1f467}");
+    // Mode 2027: one wide cell, the rest as zero-width characters.
+    feed(&mut t, &format!("\r\n\x1b[?2027h{FAMILY}"));
+    assert_eq!(t.cursor().col, 2);
+    let cells = decoded_row(&t, 1, 20);
+    assert_eq!(cells[0].text, FAMILY);
+    assert_eq!(cells[0].style.flags, flags::WIDE);
+    assert!(cells[1].wide_spacer);
+    assert_eq!(cells[2].text, " ");
+}
+
+#[test]
+#[ignore = "rio-vt 0.5.32: raphamorim/rio#2151"]
+fn decom_homes_the_cursor_on_set_and_reset() {
+    // VT100 and VT510 DECOM, xterm, tmux and Ghostty: setting or resetting origin mode moves the
+    // cursor to the home position (raphamorim/rio#2151).
+    let pos = |t: &TermState| {
+        let c = t.cursor();
+        (c.row, c.col)
+    };
+    let mut t = TermState::new(10, 6, 100);
+    feed(&mut t, "\x1b[3;5H\x1b[?6h");
+    assert_eq!(pos(&t), (0, 0), "set, no region");
+    feed(&mut t, "\x1b[3;5H\x1b[?6l");
+    assert_eq!(pos(&t), (0, 0), "reset, no region");
+
+    // With a region, set homes to its top-left (row 1 on screen, (0,0) within the margins);
+    // reset to the screen's.
+    let mut t = TermState::new(10, 6, 100);
+    feed(&mut t, "\x1b[2;4r\x1b[5;5H\x1b[?6h");
+    assert_eq!(pos(&t), (1, 0), "set, region 2..4");
+    feed(&mut t, "\x1b[2;3H\x1b[?6l");
+    assert_eq!(pos(&t), (0, 0), "reset, region 2..4");
+}
+
+#[test]
+#[ignore = "rio-vt 0.5.32: raphamorim/rio#2152"]
+fn blank_lines_take_only_the_background() {
+    // VT510 DL/ED, xterm ClearCells, tmux and Ghostty: blank lines from deleting, erasing or
+    // scrolling take only the current background, never inverse, underline or strike
+    // (raphamorim/rio#2152).
+    use jetty_protocol::Color;
+    let blank = |cells: &[jetty_protocol::DecodedCell], bg: Color, what: &str| {
+        for (col, cell) in cells.iter().enumerate() {
+            assert_eq!(cell.text, " ", "{what} col {col}");
+            assert_eq!(cell.style.flags, 0, "{what} col {col}");
+            assert_eq!(cell.style.bg, bg, "{what} col {col}");
+        }
+    };
+    // DL with inverse: the line added at the bottom.
+    let mut t = term();
+    feed(&mut t, "\x1b[7m\x1b[M\x1b[0m");
+    blank(&decoded_row(&t, 4, 20), Color::Default, "DL inverse");
+    // DL with inverse and a background: background only.
+    let mut t = term();
+    feed(&mut t, "\x1b[7;9;44m\x1b[M\x1b[0m");
+    blank(
+        &decoded_row(&t, 4, 20),
+        Color::Indexed(4),
+        "DL inverse+strike on blue",
+    );
+    // ED 2 with inverse.
+    let mut t = term();
+    feed(&mut t, "\x1b[7m\x1b[2J\x1b[0m");
+    for row in 0..5 {
+        blank(&decoded_row(&t, row, 20), Color::Default, "ED 2 inverse");
+    }
+    // Scrolling with underline: only the written text is underlined.
+    let mut t = TermState::new(10, 4, 20);
+    feed(&mut t, "\x1b[4m1\r\n2\r\n3\r\n4\r\n5\r\n6\x1b[0m");
+    for (row, digit) in (0..4).zip(["3", "4", "5", "6"]) {
+        let cells = decoded_row(&t, row, 10);
+        assert_eq!(cells[0].text, digit);
+        assert_eq!(cells[0].style.flags, jetty_protocol::flags::UNDERLINE);
+        blank(&cells[1..], Color::Default, "scroll underline");
+    }
+}
+
+#[test]
+fn kitty_keyboard_query_gets_no_reply() {
+    // Kitty keyboard reporting is off until #108, so `CSI ? u` gets no reply.
+    let mut t = term();
+    let ev = feed(&mut t, "\x1b[?u");
+    assert!(writes(&ev).is_empty(), "{ev:?}");
+}
+
+#[test]
+fn kitty_graphics_query_gets_no_reply() {
+    // Jetty shows no images until #56, so the kitty graphics query gets no reply (rio-vt answers
+    // OK even with its `graphics` feature off; alacritty ignored APC).
+    let mut t = term();
+    let ev = feed(&mut t, "\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\");
+    assert!(writes(&ev).is_empty(), "{ev:?}");
+}
+
+#[test]
+fn xtversion_gets_no_reply() {
+    // rio-vt names itself ("Rio 0.5.32"); alacritty sent no reply. Jetty answers as itself later.
+    let mut t = term();
+    let ev = feed(&mut t, "\x1b[>q");
+    assert!(writes(&ev).is_empty(), "{ev:?}");
+    // Control: other queries on the same terminal still get replies.
+    assert_eq!(
+        writes(&feed(&mut t, "\x1b[6n")),
+        vec![b"\x1b[1;1R".to_vec()]
     );
 }
 

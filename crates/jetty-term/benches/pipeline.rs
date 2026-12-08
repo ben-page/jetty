@@ -10,13 +10,13 @@ use std::hint::black_box;
 use std::io;
 use std::time::{Duration, Instant};
 
-use alacritty_terminal::event::VoidListener;
-use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::term::{Config, Term};
-use alacritty_terminal::vte::ansi::Processor;
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use jetty_protocol::{RowBuilder, ServerMsg, TermUpdate, write_msg};
 use jetty_term::{DamageKind, RawRows, TermState, encode_rows};
+use rio_vt::ansi::CursorShape;
+use rio_vt::crosswords::{Crosswords, CrosswordsSize};
+use rio_vt::event::{VoidListener, WindowId};
+use rio_vt::performer::handler::Processor;
 
 /// Payload size per parse case (about).
 const PAYLOAD_BYTES: usize = 1 << 20;
@@ -91,19 +91,18 @@ fn payload(case: Case, cols: u16, rows: u16) -> Vec<u8> {
     out
 }
 
-/// A bare `Term` size: `alacritty_terminal`'s own is private to its tests.
-struct Size(u16, u16);
-
-impl Dimensions for Size {
-    fn total_lines(&self) -> usize {
-        usize::from(self.1)
-    }
-    fn screen_lines(&self) -> usize {
-        usize::from(self.1)
-    }
-    fn columns(&self) -> usize {
-        usize::from(self.0)
-    }
+/// A bare rio-vt terminal, built as `TermState` builds its own.
+fn bare_term(cols: u16, rows: u16) -> Crosswords<VoidListener> {
+    let mut term = Crosswords::new(
+        CrosswordsSize::new(usize::from(cols), usize::from(rows)),
+        CursorShape::Hidden,
+        VoidListener,
+        WindowId::from(0),
+        0,
+        SCROLLBACK,
+    );
+    term.set_grapheme_clustering(false);
+    term
 }
 
 fn parse(c: &mut Criterion) {
@@ -111,12 +110,8 @@ fn parse(c: &mut Criterion) {
     for (case, name) in Case::ALL {
         let bytes = payload(case, 103, 28);
         group.throughput(Throughput::Bytes(bytes.len() as u64));
-        let config = Config {
-            scrolling_history: SCROLLBACK,
-            ..Config::default()
-        };
-        let mut term = Term::new(config, &Size(103, 28), VoidListener);
-        let mut parser: Processor = Processor::new();
+        let mut term = bare_term(103, 28);
+        let mut parser = Processor::default();
         group.bench_function(format!("{name}/bare"), |b| {
             b.iter(|| parser.advance(&mut term, black_box(&bytes)));
         });

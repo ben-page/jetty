@@ -1,8 +1,11 @@
 //! Row snapshots (taken under the terminal lock) and their encoding (outside it).
 
-use alacritty_terminal::term::cell::{Cell, Flags};
-use alacritty_terminal::vte::ansi::{Color as AlacColor, NamedColor};
 use jetty_protocol::{Color, EncodedRow, MAX_ZEROWIDTH_PER_CELL, RowBuilder, Style, flags};
+use rio_vt::config::colors::{AnsiColor, NamedColor};
+use rio_vt::crosswords::grid::row::Row;
+use rio_vt::crosswords::grid::{Dimensions, Grid};
+use rio_vt::crosswords::square::{Square, Wide};
+use rio_vt::crosswords::style::{Style as RioStyle, StyleFlags};
 
 /// One cell, reduced to what the wire format needs.
 #[derive(Clone, Copy, Debug)]
@@ -77,25 +80,38 @@ pub(crate) struct RawRow {
 }
 
 impl RawRow {
-    /// Refills this row from `line`, skipping wide-char spacer cells and
-    /// keeping at most [`MAX_ZEROWIDTH_PER_CELL`] zero-width chars per cell
-    /// (the renderer draws no more; a program stacking thousands of marks on
-    /// one cell must not bloat every update of its row).
-    pub(crate) fn fill<'a>(&mut self, index: u16, line: impl Iterator<Item = &'a Cell>) {
+    /// Refills this row from `line` of `grid`, skipping wide-char spacer
+    /// cells and keeping at most [`MAX_ZEROWIDTH_PER_CELL`] zero-width chars
+    /// per cell (the renderer draws no more; a program stacking thousands of
+    /// marks on one cell must not bloat every update of its row).
+    ///
+    /// rio-vt stores a never-written or erased cell as NUL, and a cell that only
+    /// carries a background as a background-only cell; both become a space with
+    /// that background.
+    pub(crate) fn fill(&mut self, index: u16, grid: &Grid<Square>, line: &Row<Square>) {
         self.index = index;
         self.cells.clear();
         self.zerowidth.clear();
-        for cell in line {
-            if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+        for &sq in line.inner.iter().take(grid.columns()) {
+            let wide = sq.wide();
+            if wide == Wide::Spacer {
                 continue;
             }
-            let zw = cell.zerowidth().unwrap_or_default();
+            let zw = sq
+                .extras_id_checked()
+                .and_then(|id| grid.extras_table.get(id))
+                .map_or(&[][..], |e| e.zerowidth.as_slice());
             let zw = &zw[..zw.len().min(MAX_ZEROWIDTH_PER_CELL)];
             let zw_start = u32::try_from(self.zerowidth.len()).unwrap_or(u32::MAX);
             self.zerowidth.extend_from_slice(zw);
+            let ch = match sq.c() {
+                _ if sq.is_bg_only() || wide == Wide::LeadingSpacer => ' ',
+                '\0' => ' ',
+                ch => ch,
+            };
             self.cells.push(RawCell {
-                ch: cell.c,
-                style: style_of(cell),
+                ch,
+                style: style_of(&grid.style_of(&sq), wide == Wide::Wide),
                 zw_start,
                 zw_len: u16::try_from(zw.len()).unwrap_or(u16::MAX),
             });
@@ -116,27 +132,29 @@ pub fn encode_rows(raw: &RawRows, builder: &mut RowBuilder, out: &mut Vec<Encode
     }
 }
 
-fn style_of(cell: &Cell) -> Style {
+fn style_of(s: &RioStyle, wide: bool) -> Style {
     let mut style = Style::default();
-    let (fg, fg_dim) = color_of(cell.fg);
-    let (bg, bg_dim) = color_of(cell.bg);
+    let (fg, fg_dim) = color_of(s.fg);
+    let (bg, bg_dim) = color_of(s.bg);
     style.fg = fg;
     style.bg = bg;
-    let f = cell.flags;
+    let f = s.flags;
     let mut bits = 0;
     for (from, to) in [
-        (Flags::BOLD, flags::BOLD),
-        (Flags::ITALIC, flags::ITALIC),
-        (Flags::ALL_UNDERLINES, flags::UNDERLINE),
-        (Flags::INVERSE, flags::INVERSE),
-        (Flags::DIM, flags::DIM),
-        (Flags::WIDE_CHAR, flags::WIDE),
-        (Flags::STRIKEOUT, flags::STRIKE),
-        (Flags::HIDDEN, flags::HIDDEN),
+        (StyleFlags::BOLD, flags::BOLD),
+        (StyleFlags::ITALIC, flags::ITALIC),
+        (StyleFlags::ALL_UNDERLINES, flags::UNDERLINE),
+        (StyleFlags::INVERSE, flags::INVERSE),
+        (StyleFlags::DIM, flags::DIM),
+        (StyleFlags::STRIKEOUT, flags::STRIKE),
+        (StyleFlags::HIDDEN, flags::HIDDEN),
     ] {
         if f.intersects(from) {
             bits |= to;
         }
+    }
+    if wide {
+        bits |= flags::WIDE;
     }
     if fg_dim || bg_dim {
         bits |= flags::DIM;
@@ -145,27 +163,27 @@ fn style_of(cell: &Cell) -> Style {
     style
 }
 
-/// Maps an alacritty colour to a wire colour plus "needs the DIM flag".
-fn color_of(c: AlacColor) -> (Color, bool) {
+/// Maps a rio-vt colour to a wire colour plus "needs the DIM flag".
+fn color_of(c: AnsiColor) -> (Color, bool) {
     match c {
-        AlacColor::Spec(rgb) => (Color::Rgb(rgb.r, rgb.g, rgb.b), false),
-        AlacColor::Indexed(i) => (Color::Indexed(i), false),
-        AlacColor::Named(n) => named(n),
+        AnsiColor::Spec(rgb) => (Color::Rgb(rgb.r, rgb.g, rgb.b), false),
+        AnsiColor::Indexed(i) => (Color::Indexed(i), false),
+        AnsiColor::Named(n) => named(n),
     }
 }
 
 fn named(n: NamedColor) -> (Color, bool) {
     use NamedColor::{
-        BrightForeground, BrightWhite, Cursor, DimBlack, DimForeground, DimWhite, Foreground,
+        Cursor, DimBlack, DimForeground, DimWhite, Foreground, LightForeground, LightWhite,
     };
     let v = n as usize;
-    if v <= BrightWhite as usize {
-        // Black..BrightWhite are 0..=15 (the Bright* variants follow White).
+    if v <= LightWhite as usize {
+        // Black..LightWhite are 0..=15 (the Light* variants follow White).
         return (Color::Indexed(u8::try_from(v).unwrap_or(0)), false);
     }
     match n {
         DimForeground => (Color::Default, true),
-        Foreground | BrightForeground | Cursor => (Color::Default, false),
+        Foreground | LightForeground | Cursor => (Color::Default, false),
         _ if (DimBlack as usize..=DimWhite as usize).contains(&v) => (
             Color::Indexed(u8::try_from(v - DimBlack as usize).unwrap_or(0)),
             true,

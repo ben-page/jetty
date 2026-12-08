@@ -1,8 +1,8 @@
-//! Mode, cursor and mouse-report translation between alacritty and the protocol.
+//! Mode, cursor and mouse-report translation between rio-vt and the protocol.
 
-use alacritty_terminal::term::TermMode;
-use alacritty_terminal::vte::ansi::CursorShape as AlacShape;
 use jetty_protocol::{CursorShape, Modes, MouseEvent, MouseKind, MouseMode};
+use rio_vt::ansi::CursorShape as RioShape;
+use rio_vt::crosswords::Mode as TermMode;
 
 /// Largest coordinate the legacy X10 encoding can express (`32 + 223 = 255`).
 const X10_MAX_COORD: u16 = 223;
@@ -21,6 +21,8 @@ pub(crate) fn modes_of(m: TermMode) -> Modes {
     out
 }
 
+/// `MOUSE_REPORT_X10` (mode 9) is left unmapped: Jetty never knew mode 9 (alacritty did not
+/// parse it), so a program setting it still gets no reports.
 fn mouse_mode(m: TermMode) -> MouseMode {
     if m.contains(TermMode::MOUSE_MOTION) {
         MouseMode::Motion
@@ -34,19 +36,17 @@ fn mouse_mode(m: TermMode) -> MouseMode {
 }
 
 /// The default cursor shape the emulator is configured with. The parser never produces it
-/// (DECSCUSR and OSC 50 map only to block, underline and beam), so it means "the program
-/// chose no shape".
-pub(crate) const UNSET_SHAPE: AlacShape = AlacShape::HollowBlock;
+/// (DECSCUSR and OSC 50 map only to block, underline and beam; hiding the cursor is the
+/// `SHOW_CURSOR` mode, not a shape), so it means "the program chose no shape".
+pub(crate) const UNSET_SHAPE: RioShape = RioShape::Hidden;
 
-/// `None` means the cursor is hidden by its style. [`UNSET_SHAPE`] becomes
-/// [`CursorShape::Unset`]: the client draws its configured style.
-pub(crate) fn shape_of(shape: AlacShape) -> Option<CursorShape> {
+/// [`UNSET_SHAPE`] becomes [`CursorShape::Unset`]: the client draws its configured style.
+pub(crate) fn shape_of(shape: RioShape) -> CursorShape {
     match shape {
-        AlacShape::HollowBlock => Some(CursorShape::Unset),
-        AlacShape::Block => Some(CursorShape::Block),
-        AlacShape::Underline => Some(CursorShape::Underline),
-        AlacShape::Beam => Some(CursorShape::Beam),
-        AlacShape::Hidden => None,
+        RioShape::Hidden => CursorShape::Unset,
+        RioShape::Block => CursorShape::Block,
+        RioShape::Underline => CursorShape::Underline,
+        RioShape::Beam => CursorShape::Beam,
     }
 }
 

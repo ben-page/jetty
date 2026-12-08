@@ -1910,13 +1910,13 @@ dependencies = [
 name = "jetty-term"
 version = "0.1.0"
 dependencies = [
- "alacritty_terminal",
  "base64 0.22.1",
  "criterion",
  "insta",
  "jetty-core",
  "jetty-protocol",
  "memchr",
+ "rio-vt",
 ]
 
 [[package]]

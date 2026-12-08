@@ -1,4 +1,4 @@
-//! Terminal emulation wrapper around `alacritty_terminal`.
+//! Terminal emulation wrapper around `rio-vt`.
 //!
 //! [`TermState`] owns one emulated terminal. The server keeps it behind a mutex: the PTY reader
 //! [`TermState::feed`]s bytes under the lock, and a session thread takes damage and
