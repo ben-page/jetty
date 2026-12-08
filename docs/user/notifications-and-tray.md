@@ -81,6 +81,8 @@ At most 20 workspaces and 30 terminals are listed; "More in the Overview…" ope
 Notifications need a notification service and the tray needs a StatusNotifierItem host. About three seconds after
 Jetty starts it checks, and tells you once if something is missing (and the Overview shows a standing line).
 
+The tray and notifications come from `jetty-tray`, which `scripts/install.sh` installs ([installing](install.md)).
+
 - **KDE Plasma**: both are built in.
 - **GNOME**: install the AppIndicator and KStatusNotifierItem Support extension for the tray icon. Without it,
   everything stays reachable from **Window → Open Overview**.

@@ -48,7 +48,7 @@ t_entry_runs_jetty_by_absolute_path() {
 }
 t_install_without_jetty_on_path_is_refused() {
   home i; out="$(RUN_PATH="$SYS_PATH" install)"; rc=$?
-  [ $rc -eq 1 ] && [ ! -e "$D/applications/jetty.desktop" ] && grep -q "cargo install" <<<"$out" \
+  [ $rc -eq 1 ] && [ ! -e "$D/applications/jetty.desktop" ] && grep -q "scripts/install.sh" <<<"$out" \
     && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc out=$out"
 }
 t_install_is_idempotent() {
