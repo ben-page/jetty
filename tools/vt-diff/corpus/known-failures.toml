@@ -37,20 +37,11 @@ reason = "dispatches the OSC that CAN cut short: the title becomes \"title\""
 
 [[failure]]
 engine = "alacritty"
-<<<<<<< HEAD
 case = "cnl_stops_at_the_bottom_margin"
 reason = "CNL passes the bottom margin: the cursor ends on row 4 instead of stopping at row 2"
 
 [[failure]]
 engine = "alacritty"
-case = "csi_s_with_a_parameter_does_not_save"
-reason = "CSI 1 s saves the cursor like CSI s, where xterm ignores a parameter"
-
-[[failure]]
-engine = "alacritty"
-case = "cud_stops_at_the_bottom_margin"
-reason = "CUD passes the bottom margin: the cursor ends on the last row instead of stopping at row 3"
-=======
 case = "cols_grow_keeps_the_screen_top"
 reason = "pulls scrollback onto the screen when widening: screen [a, bcdefgh], no scrollback, cursor (1, 7), where the plan keeps the screen top (kitty does not pull by default)"
 
@@ -68,7 +59,16 @@ reason = "does not rewrap this way: the screen is [d, \"\", \"\"] with the curso
 engine = "alacritty"
 case = "cols_shrink_rewraps_a_long_line"
 reason = "does not rewrap this way: the screen is [fgh, \"\", \"\"] with no wrapped row and the cursor at (0, 3)"
->>>>>>> 172f700 (test(vt-diff): cases for scrollback, alternate screens, resize, reflow and positions)
+
+[[failure]]
+engine = "alacritty"
+case = "csi_s_with_a_parameter_does_not_save"
+reason = "CSI 1 s saves the cursor like CSI s, where xterm ignores a parameter"
+
+[[failure]]
+engine = "alacritty"
+case = "cud_stops_at_the_bottom_margin"
+reason = "CUD passes the bottom margin: the cursor ends on the last row instead of stopping at row 3"
 
 [[failure]]
 engine = "alacritty"
@@ -92,16 +92,6 @@ reason = "clamps the count to the width, not the cells left, so DCH 5 at column 
 
 [[failure]]
 engine = "alacritty"
-case = "deccolm_without_mode_40_changes_no_text"
-reason = "clears the screen and homes the cursor on DECCOLM without mode 40: X prints at column 0"
-
-[[failure]]
-engine = "alacritty"
-case = "decid_answers_like_da1"
-reason = "answers CSI ? 6 c (VT102)"
-
-[[failure]]
-engine = "alacritty"
 case = "dch_repairs_a_split_wide_char"
 reason = "DCH deletes the spacer and leaves the head of the wide character (a中bcd)"
 
@@ -112,12 +102,21 @@ reason = "DECALN keeps the scroll margins and the bold rendition: the later LF p
 
 [[failure]]
 engine = "alacritty"
+case = "deccolm_without_mode_40_changes_no_text"
+reason = "clears the screen and homes the cursor on DECCOLM without mode 40: X prints at column 0"
+
+[[failure]]
+engine = "alacritty"
+case = "decid_answers_like_da1"
+reason = "answers CSI ? 6 c (VT102)"
+
+[[failure]]
+engine = "alacritty"
 case = "decom_reset_homes_cursor"
 reason = "homes the cursor on DECOM set only: after reset the cursor stays at (3, 2); X lands there"
 
 [[failure]]
 engine = "alacritty"
-<<<<<<< HEAD
 case = "decrqm_reports_mouse_modes_through_the_tracking_mode"
 reason = "answers 0 for ?9: the X10 mouse mode is not recognized"
 
@@ -133,18 +132,8 @@ reason = "answers 2 for ?2026 while a synchronized update is pending"
 
 [[failure]]
 engine = "alacritty"
-case = "decstr_homes_the_saved_cursor"
-reason = "has no DECSTR: the saved cursor keeps row 2, column 3 and ESC 8 restores it"
-
-[[failure]]
-engine = "alacritty"
-case = "decstr_resets_sgr"
-reason = "has no DECSTR: the cell stays bold"
-
-[[failure]]
-engine = "alacritty"
-case = "dsr_6_is_origin_relative"
-reason = "reports the absolute row: CSI 3;3 R"
+case = "decsc_on_the_alternate_screen_has_its_own_slot"
+reason = "has no mode 47, so DECSC on the \"alternate\" screen overwrites the one slot and DECRC restores (2, 2): X lands on row 2"
 
 [[failure]]
 engine = "alacritty"
@@ -158,8 +147,23 @@ reason = "does not save origin mode in DECSC: DECRC restores with origin mode of
 
 [[failure]]
 engine = "alacritty"
+case = "decstr_homes_the_saved_cursor"
+reason = "has no DECSTR: the saved cursor keeps row 2, column 3 and ESC 8 restores it"
+
+[[failure]]
+engine = "alacritty"
+case = "decstr_resets_sgr"
+reason = "has no DECSTR: the cell stays bold"
+
+[[failure]]
+engine = "alacritty"
 case = "dl_deletes_lines_at_column_zero"
 reason = "DL leaves the cursor in its column instead of moving it to column 0"
+
+[[failure]]
+engine = "alacritty"
+case = "dsr_6_is_origin_relative"
+reason = "reports the absolute row: CSI 3;3 R"
 
 [[failure]]
 engine = "alacritty"
@@ -170,10 +174,6 @@ reason = "ECH erases the head of the wide character but leaves its spacer cell: 
 engine = "alacritty"
 case = "ed0_clears_pending_wrap"
 reason = "ED 0 keeps the pending wrap, so X wraps to the next row"
-=======
-case = "decsc_on_the_alternate_screen_has_its_own_slot"
-reason = "has no mode 47, so DECSC on the \"alternate\" screen overwrites the one slot and DECRC restores (2, 2): X lands on row 2"
->>>>>>> 172f700 (test(vt-diff): cases for scrollback, alternate screens, resize, reflow and positions)
 
 [[failure]]
 engine = "alacritty"
@@ -182,15 +182,6 @@ reason = "keeps row 0: its ED 1 loop starts at row 1 (> 1 guard)"
 
 [[failure]]
 engine = "alacritty"
-<<<<<<< HEAD
-case = "el0_repairs_a_split_wide_char"
-reason = "EL 0 leaves the head of the wide character in place: the cell stays wide (a中)"
-
-[[failure]]
-engine = "alacritty"
-case = "el0_with_pending_wrap_erases_the_last_column"
-reason = "EL 0 keeps the pending wrap and does not erase the last column: e stays"
-=======
 case = "ed2_clears_pending_wrap"
 reason = "ED 2 leaves the pending wrap, so X wraps to row 1 instead of landing in the last column of row 0 (xterm ClearScreen() calls ResetWrap)"
 
@@ -198,47 +189,21 @@ reason = "ED 2 leaves the pending wrap, so X wraps to row 1 instead of landing i
 engine = "alacritty"
 case = "ed2_on_a_blank_screen_pushes_nothing"
 reason = "pushes a blank screen into scrollback as one row"
->>>>>>> 172f700 (test(vt-diff): cases for scrollback, alternate screens, resize, reflow and positions)
+
+[[failure]]
+engine = "alacritty"
+case = "el0_repairs_a_split_wide_char"
+reason = "EL 0 leaves the head of the wide character in place: the cell stays wide (a中)"
+
+[[failure]]
+engine = "alacritty"
+case = "el0_with_pending_wrap_erases_the_last_column"
+reason = "EL 0 keeps the pending wrap and does not erase the last column: e stays"
 
 [[failure]]
 engine = "alacritty"
 case = "esc_ends_an_osc_without_dispatch"
 reason = "dispatches the OSC that ESC cut short: the title becomes \"abc\""
-
-[[failure]]
-engine = "alacritty"
-case = "invalid_utf8_in_a_title_is_replaced"
-reason = "drops the title and resets it (title-reset event)"
-
-[[failure]]
-engine = "alacritty"
-case = "kitty_flags_are_kept_per_screen"
-reason = "sends no reply to CSI ? u (kitty keyboard protocol off by default)"
-
-[[failure]]
-engine = "alacritty"
-case = "kitty_pop_past_the_bottom_resets_the_flags"
-reason = "sends no reply to CSI ? u (kitty keyboard protocol off by default)"
-
-[[failure]]
-engine = "alacritty"
-case = "kitty_push_and_pop"
-reason = "sends no reply to CSI ? u (kitty keyboard protocol off by default)"
-
-[[failure]]
-engine = "alacritty"
-case = "kitty_push_beyond_eight_drops_the_oldest"
-reason = "sends no reply to CSI ? u (kitty keyboard protocol off by default)"
-
-[[failure]]
-engine = "alacritty"
-case = "kitty_query_reports_the_current_flags"
-reason = "sends no reply to CSI ? u (kitty keyboard protocol off by default)"
-
-[[failure]]
-engine = "alacritty"
-case = "kitty_set_mode_2_adds_and_3_removes"
-reason = "sends no reply to CSI ? u (kitty keyboard protocol off by default)"
 
 [[failure]]
 engine = "alacritty"
@@ -277,8 +242,43 @@ reason = "pushes the row scrolled out of a region whose top margin is row 0 into
 
 [[failure]]
 engine = "alacritty"
+case = "invalid_utf8_in_a_title_is_replaced"
+reason = "drops the title and resets it (title-reset event)"
+
+[[failure]]
+engine = "alacritty"
 case = "irm_repairs_a_wide_char_pushed_off"
 reason = "insert mode leaves the wide character pushed to the right edge instead of repairing it: Xabc中"
+
+[[failure]]
+engine = "alacritty"
+case = "kitty_flags_are_kept_per_screen"
+reason = "sends no reply to CSI ? u (kitty keyboard protocol off by default)"
+
+[[failure]]
+engine = "alacritty"
+case = "kitty_pop_past_the_bottom_resets_the_flags"
+reason = "sends no reply to CSI ? u (kitty keyboard protocol off by default)"
+
+[[failure]]
+engine = "alacritty"
+case = "kitty_push_and_pop"
+reason = "sends no reply to CSI ? u (kitty keyboard protocol off by default)"
+
+[[failure]]
+engine = "alacritty"
+case = "kitty_push_beyond_eight_drops_the_oldest"
+reason = "sends no reply to CSI ? u (kitty keyboard protocol off by default)"
+
+[[failure]]
+engine = "alacritty"
+case = "kitty_query_reports_the_current_flags"
+reason = "sends no reply to CSI ? u (kitty keyboard protocol off by default)"
+
+[[failure]]
+engine = "alacritty"
+case = "kitty_set_mode_2_adds_and_3_removes"
+reason = "sends no reply to CSI ? u (kitty keyboard protocol off by default)"
 
 [[failure]]
 engine = "alacritty"
@@ -312,9 +312,8 @@ reason = "drops the lone 0x9B byte instead of printing one U+FFFD"
 
 [[failure]]
 engine = "alacritty"
-<<<<<<< HEAD
-case = "ris_keeps_the_title_stack"
-reason = "RIS clears the title stack: the pop after it restores nothing"
+case = "region_from_the_top_keeps_scrollback_empty"
+reason = "pushes the top row into scrollback from a region whose top margin is row 0 (decision 9: only a region covering the screen pushes)"
 
 [[failure]]
 engine = "alacritty"
@@ -330,15 +329,16 @@ reason = "REP repeats after a CSI sequence: the SGR does not clear the repeated 
 engine = "alacritty"
 case = "rep_twice_repeats_once"
 reason = "REP repeats after a REP: the second REP repeats again, so aaaaa results"
-=======
-case = "region_from_the_top_keeps_scrollback_empty"
-reason = "pushes the top row into scrollback from a region whose top margin is row 0 (decision 9: only a region covering the screen pushes)"
 
 [[failure]]
 engine = "alacritty"
 case = "resize_extends_tab_stops"
 reason = "writes a tab character into the cell where HT starts, so the row reads \"\\t       \\t       x\" (the stops are right) instead of spaces"
->>>>>>> 172f700 (test(vt-diff): cases for scrollback, alternate screens, resize, reflow and positions)
+
+[[failure]]
+engine = "alacritty"
+case = "ris_keeps_the_title_stack"
+reason = "RIS clears the title stack: the pop after it restores nothing"
 
 [[failure]]
 engine = "alacritty"
@@ -347,7 +347,6 @@ reason = "reads SGR 21 as bold off, so the cell has no double underline"
 
 [[failure]]
 engine = "alacritty"
-<<<<<<< HEAD
 case = "sgr24_ends_every_underline_kind"
 reason = "reads SGR 21 as bold off, so the cell has no double underline"
 
@@ -355,10 +354,11 @@ reason = "reads SGR 21 as bold off, so the cell has no double underline"
 engine = "alacritty"
 case = "sgr_mixed_separator_forms"
 reason = "does not accept the mixed 38;5:n and 38;2:r:g:b forms: the foreground stays default"
-=======
+
+[[failure]]
+engine = "alacritty"
 case = "su_in_a_region_from_the_top_keeps_scrollback_empty"
 reason = "pushes the top row into scrollback from a region whose top margin is row 0 (decision 9: only a region covering the screen pushes)"
->>>>>>> 172f700 (test(vt-diff): cases for scrollback, alternate screens, resize, reflow and positions)
 
 [[failure]]
 engine = "alacritty"
@@ -369,16 +369,6 @@ reason = "shows no error glyph for SUB"
 engine = "alacritty"
 case = "synchronized_update_keeps_parsing"
 reason = "buffers the bytes of a synchronized update unparsed: the screen stays empty"
-
-[[failure]]
-engine = "alacritty"
-case = "title_past_the_osc_cap_is_truncated"
-reason = "sets the whole 1 MiB title: no limit on OSC length"
-
-[[failure]]
-engine = "alacritty"
-case = "title_stack_keeps_the_newest_ten"
-reason = "keeps a stack of 4096: all eleven pushes are restored, t1 last"
 
 [[failure]]
 engine = "alacritty"
@@ -399,6 +389,16 @@ reason = "stores the tab as a \\t character and puts the default stops back afte
 engine = "alacritty"
 case = "tbc_clears_the_stop_at_the_cursor"
 reason = "stores the tab as a \\t character in the cell, so the screen text holds a tab where the case expects spaces"
+
+[[failure]]
+engine = "alacritty"
+case = "title_past_the_osc_cap_is_truncated"
+reason = "sets the whole 1 MiB title: no limit on OSC length"
+
+[[failure]]
+engine = "alacritty"
+case = "title_stack_keeps_the_newest_ten"
+reason = "keeps a stack of 4096: all eleven pushes are restored, t1 last"
 
 [[failure]]
 engine = "alacritty"
@@ -447,20 +447,11 @@ reason = "dispatches the OSC that CAN cut short: the title becomes \"title\""
 
 [[failure]]
 engine = "rio"
-<<<<<<< HEAD
 case = "cnl_stops_at_the_bottom_margin"
 reason = "CNL passes the bottom margin: the cursor ends on row 4 instead of stopping at row 2"
 
 [[failure]]
 engine = "rio"
-case = "csi_s_with_a_parameter_does_not_save"
-reason = "CSI 1 s saves the cursor like CSI s, where xterm ignores a parameter"
-
-[[failure]]
-engine = "rio"
-case = "cud_stops_at_the_bottom_margin"
-reason = "CUD passes the bottom margin: the cursor ends on the last row instead of stopping at row 3"
-=======
 case = "cols_grow_keeps_the_screen_top"
 reason = "pulls scrollback onto the screen when widening: screen [a, bcdefgh], no scrollback, cursor (1, 7), where the plan keeps the screen top (kitty does not pull by default)"
 
@@ -478,7 +469,16 @@ reason = "does not rewrap this way: the screen is [d, \"\", \"\"] with the curso
 engine = "rio"
 case = "cols_shrink_rewraps_a_long_line"
 reason = "does not rewrap this way: the screen is [fgh, \"\", \"\"] with no wrapped row and the cursor at (0, 3)"
->>>>>>> 172f700 (test(vt-diff): cases for scrollback, alternate screens, resize, reflow and positions)
+
+[[failure]]
+engine = "rio"
+case = "csi_s_with_a_parameter_does_not_save"
+reason = "CSI 1 s saves the cursor like CSI s, where xterm ignores a parameter"
+
+[[failure]]
+engine = "rio"
+case = "cud_stops_at_the_bottom_margin"
+reason = "CUD passes the bottom margin: the cursor ends on the last row instead of stopping at row 3"
 
 [[failure]]
 engine = "rio"
@@ -502,7 +502,11 @@ reason = "clamps the count to the width, not the cells left (delete_chars), so D
 
 [[failure]]
 engine = "rio"
-<<<<<<< HEAD
+case = "decaln_fills_resets_margins_and_homes"
+reason = "DECALN keeps the scroll margins and the bold rendition: the later LF pushes no row into scrollback and Y prints bold"
+
+[[failure]]
+engine = "rio"
 case = "deccolm_without_mode_40_changes_no_text"
 reason = "clears the screen and homes the cursor on DECCOLM without mode 40: X prints at column 0"
 
@@ -518,23 +522,8 @@ reason = "answers 0 for the permanently reset modes (ANSI 1 and 13, DEC ?8)"
 
 [[failure]]
 engine = "rio"
-case = "decstr_homes_the_saved_cursor"
-reason = "has no DECSTR: the saved cursor keeps row 2, column 3 and ESC 8 restores it"
-
-[[failure]]
-engine = "rio"
-case = "decstr_resets_sgr"
-reason = "has no DECSTR: the cell stays bold"
-
-[[failure]]
-engine = "rio"
-case = "dsr_6_is_origin_relative"
-reason = "reports the absolute row: CSI 3;3 R"
-
-[[failure]]
-engine = "rio"
-case = "decaln_fills_resets_margins_and_homes"
-reason = "DECALN keeps the scroll margins and the bold rendition: the later LF pushes no row into scrollback and Y prints bold"
+case = "decsc_on_the_alternate_screen_has_its_own_slot"
+reason = "has no mode 47, so DECSC on the \"alternate\" screen overwrites the one slot and DECRC restores (2, 2): X lands on row 2"
 
 [[failure]]
 engine = "rio"
@@ -548,17 +537,28 @@ reason = "does not save origin mode in DECSC: DECRC restores with origin mode of
 
 [[failure]]
 engine = "rio"
+case = "decstr_homes_the_saved_cursor"
+reason = "has no DECSTR: the saved cursor keeps row 2, column 3 and ESC 8 restores it"
+
+[[failure]]
+engine = "rio"
+case = "decstr_resets_sgr"
+reason = "has no DECSTR: the cell stays bold"
+
+[[failure]]
+engine = "rio"
 case = "dl_deletes_lines_at_column_zero"
 reason = "DL leaves the cursor in its column instead of moving it to column 0"
 
 [[failure]]
 engine = "rio"
+case = "dsr_6_is_origin_relative"
+reason = "reports the absolute row: CSI 3;3 R"
+
+[[failure]]
+engine = "rio"
 case = "ed0_clears_pending_wrap"
 reason = "ED 0 keeps the pending wrap, so X wraps to the next row"
-=======
-case = "decsc_on_the_alternate_screen_has_its_own_slot"
-reason = "has no mode 47, so DECSC on the \"alternate\" screen overwrites the one slot and DECRC restores (2, 2): X lands on row 2"
->>>>>>> 172f700 (test(vt-diff): cases for scrollback, alternate screens, resize, reflow and positions)
 
 [[failure]]
 engine = "rio"
@@ -567,10 +567,6 @@ reason = "keeps row 0: its ED 1 loop starts at row 1 (> 1 guard)"
 
 [[failure]]
 engine = "rio"
-<<<<<<< HEAD
-case = "el0_with_pending_wrap_erases_the_last_column"
-reason = "EL 0 keeps the pending wrap and does not erase the last column: e stays"
-=======
 case = "ed2_clears_pending_wrap"
 reason = "ED 2 leaves the pending wrap, so X wraps to row 1 instead of landing in the last column of row 0 (xterm ClearScreen() calls ResetWrap)"
 
@@ -578,22 +574,16 @@ reason = "ED 2 leaves the pending wrap, so X wraps to row 1 instead of landing i
 engine = "rio"
 case = "ed2_on_a_blank_screen_pushes_nothing"
 reason = "pushes a blank screen into scrollback as one row"
->>>>>>> 172f700 (test(vt-diff): cases for scrollback, alternate screens, resize, reflow and positions)
+
+[[failure]]
+engine = "rio"
+case = "el0_with_pending_wrap_erases_the_last_column"
+reason = "EL 0 keeps the pending wrap and does not erase the last column: e stays"
 
 [[failure]]
 engine = "rio"
 case = "esc_ends_an_osc_without_dispatch"
 reason = "dispatches the OSC that ESC cut short: the title becomes \"abc\""
-
-[[failure]]
-engine = "rio"
-case = "invalid_utf8_in_a_title_is_replaced"
-reason = "drops a title with invalid UTF-8: no event"
-
-[[failure]]
-engine = "rio"
-case = "kitty_push_beyond_eight_drops_the_oldest"
-reason = "keeps an 8-deep ring that overwrites: after ten pushes and a pop of 8 the flags read 0, not 2"
 
 [[failure]]
 engine = "rio"
@@ -627,8 +617,18 @@ reason = "pushes the row scrolled out of a region whose top margin is row 0 into
 
 [[failure]]
 engine = "rio"
+case = "invalid_utf8_in_a_title_is_replaced"
+reason = "drops a title with invalid UTF-8: no event"
+
+[[failure]]
+engine = "rio"
 case = "irm_repairs_a_wide_char_pushed_off"
 reason = "insert mode leaves the wide character pushed to the right edge instead of repairing it: Xabc中"
+
+[[failure]]
+engine = "rio"
+case = "kitty_push_beyond_eight_drops_the_oldest"
+reason = "keeps an 8-deep ring that overwrites: after ten pushes and a pop of 8 the flags read 0, not 2"
 
 [[failure]]
 engine = "rio"
@@ -657,9 +657,8 @@ reason = "drops the lone 0x9B byte instead of printing one U+FFFD"
 
 [[failure]]
 engine = "rio"
-<<<<<<< HEAD
-case = "ris_keeps_the_title_stack"
-reason = "RIS clears the title stack and sends a title-reset event"
+case = "region_from_the_top_keeps_scrollback_empty"
+reason = "pushes the top row into scrollback from a region whose top margin is row 0 (decision 9: only a region covering the screen pushes)"
 
 [[failure]]
 engine = "rio"
@@ -675,15 +674,16 @@ reason = "REP repeats after a CSI sequence: the SGR does not clear the repeated 
 engine = "rio"
 case = "rep_twice_repeats_once"
 reason = "REP repeats after a REP: the second REP repeats again, so aaaaa results"
-=======
-case = "region_from_the_top_keeps_scrollback_empty"
-reason = "pushes the top row into scrollback from a region whose top margin is row 0 (decision 9: only a region covering the screen pushes)"
 
 [[failure]]
 engine = "rio"
 case = "resize_extends_tab_stops"
 reason = "writes a tab character into the cell where HT starts, so the row reads \"\\t       \\t       x\" (the stops are right) instead of spaces"
->>>>>>> 172f700 (test(vt-diff): cases for scrollback, alternate screens, resize, reflow and positions)
+
+[[failure]]
+engine = "rio"
+case = "ris_keeps_the_title_stack"
+reason = "RIS clears the title stack and sends a title-reset event"
 
 [[failure]]
 engine = "rio"
@@ -692,7 +692,6 @@ reason = "reads SGR 21 as bold off, so the cell has no double underline"
 
 [[failure]]
 engine = "rio"
-<<<<<<< HEAD
 case = "sgr24_ends_every_underline_kind"
 reason = "reads SGR 21 as bold off, so the cell has no double underline"
 
@@ -700,25 +699,16 @@ reason = "reads SGR 21 as bold off, so the cell has no double underline"
 engine = "rio"
 case = "sgr_mixed_separator_forms"
 reason = "does not accept the mixed 38;5:n and 38;2:r:g:b forms: the foreground stays default"
-=======
+
+[[failure]]
+engine = "rio"
 case = "su_in_a_region_from_the_top_keeps_scrollback_empty"
 reason = "pushes the top row into scrollback from a region whose top margin is row 0 (decision 9: only a region covering the screen pushes)"
->>>>>>> 172f700 (test(vt-diff): cases for scrollback, alternate screens, resize, reflow and positions)
 
 [[failure]]
 engine = "rio"
 case = "sub_cancels_a_csi_and_shows_the_error_glyph"
 reason = "shows no error glyph for SUB"
-
-[[failure]]
-engine = "rio"
-case = "title_past_the_osc_cap_is_truncated"
-reason = "drops the title over 255 bytes: no event"
-
-[[failure]]
-engine = "rio"
-case = "title_stack_keeps_the_newest_ten"
-reason = "keeps a stack of 4096 (all eleven restored, t1 last) and sends no event when the restored title equals the current one"
 
 [[failure]]
 engine = "rio"
@@ -742,152 +732,25 @@ reason = "stores the tab as a \\t character in the cell, so the screen text hold
 
 [[failure]]
 engine = "rio"
+case = "title_past_the_osc_cap_is_truncated"
+reason = "drops the title over 255 bytes: no event"
+
+[[failure]]
+engine = "rio"
+case = "title_stack_keeps_the_newest_ten"
+reason = "keeps a stack of 4096 (all eleven restored, t1 last) and sends no event when the restored title equals the current one"
+
+[[failure]]
+engine = "rio"
 case = "utf8_maximal_subparts"
 reason = "prints two U+FFFD for the surrogate bytes ED A0 80, where Unicode 3.9.6 (Table 3-9) gives three"
 
 [[failure]]
-<<<<<<< HEAD
 engine = "rio"
 case = "window_operations_and_title_reports_are_consumed"
 reason = "answers CSI 6 t with a 0x0 cell size report"
 
 [[failure]]
-engine = "jetty-vt"
-case = "kitty_flags_are_kept_per_screen"
-reason = "the alternate screen shares the primary stack, so the second query reads 1 and 4 instead of 0 and 1; body: plan 04 (ops::altscreen::mode_1049)"
-=======
-engine = "jetty-vt"
-case = "alt_1049_restores_the_cursor"
-reason = "DECRC restores nothing, so Z prints at the cursor after the alternate screen's XY; body: plan 02 (ops::cursor::save_cursor, restore_cursor)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "alt_1049_saves_into_the_decsc_slot"
-reason = "DECSC, DECRC and CUP do nothing, so X prints at (0, 0); body: plan 02 (ops::cursor::save_cursor, restore_cursor, position)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "alt_exit_returns_the_main_kitty_flags"
-reason = "CSI > u pushes nothing, so the flags stay 0; body: plan 03 (ops::keyboard::kitty_push)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "c0_inside_osc_is_ignored"
-reason = "the title is never reported (set_title has no body), so the case sees no event; body: plan 03 (ops::title::set_title)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "clear_with_e3_empties_screen_and_scrollback"
-reason = "CUP does not home the cursor, so it stays at (1, 1); body: plan 02 (ops::cursor::position)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "cup_overwrite"
-reason = "CUP does not move the cursor, so X prints at the cursor after f; body: plan 02 (ops::cursor::position)"
->>>>>>> 172f700 (test(vt-diff): cases for scrollback, alternate screens, resize, reflow and positions)
-
-[[failure]]
-engine = "jetty-vt"
-case = "alternate_scroll_sends_cursor_keys"
-reason = "the alternate screen is never entered, so the wheel sends nothing; body: plan 04 (ops::altscreen::mode_1049)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "alternate_scroll_follows_decckm"
-reason = "the alternate screen is never entered, so the wheel sends nothing; body: plan 04 (ops::altscreen::mode_1049)"
-
-[[failure]]
-<<<<<<< HEAD
 engine = "rio"
 case = "xthimouse_form_is_consumed"
 reason = "scrolls down by the first parameter instead of consuming the XTHIMOUSE form"
-=======
-engine = "jetty-vt"
-case = "decsc_on_the_alternate_screen_has_its_own_slot"
-reason = "CUP, DECSC and DECRC do nothing, so X prints at (0, 0); body: plan 02 (ops::cursor::position, save_cursor, restore_cursor)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "ed1_cursor_row1_clears_row0"
-reason = "ED 1 erases nothing and CUP does not move the cursor, so both rows keep their text; body: plan 02 (ops::erase::erase_above)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "ed2_blanks_take_only_the_background"
-reason = "SGR sets no color, so the cleared cell keeps the default background; body: plan 02 (ops::sgr::sgr)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "full_screen_region_pushes_into_scrollback"
-reason = "CUP does not move the cursor, so it ends at (2, 1) instead of (2, 0); body: plan 02 (ops::cursor::position, ops::scroll::set_margins)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "mode_1048_saves_and_restores_the_cursor"
-reason = "CUP, DECSC and DECRC do nothing, so X prints at (0, 0); body: plan 02 (ops::cursor::position, save_cursor, restore_cursor)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "osc_title_keeps_every_semicolon"
-reason = "the title is never reported (set_title has no body); body: plan 03 (ops::title::set_title)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "positions_below_a_region_from_the_top_keep_their_text"
-reason = "DECSTBM and CUP do nothing, so the LF scrolls the whole screen and the marked text moves up; body: plan 02 (ops::scroll::set_margins, ops::cursor::position)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "region_below_the_top_never_pushes"
-reason = "DECSTBM sets no margins, so the LF scrolls the whole screen into scrollback; body: plan 02 (ops::scroll::set_margins)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "region_from_the_top_keeps_scrollback_empty"
-reason = "DECSTBM and CUP do nothing, so the LF scrolls the whole screen into scrollback; body: plan 02 (ops::scroll::set_margins, ops::cursor::position)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "reply_order_follows_query_order"
-reason = "CSI 5 n and CSI 6 n send no reply, so only the bell appears; body: plan 03 (ops::reply::device_status)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "reply_policy_turns_a_kind_off"
-reason = "CSI 6 n sends no reply, so the cursor-position reply is missing; body: plan 03 (ops::reply::device_status)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "resize_clamps_the_saved_cursor"
-reason = "CUP, DECSC and DECRC do nothing, so X prints at (0, 0); body: plan 02 (ops::cursor::position, save_cursor, restore_cursor)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "resize_extends_tab_stops"
-reason = "HT does not move the cursor, so x prints at column 0; body: plan 02 (ops::tabs::horizontal_tab)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "resize_keeps_a_pending_synchronized_update"
-reason = "mode 2026 holds no damage back, so the resize reports every row as changed; body: plan 03 (ops::sync::mode_changed)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "resize_resets_the_scroll_region"
-reason = "DECSTBM and CUP do nothing, so the text stays where it was written; body: plan 02 (ops::scroll::set_margins, ops::cursor::position)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "rows_shrink_drops_rows_below_the_cursor"
-reason = "CUP does not move the cursor, so it stays on the last row and the shrink pushes two rows; body: plan 02 (ops::cursor::position)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "sgr21_double_underline"
-reason = "SGR sets no attribute, so the cell has no double underline; body: plan 02 (ops::sgr::sgr)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "su_in_a_region_from_the_top_keeps_scrollback_empty"
-reason = "DECSTBM and SU do nothing, so the screen keeps a, b, c; body: plan 02 (ops::scroll::set_margins, ops::scroll::up)"
->>>>>>> 172f700 (test(vt-diff): cases for scrollback, alternate screens, resize, reflow and positions)

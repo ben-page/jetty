@@ -1,17 +1,3 @@
-`CSI 2 J`
-`CSI 3 J`
-`DECSET 47`
-`DECSET 1047` · `1048`
-`DECSET 1049`
-Scroll region into scrollback
-Scrollback storage
-Viewport
-Alternate screen
-Resize: rows
-Resize: columns
-Resize side effects
-Minimum size
-Absolute line numbers
 Text extraction
 Word and line boundaries
 Regex search over scrollback
