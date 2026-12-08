@@ -130,7 +130,6 @@ pub(super) struct TextCell<'a> {
     /// The cell holding the character.
     pub(super) point: Point,
     /// The last column the character covers: a wide character's spacer.
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by plan 06 Task 3"))]
     pub(super) last: u16,
     pub(super) ch: char,
     /// The zero-width characters attached to the cell.
