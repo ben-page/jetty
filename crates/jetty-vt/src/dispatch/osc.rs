@@ -53,14 +53,15 @@ fn shell_mark(ctx: &mut Ctx<'_>, protocol: MarkProtocol, payload: &[u8]) {
     }
 }
 
-/// The kind byte and the `;`-separated fields after it. An empty payload is no mark.
+/// The kind byte and the `;`-separated fields after it. An empty payload, or a kind byte followed by anything but
+/// `;`, is no mark.
 fn frame_mark(protocol: MarkProtocol, payload: &[u8]) -> Option<ShellMark> {
     let (&kind, rest) = payload.split_first()?;
     let fields = if rest.is_empty() {
         Vec::new()
     } else {
-        let rest = rest.strip_prefix(b";").unwrap_or(rest);
-        rest.split(|&byte| byte == b';')
+        rest.strip_prefix(b";")?
+            .split(|&byte| byte == b';')
             .map(<[u8]>::to_vec)
             .collect()
     };
@@ -108,5 +109,10 @@ mod tests {
             (MarkProtocol::Osc633, b'A', vec![])
         );
         assert_eq!(frame_mark(MarkProtocol::Osc133, b""), None);
+        assert_eq!(frame_mark(MarkProtocol::Osc133, b"Axyz"), None);
+        assert_eq!(
+            frame_mark(MarkProtocol::Osc133, b"A;xyz").map(|m| m.fields),
+            Some(vec![b"xyz".to_vec()])
+        );
     }
 }

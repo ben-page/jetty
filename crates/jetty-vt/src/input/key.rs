@@ -128,10 +128,12 @@ impl NamedKey {
     /// key.
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
-        if let Some(n) = name
-            .strip_prefix('f')
-            .and_then(|digits| digits.parse::<u8>().ok())
+        if let Some(digits) = name.strip_prefix('f')
+            && !digits.is_empty()
+            && !digits.starts_with('0')
+            && digits.bytes().all(|byte| byte.is_ascii_digit())
         {
+            let n = digits.parse::<u8>().ok()?;
             return FUNCTION_KEYS.contains(&n).then_some(Self::F(n));
         }
         Self::FIXED
@@ -156,7 +158,7 @@ mod tests {
         assert_eq!(NamedKey::PageUp.name(), "page-up");
         assert_eq!(NamedKey::F(5).name(), "f5");
         assert_eq!(NamedKey::from_name("kp-0"), Some(NamedKey::Kp0));
-        for unknown in ["f0", "f36", "f", "hyperspace", ""] {
+        for unknown in ["f0", "f36", "f", "f05", "f+5", "hyperspace", ""] {
             assert_eq!(NamedKey::from_name(unknown), None, "{unknown:?}");
         }
     }
