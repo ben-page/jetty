@@ -342,21 +342,6 @@ reason = "the title is never reported (set_title has no body), so the case sees 
 
 [[failure]]
 engine = "jetty-vt"
-case = "cbt_moves_back_n_stops"
-reason = "CBT does nothing yet (screen row 0: expected \"        X\" got \"X\"); body: plan 02 (ops::tabs::backward_tab)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "cbt_stops_at_column_zero"
-reason = "CBT does nothing yet (screen row 0: expected \"Xbcd\" got \"abcdX\"); body: plan 02 (ops::tabs::backward_tab)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "cht_moves_forward_n_stops"
-reason = "CHT does nothing yet (screen row 0: expected \"                X\" got \"X\"); body: plan 02 (ops::tabs::forward_tab)"
-
-[[failure]]
-engine = "jetty-vt"
 case = "csi_s_with_a_parameter_does_not_save"
 reason = "CSI s saves nothing yet (stub); once implemented CSI 1 s will still save, because the CSI table passes no Sequence to save_cursor_sco and the parameter check cannot run; needs a routing fix in plan 01's dispatch/csi.rs (owner)"
 
@@ -494,26 +479,6 @@ reason = "EL does nothing yet (screen row 0: expected \"    efgh\" got \"abcdefg
 engine = "jetty-vt"
 case = "el2_erases_the_line"
 reason = "EL does nothing yet (screen row 0: expected \"\" got \"abc\"); body: plan 02 (ops::erase::erase_line)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "ht_does_not_erase"
-reason = "HT does nothing yet (screen row 0: expected \"abcdefghXj\" got \"Xbcdefghij\"); body: plan 02 (ops::tabs::horizontal_tab)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "ht_moves_to_the_next_stop"
-reason = "HT does nothing yet (screen row 0: expected \"a       b       c\" got \"abc\"); body: plan 02 (ops::tabs::horizontal_tab)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "ht_stops_at_the_last_column"
-reason = "HT does nothing yet (screen row 0: expected \"a        X\" got \"aX\"); body: plan 02 (ops::tabs::horizontal_tab)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "hts_sets_a_stop"
-reason = "HTS does nothing yet (screen row 0: expected \"    X\" got \"X\"); body: plan 02 (ops::tabs::set_tab_stop)"
 
 [[failure]]
 engine = "jetty-vt"
@@ -664,26 +629,6 @@ reason = "SU does nothing yet (screen row 1: expected \"c\" got \"b\"); body: pl
 engine = "jetty-vt"
 case = "su_scrolls_into_scrollback"
 reason = "SU does nothing yet (screen row 0: expected \"c\" got \"a\"); body: plan 02 (ops::scroll::up)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "tab_stops_survive_a_resize"
-reason = "TBC and HT do nothing yet (screen row 0: expected \"                        X\" got \"X\"); body: plan 02 (ops::tabs::clear_tab_stops)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "tbc3_clears_every_stop"
-reason = "TBC and HT do nothing yet (screen row 0: expected \"                             X\" got \"X\"); body: plan 02 (ops::tabs::clear_tab_stops)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "tbc3_then_grow_adds_no_stops"
-reason = "TBC and HT do nothing yet (screen row 0: expected \"                   X\" got \"X\"); body: plan 02 (ops::tabs::clear_tab_stops)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "tbc_clears_the_stop_at_the_cursor"
-reason = "TBC and HT do nothing yet (screen row 0: expected \"                X\" got \"X\"); body: plan 02 (ops::tabs::clear_tab_stops)"
 
 [[failure]]
 engine = "rio"
