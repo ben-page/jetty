@@ -69,3 +69,15 @@ carries `#[expect(<lint>, reason = "body: plan 0N")]`; it fails once the body ex
 primitive that no operation calls yet carries `#[expect(dead_code, reason = "used by plan 0N")]`, with
 `cfg_attr(not(test), ...)` where its own tests use it. The routing tables belong to plan 01: later plans fill the
 bodies the tables name and never edit the tables.
+
+## Where the engine follows xterm over the first plan
+
+Plan 01's corpus ruled these against primary sources (xterm-snapshots fe8ad11, the VT100 user guide, Ghostty); each has
+a corpus case in `tools/vt-diff/corpus/01-*.toml` with the quotes.
+
+- **BEL inside a string rings the bell.** Inside DCS passthrough the byte is still `put` as data and also rings; inside
+  APC, PM, SOS and an ignored DCS it rings (xterm `CASE_BELL`). Only OSC treats BEL as its terminator.
+- **SUB cancels a sequence and prints U+2426**, the error glyph (xterm `CASE_SUB` for terminal id above 200). CAN prints
+  nothing.
+- **A wide character in the last column with autowrap off is dropped**, and the cursor stays (inventory; Ghostty).
+- **A zero-width mark at column 0 is dropped**, also right after a soft wrap.
