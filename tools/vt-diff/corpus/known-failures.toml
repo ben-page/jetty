@@ -372,66 +372,6 @@ reason = "DL does nothing yet (screen row 1: expected \"d\" got \"b\"); body: pl
 
 [[failure]]
 engine = "jetty-vt"
-case = "ech_erases_without_moving"
-reason = "ECH does nothing yet (screen row 0: expected \"ab   fgh\" got \"abcdefgh\"); body: plan 02 (ops::erase::erase_chars)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "ech_repairs_a_wide_char_at_its_end"
-reason = "ECH does nothing yet (screen row 0: expected \"a   cd\" got \"ab中cd\"); body: plan 02 (ops::erase::erase_chars)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "ech_stops_at_the_end_of_the_line"
-reason = "ECH does nothing yet (screen row 0: expected \"ab\" got \"abcde\"); body: plan 02 (ops::erase::erase_chars)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "ed0_blanks_take_only_the_background"
-reason = "ED does nothing yet (screen row 0: expected \"\" got \"ab\"); body: plan 02 (ops::erase::erase_below)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "ed0_clears_pending_wrap"
-reason = "ED does nothing yet (screen row 0: expected \"abcdX\" got \"abcde\"); body: plan 02 (ops::erase::erase_below)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "ed0_erases_from_the_cursor_down"
-reason = "ED does nothing yet (screen row 1: expected \"bb\" got \"bbbbb\"); body: plan 02 (ops::erase::erase_below)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "ed1_cursor_row1_clears_row0"
-reason = "ED 1 erases nothing and CUP does not move the cursor, so both rows keep their text; body: plan 02 (ops::erase::erase_above)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "el0_erases_to_the_end_of_the_line"
-reason = "EL does nothing yet (screen row 0: expected \"abc\" got \"abcdefgh\"); body: plan 02 (ops::erase::erase_line)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "el0_repairs_a_split_wide_char"
-reason = "EL does nothing yet (screen row 0: expected \"a\" got \"a中b\"); body: plan 02 (ops::erase::erase_line)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "el0_with_pending_wrap_erases_the_last_column"
-reason = "EL does nothing yet (screen row 0: expected \"abcd\" got \"abcde\"); body: plan 02 (ops::erase::erase_line)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "el1_erases_through_the_cursor"
-reason = "EL does nothing yet (screen row 0: expected \"    efgh\" got \"abcdefgh\"); body: plan 02 (ops::erase::erase_line)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "el2_erases_the_line"
-reason = "EL does nothing yet (screen row 0: expected \"\" got \"abc\"); body: plan 02 (ops::erase::erase_line)"
-
-[[failure]]
-engine = "jetty-vt"
 case = "ich_blanks_take_only_the_background"
 reason = "ICH does nothing yet (screen row 0: expected \" abc\" got \"abc\"); body: plan 02 (ops::edit::insert_chars)"
 
