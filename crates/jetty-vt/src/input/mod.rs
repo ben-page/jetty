@@ -3,6 +3,8 @@
 //! The functions read the terminal's modes and append to `out`; they never change state.
 
 mod key;
+mod keymap;
+mod legacy;
 mod mouse;
 mod mouse_report;
 mod paste;
@@ -14,13 +16,11 @@ pub use mouse::{MouseButton, MouseEvent, MouseKind};
 use crate::grid::ScreenKind;
 use crate::state::{DecMode, KittyFlags, Modes};
 
-/// Appends the bytes `event` sends. Body: plan 05.
-pub(crate) fn encode_key(
-    _modes: &Modes,
-    _kitty: KittyFlags,
-    _event: &KeyEvent,
-    _out: &mut Vec<u8>,
-) {
+/// Appends the bytes `event` sends.
+pub(crate) fn encode_key(modes: &Modes, _kitty: KittyFlags, event: &KeyEvent, out: &mut Vec<u8>) {
+    if event.kind != KeyKind::Release {
+        legacy::encode(modes, event, out);
+    }
 }
 
 /// Appends the bytes pasting `text` sends.
