@@ -229,9 +229,9 @@ pub const MAX_SEARCH_ERROR: usize = 1024;    // bytes of SearchOutcome::BadPatte
 ### `jetty-term` (Task 4; Task 6 deletes the old-wire adapters)
 
 ```rust
-// wire.rs (pub(crate)): conversions; exhaustive matches on the protocol side
+// wire.rs (pub(crate)): conversions; the protocol enums are #[non_exhaustive], so matches on them end in a wildcard (key name: None; screen: Primary; span: Word)
 fn key_event(ev: &jetty_protocol::KeyEvent) -> Option<jetty_vt::KeyEvent>;   // None: F(n) outside 1..=35
-fn mouse_event(ev: &jetty_protocol::MouseEvent) -> Option<jetty_vt::MouseEvent>; // None: button > 3, or an unknown kind
+fn mouse_event(ev: jetty_protocol::MouseEvent) -> Option<jetty_vt::MouseEvent>; // None: button > 3, or an unknown kind
 fn modifiers(bits: u8) -> jetty_vt::Modifiers;                                // from_bits_truncate
 fn to_wire(p: jetty_vt::Position) -> Pos;
 fn from_wire(p: Pos) -> jetty_vt::Position;
@@ -451,7 +451,7 @@ modify `src/lib.rs` (modules, re-exports). Skip any method P9 found under anothe
 - [ ] **Step 2: Run and see them fail.** `cargo test -p jetty-term --test wire` and `cargo test -p jetty-term wire::` →
   compile errors on the new names.
 - [ ] **Step 3: Implement.**
-  - `wire.rs` as specified. The protocol-side matches are exhaustive. `KeyName` to `NamedKey` goes by variant, not by
+  - `wire.rs` as specified. Protocol-side matches carry a wildcard arm (the enums are #[non_exhaustive]). `KeyName` to `NamedKey` goes by variant, not by
     name string.
   - `input.rs` converts with `wire` and calls the engine.
   - `query.rs`:
