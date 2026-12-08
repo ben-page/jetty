@@ -1,0 +1,19 @@
+//! Jetty's VT engine: a byte parser, screen state, replies and input encoding.
+//!
+//! The crate is pure. It depends on no Jetty crate, no `serde`, and does no I/O, threading or clock reads; time
+//! arrives as an argument. The architecture is described in `docs/engineering/jetty-vt.md`.
+
+#![forbid(unsafe_code)]
+#![allow(
+    dead_code,
+    reason = "scaffold: Terminal (Task 6) uses every item; Task 6 deletes this line"
+)]
+
+#[macro_use]
+mod flags;
+mod grid;
+
+pub use grid::{
+    Attrs, Blink, Cell, CellKind, Color, DamageReport, MarkKinds, Row, Style, StyleId, Styles,
+    Underline,
+};
