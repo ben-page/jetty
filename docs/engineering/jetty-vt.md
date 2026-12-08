@@ -173,3 +173,43 @@ Rulings: [plan 03](../superpowers/plans/2026-12-08-jetty-vt-03-modes-replies-eve
   columns a later grow adds, and untracked columns get a stop every eighth column (D3).
 - `note_control` runs before every control, ESC, CSI other than REP, OSC and DCS and forgets `last_printed`, so REP
   repeats the last graphic character only if nothing but printing came between.
+
+## Storage: scrollback, positions, screens and resize (plan 04)
+
+**A `Position`** is a screen, a logical line number and a content offset in that line. A wide character counts 2 and a
+leading spacer 0, so an offset depends on the text and not on the width: reflow re-splits a line without changing any
+offset in it, and a position keeps naming its character. Numbers rise and are never reused.
+
+**Where numbers live.** `History` owns them: its `LineIndex` keeps the first held row of each held line, so a row's
+start is found by line in O(1) and by history row in O(log lines), then O(rows of the line) within the line. A live
+row's start is derived from live row 0's start and the wraps above it (a wrapped row continues its line by
+`content_len`; any other row starts the next line), so neither `Row` nor an operation carries a number. Numbers continue
+through eviction, clearing and RIS, so a position from before a reset names nothing after it.
+
+**What may change meaning.** Live rows a program edits in place (design §5.4), and rows a rows-shrink drops below the
+cursor. History positions never change; evicted or cleared text has no location. The alternate screen keeps no
+scrollback: entering 1049, leaving 1047 and ED 2 retire its numbers.
+
+**The viewport** is anchored to the text at its top row, not to an offset, so it stays put as output arrives. If that
+text is evicted it pins to the oldest row. It returns to the bottom on a screen switch and on ED 3; snapping on output
+is host policy.
+
+**Screen switches.** The target screen takes the cursor (with pending wrap and pen), margins, tab stops and charsets of
+the screen being left; each screen keeps its own saved cursor and kitty stack, and every target row is damaged.
+Clearing follows xterm per mode: 47 never, 1047 on exit, 1049 on entry. ED 2 pushes rows up to the last non-blank one
+into scrollback; ED 3 clears it.
+
+**Resize** takes columns first, then rows, on both screens. The primary screen reflows; the alternate one truncates.
+Shrinking rows pushes only the top rows needed to keep the cursor on screen and drops rows below it; growing pulls
+rows back from history. A saved cursor moves with its rows. Margins reset, tab stops follow the
+width, DECOM resets.
+
+**Reflow** (`grid/reflow`): locate the cursor by line and offset; take the held rows and the used screen rows; re-split
+each soft-wrapped line with `Rewrapper`, carrying a row's shell marks and exit status to the row that receives its
+first cell; rebuild `History` from the rows above the screen; relocate the cursor by its offset (one past the last
+column is a pending wrap, beyond it clamps). Placement keeps the old screen-top text on screen with the rest of its
+line, so history rows joined to that line can move onto the screen; scrollback is not otherwise pulled down. In one
+column a wide character becomes two blanks, so no later offset shifts.
+
+**`GridCursor`.** `grid` cannot name `state`, so the cursor crosses the boundary as a `GridCursor` (row, column,
+pending wrap) that `ops::resize` builds and unpacks.
