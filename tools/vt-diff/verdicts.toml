@@ -1,0 +1,96 @@
+# One table per corpus case on which rio-vt and alacritty_terminal differ (see tests/corpus.rs).
+#
+# verdict:  rio-bug | alacritty-bug | policy | expected
+# evidence: one entry per source consulted; at least two. A difference is a lead, not a verdict (ADR-0018):
+#           it is judged against the DEC manuals, xterm and another independent terminal. The rio-bug verdicts cite the VT100 User
+#           Guide and VT510 manual, xterm (ThomasDickey/xterm-snapshots master, read 2026-12-07) and tmux or Ghostty
+#           source, each as read from the primary source; line numbers are those of that read.
+# upstream: the issue URL, or "".
+
+[[verdict]]
+case = "origin_mode_set_homes_cursor"
+verdict = "rio-bug"
+evidence = [
+  "VT100 User Guide, chapter 3, DECOM: Origin Mode (https://vt100.net/docs/vt100-ug/chapter3.html#DECOM): \"The cursor is moved to the new home position when this mode is set or reset.\"",
+  "VT510 Programmer Reference Manual, DECOM (https://vt100.net/docs/vt510-rm/DECOM.html): \"When DECOM is set, the home cursor position is at the upper-left corner of the screen, within the margins\"; \"When DECOM is reset, the home cursor position is at the upper-left corner of the screen\"",
+  "xterm charproc.c, dpmodes() (line 7587), case srm_DECOM (line 7691): applies the flag with func (set or reset) and then calls CursorSet(screen, 0, 0, xw->flags), so both directions home the cursor",
+  "tmux input.c: input_csi_dispatch_sm_private (line 2222), case 6 DECOM (line 2241): screen_write_mode_set(MODE_ORIGIN) then screen_write_cursormove(sctx, 0, 0, 1); input_csi_dispatch_rm_private (line 2125), case 6 (line 2143): screen_write_mode_clear(MODE_ORIGIN) then the same cursormove",
+  "Ghostty src/terminal/stream_terminal.zig, Handler.setMode (line 2062): '.origin => self.terminal.setCursorPos(1, 1)' for both enable and disable",
+  "raphamorim/rio#2151 and PR #2153: rio-vt 0.5.32 sets the flag only; 'abc ESC[?6h' leaves the cursor at (0,3) in rio-vt and (0,0) in alacritty_terminal (this harness, case origin_mode_set_homes_cursor)",
+]
+upstream = "https://github.com/raphamorim/rio/issues/2151"
+
+[[verdict]]
+case = "origin_mode_region_set_reset"
+verdict = "rio-bug"
+evidence = [
+  "Set: every source above homes to the top-left of the scrolling region (VT510 DECOM: 'within the margins'; xterm dpmodes srm_DECOM CursorSet(0,0); tmux input_csi_dispatch_sm_private case 6; Ghostty setMode .origin); rio-vt 0.5.32 does not, so 'X' lands after 'abc' (this harness, dump of this case)",
+  "Reset: VT100 User Guide, chapter 3, DECOM: Origin Mode (https://vt100.net/docs/vt100-ug/chapter3.html#DECOM): \"The cursor is moved to the new home position when this mode is set or reset.\"",
+  "Reset: VT510 Programmer Reference Manual, DECOM (https://vt100.net/docs/vt510-rm/DECOM.html): \"When DECOM is set, the home cursor position is at the upper-left corner of the screen, within the margins\"; \"When DECOM is reset, the home cursor position is at the upper-left corner of the screen\"",
+  "Reset: xterm charproc.c, dpmodes() (line 7587), case srm_DECOM (line 7691): applies the flag with func (set or reset) and then calls CursorSet(screen, 0, 0, xw->flags), so both directions home the cursor; tmux input.c: input_csi_dispatch_sm_private (line 2222), case 6 DECOM (line 2241): screen_write_mode_set(MODE_ORIGIN) then screen_write_cursormove(sctx, 0, 0, 1); input_csi_dispatch_rm_private (line 2125), case 6 (line 2143): screen_write_mode_clear(MODE_ORIGIN) then the same cursormove; Ghostty src/terminal/stream_terminal.zig, Handler.setMode (line 2062): '.origin => self.terminal.setCursorPos(1, 1)' for both enable and disable",
+  "alacritty_terminal homes on set only. In this case neither engine homes on reset (both draw 'Z' right after 'y'), so the reset half agrees only because both are wrong: alacritty-bug on reset, rio-bug on set and reset (rio PR #2153 adds both)",
+]
+upstream = "https://github.com/raphamorim/rio/issues/2151"
+
+[[verdict]]
+case = "blank_line_delete_inverse"
+verdict = "rio-bug"
+evidence = [
+  "VT510 DL (https://vt100.net/docs/vt510-rm/DL.html): \"The terminal adds blank lines with no visual character attributes at the bottom of the scrolling region.\"",
+  "xterm screen.c: ScrnInsertLine (line 1227) and ScrnDeleteLine (1275) call ScrnClearLines (1089), and ClearCells (839) fills with flags = TERM_COLOR_FLAGS(xw); ptyx.h defines COLOR_FLAGS as (FG_COLOR | BG_COLOR) (plus direct-color bits), so new blank cells keep colors only, not inverse, underline or strike",
+  "tmux screen-write.c: screen_write_insertline (line 1706) and screen_write_deleteline (1750) take only 'u_int bg' and fill with it (grid_view_insert_lines_region / delete_lines_region(..., bg)); input.c input_csi_dispatch (ED/IL/DL) passes bg = ictx->cell.cell.bg (line 1547), never the whole cell style",
+  "Ghostty src/terminal/Screen.zig: blankCell (line 2070) returns 'self.cursor.style.bgCell() orelse .{}', and cursorRowFillBackground (line 1463) fills the row exposed by scrolling with it: background only",
+  "raphamorim/rio#2152 and PR #2154: Square::reset(template) copies the template's whole style id, alacritty_terminal's Cell::reset keeps only template.bg; 'ESC[7m ESC[M' paints an inverse bar in rio-vt 0.5.32 and stays blank in alacritty_terminal",
+]
+upstream = "https://github.com/raphamorim/rio/issues/2152"
+
+[[verdict]]
+case = "blank_line_erase_display_inverse"
+verdict = "rio-bug"
+evidence = [
+  "VT510 ED (https://vt100.net/docs/vt510-rm/ED.html): \"When you erase complete lines, they become single-height, single-width lines, with all visual character attributes cleared.\"",
+  "VT100 User Guide, chapter 3, ED: Erase In Display: a completely erased line returns to single width (it says nothing on colors; background color erase is an xterm extension, not a DEC feature)",
+  "xterm screen.c: ClearCells (839) fills with flags = TERM_COLOR_FLAGS(xw); ptyx.h defines COLOR_FLAGS as (FG_COLOR | BG_COLOR) (plus direct-color bits), so new blank cells keep colors only, not inverse, underline or strike",
+  "tmux input.c input_csi_dispatch case INPUT_CSI_ED: screen_write_clearendofscreen / clearstartofscreen / clearscreen(sctx, bg) with bg = ictx->cell.cell.bg (line 1547); screen_write_clearscreen is declared in screen-write.c (line 2205) with only 'u_int bg'",
+  "raphamorim/rio#2152 ('Also affected: erase-display'): 'ESC[7m ESC[2J' turns the whole screen inverse in rio-vt and stays blank in alacritty_terminal; rio-vt already does background-only for ESC [ K, X and P via Grid::blank_with_bg (PR #2154)",
+]
+upstream = "https://github.com/raphamorim/rio/issues/2152"
+
+[[verdict]]
+case = "blank_line_scroll_underline"
+verdict = "rio-bug"
+evidence = [
+  "VT510 DL/ED (https://vt100.net/docs/vt510-rm/DL.html): new blank lines are added \"with no visual character attributes\"; in the part of VT100 User Guide chapter 3 read (second half of the page) there is no insert/delete-line text, so the VT100 manual is not cited for this case",
+  "xterm screen.c: ScrnInsertLine (line 1227) and ScrnDeleteLine (1275) call ScrnClearLines (1089), and ClearCells (839) fills with flags = TERM_COLOR_FLAGS(xw); ptyx.h defines COLOR_FLAGS as (FG_COLOR | BG_COLOR) (plus direct-color bits), so new blank cells keep colors only, not inverse, underline or strike",
+  "tmux screen-write.c: screen_write_insertline (line 1706) and screen_write_deleteline (1750) take only 'u_int bg' and fill with it (grid_view_insert_lines_region / delete_lines_region(..., bg)); input.c input_csi_dispatch (ED/IL/DL) passes bg = ictx->cell.cell.bg (line 1547), never the whole cell style",
+  "Ghostty src/terminal/Screen.zig: blankCell (line 2070) returns 'self.cursor.style.bgCell() orelse .{}', and cursorRowFillBackground (line 1463) fills the row exposed by scrolling with it: background only",
+  "raphamorim/rio#2152, 'What happens': scrolling with underline on underlines every new line across its full width in rio-vt 0.5.32; in alacritty_terminal only the written text is underlined (this harness)",
+]
+upstream = "https://github.com/raphamorim/rio/issues/2152"
+
+[[verdict]]
+case = "styles_over_65536"
+verdict = "rio-bug"
+evidence = [
+  "docs/superpowers/plans/2026-12-07-rio-vt-spike.md, Correctness: rio interns styles with a u16 id; past 65,536 live styles new cells fall back to the default style, so colors are lost (truecolor images, gradients, lolcat-style output)",
+  "alacritty_terminal keeps every color: the case's color differences are each an Rgb foreground in alacritty_terminal against the default foreground in rio-vt 0.5.32",
+]
+upstream = ""
+
+[[verdict]]
+case = "reflow_narrow_then_wide"
+verdict = "policy"
+evidence = [
+  "docs/superpowers/plans/2026-12-07-rio-vt-spike.md, Correctness: after a reflow, alacritty_terminal drops a trailing space that spilled onto its own row; rio-vt keeps the row (one more history line); judged harmless",
+  "Fuzz reproducer '0123456789<space><space> \\r\\n' then a narrow resize shows the same difference (spike write-up, fuzz table: policy difference, harmless)",
+]
+upstream = ""
+
+[[verdict]]
+case = "zwj_family_mode2027"
+verdict = "expected"
+evidence = [
+  "rio-vt honours mode 2027 (grapheme clustering): a ZWJ family is one two-cell cluster; alacritty_terminal has no mode 2027 and gives the wcwidth sum (spike write-up, Correctness)",
+  "The harness runs rio with grapheme clustering off by default (Jetty would use set_grapheme_clustering(false)); this case turns it on explicitly, so the difference is the point of the case",
+]
+upstream = ""
