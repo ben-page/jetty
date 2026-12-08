@@ -52,6 +52,12 @@ pub struct NotifyPolicy {
     on_screen: HashMap<u32, TerminalId>,
     /// When a program notification last showed for a terminal.
     last_program: HashMap<TerminalId, Instant>,
+    /// Shows decided but not yet reported back ([`NotifyPolicy::shown`] or [`NotifyPolicy::show_failed`]), per
+    /// terminal.
+    in_flight: HashMap<TerminalId, u32>,
+    /// How many of a terminal's in-flight shows were withdrawn before they arrived (the oldest ones: the service
+    /// reports in order).
+    doomed: HashMap<TerminalId, u32>,
     paused_until: Option<Instant>,
     markup: bool,
 }
@@ -117,6 +123,7 @@ impl NotifyPolicy {
         let was_looking = std::mem::take(&mut self.looking);
         let mut present = HashMap::new();
         let mut looked_at = Vec::new();
+        let mut new_shows = Vec::new();
         for (t, ws) in terminals(view) {
             let id = t.view.id;
             let status = t.view.status;
@@ -149,6 +156,7 @@ impl NotifyPolicy {
                     ws,
                     self.markup,
                 );
+                new_shows.push(id);
                 out.push(NotifyAction::Show {
                     term: id,
                     summary,
@@ -170,6 +178,16 @@ impl NotifyPolicy {
         for id in closing {
             self.on_screen.remove(&id);
             out.insert(0, NotifyAction::Close(id));
+        }
+        // Shows still on their way for a withdrawn terminal are closed when they arrive; this view's own shows
+        // were decided after the withdrawal.
+        for (term, n) in &self.in_flight {
+            if !present.contains_key(term) || looked_at.contains(term) {
+                self.doomed.insert(*term, *n);
+            }
+        }
+        for term in new_shows {
+            *self.in_flight.entry(term).or_default() += 1;
         }
         self.last_program.retain(|t, _| present.contains_key(t));
         out
@@ -210,6 +228,7 @@ impl NotifyPolicy {
             _ => 1,
         };
         self.last_program.insert(n.term, now);
+        *self.in_flight.entry(n.term).or_default() += 1;
         vec![NotifyAction::Show {
             term: n.term,
             summary,
@@ -219,8 +238,43 @@ impl NotifyPolicy {
     }
 
     /// Records the service's `id` for a notification shown for `term`.
-    pub fn shown(&mut self, term: TerminalId, id: u32) {
+    ///
+    /// Returns false when the terminal's notifications were withdrawn (looked at, ended, cleared) while this one
+    /// was on its way: the caller closes it at once, and it is not tracked. Shows are reported in the order they
+    /// were decided.
+    pub fn shown(&mut self, term: TerminalId, id: u32) -> bool {
+        self.settle(term);
+        if let Some(d) = self.doomed.get_mut(&term) {
+            *d -= 1;
+            if *d == 0 {
+                self.doomed.remove(&term);
+            }
+            return false;
+        }
         self.on_screen.insert(id, term);
+        true
+    }
+
+    /// Reports that a show for `term` was never made (the service failed or dropped it), in the order shows were
+    /// decided.
+    pub fn show_failed(&mut self, term: TerminalId) {
+        self.settle(term);
+        if let Some(d) = self.doomed.get_mut(&term) {
+            *d -= 1;
+            if *d == 0 {
+                self.doomed.remove(&term);
+            }
+        }
+    }
+
+    /// One in-flight show of `term` is settled.
+    fn settle(&mut self, term: TerminalId) {
+        if let Some(n) = self.in_flight.get_mut(&term) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                self.in_flight.remove(&term);
+            }
+        }
     }
 
     /// Forgets a notification the service closed or the user dismissed.
@@ -233,8 +287,10 @@ impl NotifyPolicy {
         self.on_screen.get(&id).copied()
     }
 
-    /// Closes every notification on screen.
+    /// Closes every notification on screen; those still on their way are closed when they arrive
+    /// ([`NotifyPolicy::shown`] returns false for them).
     pub fn clear_all(&mut self) -> Vec<NotifyAction> {
+        self.doomed.clone_from(&self.in_flight);
         let mut ids: Vec<u32> = self.on_screen.drain().map(|(id, _)| id).collect();
         ids.sort_unstable();
         ids.into_iter().map(NotifyAction::Close).collect()
@@ -316,7 +372,9 @@ mod tests {
     )]
     use super::*;
     use crate::fixtures::{muted, one, term, tid, with};
-    use jetty_protocol::{AttentionView, NotificationView, OccasionView, StatusView, UrgencyView};
+    use jetty_protocol::{
+        AttentionView, NotificationView, OccasionView, OverviewTerminal, StatusView, UrgencyView,
+    };
     use std::time::Duration;
 
     fn settings() -> NotificationSettings {
@@ -803,5 +861,102 @@ mod tests {
 
     fn view_two(a: StatusView) -> OverviewView {
         view_two_status(a, StatusView::Working)
+    }
+
+    fn looking() -> impl FnOnce(&mut OverviewTerminal) {
+        |t| t.looking = true
+    }
+
+    #[test]
+    fn withdrawn_while_in_flight_is_closed_on_arrival() {
+        // Looked at while the notification was on its way.
+        let (mut p, t0) = primed(StatusView::Working);
+        let a = p.on_view(
+            &one(vec![term(1, StatusView::NeedsYou)]),
+            &settings(),
+            at(t0, 1),
+        );
+        assert_eq!(shows(&a).len(), 1);
+        let seen = one(vec![with(term(1, StatusView::NeedsYou), looking())]);
+        assert!(
+            p.on_view(&seen, &settings(), at(t0, 2)).is_empty(),
+            "nothing known to close yet"
+        );
+        assert!(!p.shown(tid(1), 5), "it arrives withdrawn");
+        assert_eq!(p.term_of(5), None);
+
+        // Ended while the notification was on its way.
+        let (mut p, t0) = primed(StatusView::Working);
+        p.on_view(
+            &one(vec![term(1, StatusView::NeedsYou)]),
+            &settings(),
+            at(t0, 1),
+        );
+        p.on_view(&one(vec![]), &settings(), at(t0, 2));
+        assert!(!p.shown(tid(1), 6));
+
+        // Cleared while on its way.
+        let (mut p, t0) = primed(StatusView::Working);
+        p.on_view(
+            &one(vec![term(1, StatusView::NeedsYou)]),
+            &settings(),
+            at(t0, 1),
+        );
+        assert!(p.clear_all().is_empty());
+        assert!(!p.shown(tid(1), 7));
+    }
+
+    #[test]
+    fn a_show_decided_after_the_withdrawal_is_kept() {
+        let (mut p, t0) = primed(StatusView::Working);
+        p.on_view(
+            &one(vec![term(1, StatusView::NeedsYou)]),
+            &settings(),
+            at(t0, 1),
+        );
+        let seen = one(vec![with(term(1, StatusView::NeedsYou), looking())]);
+        p.on_view(&seen, &settings(), at(t0, 2));
+        p.on_view(
+            &one(vec![term(1, StatusView::NeedsYou)]),
+            &settings(),
+            at(t0, 3),
+        );
+        let a = p.on_view(
+            &one(vec![term(1, StatusView::Failed)]),
+            &settings(),
+            at(t0, 4),
+        );
+        assert_eq!(shows(&a).len(), 1);
+        // The service reports in the order it showed them.
+        assert!(!p.shown(tid(1), 1), "the first was withdrawn");
+        assert!(p.shown(tid(1), 2), "the second came after");
+        assert_eq!(p.term_of(2), Some(tid(1)));
+    }
+
+    #[test]
+    fn a_failed_show_dooms_nothing_later() {
+        let (mut p, t0) = primed(StatusView::Working);
+        p.on_view(
+            &one(vec![term(1, StatusView::NeedsYou)]),
+            &settings(),
+            at(t0, 1),
+        );
+        p.show_failed(tid(1));
+        let seen = one(vec![with(term(1, StatusView::NeedsYou), looking())]);
+        p.on_view(&seen, &settings(), at(t0, 2));
+        p.on_view(
+            &one(vec![term(1, StatusView::NeedsYou)]),
+            &settings(),
+            at(t0, 3),
+        );
+        p.on_view(
+            &one(vec![term(1, StatusView::Failed)]),
+            &settings(),
+            at(t0, 4),
+        );
+        assert!(
+            p.shown(tid(1), 9),
+            "nothing was in flight at the withdrawal"
+        );
     }
 }

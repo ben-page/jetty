@@ -14,7 +14,7 @@ use crate::ports::{Notifier, TrayIcon};
 
 /// The most notification calls queued for a slow server; more are dropped.
 const NOTIFY_QUEUE: usize = 64;
-/// The most tray calls queued for a slow host; more are dropped (the latest model is kept regardless).
+/// The most tray calls queued for a slow host (at most one `Set` among them); more are dropped.
 const ICON_QUEUE: usize = 16;
 /// The capability that says the server renders markup in bodies.
 const BODY_MARKUP: &str = "body-markup";
@@ -35,6 +35,8 @@ pub(super) enum NoteDone {
     Markup(bool),
     /// A notification for `term` was shown with the server's `id`.
     Shown { term: TerminalId, id: u32 },
+    /// A notification for `term` could not be shown.
+    Failed { term: TerminalId },
 }
 
 /// The thread that owns the [`Notifier`].
@@ -56,9 +58,10 @@ impl NoteWorker {
         Ok(Self { jobs, done })
     }
 
-    /// Queues a notification for `term`; dropped with a warning when the server has fallen behind.
-    pub(super) fn show(&self, term: TerminalId, note: Notification) {
-        self.queue(NoteJob::Show { term, note });
+    /// Queues a notification for `term`; dropped with a warning when the server has fallen behind. Whether it
+    /// was queued (if so, a `Shown` or `Failed` follows).
+    pub(super) fn show(&self, term: TerminalId, note: Notification) -> bool {
+        self.queue(NoteJob::Show { term, note })
     }
 
     /// Queues closing the notification `id`.
@@ -66,14 +69,16 @@ impl NoteWorker {
         self.queue(NoteJob::Close(id));
     }
 
-    fn queue(&self, job: NoteJob) {
+    fn queue(&self, job: NoteJob) -> bool {
         match self.jobs.try_send(job) {
-            Ok(()) => {}
+            Ok(()) => true,
             Err(TrySendError::Full(_)) => {
                 tracing::warn!("the notification service is not keeping up; dropping a call");
+                false
             }
             Err(TrySendError::Disconnected(_)) => {
                 tracing::warn!("the notification worker has stopped");
+                false
             }
         }
     }
@@ -107,7 +112,12 @@ fn serve_notes<N: Notifier>(n: &N, jobs: &Receiver<NoteJob>, done: &Sender<NoteD
                             return;
                         }
                     }
-                    Err(e) => tracing::warn!(error = %e, "a notification could not be shown"),
+                    Err(e) => {
+                        tracing::warn!(error = %e, "a notification could not be shown");
+                        if done.send(NoteDone::Failed { term }).is_err() {
+                            return;
+                        }
+                    }
                 }
             }
             NoteJob::Close(id) => {
@@ -143,10 +153,19 @@ impl IconWorker {
         Ok(Self { jobs, latest })
     }
 
-    /// Shows `model`: it replaces any model not yet applied, so a slow host only ever gets the latest.
+    /// Shows `model`: it replaces any model not yet applied, so a slow host only ever gets the latest. A `Set`
+    /// is queued only when the slot was empty (a full slot already has one queued), so models never crowd an
+    /// explicit hide out of the queue.
     pub(super) fn set(&self, model: TrayModel) {
-        *self.latest.lock().unwrap_or_else(PoisonError::into_inner) = Some(model);
-        self.queue(IconJob::Set);
+        let was_empty = self.slot().replace(model).is_none();
+        if was_empty && !self.queue(IconJob::Set) {
+            // Nothing will apply it: empty the slot so the next model queues again.
+            self.slot().take();
+        }
+    }
+
+    fn slot(&self) -> std::sync::MutexGuard<'_, Option<TrayModel>> {
+        self.latest.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Hides the icon, after every model queued before.
@@ -154,13 +173,18 @@ impl IconWorker {
         self.queue(IconJob::Hide);
     }
 
-    fn queue(&self, job: IconJob) {
+    /// Queues `job`; whether it was queued.
+    fn queue(&self, job: IconJob) -> bool {
         match self.jobs.try_send(job) {
-            Ok(()) => {}
+            Ok(()) => true,
             Err(TrySendError::Full(_)) => {
                 tracing::warn!("the tray host is not keeping up; dropping a call");
+                false
             }
-            Err(TrySendError::Disconnected(_)) => tracing::warn!("the tray worker has stopped"),
+            Err(TrySendError::Disconnected(_)) => {
+                tracing::warn!("the tray worker has stopped");
+                false
+            }
         }
     }
 }
@@ -222,7 +246,70 @@ impl Early {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
     use super::*;
+    use crate::TrayError;
+
+    /// A tray icon whose calls go to `calls`; each call first reports itself on `entered` and waits on `gate`.
+    struct GatedIcon {
+        entered: Sender<()>,
+        gate: Receiver<()>,
+        calls: Sender<Option<String>>,
+    }
+
+    impl GatedIcon {
+        fn call(&self, what: Option<String>) {
+            self.entered.send(()).unwrap();
+            let _ = self.gate.recv();
+            self.calls.send(what).unwrap();
+        }
+    }
+
+    impl TrayIcon for GatedIcon {
+        /// Reports the model's tooltip.
+        fn set(&self, m: TrayModel) -> Result<(), TrayError> {
+            self.call(Some(m.tooltip));
+            Ok(())
+        }
+
+        /// Reports `None`.
+        fn hide(&self) -> Result<(), TrayError> {
+            self.call(None);
+            Ok(())
+        }
+    }
+
+    fn model(tooltip: &str) -> TrayModel {
+        TrayModel {
+            tooltip: tooltip.into(),
+            ..TrayModel::default()
+        }
+    }
+
+    #[test]
+    fn a_hung_host_gets_the_latest_model_and_still_the_hide() {
+        let wait = Duration::from_secs(2);
+        let (entered_tx, entered) = unbounded();
+        let (gate_tx, gate) = unbounded();
+        let (calls_tx, calls) = unbounded();
+        let w = IconWorker::start(GatedIcon {
+            entered: entered_tx,
+            gate,
+            calls: calls_tx,
+        })
+        .unwrap();
+        w.set(model("first"));
+        entered.recv_timeout(wait).unwrap(); // the host hangs inside this call
+        for i in 0..100 {
+            w.set(model(&format!("m{i}")));
+        }
+        w.hide();
+        for _ in 0..3 {
+            gate_tx.send(()).unwrap();
+        }
+        let got: Vec<_> = (0..3).map(|_| calls.recv_timeout(wait).unwrap()).collect();
+        assert_eq!(got, [Some("first".into()), Some("m99".into()), None]);
+    }
 
     fn click(id: u32) -> NotificationEvent {
         NotificationEvent::Clicked { id, token: None }

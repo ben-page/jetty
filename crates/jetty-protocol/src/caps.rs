@@ -168,11 +168,18 @@ fn check_path(field: &'static str, s: &str) -> Result<(), CapError> {
     check_len(field, s.len(), MAX_ARG)
 }
 
+/// Whether `token` is a valid desktop activation token on the wire: at most [`MAX_ACTIVATION_TOKEN`] bytes of
+/// printable, non-space ASCII (`0x21..=0x7e`). The one rule for every message that carries a token; clients use
+/// it too before passing a token on.
+pub fn valid_activation_token(token: &str) -> bool {
+    token.len() <= MAX_ACTIVATION_TOKEN && token.bytes().all(|b| b.is_ascii_graphic())
+}
+
 /// An activation token: at most [`MAX_ACTIVATION_TOKEN`] bytes of printable, non-space ASCII.
 fn check_token(token: Option<&String>) -> Result<(), CapError> {
     let Some(token) = token else { return Ok(()) };
     check_len("activation token", token.len(), MAX_ACTIVATION_TOKEN)?;
-    if token.bytes().all(|b| b.is_ascii_graphic()) {
+    if valid_activation_token(token) {
         Ok(())
     } else {
         Err(CapError::BadText {
@@ -978,6 +985,17 @@ mod tests {
         assert!(validate_server_msg(&raise("a".repeat(MAX_ACTIVATION_TOKEN + 1))).is_err());
         assert!(validate_server_msg(&raise("a b".into())).is_err());
         assert!(validate_server_msg(&raise("a\n".into())).is_err());
+        assert!(valid_activation_token(
+            &"~!".repeat(MAX_ACTIVATION_TOKEN / 2)
+        ));
+        for bad in [
+            "a".repeat(MAX_ACTIVATION_TOKEN + 1),
+            "a b".into(),
+            "\x7f".into(),
+            "caf\u{e9}".into(),
+        ] {
+            assert!(!valid_activation_token(&bad), "{bad:?}");
+        }
         assert!(
             validate_server_msg(&ServerMsg::Raise {
                 activation_token: None

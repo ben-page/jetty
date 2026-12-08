@@ -17,11 +17,13 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, Sender, never, select};
 use jetty_config::NotificationSettings;
 use jetty_dbus::{Notification, NotificationEvent, TrayEvent, TrayModel};
-use jetty_protocol::{ClientMsg, OverviewRequest, OverviewView, ServerMsg, TerminalId};
+use jetty_protocol::{
+    ClientMsg, OverviewRequest, OverviewView, ServerMsg, TerminalId, valid_activation_token,
+};
 
 use crate::Hints;
 use crate::launch::{Launch, Launcher};
-use crate::menu::{MenuState, TrayAction, tray_model};
+use crate::menu::{MenuActions, MenuState, TrayAction, tray_model};
 use crate::policy::{NotifyAction, NotifyPolicy};
 use crate::ports::{ConfigWriter, Notifier, TrayIcon};
 use crate::services_check::{ServiceCheck, hint_for};
@@ -138,6 +140,19 @@ where
     }
 }
 
+/// `token` if it is a valid activation token by the protocol's rule, else `None`. The desktop's tokens were
+/// checked by jetty-dbus already; this keeps an invalid one from the server and from a window's environment
+/// whatever the source.
+fn checked(token: Option<String>) -> Option<String> {
+    token.filter(|t| {
+        let ok = valid_activation_token(t);
+        if !ok {
+            tracing::debug!(len = t.len(), "dropping an invalid activation token");
+        }
+        ok
+    })
+}
+
 /// The worker `r` started, or `None` (logged) when its thread could not start.
 fn started<T>(what: &str, r: std::io::Result<T>) -> Option<T> {
     r.inspect_err(|e| tracing::warn!(error = %e, "could not start the {what} worker"))
@@ -159,8 +174,8 @@ struct Loop<'a, L, W> {
     view: OverviewView,
     /// The last model given to the tray.
     model: Option<TrayModel>,
-    /// What each menu id does (id = index + 1).
-    actions: Vec<TrayAction>,
+    /// What each menu id does.
+    actions: MenuActions,
     /// The activation token of the last desktop event that asked the server for something, and when.
     token: Option<(String, Instant)>,
     early: Early,
@@ -317,21 +332,24 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
         match done {
             NoteDone::Markup(markup) => self.policy.set_markup(markup),
             NoteDone::Shown { term, id } => {
-                self.policy.shown(term, id);
-                for e in self.early.take(id, now) {
-                    self.note(e, now);
+                let events = self.early.take(id, now);
+                if self.policy.shown(term, id) {
+                    for e in events {
+                        self.note(e, now);
+                    }
+                } else if let Some(notes) = &self.notes {
+                    // Withdrawn (looked at, ended, cleared) while it was on its way.
+                    notes.close(id);
                 }
             }
+            NoteDone::Failed { term } => self.policy.show_failed(term),
         }
     }
 
     fn menu(&mut self, id: u32, token: Option<String>, now: Instant) {
-        let action = usize::try_from(id)
-            .ok()
-            .and_then(|i| i.checked_sub(1))
-            .and_then(|i| self.actions.get(i))
-            .cloned();
-        let Some(action) = action else {
+        // Ids are stable across rebuilds, so a click from a menu the host showed before the last rebuild still
+        // means what it showed, or nothing (a terminal that has gone, the header).
+        let Some(action) = self.actions.get(id).cloned() else {
             tracing::debug!(id, "a menu id this menu does not have");
             return;
         };
@@ -388,6 +406,7 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
         now: Instant,
         msg: impl FnOnce(Option<String>) -> ClientMsg,
     ) {
+        let token = checked(token);
         self.token = token.clone().map(|t| (t, now));
         let _ = self.out.send(msg(token));
     }
@@ -401,12 +420,12 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
     }
 
     fn launch(&self, what: Launch, token: Option<String>) {
-        if let Err(e) = self.launcher.launch(what, token) {
+        if let Err(e) = self.launcher.launch(what, checked(token)) {
             tracing::warn!(error = %e, "could not open a window");
         }
     }
 
-    fn apply(&self, actions: Vec<NotifyAction>) {
+    fn apply(&mut self, actions: Vec<NotifyAction>) {
         let Some(notes) = &self.notes else {
             return;
         };
@@ -417,14 +436,16 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
                     summary,
                     body,
                     urgency,
-                } => notes.show(
-                    term,
-                    Notification {
+                } => {
+                    let note = Notification {
                         summary,
                         body,
                         urgency,
-                    },
-                ),
+                    };
+                    if !notes.show(term, note) {
+                        self.policy.show_failed(term);
+                    }
+                }
                 NotifyAction::Close(id) => notes.close(id),
             }
         }

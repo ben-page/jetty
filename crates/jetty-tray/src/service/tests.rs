@@ -261,17 +261,12 @@ impl Harness {
     }
 }
 
-/// The menu id of `action` in the menu for `v` (the first entry doing it).
+/// The menu id of `action` in the menu for `v`.
 fn menu_id(v: &OverviewView, paused: bool, action: &TrayAction) -> u32 {
-    let (_, actions) = tray_model(v, &MenuState { paused });
-    // Skip the disabled header, which also holds `OpenOverview`.
-    let i = actions
-        .iter()
-        .skip(1)
-        .position(|a| a == action)
+    tray_model(v, &MenuState { paused })
+        .1
+        .id_of(action)
         .expect("the action is in the menu")
-        + 1;
-    u32::try_from(i + 1).unwrap()
 }
 
 /// `t1` idle (a first view, which only primes), then `t1` in `status`; returns once the service has taken the
@@ -514,6 +509,8 @@ fn clear_pause_resume_from_the_menu() {
     release(100);
     assert_eq!(h.next_note(), NoteCall::Close(1));
     assert_eq!(h.next_note(), NoteCall::Close(2));
+    // The third was on its way when Clear came: it is closed as soon as it arrives.
+    assert_eq!(h.next_note(), NoteCall::Close(3));
 
     // Changes notify nothing while paused.
     let quiet = one(vec![term(1, StatusView::Done), term(2, StatusView::Done)]);
@@ -765,5 +762,101 @@ fn no_hint_for_notifications_when_they_are_off() {
             notification_service: false,
             hint: None,
         }
+    );
+}
+
+#[test]
+fn a_stale_menu_click_never_runs_another_action() {
+    let h = start(Options::default());
+    let before = one(vec![term(1, StatusView::Idle), term(2, StatusView::Idle)]);
+    h.view(before.clone());
+    h.taken(&before, false);
+    let reveal_t1 = menu_id(&before, false, &TrayAction::Reveal(tid(1)));
+    let until_restart = menu_id(&before, false, &TrayAction::HideUntilRestart);
+    // t1 closes; the host still shows the old menu and reports its ids.
+    let after = one(vec![term(2, StatusView::Idle)]);
+    h.view(after.clone());
+    h.taken(&after, false);
+    for id in [reveal_t1, until_restart] {
+        h.tray.send(TrayEvent::Menu { id, token: None }).unwrap();
+    }
+    // Clicks are handled in order: by the Hide, the stale Reveal has been handled too.
+    assert_eq!(h.next_icon(), IconCall::Hide);
+    assert!(
+        h.out.try_recv().is_err(),
+        "the gone terminal's id revealed nothing"
+    );
+    assert!(
+        h.writes.try_recv().is_err(),
+        "Until Next Launch stayed Until Next Launch"
+    );
+}
+
+#[test]
+fn a_notification_withdrawn_on_its_way_is_closed_when_it_arrives() {
+    let (gate_tx, gate) = unbounded();
+    let h = start(Options {
+        gate: Some(gate),
+        ..Options::default()
+    });
+    prime_then(&h, StatusView::NeedsYou);
+    h.next_note(); // held inside `notify`: its id is not known yet
+    // The user looks at the terminal (it also changes, so the tray shows when the view was taken).
+    let mut seen = term(1, StatusView::Failed);
+    seen.looking = true;
+    let seen = one(vec![seen]);
+    h.view(seen.clone());
+    h.taken(&seen, false);
+    gate_tx.send(()).unwrap();
+    assert_eq!(
+        h.next_note(),
+        NoteCall::Close(1),
+        "closed as soon as its id arrives"
+    );
+}
+
+#[test]
+fn invalid_tokens_never_reach_the_server_or_a_window() {
+    let h = start(Options::default());
+    h.tray
+        .send(TrayEvent::Activated {
+            token: Some("has space".into()),
+        })
+        .unwrap();
+    assert_eq!(
+        h.next_out(),
+        ClientMsg::ShowOverview {
+            activation_token: None,
+            request: OverviewRequest::Show,
+        }
+    );
+    h.send(ServerMsg::OpenOverview {
+        request: OverviewRequest::Show,
+    });
+    assert_eq!(
+        h.next_launch(),
+        (Launch::Overview(OverviewRequest::Show), None)
+    );
+    let empty = OverviewView::default();
+    h.menu(
+        &empty,
+        false,
+        &TrayAction::NewWindow,
+        Some(&"t".repeat(257)),
+    );
+    assert_eq!(
+        h.next_launch(),
+        (Launch::NewWorkspace, None),
+        "too long for the wire"
+    );
+    h.menu(
+        &empty,
+        false,
+        &TrayAction::NewWindow,
+        Some(&"t".repeat(256)),
+    );
+    assert_eq!(
+        h.next_launch(),
+        (Launch::NewWorkspace, Some("t".repeat(256)))
     );
 }

@@ -15,7 +15,7 @@ pub use caps::{
     MAX_ARG, MAX_ARGS, MAX_COMMAND, MAX_CONSENT_TEXT, MAX_DESKTOP_HINT, MAX_DIM, MAX_ENV,
     MAX_FRAME, MAX_INPUT, MAX_LAYOUT_NODES, MAX_NOTIFY_BODY, MAX_NOTIFY_TITLE,
     MAX_OVERVIEW_TERMINALS, MAX_PASTE, MAX_STATUS_MSG, MAX_TITLE, MAX_WORKSPACES,
-    MAX_ZEROWIDTH_PER_CELL, validate_client_msg, validate_server_msg,
+    MAX_ZEROWIDTH_PER_CELL, valid_activation_token, validate_client_msg, validate_server_msg,
 };
 pub use framing::{FrameReader, write_msg};
 pub use messages::{

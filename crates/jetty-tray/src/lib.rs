@@ -25,7 +25,7 @@ pub use conn::{TrayConnection, connect_tray};
 pub use dbus::SniTray;
 pub use hints::Hints;
 pub use launch::{Launch, Launcher};
-pub use menu::{MenuState, TrayAction, needs_you_count, tray_model};
+pub use menu::{MenuActions, MenuState, TrayAction, needs_you_count, tray_model};
 pub use policy::{NotifyAction, NotifyPolicy, notification_text};
 pub use ports::{ConfigWriter, Notifier, TrayIcon};
 pub use service::{Inputs, TrayService};

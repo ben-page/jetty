@@ -105,8 +105,8 @@ fn client_binary() -> PathBuf {
 
 /// The command that opens a window on `what`: `exe` with `--attach-workspace ID`, `--new-workspace` or
 /// `--overview [--confirm-quit-all]`, stdin closed, and the activation token in `XDG_ACTIVATION_TOKEN` (Wayland)
-/// and `DESKTOP_STARTUP_ID` (X11); with no token both are removed, so the window never reuses one this process
-/// was started with (as `window_command` in `apps/client` does).
+/// and `DESKTOP_STARTUP_ID` (X11). With no token, or one the protocol's rule refuses, both are removed, so the
+/// window never reuses one this process was started with (as `window_command` in `apps/client` does).
 fn launch_command(exe: &Path, what: &Launch, token: Option<&str>) -> Command {
     const TOKEN_VARS: [&str; 2] = ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"];
     let mut cmd = Command::new(exe);
@@ -125,6 +125,8 @@ fn launch_command(exe: &Path, what: &Launch, token: Option<&str>) -> Command {
         }
     }
     cmd.stdin(Stdio::null());
+    // Checked again here, whatever the caller did: an invalid token never reaches a child's environment.
+    let token = token.filter(|t| jetty_protocol::valid_activation_token(t));
     for var in TOKEN_VARS {
         match token {
             Some(t) => cmd.env(var, t),
@@ -366,5 +368,23 @@ mod tests {
                 "{size} px: opaque at its centre (alpha first)"
             );
         }
+    }
+
+    #[test]
+    fn an_invalid_token_never_reaches_a_window() {
+        for bad in ["a b", "tok\n", "caf\u{e9}"] {
+            let cmd = launch_command(Path::new("jetty"), &Launch::NewWorkspace, Some(bad));
+            assert_eq!(
+                envs(&cmd),
+                [
+                    ("DESKTOP_STARTUP_ID".to_owned(), None),
+                    ("XDG_ACTIVATION_TOKEN".to_owned(), None),
+                ],
+                "{bad:?}"
+            );
+        }
+        let long = "t".repeat(jetty_protocol::MAX_ACTIVATION_TOKEN + 1);
+        let cmd = launch_command(Path::new("jetty"), &Launch::NewWorkspace, Some(&long));
+        assert!(envs(&cmd).iter().all(|(_, v)| v.is_none()));
     }
 }
