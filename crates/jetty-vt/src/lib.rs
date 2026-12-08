@@ -14,6 +14,7 @@ mod flags;
 mod config;
 mod event;
 mod grid;
+mod parser;
 mod state;
 
 pub use config::{Config, Features, Identity, ReplyKind, ReplyKinds, Size};
