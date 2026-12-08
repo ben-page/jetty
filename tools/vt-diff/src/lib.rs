@@ -7,6 +7,7 @@
 mod corpus;
 pub mod inventory;
 mod snap;
+pub mod spec;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -47,6 +48,14 @@ pub enum Error {
     /// The inventory document has a malformed row.
     #[error("inventory: {0}")]
     Inventory(String),
+    /// A conformance case file is malformed or a case breaks a rule.
+    #[error("{file}: {message}")]
+    Spec {
+        /// The file name.
+        file: String,
+        /// What is wrong, naming the case.
+        message: String,
+    },
     /// The subcommand is missing or unknown, or has the wrong arguments.
     #[error("{0}\n{USAGE}")]
     Usage(String),

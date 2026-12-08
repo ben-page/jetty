@@ -12,8 +12,6 @@ alacritty_terminal.workspace = true
 rio-vt.workspace = true
 thiserror.workspace = true
 anyhow.workspace = true
-
-[dev-dependencies]
 serde.workspace = true
 toml.workspace = true
 
