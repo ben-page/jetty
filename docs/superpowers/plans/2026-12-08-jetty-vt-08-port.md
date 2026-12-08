@@ -437,7 +437,7 @@ pub fn kitty_keyboard_enabled(&self) -> bool;     // the switch as last set
 // modes.rs
 #[must_use] pub(crate) fn modes_of(term: &jetty_vt::Terminal) -> jetty_protocol::Modes;
 #[must_use] pub(crate) fn shape_of(shape: jetty_vt::CursorShape) -> jetty_protocol::CursorShape;
-#[must_use] pub(crate) fn mouse_event(ev: &jetty_protocol::MouseEvent) -> Option<jetty_vt::MouseEvent>;
+#[must_use] pub(crate) fn mouse_event(ev: jetty_protocol::MouseEvent) -> Option<jetty_vt::MouseEvent>;
 
 // encode.rs
 impl RawRow { pub(crate) fn fill(&mut self, index: u16, row: &jetty_vt::Row, styles: &jetty_vt::Styles); }
