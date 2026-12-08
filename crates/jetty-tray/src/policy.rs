@@ -46,6 +46,8 @@ pub struct NotifyPolicy {
     primed: bool,
     /// Each terminal's status in the last view.
     status: HashMap<TerminalId, StatusView>,
+    /// Each terminal's `looking` in the last view; a terminal first seen looking is not an edge.
+    looking: HashMap<TerminalId, bool>,
     /// Notifications on screen, by the service's id.
     on_screen: HashMap<u32, TerminalId>,
     /// When a program notification last showed for a terminal.
@@ -112,11 +114,17 @@ impl NotifyPolicy {
         self.primed = true;
         let was = std::mem::take(&mut self.status);
         let paused = self.paused(now);
+        let was_looking = std::mem::take(&mut self.looking);
         let mut present = HashMap::new();
+        let mut looked_at = Vec::new();
         for (t, ws) in terminals(view) {
             let id = t.view.id;
             let status = t.view.status;
             present.insert(id, t.looking);
+            self.looking.insert(id, t.looking);
+            if t.looking && was_looking.get(&id) == Some(&false) {
+                looked_at.push(id);
+            }
             self.status.insert(id, status);
             if first || was.get(&id).copied().unwrap_or_default() == status {
                 continue;
@@ -127,11 +135,12 @@ impl NotifyPolicy {
                 _ => status_enabled(status, s),
             };
             let seen = t.looking && s.when == NotifyWhen::Unfocused;
+            // One event, one notification: the program notification covers a single Needs-you.
             let same_event = status == StatusView::NeedsYou
                 && self
                     .last_program
-                    .get(&id)
-                    .is_some_and(|at| now.saturating_duration_since(*at) < PROGRAM_WINDOW);
+                    .remove(&id)
+                    .is_some_and(|at| now.saturating_duration_since(at) < PROGRAM_WINDOW);
             if wanted && s.enabled && !paused && !seen && !same_event {
                 let (summary, body) = notification_text(
                     &t.title,
@@ -148,15 +157,13 @@ impl NotifyPolicy {
                 });
             }
         }
-        // Withdraw what the user can now see or that has no terminal. With `when = Always` a looked-at terminal's
-        // notifications stay: the user asked to be told even then.
+        // Withdraw what the user has just looked at (looking going false to true, whatever `when` or the program's
+        // occasion) and what has no terminal. A notification shown while looking stays until the user looks away
+        // and back.
         let mut closing: Vec<u32> = self
             .on_screen
             .iter()
-            .filter(|(_, term)| match present.get(term) {
-                None => true,
-                Some(looking) => *looking && s.when == NotifyWhen::Unfocused,
-            })
+            .filter(|(_, term)| !present.contains_key(term) || looked_at.contains(term))
             .map(|(id, _)| *id)
             .collect();
         closing.sort_unstable();
@@ -190,11 +197,12 @@ impl NotifyPolicy {
         {
             return Vec::new();
         }
-        let title = n
-            .title
-            .as_deref()
-            .filter(|t| !t.is_empty())
-            .unwrap_or(&t.title);
+        let own = n.title.as_deref().unwrap_or_default();
+        let title = if clean(own, MAX_SUMMARY).is_empty() {
+            &t.title
+        } else {
+            own
+        };
         let (summary, body) = notification_text(title, "", Some(&n.body), ws, self.markup);
         let urgency = match n.urgency {
             Some(UrgencyView::Low) => 0,
@@ -245,7 +253,7 @@ impl NotifyPolicy {
 
 /// Makes `s` safe to show: control characters dropped (line breaks and tabs become spaces), at most `max` characters
 /// with `…` marking a cut.
-fn clean(s: &str, max: usize) -> String {
+pub(crate) fn clean(s: &str, max: usize) -> String {
     let mut out: String = s
         .chars()
         .map(|c| {
@@ -282,7 +290,10 @@ pub fn notification_text(
     ws: &str,
     markup: bool,
 ) -> (String, String) {
-    let summary = clean(title, MAX_SUMMARY);
+    let mut summary = clean(title, MAX_SUMMARY);
+    if summary.is_empty() {
+        "Jetty".clone_into(&mut summary);
+    }
     let mut lines = Vec::new();
     if !label.is_empty() {
         lines.push(label.to_owned());
@@ -688,5 +699,109 @@ mod tests {
         assert_eq!(b.lines().last(), Some("ws"));
         let (_, b) = notification_text("t", "Done", None, "ws", true);
         assert_eq!(b, "Done\nws");
+    }
+
+    #[test]
+    fn look_edge_withdraws_even_when_always() {
+        let (mut p, t0) = primed(StatusView::Working);
+        let mut s = settings();
+        s.when = NotifyWhen::Always;
+        p.on_view(&one(vec![term(1, StatusView::NeedsYou)]), &s, at(t0, 1));
+        p.shown(tid(1), 5);
+        let looked = with(term(1, StatusView::NeedsYou), |t| t.looking = true);
+        assert_eq!(
+            p.on_view(&one(vec![looked.clone()]), &s, at(t0, 2)),
+            vec![NotifyAction::Close(5)]
+        );
+        assert!(p.on_view(&one(vec![looked]), &s, at(t0, 3)).is_empty());
+    }
+
+    #[test]
+    fn always_occasion_survives_until_the_user_looks_again() {
+        let (mut p, t0) = primed(StatusView::Idle);
+        let looked = one(vec![with(term(1, StatusView::Idle), |t| t.looking = true)]);
+        // Looking before the notification arrives: no edge later while it stays looked at.
+        p.on_view(&looked, &settings(), at(t0, 1));
+        let mut n = program(1, Some("a"), "b");
+        n.occasion = Some(OccasionView::Always);
+        assert_eq!(p.on_program(&n, &looked, &settings(), at(t0, 2)).len(), 1);
+        p.shown(tid(1), 8);
+        assert!(p.on_view(&looked, &settings(), at(t0, 3)).is_empty());
+        assert_eq!(p.term_of(8), Some(tid(1)));
+        // Look away, then back: withdrawn.
+        assert!(
+            p.on_view(
+                &one(vec![term(1, StatusView::Idle)]),
+                &settings(),
+                at(t0, 4)
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            p.on_view(&looked, &settings(), at(t0, 5)),
+            vec![NotifyAction::Close(8)]
+        );
+    }
+
+    #[test]
+    fn summary_falls_back_to_terminal_title_then_jetty() {
+        let (mut p, t0) = primed(StatusView::Idle);
+        let v = one(vec![term(1, StatusView::Idle)]);
+        let a = p.on_program(&program(1, Some("\x1b\x07"), "b"), &v, &settings(), t0);
+        let NotifyAction::Show { summary, .. } = &a[0] else {
+            panic!("{a:?}")
+        };
+        assert_eq!(summary, "t1");
+        let v = one(vec![with(term(1, StatusView::Idle), |t| t.title.clear())]);
+        let a = p.on_program(&program(1, None, "b"), &v, &settings(), t0);
+        let NotifyAction::Show { summary, .. } = &a[0] else {
+            panic!("{a:?}")
+        };
+        assert_eq!(summary, "Jetty");
+        assert_eq!(notification_text("", "Done", None, "w", false).0, "Jetty");
+    }
+
+    #[test]
+    fn program_suppresses_one_needs_you_only() {
+        let (mut p, t0) = primed(StatusView::Working);
+        let v = view_two(StatusView::Working);
+        assert_eq!(
+            p.on_program(&program(1, Some("a"), "b"), &v, &settings(), t0)
+                .len(),
+            1
+        );
+        // Another terminal's Needs-you is not covered.
+        let a = p.on_view(
+            &view_two_status(StatusView::Working, StatusView::NeedsYou),
+            &settings(),
+            at(t0, 400),
+        );
+        assert_eq!(shows(&a).len(), 1);
+        // This terminal's first Needs-you is; the next is not.
+        let a = p.on_view(
+            &view_two_status(StatusView::NeedsYou, StatusView::NeedsYou),
+            &settings(),
+            at(t0, 500),
+        );
+        assert!(shows(&a).is_empty());
+        p.on_view(
+            &view_two_status(StatusView::Working, StatusView::NeedsYou),
+            &settings(),
+            at(t0, 1000),
+        );
+        let a = p.on_view(
+            &view_two_status(StatusView::NeedsYou, StatusView::NeedsYou),
+            &settings(),
+            at(t0, 1500),
+        );
+        assert_eq!(shows(&a).len(), 1);
+    }
+
+    fn view_two_status(a: StatusView, b: StatusView) -> OverviewView {
+        one(vec![term(1, a), term(2, b)])
+    }
+
+    fn view_two(a: StatusView) -> OverviewView {
+        view_two_status(a, StatusView::Working)
     }
 }

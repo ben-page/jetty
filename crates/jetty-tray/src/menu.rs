@@ -1,7 +1,7 @@
 //! The tray menu: the terminals by workspace, then commands.
 
 use crate::badge::badge_argb;
-use crate::policy::label;
+use crate::policy::{clean, label};
 use jetty_dbus::{MenuItem, TrayModel};
 use jetty_protocol::{AttentionView, OverviewTerminal, OverviewView, StatusView, TerminalId};
 
@@ -9,6 +9,8 @@ use jetty_protocol::{AttentionView, OverviewTerminal, OverviewView, StatusView, 
 const MAX_WORKSPACES: usize = 20;
 /// The most terminals the menu lists, over all workspaces.
 const MAX_TERMINALS: usize = 30;
+/// The longest terminal title or workspace name in a label, in characters (the title is terminal output).
+const MAX_LABEL: usize = 60;
 /// The badge's side in pixels.
 const BADGE_SIZE: u32 = 32;
 
@@ -79,12 +81,13 @@ impl Actions {
 }
 
 fn terminal_label(t: &OverviewTerminal, scratch: bool) -> String {
+    let title = clean(&t.title, MAX_LABEL);
     let name = if scratch {
         "Scratch"
-    } else if t.title.is_empty() {
+    } else if title.is_empty() {
         "Terminal"
     } else {
-        &t.title
+        &title
     };
     match label(t.view.status) {
         "" => name.to_owned(),
@@ -124,8 +127,8 @@ pub fn tray_model(view: &OverviewView, state: &MenuState) -> (TrayModel, Vec<Tra
         }
         workspaces += 1;
         let name = match w.window {
-            Some(id) => format!("{} — window {}", w.name, id.0),
-            None => format!("{} — detached", w.name),
+            Some(id) => format!("{} — window {}", clean(&w.name, MAX_LABEL), id.0),
+            None => format!("{} — detached", clean(&w.name, MAX_LABEL)),
         };
         let room = MAX_TERMINALS - listed;
         more |= entries.len() > room;
@@ -411,6 +414,40 @@ mod tests {
         // No cap hit, no entry.
         let (m, _) = tray_model(&two_workspaces(), &MenuState::default());
         assert!(!labels(&m.menu).contains(&"More in the Overview…".to_owned()));
+    }
+
+    #[test]
+    fn labels_are_cleaned_and_capped() {
+        // The `_` is left alone: jetty-dbus doubles it for dbusmenu.
+        let nasty = format!("a\x1b[31m_b\n{}", "x".repeat(5000));
+        let mut w = ws(
+            1,
+            &nasty,
+            Some(1),
+            vec![with(term(1, StatusView::Idle), |t| t.title = nasty.clone())],
+        );
+        w.window = None;
+        let (m, _) = tray_model(&view(vec![w]), &MenuState::default());
+        let MenuItem::Submenu { label, items } = &m.menu[1] else {
+            panic!()
+        };
+        assert!(label.starts_with("a[31m_b x"), "{label}");
+        assert_eq!(label.chars().count(), 61 + " — detached".chars().count());
+        let MenuItem::Action { label, .. } = &items[0] else {
+            panic!()
+        };
+        assert_eq!(label.chars().count(), 61);
+        assert!(!label.contains('\x1b') && !label.contains('\n'));
+        let (m, _) = tray_model(
+            &one(vec![with(term(1, StatusView::Idle), |t| {
+                t.title = "\x07".into();
+            })]),
+            &MenuState::default(),
+        );
+        let MenuItem::Submenu { items, .. } = &m.menu[1] else {
+            panic!()
+        };
+        assert_eq!(labels(items), ["Terminal"]);
     }
 
     #[test]
