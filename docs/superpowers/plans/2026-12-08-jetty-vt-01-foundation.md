@@ -26,7 +26,8 @@ approved in design §3.2 and §5.5); `vt-diff` keeps `serde`, `toml`, rio-vt and
 
 ## Global Constraints
 
-- Worktree `scripts/new-worktree.sh vt-01-foundation` (branch `plan/vt-01-foundation`); land only when the owner asks.
+- Worktree: the run creates `/home/ben-page/Solutions/jetty-vt-01` on branch `plan/vt-01` from `plan/vt-plans`. Work
+  only there; never push, never touch `main` or another worktree; land only when the owner asks.
 - Pure crate (design §3.2, standards §1.1): no I/O, threads, clocks or OS calls; time arrives as an `Instant`. No
   `RandomState` hashing (it seeds from the OS): `BTreeMap`, `Vec` or a fixed hasher. No Jetty crate, no `serde`;
   dependencies `thiserror` and `unicode-width = { version = "=0.2.3", default-features = false }` only.
@@ -105,7 +106,7 @@ The roadmap's Ownership column lists exactly these paths. "may use" is beyond th
 | `state/mod.rs` | `State`: the aggregate | 01 | grid |
 | `state/screen.rs` | `Screen`, `Cursor`, `SavedCursor`, `Margins`, cursor-motion primitives | 01 | grid |
 | `state/modes.rs` | `Modes`, mode enums, `KittyFlags`, `KittyStack`, `CursorStyle`, `CursorShape` | 01 | - |
-| `state/screens.rs` | `Screens`: both screens, the active one, switching, positions | 04 (01: struct, `active`) | grid |
+| `state/screens.rs` | `Screens`: both screens, the active one, switching, positions, reset | 04 (01: struct, `active`, minimal `reset`) | grid |
 | `state/{tabs,charset}.rs` | `TabStops`; `Charset`, `Charsets` | 02 (01: what printing needs) | - |
 | `state/{title,sync}.rs` | `TitleState`; `SyncState` | 03 (01: empty) | - |
 | `state/viewport.rs` | `Viewport`: offset into history, viewport damage | 04 (01: identity) | grid |
@@ -125,7 +126,10 @@ Derives are not written below. Every public enum and value struct derives `Clone
 when every field is `Copy`, plus `Default` where a `#[default]` variant or a stated default exists; also `Hash,
 PartialOrd, Ord` on `Size`, `ScreenKind`, `Point`, `Position`, `StyleId`, `Color`, `Underline`, `Blink`, `Style` and
 the `flags!` types, and `thiserror::Error` on the two error enums. `Terminal`, `Grid`, `Styles`, `History` and
-`Search` derive only `Debug`. Crate-internal types derive what their users need.
+`Search` derive only `Debug`. Crate-internal types derive what their users need; `Cursor`, `SavedCursor`, `Margins`,
+`Charset` and `Charsets` derive `Clone, Copy, Debug, PartialEq, Eq` (02 copies them), and `TitleState`, `SyncState`
+and `Viewport` derive `Default` (`State::new` builds them with `default()`, so 03 and 04 add fields without editing
+`state/mod.rs`).
 
 ```rust
 // terminal.rs (01)
@@ -153,7 +157,8 @@ impl Terminal {
     pub fn encode_key(&self, event: &KeyEvent, out: &mut Vec<u8>);     // -> input (05); each appends to `out`
     pub fn encode_paste(&self, text: &str, out: &mut Vec<u8>);
     pub fn encode_focus(&self, focused: bool, out: &mut Vec<u8>);
-    pub fn encode_mouse(&self, event: &MouseEvent, out: &mut Vec<u8>);
+    pub fn encode_mouse(&self, event: &MouseEvent, out: &mut Vec<u8>); // passes self.screen_kind() (alternate scroll)
+    pub fn encode_text(&self, text: &str, out: &mut Vec<u8>);          // committed text with no key (an IME commit)
     pub fn text(&self, from: Position, to: Position, shape: TextShape, budget: usize, out: &mut String)
         -> Result<TextProgress, QueryError>;                           // -> query (06); budget: rows per call
     pub fn search(&self, search: &Search, from: Position, direction: Direction, budget: usize)
@@ -222,7 +227,8 @@ pub struct Discard;  impl Sink for Discard { /* drop */ }
 
 // flags.rs (01): every bit-set newtype below is `flags! { pub struct Name(u8) { CONST = bit, … } }`, which gives
 // the consts, `empty()`, `bits()`, `from_bits_truncate()` (masks to the defined bits), `contains()`, `union()`,
-// `is_empty()`, `BitOr`, `BitOrAssign`, and a `Debug` that names the set bits.
+// `is_empty()`, `difference()` (the bits of `self` not in the argument), `BitOr`, `BitOrAssign`, and a `Debug` that
+// names the set bits.
 
 // grid/mod.rs (01)
 pub struct Grid { /* rows: Vec<Row>, size: Size, history: History, damage: Damage */ }
@@ -233,7 +239,8 @@ pub struct Point { pub row: i64, pub col: u16 }        // row 0 = top of the liv
 // grid/cell.rs (01)
 pub enum CellKind { #[default] Narrow, Wide, Spacer, LeadingSpacer }  // Wide: first of two cells
 pub struct Cell { word: u32, style: StyleId }
-// word: char in bits 0-20, CellKind in 21-22, protected (DECSCA, v3) in 23, has-extras in 24; 8 bytes in all.
+// word: char in bits 0-20, CellKind in 21-22, protected (DECSCA, v3) in 23, has-extras in 24, tab start in 25 (set by
+// HT, 02; read by text extraction to restore the tab, 06); 8 bytes in all.
 // Soft wrap is a row property (Row::wraps), not a cell flag.
 impl Cell {
     pub fn ch(self) -> char;                     // an empty cell is ' '
@@ -379,7 +386,9 @@ Every item and field below is `pub(crate)` (not written); fields inside `/* */` 
 // grid/cell.rs, grid/style.rs, grid/row.rs, grid/damage.rs (01)
 impl Cell { const BLANK: Cell /*' ', DEFAULT, Narrow*/; fn new(ch: char, style: StyleId) -> Self /*Narrow*/;
             #[must_use] fn with_kind(self, kind: CellKind) -> Self; #[must_use] fn with_extras(self, on: bool) -> Self;
-            #[must_use] fn with_protected(self, on: bool) -> Self; }
+            #[must_use] fn with_protected(self, on: bool) -> Self;
+            fn is_tab_start(self) -> bool; #[must_use] fn with_tab_start(self, on: bool) -> Self; }
+// Any write (Cell::new, Row::fill) clears the tab-start bit; only 02's HT sets it.
 impl Styles { fn new() -> Self /*only the default*/; fn intern(&mut self, style: &Style) -> StyleId; }
 const MAX_ZERO_WIDTH_PER_CELL: usize = 32;
 impl Row {
@@ -409,9 +418,11 @@ impl Grid {
     fn row_mut(&mut self, row: u16) -> &mut Row;        // marks it damaged
     fn mark_rows(&mut self, rows: Range<u16>);
     fn take_damage(&mut self, out: &mut Vec<u16>) -> bool;
-    fn clear_wide_pair(&mut self, row: u16, col: u16);  // half of a wide pair: the other half -> ' ' Narrow, same style
-    fn scroll_up(&mut self, region: RangeInclusive<u16>, n: u16, blank: Cell);   // rows leave into history only when
-                                                   // the region is the whole grid (decision 9); buffers are reused
+    fn clear_wide_pair(&mut self, row: u16, col: u16);  // half of a wide pair: the other half -> ' ' Narrow, same style;
+                                                        // nothing when the cell is not half of a pair
+    fn scroll_up(&mut self, region: RangeInclusive<u16>, n: u16, blank: Cell);   // rows leave into history (top row
+                                                   // first) only when the region is the whole grid (decision 9);
+                                                   // buffers are reused
     fn scroll_down(&mut self, region: RangeInclusive<u16>, n: u16, blank: Cell);
 }
 // grid/history.rs (04; 01 minimal)
@@ -447,7 +458,9 @@ struct Screens { primary: Screen, alternate: Screen, active: ScreenKind }
 impl Screens { fn new(config: &Config) -> Self; fn active(&self) -> &Screen; fn active_mut(&mut self) -> &mut Screen;
                fn get(&self, kind: ScreenKind) -> &Screen;
                fn position_at(&self, point: Point) -> Option<Position> /*None*/;
-               fn locate(&self, position: Position) -> Option<Point> /*None*/; }
+               fn locate(&self, position: Position) -> Option<Point> /*None*/;
+               fn reset(&mut self, config: &Config) /*01: *self = Screens::new(config); 04 keeps the line numbering
+                                                    rising, so a position taken before RIS names nothing after*/; }
 // state/modes.rs (01)
 impl Modes { fn set_dec(&mut self, mode: DecMode, on: bool) /*mouse rules in § Mode table*/;
              fn set_ansi(&mut self, mode: AnsiMode, on: bool); fn set_keypad(&mut self, keypad: Keypad);
@@ -463,13 +476,13 @@ enum Charset { #[default] Ascii, DecSpecialGraphics }
 struct Charsets { g: [Charset; 4], gl: u8 }
 impl Charsets { fn is_ascii(&self) -> bool /*GL's set is Ascii*/; fn translate(&self, c: char) -> char /*01: c*/; }
 // state/title.rs, state/sync.rs (03), state/viewport.rs (04); 01 writes these
-struct TitleState {}
-struct SyncState {}
+struct TitleState {}   // Default
+struct SyncState {}    // Default
 impl SyncState { fn holds(&self) -> bool /*false*/; fn deadline(&self) -> Option<Instant> /*None*/;
                  fn flush(&mut self) /*nothing*/; }
-struct Viewport {}
+struct Viewport {}     // Default
 impl Viewport { fn scroll(&mut self, grid: &Grid, delta: i64); fn scroll_to_bottom(&mut self);
-                fn offset(&self) -> usize /*0*/;
+                fn offset(&self, grid: &Grid) -> usize /*0*/;
                 fn row<'g>(&self, grid: &'g Grid, row: u16) -> Option<&'g Row> /*the grid row*/;
                 fn take_damage(&mut self, grid: &mut Grid, out: &mut Vec<u16>) -> bool /*the grid's*/; }
 
@@ -504,7 +517,8 @@ impl Ctx<'_> { fn screen(&mut self) -> &mut Screen /*the active one*/; fn emit(&
 // with the exceptions named in the tables.
 // ops/print.rs (01): the whole print path; dispatch and REP call these
 fn print(state: &mut State, c: char);            // charset, width, then write or attach; sets last_printed
-fn print_ascii(state: &mut State, run: &[u8]);   // bytes 0x20..=0x7E; bulk when GL is ASCII and IRM off
+fn print_ascii(state: &mut State, run: &[u8]);   // bytes 0x20..=0x7E; bulk when GL is ASCII and IRM off; sets
+                                                 // last_printed to the run's last byte
 // ops/edit.rs (02; 01 writes empty bodies)
 fn make_room(screen: &mut Screen, cells: u16);   // insert mode, before a write
 fn note_control(state: &mut State);              // before every execute, ESC, CSI except REP, OSC and DCS
@@ -516,7 +530,8 @@ fn resize(state: &mut State, size: Size);
 fn encode_key(modes: &Modes, kitty: KittyFlags, event: &KeyEvent, out: &mut Vec<u8>);
 fn encode_paste(modes: &Modes, text: &str, out: &mut Vec<u8>);
 fn encode_focus(modes: &Modes, focused: bool, out: &mut Vec<u8>);
-fn encode_mouse(modes: &Modes, event: &MouseEvent, out: &mut Vec<u8>);
+fn encode_mouse(modes: &Modes, screen: ScreenKind, event: &MouseEvent, out: &mut Vec<u8>);   // screen: alternate scroll
+fn encode_text(kitty: KittyFlags, text: &str, out: &mut Vec<u8>);
 // query/{text,search,spans,marks}.rs (06; 01 stub results in brackets)
 fn text(screens: &Screens, from: Position, to: Position, shape: TextShape, budget: usize, out: &mut String)
     -> Result<TextProgress, QueryError>;                                                    // [Ok(Done)]
@@ -568,7 +583,7 @@ consumed and does nothing. A sequence whose marker or intermediates differ from 
 |---|---|---|---|
 | `CSI Ps @` | - - `@` | `ops::edit::insert_chars` | 02 |
 | `CSI Ps A` | - - `A` | `ops::cursor::up` | 02 |
-| `CSI Ps B` · `CSI Ps e` | `B`, `e` | `ops::cursor::down` | 02 |
+| `CSI Ps B` · `CSI Ps e` | `B`, `e` | `ops::cursor::down` (CUD), `ops::cursor::row_relative` (VPR) | 02 |
 | `CSI Ps C` · `CSI Ps a` | `C`, `a` | `ops::cursor::forward` | 02 |
 | `CSI Ps D` | `D` | `ops::cursor::backward` | 02 |
 | `CSI Ps E` · `CSI Ps F` | `E`, `F` | `ops::cursor::next_line`, `ops::cursor::previous_line` | 02 |
@@ -690,9 +705,11 @@ steps = [
       # key: one character, or a NamedKey name ("enter", "f5", "kp-0"); mods: shift alt ctrl super hyper meta
       # caps-lock num-lock; kind: press repeat release (default press); text, shifted, base optional
   { paste = 'text\e[201~' },
+  { commit = 'é' },                            # committed text with no key (Terminal::encode_text)
   { focus = "in" },                            # or "out"
   { mouse = { kind = "press", button = "left", row = 0, col = 4, mods = [] } },
       # kind: press release move; button: left middle right none wheel-up wheel-down wheel-left wheel-right back forward
+  { scroll_viewport = 3 },                     # + = into history; or "bottom"
   { mark = "a", at = [0, 3] },                 # names the position at [row, col]; row 0 = live top, < 0 = history
   { text = { from = [0, 0], to = "a", block = false }, result = 'ab\ncd' },      # At: [row, col] or a mark name
   { search = { pattern = "ab", from = [0, 0], backward = false, regex = false, case = "smart" },
@@ -720,6 +737,7 @@ cursor_blink = false
 output = [ { reply = '\e[0n' }, { event = "bell" }, { input = '\e[A' } ]   # exact, in order, all steps
 damage = { rows = [1], full = false, cursor_or_modes = true }
 positions = { a = [1, 3], b = "gone" }
+viewport = { offset = 1, rows = ["2", "3"] }   # Terminal::viewport_offset and every viewport_row; rows as `screen`
 ```
 
 `output` lists everything the engine sent during the case in order: `reply` (an `Event::Reply`), `event` (any other
@@ -787,11 +805,13 @@ description "Jetty's VT engine: parser, screen state, replies and input encoding
 ```rust
 // flags.rs (a test-only `flags! { struct T(u8) { A = 1, B = 2 } }`)
 #[test] fn flags_combine_contain_and_truncate() { /* (A|B).contains(A); !A.contains(B); from_bits_truncate(0xFF).bits() == 3;
-                                                   empty().is_empty(); format!("{:?}", A|B) names A and B */ }
+                                                   empty().is_empty(); (A|B).difference(A) == B;
+                                                   format!("{:?}", A|B) names A and B */ }
 // grid/cell.rs
 #[test] fn cell_is_eight_bytes() { assert_eq!(std::mem::size_of::<Cell>(), 8); }
 #[test] fn cell_round_trips_char_style_kind_and_bits() { /* every ch in ['a','中','\u{10FFFF}',' '] x every CellKind,
-                                                          style u32::MAX, extras and protected on then off */ }
+                                                          style u32::MAX, extras, protected and tab start on
+                                                          then off */ }
 #[test] fn blank_is_a_default_narrow_space() { /* (' ', StyleId::DEFAULT, Narrow) */ }
 // grid/style.rs
 #[test] fn default_style_is_the_default_id() { /* new(): get(DEFAULT) == Style::default(), len 1 */ }
@@ -1138,8 +1158,7 @@ the narrowest state they need; the stub convention and the contract rule. The cr
     // each of "\e[?996n", "\e[>q", "\e]8;;http://x\e\\", "\eP+q544e\e\\", "\e_Gf=1\e\\", "\e[22J", "\e%G", "\eN":
     // no events; screen text and cursor unchanged
 }
-#[test] fn resize_keeps_state_consistent() { /* 10x3 "abcdefghij", resize 5x2: size, rows 5 cells, cursor col <= 4, !pending, full damage */ }
-#[test] fn input_and_query_stubs_return_nothing() { /* encode_* leave `out` empty; position_at(Point { row: 0, col: 0 }) == None */ }
+#[test] fn resize_keeps_state_consistent() { /* 10x3 "abcdefghij", resize 5x2: size, rows 5 cells, cursor col <= 4, full damage */ }
 // ops/mod.rs, in-module
 #[test] fn reply_policy_drops_kinds_that_are_off() {
     // State with replies V1_DEFAULT.without(Status), Ctx over a Vec<Event>: reply(Status, ..) -> nothing;
@@ -1152,7 +1171,7 @@ the narrowest state they need; the stub convention and the contract rule. The cr
   `match` arms in table order), every stub with its contract signature and `Body: plan 0N.`, and the `lib.rs`
   re-exports.
 - [ ] **Step 4: Run and check the layering.** `cargo test -p jetty-vt` → every test passes; name the count (Tasks 1-5
-  plus 14). Then `grep -rnE 'crate::(state|ops|dispatch|parser|input|query|terminal)' crates/jetty-vt/src/grid` and
+  plus 13). No test asserts what a stub returns: a later plan's body never has to edit this file. Then `grep -rnE 'crate::(state|ops|dispatch|parser|input|query|terminal)' crates/jetty-vt/src/grid` and
   `grep -rnE 'crate::(ops|dispatch|parser|input|query|terminal)' crates/jetty-vt/src/state` print nothing (Review
   Focus 6). Show the grep finding a planted `use crate::ops;` in `grid/mod.rs` once before trusting it, then remove it.
 - [ ] **Step 5: Gate and commit the code:** `feat(jetty-vt): Terminal, the routing tables and contract stubs for plans
@@ -1175,9 +1194,11 @@ from `src/lib.rs` → `src/measure.rs`; then create `src/spec/{steps,expect}.rs`
 **Consumes:** `jetty_vt::{KeyEvent, Key, NamedKey, KeyKind, Modifiers, MouseEvent, MouseKind, MouseButton, ReplyKind,
 DecMode, AnsiMode, CaseMode, SpanKind}`. **Produces:** one public Rust type per TOML table of § The case format,
 named after it, holding `jetty_vt` types where one exists (`SpecStep::{Bytes, Resize, TakeDamage, Key(KeyEvent),
-Paste, Focus(bool), Mouse(MouseEvent), Mark { name, at }, Query { query, result }}`, `Query::{Text, Search, Span,
+Paste, Commit(String), Focus(bool), Mouse(MouseEvent), ScrollViewport(ViewportScroll), Mark { name, at }, Query { query,
+result }}`, `ViewportScroll::{By(i64), Bottom}`, `Query::{Text, Search, Span,
 Prompt, CommandOutput}`, `At::{Cell(i64, usize), Mark(String)}`, `QueryResult::{Text, Range, Point, None}`;
-`SpecCase` gains `config: CaseConfig`; `Expect` gains one optional field per new key; `OutputExpect::{Reply, Input,
+`SpecCase` gains `config: CaseConfig`; `Expect` gains one optional field per new key (`viewport:
+Option<ViewportExpect { offset: usize, rows: Vec<String> }>`, whose `rows` must have exactly the case's row count); `OutputExpect::{Reply, Input,
 Event(String)}`), plus:
 
 ```rust
@@ -1244,7 +1265,9 @@ pub trait Engine {
     fn take_output(&mut self) -> Vec<Output>;                       // rio, alacritty: replies, bell, title, title-reset
     fn state(&self) -> Option<EngineState> { None }
     fn take_damage(&mut self) -> Option<DamageSnap> { None }
-    fn host(&mut self, step: &SpecStep) -> Option<Vec<u8>> { None } // Key, Paste, Focus, Mouse
+    fn host(&mut self, step: &SpecStep) -> Option<Vec<u8>> { None } // Key, Paste, Commit, Focus, Mouse
+    fn scroll_viewport(&mut self, scroll: ViewportScroll) -> Option<()> { None }
+    fn viewport(&self) -> Option<ViewportSnap> { None }             // ViewportSnap { offset: usize, rows: Vec<String> }
     fn mark(&mut self, name: &str, at: (i64, usize)) -> Option<()> { None }
     fn position(&self, name: &str) -> Option<Option<(i64, usize)>> { None }   // Some(None): gone
     fn query(&mut self, query: &Query) -> Option<QueryResult> { None }
@@ -1263,12 +1286,16 @@ rio-vt and alacritty adapters: replace `VoidListener` with a listener over `Arc<
 `PtyWrite` to `Output::Reply`, `Bell` to `bell`, `Title(t)` to `title <escape(t)>` (an empty title as `title-reset`,
 as `jetty-term` does today), `ResetTitle` to `title-reset`, everything else dropped; `pending_wrap` from alacritty's
 `grid.cursor.input_needs_wrap` and rio's `grid.cursor.should_wrap`; `ul: None`; build with `config.scrollback` when
-set. The `jetty-vt` adapter owns a `Terminal`, a `Vec<Event>` sink, a fixed `Instant` and a
+set. The `jetty-vt` adapter, `engine::jetty::JettyVt`, is built like the others (`pub fn new(cols: usize, rows: usize,
+scrollback: usize) -> Self`, plus `pub fn with_config(config: jetty_vt::Config) -> Self` for a case's `config`); it
+owns a `Terminal`, a `Vec<Event>` sink, a fixed `Instant` and a
 `BTreeMap<String, Position>` of marks; `snap` maps history rows (oldest first) then grid rows to `engine::Cell` (text =
 char plus `zero_width`, spacers empty; `Color::Default` as `Col::Named("Foreground")` / `("Background")`, matching the
 other adapters; attributes, underline kinds and blink to `attr` bits; `CellKind` to WIDE and SPACER; WRAP on a
 wrapping row's last cell); `take_output` maps events to § The case format's texts; queries loop `text` and `search`
-with a budget of 64 rows until done and convert positions with `locate`. `check`: `supports` first (`NotSupported`
+with a budget of 64 rows until done and convert positions with `locate`; `scroll_viewport` and `viewport` go through
+`Terminal::{scroll_viewport, scroll_viewport_to_bottom, viewport_offset, viewport_row}`; `host` runs `Commit` through
+`Terminal::encode_text`. `check`: `supports` first (`NotSupported`
 without running), then every step, appending `take_output` after each and one `Input` per non-empty host-input
 result, then every expectation in `conformance/compare.rs` (`output` exactly; `modes` only the listed names; each
 mismatch names the field, expected and actual, bytes through `escape`).
@@ -1281,8 +1308,9 @@ mismatch names the field, expected and actual, bytes through `escape`).
 #[test] fn replies_and_bell_compare_in_order() { /* "\e[5n\x07" with [reply "\e[0n", event "bell"] -> Pass on rio and
                                                    alacritty; the reverse order -> Fail on both, message starts "output" */ }
 #[test] fn pending_wrap_and_wrapped_compare_on_every_engine() { /* 5x2 "abcdef": wrapped [0], pending_wrap false -> Pass on all three */ }
-#[test] fn what_rio_and_alacritty_cannot_express_is_not_supported() { /* a paste step; a modes expectation; event "cwd x";
-                                                   attrs ["blink"]; damage; config.replies_off: each NotSupported on both */ }
+#[test] fn what_rio_and_alacritty_cannot_express_is_not_supported() { /* a paste step; a commit step; a scroll_viewport step;
+                                                   a modes expectation; a viewport expectation; event "cwd x"; attrs
+                                                   ["blink"]; damage; config.replies_off: each NotSupported on both */ }
 #[test] fn jetty_vt_reports_modes_and_damage() { /* "\e[?2004h" with modes set ["?2004"] -> Pass; [take_damage, bytes "x"]
                                                    with damage { rows [0], full false, cursor_or_modes true } -> Pass */ }
 // tests/conformance.rs
@@ -1437,7 +1465,8 @@ Sources to quote (read each; copy the deciding sentence):
   5. Newtypes `Size` (both >= 1 by construction), `Point` (signed row, negative = history) and `TextRange` (end
      inclusive) replace bare tuples in the public API; `Keypad` replaces a boolean; one `flags!` macro generates
      every bit set.
-  6. Encoders take `&Modes` and `KittyFlags`, queries take `&Screens`: the narrowest state each needs.
+  6. Encoders take `&Modes` and `KittyFlags` (the mouse encoder also the active `ScreenKind`, for alternate scroll),
+     queries take `&Screens`: the narrowest state each needs.
   7. The DCS in progress (`Hooked`) is kept in `Terminal` beside the parser, so a DCS may span feeds.
   8. `vt-diff` is split into `engine/`, `spec/`, `conformance/` and `measure.rs` before it grows (`spec.rs` and
      `conformance.rs` were near or past 400 lines).
@@ -1459,6 +1488,13 @@ Sources to quote (read each; copy the deciding sentence):
       `KITTY_STACK_DEPTH` = 8.
   19. Grid and row primitives 02 needs (`Grid::scroll_down`, `Row::{fill, insert_cells, delete_cells}`) are written
       here, so storage invariants (marks move with their cells) stay in `grid` and 02 edits no `grid` file.
+  20. Contracts fixed by the cross-plan check so no later plan edits another's file or the case schema: the case
+      format's `commit` and `scroll_viewport` steps and `viewport` expectation (for 05's text events and 04's
+      viewport rows); `Terminal::encode_text` (body 05, used by 09); the mouse encoder's `ScreenKind`
+      (05's alternate scroll); the `Cell` tab-start bit (02 sets it, 06 restores tabs); `Screens::reset` (03's RIS
+      calls it, 04 keeps positions unique through it); `CSI e` routed to its own `ops::cursor::row_relative`;
+      `flags!` `difference`; `Viewport::offset` takes the grid; history rows leave top row first; `State::new` builds
+      per-plan state with `default()`; no test of what a stub returns.
 - [ ] Note deviations from this plan under "Deviations from this plan".
 - [ ] Report: commits (shas), test counts by crate, the conformance summary line, `uncovered.txt` line count, and the
   ruling list. The branch lands only when the owner asks.
