@@ -1,0 +1,71 @@
+# jetty-vt: engine architecture
+
+`crates/jetty-vt` is Jetty's VT engine: it turns the bytes a program writes into screen state, replies and events,
+and turns host input into the bytes the program expects. It is pure: no I/O, threads, clocks or OS calls (standards
+§1.1); time arrives as an `Instant`. The design is
+[the engine design](../superpowers/specs/2026-12-07-jetty-vt-engine-design.md); the module map with owners is
+[plan 01 § Module map](../superpowers/plans/2026-12-08-jetty-vt-01-foundation.md#module-map).
+
+## Layers
+
+```
+parser -> dispatch -> ops -> state -> grid        leaves: config, event, width, flags
+                      input, query: beside ops, read only
+terminal: the public facade over all of it
+```
+
+Each layer uses only the layers to its right.
+
+- `grid` is storage: cells, styles, rows, scrollback, damage, and the primitives that keep their invariants (a wide
+  character is two cells, a row's zero-width marks stay with their cells). It names nothing from `state`, `ops`,
+  `dispatch` or `parser`, so it can be tested and reasoned about alone.
+- `state` is what the terminal remembers: `State` holds the screens, modes, styles and one small struct per feature.
+  It names nothing from `ops`.
+- `ops` is behavior, one module per family (cursor, erase, edit, print, replies, ...). An operation takes a `Ctx`
+  (the state, the event sink and the time of the feed) and changes state through the primitives below it.
+- `dispatch` only routes: the parser's actions to named operations through tables (C0, ESC, CSI, OSC, DCS, modes).
+  It stores mode flags and frames a few payloads. It does no work of a sequence.
+- `parser` turns bytes into actions with a table-driven state machine and decodes UTF-8. It knows no terminal state.
+- The leaves have no dependencies on the layers: `config` and `event` are the embedder's vocabulary, `width` pins the
+  Unicode width table, `flags` is the bit-set macro.
+
+## A feed
+
+`Terminal::feed` builds a `Ctx` and a `Dispatcher` and runs the parser over the bytes. The parser calls the
+dispatcher (print, execute, ESC, CSI, OSC, DCS); the dispatcher matches the routing table and calls one `ops`
+function; that function changes `State` and may call `Ctx::emit` or `Ctx::reply`. Both go straight to the `Sink`, so
+replies and events arrive in the byte order of what caused them; `Ctx::reply` first checks `Config::replies`. A DCS
+in progress is kept in `Hooked` on the `Terminal`, and the parser keeps its own place, so a feed may end anywhere.
+Every operation that changes a row marks it in the grid's `Damage`.
+
+## How the host reads
+
+After a feed the host calls `take_damage` for the changed rows and whether the cursor or a mode changed, then reads
+rows through `grid()` or `viewport_row()`, the cursor through `cursor()`, the modes through `modes()`. `Position` names
+text so it survives scrolling; `text`, `search`, `span`, `prompt` and `command_output` are bounded read-only queries
+over the screens. Input goes the other way: `encode_key`, `encode_paste`, `encode_focus`, `encode_mouse` and
+`encode_text` append to a buffer and never change state.
+
+## Why it is shaped this way
+
+- **`grid` takes no `State` or `Ctx`.** A primitive that needs the pen or the margins takes them as arguments, so the
+  invariants of storage cannot depend on terminal behavior.
+- **`State` and `Screen` are aggregates of types owned by one module each** (`Modes`, `TabStops`, `Charsets`,
+  `KittyStack`, `TitleState`, `SyncState`, `Viewport`). A plan adds fields to its own type and never edits the
+  aggregate; `State::new` builds each part with `default()`.
+- **`input` and `query` take the narrowest state they need** (`&Modes`, `KittyFlags`, `&Screens`), not `State`, so they
+  cannot change anything and are tested without a terminal.
+- **Operations name `parser::Sequence`** only as the shape of their parameters; they never drive the parser.
+- **The public API is one curated list** in `lib.rs`; everything else is `pub(crate)` or private.
+
+## Contracts and stubs
+
+The signatures in the plan's § Interfaces are a contract many plans code against: a wrong one stops the work. Every
+module of every later plan exists from the start with its contract signature and an empty or minimal body, so plans
+edit only their own files and never the routing tables.
+
+A stub's doc comment ends `Body: plan 0N.` (only in files plan 0N owns). A lint that only the empty body trips
+carries `#[expect(<lint>, reason = "body: plan 0N")]`; it fails once the body exists, and its author deletes it. A
+primitive that no operation calls yet carries `#[expect(dead_code, reason = "used by plan 0N")]`, with
+`cfg_attr(not(test), ...)` where its own tests use it. The routing tables belong to plan 01: later plans fill the
+bodies the tables name and never edit the tables.
