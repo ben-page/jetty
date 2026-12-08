@@ -12,13 +12,14 @@ use crate::input_router::{ResizeKey, Routed, resize_key};
 use crate::menu_keys::MenuNav;
 use crate::menus::Command;
 use crate::search::SearchSlot;
+use crate::select_mode::MarkMode;
 
 impl ClientApp {
-    /// Routes this frame's keyboard events to the search bar, menu mode,
-    /// shortcuts or the terminal the keyboard drives (the scratch terminal
-    /// when it has focus); to the Overview overlay while it is open.
+    /// Routes this frame's keyboard events to the search bar, select mode,
+    /// menu mode, shortcuts or the terminal the keyboard drives (the scratch
+    /// terminal when it has focus); to the Overview overlay while it is open.
     /// Nothing goes to the terminal while a dialog is open, the search bar
-    /// is open or menu mode is on.
+    /// is open, or select mode or menu mode is on.
     pub(super) fn handle_keys(&mut self) {
         self.events.clear();
         let events = &mut self.events;
@@ -26,6 +27,7 @@ impl ClientApp {
         self.end_stale_resize_mode();
         self.end_stale_menu_mode();
         self.end_stale_search();
+        self.end_stale_select_mode();
         if self.dialog.is_some() {
             self.keys.forget();
             self.forward_clipboard_keys_to_dialog();
@@ -54,6 +56,10 @@ impl ClientApp {
             self.dispatch(&mut routed);
             // The open search bar takes every event (R-B4).
             if self.search_event(ev) {
+                continue;
+            }
+            // So does select mode (R-B4).
+            if self.select_event(ev) {
                 continue;
             }
             // Menu mode sees every event first; its keys reach nothing else.
@@ -121,7 +127,12 @@ impl ClientApp {
 
     /// Ends every keyboard mode before another turns on (see [`end_modes`]).
     pub(super) fn end_modes(&mut self) {
-        end_modes(&mut self.menu, &mut self.resize_mode, &mut self.search);
+        end_modes(
+            &mut self.menu,
+            &mut self.resize_mode,
+            &mut self.search,
+            &mut self.select,
+        );
     }
 
     /// Moves the focused pane's edge `cells` cells towards `dir` (the
@@ -296,6 +307,7 @@ impl ClientApp {
             Action::RenameWorkspace => Some(Command::RenameWorkspace),
             Action::OpenOverview => Some(Command::OpenOverview),
             Action::Find => keys.map(Command::Find),
+            Action::SelectMode => keys.map(Command::SelectMode),
             _ => {
                 let ws = self.ws.as_ref();
                 tab_action_command(
@@ -376,13 +388,20 @@ impl ClientApp {
     }
 }
 
-/// Ends every keyboard mode: menu mode, resize mode and the search bar.
-/// Modes are mutually exclusive (R-B4): each mode's entry point calls this
-/// before turning itself on (select mode joins here).
-pub(super) fn end_modes(menu: &mut MenuNav, resize: &mut Option<TabId>, search: &mut SearchSlot) {
+/// Ends every keyboard mode: menu mode, resize mode, the search bar and
+/// select mode. Modes are mutually exclusive (R-B4): each mode's entry point
+/// calls this before turning itself on. Select mode's selection, if any,
+/// stays shown until the next selection replaces it.
+pub(super) fn end_modes(
+    menu: &mut MenuNav,
+    resize: &mut Option<TabId>,
+    search: &mut SearchSlot,
+    select: &mut Option<MarkMode>,
+) {
     menu.leave();
     *resize = None;
     search.close();
+    *select = None;
 }
 
 /// The command a tab action runs, given the active tab's index, how many
@@ -437,10 +456,15 @@ mod tests {
         let mut resize = Some(TabId::from(3));
         let mut search = SearchSlot::default();
         search.open(TerminalId::from(1));
-        end_modes(&mut menu, &mut resize, &mut search);
+        let mut select = Some(MarkMode::new(
+            TerminalId::from(1),
+            jetty_protocol::Pos::default(),
+        ));
+        end_modes(&mut menu, &mut resize, &mut search, &mut select);
         assert!(!menu.is_on());
         assert_eq!(resize, None);
         assert!(search.bar().is_none(), "Resize Panes closes the search bar");
+        assert_eq!(select, None, "and select mode");
     }
 
     #[test]

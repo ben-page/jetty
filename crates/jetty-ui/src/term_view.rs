@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use jetty_protocol::{
-    DecodedCell, Modes, Pos, PosRange, Style, TermUpdate, TerminalId, decode_row,
+    CursorView, DecodedCell, Modes, Pos, PosRange, Style, TermUpdate, TerminalId, decode_row,
 };
 use jetty_render::grid::{GridView, SelRange};
 
@@ -16,6 +16,9 @@ use crate::selection::Selection;
 pub struct TermView {
     /// The cells the renderer draws.
     pub grid: GridView,
+    /// The program's cursor, as the latest update showed it. The grid's
+    /// cursor is this one except while select mode draws its own there.
+    pub program_cursor: CursorView,
     /// The terminal's input modes.
     pub modes: Modes,
     /// Lines scrolled back from the bottom (0 = live).
@@ -97,6 +100,7 @@ impl TermView {
             self.covered.clear();
         }
         g.cursor = u.cursor;
+        self.program_cursor = u.cursor;
         self.modes = u.modes;
         self.display_offset = u.display_offset;
         self.history = u.history;

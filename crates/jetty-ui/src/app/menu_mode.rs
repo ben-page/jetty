@@ -43,6 +43,9 @@ impl ClientApp {
         if !was_on && self.menu.is_on() {
             // A menu opened with the mouse would sit under the keyboard's.
             egui::Popup::close_all(&self.ctx);
+            // One mode at a time (R-B4). The search bar and select mode take
+            // every event before menu mode, so only resize mode can be on.
+            self.resize_mode = None;
         }
         for c in commands {
             self.run(c);
@@ -60,12 +63,13 @@ impl ClientApp {
     /// Runs the `menu_mode` action: enters menu mode when it is off, leaves
     /// it when it is on. In practice it only enters: while the mode is on,
     /// [`menu_event`] takes the chord first, and an open dialog (the
-    /// palette) has already ended it.
+    /// palette) has already ended it. Entering ends the other modes (R-B4).
     pub(super) fn toggle_menu_mode(&mut self) {
         if self.menu.is_on() {
             self.menu.leave();
         } else {
             egui::Popup::close_all(&self.ctx);
+            self.end_modes();
             self.menu.enter();
         }
     }

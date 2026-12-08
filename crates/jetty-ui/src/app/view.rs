@@ -2,9 +2,9 @@
 //! and the panes (geometry, resizes, grid preparation, paint callbacks,
 //! separators and the focus border). Open activity panels are carved from
 //! their panes here and drawn by `activity_view`. The scratch terminal is
-//! drawn over them (see `scratch`), then the search bar (see `search`), and
-//! the Overview overlay last, over everything in the pane area (see
-//! `overview`).
+//! drawn over them (see `scratch`), then the search bar (see `search`) or
+//! select mode's hint (see `select_mode`), and the Overview overlay last,
+//! over everything in the pane area (see `overview`).
 
 use egui::{
     Color32, CornerRadius, EventFilter, Frame, Id, Margin, Sense, Stroke, StrokeKind, Ui, pos2,
@@ -341,6 +341,7 @@ impl ClientApp {
         self.pointer(layer);
         self.update_selection_ranges();
         self.update_search_highlights();
+        self.update_select_cursor();
 
         {
             let mut renderer = rs.renderer.write();
@@ -374,6 +375,7 @@ impl ClientApp {
         // After the scratch terminal, so its bar is drawn over its fill.
         self.draw_scrollbars(ui);
         self.draw_search_bar(ui);
+        self.draw_select_hint(ui);
         if let Some((rects, grid)) = overview {
             self.draw_overview(&rects, grid);
         }

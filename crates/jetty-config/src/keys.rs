@@ -87,6 +87,7 @@ actions! {
     ToggleActivityPanel => "toggle_activity_panel", "Show or hide the focused terminal's activity panel.";
     OpenOverview => "open_overview", "Open or close the Overview.";
     Find => "find", "Search the terminal's text and scrollback.";
+    SelectMode => "select_mode", "Select and copy text with the keyboard.";
 }
 
 /// A key combination: modifiers plus one key name (lowercase, e.g. `"t"`, `"pageup"`).
@@ -230,6 +231,7 @@ pub fn default_bindings() -> Vec<(Chord, Action)> {
         (chord(true, true, false, "y"), ToggleActivityPanel),
         (chord(true, true, false, "o"), OpenOverview),
         (chord(true, true, false, "f"), Find),
+        (chord(true, true, false, "m"), SelectMode),
     ]
 }
 
@@ -336,6 +338,7 @@ mod tests {
             ("ctrl+shift+y", Action::ToggleActivityPanel),
             ("ctrl+shift+o", Action::OpenOverview),
             ("ctrl+shift+f", Action::Find),
+            ("ctrl+shift+m", Action::SelectMode),
         ];
         let expected: Vec<_> = table
             .iter()
@@ -343,7 +346,7 @@ mod tests {
             .collect();
         assert_eq!(default_bindings(), expected);
         assert_eq!(bindings(&KeyOverrides::default()).unwrap(), expected);
-        assert_eq!(Action::ALL.len(), 50);
+        assert_eq!(Action::ALL.len(), 51);
         for a in Action::ALL {
             assert_eq!(a.name().parse::<Action>().unwrap(), *a);
         }
@@ -434,7 +437,7 @@ mod tests {
     #[test]
     fn override_replaces_and_conflicts_rejected() {
         let b = bindings(&ov(&[("new_tab", "ctrl+shift+k")])).unwrap();
-        assert_eq!(b.len(), 37);
+        assert_eq!(b.len(), 38);
         assert!(b.contains(&(parse_chord("ctrl+shift+k").unwrap(), Action::NewTab)));
         assert!(
             !b.iter()

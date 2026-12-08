@@ -7,6 +7,7 @@ Terminal (t)
   p Paste [Ctrl+Shift+V]
   s Select All [Ctrl+Shift+A]
   f Find… [Ctrl+Shift+F]
+  m Select Mode [Ctrl+Shift+M]
   ---
   r Split Right [Alt+Shift+Right]
   d Split Down [Alt+Shift+Down]

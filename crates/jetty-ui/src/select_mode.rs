@@ -1,0 +1,800 @@
+//! Select mode's model (pure, tested): a keyboard cursor over a terminal's
+//! text that moves, extends a selection and copies it (Windows Terminal's
+//! mark mode keys, D6).
+//!
+//! The cursor and the selection's anchor are [`Pos`]itions, so they stay on
+//! their text while output streams and across a resize. Left, Right, Home,
+//! End and the word moves work on the cursor's viewport row (word moves go on
+//! to the neighbouring visible rows at a row's edge). Up, Down, Page Up and
+//! Page Down move by viewport rows; past the viewport's top or bottom the
+//! model asks the app to scroll ([`MarkOutcome::Scroll`]) and owes the rows,
+//! which [`MarkMode::on_view`] applies against the next view. Moving up stops
+//! at the oldest text; moving down stops at the live bottom.
+//!
+//! Every key, `Text`, `Paste` and IME event goes to the mode while it is on:
+//! none reaches a terminal.
+
+use egui::{Event, Key, Modifiers};
+use jetty_config::{Action, Chord};
+use jetty_protocol::{DecodedCell, Pos, TerminalId};
+
+use crate::selection::{SelKind, Selection, WORD_CHARS};
+use crate::shortcuts::match_action;
+
+/// What the model needs from a terminal's view: its viewport geometry and
+/// its cells (borrowed, so building one allocates nothing).
+#[derive(Clone, Copy, Debug)]
+pub struct MarkView<'a> {
+    /// The position of every viewport row's first cell, top to bottom.
+    pub row_starts: &'a [Pos],
+    /// Columns.
+    pub cols: u16,
+    /// The viewport's cells, row-major (`row_starts.len() * cols` of them).
+    pub cells: &'a [DecodedCell],
+    /// Rows scrolled back from the live bottom (0 = live).
+    pub display_offset: u32,
+    /// Rows of scrollback above the live screen.
+    pub history: u32,
+    /// The oldest position the terminal still holds.
+    pub oldest: Pos,
+}
+
+impl MarkView<'_> {
+    /// Viewport rows (the row starts the view has cells for).
+    fn rows(&self) -> u16 {
+        let with_cells = if self.cols == 0 {
+            0
+        } else {
+            self.cells.len() / usize::from(self.cols)
+        };
+        u16::try_from(self.row_starts.len().min(with_cells)).unwrap_or(u16::MAX)
+    }
+
+    /// The cell at (`row`, `col`).
+    fn cell(&self, row: u16, col: u16) -> Option<&DecodedCell> {
+        self.cells
+            .get(usize::from(row) * usize::from(self.cols) + usize::from(col))
+    }
+}
+
+/// What a key needs besides the view: the shortcuts (the copy and select
+/// mode chords act in the mode too).
+#[derive(Clone, Copy, Debug)]
+pub struct MarkInput<'a> {
+    /// The configured shortcuts.
+    pub bindings: &'a [(Chord, Action)],
+    /// The terminal's view.
+    pub view: MarkView<'a>,
+}
+
+/// What an input event did in select mode.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MarkOutcome {
+    /// The cursor or the selection moved (show the new selection).
+    Moved,
+    /// Moved, and the viewport must scroll by this many rows (positive is
+    /// back into history): send `ClientMsg::Scroll`.
+    Scroll(i32),
+    /// Copy this selection to the clipboard and leave the mode.
+    Copy(Selection),
+    /// Leave the mode.
+    Exit,
+    /// The mode took the event; nothing changed.
+    Consumed,
+}
+
+/// A cursor move.
+#[derive(Clone, Copy, Debug)]
+enum Motion {
+    Left,
+    Right,
+    WordLeft,
+    WordRight,
+    Home,
+    End,
+    /// Viewport rows down (negative: up).
+    Rows(i32),
+}
+
+/// Select mode on one terminal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MarkMode {
+    /// The terminal.
+    pub term: TerminalId,
+    /// The keyboard cursor.
+    pub cursor: Pos,
+    /// Where the selection started, while Shift extends one.
+    pub anchor: Option<Pos>,
+    /// Rows still to move once the viewport has scrolled (negative: up).
+    owed: i32,
+}
+
+/// Where select mode starts in a view: the terminal cursor's cell when it is
+/// shown in the viewport, else the last viewport row's start. `None` for a
+/// view with no rows.
+#[must_use]
+pub fn start_pos(row_starts: &[Pos], cols: u16, cursor: Option<(u16, u16)>) -> Option<Pos> {
+    let at_cursor = cursor
+        .filter(|&(_, col)| col < cols)
+        .and_then(|(row, col)| Some(cell_pos(*row_starts.get(usize::from(row))?, col)));
+    at_cursor.or_else(|| row_starts.last().copied())
+}
+
+/// The position of the cell `col` cells after the row start `start`.
+fn cell_pos(start: Pos, col: u16) -> Pos {
+    Pos::new(
+        start.screen,
+        start.line,
+        start.offset.saturating_add(u32::from(col)),
+    )
+}
+
+/// The viewport cell (row, column) showing `pos`, in a viewport `cols` wide
+/// whose rows start at `row_starts`; `None` when it is not on screen. A
+/// position past its line's last row (after a resize narrowed it) shows at
+/// that row's last cell, unless that row is the viewport's last (the line
+/// may go on below).
+#[must_use]
+pub fn cell_of(pos: Pos, row_starts: &[Pos], cols: u16) -> Option<(u16, u16)> {
+    if cols == 0 {
+        return None;
+    }
+    let row = row_starts
+        .iter()
+        .rposition(|s| s.screen == pos.screen && s.line == pos.line && s.offset <= pos.offset)?;
+    let into = pos.offset - row_starts.get(row)?.offset;
+    let col = match u16::try_from(into) {
+        Ok(c) if c < cols => c,
+        _ if row + 1 < row_starts.len() => cols - 1,
+        _ => return None,
+    };
+    Some((u16::try_from(row).ok()?, col))
+}
+
+/// Whether `cell` belongs to a word: a letter or digit, or one of
+/// [`WORD_CHARS`] (the rule the server's word spans use).
+fn is_word_cell(cell: &DecodedCell) -> bool {
+    cell.text
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_alphanumeric() || WORD_CHARS.contains(c))
+}
+
+impl MarkMode {
+    /// Select mode on `term` with its cursor at `at` and no selection.
+    #[must_use]
+    pub fn new(term: TerminalId, at: Pos) -> Self {
+        Self {
+            term,
+            cursor: at,
+            anchor: None,
+            owed: 0,
+        }
+    }
+
+    /// The selection: anchor to cursor while Shift extended one.
+    #[must_use]
+    pub fn selection(&self) -> Option<Selection> {
+        self.anchor.map(|anchor| Selection {
+            term: self.term,
+            anchor,
+            head: self.cursor,
+            kind: SelKind::Cell,
+        })
+    }
+
+    /// What Enter copies: the selection, or the cursor's cell.
+    #[must_use]
+    pub fn copy_selection(&self) -> Selection {
+        self.selection()
+            .unwrap_or_else(|| Selection::new(self.term, self.cursor))
+    }
+
+    /// Whether the cursor's text is gone from `view`: the screen switched,
+    /// or the text was evicted (older than `oldest`).
+    #[must_use]
+    pub fn text_gone(&self, view: &MarkView<'_>) -> bool {
+        view.row_starts
+            .first()
+            .is_some_and(|s| s.screen != self.cursor.screen)
+            || self.cursor < view.oldest
+    }
+
+    /// Reads one input event (D6 keys). Arrows move; Ctrl+Left/Right move by
+    /// word; Page Up/Down move a page; Home/End go to the row's ends; Shift
+    /// with any of these extends the selection, and a move without Shift
+    /// drops it. Enter or the copy chord copies; Esc or the select mode
+    /// chord leaves. Every other event is consumed.
+    pub fn key(&mut self, ev: &Event, input: &MarkInput<'_>) -> MarkOutcome {
+        let Event::Key {
+            key,
+            pressed: true,
+            modifiers,
+            ..
+        } = ev
+        else {
+            return MarkOutcome::Consumed;
+        };
+        let (key, mods) = (*key, *modifiers);
+        let action = match_action(input.bindings, key, mods);
+        let plain = !mods.ctrl && !mods.alt && !mods.mac_cmd;
+        if action == Some(Action::Copy) || (key == Key::Enter && plain) {
+            return MarkOutcome::Copy(self.copy_selection());
+        }
+        if action == Some(Action::SelectMode) || (key == Key::Escape && plain) {
+            return MarkOutcome::Exit;
+        }
+        match motion(key, mods, input.view.rows()) {
+            Some(m) => self.apply(m, mods.shift, &input.view),
+            None => MarkOutcome::Consumed,
+        }
+    }
+
+    /// Applies the rows still owed from a scroll against a new view; `true`
+    /// when the cursor moved. Rows wait while the scroll has not reached
+    /// the view yet.
+    pub fn on_view(&mut self, view: &MarkView<'_>) -> bool {
+        if self.owed == 0 {
+            return false;
+        }
+        let Some((row, col)) = cell_of(self.cursor, view.row_starts, view.cols) else {
+            return false;
+        };
+        let (lo, hi) = row_bounds(row, view);
+        let target = i64::from(row) + i64::from(self.owed.clamp(lo, hi));
+        match u16::try_from(target) {
+            Ok(r) if r < view.rows() => {
+                self.owed = 0;
+                self.set_cell(r, col, view);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Moves (extending the selection when `extend`), from the cursor's cell;
+    /// a cursor off screen first comes to the nearest edge row.
+    fn apply(&mut self, m: Motion, extend: bool, v: &MarkView<'_>) -> MarkOutcome {
+        if extend {
+            self.anchor.get_or_insert(self.cursor);
+        } else {
+            self.anchor = None;
+        }
+        let Some((row, col)) = self.cell_or_edge(v) else {
+            return MarkOutcome::Moved;
+        };
+        let cols = v.cols;
+        let (r, c) = match m {
+            Motion::Rows(n) => return self.move_rows(row, col, n, v),
+            Motion::Left => (row, step_off_spacer(v, row, col.saturating_sub(1), false)),
+            Motion::Right => (row, step_off_spacer(v, row, (col + 1).min(cols - 1), true)),
+            Motion::Home => (row, 0),
+            Motion::End => (
+                row,
+                (0..cols)
+                    .rev()
+                    .find(|&c| v.cell(row, c).is_some_and(|x| !x.text.trim().is_empty()))
+                    .unwrap_or(0),
+            ),
+            Motion::WordLeft => word_left(v, row, col),
+            Motion::WordRight => word_right(v, row, col),
+        };
+        self.set_cell(r, c, v);
+        MarkOutcome::Moved
+    }
+
+    /// The cursor's cell; a cursor off screen moves to the first row (when
+    /// above the viewport) or the last (below it), dropping owed rows.
+    /// `None` for a view with no rows.
+    fn cell_or_edge(&mut self, v: &MarkView<'_>) -> Option<(u16, u16)> {
+        let rows = v.rows();
+        if rows == 0 || v.cols == 0 {
+            return None;
+        }
+        if let Some(cell) = cell_of(self.cursor, v.row_starts, v.cols) {
+            return Some(cell);
+        }
+        self.owed = 0;
+        let above = v.row_starts.first().is_some_and(|s| self.cursor < *s);
+        let row = if above { 0 } else { rows - 1 };
+        self.set_cell(row, 0, v);
+        Some((row, 0))
+    }
+
+    /// Moves `n` rows from (`row`, `col`), adding to the rows already owed:
+    /// at once when the target is on screen, else after asking for the
+    /// scroll still needed. Stops at the oldest text and the live bottom.
+    fn move_rows(&mut self, row: u16, col: u16, n: i32, v: &MarkView<'_>) -> MarkOutcome {
+        let (lo, hi) = row_bounds(row, v);
+        let before = i64::from(row) + i64::from(self.owed);
+        let total = self.owed.saturating_add(n).clamp(lo, hi);
+        let target = i64::from(row) + i64::from(total);
+        let scroll = scroll_needed(target, v) - scroll_needed(before, v);
+        match u16::try_from(target) {
+            Ok(r) if r < v.rows() => {
+                self.owed = 0;
+                self.set_cell(r, col, v);
+            }
+            _ => self.owed = total,
+        }
+        if scroll == 0 {
+            MarkOutcome::Moved
+        } else {
+            MarkOutcome::Scroll(scroll)
+        }
+    }
+
+    /// Puts the cursor on viewport cell (`row`, `col`), off a wide
+    /// character's spacer, never before the oldest text.
+    fn set_cell(&mut self, row: u16, col: u16, v: &MarkView<'_>) {
+        let col = step_off_spacer(v, row, col.min(v.cols.saturating_sub(1)), false);
+        if let Some(start) = v.row_starts.get(usize::from(row)) {
+            self.cursor = cell_pos(*start, col).max(v.oldest);
+        }
+    }
+}
+
+/// The move a key makes in a view of `rows` rows; `None` for any other key.
+/// Ctrl makes Left and Right word moves; Alt is no move.
+fn motion(key: Key, mods: Modifiers, rows: u16) -> Option<Motion> {
+    if mods.alt || mods.mac_cmd {
+        return None;
+    }
+    let page = i32::from(rows.max(1));
+    Some(match key {
+        Key::ArrowLeft if mods.ctrl => Motion::WordLeft,
+        Key::ArrowRight if mods.ctrl => Motion::WordRight,
+        Key::ArrowLeft => Motion::Left,
+        Key::ArrowRight => Motion::Right,
+        Key::ArrowUp => Motion::Rows(-1),
+        Key::ArrowDown => Motion::Rows(1),
+        Key::PageUp => Motion::Rows(-page),
+        Key::PageDown => Motion::Rows(page),
+        Key::Home => Motion::Home,
+        Key::End => Motion::End,
+        _ => return None,
+    })
+}
+
+/// How far rows may be owed from viewport row `row`: up to the oldest row of
+/// history, down to the live bottom.
+fn row_bounds(row: u16, v: &MarkView<'_>) -> (i32, i32) {
+    let up_room = i64::from(v.history.saturating_sub(v.display_offset));
+    let down_room = i64::from(v.display_offset);
+    let last = i64::from(v.rows().saturating_sub(1));
+    let row = i64::from(row);
+    let clamp = |x: i64| i32::try_from(x).unwrap_or(if x < 0 { i32::MIN } else { i32::MAX });
+    (clamp(-(row + up_room)), clamp(last - row + down_room))
+}
+
+/// The scroll (positive: back into history) that brings viewport row
+/// `target` on screen, within the history and down to the live bottom.
+fn scroll_needed(target: i64, v: &MarkView<'_>) -> i32 {
+    let last = i64::from(v.rows().saturating_sub(1));
+    let rows = if target < 0 {
+        (-target).min(i64::from(v.history.saturating_sub(v.display_offset)))
+    } else if target > last {
+        -(target - last).min(i64::from(v.display_offset))
+    } else {
+        0
+    };
+    i32::try_from(rows).unwrap_or(0)
+}
+
+/// `col`, or its neighbour when it is a wide character's spacer: the next
+/// cell when moving `forward` (unless at the row's end), else the
+/// character's first cell.
+fn step_off_spacer(v: &MarkView<'_>, row: u16, col: u16, forward: bool) -> u16 {
+    if !v.cell(row, col).is_some_and(|c| c.wide_spacer) {
+        return col;
+    }
+    if forward && col + 1 < v.cols {
+        col + 1
+    } else {
+        col.saturating_sub(1)
+    }
+}
+
+/// Whether the viewport cell at flat index `i` (row-major) is part of a word;
+/// a spacer takes its wide character's class.
+fn word_at(v: &MarkView<'_>, i: usize) -> bool {
+    let cell = |i: usize| v.cells.get(i);
+    match cell(i) {
+        Some(c) if c.wide_spacer && i > 0 => cell(i - 1).is_some_and(is_word_cell),
+        Some(c) => is_word_cell(c),
+        None => false,
+    }
+}
+
+/// The viewport cell at flat index `i`.
+fn cell_at(v: &MarkView<'_>, i: usize) -> (u16, u16) {
+    let cols = usize::from(v.cols.max(1));
+    (
+        u16::try_from(i / cols).unwrap_or(u16::MAX),
+        u16::try_from(i % cols).unwrap_or(0),
+    )
+}
+
+/// The start of the next word after (`row`, `col`), going on across the
+/// visible rows; the last cell when no word follows.
+fn word_right(v: &MarkView<'_>, row: u16, col: u16) -> (u16, u16) {
+    let n = usize::from(v.rows()) * usize::from(v.cols);
+    let mut i = usize::from(row) * usize::from(v.cols) + usize::from(col);
+    while i < n && word_at(v, i) {
+        i += 1;
+    }
+    while i < n && !word_at(v, i) {
+        i += 1;
+    }
+    cell_at(v, i.min(n.saturating_sub(1)))
+}
+
+/// The start of the word before (`row`, `col`) (or of the word it is in),
+/// going back across the visible rows; the first cell when none precedes.
+fn word_left(v: &MarkView<'_>, row: u16, col: u16) -> (u16, u16) {
+    let mut i = usize::from(row) * usize::from(v.cols) + usize::from(col);
+    if i == 0 {
+        return (0, 0);
+    }
+    i -= 1;
+    while i > 0 && !word_at(v, i) {
+        i -= 1;
+    }
+    while i > 0 && word_at(v, i - 1) {
+        i -= 1;
+    }
+    cell_at(v, i)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jetty_protocol::ScreenView;
+
+    const COLS: u16 = 10;
+
+    fn t() -> TerminalId {
+        TerminalId::from(1)
+    }
+
+    fn p(line: u64, offset: u32) -> Pos {
+        Pos::new(ScreenView::Primary, line, offset)
+    }
+
+    /// One unwrapped line per row, starting at `first`.
+    fn starts(first: u64, rows: u64) -> Vec<Pos> {
+        (first..first + rows).map(|l| p(l, 0)).collect()
+    }
+
+    /// The cells of rows holding `texts` (one char per cell, padded).
+    fn cells(texts: &[&str]) -> Vec<DecodedCell> {
+        let mut out = Vec::new();
+        for text in texts {
+            let mut row: Vec<DecodedCell> = text
+                .chars()
+                .map(|c| DecodedCell {
+                    text: c.to_string(),
+                    ..DecodedCell::default()
+                })
+                .collect();
+            row.resize(usize::from(COLS), DecodedCell::default());
+            out.extend(row);
+        }
+        out
+    }
+
+    struct Fixture {
+        starts: Vec<Pos>,
+        cells: Vec<DecodedCell>,
+        display_offset: u32,
+        history: u32,
+        oldest: Pos,
+    }
+
+    impl Fixture {
+        /// `rows` blank unwrapped rows starting at line `first`, live.
+        fn new(first: u64, rows: u64) -> Self {
+            let blank: Vec<&str> = (0..rows).map(|_| "").collect();
+            Self {
+                starts: starts(first, rows),
+                cells: cells(&blank),
+                display_offset: 0,
+                history: 0,
+                oldest: p(0, 0),
+            }
+        }
+
+        fn view(&self) -> MarkView<'_> {
+            MarkView {
+                row_starts: &self.starts,
+                cols: COLS,
+                cells: &self.cells,
+                display_offset: self.display_offset,
+                history: self.history,
+                oldest: self.oldest,
+            }
+        }
+    }
+
+    fn press(key: Key, modifiers: Modifiers) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    fn send(m: &mut MarkMode, f: &Fixture, key: Key, mods: Modifiers) -> MarkOutcome {
+        let bindings = jetty_config::default_bindings();
+        let input = MarkInput {
+            bindings: &bindings,
+            view: f.view(),
+        };
+        m.key(&press(key, mods), &input)
+    }
+
+    const NONE: Modifiers = Modifiers::NONE;
+    const SHIFT: Modifiers = Modifiers::SHIFT;
+    const CTRL: Modifiers = Modifiers::CTRL;
+
+    fn ctrl_shift() -> Modifiers {
+        Modifiers::CTRL | Modifiers::SHIFT
+    }
+
+    #[test]
+    fn starts_at_the_terminal_cursor_or_the_last_row() {
+        let rows = vec![p(7, 0), p(7, 10), p(8, 0)];
+        assert_eq!(start_pos(&rows, COLS, Some((1, 3))), Some(p(7, 13)));
+        // Hidden (None) or off screen: the last row's start.
+        assert_eq!(start_pos(&rows, COLS, None), Some(p(8, 0)));
+        assert_eq!(start_pos(&rows, COLS, Some((5, 0))), Some(p(8, 0)));
+        assert_eq!(start_pos(&rows, COLS, Some((0, COLS))), Some(p(8, 0)));
+        assert_eq!(start_pos(&[], COLS, Some((0, 0))), None);
+    }
+
+    #[test]
+    fn arrows_move_and_shift_extends() {
+        let f = Fixture::new(10, 5);
+        let mut m = MarkMode::new(t(), p(12, 2));
+        assert_eq!(send(&mut m, &f, Key::ArrowRight, NONE), MarkOutcome::Moved);
+        assert_eq!((m.cursor, m.selection()), (p(12, 3), None));
+        assert_eq!(send(&mut m, &f, Key::ArrowUp, NONE), MarkOutcome::Moved);
+        assert_eq!(m.cursor, p(11, 3));
+        assert_eq!(send(&mut m, &f, Key::ArrowDown, NONE), MarkOutcome::Moved);
+        assert_eq!(m.cursor, p(12, 3));
+
+        // Shift extends from where the cursor was.
+        send(&mut m, &f, Key::ArrowLeft, SHIFT);
+        send(&mut m, &f, Key::ArrowLeft, SHIFT);
+        let sel = m.selection().expect("a selection");
+        assert_eq!((sel.term, sel.anchor, sel.head), (t(), p(12, 3), p(12, 1)));
+        assert_eq!(sel.kind, crate::selection::SelKind::Cell);
+        send(&mut m, &f, Key::ArrowDown, SHIFT);
+        let sel = m.selection().expect("a selection");
+        assert_eq!((sel.anchor, sel.head), (p(12, 3), p(13, 1)));
+
+        // Home and End go to the row's ends (End: its last text).
+        send(&mut m, &f, Key::Home, SHIFT);
+        assert_eq!(m.cursor, p(13, 0));
+        let mut g = Fixture::new(10, 5);
+        g.cells = cells(&["", "", "", "abc", ""]);
+        send(&mut m, &g, Key::End, NONE);
+        assert_eq!(m.cursor, p(13, 2));
+        assert_eq!(m.selection(), None, "a move without Shift drops it");
+
+        // Left and Right stop at the row's edges.
+        send(&mut m, &f, Key::Home, NONE);
+        send(&mut m, &f, Key::ArrowLeft, NONE);
+        assert_eq!(m.cursor, p(13, 0));
+        for _ in 0..COLS + 2 {
+            send(&mut m, &f, Key::ArrowRight, NONE);
+        }
+        assert_eq!(m.cursor, p(13, u32::from(COLS) - 1));
+    }
+
+    #[test]
+    fn moving_above_the_top_scrolls_and_clamps_at_the_oldest_line() {
+        // Lines 10 to 14 on screen, 3 rows of history (lines 7 to 9) above.
+        let mut f = Fixture::new(10, 5);
+        f.history = 3;
+        f.oldest = p(7, 0);
+        let mut m = MarkMode::new(t(), p(11, 4));
+        assert_eq!(send(&mut m, &f, Key::ArrowUp, NONE), MarkOutcome::Moved);
+        assert_eq!(m.cursor, p(10, 4));
+        // Past the top: scroll, and move once the view has scrolled.
+        assert_eq!(send(&mut m, &f, Key::ArrowUp, NONE), MarkOutcome::Scroll(1));
+        assert_eq!(send(&mut m, &f, Key::ArrowUp, NONE), MarkOutcome::Scroll(1));
+        assert_eq!(m.cursor, p(10, 4), "the rows are owed until the view moves");
+        // A view that has not scrolled yet moves nothing.
+        assert!(!m.on_view(&f.view()));
+        assert_eq!(m.cursor, p(10, 4));
+        f.display_offset = 2;
+        f.starts = starts(8, 5);
+        assert!(m.on_view(&f.view()));
+        assert_eq!(m.cursor, p(8, 4));
+        // Owed rows are applied once.
+        assert!(!m.on_view(&f.view()));
+
+        // A page up asks only for the history left (1 row) and stops at the
+        // oldest line.
+        assert_eq!(send(&mut m, &f, Key::PageUp, NONE), MarkOutcome::Scroll(1));
+        f.display_offset = 3;
+        f.starts = starts(7, 5);
+        assert!(m.on_view(&f.view()));
+        assert_eq!(m.cursor, p(7, 4));
+        // At the top: no scroll, the cursor stays.
+        assert_eq!(send(&mut m, &f, Key::ArrowUp, NONE), MarkOutcome::Moved);
+        assert_eq!(m.cursor, p(7, 4));
+        assert_eq!(send(&mut m, &f, Key::PageUp, SHIFT), MarkOutcome::Moved);
+        assert_eq!(m.cursor, p(7, 4));
+    }
+
+    #[test]
+    fn moving_below_the_live_bottom_stops() {
+        let f = Fixture::new(10, 5);
+        let mut m = MarkMode::new(t(), p(14, 1));
+        assert_eq!(send(&mut m, &f, Key::ArrowDown, NONE), MarkOutcome::Moved);
+        assert_eq!(m.cursor, p(14, 1));
+        let mut m = MarkMode::new(t(), p(11, 1));
+        assert_eq!(send(&mut m, &f, Key::PageDown, NONE), MarkOutcome::Moved);
+        assert_eq!(m.cursor, p(14, 1), "a page down stops at the last row");
+
+        // Scrolled back 2 rows: down past the bottom scrolls toward the live
+        // screen, no further.
+        let mut f = Fixture::new(8, 5);
+        f.display_offset = 2;
+        f.history = 5;
+        let mut m = MarkMode::new(t(), p(12, 0));
+        assert_eq!(
+            send(&mut m, &f, Key::PageDown, NONE),
+            MarkOutcome::Scroll(-2)
+        );
+        f.display_offset = 0;
+        f.starts = starts(10, 5);
+        assert!(m.on_view(&f.view()));
+        assert_eq!(m.cursor, p(14, 0));
+    }
+
+    #[test]
+    fn word_moves_follow_word_chars() {
+        let mut f = Fixture::new(10, 3);
+        // `-`, `~`, `/`, `.` and `_` are word characters (WORD_CHARS).
+        f.cells = cells(&["ls -la ~/a", "", "b_c.d  e"]);
+        let mut m = MarkMode::new(t(), p(10, 0));
+        send(&mut m, &f, Key::ArrowRight, CTRL);
+        assert_eq!(m.cursor, p(10, 3), "to -la");
+        send(&mut m, &f, Key::ArrowRight, CTRL);
+        assert_eq!(m.cursor, p(10, 7), "to ~/a");
+        // At the row's edge the move goes on to the next visible row with a word.
+        send(&mut m, &f, Key::ArrowRight, CTRL);
+        assert_eq!(m.cursor, p(12, 0), "to b_c.d, past the blank row");
+        send(&mut m, &f, Key::ArrowRight, CTRL);
+        assert_eq!(m.cursor, p(12, 7), "to e");
+        // Back again.
+        send(&mut m, &f, Key::ArrowLeft, CTRL);
+        assert_eq!(m.cursor, p(12, 0));
+        send(&mut m, &f, Key::ArrowLeft, CTRL);
+        assert_eq!(m.cursor, p(10, 7));
+        send(&mut m, &f, Key::ArrowLeft, ctrl_shift());
+        assert_eq!(m.cursor, p(10, 3));
+        let sel = m.selection().expect("Ctrl+Shift extends by word");
+        assert_eq!((sel.anchor, sel.head), (p(10, 7), p(10, 3)));
+        send(&mut m, &f, Key::ArrowLeft, CTRL);
+        assert_eq!(m.cursor, p(10, 0));
+        send(&mut m, &f, Key::ArrowLeft, CTRL);
+        assert_eq!(m.cursor, p(10, 0), "stops at the first cell");
+    }
+
+    #[test]
+    fn enter_copies_and_exits() {
+        let f = Fixture::new(10, 5);
+        let mut m = MarkMode::new(t(), p(12, 4));
+        // No selection: the cursor's cell.
+        assert_eq!(
+            send(&mut m, &f, Key::Enter, NONE),
+            MarkOutcome::Copy(Selection::new(t(), p(12, 4)))
+        );
+        send(&mut m, &f, Key::ArrowRight, SHIFT);
+        let want = Selection {
+            term: t(),
+            anchor: p(12, 4),
+            head: p(12, 5),
+            kind: crate::selection::SelKind::Cell,
+        };
+        assert_eq!(
+            send(&mut m, &f, Key::Enter, NONE),
+            MarkOutcome::Copy(want.clone())
+        );
+        // The copy chord copies too.
+        assert_eq!(
+            send(&mut m, &f, Key::C, ctrl_shift()),
+            MarkOutcome::Copy(want)
+        );
+        // Esc and the select mode chord leave.
+        assert_eq!(send(&mut m, &f, Key::Escape, NONE), MarkOutcome::Exit);
+        assert_eq!(send(&mut m, &f, Key::M, ctrl_shift()), MarkOutcome::Exit);
+    }
+
+    #[test]
+    fn cursor_stays_on_its_text_while_output_streams() {
+        let mut f = Fixture::new(10, 5);
+        f.history = 10;
+        let mut m = MarkMode::new(t(), p(13, 2));
+        assert_eq!(cell_of(m.cursor, &f.starts, COLS), Some((3, 2)));
+        // Three lines of output: the rows start three lines later.
+        f.starts = starts(13, 5);
+        assert!(!m.on_view(&f.view()));
+        assert_eq!(m.cursor, p(13, 2), "the cursor's position is unchanged");
+        assert_eq!(cell_of(m.cursor, &f.starts, COLS), Some((0, 2)));
+        // Up from there is the row above its text, which needs a scroll.
+        assert_eq!(send(&mut m, &f, Key::ArrowUp, NONE), MarkOutcome::Scroll(1));
+        // Off screen entirely: nothing to draw.
+        f.starts = starts(20, 5);
+        assert_eq!(cell_of(m.cursor, &f.starts, COLS), None);
+        assert!(m.text_gone(&MarkView {
+            oldest: p(14, 0),
+            ..f.view()
+        }));
+        let alt: Vec<Pos> = (0..5)
+            .map(|l| Pos::new(ScreenView::Alternate, l, 0))
+            .collect();
+        assert!(m.text_gone(&MarkView {
+            row_starts: &alt,
+            ..f.view()
+        }));
+        assert!(!m.text_gone(&f.view()));
+    }
+
+    #[test]
+    fn cell_of_maps_wrapped_rows() {
+        // Line 7 wraps onto a second row.
+        let rows = vec![p(7, 0), p(7, 10), p(8, 0)];
+        assert_eq!(cell_of(p(7, 12), &rows, COLS), Some((1, 2)));
+        assert_eq!(cell_of(p(8, 9), &rows, COLS), Some((2, 9)));
+        // Past its line's last row (a narrower width): that row's last cell.
+        assert_eq!(cell_of(p(7, 25), &rows, COLS), Some((1, 9)));
+        // On the last row it may be a row below the viewport.
+        assert_eq!(cell_of(p(8, 15), &rows, COLS), None);
+        // Above the viewport (the first row is mid-line) and below it.
+        assert_eq!(cell_of(p(7, 5), &rows[1..], COLS), None);
+        assert_eq!(cell_of(p(9, 0), &rows, COLS), None);
+    }
+
+    #[test]
+    fn every_key_is_consumed() {
+        let f = Fixture::new(10, 5);
+        let mut m = MarkMode::new(t(), p(12, 4));
+        let before = m.clone();
+        let release = Event::Key {
+            key: Key::ArrowUp,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: NONE,
+        };
+        let events = [
+            Event::Text("a".into()),
+            Event::Paste("pasted".into()),
+            press(Key::A, NONE),
+            press(Key::C, CTRL),
+            press(Key::Tab, NONE),
+            press(Key::F12, NONE),
+            press(Key::T, ctrl_shift()),
+            press(Key::ArrowLeft, Modifiers::ALT),
+            press(Key::Backspace, NONE),
+            release,
+            Event::Ime(egui::ImeEvent::Commit("字".into())),
+        ];
+        let bindings = jetty_config::default_bindings();
+        let input = MarkInput {
+            bindings: &bindings,
+            view: f.view(),
+        };
+        for ev in &events {
+            assert_eq!(m.key(ev, &input), MarkOutcome::Consumed, "{ev:?}");
+        }
+        assert_eq!(m, before, "nothing moved");
+    }
+}

@@ -53,6 +53,8 @@ pub enum Command {
     SelectAll(TerminalId),
     /// Open the search bar on a terminal.
     Find(TerminalId),
+    /// Turn select mode on in a terminal (keyboard select-and-copy).
+    SelectMode(TerminalId),
     /// Font size up.
     FontBigger,
     /// Font size down.

@@ -109,6 +109,7 @@ impl ClientApp {
             }
             Command::SelectAll(term) => self.select_all(term),
             Command::Find(term) => self.open_search(term),
+            Command::SelectMode(term) => self.enter_select_mode(term),
             Command::FontBigger => self.set_font_px(self.font_px + 1.0),
             Command::FontSmaller => self.set_font_px(self.font_px - 1.0),
             Command::FontReset => self.reset_font_px(),

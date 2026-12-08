@@ -163,10 +163,11 @@ pub(super) fn search_ends(
     key_target != Some(bar_term) || dialog_open || !window_focused || overview_open
 }
 
-/// The paste still owed to a terminal after the search bar took `ev`: none
-/// once the bar took a paste (the clipboard text was asked for, from the
-/// menu or the paste chord, while the bar was open; it went into the query).
-fn pending_paste_after(ev: &Event, pending: Option<TerminalId>) -> Option<TerminalId> {
+/// The paste still owed to a terminal after the search bar or select mode
+/// took `ev`: none once the mode took a paste (the clipboard text was asked
+/// for, from the menu or the paste chord, while the mode was on; the bar put
+/// it into the query, select mode dropped it).
+pub(super) fn pending_paste_after(ev: &Event, pending: Option<TerminalId>) -> Option<TerminalId> {
     if matches!(ev, Event::Paste(_)) {
         None
     } else {

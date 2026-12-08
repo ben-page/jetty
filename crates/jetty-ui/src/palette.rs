@@ -120,6 +120,7 @@ pub fn action_label(a: Action) -> &'static str {
         Action::ToggleActivityPanel => "Toggle Activity Panel",
         Action::OpenOverview => "Open Overview",
         Action::Find => "Find",
+        Action::SelectMode => "Select Mode",
         _ => a.name(),
     }
 }

@@ -15,7 +15,7 @@ pub const REPOSITORY_URL: &str = "https://github.com/ben-page/jetty";
 
 /// Every shortcut as (what, keys): the actions that have a binding, in
 /// [`Action::ALL`] order; then the profiles' shortcuts ("New Tab: name");
-/// then the fixed mode and search bar keys.
+/// then the fixed keys of resize mode, the search bar and select mode.
 #[must_use]
 pub fn shortcut_rows(
     bindings: &[(Chord, Action)],
@@ -52,6 +52,23 @@ pub fn shortcut_rows(
         "Search bar".to_owned(),
         "Type to search, Alt+R turns regex on or off, Esc closes".to_owned(),
     ));
+    // Select mode's own keys; the chord that turns it on is the "Select
+    // Mode" row. The copy and select mode chords act in the mode too.
+    let mut keys = String::from(
+        "Arrows move, Ctrl+Left/Right move by word, PgUp/PgDn a page, Home/End the row's ends; \
+         Shift extends; Enter",
+    );
+    for (action, then) in [
+        (Action::Copy, " copies; Esc"),
+        (Action::SelectMode, " exits"),
+    ] {
+        if let Some((chord, _)) = bindings.iter().find(|(_, a)| *a == action) {
+            keys.push_str(" or ");
+            keys.push_str(&chord_text(chord));
+        }
+        keys.push_str(then);
+    }
+    rows.push(("In Select Mode".to_owned(), keys));
     rows
 }
 
@@ -111,6 +128,32 @@ mod tests {
         assert_eq!(find("Find Next"), Some("Enter"));
         assert_eq!(find("Find Previous"), Some("Shift+Enter"));
         assert!(find("Search bar").is_some_and(|k| k.contains("Alt+R") && k.contains("Esc")));
+    }
+
+    #[test]
+    fn select_mode_keys_are_listed() {
+        let mut keys = KeyOverrides::default();
+        keys.0.insert("copy".to_owned(), "ctrl+alt+c".to_owned());
+        let bound = bindings(&keys).unwrap();
+        let rows = shortcut_rows(&bound, &[], &[], true);
+        let find = |what: &str| {
+            rows.iter()
+                .find(|(w, _)| w == what)
+                .map(|(_, k)| k.as_str())
+        };
+        assert_eq!(find("Select Mode"), Some("Ctrl+Shift+M"));
+        let keys = find("In Select Mode").expect("the mode's keys");
+        for k in [
+            "Arrows",
+            "Ctrl+Left/Right",
+            "PgUp/PgDn",
+            "Home/End",
+            "Shift",
+            "Enter or Ctrl+Alt+C",
+            "Esc or Ctrl+Shift+M",
+        ] {
+            assert!(keys.contains(k), "{k:?} in {keys:?}");
+        }
     }
 
     #[test]

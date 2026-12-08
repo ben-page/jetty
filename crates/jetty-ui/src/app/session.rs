@@ -115,6 +115,7 @@ impl ClientApp {
         self.ratios.clear();
         self.dialog = None;
         self.search.close();
+        self.select = None;
         // Requests from the old connection: the new server never made them.
         self.consent_queue.clear();
         self.quitting = false;
@@ -174,6 +175,7 @@ impl ClientApp {
                     self.selection = None;
                 }
                 view.apply(&u);
+                self.select_mode_updated(u.term);
                 self.seqs.push(u.seq);
                 if let Some(ov) = &mut self.overview {
                     ov.screen_changed(u.term);

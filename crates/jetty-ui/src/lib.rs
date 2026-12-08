@@ -11,8 +11,9 @@
 //! the menu bar as data with its chord letters (`menu_tree`), menu mode's
 //! keys (`menu_keys`), the workspace switcher's rules (`workspaces`), and the
 //! activity panel's entries, row text and open state (`activity`), the
-//! Overview's rows, actions and outcomes (`overview`), and the search bar's
-//! query, matches and requests (`search`).
+//! Overview's rows, actions and outcomes (`overview`), the search bar's
+//! query, matches and requests (`search`), and select mode's keyboard
+//! cursor and selection (`select_mode`).
 //!
 //! On top of that, the egui chrome (`tabs`, `menus`) and the eframe app
 //! (`app::ClientApp`), which draws grids with `jetty-render`. Nothing here
@@ -41,6 +42,7 @@ pub mod profiles;
 pub mod scratch;
 pub mod scrollbar;
 pub mod search;
+pub mod select_mode;
 pub mod selection;
 pub mod shortcuts;
 pub mod status;

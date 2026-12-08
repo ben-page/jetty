@@ -32,7 +32,8 @@
 //! (the Overview overlay over the pane area), `empty_window` (a window with
 //! no workspace, showing only the Overview), `raise` (raising this window
 //! and others with activation tokens, reporting focus), `search` (the search
-//! bar: its keys, the server's answers, the highlights and the overlay).
+//! bar: its keys, the server's answers, the highlights and the overlay),
+//! `select_mode` (keyboard select-and-copy: its keys, cursor and hint).
 
 mod activity_view;
 mod commands;
@@ -48,6 +49,7 @@ mod raise;
 mod scratch;
 mod scrollbar_view;
 mod search;
+mod select_mode;
 mod session;
 mod view;
 mod view_settings;
@@ -556,6 +558,8 @@ pub struct ClientApp {
     menu: MenuNav,
     /// The search bar, while open (it takes every key first).
     search: crate::search::SearchSlot,
+    /// Select mode, while on (it takes every key first).
+    select: Option<crate::select_mode::MarkMode>,
     scratch: ScratchUi,
     windows: windows::WindowsUi,
     client_state: ClientState,
@@ -698,6 +702,7 @@ impl ClientApp {
             resize_mode: None,
             menu: MenuNav::default(),
             search: crate::search::SearchSlot::default(),
+            select: None,
             scratch: ScratchUi::default(),
             windows: windows::WindowsUi::default(),
             client_state: opts.client_state,
