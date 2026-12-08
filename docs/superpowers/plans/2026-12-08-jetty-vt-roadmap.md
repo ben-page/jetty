@@ -46,45 +46,57 @@ and by `vt-diff`.
 ## Ownership
 
 Every v1 row of the inventory belongs to exactly one plan. A plan writes cases for its rows (ruled under design
-§6.1, with sources and principle) and makes them pass on `jetty-vt`.
+§6.1, with sources and principle) and makes them pass on `jetty-vt`. Engine modules are paths under
+`crates/jetty-vt/src/`, exactly as [plan 01's module map](2026-12-08-jetty-vt-01-foundation.md#module-map) lists
+them, with their layers (`parser` → `dispatch` → `ops` → `state` → `grid`; `input` and `query` read). Where 01 writes
+a minimal body or a type in a later plan's file, the later plan owns the file.
 
 | Plan | Inventory rows (v1) | Engine modules |
 |---|---|---|
-| 01 | Engine behaviors: parser state machine, parameter limits, private markers, OSC parameters, string size caps, string termination, ground fast path, pending wrap, autowrap off, wide characters, wide char at the right edge, overwriting half a wide char, combining and zero-width marks, variation selectors, unprintable code points, damage tracking, typed events, reply order, reply policy. C0: UTF-8 decoding, `CR`, `LF` · `VT` · `FF` (without LNM), `BS`, `BEL`, `NUL` and other ignored C0. Modes: `DECSET 7`. Unknown or empty OSC, unknown DCS, other APC/PM/SOS (consumed). | `lib`, `config`, `event`, `parser/*`, `dispatch` (the table), `cell`, `style` (types and the interface), `row`, `screen` (struct, cursor, print), `damage`, `modes` (flag storage) |
-| 02 | All v1 rows of ESC sequences, CSI sequences and SGR not listed for 03 or 04; C0 `HT`, `SO`/`SI`; `SM 4`, `SM 20`, `DECSET 6`; engine behaviors: insert mode printing, character sets, tab stops, scroll region (top/bottom), background color erase, DECSC contents. Style storage without a 16-bit cap (design §5.5). | `ops/c0`, `ops/esc`, `ops/cursor`, `ops/erase`, `ops/edit`, `ops/tabs`, `ops/charset`, `ops/sgr`, `style` (storage) |
-| 03 | All v1 OSC rows; DCS `= 1 s` · `= 2 s`; all v1 Replies rows in "Identification and status" and "Window reports" (`CSI 18 t`), the 7501 reply and `CSI ? flags u`; DEC private modes 1, 3, 9 (state), 12, 25, 1000-1007 (state), 1004, 1042, 2004, 2026; CSI rows for DECSCUSR, DECRQM, DA, DSR, XTVERSION, XTMODKEYS, kitty keyboard set/push/pop/query, `CSI t` (title stack; window operations consumed), DECSTR, RIS; engine behaviors: synchronized updates, kitty keyboard stack, modifyOtherKeys level, title and title stack, cursor shape and blink, RIS contents, DECSTR contents. | `ops/modes` (side effects), `ops/reply`, `ops/osc`, `ops/dcs`, `ops/title`, `sync`, `ops/reset` |
-| 04 | `DECSET 47`, `1047` · `1048`, `1049`; `CSI 2 J`, `CSI 3 J`; engine behaviors: scroll region into scrollback, scrollback storage, viewport, alternate screen, resize: rows, resize: columns, resize side effects, minimum size, absolute line numbers (stable positions, design §5.4). | `history`, `position`, `reflow`, `ops/altscreen`, `viewport` |
+| 01 | Engine behaviors: parser state machine, parameter limits, private markers, OSC parameters, string size caps, string termination, ground fast path, pending wrap, autowrap off, wide characters, wide char at the right edge, overwriting half a wide char, combining and zero-width marks, variation selectors, unprintable code points, damage tracking, typed events, reply order, reply policy. C0: UTF-8 decoding, `CR`, `LF` · `VT` · `FF` (without LNM), `BS`, `BEL`, `NUL`, `ENQ`, `DEL`, Other C0, `CAN` · `SUB`, `ESC`, C0 inside CSI or ESC, C0 inside OSC, DCS, APC, Unused `ESC Fe` forms. Modes: `DECSET 7`. Unknown or empty OSC, unknown DCS, other APC/PM/SOS (consumed). | `lib`, `terminal`, `config`, `event`, `flags`, `width`, `parser/*`, `dispatch/*` (the routing tables and mode-flag storage), `ops/mod` (`Ctx`), `ops/control`, `ops/print`, `state/mod`, `state/screen`, `state/modes`, `grid/mod`, `grid/cell`, `grid/style` (types and interface), `grid/row`, `grid/damage` |
+| 02 | All v1 rows of ESC sequences, CSI sequences and SGR not listed for 03 or 04; C0 `HT`, `SO`/`SI`; `SM 4`, `SM 20`, `DECSET 6`; engine behaviors: insert mode printing, character sets, tab stops, scroll region (top/bottom), background color erase, DECSC contents. Style storage without a 16-bit cap (design §5.5). | `ops/cursor`, `ops/scroll`, `ops/erase`, `ops/edit`, `ops/tabs`, `ops/charset`, `ops/sgr`, `state/tabs`, `state/charset`, `grid/style` (storage) |
+| 03 | All v1 OSC rows; DCS `= 1 s` · `= 2 s`; `ESC Z` (DECID); all v1 Replies rows in "Identification and status" and "Window reports" (`CSI 18 t`), the 7501 reply and `CSI ? flags u`; DEC private modes 1, 3, 9 (state), 12, 25, 1000-1007 (state), 1004, 1042, 2004, 2026; CSI rows for DECSCUSR, DECRQM, DA, DSR, XTVERSION, XTMODKEYS, kitty keyboard set/push/pop/query, `CSI t` (title stack; window operations consumed), DECSTR, RIS; engine behaviors: synchronized updates, kitty keyboard stack, modifyOtherKeys level, title and title stack, cursor shape and blink, RIS contents, DECSTR contents. | `ops/modes`, `ops/keyboard`, `ops/reply`, `ops/osc`, `ops/title`, `ops/sync`, `ops/reset`, `state/title`, `state/sync` |
+| 04 | `DECSET 47`, `1047` · `1048`, `1049`; `CSI 2 J`, `CSI 3 J`; engine behaviors: scroll region into scrollback, scrollback storage, viewport, alternate screen, resize: rows, resize: columns, resize side effects, minimum size, absolute line numbers (stable positions, design §5.4). | `ops/altscreen`, `ops/scrollback`, `ops/resize`, `state/screens`, `state/viewport`, `grid/history`, `grid/position`, `grid/reflow` |
 | 05 | Replies rows under "Input the program receives": bracketed paste, paste sanitizing, focus, mouse reports (X10, 1005, SGR), keys and xterm modifiers, modifyOtherKeys reports, kitty key reports; engine behavior: mouse modes and encodings. | `input/*` |
-| 06 | Engine behaviors: text extraction, word and line boundaries, regex search over scrollback, occupied line length, prompt row marks. | `text`, `search`, `spans`, `marks` |
+| 06 | Engine behaviors: text extraction, word and line boundaries, regex search over scrollback, occupied line length, prompt row marks. | `query/*`, `ops/marks` |
 | 07 | None (speed and memory, design §7). | any, for measured fixes only; each fix keeps its owner's tests green |
 | 08 | None new: every v1 case passes; `jetty-term`'s nine workarounds are deleted. | `crates/jetty-term` |
 | 09 | None new (wire and client). | `crates/jetty-protocol`, `crates/jetty-server`, `crates/jetty-ui` |
 
-`vt-diff` itself: 01 owns `src/spec.rs`, `src/conformance.rs` and the engine adapters; later plans touch only corpus
-files, `known-failures.toml` and `uncovered.txt`, except 07, which adds the `jetty-vt` arms to `bench` and `mem`.
+`vt-diff` itself (paths under `tools/vt-diff/src/`): 01 splits it into `engine/` (one adapter per engine),
+`spec/`, `conformance/` and `measure.rs`, and owns all of them except `measure.rs`, where 07 adds the `jetty-vt` arms
+to `bench` and `mem`. Later plans otherwise touch only corpus files, `known-failures.toml` and `uncovered.txt`.
 
 ## Contracts (01 pins the exact signatures; later plans code against them)
 
-- **`Terminal`**: one terminal. `Terminal::new(Config)`; `feed(&mut self, bytes: &[u8], now: Instant, sink: &mut impl Sink)`;
-  read access to screens, cursor, modes, damage; `resize`; input encoding entry points (bodies in 05); text, search,
-  span and mark queries (bodies in 06); scroll the viewport (04).
-- **`Config`**: size, scrollback cap, identity (DA1 codes, DA2 and XTVERSION text), enabled reply kinds, feature
-  switches (kitty keyboard protocol).
+- **`Terminal`**: one terminal. `Terminal::new(Config)`; `feed<S: Sink>(&mut self, bytes: &[u8], now: Instant, sink: &mut S)`;
+  read access to the active `Grid`, cursor, modes, styles, damage; `resize(Size)`; input encoding entry points
+  (bodies in 05); text, search, span and mark queries returning `Position`s and `TextRange`s (bodies in 06); scroll
+  the viewport (04).
+- **`Config`**: `Size` (both dimensions at least 1 by construction), scrollback cap, identity (DA1 codes, DA2 and
+  XTVERSION text), enabled reply kinds, feature switches (kitty keyboard protocol).
 - **`Event`** (non-exhaustive) and **`Sink`**: the one ordered output stream (design §5.2): `Reply(bytes)`, title and
   icon name set/reset, bell, cwd, shell marks with raw options, program status payload and query, notifications,
   progress. 01 defines every v1 variant; 03 produces most of them.
-- **Cells and styles**: an 8-byte-class `Cell` (char, style id, flags: wide, wide spacer, soft wrap, reserved
-  protection bit, extras marker); `StyleId` and a `Styles` interface (intern, look up) whose storage 02 replaces
-  without changing the interface; extras (zero-width marks; hyperlinks and image references later).
-- **`Row`**: cells plus metadata (soft-wrap continuation, shell-mark kinds starting on it).
-- **`Screen`**: rows on screen, cursor (with pending wrap), saved cursor, margins, tab stops, charsets. One per screen
-  (primary, alternate).
+- **Cells and styles**: an 8-byte `Cell` (char, style id, `CellKind` narrow/wide/spacer/leading spacer, reserved
+  protection bit, extras marker; soft wrap is a row property, not a cell flag); a terminal-wide `u32` `StyleId` and a
+  `Styles` interface (intern, look up) whose storage 02 replaces without changing the interface; extras (zero-width
+  marks; hyperlinks and image references later).
+- **`Row`**: cells plus metadata (soft-wrap continuation, shell-mark kinds starting on it, exit status), with the
+  storage primitives that keep marks with their cells (fill, insert, delete).
+- **`Grid`** (public, storage): rows, history and damage of one screen, with scroll and wide-pair primitives; it knows
+  nothing of the cursor or modes.
+- **`Screen`** (crate-internal state): a `Grid` plus cursor (with pending wrap), saved cursor, margins, tab stops,
+  charsets and the kitty keyboard flag stack. `Screens` holds primary and alternate and switches between them (04).
+- **`State`** and **`Ctx`**: `State` aggregates module-owned state (screens, modes, styles, cursor style, title (03),
+  synchronized updates (03), viewport (04)); `Ctx` (state, sink, time) is what every routed operation receives.
 - **History** (04): scrollback behind an interface 01 defines minimally (push a row scrolled off the top, read by
   index, len); 04 replaces the storage with the recycling ring and positions.
-- **`Position`**: a place in the text that survives resize (design §5.4); 01 defines the type and its screen tag; 04
-  implements the numbering.
-- **`Modes`**: every v1 mode flag; the kitty keyboard flag stack per screen and the modifyOtherKeys level live beside
-  it.
+- **`Position`** and **`Point`**: a `Position` names a place in the text that survives resize (design §5.4); 01
+  defines the type and its screen tag, 04 implements the numbering. A `Point` is a row (negative = history) and
+  column, the host's way to name a cell.
+- **`Modes`**: every v1 mode flag (keypad as an enum); the kitty keyboard flag stack per screen and the
+  modifyOtherKeys level live beside it. Input encoders read `&Modes` and the active `KittyFlags` only.
 - **`Damage`**: rows changed plus "cursor or modes changed"; every operation that changes a row marks it.
 
 ## Cross-session notes
