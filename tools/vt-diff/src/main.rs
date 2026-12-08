@@ -1,10 +1,11 @@
-//! `vt-diff diff [FILE..] | fuzz [SEED [N]] | bench | mem <alacritty|rio|jetty-vt> | gate [ROUNDS] | dump CASE | conformance | uncovered`
+//! `vt-diff diff [FILE..] | fuzz [SEED [N]] | bench | mem <alacritty|rio|jetty-vt> | fingerprint <alacritty|rio|jetty-vt> | gate [ROUNDS] | dump CASE | conformance | uncovered`
 //!
 //! - `diff [FILE..]`       differential test over the built-in corpus and the given byte files
 //!   (`VT_SIZE=COLSxROWS` sets the file grid, default 120x40)
 //! - `fuzz [SEED [N]]`     differential test over N random escape-sequence streams (defaults 1, 1000)
 //! - `bench`               parse throughput on the Plan B payloads, every engine
 //! - `mem <alacritty|rio|jetty-vt>` RSS after 200,000 lines into 10,000 lines of scrollback at 103x28
+//! - `fingerprint <alacritty|rio|jetty-vt>` a hash of the engine's snapshot after each payload, one per line
 //! - `gate [ROUNDS]`       design section 7's speed and memory gate: PASS (exit 0), NOT MEASURED (2) or FAIL (3)
 //! - `conformance`        runs the conformance corpus on all three engines
 //! - `uncovered`          v1 inventory rows no case covers, one per line
@@ -27,6 +28,11 @@ fn main() -> Result<ExitCode> {
         Command::Bench => bench(),
         Command::Dump(case) => print!("{}", vt_diff::dump(&case)?),
         Command::Mem(kind) => mem(kind)?,
+        Command::Fingerprint(kind) => {
+            for (name, hash) in measure::fingerprints(kind) {
+                println!("{name} {hash:016x}");
+            }
+        }
         Command::Conformance => conformance()?,
         Command::Uncovered => {
             for key in vt_diff::conformance::uncovered_in(Path::new(vt_diff::CORPUS_DIR))? {

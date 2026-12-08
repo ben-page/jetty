@@ -87,7 +87,7 @@ pub enum Error {
 }
 
 /// The command line synopsis.
-pub const USAGE: &str = "usage: vt-diff diff [FILE..] | fuzz [SEED [N]] | bench | mem <alacritty|rio|jetty-vt> | gate [ROUNDS] | dump CASE | conformance | uncovered";
+pub const USAGE: &str = "usage: vt-diff diff [FILE..] | fuzz [SEED [N]] | bench | mem <alacritty|rio|jetty-vt> | fingerprint <alacritty|rio|jetty-vt> | gate [ROUNDS] | dump CASE | conformance | uncovered";
 
 /// A parsed command line.
 #[derive(Debug, PartialEq, Eq)]
@@ -105,6 +105,8 @@ pub enum Command {
     Bench,
     /// Memory of one engine.
     Mem(EngineKind),
+    /// A hash of one engine's snapshot after each Plan B payload.
+    Fingerprint(EngineKind),
     /// The speed and memory gate (design section 7), `rounds` interleaved rounds per payload.
     Gate {
         /// Rounds per payload, at least [`gate::MIN_ROUNDS`].
@@ -148,24 +150,30 @@ pub fn parse_command(args: &[String]) -> Result<Command, Error> {
             n: number("N", rest.get(1), 1000)?,
         }),
         ("bench", []) => Ok(Command::Bench),
-        ("mem", [engine]) => EngineKind::ALL
-            .into_iter()
-            .find(|kind| kind.name() == engine)
-            .map(Command::Mem)
-            .ok_or_else(|| Error::BadArgument {
-                name: "engine",
-                value: engine.clone(),
-                expected: "alacritty, rio or jetty-vt",
-            }),
+        ("mem", [engine]) => engine_kind(engine).map(Command::Mem),
+        ("fingerprint", [engine]) => engine_kind(engine).map(Command::Fingerprint),
         ("gate", [] | [_]) => rounds(rest.first()).map(|rounds| Command::Gate { rounds }),
         ("conformance", []) => Ok(Command::Conformance),
         ("uncovered", []) => Ok(Command::Uncovered),
         ("dump", [case]) => Ok(Command::Dump(case.clone())),
-        ("fuzz" | "bench" | "mem" | "gate" | "dump" | "conformance" | "uncovered", _) => {
-            Err(usage("wrong number of arguments"))
-        }
+        (
+            "fuzz" | "bench" | "mem" | "fingerprint" | "gate" | "dump" | "conformance"
+            | "uncovered",
+            _,
+        ) => Err(usage("wrong number of arguments")),
         (other, _) => Err(Error::Usage(format!("unknown subcommand {other:?}"))),
     }
+}
+
+fn engine_kind(name: &str) -> Result<EngineKind, Error> {
+    EngineKind::ALL
+        .into_iter()
+        .find(|kind| kind.name() == name)
+        .ok_or_else(|| Error::BadArgument {
+            name: "engine",
+            value: name.to_string(),
+            expected: "alacritty, rio or jetty-vt",
+        })
 }
 
 fn rounds(text: Option<&String>) -> Result<NonZeroUsize, Error> {
@@ -400,6 +408,10 @@ mod tests {
             parse("mem jetty-vt").unwrap(),
             Command::Mem(EngineKind::JettyVt)
         );
+        assert_eq!(
+            parse("fingerprint jetty-vt").unwrap(),
+            Command::Fingerprint(EngineKind::JettyVt)
+        );
         assert_eq!(parse("bench").unwrap(), Command::Bench);
         assert_eq!(
             parse("gate").unwrap(),
@@ -435,6 +447,9 @@ mod tests {
             "mem alacrity",
             "mem jetty",
             "mem jetty-vt x",
+            "fingerprint",
+            "fingerprint vim",
+            "fingerprint rio rio",
             "dump",
             "gate 2",
             "gate x",

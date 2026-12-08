@@ -1,6 +1,6 @@
 //! Parse throughput and memory of the engines.
 
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::num::NonZeroUsize;
 use std::path::Path;
 use std::time::Instant;
@@ -51,6 +51,49 @@ impl Feeder {
     /// Feeds `bytes` to the engine.
     pub fn feed(&mut self, bytes: &[u8]) {
         self.engine.feed(bytes);
+    }
+
+    /// A hash of the engine's whole snapshot: equal before and after a change that must not alter behavior.
+    #[must_use]
+    pub fn fingerprint(&self) -> u64 {
+        let mut hasher = Fnv1a::new();
+        // Writing into a hasher cannot fail.
+        let _ = write!(hasher, "{:?}", self.engine.snap());
+        hasher.0
+    }
+}
+
+/// The fingerprint of every payload on a fresh engine of `kind`, fed the payload once.
+#[must_use]
+pub fn fingerprints(kind: EngineKind) -> Vec<(&'static str, u64)> {
+    payloads()
+        .into_iter()
+        .map(|(name, payload)| {
+            let mut feeder = Feeder::new(kind);
+            feeder.feed(&payload);
+            (name, feeder.fingerprint())
+        })
+        .collect()
+}
+
+/// FNV-1a, 64 bit, fed through [`fmt::Write`] so a snapshot is hashed without being one string.
+struct Fnv1a(u64);
+
+impl Fnv1a {
+    const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0100_0000_01b3;
+
+    fn new() -> Self {
+        Self(Self::OFFSET)
+    }
+}
+
+impl fmt::Write for Fnv1a {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        for byte in text.bytes() {
+            self.0 = (self.0 ^ u64::from(byte)).wrapping_mul(Self::PRIME);
+        }
+        Ok(())
     }
 }
 
@@ -387,6 +430,33 @@ mod tests {
         ] {
             assert_eq!(parse_mem_line(line), None, "{line:?}");
         }
+    }
+
+    fn fnv(chunks: &[&str]) -> u64 {
+        let mut hasher = Fnv1a::new();
+        for chunk in chunks {
+            hasher.write_str(chunk).unwrap();
+        }
+        hasher.0
+    }
+
+    #[test]
+    fn fnv1a_matches_the_reference_vectors() {
+        assert_eq!(fnv(&[""]), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(fnv(&["a"]), 0xaf63_dc4c_8601_ec8c);
+        assert_eq!(fnv(&["foobar"]), 0x8594_4171_f739_67e8);
+        assert_eq!(fnv(&["foo", "bar"]), 0x8594_4171_f739_67e8);
+    }
+
+    #[test]
+    fn fingerprint_changes_with_the_screen_and_repeats_without() {
+        let fed = |bytes: &[u8]| {
+            let mut feeder = Feeder::new(EngineKind::JettyVt);
+            feeder.feed(bytes);
+            feeder.fingerprint()
+        };
+        assert_eq!(fed(b"ab"), fed(b"ab"));
+        assert_ne!(fed(b"ab"), fed(b"ac"));
     }
 
     fn s(v: &[f64]) -> Samples {

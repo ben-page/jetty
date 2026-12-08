@@ -4405,6 +4405,7 @@ version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
+ "criterion",
  "jetty-vt",
  "rio-vt",
  "serde",
