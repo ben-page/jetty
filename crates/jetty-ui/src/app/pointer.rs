@@ -332,7 +332,10 @@ impl ClientApp {
             Some(WheelAction::AlternateScroll { up, count }) => {
                 self.report_wheel(term, pos, up, count.min(300), keymods);
             }
-            Some(WheelAction::Scroll(delta)) => self.scroll(term, Some(delta)),
+            Some(WheelAction::Scroll(delta)) => {
+                self.scroll(term, Some(delta));
+                self.select_mode_wheel(term);
+            }
             None => {}
         }
     }

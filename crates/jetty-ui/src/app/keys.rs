@@ -28,6 +28,7 @@ impl ClientApp {
         self.end_stale_menu_mode();
         self.end_stale_search();
         self.end_stale_select_mode();
+        self.tick_select_mode();
         if self.dialog.is_some() {
             self.keys.forget();
             self.forward_clipboard_keys_to_dialog();

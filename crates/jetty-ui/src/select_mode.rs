@@ -19,7 +19,14 @@
 //! down stops at the live bottom. A key pressed while the cursor is off screen
 //! (output pushed it away) first brings its text back
 //! ([`MarkOutcome::Reveal`]) and is applied once a view shows it. A copy
-//! asked for while moves are owed waits for them.
+//! asked for while moves are owed waits for them (later moves are ignored).
+//!
+//! A scroll or reveal that no view shows within [`SETTLE_SECS`] (it was lost,
+//! or the wheel undid it) expires: the owed rows move the cursor as far as
+//! the current view allows, the rest are dropped, and a waiting copy goes
+//! ahead with the selection as it stands. A wheel scroll by the user settles
+//! a pending one the same way at once. The app supplies the time (`now`, in
+//! seconds) and asks for a frame at [`MarkMode::deadline`].
 //!
 //! Every key, `Text`, `Paste` and IME event goes to the mode while it is on:
 //! none reaches a terminal.
@@ -30,6 +37,9 @@ use jetty_protocol::{DecodedCell, Pos, TerminalId};
 
 use crate::selection::{SelKind, Selection, WORD_CHARS};
 use crate::shortcuts::match_action;
+
+/// How long a scroll or reveal may go unseen before it expires, in seconds.
+pub const SETTLE_SECS: f64 = 0.25;
 
 /// What the model needs from a terminal's view: its viewport geometry and
 /// its cells (borrowed, so building one allocates nothing).
@@ -73,13 +83,15 @@ impl MarkView<'_> {
 }
 
 /// What a key needs besides the view: the shortcuts (the copy and select
-/// mode chords act in the mode too).
+/// mode chords act in the mode too) and the time.
 #[derive(Clone, Copy, Debug)]
 pub struct MarkInput<'a> {
     /// The configured shortcuts.
     pub bindings: &'a [(Chord, Action)],
     /// The terminal's view.
     pub view: MarkView<'a>,
+    /// The time now, in seconds (egui's input time).
+    pub now: f64,
 }
 
 /// What an input event or a new view did in select mode.
@@ -115,8 +127,8 @@ enum Motion {
 }
 
 /// A scroll asked for and not yet seen in a view: where the viewport was
-/// when it was asked.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// when it was asked, and when it expires.
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Flight {
     /// Rows asked for (positive: back into history).
     rows: i32,
@@ -124,6 +136,8 @@ struct Flight {
     top: Option<Pos>,
     /// Its display offset then.
     display_offset: u32,
+    /// When it expires unseen.
+    deadline: f64,
 }
 
 impl Flight {
@@ -148,7 +162,7 @@ impl Flight {
 }
 
 /// Select mode on one terminal.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MarkMode {
     /// The terminal.
     pub term: TerminalId,
@@ -164,8 +178,9 @@ pub struct MarkMode {
     copy_queued: bool,
     /// The scroll asked for and not yet seen.
     flight: Option<Flight>,
-    /// A reveal of the cursor was asked for and the cursor is not yet seen.
-    revealing: bool,
+    /// A reveal of the cursor was asked for and the cursor is not yet seen:
+    /// when it expires.
+    revealing: Option<f64>,
 }
 
 /// Where select mode starts in a view: the terminal cursor's cell when it is
@@ -231,7 +246,7 @@ impl MarkMode {
             queued: None,
             copy_queued: false,
             flight: None,
-            revealing: false,
+            revealing: None,
         }
     }
 
@@ -279,6 +294,10 @@ impl MarkMode {
             return MarkOutcome::Consumed;
         };
         let (key, mods) = (*key, *modifiers);
+        let v = &input.view;
+        if let Some(copy @ MarkOutcome::Copy(_)) = self.settle(v, input.now) {
+            return copy;
+        }
         let action = match_action(input.bindings, key, mods);
         let plain = !mods.ctrl && !mods.alt && !mods.mac_cmd;
         if action == Some(Action::Copy) || (key == Key::Enter && plain) {
@@ -291,44 +310,115 @@ impl MarkMode {
         if action == Some(Action::SelectMode) || (key == Key::Escape && plain) {
             return MarkOutcome::Exit;
         }
-        let Some(m) = motion(key, mods, input.view.rows()) else {
+        let Some(m) = motion(key, mods, v.rows()) else {
             return MarkOutcome::Consumed;
         };
+        // A copy is waiting: it copies what was asked for, not later moves.
+        if self.copy_queued {
+            return MarkOutcome::Consumed;
+        }
         if mods.shift {
             self.anchor.get_or_insert(self.cursor);
         } else {
             self.anchor = None;
-        }
-        let v = &input.view;
-        if let Some(f) = self.flight
-            && f.settled(v)
-        {
-            self.flight = None;
         }
         match m {
             Motion::Rows(n) => self.owed = self.owed.saturating_add(n),
             other => self.queued = Some(other),
         }
         // A move that waits still changed the selection's anchor.
-        match self.advance(v) {
+        match self.advance(v, input.now) {
             MarkOutcome::Consumed => MarkOutcome::Moved,
             outcome => outcome,
         }
     }
 
-    /// Takes a new view of the terminal: settles a scroll it shows landed,
-    /// then applies what is owed, or asks for the scroll or reveal still
-    /// needed.
-    pub fn on_view(&mut self, view: &MarkView<'_>) -> MarkOutcome {
-        if let Some(f) = self.flight
-            && f.settled(view)
-        {
-            self.flight = None;
+    /// Takes a new view of the terminal at time `now`: settles a scroll it
+    /// shows landed (or one that expired), then applies what is owed, or
+    /// asks for the scroll or reveal still needed.
+    pub fn on_view(&mut self, view: &MarkView<'_>, now: f64) -> MarkOutcome {
+        if let Some(outcome) = self.settle(view, now) {
+            return outcome;
         }
         if !self.pending() && !self.copy_queued {
             return MarkOutcome::Consumed;
         }
-        self.advance(view)
+        self.advance(view, now)
+    }
+
+    /// Checks the time with no input or update: a scroll or reveal past its
+    /// deadline expires (see the module docs). `Consumed` when nothing
+    /// changed.
+    pub fn tick(&mut self, view: &MarkView<'_>, now: f64) -> MarkOutcome {
+        self.settle(view, now).unwrap_or(MarkOutcome::Consumed)
+    }
+
+    /// The user scrolled the viewport (the wheel): a scroll or reveal still
+    /// pending settles now, as if it expired, so the mode never scrolls
+    /// against the user. `Consumed` when none was pending.
+    pub fn viewport_moved(&mut self, view: &MarkView<'_>) -> MarkOutcome {
+        if self.flight.take().is_none() && self.revealing.take().is_none() {
+            return MarkOutcome::Consumed;
+        }
+        self.give_up(view)
+    }
+
+    /// When a pending scroll or reveal expires, if one is pending: the app
+    /// asks for a frame then.
+    #[must_use]
+    pub fn deadline(&self) -> Option<f64> {
+        let flight = self.flight.map(|f| f.deadline);
+        match (flight, self.revealing) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// Clears a scroll `v` shows landed; gives up on a scroll or reveal
+    /// past its deadline at `now`. `Some` (what giving up did) only when
+    /// something expired.
+    fn settle(&mut self, v: &MarkView<'_>, now: f64) -> Option<MarkOutcome> {
+        let mut expired = false;
+        if let Some(f) = self.flight {
+            if f.settled(v) {
+                self.flight = None;
+            } else if now >= f.deadline {
+                self.flight = None;
+                expired = true;
+            }
+        }
+        if self.revealing.is_some_and(|d| now >= d) {
+            self.revealing = None;
+            expired = true;
+        }
+        expired.then(|| self.give_up(v))
+    }
+
+    /// Gives up on what the viewport did not show: moves the cursor toward
+    /// the owed row as far as `v` shows (dropping the rest) and applies the
+    /// queued move, or drops both when the cursor is off screen; then a
+    /// waiting copy goes ahead with the selection as it stands.
+    fn give_up(&mut self, v: &MarkView<'_>) -> MarkOutcome {
+        let owed = std::mem::take(&mut self.owed);
+        let queued = self.queued.take();
+        let rows = v.rows();
+        if let Some((row, col)) = cell_of(self.cursor, v.row_starts, v.cols)
+            && rows > 0
+        {
+            let target = (i64::from(row) + i64::from(owed)).clamp(0, i64::from(rows - 1));
+            let r = u16::try_from(target).unwrap_or(row);
+            self.set_cell(r, col, v);
+            if let Some(m) = queued
+                && let Some((r, c)) = cell_of(self.cursor, v.row_starts, v.cols)
+            {
+                let (r, c) = along_row(m, r, c, v);
+                self.set_cell(r, c, v);
+            }
+        }
+        if std::mem::take(&mut self.copy_queued) {
+            return MarkOutcome::Copy(self.copy_selection());
+        }
+        MarkOutcome::Moved
     }
 
     /// Whether moves are waiting for the viewport.
@@ -340,18 +430,18 @@ impl MarkMode {
     /// asks for what the rest needs: a reveal while the cursor is off
     /// screen, else the scroll to the owed row (one at a time); then a
     /// queued copy. `Consumed` while it waits for the viewport.
-    fn advance(&mut self, v: &MarkView<'_>) -> MarkOutcome {
+    fn advance(&mut self, v: &MarkView<'_>, now: f64) -> MarkOutcome {
         if v.rows() == 0 || v.cols == 0 {
             return MarkOutcome::Consumed;
         }
         let Some((row, col)) = cell_of(self.cursor, v.row_starts, v.cols) else {
-            if self.flight.is_some() || self.revealing {
+            if self.flight.is_some() || self.revealing.is_some() {
                 return MarkOutcome::Consumed;
             }
-            self.revealing = true;
+            self.revealing = Some(now + SETTLE_SECS);
             return MarkOutcome::Reveal(self.cursor);
         };
-        self.revealing = false;
+        self.revealing = None;
         let (mut row, mut col) = (row, col);
         if self.owed != 0 {
             let (lo, hi) = row_bounds(row, v);
@@ -372,6 +462,7 @@ impl MarkMode {
                         rows,
                         top: v.row_starts.first().copied(),
                         display_offset: v.display_offset,
+                        deadline: now + SETTLE_SECS,
                     });
                     return MarkOutcome::Scroll(rows);
                 }
@@ -632,10 +723,16 @@ mod tests {
     }
 
     fn send(m: &mut MarkMode, f: &Fixture, key: Key, mods: Modifiers) -> MarkOutcome {
+        send_at(m, f, key, mods, 0.0)
+    }
+
+    /// `send` at time `now`.
+    fn send_at(m: &mut MarkMode, f: &Fixture, key: Key, mods: Modifiers, now: f64) -> MarkOutcome {
         let bindings = jetty_config::default_bindings();
         let input = MarkInput {
             bindings: &bindings,
             view: f.view(),
+            now,
         };
         m.key(&press(key, mods), &input)
     }
@@ -650,7 +747,7 @@ mod tests {
 
     /// The mode takes the fixture's view as a new update.
     fn seen(m: &mut MarkMode, f: &Fixture) -> MarkOutcome {
-        m.on_view(&f.view())
+        m.on_view(&f.view(), 0.0)
     }
 
     #[test]
@@ -855,6 +952,100 @@ mod tests {
         assert_eq!(seen(&mut m, &f), MarkOutcome::Copy(want));
     }
 
+    /// History 3 above lines 10 to 14, live, the cursor on the top row.
+    fn top_row_with_history() -> (Fixture, MarkMode) {
+        let mut f = Fixture::new(10, 5);
+        f.history = 3;
+        f.oldest = p(7, 0);
+        (f, MarkMode::new(t(), p(10, 4)))
+    }
+
+    #[test]
+    fn a_lost_scroll_expires_and_up_works_again() {
+        let (f, mut m) = top_row_with_history();
+        assert_eq!(
+            send_at(&mut m, &f, Key::ArrowUp, NONE, 0.0),
+            MarkOutcome::Scroll(1)
+        );
+        assert_eq!(m.tick(&f.view(), 0.1), MarkOutcome::Consumed);
+        assert_eq!(
+            send_at(&mut m, &f, Key::ArrowUp, NONE, 0.2),
+            MarkOutcome::Moved
+        );
+        assert_eq!(m.deadline(), Some(SETTLE_SECS));
+        // No view ever showed it: it expires, the rows are dropped.
+        assert_eq!(m.tick(&f.view(), 0.3), MarkOutcome::Moved);
+        assert_eq!((m.cursor, m.deadline()), (p(10, 4), None));
+        assert_eq!(
+            send_at(&mut m, &f, Key::ArrowUp, NONE, 0.4),
+            MarkOutcome::Scroll(1)
+        );
+    }
+
+    #[test]
+    fn a_cancelled_reveal_expires_and_the_next_key_reveals_again() {
+        let mut f = Fixture::new(10, 5);
+        f.history = 20;
+        let mut m = MarkMode::new(t(), p(10, 4));
+        f.starts = starts(15, 5);
+        let reveal = MarkOutcome::Reveal(p(10, 4));
+        assert_eq!(send_at(&mut m, &f, Key::ArrowUp, NONE, 0.0), reveal);
+        assert_eq!(
+            send_at(&mut m, &f, Key::ArrowUp, NONE, 0.1),
+            MarkOutcome::Moved
+        );
+        // The wheel undid it before any view showed the cursor: it expires.
+        assert_eq!(m.tick(&f.view(), 0.3), MarkOutcome::Moved);
+        assert_eq!(m.cursor, p(10, 4));
+        assert_eq!(send_at(&mut m, &f, Key::ArrowUp, NONE, 0.4), reveal);
+    }
+
+    #[test]
+    fn enter_during_a_lost_scroll_copies_at_expiry() {
+        let (f, mut m) = top_row_with_history();
+        assert_eq!(
+            send_at(&mut m, &f, Key::ArrowUp, NONE, 0.0),
+            MarkOutcome::Scroll(1)
+        );
+        // A wheel-down undid it: the update shows offset 0, history above.
+        assert_eq!(m.on_view(&f.view(), 0.05), MarkOutcome::Consumed);
+        assert_eq!(
+            send_at(&mut m, &f, Key::ArrowUp, NONE, 0.1),
+            MarkOutcome::Moved
+        );
+        // Enter waits for the moves; a later Down is not a move of its own.
+        assert_eq!(
+            send_at(&mut m, &f, Key::Enter, NONE, 0.15),
+            MarkOutcome::Consumed
+        );
+        assert_eq!(
+            send_at(&mut m, &f, Key::ArrowDown, NONE, 0.2),
+            MarkOutcome::Consumed
+        );
+        assert_eq!(m.on_view(&f.view(), 0.22), MarkOutcome::Consumed);
+        assert_eq!(m.cursor, p(10, 4));
+        // At the deadline the copy goes ahead with the selection as it stands.
+        assert_eq!(
+            m.tick(&f.view(), 0.3),
+            MarkOutcome::Copy(Selection::new(t(), p(10, 4)))
+        );
+        assert_eq!(m.deadline(), None);
+    }
+
+    #[test]
+    fn a_wheel_scroll_settles_a_pending_scroll() {
+        let (f, mut m) = top_row_with_history();
+        assert_eq!(send(&mut m, &f, Key::ArrowUp, NONE), MarkOutcome::Scroll(1));
+        assert_eq!(m.viewport_moved(&f.view()), MarkOutcome::Moved);
+        assert_eq!(m.deadline(), None);
+        assert_eq!(
+            m.viewport_moved(&f.view()),
+            MarkOutcome::Consumed,
+            "nothing pending"
+        );
+        assert_eq!(send(&mut m, &f, Key::ArrowUp, NONE), MarkOutcome::Scroll(1));
+    }
+
     #[test]
     fn words_stop_at_a_hard_line_break() {
         // A word in the last column, another at column 0 of the next row.
@@ -1012,6 +1203,7 @@ mod tests {
         let input = MarkInput {
             bindings: &bindings,
             view: f.view(),
+            now: 0.0,
         };
         for ev in &events {
             assert_eq!(m.key(ev, &input), MarkOutcome::Consumed, "{ev:?}");

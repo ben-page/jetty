@@ -78,6 +78,7 @@ impl ClientApp {
         let input = MarkInput {
             bindings: &self.bindings,
             view: mark_view(v),
+            now: self.ctx.input(|i| i.time),
         };
         let outcome = mode.key(ev, &input);
         self.carry_out_select(term, outcome);
@@ -98,7 +99,43 @@ impl ClientApp {
         if mode.anchor.is_some() && self.selection.is_none() {
             mode.anchor = None;
         }
-        let outcome = mode.on_view(&mark_view(v));
+        let outcome = mode.on_view(&mark_view(v), self.ctx.input(|i| i.time));
+        self.carry_out_select(term, outcome);
+    }
+
+    /// Once a frame: a scroll or reveal select mode is waiting on that has
+    /// passed its deadline expires (R-B20); a frame is asked for at the
+    /// next deadline, so expiry needs no input.
+    pub(super) fn tick_select_mode(&mut self) {
+        let Some(mode) = self.select.as_mut() else {
+            return;
+        };
+        let term = mode.term;
+        let Some(v) = self.terms.get(&term) else {
+            return;
+        };
+        let now = self.ctx.input(|i| i.time);
+        let outcome = mode.tick(&mark_view(v), now);
+        let deadline = mode.deadline();
+        self.carry_out_select(term, outcome);
+        if let Some(at) = deadline {
+            let wait = (at - now).max(0.0);
+            self.ctx
+                .request_repaint_after(std::time::Duration::from_secs_f64(wait));
+        }
+    }
+
+    /// The user scrolled `term`'s viewport (the wheel): a scroll or reveal
+    /// select mode is waiting on settles now, so the mode never scrolls
+    /// against the user (R-B20).
+    pub(super) fn select_mode_wheel(&mut self, term: TerminalId) {
+        let Some(mode) = self.select.as_mut().filter(|m| m.term == term) else {
+            return;
+        };
+        let Some(v) = self.terms.get(&term) else {
+            return;
+        };
+        let outcome = mode.viewport_moved(&mark_view(v));
         self.carry_out_select(term, outcome);
     }
 
