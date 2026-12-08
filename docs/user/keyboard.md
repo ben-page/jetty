@@ -48,7 +48,7 @@ The menus are by noun.
 - **Tab**: New Tab, New Tab with Profile, Rename Tab, Close Tab, Close Other Tabs, Move Tab Left, Move Tab Right, Move
   Tab to New Window, Go to Tab, Reopen Last Closed, Recently Closed.
 - **Workspace**: Scratch Terminal, Promote Scratch to Tab.
-- **Window**: New Window, Close Window, Quit and End Everything.
+- **Window**: New Window, Open Overview, Close Window, Quit and End Everything.
 - **View**: Command Palette, Activity panel, Font Bigger, Font Smaller, Font Reset, Save Font Size as Default, Tab
   Style, Tab Position.
 - **Help**: Keyboard Shortcuts (a dialog listing the shortcuts), User Guides (opens these guides), About Jetty.

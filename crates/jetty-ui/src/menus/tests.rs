@@ -269,6 +269,41 @@ fn top_letters_are_unique() {
     }
 }
 
+/// The Window menu opens the Overview (R14), showing its configured
+/// shortcut.
+#[test]
+fn window_menu_has_open_overview_with_its_shortcut() {
+    let f = fixture();
+    let cx = full(&f);
+    let window = menu_entries(top("Window"), &cx);
+    let labels: Vec<&str> = window.iter().map(|e| e.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "New Window",
+            "Open Overview",
+            "",
+            "Close Window",
+            "Quit and End Everything"
+        ]
+    );
+    let open = &window[1];
+    assert_eq!(command_of(open), Some(Command::OpenOverview));
+    assert!(enabled(open));
+    assert_eq!(open.shortcut.as_deref(), Some("Ctrl+Shift+O"));
+    // Rebound: the menu shows the new chord.
+    let mut rebound = fixture();
+    rebound
+        .bindings
+        .retain(|(_, a)| *a != jetty_config::Action::OpenOverview);
+    rebound.bindings.push((
+        parse_chord("ctrl+alt+o").unwrap(),
+        jetty_config::Action::OpenOverview,
+    ));
+    let window = menu_entries(top("Window"), &full(&rebound));
+    assert_eq!(window[1].shortcut.as_deref(), Some("Ctrl+Alt+O"));
+}
+
 /// Every item the File, Edit, View and Window menus offered at a7174c9,
 /// with its label and enabled rule.
 #[test]
@@ -341,6 +376,7 @@ fn every_old_item_is_still_in_the_menus() {
         ("Activity panel", false),
         ("New Tab", true),
         ("New Window", true),
+        ("Open Overview", true),
         ("Close Window", true),
         ("Quit and End Everything", true),
         ("Scratch Terminal", true),

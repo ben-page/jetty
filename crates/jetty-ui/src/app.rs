@@ -1,4 +1,6 @@
-//! The Jetty window as an eframe app: one window showing one workspace.
+//! The Jetty window as an eframe app: one window showing one workspace (or,
+//! opened with `AttachTo::Overview`, only the Overview until a workspace is
+//! chosen there).
 //!
 //! # Frame loop
 //! `logic` runs before every frame and also while the window is hidden
@@ -27,17 +29,21 @@
 //! windows, dragging tabs between them), `workspaces` (the workspace list,
 //! workspace commands, renaming, and the preferences the server needs),
 //! `activity_view` (the activity panel beside agent terminals), `overview`
-//! (the Overview overlay over the pane area).
+//! (the Overview overlay over the pane area), `empty_window` (a window with
+//! no workspace, showing only the Overview), `raise` (raising this window
+//! and others with activation tokens, reporting focus).
 
 mod activity_view;
 mod commands;
 mod dialogs;
+mod empty_window;
 mod help;
 mod keys;
 mod menu_mode;
 mod overview;
 mod persist;
 mod pointer;
+mod raise;
 mod scratch;
 mod session;
 mod view;
@@ -64,8 +70,8 @@ use egui::Event;
 use jetty_config::{Action, Chord, ConfigError, Settings, TabPosition, TabStyle, Watcher};
 use jetty_core::{ClientState, ClientStateStore};
 use jetty_protocol::{
-    AttachTo, ClientMsg, LaunchSpec, ServerMsg, SessionId, SessionView, TabId, TerminalId,
-    WorkspaceId, WorkspaceView,
+    AttachTo, ClientMsg, LaunchSpec, OverviewRequest, ServerMsg, SessionId, SessionView, TabId,
+    TerminalId, WorkspaceId, WorkspaceView,
 };
 use jetty_render::pipeline::{RenderResources, RenderShared};
 
@@ -96,6 +102,12 @@ pub enum WindowTarget {
         /// The profile the first tab runs (New Tab with
         /// `new_terminal = "window"`); `None`: the default profile.
         profile: Option<String>,
+    },
+    /// A window with no workspace showing only the Overview, opened for
+    /// `request` (the server's `OpenOverview`: no window to show it in).
+    Overview {
+        /// What the Overview opens for.
+        request: OverviewRequest,
     },
 }
 
@@ -142,7 +154,12 @@ pub struct AppOptions {
     pub grid: Option<(u16, u16)>,
     /// The workspace this window opens. A restart after a lost server always
     /// attaches by default: the old server's ids mean nothing.
+    /// `AttachTo::Overview` opens a window with no workspace, showing only
+    /// the Overview (pass `overview` too).
     pub attach: AttachTo,
+    /// Open the Overview for this request once connected (`jetty
+    /// --overview`); `None`: closed.
+    pub overview: Option<OverviewRequest>,
     /// Extra command palette entries, after the built-in actions. Empty
     /// unless the composition root registers some.
     pub palette_sources: Vec<Box<dyn PaletteSource>>,
@@ -518,6 +535,12 @@ pub struct ClientApp {
     /// Terminals the Overview stopped previewing since the last workspace
     /// view: their late updates are dropped (see `overlay::route_update`).
     stopped_previews: Vec<TerminalId>,
+    /// The Overview request to open once connected (`AppOptions::overview`).
+    pending_overview: Option<OverviewRequest>,
+    /// Whether this window still has no workspace.
+    empty: empty_window::EmptyWindow,
+    /// Raising this window and others, and reporting its focus.
+    raise: raise::RaiseUi,
 }
 
 impl ClientApp {
@@ -559,6 +582,7 @@ impl ClientApp {
                 .inspect_err(|e| tracing::warn!(error = %e, "settings changes will not be saved"))
                 .ok();
 
+        let empty = empty_window::EmptyWindow::new(&opts.attach);
         let link = Link::Connecting(session::spawn_connect(
             &opts.start_server,
             opts.attach,
@@ -633,6 +657,9 @@ impl ClientApp {
             toasts: crate::toast::Toasts::default(),
             overview: None,
             stopped_previews: Vec::new(),
+            pending_overview: opts.overview,
+            empty,
+            raise: raise::RaiseUi::default(),
             ctx,
         })
     }
@@ -796,12 +823,16 @@ impl eframe::App for ClientApp {
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.pump_activator(frame);
         self.poll_link();
         // Here rather than in `ui`: eframe calls only `logic` while the
         // window is hidden, and the reader thread keeps delivering.
         self.drain();
+        self.carry_out_raise(frame);
         self.refresh_overview();
         self.send_seen(ctx);
+        self.report_focus(ctx);
+        self.reveal_tokens(frame);
         self.launch_windows(frame);
         self.claim_dropped_tab();
         if self.conn_state() == Some(ConnState::Closed) {
@@ -818,6 +849,7 @@ impl eframe::App for ClientApp {
             // (eframe skips the ui of hidden windows).
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
         }
+        self.close_activator_if_closing(ctx, frame);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -833,6 +865,8 @@ impl eframe::App for ClientApp {
         self.central(ui, frame);
         self.dialogs();
         self.draw_toast();
+        // A token for a reveal clicked or keyed in this frame is asked for now.
+        self.reveal_tokens(frame);
         self.frame_done(frame_start);
         self.maybe_screenshot();
     }

@@ -48,6 +48,7 @@ impl ClientApp {
                     None => self.send(msg),
                 }
             }
+            Command::OpenOverview => self.toggle_overview(),
             Command::CloseWindow => {
                 self.detached = true;
                 self.send(ClientMsg::Detach);

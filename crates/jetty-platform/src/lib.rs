@@ -21,7 +21,7 @@ mod socket;
 mod user;
 
 #[cfg(feature = "wayland-activation")]
-pub use activation::Activator;
+pub use activation::{Activator, MAX_ACTIVATION_TOKEN};
 pub use localtime::next_local_midnight;
 pub use open::open_url;
 pub use paths::{

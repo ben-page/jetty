@@ -11,6 +11,13 @@
 //! in that terminal's folder). One process per window; the two options
 //! exclude each other.
 //!
+//! `--overview` opens a window with no workspace that shows only the
+//! Overview (the tray's Open Overview, and the server's `OpenOverview` when
+//! no window is open, start it so); with `--confirm-quit-all` the Overview
+//! opens asking to quit Jetty (the tray's Close All…). It excludes the two
+//! options above. If no server is running, the window starts one and
+//! attaches as by default, with the Overview open.
+//!
 //! Debugging and GUI-check options:
 //! - `--foreground-server`: if no server is running, start
 //!   `jetty-server --foreground` as a child of this process, so its log goes
@@ -42,13 +49,13 @@ use anyhow::{Context, anyhow, bail};
 use jetty_config::Action;
 use jetty_core::{ClientState, ClientStateStore};
 use jetty_persist::JsonClientStateStore;
-use jetty_protocol::AttachTo;
+use jetty_protocol::{AttachTo, OverviewRequest};
 use jetty_ui::{
     AppOptions, ClientApp, OpenWindow, ProfileSource, Screenshot, StartServer, WindowLaunch,
     WindowTarget, WorkspaceSource, native_options,
 };
 
-const USAGE: &str = "usage: jetty [--foreground-server] [--maximized] [--screenshot FILE MS] [--debug-action NAME]...";
+const USAGE: &str = "usage: jetty [--overview [--confirm-quit-all]] [--foreground-server] [--maximized] [--screenshot FILE MS] [--debug-action NAME]...";
 
 /// Parsed command line.
 #[derive(Default)]
@@ -61,6 +68,8 @@ struct Args {
     attach: AttachTo,
     /// The profile the first tab starts with (hidden `--profile NAME`).
     profile: Option<String>,
+    /// `--overview [--confirm-quit-all]`: open the Overview for this.
+    overview: Option<OverviewRequest>,
 }
 
 /// Parses `COLSxROWS` (each 2..=1000 columns, 1..=1000 rows).
@@ -95,6 +104,8 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> anyhow::Result<Args> {
     let mut new_workspace = false;
     let mut cwd_from = None;
     let mut profile = None;
+    let mut overview = false;
+    let mut confirm_quit_all = false;
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--foreground-server" => args.foreground_server = true,
@@ -122,6 +133,8 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> anyhow::Result<Args> {
             "--new-workspace" => new_workspace = true,
             "--cwd-from" => cwd_from = Some(parse_id(&arg, "TERMINAL", it.next())?),
             "--profile" => profile = Some(it.next().context("--profile needs NAME")?),
+            "--overview" => overview = true,
+            "--confirm-quit-all" => confirm_quit_all = true,
             "-h" | "--help" => {
                 println!("{USAGE}");
                 std::process::exit(0);
@@ -129,7 +142,14 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> anyhow::Result<Args> {
             other => bail!("unknown argument {other:?}\n{USAGE}"),
         }
     }
+    if overview && (attach_workspace.is_some() || new_workspace) {
+        bail!("--overview excludes --attach-workspace and --new-workspace");
+    }
+    if confirm_quit_all && !overview {
+        bail!("--confirm-quit-all needs --overview");
+    }
     args.attach = match (attach_workspace, new_workspace, cwd_from) {
+        _ if overview => AttachTo::Overview,
         (Some(_), true, _) => bail!("--attach-workspace and --new-workspace exclude each other"),
         (_, false, Some(_)) => bail!("--cwd-from needs --new-workspace"),
         (Some(id), false, None) => AttachTo::Workspace(id.into()),
@@ -142,6 +162,11 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> anyhow::Result<Args> {
         bail!("--profile needs --new-workspace");
     }
     args.profile = profile;
+    args.overview = overview.then_some(if confirm_quit_all {
+        OverviewRequest::ConfirmQuitAll
+    } else {
+        OverviewRequest::Show
+    });
     Ok(args)
 }
 
@@ -190,8 +215,9 @@ fn start_server(foreground: bool) -> io::Result<()> {
 }
 
 /// The command that opens a window on `launch`'s target: this executable
-/// with `--attach-workspace ID` (a detached workspace) or `--new-workspace`
-/// and, if known, `--cwd-from TERMINAL` (New Window), stdin closed, and the
+/// with `--attach-workspace ID` (a detached workspace), `--new-workspace`
+/// and, if known, `--cwd-from TERMINAL` (New Window), or `--overview` (and
+/// `--confirm-quit-all`, as the tray starts it), stdin closed, and the
 /// activation token (Wayland's `XDG_ACTIVATION_TOKEN`, X11's
 /// `DESKTOP_STARTUP_ID`) so the new window gets focus. With no token both are
 /// removed, so the child never reuses one this process was started with.
@@ -209,6 +235,12 @@ fn window_command(exe: &Path, launch: &WindowLaunch) -> Command {
             }
             if let Some(name) = profile {
                 cmd.arg("--profile").arg(name);
+            }
+        }
+        WindowTarget::Overview { request } => {
+            cmd.arg("--overview");
+            if *request == OverviewRequest::ConfirmQuitAll {
+                cmd.arg("--confirm-quit-all");
             }
         }
     }
@@ -292,6 +324,7 @@ fn main() -> anyhow::Result<ExitCode> {
         open_window,
         open_url: Arc::new(jetty_platform::open_url),
         first_profile: args.profile,
+        overview: args.overview,
     };
     let mut native = native_options(transparent);
     if args.maximized {
@@ -540,6 +573,66 @@ mod tests {
             parse_args(args.into_iter()).unwrap().profile.as_deref(),
             Some("Claude Code here")
         );
+    }
+
+    #[test]
+    fn parses_overview() {
+        let a = parse(&["--overview"]).unwrap();
+        assert_eq!(a.attach, AttachTo::Overview);
+        assert_eq!(a.overview, Some(OverviewRequest::Show));
+        let a = parse(&["--overview", "--confirm-quit-all"]).unwrap();
+        assert_eq!(a.attach, AttachTo::Overview);
+        assert_eq!(a.overview, Some(OverviewRequest::ConfirmQuitAll));
+        let a = parse(&["--confirm-quit-all", "--overview"]).unwrap();
+        assert_eq!(a.overview, Some(OverviewRequest::ConfirmQuitAll));
+        assert_eq!(parse(&[]).unwrap().overview, None);
+        assert!(
+            parse(&["--confirm-quit-all"]).is_err(),
+            "--confirm-quit-all needs --overview"
+        );
+    }
+
+    #[test]
+    fn overview_excludes_attach_options() {
+        for bad in [
+            &["--overview", "--attach-workspace", "7"][..],
+            &["--attach-workspace", "7", "--overview"][..],
+            &["--overview", "--new-workspace"][..],
+            &["--new-workspace", "--overview"][..],
+            &["--overview", "--new-workspace", "--cwd-from", "9"][..],
+            &["--overview", "--new-workspace", "--profile", "x"][..],
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn window_command_for_overview() {
+        let args_of = |request| -> Vec<String> {
+            window_command(
+                Path::new("jetty"),
+                &WindowLaunch {
+                    target: WindowTarget::Overview { request },
+                    activation_token: Some("tok-3".into()),
+                },
+            )
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+        };
+        // The same arguments as the tray's launcher.
+        let show = args_of(OverviewRequest::Show);
+        assert_eq!(show, ["--overview"]);
+        let quit = args_of(OverviewRequest::ConfirmQuitAll);
+        assert_eq!(quit, ["--overview", "--confirm-quit-all"]);
+        for (args, request) in [
+            (show, OverviewRequest::Show),
+            (quit, OverviewRequest::ConfirmQuitAll),
+        ] {
+            let a = parse_args(args.into_iter()).unwrap();
+            assert_eq!(a.attach, AttachTo::Overview);
+            assert_eq!(a.overview, Some(request));
+        }
     }
 
     #[test]

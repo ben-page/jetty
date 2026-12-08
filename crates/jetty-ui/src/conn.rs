@@ -513,7 +513,8 @@ const BACKOFF_MAX: Duration = Duration::from_millis(200);
 
 /// Connects to the server at the default socket path, starting it with
 /// `start` first if nobody is listening. `attach`, `launch` and `repaint`
-/// are passed to [`Connection::new`].
+/// are passed to [`Connection::new`], except that `AttachTo::Overview`
+/// attaches as `AttachTo::Default` when the server had to be started.
 ///
 /// # Errors
 /// [`UiError`]: no server after [`START_WAIT`], `start` failed, or the
@@ -536,18 +537,29 @@ fn connect_or_start_at(
     launch: Option<LaunchSpec>,
     repaint: Box<dyn Fn() + Send>,
 ) -> Result<Connection<SocketTransport>, UiError> {
-    let stream = match jetty_platform::connect_at(path) {
-        Ok(s) => s,
+    let (stream, attach) = match jetty_platform::connect_at(path) {
+        Ok(s) => (s, attach),
         Err(first) => {
             tracing::info!(error = %first, "no server running; starting one");
             start().map_err(UiError::StartServer)?;
-            retry_connect(path, wait)?
+            (retry_connect(path, wait)?, attach_after_start(attach))
         }
     };
     if !peer_is_us(&stream) {
         return Err(UiError::UntrustedPeer);
     }
     Connection::new(SocketTransport::new(stream), attach, launch, repaint)
+}
+
+/// The attach for a server this window just started: a window with no
+/// workspace attaches as by default instead (R25: only `jetty --overview`
+/// on the command line can start the server, as a tray implies a running
+/// one), and opens the Overview over its workspace.
+fn attach_after_start(attach: AttachTo) -> AttachTo {
+    match attach {
+        AttachTo::Overview => AttachTo::Default,
+        other => other,
+    }
 }
 
 fn retry_connect(path: &Path, wait: Duration) -> Result<Stream, UiError> {
@@ -1065,6 +1077,72 @@ mod tests {
         assert_eq!(started.load(Ordering::SeqCst), 1);
         let handle = lock(&server).take().unwrap();
         handle.join().unwrap();
+    }
+
+    /// A one-shot server that reports the `Attach` its client sent.
+    fn serve_once_reporting_attach(path: &Path) -> thread::JoinHandle<AttachTo> {
+        let listener = jetty_platform::listen_at(path).expect("listen");
+        thread::spawn(move || {
+            let stream = jetty_platform::accept(&listener).expect("accept");
+            let mut reader = FrameReader::new(SharedStream(Arc::new(stream)));
+            let mut read = || reader.read_msg::<ClientMsg>().expect("read").expect("msg");
+            assert!(matches!(read(), ClientMsg::Hello { .. }));
+            let ClientMsg::Attach { to, .. } = read() else {
+                panic!("no Attach");
+            };
+            let stream = Arc::clone(&reader.get_ref().0);
+            write_msg(&mut &*stream, &welcome()).expect("welcome");
+            write_msg(&mut &*stream, &ServerMsg::WindowClosed).expect("closed");
+            to
+        })
+    }
+
+    #[test]
+    fn an_overview_attach_that_starts_the_server_attaches_by_default() {
+        // A running server: the window has no workspace.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("s.sock");
+        let server = serve_once_reporting_attach(&path);
+        let c = connect_or_start_at(
+            &path,
+            || panic!("must not start a server"),
+            Duration::from_secs(1),
+            AttachTo::Overview,
+            None,
+            no_repaint(),
+        )
+        .unwrap();
+        assert_eq!(server.join().unwrap(), AttachTo::Overview);
+        drop(c);
+
+        // No server: it is started, and the window attaches by default (R25).
+        let path = dir.path().join("t.sock");
+        let server = Arc::new(Mutex::new(None));
+        let (slot, p) = (Arc::clone(&server), path.clone());
+        let c = connect_or_start_at(
+            &path,
+            move || {
+                *lock(&slot) = Some(serve_once_reporting_attach(&p));
+                Ok(())
+            },
+            Duration::from_secs(3),
+            AttachTo::Overview,
+            None,
+            no_repaint(),
+        )
+        .unwrap();
+        let handle = lock(&server).take().unwrap();
+        assert_eq!(handle.join().unwrap(), AttachTo::Default);
+        drop(c);
+        // Other attaches are kept when the server is started.
+        assert_eq!(
+            attach_after_start(AttachTo::Workspace(3.into())),
+            AttachTo::Workspace(3.into())
+        );
+        assert_eq!(
+            attach_after_start(AttachTo::NewWorkspace { cwd_from: None }),
+            AttachTo::NewWorkspace { cwd_from: None }
+        );
     }
 
     #[test]

@@ -5,12 +5,11 @@
 
 use egui::Rect;
 use jetty_core::grid_dims;
-use jetty_protocol::{
-    AttachTo, ClientMsg, Modes, OverviewRequest, OverviewView, TermUpdate, TerminalId,
-};
+use jetty_protocol::{Modes, OverviewRequest, OverviewView, TermUpdate, TerminalId};
 use jetty_render::pipeline::RenderResources;
 
 use super::commands::shows_in_tab;
+use super::empty_window::{CloseStep, Toggle};
 use super::view::{color, grid_rect};
 use super::{ClientApp, Confirmed, Dialog};
 use crate::menus::Command;
@@ -38,12 +37,17 @@ impl ClientApp {
     }
 
     /// Closes the overlay: the subscription and the preview stop, and the
-    /// preview's GPU state goes.
+    /// preview's GPU state goes. (In a window with no workspace closing the
+    /// overlay closes the window instead: see `close_overlay`.)
     pub(super) fn close_overview(&mut self) {
         let Some(ov) = self.overview.take() else {
             return;
         };
-        // Its updates still in flight are dropped, not kept as a stray copy.
+        // Its updates still in flight are dropped, not kept as a stray copy
+        // (only while the window has a workspace: see `route_update`). A
+        // dropped update the window later needs, such as the first full one
+        // of a terminal that joins its workspace, is healed by the full
+        // update the server sends for the `Resize` of the new pane.
         if let Some(t) = ov.streamed()
             && !self.stopped_previews.contains(&t)
         {
@@ -56,12 +60,30 @@ impl ClientApp {
         self.ctx.request_repaint();
     }
 
-    /// The Overview's shortcut (`Action::OpenOverview`): open or close.
+    /// The Overview's command (`Command::OpenOverview`: Window menu,
+    /// palette, shortcut): opens or closes the overlay here, with no round
+    /// trip to the server. Closing it in a window with no workspace closes
+    /// the window.
     pub(super) fn toggle_overview(&mut self) {
-        if self.overview.is_some() {
-            self.close_overview();
-        } else {
-            self.open_overview(OverviewRequest::Show);
+        match self.empty.toggle(self.overview.is_some()) {
+            Toggle::Open(request) => self.open_overview(request),
+            Toggle::Close(step) => self.apply_close(step),
+        }
+    }
+
+    /// Closes the overlay, or the window when the overlay is all it shows
+    /// (`after_attach`: a workspace was chosen in the same step, so the
+    /// overlay waits for its view).
+    fn close_overlay(&mut self, after_attach: bool) {
+        let step = self.empty.close_step(after_attach);
+        self.apply_close(step);
+    }
+
+    fn apply_close(&mut self, step: CloseStep) {
+        match step {
+            CloseStep::Overlay => self.close_overview(),
+            CloseStep::Window => self.close_empty_window(),
+            CloseStep::WhenAttached => {}
         }
     }
 
@@ -88,6 +110,7 @@ impl ClientApp {
         route_update(
             term,
             self.in_workspace(term),
+            self.ws.is_some(),
             streamed,
             &self.stopped_previews,
         )
@@ -165,7 +188,7 @@ impl ClientApp {
     /// when the overlay closes or a dialog opens.
     pub(super) fn overview_keys(&mut self) {
         let events = std::mem::take(&mut self.events);
-        let has_workspace = self.ws.is_some();
+        let has_workspace = self.has_workspace();
         for ev in &events {
             if self.overview.is_none() || self.dialog.is_some() {
                 break;
@@ -225,7 +248,7 @@ impl ClientApp {
     /// Draws the overlay over the pane area and carries out what the
     /// pointer asked for.
     pub(super) fn draw_overview(&mut self, rects: &OverlayRects, grid: Rect) {
-        let has_workspace = self.ws.is_some();
+        let has_workspace = self.has_workspace();
         let bg = color(self.settings.colors.background).gamma_multiply(self.window_opacity());
         let has_screen = self.overview.as_ref().is_some_and(|ov| {
             let own = ov.preview.and_then(|t| self.own_screen(t));
@@ -252,22 +275,27 @@ impl ClientApp {
             .overview
             .as_mut()
             .map_or_else(Vec::new, OverviewState::take_effects);
+        // `AttachHere` then `Close`: the overlay waits for the new view.
+        let mut attached = false;
         for e in effects {
             match e {
                 Effect::Send(m) => self.send(m),
-                Effect::Close => self.close_overview(),
+                Effect::Close => self.close_overlay(attached),
                 Effect::RunAction(a) => self.run_action(a),
                 Effect::RequestPaste => self
                     .ctx
                     .send_viewport_cmd(egui::ViewportCommand::RequestPaste),
                 Effect::Notice(text) => self.show_notice(text),
                 Effect::Reveal(term) => self.reveal_with_token(term),
-                Effect::AttachHere(to) => self.attach_here(to),
+                Effect::AttachHere(to) => {
+                    attached = true;
+                    self.attach_here(to);
+                }
                 Effect::Launch(target) => {
                     self.windows.queue(target);
                     self.ctx.request_repaint();
                 }
-                Effect::CloseWindow => self.close_empty_window(),
+                Effect::CloseWindow => self.close_after_reveal(),
                 Effect::StreamStopped(t) => {
                     if !self.stopped_previews.contains(&t) {
                         self.stopped_previews.push(t);
@@ -304,29 +332,5 @@ impl ClientApp {
                 return;
             }
         };
-    }
-
-    /// Raises the window showing `term`. Task 15 fills this in: an activation
-    /// token first (`RevealWithToken`); until then the server raises it
-    /// without one.
-    fn reveal_with_token(&mut self, term: TerminalId) {
-        self.send(ClientMsg::Reveal {
-            term,
-            activation_token: None,
-        });
-    }
-
-    /// A window with no workspace attaches `to`. Task 15 fills this in
-    /// (`AttachWorkspace`); no such window exists before it.
-    #[allow(clippy::unused_self, clippy::needless_pass_by_value)] // Task 15 uses both.
-    fn attach_here(&mut self, to: AttachTo) {
-        tracing::debug!(?to, "attach here needs a window without a workspace");
-    }
-
-    /// Closes a window with no workspace after its choice is sent. Task 15
-    /// fills this in; no such window exists before it.
-    #[allow(clippy::unused_self)] // Task 15 uses `self`.
-    fn close_empty_window(&mut self) {
-        tracing::debug!("close window needs a window without a workspace");
     }
 }

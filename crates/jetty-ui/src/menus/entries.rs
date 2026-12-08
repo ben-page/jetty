@@ -239,10 +239,16 @@ fn move_choices(
     v
 }
 
-/// New Window; Close Window and Quit side by side.
+/// New Window and Open Overview; Close Window and Quit side by side.
 pub(super) fn window_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
     vec![
         bound(cx, "New Window", Command::NewWindow, Action::NewWindow),
+        bound(
+            cx,
+            "Open Overview",
+            Command::OpenOverview,
+            Action::OpenOverview,
+        ),
         Entry::separator(),
         bound(
             cx,

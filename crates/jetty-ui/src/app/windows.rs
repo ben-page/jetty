@@ -18,9 +18,9 @@ use crate::tabs::TabDrag;
 
 /// How long a launch waits for its activation token before going without
 /// one (some platforms never deliver one).
-const TOKEN_WAIT: Duration = Duration::from_millis(300);
-/// How often `logic` runs while a launch waits for its token.
-const TOKEN_POLL: Duration = Duration::from_millis(50);
+pub(super) const TOKEN_WAIT: Duration = Duration::from_millis(300);
+/// How often `logic` runs while a launch (or a `Reveal`) waits for its token.
+pub(super) const TOKEN_POLL: Duration = Duration::from_millis(50);
 
 /// The window's side of opening windows and moving tabs between them.
 #[derive(Default)]
@@ -48,6 +48,14 @@ impl WindowsUi {
     pub(super) fn new_window(&mut self, cwd_from: Option<TerminalId>, profile: Option<String>) {
         self.launches
             .push(WindowTarget::NewWorkspace { cwd_from, profile });
+    }
+
+    /// The oldest launch as it runs with `token` (it asks for one first).
+    #[cfg(test)]
+    pub(super) fn next_launch_for_test(&mut self, token: Option<String>) -> Option<WindowLaunch> {
+        let now = Instant::now();
+        self.launches.token_request(now);
+        self.launches.next(token, now)
     }
 }
 
@@ -145,7 +153,7 @@ fn launch(open: &OpenWindow, l: WindowLaunch) -> Option<String> {
                     "Could not open a new window: {e}. The tab is in a detached workspace; \
                      launching Jetty opens it."
                 ),
-                WindowTarget::NewWorkspace { .. } => {
+                WindowTarget::NewWorkspace { .. } | WindowTarget::Overview { .. } => {
                     format!("Could not open a new window: {e}.")
                 }
             })

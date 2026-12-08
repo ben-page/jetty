@@ -1,8 +1,8 @@
 //! The connection's lifecycle (background connect, restart) and the
 //! server's messages: workspace views, screen updates, copied text, Recently
 //! closed, busy flags, notices, windows to open, tabs other windows dropped
-//! and activity; the Overview's views, requests and preview updates; plus
-//! `Pace` and `FrameDone`.
+//! and activity; the Overview's views, requests and preview updates; raises
+//! and Overview requests (see `raise`); plus `Pace` and `FrameDone`.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -30,7 +30,13 @@ impl ClientApp {
             return;
         };
         match rx.try_recv() {
-            Ok(Ok(conn)) => self.link = Link::Live(conn),
+            Ok(Ok(conn)) => {
+                self.link = Link::Live(conn);
+                // `jetty --overview`: queued after the attach.
+                if let Some(request) = self.pending_overview.take() {
+                    self.open_overview(request);
+                }
+            }
             Ok(Err(e)) => {
                 tracing::warn!(error = %e, "could not connect");
                 self.link = Link::Failed(failure_text(&e));
@@ -104,6 +110,9 @@ impl ClientApp {
         self.last_report_cell = None;
         self.reset_windows();
         self.workspaces.reset();
+        self.raise.reset();
+        // Every restart attaches by default: the window gets a workspace.
+        self.empty = super::empty_window::EmptyWindow::new(&AttachTo::Default);
         // The new connection never subscribed.
         self.stopped_previews.clear();
         if self.overview.take().is_some() {
@@ -186,7 +195,9 @@ impl ClientApp {
             }
             ServerMsg::ConsentRequest(v) => self.consent_request(v),
             ServerMsg::Overview(view) => self.overview_view(view),
-            ServerMsg::OverviewRequest(request) => self.open_overview(request),
+            msg @ (ServerMsg::Raise { .. }
+            | ServerMsg::OverviewRequest(_)
+            | ServerMsg::OpenOverview { .. }) => self.summoned(msg),
             _ => {}
         }
     }
@@ -264,6 +275,8 @@ impl ClientApp {
             self.refresh_switcher();
         }
         self.overview_workspace_changed();
+        // After the Overview adopted a preview that joined this workspace.
+        self.empty_window_attached();
     }
 
     /// Recomputes the tab decorations from the workspace view and the colour

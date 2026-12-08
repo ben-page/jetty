@@ -37,6 +37,9 @@ pub enum Command {
     Split(TerminalId, SplitDir),
     /// Close a terminal (asks first if a program is running in it).
     CloseTerminal(TerminalId),
+    /// Open or close the Overview in this window (no round trip to the
+    /// server).
+    OpenOverview,
     /// Detach and close this window; the workspace keeps running.
     CloseWindow,
     /// End every terminal and stop the server.

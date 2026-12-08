@@ -651,7 +651,7 @@ fn outcomes_task_15_carries_out_reach_named_effects() {
 fn late_updates_of_a_stopped_preview_are_dropped_and_the_live_screen_wins() {
     let mut s = open();
     let route = |s: &OverviewState, term: u64, stopped: &[TerminalId]| {
-        route_update(t(term), false, s.streamed(), stopped)
+        route_update(t(term), false, true, s.streamed(), stopped)
     };
     // A (terminal 3) is previewed: its updates go to the preview.
     s.select(row_of(&s, 3));
@@ -673,7 +673,14 @@ fn late_updates_of_a_stopped_preview_are_dropped_and_the_live_screen_wins() {
     assert_eq!(route(&s, 9, &stopped), UpdateRoute::Window);
     // In the workspace: always the window's.
     assert_eq!(
-        route_update(t(3), true, Some(t(3)), &stopped),
+        route_update(t(3), true, true, Some(t(3)), &stopped),
+        UpdateRoute::Window
+    );
+    // A window with no workspace has no copy to protect: it keeps the
+    // update (maybe the first full one of a terminal joining the workspace
+    // it chose).
+    assert_eq!(
+        route_update(t(3), false, false, s.streamed(), &stopped),
         UpdateRoute::Window
     );
 

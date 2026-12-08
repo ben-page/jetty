@@ -52,6 +52,7 @@ Workspace (w)
   p Promote Scratch to Tab
 Window (n)
   n New Window [Ctrl+Shift+N]
+  o Open Overview [Ctrl+Shift+O]
   ---
   c Close Window
   q Quit and End Everything

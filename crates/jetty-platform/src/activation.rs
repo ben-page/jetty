@@ -38,10 +38,11 @@ use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActiva
 
 use crate::PlatformError;
 
-/// The longest activation token we pass on: the wire protocol's cap (`jetty_protocol::MAX_ACTIVATION_TOKEN`,
-/// checked by `jetty_protocol::valid_activation_token`). jetty-platform does not depend on jetty-protocol
-/// (standards §1.2), so the rule is repeated here; keep the two in step.
-const MAX_ACTIVATION_TOKEN: usize = 256;
+/// The longest activation token, in bytes, that [`Activator`] passes on or accepts: the wire protocol's cap
+/// (`jetty_protocol::MAX_ACTIVATION_TOKEN`, checked by `jetty_protocol::valid_activation_token`). jetty-platform
+/// does not depend on jetty-protocol (standards §1.2), so the rule is repeated here; a jetty-ui test pins the two
+/// together.
+pub const MAX_ACTIVATION_TOKEN: usize = 256;
 
 /// The `wl_seat` version we bind at most: 5 is the first with `wl_seat.release`, and `wl_keyboard.release` and
 /// `wl_pointer.release` exist from 3, so every object we create can be released when the window closes.

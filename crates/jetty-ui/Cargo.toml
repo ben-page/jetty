@@ -9,7 +9,8 @@ publish.workspace = true
 [dependencies]
 jetty-protocol.workspace = true
 jetty-config.workspace = true
-jetty-platform.workspace = true
+# `wayland-activation`: raise this window and hand tokens to others on Wayland (`app/raise.rs`).
+jetty-platform = { workspace = true, features = ["wayland-activation"] }
 jetty-core.workspace = true
 jetty-render.workspace = true
 egui.workspace = true

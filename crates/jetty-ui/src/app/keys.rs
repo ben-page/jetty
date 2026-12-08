@@ -243,7 +243,7 @@ impl ClientApp {
             Action::MenuMode => return self.toggle_menu_mode(),
             Action::NewWorkspace => Some(Command::NewWorkspace),
             Action::RenameWorkspace => Some(Command::RenameWorkspace),
-            Action::OpenOverview => return self.toggle_overview(),
+            Action::OpenOverview => Some(Command::OpenOverview),
             _ => {
                 let ws = self.ws.as_ref();
                 tab_action_command(
