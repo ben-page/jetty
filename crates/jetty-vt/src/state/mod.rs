@@ -15,7 +15,7 @@ pub use modes::{
 };
 
 pub(crate) use charset::Charset;
-pub(crate) use modes::CursorStyle;
+pub(crate) use modes::{CursorStyle, KITTY_STACK_DEPTH, KittyStack};
 pub(crate) use screen::Screen;
 pub(crate) use screens::Screens;
 pub(crate) use sync::SyncState;

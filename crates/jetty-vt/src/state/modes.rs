@@ -375,7 +375,6 @@ impl Modes {
         self.keypad = keypad;
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by plan 03"))]
     /// Selects the `modifyOtherKeys` level.
     pub(crate) fn set_modify_other_keys(&mut self, level: ModifyOtherKeys) {
         self.modify_other_keys = level;
