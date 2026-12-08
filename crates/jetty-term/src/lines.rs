@@ -37,6 +37,7 @@
 //! absolute lines name other text. A scroll inside a region whose top is below row 0 is not
 //! counted at all: its rows change in place, like a redraw.
 
+use jetty_vt::{Point, Position, ScreenKind, Terminal};
 use rio_vt::crosswords::grid::Dimensions;
 use rio_vt::crosswords::pos::Line;
 use rio_vt::crosswords::{Crosswords, Mode};
@@ -149,3 +150,145 @@ impl LineTracker {
 fn history<U: EventListener>(term: &Crosswords<U>) -> u64 {
     u64::try_from(term.history_size()).unwrap_or(u64::MAX)
 }
+
+/// Keeps a terminal's [`LineBase`] by following one held row through `jetty-vt`'s positions.
+///
+/// The anchor is the newest history row, or the top live row while history is empty. After every
+/// feed or resize its new place says how far the text scrolled. Where the anchor is gone (the
+/// scrollback cleared by `CSI 3 J` or `ESC c`, a single feed that pushes more than the cap, a
+/// scroll-off on a screen without history) the epoch advances, which is always safe. A screen
+/// switch or a column change advances it too: reflow renumbers wrapped lines.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "wired into TermState in Task 4")
+)]
+#[derive(Debug)]
+pub(crate) struct LineNumbers {
+    base: LineBase,
+    screen: ScreenKind,
+    cols: u16,
+    anchor: Option<Anchor>,
+}
+
+/// A held row and its absolute line.
+#[derive(Debug)]
+struct Anchor {
+    position: Position,
+    line: u64,
+}
+
+/// What [`LineNumbers::before_resize`] saw, for [`LineNumbers::after_resize`].
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "wired into TermState in Task 4")
+)]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ResizeNote {
+    rows: u16,
+    last_text_row: Option<u16>,
+    scrolled: u64,
+    epoch: u32,
+}
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "wired into TermState in Task 4")
+)]
+impl LineNumbers {
+    /// Numbering for a fresh terminal: epoch 0, nothing scrolled.
+    #[must_use]
+    pub(crate) fn new(term: &Terminal) -> Self {
+        let base = LineBase::default();
+        Self {
+            base,
+            screen: term.screen_kind(),
+            cols: term.size().cols(),
+            anchor: Self::anchor(term, base.scrolled),
+        }
+    }
+
+    /// The current base.
+    pub(crate) fn base(&self) -> LineBase {
+        self.base
+    }
+
+    /// Accounts for lines the engine scrolled. Call after every feed.
+    pub(crate) fn refresh(&mut self, term: &Terminal) {
+        if term.screen_kind() != self.screen || term.size().cols() != self.cols {
+            self.restart(term);
+            return;
+        }
+        let moved = self.anchor.as_ref().and_then(|anchor| {
+            let point = term.locate(anchor.position)?;
+            let scrolled = i128::from(anchor.line) - i128::from(point.row);
+            u64::try_from(scrolled).ok()
+        });
+        match moved {
+            Some(scrolled) => {
+                self.base.scrolled = scrolled;
+                self.anchor = Self::anchor(term, scrolled);
+            }
+            None => self.restart(term),
+        }
+    }
+
+    /// Notes what a resize could discard. Call right before `Terminal::resize`.
+    #[must_use]
+    pub(crate) fn before_resize(&self, term: &Terminal) -> ResizeNote {
+        let last_text_row = term
+            .grid()
+            .rows()
+            .iter()
+            .rposition(|row| row.cells().iter().any(|cell| cell.ch() != ' '))
+            .and_then(|row| u16::try_from(row).ok());
+        ResizeNote {
+            rows: term.size().rows(),
+            last_text_row,
+            scrolled: self.base.scrolled,
+            epoch: self.base.epoch,
+        }
+    }
+
+    /// Accounts for lines a resize moved. Call right after `Terminal::resize`.
+    ///
+    /// A rows-only shrink pushes the top rows into history and cuts blank rows from the bottom.
+    /// When text sat in the rows cut instead, the numbering restarts.
+    pub(crate) fn after_resize(&mut self, term: &Terminal, note: ResizeNote) {
+        self.refresh(term);
+        let rows = term.size().rows();
+        if self.base.epoch != note.epoch || rows >= note.rows {
+            return;
+        }
+        let pushed = self.base.scrolled.saturating_sub(note.scrolled);
+        let cut = note
+            .last_text_row
+            .is_some_and(|row| u64::from(row) >= pushed + u64::from(rows));
+        if cut {
+            self.restart(term);
+        }
+    }
+
+    fn restart(&mut self, term: &Terminal) {
+        let scrolled = u64::try_from(term.grid().history().len()).unwrap_or(u64::MAX);
+        self.base = LineBase {
+            epoch: self.base.epoch.wrapping_add(1),
+            scrolled,
+        };
+        self.screen = term.screen_kind();
+        self.cols = term.size().cols();
+        self.anchor = Self::anchor(term, scrolled);
+    }
+
+    fn anchor(term: &Terminal, scrolled: u64) -> Option<Anchor> {
+        let (row, line) = if term.grid().history().is_empty() {
+            (0, scrolled)
+        } else {
+            (-1, scrolled.saturating_sub(1))
+        };
+        let position = term.position_at(Point { row, col: 0 })?;
+        Some(Anchor { position, line })
+    }
+}
+
+#[cfg(test)]
+mod tests;
