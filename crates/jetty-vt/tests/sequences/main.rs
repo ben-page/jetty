@@ -4,6 +4,7 @@ mod keyboard;
 mod modes;
 mod osc;
 mod replies;
+mod reset;
 mod support;
 mod sync;
 mod titles;

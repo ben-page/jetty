@@ -60,7 +60,6 @@ impl Screens {
         None
     }
 
-    #[expect(dead_code, reason = "used by plan 03")]
     /// Back to two blank screens (RIS).
     pub(crate) fn reset(&mut self, config: &Config) {
         *self = Self::new(config);

@@ -14,9 +14,9 @@ pub use modes::{
     MouseTracking,
 };
 
-pub(crate) use charset::Charset;
+pub(crate) use charset::{Charset, Charsets};
 pub(crate) use modes::{CursorStyle, KITTY_STACK_DEPTH, KittyStack};
-pub(crate) use screen::Screen;
+pub(crate) use screen::{Cursor, Margins, SavedCursor, Screen};
 pub(crate) use screens::Screens;
 pub(crate) use sync::SyncState;
 pub(crate) use title::{MAX_TITLE_BYTES, SavedTitles, TitleState};
