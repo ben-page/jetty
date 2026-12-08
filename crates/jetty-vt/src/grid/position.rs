@@ -145,7 +145,7 @@ impl Grid {
     }
 
     /// Where each live row starts, top first.
-    fn live_starts(&self) -> impl Iterator<Item = LineOffset> {
+    pub(super) fn live_starts(&self) -> impl Iterator<Item = LineOffset> {
         self.rows
             .iter()
             .scan(self.history.live_start(), |start, row| {

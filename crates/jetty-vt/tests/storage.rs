@@ -396,3 +396,13 @@ fn resize_on_the_alternate_screen_reflows_the_primary() {
     feed(&mut t, b"\x1b[?1049l");
     assert_eq!(shown(&t), text(&["abcdefgh", ""]));
 }
+
+#[test]
+#[ignore = "body: plan 03 (ops::reset::full_reset)"]
+fn a_position_taken_before_ris_names_nothing_after() {
+    let mut t = terminal(5, 2);
+    feed(&mut t, b"ab");
+    let p = t.position_at(point(0, 1)).unwrap();
+    feed(&mut t, b"\x1bcxy");
+    assert_eq!(t.locate(p), None);
+}

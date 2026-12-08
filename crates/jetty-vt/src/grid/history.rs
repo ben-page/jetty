@@ -136,6 +136,11 @@ impl History {
         self.rows.clear();
     }
 
+    /// Moves live row 0's start to `at`, which must not precede any number already used.
+    pub(in crate::grid) fn start_live_at(&mut self, at: LineOffset) {
+        self.lines.skip(at);
+    }
+
     /// Where live row 0 starts.
     pub(in crate::grid) fn live_start(&self) -> LineOffset {
         self.lines.live()
@@ -227,6 +232,20 @@ impl Grid {
     /// Drops the scrollback; line numbers are not reused.
     pub(crate) fn clear_history(&mut self) {
         self.history.clear();
+    }
+
+    /// Numbers this grid's live rows after every line `earlier` ever held, so that no position taken on `earlier`
+    /// names text here.
+    pub(crate) fn number_after(&mut self, earlier: &Grid) {
+        let next = earlier
+            .live_starts()
+            .last()
+            .map_or(earlier.history.live_start().line, |start| start.line)
+            .saturating_add(1);
+        self.history.start_live_at(LineOffset {
+            line: next,
+            offset: 0,
+        });
     }
 }
 

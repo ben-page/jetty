@@ -82,9 +82,13 @@ impl Screens {
         self.active().grid.locate(position.at())
     }
 
-    /// Back to two blank screens (RIS).
+    /// Back to two blank screens (RIS). Line numbers keep rising, so a position taken before the reset names
+    /// nothing after it.
     pub(crate) fn reset(&mut self, config: &Config) {
-        *self = Self::new(config);
+        let mut fresh = Self::new(config);
+        fresh.primary.grid.number_after(&self.primary.grid);
+        fresh.alternate.grid.number_after(&self.alternate.grid);
+        *self = fresh;
     }
 }
 
@@ -92,6 +96,7 @@ impl Screens {
 mod tests {
     use super::*;
     use crate::config::Size;
+    use crate::grid::{Cell, StyleId};
     use crate::state::Charset;
     use crate::state::screen::Margins;
     use crate::state::tabs::TabStops;
@@ -169,5 +174,73 @@ mod tests {
         let mut rows = Vec::new();
         let full = screens.active_mut().grid.take_damage(&mut rows);
         assert_eq!((full, rows), (true, vec![0, 1]));
+    }
+
+    fn write(screens: &mut Screens, kind: ScreenKind, row: u16, text: &str) {
+        let grid = &mut screens.get_mut(kind).grid;
+        for (col, ch) in text.chars().enumerate() {
+            grid.row_mut(row).cells_mut()[col] = Cell::new(ch, StyleId::DEFAULT);
+        }
+    }
+
+    #[test]
+    fn reset_blanks_both_screens_and_activates_the_primary() {
+        let config = Config::new(Size::new(5, 2));
+        let mut screens = Screens::new(&config);
+        write(&mut screens, ScreenKind::Primary, 0, "ab");
+        write(&mut screens, ScreenKind::Alternate, 1, "cd");
+        screens
+            .get_mut(ScreenKind::Primary)
+            .grid
+            .scroll_up(0..=1, 1, Cell::BLANK);
+        screens.switch_to(ScreenKind::Alternate);
+        screens.active_mut().cursor.row = 1;
+        screens.active_mut().cursor.col = 3;
+
+        screens.reset(&config);
+
+        assert_eq!(screens.kind(), ScreenKind::Primary);
+        for kind in [ScreenKind::Primary, ScreenKind::Alternate] {
+            let screen = screens.get(kind);
+            assert_eq!(
+                (screen.grid.text(0), screen.grid.text(1)),
+                (String::new(), String::new())
+            );
+            assert!(screen.grid.history().is_empty());
+            assert_eq!((screen.cursor.row, screen.cursor.col), (0, 0));
+        }
+    }
+
+    #[test]
+    fn reset_never_reuses_line_numbers() {
+        let config = Config::new(Size::new(5, 2));
+        let mut screens = Screens::new(&config);
+        write(&mut screens, ScreenKind::Primary, 0, "ab");
+        write(&mut screens, ScreenKind::Primary, 1, "cd");
+        screens
+            .get_mut(ScreenKind::Primary)
+            .grid
+            .scroll_up(0..=1, 1, Cell::BLANK);
+        let before = screens.position_at(Point { row: 0, col: 0 }).unwrap();
+
+        screens.reset(&config);
+        write(&mut screens, ScreenKind::Primary, 0, "xy");
+
+        assert_eq!(screens.locate(before), None);
+        let after = screens.position_at(Point { row: 0, col: 0 }).unwrap();
+        assert!(after.line() > before.line());
+    }
+
+    #[test]
+    fn reset_retires_the_alternate_screens_numbers_too() {
+        let config = Config::new(Size::new(5, 2));
+        let mut screens = Screens::new(&config);
+        screens.switch_to(ScreenKind::Alternate);
+        let before = screens.position_at(Point { row: 1, col: 0 }).unwrap();
+        screens.switch_to(ScreenKind::Primary);
+        screens.reset(&config);
+        screens.switch_to(ScreenKind::Alternate);
+        let after = screens.position_at(Point { row: 0, col: 0 }).unwrap();
+        assert!(after.line() > before.line());
     }
 }
