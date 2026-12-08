@@ -179,8 +179,8 @@ impl History {
 }
 
 impl Grid {
-    /// Pushes the screen's text into history, then blanks every row with `blank`. Rows after the last one holding
-    /// text are not pushed.
+    /// Pushes the screen's text into history, then blanks every row with `blank`. Blank rows after the last
+    /// non-blank one are not pushed.
     pub(crate) fn push_screen(&mut self, blank: Cell) {
         let pushed = self
             .rows
@@ -203,11 +203,12 @@ impl Grid {
     }
 }
 
-/// Whether the row holds no text: every cell is a space with nothing attached.
+/// Whether the row is untouched: every cell blank, no marks, no exit status and not wrapping.
 fn is_blank(row: &Row) -> bool {
-    row.cells()
-        .iter()
-        .all(|cell| cell.ch() == ' ' && !cell.has_extras())
+    !row.wraps()
+        && row.marks().is_empty()
+        && row.exit_status().is_none()
+        && row.cells().iter().all(|cell| *cell == Cell::BLANK)
 }
 
 #[cfg(test)]
@@ -220,6 +221,7 @@ impl History {
 
 #[cfg(test)]
 mod tests {
+    use super::super::MarkKinds;
     use super::super::position::testing::{grid, history_text, row, screen_text};
     use super::super::{Color, Style, Styles};
     use super::*;
@@ -376,6 +378,18 @@ mod tests {
     }
 
     #[test]
+    fn push_screen_keeps_a_marked_row_below_the_text() {
+        let mut grid = grid(5, 3, 10, &["a"]);
+        grid.rows[2].set_marks(MarkKinds::PROMPT);
+        grid.push_screen(Cell::BLANK);
+        assert_eq!(history_text(&grid), ["a", "", ""]);
+        assert_eq!(
+            grid.history().get(2).map(Row::marks),
+            Some(MarkKinds::PROMPT)
+        );
+    }
+
+    #[test]
     fn push_screen_of_a_blank_screen_pushes_nothing() {
         let mut grid = grid(5, 2, 10, &[]);
         grid.push_screen(Cell::BLANK);
@@ -407,5 +421,59 @@ mod tests {
                 .iter()
                 .all(|row| row.cells().iter().all(|cell| *cell == blank))
         );
+    }
+
+    fn blank_row() -> Row {
+        Row::new(5, Cell::BLANK)
+    }
+
+    #[test]
+    fn is_blank_accepts_a_default_row() {
+        assert!(is_blank(&blank_row()));
+    }
+
+    #[test]
+    fn is_blank_rejects_text() {
+        assert!(!is_blank(&row(5, "a")));
+    }
+
+    #[test]
+    fn is_blank_rejects_a_styled_cell() {
+        let mut styles = Styles::new();
+        let blue = styles.intern(&Style {
+            bg: Color::Indexed(4),
+            ..Style::default()
+        });
+        let mut tinted = blank_row();
+        tinted.put(2, Cell::new(' ', blue));
+        assert!(!is_blank(&tinted));
+    }
+
+    #[test]
+    fn is_blank_rejects_a_zero_width_mark() {
+        let mut marked = blank_row();
+        assert!(marked.push_zero_width(1, '\u{301}'));
+        assert!(!is_blank(&marked));
+    }
+
+    #[test]
+    fn is_blank_rejects_shell_marks() {
+        let mut marked = blank_row();
+        marked.set_marks(MarkKinds::PROMPT);
+        assert!(!is_blank(&marked));
+    }
+
+    #[test]
+    fn is_blank_rejects_an_exit_status() {
+        let mut status = blank_row();
+        status.set_exit_status(Some(0));
+        assert!(!is_blank(&status));
+    }
+
+    #[test]
+    fn is_blank_rejects_a_wrapping_row() {
+        let mut wrapping = blank_row();
+        wrapping.set_wraps(true);
+        assert!(!is_blank(&wrapping));
     }
 }
