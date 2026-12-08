@@ -1,0 +1,256 @@
+# Parser: strings, parameters, private markers, caps, UTF-8 and C1 (plan 01). Case format: see src/spec/. Every expected value is a ruling under
+# design §6.1, with its sources (one quote per entry) and principle.
+# xterm source quotes: ThomasDickey/xterm-snapshots fe8ad11 (master, read 2026-12-07, re-read 2026-12-08).
+
+[[case]]
+name = "unknown_osc_ends_at_bel"
+covers = ["Unknown or empty OSC", "String termination"]
+size = [10, 1]
+steps = [ { bytes = '\e]5555;x\x07ab' } ]
+principle = 1
+sources = [
+  "xterm misc.c, do_osc() (line 4016): 'Lines should be of the form <OSC> number ; string <ST>'; for a number the code does not know, the switch ends in 'case OSC_Unused_30: ... default: TRACE((\"do_osc - unrecognized code\\n\")); break;' (line 4384) and nothing changes",
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: \"**Unknown or ignored sequences** are consumed to their end and produce nothing (window operations included).\"",
+  "xterm ctlseqs, Operating System Commands (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"XTerm accepts either BEL  or ST  for terminating OSC sequences\"",
+  "xterm charproc.c, case CASE_BELL (line 3742): 'if (sp->string_mode == ANSI_OSC) { if (sp->string_area) { ... do_osc(xw, sp->string_area, sp->string_used, (int) c); } ResetState(sp); } else { /* bell */ Bell(xw, XkbBI_TerminalBell, 0); }', so BEL ends an OSC and dispatches it",
+]
+[case.expect]
+screen = ["ab"]
+output = []
+
+[[case]]
+name = "unknown_osc_ends_at_st"
+covers = ["Unknown or empty OSC", "String termination"]
+size = [10, 1]
+steps = [ { bytes = '\e]5555;x\e\\ab' } ]
+principle = 1
+sources = [
+  "xterm misc.c, do_osc() (line 4016): 'Lines should be of the form <OSC> number ; string <ST>'; for a number the code does not know, the switch ends in 'case OSC_Unused_30: ... default: TRACE((\"do_osc - unrecognized code\\n\")); break;' (line 4384) and nothing changes",
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: \"**Unknown or ignored sequences** are consumed to their end and produce nothing (window operations included).\"",
+  "xterm ctlseqs, Operating System Commands (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"Since XFree86-3.1.2Ee (August 1996), xterm has accepted ST (the documented string terminator in ECMA-48).\"",
+  "xterm charproc.c, case CASE_ST (line 5339): 'do_osc(xw, sp->string_area, sp->string_used, ANSI_ST);'",
+]
+[case.expect]
+screen = ["ab"]
+output = []
+
+[[case]]
+name = "empty_osc_is_consumed"
+covers = ["Unknown or empty OSC"]
+size = [10, 1]
+steps = [ { bytes = '\e]\x07ab' } ]
+principle = 1
+sources = [
+  "xterm misc.c, do_osc() (line 4016): 'Lines should be of the form <OSC> number ; string <ST>'; an OSC with no number and no ';' does not match that form and, the switch ends in 'case OSC_Unused_30: ... default: TRACE((\"do_osc - unrecognized code\\n\")); break;' (line 4384) and nothing changes",
+  "xterm charproc.c, case CASE_BELL (line 3742): 'if (sp->string_mode == ANSI_OSC) { if (sp->string_area) { ... do_osc(xw, sp->string_area, sp->string_used, (int) c); } ResetState(sp); } else { /* bell */ Bell(xw, XkbBI_TerminalBell, 0); }', so BEL ends an OSC and dispatches it",
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: \"**Unknown or ignored sequences** are consumed to their end and produce nothing (window operations included).\"",
+]
+[case.expect]
+screen = ["ab"]
+output = []
+
+[[case]]
+name = "apc_pm_sos_are_consumed_to_st"
+covers = ["Other APC · `PM` · `SOS`", "String termination"]
+size = [10, 1]
+steps = [ { bytes = '\e_Zx\x07y\e\\a\e^p\e\\b\eXs\e\\c' } ]
+principle = 1
+sources = [
+  "xterm charproc.c, case CASE_BELL (line 3742): BEL ends only an OSC; for APC, PM, SOS and DCS the handler is 'Bell(xw, XkbBI_TerminalBell, 0)' and the string goes on; case CASE_ST (line 5339) ends it: 'case ANSI_APC: /* ignored */', 'case ANSI_PM: /* ignored */', 'case ANSI_SOS: /* ignored */'",
+  "ECMA-48 5th edition (https://ecma-international.org/publications-and-standards/standards/ecma-48/): 8.3.2 APC: \"The control string is closed by the terminating delimiter STRING TERMINATOR (ST).\"; 8.3.94 PM and 8.3.128 SOS close the same way",
+  "Williams, A parser for DEC's ANSI-compatible video terminals (https://vt100.net/emu/dec_ansi_parser): sos/pm/apc string: \"The VT500 doesn’t define any function for these control strings, so this state ignores all received characters until the control function ST is recognised.\"",
+  "ECMA-48 5th edition (https://ecma-international.org/publications-and-standards/standards/ecma-48/): 8.3.128 SOS: \"The control string is closed by the terminating delimiter STRING TERMINATOR (ST).\"",
+]
+[case.expect]
+screen = ["abc"]
+output = [ { event = "bell" } ]
+
+[[case]]
+name = "parser_mixed_stream"
+covers = ["Parser state machine"]
+size = [10, 1]
+steps = [ { bytes = 'a\e[?25lb\e]5555;x\x07c\eP$zq\e\\d\e_x\e\\e\e(Bf' } ]
+principle = 1
+sources = [
+  "Williams, A parser for DEC's ANSI-compatible video terminals (https://vt100.net/emu/dec_ansi_parser): \"C0 controls are executed immediately during the recognition of a control sequence.\" and the state diagram: ground, escape, csi, osc string, dcs passthrough and sos/pm/apc string all return to ground at their terminator",
+  "xterm VTPrsTbl.c, ansi_table (line 153), esc_table (line 5995), dec_table (line 4049) and sos_table (line 7619): each of the sequences in the stream ends in the ground table and prints nothing",
+]
+[case.expect]
+screen = ["abcdef"]
+modes = { reset = ["?25"] }
+
+[[case]]
+name = "thirty_two_values_are_kept"
+covers = ["Parameter limits"]
+size = [10, 1]
+steps = [ { bytes = '\e[?1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;2004h' } ]
+principle = 3
+sources = [
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Parameter limits: \"32 params and sub-params, values saturate at 65535, ≤ 2 intermediates\"",
+  "Williams, A parser for DEC's ANSI-compatible video terminals (https://vt100.net/emu/dec_ansi_parser): parameters: \"There is no limit to the number of characters in a parameter string, although a maximum of 16 parameters need be stored. If more than 16 parameters arrive, all the extra parameters are silently ignored.\"",
+  "xterm ptyx.h line 426: '#define NPARAM 30 /* Max. parameters */'; charproc.c case CASE_ESC_SEMI (line 3915): 'if (nparam < NPARAM) { parms.is_sub[nparam] = 0; SetParam(nparam++, DEFAULT); }', so a semicolon after the 30th slot adds no slot, and case CASE_ESC_DIGIT (line 3903) then keeps folding digits into the last slot with 'SetParam(nparam - 1, (10 * value) + (int) (AsciiOf(c) - '0'))', which corrupts it; Jetty keeps 32 values and drops later ones whole (principle 3: a limit with a defect)",
+]
+[case.expect]
+modes = { set = ["?1", "?2004"] }
+
+[[case]]
+name = "values_past_thirty_two_are_dropped"
+covers = ["Parameter limits"]
+size = [10, 1]
+steps = [ { bytes = '\e[?1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;2004h' } ]
+principle = 3
+sources = [
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Parameter limits: \"32 params and sub-params, values saturate at 65535, ≤ 2 intermediates\"",
+  "Williams, A parser for DEC's ANSI-compatible video terminals (https://vt100.net/emu/dec_ansi_parser): parameters: \"There is no limit to the number of characters in a parameter string, although a maximum of 16 parameters need be stored. If more than 16 parameters arrive, all the extra parameters are silently ignored.\"",
+  "xterm ptyx.h line 426: '#define NPARAM 30 /* Max. parameters */'; charproc.c case CASE_ESC_SEMI (line 3915): 'if (nparam < NPARAM) { parms.is_sub[nparam] = 0; SetParam(nparam++, DEFAULT); }', so a semicolon after the 30th slot adds no slot, and case CASE_ESC_DIGIT (line 3903) then keeps folding digits into the last slot with 'SetParam(nparam - 1, (10 * value) + (int) (AsciiOf(c) - '0'))', which corrupts it; Jetty keeps 32 values and drops later ones whole (principle 3: a limit with a defect)",
+]
+[case.expect]
+modes = { set = ["?1"], reset = ["?2004"] }
+
+[[case]]
+name = "parameter_values_saturate"
+covers = ["Parameter limits"]
+size = [10, 1]
+steps = [ { bytes = '\e[?65543l' } ]
+principle = 1
+sources = [
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Parameter limits: \"32 params and sub-params, values saturate at 65535, ≤ 2 intermediates\"",
+  "xterm ptyx.h line 406: '#define MAX_I_PARAM 65535 /* parameters */'; charproc.c case CASE_ESC_DIGIT (line 3903): 'if (GetParam(nparam - 1) > MAX_I_PARAM) SetParam(nparam - 1, MAX_I_PARAM);', so 65543 becomes 65535 (an unknown mode) and does not wrap to 7 (DECAWM stays set)",
+  "Williams, A parser for DEC's ANSI-compatible video terminals (https://vt100.net/emu/dec_ansi_parser): parameters: \"The VT500 Programmer Information is inconsistent regarding the maximum value that a parameter can take.\" (xterm's 65535 is the reference, principle 1)",
+]
+[case.expect]
+modes = { set = ["?7"] }
+
+[[case]]
+name = "three_intermediates_are_consumed"
+covers = ["Parameter limits"]
+size = [10, 1]
+steps = [ { bytes = '\e[1 !"qab' } ]
+principle = 2
+sources = [
+  "xterm VTPrsTbl.c, csi_sp_table (line 1774), the table after 'CSI ... SP': '/* SP ! \" # */ CASE_CSI_IGNORE, CASE_CSI_IGNORE, CASE_CSI_IGNORE, CASE_CSI_IGNORE', so a second intermediate sends the sequence to the ignore table, which swallows it up to the final byte",
+  "Williams, A parser for DEC's ANSI-compatible video terminals (https://vt100.net/emu/dec_ansi_parser): csi intermediate / csi ignore: the sequence is ignored to its final byte and nothing is printed",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Parameter limits: \"32 params and sub-params, values saturate at 65535, ≤ 2 intermediates\"",
+]
+[case.expect]
+screen = ["ab"]
+
+[[case]]
+name = "private_marker_after_a_parameter_ignores_the_sequence"
+covers = ["Private markers"]
+size = [10, 1]
+steps = [ { bytes = '\e[2;?25lab' } ]
+principle = 2
+sources = [
+  "xterm VTPrsTbl.c, csi2_table (line 801), the table after a parameter: '/* < = > ? */ CASE_CSI_IGNORE, CASE_CSI_IGNORE, CASE_CSI_IGNORE, CASE_CSI_IGNORE'",
+  "Williams, A parser for DEC's ANSI-compatible video terminals (https://vt100.net/emu/dec_ansi_parser): csi ignore: the state is entered when \"a private-marker character 3C-3F is recognised in any place other than the first character of the control sequence\"",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Private markers: \"`< = > ?` after the first parameter byte\" - \"Sequence ignored.\"",
+]
+[case.expect]
+screen = ["ab"]
+modes = { set = ["?25"] }
+
+[[case]]
+name = "osc_title_keeps_every_semicolon"
+covers = ["OSC parameters"]
+size = [40, 1]
+steps = [ { bytes = '\e]2;a;b;c;d;e;f;g;h;i;j;k;l;m;n;o;p;q;r\x07' } ]
+principle = 1
+sources = [
+  "xterm misc.c, do_osc() (line 4016): the loop reads the number, then 'case 1: if (ch != ';') return; state = 2;' and 'case 2: buf = (char *) cp; state = 3;' (line 4076), so the string after the first ';' is passed whole to the title with every later ';' in it",
+  "xterm ctlseqs, Operating System Commands (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"Ps = 2  ⇒  Change Window Title to Pt.\" with the form \"OSC Ps ; Pt BEL\" (Pt is everything after the first ';')",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), OSC parameters: \"ala drops everything after the 16th `;`, truncating titles and URLs.\"",
+]
+[case.expect]
+output = [ { event = "title a;b;c;d;e;f;g;h;i;j;k;l;m;n;o;p;q;r" } ]
+
+[[case]]
+name = "string_size_cap_drops_a_long_osc"
+covers = ["String size caps"]
+size = [10, 1]
+steps = [ { bytes = '\e]5555;' }, { bytes = 'a', repeat = 1100000 }, { bytes = '\x07z' } ]
+principle = 4
+sources = [
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.6 The parser: \"String sequences (OSC, DCS, APC) have length limits; past a limit the sequence is consumed and either truncated (titles) or dropped (everything else), never mis-parsed.\"",
+  "xterm charproc.c, case CASE_ST (line 5347): 'if (sp->string_skip) { xtermWarning(\"Ignoring too-long string (%lu) for mode %#02x\\n\", ...); }', set when 'sp->string_used >= screen->strings_max' (line 3466): xterm also drops an over-long string and does not mis-parse it (its limit is the maxStringParse resource)",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), String size caps: \"Cap each kind; drop over-long strings.\"",
+]
+[case.expect]
+screen = ["z"]
+output = []
+
+[[case]]
+name = "utf8_maximal_subparts"
+covers = ["UTF-8 decoding"]
+size = [20, 1]
+steps = [ { bytes = 'a\xc3(b\xe2\x82(c\xf0\x9f\x98(d\xed\xa0\x80e\xff' } ]
+principle = 4
+sources = [
+  "The Unicode Standard, Core Specification chapter 3 (https://www.unicode.org/versions/latest/core-spec/chapter-3/), 3.9.6 U+FFFD Substitution of Maximal Subparts: \"Only when a sequence of two or three bytes is a truncated version of a sequence which is otherwise well-formed to that point, is more than one byte replaced with a single U+FFFD, as shown in Table 3-11.\"",
+  "The same section: \"Also, every byte of a sequence that would correspond to a surrogate code point, or of a truncated version thereof, is replaced with one U+FFFD, as shown in Table 3-9.\"",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), UTF-8 decoding: \"One U+FFFD per maximal invalid subpart (rio; ala: per error). A sequence cut off at the end of a read waits for the next read.\"",
+  "The same section: \"Finally, every byte of a sequence that would correspond to a code point beyond U+10FFFF, and any other byte that does not contribute to a valid sequence, is also replaced with one U+FFFD, as shown in Table 3-10.\"",
+]
+[case.expect]
+screen = ["a\uFFFD(b\uFFFD(c\uFFFD(d\uFFFD\uFFFD\uFFFDe\uFFFD"]
+cursor = [0, 15]
+
+[[case]]
+name = "utf8_split_across_feeds"
+covers = ["UTF-8 decoding"]
+size = [10, 1]
+steps = [ { bytes = 'a\xe4\xb8' }, { bytes = '\xadb' } ]
+principle = 4
+sources = [
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), UTF-8 decoding: \"One U+FFFD per maximal invalid subpart (rio; ala: per error). A sequence cut off at the end of a read waits for the next read.\"",
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.6 The parser: \"Invalid UTF-8 becomes U+FFFD; the inventory's \\\"UTF-8 decoding\\\" row gives the exact rule.\"",
+  "The Unicode Standard 3.9.6: a truncated sequence that is the beginning of a well-formed one is one subpart, not an error, until the next byte shows it is not completed",
+]
+[case.expect]
+screen = ["a中b"]
+cursor = [0, 4]
+
+[[case]]
+name = "utf8_cut_by_a_control"
+covers = ["UTF-8 decoding"]
+size = [10, 1]
+steps = [ { bytes = 'a\xe4\rb' } ]
+principle = 4
+sources = [
+  "The Unicode Standard, Core Specification chapter 3 (https://www.unicode.org/versions/latest/core-spec/chapter-3/), 3.9.6 U+FFFD Substitution of Maximal Subparts: \"Only when a sequence of two or three bytes is a truncated version of a sequence which is otherwise well-formed to that point, is more than one byte replaced with a single U+FFFD, as shown in Table 3-11.\"",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), UTF-8 decoding: \"One U+FFFD per maximal invalid subpart (rio; ala: per error). A sequence cut off at the end of a read waits for the next read.\"",
+  "xterm VTPrsTbl.c, ansi_table (line 153): CR is CASE_CR, an ordinary control that runs when it arrives; the truncated E4 before it is a maximal subpart and becomes one U+FFFD, written before the CR moves the cursor",
+]
+[case.expect]
+screen = ["b\uFFFD"]
+cursor = [0, 1]
+
+[[case]]
+name = "raw_c1_byte_is_invalid_utf8"
+covers = ["UTF-8 decoding"]
+size = [10, 1]
+steps = [ { bytes = 'a\x9b31m' } ]
+principle = 5
+sources = [
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), 8-bit C1 bytes (raw 0x80-0x9F, or C1 decoded from UTF-8): \"UTF-8 only, like both engines. A C1 code point decoded from UTF-8 is ignored.\" (won't, tier: a raw 0x9B is not a CSI)",
+  "The Unicode Standard 3.9.6, Table 3-10: \"any other byte that does not contribute to a valid sequence, is also replaced with one U+FFFD\" (0x9B is a continuation byte with no lead)",
+  "design 6.1 principle 5, security beats compatibility: honoring raw C1 bytes would let a program that emits Latin-1 text write control sequences",
+]
+[case.expect]
+screen = ["a\uFFFD31m"]
+cursor = [0, 5]
+
+[[case]]
+name = "c1_code_points_are_dropped"
+covers = ["Unprintable code points"]
+size = [10, 1]
+steps = [ { bytes = 'a\xc2\x9b31mb\xc2\x85c' } ]
+principle = 5
+sources = [
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), 8-bit C1 bytes: \"A C1 code point decoded from UTF-8 is ignored.\"; Unprintable code points: \"Controls, surrogates ...\" - \"Dropped.\"",
+  "unicode-width 0.2.3 (https://docs.rs/unicode-width/0.2.3/unicode_width/trait.UnicodeWidthChar.html), UnicodeWidthChar::width: \"Returns the character’s displayed width in columns, or None if the character is a control character.\" (U+009B and U+0085 are C1 controls)",
+  "design 6.1 principle 5: U+009B must not act as CSI",
+]
+[case.expect]
+screen = ["a31mbc"]
+cursor = [0, 6]

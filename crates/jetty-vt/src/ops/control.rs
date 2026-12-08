@@ -1,6 +1,6 @@
 //! The C0 controls that move the cursor or ring the bell.
 
-use super::Ctx;
+use super::{Ctx, print};
 use crate::event::Event;
 use crate::state::AnsiMode;
 
@@ -29,5 +29,7 @@ pub(crate) fn carriage_return(ctx: &mut Ctx<'_>) {
     ctx.screen().carriage_return();
 }
 
-/// SUB: the parser has already cancelled the sequence in progress; prints nothing until a ruling says otherwise.
-pub(crate) fn substitute(_ctx: &mut Ctx<'_>) {}
+/// SUB: the parser has already cancelled the sequence in progress; the error character (U+2426) takes its place.
+pub(crate) fn substitute(ctx: &mut Ctx<'_>) {
+    print::print(ctx.state, '\u{2426}');
+}

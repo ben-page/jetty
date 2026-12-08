@@ -90,13 +90,12 @@ fn wide_char_at_the_right_edge_leaves_a_leading_spacer() {
     assert_eq!(at(&screen), (1, 2));
 }
 
-// Ruling pending verification (Task 9): xterm dotext() puts the character at cols-2 when autowrap is off.
 #[test]
-fn wide_char_at_the_right_edge_without_autowrap() {
+fn wide_char_at_the_right_edge_without_autowrap_is_dropped() {
     let mut screen = screen(5, 1);
-    print_str(&mut screen, "abc", NO_AW);
+    print_str(&mut screen, "abcd", NO_AW);
     print_str(&mut screen, "中", NO_AW);
-    assert_eq!(lines(&screen), ["abc中"]);
+    assert_eq!(lines(&screen), ["abcd"]);
     assert_eq!(at(&screen), (0, 4));
     assert!(!screen.cursor.pending_wrap);
 }
@@ -147,9 +146,9 @@ fn zero_width_attaches_to_the_previous_cell() {
     assert!(screen.cursor.pending_wrap);
 }
 
-// Ruling pending verification (Task 9): at column 0 a mark joins the previous row's last cell only after a soft wrap.
+// Ruling (design 6.1, principle 3): a mark at column 0 is dropped, as Ghostty does; xterm turns it into a base cell.
 #[test]
-fn zero_width_at_column_zero() {
+fn zero_width_at_column_zero_is_dropped() {
     let mut screen = screen(5, 2);
     print_str(&mut screen, "\u{301}", AW);
     assert_eq!(screen.grid.rows()[0].zero_width(0), "");
@@ -158,15 +157,8 @@ fn zero_width_at_column_zero() {
     print_str(&mut screen, "abcdef", AW);
     screen.carriage_return();
     print_str(&mut screen, "\u{301}", AW);
-    assert_eq!(screen.grid.rows()[0].zero_width(4), "\u{301}");
-
-    let mut screen = self::screen(5, 3);
-    print_str(&mut screen, "abcde", AW);
-    screen.cursor.pending_wrap = false;
-    screen.linefeed();
-    screen.carriage_return();
-    print_str(&mut screen, "\u{301}", AW);
     assert_eq!(screen.grid.rows()[0].zero_width(4), "");
+    assert_eq!(screen.grid.rows()[1].zero_width(0), "");
 }
 
 #[test]

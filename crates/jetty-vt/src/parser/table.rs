@@ -265,6 +265,8 @@ const fn strings(t: &mut Table) {
     set(t, S::DcsPassthrough, (0x80, 0xFF), A::Put, S::DcsPassthrough);
     set(t, S::OscString, (0x20, 0xFF), A::Put,       S::OscString);
     set(t, S::OscString, (0x07, 0x07), A::EndString, S::Ground);
+    set(t, S::DcsIgnore, (0x07, 0x07), A::Execute, S::DcsIgnore);
+    set(t, S::SosPmApcString, (0x07, 0x07), A::Execute, S::SosPmApcString);
     after_esc(t, S::OscEsc);
     after_esc(t, S::DcsEsc);
 }

@@ -230,6 +230,7 @@ fn dcs_hook_put_unhook() {
             Event::Hook(header(None, &[], "", 'q')),
             Event::Put(b'a'),
             Event::Put(0x07),
+            Event::Execute(0x07),
             Event::Put(b'b'),
             Event::Unhook(StringEnd::St),
         ]
@@ -250,11 +251,20 @@ fn esc_inside_dcs_aborts_it_unless_it_is_an_st() {
 }
 
 #[test]
+fn bel_inside_an_ignored_dcs_executes() {
+    assert_eq!(
+        log(b"\x1bP!!!!q\x07x\x1b\\"),
+        [Event::Execute(0x07), esc("", '\\')]
+    );
+}
+
+#[test]
 fn apc_pm_sos_are_consumed_to_st() {
     // They end at ESC, so the ST's `\` is an ESC dispatch that dispatch routes to nothing.
     assert_eq!(
         log(b"\x1b_x\x07y\x1b\\a\x1b^p\x1b\\b\x1bXs\x1b\\c"),
         [
+            Event::Execute(0x07),
             esc("", '\\'),
             ascii("a"),
             esc("", '\\'),

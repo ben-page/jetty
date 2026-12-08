@@ -1,0 +1,297 @@
+# C0 controls, control cancelation and string termination (plan 01). Case format: see src/spec/. Every expected value is a ruling under
+# design §6.1, with its sources (one quote per entry) and principle.
+# xterm source quotes: ThomasDickey/xterm-snapshots fe8ad11 (master, read 2026-12-07, re-read 2026-12-08).
+
+[[case]]
+name = "bs_moves_left_and_clears_pending_wrap"
+covers = ["`BS`", "Pending wrap"]
+size = [5, 2]
+steps = [ { bytes = 'abcde\x08X' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs, Single-character functions (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"BS Backspace (BS is Ctrl-H).\"",
+  "VT100 User Guide, chapter 3, Table 3-10 Control Characters (https://vt100.net/docs/vt100-ug/chapter3.html): BS \"Move the cursor to the left one character position, unless it is at the left margin, in which case no action occurs.\"",
+  "xterm cursor.c, CursorBack() (line 121): without reverse-wrap the code is 'if ((rev || rev2) && screen->do_wrap) { --count; } else { --col; }' (line 153), so BS from a pending wrap still moves one column left, and the function ends with 'ResetWrap(screen);' (line 204)",
+]
+[case.expect]
+screen = ["abcXe", ""]
+cursor = [0, 4]
+pending_wrap = false
+
+[[case]]
+name = "bs_stops_at_the_left_margin"
+covers = ["`BS`"]
+size = [5, 1]
+steps = [ { bytes = 'ab\x08\x08\x08X' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs, Single-character functions (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"BS Backspace (BS is Ctrl-H).\"",
+  "VT100 User Guide, chapter 3, Table 3-10 Control Characters (https://vt100.net/docs/vt100-ug/chapter3.html): BS \"Move the cursor to the left one character position, unless it is at the left margin, in which case no action occurs.\"",
+  "xterm cursor.c, CursorBack() (line 121): 'if (col < left) { ... } else if (!rev) { col = left; break; }' (line 163) stops the column at the left margin when reverse-wrap is off (the default)",
+]
+[case.expect]
+screen = ["Xb"]
+cursor = [0, 1]
+
+[[case]]
+name = "bel_rings_and_prints_nothing"
+covers = ["`BEL`", "Typed events"]
+size = [5, 1]
+steps = [ { bytes = 'a\x07b' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs, Single-character functions (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"BEL       Bell (BEL  is Ctrl-G).\"",
+  "VT100 User Guide, chapter 3, Table 3-10 Control Characters (https://vt100.net/docs/vt100-ug/chapter3.html): BEL \"Sound bell tone from keyboard.\"",
+  "ECMA-48 5th edition (https://ecma-international.org/publications-and-standards/standards/ecma-48/): 8.3.3 BEL: \"BEL is used when there is a need to call for attention; it may control alarm or attention devices.\"",
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: \"Everything the host must see goes to `sink` as one ordered stream of events, in the byte order of what caused them\", listing \"**bell**\" among the events",
+]
+[case.expect]
+screen = ["ab"]
+output = [ { event = "bell" } ]
+
+[[case]]
+name = "ignored_c0_print_nothing"
+covers = ["`NUL`", "`ENQ`", "`DEL`", "Other C0: `SOH`-`ACK`, `DLE`-`ETB`, `EM`, `FS`-`US`"]
+size = [30, 1]
+steps = [ { bytes = 'a\x00\x01\x02\x03\x04\x05\x06\x10\x11\x12\x13\x14\x15\x16\x17\x19\x1c\x1d\x1e\x1f\x7fb' } ]
+principle = 1
+sources = [
+  "VT100 User Guide, chapter 3, Table 3-10 Control Characters (https://vt100.net/docs/vt100-ug/chapter3.html): NUL \"Ignored on input (not stored in input buffer; see full duplex protocol).\"; DEL \"Ignored on input (not stored in input buffer).\"",
+  "xterm ctlseqs, Single-character functions (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"ENQ       Return Terminal Status (ENQ  is Ctrl-E).  Default response is an empty string, but may be overridden by a resource answerbackString.\"",
+  "xterm.man, answerbackString (xterm-snapshots fe8ad11): \"Specifies the string that xterm sends in response to an ENQ (control/E) character from the host. The default is a blank string, i.e., \\\"\\\".\"",
+  "xterm VTPrsTbl.c, ansi_table (line 153) maps NUL SOH STX ETX, EOT, ACK, DLE DC1 DC2 DC3, DC4 NAK SYN ETB, EM and FS GS RS US to CASE_IGNORE (ENQ to CASE_ENQ, which sends the empty answerback), and the last row '/* | } ~ DEL */ CASE_GROUND_STATE, CASE_GROUND_STATE, CASE_GROUND_STATE, CASE_IGNORE'",
+]
+[case.expect]
+screen = ["ab"]
+cursor = [0, 2]
+output = []
+
+[[case]]
+name = "del_inside_csi_is_ignored"
+covers = ["`DEL`"]
+size = [10, 1]
+steps = [ { bytes = 'a\e[?2\x7f5lb' } ]
+principle = 1
+sources = [
+  "xterm VTPrsTbl.c, dec_table (line 4049), the table for CSI ?: its last row is '/* | } ~ DEL */ CASE_GROUND_STATE, CASE_GROUND_STATE, CASE_GROUND_STATE, CASE_IGNORE', so a DEL inside the sequence changes nothing and the sequence goes on",
+  "Williams, A parser for DEC's ANSI-compatible video terminals (https://vt100.net/emu/dec_ansi_parser): csi param state: 'event 7F / ignore' and csi entry 'event 7F / ignore'",
+  "VT100 User Guide, chapter 3, Table 3-10 Control Characters (https://vt100.net/docs/vt100-ug/chapter3.html): NUL \"Ignored on input (not stored in input buffer; see full duplex protocol).\"; DEL \"Ignored on input (not stored in input buffer).\"",
+]
+[case.expect]
+screen = ["ab"]
+modes = { reset = ["?25"] }
+
+[[case]]
+name = "vt_ff_lf_move_down_and_keep_the_column"
+covers = ["`LF` · `VT` · `FF`"]
+size = [10, 4]
+steps = [ { bytes = 'ab\x0bc\x0cd\ne' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs, Single-character functions (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"LF Line Feed or New Line (NL).  (LF  is Ctrl-J).\"; \"VT Vertical Tab (VT  is Ctrl-K).  This is treated the same as LF.\"; \"FF Form Feed or New Page (NP ).  (FF  is Ctrl-L).  FF  is treated the same as LF .\"",
+  "VT100 User Guide, chapter 3, Table 3-10 Control Characters (https://vt100.net/docs/vt100-ug/chapter3.html): VT \"Interpreted as LF.\"; FF \"Interpreted as LF.\"",
+  "VT510 RM, LNM (https://vt100.net/docs/vt510-rm/LNM.html): \"If LNM is reset, then the cursor moves to the current column on the next line when the terminal receives an LF, FF, or VT character.\"",
+  "xterm charproc.c, case CASE_VMOT (line 3789), '* form feed, line feed, vertical tab': 'xtermIndex(xw, 1);' then CarriageReturn() only 'if (xw->flags & LINEFEED)' (LNM, off by default)",
+]
+[case.expect]
+screen = ["ab", "  c", "   d", "    e"]
+cursor = [3, 5]
+
+[[case]]
+name = "lf_at_the_bottom_scrolls_into_scrollback"
+covers = ["`LF` · `VT` · `FF`"]
+size = [5, 2]
+steps = [ { bytes = 'a\r\nb\r\nc' } ]
+principle = 1
+sources = [
+  "VT100 User Guide, chapter 3, Table 3-10 Control Characters (https://vt100.net/docs/vt100-ug/chapter3.html): LF \"This code causes a line feed or a new line operation. (See new line mode).\"",
+  "xterm ctlseqs, Single-character functions (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"LF Line Feed or New Line (NL).  (LF  is Ctrl-J).\"; \"VT Vertical Tab (VT  is Ctrl-K).  This is treated the same as LF.\"; \"FF Form Feed or New Page (NP ).  (FF  is Ctrl-L).  FF  is treated the same as LF .\"",
+  "xterm util.c, xtermScroll() (line 946): 'scroll_all_lines = (screen->scrollWidget && !screen->whichBuf && screen->top_marg == 0)', so with the top margin at row 0 on the main screen the line that leaves the top goes into the saved lines (scrollback); xtermIndex() (cursor.c line 292) calls it when the cursor is on the bottom margin",
+]
+[case.expect]
+screen = ["b", "c"]
+scrollback = ["a"]
+cursor = [1, 1]
+
+[[case]]
+name = "lf_clears_pending_wrap"
+covers = ["`LF` · `VT` · `FF`", "Pending wrap"]
+size = [5, 3]
+steps = [ { bytes = 'abcde\nX' } ]
+principle = 1
+sources = [
+  "xterm cursor.c, CursorDown() (line 251) ends with 'set_cur_row(screen, next); ResetWrap(screen);' (line 263); xtermIndex() (line 292) reaches it in both branches ('CursorDown(screen, amount)' and 'CursorDown(screen, j = screen->bot_marg - screen->cur_row)' before xtermScroll), and charproc.c case CASE_VMOT (line 3789) calls 'xtermIndex(xw, 1);'. ResetWrap (ptyx.h line 3277) is '(screen)->do_wrap = (screen)->char_was_written = False'",
+  "VT100 User Guide, chapter 3, Table 3-10 Control Characters (https://vt100.net/docs/vt100-ug/chapter3.html): LF \"This code causes a line feed or a new line operation. (See new line mode).\"",
+  "xterm charproc.c, dotext() (line 7089): the wrap happens only 'if (screen->do_wrap) { screen->do_wrap = False; if ((xw->flags & WRAPAROUND)) { WrapLine(xw); } }'; LF has already reset do_wrap, so the X lands in the last column of the next row and sets the pending wrap again",
+]
+[case.expect]
+screen = ["abcde", "    X", ""]
+cursor = [1, 4]
+pending_wrap = true
+
+[[case]]
+name = "cr_clears_pending_wrap"
+covers = ["`CR`", "Pending wrap"]
+size = [5, 2]
+steps = [ { bytes = 'abcde\rX' } ]
+principle = 1
+sources = [
+  "xterm ctlseqs, Single-character functions (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"CR        Carriage Return (CR  is Ctrl-M).\"",
+  "VT100 User Guide, chapter 3, Table 3-10 Control Characters (https://vt100.net/docs/vt100-ug/chapter3.html): CR \"Move cursor to the left margin on the current line.\"",
+  "xterm cursor.c, CarriageReturn() (line 345): '* Moves Cursor To First Column In Line', ending with 'ResetWrap(screen);' (line 388)",
+]
+[case.expect]
+screen = ["Xbcde", ""]
+cursor = [0, 1]
+pending_wrap = false
+
+[[case]]
+name = "can_cancels_a_csi"
+covers = ["`CAN` · `SUB`"]
+size = [5, 1]
+steps = [ { bytes = '\e[3\x18Xab' } ]
+principle = 2
+sources = [
+  "VT100 User Guide, chapter 3, Table 3-10 Control Characters (https://vt100.net/docs/vt100-ug/chapter3.html): CAN \"If sent during a control sequence, the sequence is immediately terminated and not executed. It also causes the error character to be displayed.\"; SUB \"Interpreted as CAN.\"",
+  "xterm charproc.c, case CASE_CAN (line 3669): the comment quotes ECMA-48 ('CAN is used to indicate that the data preceding it in the data stream is in error. As a result, this data shall be ignored.'), then 'DEC 070 clarifies it by saying that the current control sequence is cancelled'; the glyph is shown only 'if (screen->terminal_id >= 100 && screen->terminal_id < 200)' and xterm's default is DFT_DECID \"420\" (ptyx.h line 399), so under the default CAN shows nothing; the code ends with 'ResetState(sp);', which discards any pending string without dispatching it",
+  "ECMA-48 5th edition (https://ecma-international.org/publications-and-standards/standards/ecma-48/): 8.3.6 CAN: \"CAN is used to indicate that the data preceding it in the data stream is in error. As a result, this data shall be ignored.\"",
+]
+[case.expect]
+screen = ["Xab"]
+cursor = [0, 3]
+
+[[case]]
+name = "sub_cancels_a_csi_and_shows_the_error_glyph"
+covers = ["`CAN` · `SUB`"]
+size = [5, 1]
+steps = [ { bytes = '\e[3\x1aXab' } ]
+principle = 1
+sources = [
+  "xterm charproc.c, case CASE_SUB (line 3697): 'DEC's VT100 user guide documents SUB as having the same effect as CAN (cancel), which displays the error character' and 'The VT220 reference improves the visible effect (display as a reverse \"?\")'; the code is 'if (screen->terminal_id >= 100) { IChar effect = ((screen->terminal_id > 200) ? 0x2426 : 0x2592); dotext(xw, screen->gsets[(int) (screen->curgl)], &effect, 1); } ResetState(sp);'; the default terminal_id is 420 (ptyx.h line 399), so SUB cancels the sequence and prints U+2426 at the cursor",
+  "Williams, A parser for DEC's ANSI-compatible video terminals (https://vt100.net/emu/dec_ansi_parser): anywhere: \"On the VT220, VT420 and VT500, the C0 controls CAN and SUB cancel any escape sequence, control sequence or control string in progress and return to ground state. SUB will also display the error character, a reversed question mark, “␦”.\"",
+  "VT100 User Guide, chapter 3, Table 3-10 Control Characters (https://vt100.net/docs/vt100-ug/chapter3.html): CAN \"If sent during a control sequence, the sequence is immediately terminated and not executed. It also causes the error character to be displayed.\"; SUB \"Interpreted as CAN.\"",
+]
+[case.expect]
+screen = ["\u2426Xab"]
+cursor = [0, 4]
+
+[[case]]
+name = "can_cancels_an_osc_without_dispatch"
+covers = ["`CAN` · `SUB`", "String termination"]
+size = [10, 1]
+steps = [ { bytes = '\e]2;title\x18ab' } ]
+principle = 2
+sources = [
+  "xterm charproc.c: a string is dispatched only by case CASE_BELL (line 3742, 'do_osc(xw, sp->string_area, sp->string_used, (int) c);' when string_mode is ANSI_OSC) and case CASE_ST (line 5339); sos_table (VTPrsTbl.c line 7619) maps CAN to CASE_CAN and SUB to CASE_SUB, whose code is 'ResetState(sp);', so CAN inside an OSC discards it without dispatching",
+  "VT100 User Guide, chapter 3, Table 3-10 Control Characters (https://vt100.net/docs/vt100-ug/chapter3.html): CAN \"If sent during a control sequence, the sequence is immediately terminated and not executed.\"",
+  "ECMA-48 5th edition (https://ecma-international.org/publications-and-standards/standards/ecma-48/): 8.3.6 CAN: \"CAN is used to indicate that the data preceding it in the data stream is in error. As a result, this data shall be ignored.\"",
+]
+[case.expect]
+screen = ["ab"]
+output = []
+
+[[case]]
+name = "esc_ends_an_osc_without_dispatch"
+covers = ["`ESC`", "String termination"]
+size = [10, 1]
+steps = [ { bytes = '\e]2;abc\e7xy' } ]
+principle = 1
+sources = [
+  "xterm VTPrsTbl.c, sos_table (line 7619) maps ESC to CASE_ESC, which switches to esc_table (charproc.c case CASE_ESC); in esc_table '7' is CASE_DECSC, whose handler ends with ResetState; only '\\' (CASE_ST, charproc.c line 5339) dispatches the string, so ESC followed by anything but '\\' abandons the OSC undispatched and the new escape sequence runs",
+  "ECMA-48 5th edition (https://ecma-international.org/publications-and-standards/standards/ecma-48/): 5.6 Control strings: \"A control string consists of an opening delimiter, a command string or a character string, and a terminating delimiter, the STRING TERMINATOR (ST).\"",
+  "Williams, A parser for DEC's ANSI-compatible video terminals (https://vt100.net/emu/dec_ansi_parser): osc string: 'exit / osc_end' on a transition out of the state; this differs from xterm, which does not dispatch an OSC that ESC cuts short, and principle 1 puts xterm first",
+]
+[case.expect]
+screen = ["xy"]
+output = []
+
+[[case]]
+name = "esc_aborts_a_csi"
+covers = ["`ESC`"]
+size = [10, 1]
+steps = [ { bytes = '\e[?2\e[?25la' } ]
+principle = 2
+sources = [
+  "VT100 User Guide, chapter 3, Control Sequences (https://vt100.net/docs/vt100-ug/chapter3.html): \"The exceptions are: if the character ESC occurs, the current control sequence is aborted, and a new one commences beginning with the ESC just received.\"",
+  "xterm VTPrsTbl.c, dec_table (line 4049) maps ESC to CASE_ESC, so 'ESC [ ? 2 ESC [ ? 2 5 l' abandons the first sequence and runs the second",
+  "Williams, A parser for DEC's ANSI-compatible video terminals (https://vt100.net/emu/dec_ansi_parser): anywhere: 1B (ESC) leads to escape from every state, abandoning the sequence in progress",
+]
+[case.expect]
+screen = ["a"]
+modes = { reset = ["?25"] }
+
+[[case]]
+name = "c0_inside_csi_executes"
+covers = ["C0 inside CSI or ESC"]
+size = [10, 2]
+steps = [ { bytes = 'ab\e[?2\n5lc' } ]
+principle = 2
+sources = [
+  "VT100 User Guide, chapter 3, Control Sequences (https://vt100.net/docs/vt100-ug/chapter3.html): \"Control characters (codes 08 to 378 inclusive) are specifically excluded from the control sequence syntax, but may be embedded within a control sequence. Embedded control characters are executed as soon as they are encountered by the VT100.\"",
+  "Williams, A parser for DEC's ANSI-compatible video terminals (https://vt100.net/emu/dec_ansi_parser): \"C0 controls are executed immediately during the recognition of a control sequence.\"",
+  "xterm VTPrsTbl.c, esc_table (line 5995) maps BS to CASE_BS, HT to CASE_TAB, LF VT FF to CASE_VMOT and CR to CASE_CR, and csi_table (line 477) and dec_table (line 4049) do the same: a C0 control inside an escape or control sequence runs and the sequence continues",
+]
+[case.expect]
+screen = ["ab", "  c"]
+cursor = [1, 3]
+
+[[case]]
+name = "c0_inside_esc_executes"
+covers = ["C0 inside CSI or ESC"]
+size = [10, 1]
+steps = [ { bytes = 'ab\e\x08(Bc' } ]
+principle = 2
+sources = [
+  "VT100 User Guide, chapter 3, Control Sequences (https://vt100.net/docs/vt100-ug/chapter3.html): \"Control characters (codes 08 to 378 inclusive) are specifically excluded from the control sequence syntax, but may be embedded within a control sequence. Embedded control characters are executed as soon as they are encountered by the VT100.\"",
+  "Williams, A parser for DEC's ANSI-compatible video terminals (https://vt100.net/emu/dec_ansi_parser): \"C0 controls are executed immediately during the recognition of a control sequence.\"",
+  "xterm VTPrsTbl.c, esc_table (line 5995) maps BS to CASE_BS, HT to CASE_TAB, LF VT FF to CASE_VMOT and CR to CASE_CR, and csi_table (line 477) and dec_table (line 4049) do the same: a C0 control inside an escape or control sequence runs and the sequence continues",
+  "Williams, A parser for DEC's ANSI-compatible video terminals (https://vt100.net/emu/dec_ansi_parser): escape: 'event 00-17,19,1C-1F / execute' (the state keeps its intermediates and finals)",
+]
+[case.expect]
+screen = ["ac"]
+cursor = [0, 2]
+
+[[case]]
+name = "c0_inside_osc_is_ignored"
+covers = ["C0 inside OSC, DCS, APC"]
+size = [10, 1]
+steps = [ { bytes = '\e]2;a\x01b\x07x' } ]
+principle = 4
+sources = [
+  "Williams, A parser for DEC's ANSI-compatible video terminals (https://vt100.net/emu/dec_ansi_parser): osc string: \"C0 controls other than CAN, SUB and ESC are ignored during reception of the control string.\"",
+  "xterm VTPrsTbl.c, sos_table (line 7619), the table for OSC, DCS, APC, PM and SOS: SOH to ACK, BS to SI, DLE to ETB, EM and FS to US are '/* ... */ CASE_IGNORE', so a C0 control inside a string executes nothing (only BEL, CAN, SUB and ESC have entries)",
+  "ECMA-48 5th edition (https://ecma-international.org/publications-and-standards/standards/ecma-48/): 8.3.89 OSC: \"The command string following may consist of a sequence of bit combinations in the range 00/08 to 00/13 and 02/00 to 07/14.\" (00/01 is outside that range, so SOH is not part of the string)",
+  "xterm charproc.c, case CASE_BELL (line 3742): 'if (sp->string_mode == ANSI_OSC) { if (sp->string_area) { ... do_osc(xw, sp->string_area, sp->string_used, (int) c); } ResetState(sp); } else { /* bell */ Bell(xw, XkbBI_TerminalBell, 0); }', so BEL ends an OSC and dispatches it",
+]
+[case.expect]
+screen = ["x"]
+output = [ { event = "title ab" } ]
+
+[[case]]
+name = "bel_inside_dcs_rings_the_bell"
+covers = ["Unknown DCS", "C0 inside OSC, DCS, APC"]
+size = [10, 1]
+steps = [ { bytes = '\eP$zjunk\x07more\e\\ab' } ]
+principle = 1
+sources = [
+  "xterm charproc.c, case CASE_BELL (line 3742): BEL ends only an OSC ('if (sp->string_mode == ANSI_OSC)'); in any other string the branch is '} else { /* bell */ Bell(xw, XkbBI_TerminalBell, 0); }' and the string goes on, and the byte stays in the string buffer because charproc.c (line 3440, 'if (sp->parsestate == sos_table)') appends every byte read in sos_table to string_area before the handler runs and only the OSC branch removes it ('sp->string_area[--(sp->string_used)] = '\\0';')",
+  "ECMA-48 5th edition (https://ecma-international.org/publications-and-standards/standards/ecma-48/): 5.6 Control strings: \"A control string consists of an opening delimiter, a command string or a character string, and a terminating delimiter, the STRING TERMINATOR (ST).\" (BEL, 00/07, is not a terminating delimiter)",
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: \"Everything the host must see goes to `sink` as one ordered stream of events, in the byte order of what caused them\", listing \"**bell**\" among the events",
+]
+[case.expect]
+screen = ["ab"]
+output = [ { event = "bell" } ]
+
+[[case]]
+name = "unused_esc_fe_forms_are_consumed"
+covers = ["Unused `ESC Fe` forms: `ESC @ A B C F G I J K L Q R S T U Y`"]
+size = [20, 1]
+steps = [ { bytes = 'a\e@b\eAc\eBd\eCe\eFf\eGg\eIh\eJi\eKj\eLk\eQl\eRm\eSn\eTo\eUp\eYq' } ]
+principle = 1
+sources = [
+  "xterm VTPrsTbl.c, esc_table (line 5995): '/* @ A B C */ CASE_GROUND_STATE x4', 'CASE_HP_BUGGY_LL' for F (a cursor move only if the hpLowerleftBugCompat resource is true, xterm.man: \"The default is false\"), 'CASE_GROUND_STATE' for G I J K L Q R S T U Y; CASE_GROUND_STATE ends the escape sequence and prints nothing",
+  "Williams, A parser for DEC's ANSI-compatible video terminals (https://vt100.net/emu/dec_ansi_parser): escape state: 'event 30-4F,51-57,59,5A,5C,60-7E / esc_dispatch' (the finals that are not P, X, [, ], ^ or _), and \"the control function to be invoked is determined by the intermediate and final characters\"; a final no function claims dispatches nothing",
+]
+[case.expect]
+screen = ["abcdefghijklmnopq"]
+cursor = [0, 17]

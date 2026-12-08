@@ -1,17 +1,5 @@
-`NUL`
-`ENQ`
-`BEL`
-`BS`
 `HT`
 `SO` · `SI`
-`CAN` · `SUB`
-`ESC`
-`DEL`
-Other C0: `SOH`-`ACK`, `DLE`-`ETB`, `EM`, `FS`-`US`
-C0 inside CSI or ESC
-C0 inside OSC, DCS, APC
-UTF-8 decoding
-Unused `ESC Fe` forms: `ESC @ A B C F G I J K L Q R S T U Y`
 `ESC 7`
 `ESC 8`
 `ESC # 8`
@@ -112,10 +100,7 @@ Sub-parameters on other codes (`1:2`, `3:1`)
 `OSC 777 ; notify ; title ; body`
 `OSC 7501 ; k=v:…`
 `OSC 7501 ; ?`
-Unknown or empty OSC
 `DCS = 1 s` · `DCS = 2 s`
-Unknown DCS
-Other APC · `PM` · `SOS`
 DA1 reply `CSI ? 6x ; … c`
 DA2 reply `CSI > Pp ; Pv ; 0 c`
 `CSI 0 n`
@@ -133,20 +118,6 @@ Paste sanitizing
 Cursor, function, editing and keypad keys; xterm modifier parameters
 `CSI 27 ; m ; k ~`
 kitty key reports (`CSI … u` and friends)
-Parser state machine
-Parameter limits
-Private markers
-OSC parameters
-String size caps
-String termination
-Ground fast path
-Autowrap off
-Wide characters
-Wide char at the right edge
-Overwriting half a wide char
-Combining and zero-width marks
-Variation selectors VS15/VS16
-Unprintable code points
 Insert mode printing
 Character sets
 Tab stops
@@ -160,7 +131,6 @@ Resize: rows
 Resize: columns
 Resize side effects
 Minimum size
-Damage tracking
 Absolute line numbers
 Text extraction
 Word and line boundaries
@@ -176,6 +146,3 @@ RIS contents
 DECSTR contents
 DECSC contents
 Prompt row marks
-Typed events
-Reply order
-Reply policy

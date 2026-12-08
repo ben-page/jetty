@@ -1,9 +1,29 @@
 # The conformance cases each engine is known to fail (tests/conformance.rs keeps this list exact).
 #
 # [[failure]]
-# engine = "rio" | "alacritty"
+# engine = "rio" | "alacritty" | "jetty-vt"
 # case   = "<case name>"
 # reason = "<one line: what the engine does instead>"
+
+[[failure]]
+engine = "alacritty"
+case = "apc_pm_sos_are_consumed_to_st"
+reason = "ignores a BEL inside an APC: no bell (xterm rings it)"
+
+[[failure]]
+engine = "alacritty"
+case = "autowrap_off_overwrites_the_last_column"
+reason = "keeps a wrap pending after the last-column write with autowrap off"
+
+[[failure]]
+engine = "alacritty"
+case = "bel_inside_dcs_rings_the_bell"
+reason = "ignores a BEL inside a DCS: no bell (xterm rings it)"
+
+[[failure]]
+engine = "alacritty"
+case = "can_cancels_an_osc_without_dispatch"
+reason = "dispatches the OSC that CAN cut short: the title becomes \"title\""
 
 [[failure]]
 engine = "alacritty"
@@ -27,13 +47,63 @@ reason = "keeps row 0: its ED 1 loop starts at row 1 (> 1 guard)"
 
 [[failure]]
 engine = "alacritty"
+case = "esc_ends_an_osc_without_dispatch"
+reason = "dispatches the OSC that ESC cut short: the title becomes \"abc\""
+
+[[failure]]
+engine = "alacritty"
+case = "lf_clears_pending_wrap"
+reason = "LF keeps the pending wrap, so X wraps to row 2 instead of landing in the last column of row 1"
+
+[[failure]]
+engine = "alacritty"
 case = "lnm_lf_also_returns"
 reason = "stores LNM but LF ignores it: LF keeps the column, so cd starts at column 2"
 
 [[failure]]
 engine = "alacritty"
+case = "osc_title_keeps_every_semicolon"
+reason = "cuts the title after the 16th parameter: it ends at \"o\""
+
+[[failure]]
+engine = "alacritty"
+case = "raw_c1_byte_is_invalid_utf8"
+reason = "drops the lone 0x9B byte instead of printing one U+FFFD"
+
+[[failure]]
+engine = "alacritty"
 case = "sgr21_double_underline"
 reason = "reads SGR 21 as bold off, so the cell has no double underline"
+
+[[failure]]
+engine = "alacritty"
+case = "sub_cancels_a_csi_and_shows_the_error_glyph"
+reason = "shows no error glyph for SUB"
+
+[[failure]]
+engine = "alacritty"
+case = "utf8_maximal_subparts"
+reason = "prints two U+FFFD for the surrogate bytes ED A0 80, where Unicode 3.9.6 (Table 3-9) gives three"
+
+[[failure]]
+engine = "rio"
+case = "apc_pm_sos_are_consumed_to_st"
+reason = "ends the APC at BEL, so y prints, and rings no bell"
+
+[[failure]]
+engine = "rio"
+case = "autowrap_off_overwrites_the_last_column"
+reason = "keeps a wrap pending after the last-column write with autowrap off"
+
+[[failure]]
+engine = "rio"
+case = "bel_inside_dcs_rings_the_bell"
+reason = "ignores a BEL inside a DCS: no bell (xterm rings it)"
+
+[[failure]]
+engine = "rio"
+case = "can_cancels_an_osc_without_dispatch"
+reason = "dispatches the OSC that CAN cut short: the title becomes \"title\""
 
 [[failure]]
 engine = "rio"
@@ -52,13 +122,43 @@ reason = "keeps row 0: its ED 1 loop starts at row 1 (> 1 guard)"
 
 [[failure]]
 engine = "rio"
+case = "esc_ends_an_osc_without_dispatch"
+reason = "dispatches the OSC that ESC cut short: the title becomes \"abc\""
+
+[[failure]]
+engine = "rio"
+case = "lf_clears_pending_wrap"
+reason = "LF keeps the pending wrap, so X wraps to row 2 instead of landing in the last column of row 1"
+
+[[failure]]
+engine = "rio"
 case = "lnm_lf_also_returns"
 reason = "stores LNM but LF ignores it: LF keeps the column, so cd starts at column 2"
 
 [[failure]]
 engine = "rio"
+case = "raw_c1_byte_is_invalid_utf8"
+reason = "drops the lone 0x9B byte instead of printing one U+FFFD"
+
+[[failure]]
+engine = "rio"
 case = "sgr21_double_underline"
 reason = "reads SGR 21 as bold off, so the cell has no double underline"
+
+[[failure]]
+engine = "rio"
+case = "sub_cancels_a_csi_and_shows_the_error_glyph"
+reason = "shows no error glyph for SUB"
+
+[[failure]]
+engine = "rio"
+case = "utf8_maximal_subparts"
+reason = "prints two U+FFFD for the surrogate bytes ED A0 80, where Unicode 3.9.6 (Table 3-9) gives three"
+
+[[failure]]
+engine = "jetty-vt"
+case = "c0_inside_osc_is_ignored"
+reason = "the title is never reported (set_title has no body), so the case sees no event; body: plan 03 (ops::title::set_title)"
 
 [[failure]]
 engine = "jetty-vt"
@@ -79,6 +179,21 @@ reason = "DCH deletes nothing, so the row keeps all ten characters; body: plan 0
 engine = "jetty-vt"
 case = "ed1_cursor_row1_clears_row0"
 reason = "ED 1 erases nothing and CUP does not move the cursor, so both rows keep their text; body: plan 02 (ops::erase::erase_above)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "osc_title_keeps_every_semicolon"
+reason = "the title is never reported (set_title has no body); body: plan 03 (ops::title::set_title)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "reply_order_follows_query_order"
+reason = "CSI 5 n and CSI 6 n send no reply, so only the bell appears; body: plan 03 (ops::reply::device_status)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "reply_policy_turns_a_kind_off"
+reason = "CSI 6 n sends no reply, so the cursor-position reply is missing; body: plan 03 (ops::reply::device_status)"
 
 [[failure]]
 engine = "jetty-vt"

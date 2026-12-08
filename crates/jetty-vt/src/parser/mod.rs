@@ -204,6 +204,10 @@ impl Parser {
                         self.osc.push(byte);
                     } else {
                         performer.dcs_put(byte);
+                        // As in xterm, a BEL inside a DCS is data for the consumer and also rings the bell.
+                        if byte == BEL {
+                            performer.execute(byte);
+                        }
                     }
                 }
                 table::Action::EndString => self.end_string(StringEnd::St, performer),
@@ -287,6 +291,7 @@ impl Default for Parser {
 }
 
 const ESC: u8 = 0x1B;
+const BEL: u8 = 0x07;
 
 /// Whether Ground treats the byte as text: printable ASCII, or any byte of a UTF-8 sequence.
 const fn is_text(byte: u8) -> bool {

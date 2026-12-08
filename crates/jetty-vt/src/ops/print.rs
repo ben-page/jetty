@@ -54,7 +54,7 @@ pub(crate) fn print_ascii(state: &mut State, run: &[u8]) {
 }
 
 /// Writes `c` at the cursor, `width` columns wide, and advances. A zero-width `c` attaches to the previous cell
-/// instead.
+/// instead; a wide `c` that does not fit in the last column is dropped when autowrap is off.
 fn write_char(screen: &mut Screen, c: char, width: Width, opts: PrintOpts) {
     let span = match width {
         Width::Zero => return attach_zero_width(screen, c),
@@ -67,12 +67,11 @@ fn write_char(screen: &mut Screen, c: char, width: Width, opts: PrintOpts) {
     }
     settle_pending_wrap(screen, opts);
     if span == 2 && screen.cursor.col + 1 == cols {
-        if opts.autowrap {
-            leave_leading_spacer(screen);
-            screen.wrap_line();
-        } else {
-            screen.cursor.col = cols - 2;
+        if !opts.autowrap {
+            return;
         }
+        leave_leading_spacer(screen);
+        screen.wrap_line();
     }
     let (row, col) = (screen.cursor.row, screen.cursor.col);
     if opts.insert {
@@ -129,8 +128,7 @@ fn write_ascii(screen: &mut Screen, run: &[u8], opts: PrintOpts) {
 }
 
 /// Attaches the zero-width `c` to the cell before the cursor: the cursor's own cell while a wrap is pending, the
-/// head of a wide character when that cell is its spacer, and at column 0 the last character of a row that
-/// wraps into this one. Anywhere else it is dropped.
+/// head of a wide character when that cell is its spacer. At column 0 it is dropped.
 fn attach_zero_width(screen: &mut Screen, c: char) {
     let Some((row, col)) = mark_target(screen) else {
         return;
@@ -140,17 +138,11 @@ fn attach_zero_width(screen: &mut Screen, c: char) {
 
 fn mark_target(screen: &Screen) -> Option<(u16, usize)> {
     let cursor = screen.cursor;
-    let (row, col) = if cursor.pending_wrap {
-        (cursor.row, usize::from(cursor.col))
-    } else if cursor.col > 0 {
-        (cursor.row, usize::from(cursor.col) - 1)
+    let row = cursor.row;
+    let col = if cursor.pending_wrap {
+        usize::from(cursor.col)
     } else {
-        let above = screen
-            .grid
-            .rows()
-            .get(usize::from(cursor.row.checked_sub(1)?))?;
-        let col = above.cells().iter().rposition(|cell| !cell.is_spacer())?;
-        return above.wraps().then_some((cursor.row - 1, col));
+        usize::from(cursor.col.checked_sub(1)?)
     };
     let cells = screen.grid.rows()[usize::from(row)].cells();
     match cells[col].kind() {

@@ -1,0 +1,35 @@
+# Output: reply order and reply policy (plan 01). Case format: see src/spec/. Every expected value is a ruling under
+# design §6.1, with its sources (one quote per entry) and principle.
+# xterm source quotes: ThomasDickey/xterm-snapshots fe8ad11 (master, read 2026-12-07, re-read 2026-12-08).
+
+[[case]]
+name = "reply_order_follows_query_order"
+covers = ["Reply order", "Typed events"]
+size = [10, 2]
+steps = [ { bytes = '\e[5n\x07\e[6n' } ]
+principle = 4
+sources = [
+  "VT510 RM, DSR-OS (https://vt100.net/docs/vt510-rm/DSR-OS.html): request \"CSI 5 n\"; \"CSI 0 n\" \"The terminal indicates that it is in good operating condition.\"",
+  "VT510 RM, DSR-CPR (https://vt100.net/docs/vt510-rm/DSR-CPR.html): request \"CSI 6 n\"; \"CSI Pl; Pc R\" \"The terminal indicates that the cursor is currently at line Pl, column Pc.\"",
+  "xterm ctlseqs, CSI Ps n (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"Ps = 5  ⇒  Status Report.  Result (\\\"OK\\\") is CSI 0 n\"; \"Ps = 6  ⇒  Report Cursor Position (CPR) [row;column].  Result is CSI r ; c R\"",
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: \"Everything the host must see goes to `sink` as one ordered stream of events, in the byte order of what caused them: **replies** (bytes to write to the PTY), so a reply the host adds in answer to an event lands in order\"",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Reply order: \"Replies in query byte order\" (workaround 2)",
+]
+[case.expect]
+output = [ { reply = '\e[0n' }, { event = "bell" }, { reply = '\e[1;1R' } ]
+
+[[case]]
+name = "reply_policy_turns_a_kind_off"
+covers = ["Reply policy"]
+size = [10, 2]
+config = { replies_off = ["status"] }
+steps = [ { bytes = '\e[5n\e[6n' } ]
+principle = 4
+sources = [
+  "VT510 RM, DSR-OS (https://vt100.net/docs/vt510-rm/DSR-OS.html): request \"CSI 5 n\"; \"CSI 0 n\" \"The terminal indicates that it is in good operating condition.\"",
+  "VT510 RM, DSR-CPR (https://vt100.net/docs/vt510-rm/DSR-CPR.html): request \"CSI 6 n\"; \"CSI Pl; Pc R\" \"The terminal indicates that the cursor is currently at line Pl, column Pc.\"",
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 3.1 What belongs in the engine: \"Where policy shapes a mechanism, the engine takes it as a parameter (the word characters, smart case, which replies are on) instead of leaving the mechanism outside.\"",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Reply policy: \"Identity and which replies are on\" (workaround 4)",
+]
+[case.expect]
+output = [ { reply = '\e[1;1R' } ]

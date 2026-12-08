@@ -70,6 +70,24 @@ fn bel_emits_bell_in_byte_order() {
 }
 
 #[test]
+fn bel_inside_a_string_rings_the_bell_but_does_not_end_it() {
+    let mut t = terminal(10, 1);
+    assert_eq!(
+        feed(&mut t, b"\x1b_Zx\x07y\x1b\\a\x1bPqz\x07w\x1b\\b"),
+        [Event::Bell, Event::Bell]
+    );
+    assert_eq!(screen_text(&t), ["ab"]);
+}
+
+#[test]
+fn sub_cancels_a_sequence_and_prints_the_error_character() {
+    let mut t = terminal(5, 1);
+    feed(&mut t, b"\x1b[3\x1aXab");
+    assert_eq!(screen_text(&t), ["\u{2426}Xab"]);
+    assert_eq!(at(&t), (0, 4, false));
+}
+
+#[test]
 fn every_v1_dec_mode_sets_and_resets() {
     let mut t = terminal(10, 3);
     for mode in DecMode::ALL {
