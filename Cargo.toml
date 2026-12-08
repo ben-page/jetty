@@ -40,6 +40,7 @@ jetty-render = { version = "0.1.0", path = "crates/jetty-render" }
 jetty-ui = { version = "0.1.0", path = "crates/jetty-ui" }
 jetty-agents = { version = "0.1.0", path = "crates/jetty-agents" }
 jetty-context = { version = "0.1.0", path = "crates/jetty-context" }
+jetty-dbus = { version = "0.1.0", path = "crates/jetty-dbus" }
 anyhow = "1"
 nix = { version = "0.32", default-features = false, features = ["user"] }
 rustix = { version = "1", default-features = false, features = ["std", "event", "process", "pipe", "fs", "net", "rand"] }

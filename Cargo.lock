@@ -1931,6 +1931,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "jetty-tray"
+version = "0.1.0"
+dependencies = [
+ "jetty-config",
+ "jetty-dbus",
+ "jetty-protocol",
+]
+
+[[package]]
 name = "jetty-ui"
 version = "0.1.0"
 dependencies = [

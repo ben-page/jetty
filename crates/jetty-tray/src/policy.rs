@@ -1,0 +1,692 @@
+//! The notification policy: which attention changes and program notifications become desktop notifications.
+//!
+//! Pure: the helper feeds it every `OverviewView` and program notification with the current time, and acts on the
+//! returned [`NotifyAction`]s. Bodies are escaped only when the notification service renders markup, which the helper
+//! sets with [`NotifyPolicy::set_markup`] from the service's capabilities.
+
+use jetty_config::{NotificationSettings, NotifyWhen};
+use jetty_protocol::{
+    AttentionView, NotificationView, OccasionView, OverviewTerminal, OverviewView, StatusView,
+    TerminalId, UrgencyView,
+};
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+/// A program notification and the Needs-you it causes are one event when they land within this long.
+const PROGRAM_WINDOW: Duration = Duration::from_secs(2);
+/// The longest summary, in characters.
+const MAX_SUMMARY: usize = 100;
+/// The longest status message or program body, in characters.
+const MAX_MESSAGE: usize = 200;
+/// The longest workspace name, in characters.
+const MAX_WORKSPACE: usize = 100;
+
+/// What the helper should do with the notification service.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotifyAction {
+    /// Show a notification; the helper reports the service's id back with [`NotifyPolicy::shown`].
+    Show {
+        /// The terminal it is about.
+        term: TerminalId,
+        /// The summary (plain text).
+        summary: String,
+        /// The body (escaped when the service renders markup).
+        body: String,
+        /// The freedesktop urgency: 0 low, 1 normal, 2 critical.
+        urgency: u8,
+    },
+    /// Close the notification the service numbered this.
+    Close(u32),
+}
+
+/// Decides which notifications to show and withdraw.
+#[derive(Debug, Default)]
+pub struct NotifyPolicy {
+    /// Whether a view has been seen; the first only primes `status`.
+    primed: bool,
+    /// Each terminal's status in the last view.
+    status: HashMap<TerminalId, StatusView>,
+    /// Notifications on screen, by the service's id.
+    on_screen: HashMap<u32, TerminalId>,
+    /// When a program notification last showed for a terminal.
+    last_program: HashMap<TerminalId, Instant>,
+    paused_until: Option<Instant>,
+    markup: bool,
+}
+
+/// Every terminal of a view with the name of its workspace.
+fn terminals(view: &OverviewView) -> impl Iterator<Item = (&OverviewTerminal, &str)> {
+    view.workspaces.iter().flat_map(|w| {
+        let tabs = w.tabs.iter().flat_map(|t| t.terminals.iter());
+        tabs.chain(w.scratch_terminal.iter())
+            .map(|t| (t, w.name.as_str()))
+    })
+}
+
+pub(crate) fn label(status: StatusView) -> &'static str {
+    match status {
+        StatusView::NeedsYou => "Needs you",
+        StatusView::Failed => "Failed",
+        StatusView::Done => "Done",
+        StatusView::GoneQuiet => "Gone quiet",
+        StatusView::Working => "Working",
+        StatusView::NewOutput => "New output",
+        _ => "",
+    }
+}
+
+fn status_enabled(status: StatusView, s: &NotificationSettings) -> bool {
+    match status {
+        StatusView::NeedsYou => s.needs_you,
+        StatusView::Failed => s.failed,
+        StatusView::Done => s.done,
+        StatusView::GoneQuiet => s.gone_quiet,
+        StatusView::Working => s.working,
+        StatusView::NewOutput => s.new_output,
+        _ => false,
+    }
+}
+
+impl NotifyPolicy {
+    /// A policy that has seen nothing and is not paused.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets whether the notification service renders markup (its capabilities list `body-markup`); bodies are
+    /// escaped only then. Default false.
+    pub fn set_markup(&mut self, markup: bool) {
+        self.markup = markup;
+    }
+
+    /// Takes a new view: the notifications its status changes call for, and the closes for terminals that are
+    /// looked at (unless `when = Always`) or gone. The first view only primes.
+    pub fn on_view(
+        &mut self,
+        view: &OverviewView,
+        s: &NotificationSettings,
+        now: Instant,
+    ) -> Vec<NotifyAction> {
+        let mut out = Vec::new();
+        let first = !self.primed;
+        self.primed = true;
+        let was = std::mem::take(&mut self.status);
+        let paused = self.paused(now);
+        let mut present = HashMap::new();
+        for (t, ws) in terminals(view) {
+            let id = t.view.id;
+            let status = t.view.status;
+            present.insert(id, t.looking);
+            self.status.insert(id, status);
+            if first || was.get(&id).copied().unwrap_or_default() == status {
+                continue;
+            }
+            let wanted = match t.attention {
+                AttentionView::Muted => false,
+                AttentionView::Watched => status != StatusView::Idle,
+                _ => status_enabled(status, s),
+            };
+            let seen = t.looking && s.when == NotifyWhen::Unfocused;
+            let same_event = status == StatusView::NeedsYou
+                && self
+                    .last_program
+                    .get(&id)
+                    .is_some_and(|at| now.saturating_duration_since(*at) < PROGRAM_WINDOW);
+            if wanted && s.enabled && !paused && !seen && !same_event {
+                let (summary, body) = notification_text(
+                    &t.title,
+                    label(status),
+                    t.view.status_msg.as_deref(),
+                    ws,
+                    self.markup,
+                );
+                out.push(NotifyAction::Show {
+                    term: id,
+                    summary,
+                    body,
+                    urgency: 1,
+                });
+            }
+        }
+        // Withdraw what the user can now see or that has no terminal. With `when = Always` a looked-at terminal's
+        // notifications stay: the user asked to be told even then.
+        let mut closing: Vec<u32> = self
+            .on_screen
+            .iter()
+            .filter(|(_, term)| match present.get(term) {
+                None => true,
+                Some(looking) => *looking && s.when == NotifyWhen::Unfocused,
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        closing.sort_unstable();
+        for id in closing {
+            self.on_screen.remove(&id);
+            out.insert(0, NotifyAction::Close(id));
+        }
+        self.last_program.retain(|t, _| present.contains_key(t));
+        out
+    }
+
+    /// Takes a notification a program raised (OSC 9, 99 or 777). It needs `program` and `enabled`, an unmuted terminal
+    /// in `view`, and that the terminal is not looked at, unless `when = Always` or the program asked for
+    /// `Occasion::Always`.
+    pub fn on_program(
+        &mut self,
+        n: &NotificationView,
+        view: &OverviewView,
+        s: &NotificationSettings,
+        now: Instant,
+    ) -> Vec<NotifyAction> {
+        let Some((t, ws)) = terminals(view).find(|(t, _)| t.view.id == n.term) else {
+            return Vec::new();
+        };
+        let always = n.occasion == Some(OccasionView::Always) || s.when == NotifyWhen::Always;
+        if !s.enabled
+            || !s.program
+            || t.attention == AttentionView::Muted
+            || self.paused(now)
+            || (t.looking && !always)
+        {
+            return Vec::new();
+        }
+        let title = n
+            .title
+            .as_deref()
+            .filter(|t| !t.is_empty())
+            .unwrap_or(&t.title);
+        let (summary, body) = notification_text(title, "", Some(&n.body), ws, self.markup);
+        let urgency = match n.urgency {
+            Some(UrgencyView::Low) => 0,
+            Some(UrgencyView::Critical) => 2,
+            _ => 1,
+        };
+        self.last_program.insert(n.term, now);
+        vec![NotifyAction::Show {
+            term: n.term,
+            summary,
+            body,
+            urgency,
+        }]
+    }
+
+    /// Records the service's `id` for a notification shown for `term`.
+    pub fn shown(&mut self, term: TerminalId, id: u32) {
+        self.on_screen.insert(id, term);
+    }
+
+    /// Forgets a notification the service closed or the user dismissed.
+    pub fn closed(&mut self, id: u32) {
+        self.on_screen.remove(&id);
+    }
+
+    /// The terminal the notification `id` is about, if it is on screen.
+    pub fn term_of(&self, id: u32) -> Option<TerminalId> {
+        self.on_screen.get(&id).copied()
+    }
+
+    /// Closes every notification on screen.
+    pub fn clear_all(&mut self) -> Vec<NotifyAction> {
+        let mut ids: Vec<u32> = self.on_screen.drain().map(|(id, _)| id).collect();
+        ids.sort_unstable();
+        ids.into_iter().map(NotifyAction::Close).collect()
+    }
+
+    /// Pauses notifications until `until`; `None` resumes. Events during a pause are dropped, not queued.
+    pub fn pause_until(&mut self, until: Option<Instant>) {
+        self.paused_until = until;
+    }
+
+    /// Whether notifications are paused at `now`.
+    pub fn paused(&self, now: Instant) -> bool {
+        self.paused_until.is_some_and(|u| now < u)
+    }
+}
+
+/// Makes `s` safe to show: control characters dropped (line breaks and tabs become spaces), at most `max` characters
+/// with `…` marking a cut.
+fn clean(s: &str, max: usize) -> String {
+    let mut out: String = s
+        .chars()
+        .map(|c| {
+            if matches!(c, '\n' | '\r' | '\t') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .filter(|c| !c.is_control())
+        .take(max + 1)
+        .collect();
+    if out.chars().count() > max {
+        out = out.chars().take(max).collect();
+        out.push('…');
+    }
+    out
+}
+
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// The summary and body of a notification. The summary is `title` as plain text; the body is `label`, the message
+/// when there is one, then the workspace name `ws`, one per line (an empty `label` is left out). Terminal output
+/// may be hostile: control characters are stripped and lengths capped, and `&`, `<` and `>` in the body are
+/// escaped only when `markup` says the service renders it.
+pub fn notification_text(
+    title: &str,
+    label: &str,
+    msg: Option<&str>,
+    ws: &str,
+    markup: bool,
+) -> (String, String) {
+    let summary = clean(title, MAX_SUMMARY);
+    let mut lines = Vec::new();
+    if !label.is_empty() {
+        lines.push(label.to_owned());
+    }
+    if let Some(m) = msg.map(|m| clean(m, MAX_MESSAGE)).filter(|m| !m.is_empty()) {
+        lines.push(m);
+    }
+    lines.push(clean(ws, MAX_WORKSPACE));
+    let body = lines.join("\n");
+    (summary, if markup { escape(&body) } else { body })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::assert_is_empty,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::items_after_statements
+    )]
+    use super::*;
+    use crate::fixtures::{muted, one, term, tid, with};
+    use jetty_protocol::{AttentionView, NotificationView, OccasionView, StatusView, UrgencyView};
+    use std::time::Duration;
+
+    fn settings() -> NotificationSettings {
+        NotificationSettings::default()
+    }
+
+    fn at(t0: Instant, ms: u64) -> Instant {
+        t0 + Duration::from_millis(ms)
+    }
+
+    fn shows(a: &[NotifyAction]) -> Vec<&NotifyAction> {
+        a.iter()
+            .filter(|x| matches!(x, NotifyAction::Show { .. }))
+            .collect()
+    }
+
+    fn primed(status: StatusView) -> (NotifyPolicy, Instant) {
+        let t0 = Instant::now();
+        let mut p = NotifyPolicy::new();
+        assert!(
+            p.on_view(&one(vec![term(1, status)]), &settings(), t0)
+                .is_empty()
+        );
+        (p, t0)
+    }
+
+    fn program(term: u64, title: Option<&str>, body: &str) -> NotificationView {
+        let mut n = NotificationView::default();
+        n.term = tid(term);
+        n.title = title.map(Into::into);
+        n.body = body.into();
+        n
+    }
+
+    #[test]
+    fn first_view_primes_without_notifying() {
+        let mut p = NotifyPolicy::new();
+        let a = p.on_view(
+            &one(vec![term(1, StatusView::NeedsYou)]),
+            &settings(),
+            Instant::now(),
+        );
+        assert!(a.is_empty());
+    }
+
+    #[test]
+    fn transition_into_an_enabled_state_notifies() {
+        let (mut p, t0) = primed(StatusView::Working);
+        let a = p.on_view(
+            &one(vec![term(1, StatusView::NeedsYou)]),
+            &settings(),
+            at(t0, 10),
+        );
+        assert_eq!(a.len(), 1);
+        let NotifyAction::Show {
+            term: id,
+            summary,
+            body,
+            urgency,
+        } = &a[0]
+        else {
+            panic!("{a:?}")
+        };
+        assert_eq!(*id, tid(1));
+        assert_eq!(summary, "t1");
+        assert!(body.starts_with("Needs you"), "{body}");
+        assert_eq!(*urgency, 1);
+        // Done with `done = false` shows nothing.
+        let mut s = settings();
+        s.done = false;
+        assert!(
+            p.on_view(&one(vec![term(1, StatusView::Done)]), &s, at(t0, 20))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn events_stack() {
+        let (mut p, t0) = primed(StatusView::Working);
+        let a = p.on_view(
+            &one(vec![term(1, StatusView::NeedsYou)]),
+            &settings(),
+            at(t0, 1),
+        );
+        assert_eq!(shows(&a).len(), 1);
+        p.shown(tid(1), 10);
+        assert!(
+            p.on_view(
+                &one(vec![term(1, StatusView::Working)]),
+                &settings(),
+                at(t0, 2)
+            )
+            .is_empty()
+        );
+        let a = p.on_view(
+            &one(vec![term(1, StatusView::Failed)]),
+            &settings(),
+            at(t0, 3),
+        );
+        assert_eq!(shows(&a).len(), 1);
+        p.shown(tid(1), 11);
+        assert_eq!(p.term_of(10), Some(tid(1)));
+        assert_eq!(p.term_of(11), Some(tid(1)));
+        p.closed(10);
+        assert_eq!(p.term_of(10), None);
+    }
+
+    #[test]
+    fn looking_suppresses_and_never_fires_later() {
+        let (mut p, t0) = primed(StatusView::Working);
+        let looked = with(term(1, StatusView::NeedsYou), |t| t.looking = true);
+        assert!(
+            p.on_view(&one(vec![looked]), &settings(), at(t0, 1))
+                .is_empty()
+        );
+        // Looking stops; the state is unchanged, so nothing fires.
+        assert!(
+            p.on_view(
+                &one(vec![term(1, StatusView::NeedsYou)]),
+                &settings(),
+                at(t0, 2)
+            )
+            .is_empty()
+        );
+        // `when = Always` ignores looking.
+        let mut s = settings();
+        s.when = NotifyWhen::Always;
+        let looked = with(term(1, StatusView::Failed), |t| t.looking = true);
+        assert_eq!(
+            shows(&p.on_view(&one(vec![looked]), &s, at(t0, 3))).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn looking_withdraws_all_of_a_terminals_notifications() {
+        let (mut p, t0) = primed(StatusView::Working);
+        p.on_view(
+            &one(vec![term(1, StatusView::NeedsYou)]),
+            &settings(),
+            at(t0, 1),
+        );
+        p.shown(tid(1), 5);
+        p.on_view(
+            &one(vec![term(1, StatusView::Failed)]),
+            &settings(),
+            at(t0, 2),
+        );
+        p.shown(tid(1), 6);
+        let looked = with(term(1, StatusView::Failed), |t| t.looking = true);
+        let mut a = p.on_view(&one(vec![looked]), &settings(), at(t0, 3));
+        a.sort_by_key(|x| format!("{x:?}"));
+        assert_eq!(a, vec![NotifyAction::Close(5), NotifyAction::Close(6)]);
+    }
+
+    #[test]
+    fn ended_terminal_withdraws_all() {
+        let (mut p, t0) = primed(StatusView::Working);
+        p.on_view(
+            &one(vec![term(1, StatusView::NeedsYou)]),
+            &settings(),
+            at(t0, 1),
+        );
+        p.shown(tid(1), 5);
+        let a = p.on_view(
+            &one(vec![term(2, StatusView::Idle)]),
+            &settings(),
+            at(t0, 2),
+        );
+        assert_eq!(a, vec![NotifyAction::Close(5)]);
+    }
+
+    #[test]
+    fn muted_never_notifies_watched_always_does() {
+        let (mut p, t0) = primed(StatusView::Idle);
+        let m = with(term(1, StatusView::NeedsYou), muted());
+        assert!(p.on_view(&one(vec![m]), &settings(), at(t0, 1)).is_empty());
+        let w = with(term(1, StatusView::NewOutput), |t| {
+            t.attention = AttentionView::Watched;
+        });
+        let a = p.on_view(&one(vec![w]), &settings(), at(t0, 2));
+        let NotifyAction::Show { body, .. } = &a[0] else {
+            panic!("{a:?}")
+        };
+        assert!(body.starts_with("New output"), "{body}");
+        // Normal with the switch off stays quiet.
+        let n = term(1, StatusView::Working);
+        assert!(p.on_view(&one(vec![n]), &settings(), at(t0, 3)).is_empty());
+    }
+
+    #[test]
+    fn program_notification_shows_with_its_title() {
+        let (mut p, t0) = primed(StatusView::Working);
+        let v = one(vec![term(1, StatusView::Working)]);
+        let a = p.on_program(&program(1, Some("Build"), "ok"), &v, &settings(), t0);
+        let NotifyAction::Show {
+            summary,
+            body,
+            urgency,
+            ..
+        } = &a[0]
+        else {
+            panic!("{a:?}")
+        };
+        assert_eq!(summary, "Build");
+        assert_eq!(body, "ok\nw");
+        assert_eq!(*urgency, 1);
+        let a = p.on_program(&program(1, None, "x"), &v, &settings(), t0);
+        let NotifyAction::Show { summary, .. } = &a[0] else {
+            panic!("{a:?}")
+        };
+        assert_eq!(summary, "t1");
+    }
+
+    #[test]
+    fn program_respects_mute_looking_and_setting() {
+        let (mut p, t0) = primed(StatusView::Idle);
+        let n = program(1, Some("a"), "b");
+        let m = one(vec![with(term(1, StatusView::Idle), muted())]);
+        assert!(p.on_program(&n, &m, &settings(), t0).is_empty());
+        let l = one(vec![with(term(1, StatusView::Idle), |t| t.looking = true)]);
+        assert!(p.on_program(&n, &l, &settings(), t0).is_empty());
+        let mut s = settings();
+        s.when = NotifyWhen::Always;
+        assert_eq!(p.on_program(&n, &l, &s, t0).len(), 1);
+        let plain = one(vec![term(1, StatusView::Idle)]);
+        let mut s = settings();
+        s.program = false;
+        assert!(p.on_program(&n, &plain, &s, t0).is_empty());
+        // Unknown terminal: nothing to attribute it to.
+        assert!(
+            p.on_program(&program(9, None, "x"), &plain, &settings(), t0)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn program_always_overrides_looking() {
+        let (mut p, t0) = primed(StatusView::Idle);
+        let l = one(vec![with(term(1, StatusView::Idle), |t| t.looking = true)]);
+        let mut n = program(1, Some("a"), "b");
+        n.occasion = Some(OccasionView::Always);
+        assert_eq!(p.on_program(&n, &l, &settings(), t0).len(), 1);
+        for o in [OccasionView::Unfocused, OccasionView::Invisible] {
+            n.occasion = Some(o);
+            assert!(p.on_program(&n, &l, &settings(), t0).is_empty());
+        }
+        // Still never for a muted terminal.
+        n.occasion = Some(OccasionView::Always);
+        let m = one(vec![with(term(1, StatusView::Idle), muted())]);
+        assert!(p.on_program(&n, &m, &settings(), t0).is_empty());
+    }
+
+    #[test]
+    fn program_urgency_maps() {
+        let (mut p, t0) = primed(StatusView::Idle);
+        let v = one(vec![term(1, StatusView::Idle)]);
+        let mut got = Vec::new();
+        for u in [
+            Some(UrgencyView::Low),
+            Some(UrgencyView::Normal),
+            None,
+            Some(UrgencyView::Critical),
+        ] {
+            let mut n = program(1, Some("a"), "b");
+            n.urgency = u;
+            let a = p.on_program(&n, &v, &settings(), t0);
+            let NotifyAction::Show { urgency, .. } = &a[0] else {
+                panic!("{a:?}")
+            };
+            got.push(*urgency);
+        }
+        assert_eq!(got, [0, 1, 1, 2]);
+    }
+
+    #[test]
+    fn program_then_needs_you_is_one_notification() {
+        for (gap, expect) in [(1000, 1), (3000, 2)] {
+            let (mut p, t0) = primed(StatusView::Working);
+            let v = one(vec![term(1, StatusView::Working)]);
+            let mut n = program(1, Some("a"), "b");
+            n.occasion = None;
+            let mut total = shows(&p.on_program(&n, &v, &settings(), t0)).len();
+            let a = p.on_view(
+                &one(vec![term(1, StatusView::NeedsYou)]),
+                &settings(),
+                at(t0, gap),
+            );
+            total += shows(&a).len();
+            assert_eq!(total, expect, "gap {gap}");
+        }
+    }
+
+    #[test]
+    fn pause_drops_events_and_resume_restores() {
+        let (mut p, t0) = primed(StatusView::Idle);
+        p.pause_until(Some(at(t0, 1000)));
+        assert!(p.paused(at(t0, 500)));
+        assert!(!p.paused(at(t0, 1000)));
+        let a = p.on_view(
+            &one(vec![term(1, StatusView::NeedsYou)]),
+            &settings(),
+            at(t0, 500),
+        );
+        assert!(a.is_empty());
+        let v = one(vec![term(1, StatusView::NeedsYou)]);
+        assert!(
+            p.on_program(&program(1, None, "x"), &v, &settings(), at(t0, 500))
+                .is_empty()
+        );
+        // The consumed event is not replayed on resume.
+        p.pause_until(None);
+        assert!(!p.paused(at(t0, 500)));
+        assert!(p.on_view(&v, &settings(), at(t0, 600)).is_empty());
+        let a = p.on_view(
+            &one(vec![term(1, StatusView::Failed)]),
+            &settings(),
+            at(t0, 700),
+        );
+        assert_eq!(shows(&a).len(), 1);
+    }
+
+    #[test]
+    fn clear_all_closes_everything() {
+        let (mut p, t0) = primed(StatusView::Working);
+        p.on_view(
+            &one(vec![term(1, StatusView::NeedsYou)]),
+            &settings(),
+            at(t0, 1),
+        );
+        p.shown(tid(1), 3);
+        p.shown(tid(2), 4);
+        let mut a = p.clear_all();
+        a.sort_by_key(|x| format!("{x:?}"));
+        assert_eq!(a, vec![NotifyAction::Close(3), NotifyAction::Close(4)]);
+        assert!(p.clear_all().is_empty());
+    }
+
+    #[test]
+    fn disabled_notifies_nothing() {
+        let (mut p, t0) = primed(StatusView::Working);
+        let mut s = settings();
+        s.enabled = false;
+        assert!(
+            p.on_view(&one(vec![term(1, StatusView::NeedsYou)]), &s, at(t0, 1))
+                .is_empty()
+        );
+        let v = one(vec![term(1, StatusView::NeedsYou)]);
+        assert!(
+            p.on_program(&program(1, Some("a"), "b"), &v, &s, at(t0, 1))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn text_is_plain_capped_and_escaped() {
+        let (s, b) = notification_text(
+            "a<b>&\x1b[31m",
+            "Needs you",
+            Some("a<b>&\x1b[31m"),
+            "ws",
+            true,
+        );
+        assert_eq!(s, "a<b>&[31m", "the summary is plain text");
+        assert_eq!(b, "Needs you\na&lt;b&gt;&amp;[31m\nws");
+        let (s, b) = notification_text(
+            "a<b>&\x1b[31m",
+            "Needs you",
+            Some("a<b>&\x1b[31m"),
+            "ws",
+            false,
+        );
+        assert_eq!(s, "a<b>&[31m");
+        assert_eq!(b, "Needs you\na<b>&[31m\nws");
+        let long = "x".repeat(5000);
+        let (_, b) = notification_text("t", "Done", Some(&long), "ws", true);
+        let msg = b.lines().nth(1).unwrap_or_default();
+        assert_eq!(msg.chars().count(), 201);
+        assert!(msg.ends_with('…'));
+        assert_eq!(b.lines().last(), Some("ws"));
+        let (_, b) = notification_text("t", "Done", None, "ws", true);
+        assert_eq!(b, "Done\nws");
+    }
+}
