@@ -772,7 +772,7 @@ codes under flag 1: "all non text keypad keys will be reported as separate keys 
 - [ ] **Step 3: Write the architecture section** in `docs/engineering/jetty-vt.md`, "Input encoding": the module list
   (one line each, as § Module map); the key pipeline (kitty → release filter → modifyOtherKeys → legacy → LNM pass);
   which modes each encoder reads and why encoders take `&Modes` and `KittyFlags` only (the mouse encoder also the
-  active `ScreenKind`); that encoders are stateless,
+  active `ScreenKind`; `kitty::encode` takes `KittyFlags` and no `&Modes`, since the legacy fallback runs in `mod.rs`); that encoders are stateless,
   so the host's half of the contract is in the `KeyEvent` and `MouseEvent` rustdoc (motion only on a cell change, the
   held button in `Move`, keypad keys by Num Lock, the unshifted `Key::Char`); paste sanitizing and why it applies with
   bracketing off too; alternate scroll (the one encoder that reads the active screen); text without a key. Link this
