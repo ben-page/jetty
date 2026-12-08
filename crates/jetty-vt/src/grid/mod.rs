@@ -140,7 +140,6 @@ impl Grid {
             .mark_range(*region.start()..region.end().saturating_add(1));
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by plan 02"))]
     /// Scrolls `region` down by `n` rows, blanking the rows that open at the top with `blank`. Rows
     /// that leave are dropped.
     pub(crate) fn scroll_down(&mut self, region: RangeInclusive<u16>, n: u16, blank: Cell) {

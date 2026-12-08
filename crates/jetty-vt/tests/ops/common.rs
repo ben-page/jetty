@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use jetty_vt::{Config, Discard, Size, Style, Terminal};
+use jetty_vt::{Config, Discard, Row, Size, Style, Terminal};
 
 /// A terminal of `cols` x `rows` that has been fed `bytes`.
 pub fn run(cols: u16, rows: u16, bytes: &[u8]) -> Terminal {
@@ -18,8 +18,13 @@ pub fn feed(terminal: &mut Terminal, bytes: &[u8]) {
 
 /// The text of screen row `row`: characters only, trailing spaces trimmed.
 pub fn text(terminal: &Terminal, row: usize) -> String {
-    let cells = terminal.grid().rows()[row].cells();
-    let text: String = cells
+    row_text(&terminal.grid().rows()[row])
+}
+
+/// The text of `row`: characters only, trailing spaces trimmed.
+pub fn row_text(row: &Row) -> String {
+    let text: String = row
+        .cells()
         .iter()
         .filter(|cell| !cell.is_spacer())
         .map(|cell| cell.ch())

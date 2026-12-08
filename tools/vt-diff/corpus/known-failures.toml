@@ -462,11 +462,6 @@ reason = "IL does nothing yet (screen row 1: expected \"\" got \"b\"); body: pla
 
 [[failure]]
 engine = "jetty-vt"
-case = "ind_scrolls_at_the_bottom_margin"
-reason = "IND does nothing yet (screen row 0: expected \"\" got \"ab\"); body: plan 02 (ops::scroll::index)"
-
-[[failure]]
-engine = "jetty-vt"
 case = "irm_drops_characters_past_the_edge"
 reason = "insert mode does nothing yet (screen row 0: expected \"Xabcd\" got \"X\"); body: plan 02 (ops::edit::make_room)"
 
@@ -484,11 +479,6 @@ reason = "insert mode does nothing yet (screen row 0: expected \"Xabc\" got \"X\
 engine = "jetty-vt"
 case = "irm_reset_replaces_again"
 reason = "insert mode does nothing yet (screen row 0: expected \"XYbc\" got \"abcXY\"); body: plan 02 (ops::edit::make_room)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "nel_returns_and_scrolls"
-reason = "NEL does nothing yet (screen row 0: expected \"c\" got \"abcd\"); body: plan 02 (ops::scroll::newline)"
 
 [[failure]]
 engine = "jetty-vt"
@@ -534,46 +524,6 @@ reason = "CSI 5 n and CSI 6 n send no reply, so only the bell appears; body: pla
 engine = "jetty-vt"
 case = "reply_policy_turns_a_kind_off"
 reason = "CSI 6 n sends no reply, so the cursor-position reply is missing; body: plan 03 (ops::reply::device_status)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "ri_in_a_region"
-reason = "RI does nothing yet (screen row 1: expected \"X\" got \"b\"); body: plan 02 (ops::scroll::reverse_index)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "ri_scrolls_down_at_the_top_margin"
-reason = "RI does nothing yet (screen row 0: expected \"c\" got \"a\"); body: plan 02 (ops::scroll::reverse_index)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "sd_blanks_take_the_background"
-reason = "SD does nothing yet (screen row 0: expected \"\" got \"a\"); body: plan 02 (ops::scroll::down)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "sd_in_a_region"
-reason = "SD does nothing yet (screen row 1: expected \"\" got \"b\"); body: plan 02 (ops::scroll::down)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "sd_scrolls_down"
-reason = "SD does nothing yet (screen row 0: expected \"\" got \"a\"); body: plan 02 (ops::scroll::down)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "su_clamps_its_count_to_the_region"
-reason = "SU does nothing yet (screen row 0: expected \"\" got \"a\"); body: plan 02 (ops::scroll::up)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "su_in_a_region_keeps_scrollback_empty"
-reason = "SU does nothing yet (screen row 1: expected \"c\" got \"b\"); body: plan 02 (ops::scroll::up)"
-
-[[failure]]
-engine = "jetty-vt"
-case = "su_scrolls_into_scrollback"
-reason = "SU does nothing yet (screen row 0: expected \"c\" got \"a\"); body: plan 02 (ops::scroll::up)"
 
 [[failure]]
 engine = "rio"

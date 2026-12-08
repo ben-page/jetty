@@ -4,20 +4,47 @@ use crate::ops::{Ctx, cursor};
 use crate::parser::Sequence;
 use crate::state::DecMode;
 
-/// Moves down, scrolling at the bottom margin (IND). Body: plan 02.
-pub(crate) fn index(_ctx: &mut Ctx<'_>) {}
+/// Moves down, scrolling at the bottom margin (IND).
+pub(crate) fn index(ctx: &mut Ctx<'_>) {
+    ctx.screen().linefeed();
+}
 
-/// Moves to the start of the next line (NEL). Body: plan 02.
-pub(crate) fn newline(_ctx: &mut Ctx<'_>) {}
+/// Moves to the start of the next line (NEL).
+pub(crate) fn newline(ctx: &mut Ctx<'_>) {
+    let screen = ctx.screen();
+    screen.linefeed();
+    screen.carriage_return();
+}
 
-/// Moves up, scrolling at the top margin (RI). Body: plan 02.
-pub(crate) fn reverse_index(_ctx: &mut Ctx<'_>) {}
+/// Moves up, scrolling the region down at the top margin (RI).
+pub(crate) fn reverse_index(ctx: &mut Ctx<'_>) {
+    let screen = ctx.screen();
+    screen.cursor.pending_wrap = false;
+    if screen.cursor.row == screen.margins.top {
+        let blank = screen.blank();
+        screen.grid.scroll_down(screen.margins.region(), 1, blank);
+    } else {
+        screen.cursor.row = screen.cursor.row.saturating_sub(1);
+    }
+}
 
-/// Scrolls the region up (SU). Body: plan 02.
-pub(crate) fn up(_ctx: &mut Ctx<'_>, _seq: &Sequence<'_>) {}
+/// Scrolls the region up (SU). The cursor and the pending wrap stay.
+pub(crate) fn up(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
+    let screen = ctx.screen();
+    let blank = screen.blank();
+    screen
+        .grid
+        .scroll_up(screen.margins.region(), seq.params.value_or(0, 1), blank);
+}
 
-/// Scrolls the region down (SD). Body: plan 02.
-pub(crate) fn down(_ctx: &mut Ctx<'_>, _seq: &Sequence<'_>) {}
+/// Scrolls the region down (SD). The cursor and the pending wrap stay.
+pub(crate) fn down(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
+    let screen = ctx.screen();
+    let blank = screen.blank();
+    screen
+        .grid
+        .scroll_down(screen.margins.region(), seq.params.value_or(0, 1), blank);
+}
 
 /// Sets the top and bottom margins (DECSTBM) and homes the cursor.
 ///
