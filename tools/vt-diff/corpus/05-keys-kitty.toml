@@ -201,6 +201,21 @@ sources = [
 output = [ { input = '\e[A' }, { input = '\e[1;1:3A' }, { input = '\x01' }, { input = '\e' } ]
 
 [[case]]
+name = "kitty_flags_2_code_only_keys_are_escape_coded"
+covers = ['kitty key reports (`CSI … u` and friends)']
+size = [10, 2]
+steps = [
+  { bytes = '\e[>2u' }, { key = { key = "f13" } }, { key = { key = "media-play" } }, { key = { key = "menu" } },
+]
+principle = 4
+sources = [
+  "kitty keyboard protocol, Legacy functional keys (https://sw.kovidgoyal.net/kitty/keyboard-protocol/): \"Terminals may choose what they want to do about functional keys that have no legacy encoding. kitty chooses to encode these using CSI u encoding even in legacy mode, so that they become usable even in programs that do not understand the full kitty keyboard protocol.\"",
+  "kitty keyboard protocol, Legacy functional keys (https://sw.kovidgoyal.net/kitty/keyboard-protocol/): the table of keys with a legacy encoding lists F1 to F12 and MENU (`CSI 29 ~`) only; F13 (57376) and the media keys (57428 for MEDIA_PLAY) are not in it.",
+]
+[case.expect]
+output = [ { input = '\e[57376u' }, { input = '\e[57428u' }, { input = '\e[29~' } ]
+
+[[case]]
 name = "commit_text_without_kitty_flags_is_utf8"
 covers = ['kitty key reports (`CSI … u` and friends)']
 size = [10, 1]

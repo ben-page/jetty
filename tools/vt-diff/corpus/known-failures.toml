@@ -449,3 +449,8 @@ reason = "the kitty flags are never set, so the commit stays UTF-8; body: plan 0
 engine = "jetty-vt"
 case = "commit_text_event_leaves_out_controls"
 reason = "the kitty flags are never set, so the commit stays UTF-8; body: plan 03 (ops::keyboard::kitty_push)"
+
+[[failure]]
+engine = "jetty-vt"
+case = "kitty_flags_2_code_only_keys_are_escape_coded"
+reason = "the kitty flags are never set, so keys keep their legacy bytes; body: plan 03 (ops::keyboard::kitty_push)"
