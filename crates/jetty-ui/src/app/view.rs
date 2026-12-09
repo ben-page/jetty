@@ -229,6 +229,7 @@ impl ClientApp {
             workspaces: entries,
             terminals: &self.statuses.terminals,
             panel: &panel_of,
+            colors: &self.chrome,
         };
         let panel = match self.tab_position {
             TabPosition::Bottom => egui::Panel::bottom("jetty-tabs"),

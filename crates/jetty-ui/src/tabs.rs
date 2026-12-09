@@ -9,10 +9,11 @@
 use std::collections::HashMap;
 use std::hash::BuildHasher;
 
-use egui::{Align2, Color32, CornerRadius, FontId, Rect, Sense, TextStyle, Ui, vec2};
+use egui::{Align2, Color32, CornerRadius, FontId, Rect, Sense, TextStyle, Ui, pos2, vec2};
 use jetty_config::{Rgb, TabStyle};
 use jetty_protocol::{LayoutNode, TabId, TabView, TerminalId, TerminalView};
 
+use crate::chrome::{self, ChromeColors};
 use crate::context::TabDeco;
 use crate::menus::{Command, PanelItem, tab_menu};
 use crate::profiles::ProfileLabel;
@@ -20,11 +21,17 @@ use crate::status::{Marker, marker};
 use crate::workspaces::SwitcherEntry;
 
 /// Tab height, in points.
-const TAB_H: f32 = 24.0;
+const TAB_H: f32 = 32.0;
 /// Horizontal padding inside a tab.
-const PAD: f32 = 10.0;
+const PAD: f32 = 14.0;
 /// Gap after each tab.
-const GAP: f32 = 2.0;
+const GAP: f32 = 4.0;
+/// Corner radius of a filled tab.
+const RADIUS: u8 = 7;
+/// Diameter of the repo tint dot.
+const TINT_D: f32 = 6.0;
+/// Width reserved before the title for the tint dot, on every tab.
+const TINT_W: f32 = TINT_D + 6.0;
 /// Width of the "+" button.
 const PLUS_W: f32 = 26.0;
 /// Width of the "▾" (profiles) button.
@@ -153,6 +160,24 @@ pub struct TabBarModel<'a> {
     pub terminals: &'a HashMap<TerminalId, TerminalView>,
     /// A terminal's activity panel item (for the tab menu).
     pub panel: &'a dyn Fn(TerminalId) -> PanelItem,
+    /// The chrome's colours.
+    pub colors: &'a ChromeColors,
+}
+
+/// The font every title is measured in: Inter Medium at the `Button` size.
+/// Measuring in the widest weight keeps a tab's width the same whether it is
+/// selected (drawn medium) or not.
+fn measure_font(style: &egui::Style) -> FontId {
+    chrome::medium(TextStyle::Button.resolve(style).size)
+}
+
+/// The rect the status marker and the hover close button share: the
+/// right end of `tab`, inside [`PAD`].
+fn marker_slot(tab: Rect) -> Rect {
+    Rect::from_center_size(
+        pos2(tab.right() - PAD - MARK_W / 2.0, tab.center().y),
+        vec2(MARK_W, MARK_W),
+    )
 }
 
 /// Draws the tab bar for `model`. `cache` holds the titles, widths and rows
@@ -174,10 +199,12 @@ pub fn tab_bar(
         workspaces,
         terminals,
         panel,
+        colors,
     } = model;
     let font = TextStyle::Button.resolve(ui.style());
-    let font_key = font_hash(&font, ui.ctx().pixels_per_point());
-    cache.refresh(tabs, decos, font_key, |t| text_width(ui, t, &font));
+    let measure = measure_font(ui.style());
+    let font_key = font_hash(&measure, ui.ctx().pixels_per_point());
+    cache.refresh(tabs, decos, font_key, |t| text_width(ui, t, &measure));
     let none = TabDeco::default();
     let available = (ui.available_width() - PLUS_W - DROP_W).max(1.0);
     tab_rows_into(
@@ -215,7 +242,7 @@ pub fn tab_bar(
                         focused: tabs[i].focused,
                         panel: panel(tabs[i].focused),
                     };
-                    let (rect, c) = draw_tab(ui, &tab, &font, workspaces);
+                    let (rect, c) = draw_tab(ui, &tab, &font, colors, workspaces);
                     tab_rects.push(rect);
                     if c.is_some() {
                         picked = c;
@@ -246,11 +273,12 @@ pub fn tab_bar(
 }
 
 /// A tab's width, gap included, for a title `text_w` wide. Every tab
-/// reserves room for a status marker whether one shows or not (R25), so a
-/// marker appearing never changes a tab's width: a wrapped row never gains
-/// or loses a tab, which would resize every terminal.
+/// reserves room for the tint dot and a status marker (or the hover close
+/// button) whether they show or not (R25), so none appearing, and no change
+/// of state, alters a tab's width: a wrapped row never gains or loses a tab,
+/// which would resize every terminal.
 fn tab_width(text_w: f32) -> f32 {
-    text_w + 2.0 * PAD + GAP + MARK_W
+    text_w + 2.0 * PAD + GAP + MARK_W + TINT_W
 }
 
 struct TabInput<'a> {
@@ -269,11 +297,6 @@ struct TabInput<'a> {
     /// That terminal's activity panel item.
     panel: PanelItem,
 }
-
-/// Width of the repo tint stripe at a tab's left edge.
-const STRIPE_W: f32 = 3.0;
-/// How far the tab fill is blended toward the repo tint.
-const TINT_BLEND: f32 = 0.12;
 
 fn tint_color(c: Rgb) -> Color32 {
     Color32::from_rgb(c.0, c.1, c.2)
@@ -309,22 +332,54 @@ fn describe_tab(resp: &egui::Response, tab: &TabInput<'_>) {
     }
 }
 
-/// Fills a tab's rect with `fill`, blended toward its repo `tint` if it
-/// has one, with the tint's stripe at its left edge.
-fn paint_tab_fill(painter: &egui::Painter, rect: Rect, fill: Color32, tint: Option<Rgb>) {
-    let fill = tint.map_or(fill, |t| fill.lerp_to_gamma(tint_color(t), TINT_BLEND));
-    painter.rect_filled(rect, CornerRadius::same(4), fill);
-    if let Some(t) = tint {
-        let stripe = Rect::from_min_size(rect.min, vec2(STRIPE_W, rect.height()));
-        painter.rect_filled(
-            stripe,
-            CornerRadius {
-                nw: 4,
-                sw: 4,
-                ne: 0,
-                se: 0,
-            },
+/// Paints a tab's fill, tint dot, title and branch label.
+fn paint_tab_face(
+    painter: &egui::Painter,
+    rect: Rect,
+    tab: &TabInput<'_>,
+    hovered: bool,
+    font: &FontId,
+    colors: &ChromeColors,
+) {
+    let fill = if tab.active {
+        Some(colors.active)
+    } else if hovered {
+        Some(colors.hover)
+    } else {
+        None
+    };
+    // `dim` is readable only on the bar: on a fill, secondary text is `text`.
+    let (title_color, second_color, title_font) = if tab.active {
+        (colors.strong, colors.text, chrome::medium(font.size))
+    } else if hovered {
+        (colors.text, colors.text, font.clone())
+    } else {
+        (colors.dim, colors.dim, font.clone())
+    };
+    if let Some(fill) = fill {
+        painter.rect_filled(rect, CornerRadius::same(RADIUS), fill);
+    }
+    if let Some(t) = tab.deco.tint {
+        painter.circle_filled(
+            pos2(rect.left() + PAD + TINT_D / 2.0, rect.center().y),
+            TINT_D / 2.0,
             tint_color(t),
+        );
+    }
+    let title_rect = painter.text(
+        pos2(rect.left() + PAD + TINT_W, rect.center().y),
+        Align2::LEFT_CENTER,
+        tab.title,
+        title_font.clone(),
+        title_color,
+    );
+    if let Some(branch) = &tab.deco.branch {
+        painter.text(
+            pos2(title_rect.right() + PAD / 2.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            branch,
+            font.clone(),
+            second_color,
         );
     }
 }
@@ -334,56 +389,40 @@ fn draw_tab(
     ui: &mut Ui,
     tab: &TabInput<'_>,
     font: &FontId,
+    colors: &ChromeColors,
     workspaces: &[SwitcherEntry],
 ) -> (Rect, Option<Command>) {
     let (rect, resp) = ui.allocate_exact_size(vec2(tab.width, TAB_H), Sense::CLICK | Sense::DRAG);
-    let visuals = ui.visuals();
-    let fill = if tab.active {
-        visuals.widgets.active.weak_bg_fill
-    } else if resp.hovered() {
-        visuals.widgets.hovered.weak_bg_fill
-    } else {
-        visuals.widgets.inactive.weak_bg_fill
-    };
-    let text_color = if tab.active {
-        visuals.strong_text_color()
-    } else {
-        visuals.text_color()
-    };
+    let hovered = resp.hovered();
+    paint_tab_face(ui.painter(), rect, tab, hovered, font, colors);
     let painter = ui.painter();
-    paint_tab_fill(painter, rect, fill, tab.deco.tint);
-    if tab.active {
-        let accent = visuals.selection.bg_fill;
-        let bar = egui::Rect::from_min_max(
-            egui::pos2(rect.left() + 4.0, rect.bottom() - 2.0),
-            egui::pos2(rect.right() - 4.0, rect.bottom()),
-        );
-        painter.rect_filled(bar, CornerRadius::ZERO, accent);
-    }
-    let title_rect = painter.text(
-        egui::pos2(rect.left() + PAD, rect.center().y),
-        Align2::LEFT_CENTER,
-        tab.title,
-        font.clone(),
-        text_color,
-    );
-    if let Some(branch) = &tab.deco.branch {
+    let slot = marker_slot(rect);
+    let on_slot = resp
+        .interact_pointer_pos()
+        .is_some_and(|p| slot.contains(p));
+    if hovered {
+        let over = ui
+            .input(|i| i.pointer.hover_pos())
+            .is_some_and(|p| slot.contains(p));
+        let color = if over { colors.strong } else { colors.text };
         painter.text(
-            egui::pos2(title_rect.right() + PAD / 2.0, rect.center().y),
-            Align2::LEFT_CENTER,
-            branch,
+            slot.center(),
+            Align2::CENTER_CENTER,
+            "×",
             font.clone(),
-            visuals.weak_text_color(),
+            color,
         );
-    }
-
-    if let Some(m) = &tab.marker {
-        draw_marker(painter, rect, m);
+    } else if let Some(m) = &tab.marker {
+        draw_marker(painter, slot, m);
     }
 
     let mut picked = None;
     if resp.clicked() {
-        picked = Some(Command::SelectTab(tab.index));
+        picked = Some(if on_slot {
+            Command::CloseTab(tab.index)
+        } else {
+            Command::SelectTab(tab.index)
+        });
     }
     if resp.middle_clicked() {
         picked = Some(Command::CloseTab(tab.index));
@@ -406,7 +445,7 @@ fn draw_tab(
     {
         ui.painter().rect_stroke(
             rect,
-            CornerRadius::same(4),
+            CornerRadius::same(RADIUS),
             (1.0, ui.visuals().selection.stroke.color),
             egui::StrokeKind::Inside,
         );
@@ -436,10 +475,11 @@ pub fn tab_message<'a, S: BuildHasher>(
     })
 }
 
-/// Draws a status marker at the right end of a tab: a filled circle or a
-/// ring, smaller for New output. Painter shapes only, never animated.
-fn draw_marker(painter: &egui::Painter, tab: Rect, m: &Marker) {
-    let center = egui::pos2(tab.right() - PAD - MARK_R, tab.center().y);
+/// Draws a status marker centred in `slot` (see [`marker_slot`]): a filled
+/// circle or a ring, smaller for New output. Painter shapes only, never
+/// animated.
+fn draw_marker(painter: &egui::Painter, slot: Rect, m: &Marker) {
+    let center = slot.center();
     if m.small {
         painter.circle_filled(center, MARK_R * 0.5, m.color);
     } else if m.filled {
@@ -546,13 +586,113 @@ mod tests {
     use jetty_protocol::StatusView;
 
     #[test]
-    fn every_tab_reserves_the_marker_width() {
-        let w = tab_width(40.0);
-        assert!((w - (40.0 + 2.0 * PAD + GAP + MARK_W)).abs() < f32::EPSILON);
-        // The marker, drawn right of the title, fits in the drawn tab
-        // (its width less the gap) without covering the title.
-        let marker_left = (w - GAP) - PAD - 2.0 * MARK_R;
-        assert!(marker_left >= PAD + 40.0, "{marker_left}");
+    fn every_tab_reserves_the_marker_and_tint_width() {
+        assert_eq!(tab_width(50.0), 50.0 + 2.0 * PAD + GAP + MARK_W + TINT_W);
+    }
+
+    #[test]
+    fn titles_are_measured_in_the_active_tabs_font() {
+        let mut style = egui::Style::default();
+        chrome::apply_style_to(
+            &mut style,
+            &chrome::chrome_colors(&jetty_config::ColorScheme::default()),
+        );
+        let f = measure_font(&style);
+        assert_eq!(f.family, egui::FontFamily::Name(chrome::MEDIUM.into()));
+        assert_eq!(f.size, TextStyle::Button.resolve(&style).size);
+    }
+
+    #[test]
+    fn the_close_button_shares_the_marker_slot() {
+        let tab = Rect::from_min_size(pos2(10.0, 0.0), vec2(120.0, TAB_H));
+        let slot = marker_slot(tab);
+        assert!(tab.contains_rect(slot));
+        assert_eq!(slot.right(), tab.right() - PAD);
+        assert_eq!(slot.width(), MARK_W);
+    }
+
+    /// Runs `tab_bar` in a real frame (Inter installed) for 10 tabs in a bar
+    /// 600 wide; returns the cached widths and the wrapped rows.
+    fn laid_out(
+        active: usize,
+        status: Option<StatusView>,
+        decos: &[TabDeco],
+    ) -> (Vec<f32>, Vec<Vec<usize>>) {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(chrome::fonts());
+        let colors = chrome::chrome_colors(&jetty_config::ColorScheme::default());
+        let mut all = tabs(&[
+            "zsh",
+            "vim",
+            "cargo watch",
+            "ssh prod",
+            "htop",
+            "a",
+            "bb",
+            "ccc",
+            "dddd",
+            "eeeee",
+        ]);
+        if let Some(s) = status {
+            all[3].status = s;
+        }
+        let terminals = HashMap::new();
+        let panel = |_| PanelItem::default();
+        let mut cache = TabBarCache::default();
+        let mut rects = Vec::new();
+        let mut run = |ctx: &egui::Context| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 400.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let model = TabBarModel {
+                        tabs: &all,
+                        decos,
+                        active,
+                        style: TabStyle::Wrap,
+                        profiles: &[],
+                        workspaces: &[],
+                        terminals: &terminals,
+                        panel: &panel,
+                        colors: &colors,
+                    };
+                    tab_bar(ui, &model, &mut cache, &mut rects);
+                },
+            );
+            out.textures_delta.clear();
+        };
+        run(&ctx); // installs the fonts
+        run(&ctx);
+        let rows = cache
+            .rows
+            .iter()
+            .map(|r| cache.order[r.clone()].to_vec())
+            .collect();
+        (cache.widths.clone(), rows)
+    }
+
+    #[test]
+    fn a_tabs_state_never_changes_the_row_split() {
+        let plain = laid_out(0, None, &[]);
+        assert!(
+            plain.1.len() > 1,
+            "the bar must wrap for this to mean anything"
+        );
+        let tinted: Vec<TabDeco> = (0..10)
+            .map(|_| TabDeco {
+                branch: None,
+                tint: Some(Rgb(200, 80, 80)),
+            })
+            .collect();
+        assert_eq!(laid_out(4, None, &[]), plain, "another tab active");
+        assert_eq!(
+            laid_out(0, Some(StatusView::NeedsYou), &[]),
+            plain,
+            "a marker"
+        );
+        assert_eq!(laid_out(0, None, &tinted), plain, "tints arrive");
     }
 
     #[test]
