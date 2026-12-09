@@ -6,9 +6,15 @@ tray icon and the notifications, so both keep working when no Jetty window is op
 
 ## The Overview
 
-Open it from **Window → Open Overview**, with **Ctrl+Shift+O** (rebindable as `open_overview`, see
-[Keyboard](keyboard.md)), from the command palette, or from the tray menu. It is a layer inside the window you opened
-it from; Ctrl+Shift+O or Escape closes it. It needs no tray, so everything below is reachable without one.
+Open it with the **Overview** button at the right end of the menu bar, from **Window → Open Overview**, with
+**Ctrl+Shift+O** (rebindable as `open_overview`, see [Keyboard](keyboard.md)), from the command palette, or from the
+tray menu. It is a layer inside the window you opened it from; the Overview button, Ctrl+Shift+O or Escape closes it.
+It needs no tray, so everything below is reachable without one.
+
+- **The badge** on the Overview button counts the terminals that need you (status Needs you) in every workspace,
+  including detached ones. Muted terminals are left out. The badge is hidden at 0 and shows 99+ above 99.
+- The button is drawn pressed while the Overview is open. A window that shows only the Overview has no button, and a
+  window too narrow to fit it beside the menus hides it.
 
 - Workspaces are sections, with their terminals grouped by worktree when they are in a git repository. A workspace
   shows its window, or is marked detached. **Recently closed** lists sessions you can restore.

@@ -16,14 +16,22 @@ window_mode = "window"      # "window" (default) or "switcher"
 auto_per_repo = false       # true or false (default)
 ```
 
-- **`new_terminal`.** With `"window"`, New Tab (its shortcut, the `+` button, the menu) and every New Tab with a
-  profile open a new window running that profile in the focused terminal's folder. Splits, New Window and reopening a
-  session are unchanged.
+- **`new_terminal`.** With `"window"`, New Tab (its shortcut, the tab bar's **+ New** button, the menu) and every New
+  Tab with a profile (the menu, the tab bar's **▾** list) open a new window running that profile in the focused
+  terminal's folder. Splits, New Window and reopening a session are unchanged.
 - **`window_mode`.** How a window shows workspaces; see [Window modes](#window-modes).
 - **`auto_per_repo`.** Auto workspace per repo; see [Auto workspace per repo](#auto-workspace-per-repo).
 
 The settings live in the file only; there is no menu toggle. Jetty reloads the file as you save it, and a change
 applies to every open window. An unknown value or key is an error, like every other setting.
+
+## The tab bar
+
+- **The New button** sits after the last tab. **+ New** opens a tab with the default profile. **▾** lists the
+  profiles, then New Window, Split Right and Split Down. The splits act on the focused terminal; with no focused
+  terminal they are disabled.
+- **Closing a tab.** Hover a tab and a **×** takes the place of its status marker; click it to close the tab.
+  Middle-clicking a tab also closes it. Either way, Jetty asks first if a program is running in the tab.
 
 ## Branch label and tint
 
@@ -31,9 +39,9 @@ Each tab shows the context of its focused terminal:
 
 - **The branch,** after the title: the branch name, cut to 24 characters with `…`. A detached `HEAD` shows `@` and
   the first 7 digits of the commit id. A terminal outside a repository shows nothing.
-- **The tint:** a 3-pixel stripe on the tab's left edge and a faint wash of the same colour over the tab. The colour
-  comes from your colour scheme's palette (red, green, yellow, blue, magenta and cyan, normal and bright) and is chosen
-  by the repository, so it is the same in every window and after a restart. Two repositories can share a colour.
+- **The tint:** a small dot before the tab's title. The colour comes from your colour scheme's palette (red, green,
+  yellow, blue, magenta and cyan, normal and bright) and is chosen by the repository, so it is the same in every window
+  and after a restart. Two repositories can share a colour. A tab outside a repository has no dot.
 
 ## How repositories and worktrees are recognised
 
