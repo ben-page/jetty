@@ -2,7 +2,7 @@
 //! steps and fade. Pure, so it is tested without a window; the window wires it
 //! to the pointer and the protocol's relative scroll messages.
 
-use egui::{Rect, pos2, vec2};
+use egui::{Pos2, Rect, pos2, vec2};
 
 /// Thumb width in points.
 pub const THUMB_W: f32 = 6.0;
@@ -14,6 +14,8 @@ pub const HOLD_SECS: f64 = 1.0;
 pub const FADE_SECS: f64 = 0.25;
 /// Repaint interval while fading (one frame at 60 Hz).
 const FADE_FRAME_SECS: f64 = 1.0 / 60.0;
+/// The pointer this close to the grid's right edge, in points, shows the bar.
+pub const NEAR_EDGE: f32 = 24.0;
 
 /// What the bar shows: the visible rows, the scrollback above them, and how
 /// far back the view is (`display_offset`, 0 = live).
@@ -31,6 +33,25 @@ pub struct Scrollback {
 #[must_use]
 pub fn shows(sb: &Scrollback, alt_screen: bool) -> bool {
     sb.history > 0 && !alt_screen
+}
+
+/// Whether a press at `pos` belongs to the bar in `lane`: the lane contains
+/// it and the bar [`shows`]. Everywhere else the pane takes the press.
+#[must_use]
+pub fn lane_hit(lane: Rect, pos: Pos2, sb: &Scrollback, alt_screen: bool) -> bool {
+    shows(sb, alt_screen) && lane.contains(pos)
+}
+
+/// Whether `pos`, over a pane whose grid rect is `inner`, is near enough the
+/// grid's right edge to show the bar: in the lane, or within [`NEAR_EDGE`] of
+/// the edge inside the grid's rows. The caller checks that the pane is the
+/// topmost one under the pointer.
+#[must_use]
+pub fn near_edge(inner: Rect, lane: Rect, pos: Pos2) -> bool {
+    lane.contains(pos)
+        || (inner.y_range().contains(pos.y)
+            && pos.x >= inner.right() - NEAR_EDGE
+            && pos.x <= lane.right())
 }
 
 fn thumb_height(lane: Rect, sb: &Scrollback) -> f32 {
@@ -174,6 +195,45 @@ mod tests {
             history,
             offset,
         }
+    }
+
+    #[test]
+    fn lane_press_only_when_scrollable() {
+        // A pane whose grid ends at x = 398, with its 8 pt lane right of it.
+        let lane = Rect::from_min_max(pos2(398.0, 4.0), pos2(406.0, 316.0));
+        let in_lane = pos2(402.0, 100.0);
+        assert!(
+            lane_hit(lane, in_lane, &sb(40, 360, 0), false),
+            "scrollable"
+        );
+        assert!(
+            !lane_hit(lane, in_lane, &sb(40, 360, 0), true),
+            "alt screen"
+        );
+        assert!(!lane_hit(lane, in_lane, &sb(40, 0, 0), false), "no history");
+        // One pixel left of the lane is the grid's last column: the pane's.
+        let last_col = pos2(397.0, 100.0);
+        assert!(!lane_hit(lane, last_col, &sb(40, 360, 0), false), "grid");
+        assert!(!lane_hit(lane, pos2(402.0, 320.0), &sb(40, 360, 0), false));
+    }
+
+    #[test]
+    fn lane_shows_near_the_right_edge() {
+        let inner = Rect::from_min_max(pos2(4.0, 4.0), pos2(398.0, 316.0));
+        let lane = Rect::from_min_max(pos2(398.0, 4.0), pos2(406.0, 316.0));
+        assert!(near_edge(inner, lane, pos2(402.0, 100.0)), "in the lane");
+        assert!(
+            near_edge(inner, lane, pos2(398.0 - 24.0, 100.0)),
+            "24 pt in"
+        );
+        assert!(
+            !near_edge(inner, lane, pos2(398.0 - 25.0, 100.0)),
+            "25 pt in"
+        );
+        assert!(
+            !near_edge(inner, lane, pos2(390.0, 330.0)),
+            "below the grid"
+        );
     }
 
     #[test]

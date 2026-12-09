@@ -21,6 +21,7 @@ use super::{ClientApp, Confirmed, Dialog, Link, NOTICE_TIME};
 use crate::conn::ConnState;
 use crate::menus::{Command, OverviewButton, menu_bar, pane_menu, scratch_menu};
 use crate::panes::{GRAB, PANE_PAD, SCROLL_LANE, panel_split, separators};
+use crate::scrollbar::THUMB_W;
 use crate::tabs::{TabBarModel, tab_bar};
 use crate::term_view::{grid_fit_delta, sel_range};
 use crate::workspaces::workspace_switcher;
@@ -346,6 +347,7 @@ impl ClientApp {
             };
             for t in self.removed.drain(..) {
                 res.remove(t);
+                self.scroll_fades.remove(&t);
             }
             if let Some((_, grid)) = overview {
                 self.prepare_overview(res, rs, grid);
@@ -367,6 +369,8 @@ impl ClientApp {
         }
         self.draw_lines(ui);
         self.draw_scratch(ui);
+        // After the scratch terminal, so its bar is drawn over its fill.
+        self.draw_scrollbars(ui);
         if let Some((rects, grid)) = overview {
             self.draw_overview(&rects, grid);
         }
@@ -629,15 +633,20 @@ pub(super) fn pane_grid_rect(outer: egui::Rect, ppp: f32) -> egui::Rect {
 
 /// The scrollbar lane of a pane whose grid rect is `inner`: just right of the
 /// grid, as tall as it.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the scrollbar task draws in the lane")
-)]
 pub(super) fn lane_rect(inner: egui::Rect) -> egui::Rect {
     egui::Rect::from_min_max(
         pos2(inner.right(), inner.top()),
         pos2(inner.right() + SCROLL_LANE, inner.bottom()),
     )
+}
+
+/// The scrollbar lane of a pane, clipped to its whole rect `outer` (on a tiny
+/// pane the grid collapses and [`lane_rect`] would overhang it); `None` when
+/// what is left is narrower than the thumb. Hit-testing and drawing both use
+/// this, so they never disagree.
+pub(super) fn pane_lane(inner: egui::Rect, outer: egui::Rect) -> Option<egui::Rect> {
+    let lane = lane_rect(inner).intersect(outer);
+    (lane.width() >= THUMB_W && lane.height() > 0.0).then_some(lane)
 }
 
 /// `outer` inset by `pad` on every side but the right, which takes `right`,
@@ -731,6 +740,24 @@ mod tests {
             let px = v * 1.5;
             assert!((px - px.round()).abs() < 1e-3, "{v} is not on a pixel");
         }
+    }
+
+    #[test]
+    fn lane_is_clipped_to_the_pane() {
+        let outer = egui::Rect::from_min_size(pos2(10.0, 20.0), egui::vec2(400.0, 300.0));
+        let inner = pane_grid_rect(outer, 1.0);
+        assert_eq!(pane_lane(inner, outer), Some(lane_rect(inner)));
+        // 12 pt wide: the grid collapses at x = 14 and the lane still fits.
+        let narrow = egui::Rect::from_min_size(pos2(10.0, 20.0), egui::vec2(12.0, 300.0));
+        let lane = pane_lane(pane_grid_rect(narrow, 1.0), narrow).expect("a lane");
+        assert_eq!((lane.min.x, lane.max.x), (14.0, 22.0));
+        // 10 pt wide: the lane would overhang; clipped, the thumb still fits.
+        let tiny = egui::Rect::from_min_size(pos2(10.0, 20.0), egui::vec2(10.0, 300.0));
+        let lane = pane_lane(pane_grid_rect(tiny, 1.0), tiny).expect("a lane");
+        assert_eq!((lane.min.x, lane.max.x), (14.0, 20.0));
+        // 9 pt wide: 5 pt is left, narrower than the thumb.
+        let tinier = egui::Rect::from_min_size(pos2(10.0, 20.0), egui::vec2(9.0, 300.0));
+        assert_eq!(pane_lane(pane_grid_rect(tinier, 1.0), tinier), None);
     }
 
     #[test]

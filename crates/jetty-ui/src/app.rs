@@ -45,6 +45,7 @@ mod persist;
 mod pointer;
 mod raise;
 mod scratch;
+mod scrollbar_view;
 mod session;
 mod view;
 mod view_settings;
@@ -371,6 +372,18 @@ struct SepDrag {
     ratio: Option<f32>,
 }
 
+/// A scrollbar thumb being dragged.
+#[derive(Clone, Copy)]
+struct ScrollDrag {
+    /// The terminal whose thumb is dragged.
+    term: TerminalId,
+    /// The pointer's distance below the thumb's top when the drag began.
+    grab_dy: f32,
+    /// The offset the drag last asked the server for: each step sends the
+    /// difference from it.
+    sent: u32,
+}
+
 /// An activity panel's edge being dragged.
 #[derive(Clone, Copy)]
 struct PanelDrag {
@@ -530,6 +543,11 @@ pub struct ClientApp {
     sep_drag: Option<SepDrag>,
     /// An activity panel's edge being dragged.
     panel_drag: Option<PanelDrag>,
+    /// A scrollbar thumb being dragged.
+    scroll_drag: Option<ScrollDrag>,
+    /// Each terminal's scrollbar fade and the `display_offset` it last saw (a
+    /// change counts as scrolling). One entry per terminal, dropped with it.
+    scroll_fades: HashMap<TerminalId, (crate::scrollbar::Fade, u32)>,
     /// Resize mode (arrows move pane edges), tied to the tab it began in.
     resize_mode: Option<TabId>,
     /// Menu mode: the menu bar driven from the keyboard.
@@ -671,6 +689,8 @@ impl ClientApp {
             wheel: WheelAccum::default(),
             sep_drag: None,
             panel_drag: None,
+            scroll_drag: None,
+            scroll_fades: HashMap::new(),
             resize_mode: None,
             menu: MenuNav::default(),
             scratch: ScratchUi::default(),

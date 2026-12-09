@@ -1,8 +1,9 @@
 //! Mouse input over the panes: focus on click, selection (click, drag,
 //! double-click word, triple-click line), mouse reporting to programs that
 //! ask for it (Shift forces a selection instead), the wheel, and dragging
-//! separators and the scratch terminal's bottom edge. The scratch terminal,
-//! when shown, is the topmost pane.
+//! separators, the scratch terminal's bottom edge and scrollbar thumbs (a
+//! press on a pane's scrollbar lane is the bar's, see `scrollbar_view`). The
+//! scratch terminal, when shown, is the topmost pane.
 
 use egui::{CursorIcon, Event, LayerId, Modifiers, MouseWheelUnit, PointerButton, Pos2, Vec2};
 use jetty_config::SettingChange;
@@ -30,6 +31,7 @@ impl ClientApp {
             self.end_sep_drag();
             self.end_edge_drag();
             self.end_panel_drag();
+            self.scroll_drag = None;
             return;
         }
         let (time, mods, hover) = self
@@ -174,6 +176,9 @@ impl ClientApp {
             });
             return;
         }
+        if self.press_lane(pos, button == PointerButton::Primary) {
+            return;
+        }
         let Some((term, _)) = self.pane_at(pos) else {
             return;
         };
@@ -215,6 +220,7 @@ impl ClientApp {
             self.end_sep_drag();
             self.end_edge_drag();
             self.end_panel_drag();
+            self.scroll_drag = None;
         }
         if let Some(r) = self.reported
             && button_number(button) == Some(r.button)
@@ -252,7 +258,7 @@ impl ClientApp {
     }
 
     fn moved(&mut self, pos: Pos2, keymods: Modifiers) {
-        if self.drag_edge(pos) || self.drag_panel(pos) {
+        if self.drag_edge(pos) || self.drag_panel(pos) || self.drag_scroll(pos) {
             return;
         }
         if let Some(drag) = &mut self.sep_drag {
