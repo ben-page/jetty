@@ -34,10 +34,16 @@ pub struct ChromeColors {
     /// A hovered row in a drop-down menu: as far from `popup` as `hover`
     /// is from `bg`, so the row under the pointer shows.
     pub popup_hover: Color32,
-    /// Emphasised text; readable on `bg`, `hover`, `active` and `popup_hover`.
+    /// A framed button at rest (dialogs, toasts, the Overview's rows): a
+    /// step past `popup`, so it shows on a dialog as well as on the bar.
+    pub button: Color32,
+    /// A hovered framed button: a step past `button`.
+    pub button_hover: Color32,
+    /// Emphasised text; readable on `bg`, `hover`, `active`, `popup_hover`,
+    /// `button` and `button_hover`.
     pub strong: Color32,
-    /// Ordinary chrome text; readable on `bg`, `hover`, `popup`, `active`
-    /// and `popup_hover`.
+    /// Ordinary chrome text; readable on `bg`, `hover`, `popup`, `active`,
+    /// `popup_hover` and `button`.
     pub text: Color32,
     /// De-emphasised text. Guarded only against `bg` and `popup`: draw it on
     /// unfilled chrome and in pop-ups, never on a `hover` or `active` fill
@@ -130,6 +136,9 @@ pub fn chrome_colors(scheme: &ColorScheme) -> ChromeColors {
     // `popup` plus a little more than the bar-to-hover step: egui draws a
     // drop-down on `popup`, and a row one percent off it would not show.
     let popup_hover = mix(bg, fg, 0.11);
+    // Framed buttons rest a step past `popup` (dialogs sit on it) and
+    // brighten (or darken) by another step under the pointer.
+    let (button, button_hover) = (mix(bg, fg, 0.13), mix(bg, fg, 0.17));
     // Dark or light by the black/white crossover, not luminance 0.5: on a
     // mid grey (#999999, luminance 0.32) black reads far better than white.
     let (white, black) = (Rgb(255, 255, 255), Rgb(0, 0, 0));
@@ -141,10 +150,15 @@ pub fn chrome_colors(scheme: &ColorScheme) -> ChromeColors {
         active: color32(active),
         popup: color32(popup),
         popup_hover: color32(popup_hover),
-        strong: color32(guard(fg, &[bar, hover, active, popup_hover])),
+        button: color32(button),
+        button_hover: color32(button_hover),
+        strong: color32(guard(
+            fg,
+            &[bar, hover, active, popup_hover, button, button_hover],
+        )),
         text: color32(guard(
             mix(fg, bg, 0.25),
-            &[bar, hover, popup, active, popup_hover],
+            &[bar, hover, popup, active, popup_hover, button],
         )),
         dim: color32(guard(scheme.palette[8], &[bar, popup])),
         dark,
@@ -245,8 +259,10 @@ pub fn apply_style_to(style: &mut Style, colors: &ChromeColors) {
     v.widgets.hovered.fg_stroke = Stroke::new(1.0, colors.strong);
     v.widgets.active.fg_stroke = Stroke::new(1.0, colors.strong);
     v.widgets.open.fg_stroke = Stroke::new(1.0, colors.strong);
-    v.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
-    v.widgets.hovered.weak_bg_fill = colors.hover;
+    // Framed buttons (dialogs, toasts, the Overview) show a quiet fill at
+    // rest; menus stay frameless through `menu_styles`.
+    v.widgets.inactive.weak_bg_fill = colors.button;
+    v.widgets.hovered.weak_bg_fill = colors.button_hover;
     v.widgets.active.weak_bg_fill = colors.active;
     v.widgets.open.weak_bg_fill = colors.active;
     v.widgets.inactive.bg_stroke = Stroke::NONE;
@@ -382,21 +398,28 @@ mod tests {
 
     #[test]
     fn chrome_text_is_readable_on_every_scheme() {
-        // Fill matrix: strong on bg, hover, active, popup_hover; text on bg,
-        // hover, popup, active, popup_hover; dim on bg and popup only (never
-        // on a hover or active fill).
+        // Fill matrix: strong on bg, hover, active, popup_hover, button,
+        // button_hover; text on bg, hover, popup, active, popup_hover,
+        // button; dim on bg and popup only (never on a hover or active fill).
         for name in SCHEME_NAMES {
             let c = chrome_colors(&scheme(name).unwrap());
             let matrix = [
                 (
                     "strong",
                     c.strong,
-                    vec![c.bg, c.hover, c.active, c.popup_hover],
+                    vec![
+                        c.bg,
+                        c.hover,
+                        c.active,
+                        c.popup_hover,
+                        c.button,
+                        c.button_hover,
+                    ],
                 ),
                 (
                     "text",
                     c.text,
-                    vec![c.bg, c.hover, c.popup, c.active, c.popup_hover],
+                    vec![c.bg, c.hover, c.popup, c.active, c.popup_hover, c.button],
                 ),
                 ("dim", c.dim, vec![c.bg, c.popup]),
             ];
@@ -432,6 +455,37 @@ mod tests {
             let w = &st.visuals.widgets;
             assert_eq!(w.inactive.weak_bg_fill, Color32::TRANSPARENT, "{what}");
             assert_eq!(w.hovered.weak_bg_fill, hover, "{what}");
+        }
+    }
+
+    #[test]
+    fn framed_buttons_have_a_resting_fill_that_shows_and_reads() {
+        for name in SCHEME_NAMES {
+            let c = chrome_colors(&scheme(name).unwrap());
+            let mut st = egui::Style::default();
+            apply_style_to(&mut st, &c);
+            let w = &st.visuals.widgets;
+            assert_ne!(w.inactive.weak_bg_fill, Color32::TRANSPARENT, "{name}");
+            // As visible as a hovered title on the bar: on the bar, on a
+            // dialog (popup), and when hovered.
+            let step = contrast32(c.hover, c.bg) - 0.005;
+            let rest = w.inactive.weak_bg_fill;
+            for (what, a, b) in [
+                ("rest on bg", rest, c.bg),
+                ("rest on popup", rest, c.popup),
+                ("hover on rest", w.hovered.weak_bg_fill, rest),
+            ] {
+                let r = contrast32(a, b);
+                assert!(r >= step, "{name}: {what} {r:.3} < {step:.3}");
+            }
+            for (state, v) in [
+                ("rest", w.inactive),
+                ("hover", w.hovered),
+                ("pressed", w.active),
+            ] {
+                let r = contrast32(v.fg_stroke.color, v.weak_bg_fill);
+                assert!(r >= 4.5, "{name}: button text at {state} is {r:.2}");
+            }
         }
     }
 

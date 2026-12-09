@@ -116,6 +116,42 @@ pub(super) fn restart_server_dialog() -> Dialog {
     }
 }
 
+/// The banner's fill: a dark red, whatever the scheme.
+const BANNER_FILL: Color32 = Color32::from_rgb(0x6b, 0x24, 0x24);
+
+/// The "server stopped" banner's panel: its own fill, no separator line.
+fn banner_panel() -> egui::Panel {
+    egui::Panel::top("jetty-banner")
+        .frame(
+            Frame::new()
+                .fill(BANNER_FILL)
+                .inner_margin(Margin::symmetric(8, 4)),
+        )
+        .show_separator_line(false)
+}
+
+/// The banner button's look: white text on reds a step lighter than the
+/// banner, whatever the scheme (the chrome's text and fills are made for
+/// the chrome background, not for the banner's red).
+fn banner_button_style(style: &mut egui::Style) {
+    let w = &mut style.visuals.widgets;
+    for (v, fill) in [
+        (&mut w.inactive, Color32::from_rgb(0x8a, 0x34, 0x34)),
+        (&mut w.hovered, Color32::from_rgb(0x9e, 0x3d, 0x3d)),
+        (&mut w.active, Color32::from_rgb(0x7a, 0x2c, 0x2c)),
+    ] {
+        v.weak_bg_fill = fill;
+        v.fg_stroke = Stroke::new(1.0, Color32::WHITE);
+    }
+}
+
+/// The notice line's panel: the chrome's fill and no separator line.
+fn notice_panel(colors: &crate::chrome::ChromeColors) -> egui::Panel {
+    egui::Panel::bottom("jetty-notice")
+        .frame(crate::chrome::bar_frame(colors))
+        .show_separator_line(false)
+}
+
 /// The notice line while resize mode is on.
 const RESIZE_HINT: &str = "Resize panes: arrows (Shift: 5 cells); Enter or Esc to finish.";
 
@@ -150,25 +186,24 @@ impl ClientApp {
 
         if let Some((text, action)) = banner(&LinkStatus::of(&self.link)) {
             let mut clicked = false;
-            egui::Panel::top("jetty-banner")
-                .frame(
-                    Frame::new()
-                        .fill(Color32::from_rgb(0x6b, 0x24, 0x24))
-                        .inner_margin(Margin::symmetric(8, 4)),
-                )
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.colored_label(Color32::WHITE, text);
-                        let label = match action {
-                            BannerAction::None => None,
-                            BannerAction::Reconnect => Some("Restart"),
-                            BannerAction::RestartServer => Some("Restart server"),
-                        };
-                        if let Some(label) = label {
-                            clicked = ui.button(label).clicked();
-                        }
-                    });
+            banner_panel().show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.colored_label(Color32::WHITE, text);
+                    let label = match action {
+                        BannerAction::None => None,
+                        BannerAction::Reconnect => Some("Restart"),
+                        BannerAction::RestartServer => Some("Restart server"),
+                    };
+                    if let Some(label) = label {
+                        clicked = ui
+                            .scope(|ui| {
+                                banner_button_style(ui.style_mut());
+                                ui.button(label).clicked()
+                            })
+                            .inner;
+                    }
                 });
+            });
             if clicked {
                 match action {
                     BannerAction::None => {}
@@ -179,13 +214,13 @@ impl ClientApp {
         }
 
         if self.resize_mode.is_some() {
-            egui::Panel::bottom("jetty-notice").show(ui, |ui| {
+            notice_panel(&self.chrome).show(ui, |ui| {
                 ui.label(RESIZE_HINT);
             });
         } else if let Some((text, at)) = &self.notice {
             let shown = at.elapsed();
             if shown < NOTICE_TIME {
-                egui::Panel::bottom("jetty-notice").show(ui, |ui| {
+                notice_panel(&self.chrome).show(ui, |ui| {
                     ui.label(text.as_str());
                 });
                 self.ctx
@@ -593,6 +628,57 @@ pub(super) fn grid_rect(outer: egui::Rect, ppp: f32) -> egui::Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_banner_button_reads_on_every_scheme() {
+        use crate::chrome::{apply_style_to, chrome_colors, contrast32};
+        for name in jetty_config::SCHEME_NAMES {
+            let mut st = egui::Style::default();
+            apply_style_to(
+                &mut st,
+                &chrome_colors(&jetty_config::scheme(name).unwrap()),
+            );
+            banner_button_style(&mut st);
+            let w = &st.visuals.widgets;
+            for (state, v) in [
+                ("rest", w.inactive),
+                ("hover", w.hovered),
+                ("pressed", w.active),
+            ] {
+                // A transparent fill shows the banner's own.
+                let fill = if v.weak_bg_fill.a() == 0 {
+                    BANNER_FILL
+                } else {
+                    v.weak_bg_fill
+                };
+                let r = contrast32(v.fg_stroke.color, fill);
+                assert!(r >= 4.5, "{name}: banner button text at {state} is {r:.2}");
+            }
+        }
+    }
+
+    /// The line segments a panel drew in one headless frame.
+    fn panel_lines(panel: impl FnOnce() -> egui::Panel) -> usize {
+        let ctx = egui::Context::default();
+        let mut panel = Some(panel);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            if let Some(p) = panel.take() {
+                p().show(ui, |ui| ui.label("notice"));
+            }
+        });
+        out.textures_delta.clear();
+        out.shapes
+            .iter()
+            .filter(|cs| matches!(cs.shape, egui::Shape::LineSegment { .. }))
+            .count()
+    }
+
+    #[test]
+    fn the_banner_and_notice_draw_no_separator_line() {
+        let colors = crate::chrome::chrome_colors(&jetty_config::ColorScheme::default());
+        assert_eq!(panel_lines(banner_panel), 0, "banner");
+        assert_eq!(panel_lines(|| notice_panel(&colors)), 0, "notice");
+    }
 
     fn incompatible(server_proto: u32) -> LinkStatus<'static> {
         LinkStatus::Conn(ConnState::Incompatible {
