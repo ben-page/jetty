@@ -9,6 +9,7 @@ mod context;
 mod ids;
 mod layout;
 mod lifecycle;
+pub mod links;
 mod model;
 mod notify;
 mod pacer;
@@ -42,6 +43,7 @@ pub use context::{
 pub use ids::{IdGen, SessionId, TabId, TerminalId, WindowId, WorkspaceId};
 pub use layout::{FocusDir, Layout, MAX_SPLIT_DEPTH, Rect, Removal, SplitDir, grid_dims};
 pub use lifecycle::{DEFAULT_TITLE, Effect, Model, WorkspaceDest};
+pub use links::{Base, Detected, DetectedKind, LinkTarget, RawLink, Refusal, detect, resolve};
 pub use model::{
     AgentInfo, Attention, Cwd, Launch, MAX_WORKSPACE_NAME, Scratch, Tab, TerminalInfo, Workspace,
 };
