@@ -13,7 +13,8 @@ use std::time::Duration;
 use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use jetty_platform::{Stream, peer_is_us, set_read_timeout, shutdown_stream};
 use jetty_protocol::{
-    AttachTo, ClientMsg, FrameReader, PROTO_VERSION, ServerMsg, validate_server_msg, write_msg,
+    AttachTo, ClientMsg, FrameReader, PROTO_VERSION, SUPPORTED_PROTOS, ServerMsg, accepts,
+    validate_server_msg, write_msg,
 };
 
 use crate::TrayError;
@@ -73,7 +74,7 @@ pub fn connect_tray(stream: Stream) -> Result<TrayConnection, TrayError> {
         Err(e) => return Err(handshake_error(e)),
     };
     match first {
-        ServerMsg::Welcome { proto, .. } if proto == PROTO_VERSION => {}
+        ServerMsg::Welcome { proto, .. } if accepts(SUPPORTED_PROTOS, proto) => {}
         ServerMsg::Welcome {
             proto,
             server_version,

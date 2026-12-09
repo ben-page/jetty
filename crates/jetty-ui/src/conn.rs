@@ -18,7 +18,7 @@
 
 use std::io::{self, Read};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -29,8 +29,8 @@ use jetty_platform::{
     shutdown_stream,
 };
 use jetty_protocol::{
-    AttachTo, ClientMsg, FrameReader, LaunchSpec, PROTO_VERSION, ServerMsg, validate_server_msg,
-    write_msg,
+    AttachTo, ClientMsg, FrameReader, LaunchSpec, PROTO_VERSION, SUPPORTED_PROTOS, ServerMsg,
+    accepts, validate_server_msg, write_msg,
 };
 
 use crate::latency::FrameStamps;
@@ -154,6 +154,8 @@ const POLL: Duration = Duration::from_millis(100);
 struct Shared {
     state: Mutex<ConnState>,
     stop: AtomicBool,
+    /// The version `Welcome` was accepted at; 0 before.
+    proto: AtomicU32,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -161,6 +163,19 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Shared {
+    #[cfg(test)]
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(ConnState::Connecting),
+            stop: AtomicBool::new(false),
+            proto: AtomicU32::new(0),
+        }
+    }
+
+    fn proto(&self) -> Option<u32> {
+        Some(self.proto.load(Ordering::SeqCst)).filter(|&p| p != 0)
+    }
+
     /// Sets the state unless the connection already ended for a known
     /// reason (a later EOF must not turn `Closed` into `ServerGone`).
     fn end_with(&self, state: ConnState) {
@@ -180,11 +195,24 @@ pub struct Connection<T: Transport> {
 }
 
 impl<T: Transport> Connection<T> {
+    /// The negotiated protocol version once `Welcome` was accepted; `None`
+    /// before.
+    #[must_use]
+    pub fn proto(&self) -> Option<u32> {
+        self.shared.proto()
+    }
+
     /// Starts the reader and writer threads and queues `Hello`, then
     /// `Attach { to: attach, launch }` (`launch` starts a workspace the
     /// attach creates; the app passes the default profile). `repaint` runs
     /// after each message or state change (the app passes
     /// `ctx.request_repaint`).
+    ///
+    /// `Attach` is queued right behind `Hello`, which only a client that
+    /// speaks one version may do (the server reads `Attach` after it sent
+    /// `Welcome`). The ADR rule: a client that speaks more than one version
+    /// sends nothing after `Hello` until `Welcome` arrives, since the
+    /// negotiated version decides how later messages are encoded.
     ///
     /// # Errors
     /// A thread could not be started.
@@ -219,6 +247,7 @@ impl<T: Transport> Connection<T> {
         let shared = Arc::new(Shared {
             state: Mutex::new(ConnState::Connecting),
             stop: AtomicBool::new(false),
+            proto: AtomicU32::new(0),
         });
         let (out, out_rx) = unbounded::<ClientMsg>();
         let (in_tx, incoming) = unbounded::<ServerMsg>();
@@ -322,7 +351,7 @@ fn read_loop<T: Transport>(
                 {
                     trace.received(u.seq, jetty_platform::monotonic_ns());
                 }
-                let next = handle(msg, shared, incoming);
+                let next = handle(msg, shared, incoming, SUPPORTED_PROTOS);
                 repaint.call();
                 if matches!(next, Next::Stop) {
                     return;
@@ -340,7 +369,12 @@ fn read_loop<T: Transport>(
 
 /// Applies one server message: validation, handshake, `WindowClosed`, or
 /// delivery to the UI.
-fn handle(msg: ServerMsg, shared: &Shared, incoming: &Sender<ServerMsg>) -> Next {
+fn handle(
+    msg: ServerMsg,
+    shared: &Shared,
+    incoming: &Sender<ServerMsg>,
+    supported: &[u32],
+) -> Next {
     if let Err(e) = validate_server_msg(&msg) {
         tracing::warn!(error = %e, "invalid message from server; treating it as gone");
         shared.end_with(ConnState::ServerGone);
@@ -351,9 +385,10 @@ fn handle(msg: ServerMsg, shared: &Shared, incoming: &Sender<ServerMsg>) -> Next
             proto,
             server_version,
         } => {
-            if proto == PROTO_VERSION {
+            if accepts(supported, proto) {
                 let mut cur = lock(&shared.state);
                 if *cur == ConnState::Connecting {
+                    shared.proto.store(proto, Ordering::SeqCst);
                     *cur = ConnState::Ready;
                 }
                 Next::Continue
@@ -724,6 +759,43 @@ mod tests {
         assert!(matches!(sent[0], ClientMsg::Hello { proto, .. } if proto == PROTO_VERSION));
         assert!(matches!(sent[1], ClientMsg::Attach { .. }));
         assert!(matches!(sent[2], ClientMsg::Pace { .. }));
+    }
+
+    #[test]
+    fn welcome_at_a_supported_older_version_is_accepted() {
+        let shared = Shared::new();
+        let (tx, _rx) = unbounded();
+        let older = PROTO_VERSION - 3;
+        let msg = ServerMsg::Welcome {
+            proto: older,
+            server_version: "0.9.0".into(),
+        };
+        handle(msg, &shared, &tx, &[PROTO_VERSION, older]);
+        assert_eq!(*lock(&shared.state), ConnState::Ready);
+        assert_eq!(shared.proto(), Some(older));
+    }
+
+    #[test]
+    fn welcome_at_an_unsupported_version_is_incompatible() {
+        let shared = Shared::new();
+        let (tx, _rx) = unbounded();
+        let msg = ServerMsg::Welcome {
+            proto: PROTO_VERSION - 1,
+            server_version: "0.9.0".into(),
+        };
+        handle(msg, &shared, &tx, &[PROTO_VERSION]);
+        assert!(matches!(
+            *lock(&shared.state),
+            ConnState::Incompatible { .. }
+        ));
+        assert_eq!(shared.proto(), None);
+    }
+
+    #[test]
+    fn proto_is_none_before_welcome() {
+        let (fake, _sent) = Fake::new(vec![]);
+        let c = Connection::new(fake, AttachTo::Default, None, no_repaint()).unwrap();
+        assert_eq!(c.proto(), None);
     }
 
     #[test]

@@ -41,6 +41,44 @@ fn proto_version_is_16() {
     assert_eq!(PROTO_VERSION, 16);
 }
 
+/// The handshake's bytes never change shape (ADR-0012): a newer or older
+/// peer must still read them. Literal bytes, written by hand: a 4-byte
+/// little-endian length, the variant, the varint version (16 = 0x10), then
+/// the length-prefixed "1.0.0" (31 2e 30 2e 30).
+#[test]
+fn handshake_messages_are_frozen() {
+    let hello = ClientMsg::Hello {
+        proto: 16,
+        client_version: "1.0.0".into(),
+    };
+    let welcome = ServerMsg::Welcome {
+        proto: 16,
+        server_version: "1.0.0".into(),
+    };
+    let incompatible = ServerMsg::Incompatible {
+        server_proto: 16,
+        server_version: "1.0.0".into(),
+    };
+    assert_eq!(
+        framed(&hello),
+        [
+            0x08, 0, 0, 0, 0x00, 0x10, 0x05, 0x31, 0x2e, 0x30, 0x2e, 0x30
+        ]
+    );
+    assert_eq!(
+        framed(&welcome),
+        [
+            0x08, 0, 0, 0, 0x00, 0x10, 0x05, 0x31, 0x2e, 0x30, 0x2e, 0x30
+        ]
+    );
+    assert_eq!(
+        framed(&incompatible),
+        [
+            0x08, 0, 0, 0, 0x01, 0x10, 0x05, 0x31, 0x2e, 0x30, 0x2e, 0x30
+        ]
+    );
+}
+
 #[test]
 fn client_messages_are_pinned() {
     assert_bytes(

@@ -128,12 +128,12 @@ fn trickling_hello_is_cut_at_the_total_deadline() {
 }
 
 #[test]
-fn incompatible_proto_gets_incompatible() {
+fn older_client_gets_incompatible() {
     let server = TestServer::start();
     let s = server.raw_stream();
     let hello = ClientMsg::Hello {
-        proto: PROTO_VERSION + 1,
-        client_version: "future".into(),
+        proto: PROTO_VERSION - 1,
+        client_version: "past".into(),
     };
     write_msg(&mut &s, &hello).expect("send");
     set_read_timeout(&s, Some(LIVENESS)).expect("timeout");
@@ -154,6 +154,47 @@ fn incompatible_proto_gets_incompatible() {
         c.workspace.as_ref().map(|w| w.name.as_str()),
         Some("workspace-1")
     );
+}
+
+#[test]
+fn newer_client_is_welcomed_at_the_servers_version() {
+    let server = TestServer::start();
+    let s = server.raw_stream();
+    let hello = ClientMsg::Hello {
+        proto: PROTO_VERSION + 5,
+        client_version: "future".into(),
+    };
+    write_msg(&mut &s, &hello).expect("send");
+    set_read_timeout(&s, Some(LIVENESS)).expect("timeout");
+    let mut reader = FrameReader::new(&s);
+    match reader.read_msg::<ServerMsg>().expect("read") {
+        Some(ServerMsg::Welcome { proto, .. }) => assert_eq!(proto, PROTO_VERSION),
+        other => panic!("expected Welcome, got {other:?}"),
+    }
+}
+
+/// The order a client that speaks several versions uses (D6): nothing after
+/// `Hello` until `Welcome` arrives.
+#[test]
+fn attach_after_welcome_is_accepted() {
+    let server = TestServer::start();
+    let s = server.raw_stream();
+    send_hello(&s);
+    set_read_timeout(&s, Some(LIVENESS)).expect("timeout");
+    let mut reader = FrameReader::new(&s);
+    match reader.read_msg::<ServerMsg>().expect("read") {
+        Some(ServerMsg::Welcome { proto, .. }) => assert_eq!(proto, PROTO_VERSION),
+        other => panic!("expected Welcome, got {other:?}"),
+    }
+    let attach = ClientMsg::Attach {
+        to: AttachTo::Default,
+        launch: None,
+    };
+    write_msg(&mut &s, &attach).expect("send Attach");
+    match reader.read_msg::<ServerMsg>().expect("read") {
+        Some(ServerMsg::Workspace(_)) => {}
+        other => panic!("expected Workspace, got {other:?}"),
+    }
 }
 
 fn send_hello(s: &jetty_platform::Stream) {

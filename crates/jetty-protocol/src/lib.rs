@@ -12,6 +12,7 @@ pub mod messages;
 pub mod positions;
 pub mod row;
 pub mod search;
+pub mod version;
 
 pub use caps::{
     CapError, MAX_ACTIVATION_TOKEN, MAX_ACTIVITY_ENTRIES, MAX_ACTIVITY_OUTPUT, MAX_AGENT_ID,
@@ -36,6 +37,7 @@ pub use messages::{
 pub use positions::{Pos, PosRange, ScreenView, SpanKind};
 pub use row::{Color, DecodedCell, EncodedRow, RowBuilder, Run, Style, decode_row, flags};
 pub use search::{CaseMode, Direction, PatternKind, SearchOutcome, SearchQuery};
+pub use version::{SUPPORTED_PROTOS, accepts, pick_proto};
 
 /// Protocol version exchanged in `Hello` / `Welcome`. Bumped on every wire
 /// change (ADR "feedback-tuned push protocol", Wire evolution); the golden
@@ -66,5 +68,5 @@ pub use search::{CaseMode, Direction, PatternKind, SearchOutcome, SearchQuery};
 /// - 14: `MarkAllSeen`; `Preview` may name the window's own terminal, and a subscribed window's panes
 ///   count as hidden except its preview (#128).
 /// - 15: `PromotePane`.
-/// - 16: `EndWorkspace`.
+/// - 16: `EndWorkspace`; servers negotiate (D5).
 pub const PROTO_VERSION: u32 = 16;

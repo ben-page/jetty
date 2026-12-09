@@ -12,7 +12,8 @@ use crossbeam_channel::Sender;
 use jetty_core::WindowId;
 use jetty_platform::{Listener, Stream, accept, peer_is_us, set_read_timeout};
 use jetty_protocol::{
-    ClientMsg, FrameReader, PROTO_VERSION, ServerMsg, validate_client_msg, write_msg,
+    ClientMsg, FrameReader, PROTO_VERSION, SUPPORTED_PROTOS, ServerMsg, pick_proto,
+    validate_client_msg, write_msg,
 };
 
 use crate::client::{self, QueueBudget, SharedStream};
@@ -104,7 +105,7 @@ fn handshake(
         tracing::debug!(error = %e, "invalid Hello");
         return;
     }
-    if *proto != PROTO_VERSION {
+    let Some(chosen) = pick_proto(SUPPORTED_PROTOS, *proto) else {
         tracing::info!(client_proto = proto, "incompatible client");
         let reply = ServerMsg::Incompatible {
             server_proto: PROTO_VERSION,
@@ -112,9 +113,9 @@ fn handshake(
         };
         let _ = write_msg(&mut writer, &reply);
         return;
-    }
+    };
     let welcome = ServerMsg::Welcome {
-        proto: PROTO_VERSION,
+        proto: chosen,
         server_version: SERVER_VERSION.into(),
     };
     if let Err(e) = write_msg(&mut writer, &welcome) {
@@ -122,19 +123,16 @@ fn handshake(
         return;
     }
     let (to, launch) = match reader.read_msg::<ClientMsg>() {
-        Ok(Some(msg @ ClientMsg::Attach { .. })) => {
+        Ok(Some(msg)) => {
             if let Err(e) = validate_client_msg(&msg) {
-                tracing::warn!(error = %e, "invalid Attach; closing the connection");
+                tracing::warn!(error = %e, "invalid message after Hello; closing the connection");
                 return;
             }
             let ClientMsg::Attach { to, launch } = msg else {
+                tracing::debug!("message after Hello was not Attach");
                 return;
             };
             (to, launch)
-        }
-        Ok(Some(_)) => {
-            tracing::debug!("message after Hello was not Attach");
-            return;
         }
         Ok(None) => return,
         Err(e) => {
