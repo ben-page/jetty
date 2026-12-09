@@ -46,6 +46,8 @@ mod keys;
 mod menu_mode;
 mod modes;
 mod overview;
+#[cfg(test)]
+mod overview_tests;
 mod persist;
 mod pointer;
 #[cfg(test)]

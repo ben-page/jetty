@@ -22,6 +22,17 @@ use crate::overview::overlay::{Effect, OverviewState, UpdateRoute, route_update}
 use crate::overview::preview::{PREVIEW_PAD, preview_key};
 use crate::term_view::TermView;
 
+/// Whether `ev` is the Escape key (pressed or released).
+fn is_escape(ev: &egui::Event) -> bool {
+    matches!(
+        ev,
+        egui::Event::Key {
+            key: egui::Key::Escape,
+            ..
+        }
+    )
+}
+
 impl ClientApp {
     /// Opens the overlay for `request` with the grouping, filter and search
     /// it had when last closed; already open, a Quit and End Everything
@@ -192,13 +203,19 @@ impl ClientApp {
     }
 
     /// Gives this frame's events to the overlay (menu mode first). Stops
-    /// when the overlay closes or a dialog opens.
+    /// when the overlay closes or a dialog opens. Escape with a popup open
+    /// (the Show menu) only closes the popup: egui does that when it draws
+    /// it.
     pub(super) fn overview_keys(&mut self) {
         let events = std::mem::take(&mut self.events);
         let has_workspace = self.has_workspace();
+        let popup_open = egui::Popup::is_any_open(&self.ctx);
         for ev in &events {
             if self.overview.is_none() || self.dialog.is_some() {
                 break;
+            }
+            if popup_open && is_escape(ev) {
+                continue;
             }
             if self.menu_mode_event(ev) {
                 continue;

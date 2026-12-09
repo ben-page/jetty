@@ -1,7 +1,7 @@
 //! The overlay's frame: where its parts go, and drawing them. In a window
 //! with a workspace the Overview is a centred panel over a dimmed window (a
 //! scrim that takes every click; a click on it outside the panel closes the
-//! Overview); in a window with no workspace it fills the pane area, since
+//! Overview, unless it dismisses an open menu); in a window with no workspace it fills the pane area, since
 //! there is nothing behind it. Inside the panel: the toolbar across the top,
 //! the rows on the left with the footer under them, the preview on the
 //! right. Space and fill separate the parts, never lines.
@@ -55,7 +55,8 @@ pub(crate) struct OverlayRects {
     pub(crate) panel: Rect,
     toolbar: Rect,
     list: Rect,
-    footer: Rect,
+    /// The row under the list where Clear all goes.
+    pub(crate) footer: Rect,
     title: Rect,
     /// The preview pane (the grid goes inside, padded like a pane).
     pub(crate) preview: Rect,
@@ -124,7 +125,7 @@ pub(crate) struct Look {
 }
 
 /// Draws the overlay: the scrim (taking every click: one outside the panel
-/// closes the Overview), the panel, the toolbar, the rows, the footer, the
+/// closes the Overview, unless it dismisses an open menu), the panel, the toolbar, the rows, the footer, the
 /// preview (its grid in `grid`, prepared by the window) and the row menu.
 /// Clicking a part moves the keyboard there.
 pub(crate) fn draw(
@@ -153,13 +154,17 @@ pub(crate) fn draw(
             }
             // Allocated first, so the parts drawn after it take their own
             // clicks and this takes every other one (nothing reaches the
-            // window below).
+            // window below). A click that dismisses the row menu or a popup
+            // (the Show menu, drawn later this frame) does only that.
+            let menu_open = s.menu.is_some() || egui::Popup::is_any_open(ctx);
             let back = ui.allocate_rect(whole, Sense::click());
             if back.clicked()
                 && let Some(p) = back.interact_pointer_pos()
             {
                 if !r.panel.contains(p) {
-                    s.effects.push(Effect::Close);
+                    if !menu_open {
+                        s.effects.push(Effect::Close);
+                    }
                 } else if r.title.union(r.preview).contains(p) {
                     s.focus = Focus::Preview;
                     s.menu = None;

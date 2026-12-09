@@ -17,6 +17,9 @@
 //! egui asks for no repaint of its own. [`ClientApp::pass`] runs a frame
 //! with a `Ui` (for drawing code) and returns the repaint it asked for;
 //! [`ClientApp::hover`] moves the pointer between frames.
+//! [`ClientApp::overview_frame`] runs one frame of the open Overview (its
+//! keys, then its drawing over [`AREA`]) a tenth of a second after the last,
+//! so a press and the next frame's release are an egui click.
 //!
 //! Every pointer call ([`ClientApp::feed`] and those built on it) advances the
 //! clock one second, so repeated presses on one spot are separate clicks, not
@@ -348,6 +351,27 @@ impl ClientApp {
         let ev = pos.map_or(Event::PointerGone, Event::PointerMoved);
         self.pass_with(time, vec![ev], |_, _| {});
         self.pass_with(time, Vec::new(), |_, _| {});
+    }
+
+    /// One frame of the window with the Overview open, a tenth of a second
+    /// after the last (so a press and its release a frame later are a
+    /// click): the overlay takes `events` as keys, is drawn over [`AREA`]
+    /// (the whole window), then `after` draws over it, as a popup drawn
+    /// later in the frame would.
+    pub(super) fn overview_frame(
+        &mut self,
+        events: &[Event],
+        mut after: impl FnMut(&egui::Context),
+    ) {
+        let time = self.ctx.input(|i| i.time) + 0.1;
+        self.pass_with(time, events.to_vec(), |app, _| {
+            app.events = events.to_vec();
+            app.overview_keys();
+            if let Some((rects, grid)) = app.overview_layout(AREA, AREA) {
+                app.draw_overview(&rects, grid);
+            }
+            after(&app.ctx.clone());
+        });
     }
 
     fn pass_with(
