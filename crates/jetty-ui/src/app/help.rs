@@ -3,11 +3,12 @@
 
 use std::io;
 
-use egui::{Context, Grid, Key, Ui};
+use egui::{Context, Grid, Key, RichText, TextureHandle, Ui, vec2};
 
 use super::dialog_frame::{NARROW, WIDE, dialog};
 use super::{ClientApp, Dialog};
 use crate::help::{REPOSITORY_URL, USER_GUIDES_URL, about_lines, shortcut_rows};
+use crate::icon::icon_image;
 
 impl ClientApp {
     /// Help › Keyboard Shortcuts: lists the shortcuts as they are bound now.
@@ -58,15 +59,56 @@ pub(super) fn show_shortcuts(ctx: &Context, rows: &[(String, String)]) -> bool {
     dialog(ctx, WIDE, body, close_row)
 }
 
+/// The About icon's side, in points.
+const ICON_SIZE: f32 = 64.0;
+
+/// About's icon texture: loaded the first time About opens, then kept.
+#[derive(Default)]
+pub(super) enum AboutIcon {
+    #[default]
+    Unloaded,
+    /// The embedded PNG did not decode; About draws without the icon.
+    Missing,
+    Loaded(TextureHandle),
+}
+
+impl AboutIcon {
+    /// The texture, loading it on first use.
+    fn get(&mut self, ctx: &Context) -> Option<&TextureHandle> {
+        if matches!(self, Self::Unloaded) {
+            *self = match icon_image() {
+                Some(image) => Self::Loaded(ctx.load_texture(
+                    "jetty-about-icon",
+                    image,
+                    egui::TextureOptions::LINEAR,
+                )),
+                None => Self::Missing,
+            };
+        }
+        match self {
+            Self::Loaded(texture) => Some(texture),
+            _ => None,
+        }
+    }
+}
+
 /// The About dialog: version, protocol, license and the repository.
-pub(super) fn show_about(ctx: &Context) -> bool {
+pub(super) fn show_about(ctx: &Context, icon: &mut AboutIcon) -> bool {
+    let icon = icon.get(ctx);
     let body = |ui: &mut Ui| {
         let [version, protocol, license] = about_lines();
-        ui.heading(version);
-        ui.label(protocol);
-        ui.label(license);
-        // A plain label: the UI opens no links itself (the browser is a port).
-        ui.label(REPOSITORY_URL);
+        ui.vertical_centered(|ui| {
+            if let Some(icon) = icon {
+                ui.add(egui::Image::new(icon).fit_to_exact_size(vec2(ICON_SIZE, ICON_SIZE)));
+                ui.add_space(12.0);
+            }
+            ui.heading(version);
+            let weak = ui.visuals().weak_text_color();
+            ui.label(RichText::new(protocol).color(weak));
+            ui.label(RichText::new(license).color(weak));
+            // A plain label: the UI opens no links itself (the browser is a port).
+            ui.label(RichText::new(REPOSITORY_URL).color(weak));
+        });
     };
     dialog(ctx, NARROW, body, close_row)
 }
@@ -79,6 +121,7 @@ fn close_row(ui: &mut Ui) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::{ClientApp, Dialog};
 
     #[test]
     fn a_failed_open_names_the_error_and_the_address() {
@@ -87,5 +130,78 @@ mod tests {
             guides_failure_notice(&e),
             "Could not open the user guides: no xdg-open. They are at https://github.com/ben-page/jetty/blob/main/docs/user/README.md."
         );
+    }
+
+    use egui::{FullOutput, Shape};
+
+    use crate::app::test_support::AREA;
+
+    fn about_shown(app: &mut ClientApp, frames: usize) -> FullOutput {
+        app.dialog = Some(Dialog::About);
+        app.show_dialog(AREA, frames, Vec::new())
+    }
+
+    fn all_shapes(out: &FullOutput) -> Vec<&Shape> {
+        fn walk<'a>(s: &'a Shape, all: &mut Vec<&'a Shape>) {
+            if let Shape::Vec(v) = s {
+                for s in v {
+                    walk(s, all);
+                }
+            } else {
+                all.push(s);
+            }
+        }
+        let mut all = Vec::new();
+        out.shapes.iter().for_each(|c| walk(&c.shape, &mut all));
+        all
+    }
+
+    #[test]
+    fn about_shows_the_icon_above_the_version() {
+        let mut app = ClientApp::for_test();
+        let out = about_shown(&mut app, 8);
+        let shapes = all_shapes(&out);
+        let image = shapes
+            .iter()
+            .find_map(|s| match s {
+                Shape::Rect(r) if r.brush.is_some() => Some(r.rect),
+                _ => None,
+            })
+            .expect("About draws the icon");
+        assert!(
+            (image.width() - 64.0).abs() < 1.0 && (image.height() - 64.0).abs() < 1.0,
+            "{image:?}"
+        );
+        let top_of = |wanted: &str| {
+            shapes
+                .iter()
+                .find_map(|s| match s {
+                    Shape::Text(t) if t.galley.text() == wanted => Some(t),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{wanted:?} is drawn"))
+        };
+        let version = top_of(&about_lines()[0]);
+        let version_top = version.galley.rect.translate(version.pos.to_vec2()).top();
+        assert!(image.bottom() <= version_top, "{image:?} vs {version_top}");
+        let url = top_of(REPOSITORY_URL);
+        let weak = egui::Context::default()
+            .global_style()
+            .visuals
+            .weak_text_color();
+        assert_eq!(url.galley.job.sections[0].format.color, weak);
+    }
+
+    #[test]
+    fn the_about_texture_is_loaded_once() {
+        let mut app = ClientApp::for_test();
+        about_shown(&mut app, 1);
+        let id = |app: &ClientApp| match &app.about_icon {
+            AboutIcon::Loaded(t) => Some(t.id()),
+            _ => None,
+        };
+        let first = id(&app).expect("About loaded its icon");
+        about_shown(&mut app, 1);
+        assert_eq!(id(&app), Some(first));
     }
 }

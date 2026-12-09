@@ -106,7 +106,9 @@ impl ClientApp {
             }
             Dialog::Palette(_) => {}
             Dialog::Shortcuts(rows) => close = help::show_shortcuts(&ctx, rows),
-            Dialog::About => close = help::show_about(&ctx),
+            Dialog::About => {
+                close = help::show_about(&ctx, &mut self.about_icon);
+            }
             Dialog::Consent(c) => {
                 let p = show_consent(&ctx, c);
                 send.extend(consent::reply(&c.view.adapter, p));

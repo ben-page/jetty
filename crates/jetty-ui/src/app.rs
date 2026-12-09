@@ -586,6 +586,8 @@ pub struct ClientApp {
     copy_targets: VecDeque<CopyTarget>,
 
     dialog: Option<Dialog>,
+    /// About's icon, loaded the first time About opens.
+    about_icon: help::AboutIcon,
     /// Consent requests that arrived while a dialog was open.
     consent_queue: crate::consent::ConsentQueue,
     notice: Option<(String, Instant)>,
@@ -737,6 +739,7 @@ impl ClientApp {
             pending_paste: None,
             copy_targets: VecDeque::new(),
             dialog: None,
+            about_icon: help::AboutIcon::default(),
             consent_queue: crate::consent::ConsentQueue::default(),
             notice: None,
             quitting: false,

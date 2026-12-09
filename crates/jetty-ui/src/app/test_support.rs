@@ -208,6 +208,7 @@ impl ClientApp {
             pending_paste: None,
             copy_targets: std::collections::VecDeque::new(),
             dialog: None,
+            about_icon: super::help::AboutIcon::default(),
             consent_queue: crate::consent::ConsentQueue::default(),
             notice: None,
             quitting: false,
