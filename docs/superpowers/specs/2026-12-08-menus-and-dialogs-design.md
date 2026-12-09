@@ -99,7 +99,7 @@ by the composition root (my call: an enabled stub keeps the letter and tells the
 
 ### 2. Promote Pane to Tab
 
-- **Message:** `ClientMsg::PromotePane { terminal: TerminalId }`.
+- **Message:** `ClientMsg::PromotePane { term: TerminalId }` (`term`, as `MoveTerminalToWorkspace` names it).
 - **Core:** `Model::promote_pane(t)` in `jetty-core`. The terminal leaves its tab's layout (as
   `move_terminal_to_workspace` already does with `remove_from_layout`) and becomes a new tab, in the same workspace,
   **directly after its old tab**. The new tab is active and focused on it. The old tab's focus moves the way closing a
