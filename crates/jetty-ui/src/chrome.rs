@@ -1,8 +1,8 @@
 //! The chrome's look: the bundled Inter fonts, the egui style and the colours.
 //!
 //! Every chrome colour is derived from the active colour scheme, so the menu
-//! bar and tab bar follow the terminal's background (dark or light) and a
-//! user's `[colors]` overrides. The chrome draws no lines of its own to
+//! bar and tab bar follow the terminal's background (dark or light) and the
+//! rest of the scheme. The chrome draws no lines of its own to
 //! separate the menu bar, tab bar and panes: surfaces differ by a shade.
 
 use egui::containers::menu::MenuConfig;

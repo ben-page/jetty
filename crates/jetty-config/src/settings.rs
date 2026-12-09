@@ -525,12 +525,13 @@ pub struct OverviewSettings {
 /// readable on the default background).
 ///
 /// In the file this is the `[colors]` table: `scheme = "<name>"` picks a
-/// named scheme (see [`crate::SCHEME_NAMES`]; default `crisp-dark`) and any
-/// other key overrides that field of it.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(try_from = "ColorsFile")]
+/// named scheme (see [`crate::SCHEME_NAMES`]; default `crisp-dark`). The
+/// colour override keys were removed; a file that has one is rejected.
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct ColorScheme {
+    /// The scheme's name: always one of [`crate::SCHEME_NAMES`].
+    pub name: &'static str,
     /// Default text color.
     pub foreground: Rgb,
     /// Default background color.
@@ -547,6 +548,7 @@ impl Default for ColorScheme {
     fn default() -> Self {
         let p = |r, g, b| Rgb(r, g, b);
         Self {
+            name: "crisp-dark",
             foreground: p(0xda, 0xda, 0xda),
             background: p(0x1b, 0x1c, 0x1f),
             cursor: p(0xda, 0xda, 0xda),
@@ -556,47 +558,53 @@ impl Default for ColorScheme {
     }
 }
 
-/// The `[colors]` table as written in the file.
+// Not derived: serde would require `'de: 'static` for the `&'static str` name.
+impl<'de> Deserialize<'de> for ColorScheme {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        ColorsFile::deserialize(d)?
+            .try_into()
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+/// The `[colors]` table as written in the file. The override keys are
+/// accepted only to be rejected with a message that names the key.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ColorsFile {
     scheme: Option<String>,
-    foreground: Option<Rgb>,
-    background: Option<Rgb>,
-    cursor: Option<Rgb>,
-    selection: Option<Rgb>,
-    palette: Option<[Rgb; 16]>,
+    foreground: Option<toml::Value>,
+    background: Option<toml::Value>,
+    cursor: Option<toml::Value>,
+    selection: Option<toml::Value>,
+    palette: Option<toml::Value>,
 }
 
 impl TryFrom<ColorsFile> for ColorScheme {
     type Error = String;
 
     fn try_from(f: ColorsFile) -> Result<Self, String> {
-        let mut s = match f.scheme.as_deref() {
-            None => Self::default(),
+        let removed = [
+            ("foreground", &f.foreground),
+            ("background", &f.background),
+            ("cursor", &f.cursor),
+            ("selection", &f.selection),
+            ("palette", &f.palette),
+        ];
+        if let Some((key, _)) = removed.iter().find(|(_, v)| v.is_some()) {
+            return Err(format!(
+                "colors.{key} was removed: colour overrides are gone; choose a `scheme`"
+            ));
+        }
+        match f.scheme.as_deref() {
+            None => Ok(Self::default()),
             Some(name) => schemes::scheme(name).ok_or_else(|| {
                 format!(
                     "unknown color scheme {name:?}; available: {}",
                     schemes::SCHEME_NAMES.join(", ")
                 )
-            })?,
-        };
-        if let Some(v) = f.foreground {
-            s.foreground = v;
+            }),
         }
-        if let Some(v) = f.background {
-            s.background = v;
-        }
-        if let Some(v) = f.cursor {
-            s.cursor = v;
-        }
-        if let Some(v) = f.selection {
-            s.selection = v;
-        }
-        if let Some(v) = f.palette {
-            s.palette = v;
-        }
-        Ok(s)
     }
 }
 
@@ -862,15 +870,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = write(
             &dir,
-            "scrollback_lines = 500\n[font]\nsize_px = 18.0\n[tabs]\nstyle = \"scroll\"\n[colors]\nbackground = \"#000000\"\n",
+            "scrollback_lines = 500\n[font]\nsize_px = 18.0\n[tabs]\nstyle = \"scroll\"\n[colors]\nscheme = \"gruvbox-dark\"\n",
         );
         let s = load(&p).unwrap();
         assert_eq!(s.scrollback_lines, 500);
         assert_eq!(s.font.size_px, 18.0);
         assert_eq!(s.font.family, None);
         assert_eq!(s.tabs.style, TabStyle::Scroll);
-        assert_eq!(s.colors.background, Rgb(0, 0, 0));
-        assert_eq!(s.colors.foreground, ColorScheme::default().foreground);
+        assert_eq!(s.colors.name, "gruvbox-dark");
         assert_eq!(s.emoji_font, "Noto Color Emoji");
     }
 
@@ -893,15 +900,12 @@ mod tests {
     fn bad_values_rejected() {
         let dir = tempfile::tempdir().unwrap();
         for text in [
-            "[colors]\nbackground = \"red\"\n",
-            "[colors]\nbackground = \"#12345\"\n",
             "[font]\nsize_px = 3.0\n",
             "[font]\nsize_px = 201.0\n",
             "scrollback_lines = 1000001\n",
             "[keys]\nnew_tab = \"ctrl+t\"\n",
             "[keys]\nbogus = \"ctrl+shift+t\"\n",
             "shell = []\n",
-            "[colors]\npalette = [\"#000000\"]\n",
             "[cursor]\nstyle = \"blink\"\n",
             "[cursor]\nstyle = \"Block\"\n",
             "[cursor]\nstyle = 1\n",
@@ -925,15 +929,34 @@ mod tests {
     }
 
     #[test]
-    fn fields_override_the_named_scheme() {
+    fn scheme_name_is_kept() {
         let dir = tempfile::tempdir().unwrap();
-        let p = write(
-            &dir,
-            "[colors]\nscheme = \"gruvbox-dark\"\nbackground = \"#000000\"\n",
-        );
-        let s = load(&p).unwrap();
-        assert_eq!(s.colors.background, Rgb(0, 0, 0));
-        assert_eq!(s.colors.foreground, Rgb(0xeb, 0xdb, 0xb2));
+        let p = write(&dir, "[colors]\nscheme = \"gruvbox-dark\"\n");
+        assert_eq!(load(&p).unwrap().colors.name, "gruvbox-dark");
+        let p = write(&dir, "");
+        assert_eq!(load(&p).unwrap().colors.name, "crisp-dark");
+    }
+
+    #[test]
+    fn each_removed_colour_key_names_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let pal = vec!["\"#000000\""; 16].join(", ");
+        for (key, value) in [
+            ("foreground", "\"#000000\"".to_string()),
+            ("background", "\"#000000\"".to_string()),
+            ("cursor", "\"#000000\"".to_string()),
+            ("selection", "\"#000000\"".to_string()),
+            ("palette", format!("[{pal}]")),
+        ] {
+            let p = write(
+                &dir,
+                &format!("[colors]\nscheme = \"gruvbox-dark\"\n{key} = {value}\n"),
+            );
+            let msg = load(&p).unwrap_err().to_string();
+            let want =
+                format!("colors.{key} was removed: colour overrides are gone; choose a `scheme`");
+            assert!(msg.contains(&want), "{msg:?} lacks {want:?}");
+        }
     }
 
     #[test]
@@ -956,19 +979,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = write(&dir, "[colors]\nscheme = \"crisp-dark\"\n");
         assert_eq!(load(&p).unwrap().colors, ColorScheme::default());
-    }
-
-    #[test]
-    fn palette_overrides_the_named_scheme() {
-        let dir = tempfile::tempdir().unwrap();
-        let pal = vec!["\"#010203\""; 16].join(", ");
-        let p = write(
-            &dir,
-            &format!("[colors]\nscheme = \"gruvbox-dark\"\npalette = [{pal}]\n"),
-        );
-        let s = load(&p).unwrap();
-        assert_eq!(s.colors.palette, [Rgb(1, 2, 3); 16]);
-        assert_eq!(s.colors.background, Rgb(0x28, 0x28, 0x28));
     }
 
     #[test]

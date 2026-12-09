@@ -121,7 +121,11 @@ const GRUVBOX_PALETTE: [Rgb; 16] = [
 /// Returns the scheme called `name`, or `None` if it is not in [`SCHEME_NAMES`].
 #[must_use]
 pub fn scheme(name: &str) -> Option<ColorScheme> {
-    let mut s = ColorScheme::default();
+    let name = *SCHEME_NAMES.iter().find(|n| **n == name)?;
+    let mut s = ColorScheme {
+        name,
+        ..ColorScheme::default()
+    };
     match name {
         "crisp-dark" => {}
         "crisp-light" => {

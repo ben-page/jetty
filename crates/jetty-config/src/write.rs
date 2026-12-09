@@ -177,10 +177,10 @@ mod tests {
     #[test]
     fn write_preserves_comments_and_layout() {
         let dir = tempfile::tempdir().unwrap();
-        let orig = "# my config\n\n[font]\nfamily = \"Fira Code\"  # the good one\n\n[colors]\nforeground = \"#ffffff\"\n";
+        let orig = "# my config\n\n[font]\nfamily = \"Fira Code\"  # the good one\n\n[colors]\nscheme = \"gruvbox-dark\"\n";
         let p = file(&dir, orig);
         write_setting(&p, &SettingChange::FontSize(16.0)).unwrap();
-        let want = "# my config\n\n[font]\nfamily = \"Fira Code\"  # the good one\nsize_px = 16.0\n\n[colors]\nforeground = \"#ffffff\"\n";
+        let want = "# my config\n\n[font]\nfamily = \"Fira Code\"  # the good one\nsize_px = 16.0\n\n[colors]\nscheme = \"gruvbox-dark\"\n";
         assert_eq!(fs::read_to_string(&p).unwrap(), want);
     }
 

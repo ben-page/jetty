@@ -52,20 +52,8 @@ Font Bigger, Font Smaller and Font Reset change one window only. Edit > Save Fon
 | Setting | Default | Range |
 |---|---|---|
 | `scheme` | `"crisp-dark"` | `crisp-dark`, `crisp-light`, `jetty-dark`, `solarized-dark`, `solarized-light`, `gruvbox-dark` |
-| `foreground`, `background`, `cursor`, `selection` | from the scheme | `"#rrggbb"` |
-| `palette` | from the scheme | exactly 16 colors, `"#rrggbb"`, ANSI 0 to 15 |
 
-Pick a scheme, then override any field of it:
-
-```toml
-[colors]
-scheme = "gruvbox-dark"
-cursor = "#ff8800"
-```
-
-`crisp-dark`: foreground `#dadada`, background `#1b1c1f`, cursor `#dadada`, selection `#213546`.
-`crisp-light`: foreground `#1c1e22`, background `#eeeeeb`, cursor `#1c1e22`, selection `#bfd4e7`.
-`jetty-dark` (the v0 look): foreground `#d8d8d8`, background `#181818`, cursor `#d8d8d8`, selection `#373b41`.
+Colour overrides were removed: a file that still sets `foreground`, `background`, `cursor`, `selection` or `palette` is rejected with a message naming the key.
 
 ## `[tabs]`
 
