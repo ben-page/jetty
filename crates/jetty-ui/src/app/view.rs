@@ -244,6 +244,9 @@ impl ClientApp {
         }
         self.fit_grid();
         let overview = self.overview_layout(self.ctx.content_rect(), area);
+        // Before the pane pass, which leaves a held terminal alone and sends
+        // the pane's size for one just let go.
+        self.sync_preview_hold(overview.map(|(_, grid)| grid));
 
         // Before the pane widgets, so the scratch terminal's (registered
         // last) takes the clicks where it covers a panel.
@@ -467,10 +470,11 @@ impl ClientApp {
         }
     }
 
-    /// Sends resizes for panes whose grid size changed and attaches the pane
+    /// Sends resizes for panes whose grid size changed (not for one the
+    /// Overview's preview holds, see `preview_hold`) and attaches the pane
     /// menus (the scratch terminal's last, so it is on top). Returns a
     /// command picked from a menu.
-    fn pane_widgets(&mut self, ui: &mut Ui) -> Option<Command> {
+    pub(super) fn pane_widgets(&mut self, ui: &mut Ui) -> Option<Command> {
         let mut picked = None;
         let shift = ui.input(|i| i.modifiers.shift);
         let scratch = self.geom.scratch_pane().map(|(t, _, _)| *t);
@@ -483,7 +487,8 @@ impl ClientApp {
                 h: inner.height() * self.ppp,
             };
             let (cols, rows) = grid_dims(px, self.cell_px.0, self.cell_px.1);
-            if self.resizes.changed(term, (cols, rows)) {
+            // The preview holds its terminal at the preview's size.
+            if !self.holds_size(term) && self.resizes.changed(term, (cols, rows)) {
                 self.send(ClientMsg::Resize { term, cols, rows });
             }
             let resp = ui.interact(outer, Id::unique(("jetty-pane", term.0)), Sense::CLICK);

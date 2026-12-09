@@ -16,7 +16,7 @@ use crate::overview::{CARD_GAP, GroupBy, Row, frame};
 /// A spot on the scrim, outside the panel.
 const ON_SCRIM: Pos2 = pos2(20.0, 20.0);
 
-fn overview_term(id: TerminalId, status: StatusView) -> OverviewTerminal {
+pub(super) fn overview_term(id: TerminalId, status: StatusView) -> OverviewTerminal {
     let mut t = OverviewTerminal::default();
     t.view.id = id;
     t.view.status = status;
@@ -27,7 +27,7 @@ fn overview_term(id: TerminalId, status: StatusView) -> OverviewTerminal {
 /// A window showing terminals 1 and 2 side by side, with the Overview open
 /// over it and a view listing both (terminal 2 Done, so Clear all shows),
 /// drawn twice so egui knows the panel's widgets.
-fn with_overview() -> ClientApp {
+pub(super) fn with_overview() -> ClientApp {
     let mut app = ClientApp::for_test();
     app.show(split(SplitDir::Right, term(1), term(2)));
     app.add_term(term(1), term_view(80, 24, 0, 0));
@@ -45,7 +45,7 @@ fn with_overview() -> ClientApp {
 
 /// The view of [`with_overview`]: its workspace `jetty`, shown here, with
 /// terminals 1 and 2 (2 Done).
-fn jetty_view(app: &ClientApp) -> OverviewView {
+pub(super) fn jetty_view(app: &ClientApp) -> OverviewView {
     let mut tab = OverviewTab::default();
     tab.id = TabId::from(10);
     tab.title = "zsh".to_owned();

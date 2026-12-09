@@ -391,6 +391,12 @@ impl ResizeTracker {
         self.0.insert(term, dims) != Some(dims)
     }
 
+    /// Forgets what was sent for `term`, so its next size goes out even if
+    /// unchanged (after the Overview's preview gave it another size).
+    pub fn forget(&mut self, term: TerminalId) {
+        self.0.remove(&term);
+    }
+
     /// Forgets terminals not in `keep`.
     pub fn retain(&mut self, keep: impl Fn(TerminalId) -> bool) {
         self.0.retain(|t, _| keep(*t));

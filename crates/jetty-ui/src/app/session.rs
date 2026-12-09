@@ -95,7 +95,7 @@ impl ClientApp {
 
     /// Waits on `rx` for the next connection, forgetting the old session's
     /// state.
-    fn reset(&mut self, rx: Receiver<Result<Connection<SocketTransport>, UiError>>) {
+    pub(super) fn reset(&mut self, rx: Receiver<Result<Connection<SocketTransport>, UiError>>) {
         self.link = Link::Connecting(rx);
         self.ws = None;
         self.active_layout = None;
@@ -107,6 +107,8 @@ impl ClientApp {
         self.activity = ActivityState::default();
         self.geom.valid = false;
         self.resizes.clear();
+        // The server ended the hold with the old connection.
+        self.preview_hold = None;
         self.seqs.clear();
         self.sent_hz = None;
         self.selection = None;
@@ -239,6 +241,7 @@ impl ClientApp {
             msg @ (ServerMsg::Raise { .. }
             | ServerMsg::OverviewRequest(_)
             | ServerMsg::OpenOverview { .. }) => self.summoned(msg),
+            ServerMsg::SizeReleased { term } => self.size_released(term),
             _ => {}
         }
     }

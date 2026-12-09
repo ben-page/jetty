@@ -20,6 +20,9 @@
 //! [`ClientApp::overview_frame`] runs one frame of the open Overview (its
 //! keys, then its drawing over [`AREA`]) a tenth of a second after the last,
 //! so a press and the next frame's release are an egui click.
+//! [`ClientApp::window_frame`] runs one frame in the window's order without
+//! the renderer: the Overview's keys, the preview's hold, the pane pass (its
+//! resizes) and the Overview's drawing.
 //! [`ClientApp::frame_in`] runs a pass in a window of any size and returns
 //! egui's output; [`ClientApp::show_dialog`] runs the open dialog with it.
 //! [`ClientApp::key_frame`] runs a keyboard frame: `handle_keys` and the
@@ -301,6 +304,7 @@ impl ClientApp {
             overview_list: crate::overview::ListOptions::default(),
             home: None,
             stopped_previews: Vec::new(),
+            preview_hold: None,
             pending_overview: None,
             empty: empty_window::EmptyWindow::new(&AttachTo::Default),
             raise: raise::RaiseUi::default(),
@@ -454,6 +458,25 @@ impl ClientApp {
                 app.draw_overview(&rects, grid);
             }
             after(&app.ctx.clone());
+        });
+    }
+
+    /// One frame of the window in its real order, without the renderer:
+    /// the Overview's keys (none), the preview's hold (`sync_preview_hold`
+    /// for the preview's grid in [`AREA`]), the pane pass (`pane_widgets`,
+    /// which sends resizes) and the Overview's drawing; a tenth of a second
+    /// after the last frame.
+    pub(super) fn window_frame(&mut self) {
+        let time = self.ctx.input(|i| i.time) + 0.1;
+        self.pass_with(time, Vec::new(), |app, ui| {
+            app.events.clear();
+            app.overview_keys();
+            let overview = app.overview_layout(AREA, AREA);
+            app.sync_preview_hold(overview.map(|(_, grid)| grid));
+            let _ = app.pane_widgets(ui);
+            if let Some((rects, grid)) = overview {
+                app.draw_overview(&rects, grid);
+            }
         });
     }
 

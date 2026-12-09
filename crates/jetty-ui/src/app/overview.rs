@@ -2,7 +2,8 @@
 //! feeding it server messages and keys, preparing and drawing it (a panel
 //! over the whole window, or all of an empty window under its menu bar),
 //! and carrying out what it asks for. The overlay never changes
-//! pane geometry, so nothing here sends `Resize`, `Scroll` or `Mouse`.
+//! pane geometry, so nothing here sends `Scroll` or `Mouse`; the preview's
+//! `Resize` while it has the keyboard is `preview_hold`'s.
 
 use std::time::Instant;
 
@@ -64,6 +65,7 @@ impl ClientApp {
         let Some(ov) = self.overview.take() else {
             return;
         };
+        self.end_preview_hold();
         self.overview_list = ov.list_options();
         // Its updates still in flight are dropped, not kept as a stray copy
         // (only while the window has a workspace: see `route_update`). A
@@ -118,7 +120,7 @@ impl ClientApp {
 
     /// Whether `term` is in this window's workspace (a tab or the scratch
     /// terminal).
-    fn in_workspace(&self, term: TerminalId) -> bool {
+    pub(super) fn in_workspace(&self, term: TerminalId) -> bool {
         self.ws.as_ref().is_some_and(|ws| {
             shows_in_tab(ws, term) || ws.scratch.as_ref().is_some_and(|s| s.term == term)
         })
@@ -245,6 +247,19 @@ impl ClientApp {
         Some((rects, grid_rect(rects.preview.shrink(inset), self.ppp)))
     }
 
+    /// The grid size `(cols, rows)` that fits the preview's grid rect
+    /// `grid`: what the preview shows, and the size it gives the terminal
+    /// while it holds the keyboard (see `preview_hold`).
+    pub(super) fn preview_fit(&self, grid: Rect) -> (u16, u16) {
+        let core = jetty_core::Rect {
+            x: 0.0,
+            y: 0.0,
+            w: grid.width() * self.ppp,
+            h: grid.height() * self.ppp,
+        };
+        grid_dims(core, self.cell_px.0, self.cell_px.1)
+    }
+
     /// Copies the part of the previewed grid that fits `grid` and prepares
     /// it for drawing (under its own renderer key).
     pub(super) fn prepare_overview(
@@ -257,6 +272,7 @@ impl ClientApp {
             return;
         };
         let own = self.in_workspace(term);
+        let fit = self.preview_fit(grid);
         let Some(ov) = &mut self.overview else { return };
         // By ownership: the window's copy only for its own terminals.
         let src = match (own, self.terms.get(&term), &ov.preview_view) {
@@ -264,13 +280,6 @@ impl ClientApp {
             _ => return,
         };
         let px = [grid.width() * self.ppp, grid.height() * self.ppp];
-        let core = jetty_core::Rect {
-            x: 0.0,
-            y: 0.0,
-            w: px[0],
-            h: px[1],
-        };
-        let fit = grid_dims(core, self.cell_px.0, self.cell_px.1);
         ov.shown.sync(term, src, fit);
         res.prepare(preview_key(), &rs.device, &rs.queue, &mut ov.shown.grid, px);
     }

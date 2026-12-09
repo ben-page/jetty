@@ -1,10 +1,12 @@
 //! The live preview: which rows of the previewed terminal fit, the copy of
 //! them the window draws, and drawing it.
 //!
-//! The previewed terminal keeps the size its own window gave it (the
-//! Overview never resizes a terminal), so its grid is usually larger than
-//! the preview. [`PreviewGrid`] holds the part that fits, at the window's
-//! font size: the columns from the left and the rows [`visible_rows`] picks.
+//! The previewed terminal keeps the size its own window gave it until the
+//! keyboard moves into the preview; then the window resizes it to the
+//! preview's fit until the keyboard leaves (see `app::preview_hold`). Until
+//! then its grid is usually larger than the preview. [`PreviewGrid`] holds
+//! the part that fits, at the window's font size: the columns from the left
+//! and the rows [`visible_rows`] picks.
 //! It is copied only when the terminal's screen, the terminal or the fit
 //! changed, and only changed rows are marked for the renderer.
 

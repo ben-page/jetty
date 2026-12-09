@@ -65,6 +65,9 @@ mod persist;
 mod pointer;
 #[cfg(test)]
 mod pointer_tests;
+mod preview_hold;
+#[cfg(test)]
+mod preview_hold_tests;
 mod raise;
 mod scratch;
 mod scrollbar_view;
@@ -653,6 +656,10 @@ pub struct ClientApp {
     /// Terminals the Overview stopped previewing since the last workspace
     /// view: their late updates are dropped (see `overlay::route_update`).
     stopped_previews: Vec<TerminalId>,
+    /// The terminal the Overview's preview holds at its own size while it
+    /// has the keyboard, with the size last sent for it (see
+    /// `preview_hold`).
+    preview_hold: Option<(TerminalId, (u16, u16))>,
     /// The Overview request to open once connected (`AppOptions::overview`).
     pending_overview: Option<OverviewRequest>,
     /// Whether this window still has no workspace.
@@ -810,6 +817,7 @@ impl ClientApp {
             overview_list: crate::overview::ListOptions::default(),
             home: jetty_platform::home_dir().and_then(|p| p.into_os_string().into_string().ok()),
             stopped_previews: Vec::new(),
+            preview_hold: None,
             pending_overview: opts.overview,
             empty,
             raise: raise::RaiseUi::default(),
@@ -1032,6 +1040,9 @@ impl eframe::App for ClientApp {
             // Closing the window means Not now.
             self.send(crate::consent::close_reply(&c.view.adapter));
         }
+        // Before leaving: a terminal of another window gets its size back
+        // now (the server would also end the hold when the connection goes).
+        self.end_preview_hold();
         if !std::mem::replace(&mut self.detached, true) {
             self.send(ClientMsg::Detach);
         }

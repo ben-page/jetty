@@ -38,8 +38,10 @@ tray, so everything below is reachable without one.
 - **Clear all**, under the list, marks every Done, Failed and New output session seen, in every workspace. It shows
   only when there is one.
 - The **preview** shows the selected terminal live. Move the keyboard into it (Ctrl+Tab cycles the list, the toolbar
-  and the preview) and what you type goes to that terminal. The preview never resizes the terminal. Ctrl+Shift+O and
-  Paste keep their meaning inside it.
+  and the preview) and what you type goes to that terminal. While the keyboard is in the preview, the terminal takes
+  the preview's size, so a long line wraps inside it; it gets its own size back when the keyboard leaves the preview,
+  the selection moves or the Overview closes, also when it is shown in another window. Ctrl+Shift+O and Paste keep
+  their meaning inside it.
 - **Dwell to mark seen:** a terminal in the preview is marked seen (clearing Done, Failed or New output) after the
   window has shown it for about a second, or as soon as you type into it. Moving the selection past a row does not mark
   it, and the selected row stays where it is, even when its status changes, until you move off it.
