@@ -230,14 +230,50 @@ pub fn menu_bar(
             keyboard::keyboard_bar(ui, cx, mode, highlight, &mut picked);
         }
         if overview.shown {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if overview_button(ui, colors, overview) {
-                    picked = Some(Command::OpenOverview);
-                }
-            });
+            // One menu button's height, so the label shares the titles' line
+            // (the bar's row is taller than a button; centring in it sits low).
+            let row = overview_height(ui);
+            let size = egui::vec2(ui.available_width(), row);
+            ui.allocate_ui_with_layout(
+                size,
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    if overview_button(ui, colors, overview) {
+                        picked = Some(Command::OpenOverview);
+                    }
+                },
+            );
         }
     });
     picked
+}
+
+/// The height of a menu button: its text plus the button padding.
+fn overview_height(ui: &Ui) -> f32 {
+    let text = ui.text_style_height(&egui::TextStyle::Button);
+    (text + ui.spacing().button_padding.y * 2.0).max(ui.spacing().interact_size.y)
+}
+
+/// The badge text's colour: the chrome background or strong text, whichever
+/// contrasts more with the Needs-you marker's colour (the background alone
+/// is unreadable on a light scheme), else black or white.
+fn badge_text_color(colors: &ChromeColors, marker: Color32) -> Color32 {
+    let rgb = |c: Color32| jetty_config::Rgb(c.r(), c.g(), c.b());
+    let ratio = |c: Color32| crate::chrome::contrast(rgb(c), rgb(marker));
+    let best = if ratio(colors.bg) >= ratio(colors.strong) {
+        colors.bg
+    } else {
+        colors.strong
+    };
+    if ratio(best) >= crate::chrome::MIN_CONTRAST {
+        return best;
+    }
+    // A scheme whose colours both sit near the marker's (solarized-light).
+    if ratio(Color32::BLACK) >= ratio(Color32::WHITE) {
+        Color32::BLACK
+    } else {
+        Color32::WHITE
+    }
 }
 
 /// Draws the Overview button and its badge; true when clicked.
@@ -249,15 +285,17 @@ fn overview_button(ui: &mut Ui, colors: &ChromeColors, overview: OverviewButton)
         .painter()
         .layout_no_wrap(LABEL.to_owned(), body, colors.text);
     // Only a non-zero count allocates; the bar draws every frame.
+    let marker = crate::status::marker(StatusView::NeedsYou).map_or(colors.text, |m| m.color);
     let badge = badge_text(overview.count).map(|text| {
         let font = crate::chrome::medium(11.0);
-        ui.painter().layout_no_wrap(text, font, colors.bg)
+        let ink = badge_text_color(colors, marker);
+        ui.painter().layout_no_wrap(text, font, ink)
     });
     let pill_pad = egui::vec2(6.0, 1.0);
     let gap = 6.0;
     let pill = badge.as_ref().map(|g| g.size() + pill_pad * 2.0);
     let content_w = label.size().x + pill.map_or(0.0, |p| gap + p.x);
-    let height = label.size().y + PAD.y * 2.0;
+    let height = overview_height(ui);
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(content_w + PAD.x * 2.0, height),
         egui::Sense::click(),
@@ -281,8 +319,7 @@ fn overview_button(ui: &mut Ui, colors: &ChromeColors, overview: OverviewButton)
     if let (Some(galley), Some(size)) = (badge, pill) {
         let pill_rect =
             egui::Rect::from_min_size(egui::pos2(x + gap, rect.center().y - size.y / 2.0), size);
-        let color = crate::status::marker(StatusView::NeedsYou).map_or(colors.text, |m| m.color);
-        painter.rect_filled(pill_rect, size.y / 2.0, color);
+        painter.rect_filled(pill_rect, size.y / 2.0, marker);
         painter.galley(pill_rect.min + pill_pad, galley, colors.bg);
     }
     response.clicked()

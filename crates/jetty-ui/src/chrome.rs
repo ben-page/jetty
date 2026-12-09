@@ -16,7 +16,7 @@ use std::sync::{Arc, LazyLock};
 pub const MEDIUM: &str = "inter-medium";
 
 /// Minimum WCAG contrast ratio of chrome text against the chrome fills.
-const MIN_CONTRAST: f32 = 4.5;
+pub(crate) const MIN_CONTRAST: f32 = 4.5;
 
 /// The chrome's colours, derived from a colour scheme by [`chrome_colors`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -67,7 +67,7 @@ fn luminance(c: Rgb) -> f32 {
 }
 
 /// WCAG contrast ratio, 1.0 to 21.0.
-fn contrast(a: Rgb, b: Rgb) -> f32 {
+pub(crate) fn contrast(a: Rgb, b: Rgb) -> f32 {
     let (x, y) = (luminance(a), luminance(b));
     (x.max(y) + 0.05) / (x.min(y) + 0.05)
 }

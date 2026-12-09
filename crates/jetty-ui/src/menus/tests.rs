@@ -1054,22 +1054,78 @@ fn bar_frame(
     events: Vec<egui::Event>,
 ) -> Option<Command> {
     let colors = crate::chrome::chrome_colors(&jetty_config::scheme("crisp-dark").unwrap());
+    crate::chrome::apply_style(ctx, &colors);
     let mut picked = None;
     let mut out = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(800.0, 200.0),
+                egui::vec2(1440.0, 900.0),
             )),
             events,
             ..Default::default()
         },
         |ui| {
-            picked = menu_bar(ui, &full(f), &MenuBarMode::Off, None, &colors, overview);
+            egui::Panel::top("jetty-menu")
+                .frame(crate::chrome::menu_frame(&colors))
+                .show_separator_line(false)
+                .show(ui, |ui| {
+                    picked = menu_bar(ui, &full(f), &MenuBarMode::Off, None, &colors, overview);
+                });
         },
     );
     out.textures_delta.clear();
+    SHAPES.with(|c| *c.borrow_mut() = out.shapes);
     picked
+}
+
+thread_local! {
+    /// The shapes of the last [`bar_frame`].
+    static SHAPES: std::cell::RefCell<Vec<egui::epaint::ClippedShape>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The vertical centre of the text `s` the last frame drew.
+fn text_center_y(s: &str) -> f32 {
+    SHAPES.with(|c| {
+        c.borrow()
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == s => {
+                    Some(t.visual_bounding_rect().center().y)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no text {s:?} drawn"))
+    })
+}
+
+#[test]
+fn the_overview_label_shares_the_menu_titles_line() {
+    let f = fixture();
+    let ctx = egui::Context::default();
+    ctx.set_fonts(crate::chrome::fonts());
+    let shown = OverviewButton {
+        count: 0,
+        open: false,
+        shown: true,
+    };
+    let _ = bar_frame(&ctx, &f, shown, vec![]);
+    let _ = bar_frame(&ctx, &f, shown, vec![]);
+    let (title, label) = (text_center_y("Terminal"), text_center_y("Overview"));
+    assert!((title - label).abs() < 1.0, "title {title}, label {label}");
+}
+
+#[test]
+fn badge_text_is_readable_on_every_scheme() {
+    let marker = crate::status::marker(StatusView::NeedsYou).unwrap().color;
+    for name in jetty_config::SCHEME_NAMES {
+        let colors = crate::chrome::chrome_colors(&jetty_config::scheme(name).unwrap());
+        let ink = badge_text_color(&colors, marker);
+        let rgb = |c: Color32| jetty_config::Rgb(c.r(), c.g(), c.b());
+        let r = crate::chrome::contrast(rgb(ink), rgb(marker));
+        assert!(r >= 4.5, "{name}: badge text contrast {r}");
+    }
 }
 
 fn click_at(pos: egui::Pos2) -> Vec<egui::Event> {
@@ -1093,7 +1149,7 @@ fn the_overview_button_sits_at_the_right_and_a_click_opens_it() {
         shown: true,
     };
     let _ = bar_frame(&ctx, &f, shown, vec![]);
-    let at = egui::pos2(780.0, 15.0);
+    let at = egui::pos2(1400.0, 15.0);
     let _ = bar_frame(&ctx, &f, shown, vec![egui::Event::PointerMoved(at)]);
     assert_eq!(
         bar_frame(&ctx, &f, shown, click_at(at)),
@@ -1112,7 +1168,7 @@ fn no_button_when_the_window_has_no_workspace() {
         shown: false,
     };
     let _ = bar_frame(&ctx, &f, hidden, vec![]);
-    let at = egui::pos2(780.0, 15.0);
+    let at = egui::pos2(1400.0, 15.0);
     let _ = bar_frame(&ctx, &f, hidden, vec![egui::Event::PointerMoved(at)]);
     assert_eq!(bar_frame(&ctx, &f, hidden, click_at(at)), None);
 }
