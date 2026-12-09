@@ -1422,7 +1422,10 @@ fn the_badge_is_a_needs_you_pill_with_readable_text() {
     let digit = text_rect("3").center();
     let pill = filled_rect_at(marker, digit).expect("no pill behind the count");
     assert!(pill.width() >= pill.height(), "a pill is as wide as tall");
-    assert_eq!(text_color("3"), badge_text_color(&colors, marker));
+    let ink = text_color("3");
+    assert_eq!(ink, badge_text_color(&colors, marker));
+    let ratio = crate::chrome::contrast32(ink, marker);
+    assert!(ratio >= 4.5, "the count reads on the pill: {ratio:.2}");
     let none = OverviewButton { count: 0, ..THREE };
     let _ = bar_frame(&ctx, &f, none, vec![]);
     assert_eq!(filled_rect_at(marker, digit), None, "no badge at zero");

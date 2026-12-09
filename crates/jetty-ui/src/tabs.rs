@@ -643,6 +643,8 @@ mod tests {
         ctx: egui::Context,
         cache: TabBarCache,
         rects: Vec<Rect>,
+        /// The shapes of the last frame.
+        shapes: Vec<egui::epaint::ClippedShape>,
     }
 
     impl Bar {
@@ -652,6 +654,19 @@ mod tests {
                 .iter()
                 .map(|r| self.cache.order[r.clone()].to_vec())
                 .collect()
+        }
+
+        /// The rect of the text `text` the last frame drew inside `tab`.
+        fn text_in(&self, tab: Rect, text: &str) -> Rect {
+            self.shapes
+                .iter()
+                .find_map(|cs| match &cs.shape {
+                    egui::Shape::Text(t) if t.galley.text() == text && tab.contains(t.pos) => {
+                        Some(Rect::from_min_size(t.pos, t.galley.size()))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("no text {text:?} drawn in {tab:?}"))
         }
 
         /// The width of `text` in `font`, measured as the bar measures.
@@ -691,6 +706,7 @@ mod tests {
         let panel = |_| PanelItem::default();
         let mut cache = TabBarCache::default();
         let mut rects = Vec::new();
+        let mut shapes = Vec::new();
         let mut run = |ctx: &egui::Context| {
             let mut out = ctx.run_ui(
                 egui::RawInput {
@@ -715,10 +731,16 @@ mod tests {
                 },
             );
             out.textures_delta.clear();
+            shapes = out.shapes;
         };
         run(&ctx); // installs the fonts
         run(&ctx);
-        Bar { ctx, cache, rects }
+        Bar {
+            ctx,
+            cache,
+            rects,
+            shapes,
+        }
     }
 
     /// The cached widths and the wrapped rows of a bar.
@@ -758,26 +780,23 @@ mod tests {
                 tint: Some(jetty_config::Rgb(200, 80, 80)),
             })
             .collect();
-        let size = TextStyle::Button.resolve(&egui::Style::default()).size;
         let on_first = draw_bar(0, None, &decos);
         let on_third = draw_bar(2, None, &decos);
         assert_eq!(on_first.cache.widths, on_third.cache.widths, "width");
         for (active, bar) in [(0, &on_first), (2, &on_third)] {
-            // The active tab draws its title medium, the others regular.
             for (i, title) in TITLES.iter().enumerate() {
-                let font = if i == active {
-                    chrome::medium(size)
-                } else {
-                    FontId::proportional(size)
-                };
                 let tab = bar.rects[i];
-                let title_right = tab.left() + PAD + TINT_W + bar.width(title, font);
-                let branch_right =
-                    title_right + PAD / 2.0 + bar.width(branch, FontId::proportional(size));
+                let (t, b) = (bar.text_in(tab, title), bar.text_in(tab, branch));
                 assert!(
-                    branch_right <= marker_slot(tab).left(),
-                    "tab {i} (active {active}): the branch label ends at {branch_right}, \
-                     the marker slot starts at {}",
+                    t.right() <= b.left(),
+                    "tab {i} (active {active}): title ends at {}, label starts at {}",
+                    t.right(),
+                    b.left()
+                );
+                assert!(
+                    b.right() <= marker_slot(tab).left(),
+                    "tab {i} (active {active}): the label ends at {}, the marker slot starts at {}",
+                    b.right(),
                     marker_slot(tab).left()
                 );
             }
