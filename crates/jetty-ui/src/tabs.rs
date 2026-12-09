@@ -1,8 +1,9 @@
 //! The tab bar: row layout (pure, tested) and the egui widget.
 //!
 //! Click selects a tab, middle-click closes it, dragging one onto another
-//! moves it there, right-click opens the tab menu, "+" opens a new tab with
-//! the default profile, and "▾" beside it lists the profiles.
+//! moves it there, right-click opens the tab menu, "+ New" opens a new tab with
+//! the default profile, and "▾" beside it lists the profiles (see
+//! [`crate::new_button`]).
 //! A tab dragged out of the window carries a [`TabDrag`] payload; the app
 //! decides what its release means (see [`crate::tab_drag`]).
 
@@ -16,26 +17,23 @@ use jetty_protocol::{LayoutNode, TabId, TabView, TerminalId, TerminalView};
 use crate::chrome::{self, ChromeColors};
 use crate::context::TabDeco;
 use crate::menus::{Command, PanelItem, tab_menu};
+use crate::new_button::{NewShortcuts, button_width, new_button};
 use crate::profiles::ProfileLabel;
 use crate::status::{Marker, marker};
 use crate::workspaces::SwitcherEntry;
 
 /// Tab height, in points.
-const TAB_H: f32 = 32.0;
+pub(crate) const TAB_H: f32 = 32.0;
 /// Horizontal padding inside a tab.
 const PAD: f32 = 14.0;
 /// Gap after each tab.
 const GAP: f32 = 4.0;
 /// Corner radius of a filled tab.
-const RADIUS: u8 = 7;
+pub(crate) const RADIUS: u8 = 7;
 /// Diameter of the repo tint dot.
 const TINT_D: f32 = 6.0;
 /// Width reserved before the title for the tint dot, on every tab.
 const TINT_W: f32 = TINT_D + 6.0;
-/// Width of the "+" button.
-const PLUS_W: f32 = 26.0;
-/// Width of the "▾" (profiles) button.
-const DROP_W: f32 = 18.0;
 /// Width reserved after the title for a status marker, on every tab.
 const MARK_W: f32 = 14.0;
 /// Radius of a status marker's circle (a small one is smaller).
@@ -153,6 +151,10 @@ pub struct TabBarModel<'a> {
     pub style: TabStyle,
     /// The rows of the "▾" list, one per profile, in order.
     pub profiles: &'a [ProfileLabel],
+    /// The shortcuts of the list's New Window and split rows.
+    pub shortcuts: &'a NewShortcuts,
+    /// The active tab's focused terminal, which the list's splits act on.
+    pub focused: Option<TerminalId>,
     /// The destinations the tab menu's Move to Workspace offers.
     pub workspaces: &'a [SwitcherEntry],
     /// Each terminal's status, for each tab's status message (see
@@ -196,6 +198,8 @@ pub fn tab_bar(
         active,
         style,
         profiles,
+        shortcuts,
+        focused,
         workspaces,
         terminals,
         panel,
@@ -206,7 +210,7 @@ pub fn tab_bar(
     let font_key = font_hash(&measure, ui.ctx().pixels_per_point());
     cache.refresh(tabs, decos, font_key, |t| text_width(ui, t, &measure));
     let none = TabDeco::default();
-    let available = (ui.available_width() - PLUS_W - DROP_W).max(1.0);
+    let available = (ui.available_width() - button_width(ui)).max(1.0);
     tab_rows_into(
         &cache.widths,
         available,
@@ -250,14 +254,16 @@ pub fn tab_bar(
                     ui.add_space(GAP);
                 }
                 if r + 1 == rows.len()
-                    && let Some(c) = new_tab_buttons(ui, profiles)
+                    && let Some(c) = new_button(ui, profiles, shortcuts, focused, colors)
                 {
                     picked = Some(c);
                 }
             });
         }
         if rows.is_empty()
-            && let Some(c) = ui.horizontal(|ui| new_tab_buttons(ui, profiles)).inner
+            && let Some(c) = ui
+                .horizontal(|ui| new_button(ui, profiles, shortcuts, focused, colors))
+                .inner
         {
             picked = Some(c);
         }
@@ -492,36 +498,6 @@ fn draw_marker(painter: &egui::Painter, slot: Rect, m: &Marker) {
     }
 }
 
-/// The "+" button (New Tab with the default profile) and the "▾" button
-/// listing the profiles: icon, name and shortcut.
-fn new_tab_buttons(ui: &mut Ui, profiles: &[ProfileLabel]) -> Option<Command> {
-    let mut picked = None;
-    if ui
-        .add_sized(vec2(PLUS_W, TAB_H), egui::Button::new("+").frame(false))
-        .on_hover_text("New Tab")
-        .clicked()
-    {
-        picked = Some(Command::NewTab);
-    }
-    // Monospace: egui's default proportional font has no "▾".
-    let button = egui::Button::new(egui::RichText::new("▾").monospace())
-        .frame(false)
-        .min_size(vec2(DROP_W, TAB_H));
-    let (resp, _) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
-        for (i, p) in profiles.iter().enumerate() {
-            let shortcut = p.shortcut.as_deref().unwrap_or_default();
-            if ui
-                .add(egui::Button::new(p.text.as_str()).shortcut_text(shortcut))
-                .clicked()
-            {
-                picked = Some(Command::NewTabWith(i));
-            }
-        }
-    });
-    resp.on_hover_text("New Tab with Profile");
-    picked
-}
-
 fn text_width(ui: &Ui, text: &str, font: &FontId) -> f32 {
     ui.painter()
         .layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE)
@@ -671,6 +647,8 @@ mod tests {
                         active,
                         style: TabStyle::Wrap,
                         profiles: &[],
+                        shortcuts: &NewShortcuts::default(),
+                        focused: None,
                         workspaces: &[],
                         terminals: &terminals,
                         panel: &panel,

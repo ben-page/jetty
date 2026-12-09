@@ -32,6 +32,7 @@ pub mod input_router;
 pub mod menu_keys;
 pub mod menu_tree;
 pub mod menus;
+pub mod new_button;
 pub mod overview;
 pub mod palette;
 pub mod panes;

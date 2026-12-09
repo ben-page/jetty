@@ -226,6 +226,8 @@ impl ClientApp {
             active: usize::try_from(ws.active_tab).unwrap_or(usize::MAX),
             style: self.tab_style,
             profiles: &self.profiles.labels,
+            shortcuts: &self.new_shortcuts,
+            focused: self.focused,
             workspaces: entries,
             terminals: &self.statuses.terminals,
             panel: &panel_of,

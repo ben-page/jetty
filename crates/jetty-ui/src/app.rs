@@ -81,6 +81,7 @@ use crate::conn::{ConnState, Connection, SocketTransport, UiError};
 use crate::focus_report::{FocusState, focus_changes, remembered_focus};
 use crate::input_router::{ClickCounter, KeyRouter, WheelAccum};
 use crate::menu_keys::MenuNav;
+use crate::new_button::NewShortcuts;
 use crate::palette::{Palette, PaletteSource};
 use crate::panes::{RatioOverrides, Separator};
 use crate::profiles::{ProfileLabel, launch_spec, profile_labels};
@@ -456,6 +457,8 @@ pub struct ClientApp {
 
     settings: Settings,
     bindings: Vec<(Chord, Action)>,
+    /// The shortcut text of the New button's window and split rows.
+    new_shortcuts: NewShortcuts,
     /// The profiles' shortcuts and tab bar rows, rebuilt with `bindings`.
     profiles: ProfileState,
     _watcher: Option<Watcher>,
@@ -588,6 +591,8 @@ impl ClientApp {
             .insert(RenderResources::new(shared));
 
         let profiles = ProfileState::load(s);
+        let bindings = load_bindings(s);
+        let new_shortcuts = NewShortcuts::new(&bindings);
         let (watcher, settings_rx) = watch_settings(&opts.settings_path, &ctx);
 
         let settings_writer =
@@ -611,7 +616,8 @@ impl ClientApp {
             tab_style: s.tabs.style,
             tab_position: s.tabs.position,
             font_px: s.font.size_px,
-            bindings: load_bindings(s),
+            bindings,
+            new_shortcuts,
             settings: opts.settings,
             profiles,
             _watcher: watcher,
@@ -778,6 +784,7 @@ impl ClientApp {
                         }
                     }
                     self.bindings = load_bindings(&new);
+                    self.new_shortcuts = NewShortcuts::new(&self.bindings);
                     if let Some(ov) = &mut self.overview {
                         ov.set_bindings(&self.bindings);
                     }
