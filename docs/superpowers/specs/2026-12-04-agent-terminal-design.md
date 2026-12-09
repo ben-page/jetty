@@ -32,7 +32,8 @@ Zed + delta was considered as an alternative and rejected. As far as we could te
 - Pluggable: launch profiles, agent adapters, context providers.
 
 **Non-goals**
-- Multiplayer / shared workspaces, a web client, and remote attach over the network.
+- Multiplayer / shared workspaces and a web client.
+- Remote attach over the network in v1 to v3. A client away from the server (e.g. a phone) is a later idea, kept in mind by new protocol work (#137).
 - Zellij-style modal keybindings.
 - Being an editor.
 - Warp-style AI command input: the agents running in the terminal already do that job.
@@ -257,6 +258,7 @@ These numbers are proposals; adjust them if measurement shows they're unrealisti
 - Saved layouts (e.g. agent pane + activity panel + shell below) usable as profiles. Swap layouts are optional.
 - Stacked panes, pinned floating panes, break a pane out to a new tab, and broadcast input to every terminal in a tab or workspace.
 - CLI control: run, act, and stream events as JSON.
+- **Agent control:** an agent starts other agents (any vendor) in new tabs with a prompt, waits for them and reads their results, through a server control API exposed over MCP (#136, [design](2026-12-08-agent-control-design.md)). The owner places its version: here, or earlier.
 - From other terminals (survey, 2026-12-06; each issue names the terminals that have it):
   - OSC 8 hyperlinks, drawn and clickable (#61).
   - Prompt navigation from shell-integration marks: jump between prompts, select or copy a command's output (#62).
