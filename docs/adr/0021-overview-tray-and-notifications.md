@@ -52,4 +52,4 @@ Spec §7.6 wants one Overview (inbox and session manager), a tray icon with a "n
 - A `[tray] enabled` change applies at the next helper start.
 - Real tray hosts and notification daemons are NOT MEASURED; only fakes and a private `dbus-daemon` ran.
 - The helper's memory and binary size, the tray menu push rate, the Overview's rebuild cost and the full-screen preview push are unmeasured (performance wave).
-- While a window's Overview is open (the window is subscribed), only the terminal it previews counts as looked at; the window's panes count as hidden until it closes. Clear all (`ClientMsg::MarkAllSeen`) clears Done, Failed and New output in every workspace.
+- An open overlay still counts the panes behind it as looking at them; the fix is tracked (#128).
