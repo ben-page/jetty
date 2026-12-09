@@ -40,7 +40,7 @@ pub(crate) fn line_text(
         col: u16::try_from(head(row, usize::from(at.col))).unwrap_or(at.col),
         ..at
     };
-    let logical = lines.logical(at.row);
+    let logical = lines.logical_within(at.row, max_rows);
     let (first, last) = row_window(*logical.start(), *logical.end(), at.row, max_rows);
     let mut offset = None;
     let cols = lines.cols().saturating_sub(1);

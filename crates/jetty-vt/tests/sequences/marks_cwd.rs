@@ -73,12 +73,13 @@ fn no_mark_above_gives_none() {
 }
 
 #[test]
-fn a_mark_without_a_folder_is_skipped() {
+fn a_mark_without_a_folder_answers_none() {
     let mut t = terminal(20, 10);
     feed(&mut t, b"\x1b]7;/a\x07\x1b]133;A\x07\r\n");
     feed(&mut t, b"\x1b]7;\x07\x1b]133;C\x07out\r\nmore");
-    assert_eq!(cwd_at(&t, 1), some("/a"));
-    assert_eq!(cwd_at(&t, 2), some("/a"));
+    assert_eq!(cwd_at(&t, 0), some("/a"));
+    assert_eq!(cwd_at(&t, 1), None);
+    assert_eq!(cwd_at(&t, 2), None);
 }
 
 #[test]
@@ -289,4 +290,42 @@ fn line_text_errors_on_a_stale_position() {
     let mut out = LineText::default();
     assert_eq!(t.line_text(old, 16, 4096, &mut out), Err(QueryError::Stale));
     assert_eq!(t.cwd_at(old), Err(QueryError::Stale));
+}
+
+#[test]
+fn a_later_folderless_mark_wins_when_reflow_merges_rows() {
+    let mut t = terminal(5, 10);
+    feed(&mut t, b"\x1b]7;/a\x07\x1b]133;A\x07$ abcd");
+    feed(&mut t, b"\x1b]7;\x07\x1b]133;C\x07ef");
+    assert!(t.grid().rows()[0].wraps());
+    assert_eq!(cwd_at(&t, 0), some("/a"));
+    assert_eq!(cwd_at(&t, 1), None);
+    t.resize(Size::new(20, 10));
+    assert!(!t.grid().rows()[0].wraps());
+    assert_eq!(cwd_at(&t, 0), None);
+}
+
+#[test]
+fn the_alternate_screen_has_its_own_marks() {
+    let mut t = terminal(20, 5);
+    feed(&mut t, A);
+    feed(
+        &mut t,
+        b"\x1b[?1049h\x1b]7;file://h/alt\x07\x1b]133;A\x07vim",
+    );
+    // The cursor keeps its row across the switch, so the mark is on row 1 of the alternate screen.
+    assert_eq!(cwd_at(&t, 0), None);
+    assert_eq!(cwd_at(&t, 1), some("file://h/alt"));
+    feed(&mut t, b"\x1b[?1049l");
+    assert_eq!(cwd_at(&t, 0), some("file://h/a"));
+    assert_eq!(cwd_at(&t, 1), some("file://h/a"));
+}
+
+#[test]
+fn line_text_walks_a_long_line_only_near_at() {
+    let mut t = terminal(4, 1200);
+    feed(&mut t, "abcd".repeat(1000).as_bytes());
+    let (out, offset) = line(&t, 500, 0, 16, 4096);
+    assert_eq!((out.text.len(), offset), (64, 28));
+    assert_eq!(cols_of(&t, &out)[0], (0, 493, 0));
 }

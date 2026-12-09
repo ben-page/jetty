@@ -56,8 +56,16 @@ impl<'a> Lines<'a> {
 
     /// The rows of the logical line holding `row`: the rows joined to it by soft wraps, clamped to the grid.
     pub(super) fn logical(self, row: i64) -> RangeInclusive<i64> {
-        let (top, bottom) = (self.top(), self.bottom());
-        let row = row.clamp(top, bottom);
+        self.logical_within(row, usize::MAX)
+    }
+
+    /// Like [`logical`](Self::logical), but follows soft wraps at most `reach` rows each way, so the walk costs
+    /// O(`reach`) however long the line is.
+    pub(super) fn logical_within(self, row: i64, reach: usize) -> RangeInclusive<i64> {
+        let reach = to_i64(reach);
+        let row = row.clamp(self.top(), self.bottom());
+        let top = self.top().max(row.saturating_sub(reach));
+        let bottom = self.bottom().min(row.saturating_add(reach));
         let wraps = |row: i64| self.row(row).is_some_and(Row::wraps);
         let mut start = row;
         while start > top && wraps(start - 1) {

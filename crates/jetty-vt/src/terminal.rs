@@ -335,7 +335,8 @@ impl Terminal {
     }
 
     /// The working folder, as the raw OSC 7 payload (for example `file://host/path`), that was current at the
-    /// nearest shell mark at or above `at` that has one; `None` when no such mark is held.
+    /// nearest shell mark at or above `at`; `None` when no mark is held or that mark knew no folder (an older mark's
+    /// folder is never used in its place).
     ///
     /// # Errors
     ///

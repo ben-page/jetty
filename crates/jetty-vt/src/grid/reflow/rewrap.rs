@@ -143,7 +143,8 @@ impl Rewrapper {
         if pending.exit_status.is_some() {
             row.set_exit_status(pending.exit_status);
         }
-        if pending.cwd.is_some() {
+        // Latest wins: a later mark replaces the folder even with none.
+        if !pending.marks.is_empty() {
             row.set_cwd(pending.cwd);
         }
     }

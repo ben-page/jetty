@@ -72,12 +72,14 @@ fn has_mark(lines: Lines<'_>, row: i64, kind: MarkKinds) -> bool {
 
 /// The working folder (the raw OSC 7 payload) stored on the nearest marked row at or above `at` that has one.
 ///
-/// A marked row stored without a folder is skipped. The walk goes up to the top of the scrollback and allocates
-/// nothing.
+/// The nearest row with a shell mark answers, even when it stored no folder (the shell's OSC 7 was empty or too
+/// long): then the answer is `None`, never an older mark's folder. The walk goes up to the top of the scrollback and
+/// allocates nothing.
 pub(crate) fn cwd_at(screens: &Screens, at: Position) -> Result<Option<Arc<[u8]>>, QueryError> {
     let at = active_point(screens, at)?;
     let lines = Lines::new(&screens.active().grid);
-    Ok((lines.top()..=at.row)
+    let marked = (lines.top()..=at.row)
         .rev()
-        .find_map(|row| lines.row(row)?.cwd().cloned()))
+        .find_map(|row| lines.row(row).filter(|row| !row.marks().is_empty()));
+    Ok(marked.and_then(|row| row.cwd().cloned()))
 }
