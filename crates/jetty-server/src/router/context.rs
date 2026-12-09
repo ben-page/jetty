@@ -30,7 +30,30 @@ impl ContextSink for ContextToRouter {
     }
 }
 
+/// Busy polls between looks at the folders of terminals no window shows
+/// (4 x 500 ms = 2 s).
+const UNSHOWN_EVERY: u8 = 4;
+
 impl Router {
+    /// Called every busy poll; every [`UNSHOWN_EVERY`]th call observes the
+    /// `/proc` folder of each live terminal that no window shows and whose
+    /// shell reports none (one readlink each), so a detached terminal keeps
+    /// its context. Shown terminals are observed by the busy poll itself.
+    pub(super) fn observe_unshown_cwds(&mut self) {
+        self.unshown_polls += 1;
+        if self.unshown_polls < UNSHOWN_EVERY {
+            return;
+        }
+        self.unshown_polls = 0;
+        let unshown: Vec<TerminalId> = self
+            .terms
+            .keys()
+            .copied()
+            .filter(|t| !self.clients.values().any(|c| c.terms.contains(t)))
+            .collect();
+        self.observe_cwds(&unshown);
+    }
+
     /// Asks the context service for terminal `t`'s context, when its folder
     /// is known. Called when the folder changes; the answer arrives later as
     /// [`RouterMsg::Context`].

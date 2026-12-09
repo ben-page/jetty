@@ -265,6 +265,8 @@ pub(crate) struct Router {
     helper: Helper,
     /// The latency trace's key stamps (see `crate::latency`).
     latency: Arc<KeyStamps>,
+    /// Busy polls since the last look at unshown terminals' folders.
+    unshown_polls: u8,
 }
 
 fn now_unix() -> u64 {
@@ -341,6 +343,7 @@ impl Router {
             agents: Agents::new(cfg.agents, cfg.hook_socket),
             helper,
             latency,
+            unshown_polls: 0,
         })
     }
 
@@ -375,6 +378,7 @@ impl Router {
             if Instant::now() >= next_poll {
                 self.poll_status();
                 self.poll_busy_all();
+                self.observe_unshown_cwds();
                 next_poll = Instant::now() + BUSY_POLL;
             }
             // `publish_overview` takes the flag, so read it first: attention and

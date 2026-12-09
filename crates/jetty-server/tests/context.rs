@@ -19,6 +19,10 @@ use jetty_protocol::{
 /// of the router's 500 ms folder observations.
 const OBSERVED_WITHIN: Duration = Duration::from_secs(2);
 
+/// How long a `cd` in a terminal no window shows may take to be located: the
+/// router looks at such terminals every 2 s.
+const DETACHED_WITHIN: Duration = Duration::from_secs(6);
+
 /// A git context for the repository at `root`, on `branch`.
 fn git(root: &str, branch: &str) -> TerminalContext {
     TerminalContext {
@@ -142,6 +146,36 @@ fn proc_observed_cd_is_located() {
         log.calls()
     );
     c.wait_workspace(|w| branch_of(w, t) == Some(named("main")));
+}
+
+#[test]
+fn detached_terminal_cd_is_located() {
+    let (_d, dir) = canonical_tempdir();
+    let (_f, flag_dir) = canonical_tempdir();
+    let flag = format!("{flag_dir}/go");
+    let (server, log) = server(HashMap::from([(dir.clone(), git(&dir, "main"))]));
+    let (mut c, t) = attach(&server);
+    let ws = c.wait_workspace(|w| !w.tabs.is_empty()).id;
+    // The shell waits for the flag, then `cd`s: it reports no folder, so
+    // only `/proc` sees it, and by then no window shows the terminal.
+    c.type_str(
+        t,
+        &format!("while [ ! -e '{flag}' ]; do sleep 0.1; done; cd '{dir}'\n"),
+    );
+    c.send(&ClientMsg::Detach);
+    c.wait_eof();
+    std::fs::write(&flag, "").expect("flag");
+    assert!(
+        log.wait_for(|calls| calls.contains(&locate(t, &dir)), DETACHED_WITHIN),
+        "no locate within {DETACHED_WITHIN:?}: {:?}",
+        log.calls()
+    );
+    // The workspace shows the new repo when a window attaches again.
+    let mut again = server.connect_with(common::ClientOptions {
+        attach: jetty_protocol::AttachTo::Workspace(ws),
+        ..common::ClientOptions::default()
+    });
+    again.wait_workspace(|w| branch_of(w, t) == Some(named("main")));
 }
 
 #[test]
