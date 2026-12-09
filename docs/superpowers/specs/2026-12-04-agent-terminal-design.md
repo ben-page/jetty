@@ -232,6 +232,7 @@ These numbers are proposals; adjust them if measurement shows they're unrealisti
   - A small helper, `jetty-tray`, owns the tray icon and the desktop notifications, so both work with no window open. The server starts it and restarts it a bounded number of times.
   - **Mute** silences a terminal and drops it from the tray count; **Watch** notifies on every change into a state other than Idle.
   - Notifications stack (one per event) and are withdrawn when someone looks at the terminal or it ends. Programs' own notifications (OSC 9, 99, 777) are forwarded under the same rules, with their own setting (`program`).
+- *Note (2026-12-08, UI refresh plan 2):* the Overview's panel (centred over a dimmed window), its grouping (by status, the default, or by workspace) and its toolbar (search, Group by, Show, Clear all) are specified in [the UI refresh design](2026-12-08-ui-refresh-design.md), Piece 2; where it differs from the arrangement and filter above, it wins.
 
 ### 7.7 Workspaces, windows and context
 - **Git context:** the main repo is resolved through git's common dir, so all worktrees of a repo are recognised as one repo; then worktree and branch. If a terminal moves its folder (`cd`) to another worktree, its context and its Overview sub-group update automatically, but its workspace doesn't change.
