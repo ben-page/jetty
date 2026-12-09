@@ -332,10 +332,12 @@ mod tests {
     }
 
     #[test]
-    fn built_in_icons_and_the_profile_button_render_in_the_chrome_font() {
+    fn built_in_icons_render_in_the_chrome_font() {
         // The chrome uses Inter with egui's default fonts behind it: a glyph
-        // they all lack is drawn as a box. Buttons and menu rows use the
-        // proportional family; the "▾" button uses the monospace one (see `tabs`).
+        // they all lack is drawn as a box. Buttons and menu rows (the New
+        // list's profile rows among them) use the proportional family; the
+        // New button's "▾" is checked with the chrome's other glyphs in
+        // `chrome`'s tests.
         let ctx = egui::Context::default();
         ctx.set_fonts(crate::chrome::fonts());
         let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
@@ -348,6 +350,5 @@ mod tests {
                 "{icon:?} has no glyph in the chrome font"
             );
         }
-        assert!(ctx.fonts_mut(|f| f.has_glyphs(&egui::FontId::monospace(14.0), "▾")));
     }
 }
