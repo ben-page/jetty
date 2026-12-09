@@ -142,6 +142,9 @@ impl Router {
             ClientMsg::RenameWorkspace { workspace, name } => {
                 return self.rename_workspace(workspace.into(), name);
             }
+            ClientMsg::EndWorkspace { workspace } => {
+                return self.end_workspace(w, workspace.into());
+            }
             ClientMsg::SubscribeOverview { on } => return self.subscribe_overview(w, on),
             ClientMsg::WindowFocused { focused } => return self.window_focused(w, focused),
             ClientMsg::Preview { term } => return self.set_preview(w, term.map(Into::into)),

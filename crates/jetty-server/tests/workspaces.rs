@@ -328,3 +328,120 @@ fn move_tab_and_terminal_of_another_window_by_id() {
     assert!(a.notices.is_empty(), "{:?}", a.notices);
     assert!(b.opened.is_empty(), "the source is not told");
 }
+
+/// `c` ends workspace `id`.
+fn end(c: &TestClient, id: WorkspaceId) {
+    c.send(&ClientMsg::EndWorkspace { workspace: id });
+}
+
+/// Waits until `c`'s list no longer holds workspace `id`.
+fn wait_gone(c: &mut TestClient, id: WorkspaceId) {
+    c.wait_until("workspace gone from the list", |c| {
+        c.workspaces
+            .as_ref()
+            .is_some_and(|l| l.iter().all(|s| s.id != id))
+    });
+}
+
+#[test]
+fn end_workspace_shown_elsewhere_closes_that_window() {
+    let server = TestServer::start();
+    let (mut a, _) = attach(&server);
+    let (mut b, _) = attach_with_two_tabs(&server);
+    let (a_ws, b_ws) = (shown_id(&a), shown_id(&b));
+    wait_entry(&mut a, b_ws, |s| s.tabs == 2);
+    let before = a.workspace.clone();
+    end(&a, b_ws);
+    b.wait_eof();
+    assert!(b.window_closed);
+    wait_gone(&mut a, b_ws);
+    a.wait_until("both sessions recorded", |c| {
+        c.closed.as_ref().is_some_and(|s| s.len() == 2)
+    });
+    assert!(!a.window_closed && !a.eof);
+    assert_eq!(a.workspace, before, "A's view is unchanged");
+    assert_eq!(shown_id(&a), a_ws);
+}
+
+#[test]
+fn end_detached_workspace_closes_no_window() {
+    let server = TestServer::start();
+    let (mut a, _) = attach(&server);
+    let (d, _) = detached_workspace(&server);
+    wait_entry(&mut a, d, |s| !s.shown);
+    end(&a, d);
+    wait_gone(&mut a, d);
+    a.wait_until("its session recorded", |c| {
+        c.closed.as_ref().is_some_and(|s| s.len() == 1)
+    });
+    a.drain_quiet(QUIET);
+    assert!(!a.window_closed && !a.eof);
+}
+
+#[test]
+fn end_workspace_in_switcher_mode_keeps_the_window() {
+    let server = TestServer::start();
+    let (mut a, _) = attach(&server);
+    let own = shown_id(&a);
+    let (d, _) = detached_workspace(&server);
+    set_mode(&a, WindowModeView::Switcher);
+    wait_entry(&mut a, d, |s| !s.shown);
+    end(&a, own);
+    a.wait_workspace(|w| w.id == d);
+    wait_gone(&mut a, own);
+    a.drain_quiet(QUIET);
+    assert!(!a.window_closed && !a.eof);
+    assert_eq!(shown_id(&a), d);
+}
+
+#[test]
+fn end_workspace_in_switcher_mode_without_another_closes_the_window() {
+    let server = TestServer::start();
+    let (mut a, _) = attach(&server);
+    let own = shown_id(&a);
+    let mut keep = attach(&server).0;
+    set_mode(&a, WindowModeView::Switcher);
+    end(&a, own);
+    a.wait_eof();
+    assert!(a.window_closed);
+    wait_gone(&mut keep, own);
+}
+
+#[test]
+fn end_own_workspace_in_window_mode_closes_the_window() {
+    let server = TestServer::start();
+    let (mut a, _) = attach(&server);
+    let (mut b, _) = attach(&server);
+    let own = shown_id(&a);
+    set_mode(&a, WindowModeView::Window);
+    end(&a, own);
+    a.wait_eof();
+    assert!(a.window_closed);
+    wait_gone(&mut b, own);
+}
+
+#[test]
+fn end_unknown_workspace_does_nothing() {
+    let server = TestServer::start();
+    let (mut a, t) = attach(&server);
+    end(&a, WorkspaceId::from(9999));
+    sync(&mut a, t, "alive");
+    assert!(!a.window_closed && !a.eof);
+}
+
+#[test]
+fn end_workspace_records_last_folders() {
+    let (_d, dir) = canonical_tempdir();
+    let server = TestServer::start();
+    let (mut a, t) = attach(&server);
+    let (mut b, _) = attach(&server);
+    // `/bin/sh` without integration reports no folder: only `/proc` sees it.
+    a.type_str(t, &format!("cd '{dir}'; echo CD-$((1+1))\n"));
+    a.wait_screen(t, "CD-2");
+    end(&b, shown_id(&a));
+    b.wait_until("the folder recorded", |c| {
+        c.closed
+            .as_ref()
+            .is_some_and(|s| s.iter().any(|r| r.cwd.as_deref() == Some(dir.as_str())))
+    });
+}

@@ -843,6 +843,31 @@ fn quit_all_from_an_empty_window_ends_everything() {
 }
 
 #[test]
+fn empty_window_can_end_a_workspace() {
+    let server = TestServer::start();
+    let (_a, _) = attach(&server);
+    let (d, _) = detached_workspace(&server);
+    let mut e = attach_with(&server, AttachTo::Overview);
+    e.wait_overview(|v| is_detached(v, d));
+    e.send(&ClientMsg::EndWorkspace { workspace: d });
+    e.wait_overview(|v| v.workspaces.iter().all(|w| w.id != d));
+    assert!(!e.eof && !e.window_closed, "still an empty window");
+}
+
+#[test]
+fn end_workspace_from_the_tray_is_ignored() {
+    let server = TestServer::start();
+    let (mut a, ta) = attach(&server);
+    let mut tray = attach_with(&server, AttachTo::Tray);
+    tray.send(&ClientMsg::EndWorkspace {
+        workspace: ws_of(&a),
+    });
+    round_trip(&mut tray);
+    sync(&mut a, ta, "alive");
+    assert!(!a.window_closed && !a.eof);
+}
+
+#[test]
 fn quit_all_from_the_tray_is_ignored() {
     let server = TestServer::start();
     let (mut a, ta) = attach(&server);

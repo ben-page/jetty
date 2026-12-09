@@ -37,8 +37,8 @@ fn assert_bytes<T: serde::Serialize>(msg: &T, want: &str) {
 }
 
 #[test]
-fn proto_version_is_15() {
-    assert_eq!(PROTO_VERSION, 15);
+fn proto_version_is_16() {
+    assert_eq!(PROTO_VERSION, 16);
 }
 
 #[test]
@@ -48,7 +48,7 @@ fn client_messages_are_pinned() {
             proto: PROTO_VERSION,
             client_version: "jetty".into(),
         },
-        "08 00 00 00 00 0f 05 6a 65 74 74 79",
+        "08 00 00 00 00 10 05 6a 65 74 74 79",
     );
     assert_bytes(
         &ClientMsg::Input {
@@ -134,6 +134,14 @@ fn client_messages_are_pinned() {
             to: WorkspaceTarget::Repo,
         },
         "03 00 00 00 22 05 02",
+    );
+    // Appended in PROTO_VERSION 16, after PromotePane: EndWorkspace is variant 56 (0x38), with one
+    // WorkspaceId field (a varint).
+    assert_bytes(
+        &ClientMsg::EndWorkspace {
+            workspace: WorkspaceId::from(7),
+        },
+        "02 00 00 00 38 07",
     );
 }
 

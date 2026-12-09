@@ -190,6 +190,7 @@ impl Router {
             ClientMsg::SwitchWorkspace { to, launch } => {
                 self.attach_empty_window(w, &to, launch.as_ref());
             }
+            ClientMsg::EndWorkspace { workspace } => self.end_workspace(w, workspace.into()),
             ClientMsg::SetPrefs(p) => {
                 if let Some(o) = self.observers.get_mut(&w) {
                     o.prefs = p;

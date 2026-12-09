@@ -1258,6 +1258,12 @@ pub enum ClientMsg {
         /// The pane's terminal.
         term: TerminalId,
     },
+    /// Ends a workspace: every terminal of it ends and its sessions go to Recently closed (spec §5.2). Appended in
+    /// `PROTO_VERSION` 16.
+    EndWorkspace {
+        /// The workspace to end, shown or detached.
+        workspace: WorkspaceId,
+    },
 }
 
 /// Messages from server to client.
@@ -1527,8 +1533,7 @@ mod tests {
         msgs.extend(client_msgs_since_10());
         msgs.extend(client_msgs_since_12());
         msgs.extend(client_msgs_since_13());
-        msgs.extend(client_msgs_since_14());
-        msgs.extend(client_msgs_since_15());
+        msgs.extend(client_msgs_since_14_to_16());
         msgs
     }
 
@@ -1536,6 +1541,21 @@ mod tests {
     fn client_msgs_since_15() -> Vec<ClientMsg> {
         vec![ClientMsg::PromotePane {
             term: TerminalId(3),
+        }]
+    }
+
+    /// Client messages appended in `PROTO_VERSION` 14 to 16.
+    fn client_msgs_since_14_to_16() -> Vec<ClientMsg> {
+        let mut msgs = client_msgs_since_14();
+        msgs.extend(client_msgs_since_15());
+        msgs.extend(client_msgs_since_16());
+        msgs
+    }
+
+    /// Client messages appended in `PROTO_VERSION` 16.
+    fn client_msgs_since_16() -> Vec<ClientMsg> {
+        vec![ClientMsg::EndWorkspace {
+            workspace: WorkspaceId(7),
         }]
     }
 
