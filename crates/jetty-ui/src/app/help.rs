@@ -3,12 +3,14 @@
 
 use std::io;
 
+use egui::text::LayoutJob;
 use egui::{Context, Grid, Key, RichText, TextureHandle, Ui, vec2};
 
 use super::dialog_frame::{NARROW, WIDE, dialog};
 use super::{ClientApp, Dialog};
-use crate::help::{REPOSITORY_URL, USER_GUIDES_URL, about_lines, shortcut_rows};
+use crate::help::{REPOSITORY_URL, ShortcutKeys, USER_GUIDES_URL, about_lines, shortcut_rows};
 use crate::icon::icon_image;
+use crate::menus::keycap_format;
 
 impl ClientApp {
     /// Help › Keyboard Shortcuts: lists the shortcuts as they are bound now.
@@ -38,7 +40,7 @@ fn guides_failure_notice(e: &io::Error) -> String {
 
 /// The shortcut list: a two-column grid (the frame scrolls it) and a Close
 /// button (Escape closes too). Returns whether to close.
-pub(super) fn show_shortcuts(ctx: &Context, rows: &[(String, String)]) -> bool {
+pub(super) fn show_shortcuts(ctx: &Context, rows: &[(String, ShortcutKeys)]) -> bool {
     let body = |ui: &mut Ui| {
         ui.heading("Keyboard Shortcuts");
         ui.add_space(6.0);
@@ -50,13 +52,30 @@ pub(super) fn show_shortcuts(ctx: &Context, rows: &[(String, String)]) -> bool {
                 for (what, keys) in rows {
                     ui.label(what.as_str());
                     // The last column wraps at the dialog's width.
-                    let keys = egui::RichText::new(keys.as_str()).monospace();
-                    ui.add(egui::Label::new(keys).wrap());
+                    match keys {
+                        ShortcutKeys::Chord(keys) => {
+                            ui.add(egui::Label::new(keycaps(ui, keys)).wrap());
+                        }
+                        ShortcutKeys::Prose(text) => {
+                            ui.add(egui::Label::new(text.as_str()).wrap());
+                        }
+                    }
                     ui.end_row();
                 }
             });
     };
     dialog(ctx, WIDE, body, close_row)
+}
+
+/// One box per key, a few points apart (no "+").
+fn keycaps(ui: &Ui, keys: &[String]) -> LayoutJob {
+    const KEY_GAP: f32 = 4.0;
+    let format = keycap_format(ui, false);
+    let mut job = LayoutJob::default();
+    for (i, key) in keys.iter().enumerate() {
+        job.append(key, if i == 0 { 0.0 } else { KEY_GAP }, format.clone());
+    }
+    job
 }
 
 /// The About icon's side, in points.
@@ -133,6 +152,27 @@ mod tests {
     }
 
     use egui::{FullOutput, Shape};
+
+    #[test]
+    fn shortcuts_draw_each_key_in_a_box() {
+        let mut app = ClientApp::for_test();
+        app.show_shortcuts();
+        let out = app.show_dialog(AREA, 8, Vec::new());
+        let keys = all_shapes(&out)
+            .into_iter()
+            .find_map(|s| match s {
+                Shape::Text(t) if t.galley.text() == "CtrlShiftT" => Some(t),
+                _ => None,
+            })
+            .expect("New Tab's three keys are one galley, without a \"+\"");
+        let sections = &keys.galley.job.sections;
+        let boxed = sections
+            .iter()
+            .filter(|s| s.format.background != egui::Color32::TRANSPARENT)
+            .count();
+        assert_eq!(boxed, 3, "{sections:?}");
+        assert!(!keys.galley.text().contains('+'));
+    }
 
     use crate::app::test_support::AREA;
 

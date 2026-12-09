@@ -280,7 +280,7 @@ enum Dialog {
     /// The command palette.
     Palette(Palette),
     /// The keyboard shortcuts, as (what, keys) rows built when it opened.
-    Shortcuts(Vec<(String, String)>),
+    Shortcuts(Vec<(String, crate::help::ShortcutKeys)>),
     /// Version and license.
     About,
     /// Asks before reopening a session and running its last command again.

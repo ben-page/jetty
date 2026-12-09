@@ -731,6 +731,18 @@ fn profiles_and_closed_sessions_use_list_keys() {
 }
 
 #[test]
+fn shortcut_keys_split_into_boxes_with_display_names() {
+    assert_eq!(
+        chord_keys(&parse_chord("ctrl+pageup").unwrap()),
+        ["Ctrl", "PgUp"]
+    );
+    assert_eq!(
+        chord_keys(&parse_chord("ctrl+alt+shift+plus").unwrap()),
+        ["Ctrl", "Alt", "Shift", "Plus"]
+    );
+}
+
+#[test]
 fn chord_labels_read_like_shortcuts() {
     let b = default_bindings();
     assert_eq!(

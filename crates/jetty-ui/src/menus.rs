@@ -23,6 +23,8 @@ use crate::workspaces::{SwitcherEntry, entry_label};
 mod entries;
 mod keyboard;
 
+pub(crate) use keyboard::keycap_format;
+
 /// Something the user asked for through a menu, the tab bar or a shortcut.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Command {
@@ -747,17 +749,23 @@ pub fn profile_chord_label(bindings: &[(Chord, usize)], index: usize) -> Option<
 /// "Ctrl+Shift+T"-style text for a chord.
 #[must_use]
 pub fn chord_text(chord: &Chord) -> String {
-    let mut s = String::new();
-    for (on, name) in [
-        (chord.ctrl, "Ctrl+"),
-        (chord.alt, "Alt+"),
-        (chord.shift, "Shift+"),
-    ] {
-        if on {
-            s.push_str(name);
-        }
-    }
-    let key = match chord.key.as_str() {
+    chord_keys(chord).join("+")
+}
+
+/// The display names of a chord's keys, in order: `Ctrl`, `Alt`, `Shift`,
+/// then the key.
+#[must_use]
+pub fn chord_keys(chord: &Chord) -> Vec<String> {
+    let mut keys: Vec<String> = [
+        (chord.ctrl, "Ctrl"),
+        (chord.alt, "Alt"),
+        (chord.shift, "Shift"),
+    ]
+    .into_iter()
+    .filter(|(on, _)| *on)
+    .map(|(_, name)| name.to_owned())
+    .collect();
+    keys.push(match chord.key.as_str() {
         "plus" => "Plus".to_owned(),
         "minus" => "Minus".to_owned(),
         "pageup" => "PgUp".to_owned(),
@@ -767,9 +775,8 @@ pub fn chord_text(chord: &Chord) -> String {
             c.next()
                 .map_or_default(|f| f.to_uppercase().chain(c).collect())
         }
-    };
-    s.push_str(&key);
-    s
+    });
+    keys
 }
 
 #[cfg(test)]

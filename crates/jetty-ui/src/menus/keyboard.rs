@@ -192,10 +192,30 @@ fn draw_level(
     child_anchor
 }
 
+/// The box around a key: the keycap fill, a rounded 1 pt outline, and the
+/// text color of the widget it sits in. `strong` fills with the selection
+/// color. Shared by menu mode's badges and the shortcuts dialog.
+pub(crate) fn keycap_format(ui: &Ui, strong: bool) -> TextFormat {
+    let visuals = ui.visuals();
+    let (fill, color) = if strong {
+        (visuals.selection.bg_fill, visuals.selection.stroke.color)
+    } else {
+        (visuals.extreme_bg_color, Color32::PLACEHOLDER)
+    };
+    TextFormat {
+        font_id: egui::TextStyle::Button.resolve(ui.style()),
+        color,
+        background: fill,
+        background_margin: Margin::symmetric(3, 0),
+        background_corner_radius: CornerRadius::same(3),
+        background_stroke: Stroke::new(1.0, visuals.weak_text_color()),
+        ..TextFormat::default()
+    }
+}
+
 /// `label` after its key in a box (uppercase, as on a keycap); `strong`
 /// fills the box with the selection color. No letter: the label alone.
 fn badged(ui: &Ui, letter: Option<char>, label: &str, strong: bool) -> LayoutJob {
-    let visuals = ui.visuals();
     let plain = TextFormat {
         font_id: egui::TextStyle::Button.resolve(ui.style()),
         // Resolved to the widget's own text color, so hover still shows.
@@ -204,19 +224,7 @@ fn badged(ui: &Ui, letter: Option<char>, label: &str, strong: bool) -> LayoutJob
     };
     let mut job = LayoutJob::default();
     if let Some(letter) = letter {
-        let (fill, color) = if strong {
-            (visuals.selection.bg_fill, visuals.selection.stroke.color)
-        } else {
-            (visuals.extreme_bg_color, Color32::PLACEHOLDER)
-        };
-        let badge = TextFormat {
-            color,
-            background: fill,
-            background_margin: Margin::symmetric(3, 0),
-            background_corner_radius: CornerRadius::same(3),
-            background_stroke: Stroke::new(1.0, visuals.weak_text_color()),
-            ..plain.clone()
-        };
+        let badge = keycap_format(ui, strong);
         let mut buf = [0u8; 4];
         job.append(
             letter.to_ascii_uppercase().encode_utf8(&mut buf),
