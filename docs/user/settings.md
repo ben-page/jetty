@@ -22,9 +22,15 @@ Settings are in tables. Top-level keys come first in the file, before any `[tabl
 | `family` | none (the system monospace font) | a font family name |
 | `size_px` | `14.0` | 4.0 to 200.0 |
 | `fallbacks` | `[]` | up to 16 family names, each 1 to 128 bytes with no NUL |
+| `ligatures` | `false` | `true` or `false` |
 
 `fallbacks` are tried in order for a character the main family cannot draw, before the platform's own fallback. A
 family that is not installed is skipped, with a warning in the log.
+
+`ligatures` joins runs of 2 to 16 punctuation characters with one style (`->`, `=>`, `!=`, `===`) into the font's
+ligature glyph, if the font has one (JetBrains Mono, Fira Code). Letters and digits never join (`fi`, `www`, `0x`),
+and a run with a wide character in it is drawn cell by cell. Selection, search tint and the cursor still work per
+cell. With `false`, or a font without ligatures, text is drawn as before. It follows the file live, with no restart.
 
 Font Bigger, Font Smaller and Font Reset change one window only. View > Save Font Size as Default writes
 `font.size_px` and all windows follow.

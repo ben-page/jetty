@@ -162,8 +162,12 @@ These numbers are proposals; adjust them if measurement shows they're unrealisti
 
 ### 7.2 Keyboard and text
 - Default shortcuts follow Windows Terminal and Konsole conventions (e.g. Ctrl+Shift+T new tab on Win/Linux, Cmd+T on macOS). No modes. All shortcuts can be remapped.
-- Keyboard select-and-copy mode, plus mouse selection.
-- Scrollback search, with regular expressions and every match highlighted (#60).
+- Keyboard select-and-copy mode, plus mouse selection. Select mode is Ctrl+Shift+M; arrows, word and page moves, Shift
+  extends, Enter or Ctrl+Shift+C copies, Esc leaves.
+- Scrollback search, with regular expressions and every match highlighted (#60). The search bar is Ctrl+Shift+F;
+  Enter and Shift+Enter move between matches, Alt+R toggles regex, Esc closes. Both are keyboard modes, exclusive with
+  menu mode and resize mode (ADR-0022).
+- Optional programming ligatures for punctuation runs (`font.ligatures`, default off; ADR-0022).
 - Kitty keyboard protocol (#58), so programs such as Claude Code and Neovim can tell keys like Shift+Enter from Enter.
 - IME input with the preedit text drawn in the terminal (#59), for CJK and other composed input.
 

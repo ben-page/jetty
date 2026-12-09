@@ -40,11 +40,50 @@ menu_mode = "f10"
 
 This replaces Ctrl+Shift+Space: an action has one chord.
 
+## Search
+
+**Ctrl+Shift+F** (`find`, Terminal > Find...) opens the search bar at the top-right corner of the focused pane. It
+searches the screen and the scrollback of that terminal.
+
+- Type to search; every match on screen is tinted, and the current match more strongly. Nothing you type reaches the
+  shell while the bar is open.
+- **Enter** goes to the next older match, **Shift+Enter** to the next newer one; the view scrolls to it. At either end
+  the search wraps once and the bar shows "Wrapped".
+- **Alt+R** turns regular expressions on or off (the bar shows `.*` when on). An invalid pattern shows "Invalid
+  pattern". Without regex the query is literal. A query with no capital letters ignores case; one with a capital
+  letter matches case.
+- **Ctrl+Shift+V** (the `paste` chord) puts the clipboard into the query, **Ctrl+Shift+C** (the `copy` chord) copies
+  the window's selection.
+- **Esc**, or the Find chord again, closes the bar. It also closes when you click another pane, switch tab, open a
+  dialog or the Overview, or the window loses focus.
+
+The Help > Keyboard Shortcuts dialog labels Enter "Find Next" and Shift+Enter "Find Previous"; the direction is as
+above (Enter toward older text).
+
+## Select mode
+
+**Ctrl+Shift+M** (`select_mode`, Terminal > Select Mode) selects and copies text with the keyboard. A block cursor
+starts on the terminal's cursor; every key belongs to the mode and nothing reaches the shell.
+
+| Key | Does |
+|---|---|
+| Arrows | Move the cursor one cell or row; past the top or bottom of the screen the view scrolls |
+| Ctrl+Left / Ctrl+Right | Move by word |
+| PageUp / PageDown | Move a page |
+| Home / End | Go to the start or end of the row |
+| Shift + any of these | Extend the selection from where it began |
+| Enter, or Ctrl+Shift+C | Copy the selection and leave the mode |
+| Esc, or Ctrl+Shift+M | Leave the mode |
+
+The mode also ends when you click in a pane (mouse selection takes over), the window loses focus, a dialog or the
+Overview opens, you switch terminal, or the program switches screen (for example starting `vim`). Scrolling the
+wheel keeps the mode on.
+
 ## The menus
 
 The menus are by noun.
 
-- **Terminal**: Copy, Paste, Select All, Split Right, Split Down, Resize Panes, Close Pane.
+- **Terminal**: Copy, Paste, Select All, Find, Select Mode, Split Right, Split Down, Resize Panes, Close Pane.
 - **Tab**: New Tab, New Tab with Profile, Rename Tab, Close Tab, Close Other Tabs, Move Tab Left, Move Tab Right, Move
   Tab to New Window, Go to Tab, Reopen Last Closed, Recently Closed.
 - **Workspace**: Scratch Terminal, Promote Scratch to Tab.
@@ -78,6 +117,8 @@ Every shortcut can be remapped with `[keys]` in `config.toml`; see below.
 | `font_smaller` | Ctrl+Minus |
 | `font_reset` | Ctrl+0 |
 | `select_all` | Ctrl+Shift+A |
+| `find` | Ctrl+Shift+F |
+| `select_mode` | Ctrl+Shift+M |
 | `command_palette` | Ctrl+Shift+P |
 | `toggle_scratch` | F12 |
 | `resize_mode` | Ctrl+Shift+R |

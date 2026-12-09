@@ -1,0 +1,31 @@
+# 0022. Scrollback search bar, select mode and ligatures
+
+- Status: Accepted (2026-12-08)
+- Date: 2026-12-08
+- Deciders: owner, Claude session
+
+## Context
+Spec §7.2 wants scrollback search with regular expressions and every match highlighted (#60), a keyboard select-and-copy mode, and (v1 polish) optional programming ligatures. The engine and the one-match `Search` request already exist (jetty-vt 09: `ClientMsg::Search` answered by one `ServerMsg::SearchResult`, chunked under the terminal lock, positions as `Pos`, no wrap, no end bound). This ADR records only what Plan B added on top. Plan: `docs/superpowers/plans/2026-12-06-v1-polish.md`.
+
+## Decision
+- **Highlight every visible match with a bounded request, not repeated `Search`.** Protocol 11 appends `ClientMsg::SearchVisible { term, request, query, within: PosRange }`, answered by exactly one `ServerMsg::SearchMatches { term, request, matches }`: the matches that start inside `within`, in order, at most `MAX_VISIBLE_MATCHES` (1024). It runs in chunks like `Search` (512 rows per lock) and collects a range's matches in one pass per logical line (`jetty-vt` `search_range`, used by `jetty-term`). The client asks for the viewport's span, one request in flight, and asks again after an update that changes rows.
+- **Reveal a match with `ClientMsg::ScrollTo { term, at: Pos }`.** The server locates the position and scrolls so its row shows (at the middle row when it was off screen); a gone position or one already visible does nothing. The client sees only the viewport's row starts and cannot count wrapped rows above it.
+- **Next, previous and wrap stay in the client on the one-match `Search`.** Enter searches toward older text from the current match, Shift+Enter toward newer. On `NotFound` after a current match the bar searches once more from the edge and shows "Wrapped". The start is the viewport's last cell, the Backward wrap edge is the last row of the latest live update. Known limits: a one-cell match in the start row's last cell is skipped; a Backward wrap while scrolled back misses lines newer than the last live update; a match at the oldest line's first cell is not found going forward from the edge; a match at the oldest line's first cell on a 1- or 2-column terminal is missed.
+- **Search bar, select mode and menu mode are mutually exclusive.** Opening one ends the others; the open mode consumes every key first, so nothing reaches the terminal. The bar keeps its request ids across reopening, so a closed bar's answers are never taken by the next bar.
+- **Select mode is client-only, on `Pos` selections.** Its cursor and anchor are `Pos`; rows move through the viewport's row starts, past the viewport by `Scroll` plus owed rows applied when the next update lands, and an off-screen cursor is revealed by `ScrollTo`. A pending `Scroll` or `ScrollTo` settles on a visible move or after 250 ms; on expiry owed rows re-base from the current view and unsatisfiable rows are dropped. The mode ends on focus loss, a dialog or the Overview, a key-target change, a screen switch, a pointer press in a pane, or its cursor leaving held text. Word moves use the server's span rule (alphanumerics and `WORD_CHARS`) over visible cells and stop at a hard line break. A server slower than 250 ms can drop one move; accepted.
+- **Ligatures are an opt-in punctuation-run path (`[font] ligatures`, default off).** A run is 2 to 16 ASCII punctuation cells with one style; the run is shaped as one string and a joined result replaces the per-cell glyphs. The joined glyph goes in the run's last cell's glyph slot, placed and clipped from the first cell's origin: slots draw in buffer order, so a first-cell slot would be covered by the later cells' backgrounds. Instance count and layout do not change. With the setting off nothing in the path runs; a golden test pins the off path's output (on DejaVu Sans Mono, 14 px). Letters never join.
+
+## Alternatives considered
+- **Repeated `Search` for visible matches.** Rejected: `Search` has no end bound, so the request after the last visible match scans the whole scrollback on every viewport change, and k matches cost k round trips. Wrong if: an end bound is added to `Search`, making `SearchVisible` redundant.
+- **Client-side search over fetched text.** Rejected: the scrollback lives in the server; fetching it moves megabytes per search and diverges from the server's wrap and wide-cell rules. Wrong if: a measured `SearchVisible` over a full viewport is slower than the fetch it avoids.
+- **The client scrolls to a match by counting rows.** Rejected: it cannot count the wrapped rows above the viewport, and a repeat-until-visible loop jitters on long wrapped lines. Wrong if: the engine exposes row counts to the client.
+- **A server-side wrap or a start-from-bottom position.** Rejected for Plan B: the engine has no past-the-end position and 09's contract is "after `from`, no wrap". Wrong if: the limits above prove user-visible.
+- **Whole-row shaping for ligatures.** Rejected: shaping every row costs per frame for rows with no punctuation, and letter sequences (`fi`, `www`) join where a terminal grid should not. Wrong if: the punctuation-run path misses operators users expect, or the `ligatures_on` measurement shows per-run shaping costs more than per-row.
+- **Vi keys in select mode.** Deferred (spec D6): arrows and word moves cover the need and add no second key vocabulary. Wrong if: users ask for `hjkl`, `v`, `y`.
+- **Letter ligatures.** Deferred (D7). Same reason as whole-row shaping.
+
+## Consequences
+- The wire gained two client variants and one server variant (`SearchVisible` 51, `ScrollTo` 52, `SearchMatches` 23); `PROTO_VERSION` is 11. `jetty-vt` gained one additive function, `search_range`.
+- Highlights are remapped every frame while the bar is open (up to 1024 matches times rows); the performance wave measures it, with a `SearchVisible` over a full viewport and `prepare` with ligatures on against off. One huge growing logical line is still scanned whole per request under one lock.
+- A text-producing Find binding (such as Alt+F) does not swallow its trailing text event when it closes the bar. The default chord is unaffected.
+- Every new mode adds itself to `end_modes`; every key must be consumed while a mode is open.
