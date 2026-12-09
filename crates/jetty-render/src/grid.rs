@@ -601,7 +601,8 @@ mod tests {
     }
 
     /// `mixed_row` as `build_row` drew it before ligatures existed (captured at 3bd04ec, row 1,
-    /// columns 1..3 selected, no search), on `DejaVu Sans Mono` at 14 px.
+    /// columns 1..3 selected, no search), on `DejaVu Sans Mono` at 14 px with the `jetty-dark`
+    /// scheme (named, so a change of the default scheme does not move it).
     const MIXED_ROW_BEFORE_LIGATURES: &str = concat!(
         "1 [0.0, 25.0] [8.0, 8.0] [1.0, 1.0, 9.0, 9.0] [204, 102, 102, 255] 1\n",
         "7 [9.0, 19.0] [9.0, 19.0] [0.0, 0.0, 0.0, 0.0] [42, 45, 48, 255] 0\n",
@@ -619,12 +620,17 @@ mod tests {
         "78 [102.0, 23.0] [2.0, 10.0] [60.0, 1.0, 62.0, 11.0] [216, 216, 216, 255] 1\n",
     );
 
+    /// The scheme `MIXED_ROW_BEFORE_LIGATURES` was captured with.
+    fn jetty_dark() -> jetty_config::ColorScheme {
+        jetty_config::scheme("jetty-dark").expect("jetty-dark is a built-in scheme")
+    }
+
     #[test]
     fn ligatures_off_builds_identical_instances() {
         let Some(mut atlas) = dejavu_atlas() else {
             return;
         };
-        let palette = Palette::new(&jetty_config::ColorScheme::default());
+        let palette = Palette::new(&jetty_dark());
         let cells = mixed_row();
         let mut out = Vec::new();
         let mut ctx = RowCtx {
@@ -651,7 +657,7 @@ mod tests {
         let Some(mut atlas) = dejavu_atlas() else {
             return;
         };
-        let palette = Palette::new(&jetty_config::ColorScheme::default());
+        let palette = Palette::new(&jetty_dark());
         let cells = mixed_row();
         let mut planner = LigaturePlanner::new();
         let mut out = Vec::new();
