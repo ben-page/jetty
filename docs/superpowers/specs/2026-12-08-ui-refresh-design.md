@@ -45,7 +45,7 @@ UI**. Where Jetty has a choice to make, it should look calm and roomy and not ge
 ## Constraints
 
 - **Code:** standards, TDD and `scripts/check.sh` as usual. `jetty-core` stays pure. All of this is in `jetty-ui`,
-  `jetty-config` and `assets/`, except the Overview badge's message (piece 1) and the #128 fix (piece 2).
+  `jetty-config` and `assets/`, except the Overview badge's message (piece 1), and the #128 fix and Clear all's message (piece 2).
 - **egui 0.38:** its sizes are logical points, so 10 pt at 96 dpi is about 13.3 egui points. The default chrome today
   is Ubuntu-Light at 13 points (`TextStyle::Button` and `Body`), with button padding 8×2.
 - **Public repo:** Inter is under the SIL OFL 1.1, and Crisp (`github.com/ben-page/zellij-theme-crisp`, the owner's
@@ -188,7 +188,9 @@ previewing it marks it seen, it stays where it is until the selection moves or t
 
 **Footer: Clear all.**
 - Bottom left, shown only when some terminal in any workspace is Done, Failed or New output.
-- It sends the existing `ClientMsg::MarkSeen` for each such terminal. No protocol change.
+- It sends a new `ClientMsg::MarkAllSeen`. The existing `MarkSeen` can't be used: the server applies it only to
+  terminals shown to the sending window (`router/commands.rs`, `shown_to`), so other workspaces would not clear. It
+  shares one `PROTO_VERSION` bump with the #128 fix.
 
 **State.** The grouping, the filter and the search live for the window's life (my call); they are not saved to disk.
 Status is the default grouping. The `[overview] rows` setting is the only new config key.
