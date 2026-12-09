@@ -408,10 +408,16 @@ impl ClientApp {
         });
     }
 
-    /// Applies color, font, emoji font, cursor style, opacity and scale changes to the renderer.
+    /// Applies color, font, emoji font, cursor style, opacity, ligature and scale changes to the
+    /// renderer.
     fn apply_render_changes(&mut self, rs: &egui_wgpu::RenderState) {
         let changes = std::mem::take(&mut self.render_changes);
-        if !changes.colors && !changes.font && !changes.emoji && !changes.cursor && !changes.opacity
+        if !changes.colors
+            && !changes.font
+            && !changes.emoji
+            && !changes.cursor
+            && !changes.opacity
+            && !changes.ligatures
         {
             return;
         }
@@ -430,6 +436,9 @@ impl ClientApp {
         }
         if changes.opacity {
             res.shared.set_opacity(self.window_opacity());
+        }
+        if changes.ligatures {
+            res.shared.set_ligatures(self.settings.font.ligatures);
         }
         if changes.font {
             let mut font = self.settings.font.clone();

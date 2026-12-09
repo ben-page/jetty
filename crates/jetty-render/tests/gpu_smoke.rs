@@ -367,3 +367,72 @@ fn search_match_tints_its_cells() {
     let i = ((ch * 1.5) as u32 * row_bytes + (cw * 1.5) as u32 * 4) as usize;
     assert_eq!(&data[i..i + 3], &[bg.0, bg.1, bg.2], "highlight cleared");
 }
+
+#[test]
+#[ignore = "needs a GPU and system fonts"]
+fn ligatures_rebuild_and_leave_unjoined_text_identical() {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+        .expect("adapter");
+    let (device, queue) =
+        block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("device");
+    // DejaVu Sans Mono has no programming ligatures: turning them on must not change a pixel.
+    let mut font = FontSettings::default();
+    font.family = Some("DejaVu Sans Mono".to_owned());
+    let colors = ColorScheme::default();
+    let shared = RenderShared::new(
+        &device,
+        wgpu::TextureFormat::Rgba8Unorm,
+        &font,
+        "Noto Color Emoji",
+        &colors,
+        1.0,
+    );
+    let (cw, ch) = shared.cell_size();
+    let mut res = RenderResources::new(shared);
+    let text = "a->b != c :: d === e <= f";
+    let cols = text.chars().count() as u16;
+    let mut grid = GridView::new(cols, 2);
+    for (i, c) in text.chars().enumerate() {
+        grid.cells[i] = cell(&c.to_string(), Style::default());
+    }
+    grid.selection = Some(SelRange {
+        start: (0, 1),
+        end: (0, 2),
+        block: false,
+    });
+    let size = ((cw * f32::from(cols)) as u32, (ch * 2.0) as u32);
+    let (off, _) = draw_offscreen(&device, &queue, &mut res, &mut grid, size);
+
+    res.shared.set_ligatures(true);
+    let stats = res.prepare(
+        TerminalId::from(1),
+        &device,
+        &queue,
+        &mut grid,
+        [size.0 as f32, size.1 as f32],
+    );
+    assert_eq!(
+        stats.rows_rebuilt, 2,
+        "turning ligatures on rebuilds every row"
+    );
+    res.shared.set_ligatures(true);
+    let stats = res.prepare(
+        TerminalId::from(1),
+        &device,
+        &queue,
+        &mut grid,
+        [size.0 as f32, size.1 as f32],
+    );
+    assert_eq!(stats.rows_rebuilt, 0, "the same setting changes nothing");
+    grid.dirty_rows.extend(0..2);
+    let (on, _) = draw_offscreen(&device, &queue, &mut res, &mut grid, size);
+    assert!(
+        off == on,
+        "a font without ligatures draws exactly as with them off"
+    );
+
+    res.shared.set_ligatures(false);
+    let (back, _) = draw_offscreen(&device, &queue, &mut res, &mut grid, size);
+    assert!(back == off, "and turning them off again changes nothing");
+}

@@ -307,6 +307,7 @@ struct RenderChanges {
     emoji: bool,
     cursor: bool,
     opacity: bool,
+    ligatures: bool,
 }
 
 /// The notice for a changed `[window] opacity` (D12): a window opened opaque cannot turn
@@ -622,6 +623,7 @@ impl ClientApp {
             ppp,
         );
         shared.set_cursor_style(s.cursor.style);
+        shared.set_ligatures(s.font.ligatures);
         let transparent = s.window.opacity < 1.0;
         shared.set_opacity(s.window.opacity);
         let cell_px = shared.cell_size();
@@ -815,9 +817,14 @@ impl ClientApp {
                     );
                     let mut same_size = new.font.clone();
                     same_size.size_px = self.settings.font.size_px;
+                    // Ligatures alone need no new font: `set_ligatures` applies them.
+                    same_size.ligatures = self.settings.font.ligatures;
                     if same_size != self.settings.font || next.to_bits() != self.font_px.to_bits() {
                         self.font_px = next;
                         self.render_changes.font = true;
+                    }
+                    if new.font.ligatures != self.settings.font.ligatures {
+                        self.render_changes.ligatures = true;
                     }
                     if new.emoji_font != self.settings.emoji_font {
                         self.render_changes.emoji = true;

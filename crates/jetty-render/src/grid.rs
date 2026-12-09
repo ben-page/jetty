@@ -5,9 +5,10 @@
 //! (`g*` carry the glyph or up to four box/block segments). Unused slots are zero-size quads, so
 //! a dirty row is one contiguous buffer write.
 
-use crate::atlas::{Atlas, CellMetrics};
+use crate::atlas::{Atlas, CellMetrics, GlyphInfo};
 use crate::boxdraw::box_segments;
 use crate::color::{Palette, mix};
+use crate::ligature::{JoinedRun, LigaturePlanner, MAX_LIGATURE_RUN, run_text};
 use bytemuck::{Pod, Zeroable};
 use jetty_config::{CursorStyle, Rgb};
 use jetty_protocol::{CursorShape, CursorView, DecodedCell, flags};
@@ -236,11 +237,65 @@ fn cell_bg(
 pub(crate) struct RowCtx<'a> {
     pub atlas: &'a mut Atlas,
     pub palette: &'a Palette,
+    /// The ligature planner while `[font] ligatures` is on; `None` draws every cell alone.
+    pub ligatures: Option<&'a mut LigaturePlanner>,
+}
+
+/// What a cell's glyph slots draw.
+#[derive(Clone, Copy)]
+enum CellGlyph {
+    /// The cell's own text (or box segments), as without ligatures.
+    Own,
+    /// The first cell of a joined run: the run's text as one glyph, clipped to the run.
+    Run(JoinedRun),
+    /// A later cell of a joined run: no glyph (the run's first cell draws it).
+    Covered,
+}
+
+/// Which cells of a row draw their own glyph. Monomorphized, so [`PerCell`] compiles to
+/// today's per-cell path with no ligature check.
+trait GlyphPlan {
+    fn at(&mut self, col: usize) -> CellGlyph;
+}
+
+/// Ligatures off: every cell draws its own glyph.
+struct PerCell;
+
+impl GlyphPlan for PerCell {
+    #[inline]
+    fn at(&mut self, _col: usize) -> CellGlyph {
+        CellGlyph::Own
+    }
+}
+
+/// Ligatures on: the joined runs of the row, in column order, asked in increasing columns.
+struct Joined<'r> {
+    runs: &'r [JoinedRun],
+    next: usize,
+}
+
+impl GlyphPlan for Joined<'_> {
+    fn at(&mut self, col: usize) -> CellGlyph {
+        while let Some(run) = self.runs.get(self.next) {
+            let first = usize::from(run.first);
+            if col >= first + usize::from(run.len) {
+                self.next += 1;
+            } else if col < first {
+                return CellGlyph::Own;
+            } else if col == first {
+                return CellGlyph::Run(*run);
+            } else {
+                return CellGlyph::Covered;
+            }
+        }
+        CellGlyph::Own
+    }
 }
 
 /// Appends exactly `cells.len() * SLOTS_PER_CELL` instances for one row. `selected` is the
 /// selected column range `[c0, c1)` on this row; `search` the search highlights on it (the
-/// selection is drawn over them).
+/// selection is drawn over them). With ligatures on, joined runs draw one glyph from their
+/// first cell; with them off this is one branch per row and no planner call.
 pub(crate) fn build_row(
     ctx: &mut RowCtx<'_>,
     cells: &[DecodedCell],
@@ -249,7 +304,85 @@ pub(crate) fn build_row(
     search: RowSearch<'_>,
     out: &mut Vec<Instance>,
 ) {
-    let m: CellMetrics = ctx.atlas.metrics;
+    if let Some(planner) = ctx.ligatures.as_deref_mut() {
+        let runs = planner.plan(cells, ctx.palette, &mut *ctx.atlas);
+        let plan = Joined { runs, next: 0 };
+        build_cells(
+            ctx.atlas,
+            ctx.palette,
+            cells,
+            row,
+            selected,
+            search,
+            plan,
+            out,
+        );
+    } else {
+        build_cells(
+            ctx.atlas,
+            ctx.palette,
+            cells,
+            row,
+            selected,
+            search,
+            PerCell,
+            out,
+        );
+    }
+}
+
+/// The glyph quad for `g` drawn at the cell origin `(x, y)` over `span` cells, clipped to them;
+/// `None` if nothing is left.
+fn glyph_instance(
+    g: GlyphInfo,
+    x: f32,
+    y: f32,
+    span: u8,
+    m: &CellMetrics,
+    color: [u8; 4],
+) -> Option<Instance> {
+    let width = m.w * f32::from(span);
+    let (w, h) = (g.src.w as f32, g.src.h as f32);
+    let uv = [
+        g.src.x as f32,
+        g.src.y as f32,
+        (g.src.x + g.src.w) as f32,
+        (g.src.y + g.src.h) as f32,
+    ];
+    let (pos, size, kind) = if g.color {
+        // Color glyphs (emoji) scale down to fit the cell span, centered.
+        let s = (width / w).min(m.h / h).min(1.0);
+        let size = [w * s, h * s];
+        (
+            [x + (width - size[0]) / 2.0, y + (m.h - size[1]) / 2.0],
+            size,
+            KIND_COLOR,
+        )
+    } else {
+        ([x + g.offset[0], y + g.offset[1]], [w, h], KIND_MASK)
+    };
+    let (pos, size, uv) = clip_quad(pos, size, uv, [x, y], [m.w, m.h], span)?;
+    Some(Instance {
+        pos,
+        size,
+        uv,
+        color,
+        kind,
+    })
+}
+
+#[allow(clippy::too_many_arguments)] // `build_row`'s inputs, split for monomorphization
+fn build_cells<P: GlyphPlan>(
+    atlas: &mut Atlas,
+    palette: &Palette,
+    cells: &[DecodedCell],
+    row: u16,
+    selected: Option<(u16, u16)>,
+    search: RowSearch<'_>,
+    mut plan: P,
+    out: &mut Vec<Instance>,
+) {
+    let m: CellMetrics = atlas.metrics;
     let y = f32::from(row) * m.h;
     let search = (!search.is_empty()).then_some(&search);
     for (c, cell) in cells.iter().enumerate() {
@@ -266,57 +399,46 @@ pub(crate) fn build_row(
             1
         };
         let width = m.w * f32::from(span);
-        let (fg, bg) = ctx.palette.resolve(&cell.style);
-        let bg = cell_bg(bg, col, selected, search, ctx.palette);
+        let (fg, bg) = palette.resolve(&cell.style);
+        let bg = cell_bg(bg, col, selected, search, palette);
         let slots = &mut out[start..start + SLOTS_PER_CELL];
-        if bg != ctx.palette.background {
+        if bg != palette.background {
             slots[0] = fill(x, y, width, m.h, premul(bg, 1.0));
         }
         if cell.style.flags & flags::HIDDEN != 0 {
             continue;
         }
         let fg_px = premul(fg, 1.0);
-        let mut chars = cell.text.chars();
-        let single = chars.next().filter(|_| chars.next().is_none());
-        if let Some(segs) = single.and_then(box_segments) {
-            for (slot, s) in slots[1..=GLYPH_SLOTS].iter_mut().zip(segs) {
-                if let Some([sx, sy, sw, sh]) = s.to_px([x, y], width, m.h) {
-                    *slot = fill(sx, sy, sw, sh, premul(fg, s.alpha));
+        let bold = cell.style.flags & flags::BOLD != 0;
+        let italic = cell.style.flags & flags::ITALIC != 0;
+        match plan.at(c) {
+            CellGlyph::Own => {
+                let mut chars = cell.text.chars();
+                let single = chars.next().filter(|_| chars.next().is_none());
+                if let Some(segs) = single.and_then(box_segments) {
+                    for (slot, s) in slots[1..=GLYPH_SLOTS].iter_mut().zip(segs) {
+                        if let Some([sx, sy, sw, sh]) = s.to_px([x, y], width, m.h) {
+                            *slot = fill(sx, sy, sw, sh, premul(fg, s.alpha));
+                        }
+                    }
+                } else if let Some(inst) = atlas
+                    .glyph(&cell.text, bold, italic)
+                    .and_then(|g| glyph_instance(g, x, y, span, &m, fg_px))
+                {
+                    slots[1] = inst;
                 }
             }
-        } else if let Some(g) = ctx.atlas.glyph(
-            &cell.text,
-            cell.style.flags & flags::BOLD != 0,
-            cell.style.flags & flags::ITALIC != 0,
-        ) {
-            let (w, h) = (g.src.w as f32, g.src.h as f32);
-            let uv = [
-                g.src.x as f32,
-                g.src.y as f32,
-                (g.src.x + g.src.w) as f32,
-                (g.src.y + g.src.h) as f32,
-            ];
-            let (pos, size, kind) = if g.color {
-                // Color glyphs (emoji) scale down to fit the cell span, centered.
-                let s = (width / w).min(m.h / h).min(1.0);
-                let size = [w * s, h * s];
-                (
-                    [x + (width - size[0]) / 2.0, y + (m.h - size[1]) / 2.0],
-                    size,
-                    KIND_COLOR,
-                )
-            } else {
-                ([x + g.offset[0], y + g.offset[1]], [w, h], KIND_MASK)
-            };
-            if let Some((p, s, uv)) = clip_quad(pos, size, uv, [x, y], [m.w, m.h], span) {
-                slots[1] = Instance {
-                    pos: p,
-                    size: s,
-                    uv,
-                    color: fg_px,
-                    kind,
-                };
+            CellGlyph::Run(run) => {
+                let mut buf = [0; MAX_LIGATURE_RUN];
+                let end = (c + usize::from(run.len)).min(cells.len());
+                if let Some(inst) = run_text(&cells[c..end], &mut buf)
+                    .and_then(|text| atlas.glyph(text, bold, italic))
+                    .and_then(|g| glyph_instance(g, x, y, run.len, &m, fg_px))
+                {
+                    slots[1] = inst;
+                }
             }
+            CellGlyph::Covered => {}
         }
         if cell.style.flags & flags::UNDERLINE != 0 {
             slots[5] = fill(x, y + m.underline_y, width, m.line_th, fg_px);
@@ -374,6 +496,8 @@ pub(crate) fn cursor_instance(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ligature::RunShaper;
+    use jetty_protocol::{Color, Style};
 
     fn metrics() -> CellMetrics {
         CellMetrics {
@@ -405,6 +529,232 @@ mod tests {
             &metrics(),
             &palette,
         )
+    }
+
+    /// An atlas on `DejaVu Sans Mono`, or `None` (reason printed) when it is not installed: the
+    /// instance tests below pin glyph rects rasterized from it.
+    fn dejavu_atlas() -> Option<Atlas> {
+        let mut font = jetty_config::FontSettings::default();
+        font.family = Some("DejaVu Sans Mono".to_owned());
+        let atlas = Atlas::new(&font, "Noto Color Emoji", 1.0);
+        if !atlas.has_family("DejaVu Sans Mono") {
+            eprintln!("skipped: font family \"DejaVu Sans Mono\" is not installed");
+            return None;
+        }
+        Some(atlas)
+    }
+
+    fn styled(text: &str, fg: Color, bg: Color, flags: u16) -> DecodedCell {
+        let mut style = Style::default();
+        style.fg = fg;
+        style.bg = bg;
+        style.flags = flags;
+        DecodedCell {
+            text: text.to_owned(),
+            style,
+            wide_spacer: false,
+        }
+    }
+
+    /// Letters, an arrow, underline, italic, strike, box drawing, a colored blank, a hidden
+    /// cell, a wide cell and its spacer, and punctuation at the end.
+    fn mixed_row() -> Vec<DecodedCell> {
+        let d = Color::Default;
+        let mut spacer = styled("", d, d, 0);
+        spacer.wide_spacer = true;
+        vec![
+            styled("a", Color::Indexed(1), d, flags::BOLD),
+            styled("-", d, d, 0),
+            styled(">", d, d, 0),
+            styled("b", d, d, flags::UNDERLINE),
+            styled("=", d, d, flags::ITALIC),
+            styled("=", d, d, flags::STRIKE),
+            styled("\u{2500}", d, d, 0),
+            styled(" ", d, Color::Rgb(0, 0, 200), 0),
+            styled("x", d, d, flags::HIDDEN),
+            styled("W", d, d, flags::WIDE),
+            spacer,
+            styled("!", d, d, 0),
+        ]
+    }
+
+    /// The non-empty instances of `out`, one line each: slot index, then every field.
+    fn dump(out: &[Instance]) -> String {
+        use std::fmt::Write as _;
+        let mut s = String::new();
+        for (i, inst) in out.iter().enumerate() {
+            if *inst != Instance::default() {
+                let _ = writeln!(
+                    s,
+                    "{i} {:?} {:?} {:?} {:?} {}",
+                    inst.pos, inst.size, inst.uv, inst.color, inst.kind
+                );
+            }
+        }
+        s
+    }
+
+    /// `mixed_row` as `build_row` drew it before ligatures existed (captured at 3bd04ec, row 1,
+    /// columns 1..3 selected, no search), on `DejaVu Sans Mono` at 14 px.
+    const MIXED_ROW_BEFORE_LIGATURES: &str = concat!(
+        "1 [0.0, 25.0] [8.0, 8.0] [1.0, 1.0, 9.0, 9.0] [204, 102, 102, 255] 1\n",
+        "7 [9.0, 19.0] [9.0, 19.0] [0.0, 0.0, 0.0, 0.0] [42, 45, 48, 255] 0\n",
+        "8 [11.0, 29.0] [4.0, 1.0] [10.0, 1.0, 14.0, 2.0] [216, 216, 216, 255] 1\n",
+        "14 [18.0, 19.0] [9.0, 19.0] [0.0, 0.0, 0.0, 0.0] [42, 45, 48, 255] 0\n",
+        "15 [18.0, 25.0] [8.0, 7.0] [15.0, 1.0, 23.0, 8.0] [216, 216, 216, 255] 1\n",
+        "22 [28.0, 22.0] [7.0, 11.0] [24.0, 1.0, 31.0, 12.0] [216, 216, 216, 255] 1\n",
+        "26 [27.0, 36.0] [9.0, 1.0] [0.0, 0.0, 0.0, 0.0] [216, 216, 216, 255] 0\n",
+        "29 [36.0, 26.0] [8.0, 4.0] [32.0, 1.0, 40.0, 5.0] [216, 216, 216, 255] 1\n",
+        "36 [45.0, 26.0] [8.0, 4.0] [41.0, 1.0, 49.0, 5.0] [216, 216, 216, 255] 1\n",
+        "41 [45.0, 29.0] [9.0, 1.0] [0.0, 0.0, 0.0, 0.0] [216, 216, 216, 255] 0\n",
+        "43 [54.0, 28.0] [9.0, 1.0] [0.0, 0.0, 0.0, 0.0] [216, 216, 216, 255] 0\n",
+        "49 [63.0, 19.0] [9.0, 19.0] [0.0, 0.0, 0.0, 0.0] [0, 0, 200, 255] 0\n",
+        "64 [81.0, 23.0] [9.0, 10.0] [50.0, 1.0, 59.0, 11.0] [216, 216, 216, 255] 1\n",
+        "78 [102.0, 23.0] [2.0, 10.0] [60.0, 1.0, 62.0, 11.0] [216, 216, 216, 255] 1\n",
+    );
+
+    #[test]
+    fn ligatures_off_builds_identical_instances() {
+        let Some(mut atlas) = dejavu_atlas() else {
+            return;
+        };
+        let palette = Palette::new(&jetty_config::ColorScheme::default());
+        let cells = mixed_row();
+        let mut out = Vec::new();
+        let mut ctx = RowCtx {
+            atlas: &mut atlas,
+            palette: &palette,
+            ligatures: None,
+        };
+        build_row(
+            &mut ctx,
+            &cells,
+            1,
+            Some((1, 3)),
+            RowSearch::default(),
+            &mut out,
+        );
+        assert_eq!(out.len(), cells.len() * SLOTS_PER_CELL);
+        assert_eq!(dump(&out), MIXED_ROW_BEFORE_LIGATURES);
+    }
+
+    #[test]
+    fn font_without_ligatures_draws_as_before() {
+        // DejaVu Sans Mono joins none of the row's candidates (`->` here), so with ligatures on
+        // the row draws exactly as with them off.
+        let Some(mut atlas) = dejavu_atlas() else {
+            return;
+        };
+        let palette = Palette::new(&jetty_config::ColorScheme::default());
+        let cells = mixed_row();
+        let mut planner = LigaturePlanner::new();
+        let mut out = Vec::new();
+        let mut ctx = RowCtx {
+            atlas: &mut atlas,
+            palette: &palette,
+            ligatures: Some(&mut planner),
+        };
+        build_row(
+            &mut ctx,
+            &cells,
+            1,
+            Some((1, 3)),
+            RowSearch::default(),
+            &mut out,
+        );
+        assert_eq!(dump(&out), MIXED_ROW_BEFORE_LIGATURES);
+    }
+
+    /// Joins `->` only.
+    struct JoinsArrow;
+    impl RunShaper for JoinsArrow {
+        fn joins(&mut self, text: &str, _bold: bool, _italic: bool) -> bool {
+            text == "->"
+        }
+    }
+
+    /// The quads in the glyph slots of `cell`.
+    fn glyphs_in(out: &[Instance], cell: usize) -> usize {
+        let base = cell * SLOTS_PER_CELL;
+        out[base + 1..=base + GLYPH_SLOTS]
+            .iter()
+            .filter(|i| **i != Instance::default())
+            .count()
+    }
+
+    #[test]
+    fn joined_run_draws_once_and_covered_cells_keep_backgrounds() {
+        let Some(mut atlas) = dejavu_atlas() else {
+            return;
+        };
+        let palette = Palette::new(&jetty_config::ColorScheme::default());
+        let d = Color::Default;
+        let cells = vec![
+            styled("a", d, d, 0),
+            styled("-", d, d, flags::UNDERLINE),
+            styled(">", d, d, flags::UNDERLINE | flags::STRIKE),
+            styled("b", d, d, 0),
+        ];
+        // The planner learns from the fake font that `->` joins; `build_row` then hits that
+        // cached answer and never asks the real atlas.
+        let mut planner = LigaturePlanner::new();
+        assert_eq!(
+            planner.plan(&cells, &palette, &mut JoinsArrow),
+            [JoinedRun { first: 1, len: 2 }]
+        );
+        let others = [(2, 3)];
+        let search = RowSearch {
+            current: None,
+            others: &others,
+        };
+        let mut out = Vec::new();
+        let mut ctx = RowCtx {
+            atlas: &mut atlas,
+            palette: &palette,
+            ligatures: Some(&mut planner),
+        };
+        build_row(&mut ctx, &cells, 0, Some((1, 2)), search, &mut out);
+        let m = atlas.metrics;
+        assert_eq!(out.len(), cells.len() * SLOTS_PER_CELL, "layout unchanged");
+
+        // Both cells of the run keep their own background: selected, then a search match.
+        let selected = premul(
+            mix(palette.background, palette.selection, SEL_NUM, SEL_DEN),
+            1.0,
+        );
+        let matched = premul(
+            mix(
+                palette.background,
+                palette.search_tint(),
+                MATCH_NUM,
+                MATCH_DEN,
+            ),
+            1.0,
+        );
+        assert_eq!(out[SLOTS_PER_CELL].color, selected);
+        assert_eq!(out[2 * SLOTS_PER_CELL].color, matched);
+        assert_eq!(out[2 * SLOTS_PER_CELL].pos, [2.0 * m.w, 0.0]);
+
+        // One glyph for the run, in its first cell, clipped to the two cells; none in the second.
+        assert_eq!(glyphs_in(&out, 1), 1);
+        assert_eq!(glyphs_in(&out, 2), 0, "no glyph drawn twice");
+        let g = out[SLOTS_PER_CELL + 1];
+        assert_eq!(g.kind, KIND_MASK);
+        assert!(
+            g.pos[0] >= m.w && g.pos[0] + g.size[0] <= 3.0 * m.w,
+            "{g:?}"
+        );
+        assert!(g.size[0] > m.w, "the run's glyph spans both cells: {g:?}");
+        // The letters around it draw as before.
+        assert_eq!(glyphs_in(&out, 0), 1);
+        assert_eq!(glyphs_in(&out, 3), 1);
+
+        // The covered cell keeps its underline and strike; the first cell its underline.
+        assert_ne!(out[SLOTS_PER_CELL + 5], Instance::default());
+        assert_eq!(out[SLOTS_PER_CELL + 6], Instance::default());
+        assert_ne!(out[2 * SLOTS_PER_CELL + 5], Instance::default());
+        assert_ne!(out[2 * SLOTS_PER_CELL + 6], Instance::default());
+        assert_eq!(out[2 * SLOTS_PER_CELL + 5].pos[0], 2.0 * m.w);
     }
 
     #[test]

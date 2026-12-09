@@ -105,6 +105,9 @@ pub struct FontSettings {
     /// [`MAX_FONT_FALLBACK_BYTES`] bytes with no NUL. A family that is not installed is
     /// skipped. Default empty.
     pub fallbacks: Vec<String>,
+    /// Programming ligatures: runs of 2 to 16 ASCII punctuation cells with one style (`->`,
+    /// `=>`, `!=`) are drawn joined when the font has a ligature for them. Default off.
+    pub ligatures: bool,
 }
 
 /// Most entries in [`FontSettings::fallbacks`].
@@ -118,6 +121,7 @@ impl Default for FontSettings {
             family: None,
             size_px: 14.0,
             fallbacks: Vec::new(),
+            ligatures: false,
         }
     }
 }
@@ -1146,6 +1150,23 @@ mod tests {
             &format!("[font]\nfallbacks = [{}]\n", names.join(", ")),
         );
         assert_eq!(load(&p).unwrap().font.fallbacks.len(), MAX_FONT_FALLBACKS);
+    }
+
+    #[test]
+    fn ligatures_default_off_and_parse() {
+        assert!(!Settings::default().font.ligatures);
+        assert!(!FontSettings::default().ligatures);
+        let dir = tempfile::tempdir().unwrap();
+        let p = write(&dir, "[font]\nligatures = true\n");
+        let s = load(&p).unwrap();
+        assert!(s.font.ligatures);
+        assert_eq!(s.font.size_px, 14.0, "the other keys keep their defaults");
+        let p = write(&dir, "[font]\nfamily = \"JetBrains Mono\"\n");
+        assert!(!load(&p).unwrap().font.ligatures, "unset stays off");
+        let p = write(&dir, "[font]\nligatures = \"yes\"\n");
+        assert!(load(&p).is_err(), "not a bool");
+        let p = write(&dir, "[font]\nligature = true\n");
+        assert!(load(&p).is_err(), "an unknown key is rejected");
     }
 
     #[test]

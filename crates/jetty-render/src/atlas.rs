@@ -13,8 +13,10 @@
 
 use crate::emoji::wants_emoji_font;
 use crate::fallback;
+use crate::ligature::{MAX_LIGATURE_RUN, RunShaper};
 use cosmic_text::{
     Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Style, SwashCache, SwashContent, Weight,
+    Wrap,
 };
 use jetty_config::FontSettings;
 use std::collections::HashMap;
@@ -296,7 +298,10 @@ impl Atlas {
     pub fn new(font: &FontSettings, emoji: &str, scale: f32) -> Self {
         let mut fonts = FontSystem::new();
         let px = (font.size_px * scale).max(1.0);
-        let scratch = Buffer::new(&mut fonts, Metrics::new(px, (px * 1.3).ceil()));
+        let mut scratch = Buffer::new(&mut fonts, Metrics::new(px, (px * 1.3).ceil()));
+        // A ligature run (up to `MAX_LIGATURE_RUN` cells) is wider than the scratch buffer and
+        // must stay on one line; a single cell never reaches the edge either way.
+        scratch.set_wrap(Wrap::None);
         let mut a = Self {
             fonts,
             swash: SwashCache::new(),
@@ -396,6 +401,12 @@ impl Atlas {
     fn family_used_styled(&mut self, text: &str, bold: bool, italic: bool) -> Option<String> {
         let i = self.shape_cell(truncate_cell_text(text), bold, italic)?;
         Some(self.usable_fallbacks[i].clone())
+    }
+
+    /// True if any installed face belongs to `family` (test helper for font-dependent tests).
+    #[cfg(test)]
+    pub(crate) fn has_family(&self, family: &str) -> bool {
+        fallback::is_installed(self.fonts.db(), family)
     }
 
     #[cfg(test)]
@@ -637,6 +648,43 @@ impl Atlas {
     }
 }
 
+impl RunShaper for Atlas {
+    /// Shapes each char of `text` alone, then `text` as one run, exactly as
+    /// [`glyph`](Atlas::glyph) would (fallbacks included), and compares the glyphs (font and id)
+    /// in order. Runs only on the ligature planner's cache misses; allocates nothing.
+    fn joins(&mut self, text: &str, bold: bool, italic: bool) -> bool {
+        type Shaped = Option<(cosmic_text::fontdb::ID, u16)>;
+        fn only_glyph(scratch: &Buffer) -> Shaped {
+            let mut glyphs = scratch.layout_runs().flat_map(|r| r.glyphs.iter());
+            match (glyphs.next(), glyphs.next()) {
+                (Some(g), None) => Some((g.font_id, g.glyph_id)),
+                _ => None,
+            }
+        }
+        let mut own: [Shaped; MAX_LIGATURE_RUN] = [None; MAX_LIGATURE_RUN];
+        let mut n = 0;
+        let mut utf8 = [0; 4];
+        for ch in text.chars() {
+            let Some(slot) = own.get_mut(n) else {
+                // Longer than any run the planner asks about.
+                return false;
+            };
+            self.shape_cell(ch.encode_utf8(&mut utf8), bold, italic);
+            *slot = only_glyph(&self.scratch);
+            n += 1;
+        }
+        self.shape_cell(text, bold, italic);
+        let mut i = 0;
+        for g in self.scratch.layout_runs().flat_map(|r| r.glyphs.iter()) {
+            if i >= n || own[i] != Some((g.font_id, g.glyph_id)) {
+                return true;
+            }
+            i += 1;
+        }
+        i != n
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -714,6 +762,48 @@ mod tests {
             }
         }
         Some(atlas)
+    }
+
+    #[test]
+    #[ignore = "needs JetBrains Mono"]
+    fn jetbrains_mono_joins_arrows() {
+        let jb = "JetBrains Mono";
+        let mut atlas = atlas_for(jb, &[], &[jb]).expect("JetBrains Mono is installed");
+        for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
+            assert!(
+                atlas.joins("->", bold, italic),
+                "bold {bold} italic {italic}"
+            );
+        }
+        assert!(atlas.joins("=>", false, false));
+        assert!(atlas.joins("!=", false, false));
+        assert!(!atlas.joins("+-", false, false));
+        assert!(!atlas.joins(",.", false, false));
+        // The joined run rasterizes as one glyph about two cells wide.
+        let g = atlas.glyph("->", false, false).expect("a glyph");
+        assert!(g.src.w as f32 > atlas.metrics.w, "{g:?}");
+        assert!(g.src.w as f32 <= 2.0 * atlas.metrics.w + 2.0, "{g:?}");
+        // A 16-char run shapes on one line (the scratch buffer must not wrap it).
+        let long = "=".repeat(crate::ligature::MAX_LIGATURE_RUN);
+        let g = atlas.glyph(&long, false, false).expect("a glyph");
+        assert!(g.src.h as f32 <= atlas.metrics.h, "one line: {g:?}");
+    }
+
+    #[test]
+    fn a_font_without_ligatures_joins_nothing() {
+        let Some(mut atlas) = atlas_with(&[], &[]) else {
+            return;
+        };
+        for run in ["->", "=>", "!=", "===", "<=", "::", "+-"] {
+            assert!(!atlas.joins(run, false, false), "{run}");
+        }
+        let long = "=".repeat(crate::ligature::MAX_LIGATURE_RUN);
+        assert!(!atlas.joins(&long, false, false));
+        let g = atlas.glyph(&long, false, false).expect("a glyph");
+        assert!(
+            g.src.h as f32 <= atlas.metrics.h,
+            "one line, not wrapped: {g:?}"
+        );
     }
 
     #[test]

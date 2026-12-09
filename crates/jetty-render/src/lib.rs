@@ -19,4 +19,5 @@ pub mod color;
 pub mod emoji;
 mod fallback;
 pub mod grid;
+pub mod ligature;
 pub mod pipeline;

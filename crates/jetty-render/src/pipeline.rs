@@ -22,6 +22,7 @@ use crate::grid::{
     GridView, Instance, RowCtx, RowSearch, SLOTS_PER_CELL, build_row, cursor_instance,
     cursor_shape_of, premul,
 };
+use crate::ligature::LigaturePlanner;
 use bytemuck::{Pod, Zeroable};
 use egui_wgpu::wgpu;
 use jetty_config::{ColorScheme, CursorStyle, FontSettings, Rgb};
@@ -64,6 +65,8 @@ pub struct RenderShared {
     /// How opaque the default background is, 0.1 to 1.0.
     opacity: f32,
     color_epoch: u64,
+    /// The ligature planner while `[font] ligatures` is on.
+    ligatures: Option<LigaturePlanner>,
     pending: Vec<Rect>,
 }
 
@@ -82,7 +85,8 @@ fn bgl_entry(
 
 impl RenderShared {
     /// Builds the pipeline for `format` and an atlas for `fonts`/`emoji_font` at `scale`
-    /// (pixels per point).
+    /// (pixels per point). Ligatures start off whatever `fonts.ligatures` says: apply them
+    /// with [`set_ligatures`](Self::set_ligatures).
     #[must_use]
     pub fn new(
         device: &wgpu::Device,
@@ -184,6 +188,7 @@ impl RenderShared {
             cursor_shape: CursorShape::Block,
             opacity: 1.0,
             color_epoch: 0,
+            ligatures: None,
             pending: Vec::new(),
         }
     }
@@ -267,6 +272,18 @@ impl RenderShared {
     /// cell size may change, so re-query [`cell_size`](Self::cell_size) and resize terminals.
     pub fn set_font(&mut self, f: &FontSettings, scale: f32) {
         self.atlas.set_font(f, scale);
+        if let Some(planner) = &mut self.ligatures {
+            planner.clear();
+        }
+    }
+
+    /// Turns programming ligatures on or off (`[font] ligatures`); all grids rebuild on their
+    /// next `prepare` when it changed. Off drops the planner and its cache.
+    pub fn set_ligatures(&mut self, on: bool) {
+        if on != self.ligatures.is_some() {
+            self.ligatures = on.then(LigaturePlanner::new);
+            self.color_epoch += 1;
+        }
     }
 
     /// Applies a new emoji font; all grids rebuild on their next `prepare` when the name changed.
@@ -543,6 +560,7 @@ impl GridRenderer {
         let mut ctx = RowCtx {
             atlas: &mut shared.atlas,
             palette: &shared.palette,
+            ligatures: shared.ligatures.as_mut(),
         };
         let list: &mut dyn Iterator<Item = u16> = if all {
             &mut (0..grid.rows)
