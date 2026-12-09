@@ -1158,7 +1158,9 @@ W16, or stays NOT MEASURED on its issue.
   337 commits old). It is redone as W10 (D3).
 - **Landed with the tooling segment (2026-12-09, owner):** W0 (no mismatch), W2, W3, W4, the tooling review's fix
   wave, and W4b (added 2026-12-08, owner). Polish B and the input plan are on `main`, so D1 is met.
-- **Not started:** W1 (next), W5–W16.
+- **W1 on `plan/v1-perf-w1`, not landed (2026-12-09):** `b890779` (jetty-server), `481a84c` (jetty-ui); gate Passed:
+  2698, Failed: 0, Ignored: 19, equal to before the split.
+- **Not started:** W5–W16.
 - **Measured informally while refreshing** (2026-12-08, `vt-diff mem`, release build, load 7–8, not gate-grade): § D8.
 - **NOT MEASURED at writing:** every gate on today's tree; the engine gate; the switch A/B; tray RSS; client RSS since
   ADR-0014; idle CPU with the context host and tray; latency since jetty-vt 09.
@@ -1265,3 +1267,13 @@ _Deviations from this plan, with the reason and the cost if wrong._
   sample.
 - R12: `text_is_typed_as_given` fails now and then under load at `d8bf29d` too (7 of 100 there, 3 of 100 on the branch,
   run side by side): pre-existing, #151. serde 1.0.229 was yanked upstream during the wave: #152.
+
+2026-12-09 (W1):
+- R13: the "`ClientApp::new` tuple-let" #99 names had moved to `reload_settings`; it became two named lets there.
+  `ClientApp::new`'s own justified `#[allow(clippy::too_many_lines)]` stays: W1 and #99 name only the two expects.
+- R14: "each touched module under about 400 lines" binds the modules that receive code; `router.rs` (1022 → 944),
+  `app.rs` (1205 → 1203) and `app/commands.rs` (688 → 652) shrank but stay over it. `router/launch.rs` is 398.
+- R15: Focus, SelectTab, MoveTab, SetRatio and the two promotions stay one-call `self.model` arms in `Router::command`
+  rather than wrappers in `router/layout.rs`, which holds the layout commands that read a folder (NewTab, Split,
+  ToggleScratch). *Cost if wrong:* six pass-through methods later.
+- R16: the Move Tab helpers left in `app/commands.rs` (callers in `app/workspaces.rs`) predate W1: #175.
