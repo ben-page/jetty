@@ -97,8 +97,9 @@ fn xtversion_gets_no_reply() {
 }
 
 #[test]
-fn kitty_flags_are_not_tracked_without_a_client_encoder() {
-    // A program that turns the protocol on must keep getting legacy key bytes it can read.
+fn kitty_flags_are_not_tracked_with_the_protocol_off() {
+    // The protocol is off for `TermState::new`: a program's push is not tracked, and the
+    // flags query is not answered.
     let mut t = term();
     let ev = feed(&mut t, "\x1b[>1u\x1b[?u");
     assert!(writes(&ev).is_empty(), "{ev:?}");
