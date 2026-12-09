@@ -19,10 +19,6 @@ use jetty_protocol::{
 /// of the router's 500 ms folder observations.
 const OBSERVED_WITHIN: Duration = Duration::from_secs(2);
 
-/// How long a `cd` in a terminal no window shows may take to be located: the
-/// router looks at such terminals every 2 s.
-const DETACHED_WITHIN: Duration = Duration::from_secs(6);
-
 /// A git context for the repository at `root`, on `branch`.
 fn git(root: &str, branch: &str) -> TerminalContext {
     TerminalContext {
@@ -166,8 +162,8 @@ fn detached_terminal_cd_is_located() {
     c.wait_eof();
     std::fs::write(&flag, "").expect("flag");
     assert!(
-        log.wait_for(|calls| calls.contains(&locate(t, &dir)), DETACHED_WITHIN),
-        "no locate within {DETACHED_WITHIN:?}: {:?}",
+        log.wait_for(|calls| calls.contains(&locate(t, &dir)), LIVENESS),
+        "no locate within {LIVENESS:?}: {:?}",
         log.calls()
     );
     // The workspace shows the new repo when a window attaches again.

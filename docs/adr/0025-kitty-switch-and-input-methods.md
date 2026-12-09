@@ -1,6 +1,6 @@
 # 0025. The kitty keyboard switch and input methods
 
-- Status: Accepted
+- Status: Accepted; amended 2026-12-09 (v1 completion D9): the server follows `[keyboard] kitty_protocol` live; a change applies to terminals started afterwards without a restart
 - Date: 2026-12-09
 - Deciders: owner, Claude session
 

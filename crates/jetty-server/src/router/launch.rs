@@ -53,8 +53,8 @@ impl Router {
     /// Starts terminal `id`: `launch.command` if it has one, else the shell
     /// with a fresh integration nonce. If the shell cannot be started, the
     /// fallback shells are tried in order; the first that starts becomes the
-    /// shell from then on, and every client gets a notice naming the `shell`
-    /// setting.
+    /// shell until the next settings reload, and every client gets a notice
+    /// naming the `shell` setting.
     pub(super) fn spawn(
         &mut self,
         id: TerminalId,

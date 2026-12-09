@@ -1,6 +1,6 @@
 # 0019. Agent adapters, status and consent
 
-- Status: Accepted (2026-12-07)
+- Status: Accepted (2026-12-07); amended 2026-12-09 (v1 completion D9): the server follows `[status]` live, so a change reaches every terminal without a restart
 - Date: 2026-12-07
 - Deciders: owner, Claude session
 

@@ -1,6 +1,6 @@
 # 0026. The server restarts the tray helper by its process, not its connection
 
-- Status: Accepted (2026-12-08, at the owner's request)
+- Status: Accepted (2026-12-08, at the owner's request); amended 2026-12-09 (v1 completion D10): a goodbye is forgotten when `config.toml` turns the helper back on (`[tray] enabled` or `[notifications] enabled`)
 - Date: 2026-12-08
 - Deciders: owner, Claude session
 

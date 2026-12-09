@@ -998,6 +998,10 @@ Each ruling: the deviation from the plan, the reason, and the cost if wrong.
 - **R1. W1 had not landed (D16): each task added at most one arm per big dispatcher**, calling this plan's modules.
   Reason: Task 0 Step 1 prescribes the fallback. Cost if wrong: whichever of W1 and this plan lands second rebases
   its arms.
+- **R-final. Final-review fix wave:** `service.rs` now drains a pending `enabled` change before each event (a
+  stress run on the old code failed 3 of 384, the intermittent `notifications_on_starts_the_client`); five ADR
+  status lines amended (Q3); stale rustdoc in `jetty-server` and the tray module doc corrected; `context.rs` uses
+  `LIVENESS`. Reason: the whole-branch review. Cost: none.
 - **R2. The version list entry grew in two steps:** Task 2 wrote "16: `EndWorkspace`", Task 4 extended it to
   "servers negotiate". Reason: the Global Constraints give the final text. Cost: none. Task 11 replaced the plan
   reference "(D5)" with "(ADR-0029)".
@@ -1056,8 +1060,10 @@ Each ruling: the deviation from the plan, the reason, and the cost if wrong.
 2. **The v1.1 banner's "(X)".** It says "protocol N" because the client keeps no server version once `Ready`.
    `Welcome.server_version` does arrive and `conn.rs` drops it; storing it is a client-only change, no wire change.
    Do it now, or in v1.1 (issue draft 8 carries it)?
-3. **ADR-0026 says "a goodbye still means never again for this server's life".** Since Task 7, turning the tray or
-   notifications back on in the file starts the helper again after a goodbye. Amend ADR-0026's status line, or
-   supersede it with a short ADR?
+3. **Five accepted ADRs say what the live settings made false:** ADR-0026 ("a goodbye still means never again for this
+   server's life"; D10), ADR-0019 (`[status]` read once at start), ADR-0025 (`kitty_protocol` read at start),
+   ADR-0016 and ADR-0028 ("the server reads `config.toml` once at start"; D9). The final-review fix wave amended
+   all five status lines (their bodies are untouched, as the docs rule requires). Keep that, or supersede with a
+   short ADR instead?
 4. **Reloads re-apply everything** (issue draft 11): skip unchanged values, or keep re-applying and document it?
 5. **The busy-flag gaps** (issue draft 7): file and fix, or keep them as a documented limit?

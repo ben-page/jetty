@@ -1,6 +1,6 @@
 # 0028. Git context from the git CLI on a context thread; free-form workspaces placed by repo
 
-- Status: Accepted
+- Status: Accepted; amended 2026-12-09 (v1 completion D9): the server now follows `config.toml` live, so the Context's "reads `config.toml` once at start" no longer holds
 - Date: 2026-12-07
 - Deciders: owner, Claude session
 

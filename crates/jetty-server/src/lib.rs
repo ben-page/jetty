@@ -61,7 +61,7 @@ pub struct ServerConfig {
     /// [`shell_choice`]).
     pub shell: Vec<String>,
     /// Tried in order when `shell` cannot be started; the first that starts
-    /// replaces `shell` for the rest of the server's life, and every client is
+    /// replaces `shell` until the next reload of the settings, and every client is
     /// told (a `Notice` naming the `shell` setting).
     pub fallback_shells: Vec<Vec<String>>,
     /// Scrollback lines kept per terminal.
@@ -93,7 +93,7 @@ pub struct ServerConfig {
     /// Resolves terminals' contexts; [`NoContext`] for none.
     pub context: Box<dyn ContextSpawner>,
     /// The time limits of every terminal's status (`[status]` in
-    /// `config.toml`, read once at start).
+    /// `config.toml`; a reload (`live`) replaces them).
     pub status: StatusThresholds,
     /// The agent host ([`NoAgents`] for none).
     pub agents: Arc<dyn AgentService>,
@@ -106,7 +106,8 @@ pub struct ServerConfig {
     /// leaks through).
     pub hook_socket: Option<String>,
     /// Starts the tray helper once the first window with a workspace
-    /// attaches, and again when it leaves unannounced (bounded); `None` for
+    /// attaches, and again when it leaves unannounced (bounded) or when a
+    /// reload of `config.toml` turns it back on after a goodbye; `None` for
     /// no helper.
     pub helper: Option<Arc<dyn HelperLauncher>>,
     /// Log the latency split trace's server half: for each key, the update that answered it, at `info` on
