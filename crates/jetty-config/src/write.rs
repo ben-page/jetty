@@ -22,6 +22,8 @@ pub enum SettingChange {
     FontSize(f32),
     /// `tray.enabled`.
     TrayEnabled(bool),
+    /// `activity_panel.width_px`.
+    ActivityPanelWidth(f32),
 }
 
 /// Sets one value in the config file, keeping everything else byte for byte.
@@ -77,6 +79,11 @@ fn apply(doc: &mut DocumentMut, change: &SettingChange) -> Result<(), String> {
         SettingChange::FontSize(px) => (
             "font",
             "size_px",
+            Value::from(px.to_string().parse::<f64>().map_err(|e| e.to_string())?),
+        ),
+        SettingChange::ActivityPanelWidth(px) => (
+            "activity_panel",
+            "width_px",
             Value::from(px.to_string().parse::<f64>().map_err(|e| e.to_string())?),
         ),
     };
@@ -155,7 +162,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::settings::load;
+    use crate::settings::{PanelSide, load};
 
     fn file(dir: &tempfile::TempDir, text: &str) -> PathBuf {
         let p = dir.path().join("config.toml");
@@ -290,6 +297,26 @@ mod tests {
         let p = file(&dir, "tabs.style = \"wrap\"\n");
         write_setting(&p, &scroll()).unwrap();
         assert_eq!(fs::read_to_string(&p).unwrap(), "tabs.style = \"scroll\"\n");
+    }
+
+    #[test]
+    fn write_setting_sets_activity_panel_width() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = file(&dir, "[activity_panel]\nside = \"left\"\n");
+        write_setting(&p, &SettingChange::ActivityPanelWidth(420.5)).unwrap();
+        let s = load(&p).unwrap();
+        assert!((s.activity_panel.width_px - 420.5).abs() < f32::EPSILON);
+        assert_eq!(s.activity_panel.side, PanelSide::Left);
+    }
+
+    #[test]
+    fn activity_panel_width_out_of_range_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = "[activity_panel]\nside = \"left\"\n";
+        let p = file(&dir, text);
+        let err = write_setting(&p, &SettingChange::ActivityPanelWidth(100.0)).unwrap_err();
+        assert!(matches!(err, ConfigError::Invalid { .. }), "{err:?}");
+        assert_eq!(fs::read_to_string(&p).unwrap(), text);
     }
 
     #[test]
