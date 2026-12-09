@@ -237,7 +237,7 @@ struct Entry<'a> {
 }
 
 /// The title a terminal's row shows: its own, else its tab's.
-pub(super) fn terminal_title(t: &OverviewTerminal, tab_title: &str) -> String {
+pub(crate) fn terminal_title(t: &OverviewTerminal, tab_title: &str) -> String {
     if !t.title.is_empty() {
         t.title.clone()
     } else if !tab_title.is_empty() {

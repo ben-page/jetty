@@ -26,6 +26,7 @@ pub(crate) mod preview;
 mod tests;
 
 pub use actions::{Outcome, RowAction, outcome, quit_all_text, row_actions};
+pub(crate) use model::terminal_title;
 pub use model::{
     Collapsed, GroupBy, Keep, ListOptions, Place, Row, STATUS_ORDER, StateFilter, rows, select_next,
 };

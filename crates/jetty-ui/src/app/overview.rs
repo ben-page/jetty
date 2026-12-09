@@ -351,7 +351,7 @@ impl ClientApp {
         self.dialog = match d {
             OverviewDialog::ConfirmEnd { text, then } => Some(Dialog::Confirm {
                 text,
-                ok: "End",
+                ok: crate::end_workspace::ok_label(&then),
                 then: Confirmed::Send(vec![then]),
             }),
             OverviewDialog::Rename { tab, title } => Some(Dialog::Rename { tab, text: title }),

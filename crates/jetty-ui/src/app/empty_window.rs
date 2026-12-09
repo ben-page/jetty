@@ -232,6 +232,7 @@ mod tests {
             Command::ToggleScratch,
             Command::OpenOverview,
             Command::RenameWorkspace,
+            Command::EndWorkspace(WorkspaceId::from(1)),
         ] {
             assert_eq!(attach_new_profile(&other, default), None, "{other:?}");
         }

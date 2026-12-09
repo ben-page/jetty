@@ -85,6 +85,7 @@ actions! {
     MoveTabRight => "move_tab_right", "Move the active tab one place right.";
     NewWorkspace => "new_workspace", "Start a new workspace (unbound by default).";
     RenameWorkspace => "rename_workspace", "Rename this window's workspace (unbound by default).";
+    EndWorkspace => "end_workspace", "End this window's workspace (unbound by default).";
     ToggleActivityPanel => "toggle_activity_panel", "Show or hide the focused terminal's activity panel.";
     OpenOverview => "open_overview", "Open or close the Overview.";
     Find => "find", "Search the terminal's text and scrollback.";
@@ -347,7 +348,7 @@ mod tests {
             .collect();
         assert_eq!(default_bindings(), expected);
         assert_eq!(bindings(&KeyOverrides::default()).unwrap(), expected);
-        assert_eq!(Action::ALL.len(), 52);
+        assert_eq!(Action::ALL.len(), 53);
         for a in Action::ALL {
             assert_eq!(a.name().parse::<Action>().unwrap(), *a);
         }
@@ -489,6 +490,21 @@ mod tests {
         }
         let b = bindings(&ov(&[("rename_workspace", "ctrl+alt+r")])).unwrap();
         assert!(b.contains(&(parse_chord("ctrl+alt+r").unwrap(), Action::RenameWorkspace)));
+    }
+
+    #[test]
+    fn end_workspace_action_parses_and_is_unbound() {
+        assert_eq!(
+            "end_workspace".parse::<Action>().unwrap(),
+            Action::EndWorkspace
+        );
+        assert!(
+            !default_bindings()
+                .iter()
+                .any(|(_, b)| *b == Action::EndWorkspace)
+        );
+        let b = bindings(&ov(&[("end_workspace", "ctrl+alt+e")])).unwrap();
+        assert!(b.contains(&(parse_chord("ctrl+alt+e").unwrap(), Action::EndWorkspace)));
     }
 
     #[test]

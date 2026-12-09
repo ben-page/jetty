@@ -47,6 +47,8 @@ mod dialog_frame;
 mod dialogs;
 mod drags;
 mod empty_window;
+#[cfg(test)]
+mod end_workspace_tests;
 mod help;
 mod ime;
 #[cfg(test)]

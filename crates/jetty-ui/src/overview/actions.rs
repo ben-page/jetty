@@ -33,6 +33,8 @@ pub enum RowAction {
     End,
     /// Show a detached workspace.
     OpenWorkspace,
+    /// End the workspace and every terminal in it, after asking.
+    EndWorkspace,
     /// Reopen a recently closed session.
     Restore,
 }
@@ -130,15 +132,15 @@ pub fn row_actions(row: &Row, view: &OverviewView) -> Vec<RowAction> {
         Row::Workspace {
             place: Place::Detached,
             ..
-        } => vec![RowAction::OpenWorkspace],
+        } => vec![RowAction::OpenWorkspace, RowAction::EndWorkspace],
         Row::Workspace {
             place: Place::Window(_),
             here: false,
             ..
-        } => vec![RowAction::Open],
+        } => vec![RowAction::Open, RowAction::EndWorkspace],
+        Row::Workspace { .. } => vec![RowAction::EndWorkspace],
         Row::Closed { .. } => vec![RowAction::Restore],
-        Row::Workspace { .. }
-        | Row::Group { .. }
+        Row::Group { .. }
         | Row::Notice { .. }
         | Row::StatusHeader { .. }
         | Row::QuietHeader { .. }
@@ -183,6 +185,13 @@ pub fn outcome(
                 id, place, here, ..
             },
         ) => open_workspace(*id, *place, *here, view, has_workspace),
+        (RowAction::EndWorkspace, Row::Workspace { id, .. }) => workspace(view, *id)
+            .map(|w| Outcome::Confirm {
+                text: crate::end_workspace::overview_question(w),
+                then: ClientMsg::EndWorkspace { workspace: *id },
+            })
+            .into_iter()
+            .collect(),
         (RowAction::OpenInNewWindow, Row::Terminal { ws, tab, .. }) => {
             let only_tab = workspace(view, *ws).is_some_and(|w| w.tabs.len() <= 1);
             match tab {

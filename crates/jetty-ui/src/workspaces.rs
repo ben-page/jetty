@@ -181,6 +181,13 @@ pub fn workspace_switcher(
                 if ui.selectable_label(false, "New Workspace").clicked() {
                     picked = Some(Command::NewWorkspace);
                 }
+                if let Some(here) = entries.iter().find(|e| e.here)
+                    && ui
+                        .selectable_label(false, "End Workspace\u{2026}")
+                        .clicked()
+                {
+                    picked = Some(Command::EndWorkspace(here.id));
+                }
             });
         picked
     })
@@ -432,6 +439,14 @@ mod tests {
         );
         // No tab, nothing to move.
         assert_eq!(palette_rows(None).len(), 2);
+    }
+
+    #[test]
+    fn palette_has_end_workspace_action() {
+        assert_eq!(
+            crate::palette::action_label(jetty_config::Action::EndWorkspace),
+            "End Workspace"
+        );
     }
 
     /// The colours of every rect the switcher fills in a headless frame,

@@ -34,6 +34,13 @@ fn targeted<T: Default>(
     (make(target.unwrap_or_default()), exists)
 }
 
+/// End Workspace… for this window's workspace (disabled without one).
+fn end_workspace_entry(cx: &MenuContext<'_>) -> Entry {
+    let here = cx.workspaces.iter().find(|e| e.here).map(|e| e.id);
+    let (command, exists) = targeted(cx, here, Command::EndWorkspace);
+    bound(cx, "End Workspace…", command, Action::EndWorkspace).enabled(exists)
+}
+
 /// A tab's title for Go to Tab; an untitled tab reads "(untitled)".
 fn tab_label(t: &TabView) -> &str {
     if t.title.is_empty() {
@@ -287,6 +294,7 @@ pub(super) fn workspace_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
             Action::RenameWorkspace,
         )
         .enabled(cx.has_workspace),
+        end_workspace_entry(cx),
         Entry::submenu("Switch to Workspace", switch).key('w'),
         Entry::separator(),
         Entry::submenu("Move Tab to Workspace", move_tab),

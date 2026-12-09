@@ -27,6 +27,7 @@ pub mod chrome;
 pub mod conn;
 pub mod consent;
 pub mod context;
+pub mod end_workspace;
 pub mod focus_report;
 pub mod help;
 mod icon;

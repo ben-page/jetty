@@ -483,8 +483,11 @@ fn row_actions_by_row_kind() {
     );
     // Muted shows Unmute.
     assert!(row_actions(&row_of(&r, 3), &v).contains(&Unmute));
-    assert_eq!(row_actions(&ws_row(&r, 3), &v), vec![OpenWorkspace]);
-    assert_eq!(row_actions(&ws_row(&r, 1), &v).len(), 0);
+    assert_eq!(
+        row_actions(&ws_row(&r, 3), &v),
+        vec![OpenWorkspace, EndWorkspace]
+    );
+    assert_eq!(row_actions(&ws_row(&r, 1), &v), vec![EndWorkspace]);
     let closed = r.iter().find(|x| matches!(x, Row::Closed { .. })).unwrap();
     assert_eq!(row_actions(closed, &v), vec![Restore]);
     let header = r
@@ -958,4 +961,35 @@ fn keep_never_overrides_the_query() {
         );
         assert_eq!(ids(&r), vec![4], "{group:?}");
     }
+}
+
+#[test]
+fn workspace_rows_offer_end_workspace() {
+    let v = sample();
+    let r = all_rows(&v, &[], Some(1));
+    // Detached (3), shown in another window (2), and here (1).
+    for n in [3, 2, 1] {
+        let row = ws_row(&r, n);
+        assert!(
+            row_actions(&row, &v).contains(&RowAction::EndWorkspace),
+            "workspace {n}"
+        );
+        let out = outcome(RowAction::EndWorkspace, &row, &v, true);
+        let [Outcome::Confirm { text, then }] = out.as_slice() else {
+            panic!("workspace {n}: {out:?}");
+        };
+        assert_eq!(
+            *then,
+            ClientMsg::EndWorkspace {
+                workspace: WorkspaceId::from(n)
+            }
+        );
+        assert!(text.contains('"') && text.contains("End"), "{text}");
+    }
+    assert_eq!(
+        super::list::action_label(RowAction::EndWorkspace, &v),
+        "End Workspace"
+    );
+    // A terminal row does not offer it.
+    assert!(!row_actions(&row_of(&r, 1), &v).contains(&RowAction::EndWorkspace));
 }

@@ -116,6 +116,8 @@ pub enum Command {
     NewWorkspace,
     /// Start renaming this window's workspace.
     RenameWorkspace,
+    /// Ask, then end this workspace and every terminal in it.
+    EndWorkspace(WorkspaceId),
     /// Show this workspace: in switcher mode here, in window mode in its own
     /// window.
     OpenWorkspace(WorkspaceId),

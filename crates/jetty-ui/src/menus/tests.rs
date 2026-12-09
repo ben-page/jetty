@@ -492,6 +492,7 @@ fn items_sit_in_their_noun_menus() {
         ("Tab", Command::ReopenClosed(SessionId::from(7))),
         ("Workspace", Command::NewWorkspace),
         ("Workspace", Command::RenameWorkspace),
+        ("Workspace", Command::EndWorkspace(WorkspaceId::from(1))),
         ("Workspace", Command::OpenWorkspace(WorkspaceId::from(1))),
         (
             "Workspace",
@@ -1049,6 +1050,7 @@ fn a_window_with_no_workspace_disables_what_needs_one() {
         Command::MoveTabToNewWindow(0),
         Command::SelectTab(1),
         Command::RenameWorkspace,
+        Command::EndWorkspace(WorkspaceId::from(1)),
         Command::ToggleScratch,
         Command::PromoteScratch,
         Command::ToggleActivityPanel(t),

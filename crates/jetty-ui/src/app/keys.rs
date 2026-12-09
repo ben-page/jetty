@@ -320,6 +320,7 @@ impl ClientApp {
             Action::MenuMode => return self.toggle_menu_mode(),
             Action::NewWorkspace => Some(Command::NewWorkspace),
             Action::RenameWorkspace => Some(Command::RenameWorkspace),
+            Action::EndWorkspace => self.ws.as_ref().map(|w| Command::EndWorkspace(w.id)),
             Action::OpenOverview => Some(Command::OpenOverview),
             Action::Find => keys.map(Command::Find),
             Action::SelectMode => keys.map(Command::SelectMode),

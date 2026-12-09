@@ -5,7 +5,8 @@
 //! between workspaces; the Rename Workspace dialog is in `dialogs`).
 
 use jetty_protocol::{
-    ClientMsg, ClientPrefs, TerminalId, WorkspaceSummary, WorkspaceTarget, WorkspaceView,
+    ClientMsg, ClientPrefs, TerminalId, WorkspaceId, WorkspaceSummary, WorkspaceTarget,
+    WorkspaceView,
 };
 
 use std::time::Instant;
@@ -15,7 +16,7 @@ use jetty_config::{NewTerminal, Settings};
 use crate::WindowTarget;
 
 use super::commands::{MoveTabOutcome, ONLY_ONE_TAB, move_tab_outcome, tab_terms};
-use super::{ClientApp, Dialog};
+use super::{ClientApp, Confirmed, Dialog};
 use crate::conn::ConnState;
 use crate::menus::{Command, WorkspaceChoice};
 use crate::workspaces::{
@@ -171,6 +172,18 @@ impl ClientApp {
         true
     }
 
+    /// Asks before ending this window's workspace (`id` must be it).
+    fn ask_end_workspace(&mut self, id: WorkspaceId) {
+        let Some(ws) = self.ws.as_ref().filter(|w| w.id == id) else {
+            return;
+        };
+        self.dialog = Some(Dialog::Confirm {
+            text: crate::end_workspace::window_question(ws, |t| self.is_busy(t)),
+            ok: crate::end_workspace::OK,
+            then: Confirmed::Send(vec![ClientMsg::EndWorkspace { workspace: id }]),
+        });
+    }
+
     /// Carries out a workspace command; other commands do nothing here.
     pub(super) fn run_workspace_command(&mut self, cmd: Command) {
         let mode = self.settings.workspaces.window_mode;
@@ -188,6 +201,7 @@ impl ClientApp {
                     });
                 }
             }
+            Command::EndWorkspace(id) => self.ask_end_workspace(id),
             Command::OpenWorkspace(id) => {
                 let outcome = open_workspace(mode, id, &self.workspaces.switcher);
                 self.carry_out(outcome);

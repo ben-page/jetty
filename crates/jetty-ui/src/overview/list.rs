@@ -301,6 +301,7 @@ pub(super) fn action_label(a: RowAction, view: &OverviewView) -> String {
                 .map_or("workspace", |w| w.name.as_str());
             format!("Move to \u{201c}{name}\u{201d}")
         }
+        RowAction::EndWorkspace => "End Workspace".to_owned(),
         RowAction::Rename => "Rename\u{2026}".to_owned(),
         RowAction::MarkSeen => "Mark Seen".to_owned(),
         RowAction::Mute => "Mute".to_owned(),

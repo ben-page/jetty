@@ -64,6 +64,7 @@ Tab (t)
 Workspace (w)
   n New Workspace
   r Rename Workspace…
+  e End Workspace…
   w Switch to Workspace ›
     1 jetty (selected)
     2 notes (in another window)

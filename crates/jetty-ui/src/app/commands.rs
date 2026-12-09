@@ -37,24 +37,7 @@ impl ClientApp {
                     self.start(l);
                 }
             }
-            Command::CloseTerminal(term) => {
-                let ended = self.ws.as_ref().map_or_else(
-                    || Ended {
-                        terms: vec![term],
-                        scratch: None,
-                    },
-                    |ws| pane_close_ends(ws, term),
-                );
-                let msg = ClientMsg::CloseTerminal { term };
-                match close_question(
-                    &ended,
-                    |t| self.is_busy(t),
-                    "A program is still running in this pane. Close it?",
-                ) {
-                    Some(q) => self.confirm(q, vec![msg]),
-                    None => self.send(msg),
-                }
-            }
+            Command::CloseTerminal(term) => self.close_terminal(term),
             Command::OpenOverview => self.toggle_overview(),
             Command::CloseWindow => {
                 self.detached = true;
@@ -111,6 +94,7 @@ impl ClientApp {
             ),
             Command::NewWorkspace
             | Command::RenameWorkspace
+            | Command::EndWorkspace(_)
             | Command::OpenWorkspace(_)
             | Command::MoveTabToWorkspace(..)
             | Command::MovePaneToWorkspace(..) => self.run_workspace_command(cmd),
@@ -198,6 +182,27 @@ impl ClientApp {
         }
     }
 
+    /// Closes the pane showing `term`, asking first if a terminal the close
+    /// ends is busy.
+    fn close_terminal(&mut self, term: TerminalId) {
+        let ended = self.ws.as_ref().map_or_else(
+            || Ended {
+                terms: vec![term],
+                scratch: None,
+            },
+            |ws| pane_close_ends(ws, term),
+        );
+        let msg = ClientMsg::CloseTerminal { term };
+        match close_question(
+            &ended,
+            |t| self.is_busy(t),
+            "A program is still running in this pane. Close it?",
+        ) {
+            Some(q) => self.confirm(q, vec![msg]),
+            None => self.send(msg),
+        }
+    }
+
     /// Closes the tabs whose index passes `which`, asking first if a terminal
     /// the close ends is busy (the server reports every terminal of the
     /// workspace, the scratch terminal included).
@@ -222,7 +227,7 @@ impl ClientApp {
     }
 
     /// Whether the server last reported a program running in `term`.
-    fn is_busy(&self, term: TerminalId) -> bool {
+    pub(super) fn is_busy(&self, term: TerminalId) -> bool {
         self.busy.get(&term).copied().unwrap_or(false)
     }
 
