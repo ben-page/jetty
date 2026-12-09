@@ -6,13 +6,14 @@
 //! across processes and with the latency probe's own (`probe-<n>.log`):
 //! - `key_in`: a frame whose input holds a key press or text, stamped in `raw_input_hook` as the frame
 //!   starts ([`FrameTrace::key_in`]): after the kernel, the compositor and the client's wait for a frame.
+//!   It is logged at the frame's end, after the frame's work, so no log write delays the key.
 //! - `seq`, `received`, `drawn`: the connection reader stamps `received` for an update's `seq` as it comes
 //!   off the socket; the frame that applied the update stamps `drawn` where it reports `FrameDone`, at
 //!   the end of the client's `ui` ("UI frame built", before tessellation, paint, submit and present), and
 //!   logs one line per `seq` ([`FrameStamps`]).
 //! - `seq`, `painted`: the frame's last terminal paint (`jetty_render::pipeline::PaintStamp`, in
-//!   egui-wgpu's paint callbacks, just before the submit), logged per `seq` by the next frame
-//!   ([`FrameTrace::painted`]); the frame asks for that next frame.
+//!   egui-wgpu's paint callbacks, just before the submit), logged per `seq` at the next frame's end
+//!   ([`FrameTrace::frame_end`]); the frame asks for that next frame.
 //!
 //! The server logs the same `seq` with the key it answered (`jetty_server`'s `latency`).
 //! `scripts/latency-split.sh` joins the lines: by `seq` alone (three stages, router to frame built), or
@@ -95,13 +96,19 @@ impl FrameStamps {
 /// applied an update was painted.
 ///
 /// eframe hands each frame's input to `raw_input_hook` before the frame runs: a frame whose input
-/// holds a key press or text logs `key_in` once. The frame that applied updates hands their `seq`s
-/// to [`drawn`](Self::drawn); its terminals are painted after the frame is built (egui-wgpu's paint
-/// callbacks, `jetty_render::pipeline::PaintStamp`), so the next frame passes that stamp to
-/// [`painted`](Self::painted), which yields each `seq` with it, once. Pure: callers pass the stamps
-/// in. The `seq` list is allocated once (when on) and reused, so no frame allocates.
+/// holds a key press or text is stamped there ([`key_in`](Self::key_in)), and nothing is logged until
+/// the frame's work is done ([`take_key_in`](Self::take_key_in) at its end). The frame that applied
+/// updates hands their `seq`s to [`drawn`](Self::drawn); its terminals are painted after the frame is
+/// built (egui-wgpu's paint callbacks, `jetty_render::pipeline::PaintStamp`), so the *next* frame's end
+/// passes that stamp to [`frame_end`](Self::frame_end), which reports each `seq` with it, once. Pure:
+/// callers pass the stamps in. The `seq` lists are allocated once (when on) and reused, so no frame
+/// allocates.
 pub struct FrameTrace {
     on: bool,
+    /// This frame's key stamp, until its end logs it.
+    key_in: Option<u64>,
+    /// The `seq`s this frame applied.
+    drawing: Vec<u64>,
     /// The `seq`s the last frame applied, waiting for its paint stamp.
     painting: Vec<u64>,
 }
@@ -110,9 +117,12 @@ impl FrameTrace {
     /// The UI thread's trace, recording only when `on`.
     #[must_use]
     pub fn new(on: bool) -> Self {
+        let slots = if on { SLOTS } else { 0 };
         Self {
             on,
-            painting: Vec::with_capacity(if on { SLOTS } else { 0 }),
+            key_in: None,
+            drawing: Vec::with_capacity(slots),
+            painting: Vec::with_capacity(slots),
         }
     }
 
@@ -122,11 +132,11 @@ impl FrameTrace {
         self.on
     }
 
-    /// A frame's input `events`: `Some(clock())` if they hold a key press or text, else `None`. Off,
-    /// `None` without reading the clock.
-    pub fn key_in(&self, events: &[egui::Event], clock: impl FnOnce() -> u64) -> Option<u64> {
-        if !self.on {
-            return None;
+    /// A frame's input `events`: stamps `clock()` if they hold a key press or text and no key is
+    /// stamped yet. Off, nothing, without reading the clock.
+    pub fn key_in(&mut self, events: &[egui::Event], clock: impl FnOnce() -> u64) {
+        if !self.on || self.key_in.is_some() {
+            return;
         }
         let keyed = events.iter().any(|e| {
             matches!(
@@ -134,24 +144,35 @@ impl FrameTrace {
                 egui::Event::Key { pressed: true, .. } | egui::Event::Text(_)
             )
         });
-        keyed.then(clock)
+        if keyed {
+            self.key_in = Some(clock());
+        }
+    }
+
+    /// The key stamp taken since the last call, if any: logged once the frame's work is done.
+    pub fn take_key_in(&mut self) -> Option<u64> {
+        self.key_in.take()
     }
 
     /// This frame applied the updates with `seqs`; they wait for its paint stamp.
     pub fn drawn(&mut self, seqs: &[u64]) {
         if self.on {
-            self.painting.clear();
-            self.painting.extend_from_slice(seqs);
+            self.drawing.extend_from_slice(seqs);
         }
     }
 
-    /// The last frame's paint stamp (`None` if it painted no terminal): each `seq` it applied, with
-    /// `painted`, once. Call it once per frame, before [`drawn`](Self::drawn).
-    pub fn painted(&mut self, painted: Option<u64>) -> impl Iterator<Item = (u64, u64)> + '_ {
-        // Drained either way: a frame's seqs wait for that frame's paint only.
-        self.painting
-            .drain(..)
-            .filter_map(move |seq| painted.map(|at| (seq, at)))
+    /// The end of a frame, which has not painted yet: `painted` is the last frame's paint stamp (`None`
+    /// if it painted no terminal). Reports each `seq` the last frame applied with it, once, to `log`;
+    /// this frame's `seq`s then wait for the next call.
+    pub fn frame_end(&mut self, painted: Option<u64>, mut log: impl FnMut(u64, u64)) {
+        if let Some(at) = painted {
+            for &seq in &self.painting {
+                log(seq, at);
+            }
+        }
+        // Either way: a frame's seqs wait for that frame's paint only.
+        self.painting.clear();
+        std::mem::swap(&mut self.painting, &mut self.drawing);
     }
 }
 
@@ -215,43 +236,64 @@ mod tests {
 
     #[test]
     fn key_in_is_stamped_once_per_frame_with_a_key() {
-        let t = FrameTrace::new(true);
-        // Two presses (and the text one types) in one frame: one stamp.
+        let mut t = FrameTrace::new(true);
+        // Two presses (and the text one types) in one frame: one stamp, logged once.
         let two = [
             press(egui::Key::Period, true),
             egui::Event::Text(".".into()),
             press(egui::Key::Backspace, true),
         ];
-        assert_eq!(t.key_in(&two, || 5), Some(5));
+        t.key_in(&two, || 5);
+        assert_eq!(t.take_key_in(), Some(5));
+        assert_eq!(t.take_key_in(), None);
         // Text alone, as an input method commits it, is a key too.
-        assert_eq!(t.key_in(&[egui::Event::Text("a".into())], || 6), Some(6));
+        t.key_in(&[egui::Event::Text("a".into())], || 6);
+        assert_eq!(t.take_key_in(), Some(6));
         // No key press and no text: no stamp, and no clock read.
         let none = [press(egui::Key::Period, false), egui::Event::PointerGone];
-        assert_eq!(t.key_in(&none, || unreachable!("no key")), None);
-        assert_eq!(t.key_in(&[], || unreachable!("no input")), None);
+        t.key_in(&none, || unreachable!("no key"));
+        t.key_in(&[], || unreachable!("no input"));
+        assert_eq!(t.take_key_in(), None);
+        // Not yet logged (a frame whose ui did not run): the first key's stamp stays.
+        t.key_in(&two, || 7);
+        t.key_in(&two, || 8);
+        assert_eq!(t.take_key_in(), Some(7));
         // Off: nothing, and no clock read.
-        let off = FrameTrace::new(false);
+        let mut off = FrameTrace::new(false);
         assert!(!off.on());
-        assert_eq!(off.key_in(&two, || unreachable!("off")), None);
+        off.key_in(&two, || unreachable!("off"));
+        assert_eq!(off.take_key_in(), None);
+    }
+
+    /// Ends a frame whose predecessor painted at `painted`: the `(seq, painted)` pairs reported.
+    fn end(t: &mut FrameTrace, painted: Option<u64>) -> Vec<(u64, u64)> {
+        let mut out = Vec::new();
+        t.frame_end(painted, |seq, at| out.push((seq, at)));
+        out
     }
 
     #[test]
     fn painted_follows_the_frame_that_applied_the_seq() {
         let mut t = FrameTrace::new(true);
         assert!(t.on());
-        // Frame 1 applied seqs 7 and 8; frame 2 reads frame 1's paint stamp.
+        // Frame 1 applies seqs 7 and 8; at its end only frame 0's paint is known (and frame 0
+        // applied nothing).
         t.drawn(&[7, 8]);
-        assert_eq!(t.painted(Some(50)).collect::<Vec<_>>(), [(7, 50), (8, 50)]);
+        assert_eq!(end(&mut t, Some(1)), []);
+        // Frame 2's end carries frame 1's paint stamp.
+        assert_eq!(end(&mut t, Some(50)), [(7, 50), (8, 50)]);
         // Frame 2 applied nothing: frame 3 reports nothing, whatever frame 2 painted.
-        assert_eq!(t.painted(Some(60)).collect::<Vec<_>>(), []);
+        assert_eq!(end(&mut t, Some(60)), []);
         // A frame that painted no terminal: its seqs get no stamp, and a later paint is not theirs.
         t.drawn(&[9]);
-        assert_eq!(t.painted(None).collect::<Vec<_>>(), []);
-        assert_eq!(t.painted(Some(70)).collect::<Vec<_>>(), []);
+        assert_eq!(end(&mut t, Some(61)), []);
+        assert_eq!(end(&mut t, None), []);
+        assert_eq!(end(&mut t, Some(70)), []);
         // Off: nothing.
         let mut off = FrameTrace::new(false);
         off.drawn(&[7]);
-        assert_eq!(off.painted(Some(5)).collect::<Vec<_>>(), []);
-        assert_eq!(off.painting.capacity(), 0);
+        assert_eq!(end(&mut off, Some(5)), []);
+        assert_eq!(end(&mut off, Some(6)), []);
+        assert_eq!(off.painting.capacity() + off.drawing.capacity(), 0);
     }
 }

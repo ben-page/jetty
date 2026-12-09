@@ -674,8 +674,10 @@ impl ClientApp {
         let transparent = s.window.opacity < 1.0;
         shared.set_opacity(s.window.opacity);
         let cell_px = shared.cell_size();
+        // One flag for the UI thread's trace: the paint stamp follows it.
+        let frame_trace = FrameTrace::new(opts.latency_trace);
         let clock: fn() -> u64 = jetty_platform::monotonic_ns;
-        let paint_stamp = Arc::new(PaintStamp::new(opts.latency_trace.then_some(clock)));
+        let paint_stamp = Arc::new(PaintStamp::new(frame_trace.on().then_some(clock)));
         let mut resources = RenderResources::new(shared);
         resources.set_paint_stamp(Arc::clone(&paint_stamp));
         rs.renderer.write().callback_resources.insert(resources);
@@ -702,7 +704,7 @@ impl ClientApp {
         Ok(Self {
             start_server: opts.start_server,
             trace,
-            frame_trace: FrameTrace::new(opts.latency_trace),
+            frame_trace,
             paint_stamp,
             open_window: opts.open_window,
             open_url: opts.open_url,
@@ -991,11 +993,13 @@ impl eframe::App for ClientApp {
         }
     }
 
-    /// With the latency trace on: when this frame took a key in, and when
-    /// the last frame's terminals were painted (see [`crate::latency`]).
+    /// With the latency trace on, stamps the frame's key arrival; it is
+    /// logged at the frame's end, so no log write delays the key (see
+    /// [`crate::latency`]).
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         if self.frame_trace.on() {
-            self.trace_frame_start(&raw_input.events);
+            self.frame_trace
+                .key_in(&raw_input.events, jetty_platform::monotonic_ns);
         }
     }
 
@@ -1047,6 +1051,9 @@ impl eframe::App for ClientApp {
         self.reveal_tokens(frame);
         self.frame_done(frame_start);
         self.maybe_screenshot();
+        if self.frame_trace.on() {
+            self.trace_frame_end();
+        }
     }
 
     fn on_exit(&mut self) {

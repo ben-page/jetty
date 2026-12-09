@@ -412,7 +412,7 @@ impl ClientApp {
     /// acknowledged, so the server stops pushing once its credit runs out.
     /// With the latency trace on, it also logs each update's arrival and
     /// this frame, and keeps the `seq`s for this frame's paint stamp, which
-    /// the next frame logs (see [`crate::latency`]).
+    /// the next frame's end logs (see [`crate::latency`]).
     pub(super) fn frame_done(&mut self, frame_start: Instant) {
         if self.seqs.is_empty() {
             return;
@@ -420,6 +420,8 @@ impl ClientApp {
         let draw_ms = frame_start.elapsed().as_secs_f32() * 1000.0;
         if self.trace.on() {
             trace_drawn(&self.trace, &self.seqs);
+        }
+        if self.frame_trace.on() {
             self.frame_trace.drawn(&self.seqs);
             // The next frame logs this one's paint: make sure it comes, even
             // on an idle screen.
@@ -432,20 +434,18 @@ impl ClientApp {
 }
 
 impl ClientApp {
-    /// The latency trace at the start of a frame, from its input `events`:
-    /// logs `key_in` if they hold a key, then `painted` for each update the
-    /// last frame applied, with that frame's paint stamp (see
-    /// [`crate::latency`]).
-    pub(super) fn trace_frame_start(&mut self, events: &[egui::Event]) {
-        if let Some(key_in) = self
-            .frame_trace
-            .key_in(events, jetty_platform::monotonic_ns)
-        {
+    /// The latency trace at the end of a frame, after its work and before
+    /// its paint: logs this frame's `key_in`, if its input held a key, then
+    /// `painted` for each update the last frame applied, with that frame's
+    /// paint stamp (see [`crate::latency`]). Called only when the trace is on.
+    pub(super) fn trace_frame_end(&mut self) {
+        if let Some(key_in) = self.frame_trace.take_key_in() {
             tracing::info!(target: "jetty_latency", key_in, "key in");
         }
-        for (seq, painted) in self.frame_trace.painted(self.paint_stamp.take()) {
-            tracing::info!(target: "jetty_latency", seq, painted, "update painted");
-        }
+        self.frame_trace
+            .frame_end(self.paint_stamp.take(), |seq, painted| {
+                tracing::info!(target: "jetty_latency", seq, painted, "update painted");
+            });
     }
 }
 
