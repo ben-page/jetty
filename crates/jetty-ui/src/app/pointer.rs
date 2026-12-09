@@ -99,15 +99,19 @@ impl ClientApp {
         self.ctx.layer_id_at(pos) == Some(layer)
     }
 
-    /// The topmost pane under `pos` (the scratch terminal, if shown there):
-    /// its terminal and grid rect.
-    fn pane_at(&self, pos: Pos2) -> Option<(TerminalId, egui::Rect)> {
+    /// The topmost pane whose whole rect contains `pos` (the scratch
+    /// terminal, if shown there): its terminal, grid rect and outer rect.
+    pub(super) fn top_pane(&self, pos: Pos2) -> Option<&(TerminalId, egui::Rect, egui::Rect)> {
         self.geom
             .panes
             .iter()
             .rev()
             .find(|(_, _, outer)| outer.contains(pos))
-            .map(|(t, inner, _)| (*t, *inner))
+    }
+
+    /// The topmost pane under `pos`: its terminal and grid rect.
+    fn pane_at(&self, pos: Pos2) -> Option<(TerminalId, egui::Rect)> {
+        self.top_pane(pos).map(|&(t, inner, _)| (t, inner))
     }
 
     fn inner_of(&self, term: TerminalId) -> Option<egui::Rect> {
@@ -198,7 +202,7 @@ impl ClientApp {
             });
             return;
         }
-        if self.press_lane(pos, button == PointerButton::Primary) {
+        if button == PointerButton::Primary && self.press_lane(pos) {
             return;
         }
         let Some((term, _)) = self.pane_at(pos) else {
@@ -716,6 +720,19 @@ mod tests {
         app.add_term(term(1), v);
         app.take_sent();
         app.press_at(p);
+        let sent = app.take_sent();
+        assert!(sent.iter().any(|m| is_mouse_press(m, term(1))), "{sent:?}");
+        assert!(app.scroll_drag.is_none());
+    }
+
+    #[test]
+    fn a_middle_press_on_the_lane_is_not_swallowed() {
+        let mut app = stacked_with_panel();
+        let mut v = term_view(80, 24, 100, 0);
+        v.modes.mouse = MouseMode::Click;
+        app.add_term(term(1), v);
+        app.take_sent();
+        app.press_button(lane(&app, term(1)).center(), egui::PointerButton::Middle);
         let sent = app.take_sent();
         assert!(sent.iter().any(|m| is_mouse_press(m, term(1))), "{sent:?}");
         assert!(app.scroll_drag.is_none());

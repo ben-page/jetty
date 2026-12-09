@@ -38,16 +38,6 @@ fn snap_rect(r: Rect, ppp: f32) -> Rect {
 }
 
 impl ClientApp {
-    /// The topmost pane whose whole rect contains `pos` (the scratch
-    /// terminal, if shown there).
-    fn top_pane(&self, pos: Pos2) -> Option<&(TerminalId, Rect, Rect)> {
-        self.geom
-            .panes
-            .iter()
-            .rev()
-            .find(|(_, _, outer)| outer.contains(pos))
-    }
-
     /// The pane whose scrollbar lane is under `pos`, and that lane: only the
     /// topmost pane there, and only while its bar shows. Anywhere else a press
     /// goes to the pane (selection or a mouse report) as before.
@@ -58,10 +48,14 @@ impl ClientApp {
         lane_hit(lane, pos, &scrollback(v), v.modes.alt_screen).then_some((term, lane))
     }
 
-    /// A press on a scrollbar lane focuses its pane. The primary button on the
-    /// thumb starts a drag; above or below it, pages. Returns whether the lane
-    /// took the press (then nothing selects and nothing is reported).
-    pub(super) fn press_lane(&mut self, pos: Pos2, primary: bool) -> bool {
+    /// A primary press on a scrollbar lane focuses its pane; on the thumb it
+    /// starts a drag, above or below it pages. Returns whether the lane took
+    /// the press (then nothing selects and nothing is reported).
+    ///
+    /// Only the primary button: the lane is part of the pane, so the other
+    /// buttons take the pane's path (a middle press pastes there, as a middle
+    /// click does anywhere in the pane, and the press agrees with the paste).
+    pub(super) fn press_lane(&mut self, pos: Pos2) -> bool {
         let Some((term, lane)) = self.lane_target(pos) else {
             return false;
         };
@@ -69,9 +63,6 @@ impl ClientApp {
         let Some(sb) = self.terms.get(&term).map(scrollback) else {
             return true;
         };
-        if !primary {
-            return true;
-        }
         let Some(t) = thumb(lane, &sb) else {
             return true;
         };
