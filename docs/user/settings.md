@@ -119,7 +119,7 @@ The server reads `[status]` once at start; a change needs a server restart.
 | `width_px` | `360.0` | 160.0 to 1200.0, or drag the panel's edge |
 | `open_for_agents` | `true` | `true` or `false`; the panel opens by itself for a detected agent, at its first command |
 
-Pane > Activity panel (Ctrl+Shift+Y), or the tab and pane menus, show or hide one terminal's panel in this window.
+Pane > Activity panel (Ctrl+Shift+Y), or the right-click menu of a tab or a pane, show or hide one terminal's panel in this window.
 
 ## `[overview]`
 

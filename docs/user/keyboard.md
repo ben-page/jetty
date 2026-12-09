@@ -84,7 +84,7 @@ The menus are by noun.
   End Everything.
 - **Edit**: Copy, Paste, Select All, Find, Select Mode, Font Bigger, Font Smaller, Font Reset, Save Font Size as
   Default.
-- **Pane**: Split Right, Split Down, Resize Panes, Move Pane to Workspace, Activity Panel, Close Pane.
+- **Pane**: Split Right, Split Down, Resize Panes, Move Pane to Workspace, Activity panel, Close Pane.
 - **Tab**: New Tab, New Tab with Profile, Rename Tab, Close Tab, Close Other Tabs, Move Tab Left, Move Tab Right, Move
   Tab to New Window, Go to Tab, Reopen Last Closed, Recently Closed, Tab Style, Tab Position.
 - **Workspace**: New Workspace, Rename Workspace, Switch to Workspace, Move Tab to Workspace, Scratch Terminal, Promote
