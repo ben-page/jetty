@@ -32,7 +32,7 @@ ligature glyph, if the font has one (JetBrains Mono, Fira Code). Letters and dig
 and a run with a wide character in it is drawn cell by cell. Selection, search tint and the cursor still work per
 cell. With `false`, or a font without ligatures, text is drawn as before. It follows the file live, with no restart.
 
-Font Bigger, Font Smaller and Font Reset change one window only. View > Save Font Size as Default writes
+Font Bigger, Font Smaller and Font Reset change one window only. Edit > Save Font Size as Default writes
 `font.size_px` and all windows follow.
 
 ## `[colors]`
@@ -62,7 +62,7 @@ cursor = "#ff8800"
 | `style` | `"wrap"` | `wrap` (tabs wrap onto more rows) or `scroll` |
 | `position` | `"top"` | `top` or `bottom` (no vertical tabs yet) |
 
-The View menu has Tab Style and Tab Position entries that write these.
+The Tab menu has Tab Style and Tab Position entries that write these.
 
 ## `[cursor]`
 
@@ -119,7 +119,7 @@ The server reads `[status]` once at start; a change needs a server restart.
 | `width_px` | `360.0` | 160.0 to 1200.0, or drag the panel's edge |
 | `open_for_agents` | `true` | `true` or `false`; the panel opens by itself for a detected agent, at its first command |
 
-View > Activity panel (Ctrl+Shift+Y), or the tab and pane menus, show or hide one terminal's panel in this window.
+Pane > Activity panel (Ctrl+Shift+Y), or the tab and pane menus, show or hide one terminal's panel in this window.
 
 ## `[overview]`
 

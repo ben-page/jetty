@@ -501,9 +501,11 @@ pub struct ClientApp {
     /// The profiles' shortcuts and tab bar rows, rebuilt with `bindings`.
     profiles: ProfileState,
     _watcher: Option<Watcher>,
-    /// Saves View-menu choices to the config file; `None` if its thread did not start.
+    /// Saves tab bar and font size choices to the config file; `None` if its thread did not start.
     settings_writer: Option<persist::SettingsWriter>,
     settings_rx: Receiver<Result<Settings, ConfigError>>,
+    /// The config file, for the Settings entry's notice.
+    settings_path: PathBuf,
     tab_style: TabStyle,
     tab_position: TabPosition,
     font_px: f32,
@@ -686,6 +688,7 @@ impl ClientApp {
             _watcher: watcher,
             settings_writer,
             settings_rx,
+            settings_path: opts.settings_path,
             ppp,
             cell_px,
             render_changes: RenderChanges::default(),

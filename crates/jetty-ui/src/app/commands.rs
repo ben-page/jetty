@@ -63,10 +63,14 @@ impl ClientApp {
                 self.send(ClientMsg::Detach);
                 self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
-            // Always asks: it sits next to Close Window in the Window menu and
+            // Always asks: it sits next to Close Window in the File menu and
             // ends detached workspaces too.
             Command::QuitAll => self.dialog = Some(quit_all_dialog()),
             Command::OpenPalette => self.open_palette(),
+            Command::OpenSettings => self.show_notice(format!(
+                "Settings aren't built yet. Edit {}.",
+                self.settings_path.display()
+            )),
             Command::ToggleScratch => self.send(ClientMsg::ToggleScratch),
             Command::PromoteScratch => {
                 if self.ws.as_ref().is_some_and(|w| w.scratch.is_some()) {
@@ -562,6 +566,19 @@ mod tests {
         // A busy scratch terminal the close leaves running asks nothing.
         let ended = tabs_close_ends(&ws(&[&[1], &[2]]), &|i| i == 0);
         assert_eq!(close_question(&ended, |x| x == t(99), own), None);
+    }
+
+    #[test]
+    fn open_settings_shows_where_the_settings_are() {
+        let mut app = ClientApp::for_test();
+        app.settings_path = "/home/u/.config/jetty/config.toml".into();
+        app.run(Command::OpenSettings);
+        let (text, _) = app.notice.as_ref().expect("a notice");
+        assert_eq!(
+            text,
+            "Settings aren't built yet. Edit /home/u/.config/jetty/config.toml."
+        );
+        assert_eq!(app.take_sent(), Vec::new());
     }
 
     #[test]

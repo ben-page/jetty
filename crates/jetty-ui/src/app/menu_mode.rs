@@ -156,7 +156,7 @@ mod tests {
 
     fn window_menu(path: &[usize]) -> Vec<Entry> {
         let mut v = match path {
-            [3] => vec![Entry::command("New Window", Command::NewWindow)],
+            [5] => vec![Entry::command("New Window", Command::NewWindow)],
             _ => Vec::new(),
         };
         crate::menu_tree::assign_letters(&mut v);

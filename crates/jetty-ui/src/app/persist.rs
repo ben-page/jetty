@@ -1,4 +1,4 @@
-//! Saving View-menu choices (tab style, tab position, and the font size on request) to the config file.
+//! Saving menu choices (tab style, tab position, and the font size on request) to the config file.
 //!
 //! The file work runs on its own thread, never the UI thread. A change is
 //! written [`SAVE_DELAY`] after the last one, so a burst of changes writes

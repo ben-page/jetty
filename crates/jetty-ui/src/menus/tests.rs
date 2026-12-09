@@ -244,26 +244,38 @@ fn built_in_letters_do_not_depend_on_window_state() {
 }
 
 #[test]
-fn top_letters_are_unique() {
-    let titles: Vec<&str> = TOP_MENUS.iter().map(|m| m.title).collect();
+fn top_menus_read_file_edit_pane_tab_workspace_window_help() {
+    let got: Vec<(&str, char)> = TOP_MENUS.iter().map(|m| (m.title, m.letter)).collect();
     assert_eq!(
-        titles,
-        ["Terminal", "Tab", "Workspace", "Window", "View", "Help"]
+        got,
+        [
+            ("File", 'f'),
+            ("Edit", 'e'),
+            ("Pane", 'p'),
+            ("Tab", 't'),
+            ("Workspace", 'w'),
+            ("Window", 'n'),
+            ("Help", 'h')
+        ]
     );
+}
+
+#[test]
+fn top_letters_are_unique() {
     let ids: Vec<MenuId> = TOP_MENUS.iter().map(|m| m.id).collect();
     assert_eq!(
         ids,
         [
-            MenuId::Terminal,
+            MenuId::File,
+            MenuId::Edit,
+            MenuId::Pane,
             MenuId::Tab,
             MenuId::Workspace,
             MenuId::Window,
-            MenuId::View,
             MenuId::Help
         ]
     );
     let letters: Vec<char> = TOP_MENUS.iter().map(|m| m.letter).collect();
-    assert_eq!(letters, ['t', 'a', 'w', 'n', 'v', 'h']);
     for (i, a) in letters.iter().enumerate() {
         assert!(a.is_ascii_lowercase());
         assert!(!letters[i + 1..].contains(a), "{a:?} repeats");
@@ -278,16 +290,7 @@ fn window_menu_has_open_overview_with_its_shortcut() {
     let cx = full(&f);
     let window = menu_entries(top("Window"), &cx);
     let labels: Vec<&str> = window.iter().map(|e| e.label.as_str()).collect();
-    assert_eq!(
-        labels,
-        [
-            "New Window",
-            "Open Overview",
-            "",
-            "Close Window",
-            "Quit and End Everything"
-        ]
-    );
+    assert_eq!(labels, ["New Window", "Open Overview"]);
     let open = &window[1];
     assert_eq!(command_of(open), Some(Command::OpenOverview));
     assert!(enabled(open));
@@ -439,13 +442,30 @@ fn items_sit_in_their_noun_menus() {
     let f = fixture();
     let cx = full(&f);
     for (menu, command) in [
-        ("Terminal", Command::Copy),
-        ("Terminal", Command::Paste(t)),
-        ("Terminal", Command::SelectAll(t)),
-        ("Terminal", Command::Split(t, SplitDir::Right)),
-        ("Terminal", Command::Split(t, SplitDir::Down)),
-        ("Terminal", Command::ResizeMode),
-        ("Terminal", Command::CloseTerminal(t)),
+        ("Edit", Command::Copy),
+        ("Edit", Command::Paste(t)),
+        ("Edit", Command::SelectAll(t)),
+        ("Edit", Command::Find(t)),
+        ("Edit", Command::SelectMode(t)),
+        ("Edit", Command::FontBigger),
+        ("Edit", Command::FontSmaller),
+        ("Edit", Command::FontReset),
+        ("Edit", Command::SaveFontSize),
+        ("Pane", Command::Split(t, SplitDir::Right)),
+        ("Pane", Command::Split(t, SplitDir::Down)),
+        ("Pane", Command::ResizeMode),
+        ("Pane", Command::CloseTerminal(t)),
+        (
+            "Pane",
+            Command::MovePaneToWorkspace(t, WorkspaceChoice::New),
+        ),
+        ("Pane", Command::ToggleActivityPanel(t)),
+        ("File", Command::OpenPalette),
+        ("File", Command::OpenSettings),
+        ("File", Command::CloseWindow),
+        ("File", Command::QuitAll),
+        ("Tab", Command::SetTabStyle(TabStyle::Wrap)),
+        ("Tab", Command::SetTabPosition(TabPosition::Top)),
         ("Tab", Command::NewTab),
         ("Tab", Command::NewTabWith(0)),
         ("Tab", Command::RenameTab(0)),
@@ -462,23 +482,10 @@ fn items_sit_in_their_noun_menus() {
             "Workspace",
             Command::MoveTabToWorkspace(0, WorkspaceChoice::New),
         ),
-        (
-            "Workspace",
-            Command::MovePaneToWorkspace(t, WorkspaceChoice::New),
-        ),
         ("Workspace", Command::ToggleScratch),
         ("Workspace", Command::PromoteScratch),
         ("Window", Command::NewWindow),
-        ("Window", Command::CloseWindow),
-        ("Window", Command::QuitAll),
-        ("View", Command::OpenPalette),
-        ("View", Command::FontBigger),
-        ("View", Command::FontSmaller),
-        ("View", Command::FontReset),
-        ("View", Command::SaveFontSize),
-        ("View", Command::SetTabStyle(TabStyle::Wrap)),
-        ("View", Command::SetTabPosition(TabPosition::Top)),
-        ("View", Command::ToggleActivityPanel(t)),
+        ("Window", Command::OpenOverview),
     ] {
         let (found, _) = find(&cx, command).unwrap_or_else(|| panic!("{command:?} is missing"));
         assert_eq!(found, menu, "{command:?}");
@@ -578,7 +585,8 @@ fn close_window_and_quit_show_their_configured_shortcuts() {
 }
 
 /// Built-in entries with no `Action` yet, so no shortcut to show.
-const NO_ACTION: [&str; 9] = [
+const NO_ACTION: [&str; 10] = [
+    "Settings…",
     "Close Other Tabs",
     "Wrap",
     "Scroll",
@@ -635,10 +643,10 @@ fn every_entry_with_an_action_shows_its_shortcut() {
 }
 
 #[test]
-fn view_menu_offers_tab_position() {
+fn tab_menu_offers_tab_style_and_position() {
     let f = fixture();
     for (cx, top_on, bottom_on) in [(full(&f), true, false), (bare(&f), false, true)] {
-        let view = menu_entries(top("View"), &cx);
+        let view = menu_entries(top("Tab"), &cx);
         let pos = view.iter().find(|e| e.label == "Tab Position").unwrap();
         assert_eq!(pos.letter, Some('o'));
         let EntryKind::Submenu(sub) = &pos.kind else {
@@ -669,13 +677,13 @@ fn view_menu_offers_tab_position() {
 }
 
 #[test]
-fn view_menu_checks_the_focused_terminals_activity_panel() {
+fn pane_menu_checks_the_focused_terminals_activity_panel() {
     let f = fixture();
     let t = term();
     let (menu, e) = find(&full(&f), Command::ToggleActivityPanel(t)).unwrap();
     assert_eq!(
         (menu, e.label.as_str(), e.letter),
-        ("View", "Activity panel", Some('a'))
+        ("Pane", "Activity panel", Some('a'))
     );
     assert_eq!(e.shortcut.as_deref(), Some("Ctrl+Shift+Y"));
     assert!(matches!(
@@ -796,6 +804,8 @@ fn tab_keyboard_entries_follow_the_active_tab_and_show_shortcuts() {
             "Go to Tab",
             "Reopen Last Closed",
             "Recently Closed",
+            "Tab Style",
+            "Tab Position",
         ]
     );
     // First tab of two: can move right, not left.
@@ -871,7 +881,12 @@ fn go_to_tab_lists_the_tabs_with_list_keys_and_stays_when_empty() {
 }
 
 fn workspace_sub(cx: &MenuContext<'_>, label: &str) -> Vec<Entry> {
-    let entries = menu_entries(top("Workspace"), cx);
+    let menu = if label == "Move Pane to Workspace" {
+        "Pane"
+    } else {
+        "Workspace"
+    };
+    let entries = menu_entries(top(menu), cx);
     match entries
         .into_iter()
         .find(|e| e.label == label)
@@ -1030,6 +1045,7 @@ fn a_window_with_no_workspace_disables_what_needs_one() {
         Command::QuitAll,
         Command::ReopenClosed(f.closed[0].id),
         Command::OpenPalette,
+        Command::OpenSettings,
         Command::FontBigger,
     ] {
         let (_, e) = find(&cx, command).unwrap_or_else(|| panic!("{command:?} is missing"));
@@ -1163,7 +1179,7 @@ fn the_overview_label_shares_the_menu_titles_line() {
     };
     let _ = bar_frame(&ctx, &f, shown, vec![]);
     let _ = bar_frame(&ctx, &f, shown, vec![]);
-    let (title, label) = (text_center_y("Terminal"), text_center_y("Overview"));
+    let (title, label) = (text_center_y("Pane"), text_center_y("Overview"));
     assert!((title - label).abs() < 1.0, "title {title}, label {label}");
 }
 
@@ -1265,7 +1281,7 @@ fn a_menu_title_has_the_chrome_padding() {
     ctx.set_fonts(crate::chrome::fonts());
     let _ = bar_frame(&ctx, &f, NO_OVERVIEW, vec![]);
     let _ = bar_frame(&ctx, &f, NO_OVERVIEW, vec![]);
-    let text = text_rect("Terminal");
+    let text = text_rect("Pane");
     let _ = bar_frame(
         &ctx,
         &f,

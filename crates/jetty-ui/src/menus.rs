@@ -2,8 +2,8 @@
 //! terminal (spec §6.3). Menus only report the [`Command`] the user picked;
 //! the app carries it out.
 //!
-//! The bar's menus are arranged by noun (D3): Terminal, Tab, Workspace,
-//! Window, View, Help. Each is built as [`Entry`] data by [`menu_entries`], with
+//! The bar's menus are arranged by noun (D3): File, Edit, Pane, Tab,
+//! Workspace, Window, Help. Each is built as [`Entry`] data by [`menu_entries`], with
 //! chord letters from [`crate::menu_tree`], and drawn from that data. Menu
 //! mode ([`crate::menu_keys`]) draws the same entries with key badges.
 
@@ -87,6 +87,9 @@ pub enum Command {
     RenameTab(usize),
     /// Open the command palette.
     OpenPalette,
+    /// Open the settings (a notice says where the file is, until the
+    /// settings window exists).
+    OpenSettings,
     /// Show or hide the scratch terminal.
     ToggleScratch,
     /// Turn the scratch terminal into a tab.
@@ -443,11 +446,12 @@ pub fn menu_popup_id(depth: usize) -> egui::Id {
 #[must_use]
 pub fn menu_entries(menu: &TopMenu, cx: &MenuContext<'_>) -> Vec<Entry> {
     let mut entries = match menu.id {
-        MenuId::Terminal => entries::terminal_entries(cx),
+        MenuId::File => entries::file_entries(cx),
+        MenuId::Edit => entries::edit_entries(cx),
+        MenuId::Pane => entries::pane_entries(cx),
         MenuId::Tab => entries::tab_entries(cx),
         MenuId::Workspace => entries::workspace_entries(cx),
         MenuId::Window => entries::window_entries(cx),
-        MenuId::View => entries::view_entries(cx),
         MenuId::Help => entries::help_entries(),
     };
     assign_letters(&mut entries);

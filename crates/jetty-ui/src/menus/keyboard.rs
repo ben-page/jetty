@@ -56,7 +56,7 @@ pub(super) fn keyboard_bar(
     }
 }
 
-/// "Tab ›" or "Tab › New Tab with Profile ›" for an open path; a hint in
+/// "Tab ›" or "Edit › New Tab with Profile ›" for an open path; a hint in
 /// the bar.
 fn breadcrumb(path: &[usize], root: Option<&[Entry]>) -> String {
     let Some(top) = path.first().and_then(|&i| TOP_MENUS.get(i)) else {
@@ -244,12 +244,12 @@ mod tests {
             ),
         ];
         assert_eq!(breadcrumb(&[], None), "Menus: press a letter, Esc to leave");
-        assert_eq!(breadcrumb(&[1], Some(&root)), "Tab ›");
+        assert_eq!(breadcrumb(&[1], Some(&root)), "Edit ›");
         assert_eq!(
             breadcrumb(&[1, 1], Some(&root)),
-            "Tab › New Tab with Profile ›"
+            "Edit › New Tab with Profile ›"
         );
         // A stale path stops where it leads nowhere.
-        assert_eq!(breadcrumb(&[1, 7], Some(&root)), "Tab ›");
+        assert_eq!(breadcrumb(&[1, 7], Some(&root)), "Edit ›");
     }
 }

@@ -58,31 +58,92 @@ fn go_to_action(index: usize) -> Option<Action> {
     })
 }
 
-/// Copy, Paste, Select All, Find, Select Mode; the panes.
-pub(super) fn terminal_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
+/// The palette and settings; closing the window and quitting.
+pub(super) fn file_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
+    vec![
+        bound(
+            cx,
+            "Command Palette…",
+            Command::OpenPalette,
+            Action::CommandPalette,
+        ),
+        Entry::command("Settings…", Command::OpenSettings),
+        Entry::separator(),
+        bound(
+            cx,
+            "Close Window",
+            Command::CloseWindow,
+            Action::CloseWindow,
+        ),
+        bound(
+            cx,
+            "Quit and End Everything",
+            Command::QuitAll,
+            Action::QuitAll,
+        ),
+    ]
+}
+
+/// Copy, Paste, Select All, Find, Select Mode; the font size.
+pub(super) fn edit_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
     let (paste, has_key_target) = targeted(cx, cx.key_target, Command::Paste);
     let (select_all, _) = targeted(cx, cx.key_target, Command::SelectAll);
     let (find, _) = targeted(cx, cx.key_target, Command::Find);
     let (select_mode, _) = targeted(cx, cx.key_target, Command::SelectMode);
-    let (close, _) = targeted(cx, cx.key_target, Command::CloseTerminal);
-    let (right, has_focus) = targeted(cx, cx.focused, |t| Command::Split(t, SplitDir::Right));
-    let (down, _) = targeted(cx, cx.focused, |t| Command::Split(t, SplitDir::Down));
     vec![
         bound(cx, "Copy", Command::Copy, Action::Copy)
             .enabled(cx.has_workspace && cx.has_selection),
         bound(cx, "Paste", paste, Action::Paste).enabled(has_key_target),
         bound(cx, "Select All", select_all, Action::SelectAll).enabled(has_key_target),
+        Entry::separator(),
         bound(cx, "Find…", find, Action::Find).enabled(has_key_target),
         bound(cx, "Select Mode", select_mode, Action::SelectMode).enabled(has_key_target),
         Entry::separator(),
+        bound(cx, "Font Bigger", Command::FontBigger, Action::FontBigger),
+        bound(
+            cx,
+            "Font Smaller",
+            Command::FontSmaller,
+            Action::FontSmaller,
+        ),
+        bound(cx, "Font Reset", Command::FontReset, Action::FontReset),
+        Entry::command("Save Font Size as Default", Command::SaveFontSize).key('d'),
+    ]
+}
+
+/// The focused pane: split, resize, move to a workspace, its activity
+/// panel, close.
+pub(super) fn pane_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
+    let (close, has_key_target) = targeted(cx, cx.key_target, Command::CloseTerminal);
+    let (right, has_focus) = targeted(cx, cx.focused, |t| Command::Split(t, SplitDir::Right));
+    let (down, _) = targeted(cx, cx.focused, |t| Command::Split(t, SplitDir::Down));
+    let (toggle_panel, _) = targeted(cx, cx.focused, Command::ToggleActivityPanel);
+    let movable_pane = cx.focused.filter(|_| cx.has_workspace && !cx.focused_alone);
+    let move_pane = match movable_pane {
+        Some(t) => move_choices(cx.workspaces, |c| Command::MovePaneToWorkspace(t, c)),
+        None => vec![Entry::note("The only terminal cannot move")],
+    };
+    vec![
         bound(cx, "Split Right", right, Action::SplitRight).enabled(has_focus),
         bound(cx, "Split Down", down, Action::SplitDown).enabled(has_focus),
         bound(cx, "Resize Panes", Command::ResizeMode, Action::ResizeMode).enabled(has_focus),
+        Entry::separator(),
+        Entry::submenu("Move Pane to Workspace", move_pane),
+        Entry::check(
+            panel_item_label(cx.activity_panel),
+            toggle_panel,
+            cx.activity_panel.open,
+        )
+        .shortcut(chord_label(cx.bindings, Action::ToggleActivityPanel))
+        .key('a')
+        .enabled(has_focus),
+        Entry::separator(),
         bound(cx, "Close Pane", close, Action::ClosePane).enabled(has_key_target),
     ]
 }
 
-/// New tabs; the active tab; moving and choosing tabs; reopening.
+/// New tabs; the active tab; moving and choosing tabs; reopening; the tab
+/// bar's style and position.
 pub(super) fn tab_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
     let profiles = cx
         .profiles
@@ -129,6 +190,22 @@ pub(super) fn tab_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
     // window either way.
     let reopen = Command::ReopenClosed(cx.closed.first().map_or_default(|s| s.id));
     let has_closed = !cx.closed.is_empty();
+    let styles = [(TabStyle::Wrap, "Wrap"), (TabStyle::Scroll, "Scroll")]
+        .into_iter()
+        .map(|(style, label)| {
+            Entry::radio(label, Command::SetTabStyle(style), cx.tab_style == style)
+        })
+        .collect();
+    let positions = [(TabPosition::Top, "Top"), (TabPosition::Bottom, "Bottom")]
+        .into_iter()
+        .map(|(position, label)| {
+            Entry::radio(
+                label,
+                Command::SetTabPosition(position),
+                cx.tab_position == position,
+            )
+        })
+        .collect();
     let mut v = vec![
         bound(cx, "New Tab", Command::NewTab, Action::NewTab),
         Entry::submenu("New Tab with Profile", profiles),
@@ -166,11 +243,13 @@ pub(super) fn tab_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
             .collect()
     };
     v.push(Entry::submenu("Recently Closed", closed));
+    v.push(Entry::separator());
+    v.push(Entry::submenu("Tab Style", styles));
+    v.push(Entry::submenu("Tab Position", positions).key('o'));
     v
 }
 
-/// New, rename and switch workspaces; move the active tab or the focused
-/// pane to another; the scratch terminal, which belongs to the workspace
+/// New, rename and switch workspaces; move the active tab to another; the scratch terminal, which belongs to the workspace
 /// (ADR-0014).
 pub(super) fn workspace_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
     let switch = if cx.workspaces.is_empty() {
@@ -191,11 +270,6 @@ pub(super) fn workspace_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
         Some(i) => move_choices(cx.workspaces, |c| Command::MoveTabToWorkspace(i, c)),
         None => vec![Entry::note("The only tab cannot move")],
     };
-    let movable_pane = cx.focused.filter(|_| cx.has_workspace && !cx.focused_alone);
-    let move_pane = match movable_pane {
-        Some(t) => move_choices(cx.workspaces, |c| Command::MovePaneToWorkspace(t, c)),
-        None => vec![Entry::note("The only terminal cannot move")],
-    };
     vec![
         bound(
             cx,
@@ -213,7 +287,6 @@ pub(super) fn workspace_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
         Entry::submenu("Switch to Workspace", switch).key('w'),
         Entry::separator(),
         Entry::submenu("Move Tab to Workspace", move_tab),
-        Entry::submenu("Move Pane to Workspace", move_pane),
         Entry::separator(),
         bound(
             cx,
@@ -259,7 +332,7 @@ fn move_choices(
     v
 }
 
-/// New Window and Open Overview; Close Window and Quit side by side.
+/// New Window and Open Overview.
 pub(super) fn window_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
     vec![
         bound(cx, "New Window", Command::NewWindow, Action::NewWindow),
@@ -268,19 +341,6 @@ pub(super) fn window_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
             "Open Overview",
             Command::OpenOverview,
             Action::OpenOverview,
-        ),
-        Entry::separator(),
-        bound(
-            cx,
-            "Close Window",
-            Command::CloseWindow,
-            Action::CloseWindow,
-        ),
-        bound(
-            cx,
-            "Quit and End Everything",
-            Command::QuitAll,
-            Action::QuitAll,
         ),
     ]
 }
@@ -291,56 +351,5 @@ pub(super) fn help_entries() -> Vec<Entry> {
         Entry::command("Keyboard Shortcuts", Command::ShowShortcuts),
         Entry::command("User Guides", Command::OpenUserGuides),
         Entry::command("About Jetty", Command::ShowAbout),
-    ]
-}
-
-/// The palette and the focused terminal's activity panel; the font size;
-/// the tab bar.
-pub(super) fn view_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
-    let (toggle_panel, has_focus) = targeted(cx, cx.focused, Command::ToggleActivityPanel);
-    let styles = [(TabStyle::Wrap, "Wrap"), (TabStyle::Scroll, "Scroll")]
-        .into_iter()
-        .map(|(style, label)| {
-            Entry::radio(label, Command::SetTabStyle(style), cx.tab_style == style)
-        })
-        .collect();
-    let positions = [(TabPosition::Top, "Top"), (TabPosition::Bottom, "Bottom")]
-        .into_iter()
-        .map(|(position, label)| {
-            Entry::radio(
-                label,
-                Command::SetTabPosition(position),
-                cx.tab_position == position,
-            )
-        })
-        .collect();
-    vec![
-        bound(
-            cx,
-            "Command Palette…",
-            Command::OpenPalette,
-            Action::CommandPalette,
-        ),
-        Entry::check(
-            panel_item_label(cx.activity_panel),
-            toggle_panel,
-            cx.activity_panel.open,
-        )
-        .shortcut(chord_label(cx.bindings, Action::ToggleActivityPanel))
-        .key('a')
-        .enabled(has_focus),
-        Entry::separator(),
-        bound(cx, "Font Bigger", Command::FontBigger, Action::FontBigger),
-        bound(
-            cx,
-            "Font Smaller",
-            Command::FontSmaller,
-            Action::FontSmaller,
-        ),
-        bound(cx, "Font Reset", Command::FontReset, Action::FontReset),
-        Entry::command("Save Font Size as Default", Command::SaveFontSize).key('d'),
-        Entry::separator(),
-        Entry::submenu("Tab Style", styles),
-        Entry::submenu("Tab Position", positions).key('o'),
     ]
 }

@@ -16,16 +16,18 @@ use crate::menus::Command;
 /// exhaustive match.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuId {
-    /// The focused terminal: copy, paste, panes.
-    Terminal,
-    /// Tabs: new, rename, close, move, reopen.
+    /// The palette, settings, closing the window and quitting.
+    File,
+    /// Copy, paste, find, select mode and the font size.
+    Edit,
+    /// The focused pane: split, resize, move, activity panel, close.
+    Pane,
+    /// Tabs: new, rename, close, move, reopen, the tab bar's look.
     Tab,
-    /// The workspace: the scratch terminal.
+    /// The workspace: switching, moving tabs, the scratch terminal.
     Workspace,
-    /// Windows: new, close, quit.
+    /// Windows: new, and the Overview.
     Window,
-    /// The palette, the activity panel, the font size and the tab bar.
-    View,
     /// Keyboard shortcuts, the user guides, About.
     Help,
 }
@@ -41,18 +43,28 @@ pub struct TopMenu {
     pub letter: char,
 }
 
-/// The bar, in order (D3): Terminal `t`, Tab `a`, Workspace `w`, Window
-/// `n`, View `v`, Help `h`.
+/// The bar, in order (D3): File `f`, Edit `e`, Pane `p`, Tab `t`,
+/// Workspace `w`, Window `n`, Help `h`.
 pub const TOP_MENUS: &[TopMenu] = &[
     TopMenu {
-        id: MenuId::Terminal,
-        title: "Terminal",
-        letter: 't',
+        id: MenuId::File,
+        title: "File",
+        letter: 'f',
+    },
+    TopMenu {
+        id: MenuId::Edit,
+        title: "Edit",
+        letter: 'e',
+    },
+    TopMenu {
+        id: MenuId::Pane,
+        title: "Pane",
+        letter: 'p',
     },
     TopMenu {
         id: MenuId::Tab,
         title: "Tab",
-        letter: 'a',
+        letter: 't',
     },
     TopMenu {
         id: MenuId::Workspace,
@@ -63,11 +75,6 @@ pub const TOP_MENUS: &[TopMenu] = &[
         id: MenuId::Window,
         title: "Window",
         letter: 'n',
-    },
-    TopMenu {
-        id: MenuId::View,
-        title: "View",
-        letter: 'v',
     },
     TopMenu {
         id: MenuId::Help,

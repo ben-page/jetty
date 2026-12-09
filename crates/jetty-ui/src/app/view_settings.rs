@@ -1,4 +1,4 @@
-//! View-menu settings: the font size (zoom, per window and never saved on its own), the tab
+//! Menu-chosen settings: the font size (zoom, per window and never saved on its own), the tab
 //! style and the tab position, applied at once; the tab settings and Save Font Size as Default
 //! are queued for the config file (see `persist`).
 
@@ -85,7 +85,7 @@ impl ClientApp {
         }
     }
 
-    /// Queues a View-menu choice for the config file.
+    /// Queues a menu choice for the config file.
     pub(super) fn save_setting(&self, change: SettingChange) {
         #[cfg(test)]
         self.recorded.saved.borrow_mut().push(change.clone());

@@ -9,8 +9,8 @@ Menu mode drives the menu bar with letters, with no mouse.
 
 1. Enter it with **Ctrl+Shift+Space**, or tap and release **Alt** on its own. (Alt together with another key, or
    with Ctrl or Shift, is not a tap.)
-2. Each menu title now shows its letter in a box. Press a letter to open that menu: **t**erminal, **a** for Tab,
-   **w**orkspace, **n** for Window, **v**iew, **h**elp.
+2. Each menu title now shows its letter in a box. Press a letter to open that menu: **f**ile, **e**dit, **p**ane,
+   **t**ab, **w**orkspace, wi**n**dow, **h**elp.
 3. Each entry shows its letter too. Press it to run the entry, or to open its submenu.
 4. A breadcrumb after the titles shows where you are. The arrow keys move the highlight and Enter runs it.
 5. **Esc** backs out one level; from the bar it leaves menu mode.
@@ -42,7 +42,7 @@ This replaces Ctrl+Shift+Space: an action has one chord.
 
 ## Search
 
-**Ctrl+Shift+F** (`find`, Terminal > Find...) opens the search bar at the top-right corner of the focused pane. It
+**Ctrl+Shift+F** (`find`, Edit > Find...) opens the search bar at the top-right corner of the focused pane. It
 searches the screen and the scrollback of that terminal.
 
 - Type to search; every match on screen is tinted, and the current match more strongly. Nothing you type reaches the
@@ -59,7 +59,7 @@ searches the screen and the scrollback of that terminal.
 
 ## Select mode
 
-**Ctrl+Shift+M** (`select_mode`, Terminal > Select Mode) selects and copies text with the keyboard. A block cursor
+**Ctrl+Shift+M** (`select_mode`, Edit > Select Mode) selects and copies text with the keyboard. A block cursor
 starts on the terminal's cursor; every key belongs to the mode and nothing reaches the shell.
 
 | Key | Does |
@@ -80,13 +80,16 @@ wheel keeps the mode on.
 
 The menus are by noun.
 
-- **Terminal**: Copy, Paste, Select All, Find, Select Mode, Split Right, Split Down, Resize Panes, Close Pane.
+- **File**: Command Palette, Settings (not built yet: a notice says where the config file is), Close Window, Quit and
+  End Everything.
+- **Edit**: Copy, Paste, Select All, Find, Select Mode, Font Bigger, Font Smaller, Font Reset, Save Font Size as
+  Default.
+- **Pane**: Split Right, Split Down, Resize Panes, Move Pane to Workspace, Activity Panel, Close Pane.
 - **Tab**: New Tab, New Tab with Profile, Rename Tab, Close Tab, Close Other Tabs, Move Tab Left, Move Tab Right, Move
-  Tab to New Window, Go to Tab, Reopen Last Closed, Recently Closed.
-- **Workspace**: Scratch Terminal, Promote Scratch to Tab.
-- **Window**: New Window, Open Overview, Close Window, Quit and End Everything.
-- **View**: Command Palette, Activity panel, Font Bigger, Font Smaller, Font Reset, Save Font Size as Default, Tab
-  Style, Tab Position.
+  Tab to New Window, Go to Tab, Reopen Last Closed, Recently Closed, Tab Style, Tab Position.
+- **Workspace**: New Workspace, Rename Workspace, Switch to Workspace, Move Tab to Workspace, Scratch Terminal, Promote
+  Scratch to Tab.
+- **Window**: New Window, Open Overview.
 - **Help**: Keyboard Shortcuts (a dialog listing the shortcuts), User Guides (opens these guides), About Jetty.
 
 Font Bigger and Font Smaller change the size in this window only. Save Font Size as Default writes it to
