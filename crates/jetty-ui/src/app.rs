@@ -537,6 +537,9 @@ pub struct ClientApp {
     /// Saves tab bar and font size choices to the config file; `None` if its thread did not start.
     settings_writer: Option<persist::SettingsWriter>,
     settings_rx: Receiver<Result<Settings, ConfigError>>,
+    /// The last reload's error, until a good reload; the settings dialog
+    /// shows it above its pages.
+    config_error: Option<String>,
     /// The config file, which the settings dialog's Open config.toml opens.
     // Open config.toml is wired by a later change.
     #[allow(dead_code)]
@@ -739,6 +742,7 @@ impl ClientApp {
             _watcher: watcher,
             settings_writer,
             settings_rx,
+            config_error: None,
             settings_path: opts.settings_path,
             ppp,
             cell_px,
@@ -877,7 +881,10 @@ impl ClientApp {
         while let Ok(r) = self.settings_rx.try_recv() {
             match r {
                 Ok(new) => self.on_settings_loaded(new),
-                Err(e) => self.show_notice(notice::settings_not_applied(e)),
+                Err(e) => {
+                    self.show_notice(notice::settings_not_applied(&e));
+                    self.config_error = Some(e.to_string());
+                }
             }
         }
     }

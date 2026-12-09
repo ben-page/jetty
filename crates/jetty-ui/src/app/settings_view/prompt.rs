@@ -1,0 +1,45 @@
+//! What the settings dialog says besides its settings: the error banner above
+//! the pages, and the "Discard changes?" question that replaces them.
+
+use egui::{Color32, RichText, Ui};
+
+use crate::chrome::ChromeColors;
+
+/// Error text on a dark chrome.
+const ERROR_ON_DARK: Color32 = Color32::from_rgb(0xf0, 0x6b, 0x6b);
+/// Error text on a light chrome: darker, so it reads.
+const ERROR_ON_LIGHT: Color32 = Color32::from_rgb(0xb0, 0x1e, 0x1e);
+/// The space under the notices, in points.
+const GAP: f32 = 8.0;
+
+/// The error banner (the config file's last reload error) and the last
+/// Save's error, each its text alone, above the pages. Draws nothing when
+/// there are none.
+pub(super) fn notices(
+    ui: &mut Ui,
+    reload_error: Option<&str>,
+    save_error: Option<&str>,
+    chrome: &ChromeColors,
+) {
+    let color = if chrome.dark {
+        ERROR_ON_DARK
+    } else {
+        ERROR_ON_LIGHT
+    };
+    for text in [reload_error, save_error].into_iter().flatten() {
+        ui.label(RichText::new(text).color(color));
+        ui.add_space(GAP);
+    }
+}
+
+/// The question that replaces the pages once Cancel finds edits.
+pub(super) fn discard_question(ui: &mut Ui, chrome: &ChromeColors) {
+    ui.add_space(GAP);
+    ui.label(
+        RichText::new("Discard changes?")
+            .size(17.0)
+            .color(chrome.strong),
+    );
+    ui.add_space(4.0);
+    ui.label(RichText::new("Your edits to the settings will be lost.").color(chrome.dim));
+}

@@ -233,6 +233,7 @@ impl ClientApp {
             _watcher: None,
             settings_writer: None,
             settings_rx: unbounded().1,
+            config_error: None,
             settings_path: std::path::PathBuf::new(),
             tab_style: settings.tabs.style,
             tab_position: settings.tabs.position,

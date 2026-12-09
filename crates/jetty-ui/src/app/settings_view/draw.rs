@@ -7,13 +7,13 @@
 //! draft only when the user changed it.
 
 use egui::{
-    Align, Color32, ComboBox, Context, DragValue, Frame, Key, Label, Layout, Margin, Popup,
+    Align, Button, Color32, ComboBox, Context, DragValue, Frame, Key, Label, Layout, Margin, Popup,
     Response, RichText, Role, ScrollArea, Sense, TextEdit, Ui, WidgetInfo, pos2, vec2,
 };
 use jetty_config::{Applies, Category, Entry, Kind, Profile, SettingValue, entries, parse_chord};
 use jetty_render::atlas::FontFamilies;
 
-use super::SettingsDialog;
+use super::{SettingsDialog, prompt};
 use crate::app::dialog_frame;
 use crate::chrome::{ChromeColors, menu_styles};
 use crate::menus::chord_text;
@@ -30,6 +30,8 @@ pub(in crate::app) enum SettingsOutcome {
     Save,
     /// Cancel, or Escape.
     Cancel,
+    /// Discard on the "Discard changes?" prompt.
+    Discard,
     /// Open config.toml.
     OpenConfig,
 }
@@ -73,27 +75,57 @@ const SYSTEM_DEFAULT: &str = "System default";
 const FIRST_PROFILE: &str = "First profile";
 
 /// Shows the settings dialog for one frame and says what the user did.
-/// Escape is Cancel, unless it closes an open drop-down.
+/// Escape is Cancel, unless it closes an open drop-down; on the "Discard
+/// changes?" prompt it is Keep editing. `reload_error` is the config file's
+/// last reload error, shown above the pages.
 pub(in crate::app) fn show_settings(
     ctx: &Context,
     d: &mut SettingsDialog,
     profiles: &[Profile],
     chrome: &ChromeColors,
+    reload_error: Option<&str>,
 ) -> SettingsOutcome {
     // Escape that closes a drop-down is the drop-down's.
     let popup_open = Popup::is_any_open(ctx);
+    let asking = d.confirm_discard;
+    let saving = d.saving.is_some();
     let mut changed = false;
     let mut open_config = false;
-    let body = |ui: &mut Ui| changed = body(ui, d, profiles, chrome);
-    let left = |ui: &mut Ui| open_config = ui.button("Open config.toml").clicked();
-    let (cancel, save) = dialog_frame::sized(ctx, CAP, body, left, |ui| {
-        let cancel = ui.button("Cancel").clicked();
-        (cancel, ui.button("Save").clicked())
+    let body = |ui: &mut Ui| {
+        if asking {
+            prompt::discard_question(ui, chrome);
+        } else {
+            changed = body(ui, d, profiles, chrome, reload_error);
+        }
+    };
+    let left = |ui: &mut Ui| {
+        if !asking {
+            open_config = ui.button("Open config.toml").clicked();
+        }
+    };
+    let (first, second) = dialog_frame::sized(ctx, CAP, body, left, |ui| {
+        if asking {
+            let keep = ui.button("Keep editing").clicked();
+            (keep, ui.button("Discard").clicked())
+        } else {
+            let cancel = ui.button("Cancel").clicked();
+            let save = ui.add_enabled(!saving, Button::new("Save")).clicked();
+            (cancel, save)
+        }
     });
     let escape = !popup_open && ctx.input(|i| i.key_pressed(Key::Escape));
-    if save {
+    if asking {
+        if second {
+            return SettingsOutcome::Discard;
+        }
+        if first || escape {
+            d.confirm_discard = false;
+        }
+        return SettingsOutcome::Open;
+    }
+    if second {
         SettingsOutcome::Save
-    } else if cancel || escape {
+    } else if first || escape {
         SettingsOutcome::Cancel
     } else if open_config {
         SettingsOutcome::OpenConfig
@@ -106,7 +138,13 @@ pub(in crate::app) fn show_settings(
 
 /// The sidebar and the right pane, side by side. Returns whether an edit
 /// happened.
-fn body(ui: &mut Ui, d: &mut SettingsDialog, profiles: &[Profile], chrome: &ChromeColors) -> bool {
+fn body(
+    ui: &mut Ui,
+    d: &mut SettingsDialog,
+    profiles: &[Profile],
+    chrome: &ChromeColors,
+    reload_error: Option<&str>,
+) -> bool {
     let height = ui.available_height();
     let mut changed = false;
     ui.horizontal_top(|ui| {
@@ -120,7 +158,11 @@ fn body(ui: &mut Ui, d: &mut SettingsDialog, profiles: &[Profile], chrome: &Chro
         let rest = vec2(ui.available_width(), height);
         ui.allocate_ui_with_layout(rest, Layout::top_down(Align::Min), |ui| {
             ui.set_min_size(rest);
-            changed = pane(ui, d, profiles, chrome);
+            prompt::notices(ui, reload_error, d.error.as_deref(), chrome);
+            // The pages are read-only while a Save is pending.
+            ui.add_enabled_ui(d.saving.is_none(), |ui| {
+                changed = pane(ui, d, profiles, chrome);
+            });
         });
     });
     changed

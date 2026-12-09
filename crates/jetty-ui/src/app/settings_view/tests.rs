@@ -453,7 +453,7 @@ fn profiles_page_lists_profiles_read_only() {
 }
 
 #[test]
-fn an_edit_previews_and_escape_restores() {
+fn an_edit_previews_and_discard_restores() {
     let mut app = ClientApp::for_test();
     let on = app.settings.font.ligatures;
     app.dialog = Some(dialog_with(app.settings.clone(), |_| {}));
@@ -462,15 +462,10 @@ fn an_edit_previews_and_escape_restores() {
     click(&mut app, big(), toggle.center());
     assert!(the_dialog(&mut app).draft.is_dirty());
     assert_eq!(app.settings.font.ligatures, !on, "previewed");
-    let escape = vec![Event::Key {
-        key: egui::Key::Escape,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: Modifiers::NONE,
-    }];
-    app.show_dialog(big(), 1, escape);
-    assert!(app.dialog.is_none(), "Escape closes");
+    app.show_dialog(big(), 4, press(egui::Key::Escape));
+    assert!(app.dialog.is_some(), "Escape asks first");
+    click_button(&mut app, "Discard");
+    assert!(app.dialog.is_none(), "Discard closes");
     assert_eq!(app.settings.font.ligatures, on, "restored");
 }
 
@@ -495,4 +490,268 @@ fn numbers_snap_to_the_step_and_range() {
             assert_eq!(snap_float(v, min, max, step), v, "{}", e.key);
         }
     }
+}
+
+// Save, Cancel and the discard prompt.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use super::persist::SettingsWriter;
+
+/// A key press of `key`.
+fn press(key: egui::Key) -> Vec<Event> {
+    vec![Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }]
+}
+
+/// An app with the dialog open over a real writer on `dir`'s config file,
+/// holding `file` if any.
+fn saving_app(dir: &Path, file: Option<&str>) -> (ClientApp, PathBuf) {
+    let path = dir.join("config.toml");
+    if let Some(text) = file {
+        std::fs::write(&path, text).expect("write the file");
+    }
+    let mut app = ClientApp::for_test();
+    app.settings_writer =
+        Some(SettingsWriter::start(path.clone(), app.ctx.clone()).expect("the writer starts"));
+    open(&mut app);
+    (app, path)
+}
+
+/// Clicks the button labelled `label`, drawn in the last frame.
+fn click_button(app: &mut ClientApp, label: &str) {
+    let out = app.show_dialog(big(), 4, Vec::new());
+    let at = button(&out, label).center();
+    click(app, big(), at);
+}
+
+/// Shows frames until the dialog closes; false after ten seconds.
+fn closes(app: &mut ClientApp) -> bool {
+    let end = Instant::now() + Duration::from_secs(10);
+    while app.dialog.is_some() {
+        if Instant::now() > end {
+            return false;
+        }
+        app.show_dialog(big(), 1, Vec::new());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    true
+}
+
+/// Shows frames until the dialog holds an error; its text.
+fn error_after_save(app: &mut ClientApp) -> String {
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        app.show_dialog(big(), 1, Vec::new());
+        if let Some(e) = the_dialog(app).error.clone() {
+            return e;
+        }
+        assert!(Instant::now() < end, "the save never answered");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn save_with_no_changes_closes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut app, path) = saving_app(dir.path(), None);
+    click_button(&mut app, "Save");
+    assert!(app.dialog.is_none(), "closed at once");
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!path.exists(), "nothing written");
+}
+
+#[test]
+fn save_writes_the_draft_and_closes_on_ok() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut app, path) = saving_app(dir.path(), None);
+    set(&mut app, "tabs.style", SettingValue::Str("scroll".into()));
+    app.preview_settings();
+    click_button(&mut app, "Save");
+    assert!(closes(&mut app), "closes on the writer's reply");
+    let text = std::fs::read_to_string(&path).expect("written");
+    assert!(text.contains("style = \"scroll\""), "{text}");
+    assert_eq!(app.tab_style, TabStyle::Scroll, "keeps the preview");
+}
+
+#[test]
+fn a_pending_save_keeps_the_dialog_open_and_disables_save() {
+    let mut app = ClientApp::for_test();
+    open(&mut app);
+    set(&mut app, "tabs.style", SettingValue::Str("scroll".into()));
+    let (tx, rx) = std::sync::mpsc::channel();
+    the_dialog(&mut app).saving = Some(rx);
+    // Save is disabled: a click on it starts nothing.
+    let out = app.show_dialog(big(), 4, Vec::new());
+    let at = button(&out, "Save").center();
+    click(&mut app, big(), at);
+    assert!(app.dialog.is_some());
+    assert!(the_dialog(&mut app).saving.is_some());
+    assert!(the_dialog(&mut app).error.is_none());
+    tx.send(Ok(())).expect("send");
+    app.show_dialog(big(), 1, Vec::new());
+    assert!(app.dialog.is_none(), "closes on Ok");
+    assert_eq!(app.tab_style, app.settings.tabs.style);
+}
+
+#[test]
+fn a_stopped_writer_is_an_error() {
+    let mut app = ClientApp::for_test();
+    open(&mut app);
+    set(&mut app, "tabs.style", SettingValue::Str("scroll".into()));
+    // No writer at all.
+    click_button(&mut app, "Save");
+    app.show_dialog(big(), 1, Vec::new());
+    let e = the_dialog(&mut app).error.clone().expect("an error");
+    assert!(e.contains("writer stopped"), "{e}");
+    assert!(the_dialog(&mut app).saving.is_none());
+    // A reply that never comes.
+    let (tx, rx) = std::sync::mpsc::channel();
+    {
+        let d = the_dialog(&mut app);
+        d.error = None;
+        d.saving = Some(rx);
+    }
+    drop(tx);
+    app.show_dialog(big(), 1, Vec::new());
+    let d = the_dialog(&mut app);
+    assert!(d.saving.is_none());
+    assert!(
+        d.error
+            .as_deref()
+            .is_some_and(|e| e.contains("writer stopped"))
+    );
+}
+
+#[test]
+fn a_save_error_keeps_the_dialog_and_the_draft() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut app, _) = saving_app(dir.path(), Some("[font\n"));
+    set(&mut app, "tabs.style", SettingValue::Str("scroll".into()));
+    click_button(&mut app, "Save");
+    let e = error_after_save(&mut app);
+    assert!(e.contains("config.toml:"), "{e}");
+    assert!(
+        e.split("config.toml:")
+            .nth(1)
+            .is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit())),
+        "a line number: {e}"
+    );
+    assert!(app.dialog.is_some());
+    assert!(the_dialog(&mut app).draft.is_dirty());
+    assert!(
+        the_dialog(&mut app).saving.is_none(),
+        "Save is enabled again"
+    );
+    let out = app.show_dialog(big(), 2, Vec::new());
+    text(&out, &e);
+}
+
+#[test]
+fn escape_with_changes_asks_and_keep_editing_returns() {
+    let mut app = ClientApp::for_test();
+    open(&mut app);
+    set(&mut app, "tabs.style", SettingValue::Str("scroll".into()));
+    app.show_dialog(big(), 4, press(egui::Key::Escape));
+    assert!(app.dialog.is_some());
+    let out = app.show_dialog(big(), 2, Vec::new());
+    text(&out, "Discard changes?");
+    button(&out, "Discard");
+    click(&mut app, big(), button(&out, "Keep editing").center());
+    let out = app.show_dialog(big(), 2, Vec::new());
+    assert!(app.dialog.is_some());
+    assert!(!the_dialog(&mut app).confirm_discard);
+    assert!(the_dialog(&mut app).draft.is_dirty());
+    assert!(!texts(&out).iter().any(|(t, _)| t == "Discard changes?"));
+}
+
+#[test]
+fn escape_on_the_prompt_keeps_editing() {
+    let mut app = ClientApp::for_test();
+    open(&mut app);
+    set(&mut app, "tabs.style", SettingValue::Str("scroll".into()));
+    app.show_dialog(big(), 4, press(egui::Key::Escape));
+    assert!(the_dialog(&mut app).confirm_discard);
+    app.show_dialog(big(), 2, press(egui::Key::Escape));
+    assert!(app.dialog.is_some());
+    assert!(!the_dialog(&mut app).confirm_discard);
+    assert!(the_dialog(&mut app).draft.is_dirty());
+}
+
+#[test]
+fn discard_restores_this_window() {
+    let mut app = ClientApp::for_test();
+    open(&mut app);
+    set(
+        &mut app,
+        "colors.scheme",
+        SettingValue::Str("gruvbox-dark".into()),
+    );
+    app.preview_settings();
+    assert_eq!(app.settings.colors.name(), "gruvbox-dark");
+    app.show_dialog(big(), 4, press(egui::Key::Escape));
+    click_button(&mut app, "Discard");
+    assert!(app.dialog.is_none());
+    assert_eq!(app.settings.colors.name(), "crisp-dark");
+}
+
+#[test]
+fn cancel_with_changes_asks_too() {
+    let mut app = ClientApp::for_test();
+    open(&mut app);
+    set(&mut app, "tabs.style", SettingValue::Str("scroll".into()));
+    click_button(&mut app, "Cancel");
+    assert!(the_dialog(&mut app).confirm_discard);
+}
+
+#[test]
+fn escape_without_changes_closes() {
+    let mut app = ClientApp::for_test();
+    open(&mut app);
+    app.show_dialog(big(), 4, press(egui::Key::Escape));
+    assert!(app.dialog.is_none());
+}
+
+#[test]
+fn enter_commits_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut app, path) = saving_app(dir.path(), None);
+    set(&mut app, "tabs.style", SettingValue::Str("scroll".into()));
+    app.show_dialog(big(), 4, press(egui::Key::Enter));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(app.dialog.is_some());
+    assert!(the_dialog(&mut app).saving.is_none(), "no batch queued");
+    assert!(the_dialog(&mut app).draft.is_dirty());
+    assert!(!path.exists(), "nothing written");
+}
+
+#[test]
+fn an_invalid_file_shows_a_banner_and_keeps_the_draft() {
+    let mut app = ClientApp::for_test();
+    app.config_error = Some("config.toml:3:1: expected a value".into());
+    open(&mut app);
+    set(&mut app, "tabs.style", SettingValue::Str("scroll".into()));
+    let out = app.show_dialog(big(), 4, Vec::new());
+    let (_, banner) = text(&out, "config.toml:3:1: expected a value");
+    assert!(
+        banner.left() > pane_left(&app),
+        "above the pages: {banner:?}"
+    );
+    assert!(the_dialog(&mut app).draft.is_dirty());
+    // A good reload clears it.
+    let new = app.settings.clone();
+    app.on_settings_loaded(new);
+    assert!(app.config_error.is_none());
+    let out = app.show_dialog(big(), 2, Vec::new());
+    assert!(
+        !texts(&out)
+            .iter()
+            .any(|(t, _)| t.contains("expected a value"))
+    );
 }

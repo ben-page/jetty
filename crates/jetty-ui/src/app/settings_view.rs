@@ -4,7 +4,8 @@
 //! settings through [`ClientApp::apply_settings`], so the three cannot drift
 //! apart. The dialog is drawn by [`draw`].
 
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::Duration;
 
 use jetty_config::{Category, ConfigError, Entry, Settings, entry};
 use jetty_render::atlas::FontFamilies;
@@ -17,10 +18,14 @@ use crate::settings_dialog::draft::Draft;
 use crate::settings_dialog::search::search;
 
 mod draw;
+mod prompt;
 #[cfg(test)]
 mod tests;
 
 pub(super) use draw::{SettingsOutcome, show_settings};
+
+/// The error shown when no writer thread will answer a Save.
+const WRITER_STOPPED: &str = "Settings not saved: the settings writer stopped";
 
 /// The open settings dialog.
 pub(super) struct SettingsDialog {
@@ -37,14 +42,10 @@ pub(super) struct SettingsDialog {
     /// `apply_render_changes`); empty until then.
     pub(super) fonts: FontFamilies,
     /// The reply to a Save in progress.
-    // Save is wired by the next change.
-    #[allow(dead_code)]
     pub(super) saving: Option<Receiver<Result<(), ConfigError>>>,
     /// The last Save's error, shown in the dialog.
-    #[allow(dead_code)]
     pub(super) error: Option<String>,
     /// Asking whether to discard the edits.
-    #[allow(dead_code)]
     pub(super) confirm_discard: bool,
     /// The search result for `results_for`, recomputed only when the query
     /// changes.
@@ -98,25 +99,91 @@ impl ClientApp {
     }
 
     /// Shows the open settings dialog for one frame and carries out what the
-    /// user did: an edit previews; Cancel (until Save is wired, also the
-    /// only way out) puts the window back and closes.
+    /// user did: an edit previews; Save writes the draft; Cancel puts the
+    /// window back and closes, asking first when there are edits.
     pub(super) fn show_settings_dialog(&mut self) {
+        if self.poll_save() {
+            return;
+        }
         let Some(Dialog::Settings(d)) = &mut self.dialog else {
             return;
         };
-        match show_settings(&self.ctx, d, &self.settings.profiles, &self.chrome) {
-            SettingsOutcome::Changed => self.preview_settings(),
-            SettingsOutcome::Cancel => {
-                self.restore_settings();
-                self.dialog = None;
-                if self.consent_queue.is_waiting() {
-                    // The next consent dialog opens next frame.
-                    self.ctx.request_repaint();
-                }
-            }
-            // Save and Open config.toml are wired by later changes.
-            SettingsOutcome::Open | SettingsOutcome::Save | SettingsOutcome::OpenConfig => {}
+        let pending = d.saving.is_some();
+        let outcome = show_settings(
+            &self.ctx,
+            d,
+            &self.settings.profiles,
+            &self.chrome,
+            self.config_error.as_deref(),
+        );
+        if pending {
+            // The writer wakes the context when it replies; this is the
+            // backstop.
+            self.ctx.request_repaint_after(Duration::from_millis(100));
         }
+        match outcome {
+            SettingsOutcome::Changed => self.preview_settings(),
+            SettingsOutcome::Save => self.save_settings(),
+            // A Save still pending may land after this: the watcher's reload
+            // then brings the file in like any other change.
+            SettingsOutcome::Cancel if d.draft.is_dirty() => d.confirm_discard = true,
+            SettingsOutcome::Cancel | SettingsOutcome::Discard => {
+                self.restore_settings();
+                self.close_settings();
+            }
+            // Open config.toml is wired by a later change.
+            SettingsOutcome::Open | SettingsOutcome::OpenConfig => {}
+        }
+    }
+
+    /// Closes the settings dialog; the next consent dialog opens next frame.
+    fn close_settings(&mut self) {
+        self.dialog = None;
+        if self.consent_queue.is_waiting() {
+            self.ctx.request_repaint();
+        }
+    }
+
+    /// Save: hands the draft to the writer thread. An empty draft closes
+    /// without writing.
+    fn save_settings(&mut self) {
+        let Some(Dialog::Settings(d)) = &mut self.dialog else {
+            return;
+        };
+        let edits = d.draft.edits();
+        if edits.is_empty() {
+            self.close_settings();
+            return;
+        }
+        d.error = None;
+        match &self.settings_writer {
+            Some(w) => d.saving = Some(w.save_batch(edits)),
+            None => d.error = Some(WRITER_STOPPED.to_owned()),
+        }
+    }
+
+    /// Reads the pending Save's reply, if it came. `Ok` closes the dialog
+    /// (the window keeps the preview until the watcher's reload arrives);
+    /// an error stays in the dialog with the draft. Returns whether the
+    /// dialog closed.
+    fn poll_save(&mut self) -> bool {
+        let Some(Dialog::Settings(d)) = &mut self.dialog else {
+            return false;
+        };
+        let Some(rx) = &d.saving else {
+            return false;
+        };
+        match rx.try_recv() {
+            Ok(Ok(())) => {
+                self.close_settings();
+                return true;
+            }
+            Ok(Err(e)) => d.error = Some(e.to_string()),
+            Err(TryRecvError::Disconnected) => d.error = Some(WRITER_STOPPED.to_owned()),
+            Err(TryRecvError::Empty) => return false,
+        }
+        d.saving = None;
+        false
     }
 
     /// Applies `new` to the window: colours, font (a zoomed window keeps its
@@ -217,6 +284,7 @@ impl ClientApp {
         if position {
             self.tab_position = place;
         }
+        self.config_error = None;
         tracing::info!("settings reloaded");
     }
 
