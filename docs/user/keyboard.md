@@ -136,6 +136,36 @@ These actions have no shortcut until you bind one: `promote_scratch`, `move_tab_
 `quit_all`, `resize_left`, `resize_right`, `resize_up`, `resize_down`, `close_tab`, `rename_tab`, `reopen_closed`.
 (`resize_left` and the other three move the focused pane's edge; resize mode uses the arrows, Enter and Esc.)
 
+## Input methods
+
+Jetty works with input methods such as fcitx5 and IBus, for Chinese, Japanese, Korean and other languages.
+
+- While you compose, the text being composed (the preedit) shows in the terminal at the cursor, underlined. The part
+  the input method is converting is shown inverted. The candidate window opens by the cursor.
+- Only committed text is typed. Committing (usually Space or Enter) types the text into the terminal; Esc cancels and
+  types nothing. The preedit is never part of a selection or the clipboard.
+- While a preedit shows, keys go to the input method and not to the program.
+- Clicking in a terminal, or anything else that moves the keyboard to another terminal, cancels the composition.
+- Input methods are off while a dialog, menu mode, resize mode, select mode, the search bar or the Overview is open,
+  and while the window does not have focus.
+
+Set `ime = false` in the `[keyboard]` table of `config.toml` to turn input methods off in Jetty (see
+[settings](settings.md)). The setting applies at once.
+
+## Programs that read keys precisely
+
+A program can ask the terminal for exact key reports with the kitty keyboard protocol. With it, a program can tell
+Shift+Enter from Enter, Ctrl+I from Tab, and a lone Esc from the start of an escape sequence, and it can see key
+releases.
+
+- Claude Code uses it so that Shift+Enter inserts a newline. Neovim and Helix use it for Esc, Ctrl+I and chords the
+  old encoding cannot tell apart. Programs that do not ask see the same keys as before.
+- It is on by default. A program turns it on itself and turns it off when it exits. Jetty's own shortcuts are matched
+  first and never reach the program.
+- Set `kitty_protocol = false` in the `[keyboard]` table to turn it off. Programs then see no support and use the old
+  encoding. The server reads this setting when it starts and it applies to terminals started afterwards: to apply it
+  to every terminal, choose Window > Quit and End Everything, then open Jetty again.
+
 ## Remapping
 
 ```toml

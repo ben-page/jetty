@@ -93,6 +93,16 @@ color as the scheme's background also turns translucent (a known limit).
 
 See [keyboard](keyboard.md).
 
+## `[keyboard]`
+
+| Setting | Default | Range |
+|---|---|---|
+| `kitty_protocol` | `true` | `true` or `false`; programs may use the kitty keyboard protocol. Read when the server starts and applied to terminals started after. Off: programs see a terminal without the protocol and get the old key encoding |
+| `ime` | `true` | `true` or `false`; applied at once. Off: no input method composes in Jetty |
+
+To apply `kitty_protocol` to every terminal, choose Window > Quit and End Everything and open Jetty again. See
+[keyboard](keyboard.md).
+
 ## `[shell_integration]`
 
 | Setting | Default | Range |

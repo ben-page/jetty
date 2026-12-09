@@ -170,6 +170,7 @@ These numbers are proposals; adjust them if measurement shows they're unrealisti
 - Optional programming ligatures for punctuation runs (`font.ligatures`, default off; ADR-0023).
 - Kitty keyboard protocol (#58), so programs such as Claude Code and Neovim can tell keys like Shift+Enter from Enter.
 - IME input with the preedit text drawn in the terminal (#59), for CJK and other composed input.
+- *Note (2026-12-09, v1 input plan):* input methods compose in the grid at the cursor and only committed text is typed; the kitty keyboard protocol is on by default and `[keyboard] kitty_protocol` turns it off. See `docs/user/keyboard.md`.
 
 ### 7.3 Profiles
 - The client resolves a profile into full launch details (command, args, folder, environment) and sends them to the server; the server doesn't read or watch the settings file (owner decision). Profile commands start through the user's login shell so `claude` resolves when Jetty is launched from the desktop.
