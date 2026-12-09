@@ -33,7 +33,9 @@
 //! no workspace, showing only the Overview), `raise` (raising this window
 //! and others with activation tokens, reporting focus), `search` (the search
 //! bar: its keys, the server's answers, the highlights and the overlay),
-//! `select_mode` (keyboard select-and-copy: its keys, cursor and hint).
+//! `select_mode` (keyboard select-and-copy: its keys, cursor and hint), and in
+//! tests only `test_support` (a `ClientApp` without a window, for routing
+//! tests).
 
 mod activity_view;
 mod commands;
@@ -52,6 +54,8 @@ mod scrollbar_view;
 mod search;
 mod select_mode;
 mod session;
+#[cfg(test)]
+mod test_support;
 mod view;
 mod view_settings;
 mod windows;
@@ -596,6 +600,10 @@ pub struct ClientApp {
     empty: empty_window::EmptyWindow,
     /// Raising this window and others, and reporting its focus.
     raise: raise::RaiseUi,
+    /// Tests only: every message `send` was given and every setting
+    /// `save_setting` queued (see `test_support`).
+    #[cfg(test)]
+    recorded: test_support::Recorded,
 }
 
 impl ClientApp {
@@ -731,6 +739,8 @@ impl ClientApp {
             pending_overview: opts.overview,
             empty,
             raise: raise::RaiseUi::default(),
+            #[cfg(test)]
+            recorded: test_support::Recorded::default(),
             ctx,
         })
     }
@@ -745,6 +755,8 @@ impl ClientApp {
 
     /// Queues a message for the server (dropped when not connected).
     fn send(&self, msg: ClientMsg) {
+        #[cfg(test)]
+        self.recorded.sent.borrow_mut().push(msg.clone());
         if let Link::Live(c) = &self.link {
             c.send(msg);
         }

@@ -1,0 +1,367 @@
+//! A [`ClientApp`] for unit tests, so the window's routing (pointer, keys,
+//! drags) is tested through its real methods instead of reimplementations.
+//!
+//! [`ClientApp::for_test`] builds the app with no window, renderer, socket,
+//! thread or config file: the link is `Failed`, the settings writer and the
+//! watcher are absent, the cell size is the fixed [`CELL_PX`] at one pixel per
+//! point. What the app would send to the server and queue for the config file
+//! is kept in [`Recorded`] (filled by `send` and `save_setting` in test
+//! builds); [`ClientApp::take_sent`] and [`ClientApp::take_saved`] read it.
+//!
+//! A test lays out a workspace with [`ClientApp::show`] (the real layout code
+//! fills `geom` for [`AREA`]), adds terminals with [`ClientApp::add_term`],
+//! and drives the pointer with [`ClientApp::press_at`], [`ClientApp::move_to`]
+//! and [`ClientApp::release_at`], which run the real `pointer` on the panes'
+//! layer. The egui context has run two passes over [`AREA`], so `layer_id_at`
+//! finds the panes' (background) layer there, as in a drawn window, and
+//! egui asks for no repaint of its own. [`ClientApp::pass`] runs a frame
+//! with a `Ui` (for drawing code) and returns the repaint it asked for;
+//! [`ClientApp::hover`] moves the pointer between frames.
+//!
+//! Saving the scratch terminal's height starts a thread: a test that drags
+//! the scratch terminal's edge should not change its height.
+
+use std::cell::RefCell;
+use std::sync::Arc;
+use std::time::Duration;
+
+use crossbeam_channel::unbounded;
+use egui::{Event, LayerId, Modifiers, PointerButton, Pos2, RawInput, Rect, pos2};
+use jetty_config::{SettingChange, Settings};
+use jetty_core::{ClientState, ClientStateStore, StoreError};
+use jetty_protocol::{
+    AttachTo, ClientMsg, LayoutNode, Pos, ScratchView, ScreenView, SplitDir, TabView, TerminalId,
+    WorkspaceView,
+};
+
+use super::{
+    ActivityState, ClientApp, Geometry, Link, ProfileState, RenderChanges, ScratchUi, ShotState,
+    StatusState, chrome, empty_window, load_bindings, raise, windows, workspaces,
+};
+use crate::new_button::NewShortcuts;
+use crate::term_view::TermView;
+
+/// The pane area every test app lays out: 1200 × 800 points at the origin.
+pub(super) const AREA: Rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(1200.0, 800.0));
+
+/// The cell size in physical pixels (one pixel per point).
+pub(super) const CELL_PX: (f32, f32) = (8.0, 16.0);
+
+/// What the app sent and saved, in order.
+#[derive(Default)]
+pub(super) struct Recorded {
+    /// Every message given to `send`, connected or not.
+    pub(super) sent: RefCell<Vec<ClientMsg>>,
+    /// Every setting given to `save_setting`, writer or not.
+    pub(super) saved: RefCell<Vec<SettingChange>>,
+}
+
+/// A client state store that keeps nothing.
+struct NoStore;
+
+impl ClientStateStore for NoStore {
+    fn load(&self) -> Result<ClientState, StoreError> {
+        Ok(ClientState::default())
+    }
+
+    fn save(&self, _state: &ClientState) -> Result<(), StoreError> {
+        Ok(())
+    }
+}
+
+/// Terminal `n`.
+pub(super) fn term(n: u64) -> TerminalId {
+    TerminalId::from(n)
+}
+
+/// A workspace with one tab: `a` and `b` split half and half, `b` to the
+/// right of `a` (`SplitDir::Right`) or below it (`SplitDir::Down`).
+pub(super) fn split(dir: SplitDir, a: TerminalId, b: TerminalId) -> WorkspaceView {
+    let mut tab = TabView::default();
+    tab.layout.nodes = vec![
+        LayoutNode::Split { dir, ratio: 0.5 },
+        LayoutNode::Leaf(a),
+        LayoutNode::Leaf(b),
+    ];
+    tab.focused = a;
+    let mut ws = WorkspaceView::default();
+    ws.tabs.push(tab);
+    ws
+}
+
+/// `ws` with `term` as its shown scratch terminal.
+pub(super) fn with_scratch(mut ws: WorkspaceView, term: TerminalId) -> WorkspaceView {
+    let mut s = ScratchView::default();
+    s.term = term;
+    s.shown = true;
+    ws.scratch = Some(s);
+    ws
+}
+
+/// A primary-screen terminal of `cols` × `rows` with `history` lines of
+/// scrollback, scrolled back `offset` lines, no mouse reporting. Its rows
+/// start at lines 0, 1, 2, … so a press anywhere maps to a position.
+pub(super) fn term_view(cols: u16, rows: u16, history: u32, offset: u32) -> TermView {
+    let mut v = TermView::default();
+    v.grid.resize(cols, rows);
+    v.history = history;
+    v.display_offset = offset;
+    v.row_starts = (0..u64::from(rows))
+        .map(|line| Pos::new(ScreenView::Primary, line, 0))
+        .collect();
+    v
+}
+
+/// One pass's input: the window is [`AREA`], the clock reads `time`.
+fn input_at(time: f64, events: Vec<Event>) -> RawInput {
+    RawInput {
+        screen_rect: Some(AREA),
+        time: Some(time),
+        events,
+        ..RawInput::default()
+    }
+}
+
+impl ClientApp {
+    /// An app with no workspace yet; see the module docs for what it lacks.
+    pub(super) fn for_test() -> Self {
+        let ctx = egui::Context::default();
+        // A pass registers the background layer over AREA: the panes'. The
+        // first pass asks for another; after the second, egui is settled.
+        for _ in 0..2 {
+            ctx.run_ui(input_at(0.0, Vec::new()), |_| {})
+                .drop_without_applying_deltas();
+        }
+        let settings = Settings::default();
+        let bindings = load_bindings(&settings);
+        Self {
+            chrome: chrome::chrome_colors(&settings.colors),
+            start_server: Arc::new(|| Ok(())),
+            open_window: Arc::new(|_| Ok(())),
+            search: crate::search::SearchSlot::default(),
+            select: None,
+            open_url: Arc::new(|_| Ok(())),
+            link: Link::Failed(String::new()),
+            new_shortcuts: NewShortcuts::new(&bindings),
+            bindings,
+            profiles: ProfileState::load(&settings),
+            _watcher: None,
+            settings_writer: None,
+            settings_rx: unbounded().1,
+            tab_style: settings.tabs.style,
+            tab_position: settings.tabs.position,
+            font_px: settings.font.size_px,
+            ppp: 1.0,
+            cell_px: CELL_PX,
+            render_changes: RenderChanges::default(),
+            transparent: false,
+            settings,
+            ws: None,
+            tab_decos: Vec::new(),
+            active_layout: None,
+            focused: None,
+            terms: std::collections::HashMap::new(),
+            closed: Vec::new(),
+            needs_you: 0,
+            busy: std::collections::HashMap::new(),
+            statuses: StatusState::default(),
+            activity: ActivityState::default(),
+            ratios: crate::panes::RatioOverrides::default(),
+            geom: Geometry::default(),
+            resizes: crate::term_view::ResizeTracker::default(),
+            seqs: Vec::new(),
+            removed: Vec::new(),
+            sent_hz: None,
+            inbox: Vec::new(),
+            events: Vec::new(),
+            keys: crate::input_router::KeyRouter::default(),
+            focus: crate::focus_report::FocusState::default(),
+            selection: None,
+            sel_drag: None,
+            clicks: crate::input_router::ClickCounter::default(),
+            next_request: 0,
+            pending_span: None,
+            reported: None,
+            last_report_cell: None,
+            wheel: crate::input_router::WheelAccum::default(),
+            sep_drag: None,
+            panel_drag: None,
+            scroll_drag: None,
+            scroll_fades: std::collections::HashMap::new(),
+            resize_mode: None,
+            menu: crate::menu_keys::MenuNav::default(),
+            scratch: ScratchUi::default(),
+            windows: windows::WindowsUi::default(),
+            client_state: ClientState::default(),
+            client_state_store: Arc::new(NoStore),
+            pending_paste: None,
+            copy_targets: std::collections::VecDeque::new(),
+            dialog: None,
+            consent_queue: crate::consent::ConsentQueue::default(),
+            notice: None,
+            quitting: false,
+            detached: false,
+            shot: ShotState::new(None),
+            debug_actions: Vec::new(),
+            palette_sources: Vec::new(),
+            grid_fit: None,
+            workspaces: workspaces::WorkspacesUi::default(),
+            toasts: crate::toast::Toasts::default(),
+            overview: None,
+            stopped_previews: Vec::new(),
+            pending_overview: None,
+            empty: empty_window::EmptyWindow::new(&AttachTo::Default),
+            raise: raise::RaiseUi::default(),
+            recorded: Recorded::default(),
+            ctx,
+        }
+    }
+
+    /// Shows `ws` (its active tab and shown scratch terminal) laid out in
+    /// [`AREA`] by the real layout code.
+    pub(super) fn show(&mut self, ws: WorkspaceView) {
+        self.ws = Some(ws);
+        self.refresh_active_layout();
+        self.relayout();
+    }
+
+    /// Lays the geometry out again (after opening a panel or a drag).
+    pub(super) fn relayout(&mut self) {
+        self.layout_geometry(AREA);
+    }
+
+    /// Adds (or replaces) `term`'s screen.
+    pub(super) fn add_term(&mut self, term: TerminalId, v: TermView) {
+        self.terms.insert(term, v);
+    }
+
+    /// Opens `term`'s activity panel (as its toggle would) and lays out again.
+    pub(super) fn open_panel(&mut self, term: TerminalId) {
+        self.activity.open.toggle(
+            term,
+            &self.statuses.terminals,
+            &self.activity.panels,
+            self.settings.activity_panel.open_for_agents,
+        );
+        self.relayout();
+    }
+
+    /// `term`'s activity panel rect; panics if it is not open.
+    pub(super) fn panel_rect(&self, term: TerminalId) -> Rect {
+        self.geom
+            .panels
+            .iter()
+            .find(|(t, _)| *t == term)
+            .map(|(_, r)| *r)
+            .expect("the panel is open")
+    }
+
+    /// `term`'s `(grid rect, whole pane rect)`; panics if it has no pane.
+    pub(super) fn pane_rects(&self, term: TerminalId) -> (Rect, Rect) {
+        self.geom
+            .panes
+            .iter()
+            .find(|(t, _, _)| *t == term)
+            .map(|(_, inner, outer)| (*inner, *outer))
+            .expect("the terminal has a pane")
+    }
+
+    /// Runs the real `pointer` on this frame's `events`, over the panes'
+    /// layer.
+    pub(super) fn feed(&mut self, events: Vec<Event>) {
+        self.events = events;
+        self.pointer(LayerId::background());
+    }
+
+    /// A press of `button` at `pos`.
+    pub(super) fn press_button(&mut self, pos: Pos2, button: PointerButton) {
+        self.feed(vec![Event::PointerButton {
+            pos,
+            button,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        }]);
+    }
+
+    /// A primary press at `pos`.
+    pub(super) fn press_at(&mut self, pos: Pos2) {
+        self.press_button(pos, PointerButton::Primary);
+    }
+
+    /// A primary release at `pos`.
+    pub(super) fn release_at(&mut self, pos: Pos2) {
+        self.feed(vec![Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        }]);
+    }
+
+    /// The pointer moves to `pos`.
+    pub(super) fn move_to(&mut self, pos: Pos2) {
+        self.feed(vec![Event::PointerMoved(pos)]);
+    }
+
+    /// Runs one egui pass at `time` seconds with no input events, calling
+    /// `draw` with the root `Ui` (the panes' layer). Returns the repaint delay
+    /// the pass asked for (`Duration::MAX`: none). egui itself asks for
+    /// repaints for two passes after any input; [`Self::for_test`] and
+    /// [`Self::hover`] wait those out, so the delay is the app's. `time` must
+    /// not go back from one pass to the next (egui asserts it).
+    pub(super) fn pass(
+        &mut self,
+        time: f64,
+        mut draw: impl FnMut(&mut Self, &mut egui::Ui),
+    ) -> Duration {
+        self.pass_with(time, Vec::new(), |app, ui| draw(app, ui))
+    }
+
+    /// Moves the pointer to `pos` (`None`: off the window) at `time`, drawing
+    /// nothing, and lets egui settle.
+    pub(super) fn hover(&mut self, time: f64, pos: Option<Pos2>) {
+        let ev = pos.map_or(Event::PointerGone, Event::PointerMoved);
+        self.pass_with(time, vec![ev], |_, _| {});
+        self.pass_with(time, Vec::new(), |_, _| {});
+    }
+
+    fn pass_with(
+        &mut self,
+        time: f64,
+        events: Vec<Event>,
+        mut draw: impl FnMut(&mut Self, &mut egui::Ui),
+    ) -> Duration {
+        let ctx = self.ctx.clone();
+        let mut out = ctx.run_ui(input_at(time, events), |ui| draw(self, ui));
+        out.textures_delta.clear();
+        out.viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map_or(Duration::MAX, |v| v.repaint_delay)
+    }
+
+    /// The messages sent since the last call.
+    pub(super) fn take_sent(&self) -> Vec<ClientMsg> {
+        self.recorded.sent.take()
+    }
+
+    /// The settings queued for the config file since the last call.
+    pub(super) fn take_saved(&self) -> Vec<SettingChange> {
+        self.recorded.saved.take()
+    }
+}
+
+// The module is test-only already.
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_test_app_is_settled_over_the_panes_layer() {
+        let mut app = ClientApp::for_test();
+        let mid = AREA.center();
+        assert_eq!(app.ctx.layer_id_at(mid), Some(LayerId::background()));
+        assert_eq!(app.pass(0.0, |_, _| {}), Duration::MAX);
+        app.hover(1.0, Some(mid));
+        assert_eq!(app.pass(1.0, |_, _| {}), Duration::MAX);
+        assert_eq!(app.ctx.input(|i| i.pointer.hover_pos()), Some(mid));
+    }
+}

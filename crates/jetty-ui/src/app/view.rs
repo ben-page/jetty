@@ -488,7 +488,7 @@ impl ClientApp {
     }
 
     /// Recomputes pane, separator and scratch terminal rectangles for `area`.
-    fn layout_geometry(&mut self, area: egui::Rect) {
+    pub(super) fn layout_geometry(&mut self, area: egui::Rect) {
         self.layout_tab(area);
         self.layout_scratch();
     }

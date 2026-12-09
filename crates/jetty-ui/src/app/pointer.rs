@@ -521,3 +521,287 @@ fn button_number(b: PointerButton) -> Option<u8> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use egui::{Rect, pos2};
+    use jetty_config::SettingChange;
+    use jetty_protocol::{ClientMsg, MouseKind, MouseMode, OverviewRequest, SplitDir, TerminalId};
+
+    use super::super::test_support::{split, term, term_view, with_scratch};
+    use super::super::view::pane_lane;
+    use super::super::{ClientApp, Dialog};
+    use crate::overview::overlay::OverviewState;
+    use crate::panes::panel_edge;
+    use crate::scrollbar::{Scrollback, thumb};
+
+    /// Terminal 1 above terminal 2, with terminal 1's activity panel open (on
+    /// the default right side). Neither scrolls back nor reports the mouse.
+    fn stacked_with_panel() -> ClientApp {
+        let mut app = ClientApp::for_test();
+        app.show(split(SplitDir::Down, term(1), term(2)));
+        app.add_term(term(1), term_view(80, 24, 0, 0));
+        app.add_term(term(2), term_view(80, 24, 0, 0));
+        app.open_panel(term(1));
+        app
+    }
+
+    /// The first separator's grab band.
+    fn grab(app: &ClientApp) -> Rect {
+        let g = app.geom.seps[0].grab;
+        Rect::from_min_size(pos2(g.x, g.y), egui::vec2(g.w, g.h))
+    }
+
+    /// `term`'s panel drag handle.
+    fn edge(app: &ClientApp, term: TerminalId) -> Rect {
+        panel_edge(app.panel_rect(term), app.settings.activity_panel.side)
+    }
+
+    /// `term`'s scrollbar lane.
+    fn lane(app: &ClientApp, term: TerminalId) -> Rect {
+        let (inner, outer) = app.pane_rects(term);
+        pane_lane(inner, outer).expect("a lane")
+    }
+
+    /// `term`'s thumb as its screen is now.
+    fn thumb_of(app: &ClientApp, term: TerminalId) -> Rect {
+        let v = &app.terms[&term];
+        let sb = Scrollback {
+            rows: v.grid.rows,
+            history: v.history,
+            offset: v.display_offset,
+        };
+        thumb(lane(app, term), &sb).expect("a thumb")
+    }
+
+    fn is_mouse_press(m: &ClientMsg, to: TerminalId) -> bool {
+        matches!(m, ClientMsg::Mouse { term, event } if *term == to && event.kind == MouseKind::Press)
+    }
+
+    #[test]
+    fn panel_edge_press_beats_the_separator_beside_it() {
+        let mut app = stacked_with_panel();
+        let sep = grab(&app);
+        // The bottom of the panel's edge, inside the separator's grab band.
+        let p = pos2(edge(&app, term(1)).center().x, sep.center().y - 1.0);
+        assert!(edge(&app, term(1)).contains(p) && sep.contains(p));
+        app.press_at(p);
+        assert_eq!(app.panel_drag.map(|d| d.term), Some(term(1)));
+        assert!(app.sep_drag.is_none(), "the separator took the press");
+    }
+
+    #[test]
+    fn separator_press_beats_the_pane() {
+        let mut app = stacked_with_panel();
+        let sep = grab(&app);
+        let p = pos2(400.0, sep.center().y - 1.0);
+        assert!(app.pane_at(p).is_some());
+        app.press_at(p);
+        assert!(app.sep_drag.is_some());
+        assert!(app.selection.is_none());
+        assert_eq!(app.take_sent(), []);
+    }
+
+    #[test]
+    fn lane_press_beats_the_pane() {
+        let mut app = stacked_with_panel();
+        let mut v = term_view(80, 24, 100, 0);
+        v.modes.mouse = MouseMode::Click;
+        app.add_term(term(1), v);
+        let lane = lane(&app, term(1));
+        let thumb = thumb_of(&app, term(1));
+        // Above the thumb: a page up, not a mouse report.
+        app.press_at(pos2(lane.center().x, lane.top() + 2.0));
+        assert_eq!(
+            app.take_sent(),
+            vec![
+                ClientMsg::Focus { term: term(1) },
+                ClientMsg::Scroll {
+                    term: term(1),
+                    delta: 24
+                },
+            ]
+        );
+        app.release_at(pos2(lane.center().x, lane.top() + 2.0));
+        assert_eq!(app.take_sent(), []);
+        // On the thumb: a drag, still no report and no selection.
+        app.press_at(thumb.center());
+        assert_eq!(app.scroll_drag.map(|d| d.term), Some(term(1)));
+        assert_eq!(app.take_sent(), []);
+        assert!(app.selection.is_none() && app.reported.is_none());
+    }
+
+    #[test]
+    fn scratch_edge_beats_a_panel_edge_under_it() {
+        let mut app = stacked_with_panel();
+        app.show(with_scratch(
+            split(SplitDir::Down, term(1), term(2)),
+            term(9),
+        ));
+        app.add_term(term(9), term_view(80, 10, 0, 0));
+        let scratch = app.geom.scratch.expect("the scratch terminal is shown");
+        let p = pos2(edge(&app, term(1)).center().x, scratch.bottom() - 1.0);
+        assert!(edge(&app, term(1)).contains(p));
+        app.press_at(p);
+        assert!(app.scratch.edge_drag.is_some());
+        assert!(app.panel_drag.is_none());
+    }
+
+    #[test]
+    fn panel_edge_press_inside_the_scratch_terminal_goes_to_the_scratch_terminal() {
+        let mut app = stacked_with_panel();
+        app.show(with_scratch(
+            split(SplitDir::Down, term(1), term(2)),
+            term(9),
+        ));
+        app.add_term(term(9), term_view(80, 10, 0, 0));
+        let scratch = app.geom.scratch.expect("the scratch terminal is shown");
+        let p = pos2(edge(&app, term(1)).center().x, scratch.center().y);
+        assert!(edge(&app, term(1)).contains(p));
+        app.press_at(p);
+        assert!(app.panel_drag.is_none(), "a panel drag started");
+        assert!(
+            app.scratch.focus,
+            "the scratch terminal did not get the keys"
+        );
+        assert_eq!(app.sel_drag, Some(term(9)));
+        assert_eq!(app.selection.as_ref().map(|s| s.term), Some(term(9)));
+    }
+
+    #[test]
+    fn lane_press_without_scrollback_reaches_the_program() {
+        let mut app = stacked_with_panel();
+        let p = lane(&app, term(1)).center();
+        // No reporting: a selection starts.
+        app.press_at(p);
+        assert_eq!(app.sel_drag, Some(term(1)));
+        app.release_at(p);
+        // Reporting: the program gets the press.
+        let mut v = term_view(80, 24, 0, 0);
+        v.modes.mouse = MouseMode::Click;
+        app.add_term(term(1), v);
+        app.take_sent();
+        app.press_at(p);
+        let sent = app.take_sent();
+        assert!(sent.iter().any(|m| is_mouse_press(m, term(1))), "{sent:?}");
+        assert!(app.scroll_drag.is_none());
+    }
+
+    #[test]
+    fn lane_press_on_the_alternate_screen_reaches_the_program() {
+        let mut app = stacked_with_panel();
+        let mut v = term_view(80, 24, 100, 0);
+        v.modes.alt_screen = true;
+        v.modes.mouse = MouseMode::Click;
+        app.add_term(term(1), v);
+        app.press_at(lane(&app, term(1)).center());
+        let sent = app.take_sent();
+        assert!(sent.iter().any(|m| is_mouse_press(m, term(1))), "{sent:?}");
+        assert!(!sent.iter().any(|m| matches!(m, ClientMsg::Scroll { .. })));
+        assert!(app.scroll_drag.is_none());
+    }
+
+    #[test]
+    fn panel_drag_saves_its_width_once_on_release() {
+        let mut app = stacked_with_panel();
+        let e = edge(&app, term(1));
+        app.press_at(e.center());
+        app.move_to(pos2(700.0, e.center().y));
+        app.move_to(pos2(650.0, e.center().y));
+        assert_eq!(app.settings.activity_panel.width_px, 550.0);
+        assert_eq!(app.take_saved(), [], "saved during the drag");
+        app.release_at(pos2(650.0, e.center().y));
+        assert!(app.panel_drag.is_none());
+        assert_eq!(
+            app.take_saved(),
+            vec![SettingChange::ActivityPanelWidth(550.0)]
+        );
+        // Over: moving changes nothing more.
+        app.move_to(pos2(500.0, e.center().y));
+        assert_eq!(app.settings.activity_panel.width_px, 550.0);
+        assert_eq!(app.take_saved(), []);
+    }
+
+    #[test]
+    fn panel_drag_back_to_its_start_saves_nothing() {
+        let mut app = stacked_with_panel();
+        let e = edge(&app, term(1));
+        app.press_at(e.center());
+        app.release_at(e.center());
+        assert!(app.panel_drag.is_none());
+        app.press_at(e.center());
+        app.move_to(pos2(700.0, e.center().y));
+        app.move_to(e.center());
+        app.release_at(e.center());
+        assert_eq!(app.take_saved(), []);
+    }
+
+    #[test]
+    fn scroll_drag_ends_on_release() {
+        let mut app = stacked_with_panel();
+        app.add_term(term(1), term_view(80, 24, 100, 0));
+        let t = thumb_of(&app, term(1));
+        app.press_at(t.center());
+        app.take_sent();
+        app.move_to(t.center() - egui::vec2(0.0, 100.0));
+        let sent = app.take_sent();
+        assert!(
+            matches!(sent.as_slice(), [ClientMsg::Scroll { delta, .. }] if *delta > 0),
+            "{sent:?}"
+        );
+        app.release_at(t.center());
+        assert!(app.scroll_drag.is_none());
+        app.move_to(t.center() - egui::vec2(0.0, 200.0));
+        assert_eq!(app.take_sent(), []);
+    }
+
+    /// Starts each drag with its own press, then `open` (a dialog or the
+    /// Overview) shows: the next frame's `pointer` ends the drag, a changed
+    /// panel width is saved once, and after `close` moving drags nothing.
+    fn drags_end_when(open: fn(&mut ClientApp), close: fn(&mut ClientApp)) {
+        let mut app = stacked_with_panel();
+        app.add_term(term(1), term_view(80, 24, 100, 0));
+        let e = edge(&app, term(1));
+        app.press_at(e.center());
+        app.move_to(pos2(650.0, e.center().y));
+        open(&mut app);
+        app.feed(Vec::new());
+        assert!(app.panel_drag.is_none(), "the panel drag goes on");
+        assert_eq!(
+            app.take_saved(),
+            vec![SettingChange::ActivityPanelWidth(550.0)]
+        );
+        close(&mut app);
+        let t = thumb_of(&app, term(1));
+        app.press_at(t.center());
+        assert!(app.scroll_drag.is_some());
+        app.take_sent();
+        open(&mut app);
+        app.feed(Vec::new());
+        assert!(app.scroll_drag.is_none(), "the thumb drag goes on");
+        close(&mut app);
+        app.move_to(t.center() - egui::vec2(0.0, 100.0));
+        assert_eq!(app.take_sent(), []);
+        assert_eq!(app.settings.activity_panel.width_px, 550.0);
+        assert_eq!(app.take_saved(), []);
+    }
+
+    #[test]
+    fn drags_end_when_a_dialog_opens() {
+        drags_end_when(
+            |app| app.dialog = Some(Dialog::About),
+            |app| app.dialog = None,
+        );
+    }
+
+    #[test]
+    fn drags_end_when_the_overview_opens() {
+        drags_end_when(
+            |app| {
+                let ov = OverviewState::new(OverviewRequest::Show, None, &app.bindings);
+                app.overview = Some(ov);
+            },
+            |app| app.overview = None,
+        );
+    }
+}

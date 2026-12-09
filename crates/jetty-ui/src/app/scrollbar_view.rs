@@ -198,8 +198,102 @@ impl ClientApp {
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_support::{split, term, term_view};
     use super::*;
+    use crate::scrollbar::{FADE_SECS, HOLD_SECS};
     use egui::pos2;
+    use jetty_protocol::SplitDir;
+
+    /// Terminal 1 beside terminal 2; terminal 1 has 100 lines of scrollback,
+    /// scrolled back `offset`.
+    fn side_by_side(offset: u32) -> ClientApp {
+        let mut app = ClientApp::for_test();
+        app.show(split(SplitDir::Right, term(1), term(2)));
+        app.add_term(term(1), term_view(80, 24, 100, offset));
+        app.add_term(term(2), term_view(80, 24, 0, 0));
+        app
+    }
+
+    /// One frame of `draw_scrollbars` at `time`, the pointer moved to
+    /// `hover` first: the repaint it asked for.
+    fn draw(app: &mut ClientApp, time: f64, hover: Option<Pos2>) -> Duration {
+        app.hover(time, hover);
+        app.pass(time, |app, ui| app.draw_scrollbars(ui))
+    }
+
+    fn scroll_to(app: &mut ClientApp, offset: u32) {
+        if let Some(v) = app.terms.get_mut(&term(1)) {
+            v.display_offset = offset;
+        }
+    }
+
+    /// Far from every lane and grid edge.
+    const AWAY: Pos2 = pos2(100.0, 100.0);
+
+    #[test]
+    fn a_bar_scrolled_back_asks_for_no_repaint() {
+        let mut app = side_by_side(5);
+        for t in [0.0, 0.5, 5.0] {
+            assert_eq!(draw(&mut app, t, Some(AWAY)), Duration::MAX, "at {t}");
+        }
+    }
+
+    #[test]
+    fn a_bar_near_the_edge_asks_for_no_repaint() {
+        let mut app = side_by_side(0);
+        let (inner, outer) = app.pane_rects(term(1));
+        let lane = pane_lane(inner, outer).expect("a lane");
+        for (start, p) in [
+            (0.0, lane.center()),
+            (10.0, pos2(inner.right() - 2.0, inner.center().y)),
+        ] {
+            assert!(near_edge(inner, lane, p));
+            for t in [start, start + 0.5, start + 5.0] {
+                assert_eq!(draw(&mut app, t, Some(p)), Duration::MAX, "{p:?} at {t}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_dragged_bar_asks_for_no_repaint() {
+        let mut app = side_by_side(0);
+        app.scroll_drag = Some(ScrollDrag {
+            term: term(1),
+            grab_dy: 0.0,
+            sent: 0,
+        });
+        for t in [0.0, 0.5, 5.0] {
+            assert_eq!(draw(&mut app, t, Some(AWAY)), Duration::MAX, "at {t}");
+        }
+    }
+
+    #[test]
+    fn an_offset_change_holds_then_fades_with_repaints() {
+        let mut app = side_by_side(5);
+        assert_eq!(draw(&mut app, 0.0, Some(AWAY)), Duration::MAX);
+        // Back to the bottom: active this frame, not steady.
+        scroll_to(&mut app, 0);
+        let hold = draw(&mut app, 10.0, Some(AWAY));
+        assert_eq!(hold, Duration::from_secs_f64(HOLD_SECS));
+        // Fading: a frame at a time until it is gone.
+        let fading = draw(&mut app, 10.0 + HOLD_SECS + FADE_SECS / 2.0, Some(AWAY));
+        assert!(fading < Duration::from_millis(100), "{fading:?}");
+        let gone = draw(&mut app, 10.0 + HOLD_SECS + FADE_SECS + 0.1, Some(AWAY));
+        assert_eq!(gone, Duration::MAX);
+    }
+
+    #[test]
+    fn leaving_the_edge_holds_then_fades() {
+        let mut app = side_by_side(0);
+        let (inner, outer) = app.pane_rects(term(1));
+        let lane = pane_lane(inner, outer).expect("a lane");
+        assert_eq!(draw(&mut app, 0.0, Some(lane.center())), Duration::MAX);
+        let hold = draw(&mut app, 0.25, Some(AWAY));
+        assert!(
+            (hold.as_secs_f64() - (HOLD_SECS - 0.25)).abs() < 1e-6,
+            "{hold:?}"
+        );
+    }
 
     #[test]
     fn lane_thumb_snaps_to_pixels() {

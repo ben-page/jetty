@@ -87,6 +87,8 @@ impl ClientApp {
 
     /// Queues a View-menu choice for the config file.
     pub(super) fn save_setting(&self, change: SettingChange) {
+        #[cfg(test)]
+        self.recorded.saved.borrow_mut().push(change.clone());
         if let Some(w) = &self.settings_writer {
             w.save(change);
         }
