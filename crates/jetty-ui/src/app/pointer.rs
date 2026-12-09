@@ -39,9 +39,13 @@ impl ClientApp {
                 i.pointer.primary_down(),
             )
         });
-        // A release the window lost (or one this very frame) ends every drag
-        // as the release would; the release event then finds nothing to end.
-        if !primary_down {
+        // A release the window lost (or one this very frame), or the window
+        // losing focus, ends every drag as the release would; the release event then finds nothing to end.
+        let focus_lost = self
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::WindowFocused(false)));
+        if !primary_down || focus_lost {
             self.end_drags();
         }
         let events = std::mem::take(&mut self.events);
@@ -997,6 +1001,44 @@ mod tests {
             app.take_saved(),
             vec![SettingChange::ActivityPanelWidth(550.0)]
         );
+    }
+
+    #[test]
+    fn losing_focus_ends_a_panel_drag_and_saves_once() {
+        let mut app = stacked_with_panel();
+        terminal_2_reports(&mut app);
+        let e = edge(&app, term(1));
+        app.press_at(e.center());
+        app.move_to(pos2(650.0, e.center().y));
+        assert_eq!(app.take_saved(), []);
+        app.feed(vec![egui::Event::WindowFocused(false)]);
+        assert!(app.panel_drag.is_none(), "the panel drag goes on");
+        assert_eq!(
+            app.take_saved(),
+            vec![SettingChange::ActivityPanelWidth(550.0)]
+        );
+        app.take_sent();
+        let over_2 = app.pane_rects(term(2)).0.center();
+        app.move_to(over_2);
+        let sent = app.take_sent();
+        assert!(sent.iter().any(|m| is_mouse_move(m, term(2))), "{sent:?}");
+        assert_eq!(app.take_saved(), [], "saved twice");
+    }
+
+    #[test]
+    fn losing_focus_ends_a_thumb_drag() {
+        let mut app = stacked_with_panel();
+        terminal_2_reports(&mut app);
+        app.add_term(term(1), term_view(80, 24, 100, 0));
+        let t = thumb_of(&app, term(1));
+        app.press_at(t.center());
+        assert!(app.scroll_drag.is_some());
+        app.feed(vec![egui::Event::WindowFocused(false)]);
+        assert!(app.scroll_drag.is_none(), "the thumb drag goes on");
+        app.take_sent();
+        app.move_to(app.pane_rects(term(2)).0.center());
+        let sent = app.take_sent();
+        assert!(sent.iter().any(|m| is_mouse_move(m, term(2))), "{sent:?}");
     }
 
     #[test]
