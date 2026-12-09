@@ -216,6 +216,8 @@ pub(crate) struct OverviewState {
     /// The filter the rows were last built with: a selected row is pinned
     /// only while the filter stays (its status changed, not the filter).
     built_filter: StateFilter,
+    /// The pin the rows were last built with.
+    built_keep: Option<Keep>,
     rebuilds: u64,
     selected_key: Option<RowKey>,
     /// The terminal to select first (the window's focused one).
@@ -278,6 +280,7 @@ impl OverviewState {
             title: String::new(),
             stale: true,
             built_filter: StateFilter::All,
+            built_keep: None,
             rebuilds: 0,
             selected_key: None,
             initial: focus,
@@ -408,19 +411,25 @@ impl OverviewState {
         // the selection leaves it: the list never moves on by itself
         // because looking at a row cleared it.
         let keep = match self.selected_key {
-            // Listed under the status its row shows now, not its new one.
             Some(RowKey::Terminal(t)) if self.list.filter == self.built_filter => {
-                self.selected.and_then(|i| match self.rows.get(i) {
-                    Some(Row::Terminal { status, .. }) => Some(Keep {
-                        term: t,
-                        status: *status,
-                    }),
-                    _ => None,
+                // The pin the rows were last built with holds while the
+                // selection stays on its terminal (a row's own status is
+                // not the heading it was listed under); else the row's
+                // status as shown now.
+                self.built_keep.filter(|k| k.term == t).or_else(|| {
+                    self.selected.and_then(|i| match self.rows.get(i) {
+                        Some(Row::Terminal { status, .. }) => Some(Keep {
+                            term: t,
+                            status: *status,
+                        }),
+                        _ => None,
+                    })
                 })
             }
             _ => None,
         };
         self.built_filter = self.list.filter;
+        self.built_keep = keep;
         self.rows = rows(view, closed, &self.list, &self.collapsed, here, keep);
         self.texts = list::texts(&self.rows);
 

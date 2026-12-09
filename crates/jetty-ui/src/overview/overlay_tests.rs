@@ -16,7 +16,7 @@ use super::dialogs::OverviewDialog;
 use super::overlay::{Effect, Focus, OverviewState, SEEN_DWELL, UpdateRoute, route_update};
 use super::preview::PreviewGrid;
 use super::tests::{tab, term, view, ws};
-use super::{Row, StateFilter, quit_all_text, visible_rows};
+use super::{GroupBy, Row, StateFilter, quit_all_text, visible_rows};
 use crate::app::WindowTarget;
 use crate::input::key_event;
 
@@ -938,4 +938,37 @@ fn recently_closed_folds_from_the_keyboard() {
     s.refresh(&closed, mine());
     assert!(header(&s));
     assert_eq!(s.take_effects(), vec![]);
+}
+
+#[test]
+fn the_status_view_holds_a_selected_row_under_its_heading_across_rebuilds() {
+    let mut s = open();
+    s.list.group = GroupBy::Status;
+    s.set_view(sample());
+    s.refresh(&[], mine());
+    s.select(row_of(&s, 4));
+    let under_done = |s: &OverviewState| {
+        let Some(i) = s
+            .rows()
+            .iter()
+            .position(|r| matches!(r, Row::Terminal { id, .. } if *id == t(4)))
+        else {
+            return false;
+        };
+        s.rows()[..i].iter().rev().find_map(|r| match r {
+            Row::StatusHeader { status, .. } => Some(*status),
+            Row::QuietHeader { .. } => Some(StatusView::Idle),
+            _ => None,
+        }) == Some(StatusView::Done)
+    };
+    assert!(under_done(&s));
+    // Terminal 4 goes idle, then another update arrives.
+    for n in 0..2 {
+        let mut v = sample();
+        v.workspaces[2].tabs[0].terminals[0].view.status = StatusView::Idle;
+        v.workspaces[0].tabs[1].terminals[0].title = format!("cargo {n}");
+        s.set_view(v);
+        s.refresh(&[], mine());
+        assert!(under_done(&s), "after update {n}");
+    }
 }
