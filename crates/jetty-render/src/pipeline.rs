@@ -85,8 +85,7 @@ fn bgl_entry(
 
 impl RenderShared {
     /// Builds the pipeline for `format` and an atlas for `fonts`/`emoji_font` at `scale`
-    /// (pixels per point). Ligatures start off whatever `fonts.ligatures` says: apply them
-    /// with [`set_ligatures`](Self::set_ligatures).
+    /// (pixels per point), with ligatures on when `fonts.ligatures` says so.
     #[must_use]
     pub fn new(
         device: &wgpu::Device,
@@ -188,7 +187,7 @@ impl RenderShared {
             cursor_shape: CursorShape::Block,
             opacity: 1.0,
             color_epoch: 0,
-            ligatures: None,
+            ligatures: fonts.ligatures.then(LigaturePlanner::new),
             pending: Vec::new(),
         }
     }

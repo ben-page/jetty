@@ -624,7 +624,6 @@ impl ClientApp {
             ppp,
         );
         shared.set_cursor_style(s.cursor.style);
-        shared.set_ligatures(s.font.ligatures);
         let transparent = s.window.opacity < 1.0;
         shared.set_opacity(s.window.opacity);
         let cell_px = shared.cell_size();

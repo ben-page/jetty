@@ -436,3 +436,35 @@ fn ligatures_rebuild_and_leave_unjoined_text_identical() {
     let (back, _) = draw_offscreen(&device, &queue, &mut res, &mut grid, size);
     assert!(back == off, "and turning them off again changes nothing");
 }
+
+#[test]
+#[ignore = "needs a GPU and system fonts"]
+fn ligatures_on_in_the_settings_start_on() {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+        .expect("adapter");
+    let (device, queue) =
+        block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("device");
+    let mut font = FontSettings::default();
+    font.ligatures = true;
+    let shared = RenderShared::new(
+        &device,
+        wgpu::TextureFormat::Rgba8Unorm,
+        &font,
+        "Noto Color Emoji",
+        &ColorScheme::default(),
+        1.0,
+    );
+    let mut res = RenderResources::new(shared);
+    let mut grid = GridView::new(4, 2);
+    grid.cells[0] = cell("-", Style::default());
+    grid.cells[1] = cell(">", Style::default());
+    let size = [64.0, 64.0];
+    let id = TerminalId::from(1);
+    let first = res.prepare(id, &device, &queue, &mut grid, size);
+    assert_eq!(first.rows_rebuilt, 2, "the first prepare builds every row");
+    // Already on from the settings: turning them on again changes nothing.
+    res.shared.set_ligatures(true);
+    let again = res.prepare(id, &device, &queue, &mut grid, size);
+    assert_eq!(again.rows_rebuilt, 0, "ligatures were on from the start");
+}
