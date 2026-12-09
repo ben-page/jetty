@@ -1158,7 +1158,8 @@ W16, or stays NOT MEASURED on its issue.
   337 commits old). It is redone as W10 (D3).
 - **On `plan/v1-perf-wave`, not landed (2026-12-08):** W0 (no mismatch), W2, W3, W4 and the tooling review's fix wave
   (`d8bf29d..78da49d` plus this status). W1 waits for polish B and the input plan (D1).
-- **Not started:** W1, W4b (added 2026-12-08, owner), W5–W16.
+- **On the branch too:** W4b (added 2026-12-08, owner; `8220688..5aa8f67`).
+- **Not started:** W1, W5–W16.
 - **Measured informally while refreshing** (2026-12-08, `vt-diff mem`, release build, load 7–8, not gate-grade): § D8.
 - **NOT MEASURED at writing:** every gate on today's tree; the engine gate; the switch A/B; tray RSS; client RSS since
   ADR-0014; idle CPU with the context host and tray; latency since jetty-vt 09.
@@ -1258,3 +1259,10 @@ _Deviations from this plan, with the reason and the cost if wrong._
   the client-input leg measured rather than inferred.
 - R10 (owner, 2026-12-08): W4b added after R9. The probe anchors the trace, so Session 1 measures every hop per key
   instead of inferring two legs from medians. It does not depend on W1 and runs before W5.
+- R11 (W4b review): the split excludes a sample whose stamps are out of order (for example a stale server key inside
+  the window) and prints the count, rather than joining it. Trace log lines are written at the frame's end, never
+  between a key's arrival and its handling. Not done: a double `key_in` after an occluded window becomes visible, and
+  `--samples` labels by pair index. Neither occurs in a probe run. *Cost if wrong:* hand-run traces may mislabel a
+  sample.
+- R12: `text_is_typed_as_given` fails now and then under load at `d8bf29d` too (7 of 100 there, 3 of 100 on the branch,
+  run side by side): pre-existing, #151. serde 1.0.229 was yanked upstream during the wave: #152.
