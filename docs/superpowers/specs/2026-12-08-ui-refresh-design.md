@@ -215,8 +215,8 @@ toolbar, rows and footer; `frame.rs` lays out the panel, scrim and the wider lis
 - It shows while scrolled away from the bottom, while scrolling, and while the pointer is near the right edge. It
   fades about 1 s after the last of those.
 - Hidden when there is no scrollback: the alternate screen, or an empty history.
-- Dragging the thumb scrolls to that position; clicking the track pages. It sends the existing scroll messages and
-  takes the pointer only on its own rect, so mouse reporting to programs is unchanged.
+- Dragging the thumb scrolls to that position (`ScrollToOffset`, an absolute offset); clicking the track pages
+  (`Scroll`). It takes the pointer only on its own rect, so mouse reporting to programs is unchanged.
 
 **Default window size.** 1280×800 logical points (from 960×600) in `native_options`. `--grid` still overrides it.
 

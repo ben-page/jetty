@@ -433,6 +433,7 @@ fn overlay_never_sends_resize() {
                 ClientMsg::Resize { .. }
                     | ClientMsg::Scroll { .. }
                     | ClientMsg::ScrollToBottom { .. }
+                    | ClientMsg::ScrollToOffset { .. }
                     | ClientMsg::Mouse { .. }
             )
         })

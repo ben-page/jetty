@@ -5,13 +5,12 @@
 use std::time::Duration;
 
 use egui::{CornerRadius, Pos2, Rect, Ui, pos2};
-use jetty_protocol::TerminalId;
+use jetty_protocol::{ClientMsg, TerminalId};
 
 use super::view::pane_lane;
 use super::{ClientApp, ScrollDrag};
 use crate::scrollbar::{
-    DragStep, Fade, Scrollback, THUMB_W, drag_step, lane_hit, near_edge, page_delta, shows,
-    target_offset, thumb,
+    Fade, Scrollback, THUMB_W, lane_hit, near_edge, page_delta, shows, target_offset, thumb,
 };
 use crate::term_view::TermView;
 
@@ -71,7 +70,7 @@ impl ClientApp {
                 self.scroll_drag = Some(ScrollDrag {
                     term,
                     grab_dy: pos.y - t.top(),
-                    sent: sb.offset,
+                    last_sent: sb.offset,
                 });
             }
             rows => self.scroll(term, Some(rows)),
@@ -79,9 +78,10 @@ impl ClientApp {
         true
     }
 
-    /// Follows a thumb drag: scrolls by the difference from the offset last
-    /// sent, or to the live bottom at the bottom. Returns whether a drag is in
-    /// progress.
+    /// Follows a thumb drag: asks the server for the absolute offset under the
+    /// pointer, only when it differs from the one last sent, so the view
+    /// follows the thumb even while output streams in. Returns whether a drag
+    /// is in progress.
     pub(super) fn drag_scroll(&mut self, pos: Pos2) -> bool {
         let Some(mut drag) = self.scroll_drag else {
             return false;
@@ -97,19 +97,21 @@ impl ClientApp {
             self.scroll_drag = None;
             return false;
         };
-        // The server's offset may lag the messages sent: count from `sent`.
+        // The server's offset may lag the messages sent: where the thumb
+        // cannot move (degenerate geometry), keep the last offset asked for.
         let sb = Scrollback {
-            offset: drag.sent,
+            offset: drag.last_sent,
             ..scrollback(v)
         };
         let target = target_offset(lane, &sb, drag.grab_dy, pos.y);
-        match drag_step(drag.sent, target) {
-            DragStep::Scroll(d) => self.scroll(drag.term, Some(d)),
-            DragStep::ToBottom => self.scroll(drag.term, None),
-            DragStep::None => {}
+        if target != drag.last_sent {
+            self.send(ClientMsg::ScrollToOffset {
+                term: drag.term,
+                offset: target,
+            });
+            drag.last_sent = target;
+            self.scroll_drag = Some(drag);
         }
-        drag.sent = target;
-        self.scroll_drag = Some(drag);
         true
     }
 
@@ -270,7 +272,7 @@ mod tests {
         app.scroll_drag = Some(ScrollDrag {
             term: term(1),
             grab_dy: 0.0,
-            sent: 0,
+            last_sent: 0,
         });
         for t in [0.0, 0.5, 5.0] {
             assert_eq!(draw(&mut app, t, Some(AWAY)), Duration::MAX, "at {t}");

@@ -1,6 +1,7 @@
-//! The scrollbar model: thumb geometry, drag-to-offset mapping, paging, drag
-//! steps and fade. Pure, so it is tested without a window; the window wires it
-//! to the pointer and the protocol's relative scroll messages.
+//! The scrollbar model: thumb geometry, drag-to-offset mapping, paging and
+//! fade. Pure, so it is tested without a window; the window wires it to the
+//! pointer and the protocol's scroll messages (an absolute offset for a thumb
+//! drag, relative rows for paging).
 
 use egui::{Pos2, Rect, pos2, vec2};
 
@@ -112,33 +113,6 @@ pub fn page_delta(thumb: Rect, pointer_y: f32, rows: u16) -> i32 {
         -i32::from(rows)
     } else {
         0
-    }
-}
-
-/// What a drag sends to the server.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DragStep {
-    /// A relative scroll; positive is toward older lines.
-    Scroll(i32),
-    /// Jump to the live bottom.
-    ToBottom,
-    /// Nothing to send.
-    None,
-}
-
-/// The message for moving the view from the last offset sent to `target`. The
-/// caller then sets `sent = target`.
-#[must_use]
-pub fn drag_step(sent: u32, target: u32) -> DragStep {
-    if target == 0 && sent != 0 {
-        return DragStep::ToBottom;
-    }
-    let diff = i64::from(target) - i64::from(sent);
-    match i32::try_from(diff) {
-        Ok(0) => DragStep::None,
-        Ok(d) => DragStep::Scroll(d),
-        Err(_) if diff > 0 => DragStep::Scroll(i32::MAX),
-        Err(_) => DragStep::Scroll(i32::MIN),
     }
 }
 
@@ -315,37 +289,6 @@ mod tests {
     }
 
     #[test]
-    fn drag_deltas_sum_to_the_target() {
-        let mut sent = 100;
-        let mut total = 0;
-        let mut steps = Vec::new();
-        for target in [120, 150, 150, 90] {
-            let step = drag_step(sent, target);
-            if let DragStep::Scroll(d) = step {
-                total += d;
-            }
-            steps.push(step);
-            sent = target;
-        }
-        assert_eq!(
-            steps,
-            [
-                DragStep::Scroll(20),
-                DragStep::Scroll(30),
-                DragStep::None,
-                DragStep::Scroll(-60)
-            ]
-        );
-        assert_eq!(total, 90 - 100);
-    }
-
-    #[test]
-    fn drag_to_bottom_is_scroll_to_bottom() {
-        assert_eq!(drag_step(5, 0), DragStep::ToBottom);
-        assert_eq!(drag_step(0, 0), DragStep::None);
-    }
-
-    #[test]
     fn fade_holds_then_fades() {
         let mut f = Fade::default();
         assert!((f.alpha(10.0, true) - 1.0).abs() < 1e-6);
@@ -373,15 +316,6 @@ mod tests {
         assert_eq!(f.next_repaint(5.0), None);
         let mut f = f;
         assert!(f.alpha(5.0, false).abs() < 1e-6);
-    }
-
-    #[test]
-    fn drag_step_saturates_huge_differences() {
-        assert_eq!(drag_step(0, u32::MAX), DragStep::Scroll(i32::MAX));
-        assert_eq!(drag_step(u32::MAX, 1), DragStep::Scroll(i32::MIN));
-        // The edges of the i32 range are exact.
-        assert_eq!(drag_step(0, 2_147_483_647), DragStep::Scroll(i32::MAX));
-        assert_eq!(drag_step(1 << 31, 0), DragStep::ToBottom);
     }
 
     #[test]

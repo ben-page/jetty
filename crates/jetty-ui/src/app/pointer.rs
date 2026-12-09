@@ -571,7 +571,7 @@ mod tests {
     use super::super::{ClientApp, Dialog};
     use crate::overview::overlay::OverviewState;
     use crate::panes::panel_edge;
-    use crate::scrollbar::{Scrollback, thumb};
+    use crate::scrollbar::{Scrollback, target_offset, thumb};
 
     /// Terminal 1 above terminal 2, with terminal 1's activity panel open (on
     /// the default right side). Neither scrolls back nor reports the mouse.
@@ -601,15 +601,33 @@ mod tests {
         pane_lane(inner, outer).expect("a lane")
     }
 
-    /// `term`'s thumb as its screen is now.
-    fn thumb_of(app: &ClientApp, term: TerminalId) -> Rect {
+    /// What `term`'s bar shows as its screen is now.
+    fn scrollback_of(app: &ClientApp, term: TerminalId) -> Scrollback {
         let v = &app.terms[&term];
-        let sb = Scrollback {
+        Scrollback {
             rows: v.grid.rows,
             history: v.history,
             offset: v.display_offset,
-        };
-        thumb(lane(app, term), &sb).expect("a thumb")
+        }
+    }
+
+    /// `term`'s thumb as its screen is now.
+    fn thumb_of(app: &ClientApp, term: TerminalId) -> Rect {
+        thumb(lane(app, term), &scrollback_of(app, term)).expect("a thumb")
+    }
+
+    /// The offset a drag of `term`'s thumb, grabbed at its middle, asks for
+    /// with the pointer at `y`, as `term`'s screen is now.
+    fn drag_target(app: &ClientApp, term: TerminalId, y: f32) -> u32 {
+        let grab_dy = thumb_of(app, term).height() / 2.0;
+        target_offset(lane(app, term), &scrollback_of(app, term), grab_dy, y)
+    }
+
+    fn scroll_to_offset(offset: u32) -> ClientMsg {
+        ClientMsg::ScrollToOffset {
+            term: term(1),
+            offset,
+        }
     }
 
     fn is_mouse_press(m: &ClientMsg, to: TerminalId) -> bool {
@@ -794,12 +812,11 @@ mod tests {
         let t = thumb_of(&app, term(1));
         app.press_at(t.center());
         app.take_sent();
-        app.move_to(t.center() - egui::vec2(0.0, 100.0));
-        let sent = app.take_sent();
-        assert!(
-            matches!(sent.as_slice(), [ClientMsg::Scroll { delta, .. }] if *delta > 0),
-            "{sent:?}"
-        );
+        let up = t.center() - egui::vec2(0.0, 100.0);
+        let target = drag_target(&app, term(1), up.y);
+        assert!(target > 0, "{target}");
+        app.move_to(up);
+        assert_eq!(app.take_sent(), vec![scroll_to_offset(target)]);
         app.release_at(t.center());
         assert!(app.scroll_drag.is_none());
         app.move_to(t.center() - egui::vec2(0.0, 200.0));
@@ -1118,12 +1135,55 @@ mod tests {
         app.press_at(t.center());
         app.take_sent();
         let end = t.center() - egui::vec2(0.0, 100.0);
+        let target = drag_target(&app, term(1), end.y);
+        assert!(target > 0, "{target}");
         app.feed(vec![egui::Event::PointerMoved(end), release_event(end)]);
-        let sent = app.take_sent();
-        assert!(
-            matches!(sent.as_slice(), [ClientMsg::Scroll { delta, .. }] if *delta > 0),
-            "{sent:?}"
+        assert_eq!(app.take_sent(), vec![scroll_to_offset(target)]);
+    }
+
+    #[test]
+    fn thumb_drag_sends_an_absolute_offset_only_when_it_changes() {
+        let mut app = stacked_with_panel();
+        app.add_term(term(1), term_view(80, 24, 100, 0));
+        let t = thumb_of(&app, term(1));
+        app.press_at(t.center());
+        assert_eq!(
+            app.take_sent(),
+            vec![ClientMsg::Focus { term: term(1) }],
+            "a press on the thumb focuses and scrolls nothing"
         );
+        // A still pointer sends nothing.
+        app.move_to(t.center());
+        assert_eq!(app.take_sent(), []);
+        let up = t.center() - egui::vec2(0.0, 100.0);
+        let first = drag_target(&app, term(1), up.y);
+        assert!(first > 0, "{first}");
+        app.move_to(up);
+        assert_eq!(app.take_sent(), vec![scroll_to_offset(first)]);
+        // A sideways move keeps the target: nothing is sent.
+        app.move_to(up + egui::vec2(3.0, 0.0));
+        assert_eq!(app.take_sent(), []);
+        // Output streams in: the server's view holds more history and has
+        // anchored to its text, further back. The same pointer height asks
+        // for its own absolute offset, not a step from the last one.
+        if let Some(v) = app.terms.get_mut(&term(1)) {
+            v.history = 400;
+            v.display_offset = first + 300;
+        }
+        // The grab is where the press caught the thumb, before it shrank.
+        let grab_dy = t.height() / 2.0;
+        let streamed = target_offset(
+            lane(&app, term(1)),
+            &scrollback_of(&app, term(1)),
+            grab_dy,
+            up.y,
+        );
+        assert_ne!(streamed, first);
+        app.move_to(up);
+        assert_eq!(app.take_sent(), vec![scroll_to_offset(streamed)]);
+        // Past the bottom: offset 0, the live screen.
+        app.move_to(pos2(up.x, 5000.0));
+        assert_eq!(app.take_sent(), vec![scroll_to_offset(0)]);
     }
 
     #[test]

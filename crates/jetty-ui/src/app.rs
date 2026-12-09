@@ -389,9 +389,10 @@ struct ScrollDrag {
     term: TerminalId,
     /// The pointer's distance below the thumb's top when the drag began.
     grab_dy: f32,
-    /// The offset the drag last asked the server for: each step sends the
-    /// difference from it.
-    sent: u32,
+    /// The offset the drag last asked the server for (the view's offset at
+    /// the press until it sends one): a move sends its target only when the
+    /// target differs from it.
+    last_sent: u32,
 }
 
 /// An activity panel's edge being dragged.
