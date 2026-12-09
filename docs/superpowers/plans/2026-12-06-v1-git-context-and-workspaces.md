@@ -660,7 +660,7 @@ the table below are from before the rebase. What the rebase changed:
   and `move_to_workspace_offers_the_others_then_a_new_one`, shown failing before the entries existed; the letters
   snapshot pins the new entries.
 - New Tab under `new_terminal = "window"` goes through polish A's launch queue, and its window starts in the
-  keyboard's terminal's folder, as New Tab does after polish A (D20), not the focused pane's. ADR: `docs/adr/0018-git-context-and-workspaces.md`
+  keyboard's terminal's folder, as New Tab does after polish A (D20), not the focused pane's. ADR: `docs/adr/0028-git-context-and-workspaces.md` (renumbered from 0018, #174)
 (0018 is the next free number on `main`; the unlanded `plan/rio-vt-adr` also uses 0018, so whichever lands second
 renumbers). User guide: `docs/user/workspaces.md`. `docs/engineering/standards.md` is unchanged: no rule changed
 (§1.2 already names `context/`, §1.4 already puts context off the hot path).

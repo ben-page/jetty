@@ -1,4 +1,4 @@
-# 0018. Git context from the git CLI on a context thread; free-form workspaces placed by repo
+# 0028. Git context from the git CLI on a context thread; free-form workspaces placed by repo
 
 - Status: Accepted
 - Date: 2026-12-07

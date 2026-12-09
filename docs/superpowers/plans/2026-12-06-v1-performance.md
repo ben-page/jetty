@@ -32,8 +32,8 @@ and Alacritty from `spike/target/bench` in the primary clone (git-ignored); `too
 `docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md` §2 (anti-goals), §3.2 (memory), §7 (the switch gate).
 Inputs: `docs/superpowers/plans/2026-12-08-jetty-vt-07-performance.md` (the engine gate and its fix rules),
 `2026-12-08-jetty-vt-08-port.md` Results (switch gate NOT MEASURED), `2026-12-08-jetty-vt-09-protocol-client.md`
-(key events, positions, spans and search on the wire); ADR-0011, 0012, 0013, 0014, 0017, 0018 (git context), 0019
-(agents), 0020, 0021 (Overview, tray); standards §1.4, §3, §6; the issues in § Issues.
+(key events, positions, spans and search on the wire); ADR-0011, 0012, 0013, 0014, 0017, 0019
+(agents), 0020, 0021 (Overview, tray), 0028 (git context); standards §1.4, §3, §6; the issues in § Issues.
 
 ## What changed since 2026-12-06
 
@@ -1129,7 +1129,7 @@ W16, or stays NOT MEASURED on its issue.
     - bounded client queues;
     - the router: it owns the model and the handles, authorizes commands, encodes input from published modes (W9),
       and never takes a terminal lock or writes a socket;
-    - the `jetty-persist` writer; the git context host thread and its `git` subprocesses with timeouts (ADR-0018); the
+    - the `jetty-persist` writer; the git context host thread and its `git` subprocesses with timeouts (ADR-0028); the
       agent host thread and hook listener (ADR-0019); the config watch thread; the accept thread with its
       per-connection handshake threads; the per-window close threads;
     - the `jetty-tray` helper process (ADR-0021).

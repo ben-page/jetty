@@ -51,7 +51,7 @@ release", restart later or now), §7.6 (Overview actions: move to a workspace, e
 settings file is reloaded live). **Issues:** #170, #171, #42, #119, and one item each from #122, #96 and #39.
 **Binding:** `docs/engineering/standards.md`, ADR-0006 (vocabulary), ADR-0011 (no async runtime; the router never
 blocks), ADR-0012 (append-only wire), ADR-0014 (one client process per window), ADR-0015 (stopping an incompatible
-server), ADR-0018 (git context and workspaces), ADR-0021 (Overview, tray and notifications).
+server), ADR-0028 (git context and workspaces), ADR-0021 (Overview, tray and notifications).
 
 ## Owner decisions — approved (2026-12-09)
 
