@@ -25,7 +25,8 @@
 //! from the keyboard), `commands` (menu and palette
 //! commands), `dialogs` (the modal dialogs), `dialog_frame` (the frame they share), `help` (the Help menu's dialogs), `persist`
 //! (saving settings), `view_settings` (font size, tab style, tab position, saving the font
-//! size), `pointer` (mouse, wheel, separator drags), `view` (chrome and
+//! size), `pointer` (mouse and wheel), `drags`
+//! (separator and activity panel edge drags), `view` (chrome and
 //! panes), `scratch` (the drop-down scratch terminal), `windows` (opening
 //! windows, dragging tabs between them), `workspaces` (the workspace list,
 //! workspace commands, renaming, and the preferences the server needs),
@@ -44,6 +45,7 @@ mod activity_view;
 mod commands;
 mod dialog_frame;
 mod dialogs;
+mod drags;
 mod empty_window;
 mod help;
 mod ime;
