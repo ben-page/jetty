@@ -3,10 +3,12 @@
 //!
 //! # Threads
 //!
-//! [`TrayService::run`] runs on the caller's thread and never makes a bus call itself: the [`Notifier`] and the
-//! [`TrayIcon`] each live on a worker thread (`jetty-tray-notify`, `jetty-tray-icon`) that the loop feeds through
-//! bounded queues, so a hung notification server or tray host (each bus call may block for seconds) never stops
-//! the loop from reading the server. Notification ids come back from the worker over a channel. The
+//! [`TrayService::run`] runs on the caller's thread. Once started, the [`Notifier`] and the [`TrayIcon`] each
+//! live on a worker thread (`jetty-tray-notify`, `jetty-tray-icon`) that the loop feeds through bounded queues, so
+//! a hung notification server or tray host (each bus call may block for seconds) never stops the loop from
+//! reading the server. The one exception: a starter (`NotifierStarter`, `TrayStarter`) makes a bus call on the
+//! loop's thread when the user turns the setting on, so the loop may block for that call. Notification ids come
+//! back from the worker over a channel. The
 //! [`Launcher`] and the [`ConfigWriter`] run on the loop's thread: they only spawn a process or replace a file.
 
 mod follow;
@@ -288,10 +290,18 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
                     continue;
                 },
             };
-            // Whatever arrived before this event applies first: a settings reload, and the worker's results (an
-            // id the event may refer to).
+            // Whatever arrived before this event applies first: a settings reload, an enable change, and the
+            // worker's results (an id the event may refer to).
             for s in settings.try_iter() {
                 self.settings = s;
+            }
+            // So does a pending enable change: a notifier the user just turned on exists before the event that
+            // needs it. Only the last value counts.
+            if let Some(e) = enabled.try_iter().last() {
+                if self.follow(e, clock()) == Next::Stop {
+                    return;
+                }
+                done = self.notes.as_ref().map_or_else(never, |w| w.done.clone());
             }
             let now = clock();
             if !matches!(event, Event::Done(_)) {
