@@ -25,16 +25,17 @@
 //!   ([`ProbeError::TargetUnresponsive`]), so only that many keys can go to
 //!   another window.
 
+use std::fmt;
 use std::io;
 use std::sync::atomic::Ordering;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rand::Rng;
 
 use crate::frame::Region;
 use crate::gate::{self, Gate};
-use crate::probe::{FrameSource, Keyboard, Probe, ProbeConfig, ProbeError};
+use crate::probe::{FrameSource, Keyboard, Probe, ProbeConfig, ProbeError, TimedSample};
 use crate::stats::{self, Summary};
 
 /// Port: something that starts a fresh terminal under test.
@@ -50,13 +51,90 @@ pub trait Launch {
     fn launch(&self, maximized: bool) -> io::Result<Self::Running>;
 }
 
-/// A started terminal that can say whether it is still running.
+/// A started terminal that can say whether it is still running, and that
+/// may keep the probe's samples beside its own trace.
 pub trait Alive {
     /// `Ok` while every process of the terminal is running.
     ///
     /// # Errors
     /// An error naming the process that exited (or the query that failed).
     fn check_alive(&mut self) -> io::Result<()>;
+
+    /// Keeps the block's samples, once sampling has ended, if this launch
+    /// writes a latency trace that they anchor (the `jetty` preset writes them
+    /// to `probe-<n>.log` beside its `jetty-<n>.log`). Others ignore them.
+    fn record_samples(&mut self, _samples: &[SampleTimes]) {}
+}
+
+/// One sample's two ends on `CLOCK_MONOTONIC`, in nanoseconds: the clock of
+/// the latency trace's stamps ([`jetty_platform::monotonic_ns`]), so the
+/// trace's lines for this key fall inside `[injected, seen]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SampleTimes {
+    /// Just before the key was written.
+    pub injected: u64,
+    /// When the frame that showed the change arrived; `None` for a timeout.
+    pub seen: Option<u64>,
+}
+
+impl fmt::Display for SampleTimes {
+    /// The probe log's line: `injected=<ns> seen=<ns>`, or `seen=none` for a
+    /// timeout.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.seen {
+            Some(seen) => write!(f, "injected={} seen={seen}", self.injected),
+            None => write!(f, "injected={} seen=none", self.injected),
+        }
+    }
+}
+
+/// Converts an [`Instant`] to `CLOCK_MONOTONIC` nanoseconds through one pair
+/// of reads of both, taken together.
+///
+/// On Linux `Instant` reads `CLOCK_MONOTONIC` too, but does not expose its
+/// value; the pair supplies the offset. The pair's `Instant` is read between
+/// two reads of the nanosecond clock, and its value is their midpoint, so
+/// every converted stamp is off by at most half their spread (a few hundred
+/// nanoseconds). The offset is the same for every stamp, so differences
+/// between converted stamps are exact.
+#[derive(Debug, Clone, Copy)]
+pub struct MonotonicNs {
+    at: Instant,
+    ns: u64,
+}
+
+impl MonotonicNs {
+    /// Takes the pair now.
+    #[must_use]
+    pub fn now() -> Self {
+        let before = jetty_platform::monotonic_ns();
+        let at = Instant::now();
+        let after = jetty_platform::monotonic_ns();
+        Self {
+            at,
+            ns: before + after.saturating_sub(before) / 2,
+        }
+    }
+
+    /// `instant` in `CLOCK_MONOTONIC` nanoseconds.
+    #[must_use]
+    pub fn ns(&self, instant: Instant) -> u64 {
+        let nanos = |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
+        if instant >= self.at {
+            self.ns.saturating_add(nanos(instant - self.at))
+        } else {
+            self.ns.saturating_sub(nanos(self.at - instant))
+        }
+    }
+
+    /// The sample's two ends in nanoseconds.
+    #[must_use]
+    pub fn sample(&self, sample: &TimedSample) -> SampleTimes {
+        SampleTimes {
+            injected: self.ns(sample.injected),
+            seen: sample.seen.map(|seen| self.ns(seen)),
+        }
+    }
 }
 
 /// How each block runs.
@@ -245,6 +323,7 @@ where
         options,
         rng,
         progress,
+        clock: MonotonicNs::now(),
     };
     ports.block(target, 1, 1)
 }
@@ -276,6 +355,7 @@ where
         options,
         rng,
         progress,
+        clock: MonotonicNs::now(),
     };
     let of = compare_options.blocks.saturating_mul(2);
     let (mut samples_a, mut samples_b) = (Vec::new(), Vec::new());
@@ -306,6 +386,9 @@ struct Ports<'a, S, K, R> {
     options: &'a MeasureOptions,
     rng: &'a mut R,
     progress: &'a mut dyn FnMut(Progress<'_>),
+    /// Converts the samples' instants for the latency trace; taken once at
+    /// the start, so every block shares one offset.
+    clock: MonotonicNs,
 }
 
 impl<S: FrameSource, K: Keyboard, R: Rng> Ports<'_, S, K, R> {
@@ -390,7 +473,7 @@ impl<S: FrameSource, K: Keyboard, R: Rng> Ports<'_, S, K, R> {
         // Only drops while keys are being typed count: the launch, settle,
         // calibration and teardown drops are not the sampling's.
         let evicted_before = probe.source.evicted_frames();
-        let samples = match probe.sample_while(region, self.rng, &mut alive) {
+        let timed = match probe.sample_timed(region, self.rng, &mut alive) {
             Err(ProbeError::TargetGone) => {
                 let source = gone
                     .take()
@@ -400,6 +483,10 @@ impl<S: FrameSource, K: Keyboard, R: Rng> Ports<'_, S, K, R> {
             other => other.map_err(probe_error)?,
         };
         let evicted = probe.source.evicted_frames().saturating_sub(evicted_before);
+        let samples: Vec<Option<Duration>> = timed.iter().map(TimedSample::latency).collect();
+        // After sampling, so writing the log never delays a key.
+        let anchors: Vec<SampleTimes> = timed.iter().map(|t| self.clock.sample(t)).collect();
+        running.record_samples(&anchors);
         (self.progress)(Progress::Sampled {
             label,
             samples: &samples,
@@ -438,6 +525,8 @@ mod tests {
     };
 
     type Log = Rc<RefCell<Vec<String>>>;
+    /// Each block's recorded samples, in block order.
+    type Recorded = Rc<RefCell<Vec<Vec<SampleTimes>>>>;
 
     /// A target that logs launches and drops, and sets the fake screen's
     /// delay while it runs (`None`: typing never shows).
@@ -448,12 +537,14 @@ mod tests {
         alive_checks: Option<usize>,
         screen: Rc<RefCell<FakeScreen>>,
         log: Log,
+        recorded: Recorded,
     }
 
     struct FakeRunning {
         label: &'static str,
         alive_checks: Option<usize>,
         log: Log,
+        recorded: Recorded,
     }
 
     impl Launch for FakeTarget {
@@ -469,6 +560,7 @@ mod tests {
                 label: self.label,
                 alive_checks: self.alive_checks,
                 log: Rc::clone(&self.log),
+                recorded: Rc::clone(&self.recorded),
             })
         }
     }
@@ -483,6 +575,10 @@ mod tests {
                 }
                 None => Ok(()),
             }
+        }
+
+        fn record_samples(&mut self, samples: &[SampleTimes]) {
+            self.recorded.borrow_mut().push(samples.to_vec());
         }
     }
 
@@ -517,6 +613,7 @@ mod tests {
         source: crate::probe::fakes::FakeSource,
         keyboard: crate::probe::fakes::FakeKeyboard,
         log: Log,
+        recorded: Recorded,
     }
 
     impl Rig {
@@ -527,6 +624,7 @@ mod tests {
                 source,
                 keyboard,
                 log: Log::default(),
+                recorded: Recorded::default(),
             }
         }
 
@@ -537,6 +635,7 @@ mod tests {
                 alive_checks: None,
                 screen: Rc::clone(&self.screen),
                 log: Rc::clone(&self.log),
+                recorded: Rc::clone(&self.recorded),
             }
         }
 
@@ -626,6 +725,66 @@ mod tests {
         assert_eq!(report.evicted_a + report.evicted_b, total);
         assert!(report.evicted_a > 0 && report.evicted_b > 0);
         assert!(report.evicted_a < 100 && report.evicted_b < 100);
+    }
+
+    /// `injected=<ns> seen=<ns>` as its two numbers.
+    fn parse_sample_line(line: &str) -> (u64, u64) {
+        let (injected, seen) = line.split_once(' ').unwrap();
+        (
+            injected.strip_prefix("injected=").unwrap().parse().unwrap(),
+            seen.strip_prefix("seen=").unwrap().parse().unwrap(),
+        )
+    }
+
+    #[test]
+    fn samples_are_logged_in_the_monotonic_clock() {
+        // The state `only_evictions_while_sampling_are_reported` builds: A and
+        // B, one block each, on the fake screen and keyboard.
+        let mut rig = Rig::new();
+        let (a, b) = (rig.target("a", ms(10)), rig.target("b", ms(20)));
+        let start = jetty_platform::monotonic_ns();
+        let report = compare(
+            &mut rig.source,
+            &mut rig.keyboard,
+            (&a, &b),
+            &options(4),
+            &CompareOptions {
+                blocks: 1,
+                refresh_hz: 60.0,
+            },
+            &mut StdRng::seed_from_u64(1),
+            &mut |_| {},
+        )
+        .unwrap();
+        let end = jetty_platform::monotonic_ns();
+        let recorded = rig.recorded.borrow();
+        assert_eq!(recorded.len(), 2, "one record per block: {recorded:?}");
+        for (lines, samples) in recorded.iter().zip([&report.samples_a, &report.samples_b]) {
+            assert_eq!(lines.len(), samples.len(), "one line per sample");
+            for (line, sample) in lines.iter().zip(samples) {
+                let (injected, seen) = parse_sample_line(&line.to_string());
+                // The key was written during the run, on the trace's clock.
+                assert!(
+                    start <= injected && injected <= end,
+                    "{start} {injected} {end}"
+                );
+                let logged = Duration::from_nanos(seen - injected);
+                let latency = sample.unwrap();
+                assert!(
+                    logged.abs_diff(latency) <= Duration::from_micros(100),
+                    "{logged:?} vs {latency:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_timed_out_sample_is_logged_without_a_seen_time() {
+        let line = SampleTimes {
+            injected: 7,
+            seen: None,
+        };
+        assert_eq!(line.to_string(), "injected=7 seen=none");
     }
 
     #[test]

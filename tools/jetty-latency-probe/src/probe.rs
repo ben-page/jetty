@@ -88,6 +88,26 @@ pub trait Keyboard {
     fn tap(&mut self, key: Key) -> Result<Instant, ProbeError>;
 }
 
+/// One sample's two ends, on the clock of [`Keyboard::tap`] and
+/// [`Frame::captured_at`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimedSample {
+    /// The instant [`Keyboard::tap`] returned: just before the key was written.
+    pub injected: Instant,
+    /// The `captured_at` of the first frame whose region changed; `None` for a
+    /// timeout.
+    pub seen: Option<Instant>,
+}
+
+impl TimedSample {
+    /// The sample's latency (`seen - injected`), or `None` for a timeout.
+    #[must_use]
+    pub fn latency(&self) -> Option<Duration> {
+        self.seen
+            .map(|seen| seen.saturating_duration_since(self.injected))
+    }
+}
+
 /// Tuning for a probe run.
 #[derive(Debug, Clone)]
 pub struct ProbeConfig {
@@ -279,6 +299,21 @@ impl<S: FrameSource, K: Keyboard> Probe<'_, S, K> {
         rng: &mut impl Rng,
         alive: &mut dyn FnMut() -> bool,
     ) -> Result<Vec<Option<Duration>>, ProbeError> {
+        let samples = self.sample_timed(region, rng, alive)?;
+        Ok(samples.iter().map(TimedSample::latency).collect())
+    }
+
+    /// [`sample_while`](Self::sample_while), keeping each sample's two ends:
+    /// the instant the key was written and the instant its change was seen.
+    ///
+    /// # Errors
+    /// As for [`sample_while`](Self::sample_while).
+    pub fn sample_timed(
+        &mut self,
+        region: Region,
+        rng: &mut impl Rng,
+        alive: &mut dyn FnMut() -> bool,
+    ) -> Result<Vec<TimedSample>, ProbeError> {
         let mut samples = Vec::with_capacity(self.config.samples);
         let mut timeouts_in_a_row = 0;
         for i in 0..self.config.samples {
@@ -289,12 +324,11 @@ impl<S: FrameSource, K: Keyboard> Probe<'_, S, K> {
             if !alive() {
                 return Err(ProbeError::TargetGone);
             }
-            let t0 = self.keyboard.tap(key)?;
-            let latency = self.wait_for(t0, before, |reference, f| {
-                region_differs(reference, f, region)
-                    .then(|| f.captured_at.saturating_duration_since(t0))
+            let injected = self.keyboard.tap(key)?;
+            let seen = self.wait_for(injected, before, |reference, f| {
+                region_differs(reference, f, region).then_some(f.captured_at)
             })?;
-            timeouts_in_a_row = if latency.is_some() {
+            timeouts_in_a_row = if seen.is_some() {
                 0
             } else {
                 timeouts_in_a_row + 1
@@ -303,7 +337,7 @@ impl<S: FrameSource, K: Keyboard> Probe<'_, S, K> {
             if limit > 0 && timeouts_in_a_row >= limit {
                 return Err(ProbeError::TargetUnresponsive(timeouts_in_a_row));
             }
-            samples.push(latency);
+            samples.push(TimedSample { injected, seen });
         }
         Ok(samples)
     }

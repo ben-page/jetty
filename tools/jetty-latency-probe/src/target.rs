@@ -13,7 +13,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io;
+use std::io::{self, Write as _};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use rustix::process::{Pid, Signal, kill_process_group};
 
-use crate::measure::{Alive, Launch};
+use crate::measure::{Alive, Launch, SampleTimes};
 
 /// The preset names [`Target::preset`] knows.
 pub const PRESETS: [&str; 3] = ["alacritty", "spike", "jetty"];
@@ -51,7 +51,9 @@ const JETTY_SOCKET: &str = "run/jetty/server.sock";
 const JETTY_LOGS: [&str; 2] = ["server.log", "client.log"];
 /// Where each Jetty launch's logs are copied, as `jetty-<n>.log` (server
 /// first, then client), relative to the repository root: they hold the
-/// latency trace (`scripts/latency-split.sh target/gate/latency-trace/*`).
+/// latency trace. The probe writes that launch's samples beside it, as
+/// `probe-<n>.log`; `scripts/latency-split.sh --probe probe-<n>.log
+/// jetty-<n>.log` joins the two into a per-key waterfall.
 const JETTY_TRACE_DIR: &str = "target/gate/latency-trace";
 
 /// What every preset runs inside the terminal: clear the screen, then swallow
@@ -92,8 +94,9 @@ pub enum Target {
         server: PathBuf,
         /// The `jetty` client binary.
         client: PathBuf,
-        /// Where each launch's logs are copied, as `jetty-<n>.log`; emptied
-        /// at this process's first launch.
+        /// Where each launch's logs are copied, as `jetty-<n>.log`, and its
+        /// samples written, as `probe-<n>.log`; emptied at this process's
+        /// first launch.
         trace_dir: PathBuf,
     },
     /// Any shell command that opens a terminal window and stays in the
@@ -249,6 +252,7 @@ impl Target {
         let mut running = Running {
             children: Vec::new(),
             trace_copy: None,
+            sample_log: None,
             private_root: None,
         };
         match self {
@@ -285,8 +289,9 @@ impl Target {
                 );
                 prepare_jetty_root(&root)?;
                 let logs = JETTY_LOGS.map(|name| root.join(name));
-                let copy_to = next_trace_log(trace_dir)?;
+                let (copy_to, sample_log) = next_trace_logs(trace_dir)?;
                 running.trace_copy = Some((logs.to_vec(), copy_to.clone()));
+                running.sample_log = Some(sample_log);
                 let socket = root.join(JETTY_SOCKET);
                 let [server_log, client_log] = &logs;
                 // The private root goes when `running` drops, after the logs
@@ -329,6 +334,28 @@ impl Launch for Target {
 impl Alive for Running {
     fn check_alive(&mut self) -> io::Result<()> {
         Running::check_alive(self)
+    }
+
+    /// Writes `samples` to this launch's probe log, one
+    /// `injected=<ns> seen=<ns>` line each; a failed write loses only the
+    /// trace's anchor, so it is reported and sampling's result stands.
+    fn record_samples(&mut self, samples: &[SampleTimes]) {
+        let Some(log) = &self.sample_log else {
+            return;
+        };
+        let write = || -> io::Result<()> {
+            let mut out = io::BufWriter::new(File::create(log)?);
+            for sample in samples {
+                writeln!(out, "{sample}")?;
+            }
+            out.flush()
+        };
+        if let Err(e) = write() {
+            eprintln!(
+                "latency-probe: could not write the samples to {}: {e}",
+                log.display()
+            );
+        }
     }
 }
 
@@ -443,10 +470,10 @@ fn jetty_env(
     env
 }
 
-/// The file the next Jetty launch's logs are copied to: `jetty-<n>.log` in
-/// `trace_dir`, counting launches in this process. The first launch empties
-/// `trace_dir`, so it holds one run's launches only.
-fn next_trace_log(trace_dir: &Path) -> io::Result<PathBuf> {
+/// The next Jetty launch's files ([`trace_logs`]): the file its logs are
+/// copied to, and its probe log; `<n>` counts launches in this process. The
+/// first launch empties `trace_dir`, so it holds one run's launches only.
+fn next_trace_logs(trace_dir: &Path) -> io::Result<(PathBuf, PathBuf)> {
     static LAUNCHES: AtomicUsize = AtomicUsize::new(0);
     let n = LAUNCHES.fetch_add(1, Ordering::Relaxed) + 1;
     if n == 1 {
@@ -456,11 +483,21 @@ fn next_trace_log(trace_dir: &Path) -> io::Result<PathBuf> {
         }
     }
     std::fs::create_dir_all(trace_dir)?;
-    Ok(trace_dir.join(format!("jetty-{n}.log")))
+    Ok(trace_logs(trace_dir, n))
 }
 
 /// `e` with where the failed launch's server and client stderr can be read:
 /// the file the logs are copied to when the launch ends.
+/// Launch `n`'s two files in `trace_dir`: `jetty-<n>.log` (its server and
+/// client logs) and `probe-<n>.log` (the probe's samples, which
+/// `scripts/latency-split.sh --probe` joins with it).
+fn trace_logs(trace_dir: &Path, n: usize) -> (PathBuf, PathBuf) {
+    (
+        trace_dir.join(format!("jetty-{n}.log")),
+        trace_dir.join(format!("probe-{n}.log")),
+    )
+}
+
 fn naming_log(e: &io::Error, log: &Path) -> io::Error {
     io::Error::new(
         e.kind(),
@@ -566,6 +603,9 @@ pub struct Running {
     /// Jetty's logs in the private root and the file they are copied to once
     /// the children are gone.
     trace_copy: Option<(Vec<PathBuf>, PathBuf)>,
+    /// Where the probe's samples for this launch go (`probe-<n>.log`, beside
+    /// the launch's `jetty-<n>.log`); `None` for targets without a trace.
+    sample_log: Option<PathBuf>,
     /// Jetty's private directory. Last, so it is removed after
     /// [`Drop::drop`] has killed the children that use it.
     private_root: Option<tempfile::TempDir>,
@@ -758,6 +798,50 @@ mod tests {
         std::fs::remove_file(&client).unwrap();
         copy_launch_logs(&[server, client], &to).unwrap();
         assert_eq!(std::fs::read_to_string(&to).unwrap(), "server line\n");
+    }
+
+    #[test]
+    fn a_launch_numbers_its_probe_log_like_its_jetty_log() {
+        let dir = Path::new("/tmp/trace");
+        assert_eq!(
+            trace_logs(dir, 3),
+            (dir.join("jetty-3.log"), dir.join("probe-3.log"))
+        );
+    }
+
+    #[test]
+    fn samples_are_written_to_the_launch_probe_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("probe-1.log");
+        let mut running = Running {
+            children: Vec::new(),
+            trace_copy: None,
+            sample_log: Some(log.clone()),
+            private_root: None,
+        };
+        let samples = [
+            SampleTimes {
+                injected: 100,
+                seen: Some(250),
+            },
+            SampleTimes {
+                injected: 400,
+                seen: None,
+            },
+        ];
+        running.record_samples(&samples);
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            "injected=100 seen=250\ninjected=400 seen=none\n"
+        );
+        // A launch without a trace keeps nothing.
+        let mut untraced = Running {
+            children: Vec::new(),
+            trace_copy: None,
+            sample_log: None,
+            private_root: None,
+        };
+        untraced.record_samples(&samples);
     }
 
     #[test]
@@ -1064,6 +1148,7 @@ Num       RefCount Protocol Flags    Type St Inode Path
         let mut running = Running {
             children: vec![("a".into(), a), ("b".into(), b)],
             trace_copy: None,
+            sample_log: None,
             private_root: None,
         };
         running.check_alive().unwrap();

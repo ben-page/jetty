@@ -20,6 +20,7 @@ crossbeam-channel.workspace = true
 ctrlc.workspace = true
 evdev.workspace = true
 futures-lite.workspace = true
+jetty-platform.workspace = true
 pipewire.workspace = true
 rand.workspace = true
 rustix.workspace = true

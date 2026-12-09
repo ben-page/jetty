@@ -1809,6 +1809,7 @@ dependencies = [
  "ctrlc",
  "evdev",
  "futures-lite",
+ "jetty-platform",
  "pipewire",
  "rand",
  "rustix 1.1.6",
