@@ -504,6 +504,9 @@ mod tests {
             },
             ClientMsg::ToggleScratch,
             ClientMsg::PromoteScratch,
+            ClientMsg::PromotePane {
+                term: crate::TerminalId(3),
+            },
         ] {
             assert!(validate_client_msg(&msg).is_ok(), "{msg:?}");
         }

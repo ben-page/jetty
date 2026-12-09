@@ -65,4 +65,5 @@ pub use search::{CaseMode, Direction, PatternKind, SearchOutcome, SearchQuery};
 /// - 13: `ScrollToOffset`, an absolute viewport offset.
 /// - 14: `MarkAllSeen`; `Preview` may name the window's own terminal, and a subscribed window's panes
 ///   count as hidden except its preview (#128).
-pub const PROTO_VERSION: u32 = 14;
+/// - 15: `PromotePane`.
+pub const PROTO_VERSION: u32 = 15;

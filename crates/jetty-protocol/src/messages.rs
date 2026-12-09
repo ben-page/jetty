@@ -1252,6 +1252,12 @@ pub enum ClientMsg {
     /// The Overview's Clear all: mark every terminal in every workspace seen,
     /// as `MarkSeen` does for one. Appended in `PROTO_VERSION` 14.
     MarkAllSeen,
+    /// Turn a pane of this window's workspace into a new tab after its own.
+    /// Appended in `PROTO_VERSION` 15.
+    PromotePane {
+        /// The pane's terminal.
+        term: TerminalId,
+    },
 }
 
 /// Messages from server to client.
@@ -1522,7 +1528,15 @@ mod tests {
         msgs.extend(client_msgs_since_12());
         msgs.extend(client_msgs_since_13());
         msgs.extend(client_msgs_since_14());
+        msgs.extend(client_msgs_since_15());
         msgs
+    }
+
+    /// Client messages appended in `PROTO_VERSION` 15.
+    fn client_msgs_since_15() -> Vec<ClientMsg> {
+        vec![ClientMsg::PromotePane {
+            term: TerminalId(3),
+        }]
     }
 
     /// Client messages appended in `PROTO_VERSION` 14.

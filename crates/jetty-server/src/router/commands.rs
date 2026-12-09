@@ -142,6 +142,7 @@ impl Router {
                 self.model.toggle_scratch(ws, live)
             }
             ClientMsg::PromoteScratch => self.model.promote_scratch(ws),
+            ClientMsg::PromotePane { term } => self.model.promote_pane(ws, term.into()),
             ClientMsg::Focus { term } => self.model.focus(ws, term.into()),
             ClientMsg::SelectTab { index } => self.model.select_tab(ws, index_of(index)),
             ClientMsg::MoveTab { from, to } => {
