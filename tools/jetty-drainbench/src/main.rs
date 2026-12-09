@@ -26,7 +26,8 @@
 //! jetty-drainbench --idle SECS [--terminals N] [--services] [--cwd DIR] [--cmd CMD]
 //! ```
 //!
-//! `--idle SECS` measures an idle server instead of a drain: it opens
+//! `--idle SECS` measures an idle server instead of a drain (the total counts every thread of this process,
+//! including the bench's own in-process client threads; the per-thread lines let the reader exclude them): it opens
 //! `--terminals` tabs (default 1) running `--cmd` (default `sleep infinity`)
 //! in `--cwd` (default the current folder), settles for 5 s, snapshots the
 //! threads, waits `SECS`, and prints every active thread's CPU time and
@@ -344,6 +345,9 @@ const IDLE_SETTLE: Duration = Duration::from_secs(5);
 /// them: its `HostSpawner::new(vec![Box::new(GitProvider::new())],
 /// HostConfig::default())` (`run`), and the adapters, consent store, hook
 /// socket and `AgentHost::start` of its `start_agents`.
+///
+/// Unlike `apps/server`, which falls back to `NoAgents` when the agent host cannot start, this fails hard: a
+/// bench that quietly measured a different server would report numbers for something else.
 ///
 /// Safety: this bench must never write the owner's Claude Code configuration.
 /// The Claude adapter reads the owner's real config folder (the same
@@ -740,8 +744,10 @@ mod tests {
 
     #[test]
     fn idle_and_cat_are_exclusive() {
-        assert!(args(&["--idle", "30", "f"]).is_err());
-        assert!(args(&["f", "--idle", "30"]).is_err());
+        for argv in [["--idle", "30", "f"], ["f", "--idle", "30"]] {
+            let err = args(&argv).unwrap_err().to_string();
+            assert!(err.contains("--idle and FILE are exclusive"), "{err}");
+        }
     }
 
     #[test]
