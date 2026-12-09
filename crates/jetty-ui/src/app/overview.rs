@@ -1,6 +1,7 @@
 //! The Overview overlay in the window: opening, closing and toggling it,
-//! feeding it server messages and keys, preparing and drawing it over the
-//! pane area, and carrying out what it asks for. The overlay never changes
+//! feeding it server messages and keys, preparing and drawing it (a panel
+//! over the whole window, or all of an empty window under its menu bar),
+//! and carrying out what it asks for. The overlay never changes
 //! pane geometry, so nothing here sends `Resize`, `Scroll` or `Mouse`.
 
 use std::time::Instant;

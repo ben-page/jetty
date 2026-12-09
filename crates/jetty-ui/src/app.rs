@@ -29,10 +29,12 @@
 //! windows, dragging tabs between them), `workspaces` (the workspace list,
 //! workspace commands, renaming, and the preferences the server needs),
 //! `activity_view` (the activity panel beside agent terminals), `overview`
-//! (the Overview overlay over the pane area), `empty_window` (a window with
-//! no workspace, showing only the Overview), `raise` (raising this window
-//! and others with activation tokens, reporting focus), `search` (the search
-//! bar: its keys, the server's answers, the highlights and the overlay),
+//! (the Overview: a centred panel over the whole dimmed window, or all of
+//! the window under the menu bar when it has no workspace), `empty_window`
+//! (a window with no workspace, showing only the Overview), `raise`
+//! (raising this window and others with activation tokens, reporting
+//! focus), `search` (the search bar: its keys, the server's answers, the
+//! highlights and the overlay),
 //! `select_mode` (keyboard select-and-copy: its keys, cursor and hint), and in
 //! tests only `test_support` (a `ClientApp` without a window, for routing
 //! tests).

@@ -417,7 +417,7 @@ fn search_box(ui: &mut Ui, s: &OverviewState, width: f32, focused: bool, c: &Chr
             Align2::LEFT_CENTER,
             "Search sessions",
             font.clone(),
-            c.text,
+            c.dim,
         );
         text_left
     } else {

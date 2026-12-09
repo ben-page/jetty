@@ -3,8 +3,9 @@
 //! separators and the focus border). Open activity panels are carved from
 //! their panes here and drawn by `activity_view`. The scratch terminal is
 //! drawn over them (see `scratch`), then the search bar (see `search`) or
-//! select mode's hint (see `select_mode`), and the Overview overlay last,
-//! over everything in the pane area (see `overview`).
+//! select mode's hint (see `select_mode`), and the Overview last: a panel
+//! over the whole window, chrome included, or all of the window under the
+//! menu bar when it has no workspace (see `overview`).
 
 use egui::{
     Color32, CornerRadius, EventFilter, Frame, Id, Margin, Sense, Stroke, StrokeKind, Ui, pos2,
