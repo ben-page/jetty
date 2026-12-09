@@ -209,6 +209,11 @@ pub struct StatusEngine {
 }
 
 impl StatusEngine {
+    /// Replaces the time limits; the next tick applies them to running timers.
+    pub fn set_thresholds(&mut self, t: StatusThresholds) {
+        self.t = t;
+    }
+
     /// An engine with the given thresholds, for a visible terminal with a shell in the foreground.
     pub fn new(t: StatusThresholds) -> Self {
         Self {
@@ -471,6 +476,26 @@ mod tests {
 
     fn engine() -> StatusEngine {
         StatusEngine::new(StatusThresholds::default())
+    }
+
+    #[test]
+    fn set_thresholds_applies_to_a_running_command() {
+        let run = |new: Option<StatusThresholds>| {
+            let mut e = engine();
+            e.apply(started(), secs(0));
+            e.apply(StatusInput::ForegroundShell(false), secs(0));
+            if let Some(t) = new {
+                e.set_thresholds(t);
+            }
+            let changed = e.tick(secs(2));
+            (changed, e.status())
+        };
+        assert_eq!(run(None), (false, Status::Idle));
+        let short = StatusThresholds {
+            long_running: secs(1),
+            ..StatusThresholds::default()
+        };
+        assert_eq!(run(Some(short)), (true, Status::Working));
     }
 
     fn report(state: ReportState, id: Option<&str>) -> StatusReport {

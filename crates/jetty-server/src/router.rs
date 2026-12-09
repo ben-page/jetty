@@ -30,6 +30,7 @@ mod end_workspace;
 mod input;
 mod launch;
 mod layout;
+mod live_settings;
 mod observers;
 mod overview_actions;
 mod queries;
@@ -54,7 +55,7 @@ use crate::persist::PersistWriter;
 use crate::view::{
     StatusParts, ViewInputs, session_views, tab_title, terminal_cwd, workspace_view,
 };
-use crate::{ServerConfig, ServerError};
+use crate::{LiveSettings, ServerConfig, ServerError};
 use context::ContextToRouter;
 use launch::{launch_of, path_of};
 use observers::{Observer, shown_elsewhere};
@@ -102,6 +103,10 @@ enum Wake {
     Disconnected,
     /// End everything and exit.
     Shutdown,
+    /// A changed `config.toml` arrived (D9).
+    Live(LiveSettings),
+    /// The live settings channel's sender is gone.
+    LiveGone,
     /// The shutdown channel's sender is gone.
     ShutdownGone,
 }
@@ -212,6 +217,8 @@ pub(crate) struct Router {
     /// A message here ends everything (`SIGTERM`); replaced by `never()`
     /// once its sender is gone.
     shutdown: Receiver<()>,
+    /// Settings that change while the server runs; see `live_settings`.
+    live: Receiver<LiveSettings>,
     sink: Arc<dyn TerminalSink>,
     damage: Arc<DamageMap>,
     /// No exit before the first client: the server is started for one. A
@@ -307,6 +314,7 @@ impl Router {
             held_hint: None,
             rx,
             shutdown,
+            live: cfg.live,
             sink: Arc::new(ServerSink::new(
                 Arc::clone(&damage),
                 Arc::clone(&activity),
@@ -342,7 +350,13 @@ impl Router {
         let mut next_poll = Instant::now() + BUSY_POLL;
         loop {
             match self.next(next_poll) {
-                Wake::Msg(m) => self.handle(m),
+                Wake::Msg(m) => {
+                    self.apply_pending_live();
+                    self.handle(m);
+                }
+                Wake::Live(s) => self.apply_live(s),
+                // A disconnected channel is ready on every wait: stop watching it.
+                Wake::LiveGone => self.live = never(),
                 Wake::Timeout => {}
                 Wake::ShutdownGone => {
                     // Nobody can signal any more: stop watching (a
@@ -406,6 +420,7 @@ impl Router {
             select! {
                 recv(self.rx) -> m => m.map_or(Wake::Disconnected, Wake::Msg),
                 recv(self.shutdown) -> s => s.map_or(Wake::ShutdownGone, |()| Wake::Shutdown),
+                recv(self.live) -> s => s.map_or(Wake::LiveGone, Wake::Live),
             }
         } else {
             let left = self
@@ -414,6 +429,7 @@ impl Router {
             select! {
                 recv(self.rx) -> m => m.map_or(Wake::Disconnected, Wake::Msg),
                 recv(self.shutdown) -> s => s.map_or(Wake::ShutdownGone, |()| Wake::Shutdown),
+                recv(self.live) -> s => s.map_or(Wake::LiveGone, Wake::Live),
                 default(left) => Wake::Timeout,
             }
         }

@@ -111,6 +111,30 @@ pub struct ServerConfig {
     /// Log the latency split trace's server half: for each key, the update that answered it, at `info` on
     /// target `jetty_latency` (`JETTY_LATENCY_TRACE=1`; see `crate::latency`). Off, nothing is recorded.
     pub latency_trace: bool,
+    /// Settings that change while the server runs (D9). The router applies the newest pending value;
+    /// `crossbeam_channel::never()` for none.
+    pub live: Receiver<LiveSettings>,
+}
+
+/// What the server applies while it runs when `config.toml` changes (D9).
+///
+/// `status` reaches every terminal at once; the rest applies to terminals started after the change.
+#[derive(Clone, Debug)]
+pub struct LiveSettings {
+    /// Program and arguments started in new terminals (see [`shell_choice`]).
+    pub shell: Vec<String>,
+    /// Tried in order when `shell` cannot be started.
+    pub fallback_shells: Vec<Vec<String>>,
+    /// Scrollback lines kept per new terminal.
+    pub scrollback: usize,
+    /// Whether new terminals speak the kitty keyboard protocol.
+    pub kitty_keyboard: bool,
+    /// Whether new shells get integration when a launch does not say.
+    pub shell_integration: bool,
+    /// The time limits of every terminal's status.
+    pub status: StatusThresholds,
+    /// `[notifications] enabled || [tray] enabled` (Task 7).
+    pub helper_wanted: bool,
 }
 
 /// A [`ContextSpawner`] whose service resolves nothing: terminals never get

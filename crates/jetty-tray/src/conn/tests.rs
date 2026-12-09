@@ -112,6 +112,7 @@ impl Server {
             hook_socket: None,
             helper: None,
             latency_trace: false,
+            live: crossbeam_channel::never(),
         };
         let (stop, stopped) = bounded::<()>(1);
         let (finished, done) = bounded::<()>(1);

@@ -61,6 +61,14 @@ impl StatusBoard {
         }
     }
 
+    /// Replaces the time limits of every engine, present and future.
+    pub(crate) fn set_thresholds(&mut self, thresholds: StatusThresholds) {
+        self.thresholds = thresholds;
+        for s in self.slots.values_mut() {
+            s.engine.set_thresholds(thresholds);
+        }
+    }
+
     /// Gives terminal `t` an engine, hidden until a window shows it.
     pub(crate) fn register(&mut self, t: TerminalId, now: Duration) {
         let mut engine = StatusEngine::new(self.thresholds);

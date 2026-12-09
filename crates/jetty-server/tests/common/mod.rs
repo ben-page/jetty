@@ -28,7 +28,8 @@ use jetty_protocol::{
 };
 use jetty_pty::{PtyError, PtySpawner, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};
 use jetty_server::{
-    AgentEvents, NoAgents, NoContext, QueueBudget, ServerConfig, ServerError, run_with_shutdown,
+    AgentEvents, LiveSettings, NoAgents, NoContext, QueueBudget, ServerConfig, ServerError,
+    run_with_shutdown,
 };
 use tempfile::TempDir;
 
@@ -83,6 +84,23 @@ impl TestServer {
         s
     }
 
+    /// A server whose settings follow the returned sender (D9); the
+    /// configuration is changed by `tweak` first.
+    pub fn start_live(tweak: impl FnOnce(&mut ServerConfig)) -> (Self, Sender<LiveSettings>) {
+        let state = tempfile::tempdir().expect("state dir");
+        let (tx, rx) = unbounded();
+        let mut s = Self::start_inner(
+            state.path(),
+            |cfg| {
+                tweak(cfg);
+                cfg.live = rx;
+            },
+            never(),
+        );
+        s.state_tmp = Some(state);
+        (s, tx)
+    }
+
     fn start_inner(
         state: &Path,
         tweak: impl FnOnce(&mut ServerConfig),
@@ -111,6 +129,7 @@ impl TestServer {
             hook_socket: None,
             helper: None,
             latency_trace: false,
+            live: never(),
         };
         tweak(&mut cfg);
         let (tx, done) = unbounded();

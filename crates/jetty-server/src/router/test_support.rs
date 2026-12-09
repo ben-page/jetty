@@ -61,6 +61,7 @@ pub(super) fn router() -> Router {
             hook_socket: None,
             helper: None,
             latency_trace: false,
+            live: crossbeam_channel::never(),
         },
         Instant::now(),
         rx,

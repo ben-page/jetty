@@ -222,8 +222,8 @@ pub struct TabSettings {
 pub struct KeyboardSettings {
     /// Whether programs in terminals may turn on the kitty keyboard protocol
     /// (`CSI > flags u`) and ask for its flags (`CSI ? u`). Off, the terminal
-    /// ignores both and keys arrive as legacy xterm sequences. The server reads
-    /// it at start, so it applies to terminals started after that. Default true.
+    /// ignores both and keys arrive as legacy xterm sequences. The server follows
+    /// the file while it runs; a change applies to terminals started after it. Default true.
     pub kitty_protocol: bool,
     /// Whether the window accepts input-method (IME) composition. The client
     /// reads it and applies a change live. Default true.

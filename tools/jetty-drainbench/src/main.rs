@@ -335,6 +335,7 @@ fn server_config(cmd: String, scrollback: usize, state: &Path) -> ServerConfig {
         hook_socket: None,
         helper: None,
         latency_trace: false,
+        live: crossbeam_channel::never(),
     }
 }
 

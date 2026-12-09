@@ -49,7 +49,7 @@ use jetty_platform::{
 };
 use jetty_pty::{PtySpawner, install_shell_integration};
 use jetty_server::{
-    AgentEvents, HelperExit, HelperLauncher, NoAgents, QueueBudget, ServerConfig,
+    AgentEvents, HelperExit, HelperLauncher, LiveSettings, NoAgents, QueueBudget, ServerConfig,
     run_with_shutdown, shell_choice,
 };
 use tracing_subscriber::filter::{LevelFilter, Targets};
@@ -75,6 +75,36 @@ fn status_thresholds(s: &StatusSettings) -> StatusThresholds {
         long_running: secs(s.long_running_secs),
         quiet_after: secs(s.quiet_after_secs),
         busy_min: secs(s.busy_min_secs),
+    }
+}
+
+/// What the router applies of `s` while the server runs (D9).
+fn live_settings(s: &jetty_config::Settings) -> LiveSettings {
+    let (shell, fallback_shells) = shell_choice(
+        s.shell.clone(),
+        jetty_platform::login_shell(),
+        std::env::var("SHELL").ok(),
+    );
+    LiveSettings {
+        shell,
+        fallback_shells,
+        scrollback: s.scrollback_lines,
+        kitty_keyboard: s.keyboard.kitty_protocol,
+        shell_integration: s.shell_integration.enabled,
+        status: status_thresholds(&s.status),
+        helper_wanted: s.notifications.enabled || s.tray.enabled,
+    }
+}
+
+/// The watcher's callback: a good reload goes to the router; a file that fails to load changes nothing.
+fn forward_reloads(
+    tx: crossbeam_channel::Sender<LiveSettings>,
+) -> impl Fn(Result<jetty_config::Settings, jetty_config::ConfigError>) + Send + 'static {
+    move |r| match r {
+        Ok(s) => {
+            let _ = tx.send(live_settings(&s));
+        }
+        Err(e) => tracing::warn!(error = %e, "the settings file did not reload; nothing changed"),
     }
 }
 
@@ -459,6 +489,12 @@ fn serve() -> anyhow::Result<()> {
     // when the last handle goes, after the router.
     let agent_events = AgentEvents::default();
     let (agents, hook_socket) = start_agents(&dir, &state, &agent_events);
+    // After the lock and the listener: a second server has exited before it watches. Kept until the
+    // server returns; without it the server runs on the settings it started with.
+    let (live_tx, live) = crossbeam_channel::unbounded();
+    let _watcher = jetty_config::watch(&config_path(), forward_reloads(live_tx))
+        .inspect_err(|e| tracing::warn!(error = %e, "settings will not follow the file"))
+        .ok();
     tracing::info!(shell = ?shell, pid = std::process::id(), "server starting");
     run_with_shutdown(
         listener,
@@ -484,6 +520,7 @@ fn serve() -> anyhow::Result<()> {
             hook_socket,
             helper: tray_launcher(std::env::var("JETTY_TRAY").ok().as_deref()),
             latency_trace,
+            live,
         },
         shutdown,
     )
@@ -497,6 +534,53 @@ mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Cursor};
     use std::time::Instant;
+
+    #[test]
+    fn live_settings_maps_every_field() {
+        let mut s = jetty_config::Settings::default();
+        s.shell = Some(vec!["/bin/zsh".into(), "-l".into()]);
+        s.scrollback_lines = 321;
+        s.keyboard.kitty_protocol = false;
+        s.shell_integration.enabled = false;
+        s.status.long_running_secs = 3;
+        s.status.quiet_after_secs = 4;
+        s.status.busy_min_secs = 5;
+        s.notifications.enabled = false;
+        s.tray.enabled = false;
+        let live = live_settings(&s);
+        assert_eq!(live.shell, vec!["/bin/zsh".to_owned(), "-l".to_owned()]);
+        assert!(!live.fallback_shells.contains(&live.shell));
+        assert!(live.fallback_shells.contains(&vec!["/bin/sh".to_owned()]));
+        assert_eq!(live.scrollback, 321);
+        assert!(!live.kitty_keyboard);
+        assert!(!live.shell_integration);
+        assert_eq!(live.status, status_thresholds(&s.status));
+        assert_eq!(live.status.long_running, Duration::from_secs(3));
+        assert!(!live.helper_wanted);
+        // Either switch keeps the helper wanted.
+        s.tray.enabled = true;
+        assert!(live_settings(&s).helper_wanted);
+        s.tray.enabled = false;
+        s.notifications.enabled = true;
+        assert!(live_settings(&s).helper_wanted);
+    }
+
+    #[test]
+    fn bad_file_changes_nothing() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let on_change = forward_reloads(tx);
+        on_change(Err(jetty_config::ConfigError::Parse {
+            path: "config.toml".into(),
+            line: 1,
+            col: 1,
+            message: "bad".into(),
+        }));
+        assert!(rx.try_recv().is_err(), "an error sends nothing");
+        let mut s = jetty_config::Settings::default();
+        s.scrollback_lines = 99;
+        on_change(Ok(s));
+        assert_eq!(rx.try_recv().expect("a good reload").scrollback, 99);
+    }
 
     #[test]
     fn second_signal_rules() {
