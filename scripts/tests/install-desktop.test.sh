@@ -32,6 +32,25 @@ t_exports_exist_at_their_size() {
   done
   [ -z "$missing" ] && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "wrong or missing:$missing"
 }
+# Renders the symbolic icon at 22 px as Plasma's icon loader does: the content of the SVG's
+# <style id="current-color-scheme"> is replaced by the panel's colours. Prints the drawn pixels' grey range "min max"
+# (0..1) over the panel background $2, ColorScheme-Text being $1.
+plasma_render() {
+  sed -E "s|(<style[^>]*id=\"current-color-scheme\"[^>]*>)[^<]*|\1.ColorScheme-Text { color:$1; }|" \
+    "$HERE/assets/icons/jetty-symbolic.svg" > "$TMP/sym.svg"
+  rsvg-convert --width 22 --height 22 --background-color="$2" "$TMP/sym.svg" --output "$TMP/sym.png"
+  magick "$TMP/sym.png" -colorspace Gray -format '%[fx:minima] %[fx:maxima]' info:
+}
+t_symbolic_icon_takes_the_panel_text_colour() {
+  if ! command -v rsvg-convert >/dev/null || ! command -v magick >/dev/null; then
+    echo "SKIP ${FUNCNAME[0]}: needs rsvg-convert and magick"; return
+  fi
+  # Breeze Dark and Breeze panels: the icon's lightest pixel on dark, its darkest on light, must be near the text.
+  read -r _ dark_max < <(plasma_render '#fcfcfc' '#202326')
+  read -r light_min _ < <(plasma_render '#232629' '#eff0f1')
+  awk -v d="$dark_max" -v l="$light_min" 'BEGIN { exit !(d > 0.9 && l < 0.2) }' \
+    && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "lightest on dark=$dark_max (want > 0.9), darkest on light=$light_min (want < 0.2)"
+}
 t_install_writes_entry_and_icons() {
   home a; out="$(install)"; rc=$?; missing=""
   while read -r f; do [ -s "$D/$f" ] || missing+=" $f"; done < <(expected)

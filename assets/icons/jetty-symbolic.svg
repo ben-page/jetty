@@ -1,8 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- Jetty symbolic icon for panels and trays: the app icon's prompt, deck and two pilings in one colour, on a 16 px
-     grid. #2e3436 is the freedesktop symbolic colour; GTK and Plasma recolour it to match the panel. -->
+     grid. Plasma replaces the current-color-scheme stylesheet with the panel's colours, so ColorScheme-Text follows
+     the panel text; GTK overrides the fill with the panel's foreground. #2e3436 (the freedesktop symbolic colour) is
+     only what a host that does neither draws. -->
 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
-  <g fill="#2e3436">
+  <style type="text/css" id="current-color-scheme">.ColorScheme-Text { color:#2e3436; }</style>
+  <g fill="currentColor" class="ColorScheme-Text">
     <path d="M3.207 0.793 L7.707 5.293 A1 1 0 0 1 7.707 6.707 L3.207 11.207 A1 1 0 0 1 1.793 9.793 L5.586 6 L1.793 2.207 A1 1 0 0 1 3.207 0.793 Z"/>
     <rect x="1" y="12" width="14" height="2" rx="0.5"/>
     <rect x="3" y="14" width="2" height="2"/>
