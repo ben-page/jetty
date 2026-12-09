@@ -1,17 +1,22 @@
-//! The overlay's keys: Ctrl+Tab cycles the focus; in the list the arrows,
-//! page keys, Home and End select, Enter opens (Shift: in a new window),
-//! Delete ends, Ctrl+Enter or the Menu key opens the row menu and Escape
-//! closes; in the filter Left and Right pick a chip; in the preview every
-//! key is typed into the previewed terminal except the configured chords of
-//! the Overview and Paste (R15). No F-keys.
+//! The overlay's keys: Ctrl+Tab cycles the focus (list, toolbar, preview)
+//! and Ctrl+F goes to the search box from the list or toolbar. In the list
+//! the arrows, page keys, Home and End select, Left and Right fold, Enter
+//! opens (Shift: in a new window), Delete ends and Ctrl+Enter or the Menu
+//! key opens the row menu. In the toolbar typing edits the search, Tab and
+//! Shift+Tab move between its items, Left, Right or Space toggle the
+//! grouping, Left and Right pick the workspace view's filter, and Down or
+//! Enter return to the list. Outside the preview Escape clears a search,
+//! else closes. In the preview every key is typed into the previewed
+//! terminal except the configured chords of the Overview and Paste (R15).
+//! No F-keys.
 
 use egui::{Event, Key, Modifiers};
 use jetty_config::Action;
 use jetty_protocol::{ClientMsg, KeyKind};
 
 use super::actions::RowAction;
-use super::model::{Place, Row, select_next};
-use super::overlay::{CHIPS, Effect, Focus, OverviewState};
+use super::model::{GroupBy, Place, Row, select_next};
+use super::overlay::{CHIPS, Effect, Focus, OverviewState, ToolbarItem};
 use crate::input::{check_paste, is_modifier};
 use crate::input_router::Routed;
 use crate::shortcuts::match_action;
@@ -54,6 +59,14 @@ impl OverviewState {
             self.paste_for = None;
             return;
         }
+        if let Event::Text(text) = ev {
+            if self.searching() {
+                let mut query = self.list.query.clone();
+                query.extend(text.chars().filter(|c| !c.is_control()));
+                self.set_query(query);
+            }
+            return;
+        }
         let Event::Key {
             key,
             pressed: true,
@@ -67,10 +80,64 @@ impl OverviewState {
             self.effects.push(Effect::RunAction(Action::OpenOverview));
         } else if self.menu.is_some() {
             self.menu_key(*key, has_workspace);
-        } else if self.focus == Focus::Filter {
-            self.filter_key(*key);
+        } else if *key == Key::F && modifiers.ctrl && !modifiers.alt && !modifiers.shift {
+            self.focus = Focus::Toolbar;
+            self.toolbar = ToolbarItem::Search;
+        } else if *key == Key::Escape {
+            self.escape();
+        } else if self.focus == Focus::Toolbar {
+            self.toolbar_key(*key, *modifiers);
         } else {
             self.list_key(*key, *modifiers, has_workspace);
+        }
+    }
+
+    /// Whether typing edits the search: the keys are in the search box.
+    fn searching(&self) -> bool {
+        self.focus == Focus::Toolbar && self.toolbar == ToolbarItem::Search && self.menu.is_none()
+    }
+
+    /// Escape outside the preview: clears a search, else closes.
+    fn escape(&mut self) {
+        if self.list.query.is_empty() {
+            self.effects.push(Effect::Close);
+        } else {
+            self.set_query(String::new());
+        }
+    }
+
+    /// A key on the toolbar's item. Printable keys do nothing here: their
+    /// text (an `Event::Text`) is what the search box takes.
+    fn toolbar_key(&mut self, key: Key, mods: Modifiers) {
+        let group = self.list.group;
+        // Show is not there in the status view (picked with the mouse
+        // before the grouping changed): the keys act on Group by.
+        let item = match self.toolbar {
+            ToolbarItem::Show if group == GroupBy::Status => ToolbarItem::GroupBy,
+            item => item,
+        };
+        match (item, key) {
+            (_, Key::Tab) => {
+                self.toolbar = if mods.shift {
+                    item.prev(group)
+                } else {
+                    item.next(group)
+                };
+            }
+            (_, Key::ArrowDown | Key::Enter) => self.focus = Focus::List,
+            (ToolbarItem::Search, Key::Backspace) => {
+                let mut query = self.list.query.clone();
+                query.pop();
+                self.set_query(query);
+            }
+            (ToolbarItem::GroupBy, Key::ArrowLeft | Key::ArrowRight | Key::Space) => {
+                self.set_group(match group {
+                    GroupBy::Status => GroupBy::Workspace,
+                    GroupBy::Workspace => GroupBy::Status,
+                });
+            }
+            (ToolbarItem::Show, _) => self.filter_key(key),
+            _ => {}
         }
     }
 
@@ -147,7 +214,6 @@ impl OverviewState {
                 }
             }
             Key::ArrowLeft | Key::ArrowRight => self.fold_selected(key == Key::ArrowLeft),
-            Key::Escape => self.effects.push(Effect::Close),
             Key::Enter if mods.ctrl => self.open_menu(None),
             Key::Menu => self.open_menu(None),
             Key::Enter if mods.shift => self.choose(RowAction::OpenInNewWindow, has_workspace),
@@ -163,8 +229,8 @@ impl OverviewState {
         }
     }
 
-    /// Left folds the selected workspace section (or Recently closed),
-    /// Right opens it.
+    /// Left folds the selected workspace section (or Recently closed, or
+    /// Quiet), Right opens it.
     fn fold_selected(&mut self, fold: bool) {
         match self.selected.and_then(|i| self.rows().get(i)) {
             Some(&Row::Workspace { id, collapsed, .. }) if collapsed != fold => {
@@ -211,6 +277,8 @@ impl OverviewState {
         }
     }
 
+    /// Show's keys: Left and Right pick the previous or next filter, Home
+    /// and End the first or last.
     fn filter_key(&mut self, key: Key) {
         let at = CHIPS
             .iter()
@@ -222,11 +290,6 @@ impl OverviewState {
             Key::ArrowRight => (at + 1) % n,
             Key::Home => 0,
             Key::End => n - 1,
-            Key::Escape => return self.effects.push(Effect::Close),
-            Key::ArrowDown | Key::Enter => {
-                self.focus = Focus::List;
-                return;
-            }
             _ => return,
         };
         self.set_filter(CHIPS[to]);

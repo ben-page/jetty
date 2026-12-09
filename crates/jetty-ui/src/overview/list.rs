@@ -9,7 +9,7 @@ use jetty_protocol::{AttentionView, OverviewView, StatusView};
 
 use super::actions::RowAction;
 use super::model::{Place, Row, StateFilter};
-use super::overlay::{CHIPS, Effect, Focus, OverviewState};
+use super::overlay::{CHIPS, Effect, Focus, OverviewState, ToolbarItem};
 use crate::status::marker;
 
 /// A row's height, in points.
@@ -185,7 +185,7 @@ pub(super) fn action_label(a: RowAction, view: &OverviewView) -> String {
 pub(super) fn chips(ui: &mut Ui, rect: Rect, s: &mut OverviewState) {
     let mut picked = None;
     let mut close = false;
-    let focus = s.focus == Focus::Filter;
+    let focus = s.focus == Focus::Toolbar && s.toolbar == ToolbarItem::Show;
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
         // The Close button at the right first; the chips fill what is left
         // of it, so they cannot push it out of view.
@@ -215,7 +215,8 @@ pub(super) fn chips(ui: &mut Ui, rect: Rect, s: &mut OverviewState) {
     });
     if let Some(f) = picked {
         s.set_filter(f);
-        s.focus = Focus::Filter;
+        s.focus = Focus::Toolbar;
+        s.toolbar = ToolbarItem::Show;
     }
     if close {
         s.effects.push(Effect::Close);

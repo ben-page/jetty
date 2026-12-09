@@ -640,7 +640,12 @@ fn drags_end_when_a_dialog_opens() {
 fn drags_end_when_the_overview_opens() {
     drags_end_when(
         |app| {
-            let ov = OverviewState::new(OverviewRequest::Show, None, &app.bindings);
+            let ov = OverviewState::new(
+                OverviewRequest::Show,
+                None,
+                &app.bindings,
+                app.overview_list.clone(),
+            );
             app.overview = Some(ov);
         },
         |app| app.overview = None,

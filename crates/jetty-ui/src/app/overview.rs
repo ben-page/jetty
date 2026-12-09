@@ -23,8 +23,9 @@ use crate::overview::preview::preview_key;
 use crate::term_view::TermView;
 
 impl ClientApp {
-    /// Opens the overlay for `request`; already open, a Quit and End
-    /// Everything request raises its list there.
+    /// Opens the overlay for `request` with the grouping, filter and search
+    /// it had when last closed; already open, a Quit and End Everything
+    /// request raises its list there.
     pub(super) fn open_overview(&mut self, request: OverviewRequest) {
         if let Some(ov) = &mut self.overview {
             ov.request(request);
@@ -33,19 +34,22 @@ impl ClientApp {
                 request,
                 self.key_target(),
                 &self.bindings,
+                self.overview_list.clone(),
             ));
         }
         self.refresh_overview();
         self.ctx.request_repaint();
     }
 
-    /// Closes the overlay: the subscription and the preview stop, and the
-    /// preview's GPU state goes. (In a window with no workspace closing the
-    /// overlay closes the window instead: see `close_overlay`.)
+    /// Closes the overlay: the subscription and the preview stop, the
+    /// preview's GPU state goes, and the window keeps its grouping, filter
+    /// and search for the next opening. (In a window with no workspace
+    /// closing the overlay closes the window instead: see `close_overlay`.)
     pub(super) fn close_overview(&mut self) {
         let Some(ov) = self.overview.take() else {
             return;
         };
+        self.overview_list = ov.list_options();
         // Its updates still in flight are dropped, not kept as a stray copy
         // (only while the window has a workspace: see `route_update`). A
         // dropped update the window later needs, such as the first full one

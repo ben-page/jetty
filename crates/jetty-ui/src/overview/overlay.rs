@@ -1,11 +1,11 @@
-//! The overlay's state: the cached rows, selection, filter, keyboard focus,
-//! the previewed terminal, the row menu, and what the window must do
-//! ([`Effect`]s and an [`OverviewDialog`]).
+//! The overlay's state: the cached rows, selection, grouping, filter and
+//! search, keyboard focus, the previewed terminal, the row menu, and what
+//! the window must do ([`Effect`]s and an [`OverviewDialog`]).
 //!
 //! Logic only, tested without a window: the window feeds it views, events
 //! and screen updates, draws it (`draw`) and carries out its effects. Rows
-//! are rebuilt when the view, the filter, the folds or the window's inputs
-//! (Recently closed, its workspace) change, never per frame.
+//! are rebuilt when the view, the list options, the folds or the window's
+//! inputs (Recently closed, its workspace) change, never per frame.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -20,7 +20,9 @@ use jetty_protocol::{
 use super::actions::{Outcome, RowAction, outcome, quit_all_text, row_actions};
 use super::dialogs::OverviewDialog;
 use super::list::{self, RowText};
-use super::model::{Collapsed, GroupBy, Keep, ListOptions, Row, StateFilter, rows, select_next};
+use super::model::{
+    Collapsed, GroupBy, Keep, ListOptions, Row, STATUS_ORDER, StateFilter, rows, select_next,
+};
 use super::preview::PreviewGrid;
 use crate::app::WindowTarget;
 use crate::input_router::KeyRouter;
@@ -33,19 +35,19 @@ pub enum Focus {
     /// The rows: arrows select, Enter opens.
     #[default]
     List,
-    /// The filter chips: Left and Right pick one.
-    Filter,
+    /// The toolbar: search, grouping and (in the workspace view) Show.
+    Toolbar,
     /// The preview: keys are typed into the previewed terminal.
     Preview,
 }
 
 impl Focus {
-    /// The next one in Ctrl+Tab order: List, Filter, Preview, List.
+    /// The next one in Ctrl+Tab order: List, Toolbar, Preview, List.
     #[must_use]
     pub fn next(self) -> Self {
         match self {
-            Self::List => Self::Filter,
-            Self::Filter => Self::Preview,
+            Self::List => Self::Toolbar,
+            Self::Toolbar => Self::Preview,
             Self::Preview => Self::List,
         }
     }
@@ -55,8 +57,43 @@ impl Focus {
     pub fn prev(self) -> Self {
         match self {
             Self::List => Self::Preview,
-            Self::Filter => Self::List,
-            Self::Preview => Self::Filter,
+            Self::Toolbar => Self::List,
+            Self::Preview => Self::Toolbar,
+        }
+    }
+}
+
+/// The toolbar's item the keyboard is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(crate) enum ToolbarItem {
+    /// The search box: typing edits the query.
+    #[default]
+    Search,
+    /// Group by Status or Workspace: Left, Right or Space toggles.
+    GroupBy,
+    /// The status filter (the workspace view only): Left and Right pick.
+    Show,
+}
+
+impl ToolbarItem {
+    /// The next one in Tab order under grouping `group`: Search, Group by,
+    /// then Show in the workspace view, back to Search.
+    #[must_use]
+    pub(crate) fn next(self, group: GroupBy) -> Self {
+        match (self, group) {
+            (Self::Search, _) => Self::GroupBy,
+            (Self::GroupBy, GroupBy::Workspace) => Self::Show,
+            (Self::GroupBy | Self::Show, _) => Self::Search,
+        }
+    }
+
+    /// The previous one (Shift+Tab).
+    #[must_use]
+    pub(crate) fn prev(self, group: GroupBy) -> Self {
+        match (self, group) {
+            (Self::Search, GroupBy::Workspace) => Self::Show,
+            (Self::Search, GroupBy::Status) | (Self::Show, _) => Self::GroupBy,
+            (Self::GroupBy, _) => Self::Search,
         }
     }
 }
@@ -147,6 +184,11 @@ pub(crate) fn route_update(
     }
 }
 
+/// The status view's heading for `status`: its own, or `None` for Quiet.
+fn heading(status: StatusView) -> Option<StatusView> {
+    STATUS_ORDER.contains(&status).then_some(status)
+}
+
 /// What identifies a selectable row across rebuilds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RowKey {
@@ -195,6 +237,8 @@ pub(crate) struct OverviewState {
     pub(crate) selected: Option<usize>,
     /// Where the keys go.
     pub(crate) focus: Focus,
+    /// The toolbar's item the keys go to while the toolbar has them.
+    pub(crate) toolbar: ToolbarItem,
     /// The terminal the preview shows (the selected terminal row's).
     pub(crate) preview: Option<TerminalId>,
     /// The previewed terminal's screen as the server streams it, for a
@@ -213,16 +257,22 @@ pub(crate) struct OverviewState {
     /// The preview's heading, rebuilt when the preview or rows change.
     pub(super) title: String,
     stale: bool,
-    /// The filter the rows were last built with: a selected row is pinned
-    /// only while the filter stays (its status changed, not the filter).
-    built_filter: StateFilter,
-    /// The pin the rows were last built with.
+    /// The options the rows were last built with: a selected row is pinned
+    /// only while they stay (its status changed, not the grouping, filter
+    /// or query).
+    built: ListOptions,
+    /// The pin the rows were last built with, while the selection stays on
+    /// its terminal.
     built_keep: Option<Keep>,
+    /// Some terminal is Done, Failed or New output (Clear all), from the
+    /// view.
+    clearable: bool,
     rebuilds: u64,
     selected_key: Option<RowKey>,
     /// The terminal to select first (the window's focused one).
     initial: Option<TerminalId>,
-    /// The terminal the server was last asked to stream (`Preview`).
+    /// The terminal the server streams as the preview: the previewed one
+    /// unless it is this window's own (whose screen the window has).
     streamed: Option<TerminalId>,
     /// A Quit and End Everything list waits for the view.
     quit_all: bool,
@@ -254,21 +304,22 @@ pub(crate) struct OverviewState {
 
 impl OverviewState {
     /// The overlay as it opens for `request`, with `focus` (the window's
-    /// focused terminal) to select once the rows arrive and the configured
-    /// `bindings`. Its first effect subscribes to the Overview.
+    /// focused terminal) to select once the rows arrive, the configured
+    /// `bindings` and the `list` options it had when last closed. Its first
+    /// effect subscribes to the Overview.
     pub(crate) fn new(
         request: OverviewRequest,
         focus: Option<TerminalId>,
         bindings: &[(Chord, Action)],
+        list: ListOptions,
     ) -> Self {
         let mut s = Self {
-            list: ListOptions {
-                group: GroupBy::Workspace,
-                ..ListOptions::default()
-            },
+            built: list.clone(),
+            list,
             collapsed: Collapsed::default(),
             selected: None,
             focus: Focus::List,
+            toolbar: ToolbarItem::Search,
             preview: None,
             preview_view: None,
             dialog: None,
@@ -279,8 +330,8 @@ impl OverviewState {
             chip_labels: list::chip_labels(None),
             title: String::new(),
             stale: true,
-            built_filter: StateFilter::All,
             built_keep: None,
+            clearable: false,
             rebuilds: 0,
             selected_key: None,
             initial: focus,
@@ -353,7 +404,7 @@ impl OverviewState {
     /// while connecting never reached the server.
     pub(crate) fn resubscribe(&self) -> Vec<ClientMsg> {
         let mut out = vec![ClientMsg::SubscribeOverview { on: true }];
-        if let Some(term) = self.streamed {
+        if let Some(term) = self.preview {
             out.push(ClientMsg::Preview { term: Some(term) });
         }
         out
@@ -368,6 +419,12 @@ impl OverviewState {
                 self.terminals.insert(t.view.id, t.view.clone());
             }
         }
+        self.clearable = self.terminals.values().any(|t| {
+            matches!(
+                t.status,
+                StatusView::Done | StatusView::Failed | StatusView::NewOutput
+            )
+        });
         self.chip_labels = list::chip_labels(Some(&view));
         self.view = Some(view);
         self.stale = true;
@@ -407,11 +464,12 @@ impl OverviewState {
         let here = mine
             .and_then(|id| view.workspaces.iter().find(|w| w.id == id))
             .and_then(|w| w.window);
-        // A selected terminal that stops matching the filter stays until
-        // the selection leaves it: the list never moves on by itself
-        // because looking at a row cleared it.
+        // A selected terminal whose status changed holds its place (under
+        // its heading, or against the filter) until the selection leaves
+        // it: the list never moves on by itself because looking at a row
+        // cleared it. A changed grouping, filter or query never pins.
         let keep = match self.selected_key {
-            Some(RowKey::Terminal(t)) if self.list.filter == self.built_filter => {
+            Some(RowKey::Terminal(t)) if self.list == self.built => {
                 // The pin the rows were last built with holds while the
                 // selection stays on its terminal (a row's own status is
                 // not the heading it was listed under); else the row's
@@ -428,7 +486,9 @@ impl OverviewState {
             }
             _ => None,
         };
-        self.built_filter = self.list.filter;
+        if self.built != self.list {
+            self.built.clone_from(&self.list);
+        }
         self.built_keep = keep;
         self.rows = rows(view, closed, &self.list, &self.collapsed, here, keep);
         self.texts = list::texts(&self.rows);
@@ -486,9 +546,14 @@ impl OverviewState {
         if self.menu.as_ref().is_some_and(|m| m.key != key) {
             self.menu = None;
         }
-        if self.selected_key != Some(key) && self.pinned_selected() {
-            // The pinned row goes once the selection leaves it.
-            self.stale = true;
+        if self.selected_key != Some(key) {
+            if self.pinned_selected() {
+                // The pinned row goes once the selection leaves it.
+                self.stale = true;
+            }
+            // The pin goes with the selection, even if it comes back
+            // before the rows are rebuilt.
+            self.built_keep = None;
         }
         self.selected = Some(i);
         self.selected_key = Some(key);
@@ -496,13 +561,20 @@ impl OverviewState {
         self.follow_selection();
     }
 
-    /// Whether the selected row is a terminal the filter no longer matches
-    /// (kept only because it is selected).
+    /// Whether the selected row is a terminal listed where it is only
+    /// because it is selected: one the filter no longer matches, or under a
+    /// heading that is no longer its status's.
     fn pinned_selected(&self) -> bool {
-        matches!(
-            self.selected.and_then(|i| self.rows.get(i)),
-            Some(Row::Terminal { status, .. }) if !self.list.filter.shows(*status)
-        )
+        let Some(&Row::Terminal { id, status, .. }) = self.selected.and_then(|i| self.rows.get(i))
+        else {
+            return false;
+        };
+        match self.list.group {
+            GroupBy::Workspace => !self.list.filter.shows(status),
+            GroupBy::Status => self
+                .built_keep
+                .is_some_and(|k| k.term == id && heading(k.status) != heading(status)),
+        }
     }
 
     pub(super) fn move_selection(&mut self, delta: isize) {
@@ -512,14 +584,19 @@ impl OverviewState {
     }
 
     /// Points the preview at the selected terminal row and tells the server
-    /// what to stream: nothing for this window's own terminals, whose
-    /// screens it has.
+    /// which terminal it is, own or not: the server counts only the preview
+    /// as looked at while the Overview covers the panes, and streams it
+    /// unless one of this window's visible panes shows it. Updates of an own
+    /// terminal go to the window's copy, which is the screen the preview
+    /// reads for it (so an own terminal in a background tab shows live);
+    /// [`streamed`](Self::streamed) tracks only other workspaces' terminals.
     fn follow_selection(&mut self) {
         let (preview, own) = match self.selected.and_then(|i| self.rows.get(i)) {
             Some(Row::Terminal { id, here, .. }) => (Some(*id), *here),
             _ => (None, false),
         };
-        if preview != self.preview {
+        let changed = preview != self.preview;
+        if changed {
             self.preview = preview;
             self.typed = None;
             // A release owed to the old preview must not reach the new one.
@@ -532,14 +609,17 @@ impl OverviewState {
             .filter(|_| preview.is_some())
             .map_or_else(String::new, |t| t.heading.clone());
         let stream = preview.filter(|_| !own);
-        if stream != self.streamed {
+        let restream = stream != self.streamed;
+        if restream {
             if let Some(old) = self.streamed {
                 self.effects.push(Effect::StreamStopped(old));
             }
             self.streamed = stream;
             self.preview_view = None;
+        }
+        if changed || restream {
             self.effects
-                .push(Effect::Send(ClientMsg::Preview { term: stream }));
+                .push(Effect::Send(ClientMsg::Preview { term: preview }));
         }
     }
 
@@ -548,6 +628,60 @@ impl OverviewState {
         if filter != self.list.filter {
             self.list.filter = filter;
             self.stale = true;
+        }
+    }
+
+    /// The grouping, filter and search, for the window to keep while the
+    /// overlay is closed.
+    pub(crate) fn list_options(&self) -> ListOptions {
+        self.list.clone()
+    }
+
+    /// Groups the list by `g`. The filter is kept for the workspace view;
+    /// the status view has no Show, so the keyboard leaves it.
+    pub(crate) fn set_group(&mut self, g: GroupBy) {
+        if g != self.list.group {
+            self.list.group = g;
+            self.stale = true;
+        }
+        if g == GroupBy::Status && self.toolbar == ToolbarItem::Show {
+            self.toolbar = ToolbarItem::GroupBy;
+        }
+    }
+
+    /// Searches for `q` (blank: everything).
+    pub(crate) fn set_query(&mut self, q: String) {
+        if q != self.list.query {
+            self.list.query = q;
+            self.stale = true;
+        }
+    }
+
+    /// Whether Clear all has something to clear: some terminal in any
+    /// workspace is Done, Failed or New output.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the footer's Clear all, drawn in plan ui-refresh-2 Task 5"
+        )
+    )]
+    pub(crate) fn clearable(&self) -> bool {
+        self.clearable
+    }
+
+    /// Clear all: every terminal's Done, Failed and New output is marked
+    /// seen (the server's `MarkAllSeen`); nothing when there is none.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the footer's Clear all, drawn in plan ui-refresh-2 Task 5"
+        )
+    )]
+    pub(crate) fn clear_all(&mut self) {
+        if self.clearable {
+            self.effects.push(Effect::Send(ClientMsg::MarkAllSeen));
         }
     }
 

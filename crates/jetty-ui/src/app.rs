@@ -594,6 +594,9 @@ pub struct ClientApp {
     toasts: crate::toast::Toasts,
     /// The Overview overlay, while open.
     overview: Option<crate::overview::overlay::OverviewState>,
+    /// The Overview's grouping, filter and search while it is closed: they
+    /// last for the window's life (never saved), Status by default.
+    overview_list: crate::overview::ListOptions,
     /// Terminals the Overview stopped previewing since the last workspace
     /// view: their late updates are dropped (see `overlay::route_update`).
     stopped_previews: Vec<TerminalId>,
@@ -738,6 +741,7 @@ impl ClientApp {
             workspaces: workspaces::WorkspacesUi::default(),
             toasts: crate::toast::Toasts::default(),
             overview: None,
+            overview_list: crate::overview::ListOptions::default(),
             stopped_previews: Vec::new(),
             pending_overview: opts.overview,
             empty,

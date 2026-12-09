@@ -131,7 +131,9 @@ impl ClientApp {
         self.empty = super::empty_window::EmptyWindow::new(&AttachTo::Default);
         // The new connection never subscribed.
         self.stopped_previews.clear();
-        if self.overview.take().is_some() {
+        if let Some(ov) = self.overview.take() {
+            // The window keeps the options for its life.
+            self.overview_list = ov.list_options();
             self.removed.push(crate::overview::preview::preview_key());
         }
     }
