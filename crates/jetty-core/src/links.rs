@@ -85,7 +85,7 @@ fn ends_token(c: char) -> bool {
     c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '<' | '>')
 }
 
-/// Finds the link covering byte offset `at` in `line`, if any. Linear in the token around `at`.
+/// Finds the link covering byte offset `at` in `line`, if any. Linear in the token around `at`: each scan is one pass.
 pub fn detect(line: &str, at: usize) -> Option<Detected> {
     if at >= line.len() {
         return None;
@@ -139,48 +139,74 @@ fn bounds_in(
 }
 
 fn detect_url(token: &str, base: usize, at: usize) -> Option<Detected> {
+    // Candidate starts at or before `at`. Only the first and the last are tried (two linear trims), so a token
+    // full of schemes costs no more than a token without.
+    let mut first = None;
+    let mut last = None;
     for scheme in URL_SCHEMES {
         for (s, _) in token.match_indices(scheme) {
+            if s + base > at {
+                break;
+            }
             let prev_ok = token[..s]
                 .chars()
                 .next_back()
                 .is_none_or(|c| !c.is_alphanumeric());
-            if !prev_ok || s + base > at {
-                continue;
+            if prev_ok {
+                first = Some(first.map_or((s, scheme.len()), |f: (usize, usize)| {
+                    if s < f.0 { (s, scheme.len()) } else { f }
+                }));
+                last = Some(last.map_or((s, scheme.len()), |l: (usize, usize)| {
+                    if s > l.0 { (s, scheme.len()) } else { l }
+                }));
             }
-            let end = s + trim_url_end(&token[s..]);
-            if end - s > scheme.len() && at < base + end {
-                let url = token[s..end].to_owned();
-                return Some(Detected {
-                    range: base + s..base + end,
-                    kind: DetectedKind::Url(url),
-                });
-            }
+        }
+    }
+    for (s, scheme_len) in [first, last].into_iter().flatten() {
+        let end = s + trim_url_end(&token[s..]);
+        if end - s > scheme_len && at < base + end {
+            return Some(Detected {
+                range: base + s..base + end,
+                kind: DetectedKind::Url(token[s..end].to_owned()),
+            });
         }
     }
     None
 }
 
-/// The length of `url` after dropping trailing punctuation and closers with no opener inside it.
+/// The length of `url` after dropping trailing punctuation and closers with no opener inside it. Linear: the
+/// bracket counts are taken once and adjusted as characters drop.
 fn trim_url_end(url: &str) -> usize {
+    let count = |c: char| url.matches(c).count();
+    let (mut round, mut square, mut curly) = (
+        (count('('), count(')')),
+        (count('['), count(']')),
+        (count('{'), count('}')),
+    );
     let mut end = url.len();
-    loop {
-        let cur = &url[..end];
-        let Some(last) = cur.chars().next_back() else {
-            return end;
-        };
+    while let Some(last) = url[..end].chars().next_back() {
         let drop = match last {
             '.' | ',' | ';' | ':' | '!' | '?' => true,
-            ')' => cur.matches(')').count() > cur.matches('(').count(),
-            ']' => cur.matches(']').count() > cur.matches('[').count(),
-            '}' => cur.matches('}').count() > cur.matches('{').count(),
+            ')' if round.1 > round.0 => {
+                round.1 -= 1;
+                true
+            }
+            ']' if square.1 > square.0 => {
+                square.1 -= 1;
+                true
+            }
+            '}' if curly.1 > curly.0 => {
+                curly.1 -= 1;
+                true
+            }
             _ => false,
         };
         if !drop {
-            return end;
+            break;
         }
         end -= last.len_utf8();
     }
+    end
 }
 
 fn detect_path(line: &str, start: usize, end: usize, at: usize) -> Option<Detected> {

@@ -273,3 +273,32 @@ fn a_uri_over_4096_bytes_is_dropped() {
     let over = format!("https://x.org/{}", "a".repeat(MAX_URI_BYTES - 13));
     assert_eq!(r(&RawLink::Uri(over), None, false), None);
 }
+
+#[test]
+fn adversarial_url_tokens_stay_fast() {
+    let tokens = [
+        format!("{}{}", "http://".repeat(500), ")".repeat(500)),
+        format!("{}{}", "https://(".repeat(400), ")]}".repeat(200)),
+        format!("{}{}", "file://[{(".repeat(300), ")]}.,".repeat(200)),
+    ];
+    for l in &tokens {
+        let t = Instant::now();
+        for at in [0, l.len() / 2, l.len() - 1] {
+            let _ = detect(l, at);
+        }
+        assert!(
+            t.elapsed() < Duration::from_millis(100),
+            "took {:?}",
+            t.elapsed()
+        );
+    }
+    // A trailing closer is still outside the range.
+    let l = format!("{}{}", "http://".repeat(500), ")".repeat(500));
+    assert_eq!(detect(&l, l.len() - 1), None);
+}
+
+#[test]
+fn file_urls_are_not_links_when_remote() {
+    assert_eq!(r(&uri("file:///x"), None, true), None);
+    assert_eq!(r(&uri("file://localhost/x"), None, true), None);
+}
