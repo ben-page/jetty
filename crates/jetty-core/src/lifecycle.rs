@@ -17,6 +17,7 @@ pub const DEFAULT_TITLE: &str = "terminal";
 
 mod command;
 mod overview;
+mod promote;
 mod scratch;
 mod windows;
 mod workspaces;
