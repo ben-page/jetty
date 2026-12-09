@@ -12,7 +12,7 @@ In `~/.config/jetty/config.toml`:
 new_terminal = "tab"        # "tab" (default) or "window"
 
 [workspaces]
-window_mode = "window"      # "window" (default) or "switcher"
+window_mode = "window"      # "window" (default), "switcher" or "single"
 auto_per_repo = false       # true or false (default)
 ```
 
@@ -64,6 +64,8 @@ about 2 seconds of a branch switch made elsewhere, for example in another termin
 The **Workspace** menu holds:
 
 - **New Workspace**, **Rename Workspace…** and **End Workspace…** (see [Ending a workspace](#ending-a-workspace)).
+  A new workspace gets a two-word name such as `brave-otter`; a workspace made for a repository takes the
+  repository's name, and a workspace you renamed keeps its name.
 - **Switch to Workspace:** every workspace, the current one checked. One shown in another window is marked
   "(in another window)".
 - **Move Tab to Workspace** and **Move Pane to Workspace:** the other workspaces, then New Workspace. A pane can move

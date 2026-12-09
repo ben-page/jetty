@@ -32,7 +32,7 @@ tray, so everything below is reachable without one.
   and the branch. In a narrow list a row takes two lines: the title, then workspace · folder · branch. The
   [`[overview] rows`](settings.md#overview) setting can fix either.
 - **Group by Workspace** lists workspaces as sections, with their terminals grouped by worktree when they are in a git
-  repository, and each terminal's status at the right. A workspace shows its window, or is marked detached.
+  repository, and each terminal's status at the right. Each workspace is a card. A workspace shows its window, or is marked detached.
   **Recently closed** lists sessions you can restore. **Show** narrows the list to one status (All, Needs you,
   Failed, Done, Working, Gone quiet, New output).
 - **Clear all**, under the list, marks every Done, Failed and New output session seen, in every workspace. It shows
