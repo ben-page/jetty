@@ -19,7 +19,8 @@
 //! [`ClientApp::hover`] moves the pointer between frames.
 //! [`ClientApp::overview_frame`] runs one frame of the open Overview (its
 //! keys, then its drawing over [`AREA`]) a tenth of a second after the last,
-//! so a press and the next frame's release are an egui click.
+//! so a press and the next frame's release are an egui click;
+//! [`ClientApp::overview_frame_at`] runs one at a given time.
 //! [`ClientApp::window_frame`] runs one frame in the window's order without
 //! the renderer: the Overview's keys, the preview's hold, the pane pass (its
 //! resizes) and the Overview's drawing.
@@ -445,12 +446,19 @@ impl ClientApp {
     /// click): the overlay takes `events` as keys, is drawn over [`AREA`]
     /// (the whole window), then `after` draws over it, as a popup drawn
     /// later in the frame would.
-    pub(super) fn overview_frame(
+    pub(super) fn overview_frame(&mut self, events: &[Event], after: impl FnMut(&egui::Context)) {
+        let time = self.ctx.input(|i| i.time) + 0.1;
+        self.overview_frame_at(time, events, after);
+    }
+
+    /// [`Self::overview_frame`] with the clock at `time` seconds (it must
+    /// not go back).
+    pub(super) fn overview_frame_at(
         &mut self,
+        time: f64,
         events: &[Event],
         mut after: impl FnMut(&egui::Context),
     ) {
-        let time = self.ctx.input(|i| i.time) + 0.1;
         self.pass_with(time, events.to_vec(), |app, _| {
             app.events = events.to_vec();
             app.overview_keys();

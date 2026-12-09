@@ -284,3 +284,174 @@ fn single_mode_opening_a_detached_workspace_shows_it_here_and_closes() {
         "the Overview closes, as for this window's own workspace"
     );
 }
+
+/// Two primary clicks at `pos` whose presses are `gap` seconds apart, each
+/// released 0.05 s after its press (so release to release is `gap` too).
+fn clicks_apart(app: &mut ClientApp, pos: Pos2, gap: f64) {
+    let button = |pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    let t0 = app.ctx.input(|i| i.time) + 1.0;
+    app.overview_frame_at(t0, &[Event::PointerMoved(pos), button(true)], |_| {});
+    app.overview_frame_at(t0 + 0.05, &[button(false)], |_| {});
+    app.overview_frame_at(t0 + gap, &[button(true)], |_| {});
+    app.overview_frame_at(t0 + gap + 0.05, &[button(false)], |_| {});
+    app.overview_frame_at(t0 + gap + 0.15, &[], |_| {});
+}
+
+/// A double click on a row opens it at the pace a terminal pane takes as
+/// a double click (`MULTI_CLICK_SECS`), not only at egui's default 0.3 s;
+/// two clicks further apart than that are two single clicks in both.
+#[test]
+fn a_double_click_opens_a_row_at_the_panes_pace() {
+    use crate::input_router::{ClickCounter, MULTI_CLICK_SECS};
+    use jetty_protocol::{Pos, ScreenView};
+    let reveal_3 = ClientMsg::Reveal {
+        term: term(3),
+        activation_token: None,
+    };
+    let row_center = |app: &ClientApp| {
+        let ov = app.overview.as_ref().expect("open");
+        assert!(
+            matches!(ov.rows()[4], Row::Terminal { id, .. } if id == term(3)),
+            "{:?}",
+            ov.rows()
+        );
+        let tops = ov.row_tops();
+        let list = layout().list;
+        pos2(
+            list.center().x,
+            list.top() + f32::midpoint(tops[4], tops[5]),
+        )
+    };
+    let pane_count = |gap: f64| {
+        let mut pane = ClickCounter::default();
+        let at = Pos::new(ScreenView::Primary, 0, 0);
+        pane.press(0.0, at);
+        pane.press(gap, at)
+    };
+
+    let inside = MULTI_CLICK_SECS - 0.05;
+    assert_eq!(pane_count(inside), 2, "a pane's double click");
+    let mut app = with_two_cards();
+    let p = row_center(&app);
+    clicks_apart(&mut app, p, inside);
+    let sent = app.take_sent();
+    assert!(sent.contains(&reveal_3), "not opened: {sent:?}");
+
+    let outside = MULTI_CLICK_SECS + 0.05;
+    assert_eq!(pane_count(outside), 1, "two of a pane's single clicks");
+    let mut app = with_two_cards();
+    let p = row_center(&app);
+    clicks_apart(&mut app, p, outside);
+    let sent = app.take_sent();
+    assert!(!sent.contains(&reveal_3), "opened: {sent:?}");
+}
+
+/// A click on one row and, at once, a double click on the next: the
+/// double click opens the second row (egui's own count would make it a
+/// triple click, since it does not check where the first click was).
+#[test]
+fn a_double_click_right_after_a_click_on_another_row_opens() {
+    let mut app = with_two_cards();
+    let (a, b) = {
+        let ov = app.overview.as_ref().expect("open");
+        assert!(
+            matches!(ov.rows()[4], Row::Terminal { id, .. } if id == term(3)),
+            "{:?}",
+            ov.rows()
+        );
+        let tops = ov.row_tops();
+        let list = layout().list;
+        let at = |i: usize| {
+            pos2(
+                list.center().x,
+                list.top() + f32::midpoint(tops[i], tops[i + 1]),
+            )
+        };
+        (at(2), at(4))
+    };
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    let t0 = app.ctx.input(|i| i.time) + 1.0;
+    let frames = [
+        (0.0, vec![Event::PointerMoved(a), button(a, true)]),
+        (0.05, vec![button(a, false)]),
+        (0.15, vec![Event::PointerMoved(b), button(b, true)]),
+        (0.2, vec![button(b, false)]),
+        (0.3, vec![button(b, true)]),
+        (0.35, vec![button(b, false)]),
+        (0.45, vec![]),
+    ];
+    for (n, (dt, events)) in frames.into_iter().enumerate() {
+        app.overview_frame_at(t0 + dt, &events, |_| {});
+        if n == 1 {
+            let ov = app.overview.as_ref().expect("open");
+            assert_eq!(
+                ov.selected,
+                Some(2),
+                "the first click selects the other row"
+            );
+        }
+    }
+    let sent = app.take_sent();
+    assert!(
+        sent.contains(&ClientMsg::Reveal {
+            term: term(3),
+            activation_token: None,
+        }),
+        "not opened: {sent:?}"
+    );
+}
+
+/// A click on a row, one on blank panel space, then one on the row again,
+/// all within `MULTI_CLICK_SECS`: no double click (a press elsewhere ends
+/// the row's count, as it does in a pane).
+#[test]
+fn a_click_elsewhere_between_two_clicks_on_a_row_is_no_double_click() {
+    let mut app = with_two_cards();
+    let row = {
+        let ov = app.overview.as_ref().expect("open");
+        let tops = ov.row_tops();
+        let list = layout().list;
+        pos2(
+            list.center().x,
+            list.top() + f32::midpoint(tops[4], tops[5]),
+        )
+    };
+    let panel = layout().panel;
+    let blank = pos2(panel.left() + 6.0, panel.center().y);
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    let t0 = app.ctx.input(|i| i.time) + 1.0;
+    for (dt, events) in [
+        (0.0, vec![Event::PointerMoved(row), button(row, true)]),
+        (0.05, vec![button(row, false)]),
+        (0.1, vec![Event::PointerMoved(blank), button(blank, true)]),
+        (0.15, vec![button(blank, false)]),
+        (0.2, vec![Event::PointerMoved(row), button(row, true)]),
+        (0.25, vec![button(row, false)]),
+        (0.35, vec![]),
+    ] {
+        app.overview_frame_at(t0 + dt, &events, |_| {});
+    }
+    let sent = app.take_sent();
+    assert!(
+        !sent.contains(&ClientMsg::Reveal {
+            term: term(3),
+            activation_token: None,
+        }),
+        "opened: {sent:?}"
+    );
+}

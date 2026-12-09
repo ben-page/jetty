@@ -328,20 +328,32 @@ impl WheelAccum {
     }
 }
 
-/// Seconds between presses that still count as one multi-click.
+/// Seconds between presses that still count as one multi-click: in a
+/// terminal pane and on an Overview row.
 pub const MULTI_CLICK_SECS: f64 = 0.4;
 
-/// Counts single, double and triple clicks at one cell.
-#[derive(Debug, Default)]
-pub struct ClickCounter {
-    last: Option<(f64, Pos)>,
+/// Counts single, double and triple clicks on one target: a cell (`Pos`,
+/// in a pane) or an Overview row. A press continues the count when it is on
+/// the previous press's target within [`MULTI_CLICK_SECS`] of it.
+#[derive(Debug)]
+pub struct ClickCounter<K = Pos> {
+    last: Option<(f64, K)>,
     count: u8,
 }
 
-impl ClickCounter {
+impl<K> Default for ClickCounter<K> {
+    fn default() -> Self {
+        Self {
+            last: None,
+            count: 0,
+        }
+    }
+}
+
+impl<K: Copy + PartialEq> ClickCounter<K> {
     /// Registers a press at `at` at time `now` (seconds) and returns the
     /// click count: 1, 2 or 3 (a fourth click starts over).
-    pub fn press(&mut self, now: f64, at: Pos) -> u8 {
+    pub fn press(&mut self, now: f64, at: K) -> u8 {
         let continues = self
             .last
             .is_some_and(|(t, pos)| pos == at && now - t <= MULTI_CLICK_SECS);

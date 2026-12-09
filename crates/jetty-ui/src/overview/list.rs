@@ -17,8 +17,9 @@ use super::actions::RowAction;
 use super::card::{self, RowLook};
 pub(super) use super::card::{CARD_GAP, CARD_PAD, CardPart};
 use super::model::{GroupBy, Place, Row, StateFilter};
-use super::overlay::{Effect, Focus, OverviewState, SHOW_FILTERS, ToolbarItem};
+use super::overlay::{Effect, Focus, OverviewState, SHOW_FILTERS, ToolbarItem, key_of};
 use crate::chrome::ChromeColors;
+use crate::input_router::ClickCounter;
 use crate::status::{Marker, marker};
 
 /// A row's height, in points: every row but a status-view terminal's or a
@@ -591,8 +592,11 @@ pub(super) fn footer(ui: &mut Ui, rect: Rect, s: &mut OverviewState) {
 /// What the pointer did to the rows this frame.
 #[derive(Clone, Copy, Default)]
 struct RowClicks {
+    /// The row a primary press landed on, and when (seconds).
+    press: Option<(usize, f64)>,
     select: Option<usize>,
-    open: bool,
+    /// The row a primary click (press and release) ended on.
+    clicked: Option<usize>,
     menu_at: Option<Pos2>,
     fold: Option<usize>,
 }
@@ -600,6 +604,8 @@ struct RowClicks {
 /// The rows in `rect`, scrolled to keep the selection in view. A click
 /// selects, a double click opens, a right click opens the row menu, and a
 /// click on a section's triangle (or Recently closed, or Quiet) folds it.
+/// A double click is counted as in a terminal pane (`ClickCounter`): two
+/// presses on one row within `MULTI_CLICK_SECS`, whatever came before.
 pub(super) fn rows(
     ui: &mut Ui,
     rect: Rect,
@@ -667,12 +673,27 @@ pub(super) fn rows(
         })
     });
     s.list_offset = out.inner.state.clamped_offset().y;
+    // A press anywhere but on a row ends a row's count, as a press
+    // elsewhere in a pane does.
+    if clicks.press.is_none() && ui.input(|i| i.pointer.primary_pressed()) {
+        s.row_press = None;
+        s.row_presses = ClickCounter::default();
+    }
     apply_clicks(s, clicks, has_workspace);
 }
 
 fn row_clicks(s: &OverviewState, i: usize, r: Rect, resp: &egui::Response, clicks: &mut RowClicks) {
+    // A press on this row this frame (with its release, for a click within
+    // one frame).
+    let (pressed, now) = resp
+        .ctx
+        .input(|inp| (inp.pointer.primary_pressed(), inp.time));
+    if pressed && (resp.is_pointer_button_down_on() || resp.clicked()) {
+        clicks.press = Some((i, now));
+    }
     if resp.clicked() {
         clicks.select = Some(i);
+        clicks.clicked = Some(i);
         let icon = Rect::from_min_size(
             pos2(r.left() + indent(s, i), r.top()),
             vec2(ICON_W, r.height()),
@@ -686,9 +707,6 @@ fn row_clicks(s: &OverviewState, i: usize, r: Rect, resp: &egui::Response, click
             _ => {}
         }
     }
-    if resp.double_clicked() {
-        clicks.open = true;
-    }
     if resp.secondary_clicked() {
         clicks.select = Some(i);
         clicks.menu_at = resp.interact_pointer_pos().or(Some(r.left_bottom()));
@@ -696,6 +714,13 @@ fn row_clicks(s: &OverviewState, i: usize, r: Rect, resp: &egui::Response, click
 }
 
 fn apply_clicks(s: &mut OverviewState, clicks: RowClicks, has_workspace: bool) {
+    if let Some((i, now)) = clicks.press {
+        s.row_press = key_of(&s.rows()[i]).map(|k| (k, s.row_presses.press(now, k)));
+    }
+    // The click ends the second press of a double click on its row.
+    let open = clicks
+        .clicked
+        .is_some_and(|i| key_of(&s.rows()[i]).is_some_and(|k| s.row_press == Some((k, 2))));
     if let Some(i) = clicks.fold {
         match &s.rows()[i] {
             Row::Workspace { id, .. } => {
@@ -715,9 +740,7 @@ fn apply_clicks(s: &mut OverviewState, clicks: RowClicks, has_workspace: bool) {
     }
     if clicks.menu_at.is_some() {
         s.open_menu(clicks.menu_at);
-    } else if clicks.open
-        && let Some(a) = s.primary_action()
-    {
+    } else if open && let Some(a) = s.primary_action() {
         s.choose(a, has_workspace);
     }
 }

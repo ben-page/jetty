@@ -25,7 +25,7 @@ use super::model::{
 };
 use super::preview::PreviewGrid;
 use crate::app::WindowTarget;
-use crate::input_router::KeyRouter;
+use crate::input_router::{ClickCounter, KeyRouter};
 use crate::status::seen_to_send;
 use crate::term_view::TermView;
 
@@ -191,7 +191,7 @@ fn heading(status: StatusView) -> Option<StatusView> {
 
 /// What identifies a selectable row across rebuilds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RowKey {
+pub(super) enum RowKey {
     Terminal(TerminalId),
     Workspace(WorkspaceId),
     Closed(SessionId),
@@ -199,7 +199,7 @@ enum RowKey {
     QuietHeader,
 }
 
-fn key_of(r: &Row) -> Option<RowKey> {
+pub(super) fn key_of(r: &Row) -> Option<RowKey> {
     match r {
         Row::Terminal { id, .. } => Some(RowKey::Terminal(*id)),
         Row::Workspace { id, .. } => Some(RowKey::Workspace(*id)),
@@ -314,6 +314,11 @@ pub(crate) struct OverviewState {
     homes: Vec<WorkspaceSummary>,
     /// The window mode: single window mode offers no Open in New Window.
     window_mode: WindowMode,
+    /// Presses on rows, counted as a pane counts them: the second press on
+    /// a row within `MULTI_CLICK_SECS` of the first is a double click.
+    pub(super) row_presses: ClickCounter<RowKey>,
+    /// The latest press on a row: its row and its click count.
+    pub(super) row_press: Option<(RowKey, u8)>,
 }
 
 impl OverviewState {
@@ -372,6 +377,8 @@ impl OverviewState {
             list_offset: 0.0,
             homes: Vec::new(),
             window_mode: WindowMode::default(),
+            row_presses: ClickCounter::default(),
+            row_press: None,
         };
         if focus.is_some() {
             s.effects
