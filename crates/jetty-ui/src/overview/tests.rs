@@ -18,10 +18,21 @@ pub(super) fn term(id: u64, title: &str, status: StatusView) -> OverviewTerminal
     t
 }
 
-fn in_repo(mut t: OverviewTerminal, worktree: Option<&str>, branch: &str) -> OverviewTerminal {
+fn in_repo(t: OverviewTerminal, worktree: Option<&str>, branch: &str) -> OverviewTerminal {
+    in_named_repo(t, "jetty", worktree, branch)
+}
+
+/// `t` in repository `repo` (at `/src/<repo>/.git`), in `worktree`, on
+/// `branch`.
+fn in_named_repo(
+    mut t: OverviewTerminal,
+    repo: &str,
+    worktree: Option<&str>,
+    branch: &str,
+) -> OverviewTerminal {
     let mut c = ContextView::default();
-    c.repo = "/src/jetty/.git".to_owned();
-    c.repo_name = "jetty".to_owned();
+    c.repo = format!("/src/{repo}/.git");
+    c.repo_name = repo.to_owned();
     c.worktree = worktree.map(str::to_owned);
     c.branch = BranchView::Named(branch.to_owned());
     t.view.context = Some(c);
@@ -129,6 +140,7 @@ fn render_as(rows: &[Row], by_status: bool) -> String {
             Row::Notice { text } => (0, format!("! {text}")),
             Row::Workspace {
                 name,
+                repo_line,
                 place,
                 here,
                 collapsed,
@@ -139,7 +151,12 @@ fn render_as(rows: &[Row], by_status: bool) -> String {
                     Place::Window(w) => format!("window {}", w.0),
                     Place::Detached => "detached".to_owned(),
                 };
-                (0, format!("{} {name}  {place}", fold(*collapsed)))
+                let repo = if repo_line.is_empty() {
+                    String::new()
+                } else {
+                    format!("  {repo_line}")
+                };
+                (0, format!("{} {name}{repo}  {place}", fold(*collapsed)))
             }
             Row::Group { label } => (1, label.clone()),
             Row::Terminal {
@@ -267,7 +284,16 @@ fn sample() -> OverviewView {
 #[test]
 fn snapshot_two_windows_and_a_detached() {
     let closed = [session(9, "htop", Some("/tmp"), None)];
-    insta::assert_snapshot!(render(&all_rows(&sample(), &closed, Some(2))));
+    // terminal-emulator's terminals share one worktree of `jetty`.
+    let mut v = sample();
+    for t in v.workspaces[0]
+        .tabs
+        .iter_mut()
+        .flat_map(|tab| tab.terminals.iter_mut())
+    {
+        *t = in_repo(t.clone(), Some("/src/jetty"), "main");
+    }
+    insta::assert_snapshot!(render(&all_rows(&v, &closed, Some(2))));
 }
 
 #[test]
@@ -395,7 +421,226 @@ fn snapshot_grouped_by_worktree() {
         ],
     );
     w.scratch_terminal = Some(term(5, "", StatusView::Idle));
-    insta::assert_snapshot!(render(&all_rows(&view(vec![w]), &[], Some(1))));
+    // A detached workspace in one worktree of `jetty`.
+    let review = ws(
+        2,
+        "review",
+        None,
+        Some(100),
+        vec![tab(
+            15,
+            "f",
+            vec![in_repo(
+                term(7, "git log", StatusView::Idle),
+                Some("/src/jetty-review"),
+                "review",
+            )],
+        )],
+    );
+    insta::assert_snapshot!(render(&all_rows(&view(vec![w, review]), &[], Some(1))));
+}
+
+/// The contexts of `terms`, the ones without context left out.
+fn contexts(terms: &[OverviewTerminal]) -> Vec<&ContextView> {
+    terms
+        .iter()
+        .filter_map(|t| t.view.context.as_ref())
+        .collect()
+}
+
+fn idle(id: u64) -> OverviewTerminal {
+    term(id, "zsh", StatusView::Idle)
+}
+
+#[test]
+fn repo_line_without_context_is_empty() {
+    let terms = [idle(1), idle(2)];
+    assert_eq!(model::repo_line("notes", &contexts(&terms)), "");
+}
+
+#[test]
+fn repo_line_one_worktree_shows_repo_and_the_most_reported_branch() {
+    let wt = Some("/src/jetty");
+    let terms = [
+        in_repo(idle(1), wt, "fix"),
+        in_repo(idle(2), wt, "main"),
+        idle(3),
+        in_repo(idle(4), wt, "main"),
+    ];
+    assert_eq!(
+        model::repo_line("notes", &contexts(&terms)),
+        "jetty \u{b7} main"
+    );
+    // A tie goes to the branch reported first.
+    let terms = [in_repo(idle(1), wt, "fix"), in_repo(idle(2), wt, "main")];
+    assert_eq!(
+        model::repo_line("notes", &contexts(&terms)),
+        "jetty \u{b7} fix"
+    );
+}
+
+#[test]
+fn repo_line_one_worktree_of_the_workspaces_own_repo_shows_only_the_branch() {
+    let terms = [in_repo(idle(1), Some("/src/jetty"), "main")];
+    assert_eq!(model::repo_line("jetty", &contexts(&terms)), "\u{b7} main");
+}
+
+#[test]
+fn repo_line_several_worktrees_shows_the_repo_unless_it_is_the_workspace() {
+    let terms = [
+        in_repo(idle(1), Some("/src/jetty"), "main"),
+        in_repo(idle(2), Some("/src/jetty-feat"), "feat"),
+    ];
+    assert_eq!(model::repo_line("notes", &contexts(&terms)), "jetty");
+    assert_eq!(model::repo_line("jetty", &contexts(&terms)), "");
+}
+
+#[test]
+fn repo_line_several_repos_lists_them_in_order_of_first_appearance() {
+    let terms = [
+        in_named_repo(idle(1), "notes", Some("/src/notes"), "main"),
+        in_repo(idle(2), Some("/src/jetty"), "main"),
+        in_named_repo(idle(3), "notes", Some("/src/notes"), "main"),
+    ];
+    assert_eq!(model::repo_line("x", &contexts(&terms)), "notes, jetty");
+}
+
+#[test]
+fn repo_line_unknown_branch_leaves_the_branch_out() {
+    let mut t = in_repo(idle(1), Some("/src/jetty"), "x");
+    if let Some(c) = t.view.context.as_mut() {
+        c.branch = BranchView::Unknown;
+    }
+    let terms = [t];
+    assert_eq!(model::repo_line("notes", &contexts(&terms)), "jetty");
+    assert_eq!(model::repo_line("jetty", &contexts(&terms)), "");
+}
+
+#[test]
+fn single_worktree_workspace_has_no_group_row() {
+    let wt = Some("/src/jetty");
+    let w = ws(
+        1,
+        "notes",
+        Some(1),
+        None,
+        vec![
+            tab(10, "a", vec![in_repo(idle(1), wt, "main")]),
+            tab(11, "b", vec![idle(2)]),
+            tab(12, "c", vec![in_repo(idle(3), wt, "main")]),
+        ],
+    );
+    let r = all_rows(&view(vec![w]), &[], Some(1));
+    assert!(
+        matches!(&r[0], Row::Workspace { repo_line, .. } if repo_line == "jetty \u{b7} main"),
+        "{r:?}"
+    );
+    // Its terminals follow the header directly, in tab order, at depth 1.
+    assert_eq!(ids(&r), [1, 2, 3]);
+    assert_eq!(r.len(), 4, "{r:?}");
+    assert!(
+        r[1..]
+            .iter()
+            .all(|row| matches!(row, Row::Terminal { grouped: false, .. })),
+        "{r:?}"
+    );
+    let t = list::texts(&r, None);
+    assert!(t[1..].iter().all(|t| t.depth == 1));
+}
+
+/// Workspace 1 (shown here, two terminals), workspace 2 (one terminal,
+/// folded), workspace 3 (empty), and one recently closed session.
+fn card_rows() -> Vec<Row> {
+    let v = view(vec![
+        ws(
+            1,
+            "one",
+            Some(1),
+            None,
+            vec![tab(10, "a", vec![idle(1), idle(2)])],
+        ),
+        ws(2, "two", Some(2), None, vec![tab(11, "b", vec![idle(3)])]),
+        ws(3, "three", None, Some(5), vec![]),
+    ]);
+    let mut c = Collapsed::default();
+    c.toggle_workspace(WorkspaceId::from(2));
+    rows(
+        &v,
+        &[session(9, "htop", None, None)],
+        &workspace_list(StateFilter::All),
+        &c,
+        Some(WindowId::from(1)),
+        None,
+    )
+}
+
+#[test]
+fn card_parts_cover_each_workspace() {
+    use list::CardPart;
+    let t = list::texts(&card_rows(), None);
+    let parts: Vec<CardPart> = t.iter().map(|t| t.card).collect();
+    assert_eq!(
+        parts,
+        [
+            CardPart::Header,
+            CardPart::Body,
+            CardPart::Last,
+            CardPart::HeaderOnly,
+            CardPart::HeaderOnly,
+            CardPart::None,
+            CardPart::None,
+        ]
+    );
+    // The status grouping has no cards.
+    let r = rows(
+        &sample(),
+        &[],
+        &status_list(""),
+        &unfolded(),
+        Some(WindowId::from(1)),
+        None,
+    );
+    assert!(
+        list::texts(&r, None)
+            .iter()
+            .all(|t| t.card == CardPart::None)
+    );
+}
+
+#[test]
+fn cards_are_spaced_apart_and_padded_at_the_bottom() {
+    use list::{CARD_GAP, CARD_PAD, ROW_H};
+    let t = list::texts(&card_rows(), None);
+    let mut tops = Vec::new();
+    list::row_tops(&t, false, &mut tops);
+    let h = ROW_H;
+    let one = 3.0 * h + CARD_PAD;
+    let want = [
+        0.0,
+        h,
+        2.0 * h,
+        one,
+        // Each later card, and Recently closed after a card, starts after
+        // a gap.
+        one + CARD_GAP + h,
+        one + 2.0 * (CARD_GAP + h),
+        one + 3.0 * (CARD_GAP + h),
+        one + 3.0 * (CARD_GAP + h) + h,
+    ];
+    assert_eq!(tops, want);
+}
+
+#[test]
+fn workspace_header_is_two_lines_when_narrow() {
+    use list::{ROW_H, ROW2_H};
+    let t = list::texts(&card_rows(), None);
+    let mut tops = Vec::new();
+    list::row_tops(&t, true, &mut tops);
+    assert_eq!(tops[1] - tops[0], ROW2_H);
+    // Body rows keep one line.
+    assert_eq!(tops[2] - tops[1], ROW_H);
+    list::row_tops(&t, false, &mut tops);
+    assert_eq!(tops[1] - tops[0], ROW_H);
 }
 
 #[test]

@@ -14,15 +14,18 @@ use jetty_config::RowLayout;
 use jetty_protocol::{AttentionView, OverviewView, StatusView};
 
 use super::actions::RowAction;
+use super::card::{self, RowLook};
+pub(super) use super::card::{CARD_GAP, CARD_PAD, CardPart};
 use super::model::{GroupBy, Place, Row, StateFilter};
 use super::overlay::{Effect, Focus, OverviewState, SHOW_FILTERS, ToolbarItem};
 use crate::chrome::ChromeColors;
 use crate::status::{Marker, marker};
 
-/// A row's height, in points: every row but a status-view terminal's in
-/// two-line mode.
+/// A row's height, in points: every row but a status-view terminal's or a
+/// workspace header's in two-line mode.
 pub(super) const ROW_H: f32 = 24.0;
-/// A status-view terminal row's height in two-line mode, in points.
+/// A status-view terminal row's or a workspace header's height in two-line
+/// mode, in points.
 pub(super) const ROW2_H: f32 = 38.0;
 /// Indentation per depth level, in points.
 const INDENT: f32 = 16.0;
@@ -67,9 +70,16 @@ pub(super) struct RowText {
     pub(super) folder: String,
     /// The status view's branch (empty without git context).
     pub(super) branch: String,
-    /// The status view's second line: workspace · folder · branch, the
-    /// missing parts left out.
+    /// The second line in two-line mode: a status-view terminal's
+    /// workspace · folder · branch, a workspace header's repo line · place;
+    /// the missing parts left out.
     pub(super) sub: String,
+    /// A workspace header's repo line (see `model::repo_line`).
+    pub(super) repo: String,
+    /// Where the row sits in its workspace's card.
+    pub(super) card: CardPart,
+    /// A [`CARD_GAP`] goes above the row.
+    pub(super) gap: bool,
     /// The workspace view's status word at the right (none when idle).
     pub(super) status_word: Option<&'static str>,
 }
@@ -120,25 +130,46 @@ pub(super) fn short_folder(cwd: &str, home: Option<&str>, max_chars: usize) -> S
     out
 }
 
-/// Each row's text, in row order; `home` is the user's home folder.
+/// A workspace header's text: its name, its place (`this window`,
+/// `window N`, `detached`), its repo line, and the two-line header's second
+/// line, `repo line · place` (`branch · place` for a `· branch` line).
+fn header_text(t: &mut RowText, name: &str, repo_line: &str, place: Place, here: bool) {
+    name.clone_into(&mut t.main);
+    t.detail = match place {
+        Place::Window(_) if here => "this window".to_owned(),
+        Place::Window(w) => format!("window {}", w.0),
+        Place::Detached => "detached".to_owned(),
+    };
+    repo_line.clone_into(&mut t.repo);
+    // On its own line, `· branch` loses its leading dot.
+    let repo = repo_line.trim_start_matches('\u{b7}').trim_start();
+    t.sub = if repo.is_empty() {
+        t.detail.clone()
+    } else {
+        format!("{repo} \u{b7} {}", t.detail)
+    };
+}
+
+/// Each row's text and card part, in row order; `home` is the user's home
+/// folder.
 pub(super) fn texts(rows: &[Row], home: Option<&str>) -> Vec<RowText> {
     // Terminals after a status heading are the status view's.
     let mut by_status = false;
     rows.iter()
-        .map(|r| {
+        .zip(card::card_parts(rows))
+        .map(|(r, (card, gap))| {
             let mut t = RowText::default();
             match r {
                 Row::Notice { text } => t.main.clone_from(text),
                 Row::Workspace {
-                    name, place, here, ..
+                    name,
+                    repo_line,
+                    place,
+                    here,
+                    ..
                 } => {
                     by_status = false;
-                    t.main.clone_from(name);
-                    t.detail = match place {
-                        Place::Window(_) if *here => "this window".to_owned(),
-                        Place::Window(w) => format!("window {}", w.0),
-                        Place::Detached => "detached".to_owned(),
-                    };
+                    header_text(&mut t, name, repo_line, *place, *here);
                 }
                 Row::Group { label } => {
                     t.depth = 1;
@@ -212,19 +243,29 @@ pub(super) fn texts(rows: &[Row], home: Option<&str>) -> Vec<RowText> {
             if t.heading.is_empty() {
                 t.heading.clone_from(&t.main);
             }
+            t.card = card;
+            t.gap = gap;
             t
         })
         .collect()
 }
 
-/// A row's height: [`ROW2_H`] for a status-view terminal in two-line mode,
-/// else [`ROW_H`].
+/// A row's height: [`ROW2_H`] for a status-view terminal or a workspace
+/// header in two-line mode, else [`ROW_H`]; plus a [`CARD_GAP`] above the
+/// row when it has one, and [`CARD_PAD`] under a card's last row.
 fn row_height(t: &RowText, two_line: bool) -> f32 {
-    if two_line && t.by_status {
+    let line = if two_line && (t.by_status || t.card.is_header()) {
         ROW2_H
     } else {
         ROW_H
-    }
+    };
+    let gap = if t.gap { CARD_GAP } else { 0.0 };
+    let pad = if t.card == CardPart::Last {
+        CARD_PAD
+    } else {
+        0.0
+    };
+    gap + line + pad
 }
 
 /// Each row's top in the list, in row order, then the list's height (one
@@ -801,6 +842,42 @@ impl RowPaint<'_> {
         self.fit_right(&text.detail, detail_left, end, Cut::End, self.colors.dim);
     }
 
+    /// A workspace header on one line, all on the band: the name (strong),
+    /// its repo line, and its place at the right. The repo line gives way
+    /// first, then the name; `dim` is not readable on the band, so the repo
+    /// line and place are `text`.
+    fn header(&self, text: &RowText) {
+        let color = self.colors.text;
+        let place = self.fit_right(&text.detail, self.left, self.right, Cut::End, color);
+        let end = place.left() - COL_GAP;
+        let name = self.main(&text.main, end, self.colors.strong);
+        // `· branch` (the workspace's own repo) reads as part of the name.
+        let gap = if text.repo.starts_with('\u{b7}') {
+            COL_GAP / 2.0
+        } else {
+            COL_GAP
+        };
+        let repo_left = name.right() + gap;
+        if !text.repo.is_empty() && repo_left < end {
+            self.fit(&text.repo, repo_left, end, self.y, (&self.font, color));
+        }
+    }
+
+    /// A workspace header on two lines, in the same band: the name, then
+    /// under it `repo line · place`, a point smaller.
+    fn header_two_lines(&self, text: &RowText) {
+        self.main(&text.main, self.right, self.colors.strong);
+        let sub = FontId::proportional(self.font.size - 1.0);
+        let y = self.rect.bottom() - ROW_H / 2.0 + 1.0;
+        self.fit(
+            &text.sub,
+            self.left,
+            self.right,
+            y,
+            (&sub, self.colors.text),
+        );
+    }
+
     /// Any other row: its text on the left in `color` and its detail at the
     /// right, dim.
     fn plain(&self, text: &RowText, color: Color32) {
@@ -820,8 +897,9 @@ impl RowPaint<'_> {
     }
 }
 
-/// Paints row `i` in `rect`: the selection or hover fill, a fold triangle
-/// or status marker, and the row's text.
+/// Paints row `i` in `rect`: its share of its workspace's card, the
+/// selection or hover fill, a fold triangle or status marker, and the row's
+/// text. A gap above the row (see [`row_height`]) stays empty.
 fn paint_row(
     ui: &Ui,
     rect: Rect,
@@ -836,29 +914,46 @@ fn paint_row(
     };
     let painter = ui.painter_at(rect);
     let visuals = ui.visuals();
-    if s.selected == Some(i) {
-        let fill = if focused {
-            visuals.selection.bg_fill
-        } else {
-            visuals.selection.bg_fill.gamma_multiply(0.5)
-        };
-        painter.rect_filled(rect, CornerRadius::same(6), fill);
-    } else if hovered {
-        painter.rect_filled(rect, CornerRadius::same(6), colors.hover);
-    }
-    let start = rect.left() + indent(s, i);
-    let two = s.two_line && text.by_status;
-    let y = if two {
-        rect.top() + ROW_H / 2.0
+    let shown = if text.gap {
+        Rect::from_min_max(rect.min + vec2(0.0, CARD_GAP), rect.max)
     } else {
-        rect.center().y
+        rect
+    };
+    let look = match (s.selected == Some(i), hovered) {
+        (true, _) => RowLook::Selected { focused },
+        (false, true) => RowLook::Hovered,
+        (false, false) => RowLook::Rest,
+    };
+    let content = if text.card == CardPart::None {
+        let fill = match look {
+            RowLook::Selected { focused: true } => Some(visuals.selection.bg_fill),
+            RowLook::Selected { focused: false } => {
+                Some(visuals.selection.bg_fill.gamma_multiply(0.5))
+            }
+            RowLook::Hovered => Some(colors.hover),
+            RowLook::Rest => None,
+        };
+        if let Some(fill) = fill {
+            painter.rect_filled(shown, CornerRadius::same(6), fill);
+        }
+        shown
+    } else {
+        card::paint(&painter, shown, text.card, look, colors)
+    };
+    // The icon keeps the row's own indent, where a click folds.
+    let start = rect.left() + indent(s, i);
+    let two = s.two_line && (text.by_status || text.card.is_header());
+    let y = if two {
+        content.top() + ROW_H / 2.0
+    } else {
+        content.center().y
     };
     let icon = pos2(start + ICON_W / 2.0, y);
     let p = RowPaint {
         painter,
-        rect,
+        rect: content,
         left: start + ICON_W + 4.0,
-        right: rect.right() - EDGE,
+        right: content.right() - EDGE,
         y,
         font: egui::TextStyle::Body.resolve(ui.style()),
         colors,
@@ -883,7 +978,15 @@ fn paint_row(
                 p.workspace_terminal(text, *status);
             }
         }
-        Row::Workspace { collapsed, .. } | Row::ClosedHeader { collapsed, .. } => {
+        Row::Workspace { collapsed, .. } => {
+            fold_triangle(&p.painter, icon, *collapsed, colors.text);
+            if two {
+                p.header_two_lines(text);
+            } else {
+                p.header(text);
+            }
+        }
+        Row::ClosedHeader { collapsed, .. } => {
             fold_triangle(&p.painter, icon, *collapsed, colors.text);
             p.plain(text, colors.strong);
         }
@@ -946,7 +1049,7 @@ pub(super) fn menu(ctx: &egui::Context, s: &mut OverviewState, has_workspace: bo
 
 #[cfg(test)]
 mod tests {
-    use jetty_protocol::{TabId, TerminalId, WorkspaceId};
+    use jetty_protocol::{TabId, TerminalId, WindowId, WorkspaceId};
 
     use super::*;
 
@@ -1041,6 +1144,7 @@ mod tests {
             Row::Workspace {
                 id: WorkspaceId::from(1),
                 name: "jetty".to_owned(),
+                repo_line: String::new(),
                 place: Place::Detached,
                 here: false,
                 collapsed: false,
@@ -1053,6 +1157,51 @@ mod tests {
         assert_eq!(t[1].sub, "");
         assert_eq!(t[1].detail, "main");
         assert_eq!(t[1].status_word, Some("Done"));
+    }
+
+    fn header(repo_line: &str, place: Place, here: bool) -> Row {
+        Row::Workspace {
+            id: WorkspaceId::from(1),
+            name: "notes".to_owned(),
+            repo_line: repo_line.to_owned(),
+            place,
+            here,
+            collapsed: false,
+        }
+    }
+
+    #[test]
+    fn workspace_header_texts() {
+        let rows = [
+            header("jetty \u{b7} main", Place::Window(WindowId::from(1)), true),
+            header("\u{b7} main", Place::Window(WindowId::from(2)), false),
+            header("", Place::Detached, false),
+        ];
+        let t = texts(&rows, None);
+        let parts: Vec<(&str, &str, &str, &str)> = t
+            .iter()
+            .map(|t| {
+                (
+                    t.main.as_str(),
+                    t.repo.as_str(),
+                    t.detail.as_str(),
+                    t.sub.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            parts,
+            [
+                (
+                    "notes",
+                    "jetty \u{b7} main",
+                    "this window",
+                    "jetty \u{b7} main \u{b7} this window"
+                ),
+                ("notes", "\u{b7} main", "window 2", "main \u{b7} window 2"),
+                ("notes", "", "detached", "detached"),
+            ]
+        );
     }
 
     #[test]

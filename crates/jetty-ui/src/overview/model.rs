@@ -3,8 +3,8 @@
 use std::collections::HashSet;
 
 use jetty_protocol::{
-    AttentionView, OverviewTerminal, OverviewView, OverviewWorkspace, SessionId, SessionView,
-    StatusView, TabId, TerminalId, WindowId, WorkspaceId,
+    AttentionView, ContextView, OverviewTerminal, OverviewView, OverviewWorkspace, SessionId,
+    SessionView, StatusView, TabId, TerminalId, WindowId, WorkspaceId,
 };
 
 use crate::context::branch_label;
@@ -100,6 +100,10 @@ pub enum Row {
         id: WorkspaceId,
         /// Its name.
         name: String,
+        /// What its header shows of its terminals' repos and branch
+        /// (`repo · branch`, `· branch`, the repo, or the repos); empty
+        /// without git context.
+        repo_line: String,
         /// Its window, or detached.
         place: Place,
         /// Shown in the window this list is drawn in.
@@ -107,7 +111,8 @@ pub enum Row {
         /// Its terminals are hidden.
         collapsed: bool,
     },
-    /// A sub-group of a workspace's terminals: one worktree.
+    /// A sub-group of a workspace's terminals: one worktree, when the
+    /// workspace's terminals are in more than one.
     Group {
         /// The worktree's folder name (the repository's name for a bare one).
         label: String,
@@ -257,8 +262,9 @@ pub(crate) fn terminal_title(t: &OverviewTerminal, tab_title: &str) -> String {
 /// matches `opts.filter` or is `keep` (the selected row, pinned while its
 /// status no longer matches), and matches the query; a workspace or
 /// Recently closed with nothing left disappears. Inside a workspace the
-/// terminals are grouped by worktree when any has git context, those without
-/// context follow ungrouped, and the scratch terminal is last.
+/// terminals are grouped by worktree when its terminals are in more than one
+/// (those without context follow ungrouped); in one worktree or none they
+/// are listed in tab order with no group. The scratch terminal is last.
 ///
 /// By status: a heading per status that has terminals (see
 /// [`STATUS_ORDER`]), its terminals in workspace, tab, then pane order, and
@@ -511,10 +517,17 @@ fn workspace_rows(
         return;
     }
 
+    let contexts: Vec<&ContextView> = ws
+        .tabs
+        .iter()
+        .flat_map(|tab| &tab.terminals)
+        .filter_map(|t| t.view.context.as_ref())
+        .collect();
     let folded = collapsed.workspace(ws.id) && !open_all;
     out.push(Row::Workspace {
         id: ws.id,
         name: ws.name.clone(),
+        repo_line: repo_line(&ws.name, &contexts),
         place: ws.window.map_or(Place::Detached, Place::Window),
         here: here.is_some() && ws.window == here,
         collapsed: folded,
@@ -524,45 +537,13 @@ fn workspace_rows(
     }
     let is_here = here.is_some() && ws.window == here;
 
-    if entries.iter().any(|e| e.term.view.context.is_some()) {
-        // Groups in order of first appearance, keyed by worktree (the repo
-        // for a bare one).
-        let mut keys: Vec<(&str, String)> = Vec::new();
-        for e in &entries {
-            if let Some(c) = &e.term.view.context {
-                let key = c.worktree.as_deref().unwrap_or(&c.repo);
-                if !keys.iter().any(|(k, _)| *k == key) {
-                    let label = c.worktree.as_deref().map_or_else(
-                        || c.repo_name.clone(),
-                        |w| {
-                            w.trim_end_matches('/')
-                                .rsplit('/')
-                                .next()
-                                .unwrap_or(w)
-                                .to_owned()
-                        },
-                    );
-                    keys.push((key, label));
-                }
-            }
-        }
-        for (key, label) in keys {
-            out.push(Row::Group { label });
-            for e in &entries {
-                let in_group = e
-                    .term
-                    .view
-                    .context
-                    .as_ref()
-                    .is_some_and(|c| c.worktree.as_deref().unwrap_or(&c.repo) == key);
-                if in_group {
-                    out.push(terminal_row(ws, e.tab, &e.title, e.term, is_here, true));
-                }
-            }
-        }
-        for e in entries.iter().filter(|e| e.term.view.context.is_none()) {
-            out.push(terminal_row(ws, e.tab, &e.title, e.term, is_here, false));
-        }
+    // Sub-groups only when the workspace spans worktrees; in one, the
+    // header already names it.
+    let spans_worktrees = contexts
+        .first()
+        .is_some_and(|f| contexts.iter().any(|c| worktree_key(c) != worktree_key(f)));
+    if spans_worktrees {
+        worktree_groups(ws, &entries, is_here, out);
     } else {
         for e in &entries {
             out.push(terminal_row(ws, e.tab, &e.title, e.term, is_here, false));
@@ -571,6 +552,116 @@ fn workspace_rows(
     if let Some(t) = scratch {
         out.push(terminal_row(ws, None, SCRATCH_TITLE, t, is_here, false));
     }
+}
+
+/// `entries` under a [`Row::Group`] per worktree, in order of first
+/// appearance, then those without context, ungrouped.
+fn worktree_groups(
+    ws: &OverviewWorkspace,
+    entries: &[Entry<'_>],
+    is_here: bool,
+    out: &mut Vec<Row>,
+) {
+    let mut keys: Vec<(&str, String)> = Vec::new();
+    for e in entries {
+        if let Some(c) = &e.term.view.context {
+            let key = worktree_key(c);
+            if !keys.iter().any(|(k, _)| *k == key) {
+                let label = c.worktree.as_deref().map_or_else(
+                    || c.repo_name.clone(),
+                    |w| {
+                        w.trim_end_matches('/')
+                            .rsplit('/')
+                            .next()
+                            .unwrap_or(w)
+                            .to_owned()
+                    },
+                );
+                keys.push((key, label));
+            }
+        }
+    }
+    for (key, label) in keys {
+        out.push(Row::Group { label });
+        for e in entries {
+            let in_group = e
+                .term
+                .view
+                .context
+                .as_ref()
+                .is_some_and(|c| worktree_key(c) == key);
+            if in_group {
+                out.push(terminal_row(ws, e.tab, &e.title, e.term, is_here, true));
+            }
+        }
+    }
+    for e in entries.iter().filter(|e| e.term.view.context.is_none()) {
+        out.push(terminal_row(ws, e.tab, &e.title, e.term, is_here, false));
+    }
+}
+
+/// The worktree a context is in: its root, or the repository for a bare one.
+fn worktree_key(c: &ContextView) -> &str {
+    c.worktree.as_deref().unwrap_or(&c.repo)
+}
+
+/// What a workspace's header shows of its terminals' git `contexts`:
+/// - none: nothing;
+/// - one repo in one worktree: `repo · branch`, the branch the most of them
+///   report (a tie goes to the first reported; left out when none is known);
+///   `repo` is left out when it is the workspace's own name (`ws_name`),
+///   leaving `· branch`;
+/// - one repo in several worktrees: the repo, or nothing when it is the
+///   workspace's own name;
+/// - several repos: their names in order of first appearance, joined by `, `.
+pub(super) fn repo_line(ws_name: &str, contexts: &[&ContextView]) -> String {
+    let Some(first) = contexts.first() else {
+        return String::new();
+    };
+    if contexts.iter().any(|c| c.repo != first.repo) {
+        let mut names: Vec<&str> = Vec::new();
+        for c in contexts {
+            if !names.contains(&c.repo_name.as_str()) {
+                names.push(&c.repo_name);
+            }
+        }
+        return names.join(", ");
+    }
+    let repo = if first.repo_name == ws_name {
+        ""
+    } else {
+        first.repo_name.as_str()
+    };
+    if contexts
+        .iter()
+        .any(|c| worktree_key(c) != worktree_key(first))
+    {
+        return repo.to_owned();
+    }
+    match most_reported_branch(contexts) {
+        Some(b) if repo.is_empty() => format!("\u{b7} {b}"),
+        Some(b) => format!("{repo} \u{b7} {b}"),
+        None => repo.to_owned(),
+    }
+}
+
+/// The branch label the most of `contexts` report (known branches only); a
+/// tie goes to the one reported first.
+fn most_reported_branch(contexts: &[&ContextView]) -> Option<String> {
+    let mut counts: Vec<(String, usize)> = Vec::new();
+    for label in contexts.iter().filter_map(|c| branch_label(&c.branch)) {
+        match counts.iter_mut().find(|(l, _)| *l == label) {
+            Some((_, n)) => *n += 1,
+            None => counts.push((label, 1)),
+        }
+    }
+    let mut best: Option<(String, usize)> = None;
+    for (label, n) in counts {
+        if best.as_ref().is_none_or(|(_, m)| n > *m) {
+            best = Some((label, n));
+        }
+    }
+    best.map(|(label, _)| label)
 }
 
 fn terminal_row(

@@ -9,10 +9,12 @@
 //! snapshot; [`rows`] flattens it for one window, [`row_actions`] says what
 //! a row offers and [`outcome`] what choosing an action does. The overlay's
 //! state (`overlay`, `keys`) is logic tested without a window; `frame`,
-//! `list` and `preview` draw it, and the window carries out its effects and shows its
-//! dialogs (`dialogs`).
+//! `list` (with `card`, the workspace grouping's cards) and `preview` draw
+//! it, and the window carries out its effects and shows its dialogs
+//! (`dialogs`).
 
 mod actions;
+mod card;
 pub(crate) mod dialogs;
 pub(crate) mod frame;
 mod keys;

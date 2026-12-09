@@ -1,13 +1,12 @@
 ---
 source: crates/jetty-ui/src/overview/tests.rs
-assertion_line: 215
-expression: "render(&all_rows(&sample(), &closed, Some(2)))"
+expression: "render(&all_rows(&v, &closed, Some(2)))"
 ---
 ▾ docs  window 2 (here)
   vim notes  [Done]
-▾ terminal-emulator  window 1
-  claude: plan  [NeedsYou]
-  cargo watch  [Working]  busy
+▾ terminal-emulator  jetty · main  window 1
+  claude: plan  [NeedsYou]  main
+  cargo watch  [Working]  main  busy
 ▾ ops  detached
   psql staging  [Idle]  muted
 ▾ old  detached
