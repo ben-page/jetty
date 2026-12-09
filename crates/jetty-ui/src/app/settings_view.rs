@@ -115,6 +115,13 @@ impl ClientApp {
         // choice set before the file had it.
         let (style, place) = (self.tab_style, self.tab_position);
         if let Some(Dialog::Settings(d)) = &mut self.dialog {
+            // The size the window had at opening follows the file like any
+            // window's would (D14): a zoomed one keeps its zoom.
+            d.opened_font_px = view_settings::next_font_px(
+                d.opened_font_px,
+                d.draft.base().font.size_px,
+                held.font.size_px,
+            );
             d.draft.rebase(held);
             self.preview_settings();
         } else {
@@ -129,21 +136,22 @@ impl ClientApp {
         tracing::info!("settings reloaded");
     }
 
-    /// Applies the open dialog's draft, as far as its entries preview. A font
-    /// size the draft holds shows even in a zoomed window. Does nothing with
-    /// no dialog open.
+    /// Applies the open dialog's draft, as far as its entries preview. The
+    /// window shows the draft's font size, or with none the size it had when
+    /// the dialog opened (so a zoom survives a reverted edit). Does nothing
+    /// with no dialog open.
     pub(super) fn preview_settings(&mut self) {
         let Some(Dialog::Settings(d)) = &self.dialog else {
             return;
         };
         let new = d.draft.preview();
-        let size = entry("font.size_px")
-            .is_some_and(|e| d.draft.is_changed(e))
-            .then_some(new.font.size_px);
+        let px = if entry("font.size_px").is_some_and(|e| d.draft.is_changed(e)) {
+            new.font.size_px
+        } else {
+            d.opened_font_px
+        };
         self.apply_settings(new);
-        if let Some(px) = size
-            && px.to_bits() != self.font_px.to_bits()
-        {
+        if px.to_bits() != self.font_px.to_bits() {
             self.font_px = px;
             self.render_changes.font = true;
         }
@@ -240,7 +248,17 @@ mod tests {
         let mut app = ClientApp::for_test();
         let before = prefs_of(&app.settings);
         open(&mut app);
-        set(&mut app, "new_terminal", SettingValue::Str("window".into()));
+        // A value other than the file's, for a setting that reaches the prefs.
+        let other = if app.settings.workspaces.window_mode == jetty_config::WindowMode::Switcher {
+            "window"
+        } else {
+            "switcher"
+        };
+        set(
+            &mut app,
+            "workspaces.window_mode",
+            SettingValue::Str(other.into()),
+        );
         app.preview_settings();
         assert_eq!(prefs_of(&app.settings), before, "prefs apply at Save");
         assert!(
@@ -264,6 +282,43 @@ mod tests {
         app.restore_settings();
         assert_eq!(app.font_px.to_bits(), 20.0f32.to_bits());
         assert_eq!(app.settings.font.size_px.to_bits(), 14.0f32.to_bits());
+    }
+
+    #[test]
+    fn a_rebase_then_cancel_follows_the_file_in_an_unzoomed_window() {
+        let mut app = ClientApp::for_test();
+        let mut file = app.settings.clone();
+        file.font.size_px = 14.0;
+        app.apply_settings(file.clone());
+        assert_eq!(app.font_px.to_bits(), 14.0f32.to_bits());
+        open(&mut app);
+        file.font.size_px = 16.0;
+        app.on_settings_loaded(file.clone());
+        assert_eq!(app.font_px.to_bits(), 16.0f32.to_bits());
+        app.restore_settings();
+        assert_eq!(app.font_px.to_bits(), 16.0f32.to_bits());
+        // Still following the file: not read as a zoom.
+        app.dialog = None;
+        file.font.size_px = 17.0;
+        app.on_settings_loaded(file);
+        assert_eq!(app.font_px.to_bits(), 17.0f32.to_bits());
+    }
+
+    #[test]
+    fn a_reverted_font_edit_shows_the_zoomed_size_again() {
+        let mut app = ClientApp::for_test();
+        let mut file = app.settings.clone();
+        file.font.size_px = 14.0;
+        app.apply_settings(file);
+        app.set_font_px(20.0);
+        open(&mut app);
+        set(&mut app, "font.size_px", SettingValue::Float(16.0));
+        app.preview_settings();
+        assert_eq!(app.font_px.to_bits(), 16.0f32.to_bits());
+        set(&mut app, "font.size_px", SettingValue::Float(14.0));
+        app.preview_settings();
+        assert_eq!(app.font_px.to_bits(), 20.0f32.to_bits());
+        assert!(app.render_changes.font);
     }
 
     #[test]
