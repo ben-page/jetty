@@ -9,8 +9,9 @@ tray icon and the notifications, so both keep working when no Jetty window is op
 Open it with the **Overview** button at the right end of the menu bar, from **Window → Open Overview**, with
 **Ctrl+Shift+O** (rebindable as `open_overview`, see [Keyboard](keyboard.md)), from the command palette, or from the
 tray menu. It opens as a panel in the middle of the window you opened it from, over a dimmed window. Clicking outside
-the panel, Escape, the Overview button or Ctrl+Shift+O closes it. While it is open, the terminals behind it don't count
-as looked at: only the preview does. It needs no tray, so everything below is reachable without one.
+the panel, Escape, the Overview button or Ctrl+Shift+O closes it; with a menu open, that click or Escape closes only
+the menu. While it is open, the terminals behind it don't count as looked at: only the preview does. It needs no
+tray, so everything below is reachable without one.
 
 - **The badge** on the Overview button counts the terminals that need you (status Needs you) in every workspace,
   including detached ones. Muted terminals are left out. The badge is hidden at 0 and shows 99+ above 99.
@@ -18,12 +19,15 @@ as looked at: only the preview does. It needs no tray, so everything below is re
   window too narrow to fit it beside the menus hides it.
 - **The toolbar** at the top holds the search box, **Group by** (Status or Workspace) and, in the workspace view,
   **Show**. The grouping, Show and the search last while the window is open; a new window starts grouped by Status.
-- **Search** (Ctrl+F, or click the box) matches a session's title, workspace, folder and branch, case ignored. It
-  also finds sessions in folded sections. Escape clears a search; with none, it closes the Overview.
-- **Group by Status** (the default) lists every session under its status: Needs you, Failed, Done, Working, Gone
-  quiet, New output, in that order, each heading with its count. Empty headings are hidden. Idle sessions are under
-  **Quiet**, folded until you open it. Within a heading, sessions keep their workspace, tab and pane order, so a row
-  moves only when its status changes.
+- **Search** (Ctrl+F, or click the box) matches a terminal's title, workspace, folder and branch, case ignored, and a
+  Recently closed session's title (Recently closed is in the workspace view only). It also finds sessions in folded
+  sections. Outside the preview, Escape clears a search; with none, it closes the Overview. With the keyboard in the
+  preview, Escape goes to the terminal.
+- **Group by Status** (the default) lists every tab's terminals under their status: Needs you, Failed, Done,
+  Working, Gone quiet, New output, in that order, each heading with its count. Empty headings are hidden. Idle
+  sessions are under **Quiet**, folded until you open it. Within a heading, sessions keep their workspace, tab and
+  pane order, so a row moves only when its status changes. Scratch terminals and Recently closed are listed only in
+  the workspace view.
 - In a wide list a row is one line: the workspace, the title, and at the right the folder (`~` for your home folder)
   and the branch. In a narrow list a row takes two lines: the title, then workspace · folder · branch. The
   [`[overview] rows`](settings.md#overview) setting can fix either.
