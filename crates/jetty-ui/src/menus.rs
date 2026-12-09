@@ -15,7 +15,7 @@ use jetty_protocol::{
     MAX_TITLE, SessionId, SessionView, SplitDir, StatusView, TabView, TerminalId, WorkspaceId,
 };
 
-use crate::chrome::ChromeColors;
+use crate::chrome::{ChromeColors, MenuStyles};
 use crate::menu_keys::MenuBarMode;
 use crate::menu_tree::{Entry, EntryKind, MenuId, TOP_MENUS, TopMenu, assign_letters, letter_span};
 use crate::workspaces::{SwitcherEntry, entry_label};
@@ -218,7 +218,11 @@ pub fn menu_bar(
     overview: OverviewButton,
 ) -> Option<Command> {
     let mut picked = None;
-    egui::MenuBar::new().ui(ui, |ui| {
+    let styles = crate::chrome::menu_styles(ui.ctx(), colors);
+    let bar = egui::MenuBar::new()
+        .style(styles.bar.clone())
+        .config(styles.config());
+    bar.ui(ui, |ui| {
         if *mode == MenuBarMode::Off {
             for top in TOP_MENUS {
                 ui.menu_button(top.title, |ui| {
@@ -227,7 +231,7 @@ pub fn menu_bar(
                 });
             }
         } else {
-            keyboard::keyboard_bar(ui, cx, mode, highlight, &mut picked);
+            keyboard::keyboard_bar(ui, cx, mode, highlight, &styles, &mut picked);
         }
         if overview.shown {
             // One menu button's height, so the label shares the titles' line
@@ -278,7 +282,8 @@ fn badge_text_color(colors: &ChromeColors, marker: Color32) -> Color32 {
 /// Draws the Overview button and its badge; true when clicked.
 fn overview_button(ui: &mut Ui, colors: &ChromeColors, overview: OverviewButton) -> bool {
     const LABEL: &str = "Overview";
-    const PAD: egui::Vec2 = egui::vec2(10.0, 5.0);
+    // The menu bar's button padding, so the label lines up with the titles.
+    let pad = ui.spacing().button_padding;
     let body = egui::TextStyle::Button.resolve(ui.style());
     let label = ui
         .painter()
@@ -296,7 +301,7 @@ fn overview_button(ui: &mut Ui, colors: &ChromeColors, overview: OverviewButton)
     let content_w = label.size().x + pill.map_or(0.0, |p| gap + p.x);
     let height = overview_height(ui);
     let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(content_w + PAD.x * 2.0, height),
+        egui::vec2(content_w + pad.x * 2.0, height),
         egui::Sense::click(),
     );
     let fill = if overview.open {
@@ -308,7 +313,7 @@ fn overview_button(ui: &mut Ui, colors: &ChromeColors, overview: OverviewButton)
     };
     let painter = ui.painter();
     painter.rect_filled(rect, 6.0, fill);
-    let mut x = rect.left() + PAD.x;
+    let mut x = rect.left() + pad.x;
     painter.galley(
         egui::pos2(x, rect.center().y - label.size().y / 2.0),
         label.clone(),
@@ -463,6 +468,14 @@ fn entry_text(ui: &Ui, e: &Entry) -> LayoutJob {
     job
 }
 
+/// A submenu of a context menu, styled like the menu it opens from: egui
+/// gives a context menu's submenus its own menu style otherwise.
+fn submenu(ui: &mut Ui, label: &str, styles: &MenuStyles, add_contents: impl FnOnce(&mut Ui)) {
+    egui::containers::menu::SubMenuButton::new(label)
+        .config(styles.config())
+        .ui(ui, add_contents);
+}
+
 /// The destinations of a move: every workspace but this window's, then New
 /// Workspace. Returns the one picked, if any.
 fn workspace_choices(ui: &mut Ui, workspaces: &[SwitcherEntry]) -> Option<WorkspaceChoice> {
@@ -511,7 +524,7 @@ fn panel_item_label(panel: PanelItem) -> &'static str {
 
 /// The right-click menu of a tab; `workspaces` are the destinations of Move
 /// to Workspace; `focused` is the tab's focused terminal, whose activity
-/// panel is `panel`.
+/// panel is `panel`. `styles` style its submenu.
 pub fn tab_menu(
     ui: &mut Ui,
     index: usize,
@@ -519,6 +532,7 @@ pub fn tab_menu(
     workspaces: &[SwitcherEntry],
     focused: TerminalId,
     panel: PanelItem,
+    styles: &MenuStyles,
 ) -> Option<Command> {
     let mut picked = None;
     if ui.button("Close").clicked() {
@@ -540,7 +554,7 @@ pub fn tab_menu(
         picked = Some(Command::MoveTabToNewWindow(index));
     }
     ui.add_enabled_ui(tab_count > 1, |ui| {
-        ui.menu_button("Move to Workspace", |ui| {
+        submenu(ui, "Move to Workspace", styles, |ui| {
             if let Some(c) = workspace_choices(ui, workspaces) {
                 picked = Some(Command::MoveTabToWorkspace(index, c));
             }
@@ -555,7 +569,8 @@ pub fn tab_menu(
 
 /// The right-click menu of a pane; `workspaces` are the destinations of
 /// Move Pane to Workspace, offered unless the pane is `alone` (its
-/// workspace's only terminal); its activity panel is `panel`.
+/// workspace's only terminal); its activity panel is `panel`. `styles`
+/// style its submenu.
 pub fn pane_menu(
     ui: &mut Ui,
     term: TerminalId,
@@ -563,6 +578,7 @@ pub fn pane_menu(
     workspaces: &[SwitcherEntry],
     alone: bool,
     panel: PanelItem,
+    styles: &MenuStyles,
 ) -> Option<Command> {
     let mut picked = None;
     if ui.add_enabled(has_selection, Button::new("Copy")).clicked() {
@@ -579,7 +595,7 @@ pub fn pane_menu(
         picked = Some(Command::Split(term, SplitDir::Down));
     }
     ui.add_enabled_ui(!alone, |ui| {
-        ui.menu_button("Move Pane to Workspace", |ui| {
+        submenu(ui, "Move Pane to Workspace", styles, |ui| {
             if let Some(c) = workspace_choices(ui, workspaces) {
                 picked = Some(Command::MovePaneToWorkspace(term, c));
             }

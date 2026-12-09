@@ -1171,3 +1171,94 @@ fn no_button_when_the_window_has_no_workspace() {
     let _ = bar_frame(&ctx, &f, hidden, vec![egui::Event::PointerMoved(at)]);
     assert_eq!(bar_frame(&ctx, &f, hidden, click_at(at)), None);
 }
+
+/// The galley rect of the text `s` the last frame drew.
+fn text_rect(s: &str) -> egui::Rect {
+    SHAPES.with(|c| {
+        c.borrow()
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == s => {
+                    Some(egui::Rect::from_min_size(t.pos, t.galley.size()))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no text {s:?} drawn"))
+    })
+}
+
+/// The rectangle filled with `fill` holding `at` that the last frame drew.
+fn filled_rect_at(fill: Color32, at: egui::Pos2) -> Option<egui::Rect> {
+    SHAPES.with(|c| {
+        c.borrow().iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Rect(r) if r.fill == fill && r.rect.contains(at) => Some(r.rect),
+            _ => None,
+        })
+    })
+}
+
+fn crisp_dark() -> ChromeColors {
+    crate::chrome::chrome_colors(&jetty_config::scheme("crisp-dark").unwrap())
+}
+
+const NO_OVERVIEW: OverviewButton = OverviewButton {
+    count: 0,
+    open: false,
+    shown: false,
+};
+
+#[test]
+fn a_menu_title_has_the_chrome_padding() {
+    let f = fixture();
+    let ctx = egui::Context::default();
+    ctx.set_fonts(crate::chrome::fonts());
+    let _ = bar_frame(&ctx, &f, NO_OVERVIEW, vec![]);
+    let _ = bar_frame(&ctx, &f, NO_OVERVIEW, vec![]);
+    let text = text_rect("Terminal");
+    let _ = bar_frame(
+        &ctx,
+        &f,
+        NO_OVERVIEW,
+        vec![egui::Event::PointerMoved(text.center())],
+    );
+    let _ = bar_frame(&ctx, &f, NO_OVERVIEW, vec![]);
+    let fill = filled_rect_at(crisp_dark().hover, text.center()).expect("no hovered title fill");
+    let expansion = ctx.global_style().visuals.widgets.hovered.expansion;
+    let want = text.width() + 2.0 * 10.0 + 2.0 * expansion;
+    assert!(
+        (fill.width() - want).abs() < 0.5,
+        "title fill {} wide for text {} wide (want {want})",
+        fill.width(),
+        text.width()
+    );
+}
+
+#[test]
+fn a_hovered_menu_row_gets_the_pop_up_fill_and_padding() {
+    let f = fixture();
+    let ctx = egui::Context::default();
+    ctx.set_fonts(crate::chrome::fonts());
+    let _ = bar_frame(&ctx, &f, NO_OVERVIEW, vec![]);
+    let _ = bar_frame(&ctx, &f, NO_OVERVIEW, vec![]);
+    let _ = bar_frame(&ctx, &f, NO_OVERVIEW, click_at(text_rect("Help").center()));
+    let _ = bar_frame(&ctx, &f, NO_OVERVIEW, vec![]);
+    let row = text_rect("About Jetty");
+    let _ = bar_frame(
+        &ctx,
+        &f,
+        NO_OVERVIEW,
+        vec![egui::Event::PointerMoved(row.center())],
+    );
+    // Past the pop-up's fade-in, which draws its fills translucent.
+    for _ in 0..10 {
+        let _ = bar_frame(&ctx, &f, NO_OVERVIEW, vec![]);
+    }
+    let fill = filled_rect_at(crisp_dark().popup_hover, row.center())
+        .expect("no hovered row in the pop-up hover fill");
+    assert!(
+        fill.height() >= row.height() + 2.0 * 5.0,
+        "row fill {} high for text {} high",
+        fill.height(),
+        row.height()
+    );
+}

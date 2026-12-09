@@ -150,7 +150,13 @@ pub fn rename_message(workspace: WorkspaceId, current: &str, text: &str) -> Opti
 /// window's workspace, listing every workspace and New Workspace. `name` is
 /// shown while this window's workspace is not in `entries` (the list has not
 /// arrived yet). Returns the command picked this frame, if any.
-pub fn workspace_switcher(ui: &mut Ui, entries: &[SwitcherEntry], name: &str) -> Option<Command> {
+/// `popup` styles its drop-down ([`crate::chrome::MenuStyles::popup`]).
+pub fn workspace_switcher(
+    ui: &mut Ui,
+    entries: &[SwitcherEntry],
+    name: &str,
+    popup: egui::style::StyleModifier,
+) -> Option<Command> {
     let current = entries
         .iter()
         .find(|e| e.here)
@@ -158,6 +164,7 @@ pub fn workspace_switcher(ui: &mut Ui, entries: &[SwitcherEntry], name: &str) ->
     let mut picked = None;
     egui::ComboBox::from_id_salt("jetty-workspace-switcher")
         .selected_text(current)
+        .popup_style(popup)
         .show_ui(ui, |ui| {
             for e in entries {
                 if ui.selectable_label(e.here, entry_label(e)).clicked() {

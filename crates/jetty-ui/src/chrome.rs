@@ -5,9 +5,11 @@
 //! user's `[colors]` overrides. The chrome draws no lines of its own to
 //! separate the menu bar, tab bar and panes: surfaces differ by a shade.
 
+use egui::containers::menu::MenuConfig;
+use egui::style::StyleModifier;
 use egui::{
     Color32, Context, FontData, FontDefinitions, FontFamily, FontId, Frame, Margin, Stroke, Style,
-    TextStyle, Visuals, vec2,
+    TextStyle, Vec2, Visuals, vec2,
 };
 use jetty_config::{ColorScheme, Rgb};
 use std::sync::{Arc, LazyLock};
@@ -29,9 +31,13 @@ pub struct ChromeColors {
     pub active: Color32,
     /// Pop-ups and windows.
     pub popup: Color32,
-    /// Emphasised text; readable on `bg`, `hover` and `active`.
+    /// A hovered row in a drop-down menu: as far from `popup` as `hover`
+    /// is from `bg`, so the row under the pointer shows.
+    pub popup_hover: Color32,
+    /// Emphasised text; readable on `bg`, `hover`, `active` and `popup_hover`.
     pub strong: Color32,
-    /// Ordinary chrome text; readable on `bg`, `hover`, `popup` and `active`.
+    /// Ordinary chrome text; readable on `bg`, `hover`, `popup`, `active`
+    /// and `popup_hover`.
     pub text: Color32,
     /// De-emphasised text. Guarded only against `bg` and `popup`: draw it on
     /// unfilled chrome and in pop-ups, never on a `hover` or `active` fill
@@ -121,6 +127,9 @@ pub fn chrome_colors(scheme: &ColorScheme) -> ChromeColors {
         mix(bg, fg, 0.10),
         mix(bg, fg, 0.06),
     );
+    // `popup` plus a little more than the bar-to-hover step: egui draws a
+    // drop-down on `popup`, and a row one percent off it would not show.
+    let popup_hover = mix(bg, fg, 0.11);
     // Dark or light by the black/white crossover, not luminance 0.5: on a
     // mid grey (#999999, luminance 0.32) black reads far better than white.
     let (white, black) = (Rgb(255, 255, 255), Rgb(0, 0, 0));
@@ -131,8 +140,12 @@ pub fn chrome_colors(scheme: &ColorScheme) -> ChromeColors {
         hover: color32(hover),
         active: color32(active),
         popup: color32(popup),
-        strong: color32(guard(fg, &[bar, hover, active])),
-        text: color32(guard(mix(fg, bg, 0.25), &[bar, hover, popup, active])),
+        popup_hover: color32(popup_hover),
+        strong: color32(guard(fg, &[bar, hover, active, popup_hover])),
+        text: color32(guard(
+            mix(fg, bg, 0.25),
+            &[bar, hover, popup, active, popup_hover],
+        )),
         dim: color32(guard(scheme.palette[8], &[bar, popup])),
         dark,
     }
@@ -201,6 +214,9 @@ pub fn install_fonts(ctx: &Context) {
 /// Body and Button text size; Small and Heading keep egui's ratio to it.
 const BODY_PT: f32 = 13.5;
 
+/// Button padding, in the menu bar and its drop-downs too.
+pub const BUTTON_PADDING: Vec2 = vec2(10.0, 5.0);
+
 /// Sets `style`'s text sizes, spacing and visuals from `colors`. Monospace
 /// keeps its size.
 pub fn apply_style_to(style: &mut Style, colors: &ChromeColors) {
@@ -213,7 +229,7 @@ pub fn apply_style_to(style: &mut Style, colors: &ChromeColors) {
     ] {
         style.text_styles.insert(ts, FontId::proportional(size));
     }
-    style.spacing.button_padding = vec2(10.0, 5.0);
+    style.spacing.button_padding = BUTTON_PADDING;
 
     let mut v = if colors.dark {
         Visuals::dark()
@@ -238,6 +254,66 @@ pub fn apply_style_to(style: &mut Style, colors: &ChromeColors) {
     v.widgets.active.bg_stroke = Stroke::NONE;
     v.widgets.open.bg_stroke = Stroke::NONE;
     style.visuals = v;
+}
+
+/// The menu bar's style: egui's menu style (frameless buttons) with the
+/// chrome's button padding and fills.
+pub fn menu_bar_style_to(style: &mut Style, colors: &ChromeColors) {
+    egui::containers::menu::menu_style(style);
+    style.spacing.button_padding = BUTTON_PADDING;
+    let w = &mut style.visuals.widgets;
+    w.hovered.weak_bg_fill = colors.hover;
+    w.active.weak_bg_fill = colors.active;
+    w.open.weak_bg_fill = colors.active;
+}
+
+/// A drop-down menu's style: the menu bar's, with rows hovered in
+/// `popup_hover` (they sit on `popup`, not on the bar).
+pub fn popup_menu_style_to(style: &mut Style, colors: &ChromeColors) {
+    menu_bar_style_to(style, colors);
+    style.visuals.widgets.hovered.weak_bg_fill = colors.popup_hover;
+}
+
+/// The styles for egui's menus, which otherwise apply egui's own
+/// [`menu_style`](egui::containers::menu::menu_style) (2×0 padding, the
+/// global hover fill) over the chrome's.
+#[derive(Clone)]
+pub struct MenuStyles {
+    /// The menu bar's titles ([`menu_bar_style_to`]).
+    pub bar: StyleModifier,
+    /// Drop-downs, context menus and their submenus ([`popup_menu_style_to`]).
+    pub popup: StyleModifier,
+    /// A menu config carrying `popup`.
+    config: MenuConfig,
+}
+
+impl MenuStyles {
+    /// The menu config for drop-downs: their style, passed on to submenus.
+    #[must_use]
+    pub fn config(&self) -> MenuConfig {
+        self.config.clone()
+    }
+}
+
+/// The [`MenuStyles`] for `colors`. Built once per set of colours and kept
+/// in the context, so a frame only clones `Arc`s.
+#[must_use]
+pub fn menu_styles(ctx: &Context, colors: &ChromeColors) -> MenuStyles {
+    let id = egui::Id::unique("jetty-menu-styles");
+    if let Some((c, styles)) = ctx.data(|d| d.get_temp::<(ChromeColors, MenuStyles)>(id))
+        && c == *colors
+    {
+        return styles;
+    }
+    let (bar, popup) = (*colors, *colors);
+    let popup = StyleModifier::new(move |s| popup_menu_style_to(s, &popup));
+    let styles = MenuStyles {
+        bar: StyleModifier::new(move |s| menu_bar_style_to(s, &bar)),
+        config: MenuConfig::new().style(popup.clone()),
+        popup,
+    };
+    ctx.data_mut(|d| d.insert_temp(id, (*colors, styles.clone())));
+    styles
 }
 
 /// [`apply_style_to`] on every style the context holds.
@@ -306,13 +382,22 @@ mod tests {
 
     #[test]
     fn chrome_text_is_readable_on_every_scheme() {
-        // Fill matrix: strong on bg, hover, active; text on bg, hover, popup,
-        // active; dim on bg and popup only (never on a hover or active fill).
+        // Fill matrix: strong on bg, hover, active, popup_hover; text on bg,
+        // hover, popup, active, popup_hover; dim on bg and popup only (never
+        // on a hover or active fill).
         for name in SCHEME_NAMES {
             let c = chrome_colors(&scheme(name).unwrap());
             let matrix = [
-                ("strong", c.strong, vec![c.bg, c.hover, c.active]),
-                ("text", c.text, vec![c.bg, c.hover, c.popup, c.active]),
+                (
+                    "strong",
+                    c.strong,
+                    vec![c.bg, c.hover, c.active, c.popup_hover],
+                ),
+                (
+                    "text",
+                    c.text,
+                    vec![c.bg, c.hover, c.popup, c.active, c.popup_hover],
+                ),
                 ("dim", c.dim, vec![c.bg, c.popup]),
             ];
             for (what, text, fills) in matrix {
@@ -321,6 +406,32 @@ mod tests {
                     assert!(r >= 4.5, "{name}: {what} on {fill:?} is {r:.2}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_hovered_menu_row_stands_out_like_a_hovered_title() {
+        for name in SCHEME_NAMES {
+            let c = chrome_colors(&scheme(name).unwrap());
+            let row = contrast32(c.popup_hover, c.popup);
+            let title = contrast32(c.hover, c.bg);
+            assert!(row >= title, "{name}: row {row:.3} < title {title:.3}");
+        }
+    }
+
+    #[test]
+    fn menu_styles_have_the_chrome_padding_and_hover_fills() {
+        let c = chrome_colors(&scheme("crisp-dark").unwrap());
+        let mut bar = egui::Style::default();
+        apply_style_to(&mut bar, &c);
+        let mut popup = bar.clone();
+        menu_bar_style_to(&mut bar, &c);
+        popup_menu_style_to(&mut popup, &c);
+        for (what, st, hover) in [("bar", &bar, c.hover), ("popup", &popup, c.popup_hover)] {
+            assert_eq!(st.spacing.button_padding, egui::vec2(10.0, 5.0), "{what}");
+            let w = &st.visuals.widgets;
+            assert_eq!(w.inactive.weak_bg_fill, Color32::TRANSPARENT, "{what}");
+            assert_eq!(w.hovered.weak_bg_fill, hover, "{what}");
         }
     }
 

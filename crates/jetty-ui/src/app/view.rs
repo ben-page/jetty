@@ -253,7 +253,8 @@ impl ClientApp {
                 let mut tabs = |ui: &mut Ui| tab_bar(ui, &model, cache, tab_rects).picked;
                 if switcher {
                     ui.horizontal_top(|ui| {
-                        let chosen = workspace_switcher(ui, entries, &ws.name);
+                        let popup = crate::chrome::menu_styles(ui.ctx(), &self.chrome).popup;
+                        let chosen = workspace_switcher(ui, entries, &ws.name, popup);
                         let from_tabs = ui.vertical(|ui| tabs(ui)).inner;
                         chosen.or(from_tabs)
                     })
@@ -515,13 +516,15 @@ impl ClientApp {
             if !reporting || shift || resp.context_menu_opened() {
                 let has_selection = self.selection.is_some();
                 let panel = self.activity_panel_item(term);
-                resp.context_menu(|ui| {
+                let styles = crate::chrome::menu_styles(ui.ctx(), &self.chrome);
+                let menu = egui::Popup::context_menu(&resp).style(styles.popup.clone());
+                menu.show(|ui| {
                     let c = if scratch == Some(term) {
                         scratch_menu(ui, term, has_selection)
                     } else {
                         let alone = self.ws.as_ref().is_some_and(|w| only_terminal(w, term));
                         let switcher = &self.workspaces.switcher;
-                        pane_menu(ui, term, has_selection, switcher, alone, panel)
+                        pane_menu(ui, term, has_selection, switcher, alone, panel, &styles)
                     };
                     if c.is_some() {
                         picked = c;

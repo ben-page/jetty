@@ -193,7 +193,8 @@ pub fn new_button(
     );
 
     let mut picked = main.clicked().then_some(Command::NewTab);
-    egui::Popup::menu(&list).show(|ui| {
+    let popup = crate::chrome::menu_styles(ui.ctx(), colors).popup;
+    egui::Popup::menu(&list).style(popup).show(|ui| {
         for item in new_menu_items(profiles.len()) {
             let row = match item {
                 NewItem::Separator => {

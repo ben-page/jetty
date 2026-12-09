@@ -3,12 +3,14 @@
 //! under or beside their parents, with the highlight. Everything here is
 //! built only while menu mode is on.
 
+use egui::style::StyleModifier;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
     Align, Button, Color32, CornerRadius, Layout, Margin, Popup, PopupAnchor, RectAlign, Stroke, Ui,
 };
 
 use super::{Command, MenuContext, draw_entries, menu_entries, menu_popup_id};
+use crate::chrome::MenuStyles;
 use crate::menu_keys::MenuBarMode;
 use crate::menu_tree::{Entry, EntryKind, TOP_MENUS};
 
@@ -22,6 +24,7 @@ pub(super) fn keyboard_bar(
     cx: &MenuContext<'_>,
     mode: &MenuBarMode,
     highlight: Option<usize>,
+    styles: &MenuStyles,
     picked: &mut Option<Command>,
 ) {
     let path: &[usize] = match mode {
@@ -49,7 +52,7 @@ pub(super) fn keyboard_bar(
     }
     ui.weak(breadcrumb(path, root.as_deref()));
     if let (Some(anchor), Some(root)) = (anchor, &root) {
-        draw_open_path(ui, root, path, highlight, anchor, picked);
+        draw_open_path(ui, root, path, highlight, anchor, &styles.popup, picked);
     }
 }
 
@@ -83,6 +86,7 @@ fn draw_open_path(
     path: &[usize],
     highlight: Option<usize>,
     anchor: PopupAnchor,
+    style: &StyleModifier,
     picked: &mut Option<Command>,
 ) {
     let mut level = root;
@@ -98,6 +102,7 @@ fn draw_open_path(
             ui.layer_id(),
         )
         .align(align)
+        .style(style.clone())
         .layout(Layout::top_down_justified(Align::Min))
         .show(|ui| {
             ui.set_min_width(MIN_MENU_WIDTH);

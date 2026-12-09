@@ -456,11 +456,23 @@ fn draw_tab(
         );
     }
     describe_tab(&resp, tab);
-    resp.context_menu(|ui| {
-        if let Some(c) = tab_menu(ui, tab.index, tab.count, workspaces, tab.focused, tab.panel) {
-            picked = Some(c);
-        }
-    });
+    let styles = chrome::menu_styles(ui.ctx(), colors);
+    egui::Popup::context_menu(&resp)
+        .style(styles.popup.clone())
+        .show(|ui| {
+            let (index, count) = (tab.index, tab.count);
+            if let Some(c) = tab_menu(
+                ui,
+                index,
+                count,
+                workspaces,
+                tab.focused,
+                tab.panel,
+                &styles,
+            ) {
+                picked = Some(c);
+            }
+        });
     (rect, picked)
 }
 
