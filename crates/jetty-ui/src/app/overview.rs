@@ -12,8 +12,9 @@ use jetty_render::pipeline::RenderResources;
 
 use super::commands::shows_in_tab;
 use super::empty_window::{CloseStep, Toggle};
-use super::view::{color, grid_rect};
+use super::view::grid_rect;
 use super::{ClientApp, Confirmed, Dialog};
+use crate::chrome::color32;
 use crate::menus::Command;
 use crate::overview::dialogs::OverviewDialog;
 use crate::overview::frame::{self, OverlayRects};
@@ -252,7 +253,7 @@ impl ClientApp {
     /// pointer asked for.
     pub(super) fn draw_overview(&mut self, rects: &OverlayRects, grid: Rect) {
         let has_workspace = self.has_workspace();
-        let bg = color(self.settings.colors.background).gamma_multiply(self.window_opacity());
+        let bg = color32(self.settings.colors.background).gamma_multiply(self.window_opacity());
         let has_screen = self.overview.as_ref().is_some_and(|ov| {
             let own = ov.preview.and_then(|t| self.own_screen(t));
             ov.preview.is_some() && ov.screen(own).is_some()

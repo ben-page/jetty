@@ -1122,8 +1122,7 @@ fn badge_text_is_readable_on_every_scheme() {
     for name in jetty_config::SCHEME_NAMES {
         let colors = crate::chrome::chrome_colors(&jetty_config::scheme(name).unwrap());
         let ink = badge_text_color(&colors, marker);
-        let rgb = |c: Color32| jetty_config::Rgb(c.r(), c.g(), c.b());
-        let r = crate::chrome::contrast(rgb(ink), rgb(marker));
+        let r = crate::chrome::contrast32(ink, marker);
         assert!(r >= 4.5, "{name}: badge text contrast {r}");
     }
 }

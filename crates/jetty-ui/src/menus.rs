@@ -258,8 +258,7 @@ fn overview_height(ui: &Ui) -> f32 {
 /// contrasts more with the Needs-you marker's colour (the background alone
 /// is unreadable on a light scheme), else black or white.
 fn badge_text_color(colors: &ChromeColors, marker: Color32) -> Color32 {
-    let rgb = |c: Color32| jetty_config::Rgb(c.r(), c.g(), c.b());
-    let ratio = |c: Color32| crate::chrome::contrast(rgb(c), rgb(marker));
+    let ratio = |c: Color32| crate::chrome::contrast32(c, marker);
     let best = if ratio(colors.bg) >= ratio(colors.strong) {
         colors.bg
     } else {

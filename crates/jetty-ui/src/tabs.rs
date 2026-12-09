@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::hash::BuildHasher;
 
 use egui::{Align2, Color32, CornerRadius, FontId, Rect, Sense, TextStyle, Ui, pos2, vec2};
-use jetty_config::{Rgb, TabStyle};
+use jetty_config::TabStyle;
 use jetty_protocol::{LayoutNode, TabId, TabView, TerminalId, TerminalView};
 
 use crate::chrome::{self, ChromeColors};
@@ -304,10 +304,6 @@ struct TabInput<'a> {
     panel: PanelItem,
 }
 
-fn tint_color(c: Rgb) -> Color32 {
-    Color32::from_rgb(c.0, c.1, c.2)
-}
-
 /// A tab's accessibility label and tooltip: its full title, then its
 /// status and status message. Built only when asked for: the tooltip while
 /// hovered, the label when an accessibility tree is being produced.
@@ -369,7 +365,7 @@ fn paint_tab_face(
         painter.circle_filled(
             pos2(rect.left() + PAD + TINT_D / 2.0, rect.center().y),
             TINT_D / 2.0,
-            tint_color(t),
+            chrome::color32(t),
         );
     }
     let title_rect = painter.text(
@@ -679,7 +675,7 @@ mod tests {
         let tinted: Vec<TabDeco> = (0..10)
             .map(|_| TabDeco {
                 branch: None,
-                tint: Some(Rgb(200, 80, 80)),
+                tint: Some(jetty_config::Rgb(200, 80, 80)),
             })
             .collect();
         assert_eq!(laid_out(4, None, &[]), plain, "another tab active");

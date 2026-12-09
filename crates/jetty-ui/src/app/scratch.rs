@@ -12,7 +12,8 @@ use jetty_render::pipeline::TermCallback;
 
 use super::ClientApp;
 use super::commands::shows_in_tab;
-use super::view::{color, grid_rect};
+use super::view::grid_rect;
+use crate::chrome::color32;
 use crate::scratch::{fraction_at, key_target, scratch_rect};
 
 /// Height of the bottom edge that resizes the scratch terminal, in points.
@@ -148,7 +149,7 @@ impl ClientApp {
         painter.rect_filled(
             outer,
             CornerRadius::ZERO,
-            color(self.settings.colors.background),
+            color32(self.settings.colors.background),
         );
         if self.terms.contains_key(&term) {
             painter.add(egui_wgpu::Callback::new_paint_callback(

@@ -37,6 +37,10 @@ pub struct ChromeColors {
     /// unfilled chrome and in pop-ups, never on a `hover` or `active` fill
     /// (use `text` there).
     pub dim: Color32,
+    /// The chrome is dark: white contrasts more with `bg` than black does.
+    /// Text is guarded toward white on a dark chrome, toward black on a
+    /// light one, and egui's dark or light visuals are the base.
+    pub dark: bool,
 }
 
 /// Per channel `round(a + (b - a) * t)`: `a` moved the fraction `t` toward `b`.
@@ -95,8 +99,14 @@ fn ensure_contrast(color: Rgb, fills: &[Rgb], min: f32, dark: bool) -> Rgb {
         .unwrap_or(target)
 }
 
-fn color32(c: Rgb) -> Color32 {
+/// A scheme colour as egui's.
+pub(crate) fn color32(c: Rgb) -> Color32 {
     Color32::from_rgb(c.0, c.1, c.2)
+}
+
+/// [`contrast`] of two egui colours (alpha ignored).
+pub(crate) fn contrast32(a: Color32, b: Color32) -> f32 {
+    contrast(Rgb(a.r(), a.g(), a.b()), Rgb(b.r(), b.g(), b.b()))
 }
 
 /// The chrome's colours for `scheme`: the background a few percent toward the
@@ -111,7 +121,10 @@ pub fn chrome_colors(scheme: &ColorScheme) -> ChromeColors {
         mix(bg, fg, 0.10),
         mix(bg, fg, 0.06),
     );
-    let dark = luminance(bg) < 0.5;
+    // Dark or light by the black/white crossover, not luminance 0.5: on a
+    // mid grey (#999999, luminance 0.32) black reads far better than white.
+    let (white, black) = (Rgb(255, 255, 255), Rgb(0, 0, 0));
+    let dark = contrast(bar, white) > contrast(bar, black);
     let guard = |c: Rgb, fills: &[Rgb]| ensure_contrast(c, fills, MIN_CONTRAST, dark);
     ChromeColors {
         bg: color32(bar),
@@ -121,6 +134,7 @@ pub fn chrome_colors(scheme: &ColorScheme) -> ChromeColors {
         strong: color32(guard(fg, &[bar, hover, active])),
         text: color32(guard(mix(fg, bg, 0.25), &[bar, hover, popup, active])),
         dim: color32(guard(scheme.palette[8], &[bar, popup])),
+        dark,
     }
 }
 
@@ -201,7 +215,7 @@ pub fn apply_style_to(style: &mut Style, colors: &ChromeColors) {
     }
     style.spacing.button_padding = vec2(10.0, 5.0);
 
-    let mut v = if dark_chrome(colors) {
+    let mut v = if colors.dark {
         Visuals::dark()
     } else {
         Visuals::light()
@@ -224,12 +238,6 @@ pub fn apply_style_to(style: &mut Style, colors: &ChromeColors) {
     v.widgets.active.bg_stroke = Stroke::NONE;
     v.widgets.open.bg_stroke = Stroke::NONE;
     style.visuals = v;
-}
-
-/// Whether `colors` is a dark chrome (its background is dark).
-fn dark_chrome(colors: &ChromeColors) -> bool {
-    let c = colors.bg;
-    luminance(Rgb(c.r(), c.g(), c.b())) < 0.5
 }
 
 /// [`apply_style_to`] on every style the context holds.
@@ -267,27 +275,6 @@ mod tests {
     use egui::{Color32, FontId};
     use jetty_config::{Rgb, SCHEME_NAMES, scheme};
 
-    fn c32(c: Rgb) -> Color32 {
-        Color32::from_rgb(c.0, c.1, c.2)
-    }
-
-    fn lum(c: Color32) -> f32 {
-        let f = |v: u8| {
-            let s = f32::from(v) / 255.0;
-            if s <= 0.03928 {
-                s / 12.92
-            } else {
-                ((s + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * f(c.r()) + 0.7152 * f(c.g()) + 0.0722 * f(c.b())
-    }
-
-    fn ratio(a: Color32, b: Color32) -> f32 {
-        let (x, y) = (lum(a), lum(b));
-        (x.max(y) + 0.05) / (x.min(y) + 0.05)
-    }
-
     #[test]
     fn crisp_dark_chrome_is_a_shade_off_the_terminal() {
         let c = chrome_colors(&scheme("crisp-dark").unwrap());
@@ -301,14 +288,14 @@ mod tests {
         let mut s = scheme("crisp-dark").unwrap();
         s.background = Rgb(0, 0, 0);
         let c = chrome_colors(&s);
-        assert_eq!(c.bg, c32(mix(Rgb(0, 0, 0), s.foreground, 0.03)));
+        assert_eq!(c.bg, color32(mix(Rgb(0, 0, 0), s.foreground, 0.03)));
         assert_eq!(c.bg, Color32::from_rgb(7, 7, 7));
     }
 
     #[test]
     fn chrome_follows_a_light_scheme() {
         let c = chrome_colors(&scheme("crisp-light").unwrap());
-        assert!(lum(c.bg) > 0.5);
+        assert!(!c.dark);
         let mut st = egui::Style::default();
         apply_style_to(&mut st, &c);
         assert!(!st.visuals.dark_mode);
@@ -330,7 +317,7 @@ mod tests {
             ];
             for (what, text, fills) in matrix {
                 for fill in fills {
-                    let r = ratio(text, fill);
+                    let r = contrast32(text, fill);
                     assert!(r >= 4.5, "{name}: {what} on {fill:?} is {r:.2}");
                 }
             }
@@ -338,11 +325,35 @@ mod tests {
     }
 
     #[test]
+    fn a_mid_grey_background_keeps_chrome_text_readable() {
+        // #999999 has a luminance under 0.5, yet black text reads on it far
+        // better than white: the chrome must count it as light.
+        let mut s = scheme("crisp-dark").unwrap();
+        s.background = Rgb(0x99, 0x99, 0x99);
+        let c = chrome_colors(&s);
+        let matrix = [
+            ("strong", c.strong, vec![c.bg, c.hover, c.active]),
+            ("text", c.text, vec![c.bg, c.hover, c.popup, c.active]),
+            ("dim", c.dim, vec![c.bg, c.popup]),
+        ];
+        for (what, text, fills) in matrix {
+            for fill in fills {
+                let r = contrast32(text, fill);
+                assert!(r >= 4.5, "{what} on {fill:?} is {r:.2}");
+            }
+        }
+        assert!(!c.dark, "a mid-grey chrome takes dark text");
+        let mut st = egui::Style::default();
+        apply_style_to(&mut st, &c);
+        assert!(!st.visuals.dark_mode);
+    }
+
+    #[test]
     fn the_guard_lifts_a_dim_colour_that_is_the_background() {
         let s = scheme("solarized-dark").unwrap();
         let c = chrome_colors(&s);
-        assert!(ratio(c32(s.palette[8]), c.bg) < 4.5);
-        assert_ne!(c.dim, c32(s.palette[8]));
+        assert!(contrast32(color32(s.palette[8]), c.bg) < 4.5);
+        assert_ne!(c.dim, color32(s.palette[8]));
     }
 
     #[test]

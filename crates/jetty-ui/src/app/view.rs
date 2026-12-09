@@ -9,7 +9,7 @@ use egui::{
     Color32, CornerRadius, EventFilter, Frame, Id, Margin, Sense, Stroke, StrokeKind, Ui, pos2,
     vec2,
 };
-use jetty_config::{Rgb, TabPosition, WindowMode};
+use jetty_config::{TabPosition, WindowMode};
 use jetty_core::grid_dims;
 use jetty_protocol::{ClientMsg, MouseMode, PROTO_VERSION};
 use jetty_render::pipeline::{RenderResources, TermCallback};
@@ -114,10 +114,6 @@ pub(super) fn restart_server_dialog() -> Dialog {
         ok: "Restart server",
         then: Confirmed::RestartServer,
     }
-}
-
-pub(super) fn color(c: Rgb) -> Color32 {
-    Color32::from_rgb(c.0, c.1, c.2)
 }
 
 /// The notice line while resize mode is on.
@@ -273,7 +269,8 @@ impl ClientApp {
     /// The panes area.
     pub(super) fn central(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
         // Premultiplied, like the grid's clear: the default background only (D12).
-        let bg = color(self.settings.colors.background).gamma_multiply(self.window_opacity());
+        let bg = crate::chrome::color32(self.settings.colors.background)
+            .gamma_multiply(self.window_opacity());
         egui::CentralPanel::default()
             .frame(Frame::NONE.fill(bg))
             .show(ui, |ui| self.panes(ui, frame));
