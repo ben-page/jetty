@@ -185,9 +185,10 @@ fn render_as(rows: &[Row], by_status: bool) -> String {
                 }
                 (depth, s)
             }
-            Row::StatusHeader { status, count } => {
-                (0, format!("## {} ({count})", heading(*status)))
-            }
+            Row::StatusHeader { status, count } => (
+                0,
+                format!("## {} ({count})", super::list::status_heading(*status)),
+            ),
             Row::QuietHeader { count, collapsed } => {
                 (0, format!("{} Quiet ({count})", fold(*collapsed)))
             }
@@ -213,18 +214,6 @@ fn render_as(rows: &[Row], by_status: bool) -> String {
         out.push('\n');
     }
     out
-}
-
-fn heading(status: StatusView) -> &'static str {
-    match status {
-        StatusView::NeedsYou => "Needs you",
-        StatusView::Failed => "Failed",
-        StatusView::Done => "Done",
-        StatusView::Working => "Working",
-        StatusView::GoneQuiet => "Gone quiet",
-        StatusView::NewOutput => "New output",
-        _ => "Quiet",
-    }
 }
 
 fn fold(collapsed: bool) -> char {

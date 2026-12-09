@@ -214,6 +214,7 @@ impl ClientApp {
             toasts: crate::toast::Toasts::default(),
             overview: None,
             overview_list: crate::overview::ListOptions::default(),
+            home: None,
             stopped_previews: Vec::new(),
             pending_overview: None,
             empty: empty_window::EmptyWindow::new(&AttachTo::Default),

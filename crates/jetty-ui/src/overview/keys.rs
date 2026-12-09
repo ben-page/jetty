@@ -16,7 +16,7 @@ use jetty_protocol::{ClientMsg, KeyKind};
 
 use super::actions::RowAction;
 use super::model::{GroupBy, Place, Row, select_next};
-use super::overlay::{CHIPS, Effect, Focus, OverviewState, ToolbarItem};
+use super::overlay::{Effect, Focus, OverviewState, SHOW_FILTERS, ToolbarItem};
 use crate::input::{check_paste, is_modifier};
 use crate::input_router::Routed;
 use crate::shortcuts::match_action;
@@ -280,11 +280,11 @@ impl OverviewState {
     /// Show's keys: Left and Right pick the previous or next filter, Home
     /// and End the first or last.
     fn filter_key(&mut self, key: Key) {
-        let at = CHIPS
+        let at = SHOW_FILTERS
             .iter()
             .position(|f| *f == self.list.filter)
             .unwrap_or(0);
-        let n = CHIPS.len();
+        let n = SHOW_FILTERS.len();
         let to = match key {
             Key::ArrowLeft => (at + n - 1) % n,
             Key::ArrowRight => (at + 1) % n,
@@ -292,7 +292,7 @@ impl OverviewState {
             Key::End => n - 1,
             _ => return,
         };
-        self.set_filter(CHIPS[to]);
+        self.set_filter(SHOW_FILTERS[to]);
     }
 
     fn menu_key(&mut self, key: Key, has_workspace: bool) {

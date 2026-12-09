@@ -13,7 +13,8 @@ use crate::context::branch_label;
 pub(super) const SCRATCH_TITLE: &str = "scratch";
 
 /// Which terminals the list shows: all of them, or those in one status
-/// (the chips: Needs you, Failed, Done, Working, Gone quiet, New output).
+/// (the workspace view's Show: Needs you, Failed, Done, Working, Gone quiet,
+/// New output).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum StateFilter {
     /// Every terminal, and Recently closed.

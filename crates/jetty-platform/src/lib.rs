@@ -25,8 +25,8 @@ pub use activation::{Activator, MAX_ACTIVATION_TOKEN};
 pub use localtime::next_local_midnight;
 pub use open::open_url;
 pub use paths::{
-    APP_ID, PlatformError, config_path, config_path_from, runtime_dir, runtime_dir_in, socket_path,
-    socket_path_in, state_dir, state_dir_from,
+    APP_ID, PlatformError, config_path, config_path_from, home_dir, home_dir_from, runtime_dir,
+    runtime_dir_in, socket_path, socket_path_in, state_dir, state_dir_from,
 };
 pub use proc::{
     PidFd, ProcIdentity, Ready, Signal, create_new_private_file, create_private_dir_all,

@@ -331,7 +331,7 @@ impl ClientApp {
             self.layout_geometry(area);
         }
         self.fit_grid();
-        let overview = self.overview_layout(area);
+        let overview = self.overview_layout(self.ctx.content_rect(), area);
 
         // Before the pane widgets, so the scratch terminal's (registered
         // last) takes the clicks where it covers a panel.

@@ -8,27 +8,44 @@ tray icon and the notifications, so both keep working when no Jetty window is op
 
 Open it with the **Overview** button at the right end of the menu bar, from **Window → Open Overview**, with
 **Ctrl+Shift+O** (rebindable as `open_overview`, see [Keyboard](keyboard.md)), from the command palette, or from the
-tray menu. It is a layer inside the window you opened it from; the Overview button, Ctrl+Shift+O or Escape closes it.
-It needs no tray, so everything below is reachable without one.
+tray menu. It opens as a panel in the middle of the window you opened it from, over a dimmed window. Clicking outside
+the panel, Escape, the Overview button or Ctrl+Shift+O closes it. While it is open, the terminals behind it don't count
+as looked at: only the preview does. It needs no tray, so everything below is reachable without one.
 
 - **The badge** on the Overview button counts the terminals that need you (status Needs you) in every workspace,
   including detached ones. Muted terminals are left out. The badge is hidden at 0 and shows 99+ above 99.
 - The button is drawn pressed while the Overview is open. A window that shows only the Overview has no button, and a
   window too narrow to fit it beside the menus hides it.
-- Workspaces are sections, with their terminals grouped by worktree when they are in a git repository. A workspace
-  shows its window, or is marked detached. **Recently closed** lists sessions you can restore.
-- The filter chips (All, Needs you, Failed, Done, Working, Gone quiet, New output) narrow the list.
-- The **preview** shows the selected terminal live. Move the keyboard into it (Ctrl+Tab) and what you type goes to
-  that terminal. The preview never resizes the terminal. Ctrl+Shift+O and Paste keep their meaning inside it.
+- **The toolbar** at the top holds the search box, **Group by** (Status or Workspace) and, in the workspace view,
+  **Show**. The grouping, Show and the search last while the window is open; a new window starts grouped by Status.
+- **Search** (Ctrl+F, or click the box) matches a session's title, workspace, folder and branch, case ignored. It
+  also finds sessions in folded sections. Escape clears a search; with none, it closes the Overview.
+- **Group by Status** (the default) lists every session under its status: Needs you, Failed, Done, Working, Gone
+  quiet, New output, in that order, each heading with its count. Empty headings are hidden. Idle sessions are under
+  **Quiet**, folded until you open it. Within a heading, sessions keep their workspace, tab and pane order, so a row
+  moves only when its status changes.
+- In a wide list a row is one line: the workspace, the title, and at the right the folder (`~` for your home folder)
+  and the branch. In a narrow list a row takes two lines: the title, then workspace · folder · branch. The
+  [`[overview] rows`](settings.md#overview) setting can fix either.
+- **Group by Workspace** lists workspaces as sections, with their terminals grouped by worktree when they are in a git
+  repository, and each terminal's status at the right. A workspace shows its window, or is marked detached.
+  **Recently closed** lists sessions you can restore. **Show** narrows the list to one status (All, Needs you,
+  Failed, Done, Working, Gone quiet, New output).
+- **Clear all**, under the list, marks every Done, Failed and New output session seen, in every workspace. It shows
+  only when there is one.
+- The **preview** shows the selected terminal live. Move the keyboard into it (Ctrl+Tab cycles the list, the toolbar
+  and the preview) and what you type goes to that terminal. The preview never resizes the terminal. Ctrl+Shift+O and
+  Paste keep their meaning inside it.
 - **Dwell to mark seen:** a terminal in the preview is marked seen (clearing Done, Failed or New output) after the
   window has shown it for about a second, or as soon as you type into it. Moving the selection past a row does not mark
-  it, and a row that stops matching the filter stays selected until you move off it.
+  it, and the selected row stays where it is, even when its status changes, until you move off it.
 - Enter opens the row (Shift+Enter in a new window); a terminal shown in another window raises that window. Ctrl+Enter
   or the Menu key opens the row menu: Open, Open in New Window, Move to a workspace, Rename, Mark Seen, Mute, Watch,
   End.
 
-A window opened from the tray while no Jetty window is open shows only the Overview. Pick a
-detached workspace, or New Window, and it attaches in place. Closing the Overview closes that window.
+A window opened from the tray while no Jetty window is open shows only the Overview, filling the window (its toolbar
+has a **Close** button). Pick a detached workspace, or New Window, and it attaches in place. Closing the Overview
+closes that window.
 
 ## Settings
 

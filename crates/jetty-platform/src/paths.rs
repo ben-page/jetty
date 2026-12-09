@@ -173,6 +173,18 @@ pub fn config_path_from(xdg_config_home: Option<&OsStr>, home: Option<&Path>) ->
     }
 }
 
+/// The user's home folder, `$HOME`; `None` when unset or empty.
+#[must_use]
+pub fn home_dir() -> Option<PathBuf> {
+    home_dir_from(std::env::var_os("HOME").as_deref())
+}
+
+/// Pure form of [`home_dir`]. An empty value counts as unset.
+#[must_use]
+pub fn home_dir_from(home: Option<&OsStr>) -> Option<PathBuf> {
+    non_empty(home).map(PathBuf::from)
+}
+
 fn non_empty(v: Option<&OsStr>) -> Option<&OsStr> {
     v.filter(|s| !s.is_empty())
 }
@@ -241,5 +253,15 @@ mod tests {
             config_path_from(Some(OsStr::new("/c")), None),
             Path::new("/c/jetty/config.toml")
         );
+    }
+
+    #[test]
+    fn home_dir_from_home() {
+        assert_eq!(
+            home_dir_from(Some(OsStr::new("/home/u"))),
+            Some(PathBuf::from("/home/u"))
+        );
+        assert_eq!(home_dir_from(Some(OsStr::new(""))), None);
+        assert_eq!(home_dir_from(None), None);
     }
 }

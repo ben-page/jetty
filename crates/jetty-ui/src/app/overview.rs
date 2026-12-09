@@ -17,9 +17,9 @@ use super::{ClientApp, Confirmed, Dialog};
 use crate::chrome::color32;
 use crate::menus::Command;
 use crate::overview::dialogs::OverviewDialog;
-use crate::overview::frame::{self, OverlayRects};
+use crate::overview::frame::{self, Look, OverlayRects};
 use crate::overview::overlay::{Effect, OverviewState, UpdateRoute, route_update};
-use crate::overview::preview::preview_key;
+use crate::overview::preview::{PREVIEW_PAD, preview_key};
 use crate::term_view::TermView;
 
 impl ClientApp {
@@ -30,12 +30,14 @@ impl ClientApp {
         if let Some(ov) = &mut self.overview {
             ov.request(request);
         } else {
-            self.overview = Some(OverviewState::new(
+            let mut ov = OverviewState::new(
                 request,
                 self.key_target(),
                 &self.bindings,
                 self.overview_list.clone(),
-            ));
+            );
+            ov.set_home(self.home.clone());
+            self.overview = Some(ov);
         }
         self.refresh_overview();
         self.ctx.request_repaint();
@@ -216,11 +218,12 @@ impl ClientApp {
     }
 
     /// The overlay's layout and the preview's grid rect (snapped like a
-    /// pane's), for the pane area `area`.
-    pub(super) fn overview_layout(&self, area: Rect) -> Option<(OverlayRects, Rect)> {
+    /// pane's), for the whole window `window` and the pane area `area`.
+    pub(super) fn overview_layout(&self, window: Rect, area: Rect) -> Option<(OverlayRects, Rect)> {
         self.overview.as_ref()?;
-        let rects = frame::layout(area);
-        Some((rects, grid_rect(rects.preview, self.ppp)))
+        let rects = frame::layout(window, area, self.has_workspace());
+        let inset = PREVIEW_PAD - crate::panes::PANE_PAD;
+        Some((rects, grid_rect(rects.preview.shrink(inset), self.ppp)))
     }
 
     /// Copies the part of the previewed grid that fits `grid` and prepares
@@ -253,8 +256,7 @@ impl ClientApp {
         res.prepare(preview_key(), &rs.device, &rs.queue, &mut ov.shown.grid, px);
     }
 
-    /// Draws the overlay over the pane area and carries out what the
-    /// pointer asked for.
+    /// Draws the overlay and carries out what the pointer asked for.
     pub(super) fn draw_overview(&mut self, rects: &OverlayRects, grid: Rect) {
         let has_workspace = self.has_workspace();
         let bg = color32(self.settings.colors.background).gamma_multiply(self.window_opacity());
@@ -262,13 +264,18 @@ impl ClientApp {
             let own = ov.preview.and_then(|t| self.own_screen(t));
             ov.preview.is_some() && ov.screen(own).is_some()
         });
+        let look = Look {
+            chrome: self.chrome,
+            bg,
+            rows: self.settings.overview.rows,
+        };
         let Some(ov) = &mut self.overview else { return };
         frame::draw(
             &self.ctx,
             ov,
             rects,
             has_screen.then_some(grid),
-            bg,
+            &look,
             has_workspace,
         );
         self.overview_effects();

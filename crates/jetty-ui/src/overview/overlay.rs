@@ -98,8 +98,8 @@ impl ToolbarItem {
     }
 }
 
-/// The filter chips, in order.
-pub(super) const CHIPS: [StateFilter; 7] = [
+/// The Show menu's choices (the workspace view's filter), in order.
+pub(super) const SHOW_FILTERS: [StateFilter; 7] = [
     StateFilter::All,
     StateFilter::Only(StatusView::NeedsYou),
     StateFilter::Only(StatusView::Failed),
@@ -252,8 +252,17 @@ pub(crate) struct OverviewState {
     view: Option<OverviewView>,
     rows: Vec<Row>,
     pub(super) texts: Vec<RowText>,
-    /// The chips' labels with their counts, rebuilt with the view.
-    pub(super) chip_labels: Vec<String>,
+    /// The Show menu's entries with their counts, rebuilt with the view.
+    pub(super) show_labels: Vec<String>,
+    /// The Show menu button's label, rebuilt with the filter.
+    pub(super) show_label: String,
+    /// The user's home folder (rows show `~` for it).
+    home: Option<String>,
+    /// Rows take two lines (the status view's terminals), set when drawn.
+    pub(super) two_line: bool,
+    /// Each row's top in the list, then the list's height: rebuilt with
+    /// the rows and when the line mode changes.
+    pub(super) tops: Vec<f32>,
     /// The preview's heading, rebuilt when the preview or rows change.
     pub(super) title: String,
     stale: bool,
@@ -315,6 +324,7 @@ impl OverviewState {
     ) -> Self {
         let mut s = Self {
             built: list.clone(),
+            show_label: list::show_label(list.filter),
             list,
             collapsed: Collapsed::default(),
             selected: None,
@@ -327,7 +337,10 @@ impl OverviewState {
             view: None,
             rows: Vec::new(),
             texts: Vec::new(),
-            chip_labels: list::chip_labels(None),
+            show_labels: list::show_labels(None),
+            home: None,
+            two_line: false,
+            tops: vec![0.0],
             title: String::new(),
             stale: true,
             built_keep: None,
@@ -425,7 +438,7 @@ impl OverviewState {
                 StatusView::Done | StatusView::Failed | StatusView::NewOutput
             )
         });
-        self.chip_labels = list::chip_labels(Some(&view));
+        self.show_labels = list::show_labels(Some(&view));
         self.view = Some(view);
         self.stale = true;
         self.offer_quit_all();
@@ -491,7 +504,8 @@ impl OverviewState {
         }
         self.built_keep = keep;
         self.rows = rows(view, closed, &self.list, &self.collapsed, here, keep);
-        self.texts = list::texts(&self.rows);
+        self.texts = list::texts(&self.rows, self.home.as_deref());
+        list::row_tops(&self.texts, self.two_line, &mut self.tops);
 
         let old = self.selected;
         let found = self
@@ -627,6 +641,7 @@ impl OverviewState {
     pub(crate) fn set_filter(&mut self, filter: StateFilter) {
         if filter != self.list.filter {
             self.list.filter = filter;
+            self.show_label = list::show_label(filter);
             self.stale = true;
         }
     }
@@ -659,29 +674,32 @@ impl OverviewState {
 
     /// Whether Clear all has something to clear: some terminal in any
     /// workspace is Done, Failed or New output.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the footer's Clear all, drawn in plan ui-refresh-2 Task 5"
-        )
-    )]
     pub(crate) fn clearable(&self) -> bool {
         self.clearable
     }
 
     /// Clear all: every terminal's Done, Failed and New output is marked
     /// seen (the server's `MarkAllSeen`); nothing when there is none.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the footer's Clear all, drawn in plan ui-refresh-2 Task 5"
-        )
-    )]
     pub(crate) fn clear_all(&mut self) {
         if self.clearable {
             self.effects.push(Effect::Send(ClientMsg::MarkAllSeen));
+        }
+    }
+
+    /// Sets the user's home folder, which rows show as `~`.
+    pub(crate) fn set_home(&mut self, home: Option<String>) {
+        if home != self.home {
+            self.home = home;
+            self.stale = true;
+        }
+    }
+
+    /// Rows take two lines (`true`) or one, as the list's width and the
+    /// `[overview] rows` setting say: the row tops follow when it changes.
+    pub(super) fn set_two_line(&mut self, two_line: bool) {
+        if two_line != self.two_line {
+            self.two_line = two_line;
+            list::row_tops(&self.texts, two_line, &mut self.tops);
         }
     }
 

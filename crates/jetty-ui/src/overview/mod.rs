@@ -1,7 +1,9 @@
-//! The Overview: one list of rows over every workspace, its filter,
-//! selection, row actions and what each action does (the model), and the
-//! overlay a window draws over its pane area (filter chips, rows, a live
-//! preview you can type into, the row menu).
+//! The Overview: one list of rows over every workspace, its grouping,
+//! filter and search, selection, row actions and what each action does (the
+//! model), and the overlay a window draws (a centred panel over the dimmed
+//! window, or the whole pane area of a window with no workspace: the
+//! toolbar, rows, Clear all, a live preview you can type into, the row
+//! menu).
 //!
 //! The model is pure data in, data out: `OverviewView` is the server's
 //! snapshot; [`rows`] flattens it for one window, [`row_actions`] says what

@@ -597,6 +597,9 @@ pub struct ClientApp {
     /// The Overview's grouping, filter and search while it is closed: they
     /// last for the window's life (never saved), Status by default.
     overview_list: crate::overview::ListOptions,
+    /// The user's home folder, read once at start (the Overview shows `~`
+    /// for it); `None` when unset or not UTF-8.
+    home: Option<String>,
     /// Terminals the Overview stopped previewing since the last workspace
     /// view: their late updates are dropped (see `overlay::route_update`).
     stopped_previews: Vec<TerminalId>,
@@ -742,6 +745,7 @@ impl ClientApp {
             toasts: crate::toast::Toasts::default(),
             overview: None,
             overview_list: crate::overview::ListOptions::default(),
+            home: jetty_platform::home_dir().and_then(|p| p.into_os_string().into_string().ok()),
             stopped_previews: Vec::new(),
             pending_overview: opts.overview,
             empty,

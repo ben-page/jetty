@@ -120,9 +120,13 @@ impl PreviewGrid {
     }
 }
 
+/// Space between the preview's grid and the edge of its fill, in points.
+pub(crate) const PREVIEW_PAD: f32 = 10.0;
+
 /// Draws the preview pane: the terminal's title on top, then its grid
-/// (prepared under [`preview_key`] into `grid`, the snapped grid rect) or,
-/// with nothing previewed, a hint. `focused` draws the keyboard's border.
+/// (prepared under [`preview_key`] into `grid`, the snapped grid rect) on a
+/// rounded fill or, with nothing previewed, a hint. `focused` draws the
+/// keyboard's outline; unfocused the fill alone sets it apart.
 pub(super) fn draw(
     ui: &Ui,
     title_rect: Rect,
@@ -135,7 +139,7 @@ pub(super) fn draw(
     let visuals = ui.visuals();
     let font = egui::TextStyle::Body.resolve(ui.style());
     painter.text(
-        title_rect.left_center() + egui::vec2(4.0, 0.0),
+        title_rect.left_center(),
         egui::Align2::LEFT_CENTER,
         title,
         font,
@@ -144,23 +148,21 @@ pub(super) fn draw(
     let Some(rect) = grid else {
         return;
     };
-    let pane = rect.expand(crate::panes::PANE_PAD);
-    painter.rect_filled(pane, egui::CornerRadius::ZERO, bg);
+    let pane = rect.expand(PREVIEW_PAD);
+    let radius = egui::CornerRadius::same(8);
+    painter.rect_filled(pane, radius, bg);
     painter.add(egui_wgpu::Callback::new_paint_callback(
         rect,
         TermCallback {
             term: preview_key(),
         },
     ));
-    let stroke = if focused {
-        egui::Stroke::new(1.0, visuals.selection.bg_fill)
-    } else {
-        egui::Stroke::new(1.0, visuals.widgets.noninteractive.bg_stroke.color)
-    };
-    painter.rect_stroke(
-        pane,
-        egui::CornerRadius::ZERO,
-        stroke,
-        egui::StrokeKind::Inside,
-    );
+    if focused {
+        painter.rect_stroke(
+            pane,
+            radius,
+            egui::Stroke::new(1.0, visuals.selection.bg_fill),
+            egui::StrokeKind::Inside,
+        );
+    }
 }
