@@ -14,14 +14,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crossbeam_channel::{Receiver, Sender, never, select};
 use jetty_core::{
-    ContextKey, ContextService, Effect, Launch, Model, TerminalContext, TerminalId, WindowId,
-    WorkspaceId,
+    ContextKey, ContextService, Effect, Model, TerminalContext, TerminalId, WindowId, WorkspaceId,
 };
 use jetty_protocol::{
     AttachTo, ClientMsg, ClientPrefs, DesktopServicesView, OverviewView, ServerMsg,
     WorkspaceSummary,
 };
-use jetty_pty::{IntegrationDir, PtyError, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};
+use jetty_pty::{IntegrationDir, TerminalIo, TerminalSink, TerminalSpawner};
 use jetty_term::TermEvent;
 
 mod agents;
@@ -29,6 +28,7 @@ mod commands;
 mod context;
 mod input;
 mod launch;
+mod layout;
 mod observers;
 mod overview_actions;
 mod queries;
@@ -652,84 +652,6 @@ impl Router {
             self.tell_observers(&msg);
         }
         self.publish_workspaces();
-    }
-
-    /// Starts terminal `id`: `launch.command` if it has one, else the shell
-    /// with a fresh integration nonce. If the shell cannot be started, the
-    /// fallback shells are tried in order; the first that starts becomes the
-    /// shell from then on, and every client gets a notice naming the `shell`
-    /// setting.
-    fn spawn(
-        &mut self,
-        id: TerminalId,
-        cwd: Option<&str>,
-        launch: &Launch,
-    ) -> Result<(), PtyError> {
-        if !launch.command.is_empty() {
-            return self.spawn_command(id, cwd, launch);
-        }
-        let nonce = jetty_platform::random_nonce()
-            .inspect_err(|e| tracing::warn!(error = %e, "no integration nonce"))
-            .ok();
-        let spec = self.shell_spec(id, &self.shell, cwd, launch, nonce.as_deref());
-        let first = match self.spawn_with(id, spec) {
-            Ok(handle) => {
-                self.terms.insert(id, handle);
-                self.arm(id, nonce);
-                return Ok(());
-            }
-            Err(e) => e,
-        };
-        while let Some(shell) = self.fallback_shells.pop_front() {
-            let spec = self.shell_spec(id, &shell, cwd, launch, nonce.as_deref());
-            match self.spawn_with(id, spec) {
-                Ok(handle) => {
-                    tracing::warn!(bad = ?self.shell, using = ?shell, error = %first, "shell fell back");
-                    let text = format!(
-                        "Could not start the shell {} ({first}); using {} instead. \
-                         Check the `shell` setting in config.toml.",
-                        self.shell.join(" "),
-                        shell.join(" "),
-                    );
-                    self.shell = shell;
-                    self.broadcast(&ServerMsg::Notice { text });
-                    self.terms.insert(id, handle);
-                    self.arm(id, nonce);
-                    return Ok(());
-                }
-                Err(e) => tracing::debug!(shell = ?shell, error = %e, "fallback shell failed"),
-            }
-        }
-        Err(first)
-    }
-
-    /// A spec running `shell` in `cwd` at the initial size.
-    fn base_spec(&self, shell: Vec<String>, cwd: Option<&str>) -> SpawnSpec {
-        SpawnSpec {
-            shell,
-            cwd: cwd.map(str::to_owned),
-            cols: INITIAL_SIZE.0,
-            rows: INITIAL_SIZE.1,
-            scrollback: self.scrollback,
-            kitty_keyboard: self.kitty_keyboard,
-            ..SpawnSpec::default()
-        }
-    }
-
-    /// Starts `spec` for terminal `id`; if a remembered folder is gone,
-    /// starts it in the server's folder instead.
-    fn spawn_with(&self, id: TerminalId, spec: SpawnSpec) -> Result<Box<dyn TerminalIo>, PtyError> {
-        let retry = spec.cwd.is_some().then(|| SpawnSpec {
-            cwd: None,
-            ..spec.clone()
-        });
-        match (self.spawner.spawn(id, spec, Arc::clone(&self.sink)), retry) {
-            (Err(e), Some(retry)) => {
-                tracing::debug!(terminal = id.get(), error = %e, "retrying without cwd");
-                self.spawner.spawn(id, retry, Arc::clone(&self.sink))
-            }
-            (r, _) => r,
-        }
     }
 
     /// Sends workspace `ws`'s view to the client showing it and updates what

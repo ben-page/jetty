@@ -9,7 +9,7 @@
 
 use std::time::{Duration, Instant};
 
-use jetty_core::{TabId, WindowId, WorkspaceId};
+use jetty_core::{Effect, TabId, WindowId, WorkspaceId};
 use jetty_protocol::ServerMsg;
 
 use super::commands::index_of;
@@ -32,6 +32,13 @@ pub(super) struct PendingDrop {
 }
 
 impl Router {
+    /// Quit All from window `w`: ends every terminal (sessions go to Recently
+    /// closed) and closes every window.
+    pub(super) fn quit_all(&mut self, w: WindowId) -> Vec<Effect> {
+        tracing::info!(window = w.get(), "quit all requested");
+        self.end_everything(now_unix())
+    }
+
     /// Moves `tab` out of whichever workspace holds it (the requester's own,
     /// or any from the Overview) into a new detached workspace and tells
     /// requester `w` to open a window for it. Nothing happens when `tab` is

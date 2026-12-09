@@ -3,6 +3,7 @@
 //! marks turned into command events (a prompt readies a pending re-run,
 //! `rerun.rs`), and the notice for a launched command that fails at once.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use jetty_core::{
@@ -10,11 +11,11 @@ use jetty_core::{
     WindowId, WorkspaceId,
 };
 use jetty_protocol::{LaunchCwd, LaunchPlace, LaunchSpec, ServerMsg};
-use jetty_pty::{PtyError, SpawnSpec, prepare_shell, wrap_in_shell};
+use jetty_pty::{PtyError, SpawnSpec, TerminalIo, prepare_shell, wrap_in_shell};
 
-use super::Router;
 use super::rerun::RerunStep;
 use super::workspaces::PendingWhat;
+use super::{INITIAL_SIZE, Router};
 
 /// A launched command that exits non-zero sooner than this gets a notice.
 const QUICK_EXIT: Duration = Duration::from_secs(2);
@@ -49,6 +50,84 @@ pub(super) fn path_of(spec: &LaunchSpec) -> Option<String> {
 }
 
 impl Router {
+    /// Starts terminal `id`: `launch.command` if it has one, else the shell
+    /// with a fresh integration nonce. If the shell cannot be started, the
+    /// fallback shells are tried in order; the first that starts becomes the
+    /// shell from then on, and every client gets a notice naming the `shell`
+    /// setting.
+    pub(super) fn spawn(
+        &mut self,
+        id: TerminalId,
+        cwd: Option<&str>,
+        launch: &Launch,
+    ) -> Result<(), PtyError> {
+        if !launch.command.is_empty() {
+            return self.spawn_command(id, cwd, launch);
+        }
+        let nonce = jetty_platform::random_nonce()
+            .inspect_err(|e| tracing::warn!(error = %e, "no integration nonce"))
+            .ok();
+        let spec = self.shell_spec(id, &self.shell, cwd, launch, nonce.as_deref());
+        let first = match self.spawn_with(id, spec) {
+            Ok(handle) => {
+                self.terms.insert(id, handle);
+                self.arm(id, nonce);
+                return Ok(());
+            }
+            Err(e) => e,
+        };
+        while let Some(shell) = self.fallback_shells.pop_front() {
+            let spec = self.shell_spec(id, &shell, cwd, launch, nonce.as_deref());
+            match self.spawn_with(id, spec) {
+                Ok(handle) => {
+                    tracing::warn!(bad = ?self.shell, using = ?shell, error = %first, "shell fell back");
+                    let text = format!(
+                        "Could not start the shell {} ({first}); using {} instead. \
+                         Check the `shell` setting in config.toml.",
+                        self.shell.join(" "),
+                        shell.join(" "),
+                    );
+                    self.shell = shell;
+                    self.broadcast(&ServerMsg::Notice { text });
+                    self.terms.insert(id, handle);
+                    self.arm(id, nonce);
+                    return Ok(());
+                }
+                Err(e) => tracing::debug!(shell = ?shell, error = %e, "fallback shell failed"),
+            }
+        }
+        Err(first)
+    }
+
+    /// A spec running `shell` in `cwd` at the initial size.
+    fn base_spec(&self, shell: Vec<String>, cwd: Option<&str>) -> SpawnSpec {
+        SpawnSpec {
+            shell,
+            cwd: cwd.map(str::to_owned),
+            cols: INITIAL_SIZE.0,
+            rows: INITIAL_SIZE.1,
+            scrollback: self.scrollback,
+            kitty_keyboard: self.kitty_keyboard,
+            ..SpawnSpec::default()
+        }
+    }
+
+    /// Starts `spec` for terminal `id`; if a remembered folder is gone,
+    /// starts it in the server's folder instead.
+    fn spawn_with(&self, id: TerminalId, spec: SpawnSpec) -> Result<Box<dyn TerminalIo>, PtyError> {
+        let retry = spec.cwd.is_some().then(|| SpawnSpec {
+            cwd: None,
+            ..spec.clone()
+        });
+        match (self.spawner.spawn(id, spec, Arc::clone(&self.sink)), retry) {
+            (Err(e), Some(retry)) => {
+                tracing::debug!(terminal = id.get(), error = %e, "retrying without cwd");
+                self.spawner.spawn(id, retry, Arc::clone(&self.sink))
+            }
+            (r, _) => r,
+        }
+    }
+
     /// `ClientMsg::Launch` from client `w` (showing `ws`): a new tab (with
     /// auto workspace per repo on, placed by its folder's repo), or a split
     /// of a terminal `w` owns.

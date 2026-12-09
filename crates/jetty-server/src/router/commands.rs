@@ -7,9 +7,9 @@ use jetty_protocol::{ClientMsg, ServerMsg};
 use jetty_pty::TerminalIo;
 use jetty_term::{TermEvent, TermState};
 
+use super::Router;
 use super::launch::launch_of;
 use super::overview_actions::is_row_action;
-use super::{Router, now_unix};
 
 /// Which terminals a command from a connection may reach.
 #[derive(Clone, Copy)]
@@ -92,10 +92,6 @@ impl Router {
         None
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the client command dispatcher: one short arm per command, the behaviour lives in the modules it calls"
-    )]
     pub(super) fn command(&mut self, w: WindowId, msg: ClientMsg) {
         if self.observers.contains_key(&w) {
             self.observer_command(w, msg);
@@ -109,38 +105,10 @@ impl Router {
             self.row_action(w, msg);
             return;
         }
-        let now = now_unix();
         let fx = match msg {
-            ClientMsg::NewTab { cwd_from } => {
-                let cwd = cwd_from.and_then(|t| self.known_cwd(t.into()));
-                self.model.new_tab(ws, cwd)
-            }
-            ClientMsg::Split { term, dir } => {
-                let t = term.into();
-                // Only asked of the OS when the shell reported no folder.
-                let live = self
-                    .model
-                    .terminal(t)
-                    .is_some_and(|i| !i.cwd.is_reported())
-                    .then(|| self.io_cwd(t))
-                    .flatten();
-                self.model.split(ws, t, dir.into(), live)
-            }
-            ClientMsg::ToggleScratch => {
-                // Only asked of the OS when the shell reported no folder.
-                let live = self
-                    .model
-                    .workspace(ws)
-                    .and_then(|wk| wk.tabs.get(wk.active_tab))
-                    .map(|tab| tab.focused)
-                    .filter(|t| {
-                        self.model
-                            .terminal(*t)
-                            .is_some_and(|i| !i.cwd.is_reported())
-                    })
-                    .and_then(|t| self.io_cwd(t));
-                self.model.toggle_scratch(ws, live)
-            }
+            ClientMsg::NewTab { cwd_from } => self.new_tab(ws, cwd_from),
+            ClientMsg::Split { term, dir } => self.split(ws, term.into(), dir.into()),
+            ClientMsg::ToggleScratch => self.toggle_scratch(ws),
             ClientMsg::PromoteScratch => self.model.promote_scratch(ws),
             ClientMsg::PromotePane { term } => self.model.promote_pane(ws, term.into()),
             ClientMsg::Focus { term } => self.model.focus(ws, term.into()),
@@ -161,68 +129,34 @@ impl Router {
                 rerun,
                 launch,
             } => self.reopen_in(w, ws, session.into(), rerun, launch.as_ref().map(launch_of)),
-            ClientMsg::QuitAll => {
-                tracing::info!(window = w.get(), "quit all requested");
-                self.end_everything(now)
-            }
-            ClientMsg::Detach => {
-                self.detach(w);
-                return;
-            }
-            ClientMsg::DropTabOutside { tab } => {
-                self.drop_tab_outside(w, tab.into());
-                return;
-            }
+            ClientMsg::QuitAll => self.quit_all(w),
+            ClientMsg::Detach => return self.detach(w),
+            ClientMsg::DropTabOutside { tab } => return self.drop_tab_outside(w, tab.into()),
             ClientMsg::ClaimDroppedTab { tab, index } => {
-                self.claim_dropped_tab(w, tab.into(), index);
-                return;
+                return self.claim_dropped_tab(w, tab.into(), index);
             }
-            ClientMsg::SetPrefs(p) => {
-                self.set_prefs(w, p);
-                return;
-            }
+            ClientMsg::SetPrefs(p) => return self.set_prefs(w, p),
             ClientMsg::SwitchWorkspace { to, launch } => {
-                self.switch_workspace(w, &to, launch.as_ref());
-                return;
+                return self.switch_workspace(w, &to, launch.as_ref());
             }
             ClientMsg::RenameWorkspace { workspace, name } => {
-                self.rename_workspace(workspace.into(), name);
-                return;
+                return self.rename_workspace(workspace.into(), name);
             }
-            ClientMsg::SubscribeOverview { on } => {
-                self.subscribe_overview(w, on);
-                return;
-            }
-            ClientMsg::WindowFocused { focused } => {
-                self.window_focused(w, focused);
-                return;
-            }
-            ClientMsg::Preview { term } => {
-                self.set_preview(w, term.map(Into::into));
-                return;
-            }
+            ClientMsg::SubscribeOverview { on } => return self.subscribe_overview(w, on),
+            ClientMsg::WindowFocused { focused } => return self.window_focused(w, focused),
+            ClientMsg::Preview { term } => return self.set_preview(w, term.map(Into::into)),
             ClientMsg::Reveal {
                 term,
                 activation_token,
-            } => {
-                self.reveal(w, term.into(), activation_token);
-                return;
-            }
+            } => return self.reveal(w, term.into(), activation_token),
             ClientMsg::SetAttention { term, attention } => {
-                self.set_attention(term.into(), attention);
-                return;
+                return self.set_attention(term.into(), attention);
             }
             ClientMsg::ShowOverview {
                 activation_token,
                 request,
-            } => {
-                self.show_overview(w, activation_token, request);
-                return;
-            }
-            other => {
-                self.terminal_command(w, other);
-                return;
-            }
+            } => return self.show_overview(w, activation_token, request),
+            other => return self.terminal_command(w, other),
         };
         self.apply(fx);
     }
