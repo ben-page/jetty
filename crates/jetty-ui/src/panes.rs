@@ -337,7 +337,12 @@ pub fn panel_width_at(
     min_grid: f32,
     current: f32,
 ) -> f32 {
-    let max = PANEL_MAX.min(pane.width() - min_grid);
+    let mut max = PANEL_MAX.min(pane.width() - min_grid);
+    // `panel_split` drops a panel when `pane.width() - width < min_grid`, and
+    // float rounding can put the plain bound just on the wrong side of that.
+    while max.is_finite() && pane.width() - max < min_grid {
+        max = max.next_down();
+    }
     if pointer_x.is_nan() || max.is_nan() || max < PANEL_MIN {
         return current;
     }
@@ -638,5 +643,32 @@ mod tests {
             panel_width_at(ok, PanelSide::Left, f32::NAN, 200.0, 360.0),
             360.0
         );
+    }
+
+    #[test]
+    fn the_clamped_width_always_keeps_the_panel() {
+        let mut checked = 0;
+        for ppp in [1.0_f32, 1.25, 1.5, 1.75, 2.0] {
+            for cell in [8.0_f32, 8.4, 9.0, 10.0, 12.0, 17.0] {
+                let min_grid = (20.0 * cell + 1.0) / ppp + 2.0 * PANE_PAD;
+                for w in [400.0_f32, 555.5, 800.0, 1000.0, 1333.3, 2000.0] {
+                    for side in [PanelSide::Left, PanelSide::Right] {
+                        let pane = er(37.3, 10.0, w, 300.0);
+                        for x in [-1e6, 1e6] {
+                            let width = panel_width_at(pane, side, x, min_grid, 360.0);
+                            if pane.width() - min_grid < PANEL_MIN {
+                                continue;
+                            }
+                            checked += 1;
+                            assert!(
+                                panel_split(pane, side, width, min_grid).1.is_some(),
+                                "{ppp} {cell} {w} {side:?} {x}: width {width}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        assert!(checked > 100);
     }
 }

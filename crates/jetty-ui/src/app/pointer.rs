@@ -400,6 +400,9 @@ impl ClientApp {
 
     /// Whether `pos` is on an open activity panel's drag handle.
     fn on_panel_edge(&self, pos: Pos2) -> bool {
+        if self.geom.scratch.is_some_and(|r| r.contains(pos)) {
+            return false;
+        }
         let side = self.settings.activity_panel.side;
         self.geom
             .panels
@@ -409,6 +412,9 @@ impl ClientApp {
 
     /// Starts dragging the activity panel edge under `pos`, if any.
     fn start_panel_drag(&mut self, pos: Pos2) -> bool {
+        if self.geom.scratch.is_some_and(|r| r.contains(pos)) {
+            return false;
+        }
         let side = self.settings.activity_panel.side;
         let Some(term) = self
             .geom
