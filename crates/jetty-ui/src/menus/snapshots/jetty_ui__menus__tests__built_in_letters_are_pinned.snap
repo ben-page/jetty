@@ -25,6 +25,7 @@ Pane (p)
   d Split Down [Alt+Shift+Down]
   r Resize Panes [Ctrl+Shift+R]
   ---
+  p Promote Pane to Tab
   m Move Pane to Workspace ›
     1 notes (in another window)
     ---

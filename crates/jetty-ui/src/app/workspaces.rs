@@ -231,6 +231,15 @@ pub(super) fn only_terminal(ws: &WorkspaceView, term: TerminalId) -> bool {
     }
 }
 
+/// Whether `term` is the only terminal of its tab (the scratch terminal and
+/// unknown terminals are in none): it cannot be promoted to a tab.
+pub(super) fn alone_in_tab(ws: &WorkspaceView, term: TerminalId) -> bool {
+    ws.tabs
+        .iter()
+        .find(|tab| tab_terms(tab).any(|t| t == term))
+        .is_some_and(|tab| tab_terms(tab).count() == 1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,6 +294,15 @@ mod tests {
         assert!(!only_terminal(&ws, t(1)));
         ws.tabs = vec![tab(&[1]), tab(&[2])];
         assert!(!only_terminal(&ws, t(1)));
+    }
+
+    #[test]
+    fn alone_in_tab_is_per_tab() {
+        let mut ws = WorkspaceView::default();
+        ws.tabs = vec![tab(&[1]), tab(&[2, 3])];
+        assert!(alone_in_tab(&ws, t(1)));
+        assert!(!alone_in_tab(&ws, t(2)));
+        assert!(!alone_in_tab(&ws, t(9)));
     }
 
     #[test]

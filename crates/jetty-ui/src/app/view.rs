@@ -18,7 +18,7 @@ use jetty_render::pipeline::{RenderResources, TermCallback};
 use std::cmp::Ordering;
 
 use super::activity_view::{min_grid_width, panel_item};
-use super::workspaces::only_terminal;
+use super::workspaces::{alone_in_tab, only_terminal};
 use super::{ClientApp, Confirmed, Dialog, Link, NOTICE_TIME};
 use crate::conn::ConnState;
 use crate::menus::{Command, OverviewButton, menu_bar, pane_menu, scratch_menu};
@@ -589,7 +589,17 @@ impl ClientApp {
                     } else {
                         let alone = self.ws.as_ref().is_some_and(|w| only_terminal(w, term));
                         let switcher = &self.workspaces.switcher;
-                        pane_menu(ui, term, has_selection, switcher, alone, panel, &styles)
+                        let in_tab = self.ws.as_ref().is_some_and(|w| alone_in_tab(w, term));
+                        pane_menu(
+                            ui,
+                            term,
+                            has_selection,
+                            switcher,
+                            alone,
+                            in_tab,
+                            panel,
+                            &styles,
+                        )
                     };
                     if c.is_some() {
                         picked = c;

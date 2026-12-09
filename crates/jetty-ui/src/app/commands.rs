@@ -11,6 +11,7 @@ use super::dialogs::{
     Reopen, missing_profile_notice, quit_all_dialog, reopen_request, rerun_choice, rerun_dialog,
 };
 use super::empty_window::attach_new_profile;
+use super::workspaces::alone_in_tab;
 use super::{ClientApp, Confirmed, CopyTarget, Dialog};
 use crate::menus::Command;
 use crate::palette::{ActionSource, Palette, PaletteContext, PaletteSource};
@@ -75,6 +76,14 @@ impl ClientApp {
             Command::PromoteScratch => {
                 if self.ws.as_ref().is_some_and(|w| w.scratch.is_some()) {
                     self.send(ClientMsg::PromoteScratch);
+                }
+            }
+            Command::PromotePane(term) => {
+                let promotable = self.ws.as_ref().is_some_and(|w| {
+                    w.scratch.as_ref().is_none_or(|s| s.term != term) && !alone_in_tab(w, term)
+                });
+                if promotable {
+                    self.send(ClientMsg::PromotePane { term });
                 }
             }
             Command::MoveTabToNewWindow(i) => {
@@ -488,6 +497,8 @@ mod tests {
     use super::*;
     use jetty_protocol::{ScratchView, SplitDir};
 
+    use super::super::test_support::{split, with_scratch};
+
     fn t(n: u64) -> TerminalId {
         TerminalId::from(n)
     }
@@ -566,6 +577,28 @@ mod tests {
         // A busy scratch terminal the close leaves running asks nothing.
         let ended = tabs_close_ends(&ws(&[&[1], &[2]]), &|i| i == 0);
         assert_eq!(close_question(&ended, |x| x == t(99), own), None);
+    }
+
+    #[test]
+    fn promote_pane_sends_for_a_split_pane() {
+        let mut app = ClientApp::for_test();
+        app.show(split(SplitDir::Right, t(1), t(2)));
+        app.run(Command::PromotePane(t(2)));
+        assert_eq!(app.take_sent(), [ClientMsg::PromotePane { term: t(2) }]);
+    }
+
+    #[test]
+    fn promote_pane_sends_nothing_for_scratch_or_a_lone_pane() {
+        let mut app = ClientApp::for_test();
+        app.show(with_scratch(split(SplitDir::Right, t(1), t(2)), t(99)));
+        app.run(Command::PromotePane(t(99)));
+        assert_eq!(app.take_sent(), Vec::new());
+        app.show(ws(&[&[1]]));
+        app.run(Command::PromotePane(t(1)));
+        assert_eq!(app.take_sent(), Vec::new());
+        let mut bare = ClientApp::for_test();
+        bare.run(Command::PromotePane(t(1)));
+        assert_eq!(bare.take_sent(), Vec::new());
     }
 
     #[test]

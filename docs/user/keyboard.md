@@ -84,7 +84,8 @@ The menus are by noun.
   End Everything.
 - **Edit**: Copy, Paste, Select All, Find, Select Mode, Font Bigger, Font Smaller, Font Reset, Save Font Size as
   Default.
-- **Pane**: Split Right, Split Down, Resize Panes, Move Pane to Workspace, Activity panel, Close Pane.
+- **Pane**: Split Right, Split Down, Resize Panes, Promote Pane to Tab (moves the pane out of its split into a new
+  tab after its own), Move Pane to Workspace, Activity panel, Close Pane.
 - **Tab**: New Tab, New Tab with Profile, Rename Tab, Close Tab, Close Other Tabs, Move Tab Left, Move Tab Right, Move
   Tab to New Window, Go to Tab, Reopen Last Closed, Recently Closed, Tab Style, Tab Position.
 - **Workspace**: New Workspace, Rename Workspace, Switch to Workspace, Move Tab to Workspace, Scratch Terminal, Promote
@@ -132,8 +133,9 @@ Every shortcut can be remapped with `[keys]` in `config.toml`; see below.
 A profile can have its own shortcut (`shortcut` in `[[profiles]]`, see [settings](settings.md)). None of the built-in
 profiles has one.
 
-These actions have no shortcut until you bind one: `promote_scratch`, `move_tab_to_new_window`, `close_window`,
-`quit_all`, `resize_left`, `resize_right`, `resize_up`, `resize_down`, `close_tab`, `rename_tab`, `reopen_closed`.
+These actions have no shortcut until you bind one: `promote_scratch`, `promote_pane`,
+`move_tab_to_new_window`, `close_window`, `quit_all`, `resize_left`, `resize_right`, `resize_up`, `resize_down`,
+`close_tab`, `rename_tab`, `reopen_closed`.
 (`resize_left` and the other three move the focused pane's edge; resize mode uses the arrows, Enter and Esc.)
 
 ## Input methods

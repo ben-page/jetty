@@ -303,6 +303,7 @@ impl ClientApp {
             Action::CommandPalette => Some(Command::OpenPalette),
             Action::ToggleScratch => Some(Command::ToggleScratch),
             Action::PromoteScratch => Some(Command::PromoteScratch),
+            Action::PromotePane => self.focused.map(Command::PromotePane),
             Action::CloseWindow => Some(Command::CloseWindow),
             Action::QuitAll => Some(Command::QuitAll),
             Action::MoveTabToNewWindow => self

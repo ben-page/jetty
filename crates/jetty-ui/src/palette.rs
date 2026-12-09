@@ -92,6 +92,7 @@ pub fn action_label(a: Action) -> &'static str {
         Action::CommandPalette => "Command Palette",
         Action::ToggleScratch => "Toggle Scratch Terminal",
         Action::PromoteScratch => "Promote Scratch to Tab",
+        Action::PromotePane => "Promote Pane to Tab",
         Action::MoveTabToNewWindow => "Move Tab to New Window",
         Action::CloseWindow => "Close Window",
         Action::QuitAll => "Quit and End Everything",

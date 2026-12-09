@@ -96,6 +96,8 @@ pub enum Command {
     ToggleScratch,
     /// Turn the scratch terminal into a tab.
     PromoteScratch,
+    /// Move a pane out of its split into a new tab after its own.
+    PromotePane(TerminalId),
     /// Move the tab at an index into a new window (with one tab, a notice
     /// says so instead).
     MoveTabToNewWindow(usize),
@@ -173,6 +175,9 @@ pub struct MenuContext<'a> {
     /// Whether the focused pane is its workspace's only terminal (it cannot
     /// be moved to another workspace).
     pub focused_alone: bool,
+    /// Whether the focused pane is its tab's only terminal (it cannot be
+    /// promoted to a tab).
+    pub focused_alone_in_tab: bool,
     /// The focused pane's activity panel.
     pub activity_panel: PanelItem,
     /// Whether the window shows a workspace (a window showing only the
@@ -651,14 +656,20 @@ pub fn tab_menu(
 
 /// The right-click menu of a pane; `workspaces` are the destinations of
 /// Move Pane to Workspace, offered unless the pane is `alone` (its
-/// workspace's only terminal); its activity panel is `panel`. `styles`
-/// style its submenu.
+/// workspace's only terminal); Promote Pane to Tab is offered unless it is
+/// `alone_in_tab` (its tab's only terminal); its activity panel is `panel`.
+/// `styles` style its submenu.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is a fact about the pane the menu reads; none belongs with another"
+)]
 pub fn pane_menu(
     ui: &mut Ui,
     term: TerminalId,
     has_selection: bool,
     workspaces: &[SwitcherEntry],
     alone: bool,
+    alone_in_tab: bool,
     panel: PanelItem,
     styles: &MenuStyles,
 ) -> Option<Command> {
@@ -675,6 +686,12 @@ pub fn pane_menu(
     }
     if ui.button("Split Down").clicked() {
         picked = Some(Command::Split(term, SplitDir::Down));
+    }
+    if ui
+        .add_enabled(!alone_in_tab, Button::new("Promote Pane to Tab"))
+        .clicked()
+    {
+        picked = Some(Command::PromotePane(term));
     }
     ui.add_enabled_ui(!alone, |ui| {
         submenu(ui, "Move Pane to Workspace", styles, |ui| {

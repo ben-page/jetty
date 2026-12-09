@@ -111,12 +111,13 @@ pub(super) fn edit_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
     ]
 }
 
-/// The focused pane: split, resize, move to a workspace, its activity
+/// The focused pane: split, resize, promote to a tab, move to a workspace, its activity
 /// panel, close.
 pub(super) fn pane_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
     let (close, has_key_target) = targeted(cx, cx.key_target, Command::CloseTerminal);
     let (right, has_focus) = targeted(cx, cx.focused, |t| Command::Split(t, SplitDir::Right));
     let (down, _) = targeted(cx, cx.focused, |t| Command::Split(t, SplitDir::Down));
+    let (promote, _) = targeted(cx, cx.focused, Command::PromotePane);
     let (toggle_panel, _) = targeted(cx, cx.focused, Command::ToggleActivityPanel);
     let movable_pane = cx.focused.filter(|_| cx.has_workspace && !cx.focused_alone);
     let move_pane = match movable_pane {
@@ -128,6 +129,8 @@ pub(super) fn pane_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
         bound(cx, "Split Down", down, Action::SplitDown).enabled(has_focus),
         bound(cx, "Resize Panes", Command::ResizeMode, Action::ResizeMode).enabled(has_focus),
         Entry::separator(),
+        bound(cx, "Promote Pane to Tab", promote, Action::PromotePane)
+            .enabled(has_focus && !cx.focused_alone_in_tab),
         Entry::submenu("Move Pane to Workspace", move_pane),
         Entry::check(
             panel_item_label(cx.activity_panel),

@@ -59,6 +59,7 @@ actions! {
     CommandPalette => "command_palette", "Open the command palette.";
     ToggleScratch => "toggle_scratch", "Show or hide the scratch terminal.";
     PromoteScratch => "promote_scratch", "Promote the scratch terminal to a tab.";
+    PromotePane => "promote_pane", "Turn the focused pane into a new tab (unbound by default).";
     MoveTabToNewWindow => "move_tab_to_new_window", "Move the current tab to a new window.";
     CloseWindow => "close_window", "Close this window.";
     QuitAll => "quit_all", "Quit Jetty, closing every window.";
@@ -346,7 +347,7 @@ mod tests {
             .collect();
         assert_eq!(default_bindings(), expected);
         assert_eq!(bindings(&KeyOverrides::default()).unwrap(), expected);
-        assert_eq!(Action::ALL.len(), 51);
+        assert_eq!(Action::ALL.len(), 52);
         for a in Action::ALL {
             assert_eq!(a.name().parse::<Action>().unwrap(), *a);
         }
@@ -360,6 +361,20 @@ mod tests {
             assert!(check_reserved(c, "default").is_ok(), "{c:?}");
             assert!(!defaults[..i].iter().any(|(o, _)| o == c), "{c:?} repeats");
         }
+    }
+
+    #[test]
+    fn promote_pane_parses_and_is_unbound_by_default() {
+        assert!(
+            "promote_pane"
+                .parse::<Action>()
+                .is_ok_and(|a| a == Action::PromotePane)
+        );
+        assert!(
+            !default_bindings()
+                .iter()
+                .any(|(_, a)| *a == Action::PromotePane)
+        );
     }
 
     #[test]

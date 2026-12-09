@@ -77,6 +77,7 @@ fn full(f: &Fixture) -> MenuContext<'_> {
         profile_bindings: &f.profile_bindings,
         workspaces: &f.workspaces,
         focused_alone: false,
+        focused_alone_in_tab: false,
         activity_panel: PanelItem {
             open: true,
             too_narrow: false,
@@ -100,6 +101,7 @@ fn bare(f: &Fixture) -> MenuContext<'_> {
         has_scratch: false,
         workspaces: &[],
         focused_alone: true,
+        focused_alone_in_tab: true,
         activity_panel: PanelItem::default(),
         ..full(f)
     }
@@ -437,6 +439,19 @@ fn tab_entries_act_on_the_active_tab() {
 }
 
 #[test]
+fn promote_pane_is_disabled_for_a_lone_pane() {
+    let f = fixture();
+    let t = term();
+    let cx = full(&f);
+    assert!(enabled(&find(&cx, Command::PromotePane(t)).unwrap().1));
+    let lone = MenuContext {
+        focused_alone_in_tab: true,
+        ..full(&f)
+    };
+    assert!(!enabled(&find(&lone, Command::PromotePane(t)).unwrap().1));
+}
+
+#[test]
 fn items_sit_in_their_noun_menus() {
     let t = term();
     let f = fixture();
@@ -482,6 +497,7 @@ fn items_sit_in_their_noun_menus() {
             "Workspace",
             Command::MoveTabToWorkspace(0, WorkspaceChoice::New),
         ),
+        ("Pane", Command::PromotePane(t)),
         ("Workspace", Command::ToggleScratch),
         ("Workspace", Command::PromoteScratch),
         ("Window", Command::NewWindow),
@@ -1024,6 +1040,7 @@ fn a_window_with_no_workspace_disables_what_needs_one() {
         Command::Split(t, SplitDir::Right),
         Command::Split(t, SplitDir::Down),
         Command::ResizeMode,
+        Command::PromotePane(t),
         Command::CloseTerminal(t),
         Command::RenameTab(0),
         Command::CloseTab(0),
