@@ -165,7 +165,7 @@ releases.
   the key presses).
 - Set `kitty_protocol = false` in the `[keyboard]` table to turn it off. Programs then see no support and use the old
   encoding. The server reads this setting when it starts and it applies to terminals started afterwards: to apply it
-  to every terminal, choose Window > Quit and End Everything, then open Jetty again.
+  to every terminal, choose File > Quit and End Everything, then open Jetty again.
 
 ## Remapping
 
