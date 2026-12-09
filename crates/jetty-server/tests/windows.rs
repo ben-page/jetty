@@ -9,10 +9,10 @@ use std::time::Duration;
 
 use common::{
     ClientOptions, TestClient, TestServer, active_terms, attach, canonical_tempdir, flush, leaves,
-    scratch_of,
+    scratch_of, set_mode,
 };
 use jetty_protocol::{
-    AttachTo, ClientMsg, ClientPrefs, TabId, TerminalId, WindowModeView, WorkspaceId, WorkspaceView,
+    AttachTo, ClientMsg, TabId, TerminalId, WindowModeView, WorkspaceId, WorkspaceView,
 };
 
 /// Longer than the server's 300 ms claim window: a drop has resolved by then.
@@ -447,19 +447,12 @@ fn only_tab_drop_refused_while_source_scratch_is_busy() {
     assert!(b.notices.is_empty(), "only the source is told");
 }
 
-/// Tells the server client `c` runs in single window mode.
-fn set_single(c: &TestClient) {
-    let mut p = ClientPrefs::default();
-    p.window_mode = WindowModeView::Single;
-    c.send(&ClientMsg::SetPrefs(p));
-}
-
 #[test]
 fn single_mode_move_tab_to_new_window_detaches_without_opening() {
     let server = TestServer::start();
     let (mut a, view) = attach_with_two_tabs(&server);
     let (kept, moved) = (view.tabs[0].id, view.tabs[1].id);
-    set_single(&a);
+    set_mode(&a, WindowModeView::Single);
 
     a.send(&ClientMsg::MoveTabToNewWindow { tab: moved });
     let after = a.wait_workspace(|w| w.tabs.len() == 1);
@@ -494,7 +487,7 @@ fn single_mode_drop_with_no_other_window_detaches_without_opening() {
     let server = TestServer::start();
     let (mut a, view) = attach_with_two_tabs(&server);
     let tab = view.tabs[1].id;
-    set_single(&a);
+    set_mode(&a, WindowModeView::Single);
 
     a.send(&ClientMsg::DropTabOutside { tab });
     let a_view = a.wait_workspace(|w| w.tabs.len() == 1);

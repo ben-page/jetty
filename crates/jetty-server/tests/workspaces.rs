@@ -12,10 +12,11 @@ use std::time::Duration;
 
 use common::{
     TestClient, TestServer, active_terms, attach, attach_with, canonical_tempdir, flush, leaves,
+    round_trip, set_mode,
 };
 use jetty_protocol::{
-    AttachTo, ClientMsg, ClientPrefs, OverviewView, ServerMsg, SplitDir, TabId, TerminalId,
-    WindowModeView, WorkspaceId, WorkspaceSummary, WorkspaceTarget, WorkspaceView,
+    AttachTo, ClientMsg, OverviewView, ServerMsg, SplitDir, TabId, TerminalId, WindowModeView,
+    WorkspaceId, WorkspaceSummary, WorkspaceTarget, WorkspaceView,
 };
 
 const QUIET: Duration = Duration::from_millis(300);
@@ -37,13 +38,6 @@ fn wait_entry(c: &mut TestClient, id: WorkspaceId, cond: impl Fn(&WorkspaceSumma
     c.wait_until("workspace list entry", |c| {
         entry(c, id).as_ref().is_some_and(&cond)
     });
-}
-
-/// Tells the server client `c`'s window mode.
-fn set_mode(c: &TestClient, mode: WindowModeView) {
-    let mut p = ClientPrefs::default();
-    p.window_mode = mode;
-    c.send(&ClientMsg::SetPrefs(p));
 }
 
 fn switch(c: &TestClient, to: AttachTo) {
@@ -471,15 +465,6 @@ fn is_detached(v: &OverviewView, id: WorkspaceId) -> bool {
         .any(|w| w.id == id && w.window.is_none())
 }
 
-/// Sends `SubscribeOverview { on: true }` from the tray or an empty window
-/// and waits for the fresh view: every message `c` sent before has been
-/// handled, and what the router queued for `c` before it has been read.
-fn round_trip(c: &mut TestClient) {
-    let before = c.overviews;
-    c.send(&ClientMsg::SubscribeOverview { on: true });
-    c.wait_until("a fresh Overview", |c| c.overviews > before);
-}
-
 #[test]
 fn single_mode_new_workspace_switches_this_window() {
     let server = TestServer::start();
@@ -577,6 +562,55 @@ fn single_mode_tray_open_goes_to_the_last_focused_window() {
     assert!(a.opened.is_empty() && b.opened.is_empty());
     assert!(a.raises.is_empty(), "a is not raised");
     assert_eq!(shown_id(&a), a_ws, "a stays where it is");
+}
+
+#[test]
+fn single_mode_tray_reopen_goes_to_the_last_focused_window() {
+    let server = TestServer::start();
+    let (mut a, a_view) = attach_with_two_tabs(&server);
+    let (mut b, _) = attach(&server);
+    let b_ws = shown_id(&b);
+    for c in [&a, &b] {
+        set_mode(c, WindowModeView::Single);
+    }
+    // A closed session to reopen.
+    a.send(&ClientMsg::CloseTab {
+        tab: a_view.tabs[1].id,
+    });
+    a.wait_workspace(|w| w.tabs.len() == 1);
+    // b gained focus last.
+    a.send(&ClientMsg::WindowFocused { focused: true });
+    flush(&mut a);
+    a.send(&ClientMsg::WindowFocused { focused: false });
+    b.send(&ClientMsg::WindowFocused { focused: true });
+    flush(&mut b);
+    let mut tray = attach_with(&server, AttachTo::Tray);
+    tray.wait_until("closed sessions", |c| {
+        c.closed.as_ref().is_some_and(|l| l.len() == 1)
+    });
+    let session = tray.closed.as_ref().expect("closed")[0].id;
+
+    tray.send(&ClientMsg::ReopenClosed {
+        session,
+        rerun: false,
+        launch: None,
+    });
+    // b shows the reopened session's new workspace, then is raised (the
+    // request carried no token).
+    b.wait_for("Raise", |_, m| matches!(m, ServerMsg::Raise { .. }));
+    let view = b.workspace.clone().expect("b's view");
+    assert!(view.id != b_ws && view.id != a_view.id, "a new workspace");
+    assert_eq!(view.tabs.len(), 1);
+    assert_eq!(b.raises, [None]);
+    wait_entry(&mut b, b_ws, |s| !s.shown);
+
+    round_trip(&mut tray);
+    flush(&mut a);
+    flush(&mut b);
+    assert!(tray.opened.is_empty(), "no OpenWindow: {:?}", tray.opened);
+    assert!(a.opened.is_empty() && b.opened.is_empty());
+    assert!(a.raises.is_empty(), "a is not raised");
+    assert_eq!(shown_id(&a), a_view.id, "a stays where it is");
 }
 
 #[test]

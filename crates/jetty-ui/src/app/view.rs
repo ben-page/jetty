@@ -166,7 +166,8 @@ impl ClientApp {
     }
 
     /// The tab bar, at the top or bottom as set, with the workspace switcher
-    /// left of it in switcher and single window mode (wrapped rows stay to its right). Returns the command picked, if any.
+    /// left of it in switcher and single window mode (wrapped rows stay to
+    /// its right). Returns the command picked, if any.
     fn tab_panel(&mut self, ui: &mut Ui) -> Option<Command> {
         let ws = self.ws.as_ref()?;
         let tab_rects = &mut self.windows.tab_rects;

@@ -17,14 +17,13 @@ use std::time::Duration;
 
 use common::{
     ClientOptions, LIVENESS, TestClient, TestServer, active_terms, attach, attach_with, flush,
-    leaves,
+    leaves, round_trip, set_mode,
 };
 use jetty_platform::set_read_timeout;
 use jetty_protocol::{
-    AttachTo, AttentionView, ClientMsg, ClientPrefs, FrameReader, KeyCode, KeyEvent, KeyKind,
-    KeyName, NotifySourceView, OverviewRequest, OverviewTerminal, OverviewView, PROTO_VERSION,
-    ServerMsg, SplitDir, StatusView, TerminalId, WindowModeView, WorkspaceId, WorkspaceView,
-    write_msg,
+    AttachTo, AttentionView, ClientMsg, FrameReader, KeyCode, KeyEvent, KeyKind, KeyName,
+    NotifySourceView, OverviewRequest, OverviewTerminal, OverviewView, PROTO_VERSION, ServerMsg,
+    SplitDir, StatusView, TerminalId, WindowModeView, WorkspaceId, WorkspaceView, write_msg,
 };
 use jetty_server::{HelperEnd, HelperExit, LiveSettings};
 
@@ -86,24 +85,10 @@ fn is_detached(v: &OverviewView, id: WorkspaceId) -> bool {
         .any(|w| w.id == id && w.window.is_none())
 }
 
-fn set_mode(c: &TestClient, mode: WindowModeView) {
-    let mut p = ClientPrefs::default();
-    p.window_mode = mode;
-    c.send(&ClientMsg::SetPrefs(p));
-}
-
 fn preview(c: &TestClient, t: Option<u64>) {
     c.send(&ClientMsg::Preview {
         term: t.map(TerminalId::from),
     });
-}
-
-/// Sends `SubscribeOverview { on: true }` and waits for the fresh view: every
-/// message `c` sent before has been handled.
-fn round_trip(c: &mut TestClient) {
-    let before = c.overviews;
-    c.send(&ClientMsg::SubscribeOverview { on: true });
-    c.wait_until("a fresh Overview", |c| c.overviews > before);
 }
 
 /// Terminals the Overview says someone is looking at, in view order.

@@ -10,7 +10,7 @@
 use std::time::{Duration, Instant};
 
 use jetty_core::{Effect, TabId, WindowId, WorkspaceId};
-use jetty_protocol::{ServerMsg, WindowModeView};
+use jetty_protocol::ServerMsg;
 
 use super::commands::index_of;
 use super::{Router, now_unix};
@@ -41,10 +41,10 @@ impl Router {
 
     /// Moves `tab` out of whichever workspace holds it (the requester's own,
     /// or any from the Overview) into a new detached workspace and tells
-    /// requester `w` to open a window for it; in single window mode nothing
-    /// opens a second window, so the tab stays there and `w` stays where it
-    /// is (spec §7). Nothing happens when `tab` is unknown or its workspace's
-    /// only tab.
+    /// requester `w` to open a window for it ([`open_window`](Self::open_window));
+    /// in single window mode nothing opens a second window, so the tab stays
+    /// there and `w` stays where it is (spec §7). Nothing happens when `tab`
+    /// is unknown or its workspace's only tab.
     pub(super) fn move_tab_to_new_window(&mut self, w: WindowId, tab: TabId) {
         let Some(ws) = self.model.workspace_of_tab(tab) else {
             return;
@@ -53,15 +53,7 @@ impl Router {
             return;
         };
         self.apply(fx);
-        if self.delivery_mode(w) == Some(WindowModeView::Single) {
-            return;
-        }
-        self.send(
-            w,
-            ServerMsg::OpenWindow {
-                workspace: new.into(),
-            },
-        );
+        self.open_window(w, new, None);
     }
 
     /// Window `w` released `tab` outside itself: offers it to every other

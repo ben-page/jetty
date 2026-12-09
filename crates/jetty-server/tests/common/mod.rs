@@ -22,10 +22,10 @@ use jetty_platform::{
     socket_path_in,
 };
 use jetty_protocol::{
-    ActivityEntryView, AttachTo, ClientMsg, ConsentView, FrameReader, LaunchSpec, LayoutNode,
-    NotificationView, OverviewRequest, OverviewView, PROTO_VERSION, Pos, PosRange, ScreenView,
-    SearchOutcome, ServerMsg, SessionView, SpanKind, TabView, TermUpdate, TerminalId,
-    WorkspaceSummary, WorkspaceView, write_msg,
+    ActivityEntryView, AttachTo, ClientMsg, ClientPrefs, ConsentView, FrameReader, LaunchSpec,
+    LayoutNode, NotificationView, OverviewRequest, OverviewView, PROTO_VERSION, Pos, PosRange,
+    ScreenView, SearchOutcome, ServerMsg, SessionView, SpanKind, TabView, TermUpdate, TerminalId,
+    WindowModeView, WorkspaceSummary, WorkspaceView, write_msg,
 };
 use jetty_pty::{PtyError, PtySpawner, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};
 use jetty_server::{
@@ -683,6 +683,23 @@ pub fn flush(c: &mut TestClient) {
     c.wait_until("the span answer", |c| {
         c.spans.iter().any(|(r, _)| *r == request)
     });
+}
+
+/// Tells the server window `c`'s window mode (its prefs, auto workspace per
+/// repo off).
+pub fn set_mode(c: &TestClient, mode: WindowModeView) {
+    let mut p = ClientPrefs::default();
+    p.window_mode = mode;
+    c.send(&ClientMsg::SetPrefs(p));
+}
+
+/// Sends `SubscribeOverview { on: true }` and waits for the fresh view: every
+/// message `c` sent before has been handled, and `c` has read what the router
+/// queued for it before (the barrier for the tray and an empty window).
+pub fn round_trip(c: &mut TestClient) {
+    let before = c.overviews;
+    c.send(&ClientMsg::SubscribeOverview { on: true });
+    c.wait_until("a fresh Overview", |c| c.overviews > before);
 }
 
 /// Connects with `to` (an empty window or the tray, say) and the default

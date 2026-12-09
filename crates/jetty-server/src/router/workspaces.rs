@@ -449,12 +449,20 @@ impl Router {
         }
     }
 
-    /// Tells connection `w` to open a window on detached workspace `dest`.
-    /// From the tray while any window is in single window mode, the window
-    /// used most recently ([`last_focused_window`](Self::last_focused_window))
-    /// shows it in place instead and is then raised with `activation_token`
-    /// (spec §7); with no window open, the tray still opens one.
-    fn open_window(&mut self, w: WindowId, dest: WorkspaceId, activation_token: Option<String>) {
+    /// Tells connection `w` to open a window on detached workspace `dest`:
+    /// the only place the server sends `OpenWindow`, so single window mode
+    /// (spec §7) holds for every path. From the tray while any window is in
+    /// single window mode, the window used most recently
+    /// ([`last_focused_window`](Self::last_focused_window)) shows it in place
+    /// instead and is then raised with `activation_token`; with no window
+    /// open, the tray still opens one. A window (or empty window) in single
+    /// window mode is told nothing: `dest` stays detached.
+    pub(super) fn open_window(
+        &mut self,
+        w: WindowId,
+        dest: WorkspaceId,
+        activation_token: Option<String>,
+    ) {
         if self.is_tray(w)
             && self.any_single_window()
             && let Some(target) = self.last_focused_window()
@@ -462,6 +470,9 @@ impl Router {
             // The view goes out (coalesced) before the `Raise` queued below.
             self.show_in_place(target, dest);
             self.send(target, ServerMsg::Raise { activation_token });
+            return;
+        }
+        if self.delivery_mode(w) == Some(WindowModeView::Single) {
             return;
         }
         self.send(
