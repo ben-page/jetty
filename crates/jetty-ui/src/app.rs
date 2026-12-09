@@ -48,6 +48,8 @@ mod modes;
 mod overview;
 mod persist;
 mod pointer;
+#[cfg(test)]
+mod pointer_tests;
 mod raise;
 mod scratch;
 mod scrollbar_view;
