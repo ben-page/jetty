@@ -54,7 +54,8 @@ pub(crate) struct OverlayRects {
     /// The panel.
     pub(crate) panel: Rect,
     toolbar: Rect,
-    list: Rect,
+    /// The rows.
+    pub(crate) list: Rect,
     /// The row under the list where Clear all goes.
     pub(crate) footer: Rect,
     title: Rect,
@@ -136,7 +137,7 @@ pub(crate) fn draw(
     look: &Look,
     has_workspace: bool,
 ) {
-    s.set_two_line(!list::one_line(look.rows, r.list.width()));
+    s.set_lines(list::lines(look.rows, r.list.width()));
     let whole = r.scrim.unwrap_or(r.panel);
     egui::Area::new(Id::unique("jetty-overview"))
         .order(Order::Middle)

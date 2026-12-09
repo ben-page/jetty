@@ -6,12 +6,12 @@
 use egui::{Event, Id, Key, LayerId, Modifiers, Order, PointerButton, Popup, Pos2, pos2};
 use jetty_protocol::{
     ClientMsg, OverviewRequest, OverviewTab, OverviewTerminal, OverviewView, OverviewWorkspace,
-    SplitDir, StatusView, TabId, TerminalId, WindowId,
+    SplitDir, StatusView, TabId, TerminalId, WindowId, WorkspaceId,
 };
 
 use super::ClientApp;
 use super::test_support::{AREA, split, term, term_view};
-use crate::overview::frame;
+use crate::overview::{CARD_GAP, GroupBy, Row, frame};
 
 /// A spot on the scrim, outside the panel.
 const ON_SCRIM: Pos2 = pos2(20.0, 20.0);
@@ -33,6 +33,19 @@ fn with_overview() -> ClientApp {
     app.add_term(term(1), term_view(80, 24, 0, 0));
     app.add_term(term(2), term_view(80, 24, 0, 0));
     app.open_overview(OverviewRequest::Show);
+    let view = jetty_view(&app);
+    app.overview_view(view);
+    app.refresh_overview();
+    for _ in 0..2 {
+        app.overview_frame(&[], |_| {});
+    }
+    app.take_sent();
+    app
+}
+
+/// The view of [`with_overview`]: its workspace `jetty`, shown here, with
+/// terminals 1 and 2 (2 Done).
+fn jetty_view(app: &ClientApp) -> OverviewView {
     let mut tab = OverviewTab::default();
     tab.id = TabId::from(10);
     tab.title = "zsh".to_owned();
@@ -47,7 +60,27 @@ fn with_overview() -> ClientApp {
     ws.tabs = vec![tab];
     let mut view = OverviewView::default();
     view.workspaces = vec![ws];
+    view
+}
+
+/// [`with_overview`] grouped by workspace, with a detached workspace
+/// `docs` (terminal 3) after `jetty`: rows `jetty`, 1, 2, `docs`, 3, so
+/// `docs`'s card has the gap above it.
+fn with_two_cards() -> ClientApp {
+    let mut app = with_overview();
+    let mut view = jetty_view(&app);
+    let mut tab = OverviewTab::default();
+    tab.id = TabId::from(11);
+    tab.terminals = vec![overview_term(term(3), StatusView::Idle)];
+    let mut docs = OverviewWorkspace::default();
+    docs.id = WorkspaceId::from(99);
+    docs.name = "docs".to_owned();
+    docs.tabs = vec![tab];
+    view.workspaces.push(docs);
     app.overview_view(view);
+    if let Some(ov) = app.overview.as_mut() {
+        ov.set_group(GroupBy::Workspace);
+    }
     app.refresh_overview();
     for _ in 0..2 {
         app.overview_frame(&[], |_| {});
@@ -180,4 +213,38 @@ fn escape_closes_an_open_popup_first() {
     assert!(!Popup::is_any_open(&app.ctx), "the popup stays open");
     app.overview_frame(&[key(Key::Escape, Modifiers::NONE)], popup);
     assert!(app.overview.is_none(), "the next Escape closes it");
+}
+
+#[test]
+fn the_gap_above_a_card_takes_no_pointer() {
+    let mut app = with_two_cards();
+    let ov = app.overview.as_ref().expect("open");
+    assert!(
+        matches!(ov.rows()[3], Row::Workspace { .. }),
+        "{:?}",
+        ov.rows()
+    );
+    let list = layout().list;
+    let top = list.top() + ov.row_tops()[3];
+    let gap_y = top + CARD_GAP / 2.0;
+    let header_y = top + CARD_GAP + 6.0;
+    let (x, fold_x) = (list.center().x, list.left() + 13.0);
+    let before = ov.selected;
+    let docs = WorkspaceId::from(99);
+
+    // A click, a click on the fold triangle's column and a double click
+    // in the gap: nothing selected, folded or opened.
+    click(&mut app, pos2(x, gap_y), |_| {});
+    click(&mut app, pos2(fold_x, gap_y), |_| {});
+    click(&mut app, pos2(x, gap_y), |_| {});
+    click(&mut app, pos2(x, gap_y), |_| {});
+    let ov = app.overview.as_ref().expect("still open");
+    assert_eq!(ov.selected, before);
+    assert!(!ov.collapsed.workspace(docs));
+    assert_eq!(app.take_sent(), Vec::<ClientMsg>::new());
+
+    // Just under the gap is the header.
+    click(&mut app, pos2(x, header_y), |_| {});
+    let ov = app.overview.as_ref().expect("still open");
+    assert_eq!(ov.selected, Some(3));
 }

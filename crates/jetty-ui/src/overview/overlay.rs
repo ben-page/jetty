@@ -258,8 +258,9 @@ pub(crate) struct OverviewState {
     pub(super) show_label: String,
     /// The user's home folder (rows show `~` for it).
     home: Option<String>,
-    /// Rows take two lines (the status view's terminals), set when drawn.
-    pub(super) two_line: bool,
+    /// Which rows take two lines (status-view terminals, workspace
+    /// headers), set when drawn.
+    pub(super) lines: list::Lines,
     /// Each row's top in the list, then the list's height: rebuilt with
     /// the rows and when the line mode changes.
     pub(super) tops: Vec<f32>,
@@ -343,7 +344,7 @@ impl OverviewState {
             texts: Vec::new(),
             show_labels: list::show_labels(None),
             home: None,
-            two_line: false,
+            lines: list::Lines::default(),
             tops: vec![0.0],
             title: String::new(),
             stale: true,
@@ -519,7 +520,7 @@ impl OverviewState {
         self.built_keep = keep;
         self.rows = rows(view, closed, &self.list, &self.collapsed, here, keep);
         self.texts = list::texts(&self.rows, self.home.as_deref());
-        list::row_tops(&self.texts, self.two_line, &mut self.tops);
+        list::row_tops(&self.texts, self.lines, &mut self.tops);
 
         let old = self.selected;
         let found = self
@@ -555,6 +556,13 @@ impl OverviewState {
     }
 
     /// The rows as drawn.
+    /// Each row's top in the list, then the list's height (see
+    /// `list::row_tops`).
+    #[cfg(test)]
+    pub(crate) fn row_tops(&self) -> &[f32] {
+        &self.tops
+    }
+
     pub(crate) fn rows(&self) -> &[Row] {
         &self.rows
     }
@@ -708,12 +716,13 @@ impl OverviewState {
         }
     }
 
-    /// Rows take two lines (`true`) or one, as the list's width and the
-    /// `[overview] rows` setting say: the row tops follow when it changes.
-    pub(super) fn set_two_line(&mut self, two_line: bool) {
-        if two_line != self.two_line {
-            self.two_line = two_line;
-            list::row_tops(&self.texts, two_line, &mut self.tops);
+    /// Which rows take two lines, as the list's width and the
+    /// `[overview] rows` setting say (see `list::lines`): the row tops
+    /// follow when it changes.
+    pub(super) fn set_lines(&mut self, lines: list::Lines) {
+        if lines != self.lines {
+            self.lines = lines;
+            list::row_tops(&self.texts, lines, &mut self.tops);
         }
     }
 

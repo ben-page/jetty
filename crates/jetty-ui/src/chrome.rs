@@ -65,8 +65,12 @@ pub struct ChromeColors {
     pub text: Color32,
     /// De-emphasised text. Guarded only against `bg` and `popup`: draw it on
     /// unfilled chrome and in pop-ups, never on a `hover` or `active` fill
-    /// (use `text` there).
+    /// (use `text` there, or `card_dim` in an Overview card).
     pub dim: Color32,
+    /// De-emphasised text inside an Overview card; readable on `card`,
+    /// `card_header`, `tab_hover` and `tab_active` (a card's rows at rest,
+    /// selected and hovered).
+    pub card_dim: Color32,
     /// The chrome is dark: white contrasts more with `bg` than black does.
     /// Text is guarded toward white on a dark chrome, toward black on a
     /// light one, and egui's dark or light visuals are the base.
@@ -264,6 +268,10 @@ pub fn chrome_colors(scheme: &ColorScheme) -> ChromeColors {
             ],
         )),
         dim: color32(guard(scheme.palette[8], &[bar, popup])),
+        card_dim: color32(guard(
+            scheme.palette[8],
+            &[card, card_header, tab_hover, tab_active],
+        )),
         dark,
     }
 }
@@ -514,6 +522,10 @@ mod tests {
             for fill in [c.tab_active, c.card, c.card_header] {
                 assert!(contrast32(c.strong, fill) >= MIN_CONTRAST, "{name} strong");
                 assert!(contrast32(c.text, fill) >= MIN_CONTRAST, "{name} text");
+            }
+            for fill in [c.card, c.card_header, c.tab_hover, c.tab_active] {
+                let ratio = contrast32(c.card_dim, fill);
+                assert!(ratio >= MIN_CONTRAST, "{name} card_dim {ratio:.2}");
             }
         }
     }

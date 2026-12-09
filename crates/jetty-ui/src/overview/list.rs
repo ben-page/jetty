@@ -107,6 +107,26 @@ pub(super) fn one_line(layout: RowLayout, list_w: f32) -> bool {
     }
 }
 
+/// Which rows take two lines.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Lines {
+    /// Status-view terminals: as the `[overview] rows` setting says.
+    pub(super) status: bool,
+    /// Workspace headers: whenever the list is narrow, whatever the setting
+    /// (the header line would not fit).
+    pub(super) header: bool,
+}
+
+/// Which rows take two lines in a list `list_w` points wide under the
+/// `[overview] rows` setting `layout`: status-view terminals unless
+/// [`one_line`]; workspace headers under 520 points, whatever `layout` says.
+pub(super) fn lines(layout: RowLayout, list_w: f32) -> Lines {
+    Lines {
+        status: !one_line(layout, list_w),
+        header: list_w < ONE_LINE_MIN,
+    }
+}
+
 /// `cwd` for a row: under `home` it starts with `~`; longer than
 /// `max_chars` characters it is `…` and its last `max_chars - 1`.
 pub(super) fn short_folder(cwd: &str, home: Option<&str>, max_chars: usize) -> String {
@@ -250,15 +270,16 @@ pub(super) fn texts(rows: &[Row], home: Option<&str>) -> Vec<RowText> {
         .collect()
 }
 
-/// A row's height: [`ROW2_H`] for a status-view terminal or a workspace
-/// header in two-line mode, else [`ROW_H`]; plus a [`CARD_GAP`] above the
-/// row when it has one, and [`CARD_PAD`] under a card's last row.
-fn row_height(t: &RowText, two_line: bool) -> f32 {
-    let line = if two_line && (t.by_status || t.card.is_header()) {
-        ROW2_H
-    } else {
-        ROW_H
-    };
+/// Whether a row takes two lines under `lines`.
+fn two_lines(t: &RowText, lines: Lines) -> bool {
+    (t.by_status && lines.status) || (t.card.is_header() && lines.header)
+}
+
+/// A row's height: [`ROW2_H`] when it takes two lines (see [`Lines`]),
+/// else [`ROW_H`]; plus a [`CARD_GAP`] above the row when it has one, and
+/// [`CARD_PAD`] under a card's last row.
+fn row_height(t: &RowText, lines: Lines) -> f32 {
+    let line = if two_lines(t, lines) { ROW2_H } else { ROW_H };
     let gap = if t.gap { CARD_GAP } else { 0.0 };
     let pad = if t.card == CardPart::Last {
         CARD_PAD
@@ -270,12 +291,12 @@ fn row_height(t: &RowText, two_line: bool) -> f32 {
 
 /// Each row's top in the list, in row order, then the list's height (one
 /// more entry than rows), into `tops`.
-pub(super) fn row_tops(texts: &[RowText], two_line: bool, tops: &mut Vec<f32>) {
+pub(super) fn row_tops(texts: &[RowText], lines: Lines, tops: &mut Vec<f32>) {
     tops.clear();
     let mut y = 0.0;
     tops.push(y);
     for t in texts {
-        y += row_height(t, two_line);
+        y += row_height(t, lines);
         tops.push(y);
     }
 }
@@ -589,7 +610,7 @@ pub(super) fn rows(
     let mut clicks = RowClicks::default();
     let total = s.rows().len().min(s.tops.len().saturating_sub(1));
     let height = s.tops.get(total).copied().unwrap_or(0.0);
-    let unit = if s.two_line && s.list.group == GroupBy::Status {
+    let unit = if s.lines.status && s.list.group == GroupBy::Status {
         ROW2_H
     } else {
         ROW_H
@@ -627,7 +648,13 @@ pub(super) fn rows(
                 // The same ids for a row however far it is scrolled.
                 ui.skip_ahead_auto_ids(range.start);
                 for i in range {
-                    let h = s.tops[i + 1] - s.tops[i];
+                    // A gap above a card is bare space, not part of the
+                    // row: it never hovers, selects, opens or folds.
+                    let gap = row_gap(s, i);
+                    if gap > 0.0 {
+                        ui.add_space(gap);
+                    }
+                    let h = s.tops[i + 1] - s.tops[i] - gap;
                     let (r, resp) =
                         ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
                     paint_row(ui, r, s, i, list_focus, resp.hovered(), c);
@@ -695,6 +722,15 @@ fn apply_clicks(s: &mut OverviewState, clicks: RowClicks, has_workspace: bool) {
     }
 }
 
+/// The gap above row `i`, in points: [`CARD_GAP`] or nothing.
+fn row_gap(s: &OverviewState, i: usize) -> f32 {
+    if s.texts.get(i).is_some_and(|t| t.gap) {
+        CARD_GAP
+    } else {
+        0.0
+    }
+}
+
 fn indent(s: &OverviewState, i: usize) -> f32 {
     6.0 + f32::from(s.texts.get(i).map_or(0, |t| t.depth)) * INDENT
 }
@@ -722,6 +758,8 @@ struct RowPaint<'a> {
     y: f32,
     font: FontId,
     colors: &'a ChromeColors,
+    /// De-emphasised text: `card_dim` inside a card, else `dim`.
+    dim: Color32,
 }
 
 /// Which end of a right-aligned text gives way when it is too wide.
@@ -793,7 +831,7 @@ impl RowPaint<'_> {
     fn heading(&self, text: &RowText, color: Color32) {
         let medium = crate::chrome::medium(self.font.size);
         let name = self.fit(&text.main, self.left, self.right, self.y, (&medium, color));
-        let style = (&self.font, self.colors.dim);
+        let style = (&self.font, self.dim);
         self.fit(&text.detail, name.right() + 8.0, self.right, self.y, style);
     }
 
@@ -803,7 +841,7 @@ impl RowPaint<'_> {
         self.main(&text.main, self.right, self.colors.text);
         let sub = FontId::proportional(self.font.size - 1.0);
         let y = self.rect.bottom() - ROW_H / 2.0 + 1.0;
-        self.fit(&text.sub, self.left, self.right, y, (&sub, self.colors.dim));
+        self.fit(&text.sub, self.left, self.right, y, (&sub, self.dim));
     }
 
     /// A status-view terminal on one line: the dim `workspace ›` and the
@@ -815,10 +853,10 @@ impl RowPaint<'_> {
         let folder_right = branch_left - COL_GAP;
         let folder_left = folder_right - w * FOLDER_SHARE + COL_GAP;
         let title_end = folder_left - COL_GAP;
-        let prefix = self.main(&text.prefix, title_end, self.colors.dim);
+        let prefix = self.main(&text.prefix, title_end, self.dim);
         let style = (&self.font, self.colors.text);
         self.fit(&text.main, prefix.right() + 6.0, title_end, self.y, style);
-        let dim = self.colors.dim;
+        let dim = self.dim;
         self.fit_right(&text.folder, folder_left, folder_right, Cut::Start, dim);
         self.fit_right(&text.branch, branch_left, self.right, Cut::End, dim);
     }
@@ -839,7 +877,7 @@ impl RowPaint<'_> {
             (end - self.rect.width() * 0.3).max(self.left)
         };
         self.main(&text.main, detail_left - COL_GAP, self.colors.text);
-        self.fit_right(&text.detail, detail_left, end, Cut::End, self.colors.dim);
+        self.fit_right(&text.detail, detail_left, end, Cut::End, self.dim);
     }
 
     /// A workspace header on one line, all on the band: the name (strong),
@@ -887,19 +925,13 @@ impl RowPaint<'_> {
             (self.right - self.rect.width() * 0.4).max(self.left)
         };
         self.main(&text.main, detail_left - COL_GAP, color);
-        self.fit_right(
-            &text.detail,
-            detail_left,
-            self.right,
-            Cut::Start,
-            self.colors.dim,
-        );
+        self.fit_right(&text.detail, detail_left, self.right, Cut::Start, self.dim);
     }
 }
 
-/// Paints row `i` in `rect`: its share of its workspace's card, the
-/// selection or hover fill, a fold triangle or status marker, and the row's
-/// text. A gap above the row (see [`row_height`]) stays empty.
+/// Paints row `i` in `rect` (the row less any gap above it): its share of
+/// its workspace's card, the selection or hover fill, a fold triangle or
+/// status marker, and the row's text.
 fn paint_row(
     ui: &Ui,
     rect: Rect,
@@ -914,11 +946,6 @@ fn paint_row(
     };
     let painter = ui.painter_at(rect);
     let visuals = ui.visuals();
-    let shown = if text.gap {
-        Rect::from_min_max(rect.min + vec2(0.0, CARD_GAP), rect.max)
-    } else {
-        rect
-    };
     let look = match (s.selected == Some(i), hovered) {
         (true, _) => RowLook::Selected { focused },
         (false, true) => RowLook::Hovered,
@@ -934,15 +961,15 @@ fn paint_row(
             RowLook::Rest => None,
         };
         if let Some(fill) = fill {
-            painter.rect_filled(shown, CornerRadius::same(6), fill);
+            painter.rect_filled(rect, CornerRadius::same(6), fill);
         }
-        shown
+        rect
     } else {
-        card::paint(&painter, shown, text.card, look, colors)
+        card::paint(&painter, rect, text.card, look, colors)
     };
     // The icon keeps the row's own indent, where a click folds.
     let start = rect.left() + indent(s, i);
-    let two = s.two_line && (text.by_status || text.card.is_header());
+    let two = two_lines(text, s.lines);
     let y = if two {
         content.top() + ROW_H / 2.0
     } else {
@@ -957,6 +984,7 @@ fn paint_row(
         y,
         font: egui::TextStyle::Body.resolve(ui.style()),
         colors,
+        dim: card::dim(text.card, colors),
     };
     match row {
         Row::StatusHeader { status, .. } => {
@@ -991,7 +1019,7 @@ fn paint_row(
             p.plain(text, colors.strong);
         }
         Row::Notice { .. } => p.plain(text, visuals.warn_fg_color),
-        Row::Group { .. } => p.plain(text, colors.dim),
+        Row::Group { .. } => p.plain(text, p.dim),
         Row::Closed { .. } => p.plain(text, colors.text),
     }
 }
@@ -1221,7 +1249,7 @@ mod tests {
         ];
         let t = texts(&rows, None);
         let mut tops = Vec::new();
-        row_tops(&t, true, &mut tops);
+        row_tops(&t, lines(RowLayout::TwoLine, 900.0), &mut tops);
         let (h, h2) = (ROW_H, ROW2_H);
         let want = [
             0.0,
@@ -1232,7 +1260,7 @@ mod tests {
             2.0 * h + 3.0 * h2,
         ];
         assert_eq!(tops, want);
-        row_tops(&t, false, &mut tops);
+        row_tops(&t, lines(RowLayout::OneLine, 300.0), &mut tops);
         let want: Vec<f32> = (0..=5u8).map(|n| f32::from(n) * h).collect();
         assert_eq!(tops, want);
     }

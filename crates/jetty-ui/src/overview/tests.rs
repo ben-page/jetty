@@ -9,6 +9,7 @@ use jetty_protocol::{
 
 use super::*;
 use crate::app::WindowTarget;
+use jetty_config::RowLayout;
 
 pub(super) fn term(id: u64, title: &str, status: StatusView) -> OverviewTerminal {
     let mut t = OverviewTerminal::default();
@@ -612,7 +613,7 @@ fn cards_are_spaced_apart_and_padded_at_the_bottom() {
     use list::{CARD_GAP, CARD_PAD, ROW_H};
     let t = list::texts(&card_rows(), None);
     let mut tops = Vec::new();
-    list::row_tops(&t, false, &mut tops);
+    list::row_tops(&t, wide(RowLayout::Auto), &mut tops);
     let h = ROW_H;
     let one = 3.0 * h + CARD_PAD;
     let want = [
@@ -630,17 +631,85 @@ fn cards_are_spaced_apart_and_padded_at_the_bottom() {
     assert_eq!(tops, want);
 }
 
+/// The line modes of a list 900 points wide under `rows = layout`.
+fn wide(layout: RowLayout) -> list::Lines {
+    list::lines(layout, 900.0)
+}
+
+/// The line modes of a list 300 points wide under `rows = layout`.
+fn narrow(layout: RowLayout) -> list::Lines {
+    list::lines(layout, 300.0)
+}
+
 #[test]
 fn workspace_header_is_two_lines_when_narrow() {
     use list::{ROW_H, ROW2_H};
     let t = list::texts(&card_rows(), None);
     let mut tops = Vec::new();
-    list::row_tops(&t, true, &mut tops);
+    list::row_tops(&t, narrow(RowLayout::Auto), &mut tops);
     assert_eq!(tops[1] - tops[0], ROW2_H);
     // Body rows keep one line.
     assert_eq!(tops[2] - tops[1], ROW_H);
-    list::row_tops(&t, false, &mut tops);
+    list::row_tops(&t, wide(RowLayout::Auto), &mut tops);
     assert_eq!(tops[1] - tops[0], ROW_H);
+}
+
+#[test]
+fn header_lines_follow_the_width_and_status_rows_the_setting() {
+    use list::{ROW_H, ROW2_H};
+    let t = list::texts(&card_rows(), None);
+    let mut tops = Vec::new();
+    // The header wraps only when the list is narrow, whatever `rows` says.
+    list::row_tops(&t, wide(RowLayout::TwoLine), &mut tops);
+    assert_eq!(tops[1] - tops[0], ROW_H);
+    list::row_tops(&t, narrow(RowLayout::OneLine), &mut tops);
+    assert_eq!(tops[1] - tops[0], ROW2_H);
+    // A status-view terminal follows `rows` (row 0 is its heading).
+    let r = rows(
+        &sample(),
+        &[],
+        &status_list(""),
+        &unfolded(),
+        Some(WindowId::from(1)),
+        None,
+    );
+    let t = list::texts(&r, None);
+    list::row_tops(&t, wide(RowLayout::TwoLine), &mut tops);
+    assert_eq!(tops[2] - tops[1], ROW2_H);
+    list::row_tops(&t, narrow(RowLayout::OneLine), &mut tops);
+    assert_eq!(tops[2] - tops[1], ROW_H);
+}
+
+#[test]
+fn a_scratch_only_workspace_is_a_header_and_a_last_row() {
+    use list::CardPart;
+    let mut w = ws(1, "solo", Some(1), None, vec![]);
+    w.scratch_terminal = Some(idle(1));
+    let r = all_rows(&view(vec![w]), &[], Some(1));
+    let parts: Vec<(CardPart, bool)> = list::texts(&r, None)
+        .iter()
+        .map(|t| (t.card, t.gap))
+        .collect();
+    assert_eq!(parts, [(CardPart::Header, false), (CardPart::Last, false)]);
+}
+
+#[test]
+fn notices_are_in_no_card_and_put_no_gap_before_the_first() {
+    use list::CardPart;
+    let mut v = sample();
+    v.desktop = services(true, false, false);
+    let r = all_rows(&v, &[], Some(1));
+    let t = list::texts(&r, None);
+    assert!(matches!(r[2], Row::Workspace { .. }), "{r:?}");
+    let parts: Vec<(CardPart, bool)> = t[..3].iter().map(|t| (t.card, t.gap)).collect();
+    assert_eq!(
+        parts,
+        [
+            (CardPart::None, false),
+            (CardPart::None, false),
+            (CardPart::Header, false),
+        ]
+    );
 }
 
 #[test]

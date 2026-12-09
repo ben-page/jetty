@@ -539,10 +539,7 @@ fn workspace_rows(
 
     // Sub-groups only when the workspace spans worktrees; in one, the
     // header already names it.
-    let spans_worktrees = contexts
-        .first()
-        .is_some_and(|f| contexts.iter().any(|c| worktree_key(c) != worktree_key(f)));
-    if spans_worktrees {
+    if spans_worktrees(&contexts) {
         worktree_groups(ws, &entries, is_here, out);
     } else {
         for e in &entries {
@@ -605,6 +602,13 @@ fn worktree_key(c: &ContextView) -> &str {
     c.worktree.as_deref().unwrap_or(&c.repo)
 }
 
+/// Whether `contexts` are in more than one worktree.
+fn spans_worktrees(contexts: &[&ContextView]) -> bool {
+    contexts
+        .first()
+        .is_some_and(|f| contexts.iter().any(|c| worktree_key(c) != worktree_key(f)))
+}
+
 /// What a workspace's header shows of its terminals' git `contexts`:
 /// - none: nothing;
 /// - one repo in one worktree: `repo · branch`, the branch the most of them
@@ -632,10 +636,7 @@ pub(super) fn repo_line(ws_name: &str, contexts: &[&ContextView]) -> String {
     } else {
         first.repo_name.as_str()
     };
-    if contexts
-        .iter()
-        .any(|c| worktree_key(c) != worktree_key(first))
-    {
+    if spans_worktrees(contexts) {
         return repo.to_owned();
     }
     match most_reported_branch(contexts) {

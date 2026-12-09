@@ -3,16 +3,17 @@
 //! The rows stay one virtualised list with a height each; a card is painted
 //! row by row (a rounded top on its header, a rounded bottom on its last
 //! row, a plain fill between), and spaced from the next by a gap that is
-//! part of the next header's height. Fills and space only, no lines.
+//! part of the next header's height but not of its hit area (the list lays
+//! it out as bare space). Fills and space only, no lines.
 
-use egui::{CornerRadius, Painter, Rect, vec2};
+use egui::{Color32, CornerRadius, Painter, Rect, vec2};
 
 use super::model::Row;
 use crate::chrome::ChromeColors;
 
 /// The space before each card but the first (and before Recently closed
 /// when a card is above it), in points.
-pub(super) const CARD_GAP: f32 = 8.0;
+pub(crate) const CARD_GAP: f32 = 8.0;
 /// How far a card's rows sit in from its sides, and the room under its last
 /// row, in points.
 pub(super) const CARD_PAD: f32 = 4.0;
@@ -86,6 +87,16 @@ pub(super) fn card_parts(rows: &[Row]) -> Vec<(CardPart, bool)> {
         out.push(entry);
     }
     out
+}
+
+/// The colour of de-emphasised text on a row in `part`: `card_dim` inside a
+/// card (where `dim` is not readable), `dim` elsewhere.
+pub(super) fn dim(part: CardPart, c: &ChromeColors) -> Color32 {
+    if part == CardPart::None {
+        c.dim
+    } else {
+        c.card_dim
+    }
 }
 
 /// How a row is drawn: at rest, under the pointer, or selected.
@@ -165,4 +176,25 @@ pub(super) fn paint(
         painter.rect_filled(content, CornerRadius::same(ROW_R), fill);
     }
     content
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chrome::chrome_colors;
+
+    #[test]
+    fn dim_text_inside_a_card_is_card_dim() {
+        let c = chrome_colors(&jetty_config::scheme("crisp-dark").unwrap());
+        assert_ne!(c.dim, c.card_dim);
+        for part in [
+            CardPart::Header,
+            CardPart::HeaderOnly,
+            CardPart::Body,
+            CardPart::Last,
+        ] {
+            assert_eq!(dim(part, &c), c.card_dim, "{part:?}");
+        }
+        assert_eq!(dim(CardPart::None, &c), c.dim);
+    }
 }
