@@ -1344,8 +1344,9 @@ pub enum ServerMsg {
         /// What the search found.
         outcome: SearchOutcome,
     },
-    /// How many terminals need the user (Needs you, not muted) across every workspace. Sent to every window when
-    /// it attaches and whenever it changes. Appended in `PROTO_VERSION` 11.
+    /// How many terminals need the user (Needs you, not muted) across every workspace. Sent to every window
+    /// showing a workspace when it attaches and whenever the count changes; a window with no workspace (an
+    /// observer) never gets it. Appended in `PROTO_VERSION` 11.
     NeedsYou {
         /// The count.
         count: u32,
