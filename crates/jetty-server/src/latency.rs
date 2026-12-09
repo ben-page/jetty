@@ -7,6 +7,10 @@
 //! `seq` with `received` and `drawn` (`jetty_ui`'s `latency`), and `scripts/latency-split.sh` joins the two.
 //! Stamps are [`jetty_platform::monotonic_ns`], comparable across processes.
 //!
+//! The split ends at "UI frame built (before paint and present)" and begins at the router, so it does not
+//! cover "client input -> router" (the client handled the key before `key` was stamped) or "paint ->
+//! present -> compositor".
+//!
 //! [`KeyStamps`] is pure: callers pass the stamps in. Off, it records nothing, allocates nothing, and
 //! callers check [`KeyStamps::on`] (one `bool` load) before they read the clock.
 

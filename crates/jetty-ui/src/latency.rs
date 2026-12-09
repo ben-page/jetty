@@ -1,11 +1,16 @@
 //! The client half of the opt-in latency split trace (`JETTY_LATENCY_TRACE=1`): when each update arrived
-//! and when the frame that applied it was drawn.
+//! and when the UI frame that applied it was built.
 //!
 //! The connection reader stamps `received` for an update's `seq` as it comes off the socket; the frame
 //! that applied the update stamps `drawn` where it reports `FrameDone`, and logs one line per `seq` at
 //! `info` on target `jetty_latency`: `seq`, `received`, `drawn`. The server logs the same `seq` with the key
 //! it answered (`jetty_server`'s `latency`), and `scripts/latency-split.sh` joins the two. Stamps are
 //! [`jetty_platform::monotonic_ns`], comparable across processes.
+//!
+//! `drawn` is stamped at the end of the client's `ui`: "UI frame built (before paint and present)". It
+//! is before tessellation, paint callbacks, the wgpu submit and the present, so the split does not cover
+//! "paint -> present -> compositor"; nor "client input -> router", since the server stamps `key` when the
+//! router queues the bytes, after the client handled the key.
 //!
 //! [`FrameStamps`] is pure: callers pass the stamps in. Its records are a fixed ring, so stamping never
 //! allocates. Off, it records nothing, and callers check [`FrameStamps::on`] (one `bool` load) before they
