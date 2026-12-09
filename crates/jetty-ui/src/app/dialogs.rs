@@ -5,20 +5,20 @@
 
 use std::sync::Arc;
 
-use egui::{Color32, FontId, Galley, Id, Key, Modal, Ui};
+use egui::{Color32, Context, FontId, Galley, Key, Ui};
 use jetty_config::Action;
 use jetty_protocol::{ClientMsg, LaunchSpec, SessionId, SessionView};
 
 use super::activity_view::{AtlasState, atlas_was_reset};
+use super::dialog_frame::{self, NARROW, WIDE};
 use super::{ClientApp, Confirmed, Dialog, help};
 use crate::consent::{self, ConsentPick};
 use crate::menus::{cut_name, session_label};
 use crate::palette::{self, PaletteOutcome, PaletteTarget};
 use crate::workspaces::rename_message;
 
-/// The re-run dialog's widest width and its command box's tallest height,
-/// in points (a longer command scrolls).
-const RERUN_WIDTH: f32 = 560.0;
+/// The tallest the re-run dialog's command box and the consent dialog's
+/// addition get, in points (a longer text scrolls).
 const RERUN_HEIGHT: f32 = 240.0;
 
 impl ClientApp {
@@ -82,34 +82,33 @@ impl ClientApp {
         let mut quit_all = false;
         let mut restart_server = false;
         let ctx = self.ctx.clone();
-        Modal::new(Id::unique("jetty-dialog")).show(&ctx, |ui| match dialog {
+        match dialog {
             Dialog::Confirm { text, ok, then } => {
                 // A long question (the Overview's Quit and End Everything
-                // list) scrolls, keeping the buttons on screen.
-                egui::ScrollArea::vertical()
-                    .max_height(ctx.content_rect().height() * 0.6)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| ui.label(text.as_str()));
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button(*ok).clicked() {
-                        match then {
-                            Confirmed::Send(msgs) => send.append(msgs),
-                            Confirmed::QuitAll => quit_all = true,
-                            Confirmed::RestartServer => restart_server = true,
-                        }
-                        close = true;
-                    }
-                    if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
-                        close = true;
-                    }
+                // list) scrolls in the frame, keeping the buttons on screen.
+                let body = |ui: &mut Ui| {
+                    ui.label(text.as_str());
+                };
+                let (confirmed, cancel) = dialog_frame::dialog(&ctx, NARROW, body, |ui| {
+                    let cancel = ui.button("Cancel").clicked();
+                    (ui.button(*ok).clicked(), cancel)
                 });
+                if confirmed {
+                    match then {
+                        Confirmed::Send(msgs) => send.append(msgs),
+                        Confirmed::QuitAll => quit_all = true,
+                        Confirmed::RestartServer => restart_server = true,
+                    }
+                    close = true;
+                } else if cancel || ctx.input(|i| i.key_pressed(Key::Escape)) {
+                    close = true;
+                }
             }
             Dialog::Palette(_) => {}
-            Dialog::Shortcuts(rows) => close = help::show_shortcuts(ui, rows),
-            Dialog::About => close = help::show_about(ui),
+            Dialog::Shortcuts(rows) => close = help::show_shortcuts(&ctx, rows),
+            Dialog::About => close = help::show_about(&ctx),
             Dialog::Consent(c) => {
-                let p = show_consent(ui, c);
+                let p = show_consent(&ctx, c);
                 send.extend(consent::reply(&c.view.adapter, p));
                 close = p != ConsentPick::Open;
             }
@@ -119,7 +118,7 @@ impl ClientApp {
                 label,
                 launch,
                 missing,
-            } => match show_rerun(ui, command, label) {
+            } => match show_rerun(&ctx, command, label) {
                 RerunPick::Open => {}
                 RerunPick::Cancel => close = true,
                 RerunPick::Reopen { run } => {
@@ -130,7 +129,7 @@ impl ClientApp {
             },
             Dialog::Rename { tab, text } => {
                 let prompt = "Rename tab (leave empty to use the program's title)";
-                if let Some(title) = rename_dialog(ui, prompt, text, &mut close) {
+                if let Some(title) = rename_dialog(&ctx, prompt, text, &mut close) {
                     send.push(ClientMsg::RenameTab {
                         tab: *tab,
                         title: (!title.is_empty()).then_some(title),
@@ -142,11 +141,11 @@ impl ClientApp {
                 current,
                 text,
             } => {
-                if let Some(name) = rename_dialog(ui, "Rename workspace", text, &mut close) {
+                if let Some(name) = rename_dialog(&ctx, "Rename workspace", text, &mut close) {
                     send.extend(rename_message(*workspace, current, &name));
                 }
             }
-        });
+        }
         for m in send {
             self.send(m);
         }
@@ -169,33 +168,36 @@ impl ClientApp {
     }
 }
 
-/// A rename dialog's contents for one frame: `prompt`, the text field
-/// (focused), Rename (or Enter) and Cancel (or Escape). Sets `close` when the
-/// user is done; returns the confirmed name, cut by [`cut_name`] (empty when
-/// the field was left empty).
+/// A rename dialog for one frame: `prompt`, the text field (focused), then
+/// Rename (or Enter in the field) and Cancel (or Escape). Sets `close` when
+/// the user is done; returns the confirmed name, cut by [`cut_name`] (empty
+/// when the field was left empty).
 fn rename_dialog(
-    ui: &mut egui::Ui,
+    ctx: &Context,
     prompt: &str,
     text: &mut String,
     close: &mut bool,
 ) -> Option<String> {
-    ui.label(prompt);
-    let edit = ui.text_edit_singleline(text);
-    if !edit.has_focus() && !edit.lost_focus() {
-        edit.request_focus();
-    }
-    let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-    let mut name = None;
-    ui.horizontal(|ui| {
-        if ui.button("Rename").clicked() || enter {
-            name = Some(cut_name(text));
-            *close = true;
+    let mut enter = false;
+    let body = |ui: &mut Ui| {
+        ui.label(prompt);
+        let edit = ui.text_edit_singleline(text);
+        if !edit.has_focus() && !edit.lost_focus() {
+            edit.request_focus();
         }
-        if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
-            *close = true;
-        }
+        enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+    };
+    let (rename, cancel) = dialog_frame::dialog(ctx, NARROW, body, |ui| {
+        let cancel = ui.button("Cancel").clicked();
+        (ui.button("Rename").clicked(), cancel)
     });
-    name
+    if rename || enter {
+        *close = true;
+        Some(cut_name(text))
+    } else {
+        *close |= cancel || ctx.input(|i| i.key_pressed(Key::Escape));
+        None
+    }
 }
 
 /// The consent dialog: a request, its fixed text, and its addition laid out
@@ -265,40 +267,41 @@ impl ConsentDialog {
     }
 }
 
-/// Draws the consent dialog: the exact path and addition (monospace,
-/// selectable, scrolling), then Add, Not now and Never.
-fn show_consent(ui: &mut Ui, c: &mut ConsentDialog) -> ConsentPick {
-    ui.set_width(RERUN_WIDTH.min(ui.ctx().content_rect().width() * 0.9));
-    ui.heading(c.heading.as_str());
-    ui.add_space(6.0);
-    ui.add(egui::Label::new(c.intro.as_str()).wrap());
-    ui.add_space(6.0);
-    egui::Frame::group(ui.style()).show(ui, |ui| {
-        egui::ScrollArea::vertical()
-            .max_height(RERUN_HEIGHT)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                let galley = c.galley(ui);
-                ui.add(egui::Label::new(galley).selectable(true));
-            });
-    });
-    ui.add_space(6.0);
-    ui.add(egui::Label::new(consent::outro()).wrap());
-    ui.add_space(8.0);
-    ui.horizontal(|ui| {
+/// Shows the consent dialog: the exact path and addition (monospace,
+/// selectable, scrolling), then Add, Not now and Never (Escape is Not now).
+fn show_consent(ctx: &Context, c: &mut ConsentDialog) -> ConsentPick {
+    let body = |ui: &mut Ui| {
+        ui.heading(c.heading.as_str());
+        ui.add_space(6.0);
+        ui.add(egui::Label::new(c.intro.as_str()).wrap());
+        ui.add_space(6.0);
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .max_height(RERUN_HEIGHT)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    let galley = c.galley(ui);
+                    ui.add(egui::Label::new(galley).selectable(true));
+                });
+        });
+        ui.add_space(6.0);
+        ui.add(egui::Label::new(consent::outro()).wrap());
+    };
+    let button = dialog_frame::dialog(ctx, WIDE, body, |ui| {
         let mut button = None;
+        // Right to left: Add, Not now, Never read left to right.
         for (label, p) in [
-            ("Add", ConsentPick::Add),
-            ("Not now", ConsentPick::NotNow),
             ("Never", ConsentPick::Never),
+            ("Not now", ConsentPick::NotNow),
+            ("Add", ConsentPick::Add),
         ] {
             if ui.button(label).clicked() {
                 button = Some(p);
             }
         }
-        consent::pick(button, ui.input(|i| i.key_pressed(Key::Escape)))
-    })
-    .inner
+        button
+    });
+    consent::pick(button, ctx.input(|i| i.key_pressed(Key::Escape)))
 }
 
 /// What the user did in the re-run dialog this frame.
@@ -314,33 +317,34 @@ enum RerunPick {
     },
 }
 
-/// The re-run dialog's contents: the question, the whole command in a
+/// Shows the re-run dialog: the question, the whole command in a
 /// monospace, wrapped, scrollable box, and its buttons (Escape is Cancel).
-fn show_rerun(ui: &mut egui::Ui, command: &str, label: &str) -> RerunPick {
-    ui.set_width(RERUN_WIDTH.min(ui.ctx().content_rect().width() * 0.9));
-    ui.label(label);
-    ui.add_space(6.0);
-    egui::Frame::group(ui.style()).show(ui, |ui| {
-        egui::ScrollArea::vertical()
-            .max_height(RERUN_HEIGHT)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                ui.add(egui::Label::new(egui::RichText::new(command).monospace()).wrap());
-            });
-    });
-    ui.add_space(8.0);
-    ui.horizontal(|ui| {
-        let run = ui.button("Reopen and Run").clicked();
+fn show_rerun(ctx: &Context, command: &str, label: &str) -> RerunPick {
+    let body = |ui: &mut Ui| {
+        ui.label(label);
+        ui.add_space(6.0);
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .max_height(RERUN_HEIGHT)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.add(egui::Label::new(egui::RichText::new(command).monospace()).wrap());
+                });
+        });
+    };
+    let (run, reopen, cancel) = dialog_frame::dialog(ctx, WIDE, body, |ui| {
+        // Right to left: Reopen and Run, Just Reopen, Cancel read left to right.
+        let cancel = ui.button("Cancel").clicked();
         let reopen = ui.button("Just Reopen").clicked();
-        if run || reopen {
-            RerunPick::Reopen { run }
-        } else if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
-            RerunPick::Cancel
-        } else {
-            RerunPick::Open
-        }
-    })
-    .inner
+        (ui.button("Reopen and Run").clicked(), reopen, cancel)
+    });
+    if run || reopen {
+        RerunPick::Reopen { run }
+    } else if cancel || ctx.input(|i| i.key_pressed(Key::Escape)) {
+        RerunPick::Cancel
+    } else {
+        RerunPick::Open
+    }
 }
 
 /// The confirmation Quit and End Everything always shows.
@@ -586,6 +590,80 @@ mod tests {
             panic!("the re-run dialog");
         };
         assert_eq!(shown, "echo hi^[[201~^Mrm -rf ~^G^?\tend");
+    }
+
+    /// A press of Enter.
+    fn enter() -> Vec<egui::Event> {
+        vec![egui::Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]
+    }
+
+    #[test]
+    fn enter_does_nothing_in_confirm_consent_or_rerun() {
+        let mut view = jetty_protocol::ConsentView::default();
+        view.adapter = "claude-code".into();
+        view.agent_name = "Claude Code".into();
+        view.path = "/home/u/.claude/settings.json".into();
+        view.addition = "{ \"hooks\": {} }".into();
+        let cases = [
+            (
+                "Confirm",
+                Dialog::Confirm {
+                    text: "Detach?".into(),
+                    ok: "Detach",
+                    then: Confirmed::Send(vec![ClientMsg::Detach]),
+                },
+            ),
+            ("Quit and End Everything", quit_all_dialog()),
+            ("Consent", Dialog::Consent(ConsentDialog::new(view))),
+            (
+                "Re-run",
+                rerun_dialog(&closed(4, Some("make")), "make", None, None),
+            ),
+        ];
+        for (name, d) in cases {
+            let mut app = ClientApp::for_test();
+            app.dialog = Some(d);
+            app.show_dialog(super::super::test_support::AREA, 3, Vec::new());
+            let out = app.show_dialog(super::super::test_support::AREA, 1, enter());
+            assert_eq!(app.take_sent(), Vec::new(), "{name}");
+            assert!(app.dialog.is_some(), "{name}: still open");
+            // Quit not started: `quit_all` sets `quitting` when connected and
+            // otherwise (the test app's link has failed) closes the window
+            // with `ViewportCommand::Close`.
+            assert!(!app.quitting, "{name}");
+            let commands = &out.viewport_output[&egui::ViewportId::ROOT].commands;
+            assert!(
+                !commands.contains(&egui::ViewportCommand::Close),
+                "{name}: {commands:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rename_still_confirms_with_enter() {
+        let mut app = ClientApp::for_test();
+        let tab = jetty_protocol::TabId::from(7);
+        app.dialog = Some(Dialog::Rename {
+            tab,
+            text: "logs".into(),
+        });
+        // The field takes the focus once shown.
+        app.show_dialog(super::super::test_support::AREA, 3, Vec::new());
+        app.show_dialog(super::super::test_support::AREA, 1, enter());
+        assert_eq!(
+            app.take_sent(),
+            vec![ClientMsg::RenameTab {
+                tab,
+                title: Some("logs".into()),
+            }]
+        );
+        assert!(app.dialog.is_none());
     }
 
     #[test]

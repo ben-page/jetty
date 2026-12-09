@@ -20,6 +20,8 @@
 //! [`ClientApp::overview_frame`] runs one frame of the open Overview (its
 //! keys, then its drawing over [`AREA`]) a tenth of a second after the last,
 //! so a press and the next frame's release are an egui click.
+//! [`ClientApp::frame_in`] runs a pass in a window of any size and returns
+//! egui's output; [`ClientApp::show_dialog`] runs the open dialog with it.
 //!
 //! Every pointer call ([`ClientApp::feed`] and those built on it) advances the
 //! clock one second, so repeated presses on one spot are separate clicks, not
@@ -120,10 +122,10 @@ pub(super) fn term_view(cols: u16, rows: u16, history: u32, offset: u32) -> Term
     v
 }
 
-/// One pass's input: the window is [`AREA`], the clock reads `time`.
-fn input_at(time: f64, events: Vec<Event>) -> RawInput {
+/// One pass's input: the window is `screen`, the clock reads `time`.
+fn input_at(screen: Rect, time: f64, events: Vec<Event>) -> RawInput {
     RawInput {
-        screen_rect: Some(AREA),
+        screen_rect: Some(screen),
         time: Some(time),
         events,
         ..RawInput::default()
@@ -137,7 +139,7 @@ impl ClientApp {
         // A pass registers the background layer over AREA: the panes'. The
         // first pass asks for another; after the second, egui is settled.
         for _ in 0..2 {
-            ctx.run_ui(input_at(0.0, Vec::new()), |_| {})
+            ctx.run_ui(input_at(AREA, 0.0, Vec::new()), |_| {})
                 .drop_without_applying_deltas();
         }
         let settings = Settings::default();
@@ -379,14 +381,51 @@ impl ClientApp {
         &mut self,
         time: f64,
         events: Vec<Event>,
-        mut draw: impl FnMut(&mut Self, &mut egui::Ui),
+        draw: impl FnMut(&mut Self, &mut egui::Ui),
     ) -> Duration {
-        let ctx = self.ctx.clone();
-        let mut out = ctx.run_ui(input_at(time, events), |ui| draw(self, ui));
-        out.textures_delta.clear();
-        out.viewport_output
+        self.frame_in(AREA, time, events, draw)
+            .viewport_output
             .get(&egui::ViewportId::ROOT)
             .map_or(Duration::MAX, |v| v.repaint_delay)
+    }
+
+    /// Runs one egui pass in a window of `screen` at `time` seconds with
+    /// `events`, calling `draw` with the root `Ui`, and returns what egui
+    /// produced (its shapes and viewport commands). `time` must not go back.
+    pub(super) fn frame_in(
+        &mut self,
+        screen: Rect,
+        time: f64,
+        events: Vec<Event>,
+        mut draw: impl FnMut(&mut Self, &mut egui::Ui),
+    ) -> egui::FullOutput {
+        let ctx = self.ctx.clone();
+        let mut out = ctx.run_ui(input_at(screen, time, events), |ui| draw(self, ui));
+        out.textures_delta.clear();
+        out
+    }
+
+    /// Shows the open dialog (the real `dialogs`) for `frames` passes in a
+    /// window of `screen`, each a second after the last, giving `events` to
+    /// the last pass; returns that pass's output. egui needs a few passes to
+    /// size a new dialog and centre it.
+    pub(super) fn show_dialog(
+        &mut self,
+        screen: Rect,
+        frames: usize,
+        mut events: Vec<Event>,
+    ) -> egui::FullOutput {
+        let mut out = egui::FullOutput::default();
+        for n in 1..=frames {
+            let time = self.ctx.input(|i| i.time) + 1.0;
+            let ev = if n == frames {
+                std::mem::take(&mut events)
+            } else {
+                Vec::new()
+            };
+            out = self.frame_in(screen, time, ev, |app, _| app.dialogs());
+        }
+        out
     }
 
     /// The messages sent since the last call.

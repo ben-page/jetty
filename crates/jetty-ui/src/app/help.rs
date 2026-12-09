@@ -3,14 +3,11 @@
 
 use std::io;
 
-use egui::{Grid, Key, ScrollArea, Ui};
+use egui::{Context, Grid, Key, Ui};
 
+use super::dialog_frame::{NARROW, WIDE, dialog};
 use super::{ClientApp, Dialog};
 use crate::help::{REPOSITORY_URL, USER_GUIDES_URL, about_lines, shortcut_rows};
-
-/// The shortcut dialog's widest width and tallest height, in points.
-const SHORTCUTS_WIDTH: f32 = 560.0;
-const SHORTCUTS_HEIGHT: f32 = 420.0;
 
 impl ClientApp {
     /// Help › Keyboard Shortcuts: lists the shortcuts as they are bound now.
@@ -38,41 +35,40 @@ fn guides_failure_notice(e: &io::Error) -> String {
     format!("Could not open the user guides: {e}. They are at {USER_GUIDES_URL}.")
 }
 
-/// The shortcut list: a scrollable two-column grid and a Close button
-/// (Escape closes too). Returns whether to close.
-pub(super) fn show_shortcuts(ui: &mut Ui, rows: &[(String, String)]) -> bool {
-    ui.set_width(SHORTCUTS_WIDTH.min(ui.ctx().content_rect().width() * 0.9));
-    ui.heading("Keyboard Shortcuts");
-    ui.add_space(6.0);
-    ScrollArea::vertical()
-        .max_height(SHORTCUTS_HEIGHT.min(ui.ctx().content_rect().height() * 0.6))
-        .show(ui, |ui| {
-            Grid::new("jetty-shortcuts")
-                .num_columns(2)
-                .striped(true)
-                .spacing([24.0, 4.0])
-                .show(ui, |ui| {
-                    for (what, keys) in rows {
-                        ui.label(what.as_str());
-                        ui.label(egui::RichText::new(keys.as_str()).monospace());
-                        ui.end_row();
-                    }
-                });
-        });
-    ui.add_space(8.0);
-    close_row(ui)
+/// The shortcut list: a two-column grid (the frame scrolls it) and a Close
+/// button (Escape closes too). Returns whether to close.
+pub(super) fn show_shortcuts(ctx: &Context, rows: &[(String, String)]) -> bool {
+    let body = |ui: &mut Ui| {
+        ui.heading("Keyboard Shortcuts");
+        ui.add_space(6.0);
+        Grid::new("jetty-shortcuts")
+            .num_columns(2)
+            .striped(true)
+            .spacing([24.0, 4.0])
+            .show(ui, |ui| {
+                for (what, keys) in rows {
+                    ui.label(what.as_str());
+                    // The last column wraps at the dialog's width.
+                    let keys = egui::RichText::new(keys.as_str()).monospace();
+                    ui.add(egui::Label::new(keys).wrap());
+                    ui.end_row();
+                }
+            });
+    };
+    dialog(ctx, WIDE, body, close_row)
 }
 
 /// The About dialog: version, protocol, license and the repository.
-pub(super) fn show_about(ui: &mut Ui) -> bool {
-    let [version, protocol, license] = about_lines();
-    ui.heading(version);
-    ui.label(protocol);
-    ui.label(license);
-    // A plain label: the UI opens no links itself (the browser is a port).
-    ui.label(REPOSITORY_URL);
-    ui.add_space(8.0);
-    close_row(ui)
+pub(super) fn show_about(ctx: &Context) -> bool {
+    let body = |ui: &mut Ui| {
+        let [version, protocol, license] = about_lines();
+        ui.heading(version);
+        ui.label(protocol);
+        ui.label(license);
+        // A plain label: the UI opens no links itself (the browser is a port).
+        ui.label(REPOSITORY_URL);
+    };
+    dialog(ctx, NARROW, body, close_row)
 }
 
 /// A Close button; Escape is Close too.
