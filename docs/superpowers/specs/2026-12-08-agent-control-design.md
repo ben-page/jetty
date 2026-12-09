@@ -27,11 +27,11 @@ two Claude sessions (Claude Code has its own).
 1. A control API on the server socket.
 2. `jetty-server mcp`: a stdio MCP server over that API.
 3. Spawn, list, status, wait, result and stop.
-4. Spawnable profiles and caps.
+4. Spawnable profiles, caps, and an option to confirm every spawn.
 5. The Overview tree; a child's permission prompts go only to the user.
 6. A Codex adapter.
 
-Version: the owner places it (v2 beside CLI control, or earlier).
+Version: v2, beside CLI control (owner's decision, 2026-12-08).
 
 ## 3. Design
 
@@ -89,9 +89,11 @@ Version: the owner places it (v2 beside CLI control, or earlier).
 - The adapter's monitor already reads the agent's transcript. It reports the last answer as a new agent output; the
   host keeps the newest one per terminal, and `result` returns it. Adapters stay free of I/O (standards §1.3).
 
-### 3.6 Caps
-- Settings: live children per terminal (default 8) and depth (default 2: an agent's children may spawn, their
-  children may not). A spawn past a cap is refused with the cap's name. Defaults are my call.
+### 3.6 Caps and confirmation
+- Settings: live children per terminal (default 12) and depth (default 12: the longest chain of parents above a
+  child). A spawn past a cap is refused with the cap's name. Defaults are the owner's decision (2026-12-08).
+- A setting, off by default, asks the user to confirm every spawn, showing the caller, the profile and the prompt.
+  A refused spawn fails with that reason. In the first plan by the owner's decision (2026-12-08).
 
 ### 3.7 Oversight
 - The Overview shows each child under its parent; a child's tab shows who started it. Closing a parent offers to
@@ -131,7 +133,4 @@ Version: the owner places it (v2 beside CLI control, or earlier).
 
 ## 6. Open questions for the owner
 
-- The version this lands in.
-- The cap defaults (§3.6).
-- Whether an option to confirm every spawn ships in the first plan.
 - The MCP dependency (§3.2).
