@@ -1,11 +1,11 @@
-# 0022. Licences of bundled assets such as fonts
+# 0024. Licences of bundled assets such as fonts
 
 - Status: Accepted
 - Date: 2026-12-08
 - Deciders: owner, Claude session
 
 ## Context
-ADR-0008 sets the licence of Jetty's own code and has `deny.toml` police the licences of crate dependencies. Jetty also bundles files that are not crates: the Inter Regular and Medium fonts in `assets/fonts/`, under the SIL Open Font License 1.1. `cargo deny` never sees them, and ADR-0008 does not say which licences such assets may use.
+ADR-0008 sets the licence of Jetty's own code and has `deny.toml` police the licences of crate dependencies. Jetty also bundles files that are not crates: the Inter Regular and Medium fonts in `assets/fonts/`, under the SIL Open Font License 1.1 (the UI refresh's chrome: `docs/superpowers/plans/2026-12-08-ui-refresh-1-chrome.md` and piece 1, Font, of `docs/superpowers/specs/2026-12-08-ui-refresh-design.md`). `cargo deny` never sees them, and ADR-0008 does not say which licences such assets may use.
 
 ## Decision
 - A bundled asset that is not a crate, such as a font, may use a permissive asset licence like SIL OFL 1.1.
