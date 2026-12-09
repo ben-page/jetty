@@ -16,7 +16,7 @@ fn da_query_produces_pty_write() {
 
 #[test]
 fn kitty_keyboard_query_gets_no_reply() {
-    // Kitty keyboard reporting is off until #108, so `CSI ? u` gets no reply.
+    // `TermState::new` builds a terminal without the kitty keyboard protocol, so `CSI ? u` gets no reply.
     let mut t = term();
     let ev = feed(&mut t, "\x1b[?u");
     assert!(writes(&ev).is_empty(), "{ev:?}");
@@ -107,6 +107,7 @@ fn kitty_flags_are_not_tracked_without_a_client_encoder() {
 #[test]
 fn kitty_on_answers_the_flags_query_before_da1() {
     let mut t = TermState::with_kitty_keyboard(20, 5, 1000, true);
+    // A fresh terminal's flags are 0; the server end-to-end test sees `?1u` because the child pushed 1 first.
     assert_eq!(
         writes(&feed(&mut t, "\x1b[?u\x1b[c")),
         vec![b"\x1b[?0u".to_vec(), b"\x1b[?62;22c".to_vec()]

@@ -10,11 +10,11 @@ use jetty_protocol::{ClientMsg, KeyCode, KeyEvent, KeyKind, KeyName, TerminalId}
 const CHILD: &str = "stty raw -echo; printf '\\033[>1u\\033[?u\\033[c'; printf 'rdy%s\\n' 1; \
                      dd bs=1 count=@N 2>/dev/null | od -An -c | tr -d ' \\n' | sed 's/^/got:/'; echo; printf 'end%s\\n' 1";
 
-fn shift_enter() -> ClientMsg {
+fn shift_enter(term: u64) -> ClientMsg {
     let mut event = KeyEvent::new(KeyCode::Named(KeyName::Enter), KeyKind::Press);
     event.mods = 1;
     ClientMsg::Key {
-        term: TerminalId::from(0),
+        term: TerminalId::from(term),
         event,
     }
 }
@@ -26,11 +26,7 @@ fn run(server: &TestServer, replies: usize) -> String {
     let script = CHILD.replace("@N", &replies.to_string());
     c.type_str(t, &format!("{script}\n"));
     c.wait_screen(t, "rdy1");
-    let mut msg = shift_enter();
-    if let ClientMsg::Key { term, .. } = &mut msg {
-        *term = TerminalId::from(t);
-    }
-    c.send(&msg);
+    c.send(&shift_enter(t));
     c.wait_screen(t, "end1");
     c.screen_text(t)
 }
