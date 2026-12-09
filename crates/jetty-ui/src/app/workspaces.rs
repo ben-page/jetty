@@ -98,7 +98,15 @@ impl ClientApp {
     /// Takes the server's workspace list.
     pub(super) fn set_workspaces(&mut self, list: Vec<WorkspaceSummary>) {
         self.workspaces.list = list;
+        if let Some(ov) = &mut self.overview {
+            ov.set_homes(&self.workspaces.list);
+        }
         self.refresh_switcher();
+    }
+
+    /// The server's workspace list.
+    pub(super) fn workspace_list(&self) -> &[WorkspaceSummary] {
+        &self.workspaces.list
     }
 
     /// Recomputes the switcher entries from the list and this window's

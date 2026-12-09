@@ -14,7 +14,7 @@ use egui::Pos2;
 use jetty_config::{Action, Chord};
 use jetty_protocol::{
     AttachTo, ClientMsg, OverviewRequest, OverviewView, SessionId, SessionView, StatusView,
-    TermUpdate, TerminalId, TerminalView, WorkspaceId,
+    TermUpdate, TerminalId, TerminalView, WorkspaceId, WorkspaceSummary,
 };
 
 use super::actions::{Outcome, RowAction, outcome, quit_all_text, row_actions};
@@ -309,6 +309,8 @@ pub(crate) struct OverviewState {
     pub(super) selected_rect: Option<egui::Rect>,
     /// The list's scroll offset when last drawn.
     pub(super) list_offset: f32,
+    /// The window's workspace list (which repository each workspace is for).
+    homes: Vec<WorkspaceSummary>,
 }
 
 impl OverviewState {
@@ -365,6 +367,7 @@ impl OverviewState {
             scroll_to_selected: false,
             selected_rect: None,
             list_offset: 0.0,
+            homes: Vec::new(),
         };
         if focus.is_some() {
             s.effects
@@ -427,6 +430,11 @@ impl OverviewState {
             out.push(ClientMsg::Preview { term: Some(term) });
         }
         out
+    }
+
+    /// Takes the window's workspace list, for the repository's workspace.
+    pub(crate) fn set_homes(&mut self, homes: &[WorkspaceSummary]) {
+        self.homes = homes.to_vec();
     }
 
     /// Takes a new view from the server.
@@ -806,7 +814,7 @@ impl OverviewState {
             return;
         };
         let Some(key) = key_of(row) else { return };
-        let actions = row_actions(row, view);
+        let actions = row_actions(row, view, &self.homes);
         if actions.is_empty() {
             return;
         }

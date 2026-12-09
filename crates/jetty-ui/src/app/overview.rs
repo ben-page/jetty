@@ -49,6 +49,7 @@ impl ClientApp {
                 self.overview_list.clone(),
             );
             ov.set_home(self.home.clone());
+            ov.set_homes(self.workspace_list());
             self.overview = Some(ov);
         }
         self.refresh_overview();

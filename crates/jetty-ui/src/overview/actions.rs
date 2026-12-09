@@ -1,8 +1,9 @@
 //! What a row offers and what choosing it does, as data.
 
 use jetty_protocol::{
-    AttachTo, AttentionView, ClientMsg, OverviewTerminal, OverviewView, OverviewWorkspace,
-    SessionId, StatusView, TabId, TerminalId, WorkspaceId, WorkspaceTarget,
+    AttachTo, AttentionView, ClientMsg, ContextView, OverviewTerminal, OverviewView,
+    OverviewWorkspace, SessionId, StatusView, TabId, TerminalId, WorkspaceId, WorkspaceSummary,
+    WorkspaceTarget,
 };
 
 use super::model::{Place, Row, SCRATCH_TITLE, ordered_workspaces, terminal_title};
@@ -17,6 +18,10 @@ pub enum RowAction {
     OpenInNewWindow,
     /// Move the terminal into this workspace.
     MoveToWorkspace(WorkspaceId),
+    /// Move the terminal into a workspace of its own.
+    MoveToNewWorkspace,
+    /// Move the terminal into its repository's workspace.
+    MoveToRepoWorkspace(TerminalId),
     /// Rename the terminal's tab.
     Rename,
     /// Clear Done, Failed or New output.
@@ -76,16 +81,47 @@ fn workspace(view: &OverviewView, id: WorkspaceId) -> Option<&OverviewWorkspace>
     view.workspaces.iter().find(|w| w.id == id)
 }
 
+/// The terminal has a repository and its workspace `ws` is not that
+/// repository's workspace (`homes` is the window's workspace list).
+fn in_other_repo_workspace(
+    term: TerminalId,
+    ws: WorkspaceId,
+    view: &OverviewView,
+    homes: &[WorkspaceSummary],
+) -> bool {
+    let Some(repo) = repo_of(view, term).map(|c| &c.repo) else {
+        return false;
+    };
+    !homes
+        .iter()
+        .any(|h| h.id == ws && h.repo.as_ref() == Some(repo))
+}
+
+/// The git context of terminal `term`, if it has one.
+pub(super) fn repo_of(view: &OverviewView, term: TerminalId) -> Option<&ContextView> {
+    view.workspaces
+        .iter()
+        .flat_map(|w| {
+            w.tabs
+                .iter()
+                .flat_map(|t| &t.terminals)
+                .chain(&w.scratch_terminal)
+        })
+        .find(|t| t.view.id == term)
+        .and_then(|t| t.view.context.as_ref())
+}
+
 /// The actions `row` offers, in menu order. Headers, groups and notices
 /// offer none.
 #[must_use]
-pub fn row_actions(row: &Row, view: &OverviewView) -> Vec<RowAction> {
+pub fn row_actions(row: &Row, view: &OverviewView, homes: &[WorkspaceSummary]) -> Vec<RowAction> {
     match row {
         Row::Terminal {
             ws,
             tab,
             status,
             attention,
+            id,
             ..
         } => {
             let mut out = vec![RowAction::Open];
@@ -105,6 +141,10 @@ pub fn row_actions(row: &Row, view: &OverviewView) -> Vec<RowAction> {
                             .filter(|w| w.id != *ws)
                             .map(|w| RowAction::MoveToWorkspace(w.id)),
                     );
+                    out.push(RowAction::MoveToNewWorkspace);
+                    if in_other_repo_workspace(*id, *ws, view, homes) {
+                        out.push(RowAction::MoveToRepoWorkspace(*id));
+                    }
                 }
                 out.push(RowAction::Rename);
             }
@@ -201,12 +241,15 @@ pub fn outcome(
                 _ => outcome(RowAction::Open, row, view, has_workspace),
             }
         }
+        // The server moves the terminal's tab with it when it is alone there.
         (RowAction::MoveToWorkspace(to), Row::Terminal { id, .. }) => {
-            // The server moves the terminal's tab with it when it is alone there.
-            vec![Outcome::Send(ClientMsg::MoveTerminalToWorkspace {
-                term: *id,
-                to: WorkspaceTarget::Existing(to),
-            })]
+            move_to(*id, WorkspaceTarget::Existing(to))
+        }
+        (RowAction::MoveToNewWorkspace, Row::Terminal { id, .. }) => {
+            move_to(*id, WorkspaceTarget::New)
+        }
+        (RowAction::MoveToRepoWorkspace(_), Row::Terminal { id, .. }) => {
+            move_to(*id, WorkspaceTarget::Repo)
         }
         (RowAction::Rename, Row::Terminal { tab: Some(tab), .. }) => {
             vec![Outcome::RenameDialog(*tab)]
@@ -228,17 +271,7 @@ pub fn outcome(
                 busy,
                 ..
             },
-        ) => {
-            let close = ClientMsg::CloseTerminal { term: *id };
-            if *busy {
-                vec![Outcome::Confirm {
-                    text: format!("\"{title}\" is still running. End it?"),
-                    then: close,
-                }]
-            } else {
-                vec![Outcome::Send(close)]
-            }
-        }
+        ) => end_terminal(*id, title, *busy),
         (
             RowAction::Restore | RowAction::Open,
             Row::Closed {
@@ -295,6 +328,26 @@ fn open_workspace(
             Outcome::CloseOverlay,
         ],
     }
+}
+
+/// Closing a terminal: at once, or after asking while it is running.
+fn end_terminal(id: TerminalId, title: &str, busy: bool) -> Vec<Outcome> {
+    let close = ClientMsg::CloseTerminal { term: id };
+    if busy {
+        vec![Outcome::Confirm {
+            text: format!("\"{title}\" is still running. End it?"),
+            then: close,
+        }]
+    } else {
+        vec![Outcome::Send(close)]
+    }
+}
+
+fn move_to(term: TerminalId, to: WorkspaceTarget) -> Vec<Outcome> {
+    vec![Outcome::Send(ClientMsg::MoveTerminalToWorkspace {
+        term,
+        to,
+    })]
 }
 
 fn attention(term: TerminalId, attention: AttentionView) -> Vec<Outcome> {
