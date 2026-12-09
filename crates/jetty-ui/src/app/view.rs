@@ -155,6 +155,12 @@ fn notice_panel(colors: &crate::chrome::ChromeColors) -> egui::Panel {
         .show_separator_line(false)
 }
 
+/// The terminal area's focus widget: it holds keyboard focus (and the input
+/// method) while no dialog is open.
+pub(super) fn terminal_focus_id() -> Id {
+    Id::unique("jetty-terminal-focus")
+}
+
 /// The notice line while resize mode is on.
 const RESIZE_HINT: &str = "Resize panes: arrows (Shift: 5 cells); Enter or Esc to finish.";
 
@@ -342,6 +348,8 @@ impl ClientApp {
         self.update_selection_ranges();
         self.update_search_highlights();
         self.update_select_cursor();
+        // After the geometry, the pointer and the cursor: they are this frame's.
+        self.ime_output(ui, area);
 
         {
             let mut renderer = rs.renderer.write();
@@ -388,8 +396,8 @@ impl ClientApp {
 
     /// Keeps keyboard focus on the terminal area so egui never moves focus
     /// with Tab, arrows or Escape (those keys belong to the terminal).
-    fn hold_keyboard_focus(&self, ui: &mut Ui, area: egui::Rect) {
-        let id = Id::unique("jetty-terminal-focus");
+    pub(super) fn hold_keyboard_focus(&self, ui: &mut Ui, area: egui::Rect) {
+        let id = terminal_focus_id();
         let resp = ui.interact(area, id, Sense::focusable_noninteractive());
         if self.dialog.is_some() {
             return;

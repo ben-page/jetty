@@ -68,6 +68,11 @@ impl ClientApp {
             if self.menu_mode_event(ev) {
                 continue;
             }
+            // The input method's events, and key presses and text while a
+            // preedit shows (releases go on to the key router).
+            if self.ime_event(ev) {
+                continue;
+            }
             // In resize mode the arrows, Enter and Escape are the mode's.
             let mut leaves = false;
             if self.resize_mode.is_some()
@@ -219,9 +224,9 @@ impl ClientApp {
         self.send(ClientMsg::Key { term, event });
     }
 
-    /// Sends text with no key behind it (a compose result) to the keyboard's
-    /// terminal.
-    fn send_text(&mut self, text: String) {
+    /// Sends text with no key behind it (a compose result, an input
+    /// method's commit) to the keyboard's terminal.
+    pub(super) fn send_text(&mut self, text: String) {
         let Some(term) = self.key_target() else {
             return;
         };
@@ -232,10 +237,15 @@ impl ClientApp {
     /// Typing returns a scrolled-back terminal to the live screen and drops
     /// the selection.
     fn start_typing(&mut self, term: TerminalId) {
+        self.scroll_to_live(term);
+        self.selection = None;
+    }
+
+    /// Returns `term` to the live screen if it is scrolled back.
+    pub(super) fn scroll_to_live(&mut self, term: TerminalId) {
         if self.terms.get(&term).is_some_and(|v| v.display_offset > 0) {
             self.scroll(term, None);
         }
-        self.selection = None;
     }
 
     /// Clipboard text arrived; it is pasted only if the paste action asked
@@ -251,9 +261,7 @@ impl ClientApp {
     pub(super) fn paste_to(&mut self, term: TerminalId, text: &str) {
         match check_paste(text) {
             Ok(()) => {
-                if self.terms.get(&term).is_some_and(|v| v.display_offset > 0) {
-                    self.scroll(term, None);
-                }
+                self.scroll_to_live(term);
                 self.send(ClientMsg::Paste {
                     term,
                     text: text.to_owned(),

@@ -52,6 +52,16 @@ impl Overlay {
         self.caret = caret.saturating_sub(self.first);
     }
 
+    /// Whether cells are set (drawn, or waiting to be drawn).
+    pub(super) fn is_set(&self) -> bool {
+        self.len > 0
+    }
+
+    /// Whether the cells are drawn on the grid.
+    pub(super) fn is_drawn(&self) -> bool {
+        self.drawn.is_some()
+    }
+
     /// Forgets the cells and anything saved, without touching the grid.
     pub(super) fn discard(&mut self) {
         self.len = 0;

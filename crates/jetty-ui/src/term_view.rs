@@ -22,7 +22,8 @@ pub struct TermView {
     /// The cells the renderer draws.
     pub grid: GridView,
     /// The program's cursor, as the latest update showed it. The grid's
-    /// cursor is this one except while select mode draws its own there.
+    /// cursor is this one except while select mode draws its own there or a
+    /// preedit is drawn (then it is the input method's caret).
     pub program_cursor: CursorView,
     /// The terminal's input modes.
     pub modes: Modes,
@@ -160,6 +161,20 @@ impl TermView {
             }
         };
         mark_overlay_rows(&mut self.grid, lifted, drawn);
+    }
+
+    /// Whether a preedit overlay is set: drawn, or waiting for the cursor to
+    /// be on screen. A new size (or an inconsistent grid) drops it.
+    #[must_use]
+    pub fn has_preedit(&self) -> bool {
+        self.overlay.is_set()
+    }
+
+    /// Whether a preedit overlay is drawn, so `grid.cursor` is its caret
+    /// (D10).
+    #[must_use]
+    pub fn preedit_drawn(&self) -> bool {
+        self.overlay.is_drawn()
     }
 
     /// The position of the cell at viewport (`row`, `col`): its row's start

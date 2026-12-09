@@ -20,7 +20,8 @@
 //! restarting the server) runs on a short-lived background thread.
 //!
 //! Submodules: `session` (connection lifecycle and server messages),
-//! `keys` (keyboard routing, shortcut actions), `menu_mode` (the menu bar
+//! `keys` (keyboard routing, shortcut actions), `ime` (input-method
+//! composition), `menu_mode` (the menu bar
 //! from the keyboard), `commands` (menu and palette
 //! commands), `dialogs` (the modal dialogs), `dialog_frame` (the frame they share), `help` (the Help menu's dialogs), `persist`
 //! (saving settings), `view_settings` (font size, tab style, tab position, saving the font
@@ -37,7 +38,7 @@
 //! highlights and the overlay),
 //! `select_mode` (keyboard select-and-copy: its keys, cursor and hint), and in
 //! tests only `test_support` (a `ClientApp` without a window, for routing
-//! tests).
+//! tests), `pointer_tests` and `ime_tests`.
 
 mod activity_view;
 mod commands;
@@ -45,6 +46,9 @@ mod dialog_frame;
 mod dialogs;
 mod empty_window;
 mod help;
+mod ime;
+#[cfg(test)]
+mod ime_tests;
 mod keys;
 mod menu_mode;
 mod modes;
@@ -547,6 +551,8 @@ pub struct ClientApp {
     inbox: Vec<ServerMsg>,
     events: Vec<Event>,
     keys: KeyRouter,
+    /// Input-method composition: the preedit and the terminal it belongs to (D11, D12).
+    ime: ime::ImeUi,
     /// The focus last reported to the server.
     focus: FocusState,
     selection: Option<Selection>,
@@ -715,6 +721,7 @@ impl ClientApp {
             inbox: Vec::new(),
             events: Vec::new(),
             keys: KeyRouter::default(),
+            ime: ime::ImeUi::default(),
             focus: FocusState::default(),
             selection: None,
             sel_drag: None,

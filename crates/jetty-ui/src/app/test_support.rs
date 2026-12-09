@@ -22,6 +22,8 @@
 //! so a press and the next frame's release are an egui click.
 //! [`ClientApp::frame_in`] runs a pass in a window of any size and returns
 //! egui's output; [`ClientApp::show_dialog`] runs the open dialog with it.
+//! [`ClientApp::key_frame`] runs a keyboard frame: `handle_keys` and the
+//! per-frame input-method glue.
 //!
 //! Every pointer call ([`ClientApp::feed`] and those built on it) advances the
 //! clock one second, so repeated presses on one spot are separate clicks, not
@@ -36,6 +38,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crossbeam_channel::unbounded;
+use egui::output::IMEOutput;
 use egui::{Event, LayerId, Modifiers, PointerButton, Pos2, RawInput, Rect, pos2};
 use jetty_config::{SettingChange, Settings};
 use jetty_core::{ClientState, ClientStateStore, StoreError};
@@ -186,6 +189,7 @@ impl ClientApp {
             inbox: Vec::new(),
             events: Vec::new(),
             keys: crate::input_router::KeyRouter::default(),
+            ime: super::ime::ImeUi::default(),
             focus: crate::focus_report::FocusState::default(),
             selection: None,
             sel_drag: None,
@@ -427,6 +431,26 @@ impl ClientApp {
             out = self.frame_in(screen, time, ev, |app, _| app.dialogs());
         }
         out
+    }
+
+    /// One keyboard frame, in the window's order: egui sees `events`,
+    /// `handle_keys` routes them, the terminal area keeps keyboard focus
+    /// (`hold_keyboard_focus`), select mode's cursor is drawn
+    /// (`update_select_cursor`) and the input method's frame runs
+    /// (`ime_output`). Returns the `PlatformOutput::ime` the app set. The
+    /// first call gives the terminal area focus, as a window's first frame
+    /// does. Advances the clock one second, like [`Self::feed`].
+    pub(super) fn key_frame(&mut self, events: Vec<Event>) -> Option<IMEOutput> {
+        let time = self.ctx.input(|i| i.time) + 1.0;
+        let mut ime = None;
+        self.pass_with(time, events, |app, ui| {
+            app.handle_keys();
+            app.hold_keyboard_focus(ui, AREA);
+            app.update_select_cursor();
+            app.ime_output(ui, AREA);
+            ime = ui.ctx().output(|o| o.ime);
+        });
+        ime
     }
 
     /// The messages sent since the last call.

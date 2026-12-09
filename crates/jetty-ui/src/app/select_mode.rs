@@ -177,14 +177,17 @@ impl ClientApp {
     }
 
     /// Draws select mode's cursor over its terminal's grid, and every other
-    /// terminal's own cursor (the program's, which the mode never changes).
+    /// terminal's own cursor (the program's, which the mode never changes;
+    /// the input method's caret while a preedit is drawn there, D10).
     pub(super) fn update_select_cursor(&mut self) {
         let mode = self.select.as_ref();
         for (t, v) in &mut self.terms {
-            v.grid.cursor = match mode.filter(|m| m.term == *t) {
-                Some(m) => mode_cursor(m.cursor, &v.row_starts, v.grid.cols),
-                None => v.program_cursor,
-            };
+            match mode.filter(|m| m.term == *t) {
+                Some(m) => v.grid.cursor = mode_cursor(m.cursor, &v.row_starts, v.grid.cols),
+                // The preedit overlay put the cursor at the caret.
+                None if v.preedit_drawn() => {}
+                None => v.grid.cursor = v.program_cursor,
+            }
         }
     }
 

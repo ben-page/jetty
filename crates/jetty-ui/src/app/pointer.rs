@@ -114,7 +114,8 @@ impl ClientApp {
         self.top_pane(pos).map(|&(t, inner, _)| (t, inner))
     }
 
-    fn inner_of(&self, term: TerminalId) -> Option<egui::Rect> {
+    /// `term`'s grid rect, if it has a pane (the scratch terminal included).
+    pub(super) fn inner_of(&self, term: TerminalId) -> Option<egui::Rect> {
         self.geom
             .panes
             .iter()
@@ -209,6 +210,7 @@ impl ClientApp {
             return;
         };
         self.end_select_mode_on_press();
+        self.ime_pointer_press();
         self.click_focus(term);
         let Some(btn) = button_number(button) else {
             return;
