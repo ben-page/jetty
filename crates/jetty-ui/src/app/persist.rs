@@ -19,12 +19,22 @@ use jetty_config::{ConfigError, SettingChange, Settings, write_setting};
 /// How long after the last change the file is written.
 const SAVE_DELAY: Duration = Duration::from_millis(500);
 
+/// The settings whose saves [`SettingsWriter::is_pending`] tracks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PendingSetting {
+    FontSize,
+    TabStyle,
+    TabPosition,
+    ActivityPanelWidth,
+}
+
 /// Changes queued or being written, per setting.
 #[derive(Default)]
 struct Pending {
     font_size: AtomicUsize,
     tab_style: AtomicUsize,
     tab_position: AtomicUsize,
+    activity_panel_width: AtomicUsize,
     /// Variants this crate does not know yet (`SettingChange` is `#[non_exhaustive]`).
     /// Nothing reads it, so an unknown setting can hold back no other one.
     other: AtomicUsize,
@@ -36,6 +46,7 @@ impl Pending {
             SettingChange::FontSize(_) => &self.font_size,
             SettingChange::TabStyle(_) => &self.tab_style,
             SettingChange::TabPosition(_) => &self.tab_position,
+            SettingChange::ActivityPanelWidth(_) => &self.activity_panel_width,
             _ => &self.other,
         }
     }
@@ -109,19 +120,15 @@ impl SettingsWriter {
         }
     }
 
-    /// Whether a font-size change is queued or being written.
-    pub(super) fn font_size_pending(&self) -> bool {
-        self.pending.font_size.load(Ordering::Acquire) > 0
-    }
-
-    /// Whether a tab-style change is queued or being written.
-    pub(super) fn tab_style_pending(&self) -> bool {
-        self.pending.tab_style.load(Ordering::Acquire) > 0
-    }
-
-    /// Whether a tab-position change is queued or being written.
-    pub(super) fn tab_position_pending(&self) -> bool {
-        self.pending.tab_position.load(Ordering::Acquire) > 0
+    /// Whether a change to `s` is queued or being written.
+    pub(super) fn is_pending(&self, s: PendingSetting) -> bool {
+        let counter = match s {
+            PendingSetting::FontSize => &self.pending.font_size,
+            PendingSetting::TabStyle => &self.pending.tab_style,
+            PendingSetting::TabPosition => &self.pending.tab_position,
+            PendingSetting::ActivityPanelWidth => &self.pending.activity_panel_width,
+        };
+        counter.load(Ordering::Acquire) > 0
     }
 
     /// The write errors since the last call.
@@ -149,18 +156,19 @@ impl Drop for SettingsWriter {
 pub(super) fn hold_pending(
     mut new: Settings,
     old: &Settings,
-    font_pending: bool,
-    tab_style_pending: bool,
-    tab_position_pending: bool,
+    pending: impl Fn(PendingSetting) -> bool,
 ) -> Settings {
-    if font_pending {
+    if pending(PendingSetting::FontSize) {
         new.font.size_px = old.font.size_px;
     }
-    if tab_style_pending {
+    if pending(PendingSetting::TabStyle) {
         new.tabs.style = old.tabs.style;
     }
-    if tab_position_pending {
+    if pending(PendingSetting::TabPosition) {
         new.tabs.position = old.tabs.position;
+    }
+    if pending(PendingSetting::ActivityPanelWidth) {
+        new.activity_panel.width_px = old.activity_panel.width_px;
     }
     new
 }
@@ -192,12 +200,14 @@ mod tests {
         let mut new = old.clone();
         new.font.size_px += 3.0;
         new.tabs.style = TabStyle::Wrap;
-        let held = hold_pending(new.clone(), &old, true, true, false);
+        let held = hold_pending(new.clone(), &old, |s| {
+            s == PendingSetting::FontSize || s == PendingSetting::TabStyle
+        });
         assert_eq!(held, old);
         // Nothing pending: a hand edit applies.
-        assert_eq!(hold_pending(new.clone(), &old, false, false, false), new);
+        assert_eq!(hold_pending(new.clone(), &old, |_| false), new);
         // Each setting is held on its own.
-        let held = hold_pending(new.clone(), &old, true, false, false);
+        let held = hold_pending(new.clone(), &old, |s| s == PendingSetting::FontSize);
         assert_eq!(held.font.size_px, old.font.size_px);
         assert_eq!(held.tabs.style, TabStyle::Wrap);
     }
@@ -207,13 +217,27 @@ mod tests {
         let old = Settings::default();
         let mut new = old.clone();
         new.tabs.position = TabPosition::Bottom;
-        let held = hold_pending(new.clone(), &old, false, false, true);
+        let held = hold_pending(new.clone(), &old, |s| s == PendingSetting::TabPosition);
         assert_eq!(held.tabs.position, TabPosition::Top);
         // Nothing pending: a hand edit applies.
-        assert_eq!(hold_pending(new.clone(), &old, false, false, false), new);
+        assert_eq!(hold_pending(new.clone(), &old, |_| false), new);
         // The style's pending flag does not hold the position.
-        let held = hold_pending(new, &old, false, true, false);
+        let held = hold_pending(new, &old, |s| s == PendingSetting::TabStyle);
         assert_eq!(held.tabs.position, TabPosition::Bottom);
+    }
+
+    #[test]
+    fn a_pending_panel_width_holds_the_reloaded_value_back() {
+        let mut old = Settings::default();
+        old.activity_panel.width_px = 360.0;
+        let mut new = old.clone();
+        new.activity_panel.width_px = 500.0;
+        let held = hold_pending(new.clone(), &old, |s| {
+            s == PendingSetting::ActivityPanelWidth
+        });
+        assert_eq!(held.activity_panel.width_px, 360.0);
+        let held = hold_pending(new, &old, |_| false);
+        assert_eq!(held.activity_panel.width_px, 500.0);
     }
 
     #[test]
@@ -221,13 +245,13 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("config.toml");
         let w = SettingsWriter::start(path.clone(), egui::Context::default()).expect("start");
-        assert!(!w.font_size_pending());
+        assert!(!w.is_pending(PendingSetting::FontSize));
         w.save(SettingChange::FontSize(15.0));
-        assert!(w.font_size_pending());
-        assert!(!w.tab_style_pending());
-        assert!(!w.tab_position_pending());
+        assert!(w.is_pending(PendingSetting::FontSize));
+        assert!(!w.is_pending(PendingSetting::TabStyle));
+        assert!(!w.is_pending(PendingSetting::TabPosition));
         let end = std::time::Instant::now() + Duration::from_secs(10);
-        while w.font_size_pending() {
+        while w.is_pending(PendingSetting::FontSize) {
             assert!(std::time::Instant::now() < end, "the write never finished");
             std::thread::sleep(Duration::from_millis(20));
         }

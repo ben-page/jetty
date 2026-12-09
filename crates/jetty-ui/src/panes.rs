@@ -304,6 +304,51 @@ pub fn panel_split(
     }
 }
 
+/// The narrowest activity panel, in points (the loader's lower bound).
+pub const PANEL_MIN: f32 = 160.0;
+/// The widest activity panel, in points (the loader's upper bound).
+pub const PANEL_MAX: f32 = 1200.0;
+
+/// The drag handle of an activity `panel`: [`GRAB`] wide, centred on the edge
+/// facing the terminal, full height.
+#[must_use]
+pub fn panel_edge(panel: egui::Rect, side: PanelSide) -> egui::Rect {
+    let x = if side == PanelSide::Left {
+        panel.right()
+    } else {
+        panel.left()
+    };
+    egui::Rect::from_min_max(
+        egui::pos2(x - GRAB / 2.0, panel.top()),
+        egui::pos2(x + GRAB / 2.0, panel.bottom()),
+    )
+}
+
+/// The panel width a drag to `pointer_x` gives: the distance from the pointer
+/// to the pane's outer edge on `side`, within [`PANEL_MIN`] and the smaller of
+/// [`PANEL_MAX`] and what leaves the terminal `min_grid`. `pane` is the whole
+/// pane (terminal plus panel). A pane too narrow for any panel width, or a
+/// NaN pointer, gives `current`.
+#[must_use]
+pub fn panel_width_at(
+    pane: egui::Rect,
+    side: PanelSide,
+    pointer_x: f32,
+    min_grid: f32,
+    current: f32,
+) -> f32 {
+    let max = PANEL_MAX.min(pane.width() - min_grid);
+    if pointer_x.is_nan() || max.is_nan() || max < PANEL_MIN {
+        return current;
+    }
+    let width = if side == PanelSide::Left {
+        pointer_x - pane.left()
+    } else {
+        pane.right() - pointer_x
+    };
+    width.clamp(PANEL_MIN, max)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -534,5 +579,64 @@ mod tests {
             let (term, panel) = panel_split(pane, side, 600.0, 0.0);
             assert_eq!((term, panel), (pane, None), "{side:?}");
         }
+    }
+
+    #[test]
+    fn panel_edge_faces_the_terminal() {
+        let right = panel_edge(er(640.0, 50.0, 360.0, 400.0), PanelSide::Right);
+        assert_eq!(right, er(638.0, 50.0, 4.0, 400.0));
+        let left = panel_edge(er(100.0, 50.0, 360.0, 400.0), PanelSide::Left);
+        assert_eq!(left, er(458.0, 50.0, 4.0, 400.0));
+    }
+
+    #[test]
+    fn panel_width_at_follows_the_pointer() {
+        let pane = er(100.0, 0.0, 1000.0, 400.0);
+        assert_eq!(
+            panel_width_at(pane, PanelSide::Right, 800.0, 200.0, 360.0),
+            300.0
+        );
+        assert_eq!(
+            panel_width_at(pane, PanelSide::Left, 500.0, 200.0, 360.0),
+            400.0
+        );
+    }
+
+    #[test]
+    fn panel_width_at_clamps() {
+        let pane = er(100.0, 0.0, 1000.0, 400.0);
+        assert_eq!(
+            panel_width_at(pane, PanelSide::Right, 1090.0, 200.0, 360.0),
+            160.0
+        );
+        assert_eq!(
+            panel_width_at(pane, PanelSide::Right, 0.0, 200.0, 360.0),
+            800.0
+        );
+        let wide = er(100.0, 0.0, 2000.0, 400.0);
+        assert_eq!(
+            panel_width_at(wide, PanelSide::Right, -5000.0, 200.0, 360.0),
+            1200.0
+        );
+    }
+
+    #[test]
+    fn panel_width_at_never_drops_the_panel() {
+        let pane = er(100.0, 0.0, 300.0, 400.0);
+        for x in [0.0, 150.0, 399.0, 1000.0] {
+            assert_eq!(
+                panel_width_at(pane, PanelSide::Right, x, 200.0, 360.0),
+                360.0
+            );
+        }
+        assert_eq!(
+            panel_width_at(pane, PanelSide::Right, f32::NAN, 200.0, 360.0),
+            360.0
+        );
+        let ok = er(100.0, 0.0, 1000.0, 400.0);
+        assert_eq!(
+            panel_width_at(ok, PanelSide::Left, f32::NAN, 200.0, 360.0),
+            360.0
+        );
     }
 }

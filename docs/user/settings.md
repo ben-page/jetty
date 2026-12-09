@@ -110,7 +110,7 @@ The server reads `[status]` once at start; a change needs a server restart.
 | Setting | Default | Range |
 |---|---|---|
 | `side` | `"right"` | `left` or `right` of the terminal |
-| `width_px` | `360.0` | 160.0 to 1200.0 |
+| `width_px` | `360.0` | 160.0 to 1200.0, or drag the panel's edge |
 | `open_for_agents` | `true` | `true` or `false`; the panel opens by itself for a detected agent, at its first command |
 
 View > Activity panel (Ctrl+Shift+Y), or the tab and pane menus, show or hide one terminal's panel in this window.

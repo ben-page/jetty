@@ -371,6 +371,15 @@ struct SepDrag {
     ratio: Option<f32>,
 }
 
+/// An activity panel's edge being dragged.
+#[derive(Clone, Copy)]
+struct PanelDrag {
+    /// The terminal whose panel is dragged.
+    term: TerminalId,
+    /// The width when the drag began.
+    start: f32,
+}
+
 /// The window's copy of the terminals' statuses.
 #[derive(Default)]
 struct StatusState {
@@ -519,6 +528,8 @@ pub struct ClientApp {
     last_report_cell: Option<(u16, u16)>,
     wheel: WheelAccum,
     sep_drag: Option<SepDrag>,
+    /// An activity panel's edge being dragged.
+    panel_drag: Option<PanelDrag>,
     /// Resize mode (arrows move pane edges), tied to the tab it began in.
     resize_mode: Option<TabId>,
     /// Menu mode: the menu bar driven from the keyboard.
@@ -659,6 +670,7 @@ impl ClientApp {
             last_report_cell: None,
             wheel: WheelAccum::default(),
             sep_drag: None,
+            panel_drag: None,
             resize_mode: None,
             menu: MenuNav::default(),
             scratch: ScratchUi::default(),
@@ -748,17 +760,16 @@ impl ClientApp {
         while let Ok(r) = self.settings_rx.try_recv() {
             match r {
                 Ok(new) => {
-                    let (font, tabs, position) =
+                    let is_pending = |s| {
                         self.settings_writer
                             .as_ref()
-                            .map_or((false, false, false), |w| {
-                                (
-                                    w.font_size_pending(),
-                                    w.tab_style_pending(),
-                                    w.tab_position_pending(),
-                                )
-                            });
-                    let new = persist::hold_pending(new, &self.settings, font, tabs, position);
+                            .is_some_and(|w| w.is_pending(s))
+                    };
+                    let (tabs, position) = (
+                        is_pending(persist::PendingSetting::TabStyle),
+                        is_pending(persist::PendingSetting::TabPosition),
+                    );
+                    let new = persist::hold_pending(new, &self.settings, is_pending);
                     if new.colors != self.settings.colors {
                         self.render_changes.colors = true;
                     }

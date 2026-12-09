@@ -86,7 +86,7 @@ impl ClientApp {
     }
 
     /// Queues a View-menu choice for the config file.
-    fn save_setting(&self, change: SettingChange) {
+    pub(super) fn save_setting(&self, change: SettingChange) {
         if let Some(w) = &self.settings_writer {
             w.save(change);
         }
@@ -95,6 +95,7 @@ impl ClientApp {
 
 #[cfg(test)]
 mod tests {
+    use super::super::persist::PendingSetting;
     use super::*;
 
     #[test]
@@ -117,7 +118,7 @@ mod tests {
 
     fn wait_written(w: &SettingsWriter) {
         let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while w.font_size_pending() {
+        while w.is_pending(PendingSetting::FontSize) {
             assert!(std::time::Instant::now() < end, "the write never finished");
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
@@ -133,7 +134,7 @@ mod tests {
         zoom(&mut px, &mut dirty, 13.0);
         zoom(&mut px, &mut dirty, 14.0);
         assert!(dirty);
-        assert!(!w.font_size_pending());
+        assert!(!w.is_pending(PendingSetting::FontSize));
         drop(w); // flushes anything queued
         assert!(!path.exists(), "a zoom wrote the config file");
     }
@@ -144,7 +145,7 @@ mod tests {
         let path = dir.path().join("config.toml");
         let w = SettingsWriter::start(path.clone(), egui::Context::default()).expect("start");
         queue_font_save(Some(&w), 18.0);
-        assert!(w.font_size_pending());
+        assert!(w.is_pending(PendingSetting::FontSize));
         wait_written(&w);
         assert!(
             std::fs::read_to_string(&path)

@@ -5,14 +5,16 @@
 //! when shown, is the topmost pane.
 
 use egui::{CursorIcon, Event, LayerId, Modifiers, MouseWheelUnit, PointerButton, Pos2, Vec2};
+use jetty_config::SettingChange;
 use jetty_protocol::{
     ClientMsg, LayoutNode, MouseEvent, MouseKind, MouseMode, Pos, TabId, TerminalId,
 };
 
-use super::{ClientApp, CopyTarget, ReportedPress, SepDrag};
+use super::activity_view::min_grid_width;
+use super::{ClientApp, CopyTarget, PanelDrag, ReportedPress, SepDrag};
 use crate::input::mouse_mods;
 use crate::input_router::{WheelAction, cell_at, middle_paste_target, wheel_action};
-use crate::panes::{Separator, drag_ratio};
+use crate::panes::{Separator, drag_ratio, panel_edge, panel_width_at};
 use crate::selection::{SelKind, Selection};
 
 /// Mouse report button for "no button held" on motion events.
@@ -27,6 +29,7 @@ impl ClientApp {
             self.sel_drag = None;
             self.end_sep_drag();
             self.end_edge_drag();
+            self.end_panel_drag();
             return;
         }
         let (time, mods, hover) = self
@@ -157,6 +160,9 @@ impl ClientApp {
         if button == PointerButton::Primary && self.start_edge_drag(pos) {
             return;
         }
+        if button == PointerButton::Primary && self.start_panel_drag(pos) {
+            return;
+        }
         if button == PointerButton::Primary
             && let Some(sep) = self.separator_at(pos)
             && let Some(tab) = self.active_tab_id()
@@ -208,6 +214,7 @@ impl ClientApp {
         if button == PointerButton::Primary {
             self.end_sep_drag();
             self.end_edge_drag();
+            self.end_panel_drag();
         }
         if let Some(r) = self.reported
             && button_number(button) == Some(r.button)
@@ -245,7 +252,7 @@ impl ClientApp {
     }
 
     fn moved(&mut self, pos: Pos2, keymods: Modifiers) {
-        if self.drag_edge(pos) {
+        if self.drag_edge(pos) || self.drag_panel(pos) {
             return;
         }
         if let Some(drag) = &mut self.sep_drag {
@@ -391,12 +398,89 @@ impl ClientApp {
         }
     }
 
+    /// Whether `pos` is on an open activity panel's drag handle.
+    fn on_panel_edge(&self, pos: Pos2) -> bool {
+        let side = self.settings.activity_panel.side;
+        self.geom
+            .panels
+            .iter()
+            .any(|(_, rect)| panel_edge(*rect, side).contains(pos))
+    }
+
+    /// Starts dragging the activity panel edge under `pos`, if any.
+    fn start_panel_drag(&mut self, pos: Pos2) -> bool {
+        let side = self.settings.activity_panel.side;
+        let Some(term) = self
+            .geom
+            .panels
+            .iter()
+            .find(|(_, rect)| panel_edge(*rect, side).contains(pos))
+            .map(|(t, _)| *t)
+        else {
+            return false;
+        };
+        self.panel_drag = Some(PanelDrag {
+            term,
+            start: self.settings.activity_panel.width_px,
+        });
+        true
+    }
+
+    /// Follows a panel drag: the width changes live, the layout with it.
+    /// Returns whether a drag is in progress.
+    fn drag_panel(&mut self, pos: Pos2) -> bool {
+        let Some(drag) = self.panel_drag else {
+            return false;
+        };
+        let outer = self
+            .geom
+            .panes
+            .iter()
+            .find(|(t, _, _)| *t == drag.term)
+            .map(|(_, _, outer)| *outer);
+        let panel = self
+            .geom
+            .panels
+            .iter()
+            .find(|(t, _)| *t == drag.term)
+            .map(|(_, rect)| *rect);
+        if let (Some(outer), Some(panel)) = (outer, panel) {
+            let ap = &mut self.settings.activity_panel;
+            let width = panel_width_at(
+                outer.union(panel),
+                ap.side,
+                pos.x,
+                min_grid_width(self.cell_px.0, self.ppp),
+                ap.width_px,
+            );
+            if (width - ap.width_px).abs() > f32::EPSILON {
+                ap.width_px = width;
+                self.geom.valid = false;
+            }
+        }
+        true
+    }
+
+    /// Ends a panel drag; if the width changed, saves it (once per drag).
+    fn end_panel_drag(&mut self) {
+        if let Some(drag) = self.panel_drag.take() {
+            let width = self.settings.activity_panel.width_px;
+            if (width - drag.start).abs() > f32::EPSILON {
+                self.save_setting(SettingChange::ActivityPanelWidth(width));
+            }
+        }
+    }
+
     /// The resize cursor over (or while dragging) a separator or the scratch
     /// terminal's bottom edge.
     fn resize_cursor(&self, hover: Option<Pos2>, layer: LayerId) {
         let hover = hover.filter(|p| self.on_panes(*p, layer));
         if self.scratch.edge_drag.is_some() || hover.is_some_and(|p| self.on_scratch_edge(p)) {
             self.ctx.set_cursor_icon(CursorIcon::ResizeVertical);
+            return;
+        }
+        if self.panel_drag.is_some() || hover.is_some_and(|p| self.on_panel_edge(p)) {
+            self.ctx.set_cursor_icon(CursorIcon::ResizeHorizontal);
             return;
         }
         let sep = self
