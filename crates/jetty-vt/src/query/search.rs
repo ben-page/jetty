@@ -2,6 +2,7 @@
 
 mod driver;
 mod matcher;
+mod range;
 
 use regex_automata::MatchKind;
 use regex_automata::hybrid::dfa::{Config as DfaConfig, DFA};
@@ -9,6 +10,8 @@ use regex_automata::nfa::thompson;
 use regex_automata::util::syntax;
 
 pub(crate) use self::driver::search;
+pub use self::range::RangeStep;
+pub(crate) use self::range::search_range;
 use super::TextRange;
 use crate::grid::Position;
 

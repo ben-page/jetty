@@ -10,7 +10,8 @@ use crate::input::{self, KeyEvent, MouseEvent};
 use crate::ops::{self, Ctx};
 use crate::parser::Parser;
 use crate::query::{
-    self, Direction, QueryError, Search, SearchStep, SpanKind, TextProgress, TextRange, TextShape,
+    self, Direction, QueryError, RangeStep, Search, SearchStep, SpanKind, TextProgress, TextRange,
+    TextShape,
 };
 use crate::state::{CursorShape, DecMode, KittyFlags, Modes, State};
 
@@ -256,6 +257,25 @@ impl Terminal {
         budget: usize,
     ) -> Result<SearchStep, QueryError> {
         query::search(&self.state.screens, search, from, direction, budget)
+    }
+
+    /// Appends to `out` every match of `search` that starts from `from` to `to`, both included, in text order,
+    /// visiting at most `budget` rows, and stops once `out` holds `cap` matches. Each logical line is tiled once, so
+    /// a line with many matches costs one pass, not one per match.
+    ///
+    /// # Errors
+    ///
+    /// [`QueryError`] when a position is stale or on the other screen.
+    pub fn search_range(
+        &self,
+        search: &Search,
+        from: Position,
+        to: Position,
+        cap: usize,
+        budget: usize,
+        out: &mut Vec<TextRange>,
+    ) -> Result<RangeStep, QueryError> {
+        query::search_range(&self.state.screens, search, from, to, cap, budget, out)
     }
 
     /// The word or line around `at`; `word_chars` are the punctuation characters that belong to words.

@@ -8,7 +8,7 @@ use jetty_protocol::{
     CaseMode, Direction, KeyCode, KeyEvent, KeyKind, KeyName, MouseEvent, MouseKind, PatternKind,
     Pos, PosRange, ScreenView, SearchQuery, SpanKind,
 };
-use jetty_term::{Chunk, QueryError, Search, SearchError, TermState, VisibleSearch};
+use jetty_term::{Chunk, QueryError, Search, SearchError, TermState};
 
 fn term(cols: u16, rows: u16, scrollback: usize, input: &str) -> TermState {
     let mut t = TermState::new(cols, rows, scrollback);
@@ -358,7 +358,31 @@ fn a_key_the_engine_does_not_report_sends_nothing() {
     assert_eq!(out, Vec::<u8>::new());
 }
 
-/// Every match that starts in `within`, read the way the server reads it: the match at its start, then chunks.
+/// Every match that starts in `within`, read the way the server reads it, and how many calls it took.
+fn visible_calls(
+    t: &TermState,
+    q: &SearchQuery,
+    within: PosRange,
+    cap: usize,
+    budget: usize,
+) -> (Vec<PosRange>, usize) {
+    let search = Search::new(q).expect("a valid pattern");
+    let mut out = Vec::new();
+    let mut from = within.start;
+    let mut calls = 0;
+    loop {
+        calls += 1;
+        match t
+            .matches_chunk(&search, from, within.end, cap, budget, &mut out)
+            .expect("held")
+        {
+            Chunk::Done(()) => return (out, calls),
+            Chunk::More(p) => from = p,
+        }
+    }
+}
+
+/// Every match that starts in `within`, read the way the server reads it.
 fn visible(
     t: &TermState,
     q: &SearchQuery,
@@ -366,21 +390,7 @@ fn visible(
     cap: usize,
     budget: usize,
 ) -> Vec<PosRange> {
-    let search = VisibleSearch::new(q).expect("a valid pattern");
-    let mut out = Vec::new();
-    if let Some(m) = t.match_at(&search, within.start).expect("held") {
-        out.push(m);
-    }
-    let mut from = within.start;
-    loop {
-        match t
-            .matches_chunk(&search, from, within.end, cap, budget, &mut out)
-            .expect("held")
-        {
-            Chunk::Done(()) => return out,
-            Chunk::More(p) => from = p,
-        }
-    }
+    visible_calls(t, q, within, cap, budget).0
 }
 
 #[test]
@@ -415,6 +425,22 @@ fn visible_matches_stop_at_the_end_of_within_with_a_small_budget() {
     assert_eq!(
         found,
         [PosRange::new(s[0], s[0]), PosRange::new(s[1], s[1])]
+    );
+}
+
+#[test]
+fn visible_matches_on_one_long_line_take_one_call() {
+    // 1024 matches on one logical line of 1,024 rows: one call with a one-row budget collects them all.
+    let line = "x.........".repeat(1024);
+    let t = term(10, 4, 2_000, &format!("{line}\r\nend"));
+    let q = SearchQuery::new("x".to_owned(), t.oldest());
+    let end = row_starts(&t)[3];
+    let (found, calls) = visible_calls(&t, &q, PosRange::new(t.oldest(), end), 1024, 1);
+    assert_eq!(found.len(), 1024);
+    assert_eq!(found[0].start, t.oldest());
+    assert_eq!(
+        calls, 1,
+        "the cap ends the collection without probing past it"
     );
 }
 
@@ -503,7 +529,16 @@ fn a_match_in_a_one_column_terminal_is_found_at_a_line_start() {
 fn a_gone_start_is_an_error_not_no_match() {
     let t = term(5, 3, 0, "abc");
     let q = SearchQuery::new("a".to_owned(), Pos::default());
-    let search = VisibleSearch::new(&q).expect("valid");
+    let search = Search::new(&q).expect("valid");
     let gone = Pos::new(ScreenView::Primary, u64::MAX / 2, 3);
-    assert!(t.match_at(&search, gone).is_err());
+    let held = row_starts(&t)[2];
+    let mut out = Vec::new();
+    assert!(
+        t.matches_chunk(&search, gone, held, 8, 64, &mut out)
+            .is_err()
+    );
+    assert!(
+        t.matches_chunk(&search, held, gone, 8, 64, &mut out)
+            .is_err()
+    );
 }

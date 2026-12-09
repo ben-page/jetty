@@ -48,7 +48,7 @@ enum Step {
     More(Point),
 }
 
-fn rows_in(line: &RangeInclusive<i64>) -> usize {
+pub(super) fn rows_in(line: &RangeInclusive<i64>) -> usize {
     usize::try_from(line.end() - line.start() + 1).unwrap_or(usize::MAX)
 }
 

@@ -6,12 +6,13 @@ mod search;
 mod spans;
 mod text;
 
-pub use search::{CaseMode, PatternKind, Search, SearchError, SearchStep};
+pub use search::{CaseMode, PatternKind, RangeStep, Search, SearchError, SearchStep};
 pub use spans::SpanKind;
 pub use text::{TextProgress, TextShape};
 
 pub(crate) use marks::{command_output, prompt};
 pub(crate) use search::search;
+pub(crate) use search::search_range;
 pub(crate) use spans::span;
 pub(crate) use text::text;
 

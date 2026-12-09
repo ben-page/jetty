@@ -231,7 +231,9 @@ copied after a resize holds spaces.
 
 **Budgets and resume.** `text` and `search` take a work budget and return `More` with where to resume, so a call stays
 short on a huge scrollback. Text may split a logical line between rows; search counts whole logical lines, because DFA state cannot live
-in a `Position`, so a line is never split and a megabyte line is scanned in one call.
+in a `Position`, so a line is never split and a megabyte line is scanned in one call. `search_range` collects every
+match starting between two positions (up to a cap) the same way, tiling each logical line once however many matches
+it holds, and resumes at the next line's first cell.
 
 **Search** compiles the pattern to two lazy DFAs (regex-automata `hybrid`), a forward one that finds a match end and a
 reverse one that, bounded by the forward start, finds its start. Both are stepped over cells' UTF-8 bytes. Caches are

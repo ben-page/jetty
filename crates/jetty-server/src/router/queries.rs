@@ -11,7 +11,7 @@ use jetty_protocol::{
     SpanKind, TerminalId,
 };
 use jetty_pty::TerminalIo;
-use jetty_term::{Chunk, QueryError, Search, SearchError, VisibleSearch};
+use jetty_term::{Chunk, QueryError, Search, SearchError};
 
 use super::Router;
 use crate::query::{QUERY_BUDGET_ROWS, run_chunked};
@@ -177,21 +177,15 @@ fn search_outcome(h: &dyn TerminalIo, query: &SearchQuery) -> SearchOutcome {
 }
 
 /// The matches of `query` that start in `within`, in text order and at most `MAX_VISIBLE_MATCHES`; empty for a bad
-/// pattern or a position that is gone. Scans forward from `within.start` and stops past `within.end`.
+/// pattern or a position that is gone. Each chunk tiles whole logical lines once, under one lock.
 fn visible_matches(h: &dyn TerminalIo, query: &SearchQuery, within: PosRange) -> Vec<PosRange> {
     if query.pattern.is_empty() {
         return Vec::new();
     }
-    let Ok(search) = VisibleSearch::new(query) else {
+    let Ok(search) = Search::new(query) else {
         return Vec::new();
     };
     let mut out = Vec::new();
-    // The scan finds matches that start after its `from`, so the one at `within.start` is looked for apart.
-    match h.state().lock().match_at(&search, within.start) {
-        Ok(Some(first)) if first.start <= within.end => out.push(first),
-        Ok(_) => {}
-        Err(_) => return Vec::new(),
-    }
     let scanned = run_chunked(
         || h.state().lock(),
         within.start,
