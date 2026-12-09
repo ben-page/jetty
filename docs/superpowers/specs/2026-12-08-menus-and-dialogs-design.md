@@ -1,6 +1,6 @@
 # Menus and dialogs: a standard menu bar, Promote Pane to Tab, and one dialog frame
 
-Status: draft for the owner's review (2026-12-08).
+Status: implemented; both plans landed on `main` (2026-12-09). The agent terminal design's menu note points here.
 
 ## Why
 

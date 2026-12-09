@@ -158,6 +158,7 @@ These numbers are proposals; adjust them if measurement shows they're unrealisti
 - **Command palette** listing every action with its shortcut.
 - Everything is reachable by both mouse and keyboard.
 - *Note (2026-12-07, owner decision, v1 polish plan A):* the menus are Terminal, Tab, Workspace, Window, View, Help, arranged by noun; this replaces "File, Edit, View, Workspace, Window, Help" above. Menu mode: Ctrl+Shift+Space (action `menu_mode`) or a lone Alt tap, then a letter picks a menu and a letter picks an entry; Esc backs out one level. Letters are assigned from the labels, shown as badges on the titles and entries, with a breadcrumb after the titles. Help has Keyboard Shortcuts, User Guides and About Jetty. User guides: `docs/user/keyboard.md`.
+- *Note (2026-12-09, menus and dialogs plans 1 and 2):* the menus are File, Edit, Pane, Tab, Workspace, Window, Help, as specified in [the menus and dialogs design](2026-12-08-menus-and-dialogs-design.md); this replaces the Terminal and View menus in the note above. A pane can leave its split and become a new tab after its own, still running (Promote Pane to Tab, `ClientMsg::PromotePane`, protocol 15). Every modal dialog shares one padded, content-sized frame. Entries and menu-mode letters: `docs/user/keyboard.md`.
 - Chrome uses a proportional UI font; only terminal content is monospace.
 
 ### 7.2 Keyboard and text

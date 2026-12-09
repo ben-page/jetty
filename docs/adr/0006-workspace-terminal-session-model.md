@@ -22,3 +22,4 @@ A separate rule-based "group" concept beside workspaces: rejected by the owner a
 
 ## Consequences
 Type names in `core` mirror this table exactly. UI strings use these words.
+- In the UI, **pane** names one region of a tab's split (the Pane menu, Promote Pane to Tab); **panel** names only the activity panel (menus and dialogs design, 2026-12-08).
