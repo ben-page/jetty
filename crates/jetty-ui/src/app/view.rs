@@ -146,6 +146,15 @@ impl ClientApp {
         }
     }
 
+    /// Titles the window after the shown workspace (`"<name> | Jetty"`),
+    /// sending the title only when the name changes.
+    pub(super) fn sync_title(&mut self) {
+        if let Some(title) = self.title.update(self.ws.as_ref().map(|w| w.name.as_str())) {
+            self.ctx
+                .send_viewport_cmd(egui::ViewportCommand::Title(title));
+        }
+    }
+
     /// The opacity actually drawn: a window opened opaque cannot show the desktop, so it stays
     /// at 1.0 whatever the setting says (D12).
     pub(super) fn window_opacity(&self) -> f32 {
@@ -597,6 +606,32 @@ fn inset_grid(outer: egui::Rect, ppp: f32, right: f32) -> egui::Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_window_is_titled_after_its_workspace_once_per_change() {
+        let title_commands = |out: &egui::FullOutput| -> Vec<String> {
+            out.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .iter()
+                .filter_map(|c| match c {
+                    egui::ViewportCommand::Title(t) => Some(t.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let mut app = ClientApp::for_test();
+        let mut ws = jetty_protocol::WorkspaceView::default();
+        ws.name = "api".into();
+        app.show(ws);
+        let area = super::super::test_support::AREA;
+        let out = app.frame_in(area, 1.0, Vec::new(), |app, _| app.sync_title());
+        assert_eq!(title_commands(&out), ["api | Jetty"]);
+        let out = app.frame_in(area, 2.0, Vec::new(), |app, _| app.sync_title());
+        assert_eq!(title_commands(&out), Vec::<String>::new());
+        app.ws.as_mut().unwrap().name = "web".into();
+        let out = app.frame_in(area, 3.0, Vec::new(), |app, _| app.sync_title());
+        assert_eq!(title_commands(&out), ["web | Jetty"]);
+    }
 
     #[test]
     fn the_banner_button_reads_on_every_scheme() {

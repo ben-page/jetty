@@ -13,8 +13,8 @@
 //! activity panel's entries, row text and open state (`activity`), the
 //! Overview's rows, actions and outcomes (`overview`), the search bar's
 //! query, matches and requests (`search`), select mode's keyboard
-//! cursor and selection (`select_mode`), and the latency trace's update
-//! stamps (`latency`).
+//! cursor and selection (`select_mode`), the latency trace's update
+//! stamps (`latency`), and the window title (`window_title`).
 //!
 //! On top of that, the egui chrome (`tabs`, `menus`) and the eframe app
 //! (`app::ClientApp`), which draws grids with `jetty-render`. Nothing here
@@ -54,6 +54,7 @@ pub mod tab_drag;
 pub mod tabs;
 pub mod term_view;
 pub mod toast;
+pub mod window_title;
 pub mod workspaces;
 
 pub use app::{

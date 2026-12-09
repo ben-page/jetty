@@ -17,7 +17,7 @@ The name is used as follows:
 - crate prefix `jetty-` (for example `jetty-core`, `jetty-server`);
 - client binary `jetty`, server binary `jetty-server`;
 - app id `jetty`, giving `$XDG_CONFIG_HOME/jetty/`, `$XDG_STATE_HOME/jetty/` and `$XDG_RUNTIME_DIR/jetty/`;
-- window title and UI text "Jetty".
+- UI text "Jetty"; window title `"<workspace name> | Jetty"`, or "Jetty" while the window shows no workspace (taskbar previews tell windows apart by it).
 
 ## Alternatives considered
 Vigil, Ostra, Quince, Orchard, Pult and others (see the conversation of 2026-12-05). "roost", "atrium" and "mezzanine" were excluded because competing agent terminals already use them.

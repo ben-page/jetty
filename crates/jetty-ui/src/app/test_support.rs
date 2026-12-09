@@ -234,6 +234,7 @@ impl ClientApp {
             pending_overview: None,
             empty: empty_window::EmptyWindow::new(&AttachTo::Default),
             raise: raise::RaiseUi::default(),
+            title: crate::window_title::WindowTitle::default(),
             recorded: Recorded::default(),
             ctx,
         }

@@ -226,7 +226,7 @@ pub fn native_options(transparent: bool) -> eframe::NativeOptions {
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1280.0, 800.0])
         .with_min_inner_size([240.0, 160.0])
-        .with_title("Jetty")
+        .with_title(crate::window_title::APP_TITLE)
         .with_app_id(jetty_platform::APP_ID)
         .with_transparent(transparent);
     if let Some(icon) = crate::icon::window_icon() {
@@ -543,6 +543,8 @@ pub struct ClientApp {
     transparent: bool,
 
     ws: Option<WorkspaceView>,
+    /// The window title, kept to the shown workspace's name.
+    title: crate::window_title::WindowTitle,
     /// What each tab draws of its focused terminal's git context; recomputed
     /// when a workspace view or the colour scheme arrives.
     tab_decos: Vec<crate::context::TabDeco>,
@@ -799,6 +801,7 @@ impl ClientApp {
             pending_overview: opts.overview,
             empty,
             raise: raise::RaiseUi::default(),
+            title: crate::window_title::WindowTitle::default(),
             #[cfg(test)]
             recorded: test_support::Recorded::default(),
             ctx,
@@ -1022,6 +1025,7 @@ impl eframe::App for ClientApp {
         self.reveal_tokens(frame);
         self.launch_windows(frame);
         self.claim_dropped_tab();
+        self.sync_title();
         if self.conn_state() == Some(ConnState::Closed) {
             // The server closed this window on purpose (last terminal ended,
             // or Quit and End Everything): nothing to detach from.
