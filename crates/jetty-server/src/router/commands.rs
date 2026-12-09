@@ -5,7 +5,7 @@ use std::panic::{self, AssertUnwindSafe};
 use jetty_core::{DEFAULT_TITLE, StatusInput, TerminalId, WindowId, WorkspaceId};
 use jetty_protocol::{ClientMsg, ServerMsg};
 use jetty_pty::TerminalIo;
-use jetty_term::TermEvent;
+use jetty_term::{TermEvent, TermState};
 
 use super::launch::launch_of;
 use super::overview_actions::is_row_action;
@@ -317,15 +317,13 @@ impl Router {
                 within,
             } => self.search_visible(w, term, request, &query, within),
             ClientMsg::ScrollTo { term, at } => {
-                let t = term.into();
-                let moved = self.guarded(w, t, "scroll to", |h| {
-                    let mut state = h.state().lock();
-                    let before = state.display_offset();
-                    state.scroll_to(at) && state.display_offset() != before
+                self.move_viewport(w, term.into(), "scroll to", |s| s.scroll_to(at));
+            }
+            ClientMsg::ScrollToOffset { term, offset } => {
+                self.move_viewport(w, term.into(), "scroll to offset", |s| {
+                    s.scroll_to_offset(offset);
+                    true
                 });
-                if moved == Some(true) {
-                    self.damage.mark(t);
-                }
             }
             // Hello, Pace and FrameDone are handled by the client's threads;
             // variants from a newer protocol are ignored.
@@ -394,6 +392,25 @@ impl Router {
             && self.titles_changed(w)
         {
             self.refresh(ws);
+        }
+    }
+
+    /// Runs `op` on terminal `t`'s state for client `w` and marks `t` damaged when `op` acted (returned `true`)
+    /// and the viewport moved.
+    fn move_viewport(
+        &mut self,
+        w: WindowId,
+        t: TerminalId,
+        what: &'static str,
+        op: impl FnOnce(&mut TermState) -> bool,
+    ) {
+        let moved = self.guarded(w, t, what, |h| {
+            let mut state = h.state().lock();
+            let before = state.display_offset();
+            op(&mut state) && state.display_offset() != before
+        });
+        if moved == Some(true) {
+            self.damage.mark(t);
         }
     }
 

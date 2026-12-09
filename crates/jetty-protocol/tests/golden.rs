@@ -37,8 +37,8 @@ fn assert_bytes<T: serde::Serialize>(msg: &T, want: &str) {
 }
 
 #[test]
-fn proto_version_is_12() {
-    assert_eq!(PROTO_VERSION, 12);
+fn proto_version_is_13() {
+    assert_eq!(PROTO_VERSION, 13);
 }
 
 #[test]
@@ -48,7 +48,7 @@ fn client_messages_are_pinned() {
             proto: PROTO_VERSION,
             client_version: "jetty".into(),
         },
-        "08 00 00 00 00 0c 05 6a 65 74 74 79",
+        "08 00 00 00 00 0d 05 6a 65 74 74 79",
     );
     assert_bytes(
         &ClientMsg::Input {
@@ -602,5 +602,14 @@ fn query_messages_are_pinned() {
             matches: vec![],
         },
         "04 00 00 00 18 07 05 00",
+    );
+    // Appended in PROTO_VERSION 13: ScrollToOffset is ClientMsg variant 53 (0x35); the offset is a varint.
+    assert_bytes(
+        &ClientMsg::ScrollToOffset { term, offset: 300 },
+        "04 00 00 00 35 07 ac 02",
+    );
+    assert_bytes(
+        &ClientMsg::ScrollToOffset { term, offset: 0 },
+        "03 00 00 00 35 07 00",
     );
 }

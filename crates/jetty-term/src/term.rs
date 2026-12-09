@@ -132,6 +132,18 @@ impl TermState {
         true
     }
 
+    /// Scrolls the viewport to `offset` rows back from the live screen, clamped to the history held; 0 is the
+    /// live screen, exactly as [`Self::scroll_to_bottom`] leaves it.
+    pub fn scroll_to_offset(&mut self, offset: u32) {
+        if offset == 0 {
+            self.term.scroll_viewport_to_bottom();
+            return;
+        }
+        let current = i64::try_from(self.term.viewport_offset()).unwrap_or(i64::MAX);
+        self.term
+            .scroll_viewport(i64::from(offset).saturating_sub(current));
+    }
+
     /// Returns the viewport to the live screen.
     pub fn scroll_to_bottom(&mut self) {
         self.term.scroll_viewport_to_bottom();

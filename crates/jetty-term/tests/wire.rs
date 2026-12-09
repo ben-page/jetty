@@ -542,3 +542,27 @@ fn a_gone_start_is_an_error_not_no_match() {
             .is_err()
     );
 }
+
+#[test]
+fn scroll_to_offset_sets_the_viewport_and_clamps_to_history() {
+    let mut t = term(5, 3, 200, &fifty_lines("\r\n"));
+    let history = t.history();
+    assert!(history > 20, "the lines reached history: {history}");
+    t.scroll_to_offset(20);
+    assert_eq!(t.display_offset(), 20);
+    // Absolute, not relative: the same offset again stays put, and a smaller one moves forward.
+    t.scroll_to_offset(20);
+    assert_eq!(t.display_offset(), 20);
+    t.scroll_to_offset(7);
+    assert_eq!(t.display_offset(), 7);
+    // Past the history clamps to the oldest row.
+    t.scroll_to_offset(u32::MAX);
+    assert_eq!(t.display_offset(), history);
+    // Zero is the live screen, as `scroll_to_bottom` leaves it.
+    t.scroll_to_offset(0);
+    assert_eq!(t.display_offset(), 0);
+    let mut bottom = term(5, 3, 200, &fifty_lines("\r\n"));
+    bottom.scroll(9);
+    bottom.scroll_to_bottom();
+    assert_eq!(row_starts(&t), row_starts(&bottom));
+}

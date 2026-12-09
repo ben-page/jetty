@@ -62,4 +62,5 @@ pub use search::{CaseMode, Direction, PatternKind, SearchOutcome, SearchQuery};
 ///   `scrolled` are retired.
 /// - 11: `ServerMsg::NeedsYou`, the count of terminals that need the user.
 /// - 12: `SearchVisible` with `ServerMsg::SearchMatches`, and `ScrollTo`.
-pub const PROTO_VERSION: u32 = 12;
+/// - 13: `ScrollToOffset`, an absolute viewport offset.
+pub const PROTO_VERSION: u32 = 13;

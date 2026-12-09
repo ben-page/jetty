@@ -1239,6 +1239,16 @@ pub enum ClientMsg {
         /// The position to reveal.
         at: Pos,
     },
+    /// Scroll the viewport to exactly `offset` rows back from the live
+    /// screen, clamped to the history the terminal holds; 0 is the live
+    /// screen, as [`ClientMsg::ScrollToBottom`]. No answer. Appended in
+    /// `PROTO_VERSION` 13.
+    ScrollToOffset {
+        /// Target terminal.
+        term: TerminalId,
+        /// The wanted `display_offset`.
+        offset: u32,
+    },
 }
 
 /// Messages from server to client.
@@ -1507,7 +1517,16 @@ mod tests {
         msgs.extend(client_msgs_since_3());
         msgs.extend(client_msgs_since_10());
         msgs.extend(client_msgs_since_12());
+        msgs.extend(client_msgs_since_13());
         msgs
+    }
+
+    /// Client messages appended in `PROTO_VERSION` 13.
+    fn client_msgs_since_13() -> Vec<ClientMsg> {
+        vec![ClientMsg::ScrollToOffset {
+            term: t(1),
+            offset: 42,
+        }]
     }
 
     /// Client messages appended in `PROTO_VERSION` 12.

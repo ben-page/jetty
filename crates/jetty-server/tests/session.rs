@@ -271,6 +271,36 @@ fn copy_after_scrolling_returns_the_selected_text() {
 }
 
 #[test]
+fn scroll_to_offset_sets_an_absolute_viewport_clamped_to_history() {
+    let server = TestServer::start();
+    let (mut c, t) = attach(&server);
+    let term = TerminalId::from(t);
+    // 60 numbered lines push the earlier ones into history.
+    c.type_str(
+        t,
+        "i=0; while [ $i -lt 60 ]; do echo L$((i+100)); i=$((i+1)); done\n",
+    );
+    c.wait_screen(t, "L159");
+    c.drain_quiet(std::time::Duration::from_millis(200));
+
+    c.send(&ClientMsg::ScrollToOffset { term, offset: 10 });
+    c.wait_update(t, |u| u.display_offset == 10);
+    // Absolute: a smaller offset moves toward the live screen.
+    c.send(&ClientMsg::ScrollToOffset { term, offset: 4 });
+    c.wait_update(t, |u| u.display_offset == 4);
+    // Past the history clamps to it.
+    c.send(&ClientMsg::ScrollToOffset {
+        term,
+        offset: u32::MAX,
+    });
+    let (_, u) = c.wait_update(t, |u| u.display_offset > 4);
+    assert_eq!(u.display_offset, u.history, "clamped to the history");
+    // Zero is the live screen.
+    c.send(&ClientMsg::ScrollToOffset { term, offset: 0 });
+    c.wait_update(t, |u| u.display_offset == 0);
+}
+
+#[test]
 fn selecting_in_a_terminal_that_is_not_the_clients_answers_empty() {
     let server = TestServer::start();
     let (mut c, _) = attach(&server);
