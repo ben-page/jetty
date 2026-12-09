@@ -184,6 +184,10 @@ pub fn new_button(
     }
     let font = TextStyle::Button.resolve(ui.style());
     // `dim` is not readable on a hover fill, so the text is `text`/`strong`.
+    // The rule: while the button is hot (a half hovered, or the list open) a
+    // half is `strong` unless the pointer is on the other half, which is then
+    // the one that is `strong`. So while the list is open with the pointer
+    // away from the button, both halves are `strong`; at rest both are `text`.
     let ink = |on: bool| if on { colors.strong } else { colors.text };
     painter.text(
         main_rect.center(),
@@ -320,5 +324,175 @@ mod tests {
             item_command(&NewItem::NewWindow, None),
             Some(Command::NewWindow)
         );
+    }
+
+    #[test]
+    fn the_shortcuts_match_the_menu_bars() {
+        let mut bindings = jetty_config::default_bindings();
+        let shortcuts = NewShortcuts::new(&bindings);
+        for (got, action) in [
+            (&shortcuts.new_window, Action::NewWindow),
+            (&shortcuts.split_right, Action::SplitRight),
+            (&shortcuts.split_down, Action::SplitDown),
+        ] {
+            assert!(got.is_some(), "{action:?} has a default chord");
+            assert_eq!(*got, chord_label(&bindings, action), "{action:?}");
+        }
+        // A settings reload rebuilds them from the new bindings.
+        let moved = jetty_config::parse_chord("Ctrl+Alt+J").unwrap();
+        for (chord, action) in &mut bindings {
+            if *action == Action::SplitDown {
+                *chord = moved.clone();
+            }
+        }
+        let reloaded = NewShortcuts::new(&bindings);
+        assert_eq!(
+            reloaded.split_down,
+            chord_label(&bindings, Action::SplitDown)
+        );
+        assert_ne!(reloaded.split_down, shortcuts.split_down);
+        assert_eq!(reloaded.split_right, shortcuts.split_right);
+    }
+
+    /// What one frame of the button drew.
+    struct Drawn {
+        /// The width the button took.
+        width: f32,
+        /// `button_width` for the same frame.
+        reserved: f32,
+        /// Every rect fill, in paint order.
+        fills: Vec<egui::Color32>,
+        /// The `+ New` and `▾` text colours.
+        inks: (egui::Color32, egui::Color32),
+    }
+
+    /// A headless window with the button, driven frame by frame.
+    struct Rig {
+        ctx: egui::Context,
+        colors: ChromeColors,
+        area: std::cell::Cell<Rect>,
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            let ctx = egui::Context::default();
+            ctx.set_fonts(crate::chrome::fonts());
+            let rig = Self {
+                ctx,
+                colors: crate::chrome::chrome_colors(&jetty_config::ColorScheme::default()),
+                area: std::cell::Cell::new(Rect::NOTHING),
+            };
+            let _ = rig.frame(vec![]); // installs the fonts
+            rig
+        }
+
+        fn frame(&self, events: Vec<egui::Event>) -> Drawn {
+            let mut width = 0.0;
+            let mut reserved = 0.0;
+            let mut out = self.ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let r = ui.horizontal(|ui| {
+                        let start = ui.cursor().min;
+                        let _ = new_button(ui, &[], &NewShortcuts::default(), None, &self.colors);
+                        reserved = button_width(ui);
+                        self.area
+                            .set(Rect::from_min_size(start, vec2(reserved, TAB_H)));
+                    });
+                    width = r.response.rect.width();
+                },
+            );
+            out.textures_delta.clear();
+            let mut fills = Vec::new();
+            let mut texts = Vec::new();
+            for s in &out.shapes {
+                match &s.shape {
+                    egui::Shape::Rect(r) if r.fill != egui::Color32::TRANSPARENT => {
+                        fills.push(r.fill);
+                    }
+                    egui::Shape::Text(t) => {
+                        if let Some(sec) = t.galley.job.sections.first() {
+                            texts.push((t.galley.text().to_owned(), sec.format.color));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let ink = |what: &str| {
+                texts
+                    .iter()
+                    .find(|(t, _)| t == what)
+                    .map_or(egui::Color32::TRANSPARENT, |(_, c)| *c)
+            };
+            Drawn {
+                width,
+                reserved,
+                fills,
+                inks: (ink(LABEL), ink(ARROW)),
+            }
+        }
+
+        fn left(&self) -> egui::Pos2 {
+            let r = self.area.get();
+            pos2(r.left() + 4.0, r.center().y)
+        }
+
+        fn right(&self) -> egui::Pos2 {
+            let r = self.area.get();
+            pos2(r.right() - 4.0, r.center().y)
+        }
+
+        /// Moves the pointer to `at` and draws.
+        fn hover(&self, at: egui::Pos2) -> Drawn {
+            self.frame(vec![egui::Event::PointerMoved(at)])
+        }
+
+        /// Clicks the list half and moves the pointer away: the list is open.
+        fn open_list_and_leave(&self) -> Drawn {
+            let at = self.right();
+            let _ = self.hover(at);
+            let button = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let _ = self.frame(vec![button(true), button(false)]);
+            self.hover(pos2(500.0, 500.0))
+        }
+    }
+
+    #[test]
+    fn the_reserved_width_is_the_same_hovered_open_or_at_rest() {
+        let rig = Rig::new();
+        let rest = rig.hover(pos2(500.0, 500.0));
+        assert!(rest.width > 0.0);
+        assert_eq!(
+            rest.width, rest.reserved,
+            "the button takes what it reserves"
+        );
+        let on_main = rig.hover(rig.left());
+        let on_list = rig.hover(rig.right());
+        let open = rig.open_list_and_leave();
+        for (state, d) in [("main", &on_main), ("list", &on_list), ("open", &open)] {
+            assert_eq!(d.width, rest.width, "drawn width, {state}");
+            assert_eq!(d.reserved, rest.reserved, "reserved width, {state}");
+        }
+        assert!(rest.fills.is_empty(), "no fill at rest");
+        assert_eq!(on_main.fills, vec![rig.colors.hover], "hover fill");
+        assert_eq!(open.fills, vec![rig.colors.hover], "the open list keeps it");
+    }
+
+    #[test]
+    fn text_is_strong_on_the_hot_half_and_both_while_the_list_is_open() {
+        let rig = Rig::new();
+        let (text, strong) = (rig.colors.text, rig.colors.strong);
+        assert_eq!(rig.hover(pos2(500.0, 500.0)).inks, (text, text), "rest");
+        assert_eq!(rig.hover(rig.left()).inks, (strong, text), "on +New");
+        assert_eq!(rig.hover(rig.right()).inks, (text, strong), "on the list");
+        assert_eq!(rig.open_list_and_leave().inks, (strong, strong), "open");
     }
 }

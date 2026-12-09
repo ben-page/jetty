@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 
 use common::{HomeSpawner, TestClient, TestServer, attach, leaves};
 use jetty_protocol::{
-    ClientMsg, LaunchPlace, LaunchSpec, NotifySourceView, ServerMsg, StatusView, TerminalId,
+    AttentionView, ClientMsg, LaunchPlace, LaunchSpec, NotifySourceView, ServerMsg, StatusView,
+    TerminalId,
 };
 use jetty_pty::install_shell_integration;
 use jetty_server::ServerConfig;
@@ -75,6 +76,49 @@ fn needs_you_count_reaches_every_window() {
     a.type_str(t, &format!("{}\r", osc7501("state=clear:app=demo")));
     a.wait_until("NeedsYou 0", |c| c.needs_you == Some(0));
     b.wait_until("NeedsYou 0", |c| c.needs_you == Some(0));
+}
+
+/// Two windows on two terminals that both report Needs you: window `a`
+/// (with both tabs), a second window `b`, and the second tab's terminal and
+/// id. Both have been told the count is 2.
+fn two_needing_you(server: &TestServer) -> (TestClient, TestClient, u64, jetty_protocol::TabId) {
+    let (mut a, t1) = attach(server);
+    a.send(&ClientMsg::NewTab { cwd_from: None });
+    let ws = a.wait_workspace(|w| w.tabs.len() == 2);
+    let second = ws.tabs[1].clone();
+    let t2 = leaves(&second)[0];
+    for t in [t1, t2] {
+        a.type_str(t, &format!("{}\r", osc7501("state=blocked:app=demo")));
+    }
+    a.wait_until("NeedsYou 2", |c| c.needs_you == Some(2));
+    let mut b = server.connect();
+    b.wait_until("NeedsYou 2 on attach", |c| c.needs_you == Some(2));
+    (a, b, t2, second.id)
+}
+
+#[test]
+fn muting_a_needs_you_terminal_updates_every_windows_count() {
+    let server = TestServer::start();
+    let (mut a, mut b, t2, _) = two_needing_you(&server);
+    let set = |attention| ClientMsg::SetAttention {
+        term: TerminalId::from(t2),
+        attention,
+    };
+    b.send(&set(AttentionView::Muted));
+    a.wait_until("NeedsYou 1", |c| c.needs_you == Some(1));
+    b.wait_until("NeedsYou 1", |c| c.needs_you == Some(1));
+    b.send(&set(AttentionView::Watched));
+    a.wait_until("NeedsYou 2 again", |c| c.needs_you == Some(2));
+    b.wait_until("NeedsYou 2 again", |c| c.needs_you == Some(2));
+}
+
+#[test]
+fn closing_a_needs_you_terminal_updates_every_windows_count() {
+    let server = TestServer::start();
+    let (mut a, mut b, _, tab) = two_needing_you(&server);
+    b.send(&ClientMsg::CloseTab { tab });
+    a.wait_until("NeedsYou 1", |c| c.needs_you == Some(1));
+    b.wait_until("NeedsYou 1", |c| c.needs_you == Some(1));
 }
 
 #[test]

@@ -613,28 +613,52 @@ mod tests {
         assert_eq!(slot.width(), MARK_W);
     }
 
-    /// Runs `tab_bar` in a real frame (Inter installed) for 10 tabs in a bar
-    /// 600 wide; returns the cached widths and the wrapped rows.
-    fn laid_out(
-        active: usize,
-        status: Option<StatusView>,
-        decos: &[TabDeco],
-    ) -> (Vec<f32>, Vec<Vec<usize>>) {
+    /// A bar drawn in real frames, with what the tests look at.
+    struct Bar {
+        ctx: egui::Context,
+        cache: TabBarCache,
+        rects: Vec<Rect>,
+    }
+
+    impl Bar {
+        fn rows(&self) -> Vec<Vec<usize>> {
+            self.cache
+                .rows
+                .iter()
+                .map(|r| self.cache.order[r.clone()].to_vec())
+                .collect()
+        }
+
+        /// The width of `text` in `font`, measured as the bar measures.
+        fn width(&self, text: &str, font: FontId) -> f32 {
+            self.ctx.fonts_mut(|f| {
+                f.layout_no_wrap(text.to_owned(), font, Color32::WHITE)
+                    .size()
+                    .x
+            })
+        }
+    }
+
+    const TITLES: [&str; 10] = [
+        "zsh",
+        "vim",
+        "cargo watch",
+        "ssh prod",
+        "htop",
+        "a",
+        "bb",
+        "ccc",
+        "dddd",
+        "eeeee",
+    ];
+
+    /// Runs `tab_bar` in a real frame (Inter installed) for the ten
+    /// `TITLES` in a bar 600 wide.
+    fn draw_bar(active: usize, status: Option<StatusView>, decos: &[TabDeco]) -> Bar {
         let ctx = egui::Context::default();
         ctx.set_fonts(chrome::fonts());
         let colors = chrome::chrome_colors(&jetty_config::ColorScheme::default());
-        let mut all = tabs(&[
-            "zsh",
-            "vim",
-            "cargo watch",
-            "ssh prod",
-            "htop",
-            "a",
-            "bb",
-            "ccc",
-            "dddd",
-            "eeeee",
-        ]);
+        let mut all = tabs(&TITLES);
         if let Some(s) = status {
             all[3].status = s;
         }
@@ -669,12 +693,70 @@ mod tests {
         };
         run(&ctx); // installs the fonts
         run(&ctx);
-        let rows = cache
-            .rows
+        Bar { ctx, cache, rects }
+    }
+
+    /// The cached widths and the wrapped rows of a bar.
+    fn laid_out(
+        active: usize,
+        status: Option<StatusView>,
+        decos: &[TabDeco],
+    ) -> (Vec<f32>, Vec<Vec<usize>>) {
+        let bar = draw_bar(active, status, decos);
+        (bar.cache.widths.clone(), bar.rows())
+    }
+
+    #[test]
+    fn every_title_is_measured_in_the_medium_font() {
+        let bar = draw_bar(0, None, &[]);
+        let style = egui::Style::default();
+        let size = TextStyle::Button.resolve(&style).size;
+        // The medium weight must be wider than the regular one for this to
+        // tell the two apart.
+        let regular = FontId::proportional(size);
+        let wider = TITLES
             .iter()
-            .map(|r| cache.order[r.clone()].to_vec())
+            .filter(|t| bar.width(t, chrome::medium(size)) > bar.width(t, regular.clone()))
+            .count();
+        assert!(wider > 0, "Inter Medium must measure wider than Regular");
+        for (title, w) in TITLES.iter().zip(&bar.cache.widths) {
+            assert_eq!(*w, tab_width(bar.width(title, chrome::medium(size))));
+        }
+    }
+
+    #[test]
+    fn a_branch_label_beside_a_medium_title_neither_overlaps_nor_widens() {
+        let branch = "feature/long-branch-name";
+        let decos: Vec<TabDeco> = (0..TITLES.len())
+            .map(|_| TabDeco {
+                branch: Some(branch.to_owned()),
+                tint: Some(jetty_config::Rgb(200, 80, 80)),
+            })
             .collect();
-        (cache.widths.clone(), rows)
+        let size = TextStyle::Button.resolve(&egui::Style::default()).size;
+        let on_first = draw_bar(0, None, &decos);
+        let on_third = draw_bar(2, None, &decos);
+        assert_eq!(on_first.cache.widths, on_third.cache.widths, "width");
+        for (active, bar) in [(0, &on_first), (2, &on_third)] {
+            // The active tab draws its title medium, the others regular.
+            for (i, title) in TITLES.iter().enumerate() {
+                let font = if i == active {
+                    chrome::medium(size)
+                } else {
+                    FontId::proportional(size)
+                };
+                let tab = bar.rects[i];
+                let title_right = tab.left() + PAD + TINT_W + bar.width(title, font);
+                let branch_right =
+                    title_right + PAD / 2.0 + bar.width(branch, FontId::proportional(size));
+                assert!(
+                    branch_right <= marker_slot(tab).left(),
+                    "tab {i} (active {active}): the branch label ends at {branch_right}, \
+                     the marker slot starts at {}",
+                    marker_slot(tab).left()
+                );
+            }
+        }
     }
 
     #[test]

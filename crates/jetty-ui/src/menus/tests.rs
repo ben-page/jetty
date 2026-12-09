@@ -1384,3 +1384,46 @@ fn in_a_narrow_window_the_overview_button_leaves_the_menus_their_clicks() {
     let _ = bar_frame_at(&ctx, &f, wide, vec![], width);
     let _ = text_rect("About Jetty"); // the Help menu opened
 }
+
+#[test]
+fn the_overview_button_is_filled_with_the_chromes_hover_and_active_colours() {
+    let f = fixture();
+    let ctx = egui::Context::default();
+    ctx.set_fonts(crate::chrome::fonts());
+    let colors = crisp_dark();
+    let _ = bar_frame(&ctx, &f, THREE, vec![]);
+    let _ = bar_frame(&ctx, &f, THREE, vec![]);
+    let at = text_rect("Overview").center();
+    for fill in [colors.hover, colors.active] {
+        assert_eq!(filled_rect_at(fill, at), None, "{fill:?} at rest");
+    }
+    let _ = bar_frame(&ctx, &f, THREE, vec![egui::Event::PointerMoved(at)]);
+    let _ = bar_frame(&ctx, &f, THREE, vec![]);
+    assert!(filled_rect_at(colors.hover, at).is_some(), "hover fill");
+    assert_eq!(filled_rect_at(colors.active, at), None, "only hover");
+    let open = OverviewButton {
+        open: true,
+        ..THREE
+    };
+    let _ = bar_frame(&ctx, &f, open, vec![egui::Event::PointerGone]);
+    assert!(filled_rect_at(colors.active, at).is_some(), "open fill");
+    assert_eq!(filled_rect_at(colors.hover, at), None, "only active");
+}
+
+#[test]
+fn the_badge_is_a_needs_you_pill_with_readable_text() {
+    let f = fixture();
+    let ctx = egui::Context::default();
+    ctx.set_fonts(crate::chrome::fonts());
+    let colors = crisp_dark();
+    let marker = crate::status::marker(StatusView::NeedsYou).unwrap().color;
+    let _ = bar_frame(&ctx, &f, THREE, vec![]);
+    let _ = bar_frame(&ctx, &f, THREE, vec![]);
+    let digit = text_rect("3").center();
+    let pill = filled_rect_at(marker, digit).expect("no pill behind the count");
+    assert!(pill.width() >= pill.height(), "a pill is as wide as tall");
+    assert_eq!(text_color("3"), badge_text_color(&colors, marker));
+    let none = OverviewButton { count: 0, ..THREE };
+    let _ = bar_frame(&ctx, &f, none, vec![]);
+    assert_eq!(filled_rect_at(marker, digit), None, "no badge at zero");
+}
