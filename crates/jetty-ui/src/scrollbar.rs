@@ -179,6 +179,15 @@ impl Fade {
             None
         }
     }
+
+    /// The repaint to ask for at `now`: none while the bar holds `steady`
+    /// (scrolled back, pointer near the edge, thumb dragged), since leaving
+    /// any of those brings its own frame; else [`Fade::next_repaint`], for the
+    /// hold after a transient change and the fade itself.
+    #[must_use]
+    pub fn repaint_after(&self, now: f64, steady: bool) -> Option<f64> {
+        if steady { None } else { self.next_repaint(now) }
+    }
 }
 
 #[cfg(test)]
@@ -348,6 +357,18 @@ mod tests {
         assert!((f.alpha(11.125, false) - 0.5).abs() < 1e-6);
         assert!(f.alpha(11.3, false).abs() < 1e-6);
         assert_eq!(f.next_repaint(11.3), None);
+    }
+
+    #[test]
+    fn scrollbar_holding_steady_asks_for_no_repaint() {
+        let mut f = Fade::default();
+        f.alpha(10.0, true);
+        assert_eq!(f.repaint_after(10.0, true), None, "steady");
+        // A transient change (the offset moved) still waits out the hold.
+        assert_eq!(f.repaint_after(10.0, false), Some(HOLD_SECS));
+        // Then the fade asks frame by frame.
+        assert_eq!(f.repaint_after(11.1, false), Some(FADE_FRAME_SECS));
+        assert_eq!(f.repaint_after(11.3, false), None);
     }
 
     #[test]

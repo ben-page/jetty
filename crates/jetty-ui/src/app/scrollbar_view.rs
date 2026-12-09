@@ -157,13 +157,15 @@ impl ClientApp {
                 .scroll_fades
                 .entry(term)
                 .or_insert((Fade::default(), sb.offset));
-            let active = sb.offset > 0
-                || sb.offset != *seen
+            // Scrolled back, near the edge or dragged: each way out of these
+            // brings its own frame, so they ask for no repaint.
+            let steady = sb.offset > 0
                 || here.is_some_and(|p| near_edge(inner, lane, p))
                 || dragged == Some(term);
+            let active = steady || sb.offset != *seen;
             *seen = sb.offset;
             let alpha = fade.alpha(now, active);
-            if let Some(s) = fade.next_repaint(now) {
+            if let Some(s) = fade.repaint_after(now, steady) {
                 next = Some(next.map_or(s, |n| n.min(s)));
             }
             if alpha <= 0.0 {
