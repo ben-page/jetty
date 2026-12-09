@@ -640,6 +640,55 @@ mod tests {
         assert_eq!(title_commands(&out), ["web | Jetty"]);
     }
 
+    /// The titles one frame of `sync_title` sends to the window.
+    fn titles_sent(app: &mut ClientApp, t: f64) -> Vec<String> {
+        let out = app.frame_in(super::super::test_support::AREA, t, Vec::new(), |app, _| {
+            app.sync_title();
+        });
+        out.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .iter()
+            .filter_map(|c| match c {
+                egui::ViewportCommand::Title(t) => Some(t.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn named(id: u64, name: &str) -> jetty_protocol::WorkspaceView {
+        let mut ws = jetty_protocol::WorkspaceView::default();
+        ws.id = jetty_protocol::WorkspaceId::from(id);
+        ws.name = name.into();
+        ws
+    }
+
+    #[test]
+    fn title_follows_a_rename() {
+        let mut app = ClientApp::for_test();
+        app.show(named(1, "api"));
+        assert_eq!(titles_sent(&mut app, 1.0), ["api | Jetty"]);
+        app.show(named(1, "web"));
+        assert_eq!(titles_sent(&mut app, 2.0), ["web | Jetty"]);
+    }
+
+    #[test]
+    fn title_follows_a_switch() {
+        let mut app = ClientApp::for_test();
+        app.show(named(1, "api"));
+        assert_eq!(titles_sent(&mut app, 1.0), ["api | Jetty"]);
+        app.show(named(2, "docs"));
+        assert_eq!(titles_sent(&mut app, 2.0), ["docs | Jetty"]);
+    }
+
+    #[test]
+    fn title_returns_to_jetty_without_a_workspace() {
+        let mut app = ClientApp::for_test();
+        app.show(named(1, "api"));
+        assert_eq!(titles_sent(&mut app, 1.0), ["api | Jetty"]);
+        app.ws = None;
+        assert_eq!(titles_sent(&mut app, 2.0), ["Jetty"]);
+    }
+
     #[test]
     fn the_banner_button_reads_on_every_scheme() {
         use crate::chrome::{apply_style_to, chrome_colors, contrast32};
