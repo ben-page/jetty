@@ -18,7 +18,6 @@ This adds a case ADR-0008 does not cover. It does not supersede it.
 
 ## Alternatives considered
 - Amend ADR-0008: accepted ADRs are not edited beyond their status line.
-- Draw the UI font from the crate fonts already in `deny.toml`: egui's default fonts lack the weight and look the chrome refresh wants.
 
 ## Consequences
 - Adding a font or other asset means adding its licence file beside it and a line to this list.
