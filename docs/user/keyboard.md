@@ -47,8 +47,8 @@ searches the screen and the scrollback of that terminal.
 
 - Type to search; every match on screen is tinted, and the current match more strongly. Nothing you type reaches the
   shell while the bar is open.
-- **Enter** goes to the next older match, **Shift+Enter** to the next newer one; the view scrolls to it. At either end
-  the search wraps once and the bar shows "Wrapped".
+- **Enter** (Find Next) goes to the next match toward older text, **Shift+Enter** (Find Previous) back toward newer
+  text; the view scrolls to it. At either end the search wraps once and the bar shows "Wrapped".
 - **Alt+R** turns regular expressions on or off (the bar shows `.*` when on). An invalid pattern shows "Invalid
   pattern". Without regex the query is literal. A query with no capital letters ignores case; one with a capital
   letter matches case.
@@ -56,9 +56,6 @@ searches the screen and the scrollback of that terminal.
   the window's selection.
 - **Esc**, or the Find chord again, closes the bar. It also closes when you click another pane, switch tab, open a
   dialog or the Overview, or the window loses focus.
-
-The Help > Keyboard Shortcuts dialog labels Enter "Find Next" and Shift+Enter "Find Previous"; the direction is as
-above (Enter toward older text).
 
 ## Select mode
 

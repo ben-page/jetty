@@ -165,7 +165,7 @@ These numbers are proposals; adjust them if measurement shows they're unrealisti
 - Keyboard select-and-copy mode, plus mouse selection. Select mode is Ctrl+Shift+M; arrows, word and page moves, Shift
   extends, Enter or Ctrl+Shift+C copies, Esc leaves.
 - Scrollback search, with regular expressions and every match highlighted (#60). The search bar is Ctrl+Shift+F;
-  Enter and Shift+Enter move between matches, Alt+R toggles regex, Esc closes. Both are keyboard modes, exclusive with
+  Enter (Find Next, toward older text) and Shift+Enter (Find Previous, toward newer) move between matches, Alt+R toggles regex, Esc closes. Both are keyboard modes, exclusive with
   menu mode and resize mode (ADR-0022).
 - Optional programming ligatures for punctuation runs (`font.ligatures`, default off; ADR-0022).
 - Kitty keyboard protocol (#58), so programs such as Claude Code and Neovim can tell keys like Shift+Enter from Enter.
