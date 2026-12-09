@@ -152,6 +152,7 @@ impl OverviewState {
             Key::Menu => self.open_menu(None),
             Key::Enter if mods.shift => self.choose(RowAction::OpenInNewWindow, has_workspace),
             Key::Enter if self.closed_header_selected() => self.toggle_closed(),
+            Key::Enter if self.quiet_header_selected() => self.toggle_quiet(),
             Key::Enter => {
                 if let Some(a) = self.primary_action() {
                     self.choose(a, has_workspace);
@@ -172,6 +173,9 @@ impl OverviewState {
             Some(&Row::ClosedHeader { collapsed, .. }) if collapsed != fold => {
                 self.toggle_closed();
             }
+            Some(&Row::QuietHeader { collapsed, .. }) if collapsed != fold => {
+                self.toggle_quiet();
+            }
             _ => {}
         }
     }
@@ -180,6 +184,13 @@ impl OverviewState {
         matches!(
             self.selected.and_then(|i| self.rows().get(i)),
             Some(Row::ClosedHeader { .. })
+        )
+    }
+
+    fn quiet_header_selected(&self) -> bool {
+        matches!(
+            self.selected.and_then(|i| self.rows().get(i)),
+            Some(Row::QuietHeader { .. })
         )
     }
 
@@ -201,7 +212,10 @@ impl OverviewState {
     }
 
     fn filter_key(&mut self, key: Key) {
-        let at = CHIPS.iter().position(|f| *f == self.filter).unwrap_or(0);
+        let at = CHIPS
+            .iter()
+            .position(|f| *f == self.list.filter)
+            .unwrap_or(0);
         let n = CHIPS.len();
         let to = match key {
             Key::ArrowLeft => (at + n - 1) % n,

@@ -20,7 +20,7 @@ use jetty_protocol::{
 use super::actions::{Outcome, RowAction, outcome, quit_all_text, row_actions};
 use super::dialogs::OverviewDialog;
 use super::list::{self, RowText};
-use super::model::{Collapsed, Row, StateFilter, rows, select_next};
+use super::model::{Collapsed, GroupBy, Keep, ListOptions, Row, StateFilter, rows, select_next};
 use super::preview::PreviewGrid;
 use crate::app::WindowTarget;
 use crate::input_router::KeyRouter;
@@ -154,6 +154,7 @@ enum RowKey {
     Workspace(WorkspaceId),
     Closed(SessionId),
     ClosedHeader,
+    QuietHeader,
 }
 
 fn key_of(r: &Row) -> Option<RowKey> {
@@ -162,7 +163,8 @@ fn key_of(r: &Row) -> Option<RowKey> {
         Row::Workspace { id, .. } => Some(RowKey::Workspace(*id)),
         Row::Closed { session, .. } => Some(RowKey::Closed(*session)),
         Row::ClosedHeader { .. } => Some(RowKey::ClosedHeader),
-        Row::Notice { .. } | Row::Group { .. } => None,
+        Row::QuietHeader { .. } => Some(RowKey::QuietHeader),
+        Row::Notice { .. } | Row::Group { .. } | Row::StatusHeader { .. } => None,
     }
 }
 
@@ -185,8 +187,8 @@ pub(super) struct RowMenu {
 // The public fields are the brief's interface; the rest is cached derived state.
 #[allow(clippy::struct_excessive_bools)]
 pub(crate) struct OverviewState {
-    /// Which terminals the list shows.
-    pub(crate) filter: StateFilter,
+    /// How the list is grouped, filtered and searched.
+    pub(crate) list: ListOptions,
     /// What the user folded.
     pub(crate) collapsed: Collapsed,
     /// The selected row's index in the rows.
@@ -258,7 +260,10 @@ impl OverviewState {
         bindings: &[(Chord, Action)],
     ) -> Self {
         let mut s = Self {
-            filter: StateFilter::All,
+            list: ListOptions {
+                group: GroupBy::Workspace,
+                ..ListOptions::default()
+            },
             collapsed: Collapsed::default(),
             selected: None,
             focus: Focus::List,
@@ -403,11 +408,20 @@ impl OverviewState {
         // the selection leaves it: the list never moves on by itself
         // because looking at a row cleared it.
         let keep = match self.selected_key {
-            Some(RowKey::Terminal(t)) if self.filter == self.built_filter => Some(t),
+            // Listed under the status its row shows now, not its new one.
+            Some(RowKey::Terminal(t)) if self.list.filter == self.built_filter => {
+                self.selected.and_then(|i| match self.rows.get(i) {
+                    Some(Row::Terminal { status, .. }) => Some(Keep {
+                        term: t,
+                        status: *status,
+                    }),
+                    _ => None,
+                })
+            }
             _ => None,
         };
-        self.built_filter = self.filter;
-        self.rows = rows(view, closed, self.filter, &self.collapsed, here, keep);
+        self.built_filter = self.list.filter;
+        self.rows = rows(view, closed, &self.list, &self.collapsed, here, keep);
         self.texts = list::texts(&self.rows);
 
         let old = self.selected;
@@ -478,7 +492,7 @@ impl OverviewState {
     fn pinned_selected(&self) -> bool {
         matches!(
             self.selected.and_then(|i| self.rows.get(i)),
-            Some(Row::Terminal { status, .. }) if !self.filter.shows(*status)
+            Some(Row::Terminal { status, .. }) if !self.list.filter.shows(*status)
         )
     }
 
@@ -522,8 +536,8 @@ impl OverviewState {
 
     /// Shows only the terminals `filter` matches.
     pub(crate) fn set_filter(&mut self, filter: StateFilter) {
-        if filter != self.filter {
-            self.filter = filter;
+        if filter != self.list.filter {
+            self.list.filter = filter;
             self.stale = true;
         }
     }
@@ -537,6 +551,12 @@ impl OverviewState {
     /// Folds or opens Recently closed.
     pub(crate) fn toggle_closed(&mut self) {
         self.collapsed.toggle_closed();
+        self.stale = true;
+    }
+
+    /// Folds or opens Quiet.
+    pub(crate) fn toggle_quiet(&mut self) {
+        self.collapsed.toggle_quiet();
         self.stale = true;
     }
 

@@ -34,6 +34,47 @@ impl StateFilter {
     }
 }
 
+/// How the list groups its terminals.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum GroupBy {
+    /// Under a heading per status, quiet terminals folded under Quiet.
+    #[default]
+    Status,
+    /// Under a section per workspace.
+    Workspace,
+}
+
+/// How the list is cut: its grouping, status filter and search query.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ListOptions {
+    /// How the terminals are grouped.
+    pub group: GroupBy,
+    /// Which statuses the workspace grouping shows (the status grouping
+    /// ignores it).
+    pub filter: StateFilter,
+    /// The search text; blank matches everything.
+    pub query: String,
+}
+
+/// The selected terminal, pinned to its row while its status changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Keep {
+    /// The terminal.
+    pub term: TerminalId,
+    /// The status it was listed under when selected.
+    pub status: StatusView,
+}
+
+/// The status headings, in order; idle terminals go under Quiet.
+pub const STATUS_ORDER: [StatusView; 6] = [
+    StatusView::NeedsYou,
+    StatusView::Failed,
+    StatusView::Done,
+    StatusView::Working,
+    StatusView::GoneQuiet,
+    StatusView::NewOutput,
+];
+
 /// Where a workspace is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
@@ -70,6 +111,20 @@ pub enum Row {
         /// The worktree's folder name (the repository's name for a bare one).
         label: String,
     },
+    /// A status heading of the status grouping (not selectable).
+    StatusHeader {
+        /// The status.
+        status: StatusView,
+        /// The terminals listed under it.
+        count: usize,
+    },
+    /// The Quiet heading of the status grouping: the idle terminals.
+    QuietHeader {
+        /// How many idle terminals there are.
+        count: usize,
+        /// They are hidden.
+        collapsed: bool,
+    },
     /// A terminal.
     Terminal {
         /// Its id.
@@ -80,6 +135,10 @@ pub enum Row {
         tab: Option<TabId>,
         /// Its title (`scratch` for the scratch terminal).
         title: String,
+        /// Its workspace's name.
+        ws_name: String,
+        /// Its working directory.
+        folder: Option<String>,
         /// Its status.
         status: StatusView,
         /// Its branch label, if it has git context.
@@ -113,11 +172,23 @@ pub enum Row {
     },
 }
 
-/// What the user folded: workspace sections and Recently closed.
-#[derive(Clone, Debug, Default)]
+/// What the user folded: workspace sections, Recently closed and Quiet
+/// (folded until opened).
+#[derive(Clone, Debug)]
 pub struct Collapsed {
     workspaces: HashSet<WorkspaceId>,
     closed: bool,
+    quiet: bool,
+}
+
+impl Default for Collapsed {
+    fn default() -> Self {
+        Self {
+            workspaces: HashSet::new(),
+            closed: false,
+            quiet: true,
+        }
+    }
 }
 
 impl Collapsed {
@@ -131,6 +202,17 @@ impl Collapsed {
     /// Folds Recently closed if open, opens it if folded.
     pub fn toggle_closed(&mut self) {
         self.closed = !self.closed;
+    }
+
+    /// Folds Quiet if open, opens it if folded.
+    pub fn toggle_quiet(&mut self) {
+        self.quiet = !self.quiet;
+    }
+
+    /// Whether Quiet is folded.
+    #[must_use]
+    pub fn quiet(&self) -> bool {
+        self.quiet
     }
 
     /// Whether workspace `id` is folded.
@@ -164,26 +246,54 @@ pub(super) fn terminal_title(t: &OverviewTerminal, tab_title: &str) -> String {
     }
 }
 
-/// The rows of the list: the desktop notices, then every workspace (this
-/// window's first, then the other shown ones in the server's order, then
-/// detached ones, newest detached first) with its terminals, then Recently
-/// closed.
+/// The rows of the list: the desktop notices, then the terminals grouped as
+/// `opts.group` says. `here` is the window drawing the list (`None` for a
+/// window with no workspace).
 ///
-/// A terminal row shows only when it matches `filter` or is `keep` (the
-/// selected row, pinned while its status no longer matches); a workspace
-/// with none left disappears, and so does Recently closed. Inside a workspace the
+/// By workspace: every workspace (this window's first, then the other shown
+/// ones in the server's order, then detached ones, newest detached first)
+/// with its terminals, then Recently closed. A terminal shows when it
+/// matches `opts.filter` or is `keep` (the selected row, pinned while its
+/// status no longer matches), and matches the query; a workspace or
+/// Recently closed with nothing left disappears. Inside a workspace the
 /// terminals are grouped by worktree when any has git context, those without
-/// context follow ungrouped, and the scratch terminal is last. `here` is the
-/// window drawing the list (`None` for a window with no workspace).
+/// context follow ungrouped, and the scratch terminal is last.
+///
+/// By status: a heading per status that has terminals (see
+/// [`STATUS_ORDER`]), its terminals in workspace, tab, then pane order, and
+/// Quiet last for the idle ones; the filter, the scratch terminals and
+/// Recently closed are left out. `keep` lists its terminal under the status
+/// it was selected in.
+///
+/// A non-empty query opens every fold.
 #[must_use]
 pub fn rows(
     view: &OverviewView,
     closed: &[SessionView],
-    filter: StateFilter,
+    opts: &ListOptions,
     collapsed: &Collapsed,
     here: Option<WindowId>,
-    keep: Option<TerminalId>,
+    keep: Option<Keep>,
 ) -> Vec<Row> {
+    let mut out = notices(view);
+    let mut order = ordered_workspaces(view);
+    if here.is_some() {
+        // Stable: the rest keep their order.
+        order.sort_by_key(|w| w.window != here);
+    }
+    let query = opts.query.trim().to_lowercase();
+    match opts.group {
+        GroupBy::Workspace => {
+            workspace_view(
+                &order, closed, opts, &query, collapsed, here, keep, &mut out,
+            );
+        }
+        GroupBy::Status => status_view(&order, &query, collapsed, here, keep, &mut out),
+    }
+    out
+}
+
+fn notices(view: &OverviewView) -> Vec<Row> {
     let mut out = Vec::new();
     if view.desktop.checked {
         if !view.desktop.tray_host {
@@ -201,33 +311,156 @@ pub fn rows(
             });
         }
     }
+    out
+}
 
-    let mut order = ordered_workspaces(view);
-    if here.is_some() {
-        // Stable: the rest keep their order.
-        order.sort_by_key(|w| w.window != here);
+/// Whether a terminal matches the lowercased `query`: a substring of its
+/// title, workspace name, folder or branch label.
+pub(super) fn matches(
+    query_lower: &str,
+    title: &str,
+    ws_name: &str,
+    folder: Option<&str>,
+    branch: Option<&str>,
+) -> bool {
+    let query = query_lower.trim();
+    query.is_empty()
+        || [Some(title), Some(ws_name), folder, branch]
+            .into_iter()
+            .flatten()
+            .any(|field| field.to_lowercase().contains(query))
+}
+
+fn terminal_matches(
+    query: &str,
+    ws: &OverviewWorkspace,
+    title: &str,
+    t: &OverviewTerminal,
+) -> bool {
+    // The branch label is only built when there is something to match.
+    query.is_empty() || {
+        let branch = t
+            .view
+            .context
+            .as_ref()
+            .and_then(|c| branch_label(&c.branch));
+        matches(query, title, &ws.name, t.cwd.as_deref(), branch.as_deref())
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn workspace_view(
+    order: &[&OverviewWorkspace],
+    closed: &[SessionView],
+    opts: &ListOptions,
+    query: &str,
+    collapsed: &Collapsed,
+    here: Option<WindowId>,
+    keep: Option<Keep>,
+    out: &mut Vec<Row>,
+) {
+    let filter = opts.filter;
+    let kept = keep.map(|k| k.term);
+    let searching = !query.is_empty();
     for ws in order {
-        let shown = |t: &OverviewTerminal| filter.shows(t.view.status) || keep == Some(t.view.id);
-        workspace_rows(ws, filter, &shown, collapsed, here, &mut out);
+        let shown = |t: &OverviewTerminal, title: &str| {
+            (filter.shows(t.view.status) || kept == Some(t.view.id))
+                && terminal_matches(query, ws, title, t)
+        };
+        workspace_rows(
+            ws,
+            filter != StateFilter::All || searching,
+            searching,
+            &shown,
+            collapsed,
+            here,
+            out,
+        );
     }
 
-    if filter == StateFilter::All && !closed.is_empty() {
-        let folded = collapsed.closed();
-        out.push(Row::ClosedHeader {
-            count: closed.len(),
+    if filter != StateFilter::All {
+        return;
+    }
+    let lower = |s: &SessionView| s.title.to_lowercase().contains(query);
+    let sessions: Vec<&SessionView> = closed.iter().filter(|s| !searching || lower(s)).collect();
+    if sessions.is_empty() {
+        return;
+    }
+    let folded = collapsed.closed() && !searching;
+    out.push(Row::ClosedHeader {
+        count: sessions.len(),
+        collapsed: folded,
+    });
+    if !folded {
+        out.extend(sessions.into_iter().map(|s| Row::Closed {
+            session: s.id,
+            title: s.title.clone(),
+            cwd: s.cwd.clone(),
+            has_command: s.last_command.as_deref().is_some_and(|c| !c.is_empty()),
+        }));
+    }
+}
+
+fn status_view(
+    order: &[&OverviewWorkspace],
+    query: &str,
+    collapsed: &Collapsed,
+    here: Option<WindowId>,
+    keep: Option<Keep>,
+    out: &mut Vec<Row>,
+) {
+    // The status each terminal is listed under, with its row.
+    let mut placed: Vec<(StatusView, Row)> = Vec::new();
+    for ws in order {
+        let is_here = here.is_some() && ws.window == here;
+        for tab in &ws.tabs {
+            for t in &tab.terminals {
+                let title = terminal_title(t, &tab.title);
+                if !terminal_matches(query, ws, &title, t) {
+                    continue;
+                }
+                let under = match keep {
+                    Some(k) if k.term == t.view.id => k.status,
+                    _ => t.view.status,
+                };
+                placed.push((
+                    under,
+                    terminal_row(ws, Some(tab.id), &title, t, is_here, false),
+                ));
+            }
+        }
+    }
+
+    for status in STATUS_ORDER {
+        let rows: Vec<&Row> = placed
+            .iter()
+            .filter(|(s, _)| *s == status)
+            .map(|(_, r)| r)
+            .collect();
+        if !rows.is_empty() {
+            out.push(Row::StatusHeader {
+                status,
+                count: rows.len(),
+            });
+            out.extend(rows.into_iter().cloned());
+        }
+    }
+
+    let quiet: Vec<&Row> = placed
+        .iter()
+        .filter(|(s, _)| !STATUS_ORDER.contains(s))
+        .map(|(_, r)| r)
+        .collect();
+    if !quiet.is_empty() {
+        let folded = collapsed.quiet() && query.is_empty();
+        out.push(Row::QuietHeader {
+            count: quiet.len(),
             collapsed: folded,
         });
         if !folded {
-            out.extend(closed.iter().map(|s| Row::Closed {
-                session: s.id,
-                title: s.title.clone(),
-                cwd: s.cwd.clone(),
-                has_command: s.last_command.as_deref().is_some_and(|c| !c.is_empty()),
-            }));
+            out.extend(quiet.into_iter().cloned());
         }
     }
-    out
 }
 
 /// The workspaces in list order: shown ones as the server sent them, then
@@ -250,8 +483,9 @@ pub(super) fn ordered_workspaces(view: &OverviewView) -> Vec<&OverviewWorkspace>
 
 fn workspace_rows(
     ws: &OverviewWorkspace,
-    filter: StateFilter,
-    shown: &dyn Fn(&OverviewTerminal) -> bool,
+    hide_empty: bool,
+    open_all: bool,
+    shown: &dyn Fn(&OverviewTerminal, &str) -> bool,
     collapsed: &Collapsed,
     here: Option<WindowId>,
     out: &mut Vec<Row>,
@@ -266,14 +500,17 @@ fn workspace_rows(
                 title: terminal_title(t, &tab.title),
             })
         })
-        .filter(|e| shown(e.term))
+        .filter(|e| shown(e.term, &e.title))
         .collect();
-    let scratch = ws.scratch_terminal.as_ref().filter(|t| shown(t));
-    if filter != StateFilter::All && entries.is_empty() && scratch.is_none() {
+    let scratch = ws
+        .scratch_terminal
+        .as_ref()
+        .filter(|t| shown(t, SCRATCH_TITLE));
+    if hide_empty && entries.is_empty() && scratch.is_none() {
         return;
     }
 
-    let folded = collapsed.workspace(ws.id);
+    let folded = collapsed.workspace(ws.id) && !open_all;
     out.push(Row::Workspace {
         id: ws.id,
         name: ws.name.clone(),
@@ -318,25 +555,25 @@ fn workspace_rows(
                     .as_ref()
                     .is_some_and(|c| c.worktree.as_deref().unwrap_or(&c.repo) == key);
                 if in_group {
-                    out.push(terminal_row(ws.id, e.tab, &e.title, e.term, is_here, true));
+                    out.push(terminal_row(ws, e.tab, &e.title, e.term, is_here, true));
                 }
             }
         }
         for e in entries.iter().filter(|e| e.term.view.context.is_none()) {
-            out.push(terminal_row(ws.id, e.tab, &e.title, e.term, is_here, false));
+            out.push(terminal_row(ws, e.tab, &e.title, e.term, is_here, false));
         }
     } else {
         for e in &entries {
-            out.push(terminal_row(ws.id, e.tab, &e.title, e.term, is_here, false));
+            out.push(terminal_row(ws, e.tab, &e.title, e.term, is_here, false));
         }
     }
     if let Some(t) = scratch {
-        out.push(terminal_row(ws.id, None, SCRATCH_TITLE, t, is_here, false));
+        out.push(terminal_row(ws, None, SCRATCH_TITLE, t, is_here, false));
     }
 }
 
 fn terminal_row(
-    ws: WorkspaceId,
+    ws: &OverviewWorkspace,
     tab: Option<TabId>,
     title: &str,
     t: &OverviewTerminal,
@@ -345,9 +582,11 @@ fn terminal_row(
 ) -> Row {
     Row::Terminal {
         id: t.view.id,
-        ws,
+        ws: ws.id,
         tab,
         title: title.to_owned(),
+        ws_name: ws.name.clone(),
+        folder: t.cwd.clone(),
         status: t.view.status,
         branch: t
             .view
@@ -367,14 +606,15 @@ fn selectable(r: &Row) -> bool {
         Row::Terminal { .. }
             | Row::Workspace { .. }
             | Row::ClosedHeader { .. }
+            | Row::QuietHeader { .. }
             | Row::Closed { .. }
     )
 }
 
 /// The row `delta` selectable rows (terminals, workspaces, the Recently
-/// closed header, closed sessions) from `current`, stopping at the first and
-/// last; notices and groups are skipped (the header is selectable so the
-/// keyboard can fold and open Recently closed). From no selection (or a row that is not
+/// closed and Quiet headers, closed sessions) from `current`, stopping at the
+/// first and last; notices, groups and status headings are skipped (the
+/// headers are selectable so the keyboard can fold and open them). From no selection (or a row that is not
 /// selectable) a positive `delta` starts at the next selectable row, a
 /// negative one at the previous; `None` only when nothing is selectable.
 #[must_use]

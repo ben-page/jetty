@@ -24,6 +24,8 @@ pub(crate) mod preview;
 mod tests;
 
 pub use actions::{Outcome, RowAction, outcome, quit_all_text, row_actions};
-pub use model::{Collapsed, Place, Row, StateFilter, rows, select_next};
+pub use model::{
+    Collapsed, GroupBy, Keep, ListOptions, Place, Row, STATUS_ORDER, StateFilter, rows, select_next,
+};
 pub use overlay::Focus;
 pub use preview::visible_rows;

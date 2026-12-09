@@ -80,16 +80,49 @@ fn all_rows(v: &OverviewView, closed: &[SessionView], here: Option<u64>) -> Vec<
     rows(
         v,
         closed,
-        StateFilter::All,
+        &workspace_list(StateFilter::All),
         &Collapsed::default(),
         here.map(WindowId::from),
         None,
     )
 }
 
+/// The workspace grouping with `filter` and no query: today's list.
+fn workspace_list(filter: StateFilter) -> ListOptions {
+    ListOptions {
+        group: GroupBy::Workspace,
+        filter,
+        ..Default::default()
+    }
+}
+
+/// The status grouping with `query`.
+fn status_list(query: &str) -> ListOptions {
+    ListOptions {
+        group: GroupBy::Status,
+        query: query.to_owned(),
+        ..Default::default()
+    }
+}
+
+fn at(mut t: OverviewTerminal, cwd: &str) -> OverviewTerminal {
+    t.cwd = Some(cwd.to_owned());
+    t
+}
+
 /// One line per row, indented by depth: sections and notices at 0, groups
 /// and ungrouped terminals at 1, grouped terminals at 2.
 fn render(rows: &[Row]) -> String {
+    render_as(rows, false)
+}
+
+/// [`render`] for the status grouping: a terminal shows where it is
+/// (`title  [workspace · folder · branch]`).
+fn render_status(rows: &[Row]) -> String {
+    render_as(rows, true)
+}
+
+fn render_as(rows: &[Row], by_status: bool) -> String {
     let mut out = String::new();
     for r in rows {
         let (depth, text) = match r {
@@ -109,6 +142,20 @@ fn render(rows: &[Row]) -> String {
                 (0, format!("{} {name}  {place}", fold(*collapsed)))
             }
             Row::Group { label } => (1, label.clone()),
+            Row::Terminal {
+                title,
+                branch,
+                ws_name,
+                folder,
+                ..
+            } if by_status => (
+                1,
+                format!(
+                    "{title}  [{ws_name} \u{b7} {} \u{b7} {}]",
+                    folder.as_deref().unwrap_or("-"),
+                    branch.as_deref().unwrap_or("-")
+                ),
+            ),
             Row::Terminal {
                 title,
                 status,
@@ -138,6 +185,12 @@ fn render(rows: &[Row]) -> String {
                 }
                 (depth, s)
             }
+            Row::StatusHeader { status, count } => {
+                (0, format!("## {} ({count})", heading(*status)))
+            }
+            Row::QuietHeader { count, collapsed } => {
+                (0, format!("{} Quiet ({count})", fold(*collapsed)))
+            }
             Row::ClosedHeader { count, collapsed } => {
                 (0, format!("{} Recently Closed ({count})", fold(*collapsed)))
             }
@@ -160,6 +213,18 @@ fn render(rows: &[Row]) -> String {
         out.push('\n');
     }
     out
+}
+
+fn heading(status: StatusView) -> &'static str {
+    match status {
+        StatusView::NeedsYou => "Needs you",
+        StatusView::Failed => "Failed",
+        StatusView::Done => "Done",
+        StatusView::Working => "Working",
+        StatusView::GoneQuiet => "Gone quiet",
+        StatusView::NewOutput => "New output",
+        _ => "Quiet",
+    }
 }
 
 fn fold(collapsed: bool) -> char {
@@ -221,7 +286,7 @@ fn snapshot_filter_needs_you() {
     let r = rows(
         &sample(),
         &[session(9, "htop", None, None)],
-        StateFilter::Only(StatusView::NeedsYou),
+        &workspace_list(StateFilter::Only(StatusView::NeedsYou)),
         &Collapsed::default(),
         Some(WindowId::from(1)),
         None,
@@ -238,10 +303,24 @@ fn snapshot_collapsed_and_closed() {
         session(9, "htop", Some("/tmp"), None),
         session(8, "npm start", Some("/web"), Some("npm start")),
     ];
-    let r = rows(&sample(), &closed, StateFilter::All, &c, None, None);
+    let r = rows(
+        &sample(),
+        &closed,
+        &workspace_list(StateFilter::All),
+        &c,
+        None,
+        None,
+    );
     insta::assert_snapshot!(render(&r));
     c.toggle_closed();
-    let r = rows(&sample(), &closed, StateFilter::All, &c, None, None);
+    let r = rows(
+        &sample(),
+        &closed,
+        &workspace_list(StateFilter::All),
+        &c,
+        None,
+        None,
+    );
     insta::assert_snapshot!("snapshot_collapsed_and_closed_open_closed", render(&r));
 }
 
@@ -364,7 +443,7 @@ fn filter_with_no_match_is_empty_not_a_panic() {
     let r = rows(
         &sample(),
         &[session(9, "htop", None, None)],
-        StateFilter::Only(StatusView::Failed),
+        &workspace_list(StateFilter::Only(StatusView::Failed)),
         &Collapsed::default(),
         None,
         None,
@@ -689,4 +768,205 @@ fn quit_all_text_lists_every_terminal_by_workspace() {
     v.workspaces.push(ws(9, "empty", None, Some(1), vec![]));
     insta::assert_snapshot!(quit_all_text(&v));
     assert!(quit_all_text(&OverviewView::default()).contains("There are no terminals."));
+}
+
+/// The ids of the terminal rows, in order.
+fn ids(rows: &[Row]) -> Vec<u64> {
+    rows.iter()
+        .filter_map(|r| match r {
+            Row::Terminal { id, .. } => Some(id.0),
+            _ => None,
+        })
+        .collect()
+}
+
+fn unfolded() -> Collapsed {
+    let mut c = Collapsed::default();
+    c.toggle_quiet();
+    c
+}
+
+fn by_status(
+    v: &OverviewView,
+    closed: &[SessionView],
+    opts: &ListOptions,
+    c: &Collapsed,
+    keep: Option<Keep>,
+) -> Vec<Row> {
+    rows(v, closed, opts, c, Some(WindowId::from(1)), keep)
+}
+
+#[test]
+fn snapshot_status_view() {
+    let closed = [session(9, "htop", Some("/tmp"), None)];
+    let r = by_status(
+        &sample(),
+        &closed,
+        &status_list(""),
+        &Collapsed::default(),
+        None,
+    );
+    insta::assert_snapshot!(render_status(&r));
+}
+
+#[test]
+fn status_view_order_is_workspace_then_tab_never_title() {
+    let v = view(vec![
+        ws(
+            1,
+            "here",
+            Some(1),
+            None,
+            vec![tab(10, "a", vec![term(1, "zeta", StatusView::Done)])],
+        ),
+        ws(
+            2,
+            "away",
+            None,
+            Some(5),
+            vec![tab(11, "b", vec![term(2, "alpha", StatusView::Done)])],
+        ),
+    ]);
+    let r = by_status(&v, &[], &status_list(""), &Collapsed::default(), None);
+    assert_eq!(ids(&r), vec![1, 2]);
+}
+
+#[test]
+fn status_view_quiet_opens_when_unfolded_or_searching() {
+    let v = sample();
+    let folded = by_status(&v, &[], &status_list(""), &Collapsed::default(), None);
+    assert_eq!(ids(&folded), vec![1, 4, 2]);
+    let open = by_status(&v, &[], &status_list(""), &unfolded(), None);
+    assert_eq!(ids(&open), vec![1, 4, 2, 3, 5]);
+    assert!(open.contains(&Row::QuietHeader {
+        count: 2,
+        collapsed: false
+    }));
+    let found = by_status(&v, &[], &status_list("ssh"), &Collapsed::default(), None);
+    assert_eq!(ids(&found), vec![5]);
+    assert!(found.contains(&Row::QuietHeader {
+        count: 1,
+        collapsed: false
+    }));
+}
+
+#[test]
+fn status_view_keep_holds_the_row_under_its_old_heading() {
+    let mut v = sample();
+    v.workspaces[1].tabs[0].terminals[0].view.status = StatusView::Idle;
+    let keep = Keep {
+        term: TerminalId::from(4),
+        status: StatusView::Done,
+    };
+    let r = by_status(&v, &[], &status_list(""), &Collapsed::default(), Some(keep));
+    insta::assert_snapshot!(render_status(&r));
+    assert!(r.contains(&Row::StatusHeader {
+        status: StatusView::Done,
+        count: 1
+    }));
+}
+
+fn searchable() -> OverviewView {
+    let mut v = sample();
+    v.workspaces[0].tabs[1].terminals[0] =
+        at(term(2, "cargo watch", StatusView::Working), "/srv/app");
+    v.workspaces[1].tabs[0].terminals[0] =
+        in_repo(term(4, "vim notes", StatusView::Done), None, "feature/x");
+    v
+}
+
+#[test]
+fn search_matches_title_workspace_folder_and_branch() {
+    let v = searchable();
+    for (q, want) in [("CLAUDE", 1), ("docs", 4), ("/srv", 2), ("feature/x", 4)] {
+        let s = by_status(&v, &[], &status_list(q), &Collapsed::default(), None);
+        assert_eq!(ids(&s), vec![want], "status view, query {q}");
+        let w = rows(
+            &v,
+            &[],
+            &ListOptions {
+                group: GroupBy::Workspace,
+                query: q.to_owned(),
+                ..Default::default()
+            },
+            &Collapsed::default(),
+            Some(WindowId::from(1)),
+            None,
+        );
+        assert_eq!(ids(&w), vec![want], "workspace view, query {q}");
+    }
+}
+
+#[test]
+fn search_with_no_match_is_empty_not_a_panic() {
+    let mut v = sample();
+    v.desktop = services(true, false, true);
+    for group in [GroupBy::Status, GroupBy::Workspace] {
+        let opts = ListOptions {
+            group,
+            query: "nothing like this".to_owned(),
+            ..Default::default()
+        };
+        let r = rows(
+            &v,
+            &[session(9, "htop", None, None)],
+            &opts,
+            &Collapsed::default(),
+            Some(WindowId::from(1)),
+            None,
+        );
+        assert_eq!(r.len(), 1, "{group:?}: only the notice");
+        assert!(matches!(r[0], Row::Notice { .. }));
+    }
+}
+
+#[test]
+fn search_opens_folded_workspaces_and_recently_closed() {
+    let mut c = Collapsed::default();
+    c.toggle_workspace(WorkspaceId::from(1));
+    c.toggle_closed();
+    let closed = [session(9, "htop", Some("/tmp"), None)];
+    let opts = |q: &str| ListOptions {
+        group: GroupBy::Workspace,
+        query: q.to_owned(),
+        ..Default::default()
+    };
+    let run = |q: &str| {
+        rows(
+            &sample(),
+            &closed,
+            &opts(q),
+            &c,
+            Some(WindowId::from(1)),
+            None,
+        )
+    };
+    assert_eq!(ids(&run("plan")), vec![1]);
+    let r = run("htop");
+    assert!(r.iter().any(|x| matches!(x, Row::Closed { .. })));
+    assert_eq!(ids(&r), Vec::<u64>::new());
+}
+
+#[test]
+fn keep_never_overrides_the_query() {
+    let keep = Keep {
+        term: TerminalId::from(1),
+        status: StatusView::NeedsYou,
+    };
+    for group in [GroupBy::Status, GroupBy::Workspace] {
+        let opts = ListOptions {
+            group,
+            query: "vim".to_owned(),
+            ..Default::default()
+        };
+        let r = rows(
+            &sample(),
+            &[],
+            &opts,
+            &Collapsed::default(),
+            Some(WindowId::from(1)),
+            Some(keep),
+        );
+        assert_eq!(ids(&r), vec![4], "{group:?}");
+    }
 }

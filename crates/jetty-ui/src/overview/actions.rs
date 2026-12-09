@@ -140,6 +140,8 @@ pub fn row_actions(row: &Row, view: &OverviewView) -> Vec<RowAction> {
         Row::Workspace { .. }
         | Row::Group { .. }
         | Row::Notice { .. }
+        | Row::StatusHeader { .. }
+        | Row::QuietHeader { .. }
         | Row::ClosedHeader { .. } => Vec::new(),
     }
 }

@@ -1,0 +1,11 @@
+---
+source: crates/jetty-ui/src/overview/tests.rs
+expression: render_status(&r)
+---
+## Needs you (1)
+  claude: plan  [terminal-emulator · - · -]
+## Done (1)
+  vim notes  [docs · - · -]
+## Working (1)
+  cargo watch  [terminal-emulator · - · -]
+▸ Quiet (2)

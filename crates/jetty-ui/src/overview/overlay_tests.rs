@@ -606,7 +606,7 @@ fn filter_keys_change_the_filter() {
     let mut s = open();
     s.focus = Focus::Filter;
     press(&mut s, &key(Key::ArrowRight, Modifiers::NONE));
-    assert_eq!(s.filter, StateFilter::Only(StatusView::NeedsYou));
+    assert_eq!(s.list.filter, StateFilter::Only(StatusView::NeedsYou));
     s.refresh(&[], mine());
     let terminals: Vec<TerminalId> = s
         .rows()
@@ -618,9 +618,9 @@ fn filter_keys_change_the_filter() {
         .collect();
     assert_eq!(terminals, [t(3)]);
     press(&mut s, &key(Key::ArrowLeft, Modifiers::NONE));
-    assert_eq!(s.filter, StateFilter::All);
+    assert_eq!(s.list.filter, StateFilter::All);
     press(&mut s, &key(Key::ArrowLeft, Modifiers::NONE));
-    assert_eq!(s.filter, StateFilter::Only(StatusView::NewOutput));
+    assert_eq!(s.list.filter, StateFilter::Only(StatusView::NewOutput));
 }
 
 #[test]

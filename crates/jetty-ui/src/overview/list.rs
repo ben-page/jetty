@@ -5,7 +5,7 @@
 use egui::{
     Align2, Color32, CornerRadius, Id, Order, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2,
 };
-use jetty_protocol::{AttentionView, OverviewView};
+use jetty_protocol::{AttentionView, OverviewView, StatusView};
 
 use super::actions::RowAction;
 use super::model::{Place, Row, StateFilter};
@@ -31,6 +31,19 @@ pub(super) struct RowText {
     pub(super) detail: String,
     /// The preview's heading when this row is previewed.
     pub(super) heading: String,
+}
+
+/// The heading of a status in the status grouping.
+fn status_heading(status: StatusView) -> &'static str {
+    match status {
+        StatusView::NeedsYou => "Needs you",
+        StatusView::Failed => "Failed",
+        StatusView::Done => "Done",
+        StatusView::Working => "Working",
+        StatusView::GoneQuiet => "Gone quiet",
+        StatusView::NewOutput => "New output",
+        _ => "Quiet",
+    }
 }
 
 /// Each row's text, in row order.
@@ -81,6 +94,18 @@ pub(super) fn texts(rows: &[Row]) -> Vec<RowText> {
                 }
                 Row::Closed { title, cwd, .. } => {
                     (1, title.clone(), cwd.clone().unwrap_or_default())
+                }
+                Row::StatusHeader { status, count } => {
+                    ws_name = "";
+                    (
+                        0,
+                        format!("{} ({count})", status_heading(*status)),
+                        String::new(),
+                    )
+                }
+                Row::QuietHeader { count, .. } => {
+                    ws_name = "";
+                    (0, format!("Quiet ({count})"), String::new())
                 }
             };
             let heading = if ws_name.is_empty() {
@@ -171,7 +196,7 @@ pub(super) fn chips(ui: &mut Ui, rect: Rect, s: &mut OverviewState) {
                 .clicked();
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 for (f, label) in CHIPS.iter().zip(&s.chip_labels) {
-                    let on = s.filter == *f;
+                    let on = s.list.filter == *f;
                     let resp = ui.selectable_label(on, label.as_str());
                     if on && focus {
                         ui.painter().rect_stroke(
@@ -284,6 +309,7 @@ fn apply_clicks(s: &mut OverviewState, clicks: RowClicks, has_workspace: bool) {
                 s.toggle_workspace(id);
             }
             Row::ClosedHeader { .. } => s.toggle_closed(),
+            Row::QuietHeader { .. } => s.toggle_quiet(),
             _ => {}
         }
         s.focus = Focus::List;
@@ -332,7 +358,9 @@ fn paint_row(ui: &Ui, r: Rect, s: &OverviewState, i: usize, focused: bool, hover
     let icon = pos2(x + ICON_W / 2.0, r.center().y);
     let mut color = visuals.text_color();
     match row {
-        Row::Workspace { collapsed, .. } | Row::ClosedHeader { collapsed, .. } => {
+        Row::Workspace { collapsed, .. }
+        | Row::ClosedHeader { collapsed, .. }
+        | Row::QuietHeader { collapsed, .. } => {
             fold_triangle(&painter, icon, *collapsed, visuals.text_color());
             color = visuals.strong_text_color();
         }
@@ -349,6 +377,7 @@ fn paint_row(ui: &Ui, r: Rect, s: &OverviewState, i: usize, focused: bool, hover
         }
         Row::Notice { .. } => color = visuals.warn_fg_color,
         Row::Group { .. } => color = visuals.weak_text_color(),
+        Row::StatusHeader { .. } => color = visuals.strong_text_color(),
         Row::Closed { .. } => {}
     }
     let font = egui::TextStyle::Body.resolve(ui.style());
