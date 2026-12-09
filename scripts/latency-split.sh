@@ -23,7 +23,9 @@
 #   painted       painted - drawn       tessellation and the frame's terminal paints
 #   present+seen  seen - painted        submit, GPU, present, compositor, capture
 # Per sample the hops sum to `seen - injected`, the probe's latency for it; the `total` line is that latency. A sample
-# missing any stamp is counted as unmatched, a timeout as a timeout; neither is split. --samples also prints one line
+# missing any stamp is counted as unmatched, a timeout as a timeout. A sample whose stamps are not in order
+# (injected <= key_in <= key <= pushed <= received <= drawn <= painted <= seen) joined the wrong lines (say, a key that
+# timed out reaching the server late, inside the next window) and is counted as out of order. None of these is split. --samples also prints one line
 # per joined sample: `sample <launch>:<n> seq=<seq> hops_ns=<h1>,...,<h7> probe_ns=<seen - injected>`.
 #
 # Usage: scripts/latency-split.sh [--probe-p50 MS] LOG...
@@ -44,7 +46,8 @@
 #     server  pushed - key       n=3 p50=2.000 ms p95=3.000 ms
 #   then the line naming the two legs not covered, and with --probe-p50 the remainder line.
 #   The waterfall prints `latency-split: J of K probe samples joined (N launches)`, then
-#   `latency-split: unmatched U (a trace stamp missing), timeouts T (no change seen)`, then one line per hop and `total`.
+#   `latency-split: unmatched U (a trace stamp missing), timeouts T (no change seen)`,
+#   `latency-split: out of order O (a stamp before the one it follows; not split)`, then one line per hop and `total`.
 #   The median of an even count is the mean of the middle two; p95 is the nearest rank (ceil(0.95 n)). Hop medians need
 #   not add up to the total's median; each sample's hops do add up to its latency.
 # Exit:  0 printed · 1 no key (or probe sample) joined · 2 usage error or an unreadable LOG
@@ -78,7 +81,8 @@ for log in "$@"; do
 done
 
 # The waterfall of one launch: PROBELOG $1, LOG $2, launch number $3. Prints `h <hop 1-8> <ns>` per joined sample and
-# hop (8 is the total), `e <sample line>` per joined sample, then `c <samples> <joined> <unmatched> <timeouts>`.
+# hop (8 is the total), `e <sample line>` per joined sample, then `c <samples> <joined> <unmatched> <timeouts>
+# <out of order>`.
 waterfall() {
   awk -v probe="$1" -v launch="$3" '
     function field(name) {
@@ -114,6 +118,11 @@ waterfall() {
         seq = kseq[k]
         if (!(seq in crecv) || !(seq in cpaint)) { unmatched++; continue }
         t[1] = keyins[ki]; t[2] = keys[k]; t[3] = kpushed[k]; t[4] = crecv[seq]; t[5] = cdrawn[seq]; t[6] = cpaint[seq]; t[7] = seen
+        # A stamp before the one it follows means the window caught the wrong line (say, a timed-out key reaching
+        # the server late, inside the next window): such a sample is counted, not split.
+        ordered = 1; prev = inj
+        for (i = 1; i <= 7; i++) { if (t[i] < prev) ordered = 0; prev = t[i] }
+        if (!ordered) { disordered++; continue }
         joined++
         hops = ""; prev = inj
         for (i = 1; i <= 7; i++) { printf "h %d %.0f\n", i, t[i] - prev; hops = hops (i > 1 ? "," : "") sprintf("%.0f", t[i] - prev); prev = t[i] }
@@ -121,7 +130,7 @@ waterfall() {
         printf "e sample %d:%d seq=%s hops_ns=%s probe_ns=%.0f\n", launch, samples, seq, hops, seen - inj
       }
       if (got < 0) { print "latency-split: cannot read " probe > "/dev/stderr"; exit 2 }
-      print "c", samples + 0, joined + 0, unmatched + 0, timeouts + 0
+      print "c", samples + 0, joined + 0, unmatched + 0, timeouts + 0, disordered + 0
     }
   ' "$2"
 }
@@ -132,14 +141,15 @@ if [ ${#PAIRS[@]} -gt 0 ]; then
   while [ $# -gt 0 ]; do
     launch=$((launch + 1)); waterfall "$1" "$2" "$launch" >> "$OUT_ALL"; shift 2
   done
-  read -r samples joined unmatched timeouts < <(awk '$1 == "c" { s += $2; j += $3; u += $4; t += $5 } END { print s + 0, j + 0, u + 0, t + 0 }' "$OUT_ALL")
+  read -r samples joined unmatched timeouts disordered < <(awk '$1 == "c" { s += $2; j += $3; u += $4; t += $5; o += $6 } END { print s + 0, j + 0, u + 0, t + 0, o + 0 }' "$OUT_ALL")
   if [ "$joined" -eq 0 ]; then
-    echo "latency-split: no probe sample joined ($samples samples in $launch launch$([ "$launch" -eq 1 ] || echo es); unmatched $unmatched, timeouts $timeouts)" >&2
+    echo "latency-split: no probe sample joined ($samples samples in $launch launch$([ "$launch" -eq 1 ] || echo es); unmatched $unmatched, out of order $disordered, timeouts $timeouts)" >&2
     exit 1
   fi
   if [ "$SAMPLES" -eq 1 ]; then awk '$1 == "e" { sub(/^e /, ""); print }' "$OUT_ALL"; fi
   echo "latency-split: $joined of $samples probe samples joined ($launch launch$([ "$launch" -eq 1 ] || echo es))"
   echo "latency-split: unmatched $unmatched (a trace stamp missing), timeouts $timeouts (no change seen)"
+  echo "latency-split: out of order $disordered (a stamp before the one it follows; not split)"
   awk '$1 == "h" { print $2, $3 }' "$OUT_ALL" | sort -k1,1n -k2,2n | awk '
     function report(hop,    rank, mid) {
       if (n == 0) return

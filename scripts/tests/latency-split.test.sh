@@ -118,27 +118,30 @@ cat > "$TMP/jetty-1.log" <<'LOG'
 2026-12-08T18:00:03.011000Z  INFO main jetty_latency: update painted seq=6 painted=3011200000
 2026-12-08T18:00:03.012000Z  INFO main jetty_latency: update painted seq=6 painted=3021200000
 LOG
-# A second launch: one sample whose key never reached the client's trace (no key_in), and one timeout.
+# A second launch: one sample whose key never reached the client's trace (no key_in), one timeout, and one sample
+# out of order: the key that timed out reached the server late (seq 7, key 6.0005 s), inside the next sample's window
+# and before that sample's own key_in (6.001 s), so the first server key in the window is the stale one (key < key_in).
 cat > "$TMP/probe-2.log" <<'LOG'
 injected=4000000000 seen=4020000000
 injected=5000000000 seen=none
+injected=6000000000 seen=6020000000
 LOG
 cat > "$TMP/jetty-2.log" <<'LOG'
 2026-12-08T18:10:04.000000Z  INFO jetty-session-1 client{window=1}: jetty_latency: key answered t=2 seq=2 key=4002000000 queued=4002500000 pushed=4003000000
+2026-12-08T18:10:06.000000Z  INFO jetty-session-1 client{window=1}: jetty_latency: key answered t=2 seq=7 key=6000500000 queued=6000600000 pushed=6000700000
+2026-12-08T18:10:06.001000Z  INFO jetty-session-1 client{window=1}: jetty_latency: key answered t=2 seq=8 key=6001500000 queued=6001600000 pushed=6001700000
 2026-12-08T18:10:04.007000Z  INFO main jetty_latency: update drawn seq=2 received=4003200000 drawn=4007000000
 2026-12-08T18:10:04.008000Z  INFO main jetty_latency: update painted seq=2 painted=4008000000
+2026-12-08T18:10:06.001000Z  INFO main jetty_latency: key in key_in=6001000000
+2026-12-08T18:10:06.004000Z  INFO main jetty_latency: update drawn seq=7 received=6000900000 drawn=6004000000
+2026-12-08T18:10:06.005000Z  INFO main jetty_latency: update painted seq=7 painted=6005000000
+2026-12-08T18:10:06.008000Z  INFO main jetty_latency: update drawn seq=8 received=6001900000 drawn=6008000000
+2026-12-08T18:10:06.009000Z  INFO main jetty_latency: update painted seq=8 painted=6009000000
 LOG
 
-# Every hop's median and p95, and each sample's hops sum to its probe latency (seen - injected).
+# Every hop's median and p95; --samples prints each joined sample's seven hops.
 t_probe_waterfall() {
   run --samples --probe "$TMP/probe-1.log" "$TMP/jetty-1.log"
-  local sums
-  sums="$(awk '$1 == "sample" {
-      split($0, a, "hops_ns="); split(a[2], b, " "); n = split(b[1], h, ",")
-      s = 0; for (i = 1; i <= n; i++) s += h[i]
-      split($0, c, "probe_ns="); p = c[2] + 0
-      print n, (s == p ? "sum" : "MISMATCH " s " " p)
-    }' <<<"$OUT")"
   [ $rc -eq 0 ] \
     && grep -q '^latency-split: 3 of 3 probe samples joined (1 launch)$' <<<"$OUT" \
     && grep -q '^latency-split: unmatched 0' <<<"$OUT" \
@@ -150,17 +153,29 @@ t_probe_waterfall() {
     && grep -q 'painted - drawn  *n=3 p50=1.500 ms p95=2.000 ms' <<<"$OUT" \
     && grep -q 'seen - painted  *n=3 p50=9.000 ms p95=10.000 ms' <<<"$OUT" \
     && grep -q 'seen - injected  *n=3 p50=20.200 ms p95=23.700 ms' <<<"$OUT" \
-    && [ "$sums" = "$(printf '7 sum\n7 sum\n7 sum')" ] \
-    && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc sums=$sums out=$OUT err=$ERR"
+    && grep -q '^sample 1:2 seq=4 hops_ns=3000000,400000,2000000,300000,6000000,2000000,10000000 probe_ns=23700000$' <<<"$OUT" \
+    && [ "$(grep -c '^sample ' <<<"$OUT")" -eq 3 ] \
+    && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc out=$OUT err=$ERR"
 }
 # Each launch's pair joins on its own; a sample missing a stamp is counted, not split; a timeout has no window.
 t_probe_missing_key_in_is_unmatched() {
   run --probe "$TMP/probe-1.log" "$TMP/jetty-1.log" --probe "$TMP/probe-2.log" "$TMP/jetty-2.log"
   [ $rc -eq 0 ] \
-    && grep -q '^latency-split: 3 of 5 probe samples joined (2 launches)$' <<<"$OUT" \
+    && grep -q '^latency-split: 3 of 6 probe samples joined (2 launches)$' <<<"$OUT" \
     && grep -q '^latency-split: unmatched 1 (a trace stamp missing), timeouts 1 (no change seen)$' <<<"$OUT" \
     && grep -q 'key_in - injected  *n=3 p50=2.000 ms' <<<"$OUT" \
     && ! grep -q '^sample ' <<<"$OUT" \
+    && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc out=$OUT err=$ERR"
+}
+# A sample whose stamps are not in order (injected <= key_in <= key <= pushed <= received <= drawn <= painted <= seen)
+# joined the wrong lines: it is counted on its own line and kept out of every hop.
+t_probe_out_of_order_sample_is_counted_not_split() {
+  run --samples --probe "$TMP/probe-1.log" "$TMP/jetty-1.log" --probe "$TMP/probe-2.log" "$TMP/jetty-2.log"
+  [ $rc -eq 0 ] \
+    && grep -q '^latency-split: out of order 1 (a stamp before the one it follows; not split)$' <<<"$OUT" \
+    && grep -q 'key - key_in  *n=3 p50=0.500 ms p95=0.600 ms' <<<"$OUT" \
+    && grep -q 'seen - injected  *n=3 p50=20.200 ms p95=23.700 ms' <<<"$OUT" \
+    && ! grep -q '^sample 2:' <<<"$OUT" \
     && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc out=$OUT err=$ERR"
 }
 t_probe_with_nothing_joined_exits_1() {
