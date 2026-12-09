@@ -18,6 +18,11 @@
 //! with a `Ui` (for drawing code) and returns the repaint it asked for;
 //! [`ClientApp::hover`] moves the pointer between frames.
 //!
+//! Every pointer call ([`ClientApp::feed`] and those built on it) advances the
+//! clock one second, so repeated presses on one spot are separate clicks, not
+//! a double click; [`ClientApp::pass`] and [`ClientApp::hover`] take their own
+//! time, which must stay ahead of it.
+//!
 //! Saving the scratch terminal's height starts a thread: a test that drags
 //! the scratch terminal's edge should not change its height.
 
@@ -270,7 +275,9 @@ impl ClientApp {
     /// layer. egui sees the same events first, so its button state (what
     /// `pointer` checks for a lost release) is the window's.
     pub(super) fn feed(&mut self, events: Vec<Event>) {
-        let time = self.ctx.input(|i| i.time);
+        // Each frame is a second after the last, past the double-click window,
+        // so two presses on one spot are two single clicks.
+        let time = self.ctx.input(|i| i.time) + 1.0;
         self.pass_with(time, events.clone(), |_, _| {});
         self.events = events;
         self.pointer(LayerId::background());

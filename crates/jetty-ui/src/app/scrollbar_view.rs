@@ -79,9 +79,11 @@ impl ClientApp {
     }
 
     /// Follows a thumb drag: asks the server for the absolute offset under the
-    /// pointer, only when it differs from the one last sent, so the view
-    /// follows the thumb even while output streams in. Returns whether a drag
-    /// is in progress.
+    /// pointer, only when it differs from the one last sent, so each move
+    /// lands the view exactly on the thumb's offset (a still pointer leaves
+    /// the view anchored to its text). Returns whether a drag is in progress;
+    /// a drag whose terminal left the layout or whose bar no longer shows
+    /// (the alternate screen, cleared history) ends here.
     pub(super) fn drag_scroll(&mut self, pos: Pos2) -> bool {
         let Some(mut drag) = self.scroll_drag else {
             return false;
@@ -97,6 +99,11 @@ impl ClientApp {
             self.scroll_drag = None;
             return false;
         };
+        if !shows(&scrollback(v), v.modes.alt_screen) {
+            // The bar is gone (alternate screen, history cleared): so is the drag.
+            self.scroll_drag = None;
+            return false;
+        }
         // The server's offset may lag the messages sent: where the thumb
         // cannot move (degenerate geometry), keep the last offset asked for.
         let sb = Scrollback {
@@ -286,7 +293,7 @@ mod tests {
         // Back to the bottom: active this frame, not steady.
         scroll_to(&mut app, 0);
         let hold = draw(&mut app, 10.0, Some(AWAY));
-        assert_eq!(hold, Duration::from_secs_f64(HOLD_SECS));
+        assert!((hold.as_secs_f64() - HOLD_SECS).abs() < 1e-6, "{hold:?}");
         // Fading: a frame at a time until it is gone.
         let fading = draw(&mut app, 10.0 + HOLD_SECS + FADE_SECS / 2.0, Some(AWAY));
         assert!(fading < Duration::from_millis(100), "{fading:?}");

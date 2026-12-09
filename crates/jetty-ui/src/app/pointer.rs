@@ -1204,4 +1204,73 @@ mod tests {
             |app| app.overview = None,
         );
     }
+
+    #[test]
+    fn a_thumb_drag_ends_when_its_bar_goes_away() {
+        let mut app = stacked_with_panel();
+        terminal_2_reports(&mut app);
+        app.add_term(term(1), term_view(80, 24, 100, 0));
+        let t = thumb_of(&app, term(1));
+        app.press_at(t.center());
+        assert!(app.scroll_drag.is_some());
+        // The program enters the alternate screen and asks for mouse reports.
+        if let Some(v) = app.terms.get_mut(&term(1)) {
+            v.modes.alt_screen = true;
+            v.modes.mouse = MouseMode::Click;
+        }
+        app.take_sent();
+        let over_1 = app.pane_rects(term(1)).0.center();
+        app.move_to(over_1);
+        assert!(app.scroll_drag.is_none(), "the drag outlived its bar");
+        let sent = app.take_sent();
+        assert!(
+            !sent
+                .iter()
+                .any(|m| matches!(m, ClientMsg::ScrollToOffset { .. })),
+            "{sent:?}"
+        );
+        // History cleared mid-drag ends it too.
+        app.add_term(term(1), term_view(80, 24, 100, 0));
+        app.press_at(thumb_of(&app, term(1)).center());
+        assert!(app.scroll_drag.is_some());
+        if let Some(v) = app.terms.get_mut(&term(1)) {
+            v.history = 0;
+        }
+        app.take_sent();
+        app.move_to(over_1);
+        assert!(app.scroll_drag.is_none(), "the drag outlived its history");
+        assert_eq!(app.take_sent(), []);
+    }
+
+    #[test]
+    fn a_middle_click_paste_on_the_lane_pastes() {
+        let mut app = stacked_with_panel();
+        app.add_term(term(1), term_view(80, 24, 100, 0));
+        let p = lane(&app, term(1)).center();
+        app.press_button(p, egui::PointerButton::Middle);
+        app.feed(vec![egui::Event::MiddleClickPaste {
+            pos: p,
+            text: "hi".to_owned(),
+        }]);
+        let sent = app.take_sent();
+        assert!(
+            sent.contains(&ClientMsg::Paste {
+                term: term(1),
+                text: "hi".to_owned()
+            }),
+            "{sent:?}"
+        );
+    }
+
+    #[test]
+    fn two_presses_on_one_spot_are_two_single_clicks() {
+        let mut app = stacked_with_panel();
+        let p = app.pane_rects(term(1)).0.center();
+        for _ in 0..2 {
+            app.press_at(p);
+            let kind = app.selection.as_ref().map(|s| s.kind);
+            assert_eq!(kind, Some(crate::selection::SelKind::Cell));
+            app.release_at(p);
+        }
+    }
 }
