@@ -18,6 +18,7 @@ use crate::settings::{
 use crate::write::{SettingEdit, SettingValue};
 
 /// A page of the settings dialog.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Category {
     /// Colours, fonts, cursor and opacity.
@@ -68,6 +69,7 @@ impl Category {
 }
 
 /// When a change to a setting takes effect.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Applies {
     /// At once, everywhere.
@@ -79,6 +81,7 @@ pub enum Applies {
 }
 
 /// The kind of value a setting holds, and so the control that edits it.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
     /// On or off: [`SettingValue::Bool`].
@@ -119,6 +122,7 @@ pub enum Kind {
 }
 
 /// One single-value setting.
+#[non_exhaustive]
 #[derive(Debug)]
 pub struct Entry {
     /// The dotted TOML path: `"scrollback_lines"` or `"font.size_px"`.
@@ -187,6 +191,8 @@ fn set_bool(field: &mut bool, v: &SettingValue) {
 /// A choice field's file value: each choice enum serializes as it is written
 /// in the file.
 fn choice<T: Serialize>(field: T) -> SettingValue {
+    // A unit enum cannot fail to serialize to a string, so the fallback never
+    // runs; `choices_match_the_loader` reads every choice enum back to prove it.
     SettingValue::Str(
         toml::Value::try_from(field)
             .ok()

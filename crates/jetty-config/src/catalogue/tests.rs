@@ -127,7 +127,7 @@ fn numeric_ranges_match_the_loader() {
                 SettingValue::Float(min - step),
                 SettingValue::Float(max + step),
             ),
-            _ => continue,
+            Kind::Switch | Kind::Choice(_) | Kind::Font { .. } | Kind::Profile => continue,
         };
         checked += 1;
         for v in [&min, &max] {
@@ -147,7 +147,7 @@ fn numeric_ranges_match_the_loader() {
             assert!(below_err.is_err(), "{} = {below:?} loads", e.key);
         }
     }
-    assert_eq!(checked, 7, "every numeric entry is checked");
+    assert!(checked > 0, "no numeric entry was checked");
 }
 
 #[test]
@@ -164,13 +164,18 @@ fn choices_match_the_loader() {
                 .unwrap_or_else(|err| panic!("{} = {value:?}: {err}", e.key));
             assert_eq!(e.read(&s), str_value(value), "{}", e.key);
         }
-        assert!(
-            load_with(e, &str_value("nope")).is_err(),
-            "{} = nope",
-            e.key
-        );
+        let err = load_with(e, &str_value("nope")).unwrap_err().to_string();
+        let Some((_, expected)) = err.split_once("expected ") else {
+            // `colors.scheme` is checked against SCHEME_NAMES, not a serde
+            // enum; `the_scheme_choice_offers_every_scheme` guards it.
+            assert_eq!(e.key, "colors.scheme", "{err}");
+            continue;
+        };
+        let accepted: BTreeSet<&str> = expected.split('`').skip(1).step_by(2).collect();
+        let listed: BTreeSet<&str> = choices.iter().map(|(v, _)| *v).collect();
+        assert_eq!(listed, accepted, "{}", e.key);
     }
-    assert_eq!(checked, 9, "every choice entry is checked");
+    assert!(checked > 0, "no choice entry was checked");
 }
 
 #[test]

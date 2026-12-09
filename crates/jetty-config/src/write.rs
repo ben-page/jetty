@@ -1,4 +1,5 @@
-//! Writing one setting back to the config file.
+//! Writing setting edits back to the config file, batched, atomically and
+//! comment-preserving.
 
 use std::ffi::OsString;
 use std::fs;
@@ -47,6 +48,7 @@ impl SettingChange {
 }
 
 /// A value the config file holds.
+#[non_exhaustive]
 #[derive(Clone, Debug, PartialEq)]
 pub enum SettingValue {
     /// A boolean.
@@ -81,6 +83,7 @@ impl SettingValue {
 }
 
 /// One edit to the config file: set a key, or remove it.
+#[non_exhaustive]
 #[derive(Clone, Debug, PartialEq)]
 pub struct SettingEdit {
     /// A dotted path: `"scrollback_lines"` (top level) or `"font.size_px"`
@@ -159,6 +162,9 @@ fn apply(doc: &mut DocumentMut, edit: &SettingEdit) -> Result<(), String> {
         }
         _ => return Err(format!("{:?} is not a setting key", edit.key)),
     };
+    if table.is_none() && doc.get(key).is_some_and(|item| !item.is_value()) {
+        return Err(format!("{key} is a table, not a setting"));
+    }
     let Some(value) = &edit.value else {
         match table {
             None => {
@@ -572,11 +578,22 @@ mod tests {
     fn a_bad_key_is_an_error_not_a_panic() {
         let dir = tempfile::tempdir().unwrap();
         let p = file(&dir, BASE);
-        for key in ["", "a.b.c"] {
+        for key in ["", "a.b.c", ".x", "x."] {
             let err = write_settings(&p, &[edit(key, None)]).unwrap_err();
             assert!(matches!(err, ConfigError::Invalid { .. }), "{err:?}");
         }
         assert_eq!(fs::read_to_string(&p).unwrap(), BASE);
+    }
+
+    #[test]
+    fn a_root_key_that_is_a_table_is_not_removed_or_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = file(&dir, BASE);
+        for value in [None, Some(SettingValue::Str("x".into()))] {
+            let err = write_settings(&p, &[edit("font", value)]).unwrap_err();
+            assert!(matches!(err, ConfigError::Invalid { .. }), "{err:?}");
+            assert_eq!(fs::read_to_string(&p).unwrap(), BASE);
+        }
     }
 
     #[test]
