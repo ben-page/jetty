@@ -311,6 +311,20 @@ impl Router {
         }
     }
 
+    /// The Overview's Clear all: every live terminal, in every workspace,
+    /// is seen. `Seen` clears only New output, Done and Failed, so applying
+    /// it to all is exact.
+    pub(super) fn mark_all_seen(&mut self) {
+        let now = self.since_start();
+        let changed: Vec<TerminalId> = self
+            .terms
+            .keys()
+            .copied()
+            .filter(|t| self.status.apply(*t, StatusInput::Seen, now))
+            .collect();
+        self.status_changed(&changed);
+    }
+
     /// Every poll: samples the output counter and the foreground process of
     /// every live terminal, attached or not (one `foreground_pid` ioctl
     /// each, shared with the busy flags of `poll_busy` and the agent host's

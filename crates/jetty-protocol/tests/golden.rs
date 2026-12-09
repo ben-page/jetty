@@ -37,8 +37,8 @@ fn assert_bytes<T: serde::Serialize>(msg: &T, want: &str) {
 }
 
 #[test]
-fn proto_version_is_13() {
-    assert_eq!(PROTO_VERSION, 13);
+fn proto_version_is_14() {
+    assert_eq!(PROTO_VERSION, 14);
 }
 
 #[test]
@@ -48,7 +48,7 @@ fn client_messages_are_pinned() {
             proto: PROTO_VERSION,
             client_version: "jetty".into(),
         },
-        "08 00 00 00 00 0d 05 6a 65 74 74 79",
+        "08 00 00 00 00 0e 05 6a 65 74 74 79",
     );
     assert_bytes(
         &ClientMsg::Input {
@@ -612,4 +612,11 @@ fn query_messages_are_pinned() {
         &ClientMsg::ScrollToOffset { term, offset: 0 },
         "03 00 00 00 35 07 00",
     );
+}
+
+#[test]
+fn clear_all_is_pinned() {
+    // Appended in PROTO_VERSION 14, after ScrollToOffset: MarkAllSeen is ClientMsg variant 54 (0x36),
+    // a unit variant with no fields.
+    assert_bytes(&ClientMsg::MarkAllSeen, "01 00 00 00 36");
 }

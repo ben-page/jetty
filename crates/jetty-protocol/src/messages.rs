@@ -1249,6 +1249,9 @@ pub enum ClientMsg {
         /// The wanted `display_offset`.
         offset: u32,
     },
+    /// The Overview's Clear all: mark every terminal in every workspace seen,
+    /// as `MarkSeen` does for one. Appended in `PROTO_VERSION` 14.
+    MarkAllSeen,
 }
 
 /// Messages from server to client.
@@ -1518,7 +1521,13 @@ mod tests {
         msgs.extend(client_msgs_since_10());
         msgs.extend(client_msgs_since_12());
         msgs.extend(client_msgs_since_13());
+        msgs.extend(client_msgs_since_14());
         msgs
+    }
+
+    /// Client messages appended in `PROTO_VERSION` 14.
+    fn client_msgs_since_14() -> Vec<ClientMsg> {
+        vec![ClientMsg::MarkAllSeen]
     }
 
     /// Client messages appended in `PROTO_VERSION` 13.

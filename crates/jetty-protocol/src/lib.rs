@@ -63,4 +63,6 @@ pub use search::{CaseMode, Direction, PatternKind, SearchOutcome, SearchQuery};
 /// - 11: `ServerMsg::NeedsYou`, the count of terminals that need the user.
 /// - 12: `SearchVisible` with `ServerMsg::SearchMatches`, and `ScrollTo`.
 /// - 13: `ScrollToOffset`, an absolute viewport offset.
-pub const PROTO_VERSION: u32 = 13;
+/// - 14: `MarkAllSeen`; `Preview` may name the window's own terminal, and a subscribed window's panes
+///   count as hidden except its preview (#128).
+pub const PROTO_VERSION: u32 = 14;

@@ -227,10 +227,11 @@ impl Router {
     }
 
     /// Commands aimed at one terminal's PTY, emulator state or activity log,
-    /// and the answer to a consent request. Typing, pasting and marking seen
-    /// reach the terminals connection `w` shows (its workspace's and its
-    /// preview); everything else only its workspace's, so a preview never
-    /// resizes, scrolls or clicks the real terminal.
+    /// the answer to a consent request, and Clear all. Typing, pasting and
+    /// marking seen reach the terminals connection `w` shows (its
+    /// workspace's and its preview); Clear all reaches every terminal;
+    /// everything else only its workspace's, so a preview never resizes,
+    /// scrolls or clicks the real terminal.
     pub(super) fn terminal_command(&mut self, w: WindowId, msg: ClientMsg) {
         match msg {
             ClientMsg::ActivityOutput { term, entry } => {
@@ -256,6 +257,7 @@ impl Router {
                     self.status_input(t, StatusInput::Seen);
                 }
             }
+            ClientMsg::MarkAllSeen => self.mark_all_seen(),
             ClientMsg::Resize { term, cols, rows } => {
                 let t = term.into();
                 let done = self.guarded(w, t, "resize", |h| {

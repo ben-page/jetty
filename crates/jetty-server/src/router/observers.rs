@@ -11,7 +11,10 @@
 //! A preview streams a terminal to a connection that does not show it: a
 //! window with its Overview open, or an empty window. The terminal then counts
 //! as visible (R9), and the connection may type into it, but never resizes,
-//! scrolls or clicks it: those stay with the window showing it.
+//! scrolls or clicks it: those stay with the window showing it. A window may
+//! also preview a terminal of its own workspace; one it shows is not streamed
+//! again. While a window's Overview is open, its panes count as hidden and
+//! only its preview as shown (#128).
 
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -24,7 +27,7 @@ use jetty_protocol::{
 use super::launch::launch_of;
 use super::overview_actions::is_row_action;
 use super::status::publish_visibility;
-use super::{Carried, Client, Router, now_unix, shown_set, stream};
+use super::{Carried, Client, Router, now_unix, shown_set, stream, streamed_set};
 use crate::client::ClientLink;
 use crate::overview_view::overview_view;
 use crate::view::{ViewInputs, session_views};
@@ -55,8 +58,8 @@ pub(super) struct Observer {
     pub(super) prefs: ClientPrefs,
 }
 
-/// Whether a connection other than `w` streams terminal `t`: a window
-/// showing it or previewing it, or an empty window previewing it.
+/// Whether a connection other than `w` counts terminal `t` as shown: a
+/// window showing it (see `shown_set`), or an empty window previewing it.
 pub(super) fn shown_elsewhere<'a>(
     clients: &'a BTreeMap<WindowId, Client>,
     observers: &'a BTreeMap<WindowId, Observer>,
@@ -205,10 +208,11 @@ impl Router {
                 let fx = self.end_everything(now_unix());
                 self.apply(fx);
             }
-            // Limited to its preview there.
+            // Limited to its preview there, except Clear all.
             msg @ (ClientMsg::Input { .. }
             | ClientMsg::Paste { .. }
-            | ClientMsg::MarkSeen { .. }) => {
+            | ClientMsg::MarkSeen { .. }
+            | ClientMsg::MarkAllSeen) => {
                 self.terminal_command(w, msg);
             }
             msg if is_row_action(&msg) => self.row_action(w, msg),
@@ -283,24 +287,27 @@ impl Router {
     }
 
     /// Window `w` starts or stops receiving the Overview; starting sends a
-    /// fresh view, stopping ends its preview.
+    /// fresh view, stopping ends its preview. Its panes count as hidden
+    /// while it receives it, and as shown again once it stops.
     pub(super) fn subscribe_overview(&mut self, w: WindowId, on: bool) {
-        if !on {
-            self.set_preview(w, None);
-        }
         let Some(c) = self.clients.get_mut(&w) else {
             return;
         };
         c.subscribed = on;
         if on {
+            let shown = shown_set(&c.visible, c.preview, on);
+            self.publish_shown(w, shown);
             self.want_fresh_overview(w);
+        } else {
+            // Publishes its panes as shown, with the preview gone.
+            self.set_preview(w, None);
         }
     }
 
     /// Connection `w` previews `term` (or nothing): a subscribed window or an
     /// empty window. Its session streams the terminal (a full update, then
-    /// damage) and the terminal counts as visible. An unknown or exited
-    /// terminal clears the preview.
+    /// damage) unless its window shows it already, and the terminal counts
+    /// as visible. An unknown or exited terminal clears the preview.
     pub(super) fn set_preview(&mut self, w: WindowId, term: Option<TerminalId>) {
         let term = term.filter(|t| self.terms.contains_key(t));
         let now = self.since_start();
@@ -308,13 +315,13 @@ impl Router {
             if !c.subscribed && term.is_some() {
                 return;
             }
-            let (shown, only) = shown_set(&c.visible, term);
-            let elsewhere = shown_elsewhere(&self.clients, &self.observers, w);
-            publish_visibility(&mut self.status, elsewhere, (&c.shown, &shown), now);
+            let shown = shown_set(&c.visible, term, c.subscribed);
+            let (streamed, only) = streamed_set(&c.visible, term);
+            self.publish_shown(w, shown);
             if let Some(c) = self.clients.get_mut(&w) {
                 c.preview = term;
             }
-            self.stream_shown(w, shown, only);
+            self.stream(w, streamed, only);
         } else if let Some(o) = self
             .observers
             .get(&w)
@@ -382,15 +389,17 @@ impl Router {
     }
 
     /// Whether someone is looking at terminal `t`: a focused window shows
-    /// it in its active tab (or as its shown scratch), or a focused window
-    /// with its Overview open, or a focused empty window, previews it.
+    /// it in its active tab (or as its shown scratch) with its Overview
+    /// closed, or a focused window with its Overview open, or a focused
+    /// empty window, previews it.
     pub(super) fn looking(&self, t: TerminalId) -> bool {
-        self.clients.values().any(|c| {
-            c.focused && (c.visible.contains(&t) || (c.subscribed && c.preview == Some(t)))
-        }) || self
-            .observers
+        self.clients
             .values()
-            .any(|o| o.role == Role::EmptyWindow && o.focused && o.preview == Some(t))
+            .any(|c| c.focused && c.shown.contains(&t))
+            || self
+                .observers
+                .values()
+                .any(|o| o.role == Role::EmptyWindow && o.focused && o.preview == Some(t))
     }
 
     /// Whether anyone receives the Overview.

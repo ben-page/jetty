@@ -111,7 +111,10 @@ struct Client {
     /// Terminals of the active tab, plus the scratch terminal while shown.
     visible: Vec<TerminalId>,
     /// What its session streams: `visible` plus the preview (see
-    /// [`shown_set`]).
+    /// [`streamed_set`]).
+    streamed: Vec<TerminalId>,
+    /// What counts as shown for statuses (`Visible`) and looking: `visible`,
+    /// or only the preview while its Overview is open (see [`shown_set`]).
     shown: Vec<TerminalId>,
     /// The preview while the window does not also show it: its session does
     /// not consume its damage (see `crate::damage`).
@@ -148,14 +151,30 @@ struct Carried {
 
 /// The terminals a window streams: those it shows (`visible`) and the one
 /// its Overview previews, once each; and the preview when only previewed.
-fn shown_set(
+/// A preview of a terminal it shows is not streamed again.
+fn streamed_set(
     visible: &[TerminalId],
     preview: Option<TerminalId>,
 ) -> (Vec<TerminalId>, Option<TerminalId>) {
     let only = preview.filter(|p| !visible.contains(p));
-    let mut shown = visible.to_vec();
-    shown.extend(only);
-    (shown, only)
+    let mut streamed = visible.to_vec();
+    streamed.extend(only);
+    (streamed, only)
+}
+
+/// The terminals a window counts as shown (statuses and looking): those it
+/// shows (`visible`), or while `subscribed` only the one its Overview
+/// previews, since the Overview covers its panes (#128).
+fn shown_set(
+    visible: &[TerminalId],
+    preview: Option<TerminalId>,
+    subscribed: bool,
+) -> Vec<TerminalId> {
+    if subscribed {
+        preview.into_iter().collect()
+    } else {
+        streamed_set(visible, preview).0
+    }
 }
 
 pub(crate) struct Router {
@@ -463,7 +482,9 @@ impl Router {
                 workspace: ws,
                 terms: Vec::new(),
                 visible: Vec::new(),
-                // An empty window's session already streams its preview.
+                // An empty window's session already streams its preview,
+                // which alone counts as shown while its Overview is open.
+                streamed: carried.preview.into_iter().collect(),
                 shown: carried.preview.into_iter().collect(),
                 preview_only: carried.preview,
                 busy: HashMap::new(),
@@ -509,7 +530,8 @@ impl Router {
         let Some(c) = self.clients.remove(&w) else {
             return false;
         };
-        self.damage.set_shown(&c.link.damage, &c.shown, &[], None);
+        self.damage
+            .set_shown(&c.link.damage, &c.streamed, &[], None);
         let now = self.since_start();
         let elsewhere = shown_elsewhere(&self.clients, &self.observers, w);
         publish_visibility(&mut self.status, elsewhere, (&c.shown, &[]), now);
@@ -526,7 +548,8 @@ impl Router {
         let Some(c) = self.clients.remove(&w) else {
             return;
         };
-        self.damage.set_shown(&c.link.damage, &c.shown, &[], None);
+        self.damage
+            .set_shown(&c.link.damage, &c.streamed, &[], None);
         let now = self.since_start();
         let elsewhere = shown_elsewhere(&self.clients, &self.observers, w);
         publish_visibility(&mut self.status, elsewhere, (&c.shown, &[]), now);
@@ -701,7 +724,6 @@ impl Router {
     fn refresh(&mut self, ws: WorkspaceId) {
         // Titles that follow a folder change through here without `apply`.
         self.overview_dirty = true;
-        let now = self.since_start();
         let Some(wk) = self.model.workspace(ws) else {
             return;
         };
@@ -717,11 +739,11 @@ impl Router {
         let Some(c) = self.clients.get(&w) else {
             return;
         };
-        let (shown, only) = shown_set(&visible, c.preview);
+        let (streamed, only) = streamed_set(&visible, c.preview);
+        let shown = shown_set(&visible, c.preview, c.subscribed);
         // Before the view, so a status timer this lets fire is in it.
-        let elsewhere = shown_elsewhere(&self.clients, &self.observers, w);
-        publish_visibility(&mut self.status, elsewhere, (&c.shown, &shown), now);
-        let Some(c) = self.clients.get_mut(&w) else {
+        self.publish_shown(w, shown);
+        let (Some(wk), Some(c)) = (self.model.workspace(ws), self.clients.get_mut(&w)) else {
             return;
         };
         let terms = &self.terms;
@@ -742,7 +764,7 @@ impl Router {
         c.terms = terms;
         let reshown = visible != c.visible;
         c.visible = visible;
-        self.stream_shown(w, shown, only);
+        self.stream(w, streamed, only);
         // After the view, so the window knows the terminals first.
         self.terminals_entered(w, &entered);
         if reshown {
@@ -750,18 +772,38 @@ impl Router {
         }
     }
 
-    /// Makes window `w`'s session stream `shown`, with `only` (the preview,
-    /// when only previewed) in full (see [`shown_set`]). Statuses are the
-    /// caller's (`publish_visibility`).
-    fn stream_shown(&mut self, w: WindowId, shown: Vec<TerminalId>, only: Option<TerminalId>) {
+    /// Window `w` now counts `shown` as shown (see [`shown_set`]): tells the
+    /// status engines what it stopped and started showing.
+    fn publish_shown(&mut self, w: WindowId, shown: Vec<TerminalId>) {
+        let Some(c) = self.clients.get(&w) else {
+            return;
+        };
+        let now = self.since_start();
+        let elsewhere = shown_elsewhere(&self.clients, &self.observers, w);
+        publish_visibility(&mut self.status, elsewhere, (&c.shown, &shown), now);
+        if let Some(c) = self.clients.get_mut(&w) {
+            c.shown = shown;
+        }
+    }
+
+    /// Makes window `w`'s session stream `streamed`, with `only` (the
+    /// preview, when only previewed) in full (see [`streamed_set`]).
+    /// Statuses are the caller's ([`publish_shown`](Self::publish_shown)).
+    fn stream(&mut self, w: WindowId, streamed: Vec<TerminalId>, only: Option<TerminalId>) {
         let Some(c) = self.clients.get_mut(&w) else {
             return;
         };
-        if shown == c.shown && only == c.preview_only {
+        if streamed == c.streamed && only == c.preview_only {
             return;
         }
-        stream(&self.damage, &self.terms, &c.link, (&c.shown, &shown), only);
-        c.shown = shown;
+        stream(
+            &self.damage,
+            &self.terms,
+            &c.link,
+            (&c.streamed, &streamed),
+            only,
+        );
+        c.streamed = streamed;
         c.preview_only = only;
     }
 

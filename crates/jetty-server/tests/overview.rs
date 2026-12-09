@@ -6,8 +6,9 @@
 //!
 //! What the Overview offers: previewing and typing into any terminal,
 //! revealing one (raising the window that shows it), attention, row actions
-//! by id, an empty window choosing a workspace, and the tray receiving every
-//! program notification.
+//! by id, Clear all (every workspace), an empty window choosing a workspace,
+//! and the tray receiving every program notification. While a window's
+//! Overview is open, only its preview counts as looked at (#128).
 
 #![allow(clippy::expect_used)]
 mod common;
@@ -19,7 +20,8 @@ use jetty_platform::set_read_timeout;
 use jetty_protocol::{
     AttachTo, AttentionView, ClientMsg, ClientPrefs, FrameReader, KeyCode, KeyEvent, KeyKind,
     KeyName, NotifySourceView, OverviewRequest, OverviewTerminal, OverviewView, PROTO_VERSION,
-    ServerMsg, StatusView, TerminalId, WindowModeView, WorkspaceId, write_msg,
+    ServerMsg, SplitDir, StatusView, TerminalId, WindowModeView, WorkspaceId, WorkspaceView,
+    write_msg,
 };
 
 const QUIET: Duration = Duration::from_millis(300);
@@ -177,26 +179,27 @@ fn empty_window_and_tray_do_not_keep_the_server_alive() {
 fn looking_follows_window_focus_and_active_tab() {
     let server = TestServer::start();
     let (mut a, t1) = attach(&server);
-    a.send(&ClientMsg::SubscribeOverview { on: true });
-    let v = a.wait_overview(|v| v.workspaces.len() == 1);
+    // Watched from the tray: a window's own Overview covers its panes (#128).
+    let mut tray = attach_with(&server, AttachTo::Tray);
+    let v = tray.wait_overview(|v| v.workspaces.len() == 1);
     assert_eq!(looking(&v), Vec::<u64>::new(), "an unfocused window");
 
     a.send(&ClientMsg::WindowFocused { focused: true });
-    a.wait_overview(|v| looking(v) == [t1]);
+    tray.wait_overview(|v| looking(v) == [t1]);
 
     a.send(&ClientMsg::NewTab { cwd_from: None });
     let ws = a.wait_workspace(|w| w.tabs.len() == 2);
     let t2 = active_terms(&ws)[0];
-    a.wait_overview(|v| looking(v) == [t2]);
+    tray.wait_overview(|v| looking(v) == [t2]);
 
     a.send(&ClientMsg::SelectTab { index: 0 });
-    a.wait_overview(|v| looking(v) == [t1]);
+    tray.wait_overview(|v| looking(v) == [t1]);
 
     // An empty window, focused, previews nothing: it looks at nothing.
     let mut empty = attach_with(&server, AttachTo::Overview);
     empty.send(&ClientMsg::WindowFocused { focused: true });
     a.send(&ClientMsg::WindowFocused { focused: false });
-    a.wait_overview(|v| looking(v).is_empty());
+    tray.wait_overview(|v| looking(v).is_empty());
     empty.wait_overview(|v| looking(v).is_empty());
 }
 
@@ -976,6 +979,154 @@ fn a_preview_of_a_terminal_that_ends_is_cleared() {
     preview(&a, Some(tb));
     sync(&mut a, tb, "again");
     assert!(!b.screen_text(tb).contains("stale-42"));
+}
+
+/// A program report that its task is done (OSC 7501).
+const DONE: &str = r"printf '\033]7501;state=done\033\\'";
+
+/// Terminal `t`'s status in the Overview.
+fn status_in(v: &OverviewView, t: u64) -> Option<StatusView> {
+    terminal(v, t).map(|o| o.view.status)
+}
+
+/// Gives window `c` a second tab, then makes its first tab's terminal Done
+/// and the second tab's terminal New output (output while hidden); returns
+/// both, with the first tab active.
+fn done_and_new_output(c: &mut TestClient) -> (u64, u64) {
+    let done = active_terms(c.workspace.as_ref().expect("view"))[0];
+    c.send(&ClientMsg::NewTab { cwd_from: None });
+    let ws = c.wait_workspace(|w| w.tabs.len() == 2 && w.active_tab == 1);
+    let new = active_terms(&ws)[0];
+    c.type_str(done, &format!("{DONE}\r"));
+    c.send(&ClientMsg::SelectTab { index: 0 });
+    c.wait_workspace(|w| w.active_tab == 0);
+    c.type_str(new, "echo out-$((40+2))\r");
+    let status =
+        |w: &WorkspaceView, t: u64| w.terminals.iter().find(|v| v.id.0 == t).map(|v| v.status);
+    c.wait_workspace(|w| {
+        status(w, done) == Some(StatusView::Done) && status(w, new) == Some(StatusView::NewOutput)
+    });
+    (done, new)
+}
+
+/// Window `a` with a Done and a New output terminal, and a detached
+/// workspace with the same; returns `a` and the four terminals.
+fn four_to_clear(server: &TestServer) -> (TestClient, [u64; 4]) {
+    // `a` first: a window attaching later would take the detached workspace.
+    let (mut a, _) = attach(server);
+    let (a1, a2) = done_and_new_output(&mut a);
+    let (mut b, _) = attach(server);
+    let (b1, b2) = done_and_new_output(&mut b);
+    b.send(&ClientMsg::Detach);
+    b.wait_eof();
+    (a, [a1, a2, b1, b2])
+}
+
+#[test]
+fn mark_all_seen_clears_every_workspace() {
+    let server = TestServer::start();
+    let (mut a, four) = four_to_clear(&server);
+    a.send(&ClientMsg::SubscribeOverview { on: true });
+    a.wait_overview(|v| {
+        four.iter()
+            .all(|t| status_in(v, *t) != Some(StatusView::Idle))
+    });
+
+    a.send(&ClientMsg::MarkAllSeen);
+    a.wait_overview(|v| {
+        four.iter()
+            .all(|t| status_in(v, *t) == Some(StatusView::Idle))
+    });
+}
+
+#[test]
+fn mark_all_seen_from_an_empty_window() {
+    let server = TestServer::start();
+    let (_a, four) = four_to_clear(&server);
+    let mut e = attach_with(&server, AttachTo::Overview);
+    e.wait_overview(|v| {
+        four.iter()
+            .all(|t| status_in(v, *t) != Some(StatusView::Idle))
+    });
+
+    e.send(&ClientMsg::MarkAllSeen);
+    e.wait_overview(|v| {
+        four.iter()
+            .all(|t| status_in(v, *t) == Some(StatusView::Idle))
+    });
+}
+
+/// A focused window showing two terminals side by side, with its Overview
+/// open on the first; returns it and both terminals.
+fn split_window_previewing_its_first(server: &TestServer) -> (TestClient, u64, u64) {
+    let (mut a, t1) = attach(server);
+    a.send(&ClientMsg::Split {
+        term: TerminalId::from(t1),
+        dir: SplitDir::Right,
+    });
+    let ws = a.wait_workspace(|w| leaves(&w.tabs[0]).len() == 2);
+    let t2 = leaves(&ws.tabs[0])[1];
+    a.send(&ClientMsg::WindowFocused { focused: true });
+    // Subscribes; its first view comes before the preview.
+    round_trip(&mut a);
+    preview(&a, Some(t1));
+    round_trip(&mut a);
+    (a, t1, t2)
+}
+
+#[test]
+fn subscribed_window_panes_are_not_looked_at() {
+    let server = TestServer::start();
+    let (mut a, t1, t2) = split_window_previewing_its_first(&server);
+    let v = a.overview.clone().expect("overview");
+    assert_eq!(looking(&v), [t1], "only the preview is looked at");
+
+    a.type_str(t2, "echo behind-$((40+2))\r");
+    a.wait_overview(|v| status_in(v, t2) == Some(StatusView::NewOutput));
+}
+
+#[test]
+fn closing_the_overview_restores_looked_at() {
+    let server = TestServer::start();
+    let (a, t1, t2) = split_window_previewing_its_first(&server);
+    let mut tray = attach_with(&server, AttachTo::Tray);
+    tray.wait_overview(|v| looking(v) == [t1]);
+
+    a.send(&ClientMsg::SubscribeOverview { on: false });
+    preview(&a, None);
+    tray.wait_overview(|v| looking(v) == [t1, t2]);
+}
+
+/// Reads `c` until nothing arrives for `QUIET`, counting full updates of
+/// terminal `t`.
+fn full_updates_until_quiet(c: &mut TestClient, t: u64) -> usize {
+    let mut n = 0;
+    while let Some(r) = c.next(QUIET) {
+        if matches!(&r.msg, ServerMsg::TermUpdate(u) if u.term.0 == t && u.full) {
+            n += 1;
+        }
+    }
+    n
+}
+
+#[test]
+fn previewing_an_own_terminal_does_not_restream_it() {
+    let server = TestServer::start();
+    let (_b, tb) = attach(&server);
+    let (mut a, t1) = attach(&server);
+    a.wait_until("first update", |c| c.size_of(t1).is_some());
+    a.send(&ClientMsg::SubscribeOverview { on: true });
+    a.drain_quiet(QUIET);
+
+    preview(&a, Some(t1));
+    assert_eq!(
+        full_updates_until_quiet(&mut a, t1),
+        0,
+        "own terminal re-streamed"
+    );
+    // The count sees a stream starting: another window's terminal starts with one.
+    preview(&a, Some(tb));
+    assert_eq!(full_updates_until_quiet(&mut a, tb), 1, "foreign preview");
 }
 
 /// A launcher that reports each launch on a channel.
