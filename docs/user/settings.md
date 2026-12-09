@@ -121,6 +121,12 @@ The server reads `[status]` once at start; a change needs a server restart.
 
 View > Activity panel (Ctrl+Shift+Y), or the tab and pane menus, show or hide one terminal's panel in this window.
 
+## `[overview]`
+
+| Setting | Default | Range |
+|---|---|---|
+| `rows` | `"auto"` | `auto`, `one-line` or `two-line`; auto gives each row one line when the list is about 520 pt wide or more, else two |
+
 ## `[notifications]` and `[tray]`
 
 | Setting | Default | Range |

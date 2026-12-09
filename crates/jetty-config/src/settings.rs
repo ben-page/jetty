@@ -470,6 +470,29 @@ impl ActivityPanelSettings {
     }
 }
 
+/// How the Overview lays out each row (`[overview] rows`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
+pub enum RowLayout {
+    /// One line per row when the list is wide enough, else two (default).
+    #[default]
+    Auto,
+    /// Always one line per row.
+    OneLine,
+    /// Always two lines per row.
+    TwoLine,
+}
+
+/// The Overview (`[overview]`).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct OverviewSettings {
+    /// One- or two-line rows. Default [`RowLayout::Auto`].
+    pub rows: RowLayout,
+}
+
 /// Terminal colors.
 ///
 /// Defaults are the `crisp-dark` scheme: foreground `#dadada`, background
@@ -600,6 +623,8 @@ pub struct Settings {
     pub status: StatusSettings,
     /// The activity panel (`[activity_panel]`).
     pub activity_panel: ActivityPanelSettings,
+    /// The Overview (`[overview]`).
+    pub overview: OverviewSettings,
     /// Which attention changes notify (`[notifications]`).
     pub notifications: NotificationSettings,
     /// The tray icon (`[tray]`).
@@ -626,6 +651,7 @@ impl Default for Settings {
             workspaces: WorkspaceSettings::default(),
             status: StatusSettings::default(),
             activity_panel: ActivityPanelSettings::default(),
+            overview: OverviewSettings::default(),
             notifications: NotificationSettings::default(),
             tray: TraySettings::default(),
         }
@@ -1273,6 +1299,45 @@ mod tests {
                 matches!(load(&p), Err(ConfigError::Parse { .. })),
                 "should reject {text:?}"
             );
+        }
+    }
+
+    #[test]
+    fn overview_rows_defaults_to_auto() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(Settings::default().overview.rows, RowLayout::Auto);
+        let p = write(&dir, "scrollback_lines = 500\n");
+        assert_eq!(load(&p).unwrap().overview.rows, RowLayout::Auto);
+    }
+
+    #[test]
+    fn overview_rows_parses_each_value() {
+        let dir = tempfile::tempdir().unwrap();
+        for (text, want) in [
+            ("auto", RowLayout::Auto),
+            ("one-line", RowLayout::OneLine),
+            ("two-line", RowLayout::TwoLine),
+        ] {
+            let p = write(&dir, &format!("[overview]\nrows = \"{text}\"\n"));
+            assert_eq!(load(&p).unwrap().overview.rows, want, "{text}");
+        }
+    }
+
+    #[test]
+    fn overview_rows_rejects_others() {
+        let dir = tempfile::tempdir().unwrap();
+        for text in [
+            "[overview]\nrows = \"compact\"\n",
+            "[overview]\nrow = \"auto\"\n",
+        ] {
+            let p = write(&dir, text);
+            // The error points at line 2, inside the [overview] table.
+            match load(&p).unwrap_err() {
+                ConfigError::Parse { line, message, .. } => {
+                    assert_eq!(line, 2, "{text:?}: {message}");
+                }
+                e => panic!("{text:?}: unexpected {e:?}"),
+            }
         }
     }
 
