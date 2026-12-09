@@ -39,7 +39,9 @@ use std::time::Duration;
 
 use crossbeam_channel::unbounded;
 use egui::output::IMEOutput;
-use egui::{Event, LayerId, Modifiers, PointerButton, Pos2, RawInput, Rect, pos2};
+use egui::{
+    Event, FullOutput, Galley, LayerId, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape, pos2,
+};
 use jetty_config::{SettingChange, Settings};
 use jetty_core::{ClientState, ClientStateStore, StoreError};
 use jetty_protocol::{
@@ -47,9 +49,10 @@ use jetty_protocol::{
     WorkspaceView,
 };
 
+use super::dialog_frame::modal_id;
 use super::{
-    ActivityState, ClientApp, Geometry, Link, ProfileState, RenderChanges, ScratchUi, ShotState,
-    StatusState, chrome, empty_window, load_bindings, raise, windows, workspaces,
+    ActivityState, ClientApp, Dialog, Geometry, Link, ProfileState, RenderChanges, ScratchUi,
+    ShotState, StatusState, chrome, empty_window, load_bindings, raise, windows, workspaces,
 };
 use crate::new_button::NewShortcuts;
 use crate::term_view::TermView;
@@ -123,6 +126,72 @@ pub(super) fn term_view(cols: u16, rows: u16, history: u32, offset: u32) -> Term
         .map(|line| Pos::new(ScreenView::Primary, line, 0))
         .collect();
     v
+}
+
+/// A window `w` × `h` points at the origin.
+pub(super) fn window(w: f32, h: f32) -> Rect {
+    Rect::from_min_max(pos2(0.0, 0.0), pos2(w, h))
+}
+
+/// `app` with `dialog` open, shown for a few passes in `screen`.
+pub(super) fn shown(dialog: Dialog, screen: Rect) -> (ClientApp, FullOutput) {
+    let mut app = ClientApp::for_test();
+    app.dialog = Some(dialog);
+    let out = app.show_dialog(screen, 8, Vec::new());
+    (app, out)
+}
+
+/// The dialog's rect: the modal's `Area` rect from egui's memory (the
+/// area's size is its contents', the frame; the backdrop is a child `Ui`
+/// that does not grow it).
+pub(super) fn dialog_rect(app: &ClientApp) -> Rect {
+    app.ctx
+        .memory(|m| m.area_rect(modal_id()))
+        .expect("the dialog is shown")
+}
+
+/// Every shape egui drew, nested lists flattened.
+pub(super) fn shapes(out: &FullOutput) -> Vec<&Shape> {
+    fn walk<'a>(s: &'a Shape, all: &mut Vec<&'a Shape>) {
+        if let Shape::Vec(v) = s {
+            for s in v {
+                walk(s, all);
+            }
+        } else {
+            all.push(s);
+        }
+    }
+    let mut all = Vec::new();
+    for c in &out.shapes {
+        walk(&c.shape, &mut all);
+    }
+    all
+}
+
+/// The drawn galley of `text` and its rect on screen.
+pub(super) fn text(out: &FullOutput, text: &str) -> (std::sync::Arc<Galley>, Rect) {
+    shapes(out)
+        .into_iter()
+        .find_map(|s| match s {
+            Shape::Text(t) if t.galley.text() == text => {
+                Some((t.galley.clone(), t.galley.rect.translate(t.pos.to_vec2())))
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("{text:?} is drawn"))
+}
+
+/// The button labelled `label`: the smallest drawn rect around its text.
+pub(super) fn button(out: &FullOutput, label: &str) -> Rect {
+    let (_, inside) = text(out, label);
+    shapes(out)
+        .into_iter()
+        .filter_map(|s| match s {
+            Shape::Rect(r) if r.rect.contains_rect(inside) => Some(r.rect),
+            _ => None,
+        })
+        .min_by(|a, b| a.area().total_cmp(&b.area()))
+        .unwrap_or_else(|| panic!("{label:?} has a button"))
 }
 
 /// One pass's input: the window is `screen`, the clock reads `time`.

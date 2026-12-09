@@ -265,6 +265,37 @@ struct Part {
     data: Vec<u8>,
 }
 
+/// The installed font families, as the settings dialog lists them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FontFamilies {
+    /// The families with a monospaced face; a subset of `all`.
+    pub monospace: Vec<String>,
+    /// Every family.
+    pub all: Vec<String>,
+}
+
+impl FontFamilies {
+    /// The families of `faces`, each `(family name, monospaced)`: sorted case-insensitively,
+    /// without duplicates. Hidden families (a name starting with `.`) are left out.
+    fn from_faces<'a>(faces: impl IntoIterator<Item = (&'a str, bool)>) -> Self {
+        let mut f = Self::default();
+        for (name, monospaced) in faces {
+            if name.is_empty() || name.starts_with('.') {
+                continue;
+            }
+            f.all.push(name.to_owned());
+            if monospaced {
+                f.monospace.push(name.to_owned());
+            }
+        }
+        for list in [&mut f.monospace, &mut f.all] {
+            list.sort_by_cached_key(|n| (n.to_lowercase(), n.clone()));
+            list.dedup();
+        }
+        f
+    }
+}
+
 /// Shapes and rasterizes cell text into the [`Sheet`], caching by (text, bold, italic).
 pub struct Atlas {
     fonts: FontSystem,
@@ -412,6 +443,18 @@ impl Atlas {
     #[cfg(test)]
     fn cache_len(&self) -> usize {
         self.cache.len()
+    }
+
+    /// The installed font families, read from the font database already in memory (no file
+    /// I/O): each face's first family name.
+    #[must_use]
+    pub fn font_families(&self) -> FontFamilies {
+        FontFamilies::from_faces(
+            self.fonts
+                .db()
+                .faces()
+                .filter_map(|f| f.families.first().map(|(n, _)| (n.as_str(), f.monospaced))),
+        )
     }
 
     /// Glyphs rasterized since the last call.
@@ -714,6 +757,43 @@ mod tests {
         ));
         assert!(!glyph_box_ok(0, 5, 9.0, 18.0));
         assert!(max_glyph_edge(1000.0, 2000.0) <= MAX_SIZE - 2);
+    }
+
+    /// Whether `names` is in strictly increasing case-insensitive order (exact order breaking
+    /// ties), so sorted and without duplicates.
+    fn sorted_unique(names: &[String]) -> bool {
+        names.windows(2).all(|w| {
+            let key = |s: &String| (s.to_lowercase(), s.clone());
+            key(&w[0]) < key(&w[1])
+        })
+    }
+
+    #[test]
+    fn font_families_are_sorted_unique_and_monospace_is_a_subset() {
+        let faces = [
+            ("Noto Sans", false),
+            ("DejaVu Sans Mono", true),
+            ("noto sans", false),
+            ("DejaVu Sans Mono", true),
+            ("Noto Sans", false),
+            (".Hidden", true),
+            ("Fira Code", true),
+            ("Fira Code", false),
+        ];
+        let f = FontFamilies::from_faces(faces);
+        assert_eq!(
+            f.all,
+            ["DejaVu Sans Mono", "Fira Code", "Noto Sans", "noto sans"]
+        );
+        assert_eq!(f.monospace, ["DejaVu Sans Mono", "Fira Code"]);
+
+        // The system's own fonts, as every other `Atlas` test uses.
+        let atlas = Atlas::new(&FontSettings::default(), "Noto Color Emoji", 1.0);
+        let f = atlas.font_families();
+        assert!(!f.all.is_empty(), "the system has fonts");
+        assert!(sorted_unique(&f.all), "{:?}", f.all);
+        assert!(sorted_unique(&f.monospace), "{:?}", f.monospace);
+        assert!(f.monospace.iter().all(|m| f.all.contains(m)));
     }
 
     #[test]

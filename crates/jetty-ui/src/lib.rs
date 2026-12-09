@@ -48,8 +48,6 @@ pub mod scrollbar;
 pub mod search;
 pub mod select_mode;
 pub mod selection;
-// The dialog window uses the rest of the draft and the search in the next change.
-#[cfg_attr(not(test), allow(dead_code))]
 mod settings_dialog;
 pub mod shortcuts;
 pub mod status;

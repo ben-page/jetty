@@ -327,15 +327,18 @@ impl ClientApp {
     }
 
     /// Applies color, font, emoji font, cursor style, opacity, ligature and scale changes to the
-    /// renderer.
+    /// renderer, and gives a newly opened settings dialog the installed font families.
     fn apply_render_changes(&mut self, rs: &egui_wgpu::RenderState) {
         let changes = std::mem::take(&mut self.render_changes);
+        // Before the early return: opening the dialog changes nothing else.
+        let font_list = changes.font_list && matches!(self.dialog, Some(Dialog::Settings(_)));
         if !changes.colors
             && !changes.font
             && !changes.emoji
             && !changes.cursor
             && !changes.opacity
             && !changes.ligatures
+            && !font_list
         {
             return;
         }
@@ -364,6 +367,10 @@ impl ClientApp {
             res.shared.set_font(&font, self.ppp);
             self.cell_px = res.shared.cell_size();
             self.geom.valid = false;
+        }
+        if font_list && let Some(Dialog::Settings(d)) = &mut self.dialog {
+            // The font database in memory: no file I/O.
+            d.fonts = res.shared.font_families();
         }
     }
 

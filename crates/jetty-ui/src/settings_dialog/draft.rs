@@ -50,6 +50,8 @@ impl Draft {
         index_of(e).is_some_and(|i| self.edits.contains_key(&i))
     }
 
+    // Save and the discard prompt use it in the next change.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn is_dirty(&self) -> bool {
         !self.edits.is_empty()
     }
@@ -74,6 +76,8 @@ impl Draft {
     }
 
     /// Every edit, in catalogue order.
+    // Save uses it in the next change.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn edits(&self) -> Vec<SettingEdit> {
         self.edits
             .iter()

@@ -300,9 +300,8 @@ enum Dialog {
     Palette(Palette),
     /// The keyboard shortcuts, as (what, keys) rows built when it opened.
     Shortcuts(Vec<(String, crate::help::ShortcutKeys)>),
-    /// The settings dialog (drawn from a later change; see `settings_view`).
-    #[cfg_attr(not(test), allow(dead_code))]
-    Settings(settings_view::SettingsDialog),
+    /// The settings dialog (boxed: it is much larger than the rest).
+    Settings(Box<settings_view::SettingsDialog>),
     /// Version and license.
     About,
     /// Asks before reopening a session and running its last command again.
@@ -342,6 +341,8 @@ struct RenderChanges {
     cursor: bool,
     opacity: bool,
     ligatures: bool,
+    /// The open settings dialog wants the installed font families.
+    font_list: bool,
 }
 
 /// The notice for a changed `[window] opacity` (D12): a window opened opaque cannot turn
@@ -536,7 +537,9 @@ pub struct ClientApp {
     /// Saves tab bar and font size choices to the config file; `None` if its thread did not start.
     settings_writer: Option<persist::SettingsWriter>,
     settings_rx: Receiver<Result<Settings, ConfigError>>,
-    /// The config file, for the Settings entry's notice.
+    /// The config file, which the settings dialog's Open config.toml opens.
+    // Open config.toml is wired by a later change.
+    #[allow(dead_code)]
     settings_path: PathBuf,
     tab_style: TabStyle,
     tab_position: TabPosition,

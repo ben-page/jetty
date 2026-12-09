@@ -12,7 +12,7 @@
 //! left-aligned. egui centres the modal by last frame's size, so a frame that
 //! changes the size asks for another.
 
-use egui::{Align, Frame, Id, Layout, Modal, ScrollArea, TextWrapMode, Ui, vec2};
+use egui::{Align, Frame, Id, Layout, Modal, ScrollArea, TextWrapMode, Ui, Vec2, vec2};
 
 /// The frame's inner margin, in points.
 pub(super) const PAD: f32 = 20.0;
@@ -99,31 +99,80 @@ pub(super) fn dialog<R>(
     inner
 }
 
+/// Shows the open dialog for one frame at a fixed size: [`max_width`] of
+/// `cap.x` wide and `cap.y` or nine tenths of the window high, whichever is
+/// less, padding included. `body` gets the whole inner width and the inner
+/// height less the button row, and scrolls on its own. In the button row,
+/// `left` is drawn at the left edge, then `buttons` right-aligned, added left
+/// to right in reading order. Returns what `buttons` returns.
+pub(super) fn sized<R>(
+    ctx: &egui::Context,
+    cap: Vec2,
+    body: impl FnOnce(&mut Ui),
+    left: impl FnOnce(&mut Ui),
+    buttons: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let window = ctx.content_rect();
+    let frame = Frame::popup(&ctx.global_style()).inner_margin(PAD);
+    // The padding and the frame's stroke: the cap is the outer size.
+    let edges = frame.total_margin().sum();
+    let outer = vec2(
+        max_width(cap.x, window.width()),
+        cap.y.min(window.height() * 0.9),
+    );
+    let inner = (outer - edges).max(Vec2::ZERO);
+    let id = modal_id();
+    let remembered_id = id.with("sized-buttons-width");
+    let remembered = ctx.data_mut(|d| *d.get_temp_mut_or_default::<f32>(remembered_id));
+    let last_size = ctx.memory(|m| m.area_rect(id)).map(|r| r.size());
+    let shown = Modal::new(id).frame(frame).show(ctx, |ui| {
+        ui.set_min_size(inner);
+        ui.set_max_size(inner);
+        let row = vec2(inner.x, ui.spacing().interact_size.y);
+        // The body, the item spacing after it, the gap and the row fill it.
+        let rest = row.y + ui.spacing().item_spacing.y + BUTTON_GAP;
+        let body_size = vec2(inner.x, (inner.y - rest).max(0.0));
+        ui.allocate_ui_with_layout(body_size, Layout::top_down(Align::Min), |ui| {
+            ui.set_min_size(body_size);
+            body(ui);
+        });
+        ui.add_space(BUTTON_GAP);
+        ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Center), |ui| {
+            ui.style_mut().wrap_mode = Some(TextWrapMode::Extend);
+            left(ui);
+            // The buttons as wide as last frame measured, at the right edge.
+            ui.add_space((ui.available_width() - remembered).max(0.0));
+            let start = ui.cursor().min.x;
+            let inner = buttons(ui);
+            (inner, ui.min_rect().right() - start)
+        })
+        .inner
+    });
+    let (inner, buttons_width) = shown.inner;
+    if (buttons_width - remembered).abs() > 0.5 {
+        // The first frame guessed the buttons' width: draw again with it.
+        ctx.data_mut(|d| d.insert_temp(remembered_id, buttons_width));
+        ctx.request_repaint();
+    }
+    if last_size.is_some_and(|s| (s - shown.response.rect.size()).length() > 0.5) {
+        // egui centres the modal by last frame's size: centre it again.
+        ctx.request_repaint();
+    }
+    inner
+}
+
 /// The dialogs' modal (an egui `Area`, so its rect is in egui's memory).
-fn modal_id() -> Id {
+pub(super) fn modal_id() -> Id {
     Id::unique("jetty-dialog")
 }
 
 #[cfg(test)]
 mod tests {
-    use egui::{FullOutput, Galley, Rect, Shape, pos2};
+    use egui::Rect;
 
     use super::*;
-    use crate::app::test_support::AREA;
+    use crate::app::test_support::{AREA, button, dialog_rect, shown, text, window};
     use crate::app::{ClientApp, Confirmed, Dialog};
-
-    /// A window `w` × `h` points at the origin.
-    fn window(w: f32, h: f32) -> Rect {
-        Rect::from_min_max(pos2(0.0, 0.0), pos2(w, h))
-    }
-
-    /// `app` with `dialog` open, shown for a few passes in `screen`.
-    fn shown(dialog: Dialog, screen: Rect) -> (ClientApp, FullOutput) {
-        let mut app = ClientApp::for_test();
-        app.dialog = Some(dialog);
-        let out = app.show_dialog(screen, 8, Vec::new());
-        (app, out)
-    }
 
     fn confirm(text: &str) -> Dialog {
         Dialog::Confirm {
@@ -131,59 +180,6 @@ mod tests {
             ok: "Close Tab",
             then: Confirmed::Send(Vec::new()),
         }
-    }
-
-    /// The dialog's rect: the modal's `Area` rect from egui's memory (the
-    /// area's size is its contents', the frame; the backdrop is a child `Ui`
-    /// that does not grow it).
-    fn dialog_rect(app: &ClientApp) -> Rect {
-        app.ctx
-            .memory(|m| m.area_rect(modal_id()))
-            .expect("the dialog is shown")
-    }
-
-    /// Every shape egui drew, nested lists flattened.
-    fn shapes(out: &FullOutput) -> Vec<&Shape> {
-        fn walk<'a>(s: &'a Shape, all: &mut Vec<&'a Shape>) {
-            if let Shape::Vec(v) = s {
-                for s in v {
-                    walk(s, all);
-                }
-            } else {
-                all.push(s);
-            }
-        }
-        let mut all = Vec::new();
-        for c in &out.shapes {
-            walk(&c.shape, &mut all);
-        }
-        all
-    }
-
-    /// The drawn galley of `text` and its rect on screen.
-    fn text(out: &FullOutput, text: &str) -> (std::sync::Arc<Galley>, Rect) {
-        shapes(out)
-            .into_iter()
-            .find_map(|s| match s {
-                Shape::Text(t) if t.galley.text() == text => {
-                    Some((t.galley.clone(), t.galley.rect.translate(t.pos.to_vec2())))
-                }
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("{text:?} is drawn"))
-    }
-
-    /// The button labelled `label`: the smallest drawn rect around its text.
-    fn button(out: &FullOutput, label: &str) -> Rect {
-        let (_, inside) = text(out, label);
-        shapes(out)
-            .into_iter()
-            .filter_map(|s| match s {
-                Shape::Rect(r) if r.rect.contains_rect(inside) => Some(r.rect),
-                _ => None,
-            })
-            .min_by(|a, b| a.area().total_cmp(&b.area()))
-            .unwrap_or_else(|| panic!("{label:?} has a button"))
     }
 
     #[test]

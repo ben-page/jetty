@@ -292,6 +292,12 @@ impl RenderShared {
         self.atlas.set_emoji_font(emoji);
     }
 
+    /// The installed font families (see [`Atlas::font_families`]).
+    #[must_use]
+    pub fn font_families(&self) -> crate::atlas::FontFamilies {
+        self.atlas.font_families()
+    }
+
     /// Changes when anything cached in instances became invalid.
     fn epoch(&self) -> u64 {
         self.atlas.epoch() + self.color_epoch

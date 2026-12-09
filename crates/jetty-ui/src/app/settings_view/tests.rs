@@ -1,0 +1,498 @@
+//! The settings dialog: applying settings, and drawing the dialog.
+
+use jetty_config::{SettingValue, TabStyle, entry};
+use jetty_protocol::ClientMsg;
+
+use super::*;
+use crate::workspaces::prefs_of;
+
+fn open(app: &mut ClientApp) {
+    app.dialog = Some(Dialog::Settings(Box::new(SettingsDialog::new(
+        app.settings.clone(),
+        app.font_px,
+    ))));
+}
+
+fn set(app: &mut ClientApp, key: &str, v: SettingValue) {
+    let Some(Dialog::Settings(d)) = &mut app.dialog else {
+        panic!("no settings dialog");
+    };
+    d.draft.set(entry(key).expect("entry"), v);
+}
+
+#[test]
+fn on_settings_loaded_applies_like_a_reload() {
+    let mut app = ClientApp::for_test();
+    let mut new = app.settings.clone();
+    new.colors = jetty_config::scheme("solarized-light").expect("scheme");
+    new.font.size_px += 2.0;
+    new.tabs.style = TabStyle::Scroll;
+    new.window.opacity = 0.8;
+    app.on_settings_loaded(new.clone());
+    assert_eq!(app.settings, new);
+    assert!(app.render_changes.colors);
+    assert!(app.render_changes.font);
+    assert!(app.render_changes.opacity);
+    assert_eq!(app.font_px.to_bits(), new.font.size_px.to_bits());
+    assert_eq!(app.tab_style, TabStyle::Scroll);
+    assert!(app.notice.is_some(), "opacity needs a new window");
+}
+
+#[test]
+fn a_reload_keeps_a_zoomed_windows_size() {
+    let mut app = ClientApp::for_test();
+    app.set_font_px(20.0);
+    let mut new = app.settings.clone();
+    new.font.size_px = 16.0;
+    app.on_settings_loaded(new);
+    assert_eq!(app.font_px.to_bits(), 20.0f32.to_bits());
+    assert_eq!(app.settings.font.size_px.to_bits(), 16.0f32.to_bits());
+}
+
+#[test]
+fn preview_changes_colours_and_cancel_restores() {
+    let mut app = ClientApp::for_test();
+    assert_eq!(app.settings.colors.name(), "crisp-dark");
+    open(&mut app);
+    set(
+        &mut app,
+        "colors.scheme",
+        SettingValue::Str("solarized-light".into()),
+    );
+    app.preview_settings();
+    assert_eq!(app.settings.colors.name(), "solarized-light");
+    assert!(app.render_changes.colors);
+    app.render_changes = crate::app::RenderChanges::default();
+    app.restore_settings();
+    assert_eq!(app.settings.colors.name(), "crisp-dark");
+    assert!(app.render_changes.colors);
+}
+
+#[test]
+fn preview_sends_no_prefs() {
+    let mut app = ClientApp::for_test();
+    let before = prefs_of(&app.settings);
+    open(&mut app);
+    // A value other than the file's, for a setting that reaches the prefs.
+    let other = if app.settings.workspaces.window_mode == jetty_config::WindowMode::Switcher {
+        "window"
+    } else {
+        "switcher"
+    };
+    set(
+        &mut app,
+        "workspaces.window_mode",
+        SettingValue::Str(other.into()),
+    );
+    app.preview_settings();
+    assert_eq!(prefs_of(&app.settings), before, "prefs apply at Save");
+    assert!(
+        !app.take_sent()
+            .iter()
+            .any(|m| matches!(m, ClientMsg::SetPrefs(_)))
+    );
+}
+
+#[test]
+fn cancel_restores_a_zoomed_window() {
+    let mut app = ClientApp::for_test();
+    let mut file = app.settings.clone();
+    file.font.size_px = 14.0;
+    app.apply_settings(file);
+    app.set_font_px(20.0);
+    open(&mut app);
+    set(&mut app, "font.size_px", SettingValue::Float(16.0));
+    app.preview_settings();
+    assert_eq!(app.font_px.to_bits(), 16.0f32.to_bits());
+    app.restore_settings();
+    assert_eq!(app.font_px.to_bits(), 20.0f32.to_bits());
+    assert_eq!(app.settings.font.size_px.to_bits(), 14.0f32.to_bits());
+}
+
+#[test]
+fn a_rebase_then_cancel_follows_the_file_in_an_unzoomed_window() {
+    let mut app = ClientApp::for_test();
+    let mut file = app.settings.clone();
+    file.font.size_px = 14.0;
+    app.apply_settings(file.clone());
+    assert_eq!(app.font_px.to_bits(), 14.0f32.to_bits());
+    open(&mut app);
+    file.font.size_px = 16.0;
+    app.on_settings_loaded(file.clone());
+    assert_eq!(app.font_px.to_bits(), 16.0f32.to_bits());
+    app.restore_settings();
+    assert_eq!(app.font_px.to_bits(), 16.0f32.to_bits());
+    // Still following the file: not read as a zoom.
+    app.dialog = None;
+    file.font.size_px = 17.0;
+    app.on_settings_loaded(file);
+    assert_eq!(app.font_px.to_bits(), 17.0f32.to_bits());
+}
+
+#[test]
+fn a_reverted_font_edit_shows_the_zoomed_size_again() {
+    let mut app = ClientApp::for_test();
+    let mut file = app.settings.clone();
+    file.font.size_px = 14.0;
+    app.apply_settings(file);
+    app.set_font_px(20.0);
+    open(&mut app);
+    set(&mut app, "font.size_px", SettingValue::Float(16.0));
+    app.preview_settings();
+    assert_eq!(app.font_px.to_bits(), 16.0f32.to_bits());
+    set(&mut app, "font.size_px", SettingValue::Float(14.0));
+    app.preview_settings();
+    assert_eq!(app.font_px.to_bits(), 20.0f32.to_bits());
+    assert!(app.render_changes.font);
+}
+
+#[test]
+fn a_reload_while_open_keeps_previewing_the_draft() {
+    let mut app = ClientApp::for_test();
+    open(&mut app);
+    set(
+        &mut app,
+        "colors.scheme",
+        SettingValue::Str("gruvbox-dark".into()),
+    );
+    app.preview_settings();
+    let mut new = app.settings.clone();
+    new.colors = jetty_config::scheme("crisp-dark").expect("scheme");
+    new.tabs.style = TabStyle::Scroll;
+    app.on_settings_loaded(new);
+    assert_eq!(app.settings.colors.name(), "gruvbox-dark");
+    assert_eq!(app.tab_style, TabStyle::Scroll);
+}
+
+// Drawing the dialog.
+
+use egui::{Event, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, Rect, Shape};
+use jetty_config::{Category, Kind, entries};
+
+use super::draw::{SIDEBAR_W, snap_float, snap_int};
+use crate::app::dialog_frame::PAD;
+use crate::app::test_support::{button, dialog_rect, shapes, shown, text, window};
+use crate::settings_dialog::search::search;
+
+/// The window most tests show the dialog in: room for its full size.
+fn big() -> Rect {
+    window(1600.0, 1000.0)
+}
+
+/// A dialog over `settings` with `edit` applied to it first.
+fn dialog_with(settings: Settings, edit: impl FnOnce(&mut SettingsDialog)) -> Dialog {
+    let mut d = SettingsDialog::new(settings, 14.0);
+    edit(&mut d);
+    Dialog::Settings(Box::new(d))
+}
+
+/// The open settings dialog.
+fn the_dialog(app: &mut ClientApp) -> &mut SettingsDialog {
+    match &mut app.dialog {
+        Some(Dialog::Settings(d)) => d,
+        _ => panic!("the settings dialog is open"),
+    }
+}
+
+/// Every text drawn in `out` with its rect on screen.
+fn texts(out: &egui::FullOutput) -> Vec<(String, Rect)> {
+    shapes(out)
+        .into_iter()
+        .filter_map(|s| match s {
+            Shape::Text(t) => Some((
+                t.galley.text().to_owned(),
+                t.galley.rect.translate(t.pos.to_vec2()),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The left edge of the right pane (right of the sidebar).
+fn pane_left(app: &ClientApp) -> f32 {
+    dialog_rect(app).left() + PAD + SIDEBAR_W
+}
+
+/// Every text drawn in the right pane while it is scrolled from top to
+/// bottom, in a window of `screen`.
+fn pane_texts(app: &mut ClientApp, screen: Rect) -> Vec<String> {
+    let out = app.show_dialog(screen, 4, Vec::new());
+    let d = dialog_rect(app);
+    let left = pane_left(app);
+    let at = Pos2::new(left + 100.0, d.center().y);
+    let mut seen: Vec<String> = Vec::new();
+    let mut keep = |out: &egui::FullOutput| {
+        for (t, r) in texts(out) {
+            if r.left() >= left && d.contains_rect(r) && !seen.contains(&t) {
+                seen.push(t);
+            }
+        }
+    };
+    keep(&out);
+    for _ in 0..16 {
+        let wheel = vec![
+            Event::PointerMoved(at),
+            Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -120.0),
+                phase: egui::TouchPhase::Move,
+                source: MouseWheelSource::Unknown,
+                modifiers: Modifiers::NONE,
+            },
+        ];
+        let out = app.show_dialog(screen, 1, wheel);
+        keep(&out);
+        let out = app.show_dialog(screen, 1, Vec::new());
+        keep(&out);
+    }
+    seen
+}
+
+/// A primary click at `pos`: the pointer moves there, then a press and a
+/// release a tenth of a second apart (`show_dialog`'s second between frames
+/// is too long for a click), then a frame to settle.
+fn click(app: &mut ClientApp, screen: Rect, pos: Pos2) {
+    let press = |pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    app.show_dialog(screen, 1, vec![Event::PointerMoved(pos)]);
+    for events in [vec![press(true)], vec![press(false)]] {
+        let time = app.ctx.input(|i| i.time) + 0.1;
+        app.frame_in(screen, time, events, |app, _| app.dialogs());
+    }
+    app.show_dialog(screen, 1, Vec::new());
+}
+
+/// The control on the row labelled `label`: the right-most drawn rect on
+/// the label's line, well right of it, no taller than a line or two (not
+/// the scroll bar).
+fn control(out: &egui::FullOutput, label: &str) -> Rect {
+    let (_, l) = text(out, label);
+    shapes(out)
+        .into_iter()
+        .filter_map(|s| match s {
+            Shape::Rect(r)
+                if r.rect.left() > l.right() + 40.0
+                    && r.rect.height() < 2.0 * l.height()
+                    && r.rect.top() < l.bottom()
+                    && r.rect.bottom() > l.top() =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .max_by(|a, b| a.right().total_cmp(&b.right()))
+        .unwrap_or_else(|| panic!("{label:?} has a control"))
+}
+
+#[test]
+fn settings_fits_its_cap_and_nine_tenths_of_the_window() {
+    for ((w, h), (most_w, most_h)) in [
+        ((1600.0, 1000.0), (760.0, 520.0)),
+        ((600.0, 400.0), (540.0, 360.0)),
+    ] {
+        let (app, _) = shown(dialog_with(Settings::default(), |_| {}), window(w, h));
+        let d = dialog_rect(&app);
+        assert!(d.width() <= most_w + 0.5, "{w}×{h}: {d:?}");
+        assert!(d.height() <= most_h + 0.5, "{w}×{h}: {d:?}");
+        // Its size is the cap, not its content's.
+        assert!(d.width() >= most_w - 1.0, "{w}×{h}: {d:?}");
+        assert!(d.height() >= most_h - 1.0, "{w}×{h}: {d:?}");
+    }
+}
+
+#[test]
+fn the_buttons_are_open_config_left_and_cancel_save_right() {
+    let (app, out) = shown(dialog_with(Settings::default(), |_| {}), big());
+    let centre = dialog_rect(&app).center().x;
+    let open = button(&out, "Open config.toml");
+    let cancel = button(&out, "Cancel");
+    let save = button(&out, "Save");
+    assert!(open.right() < centre, "{open:?}");
+    assert!(cancel.right() < save.left(), "{cancel:?} {save:?}");
+    assert!(cancel.left() > centre, "{cancel:?}");
+}
+
+#[test]
+fn each_category_shows_its_entries() {
+    for &c in Category::ALL {
+        let mut app = ClientApp::for_test();
+        app.dialog = Some(dialog_with(Settings::default(), |d| d.category = c));
+        let seen = pane_texts(&mut app, big());
+        for e in entries() {
+            let shown = seen.iter().any(|t| t == e.label);
+            if e.category == c {
+                assert!(shown, "{c:?}: {:?} is shown in {seen:?}", e.label);
+            } else if e.label != c.label() {
+                assert!(!shown, "{c:?}: {:?} is not shown", e.label);
+            }
+        }
+        assert!(!the_dialog(&mut app).draft.is_dirty(), "{c:?}: no edit");
+    }
+}
+
+#[test]
+fn a_new_terminals_entry_shows_its_pill() {
+    let mut app = ClientApp::for_test();
+    app.dialog = Some(dialog_with(Settings::default(), |d| {
+        d.category = Category::Terminal;
+    }));
+    let out = app.show_dialog(big(), 8, Vec::new());
+    let (_, label) = text(&out, "Scrollback");
+    let (_, pill) = text(&out, "new terminals");
+    assert!(pill.left() > label.right(), "{label:?} {pill:?}");
+    assert!(pill.left() - label.right() < 40.0, "{label:?} {pill:?}");
+    let mid = pill.center().y;
+    assert!(
+        label.top() < mid && mid < label.bottom(),
+        "{label:?} {pill:?}"
+    );
+}
+
+#[test]
+fn a_changed_entry_shows_its_dot() {
+    let ligatures = entry("font.ligatures").expect("entry");
+    let on = Settings::default().font.ligatures;
+    let mut app = ClientApp::for_test();
+    app.dialog = Some(dialog_with(Settings::default(), |d| {
+        d.draft.set(ligatures, SettingValue::Bool(!on));
+    }));
+    let out = app.show_dialog(big(), 8, Vec::new());
+    let dots: Vec<Pos2> = shapes(&out)
+        .into_iter()
+        .filter_map(|s| match s {
+            Shape::Circle(c) => Some(c.center),
+            _ => None,
+        })
+        .collect();
+    let has_dot = |label: &str| {
+        let (_, l) = text(&out, label);
+        dots.iter()
+            .any(|p| p.x < l.left() && p.x > l.left() - 16.0 && p.y > l.top() && p.y < l.bottom())
+    };
+    assert!(has_dot("Ligatures"));
+    for label in ["Colour scheme", "Font", "Font size", "Cursor shape"] {
+        assert!(!has_dot(label), "{label}");
+    }
+}
+
+#[test]
+fn typing_a_query_lists_matches_from_every_category() {
+    let mut app = ClientApp::for_test();
+    app.dialog = Some(dialog_with(Settings::default(), |d| d.query = "tab".into()));
+    let seen = pane_texts(&mut app, big());
+    let found = search("tab");
+    assert!(found.len() >= 2, "matches in more than one category");
+    for (c, es) in &found {
+        assert!(
+            seen.iter().any(|t| t == c.label()),
+            "{c:?} heading in {seen:?}"
+        );
+        for e in es {
+            assert!(
+                seen.iter().any(|t| t == e.label),
+                "{:?} in {seen:?}",
+                e.label
+            );
+        }
+    }
+    let tabs = found.iter().find(|(c, _)| *c == Category::TabsAndWindows);
+    assert!(tabs.is_some_and(|(_, es)| es.len() >= 2), "{found:?}");
+    for label in ["Font size", "Ligatures", "Notifications"] {
+        assert!(!seen.iter().any(|t| t == label), "{label} does not match");
+    }
+}
+
+#[test]
+fn an_uninstalled_font_is_shown_and_kept() {
+    let mut settings = Settings::default();
+    settings.font.family = Some("Nope Mono".into());
+    let mut app = ClientApp::for_test();
+    app.dialog = Some(dialog_with(settings, |d| {
+        d.fonts = FontFamilies {
+            monospace: vec!["DejaVu Sans Mono".into()],
+            all: vec!["DejaVu Sans Mono".into(), "Noto Sans".into()],
+        };
+    }));
+    let out = app.show_dialog(big(), 8, Vec::new());
+    let (_, family) = text(&out, "Nope Mono");
+    assert!(family.left() > pane_left(&app), "{family:?}");
+    assert!(!the_dialog(&mut app).draft.is_dirty());
+    assert_eq!(app.settings.font.family, None, "nothing previewed");
+}
+
+#[test]
+fn profiles_page_lists_profiles_read_only() {
+    let mut app = ClientApp::for_test();
+    let before = app.settings.clone();
+    app.dialog = Some(dialog_with(Settings::default(), |d| {
+        d.category = Category::Profiles;
+    }));
+    let out = app.show_dialog(big(), 8, Vec::new());
+    let mut rows = Vec::new();
+    for p in &app.settings.profiles {
+        let (_, r) = text(&out, &p.name);
+        assert!(r.left() > pane_left(&app), "{}: {r:?}", p.name);
+        rows.push(r.center());
+    }
+    assert_ne!(rows, Vec::new());
+    text(&out, "Your shell");
+    text(&out, "Profiles are edited in config.toml.");
+    // Clicking along each profile's row changes nothing.
+    let right = dialog_rect(&app).right() - PAD - 20.0;
+    for p in rows {
+        for x in [p.x, f32::midpoint(p.x, right), right] {
+            click(&mut app, big(), Pos2::new(x, p.y));
+        }
+    }
+    assert!(!the_dialog(&mut app).draft.is_dirty());
+    assert_eq!(app.settings, before);
+}
+
+#[test]
+fn an_edit_previews_and_escape_restores() {
+    let mut app = ClientApp::for_test();
+    let on = app.settings.font.ligatures;
+    app.dialog = Some(dialog_with(app.settings.clone(), |_| {}));
+    let out = app.show_dialog(big(), 8, Vec::new());
+    let toggle = control(&out, "Ligatures");
+    click(&mut app, big(), toggle.center());
+    assert!(the_dialog(&mut app).draft.is_dirty());
+    assert_eq!(app.settings.font.ligatures, !on, "previewed");
+    let escape = vec![Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }];
+    app.show_dialog(big(), 1, escape);
+    assert!(app.dialog.is_none(), "Escape closes");
+    assert_eq!(app.settings.font.ligatures, on, "restored");
+}
+
+#[test]
+fn numbers_snap_to_the_step_and_range() {
+    // Dragging back to the file's value leaves no float noise behind.
+    assert_eq!(snap_float(0.900_000_000_000_000_1, 0.1, 1.0, 0.05), 0.9);
+    assert_eq!(snap_float(16.000_002, 4.0, 200.0, 0.5), 16.0);
+    assert_eq!(snap_float(16.3, 4.0, 200.0, 0.5), 16.5);
+    assert_eq!(snap_float(1.4, 0.1, 1.0, 0.05), 1.0);
+    assert_eq!(snap_float(0.0, 0.1, 1.0, 0.05), 0.1);
+    assert_eq!(snap_float(333.0, 200.0, 800.0, 10.0), 330.0);
+    assert_eq!(snap_int(12_345, 0, 1_000_000, 1000), 12_000);
+    assert_eq!(snap_int(2_000_000, 0, 1_000_000, 1000), 1_000_000);
+    assert_eq!(snap_int(0, 1, 3600, 1), 1);
+    // Every Float entry's own default survives a snap.
+    let base = Settings::default();
+    for e in entries() {
+        if let (Kind::Float { min, max, step, .. }, SettingValue::Float(v)) =
+            (e.kind, e.read(&base))
+        {
+            assert_eq!(snap_float(v, min, max, step), v, "{}", e.key);
+        }
+    }
+}

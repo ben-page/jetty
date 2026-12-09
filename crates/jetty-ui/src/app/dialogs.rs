@@ -69,9 +69,11 @@ impl ClientApp {
         if let Some(v) = self.consent_queue.next(self.dialog.is_none()) {
             self.dialog = Some(Dialog::Consent(ConsentDialog::new(v)));
         }
-        if matches!(self.dialog, Some(Dialog::Palette(_))) {
-            self.show_palette();
-            return;
+        // These two draw their own frames and carry out their own outcomes.
+        match self.dialog {
+            Some(Dialog::Palette(_)) => return self.show_palette(),
+            Some(Dialog::Settings(_)) => return self.show_settings_dialog(),
+            _ => {}
         }
         let Some(dialog) = &mut self.dialog else {
             return;
@@ -104,6 +106,7 @@ impl ClientApp {
                     close = true;
                 }
             }
+            // Shown above.
             Dialog::Palette(_) | Dialog::Settings(_) => {}
             Dialog::Shortcuts(rows) => close = help::show_shortcuts(&ctx, rows),
             Dialog::About => {

@@ -48,10 +48,7 @@ impl ClientApp {
             // ends detached workspaces too.
             Command::QuitAll => self.dialog = Some(quit_all_dialog()),
             Command::OpenPalette => self.open_palette(),
-            Command::OpenSettings => self.show_notice(format!(
-                "Settings aren't built yet. Edit {}.",
-                self.settings_path.display()
-            )),
+            Command::OpenSettings => self.open_settings(),
             Command::ToggleScratch => self.send(ClientMsg::ToggleScratch),
             Command::PromoteScratch => self.promote_scratch(),
             Command::PromotePane(term) => self.promote_pane(term),
@@ -591,28 +588,35 @@ mod tests {
     }
 
     #[test]
-    fn open_settings_shows_where_the_settings_are() {
+    fn open_settings_opens_the_dialog_once() {
         let mut app = ClientApp::for_test();
-        app.settings_path = "/home/u/.config/jetty/config.toml".into();
+        app.set_font_px(20.0);
         app.run(Command::OpenSettings);
-        let (text, _) = app.notice.as_ref().expect("a notice");
-        assert_eq!(
-            text,
-            "Settings aren't built yet. Edit /home/u/.config/jetty/config.toml."
-        );
+        let Some(Dialog::Settings(d)) = &mut app.dialog else {
+            panic!("the settings dialog opens");
+        };
+        assert_eq!(d.draft.base(), &app.settings);
+        assert!(!d.draft.is_dirty());
+        assert_eq!(d.opened_font_px.to_bits(), 20.0f32.to_bits());
+        assert_eq!(d.category, jetty_config::Category::Appearance);
+        assert!(d.fonts.all.is_empty(), "the renderer fills it");
+        assert!(app.render_changes.font_list, "the font list is wanted");
+        // Opening again leaves the open dialog as it is.
+        d.query = "font".into();
+        assert!(app.notice.is_none());
         assert_eq!(app.take_sent(), Vec::new());
+        app.run(Command::OpenSettings);
+        let Some(Dialog::Settings(d)) = &app.dialog else {
+            panic!("still open");
+        };
+        assert_eq!(d.query, "font");
     }
 
     #[test]
     fn the_open_settings_action_runs_the_open_settings_command() {
         let mut app = ClientApp::for_test();
-        app.settings_path = "/home/u/.config/jetty/config.toml".into();
         app.run_action(jetty_config::Action::OpenSettings);
-        let (text, _) = app.notice.as_ref().expect("a notice");
-        assert_eq!(
-            text,
-            "Settings aren't built yet. Edit /home/u/.config/jetty/config.toml."
-        );
+        assert!(matches!(app.dialog, Some(Dialog::Settings(_))));
     }
 
     #[test]
