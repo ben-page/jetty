@@ -1,22 +1,72 @@
-//! The tray helper: a headless process (`jetty-tray`) the server starts once
-//! the first window with a workspace attaches, and starts again when it
-//! disconnects without saying goodbye, a bounded number of times.
+//! The tray helper: a headless process (`jetty-tray`) the server keeps
+//! running once a window has opened. A window with a workspace attaching
+//! starts it when none is running; a helper process that ends unsuccessfully
+//! (an error, a panic, a signal) is started again at once; one that said
+//! goodbye is never started again. Launches are bounded by [`RespawnBudget`].
 
 use std::collections::VecDeque;
 use std::io;
+use std::process::ExitStatus;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+use crossbeam_channel::Sender;
+
+use crate::router::RouterMsg;
 
 /// Launches the tray helper.
 ///
 /// Contract: returns once the helper is spawned and never waits for it; it is
-/// called on the router thread.
+/// called on the router thread. When the helper process ends, the launcher
+/// calls [`HelperExit::ended`] once, from any thread. A launcher that never
+/// reports leaves the helper counted as running, so it is not started again.
 pub trait HelperLauncher: Send + Sync {
-    /// Starts the helper.
+    /// Starts the helper; `exit` reports its end.
     ///
     /// # Errors
     /// The I/O error from spawning it (a missing binary, say).
-    fn launch(&self) -> io::Result<()>;
+    fn launch(&self, exit: HelperExit) -> io::Result<()>;
+}
+
+/// How the helper process ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum HelperEnd {
+    /// A successful exit: it said goodbye, or its server went away.
+    Exited,
+    /// An unsuccessful end: a non-zero exit, a panic or a signal.
+    Failed {
+        /// What happened, as the launcher saw it, for the log.
+        how: String,
+    },
+}
+
+impl From<io::Result<ExitStatus>> for HelperEnd {
+    fn from(status: io::Result<ExitStatus>) -> Self {
+        match status {
+            Ok(s) if s.success() => Self::Exited,
+            Ok(s) => Self::Failed { how: s.to_string() },
+            Err(e) => Self::Failed {
+                how: format!("could not wait for it: {e}"),
+            },
+        }
+    }
+}
+
+/// Reports the end of one launched helper process to the server.
+pub struct HelperExit {
+    tx: Sender<RouterMsg>,
+    launch: u64,
+}
+
+impl HelperExit {
+    /// The helper process ended as `end` says.
+    pub fn ended(self, end: impl Into<HelperEnd>) {
+        // A server that is gone no longer cares.
+        let _ = self
+            .tx
+            .send(RouterMsg::HelperEnded(self.launch, end.into()));
+    }
 }
 
 /// Most launches allowed within [`HELPER_WINDOW`].
@@ -51,51 +101,85 @@ impl RespawnBudget {
     }
 }
 
-/// The router's view of the helper: whom to launch, whether it was started,
-/// and the launch budget.
+/// The router's view of the helper: whom to launch, whether a window has
+/// wanted it, whether it said goodbye, which launch is running, and the
+/// launch budget.
 pub(crate) struct Helper {
     launcher: Option<Arc<dyn HelperLauncher>>,
-    started: bool,
+    tx: Sender<RouterMsg>,
+    /// A window with a workspace has attached.
+    wanted: bool,
+    /// The helper said goodbye: never started again.
+    goodbye: bool,
+    /// The launch whose process is running.
+    running: Option<u64>,
+    launches: u64,
     budget: RespawnBudget,
 }
 
 impl Helper {
-    pub(crate) fn new(launcher: Option<Arc<dyn HelperLauncher>>) -> Self {
+    pub(crate) fn new(launcher: Option<Arc<dyn HelperLauncher>>, tx: Sender<RouterMsg>) -> Self {
         Self {
             launcher,
-            started: false,
+            tx,
+            wanted: false,
+            goodbye: false,
+            running: None,
+            launches: 0,
             budget: RespawnBudget::default(),
         }
     }
 
-    /// The first window with a workspace attached: launches once per server
-    /// lifetime.
-    pub(crate) fn start_once(&mut self, now: Instant) {
-        if self.started || self.launcher.is_none() {
+    /// A window with a workspace attached: starts the helper unless one is
+    /// running or it said goodbye, so a launch that failed, or a helper that
+    /// exited, is tried again.
+    pub(crate) fn window_attached(&mut self, now: Instant) {
+        self.wanted = true;
+        self.ensure(now);
+    }
+
+    /// The helper said goodbye.
+    pub(crate) fn said_goodbye(&mut self) {
+        self.goodbye = true;
+    }
+
+    /// Launch `launch`'s process ended; one that failed is started again at
+    /// once.
+    pub(crate) fn ended(&mut self, launch: u64, end: HelperEnd, now: Instant) {
+        if self.running != Some(launch) {
             return;
         }
-        self.started = true;
-        self.launch(now);
-    }
-
-    /// The helper left without saying goodbye: launches it again if it was
-    /// started and the budget allows.
-    pub(crate) fn restart(&mut self, now: Instant) {
-        if self.started {
-            self.launch(now);
+        self.running = None;
+        match end {
+            HelperEnd::Exited => tracing::info!("tray helper exited"),
+            HelperEnd::Failed { how } => {
+                tracing::warn!(%how, "tray helper ended unexpectedly");
+                self.ensure(now);
+            }
         }
     }
 
-    /// Launches if the budget allows (a refusal is logged); a launch error
-    /// counts against the budget too.
-    fn launch(&mut self, now: Instant) {
+    /// Launches if wanted, not running, no goodbye, and the budget allows (a
+    /// refusal is logged); a launch error counts against the budget too.
+    fn ensure(&mut self, now: Instant) {
         let Some(launcher) = &self.launcher else {
             return;
         };
+        if !self.wanted || self.goodbye || self.running.is_some() {
+            return;
+        }
         if !self.budget.try_take(now) {
-            tracing::warn!("tray helper keeps leaving; not starting it again for now");
-        } else if let Err(e) = launcher.launch() {
-            tracing::warn!(error = %e, "could not start the tray helper");
+            tracing::warn!("tray helper keeps failing; not starting it again for now");
+            return;
+        }
+        self.launches += 1;
+        let exit = HelperExit {
+            tx: self.tx.clone(),
+            launch: self.launches,
+        };
+        match launcher.launch(exit) {
+            Ok(()) => self.running = Some(self.launches),
+            Err(e) => tracing::warn!(error = %e, "could not start the tray helper"),
         }
     }
 }
@@ -103,59 +187,168 @@ impl Helper {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use crossbeam_channel::{Receiver, unbounded};
+    use std::sync::Mutex;
 
-    /// Counts launches.
+    /// Counts launches and keeps each one's exit reporter; refuses to launch
+    /// while `fail` is set.
     #[derive(Default)]
-    struct Count(AtomicUsize);
+    struct Fake {
+        launched: Mutex<usize>,
+        exits: Mutex<Vec<HelperExit>>,
+        fail: Mutex<bool>,
+    }
 
-    impl HelperLauncher for Count {
-        fn launch(&self) -> io::Result<()> {
-            self.0.fetch_add(1, Ordering::SeqCst);
+    impl HelperLauncher for Fake {
+        fn launch(&self, exit: HelperExit) -> io::Result<()> {
+            if *self.fail.lock().unwrap() {
+                return Err(io::Error::from(io::ErrorKind::NotFound));
+            }
+            *self.launched.lock().unwrap() += 1;
+            self.exits.lock().unwrap().push(exit);
             Ok(())
         }
     }
 
-    fn helper() -> (Helper, Arc<Count>) {
-        let count = Arc::new(Count::default());
-        (Helper::new(Some(count.clone())), count)
+    impl Fake {
+        fn launches(&self) -> usize {
+            *self.launched.lock().unwrap()
+        }
+        fn fail(&self, on: bool) {
+            *self.fail.lock().unwrap() = on;
+        }
     }
 
-    fn launches(c: &Count) -> usize {
-        c.0.load(Ordering::SeqCst)
+    fn helper() -> (Helper, Arc<Fake>, Receiver<RouterMsg>) {
+        let fake = Arc::new(Fake::default());
+        let (tx, rx) = unbounded();
+        (Helper::new(Some(fake.clone()), tx), fake, rx)
     }
 
-    /// Observers never call `start_once`; a tray leaving unannounced before
-    /// any real window started the helper launches nothing.
+    /// Ends the latest launch as `end`, delivered the way the router hears it.
+    fn end_latest(
+        h: &mut Helper,
+        fake: &Fake,
+        rx: &Receiver<RouterMsg>,
+        end: HelperEnd,
+        now: Instant,
+    ) {
+        let exit = fake.exits.lock().unwrap().pop().expect("a launch");
+        exit.ended(end);
+        let Ok(RouterMsg::HelperEnded(launch, end)) = rx.try_recv() else {
+            panic!("no HelperEnded");
+        };
+        h.ended(launch, end, now);
+    }
+
+    fn failed() -> HelperEnd {
+        HelperEnd::Failed {
+            how: "signal: 9 (SIGKILL)".into(),
+        }
+    }
+
     #[test]
-    fn a_tray_leaving_before_the_first_real_window_launches_nothing() {
-        let (mut h, count) = helper();
-        let t0 = Instant::now();
-        h.restart(t0);
-        h.restart(t0 + Duration::from_secs(1));
-        assert_eq!(launches(&count), 0);
-        h.start_once(t0);
-        assert_eq!(launches(&count), 1, "the first real window starts it");
+    fn nothing_launches_before_a_window_attaches() {
+        let (mut h, fake, _rx) = helper();
+        h.ended(1, failed(), Instant::now());
+        assert_eq!(fake.launches(), 0);
+        h.window_attached(Instant::now());
+        assert_eq!(fake.launches(), 1, "the first window starts it");
     }
 
     #[test]
-    fn start_once_launches_once_and_restart_is_bounded() {
-        let (mut h, count) = helper();
+    fn a_running_helper_is_not_started_again_by_windows() {
+        let (mut h, fake, _rx) = helper();
         let t0 = Instant::now();
-        h.start_once(t0);
-        h.start_once(t0 + Duration::from_secs(1));
-        assert_eq!(launches(&count), 1, "once per lifetime");
-        h.restart(t0 + Duration::from_secs(2));
-        h.restart(t0 + Duration::from_secs(3));
-        h.restart(t0 + Duration::from_secs(4));
-        assert_eq!(launches(&count), 3, "the budget is three per window");
+        h.window_attached(t0);
+        h.window_attached(t0 + Duration::from_secs(1));
+        assert_eq!(fake.launches(), 1);
+    }
+
+    #[test]
+    fn a_failed_end_is_restarted_at_once_within_the_budget() {
+        let (mut h, fake, rx) = helper();
+        let t0 = Instant::now();
+        h.window_attached(t0);
+        for s in 1..=3 {
+            end_latest(&mut h, &fake, &rx, failed(), t0 + Duration::from_secs(s));
+        }
+        assert_eq!(fake.launches(), 3, "the budget is three per window");
+    }
+
+    #[test]
+    fn a_clean_exit_waits_for_the_next_window() {
+        let (mut h, fake, rx) = helper();
+        let t0 = Instant::now();
+        h.window_attached(t0);
+        end_latest(&mut h, &fake, &rx, HelperEnd::Exited, t0);
+        assert_eq!(fake.launches(), 1, "not at once");
+        h.window_attached(t0 + Duration::from_secs(1));
+        assert_eq!(fake.launches(), 2, "the next window starts it");
+    }
+
+    #[test]
+    fn a_failed_launch_is_retried_by_the_next_window() {
+        let (mut h, fake, _rx) = helper();
+        let t0 = Instant::now();
+        fake.fail(true);
+        h.window_attached(t0);
+        fake.fail(false);
+        assert_eq!(fake.launches(), 0);
+        h.window_attached(t0 + Duration::from_secs(1));
+        assert_eq!(fake.launches(), 1, "retried");
+    }
+
+    #[test]
+    fn after_goodbye_nothing_starts_it() {
+        let (mut h, fake, rx) = helper();
+        let t0 = Instant::now();
+        h.window_attached(t0);
+        h.said_goodbye();
+        end_latest(&mut h, &fake, &rx, failed(), t0);
+        h.window_attached(t0 + Duration::from_secs(1));
+        assert_eq!(fake.launches(), 1);
+    }
+
+    #[test]
+    fn a_stale_launchs_end_is_ignored() {
+        let (mut h, fake, _rx) = helper();
+        let t0 = Instant::now();
+        h.window_attached(t0);
+        h.ended(99, failed(), t0);
+        h.window_attached(t0);
+        assert_eq!(fake.launches(), 1, "launch 1 still counts as running");
     }
 
     #[test]
     fn no_launcher_launches_nothing() {
-        let mut h = Helper::new(None);
-        h.start_once(Instant::now());
-        h.restart(Instant::now());
+        let (tx, _rx) = unbounded();
+        let mut h = Helper::new(None, tx);
+        h.window_attached(Instant::now());
+        h.ended(1, failed(), Instant::now());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exit_statuses_map_to_ends() {
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(
+            HelperEnd::from(Ok(ExitStatus::from_raw(0))),
+            HelperEnd::Exited
+        );
+        for raw in [1 << 8, 101 << 8, 9] {
+            assert!(
+                matches!(
+                    HelperEnd::from(Ok(ExitStatus::from_raw(raw))),
+                    HelperEnd::Failed { .. }
+                ),
+                "raw status {raw}"
+            );
+        }
+        assert!(matches!(
+            HelperEnd::from(Err(io::Error::other("x"))),
+            HelperEnd::Failed { .. }
+        ));
     }
 
     #[test]

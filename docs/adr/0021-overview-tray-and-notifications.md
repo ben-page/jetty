@@ -1,6 +1,6 @@
 # 0021. The Overview, the tray helper and desktop notifications
 
-- Status: Accepted (2026-12-08)
+- Status: Accepted (2026-12-08); superseded in part by 0026 (helper restarts)
 - Date: 2026-12-08
 - Deciders: owner, Claude session
 

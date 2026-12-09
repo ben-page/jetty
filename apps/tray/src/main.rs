@@ -1,6 +1,7 @@
-//! `jetty-tray`: the tray helper. The server starts it (a sibling of `jetty-server`) once a window opens; it
-//! attaches as the tray, shows desktop notifications and the tray icon through Jetty's own D-Bus client, and
-//! opens windows by starting the sibling `jetty`. It never starts a server: with none running it exits.
+//! `jetty-tray`: the tray helper. The server starts it (a sibling of `jetty-server`) when a window opens, and again
+//! if it ends unsuccessfully (ADR-0026); its stderr is the server's. It attaches as the tray, shows desktop
+//! notifications and the tray icon through Jetty's own D-Bus client, and opens windows by starting the sibling
+//! `jetty`. It never starts a server: with none running it exits successfully.
 //!
 //! Settings: `[tray] enabled` is read at start, `[notifications]` follows the settings file live. With neither a
 //! notification client nor a tray icon (both disabled, or no session bus) it says goodbye (`Detach`), so the

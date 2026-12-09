@@ -119,3 +119,8 @@ The tray and notifications come from `jetty-tray`, which `scripts/install.sh` in
 Set `JETTY_TRAY=0` in the environment that starts Jetty and the server never starts the helper: no tray icon and no
 desktop notifications. Without a session bus, or with both `[notifications] enabled = false` and `[tray] enabled =
 false`, the helper says goodbye and is not restarted.
+
+## When the helper stops
+
+The server starts the helper again at once if it crashes, and whenever a window opens while none is running; at most
+3 times in 10 minutes. The helper's errors go to the server's log, `~/.local/state/jetty/server.log`.

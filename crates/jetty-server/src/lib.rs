@@ -46,7 +46,7 @@ use jetty_pty::{IntegrationDir, TerminalSpawner};
 pub use client::QueueBudget;
 pub use copy::MAX_SELECTION_BYTES;
 pub use error::ServerError;
-pub use helper::HelperLauncher;
+pub use helper::{HelperEnd, HelperExit, HelperLauncher};
 pub use router::{AgentEvents, NoAgents};
 
 use crate::damage::DamageMap;

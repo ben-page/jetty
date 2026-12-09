@@ -45,8 +45,8 @@ use jetty_platform::{
 };
 use jetty_pty::{PtySpawner, install_shell_integration};
 use jetty_server::{
-    AgentEvents, HelperLauncher, NoAgents, QueueBudget, ServerConfig, run_with_shutdown,
-    shell_choice,
+    AgentEvents, HelperExit, HelperLauncher, NoAgents, QueueBudget, ServerConfig,
+    run_with_shutdown, shell_choice,
 };
 
 const USAGE: &str = "usage: jetty-server [--foreground | hook]";
@@ -245,11 +245,13 @@ fn helper_enabled(value: Option<&str>) -> bool {
     })
 }
 
-/// Starts `jetty-tray` from this executable's directory with no stdio.
+/// Starts `jetty-tray` from this executable's directory, with no stdin or
+/// stdout and the server's stderr (the server log when daemonized), and
+/// reports its end.
 struct TrayLauncher;
 
 impl HelperLauncher for TrayLauncher {
-    fn launch(&self) -> std::io::Result<()> {
+    fn launch(&self, exit: HelperExit) -> std::io::Result<()> {
         let exe = std::env::current_exe()?;
         let program = exe
             .parent()
@@ -257,15 +259,14 @@ impl HelperLauncher for TrayLauncher {
         let mut child = Command::new(program)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::inherit())
             .spawn()?;
-        // Reaped so an exited helper is not left a zombie; never waited on
-        // by the caller.
+        // Reaped so an exited helper is not left a zombie, and its end
+        // reported; never waited on by the caller. Without the thread the
+        // end goes unreported and the server counts the helper as running.
         let waiter = std::thread::Builder::new()
             .name("jetty-tray-wait".into())
-            .spawn(move || {
-                let _ = child.wait();
-            });
+            .spawn(move || exit.ended(child.wait()));
         if let Err(e) = waiter {
             tracing::warn!(error = %e, "could not start the tray reaper thread");
         }

@@ -1,0 +1,35 @@
+# 0026. The server restarts the tray helper by its process, not its connection
+
+- Status: Accepted (2026-12-08, at the owner's request)
+- Date: 2026-12-08
+- Deciders: owner, Claude session
+
+## Context
+ADR-0021 had the server start `jetty-tray` once, when the first window with a workspace attaches, and start it
+again only when a connected helper disconnected without saying goodbye. Two ends were never noticed: a helper that
+failed before it connected (a crash at start, a failed attach), and a launch that failed (no `jetty-tray` beside the
+server, as after installing only the client and the server). Either left the server with no tray and no
+notifications until it restarted, and the helper's stderr went nowhere, so the log said nothing about why.
+
+## Decision
+This supersedes ADR-0021's "starts it once … starts it again when it disconnects without saying goodbye".
+
+- The launcher reports when the helper **process** ends (the reaper thread it already had), with how it ended.
+- An unsuccessful end (a non-zero exit, a panic, a signal) starts the helper again at once. A successful exit (a
+  goodbye, or no server to attach to) does not.
+- Every window with a workspace that attaches starts the helper when none is running, so a failed launch or an exited
+  helper is tried again.
+- A goodbye still means never again for this server's life. All launches share ADR-0021's budget of 3 per 10 minutes.
+- The helper's stderr is the server's (the server log when daemonized).
+
+## Alternatives considered
+- **Keep restarting on disconnect, and add a timer that relaunches a helper that never connects:** two signals for one
+  fact, and a timeout to tune; the process end is exact.
+- **Retry a failed launch on a timer:** a missing binary stays missing; a new window is the natural moment to try
+  again, and it needs no timer in the router.
+
+## Consequences
+- A helper that keeps its connection but stops working (hung, not dead) is not restarted; nothing watches for that.
+- A helper that exits successfully without a goodbye is started again only by the next window.
+- `HelperLauncher::launch` takes a `HelperExit` to report on; a launcher that never reports leaves the helper counted
+  as running.

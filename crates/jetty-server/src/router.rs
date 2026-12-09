@@ -46,7 +46,7 @@ use status::publish_visibility;
 
 use crate::client::{ClientLink, Outbox, Shown};
 use crate::damage::{DamageMap, ServerSink};
-use crate::helper::Helper;
+use crate::helper::{Helper, HelperEnd};
 use crate::output_activity::OutputActivity;
 use crate::persist::PersistWriter;
 use crate::view::{
@@ -87,6 +87,8 @@ pub(crate) enum RouterMsg {
     Context(ContextKey, TerminalContext),
     /// An event from the agent host.
     Agent(jetty_agents::AgentEvent),
+    /// The tray helper process of a launch ended.
+    HelperEnded(u64, HelperEnd),
 }
 
 /// Why the router's wait ended.
@@ -281,6 +283,7 @@ impl Router {
             source,
         })?;
         let activity = Arc::new(OutputActivity::default());
+        let helper = Helper::new(cfg.helper, tx.clone());
         Ok(Self {
             model: Model::new(recent),
             persist,
@@ -323,7 +326,7 @@ impl Router {
             status: StatusBoard::new(cfg.status),
             activity,
             agents: Agents::new(cfg.agents, cfg.hook_socket),
-            helper: Helper::new(cfg.helper),
+            helper,
         })
     }
 
@@ -434,6 +437,7 @@ impl Router {
             }
             RouterMsg::Context(key, ctx) => self.on_context(key, ctx),
             RouterMsg::Agent(ev) => self.agent_event(ev),
+            RouterMsg::HelperEnded(launch, end) => self.helper.ended(launch, end, Instant::now()),
         }
     }
 
@@ -502,7 +506,7 @@ impl Router {
         );
         self.had_client = true;
         tracing::info!(window = w.get(), workspace = ws.get(), "client attached");
-        self.start_helper_once();
+        self.helper.window_attached(Instant::now());
         self.apply(fx);
         self.give_workspaces(w);
         self.give_needs_you(w);

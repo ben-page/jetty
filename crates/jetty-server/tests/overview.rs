@@ -23,6 +23,7 @@ use jetty_protocol::{
     ServerMsg, SplitDir, StatusView, TerminalId, WindowModeView, WorkspaceId, WorkspaceView,
     write_msg,
 };
+use jetty_server::{HelperEnd, HelperExit};
 
 const QUIET: Duration = Duration::from_millis(300);
 /// Longer than the status poll (500 ms), so a poll has run.
@@ -1179,67 +1180,127 @@ fn previewing_an_own_background_terminal_streams_it_until_closed() {
     );
 }
 
-/// A launcher that reports each launch on a channel.
-struct FakeLauncher(crossbeam_channel::Sender<()>);
+/// A launcher that hands each launch's exit reporter to the test, or
+/// refuses to launch while `fail` is set.
+struct FakeLauncher {
+    launches: crossbeam_channel::Sender<HelperExit>,
+    fail: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
 
 impl jetty_server::HelperLauncher for FakeLauncher {
-    fn launch(&self) -> std::io::Result<()> {
-        let _ = self.0.send(());
+    fn launch(&self, exit: HelperExit) -> std::io::Result<()> {
+        if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(std::io::ErrorKind::NotFound.into());
+        }
+        let _ = self.launches.send(exit);
         Ok(())
     }
 }
 
-fn server_with_helper() -> (TestServer, crossbeam_channel::Receiver<()>) {
-    let (tx, rx) = crossbeam_channel::unbounded();
-    let server = TestServer::start_with_config(|c| {
-        c.helper = Some(std::sync::Arc::new(FakeLauncher(tx)));
-    });
-    (server, rx)
+struct HelperServer {
+    server: TestServer,
+    launches: crossbeam_channel::Receiver<HelperExit>,
+    fail: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl HelperServer {
+    fn start() -> Self {
+        let (tx, launches) = crossbeam_channel::unbounded();
+        let fail = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fake = FakeLauncher {
+            launches: tx,
+            fail: fail.clone(),
+        };
+        let server = TestServer::start_with_config(|c| {
+            c.helper = Some(std::sync::Arc::new(fake));
+        });
+        Self {
+            server,
+            launches,
+            fail,
+        }
+    }
+
+    /// The next launch, within [`LIVENESS`].
+    fn launched(&self, why: &str) -> HelperExit {
+        self.launches
+            .recv_timeout(LIVENESS)
+            .unwrap_or_else(|_| panic!("not launched: {why}"))
+    }
+
+    /// No launch within [`QUIET`].
+    fn quiet(&self, why: &str) {
+        assert!(
+            self.launches.recv_timeout(QUIET).is_err(),
+            "launched: {why}"
+        );
+    }
+}
+
+fn crashed() -> HelperEnd {
+    HelperEnd::Failed {
+        how: "signal: 11 (SIGSEGV)".into(),
+    }
 }
 
 #[test]
-fn helper_starts_once_per_server_lifetime() {
-    // Proves once-per-lifetime only: the first window starts it, and neither
-    // an empty window, the tray nor a second window starts it again. That
+fn a_running_helper_is_started_once() {
+    // The first window starts it; while it runs, neither an empty window,
+    // the tray connecting nor a second window starts another. That
     // observers alone never launch is the Helper unit tests' job (a server
-    // with only observers has no terminals and exits, so none can be
-    // attached first), and so is the empty window promoted by choosing a
-    // workspace: it reaches the same `register_client` call.
-    let (server, launches) = server_with_helper();
-    let (_w1, _) = attach(&server);
-    assert!(
-        launches.recv_timeout(LIVENESS).is_ok(),
-        "the first real window starts it"
-    );
-    let _empty = attach_with(&server, AttachTo::Overview);
-    let _tray = attach_with(&server, AttachTo::Tray);
-    let (_w2, _) = attach(&server);
-    assert!(
-        launches.recv_timeout(QUIET).is_err(),
-        "nothing else starts it"
-    );
+    // with only observers has no terminals and exits).
+    let h = HelperServer::start();
+    let (_w1, _) = attach(&h.server);
+    let _running = h.launched("the first real window starts it");
+    let _empty = attach_with(&h.server, AttachTo::Overview);
+    let _tray = attach_with(&h.server, AttachTo::Tray);
+    let (_w2, _) = attach(&h.server);
+    h.quiet("one is running");
 }
 
 #[test]
-fn helper_restarts_after_an_unannounced_exit() {
-    let (server, launches) = server_with_helper();
-    let (_w, _) = attach(&server);
-    assert!(launches.recv_timeout(LIVENESS).is_ok());
-    let mut tray = attach_with(&server, AttachTo::Tray);
+fn a_helper_that_crashes_before_connecting_is_restarted() {
+    let h = HelperServer::start();
+    let (_w, _) = attach(&h.server);
+    h.launched("first").ended(crashed());
+    let _again = h.launched("restarted after the crash");
+}
+
+#[test]
+fn a_connected_helper_that_crashes_is_restarted() {
+    let h = HelperServer::start();
+    let (_w, _) = attach(&h.server);
+    let exit = h.launched("first");
+    let mut tray = attach_with(&h.server, AttachTo::Tray);
     tray.wait_overview(|_| true);
     tray.disconnect();
-    assert!(launches.recv_timeout(LIVENESS).is_ok(), "restarted");
+    exit.ended(crashed());
+    let _again = h.launched("restarted after the crash");
+}
+
+#[test]
+fn a_launch_that_failed_is_retried_by_the_next_window() {
+    let h = HelperServer::start();
+    h.fail.store(true, std::sync::atomic::Ordering::SeqCst);
+    let (_w1, _) = attach(&h.server);
+    h.quiet("the launch failed");
+    h.fail.store(false, std::sync::atomic::Ordering::SeqCst);
+    let (_w2, _) = attach(&h.server);
+    let _now = h.launched("the next window retries");
 }
 
 #[test]
 fn helper_goodbye_is_not_restarted() {
-    let (server, launches) = server_with_helper();
-    let (_w, _) = attach(&server);
-    assert!(launches.recv_timeout(LIVENESS).is_ok());
-    let mut tray = attach_with(&server, AttachTo::Tray);
+    let h = HelperServer::start();
+    let (_w, _) = attach(&h.server);
+    let exit = h.launched("first");
+    let mut tray = attach_with(&h.server, AttachTo::Tray);
     tray.wait_overview(|_| true);
     tray.send(&ClientMsg::Detach);
     tray.wait_eof();
     drop(tray);
-    assert!(launches.recv_timeout(QUIET).is_err(), "said goodbye");
+    exit.ended(HelperEnd::Exited);
+    h.quiet("said goodbye");
+    let (_w2, _) = attach(&h.server);
+    h.quiet("said goodbye, even for a new window");
 }

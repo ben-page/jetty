@@ -52,7 +52,7 @@ pub(super) struct Observer {
     pub(super) focused: bool,
     /// When the window last gained focus.
     pub(super) focused_at: Option<Instant>,
-    /// It said goodbye (`Detach`) before leaving, so it is not restarted.
+    /// It said goodbye (`Detach`) before leaving.
     pub(super) goodbye: bool,
     /// An empty window's workspace preferences, kept for when it shows one.
     pub(super) prefs: ClientPrefs,
@@ -123,16 +123,7 @@ impl Router {
         // A focused empty window may have been looking at its preview.
         self.overview_dirty = true;
         tracing::info!(window = w.get(), goodbye = o.goodbye, "observer removed");
-        if o.role == Role::Tray && !o.goodbye {
-            self.helper.restart(Instant::now());
-        }
         true
-    }
-
-    /// The first window with a workspace attached: starts the tray helper,
-    /// once per server lifetime.
-    pub(super) fn start_helper_once(&mut self) {
-        self.helper.start_once(Instant::now());
     }
 
     /// The server is exiting: every observer is told its window is closed.
@@ -160,6 +151,9 @@ impl Router {
             ClientMsg::Detach => {
                 if let Some(o) = self.observers.get_mut(&w) {
                     o.goodbye = true;
+                }
+                if role == Role::Tray {
+                    self.helper.said_goodbye();
                 }
                 self.remove_observer(w);
             }
