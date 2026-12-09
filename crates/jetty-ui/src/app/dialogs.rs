@@ -104,7 +104,7 @@ impl ClientApp {
                     close = true;
                 }
             }
-            Dialog::Palette(_) => {}
+            Dialog::Palette(_) | Dialog::Settings(_) => {}
             Dialog::Shortcuts(rows) => close = help::show_shortcuts(&ctx, rows),
             Dialog::About => {
                 close = help::show_about(&ctx, &mut self.about_icon);

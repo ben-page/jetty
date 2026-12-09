@@ -14,7 +14,9 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use jetty_config::{ConfigError, SettingChange, Settings, write_setting};
+use jetty_config::{
+    ConfigError, SettingChange, SettingEdit, Settings, write_setting, write_settings,
+};
 
 /// How long after the last change the file is written.
 const SAVE_DELAY: Duration = Duration::from_millis(500);
@@ -59,9 +61,18 @@ pub(super) fn held_during_drag(s: PendingSetting, queued: bool, dragging: bool) 
     queued || (dragging && s == PendingSetting::ActivityPanelWidth)
 }
 
+/// What the writer thread is asked to do.
+enum Job {
+    /// A menu choice, written after [`SAVE_DELAY`] with the others.
+    Change(SettingChange),
+    /// The settings dialog's Save: written at once, then answered.
+    #[cfg_attr(not(test), allow(dead_code))]
+    Batch(Vec<SettingEdit>, mpsc::Sender<Result<(), ConfigError>>),
+}
+
 /// Writes setting changes to the config file on its own thread.
 pub(super) struct SettingsWriter {
-    tx: Option<mpsc::Sender<SettingChange>>,
+    tx: Option<mpsc::Sender<Job>>,
     pending: Arc<Pending>,
     errors: Arc<Mutex<Vec<ConfigError>>>,
     thread: Option<JoinHandle<()>>,
@@ -71,7 +82,7 @@ impl SettingsWriter {
     /// Starts the `jetty-config-write` thread. `wake` is asked to repaint
     /// only when a write fails, so the error reaches the screen.
     pub(super) fn start(path: PathBuf, wake: egui::Context) -> io::Result<Self> {
-        let (tx, rx) = mpsc::channel::<SettingChange>();
+        let (tx, rx) = mpsc::channel::<Job>();
         let errors = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&errors);
         let pending = Arc::new(Pending::default());
@@ -81,16 +92,28 @@ impl SettingsWriter {
             .spawn(move || {
                 // Ends when the writer is dropped, after writing what is pending.
                 while let Ok(first) = rx.recv() {
-                    let mut batch = vec![first];
-                    let closed = loop {
+                    let mut changes = Vec::new();
+                    let mut batch = None;
+                    let mut closed = false;
+                    match first {
+                        Job::Change(c) => changes.push(c),
+                        Job::Batch(edits, reply) => batch = Some((edits, reply)),
+                    }
+                    // A batch ends the wait: its changes queued before it are
+                    // written first, and nothing waits for the delay.
+                    while batch.is_none() {
                         match rx.recv_timeout(SAVE_DELAY) {
-                            Ok(c) => batch.push(c),
-                            Err(RecvTimeoutError::Timeout) => break false,
-                            Err(RecvTimeoutError::Disconnected) => break true,
+                            Ok(Job::Change(c)) => changes.push(c),
+                            Ok(Job::Batch(edits, reply)) => batch = Some((edits, reply)),
+                            Err(RecvTimeoutError::Timeout) => break,
+                            Err(RecvTimeoutError::Disconnected) => {
+                                closed = true;
+                                break;
+                            }
                         }
-                    };
-                    let queued = batch.clone();
-                    for change in coalesce(batch) {
+                    }
+                    let queued = changes.clone();
+                    for change in coalesce(changes) {
                         if let Err(e) = write_setting(&path, &change) {
                             tracing::warn!(error = %e, "settings not saved");
                             if let Ok(mut errs) = sink.lock() {
@@ -103,6 +126,15 @@ impl SettingsWriter {
                     // would show an older value than the UI's.
                     for change in &queued {
                         done.counter(change).fetch_sub(1, Ordering::AcqRel);
+                    }
+                    if let Some((edits, reply)) = batch {
+                        let result = write_settings(&path, &edits);
+                        if let Err(e) = &result {
+                            tracing::warn!(error = %e, "settings not saved");
+                        }
+                        // The dialog may have gone; nobody then wants the answer.
+                        let _ = reply.send(result);
+                        wake.request_repaint();
                     }
                     if closed {
                         return;
@@ -121,10 +153,26 @@ impl SettingsWriter {
     pub(super) fn save(&self, change: SettingChange) {
         if let Some(tx) = &self.tx {
             self.pending.counter(&change).fetch_add(1, Ordering::AcqRel);
-            if let Err(e) = tx.send(change) {
-                self.pending.counter(&e.0).fetch_sub(1, Ordering::AcqRel);
+            if let Err(mpsc::SendError(Job::Change(change))) = tx.send(Job::Change(change)) {
+                self.pending.counter(&change).fetch_sub(1, Ordering::AcqRel);
             }
         }
+    }
+
+    /// Queues `edits` as one write, after the changes already queued and
+    /// without the save delay. The receiver gets the outcome once; if the
+    /// writer thread is gone it gets a disconnect instead.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn save_batch(
+        &self,
+        edits: Vec<SettingEdit>,
+    ) -> mpsc::Receiver<Result<(), ConfigError>> {
+        let (reply, rx) = mpsc::channel();
+        if let Some(tx) = &self.tx {
+            // A failed send drops the reply sender, which is the disconnect.
+            let _ = tx.send(Job::Batch(edits, reply));
+        }
+        rx
     }
 
     /// Whether a change to `s` is queued or being written.
@@ -197,7 +245,7 @@ fn coalesce(changes: Vec<SettingChange>) -> Vec<SettingChange> {
 
 #[cfg(test)]
 mod tests {
-    use jetty_config::{TabPosition, TabStyle};
+    use jetty_config::{SettingEdit, SettingValue, TabPosition, TabStyle, entry};
 
     use super::*;
 
@@ -292,6 +340,37 @@ mod tests {
         assert!(!held_during_drag(w, false, false));
         assert!(held_during_drag(w, true, false));
         assert!(!held_during_drag(PendingSetting::FontSize, false, true));
+    }
+
+    fn font_edit() -> SettingEdit {
+        entry("font.size_px")
+            .expect("catalogue entry")
+            .edit(&SettingValue::Float(16.0))
+    }
+
+    #[test]
+    fn a_batch_replies_after_writing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.toml");
+        let w = SettingsWriter::start(path.clone(), egui::Context::default()).expect("start");
+        let rx = w.save_batch(vec![font_edit()]);
+        let reply = rx.recv_timeout(Duration::from_secs(10)).expect("a reply");
+        assert!(reply.is_ok(), "{reply:?}");
+        let text = std::fs::read_to_string(&path).expect("written");
+        assert!(text.contains("size_px = 16"), "{text}");
+    }
+
+    #[test]
+    fn a_batch_replies_with_the_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.toml");
+        let bad = "[font\nsize_px = \n";
+        std::fs::write(&path, bad).expect("seed");
+        let w = SettingsWriter::start(path.clone(), egui::Context::default()).expect("start");
+        let rx = w.save_batch(vec![font_edit()]);
+        let reply = rx.recv_timeout(Duration::from_secs(10)).expect("a reply");
+        assert!(matches!(reply, Err(ConfigError::Parse { .. })), "{reply:?}");
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), bad);
     }
 
     #[test]

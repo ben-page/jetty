@@ -71,6 +71,7 @@ mod scrollbar_view;
 mod search;
 mod select_mode;
 mod session;
+mod settings_view;
 #[cfg(test)]
 mod test_support;
 mod view;
@@ -299,6 +300,9 @@ enum Dialog {
     Palette(Palette),
     /// The keyboard shortcuts, as (what, keys) rows built when it opened.
     Shortcuts(Vec<(String, crate::help::ShortcutKeys)>),
+    /// The settings dialog (drawn from a later change; see `settings_view`).
+    #[cfg_attr(not(test), allow(dead_code))]
+    Settings(settings_view::SettingsDialog),
     /// Version and license.
     About,
     /// Asks before reopening a session and running its last command again.
@@ -869,75 +873,7 @@ impl ClientApp {
         }
         while let Ok(r) = self.settings_rx.try_recv() {
             match r {
-                Ok(new) => {
-                    let dragging = self.panel_drag.is_some();
-                    let is_pending = |s| {
-                        let queued = self
-                            .settings_writer
-                            .as_ref()
-                            .is_some_and(|w| w.is_pending(s));
-                        persist::held_during_drag(s, queued, dragging)
-                    };
-                    let tabs = is_pending(persist::PendingSetting::TabStyle);
-                    let position = is_pending(persist::PendingSetting::TabPosition);
-                    let new = persist::hold_pending(new, &self.settings, is_pending);
-                    if new.colors != self.settings.colors {
-                        self.render_changes.colors = true;
-                    }
-                    // Family, size or fallbacks: `set_font` applies all three.
-                    // A zoomed window keeps its size (D14); family or fallbacks apply.
-                    let next = view_settings::next_font_px(
-                        self.font_px,
-                        self.settings.font.size_px,
-                        new.font.size_px,
-                    );
-                    let mut same_size = new.font.clone();
-                    same_size.size_px = self.settings.font.size_px;
-                    // Ligatures alone need no new font: `set_ligatures` applies them.
-                    same_size.ligatures = self.settings.font.ligatures;
-                    if same_size != self.settings.font || next.to_bits() != self.font_px.to_bits() {
-                        self.font_px = next;
-                        self.render_changes.font = true;
-                    }
-                    if new.font.ligatures != self.settings.font.ligatures {
-                        self.render_changes.ligatures = true;
-                    }
-                    if new.emoji_font != self.settings.emoji_font {
-                        self.render_changes.emoji = true;
-                    }
-                    if new.cursor != self.settings.cursor {
-                        self.render_changes.cursor = true;
-                    }
-                    if new.window.opacity.to_bits() != self.settings.window.opacity.to_bits() {
-                        self.render_changes.opacity = true;
-                        if let Some(text) = opacity_notice(self.transparent, new.window.opacity) {
-                            self.show_notice(text);
-                        }
-                    }
-                    self.bindings = load_bindings(&new);
-                    self.new_shortcuts = NewShortcuts::new(&self.bindings);
-                    if let Some(ov) = &mut self.overview {
-                        ov.set_bindings(&self.bindings);
-                    }
-                    self.profiles.reload(&new);
-                    if !tabs {
-                        self.tab_style = new.tabs.style;
-                    }
-                    if !position {
-                        self.tab_position = new.tabs.position;
-                    }
-                    if new.activity_panel != self.settings.activity_panel {
-                        self.geom.valid = false;
-                    }
-                    let colors = self.render_changes.colors;
-                    self.settings = new;
-                    if colors {
-                        self.chrome = chrome::chrome_colors(&self.settings.colors);
-                        chrome::apply_style(&self.ctx, &self.chrome);
-                        self.refresh_tab_decos();
-                    }
-                    tracing::info!("settings reloaded");
-                }
+                Ok(new) => self.on_settings_loaded(new),
                 Err(e) => self.show_notice(notice::settings_not_applied(e)),
             }
         }
