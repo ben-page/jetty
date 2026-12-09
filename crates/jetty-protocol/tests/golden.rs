@@ -37,8 +37,8 @@ fn assert_bytes<T: serde::Serialize>(msg: &T, want: &str) {
 }
 
 #[test]
-fn proto_version_is_16() {
-    assert_eq!(PROTO_VERSION, 16);
+fn proto_version_is_17() {
+    assert_eq!(PROTO_VERSION, 17);
 }
 
 /// The handshake's bytes never change shape (ADR-0029): a newer or older
@@ -86,7 +86,7 @@ fn client_messages_are_pinned() {
             proto: PROTO_VERSION,
             client_version: "jetty".into(),
         },
-        "08 00 00 00 00 10 05 6a 65 74 74 79",
+        "08 00 00 00 00 11 05 6a 65 74 74 79",
     );
     assert_bytes(
         &ClientMsg::Input {
@@ -676,5 +676,24 @@ fn promote_pane_is_pinned() {
             term: TerminalId::from(3),
         },
         "02 00 00 00 37 03",
+    );
+}
+
+#[test]
+fn preview_size_messages_are_pinned() {
+    // Appended in PROTO_VERSION 17, after EndWorkspace: ReleasePreviewSize is ClientMsg variant 57 (0x39),
+    // with one TerminalId field (a varint).
+    assert_bytes(
+        &ClientMsg::ReleasePreviewSize {
+            term: TerminalId::from(3),
+        },
+        "02 00 00 00 39 03",
+    );
+    // After SearchMatches: SizeReleased is ServerMsg variant 25 (0x19), with one TerminalId field.
+    assert_bytes(
+        &ServerMsg::SizeReleased {
+            term: TerminalId::from(3),
+        },
+        "02 00 00 00 19 03",
     );
 }

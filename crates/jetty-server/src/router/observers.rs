@@ -10,11 +10,18 @@
 //!
 //! A preview streams a terminal to a connection that does not show it: a
 //! window with its Overview open, or an empty window. The terminal then counts
-//! as visible (R9), and the connection may type into it, but never resizes,
-//! scrolls or clicks it: those stay with the window showing it. A window may
-//! also preview a terminal of its own workspace; one it shows is not streamed
-//! again. While a window's Overview is open, its panes count as hidden and
-//! only its preview as shown (#128).
+//! as visible (R9), and the connection may type into it and resize it, but
+//! never scrolls or clicks it: those stay with the window showing it. A window
+//! may also preview a terminal of its own workspace; one it shows is not
+//! streamed again. While a window's Overview is open, its panes count as
+//! hidden and only its preview as shown (#128).
+//!
+//! A preview's resize of a terminal outside its window's workspace makes that
+//! window the terminal's size holder (`preview_holds`); the latest such resize
+//! wins. The hold ends when the holder releases it (`ReleasePreviewSize`), its
+//! preview moves away, or it leaves; the window then showing the terminal, if
+//! another, gets `SizeReleased` and sends its own size again. The server keeps
+//! no sizes, and the owning window's own resizes apply as before.
 
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -114,6 +121,7 @@ impl Router {
         let Some(o) = self.observers.remove(&w) else {
             return false;
         };
+        self.end_preview_holds_of(w);
         let preview = o.preview.as_slice();
         self.damage.set_shown(&o.link.damage, preview, &[], None);
         let now = self.since_start();
@@ -139,7 +147,8 @@ impl Router {
     /// reopen a closed session; the tray reports desktop services; an empty
     /// window also previews and types into terminals, takes row actions,
     /// chooses a workspace and may quit everything. The rest is ignored: it
-    /// has no workspace.
+    /// has no workspace. An empty window also resizes its preview and releases
+    /// that size.
     pub(super) fn observer_command(&mut self, w: WindowId, msg: ClientMsg) {
         let Some(role) = self.observers.get(&w).map(|o| o.role) else {
             return;
@@ -203,11 +212,13 @@ impl Router {
                 let fx = self.end_everything(now_unix());
                 self.apply(fx);
             }
-            // Limited to its preview there, except Clear all.
+            // Limited to its preview there, except Clear all; a release ends only its own hold.
             msg @ (ClientMsg::Input { .. }
             | ClientMsg::Paste { .. }
             | ClientMsg::MarkSeen { .. }
-            | ClientMsg::MarkAllSeen) => {
+            | ClientMsg::MarkAllSeen
+            | ClientMsg::Resize { .. }
+            | ClientMsg::ReleasePreviewSize { .. }) => {
                 self.terminal_command(w, msg);
             }
             msg if is_row_action(&msg) => self.row_action(w, msg),
@@ -302,10 +313,16 @@ impl Router {
     /// Connection `w` previews `term` (or nothing): a subscribed window or an
     /// empty window. Its session streams the terminal (a full update, then
     /// damage) unless its window shows it already, and the terminal counts
-    /// as visible. An unknown or exited terminal clears the preview.
+    /// as visible. An unknown or exited terminal clears the preview. A preview
+    /// that moves away ends the window's hold on its old terminal's size.
     pub(super) fn set_preview(&mut self, w: WindowId, term: Option<TerminalId>) {
         let term = term.filter(|t| self.terms.contains_key(t));
         let now = self.since_start();
+        let old = match (self.clients.get(&w), self.observers.get(&w)) {
+            (Some(c), _) => c.preview,
+            (None, Some(o)) => o.preview,
+            (None, None) => None,
+        };
         if let Some(c) = self.clients.get(&w) {
             if !c.subscribed && term.is_some() {
                 return;
@@ -332,12 +349,52 @@ impl Router {
         } else {
             return;
         }
+        if let Some(old) = old.filter(|o| term != Some(*o)) {
+            self.end_preview_hold(w, old);
+        }
         // Whether someone looks at it may have changed.
         self.overview_dirty = true;
     }
 
-    /// Terminal `t` ended: no connection previews it any more.
+    /// Connection `w`'s preview resized terminal `t`, which its window's
+    /// workspace does not hold: `w` holds `t`'s size from now on, in place of
+    /// any earlier holder.
+    pub(super) fn hold_preview_size(&mut self, w: WindowId, t: TerminalId) {
+        self.preview_holds.insert(t, w);
+    }
+
+    /// Ends connection `w`'s hold on terminal `t`'s size; nothing when another
+    /// connection (or none) holds it. The window whose workspace holds `t` now,
+    /// if there is one and it is not `w`, is told so and sends its own size
+    /// again. Queued without blocking (ADR-0011).
+    pub(super) fn end_preview_hold(&mut self, w: WindowId, t: TerminalId) {
+        if self.preview_holds.get(&t) != Some(&w) {
+            return;
+        }
+        self.preview_holds.remove(&t);
+        if let Some(owner) = self.holder_of(t).filter(|o| *o != w) {
+            self.send(owner, ServerMsg::SizeReleased { term: t.into() });
+        }
+    }
+
+    /// Connection `w` left: every hold it has ends.
+    pub(super) fn end_preview_holds_of(&mut self, w: WindowId) {
+        let held: Vec<TerminalId> = self
+            .preview_holds
+            .iter()
+            .filter(|(_, h)| **h == w)
+            .map(|(t, _)| *t)
+            .collect();
+        for t in held {
+            self.end_preview_hold(w, t);
+        }
+    }
+
+    /// Terminal `t` ended: no connection previews it or holds its size any
+    /// more. Its hold is dropped first, so nobody is told about a terminal
+    /// that is gone.
     pub(super) fn forget_previews(&mut self, t: TerminalId) {
+        self.preview_holds.remove(&t);
         let previewing: Vec<WindowId> = self
             .clients
             .iter()

@@ -14,11 +14,11 @@ use super::overview_actions::is_row_action;
 /// Which terminals a command from a connection may reach.
 #[derive(Clone, Copy)]
 pub(super) enum Reach {
-    /// Those of its window's workspace: resizing, scrolling, clicking and
-    /// selecting.
+    /// Those of its window's workspace: scrolling, clicking and selecting.
     Workspace,
     /// Those it shows: its workspace's and its preview. Typing (keys, text
-    /// and raw input), pasting, focus reports and marking seen.
+    /// and raw input), pasting, focus reports, marking seen and resizing (a
+    /// preview's resize holds the size, see `observers`).
     Shown,
 }
 
@@ -165,11 +165,11 @@ impl Router {
     }
 
     /// Commands aimed at one terminal's PTY, emulator state or activity log,
-    /// the answer to a consent request, and Clear all. Typing, pasting and
-    /// marking seen reach the terminals connection `w` shows (its
+    /// the answer to a consent request, and Clear all. Typing, pasting,
+    /// marking seen and resizing reach the terminals connection `w` shows (its
     /// workspace's and its preview); Clear all reaches every terminal;
-    /// everything else only its workspace's, so a preview never resizes,
-    /// scrolls or clicks the real terminal.
+    /// everything else only its workspace's, so a preview never scrolls or
+    /// clicks the real terminal.
     pub(super) fn terminal_command(&mut self, w: WindowId, msg: ClientMsg) {
         match msg {
             ClientMsg::ActivityOutput { term, entry } => {
@@ -196,17 +196,8 @@ impl Router {
                 }
             }
             ClientMsg::MarkAllSeen => self.mark_all_seen(),
-            ClientMsg::Resize { term, cols, rows } => {
-                let t = term.into();
-                let done = self.guarded(w, t, "resize", |h| {
-                    if let Err(e) = h.resize(cols, rows) {
-                        tracing::warn!(terminal = t.get(), error = %e, "resize failed");
-                    }
-                });
-                if done.is_some() {
-                    self.damage.mark(t);
-                }
-            }
+            ClientMsg::Resize { term, cols, rows } => self.resize(w, term.into(), cols, rows),
+            ClientMsg::ReleasePreviewSize { term } => self.end_preview_hold(w, term.into()),
             ClientMsg::Scroll { term, delta } => {
                 let t = term.into();
                 let done = self.guarded(w, t, "scroll", |h| h.state().lock().scroll(delta));
@@ -332,6 +323,25 @@ impl Router {
             && self.titles_changed(w)
         {
             self.refresh(ws);
+        }
+    }
+
+    /// Resizes terminal `t` for connection `w`: one of its window's workspace,
+    /// or its preview. A preview's resize makes `w` the holder of `t`'s size
+    /// ([`hold_preview_size`](Self::hold_preview_size)); a workspace's holds
+    /// nothing and leaves any hold in place.
+    fn resize(&mut self, w: WindowId, t: TerminalId, cols: u16, rows: u16) {
+        let previewed = self.owned(w, t).is_none();
+        let done = self.guarded_in(Reach::Shown, w, t, "resize", |h| {
+            if let Err(e) = h.resize(cols, rows) {
+                tracing::warn!(terminal = t.get(), error = %e, "resize failed");
+            }
+        });
+        if done.is_some() {
+            self.damage.mark(t);
+            if previewed {
+                self.hold_preview_size(w, t);
+            }
         }
     }
 

@@ -4,8 +4,8 @@
 //! a slow reader, and workspace-less connections neither keep the server
 //! alive nor act on a workspace beyond what the Overview offers.
 //!
-//! What the Overview offers: previewing and typing into any terminal,
-//! revealing one (raising the window that shows it), attention, row actions
+//! What the Overview offers: previewing, typing into and resizing any
+//! terminal (the window showing it is told when the preview lets go), revealing one (raising the window that shows it), attention, row actions
 //! by id, Clear all (every workspace), an empty window choosing a workspace,
 //! and the tray receiving every program notification. While a window's
 //! Overview is open, only its preview counts as looked at (#128).
@@ -15,13 +15,15 @@ mod common;
 
 use std::time::Duration;
 
-use common::{LIVENESS, TestClient, TestServer, active_terms, attach, attach_with, leaves};
+use common::{
+    ClientOptions, LIVENESS, TestClient, TestServer, active_terms, attach, attach_with, leaves,
+};
 use jetty_platform::set_read_timeout;
 use jetty_protocol::{
     AttachTo, AttentionView, ClientMsg, ClientPrefs, FrameReader, KeyCode, KeyEvent, KeyKind,
-    KeyName, NotifySourceView, OverviewRequest, OverviewTerminal, OverviewView, PROTO_VERSION,
-    ServerMsg, SplitDir, StatusView, TerminalId, WindowModeView, WorkspaceId, WorkspaceView,
-    write_msg,
+    KeyName, NotifySourceView, OverviewRequest, OverviewTerminal, OverviewView, PROTO_VERSION, Pos,
+    ScreenView, ServerMsg, SpanKind, SplitDir, StatusView, TerminalId, WindowModeView, WorkspaceId,
+    WorkspaceView, write_msg,
 };
 use jetty_server::{HelperEnd, HelperExit, LiveSettings};
 
@@ -417,28 +419,237 @@ fn key_events_and_text_reach_a_previewed_terminal_only() {
     assert!(!screen.contains("text-out-42"), "text typed:\n{screen}");
 }
 
+/// The size a preview resizes to in these tests: not a window's default.
+const BIG: (u16, u16) = (100, 40);
+
+fn resize(c: &TestClient, t: u64, (cols, rows): (u16, u16)) {
+    c.send(&ClientMsg::Resize {
+        term: TerminalId::from(t),
+        cols,
+        rows,
+    });
+}
+
+fn release(c: &TestClient, t: u64) {
+    c.send(&ClientMsg::ReleasePreviewSize {
+        term: TerminalId::from(t),
+    });
+}
+
+/// `c` opens its Overview, previews `t` and has the preview's first update.
+fn preview_shown(c: &mut TestClient, t: u64) {
+    c.send(&ClientMsg::SubscribeOverview { on: true });
+    preview(c, Some(t));
+    c.wait_until("the preview's first update", |c| c.size_of(t).is_some());
+}
+
+/// Waits until the router has handled everything window `c` (one with a workspace) sent, and `c` has read
+/// every message the router queued for it before: a span query's answer is queued after them, in order.
+fn flush(c: &mut TestClient) {
+    let request = u32::try_from(c.spans.len()).expect("few spans");
+    c.send(&ClientMsg::Span {
+        term: TerminalId::from(0),
+        request,
+        at: Pos::new(ScreenView::Primary, 0, 0),
+        kind: SpanKind::Word,
+        word_chars: String::new(),
+    });
+    c.wait_until("the span answer", |c| {
+        c.spans.iter().any(|(r, _)| *r == request)
+    });
+}
+
+/// `a` previews terminal `t` and resizes it to `BIG`, and sees the new size.
+fn hold(a: &mut TestClient, t: u64) {
+    preview_shown(a, t);
+    resize(a, t, BIG);
+    a.wait_until("the preview at its size", |c| c.size_of(t) == Some(BIG));
+}
+
+/// `b` showing `tb`, and `a` holding a preview resize on it; both see the new size.
+fn held(server: &TestServer) -> (TestClient, TestClient, u64) {
+    let (mut b, tb) = attach(server);
+    let (mut a, _) = attach(server);
+    hold(&mut a, tb);
+    b.wait_until("the window at the preview's size", |c| {
+        c.size_of(tb) == Some(BIG)
+    });
+    (a, b, tb)
+}
+
 #[test]
-fn preview_never_resizes() {
+fn a_preview_resize_reaches_the_terminal() {
     let server = TestServer::start();
     let (mut b, tb) = attach(&server);
     b.wait_until("first update", |c| c.size_of(tb).is_some());
-    let size = b.size_of(tb);
+    assert_ne!(b.size_of(tb), Some(BIG), "the test's size is the default");
     let (mut a, _) = attach(&server);
-    a.send(&ClientMsg::SubscribeOverview { on: true });
-    preview(&a, Some(tb));
-    a.wait_until("the preview's first update", |c| c.size_of(tb).is_some());
-    let term = TerminalId::from(tb);
-    a.send(&ClientMsg::Resize {
-        term,
-        cols: 100,
-        rows: 40,
+    hold(&mut a, tb);
+    b.wait_until("the window at the preview's size", |c| {
+        c.size_of(tb) == Some(BIG)
     });
-    a.send(&ClientMsg::Scroll { term, delta: 5 });
-    // Typing reaches the preview; once it echoes, the resize was handled.
-    sync(&mut a, tb, "after-resize");
-    b.wait_screen(tb, "after-resize-42");
-    assert_eq!(b.size_of(tb), size, "the holder's terminal was resized");
-    assert_eq!(a.size_of(tb), size, "the preview's terminal was resized");
+}
+
+#[test]
+fn releasing_tells_the_owner() {
+    let server = TestServer::start();
+    let (mut a, mut b, tb) = held(&server);
+    release(&a, tb);
+    b.wait_until("SizeReleased", |c| !c.size_released.is_empty());
+    flush(&mut b);
+    assert_eq!(b.size_released, [tb]);
+    flush(&mut a);
+    assert!(a.size_released.is_empty(), "{:?}", a.size_released);
+}
+
+#[test]
+fn moving_the_preview_releases() {
+    let server = TestServer::start();
+    let (mut a, mut b, tb) = held(&server);
+    let ta = active_terms(a.workspace.as_ref().expect("view"))[0];
+    preview(&a, Some(ta));
+    b.wait_until("SizeReleased", |c| !c.size_released.is_empty());
+    flush(&mut b);
+    assert_eq!(b.size_released, [tb]);
+    flush(&mut a);
+    assert!(a.size_released.is_empty(), "{:?}", a.size_released);
+}
+
+#[test]
+fn disconnecting_releases() {
+    let server = TestServer::start();
+    let (a, mut b, tb) = held(&server);
+    a.disconnect();
+    b.wait_until("SizeReleased", |c| !c.size_released.is_empty());
+    flush(&mut b);
+    assert_eq!(b.size_released, [tb]);
+}
+
+#[test]
+fn closing_the_holders_window_releases() {
+    let server = TestServer::start();
+    let (mut a, mut b, tb) = held(&server);
+    a.send(&ClientMsg::EndWorkspace {
+        workspace: ws_of(&a),
+    });
+    a.wait_until("WindowClosed", |c| c.window_closed);
+    b.wait_until("SizeReleased", |c| !c.size_released.is_empty());
+    flush(&mut b);
+    assert_eq!(b.size_released, [tb]);
+}
+
+#[test]
+fn a_release_from_a_former_holder_is_ignored() {
+    let server = TestServer::start();
+    let (mut a, mut b, tb) = held(&server);
+    let (mut c, _) = attach(&server);
+    preview_shown(&mut c, tb);
+    resize(&c, tb, (90, 30));
+    b.wait_until("the second preview's size", |b| {
+        b.size_of(tb) == Some((90, 30))
+    });
+    release(&a, tb);
+    flush(&mut a);
+    flush(&mut b);
+    assert!(b.size_released.is_empty(), "{:?}", b.size_released);
+
+    release(&c, tb);
+    b.wait_until("SizeReleased", |b| !b.size_released.is_empty());
+    flush(&mut b);
+    assert_eq!(b.size_released, [tb]);
+}
+
+#[test]
+fn hold_follows_the_owner_at_release() {
+    let server = TestServer::start();
+    let (mut b, tb) = attach_two_tabs(&server);
+    let (mut a, _) = attach(&server);
+    hold(&mut a, tb);
+    let tab = b.workspace.as_ref().expect("view").tabs[0].id;
+    b.send(&ClientMsg::MoveTabToNewWindow { tab });
+    b.wait_until("OpenWindow", |c| !c.opened.is_empty());
+    let mut d = server.connect_with(ClientOptions {
+        attach: AttachTo::Workspace(WorkspaceId::from(b.opened[0])),
+        ..ClientOptions::default()
+    });
+    let view = d.wait_workspace(|w| !w.tabs.is_empty());
+    assert_eq!(active_terms(&view), [tb]);
+
+    release(&a, tb);
+    d.wait_until("SizeReleased", |c| !c.size_released.is_empty());
+    flush(&mut d);
+    assert_eq!(d.size_released, [tb]);
+    flush(&mut b);
+    assert!(b.size_released.is_empty(), "{:?}", b.size_released);
+}
+
+#[test]
+fn exited_terminal_clears_its_hold() {
+    let server = TestServer::start();
+    let (mut b, tb) = attach_two_tabs(&server);
+    let (mut a, _) = attach(&server);
+    hold(&mut a, tb);
+    b.type_str(tb, "exit\n");
+    b.wait_workspace(|w| w.tabs.len() == 1);
+    release(&a, tb);
+    flush(&mut a);
+    flush(&mut b);
+    assert!(a.size_released.is_empty(), "{:?}", a.size_released);
+    assert!(b.size_released.is_empty(), "{:?}", b.size_released);
+}
+
+#[test]
+fn a_detached_terminal_resizes_and_releases_quietly() {
+    let server = TestServer::start();
+    let (_, t) = detached_workspace(&server);
+    let (mut a, _) = attach(&server);
+    hold(&mut a, t);
+    release(&a, t);
+    flush(&mut a);
+    assert!(a.size_released.is_empty(), "{:?}", a.size_released);
+}
+
+#[test]
+fn an_empty_window_preview_resizes_releases_and_leaves() {
+    let server = TestServer::start();
+    let (mut b, tb) = attach(&server);
+    let mut e = attach_with(&server, AttachTo::Overview);
+    preview(&e, Some(tb));
+    e.wait_until("the preview's first update", |c| c.size_of(tb).is_some());
+    resize(&e, tb, BIG);
+    b.wait_until("the preview's size", |c| c.size_of(tb) == Some(BIG));
+    release(&e, tb);
+    b.wait_until("SizeReleased", |c| c.size_released.len() == 1);
+
+    resize(&e, tb, (90, 30));
+    b.wait_until("the preview's size", |c| c.size_of(tb) == Some((90, 30)));
+    e.disconnect();
+    b.wait_until("SizeReleased", |c| c.size_released.len() == 2);
+    flush(&mut b);
+    assert_eq!(b.size_released, [tb, tb]);
+}
+
+#[test]
+fn a_resize_of_a_terminal_not_previewed_is_still_dropped() {
+    let server = TestServer::start();
+    let (mut b, tb) = attach(&server);
+    b.type_str(tb, "seq 1 300\n");
+    b.wait_until("the last line", |c| has_line(c, tb, "300"));
+    let size = b.size_of(tb).expect("first update");
+    let (mut a, _) = attach(&server);
+    let term = TerminalId::from(tb);
+    resize(&a, tb, BIG);
+    flush(&mut a);
+    // Scrolling stays with the window showing the terminal, preview or not.
+    preview_shown(&mut a, tb);
+    a.send(&ClientMsg::Scroll { term, delta: 50 });
+    flush(&mut a);
+
+    // The window scrolls one line itself: the first offset it sees is its own.
+    b.send(&ClientMsg::Scroll { term, delta: 1 });
+    let (_, u) = b.wait_update(tb, |u| u.display_offset != 0);
+    assert_eq!(u.display_offset, 1, "the preview scrolled the terminal");
+    assert_eq!((u.cols, u.rows), size, "a window not previewing resized");
 }
 
 #[test]

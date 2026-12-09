@@ -1,6 +1,6 @@
 # 0021. The Overview, the tray helper and desktop notifications
 
-- Status: Accepted (2026-12-08); superseded in part by 0026 (helper restarts)
+- Status: Accepted (2026-12-08); superseded in part by 0026 (helper restarts); amended 2026-12-09 (UI feedback §5, protocol 17): a preview, an empty window's included, may resize its terminal while it holds the keyboard, and the window showing that terminal sends its own size again on `SizeReleased` (the server keeps no sizes, and that window's own resizes still apply meanwhile), because a preview drawn at another window's size cuts long lines off at its right edge
 - Date: 2026-12-08
 - Deciders: owner, Claude session
 

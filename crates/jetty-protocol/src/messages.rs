@@ -1264,6 +1264,13 @@ pub enum ClientMsg {
         /// The workspace to end, shown or detached.
         workspace: WorkspaceId,
     },
+    /// The window's preview lets go of the size it gave `term` with [`ClientMsg::Resize`] (the keyboard left
+    /// the preview). The window showing `term`, if another, gets [`ServerMsg::SizeReleased`]. Appended in
+    /// `PROTO_VERSION` 17.
+    ReleasePreviewSize {
+        /// The previewed terminal.
+        term: TerminalId,
+    },
 }
 
 /// Messages from server to client.
@@ -1412,6 +1419,12 @@ pub enum ServerMsg {
         /// The matches, both ends included.
         matches: Vec<PosRange>,
     },
+    /// Another window's preview let go of the size it gave `term`, a terminal of this window's workspace: the
+    /// window sends `term`'s size again. Appended in `PROTO_VERSION` 17.
+    SizeReleased {
+        /// The terminal.
+        term: TerminalId,
+    },
 }
 
 #[cfg(test)]
@@ -1533,7 +1546,7 @@ mod tests {
         msgs.extend(client_msgs_since_10());
         msgs.extend(client_msgs_since_12());
         msgs.extend(client_msgs_since_13());
-        msgs.extend(client_msgs_since_14_to_16());
+        msgs.extend(client_msgs_since_14_to_17());
         msgs
     }
 
@@ -1544,12 +1557,20 @@ mod tests {
         }]
     }
 
-    /// Client messages appended in `PROTO_VERSION` 14 to 16.
-    fn client_msgs_since_14_to_16() -> Vec<ClientMsg> {
+    /// Client messages appended in `PROTO_VERSION` 14 to 17.
+    fn client_msgs_since_14_to_17() -> Vec<ClientMsg> {
         let mut msgs = client_msgs_since_14();
         msgs.extend(client_msgs_since_15());
         msgs.extend(client_msgs_since_16());
+        msgs.extend(client_msgs_since_17());
         msgs
+    }
+
+    /// Client messages appended in `PROTO_VERSION` 17.
+    fn client_msgs_since_17() -> Vec<ClientMsg> {
+        vec![ClientMsg::ReleasePreviewSize {
+            term: TerminalId(3),
+        }]
     }
 
     /// Client messages appended in `PROTO_VERSION` 16.
@@ -1967,6 +1988,7 @@ mod tests {
         ];
         msgs.extend(server_msgs_since_5(update));
         msgs.extend(server_msgs_since_7());
+        msgs.push(ServerMsg::SizeReleased { term: t(3) });
         msgs
     }
 

@@ -267,6 +267,9 @@ pub(crate) struct Router {
     latency: Arc<KeyStamps>,
     /// Busy polls since the last look at unshown terminals' folders.
     unshown_polls: u8,
+    /// For each terminal a preview resized, the window whose preview resize was applied last: when its hold
+    /// ends, the window showing the terminal is told so (see `observers`). No sizes are kept.
+    preview_holds: HashMap<TerminalId, WindowId>,
 }
 
 fn now_unix() -> u64 {
@@ -344,6 +347,7 @@ impl Router {
             helper,
             latency,
             unshown_polls: 0,
+            preview_holds: HashMap::new(),
         })
     }
 
@@ -560,6 +564,7 @@ impl Router {
         let Some(c) = self.clients.remove(&w) else {
             return false;
         };
+        self.end_preview_holds_of(w);
         self.damage
             .set_shown(&c.link.damage, &c.streamed, &[], None);
         let now = self.since_start();
@@ -578,6 +583,7 @@ impl Router {
         let Some(c) = self.clients.remove(&w) else {
             return;
         };
+        self.end_preview_holds_of(w);
         self.damage
             .set_shown(&c.link.damage, &c.streamed, &[], None);
         let now = self.since_start();

@@ -69,4 +69,5 @@ pub use version::{SUPPORTED_PROTOS, accepts, pick_proto};
 ///   count as hidden except its preview (#128).
 /// - 15: `PromotePane`.
 /// - 16: `EndWorkspace`; servers negotiate (ADR-0029).
-pub const PROTO_VERSION: u32 = 16;
+/// - 17: a preview may resize its terminal: `ReleasePreviewSize` and `ServerMsg::SizeReleased`.
+pub const PROTO_VERSION: u32 = 17;
