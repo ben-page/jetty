@@ -38,6 +38,7 @@ pub mod palette;
 pub mod panes;
 pub mod profiles;
 pub mod scratch;
+pub mod scrollbar;
 pub mod selection;
 pub mod shortcuts;
 pub mod status;
