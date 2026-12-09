@@ -173,6 +173,9 @@ pub struct AppOptions {
     pub settings_path: PathBuf,
     /// The settings loaded at start.
     pub settings: Settings,
+    /// Why the settings file did not load at start (the `ConfigError`'s text),
+    /// shown as a notice while the window runs on defaults; `None`: it loaded.
+    pub settings_error: Option<String>,
     /// Starts the server when none is running.
     pub start_server: StartServer,
     /// Take a screenshot and close (debugging and GUI checks).
@@ -780,7 +783,7 @@ impl ClientApp {
             dialog: None,
             about_icon: help::AboutIcon::default(),
             consent_queue: crate::consent::ConsentQueue::default(),
-            notice: None,
+            notice: notice::startup_notice(opts.settings_error),
             quitting: false,
             detached: false,
             restart_later: false,
@@ -935,7 +938,7 @@ impl ClientApp {
                     }
                     tracing::info!("settings reloaded");
                 }
-                Err(e) => self.show_notice(format!("Settings not applied: {e}")),
+                Err(e) => self.show_notice(notice::settings_not_applied(e)),
             }
         }
     }

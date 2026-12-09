@@ -318,10 +318,13 @@ fn main() -> anyhow::Result<ExitCode> {
     init_tracing(latency_trace);
     let args = parse_args(std::env::args().skip(1))?;
     let settings_path = jetty_platform::config_path();
-    let settings = jetty_config::load(&settings_path).unwrap_or_else(|e| {
-        tracing::warn!(error = %e, "could not load settings; using defaults");
-        jetty_config::Settings::default()
-    });
+    let (settings, settings_error) = match jetty_config::load(&settings_path) {
+        Ok(settings) => (settings, None),
+        Err(e) => {
+            tracing::warn!(error = %e, "could not load settings; using defaults");
+            (jetty_config::Settings::default(), Some(e.to_string()))
+        }
+    };
     // The window is created transparent only when opacity is below 1.0 at start (D12).
     let transparent = settings.window.opacity < 1.0;
     let client_state_store = Arc::new(JsonClientStateStore::new(&jetty_platform::state_dir()));
@@ -342,6 +345,7 @@ fn main() -> anyhow::Result<ExitCode> {
     let options = AppOptions {
         settings_path,
         settings,
+        settings_error,
         start_server,
         screenshot,
         debug_actions: args.debug_actions,

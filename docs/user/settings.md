@@ -3,7 +3,8 @@
 Jetty reads `~/.config/jetty/config.toml` (or `$XDG_CONFIG_HOME/jetty/config.toml`) and reloads it when it changes.
 Every setting follows the file while Jetty runs, with no restart. A few apply only to terminals started after the
 change, and opacity has a limit; each says so below. A file with an error changes nothing, and every window shows
-"Settings not applied" with the error.
+"Settings not applied" with the error. A window opened while the file has an error shows the same notice and runs on
+the defaults.
 
 Every setting is optional: a missing one takes its default. A missing file means all defaults. An unknown key, a
 wrong type or an out-of-range value is an error, and the whole file is rejected. There is no settings screen.

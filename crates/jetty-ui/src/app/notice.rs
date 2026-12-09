@@ -3,6 +3,8 @@
 //! It draws from the `String` stored when the notice arrived and from the
 //! `&'static` hint, and allocates nothing per frame.
 
+use std::time::Instant;
+
 use egui::{Align2, Frame, Id, Rect, Ui, vec2};
 
 use super::{ClientApp, NOTICE_TIME};
@@ -12,6 +14,18 @@ const RESIZE_HINT: &str = "Resize panes: arrows (Shift: 5 cells); Enter or Esc t
 
 /// Space between the overlay and the area's bottom-left corner, in points.
 const MARGIN: f32 = 8.0;
+
+/// The notice for a settings file that did not apply: `error` is the
+/// `ConfigError`'s text (it carries the line and column of a parse error).
+pub(super) fn settings_not_applied(error: impl std::fmt::Display) -> String {
+    format!("Settings not applied: {error}")
+}
+
+/// The notice a window opens with when the settings file failed to load at
+/// start (`AppOptions::settings_error`); `None` when it loaded.
+pub(super) fn startup_notice(error: Option<String>) -> Option<(String, Instant)> {
+    error.map(|e| (settings_not_applied(e), Instant::now()))
+}
 
 impl ClientApp {
     /// Draws the resize hint (while resize mode is on) or the current notice
@@ -114,6 +128,18 @@ mod tests {
         a.take_sent();
         a.press_at(at);
         assert!(!a.take_sent().is_empty(), "the pane took the click");
+    }
+
+    #[test]
+    fn a_startup_settings_error_shows_as_a_notice() {
+        assert_eq!(startup_notice(None), None, "no error, no notice");
+        let (text, _) = startup_notice(Some("bad key at line 3".into())).expect("a notice");
+        assert_eq!(text, "Settings not applied: bad key at line 3");
+        let mut a = app();
+        a.notice = startup_notice(Some("bad key at line 3".into()));
+        let mut drawn = None;
+        a.frame_in(AREA, 1.0, Vec::new(), |app, ui| drawn = app.draw_notice(ui));
+        assert!(drawn.is_some(), "the first frame draws it");
     }
 
     #[test]
