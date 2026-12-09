@@ -411,7 +411,8 @@ impl ClientApp {
     /// only from `ui`, after drawing: while the window is hidden nothing is
     /// acknowledged, so the server stops pushing once its credit runs out.
     /// With the latency trace on, it also logs each update's arrival and
-    /// this frame (see [`crate::latency`]).
+    /// this frame, and keeps the `seq`s for this frame's paint stamp, which
+    /// the next frame logs (see [`crate::latency`]).
     pub(super) fn frame_done(&mut self, frame_start: Instant) {
         if self.seqs.is_empty() {
             return;
@@ -419,9 +420,31 @@ impl ClientApp {
         let draw_ms = frame_start.elapsed().as_secs_f32() * 1000.0;
         if self.trace.on() {
             trace_drawn(&self.trace, &self.seqs);
+            self.frame_trace.drawn(&self.seqs);
+            // The next frame logs this one's paint: make sure it comes, even
+            // on an idle screen.
+            self.ctx.request_repaint();
         }
         for seq in std::mem::take(&mut self.seqs) {
             self.send(ClientMsg::FrameDone { seq, draw_ms });
+        }
+    }
+}
+
+impl ClientApp {
+    /// The latency trace at the start of a frame, from its input `events`:
+    /// logs `key_in` if they hold a key, then `painted` for each update the
+    /// last frame applied, with that frame's paint stamp (see
+    /// [`crate::latency`]).
+    pub(super) fn trace_frame_start(&mut self, events: &[egui::Event]) {
+        if let Some(key_in) = self
+            .frame_trace
+            .key_in(events, jetty_platform::monotonic_ns)
+        {
+            tracing::info!(target: "jetty_latency", key_in, "key in");
+        }
+        for (seq, painted) in self.frame_trace.painted(self.paint_stamp.take()) {
+            tracing::info!(target: "jetty_latency", seq, painted, "update painted");
         }
     }
 }

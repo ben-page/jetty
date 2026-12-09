@@ -1,20 +1,27 @@
-//! The client half of the opt-in latency split trace (`JETTY_LATENCY_TRACE=1`): when each update arrived
-//! and when the UI frame that applied it was built.
+//! The client half of the opt-in latency split trace (`JETTY_LATENCY_TRACE=1`): when a frame took a key
+//! in, when each update arrived, when the UI frame that applied it was built, and when that frame was
+//! painted.
 //!
-//! The connection reader stamps `received` for an update's `seq` as it comes off the socket; the frame
-//! that applied the update stamps `drawn` where it reports `FrameDone`, and logs one line per `seq` at
-//! `info` on target `jetty_latency`: `seq`, `received`, `drawn`. The server logs the same `seq` with the key
-//! it answered (`jetty_server`'s `latency`), and `scripts/latency-split.sh` joins the two. Stamps are
-//! [`jetty_platform::monotonic_ns`], comparable across processes.
+//! All lines are `info` on target `jetty_latency`; stamps are [`jetty_platform::monotonic_ns`], comparable
+//! across processes and with the latency probe's own (`probe-<n>.log`):
+//! - `key_in`: a frame whose input holds a key press or text, stamped in `raw_input_hook` as the frame
+//!   starts ([`FrameTrace::key_in`]): after the kernel, the compositor and the client's wait for a frame.
+//! - `seq`, `received`, `drawn`: the connection reader stamps `received` for an update's `seq` as it comes
+//!   off the socket; the frame that applied the update stamps `drawn` where it reports `FrameDone`, at
+//!   the end of the client's `ui` ("UI frame built", before tessellation, paint, submit and present), and
+//!   logs one line per `seq` ([`FrameStamps`]).
+//! - `seq`, `painted`: the frame's last terminal paint (`jetty_render::pipeline::PaintStamp`, in
+//!   egui-wgpu's paint callbacks, just before the submit), logged per `seq` by the next frame
+//!   ([`FrameTrace::painted`]); the frame asks for that next frame.
 //!
-//! `drawn` is stamped at the end of the client's `ui`: "UI frame built (before paint and present)". It
-//! is before tessellation, paint callbacks, the wgpu submit and the present, so the split does not cover
-//! "paint -> present -> compositor"; nor "client input -> router", since the server stamps `key` when the
-//! router queues the bytes, after the client handled the key.
+//! The server logs the same `seq` with the key it answered (`jetty_server`'s `latency`).
+//! `scripts/latency-split.sh` joins the lines: by `seq` alone (three stages, router to frame built), or
+//! with `--probe`, inside each probe sample's `[injected, seen]` window, into seven hops that sum to the
+//! sample's key-to-screen latency.
 //!
-//! [`FrameStamps`] is pure: callers pass the stamps in. Its records are a fixed ring, so stamping never
-//! allocates. Off, it records nothing, and callers check [`FrameStamps::on`] (one `bool` load) before they
-//! read the clock.
+//! [`FrameStamps`] and [`FrameTrace`] are pure: callers pass the stamps in. Their records are a fixed
+//! ring and a list allocated once, so stamping never allocates. Off, they record nothing, and callers
+//! check `on` (one `bool` load) before they read the clock.
 
 use std::sync::{Mutex, PoisonError};
 
@@ -84,6 +91,70 @@ impl FrameStamps {
     }
 }
 
+/// The UI thread's half of the client trace: when a frame took a key in, and when the frame that
+/// applied an update was painted.
+///
+/// eframe hands each frame's input to `raw_input_hook` before the frame runs: a frame whose input
+/// holds a key press or text logs `key_in` once. The frame that applied updates hands their `seq`s
+/// to [`drawn`](Self::drawn); its terminals are painted after the frame is built (egui-wgpu's paint
+/// callbacks, `jetty_render::pipeline::PaintStamp`), so the next frame passes that stamp to
+/// [`painted`](Self::painted), which yields each `seq` with it, once. Pure: callers pass the stamps
+/// in. The `seq` list is allocated once (when on) and reused, so no frame allocates.
+pub struct FrameTrace {
+    on: bool,
+    /// The `seq`s the last frame applied, waiting for its paint stamp.
+    painting: Vec<u64>,
+}
+
+impl FrameTrace {
+    /// The UI thread's trace, recording only when `on`.
+    #[must_use]
+    pub fn new(on: bool) -> Self {
+        Self {
+            on,
+            painting: Vec::with_capacity(if on { SLOTS } else { 0 }),
+        }
+    }
+
+    /// Whether the trace is on.
+    #[must_use]
+    pub fn on(&self) -> bool {
+        self.on
+    }
+
+    /// A frame's input `events`: `Some(clock())` if they hold a key press or text, else `None`. Off,
+    /// `None` without reading the clock.
+    pub fn key_in(&self, events: &[egui::Event], clock: impl FnOnce() -> u64) -> Option<u64> {
+        if !self.on {
+            return None;
+        }
+        let keyed = events.iter().any(|e| {
+            matches!(
+                e,
+                egui::Event::Key { pressed: true, .. } | egui::Event::Text(_)
+            )
+        });
+        keyed.then(clock)
+    }
+
+    /// This frame applied the updates with `seqs`; they wait for its paint stamp.
+    pub fn drawn(&mut self, seqs: &[u64]) {
+        if self.on {
+            self.painting.clear();
+            self.painting.extend_from_slice(seqs);
+        }
+    }
+
+    /// The last frame's paint stamp (`None` if it painted no terminal): each `seq` it applied, with
+    /// `painted`, once. Call it once per frame, before [`drawn`](Self::drawn).
+    pub fn painted(&mut self, painted: Option<u64>) -> impl Iterator<Item = (u64, u64)> + '_ {
+        // Drained either way: a frame's seqs wait for that frame's paint only.
+        self.painting
+            .drain(..)
+            .filter_map(move |seq| painted.map(|at| (seq, at)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -130,5 +201,57 @@ mod tests {
         }
         assert_eq!(drawn(&s, 2, &[30]), []);
         assert_eq!(drawn(&s, 100, &[200]), [(100, 200)]);
+    }
+
+    fn press(key: egui::Key, pressed: bool) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn key_in_is_stamped_once_per_frame_with_a_key() {
+        let t = FrameTrace::new(true);
+        // Two presses (and the text one types) in one frame: one stamp.
+        let two = [
+            press(egui::Key::Period, true),
+            egui::Event::Text(".".into()),
+            press(egui::Key::Backspace, true),
+        ];
+        assert_eq!(t.key_in(&two, || 5), Some(5));
+        // Text alone, as an input method commits it, is a key too.
+        assert_eq!(t.key_in(&[egui::Event::Text("a".into())], || 6), Some(6));
+        // No key press and no text: no stamp, and no clock read.
+        let none = [press(egui::Key::Period, false), egui::Event::PointerGone];
+        assert_eq!(t.key_in(&none, || unreachable!("no key")), None);
+        assert_eq!(t.key_in(&[], || unreachable!("no input")), None);
+        // Off: nothing, and no clock read.
+        let off = FrameTrace::new(false);
+        assert!(!off.on());
+        assert_eq!(off.key_in(&two, || unreachable!("off")), None);
+    }
+
+    #[test]
+    fn painted_follows_the_frame_that_applied_the_seq() {
+        let mut t = FrameTrace::new(true);
+        assert!(t.on());
+        // Frame 1 applied seqs 7 and 8; frame 2 reads frame 1's paint stamp.
+        t.drawn(&[7, 8]);
+        assert_eq!(t.painted(Some(50)).collect::<Vec<_>>(), [(7, 50), (8, 50)]);
+        // Frame 2 applied nothing: frame 3 reports nothing, whatever frame 2 painted.
+        assert_eq!(t.painted(Some(60)).collect::<Vec<_>>(), []);
+        // A frame that painted no terminal: its seqs get no stamp, and a later paint is not theirs.
+        t.drawn(&[9]);
+        assert_eq!(t.painted(None).collect::<Vec<_>>(), []);
+        assert_eq!(t.painted(Some(70)).collect::<Vec<_>>(), []);
+        // Off: nothing.
+        let mut off = FrameTrace::new(false);
+        off.drawn(&[7]);
+        assert_eq!(off.painted(Some(5)).collect::<Vec<_>>(), []);
+        assert_eq!(off.painting.capacity(), 0);
     }
 }

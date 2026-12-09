@@ -96,14 +96,14 @@ use jetty_protocol::{
     AttachTo, ClientMsg, LaunchSpec, OverviewRequest, ServerMsg, SessionId, SessionView, TabId,
     TerminalId, WorkspaceId, WorkspaceView,
 };
-use jetty_render::pipeline::{RenderResources, RenderShared};
+use jetty_render::pipeline::{PaintStamp, RenderResources, RenderShared};
 
 use crate::activity::{ActivityPanel, PanelOpen};
 use crate::chrome;
 use crate::conn::{ConnState, Connection, SocketTransport, UiError};
 use crate::focus_report::{FocusState, focus_changes, remembered_focus};
 use crate::input_router::{ClickCounter, KeyRouter, WheelAccum};
-use crate::latency::FrameStamps;
+use crate::latency::{FrameStamps, FrameTrace};
 use crate::menu_keys::MenuNav;
 use crate::new_button::NewShortcuts;
 use crate::palette::{Palette, PaletteSource};
@@ -508,6 +508,11 @@ pub struct ClientApp {
     /// The latency trace's arrival stamps, shared with every connection's
     /// reader.
     trace: Arc<FrameStamps>,
+    /// The latency trace's key-in and paint stamps (see [`crate::latency`]).
+    frame_trace: FrameTrace,
+    /// Stamped by every terminal paint while the trace is on; read on the
+    /// next frame.
+    paint_stamp: Arc<PaintStamp>,
 
     settings: Settings,
     bindings: Vec<(Chord, Action)>,
@@ -669,10 +674,11 @@ impl ClientApp {
         let transparent = s.window.opacity < 1.0;
         shared.set_opacity(s.window.opacity);
         let cell_px = shared.cell_size();
-        rs.renderer
-            .write()
-            .callback_resources
-            .insert(RenderResources::new(shared));
+        let clock: fn() -> u64 = jetty_platform::monotonic_ns;
+        let paint_stamp = Arc::new(PaintStamp::new(opts.latency_trace.then_some(clock)));
+        let mut resources = RenderResources::new(shared);
+        resources.set_paint_stamp(Arc::clone(&paint_stamp));
+        rs.renderer.write().callback_resources.insert(resources);
 
         let profiles = ProfileState::load(s);
         let bindings = load_bindings(s);
@@ -696,6 +702,8 @@ impl ClientApp {
         Ok(Self {
             start_server: opts.start_server,
             trace,
+            frame_trace: FrameTrace::new(opts.latency_trace),
+            paint_stamp,
             open_window: opts.open_window,
             open_url: opts.open_url,
             link,
@@ -980,6 +988,14 @@ impl eframe::App for ClientApp {
         } else {
             // eframe's own default, kept for opaque windows.
             egui::Color32::from_rgba_unmultiplied(12, 12, 12, 180).to_normalized_gamma_f32()
+        }
+    }
+
+    /// With the latency trace on: when this frame took a key in, and when
+    /// the last frame's terminals were painted (see [`crate::latency`]).
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if self.frame_trace.on() {
+            self.trace_frame_start(&raw_input.events);
         }
     }
 
