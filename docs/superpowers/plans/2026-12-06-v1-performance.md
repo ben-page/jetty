@@ -1097,7 +1097,9 @@ W16, or stays NOT MEASURED on its issue.
 - **On `main`:** Tasks 0–3 and 6 (§ Done).
 - **Parked:** Task 7 at `plan/v1-perf-task7-parked` (`de07f59`; gate green there at 743 passed, 0 failed, on a base
   337 commits old). It is redone as W10 (D3).
-- **Not started:** W0–W16.
+- **On `plan/v1-perf-wave`, not landed (2026-12-08):** W0 (no mismatch), W2, W3, W4 and the tooling review's fix wave
+  (`d8bf29d..78da49d` plus this status). W1 waits for polish B and the input plan (D1).
+- **Not started:** W1, W5–W16.
 - **Measured informally while refreshing** (2026-12-08, `vt-diff mem`, release build, load 7–8, not gate-grade): § D8.
 - **NOT MEASURED at writing:** every gate on today's tree; the engine gate; the switch A/B; tray RSS; client RSS since
   ADR-0014; idle CPU with the context host and tray; latency since jetty-vt 09.
@@ -1168,3 +1170,30 @@ _Deviations from this plan, with the reason and the cost if wrong._
   issues stays unambiguous.
 - R3: the D8 memory figures were measured on a busy machine (memory growth is not load-sensitive, but the run is not
   gate-grade by jetty-vt 07's rules). They justify D8 and are not a verdict.
+
+2026-12-08 (wave, W0 and tooling):
+- R4 (W0): every Step 3 fact holds at `d8bf29d`; `PROTO_VERSION` 10; `perf_event_paranoid` 2; 12 vtebench cases;
+  Alacritty 0.17.0; all open `perf` issues are in § Issues. Polish B and the input plan are unlanded, so only W2–W4 ran.
+- R5 (W2 Step 1, D6's fallback): the tray helper is **NOT MEASURED** in the idle gate. A bench tray takes no shared bus
+  name and sends nothing at start. But it inherits `DBUS_SESSION_BUS_ADDRESS`, which a private `XDG_RUNTIME_DIR` does not
+  hide, so it would put a second icon in the owner's tray. `TRAY_RUNS=1` turns the tray run back on, safe only under a
+  private bus (e.g. `dbus-run-session`). *Cost if wrong:* the idle gate misses the tray's CPU.
+- R6 (W3): `--services` gives the Claude Code adapter no hook command. Its global integration is then absent, and the
+  bench can never write the owner's Claude Code settings. The consent store and the hook socket live in the bench's temp
+  directories. *Cost if wrong:* none to the idle numbers. The hook listener does not poll.
+- R7 (W4): adding `ServerConfig::latency_trace` touched every literal site (tests, `jetty-tray`, `jetty-drainbench`),
+  and rustix's `time` feature (which gates `clock_gettime`, no new crate) went in the root `Cargo.toml`. Both apps let
+  target `jetty_latency` reach the log only when the trace is on, whatever `JETTY_LOG` says. *Cost if wrong:* none.
+- R8 (review of W2–W4): it ran now rather than only at W16, because the tooling can land alone (§ Base). One fix wave
+  addressed every Important finding:
+  - the split names what it does not cover: client input → router, and paint → present → compositor (`--probe-p50`
+    prints the remainder);
+  - evictions count only while sampling;
+  - the idle gate cannot abort on SIGPIPE;
+  - a failed Jetty launch names its log;
+  - `IDLE_AGENT=1` seeds the private consent store with "never", so no dialog can write the owner's Claude Code
+    settings.
+
+  Deferred findings: #138, #139, #140. *Cost if wrong:* one extra review seat.
+- R9: no client-side "key sent" stamp. The split starts at the router, and the owner decides whether Session 1 needs
+  the client-input leg measured rather than inferred.
