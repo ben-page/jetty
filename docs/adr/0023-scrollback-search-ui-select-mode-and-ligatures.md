@@ -1,4 +1,4 @@
-# 0022. Scrollback search bar, select mode and ligatures
+# 0023. Scrollback search bar, select mode and ligatures
 
 - Status: Accepted (2026-12-08)
 - Date: 2026-12-08
