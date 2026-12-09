@@ -73,15 +73,17 @@ pub(crate) fn set_link(state: &mut State, link: Option<LinkId>) {
     collect_if_due(state);
 }
 
-/// Collects the styles and links now.
+/// Collects the styles and links now (a forced collection: the link table's refusal count is kept).
 pub(crate) fn collect(state: &mut State) {
     collect_styles(state);
 }
 
-/// Collects the styles and links when either table has grown past its trigger.
+/// Collects the styles and links when either table has grown past its trigger. The growth paid for this collection,
+/// so the link table's refusal count restarts.
 fn collect_if_due(state: &mut State) {
     if state.styles.wants_collect() || state.links.wants_collect() {
         collect_styles(state);
+        state.links.reset_refusals();
     }
 }
 

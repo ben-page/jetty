@@ -116,9 +116,14 @@ const COLLECT_FLOOR_BYTES: usize = 4 << 20;
 /// 10 000 rows of scrollback is 40 MiB) and small next to the server's memory.
 const MAX_HELD_BYTES: usize = 64 << 20;
 
-/// While the table is at its ceiling, a refused link collects again only once every this many refusals: each
-/// collection scans every held cell, so retrying on every OSC 8 would make a hostile stream cost a full scan per
-/// sequence. Any other collection (the styles' trigger) frees space sooner.
+/// While the table is at its ceiling, a refused link forces a collection only on the first refusal and then once
+/// every this many refusals, counted since the last collection the tables triggered themselves: each collection scans
+/// every held cell, so retrying on every OSC 8 would make a hostile stream cost a full scan per sequence. Links that
+/// still get in between refusals do not reset the count, so at most one forced collection runs per `RETRY_EVERY`
+/// refusals whatever the stream interleaves.
+///
+/// Worst case in ordinary use: once rows holding links are cleared, new links come back at the next forced
+/// collection, at most `RETRY_EVERY` refused OSC 8s later (sooner if the styles' own trigger collects first).
 const RETRY_EVERY: usize = 1024;
 
 /// Why [`Links::intern`] gave no id.
@@ -146,8 +151,11 @@ pub(crate) struct Links {
     collect_at: usize,
     /// The most `held` may reach.
     ceiling: usize,
-    /// Links refused for the ceiling since a new link was last interned.
+    /// Links refused for the ceiling since the last collection the tables triggered themselves.
     refused: usize,
+    /// How many retries [`Links::take_retry`] granted: the forced collections.
+    #[cfg(test)]
+    retries: usize,
     /// One bit per slot; reused by every collection.
     marks: Vec<u64>,
 }
@@ -168,6 +176,8 @@ impl Links {
             collect_at: COLLECT_FLOOR_BYTES,
             ceiling,
             refused: 0,
+            #[cfg(test)]
+            retries: 0,
             marks: Vec::new(),
         }
     }
@@ -200,17 +210,33 @@ impl Links {
             uri: Box::from(uri),
         });
         self.held += cost;
-        self.refused = 0;
         self.slots[slot as usize] = Some(Arc::clone(&link));
         let found = LinkId(slot);
         self.index.insert(Shared(link), found);
         Ok(found)
     }
 
-    /// Whether a link refused for the ceiling should collect and try again: on the first refusal since a link was
-    /// last interned, then once every [`RETRY_EVERY`] refusals.
-    pub(crate) fn retry_due(&self) -> bool {
-        self.refused % RETRY_EVERY == 1
+    /// Whether a link refused for the ceiling should force a collection and try again: on the first refusal since the
+    /// count was last reset, then once every [`RETRY_EVERY`] refusals. Successful interning never resets the count.
+    pub(crate) fn take_retry(&mut self) -> bool {
+        let due = self.refused % RETRY_EVERY == 1;
+        #[cfg(test)]
+        if due {
+            self.retries += 1;
+        }
+        due
+    }
+
+    /// Restarts the refusal count, after a collection the tables triggered themselves (already paid for by their
+    /// growth). A forced collection must not call this, or a stream could force one on every refusal.
+    pub(crate) fn reset_refusals(&mut self) {
+        self.refused = 0;
+    }
+
+    /// How many forced collections [`Links::take_retry`] granted.
+    #[cfg(test)]
+    pub(crate) fn retries(&self) -> usize {
+        self.retries
     }
 
     /// The link with this id; `None` for an unknown or freed id.
@@ -356,26 +382,46 @@ mod tests {
         assert!(a.is_ok());
         assert!(links.intern(None, "u2").is_ok());
         assert_eq!(links.intern(None, "u3"), Err(Refused::Full));
-        assert!(links.retry_due(), "the first refusal collects and retries");
+        assert!(links.take_retry(), "the first refusal collects and retries");
         assert_eq!(links.intern(None, "u4"), Err(Refused::Full));
-        assert!(!links.retry_due(), "the next ones do not");
+        assert!(!links.take_retry(), "the next ones do not");
         assert_eq!(links.intern(None, "u1"), a, "a known link still answers");
         assert_eq!(links.len(), 2, "the table stopped growing");
         links.collect(a.ok());
         assert!(links.intern(None, "u3").is_ok(), "a collection made room");
-        assert!(!links.retry_due());
+        assert!(!links.take_retry());
     }
 
     #[test]
     fn retries_come_once_every_retry_every_refusals() {
         let mut links = Links::with_ceiling(0);
         let due: Vec<usize> = (1..=2 * RETRY_EVERY + 1)
-            .filter(|_| links.intern(None, "u").is_err() && links.retry_due())
+            .filter(|_| links.intern(None, "u").is_err() && links.take_retry())
             .collect();
         assert_eq!(
             due.len(),
             3,
             "refusals 1, 1 + {RETRY_EVERY} and 1 + 2 * {RETRY_EVERY}"
+        );
+    }
+
+    #[test]
+    fn successes_between_refusals_do_not_reset_the_count() {
+        let mut links = Links::with_ceiling(cost(4) * 2);
+        let big = "b".repeat(100);
+        let mut due = 0;
+        for n in 0..2 * RETRY_EVERY {
+            assert_eq!(links.intern(None, &big), Err(Refused::Full));
+            due += usize::from(links.take_retry());
+            links.collect([]);
+            assert!(links.intern(None, &format!("s{n:03}")).is_ok());
+        }
+        assert_eq!(due, 2, "refusals 1 and 1 + {RETRY_EVERY} only");
+        links.reset_refusals();
+        assert_eq!(links.intern(None, &big), Err(Refused::Full));
+        assert!(
+            links.take_retry(),
+            "a reset count retries on the next refusal"
         );
     }
 }

@@ -34,7 +34,7 @@ pub(crate) fn truncated_hyperlink(ctx: &mut Ctx<'_>) {
 fn intern_link(state: &mut State, id: Option<&[u8]>, uri: &str) -> Option<LinkId> {
     match state.links.intern(id, uri) {
         Ok(link) => Some(link),
-        Err(Refused::Full) if state.links.retry_due() => {
+        Err(Refused::Full) if state.links.take_retry() => {
             sgr::collect(state);
             state.links.intern(id, uri).ok()
         }
