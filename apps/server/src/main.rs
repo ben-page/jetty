@@ -14,6 +14,10 @@
 //! Log level: `JETTY_LOG` (`error`, `warn`, `info`, `debug`, `trace`;
 //! default `info`). Terminal content is only ever logged at `trace`.
 //!
+//! `JETTY_LATENCY_TRACE=1` turns on the latency split trace's server half:
+//! one `info` line on target `jetty_latency` per key (see
+//! `scripts/latency-split.sh`). That target reaches the log only then.
+//!
 //! `jetty-server hook` is the agent hook client (D3): Claude Code runs it for
 //! each hook event with the event's JSON on stdin. It sends one reduced line to
 //! the hook socket named by `JETTY_HOOK_SOCKET` for the terminal named by
@@ -48,6 +52,9 @@ use jetty_server::{
     AgentEvents, HelperExit, HelperLauncher, NoAgents, QueueBudget, ServerConfig,
     run_with_shutdown, shell_choice,
 };
+use tracing_subscriber::filter::{LevelFilter, Targets};
+use tracing_subscriber::layer::SubscriberExt as _;
+use tracing_subscriber::util::SubscriberInitExt as _;
 
 const USAGE: &str = "usage: jetty-server [--foreground | hook]";
 /// How long a re-run waits for the reopened shell's first prompt.
@@ -307,16 +314,36 @@ fn daemonize() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn init_tracing() {
+/// Whether `JETTY_LATENCY_TRACE` turns the latency split trace on: only `1`.
+fn latency_trace(value: Option<&str>) -> bool {
+    value == Some("1")
+}
+
+/// What reaches the log: `level`, except the latency trace's target, which
+/// reaches it at `info` when `latency_trace` is on and never otherwise.
+fn log_filter(level: tracing::Level, latency_trace: bool) -> Targets {
+    let trace = if latency_trace {
+        LevelFilter::INFO
+    } else {
+        LevelFilter::OFF
+    };
+    Targets::new()
+        .with_default(level)
+        .with_target("jetty_latency", trace)
+}
+
+fn init_tracing(latency_trace: bool) {
     let level = std::env::var("JETTY_LOG")
         .ok()
         .and_then(|v| v.parse::<tracing::Level>().ok())
         .unwrap_or(tracing::Level::INFO);
     tracing_subscriber::fmt()
-        .with_max_level(level)
+        .with_max_level(LevelFilter::TRACE)
         .with_writer(std::io::stderr)
         .with_ansi(false)
         .with_thread_names(true)
+        .finish()
+        .with(log_filter(level, latency_trace))
         .init();
 }
 
@@ -382,7 +409,8 @@ fn spawn_signal_thread(shutdown: crossbeam_channel::Sender<()>) -> anyhow::Resul
 }
 
 fn serve() -> anyhow::Result<()> {
-    init_tracing();
+    let latency_trace = latency_trace(std::env::var("JETTY_LATENCY_TRACE").ok().as_deref());
+    init_tracing(latency_trace);
     // Installed before the socket exists, so any client that can reach this
     // server can rely on SIGTERM being a graceful quit. The signals thread
     // only sends: the router ends everything on its own thread. A second
@@ -455,6 +483,7 @@ fn serve() -> anyhow::Result<()> {
             agent_events,
             hook_socket,
             helper: tray_launcher(std::env::var("JETTY_TRAY").ok().as_deref()),
+            latency_trace,
         },
         shutdown,
     )
@@ -493,6 +522,28 @@ mod tests {
         assert_eq!(hook_exe(live, gone), Some(live.to_path_buf()));
         assert_eq!(hook_exe(deleted, there), Some(live.to_path_buf()));
         assert_eq!(hook_exe(deleted, gone), None);
+    }
+
+    #[test]
+    fn only_jetty_latency_trace_1_turns_the_trace_on() {
+        assert!(latency_trace(Some("1")));
+        for off in [None, Some(""), Some("0"), Some("true"), Some(" 1")] {
+            assert!(!latency_trace(off), "{off:?}");
+        }
+    }
+
+    /// Review focus 10: the trace's target reaches the log only when the trace
+    /// is on, whatever `JETTY_LOG` says.
+    #[test]
+    fn the_trace_reaches_the_log_only_when_asked() {
+        use tracing::Level;
+        for level in [Level::ERROR, Level::WARN, Level::INFO, Level::TRACE] {
+            assert!(log_filter(level, true).would_enable("jetty_latency", &Level::INFO));
+            assert!(!log_filter(level, false).would_enable("jetty_latency", &Level::INFO));
+        }
+        let filter = log_filter(Level::WARN, true);
+        assert!(filter.would_enable("jetty_server", &Level::WARN));
+        assert!(!filter.would_enable("jetty_server", &Level::INFO));
     }
 
     #[test]

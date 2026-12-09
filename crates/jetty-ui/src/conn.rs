@@ -33,6 +33,8 @@ use jetty_protocol::{
     write_msg,
 };
 
+use crate::latency::FrameStamps;
+
 /// Where the connection stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConnState {
@@ -192,6 +194,27 @@ impl<T: Transport> Connection<T> {
         launch: Option<LaunchSpec>,
         repaint: Box<dyn Fn() + Send>,
     ) -> Result<Self, UiError> {
+        Self::traced(
+            transport,
+            attach,
+            launch,
+            repaint,
+            Arc::new(FrameStamps::new(false)),
+        )
+    }
+
+    /// [`Self::new`], with the reader stamping each update's arrival in
+    /// `trace` (the latency trace, see [`crate::latency`]).
+    ///
+    /// # Errors
+    /// A thread could not be started.
+    pub fn traced(
+        transport: T,
+        attach: AttachTo,
+        launch: Option<LaunchSpec>,
+        repaint: Box<dyn Fn() + Send>,
+        trace: Arc<FrameStamps>,
+    ) -> Result<Self, UiError> {
         let transport = Arc::new(transport);
         let shared = Arc::new(Shared {
             state: Mutex::new(ConnState::Connecting),
@@ -215,7 +238,7 @@ impl<T: Transport> Connection<T> {
             );
             thread::Builder::new()
                 .name("jetty-conn-read".into())
-                .spawn(move || read_loop(&*t, &s, &in_tx, &r))?;
+                .spawn(move || read_loop(&*t, &s, &in_tx, &r, &trace))?;
         }
         {
             let t = Arc::clone(&transport);
@@ -288,11 +311,17 @@ fn read_loop<T: Transport>(
     shared: &Shared,
     incoming: &Sender<ServerMsg>,
     repaint: &Repaint,
+    trace: &FrameStamps,
 ) {
     while !shared.stop.load(Ordering::SeqCst) {
         match t.recv_timeout(POLL) {
             Ok(None) => {}
             Ok(Some(msg)) => {
+                if trace.on()
+                    && let ServerMsg::TermUpdate(u) = &msg
+                {
+                    trace.received(u.seq, jetty_platform::monotonic_ns());
+                }
                 let next = handle(msg, shared, incoming);
                 repaint.call();
                 if matches!(next, Next::Stop) {
@@ -512,9 +541,10 @@ const BACKOFF_START: Duration = Duration::from_millis(20);
 const BACKOFF_MAX: Duration = Duration::from_millis(200);
 
 /// Connects to the server at the default socket path, starting it with
-/// `start` first if nobody is listening. `attach`, `launch` and `repaint`
-/// are passed to [`Connection::new`], except that `AttachTo::Overview`
-/// attaches as `AttachTo::Default` when the server had to be started.
+/// `start` first if nobody is listening. `attach`, `launch`, `repaint` and
+/// `trace` are passed to [`Connection::traced`], except that
+/// `AttachTo::Overview` attaches as `AttachTo::Default` when the server had
+/// to be started.
 ///
 /// # Errors
 /// [`UiError`]: no server after [`START_WAIT`], `start` failed, or the
@@ -524,9 +554,10 @@ pub fn connect_or_start_server(
     attach: AttachTo,
     launch: Option<LaunchSpec>,
     repaint: Box<dyn Fn() + Send>,
+    trace: Arc<FrameStamps>,
 ) -> Result<Connection<SocketTransport>, UiError> {
     let path = jetty_platform::socket_path().map_err(UiError::Connect)?;
-    connect_or_start_at(&path, start, START_WAIT, attach, launch, repaint)
+    connect_or_start_at(&path, start, START_WAIT, attach, launch, repaint, trace)
 }
 
 fn connect_or_start_at(
@@ -536,6 +567,7 @@ fn connect_or_start_at(
     attach: AttachTo,
     launch: Option<LaunchSpec>,
     repaint: Box<dyn Fn() + Send>,
+    trace: Arc<FrameStamps>,
 ) -> Result<Connection<SocketTransport>, UiError> {
     let (stream, attach) = match jetty_platform::connect_at(path) {
         Ok(s) => (s, attach),
@@ -548,7 +580,7 @@ fn connect_or_start_at(
     if !peer_is_us(&stream) {
         return Err(UiError::UntrustedPeer);
     }
-    Connection::new(SocketTransport::new(stream), attach, launch, repaint)
+    Connection::traced(SocketTransport::new(stream), attach, launch, repaint, trace)
 }
 
 /// The attach for a server this window just started: a window with no
@@ -661,6 +693,10 @@ mod tests {
         Box::new(|| {})
     }
 
+    fn no_trace() -> Arc<FrameStamps> {
+        Arc::new(FrameStamps::new(false))
+    }
+
     fn wait_for<T: Transport>(c: &Connection<T>, what: &str, ok: impl Fn(&ConnState) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(3);
         while !ok(&c.state()) {
@@ -731,6 +767,36 @@ mod tests {
                 launch: Some(launch)
             }
         );
+    }
+
+    /// The latency trace: the reader stamps an update's `seq` before the UI
+    /// sees it.
+    #[test]
+    fn the_reader_stamps_each_update_on_arrival() {
+        let mut update = jetty_protocol::TermUpdate::default();
+        (update.seq, update.cols, update.rows) = (3, 10, 1);
+        update.row_starts = vec![jetty_protocol::Pos::default()];
+        let (fake, _) = Fake::new(vec![
+            Ok(Some(welcome())),
+            Ok(Some(ServerMsg::TermUpdate(update))),
+        ]);
+        let trace = Arc::new(FrameStamps::new(true));
+        let before = jetty_platform::monotonic_ns();
+        let c = Connection::traced(
+            fake,
+            AttachTo::Default,
+            None,
+            no_repaint(),
+            Arc::clone(&trace),
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while c.try_iter().next().is_none() {
+            assert!(Instant::now() < deadline, "the update never arrived");
+            thread::sleep(Duration::from_millis(2));
+        }
+        let received = trace.drawn(3).expect("the update was stamped");
+        assert!((before..=jetty_platform::monotonic_ns()).contains(&received));
     }
 
     #[test]
@@ -1040,6 +1106,7 @@ mod tests {
             AttachTo::Default,
             None,
             no_repaint(),
+            no_trace(),
         )
         .unwrap();
         wait_for(&c, "Closed", |s| *s == ConnState::Closed);
@@ -1069,6 +1136,7 @@ mod tests {
             AttachTo::Default,
             None,
             no_repaint(),
+            no_trace(),
         )
         .unwrap();
         wait_for(&c, "Ready or Closed", |s| {
@@ -1110,6 +1178,7 @@ mod tests {
             AttachTo::Overview,
             None,
             no_repaint(),
+            no_trace(),
         )
         .unwrap();
         assert_eq!(server.join().unwrap(), AttachTo::Overview);
@@ -1129,6 +1198,7 @@ mod tests {
             AttachTo::Overview,
             None,
             no_repaint(),
+            no_trace(),
         )
         .unwrap();
         let handle = lock(&server).take().unwrap();
@@ -1157,6 +1227,7 @@ mod tests {
             AttachTo::Default,
             None,
             no_repaint(),
+            no_trace(),
         );
         assert!(matches!(r, Err(UiError::Connect(_))));
         assert!(t0.elapsed() >= Duration::from_millis(300));
@@ -1174,6 +1245,7 @@ mod tests {
             AttachTo::Default,
             None,
             no_repaint(),
+            no_trace(),
         );
         assert!(matches!(r, Err(UiError::StartServer(_))));
     }

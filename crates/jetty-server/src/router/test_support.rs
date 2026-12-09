@@ -60,12 +60,14 @@ pub(super) fn router() -> Router {
             agent_events: crate::AgentEvents::default(),
             hook_socket: None,
             helper: None,
+            latency_trace: false,
         },
         Instant::now(),
         rx,
         tx,
         never(),
         Arc::new(DamageMap::default()),
+        Arc::new(crate::latency::KeyStamps::new(false)),
     )
     .expect("router")
 }

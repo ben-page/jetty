@@ -39,17 +39,28 @@ impl Router {
         }
     }
 
+    /// Stamps a key whose bytes were just queued for `term`, for the latency trace (see `crate::latency`).
+    fn stamp_key(&self, term: TerminalId, wrote: bool) {
+        if wrote && self.latency.on() {
+            self.latency
+                .key(CoreTerminalId::from(term), jetty_platform::monotonic_ns());
+        }
+    }
+
     pub(super) fn key(&mut self, w: WindowId, term: TerminalId, event: &KeyEvent) {
         let wrote = self.encode_and_write(Reach::Shown, w, term, "key", |st, out| {
             st.encode_key(event, out);
         });
-        self.typed(term, wrote && event.kind != KeyKind::Release);
+        let pressed = wrote && event.kind != KeyKind::Release;
+        self.stamp_key(term, pressed);
+        self.typed(term, pressed);
     }
 
     pub(super) fn text(&mut self, w: WindowId, term: TerminalId, text: &str) {
         let wrote = self.encode_and_write(Reach::Shown, w, term, "text", |st, out| {
             st.encode_text(text, out);
         });
+        self.stamp_key(term, wrote);
         self.typed(term, wrote);
     }
 

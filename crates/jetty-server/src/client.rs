@@ -35,6 +35,7 @@ use jetty_term::TermState;
 use parking_lot::Mutex;
 
 use crate::damage::ClientDamage;
+use crate::latency::KeyStamps;
 use crate::router::RouterMsg;
 use crate::session::Session;
 
@@ -386,6 +387,7 @@ pub(crate) fn start(
     router: &Sender<RouterMsg>,
     epoch: Instant,
     budget: QueueBudget,
+    latency: Arc<KeyStamps>,
 ) -> io::Result<()> {
     let (out_tx, inbox) = outbox(budget);
     let (wake_tx, wake_rx) = bounded(1);
@@ -399,6 +401,7 @@ pub(crate) fn start(
         wake_rx,
         Arc::clone(&damage),
         epoch,
+        latency,
     );
     let session = thread::Builder::new()
         .name(format!("jetty-session-{}", window.get()))

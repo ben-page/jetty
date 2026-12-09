@@ -1,5 +1,5 @@
 //! Linux OS integration for Jetty: paths, the server socket, fd polling,
-//! random nonces.
+//! random nonces, the monotonic clock.
 //!
 //! This crate is the only place that talks to the OS directly. System calls go
 //! through `rustix` and peer credentials through `interprocess`; local time
@@ -12,6 +12,7 @@
 
 #[cfg(feature = "wayland-activation")]
 mod activation;
+mod clock;
 mod localtime;
 mod open;
 mod paths;
@@ -22,6 +23,7 @@ mod user;
 
 #[cfg(feature = "wayland-activation")]
 pub use activation::{Activator, MAX_ACTIVATION_TOKEN};
+pub use clock::monotonic_ns;
 pub use localtime::next_local_midnight;
 pub use open::open_url;
 pub use paths::{

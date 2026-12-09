@@ -36,6 +36,12 @@
 //!
 //! Log level: `JETTY_LOG` (`error`, `warn`, `info`, `debug`, `trace`; default
 //! `warn`). Terminal content is never logged.
+//!
+//! `JETTY_LATENCY_TRACE=1` turns on the latency split trace's client half:
+//! one `info` line on target `jetty_latency` per drawn update (see
+//! `scripts/latency-split.sh`), logged whatever `JETTY_LOG` says. That target
+//! reaches the log only then. A server this window starts inherits the
+//! variable.
 
 use std::fs::File;
 use std::io::{self, BufWriter};
@@ -54,6 +60,9 @@ use jetty_ui::{
     AppOptions, ClientApp, OpenWindow, ProfileSource, Screenshot, StartServer, WindowLaunch,
     WindowTarget, WorkspaceSource, native_options,
 };
+use tracing_subscriber::filter::{LevelFilter, Targets};
+use tracing_subscriber::layer::SubscriberExt as _;
+use tracing_subscriber::util::SubscriberInitExt as _;
 
 const USAGE: &str = "usage: jetty [--overview [--confirm-quit-all]] [--foreground-server] [--maximized] [--screenshot FILE MS] [--debug-action NAME]...";
 
@@ -170,15 +179,35 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> anyhow::Result<Args> {
     Ok(args)
 }
 
-fn init_tracing() {
+/// Whether `JETTY_LATENCY_TRACE` turns the latency split trace on: only `1`.
+fn latency_trace(value: Option<&str>) -> bool {
+    value == Some("1")
+}
+
+/// What reaches the log: `level`, except the latency trace's target, which
+/// reaches it at `info` when `latency_trace` is on and never otherwise.
+fn log_filter(level: tracing::Level, latency_trace: bool) -> Targets {
+    let trace = if latency_trace {
+        LevelFilter::INFO
+    } else {
+        LevelFilter::OFF
+    };
+    Targets::new()
+        .with_default(level)
+        .with_target("jetty_latency", trace)
+}
+
+fn init_tracing(latency_trace: bool) {
     let level = std::env::var("JETTY_LOG")
         .ok()
         .and_then(|v| v.parse::<tracing::Level>().ok())
         .unwrap_or(tracing::Level::WARN);
     tracing_subscriber::fmt()
-        .with_max_level(level)
+        .with_max_level(LevelFilter::TRACE)
         .with_writer(std::io::stderr)
         .with_thread_names(true)
+        .finish()
+        .with(log_filter(level, latency_trace))
         .init();
 }
 
@@ -285,7 +314,8 @@ fn save_png(path: &Path, img: &egui::ColorImage) -> anyhow::Result<()> {
 }
 
 fn main() -> anyhow::Result<ExitCode> {
-    init_tracing();
+    let latency_trace = latency_trace(std::env::var("JETTY_LATENCY_TRACE").ok().as_deref());
+    init_tracing(latency_trace);
     let args = parse_args(std::env::args().skip(1))?;
     let settings_path = jetty_platform::config_path();
     let settings = jetty_config::load(&settings_path).unwrap_or_else(|e| {
@@ -325,6 +355,7 @@ fn main() -> anyhow::Result<ExitCode> {
         open_url: Arc::new(jetty_platform::open_url),
         first_profile: args.profile,
         overview: args.overview,
+        latency_trace,
     };
     let mut native = native_options(transparent);
     if args.maximized {
@@ -345,6 +376,29 @@ mod tests {
 
     fn parse(v: &[&str]) -> anyhow::Result<Args> {
         parse_args(v.iter().map(|s| (*s).to_owned()))
+    }
+
+    #[test]
+    fn only_jetty_latency_trace_1_turns_the_trace_on() {
+        assert!(latency_trace(Some("1")));
+        for off in [None, Some(""), Some("0"), Some("true"), Some(" 1")] {
+            assert!(!latency_trace(off), "{off:?}");
+        }
+    }
+
+    /// Review focus 10: the trace's target reaches the log only when the trace
+    /// is on, whatever `JETTY_LOG` says (the client's default, `warn`, would
+    /// otherwise drop its `info` lines).
+    #[test]
+    fn the_trace_reaches_the_log_only_when_asked() {
+        use tracing::Level;
+        for level in [Level::ERROR, Level::WARN, Level::INFO, Level::TRACE] {
+            assert!(log_filter(level, true).would_enable("jetty_latency", &Level::INFO));
+            assert!(!log_filter(level, false).would_enable("jetty_latency", &Level::INFO));
+        }
+        let filter = log_filter(Level::WARN, true);
+        assert!(filter.would_enable("jetty_ui", &Level::WARN));
+        assert!(!filter.would_enable("jetty_ui", &Level::INFO));
     }
 
     #[test]

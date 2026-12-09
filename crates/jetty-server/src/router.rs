@@ -47,6 +47,7 @@ use status::publish_visibility;
 use crate::client::{ClientLink, Outbox, Shown};
 use crate::damage::{DamageMap, ServerSink};
 use crate::helper::{Helper, HelperEnd};
+use crate::latency::KeyStamps;
 use crate::output_activity::OutputActivity;
 use crate::persist::PersistWriter;
 use crate::view::{
@@ -254,6 +255,8 @@ pub(crate) struct Router {
     agents: Agents,
     /// The tray helper's launcher and launch bookkeeping.
     helper: Helper,
+    /// The latency trace's key stamps (see `crate::latency`).
+    latency: Arc<KeyStamps>,
 }
 
 fn now_unix() -> u64 {
@@ -270,6 +273,7 @@ impl Router {
         tx: Sender<RouterMsg>,
         shutdown: Receiver<()>,
         damage: Arc<DamageMap>,
+        latency: Arc<KeyStamps>,
     ) -> Result<Self, ServerError> {
         let recent = cfg.store.load().unwrap_or_else(|e| {
             tracing::warn!(error = %e, "could not load Recently closed; starting empty");
@@ -327,6 +331,7 @@ impl Router {
             activity,
             agents: Agents::new(cfg.agents, cfg.hook_socket),
             helper,
+            latency,
         })
     }
 

@@ -7,6 +7,9 @@
 //! the rows outside the lock and writes one `TermUpdate` per terminal. All
 //! updates of one push share a `seq`; the pacer counts the push once.
 //!
+//! With the latency trace on, the push also logs which update answered a
+//! key (see `crate::latency`).
+//!
 //! A stuck client stalls only this thread: the router and the PTY readers
 //! never wait for it. Conversely, a terminal whose PTY reader holds its lock
 //! for a long batch does not hold up this client's other messages: the lock
@@ -25,6 +28,7 @@ use parking_lot::MutexGuard;
 
 use crate::client::{Control, Inbox, Latest, Outgoing, SharedStream, Shown};
 use crate::damage::ClientDamage;
+use crate::latency::KeyStamps;
 
 /// How long one attempt to take a terminal lock waits before queued router
 /// messages are written.
@@ -79,9 +83,15 @@ pub(crate) struct Session {
     /// Visibility changes received in the middle of a push, applied after it.
     deferred: Vec<Vec<Shown>>,
     scratch: Scratch,
+    /// The latency trace's key stamps, shared with the router.
+    latency: Arc<KeyStamps>,
 }
 
 impl Session {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the client's channels and shared state, each stored once; a struct would only rename them"
+    )]
     pub(crate) fn new(
         window: WindowId,
         stream: SharedStream,
@@ -90,6 +100,7 @@ impl Session {
         wake: Receiver<()>,
         damage: Arc<ClientDamage>,
         epoch: Instant,
+        latency: Arc<KeyStamps>,
     ) -> Self {
         Self {
             window,
@@ -111,6 +122,7 @@ impl Session {
                 encoded: Vec::new(),
                 row_starts: Vec::new(),
             },
+            latency,
         }
     }
 
@@ -243,6 +255,8 @@ impl Session {
             }
             v.primary = primary;
             let full = (&mut v.needs_full, primary);
+            // Under the terminal's lock, before its state is read.
+            let queued = self.latency.on().then(jetty_platform::monotonic_ns);
             let Some(update) = snapshot(guard, v.id, full, seq, &mut self.scratch) else {
                 continue;
             };
@@ -257,6 +271,11 @@ impl Session {
                     sent |= out.written > 0;
                     if out.dropped {
                         v.needs_full = true;
+                    }
+                    if let Some(queued) = queued
+                        && out.written > 0
+                    {
+                        trace_answer(&self.latency, v.id, seq, queued);
                     }
                 }
                 Err(e) => {
@@ -278,6 +297,24 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.stream.shutdown();
+    }
+}
+
+/// Logs the key that the update of `t` with `seq`, snapshotted at `queued`
+/// and just written, answered, if any: one line per key (see
+/// `crate::latency`).
+fn trace_answer(latency: &KeyStamps, t: TerminalId, seq: u64, queued: u64) {
+    if let Some(key) = latency.answer(t, queued) {
+        let pushed = jetty_platform::monotonic_ns();
+        tracing::info!(
+            target: "jetty_latency",
+            t = t.get(),
+            seq,
+            key,
+            queued,
+            pushed,
+            "key answered"
+        );
     }
 }
 
@@ -634,6 +671,43 @@ mod tests {
         assert_eq!(deferred.len(), 1, "Show is deferred, not applied mid-push");
     }
 
+    /// The latency trace: the update written after a key answers it, so the
+    /// key is no longer pending.
+    #[test]
+    fn a_written_update_answers_the_key_before_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("s.sock");
+        let listener = listen_at(&path).expect("listen");
+        let peer = connect_at(&path).expect("connect");
+        set_read_timeout(&peer, Some(Duration::from_secs(5))).expect("timeout");
+        let stream = SharedStream::new(accept(&listener).expect("accept"));
+        let (_out, inbox) = outbox(QueueBudget::default());
+        let (_ctl_tx, ctl_rx) = bounded(1);
+        let (wake_tx, wake_rx) = bounded(1);
+        let latency = Arc::new(KeyStamps::new(true));
+        let mut session = Session::new(
+            WindowId::from(1),
+            stream,
+            inbox,
+            ctl_rx,
+            wake_rx,
+            Arc::new(ClientDamage::new(wake_tx)),
+            Instant::now(),
+            Arc::clone(&latency),
+        );
+        let t = TerminalId::from(4);
+        let state = Arc::new(Mutex::new(TermState::new(10, 3, 0)));
+        session.show(vec![Shown { id: t, state }]);
+        latency.key(t, jetty_platform::monotonic_ns());
+        session.push(Duration::ZERO).expect("push");
+        let got = FrameReader::new(&peer).read_msg::<ServerMsg>();
+        assert!(
+            matches!(got, Ok(Some(ServerMsg::TermUpdate(ref u))) if u.seq == 1),
+            "{got:?}"
+        );
+        assert_eq!(latency.answer(t, u64::MAX), None, "the push answered it");
+    }
+
     #[test]
     fn pending_views_coalesce_to_the_latest() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -673,6 +747,7 @@ mod tests {
             wake_rx,
             Arc::new(ClientDamage::new(wake_tx)),
             Instant::now(),
+            Arc::new(KeyStamps::new(false)),
         );
         let runner = std::thread::spawn(move || session.run());
         let mut reader = FrameReader::new(&peer);

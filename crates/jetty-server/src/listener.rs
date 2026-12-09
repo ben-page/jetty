@@ -3,6 +3,7 @@
 //! The accept loop only accepts: each connection gets its own handshake
 //! thread, so a silent or slow peer can never delay another client.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -15,6 +16,7 @@ use jetty_protocol::{
 };
 
 use crate::client::{self, QueueBudget, SharedStream};
+use crate::latency::KeyStamps;
 use crate::router::RouterMsg;
 
 /// A client must complete the handshake (`Hello`, then `Attach`) within this
@@ -33,6 +35,7 @@ pub(crate) fn accept_loop(
     stop: &AtomicBool,
     epoch: Instant,
     budget: QueueBudget,
+    latency: &Arc<KeyStamps>,
 ) {
     let _span = tracing::info_span!("accept").entered();
     let mut last_window = 0u64;
@@ -46,9 +49,10 @@ pub(crate) fn accept_loop(
                 last_window += 1;
                 let window = WindowId::from(last_window);
                 let router = router.clone();
+                let latency = Arc::clone(latency);
                 let spawned = thread::Builder::new()
                     .name(format!("jetty-hello-{last_window}"))
-                    .spawn(move || handshake(window, stream, &router, epoch, budget));
+                    .spawn(move || handshake(window, stream, &router, epoch, budget, latency));
                 if let Err(e) = spawned {
                     tracing::warn!(error = %e, "no handshake thread; connection dropped");
                 }
@@ -71,6 +75,7 @@ fn handshake(
     router: &Sender<RouterMsg>,
     epoch: Instant,
     budget: QueueBudget,
+    latency: Arc<KeyStamps>,
 ) {
     let _span = tracing::info_span!("client", window = window.get()).entered();
     if !peer_is_us(&stream) {
@@ -142,7 +147,9 @@ fn handshake(
         tracing::debug!(error = %e, "could not clear the handshake timeout");
         return;
     }
-    if let Err(e) = client::start(window, to, launch, &shared, reader, router, epoch, budget) {
+    if let Err(e) = client::start(
+        window, to, launch, &shared, reader, router, epoch, budget, latency,
+    ) {
         tracing::warn!(error = %e, "could not start client threads");
     }
 }

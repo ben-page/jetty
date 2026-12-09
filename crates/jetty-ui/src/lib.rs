@@ -12,8 +12,9 @@
 //! keys (`menu_keys`), the workspace switcher's rules (`workspaces`), and the
 //! activity panel's entries, row text and open state (`activity`), the
 //! Overview's rows, actions and outcomes (`overview`), the search bar's
-//! query, matches and requests (`search`), and select mode's keyboard
-//! cursor and selection (`select_mode`).
+//! query, matches and requests (`search`), select mode's keyboard
+//! cursor and selection (`select_mode`), and the latency trace's update
+//! stamps (`latency`).
 //!
 //! On top of that, the egui chrome (`tabs`, `menus`) and the eframe app
 //! (`app::ClientApp`), which draws grids with `jetty-render`. Nothing here
@@ -32,6 +33,7 @@ mod icon;
 pub mod ime;
 pub mod input;
 pub mod input_router;
+pub mod latency;
 pub mod menu_keys;
 pub mod menu_tree;
 pub mod menus;

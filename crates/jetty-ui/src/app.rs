@@ -103,6 +103,7 @@ use crate::chrome;
 use crate::conn::{ConnState, Connection, SocketTransport, UiError};
 use crate::focus_report::{FocusState, focus_changes, remembered_focus};
 use crate::input_router::{ClickCounter, KeyRouter, WheelAccum};
+use crate::latency::FrameStamps;
 use crate::menu_keys::MenuNav;
 use crate::new_button::NewShortcuts;
 use crate::palette::{Palette, PaletteSource};
@@ -203,6 +204,10 @@ pub struct AppOptions {
     /// with `new_terminal = "window"`); `None`, or a name no profile has:
     /// the default profile.
     pub first_profile: Option<String>,
+    /// Log the latency split trace's client half: each update's arrival and
+    /// drawn frame, at `info` on target `jetty_latency`
+    /// (`JETTY_LATENCY_TRACE=1`; see [`crate::latency`]).
+    pub latency_trace: bool,
 }
 
 /// Window options the app relies on: the wgpu renderer, the app id and icon
@@ -500,6 +505,9 @@ pub struct ClientApp {
     open_window: OpenWindow,
     open_url: OpenUrl,
     link: Link,
+    /// The latency trace's arrival stamps, shared with every connection's
+    /// reader.
+    trace: Arc<FrameStamps>,
 
     settings: Settings,
     bindings: Vec<(Chord, Action)>,
@@ -677,14 +685,17 @@ impl ClientApp {
                 .ok();
 
         let empty = empty_window::EmptyWindow::new(&opts.attach);
+        let trace = Arc::new(FrameStamps::new(opts.latency_trace));
         let link = Link::Connecting(session::spawn_connect(
             &opts.start_server,
             opts.attach,
             profiles.first_launch(s, opts.first_profile.as_deref()),
             &ctx,
+            &trace,
         ));
         Ok(Self {
             start_server: opts.start_server,
+            trace,
             open_window: opts.open_window,
             open_url: opts.open_url,
             link,

@@ -111,6 +111,7 @@ impl Server {
             agent_events: AgentEvents::default(),
             hook_socket: None,
             helper: None,
+            latency_trace: false,
         };
         let (stop, stopped) = bounded::<()>(1);
         let (finished, done) = bounded::<()>(1);

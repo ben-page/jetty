@@ -110,6 +110,7 @@ impl TestServer {
             agent_events: AgentEvents::default(),
             hook_socket: None,
             helper: None,
+            latency_trace: false,
         };
         tweak(&mut cfg);
         let (tx, done) = unbounded();

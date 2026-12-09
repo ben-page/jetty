@@ -333,6 +333,7 @@ fn server_config(cmd: String, scrollback: usize, state: &Path) -> ServerConfig {
         agent_events: jetty_server::AgentEvents::default(),
         hook_socket: None,
         helper: None,
+        latency_trace: false,
     }
 }
 

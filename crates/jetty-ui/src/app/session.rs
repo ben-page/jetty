@@ -21,6 +21,7 @@ use super::{ActivityState, ClientApp, CopyTarget, DEFAULT_HZ, Link, StartServer,
 use crate::conn::{Connection, STOP_GRACE, SocketTransport, UiError, connect_or_start_server};
 use crate::consent::OpenDialog;
 use crate::focus_report::FocusState;
+use crate::latency::FrameStamps;
 use crate::overview::overlay::{OverviewState, UpdateRoute};
 use crate::scratch::scratch_focus_after;
 use crate::status::seen_to_send;
@@ -71,6 +72,7 @@ impl ClientApp {
             AttachTo::Default,
             self.profiles.default_launch(&self.settings),
             &self.ctx,
+            &self.trace,
         );
         self.reset(rx);
     }
@@ -87,7 +89,7 @@ impl ClientApp {
             return;
         };
         let launch = self.profiles.default_launch(&self.settings);
-        let rx = spawn_restart(conn, &self.start_server, launch, &self.ctx);
+        let rx = spawn_restart(conn, &self.start_server, launch, &self.ctx, &self.trace);
         self.reset(rx);
     }
 
@@ -408,13 +410,29 @@ impl ClientApp {
     /// Acknowledges every update applied since the last drawn frame. Called
     /// only from `ui`, after drawing: while the window is hidden nothing is
     /// acknowledged, so the server stops pushing once its credit runs out.
+    /// With the latency trace on, it also logs each update's arrival and
+    /// this frame (see [`crate::latency`]).
     pub(super) fn frame_done(&mut self, frame_start: Instant) {
         if self.seqs.is_empty() {
             return;
         }
         let draw_ms = frame_start.elapsed().as_secs_f32() * 1000.0;
+        if self.trace.on() {
+            trace_drawn(&self.trace, &self.seqs);
+        }
         for seq in std::mem::take(&mut self.seqs) {
             self.send(ClientMsg::FrameDone { seq, draw_ms });
+        }
+    }
+}
+
+/// Logs, once per `seq`, when each of `seqs` arrived and that the frame
+/// that applied it was drawn now (see [`crate::latency`]).
+fn trace_drawn(trace: &FrameStamps, seqs: &[u64]) {
+    let drawn = jetty_platform::monotonic_ns();
+    for &seq in seqs {
+        if let Some(received) = trace.drawn(seq) {
+            tracing::info!(target: "jetty_latency", seq, received, drawn, "update drawn");
         }
     }
 }
@@ -426,9 +444,10 @@ pub(super) fn spawn_connect(
     attach: AttachTo,
     launch: Option<LaunchSpec>,
     ctx: &egui::Context,
+    trace: &Arc<FrameStamps>,
 ) -> Receiver<Result<Connection<SocketTransport>, UiError>> {
     let (tx, rx) = crossbeam_channel::bounded(1);
-    let (start, ctx) = (Arc::clone(start), ctx.clone());
+    let (start, ctx, trace) = (Arc::clone(start), ctx.clone(), Arc::clone(trace));
     let spawned = thread::Builder::new().name("jetty-connect".into()).spawn({
         let tx = tx.clone();
         move || {
@@ -438,6 +457,7 @@ pub(super) fn spawn_connect(
                 attach,
                 launch,
                 Box::new(move || wake.request_repaint()),
+                trace,
             );
             let _ = tx.send(r);
             ctx.request_repaint();
@@ -456,9 +476,10 @@ fn spawn_restart(
     start: &StartServer,
     launch: Option<LaunchSpec>,
     ctx: &egui::Context,
+    trace: &Arc<FrameStamps>,
 ) -> Receiver<Result<Connection<SocketTransport>, UiError>> {
     let (tx, rx) = crossbeam_channel::bounded(1);
-    let (start, ctx) = (Arc::clone(start), ctx.clone());
+    let (start, ctx, trace) = (Arc::clone(start), ctx.clone(), Arc::clone(trace));
     let spawned = thread::Builder::new().name("jetty-restart".into()).spawn({
         let tx = tx.clone();
         move || {
@@ -473,6 +494,7 @@ fn spawn_restart(
                         AttachTo::Default,
                         launch,
                         Box::new(move || wake.request_repaint()),
+                        trace,
                     )
                 }
                 Err(e) => {

@@ -20,6 +20,7 @@ mod copy;
 mod damage;
 mod error;
 mod helper;
+mod latency;
 mod listener;
 mod output_activity;
 mod overview_view;
@@ -50,6 +51,7 @@ pub use helper::{HelperEnd, HelperExit, HelperLauncher};
 pub use router::{AgentEvents, NoAgents};
 
 use crate::damage::DamageMap;
+use crate::latency::KeyStamps;
 use crate::router::Router;
 
 /// What the server needs from its composition root.
@@ -106,6 +108,9 @@ pub struct ServerConfig {
     /// attaches, and again when it leaves unannounced (bounded); `None` for
     /// no helper.
     pub helper: Option<Arc<dyn HelperLauncher>>,
+    /// Log the latency split trace's server half: for each key, the update that answered it, at `info` on
+    /// target `jetty_latency` (`JETTY_LATENCY_TRACE=1`; see `crate::latency`). Off, nothing is recorded.
+    pub latency_trace: bool,
 }
 
 /// A [`ContextSpawner`] whose service resolves nothing: terminals never get
@@ -185,6 +190,7 @@ pub fn run_with_shutdown(
 ) -> Result<(), ServerError> {
     let epoch = Instant::now();
     let queue_budget = cfg.queue_budget;
+    let latency = Arc::new(KeyStamps::new(cfg.latency_trace));
     let (tx, rx) = unbounded();
     cfg.agent_events.bind(tx.clone());
     // Built before the accept thread so a failed writer spawn leaks nothing.
@@ -195,6 +201,7 @@ pub fn run_with_shutdown(
         tx.clone(),
         shutdown,
         Arc::new(DamageMap::default()),
+        Arc::clone(&latency),
     )?;
     let listener = Arc::new(listener);
     let stop = Arc::new(AtomicBool::new(false));
@@ -203,7 +210,7 @@ pub fn run_with_shutdown(
         .spawn({
             let listener = Arc::clone(&listener);
             let stop = Arc::clone(&stop);
-            move || listener::accept_loop(&listener, &tx, &stop, epoch, queue_budget)
+            move || listener::accept_loop(&listener, &tx, &stop, epoch, queue_budget, &latency)
         })
         .map_err(|source| ServerError::Thread {
             what: "accept",

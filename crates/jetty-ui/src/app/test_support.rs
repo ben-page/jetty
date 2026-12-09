@@ -150,6 +150,7 @@ impl ClientApp {
         Self {
             chrome: chrome::chrome_colors(&settings.colors),
             start_server: Arc::new(|| Ok(())),
+            trace: Arc::new(crate::latency::FrameStamps::new(false)),
             open_window: Arc::new(|_| Ok(())),
             search: crate::search::SearchSlot::default(),
             select: None,
