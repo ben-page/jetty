@@ -72,7 +72,7 @@ Inputs: `docs/superpowers/plans/2026-12-08-jetty-vt-07-performance.md` (the engi
 | 10 Renderer | not started | W13 |
 | 11 Rebase | not started | W15 |
 | 12 Owner Session 2, ADR, landing | not started | W16 |
-| — | new | W1 dispatcher split, W2–W4 tooling, W5 baselines, W14 feature-wave costs |
+| — | new | W1 dispatcher split, W2–W4 tooling, W4b probe-anchored trace, W5 baselines, W14 feature-wave costs |
 
 ## Owner decisions — approved (2026-12-08)
 
@@ -350,6 +350,7 @@ not sessions.
 | W2 | M `scripts/bench-common.sh`, `scripts/bench-idle-mem.sh`, `scripts/release-gate.sh`, `scripts/tests/release-gate.test.sh`; M `tools/jetty-latency-probe/src/target.rs`, its capture module(s) and summary printer |
 | W3 | M `tools/jetty-drainbench/src/main.rs`, `tools/jetty-drainbench/Cargo.toml`, `Cargo.lock`; M `crates/jetty-term/benches/pipeline.rs` |
 | W4 | C `crates/jetty-server/src/latency.rs`, M `crates/jetty-server/src/{lib.rs, router/input.rs, session.rs}`; C `crates/jetty-ui/src/latency.rs`, M `crates/jetty-ui/src/{conn.rs, app.rs, lib.rs}`; M `crates/jetty-platform` (monotonic clock helper; `Cargo.toml` features); M `apps/server/src/main.rs`, `apps/client/src/main.rs`; M `tools/jetty-latency-probe/src/target.rs`; C `scripts/latency-split.sh`, C `scripts/tests/latency-split.test.sh` |
+| W4b | M `tools/jetty-latency-probe/src/{probe.rs, measure.rs, target.rs}` (as the sample path selects); M `crates/jetty-ui/src/{latency.rs, app.rs, app/session.rs}` and the module that installs the paint callback; M `crates/jetty-render/src/pipeline.rs` (paint stamp); M `scripts/latency-split.sh`, `scripts/tests/latency-split.test.sh`, `scripts/perf-latency.sh` |
 | W5, W6 | M this plan |
 | W7 | M `Cargo.toml` (`[profile.release]`, C1); only as the profile selects: `crates/jetty-pty/src/feed.rs`, `crates/jetty-term/src/term.rs`, `crates/jetty-server/src/damage.rs`, `crates/jetty-vt/src/**`; M `docs/engineering/jetty-vt.md` if a described structure changes; M this plan |
 | W8 | only as the split selects: `crates/jetty-server/src/session.rs`, `crates/jetty-ui/src/{app.rs, conn.rs}`; M this plan |
@@ -595,6 +596,64 @@ Opt-in. It answers "which stage holds the Δp50 gap" in the same owner session t
 - [ ] **Step 4:** the Step 2 commands — PASS; `scripts/check.sh` green (name the counts).
 - [ ] **Step 5: Commit** `feat(jetty-server,jetty-ui): opt-in latency trace from key to drawn frame` and
   `chore(scripts): latency-split.sh joins the traces`.
+
+---
+
+### Task W4b: The probe anchors the trace — one clock, every hop, per key (owner, 2026-12-08)
+
+W4's split starts at the router and ends when the client's UI frame is built. It misses the two legs most likely to
+hold the gap: key delivery to the client (and the client's wait for a frame), and paint → present → compositor. The
+probe already holds the true ends: when it wrote the key (`UinputKeyboard::tap`) and when it saw the change
+(`Frame::captured_at`). Both are `std::time::Instant`, which on Linux is CLOCK_MONOTONIC, the clock of W4's stamps. The
+probe taps one key and waits for its pixels before the next (`probe.rs` `sample_while`/`wait_for`), so each key's trace
+lines fall inside its own `[injected, seen]` window: a join by time, with no wire change and no key id.
+
+**Files:** see § Files.
+
+**Interfaces:**
+- The probe writes, for the `jetty` target, one line per sample to `target/gate/latency-trace/probe-<n>.log` (the same
+  `<n>` as that launch's `jetty-<n>.log`): `injected=<ns> seen=<ns>`, both monotonic nanoseconds. It converts an
+  `Instant` to nanoseconds by one `(Instant, monotonic_ns)` pair taken at start (same clock; the pair's two reads are
+  microseconds apart). `seen − injected` equals the sample's reported latency within 0.1 ms.
+- Client (`crates/jetty-ui/src/latency.rs`, `ClientApp`'s `eframe::App::raw_input_hook`): when the trace is on and the
+  frame's `RawInput` holds a key press or text, log `key_in=<ns>` once for that frame on target `jetty_latency`.
+- Client, after the frame is built: a `painted` stamp taken in `jetty_render::TermCallback::paint` (it runs after
+  tessellation, just before egui-wgpu submits). `jetty-render` takes no logging or tracing dependency and reads no
+  environment: it stores the stamp (an injected clock, an atomic, only when on), and `jetty-ui` logs `painted` against
+  the seqs that frame applied, on its next frame at the latest.
+- Off: one `bool` check (or one relaxed atomic load) per event and per paint; no clock read, no allocation.
+- `scripts/latency-split.sh --probe PROBELOG LOG`: for each probe sample, take the first client `key_in` and the first
+  server `key` inside `[injected, seen]`, the server line's `seq`, and that `seq`'s client `received`, `drawn` and
+  `painted`. It prints the median, p95 and sample count of each hop:
+  1. key delivered (`key_in − injected`: kernel, compositor, the client's wait for a frame);
+  2. client to router (`key − key_in`);
+  3. server (`pushed − key`);
+  4. wire (`received − pushed`);
+  5. frame built (`drawn − received`);
+  6. painted (`painted − drawn`);
+  7. present to seen (`seen − painted`: submit, GPU, present, compositor, capture).
+
+  Per sample the hops sum to `seen − injected`. A sample missing any stamp is counted as unmatched and printed as a
+  count. Without `--probe`, W4's three-stage mode is unchanged.
+- `scripts/perf-latency.sh`'s jetty split (W4's fix wave) passes each `probe-<n>.log` with its `jetty-<n>.log`.
+
+- [ ] **Step 1: The failing tests.**
+  - Probe: `samples_are_logged_in_the_monotonic_clock`. Use a fake keyboard and frame source, the state
+    `only_evictions_while_sampling_are_reported` builds. Each line's `seen − injected` equals the sample's latency
+    within 0.1 ms.
+  - Client: `key_in_is_stamped_once_per_frame_with_a_key` (two presses in one frame → one line; a frame with no key or
+    text → none) and `painted_follows_the_frame_that_applied_the_seq`, both with stamps passed in. Off → nothing.
+  - `jetty-render`: the paint stamp is stored only when on (a unit test on the stamp holder, no GPU).
+  - `scripts/tests/latency-split.test.sh` `t_probe_waterfall`: a fixture probe log and jetty log for three keys → the
+    expected per-hop medians, and every sample's hops sum to its probe latency. Plus one sample with a missing
+    `key_in` → `unmatched 1`.
+- [ ] **Step 2:** `cargo test -p jetty-latency-probe --lib`, `cargo test -p jetty-ui latency`,
+  `cargo test -p jetty-render`, `bash scripts/tests/latency-split.test.sh` — FAIL.
+- [ ] **Step 3: Implement** per Interfaces.
+- [ ] **Step 4:** the Step 2 commands — PASS; `scripts/check.sh` green (name the counts).
+- [ ] **Step 5: Commit** `feat(jetty-latency-probe): log each sample's key and seen times in the monotonic clock`,
+  `feat(jetty-ui,jetty-render): trace key arrival and paint`, `chore(scripts): latency-split.sh joins the probe's
+  samples into a per-key waterfall`.
 
 ---
 
@@ -1099,7 +1158,7 @@ W16, or stays NOT MEASURED on its issue.
   337 commits old). It is redone as W10 (D3).
 - **On `plan/v1-perf-wave`, not landed (2026-12-08):** W0 (no mismatch), W2, W3, W4 and the tooling review's fix wave
   (`d8bf29d..78da49d` plus this status). W1 waits for polish B and the input plan (D1).
-- **Not started:** W1, W5–W16.
+- **Not started:** W1, W4b (added 2026-12-08, owner), W5–W16.
 - **Measured informally while refreshing** (2026-12-08, `vt-diff mem`, release build, load 7–8, not gate-grade): § D8.
 - **NOT MEASURED at writing:** every gate on today's tree; the engine gate; the switch A/B; tray RSS; client RSS since
   ADR-0014; idle CPU with the context host and tray; latency since jetty-vt 09.
@@ -1197,3 +1256,5 @@ _Deviations from this plan, with the reason and the cost if wrong._
   Deferred findings: #138, #139, #140. *Cost if wrong:* one extra review seat.
 - R9: no client-side "key sent" stamp. The split starts at the router, and the owner decides whether Session 1 needs
   the client-input leg measured rather than inferred.
+- R10 (owner, 2026-12-08): W4b added after R9. The probe anchors the trace, so Session 1 measures every hop per key
+  instead of inferring two legs from medians. It does not depend on W1 and runs before W5.
