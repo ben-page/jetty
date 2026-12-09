@@ -1,4 +1,4 @@
-# 0025. Glyphs overflow their cells; backgrounds are a layer below
+# 0026. Glyphs overflow their cells; backgrounds are a layer below
 
 - Status: Accepted
 - Date: 2026-12-08
