@@ -37,7 +37,7 @@ allow = [
 ]
 # Weak/file-level copyleft (e.g. MPL-2.0) and font licenses (OFL-1.1) are
 # allowed only per crate, with a reason. Fonts that are not crates (Inter, in
-# assets/fonts/) are not checked here: ADR-0008 sets their rule.
+# assets/fonts/) are not checked here: ADR-0022 sets their rule.
 # 0BSD is a public-domain-equivalent permissive license (no attribution
 # requirement), compatible with MIT OR Apache-2.0 distribution. Pulled in
 # transitively by interprocess (ADR-0009).

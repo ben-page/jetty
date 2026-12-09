@@ -18,7 +18,6 @@ Dual license, **MIT OR Apache-2.0**, at the user's option. This is the Rust ecos
 
 ## Consequences
 - Dependencies must be permissive. `deny.toml` enforces an allowlist; copyleft dependencies (GPL/LGPL/AGPL) aren't allowed, and MPL or font licenses are allowed only as per-crate exceptions with a reason.
-- Bundled assets that are not crates, such as fonts, may use a permissive asset licence like SIL OFL 1.1. `cargo deny` never sees them, so each ships unmodified under `assets/`, with its licence file beside it: Inter Regular and Medium live in `assets/fonts/`, with `assets/fonts/OFL.txt`. Any other asset licence needs a new decision.
 - Don't copy code from GPL projects (e.g. COSMIC Terminal, Kitty).
 - Third-party notices are kept in distributed builds (Apache NOTICE files, MIT copyright lines).
 - Anyone, including commercial users, may sell or rebrand it. The owner accepted this.
