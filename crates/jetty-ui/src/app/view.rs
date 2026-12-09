@@ -11,7 +11,7 @@ use egui::{
     Color32, CornerRadius, EventFilter, Frame, Id, Margin, Sense, Stroke, StrokeKind, Ui, pos2,
     vec2,
 };
-use jetty_config::{TabPosition, WindowMode};
+use jetty_config::TabPosition;
 use jetty_core::grid_dims;
 use jetty_protocol::{ClientMsg, MouseMode};
 use jetty_render::pipeline::{RenderResources, TermCallback};
@@ -166,13 +166,13 @@ impl ClientApp {
     }
 
     /// The tab bar, at the top or bottom as set, with the workspace switcher
-    /// left of it in switcher mode (wrapped rows stay to its right). Returns the command picked, if any.
+    /// left of it in switcher and single window mode (wrapped rows stay to its right). Returns the command picked, if any.
     fn tab_panel(&mut self, ui: &mut Ui) -> Option<Command> {
         let ws = self.ws.as_ref()?;
         let tab_rects = &mut self.windows.tab_rects;
         let cache = &mut self.windows.tab_bar_cache;
         let entries = self.workspaces.switcher.as_slice();
-        let switcher = self.settings.workspaces.window_mode == WindowMode::Switcher;
+        let switcher = self.settings.workspaces.window_mode.switches();
         let (a, terminals, geom) = (&self.activity, &self.statuses.terminals, &self.geom);
         let for_agents = self.settings.activity_panel.open_for_agents;
         let open = |t| a.open.is_open(t, terminals, &a.panels, for_agents);

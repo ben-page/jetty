@@ -451,6 +451,24 @@ pub enum WindowModeView {
     Window,
     /// A switcher moves the window between workspaces.
     Switcher,
+    /// As [`Switcher`](Self::Switcher), and nothing opens a second window: a
+    /// detached workspace delivered to this window is shown in it, "Move Tab
+    /// to New Window" leaves the tab in a new detached workspace, and while
+    /// any window says this, the tray's opens go to the window used most
+    /// recently. Appended in protocol 17.
+    Single,
+}
+
+impl WindowModeView {
+    /// Whether the window switches between workspaces in place:
+    /// [`Switcher`](Self::Switcher) and [`Single`](Self::Single).
+    #[must_use]
+    pub fn switches(self) -> bool {
+        match self {
+            Self::Window => false,
+            Self::Switcher | Self::Single => true,
+        }
+    }
 }
 
 /// A window's workspace preferences.

@@ -377,6 +377,9 @@ pub enum WindowMode {
     Window,
     /// A window switches between workspaces.
     Switcher,
+    /// A window switches between workspaces, and nothing opens a second
+    /// window: every open switches the window used instead.
+    Single,
 }
 
 impl WindowMode {
@@ -386,6 +389,17 @@ impl WindowMode {
         match self {
             Self::Window => "window",
             Self::Switcher => "switcher",
+            Self::Single => "single",
+        }
+    }
+
+    /// Whether a window switches between workspaces (it has the workspace
+    /// switcher): [`Switcher`](Self::Switcher) and [`Single`](Self::Single).
+    #[must_use]
+    pub fn switches(self) -> bool {
+        match self {
+            Self::Window => false,
+            Self::Switcher | Self::Single => true,
         }
     }
 }
@@ -1302,6 +1316,19 @@ mod tests {
         assert!(s.workspaces.auto_per_repo);
         assert_eq!(NewTerminal::Window.as_str(), "window");
         assert_eq!(WindowMode::Switcher.as_str(), "switcher");
+    }
+
+    #[test]
+    fn window_mode_single_parses() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = write(&dir, "[workspaces]\nwindow_mode = \"single\"\n");
+        let s = load(&p).unwrap();
+        assert_eq!(s.workspaces.window_mode, WindowMode::Single);
+        assert_eq!(WindowMode::Single.as_str(), "single");
+        // Single acts as Switcher (spec §7); Window does not switch.
+        assert!(WindowMode::Single.switches());
+        assert!(WindowMode::Switcher.switches());
+        assert!(!WindowMode::Window.switches());
     }
 
     #[test]

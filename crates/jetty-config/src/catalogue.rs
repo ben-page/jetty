@@ -464,8 +464,14 @@ static ENTRIES: &[Entry] = &[
         key: "workspaces.window_mode",
         category: Category::Workspaces,
         label: "Window mode",
-        hint: Some("One workspace per window, or a window that switches between workspaces"),
-        kind: Kind::Choice(&[("window", "Window"), ("switcher", "Switcher")]),
+        hint: Some(
+            "One workspace per window, a window that switches between workspaces, or one window only",
+        ),
+        kind: Kind::Choice(&[
+            ("window", "Window"),
+            ("switcher", "Switcher"),
+            ("single", "Single window"),
+        ]),
         applies: Applies::Now,
         previews: false,
         read: |s| choice(s.workspaces.window_mode),

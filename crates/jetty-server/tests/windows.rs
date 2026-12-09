@@ -1,16 +1,19 @@
 //! Which workspace a window opens (the `Attach` target of the handshake),
 //! and moving tabs between windows: "Move Tab to New Window" and a tab
-//! dropped outside its window, claimed by another or opened in a new one.
+//! dropped outside its window, claimed by another or opened in a new one (in
+//! single window mode, left in a new detached workspace instead).
 
 mod common;
 
 use std::time::Duration;
 
 use common::{
-    ClientOptions, TestClient, TestServer, active_terms, attach, canonical_tempdir, leaves,
+    ClientOptions, TestClient, TestServer, active_terms, attach, canonical_tempdir, flush, leaves,
     scratch_of,
 };
-use jetty_protocol::{AttachTo, ClientMsg, TabId, TerminalId, WorkspaceId, WorkspaceView};
+use jetty_protocol::{
+    AttachTo, ClientMsg, ClientPrefs, TabId, TerminalId, WindowModeView, WorkspaceId, WorkspaceView,
+};
 
 /// Longer than the server's 300 ms claim window: a drop has resolved by then.
 const PAST_CLAIM_WINDOW: Duration = Duration::from_millis(600);
@@ -442,4 +445,66 @@ fn only_tab_drop_refused_while_source_scratch_is_busy() {
     assert_eq!(b.workspace.as_ref().map(tab_ids), Some(vec![b_tab]));
     assert!(a.opened.is_empty() && b.opened.is_empty());
     assert!(b.notices.is_empty(), "only the source is told");
+}
+
+/// Tells the server client `c` runs in single window mode.
+fn set_single(c: &TestClient) {
+    let mut p = ClientPrefs::default();
+    p.window_mode = WindowModeView::Single;
+    c.send(&ClientMsg::SetPrefs(p));
+}
+
+#[test]
+fn single_mode_move_tab_to_new_window_detaches_without_opening() {
+    let server = TestServer::start();
+    let (mut a, view) = attach_with_two_tabs(&server);
+    let (kept, moved) = (view.tabs[0].id, view.tabs[1].id);
+    set_single(&a);
+
+    a.send(&ClientMsg::MoveTabToNewWindow { tab: moved });
+    let after = a.wait_workspace(|w| w.tabs.len() == 1);
+    assert_eq!(after.id, view.id, "the window still shows its workspace");
+    assert_eq!(tab_ids(&after), vec![kept]);
+    // The tab is alone in a new, detached workspace.
+    a.wait_until("a new detached workspace", |c| {
+        c.workspaces
+            .as_ref()
+            .is_some_and(|l| l.iter().any(|s| s.id != view.id && !s.shown && s.tabs == 1))
+    });
+    flush(&mut a);
+    assert!(a.opened.is_empty(), "no OpenWindow: {:?}", a.opened);
+    assert_eq!(a.workspace.as_ref().map(|w| w.id), Some(view.id));
+    let new = a
+        .workspaces
+        .as_ref()
+        .and_then(|l| l.iter().find(|s| s.id != view.id))
+        .map(|s| s.id)
+        .expect("the new workspace");
+    // It holds the moved tab: a window attaching to it shows it.
+    let mut b = server.connect_with(ClientOptions {
+        attach: AttachTo::Workspace(new),
+        ..ClientOptions::default()
+    });
+    let b_view = b.wait_workspace(|w| !w.tabs.is_empty());
+    assert_eq!(tab_ids(&b_view), vec![moved]);
+}
+
+#[test]
+fn single_mode_drop_with_no_other_window_detaches_without_opening() {
+    let server = TestServer::start();
+    let (mut a, view) = attach_with_two_tabs(&server);
+    let tab = view.tabs[1].id;
+    set_single(&a);
+
+    a.send(&ClientMsg::DropTabOutside { tab });
+    let a_view = a.wait_workspace(|w| w.tabs.len() == 1);
+    assert_eq!(a_view.id, view.id);
+    assert_eq!(tab_ids(&a_view), vec![view.tabs[0].id]);
+    a.wait_until("a new detached workspace", |c| {
+        c.workspaces
+            .as_ref()
+            .is_some_and(|l| l.iter().any(|s| s.id != view.id && !s.shown && s.tabs == 1))
+    });
+    flush(&mut a);
+    assert!(a.opened.is_empty(), "no OpenWindow: {:?}", a.opened);
 }

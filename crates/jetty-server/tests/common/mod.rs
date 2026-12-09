@@ -23,9 +23,9 @@ use jetty_platform::{
 };
 use jetty_protocol::{
     ActivityEntryView, AttachTo, ClientMsg, ConsentView, FrameReader, LaunchSpec, LayoutNode,
-    NotificationView, OverviewRequest, OverviewView, PROTO_VERSION, Pos, PosRange, SearchOutcome,
-    ServerMsg, SessionView, TabView, TermUpdate, TerminalId, WorkspaceSummary, WorkspaceView,
-    write_msg,
+    NotificationView, OverviewRequest, OverviewView, PROTO_VERSION, Pos, PosRange, ScreenView,
+    SearchOutcome, ServerMsg, SessionView, SpanKind, TabView, TermUpdate, TerminalId,
+    WorkspaceSummary, WorkspaceView, write_msg,
 };
 use jetty_pty::{PtyError, PtySpawner, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};
 use jetty_server::{
@@ -667,6 +667,22 @@ pub fn attach(server: &TestServer) -> (TestClient, u64) {
     let ws = c.wait_workspace(|w| !w.tabs.is_empty());
     let t = active_terms(&ws)[0];
     (c, t)
+}
+
+/// Waits until the router has handled everything window `c` (one with a workspace) sent, and `c` has read
+/// every message the router queued for it before: a span query's answer is queued after them, in order.
+pub fn flush(c: &mut TestClient) {
+    let request = u32::try_from(c.spans.len()).expect("few spans");
+    c.send(&ClientMsg::Span {
+        term: TerminalId::from(0),
+        request,
+        at: Pos::new(ScreenView::Primary, 0, 0),
+        kind: SpanKind::Word,
+        word_chars: String::new(),
+    });
+    c.wait_until("the span answer", |c| {
+        c.spans.iter().any(|(r, _)| *r == request)
+    });
 }
 
 /// Connects with `to` (an empty window or the tray, say) and the default

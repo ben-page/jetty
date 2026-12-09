@@ -16,14 +16,15 @@ mod common;
 use std::time::Duration;
 
 use common::{
-    ClientOptions, LIVENESS, TestClient, TestServer, active_terms, attach, attach_with, leaves,
+    ClientOptions, LIVENESS, TestClient, TestServer, active_terms, attach, attach_with, flush,
+    leaves,
 };
 use jetty_platform::set_read_timeout;
 use jetty_protocol::{
     AttachTo, AttentionView, ClientMsg, ClientPrefs, FrameReader, KeyCode, KeyEvent, KeyKind,
-    KeyName, NotifySourceView, OverviewRequest, OverviewTerminal, OverviewView, PROTO_VERSION, Pos,
-    ScreenView, ServerMsg, SpanKind, SplitDir, StatusView, TerminalId, WindowModeView, WorkspaceId,
-    WorkspaceView, write_msg,
+    KeyName, NotifySourceView, OverviewRequest, OverviewTerminal, OverviewView, PROTO_VERSION,
+    ServerMsg, SplitDir, StatusView, TerminalId, WindowModeView, WorkspaceId, WorkspaceView,
+    write_msg,
 };
 use jetty_server::{HelperEnd, HelperExit, LiveSettings};
 
@@ -441,22 +442,6 @@ fn preview_shown(c: &mut TestClient, t: u64) {
     c.send(&ClientMsg::SubscribeOverview { on: true });
     preview(c, Some(t));
     c.wait_until("the preview's first update", |c| c.size_of(t).is_some());
-}
-
-/// Waits until the router has handled everything window `c` (one with a workspace) sent, and `c` has read
-/// every message the router queued for it before: a span query's answer is queued after them, in order.
-fn flush(c: &mut TestClient) {
-    let request = u32::try_from(c.spans.len()).expect("few spans");
-    c.send(&ClientMsg::Span {
-        term: TerminalId::from(0),
-        request,
-        at: Pos::new(ScreenView::Primary, 0, 0),
-        kind: SpanKind::Word,
-        word_chars: String::new(),
-    });
-    c.wait_until("the span answer", |c| {
-        c.spans.iter().any(|(r, _)| *r == request)
-    });
 }
 
 /// `a` previews terminal `t` and resizes it to `BIG`, and sees the new size.

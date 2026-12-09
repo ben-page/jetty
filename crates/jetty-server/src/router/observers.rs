@@ -281,15 +281,36 @@ impl Router {
 
     /// How a workspace reaches connection `w` when it asked for one that is
     /// detached ([`deliver`](Self::deliver)): a window by its mode, an empty
-    /// window in place (as in switcher mode), the tray by opening a window
-    /// (as in window mode).
+    /// window in place (as in switcher mode, or single window mode when its
+    /// prefs say so), the tray by opening a window (as in window mode).
     pub(super) fn delivery_mode(&self, w: WindowId) -> Option<WindowModeView> {
-        match (self.clients.get(&w), self.observers.get(&w).map(|o| o.role)) {
+        match (self.clients.get(&w), self.observers.get(&w)) {
             (Some(c), _) => Some(c.prefs.window_mode),
-            (None, Some(Role::EmptyWindow)) => Some(WindowModeView::Switcher),
-            (None, Some(Role::Tray)) => Some(WindowModeView::Window),
+            (None, Some(o)) => match o.role {
+                Role::EmptyWindow if o.prefs.window_mode == WindowModeView::Single => {
+                    Some(WindowModeView::Single)
+                }
+                Role::EmptyWindow => Some(WindowModeView::Switcher),
+                Role::Tray => Some(WindowModeView::Window),
+            },
             (None, None) => None,
         }
+    }
+
+    /// Whether connection `w` is the tray helper.
+    pub(super) fn is_tray(&self, w: WindowId) -> bool {
+        self.observers.get(&w).is_some_and(|o| o.role == Role::Tray)
+    }
+
+    /// Whether any window (with a workspace or empty) is in single window
+    /// mode, by the prefs it sent.
+    pub(super) fn any_single_window(&self) -> bool {
+        let single = |p: &ClientPrefs| p.window_mode == WindowModeView::Single;
+        self.clients.values().any(|c| single(&c.prefs))
+            || self
+                .observers
+                .values()
+                .any(|o| o.role == Role::EmptyWindow && single(&o.prefs))
     }
 
     /// Window `w` starts or stops receiving the Overview; starting sends a

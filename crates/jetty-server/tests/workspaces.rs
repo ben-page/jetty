@@ -1,17 +1,21 @@
 //! Workspaces end to end: the list of every workspace sent to every client,
 //! renaming, switching a window's workspace (a detached one, one shown in
 //! another window, a new one), and moving tabs and terminals between
-//! workspaces with delivery by window mode.
+//! workspaces with delivery by window mode, including single window mode
+//! (nothing opens a second window, the tray's opens go to the window used
+//! most recently).
 
 #![allow(clippy::expect_used)]
 mod common;
 
 use std::time::Duration;
 
-use common::{TestClient, TestServer, active_terms, attach, canonical_tempdir, leaves};
+use common::{
+    TestClient, TestServer, active_terms, attach, attach_with, canonical_tempdir, flush, leaves,
+};
 use jetty_protocol::{
-    AttachTo, ClientMsg, ClientPrefs, SplitDir, TabId, TerminalId, WindowModeView, WorkspaceId,
-    WorkspaceSummary, WorkspaceTarget, WorkspaceView,
+    AttachTo, ClientMsg, ClientPrefs, OverviewView, ServerMsg, SplitDir, TabId, TerminalId,
+    WindowModeView, WorkspaceId, WorkspaceSummary, WorkspaceTarget, WorkspaceView,
 };
 
 const QUIET: Duration = Duration::from_millis(300);
@@ -444,4 +448,195 @@ fn end_workspace_records_last_folders() {
             .as_ref()
             .is_some_and(|s| s.iter().any(|r| r.cwd.as_deref() == Some(dir.as_str())))
     });
+}
+
+// Single window mode (spec §7): nothing opens a second window; every
+// delivery switches the window used instead.
+
+/// A workspace no window shows, with two tabs (the second active), and the
+/// first tab's terminal.
+fn detached_with_two_tabs(server: &TestServer) -> (WorkspaceId, u64) {
+    let (mut gone, t) = attach(server);
+    gone.send(&ClientMsg::NewTab { cwd_from: None });
+    let view = gone.wait_workspace(|w| w.tabs.len() == 2 && w.active_tab == 1);
+    gone.send(&ClientMsg::Detach);
+    gone.wait_eof();
+    (view.id, t)
+}
+
+/// Whether the Overview shows workspace `id` detached.
+fn is_detached(v: &OverviewView, id: WorkspaceId) -> bool {
+    v.workspaces
+        .iter()
+        .any(|w| w.id == id && w.window.is_none())
+}
+
+/// Sends `SubscribeOverview { on: true }` from the tray or an empty window
+/// and waits for the fresh view: every message `c` sent before has been
+/// handled, and what the router queued for `c` before it has been read.
+fn round_trip(c: &mut TestClient) {
+    let before = c.overviews;
+    c.send(&ClientMsg::SubscribeOverview { on: true });
+    c.wait_until("a fresh Overview", |c| c.overviews > before);
+}
+
+#[test]
+fn single_mode_new_workspace_switches_this_window() {
+    let server = TestServer::start();
+    let (mut a, _) = attach(&server);
+    let old = shown_id(&a);
+    set_mode(&a, WindowModeView::Single);
+
+    switch(&a, AttachTo::NewWorkspace { cwd_from: None });
+    let view = a.wait_workspace(|w| w.id != old && !w.tabs.is_empty());
+    assert_eq!(view.tabs.len(), 1);
+    wait_entry(&mut a, old, |s| !s.shown);
+    flush(&mut a);
+    assert!(a.opened.is_empty(), "no OpenWindow: {:?}", a.opened);
+}
+
+#[test]
+fn single_mode_move_tab_to_new_workspace_follows_it() {
+    let server = TestServer::start();
+    let (mut a, view) = attach_with_two_tabs(&server);
+    let tab = view.tabs[1].id;
+    set_mode(&a, WindowModeView::Single);
+
+    a.send(&ClientMsg::MoveTabToWorkspace {
+        tab,
+        to: WorkspaceTarget::New,
+    });
+    // Switcher mode leaves the new workspace detached; single mode shows it
+    // here, as window mode would have opened a window for it.
+    let after = a.wait_workspace(|w| w.id != view.id);
+    assert_eq!(after.tabs.iter().map(|t| t.id).collect::<Vec<_>>(), [tab]);
+    wait_entry(&mut a, view.id, |s| !s.shown && s.tabs == 1);
+    flush(&mut a);
+    assert!(a.opened.is_empty(), "no OpenWindow: {:?}", a.opened);
+    assert!(a.notices.is_empty(), "{:?}", a.notices);
+}
+
+#[test]
+fn single_mode_reveal_of_a_detached_terminal_switches_here() {
+    let server = TestServer::start();
+    // Before the detached one: a plain attach takes a detached workspace.
+    let (mut a, _) = attach(&server);
+    let (d, td) = detached_with_two_tabs(&server);
+    set_mode(&a, WindowModeView::Single);
+
+    a.send(&ClientMsg::Reveal {
+        term: TerminalId::from(td),
+        activation_token: None,
+    });
+    // Switched here, with the revealed terminal's tab (the first) active.
+    let view = a.wait_workspace(|w| w.id == d);
+    assert_eq!(view.active_tab, 0);
+    assert_eq!(active_terms(&view), [td]);
+    flush(&mut a);
+    assert!(a.opened.is_empty(), "no OpenWindow: {:?}", a.opened);
+    // It owns the terminal now.
+    sync(&mut a, td, "revealed");
+}
+
+#[test]
+fn single_mode_tray_open_goes_to_the_last_focused_window() {
+    let server = TestServer::start();
+    // Before the detached one: a plain attach takes a detached workspace.
+    let (mut a, _) = attach(&server);
+    let (mut b, _) = attach(&server);
+    let (a_ws, b_ws) = (shown_id(&a), shown_id(&b));
+    let (d, td) = detached_with_two_tabs(&server);
+    for c in [&a, &b] {
+        set_mode(c, WindowModeView::Single);
+    }
+    // b gained focus last.
+    a.send(&ClientMsg::WindowFocused { focused: true });
+    flush(&mut a);
+    a.send(&ClientMsg::WindowFocused { focused: false });
+    b.send(&ClientMsg::WindowFocused { focused: true });
+    flush(&mut b);
+    let mut tray = attach_with(&server, AttachTo::Tray);
+    tray.wait_overview(|v| is_detached(v, d));
+
+    tray.send(&ClientMsg::Reveal {
+        term: TerminalId::from(td),
+        activation_token: Some("tok".into()),
+    });
+    // b shows it (the revealed tab active), then is raised with the token.
+    b.wait_for("Raise", |_, m| matches!(m, ServerMsg::Raise { .. }));
+    let view = b.workspace.clone().expect("b's view");
+    assert_eq!(view.id, d, "the view came before the Raise");
+    assert_eq!(active_terms(&view), [td]);
+    assert_eq!(b.raises, [Some("tok".to_owned())]);
+    wait_entry(&mut b, b_ws, |s| !s.shown);
+
+    round_trip(&mut tray);
+    flush(&mut a);
+    flush(&mut b);
+    assert!(tray.opened.is_empty(), "no OpenWindow: {:?}", tray.opened);
+    assert!(a.opened.is_empty() && b.opened.is_empty());
+    assert!(a.raises.is_empty(), "a is not raised");
+    assert_eq!(shown_id(&a), a_ws, "a stays where it is");
+}
+
+#[test]
+fn single_mode_tray_open_can_go_to_an_empty_window() {
+    let server = TestServer::start();
+    let (d, td) = detached_with_two_tabs(&server);
+    let mut e = attach_with(&server, AttachTo::Overview);
+    set_mode(&e, WindowModeView::Single);
+    e.send(&ClientMsg::WindowFocused { focused: true });
+    round_trip(&mut e);
+    let mut tray = attach_with(&server, AttachTo::Tray);
+    tray.wait_overview(|v| is_detached(v, d));
+
+    tray.send(&ClientMsg::Reveal {
+        term: TerminalId::from(td),
+        activation_token: Some("tok".into()),
+    });
+    // The empty window shows it in place, then is raised.
+    e.wait_for("Raise", |_, m| matches!(m, ServerMsg::Raise { .. }));
+    let view = e.workspace.clone().expect("e's view");
+    assert_eq!(view.id, d, "the view came before the Raise");
+    assert_eq!(active_terms(&view), [td]);
+    assert_eq!(e.raises, [Some("tok".to_owned())]);
+    round_trip(&mut tray);
+    assert!(tray.opened.is_empty(), "no OpenWindow: {:?}", tray.opened);
+}
+
+#[test]
+fn single_mode_tray_open_without_a_window_opens_one() {
+    let server = TestServer::start();
+    // A single-mode window came and went: with no window connected, the
+    // tray opens one.
+    let (mut a, _) = attach(&server);
+    set_mode(&a, WindowModeView::Single);
+    let (d, td) = detached_with_two_tabs(&server);
+    a.send(&ClientMsg::Detach);
+    a.wait_eof();
+    let mut tray = attach_with(&server, AttachTo::Tray);
+    tray.wait_overview(|v| is_detached(v, d));
+
+    tray.send(&ClientMsg::Reveal {
+        term: TerminalId::from(td),
+        activation_token: Some("tok".into()),
+    });
+    tray.wait_until("OpenWindow", |c| !c.opened.is_empty());
+    assert_eq!(tray.opened, [d.0]);
+}
+
+#[test]
+fn end_workspace_in_single_mode_keeps_the_window() {
+    let server = TestServer::start();
+    let (mut a, _) = attach(&server);
+    let own = shown_id(&a);
+    let (d, _) = detached_workspace(&server);
+    set_mode(&a, WindowModeView::Single);
+    wait_entry(&mut a, d, |s| !s.shown);
+    end(&a, own);
+    a.wait_workspace(|w| w.id == d);
+    wait_gone(&mut a, own);
+    flush(&mut a);
+    assert!(!a.window_closed && !a.eof);
+    assert_eq!(shown_id(&a), d);
 }

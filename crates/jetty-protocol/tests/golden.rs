@@ -697,3 +697,12 @@ fn preview_size_messages_are_pinned() {
         "02 00 00 00 19 03",
     );
 }
+
+#[test]
+fn single_window_mode_is_pinned() {
+    // Appended in PROTO_VERSION 17, after Switcher: WindowModeView::Single is 2. SetPrefs is ClientMsg variant
+    // 30 (0x1e); auto workspace per repo off is 0.
+    let mut prefs = ClientPrefs::default();
+    prefs.window_mode = WindowModeView::Single;
+    assert_bytes(&ClientMsg::SetPrefs(prefs), "03 00 00 00 1e 02 00");
+}

@@ -29,8 +29,10 @@ impl Router {
     /// more. Shown in another window: that window gets its view, then
     /// `Raise` with `activation_token`. Detached: delivered to `w` as if it
     /// followed it (R12): a window in window mode is told to open one, one
-    /// in switcher mode switches to it, an empty window shows it in place,
-    /// the tray is told to open a window.
+    /// in switcher or single window mode switches to it, an empty window
+    /// shows it in place, the tray is told to open a window (while a window
+    /// is in single window mode, the window used most recently shows it and
+    /// is raised with `activation_token`; see [`deliver`](Self::deliver)).
     pub(super) fn reveal(&mut self, w: WindowId, t: TerminalId, activation_token: Option<String>) {
         let Some((ws, fx)) = self.model.reveal(t) else {
             return;
@@ -40,7 +42,7 @@ impl Router {
         match self.model.workspace(ws).and_then(|wk| wk.shown_in) {
             Some(shown) if shown == w => {}
             Some(shown) => self.send(shown, ServerMsg::Raise { activation_token }),
-            None => self.deliver(w, ws, true),
+            None => self.deliver(w, ws, true, activation_token),
         }
     }
 
@@ -134,7 +136,8 @@ impl Router {
     /// Reopens closed `session` as the only tab of a new detached workspace
     /// (from the Overview of an empty window or the tray), then delivers it
     /// to `w` as if it followed it: an empty window shows it in place, the
-    /// tray is told to open a window.
+    /// tray is told to open a window (or, while a window is in single window
+    /// mode, the window used most recently shows it).
     pub(super) fn reopen_detached(
         &mut self,
         w: WindowId,
@@ -149,7 +152,7 @@ impl Router {
             return;
         };
         self.apply(fx);
-        self.deliver(w, ws, true);
+        self.deliver(w, ws, true, None);
     }
 
     /// The tray helper's report: stored for the Overview. A `hint` (already

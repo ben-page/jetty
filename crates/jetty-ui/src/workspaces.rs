@@ -72,7 +72,10 @@ pub fn prefs_of(s: &Settings) -> ClientPrefs {
     let mut p = ClientPrefs::default();
     p.window_mode = match s.workspaces.window_mode {
         WindowMode::Switcher => WindowModeView::Switcher,
-        _ => WindowModeView::Window,
+        WindowMode::Single => WindowModeView::Single,
+        // `WindowMode` is non-exhaustive: a value this build does not know is
+        // sent as the default.
+        WindowMode::Window | _ => WindowModeView::Window,
     };
     p.auto_workspace_per_repo = s.workspaces.auto_per_repo;
     p
@@ -94,9 +97,10 @@ pub enum WorkspaceOutcome {
 }
 
 /// What choosing workspace `id` does. This window's workspace, or one no
-/// longer in `entries`: nothing. Switcher mode: this window shows it (one
-/// shown elsewhere is swapped by the server). Window mode: a window opens
-/// for a detached one; one shown elsewhere gets [`IN_ANOTHER_WINDOW`].
+/// longer in `entries`: nothing. Switcher and single window mode: this window
+/// shows it (one shown elsewhere is swapped by the server). Window mode: a
+/// window opens for a detached one; one shown elsewhere gets
+/// [`IN_ANOTHER_WINDOW`].
 #[must_use]
 pub fn open_workspace(
     mode: WindowMode,
@@ -109,31 +113,34 @@ pub fn open_workspace(
     if entry.here {
         return WorkspaceOutcome::Nothing;
     }
-    match mode {
-        WindowMode::Switcher => WorkspaceOutcome::Send(ClientMsg::SwitchWorkspace {
+    if mode.switches() {
+        WorkspaceOutcome::Send(ClientMsg::SwitchWorkspace {
             to: AttachTo::Workspace(id),
             launch: None,
-        }),
-        _ if entry.elsewhere => WorkspaceOutcome::Notice(IN_ANOTHER_WINDOW),
-        _ => WorkspaceOutcome::OpenWindow(id),
+        })
+    } else if entry.elsewhere {
+        WorkspaceOutcome::Notice(IN_ANOTHER_WINDOW)
+    } else {
+        WorkspaceOutcome::OpenWindow(id)
     }
 }
 
-/// What New Workspace does: switcher mode shows a new workspace here, its
-/// tab running `launch` in `cwd_from`'s folder; window mode opens a new
-/// window (as New Window does).
+/// What New Workspace does: switcher and single window mode show a new
+/// workspace here, its tab running `launch` in `cwd_from`'s folder; window
+/// mode opens a new window (as New Window does).
 #[must_use]
 pub fn new_workspace(
     mode: WindowMode,
     cwd_from: Option<TerminalId>,
     launch: Option<LaunchSpec>,
 ) -> WorkspaceOutcome {
-    match mode {
-        WindowMode::Switcher => WorkspaceOutcome::Send(ClientMsg::SwitchWorkspace {
+    if mode.switches() {
+        WorkspaceOutcome::Send(ClientMsg::SwitchWorkspace {
             to: AttachTo::NewWorkspace { cwd_from },
             launch,
-        }),
-        _ => WorkspaceOutcome::NewWindow,
+        })
+    } else {
+        WorkspaceOutcome::NewWindow
     }
 }
 
@@ -349,6 +356,20 @@ mod tests {
     }
 
     #[test]
+    fn single_mode_opens_and_creates_here_as_switcher_mode_does() {
+        for n in [2, 3] {
+            assert_eq!(
+                open_workspace(WindowMode::Single, id(n), &three()),
+                open_workspace(WindowMode::Switcher, id(n), &three())
+            );
+        }
+        assert_eq!(
+            new_workspace(WindowMode::Single, None, None),
+            new_workspace(WindowMode::Switcher, None, None)
+        );
+    }
+
+    #[test]
     fn rename_message_trims_and_skips_empty() {
         assert_eq!(
             rename_message(id(2), "jetty", "  notes \n"),
@@ -386,6 +407,8 @@ mod tests {
         let p = prefs_of(&s);
         assert_eq!(p.window_mode, WindowModeView::Switcher);
         assert!(p.auto_workspace_per_repo);
+        s.workspaces.window_mode = WindowMode::Single;
+        assert_eq!(prefs_of(&s).window_mode, WindowModeView::Single);
         s.workspaces.window_mode = WindowMode::Window;
         s.workspaces.auto_per_repo = false;
         assert_eq!(prefs_of(&s).window_mode, WindowModeView::Window);

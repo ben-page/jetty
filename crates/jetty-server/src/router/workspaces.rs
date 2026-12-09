@@ -238,7 +238,7 @@ impl Router {
         // the workspace it was asked from stays there: if the window left
         // that workspace meanwhile, it is not pulled back (D7: no jumps).
         if by_repo && self.clients.contains_key(&p.window) {
-            self.deliver(p.window, dest, true);
+            self.deliver(p.window, dest, true, None);
         }
     }
 
@@ -390,7 +390,7 @@ impl Router {
         // They may go out of view: note their folders now.
         self.observe_cwds(&terms);
         self.apply(fx);
-        self.deliver(w, to, follows(dest));
+        self.deliver(w, to, follows(dest), None);
     }
 
     /// Moves live terminal `t`, in whichever workspace holds it (R4), to
@@ -411,18 +411,26 @@ impl Router {
         // It may go out of view: note its folder now.
         self.observe_cwds(&[t]);
         self.apply(fx);
-        self.deliver(w, to, follows(dest));
+        self.deliver(w, to, follows(dest), None);
     }
 
     /// Where something connection `w` moved, placed or revealed into
     /// workspace `dest` is seen (plan decision D6). Shown in `w`: nothing
     /// more. Shown in another window: `w` gets a notice. Detached: in window
-    /// mode `w` is told to open a window for it; in switcher mode `w`
-    /// switches to it when `follow` (auto placement, "Move to *repo*
-    /// workspace", a reveal), else it stays detached in the switcher list.
-    /// An empty window counts as in switcher mode (it shows the workspace in
-    /// place), the tray as in window mode ([`delivery_mode`](Self::delivery_mode)).
-    pub(super) fn deliver(&mut self, w: WindowId, dest: WorkspaceId, follow: bool) {
+    /// mode `w` is told to open a window for it ([`open_window`](Self::open_window),
+    /// raised with `activation_token`); in switcher mode `w` switches to it when
+    /// `follow` (auto placement, "Move to *repo* workspace", a reveal), else it
+    /// stays detached in the switcher list; in single window mode `w` always
+    /// switches to it, as nothing opens a second window (spec §7). An empty
+    /// window counts as in switcher mode (it shows the workspace in place) or
+    /// single, the tray as in window mode ([`delivery_mode`](Self::delivery_mode)).
+    pub(super) fn deliver(
+        &mut self,
+        w: WindowId,
+        dest: WorkspaceId,
+        follow: bool,
+        activation_token: Option<String>,
+    ) {
         let Some(wk) = self.model.workspace(dest) else {
             return;
         };
@@ -432,24 +440,46 @@ impl Router {
                 let text = format!("Moved to {}, open in another window.", wk.name);
                 self.send(w, ServerMsg::Notice { text });
             }
-            None => {
-                let to = AttachTo::Workspace(dest.into());
-                match self.delivery_mode(w) {
-                    Some(WindowModeView::Window) => self.send(
-                        w,
-                        ServerMsg::OpenWindow {
-                            workspace: dest.into(),
-                        },
-                    ),
-                    Some(WindowModeView::Switcher) if follow && self.clients.contains_key(&w) => {
-                        self.switch_workspace(w, &to, None);
-                    }
-                    Some(WindowModeView::Switcher) if follow => {
-                        self.attach_empty_window(w, &to, None);
-                    }
-                    _ => {}
-                }
-            }
+            None => match self.delivery_mode(w) {
+                Some(WindowModeView::Window) => self.open_window(w, dest, activation_token),
+                Some(WindowModeView::Switcher) if follow => self.show_in_place(w, dest),
+                Some(WindowModeView::Single) => self.show_in_place(w, dest),
+                _ => {}
+            },
+        }
+    }
+
+    /// Tells connection `w` to open a window on detached workspace `dest`.
+    /// From the tray while any window is in single window mode, the window
+    /// used most recently ([`last_focused_window`](Self::last_focused_window))
+    /// shows it in place instead and is then raised with `activation_token`
+    /// (spec §7); with no window open, the tray still opens one.
+    fn open_window(&mut self, w: WindowId, dest: WorkspaceId, activation_token: Option<String>) {
+        if self.is_tray(w)
+            && self.any_single_window()
+            && let Some(target) = self.last_focused_window()
+        {
+            // The view goes out (coalesced) before the `Raise` queued below.
+            self.show_in_place(target, dest);
+            self.send(target, ServerMsg::Raise { activation_token });
+            return;
+        }
+        self.send(
+            w,
+            ServerMsg::OpenWindow {
+                workspace: dest.into(),
+            },
+        );
+    }
+
+    /// Window `w` shows detached workspace `dest` in place: a window
+    /// switches to it, an empty window attaches it.
+    fn show_in_place(&mut self, w: WindowId, dest: WorkspaceId) {
+        let to = AttachTo::Workspace(dest.into());
+        if self.clients.contains_key(&w) {
+            self.switch_workspace(w, &to, None);
+        } else {
+            self.attach_empty_window(w, &to, None);
         }
     }
 }

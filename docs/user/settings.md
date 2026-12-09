@@ -43,7 +43,7 @@ Settings are in tables. Top-level keys come first in the file, before any `[tabl
 
 | Setting | Default | Range |
 |---|---|---|
-| `window_mode` | `"window"` | `window` (one workspace per window) or `switcher` ([window modes](workspaces.md#window-modes)) |
+| `window_mode` | `"window"` | `window` (one workspace per window), `switcher` (a window switches between workspaces) or `single` (as `switcher`, and nothing opens a second window) ([window modes](workspaces.md#window-modes)) |
 | `auto_per_repo` | `false` | `true` or `false`; new tabs go to their repository's workspace ([auto workspace per repo](workspaces.md#auto-workspace-per-repo)) |
 
 ## `[font]`
