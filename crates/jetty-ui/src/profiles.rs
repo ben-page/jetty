@@ -333,10 +333,11 @@ mod tests {
 
     #[test]
     fn built_in_icons_and_the_profile_button_render_in_the_chrome_font() {
-        // The chrome uses egui's default fonts: a glyph they lack is drawn
-        // as a box. Buttons and menu rows use the proportional family; the
-        // "▾" button uses the monospace one (see `tabs`).
+        // The chrome uses Inter with egui's default fonts behind it: a glyph
+        // they all lack is drawn as a box. Buttons and menu rows use the
+        // proportional family; the "▾" button uses the monospace one (see `tabs`).
         let ctx = egui::Context::default();
+        ctx.set_fonts(crate::chrome::fonts());
         let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
         out.textures_delta.clear();
         let proportional = egui::FontId::proportional(14.0);

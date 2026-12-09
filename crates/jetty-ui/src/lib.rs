@@ -20,6 +20,7 @@
 
 pub mod activity;
 pub mod app;
+pub mod chrome;
 pub mod conn;
 pub mod consent;
 pub mod context;

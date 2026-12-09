@@ -127,10 +127,14 @@ impl ClientApp {
     /// The menu bar, the banner, the tab bar and the notice line.
     pub(super) fn chrome(&mut self, ui: &mut Ui) {
         let mut picked: Option<Command> = None;
-        egui::Panel::top("jetty-menu").show(ui, |ui| {
-            let cx = self.menu_context();
-            picked = menu_bar(ui, &cx, &self.menu.mode, self.menu.highlight);
-        });
+        let menu_frame = crate::chrome::menu_frame(&self.chrome);
+        egui::Panel::top("jetty-menu")
+            .frame(menu_frame)
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                let cx = self.menu_context();
+                picked = menu_bar(ui, &cx, &self.menu.mode, self.menu.highlight);
+            });
         if picked.is_some() {
             // Picked with the mouse from menu mode's drop-down.
             self.menu.leave();
@@ -231,22 +235,22 @@ impl ClientApp {
             // Top, and any position added later until it is drawn.
             _ => egui::Panel::top("jetty-tabs"),
         };
-        let bar = panel.show(ui, |ui| {
-            ui.add_space(2.0);
-            let mut tabs = |ui: &mut Ui| tab_bar(ui, &model, cache, tab_rects).picked;
-            let picked = if switcher {
-                ui.horizontal_top(|ui| {
-                    let chosen = workspace_switcher(ui, entries, &ws.name);
-                    let from_tabs = ui.vertical(|ui| tabs(ui)).inner;
-                    chosen.or(from_tabs)
-                })
-                .inner
-            } else {
-                tabs(ui)
-            };
-            ui.add_space(2.0);
-            picked
-        });
+        let bar = panel
+            .frame(crate::chrome::bar_frame(&self.chrome))
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                let mut tabs = |ui: &mut Ui| tab_bar(ui, &model, cache, tab_rects).picked;
+                if switcher {
+                    ui.horizontal_top(|ui| {
+                        let chosen = workspace_switcher(ui, entries, &ws.name);
+                        let from_tabs = ui.vertical(|ui| tabs(ui)).inner;
+                        chosen.or(from_tabs)
+                    })
+                    .inner
+                } else {
+                    tabs(ui)
+                }
+            });
         self.tab_bar_drawn(bar.response.rect);
         bar.inner
     }

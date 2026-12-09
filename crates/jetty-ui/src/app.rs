@@ -76,6 +76,7 @@ use jetty_protocol::{
 use jetty_render::pipeline::{RenderResources, RenderShared};
 
 use crate::activity::{ActivityPanel, PanelOpen};
+use crate::chrome;
 use crate::conn::{ConnState, Connection, SocketTransport, UiError};
 use crate::focus_report::{FocusState, focus_changes, remembered_focus};
 use crate::input_router::{ClickCounter, KeyRouter, WheelAccum};
@@ -446,6 +447,8 @@ impl ShotState {
 /// The Jetty client window.
 pub struct ClientApp {
     ctx: egui::Context,
+    /// The menu and tab bars' colours, derived from the colour scheme.
+    chrome: chrome::ChromeColors,
     start_server: StartServer,
     open_window: OpenWindow,
     open_url: OpenUrl,
@@ -561,6 +564,9 @@ impl ClientApp {
         let ctx = cc.egui_ctx.clone();
         // Ctrl+Plus/Minus/0 are font-size shortcuts here, not egui zoom.
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        chrome::install_fonts(&ctx);
+        let chrome = chrome::chrome_colors(&opts.settings.colors);
+        chrome::apply_style(&ctx, &chrome);
         let rs = cc.wgpu_render_state.as_ref().ok_or(AppError::NoWgpu)?;
         let ppp = ctx.pixels_per_point();
         let s = &opts.settings;
@@ -601,6 +607,7 @@ impl ClientApp {
             open_window: opts.open_window,
             open_url: opts.open_url,
             link,
+            chrome,
             tab_style: s.tabs.style,
             tab_position: s.tabs.position,
             font_px: s.font.size_px,
@@ -787,6 +794,8 @@ impl ClientApp {
                     let colors = self.render_changes.colors;
                     self.settings = new;
                     if colors {
+                        self.chrome = chrome::chrome_colors(&self.settings.colors);
+                        chrome::apply_style(&self.ctx, &self.chrome);
                         self.refresh_tab_decos();
                     }
                     tracing::info!("settings reloaded");

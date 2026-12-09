@@ -1,0 +1,374 @@
+//! The chrome's look: the bundled Inter fonts, the egui style and the colours.
+//!
+//! Every chrome colour is derived from the active colour scheme, so the menu
+//! bar and tab bar follow the terminal's background (dark or light) and a
+//! user's `[colors]` overrides. The chrome draws no lines of its own to
+//! separate the menu bar, tab bar and panes: surfaces differ by a shade.
+
+use egui::{
+    Color32, Context, FontData, FontDefinitions, FontFamily, FontId, Frame, Margin, Stroke, Style,
+    TextStyle, Visuals, vec2,
+};
+use jetty_config::{ColorScheme, Rgb};
+use std::sync::Arc;
+
+/// The named font family holding Inter Medium (selected tab and similar).
+pub const MEDIUM: &str = "inter-medium";
+
+/// Minimum WCAG contrast ratio of chrome text against the chrome fills.
+const MIN_CONTRAST: f32 = 4.5;
+
+/// The chrome's colours, derived from a colour scheme by [`chrome_colors`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChromeColors {
+    /// The menu bar and tab bar background: the terminal's, a shade toward its text.
+    pub bg: Color32,
+    /// A hovered widget's fill.
+    pub hover: Color32,
+    /// A pressed or active widget's fill.
+    pub active: Color32,
+    /// Pop-ups and windows.
+    pub popup: Color32,
+    /// Emphasised text.
+    pub strong: Color32,
+    /// Ordinary chrome text.
+    pub text: Color32,
+    /// De-emphasised text.
+    pub dim: Color32,
+}
+
+/// Per channel `round(a + (b - a) * t)`: `a` moved the fraction `t` toward `b`.
+#[must_use]
+pub fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
+    let ch = |x: u8, y: u8| {
+        let v = f32::from(x) + (f32::from(y) - f32::from(x)) * t;
+        // Clamped to a byte, so the cast cannot truncate.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let b = v.round().clamp(0.0, 255.0) as u8;
+        b
+    };
+    Rgb(ch(a.0, b.0), ch(a.1, b.1), ch(a.2, b.2))
+}
+
+fn linear(v: u8) -> f32 {
+    let s = f32::from(v) / 255.0;
+    if s <= 0.03928 {
+        s / 12.92
+    } else {
+        ((s + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// WCAG relative luminance.
+fn luminance(c: Rgb) -> f32 {
+    0.2126 * linear(c.0) + 0.7152 * linear(c.1) + 0.0722 * linear(c.2)
+}
+
+/// WCAG contrast ratio, 1.0 to 21.0.
+fn contrast(a: Rgb, b: Rgb) -> f32 {
+    let (x, y) = (luminance(a), luminance(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+/// `color`, moved toward white (`dark` chrome) or black (light chrome) in 1%
+/// steps until its contrast against every fill is at least `min`; unchanged
+/// when it already is.
+///
+/// A scheme's own colours do not always read on its chrome: solarized's
+/// bright black is its background, so the dim text would vanish. The guard
+/// keeps the scheme's hue and moves as little as it can.
+fn ensure_contrast(color: Rgb, fills: &[Rgb], min: f32, dark: bool) -> Rgb {
+    let ok = |c: Rgb| fills.iter().all(|&f| contrast(c, f) >= min);
+    if ok(color) {
+        return color;
+    }
+    let target = if dark {
+        Rgb(255, 255, 255)
+    } else {
+        Rgb(0, 0, 0)
+    };
+    (1u8..=100)
+        .map(|k| mix(color, target, f32::from(k) / 100.0))
+        .find(|&c| ok(c))
+        .unwrap_or(target)
+}
+
+fn color32(c: Rgb) -> Color32 {
+    Color32::from_rgb(c.0, c.1, c.2)
+}
+
+/// The chrome's colours for `scheme`: the background a few percent toward the
+/// foreground (hover, active and pop-ups further along), text from the scheme's
+/// foreground and bright black, kept readable by [`ensure_contrast`].
+#[must_use]
+pub fn chrome_colors(scheme: &ColorScheme) -> ChromeColors {
+    let (bg, fg) = (scheme.background, scheme.foreground);
+    let (bar, hover, active, popup) = (
+        mix(bg, fg, 0.03),
+        mix(bg, fg, 0.07),
+        mix(bg, fg, 0.10),
+        mix(bg, fg, 0.06),
+    );
+    let fills = [bar, hover, active];
+    let dark = luminance(bg) < 0.5;
+    let guard = |c: Rgb| ensure_contrast(c, &fills, MIN_CONTRAST, dark);
+    ChromeColors {
+        bg: color32(bar),
+        hover: color32(hover),
+        active: color32(active),
+        popup: color32(popup),
+        strong: color32(guard(fg)),
+        text: color32(guard(mix(fg, bg, 0.25))),
+        dim: color32(guard(scheme.palette[8])),
+    }
+}
+
+/// The bundled fonts: Inter Regular first in `Proportional`, egui's defaults
+/// after it (they carry the glyphs Inter lacks); [`MEDIUM`] holds Inter Medium
+/// then the same fallbacks.
+#[must_use]
+pub fn fonts() -> FontDefinitions {
+    let mut defs = FontDefinitions::default();
+    defs.font_data.insert(
+        "inter-regular".to_owned(),
+        Arc::new(FontData::from_static(include_bytes!(
+            "../../../assets/fonts/Inter-Regular.ttf"
+        ))),
+    );
+    defs.font_data.insert(
+        MEDIUM.to_owned(),
+        Arc::new(FontData::from_static(include_bytes!(
+            "../../../assets/fonts/Inter-Medium.ttf"
+        ))),
+    );
+    // Inter lacks some symbols the chrome draws ("▾"); egui's proportional
+    // fonts then its monospace ones (Hack has them) are the fallbacks.
+    let mut fallbacks = defs
+        .families
+        .get(&FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+    for name in defs
+        .families
+        .get(&FontFamily::Monospace)
+        .cloned()
+        .unwrap_or_default()
+    {
+        if !fallbacks.contains(&name) {
+            fallbacks.push(name);
+        }
+    }
+    let with = |first: &str| {
+        let mut v = vec![first.to_owned()];
+        v.extend(fallbacks.iter().cloned());
+        v
+    };
+    let regular = with("inter-regular");
+    let medium = with(MEDIUM);
+    defs.families.insert(FontFamily::Proportional, regular);
+    defs.families
+        .insert(FontFamily::Name(MEDIUM.into()), medium);
+    defs
+}
+
+/// Inter Medium at `size` points. The context must have [`fonts`] installed.
+#[must_use]
+pub fn medium(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(MEDIUM.into()))
+}
+
+/// Installs [`fonts`]; once, before the first frame.
+pub fn install_fonts(ctx: &Context) {
+    ctx.set_fonts(fonts());
+}
+
+/// Body and Button text size; Small and Heading keep egui's ratio to it.
+const BODY_PT: f32 = 13.5;
+
+/// Sets `style`'s text sizes, spacing and visuals from `colors`. Monospace
+/// keeps its size.
+pub fn apply_style_to(style: &mut Style, colors: &ChromeColors) {
+    let scale = BODY_PT / 13.0;
+    for (ts, size) in [
+        (TextStyle::Small, 9.0 * scale),
+        (TextStyle::Body, BODY_PT),
+        (TextStyle::Button, BODY_PT),
+        (TextStyle::Heading, 18.0 * scale),
+    ] {
+        style.text_styles.insert(ts, FontId::proportional(size));
+    }
+    style.spacing.button_padding = vec2(10.0, 5.0);
+
+    let mut v = if dark_chrome(colors) {
+        Visuals::dark()
+    } else {
+        Visuals::light()
+    };
+    v.panel_fill = colors.bg;
+    v.window_fill = colors.popup;
+    v.window_stroke = Stroke::NONE;
+    v.menu_corner_radius = egui::CornerRadius::same(6);
+    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, colors.text);
+    v.widgets.inactive.fg_stroke = Stroke::new(1.0, colors.text);
+    v.widgets.hovered.fg_stroke = Stroke::new(1.0, colors.strong);
+    v.widgets.active.fg_stroke = Stroke::new(1.0, colors.strong);
+    v.widgets.open.fg_stroke = Stroke::new(1.0, colors.strong);
+    v.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+    v.widgets.hovered.weak_bg_fill = colors.hover;
+    v.widgets.active.weak_bg_fill = colors.active;
+    v.widgets.open.weak_bg_fill = colors.active;
+    v.widgets.inactive.bg_stroke = Stroke::NONE;
+    v.widgets.hovered.bg_stroke = Stroke::NONE;
+    v.widgets.active.bg_stroke = Stroke::NONE;
+    v.widgets.open.bg_stroke = Stroke::NONE;
+    style.visuals = v;
+}
+
+/// Whether `colors` is a dark chrome (its background is dark).
+fn dark_chrome(colors: &ChromeColors) -> bool {
+    let c = colors.bg;
+    luminance(Rgb(c.r(), c.g(), c.b())) < 0.5
+}
+
+/// [`apply_style_to`] on every style the context holds.
+pub fn apply_style(ctx: &Context, colors: &ChromeColors) {
+    ctx.all_styles_mut(|s| apply_style_to(s, colors));
+}
+
+/// The menu bar's frame: the chrome fill, 10 horizontal by 6 vertical.
+pub fn menu_frame(colors: &ChromeColors) -> Frame {
+    Frame::new()
+        .fill(colors.bg)
+        .inner_margin(Margin::symmetric(10, 6))
+}
+
+/// The tab bar's frame: the chrome fill and the margin the panel's default
+/// frame plus two points above and below gave.
+pub fn bar_frame(colors: &ChromeColors) -> Frame {
+    Frame::new()
+        .fill(colors.bg)
+        .inner_margin(Margin::symmetric(8, 4))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Color32, FontId};
+    use jetty_config::{Rgb, SCHEME_NAMES, scheme};
+
+    fn c32(c: Rgb) -> Color32 {
+        Color32::from_rgb(c.0, c.1, c.2)
+    }
+
+    fn lum(c: Color32) -> f32 {
+        let f = |v: u8| {
+            let s = f32::from(v) / 255.0;
+            if s <= 0.03928 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * f(c.r()) + 0.7152 * f(c.g()) + 0.0722 * f(c.b())
+    }
+
+    fn ratio(a: Color32, b: Color32) -> f32 {
+        let (x, y) = (lum(a), lum(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    #[test]
+    fn crisp_dark_chrome_is_a_shade_off_the_terminal() {
+        let c = chrome_colors(&scheme("crisp-dark").unwrap());
+        assert_eq!(c.bg, Color32::from_rgb(0x21, 0x22, 0x25));
+        assert_eq!(c.active, Color32::from_rgb(0x2e, 0x2f, 0x32));
+        assert_eq!(c.strong, Color32::from_rgb(0xda, 0xda, 0xda));
+    }
+
+    #[test]
+    fn chrome_follows_an_overridden_background() {
+        let mut s = scheme("crisp-dark").unwrap();
+        s.background = Rgb(0, 0, 0);
+        let c = chrome_colors(&s);
+        assert_eq!(c.bg, c32(mix(Rgb(0, 0, 0), s.foreground, 0.03)));
+        assert_eq!(c.bg, Color32::from_rgb(7, 7, 7));
+    }
+
+    #[test]
+    fn chrome_follows_a_light_scheme() {
+        let c = chrome_colors(&scheme("crisp-light").unwrap());
+        assert!(lum(c.bg) > 0.5);
+        let mut st = egui::Style::default();
+        apply_style_to(&mut st, &c);
+        assert!(!st.visuals.dark_mode);
+        let mut st = egui::Style::default();
+        apply_style_to(&mut st, &chrome_colors(&scheme("crisp-dark").unwrap()));
+        assert!(st.visuals.dark_mode);
+    }
+
+    #[test]
+    fn chrome_text_is_readable_on_every_scheme() {
+        for name in SCHEME_NAMES {
+            let c = chrome_colors(&scheme(name).unwrap());
+            for (what, text) in [("strong", c.strong), ("text", c.text), ("dim", c.dim)] {
+                for (fname, fill) in [("bg", c.bg), ("hover", c.hover), ("active", c.active)] {
+                    let r = ratio(text, fill);
+                    assert!(r >= 4.5, "{name}: {what} on {fname} is {r:.2}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_guard_lifts_a_dim_colour_that_is_the_background() {
+        let s = scheme("solarized-dark").unwrap();
+        let c = chrome_colors(&s);
+        assert!(ratio(c32(s.palette[8]), c.bg) < 4.5);
+        assert_ne!(c.dim, c32(s.palette[8]));
+    }
+
+    #[test]
+    fn the_guard_leaves_a_readable_dim_colour_alone() {
+        let c = chrome_colors(&scheme("crisp-light").unwrap());
+        assert_eq!(c.dim, Color32::from_rgb(0x4e, 0x51, 0x57));
+    }
+
+    #[test]
+    fn the_guard_lifts_crisp_darks_dim_only_a_little() {
+        // #8b8d96 reads 3.97:1 on the active fill; the least lift that reaches 4.5.
+        let c = chrome_colors(&scheme("crisp-dark").unwrap());
+        assert_eq!(c.dim, Color32::from_rgb(0x94, 0x96, 0x9e));
+    }
+
+    #[test]
+    fn style_has_the_chrome_sizes_and_padding() {
+        let mut st = egui::Style::default();
+        apply_style_to(&mut st, &chrome_colors(&scheme("crisp-dark").unwrap()));
+        assert_eq!(st.text_styles[&egui::TextStyle::Body].size, 13.5);
+        assert_eq!(st.text_styles[&egui::TextStyle::Button].size, 13.5);
+        assert_eq!(st.text_styles[&egui::TextStyle::Monospace].size, 13.0);
+        assert_eq!(st.spacing.button_padding, egui::vec2(10.0, 5.0));
+    }
+
+    #[test]
+    fn chrome_glyphs_render_with_jetty_fonts() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fonts());
+        let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
+        out.textures_delta.clear();
+        let mut glyphs = vec!["▾".to_owned(), "×".to_owned(), "+ New".to_owned()];
+        glyphs.extend(
+            jetty_config::default_profiles()
+                .into_iter()
+                .map(|p| p.icon.unwrap_or_default()),
+        );
+        for g in &glyphs {
+            for font in [FontId::proportional(13.5), medium(13.5)] {
+                assert!(
+                    ctx.fonts_mut(|f| f.has_glyphs(&font, g)),
+                    "{g:?} has no glyph in {font:?}"
+                );
+            }
+        }
+    }
+}
