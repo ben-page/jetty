@@ -1,7 +1,7 @@
 # Links and previews (v2): OSC 8 hyperlinks, Ctrl+click paths and URLs, media previews
 
-**Status:** design, worked out with the owner on 2026-12-09 (awaiting the owner's read of this
-document). **Next:** implementation plans (links first, then previews). **Issues:** #61 (OSC 8), #155 (media
+**Status:** design, approved by the owner on 2026-12-09. **Next:** the links plan
+(`docs/superpowers/plans/2026-12-09-links.md`), then a previews plan. **Issues:** #61 (OSC 8), #155 (media
 previews); spec §8 "Ctrl/Cmd+click file paths … URLs are clickable too".
 
 ## Intent
