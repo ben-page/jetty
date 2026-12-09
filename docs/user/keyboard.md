@@ -144,12 +144,12 @@ Jetty works with input methods such as fcitx5 and IBus, for Chinese, Japanese, K
   the input method is converting is shown inverted. The candidate window opens by the cursor.
 - Only committed text is typed. Committing (usually Space or Enter) types the text into the terminal; Esc cancels and
   types nothing. The preedit is never part of a selection or the clipboard.
-- While a preedit shows, keys go to the input method and not to the program.
+- While a preedit shows, key presses (Jetty's shortcuts included, except menu mode's) go to the input method, not to Jetty or the program.
 - Clicking in a terminal, or anything else that moves the keyboard to another terminal, cancels the composition.
-- Input methods are off while a dialog, menu mode, resize mode, select mode, the search bar or the Overview is open,
-  and while the window does not have focus.
+- Input methods are off in terminals while a dialog, menu mode, resize mode, select mode, the search bar or the Overview
+  is open, and while the window does not have focus. Text fields in dialogs and the palette take input methods as usual.
 
-Set `ime = false` in the `[keyboard]` table of `config.toml` to turn input methods off in Jetty (see
+Set `ime = false` in the `[keyboard]` table of `config.toml` to turn input methods off in terminals (see
 [settings](settings.md)). The setting applies at once.
 
 ## Programs that read keys precisely
@@ -160,8 +160,9 @@ releases.
 
 - Claude Code uses it so that Shift+Enter inserts a newline. Neovim and Helix use it for Esc, Ctrl+I and chords the
   old encoding cannot tell apart. Programs that do not ask see the same keys as before.
-- It is on by default. A program turns it on itself and turns it off when it exits. Jetty's own shortcuts are matched
-  first and never reach the program.
+- It is on by default. A program turns it on itself; a well-behaved one turns it off when it exits. Jetty's own
+  shortcuts are matched first and never reach the program (except while a preedit shows: then the input method takes
+  the key presses).
 - Set `kitty_protocol = false` in the `[keyboard]` table to turn it off. Programs then see no support and use the old
   encoding. The server reads this setting when it starts and it applies to terminals started afterwards: to apply it
   to every terminal, choose Window > Quit and End Everything, then open Jetty again.
