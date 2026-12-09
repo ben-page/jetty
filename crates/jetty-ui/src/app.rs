@@ -864,10 +864,8 @@ impl ClientApp {
                             .is_some_and(|w| w.is_pending(s));
                         persist::held_during_drag(s, queued, dragging)
                     };
-                    let (tabs, position) = (
-                        is_pending(persist::PendingSetting::TabStyle),
-                        is_pending(persist::PendingSetting::TabPosition),
-                    );
+                    let tabs = is_pending(persist::PendingSetting::TabStyle);
+                    let position = is_pending(persist::PendingSetting::TabPosition);
                     let new = persist::hold_pending(new, &self.settings, is_pending);
                     if new.colors != self.settings.colors {
                         self.render_changes.colors = true;

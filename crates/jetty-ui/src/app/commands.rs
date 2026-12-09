@@ -11,7 +11,6 @@ use super::dialogs::{
     Reopen, missing_profile_notice, quit_all_dialog, reopen_request, rerun_choice, rerun_dialog,
 };
 use super::empty_window::attach_new_profile;
-use super::workspaces::alone_in_tab;
 use super::{ClientApp, Confirmed, CopyTarget, Dialog};
 use crate::menus::Command;
 use crate::palette::{ActionSource, Palette, PaletteContext, PaletteSource};
@@ -20,10 +19,6 @@ use crate::selection::{SelKind, Selection, WORD_CHARS};
 
 impl ClientApp {
     /// Carries out a command from a menu, the tab bar or a shortcut.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the command dispatcher: one short arm per command, the behaviour lives in the modules it calls"
-    )]
     pub(super) fn run(&mut self, cmd: Command) {
         if !self.has_workspace()
             && let Some(index) = attach_new_profile(&cmd, self.settings.default_profile_index())
@@ -32,9 +27,11 @@ impl ClientApp {
             self.attach_new_here(index);
             return;
         }
+        // With `new_terminal = "window"` this opens a window instead.
+        if matches!(cmd, Command::NewTab | Command::NewTabWith(_)) && self.new_terminal(&cmd) {
+            return;
+        }
         match cmd {
-            // With `new_terminal = "window"` this opens a window instead.
-            Command::NewTab | Command::NewTabWith(_) if self.new_terminal(&cmd) => {}
             Command::NewTab | Command::NewTabWith(_) | Command::NewWindow | Command::Split(..) => {
                 if let Some(l) = launch_of(cmd, self.key_target()) {
                     self.start(l);
@@ -73,43 +70,10 @@ impl ClientApp {
                 self.settings_path.display()
             )),
             Command::ToggleScratch => self.send(ClientMsg::ToggleScratch),
-            Command::PromoteScratch => {
-                if self.ws.as_ref().is_some_and(|w| w.scratch.is_some()) {
-                    self.send(ClientMsg::PromoteScratch);
-                }
-            }
-            Command::PromotePane(term) => {
-                let promotable = self.ws.as_ref().is_some_and(|w| {
-                    w.scratch.as_ref().is_none_or(|s| s.term != term) && !alone_in_tab(w, term)
-                });
-                if promotable {
-                    self.send(ClientMsg::PromotePane { term });
-                }
-            }
-            Command::MoveTabToNewWindow(i) => {
-                match self.ws.as_ref().map(|ws| move_tab_outcome(ws, i)) {
-                    Some(MoveTabOutcome::Move(tab)) => {
-                        self.send(ClientMsg::MoveTabToNewWindow { tab });
-                    }
-                    Some(MoveTabOutcome::OnlyTab) => self.show_notice(ONLY_ONE_TAB),
-                    Some(MoveTabOutcome::Nothing) | None => {}
-                }
-            }
-            Command::ResizeMode => {
-                let next = if self.resize_mode.is_none()
-                    && self.focused.is_some()
-                    && !self.scratch_has_keys()
-                {
-                    self.active_tab_id()
-                } else {
-                    None
-                };
-                if next.is_some() {
-                    // One mode at a time (R-B4).
-                    self.end_modes();
-                }
-                self.resize_mode = next;
-            }
+            Command::PromoteScratch => self.promote_scratch(),
+            Command::PromotePane(term) => self.promote_pane(term),
+            Command::MoveTabToNewWindow(i) => self.move_tab_to_new_window(i),
+            Command::ResizeMode => self.toggle_resize_mode(),
             Command::Resize(dir) => self.nudge_pane(dir, 1),
             Command::ShowShortcuts => self.show_shortcuts(),
             Command::OpenUserGuides => self.open_user_guides(),

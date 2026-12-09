@@ -1,6 +1,6 @@
 //! What the keyboard modes over a pane (the search bar, select mode) share:
 //! when one ends, and the overlay each draws at its pane's top-right corner
-//! (it never resizes the panes).
+//! (it never resizes the panes). Also entering and leaving Resize mode.
 
 use egui::{Align2, Frame, Id, Ui, vec2};
 use jetty_protocol::TerminalId;
@@ -11,6 +11,22 @@ use super::ClientApp;
 const OVERLAY_MARGIN: f32 = 8.0;
 
 impl ClientApp {
+    /// Enters Resize mode on the active tab, or leaves it. It needs a focused
+    /// pane, and not the scratch terminal holding the keyboard.
+    pub(super) fn toggle_resize_mode(&mut self) {
+        let next =
+            if self.resize_mode.is_none() && self.focused.is_some() && !self.scratch_has_keys() {
+                self.active_tab_id()
+            } else {
+                None
+            };
+        if next.is_some() {
+            // One mode at a time (R-B4).
+            self.end_modes();
+        }
+        self.resize_mode = next;
+    }
+
     /// Draws `add_contents` in a popup frame at the top-right corner of
     /// `term`'s pane; nothing when the pane is not shown. `id` names the
     /// overlay's area.

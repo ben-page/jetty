@@ -69,6 +69,17 @@ impl WorkspacesUi {
 }
 
 impl ClientApp {
+    /// Moves tab `i` into a new window, or says why it cannot be.
+    pub(super) fn move_tab_to_new_window(&mut self, i: usize) {
+        match self.ws.as_ref().map(|ws| move_tab_outcome(ws, i)) {
+            Some(MoveTabOutcome::Move(tab)) => {
+                self.send(ClientMsg::MoveTabToNewWindow { tab });
+            }
+            Some(MoveTabOutcome::OnlyTab) => self.show_notice(ONLY_ONE_TAB),
+            Some(MoveTabOutcome::Nothing) | None => {}
+        }
+    }
+
     /// Sends the window's preferences once the connection is ready, and again
     /// whenever they differ from what was sent (a settings reload; a
     /// reconnect clears what was sent, so it sends them again).

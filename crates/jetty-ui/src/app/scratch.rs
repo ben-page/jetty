@@ -1,18 +1,20 @@
 //! The drop-down scratch terminal in the window: its place in the pane
 //! geometry, which terminal the keyboard drives, click focus, drawing (an
 //! opaque fill, the grid, the bottom edge), dragging the bottom edge to
-//! resize it, and saving the new height off the UI thread.
+//! resize it, saving the new height off the UI thread, and promoting the
+//! scratch terminal or a split pane to a tab.
 
 use std::sync::Arc;
 use std::thread;
 
 use egui::{CornerRadius, Pos2, Rect, Stroke, Ui, pos2};
-use jetty_protocol::{ScratchView, TerminalId, WorkspaceView};
+use jetty_protocol::{ClientMsg, ScratchView, TerminalId, WorkspaceView};
 use jetty_render::pipeline::TermCallback;
 
 use super::ClientApp;
 use super::commands::shows_in_tab;
 use super::view::pane_grid_rect;
+use super::workspaces::alone_in_tab;
 use crate::chrome::color32;
 use crate::scratch::{fraction_at, key_target, scratch_rect};
 
@@ -37,6 +39,24 @@ pub(super) fn selection_survives_scratch(sel_term: TerminalId, ws: &WorkspaceVie
 }
 
 impl ClientApp {
+    /// Promotes the scratch terminal to a tab, if the window has one.
+    pub(super) fn promote_scratch(&mut self) {
+        if self.ws.as_ref().is_some_and(|w| w.scratch.is_some()) {
+            self.send(ClientMsg::PromoteScratch);
+        }
+    }
+
+    /// Promotes split pane `term` to a tab, unless it is the scratch terminal
+    /// or alone in its tab.
+    pub(super) fn promote_pane(&mut self, term: TerminalId) {
+        let promotable = self.ws.as_ref().is_some_and(|w| {
+            w.scratch.as_ref().is_none_or(|s| s.term != term) && !alone_in_tab(w, term)
+        });
+        if promotable {
+            self.send(ClientMsg::PromotePane { term });
+        }
+    }
+
     /// The scratch terminal, if it is shown.
     pub(super) fn shown_scratch(&self) -> Option<&ScratchView> {
         self.ws.as_ref()?.scratch.as_ref().filter(|s| s.shown)
