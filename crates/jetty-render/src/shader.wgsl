@@ -1,7 +1,7 @@
 // Instanced quads: kind 0 = solid fill, 1 = mask glyph (tinted), 2 = color glyph.
 // Colors are premultiplied, gamma space (egui's framebuffer is non-sRGB). Instance UVs are in
 // atlas texels and normalized here, so growing the atlas never invalidates instances.
-// Glyph clipping to the cell span is done on the CPU (grid::clip_quad).
+// Glyphs are not clipped to their cells: backgrounds are an earlier layer of the instance buffer.
 
 struct Uniforms {
     viewport: vec2<f32>,

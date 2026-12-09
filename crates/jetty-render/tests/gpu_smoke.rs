@@ -468,3 +468,62 @@ fn ligatures_on_in_the_settings_start_on() {
     let again = res.prepare(id, &device, &queue, &mut grid, size);
     assert_eq!(again.rows_rebuilt, 0, "ligatures were on from the start");
 }
+
+#[test]
+#[ignore = "needs a GPU and system fonts"]
+fn italic_overhang_shows_over_the_next_cells_background() {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+        .expect("adapter");
+    let (device, queue) =
+        block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("device");
+    let colors = ColorScheme::default();
+    let shared = RenderShared::new(
+        &device,
+        wgpu::TextureFormat::Rgba8Unorm,
+        &FontSettings::default(),
+        "Noto Color Emoji",
+        &colors,
+        1.0,
+    );
+    let (cw, ch) = shared.cell_size();
+    let mut res = RenderResources::new(shared);
+    let bg = colors.background;
+    let blue = [0, 0, 200];
+    let italic = style(Color::Default, Color::Default, flags::ITALIC);
+    let on_blue = style(Color::Default, Color::Rgb(0, 0, 200), 0);
+    // Row 0: an italic letter, then a default-background cell (its overhang shows there).
+    // Row 1: the same letter, then a blue cell, which must not cover the overhang.
+    for letter in ["d", "f", "l", "b"] {
+        let mut grid = GridView::new(2, 2);
+        grid.cells[0] = cell(letter, italic);
+        grid.cells[2] = cell(letter, italic);
+        grid.cells[3] = cell(" ", on_blue);
+        let size = ((cw * 2.0) as u32, (ch * 2.0) as u32);
+        let (data, row_bytes) = draw_offscreen(&device, &queue, &mut res, &mut grid, size);
+        let px = |x: u32, y: u32| {
+            let i = (y * row_bytes + x * 4) as usize;
+            [data[i], data[i + 1], data[i + 2]]
+        };
+        let spill: Vec<(u32, u32)> = (cw.ceil() as u32..size.0)
+            .flat_map(|x| (0..ch as u32).map(move |y| (x, y)))
+            .filter(|&(x, y)| px(x, y) != [bg.0, bg.1, bg.2])
+            .collect();
+        if spill.is_empty() {
+            continue;
+        }
+        let covered: Vec<_> = spill
+            .iter()
+            .filter(|&&(x, y)| px(x, y + ch as u32) == blue)
+            .collect();
+        assert!(
+            covered.is_empty(),
+            "italic {letter:?}: {} of {} overhang pixels are hidden under the next cell's \
+             background: {covered:?}",
+            covered.len(),
+            spill.len()
+        );
+        return;
+    }
+    eprintln!("skipped: no candidate italic glyph overhangs its cell in the default font");
+}

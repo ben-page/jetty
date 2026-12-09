@@ -1,9 +1,12 @@
 //! The per-terminal cell grid the app mutates, and the pure instance building that turns it
 //! into GPU quads.
 //!
-//! Each cell owns [`SLOTS_PER_CELL`] consecutive instances: `[bg, g0..g3, underline, strike]`
-//! (`g*` carry the glyph or up to four box/block segments). Unused slots are zero-size quads, so
-//! a dirty row is one contiguous buffer write.
+//! Instances come in two layers, each with a fixed number of slots per cell: the background
+//! layer (one fill per cell) and the foreground layer ([`FG_SLOTS_PER_CELL`] per cell:
+//! `[g0..g3, underline, strike]`, where `g*` carry the glyph or up to four box/block segments).
+//! Every background is drawn before every glyph, so a glyph whose ink leaves its cell (an italic
+//! leaning past the right edge) shows over its neighbours' backgrounds. Unused slots are
+//! zero-size quads, so a dirty row is one contiguous write per layer.
 
 use crate::atlas::{Atlas, CellMetrics, GlyphInfo};
 use crate::boxdraw::box_segments;
@@ -13,9 +16,13 @@ use bytemuck::{Pod, Zeroable};
 use jetty_config::{CursorStyle, Rgb};
 use jetty_protocol::{CursorShape, CursorView, DecodedCell, flags};
 
-/// Instances reserved per cell.
-pub const SLOTS_PER_CELL: usize = 7;
+/// Instances reserved per cell, both layers together.
+pub const SLOTS_PER_CELL: usize = 1 + FG_SLOTS_PER_CELL;
+/// Foreground-layer instances per cell: [`GLYPH_SLOTS`] glyph slots, the underline, the strike.
+pub const FG_SLOTS_PER_CELL: usize = GLYPH_SLOTS + 2;
 const GLYPH_SLOTS: usize = 4;
+const UNDERLINE_SLOT: usize = GLYPH_SLOTS;
+const STRIKE_SLOT: usize = GLYPH_SLOTS + 1;
 /// Selection tint: `bg + (selection - bg) * 3/5`.
 const SEL_NUM: u32 = 3;
 const SEL_DEN: u32 = 5;
@@ -146,32 +153,6 @@ impl GridView {
     }
 }
 
-/// Clips a textured quad (pos/size in px, `uv` in texels) to `span` cells starting at the cell
-/// at `origin` with size `cell`. Returns `None` if nothing is left.
-#[must_use]
-pub fn clip_quad(
-    pos: [f32; 2],
-    size: [f32; 2],
-    uv: [f32; 4],
-    origin: [f32; 2],
-    cell: [f32; 2],
-    span: u8,
-) -> Option<([f32; 2], [f32; 2], [f32; 4])> {
-    let lo = origin;
-    let hi = [origin[0] + cell[0] * f32::from(span), origin[1] + cell[1]];
-    let x0 = pos[0].max(lo[0]);
-    let y0 = pos[1].max(lo[1]);
-    let x1 = (pos[0] + size[0]).min(hi[0]);
-    let y1 = (pos[1] + size[1]).min(hi[1]);
-    if x1 <= x0 || y1 <= y0 || size[0] <= 0.0 || size[1] <= 0.0 {
-        return None;
-    }
-    let (du, dv) = (uv[2] - uv[0], uv[3] - uv[1]);
-    let u = |x: f32| uv[0] + (x - pos[0]) / size[0] * du;
-    let v = |y: f32| uv[1] + (y - pos[1]) / size[1] * dv;
-    Some(([x0, y0], [x1 - x0, y1 - y0], [u(x0), v(y0), u(x1), v(y1)]))
-}
-
 /// Premultiplied RGBA8 for `c` at opacity `alpha`.
 pub(crate) fn premul(c: Rgb, alpha: f32) -> [u8; 4] {
     let p = |v: u8| (f32::from(v) * alpha).round() as u8;
@@ -233,6 +214,21 @@ fn cell_bg(
     }
 }
 
+/// One row's instances, by layer: `bg` holds one per cell, `fg` [`FG_SLOTS_PER_CELL`] per cell.
+/// Reused across rows.
+#[derive(Debug, Default)]
+pub(crate) struct RowLayers {
+    pub bg: Vec<Instance>,
+    pub fg: Vec<Instance>,
+}
+
+impl RowLayers {
+    pub fn clear(&mut self) {
+        self.bg.clear();
+        self.fg.clear();
+    }
+}
+
 /// Shared inputs for building rows.
 pub(crate) struct RowCtx<'a> {
     pub atlas: &'a mut Atlas,
@@ -246,11 +242,9 @@ pub(crate) struct RowCtx<'a> {
 enum CellGlyph {
     /// The cell's own text (or box segments), as without ligatures.
     Own,
-    /// The last cell of a joined run: the run's text as one glyph, placed from the run's first
-    /// cell and clipped to the run. It sits in the last cell's slot so that every background
-    /// of the run (drawn in buffer order, opaque) comes before it.
+    /// The first cell of a joined run: the run's text as one glyph, placed from this cell.
     Run(JoinedRun),
-    /// Any other cell of a joined run: no glyph (the run's last cell draws it).
+    /// Any other cell of a joined run: no glyph (the run's first cell draws it).
     Covered,
 }
 
@@ -284,7 +278,7 @@ impl GlyphPlan for Joined<'_> {
                 self.next += 1;
             } else if col < first {
                 return CellGlyph::Own;
-            } else if col + 1 == first + usize::from(run.len) {
+            } else if col == first {
                 return CellGlyph::Run(*run);
             } else {
                 return CellGlyph::Covered;
@@ -294,18 +288,18 @@ impl GlyphPlan for Joined<'_> {
     }
 }
 
-/// Appends exactly `cells.len() * SLOTS_PER_CELL` instances for one row. `selected` is the
-/// selected column range `[c0, c1)` on this row; `search` the search highlights on it (the
-/// selection is drawn over them). With ligatures on, a joined run draws one glyph from its
-/// first cell's origin, in its last cell's slot; with them off this is one branch per row and
-/// no planner call.
+/// Appends exactly `cells.len()` background and `cells.len() * FG_SLOTS_PER_CELL` foreground
+/// instances for one row. `selected` is the selected column range `[c0, c1)` on this row;
+/// `search` the search highlights on it (the selection is drawn over them). With ligatures on, a
+/// joined run draws one glyph in its first cell's slot; with them off this is one branch per row
+/// and no planner call.
 pub(crate) fn build_row(
     ctx: &mut RowCtx<'_>,
     cells: &[DecodedCell],
     row: u16,
     selected: Option<(u16, u16)>,
     search: RowSearch<'_>,
-    out: &mut Vec<Instance>,
+    out: &mut RowLayers,
 ) {
     if let Some(planner) = ctx.ligatures.as_deref_mut() {
         let runs = planner.plan(cells, ctx.palette, &mut *ctx.atlas);
@@ -334,8 +328,10 @@ pub(crate) fn build_row(
     }
 }
 
-/// The glyph quad for `g` drawn at the cell origin `(x, y)` over `span` cells, clipped to them;
-/// `None` if nothing is left.
+/// The glyph quad for `g` drawn at the cell origin `(x, y)` over `span` cells. A mask glyph is
+/// drawn whole, even where its ink leaves the cells (an italic leaning past the right edge):
+/// backgrounds are a layer below every glyph, so the overhang shows over the neighbours. Color
+/// glyphs (emoji) scale down to fit the span instead.
 fn glyph_instance(
     g: GlyphInfo,
     x: f32,
@@ -343,7 +339,7 @@ fn glyph_instance(
     span: u8,
     m: &CellMetrics,
     color: [u8; 4],
-) -> Option<Instance> {
+) -> Instance {
     let width = m.w * f32::from(span);
     let (w, h) = (g.src.w as f32, g.src.h as f32);
     let uv = [
@@ -353,7 +349,7 @@ fn glyph_instance(
         (g.src.y + g.src.h) as f32,
     ];
     let (pos, size, kind) = if g.color {
-        // Color glyphs (emoji) scale down to fit the cell span, centered.
+        // Centered in the span.
         let s = (width / w).min(m.h / h).min(1.0);
         let size = [w * s, h * s];
         (
@@ -364,14 +360,13 @@ fn glyph_instance(
     } else {
         ([x + g.offset[0], y + g.offset[1]], [w, h], KIND_MASK)
     };
-    let (pos, size, uv) = clip_quad(pos, size, uv, [x, y], [m.w, m.h], span)?;
-    Some(Instance {
+    Instance {
         pos,
         size,
         uv,
         color,
         kind,
-    })
+    }
 }
 
 #[allow(clippy::too_many_arguments)] // `build_row`'s inputs, split for monomorphization
@@ -383,15 +378,17 @@ fn build_cells<P: GlyphPlan>(
     selected: Option<(u16, u16)>,
     search: RowSearch<'_>,
     mut plan: P,
-    out: &mut Vec<Instance>,
+    out: &mut RowLayers,
 ) {
     let m: CellMetrics = atlas.metrics;
     let y = f32::from(row) * m.h;
     let search = (!search.is_empty()).then_some(&search);
     for (c, cell) in cells.iter().enumerate() {
-        let start = out.len();
-        out.resize(start + SLOTS_PER_CELL, Instance::default());
+        let start = out.fg.len();
+        out.fg
+            .resize(start + FG_SLOTS_PER_CELL, Instance::default());
         if cell.wide_spacer {
+            out.bg.push(Instance::default());
             continue;
         }
         let col = c as u16;
@@ -404,10 +401,12 @@ fn build_cells<P: GlyphPlan>(
         let width = m.w * f32::from(span);
         let (fg, bg) = palette.resolve(&cell.style);
         let bg = cell_bg(bg, col, selected, search, palette);
-        let slots = &mut out[start..start + SLOTS_PER_CELL];
-        if bg != palette.background {
-            slots[0] = fill(x, y, width, m.h, premul(bg, 1.0));
-        }
+        out.bg.push(if bg == palette.background {
+            Instance::default()
+        } else {
+            fill(x, y, width, m.h, premul(bg, 1.0))
+        });
+        let slots = &mut out.fg[start..start + FG_SLOTS_PER_CELL];
         if cell.style.flags & flags::HIDDEN != 0 {
             continue;
         }
@@ -419,38 +418,32 @@ fn build_cells<P: GlyphPlan>(
                 let mut chars = cell.text.chars();
                 let single = chars.next().filter(|_| chars.next().is_none());
                 if let Some(segs) = single.and_then(box_segments) {
-                    for (slot, s) in slots[1..=GLYPH_SLOTS].iter_mut().zip(segs) {
+                    for (slot, s) in slots[..GLYPH_SLOTS].iter_mut().zip(segs) {
                         if let Some([sx, sy, sw, sh]) = s.to_px([x, y], width, m.h) {
                             *slot = fill(sx, sy, sw, sh, premul(fg, s.alpha));
                         }
                     }
-                } else if let Some(inst) = atlas
-                    .glyph(&cell.text, bold, italic)
-                    .and_then(|g| glyph_instance(g, x, y, span, &m, fg_px))
-                {
-                    slots[1] = inst;
+                } else if let Some(g) = atlas.glyph(&cell.text, bold, italic) {
+                    slots[0] = glyph_instance(g, x, y, span, &m, fg_px);
                 }
             }
             CellGlyph::Run(run) => {
                 let mut buf = [0; MAX_LIGATURE_RUN];
-                let first = usize::from(run.first);
-                let x0 = f32::from(run.first) * m.w;
-                if let Some(inst) = cells
-                    .get(first..=c)
+                if let Some(g) = cells
+                    .get(c..c + usize::from(run.len))
                     .and_then(|run_cells| run_text(run_cells, &mut buf))
                     .and_then(|text| atlas.glyph(text, bold, italic))
-                    .and_then(|g| glyph_instance(g, x0, y, run.len, &m, fg_px))
                 {
-                    slots[1] = inst;
+                    slots[0] = glyph_instance(g, x, y, run.len, &m, fg_px);
                 }
             }
             CellGlyph::Covered => {}
         }
         if cell.style.flags & flags::UNDERLINE != 0 {
-            slots[5] = fill(x, y + m.underline_y, width, m.line_th, fg_px);
+            slots[UNDERLINE_SLOT] = fill(x, y + m.underline_y, width, m.line_th, fg_px);
         }
         if cell.style.flags & flags::STRIKE != 0 {
-            slots[6] = fill(x, y + m.strike_y, width, m.line_th, fg_px);
+            slots[STRIKE_SLOT] = fill(x, y + m.strike_y, width, m.line_th, fg_px);
         }
     }
 }
@@ -584,6 +577,17 @@ mod tests {
         ]
     }
 
+    /// `out` as one cell after another, `[bg, fg slots..]` per cell, so slot indices read as
+    /// cell `i / SLOTS_PER_CELL`, slot `i % SLOTS_PER_CELL` (0 the background).
+    fn interleaved(out: &RowLayers) -> Vec<Instance> {
+        assert_eq!(out.fg.len(), out.bg.len() * FG_SLOTS_PER_CELL);
+        out.bg
+            .iter()
+            .zip(out.fg.chunks(FG_SLOTS_PER_CELL))
+            .flat_map(|(bg, fg)| std::iter::once(*bg).chain(fg.iter().copied()))
+            .collect()
+    }
+
     /// The non-empty instances of `out`, one line each: slot index, then every field.
     fn dump(out: &[Instance]) -> String {
         use std::fmt::Write as _;
@@ -632,7 +636,7 @@ mod tests {
         };
         let palette = Palette::new(&jetty_dark());
         let cells = mixed_row();
-        let mut out = Vec::new();
+        let mut layers = RowLayers::default();
         let mut ctx = RowCtx {
             atlas: &mut atlas,
             palette: &palette,
@@ -644,8 +648,9 @@ mod tests {
             1,
             Some((1, 3)),
             RowSearch::default(),
-            &mut out,
+            &mut layers,
         );
+        let out = interleaved(&layers);
         assert_eq!(out.len(), cells.len() * SLOTS_PER_CELL);
         assert_eq!(dump(&out), MIXED_ROW_BEFORE_LIGATURES);
     }
@@ -660,7 +665,7 @@ mod tests {
         let palette = Palette::new(&jetty_dark());
         let cells = mixed_row();
         let mut planner = LigaturePlanner::new();
-        let mut out = Vec::new();
+        let mut layers = RowLayers::default();
         let mut ctx = RowCtx {
             atlas: &mut atlas,
             palette: &palette,
@@ -672,8 +677,9 @@ mod tests {
             1,
             Some((1, 3)),
             RowSearch::default(),
-            &mut out,
+            &mut layers,
         );
+        let out = interleaved(&layers);
         assert_eq!(dump(&out), MIXED_ROW_BEFORE_LIGATURES);
     }
 
@@ -719,15 +725,16 @@ mod tests {
             current: None,
             others: &others,
         };
-        let mut out = Vec::new();
+        let mut layers = RowLayers::default();
         let mut ctx = RowCtx {
             atlas: &mut atlas,
             palette: &palette,
             ligatures: Some(&mut planner),
         };
-        build_row(&mut ctx, &cells, 0, Some((1, 2)), search, &mut out);
+        build_row(&mut ctx, &cells, 0, Some((1, 2)), search, &mut layers);
+        let out = interleaved(&layers);
         let m = atlas.metrics;
-        assert_eq!(out.len(), cells.len() * SLOTS_PER_CELL, "layout unchanged");
+        assert_eq!(out.len(), cells.len() * SLOTS_PER_CELL);
 
         // Both cells of the run keep their own background: selected, then a search match.
         let selected = premul(
@@ -747,22 +754,15 @@ mod tests {
         assert_eq!(out[2 * SLOTS_PER_CELL].color, matched);
         assert_eq!(out[2 * SLOTS_PER_CELL].pos, [2.0 * m.w, 0.0]);
 
-        // One glyph for the run, in its last cell's slot (drawn after every background of the
-        // run, which `paint` draws in buffer order), placed from the first cell and clipped to
-        // the two cells; none in the first.
-        assert_eq!(glyphs_in(&out, 1), 0, "no glyph drawn twice");
-        assert_eq!(glyphs_in(&out, 2), 1);
-        let glyph_at = (SLOTS_PER_CELL..3 * SLOTS_PER_CELL)
-            .find(|&i| i % SLOTS_PER_CELL != 0 && out[i].kind != KIND_FILL)
-            .expect("the run's glyph");
+        // One glyph for the run, in its first cell's slot, placed from that cell and spanning
+        // both; none in the covered cell. Backgrounds are a layer below every glyph, so the
+        // covered cell's tint cannot hide it.
         for bg in [SLOTS_PER_CELL, 2 * SLOTS_PER_CELL] {
             assert_ne!(out[bg], Instance::default(), "the run's cells are tinted");
-            assert!(
-                glyph_at > bg,
-                "the run's glyph (instance {glyph_at}) comes after its background {bg}"
-            );
         }
-        let g = out[glyph_at];
+        assert_eq!(glyphs_in(&out, 1), 1);
+        assert_eq!(glyphs_in(&out, 2), 0, "no glyph drawn twice");
+        let g = out[SLOTS_PER_CELL + 1];
         assert_eq!(g.kind, KIND_MASK);
         assert!(
             g.pos[0] >= m.w && g.pos[0] + g.size[0] <= 3.0 * m.w,
@@ -779,6 +779,30 @@ mod tests {
         assert_ne!(out[2 * SLOTS_PER_CELL + 5], Instance::default());
         assert_ne!(out[2 * SLOTS_PER_CELL + 6], Instance::default());
         assert_eq!(out[2 * SLOTS_PER_CELL + 5].pos[0], 2.0 * m.w);
+    }
+
+    #[test]
+    fn a_glyph_wider_than_its_cell_is_drawn_whole() {
+        // An italic glyph whose ink leans past its cell (20 px from x = 4 in a 16 px cell) keeps
+        // its whole bitmap: it spills into the next cell instead of being cut at the edge.
+        let m = metrics();
+        let g = GlyphInfo {
+            src: crate::atlas::Rect {
+                x: 100,
+                y: 50,
+                w: 20,
+                h: 10,
+            },
+            offset: [4.0, -3.0],
+            color: false,
+        };
+        let fg = [1, 2, 3, 255];
+        let inst = glyph_instance(g, 32.0, 64.0, 1, &m, fg);
+        assert_eq!(inst.kind, KIND_MASK);
+        assert_eq!(inst.pos, [36.0, 61.0]);
+        assert_eq!(inst.size, [20.0, 10.0]);
+        assert_eq!(inst.uv, [100.0, 50.0, 120.0, 60.0]);
+        assert_eq!(inst.color, fg);
     }
 
     #[test]
@@ -878,43 +902,5 @@ mod tests {
             block: true,
         };
         assert_eq!(blk.cols_on_row(2, 10), Some((2, 6)));
-    }
-    #[test]
-    fn wide_glyph_clip_is_two_cells() {
-        // 30px-wide glyph starting at the cell origin, cells are 10x20.
-        let (p, s, uv) = clip_quad(
-            [0.0, 0.0],
-            [30.0, 20.0],
-            [100.0, 0.0, 130.0, 20.0],
-            [0.0, 0.0],
-            [10.0, 20.0],
-            2,
-        )
-        .unwrap();
-        assert_eq!((p, s), ([0.0, 0.0], [20.0, 20.0]));
-        assert_eq!(uv, [100.0, 0.0, 120.0, 20.0]);
-        let (_, s1, uv1) = clip_quad(
-            [0.0, 0.0],
-            [30.0, 20.0],
-            [100.0, 0.0, 130.0, 20.0],
-            [0.0, 0.0],
-            [10.0, 20.0],
-            1,
-        )
-        .unwrap();
-        assert_eq!(s1, [10.0, 20.0]);
-        assert_eq!(uv1[2], 110.0);
-        // Entirely outside the span: nothing drawn.
-        assert!(
-            clip_quad(
-                [25.0, 0.0],
-                [5.0, 5.0],
-                [0.0; 4],
-                [0.0, 0.0],
-                [10.0, 20.0],
-                2
-            )
-            .is_none()
-        );
     }
 }

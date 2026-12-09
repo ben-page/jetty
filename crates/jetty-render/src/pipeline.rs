@@ -19,8 +19,8 @@
 use crate::atlas::{Atlas, Rect};
 use crate::color::Palette;
 use crate::grid::{
-    GridView, Instance, RowCtx, RowSearch, SLOTS_PER_CELL, build_row, cursor_instance,
-    cursor_shape_of, premul,
+    FG_SLOTS_PER_CELL, GridView, Instance, RowCtx, RowLayers, RowSearch, SLOTS_PER_CELL, build_row,
+    cursor_instance, cursor_shape_of, premul,
 };
 use crate::ligature::LigaturePlanner;
 use bytemuck::{Pod, Zeroable};
@@ -337,8 +337,10 @@ impl RenderShared {
     }
 }
 
-/// Per-terminal GPU state: the instance buffer with the fixed slot layout
-/// `[0]` clear, `[1 + 7 * (row * cols + col) ..]` cell slots, last: cursor.
+/// Per-terminal GPU state: the instance buffer with the fixed slot layout `[0]` clear, then the
+/// background layer `[1 + cell]`, then the foreground layer
+/// `[1 + cells + FG_SLOTS_PER_CELL * cell ..]` (`cell = row * cols + col`), last: cursor. It is
+/// drawn in buffer order, so every background is below every glyph.
 pub struct GridRenderer {
     instances: wgpu::Buffer,
     capacity: u64,
@@ -354,7 +356,7 @@ pub struct GridRenderer {
     /// One row's other-match columns, rebuilt per row (reused).
     row_matches: Vec<(u16, u16)>,
     last_cursor: Option<(jetty_protocol::CursorView, bool)>,
-    scratch: Vec<Instance>,
+    scratch: RowLayers,
     count: u32,
 }
 
@@ -401,7 +403,7 @@ impl GridRenderer {
             last_search_matches: Vec::new(),
             row_matches: Vec::new(),
             last_cursor: None,
-            scratch: Vec::new(),
+            scratch: RowLayers::default(),
             count: 0,
         }
     }
@@ -555,7 +557,7 @@ impl GridRenderer {
         stats: &mut PrepareStats,
     ) {
         let cols = usize::from(grid.cols);
-        let row_slots = cols * SLOTS_PER_CELL;
+        let cells = cols * usize::from(grid.rows);
         let mut ctx = RowCtx {
             atlas: &mut shared.atlas,
             palette: &shared.palette,
@@ -587,8 +589,19 @@ impl GridRenderer {
                 others: &self.row_matches,
             };
             build_row(&mut ctx, grid.row(r), r, sel, search, &mut self.scratch);
-            let offset = (1 + usize::from(r) * row_slots) as u64 * INSTANCE_SIZE;
-            queue.write_buffer(&self.instances, offset, bytemuck::cast_slice(&self.scratch));
+            let first = usize::from(r) * cols;
+            let bg_at = (1 + first) as u64 * INSTANCE_SIZE;
+            let fg_at = (1 + cells + first * FG_SLOTS_PER_CELL) as u64 * INSTANCE_SIZE;
+            queue.write_buffer(
+                &self.instances,
+                bg_at,
+                bytemuck::cast_slice(&self.scratch.bg),
+            );
+            queue.write_buffer(
+                &self.instances,
+                fg_at,
+                bytemuck::cast_slice(&self.scratch.fg),
+            );
             stats.rows_rebuilt += 1;
         }
     }

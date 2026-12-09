@@ -1,6 +1,6 @@
 # 0023. Scrollback search bar, select mode and ligatures
 
-- Status: Accepted (2026-12-08)
+- Status: Accepted (2026-12-08); ligature glyph placement and clipping superseded by 0025
 - Date: 2026-12-08
 - Deciders: owner, Claude session
 
