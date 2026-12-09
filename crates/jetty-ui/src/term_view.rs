@@ -125,9 +125,24 @@ impl TermView {
     }
 
     /// Whether `sel` still names the text it was made on once update `u` is
-    /// applied (`self` still holds the state before `u`). Positions survive
-    /// output that scrolls the screen and a resize that reflows it, so a
-    /// non-empty selection is lost only when:
+    /// applied (`self` still holds the state before `u`): an empty selection
+    /// (a click) survives anything on its screen; any other follows
+    /// [`range_survives`](Self::range_survives).
+    #[must_use]
+    pub fn selection_survives(&mut self, sel: &Selection, u: &TermUpdate) -> bool {
+        if sel.is_empty() {
+            return u
+                .row_starts
+                .first()
+                .is_none_or(|s| s.screen == sel.anchor.screen);
+        }
+        self.range_survives(sel.range(), u)
+    }
+
+    /// Whether `range` (a selection's span or a search match) still names the
+    /// text it was found on once update `u` is applied (`self` still holds
+    /// the state before `u`). Positions survive output that scrolls the
+    /// screen and a resize that reflows it, so a range is lost only when:
     /// 1. the update is for another screen;
     /// 2. the text at its start has been evicted (`u.oldest`);
     /// 3. a changed live row that was on screen before, at the same start
@@ -136,20 +151,15 @@ impl TermView {
     ///    cannot be compared cell by cell. History rows are immutable, so
     ///    they are never compared.
     ///
-    /// An empty selection (a click) survives anything on its screen. A
-    /// method because it reuses the decode buffer.
+    /// A method because it reuses the decode buffer.
     #[must_use]
-    pub fn selection_survives(&mut self, sel: &Selection, u: &TermUpdate) -> bool {
+    pub fn range_survives(&mut self, range: PosRange, u: &TermUpdate) -> bool {
         if u.row_starts
             .first()
-            .is_some_and(|s| s.screen != sel.anchor.screen)
+            .is_some_and(|s| s.screen != range.start.screen)
         {
             return false;
         }
-        if sel.is_empty() {
-            return true;
-        }
-        let range = sel.range();
         if range.start < u.oldest {
             return false;
         }
@@ -557,6 +567,28 @@ mod tests {
         // The same text is no change; a row outside the selection is fine.
         assert!(v.selection_survives(&s, &next(&[(0, "abcde")])));
         assert!(v.selection_survives(&s, &next(&[(2, "zzzzz")])));
+    }
+
+    #[test]
+    fn a_range_is_lost_when_a_live_row_changes_under_it() {
+        let mut v = view_with(&["abcde", "fghij", "klmno"]);
+        // "gh" on the second row (line 7 wraps onto it).
+        let m = PosRange::new(p(7, 6), p(7, 7));
+        assert!(!v.range_survives(m, &next(&[(1, "fXhij")])));
+        assert!(v.range_survives(m, &next(&[(1, "fghij")])), "same text");
+        assert!(v.range_survives(m, &next(&[(2, "zzzzz")])), "another row");
+        // A one-cell range is a range, not a click.
+        let one = PosRange::new(p(8, 1), p(8, 1));
+        assert!(!v.range_survives(one, &next(&[(2, "kXmno")])));
+        // Evicted, or on another screen.
+        let mut u = next(&[]);
+        u.oldest = p(7, 7);
+        assert!(!v.range_survives(m, &u));
+        let mut u = next(&[]);
+        u.row_starts = (0..3)
+            .map(|r| Pos::new(ScreenView::Alternate, r, 0))
+            .collect();
+        assert!(!v.range_survives(m, &u));
     }
 
     #[test]

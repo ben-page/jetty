@@ -165,6 +165,7 @@ impl ClientApp {
                         return;
                     }
                 }
+                self.search_updated(&u);
                 let view = self.terms.entry(u.term).or_default();
                 if self
                     .selection

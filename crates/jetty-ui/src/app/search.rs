@@ -5,7 +5,7 @@
 //! it never resizes the panes). The model is [`crate::search`].
 
 use egui::{Align2, Event, Frame, Id, RichText, Ui, vec2};
-use jetty_protocol::{Pos, PosRange, SearchOutcome, TerminalId};
+use jetty_protocol::{Pos, PosRange, SearchOutcome, TermUpdate, TerminalId};
 use jetty_render::grid::SelRange;
 
 use super::ClientApp;
@@ -65,6 +65,7 @@ impl ClientApp {
                 .ctx
                 .send_viewport_cmd(egui::ViewportCommand::RequestPaste),
             BarKey::Close => self.search.close(),
+            BarKey::Copy => self.copy(),
         }
         true
     }
@@ -85,6 +86,17 @@ impl ClientApp {
         };
         if let Some(msg) = bar.on_result(request, outcome, &edges) {
             self.send(msg);
+        }
+    }
+
+    /// Before update `u` is applied: keeps the search bar of its terminal in
+    /// step with it (see [`bar_updated`]).
+    pub(super) fn search_updated(&mut self, u: &TermUpdate) {
+        let Some(bar) = self.search.bar_mut().filter(|b| b.term == u.term) else {
+            return;
+        };
+        if let Some(view) = self.terms.get_mut(&u.term) {
+            bar_updated(bar, view, u);
         }
     }
 
@@ -163,6 +175,20 @@ pub(super) fn search_ends(
     key_target != Some(bar_term) || dialog_open || !window_focused || overview_open
 }
 
+/// Keeps `bar` in step with update `u` to its terminal, before `u` is
+/// applied to `view`: the current match goes when its text was rewritten in
+/// place, evicted or left the screen (the rule selections follow,
+/// [`TermView::range_survives`]), and any changed row on screen asks for the
+/// visible matches again.
+pub(super) fn bar_updated(bar: &mut SearchBar, view: &mut TermView, u: &TermUpdate) {
+    if bar.current.is_some_and(|c| !view.range_survives(c, u)) {
+        bar.current = None;
+    }
+    if u.changed.iter().any(|r| r.index < u.rows) {
+        bar.rows_changed();
+    }
+}
+
 /// The paste still owed to a terminal after the search bar or select mode
 /// took `ev`: none once the mode took a paste (the clipboard text was asked
 /// for, from the menu or the paste chord, while the mode was on; the bar put
@@ -223,7 +249,7 @@ fn query_tail(query: &str, max: usize) -> (bool, &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jetty_protocol::ScreenView;
+    use jetty_protocol::{ClientMsg, EncodedRow, Run, ScreenView};
 
     fn t(n: u64) -> TerminalId {
         TerminalId::from(n)
@@ -284,6 +310,76 @@ mod tests {
         map_highlights(None, &rows, 5, &mut current, &mut others);
         assert_eq!((current, others.len()), (None, 0));
         assert_eq!(others.capacity(), kept);
+    }
+
+    /// A 5-column update of two rows starting at lines 7 and 8 holding `texts`.
+    fn update(full: bool, texts: &[(u16, &str)]) -> TermUpdate {
+        let mut u = TermUpdate::default();
+        u.term = t(1);
+        u.cols = 5;
+        u.rows = 2;
+        u.full = full;
+        u.row_starts = vec![p(7, 0), p(8, 0)];
+        u.changed = texts
+            .iter()
+            .map(|&(index, text)| {
+                let mut run = Run::default();
+                run.text = text.into();
+                let mut row = EncodedRow::default();
+                row.index = index;
+                row.runs = vec![run];
+                row
+            })
+            .collect();
+        u
+    }
+
+    #[test]
+    fn highlights_follow_text_a_program_rewrites() {
+        let mut v = TermView::default();
+        v.apply(&update(true, &[(0, "abcde"), (1, "fghij")]));
+        let bindings = jetty_config::default_bindings();
+        let input = BarInput {
+            bindings: &bindings,
+            edges: edges_of(Some(&v)),
+        };
+        let mut bar = SearchBar::new(t(1));
+        bar.finish_frame();
+        let _ = bar.key(&Event::Text("gh".into()), &input);
+        let Some(ClientMsg::SearchVisible { request, .. }) = bar.visible_request(&v.row_starts, 5)
+        else {
+            panic!("expected a visible request");
+        };
+        bar.on_matches(request, &[PosRange::new(p(8, 1), p(8, 2))]);
+        bar.current = Some(PosRange::new(p(8, 1), p(8, 2)));
+
+        // Output elsewhere keeps the current match; any changed row asks again.
+        let u = update(false, &[(0, "abcdX")]);
+        bar_updated(&mut bar, &mut v, &u);
+        v.apply(&u);
+        assert!(bar.current.is_some());
+        let Some(ClientMsg::SearchVisible { request, .. }) = bar.visible_request(&v.row_starts, 5)
+        else {
+            panic!("a changed row asks again");
+        };
+        bar.on_matches(request, &[PosRange::new(p(8, 1), p(8, 2))]);
+
+        // The match's own text rewritten in place: the current match goes.
+        let u = update(false, &[(1, "fXhij")]);
+        bar_updated(&mut bar, &mut v, &u);
+        v.apply(&u);
+        assert_eq!(bar.current, None);
+        let Some(ClientMsg::SearchVisible { request, .. }) = bar.visible_request(&v.row_starts, 5)
+        else {
+            panic!("a changed row asks again");
+        };
+        bar.on_matches(request, &[]);
+
+        // An update with no changed row asks nothing.
+        let u = update(false, &[]);
+        bar_updated(&mut bar, &mut v, &u);
+        v.apply(&u);
+        assert_eq!(bar.visible_request(&v.row_starts, 5), None);
     }
 
     #[test]

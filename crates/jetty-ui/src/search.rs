@@ -94,6 +94,8 @@ pub enum BarKey {
     Paste,
     /// Close the bar.
     Close,
+    /// Copy the window's selection (the copy chord); the bar stays open.
+    Copy,
 }
 
 /// What the bar needs to read a key: the shortcuts (to know the paste
@@ -124,6 +126,14 @@ struct VisibleKey {
     generation: u32,
 }
 
+/// The visible-matches request waiting for its answer.
+#[derive(Clone, Copy, Debug)]
+struct VisibleInFlight {
+    id: u32,
+    /// The query's generation when it was sent.
+    generation: u32,
+}
+
 /// The search bar of one terminal.
 #[derive(Debug)]
 pub struct SearchBar {
@@ -142,8 +152,10 @@ pub struct SearchBar {
     pub visible: Vec<PosRange>,
     next_id: u32,
     search: Option<PendingSearch>,
+    /// What the last visible-matches request covered; `None` once rows
+    /// changed under it.
     visible_sent: Option<VisibleKey>,
-    visible_in_flight: Option<u32>,
+    visible_in_flight: Option<VisibleInFlight>,
     /// Bumped whenever the query or the regex flag changes.
     generation: u32,
     /// Drop the next `Text`: it belongs to a chord the bar used.
@@ -216,7 +228,8 @@ impl SearchBar {
     /// search toward older text from the viewport's last cell; Backspace
     /// deletes; Enter searches toward older text from the current match,
     /// Shift+Enter toward newer; Alt+R toggles regex and searches again;
-    /// the paste chord asks for the clipboard; Esc closes. Every other event
+    /// the paste chord asks for the clipboard; the copy chord copies the
+    /// window's selection; Esc or the find chord closes. Every other event
     /// is consumed. Text that would take the query past
     /// `MAX_SEARCH_PATTERN` bytes is not added.
     pub fn key(&mut self, ev: &Event, input: &BarInput<'_>) -> BarKey {
@@ -239,11 +252,20 @@ impl SearchBar {
         }
     }
 
-    /// A key press: the bar's own keys, the paste chord, or nothing.
+    /// A key press: the bar's own keys, the paste, copy or find chord, or
+    /// nothing.
     fn press(&mut self, key: Key, mods: Modifiers, input: &BarInput<'_>) -> BarKey {
         if is_paste(key, mods, input.bindings) {
             self.suppress_text = true;
             return BarKey::Paste;
+        }
+        match crate::shortcuts::match_action(input.bindings, key, mods) {
+            Some(Action::Copy) => {
+                self.suppress_text = true;
+                return BarKey::Copy;
+            }
+            Some(Action::Find) => return BarKey::Close,
+            _ => {}
         }
         let chord = mods.ctrl || mods.alt || mods.mac_cmd;
         match key {
@@ -423,7 +445,10 @@ impl SearchBar {
         );
         let id = self.next_request();
         self.visible_sent = Some(key);
-        self.visible_in_flight = Some(id);
+        self.visible_in_flight = Some(VisibleInFlight {
+            id,
+            generation: self.generation,
+        });
         Some(ClientMsg::SearchVisible {
             term: self.term,
             request: id,
@@ -433,18 +458,27 @@ impl SearchBar {
     }
 
     /// Takes the answer to a visible-matches request; ignored unless it
-    /// answers the latest one for the current query.
+    /// answers the latest one for the current query. An answer that rows
+    /// changed after is still shown (it is newer than what is), and the next
+    /// frame asks again.
     pub fn on_matches(&mut self, id: u32, matches: &[PosRange]) {
-        if self.visible_in_flight != Some(id) {
+        let Some(sent) = self.visible_in_flight.filter(|f| f.id == id) else {
             return;
-        }
+        };
         self.visible_in_flight = None;
-        if self.visible_sent.map(|k| k.generation) != Some(self.generation) {
+        if sent.generation != self.generation {
             // For an older query: the next frame asks again.
             return;
         }
         self.visible.clear();
         self.visible.extend_from_slice(matches);
+    }
+
+    /// Rows on the bar's terminal's screen changed: the visible matches are
+    /// asked for again at the next frame (once the one in flight, if any,
+    /// is answered), even for the same viewport.
+    pub fn rows_changed(&mut self) {
+        self.visible_sent = None;
     }
 
     /// Ends the frame: a `Text` after this belongs to no chord the bar used.
@@ -769,7 +803,6 @@ mod tests {
             press(Key::C, Modifiers::CTRL),
             press(Key::D, Modifiers::CTRL),
             press(Key::T, Modifiers::CTRL | Modifiers::SHIFT),
-            press(Key::F, Modifiers::CTRL | Modifiers::SHIFT),
             press(Key::Space, Modifiers::CTRL | Modifiers::SHIFT),
             Event::Key {
                 key: Key::A,
@@ -817,6 +850,18 @@ mod tests {
             send(&mut b, &press(Key::Escape, Modifiers::NONE)),
             BarKey::Close
         );
+    }
+
+    #[test]
+    fn find_chord_closes_the_bar_and_copy_chord_copies() {
+        let mut b = bar();
+        type_query(&mut b, "x");
+        let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
+        assert_eq!(send(&mut b, &press(Key::C, ctrl_shift)), BarKey::Copy);
+        assert_eq!(send(&mut b, &text("C")), BarKey::Consumed);
+        assert_eq!(b.query, "x", "the copy chord types nothing");
+        b.finish_frame();
+        assert_eq!(send(&mut b, &press(Key::F, ctrl_shift)), BarKey::Close);
     }
 
     #[test]
@@ -915,6 +960,34 @@ mod tests {
         assert_eq!(within.end, p(19, 12));
         // No rows, no request.
         assert_eq!(b.visible_request(&[], 8), None);
+    }
+
+    #[test]
+    fn changed_rows_ask_for_the_visible_matches_again() {
+        let mut b = bar();
+        let rows = [p(19, 0), p(20, 0)];
+        type_query(&mut b, "a");
+        let Some(ClientMsg::SearchVisible { request, .. }) = b.visible_request(&rows, 5) else {
+            panic!("expected a visible request");
+        };
+        b.on_matches(request, &[r(19, 0, 0)]);
+        assert_eq!(b.visible_request(&rows, 5), None, "unchanged");
+        // A program rewrote rows on screen: the same viewport is asked again.
+        b.rows_changed();
+        let Some(ClientMsg::SearchVisible { request, .. }) = b.visible_request(&rows, 5) else {
+            panic!("rows changed: a new request");
+        };
+        b.rows_changed();
+        assert_eq!(b.visible_request(&rows, 5), None, "one in flight");
+        // The answer an update overtook is still newer than what is shown; the
+        // next frame asks again for the update.
+        b.on_matches(request, &[r(20, 1, 1)]);
+        assert_eq!(b.visible, [r(20, 1, 1)]);
+        let Some(ClientMsg::SearchVisible { request, .. }) = b.visible_request(&rows, 5) else {
+            panic!("the update after the request: asked again");
+        };
+        b.on_matches(request, &[]);
+        assert_eq!(b.visible_request(&rows, 5), None, "settled");
     }
 
     #[test]

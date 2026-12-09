@@ -260,7 +260,7 @@ impl ClientApp {
     /// Asks the server for the selected text; it is copied when it arrives.
     /// The selection names positions, so output arriving meanwhile cannot
     /// shift it.
-    fn copy(&mut self) {
+    pub(super) fn copy(&mut self) {
         let Some(sel) = self.selection.clone() else {
             return;
         };
