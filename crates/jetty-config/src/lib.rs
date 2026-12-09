@@ -22,10 +22,11 @@ pub use profiles::{
 };
 pub use schemes::{SCHEME_NAMES, scheme};
 pub use settings::{
-    ActivityPanelSettings, ColorScheme, ConfigError, CursorSettings, CursorStyle, FontSettings,
-    KeyOverrides, MAX_FONT_FALLBACK_BYTES, MAX_FONT_FALLBACKS, MIN_OPACITY, MenuSettings,
-    NewTerminal, PanelSide, Rgb, Settings, ShellIntegrationSettings, StatusSettings, TabPosition,
-    TabSettings, TabStyle, WindowMode, WindowSettings, WorkspaceSettings, load,
+    ACTIVITY_PANEL_WIDTH_MAX, ACTIVITY_PANEL_WIDTH_MIN, ActivityPanelSettings, ColorScheme,
+    ConfigError, CursorSettings, CursorStyle, FontSettings, KeyOverrides, MAX_FONT_FALLBACK_BYTES,
+    MAX_FONT_FALLBACKS, MIN_OPACITY, MenuSettings, NewTerminal, PanelSide, Rgb, Settings,
+    ShellIntegrationSettings, StatusSettings, TabPosition, TabSettings, TabStyle, WindowMode,
+    WindowSettings, WorkspaceSettings, load,
 };
 pub use watch::{Watcher, watch};
 pub use write::{SettingChange, write_setting};

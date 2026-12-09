@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use jetty_config::PanelSide;
+use jetty_config::{ACTIVITY_PANEL_WIDTH_MAX, ACTIVITY_PANEL_WIDTH_MIN, PanelSide};
 use jetty_core::{FocusDir, Layout, Rect, SplitDir};
 use jetty_protocol::{LayoutNode, LayoutView, TerminalId};
 
@@ -309,9 +309,9 @@ pub fn panel_split(
 }
 
 /// The narrowest activity panel, in points (the loader's lower bound).
-pub const PANEL_MIN: f32 = 160.0;
+pub const PANEL_MIN: f32 = ACTIVITY_PANEL_WIDTH_MIN;
 /// The widest activity panel, in points (the loader's upper bound).
-pub const PANEL_MAX: f32 = 1200.0;
+pub const PANEL_MAX: f32 = ACTIVITY_PANEL_WIDTH_MAX;
 
 /// The drag handle of an activity `panel`: [`GRAB`] wide, centred on the edge
 /// facing the terminal, full height.
@@ -344,8 +344,14 @@ pub fn panel_width_at(
     let mut max = PANEL_MAX.min(pane.width() - min_grid);
     // `panel_split` drops a panel when `pane.width() - width < min_grid`, and
     // float rounding can put the plain bound just on the wrong side of that.
+    // Bounded: `max` starts at `PANEL_MAX` or at `pane.width() - min_grid`
+    // rounded, which differs from the exact value by a few ulps of
+    // `pane.width()`, so the loop runs a handful of times at most.
+    let mut steps = 0_u32;
     while max.is_finite() && pane.width() - max < min_grid {
         max = max.next_down();
+        steps += 1;
+        debug_assert!(steps <= 64, "next_down loop ran {steps} steps");
     }
     if pointer_x.is_nan() || max.is_nan() || max < PANEL_MIN {
         return current;

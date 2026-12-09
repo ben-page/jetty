@@ -427,6 +427,11 @@ pub enum PanelSide {
     Right,
 }
 
+/// The narrowest activity panel the loader accepts, in points.
+pub const ACTIVITY_PANEL_WIDTH_MIN: f32 = 160.0;
+/// The widest activity panel the loader accepts, in points.
+pub const ACTIVITY_PANEL_WIDTH_MAX: f32 = 1200.0;
+
 /// The activity panel beside agent terminals (`[activity_panel]`).
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -454,9 +459,10 @@ impl Default for ActivityPanelSettings {
 impl ActivityPanelSettings {
     /// The width is within 160.0..=1200.0 (which also rules out NaN).
     fn validate(&self) -> Result<(), String> {
-        if !(160.0..=1200.0).contains(&self.width_px) {
+        if !(ACTIVITY_PANEL_WIDTH_MIN..=ACTIVITY_PANEL_WIDTH_MAX).contains(&self.width_px) {
             return Err(format!(
-                "activity_panel.width_px {} is out of range 160.0..=1200.0",
+                "activity_panel.width_px {} is out of range \
+                 {ACTIVITY_PANEL_WIDTH_MIN:?}..={ACTIVITY_PANEL_WIDTH_MAX:?}",
                 self.width_px
             ));
         }
