@@ -461,17 +461,23 @@ impl ClientApp {
         });
     }
 
-    /// One frame of the window in its real order, without the renderer:
-    /// the Overview's keys (none), the preview's hold (`sync_preview_hold`
-    /// for the preview's grid in [`AREA`]), the pane pass (`pane_widgets`,
-    /// which sends resizes) and the Overview's drawing; a tenth of a second
-    /// after the last frame.
+    /// One frame of the window in its real order (`view::panes`), without
+    /// the renderer: the Overview's keys (none), the preview's hold
+    /// (`sync_preview_hold` for the preview's grid in [`AREA`]), the pane
+    /// pass (`pane_widgets`, which sends resizes) and the Overview's drawing;
+    /// a tenth of a second after the last frame.
     pub(super) fn window_frame(&mut self) {
+        self.window_frame_in(AREA);
+    }
+
+    /// [`Self::window_frame`] in a window of `screen`: the Overview is laid
+    /// out over `screen`; the panes keep their layout.
+    pub(super) fn window_frame_in(&mut self, screen: Rect) {
         let time = self.ctx.input(|i| i.time) + 0.1;
-        self.pass_with(time, Vec::new(), |app, ui| {
+        self.frame_in(screen, time, Vec::new(), |app, ui| {
             app.events.clear();
             app.overview_keys();
-            let overview = app.overview_layout(AREA, AREA);
+            let overview = app.overview_layout(screen, screen);
             app.sync_preview_hold(overview.map(|(_, grid)| grid));
             let _ = app.pane_widgets(ui);
             if let Some((rects, grid)) = overview {

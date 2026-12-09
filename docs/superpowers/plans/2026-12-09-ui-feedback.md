@@ -404,12 +404,6 @@ Rules (spec §5):
   Record the result, or NOT MEASURED.
 - [ ] **Step 5: Gate and commit** `feat(jetty-ui): typing in the Overview's preview resizes its terminal to fit`.
 
-*As built:* `Resizes` is the existing `ResizeTracker`. The hold lives in its own module, `app/preview_hold.rs`
-(`app/overview.rs` keeps the fit, `preview_fit`), so `app/overview.rs` stays under 400 lines; the tests are in
-`app/preview_hold_tests.rs`. The window's closing (`on_exit`) also ends the hold. In
-`the_pane_pass_leaves_a_held_terminal_alone` the panes change size under the hold: without that, the test would pass
-with no skip at all. One more test, `an_overview_window_holds_and_releases_on_close`, covers `jetty --overview`.
-
 ### Task 8: Single window mode: setting, wire value, server deliveries
 
 **Files:**

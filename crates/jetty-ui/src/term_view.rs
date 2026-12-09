@@ -391,6 +391,12 @@ impl ResizeTracker {
         self.0.insert(term, dims) != Some(dims)
     }
 
+    /// The size last sent for `term`, if any.
+    #[must_use]
+    pub fn last(&self, term: TerminalId) -> Option<(u16, u16)> {
+        self.0.get(&term).copied()
+    }
+
     /// Forgets what was sent for `term`, so its next size goes out even if
     /// unchanged (after the Overview's preview gave it another size).
     pub fn forget(&mut self, term: TerminalId) {

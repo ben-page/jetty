@@ -245,7 +245,8 @@ impl ClientApp {
         self.fit_grid();
         let overview = self.overview_layout(self.ctx.content_rect(), area);
         // Before the pane pass, which leaves a held terminal alone and sends
-        // the pane's size for one just let go.
+        // the pane's size for one just let go. `test_support::window_frame`
+        // copies this order.
         self.sync_preview_hold(overview.map(|(_, grid)| grid));
 
         // Before the pane widgets, so the scratch terminal's (registered

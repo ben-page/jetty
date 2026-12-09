@@ -9,8 +9,8 @@ use crossbeam_channel::unbounded;
 use egui::{Rect, pos2};
 use jetty_core::grid_dims;
 use jetty_protocol::{
-    AttachTo, ClientMsg, OverviewRequest, OverviewTab, OverviewView, OverviewWorkspace, ServerMsg,
-    SplitDir, StatusView, TabId, TerminalId, WindowId, WorkspaceId,
+    AttachTo, ClientMsg, LayoutNode, OverviewRequest, OverviewTab, OverviewView, OverviewWorkspace,
+    ServerMsg, SplitDir, StatusView, TabId, TabView, TerminalId, WindowId, WorkspaceId,
 };
 
 use super::ClientApp;
@@ -37,7 +37,12 @@ fn pane_size(app: &ClientApp, t: TerminalId) -> (u16, u16) {
 
 /// The preview's fit: the grid size of its grid rect over [`AREA`].
 fn preview_fit(app: &ClientApp) -> (u16, u16) {
-    dims(app.overview_layout(AREA, AREA).expect("open").1)
+    fit_in(app, AREA)
+}
+
+/// The preview's fit in a window of `screen`.
+fn fit_in(app: &ClientApp, screen: Rect) -> (u16, u16) {
+    dims(app.overview_layout(screen, screen).expect("open").1)
 }
 
 fn resize(t: TerminalId, (cols, rows): (u16, u16)) -> ClientMsg {
@@ -171,7 +176,7 @@ fn closing_the_overview_restores_the_pane_size() {
 #[test]
 fn releasing_another_windows_terminal_sends_release() {
     let mut app = with_preview();
-    // A detached workspace with terminal 9, outside this window's.
+    // Window 2's workspace, with terminal 9: outside this window's.
     let mut view = jetty_view(&app);
     view.workspaces.push(other_workspace());
     app.overview_view(view);
@@ -249,4 +254,128 @@ fn an_overview_window_holds_and_releases_on_close() {
         size_msgs(app.take_sent()),
         vec![ClientMsg::ReleasePreviewSize { term: term(9) }]
     );
+}
+
+#[test]
+fn a_new_fit_during_the_hold_is_sent() {
+    let mut app = held();
+    let smaller = Rect::from_min_max(pos2(0.0, 0.0), pos2(1000.0, 700.0));
+    let fit = fit_in(&app, smaller);
+    assert_ne!(fit, preview_fit(&app));
+    app.window_frame_in(smaller);
+    assert_eq!(size_msgs(app.take_sent()), vec![resize(term(1), fit)]);
+    assert_eq!(app.preview_hold, Some((term(1), fit)));
+}
+
+#[test]
+fn moving_the_selection_ends_the_old_hold_before_the_new_one() {
+    let mut app = with_preview();
+    let mut view = jetty_view(&app);
+    view.workspaces.push(other_workspace());
+    app.overview_view(view);
+    app.refresh_overview();
+    select_term(&mut app, term(9));
+    app.window_frame();
+    set_focus(&mut app, Focus::Preview);
+    app.window_frame();
+    let fit = preview_fit(&app);
+    assert_eq!(size_msgs(app.take_sent()), vec![resize(term(9), fit)]);
+
+    // The keyboard stays in the preview as the selection moves: 9 is
+    // released before 1 takes the preview's size.
+    select_term(&mut app, term(1));
+    set_focus(&mut app, Focus::Preview);
+    app.window_frame();
+    assert_eq!(
+        size_msgs(app.take_sent()),
+        vec![
+            ClientMsg::ReleasePreviewSize { term: term(9) },
+            resize(term(1), fit)
+        ]
+    );
+
+    // And back: 1 is let go (the pane pass sends its pane size, after the
+    // new hold's resize in the same frame).
+    select_term(&mut app, term(9));
+    set_focus(&mut app, Focus::Preview);
+    app.window_frame();
+    assert_eq!(
+        size_msgs(app.take_sent()),
+        vec![
+            resize(term(9), fit),
+            resize(term(1), pane_size(&app, term(1)))
+        ]
+    );
+}
+
+#[test]
+fn size_released_during_this_windows_hold_resends_the_fit() {
+    // This window's preview holds its terminal 1; another window's preview
+    // took 1 and let go: 1 is at that window's fit, so the hold sends again.
+    let mut app = held();
+    let fit = preview_fit(&app);
+    app.inbox.push(ServerMsg::SizeReleased { term: term(1) });
+    app.drain();
+    app.window_frame();
+    app.window_frame();
+    assert_eq!(size_msgs(app.take_sent()), vec![resize(term(1), fit)]);
+    assert_eq!(app.preview_hold, Some((term(1), fit)));
+}
+
+/// A window with two tabs: the shown one splits terminals 1 and 2, the
+/// other holds terminal 3, shown once (so its size was sent) and then
+/// left; the Overview is open, grouped by workspace, previewing 3.
+/// Returns the app and terminal 3's last-sent size.
+fn with_hidden_tab() -> (ClientApp, (u16, u16)) {
+    let mut app = ClientApp::for_test();
+    let mut ws = split(SplitDir::Right, term(1), term(2));
+    let mut tab = TabView::default();
+    tab.layout.nodes = vec![LayoutNode::Leaf(term(3))];
+    tab.focused = term(3);
+    ws.tabs.push(tab);
+    ws.active_tab = 1;
+    app.show(ws.clone());
+    app.window_frame();
+    let three = pane_size(&app, term(3));
+    ws.active_tab = 0;
+    app.show(ws);
+    app.window_frame();
+    app.take_sent();
+
+    app.open_overview(OverviewRequest::Show);
+    let mut view = jetty_view(&app);
+    let mut other = OverviewTab::default();
+    other.id = TabId::from(13);
+    other.terminals = vec![overview_term(term(3), StatusView::Idle)];
+    view.workspaces[0].tabs.push(other);
+    app.overview_view(view);
+    app.refresh_overview();
+    select_term(&mut app, term(3));
+    app.window_frame();
+    app.take_sent();
+    (app, three)
+}
+
+#[test]
+fn a_hidden_tabs_terminal_gets_its_last_size_back() {
+    let (mut app, three) = with_hidden_tab();
+    set_focus(&mut app, Focus::Preview);
+    app.window_frame();
+    let fit = preview_fit(&app);
+    assert_eq!(size_msgs(app.take_sent()), vec![resize(term(3), fit)]);
+
+    set_focus(&mut app, Focus::List);
+    app.window_frame();
+    app.window_frame();
+    assert_eq!(size_msgs(app.take_sent()), vec![resize(term(3), three)]);
+}
+
+#[test]
+fn size_released_resends_a_hidden_tabs_last_size() {
+    let (mut app, three) = with_hidden_tab();
+    app.inbox.push(ServerMsg::SizeReleased { term: term(3) });
+    app.drain();
+    app.window_frame();
+    app.window_frame();
+    assert_eq!(size_msgs(app.take_sent()), vec![resize(term(3), three)]);
 }
