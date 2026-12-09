@@ -158,6 +158,8 @@ A new crate needs a reason that its neighbors can't absorb. Prefer a module insi
 
 - **TDD:** write the failing test first (see the plans).
 - **Unit tests** go in-module (`#[cfg(test)] mod tests`). `core` should reach high coverage with unit tests alone.
+  - When the tests outweigh the code, move them to a child file: `#[cfg(test)] mod tests;` loading `<module>/tests.rs` (for a `mod.rs` module, a sibling `tests.rs`). They keep private access through `use super::*`.
+  - Splitting a file too large to work in means splitting the code by responsibility first; moving its tests out alone doesn't count as the split.
 - **Integration tests** go in each crate's `tests/`. End-to-end tests (a real server plus a headless client over a real socket) go in the root `tests/`.
 - **Conformance suites** cover every multi-impl trait (§1.3).
 - **Snapshot tests** (`insta`) cover text-level screen state and Overview/tree models. Never pixel snapshots in CI.
