@@ -95,7 +95,7 @@ Bar order and menu-mode letters:
 **File › Settings…** is a stub (owner). The entry is enabled and runs `Command::OpenSettings`, which shows the existing
 notice: "Settings aren't built yet. Edit `<path>`.", with the path from `jetty_platform::paths::config_path()` passed in
 by the composition root (my call: an enabled stub keeps the letter and tells the user where settings live today). No
-`Action` yet: the palette entry and the binding come with the dialog in #134.
+`Action` yet: the palette entry and the binding come with the dialog ([settings dialog design](2026-12-09-settings-dialog-design.md)).
 
 ### 2. Promote Pane to Tab
 

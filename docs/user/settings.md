@@ -7,7 +7,23 @@ change, and opacity has a limit; each says so below. A file with an error change
 the defaults.
 
 Every setting is optional: a missing one takes its default. A missing file means all defaults. An unknown key, a
-wrong type or an out-of-range value is an error, and the whole file is rejected. There is no settings screen.
+wrong type or an out-of-range value is an error, and the whole file is rejected.
+
+## The Settings dialog
+
+Open it with File > Settings..., Ctrl+, or Open Settings in the command palette. Changes preview in this window as you
+make them. Save writes the file and every window follows. Cancel or Escape puts this window back; with edits made, it
+asks "Discard changes?" first.
+
+A dot marks a row you changed. A pill on a row says when it applies: "new terminals" or "after restart".
+
+The dialog edits every single-value setting. `[keys]`, `[[profiles]]`, `font.fallbacks` and `shell` stay in the file.
+When the file has an error, a banner at the top of the dialog shows it.
+
+Open config.toml opens the file in a new tab that runs `$VISUAL`, else `$EDITOR`, through your login shell. With
+neither set, the tab prints the path and stays at a shell. Limits: a non-interactive login shell reads `.zprofile` but
+not `.zshrc`, so an `EDITOR` set only in `.zshrc` isn't seen; and only bash, zsh, sh and fish run as login shells, so
+other shells don't read their login files.
 
 Settings are in tables. Top-level keys come first in the file, before any `[table]`.
 
