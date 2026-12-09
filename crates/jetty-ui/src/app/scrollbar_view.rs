@@ -101,21 +101,24 @@ impl ClientApp {
             .iter()
             .find(|(t, _, _)| *t == drag.term)
             .and_then(|&(_, inner, outer)| pane_lane(inner, outer));
-        if let (Some(lane), Some(v)) = (lane, self.terms.get(&drag.term)) {
-            // The server's offset may lag the messages sent: count from `sent`.
-            let sb = Scrollback {
-                offset: drag.sent,
-                ..scrollback(v)
-            };
-            let target = target_offset(lane, &sb, drag.grab_dy, pos.y);
-            match drag_step(drag.sent, target) {
-                DragStep::Scroll(d) => self.scroll(drag.term, Some(d)),
-                DragStep::ToBottom => self.scroll(drag.term, None),
-                DragStep::None => {}
-            }
-            drag.sent = target;
-            self.scroll_drag = Some(drag);
+        let (Some(lane), Some(v)) = (lane, self.terms.get(&drag.term)) else {
+            // The terminal left the layout: the drag is over.
+            self.scroll_drag = None;
+            return false;
+        };
+        // The server's offset may lag the messages sent: count from `sent`.
+        let sb = Scrollback {
+            offset: drag.sent,
+            ..scrollback(v)
+        };
+        let target = target_offset(lane, &sb, drag.grab_dy, pos.y);
+        match drag_step(drag.sent, target) {
+            DragStep::Scroll(d) => self.scroll(drag.term, Some(d)),
+            DragStep::ToBottom => self.scroll(drag.term, None),
+            DragStep::None => {}
         }
+        drag.sent = target;
+        self.scroll_drag = Some(drag);
         true
     }
 

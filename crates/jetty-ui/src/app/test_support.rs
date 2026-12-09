@@ -267,8 +267,11 @@ impl ClientApp {
     }
 
     /// Runs the real `pointer` on this frame's `events`, over the panes'
-    /// layer.
+    /// layer. egui sees the same events first, so its button state (what
+    /// `pointer` checks for a lost release) is the window's.
     pub(super) fn feed(&mut self, events: Vec<Event>) {
+        let time = self.ctx.input(|i| i.time);
+        self.pass_with(time, events.clone(), |_, _| {});
         self.events = events;
         self.pointer(LayerId::background());
     }
@@ -296,6 +299,19 @@ impl ClientApp {
             pressed: false,
             modifiers: Modifiers::NONE,
         }]);
+    }
+
+    /// egui sees the primary release at `pos`, the app does not: a release
+    /// the window lost. The next `feed` is the next frame.
+    pub(super) fn lose_release(&mut self, pos: Pos2) {
+        let time = self.ctx.input(|i| i.time);
+        let release = Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        };
+        self.pass_with(time, vec![release], |_, _| {});
     }
 
     /// The pointer moves to `pos`.
