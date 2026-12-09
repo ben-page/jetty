@@ -3,8 +3,12 @@
 # update's `seq` and prints, per stage, the median and p95 in milliseconds with the sample count:
 #   server  pushed - key        the router queued the key's bytes -> the session wrote the update that answered it
 #   wire    received - pushed   written -> the client's connection reader had it
-#   client  drawn - received    arrived -> the frame that applied it was drawn (where FrameDone is sent)
-# Usage: scripts/latency-split.sh LOG...
+#   client  frame built - received   arrived -> the UI frame that applied it was built (where FrameDone is sent;
+#                                     this is the end of the client's `ui`, before tessellation, paint, wgpu submit and present)
+# The three stages do not cover two legs, and the output says so: "client input -> router" (the key is stamped when the
+# server's router queues its bytes, after the client handled it) and "paint -> present -> compositor".
+# Usage: scripts/latency-split.sh [--probe-p50 MS] LOG...
+#   --probe-p50 MS  also prints the remainder: the probe's p50 (ms) minus the sum of the three stage medians.
 #   Each LOG is one launch's server and client log together: the `jetty` latency-probe preset copies them to
 #   target/gate/latency-trace/jetty-<n>.log, so after a probe run: scripts/latency-split.sh target/gate/latency-trace/*
 #   The trace is written with JETTY_LATENCY_TRACE=1 (crates/jetty-server/src/latency.rs, crates/jetty-ui/src/latency.rs):
@@ -15,11 +19,18 @@
 #   keys; a key without a client line (its frame never drawn, or the log cut short) is counted but not split.
 #   Prints `latency-split: J of K keys joined (N logs)`, then one line per stage:
 #     server  pushed - key       n=3 p50=2.000 ms p95=3.000 ms
+#   then the line naming the two legs not covered, and with --probe-p50 the remainder line.
 #   The median of an even count is the mean of the middle two; p95 is the nearest rank (ceil(0.95 n)).
 # Exit:  0 printed · 1 no key joined · 2 usage error or an unreadable LOG
 set -euo pipefail
 
-[ $# -gt 0 ] || { echo "usage: scripts/latency-split.sh LOG..." >&2; exit 2; }
+usage() { echo "usage: scripts/latency-split.sh [--probe-p50 MS] LOG..." >&2; exit 2; }
+PROBE_P50=""
+if [ "${1:-}" = "--probe-p50" ]; then
+  [ $# -ge 2 ] && [[ "$2" =~ ^[0-9]+([.][0-9]+)?$ ]] || usage
+  PROBE_P50="$2"; shift 2
+fi
+[ $# -gt 0 ] || usage
 for log in "$@"; do
   [ -f "$log" ] && [ -r "$log" ] || { echo "latency-split: cannot read $log" >&2; exit 2; }
 done
@@ -55,17 +66,18 @@ samples() {
   ' "$@"
 }
 
-samples "$@" | sort -k1,1n -k2,2n | awk '
+samples "$@" | sort -k1,1n -k2,2n | awk -v probe="$PROBE_P50" '
   function report(stage,    rank, mid) {
     if (n == 0) return
     mid = (n % 2) ? v[(n + 1) / 2] : (v[n / 2] + v[n / 2 + 1]) / 2
+    sum += mid
     rank = int((95 * n + 99) / 100)
-    printf "%-7s %-18s n=%d p50=%.3f ms p95=%.3f ms\n", name[stage], span[stage], n, mid / 1e6, v[rank] / 1e6
+    printf "%-7s %-24s n=%d p50=%.3f ms p95=%.3f ms\n", name[stage], span[stage], n, mid / 1e6, v[rank] / 1e6
   }
   BEGIN {
     name[1] = "server"; span[1] = "pushed - key"
     name[2] = "wire";   span[2] = "received - pushed"
-    name[3] = "client"; span[3] = "drawn - received"
+    name[3] = "client"; span[3] = "frame built - received"
   }
   $1 == 0 {
     if ($3 == 0) { print "latency-split: no key joined (" $2 " keys in " $4 " log" ($4 == 1 ? "" : "s") ")" > "/dev/stderr"; failed = 1; exit 1 }
@@ -74,5 +86,10 @@ samples "$@" | sort -k1,1n -k2,2n | awk '
   }
   $1 != stage { report(stage); stage = $1; n = 0 }
   { v[++n] = $2 }
-  END { if (!failed) report(stage) }
+  END {
+    if (failed) exit 1
+    report(stage)
+    print "latency-split: not covered: client input -> router; paint -> present -> compositor"
+    if (probe != "") printf "remainder probe p50 - stages    %.3f ms (probe p50 %.3f ms - stage medians %.3f ms)\n", probe - sum / 1e6, probe, sum / 1e6
+  }
 '

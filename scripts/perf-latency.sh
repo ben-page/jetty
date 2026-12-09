@@ -54,4 +54,14 @@ cargo build --release -p jetty-latency-probe
 status=0
 target/release/latency-probe compare alacritty "$TARGET_B" --gate \
   --refresh-hz "${REFRESH_HZ:-60}" "$@" || status=$?
+
+# The jetty preset's launches leave their server and client logs, with the latency trace, here: print where
+# the key's time went, so the split lands in this run's output. Not fatal: a failed split only warns.
+if [[ "$TARGET_B" == jetty ]]; then
+  trace_logs=("$ROOT"/target/gate/latency-trace/*.log)
+  if [ -e "${trace_logs[0]}" ]; then
+    echo "== latency split (scripts/latency-split.sh, the jetty launches' traces)"
+    bash "$ROOT/scripts/latency-split.sh" "${trace_logs[@]}" || echo "warning: latency-split.sh failed (exit $?); the probe's result is unchanged" >&2
+  fi
+fi
 exit "$status"

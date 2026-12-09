@@ -4,7 +4,7 @@
 #
 # The fixture is one launch's log as the `jetty` probe preset copies it: the server's lines, then the client's, with
 # lines on other targets around them. Three keys answered at seq 3, 4 and 6, with these stages (ms):
-#   seq  pushed-key  received-pushed  drawn-received
+#   seq  pushed-key  received-pushed  frame built-received
 #   3    1.0         0.5              4.0
 #   4    2.0         0.2              8.0
 #   6    3.0         0.3              6.0
@@ -52,6 +52,20 @@ t_lines_join_only_within_one_log() {
 LOG
   run "$TMP/launch-1.log" "$TMP/launch-2.log"
   [ $rc -eq 0 ] && grep -q '^latency-split: 3 of 4 keys joined (2 logs)$' <<<"$OUT" \
+    && line server | grep -q 'n=3 p50=2.000 ms' \
+    && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc out=$OUT err=$ERR"
+}
+t_labels_and_uncovered_legs_are_named() {
+  run "$TMP/launch-1.log"
+  [ $rc -eq 0 ] && line client | grep -q 'frame built - received' \
+    && grep -q '^latency-split: not covered: client input -> router; paint -> present -> compositor$' <<<"$OUT" \
+    && ! grep -q '^remainder' <<<"$OUT" \
+    && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc out=$OUT err=$ERR"
+}
+# Stage medians 2.000 + 0.300 + 6.000 = 8.300 ms; a probe p50 of 10.5 leaves 2.200 ms.
+t_probe_p50_prints_the_remainder() {
+  run --probe-p50 10.5 "$TMP/launch-1.log"
+  [ $rc -eq 0 ] && grep -q '^remainder probe p50 - stages  *2.200 ms' <<<"$OUT" \
     && line server | grep -q 'n=3 p50=2.000 ms' \
     && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc out=$OUT err=$ERR"
 }
