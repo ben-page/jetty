@@ -15,7 +15,6 @@ It needs no tray, so everything below is reachable without one.
   including detached ones. Muted terminals are left out. The badge is hidden at 0 and shows 99+ above 99.
 - The button is drawn pressed while the Overview is open. A window that shows only the Overview has no button, and a
   window too narrow to fit it beside the menus hides it.
-
 - Workspaces are sections, with their terminals grouped by worktree when they are in a git repository. A workspace
   shows its window, or is marked detached. **Recently closed** lists sessions you can restore.
 - The filter chips (All, Needs you, Failed, Done, Working, Gone quiet, New output) narrow the list.

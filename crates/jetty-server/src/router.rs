@@ -34,6 +34,8 @@ mod overview_actions;
 mod queries;
 mod rerun;
 mod status;
+#[cfg(test)]
+mod test_support;
 mod windows;
 mod workspaces;
 

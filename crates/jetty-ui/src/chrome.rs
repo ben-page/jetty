@@ -365,6 +365,10 @@ pub fn bar_frame(colors: &ChromeColors) -> Frame {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use egui::{Color32, FontId};
+    use jetty_config::{Rgb, SCHEME_NAMES, scheme};
+
     #[test]
     fn medium_shares_one_family_name() {
         let (FontFamily::Name(a), FontFamily::Name(b)) = (medium(10.0).family, medium(12.0).family)
@@ -373,10 +377,6 @@ mod tests {
         };
         assert!(Arc::ptr_eq(&a, &b), "medium() must not allocate a name");
     }
-
-    use super::*;
-    use egui::{Color32, FontId};
-    use jetty_config::{Rgb, SCHEME_NAMES, scheme};
 
     #[test]
     fn crisp_dark_chrome_is_a_shade_off_the_terminal() {

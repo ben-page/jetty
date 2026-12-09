@@ -413,74 +413,10 @@ impl Router {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
-
-    use crossbeam_channel::{never, unbounded};
-    use jetty_core::{
-        Layout, ReportState, SessionRecord, SessionStore, SplitDir, StatusReport, StoreError,
-        TabId, WindowId,
-    };
+    use jetty_core::{Layout, ReportState, SplitDir, StatusReport, TabId, WindowId};
     use jetty_protocol::AttentionView;
-    use jetty_pty::{PtyError, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};
 
-    use crate::damage::DamageMap;
-    use crate::{NoAgents, NoContext, QueueBudget, ServerConfig};
-
-    struct NullStore;
-
-    impl SessionStore for NullStore {
-        fn load(&self) -> Result<Vec<SessionRecord>, StoreError> {
-            Ok(Vec::new())
-        }
-        fn save(&self, _items: &[SessionRecord]) -> Result<(), StoreError> {
-            Ok(())
-        }
-    }
-
-    /// Starts nothing: these tests drive the model and the status board
-    /// directly.
-    struct NoSpawner;
-
-    impl TerminalSpawner for NoSpawner {
-        fn spawn(
-            &self,
-            id: TerminalId,
-            _spec: SpawnSpec,
-            _sink: Arc<dyn TerminalSink>,
-        ) -> Result<Box<dyn TerminalIo>, PtyError> {
-            Err(PtyError::EmptyShell { id: id.get() })
-        }
-    }
-
-    fn router() -> Router {
-        let (tx, rx) = unbounded();
-        Router::new(
-            ServerConfig {
-                shell: vec!["sh".into()],
-                fallback_shells: Vec::new(),
-                scrollback: 10,
-                store: Box::new(NullStore),
-                spawner: Arc::new(NoSpawner),
-                queue_budget: QueueBudget::default(),
-                integration_dir: None,
-                shell_integration: false,
-                rerun_prompt_timeout: Duration::from_secs(1),
-                selection_limit: 1024,
-                context: Box::new(NoContext),
-                status: StatusThresholds::default(),
-                agents: Arc::new(NoAgents),
-                agent_events: crate::AgentEvents::default(),
-                hook_socket: None,
-                helper: None,
-            },
-            Instant::now(),
-            rx,
-            tx,
-            never(),
-            Arc::new(DamageMap::default()),
-        )
-        .expect("router")
-    }
+    use crate::router::test_support::router;
 
     /// A router whose window `w` holds a workspace with `n` terminals (one
     /// per tab), each registered on the status board.
@@ -515,8 +451,7 @@ mod tests {
         r.set_attention(ts[0], AttentionView::Muted);
         // Closed: gone from the count.
         let fx = r.model.close_terminal(ts[1], 0);
-        r.forget_terminal(ts[1]);
-        let _ = fx;
+        r.apply(fx);
         assert_eq!(r.needs_you_count(), 0);
     }
 

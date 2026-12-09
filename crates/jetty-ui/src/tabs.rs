@@ -334,6 +334,17 @@ fn describe_tab(resp: &egui::Response, tab: &TabInput<'_>) {
     }
 }
 
+/// The font of a tab's title, and of the hover `×` beside it, so the glyph
+/// has the title's weight: Inter Medium on the active tab, `font` (regular)
+/// on the others.
+fn title_font(active: bool, font: &FontId) -> FontId {
+    if active {
+        chrome::medium(font.size)
+    } else {
+        font.clone()
+    }
+}
+
 /// Paints a tab's fill, tint dot, title and branch label.
 fn paint_tab_face(
     painter: &egui::Painter,
@@ -351,13 +362,14 @@ fn paint_tab_face(
         None
     };
     // `dim` is readable only on the bar: on a fill, secondary text is `text`.
-    let (title_color, second_color, title_font) = if tab.active {
-        (colors.strong, colors.text, chrome::medium(font.size))
+    let (title_color, second_color) = if tab.active {
+        (colors.strong, colors.text)
     } else if hovered {
-        (colors.text, colors.text, font.clone())
+        (colors.text, colors.text)
     } else {
-        (colors.dim, colors.dim, font.clone())
+        (colors.dim, colors.dim)
     };
+    let title_font = title_font(tab.active, font);
     if let Some(fill) = fill {
         painter.rect_filled(rect, CornerRadius::same(RADIUS), fill);
     }
@@ -386,10 +398,16 @@ fn paint_tab_face(
     }
 }
 
+/// Whether the pointer at `pos` (if there is one) is on the marker `slot`:
+/// the hover close button's highlight and its click share this test.
+fn on_slot(slot: Rect, pos: Option<egui::Pos2>) -> bool {
+    pos.is_some_and(|p| slot.contains(p))
+}
+
 /// What a click at `pos` on tab `index` does: close it if the pointer is on
 /// the marker `slot` (the hover close button), otherwise select it.
 fn click_command(index: usize, slot: Rect, pos: Option<egui::Pos2>) -> Command {
-    if pos.is_some_and(|p| slot.contains(p)) {
+    if on_slot(slot, pos) {
         Command::CloseTab(index)
     } else {
         Command::SelectTab(index)
@@ -410,15 +428,13 @@ fn draw_tab(
     let painter = ui.painter();
     let slot = marker_slot(rect);
     if hovered {
-        let over = ui
-            .input(|i| i.pointer.hover_pos())
-            .is_some_and(|p| slot.contains(p));
+        let over = on_slot(slot, ui.input(|i| i.pointer.hover_pos()));
         let color = if over { colors.strong } else { colors.text };
         painter.text(
             slot.center(),
             Align2::CENTER_CENTER,
             "×",
-            font.clone(),
+            title_font(tab.active, font),
             color,
         );
     } else if let Some(m) = &tab.marker {
@@ -587,6 +603,15 @@ mod tests {
         let f = measure_font(&style);
         assert_eq!(f.family, egui::FontFamily::Name(chrome::MEDIUM.into()));
         assert_eq!(f.size, TextStyle::Button.resolve(&style).size);
+    }
+
+    #[test]
+    fn the_close_button_has_the_titles_font() {
+        let regular = FontId::proportional(13.5);
+        assert_eq!(title_font(false, &regular), regular);
+        let active = title_font(true, &regular);
+        assert_eq!(active, chrome::medium(13.5));
+        assert_ne!(active, regular);
     }
 
     #[test]
