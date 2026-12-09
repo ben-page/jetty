@@ -4,14 +4,15 @@
 //! right-aligned below it.
 //!
 //! egui sizes the modal's `Area` to what was drawn in it, so the frame is as
-//! wide as its widest line up to [`max_width`]. A right-to-left row would
-//! reach for the right edge of the space it is given (the cap), so the
-//! buttons get a row exactly as wide as the dialog: the body's width, or the
-//! buttons' own width as drawn last frame when that is wider. egui centres
-//! the modal by last frame's size, so a frame that changes the size asks
-//! for another.
+//! wide as its widest line up to [`max_width`]. The buttons get a row exactly
+//! as wide as the dialog (the body's width, or the buttons' own width as
+//! drawn last frame when that is wider, up to the cap) and are laid out left
+//! to right after a space that pushes them to its right edge, so Tab visits
+//! them in reading order. Buttons wider than the cap wrap onto more lines,
+//! left-aligned. egui centres the modal by last frame's size, so a frame that
+//! changes the size asks for another.
 
-use egui::{Align, Frame, Id, Layout, Modal, ScrollArea, Ui, vec2};
+use egui::{Align, Frame, Id, Layout, Modal, ScrollArea, TextWrapMode, Ui, vec2};
 
 /// The frame's inner margin, in points.
 pub(super) const PAD: f32 = 20.0;
@@ -35,10 +36,10 @@ pub(super) fn body_max_height(window_height: f32) -> f32 {
 }
 
 /// Shows the open dialog for one frame: `body` (scrolling when taller than
-/// [`body_max_height`]), then `buttons`, added right to left at the right
-/// edge (so a dialog adds its buttons in reverse). The dialog is no wider
-/// than [`max_width`] of `cap`, padding included, and narrower when its
-/// content is. Returns what `buttons` returns.
+/// [`body_max_height`]), then `buttons`, added left to right in reading
+/// order and right-aligned (wrapping when wider than the cap). The dialog is
+/// no wider than [`max_width`] of `cap`, padding included, and narrower when
+/// its content is. Returns what `buttons` returns.
 pub(super) fn dialog<R>(
     ctx: &egui::Context,
     cap: f32,
@@ -54,19 +55,38 @@ pub(super) fn dialog<R>(
     let remembered = ctx.data_mut(|d| *d.get_temp_mut_or_default::<f32>(remembered_id));
     let last_size = ctx.memory(|m| m.area_rect(id)).map(|r| r.size());
     let shown = Modal::new(id).frame(frame).show(ctx, |ui| {
-        ui.set_max_width(max_width(cap, window.width()) - edges);
+        let max = max_width(cap, window.width()) - edges;
+        ui.set_max_width(max);
         // At least as wide as the buttons, so the row below fits them.
-        ui.set_min_width(remembered);
+        ui.set_min_width(remembered.min(max));
         ScrollArea::vertical()
             .max_height(body_max_height(window.height()))
             .show(ui, body);
         ui.add_space(BUTTON_GAP);
-        let row = vec2(ui.min_rect().width(), ui.spacing().interact_size.y);
-        let row = ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), buttons);
-        (row.inner, row.response.rect.width())
+        let width = ui.min_rect().width();
+        let row = vec2(width, ui.spacing().interact_size.y);
+        // Buttons known to be too wide for the cap wrap onto more lines.
+        let wrap = remembered > max;
+        let layout = Layout::left_to_right(Align::Center).with_main_wrap(wrap);
+        ui.allocate_ui_with_layout(row, layout, |ui| {
+            // A button keeps its label on one line; the row wraps instead.
+            ui.style_mut().wrap_mode = Some(TextWrapMode::Extend);
+            if !wrap {
+                ui.add_space((width - remembered).max(0.0));
+            }
+            let start = ui.cursor().min;
+            let inner = buttons(ui);
+            // The buttons' width on one line; unknown once they wrapped.
+            let measured = (ui.cursor().min.y - start.y).abs() < 0.5;
+            let measured = measured.then(|| ui.min_rect().right() - start.x);
+            (inner, measured)
+        })
+        .inner
     });
     let (inner, buttons_width) = shown.inner;
-    if (buttons_width - remembered).abs() > 0.5 {
+    if let Some(buttons_width) = buttons_width
+        && (buttons_width - remembered).abs() > 0.5
+    {
         // The first frame (or one after another dialog) guessed the buttons'
         // width: draw again with the measured one.
         ctx.data_mut(|d| d.insert_temp(remembered_id, buttons_width));
@@ -205,7 +225,7 @@ mod tests {
         let (app, out) = shown(confirm(&long), AREA);
         let d = dialog_rect(&app);
         let (galley, _) = text(&out, &long);
-        assert!(d.width() <= NARROW + 2.0 * PAD, "{d:?}");
+        assert!(d.width() <= NARROW, "{d:?}");
         assert!(galley.rows.len() > 1, "{} rows", galley.rows.len());
     }
 
@@ -253,6 +273,42 @@ mod tests {
             }
             let settled = last.map(|(_, delay)| delay);
             assert_eq!(settled, Some(std::time::Duration::MAX), "{name}");
+        }
+    }
+
+    #[test]
+    fn buttons_wider_than_a_very_narrow_window_wrap_and_stay_on_screen() {
+        for w in [320.0, 280.0, 240.0] {
+            let screen = window(w, 600.0);
+            let rerun = Dialog::Rerun {
+                session: jetty_protocol::SessionId::from(1),
+                command: "make".to_owned(),
+                label: "Reopen “logs”?".to_owned(),
+                launch: None,
+                missing: None,
+            };
+            let mut app = ClientApp::for_test();
+            app.dialog = Some(rerun);
+            app.show_dialog(screen, 8, Vec::new());
+            let out = app.show_dialog(screen, 1, Vec::new());
+            let d = dialog_rect(&app);
+            assert!(d.width() <= max_width(WIDE, w) + 0.5, "{w}: {d:?}");
+            let delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            assert_eq!(delay, std::time::Duration::MAX, "{w}: settled");
+            let labels = ["Reopen and Run", "Just Reopen", "Cancel"];
+            let rects: Vec<Rect> = labels.iter().map(|l| button(&out, l)).collect();
+            for (label, b) in labels.iter().zip(&rects) {
+                assert!(screen.contains_rect(*b), "{w} {label}: {b:?}");
+                assert!(d.contains_rect(*b), "{w} {label}: {b:?} in {d:?}");
+            }
+            // Still read left to right, then top to bottom.
+            for pair in rects.windows(2) {
+                let (a, b) = (pair[0], pair[1]);
+                assert!(
+                    a.right() < b.left() || a.bottom() <= b.top(),
+                    "{w}: {a:?} before {b:?}"
+                );
+            }
         }
     }
 

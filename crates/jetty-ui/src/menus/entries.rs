@@ -249,8 +249,8 @@ pub(super) fn tab_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
     v
 }
 
-/// New, rename and switch workspaces; move the active tab to another; the scratch terminal, which belongs to the workspace
-/// (ADR-0014).
+/// New, rename and switch workspaces; move the active tab to another; the
+/// scratch terminal, which belongs to the workspace (ADR-0014).
 pub(super) fn workspace_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
     let switch = if cx.workspaces.is_empty() {
         vec![Entry::note("No workspaces")]

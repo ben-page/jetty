@@ -646,8 +646,8 @@ fn every_entry_with_an_action_shows_its_shortcut() {
 fn tab_menu_offers_tab_style_and_position() {
     let f = fixture();
     for (cx, top_on, bottom_on) in [(full(&f), true, false), (bare(&f), false, true)] {
-        let view = menu_entries(top("Tab"), &cx);
-        let pos = view.iter().find(|e| e.label == "Tab Position").unwrap();
+        let tab = menu_entries(top("Tab"), &cx);
+        let pos = tab.iter().find(|e| e.label == "Tab Position").unwrap();
         assert_eq!(pos.letter, Some('o'));
         let EntryKind::Submenu(sub) = &pos.kind else {
             panic!("Tab Position is not a submenu");
@@ -670,8 +670,8 @@ fn tab_menu_offers_tab_style_and_position() {
                 bottom_on
             )
         );
-        // Tab Style comes first (D3).
-        let at = |l: &str| view.iter().position(|e| e.label == l).unwrap();
+        // Tab Style sits right above Tab Position.
+        let at = |l: &str| tab.iter().position(|e| e.label == l).unwrap();
         assert_eq!(at("Tab Position"), at("Tab Style") + 1);
     }
 }

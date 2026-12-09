@@ -152,8 +152,10 @@ fn close_row(ui: &mut Ui) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use egui::{FullOutput, Shape};
+
     use super::*;
-    use crate::app::{ClientApp, Dialog};
+    use crate::app::test_support::AREA;
 
     #[test]
     fn a_failed_open_names_the_error_and_the_address() {
@@ -163,8 +165,6 @@ mod tests {
             "Could not open the user guides: no xdg-open. They are at https://github.com/ben-page/jetty/blob/main/docs/user/README.md."
         );
     }
-
-    use egui::{FullOutput, Shape};
 
     #[test]
     fn shortcuts_draw_each_key_in_a_box() {
@@ -219,8 +219,6 @@ mod tests {
         }
         assert_eq!(merged.len(), 3, "painted boxes: {merged:?}");
     }
-
-    use crate::app::test_support::AREA;
 
     fn about_shown(app: &mut ClientApp, frames: usize) -> FullOutput {
         app.dialog = Some(Dialog::About);

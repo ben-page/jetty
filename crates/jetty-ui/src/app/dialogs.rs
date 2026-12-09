@@ -90,8 +90,8 @@ impl ClientApp {
                     ui.label(text.as_str());
                 };
                 let (confirmed, cancel) = dialog_frame::dialog(&ctx, NARROW, body, |ui| {
-                    let cancel = ui.button("Cancel").clicked();
-                    (ui.button(*ok).clicked(), cancel)
+                    let confirmed = ui.button(*ok).clicked();
+                    (confirmed, ui.button("Cancel").clicked())
                 });
                 if confirmed {
                     match then {
@@ -190,8 +190,8 @@ fn rename_dialog(
         enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
     };
     let (rename, cancel) = dialog_frame::dialog(ctx, NARROW, body, |ui| {
-        let cancel = ui.button("Cancel").clicked();
-        (ui.button("Rename").clicked(), cancel)
+        let rename = ui.button("Rename").clicked();
+        (rename, ui.button("Cancel").clicked())
     });
     if rename || enter {
         *close = true;
@@ -291,11 +291,10 @@ fn show_consent(ctx: &Context, c: &mut ConsentDialog) -> ConsentPick {
     };
     let button = dialog_frame::dialog(ctx, WIDE, body, |ui| {
         let mut button = None;
-        // Right to left: Add, Not now, Never read left to right.
         for (label, p) in [
-            ("Never", ConsentPick::Never),
-            ("Not now", ConsentPick::NotNow),
             ("Add", ConsentPick::Add),
+            ("Not now", ConsentPick::NotNow),
+            ("Never", ConsentPick::Never),
         ] {
             if ui.button(label).clicked() {
                 button = Some(p);
@@ -335,10 +334,9 @@ fn show_rerun(ctx: &Context, command: &str, label: &str) -> RerunPick {
         });
     };
     let (run, reopen, cancel) = dialog_frame::dialog(ctx, WIDE, body, |ui| {
-        // Right to left: Reopen and Run, Just Reopen, Cancel read left to right.
-        let cancel = ui.button("Cancel").clicked();
+        let run = ui.button("Reopen and Run").clicked();
         let reopen = ui.button("Just Reopen").clicked();
-        (ui.button("Reopen and Run").clicked(), reopen, cancel)
+        (run, reopen, ui.button("Cancel").clicked())
     });
     if run || reopen {
         RerunPick::Reopen { run }
@@ -596,8 +594,13 @@ mod tests {
 
     /// A press of Enter.
     fn enter() -> Vec<egui::Event> {
+        press(Key::Enter)
+    }
+
+    /// A press of `key`.
+    fn press(key: Key) -> Vec<egui::Event> {
         vec![egui::Event::Key {
-            key: Key::Enter,
+            key,
             physical_key: None,
             pressed: true,
             repeat: false,
@@ -644,6 +647,48 @@ mod tests {
                 !commands.contains(&egui::ViewportCommand::Close),
                 "{name}: {commands:?}"
             );
+        }
+    }
+
+    #[test]
+    fn tab_then_space_picks_the_first_button_read_left_to_right() {
+        // Enter picks nothing, so Tab and Space are the keyboard's way to a
+        // button: the first Tab lands on the leftmost one.
+        let mut view = jetty_protocol::ConsentView::default();
+        view.adapter = "claude-code".into();
+        view.addition = "{ \"hooks\": {} }".into();
+        let cases = [
+            (
+                "Confirm",
+                Dialog::Confirm {
+                    text: "Detach?".into(),
+                    ok: "Detach",
+                    then: Confirmed::Send(vec![ClientMsg::Detach]),
+                },
+                ClientMsg::Detach,
+            ),
+            (
+                "Consent",
+                Dialog::Consent(ConsentDialog::new(view)),
+                ClientMsg::Consent {
+                    adapter: "claude-code".into(),
+                    choice: jetty_protocol::ConsentChoice::Add,
+                },
+            ),
+            (
+                "Re-run",
+                rerun_dialog(&closed(4, Some("make")), "make", None, None),
+                rerun_choice(SessionId::from(4), true, None),
+            ),
+        ];
+        for (name, d, picked) in cases {
+            let mut app = ClientApp::for_test();
+            app.dialog = Some(d);
+            app.show_dialog(super::super::test_support::AREA, 3, Vec::new());
+            app.show_dialog(super::super::test_support::AREA, 1, press(Key::Tab));
+            app.show_dialog(super::super::test_support::AREA, 1, press(Key::Space));
+            assert_eq!(app.take_sent(), vec![picked], "{name}");
+            assert!(app.dialog.is_none(), "{name}: closed");
         }
     }
 
