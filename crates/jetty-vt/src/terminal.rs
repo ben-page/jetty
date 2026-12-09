@@ -1,5 +1,6 @@
 //! `Terminal`: the embedder's facade over the parser, the state and the queries.
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use crate::config::{Config, Size};
@@ -10,8 +11,8 @@ use crate::input::{self, KeyEvent, MouseEvent};
 use crate::ops::{self, Ctx};
 use crate::parser::Parser;
 use crate::query::{
-    self, Direction, LinkAt, QueryError, RangeStep, Search, SearchStep, SpanKind, TextProgress,
-    TextRange, TextShape,
+    self, Direction, LineText, LinkAt, QueryError, RangeStep, Search, SearchStep, SpanKind,
+    TextProgress, TextRange, TextShape,
 };
 use crate::state::{CursorShape, DecMode, KittyFlags, Modes, State};
 
@@ -331,6 +332,34 @@ impl Terminal {
     /// [`QueryError`] when `at` is stale or on the other screen.
     pub fn link_at(&self, at: Position) -> Result<Option<LinkAt<'_>>, QueryError> {
         query::link_at(&self.state, at)
+    }
+
+    /// The working folder, as the raw OSC 7 payload (for example `file://host/path`), that was current at the
+    /// nearest shell mark at or above `at` that has one; `None` when no such mark is held.
+    ///
+    /// # Errors
+    ///
+    /// [`QueryError`] when `at` is stale or on the other screen.
+    pub fn cwd_at(&self, at: Position) -> Result<Option<Arc<[u8]>>, QueryError> {
+        query::cwd_at(&self.state.screens, at)
+    }
+
+    /// Replaces `out` with the text of the logical line holding `at`, cut to the window of at most `max_rows` rows
+    /// and `max_bytes` bytes centred on `at`, and returns the byte offset of `at` in `out.text`.
+    ///
+    /// `out`'s buffers are reused, so a reused `out` allocates nothing once it has grown.
+    ///
+    /// # Errors
+    ///
+    /// [`QueryError`] when `at` is stale or on the other screen.
+    pub fn line_text(
+        &self,
+        at: Position,
+        max_rows: usize,
+        max_bytes: usize,
+        out: &mut LineText,
+    ) -> Result<usize, QueryError> {
+        query::line_text(&self.state.screens, at, max_rows, max_bytes, out)
     }
 
     /// The output of the command that holds `at`.

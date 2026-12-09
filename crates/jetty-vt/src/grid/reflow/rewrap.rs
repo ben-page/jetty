@@ -1,5 +1,7 @@
 //! Re-splitting logical lines into rows of a new width.
 
+use std::sync::Arc;
+
 use super::super::position::LineOffset;
 use super::super::{Cell, CellKind, MarkKinds, Row};
 
@@ -15,6 +17,7 @@ pub(super) struct Rewrapped {
 struct Metadata {
     marks: MarkKinds,
     exit_status: Option<i32>,
+    cwd: Option<Arc<[u8]>>,
 }
 
 /// Rewraps rows fed in order, reusing the buffers of rows it has consumed before allocating new ones.
@@ -60,6 +63,7 @@ impl Rewrapper {
         self.pending = Some(Metadata {
             marks: row.marks(),
             exit_status: row.exit_status(),
+            cwd: row.cwd().cloned(),
         });
         self.copy_content(&row);
         self.apply_metadata();
@@ -138,6 +142,9 @@ impl Rewrapper {
         row.set_marks(row.marks() | pending.marks);
         if pending.exit_status.is_some() {
             row.set_exit_status(pending.exit_status);
+        }
+        if pending.cwd.is_some() {
+            row.set_cwd(pending.cwd);
         }
     }
 

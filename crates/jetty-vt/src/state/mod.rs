@@ -22,11 +22,16 @@ pub(crate) use sync::SyncState;
 pub(crate) use title::{MAX_TITLE_BYTES, SavedTitles, TitleState};
 pub(crate) use viewport::Viewport;
 
+use std::sync::Arc;
+
 use crate::config::Config;
 use crate::grid::{Links, Styles};
 
 /// The modes xterm keeps through a full reset because their defaults come from resources, not from the terminal.
 const KEPT_BY_RIS: [DecMode; 2] = [DecMode::AlternateScroll, DecMode::UrgencyOnBell];
+
+/// The longest OSC 7 payload kept as the working folder; a longer one leaves the folder unknown.
+pub(crate) const MAX_CWD_BYTES: usize = 4096;
 
 /// Everything a terminal remembers between bytes. Each field is owned by one module; the operations in `ops` take
 /// the whole aggregate and touch the parts they need.
@@ -45,6 +50,9 @@ pub(crate) struct State {
     pub(crate) title: TitleState,
     pub(crate) sync: SyncState,
     pub(crate) viewport: Viewport,
+    /// The raw payload of the last OSC 7, shared with the rows the shell marks stamp; `None` when none came, it was
+    /// empty or it was over [`MAX_CWD_BYTES`].
+    pub(crate) cwd: Option<Arc<[u8]>>,
 }
 
 impl State {
@@ -59,6 +67,7 @@ impl State {
             title: TitleState::default(),
             sync: SyncState::default(),
             viewport: Viewport::default(),
+            cwd: None,
             config,
         }
     }
@@ -82,6 +91,7 @@ impl State {
             title: _,
             sync,
             viewport,
+            cwd,
         } = self;
         screens.reset();
         let kept = KEPT_BY_RIS.map(|mode| (mode, modes.dec(mode)));
@@ -95,5 +105,6 @@ impl State {
         *last_printed = None;
         sync.end();
         *viewport = Viewport::default();
+        *cwd = None;
     }
 }

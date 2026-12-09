@@ -1,6 +1,7 @@
 //! `Row`: a line of cells plus the metadata that belongs to the line.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use super::{Cell, CellKind, StyleId};
 
@@ -25,13 +26,15 @@ flags! {
 #[derive(Debug, Default)]
 struct Extras {
     exit_status: Option<i32>,
+    /// The raw OSC 7 payload that was current at the row's last shell mark.
+    cwd: Option<Arc<[u8]>>,
     /// Zero-width characters per column, in column order.
     zero_width: Vec<(usize, String)>,
 }
 
 impl Extras {
     fn is_empty(&self) -> bool {
-        self.exit_status.is_none() && self.zero_width.is_empty()
+        self.exit_status.is_none() && self.cwd.is_none() && self.zero_width.is_empty()
     }
 }
 
@@ -100,6 +103,12 @@ impl Row {
         self.extras.as_ref().and_then(|extras| extras.exit_status)
     }
 
+    /// The raw OSC 7 payload that was current when the row's last shell mark was recorded.
+    #[must_use]
+    pub fn cwd(&self) -> Option<&Arc<[u8]>> {
+        self.extras.as_ref().and_then(|extras| extras.cwd.as_ref())
+    }
+
     /// The zero-width characters attached to the cell at `col`; empty if none.
     #[must_use]
     pub fn zero_width(&self, col: usize) -> &str {
@@ -165,6 +174,16 @@ impl Row {
             self.extras.get_or_insert_with(Box::default).exit_status = status;
         } else if let Some(extras) = &mut self.extras {
             extras.exit_status = None;
+        }
+        self.prune_extras();
+    }
+
+    /// Stores the working folder of a mark on this row, replacing any earlier one; `None` clears it.
+    pub(crate) fn set_cwd(&mut self, cwd: Option<Arc<[u8]>>) {
+        if cwd.is_some() {
+            self.extras.get_or_insert_with(Box::default).cwd = cwd;
+        } else if let Some(extras) = &mut self.extras {
+            extras.cwd = None;
         }
         self.prune_extras();
     }

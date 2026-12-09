@@ -1,5 +1,6 @@
 //! Read-only questions about the text a terminal holds: extraction, search, spans and shell marks.
 
+mod line_text;
 mod lines;
 mod links;
 mod marks;
@@ -7,13 +8,15 @@ mod search;
 mod spans;
 mod text;
 
+pub use line_text::LineText;
 pub use links::LinkAt;
 pub use search::{CaseMode, PatternKind, RangeStep, Search, SearchError, SearchStep};
 pub use spans::SpanKind;
 pub use text::{TextProgress, TextShape};
 
+pub(crate) use line_text::line_text;
 pub(crate) use links::link_at;
-pub(crate) use marks::{command_output, prompt};
+pub(crate) use marks::{command_output, cwd_at, prompt};
 pub(crate) use search::search;
 pub(crate) use search::search_range;
 pub(crate) use spans::span;

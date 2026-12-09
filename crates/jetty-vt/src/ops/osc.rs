@@ -1,16 +1,23 @@
 //! OSC sequences that report something to the host (working directory, notifications, progress, shell marks) and
 //! OSC 8 hyperlinks.
 
+use std::sync::Arc;
+
 use crate::event::{Event, Notification, NotifySource, ProgressReport, ProgressState, ShellMark};
 use crate::grid::{LinkId, Refused};
 use crate::ops::{Ctx, sgr};
-use crate::state::{CursorShape, State};
+use crate::state::{CursorShape, MAX_CWD_BYTES, State};
 
 /// The longest URI, and the longest `id`, an OSC 8 link keeps; a longer one is dropped.
 const MAX_LINK_BYTES: usize = 4096;
 
 /// The working directory changed (`OSC 7`). The payload is reported raw, empty included.
+///
+/// The terminal also keeps the payload, for the shell marks that follow: an empty one, or one over
+/// [`MAX_CWD_BYTES`], leaves the folder unknown.
 pub(crate) fn cwd(ctx: &mut Ctx<'_>, payload: &[u8]) {
+    ctx.state.cwd =
+        (!payload.is_empty() && payload.len() <= MAX_CWD_BYTES).then(|| Arc::from(payload));
     ctx.emit(Event::Cwd(payload.to_vec()));
 }
 

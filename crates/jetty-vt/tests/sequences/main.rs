@@ -4,6 +4,7 @@
 mod shared;
 
 mod keyboard;
+mod marks_cwd;
 mod modes;
 mod osc;
 mod replies;

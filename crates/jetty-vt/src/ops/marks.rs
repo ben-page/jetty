@@ -73,6 +73,7 @@ pub(crate) fn record(ctx: &mut Ctx<'_>, mark: &ShellMark) {
     let Some(action) = classify(mark) else {
         return;
     };
+    let cwd = ctx.state.cwd.clone();
     let screen = ctx.screen();
     if action.fresh_line && (screen.cursor.col() != 0 || screen.cursor.pending_wrap()) {
         screen.carriage_return();
@@ -80,6 +81,7 @@ pub(crate) fn record(ctx: &mut Ctx<'_>, mark: &ShellMark) {
     }
     let row = screen.grid.row_mut(screen.cursor.row());
     row.set_marks(row.marks() | action.kinds);
+    row.set_cwd(cwd);
     if action.kinds.contains(MarkKinds::COMMAND_END) {
         row.set_exit_status(action.exit_status);
     }

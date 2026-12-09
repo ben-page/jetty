@@ -1,5 +1,7 @@
 //! Navigating the shell marks.
 
+use std::sync::Arc;
+
 use super::lines::Lines;
 use super::{Direction, QueryError, TextRange, active_point, to_position};
 use crate::grid::{MarkKinds, Point, Position};
@@ -66,4 +68,16 @@ pub(crate) fn command_output(
 
 fn has_mark(lines: Lines<'_>, row: i64, kind: MarkKinds) -> bool {
     lines.row(row).is_some_and(|row| row.marks().contains(kind))
+}
+
+/// The working folder (the raw OSC 7 payload) stored on the nearest marked row at or above `at` that has one.
+///
+/// A marked row stored without a folder is skipped. The walk goes up to the top of the scrollback and allocates
+/// nothing.
+pub(crate) fn cwd_at(screens: &Screens, at: Position) -> Result<Option<Arc<[u8]>>, QueryError> {
+    let at = active_point(screens, at)?;
+    let lines = Lines::new(&screens.active().grid);
+    Ok((lines.top()..=at.row)
+        .rev()
+        .find_map(|row| lines.row(row)?.cwd().cloned()))
 }
