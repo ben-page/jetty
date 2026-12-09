@@ -39,28 +39,36 @@ impl Router {
         }
     }
 
-    /// Stamps a key whose bytes were just queued for `term`, for the latency trace (see `crate::latency`).
-    fn stamp_key(&self, term: TerminalId, wrote: bool) {
-        if wrote && self.latency.on() {
-            self.latency
-                .key(CoreTerminalId::from(term), jetty_platform::monotonic_ns());
+    /// The clock for a key's stamp, read before its bytes are encoded and queued so the stamp does not
+    /// include the encode and the queueing; `None` (no clock read) while the latency trace is off.
+    fn key_clock(&self) -> Option<u64> {
+        self.latency.on().then(jetty_platform::monotonic_ns)
+    }
+
+    /// Stamps a key at `at` (from [`Self::key_clock`]) if its bytes were queued for `term`, for the latency
+    /// trace (see `crate::latency`).
+    fn stamp_key(&self, term: TerminalId, wrote: bool, at: Option<u64>) {
+        if let (true, Some(at)) = (wrote, at) {
+            self.latency.key(CoreTerminalId::from(term), at);
         }
     }
 
     pub(super) fn key(&mut self, w: WindowId, term: TerminalId, event: &KeyEvent) {
+        let at = self.key_clock();
         let wrote = self.encode_and_write(Reach::Shown, w, term, "key", |st, out| {
             st.encode_key(event, out);
         });
         let pressed = wrote && event.kind != KeyKind::Release;
-        self.stamp_key(term, pressed);
+        self.stamp_key(term, pressed, at);
         self.typed(term, pressed);
     }
 
     pub(super) fn text(&mut self, w: WindowId, term: TerminalId, text: &str) {
+        let at = self.key_clock();
         let wrote = self.encode_and_write(Reach::Shown, w, term, "text", |st, out| {
             st.encode_text(text, out);
         });
-        self.stamp_key(term, wrote);
+        self.stamp_key(term, wrote, at);
         self.typed(term, wrote);
     }
 
