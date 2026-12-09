@@ -113,29 +113,36 @@ impl ClientApp {
         true
     }
 
-    /// Draws each pane's scrollbar (the scratch terminal's too). A bar is
-    /// active while scrolled back, while its offset changes, while the pointer
-    /// is near the grid's right edge or its thumb is dragged; it fades after.
-    /// The track shows only while the lane is hovered.
-    pub(super) fn draw_scrollbars(&mut self, ui: &Ui) {
+    /// Draws the tab's panes' scrollbars; call it before the scratch terminal
+    /// is drawn, which then covers any bar under it.
+    pub(super) fn draw_tab_scrollbars(&mut self, ui: &Ui) {
+        self.draw_bars(ui, false);
+    }
+
+    /// Draws the scratch terminal's scrollbar; call it after the scratch
+    /// terminal is drawn, so the bar is over its fill. Also brings the
+    /// last-seen offsets up to date, so call it last.
+    pub(super) fn draw_scratch_scrollbars(&mut self, ui: &Ui) {
+        self.draw_bars(ui, true);
+    }
+
+    /// Draws the scrollbars of the tab's panes, or of the scratch terminal. A
+    /// bar is active while scrolled back, while its offset changes, while the
+    /// pointer is near the grid's right edge or its thumb is dragged; it fades
+    /// after. The track shows only while the lane is hovered.
+    fn draw_bars(&mut self, ui: &Ui, scratch: bool) {
         let (now, hover) = ui.input(|i| (i.time, i.pointer.hover_pos()));
         let layer = ui.layer_id();
         let hover = hover.filter(|p| self.ctx.layer_id_at(*p) == Some(layer));
         let hover_term = hover.and_then(|p| self.top_pane(p)).map(|(t, _, _)| *t);
         let visuals = ui.visuals();
         let (thumb_color, track_color) = (visuals.weak_text_color(), visuals.extreme_bg_color);
-        let base = ui.painter();
-        // The scratch terminal covers the top of the pane area, full width:
-        // the tab's bars are clipped below it.
-        let below_scratch = self.geom.scratch.map(|s| {
-            let clip = base.clip_rect();
-            base.with_clip_rect(Rect::from_min_max(pos2(clip.min.x, s.max.y), clip.max))
-        });
-        let tab_panes = self.geom.tab_panes().len();
+        let painter = ui.painter();
+        let (tab, scratch_panes) = self.geom.panes.split_at(self.geom.tab_panes().len());
         let dragged = self.scroll_drag.map(|d| d.term);
         let ppp = self.ppp;
         let mut next: Option<f64> = None;
-        for (i, &(term, inner, outer)) in self.geom.panes.iter().enumerate() {
+        for &(term, inner, outer) in if scratch { scratch_panes } else { tab } {
             let Some(v) = self.terms.get(&term) else {
                 continue;
             };
@@ -165,10 +172,6 @@ impl ClientApp {
             if alpha <= 0.0 {
                 continue;
             }
-            let painter = match &below_scratch {
-                Some(clipped) if i < tab_panes => clipped,
-                _ => base,
-            };
             if here.is_some_and(|p| lane.contains(p)) {
                 painter.rect_filled(
                     snap_rect(lane, ppp),
@@ -184,11 +187,14 @@ impl ClientApp {
                 );
             }
         }
-        // Panes skipped above (hidden, alternate screen, no history) keep up
-        // with their offset, so one coming back is not taken for a change.
-        for (term, (_, seen)) in &mut self.scroll_fades {
-            if let Some(v) = self.terms.get(term) {
-                *seen = v.display_offset;
+        // Panes skipped (hidden, alternate screen, no history) keep up with
+        // their offset, so one coming back is not taken for a change. After
+        // the scratch terminal's bar, the last to read them.
+        if scratch {
+            for (term, (_, seen)) in &mut self.scroll_fades {
+                if let Some(v) = self.terms.get(term) {
+                    *seen = v.display_offset;
+                }
             }
         }
         if let Some(after) = next.and_then(|s| Duration::try_from_secs_f64(s).ok()) {
@@ -215,11 +221,14 @@ mod tests {
         app
     }
 
-    /// One frame of `draw_scrollbars` at `time`, the pointer moved to
+    /// One frame of the scrollbar drawing at `time`, the pointer moved to
     /// `hover` first: the repaint it asked for.
     fn draw(app: &mut ClientApp, time: f64, hover: Option<Pos2>) -> Duration {
         app.hover(time, hover);
-        app.pass(time, |app, ui| app.draw_scrollbars(ui))
+        app.pass(time, |app, ui| {
+            app.draw_tab_scrollbars(ui);
+            app.draw_scratch_scrollbars(ui);
+        })
     }
 
     fn scroll_to(app: &mut ClientApp, offset: u32) {

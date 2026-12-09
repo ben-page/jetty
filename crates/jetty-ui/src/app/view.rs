@@ -370,9 +370,11 @@ impl ClientApp {
             }
         }
         self.draw_lines(ui);
+        self.draw_tab_scrollbars(ui);
+        // The scratch terminal covers the tab's bars under it; its own bar
+        // comes after, over its fill.
         self.draw_scratch(ui);
-        // After the scratch terminal, so its bar is drawn over its fill.
-        self.draw_scrollbars(ui);
+        self.draw_scratch_scrollbars(ui);
         self.draw_search_bar(ui);
         self.draw_select_hint(ui);
         if let Some((rects, grid)) = overview {
