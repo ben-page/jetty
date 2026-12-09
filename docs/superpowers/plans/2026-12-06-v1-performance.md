@@ -1156,10 +1156,9 @@ W16, or stays NOT MEASURED on its issue.
 - **On `main`:** Tasks 0–3 and 6 (§ Done).
 - **Parked:** Task 7 at `plan/v1-perf-task7-parked` (`de07f59`; gate green there at 743 passed, 0 failed, on a base
   337 commits old). It is redone as W10 (D3).
-- **On `plan/v1-perf-wave`, not landed (2026-12-08):** W0 (no mismatch), W2, W3, W4 and the tooling review's fix wave
-  (`d8bf29d..78da49d` plus this status). W1 waits for polish B and the input plan (D1).
-- **On the branch too:** W4b (added 2026-12-08, owner; `8220688..5aa8f67`).
-- **Not started:** W1, W5–W16.
+- **Landed with the tooling segment (2026-12-09, owner):** W0 (no mismatch), W2, W3, W4, the tooling review's fix
+  wave, and W4b (added 2026-12-08, owner). Polish B and the input plan are on `main`, so D1 is met.
+- **Not started:** W1 (next), W5–W16.
 - **Measured informally while refreshing** (2026-12-08, `vt-diff mem`, release build, load 7–8, not gate-grade): § D8.
 - **NOT MEASURED at writing:** every gate on today's tree; the engine gate; the switch A/B; tray RSS; client RSS since
   ADR-0014; idle CPU with the context host and tray; latency since jetty-vt 09.
