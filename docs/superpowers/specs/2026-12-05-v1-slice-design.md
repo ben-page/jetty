@@ -100,7 +100,7 @@ Crates (standards §1.2; names use the `jetty-` prefix (ADR-0010)):
 | `jetty-persist` | `SessionStore` implementation: session records, Recently closed, and the detached-workspace layout as JSON files under `$XDG_STATE_HOME/<app>/` (atomic write-rename). |
 | `jetty-config` | TOML settings with live reload: font family/size, color scheme, tab style (wrap/scroll), scrollback lines, keybinding overrides. Validation with clear errors. |
 | `jetty-server` (lib) | Orchestration: server event loop, client registry, per-client pacer, socket listener with peer checks and handshake timeout. |
-| `jetty-render` | The wgpu grid renderer (rewritten to the standards from the spike's lessons): partial atlas uploads, procedural box/block drawing, emoji font routing, glyphs drawn over a background layer (ADR-0026). |
+| `jetty-render` | The wgpu grid renderer (rewritten to the standards from the spike's lessons): partial atlas uploads, procedural box/block drawing, emoji font routing, glyphs drawn over a background layer (ADR-0027). |
 | `jetty-ui` | egui chrome: tab bar, split panes, menus, context menus, selection, scrollback UI, shortcuts. |
 | `jetty-platform` | Linux: socket path and peer credentials, process-cwd fallback via `/proc`. |
 | `apps/server`, `apps/client` | Thin composition roots. The client starts the server if it isn't running. |
@@ -171,7 +171,7 @@ Data flow:
 
 - Atlas: start at 512² and grow; upload only the dirty sub-rectangles.
 - Box-drawing (U+2500–257F) and block elements (U+2580–259F) drawn procedurally to fill the cell.
-- Glyphs overflow their cells over a background layer drawn first (ADR-0026; the v1 renderer clipped them to their cells).
+- Glyphs overflow their cells over a background layer drawn first (ADR-0027; the v1 renderer clipped them to their cells).
 - The emoji font is a setting (default `Noto Color Emoji`), chosen by Unicode Emoji_Presentation.
 - Underline and DIM rendered. Cursor styles: block, beam, underline (from DECSCUSR).
 
