@@ -29,11 +29,13 @@ pub struct ChromeColors {
     pub active: Color32,
     /// Pop-ups and windows.
     pub popup: Color32,
-    /// Emphasised text.
+    /// Emphasised text; readable on `bg`, `hover` and `active`.
     pub strong: Color32,
-    /// Ordinary chrome text.
+    /// Ordinary chrome text; readable on `bg`, `hover`, `popup` and `active`.
     pub text: Color32,
-    /// De-emphasised text.
+    /// De-emphasised text. Guarded only against `bg` and `popup`: draw it on
+    /// unfilled chrome and in pop-ups, never on a `hover` or `active` fill
+    /// (use `text` there).
     pub dim: Color32,
 }
 
@@ -109,17 +111,16 @@ pub fn chrome_colors(scheme: &ColorScheme) -> ChromeColors {
         mix(bg, fg, 0.10),
         mix(bg, fg, 0.06),
     );
-    let fills = [bar, hover, active];
     let dark = luminance(bg) < 0.5;
-    let guard = |c: Rgb| ensure_contrast(c, &fills, MIN_CONTRAST, dark);
+    let guard = |c: Rgb, fills: &[Rgb]| ensure_contrast(c, fills, MIN_CONTRAST, dark);
     ChromeColors {
         bg: color32(bar),
         hover: color32(hover),
         active: color32(active),
         popup: color32(popup),
-        strong: color32(guard(fg)),
-        text: color32(guard(mix(fg, bg, 0.25))),
-        dim: color32(guard(scheme.palette[8])),
+        strong: color32(guard(fg, &[bar, hover, active])),
+        text: color32(guard(mix(fg, bg, 0.25), &[bar, hover, popup, active])),
+        dim: color32(guard(scheme.palette[8], &[bar, popup])),
     }
 }
 
@@ -308,12 +309,19 @@ mod tests {
 
     #[test]
     fn chrome_text_is_readable_on_every_scheme() {
+        // Fill matrix: strong on bg, hover, active; text on bg, hover, popup,
+        // active; dim on bg and popup only (never on a hover or active fill).
         for name in SCHEME_NAMES {
             let c = chrome_colors(&scheme(name).unwrap());
-            for (what, text) in [("strong", c.strong), ("text", c.text), ("dim", c.dim)] {
-                for (fname, fill) in [("bg", c.bg), ("hover", c.hover), ("active", c.active)] {
+            let matrix = [
+                ("strong", c.strong, vec![c.bg, c.hover, c.active]),
+                ("text", c.text, vec![c.bg, c.hover, c.popup, c.active]),
+                ("dim", c.dim, vec![c.bg, c.popup]),
+            ];
+            for (what, text, fills) in matrix {
+                for fill in fills {
                     let r = ratio(text, fill);
-                    assert!(r >= 4.5, "{name}: {what} on {fname} is {r:.2}");
+                    assert!(r >= 4.5, "{name}: {what} on {fill:?} is {r:.2}");
                 }
             }
         }
@@ -329,15 +337,8 @@ mod tests {
 
     #[test]
     fn the_guard_leaves_a_readable_dim_colour_alone() {
-        let c = chrome_colors(&scheme("crisp-light").unwrap());
-        assert_eq!(c.dim, Color32::from_rgb(0x4e, 0x51, 0x57));
-    }
-
-    #[test]
-    fn the_guard_lifts_crisp_darks_dim_only_a_little() {
-        // #8b8d96 reads 3.97:1 on the active fill; the least lift that reaches 4.5.
         let c = chrome_colors(&scheme("crisp-dark").unwrap());
-        assert_eq!(c.dim, Color32::from_rgb(0x94, 0x96, 0x9e));
+        assert_eq!(c.dim, Color32::from_rgb(0x8b, 0x8d, 0x96));
     }
 
     #[test]
