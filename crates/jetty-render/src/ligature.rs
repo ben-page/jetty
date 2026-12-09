@@ -3,9 +3,9 @@
 //! Each cell is normally shaped alone. With ligatures on, [`LigaturePlanner::plan`] finds the
 //! runs of a row a font draws differently when shaped together (`->`, `=>`, `!=`, `===`, `::`):
 //! only runs of 2 to [`MAX_LIGATURE_RUN`] ASCII-punctuation cells with one style are candidates,
-//! so letters (`fi`, `www`) are never joined. The grid then draws a joined run as one glyph from
-//! its first cell, clipped to the run; the other cells keep their background, underline and
-//! strike and draw no glyph.
+//! so letters (`fi`, `www`) are never joined. The grid then draws a joined run as one glyph
+//! placed from its first cell and clipped to the run, in its last cell's glyph slot (after every
+//! background of the run); every cell keeps its background, underline and strike.
 //!
 //! Whether a candidate joins is a font question ([`RunShaper`]); the answers are cached by text,
 //! so a steady screen shapes nothing.
@@ -20,6 +20,10 @@ use std::collections::HashMap;
 pub const MAX_LIGATURE_RUN: usize = 16;
 /// Cached answers before the cache is cleared.
 pub const LIGATURE_CACHE_MAX: usize = 4096;
+
+// A joined run's text is rasterized through `Atlas::glyph`, which keeps a base char plus
+// `MAX_ZEROWIDTH_PER_CELL` more: a run must never be longer, or it would draw truncated.
+const _: () = assert!(MAX_LIGATURE_RUN <= 1 + crate::atlas::MAX_ZEROWIDTH_PER_CELL);
 
 /// Whether shaping `text` as one run draws differently from shaping each char alone (a ligature
 /// or contextual alternate): some glyph id differs from the char's own glyph id.

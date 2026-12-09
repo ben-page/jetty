@@ -246,9 +246,11 @@ pub(crate) struct RowCtx<'a> {
 enum CellGlyph {
     /// The cell's own text (or box segments), as without ligatures.
     Own,
-    /// The first cell of a joined run: the run's text as one glyph, clipped to the run.
+    /// The last cell of a joined run: the run's text as one glyph, placed from the run's first
+    /// cell and clipped to the run. It sits in the last cell's slot so that every background
+    /// of the run (drawn in buffer order, opaque) comes before it.
     Run(JoinedRun),
-    /// A later cell of a joined run: no glyph (the run's first cell draws it).
+    /// Any other cell of a joined run: no glyph (the run's last cell draws it).
     Covered,
 }
 
@@ -282,7 +284,7 @@ impl GlyphPlan for Joined<'_> {
                 self.next += 1;
             } else if col < first {
                 return CellGlyph::Own;
-            } else if col == first {
+            } else if col + 1 == first + usize::from(run.len) {
                 return CellGlyph::Run(*run);
             } else {
                 return CellGlyph::Covered;
@@ -294,8 +296,9 @@ impl GlyphPlan for Joined<'_> {
 
 /// Appends exactly `cells.len() * SLOTS_PER_CELL` instances for one row. `selected` is the
 /// selected column range `[c0, c1)` on this row; `search` the search highlights on it (the
-/// selection is drawn over them). With ligatures on, joined runs draw one glyph from their
-/// first cell; with them off this is one branch per row and no planner call.
+/// selection is drawn over them). With ligatures on, a joined run draws one glyph from its
+/// first cell's origin, in its last cell's slot; with them off this is one branch per row and
+/// no planner call.
 pub(crate) fn build_row(
     ctx: &mut RowCtx<'_>,
     cells: &[DecodedCell],
@@ -430,10 +433,13 @@ fn build_cells<P: GlyphPlan>(
             }
             CellGlyph::Run(run) => {
                 let mut buf = [0; MAX_LIGATURE_RUN];
-                let end = (c + usize::from(run.len)).min(cells.len());
-                if let Some(inst) = run_text(&cells[c..end], &mut buf)
+                let first = usize::from(run.first);
+                let x0 = f32::from(run.first) * m.w;
+                if let Some(inst) = cells
+                    .get(first..=c)
+                    .and_then(|run_cells| run_text(run_cells, &mut buf))
                     .and_then(|text| atlas.glyph(text, bold, italic))
-                    .and_then(|g| glyph_instance(g, x, y, run.len, &m, fg_px))
+                    .and_then(|g| glyph_instance(g, x0, y, run.len, &m, fg_px))
                 {
                     slots[1] = inst;
                 }
@@ -735,10 +741,22 @@ mod tests {
         assert_eq!(out[2 * SLOTS_PER_CELL].color, matched);
         assert_eq!(out[2 * SLOTS_PER_CELL].pos, [2.0 * m.w, 0.0]);
 
-        // One glyph for the run, in its first cell, clipped to the two cells; none in the second.
-        assert_eq!(glyphs_in(&out, 1), 1);
-        assert_eq!(glyphs_in(&out, 2), 0, "no glyph drawn twice");
-        let g = out[SLOTS_PER_CELL + 1];
+        // One glyph for the run, in its last cell's slot (drawn after every background of the
+        // run, which `paint` draws in buffer order), placed from the first cell and clipped to
+        // the two cells; none in the first.
+        assert_eq!(glyphs_in(&out, 1), 0, "no glyph drawn twice");
+        assert_eq!(glyphs_in(&out, 2), 1);
+        let glyph_at = (SLOTS_PER_CELL..3 * SLOTS_PER_CELL)
+            .find(|&i| i % SLOTS_PER_CELL != 0 && out[i].kind != KIND_FILL)
+            .expect("the run's glyph");
+        for bg in [SLOTS_PER_CELL, 2 * SLOTS_PER_CELL] {
+            assert_ne!(out[bg], Instance::default(), "the run's cells are tinted");
+            assert!(
+                glyph_at > bg,
+                "the run's glyph (instance {glyph_at}) comes after its background {bg}"
+            );
+        }
+        let g = out[glyph_at];
         assert_eq!(g.kind, KIND_MASK);
         assert!(
             g.pos[0] >= m.w && g.pos[0] + g.size[0] <= 3.0 * m.w,
