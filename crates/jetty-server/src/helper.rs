@@ -2,7 +2,7 @@
 //! running once a window has opened. A window with a workspace attaching
 //! starts it when none is running; a helper process that ends unsuccessfully
 //! (an error, a panic, a signal) is started again at once; one that said
-//! goodbye is never started again. Launches are bounded by [`RespawnBudget`].
+//! goodbye is started again only when the file turns the tray or notifications back on. Launches are bounded by [`RespawnBudget`].
 
 use std::collections::VecDeque;
 use std::io;
@@ -104,6 +104,7 @@ impl RespawnBudget {
 /// The router's view of the helper: whom to launch, whether a window has
 /// wanted it, whether it said goodbye, which launch is running, and the
 /// launch budget.
+#[allow(clippy::struct_excessive_bools)] // independent launch-rule flags
 pub(crate) struct Helper {
     launcher: Option<Arc<dyn HelperLauncher>>,
     tx: Sender<RouterMsg>,
@@ -111,6 +112,8 @@ pub(crate) struct Helper {
     wanted: bool,
     /// The helper said goodbye: not started again until the file wants it ([`Helper::wanted`]).
     goodbye: bool,
+    /// The last `helper_wanted` seen (the file's `[tray]`/`[notifications]` state), seeded at start.
+    file_wants: bool,
     /// The file wanted a helper while the one that said goodbye still ran: start one when it ends.
     restart: bool,
     /// The launch whose process is running.
@@ -120,12 +123,17 @@ pub(crate) struct Helper {
 }
 
 impl Helper {
-    pub(crate) fn new(launcher: Option<Arc<dyn HelperLauncher>>, tx: Sender<RouterMsg>) -> Self {
+    pub(crate) fn new(
+        launcher: Option<Arc<dyn HelperLauncher>>,
+        tx: Sender<RouterMsg>,
+        file_wants: bool,
+    ) -> Self {
         Self {
             launcher,
             tx,
             wanted: false,
             goodbye: false,
+            file_wants,
             restart: false,
             running: None,
             launches: 0,
@@ -146,16 +154,19 @@ impl Helper {
         self.goodbye = true;
     }
 
-    /// The file wants a helper (`on`: `[tray]` or `[notifications]` enabled): launches one if the last said
-    /// goodbye and a window with a workspace has attached. The goodbye is forgotten by this, so a second `on`
-    /// with no goodbye between launches nothing. `JETTY_TRAY=0` (no launcher) still wins.
-    pub(crate) fn wanted(&mut self, on: bool, now: Instant) {
-        if !on || !self.goodbye || !self.wanted {
+    /// A reload says whether the file wants a helper (`on`: `[tray]` or `[notifications]` enabled). Only the
+    /// change from off to on counts, not a reload that leaves it on. It forgets the goodbye, and launches a
+    /// helper if a window with a workspace is open (`window_open`); otherwise the next window starts it.
+    /// `JETTY_TRAY=0` (no launcher) still wins.
+    pub(crate) fn wanted(&mut self, on: bool, window_open: bool, now: Instant) {
+        if std::mem::replace(&mut self.file_wants, on) || !on {
             return;
         }
         self.goodbye = false;
-        self.restart = self.running.is_some();
-        self.ensure(now);
+        if window_open {
+            self.restart = self.running.is_some();
+            self.ensure(now);
+        }
     }
 
     /// Launch `launch`'s process ended; one that failed is started again at
@@ -241,9 +252,14 @@ mod tests {
     }
 
     fn helper() -> (Helper, Arc<Fake>, Receiver<RouterMsg>) {
+        helper_seeded(false)
+    }
+
+    /// A helper whose file wanted it at start as `wanted`.
+    fn helper_seeded(wanted: bool) -> (Helper, Arc<Fake>, Receiver<RouterMsg>) {
         let fake = Arc::new(Fake::default());
         let (tx, rx) = unbounded();
-        (Helper::new(Some(fake.clone()), tx), fake, rx)
+        (Helper::new(Some(fake.clone()), tx, wanted), fake, rx)
     }
 
     /// Ends the latest launch as `end`, delivered the way the router hears it.
@@ -348,25 +364,40 @@ mod tests {
         h.window_attached(t0);
         h.said_goodbye();
         end_latest(&mut h, &fake, &rx, HelperEnd::Exited, t0);
-        h.wanted(false, t0);
+        h.wanted(false, true, t0);
         assert_eq!(fake.launches(), 1, "off launches nothing");
-        h.wanted(true, t0);
+        h.wanted(true, true, t0);
         assert_eq!(fake.launches(), 2, "back on after the goodbye");
-        h.wanted(true, t0);
+        h.wanted(true, true, t0);
         assert_eq!(fake.launches(), 2, "once per change");
     }
 
     #[test]
-    fn wanted_needs_a_window_and_a_goodbye() {
-        let (mut h, fake, _rx) = helper();
+    fn a_reload_that_leaves_it_on_is_not_a_change() {
+        let (mut h, fake, rx) = helper_seeded(true);
         let t0 = Instant::now();
-        h.said_goodbye();
-        h.wanted(true, t0);
-        assert_eq!(fake.launches(), 0, "no window has opened");
         h.window_attached(t0);
-        assert_eq!(fake.launches(), 0, "the goodbye still stands for windows");
-        h.wanted(true, t0);
-        assert_eq!(fake.launches(), 1);
+        h.said_goodbye();
+        end_latest(&mut h, &fake, &rx, HelperEnd::Exited, t0);
+        h.wanted(true, true, t0);
+        h.wanted(true, true, t0);
+        assert_eq!(fake.launches(), 1, "on at start and still on");
+        h.wanted(false, true, t0);
+        h.wanted(true, true, t0);
+        assert_eq!(fake.launches(), 2, "off, then on again");
+    }
+
+    #[test]
+    fn wanted_with_no_window_open_leaves_the_launch_to_the_next_window() {
+        let (mut h, fake, rx) = helper();
+        let t0 = Instant::now();
+        h.window_attached(t0);
+        h.said_goodbye();
+        end_latest(&mut h, &fake, &rx, HelperEnd::Exited, t0);
+        h.wanted(true, false, t0);
+        assert_eq!(fake.launches(), 1, "no window is open");
+        h.window_attached(t0);
+        assert_eq!(fake.launches(), 2, "the goodbye was forgotten");
     }
 
     #[test]
@@ -375,7 +406,7 @@ mod tests {
         let t0 = Instant::now();
         h.window_attached(t0);
         h.said_goodbye();
-        h.wanted(true, t0);
+        h.wanted(true, true, t0);
         assert_eq!(fake.launches(), 1, "the old process still runs");
         end_latest(&mut h, &fake, &rx, HelperEnd::Exited, t0);
         assert_eq!(fake.launches(), 2, "started when it ended");
@@ -384,16 +415,16 @@ mod tests {
     #[test]
     fn wanted_without_a_launcher_launches_nothing() {
         let (tx, _rx) = unbounded();
-        let mut h = Helper::new(None, tx);
+        let mut h = Helper::new(None, tx, false);
         h.window_attached(Instant::now());
         h.said_goodbye();
-        h.wanted(true, Instant::now());
+        h.wanted(true, true, Instant::now());
     }
 
     #[test]
     fn no_launcher_launches_nothing() {
         let (tx, _rx) = unbounded();
-        let mut h = Helper::new(None, tx);
+        let mut h = Helper::new(None, tx, false);
         h.window_attached(Instant::now());
         h.ended(1, failed(), Instant::now());
     }

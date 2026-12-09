@@ -521,6 +521,7 @@ fn serve() -> anyhow::Result<()> {
             helper: tray_launcher(std::env::var("JETTY_TRAY").ok().as_deref()),
             latency_trace,
             live,
+            helper_wanted: settings.notifications.enabled || settings.tray.enabled,
         },
         shutdown,
     )

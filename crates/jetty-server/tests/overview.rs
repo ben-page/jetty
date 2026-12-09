@@ -1248,6 +1248,11 @@ impl HelperServer {
 
     /// As [`Self::start`], with settings that follow the returned sender.
     fn start_live() -> (Self, crossbeam_channel::Sender<LiveSettings>) {
+        Self::start_live_from(false)
+    }
+
+    /// As [`Self::start_live`], with the file wanting a helper at start as `wanted`.
+    fn start_live_from(wanted: bool) -> (Self, crossbeam_channel::Sender<LiveSettings>) {
         let (tx, launches) = crossbeam_channel::unbounded();
         let fail = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let fake = FakeLauncher {
@@ -1256,6 +1261,7 @@ impl HelperServer {
         };
         let (server, live) = TestServer::start_live(|c| {
             c.helper = Some(std::sync::Arc::new(fake));
+            c.helper_wanted = wanted;
         });
         (
             Self {
@@ -1391,4 +1397,44 @@ fn jetty_tray_0_wins() {
     let (_w, _) = attach(&server);
     settings.send(live(true)).expect("the router takes it");
     let (_w2, _) = attach(&server);
+}
+
+#[test]
+fn reloads_that_leave_it_on_do_not_restart_the_helper() {
+    let (h, settings) = HelperServer::start_live_from(true);
+    let (_w, _) = attach(&h.server);
+    let exit = h.launched("first");
+    let mut tray = attach_with(&h.server, AttachTo::Tray);
+    tray.wait_overview(|_| true);
+    tray.send(&ClientMsg::Detach);
+    tray.wait_eof();
+    drop(tray);
+    exit.ended(HelperEnd::Exited);
+    for scrollback in [500, 600] {
+        let mut s = live(true);
+        s.scrollback = scrollback;
+        settings.send(s).expect("the router takes it");
+    }
+    h.quiet("an unrelated change is not the file turning it on");
+}
+
+#[test]
+fn a_toggle_with_no_window_open_waits_for_the_next_window() {
+    let (h, settings) = HelperServer::start_live();
+    let (mut w, _) = attach(&h.server);
+    let exit = h.launched("first");
+    let mut tray = attach_with(&h.server, AttachTo::Tray);
+    tray.wait_overview(|_| true);
+    tray.send(&ClientMsg::Detach);
+    tray.wait_eof();
+    drop(tray);
+    exit.ended(HelperEnd::Exited);
+    // The workspace stays; no window shows it.
+    w.send(&ClientMsg::Detach);
+    w.wait_eof();
+    settings.send(live(false)).expect("the router takes it");
+    settings.send(live(true)).expect("the router takes it");
+    h.quiet("no window is open");
+    let (_w2, _) = attach(&h.server);
+    let _now = h.launched("the next window starts it");
 }

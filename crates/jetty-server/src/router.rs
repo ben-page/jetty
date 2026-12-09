@@ -295,7 +295,7 @@ impl Router {
             source,
         })?;
         let activity = Arc::new(OutputActivity::default());
-        let helper = Helper::new(cfg.helper, tx.clone());
+        let helper = Helper::new(cfg.helper, tx.clone(), cfg.helper_wanted);
         Ok(Self {
             model: Model::new(recent),
             persist,

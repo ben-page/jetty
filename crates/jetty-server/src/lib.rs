@@ -55,6 +55,7 @@ use crate::latency::KeyStamps;
 use crate::router::Router;
 
 /// What the server needs from its composition root.
+#[allow(clippy::struct_excessive_bools)] // independent switches, as the settings file has them
 pub struct ServerConfig {
     /// Program and arguments started in every new terminal (see
     /// [`shell_choice`]).
@@ -114,6 +115,8 @@ pub struct ServerConfig {
     /// Settings that change while the server runs (D9). The router applies the newest pending value;
     /// `crossbeam_channel::never()` for none.
     pub live: Receiver<LiveSettings>,
+    /// What `LiveSettings::helper_wanted` is at start, so a reload that leaves it on is not a change.
+    pub helper_wanted: bool,
 }
 
 /// What the server applies while it runs when `config.toml` changes (D9).

@@ -134,6 +134,7 @@ impl TestServer {
             helper: None,
             latency_trace: false,
             live: never(),
+            helper_wanted: false,
         };
         tweak(&mut cfg);
         let (tx, done) = unbounded();
