@@ -213,6 +213,8 @@ pub(crate) struct Router {
     context: Box<dyn ContextService>,
     /// The workspace list last given to every client.
     sent_workspaces: Vec<WorkspaceSummary>,
+    /// The needs-you count last sent to the windows; `None` before the first.
+    sent_needs_you: Option<u32>,
     /// The id of the next context probe.
     next_probe: u64,
     /// New tabs waiting for their folder's repo, by probe id.
@@ -290,6 +292,7 @@ impl Router {
             started: HashMap::new(),
             context,
             sent_workspaces: Vec::new(),
+            sent_needs_you: None,
             next_probe: 0,
             pending_tabs: HashMap::new(),
             epoch,
@@ -330,7 +333,13 @@ impl Router {
                 self.poll_busy_all();
                 next_poll = Instant::now() + BUSY_POLL;
             }
+            // `publish_overview` takes the flag, so read it first: attention and
+            // status changes set it, and they are what the count follows.
+            let stale = self.overview_dirty;
             self.publish_overview();
+            if stale {
+                self.publish_needs_you();
+            }
             if self.had_client && self.model.should_exit(self.clients.len()) {
                 tracing::info!("no terminals and no clients left; exiting");
                 break;
@@ -470,6 +479,7 @@ impl Router {
         self.start_helper_once();
         self.apply(fx);
         self.give_workspaces(w);
+        self.give_needs_you(w);
         let closed = session_views(self.model.recently_closed());
         self.send(w, ServerMsg::ClosedSessions(closed));
         self.poll_busy(w);

@@ -281,6 +281,8 @@ pub struct TestClient {
     pub overview: Option<OverviewView>,
     /// How many Overviews arrived.
     pub overviews: usize,
+    /// The last needs-you count received.
+    pub needs_you: Option<u32>,
     /// Activation tokens of `Raise`s, in order.
     pub raises: Vec<Option<String>>,
     /// Requests of `OverviewRequest`s, in order.
@@ -344,6 +346,7 @@ impl TestClient {
             consents: Vec::new(),
             overview: None,
             overviews: 0,
+            needs_you: None,
             raises: Vec::new(),
             overview_requests: Vec::new(),
             open_overviews: Vec::new(),
@@ -439,6 +442,7 @@ impl TestClient {
             ServerMsg::Raise { activation_token } => self.raises.push(activation_token.clone()),
             ServerMsg::OverviewRequest(r) => self.overview_requests.push(*r),
             ServerMsg::OpenOverview { request } => self.open_overviews.push(*request),
+            ServerMsg::NeedsYou { count } => self.needs_you = Some(*count),
             ServerMsg::ForegroundBusy { term, busy } => {
                 self.busy.insert(term.0, *busy);
             }

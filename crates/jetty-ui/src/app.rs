@@ -485,6 +485,9 @@ pub struct ClientApp {
     focused: Option<TerminalId>,
     terms: HashMap<TerminalId, TermView>,
     closed: Vec<SessionView>,
+    /// How many terminals need the user across every workspace (0 until the
+    /// server says).
+    needs_you: u32,
     busy: HashMap<TerminalId, bool>,
     /// Terminal statuses and what was marked seen.
     statuses: StatusState,
@@ -633,6 +636,7 @@ impl ClientApp {
             focused: None,
             terms: HashMap::new(),
             closed: Vec::new(),
+            needs_you: 0,
             busy: HashMap::new(),
             statuses: StatusState::default(),
             activity: ActivityState::default(),

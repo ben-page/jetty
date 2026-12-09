@@ -222,6 +222,10 @@ impl ClientApp {
             }
             ServerMsg::ConsentRequest(v) => self.consent_request(v),
             ServerMsg::Overview(view) => self.overview_view(view),
+            ServerMsg::NeedsYou { count } => {
+                self.needs_you = count;
+                self.ctx.request_repaint();
+            }
             msg @ (ServerMsg::Raise { .. }
             | ServerMsg::OverviewRequest(_)
             | ServerMsg::OpenOverview { .. }) => self.summoned(msg),

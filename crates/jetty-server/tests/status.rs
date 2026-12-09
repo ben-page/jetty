@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use common::{HomeSpawner, TestClient, TestServer, attach, leaves};
 use jetty_protocol::{
-    ClientMsg, LaunchPlace, LaunchSpec, NotifySourceView, StatusView, TerminalId,
+    ClientMsg, LaunchPlace, LaunchSpec, NotifySourceView, ServerMsg, StatusView, TerminalId,
 };
 use jetty_pty::install_shell_integration;
 use jetty_server::ServerConfig;
@@ -57,6 +57,24 @@ fn osc7501_blocked_reaches_tab_status() {
     assert_eq!(ws.terminals[0].id.0, t);
     assert_eq!(ws.terminals[0].status, StatusView::NeedsYou);
     assert_eq!(ws.terminals[0].status_msg, None);
+}
+
+#[test]
+fn needs_you_count_reaches_every_window() {
+    let server = TestServer::start();
+    let (mut a, t) = attach(&server);
+    a.type_str(t, &format!("{}\r", osc7501("state=blocked:app=demo")));
+    a.wait_for("NeedsYou 1", |_, m| {
+        matches!(m, ServerMsg::NeedsYou { count: 1 })
+    });
+    // A window that attaches later is told at once.
+    let mut b = server.connect();
+    b.wait_until("NeedsYou 1 on attach", |c| c.needs_you == Some(1));
+    // The program clears its report (typing does not: only a bell's or a
+    // notification's Needs you ends on input), and every window is told.
+    a.type_str(t, &format!("{}\r", osc7501("state=clear:app=demo")));
+    a.wait_until("NeedsYou 0", |c| c.needs_you == Some(0));
+    b.wait_until("NeedsYou 0", |c| c.needs_you == Some(0));
 }
 
 #[test]

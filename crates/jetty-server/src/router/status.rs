@@ -12,8 +12,8 @@ use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use jetty_core::{
-    Status, StatusEngine, StatusInput, StatusThresholds, Tab, TerminalId, TerminalNotification,
-    WorkspaceId, loudest,
+    Attention, Status, StatusEngine, StatusInput, StatusThresholds, Tab, TerminalId,
+    TerminalNotification, WindowId, WorkspaceId, loudest,
 };
 use jetty_protocol::ServerMsg;
 
@@ -164,6 +164,14 @@ impl StatusBoard {
             .map_or(Status::Idle, |s| s.engine.status())
     }
 
+    /// The terminals on the board whose status is Needs you.
+    pub(crate) fn needs_you(&self) -> impl Iterator<Item = TerminalId> + '_ {
+        self.slots
+            .iter()
+            .filter(|(_, s)| s.engine.status() == Status::NeedsYou)
+            .map(|(t, _)| *t)
+    }
+
     /// The message shown with `t`'s status, if any.
     pub(crate) fn message(&self, t: TerminalId) -> Option<&str> {
         self.slots.get(&t).and_then(|s| s.engine.message())
@@ -254,6 +262,45 @@ impl Router {
     pub(super) fn untrack_status(&mut self, t: TerminalId) {
         self.activity.forget(t);
         self.status.forget(t);
+    }
+
+    /// How many live terminals need the user: Needs you and not muted (the
+    /// rule `jetty-tray` applies to the Overview). Counts across every
+    /// workspace, so moving a terminal between workspaces does not change it.
+    pub(super) fn needs_you_count(&self) -> u32 {
+        let n = self
+            .status
+            .needs_you()
+            .filter(|t| {
+                self.model
+                    .terminal(*t)
+                    .is_some_and(|i| i.attention != Attention::Muted)
+            })
+            .count();
+        u32::try_from(n).unwrap_or(u32::MAX)
+    }
+
+    /// Gives every window the needs-you count when it differs from the one
+    /// last sent.
+    pub(super) fn publish_needs_you(&mut self) {
+        let count = self.needs_you_count();
+        if self.sent_needs_you == Some(count) {
+            return;
+        }
+        self.sent_needs_you = Some(count);
+        self.broadcast(&ServerMsg::NeedsYou { count });
+    }
+
+    /// Gives window `w` the current count (one that just attached gets it
+    /// even when it did not change).
+    pub(super) fn give_needs_you(&mut self, w: WindowId) {
+        let count = self.needs_you_count();
+        if self.sent_needs_you == Some(count) {
+            self.send(w, ServerMsg::NeedsYou { count });
+        } else {
+            self.sent_needs_you = Some(count);
+            self.broadcast(&ServerMsg::NeedsYou { count });
+        }
     }
 
     /// Applies `input` to `t`'s status and publishes a change.
@@ -366,7 +413,131 @@ impl Router {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jetty_core::{Layout, ReportState, SplitDir, StatusReport, TabId};
+    use std::sync::Arc;
+
+    use crossbeam_channel::{never, unbounded};
+    use jetty_core::{
+        Layout, ReportState, SessionRecord, SessionStore, SplitDir, StatusReport, StoreError,
+        TabId, WindowId,
+    };
+    use jetty_protocol::AttentionView;
+    use jetty_pty::{PtyError, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};
+
+    use crate::damage::DamageMap;
+    use crate::{NoAgents, NoContext, QueueBudget, ServerConfig};
+
+    struct NullStore;
+
+    impl SessionStore for NullStore {
+        fn load(&self) -> Result<Vec<SessionRecord>, StoreError> {
+            Ok(Vec::new())
+        }
+        fn save(&self, _items: &[SessionRecord]) -> Result<(), StoreError> {
+            Ok(())
+        }
+    }
+
+    /// Starts nothing: these tests drive the model and the status board
+    /// directly.
+    struct NoSpawner;
+
+    impl TerminalSpawner for NoSpawner {
+        fn spawn(
+            &self,
+            id: TerminalId,
+            _spec: SpawnSpec,
+            _sink: Arc<dyn TerminalSink>,
+        ) -> Result<Box<dyn TerminalIo>, PtyError> {
+            Err(PtyError::EmptyShell { id: id.get() })
+        }
+    }
+
+    fn router() -> Router {
+        let (tx, rx) = unbounded();
+        Router::new(
+            ServerConfig {
+                shell: vec!["sh".into()],
+                fallback_shells: Vec::new(),
+                scrollback: 10,
+                store: Box::new(NullStore),
+                spawner: Arc::new(NoSpawner),
+                queue_budget: QueueBudget::default(),
+                integration_dir: None,
+                shell_integration: false,
+                rerun_prompt_timeout: Duration::from_secs(1),
+                selection_limit: 1024,
+                context: Box::new(NoContext),
+                status: StatusThresholds::default(),
+                agents: Arc::new(NoAgents),
+                agent_events: crate::AgentEvents::default(),
+                hook_socket: None,
+                helper: None,
+            },
+            Instant::now(),
+            rx,
+            tx,
+            never(),
+            Arc::new(DamageMap::default()),
+        )
+        .expect("router")
+    }
+
+    /// A router whose window `w` holds a workspace with `n` terminals (one
+    /// per tab), each registered on the status board.
+    fn router_with_terminals(n: usize) -> (Router, WorkspaceId, Vec<TerminalId>) {
+        let mut r = router();
+        let (ws, _) = r.model.attach_window(WindowId::from(1), 0);
+        for _ in 1..n {
+            let _ = r.model.new_tab(ws, None);
+        }
+        let ts = r.model.workspace(ws).expect("workspace").terminals();
+        assert_eq!(ts.len(), n);
+        for t in &ts {
+            r.status.register(*t, Duration::ZERO);
+        }
+        (r, ws, ts)
+    }
+
+    #[test]
+    fn needs_you_count_follows_status_attention_and_closing() {
+        let (mut r, _, ts) = router_with_terminals(2);
+        assert_eq!(r.needs_you_count(), 0);
+        for t in &ts {
+            r.status_input(*t, report(ReportState::Blocked));
+        }
+        assert_eq!(r.needs_you_count(), 2);
+        // Muted: no longer counted.
+        r.set_attention(ts[0], AttentionView::Muted);
+        assert_eq!(r.needs_you_count(), 1);
+        // Watched still counts.
+        r.set_attention(ts[0], AttentionView::Watched);
+        assert_eq!(r.needs_you_count(), 2);
+        r.set_attention(ts[0], AttentionView::Muted);
+        // Closed: gone from the count.
+        let fx = r.model.close_terminal(ts[1], 0);
+        r.forget_terminal(ts[1]);
+        let _ = fx;
+        assert_eq!(r.needs_you_count(), 0);
+    }
+
+    #[test]
+    fn needs_you_count_spans_workspaces_so_a_move_keeps_it() {
+        let (mut r, ws1, ts) = router_with_terminals(2);
+        let (ws2, _) = r.model.attach_window(WindowId::from(2), 0);
+        r.status_input(ts[0], report(ReportState::Blocked));
+        assert_eq!(r.needs_you_count(), 1);
+        let tab = r.model.workspace(ws1).expect("ws1").tabs[0].id;
+        let _ = r.model.move_tab_to_workspace(ws1, tab, ws2, None, 0);
+        assert!(
+            r.model
+                .workspace(ws2)
+                .expect("ws2")
+                .terminals()
+                .contains(&ts[0]),
+            "the terminal moved"
+        );
+        assert_eq!(r.needs_you_count(), 1, "counted once, in either workspace");
+    }
 
     fn report(state: ReportState) -> StatusInput {
         StatusInput::Report(StatusReport {

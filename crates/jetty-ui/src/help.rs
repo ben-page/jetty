@@ -104,7 +104,7 @@ mod tests {
         let [version, proto, license] = about_lines();
         assert!(version.starts_with("Jetty 0."), "{version}");
         assert_eq!(version, format!("Jetty {}", env!("CARGO_PKG_VERSION")));
-        assert_eq!(proto, "Protocol 10");
+        assert_eq!(proto, "Protocol 11");
         assert_eq!(proto, format!("Protocol {PROTO_VERSION}"));
         assert_eq!(license, "MIT OR Apache-2.0");
     }

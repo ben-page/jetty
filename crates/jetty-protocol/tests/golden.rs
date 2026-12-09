@@ -37,8 +37,8 @@ fn assert_bytes<T: serde::Serialize>(msg: &T, want: &str) {
 }
 
 #[test]
-fn proto_version_is_10() {
-    assert_eq!(PROTO_VERSION, 10);
+fn proto_version_is_11() {
+    assert_eq!(PROTO_VERSION, 11);
 }
 
 #[test]
@@ -48,7 +48,7 @@ fn client_messages_are_pinned() {
             proto: PROTO_VERSION,
             client_version: "jetty".into(),
         },
-        "08 00 00 00 00 0a 05 6a 65 74 74 79",
+        "08 00 00 00 00 0b 05 6a 65 74 74 79",
     );
     assert_bytes(
         &ClientMsg::Input {
@@ -273,6 +273,8 @@ fn server_messages_are_pinned() {
     );
     assert_bytes(&CursorShape::Unset, "01 00 00 00 03");
     assert_bytes(&ServerMsg::WindowClosed, "01 00 00 00 08");
+    // NeedsYou is variant 23 (0x17), appended in PROTO_VERSION 11; its count is a varint.
+    assert_bytes(&ServerMsg::NeedsYou { count: 3 }, "02 00 00 00 17 03");
     // Appended in PROTO_VERSION 3: OpenWindow is ServerMsg variant 9; the
     // workspace ends with `scratch: Some(ScratchView { term 9, shown })`.
     assert_bytes(

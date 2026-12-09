@@ -60,4 +60,5 @@ pub use search::{CaseMode, Direction, PatternKind, SearchOutcome, SearchQuery};
 ///   `SelectRange`, `Span` and `Search` with `ServerMsg::Span` and `SearchResult`, and
 ///   `TermUpdate::row_starts` and `oldest`. `Paste` is now raw text. `SelectTextAbs`, `epoch` and
 ///   `scrolled` are retired.
-pub const PROTO_VERSION: u32 = 10;
+/// - 11: `ServerMsg::NeedsYou`, the count of terminals that need the user.
+pub const PROTO_VERSION: u32 = 11;
