@@ -42,6 +42,7 @@
 //! tests), `pointer_tests` and `ime_tests`.
 
 mod activity_view;
+mod banner;
 mod commands;
 mod dialog_frame;
 mod dialogs;
@@ -499,6 +500,7 @@ impl ShotState {
 }
 
 /// The Jetty client window.
+#[allow(clippy::struct_excessive_bools)] // independent window flags: quitting, detached, restart_later
 pub struct ClientApp {
     ctx: egui::Context,
     /// The menu and tab bars' colours, derived from the colour scheme.
@@ -616,6 +618,8 @@ pub struct ClientApp {
     notice: Option<(String, Instant)>,
     quitting: bool,
     detached: bool,
+    /// "Later" was chosen on the connected-on-an older-protocol banner.
+    restart_later: bool,
 
     shot: ShotState,
     debug_actions: Vec<Action>,
@@ -776,6 +780,7 @@ impl ClientApp {
             notice: None,
             quitting: false,
             detached: false,
+            restart_later: false,
             shot: ShotState::new(opts.screenshot),
             debug_actions: opts.debug_actions,
             palette_sources: opts.palette_sources,

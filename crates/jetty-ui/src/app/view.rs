@@ -13,14 +13,13 @@ use egui::{
 };
 use jetty_config::{TabPosition, WindowMode};
 use jetty_core::grid_dims;
-use jetty_protocol::{ClientMsg, MouseMode, PROTO_VERSION};
+use jetty_protocol::{ClientMsg, MouseMode};
 use jetty_render::pipeline::{RenderResources, TermCallback};
-use std::cmp::Ordering;
 
 use super::activity_view::{min_grid_width, panel_item};
+use super::banner::BannerAction;
 use super::workspaces::{alone_in_tab, only_terminal};
-use super::{ClientApp, Confirmed, Dialog, Link, NOTICE_TIME};
-use crate::conn::ConnState;
+use super::{ClientApp, Confirmed, Dialog, NOTICE_TIME};
 use crate::menus::{Command, OverviewButton, menu_bar, pane_menu, scratch_menu};
 use crate::panes::{GRAB, PANE_PAD, SCROLL_LANE, panel_split, separators};
 use crate::scrollbar::THUMB_W;
@@ -30,83 +29,6 @@ use crate::workspaces::workspace_switcher;
 
 /// Window resizes tried for `--grid` before giving up.
 const MAX_FIT_ATTEMPTS: u8 = 5;
-
-/// The link as the banner sees it, so [`banner`] needs no socket.
-enum LinkStatus<'a> {
-    Connecting,
-    Failed(&'a str),
-    Conn(ConnState),
-}
-
-impl<'a> LinkStatus<'a> {
-    fn of(link: &'a Link) -> Self {
-        match link {
-            Link::Connecting(_) => Self::Connecting,
-            Link::Failed(e) => Self::Failed(e),
-            Link::Live(c) => Self::Conn(c.state()),
-        }
-    }
-}
-
-/// The banner's button.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum BannerAction {
-    /// No button.
-    None,
-    /// "Restart": connect again, starting the server if needed.
-    Reconnect,
-    /// "Restart server": stop the older server and start this version's,
-    /// once confirmed.
-    RestartServer,
-}
-
-/// What the banner shows: its text and its button.
-fn banner(link: &LinkStatus) -> Option<(String, BannerAction)> {
-    match link {
-        LinkStatus::Connecting | LinkStatus::Conn(ConnState::Connecting) => {
-            Some(("Connecting to the Jetty server…".into(), BannerAction::None))
-        }
-        LinkStatus::Failed(text) => Some(((*text).to_owned(), BannerAction::Reconnect)),
-        LinkStatus::Conn(ConnState::ServerGone) => {
-            Some(("The Jetty server stopped.".into(), BannerAction::Reconnect))
-        }
-        LinkStatus::Conn(ConnState::Incompatible {
-            server_version,
-            server_proto,
-        }) => Some(incompatible_banner(server_version, *server_proto)),
-        LinkStatus::Conn(ConnState::Ready | ConnState::Closed) => None,
-    }
-}
-
-/// The banner for a server speaking protocol `server_proto`: an older one
-/// can be restarted from here; for a newer one this window must go.
-fn incompatible_banner(server_version: &str, server_proto: u32) -> (String, BannerAction) {
-    let ours = env!("CARGO_PKG_VERSION");
-    let theirs = format!("version {server_version}, protocol {server_proto}");
-    let this = format!("version {ours}, protocol {PROTO_VERSION}");
-    match server_proto.cmp(&PROTO_VERSION) {
-        Ordering::Less => (
-            format!(
-                "The running Jetty server ({theirs}) is older than this window ({this}). \
-                 Restarting it ends every terminal in every workspace."
-            ),
-            BannerAction::RestartServer,
-        ),
-        Ordering::Greater => (
-            format!(
-                "This window ({this}) is older than the running server ({theirs}). Close it and \
-                 start Jetty again."
-            ),
-            BannerAction::None,
-        ),
-        // A server of this protocol does not refuse this window; never offer
-        // to stop it.
-        Ordering::Equal => (
-            format!("The running Jetty server ({theirs}) refused this window ({this})."),
-            BannerAction::None,
-        ),
-    }
-}
 
 /// The confirmation "Restart server" shows.
 pub(super) fn restart_server_dialog() -> Dialog {
@@ -193,32 +115,35 @@ impl ClientApp {
             self.menu.leave();
         }
 
-        if let Some((text, action)) = banner(&LinkStatus::of(&self.link)) {
+        if let Some((text, action)) = self.current_banner() {
             let mut clicked = false;
+            let mut later = false;
             banner_panel().show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.colored_label(Color32::WHITE, text);
-                    let label = match action {
-                        BannerAction::None => None,
-                        BannerAction::Reconnect => Some("Restart"),
-                        BannerAction::RestartServer => Some("Restart server"),
-                    };
-                    if let Some(label) = label {
-                        clicked = ui
-                            .scope(|ui| {
-                                banner_button_style(ui.style_mut());
-                                ui.button(label).clicked()
-                            })
-                            .inner;
-                    }
+                    ui.scope(|ui| {
+                        banner_button_style(ui.style_mut());
+                        match action {
+                            BannerAction::None => {}
+                            BannerAction::Reconnect => clicked = ui.button("Restart").clicked(),
+                            BannerAction::RestartNowOrLater { .. } => {
+                                clicked = ui.button("Restart Now…").clicked();
+                                later = ui.button("Later").clicked();
+                            }
+                        }
+                    });
                 });
             });
-            if clicked {
-                match action {
-                    BannerAction::None => {}
-                    BannerAction::Reconnect => self.restart(),
-                    BannerAction::RestartServer => self.dialog = Some(restart_server_dialog()),
+            match action {
+                BannerAction::Reconnect if clicked => self.restart(),
+                BannerAction::RestartNowOrLater { closes_window } => {
+                    if clicked {
+                        self.dialog = Some(restart_server_dialog());
+                    } else if later {
+                        self.later(closes_window);
+                    }
                 }
+                _ => {}
             }
         }
 
@@ -752,13 +677,6 @@ mod tests {
         assert_eq!(panel_lines(|| notice_panel(&colors)), 0, "notice");
     }
 
-    fn incompatible(server_proto: u32) -> LinkStatus<'static> {
-        LinkStatus::Conn(ConnState::Incompatible {
-            server_version: "0.0.9".into(),
-            server_proto,
-        })
-    }
-
     #[test]
     fn pane_grid_rect_leaves_the_lane() {
         let outer = egui::Rect::from_min_size(pos2(10.0, 20.0), egui::vec2(400.0, 300.0));
@@ -794,49 +712,5 @@ mod tests {
         // 9 pt wide: 5 pt is left, narrower than the thumb.
         let tinier = egui::Rect::from_min_size(pos2(10.0, 20.0), egui::vec2(9.0, 300.0));
         assert_eq!(pane_lane(pane_grid_rect(tinier, 1.0), tinier), None);
-    }
-
-    #[test]
-    fn banner_offers_restart_only_for_an_older_server() {
-        let (text, action) = banner(&incompatible(PROTO_VERSION - 1)).expect("banner");
-        assert_eq!(action, BannerAction::RestartServer);
-        assert_eq!(
-            text,
-            format!(
-                "The running Jetty server (version 0.0.9, protocol {}) is older than this window \
-                 (version {}, protocol {PROTO_VERSION}). Restarting it ends every terminal in \
-                 every workspace.",
-                PROTO_VERSION - 1,
-                env!("CARGO_PKG_VERSION"),
-            )
-        );
-        assert!(text.ends_with("Restarting it ends every terminal in every workspace."));
-
-        let (text, action) = banner(&incompatible(PROTO_VERSION + 1)).expect("banner");
-        assert_eq!(action, BannerAction::None);
-        assert_eq!(
-            text,
-            format!(
-                "This window (version {}, protocol {PROTO_VERSION}) is older than the running \
-                 server (version 0.0.9, protocol {}). Close it and start Jetty again.",
-                env!("CARGO_PKG_VERSION"),
-                PROTO_VERSION + 1,
-            )
-        );
-
-        // The other states keep their actions.
-        assert_eq!(
-            banner(&LinkStatus::Conn(ConnState::ServerGone)).map(|b| b.1),
-            Some(BannerAction::Reconnect)
-        );
-        assert_eq!(
-            banner(&LinkStatus::Failed("x")),
-            Some(("x".to_owned(), BannerAction::Reconnect))
-        );
-        assert_eq!(
-            banner(&LinkStatus::Connecting).map(|b| b.1),
-            Some(BannerAction::None)
-        );
-        assert_eq!(banner(&LinkStatus::Conn(ConnState::Ready)), None);
     }
 }

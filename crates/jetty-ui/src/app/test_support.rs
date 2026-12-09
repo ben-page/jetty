@@ -220,6 +220,7 @@ impl ClientApp {
             notice: None,
             quitting: false,
             detached: false,
+            restart_later: false,
             shot: ShotState::new(None),
             debug_actions: Vec::new(),
             palette_sources: Vec::new(),
