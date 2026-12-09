@@ -63,8 +63,8 @@ mod tests {
     #[test]
     fn links_live_while_a_live_style_refers_to_them() {
         let mut state = State::new(Config::new(Size::new(4, 2)));
-        let kept = state.links.intern(None, "kept");
-        let dropped = state.links.intern(None, "dropped");
+        let kept = state.links.intern(None, "kept").ok();
+        let dropped = state.links.intern(None, "dropped").ok();
         let linked = |link| Style {
             link,
             ..Style::default()

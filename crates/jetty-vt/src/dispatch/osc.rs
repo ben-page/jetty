@@ -3,8 +3,12 @@
 use crate::event::{MarkProtocol, ShellMark};
 use crate::ops::{Ctx, marks, osc, title};
 
-/// The only OSC numbers kept when the string passed the size cap: the titles.
+/// The OSC numbers whose string is kept, cut, when it passed the size cap: the titles.
 const TITLE_NUMBERS: std::ops::RangeInclusive<u32> = 0..=2;
+
+/// OSC 8 (hyperlink). A cut OSC 8 still reaches its operation, which ends the current link: dropping it would leave
+/// the old link on the text that follows.
+const HYPERLINK: u32 = 8;
 
 /// Routes an OSC string. `data` is the whole string, number included.
 pub(super) fn dispatch(ctx: &mut Ctx<'_>, data: &[u8], truncated: bool) {
@@ -16,7 +20,8 @@ pub(super) fn dispatch(ctx: &mut Ctx<'_>, data: &[u8], truncated: bool) {
         1 => title::set_icon_name(ctx, payload),
         2 => title::set_title(ctx, payload),
         7 => osc::cwd(ctx, payload),
-        8 => osc::hyperlink(ctx, payload),
+        HYPERLINK if truncated => osc::truncated_hyperlink(ctx),
+        HYPERLINK => osc::hyperlink(ctx, payload),
         9 => osc::osc9(ctx, payload),
         50 => osc::osc50(ctx, payload),
         99 => osc::kitty_notification(ctx, payload),
@@ -29,8 +34,8 @@ pub(super) fn dispatch(ctx: &mut Ctx<'_>, data: &[u8], truncated: bool) {
 }
 
 /// Splits an OSC string into its number and the payload after the first `;` (empty without one). `None` when the
-/// number is missing or not all digits, and when the string was cut at the size cap and is not a title: a
-/// truncated payload of any other OSC would mislead its consumer (jetty-vt.md § Parser, Bounds).
+/// number is missing or not all digits, and when the string was cut at the size cap and is neither a title nor OSC 8:
+/// a truncated payload of any other OSC would mislead its consumer (jetty-vt.md § Parser, Bounds).
 fn split(data: &[u8], truncated: bool) -> Option<(u32, &[u8])> {
     let (digits, payload) = match data.iter().position(|&byte| byte == b';') {
         Some(at) => (&data[..at], &data[at + 1..]),
@@ -43,7 +48,8 @@ fn split(data: &[u8], truncated: bool) -> Option<(u32, &[u8])> {
         let digit = char::from(byte).to_digit(10)?;
         number.checked_mul(10)?.checked_add(digit)
     })?;
-    (!truncated || TITLE_NUMBERS.contains(&number)).then_some((number, payload))
+    (!truncated || TITLE_NUMBERS.contains(&number) || number == HYPERLINK)
+        .then_some((number, payload))
 }
 
 /// Frames `OSC 133` and `OSC 633` and hands the mark to the recorder and to the event.
@@ -83,8 +89,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn over_long_osc_reaches_only_titles() {
-        for kept in [&b"2;title"[..], b"0;title", b"1;icon"] {
+    fn over_long_osc_reaches_only_titles_and_osc8() {
+        for kept in [&b"2;title"[..], b"0;title", b"1;icon", b"8;;http://cut"] {
             assert!(split(kept, true).is_some(), "{kept:?}");
         }
         for dropped in [&b"7;file:///"[..], b"133;A", b"5555;x", b"99;x"] {

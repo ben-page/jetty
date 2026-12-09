@@ -3,7 +3,10 @@
 //! A link lives in the interned [`Style`](super::Style), so cells carry it through their style id with no storage of
 //! their own. The table is collected with the styles: a link is live while a live style refers to it.
 
+use std::borrow::Borrow;
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// A link's id, unique within one terminal. It is 32 bits wide, so no realistic stream exhausts it. The ids of links
 /// no style refers to are reused after a collection; ask [`Terminal::link_at`](crate::Terminal::link_at) for a
@@ -12,7 +15,7 @@ use std::collections::BTreeMap;
 pub struct LinkId(pub(crate) u32);
 
 /// A link as the program gave it: the `id=` parameter, if any, and the URI. Equal links share one entry.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug)]
 pub(crate) struct Link {
     id: Option<Box<[u8]>>,
     uri: Box<str>,
@@ -28,33 +31,123 @@ impl Link {
     pub(crate) fn has_id(&self) -> bool {
         self.id.is_some()
     }
+}
 
-    /// The bytes the table charges for this entry: the slot and its index key (two copies of the text) and a fixed
-    /// share for the map node.
-    fn cost(&self) -> usize {
-        const ENTRY_OVERHEAD: usize = 64;
-        let text = self.uri.len() + self.id.as_ref().map_or(0, |id| id.len());
-        ENTRY_OVERHEAD + 2 * text
+/// The bytes the table charges for a link of `text` bytes (URI and id): the text, held once, and a fixed share for
+/// the slot, the shared allocation and the map node.
+fn cost(text: usize) -> usize {
+    const ENTRY_OVERHEAD: usize = 64;
+    ENTRY_OVERHEAD + text
+}
+
+/// What a link is interned by, so the index can be searched with borrowed text and a hit allocates nothing.
+trait LinkKey {
+    fn key(&self) -> (Option<&[u8]>, &str);
+}
+
+impl LinkKey for Link {
+    fn key(&self) -> (Option<&[u8]>, &str) {
+        (self.id.as_deref(), &self.uri)
+    }
+}
+
+impl LinkKey for (Option<&[u8]>, &str) {
+    fn key(&self) -> (Option<&[u8]>, &str) {
+        *self
+    }
+}
+
+impl PartialEq for dyn LinkKey + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.key() == other.key()
+    }
+}
+
+impl Eq for dyn LinkKey + '_ {}
+
+impl PartialOrd for dyn LinkKey + '_ {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for dyn LinkKey + '_ {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.key().cmp(&other.key())
+    }
+}
+
+/// An index key sharing its link with the slot, so each link's text is stored once.
+#[derive(Debug)]
+struct Shared(Arc<Link>);
+
+impl<'a> Borrow<dyn LinkKey + 'a> for Shared {
+    fn borrow(&self) -> &(dyn LinkKey + 'a) {
+        &*self.0
+    }
+}
+
+impl PartialEq for Shared {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for Shared {}
+
+impl PartialOrd for Shared {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Shared {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.0.key().cmp(&other.0.key())
     }
 }
 
 /// The bytes a table may hold before it first collects, and the smallest budget a collection sets for the next one.
 const COLLECT_FLOOR_BYTES: usize = 4 << 20;
 
+/// The most bytes (by [`cost`]) of live links a table holds. A collection frees only links no cell refers to, so
+/// without a ceiling a stream could keep every held cell on its own 8 KiB link (4 KiB URI and 4 KiB id): 10 000
+/// rows of scrollback at 200 columns would pin gigabytes. 64 MiB is far above real use (a 4 KiB URI on every row of
+/// 10 000 rows of scrollback is 40 MiB) and small next to the server's memory.
+const MAX_HELD_BYTES: usize = 64 << 20;
+
+/// While the table is at its ceiling, a refused link collects again only once every this many refusals: each
+/// collection scans every held cell, so retrying on every OSC 8 would make a hostile stream cost a full scan per
+/// sequence. Any other collection (the styles' trigger) frees space sooner.
+const RETRY_EVERY: usize = 1024;
+
+/// Why [`Links::intern`] gave no id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Refused {
+    /// The link would take the table past its ceiling.
+    Full,
+    /// Every 32-bit id is in use.
+    OutOfIds,
+}
+
 /// The links of one terminal, interned: equal links (same id and URI) share an id.
 ///
-/// The table has no fixed capacity. A collection (see [`Links::collect`]) frees the links no style refers to, and
-/// their ids are reused afterwards. Because a URI can be 4 KiB, the table asks for a collection by the bytes it
-/// holds, not only by the count of styles.
+/// A collection (see [`Links::collect`]) frees the links no style refers to, and their ids are reused afterwards.
+/// Because a URI can be 4 KiB, the table asks for a collection by the bytes it holds, not only by the count of
+/// styles, and refuses a new link past [`MAX_HELD_BYTES`]. There is no cap on the count of links.
 #[derive(Debug)]
 pub(crate) struct Links {
-    slots: Vec<Option<Link>>,
-    index: BTreeMap<Link, LinkId>,
+    slots: Vec<Option<Arc<Link>>>,
+    index: BTreeMap<Shared, LinkId>,
     /// Unused ids below `slots.len()`, descending, so `pop` yields the lowest.
     free: Vec<u32>,
-    /// What the held links cost, by [`Link::cost`].
+    /// What the held links cost, by [`cost`].
     held: usize,
     collect_at: usize,
+    /// The most `held` may reach.
+    ceiling: usize,
+    /// Links refused for the ceiling since a new link was last interned.
+    refused: usize,
     /// One bit per slot; reused by every collection.
     marks: Vec<u64>,
 }
@@ -62,43 +155,67 @@ pub(crate) struct Links {
 impl Links {
     /// An empty table.
     pub(crate) fn new() -> Self {
+        Self::with_ceiling(MAX_HELD_BYTES)
+    }
+
+    /// An empty table that holds at most `ceiling` bytes of links.
+    pub(crate) fn with_ceiling(ceiling: usize) -> Self {
         Self {
             slots: Vec::new(),
             index: BTreeMap::new(),
             free: Vec::new(),
             held: 0,
             collect_at: COLLECT_FLOOR_BYTES,
+            ceiling,
+            refused: 0,
             marks: Vec::new(),
         }
     }
 
-    /// The id of the link `id` and `uri` name: its existing id, else the lowest free id, else a new one. `None`
-    /// only when every 32-bit id is in use.
-    pub(crate) fn intern(&mut self, id: Option<&[u8]>, uri: &str) -> Option<LinkId> {
-        let link = Link {
-            id: id.map(Box::from),
-            uri: Box::from(uri),
-        };
-        if let Some(&found) = self.index.get(&link) {
-            return Some(found);
+    /// The id of the link `id` and `uri` name: its existing id (found without allocating), else the lowest free id,
+    /// else a new one.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::Full`] when a new link would take the table past its ceiling, [`Refused::OutOfIds`] when every
+    /// 32-bit id is in use.
+    pub(crate) fn intern(&mut self, id: Option<&[u8]>, uri: &str) -> Result<LinkId, Refused> {
+        if let Some(&found) = self.index.get(&(id, uri) as &dyn LinkKey) {
+            return Ok(found);
+        }
+        let cost = cost(uri.len() + id.map_or(0, <[u8]>::len));
+        if self.held.saturating_add(cost) > self.ceiling {
+            self.refused = self.refused.saturating_add(1);
+            return Err(Refused::Full);
         }
         let slot = if let Some(slot) = self.free.pop() {
             slot
         } else {
-            let next = u32::try_from(self.slots.len()).ok()?;
+            let next = u32::try_from(self.slots.len()).map_err(|_| Refused::OutOfIds)?;
             self.slots.push(None);
             next
         };
-        self.held += link.cost();
-        self.slots[slot as usize] = Some(link.clone());
+        let link = Arc::new(Link {
+            id: id.map(Box::from),
+            uri: Box::from(uri),
+        });
+        self.held += cost;
+        self.refused = 0;
+        self.slots[slot as usize] = Some(Arc::clone(&link));
         let found = LinkId(slot);
-        self.index.insert(link, found);
-        Some(found)
+        self.index.insert(Shared(link), found);
+        Ok(found)
+    }
+
+    /// Whether a link refused for the ceiling should collect and try again: on the first refusal since a link was
+    /// last interned, then once every [`RETRY_EVERY`] refusals.
+    pub(crate) fn retry_due(&self) -> bool {
+        self.refused % RETRY_EVERY == 1
     }
 
     /// The link with this id; `None` for an unknown or freed id.
     pub(crate) fn get(&self, id: LinkId) -> Option<&Link> {
-        self.slots.get(usize::try_from(id.0).ok()?)?.as_ref()
+        self.slots.get(usize::try_from(id.0).ok()?)?.as_deref()
     }
 
     /// How many links the table holds.
@@ -132,8 +249,9 @@ impl Links {
                 continue;
             }
             if let Some(link) = self.slots[id].take() {
-                self.held -= link.cost();
-                self.index.remove(&link);
+                let (link_id, uri) = link.key();
+                self.held -= cost(uri.len() + link_id.map_or(0, <[u8]>::len));
+                self.index.remove(&(link_id, uri) as &dyn LinkKey);
             }
         }
         let used = (0..slots)
@@ -164,16 +282,16 @@ mod tests {
     #[test]
     fn equal_links_share_an_id() {
         let mut links = Links::new();
-        let a = links.intern(Some(b"x"), "u");
-        assert_eq!(links.intern(Some(b"x"), "u"), a);
-        assert_ne!(links.intern(None, "u"), a, "no id is another link");
+        let a = links.intern(Some(b"x"), "u").ok();
+        assert_eq!(links.intern(Some(b"x"), "u").ok(), a);
+        assert_ne!(links.intern(None, "u").ok(), a, "no id is another link");
         assert_ne!(
-            links.intern(Some(b"y"), "u"),
+            links.intern(Some(b"y"), "u").ok(),
             a,
             "another id is another link"
         );
         assert_ne!(
-            links.intern(Some(b"x"), "v"),
+            links.intern(Some(b"x"), "v").ok(),
             a,
             "another URI is another link"
         );
@@ -186,7 +304,7 @@ mod tests {
     fn collect_frees_unreferenced_links_and_reuses_their_ids() {
         let mut links = Links::new();
         let ids: Vec<LinkId> = (0..4)
-            .filter_map(|n| links.intern(None, &format!("u{n}")))
+            .filter_map(|n| links.intern(None, &format!("u{n}")).ok())
             .collect();
         links.collect([ids[2]]);
         assert_eq!(links.len(), 1);
@@ -194,21 +312,21 @@ mod tests {
         assert_eq!(links.get(ids[2]).map(Link::uri), Some("u2"));
         assert_eq!(
             links.intern(None, "w"),
-            Some(LinkId(0)),
+            Ok(LinkId(0)),
             "lowest free id first"
         );
         assert_eq!(
             links.intern(None, "u0"),
-            Some(LinkId(1)),
+            Ok(LinkId(1)),
             "a freed link interns again"
         );
-        assert_eq!(links.intern(None, "z"), Some(LinkId(3)));
+        assert_eq!(links.intern(None, "z"), Ok(LinkId(3)));
     }
 
     #[test]
     fn collect_ignores_ids_past_the_table() {
         let mut links = Links::new();
-        let a = links.intern(None, "u");
+        let a = links.intern(None, "u").ok();
         links.collect(a.into_iter().chain([LinkId(900)]));
         assert_eq!(links.len(), 1);
     }
@@ -219,15 +337,45 @@ mod tests {
         let long = "u".repeat(4096);
         let mut n = 0;
         while !links.wants_collect() {
-            links.intern(None, &format!("{long}{n}"));
+            assert!(links.intern(None, &format!("{long}{n}")).is_ok());
             n += 1;
         }
         assert!(
-            n < 1_000,
+            n <= COLLECT_FLOOR_BYTES / 4096 + 1,
             "{n} links of 4 KiB before a collection: the byte budget did not apply"
         );
         links.collect([]);
         assert_eq!(links.len(), 0);
         assert!(!links.wants_collect());
+    }
+
+    #[test]
+    fn past_the_ceiling_new_links_are_refused_but_known_ones_answer() {
+        let mut links = Links::with_ceiling(cost(2) * 2);
+        let a = links.intern(None, "u1");
+        assert!(a.is_ok());
+        assert!(links.intern(None, "u2").is_ok());
+        assert_eq!(links.intern(None, "u3"), Err(Refused::Full));
+        assert!(links.retry_due(), "the first refusal collects and retries");
+        assert_eq!(links.intern(None, "u4"), Err(Refused::Full));
+        assert!(!links.retry_due(), "the next ones do not");
+        assert_eq!(links.intern(None, "u1"), a, "a known link still answers");
+        assert_eq!(links.len(), 2, "the table stopped growing");
+        links.collect(a.ok());
+        assert!(links.intern(None, "u3").is_ok(), "a collection made room");
+        assert!(!links.retry_due());
+    }
+
+    #[test]
+    fn retries_come_once_every_retry_every_refusals() {
+        let mut links = Links::with_ceiling(0);
+        let due: Vec<usize> = (1..=2 * RETRY_EVERY + 1)
+            .filter(|_| links.intern(None, "u").is_err() && links.retry_due())
+            .collect();
+        assert_eq!(
+            due.len(),
+            3,
+            "refusals 1, 1 + {RETRY_EVERY} and 1 + 2 * {RETRY_EVERY}"
+        );
     }
 }

@@ -538,3 +538,35 @@ fn links_survive_reflow() {
     assert_eq!(link(&t, 0, 0), Some(linked("u", &[((0, 0), (1, 3))])));
     assert_eq!(link(&t, 1, 3), Some(linked("u", &[((0, 0), (1, 3))])));
 }
+
+#[test]
+fn a_truncated_osc8_ends_the_link() {
+    let mut t = terminal(10, 1);
+    let mut bytes = b"\x1b]8;;first\x1b\\a\x1b]8;;".to_vec();
+    // Past the parser's OSC cap (1 MiB), so the string reaches dispatch truncated.
+    bytes.resize(bytes.len() + (1 << 20) + 16, b'u');
+    bytes.extend_from_slice(b"\x1b\\b");
+    feed(&mut t, &bytes);
+    assert_eq!(screen_row_text(&t, 0), "ab", "the text still prints");
+    assert_eq!(uri(&t, 0, 0).as_deref(), Some("first"));
+    assert_eq!(uri(&t, 0, 1), None, "the truncated OSC 8 ended the link");
+}
+
+#[test]
+fn a_long_wrapped_link_is_capped_around_the_query() {
+    let mut t = terminal(10, 120);
+    let mut bytes = b"\x1b]8;id=x;u\x1b\\".to_vec();
+    bytes.resize(bytes.len() + 1_000, b'x');
+    feed(&mut t, &bytes);
+    assert_eq!(
+        screen_row_text(&t, 99),
+        "xxxxxxxxxx",
+        "the link wraps over rows 0 to 99"
+    );
+    assert_eq!(
+        link(&t, 50, 3),
+        Some(linked("u", &[((34, 0), (66, 9))])),
+        "the run is walked at most 16 rows before and after the queried row"
+    );
+    assert_eq!(link(&t, 5, 0), Some(linked("u", &[((0, 0), (21, 9))])));
+}

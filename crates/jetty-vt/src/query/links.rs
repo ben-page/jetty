@@ -18,10 +18,16 @@ pub struct LinkAt<'a> {
 /// A run of cells carrying one link: its first and last cell.
 type Run = (Point, Point);
 
+/// The most rows the run holding the position is followed before and after the queried row: the plan's detection
+/// bound. The query runs under the terminal lock, so a link wrapped through the whole scrollback must not make every
+/// hover walk it; the highlight is cut there.
+const MAX_RUN_ROWS: i64 = 16;
+
 /// The link at `at`, if its cell carries one.
 ///
-/// The run holding `at` is followed through soft wraps as far as it goes. Other runs are looked for only when the
-/// link has an `id`, and only in the viewport's rows, so that scan is bounded by the screen size.
+/// The run holding `at` is followed through soft wraps, at most [`MAX_RUN_ROWS`] rows each way. Other runs are
+/// looked for only when the link has an `id`, and only in the viewport's rows, so that scan is bounded by the screen
+/// size.
 pub(crate) fn link_at(state: &State, at: Position) -> Result<Option<LinkAt<'_>>, QueryError> {
     let screens = &state.screens;
     let point = active_point(screens, at)?;
@@ -112,11 +118,13 @@ impl Carrier<'_> {
         }
     }
 
-    /// The first and last cell of the run of `id` holding `at`, followed through soft wraps.
+    /// The first and last cell of the run of `id` holding `at`, followed through soft wraps no further than
+    /// [`MAX_RUN_ROWS`] rows from `at`.
     fn run_around(&self, at: Point, id: LinkId) -> Run {
+        let rows = at.row.saturating_sub(MAX_RUN_ROWS)..=at.row.saturating_add(MAX_RUN_ROWS);
         let walk = |step: &dyn Fn(Point) -> Option<Point>| {
             let (mut edge, mut cursor) = (at, at);
-            while let Some(next) = step(cursor) {
+            while let Some(next) = step(cursor).filter(|next| rows.contains(&next.row)) {
                 match self.cell(next).map(|cell| self.belongs(cell, id)) {
                     Some(Belongs::Yes) => edge = next,
                     Some(Belongs::Skip) => {}

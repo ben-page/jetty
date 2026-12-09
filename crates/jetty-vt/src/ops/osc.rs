@@ -2,8 +2,9 @@
 //! OSC 8 hyperlinks.
 
 use crate::event::{Event, Notification, NotifySource, ProgressReport, ProgressState, ShellMark};
+use crate::grid::{LinkId, Refused};
 use crate::ops::{Ctx, sgr};
-use crate::state::CursorShape;
+use crate::state::{CursorShape, State};
 
 /// The longest URI, and the longest `id`, an OSC 8 link keeps; a longer one is dropped.
 const MAX_LINK_BYTES: usize = 4096;
@@ -15,13 +16,30 @@ pub(crate) fn cwd(ctx: &mut Ctx<'_>, payload: &[u8]) {
 
 /// Starts or ends a hyperlink (`OSC 8 ; params ; URI`). Of the `:`-separated params only `id=` is kept.
 ///
-/// An empty URI ends the link. A URI or id over [`MAX_LINK_BYTES`], or a URI that is not UTF-8, ends any current
-/// link and starts none: the text that follows prints unlinked.
+/// An empty URI ends the link. A URI or id over [`MAX_LINK_BYTES`], a URI that is not UTF-8, or a new link the
+/// link table has no room for ends any current link and starts none: the text that follows prints unlinked.
 pub(crate) fn hyperlink(ctx: &mut Ctx<'_>, payload: &[u8]) {
     let (params, uri) = split_once(payload, b';');
     let state = &mut *ctx.state;
-    let link = link_target(params, uri).and_then(|(id, uri)| state.links.intern(id, uri));
+    let link = link_target(params, uri).and_then(|(id, uri)| intern_link(state, id, uri));
     sgr::set_link(state, link);
+}
+
+/// An OSC 8 cut at the parser's string cap: its URI is over-long, so it ends any current link and starts none.
+pub(crate) fn truncated_hyperlink(ctx: &mut Ctx<'_>) {
+    sgr::set_link(ctx.state, None);
+}
+
+/// Interns a link. When the table is at its ceiling, collects (when a retry is due) and tries once more.
+fn intern_link(state: &mut State, id: Option<&[u8]>, uri: &str) -> Option<LinkId> {
+    match state.links.intern(id, uri) {
+        Ok(link) => Some(link),
+        Err(Refused::Full) if state.links.retry_due() => {
+            sgr::collect(state);
+            state.links.intern(id, uri).ok()
+        }
+        Err(Refused::Full | Refused::OutOfIds) => None,
+    }
 }
 
 /// The id and URI an OSC 8 names, or `None` when it starts no link.

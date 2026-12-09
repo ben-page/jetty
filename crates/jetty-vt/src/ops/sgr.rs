@@ -73,6 +73,11 @@ pub(crate) fn set_link(state: &mut State, link: Option<LinkId>) {
     collect_if_due(state);
 }
 
+/// Collects the styles and links now.
+pub(crate) fn collect(state: &mut State) {
+    collect_styles(state);
+}
+
 /// Collects the styles and links when either table has grown past its trigger.
 fn collect_if_due(state: &mut State) {
     if state.styles.wants_collect() || state.links.wants_collect() {
