@@ -51,7 +51,10 @@ fn a_release_alone_types_nothing() {
 fn text_is_typed_as_given() {
     let server = TestServer::start();
     let (mut c, t) = attach(&server);
-    c.type_str(t, "cat\n");
+    // `cat` must be running before the text arrives, or a busy shell can
+    // read it as part of its own command line.
+    c.type_str(t, "echo r$((1+1)); cat\n");
+    c.wait_screen(t, "r2");
     c.send(&ClientMsg::Text {
         term: TerminalId::from(t),
         text: "日本".to_owned(),
