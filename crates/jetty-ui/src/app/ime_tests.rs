@@ -205,6 +205,63 @@ fn a_commit_after_the_keyboard_moved_is_not_typed_elsewhere() {
 }
 
 #[test]
+fn a_commit_batch_after_the_keyboard_moved_is_not_typed_elsewhere() {
+    let mut app = app();
+    app.key_frame(vec![preedit("ni")]);
+    app.focus(term(2));
+    app.take_sent();
+    // winit on Wayland ends a composition with an empty preedit, then the
+    // commit, in one batch.
+    let out = app
+        .key_frame(vec![preedit(""), commit("你")])
+        .expect("IME on");
+    assert_eq!(app.take_sent(), [], "typed nowhere");
+    assert!(out.should_interrupt_composition);
+    assert_eq!(row_text(&app, term(1), 1), "");
+    assert_eq!(row_text(&app, term(2), 1), "");
+}
+
+#[test]
+fn preedits_after_the_keyboard_moved_do_not_start_in_the_new_terminal() {
+    let mut app = app();
+    app.key_frame(vec![preedit("ni")]);
+    app.focus(term(2));
+    let out = app
+        .key_frame(vec![preedit("nih"), preedit("niha")])
+        .expect("IME on");
+    assert!(out.should_interrupt_composition);
+    assert_eq!(row_text(&app, term(1), 1), "");
+    assert_eq!(row_text(&app, term(2), 1), "", "no overlay in terminal 2");
+    assert_eq!(cursor_col(&app, term(2)), 3);
+    // Nothing is left showing to eat keys: a press reaches terminal 2.
+    app.take_sent();
+    app.key_frame(vec![key(Key::A, true), text("a")]);
+    let sent = app.take_sent();
+    assert!(
+        sent.iter().any(|m| is_key(m, term(2), KeyKind::Press)),
+        "{sent:?}"
+    );
+}
+
+#[test]
+fn window_focus_loss_ends_the_composition() {
+    let mut app = app();
+    app.key_frame(vec![preedit("ni")]);
+    app.take_sent();
+    assert_eq!(app.key_frame_in(false, vec![commit("你")]), None, "IME off");
+    assert_eq!(app.take_sent(), [], "nothing typed");
+    assert_eq!(row_text(&app, term(1), 1), "", "overlay removed");
+    assert_eq!(cursor_col(&app, term(1)), 3);
+    // Focused again, keys pass: no preedit is left showing.
+    app.key_frame(vec![key(Key::A, true), text("a")]);
+    let sent = app.take_sent();
+    assert!(
+        sent.iter().any(|m| is_key(m, term(1), KeyKind::Press)),
+        "{sent:?}"
+    );
+}
+
+#[test]
 fn keys_do_not_leak_during_a_preedit() {
     let mut app = app();
     // A press sent before the composition starts.

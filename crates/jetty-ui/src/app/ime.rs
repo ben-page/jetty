@@ -106,6 +106,12 @@ impl ImeUi {
         std::mem::take(&mut self.interrupt)
     }
 
+    /// Whether an ended composition's interrupt has not gone out yet: until it has, what the
+    /// IME sends still belongs to the composition that ended.
+    pub(super) fn interrupting(&self) -> bool {
+        self.interrupt
+    }
+
     /// Draws the preedit into `v`, laid out at its real cursor
     /// ([`TermView::program_cursor`]; `grid.cursor` is the caret while a preedit is drawn), or
     /// removes the overlay when none shows.
@@ -173,18 +179,21 @@ impl ClientApp {
     /// repeats and `Text` (D11; releases pass). The preedit is drawn into the keyboard's
     /// terminal; a commit goes there as `ClientMsg::Text` through `send_text` (typed input: it
     /// returns the terminal to the live screen and clears the selection). While IME is not
-    /// allowed, what the platform still sends is neither shown nor typed; nor is what it sends
+    /// allowed, what the platform still sends is neither shown nor typed. Nor is what it sends
     /// for a preedit shown in a terminal that has since lost the keyboard (D12: the composition
-    /// ends there).
+    /// ends there), up to the frame's output, which carries the interrupt: winit delivers the
+    /// end of a composition as a batch (an empty preedit, then the commit).
     pub(super) fn ime_event(&mut self, ev: &Event) -> bool {
         if matches!(ev, Event::Ime(_)) {
             if !self.ime_allowed() {
                 return true;
             }
-            if self.ime.moved(self.key_target()) {
-                if let Some(t) = self.ime.end() {
-                    self.ime_remove(t);
-                }
+            if self.ime.moved(self.key_target())
+                && let Some(t) = self.ime.end()
+            {
+                self.ime_remove(t);
+            }
+            if self.ime.interrupting() {
                 return true;
             }
         }

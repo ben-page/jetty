@@ -394,6 +394,19 @@ impl ClientApp {
             .map_or(Duration::MAX, |v| v.repaint_delay)
     }
 
+    fn pass_input(
+        &mut self,
+        input: RawInput,
+        mut draw: impl FnMut(&mut Self, &mut egui::Ui),
+    ) -> Duration {
+        let ctx = self.ctx.clone();
+        let mut out = ctx.run_ui(input, |ui| draw(self, ui));
+        out.textures_delta.clear();
+        out.viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map_or(Duration::MAX, |v| v.repaint_delay)
+    }
+
     /// Runs one egui pass in a window of `screen` at `time` seconds with
     /// `events`, calling `draw` with the root `Ui`, and returns what egui
     /// produced (its shapes and viewport commands). `time` must not go back.
@@ -441,9 +454,22 @@ impl ClientApp {
     /// first call gives the terminal area focus, as a window's first frame
     /// does. Advances the clock one second, like [`Self::feed`].
     pub(super) fn key_frame(&mut self, events: Vec<Event>) -> Option<IMEOutput> {
+        self.key_frame_in(true, events)
+    }
+
+    /// [`Self::key_frame`] with the window focused (`true`) or not.
+    pub(super) fn key_frame_in(
+        &mut self,
+        window_focused: bool,
+        events: Vec<Event>,
+    ) -> Option<IMEOutput> {
         let time = self.ctx.input(|i| i.time) + 1.0;
+        let input = RawInput {
+            focused: window_focused,
+            ..input_at(AREA, time, events)
+        };
         let mut ime = None;
-        self.pass_with(time, events, |app, ui| {
+        self.pass_input(input, |app, ui| {
             app.handle_keys();
             app.hold_keyboard_focus(ui, AREA);
             app.update_select_cursor();
