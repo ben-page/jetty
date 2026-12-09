@@ -53,7 +53,12 @@ settings file is reloaded live). **Issues:** #170, #171, #42, #119, and one item
 blocks), ADR-0012 (append-only wire), ADR-0014 (one client process per window), ADR-0015 (stopping an incompatible
 server), ADR-0018 (git context and workspaces), ADR-0021 (Overview, tray and notifications).
 
-## Decisions (for the owner; recommendation first)
+## Owner decisions — approved (2026-12-09)
+
+The owner approved D1 to D16 as recommended on 2026-12-09. Task 0 still checks the facts each decision rests on; a
+fact that turns out false reopens its decision (stop and ask).
+
+## Decisions (approved 2026-12-09; recommendation first)
 
 - **D1. One new message ends a workspace atomically: `ClientMsg::EndWorkspace { workspace: WorkspaceId }`.**
   - The server ends every terminal of the workspace: its tabs' terminals, then its scratch terminal. Each session
