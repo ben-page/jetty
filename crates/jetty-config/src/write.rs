@@ -26,19 +26,90 @@ pub enum SettingChange {
     ActivityPanelWidth(f32),
 }
 
-/// Sets one value in the config file, keeping everything else byte for byte.
+impl SettingChange {
+    /// The general edit this change stands for.
+    #[must_use]
+    pub fn edit(&self) -> SettingEdit {
+        // Floats go through the `f32`'s shortest decimal, so 14.1f32 is
+        // written 14.1, not 14.100000381.
+        let float = |px: f32| {
+            SettingValue::Float(
+                px.to_string()
+                    .parse::<f64>()
+                    .unwrap_or_else(|_| f64::from(px)),
+            )
+        };
+        let (key, value) = match self {
+            Self::TabStyle(style) => ("tabs.style", SettingValue::Str(style.as_str().to_owned())),
+            Self::TabPosition(pos) => ("tabs.position", SettingValue::Str(pos.as_str().to_owned())),
+            Self::FontSize(px) => ("font.size_px", float(*px)),
+            Self::TrayEnabled(on) => ("tray.enabled", SettingValue::Bool(*on)),
+            Self::ActivityPanelWidth(px) => ("activity_panel.width_px", float(*px)),
+        };
+        SettingEdit {
+            key,
+            value: Some(value),
+        }
+    }
+}
+
+/// A value the config file holds.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SettingValue {
+    /// A boolean.
+    Bool(bool),
+    /// An integer.
+    Int(i64),
+    /// A float, written in the shortest decimal form that round-trips.
+    Float(f64),
+    /// A string.
+    Str(String),
+}
+
+impl SettingValue {
+    fn to_toml(&self) -> Value {
+        match self {
+            Self::Bool(b) => Value::from(*b),
+            Self::Int(i) => Value::from(*i),
+            Self::Float(f) => Value::from(*f),
+            Self::Str(s) => Value::from(s.as_str()),
+        }
+    }
+}
+
+/// One edit to the config file: set a key, or remove it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SettingEdit {
+    /// A dotted path: `"scrollback_lines"` (top level) or `"font.size_px"`
+    /// (a table's key).
+    pub key: &'static str,
+    /// The new value; `None` removes the key.
+    pub value: Option<SettingValue>,
+}
+
+/// Sets one value in the config file; see [`write_settings`].
+///
+/// # Errors
+/// As [`write_settings`].
+pub fn write_setting(path: &Path, change: &SettingChange) -> Result<(), ConfigError> {
+    write_settings(path, &[change.edit()])
+}
+
+/// Applies every edit in one read, one check and one atomic write, keeping
+/// everything else byte for byte.
 ///
 /// A missing file is an empty document. The file is replaced atomically (a
 /// temp file in the target's directory, then `rename`); a symlinked config
 /// file stays a link and its target changes, but a hard-linked file is replaced
 /// by a new inode (the hard link stops being shared). The result is checked
-/// with the normal loader before anything is written.
+/// with the normal loader before anything is written; if any edit fails,
+/// nothing is.
 ///
 /// # Errors
 /// [`ConfigError::Parse`] if the file does not parse (it is left untouched),
-/// [`ConfigError::Invalid`] if the result would not load,
-/// [`ConfigError::Io`] if reading or writing fails.
-pub fn write_setting(path: &Path, change: &SettingChange) -> Result<(), ConfigError> {
+/// [`ConfigError::Invalid`] if an edit cannot be applied or the result would
+/// not load, [`ConfigError::Io`] if reading or writing fails.
+pub fn write_settings(path: &Path, edits: &[SettingEdit]) -> Result<(), ConfigError> {
     let io_err = |source| ConfigError::Io {
         path: path.to_owned(),
         source,
@@ -58,42 +129,61 @@ pub fn write_setting(path: &Path, change: &SettingChange) -> Result<(), ConfigEr
             message: e.message().to_owned(),
         }
     })?;
-    apply(&mut doc, change).map_err(|message| ConfigError::Invalid {
-        path: path.to_owned(),
-        message,
-    })?;
+    for edit in edits {
+        apply(&mut doc, edit).map_err(|message| ConfigError::Invalid {
+            path: path.to_owned(),
+            message,
+        })?;
+    }
     let out = doc.to_string();
     parse(path, &out)?;
+    if out == text {
+        return Ok(());
+    }
     replace_file(path, out.as_bytes()).map_err(io_err)
 }
 
-/// Sets `table.key` to the change's value, keeping the old value's decor (its
+/// Sets or removes the edit's key, keeping a replaced value's decor (its
 /// spacing and trailing comment) and the table's form (header, inline,
-/// dotted). A missing table becomes a `[table]` header.
-fn apply(doc: &mut DocumentMut, change: &SettingChange) -> Result<(), String> {
-    let (table, key, mut new) = match change {
-        SettingChange::TabStyle(style) => ("tabs", "style", Value::from(style.as_str())),
-        SettingChange::TabPosition(pos) => ("tabs", "position", Value::from(pos.as_str())),
-        SettingChange::TrayEnabled(on) => ("tray", "enabled", Value::from(*on)),
-        // Through the shortest decimal form, so 14.5f32 is written 14.5.
-        SettingChange::FontSize(px) => (
-            "font",
-            "size_px",
-            Value::from(px.to_string().parse::<f64>().map_err(|e| e.to_string())?),
-        ),
-        SettingChange::ActivityPanelWidth(px) => (
-            "activity_panel",
-            "width_px",
-            Value::from(px.to_string().parse::<f64>().map_err(|e| e.to_string())?),
-        ),
+/// dotted). A missing table becomes a `[table]` header; removing from a
+/// missing table or removing a missing key is a no-op.
+fn apply(doc: &mut DocumentMut, edit: &SettingEdit) -> Result<(), String> {
+    let mut parts = edit.key.split('.');
+    let (table, key) = match (parts.next(), parts.next(), parts.next()) {
+        (Some(key), None, _) if !key.is_empty() => (None, key),
+        (Some(table), Some(key), None) if !table.is_empty() && !key.is_empty() => {
+            (Some(table), key)
+        }
+        _ => return Err(format!("{:?} is not a setting key", edit.key)),
     };
-    if doc.get(table).is_none() {
-        doc.insert(table, Item::Table(Table::new()));
-    }
-    let tl = doc
-        .get_mut(table)
-        .and_then(Item::as_table_like_mut)
-        .ok_or_else(|| format!("{table} is not a table"))?;
+    let Some(value) = &edit.value else {
+        match table {
+            None => {
+                doc.remove(key);
+            }
+            Some(table) => {
+                if let Some(item) = doc.get_mut(table) {
+                    let tl = item
+                        .as_table_like_mut()
+                        .ok_or_else(|| format!("{table} is not a table"))?;
+                    tl.remove(key);
+                }
+            }
+        }
+        return Ok(());
+    };
+    let mut new = value.to_toml();
+    let tl: &mut dyn toml_edit::TableLike = match table {
+        None => doc.as_table_mut(),
+        Some(table) => {
+            if doc.get(table).is_none() {
+                doc.insert(table, Item::Table(Table::new()));
+            }
+            doc.get_mut(table)
+                .and_then(Item::as_table_like_mut)
+                .ok_or_else(|| format!("{table} is not a table"))?
+        }
+    };
     match tl.get_mut(key) {
         Some(item) => {
             if let Some(old) = item.as_value() {
@@ -359,5 +449,159 @@ mod tests {
             "# c\nscrollback_lines = 500\n\n[tray]\nenabled = false\n"
         );
         assert!(!load(&p).unwrap().tray.enabled);
+    }
+
+    const BASE: &str =
+        "# mine\nscrollback_lines = 5000 # lines\n\n[font]\nfamily = \"Fira Code\" # good\n";
+
+    fn edit(key: &'static str, value: Option<SettingValue>) -> SettingEdit {
+        SettingEdit { key, value }
+    }
+
+    #[test]
+    fn a_batch_applies_every_edit_in_one_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = file(&dir, BASE);
+        write_settings(
+            &p,
+            &[
+                edit("font.size_px", Some(SettingValue::Float(16.0))),
+                edit("tabs.style", Some(SettingValue::Str("scroll".into()))),
+                edit("scrollback_lines", Some(SettingValue::Int(20000))),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(&p).unwrap(),
+            "# mine\nscrollback_lines = 20000 # lines\n\n[font]\nfamily = \"Fira Code\" # good\nsize_px = 16.0\n\n[tabs]\nstyle = \"scroll\"\n"
+        );
+    }
+
+    #[test]
+    fn a_failing_batch_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = file(&dir, BASE);
+        let err = write_settings(
+            &p,
+            &[
+                edit("font.size_px", Some(SettingValue::Float(16.0))),
+                edit("default_profile", Some(SettingValue::Str("nope".into()))),
+            ],
+        )
+        .unwrap_err();
+        assert!(matches!(err, ConfigError::Invalid { .. }), "{err:?}");
+        assert_eq!(fs::read_to_string(&p).unwrap(), BASE);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_top_level_key_lands_before_the_first_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = file(&dir, "[font]\nsize_px = 14.0\n");
+        write_settings(
+            &p,
+            &[edit(
+                "emoji_font",
+                Some(SettingValue::Str("Twemoji".into())),
+            )],
+        )
+        .unwrap();
+        let text = fs::read_to_string(&p).unwrap();
+        let key = text.find("emoji_font").unwrap();
+        assert!(key < text.find("[font]").unwrap(), "{text}");
+        assert_eq!(load(&p).unwrap().emoji_font, "Twemoji");
+    }
+
+    #[test]
+    fn removing_a_key_keeps_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = file(&dir, BASE);
+        write_settings(&p, &[edit("font.family", None)]).unwrap();
+        assert_eq!(
+            fs::read_to_string(&p).unwrap(),
+            "# mine\nscrollback_lines = 5000 # lines\n\n[font]\n"
+        );
+        load(&p).unwrap();
+    }
+
+    #[test]
+    fn removing_a_missing_key_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = file(&dir, BASE);
+        write_settings(
+            &p,
+            &[edit("font.size_px", None), edit("nothing.here", None)],
+        )
+        .unwrap();
+        write_settings(&p, &[edit("emoji_font", None)]).unwrap();
+        assert_eq!(fs::read_to_string(&p).unwrap(), BASE);
+    }
+
+    #[test]
+    fn removing_from_an_inline_table_keeps_it_inline() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = file(&dir, "font = { family = \"X\", size_px = 15.0 }\n");
+        write_settings(&p, &[edit("font.family", None)]).unwrap();
+        assert_eq!(
+            fs::read_to_string(&p).unwrap(),
+            "font = { size_px = 15.0 }\n"
+        );
+    }
+
+    #[test]
+    fn floats_are_written_in_shortest_form() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = file(&dir, "");
+        write_settings(
+            &p,
+            &[
+                edit("font.size_px", Some(SettingValue::Float(14.1))),
+                edit("window.opacity", Some(SettingValue::Float(0.85))),
+            ],
+        )
+        .unwrap();
+        let text = fs::read_to_string(&p).unwrap();
+        assert!(text.contains("size_px = 14.1\n"), "{text}");
+        assert!(text.contains("opacity = 0.85\n"), "{text}");
+    }
+
+    #[test]
+    fn a_bad_key_is_an_error_not_a_panic() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = file(&dir, BASE);
+        for key in ["", "a.b.c"] {
+            let err = write_settings(&p, &[edit(key, None)]).unwrap_err();
+            assert!(matches!(err, ConfigError::Invalid { .. }), "{err:?}");
+        }
+        assert_eq!(fs::read_to_string(&p).unwrap(), BASE);
+    }
+
+    #[test]
+    fn a_setting_change_is_a_general_edit() {
+        let e = SettingChange::TabStyle(TabStyle::Scroll).edit();
+        assert_eq!(
+            (e.key, e.value),
+            ("tabs.style", Some(SettingValue::Str("scroll".into())))
+        );
+        let e = SettingChange::TabPosition(TabPosition::Bottom).edit();
+        assert_eq!(
+            (e.key, e.value),
+            ("tabs.position", Some(SettingValue::Str("bottom".into())))
+        );
+        let e = SettingChange::FontSize(14.1).edit();
+        assert_eq!(
+            (e.key, e.value),
+            ("font.size_px", Some(SettingValue::Float(14.1)))
+        );
+        let e = SettingChange::TrayEnabled(false).edit();
+        assert_eq!(
+            (e.key, e.value),
+            ("tray.enabled", Some(SettingValue::Bool(false)))
+        );
+        let e = SettingChange::ActivityPanelWidth(420.5).edit();
+        assert_eq!(
+            (e.key, e.value),
+            ("activity_panel.width_px", Some(SettingValue::Float(420.5)))
+        );
     }
 }

@@ -30,4 +30,4 @@ pub use settings::{
     WorkspaceSettings, load,
 };
 pub use watch::{Watcher, watch};
-pub use write::{SettingChange, write_setting};
+pub use write::{SettingChange, SettingEdit, SettingValue, write_setting, write_settings};
