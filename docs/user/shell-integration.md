@@ -50,9 +50,9 @@ Which setting applies depends on who starts the shell:
 
 - **New Tab, Split, a profile and new windows** follow the setting of the client that opens them. The client reloads
   `config.toml` as you save it.
-- **Shells the server starts itself** follow the server's setting, which it reads once when it starts: the scratch
+- **Shells the server starts itself** follow the server's setting, which also follows the file: the scratch
   terminal, a session reopened from Recently Closed, and the shell tab that keeps a window open when its profile's
-  command fails at once. Restart the server for a change to reach these.
+  command fails at once. A change reaches the shells it starts after the change.
 
 ## Load it by hand
 

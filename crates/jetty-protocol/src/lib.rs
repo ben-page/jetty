@@ -68,5 +68,5 @@ pub use version::{SUPPORTED_PROTOS, accepts, pick_proto};
 /// - 14: `MarkAllSeen`; `Preview` may name the window's own terminal, and a subscribed window's panes
 ///   count as hidden except its preview (#128).
 /// - 15: `PromotePane`.
-/// - 16: `EndWorkspace`; servers negotiate (D5).
+/// - 16: `EndWorkspace`; servers negotiate (ADR-0029).
 pub const PROTO_VERSION: u32 = 16;

@@ -1,6 +1,10 @@
 # Settings
 
 Jetty reads `~/.config/jetty/config.toml` (or `$XDG_CONFIG_HOME/jetty/config.toml`) and reloads it when it changes.
+Every setting follows the file while Jetty runs, with no restart. A few apply only to terminals started after the
+change, and opacity has a limit; each says so below. A file with an error changes nothing, and every window shows
+"Settings not applied" with the error.
+
 Every setting is optional: a missing one takes its default. A missing file means all defaults. An unknown key, a
 wrong type or an out-of-range value is an error, and the whole file is rejected. There is no settings screen.
 
@@ -10,10 +14,18 @@ Settings are in tables. Top-level keys come first in the file, before any `[tabl
 
 | Setting | Default | Range |
 |---|---|---|
-| `scrollback_lines` | `10000` | 0 to 1,000,000; lines of history per terminal |
+| `scrollback_lines` | `10000` | 0 to 1,000,000; lines of history per terminal; applies to terminals started after a change |
 | `emoji_font` | `"Noto Color Emoji"` | a font family name |
-| `shell` | none (your login shell) | a list: the program, then its arguments; the program must not be empty |
+| `shell` | none (your login shell) | a list: the program, then its arguments; the program must not be empty; applies to terminals started after a change |
 | `default_profile` | none (the first profile) | the `name` of a profile in `[[profiles]]` |
+| `new_terminal` | `"tab"` | `tab` or `window`; where New Tab opens a terminal ([workspaces](workspaces.md#settings)) |
+
+## `[workspaces]`
+
+| Setting | Default | Range |
+|---|---|---|
+| `window_mode` | `"window"` | `window` (one workspace per window) or `switcher` ([window modes](workspaces.md#window-modes)) |
+| `auto_per_repo` | `false` | `true` or `false`; new tabs go to their repository's workspace ([auto workspace per repo](workspaces.md#auto-workspace-per-repo)) |
 
 ## `[font]`
 
@@ -97,17 +109,16 @@ See [keyboard](keyboard.md).
 
 | Setting | Default | Range |
 |---|---|---|
-| `kitty_protocol` | `true` | `true` or `false`; programs may use the kitty keyboard protocol. Read when the server starts and applied to terminals started after. Off: programs see a terminal without the protocol and get the old key encoding |
+| `kitty_protocol` | `true` | `true` or `false`; programs may use the kitty keyboard protocol. Applies to terminals started after a change. Off: programs see a terminal without the protocol and get the old key encoding |
 | `ime` | `true` | `true` or `false`; applied at once. Off: no input method composes in terminals (text fields in dialogs and the palette still do) |
 
-To apply `kitty_protocol` to every terminal, choose File > Quit and End Everything and open Jetty again. See
-[keyboard](keyboard.md).
+A running terminal keeps the `kitty_protocol` it started with. See [keyboard](keyboard.md).
 
 ## `[shell_integration]`
 
 | Setting | Default | Range |
 |---|---|---|
-| `enabled` | `true` | `true` or `false` |
+| `enabled` | `true` | `true` or `false`; applies to shells started after a change |
 
 See [shell integration](shell-integration.md).
 
@@ -119,7 +130,7 @@ See [shell integration](shell-integration.md).
 | `quiet_after_secs` | `30` | 1 to 86,400; silence this long after busy output is Gone quiet |
 | `busy_min_secs` | `2` | 1 to 86,400; output must have flowed this long before silence counts |
 
-The server reads `[status]` once at start; a change needs a server restart.
+A change to `[status]` applies at once, to every terminal, including a command already running.
 
 ## `[activity_panel]`
 
@@ -145,7 +156,7 @@ Pane > Activity panel (Ctrl+Shift+Y), or the right-click menu of a tab or a pane
 | `notifications.when` | `"unfocused"` | `unfocused` (no Jetty window has focus) or `always` |
 | `notifications.needs_you`, `failed`, `done`, `program` | `true` | `true` or `false` |
 | `notifications.gone_quiet`, `working`, `new_output` | `false` | `true` or `false` |
-| `tray.enabled` | `true` | `true` or `false`; read when the helper starts |
+| `tray.enabled` | `true` | `true` or `false`; applies at once |
 
 See [The Overview, notifications and the tray](notifications-and-tray.md).
 

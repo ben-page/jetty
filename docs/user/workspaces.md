@@ -1,8 +1,8 @@
 # Workspaces and git context
 
 Jetty knows which git repository, worktree and branch each terminal is in. Tabs show the branch and a colour per
-repository. Workspaces group tabs: you can create, rename and switch them, and move tabs and panes between them. With
-auto workspace per repo on, new tabs go to their repository's workspace.
+repository. Workspaces group tabs: you can create, rename, switch and end them, and move tabs and panes between them.
+With auto workspace per repo on, new tabs go to their repository's workspace.
 
 ## Settings
 
@@ -31,7 +31,8 @@ applies to every open window. An unknown value or key is an error, like every ot
   profiles, then New Window, Split Right and Split Down. The splits act on the focused terminal; with no focused
   terminal they are disabled.
 - **Closing a tab.** Hover a tab and a **×** takes the place of its status marker; click it to close the tab.
-  Middle-clicking a tab also closes it. Either way, Jetty asks first if a program is running in the tab.
+  Middle-clicking a tab also closes it. Either way, Jetty asks first if a program is running in the tab (see
+  [what counts as running](#known-limits)).
 
 ## Branch label and tint
 
@@ -62,7 +63,7 @@ about 2 seconds of a branch switch made elsewhere, for example in another termin
 
 The **Workspace** menu holds:
 
-- **New Workspace** and **Rename Workspace…**.
+- **New Workspace**, **Rename Workspace…** and **End Workspace…** (see [Ending a workspace](#ending-a-workspace)).
 - **Switch to Workspace:** every workspace, the current one checked. One shown in another window is marked
   "(in another window)".
 - **Move Tab to Workspace** and **Move Pane to Workspace:** the other workspaces, then New Workspace. A pane can move
@@ -72,8 +73,13 @@ The **Workspace** menu holds:
 In menu mode, Switch to Workspace is `w`, and its workspaces are numbered.
 
 A tab's context menu has **Move to Workspace**, and a pane's has **Move Pane to Workspace**. The command palette has
-"Switch to Workspace: *name*", "Move Tab to Workspace: *name*", New Workspace and Rename Workspace. The actions
-`new_workspace` and `rename_workspace` have no shortcut by default; bind them under `[keys]`.
+"Switch to Workspace: *name*", "Move Tab to Workspace: *name*", New Workspace, Rename Workspace and End Workspace. The
+actions `new_workspace`, `rename_workspace` and `end_workspace` have no shortcut by default; bind them under `[keys]`.
+
+In the [Overview](notifications-and-tray.md#the-overview), a terminal's row menu has **Move to** each other
+workspace, **Move to New Workspace** and, when the terminal is in a repository whose workspace is not its own,
+**Move to *repo* workspace**. They follow the same rule as Move Pane to Workspace: not for a workspace's only
+terminal.
 
 A window's only tab can't be moved out; Jetty says "This window has only one tab." A moved pane becomes a new last tab
 of its destination. Nothing is closed or restarted by a move.
@@ -85,6 +91,23 @@ Where a moved tab or pane ends up:
 | shown in this window | stays here | stays here |
 | shown in another window | goes there; this window says "Moved to *name*, open in another window." | same |
 | not shown, or new | a window opens for it | it waits in the switcher; for "Move to *repo* workspace" and auto placement, this window switches to it |
+
+## Ending a workspace
+
+Ending a workspace ends all its terminals: every tab's, then its scratch terminal's. Each session goes to Recently
+Closed with its last folder and the command it was running, as when you close a tab. The workspace is gone from the
+switcher, the menus and the Overview.
+
+- **Where.** **Workspace → End Workspace…** and the palette's End Workspace end this window's workspace. In switcher
+  mode the workspace dropdown has **End Workspace…** after New Workspace, for this window's workspace too. In the
+  Overview, every workspace row's menu has **End Workspace**, whether the workspace is in this window, in another
+  window or detached.
+- **Jetty always asks first.** The question names the workspace and lists what ends: its tabs (from the Overview, its
+  terminals) with "(running)" after each one running a program, then the Scratch Terminal if it has one. **End
+  Workspace** ends it; Cancel ends nothing.
+- **The window that shows it.** In window mode it closes, as when its last tab closes. In switcher mode it switches
+  to the workspace detached most recently and stays open; with no detached workspace left, it closes. A detached
+  workspace closes no window. Your other windows are not touched.
 
 ## Window modes
 
@@ -140,9 +163,13 @@ hooks, takes locks or touches the network. Most refreshes read the branch from `
 
 ## Known limits
 
-- **Hidden workspaces without shell integration.** A terminal in a workspace no window shows keeps its last context
-  until it is shown again, unless its shell reports its folder (OSC 7, which Jetty's
-  [shell integration](shell-integration.md) sends).
+- **What counts as running.** Closing a tab or a pane, and the Overview's End, ask first only for a running
+  terminal, and End Workspace marks only a running terminal "(running)". A terminal counts as running when a program
+  other than its shell is in its foreground. That misses:
+  - a program that replaced the shell with `exec` (for example `exec claude`), since the terminal still looks like
+    its shell;
+  - a program started less than half a second ago: Jetty checks every 500 ms;
+  - an agent running in the background of its shell (`claude &`).
 - **The scratch terminal blocks adoption.** Once a window has opened its scratch terminal, its workspace counts two
   terminals and no longer adopts a repository; and a terminal alone in such a workspace gets no offer either.
 - **A new repository inside a known one.** After `git init` or a submodule checkout in a subfolder of a folder Jetty

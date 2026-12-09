@@ -29,3 +29,6 @@ Read when: preparing a release, or running the windowed gates.
 
 - **Write `docs/releases/<version>.md`, named for the tag chosen in step 1, holding the run folder's `summary.txt` and
   `env.txt`. Land it with `scripts/land.sh`** (docs-only, so the code gate is skipped).
+- **Record the release's `PROTO_VERSION` in `crates/jetty-protocol/src/lib.rs`'s version list (ADR-0029).** Why: from
+  v1.1 each client also speaks the previous release's version, so the next release must know which one that is. Bound:
+  `lib.rs` is not docs-only, so `scripts/land.sh` runs the code gate on the change that records it.

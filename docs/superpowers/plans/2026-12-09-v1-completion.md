@@ -859,15 +859,135 @@ block, `:354-358`, every 4th poll); `crates/jetty-server/tests/context.rs`.
 
 ## Results
 
-_Filled in by Task 11._
+As of 2026-12-09. On branch `plan/v1-completion`, rebased onto main 4b4a5e9; not landed. Shas are the rebased ones
+and change if `scripts/land.sh` rebases again.
 
 ### What shipped, by task
 
+| Task | Commit(s) | What a person gets |
+|---|---|---|
+| 0 | none (pre-flight) | Every claim held; no decision reopened. Findings feed the ledger below. |
+| 1 | b48bb67 | `Model::end_workspace`: every terminal of a workspace ends once, each session goes to Recently closed with its running command, the workspace retires through the existing `retire_if_empty`. Also `quit_all_ends_and_records_the_scratch_terminal` (#39). |
+| 2 | 0e3554e | `ClientMsg::EndWorkspace { workspace }` (variant 56), `PROTO_VERSION` 15 → 16. The router notes folders, switches a switcher-mode window to the most recently detached workspace, then ends it; from any window or an empty window's Overview, not from the tray. |
+| 3 | 16c23a1 | End Workspace in the Workspace menu, the palette (`end_workspace`, unbound; 53 actions), the switcher dropdown and every Overview workspace row, always behind a confirmation that lists tabs or terminals with "(running)". |
+| 4 | 49595d9 | Negotiation: `version.rs` (`SUPPORTED_PROTOS`, `pick_proto`, `accepts`); the server welcomes a newer client at its own version; the client and tray accept by list; frozen handshake bytes pinned by hand-written arrays. `listener.rs` matches `Attach` once (#39). |
+| 5 | 3af832b | `app/banner.rs`: an older server offers Restart Now… and Later (closes the window, no `Detach`); the v1.1 "connected on an older protocol" banner is built and tested, unreachable in v1.0. |
+| 6 | 93dadd0, 9e334e0 | The server watches `config.toml`: `[status]` at once, `kitty_protocol`, `scrollback_lines`, `shell` (and fallbacks) and `shell_integration.enabled` for terminals started after. `jetty-server` still has no `jetty-config` edge (`cargo tree … \| grep -c jetty-config` → 0). |
+| 7 | 1cb4af5, 1d2c2ad | `[tray] enabled` and `[notifications] enabled` live in the helper (#119); both off says goodbye; turning either back on relaunches the helper once, only on a false → true change and only with a window open, else at the next window. `JETTY_TRAY=0` wins. |
+| 8 | 67bcf05 | The notice and the resize hint draw as a non-interactive overlay at the bottom-left; panes no longer resize (#42). |
+| 9 | d622b00 | Overview terminal rows offer Move to New Workspace and Move to *repo* workspace (#122 item). |
+| 10 | c5f7602 | Every 2 s the router reads the `/proc` folder of live terminals no window shows that report no OSC 7 folder (#96 item). |
+| 11 | this commit | ADR-0029, ADR-0012's status line, the releasing step, user guides, spec notes, these results. Code comments now cite ADR-0029 (`golden.rs`, `conn.rs`, `lib.rs`'s version list). |
+
+No performance evidence was taken (features first, owner decision 2026-12-07): no benchmark, windowed gate, latency
+probe or GUI run.
+
 ### Final gate
+
+`scripts/check.sh` (fmt, clippy `-D warnings`, `cargo test --workspace`, `cargo deny`): base at 8082361 (Task 0)
+Passed 2698, Failed 0, Ignored 19 over 90 binaries. After the rebase onto 4b4a5e9 and again before this commit:
+exit 0; fmt, clippy and deny clean; **Passed 2763, Failed 0, Ignored 19 over 91 binaries** both times (per-binary
+counts identical between the two runs). The binaries this plan changed:
+
+| Binary | Base | Now | Binary | Base | Now |
+|---|---|---|---|---|---|
+| jetty-config lib | 72 | 73 | jetty-core lib | 194 | 202 |
+| jetty-protocol lib | 50 | 52 | jetty-protocol golden | 12 | 13 |
+| jetty-server lib | 71 | 76 | jetty-server context | 6 | 7 |
+| jetty-server overview | 39 | 45 | jetty-server security | 8 | 10 |
+| jetty-server workspaces | 11 | 18 | jetty-server live_settings (new) | — | 3 |
+| jetty-server-app main | 9 | 11 | jetty-tray lib | 69 | 73 |
+| jetty-ui lib | 641 | 664 | total | 2698 | 2763 |
+
+Every row has Failed 0; every other binary is unchanged from the base and passes with 0 failed (Task 0's table).
+Ignored: 19, as at the base (`real_daemon` 7, `gpu_smoke` 5, `live` 4, `pty`, `jetty-render` lib and `storage` 1
+each).
 
 ### By-hand checks for the owner (not run by an agent)
 
+1. **The notice overlay in a real window.** `draw_notice` is called from `panes()`, which needs a wgpu frame, so the
+   harness tests call `draw_notice` directly. Save a `config.toml` with an error (the "Settings not applied" notice)
+   and enter resize mode (Ctrl+Shift+R): the text sits at the bottom-left over the panes, no pane
+   resizes, and clicks under it reach the terminal.
+2. **End Workspace's dialogs:** from the menu, the switcher (switcher mode, with and without a detached workspace) and
+   the Overview; the list, "(running)", the "End Workspace" button, Cancel.
+3. **Restart Now… / Later** against an older server (any pre-16 build's `jetty-server`): the banner text, and that
+   Later closes only this window. The tests call `later()` directly; the button wiring is not exercised.
+4. **The tray live:** with a real StatusNotifierItem host and notification service, set `[tray] enabled = false`
+   (the icon goes), `true` (it returns with the count), then both tables off and one back on with a window open
+   (one new helper, in `server.log`).
+5. **Opacity on X11 and Wayland:** a window opened at 1.0 stays opaque after the file sets 0.8 (the notice says new
+   windows), and a new window is translucent.
+
 ### Issue drafts (text only; the owner files and closes)
+
+`<sha>` is the sha `scripts/land.sh` prints. The plan does not say which of #170 and #171 tracks which gap, so one
+comment serves both.
+
+1. **Close #170 and #171** — "Landed in `<sha>`. Ending a workspace (spec §5.2): Workspace → End Workspace…, the
+   `end_workspace` action, the switcher dropdown and every Overview workspace row, always asking first
+   (`ClientMsg::EndWorkspace`, protocol 16). Version negotiation and Restart Now… / Later (spec §5.3): ADR-0029. The
+   server follows `config.toml` live (spec §7.9): `[status]` at once; `kitty_protocol`, `scrollback_lines`, `shell`
+   and `shell_integration.enabled` for terminals started after. Opacity below 1.0 in a window opened opaque still
+   needs the window reopened (see the `perf` issue on always-transparent windows)."
+2. **Close #42** — "Landed in `<sha>`. Notices and the resize-mode hint draw as an overlay at the bottom-left of the
+   terminal area; no pane resizes and clicks pass through."
+3. **Close #119** — "Landed in `<sha>`. `[tray] enabled` and `[notifications] enabled` follow the file live; with
+   both off the helper says goodbye, and turning either back on starts it again once (at once with a window open,
+   else with the next window). `JETTY_TRAY=0` still wins. The third item (the Resume label and menu pushed to a
+   hidden icon) was not taken: moved to #NEW."
+   - **New (`feature`)**: "Tray: the Resume label and menu pushed to a hidden icon. Split from #119 (its third
+     item, not taken by the v1 completion plan); the details are on #119."
+4. **Comment on #122** — "Done in `<sha>`: the Overview's terminal rows offer Move to New Workspace and Move to
+   *repo* workspace. The other items stay open."
+5. **Comment on #96** — "Done in `<sha>`: a terminal no window shows that sends no OSC 7 has its `/proc` folder read
+   every 2 s, so its context follows a `cd`. The other items stay open."
+6. **Comment on #39** — "Done in `<sha>`: `listener.rs` matches `Attach` once; a `quit_all` test with a scratch
+   terminal. Found already done on main (checked 2026-12-09): a hidden scratch terminal's selection is dropped
+   (`app/scratch.rs`); a tab drag ends on `primary_released` (`app/windows.rs`); `quit_all` records closed sessions
+   (`lifecycle.rs`). Still open: the handshake deadline stays in the long-lived `SharedStream`, because the reader is
+   a `SharedStream` clone moved into `client::start`, and a local deadline means changing the reader type through
+   `client.rs`. The Measurement items belong to the performance wave."
+7. **New (`bug`, if the owner wants them closed): "Close confirmations miss some running programs."** "Close Tab and
+   the Overview's End ask, and End Workspace marks "(running)", only from the busy flag: the terminal's foreground
+   process group is not its shell. It misses: (1) a program that replaced the shell with `exec` (checked:
+   `exec sleep 30` stays not busy); (2) a program started within the last 500 ms poll; (3) a detected agent that is
+   not the foreground job; (4) the client holds flags only for its own workspace's terminals (today every caller has
+   the flags it needs: menu actions act on this window, the Overview uses `OverviewTerminal.busy`). Documented in
+   `docs/user/workspaces.md` (Known limits)."
+8. **New (`feature`, `blocked` on the v1.0 release): "v1.1: the client keeps the v1.0 protocol."** "ADR-0029: from
+   v1.1 each client also speaks the previous release's version. Needs: `SUPPORTED_PROTOS = [v1.1, v1.0]`; the write
+   gate (nothing after `Hello` until `Welcome`, then `Attach` encoded at the negotiated version); every variant added
+   after v1.0 sent only when the negotiated version has it, in both directions' senders; the "connected on an older
+   protocol" banner goes live (`app/banner.rs`, built and tested). Show the server's version in that banner:
+   `Welcome.server_version` arrives but `conn.rs` drops it, so the banner says "protocol N" today."
+9. **New (`perf`): "Measure always-transparent windows."** "Opacity below 1.0 applies only to windows opened below
+   1.0, because X11 fixes transparency at window creation (winit's `set_transparent` is a no-op there) and egui-wgpu
+   picks the alpha mode at surface creation. Creating every window transparent-capable would make opacity live, at a
+   compositor cost (blending, losing direct scanout) the latency and idle gates have not measured. Measure both with
+   `scripts/release-gate.sh`, then decide."
+10. **Comment on #106 (`perf`, for W14)** — "Two router-side costs from the v1 completion plan, suspected cheap and
+    not measured: (1) every 2 s, one `/proc` readlink per live terminal that no window shows and that reports no OSC
+    7 folder; the 'unshown' filter is a nested `contains` scan (terminals × clients × their terminals), linear with a
+    set; (2) the server's `config.toml` watcher thread (notify/inotify) at idle, and the router's extra `select!`
+    arm."
+11. **New (`bug`): "A settings reload re-applies every server setting."** "Every good reload of `config.toml` sends
+    all `LiveSettings`, so after the server fell back from a bad `shell`, any unrelated edit (a theme) sets the bad
+    shell again for new terminals. Also: an edit between the server's first read and the watcher's start is missed
+    until the next change, and a fast off → on of the tray can reach the server before the old helper's goodbye, so
+    no helper restarts while the file says on (rare, never a loop)."
+12. **New (`chore`): "Tray starters run D-Bus calls on the service loop."** "`service.rs`'s module doc says the loop
+    never makes a bus call, but turning the tray or notifications on live calls `StatusNotifier::start` / register
+    from the loop thread, which may block for seconds. Move the start to a worker or correct the doc. Also: the
+    service tests rely on ordering across channels (`enabled` against `settings`), a flake risk under load."
+13. **New (`chore`): "Tests the v1 completion reviews deferred."** "Not covered: a server-level test that ending the
+    only workspace lets the server exit (model level only); the most-recently-detached choice with two detached
+    workspaces; a window-mode client ending a switcher-mode window's workspace; live `shell_integration`,
+    `fallback_shells` and thresholds for engines created after a change (mutations survive); a future client
+    (`PROTO_VERSION + 5`) followed by `Attach`; the banner's Later button wiring; the Overview's End Workspace
+    question with "(running)"; the notice overlay's invalid-geometry fallback and half-width cap; the Overview's
+    `homes` refresh; `end_workspace_records_last_folders` can pass through the 500 ms poll instead of
+    `observe_cwds`."
 
 ## Rulings ledger
 
@@ -875,8 +995,69 @@ Each ruling: the deviation from the plan, the reason, and the cost if wrong.
 
 ### Rulings
 
+- **R1. W1 had not landed (D16): each task added at most one arm per big dispatcher**, calling this plan's modules.
+  Reason: Task 0 Step 1 prescribes the fallback. Cost if wrong: whichever of W1 and this plan lands second rebases
+  its arms.
+- **R2. The version list entry grew in two steps:** Task 2 wrote "16: `EndWorkspace`", Task 4 extended it to
+  "servers negotiate". Reason: the Global Constraints give the final text. Cost: none. Task 11 replaced the plan
+  reference "(D5)" with "(ADR-0029)".
+- **R3. Task 2 added `empty_window_can_end_a_workspace` to `tests/overview.rs`,** a file its Files row omits.
+  Reason: the step names it there. Cost: none.
+- **R4. Task 4 changed `listener.rs` and `conn.rs` (over 400 lines) in place;** the new pure logic is in
+  `version.rs`. Reason: the plan mandates the handshake edits. Cost: a reviewer may flag the size.
+- **R5. Task 0's layout shifts** (a few lines each, from `plan/tray-respawn`) went to implementers as found. Cost:
+  none.
+- **R6. The handshake deadline stays in `SharedStream`.** The reader is a `SharedStream` clone moved into
+  `client::start`; a local deadline means changing reader types through `client.rs` and the session signatures,
+  beyond R4's in-place scope. The plan allows this with a ruling. Cost if wrong: the #39 item stays open (comment
+  draft 6).
+- **R7. No re-review for Task 4's fix round:** the finding was evidence only (three tests never shown failing);
+  mutation runs showed each failing, with no code change. Cost if wrong: none to code.
+
 ### Deviations from the plan's text
+
+- Task 2: `crates/jetty-ui/src/help.rs` asserted "Protocol 15"; it now says 16 (outside the Files row).
+- Task 3: the dialog is built in `app/workspaces.rs` (`ask_end_workspace`), since `Dialog` and `Confirmed` are private
+  to `app`. The Overview's OK label comes from `ok_label(&ClientMsg)` ("End Workspace" for `EndWorkspace`, else
+  "End"). The menu entry is disabled until the switcher's list has named this window's workspace.
+- Task 4: an invalid non-`Attach` message after `Hello` logs at `warn` ("invalid message") before the not-`Attach`
+  check; both close the connection.
+- Task 5: the v1.1 banner fills D7's "(X)" with "protocol N" (see Questions). The Restart confirmation's OK label
+  stays "Restart server". `ClientApp` gained `#[allow(clippy::struct_excessive_bools)]`.
+- Task 6: an extra `Wake::LiveGone` (the watcher's sender gone: the router stops listening). Test servers send
+  through a `bounded(0)` channel, so a send returns once the router took the value; production stays unbounded.
+  The kitty and spawner helpers moved to `tests/common/helpers.rs`. `jetty-drainbench` gained a `crossbeam-channel`
+  edge (already a workspace dependency) for its `ServerConfig` literal.
+- Task 7: `ServerConfig::helper_wanted` (the file's value at start) seeds the transition rule; `Helper::wanted`
+  takes `window_open` (`!clients.is_empty()`) as a third argument; the service logic is in a new
+  `service/follow.rs` behind `TrayService::with_starters`. `Helper` and `ServerConfig` gained
+  `#[allow(clippy::struct_excessive_bools)]`. The relaunch flag also arms on an off → on with a helper still running.
+- Task 8: the Area id uses `Id::unique` (`Id::new` is denied by clippy; `Id::unique` hashes deterministically in egui
+  0.38).
+- Task 9: `row_actions` takes the window's workspace list (`homes`), kept in the Overview state and refreshed on each
+  `Workspaces`; `app/overview.rs` and `app/workspaces.rs` changed for it.
+- Task 10: a `unshown_polls` counter on `Router`.
+- Task 11: `docs/user/shell-integration.md` said the server reads `shell_integration` once at start; corrected, as
+  that became false in Task 6 (outside this task's Files row).
 
 ### NOT RUN / NOT MEASURED
 
+- Every performance cost this plan added: the D14 poll, the watcher thread at idle, the router's live-settings arm,
+  always-transparent windows (issue drafts 9 and 10). Features first: no gate was run.
+- Whether `Response::context_menu` works inside a `ComboBox` popup (D4's alternative only; not taken).
+- The GUI paths in the by-hand checks above, and the real D-Bus starters.
+- `[status]` live with a real `config.toml` edit end to end: the mapping (`apps/server`) and the router side
+  (`tests/live_settings.rs`) are tested apart; the watcher itself is `jetty_config::watch`, as the tray uses it.
+
 ### Questions for the owner
+
+1. **W1 order (D16).** The perf wave's W1 had not landed, so this plan used the one-arm fallback. A local, unlanded
+   branch `plan/v1-perf-w1` exists from another session; whichever lands second rebases. Land this first, or W1?
+2. **The v1.1 banner's "(X)".** It says "protocol N" because the client keeps no server version once `Ready`.
+   `Welcome.server_version` does arrive and `conn.rs` drops it; storing it is a client-only change, no wire change.
+   Do it now, or in v1.1 (issue draft 8 carries it)?
+3. **ADR-0026 says "a goodbye still means never again for this server's life".** Since Task 7, turning the tray or
+   notifications back on in the file starts the helper again after a goodbye. Amend ADR-0026's status line, or
+   supersede it with a short ADR?
+4. **Reloads re-apply everything** (issue draft 11): skip unchanged values, or keep re-applying and document it?
+5. **The busy-flag gaps** (issue draft 7): file and fix, or keep them as a documented limit?

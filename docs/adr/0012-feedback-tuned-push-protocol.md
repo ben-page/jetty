@@ -1,6 +1,6 @@
 # 0012. Screen updates: feedback-tuned push
 
-- Status: Accepted
+- Status: Accepted; wire evolution from 1.0 amended by 0029
 - Date: 2026-12-05
 - Deciders: owner, Claude session
 - Number: provisional. Plans take the next free ADR number at merge time; `plan/latency-probe` may claim numbers first, so this file may be renumbered when `plan/server-core` merges.

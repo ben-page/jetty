@@ -44,8 +44,10 @@ tray, so everything below is reachable without one.
   window has shown it for about a second, or as soon as you type into it. Moving the selection past a row does not mark
   it, and the selected row stays where it is, even when its status changes, until you move off it.
 - Enter opens the row (Shift+Enter in a new window); a terminal shown in another window raises that window. Ctrl+Enter
-  or the Menu key opens the row menu: Open, Open in New Window, Move to a workspace, Rename, Mark Seen, Mute, Watch,
-  End.
+  or the Menu key opens the row menu: Open, Open in New Window, Move to a workspace, Move to New Workspace, Move to
+  *repo* workspace, Rename, Mark Seen, Mute, Watch, End (see [moving](workspaces.md#workspaces) and
+  [what counts as running](workspaces.md#known-limits)). A workspace row's menu has Open, unless it is this window's,
+  and End Workspace ([ending a workspace](workspaces.md#ending-a-workspace)).
 
 A window opened from the tray while no Jetty window is open shows only the Overview, filling the window (its toolbar
 has a **Close** button). Pick a detached workspace, or New Window, and it attaches in place. Closing the Overview
@@ -68,11 +70,11 @@ new_output = false
 program = true          # notifications programs raise themselves (OSC 9, 99, 777;notify)
 
 [tray]
-enabled = true          # the tray icon; read when the helper starts
+enabled = true          # the tray icon
 ```
 
-An unknown key or value is an error, like every other setting. `[notifications]` follows the file as you save it.
-Changing `[tray] enabled` applies the next time Jetty starts.
+An unknown key or value is an error, like every other setting. Both tables follow the file as you save it: turning
+`[tray] enabled` off removes the icon at once, and turning it on shows it again.
 
 ## Notifications
 
@@ -117,8 +119,11 @@ The tray and notifications come from `jetty-tray`, which `scripts/install.sh` in
 ## Turning the helper off
 
 Set `JETTY_TRAY=0` in the environment that starts Jetty and the server never starts the helper: no tray icon and no
-desktop notifications. Without a session bus, or with both `[notifications] enabled = false` and `[tray] enabled =
-false`, the helper says goodbye and is not restarted.
+desktop notifications, whatever the file says. Without a session bus, the helper says goodbye and is not restarted.
+
+With both `[notifications] enabled = false` and `[tray] enabled = false`, the helper says goodbye too. Turning either
+back on in the file starts it again, once: at once if a window with a workspace is open, otherwise when the next one
+opens.
 
 ## When the helper stops
 

@@ -210,7 +210,7 @@ impl<T: Transport> Connection<T> {
     ///
     /// `Attach` is queued right behind `Hello`, which only a client that
     /// speaks one version may do (the server reads `Attach` after it sent
-    /// `Welcome`). The ADR rule: a client that speaks more than one version
+    /// `Welcome`). ADR-0029's rule: a client that speaks more than one version
     /// sends nothing after `Hello` until `Welcome` arrives, since the
     /// negotiated version decides how later messages are encoded.
     ///

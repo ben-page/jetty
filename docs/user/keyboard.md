@@ -88,8 +88,8 @@ The menus are by noun.
   tab after its own), Move Pane to Workspace, Activity panel, Close Pane.
 - **Tab**: New Tab, New Tab with Profile, Rename Tab, Close Tab, Close Other Tabs, Move Tab Left, Move Tab Right, Move
   Tab to New Window, Go to Tab, Reopen Last Closed, Recently Closed, Tab Style, Tab Position.
-- **Workspace**: New Workspace, Rename Workspace, Switch to Workspace, Move Tab to Workspace, Scratch Terminal, Promote
-  Scratch to Tab.
+- **Workspace**: New Workspace, Rename Workspace, End Workspace, Switch to Workspace, Move Tab to Workspace, Scratch
+  Terminal, Promote Scratch to Tab.
 - **Window**: New Window, Open Overview.
 - **Help**: Keyboard Shortcuts (a dialog listing the shortcuts), User Guides (opens these guides), About Jetty.
 
@@ -135,7 +135,8 @@ profiles has one.
 
 These actions have no shortcut until you bind one: `promote_scratch`, `promote_pane`,
 `move_tab_to_new_window`, `close_window`, `quit_all`, `resize_left`, `resize_right`, `resize_up`, `resize_down`,
-`close_tab`, `rename_tab`, `reopen_closed`.
+`close_tab`, `rename_tab`, `reopen_closed`, `new_workspace`, `rename_workspace`, `end_workspace` (ends this window's
+workspace, after asking; see [ending a workspace](workspaces.md#ending-a-workspace)).
 (`resize_left` and the other three move the focused pane's edge; resize mode uses the arrows, Enter and Esc.)
 
 ## Input methods
@@ -166,8 +167,7 @@ releases.
   shortcuts are matched first and never reach the program (except while a preedit shows: then the input method takes
   the key presses).
 - Set `kitty_protocol = false` in the `[keyboard]` table to turn it off. Programs then see no support and use the old
-  encoding. The server reads this setting when it starts and it applies to terminals started afterwards: to apply it
-  to every terminal, choose File > Quit and End Everything, then open Jetty again.
+  encoding. A change applies to terminals started after it; a running terminal keeps what it started with.
 
 ## Remapping
 
