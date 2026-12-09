@@ -27,7 +27,7 @@ pub use hints::Hints;
 pub use launch::{Launch, Launcher};
 pub use menu::{MenuActions, MenuState, TrayAction, needs_you_count, tray_model};
 pub use policy::{NotifyAction, NotifyPolicy, notification_text};
-pub use ports::{ConfigWriter, Notifier, TrayIcon};
+pub use ports::{ConfigWriter, Notifier, Starter, TrayIcon};
 pub use service::{Inputs, TrayService};
 pub use services_check::{ServiceCheck, check_services, hint_for};
 

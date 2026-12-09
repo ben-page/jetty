@@ -23,7 +23,7 @@ use jetty_protocol::{
     ServerMsg, SplitDir, StatusView, TerminalId, WindowModeView, WorkspaceId, WorkspaceView,
     write_msg,
 };
-use jetty_server::{HelperEnd, HelperExit};
+use jetty_server::{HelperEnd, HelperExit, LiveSettings};
 
 const QUIET: Duration = Duration::from_millis(300);
 /// Longer than the status poll (500 ms), so a poll has run.
@@ -1246,6 +1246,27 @@ impl HelperServer {
         }
     }
 
+    /// As [`Self::start`], with settings that follow the returned sender.
+    fn start_live() -> (Self, crossbeam_channel::Sender<LiveSettings>) {
+        let (tx, launches) = crossbeam_channel::unbounded();
+        let fail = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fake = FakeLauncher {
+            launches: tx,
+            fail: fail.clone(),
+        };
+        let (server, live) = TestServer::start_live(|c| {
+            c.helper = Some(std::sync::Arc::new(fake));
+        });
+        (
+            Self {
+                server,
+                launches,
+                fail,
+            },
+            live,
+        )
+    }
+
     /// The next launch, within [`LIVENESS`].
     fn launched(&self, why: &str) -> HelperExit {
         self.launches
@@ -1328,4 +1349,46 @@ fn helper_goodbye_is_not_restarted() {
     h.quiet("said goodbye");
     let (_w2, _) = attach(&h.server);
     h.quiet("said goodbye, even for a new window");
+}
+
+/// What the test server starts with, and `helper_wanted` as given.
+fn live(helper_wanted: bool) -> LiveSettings {
+    LiveSettings {
+        shell: vec!["/bin/sh".into()],
+        fallback_shells: Vec::new(),
+        scrollback: 1000,
+        kitty_keyboard: true,
+        shell_integration: true,
+        status: jetty_core::StatusThresholds::default(),
+        helper_wanted,
+    }
+}
+
+#[test]
+fn tray_off_then_on_restarts_the_helper_once() {
+    let (h, settings) = HelperServer::start_live();
+    let (_w, _) = attach(&h.server);
+    let exit = h.launched("first");
+    let mut tray = attach_with(&h.server, AttachTo::Tray);
+    tray.wait_overview(|_| true);
+    tray.send(&ClientMsg::Detach);
+    tray.wait_eof();
+    drop(tray);
+    exit.ended(HelperEnd::Exited);
+    h.quiet("said goodbye");
+    settings.send(live(false)).expect("the router takes it");
+    h.quiet("off launches nothing");
+    settings.send(live(true)).expect("the router takes it");
+    let _again = h.launched("the file turned it back on");
+    settings.send(live(true)).expect("the router takes it");
+    h.quiet("a second true with no goodbye in between");
+}
+
+#[test]
+fn jetty_tray_0_wins() {
+    // No launcher is configured (`JETTY_TRAY=0`): nothing launches, and the server goes on.
+    let (server, settings) = TestServer::start_live(|_| {});
+    let (_w, _) = attach(&server);
+    settings.send(live(true)).expect("the router takes it");
+    let (_w2, _) = attach(&server);
 }

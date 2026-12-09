@@ -57,3 +57,12 @@ pub trait ConfigWriter: Send {
     /// The file could not be read or written.
     fn hide_permanently(&self) -> Result<(), TrayError>;
 }
+
+/// Starts the tray icon or the notification client on demand (the bus lives in the composition root).
+///
+/// Contract: called on the service's thread; it may block for a bus call. `None` (logged by the starter) when it
+/// could not start.
+pub trait Starter<T> {
+    /// A new `T`, or `None` if it could not start.
+    fn start(&self) -> Option<T>;
+}

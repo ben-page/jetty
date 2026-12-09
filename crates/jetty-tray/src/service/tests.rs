@@ -3,9 +3,9 @@
 use super::*;
 use crate::TrayError;
 use crate::fixtures::{one, term, tid};
-use crate::ports::{ConfigWriter, Notifier, TrayIcon};
+use crate::ports::{ConfigWriter, Notifier, Starter, TrayIcon};
 use jetty_protocol::{NotificationView, StatusView, WorkspaceId};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -24,6 +24,8 @@ enum NoteCall {
 enum IconCall {
     Set(TrayModel),
     Hide,
+    /// The icon was dropped (it unregisters).
+    Dropped,
 }
 
 /// Records calls and numbers notifications 1, 2, … . With a gate, `notify` waits for one message on it first.
@@ -57,6 +59,25 @@ impl Notifier for FakeNotifier {
 }
 
 struct FakeIcon(Sender<IconCall>);
+
+impl Drop for FakeIcon {
+    fn drop(&mut self) {
+        let _ = self.0.send(IconCall::Dropped);
+    }
+}
+
+/// Makes a fake on demand and counts the calls.
+struct FakeStarter<T> {
+    make: Box<dyn Fn() -> T + Send>,
+    starts: Arc<AtomicUsize>,
+}
+
+impl<T> Starter<T> for FakeStarter<T> {
+    fn start(&self) -> Option<T> {
+        self.starts.fetch_add(1, Ordering::SeqCst);
+        Some((self.make)())
+    }
+}
 
 impl TrayIcon for FakeIcon {
     fn set(&self, m: TrayModel) -> Result<(), TrayError> {
@@ -119,6 +140,9 @@ struct Harness {
     notes: Sender<NotificationEvent>,
     tray: Sender<TrayEvent>,
     settings: Sender<NotificationSettings>,
+    enabled: Sender<(bool, bool)>,
+    note_starts: Arc<AtomicUsize>,
+    tray_starts: Arc<AtomicUsize>,
     check: Sender<ServiceCheck>,
     note_calls: Receiver<NoteCall>,
     icon_calls: Receiver<IconCall>,
@@ -138,6 +162,7 @@ fn start(o: Options) -> Harness {
     let (tray_tx, tray) = unbounded();
     let (settings_tx, settings) = unbounded();
     let (check_tx, check) = unbounded();
+    let (enabled_tx, enabled) = unbounded();
     let (nc_tx, note_calls) = unbounded();
     let (ic_tx, icon_calls) = unbounded();
     let (l_tx, launches) = unbounded();
@@ -145,13 +170,29 @@ fn start(o: Options) -> Harness {
     let hints_dir = tempfile::tempdir().unwrap();
     let t0 = Instant::now();
     let now = Arc::new(Mutex::new(t0));
+    let (caps, nc) = (o.caps.clone(), nc_tx.clone());
     let notifier = o.notifier.then(|| FakeNotifier {
         calls: nc_tx,
         next: AtomicU32::new(0),
         caps: o.caps,
         gate: o.gate,
     });
-    let icon = o.tray.then(|| FakeIcon(ic_tx));
+    let icon = o.tray.then(|| FakeIcon(ic_tx.clone()));
+    let note_starts = Arc::new(AtomicUsize::new(0));
+    let tray_starts = Arc::new(AtomicUsize::new(0));
+    let note_starter = FakeStarter {
+        make: Box::new(move || FakeNotifier {
+            calls: nc.clone(),
+            next: AtomicU32::new(0),
+            caps: caps.clone(),
+            gate: None,
+        }),
+        starts: Arc::clone(&note_starts),
+    };
+    let tray_starter = FakeStarter {
+        make: Box::new(move || FakeIcon(ic_tx.clone())),
+        starts: Arc::clone(&tray_starts),
+    };
     let service = TrayService::new(
         notifier,
         icon,
@@ -160,7 +201,8 @@ fn start(o: Options) -> Harness {
         o.settings,
         o.hints,
         hints_dir.path().join("tray-hints"),
-    );
+    )
+    .with_starters(note_starter, tray_starter);
     let (ended_tx, ended) = bounded(1);
     let clock_now = Arc::clone(&now);
     thread::spawn(move || {
@@ -173,6 +215,7 @@ fn start(o: Options) -> Harness {
                 notes,
                 tray,
                 settings,
+                enabled,
                 check,
             },
             &clock,
@@ -186,6 +229,9 @@ fn start(o: Options) -> Harness {
         notes: notes_tx,
         tray: tray_tx,
         settings: settings_tx,
+        enabled: enabled_tx,
+        note_starts,
+        tray_starts,
         check: check_tx,
         note_calls,
         icon_calls,
@@ -861,4 +907,62 @@ fn invalid_tokens_never_reach_the_server_or_a_window() {
         h.next_launch(),
         (Launch::NewWorkspace, Some("t".repeat(256)))
     );
+}
+
+#[test]
+fn tray_off_drops_the_icon() {
+    let h = start(Options::default());
+    let v = one(vec![term(1, StatusView::Idle)]);
+    h.view(v.clone());
+    h.taken(&v, false);
+    h.enabled.send((true, false)).unwrap();
+    assert_eq!(h.next_icon(), IconCall::Dropped);
+    // Without an icon a view no longer reaches the tray; the notifications go on.
+    h.view(one(vec![term(1, StatusView::NeedsYou)]));
+    h.send(ServerMsg::WindowClosed);
+    h.ended();
+    assert!(h.icon_calls.try_recv().is_err(), "nothing after the drop");
+}
+
+#[test]
+fn tray_on_starts_one_and_pushes_the_current_model() {
+    let h = start(Options {
+        tray: false,
+        ..Options::default()
+    });
+    let v = one(vec![term(1, StatusView::NeedsYou)]);
+    h.view(v.clone());
+    h.enabled.send((true, true)).unwrap();
+    h.taken(&v, false);
+    // Already on: no second icon.
+    h.enabled.send((true, true)).unwrap();
+    let v2 = one(vec![term(1, StatusView::Idle)]);
+    h.view(v2.clone());
+    h.taken(&v2, false);
+    assert_eq!(h.tray_starts.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn both_off_says_goodbye() {
+    let h = start(Options::default());
+    h.enabled.send((false, false)).unwrap();
+    assert_eq!(h.next_out(), ClientMsg::Detach);
+    h.ended();
+}
+
+#[test]
+fn notifications_on_starts_the_client() {
+    let h = start(Options {
+        notifier: false,
+        ..Options::default()
+    });
+    h.view(one(vec![term(1, StatusView::Idle)]));
+    h.enabled.send((true, true)).unwrap();
+    let mut n = NotificationView::default();
+    n.term = tid(1);
+    n.title = Some("Build".into());
+    n.body = "done".into();
+    h.send(ServerMsg::TerminalNotification(n));
+    assert_eq!(notified(&h.next_note()).summary, "Build");
+    assert_eq!(h.note_starts.load(Ordering::SeqCst), 1);
 }

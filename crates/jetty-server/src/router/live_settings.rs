@@ -4,6 +4,8 @@
 //! (deadlines are computed from them on each tick, so running timers follow at once); the rest is
 //! what terminals started later get, so a running terminal keeps what it started with.
 
+use std::time::Instant;
+
 use super::Router;
 use crate::LiveSettings;
 
@@ -24,7 +26,6 @@ impl Router {
         self.kitty_keyboard = s.kitty_keyboard;
         self.shell_integration = s.shell_integration;
         self.status.set_thresholds(s.status);
-        // `helper_wanted` is consumed by the helper restart rule (Task 7).
-        let _ = s.helper_wanted;
+        self.helper.wanted(s.helper_wanted, Instant::now());
     }
 }

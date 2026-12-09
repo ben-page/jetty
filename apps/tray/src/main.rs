@@ -3,7 +3,8 @@
 //! notifications and the tray icon through Jetty's own D-Bus client, and opens windows by starting the sibling
 //! `jetty`. It never starts a server: with none running it exits successfully.
 //!
-//! Settings: `[tray] enabled` is read at start, `[notifications]` follows the settings file live. With neither a
+//! Settings: `[tray] enabled` and `[notifications]` follow the settings file live (the icon and the notification
+//! client are dropped or started). With neither a
 //! notification client nor a tray icon (both disabled, or no session bus) it says goodbye (`Detach`), so the
 //! server does not restart it.
 //!
@@ -21,8 +22,8 @@ use jetty_config::{NotificationSettings, SettingChange, Settings};
 use jetty_dbus::{Connection, Notifications, StatusNotifier};
 use jetty_protocol::{OverviewRequest, OverviewView};
 use jetty_tray::{
-    ConfigWriter, Hints, Inputs, Launch, Launcher, MenuState, ServiceCheck, SniTray, TrayError,
-    TrayService, check_services, connect_tray, tray_model,
+    ConfigWriter, Hints, Inputs, Launch, Launcher, MenuState, ServiceCheck, SniTray, Starter,
+    TrayError, TrayService, check_services, connect_tray, tray_model,
 };
 
 /// The window program: a sibling of this executable.
@@ -192,6 +193,32 @@ fn start_tray(bus: &Connection, events: Sender<jetty_dbus::TrayEvent>) -> Option
         .map(|item| SniTray::new(item, icons))
 }
 
+/// Starts the notification client on the session bus when the settings file turns it on.
+struct NotifierStarter {
+    bus: Connection,
+    events: Sender<jetty_dbus::NotificationEvent>,
+}
+
+impl Starter<Notifications> for NotifierStarter {
+    fn start(&self) -> Option<Notifications> {
+        Notifications::new(&self.bus, self.events.clone())
+            .inspect_err(|e| tracing::warn!(error = %e, "could not start notifications"))
+            .ok()
+    }
+}
+
+/// Starts the tray icon on the session bus when the settings file turns it on.
+struct TrayStarter {
+    bus: Connection,
+    events: Sender<jetty_dbus::TrayEvent>,
+}
+
+impl Starter<SniTray> for TrayStarter {
+    fn start(&self) -> Option<SniTray> {
+        start_tray(&self.bus, self.events.clone())
+    }
+}
+
 /// Sends the desktop-services check once, [`CHECK_DELAY`] after start, from its own thread.
 fn schedule_check(bus: Connection, check: Sender<ServiceCheck>) {
     let spawned = thread::Builder::new()
@@ -233,21 +260,35 @@ fn main() -> anyhow::Result<ExitCode> {
         .as_ref()
         .filter(|_| settings.notifications.enabled)
         .and_then(|b| {
-            Notifications::new(b, notes_tx)
+            Notifications::new(b, notes_tx.clone())
                 .inspect_err(|e| tracing::warn!(error = %e, "could not start notifications"))
                 .ok()
         });
     let icon = bus
         .as_ref()
         .filter(|_| settings.tray.enabled)
-        .and_then(|b| start_tray(b, tray_tx));
+        .and_then(|b| start_tray(b, tray_tx.clone()));
+    let starters = bus.clone().map(|b| {
+        (
+            NotifierStarter {
+                bus: b.clone(),
+                events: notes_tx,
+            },
+            TrayStarter {
+                bus: b,
+                events: tray_tx,
+            },
+        )
+    });
     if let Some(b) = bus {
         schedule_check(b, check_tx);
     }
 
     let (settings_tx, settings_rx) = unbounded::<NotificationSettings>();
+    let (enabled_tx, enabled_rx) = unbounded::<(bool, bool)>();
     let _watcher = jetty_config::watch(&config_path, move |r| match r {
         Ok(s) => {
+            let _ = enabled_tx.send((s.notifications.enabled, s.tray.enabled));
             let _ = settings_tx.send(s.notifications);
         }
         Err(e) => tracing::warn!(error = %e, "the settings file did not reload"),
@@ -256,7 +297,7 @@ fn main() -> anyhow::Result<ExitCode> {
     .ok();
 
     let hints_path = jetty_platform::state_dir().join("tray-hints");
-    let service = TrayService::new(
+    let mut service = TrayService::new(
         notifier,
         icon,
         ProcessLauncher {
@@ -269,6 +310,9 @@ fn main() -> anyhow::Result<ExitCode> {
         Hints::load(&hints_path),
         hints_path,
     );
+    if let Some((notifier, tray)) = starters {
+        service = service.with_starters(notifier, tray);
+    }
     service.run(
         conn.out,
         Inputs {
@@ -276,6 +320,7 @@ fn main() -> anyhow::Result<ExitCode> {
             notes,
             tray,
             settings: settings_rx,
+            enabled: enabled_rx,
             check,
         },
         &Instant::now,

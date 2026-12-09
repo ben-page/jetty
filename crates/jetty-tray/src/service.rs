@@ -9,6 +9,7 @@
 //! the loop from reading the server. Notification ids come back from the worker over a channel. The
 //! [`Launcher`] and the [`ConfigWriter`] run on the loop's thread: they only spawn a process or replace a file.
 
+mod follow;
 mod worker;
 
 use std::path::PathBuf;
@@ -25,7 +26,7 @@ use crate::Hints;
 use crate::launch::{Launch, Launcher};
 use crate::menu::{MenuActions, MenuState, TrayAction, tray_model};
 use crate::policy::{NotifyAction, NotifyPolicy};
-use crate::ports::{ConfigWriter, Notifier, TrayIcon};
+use crate::ports::{ConfigWriter, Notifier, Starter, TrayIcon};
 use crate::services_check::{ServiceCheck, hint_for};
 use worker::{Early, IconWorker, NoteDone, NoteWorker};
 
@@ -47,6 +48,9 @@ pub struct Inputs {
     pub tray: Receiver<TrayEvent>,
     /// The `[notifications]` settings after each reload; they apply from the next event on.
     pub settings: Receiver<NotificationSettings>,
+    /// `([notifications] enabled, [tray] enabled)` after each reload: the icon and the notification client are
+    /// dropped or started to match (needs [`TrayService::with_starters`]).
+    pub enabled: Receiver<(bool, bool)>,
     /// The desktop-services check, sent once about 3 s after start.
     pub check: Receiver<ServiceCheck>,
 }
@@ -60,6 +64,8 @@ pub struct TrayService<N: Notifier, T: TrayIcon, L: Launcher, W: ConfigWriter> {
     settings: NotificationSettings,
     hints: Hints,
     hints_path: PathBuf,
+    notifier_starter: Option<Box<dyn Starter<N> + Send>>,
+    tray_starter: Option<Box<dyn Starter<T> + Send>>,
 }
 
 impl<N, T, L, W> TrayService<N, T, L, W>
@@ -88,7 +94,21 @@ where
             settings,
             hints,
             hints_path,
+            notifier_starter: None,
+            tray_starter: None,
         }
+    }
+
+    /// Lets the service start the notification client and the tray icon when `Inputs::enabled` turns them on.
+    #[must_use]
+    pub fn with_starters(
+        mut self,
+        notifier: impl Starter<N> + Send + 'static,
+        tray: impl Starter<T> + Send + 'static,
+    ) -> Self {
+        self.notifier_starter = Some(Box::new(notifier));
+        self.tray_starter = Some(Box::new(tray));
+        self
     }
 
     /// Runs until the server connection ends or the server sends `WindowClosed`; with neither a notifier nor a
@@ -113,6 +133,18 @@ where
             let _ = out.send(ClientMsg::Detach);
             return;
         }
+        let start_notes = self.notifier_starter.map(|s| {
+            Box::new(move || {
+                s.start()
+                    .and_then(|n| started("notification", NoteWorker::start(n)))
+            }) as Box<dyn Fn() -> Option<NoteWorker>>
+        });
+        let start_icon = self.tray_starter.map(|s| {
+            Box::new(move || {
+                s.start()
+                    .and_then(|t| started("tray", IconWorker::start(t)))
+            }) as Box<dyn Fn() -> Option<IconWorker>>
+        });
         let mut policy = NotifyPolicy::new();
         // Until the server's capabilities are known, assume it renders markup: escaping for a server that does
         // not shows `&amp;`, while not escaping for one that does lets terminal output inject markup.
@@ -135,6 +167,8 @@ where
             token: None,
             early: Early::default(),
             midnight,
+            start_notes,
+            start_icon,
         };
         state.serve(inputs, clock);
     }
@@ -180,6 +214,10 @@ struct Loop<'a, L, W> {
     token: Option<(String, Instant)>,
     early: Early,
     midnight: &'a dyn Fn() -> Option<Instant>,
+    /// Starts the notification worker (`None`: no starter, enabling live does nothing).
+    start_notes: Option<Box<dyn Fn() -> Option<NoteWorker>>>,
+    /// Starts the tray worker.
+    start_icon: Option<Box<dyn Fn() -> Option<IconWorker>>>,
 }
 
 /// One thing the loop reacts to.
@@ -205,6 +243,7 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
             mut notes,
             mut tray,
             mut settings,
+            mut enabled,
             mut check,
         } = inputs;
         let mut done = self.notes.as_ref().map_or_else(never, |w| w.done.clone());
@@ -232,6 +271,14 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
                 recv(done) -> d => {
                     let Ok(d) = d else { done = never(); continue; };
                     Event::Done(d)
+                },
+                recv(enabled) -> e => {
+                    let Ok(e) = e else { enabled = never(); continue; };
+                    if self.follow(e, clock()) == Next::Stop {
+                        return;
+                    }
+                    done = self.notes.as_ref().map_or_else(never, |w| w.done.clone());
+                    continue;
                 },
                 recv(settings) -> s => {
                     match s {

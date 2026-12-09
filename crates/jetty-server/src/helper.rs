@@ -109,8 +109,10 @@ pub(crate) struct Helper {
     tx: Sender<RouterMsg>,
     /// A window with a workspace has attached.
     wanted: bool,
-    /// The helper said goodbye: never started again.
+    /// The helper said goodbye: not started again until the file wants it ([`Helper::wanted`]).
     goodbye: bool,
+    /// The file wanted a helper while the one that said goodbye still ran: start one when it ends.
+    restart: bool,
     /// The launch whose process is running.
     running: Option<u64>,
     launches: u64,
@@ -124,6 +126,7 @@ impl Helper {
             tx,
             wanted: false,
             goodbye: false,
+            restart: false,
             running: None,
             launches: 0,
             budget: RespawnBudget::default(),
@@ -143,6 +146,18 @@ impl Helper {
         self.goodbye = true;
     }
 
+    /// The file wants a helper (`on`: `[tray]` or `[notifications]` enabled): launches one if the last said
+    /// goodbye and a window with a workspace has attached. The goodbye is forgotten by this, so a second `on`
+    /// with no goodbye between launches nothing. `JETTY_TRAY=0` (no launcher) still wins.
+    pub(crate) fn wanted(&mut self, on: bool, now: Instant) {
+        if !on || !self.goodbye || !self.wanted {
+            return;
+        }
+        self.goodbye = false;
+        self.restart = self.running.is_some();
+        self.ensure(now);
+    }
+
     /// Launch `launch`'s process ended; one that failed is started again at
     /// once.
     pub(crate) fn ended(&mut self, launch: u64, end: HelperEnd, now: Instant) {
@@ -151,9 +166,15 @@ impl Helper {
         }
         self.running = None;
         match end {
-            HelperEnd::Exited => tracing::info!("tray helper exited"),
+            HelperEnd::Exited => {
+                tracing::info!("tray helper exited");
+                if std::mem::take(&mut self.restart) {
+                    self.ensure(now);
+                }
+            }
             HelperEnd::Failed { how } => {
                 tracing::warn!(%how, "tray helper ended unexpectedly");
+                self.restart = false;
                 self.ensure(now);
             }
         }
@@ -318,6 +339,55 @@ mod tests {
         h.ended(99, failed(), t0);
         h.window_attached(t0);
         assert_eq!(fake.launches(), 1, "launch 1 still counts as running");
+    }
+
+    #[test]
+    fn wanted_restarts_a_helper_that_said_goodbye_once() {
+        let (mut h, fake, rx) = helper();
+        let t0 = Instant::now();
+        h.window_attached(t0);
+        h.said_goodbye();
+        end_latest(&mut h, &fake, &rx, HelperEnd::Exited, t0);
+        h.wanted(false, t0);
+        assert_eq!(fake.launches(), 1, "off launches nothing");
+        h.wanted(true, t0);
+        assert_eq!(fake.launches(), 2, "back on after the goodbye");
+        h.wanted(true, t0);
+        assert_eq!(fake.launches(), 2, "once per change");
+    }
+
+    #[test]
+    fn wanted_needs_a_window_and_a_goodbye() {
+        let (mut h, fake, _rx) = helper();
+        let t0 = Instant::now();
+        h.said_goodbye();
+        h.wanted(true, t0);
+        assert_eq!(fake.launches(), 0, "no window has opened");
+        h.window_attached(t0);
+        assert_eq!(fake.launches(), 0, "the goodbye still stands for windows");
+        h.wanted(true, t0);
+        assert_eq!(fake.launches(), 1);
+    }
+
+    #[test]
+    fn wanted_before_the_goodbye_process_ends_launches_when_it_does() {
+        let (mut h, fake, rx) = helper();
+        let t0 = Instant::now();
+        h.window_attached(t0);
+        h.said_goodbye();
+        h.wanted(true, t0);
+        assert_eq!(fake.launches(), 1, "the old process still runs");
+        end_latest(&mut h, &fake, &rx, HelperEnd::Exited, t0);
+        assert_eq!(fake.launches(), 2, "started when it ended");
+    }
+
+    #[test]
+    fn wanted_without_a_launcher_launches_nothing() {
+        let (tx, _rx) = unbounded();
+        let mut h = Helper::new(None, tx);
+        h.window_attached(Instant::now());
+        h.said_goodbye();
+        h.wanted(true, Instant::now());
     }
 
     #[test]
