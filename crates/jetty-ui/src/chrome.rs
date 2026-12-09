@@ -10,7 +10,7 @@ use egui::{
     TextStyle, Visuals, vec2,
 };
 use jetty_config::{ColorScheme, Rgb};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 /// The named font family holding Inter Medium (selected tab and similar).
 pub const MEDIUM: &str = "inter-medium";
@@ -175,7 +175,8 @@ pub fn fonts() -> FontDefinitions {
 /// Inter Medium at `size` points. The context must have [`fonts`] installed.
 #[must_use]
 pub fn medium(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name(MEDIUM.into()))
+    static FAMILY: LazyLock<Arc<str>> = LazyLock::new(|| MEDIUM.into());
+    FontId::new(size, FontFamily::Name(Arc::clone(&FAMILY)))
 }
 
 /// Installs [`fonts`]; once, before the first frame.
@@ -253,6 +254,15 @@ pub fn bar_frame(colors: &ChromeColors) -> Frame {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn medium_shares_one_family_name() {
+        let (FontFamily::Name(a), FontFamily::Name(b)) = (medium(10.0).family, medium(12.0).family)
+        else {
+            panic!("not a named family");
+        };
+        assert!(Arc::ptr_eq(&a, &b), "medium() must not allocate a name");
+    }
+
     use super::*;
     use egui::{Color32, FontId};
     use jetty_config::{Rgb, SCHEME_NAMES, scheme};

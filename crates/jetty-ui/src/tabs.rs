@@ -384,6 +384,16 @@ fn paint_tab_face(
     }
 }
 
+/// What a click at `pos` on tab `index` does: close it if the pointer is on
+/// the marker `slot` (the hover close button), otherwise select it.
+fn click_command(index: usize, slot: Rect, pos: Option<egui::Pos2>) -> Command {
+    if pos.is_some_and(|p| slot.contains(p)) {
+        Command::CloseTab(index)
+    } else {
+        Command::SelectTab(index)
+    }
+}
+
 /// Draws one tab; returns its rect and the command given to it, if any.
 fn draw_tab(
     ui: &mut Ui,
@@ -397,9 +407,6 @@ fn draw_tab(
     paint_tab_face(ui.painter(), rect, tab, hovered, font, colors);
     let painter = ui.painter();
     let slot = marker_slot(rect);
-    let on_slot = resp
-        .interact_pointer_pos()
-        .is_some_and(|p| slot.contains(p));
     if hovered {
         let over = ui
             .input(|i| i.pointer.hover_pos())
@@ -418,11 +425,7 @@ fn draw_tab(
 
     let mut picked = None;
     if resp.clicked() {
-        picked = Some(if on_slot {
-            Command::CloseTab(tab.index)
-        } else {
-            Command::SelectTab(tab.index)
-        });
+        picked = Some(click_command(tab.index, slot, resp.interact_pointer_pos()));
     }
     if resp.middle_clicked() {
         picked = Some(Command::CloseTab(tab.index));
@@ -600,6 +603,21 @@ mod tests {
         let f = measure_font(&style);
         assert_eq!(f.family, egui::FontFamily::Name(chrome::MEDIUM.into()));
         assert_eq!(f.size, TextStyle::Button.resolve(&style).size);
+    }
+
+    #[test]
+    fn a_click_on_the_slot_closes_elsewhere_selects() {
+        let tab = Rect::from_min_size(pos2(10.0, 0.0), vec2(120.0, TAB_H));
+        let slot = marker_slot(tab);
+        assert_eq!(
+            click_command(2, slot, Some(slot.center())),
+            Command::CloseTab(2)
+        );
+        assert_eq!(
+            click_command(2, slot, Some(pos2(tab.left() + 5.0, tab.center().y))),
+            Command::SelectTab(2)
+        );
+        assert_eq!(click_command(2, slot, None), Command::SelectTab(2));
     }
 
     #[test]
