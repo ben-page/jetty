@@ -9,7 +9,9 @@ mod common;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use common::{ClientOptions, LIVENESS, TestClient, TestServer, active_terms, attach, leaves};
+use common::{
+    ClientOptions, LIVENESS, RecordingSpawner, TestClient, TestServer, active_terms, attach, leaves,
+};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use jetty_agents::{AgentCmd, AgentEvent, AgentService, AgentSink};
 use jetty_core::{
@@ -19,7 +21,7 @@ use jetty_core::{
 use jetty_protocol::{
     AttachTo, ClientMsg, ConsentChoice, EntryStateView, LaunchPlace, LaunchSpec, TerminalId,
 };
-use jetty_pty::{PtyError, PtySpawner, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};
+use jetty_pty::SpawnSpec;
 use jetty_server::AgentEvents;
 
 /// Long enough for anything the router would still send to arrive.
@@ -41,21 +43,6 @@ impl AgentService for FakeAgents {
     fn launch_plan(&self, adapter: &AdapterId, req: &LaunchRequest) -> Option<LaunchPlan> {
         let _ = self.plans.send((adapter.clone(), req.clone()));
         self.plan.clone()
-    }
-}
-
-/// Starts terminals on real PTYs and records every spec.
-struct RecordingSpawner(Sender<SpawnSpec>);
-
-impl TerminalSpawner for RecordingSpawner {
-    fn spawn(
-        &self,
-        id: jetty_core::TerminalId,
-        spec: SpawnSpec,
-        sink: Arc<dyn TerminalSink>,
-    ) -> Result<Box<dyn TerminalIo>, PtyError> {
-        let _ = self.0.send(spec.clone());
-        PtySpawner.spawn(id, spec, sink)
     }
 }
 

@@ -8,14 +8,6 @@ use super::Router;
 use crate::LiveSettings;
 
 impl Router {
-    /// Applies the newest settings pending on the channel, if any. Run before each client message,
-    /// so a message sent after a change is handled under it; an empty channel costs one load.
-    pub(super) fn apply_pending_live(&mut self) {
-        if let Some(newest) = self.live.try_iter().last() {
-            self.apply_live(newest);
-        }
-    }
-
     /// Applies `first`, or a newer value already pending behind it.
     pub(super) fn apply_live(&mut self, first: LiveSettings) {
         let s = self.live.try_iter().last().unwrap_or(first);

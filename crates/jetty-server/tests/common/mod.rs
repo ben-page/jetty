@@ -4,6 +4,7 @@
 #![allow(dead_code, clippy::expect_used, clippy::match_wild_err_arm)]
 
 mod context;
+mod helpers;
 
 use std::collections::HashMap;
 use std::io::{self, Read};
@@ -35,6 +36,8 @@ use tempfile::TempDir;
 
 #[allow(unused_imports)] // only some test binaries use the fake
 pub use context::{Call, FakeContext, FakeGate, FakeLog, FakeMap};
+#[allow(unused_imports)] // only some test binaries use the helpers
+pub use helpers::{RecordingSpawner, run_kitty_child};
 
 /// Upper bound for any wait. Generous so loaded machines don't flake.
 pub const LIVENESS: Duration = Duration::from_secs(20);
@@ -85,10 +88,11 @@ impl TestServer {
     }
 
     /// A server whose settings follow the returned sender (D9); the
-    /// configuration is changed by `tweak` first.
+    /// configuration is changed by `tweak` first. The channel is a rendezvous: `send` returns once the
+    /// router has taken the value, so what a test sends afterwards is handled under it.
     pub fn start_live(tweak: impl FnOnce(&mut ServerConfig)) -> (Self, Sender<LiveSettings>) {
         let state = tempfile::tempdir().expect("state dir");
-        let (tx, rx) = unbounded();
+        let (tx, rx) = bounded(0);
         let mut s = Self::start_inner(
             state.path(),
             |cfg| {

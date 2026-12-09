@@ -350,10 +350,7 @@ impl Router {
         let mut next_poll = Instant::now() + BUSY_POLL;
         loop {
             match self.next(next_poll) {
-                Wake::Msg(m) => {
-                    self.apply_pending_live();
-                    self.handle(m);
-                }
+                Wake::Msg(m) => self.handle(m),
                 Wake::Live(s) => self.apply_live(s),
                 // A disconnected channel is ready on every wait: stop watching it.
                 Wake::LiveGone => self.live = never(),
