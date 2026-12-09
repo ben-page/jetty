@@ -297,6 +297,24 @@ mod tests {
     }
 
     #[test]
+    fn quit_all_ends_and_records_the_scratch_terminal() {
+        let (mut m, ws, t) = one_window();
+        m.toggle_scratch(ws, None);
+        let s = scratch_of(&m, ws).unwrap().terminal;
+        run_command(&mut m, s, "tail -f log");
+        let fx = m.quit_all(9);
+        assert!(fx.contains(&Effect::KillTerminal(s)));
+        assert!(fx.contains(&Effect::KillTerminal(t)));
+        assert_eq!(m.recently_closed().len(), 2);
+        assert!(
+            m.recently_closed()
+                .iter()
+                .any(|r| r.last_command.as_deref() == Some("tail -f log"))
+        );
+        assert!(m.terminal(s).is_none());
+    }
+
+    #[test]
     fn retiring_a_workspace_records_its_scratch_command() {
         let (mut m, ws, t) = one_window();
         m.toggle_scratch(ws, None);

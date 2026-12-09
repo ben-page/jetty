@@ -16,6 +16,7 @@ use crate::session::{AgentSessionRef, RECENTLY_CLOSED_CAP, RecentlyClosed, Sessi
 pub const DEFAULT_TITLE: &str = "terminal";
 
 mod command;
+mod end;
 mod overview;
 mod promote;
 mod scratch;
