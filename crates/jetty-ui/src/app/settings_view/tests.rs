@@ -755,3 +755,32 @@ fn an_invalid_file_shows_a_banner_and_keeps_the_draft() {
             .any(|(t, _)| t.contains("expected a value"))
     );
 }
+
+#[test]
+fn open_config_sends_a_new_tab_launch() {
+    let mut app = ClientApp::for_test();
+    app.settings_path = std::path::PathBuf::from("/x/config.toml");
+    open(&mut app);
+    app.take_sent();
+    click_button(&mut app, "Open config.toml");
+    let launches: Vec<_> = app
+        .take_sent()
+        .into_iter()
+        .filter(|m| matches!(m, ClientMsg::Launch { .. }))
+        .collect();
+    assert_eq!(launches.len(), 1, "{launches:?}");
+    let ClientMsg::Launch { spec, place } = &launches[0] else {
+        unreachable!()
+    };
+    assert_eq!(*place, jetty_protocol::LaunchPlace::NewTab);
+    assert_eq!(
+        *spec,
+        crate::settings_dialog::open_config::open_config_launch(std::path::Path::new(
+            "/x/config.toml"
+        ))
+    );
+    assert!(
+        matches!(app.dialog, Some(Dialog::Settings(_))),
+        "stays open"
+    );
+}

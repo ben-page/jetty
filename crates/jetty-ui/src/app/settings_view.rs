@@ -8,6 +8,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
 use jetty_config::{Category, ConfigError, Entry, Settings, entry};
+use jetty_protocol::{ClientMsg, LaunchPlace};
 use jetty_render::atlas::FontFamilies;
 
 use super::persist::{self, PendingSetting};
@@ -15,6 +16,7 @@ use super::{
     ClientApp, Dialog, NewShortcuts, chrome, load_bindings, opacity_notice, view_settings,
 };
 use crate::settings_dialog::draft::Draft;
+use crate::settings_dialog::open_config::open_config_launch;
 use crate::settings_dialog::search::search;
 
 mod draw;
@@ -131,8 +133,15 @@ impl ClientApp {
                 self.restore_settings();
                 self.close_settings();
             }
-            // Open config.toml is wired by a later change.
-            SettingsOutcome::Open | SettingsOutcome::OpenConfig => {}
+            // A new tab runs the editor; the dialog stays open.
+            SettingsOutcome::OpenConfig => {
+                let spec = open_config_launch(&self.settings_path);
+                self.send(ClientMsg::Launch {
+                    spec,
+                    place: LaunchPlace::NewTab,
+                });
+            }
+            SettingsOutcome::Open => {}
         }
     }
 
