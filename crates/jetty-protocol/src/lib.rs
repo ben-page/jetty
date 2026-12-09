@@ -70,5 +70,6 @@ pub use version::{SUPPORTED_PROTOS, accepts, pick_proto};
 /// - 15: `PromotePane`.
 /// - 16: `EndWorkspace`; servers negotiate (ADR-0029).
 /// - 17: a preview may resize its terminal: `ReleasePreviewSize` and `ServerMsg::SizeReleased`;
-///   `WindowModeView::Single`; a launch's handoff (`AttachTo::Handoff`, `ServerMsg::HandedOff`).
+///   `WindowModeView::Single`; a launch's handoff (`AttachTo::Handoff`, `ServerMsg::HandedOff`);
+///   `RaiseWorkspace`.
 pub const PROTO_VERSION: u32 = 17;

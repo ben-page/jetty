@@ -354,6 +354,9 @@ pub fn validate_client_msg(msg: &ClientMsg) -> Result<(), CapError> {
         ClientMsg::Reveal {
             activation_token, ..
         }
+        | ClientMsg::RaiseWorkspace {
+            activation_token, ..
+        }
         | ClientMsg::ShowOverview {
             activation_token, ..
         } => check_token(activation_token.as_ref()),
@@ -1152,7 +1155,7 @@ mod tests {
         assert!(closed(MAX_TITLE + 1).is_err());
     }
 
-    fn token_msgs(token: String) -> [ClientMsg; 3] {
+    fn token_msgs(token: String) -> [ClientMsg; 4] {
         [
             ClientMsg::Attach {
                 to: crate::AttachTo::Handoff {
@@ -1163,6 +1166,10 @@ mod tests {
             },
             ClientMsg::Reveal {
                 term: term(),
+                activation_token: Some(token.clone()),
+            },
+            ClientMsg::RaiseWorkspace {
+                workspace: crate::WorkspaceId(7),
                 activation_token: Some(token.clone()),
             },
             ClientMsg::ShowOverview {

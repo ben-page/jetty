@@ -742,3 +742,23 @@ fn launch_handoff_is_pinned() {
     // After SizeReleased: HandedOff is ServerMsg variant 26 (0x1a), with no fields.
     assert_bytes(&ServerMsg::HandedOff, "01 00 00 00 1a");
 }
+
+#[test]
+fn raise_workspace_is_pinned() {
+    // Appended in PROTO_VERSION 17, after ReleasePreviewSize: RaiseWorkspace is ClientMsg variant 58
+    // (0x3a), a WorkspaceId (a varint) then an Option<String> token.
+    assert_bytes(
+        &ClientMsg::RaiseWorkspace {
+            workspace: WorkspaceId::from(7),
+            activation_token: Some("tok".into()),
+        },
+        "07 00 00 00 3a 07 01 03 74 6f 6b",
+    );
+    assert_bytes(
+        &ClientMsg::RaiseWorkspace {
+            workspace: WorkspaceId::from(7),
+            activation_token: None,
+        },
+        "03 00 00 00 3a 07 00",
+    );
+}

@@ -131,6 +131,9 @@ pub(crate) enum Effect {
     Notice(String),
     /// Raise the window showing this terminal (Task 15: with an activation token).
     Reveal(TerminalId),
+    /// Raise the window showing this workspace as it is, with an activation
+    /// token.
+    RaiseWorkspace(WorkspaceId),
     /// Attach this window, which has no workspace, to this one (Task 15).
     AttachHere(AttachTo),
     /// Open a window for this target.
@@ -886,6 +889,7 @@ impl OverviewState {
             let effect = match o {
                 Outcome::Send(m) => Effect::Send(m),
                 Outcome::RevealWithToken(t) => Effect::Reveal(t),
+                Outcome::RaiseWithToken(ws) => Effect::RaiseWorkspace(ws),
                 Outcome::AttachHere(to) => Effect::AttachHere(to),
                 Outcome::Launch(target) => Effect::Launch(target),
                 Outcome::CloseOverlay => Effect::Close,

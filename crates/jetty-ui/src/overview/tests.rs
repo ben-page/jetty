@@ -926,20 +926,19 @@ fn open_detached_from_an_empty_window_attaches_here() {
 
 #[test]
 fn open_a_workspace_shown_elsewhere_raises_its_window() {
-    let mut v = sample();
-    // Active tab 1 of workspace 1 holds terminal 2.
-    v.workspaces[0].active_tab = 1;
+    let v = sample();
     let r = all_rows(&v, &[], Some(2));
+    // Raised as it is: no terminal is revealed, so its window's tab and
+    // focused pane stay (#177).
     assert_eq!(
         outcome(RowAction::Open, &ws_row(&r, 1), &v, true),
-        vec![Outcome::RevealWithToken(TerminalId::from(2))]
+        vec![Outcome::RaiseWithToken(WorkspaceId::from(1))]
     );
-    // An out-of-range active tab falls back to the first terminal.
-    v.workspaces[0].active_tab = 9;
+    // From a window with no workspace, which then closes.
     assert_eq!(
         outcome(RowAction::Open, &ws_row(&r, 1), &v, false),
         vec![
-            Outcome::RevealWithToken(TerminalId::from(1)),
+            Outcome::RaiseWithToken(WorkspaceId::from(1)),
             Outcome::CloseWindow
         ]
     );

@@ -143,12 +143,12 @@ impl Router {
     }
 
     /// A command from observer `w`. Both roles may subscribe, report focus,
-    /// leave, reveal a terminal, set attention, ask for the Overview and
-    /// reopen a closed session; the tray reports desktop services; an empty
-    /// window also previews and types into terminals, takes row actions,
-    /// chooses a workspace and may quit everything. The rest is ignored: it
-    /// has no workspace. An empty window also resizes its preview and releases
-    /// that size.
+    /// leave, reveal a terminal, raise a workspace's window, set attention,
+    /// ask for the Overview and reopen a closed session; the tray reports
+    /// desktop services; an empty window also previews and types into
+    /// terminals, takes row actions, chooses a workspace and may quit
+    /// everything. The rest is ignored: it has no workspace. An empty window
+    /// also resizes its preview and releases that size.
     pub(super) fn observer_command(&mut self, w: WindowId, msg: ClientMsg) {
         let Some(role) = self.observers.get(&w).map(|o| o.role) else {
             return;
@@ -170,6 +170,10 @@ impl Router {
                 term,
                 activation_token,
             } => self.reveal(w, term.into(), activation_token),
+            ClientMsg::RaiseWorkspace {
+                workspace,
+                activation_token,
+            } => self.raise_workspace(w, workspace.into(), activation_token),
             ClientMsg::SetAttention { term, attention } => {
                 self.set_attention(term.into(), attention);
             }

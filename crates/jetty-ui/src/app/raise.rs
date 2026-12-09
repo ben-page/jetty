@@ -1,6 +1,7 @@
 //! Raising windows: this window when the server asks (`Raise`), the window
-//! showing a terminal the Overview opens (`Reveal` with an activation token
-//! from this window), and reporting this window's focus (`WindowFocused`).
+//! showing a terminal or workspace the Overview opens (`Reveal` or
+//! `RaiseWorkspace` with an activation token from this window), and
+//! reporting this window's focus (`WindowFocused`).
 //!
 //! On Wayland a window cannot raise itself without a token, and winit's own
 //! tokens carry no input serial, so compositors with focus stealing
@@ -14,7 +15,9 @@
 use std::time::Instant;
 
 use jetty_platform::Activator;
-use jetty_protocol::{ClientMsg, OverviewRequest, ServerMsg, TerminalId, valid_activation_token};
+use jetty_protocol::{
+    ClientMsg, OverviewRequest, ServerMsg, TerminalId, WorkspaceId, valid_activation_token,
+};
 
 use super::windows::{TOKEN_POLL, TOKEN_WAIT};
 use super::{ClientApp, WindowTarget};
@@ -30,7 +33,7 @@ pub(super) struct RaiseUi {
     tried: bool,
     /// A `Raise` to carry out, the latest one winning.
     raise: Option<PendingRaise>,
-    /// A `Reveal` waiting for its token.
+    /// A `Reveal` or `RaiseWorkspace` waiting for its token.
     reveal: RevealWait,
     /// What was last reported with `WindowFocused`.
     focus: FocusReport,
@@ -104,42 +107,59 @@ fn is_token(t: &str) -> bool {
     !t.is_empty() && valid_activation_token(t)
 }
 
-/// A `Reveal` waiting for its activation token: asked for at the click or
-/// key, sent with the token when it arrives or without one after
-/// [`TOKEN_WAIT`]. A window with no workspace closes only after its
-/// `Reveal` is sent (`CloseWindow` follows the reveal).
+/// What the Overview brings to the front in another window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Bring {
+    /// A terminal (`Reveal`): its tab is selected and it is focused.
+    Terminal(TerminalId),
+    /// A workspace's window as it is (`RaiseWorkspace`).
+    Workspace(WorkspaceId),
+}
+
+impl Bring {
+    /// The message that brings it, with `activation_token`.
+    fn msg(self, activation_token: Option<String>) -> ClientMsg {
+        match self {
+            Self::Terminal(term) => ClientMsg::Reveal {
+                term,
+                activation_token,
+            },
+            Self::Workspace(workspace) => ClientMsg::RaiseWorkspace {
+                workspace,
+                activation_token,
+            },
+        }
+    }
+}
+
+/// A `Reveal` or `RaiseWorkspace` waiting for its activation token: asked
+/// for at the click or key, sent with the token when it arrives or without
+/// one after [`TOKEN_WAIT`]. A window with no workspace closes only after
+/// its message is sent (`CloseWindow` follows the reveal).
 #[derive(Default)]
 pub(super) struct RevealWait {
-    /// The terminal, and when its token was asked for (`None`: not yet).
-    pending: Option<(TerminalId, Option<Instant>)>,
+    /// What to bring, and when its token was asked for (`None`: not yet).
+    pending: Option<(Bring, Option<Instant>)>,
     /// The window closes once nothing is pending.
     close: bool,
 }
 
-/// The `Reveal` for `term`.
-fn reveal(term: TerminalId, activation_token: Option<String>) -> ClientMsg {
-    ClientMsg::Reveal {
-        term,
-        activation_token,
-    }
-}
-
 impl RevealWait {
-    /// Reveals `term`. With `can_wait` (an activator can ask for a token) it
-    /// waits for one; without, its `Reveal` goes now with none. Returns what
-    /// to send now: also a pending reveal this one replaces, without its
+    /// Brings `target`. With `can_wait` (an activator can ask for a token)
+    /// it waits for one; without, its message goes now with none. Returns
+    /// what to send now: also a pending one this replaces, without its
     /// token (the activator keeps one request in flight).
-    pub(super) fn start(&mut self, term: TerminalId, can_wait: bool) -> Vec<ClientMsg> {
+    pub(super) fn start(&mut self, target: Bring, can_wait: bool) -> Vec<ClientMsg> {
         let mut now: Vec<ClientMsg> = self
             .pending
             .take()
-            .map(|(t, _)| reveal(t, None))
+            .map(|(b, _)| b.msg(None))
             .into_iter()
             .collect();
         if can_wait {
-            self.pending = Some((term, None));
+            self.pending = Some((target, None));
         } else {
-            now.push(reveal(term, None));
+            now.push(target.msg(None));
         }
         now
     }
@@ -156,22 +176,22 @@ impl RevealWait {
         }
     }
 
-    /// The `Reveal` to send: with `token` once it arrives (one breaking the
+    /// The message to send: with `token` once it arrives (one breaking the
     /// protocol's rule counts as none, sent at once), without one once
     /// [`TOKEN_WAIT`] has passed since asking. A token with nothing pending
     /// is dropped.
     pub(super) fn poll(&mut self, token: Option<String>, now: Instant) -> Option<ClientMsg> {
-        let (term, asked) = self.pending?;
+        let (target, asked) = self.pending?;
         if let Some(t) = token {
             self.pending = None;
-            return Some(reveal(term, Some(t).filter(|t| is_token(t))));
+            return Some(target.msg(Some(t).filter(|t| is_token(t))));
         }
         let at = asked?;
         if now.saturating_duration_since(at) < TOKEN_WAIT {
             return None;
         }
         self.pending = None;
-        Some(reveal(term, None))
+        Some(target.msg(None))
     }
 
     /// Whether a reveal waits for its token.
@@ -273,13 +293,14 @@ impl ClientApp {
         self.ctx.send_viewport_cmd(cmd);
     }
 
-    /// Raises the window showing `term` (the Overview's Open): asks for an
-    /// activation token now, at the click or key, and sends the `Reveal`
-    /// when it arrives (see [`reveal_tokens`](Self::reveal_tokens)). With no
-    /// activator (X11) the `Reveal` goes at once without one.
-    pub(super) fn reveal_with_token(&mut self, term: TerminalId) {
+    /// Raises the window showing `target` (the Overview's Open): asks for an
+    /// activation token now, at the click or key, and sends the `Reveal` or
+    /// `RaiseWorkspace` when it arrives (see
+    /// [`reveal_tokens`](Self::reveal_tokens)). With no activator (X11) it
+    /// goes at once without one.
+    pub(super) fn reveal_with_token(&mut self, target: Bring) {
         let can_wait = self.raise.activator.is_some();
-        for m in self.raise.reveal.start(term, can_wait) {
+        for m in self.raise.reveal.start(target, can_wait) {
             self.send(m);
         }
     }
@@ -358,8 +379,12 @@ mod tests {
     /// Nothing to send now.
     const NONE: Vec<ClientMsg> = Vec::new();
 
-    fn t(n: u64) -> TerminalId {
-        TerminalId::from(n)
+    fn t(n: u64) -> Bring {
+        Bring::Terminal(TerminalId::from(n))
+    }
+
+    fn reveal(target: Bring, activation_token: Option<String>) -> ClientMsg {
+        target.msg(activation_token)
     }
 
     #[test]
@@ -429,6 +454,30 @@ mod tests {
         assert_eq!(w.start(t(8), false), vec![reveal(t(8), None)]);
         assert!(!w.waiting());
         assert!(!w.token_request(t0));
+    }
+
+    #[test]
+    fn a_workspace_is_raised_with_its_token() {
+        let t0 = Instant::now();
+        let mut w = RevealWait::default();
+        let ws = Bring::Workspace(WorkspaceId::from(4));
+        assert_eq!(w.start(ws, true), NONE);
+        assert!(w.token_request(t0));
+        assert_eq!(
+            w.poll(Some("tok".into()), t0),
+            Some(ClientMsg::RaiseWorkspace {
+                workspace: WorkspaceId::from(4),
+                activation_token: Some("tok".into()),
+            })
+        );
+        // No activator: at once, without a token.
+        assert_eq!(
+            w.start(ws, false),
+            vec![ClientMsg::RaiseWorkspace {
+                workspace: WorkspaceId::from(4),
+                activation_token: None,
+            }]
+        );
     }
 
     #[test]

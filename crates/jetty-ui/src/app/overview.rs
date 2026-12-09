@@ -14,6 +14,7 @@ use jetty_render::pipeline::RenderResources;
 
 use super::commands::shows_in_tab;
 use super::empty_window::{CloseStep, Toggle};
+use super::raise::Bring;
 use super::view::grid_rect;
 use super::{ClientApp, Confirmed, Dialog, WindowTarget};
 use crate::chrome::color32;
@@ -330,7 +331,8 @@ impl ClientApp {
                     .ctx
                     .send_viewport_cmd(egui::ViewportCommand::RequestPaste),
                 Effect::Notice(text) => self.show_notice(text),
-                Effect::Reveal(term) => self.reveal_with_token(term),
+                Effect::Reveal(term) => self.reveal_with_token(Bring::Terminal(term)),
+                Effect::RaiseWorkspace(ws) => self.reveal_with_token(Bring::Workspace(ws)),
                 Effect::AttachHere(to) => {
                     attached = true;
                     self.attach_here(to);

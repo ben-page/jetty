@@ -57,6 +57,9 @@ pub enum Outcome {
     /// Send `Reveal` for this terminal with a fresh desktop activation token
     /// (the app asks the platform for one; it may have none).
     RevealWithToken(TerminalId),
+    /// Send `RaiseWorkspace` for this workspace, with a token as for
+    /// `RevealWithToken`: its window comes to the front unchanged.
+    RaiseWithToken(WorkspaceId),
     /// Attach this window, which has no workspace, to this one.
     AttachHere(AttachTo),
     /// Open a window for this target.
@@ -231,7 +234,7 @@ pub fn outcome(
             Row::Workspace {
                 id, place, here, ..
             },
-        ) => open_workspace(*id, *place, *here, view, has_workspace),
+        ) => open_workspace(*id, *place, *here, has_workspace),
         (RowAction::EndWorkspace, Row::Workspace { id, .. }) => workspace(view, *id)
             .map(|w| Outcome::Confirm {
                 text: crate::end_workspace::overview_question(w),
@@ -303,32 +306,14 @@ pub fn outcome(
     }
 }
 
-/// Opening a workspace row: raise its window, or show it (detached) here or in
-/// a new window.
-fn open_workspace(
-    id: WorkspaceId,
-    place: Place,
-    here: bool,
-    view: &OverviewView,
-    has_workspace: bool,
-) -> Vec<Outcome> {
+/// Opening a workspace row: raise its window as it is (no terminal is
+/// revealed, so its tab and focused pane stay), or show it (detached) here
+/// or in a new window.
+fn open_workspace(id: WorkspaceId, place: Place, here: bool, has_workspace: bool) -> Vec<Outcome> {
     match place {
         Place::Window(_) if here => vec![Outcome::CloseOverlay],
-        Place::Window(_) => {
-            // Raise its window at its active tab's first terminal, else its first.
-            let target = workspace(view, id).and_then(|w| {
-                w.tabs
-                    .get(w.active_tab as usize)
-                    .and_then(|t| t.terminals.first())
-                    .or_else(|| w.tabs.iter().find_map(|t| t.terminals.first()))
-                    .map(|t| t.view.id)
-            });
-            match target {
-                Some(t) if has_workspace => vec![Outcome::RevealWithToken(t)],
-                Some(t) => vec![Outcome::RevealWithToken(t), Outcome::CloseWindow],
-                None => Vec::new(),
-            }
-        }
+        Place::Window(_) if has_workspace => vec![Outcome::RaiseWithToken(id)],
+        Place::Window(_) => vec![Outcome::RaiseWithToken(id), Outcome::CloseWindow],
         Place::Detached if has_workspace => vec![Outcome::Launch(WindowTarget::Workspace(id))],
         Place::Detached => vec![
             Outcome::AttachHere(AttachTo::Workspace(id)),

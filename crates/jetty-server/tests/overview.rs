@@ -5,7 +5,7 @@
 //! alive nor act on a workspace beyond what the Overview offers.
 //!
 //! What the Overview offers: previewing, typing into and resizing any
-//! terminal (the window showing it is told when the preview lets go), revealing one (raising the window that shows it), attention, row actions
+//! terminal (the window showing it is told when the preview lets go), revealing one (raising the window that shows it), raising a workspace's window as it is, attention, row actions
 //! by id, Clear all (every workspace), an empty window choosing a workspace,
 //! and the tray receiving every program notification. While a window's
 //! Overview is open, only its preview counts as looked at (#128).
@@ -684,6 +684,81 @@ fn reveal_in_own_window_raises_nothing() {
     b.drain_quiet(QUIET);
     assert!(a.raises.is_empty() && b.raises.is_empty());
     assert!(a.opened.is_empty() && a.notices.is_empty());
+}
+
+/// A window whose active tab is split into [a, b] with `b` focused, and a
+/// second tab after it; returns it, a and b.
+fn attach_split_focused_second(server: &TestServer) -> (TestClient, u64, u64) {
+    let (mut c, a) = attach(server);
+    c.send(&ClientMsg::Split {
+        term: TerminalId::from(a),
+        dir: SplitDir::Right,
+    });
+    let ws = c.wait_workspace(|w| w.tabs.first().is_some_and(|t| leaves(t).len() == 2));
+    let b = leaves(&ws.tabs[0])
+        .into_iter()
+        .find(|t| *t != a)
+        .expect("the split's new pane");
+    c.send(&ClientMsg::NewTab { cwd_from: None });
+    c.wait_workspace(|w| w.tabs.len() == 2 && w.active_tab == 1);
+    c.send(&ClientMsg::SelectTab { index: 0 });
+    c.send(&ClientMsg::Focus {
+        term: TerminalId::from(b),
+    });
+    c.wait_workspace(|w| w.active_tab == 0 && w.tabs[0].focused == TerminalId::from(b));
+    (c, a, b)
+}
+
+#[test]
+fn raise_workspace_raises_its_window_and_changes_nothing_in_it() {
+    let server = TestServer::start();
+    let (mut b, _, b2) = attach_split_focused_second(&server);
+    let ws_b = ws_of(&b);
+    let raise = |token: &str| ClientMsg::RaiseWorkspace {
+        workspace: ws_b,
+        activation_token: Some(token.to_owned()),
+    };
+    let (mut a, ta) = attach(&server);
+    let unchanged = |c: &TestClient| {
+        let ws = c.workspace.as_ref().expect("view");
+        (ws.active_tab, ws.tabs[0].focused)
+    };
+
+    // From another window: raised with the token, its tab and focus kept.
+    a.send(&raise("tok"));
+    b.wait_for("Raise", |_, m| matches!(m, ServerMsg::Raise { .. }));
+    assert_eq!(b.raises, [Some("tok".to_owned())]);
+    assert_eq!(unchanged(&b), (0, TerminalId::from(b2)), "its focus moved");
+    sync(&mut a, ta, "after");
+    a.drain_quiet(QUIET);
+    assert!(a.raises.is_empty(), "the requester is not raised");
+
+    // From a window with no workspace: the same.
+    let e = attach_with(&server, AttachTo::Overview);
+    e.send(&raise("tok-e"));
+    b.wait_until("a second Raise", |c| c.raises.len() == 2);
+    assert_eq!(b.raises[1], Some("tok-e".to_owned()));
+    assert_eq!(unchanged(&b), (0, TerminalId::from(b2)), "its focus moved");
+
+    // Its own window: nothing.
+    b.send(&raise("tok-b"));
+    b.drain_quiet(QUIET);
+    assert_eq!(b.raises.len(), 2, "{:?}", b.raises);
+    assert!(b.opened.is_empty() && b.notices.is_empty());
+}
+
+#[test]
+fn raise_workspace_of_a_detached_workspace_opens_it_as_reveal_does() {
+    let server = TestServer::start();
+    // Before the detached one: a plain attach takes a detached workspace.
+    let (mut a, _) = attach(&server);
+    let (d, _) = detached_workspace(&server);
+    a.send(&ClientMsg::RaiseWorkspace {
+        workspace: d,
+        activation_token: None,
+    });
+    a.wait_until("OpenWindow", |c| !c.opened.is_empty());
+    assert_eq!(a.opened, [d.0]);
 }
 
 #[test]

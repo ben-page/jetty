@@ -152,6 +152,10 @@ impl Router {
                 term,
                 activation_token,
             } => return self.reveal(w, term.into(), activation_token),
+            ClientMsg::RaiseWorkspace {
+                workspace,
+                activation_token,
+            } => return self.raise_workspace(w, workspace.into(), activation_token),
             ClientMsg::SetAttention { term, attention } => {
                 return self.set_attention(term.into(), attention);
             }

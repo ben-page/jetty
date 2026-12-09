@@ -1,10 +1,11 @@
 //! What the Overview (in a window, an empty window or the tray) asks of the
 //! router: revealing a terminal and raising the window that shows it,
-//! opening the Overview in a window, attention, row actions resolved by id
-//! rather than by the requester's workspace, reopening a closed session, and
-//! what the tray helper found on the desktop.
+//! raising a workspace's window without changing it, opening the Overview in
+//! a window, attention, row actions resolved by id rather than by the
+//! requester's workspace, reopening a closed session, and what the tray
+//! helper found on the desktop.
 
-use jetty_core::{Attention, Launch, SessionId, TerminalId, WindowId};
+use jetty_core::{Attention, Launch, SessionId, TerminalId, WindowId, WorkspaceId};
 use jetty_protocol::{AttentionView, ClientMsg, DesktopServicesView, OverviewRequest, ServerMsg};
 
 use super::{Router, now_unix};
@@ -40,6 +41,27 @@ impl Router {
         // The view goes out (coalesced) before the `Raise` queued below.
         self.apply(fx);
         match self.model.workspace(ws).and_then(|wk| wk.shown_in) {
+            Some(shown) if shown == w => {}
+            Some(shown) => self.send(shown, ServerMsg::Raise { activation_token }),
+            None => self.deliver(w, ws, true, activation_token),
+        }
+    }
+
+    /// Brings workspace `ws`'s window to the front for connection `w`,
+    /// changing nothing in the workspace (its tab, focused pane and scratch
+    /// terminal stay). Shown in `w`: nothing. Shown in another window: that
+    /// window gets `Raise` with `activation_token`. Detached: delivered to
+    /// `w` as [`reveal`](Self::reveal) delivers one. Unknown: nothing.
+    pub(super) fn raise_workspace(
+        &mut self,
+        w: WindowId,
+        ws: WorkspaceId,
+        activation_token: Option<String>,
+    ) {
+        let Some(wk) = self.model.workspace(ws) else {
+            return;
+        };
+        match wk.shown_in {
             Some(shown) if shown == w => {}
             Some(shown) => self.send(shown, ServerMsg::Raise { activation_token }),
             None => self.deliver(w, ws, true, activation_token),

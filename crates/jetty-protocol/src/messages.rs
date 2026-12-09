@@ -1331,6 +1331,15 @@ pub enum ClientMsg {
         /// The previewed terminal.
         term: TerminalId,
     },
+    /// Bring the window showing `workspace` to the front and change nothing in it: not its tab, its focused pane or
+    /// its scratch terminal (the Overview opening a workspace row; [`ClientMsg::Reveal`] focuses a terminal). A
+    /// detached workspace is delivered as `Reveal` delivers one. Appended in `PROTO_VERSION` 17.
+    RaiseWorkspace {
+        /// The workspace.
+        workspace: WorkspaceId,
+        /// A desktop activation token, as for `Reveal`.
+        activation_token: Option<String>,
+    },
 }
 
 /// Messages from server to client.
@@ -1642,6 +1651,14 @@ mod tests {
         vec![
             ClientMsg::ReleasePreviewSize {
                 term: TerminalId(3),
+            },
+            ClientMsg::RaiseWorkspace {
+                workspace: WorkspaceId(7),
+                activation_token: Some("tok".into()),
+            },
+            ClientMsg::RaiseWorkspace {
+                workspace: WorkspaceId(7),
+                activation_token: None,
             },
             handoff(HandoffRequest::Raise),
             handoff(HandoffRequest::NewWorkspace {
