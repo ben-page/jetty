@@ -14,6 +14,10 @@ pub const GRAB: f32 = 4.0;
 /// Space between a pane's edge and its grid, in points.
 pub const PANE_PAD: f32 = 4.0;
 
+/// Width of the lane right of a terminal's grid where its scrollbar draws,
+/// in points: the bar never covers text.
+pub const SCROLL_LANE: f32 = 8.0;
+
 /// The split ratio limits (the same as the server's).
 const MIN_RATIO: f32 = 0.05;
 const MAX_RATIO: f32 = 0.95;

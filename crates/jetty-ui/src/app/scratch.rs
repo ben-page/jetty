@@ -12,7 +12,7 @@ use jetty_render::pipeline::TermCallback;
 
 use super::ClientApp;
 use super::commands::shows_in_tab;
-use super::view::grid_rect;
+use super::view::pane_grid_rect;
 use crate::chrome::color32;
 use crate::scratch::{fraction_at, key_target, scratch_rect};
 
@@ -65,7 +65,7 @@ impl ClientApp {
         let outer = scratch_rect(self.geom.area, self.client_state.scratch_height, cell_h_pt);
         self.geom
             .panes
-            .push((term, grid_rect(outer, self.ppp), outer));
+            .push((term, pane_grid_rect(outer, self.ppp), outer));
         self.geom.scratch = Some(outer);
     }
 

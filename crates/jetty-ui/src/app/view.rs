@@ -20,7 +20,7 @@ use super::workspaces::only_terminal;
 use super::{ClientApp, Confirmed, Dialog, Link, NOTICE_TIME};
 use crate::conn::ConnState;
 use crate::menus::{Command, OverviewButton, menu_bar, pane_menu, scratch_menu};
-use crate::panes::{GRAB, PANE_PAD, panel_split, separators};
+use crate::panes::{GRAB, PANE_PAD, SCROLL_LANE, panel_split, separators};
 use crate::tabs::{TabBarModel, tab_bar};
 use crate::term_view::{grid_fit_delta, sel_range};
 use crate::workspaces::workspace_switcher;
@@ -511,7 +511,7 @@ impl ClientApp {
             } else {
                 (pane, None)
             };
-            g.panes.push((term, grid_rect(outer, self.ppp), outer));
+            g.panes.push((term, pane_grid_rect(outer, self.ppp), outer));
             if let Some(p) = panel {
                 g.panels.push((term, p));
             }
@@ -618,10 +618,37 @@ impl ClientApp {
 /// The grid rect of a pane whose whole rect is `outer`: inset by the pane
 /// padding and snapped to physical pixels.
 pub(super) fn grid_rect(outer: egui::Rect, ppp: f32) -> egui::Rect {
+    inset_grid(outer, ppp, PANE_PAD)
+}
+
+/// The grid rect of a terminal pane: like [`grid_rect`], with the scrollbar
+/// lane added to the right padding.
+pub(super) fn pane_grid_rect(outer: egui::Rect, ppp: f32) -> egui::Rect {
+    inset_grid(outer, ppp, PANE_PAD + SCROLL_LANE)
+}
+
+/// The scrollbar lane of a pane whose grid rect is `inner`: just right of the
+/// grid, as tall as it.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the scrollbar task draws in the lane")
+)]
+pub(super) fn lane_rect(inner: egui::Rect) -> egui::Rect {
+    egui::Rect::from_min_max(
+        pos2(inner.right(), inner.top()),
+        pos2(inner.right() + SCROLL_LANE, inner.bottom()),
+    )
+}
+
+/// `outer` inset by `pad` on every side but the right, which takes `right`,
+/// snapped to physical pixels.
+fn inset_grid(outer: egui::Rect, ppp: f32, right: f32) -> egui::Rect {
     let snap = |v: f32| (v * ppp).round() / ppp;
-    let pad = outer.shrink(PANE_PAD);
-    let min = pos2(snap(pad.min.x), snap(pad.min.y));
-    let max = pos2(snap(pad.max.x).max(min.x), snap(pad.max.y).max(min.y));
+    let min = pos2(snap(outer.min.x + PANE_PAD), snap(outer.min.y + PANE_PAD));
+    let max = pos2(
+        snap(outer.max.x - right).max(min.x),
+        snap(outer.max.y - PANE_PAD).max(min.y),
+    );
     egui::Rect::from_min_max(min, max)
 }
 
@@ -685,6 +712,25 @@ mod tests {
             server_version: "0.0.9".into(),
             server_proto,
         })
+    }
+
+    #[test]
+    fn pane_grid_rect_leaves_the_lane() {
+        let outer = egui::Rect::from_min_size(pos2(10.0, 20.0), egui::vec2(400.0, 300.0));
+        let g = pane_grid_rect(outer, 1.0);
+        assert_eq!(
+            g,
+            egui::Rect::from_min_max(pos2(14.0, 24.0), pos2(398.0, 316.0))
+        );
+        let l = lane_rect(g);
+        assert_eq!(l.min.x, 398.0);
+        assert_eq!(l.max.x, 406.0);
+        assert_eq!((l.min.y, l.max.y), (g.min.y, g.max.y));
+        let g = pane_grid_rect(outer, 1.5);
+        for v in [g.min.x, g.min.y, g.max.x, g.max.y] {
+            let px = v * 1.5;
+            assert!((px - px.round()).abs() < 1e-3, "{v} is not on a pixel");
+        }
     }
 
     #[test]
