@@ -450,6 +450,56 @@ fn opening_and_closing_subscribe_and_unsubscribe() {
 }
 
 #[test]
+fn opening_previews_the_focused_terminal_before_the_view_arrives() {
+    // The server counts only the preview as looked at while the Overview is
+    // open: the focused pane stays looked at from the first message on.
+    let mut s = OverviewState::new(
+        OverviewRequest::Show,
+        Some(t(1)),
+        &default_bindings(),
+        by_workspace(),
+    );
+    assert_eq!(s.preview, Some(t(1)));
+    assert_eq!(
+        sent(&mut s),
+        vec![
+            ClientMsg::SubscribeOverview { on: true },
+            ClientMsg::Preview { term: Some(t(1)) },
+        ]
+    );
+    assert_eq!(
+        s.resubscribe(),
+        vec![
+            ClientMsg::SubscribeOverview { on: true },
+            ClientMsg::Preview { term: Some(t(1)) },
+        ]
+    );
+    // The first selection is that terminal: nothing to send again.
+    s.set_view(sample());
+    s.refresh(&[], mine());
+    assert_eq!(s.selected, Some(row_of(&s, 1)));
+    assert_eq!(s.take_effects(), vec![]);
+    assert!(!s.streams(t(1)));
+
+    // A focused terminal the list leaves out: the first selection differs
+    // and is sent.
+    let mut s = OverviewState::new(
+        OverviewRequest::Show,
+        Some(t(1)),
+        &default_bindings(),
+        ListOptions {
+            filter: StateFilter::Only(StatusView::NeedsYou),
+            ..by_workspace()
+        },
+    );
+    s.take_effects();
+    s.set_view(sample());
+    s.refresh(&[], mine());
+    assert_eq!(s.preview, Some(t(3)));
+    assert_eq!(sent(&mut s), vec![ClientMsg::Preview { term: Some(t(3)) }]);
+}
+
+#[test]
 fn a_link_that_becomes_live_gets_the_subscription_and_preview_again() {
     // Opened before the link was live: the opening subscribe was dropped.
     let s = OverviewState::new(

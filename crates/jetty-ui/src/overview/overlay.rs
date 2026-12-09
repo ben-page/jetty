@@ -315,7 +315,9 @@ impl OverviewState {
     /// The overlay as it opens for `request`, with `focus` (the window's
     /// focused terminal) to select once the rows arrive, the configured
     /// `bindings` and the `list` options it had when last closed. Its first
-    /// effect subscribes to the Overview.
+    /// effect subscribes to the Overview; the next previews `focus`, so the
+    /// server counts the focused pane as looked at from the start (the
+    /// first selection sends a preview only if it differs).
     pub(crate) fn new(
         request: OverviewRequest,
         focus: Option<TerminalId>,
@@ -330,7 +332,7 @@ impl OverviewState {
             selected: None,
             focus: Focus::List,
             toolbar: ToolbarItem::Search,
-            preview: None,
+            preview: focus,
             preview_view: None,
             dialog: None,
             shown: PreviewGrid::default(),
@@ -364,6 +366,10 @@ impl OverviewState {
             selected_rect: None,
             list_offset: 0.0,
         };
+        if focus.is_some() {
+            s.effects
+                .push(Effect::Send(ClientMsg::Preview { term: focus }));
+        }
         s.set_bindings(bindings);
         s
     }
