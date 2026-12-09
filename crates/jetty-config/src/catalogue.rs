@@ -12,8 +12,8 @@ use serde::de::DeserializeOwned;
 
 use crate::schemes;
 use crate::settings::{
-    ACTIVITY_PANEL_WIDTH_MAX, ACTIVITY_PANEL_WIDTH_MIN, DEFAULT_EMOJI_FONT, MAX_SCROLLBACK,
-    MAX_STATUS_SECS, Settings,
+    ACTIVITY_PANEL_WIDTH_MAX, ACTIVITY_PANEL_WIDTH_MIN, DEFAULT_EMOJI_FONT, MAX_FONT_SIZE,
+    MAX_OPACITY, MAX_SCROLLBACK, MAX_STATUS_SECS, MIN_FONT_SIZE, MIN_OPACITY, Settings,
 };
 use crate::write::{SettingEdit, SettingValue};
 
@@ -271,7 +271,7 @@ static ENTRIES: &[Entry] = &[
         kind: Kind::Choice(SCHEMES),
         applies: Applies::Now,
         previews: true,
-        read: |s| SettingValue::Str(s.colors.name.to_owned()),
+        read: |s| SettingValue::Str(s.colors.name().to_owned()),
         // The whole scheme, so preview and Save see its colours.
         write: |s, v| {
             if let SettingValue::Str(name) = v
@@ -298,8 +298,8 @@ static ENTRIES: &[Entry] = &[
         label: "Font size",
         hint: Some("In pixels"),
         kind: Kind::Float {
-            min: 4.0,
-            max: 200.0,
+            min: MIN_FONT_SIZE,
+            max: MAX_FONT_SIZE,
             step: 0.5,
             percent: false,
         },
@@ -360,10 +360,9 @@ static ENTRIES: &[Entry] = &[
         hint: Some(
             "Needs a compositor with transparency; a window opened at 100% stays opaque until reopened",
         ),
-        // 0.1, not `MIN_OPACITY as f64`: the f32 widens to 0.10000000149.
         kind: Kind::Float {
-            min: 0.1,
-            max: 1.0,
+            min: MIN_OPACITY,
+            max: MAX_OPACITY,
             step: 0.05,
             percent: true,
         },

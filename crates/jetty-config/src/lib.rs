@@ -26,10 +26,9 @@ pub use schemes::{SCHEME_NAMES, scheme};
 pub use settings::{
     ACTIVITY_PANEL_WIDTH_MAX, ACTIVITY_PANEL_WIDTH_MIN, ActivityPanelSettings, ColorScheme,
     ConfigError, CursorSettings, CursorStyle, FontSettings, KeyOverrides, KeyboardSettings,
-    MAX_FONT_FALLBACK_BYTES, MAX_FONT_FALLBACKS, MIN_OPACITY, MenuSettings, NewTerminal,
-    OverviewSettings, PanelSide, Rgb, RowLayout, Settings, ShellIntegrationSettings,
-    StatusSettings, TabPosition, TabSettings, TabStyle, WindowMode, WindowSettings,
-    WorkspaceSettings, load,
+    MAX_FONT_FALLBACK_BYTES, MAX_FONT_FALLBACKS, MenuSettings, NewTerminal, OverviewSettings,
+    PanelSide, Rgb, RowLayout, Settings, ShellIntegrationSettings, StatusSettings, TabPosition,
+    TabSettings, TabStyle, WindowMode, WindowSettings, WorkspaceSettings, load,
 };
 pub use watch::{Watcher, watch};
 pub use write::{SettingChange, SettingEdit, SettingValue, write_setting, write_settings};

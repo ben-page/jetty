@@ -98,7 +98,7 @@ impl<'de> Deserialize<'de> for Rgb {
 pub struct FontSettings {
     /// Font family; `None` selects the system monospace font.
     pub family: Option<String>,
-    /// Size in pixels (4.0..=200.0). Default 14.0.
+    /// Size in pixels (4.0 to 200.0). Default 14.0.
     pub size_px: f32,
     /// Families tried in order for a cell the primary family cannot draw, before the
     /// platform's own fallback. At most [`MAX_FONT_FALLBACKS`] names, each 1 to
@@ -109,6 +109,11 @@ pub struct FontSettings {
     /// `=>`, `!=`) are drawn joined when the font has a ligature for them. Default off.
     pub ligatures: bool,
 }
+
+/// The smallest `[font] size_px` the loader accepts.
+pub(crate) const MIN_FONT_SIZE: f64 = 4.0;
+/// The largest `[font] size_px` the loader accepts.
+pub(crate) const MAX_FONT_SIZE: f64 = 200.0;
 
 /// Most entries in [`FontSettings::fallbacks`].
 pub const MAX_FONT_FALLBACKS: usize = 16;
@@ -129,9 +134,9 @@ impl Default for FontSettings {
 impl FontSettings {
     /// Checks the size range and the fallback list limits.
     fn validate(&self) -> Result<(), String> {
-        if !(4.0..=200.0).contains(&self.size_px) {
+        if !(MIN_FONT_SIZE..=MAX_FONT_SIZE).contains(&f64::from(self.size_px)) {
             return Err(format!(
-                "font.size_px {} is out of range 4.0..=200.0",
+                "font.size_px {} is out of range {MIN_FONT_SIZE:?}..={MAX_FONT_SIZE:?}",
                 self.size_px
             ));
         }
@@ -277,17 +282,21 @@ pub struct CursorSettings {
     pub style: CursorStyle,
 }
 
-/// The lowest `[window] opacity`: below this the window is hard to find.
-pub const MIN_OPACITY: f32 = 0.1;
+/// The lowest `[window] opacity`: below this the window is hard to find. An
+/// `f64`, so it is exactly the file's `0.1`; the loaded `f32` is widened to
+/// compare (0.1f32 widens to just above 0.1, so a file's 0.1 loads).
+pub(crate) const MIN_OPACITY: f64 = 0.1;
+/// The highest `[window] opacity`: fully opaque.
+pub(crate) const MAX_OPACITY: f64 = 1.0;
 
 /// Window settings.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
 pub struct WindowSettings {
-    /// How opaque the terminal's default background is, from [`MIN_OPACITY`]
-    /// (0.1) to 1.0. Cells with a background of their own, and the chrome,
-    /// stay opaque. Default 1.0.
+    /// How opaque the terminal's default background is, from 0.1 to 1.0.
+    /// Cells with a background of their own, and the chrome, stay opaque.
+    /// Default 1.0.
     pub opacity: f32,
 }
 
@@ -530,8 +539,9 @@ pub struct OverviewSettings {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct ColorScheme {
-    /// The scheme's name: always one of [`crate::SCHEME_NAMES`].
-    pub name: &'static str,
+    /// The scheme's name, set only by the loader and [`crate::scheme`]; read
+    /// it with [`ColorScheme::name`].
+    pub(crate) name: &'static str,
     /// Default text color.
     pub foreground: Rgb,
     /// Default background color.
@@ -555,6 +565,14 @@ impl Default for ColorScheme {
             selection: p(0x21, 0x35, 0x46),
             palette: crate::schemes::CRISP_DARK_PALETTE,
         }
+    }
+}
+
+impl ColorScheme {
+    /// The scheme's name: always one of [`crate::SCHEME_NAMES`].
+    #[must_use]
+    pub fn name(&self) -> &'static str {
+        self.name
     }
 }
 
@@ -714,9 +732,9 @@ impl Settings {
         {
             return Err("shell must name a program".to_owned());
         }
-        if !(MIN_OPACITY..=1.0).contains(&self.window.opacity) {
+        if !(MIN_OPACITY..=MAX_OPACITY).contains(&f64::from(self.window.opacity)) {
             return Err(format!(
-                "window.opacity {} is out of range {MIN_OPACITY}..=1.0",
+                "window.opacity {} is out of range {MIN_OPACITY:?}..={MAX_OPACITY:?}",
                 self.window.opacity
             ));
         }
@@ -881,7 +899,7 @@ mod tests {
         assert_eq!(s.font.size_px, 18.0);
         assert_eq!(s.font.family, None);
         assert_eq!(s.tabs.style, TabStyle::Scroll);
-        assert_eq!(s.colors.name, "gruvbox-dark");
+        assert_eq!(s.colors.name(), "gruvbox-dark");
         assert_eq!(s.emoji_font, "Noto Color Emoji");
     }
 
@@ -936,9 +954,9 @@ mod tests {
     fn scheme_name_is_kept() {
         let dir = tempfile::tempdir().unwrap();
         let p = write(&dir, "[colors]\nscheme = \"gruvbox-dark\"\n");
-        assert_eq!(load(&p).unwrap().colors.name, "gruvbox-dark");
+        assert_eq!(load(&p).unwrap().colors.name(), "gruvbox-dark");
         let p = write(&dir, "");
-        assert_eq!(load(&p).unwrap().colors.name, "crisp-dark");
+        assert_eq!(load(&p).unwrap().colors.name(), "crisp-dark");
     }
 
     #[test]
