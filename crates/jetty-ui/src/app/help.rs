@@ -3,8 +3,8 @@
 
 use std::io;
 
-use egui::text::LayoutJob;
-use egui::{Context, Grid, Key, RichText, TextureHandle, Ui, vec2};
+use egui::text::{LayoutJob, TextFormat};
+use egui::{Color32, Context, Grid, Key, RichText, Stroke, TextureHandle, Ui, vec2};
 
 use super::dialog_frame::{NARROW, WIDE, dialog};
 use super::{ClientApp, Dialog};
@@ -68,12 +68,25 @@ pub(super) fn show_shortcuts(ctx: &Context, rows: &[(String, ShortcutKeys)]) -> 
 }
 
 /// One box per key, a few points apart (no "+").
+///
+/// A plain space between the keys ends epaint's background run: it merges
+/// neighbouring glyphs with equal backgrounds into one rect. The box
+/// reaches `background_margin` + `expand_bg` (4 pt) past its glyphs on each
+/// side: with the space glyph itself, 8 pt of `leading_space` leaves about 4 pt between boxes.
 fn keycaps(ui: &Ui, keys: &[String]) -> LayoutJob {
-    const KEY_GAP: f32 = 4.0;
+    const SEPARATOR_WIDTH: f32 = 8.0;
     let format = keycap_format(ui, false);
+    let plain = TextFormat {
+        background: Color32::TRANSPARENT,
+        background_stroke: Stroke::NONE,
+        ..format.clone()
+    };
     let mut job = LayoutJob::default();
     for (i, key) in keys.iter().enumerate() {
-        job.append(key, if i == 0 { 0.0 } else { KEY_GAP }, format.clone());
+        if i > 0 {
+            job.append(" ", SEPARATOR_WIDTH, plain.clone());
+        }
+        job.append(key, 0.0, format.clone());
     }
     job
 }
@@ -161,17 +174,50 @@ mod tests {
         let keys = all_shapes(&out)
             .into_iter()
             .find_map(|s| match s {
-                Shape::Text(t) if t.galley.text() == "CtrlShiftT" => Some(t),
+                Shape::Text(t) if t.galley.text().replace(' ', "") == "CtrlShiftT" => Some(t),
                 _ => None,
             })
             .expect("New Tab's three keys are one galley, without a \"+\"");
-        let sections = &keys.galley.job.sections;
-        let boxed = sections
+        assert!(!keys.galley.text().contains('+'));
+        let fill = egui::Context::default()
+            .global_style()
+            .visuals
+            .extreme_bg_color;
+        let boxed: Vec<_> = keys
+            .galley
+            .job
+            .sections
             .iter()
             .filter(|s| s.format.background != egui::Color32::TRANSPARENT)
-            .count();
-        assert_eq!(boxed, 3, "{sections:?}");
-        assert!(!keys.galley.text().contains('+'));
+            .collect();
+        assert_eq!(boxed.len(), 3, "{boxed:?}");
+        assert!(boxed.iter().all(|s| s.format.background == fill));
+        // What is painted: epaint merges neighbouring glyphs with equal
+        // backgrounds into one rect, so count the disjoint x-extents of the
+        // keycap-filled triangles in the rows' background meshes.
+        let mut spans: Vec<(f32, f32)> = Vec::new();
+        for row in &keys.galley.rows {
+            let mesh = &row.visuals.mesh;
+            for tri in mesh.indices[..row.visuals.glyph_index_start].chunks(3) {
+                let v: Vec<_> = tri.iter().map(|&i| mesh.vertices[i as usize]).collect();
+                if v.iter().any(|v| v.color == fill) {
+                    let xs = v.iter().map(|v| v.pos.x);
+                    spans.push((
+                        xs.clone().fold(f32::MAX, f32::min),
+                        xs.fold(f32::MIN, f32::max),
+                    ));
+                }
+            }
+        }
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut merged: Vec<(f32, f32)> = Vec::new();
+        for (lo, hi) in spans {
+            match merged.last_mut() {
+                Some(last) if lo <= last.1 => last.1 = last.1.max(hi),
+                _ => merged.push((lo, hi)),
+            }
+        }
+        assert_eq!(merged.len(), 3, "painted boxes: {merged:?}");
     }
 
     use crate::app::test_support::AREA;
