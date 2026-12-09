@@ -486,8 +486,6 @@ fn next_trace_logs(trace_dir: &Path) -> io::Result<(PathBuf, PathBuf)> {
     Ok(trace_logs(trace_dir, n))
 }
 
-/// `e` with where the failed launch's server and client stderr can be read:
-/// the file the logs are copied to when the launch ends.
 /// Launch `n`'s two files in `trace_dir`: `jetty-<n>.log` (its server and
 /// client logs) and `probe-<n>.log` (the probe's samples, which
 /// `scripts/latency-split.sh --probe` joins with it).
@@ -498,6 +496,8 @@ fn trace_logs(trace_dir: &Path, n: usize) -> (PathBuf, PathBuf) {
     )
 }
 
+/// `e` with where the failed launch's server and client stderr can be read:
+/// the file the logs are copied to when the launch ends.
 fn naming_log(e: &io::Error, log: &Path) -> io::Error {
     io::Error::new(
         e.kind(),
