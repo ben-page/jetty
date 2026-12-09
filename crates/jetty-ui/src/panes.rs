@@ -355,7 +355,8 @@ pub fn panel_width_at(
     } else {
         pane.right() - pointer_x
     };
-    width.clamp(PANEL_MIN, max)
+    // Whole points: a fractional pointer must not put noise in the config.
+    width.round().clamp(PANEL_MIN, max)
 }
 
 #[cfg(test)]
@@ -609,6 +610,15 @@ mod tests {
             panel_width_at(pane, PanelSide::Left, 500.0, 200.0, 360.0),
             400.0
         );
+    }
+
+    #[test]
+    fn panel_width_at_rounds_a_fractional_pointer() {
+        let pane = er(100.0, 0.0, 1000.0, 400.0);
+        let got = panel_width_at(pane, PanelSide::Right, 800.4, 200.0, 360.0);
+        assert_eq!(got, 300.0);
+        let got = panel_width_at(pane, PanelSide::Left, 500.6, 200.0, 360.0);
+        assert_eq!(got, 401.0);
     }
 
     #[test]

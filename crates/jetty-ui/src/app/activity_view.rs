@@ -43,8 +43,9 @@ const GAP: f32 = 8.0;
 
 /// The least width, in points, a pane keeps for its terminal beside a
 /// panel: [`MIN_GRID_COLS`] cells of `cell_w_px` physical pixels at `ppp`
-/// pixels per point, plus the pane padding on both sides, the scrollbar lane and one physical
-/// pixel that snapping the grid rect to pixels may take.
+/// pixels per point, plus the pane padding on both sides, the scrollbar
+/// lane and one physical pixel that snapping the grid rect to pixels may
+/// take.
 pub(super) fn min_grid_width(cell_w_px: f32, ppp: f32) -> f32 {
     (MIN_GRID_COLS * cell_w_px + 1.0) / ppp + 2.0 * PANE_PAD + SCROLL_LANE
 }

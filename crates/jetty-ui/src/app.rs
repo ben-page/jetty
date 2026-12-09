@@ -780,10 +780,13 @@ impl ClientApp {
         while let Ok(r) = self.settings_rx.try_recv() {
             match r {
                 Ok(new) => {
+                    let dragging = self.panel_drag.is_some();
                     let is_pending = |s| {
-                        self.settings_writer
+                        let queued = self
+                            .settings_writer
                             .as_ref()
-                            .is_some_and(|w| w.is_pending(s))
+                            .is_some_and(|w| w.is_pending(s));
+                        persist::held_during_drag(s, queued, dragging)
                     };
                     let (tabs, position) = (
                         is_pending(persist::PendingSetting::TabStyle),

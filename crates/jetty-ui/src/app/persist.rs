@@ -52,6 +52,13 @@ impl Pending {
     }
 }
 
+/// Whether a reload must keep the UI's value of `s`: a write is `queued`, or
+/// the panel edge is being dragged (`dragging`) and the width is not saved
+/// until release.
+pub(super) fn held_during_drag(s: PendingSetting, queued: bool, dragging: bool) -> bool {
+    queued || (dragging && s == PendingSetting::ActivityPanelWidth)
+}
+
 /// Writes setting changes to the config file on its own thread.
 pub(super) struct SettingsWriter {
     tx: Option<mpsc::Sender<SettingChange>>,
@@ -250,6 +257,7 @@ mod tests {
         assert!(w.is_pending(PendingSetting::FontSize));
         assert!(!w.is_pending(PendingSetting::TabStyle));
         assert!(!w.is_pending(PendingSetting::TabPosition));
+        assert!(!w.is_pending(PendingSetting::ActivityPanelWidth));
         let end = std::time::Instant::now() + Duration::from_secs(10);
         while w.is_pending(PendingSetting::FontSize) {
             assert!(std::time::Instant::now() < end, "the write never finished");
@@ -260,6 +268,30 @@ mod tests {
                 .expect("written")
                 .contains("15")
         );
+    }
+
+    #[test]
+    fn a_saved_panel_width_is_pending_under_its_own_setting_only() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let w = SettingsWriter::start(dir.path().join("config.toml"), egui::Context::default())
+            .expect("start");
+        w.save(SettingChange::ActivityPanelWidth(400.0));
+        assert!(w.is_pending(PendingSetting::ActivityPanelWidth));
+        assert!(!w.is_pending(PendingSetting::FontSize));
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        while w.is_pending(PendingSetting::ActivityPanelWidth) {
+            assert!(std::time::Instant::now() < end, "the write never finished");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn a_panel_drag_holds_the_width_even_with_nothing_queued() {
+        let w = PendingSetting::ActivityPanelWidth;
+        assert!(held_during_drag(w, false, true));
+        assert!(!held_during_drag(w, false, false));
+        assert!(held_during_drag(w, true, false));
+        assert!(!held_during_drag(PendingSetting::FontSize, false, true));
     }
 
     #[test]
