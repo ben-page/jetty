@@ -4,16 +4,15 @@
 //! over its terminal's pane (an overlay: it never resizes the panes). The
 //! model is [`crate::select_mode`].
 
-use egui::{Align2, Event, Frame, Id, Ui, vec2};
+use egui::{Event, Ui};
 use jetty_protocol::{ClientMsg, CursorShape, CursorView, Pos, TerminalId};
 
+use super::modes::mode_ends;
 use super::search::pending_paste_after;
 use super::{ClientApp, CopyTarget};
-use crate::select_mode::{MarkInput, MarkMode, MarkOutcome, MarkView, cell_of, start_pos};
+use crate::select_mode::{MarkInput, MarkMode, MarkOutcome, MarkView, start_pos};
 use crate::term_view::TermView;
-
-/// Space between the hint and its pane's top-right corner, in points.
-const HINT_MARGIN: f32 = 8.0;
+use crate::term_view::cell_of;
 
 /// The hint shown over the pane while select mode is on.
 const HINT: &str = "Select Mode — arrows move, Shift extends, Enter copies, Esc exits";
@@ -87,8 +86,9 @@ impl ClientApp {
 
     /// After an update to `term` was applied: lets select mode apply the
     /// moves it owes (or ask for the scroll or reveal they still need), and
-    /// keeps the selection in step (a selection the update dropped, because
-    /// a program rewrote its text, drops the mode's anchor too).
+    /// keeps the selection in step: with the window's selection gone (the
+    /// update dropped it because a program rewrote its text, the screen
+    /// switched or its text was evicted), the mode's anchor goes too.
     pub(super) fn select_mode_updated(&mut self, term: TerminalId) {
         let Some(mode) = self.select.as_mut().filter(|m| m.term == term) else {
             return;
@@ -162,13 +162,14 @@ impl ClientApp {
         }
     }
 
-    /// A pointer press in a pane ends select mode: the mouse takes over its
-    /// selection (R-B18).
+    /// A pointer press in a pane ends select mode, dropping its selection:
+    /// the mouse takes over (R-B18).
     pub(super) fn end_select_mode_on_press(&mut self) {
-        self.select = None;
+        self.leave_select_mode();
     }
 
-    /// Leaves select mode, dropping its selection.
+    /// Leaves select mode, dropping its selection (every way out does: Esc,
+    /// a copy, a press, a mode ending it, focus loss).
     fn leave_select_mode(&mut self) {
         if self.select.take().is_some() {
             self.selection = None;
@@ -190,18 +191,9 @@ impl ClientApp {
     /// Draws the hint at its pane's top-right corner.
     pub(super) fn draw_select_hint(&self, ui: &Ui) {
         let Some(mode) = &self.select else { return };
-        let Some((_, _, outer)) = self.geom.panes.iter().find(|(t, _, _)| *t == mode.term) else {
-            return;
-        };
-        egui::Area::new(Id::unique("jetty-select-hint"))
-            .pivot(Align2::RIGHT_TOP)
-            .fixed_pos(outer.right_top() + vec2(-HINT_MARGIN, HINT_MARGIN))
-            .interactable(false)
-            .show(ui.ctx(), |ui| {
-                Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.label(HINT);
-                });
-            });
+        self.pane_overlay(ui, mode.term, "jetty-select-hint", |ui| {
+            ui.label(HINT);
+        });
     }
 }
 
@@ -230,9 +222,8 @@ fn mode_cursor(pos: Pos, row_starts: &[Pos], cols: u16) -> CursorView {
     c
 }
 
-/// Whether select mode `mode` ends: its terminal no longer has the keyboard
-/// (`key_target`) or has no view, a dialog or the Overview is open, the
-/// window is not focused, or the cursor's text is gone from the view (the
+/// Whether select mode `mode` ends: as every mode does ([`mode_ends`]), or
+/// its terminal has no view, or the cursor's text is gone from the view (the
 /// screen switched, or the text was evicted).
 pub(super) fn select_mode_ends(
     mode: &MarkMode,
@@ -242,11 +233,13 @@ pub(super) fn select_mode_ends(
     window_focused: bool,
     overview_open: bool,
 ) -> bool {
-    key_target != Some(mode.term)
-        || dialog_open
-        || !window_focused
-        || overview_open
-        || view.is_none_or(|v| mode.text_gone(v))
+    mode_ends(
+        mode.term,
+        key_target,
+        dialog_open,
+        window_focused,
+        overview_open,
+    ) || view.is_none_or(|v| mode.text_gone(v))
 }
 
 #[cfg(test)]

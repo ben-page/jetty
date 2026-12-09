@@ -117,11 +117,7 @@ impl TermView {
     /// plus the column. `None` outside the grid.
     #[must_use]
     pub fn pos_at(&self, row: u16, col: u16) -> Option<Pos> {
-        if col >= self.grid.cols {
-            return None;
-        }
-        let start = self.row_starts.get(usize::from(row))?;
-        Some(cell_pos(*start, col))
+        pos_at(&self.row_starts, self.grid.cols, row, col)
     }
 
     /// Whether `sel` still names the text it was made on once update `u` is
@@ -196,8 +192,15 @@ impl TermView {
     }
 }
 
+// Positions and viewport cells. A position names a cell as its logical line
+// and the cells from that line's start; a viewport row names the position of
+// its first cell. Going from a position to a cell is `cell_of` alone, so
+// select mode's cursor, the selection and search highlights all show a
+// position in the same cell.
+
 /// The position of the cell `col` cells after the row start `start`.
-fn cell_pos(start: Pos, col: u16) -> Pos {
+#[must_use]
+pub fn cell_pos(start: Pos, col: u16) -> Pos {
     Pos::new(
         start.screen,
         start.line,
@@ -205,37 +208,67 @@ fn cell_pos(start: Pos, col: u16) -> Pos {
     )
 }
 
+/// The position of viewport cell (`row`, `col`) in a viewport `cols` wide
+/// whose rows start at `row_starts`: its row's start plus the column.
+/// `None` outside the viewport.
+#[must_use]
+pub fn pos_at(row_starts: &[Pos], cols: u16, row: u16, col: u16) -> Option<Pos> {
+    if col >= cols {
+        return None;
+    }
+    Some(cell_pos(*row_starts.get(usize::from(row))?, col))
+}
+
+/// The viewport cell (row, column) showing `pos`, in a viewport `cols` wide
+/// whose rows start at `row_starts`; `None` when it is not on screen.
+///
+/// **Past the end.** A position past its line's last row (a resize
+/// narrowed the line, or a line selection's end) shows at that row's last
+/// cell, where the server's `locate` puts it, so a copy reads from the cell
+/// shown. On the viewport's last row it is not shown: the line may go on
+/// below.
+#[must_use]
+pub fn cell_of(pos: Pos, row_starts: &[Pos], cols: u16) -> Option<(u16, u16)> {
+    if cols == 0 {
+        return None;
+    }
+    let row = row_starts
+        .iter()
+        .rposition(|s| s.screen == pos.screen && s.line == pos.line && s.offset <= pos.offset)?;
+    let into = pos.offset - row_starts.get(row)?.offset;
+    let col = match u16::try_from(into) {
+        Ok(c) if c < cols => c,
+        _ if row + 1 < row_starts.len() => cols - 1,
+        _ => return None,
+    };
+    Some((u16::try_from(row).ok()?, col))
+}
+
 /// The part of `range` visible in a viewport of `cols` columns whose rows
 /// start at `row_starts`, in viewport cells; `None` if nothing of it is
-/// visible. A one-cell range is one cell (unlike an empty selection).
+/// visible. A one-cell range is one cell (unlike an empty selection). Each
+/// end on screen is the cell [`cell_of`] shows it in; an end above the
+/// viewport starts at its first overlapping row's first cell, one below ends
+/// at its last overlapping row's last cell.
 #[must_use]
 pub fn range_cells(range: PosRange, row_starts: &[Pos], cols: u16) -> Option<SelRange> {
     if cols == 0 {
         return None;
     }
     let last_col = cols - 1;
-    let last_cell = |start: Pos| cell_pos(start, last_col);
-    let overlaps = |start: &Pos| last_cell(*start) >= range.start && *start <= range.end;
-    let first = row_starts.iter().position(overlaps)?;
-    let last = row_starts.iter().rposition(overlaps)?;
-    let col_in = |start: Pos, at: Pos| {
-        if at <= start {
-            0
-        } else if at >= last_cell(start) {
-            last_col
-        } else {
-            u16::try_from(at.offset - start.offset).unwrap_or(last_col)
-        }
+    let overlaps = |start: &Pos| cell_pos(*start, last_col) >= range.start && *start <= range.end;
+    let index = |row: usize| u16::try_from(row).ok();
+    let start = match cell_of(range.start, row_starts, cols) {
+        Some(cell) => cell,
+        None => (index(row_starts.iter().position(overlaps)?)?, 0),
+    };
+    let end = match cell_of(range.end, row_starts, cols) {
+        Some(cell) => cell,
+        None => (index(row_starts.iter().rposition(overlaps)?)?, last_col),
     };
     Some(SelRange {
-        start: (
-            u16::try_from(first).ok()?,
-            col_in(*row_starts.get(first)?, range.start),
-        ),
-        end: (
-            u16::try_from(last).ok()?,
-            col_in(*row_starts.get(last)?, range.end),
-        ),
+        start,
+        end,
         block: false,
     })
 }
@@ -641,6 +674,38 @@ mod tests {
         // Above or below the viewport: nothing.
         assert!(range_cells(PosRange::new(p(2, 0), p(2, 3)), &starts(), 5).is_none());
         assert!(range_cells(PosRange::new(p(9, 0), p(9, 0)), &starts(), 5).is_none());
+    }
+
+    #[test]
+    fn cell_of_maps_wrapped_rows() {
+        // Line 7 wraps onto a second row.
+        let rows = vec![p(7, 0), p(7, 10), p(8, 0)];
+        assert_eq!(cell_of(p(7, 12), &rows, 10), Some((1, 2)));
+        assert_eq!(cell_of(p(8, 9), &rows, 10), Some((2, 9)));
+        // Past its line's last row (a narrower width): that row's last cell.
+        assert_eq!(cell_of(p(7, 25), &rows, 10), Some((1, 9)));
+        // On the last row it may be a row below the viewport.
+        assert_eq!(cell_of(p(8, 15), &rows, 10), None);
+        // Above the viewport (the first row is mid-line) and below it.
+        assert_eq!(cell_of(p(7, 5), &rows[1..], 10), None);
+        assert_eq!(cell_of(p(9, 0), &rows, 10), None);
+    }
+
+    #[test]
+    fn a_range_past_its_lines_last_row_shows_where_the_cursor_does() {
+        // Line 7 ends on row 1 (a resize narrowed it): offset 12 is past it.
+        let past = p(7, 12);
+        assert_eq!(cell_of(past, &starts(), 5), Some((1, 4)));
+        let cells = |r: PosRange| range_cells(r, &starts(), 5).map(|c| (c.start, c.end));
+        assert_eq!(cells(PosRange::new(past, past)), Some(((1, 4), (1, 4))));
+        assert_eq!(
+            cells(PosRange::new(past, p(8, 1))),
+            Some(((1, 4), (2, 1))),
+            "a range from there starts on that cell"
+        );
+        assert_eq!(cells(PosRange::new(p(7, 1), past)), Some(((0, 1), (1, 4))));
+        // On the viewport's last row the line may go on below: not shown.
+        assert_eq!(cells(PosRange::new(p(8, 9), p(8, 9))), None);
     }
 
     #[test]

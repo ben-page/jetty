@@ -37,6 +37,7 @@ use jetty_protocol::{DecodedCell, Pos, TerminalId};
 
 use crate::selection::{SelKind, Selection, WORD_CHARS};
 use crate::shortcuts::match_action;
+use crate::term_view::{cell_of, cell_pos, pos_at};
 
 /// How long a scroll or reveal may go unseen before it expires, in seconds.
 pub const SETTLE_SECS: f64 = 0.25;
@@ -188,41 +189,9 @@ pub struct MarkMode {
 /// view with no rows.
 #[must_use]
 pub fn start_pos(row_starts: &[Pos], cols: u16, cursor: Option<(u16, u16)>) -> Option<Pos> {
-    let at_cursor = cursor
-        .filter(|&(_, col)| col < cols)
-        .and_then(|(row, col)| Some(cell_pos(*row_starts.get(usize::from(row))?, col)));
-    at_cursor.or_else(|| row_starts.last().copied())
-}
-
-/// The position of the cell `col` cells after the row start `start`.
-fn cell_pos(start: Pos, col: u16) -> Pos {
-    Pos::new(
-        start.screen,
-        start.line,
-        start.offset.saturating_add(u32::from(col)),
-    )
-}
-
-/// The viewport cell (row, column) showing `pos`, in a viewport `cols` wide
-/// whose rows start at `row_starts`; `None` when it is not on screen. A
-/// position past its line's last row (after a resize narrowed it) shows at
-/// that row's last cell, unless that row is the viewport's last (the line
-/// may go on below).
-#[must_use]
-pub fn cell_of(pos: Pos, row_starts: &[Pos], cols: u16) -> Option<(u16, u16)> {
-    if cols == 0 {
-        return None;
-    }
-    let row = row_starts
-        .iter()
-        .rposition(|s| s.screen == pos.screen && s.line == pos.line && s.offset <= pos.offset)?;
-    let into = pos.offset - row_starts.get(row)?.offset;
-    let col = match u16::try_from(into) {
-        Ok(c) if c < cols => c,
-        _ if row + 1 < row_starts.len() => cols - 1,
-        _ => return None,
-    };
-    Some((u16::try_from(row).ok()?, col))
+    cursor
+        .and_then(|(row, col)| pos_at(row_starts, cols, row, col))
+        .or_else(|| row_starts.last().copied())
 }
 
 /// Whether `cell` belongs to a word: a letter or digit, or one of
@@ -1157,21 +1126,6 @@ mod tests {
             ..f.view()
         }));
         assert!(!m.text_gone(&f.view()));
-    }
-
-    #[test]
-    fn cell_of_maps_wrapped_rows() {
-        // Line 7 wraps onto a second row.
-        let rows = vec![p(7, 0), p(7, 10), p(8, 0)];
-        assert_eq!(cell_of(p(7, 12), &rows, COLS), Some((1, 2)));
-        assert_eq!(cell_of(p(8, 9), &rows, COLS), Some((2, 9)));
-        // Past its line's last row (a narrower width): that row's last cell.
-        assert_eq!(cell_of(p(7, 25), &rows, COLS), Some((1, 9)));
-        // On the last row it may be a row below the viewport.
-        assert_eq!(cell_of(p(8, 15), &rows, COLS), None);
-        // Above the viewport (the first row is mid-line) and below it.
-        assert_eq!(cell_of(p(7, 5), &rows[1..], COLS), None);
-        assert_eq!(cell_of(p(9, 0), &rows, COLS), None);
     }
 
     #[test]

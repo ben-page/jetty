@@ -1,8 +1,9 @@
 //! The connection's lifecycle (background connect, restart) and the
 //! server's messages: workspace views, screen updates, copied text, Recently
 //! closed, busy flags, notices, windows to open, tabs other windows dropped,
-//! search answers (for the search bar) and activity; the Overview's views, requests and preview updates; raises
-//! and Overview requests (see `raise`); plus `Pace` and `FrameDone`.
+//! search answers (for the search bar) and activity; the Overview's views,
+//! requests and preview updates; raises and Overview requests (see `raise`);
+//! plus `Pace` and `FrameDone`.
 
 use std::collections::VecDeque;
 use std::sync::Arc;

@@ -13,6 +13,7 @@ use crate::menu_keys::MenuNav;
 use crate::menus::Command;
 use crate::search::SearchSlot;
 use crate::select_mode::MarkMode;
+use crate::selection::Selection;
 
 impl ClientApp {
     /// Routes this frame's keyboard events to the search bar, select mode,
@@ -133,6 +134,7 @@ impl ClientApp {
             &mut self.resize_mode,
             &mut self.search,
             &mut self.select,
+            &mut self.selection,
         );
     }
 
@@ -391,18 +393,22 @@ impl ClientApp {
 
 /// Ends every keyboard mode: menu mode, resize mode, the search bar and
 /// select mode. Modes are mutually exclusive (R-B4): each mode's entry point
-/// calls this before turning itself on. Select mode's selection, if any,
-/// stays shown until the next selection replaces it.
+/// calls this before turning itself on. Leaving select mode drops its
+/// selection, as every other way out of it does (Windows Terminal's mark
+/// mode); with select mode off, `selection` (the mouse's) is kept.
 pub(super) fn end_modes(
     menu: &mut MenuNav,
     resize: &mut Option<TabId>,
     search: &mut SearchSlot,
     select: &mut Option<MarkMode>,
+    selection: &mut Option<Selection>,
 ) {
     menu.leave();
     *resize = None;
     search.close();
-    *select = None;
+    if select.take().is_some() {
+        *selection = None;
+    }
 }
 
 /// The command a tab action runs, given the active tab's index, how many
@@ -461,11 +467,38 @@ mod tests {
             TerminalId::from(1),
             jetty_protocol::Pos::default(),
         ));
-        end_modes(&mut menu, &mut resize, &mut search, &mut select);
+        let mut selection = Some(Selection::new(
+            TerminalId::from(1),
+            jetty_protocol::Pos::default(),
+        ));
+        end_modes(
+            &mut menu,
+            &mut resize,
+            &mut search,
+            &mut select,
+            &mut selection,
+        );
         assert!(!menu.is_on());
         assert_eq!(resize, None);
         assert!(search.bar().is_none(), "Resize Panes closes the search bar");
         assert_eq!(select, None, "and select mode");
+        assert_eq!(selection, None, "leaving select mode drops its selection");
+
+        // With select mode off, a mouse selection stays (the bar's Copy chord
+        // copies it).
+        let mut selection = Some(Selection::new(
+            TerminalId::from(1),
+            jetty_protocol::Pos::default(),
+        ));
+        search.open(TerminalId::from(1));
+        end_modes(
+            &mut menu,
+            &mut resize,
+            &mut search,
+            &mut select,
+            &mut selection,
+        );
+        assert!(selection.is_some());
     }
 
     #[test]

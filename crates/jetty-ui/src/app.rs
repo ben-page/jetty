@@ -42,6 +42,7 @@ mod empty_window;
 mod help;
 mod keys;
 mod menu_mode;
+mod modes;
 mod overview;
 mod persist;
 mod pointer;

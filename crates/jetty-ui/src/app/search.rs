@@ -4,16 +4,15 @@
 //! grids' highlights, and drawing it over its terminal's pane (an overlay:
 //! it never resizes the panes). The model is [`crate::search`].
 
-use egui::{Align2, Event, Frame, Id, RichText, Ui, vec2};
+use egui::{Event, RichText, Ui};
 use jetty_protocol::{Pos, PosRange, SearchOutcome, TermUpdate, TerminalId};
 use jetty_render::grid::SelRange;
 
 use super::ClientApp;
+use super::modes::mode_ends;
 use crate::search::{BarInput, BarKey, SearchBar, SearchEdges};
 use crate::term_view::{TermView, range_cells};
 
-/// Space between the bar and its pane's top-right corner, in points.
-const BAR_MARGIN: f32 = 8.0;
 /// The most characters of the query the bar shows (its end, where typing
 /// happens).
 const SHOWN_QUERY_CHARS: usize = 48;
@@ -35,7 +34,7 @@ impl ClientApp {
     pub(super) fn end_stale_search(&mut self) {
         let Some(bar) = self.search.bar() else { return };
         let focused = self.ctx.input(|i| i.focused);
-        if search_ends(
+        if mode_ends(
             bar.term,
             self.key_target(),
             self.dialog.is_some(),
@@ -135,44 +134,22 @@ impl ClientApp {
     /// Draws the search bar at its pane's top-right corner.
     pub(super) fn draw_search_bar(&self, ui: &Ui) {
         let Some(bar) = self.search.bar() else { return };
-        let Some((_, _, outer)) = self.geom.panes.iter().find(|(t, _, _)| *t == bar.term) else {
-            return;
-        };
-        egui::Area::new(Id::unique("jetty-search-bar"))
-            .pivot(Align2::RIGHT_TOP)
-            .fixed_pos(outer.right_top() + vec2(-BAR_MARGIN, BAR_MARGIN))
-            .interactable(false)
-            .show(ui.ctx(), |ui| {
-                Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label("Find");
-                        let (cut, tail) = query_tail(&bar.query, SHOWN_QUERY_CHARS);
-                        let ellipsis = if cut { "…" } else { "" };
-                        ui.label(RichText::new(format!("{ellipsis}{tail}\u{258f}")).monospace());
-                        if bar.regex {
-                            ui.label(RichText::new(".*").monospace().strong());
-                        }
-                        let status = bar.status.text();
-                        if !status.is_empty() {
-                            ui.weak(status);
-                        }
-                    });
-                });
+        self.pane_overlay(ui, bar.term, "jetty-search-bar", |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Find");
+                let (cut, tail) = query_tail(&bar.query, SHOWN_QUERY_CHARS);
+                let ellipsis = if cut { "…" } else { "" };
+                ui.label(RichText::new(format!("{ellipsis}{tail}\u{258f}")).monospace());
+                if bar.regex {
+                    ui.label(RichText::new(".*").monospace().strong());
+                }
+                let status = bar.status.text();
+                if !status.is_empty() {
+                    ui.weak(status);
+                }
             });
+        });
     }
-}
-
-/// Whether the search bar of `bar_term` ends: its terminal no longer has the
-/// keyboard (`key_target`), a dialog or the Overview is open, or the window
-/// is not focused.
-pub(super) fn search_ends(
-    bar_term: TerminalId,
-    key_target: Option<TerminalId>,
-    dialog_open: bool,
-    window_focused: bool,
-    overview_open: bool,
-) -> bool {
-    key_target != Some(bar_term) || dialog_open || !window_focused || overview_open
 }
 
 /// Keeps `bar` in step with update `u` to its terminal, before `u` is
@@ -257,23 +234,6 @@ mod tests {
 
     fn p(line: u64, offset: u32) -> Pos {
         Pos::new(ScreenView::Primary, line, offset)
-    }
-
-    #[test]
-    fn search_ends_when_its_terminal_goes() {
-        assert!(!search_ends(t(1), Some(t(1)), false, true, false));
-        assert!(search_ends(t(1), None, false, true, false), "terminal gone");
-        assert!(
-            search_ends(t(1), Some(t(2)), false, true, false),
-            "another pane or tab has the keyboard"
-        );
-    }
-
-    #[test]
-    fn search_ends_on_a_dialog_focus_loss_or_the_overview() {
-        assert!(search_ends(t(1), Some(t(1)), true, true, false), "dialog");
-        assert!(search_ends(t(1), Some(t(1)), false, false, false), "focus");
-        assert!(search_ends(t(1), Some(t(1)), false, true, true), "Overview");
     }
 
     #[test]
