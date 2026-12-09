@@ -152,7 +152,8 @@ pub fn write_settings(path: &Path, edits: &[SettingEdit]) -> Result<(), ConfigEr
 /// Sets or removes the edit's key, keeping a replaced value's decor (its
 /// spacing and trailing comment) and the table's form (header, inline,
 /// dotted). A missing table becomes a `[table]` header; removing from a
-/// missing table or removing a missing key is a no-op.
+/// missing table or removing a missing key is a no-op. A one-segment key
+/// whose value is a table or a list is refused.
 fn apply(doc: &mut DocumentMut, edit: &SettingEdit) -> Result<(), String> {
     let mut parts = edit.key.split('.');
     let (table, key) = match (parts.next(), parts.next(), parts.next()) {
@@ -162,8 +163,14 @@ fn apply(doc: &mut DocumentMut, edit: &SettingEdit) -> Result<(), String> {
         }
         _ => return Err(format!("{:?} is not a setting key", edit.key)),
     };
-    if table.is_none() && doc.get(key).is_some_and(|item| !item.is_value()) {
-        return Err(format!("{key} is a table, not a setting"));
+    // A table or a list in any form (header, inline, array of tables, array)
+    // is not one setting: setting or removing it would replace them all.
+    if table.is_none()
+        && doc
+            .get(key)
+            .is_some_and(|item| !item.is_value() || item.is_inline_table() || item.is_array())
+    {
+        return Err(format!("{key} is a table or a list, not a setting"));
     }
     let Some(value) = &edit.value else {
         match table {
@@ -254,6 +261,13 @@ fn write_temp(tmp: &Path, bytes: &[u8], existing: Option<fs::Metadata>) -> io::R
     f.write_all(bytes)?;
     f.sync_all()
 }
+
+/// The tests' commented config: a comment line, then a top-level key and a
+/// table's key, each with a trailing comment. Shared by the writer's and the
+/// catalogue's tests.
+#[cfg(test)]
+pub(crate) const COMMENTED: &str =
+    "# mine\nscrollback_lines = 5000 # lines\n\n[font]\nfamily = \"Fira Code\" # good\n";
 
 #[cfg(test)]
 mod tests {
@@ -460,9 +474,6 @@ mod tests {
         assert!(!load(&p).unwrap().tray.enabled);
     }
 
-    const BASE: &str =
-        "# mine\nscrollback_lines = 5000 # lines\n\n[font]\nfamily = \"Fira Code\" # good\n";
-
     fn edit(key: &'static str, value: Option<SettingValue>) -> SettingEdit {
         SettingEdit { key, value }
     }
@@ -470,7 +481,7 @@ mod tests {
     #[test]
     fn a_batch_applies_every_edit_in_one_write() {
         let dir = tempfile::tempdir().unwrap();
-        let p = file(&dir, BASE);
+        let p = file(&dir, COMMENTED);
         write_settings(
             &p,
             &[
@@ -489,7 +500,7 @@ mod tests {
     #[test]
     fn a_failing_batch_writes_nothing() {
         let dir = tempfile::tempdir().unwrap();
-        let p = file(&dir, BASE);
+        let p = file(&dir, COMMENTED);
         let err = write_settings(
             &p,
             &[
@@ -499,7 +510,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err, ConfigError::Invalid { .. }), "{err:?}");
-        assert_eq!(fs::read_to_string(&p).unwrap(), BASE);
+        assert_eq!(fs::read_to_string(&p).unwrap(), COMMENTED);
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
@@ -524,7 +535,7 @@ mod tests {
     #[test]
     fn removing_a_key_keeps_the_rest() {
         let dir = tempfile::tempdir().unwrap();
-        let p = file(&dir, BASE);
+        let p = file(&dir, COMMENTED);
         write_settings(&p, &[edit("font.family", None)]).unwrap();
         assert_eq!(
             fs::read_to_string(&p).unwrap(),
@@ -536,14 +547,23 @@ mod tests {
     #[test]
     fn removing_a_missing_key_changes_nothing() {
         let dir = tempfile::tempdir().unwrap();
-        let p = file(&dir, BASE);
+        let p = file(&dir, COMMENTED);
+        #[cfg(unix)]
+        let inode = std::os::unix::fs::MetadataExt::ino(&fs::metadata(&p).unwrap());
         write_settings(
             &p,
             &[edit("font.size_px", None), edit("nothing.here", None)],
         )
         .unwrap();
         write_settings(&p, &[edit("emoji_font", None)]).unwrap();
-        assert_eq!(fs::read_to_string(&p).unwrap(), BASE);
+        assert_eq!(fs::read_to_string(&p).unwrap(), COMMENTED);
+        // A rewrite renames a temp file over the config file: a new inode.
+        #[cfg(unix)]
+        assert_eq!(
+            std::os::unix::fs::MetadataExt::ino(&fs::metadata(&p).unwrap()),
+            inode,
+            "the file was rewritten"
+        );
     }
 
     #[test]
@@ -577,22 +597,41 @@ mod tests {
     #[test]
     fn a_bad_key_is_an_error_not_a_panic() {
         let dir = tempfile::tempdir().unwrap();
-        let p = file(&dir, BASE);
+        let p = file(&dir, COMMENTED);
         for key in ["", "a.b.c", ".x", "x."] {
             let err = write_settings(&p, &[edit(key, None)]).unwrap_err();
             assert!(matches!(err, ConfigError::Invalid { .. }), "{err:?}");
         }
-        assert_eq!(fs::read_to_string(&p).unwrap(), BASE);
+        assert_eq!(fs::read_to_string(&p).unwrap(), COMMENTED);
     }
 
     #[test]
     fn a_root_key_that_is_a_table_is_not_removed_or_replaced() {
         let dir = tempfile::tempdir().unwrap();
-        let p = file(&dir, BASE);
+        let p = file(&dir, COMMENTED);
         for value in [None, Some(SettingValue::Str("x".into()))] {
             let err = write_settings(&p, &[edit("font", value)]).unwrap_err();
             assert!(matches!(err, ConfigError::Invalid { .. }), "{err:?}");
-            assert_eq!(fs::read_to_string(&p).unwrap(), BASE);
+            assert_eq!(fs::read_to_string(&p).unwrap(), COMMENTED);
+        }
+    }
+
+    #[test]
+    fn a_root_key_that_is_an_inline_table_or_array_is_not_removed_or_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        for (key, text) in [
+            ("font", "font = { size_px = 15.0 }\n"),
+            ("shell", "shell = [\"zsh\"]\n"),
+        ] {
+            let p = file(&dir, text);
+            for value in [None, Some(SettingValue::Str("x".into()))] {
+                let err = write_settings(&p, &[edit(key, value.clone())]).unwrap_err();
+                assert!(
+                    matches!(err, ConfigError::Invalid { .. }),
+                    "{key} {value:?}: {err:?}"
+                );
+                assert_eq!(fs::read_to_string(&p).unwrap(), text, "{key} {value:?}");
+            }
         }
     }
 

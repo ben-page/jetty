@@ -4,12 +4,7 @@ use std::path::PathBuf;
 
 use super::*;
 use crate::settings::{ConfigError, load};
-use crate::write::write_settings;
-
-/// Task 2's commented fixture: a top-level key and a table, each with a
-/// trailing comment, and a comment line above them.
-const COMMENTED: &str =
-    "# mine\nscrollback_lines = 5000 # lines\n\n[font]\nfamily = \"Fira Code\" # good\n";
+use crate::write::{COMMENTED, write_settings};
 
 fn file(dir: &tempfile::TempDir, text: &str) -> PathBuf {
     let p = dir.path().join("config.toml");
@@ -259,25 +254,72 @@ fn edits_keep_the_rest_of_the_file() {
     }
 }
 
-/// Every line of [`COMMENTED`] is in `text`, in order. The line that holds
-/// `key` itself may hold a new value but keeps its trailing comment.
+/// `text` is [`COMMENTED`] with only `key`'s edit: take away `key`'s own line
+/// (it must keep its trailing comment if [`COMMENTED`] had the key) and, when
+/// the edit created `key`'s table, the new `[table]` header and the blank line
+/// before it, and what is left is [`COMMENTED`] without `key`'s line, byte for
+/// byte.
 fn assert_keeps_the_fixture(key: &str, text: &str) {
     let (key_table, field) = split_key(key);
-    let mut out = text.lines();
-    let mut table = None;
-    for line in COMMENTED.lines() {
-        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
-            table = Some(name);
-        }
-        let own = table == key_table && line.starts_with(&format!("{field} ="));
-        let found = if own {
-            let comment = &line[line.find('#').unwrap()..];
-            out.any(|l| l.starts_with(&format!("{field} =")) && l.ends_with(comment))
-        } else {
-            out.any(|l| l == line)
-        };
-        assert!(found, "{key}: lost {line:?} from\n{text}");
+    let own_prefix = format!("{field} =");
+    let (mut want, want_own) = lines_and_own(COMMENTED, key_table, &own_prefix);
+    let (mut got, got_own) = lines_and_own(text, key_table, &own_prefix);
+    assert_eq!(
+        got_own.len(),
+        1,
+        "{key}: not one line of its own in\n{text}"
+    );
+    let own_line = got.remove(got_own[0]);
+    if let [i] = want_own[..] {
+        let old = want.remove(i);
+        let comment = &old[old.find('#').unwrap()..];
+        assert!(
+            own_line.ends_with(comment),
+            "{key}: {own_line:?} lost {comment:?}"
+        );
     }
+    if let Some(table) = key_table {
+        let header = format!("[{table}]\n");
+        if !want.contains(&header.as_str()) {
+            let at = got.iter().position(|l| *l == header);
+            let at = at.unwrap_or_else(|| panic!("{key}: no {header:?} in\n{text}"));
+            assert!(
+                at > 0 && got[at - 1] == "\n",
+                "{key}: no blank line before {header:?}\n{text}"
+            );
+            got.drain(at - 1..=at);
+        }
+    }
+    assert_eq!(
+        got.concat(),
+        want.concat(),
+        "{key}: changed more than its line\n{text}"
+    );
+}
+
+/// `text`'s lines, each with its `\n` (so the trailing newline is compared
+/// too), and the indexes of the lines under `[table]` (top level for `None`)
+/// that start with `prefix`.
+fn lines_and_own<'a>(
+    text: &'a str,
+    table: Option<&str>,
+    prefix: &str,
+) -> (Vec<&'a str>, Vec<usize>) {
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let mut current = None;
+    let mut own = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        if let Some(name) = line
+            .trim_end()
+            .strip_prefix('[')
+            .and_then(|l| l.strip_suffix(']'))
+        {
+            current = Some(name);
+        } else if current == table && line.starts_with(prefix) {
+            own.push(i);
+        }
+    }
+    (lines, own)
 }
 
 /// The settings docs/user/settings.md documents: each table row's backticked
