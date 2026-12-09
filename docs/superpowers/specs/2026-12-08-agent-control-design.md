@@ -66,8 +66,12 @@ Version: v2, beside CLI control (owner's decision, 2026-12-08).
 - **Offered globally through consent.** A hand-typed agent sees the server only if it is in the user's global
   config. The adapter's global integration offers it through the existing consent dialog. Outside Jetty (no token)
   the server lists no tools.
-- **Dependency.** Hand-rolled JSON-RPC over stdio or the official Rust MCP SDK: the plan compares them; the owner
-  approves the dependency and its place in the architecture.
+- **Written in Jetty, no MCP SDK** (owner's decision, 2026-12-08). Newline-delimited JSON-RPC over stdio on
+  `serde_json`, with threads and blocking I/O (ADR-0011): the start-up handshake and protocol version negotiation,
+  `tools/list`, `tools/call`, `ping` and cancellation. The plan finds the current MCP protocol version and which
+  revisions Claude Code and Codex accept.
+- **Kept in step with MCP by tests against real clients:** each release checks `jetty-server mcp` with Claude Code
+  and Codex.
 
 ### 3.3 Spawning
 - Only profiles with `spawnable = true` can be spawned. Default: false.
@@ -130,7 +134,3 @@ Version: v2, beside CLI control (owner's decision, 2026-12-08).
   becomes a caller of the control API.
 - A `jetty agent …` CLI, as part of v2 CLI control.
 - Adapters for agents without OSC 7501 (v3, #20).
-
-## 6. Open questions for the owner
-
-- The MCP dependency (§3.2).

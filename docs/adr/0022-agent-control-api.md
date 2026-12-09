@@ -17,6 +17,8 @@ already owns every terminal, launches profiles, reads agent status (OSC 7501 and
 - **MCP is the first way in.** `jetty-server mcp` is a stdio MCP server over the control API, given per process to
   agents Jetty launches and offered globally through the consent dialog. A `jetty agent …` CLI follows with v2 CLI
   control.
+- **Jetty implements MCP itself,** on `serde_json` with threads and blocking I/O, and checks it against Claude Code
+  and Codex each release.
 - **The prompt goes through the adapter's launch plan,** placed on the command line in the agent's syntax, never read
   as a flag, and never typed into the terminal.
 - **Only `spawnable` profiles can be spawned, and the child's permissions come from its profile.** The caller supplies
@@ -34,6 +36,9 @@ already owns every terminal, launches profiles, reads agent status (OSC 7501 and
   handling.
 - **Leaving it to each agent's own subagents and teams.** Lost: they are invisible to the user, single-vendor, and
   end with their parent.
+- **The official Rust MCP SDK (`rmcp`).** Lost: it runs on tokio, which ADR-0011 keeps out of the server, so it would
+  need its own binary and dependency tree for a surface of six tools over stdio. Revisit if Jetty's MCP surface grows
+  well past that (resources, prompts, more servers).
 - **Letting the caller pass flags or a permission mode.** Lost: a restricted parent could start an unrestricted
   child without any reviewer seeing it.
 - **Letting a parent answer its children's permission prompts.** Lost: the same escalation.
@@ -42,4 +47,4 @@ already owns every terminal, launches profiles, reads agent status (OSC 7501 and
 - Easier: mixed-vendor sessions; the v2 CLI and the new-agent dialog reuse the API.
 - Harder: the server tracks parent links and caps; adapters gain a prompt in `LaunchRequest` and a last-answer
   output.
-- Must do: a Codex adapter for cross-vendor results; a dependency decision for MCP; a token per terminal.
+- Must do: a Codex adapter for cross-vendor results; tracking MCP protocol revisions ourselves; a token per terminal.
