@@ -44,14 +44,15 @@ pub fn lane_hit(lane: Rect, pos: Pos2, sb: &Scrollback, alt_screen: bool) -> boo
 
 /// Whether `pos`, over a pane whose grid rect is `inner`, is near enough the
 /// grid's right edge to show the bar: in the lane, or within [`NEAR_EDGE`] of
-/// the edge inside the grid's rows. The caller checks that the pane is the
-/// topmost one under the pointer.
+/// the edge inside the grid's rows, up to the pane's outer right edge `outer`
+/// (the padding right of the lane counts). The caller checks that the pane is
+/// the topmost one under the pointer.
 #[must_use]
-pub fn near_edge(inner: Rect, lane: Rect, pos: Pos2) -> bool {
+pub fn near_edge(inner: Rect, lane: Rect, outer: Rect, pos: Pos2) -> bool {
     lane.contains(pos)
         || (inner.y_range().contains(pos.y)
             && pos.x >= inner.right() - NEAR_EDGE
-            && pos.x <= lane.right())
+            && pos.x <= outer.right().max(lane.right()))
 }
 
 fn thumb_height(lane: Rect, sb: &Scrollback) -> f32 {
@@ -230,19 +231,14 @@ mod tests {
     fn lane_shows_near_the_right_edge() {
         let inner = Rect::from_min_max(pos2(4.0, 4.0), pos2(398.0, 316.0));
         let lane = Rect::from_min_max(pos2(398.0, 4.0), pos2(406.0, 316.0));
-        assert!(near_edge(inner, lane, pos2(402.0, 100.0)), "in the lane");
-        assert!(
-            near_edge(inner, lane, pos2(398.0 - 24.0, 100.0)),
-            "24 pt in"
-        );
-        assert!(
-            !near_edge(inner, lane, pos2(398.0 - 25.0, 100.0)),
-            "25 pt in"
-        );
-        assert!(
-            !near_edge(inner, lane, pos2(390.0, 330.0)),
-            "below the grid"
-        );
+        let outer = Rect::from_min_max(pos2(0.0, 0.0), pos2(410.0, 320.0));
+        let near = |p| near_edge(inner, lane, outer, p);
+        assert!(near(pos2(402.0, 100.0)), "in the lane");
+        assert!(near(pos2(408.0, 100.0)), "in the right padding");
+        assert!(!near(pos2(408.0, 318.0)), "in the padding below the grid");
+        assert!(near(pos2(398.0 - 24.0, 100.0)), "24 pt in");
+        assert!(!near(pos2(398.0 - 25.0, 100.0)), "25 pt in");
+        assert!(!near(pos2(390.0, 330.0)), "below the grid");
     }
 
     #[test]

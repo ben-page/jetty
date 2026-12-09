@@ -154,7 +154,7 @@ impl ClientApp {
             // Scrolled back, near the edge or dragged: each way out of these
             // brings its own frame, so they ask for no repaint.
             let steady = sb.offset > 0
-                || here.is_some_and(|p| near_edge(inner, lane, p))
+                || here.is_some_and(|p| near_edge(inner, lane, outer, p))
                 || dragged == Some(term);
             let active = steady || sb.offset != *seen;
             *seen = sb.offset;
@@ -182,6 +182,13 @@ impl ClientApp {
                     CornerRadius::from(THUMB_W / 2.0),
                     thumb_color.gamma_multiply(alpha),
                 );
+            }
+        }
+        // Panes skipped above (hidden, alternate screen, no history) keep up
+        // with their offset, so one coming back is not taken for a change.
+        for (term, (_, seen)) in &mut self.scroll_fades {
+            if let Some(v) = self.terms.get(term) {
+                *seen = v.display_offset;
             }
         }
         if let Some(after) = next.and_then(|s| Duration::try_from_secs_f64(s).ok()) {
@@ -241,7 +248,7 @@ mod tests {
             (0.0, lane.center()),
             (10.0, pos2(inner.right() - 2.0, inner.center().y)),
         ] {
-            assert!(near_edge(inner, lane, p));
+            assert!(near_edge(inner, lane, outer, p));
             for t in [start, start + 0.5, start + 5.0] {
                 assert_eq!(draw(&mut app, t, Some(p)), Duration::MAX, "{p:?} at {t}");
             }
@@ -282,6 +289,40 @@ mod tests {
         let (inner, outer) = app.pane_rects(term(1));
         let lane = pane_lane(inner, outer).expect("a lane");
         assert_eq!(draw(&mut app, 0.0, Some(lane.center())), Duration::MAX);
+        let hold = draw(&mut app, 0.25, Some(AWAY));
+        assert!(
+            (hold.as_secs_f64() - (HOLD_SECS - 0.25)).abs() < 1e-6,
+            "{hold:?}"
+        );
+    }
+
+    #[test]
+    fn a_bar_returning_from_the_alternate_screen_does_not_flash() {
+        let mut app = side_by_side(2);
+        assert_eq!(draw(&mut app, 0.0, Some(AWAY)), Duration::MAX);
+        // On the alternate screen the bar is skipped while its offset changes.
+        if let Some(v) = app.terms.get_mut(&term(1)) {
+            v.modes.alt_screen = true;
+            v.display_offset = 0;
+        }
+        assert_eq!(draw(&mut app, 10.0, Some(AWAY)), Duration::MAX);
+        // Back on the primary screen at the offset it already has: not active.
+        if let Some(v) = app.terms.get_mut(&term(1)) {
+            v.modes.alt_screen = false;
+        }
+        assert_eq!(draw(&mut app, 20.0, Some(AWAY)), Duration::MAX);
+    }
+
+    #[test]
+    fn hovering_the_right_padding_shows_the_bar() {
+        let mut app = side_by_side(0);
+        let (inner, outer) = app.pane_rects(term(1));
+        let lane = pane_lane(inner, outer).expect("a lane");
+        // Between the lane's right edge and the pane's outer edge.
+        let pad = pos2(f32::midpoint(lane.right(), outer.right()), inner.center().y);
+        assert!(outer.contains(pad) && !lane.contains(pad), "{pad:?}");
+        assert_eq!(draw(&mut app, 0.0, Some(pad)), Duration::MAX);
+        // Leaving it starts the hold: the bar was showing.
         let hold = draw(&mut app, 0.25, Some(AWAY));
         assert!(
             (hold.as_secs_f64() - (HOLD_SECS - 0.25)).abs() < 1e-6,
