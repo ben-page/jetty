@@ -204,8 +204,11 @@ pub fn badge_text(count: u32) -> Option<String> {
 
 /// The window's menu bar. Returns the command picked this frame, if any.
 ///
-/// With menu mode off and every menu closed it draws only the `&'static`
-/// titles: a menu's entries are built only inside its open closure. In menu
+/// With menu mode off and every menu closed it builds no entries: a menu's
+/// entries are built only inside its open closure. Its text (the titles,
+/// the Overview label and badge) is laid out through egui's galley cache
+/// like any egui widget's, and the Overview button's size is measured once
+/// and kept (see `OverviewSizes`). In menu
 /// mode (`Bar` or `Open`) the titles carry key badges, a breadcrumb follows
 /// them, and the open path (with `highlight` in its deepest level) drops
 /// down without a click.
@@ -234,19 +237,20 @@ pub fn menu_bar(
             keyboard::keyboard_bar(ui, cx, mode, highlight, &styles, &mut picked);
         }
         if overview.shown {
-            // One menu button's height, so the label shares the titles' line
-            // (the bar's row is taller than a button; centring in it sits low).
-            let row = overview_height(ui);
-            let size = egui::vec2(ui.available_width(), row);
-            ui.allocate_ui_with_layout(
-                size,
-                egui::Layout::right_to_left(egui::Align::Center),
-                |ui| {
-                    if overview_button(ui, colors, overview) {
+            let sizes = OverviewSizes::of(ui, overview.count);
+            // Drawn only beside the menus, never over them: in a window too
+            // narrow for it the menus keep their clicks.
+            if ui.available_width() >= sizes.width(ui) {
+                // One menu button's height, so the label shares the titles'
+                // line (the bar's row is taller; centring in it sits low).
+                let size = egui::vec2(ui.available_width(), overview_height(ui));
+                let layout = egui::Layout::right_to_left(egui::Align::Center);
+                ui.allocate_ui_with_layout(size, layout, |ui| {
+                    if overview_button(ui, colors, overview, sizes) {
                         picked = Some(Command::OpenOverview);
                     }
-                },
-            );
+                });
+            }
         }
     });
     picked
@@ -279,31 +283,85 @@ fn badge_text_color(colors: &ChromeColors, marker: Color32) -> Color32 {
     }
 }
 
+/// The Overview button's measurements: the label's and the badge pill's
+/// sizes, measured once per font size, pixel density and count and kept in
+/// the context (as `new_button` keeps its halves), so the bar does not lay
+/// them out twice a frame to see whether the button fits. Galleys are not
+/// kept: they point into egui's font atlas, which egui rebuilds when it
+/// fills (epaint `Fonts::begin_pass`), and painting goes through egui's
+/// own galley cache.
+#[derive(Clone, Copy)]
+struct OverviewSizes {
+    label: egui::Vec2,
+    pill: Option<egui::Vec2>,
+}
+
+/// The Overview button's label.
+const OVERVIEW: &str = "Overview";
+/// Space inside the badge's pill.
+const PILL_PAD: egui::Vec2 = egui::vec2(6.0, 1.0);
+/// Space between the Overview label and its badge.
+const BADGE_GAP: f32 = 6.0;
+
+/// The badge's font.
+fn badge_font() -> egui::FontId {
+    crate::chrome::medium(11.0)
+}
+
+impl OverviewSizes {
+    fn of(ui: &Ui, count: u32) -> Self {
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let key = (
+            font.size.to_bits(),
+            ui.ctx().pixels_per_point().to_bits(),
+            count,
+        );
+        let id = egui::Id::unique("jetty-overview-button");
+        if let Some((k, sizes)) = ui.data(|d| d.get_temp::<((u32, u32, u32), Self)>(id))
+            && k == key
+        {
+            return sizes;
+        }
+        let painter = ui.painter();
+        let measure =
+            |text: String, font| painter.layout_no_wrap(text, font, Color32::WHITE).size();
+        let sizes = Self {
+            label: measure(OVERVIEW.to_owned(), font),
+            pill: badge_text(count).map(|text| measure(text, badge_font()) + PILL_PAD * 2.0),
+        };
+        ui.data_mut(|d| d.insert_temp(id, (key, sizes)));
+        sizes
+    }
+
+    /// The button's width: the label, the badge and the button padding.
+    fn width(&self, ui: &Ui) -> f32 {
+        let content = self.label.x + self.pill.map_or(0.0, |p| BADGE_GAP + p.x);
+        content + ui.spacing().button_padding.x * 2.0
+    }
+}
+
 /// Draws the Overview button and its badge; true when clicked.
-fn overview_button(ui: &mut Ui, colors: &ChromeColors, overview: OverviewButton) -> bool {
-    const LABEL: &str = "Overview";
+fn overview_button(
+    ui: &mut Ui,
+    colors: &ChromeColors,
+    overview: OverviewButton,
+    sizes: OverviewSizes,
+) -> bool {
     // The menu bar's button padding, so the label lines up with the titles.
     let pad = ui.spacing().button_padding;
-    let body = egui::TextStyle::Button.resolve(ui.style());
-    let label = ui
-        .painter()
-        .layout_no_wrap(LABEL.to_owned(), body, colors.text);
-    // Only a non-zero count allocates; the bar draws every frame.
     let marker = crate::status::marker(StatusView::NeedsYou).map_or(colors.text, |m| m.color);
-    let badge = badge_text(overview.count).map(|text| {
-        let font = crate::chrome::medium(11.0);
-        let ink = badge_text_color(colors, marker);
-        ui.painter().layout_no_wrap(text, font, ink)
-    });
-    let pill_pad = egui::vec2(6.0, 1.0);
-    let gap = 6.0;
-    let pill = badge.as_ref().map(|g| g.size() + pill_pad * 2.0);
-    let content_w = label.size().x + pill.map_or(0.0, |p| gap + p.x);
     let height = overview_height(ui);
-    let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(content_w + pad.x * 2.0, height),
-        egui::Sense::click(),
-    );
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(sizes.width(ui), height), egui::Sense::click());
+    let count = overview.count;
+    response.widget_info(|| {
+        let label = match (count, badge_text(count)) {
+            (1, _) => "Overview, 1 terminal needs you".to_owned(),
+            (_, Some(n)) => format!("Overview, {n} terminals need you"),
+            (_, None) => OVERVIEW.to_owned(),
+        };
+        egui::WidgetInfo::labeled(egui::Role::Button, true, label)
+    });
     let fill = if overview.open {
         colors.active
     } else if response.hovered() {
@@ -311,20 +369,34 @@ fn overview_button(ui: &mut Ui, colors: &ChromeColors, overview: OverviewButton)
     } else {
         Color32::TRANSPARENT
     };
+    // Like the menu titles: strong when hovered or open.
+    let ink = if overview.open || response.hovered() {
+        colors.strong
+    } else {
+        colors.text
+    };
     let painter = ui.painter();
     painter.rect_filled(rect, 6.0, fill);
-    let mut x = rect.left() + pad.x;
-    painter.galley(
-        egui::pos2(x, rect.center().y - label.size().y / 2.0),
-        label.clone(),
-        colors.text,
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let x = rect.left() + pad.x;
+    painter.text(
+        egui::pos2(x, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        OVERVIEW,
+        font,
+        ink,
     );
-    x += label.size().x;
-    if let (Some(galley), Some(size)) = (badge, pill) {
-        let pill_rect =
-            egui::Rect::from_min_size(egui::pos2(x + gap, rect.center().y - size.y / 2.0), size);
+    // Only a non-zero count lays out a badge.
+    if let (Some(text), Some(size)) = (badge_text(count), sizes.pill) {
+        let at = egui::pos2(
+            x + sizes.label.x + BADGE_GAP,
+            rect.center().y - size.y / 2.0,
+        );
+        let pill_rect = egui::Rect::from_min_size(at, size);
         painter.rect_filled(pill_rect, size.y / 2.0, marker);
-        painter.galley(pill_rect.min + pill_pad, galley, colors.bg);
+        let ink = badge_text_color(colors, marker);
+        let galley = painter.layout_no_wrap(text, badge_font(), ink);
+        painter.galley(pill_rect.min + PILL_PAD, galley, ink);
     }
     response.clicked()
 }

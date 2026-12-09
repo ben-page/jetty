@@ -1045,13 +1045,24 @@ fn badge_counts_and_caps() {
     assert_eq!(badge_text(100).as_deref(), Some("99+"));
 }
 
-/// Runs one headless frame of the menu bar (menu mode off) and returns
-/// what it picked.
+/// Runs one headless frame of the menu bar (menu mode off) in a window
+/// 1440 wide and returns what it picked.
 fn bar_frame(
     ctx: &egui::Context,
     f: &Fixture,
     overview: OverviewButton,
     events: Vec<egui::Event>,
+) -> Option<Command> {
+    bar_frame_at(ctx, f, overview, events, 1440.0)
+}
+
+/// [`bar_frame`] in a window `width` wide.
+fn bar_frame_at(
+    ctx: &egui::Context,
+    f: &Fixture,
+    overview: OverviewButton,
+    events: Vec<egui::Event>,
+    width: f32,
 ) -> Option<Command> {
     let colors = crate::chrome::chrome_colors(&jetty_config::scheme("crisp-dark").unwrap());
     crate::chrome::apply_style(ctx, &colors);
@@ -1060,7 +1071,7 @@ fn bar_frame(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(1440.0, 900.0),
+                egui::vec2(width, 900.0),
             )),
             events,
             ..Default::default()
@@ -1076,6 +1087,7 @@ fn bar_frame(
     );
     out.textures_delta.clear();
     SHAPES.with(|c| *c.borrow_mut() = out.shapes);
+    OUTPUT.with(|c| *c.borrow_mut() = out.platform_output.events);
     picked
 }
 
@@ -1083,6 +1095,45 @@ thread_local! {
     /// The shapes of the last [`bar_frame`].
     static SHAPES: std::cell::RefCell<Vec<egui::epaint::ClippedShape>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    /// The output events (clicks with their widget info) of the last
+    /// [`bar_frame`].
+    static OUTPUT: std::cell::RefCell<Vec<egui::output::OutputEvent>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The colour the last frame drew the text `s` in.
+fn text_color(s: &str) -> Color32 {
+    SHAPES.with(|c| {
+        c.borrow()
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == s => {
+                    Some(t.override_text_color.unwrap_or_else(|| {
+                        let own = t.galley.job.sections[0].format.color;
+                        if own == Color32::PLACEHOLDER {
+                            t.fallback_color
+                        } else {
+                            own
+                        }
+                    }))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no text {s:?} drawn"))
+    })
+}
+
+/// The labels of the widgets the last frame reported clicked.
+fn clicked_labels() -> Vec<String> {
+    OUTPUT.with(|c| {
+        c.borrow()
+            .iter()
+            .filter_map(|e| match e {
+                egui::output::OutputEvent::Clicked(info) => info.label.clone(),
+                _ => None,
+            })
+            .collect()
+    })
 }
 
 /// The vertical centre of the text `s` the last frame drew.
@@ -1261,4 +1312,75 @@ fn a_hovered_menu_row_gets_the_pop_up_fill_and_padding() {
         fill.height(),
         row.height()
     );
+}
+
+const THREE: OverviewButton = OverviewButton {
+    count: 3,
+    open: false,
+    shown: true,
+};
+
+#[test]
+fn the_overview_label_turns_strong_when_hovered_or_open_like_the_titles() {
+    let f = fixture();
+    let ctx = egui::Context::default();
+    ctx.set_fonts(crate::chrome::fonts());
+    let colors = crisp_dark();
+    let _ = bar_frame(&ctx, &f, THREE, vec![]);
+    let _ = bar_frame(&ctx, &f, THREE, vec![]);
+    assert_eq!(text_color("Overview"), colors.text, "at rest");
+    let at = text_rect("Overview").center();
+    let _ = bar_frame(&ctx, &f, THREE, vec![egui::Event::PointerMoved(at)]);
+    let _ = bar_frame(&ctx, &f, THREE, vec![]);
+    assert_eq!(text_color("Overview"), colors.strong, "hovered");
+    let open = OverviewButton {
+        open: true,
+        ..THREE
+    };
+    let _ = bar_frame(&ctx, &f, open, vec![egui::Event::PointerGone]);
+    assert_eq!(text_color("Overview"), colors.strong, "open");
+}
+
+#[test]
+fn the_overview_button_names_itself_and_its_count() {
+    let f = fixture();
+    let ctx = egui::Context::default();
+    ctx.set_fonts(crate::chrome::fonts());
+    let _ = bar_frame(&ctx, &f, THREE, vec![]);
+    let _ = bar_frame(&ctx, &f, THREE, vec![]);
+    let at = text_rect("Overview").center();
+    let _ = bar_frame(&ctx, &f, THREE, vec![egui::Event::PointerMoved(at)]);
+    let _ = bar_frame(&ctx, &f, THREE, click_at(at));
+    assert_eq!(
+        clicked_labels(),
+        vec!["Overview, 3 terminals need you".to_owned()]
+    );
+    let none = OverviewButton { count: 0, ..THREE };
+    let _ = bar_frame(&ctx, &f, none, vec![]);
+    let _ = bar_frame(&ctx, &f, none, click_at(at));
+    assert_eq!(clicked_labels(), vec!["Overview".to_owned()]);
+}
+
+#[test]
+fn in_a_narrow_window_the_overview_button_leaves_the_menus_their_clicks() {
+    let f = fixture();
+    let ctx = egui::Context::default();
+    ctx.set_fonts(crate::chrome::fonts());
+    let wide = OverviewButton {
+        count: 100,
+        ..THREE
+    };
+    let _ = bar_frame(&ctx, &f, wide, vec![]);
+    let _ = bar_frame(&ctx, &f, wide, vec![]);
+    // Room for every title, but not for the Overview button beside them.
+    let help = text_rect("Help");
+    let width = help.right() + 10.0 + 10.0 + 20.0;
+    let _ = bar_frame_at(&ctx, &f, wide, vec![], width);
+    let _ = bar_frame_at(&ctx, &f, wide, vec![], width);
+    let at = text_rect("Help").center();
+    let _ = bar_frame_at(&ctx, &f, wide, vec![egui::Event::PointerMoved(at)], width);
+    let picked = bar_frame_at(&ctx, &f, wide, click_at(at), width);
+    assert_eq!(picked, None, "the click went to the Overview button");
+    let _ = bar_frame_at(&ctx, &f, wide, vec![], width);
+    let _ = text_rect("About Jetty"); // the Help menu opened
 }

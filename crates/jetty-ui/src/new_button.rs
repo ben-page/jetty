@@ -18,6 +18,10 @@ use crate::tabs::{RADIUS, TAB_H};
 const LABEL: &str = "+ New";
 /// The label of the list half.
 const ARROW: &str = "▾";
+/// The main half's name (tooltip and accessibility label).
+const MAIN_NAME: &str = "New Tab";
+/// The list half's name (tooltip and accessibility label).
+const LIST_NAME: &str = "New…";
 /// Horizontal padding inside the main half.
 const LABEL_PAD: f32 = 10.0;
 /// Horizontal padding inside the list half.
@@ -155,10 +159,14 @@ pub fn new_button(
     let id = ui.scope_id().with("jetty-new-button");
     let main = ui
         .interact(main_rect, id.with("main"), Sense::click())
-        .on_hover_text("New Tab");
+        .on_hover_text(MAIN_NAME);
     let list = ui
         .interact(list_rect, id.with("list"), Sense::click())
-        .on_hover_text("New…");
+        .on_hover_text(LIST_NAME);
+    // Painted by hand, so named for assistive technology here.
+    for (half, name) in [(&main, MAIN_NAME), (&list, LIST_NAME)] {
+        half.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    }
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&list));
     let hot = main.hovered() || list.hovered() || open;
 
@@ -224,6 +232,62 @@ pub fn new_button(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Runs `new_button` in headless frames, clicks at the point `click`
+    /// picks in the button's rect, and returns the labels of the widgets
+    /// reported clicked.
+    fn clicked_labels(click: impl Fn(Rect) -> egui::Pos2) -> Vec<String> {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::chrome::fonts());
+        let colors = crate::chrome::chrome_colors(&jetty_config::ColorScheme::default());
+        let area = std::cell::Cell::new(Rect::NOTHING);
+        let frame = |events: Vec<egui::Event>| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.horizontal(|ui| {
+                        let start = ui.cursor().min;
+                        let _ = new_button(ui, &[], &NewShortcuts::default(), None, &colors);
+                        area.set(Rect::from_min_size(start, vec2(button_width(ui), TAB_H)));
+                    });
+                },
+            );
+            out.textures_delta.clear();
+            out.platform_output.events
+        };
+        let _ = frame(vec![]);
+        let _ = frame(vec![]);
+        let at = click(area.get());
+        let _ = frame(vec![egui::Event::PointerMoved(at)]);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![button(true), button(false)])
+            .into_iter()
+            .filter_map(|e| match e {
+                egui::output::OutputEvent::Clicked(info) => info.label,
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn both_halves_name_themselves() {
+        assert_eq!(
+            clicked_labels(|r| pos2(r.left() + 4.0, r.center().y)),
+            vec!["New Tab".to_owned()]
+        );
+        assert_eq!(
+            clicked_labels(|r| pos2(r.right() - 4.0, r.center().y)),
+            vec!["New…".to_owned()]
+        );
+    }
 
     #[test]
     fn the_list_is_profiles_then_window_and_splits() {
