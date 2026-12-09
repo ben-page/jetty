@@ -91,6 +91,7 @@ fn key_name(key: Key) -> Option<&'static str> {
         Key::Plus => "plus",
         Key::Equals => "equals",
         Key::Minus => "minus",
+        Key::Comma => "comma",
         Key::Tab => "tab",
         Key::PageUp => "pageup",
         Key::PageDown => "pagedown",
@@ -223,6 +224,16 @@ mod tests {
             match_action(&b, Key::Equals, Modifiers::CTRL),
             Some(Action::FontBigger)
         );
+    }
+
+    #[test]
+    fn ctrl_comma_opens_the_settings() {
+        let b = default_bindings();
+        assert_eq!(
+            match_action(&b, Key::Comma, Modifiers::CTRL),
+            Some(Action::OpenSettings)
+        );
+        assert_eq!(match_action(&b, Key::Comma, CTRL_SHIFT), None);
     }
 
     #[test]

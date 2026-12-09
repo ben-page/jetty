@@ -604,6 +604,18 @@ mod tests {
     }
 
     #[test]
+    fn the_open_settings_action_runs_the_open_settings_command() {
+        let mut app = ClientApp::for_test();
+        app.settings_path = "/home/u/.config/jetty/config.toml".into();
+        app.run_action(jetty_config::Action::OpenSettings);
+        let (text, _) = app.notice.as_ref().expect("a notice");
+        assert_eq!(
+            text,
+            "Settings aren't built yet. Edit /home/u/.config/jetty/config.toml."
+        );
+    }
+
+    #[test]
     fn moving_the_only_tab_to_a_new_window_shows_a_notice() {
         assert_eq!(move_tab_outcome(&ws(&[&[1]]), 0), MoveTabOutcome::OnlyTab);
         assert_eq!(ONLY_ONE_TAB, "This window has only one tab.");

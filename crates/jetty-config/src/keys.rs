@@ -57,6 +57,7 @@ actions! {
     FontReset => "font_reset", "Reset the font size.";
     SelectAll => "select_all", "Select the whole terminal contents.";
     CommandPalette => "command_palette", "Open the command palette.";
+    OpenSettings => "open_settings", "Open the settings.";
     ToggleScratch => "toggle_scratch", "Show or hide the scratch terminal.";
     PromoteScratch => "promote_scratch", "Promote the scratch terminal to a tab.";
     PromotePane => "promote_pane", "Turn the focused pane into a new tab (unbound by default).";
@@ -109,6 +110,7 @@ pub struct Chord {
 const NAMED_KEYS: &[&str] = &[
     "plus",
     "minus",
+    "comma",
     "equals",
     "tab",
     "pageup",
@@ -141,7 +143,7 @@ fn is_known_key(k: &str) -> bool {
 ///
 /// Case-insensitive and modifier-order-insensitive. Modifiers are `ctrl`,
 /// `shift`, `alt`. Keys: `a`-`z`, `0`-`9`, `f1`-`f12`, `plus`, `minus`,
-/// `equals`, `tab`, `pageup`, `pagedown`, `home`, `end`, `insert`, `delete`,
+/// `comma`, `equals`, `tab`, `pageup`, `pagedown`, `home`, `end`, `insert`, `delete`,
 /// `left`, `right`, `up`, `down`, `space`, `enter`, `escape`, `backspace`.
 /// Write the plus key as `"ctrl+plus"`; there is no literal `+` key.
 ///
@@ -234,6 +236,7 @@ pub fn default_bindings() -> Vec<(Chord, Action)> {
         (chord(true, true, false, "o"), OpenOverview),
         (chord(true, true, false, "f"), Find),
         (chord(true, true, false, "m"), SelectMode),
+        (chord(true, false, false, "comma"), OpenSettings),
     ]
 }
 
@@ -301,6 +304,15 @@ mod tests {
     }
 
     #[test]
+    fn comma_is_a_chord_key() {
+        let c = parse_chord("ctrl+comma").expect("valid chord");
+        assert!(c.ctrl && !c.shift && !c.alt);
+        assert_eq!(c.key, "comma");
+        let uses = default_bindings().iter().filter(|(b, _)| *b == c).count();
+        assert_eq!(uses, 1);
+    }
+
+    #[test]
     fn default_bindings_match_spec() {
         let table = [
             ("ctrl+shift+t", Action::NewTab),
@@ -341,6 +353,7 @@ mod tests {
             ("ctrl+shift+o", Action::OpenOverview),
             ("ctrl+shift+f", Action::Find),
             ("ctrl+shift+m", Action::SelectMode),
+            ("ctrl+comma", Action::OpenSettings),
         ];
         let expected: Vec<_> = table
             .iter()
@@ -348,7 +361,7 @@ mod tests {
             .collect();
         assert_eq!(default_bindings(), expected);
         assert_eq!(bindings(&KeyOverrides::default()).unwrap(), expected);
-        assert_eq!(Action::ALL.len(), 53);
+        assert_eq!(Action::ALL.len(), 54);
         for a in Action::ALL {
             assert_eq!(a.name().parse::<Action>().unwrap(), *a);
         }
@@ -453,7 +466,7 @@ mod tests {
     #[test]
     fn override_replaces_and_conflicts_rejected() {
         let b = bindings(&ov(&[("new_tab", "ctrl+shift+k")])).unwrap();
-        assert_eq!(b.len(), 38);
+        assert_eq!(b.len(), 39);
         assert!(b.contains(&(parse_chord("ctrl+shift+k").unwrap(), Action::NewTab)));
         assert!(
             !b.iter()

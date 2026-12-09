@@ -90,6 +90,7 @@ pub fn action_label(a: Action) -> &'static str {
         Action::FontReset => "Font Reset",
         Action::SelectAll => "Select All",
         Action::CommandPalette => "Command Palette",
+        Action::OpenSettings => "Open Settings",
         Action::ToggleScratch => "Toggle Scratch Terminal",
         Action::PromoteScratch => "Promote Scratch to Tab",
         Action::PromotePane => "Promote Pane to Tab",

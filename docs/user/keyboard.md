@@ -121,6 +121,7 @@ Every shortcut can be remapped with `[keys]` in `config.toml`; see below.
 | `find` | Ctrl+Shift+F |
 | `select_mode` | Ctrl+Shift+M |
 | `command_palette` | Ctrl+Shift+P |
+| `open_settings` | Ctrl+Comma |
 | `toggle_scratch` | F12 |
 | `resize_mode` | Ctrl+Shift+R |
 | `menu_mode` | Ctrl+Shift+Space |
@@ -179,7 +180,7 @@ close_tab = "ctrl+shift+q"
 
 - A chord is modifiers and one key joined by `+`: `ctrl`, `shift`, `alt`, then a key. Case and modifier order do
   not matter.
-- Keys: `a` to `z`, `0` to `9`, `f1` to `f12`, `plus`, `minus`, `equals`, `tab`, `pageup`, `pagedown`, `home`, `end`,
+- Keys: `a` to `z`, `0` to `9`, `f1` to `f12`, `plus`, `minus`, `comma`, `equals`, `tab`, `pageup`, `pagedown`, `home`, `end`,
   `insert`, `delete`, `left`, `right`, `up`, `down`, `space`, `enter`, `escape`, `backspace`. Write the plus key as
   `ctrl+plus`.
 - A bare Ctrl+letter (such as `ctrl+c`) is refused: it belongs to the program in the terminal.

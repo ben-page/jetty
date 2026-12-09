@@ -301,6 +301,7 @@ impl ClientApp {
             Action::FontSmaller => Some(Command::FontSmaller),
             Action::FontReset => Some(Command::FontReset),
             Action::CommandPalette => Some(Command::OpenPalette),
+            Action::OpenSettings => Some(Command::OpenSettings),
             Action::ToggleScratch => Some(Command::ToggleScratch),
             Action::PromoteScratch => Some(Command::PromoteScratch),
             Action::PromotePane => keys.map(Command::PromotePane),
