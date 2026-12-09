@@ -757,6 +757,19 @@ fn an_invalid_file_shows_a_banner_and_keeps_the_draft() {
 }
 
 #[test]
+fn a_file_invalid_at_start_shows_the_banner() {
+    let mut app = ClientApp::for_test();
+    app.take_startup_error(Some("config.toml:3:1: expected a value".into()));
+    open(&mut app);
+    let out = app.show_dialog(big(), 4, Vec::new());
+    let (_, banner) = text(&out, "config.toml:3:1: expected a value");
+    assert!(
+        banner.left() > pane_left(&app),
+        "above the pages: {banner:?}"
+    );
+}
+
+#[test]
 fn open_config_sends_a_new_tab_launch() {
     let mut app = ClientApp::for_test();
     app.settings_path = std::path::PathBuf::from("/x/config.toml");

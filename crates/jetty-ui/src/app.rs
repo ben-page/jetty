@@ -537,8 +537,8 @@ pub struct ClientApp {
     /// Saves tab bar and font size choices to the config file; `None` if its thread did not start.
     settings_writer: Option<persist::SettingsWriter>,
     settings_rx: Receiver<Result<Settings, ConfigError>>,
-    /// The last reload's error, until a good reload; the settings dialog
-    /// shows it above its pages.
+    /// The last load's error (at start or on a reload), until a good reload;
+    /// the settings dialog shows it above its pages.
     config_error: Option<String>,
     /// The config file, which the settings dialog's Open config.toml opens.
     // Open config.toml is wired by a later change.
@@ -723,7 +723,7 @@ impl ClientApp {
             &ctx,
             &trace,
         ));
-        Ok(Self {
+        let mut app = Self {
             start_server: opts.start_server,
             trace,
             frame_trace,
@@ -794,7 +794,7 @@ impl ClientApp {
             dialog: None,
             about_icon: help::AboutIcon::default(),
             consent_queue: crate::consent::ConsentQueue::default(),
-            notice: notice::startup_notice(opts.settings_error),
+            notice: None,
             quitting: false,
             detached: false,
             restart_later: false,
@@ -819,7 +819,18 @@ impl ClientApp {
             #[cfg(test)]
             recorded: test_support::Recorded::default(),
             ctx,
-        })
+        };
+        app.take_startup_error(opts.settings_error);
+        Ok(app)
+    }
+
+    /// Takes in why the settings file did not load at start
+    /// (`AppOptions::settings_error`): the window opens with a notice, and
+    /// the settings dialog shows the error until a good reload, as after a
+    /// failed reload.
+    fn take_startup_error(&mut self, error: Option<String>) {
+        self.notice = notice::startup_notice(error.clone());
+        self.config_error = error;
     }
 
     /// The connection state; `None` while connecting or after a failure.
