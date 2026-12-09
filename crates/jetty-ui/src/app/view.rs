@@ -19,7 +19,7 @@ use jetty_render::pipeline::{RenderResources, TermCallback};
 use super::activity_view::{min_grid_width, panel_item};
 use super::banner::BannerAction;
 use super::workspaces::{alone_in_tab, only_terminal};
-use super::{ClientApp, Confirmed, Dialog, NOTICE_TIME};
+use super::{ClientApp, Confirmed, Dialog};
 use crate::menus::{Command, OverviewButton, menu_bar, pane_menu, scratch_menu};
 use crate::panes::{GRAB, PANE_PAD, SCROLL_LANE, panel_split, separators};
 use crate::scrollbar::THUMB_W;
@@ -70,24 +70,14 @@ fn banner_button_style(style: &mut egui::Style) {
     }
 }
 
-/// The notice line's panel: the chrome's fill and no separator line.
-fn notice_panel(colors: &crate::chrome::ChromeColors) -> egui::Panel {
-    egui::Panel::bottom("jetty-notice")
-        .frame(crate::chrome::bar_frame(colors))
-        .show_separator_line(false)
-}
-
 /// The terminal area's focus widget: it holds keyboard focus (and the input
 /// method) while no dialog is open.
 pub(super) fn terminal_focus_id() -> Id {
     Id::unique("jetty-terminal-focus")
 }
 
-/// The notice line while resize mode is on.
-const RESIZE_HINT: &str = "Resize panes: arrows (Shift: 5 cells); Enter or Esc to finish.";
-
 impl ClientApp {
-    /// The menu bar, the banner, the tab bar and the notice line.
+    /// The menu bar, the banner and the tab bar.
     pub(super) fn chrome(&mut self, ui: &mut Ui) {
         let mut picked: Option<Command> = None;
         let menu_frame = crate::chrome::menu_frame(&self.chrome);
@@ -147,25 +137,6 @@ impl ClientApp {
             }
         }
 
-        if self.resize_mode.is_some() {
-            notice_panel(&self.chrome).show(ui, |ui| {
-                ui.label(RESIZE_HINT);
-            });
-        } else if let Some((text, at)) = &self.notice {
-            let shown = at.elapsed();
-            if shown < NOTICE_TIME {
-                notice_panel(&self.chrome).show(ui, |ui| {
-                    ui.label(text.as_str());
-                });
-                self.ctx
-                    .request_repaint_after(NOTICE_TIME.saturating_sub(shown));
-            } else {
-                self.notice = None;
-            }
-        }
-
-        // egui gives the first panel on an edge the outermost spot, so the
-        // notice (above) stays lowest when the tab bar is at the bottom.
         if let Some(c) = self.tab_panel(ui) {
             picked = Some(c);
         }
@@ -313,6 +284,7 @@ impl ClientApp {
         self.draw_scratch_scrollbars(ui);
         self.draw_search_bar(ui);
         self.draw_select_hint(ui);
+        self.draw_notice(ui);
         if let Some((rects, grid)) = overview {
             self.draw_overview(&rects, grid);
         }
@@ -671,10 +643,8 @@ mod tests {
     }
 
     #[test]
-    fn the_banner_and_notice_draw_no_separator_line() {
-        let colors = crate::chrome::chrome_colors(&jetty_config::ColorScheme::default());
+    fn the_banner_draws_no_separator_line() {
         assert_eq!(panel_lines(banner_panel), 0, "banner");
-        assert_eq!(panel_lines(|| notice_panel(&colors)), 0, "notice");
     }
 
     #[test]

@@ -57,6 +57,7 @@ mod ime_tests;
 mod keys;
 mod menu_mode;
 mod modes;
+mod notice;
 mod overview;
 #[cfg(test)]
 mod overview_tests;
