@@ -15,6 +15,7 @@ use jetty_protocol::{
     WorkspaceSummary,
 };
 
+use crate::chrome::ChromeColors;
 use crate::menus::{Command, WorkspaceChoice, cut_name};
 use crate::palette::{PaletteContext, PaletteEntry, PaletteSource, PaletteTarget};
 
@@ -150,33 +151,40 @@ pub fn rename_message(workspace: WorkspaceId, current: &str, text: &str) -> Opti
 /// window's workspace, listing every workspace and New Workspace. `name` is
 /// shown while this window's workspace is not in `entries` (the list has not
 /// arrived yet). Returns the command picked this frame, if any.
-/// `popup` styles its drop-down ([`crate::chrome::MenuStyles::popup`]).
+/// The switcher is frameless at rest, like the tab bar's other buttons: it
+/// gets the hover fill only under the pointer or while its list is open
+/// ([`crate::chrome::switcher_style_to`]).
 pub fn workspace_switcher(
     ui: &mut Ui,
     entries: &[SwitcherEntry],
     name: &str,
-    popup: egui::style::StyleModifier,
+    colors: &ChromeColors,
 ) -> Option<Command> {
     let current = entries
         .iter()
         .find(|e| e.here)
         .map_or(name, |e| e.name.as_str());
-    let mut picked = None;
-    egui::ComboBox::from_id_salt("jetty-workspace-switcher")
-        .selected_text(current)
-        .popup_style(popup)
-        .show_ui(ui, |ui| {
-            for e in entries {
-                if ui.selectable_label(e.here, entry_label(e)).clicked() {
-                    picked = Some(Command::OpenWorkspace(e.id));
+    let popup = crate::chrome::menu_styles(ui.ctx(), colors).popup;
+    ui.scope(|ui| {
+        crate::chrome::switcher_style_to(ui.style_mut(), colors);
+        let mut picked = None;
+        egui::ComboBox::from_id_salt("jetty-workspace-switcher")
+            .selected_text(current)
+            .popup_style(popup)
+            .show_ui(ui, |ui| {
+                for e in entries {
+                    if ui.selectable_label(e.here, entry_label(e)).clicked() {
+                        picked = Some(Command::OpenWorkspace(e.id));
+                    }
                 }
-            }
-            ui.separator();
-            if ui.selectable_label(false, "New Workspace").clicked() {
-                picked = Some(Command::NewWorkspace);
-            }
-        });
-    picked
+                ui.separator();
+                if ui.selectable_label(false, "New Workspace").clicked() {
+                    picked = Some(Command::NewWorkspace);
+                }
+            });
+        picked
+    })
+    .inner
 }
 
 /// Palette entries: "Switch to Workspace: *name*" for every workspace but
@@ -424,5 +432,52 @@ mod tests {
         );
         // No tab, nothing to move.
         assert_eq!(palette_rows(None).len(), 2);
+    }
+
+    /// The colours of every rect the switcher fills in a headless frame,
+    /// with the pointer at `pointer` (`None`: away).
+    fn switcher_fills(pointer: Option<egui::Pos2>, colors: &ChromeColors) -> Vec<egui::Color32> {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::chrome::fonts());
+        let entries = three();
+        let mut fills = Vec::new();
+        for _ in 0..3 {
+            let mut events = Vec::new();
+            if let Some(p) = pointer {
+                events.push(egui::Event::PointerMoved(p));
+            }
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::chrome::apply_style_to(ui.style_mut(), colors);
+                    let _ = workspace_switcher(ui, &entries, "main", colors);
+                },
+            );
+            out.textures_delta.clear();
+            fills.clear();
+            for s in &out.shapes {
+                if let egui::Shape::Rect(r) = &s.shape
+                    && r.fill != egui::Color32::TRANSPARENT
+                {
+                    fills.push(r.fill);
+                }
+            }
+        }
+        fills
+    }
+
+    #[test]
+    fn the_switcher_is_frameless_at_rest_and_filled_under_the_pointer() {
+        let colors = crate::chrome::chrome_colors(&jetty_config::ColorScheme::default());
+        assert_eq!(switcher_fills(None, &colors), vec![], "no fill at rest");
+        let over = switcher_fills(Some(egui::pos2(10.0, 10.0)), &colors);
+        assert_eq!(
+            over,
+            vec![colors.hover],
+            "the hover fill, as the New button"
+        );
     }
 }

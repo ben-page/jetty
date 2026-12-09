@@ -290,8 +290,7 @@ impl ClientApp {
                 let mut tabs = |ui: &mut Ui| tab_bar(ui, &model, cache, tab_rects).picked;
                 if switcher {
                     ui.horizontal_top(|ui| {
-                        let popup = crate::chrome::menu_styles(ui.ctx(), &self.chrome).popup;
-                        let chosen = workspace_switcher(ui, entries, &ws.name, popup);
+                        let chosen = workspace_switcher(ui, entries, &ws.name, &self.chrome);
                         let from_tabs = ui.vertical(|ui| tabs(ui)).inner;
                         chosen.or(from_tabs)
                     })

@@ -283,6 +283,17 @@ pub fn menu_bar_style_to(style: &mut Style, colors: &ChromeColors) {
     w.open.weak_bg_fill = colors.active;
 }
 
+/// The workspace switcher's style: its combo box rests without a fill
+/// (only the active tab has one at rest) and takes `hover` under the pointer
+/// and while its list is open, as the `[+ New | ▾]` button does.
+pub fn switcher_style_to(style: &mut Style, colors: &ChromeColors) {
+    let w = &mut style.visuals.widgets;
+    w.inactive.weak_bg_fill = Color32::TRANSPARENT;
+    w.hovered.weak_bg_fill = colors.hover;
+    w.active.weak_bg_fill = colors.active;
+    w.open.weak_bg_fill = colors.hover;
+}
+
 /// A drop-down menu's style: the menu bar's, with rows hovered in
 /// `popup_hover` (they sit on `popup`, not on the bar).
 pub fn popup_menu_style_to(style: &mut Style, colors: &ChromeColors) {
