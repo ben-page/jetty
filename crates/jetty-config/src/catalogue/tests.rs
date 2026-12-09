@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
 
@@ -55,53 +55,62 @@ fn split_key(key: &str) -> (Option<&str>, &str) {
     }
 }
 
+/// docs/user/settings.md, which the doc tests read.
+const SETTINGS_DOC: &str = include_str!("../../../../docs/user/settings.md");
+
+/// A Default cell of docs/user/settings.md as a value. A cell starting `none`
+/// is empty (the default font or profile); otherwise, without its backticks, a
+/// quoted string is that string, `true` and `false` are booleans, and an
+/// integer or a float is itself. Anything else is the cell's text.
+fn doc_value(cell: &str) -> SettingValue {
+    if cell.starts_with("none") {
+        return str_value("");
+    }
+    let v = cell.trim_matches('`');
+    if let Some(s) = v.strip_prefix('"').and_then(|v| v.strip_suffix('"')) {
+        return str_value(s);
+    }
+    match v {
+        "true" => SettingValue::Bool(true),
+        "false" => SettingValue::Bool(false),
+        _ => v
+            .parse()
+            .map(SettingValue::Int)
+            .or_else(|_| v.parse().map(SettingValue::Float))
+            .unwrap_or_else(|_| str_value(v)),
+    }
+}
+
+#[test]
+fn doc_values_by_form() {
+    let cases = [
+        ("`10000`", SettingValue::Int(10_000)),
+        ("`14.0`", SettingValue::Float(14.0)),
+        ("`true`", SettingValue::Bool(true)),
+        ("`false`", SettingValue::Bool(false)),
+        ("`\"tab\"`", str_value("tab")),
+        ("`\"true\"`", str_value("true")),
+        ("none (the first profile)", str_value("")),
+        ("required", str_value("required")),
+    ];
+    for (cell, want) in cases {
+        assert_eq!(doc_value(cell), want, "{cell}");
+    }
+}
+
 #[test]
 fn defaults_match_settings_default() {
-    // The defaults docs/user/settings.md gives, in catalogue order.
-    let want: &[(&str, SettingValue)] = &[
-        ("colors.scheme", str_value("crisp-dark")),
-        ("font.family", str_value("")),
-        ("font.size_px", SettingValue::Float(14.0)),
-        ("font.ligatures", SettingValue::Bool(false)),
-        ("emoji_font", str_value("Noto Color Emoji")),
-        ("cursor.style", str_value("block")),
-        ("window.opacity", SettingValue::Float(1.0)),
-        ("default_profile", str_value("")),
-        ("scrollback_lines", SettingValue::Int(10_000)),
-        ("shell_integration.enabled", SettingValue::Bool(true)),
-        ("tabs.style", str_value("wrap")),
-        ("tabs.position", str_value("top")),
-        ("new_terminal", str_value("tab")),
-        ("overview.rows", str_value("auto")),
-        ("workspaces.window_mode", str_value("window")),
-        ("workspaces.auto_per_repo", SettingValue::Bool(false)),
-        ("menus.alt_tap", SettingValue::Bool(true)),
-        ("menus.alt_letters", SettingValue::Bool(false)),
-        ("keyboard.ime", SettingValue::Bool(true)),
-        ("keyboard.kitty_protocol", SettingValue::Bool(true)),
-        ("activity_panel.side", str_value("right")),
-        ("activity_panel.width_px", SettingValue::Float(360.0)),
-        ("activity_panel.open_for_agents", SettingValue::Bool(true)),
-        ("status.long_running_secs", SettingValue::Int(10)),
-        ("status.quiet_after_secs", SettingValue::Int(30)),
-        ("status.busy_min_secs", SettingValue::Int(2)),
-        ("notifications.enabled", SettingValue::Bool(true)),
-        ("notifications.when", str_value("unfocused")),
-        ("notifications.needs_you", SettingValue::Bool(true)),
-        ("notifications.failed", SettingValue::Bool(true)),
-        ("notifications.done", SettingValue::Bool(true)),
-        ("notifications.program", SettingValue::Bool(true)),
-        ("notifications.gone_quiet", SettingValue::Bool(false)),
-        ("notifications.working", SettingValue::Bool(false)),
-        ("notifications.new_output", SettingValue::Bool(false)),
-        ("tray.enabled", SettingValue::Bool(true)),
-    ];
-    let keys: Vec<_> = entries().iter().map(|e| e.key).collect();
-    let want_keys: Vec<_> = want.iter().map(|(k, _)| *k).collect();
-    assert_eq!(keys, want_keys);
+    let doc = documented(SETTINGS_DOC);
     let d = Settings::default();
-    for (key, value) in want {
-        assert_eq!(entry(key).unwrap().read(&d), *value, "{key}");
+    for e in entries() {
+        let row = &doc[e.key];
+        assert_eq!(
+            e.read(&d),
+            doc_value(&row.default),
+            "{}: the doc's Default is {:?}",
+            e.key,
+            row.default
+        );
     }
 }
 
@@ -322,23 +331,32 @@ fn lines_and_own<'a>(
     (lines, own)
 }
 
+/// A documented setting's Default and Range cells, trimmed; both empty for a
+/// table documented by its heading alone.
+#[derive(Debug, Default, PartialEq)]
+struct DocRow {
+    default: String,
+    range: String,
+}
+
 /// The settings docs/user/settings.md documents: each table row's backticked
-/// first-column keys, qualified by the section's `[table]` heading. A key
-/// that already has a `.` is qualified, and the bare keys after it in its cell
-/// take its table. A section with no table rows, or a `[[table]]` list,
-/// contributes its table's own name.
-fn documented_keys(doc: &str) -> BTreeSet<String> {
+/// first-column keys, qualified by the section's `[table]` heading, with the
+/// row's Default and Range cells. A key that already has a `.` is qualified,
+/// and the bare keys after it in its cell take its table; every key in a cell
+/// shares the row's cells. A section with no table rows, or a `[[table]]`
+/// list, contributes its table's own name with empty cells.
+fn documented(doc: &str) -> BTreeMap<String, DocRow> {
     fn backticked(s: &str) -> impl Iterator<Item = &str> {
         s.split('`').skip(1).step_by(2)
     }
-    let mut keys = BTreeSet::new();
+    let mut keys = BTreeMap::new();
     let mut section: Option<(String, bool)> = None;
     let mut rows = 0;
-    let close = |section: &Option<(String, bool)>, rows, keys: &mut BTreeSet<String>| {
+    let close = |section: &Option<(String, bool)>, rows, keys: &mut BTreeMap<String, DocRow>| {
         if let Some((table, list)) = section
             && (rows == 0 || *list)
         {
-            keys.insert(table.clone());
+            keys.insert(table.clone(), DocRow::default());
         }
     };
     for line in doc.lines() {
@@ -355,21 +373,25 @@ fn documented_keys(doc: &str) -> BTreeSet<String> {
             continue;
         }
         rows += 1;
-        let cell = line.split('|').nth(1).unwrap();
+        let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+        let cell = |i: usize| cells.get(i).copied().unwrap_or_default().to_owned();
+        let row = || DocRow {
+            default: cell(2),
+            range: cell(3),
+        };
         let mut table = section.as_ref().map(|(t, _)| t.clone());
-        for key in backticked(cell) {
-            match key.split_once('.') {
+        for key in backticked(cells[1]) {
+            let key = match key.split_once('.') {
                 Some((t, _)) => {
                     table = Some(t.to_owned());
-                    keys.insert(key.to_owned());
+                    key.to_owned()
                 }
-                None => {
-                    keys.insert(match &table {
-                        Some(t) => format!("{t}.{key}"),
-                        None => key.to_owned(),
-                    });
-                }
-            }
+                None => match &table {
+                    Some(t) => format!("{t}.{key}"),
+                    None => key.to_owned(),
+                },
+            };
+            keys.insert(key, row());
         }
     }
     close(&section, rows, &mut keys);
@@ -378,8 +400,7 @@ fn documented_keys(doc: &str) -> BTreeSet<String> {
 
 #[test]
 fn every_documented_key_has_an_entry() {
-    let doc = include_str!("../../../../docs/user/settings.md");
-    let documented = documented_keys(doc);
+    let documented: BTreeSet<String> = documented(SETTINGS_DOC).into_keys().collect();
     // Documented, but not single values: the dialog points to config.toml.
     let excluded = [
         // A list of family names.
@@ -411,14 +432,27 @@ fn every_documented_key_has_an_entry() {
 
 #[test]
 fn the_doc_walk_reads_qualified_and_multi_key_cells() {
-    let doc = "## Top level\n\n| Setting |\n|---|\n| `a` | x |\n\n## `[t]`\n\n| `b` | `c` |\n\n\
-               ## `[u]` and `[v]`\n\n| `u.x`, `y` | z |\n| `v.w` | z |\n\n## `[k]`\n\nprose\n\n\
+    let doc = "## Top level\n\n| Setting |\n|---|\n| `a` | x | r |\n\n## `[t]`\n\n| `b` | `c` |\n\n\
+               ## `[u]` and `[v]`\n\n| `u.x`, `y` | z | s |\n| `v.w` | z |\n\n## `[k]`\n\nprose\n\n\
                ## `[[p]]`\n\n| Key |\n|---|\n| `n` | z |\n";
-    let want: BTreeSet<String> = ["a", "t.b", "u.x", "u.y", "v.w", "k", "p", "p.n"]
-        .iter()
-        .map(|k| (*k).to_owned())
-        .collect();
-    assert_eq!(documented_keys(doc), want);
+    let row = |default: &str, range: &str| DocRow {
+        default: default.to_owned(),
+        range: range.to_owned(),
+    };
+    let want: BTreeMap<String, DocRow> = [
+        ("a", row("x", "r")),
+        ("t.b", row("`c`", "")),
+        ("u.x", row("z", "s")),
+        ("u.y", row("z", "s")),
+        ("v.w", row("z", "")),
+        ("k", row("", "")),
+        ("p", row("", "")),
+        ("p.n", row("z", "")),
+    ]
+    .into_iter()
+    .map(|(k, r)| (k.to_owned(), r))
+    .collect();
+    assert_eq!(documented(doc), want);
 }
 
 #[test]
@@ -455,20 +489,23 @@ fn keys_are_unique_and_found() {
 
 #[test]
 fn only_restart_free_scopes_today() {
-    // No setting needs a restart (spec, Constraints); the server applies
-    // these to terminals started after a change.
-    let new_terminals: Vec<_> = entries()
-        .iter()
-        .filter(|e| e.applies == Applies::NewTerminals)
-        .map(|e| e.key)
-        .collect();
-    assert_eq!(
-        new_terminals,
-        [
-            "scrollback_lines",
-            "shell_integration.enabled",
-            "keyboard.kitty_protocol"
-        ]
-    );
-    assert!(entries().iter().all(|e| e.applies != Applies::Restart));
+    // No setting needs a restart (spec, Constraints). The doc's Range cell
+    // says which apply only to terminals (or shells) started after a change.
+    const NEW_TERMINALS: &[&str] = &[
+        "applies to terminals started after a change",
+        "applies to shells started after a change",
+    ];
+    let doc = documented(SETTINGS_DOC);
+    let mut new_terminals = 0;
+    for e in entries() {
+        let range = doc[e.key].range.to_lowercase();
+        let want = if NEW_TERMINALS.iter().any(|p| range.contains(p)) {
+            new_terminals += 1;
+            Applies::NewTerminals
+        } else {
+            Applies::Now
+        };
+        assert_eq!(e.applies, want, "{}: the doc's Range is {range:?}", e.key);
+    }
+    assert!(new_terminals > 0, "the doc names no new-terminals setting");
 }
