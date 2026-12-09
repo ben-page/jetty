@@ -48,6 +48,9 @@ pub mod scrollbar;
 pub mod search;
 pub mod select_mode;
 pub mod selection;
+// Tasks 3 and 4 wire the dialog to the window; until then only the tests use it.
+#[cfg_attr(not(test), allow(dead_code))]
+mod settings_dialog;
 pub mod shortcuts;
 pub mod status;
 pub mod tab_drag;
