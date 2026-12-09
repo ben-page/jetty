@@ -19,6 +19,8 @@ eframe.workspace = true
 crossbeam-channel.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+# Preedit cell widths: the server engine's width table (jetty-vt pins the same version).
+unicode-width.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true

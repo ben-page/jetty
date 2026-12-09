@@ -1,6 +1,9 @@
 //! The client's copy of one terminal's screen, updated in place from
 //! [`TermUpdate`]s, plus the pure helpers that map selections and pane sizes
-//! onto it (tested).
+//! onto it (tested). An input method's preedit is drawn into the grid as an
+//! overlay (`overlay`).
+
+mod overlay;
 
 use std::collections::HashMap;
 
@@ -9,7 +12,9 @@ use jetty_protocol::{
 };
 use jetty_render::grid::{GridView, SelRange};
 
+use crate::ime::PreeditCell;
 use crate::selection::Selection;
+use overlay::Overlay;
 
 /// One terminal as the client knows it.
 #[derive(Debug, Default)]
@@ -38,6 +43,8 @@ pub struct TermView {
     scratch: Vec<DecodedCell>,
     /// Rows a full update carried (reused).
     covered: Vec<bool>,
+    /// The input method's preedit, drawn over the cursor row.
+    overlay: Overlay,
 }
 
 /// Copies `src` into `dst`, reusing `dst`'s text buffer.
@@ -54,15 +61,28 @@ fn blank_cell(cell: &mut DecodedCell) {
     cell.wide_spacer = false;
 }
 
+/// Marks the rows the overlay was lifted from and drawn on dirty, each once.
+fn mark_overlay_rows(g: &mut GridView, lifted: Option<u16>, drawn: Option<u16>) {
+    g.dirty_rows.extend(lifted);
+    g.dirty_rows.extend(drawn.filter(|d| Some(*d) != lifted));
+}
+
 impl TermView {
     /// Applies an update: a full update (or new dimensions) replaces the
-    /// grid, changed rows are decoded into place and marked dirty.
+    /// grid, changed rows are decoded into place and marked dirty. A preedit
+    /// overlay is lifted off first and drawn again at the new cursor after;
+    /// new dimensions drop it.
     pub fn apply(&mut self, u: &TermUpdate) {
         let g = &mut self.grid;
-        if (g.cols, g.rows) != (u.cols, u.rows) || !g.is_consistent() {
-            // New size: fresh blank cells, every row dirty.
+        let lifted = if (g.cols, g.rows) != (u.cols, u.rows) || !g.is_consistent() {
+            // New size: fresh blank cells, every row dirty. The saved cells
+            // belong to the old grid and the layout to the old width.
+            self.overlay.discard();
             g.resize(u.cols, u.rows);
-        }
+            None
+        } else {
+            self.overlay.lift(g, self.program_cursor)
+        };
         // A same-size full update overwrites in place: the server reports
         // Full damage on every scroll, so this is the streaming-output path
         // and must not reallocate the cells.
@@ -111,6 +131,35 @@ impl TermView {
         {
             self.live_bottom = Some(Pos::new(last.screen, last.line, u32::MAX));
         }
+        let drawn = self.overlay.draw(&mut self.grid, u.cursor);
+        mark_overlay_rows(&mut self.grid, lifted, drawn);
+    }
+
+    /// Shows `cells` on the cursor row (saving what they cover), or removes
+    /// the overlay (`None`). `caret` is the column [`crate::ime::layout`]
+    /// returned with them.
+    ///
+    /// Lay the cells out at [`program_cursor`](Self::program_cursor)'s column:
+    /// `grid.cursor` is the caret while a preedit shows. Only their columns
+    /// relative to each other matter: the overlay starts at the real cursor,
+    /// shifted left to end by the last column, and the grid's cursor moves to
+    /// the caret. The overlay stays through updates (each one draws it again
+    /// at the new cursor) until it is removed or the grid's size changes. It
+    /// is display only: row starts and positions are untouched, and the
+    /// selection and range checks read the cells it covers.
+    pub fn set_preedit(&mut self, overlay: Option<(&[PreeditCell], u16)>) {
+        let lifted = self.overlay.lift(&mut self.grid, self.program_cursor);
+        let drawn = match overlay {
+            Some((cells, caret)) if !cells.is_empty() => {
+                self.overlay.set(cells, caret);
+                self.overlay.draw(&mut self.grid, self.program_cursor)
+            }
+            _ => {
+                self.overlay.discard();
+                None
+            }
+        };
+        mark_overlay_rows(&mut self.grid, lifted, drawn);
     }
 
     /// The position of the cell at viewport (`row`, `col`): its row's start
@@ -145,7 +194,8 @@ impl TermView {
     ///    position, overlaps it with different text (a program edited the
     ///    row in place). Skipped when the size changed: a reflowed row
     ///    cannot be compared cell by cell. History rows are immutable, so
-    ///    they are never compared.
+    ///    they are never compared. Under a preedit overlay the real (saved)
+    ///    cells are compared, never the preedit.
     ///
     /// A method because it reuses the decode buffer.
     #[must_use]
@@ -182,8 +232,12 @@ impl TermView {
             let Some(old) = self.grid.cells.get(from..from + cols) else {
                 continue;
             };
-            let same = self.scratch.len() == old.len()
-                && self.scratch.iter().zip(old).all(|(n, o)| n.text == o.text);
+            // Under the preedit overlay, the real cells are the saved ones.
+            let same =
+                self.scratch.len() == old.len()
+                    && self.scratch.iter().zip(old).enumerate().all(|(c, (n, o))| {
+                        n.text == self.overlay.under(old_row, c).unwrap_or(o).text
+                    });
             if !same {
                 return false;
             }
@@ -337,7 +391,7 @@ impl ResizeTracker {
 mod tests {
     use super::*;
     use crate::selection::SelKind;
-    use jetty_protocol::{EncodedRow, Run, ScreenView};
+    use jetty_protocol::{Color, EncodedRow, Run, ScreenView, flags};
 
     fn row(index: u16, text: &str) -> EncodedRow {
         let mut run = Run::default();
@@ -345,6 +399,16 @@ mod tests {
         let mut r = EncodedRow::default();
         r.index = index;
         r.runs = vec![run];
+        r
+    }
+
+    /// A row of `narrow` text followed by `wide` text in a `WIDE` run.
+    fn wide_row(index: u16, narrow: &str, wide: &str) -> EncodedRow {
+        let mut r = row(index, narrow);
+        let mut run = Run::default();
+        run.text = wide.into();
+        run.style.flags = flags::WIDE;
+        r.runs.push(run);
         r
     }
 
@@ -706,6 +770,237 @@ mod tests {
         assert_eq!(cells(PosRange::new(p(7, 1), past)), Some(((0, 1), (1, 4))));
         // On the viewport's last row the line may go on below: not shown.
         assert_eq!(cells(PosRange::new(p(8, 9), p(8, 9))), None);
+    }
+
+    /// The cells and caret of `text` (with the IME's `active` range) laid out
+    /// at `col` on a row of `cols`.
+    fn laid(
+        text: &str,
+        active: Option<std::ops::Range<usize>>,
+        col: u16,
+        cols: u16,
+    ) -> (Vec<PreeditCell>, u16) {
+        let mut cells = Vec::new();
+        let p = crate::ime::Preedit {
+            text: text.into(),
+            active,
+        };
+        let caret = crate::ime::layout(&p, col, cols, &mut cells);
+        (cells, caret)
+    }
+
+    /// A 10 x 6 view, row r holding "rowr", the cursor at (2, 4), and the
+    /// cells of `text` laid out at the cursor.
+    fn overlay_view(text: &str) -> (TermView, Vec<PreeditCell>, u16) {
+        let mut v = TermView::default();
+        let rows = (0..6).map(|r| row(r, &format!("row{r}"))).collect();
+        let mut u = update(10, 6, true, rows);
+        u.cursor.row = 2;
+        u.cursor.col = 4;
+        u.cursor.visible = true;
+        v.apply(&u);
+        let (cells, caret) = laid(text, None, 4, 10);
+        (v, cells, caret)
+    }
+
+    /// A partial update of the 10 x 6 view with its cursor at (`cur_row`, `cur_col`).
+    fn moved(changed: Vec<EncodedRow>, cur_row: u16, cur_col: u16) -> TermUpdate {
+        let mut u = update(10, 6, false, changed);
+        u.cursor.row = cur_row;
+        u.cursor.col = cur_col;
+        u.cursor.visible = true;
+        u
+    }
+
+    /// The dirty rows, sorted (duplicates kept).
+    fn dirty(v: &TermView) -> Vec<u16> {
+        let mut d = v.grid.dirty_rows.clone();
+        d.sort_unstable();
+        d
+    }
+
+    #[test]
+    fn overlay_survives_updates_and_restores_cells() {
+        let (mut v, cells, caret) = overlay_view("测a");
+        let original = v.grid.row(2).to_vec();
+        v.set_preedit(Some((&cells, caret)));
+        assert_eq!(text(&v, 2), "row2测a");
+        let g = v.grid.row(2);
+        assert_eq!(g[4].style.flags, flags::UNDERLINE | flags::WIDE);
+        assert!(g[5].wide_spacer);
+        assert_eq!(g[6].style.flags, flags::UNDERLINE);
+        assert_eq!(
+            (g[4].style.fg, g[4].style.bg),
+            (Color::Default, Color::Default)
+        );
+        v.grid.dirty_rows.clear();
+        v.apply(&moved(vec![row(5, "new5")], 2, 4));
+        assert_eq!(text(&v, 2), "row2测a", "the preedit outlives an update");
+        assert_eq!(text(&v, 5), "new5");
+        assert_eq!(
+            dirty(&v),
+            vec![2, 5],
+            "the overlay row is drawn again, and marked once"
+        );
+        v.grid.dirty_rows.clear();
+        v.set_preedit(None);
+        assert_eq!(v.grid.row(2), original.as_slice());
+        assert_eq!((v.grid.cursor.row, v.grid.cursor.col), (2, 4));
+        assert_eq!(dirty(&v), vec![2]);
+        // Removing it again changes nothing.
+        v.grid.dirty_rows.clear();
+        v.set_preedit(None);
+        assert_eq!(v.grid.dirty_rows, Vec::<u16>::new());
+        assert_eq!(v.grid.row(2), original.as_slice());
+    }
+
+    #[test]
+    fn update_of_the_overlay_row_reapplies_on_the_new_cells() {
+        let (mut v, cells, caret) = overlay_view("测a");
+        v.set_preedit(Some((&cells, caret)));
+        v.apply(&moved(vec![row(2, "abcdefghij")], 2, 4));
+        assert_eq!(text(&v, 2), "abcd测ahij");
+        assert_eq!(v.grid.cursor.col, caret);
+        v.set_preedit(None);
+        assert_eq!(text(&v, 2), "abcdefghij");
+        assert!(v.grid.row(2).iter().all(|c| c.style == Style::default()));
+    }
+
+    #[test]
+    fn cursor_moves_to_the_caret_and_back() {
+        let (mut v, cells, caret) = overlay_view("ab");
+        v.grid.dirty_rows.clear();
+        v.set_preedit(Some((&cells, caret)));
+        assert_eq!((v.grid.cursor.row, v.grid.cursor.col), (2, 6));
+        assert!(v.grid.cursor.visible);
+        assert_eq!(dirty(&v), vec![2]);
+        // The program's cursor is untouched while the caret shows.
+        assert_eq!((v.program_cursor.row, v.program_cursor.col), (2, 4));
+        // A new preedit replaces the old one; the cursor restored is the real one.
+        let (cells, caret) = laid("abc", Some(1..1), 4, 10);
+        v.set_preedit(Some((&cells, caret)));
+        assert_eq!(text(&v, 2), "row2abc");
+        assert_eq!(v.grid.cursor.col, 5);
+        v.set_preedit(None);
+        assert_eq!(text(&v, 2), "row2");
+        assert_eq!((v.grid.cursor.row, v.grid.cursor.col), (2, 4));
+    }
+
+    #[test]
+    fn preedit_laid_out_at_the_shown_cursor_does_not_drift() {
+        // A caller laying each new preedit out at the grid's cursor (the
+        // caret of the one showing): the overlay still starts at the real
+        // cursor, so only the cells' relative columns matter.
+        let (mut v, cells, caret) = overlay_view("ab");
+        v.set_preedit(Some((&cells, caret)));
+        for typed in ["abc", "abcd"] {
+            let (cells, caret) = laid(typed, None, v.grid.cursor.col, 10);
+            v.set_preedit(Some((&cells, caret)));
+            assert_eq!(text(&v, 2), format!("row2{typed}"));
+        }
+        assert_eq!(v.grid.cursor.col, 8);
+        // `program_cursor` names the real cursor while the overlay is drawn.
+        assert_eq!((v.program_cursor.row, v.program_cursor.col), (2, 4));
+        let (cells, caret) = laid("xy", None, v.program_cursor.col, 10);
+        v.set_preedit(Some((&cells, caret)));
+        assert_eq!((text(&v, 2), v.grid.cursor.col), ("row2xy".to_owned(), 6));
+        v.set_preedit(None);
+        assert_eq!(v.program_cursor, v.grid.cursor);
+    }
+
+    #[test]
+    fn overlay_follows_the_cursor() {
+        // Output moves the cursor mid-composition: the preedit moves with it.
+        let (mut v, cells, caret) = overlay_view("ab");
+        v.set_preedit(Some((&cells, caret)));
+        v.apply(&moved(vec![row(3, "out")], 4, 0));
+        assert_eq!(text(&v, 2), "row2");
+        assert_eq!(text(&v, 3), "out");
+        assert_eq!(text(&v, 4), "abw4");
+        assert_eq!((v.grid.cursor.row, v.grid.cursor.col), (4, 2));
+        // Near the right edge it shifts left, as `layout` does.
+        v.apply(&moved(vec![], 4, 9));
+        assert_eq!(text(&v, 4), "row4    ab");
+        assert_eq!(
+            (v.grid.row(4)[8].text.as_str(), v.grid.cursor.col),
+            ("a", 9)
+        );
+        v.set_preedit(None);
+        assert_eq!(text(&v, 4), "row4");
+        assert_eq!((v.grid.cursor.row, v.grid.cursor.col), (4, 9));
+    }
+
+    #[test]
+    fn overlay_blanks_the_halves_of_wide_chars_it_cuts() {
+        // "x测试" puts 测 in cols 1-2 and 试 in 3-4; a preedit at 2..4 cuts both.
+        let mut v = TermView::default();
+        let mut u = update(10, 1, true, vec![wide_row(0, "x", "测试")]);
+        u.cursor.col = 2;
+        v.apply(&u);
+        let original = v.grid.row(0).to_vec();
+        let (cells, caret) = laid("ab", None, 2, 10);
+        v.set_preedit(Some((&cells, caret)));
+        let g = v.grid.row(0);
+        assert_eq!(text(&v, 0), "xab");
+        // 测's base and 试's spacer are blank default cells.
+        assert_eq!((g[1].text.as_str(), g[1].style), ("", Style::default()));
+        assert_eq!((g[4].text.as_str(), g[4].wide_spacer), ("", false));
+        assert_eq!((g[2].text.as_str(), g[3].text.as_str()), ("a", "b"));
+        v.set_preedit(None);
+        assert_eq!(v.grid.row(0), original.as_slice());
+    }
+
+    #[test]
+    fn selection_check_ignores_the_preedit() {
+        // The overlay is display only (R4): positions and the text the
+        // selection and range checks compare are the real cells.
+        let mut v = view_with(&["abcde", "fghij", "klmno"]);
+        let starts_before = v.row_starts.clone();
+        let (cells, caret) = laid("zz", None, 0, 5);
+        v.set_preedit(Some((&cells, caret)));
+        assert_eq!(text(&v, 0), "zzcde");
+        assert_eq!(v.row_starts, starts_before);
+        assert_eq!(v.pos_at(0, 1), Some(p(7, 1)));
+        // Row 0 is under the preedit: its real text is still "abcde".
+        let s = sel(p(7, 0), p(7, 3), SelKind::Cell);
+        assert!(v.selection_survives(&s, &next(&[(0, "abcde")])));
+        assert!(!v.selection_survives(&s, &next(&[(0, "zzcde")])));
+        let m = PosRange::new(p(7, 0), p(7, 1));
+        assert!(v.range_survives(m, &next(&[(0, "abcde")])));
+        assert!(!v.range_survives(m, &next(&[(0, "zzcde")])));
+    }
+
+    #[test]
+    fn overlay_redraw_reuses_buffers() {
+        // Streaming output while composing: drawing the preedit again allocates nothing.
+        let (mut v, cells, caret) = overlay_view("测a");
+        v.set_preedit(Some((&cells, caret)));
+        v.apply(&moved(vec![row(5, "out1")], 2, 4));
+        let before = buffers(&v);
+        let saved = v.overlay.saved_buffers();
+        assert_eq!(saved.len(), 3, "row2's padding under the preedit");
+        v.apply(&moved(vec![row(5, "out2")], 2, 4));
+        assert_eq!(buffers(&v), before, "cell buffers were reallocated");
+        assert_eq!(
+            v.overlay.saved_buffers(),
+            saved,
+            "saved buffers were reallocated"
+        );
+        assert_eq!(text(&v, 2), "row2测a");
+    }
+
+    #[test]
+    fn resize_drops_the_overlay() {
+        let (mut v, cells, caret) = overlay_view("ab");
+        v.set_preedit(Some((&cells, caret)));
+        let mut u = update(12, 6, true, vec![row(2, "wider")]);
+        u.cursor.row = 2;
+        u.cursor.col = 1;
+        v.apply(&u);
+        assert_eq!(text(&v, 2), "wider");
+        v.set_preedit(None);
+        assert_eq!(text(&v, 2), "wider", "the old cells are not written back");
+        assert_eq!((v.grid.cursor.row, v.grid.cursor.col), (2, 1));
     }
 
     #[test]

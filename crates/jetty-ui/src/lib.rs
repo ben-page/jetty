@@ -4,7 +4,7 @@
 //! (`conn`), key events and paste checks (`input`), shortcut matching
 //! (`shortcuts`), tab branch labels and repo tints (`context`), input routing (`input_router`), the selection model
 //! (`selection`), focus reports (`focus_report`), the client's copy of each
-//! terminal's screen (`term_view`),
+//! terminal's screen (`term_view`), input methods (`ime`),
 //! tab rows (`tabs::tab_rows_into`), split separators (`panes`), the window icon
 //! (`icon`), the scratch terminal's geometry and keyboard target (`scratch`),
 //! dragging tabs between windows (`tab_drag`), profiles resolved into launches (`profiles`),
@@ -29,6 +29,7 @@ pub mod context;
 pub mod focus_report;
 pub mod help;
 mod icon;
+pub mod ime;
 pub mod input;
 pub mod input_router;
 pub mod menu_keys;
