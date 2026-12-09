@@ -113,6 +113,21 @@ fn encode_rows_carries_styles_and_zero_width() {
 }
 
 #[test]
+fn cells_differing_only_by_link_encode_as_one_run() {
+    let mut t = TermState::new(12, 1, 100);
+    feed(
+        &mut t,
+        "\x1b[1ma\x1b]8;;https://a\x1b\\b\x1b]8;id=x;https://b\x1b\\c\x1b]8;;\x1b\\d",
+    );
+    let mut raw = RawRows::new();
+    t.snapshot_rows(&[0], &mut raw);
+    let mut enc = Vec::new();
+    encode_rows(&raw, &mut RowBuilder::new(), &mut enc);
+    let texts: Vec<&str> = enc[0].runs.iter().map(|run| run.text.as_str()).collect();
+    assert_eq!(texts, ["abcd"], "links never split a wire run");
+}
+
+#[test]
 fn zero_width_chars_are_capped_per_cell() {
     let mut t = TermState::new(12, 3, 100);
     // 100 combining marks on one base char: only the first 16 are kept.
