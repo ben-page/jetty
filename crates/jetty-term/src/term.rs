@@ -13,10 +13,6 @@ use crate::notify::Osc99;
 use crate::policy::engine_config;
 use crate::wire::from_wire;
 
-/// Whether the kitty keyboard protocol is on for a new terminal. It stays off, so programs keep
-/// seeing a terminal without it, until the host setting that turns it on exists (design §5.1).
-const KITTY_DEFAULT: bool = false;
-
 /// Something the terminal wants the server to act on, produced by [`TermState::feed`].
 ///
 /// Engine events not listed here are deliberately ignored: progress (OSC 9;4) and the icon name
@@ -62,9 +58,25 @@ pub struct TermState {
 
 impl TermState {
     /// A blank terminal of `cols` x `rows` (each at least 1) keeping `scrollback` history lines.
+    ///
+    /// The kitty keyboard protocol is off, as in [`with_kitty_keyboard`](Self::with_kitty_keyboard)
+    /// with `false`; production terminals come from that constructor, so this is for tests and benches.
     #[must_use]
     pub fn new(cols: u16, rows: u16, scrollback: usize) -> Self {
-        let term = jetty_vt::Terminal::new(engine_config(cols, rows, scrollback, KITTY_DEFAULT));
+        Self::with_kitty_keyboard(cols, rows, scrollback, false)
+    }
+
+    /// Like [`new`](Self::new), with the kitty keyboard protocol on or off. Off, the engine neither
+    /// tracks the flags a program sets (`CSI > flags u`) nor answers `CSI ? u`, so programs detect
+    /// no support and keys stay legacy.
+    #[must_use]
+    pub fn with_kitty_keyboard(
+        cols: u16,
+        rows: u16,
+        scrollback: usize,
+        kitty_keyboard: bool,
+    ) -> Self {
+        let term = jetty_vt::Terminal::new(engine_config(cols, rows, scrollback, kitty_keyboard));
         Self {
             term,
             osc99: Osc99::default(),

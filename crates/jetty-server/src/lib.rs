@@ -63,6 +63,9 @@ pub struct ServerConfig {
     pub fallback_shells: Vec<Vec<String>>,
     /// Scrollback lines kept per terminal.
     pub scrollback: usize,
+    /// Whether new terminals speak the kitty keyboard protocol
+    /// (`[keyboard] kitty_protocol`).
+    pub kitty_keyboard: bool,
     /// Where Recently closed is persisted.
     pub store: Box<dyn SessionStore + Send>,
     /// Starts terminals.

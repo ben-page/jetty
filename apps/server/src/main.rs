@@ -437,6 +437,7 @@ fn serve() -> anyhow::Result<()> {
             shell,
             fallback_shells,
             scrollback: settings.scrollback_lines,
+            kitty_keyboard: settings.keyboard.kitty_protocol,
             store: Box::new(JsonSessionStore::new(&state)),
             spawner: Arc::new(PtySpawner),
             queue_budget: QueueBudget::default(),

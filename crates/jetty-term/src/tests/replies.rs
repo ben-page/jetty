@@ -1,7 +1,7 @@
 //! Replies the engine writes back (and the queries that get none).
 
 use super::{feed, term, writes};
-use crate::TermEvent;
+use crate::{TermEvent, TermState};
 
 #[test]
 fn da_query_produces_pty_write() {
@@ -102,4 +102,21 @@ fn kitty_flags_are_not_tracked_without_a_client_encoder() {
     let mut t = term();
     let ev = feed(&mut t, "\x1b[>1u\x1b[?u");
     assert!(writes(&ev).is_empty(), "{ev:?}");
+}
+
+#[test]
+fn kitty_on_answers_the_flags_query_before_da1() {
+    let mut t = TermState::with_kitty_keyboard(20, 5, 1000, true);
+    assert_eq!(
+        writes(&feed(&mut t, "\x1b[?u\x1b[c")),
+        vec![b"\x1b[?0u".to_vec(), b"\x1b[?62;22c".to_vec()]
+    );
+}
+
+#[test]
+fn kitty_off_answers_only_da1() {
+    let da1 = vec![b"\x1b[?62;22c".to_vec()];
+    let mut off = TermState::with_kitty_keyboard(20, 5, 1000, false);
+    assert_eq!(writes(&feed(&mut off, "\x1b[?u\x1b[c")), da1);
+    assert_eq!(writes(&feed(&mut term(), "\x1b[?u\x1b[c")), da1);
 }

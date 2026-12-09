@@ -277,6 +277,7 @@ fn one_run(args: &Args) -> anyhow::Result<(f64, Vec<ThreadStat>)> {
         shell: vec!["sh".into(), "-c".into(), cmd],
         fallback_shells: Vec::new(),
         scrollback: args.scrollback,
+        kitty_keyboard: true,
         store: Box::new(JsonSessionStore::new(state.path())),
         spawner: Arc::new(PtySpawner),
         queue_budget: QueueBudget::default(),

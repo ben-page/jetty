@@ -97,6 +97,7 @@ impl Server {
             shell: vec!["/bin/sh".into()],
             fallback_shells: Vec::new(),
             scrollback: 100,
+            kitty_keyboard: true,
             store: Box::new(jetty_persist::JsonSessionStore::new(state.path())),
             spawner: Arc::new(jetty_pty::PtySpawner),
             queue_budget: QueueBudget::default(),

@@ -177,6 +177,7 @@ fn shown_set(
     }
 }
 
+#[allow(clippy::struct_excessive_bools)] // independent switches: config copies and dirty flags
 pub(crate) struct Router {
     model: Model,
     persist: PersistWriter,
@@ -185,6 +186,7 @@ pub(crate) struct Router {
     /// Shells to try when `shell` cannot be started.
     fallback_shells: VecDeque<Vec<String>>,
     scrollback: usize,
+    kitty_keyboard: bool,
     terms: HashMap<TerminalId, Box<dyn TerminalIo>>,
     clients: BTreeMap<WindowId, Client>,
     /// Connections without a workspace: empty windows and the tray helper.
@@ -286,6 +288,7 @@ impl Router {
             shell: cfg.shell,
             fallback_shells: cfg.fallback_shells.into(),
             scrollback: cfg.scrollback,
+            kitty_keyboard: cfg.kitty_keyboard,
             terms: HashMap::new(),
             clients: BTreeMap::new(),
             observers: BTreeMap::new(),
@@ -699,6 +702,7 @@ impl Router {
             cols: INITIAL_SIZE.0,
             rows: INITIAL_SIZE.1,
             scrollback: self.scrollback,
+            kitty_keyboard: self.kitty_keyboard,
             ..SpawnSpec::default()
         }
     }

@@ -96,6 +96,7 @@ impl TestServer {
             shell: vec!["/bin/sh".into()],
             fallback_shells: Vec::new(),
             scrollback: 1000,
+            kitty_keyboard: true,
             store: Box::new(JsonSessionStore::new(state)),
             spawner: Arc::new(PtySpawner),
             queue_budget: QueueBudget::default(),

@@ -139,10 +139,11 @@ impl TerminalHandle {
             .take_writer()
             .map_err(|e| pty_err(id, "take writer", &e))?;
 
-        let state = Arc::new(Mutex::new(TermState::new(
+        let state = Arc::new(Mutex::new(TermState::with_kitty_keyboard(
             spec.cols,
             spec.rows,
             spec.scrollback,
+            spec.kitty_keyboard,
         )));
         let (writer_tx, writer_rx) = unbounded::<WriterMsg>();
         let pending_reply = Arc::new(AtomicUsize::new(0));

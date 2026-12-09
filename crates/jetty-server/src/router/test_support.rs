@@ -46,6 +46,7 @@ pub(super) fn router() -> Router {
             shell: vec!["sh".into()],
             fallback_shells: Vec::new(),
             scrollback: 10,
+            kitty_keyboard: true,
             store: Box::new(NullStore),
             spawner: Arc::new(NoSpawner),
             queue_budget: QueueBudget::default(),

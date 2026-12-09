@@ -10,7 +10,7 @@ use parking_lot::Mutex;
 ///
 /// `TERM=xterm-256color` and `COLORTERM=truecolor` are always set in the child
 /// environment (after `env`, so they cannot be overridden by it).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct SpawnSpec {
     /// Program and arguments. Must not be empty.
     pub shell: Vec<String>,
@@ -22,8 +22,26 @@ pub struct SpawnSpec {
     pub rows: u16,
     /// Scrollback lines kept by the emulator.
     pub scrollback: usize,
+    /// Whether the terminal speaks the kitty keyboard protocol (the `[keyboard]`
+    /// setting). `Default` is on, like the setting; the server's specs set it
+    /// from its config.
+    pub kitty_keyboard: bool,
     /// Extra environment variables for the child.
     pub env: Vec<(String, String)>,
+}
+
+impl Default for SpawnSpec {
+    fn default() -> Self {
+        Self {
+            shell: Vec::new(),
+            cwd: None,
+            cols: 0,
+            rows: 0,
+            scrollback: 0,
+            kitty_keyboard: true,
+            env: Vec::new(),
+        }
+    }
 }
 
 /// Errors from starting or controlling a terminal's PTY.

@@ -215,6 +215,30 @@ pub struct TabSettings {
     pub position: TabPosition,
 }
 
+/// Keyboard settings (`[keyboard]`).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct KeyboardSettings {
+    /// Whether programs in terminals may turn on the kitty keyboard protocol
+    /// (`CSI > flags u`) and ask for its flags (`CSI ? u`). Off, the terminal
+    /// ignores both and keys arrive as legacy xterm sequences. The server reads
+    /// it at start, so it applies to terminals started after that. Default true.
+    pub kitty_protocol: bool,
+    /// Whether the window accepts input-method (IME) composition. The client
+    /// reads it and applies a change live. Default true.
+    pub ime: bool,
+}
+
+impl Default for KeyboardSettings {
+    fn default() -> Self {
+        Self {
+            kitty_protocol: true,
+            ime: true,
+        }
+    }
+}
+
 /// The cursor's shape when the program running in the terminal chose none.
 /// There is no blinking style: a blinking cursor would wake the window twice a
 /// second while idle.
@@ -596,6 +620,8 @@ pub struct Settings {
     pub tabs: TabSettings,
     /// Cursor.
     pub cursor: CursorSettings,
+    /// Keyboard (`[keyboard]`).
+    pub keyboard: KeyboardSettings,
     /// Scrollback history per terminal (at most 1,000,000). Default 10,000.
     pub scrollback_lines: usize,
     /// Emoji font family. Default `Noto Color Emoji`.
@@ -638,6 +664,7 @@ impl Default for Settings {
             colors: ColorScheme::default(),
             tabs: TabSettings::default(),
             cursor: CursorSettings::default(),
+            keyboard: KeyboardSettings::default(),
             scrollback_lines: 10_000,
             emoji_font: "Noto Color Emoji".to_owned(),
             keys: KeyOverrides::default(),
@@ -767,6 +794,18 @@ mod tests {
         assert_eq!(s.emoji_font, "Noto Color Emoji");
         assert_eq!(s.font.size_px, 14.0);
         assert_eq!(s.tabs.style, TabStyle::Wrap);
+    }
+
+    #[test]
+    fn keyboard_settings_default_and_parse() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = load(&dir.path().join("none.toml")).unwrap().keyboard;
+        assert!(d.kitty_protocol && d.ime);
+        let p = write(&dir, "[keyboard]\nkitty_protocol = false\nime = false\n");
+        let k = load(&p).unwrap().keyboard;
+        assert!(!k.kitty_protocol && !k.ime);
+        let p = write(&dir, "[keyboard]\nbogus = true\n");
+        assert!(load(&p).is_err());
     }
 
     #[test]

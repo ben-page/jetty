@@ -80,6 +80,7 @@ fn launch_args(
         cols: 80,
         rows: 24,
         scrollback: 1000,
+        kitty_keyboard: false,
         env: vec![
             ("HOME".into(), at("")),
             ("XDG_CONFIG_HOME".into(), at(".config")),
