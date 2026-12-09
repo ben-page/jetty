@@ -55,13 +55,26 @@ status=0
 target/release/latency-probe compare alacritty "$TARGET_B" --gate \
   --refresh-hz "${REFRESH_HZ:-60}" "$@" || status=$?
 
-# The jetty preset's launches leave their server and client logs, with the latency trace, here: print where
-# the key's time went, so the split lands in this run's output. Not fatal: a failed split only warns.
+# The jetty preset's launches leave their server and client logs, with the latency trace, here as jetty-<n>.log, and
+# the probe's samples of each launch as probe-<n>.log: print where the key's time went, so the split lands in this
+# run's output. Each probe log goes with its launch's jetty log (the per-key waterfall); a launch without one (it
+# never sampled) is left out, and with no probe log at all the jetty logs get the three-stage split. Not fatal: a
+# failed split only warns.
 if [[ "$TARGET_B" == jetty ]]; then
-  trace_logs=("$ROOT"/target/gate/latency-trace/*.log)
-  if [ -e "${trace_logs[0]}" ]; then
+  trace_dir="$ROOT/target/gate/latency-trace"
+  jetty_logs=() pairs=()
+  for log in "$trace_dir"/jetty-*.log; do
+    [ -e "$log" ] || continue
+    jetty_logs+=("$log")
+    probe_log="$trace_dir/probe-${log##*/jetty-}"
+    if [ -e "$probe_log" ]; then pairs+=(--probe "$probe_log" "$log"); fi
+  done
+  if [ ${#pairs[@]} -gt 0 ]; then
+    echo "== latency split (scripts/latency-split.sh --probe, each jetty launch's probe samples and trace)"
+    bash "$ROOT/scripts/latency-split.sh" "${pairs[@]}" || echo "warning: latency-split.sh failed (exit $?); the probe's result is unchanged" >&2
+  elif [ ${#jetty_logs[@]} -gt 0 ]; then
     echo "== latency split (scripts/latency-split.sh, the jetty launches' traces)"
-    bash "$ROOT/scripts/latency-split.sh" "${trace_logs[@]}" || echo "warning: latency-split.sh failed (exit $?); the probe's result is unchanged" >&2
+    bash "$ROOT/scripts/latency-split.sh" "${jetty_logs[@]}" || echo "warning: latency-split.sh failed (exit $?); the probe's result is unchanged" >&2
   fi
 fi
 exit "$status"
