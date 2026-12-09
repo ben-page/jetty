@@ -589,14 +589,14 @@ impl ClientApp {
                     } else {
                         let alone = self.ws.as_ref().is_some_and(|w| only_terminal(w, term));
                         let switcher = &self.workspaces.switcher;
-                        let in_tab = self.ws.as_ref().is_some_and(|w| alone_in_tab(w, term));
+                        let alone_in_tab = self.ws.as_ref().is_some_and(|w| alone_in_tab(w, term));
                         pane_menu(
                             ui,
                             term,
                             has_selection,
                             switcher,
                             alone,
-                            in_tab,
+                            alone_in_tab,
                             panel,
                             &styles,
                         )

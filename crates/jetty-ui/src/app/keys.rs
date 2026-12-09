@@ -275,7 +275,7 @@ impl ClientApp {
     }
 
     /// Carries out a shortcut. Splits act on the focused pane; closing,
-    /// pasting, selecting and scrolling act on the keyboard's terminal (the
+    /// promoting a pane, pasting, selecting and scrolling act on the keyboard's terminal (the
     /// scratch terminal when it has focus).
     pub(super) fn run_action(&mut self, action: Action) {
         let focused = self.focused;
@@ -303,7 +303,7 @@ impl ClientApp {
             Action::CommandPalette => Some(Command::OpenPalette),
             Action::ToggleScratch => Some(Command::ToggleScratch),
             Action::PromoteScratch => Some(Command::PromoteScratch),
-            Action::PromotePane => self.focused.map(Command::PromotePane),
+            Action::PromotePane => keys.map(Command::PromotePane),
             Action::CloseWindow => Some(Command::CloseWindow),
             Action::QuitAll => Some(Command::QuitAll),
             Action::MoveTabToNewWindow => self

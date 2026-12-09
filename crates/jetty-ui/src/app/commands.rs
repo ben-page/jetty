@@ -495,6 +495,7 @@ pub(super) fn tab_terms(tab: &TabView) -> impl Iterator<Item = TerminalId> + '_ 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jetty_config::Action;
     use jetty_protocol::{ScratchView, SplitDir};
 
     use super::super::test_support::{split, with_scratch};
@@ -584,6 +585,25 @@ mod tests {
         let mut app = ClientApp::for_test();
         app.show(split(SplitDir::Right, t(1), t(2)));
         app.run(Command::PromotePane(t(2)));
+        assert_eq!(app.take_sent(), [ClientMsg::PromotePane { term: t(2) }]);
+    }
+
+    #[test]
+    fn promote_pane_key_sends_nothing_while_the_scratch_terminal_holds_the_keyboard() {
+        let mut app = ClientApp::for_test();
+        app.show(with_scratch(split(SplitDir::Right, t(1), t(2)), t(99)));
+        app.focused = Some(t(1));
+        app.scratch.focus = true;
+        app.run_action(Action::PromotePane);
+        assert_eq!(app.take_sent(), Vec::new());
+    }
+
+    #[test]
+    fn promote_pane_key_sends_for_the_focused_split_pane() {
+        let mut app = ClientApp::for_test();
+        app.show(split(SplitDir::Right, t(1), t(2)));
+        app.focused = Some(t(2));
+        app.run_action(Action::PromotePane);
         assert_eq!(app.take_sent(), [ClientMsg::PromotePane { term: t(2) }]);
     }
 

@@ -26,6 +26,7 @@ impl Model {
             focused: t,
             custom_title: None,
         };
+        // The workspace was found above and nothing in between removes it.
         if let Some(wk) = self.workspaces.get_mut(&ws) {
             wk.tabs.insert(idx + 1, tab);
             wk.active_tab = idx + 1;
@@ -142,5 +143,6 @@ mod tests {
             model.promote_pane(ws, right),
             vec![Effect::WorkspaceChanged(ws)]
         );
+        assert_eq!(model.recently_closed(), []);
     }
 }

@@ -231,8 +231,8 @@ pub(super) fn only_terminal(ws: &WorkspaceView, term: TerminalId) -> bool {
     }
 }
 
-/// Whether `term` is the only terminal of its tab (the scratch terminal and
-/// unknown terminals are in none): it cannot be promoted to a tab.
+/// Whether `term` is its tab's only terminal (false for the scratch terminal
+/// and unknown terminals, which are in no tab): it cannot be promoted to a tab.
 pub(super) fn alone_in_tab(ws: &WorkspaceView, term: TerminalId) -> bool {
     ws.tabs
         .iter()
