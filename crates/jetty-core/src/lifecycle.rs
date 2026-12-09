@@ -8,7 +8,9 @@ use crate::command::CommandState;
 use crate::context::{ContextChange, RepoId, TerminalContext};
 use crate::ids::{IdGen, SessionId, TabId, TerminalId, WindowId, WorkspaceId};
 use crate::layout::{Layout, MAX_SPLIT_DEPTH, Removal, SplitDir};
-use crate::model::{AgentInfo, Attention, Cwd, Launch, Tab, TerminalInfo, Workspace};
+use crate::model::{
+    AgentInfo, Attention, Cwd, Launch, MAX_WORKSPACE_NAME, Tab, TerminalInfo, Workspace,
+};
 use crate::session::{AgentSessionRef, RECENTLY_CLOSED_CAP, RecentlyClosed, SessionRecord};
 
 /// Title given to a terminal before its program reports one (and after the
@@ -17,12 +19,14 @@ pub const DEFAULT_TITLE: &str = "terminal";
 
 mod command;
 mod end;
+mod names;
 mod overview;
 mod promote;
 mod scratch;
 mod windows;
 mod workspaces;
 
+use names::NameGen;
 pub use workspaces::WorkspaceDest;
 
 /// A side effect the adapter layer must carry out after a model change.
@@ -65,6 +69,8 @@ pub struct Model {
     recently: RecentlyClosed,
     /// Detached workspaces, most recently detached last.
     detached: Vec<WorkspaceId>,
+    /// Picks the names of new workspaces.
+    names: NameGen,
 }
 
 fn push_unique(fx: &mut Vec<Effect>, e: Effect) {
@@ -84,11 +90,20 @@ impl Model {
             terminals: BTreeMap::new(),
             recently: RecentlyClosed::from_loaded(RECENTLY_CLOSED_CAP, recent),
             detached: Vec::new(),
+            names: NameGen::new(0),
         }
     }
 
+    /// Seeds the names of new workspaces. [`Model::new`] uses seed 0, so tests stay deterministic; the server
+    /// passes a seed from the clock and process id.
+    #[must_use]
+    pub fn with_name_seed(mut self, seed: u64) -> Self {
+        self.names = NameGen::new(seed);
+        self
+    }
+
     /// Shows a workspace in window `w`: the most recently detached one, else
-    /// a new `workspace-N` with one tab.
+    /// a new readable-named workspace (`brave-otter`) with one tab.
     pub fn attach_window(&mut self, w: WindowId, now_unix: u64) -> (WorkspaceId, Vec<Effect>) {
         self.attach_window_with(w, now_unix, None, Launch::default())
     }
@@ -112,7 +127,7 @@ impl Model {
         self.attach_window_to_new(w, cwd, launch)
     }
 
-    /// Creates an empty workspace with the lowest free `workspace-N` name.
+    /// Creates an empty workspace with a generated, unused two-word name.
     /// With no window to show it, it joins the detached list.
     fn create_workspace(
         &mut self,
@@ -120,7 +135,11 @@ impl Model {
         detached_at: Option<u64>,
     ) -> WorkspaceId {
         let id: WorkspaceId = self.ids.next();
-        let name = self.free_workspace_name();
+        let workspaces = &self.workspaces;
+        let name = self.names.next_free(
+            |n| workspaces.values().any(|w| w.name == n),
+            MAX_WORKSPACE_NAME,
+        );
         self.workspaces.insert(
             id,
             Workspace {
@@ -194,14 +213,6 @@ impl Model {
             agent,
             profile,
         });
-    }
-
-    fn free_workspace_name(&self) -> String {
-        // n workspaces use at most n names, so one of 1..=n+1 is free.
-        (1..=self.workspaces.len() + 1)
-            .map(|n| format!("workspace-{n}"))
-            .find(|name| self.workspaces.values().all(|w| &w.name != name))
-            .unwrap_or_default()
     }
 
     /// Detaches the workspace shown in `w`; its terminals keep running.
@@ -781,7 +792,7 @@ mod tests {
         let (ws, fx) = m.attach_window(w(1), 100);
         assert_eq!(spawned(&fx).len(), 1);
         let wk = m.workspace(ws).unwrap();
-        assert_eq!(wk.name, "workspace-1");
+        assert!(wk.name.contains('-'), "{}", wk.name);
         assert_eq!(wk.tabs.len(), 1);
         assert_eq!(wk.shown_in, Some(w(1)));
         assert!(fx.contains(&Effect::WorkspaceChanged(ws)));
@@ -809,7 +820,7 @@ mod tests {
         assert_ne!(a, b);
         assert_eq!(m.workspace(a).unwrap().shown_in, Some(w(1)));
         assert_eq!(m.workspace(b).unwrap().shown_in, Some(w(2)));
-        assert_eq!(m.workspace(b).unwrap().name, "workspace-2");
+        assert_ne!(m.workspace(a).unwrap().name, m.workspace(b).unwrap().name);
     }
 
     #[test]
@@ -824,14 +835,26 @@ mod tests {
     }
 
     #[test]
-    fn workspace_name_uses_lowest_free_number() {
+    fn new_workspaces_get_generated_unique_names() {
         let mut m = Model::new(vec![]);
-        let (a, _) = m.attach_window(w(1), 1);
-        let (_b, _) = m.attach_window(w(2), 1);
-        let t = first_terminal(&m, a);
-        m.close_terminal(t, 5); // workspace-1 gone
-        let (c, _) = m.attach_window(w(3), 6);
-        assert_eq!(m.workspace(c).unwrap().name, "workspace-1");
+        let names: Vec<String> = (1..=3)
+            .map(|i| {
+                let (ws, _) = m.attach_window(w(i), 1);
+                m.workspace(ws).unwrap().name.clone()
+            })
+            .collect();
+        for n in &names {
+            let (adj, noun) = n.split_once('-').expect("two words");
+            assert!(
+                adj.bytes()
+                    .chain(noun.bytes())
+                    .all(|b| b.is_ascii_lowercase()),
+                "{n}"
+            );
+        }
+        assert_ne!(names[0], names[1]);
+        assert_ne!(names[1], names[2]);
+        assert_ne!(names[0], names[2]);
     }
 
     #[test]

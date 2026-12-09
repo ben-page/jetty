@@ -122,11 +122,12 @@ mod tests {
 
     #[test]
     fn move_tab_to_new_workspace_creates_a_detached_workspace() {
-        let (mut m, a, _b) = two_windows();
+        let (mut m, a, b) = two_windows();
         let tab = tab_ids(&m, a)[1];
         let (ws, fx) = m.move_tab_to_new_workspace(a, tab, 5).unwrap();
         let wk = m.workspace(ws).unwrap();
-        assert_eq!(wk.name, "workspace-3");
+        assert_ne!(wk.name, m.workspace(a).unwrap().name);
+        assert_ne!(wk.name, m.workspace(b).unwrap().name);
         assert_eq!(tab_ids(&m, ws), vec![tab]);
         assert_eq!(wk.shown_in, None);
         assert_eq!(m.workspace(a).unwrap().tabs.len(), 1);
@@ -158,9 +159,10 @@ mod tests {
             m.move_tab_to_new_workspace(WorkspaceId::from(999), tab, 5)
                 .is_none()
         );
-        // No workspace was created: the next free name is still workspace-3.
-        let (c, _) = m.attach_window(w(9), 6);
-        assert_eq!(m.workspace(c).unwrap().name, "workspace-3");
+        // No workspace was created: the next attach adds exactly one.
+        let before = m.workspaces.len();
+        m.attach_window(w(9), 6);
+        assert_eq!(m.workspaces.len(), before + 1);
     }
 
     #[test]
@@ -289,7 +291,7 @@ mod tests {
 
         assert_ne!(fresh, three);
         let wk = m.workspace(fresh).unwrap();
-        assert_eq!(wk.name, "workspace-2");
+        assert_ne!(wk.name, m.workspace(three).unwrap().name);
         assert_eq!(wk.shown_in, Some(w(4)));
         assert_eq!(wk.detached_at, None);
         assert_eq!(wk.tabs.len(), 1);

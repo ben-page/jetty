@@ -333,7 +333,8 @@ mod tests {
         m.split(ws, t, SplitDir::Down, None);
         let wk = m.workspace(ws).expect("workspace");
         let v = workspace_view(wk, &m, &inputs(&|_| None, &board));
-        assert_eq!(v.name, "workspace-1");
+        assert_eq!(v.name, wk.name);
+        assert!(v.name.contains('-'), "{}", v.name);
         assert_eq!(v.tabs.len(), 1);
         assert_eq!(v.tabs[0].layout.nodes.len(), 3);
         assert!(matches!(

@@ -299,7 +299,7 @@ impl Router {
         let activity = Arc::new(OutputActivity::default());
         let helper = Helper::new(cfg.helper, tx.clone(), cfg.helper_wanted);
         Ok(Self {
-            model: Model::new(recent),
+            model: Model::new(recent).with_name_seed(name_seed()),
             persist,
             spawner: cfg.spawner,
             shell: cfg.shell,
@@ -959,4 +959,13 @@ fn stream(
         })
         .collect();
     link.out.show(shown);
+}
+
+/// Seed for new workspace names: the start time's nanoseconds XOR the process id, so servers differ.
+#[allow(clippy::cast_possible_truncation)] // Only the low bits matter for a seed.
+fn name_seed() -> u64 {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
+    nanos ^ u64::from(std::process::id())
 }

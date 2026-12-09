@@ -5,12 +5,21 @@ mod common;
 use common::{TestServer, active_terms, attach, canonical_tempdir, leaves};
 use jetty_protocol::{ClientMsg, LayoutNode, Pos, PosRange, SplitDir, TabId, TerminalId};
 
+/// A generated name: two lowercase words joined by a dash.
+fn is_generated(name: &str) -> bool {
+    name.split_once('-').is_some_and(|(a, b)| {
+        [a, b]
+            .iter()
+            .all(|p| !p.is_empty() && p.bytes().all(|c| c.is_ascii_lowercase()))
+    })
+}
+
 #[test]
 fn attach_gets_workspace_and_full_update() {
     let server = TestServer::start();
     let mut c = server.connect();
     let ws = c.wait_workspace(|w| w.tabs.len() == 1);
-    assert_eq!(ws.name, "workspace-1");
+    assert!(is_generated(&ws.name), "{}", ws.name);
     assert_eq!(ws.active_tab, 0);
     let t = active_terms(&ws);
     assert_eq!(t.len(), 1);
@@ -56,8 +65,9 @@ fn second_client_gets_separate_workspace() {
     let w1 = c1.workspace.clone().expect("ws1");
     let w2 = c2.workspace.clone().expect("ws2");
     assert_ne!(w1.id, w2.id);
-    assert_eq!(w1.name, "workspace-1");
-    assert_eq!(w2.name, "workspace-2");
+    assert!(is_generated(&w1.name), "{}", w1.name);
+    assert!(is_generated(&w2.name), "{}", w2.name);
+    assert_ne!(w1.name, w2.name);
     assert_ne!(t1, t2);
     // Each client sees only its own terminal.
     c1.type_str(t1, "echo one$((0+1))\n");
