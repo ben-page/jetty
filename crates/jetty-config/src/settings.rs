@@ -419,7 +419,7 @@ impl Default for StatusSettings {
 }
 
 /// Largest status threshold, in seconds (one day).
-const MAX_STATUS_SECS: u32 = 86_400;
+pub(crate) const MAX_STATUS_SECS: u32 = 86_400;
 
 impl StatusSettings {
     /// Each threshold is within 1..=[`MAX_STATUS_SECS`].
@@ -674,7 +674,7 @@ impl Default for Settings {
             cursor: CursorSettings::default(),
             keyboard: KeyboardSettings::default(),
             scrollback_lines: 10_000,
-            emoji_font: "Noto Color Emoji".to_owned(),
+            emoji_font: DEFAULT_EMOJI_FONT.to_owned(),
             keys: KeyOverrides::default(),
             shell: None,
             profiles: default_profiles(),
@@ -693,7 +693,11 @@ impl Default for Settings {
     }
 }
 
-const MAX_SCROLLBACK: usize = 1_000_000;
+/// Largest `scrollback_lines`.
+pub(crate) const MAX_SCROLLBACK: usize = 1_000_000;
+
+/// The default `emoji_font`.
+pub(crate) const DEFAULT_EMOJI_FONT: &str = "Noto Color Emoji";
 
 impl Settings {
     /// Checks value ranges and that the key bindings resolve.

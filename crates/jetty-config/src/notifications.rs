@@ -1,9 +1,9 @@
 //! Notification rules and the tray switch.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// When a notification may show.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum NotifyWhen {

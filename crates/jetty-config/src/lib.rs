@@ -6,6 +6,7 @@
 //! key type.
 #![forbid(unsafe_code)]
 
+mod catalogue;
 mod keys;
 mod notifications;
 mod profiles;
@@ -14,6 +15,7 @@ mod settings;
 mod watch;
 mod write;
 
+pub use catalogue::{Applies, Category, Entry, Kind, entries, entry};
 pub use keys::{Action, Chord, bindings, default_bindings, parse_chord};
 pub use notifications::{NotificationSettings, NotifyWhen, TraySettings};
 pub use profiles::{

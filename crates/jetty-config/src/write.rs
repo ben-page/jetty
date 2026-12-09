@@ -30,21 +30,14 @@ impl SettingChange {
     /// The general edit this change stands for.
     #[must_use]
     pub fn edit(&self) -> SettingEdit {
-        // Floats go through the `f32`'s shortest decimal, so 14.1f32 is
-        // written 14.1, not 14.100000381.
-        let float = |px: f32| {
-            SettingValue::Float(
-                px.to_string()
-                    .parse::<f64>()
-                    .unwrap_or_else(|_| f64::from(px)),
-            )
-        };
         let (key, value) = match self {
             Self::TabStyle(style) => ("tabs.style", SettingValue::Str(style.as_str().to_owned())),
             Self::TabPosition(pos) => ("tabs.position", SettingValue::Str(pos.as_str().to_owned())),
-            Self::FontSize(px) => ("font.size_px", float(*px)),
+            Self::FontSize(px) => ("font.size_px", SettingValue::from_f32(*px)),
             Self::TrayEnabled(on) => ("tray.enabled", SettingValue::Bool(*on)),
-            Self::ActivityPanelWidth(px) => ("activity_panel.width_px", float(*px)),
+            Self::ActivityPanelWidth(px) => {
+                ("activity_panel.width_px", SettingValue::from_f32(*px))
+            }
         };
         SettingEdit {
             key,
@@ -67,6 +60,16 @@ pub enum SettingValue {
 }
 
 impl SettingValue {
+    /// An `f32` setting as a [`SettingValue::Float`], through the `f32`'s
+    /// shortest decimal, so 14.1f32 is 14.1, not 14.100000381.
+    pub(crate) fn from_f32(v: f32) -> Self {
+        Self::Float(
+            v.to_string()
+                .parse::<f64>()
+                .unwrap_or_else(|_| f64::from(v)),
+        )
+    }
+
     fn to_toml(&self) -> Value {
         match self {
             Self::Bool(b) => Value::from(*b),
