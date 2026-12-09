@@ -747,7 +747,7 @@ pub(super) mod test_support {
             .collect()
     }
 
-    /// Two windows (workspace-1, workspace-2); workspace-1 gets a second tab.
+    /// Two windows (two workspaces); the first gets a second tab.
     pub fn two_windows() -> (Model, WorkspaceId, WorkspaceId) {
         let mut m = Model::new(vec![]);
         let (a, _) = m.attach_window(w(1), 1);

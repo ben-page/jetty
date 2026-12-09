@@ -78,7 +78,7 @@ impl Model {
         Some(vec![Effect::WorkspaceChanged(ws)])
     }
 
-    /// Shows a new `workspace-N` (lowest free name) with one tab started in
+    /// Shows a new generated-name workspace with one tab started in
     /// `cwd` in window `w` (New Window), running `launch`. Never takes a
     /// detached workspace.
     pub fn attach_window_to_new(

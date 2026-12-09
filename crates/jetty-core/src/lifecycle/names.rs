@@ -31,6 +31,9 @@ pub(crate) struct NameGen {
 /// Random draws tried before walking the pairs in order.
 const DRAWS: usize = 64;
 
+/// Numeric suffixes tried before giving up on uniqueness.
+const SUFFIXES: usize = 10_000;
+
 impl NameGen {
     pub(crate) fn new(seed: u64) -> Self {
         Self { state: seed }
@@ -71,13 +74,17 @@ impl NameGen {
             }
         }
         let base = format!("{}-{}", ADJECTIVES[0], NOUNS[0]);
-        (2usize..)
-            .find_map(|k| {
-                let suffix = format!("-{k}");
-                let room = cap.saturating_sub(suffix.len());
-                fits(&format!("{}{suffix}", cut_chars(&base, room)))
-            })
-            .unwrap_or_default()
+        // Bounded so it always returns. A cap shorter than the suffix trims it, so a name can repeat only when
+        // `cap` is too small to tell 10 000 workspaces apart; the cap is 256 in practice.
+        let candidate = |k: usize| {
+            let suffix = format!("-{k}");
+            let room = cap.saturating_sub(suffix.len());
+            cut_chars(&format!("{}{suffix}", cut_chars(&base, room)), cap).to_owned()
+        };
+        (2..SUFFIXES)
+            .map(candidate)
+            .find(|name| !taken(name))
+            .unwrap_or_else(|| candidate(SUFFIXES))
     }
 }
 
@@ -143,6 +150,22 @@ mod tests {
         let got = NameGen::new(5).next_free(|n| n == cut, 4);
         assert_ne!(got, cut);
         assert!(got.chars().count() <= 4, "{got}");
+    }
+
+    #[test]
+    fn a_tiny_cap_with_everything_taken_still_returns() {
+        // Every candidate is taken: the old unbounded fallback never returned (the counter turns that hang into a
+        // failure).
+        let calls = std::cell::Cell::new(0_u32);
+        let got = NameGen::new(5).next_free(
+            |_| {
+                calls.set(calls.get() + 1);
+                assert!(calls.get() < 100_000, "next_free is not bounded");
+                true
+            },
+            2,
+        );
+        assert!(got.chars().count() <= 2, "{got}");
     }
 
     #[test]

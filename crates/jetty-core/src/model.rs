@@ -128,7 +128,7 @@ pub(crate) fn cut_chars(s: &str, max: usize) -> &str {
 pub struct Workspace {
     /// The workspace's id.
     pub id: WorkspaceId,
-    /// Display name: `workspace-N` until renamed or adopted by a repo; at
+    /// Display name: a generated two-word name (`brave-otter`) until renamed or adopted by a repo; at
     /// most [`MAX_WORKSPACE_NAME`] characters.
     pub name: String,
     /// The repo this workspace belongs to, if any (see `Model::adopt_repo`).
