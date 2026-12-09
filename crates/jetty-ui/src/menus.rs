@@ -12,9 +12,10 @@ use egui::{Atom, Button, Checkbox, Color32, RichText, Stroke, Ui};
 use jetty_config::{Action, Chord, Profile, TabPosition, TabStyle};
 use jetty_core::FocusDir;
 use jetty_protocol::{
-    MAX_TITLE, SessionId, SessionView, SplitDir, TabView, TerminalId, WorkspaceId,
+    MAX_TITLE, SessionId, SessionView, SplitDir, StatusView, TabView, TerminalId, WorkspaceId,
 };
 
+use crate::chrome::ChromeColors;
 use crate::menu_keys::MenuBarMode;
 use crate::menu_tree::{Entry, EntryKind, MenuId, TOP_MENUS, TopMenu, assign_letters, letter_span};
 use crate::workspaces::{SwitcherEntry, entry_label};
@@ -179,6 +180,28 @@ pub struct PanelItem {
     pub too_narrow: bool,
 }
 
+/// The Overview button at the bar's right end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OverviewButton {
+    /// Terminals that need the user (the badge); 0 draws no badge.
+    pub count: u32,
+    /// The Overview is open (the button is drawn pressed).
+    pub open: bool,
+    /// Draw the button. False in a window with no workspace, where the
+    /// Overview is all the window shows and the button would close it.
+    pub shown: bool,
+}
+
+/// The badge's text: nothing for 0, the count up to 99, then `99+`.
+#[must_use]
+pub fn badge_text(count: u32) -> Option<String> {
+    match count {
+        0 => None,
+        1..=99 => Some(count.to_string()),
+        _ => Some("99+".to_owned()),
+    }
+}
+
 /// The window's menu bar. Returns the command picked this frame, if any.
 ///
 /// With menu mode off and every menu closed it draws only the `&'static`
@@ -191,6 +214,8 @@ pub fn menu_bar(
     cx: &MenuContext<'_>,
     mode: &MenuBarMode,
     highlight: Option<usize>,
+    colors: &ChromeColors,
+    overview: OverviewButton,
 ) -> Option<Command> {
     let mut picked = None;
     egui::MenuBar::new().ui(ui, |ui| {
@@ -204,8 +229,63 @@ pub fn menu_bar(
         } else {
             keyboard::keyboard_bar(ui, cx, mode, highlight, &mut picked);
         }
+        if overview.shown {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if overview_button(ui, colors, overview) {
+                    picked = Some(Command::OpenOverview);
+                }
+            });
+        }
     });
     picked
+}
+
+/// Draws the Overview button and its badge; true when clicked.
+fn overview_button(ui: &mut Ui, colors: &ChromeColors, overview: OverviewButton) -> bool {
+    const LABEL: &str = "Overview";
+    const PAD: egui::Vec2 = egui::vec2(10.0, 5.0);
+    let body = egui::TextStyle::Button.resolve(ui.style());
+    let label = ui
+        .painter()
+        .layout_no_wrap(LABEL.to_owned(), body, colors.text);
+    // Only a non-zero count allocates; the bar draws every frame.
+    let badge = badge_text(overview.count).map(|text| {
+        let font = crate::chrome::medium(11.0);
+        ui.painter().layout_no_wrap(text, font, colors.bg)
+    });
+    let pill_pad = egui::vec2(6.0, 1.0);
+    let gap = 6.0;
+    let pill = badge.as_ref().map(|g| g.size() + pill_pad * 2.0);
+    let content_w = label.size().x + pill.map_or(0.0, |p| gap + p.x);
+    let height = label.size().y + PAD.y * 2.0;
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(content_w + PAD.x * 2.0, height),
+        egui::Sense::click(),
+    );
+    let fill = if overview.open {
+        colors.active
+    } else if response.hovered() {
+        colors.hover
+    } else {
+        Color32::TRANSPARENT
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, 6.0, fill);
+    let mut x = rect.left() + PAD.x;
+    painter.galley(
+        egui::pos2(x, rect.center().y - label.size().y / 2.0),
+        label.clone(),
+        colors.text,
+    );
+    x += label.size().x;
+    if let (Some(galley), Some(size)) = (badge, pill) {
+        let pill_rect =
+            egui::Rect::from_min_size(egui::pos2(x + gap, rect.center().y - size.y / 2.0), size);
+        let color = crate::status::marker(StatusView::NeedsYou).map_or(colors.text, |m| m.color);
+        painter.rect_filled(pill_rect, size.y / 2.0, color);
+        painter.galley(pill_rect.min + pill_pad, galley, colors.bg);
+    }
+    response.clicked()
 }
 
 /// The entries of the level `path` opens (see

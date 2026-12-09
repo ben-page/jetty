@@ -19,7 +19,7 @@ use super::activity_view::{min_grid_width, panel_item};
 use super::workspaces::only_terminal;
 use super::{ClientApp, Confirmed, Dialog, Link, NOTICE_TIME};
 use crate::conn::ConnState;
-use crate::menus::{Command, menu_bar, pane_menu, scratch_menu};
+use crate::menus::{Command, OverviewButton, menu_bar, pane_menu, scratch_menu};
 use crate::panes::{GRAB, PANE_PAD, panel_split, separators};
 use crate::tabs::{TabBarModel, tab_bar};
 use crate::term_view::{grid_fit_delta, sel_range};
@@ -133,7 +133,19 @@ impl ClientApp {
             .show_separator_line(false)
             .show(ui, |ui| {
                 let cx = self.menu_context();
-                picked = menu_bar(ui, &cx, &self.menu.mode, self.menu.highlight);
+                let overview = OverviewButton {
+                    count: self.needs_you,
+                    open: self.overview.is_some(),
+                    shown: cx.has_workspace,
+                };
+                picked = menu_bar(
+                    ui,
+                    &cx,
+                    &self.menu.mode,
+                    self.menu.highlight,
+                    &self.chrome,
+                    overview,
+                );
             });
         if picked.is_some() {
             // Picked with the mouse from menu mode's drop-down.

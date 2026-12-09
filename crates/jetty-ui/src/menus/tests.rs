@@ -1036,3 +1036,83 @@ fn a_window_with_no_workspace_disables_what_needs_one() {
         assert!(enabled(&e), "{command:?} is disabled");
     }
 }
+
+#[test]
+fn badge_counts_and_caps() {
+    assert_eq!(badge_text(0), None);
+    assert_eq!(badge_text(1).as_deref(), Some("1"));
+    assert_eq!(badge_text(99).as_deref(), Some("99"));
+    assert_eq!(badge_text(100).as_deref(), Some("99+"));
+}
+
+/// Runs one headless frame of the menu bar (menu mode off) and returns
+/// what it picked.
+fn bar_frame(
+    ctx: &egui::Context,
+    f: &Fixture,
+    overview: OverviewButton,
+    events: Vec<egui::Event>,
+) -> Option<Command> {
+    let colors = crate::chrome::chrome_colors(&jetty_config::scheme("crisp-dark").unwrap());
+    let mut picked = None;
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 200.0),
+            )),
+            events,
+            ..Default::default()
+        },
+        |ui| {
+            picked = menu_bar(ui, &full(f), &MenuBarMode::Off, None, &colors, overview);
+        },
+    );
+    out.textures_delta.clear();
+    picked
+}
+
+fn click_at(pos: egui::Pos2) -> Vec<egui::Event> {
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    vec![egui::Event::PointerMoved(pos), button(true), button(false)]
+}
+
+#[test]
+fn the_overview_button_sits_at_the_right_and_a_click_opens_it() {
+    let f = fixture();
+    let ctx = egui::Context::default();
+    ctx.set_fonts(crate::chrome::fonts());
+    let shown = OverviewButton {
+        count: 3,
+        open: false,
+        shown: true,
+    };
+    let _ = bar_frame(&ctx, &f, shown, vec![]);
+    let at = egui::pos2(780.0, 15.0);
+    let _ = bar_frame(&ctx, &f, shown, vec![egui::Event::PointerMoved(at)]);
+    assert_eq!(
+        bar_frame(&ctx, &f, shown, click_at(at)),
+        Some(Command::OpenOverview)
+    );
+}
+
+#[test]
+fn no_button_when_the_window_has_no_workspace() {
+    let f = fixture();
+    let ctx = egui::Context::default();
+    ctx.set_fonts(crate::chrome::fonts());
+    let hidden = OverviewButton {
+        count: 3,
+        open: false,
+        shown: false,
+    };
+    let _ = bar_frame(&ctx, &f, hidden, vec![]);
+    let at = egui::pos2(780.0, 15.0);
+    let _ = bar_frame(&ctx, &f, hidden, vec![egui::Event::PointerMoved(at)]);
+    assert_eq!(bar_frame(&ctx, &f, hidden, click_at(at)), None);
+}
