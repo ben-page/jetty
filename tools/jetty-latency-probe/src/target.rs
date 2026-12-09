@@ -285,20 +285,29 @@ impl Target {
                 );
                 prepare_jetty_root(&root)?;
                 let logs = JETTY_LOGS.map(|name| root.join(name));
-                running.trace_copy = Some((logs.to_vec(), next_trace_log(trace_dir)?));
+                let copy_to = next_trace_log(trace_dir)?;
+                running.trace_copy = Some((logs.to_vec(), copy_to.clone()));
                 let socket = root.join(JETTY_SOCKET);
                 let [server_log, client_log] = &logs;
-                running.start(
-                    "jetty-server",
-                    &jetty_server_line(server),
-                    &env,
-                    Some(server_log),
-                )?;
-                running.wait_for_socket("jetty-server", |table| {
-                    path_socket_listening(table, &socket)
-                })?;
-                let client_line = jetty_client_line(client, maximized);
-                running.start("jetty", &client_line, &env, Some(client_log))?;
+                // The private root goes when `running` drops, after the logs
+                // are copied to `copy_to`: a failure names that file.
+                running
+                    .start(
+                        "jetty-server",
+                        &jetty_server_line(server),
+                        &env,
+                        Some(server_log),
+                    )
+                    .and_then(|()| {
+                        running.wait_for_socket("jetty-server", |table| {
+                            path_socket_listening(table, &socket)
+                        })
+                    })
+                    .and_then(|()| {
+                        let client_line = jetty_client_line(client, maximized);
+                        running.start("jetty", &client_line, &env, Some(client_log))
+                    })
+                    .map_err(|e| naming_log(&e, &copy_to))?;
             }
         }
         Ok(running)
@@ -448,6 +457,18 @@ fn next_trace_log(trace_dir: &Path) -> io::Result<PathBuf> {
     }
     std::fs::create_dir_all(trace_dir)?;
     Ok(trace_dir.join(format!("jetty-{n}.log")))
+}
+
+/// `e` with where the failed launch's server and client stderr can be read:
+/// the file the logs are copied to when the launch ends.
+fn naming_log(e: &io::Error, log: &Path) -> io::Error {
+    io::Error::new(
+        e.kind(),
+        format!(
+            "{e} (the server and client logs are copied to {})",
+            log.display()
+        ),
+    )
 }
 
 /// Writes the `logs` that exist, in order, into `to` (replacing it), creating
@@ -1008,6 +1029,32 @@ Num       RefCount Protocol Flags    Type St Inode Path
         )
         .spawn()
         .unwrap()
+    }
+
+    #[test]
+    fn a_failed_jetty_launch_names_its_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let trace_dir = dir.path().join("trace");
+        // The server binary does not exist: the spawn fails.
+        let missing = Target::Jetty {
+            server: dir.path().join("no-such-server"),
+            client: dir.path().join("no-such-client"),
+            trace_dir: trace_dir.clone(),
+        };
+        let err = missing.spawn(false).err().unwrap();
+        let text = err.to_string();
+        assert!(text.contains("starting jetty-server"), "{text}");
+        assert!(text.contains(trace_dir.to_str().unwrap()), "{text}");
+        assert!(text.contains("jetty-"), "{text}");
+        assert!(text.contains(".log"), "{text}");
+        // The server exits at once and never listens.
+        let exits = Target::Jetty {
+            server: PathBuf::from("/bin/true"),
+            client: dir.path().join("no-such-client"),
+            trace_dir: trace_dir.clone(),
+        };
+        let text = exits.spawn(false).err().unwrap().to_string();
+        assert!(text.contains(trace_dir.to_str().unwrap()), "{text}");
     }
 
     #[test]

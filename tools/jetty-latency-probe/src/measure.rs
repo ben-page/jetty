@@ -328,7 +328,6 @@ impl<S: FrameSource, K: Keyboard, R: Rng> Ports<'_, S, K, R> {
             return Err(MeasureError::Cancelled);
         }
         (self.progress)(Progress::Launching { label, block, of });
-        let evicted_before = self.source.evicted_frames();
         let mut running =
             target
                 .launch(self.options.maximized)
@@ -388,6 +387,9 @@ impl<S: FrameSource, K: Keyboard, R: Rng> Ports<'_, S, K, R> {
                 false
             }
         };
+        // Only drops while keys are being typed count: the launch, settle,
+        // calibration and teardown drops are not the sampling's.
+        let evicted_before = probe.source.evicted_frames();
         let samples = match probe.sample_while(region, self.rng, &mut alive) {
             Err(ProbeError::TargetGone) => {
                 let source = gone
@@ -397,12 +399,12 @@ impl<S: FrameSource, K: Keyboard, R: Rng> Ports<'_, S, K, R> {
             }
             other => other.map_err(probe_error)?,
         };
+        let evicted = probe.source.evicted_frames().saturating_sub(evicted_before);
         (self.progress)(Progress::Sampled {
             label,
             samples: &samples,
         });
         drop(running);
-        let evicted = self.source.evicted_frames().saturating_sub(evicted_before);
         Ok(BlockResult {
             region,
             samples,
@@ -541,6 +543,89 @@ mod tests {
         fn keys(&self) -> Vec<Key> {
             self.screen.borrow().log.clone()
         }
+    }
+
+    /// A source that counts the frames it hands out as evictions while `sampling`
+    /// is set, and whose counter the test can also bump from outside sampling.
+    struct EvictingSource {
+        inner: crate::probe::fakes::FakeSource,
+        evicted: Rc<std::cell::Cell<u64>>,
+        sampling: Rc<std::cell::Cell<bool>>,
+        during_sampling: Rc<std::cell::Cell<u64>>,
+    }
+
+    impl EvictingSource {
+        fn tick(&self) {
+            if self.sampling.get() {
+                self.evicted.set(self.evicted.get() + 1);
+                self.during_sampling.set(self.during_sampling.get() + 1);
+            }
+        }
+    }
+
+    impl FrameSource for EvictingSource {
+        fn next_frame(
+            &mut self,
+            timeout: Duration,
+        ) -> Result<Option<crate::frame::Frame>, ProbeError> {
+            self.tick();
+            self.inner.next_frame(timeout)
+        }
+        fn current(&mut self, timeout: Duration) -> Result<crate::frame::Frame, ProbeError> {
+            self.tick();
+            self.inner.current(timeout)
+        }
+        fn evicted_frames(&self) -> u64 {
+            self.evicted.get()
+        }
+    }
+
+    #[test]
+    fn only_evictions_while_sampling_are_reported() {
+        let mut rig = Rig::new();
+        let (a, b) = (rig.target("a", ms(10)), rig.target("b", ms(20)));
+        let evicted = Rc::new(std::cell::Cell::new(0));
+        let sampling = Rc::new(std::cell::Cell::new(false));
+        let during = Rc::new(std::cell::Cell::new(0));
+        let mut source = EvictingSource {
+            inner: rig.source,
+            evicted: Rc::clone(&evicted),
+            sampling: Rc::clone(&sampling),
+            during_sampling: Rc::clone(&during),
+        };
+        let report = compare(
+            &mut source,
+            &mut rig.keyboard,
+            (&a, &b),
+            &options(4),
+            &CompareOptions {
+                blocks: 1,
+                refresh_hz: 60.0,
+            },
+            &mut StdRng::seed_from_u64(1),
+            &mut |p| match p {
+                // Drops while launching and settling, and right before sampling.
+                Progress::Launching { .. } => evicted.set(evicted.get() + 100),
+                Progress::Calibrated { .. } => {
+                    evicted.set(evicted.get() + 1000);
+                    sampling.set(true);
+                }
+                // Drops at teardown.
+                Progress::Sampled { .. } => {
+                    sampling.set(false);
+                    evicted.set(evicted.get() + 10_000);
+                }
+                Progress::Recalibrating { .. } => {}
+            },
+        )
+        .unwrap();
+        let total = during.get();
+        assert!(total > 0, "sampling never read a frame");
+        // `Calibrated` is reported before sampling begins and `Sampled` after
+        // it ends, so their bumps and the launch bumps are outside the delta.
+        assert_eq!(report.evicted_a + report.evicted_b, total);
+        assert!(report.evicted_a > 0 && report.evicted_b > 0);
+        assert!(report.evicted_a < 100 && report.evicted_b < 100);
     }
 
     #[test]
