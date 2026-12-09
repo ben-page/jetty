@@ -374,4 +374,23 @@ mod tests {
         let mut f = f;
         assert!(f.alpha(5.0, false).abs() < 1e-6);
     }
+
+    #[test]
+    fn drag_step_saturates_huge_differences() {
+        assert_eq!(drag_step(0, u32::MAX), DragStep::Scroll(i32::MAX));
+        assert_eq!(drag_step(u32::MAX, 1), DragStep::Scroll(i32::MIN));
+        // The edges of the i32 range are exact.
+        assert_eq!(drag_step(0, 2_147_483_647), DragStep::Scroll(i32::MAX));
+        assert_eq!(drag_step(1 << 31, 0), DragStep::ToBottom);
+    }
+
+    #[test]
+    fn target_offset_inverts_thumb_with_a_long_history() {
+        let history = 100_000;
+        for offset in [0, 1, 50_000, 99_999, history] {
+            let s = sb(24, history, offset);
+            let top = thumb(lane(), &s).expect("a thumb").top();
+            assert_eq!(target_offset(lane(), &s, 0.0, top), offset, "at {offset}");
+        }
+    }
 }
