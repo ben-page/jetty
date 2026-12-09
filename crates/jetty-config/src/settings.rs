@@ -439,7 +439,7 @@ pub const ACTIVITY_PANEL_WIDTH_MAX: f32 = 1200.0;
 pub struct ActivityPanelSettings {
     /// Which side of the terminal it sits on. Default right.
     pub side: PanelSide,
-    /// Its width in points (160.0..=1200.0). Default 360.0.
+    /// Its width in points ([`ACTIVITY_PANEL_WIDTH_MIN`]..=[`ACTIVITY_PANEL_WIDTH_MAX`]). Default 360.0.
     pub width_px: f32,
     /// Whether it opens by itself for a terminal with a detected agent.
     /// Default `true`.
@@ -457,7 +457,7 @@ impl Default for ActivityPanelSettings {
 }
 
 impl ActivityPanelSettings {
-    /// The width is within 160.0..=1200.0 (which also rules out NaN).
+    /// The width is within [`ACTIVITY_PANEL_WIDTH_MIN`]..=[`ACTIVITY_PANEL_WIDTH_MAX`] (which also rules out NaN).
     fn validate(&self) -> Result<(), String> {
         if !(ACTIVITY_PANEL_WIDTH_MIN..=ACTIVITY_PANEL_WIDTH_MAX).contains(&self.width_px) {
             return Err(format!(

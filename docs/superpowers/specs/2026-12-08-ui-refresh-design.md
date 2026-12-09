@@ -226,7 +226,6 @@ toolbar, rows and footer; `frame.rs` lays out the panel, scrim and the wider lis
   brainstorm mockups used the values above.
 - Which Inter files to bundle (static Regular and Medium, or the variable font if egui renders it correctly), keeping
   the binary growth under about 1 MB.
-- How the scrollbar maps a drag onto the existing scroll messages, if they are relative only.
 - Tests: the pure parts (row ordering, search matching, filter visibility, tab width with hover and markers, scheme
   values, panel geometry) get unit tests first.
 - Measure every tab's width with the active tab's heavier weight, so selecting a tab never changes widths. Reserve the
