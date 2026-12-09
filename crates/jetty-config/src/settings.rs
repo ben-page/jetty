@@ -462,13 +462,13 @@ impl ActivityPanelSettings {
 
 /// Terminal colors.
 ///
-/// Defaults are the v0 spike palette: foreground `#d8d8d8`, background
-/// `#181818`, the spike's 16 ANSI colors, cursor `#d8d8d8` (same as the
-/// foreground) and selection `#373b41` (a muted blue-grey that keeps text
+/// Defaults are the `crisp-dark` scheme: foreground `#dadada`, background
+/// `#1b1c1f`, Crisp's 16 ANSI colors, cursor `#dadada` (same as the
+/// foreground) and selection `#213546` (a muted blue that keeps text
 /// readable on the default background).
 ///
 /// In the file this is the `[colors]` table: `scheme = "<name>"` picks a
-/// named scheme (see [`crate::SCHEME_NAMES`]; default `jetty-dark`) and any
+/// named scheme (see [`crate::SCHEME_NAMES`]; default `crisp-dark`) and any
 /// other key overrides that field of it.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(try_from = "ColorsFile")]
@@ -490,27 +490,27 @@ impl Default for ColorScheme {
     fn default() -> Self {
         let p = |r, g, b| Rgb(r, g, b);
         Self {
-            foreground: p(0xd8, 0xd8, 0xd8),
-            background: p(0x18, 0x18, 0x18),
-            cursor: p(0xd8, 0xd8, 0xd8),
-            selection: p(0x37, 0x3b, 0x41),
+            foreground: p(0xda, 0xda, 0xda),
+            background: p(0x1b, 0x1c, 0x1f),
+            cursor: p(0xda, 0xda, 0xda),
+            selection: p(0x21, 0x35, 0x46),
             palette: [
-                p(0x1d, 0x1f, 0x21),
-                p(0xcc, 0x66, 0x66),
-                p(0xb5, 0xbd, 0x68),
-                p(0xf0, 0xc6, 0x74),
-                p(0x81, 0xa2, 0xbe),
-                p(0xb2, 0x94, 0xbb),
-                p(0x8a, 0xbe, 0xb7),
-                p(0xc5, 0xc8, 0xc6),
-                p(0x66, 0x66, 0x66),
-                p(0xd5, 0x4e, 0x53),
-                p(0xb9, 0xca, 0x4a),
-                p(0xe7, 0xc5, 0x47),
-                p(0x7a, 0xa6, 0xda),
-                p(0xc3, 0x97, 0xd8),
-                p(0x70, 0xc0, 0xb1),
-                p(0xea, 0xea, 0xea),
+                p(0x33, 0x35, 0x3a),
+                p(0xfe, 0x6f, 0x63),
+                p(0x83, 0xca, 0x40),
+                p(0xda, 0xb0, 0x5e),
+                p(0x44, 0xae, 0xfe),
+                p(0xba, 0x81, 0xe7),
+                p(0x3d, 0xbb, 0xca),
+                p(0xda, 0xda, 0xda),
+                p(0x8b, 0x8d, 0x96),
+                p(0xfe, 0x95, 0x8a),
+                p(0xa0, 0xda, 0x6f),
+                p(0xec, 0xcc, 0x8d),
+                p(0x7d, 0xc3, 0xfe),
+                p(0xcd, 0xa3, 0xef),
+                p(0x7d, 0xd1, 0xdb),
+                p(0xf2, 0xf1, 0xec),
             ],
         }
     }
@@ -889,14 +889,14 @@ mod tests {
     }
 
     #[test]
-    fn default_is_jetty_dark() {
+    fn default_is_crisp_dark() {
         let d = Settings::default().colors;
-        assert_eq!(d, schemes::scheme("jetty-dark").unwrap());
-        // The documented v0 look, so a change to the default is noticed.
-        assert_eq!(d.foreground, Rgb(0xd8, 0xd8, 0xd8));
-        assert_eq!(d.background, Rgb(0x18, 0x18, 0x18));
+        assert_eq!(d, schemes::scheme("crisp-dark").unwrap());
+        // The documented look, so a change to the default is noticed.
+        assert_eq!(d.foreground, Rgb(0xda, 0xda, 0xda));
+        assert_eq!(d.background, Rgb(0x1b, 0x1c, 0x1f));
         let dir = tempfile::tempdir().unwrap();
-        let p = write(&dir, "[colors]\nscheme = \"jetty-dark\"\n");
+        let p = write(&dir, "[colors]\nscheme = \"crisp-dark\"\n");
         assert_eq!(load(&p).unwrap().colors, ColorScheme::default());
     }
 
