@@ -20,6 +20,11 @@ pub const MEDIUM: &str = "inter-medium";
 /// Minimum WCAG contrast ratio of chrome text against the chrome fills.
 pub(crate) const MIN_CONTRAST: f32 = 4.5;
 
+/// The contrast the text extreme reaches on the chrome's fills once
+/// [`lift_fills`] has moved them, a little above [`MIN_CONTRAST`] so the text
+/// guard has room.
+const FILL_HEADROOM: f32 = 5.0;
+
 /// The chrome's colours, derived from a colour scheme by [`chrome_colors`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ChromeColors {
@@ -111,6 +116,33 @@ fn ensure_contrast(color: Rgb, fills: &[Rgb], min: f32, dark: bool) -> Rgb {
         .unwrap_or(target)
 }
 
+/// The fills moved away from the text extreme (toward black on a dark chrome,
+/// toward white on a light one) when that extreme does not reach
+/// [`MIN_CONTRAST`] on the one nearest it, in 1% steps until it reaches
+/// [`FILL_HEADROOM`]. Every fill moves by the same fraction, so their order
+/// holds. On a mid grey the fills would otherwise sit where neither white
+/// nor black text reads on all of them, and the text guard could not succeed;
+/// this only acts there, so a scheme whose fills already read is untouched.
+fn lift_fills<const N: usize>(fills: [Rgb; N], dark: bool) -> [Rgb; N] {
+    let (extreme, away) = if dark {
+        (Rgb(255, 255, 255), Rgb(0, 0, 0))
+    } else {
+        (Rgb(0, 0, 0), Rgb(255, 255, 255))
+    };
+    let worst = |f: &[Rgb; N]| {
+        f.iter()
+            .map(|&c| contrast(extreme, c))
+            .fold(f32::INFINITY, f32::min)
+    };
+    if worst(&fills) >= MIN_CONTRAST {
+        return fills;
+    }
+    (1u8..=100)
+        .map(|k| fills.map(|c| mix(c, away, f32::from(k) / 100.0)))
+        .find(|f| worst(f) >= FILL_HEADROOM)
+        .unwrap_or_else(|| fills.map(|_| away))
+}
+
 /// A scheme colour as egui's.
 pub(crate) fn color32(c: Rgb) -> Color32 {
     Color32::from_rgb(c.0, c.1, c.2)
@@ -143,6 +175,10 @@ pub fn chrome_colors(scheme: &ColorScheme) -> ChromeColors {
     // mid grey (#999999, luminance 0.32) black reads far better than white.
     let (white, black) = (Rgb(255, 255, 255), Rgb(0, 0, 0));
     let dark = contrast(bar, white) > contrast(bar, black);
+    let [bar, hover, active, popup, popup_hover, button, button_hover] = lift_fills(
+        [bar, hover, active, popup, popup_hover, button, button_hover],
+        dark,
+    );
     let guard = |c: Rgb, fills: &[Rgb]| ensure_contrast(c, fills, MIN_CONTRAST, dark);
     ChromeColors {
         bg: color32(bar),
@@ -522,6 +558,64 @@ mod tests {
         let mut st = egui::Style::default();
         apply_style_to(&mut st, &c);
         assert!(!st.visuals.dark_mode);
+    }
+
+    #[test]
+    fn chrome_text_is_readable_on_every_grey_background() {
+        // The same fill matrix as `chrome_text_is_readable_on_every_scheme`,
+        // for each of the 256 greys from #000000 to #ffffff.
+        for g in 0..=255_u8 {
+            let mut s = scheme("crisp-dark").unwrap();
+            s.background = Rgb(g, g, g);
+            let c = chrome_colors(&s);
+            // The fills keep their order: each a step further from the bar, all
+            // on the same side of it.
+            let steps = [
+                c.bg,
+                c.popup,
+                c.hover,
+                c.active,
+                c.popup_hover,
+                c.button,
+                c.button_hover,
+            ];
+            let lum = |x: Color32| i32::from(x.r()) + i32::from(x.g()) + i32::from(x.b());
+            let up = steps.windows(2).all(|w| lum(w[1]) >= lum(w[0]));
+            let down = steps.windows(2).all(|w| lum(w[1]) <= lum(w[0]));
+            assert!(
+                up || down,
+                "#{g:02x}{g:02x}{g:02x}: fills out of order {steps:?}"
+            );
+            let matrix = [
+                (
+                    "strong",
+                    c.strong,
+                    vec![
+                        c.bg,
+                        c.hover,
+                        c.active,
+                        c.popup_hover,
+                        c.button,
+                        c.button_hover,
+                    ],
+                ),
+                (
+                    "text",
+                    c.text,
+                    vec![c.bg, c.hover, c.popup, c.active, c.popup_hover, c.button],
+                ),
+                ("dim", c.dim, vec![c.bg, c.popup]),
+            ];
+            for (what, text, fills) in matrix {
+                for fill in fills {
+                    let r = contrast32(text, fill);
+                    assert!(
+                        r >= 4.5,
+                        "#{g:02x}{g:02x}{g:02x}: {what} on {fill:?} is {r:.2}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
