@@ -350,6 +350,8 @@ impl ClientApp {
         self.update_select_cursor();
         // After the geometry, the pointer and the cursor: they are this frame's.
         self.ime_output(ui, area);
+        // Ending a preedit above put the program's cursor back over select mode's.
+        self.update_select_cursor();
 
         {
             let mut renderer = rs.renderer.write();

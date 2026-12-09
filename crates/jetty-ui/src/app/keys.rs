@@ -22,6 +22,9 @@ impl ClientApp {
     /// Nothing goes to the terminal while a dialog is open, the search bar
     /// is open, or select mode or menu mode is on.
     pub(super) fn handle_keys(&mut self) {
+        // An interrupt `ime_output` did not send (a frame that returned before it)
+        // must not outlive that frame.
+        self.ime.take_interrupt();
         self.events.clear();
         let events = &mut self.events;
         self.ctx.input(|i| events.extend(i.events.iter().cloned()));

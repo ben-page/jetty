@@ -449,10 +449,10 @@ impl ClientApp {
     /// One keyboard frame, in the window's order: egui sees `events`,
     /// `handle_keys` routes them, the terminal area keeps keyboard focus
     /// (`hold_keyboard_focus`), select mode's cursor is drawn
-    /// (`update_select_cursor`) and the input method's frame runs
-    /// (`ime_output`). Returns the `PlatformOutput::ime` the app set. The
-    /// first call gives the terminal area focus, as a window's first frame
-    /// does. Advances the clock one second, like [`Self::feed`].
+    /// (`update_select_cursor`), the input method's frame runs
+    /// (`ime_output`) and select mode's cursor is drawn again. Returns the
+    /// `PlatformOutput::ime` the app set. The first call gives the terminal
+    /// area focus, as a window's first frame does. Advances the clock one second, like [`Self::feed`].
     pub(super) fn key_frame(&mut self, events: Vec<Event>) -> Option<IMEOutput> {
         self.key_frame_in(true, events)
     }
@@ -474,6 +474,7 @@ impl ClientApp {
             app.hold_keyboard_focus(ui, AREA);
             app.update_select_cursor();
             app.ime_output(ui, AREA);
+            app.update_select_cursor();
             ime = ui.ctx().output(|o| o.ime);
         });
         ime

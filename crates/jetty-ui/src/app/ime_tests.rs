@@ -154,17 +154,18 @@ fn a_click_in_another_pane_ends_the_composition() {
     app.key_frame(vec![preedit("ni")]);
     assert_eq!(row_text(&app, term(1), 1), "   ni");
     let (grid2, _) = app.pane_rects(term(2));
+    // The harness's pointer pass has no `ime_output` (a window's frame sends
+    // the interrupt in the same frame); the interrupt is asked for here.
     app.press_at(grid2.center());
+    assert!(app.ime.interrupting());
     let out = app.key_frame(Vec::new()).expect("IME on in terminal 2");
-    assert!(out.should_interrupt_composition);
+    assert!(!out.should_interrupt_composition, "a frame later: dropped");
     assert_eq!(
         row_text(&app, term(1), 1),
         "",
         "the overlay left terminal 1"
     );
     assert_eq!(cursor_col(&app, term(1)), 3);
-    let out = app.key_frame(Vec::new()).expect("IME on");
-    assert!(!out.should_interrupt_composition, "interrupted once");
     // Keys reach the new terminal.
     app.take_sent();
     app.key_frame(vec![key(Key::A, true), text("a")]);
@@ -319,6 +320,34 @@ fn the_caret_survives_the_per_frame_cursor_reset() {
     assert_eq!(cursor_col(&app, term(1)), 5, "and in the frames after");
     // Terminal 2 keeps the program's cursor.
     assert_eq!(cursor_col(&app, term(2)), 3);
+}
+
+#[test]
+fn select_mode_entered_while_composing_shows_its_cursor_at_once() {
+    let mut app = app();
+    app.key_frame(vec![preedit("ni")]);
+    app.enter_select_mode(term(1));
+    // Away from the program's cursor, so the two cannot be confused.
+    let at = app.terms[&term(1)].row_starts[3];
+    app.select.as_mut().expect("select mode").cursor = at;
+    // The frame ends the preedit (select mode takes the keyboard), which
+    // puts the program's cursor back; select mode's cursor must follow it.
+    app.key_frame(Vec::new());
+    assert!(!app.terms[&term(1)].has_preedit());
+    assert_eq!(app.terms[&term(1)].grid.cursor.row, 3);
+}
+
+#[test]
+fn an_interrupt_that_no_frame_sent_does_not_outlive_the_next_frame() {
+    let mut app = app();
+    app.key_frame(vec![preedit("ni")]);
+    // A frame that returned before `ime_output` (no render state) leaves
+    // the interrupt of an ended composition behind.
+    app.ime_pointer_press();
+    assert!(app.ime.interrupting());
+    let out = app.key_frame(Vec::new()).expect("IME on");
+    assert!(!out.should_interrupt_composition);
+    assert!(!app.ime.interrupting());
 }
 
 #[test]
