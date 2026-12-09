@@ -354,25 +354,22 @@ fn paint_tab_face(
     font: &FontId,
     colors: &ChromeColors,
 ) {
+    // Every tab is a pill: rest, hover and selected each have their own fill,
+    // and the text is guarded against it (`tab_text` on the first two).
     let fill = if tab.active {
-        Some(colors.active)
+        colors.tab_active
     } else if hovered {
-        Some(colors.hover)
+        colors.tab_hover
     } else {
-        None
+        colors.tab
     };
-    // `dim` is readable only on the bar: on a fill, secondary text is `text`.
     let (title_color, second_color) = if tab.active {
         (colors.strong, colors.text)
-    } else if hovered {
-        (colors.text, colors.text)
     } else {
-        (colors.dim, colors.dim)
+        (colors.tab_text, colors.tab_text)
     };
     let title_font = title_font(tab.active, font);
-    if let Some(fill) = fill {
-        painter.rect_filled(rect, CornerRadius::same(RADIUS), fill);
-    }
+    painter.rect_filled(rect, CornerRadius::same(RADIUS), fill);
     if let Some(t) = tab.deco.tint {
         painter.circle_filled(
             pos2(rect.left() + PAD + TINT_D / 2.0, rect.center().y),

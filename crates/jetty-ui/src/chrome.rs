@@ -44,6 +44,19 @@ pub struct ChromeColors {
     pub button: Color32,
     /// A hovered framed button: a step past `button`.
     pub button_hover: Color32,
+    /// An unselected tab at rest: a quiet pill on the bar.
+    pub tab: Color32,
+    /// A hovered unselected tab: a step brighter than `tab`.
+    pub tab_hover: Color32,
+    /// The selected tab: a clearly brighter pill.
+    pub tab_active: Color32,
+    /// An Overview card's body.
+    pub card: Color32,
+    /// An Overview card's header strip.
+    pub card_header: Color32,
+    /// Title and branch text of an unselected tab; readable on `tab` and
+    /// `tab_hover`.
+    pub tab_text: Color32,
     /// Emphasised text; readable on `bg`, `hover`, `active`, `popup_hover`,
     /// `button` and `button_hover`.
     pub strong: Color32,
@@ -175,8 +188,36 @@ pub fn chrome_colors(scheme: &ColorScheme) -> ChromeColors {
     // mid grey (#999999, luminance 0.32) black reads far better than white.
     let (white, black) = (Rgb(255, 255, 255), Rgb(0, 0, 0));
     let dark = contrast(bar, white) > contrast(bar, black);
-    let [bar, hover, active, popup, popup_hover, button, button_hover] = lift_fills(
-        [bar, hover, active, popup, popup_hover, button, button_hover],
+    let (tab, tab_hover, tab_active) = (mix(bg, fg, 0.08), mix(bg, fg, 0.12), mix(bg, fg, 0.22));
+    let (card, card_header) = (mix(bg, fg, 0.10), mix(bg, fg, 0.16));
+    let [
+        bar,
+        hover,
+        active,
+        popup,
+        popup_hover,
+        button,
+        button_hover,
+        tab,
+        tab_hover,
+        tab_active,
+        card,
+        card_header,
+    ] = lift_fills(
+        [
+            bar,
+            hover,
+            active,
+            popup,
+            popup_hover,
+            button,
+            button_hover,
+            tab,
+            tab_hover,
+            tab_active,
+            card,
+            card_header,
+        ],
         dark,
     );
     let guard = |c: Rgb, fills: &[Rgb]| ensure_contrast(c, fills, MIN_CONTRAST, dark);
@@ -188,13 +229,39 @@ pub fn chrome_colors(scheme: &ColorScheme) -> ChromeColors {
         popup_hover: color32(popup_hover),
         button: color32(button),
         button_hover: color32(button_hover),
+        tab: color32(tab),
+        tab_hover: color32(tab_hover),
+        tab_active: color32(tab_active),
+        card: color32(card),
+        card_header: color32(card_header),
+        tab_text: color32(guard(mix(fg, bg, 0.10), &[tab, tab_hover])),
         strong: color32(guard(
             fg,
-            &[bar, hover, active, popup_hover, button, button_hover],
+            &[
+                bar,
+                hover,
+                active,
+                popup_hover,
+                button,
+                button_hover,
+                tab_active,
+                card,
+                card_header,
+            ],
         )),
         text: color32(guard(
             mix(fg, bg, 0.25),
-            &[bar, hover, popup, active, popup_hover, button],
+            &[
+                bar,
+                hover,
+                popup,
+                active,
+                popup_hover,
+                button,
+                tab_active,
+                card,
+                card_header,
+            ],
         )),
         dim: color32(guard(scheme.palette[8], &[bar, popup])),
         dark,
@@ -420,6 +487,48 @@ mod tests {
         assert_eq!(c.bg, Color32::from_rgb(0x21, 0x22, 0x25));
         assert_eq!(c.active, Color32::from_rgb(0x2e, 0x2f, 0x32));
         assert_eq!(c.strong, Color32::from_rgb(0xda, 0xda, 0xda));
+    }
+
+    #[test]
+    fn crisp_dark_tab_and_card_fills() {
+        let c = chrome_colors(&scheme("crisp-dark").unwrap());
+        let rgb = |c: Color32| (c.r(), c.g(), c.b());
+        assert_eq!(rgb(c.tab), (0x2a, 0x2b, 0x2e));
+        assert_eq!(rgb(c.tab_hover), (0x32, 0x33, 0x35));
+        assert_eq!(rgb(c.tab_active), (0x45, 0x46, 0x48));
+        assert_eq!(rgb(c.card), (0x2e, 0x2f, 0x32));
+        assert_eq!(rgb(c.card_header), (0x3a, 0x3a, 0x3d));
+        assert_eq!(rgb(c.tab_text), (0xc7, 0xc7, 0xc7));
+    }
+
+    #[test]
+    fn tab_and_card_text_is_readable_on_every_scheme() {
+        for name in SCHEME_NAMES {
+            let c = chrome_colors(&scheme(name).unwrap());
+            for fill in [c.tab, c.tab_hover] {
+                assert!(
+                    contrast32(c.tab_text, fill) >= MIN_CONTRAST,
+                    "{name} tab_text"
+                );
+            }
+            for fill in [c.tab_active, c.card, c.card_header] {
+                assert!(contrast32(c.strong, fill) >= MIN_CONTRAST, "{name} strong");
+                assert!(contrast32(c.text, fill) >= MIN_CONTRAST, "{name} text");
+            }
+        }
+    }
+
+    #[test]
+    fn fills_step_away_from_the_bar_in_order() {
+        for name in SCHEME_NAMES {
+            let c = chrome_colors(&scheme(name).unwrap());
+            let (a, b, d) = (
+                contrast32(c.tab, c.bg),
+                contrast32(c.tab_hover, c.bg),
+                contrast32(c.tab_active, c.bg),
+            );
+            assert!(a < b && b < d, "{name}: {a} {b} {d}");
+        }
     }
 
     #[test]
