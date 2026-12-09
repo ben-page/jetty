@@ -23,6 +23,14 @@ use crate::palette::{PaletteContext, PaletteEntry, PaletteSource, PaletteTarget}
 /// workspace is already shown by another window.
 pub const IN_ANOTHER_WINDOW: &str = "That workspace is open in another window.";
 
+/// Whether a window in `mode` offers the entries that open another window
+/// (New Window, Open in New Window, Move Tab to New Window): every mode but
+/// single window mode, which hides them (spec §7).
+#[must_use]
+pub fn opens_windows(mode: WindowMode) -> bool {
+    mode != WindowMode::Single
+}
+
 /// One workspace in the switcher, the Workspace menu and the palette.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SwitcherEntry {

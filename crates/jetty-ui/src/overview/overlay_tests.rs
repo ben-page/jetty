@@ -1461,3 +1461,31 @@ fn clear_all_sends_mark_all_seen_only_when_clearable() {
     s.clear_all();
     assert_eq!(s.take_effects(), vec![]);
 }
+
+#[test]
+fn single_mode_offers_no_open_in_new_window() {
+    use super::RowAction::OpenInNewWindow;
+    // Terminal 1's workspace has two tabs: Window mode offers it, Shift+Enter moves the tab out.
+    let mut s = open();
+    s.select(row_of(&s, 1));
+    press(&mut s, &key(Key::Enter, Modifiers::CTRL));
+    assert!(s.menu_actions().expect("open").contains(&OpenInNewWindow));
+    press(&mut s, &key(Key::Escape, Modifiers::NONE));
+    press(&mut s, &key(Key::Enter, Modifiers::SHIFT));
+    assert_eq!(
+        sent(&mut s),
+        vec![ClientMsg::MoveTabToNewWindow {
+            tab: jetty_protocol::TabId::from(10)
+        }]
+    );
+
+    let mut s = open();
+    s.set_window_mode(jetty_config::WindowMode::Single);
+    s.select(row_of(&s, 1));
+    press(&mut s, &key(Key::Enter, Modifiers::CTRL));
+    let menu = s.menu_actions().expect("open").to_vec();
+    assert!(!menu.contains(&OpenInNewWindow), "{menu:?}");
+    press(&mut s, &key(Key::Escape, Modifiers::NONE));
+    press(&mut s, &key(Key::Enter, Modifiers::SHIFT));
+    assert_eq!(s.take_effects(), vec![], "Shift+Enter does nothing");
+}

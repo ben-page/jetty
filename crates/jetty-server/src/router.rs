@@ -27,6 +27,7 @@ mod agents;
 mod commands;
 mod context;
 mod end_workspace;
+mod handoff;
 mod input;
 mod launch;
 mod layout;
@@ -468,7 +469,22 @@ impl Router {
         }
     }
 
-    fn attach(&mut self, link: ClientLink) {
+    fn attach(&mut self, mut link: ClientLink) {
+        if let AttachTo::Handoff {
+            request,
+            activation_token,
+        } = &link.attach
+        {
+            let request = *request;
+            // A launch in single window mode: the window used most recently
+            // carries it out; with no window open it attaches as asked.
+            if let Some(target) = self.last_focused_window() {
+                let token = activation_token.clone();
+                self.hand_off(target, request, token, link);
+                return;
+            }
+            link.attach = request.attach_to();
+        }
         let w = link.window;
         let launch = link.launch.as_deref().map_or_default(launch_of);
         let launch_path = link.launch.as_deref().and_then(path_of);
@@ -595,13 +611,20 @@ impl Router {
     /// Tells a client (registered or refused) its window is closed and lets
     /// its session end the connection.
     fn close_link(&mut self, w: WindowId, link: ClientLink) {
+        self.close_link_with(w, link, ServerMsg::WindowClosed);
+    }
+
+    /// Sends a client `last` (`WindowClosed`, or `HandedOff` to a launch
+    /// whose request another window carried out) and lets its session end
+    /// the connection.
+    fn close_link_with(&mut self, w: WindowId, link: ClientLink, last: ServerMsg) {
         let ClientLink {
             out,
             stream,
             session,
             ..
         } = link;
-        out.close(ServerMsg::WindowClosed);
+        out.close(last);
         // A client that stopped reading would keep its session stuck in the
         // write: cut the connection after a grace period.
         let spawned = thread::Builder::new()

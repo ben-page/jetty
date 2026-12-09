@@ -225,10 +225,7 @@ impl ClientApp {
         match summons(msg) {
             Some(Summons::Raise(token)) => self.raise.raise = Some(PendingRaise { token }),
             Some(Summons::OpenOverlay(request)) => self.open_overview(request),
-            Some(Summons::Launch(target)) => {
-                self.windows.queue(target);
-                self.ctx.request_repaint();
-            }
+            Some(Summons::Launch(target)) => self.queue_launch(target),
             None => {}
         }
     }
@@ -522,9 +519,9 @@ mod tests {
             Some(Summons::Launch(target.clone()))
         );
         // The launch queue runs it like any window, with a token.
-        let mut w = super::super::windows::WindowsUi::default();
-        w.queue(target.clone());
-        let launched = w.next_launch_for_test(Some("tok".into()));
+        let mut app = ClientApp::for_test();
+        app.queue_launch(target.clone());
+        let launched = app.windows.next_launch_for_test(Some("tok".into()));
         assert_eq!(
             launched.map(|l| (l.target, l.activation_token)),
             Some((target, Some("tok".into())))

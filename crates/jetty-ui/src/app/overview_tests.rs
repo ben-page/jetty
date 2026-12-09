@@ -248,3 +248,39 @@ fn the_gap_above_a_card_takes_no_pointer() {
     let ov = app.overview.as_ref().expect("still open");
     assert_eq!(ov.selected, Some(3));
 }
+
+#[test]
+fn single_mode_opening_a_detached_workspace_shows_it_here_and_closes() {
+    use crate::overview::RowAction;
+    use jetty_config::WindowMode;
+    use jetty_protocol::AttachTo;
+    let mut app = with_two_cards();
+    app.settings.workspaces.window_mode = WindowMode::Single;
+    let ov = app.overview.as_mut().expect("open");
+    ov.set_window_mode(WindowMode::Single);
+    let docs = WorkspaceId::from(99);
+    let i = ov
+        .rows()
+        .iter()
+        .position(|r| matches!(r, Row::Workspace { id, .. } if *id == docs))
+        .expect("docs's row");
+    ov.select(i);
+    ov.choose(RowAction::OpenWorkspace, true);
+    app.overview_frame(&[], |_| {});
+    assert!(
+        app.take_sent().contains(&ClientMsg::SwitchWorkspace {
+            to: AttachTo::Workspace(docs),
+            launch: None,
+        }),
+        "this window switches to it"
+    );
+    assert!(
+        app.windows
+            .next_launch_for_test(Some("tok".into()))
+            .is_none()
+    );
+    assert!(
+        app.overview.is_none(),
+        "the Overview closes, as for this window's own workspace"
+    );
+}

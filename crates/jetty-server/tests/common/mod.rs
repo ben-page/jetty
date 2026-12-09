@@ -319,6 +319,8 @@ pub struct TestClient {
     pub open_overviews: Vec<OverviewRequest>,
     /// Terminals named by `SizeReleased`, in arrival order.
     pub size_released: Vec<u64>,
+    /// `HandedOff` arrived (a handoff attach was carried out in another window).
+    pub handed_off: bool,
 }
 
 fn send_on(stream: &Stream, lock: &Mutex<()>, msg: &ClientMsg) -> io::Result<()> {
@@ -382,6 +384,7 @@ impl TestClient {
             overview_requests: Vec::new(),
             open_overviews: Vec::new(),
             size_released: Vec::new(),
+            handed_off: false,
         };
         // A refused attach may already have ended the connection: the
         // write can fail, and the reader still sees `WindowClosed`, then EOF.
@@ -479,6 +482,7 @@ impl TestClient {
             ServerMsg::OpenOverview { request } => self.open_overviews.push(*request),
             ServerMsg::NeedsYou { count } => self.needs_you = Some(*count),
             ServerMsg::SizeReleased { term } => self.size_released.push(term.0),
+            ServerMsg::HandedOff => self.handed_off = true,
             ServerMsg::ForegroundBusy { term, busy } => {
                 self.busy.insert(term.0, *busy);
             }

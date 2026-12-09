@@ -216,7 +216,12 @@ impl OverviewState {
             Key::ArrowLeft | Key::ArrowRight => self.fold_selected(key == Key::ArrowLeft),
             Key::Enter if mods.ctrl => self.open_menu(None),
             Key::Menu => self.open_menu(None),
-            Key::Enter if mods.shift => self.choose(RowAction::OpenInNewWindow, has_workspace),
+            // Single window mode offers no Open in New Window: nothing.
+            Key::Enter if mods.shift => {
+                if self.opens_windows() {
+                    self.choose(RowAction::OpenInNewWindow, has_workspace);
+                }
+            }
             Key::Enter if self.closed_header_selected() => self.toggle_closed(),
             Key::Enter if self.quiet_header_selected() => self.toggle_quiet(),
             Key::Enter => {

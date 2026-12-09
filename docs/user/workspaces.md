@@ -117,6 +117,13 @@ switcher, the menus and the Overview.
 - **`"switcher"`: a workspace dropdown left of the tabs.** Picking a workspace shows it in this window; the one it
   showed stays in the list. Picking one that another window shows swaps them: that window now shows the workspace this
   one was showing. New Workspace replaces this window's workspace with a new one, in the focused terminal's folder.
+- **`"single"`: as `"switcher"`, and nothing opens a second window.** New Window, Open in New Window and Move Tab to
+  New Window are not in the menus or the command palette. New Window's shortcut starts a new workspace in this window;
+  Move Tab to New Window's does nothing. Opening a detached workspace shows it here, and a tab dragged out of the
+  window moves to a new workspace of its own. `new_terminal = "window"` opens tabs. Running `jetty` again (from the
+  launcher, the taskbar or a shell) raises the window used most recently instead of opening another;
+  `jetty --new-workspace` also switches it to a new workspace. Windows already open when you turn the mode on stay
+  open. `jetty --overview` still opens the Overview on its own.
 
 ## Auto workspace per repo
 

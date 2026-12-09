@@ -9,13 +9,13 @@
 
 use jetty_protocol::{
     ActivityEntryView, AttachTo, AttentionView, BranchView, ClientMsg, ClientPrefs, Color,
-    ConsentChoice, ConsentView, ContextView, CursorShape, EncodedRow, EntryStateView, KeyCode,
-    KeyEvent, KeyKind, KeyName, LaunchCwd, LaunchPlace, LaunchSpec, NotificationView,
-    NotifySourceView, OccasionView, OverviewTab, OverviewTerminal, OverviewView, OverviewWorkspace,
-    PROTO_VERSION, Pos, PosRange, Run, ScratchView, ScreenView, SearchOutcome, SearchQuery,
-    ServerMsg, SpanKind, StatusView, Style, TabId, TabView, TermUpdate, TerminalId, TerminalView,
-    UrgencyView, WindowModeView, WorkspaceId, WorkspaceSummary, WorkspaceTarget, WorkspaceView,
-    flags, write_msg,
+    ConsentChoice, ConsentView, ContextView, CursorShape, EncodedRow, EntryStateView,
+    HandoffRequest, KeyCode, KeyEvent, KeyKind, KeyName, LaunchCwd, LaunchPlace, LaunchSpec,
+    NotificationView, NotifySourceView, OccasionView, OverviewTab, OverviewTerminal, OverviewView,
+    OverviewWorkspace, PROTO_VERSION, Pos, PosRange, Run, ScratchView, ScreenView, SearchOutcome,
+    SearchQuery, ServerMsg, SpanKind, StatusView, Style, TabId, TabView, TermUpdate, TerminalId,
+    TerminalView, UrgencyView, WindowModeView, WorkspaceId, WorkspaceSummary, WorkspaceTarget,
+    WorkspaceView, flags, write_msg,
 };
 
 fn framed<T: serde::Serialize>(msg: &T) -> Vec<u8> {
@@ -705,4 +705,40 @@ fn single_window_mode_is_pinned() {
     let mut prefs = ClientPrefs::default();
     prefs.window_mode = WindowModeView::Single;
     assert_bytes(&ClientMsg::SetPrefs(prefs), "03 00 00 00 1e 02 00");
+}
+
+#[test]
+fn launch_handoff_is_pinned() {
+    // Appended in PROTO_VERSION 17, after Tray: AttachTo::Handoff is variant 5, its request then an
+    // Option<String> token. Attach is ClientMsg variant 22 (0x16); launch None is 0. HandoffRequest:
+    // Raise 0, NewWorkspace 1 (an Option<TerminalId>), Workspace 2 (a varint id).
+    let attach = |request| ClientMsg::Attach {
+        to: AttachTo::Handoff {
+            request,
+            activation_token: Some("t".into()),
+        },
+        launch: None,
+    };
+    assert_bytes(
+        &attach(HandoffRequest::Raise),
+        "07 00 00 00 16 05 00 01 01 74 00",
+    );
+    assert_bytes(
+        &attach(HandoffRequest::NewWorkspace {
+            cwd_from: Some(TerminalId::from(9)),
+        }),
+        "09 00 00 00 16 05 01 01 09 01 01 74 00",
+    );
+    assert_bytes(
+        &ClientMsg::Attach {
+            to: AttachTo::Handoff {
+                request: HandoffRequest::Workspace(WorkspaceId::from(7)),
+                activation_token: None,
+            },
+            launch: None,
+        },
+        "06 00 00 00 16 05 02 07 00 00",
+    );
+    // After SizeReleased: HandedOff is ServerMsg variant 26 (0x1a), with no fields.
+    assert_bytes(&ServerMsg::HandedOff, "01 00 00 00 1a");
 }

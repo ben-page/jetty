@@ -1,18 +1,20 @@
 //! Which workspace a window opens (the `Attach` target of the handshake),
 //! and moving tabs between windows: "Move Tab to New Window" and a tab
 //! dropped outside its window, claimed by another or opened in a new one (in
-//! single window mode, left in a new detached workspace instead).
+//! single window mode, left in a new detached workspace instead); a launch's
+//! handoff to the window used most recently (single window mode).
 
 mod common;
 
 use std::time::Duration;
 
 use common::{
-    ClientOptions, TestClient, TestServer, active_terms, attach, canonical_tempdir, flush, leaves,
-    scratch_of, set_mode,
+    ClientOptions, TestClient, TestServer, active_terms, attach, attach_with, canonical_tempdir,
+    flush, leaves, round_trip, scratch_of, set_mode,
 };
 use jetty_protocol::{
-    AttachTo, ClientMsg, TabId, TerminalId, WindowModeView, WorkspaceId, WorkspaceView,
+    AttachTo, ClientMsg, HandoffRequest, TabId, TerminalId, WindowModeView, WorkspaceId,
+    WorkspaceView,
 };
 
 /// Longer than the server's 300 ms claim window: a drop has resolved by then.
@@ -500,4 +502,132 @@ fn single_mode_drop_with_no_other_window_detaches_without_opening() {
     });
     flush(&mut a);
     assert!(a.opened.is_empty(), "no OpenWindow: {:?}", a.opened);
+}
+
+/// A launch's handoff attach (single window mode) asking for `request`, with the token "tok".
+fn handoff(request: HandoffRequest) -> AttachTo {
+    AttachTo::Handoff {
+        request,
+        activation_token: Some("tok".into()),
+    }
+}
+
+/// The workspace a window shows.
+fn shown(c: &TestClient) -> WorkspaceId {
+    let Some(view) = &c.workspace else {
+        panic!("no workspace view");
+    };
+    view.id
+}
+
+/// Marks window `c` focused (in single window mode) and waits until the server has it.
+fn focus_single(c: &mut TestClient) {
+    set_mode(c, WindowModeView::Single);
+    c.send(&ClientMsg::WindowFocused { focused: true });
+    flush(c);
+}
+
+/// A new detached workspace: a window attaches to a new one, then detaches.
+fn detached_workspace(server: &TestServer) -> WorkspaceId {
+    let mut d = attach_with(server, AttachTo::NewWorkspace { cwd_from: None });
+    let id = d.wait_workspace(|w| !w.tabs.is_empty()).id;
+    d.send(&ClientMsg::Detach);
+    // The server ends the connection once the router has detached it.
+    d.wait_eof();
+    id
+}
+
+#[test]
+fn handoff_raises_the_last_focused_window() {
+    let server = TestServer::start();
+    let (mut a, _) = attach(&server);
+    let (mut b, _) = attach(&server);
+    let b_ws = shown(&b);
+    focus_single(&mut a);
+    a.send(&ClientMsg::WindowFocused { focused: false });
+    focus_single(&mut b);
+
+    let mut h = attach_with(&server, handoff(HandoffRequest::Raise));
+    h.wait_until("HandedOff", |c| c.handed_off);
+    h.wait_eof();
+    assert!(h.workspace.is_none(), "the launch shows no window");
+    b.wait_until("Raise", |c| !c.raises.is_empty());
+    assert_eq!(b.raises, [Some("tok".to_owned())]);
+    flush(&mut b);
+    assert_eq!(shown(&b), b_ws, "a plain launch only raises");
+    flush(&mut a);
+    assert!(a.raises.is_empty(), "only the window used most recently");
+}
+
+#[test]
+fn handoff_new_workspace_switches_it() {
+    let server = TestServer::start();
+    let (mut a, _) = attach(&server);
+    let old = shown(&a);
+    focus_single(&mut a);
+
+    let mut h = attach_with(
+        &server,
+        handoff(HandoffRequest::NewWorkspace { cwd_from: None }),
+    );
+    h.wait_until("HandedOff", |c| c.handed_off);
+    let view = a.wait_workspace(|w| w.id != old && !w.tabs.is_empty());
+    a.wait_until("Raise", |c| !c.raises.is_empty());
+    assert_eq!(a.raises, [Some("tok".to_owned())]);
+    // The old workspace stays, detached.
+    a.wait_until("the old workspace detached", |c| {
+        c.workspaces.as_ref().is_some_and(|l| {
+            l.iter().any(|s| s.id == old && !s.shown)
+                && l.iter().any(|s| s.id == view.id && s.shown)
+        })
+    });
+    h.wait_eof();
+    assert!(h.workspace.is_none());
+}
+
+#[test]
+fn handoff_attaches_an_overview_only_window() {
+    let server = TestServer::start();
+    let id = detached_workspace(&server);
+    let mut e = attach_with(&server, AttachTo::Overview);
+    e.send(&ClientMsg::WindowFocused { focused: true });
+    round_trip(&mut e);
+
+    let mut h = attach_with(&server, handoff(HandoffRequest::Workspace(id)));
+    h.wait_until("HandedOff", |c| c.handed_off);
+    let view = e.wait_workspace(|w| w.id == id);
+    assert_ne!(view.tabs.len(), 0);
+    e.wait_until("Raise", |c| !c.raises.is_empty());
+    assert_eq!(e.raises, [Some("tok".to_owned())]);
+    h.wait_eof();
+}
+
+#[test]
+fn handoff_without_a_window_attaches_normally() {
+    let server = TestServer::start();
+    let id = detached_workspace(&server);
+    // Detached later, so a default attach would take it instead.
+    let newer = detached_workspace(&server);
+    assert_ne!(id, newer);
+    // The tray is no window: the launch still opens one.
+    let mut tray = attach_with(&server, AttachTo::Tray);
+    round_trip(&mut tray);
+
+    let mut h = attach_with(&server, handoff(HandoffRequest::Workspace(id)));
+    let view = h.wait_workspace(|w| !w.tabs.is_empty());
+    assert_eq!(view.id, id, "the requested workspace");
+    flush(&mut h);
+    assert!(!h.handed_off && !h.eof, "a normal window");
+    assert!(tray.opened.is_empty() && tray.raises.is_empty());
+
+    // A plain launch with no window attaches by default: a new workspace.
+    h.send(&ClientMsg::Detach);
+    h.wait_eof();
+    let mut plain = attach_with(&server, handoff(HandoffRequest::Raise));
+    let view = plain.wait_workspace(|w| !w.tabs.is_empty());
+    assert_eq!(
+        view.id, id,
+        "by default: the most recently detached workspace"
+    );
+    assert!(!plain.handed_off);
 }

@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use egui::Pos2;
-use jetty_config::{Action, Chord};
+use jetty_config::{Action, Chord, WindowMode};
 use jetty_protocol::{
     AttachTo, ClientMsg, OverviewRequest, OverviewView, SessionId, SessionView, StatusView,
     TermUpdate, TerminalId, TerminalView, WorkspaceId, WorkspaceSummary,
@@ -312,6 +312,8 @@ pub(crate) struct OverviewState {
     pub(super) list_offset: f32,
     /// The window's workspace list (which repository each workspace is for).
     homes: Vec<WorkspaceSummary>,
+    /// The window mode: single window mode offers no Open in New Window.
+    window_mode: WindowMode,
 }
 
 impl OverviewState {
@@ -369,6 +371,7 @@ impl OverviewState {
             selected_rect: None,
             list_offset: 0.0,
             homes: Vec::new(),
+            window_mode: WindowMode::default(),
         };
         if focus.is_some() {
             s.effects
@@ -436,6 +439,17 @@ impl OverviewState {
     /// Takes the window's workspace list, for the repository's workspace.
     pub(crate) fn set_homes(&mut self, homes: &[WorkspaceSummary]) {
         self.homes = homes.to_vec();
+    }
+
+    /// Takes the window mode (single window mode offers no Open in New
+    /// Window, and Shift+Enter does nothing).
+    pub(crate) fn set_window_mode(&mut self, mode: WindowMode) {
+        self.window_mode = mode;
+    }
+
+    /// Whether this window offers Open in New Window.
+    pub(super) fn opens_windows(&self) -> bool {
+        crate::workspaces::opens_windows(self.window_mode)
     }
 
     /// Takes a new view from the server.
@@ -823,7 +837,7 @@ impl OverviewState {
             return;
         };
         let Some(key) = key_of(row) else { return };
-        let actions = row_actions(row, view, &self.homes);
+        let actions = row_actions(row, view, &self.homes, self.window_mode);
         if actions.is_empty() {
             return;
         }

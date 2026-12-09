@@ -463,6 +463,17 @@ fn trace_drawn(trace: &FrameStamps, seqs: &[u64]) {
     }
 }
 
+/// A connection made before the window, as [`spawn_connect`]'s result, so
+/// [`ClientApp::poll_link`] takes it up like any other.
+pub(super) fn connected(
+    conn: Connection<SocketTransport>,
+) -> Receiver<Result<Connection<SocketTransport>, UiError>> {
+    let (tx, rx) = crossbeam_channel::bounded(1);
+    // Cannot fail: the receiver is alive and the channel empty.
+    let _ = tx.send(Ok(conn));
+    rx
+}
+
 /// Connects (starting the server if needed) on a background thread;
 /// `launch` starts a workspace the attach creates.
 pub(super) fn spawn_connect(

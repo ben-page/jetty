@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::hash::BuildHasher;
 
 use egui::{Align2, Color32, CornerRadius, FontId, Rect, Sense, TextStyle, Ui, pos2, vec2};
-use jetty_config::TabStyle;
+use jetty_config::{TabStyle, WindowMode};
 use jetty_protocol::{LayoutNode, TabId, TabView, TerminalId, TerminalView};
 
 use crate::chrome::{self, ChromeColors};
@@ -164,6 +164,9 @@ pub struct TabBarModel<'a> {
     pub panel: &'a dyn Fn(TerminalId) -> PanelItem,
     /// The chrome's colours.
     pub colors: &'a ChromeColors,
+    /// The window mode: single window mode leaves New Window out of the
+    /// "▾" list and Move to New Window out of the tab menu.
+    pub window_mode: WindowMode,
 }
 
 /// The font every title is measured in: Inter Medium at the `Button` size.
@@ -204,6 +207,7 @@ pub fn tab_bar(
         terminals,
         panel,
         colors,
+        window_mode,
     } = model;
     let font = TextStyle::Button.resolve(ui.style());
     let measure = measure_font(ui.style());
@@ -245,6 +249,7 @@ pub fn tab_bar(
                         message: tab_message(&tabs[i], terminals),
                         focused: tabs[i].focused,
                         panel: panel(tabs[i].focused),
+                        window_mode,
                     };
                     let (rect, c) = draw_tab(ui, &tab, &font, colors, workspaces);
                     tab_rects.push(rect);
@@ -254,7 +259,8 @@ pub fn tab_bar(
                     ui.add_space(GAP);
                 }
                 if r + 1 == rows.len()
-                    && let Some(c) = new_button(ui, profiles, shortcuts, focused, colors)
+                    && let Some(c) =
+                        new_button(ui, profiles, shortcuts, focused, window_mode, colors)
                 {
                     picked = Some(c);
                 }
@@ -262,7 +268,7 @@ pub fn tab_bar(
         }
         if rows.is_empty()
             && let Some(c) = ui
-                .horizontal(|ui| new_button(ui, profiles, shortcuts, focused, colors))
+                .horizontal(|ui| new_button(ui, profiles, shortcuts, focused, window_mode, colors))
                 .inner
         {
             picked = Some(c);
@@ -302,6 +308,8 @@ struct TabInput<'a> {
     focused: TerminalId,
     /// That terminal's activity panel item.
     panel: PanelItem,
+    /// The window mode, for the tab menu.
+    window_mode: WindowMode,
 }
 
 /// A tab's accessibility label and tooltip: its full title, then its
@@ -481,6 +489,7 @@ fn draw_tab(
                 workspaces,
                 tab.focused,
                 tab.panel,
+                tab.window_mode,
                 &styles,
             ) {
                 picked = Some(c);
@@ -723,6 +732,7 @@ mod tests {
                         terminals: &terminals,
                         panel: &panel,
                         colors: &colors,
+                        window_mode: WindowMode::Window,
                     };
                     tab_bar(ui, &model, &mut cache, &mut rects);
                 },

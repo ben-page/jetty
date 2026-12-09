@@ -1,12 +1,13 @@
 //! The tab bar's split "New" button: `+ New` opens a tab with the default
-//! profile, `▾` lists the profiles, New Window and the splits.
+//! profile, `▾` lists the profiles, New Window (not in single window mode)
+//! and the splits.
 //!
 //! One unit after the last tab. It has no frame until the pointer is over
 //! either half, then one rounded fill under both with a faint divider
 //! between them (a hover affordance, not a line in the chrome).
 
 use egui::{Align2, CornerRadius, Id, Rect, Sense, Stroke, TextStyle, Ui, pos2, vec2};
-use jetty_config::{Action, Chord};
+use jetty_config::{Action, Chord, WindowMode};
 use jetty_protocol::{SplitDir, TerminalId};
 
 use crate::chrome::ChromeColors;
@@ -43,13 +44,16 @@ pub enum NewItem {
 }
 
 /// The list's rows for `profiles` profiles: each profile in order, a
-/// separator, New Window, Split Right and Split Down.
+/// separator, New Window (left out in single window mode, `window_mode`),
+/// Split Right and Split Down.
 #[must_use]
-pub fn new_menu_items(profiles: usize) -> Vec<NewItem> {
+pub fn new_menu_items(profiles: usize, window_mode: WindowMode) -> Vec<NewItem> {
     let mut v: Vec<NewItem> = (0..profiles).map(NewItem::Profile).collect();
+    v.push(NewItem::Separator);
+    if crate::workspaces::opens_windows(window_mode) {
+        v.push(NewItem::NewWindow);
+    }
     v.extend([
-        NewItem::Separator,
-        NewItem::NewWindow,
         NewItem::Split(SplitDir::Right),
         NewItem::Split(SplitDir::Down),
     ]);
@@ -149,6 +153,7 @@ pub fn new_button(
     profiles: &[ProfileLabel],
     shortcuts: &NewShortcuts,
     focused: Option<TerminalId>,
+    window_mode: WindowMode,
     colors: &ChromeColors,
 ) -> Option<Command> {
     let h = halves(ui);
@@ -207,7 +212,7 @@ pub fn new_button(
     let mut picked = main.clicked().then_some(Command::NewTab);
     let popup = crate::chrome::menu_styles(ui.ctx(), colors).popup;
     egui::Popup::menu(&list).style(popup).show(|ui| {
-        for item in new_menu_items(profiles.len()) {
+        for item in new_menu_items(profiles.len(), window_mode) {
             let row = match item {
                 NewItem::Separator => {
                     ui.separator();
@@ -254,7 +259,14 @@ mod tests {
                 |ui| {
                     ui.horizontal(|ui| {
                         let start = ui.cursor().min;
-                        let _ = new_button(ui, &[], &NewShortcuts::default(), None, &colors);
+                        let _ = new_button(
+                            ui,
+                            &[],
+                            &NewShortcuts::default(),
+                            None,
+                            WindowMode::Window,
+                            &colors,
+                        );
                         area.set(Rect::from_min_size(start, vec2(button_width(ui), TAB_H)));
                     });
                 },
@@ -294,9 +306,23 @@ mod tests {
     }
 
     #[test]
+    fn single_mode_lists_no_new_window() {
+        assert_eq!(
+            new_menu_items(1, WindowMode::Single),
+            vec![
+                NewItem::Profile(0),
+                NewItem::Separator,
+                NewItem::Split(SplitDir::Right),
+                NewItem::Split(SplitDir::Down)
+            ]
+        );
+        assert!(new_menu_items(1, WindowMode::Switcher).contains(&NewItem::NewWindow));
+    }
+
+    #[test]
     fn the_list_is_profiles_then_window_and_splits() {
         assert_eq!(
-            new_menu_items(2),
+            new_menu_items(2, WindowMode::Window),
             vec![
                 NewItem::Profile(0),
                 NewItem::Profile(1),
@@ -397,7 +423,14 @@ mod tests {
                 |ui| {
                     let r = ui.horizontal(|ui| {
                         let start = ui.cursor().min;
-                        let _ = new_button(ui, &[], &NewShortcuts::default(), None, &self.colors);
+                        let _ = new_button(
+                            ui,
+                            &[],
+                            &NewShortcuts::default(),
+                            None,
+                            WindowMode::Window,
+                            &self.colors,
+                        );
                         reserved = button_width(ui);
                         self.area
                             .set(Rect::from_min_size(start, vec2(reserved, TAB_H)));

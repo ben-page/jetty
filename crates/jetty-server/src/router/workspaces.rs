@@ -486,11 +486,17 @@ impl Router {
     /// Window `w` shows detached workspace `dest` in place: a window
     /// switches to it, an empty window attaches it.
     fn show_in_place(&mut self, w: WindowId, dest: WorkspaceId) {
-        let to = AttachTo::Workspace(dest.into());
+        self.show_here(w, &AttachTo::Workspace(dest.into()), None);
+    }
+
+    /// Window `w` shows `to` (a workspace, or a new one whose tab runs
+    /// `launch`) in place: a window switches to it, an empty window attaches
+    /// it.
+    pub(super) fn show_here(&mut self, w: WindowId, to: &AttachTo, launch: Option<&LaunchSpec>) {
         if self.clients.contains_key(&w) {
-            self.switch_workspace(w, &to, None);
+            self.switch_workspace(w, to, launch);
         } else {
-            self.attach_empty_window(w, &to, None);
+            self.attach_empty_window(w, to, launch);
         }
     }
 }

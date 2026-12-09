@@ -2,19 +2,23 @@
 //! for (as a new client process, with an activation token so it gets
 //! focus), reporting a tab dragged out and released outside this window,
 //! and claiming a tab another window dropped when the pointer has just
-//! entered this one (see [`crate::tab_drag`]).
+//! entered this one (see [`crate::tab_drag`]). Every window this one asks
+//! for goes through [`ClientApp::queue_launch`], which in single window mode
+//! shows the target here instead.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use egui::{DragAndDrop, Rect};
-use jetty_protocol::{ClientMsg, TabId, TerminalId, WorkspaceId};
+use jetty_config::WindowMode;
+use jetty_protocol::{AttachTo, ClientMsg, TabId, TerminalId, WorkspaceId};
 
 use super::commands::wire_index;
 use super::{ClientApp, OpenWindow, WindowLaunch, WindowTarget};
 use crate::ConnState;
 use crate::tab_drag::{DropOffers, Release, classify_release, insert_index};
 use crate::tabs::TabDrag;
+use crate::workspaces::{WorkspaceOutcome, new_workspace};
 
 /// How long a launch waits for its activation token before going without
 /// one (some platforms never deliver one).
@@ -36,18 +40,9 @@ pub(super) struct WindowsUi {
 
 impl WindowsUi {
     /// Queues a launch; it asks for its activation token once it is the
-    /// oldest queued.
-    pub(super) fn queue(&mut self, target: WindowTarget) {
+    /// oldest queued. Only [`ClientApp::queue_launch`] calls it.
+    fn queue(&mut self, target: WindowTarget) {
         self.launches.push(target);
-    }
-
-    /// New Window: queues a window on a new workspace whose tab starts in
-    /// `cwd_from`'s folder.
-    ///
-    /// `profile` names the profile its first tab runs (`None`: the default).
-    pub(super) fn new_window(&mut self, cwd_from: Option<TerminalId>, profile: Option<String>) {
-        self.launches
-            .push(WindowTarget::NewWorkspace { cwd_from, profile });
     }
 
     /// The oldest launch as it runs with `token` (it asks for one first).
@@ -162,12 +157,57 @@ fn launch(open: &OpenWindow, l: WindowLaunch) -> Option<String> {
 }
 
 impl ClientApp {
-    /// The server asked for a window on `workspace`: queue its launch. It
-    /// asks for an activation token once it is the oldest launch queued.
+    /// The one way this window asks for another: New Window, New Workspace
+    /// and opening a detached workspace in window mode, Open in New Window,
+    /// the server's `OpenWindow` and `OpenOverview`. Queues the launch, which
+    /// asks for an activation token once it is the oldest queued.
+    ///
+    /// In single window mode nothing opens a second window (spec §7): this
+    /// window shows the target instead. A workspace is switched to
+    /// (`SwitchWorkspace`), a new workspace starts here as switcher mode's
+    /// New Workspace does (its tab in `cwd_from`'s folder, running the named
+    /// profile or the default), and the Overview opens here.
+    pub(super) fn queue_launch(&mut self, target: WindowTarget) {
+        if !self.single_window() {
+            self.windows.queue(target);
+            self.ctx.request_repaint();
+            return;
+        }
+        tracing::debug!(shows = ?target, "single window mode: shown here instead of a new window");
+        match target {
+            WindowTarget::Workspace(id) => self.send(ClientMsg::SwitchWorkspace {
+                to: AttachTo::Workspace(id),
+                launch: None,
+            }),
+            WindowTarget::NewWorkspace { cwd_from, profile } => {
+                let launch = self
+                    .profiles
+                    .first_launch(&self.settings, profile.as_deref());
+                if let WorkspaceOutcome::Send(msg) =
+                    new_workspace(WindowMode::Single, cwd_from, launch)
+                {
+                    self.send(msg);
+                }
+            }
+            WindowTarget::Overview { request } => self.open_overview(request),
+        }
+    }
+
+    /// Whether this window is in single window mode (spec §7): nothing opens
+    /// a second window.
+    pub(super) fn single_window(&self) -> bool {
+        self.settings.workspaces.window_mode == WindowMode::Single
+    }
+
+    /// New Window: a window on a new workspace whose tab starts in
+    /// `cwd_from`'s folder and runs `profile` (`None`: the default).
+    pub(super) fn new_window(&mut self, cwd_from: Option<TerminalId>, profile: Option<String>) {
+        self.queue_launch(WindowTarget::NewWorkspace { cwd_from, profile });
+    }
+
+    /// The server asked for a window on `workspace`.
     pub(super) fn queue_window(&mut self, workspace: WorkspaceId) {
-        self.windows
-            .launches
-            .push(WindowTarget::Workspace(workspace));
+        self.queue_launch(WindowTarget::Workspace(workspace));
     }
 
     /// Another window dropped `tab` outside itself.
@@ -267,7 +307,12 @@ mod tests {
     use std::io;
     use std::sync::{Arc, Mutex};
 
+    use jetty_config::{Action, WindowMode};
+    use jetty_protocol::{AttachTo, LaunchPlace, OverviewRequest, SplitDir};
+
+    use super::super::test_support::split;
     use super::*;
+    use crate::menus::Command;
 
     fn launch_of(workspace: u64) -> WindowLaunch {
         WindowLaunch {
@@ -314,7 +359,10 @@ mod tests {
     fn new_window_queues_a_launch_on_a_new_workspace() {
         let t = Instant::now();
         let mut w = WindowsUi::default();
-        w.new_window(Some(TerminalId::from(4)), None);
+        w.queue(WindowTarget::NewWorkspace {
+            cwd_from: Some(TerminalId::from(4)),
+            profile: None,
+        });
         assert!(w.launches.token_request(t), "asks for an activation token");
         let l = w.launches.next(None, t + TOKEN_WAIT).expect("a launch");
         assert_eq!(
@@ -331,7 +379,10 @@ mod tests {
     fn new_window_carries_the_profile() {
         let t = Instant::now();
         let mut w = WindowsUi::default();
-        w.new_window(None, Some("Claude Code here".into()));
+        w.queue(WindowTarget::NewWorkspace {
+            cwd_from: None,
+            profile: Some("Claude Code here".into()),
+        });
         assert!(w.launches.token_request(t));
         let l = w.launches.next(None, t + TOKEN_WAIT).expect("a launch");
         assert_eq!(
@@ -377,8 +428,14 @@ mod tests {
         let ms = Duration::from_millis;
         let mut w = WindowsUi::default();
         // Two New Window commands in one frame.
-        w.new_window(Some(TerminalId::from(4)), None);
-        w.new_window(None, None);
+        w.queue(WindowTarget::NewWorkspace {
+            cwd_from: Some(TerminalId::from(4)),
+            profile: None,
+        });
+        w.queue(WindowTarget::NewWorkspace {
+            cwd_from: None,
+            profile: None,
+        });
         assert!(w.launches.token_request(t), "the first launch asks");
         assert!(
             !w.launches.token_request(t + ms(50)),
@@ -448,6 +505,149 @@ mod tests {
         );
         assert!(q.is_empty());
         assert!(q.drain_all().is_empty());
+    }
+
+    /// A test app in `mode`.
+    fn app_in(mode: WindowMode) -> ClientApp {
+        let mut app = ClientApp::for_test();
+        app.settings.workspaces.window_mode = mode;
+        app
+    }
+
+    #[test]
+    fn single_mode_launch_queue_switches_instead_of_opening() {
+        let mut app = app_in(WindowMode::Single);
+        app.new_window(None, None);
+        app.queue_window(WorkspaceId::from(7));
+        assert!(
+            app.windows
+                .next_launch_for_test(Some("tok".into()))
+                .is_none(),
+            "no window opens"
+        );
+        let launch = app.profiles.default_launch(&app.settings);
+        assert!(launch.is_some());
+        assert_eq!(
+            app.take_sent(),
+            vec![
+                ClientMsg::SwitchWorkspace {
+                    to: AttachTo::NewWorkspace { cwd_from: None },
+                    launch,
+                },
+                ClientMsg::SwitchWorkspace {
+                    to: AttachTo::Workspace(WorkspaceId::from(7)),
+                    launch: None,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn single_mode_new_window_keeps_its_folder_and_profile() {
+        let mut app = app_in(WindowMode::Single);
+        let name = app.settings.profiles[0].name.clone();
+        app.queue_launch(WindowTarget::NewWorkspace {
+            cwd_from: Some(TerminalId::from(4)),
+            profile: Some(name.clone()),
+        });
+        let launch = app.profiles.first_launch(&app.settings, Some(&name));
+        assert_eq!(
+            app.take_sent(),
+            vec![ClientMsg::SwitchWorkspace {
+                to: AttachTo::NewWorkspace {
+                    cwd_from: Some(TerminalId::from(4))
+                },
+                launch,
+            }]
+        );
+    }
+
+    #[test]
+    fn single_mode_opens_the_overview_here() {
+        let mut app = app_in(WindowMode::Single);
+        app.queue_launch(WindowTarget::Overview {
+            request: OverviewRequest::ConfirmQuitAll,
+        });
+        assert!(
+            app.windows
+                .next_launch_for_test(Some("tok".into()))
+                .is_none()
+        );
+        assert!(app.overview.is_some(), "the overlay opens in this window");
+    }
+
+    #[test]
+    fn other_modes_queue_launches() {
+        for mode in [WindowMode::Window, WindowMode::Switcher] {
+            let mut app = app_in(mode);
+            app.new_window(None, None);
+            app.queue_window(WorkspaceId::from(7));
+            let first = app.windows.next_launch_for_test(Some("a".into()));
+            let second = app.windows.next_launch_for_test(Some("b".into()));
+            assert_eq!(
+                [first, second].map(|l| l.map(|l| l.target)),
+                [
+                    Some(WindowTarget::NewWorkspace {
+                        cwd_from: None,
+                        profile: None
+                    }),
+                    Some(ws(7))
+                ],
+                "{mode:?}"
+            );
+            assert_eq!(app.take_sent(), vec![]);
+        }
+    }
+
+    #[test]
+    fn single_mode_new_terminal_window_opens_a_tab() {
+        let mut app = app_in(WindowMode::Single);
+        app.settings.new_terminal = jetty_config::NewTerminal::Window;
+        let t = TerminalId::from(1);
+        app.show(split(SplitDir::Right, t, TerminalId::from(2)));
+        app.run(Command::NewTab);
+        assert!(
+            app.windows
+                .next_launch_for_test(Some("tok".into()))
+                .is_none()
+        );
+        let sent = app.take_sent();
+        assert!(
+            matches!(
+                sent.as_slice(),
+                [ClientMsg::Launch {
+                    place: LaunchPlace::NewTab,
+                    ..
+                }]
+            ),
+            "a tab, as with new_terminal = \"tab\": {sent:?}"
+        );
+    }
+
+    #[test]
+    fn single_mode_shortcuts_switch_or_do_nothing() {
+        let t = TerminalId::from(1);
+        let mut app = app_in(WindowMode::Single);
+        app.show(split(SplitDir::Right, t, TerminalId::from(2)));
+        app.focused = Some(t);
+        // New Window's shortcut acts as New Workspace.
+        app.run_action(Action::NewWindow);
+        let launch = app.profiles.default_launch(&app.settings);
+        assert_eq!(
+            app.take_sent(),
+            vec![ClientMsg::SwitchWorkspace {
+                to: AttachTo::NewWorkspace { cwd_from: Some(t) },
+                launch,
+            }]
+        );
+        // Move Tab to New Window's does nothing.
+        app.run_action(Action::MoveTabToNewWindow);
+        assert_eq!(app.take_sent(), vec![]);
+        assert!(
+            app.windows
+                .next_launch_for_test(Some("tok".into()))
+                .is_none()
+        );
     }
 
     #[test]

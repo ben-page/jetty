@@ -72,7 +72,7 @@ pub(super) fn banner(
             )),
             _ => None,
         },
-        LinkStatus::Conn(ConnState::Closed) => None,
+        LinkStatus::Conn(ConnState::Closed | ConnState::HandedOff) => None,
     }
 }
 

@@ -9,7 +9,7 @@
 
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Atom, Button, Checkbox, Color32, RichText, Stroke, Ui};
-use jetty_config::{Action, Chord, Profile, TabPosition, TabStyle};
+use jetty_config::{Action, Chord, Profile, TabPosition, TabStyle, WindowMode};
 use jetty_core::FocusDir;
 use jetty_protocol::{
     MAX_TITLE, SessionId, SessionView, SplitDir, StatusView, TabView, TerminalId, WorkspaceId,
@@ -185,6 +185,9 @@ pub struct MenuContext<'a> {
     /// Whether the window shows a workspace (a window showing only the
     /// Overview has none: what acts on a workspace is disabled there).
     pub has_workspace: bool,
+    /// The window mode: single window mode hides the entries that open
+    /// another window (see [`crate::workspaces::opens_windows`]).
+    pub window_mode: WindowMode,
 }
 
 /// A terminal's activity panel, as its menu item shows it.
@@ -451,7 +454,8 @@ pub fn menu_popup_id(depth: usize) -> egui::Id {
 /// Every built-in entry is always present, so its letter never depends on
 /// the window's state: one that cannot act now (no selection, no focused
 /// terminal, no active tab) is disabled. Only the dynamic lists (profiles,
-/// Recently Closed) vary in length.
+/// Recently Closed) vary in length, and single window mode leaves out New
+/// Window and Move Tab to New Window (the setting, not the window's state).
 #[must_use]
 pub fn menu_entries(menu: &TopMenu, cx: &MenuContext<'_>) -> Vec<Entry> {
     let mut entries = match menu.id {
@@ -613,7 +617,12 @@ fn panel_item_label(panel: PanelItem) -> &'static str {
 
 /// The right-click menu of a tab; `workspaces` are the destinations of Move
 /// to Workspace; `focused` is the tab's focused terminal, whose activity
-/// panel is `panel`. `styles` style its submenu.
+/// panel is `panel`. `styles` style its submenu. Move to New Window is left
+/// out in single window mode (`window_mode`).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is a fact about the tab the menu reads; none belongs with another"
+)]
 pub fn tab_menu(
     ui: &mut Ui,
     index: usize,
@@ -621,6 +630,7 @@ pub fn tab_menu(
     workspaces: &[SwitcherEntry],
     focused: TerminalId,
     panel: PanelItem,
+    window_mode: WindowMode,
     styles: &MenuStyles,
 ) -> Option<Command> {
     let mut picked = None;
@@ -636,9 +646,10 @@ pub fn tab_menu(
     if ui.button("Rename").clicked() {
         picked = Some(Command::RenameTab(index));
     }
-    if ui
-        .add_enabled(tab_count > 1, Button::new("Move to New Window"))
-        .clicked()
+    if crate::workspaces::opens_windows(window_mode)
+        && ui
+            .add_enabled(tab_count > 1, Button::new("Move to New Window"))
+            .clicked()
     {
         picked = Some(Command::MoveTabToNewWindow(index));
     }

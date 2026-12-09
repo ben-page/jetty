@@ -11,6 +11,13 @@
 //! in that terminal's folder). One process per window; the two options
 //! exclude each other.
 //!
+//! In single window mode (`[workspaces] window_mode = "single"`) a launch
+//! other than `--overview` first hands its request to a running server
+//! (`jetty_ui::hand_off`): with a window open, that window carries it out and
+//! is raised with this process's `XDG_ACTIVATION_TOKEN`, and this process
+//! exits 0 without showing a window. With no window open, the same
+//! connection becomes this window's; with no server, it starts as usual.
+//!
 //! `--overview` opens a window with no workspace that shows only the
 //! Overview (the tray's Open Overview, and the server's `OpenOverview` when
 //! no window is open, start it so); with `--confirm-quit-all` the Overview
@@ -57,8 +64,8 @@ use jetty_core::{ClientState, ClientStateStore};
 use jetty_persist::JsonClientStateStore;
 use jetty_protocol::{AttachTo, OverviewRequest};
 use jetty_ui::{
-    AppOptions, ClientApp, OpenWindow, ProfileSource, Screenshot, StartServer, WindowLaunch,
-    WindowTarget, WorkspaceSource, native_options,
+    AppOptions, ClientApp, Handoff, OpenWindow, PreConnected, ProfileSource, Screenshot,
+    StartServer, WindowLaunch, WindowTarget, WorkspaceSource, native_options,
 };
 use tracing_subscriber::filter::{LevelFilter, Targets};
 use tracing_subscriber::layer::SubscriberExt as _;
@@ -177,6 +184,44 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> anyhow::Result<Args> {
         OverviewRequest::Show
     });
     Ok(args)
+}
+
+/// The activation token the desktop started this process with
+/// (`XDG_ACTIVATION_TOKEN`), if it is one the protocol accepts; an empty or
+/// malformed one is dropped.
+fn activation_token(value: Option<String>) -> Option<String> {
+    value.filter(|t| !t.is_empty() && jetty_protocol::valid_activation_token(t))
+}
+
+/// What a launch does after single window mode's handoff.
+enum Start {
+    /// The open window carried out the request: exit without a window.
+    HandedOff,
+    /// Open this window, on this connection if the handoff made one.
+    Window(Option<PreConnected>),
+}
+
+/// Single window mode's launch handoff (see the module docs); in other
+/// modes, and for `--overview`, the window opens as before.
+fn hand_off(args: &Args, settings: &jetty_config::Settings, latency_trace: bool) -> Start {
+    let Some(request) = jetty_ui::handoff_request(settings.workspaces.window_mode, &args.attach)
+    else {
+        return Start::Window(None);
+    };
+    let token = activation_token(std::env::var("XDG_ACTIVATION_TOKEN").ok());
+    let launch = jetty_ui::first_launch(settings, args.profile.as_deref());
+    match jetty_ui::hand_off(request, token, launch, latency_trace) {
+        Ok(Handoff::HandedOff) => {
+            tracing::info!(?request, "handed off to the open window");
+            Start::HandedOff
+        }
+        Ok(Handoff::Attached(conn)) => Start::Window(Some(conn)),
+        Ok(Handoff::NoServer) => Start::Window(None),
+        Err(e) => {
+            tracing::warn!(error = %e, "could not hand off; opening a window");
+            Start::Window(None)
+        }
+    }
 }
 
 /// Whether `JETTY_LATENCY_TRACE` turns the latency split trace on: only `1`.
@@ -325,6 +370,9 @@ fn main() -> anyhow::Result<ExitCode> {
             (jetty_config::Settings::default(), Some(e.to_string()))
         }
     };
+    let Start::Window(connection) = hand_off(&args, &settings, latency_trace) else {
+        return Ok(ExitCode::SUCCESS);
+    };
     // The window is created transparent only when opacity is below 1.0 at start (D12).
     let transparent = settings.window.opacity < 1.0;
     let client_state_store = Arc::new(JsonClientStateStore::new(&jetty_platform::state_dir()));
@@ -360,6 +408,7 @@ fn main() -> anyhow::Result<ExitCode> {
         first_profile: args.profile,
         overview: args.overview,
         latency_trace,
+        connection,
     };
     let mut native = native_options(transparent);
     if args.maximized {
@@ -691,6 +740,23 @@ mod tests {
             assert_eq!(a.attach, AttachTo::Overview);
             assert_eq!(a.overview, Some(request));
         }
+    }
+
+    #[test]
+    fn only_a_valid_activation_token_is_handed_on() {
+        assert_eq!(
+            activation_token(Some("jetty-1_2:x".into())).as_deref(),
+            Some("jetty-1_2:x")
+        );
+        for bad in [
+            None,
+            Some(String::new()),
+            Some("a b".into()),
+            Some("a\n".into()),
+        ] {
+            assert_eq!(activation_token(bad.clone()), None, "{bad:?}");
+        }
+        assert_eq!(activation_token(Some("a".repeat(257))), None, "too long");
     }
 
     #[test]

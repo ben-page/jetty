@@ -1,5 +1,6 @@
 //! What a row offers and what choosing it does, as data.
 
+use jetty_config::WindowMode;
 use jetty_protocol::{
     AttachTo, AttentionView, ClientMsg, ContextView, OverviewTerminal, OverviewView,
     OverviewWorkspace, SessionId, StatusView, TabId, TerminalId, WorkspaceId, WorkspaceSummary,
@@ -112,9 +113,15 @@ pub(super) fn repo_of(view: &OverviewView, term: TerminalId) -> Option<&ContextV
 }
 
 /// The actions `row` offers, in menu order. Headers, groups and notices
-/// offer none.
+/// offer none, and a window in single window mode (`mode`) no Open in New
+/// Window.
 #[must_use]
-pub fn row_actions(row: &Row, view: &OverviewView, homes: &[WorkspaceSummary]) -> Vec<RowAction> {
+pub fn row_actions(
+    row: &Row,
+    view: &OverviewView,
+    homes: &[WorkspaceSummary],
+    mode: WindowMode,
+) -> Vec<RowAction> {
     match row {
         Row::Terminal {
             ws,
@@ -129,7 +136,7 @@ pub fn row_actions(row: &Row, view: &OverviewView, homes: &[WorkspaceSummary]) -
                 return out;
             };
             if tab.is_some() {
-                if wk.tabs.len() > 1 {
+                if wk.tabs.len() > 1 && crate::workspaces::opens_windows(mode) {
                     out.push(RowAction::OpenInNewWindow);
                 }
                 // The server leaves a workspace's only terminal where it is.

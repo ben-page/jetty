@@ -9,7 +9,7 @@ use jetty_protocol::{
 
 use super::*;
 use crate::app::WindowTarget;
-use jetty_config::RowLayout;
+use jetty_config::{RowLayout, WindowMode};
 
 pub(super) fn term(id: u64, title: &str, status: StatusView) -> OverviewTerminal {
     let mut t = OverviewTerminal::default();
@@ -771,13 +771,25 @@ fn ws_row(rows: &[Row], id: u64) -> Row {
 }
 
 #[test]
+fn single_mode_overview_hides_open_in_new_window() {
+    let v = sample();
+    let r = all_rows(&v, &[], Some(1));
+    // A terminal whose tab is one of two: the only row action that opens a window.
+    let row = row_of(&r, 1);
+    let offered = |mode| row_actions(&row, &v, &[], mode).contains(&RowAction::OpenInNewWindow);
+    assert!(!offered(WindowMode::Single));
+    assert!(offered(WindowMode::Window));
+    assert!(offered(WindowMode::Switcher));
+}
+
+#[test]
 fn row_actions_by_row_kind() {
     use RowAction::*;
     let v = sample();
     let r = all_rows(&v, &[session(9, "x", None, Some("ls"))], Some(1));
     // A needs-you terminal with a split-free tab among two tabs, four other workspaces' worth of targets.
     assert_eq!(
-        row_actions(&row_of(&r, 1), &v, &[]),
+        row_actions(&row_of(&r, 1), &v, &[], WindowMode::Window),
         vec![
             Open,
             OpenInNewWindow,
@@ -793,23 +805,29 @@ fn row_actions_by_row_kind() {
     );
     // A Done terminal alone in its workspace: no new window, no move; Mark Seen.
     assert_eq!(
-        row_actions(&row_of(&r, 4), &v, &[]),
+        row_actions(&row_of(&r, 4), &v, &[], WindowMode::Window),
         vec![Open, Rename, MarkSeen, Mute, Watch, End]
     );
     // Muted shows Unmute.
-    assert!(row_actions(&row_of(&r, 3), &v, &[]).contains(&Unmute));
+    assert!(row_actions(&row_of(&r, 3), &v, &[], WindowMode::Window).contains(&Unmute));
     assert_eq!(
-        row_actions(&ws_row(&r, 3), &v, &[]),
+        row_actions(&ws_row(&r, 3), &v, &[], WindowMode::Window),
         vec![OpenWorkspace, EndWorkspace]
     );
-    assert_eq!(row_actions(&ws_row(&r, 1), &v, &[]), vec![EndWorkspace]);
+    assert_eq!(
+        row_actions(&ws_row(&r, 1), &v, &[], WindowMode::Window),
+        vec![EndWorkspace]
+    );
     let closed = r.iter().find(|x| matches!(x, Row::Closed { .. })).unwrap();
-    assert_eq!(row_actions(closed, &v, &[]), vec![Restore]);
+    assert_eq!(
+        row_actions(closed, &v, &[], WindowMode::Window),
+        vec![Restore]
+    );
     let header = r
         .iter()
         .find(|x| matches!(x, Row::ClosedHeader { .. }))
         .unwrap();
-    assert_eq!(row_actions(header, &v, &[]).len(), 0);
+    assert_eq!(row_actions(header, &v, &[], WindowMode::Window).len(), 0);
 }
 
 #[test]
@@ -825,7 +843,7 @@ fn scratch_terminal_offers_no_tab_actions() {
     let v = view(vec![w]);
     let r = all_rows(&v, &[], Some(1));
     assert_eq!(
-        row_actions(&row_of(&r, 2), &v, &[]),
+        row_actions(&row_of(&r, 2), &v, &[], WindowMode::Window),
         vec![RowAction::Open, RowAction::Mute, RowAction::Watch]
     );
     assert_eq!(outcome(RowAction::End, &row_of(&r, 2), &v, true), vec![]);
@@ -1286,7 +1304,7 @@ fn workspace_rows_offer_end_workspace() {
     for n in [3, 2, 1] {
         let row = ws_row(&r, n);
         assert!(
-            row_actions(&row, &v, &[]).contains(&RowAction::EndWorkspace),
+            row_actions(&row, &v, &[], WindowMode::Window).contains(&RowAction::EndWorkspace),
             "workspace {n}"
         );
         let out = outcome(RowAction::EndWorkspace, &row, &v, true);
@@ -1306,7 +1324,10 @@ fn workspace_rows_offer_end_workspace() {
         "End Workspace"
     );
     // A terminal row does not offer it.
-    assert!(!row_actions(&row_of(&r, 1), &v, &[]).contains(&RowAction::EndWorkspace));
+    assert!(
+        !row_actions(&row_of(&r, 1), &v, &[], WindowMode::Window)
+            .contains(&RowAction::EndWorkspace)
+    );
 }
 
 /// A view with `jetty` terminals 1 (in workspace 1, two terminals), 2 and
@@ -1355,7 +1376,7 @@ fn terminal_rows_offer_new_and_repo_workspace() {
     let t1 = TerminalId::from(1);
     let homes = [home(1, None), home(2, Some("/src/jetty/.git"))];
     assert_eq!(
-        row_actions(&row_of(&r, 1), &v, &homes),
+        row_actions(&row_of(&r, 1), &v, &homes, WindowMode::Window),
         vec![
             RowAction::Open,
             RowAction::MoveToWorkspace(WorkspaceId::from(2)),
@@ -1368,14 +1389,14 @@ fn terminal_rows_offer_new_and_repo_workspace() {
         ]
     );
     // No context: no repo workspace, but a new one.
-    let a = row_actions(&row_of(&r, 2), &v, &homes);
+    let a = row_actions(&row_of(&r, 2), &v, &homes, WindowMode::Window);
     assert!(a.contains(&RowAction::MoveToNewWorkspace), "{a:?}");
     assert!(
         !a.iter()
             .any(|x| matches!(x, RowAction::MoveToRepoWorkspace(_)))
     );
     // The only terminal of its workspace: neither.
-    let a = row_actions(&row_of(&r, 3), &v, &homes);
+    let a = row_actions(&row_of(&r, 3), &v, &homes, WindowMode::Window);
     assert!(!a.contains(&RowAction::MoveToNewWorkspace), "{a:?}");
     assert!(
         !a.iter()
@@ -1388,7 +1409,7 @@ fn repo_workspace_is_not_offered_where_the_terminal_already_is() {
     let v = repo_view();
     let r = all_rows(&v, &[], Some(1));
     let in_it = [home(1, Some("/src/jetty/.git")), home(2, None)];
-    let a = row_actions(&row_of(&r, 1), &v, &in_it);
+    let a = row_actions(&row_of(&r, 1), &v, &in_it, WindowMode::Window);
     assert!(
         !a.iter()
             .any(|x| matches!(x, RowAction::MoveToRepoWorkspace(_))),
@@ -1398,7 +1419,7 @@ fn repo_workspace_is_not_offered_where_the_terminal_already_is() {
     // The repo has no workspace yet: the server makes one.
     let none = [home(1, None), home(2, None)];
     assert!(
-        row_actions(&row_of(&r, 1), &v, &none)
+        row_actions(&row_of(&r, 1), &v, &none, WindowMode::Window)
             .contains(&RowAction::MoveToRepoWorkspace(TerminalId::from(1)))
     );
 }

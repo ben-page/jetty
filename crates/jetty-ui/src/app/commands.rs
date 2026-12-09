@@ -120,10 +120,7 @@ impl ClientApp {
             }
             // Commands run in `ui`, after this frame's `logic`: the next
             // frame asks for the activation token.
-            Launch::Window { cwd_from } => {
-                self.windows.new_window(cwd_from, None);
-                self.ctx.request_repaint();
-            }
+            Launch::Window { cwd_from } => self.new_window(cwd_from, None),
         }
     }
 

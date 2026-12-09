@@ -3,7 +3,8 @@
 //! Every built-in entry is always present, so its letter never depends on
 //! the window's state; one that cannot act now is disabled, and so is all
 //! that acts on a workspace in a window that has none (New Tab, New Window
-//! and New Workspace attach one in place there).
+//! and New Workspace attach one in place there). Single window mode, a
+//! setting, leaves out New Window and Move Tab to New Window.
 
 use jetty_config::{Action, TabPosition, TabStyle};
 use jetty_protocol::{SplitDir, TabView};
@@ -13,7 +14,7 @@ use super::{
     session_label,
 };
 use crate::menu_tree::{Entry, list_key};
-use crate::workspaces::{SwitcherEntry, entry_label};
+use crate::workspaces::{SwitcherEntry, entry_label, opens_windows};
 
 /// An entry for `command` showing `action`'s shortcut, if it has one.
 fn bound(cx: &MenuContext<'_>, label: &str, command: Command, action: Action) -> Entry {
@@ -200,6 +201,57 @@ pub(super) fn tab_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
     // window either way.
     let reopen = Command::ReopenClosed(cx.closed.first().map_or_default(|s| s.id));
     let has_closed = !cx.closed.is_empty();
+    let mut v = vec![
+        bound(cx, "New Tab", Command::NewTab, Action::NewTab),
+        Entry::submenu("New Tab with Profile", profiles),
+        Entry::separator(),
+        bound(cx, "Rename Tab…", rename, Action::RenameTab).enabled(has_tab),
+        bound(cx, "Close Tab", close, Action::CloseTab).enabled(has_tab),
+        Entry::command("Close Other Tabs", close_others).enabled(others),
+        Entry::separator(),
+        bound(cx, "Move Tab Left", left, Action::MoveTabLeft)
+            .key(Some('h'))
+            .enabled(can_left),
+        bound(cx, "Move Tab Right", right, Action::MoveTabRight)
+            .key(Some('l'))
+            .enabled(can_right),
+    ];
+    if opens_windows(cx.window_mode) {
+        v.push(
+            bound(
+                cx,
+                "Move Tab to New Window",
+                move_away,
+                Action::MoveTabToNewWindow,
+            )
+            .enabled(others),
+        );
+    }
+    v.extend([
+        Entry::separator(),
+        Entry::submenu("Go to Tab", go_to),
+        bound(cx, "Reopen Last Closed", reopen, Action::ReopenClosed).enabled(has_closed),
+    ]);
+    let closed = if cx.closed.is_empty() {
+        vec![Entry::note("Nothing closed yet")]
+    } else {
+        cx.closed
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                Entry::command(session_label(s), Command::ReopenClosed(s.id)).key(list_key(i))
+            })
+            .collect()
+    };
+    v.push(Entry::submenu("Recently Closed", closed));
+    v.push(Entry::separator());
+    v.extend(tab_bar_look(cx));
+    v
+}
+
+/// The tab bar's Tab Style and Tab Position submenus, the current ones
+/// selected.
+fn tab_bar_look(cx: &MenuContext<'_>) -> [Entry; 2] {
     let styles = [(TabStyle::Wrap, "Wrap"), (TabStyle::Scroll, "Scroll")]
         .into_iter()
         .map(|(style, label)| {
@@ -216,47 +268,10 @@ pub(super) fn tab_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
             )
         })
         .collect();
-    let mut v = vec![
-        bound(cx, "New Tab", Command::NewTab, Action::NewTab),
-        Entry::submenu("New Tab with Profile", profiles),
-        Entry::separator(),
-        bound(cx, "Rename Tab…", rename, Action::RenameTab).enabled(has_tab),
-        bound(cx, "Close Tab", close, Action::CloseTab).enabled(has_tab),
-        Entry::command("Close Other Tabs", close_others).enabled(others),
-        Entry::separator(),
-        bound(cx, "Move Tab Left", left, Action::MoveTabLeft)
-            .key(Some('h'))
-            .enabled(can_left),
-        bound(cx, "Move Tab Right", right, Action::MoveTabRight)
-            .key(Some('l'))
-            .enabled(can_right),
-        bound(
-            cx,
-            "Move Tab to New Window",
-            move_away,
-            Action::MoveTabToNewWindow,
-        )
-        .enabled(others),
-        Entry::separator(),
-        Entry::submenu("Go to Tab", go_to),
-        bound(cx, "Reopen Last Closed", reopen, Action::ReopenClosed).enabled(has_closed),
-    ];
-    let closed = if cx.closed.is_empty() {
-        vec![Entry::note("Nothing closed yet")]
-    } else {
-        cx.closed
-            .iter()
-            .enumerate()
-            .map(|(i, s)| {
-                Entry::command(session_label(s), Command::ReopenClosed(s.id)).key(list_key(i))
-            })
-            .collect()
-    };
-    v.push(Entry::submenu("Recently Closed", closed));
-    v.push(Entry::separator());
-    v.push(Entry::submenu("Tab Style", styles));
-    v.push(Entry::submenu("Tab Position", positions).key('o'));
-    v
+    [
+        Entry::submenu("Tab Style", styles),
+        Entry::submenu("Tab Position", positions).key('o'),
+    ]
 }
 
 /// New, rename and switch workspaces; move the active tab to another; the
@@ -343,17 +358,24 @@ fn move_choices(
     v
 }
 
-/// New Window and Open Overview.
+/// New Window (not in single window mode) and Open Overview.
 pub(super) fn window_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
-    vec![
-        bound(cx, "New Window", Command::NewWindow, Action::NewWindow),
-        bound(
+    let mut v = Vec::with_capacity(2);
+    if opens_windows(cx.window_mode) {
+        v.push(bound(
             cx,
-            "Open Overview",
-            Command::OpenOverview,
-            Action::OpenOverview,
-        ),
-    ]
+            "New Window",
+            Command::NewWindow,
+            Action::NewWindow,
+        ));
+    }
+    v.push(bound(
+        cx,
+        "Open Overview",
+        Command::OpenOverview,
+        Action::OpenOverview,
+    ));
+    v
 }
 
 /// The shortcut list, the user guides, About.

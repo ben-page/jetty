@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::workspaces::SwitcherEntry;
-use jetty_config::{TabPosition, default_bindings, default_profiles, parse_chord};
+use jetty_config::{TabPosition, WindowMode, default_bindings, default_profiles, parse_chord};
 use jetty_protocol::{TabId, WorkspaceId};
 use std::fmt::Write as _;
 
@@ -83,6 +83,7 @@ fn full(f: &Fixture) -> MenuContext<'_> {
             too_narrow: false,
         },
         has_workspace: true,
+        window_mode: WindowMode::Window,
     }
 }
 
@@ -1476,4 +1477,50 @@ fn the_badge_is_a_needs_you_pill_with_readable_text() {
     let none = OverviewButton { count: 0, ..THREE };
     let _ = bar_frame(&ctx, &f, none, vec![]);
     assert_eq!(filled_rect_at(marker, digit), None, "no badge at zero");
+}
+
+/// Every command the bar's menus offer for `cx`, submenus included.
+fn all_commands(cx: &MenuContext<'_>) -> Vec<Command> {
+    TOP_MENUS
+        .iter()
+        .flat_map(|m| {
+            let entries = menu_entries(m, cx);
+            flat(&entries)
+                .into_iter()
+                .filter_map(command_of)
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+#[test]
+fn single_mode_hides_new_window_entries() {
+    let f = fixture();
+    let opens_window =
+        |c: &Command| matches!(c, Command::NewWindow | Command::MoveTabToNewWindow(_));
+    let single = MenuContext {
+        window_mode: WindowMode::Single,
+        ..full(&f)
+    };
+    let offered: Vec<Command> = all_commands(&single)
+        .into_iter()
+        .filter(opens_window)
+        .collect();
+    assert_eq!(offered, vec![], "single window mode offers no new window");
+    assert!(find(&single, Command::NewWorkspace).is_some());
+    // Open Overview keeps its letter.
+    let (_, overview) = find(&single, Command::OpenOverview).expect("Open Overview");
+    let (_, before) = find(&full(&f), Command::OpenOverview).expect("Open Overview");
+    assert_eq!(overview.letter, before.letter);
+    for mode in [WindowMode::Window, WindowMode::Switcher] {
+        let cx = MenuContext {
+            window_mode: mode,
+            ..full(&f)
+        };
+        assert_eq!(
+            all_commands(&cx).iter().filter(|c| opens_window(c)).count(),
+            2,
+            "New Window and Move Tab to New Window in {mode:?}"
+        );
+    }
 }

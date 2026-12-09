@@ -56,6 +56,10 @@ pub enum ConnState {
     /// The server closed this window on purpose (`WindowClosed`); the app
     /// should exit.
     Closed,
+    /// The server carried out this launch's request in another window
+    /// (`HandedOff`, single window mode); the process exits without a window
+    /// of its own.
+    HandedOff,
 }
 
 /// Errors from setting up a connection.
@@ -192,6 +196,7 @@ pub struct Connection<T: Transport> {
     shared: Arc<Shared>,
     out: Sender<ClientMsg>,
     incoming: Receiver<ServerMsg>,
+    repaint: Arc<Repaint>,
 }
 
 impl<T: Transport> Connection<T> {
@@ -280,7 +285,22 @@ impl<T: Transport> Connection<T> {
             shared,
             out,
             incoming,
+            repaint,
         })
+    }
+
+    /// Replaces the callback run after each message or state change (a
+    /// connection made before the window wakes the window once it exists),
+    /// and runs it once for what already arrived.
+    pub fn set_repaint(&self, repaint: Box<dyn Fn() + Send>) {
+        *lock(&self.repaint.0) = repaint;
+        self.repaint.call();
+    }
+
+    /// Whether messages wait to be taken with [`Self::try_iter`].
+    #[must_use]
+    pub fn has_pending(&self) -> bool {
+        !self.incoming.is_empty()
     }
 
     /// The current state.
@@ -305,8 +325,8 @@ impl<T: Transport> Connection<T> {
     }
 
     /// The messages that arrived since the last call, without waiting.
-    /// Handshake and `WindowClosed` are reported through [`Self::state`], not
-    /// here.
+    /// Handshake, `WindowClosed` and `HandedOff` are reported through
+    /// [`Self::state`], not here.
     pub fn try_iter(&self) -> impl Iterator<Item = ServerMsg> + '_ {
         self.incoming.try_iter()
     }
@@ -412,6 +432,10 @@ fn handle(
         }
         ServerMsg::WindowClosed => {
             shared.end_with(ConnState::Closed);
+            Next::Stop
+        }
+        ServerMsg::HandedOff => {
+            shared.end_with(ConnState::HandedOff);
             Next::Stop
         }
         other => {

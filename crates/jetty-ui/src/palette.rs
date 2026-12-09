@@ -53,11 +53,16 @@ pub trait PaletteSource {
 }
 
 /// One entry per [`Action`], in declaration order, with its bound shortcut.
+/// Single window mode leaves out New Window and Move Tab to New Window.
 pub struct ActionSource;
 
 impl PaletteSource for ActionSource {
     fn entries(&self, cx: &PaletteContext<'_>, out: &mut Vec<PaletteEntry>) {
-        out.extend(Action::ALL.iter().map(|&a| PaletteEntry {
+        let opens_windows = crate::workspaces::opens_windows(cx.settings.workspaces.window_mode);
+        let offered = |a: &&Action| {
+            opens_windows || !matches!(a, Action::NewWindow | Action::MoveTabToNewWindow)
+        };
+        out.extend(Action::ALL.iter().filter(offered).map(|&a| PaletteEntry {
             label: action_label(a).to_owned(),
             keywords: a.name().replace('_', " "),
             shortcut: chord_label(cx.bindings, a),
@@ -430,8 +435,14 @@ mod tests {
     use jetty_config::default_bindings;
 
     fn actions() -> Palette {
+        actions_in(jetty_config::WindowMode::Window)
+    }
+
+    /// The action entries for a window in `mode`.
+    fn actions_in(mode: jetty_config::WindowMode) -> Palette {
         let b = default_bindings();
-        let s = Settings::default();
+        let mut s = Settings::default();
+        s.workspaces.window_mode = mode;
         let mut out = Vec::new();
         ActionSource.entries(
             &PaletteContext {
@@ -473,6 +484,29 @@ mod tests {
             Some("Ctrl+Shift+N")
         );
         assert_eq!(find(Action::MoveTabToNewWindow).shortcut, None);
+    }
+
+    #[test]
+    fn single_mode_palette_hides_new_window_entries() {
+        use jetty_config::WindowMode;
+        let hidden = [Action::NewWindow, Action::MoveTabToNewWindow];
+        let has = |p: &Palette, a: Action| {
+            p.entries
+                .iter()
+                .any(|e| e.target == PaletteTarget::Action(a))
+        };
+        let single = actions_in(WindowMode::Single);
+        for a in hidden {
+            assert!(!has(&single, a), "{a:?} is listed");
+        }
+        assert_eq!(single.entries.len(), Action::ALL.len() - hidden.len());
+        assert!(has(&single, Action::NewWorkspace));
+        for mode in [WindowMode::Window, WindowMode::Switcher] {
+            let p = actions_in(mode);
+            for a in hidden {
+                assert!(has(&p, a), "{a:?} is missing in {mode:?}");
+            }
+        }
     }
 
     #[test]

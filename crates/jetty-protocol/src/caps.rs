@@ -2,8 +2,8 @@
 
 use crate::keys::{KeyCode, KeyEvent, KeyName};
 use crate::messages::{
-    BranchView, ClientMsg, ContextView, LaunchCwd, LaunchSpec, OverviewTerminal, ServerMsg,
-    TermUpdate, TerminalView,
+    AttachTo, BranchView, ClientMsg, ContextView, LaunchCwd, LaunchSpec, OverviewTerminal,
+    ServerMsg, TermUpdate, TerminalView,
 };
 use crate::search::SearchOutcome;
 
@@ -332,10 +332,18 @@ pub fn validate_client_msg(msg: &ClientMsg) -> Result<(), CapError> {
                 Err(CapError::BadNumber { field: "ratio" })
             }
         }
-        ClientMsg::Launch { spec, .. }
-        | ClientMsg::Attach {
-            launch: Some(spec), ..
+        ClientMsg::Attach { to, launch } => {
+            if let Some(spec) = launch {
+                check_launch_spec(spec)?;
+            }
+            match to {
+                AttachTo::Handoff {
+                    activation_token, ..
+                } => check_token(activation_token.as_ref()),
+                _ => Ok(()),
+            }
         }
+        ClientMsg::Launch { spec, .. }
         | ClientMsg::SwitchWorkspace {
             launch: Some(spec), ..
         }
@@ -1144,8 +1152,15 @@ mod tests {
         assert!(closed(MAX_TITLE + 1).is_err());
     }
 
-    fn token_msgs(token: String) -> [ClientMsg; 2] {
+    fn token_msgs(token: String) -> [ClientMsg; 3] {
         [
+            ClientMsg::Attach {
+                to: crate::AttachTo::Handoff {
+                    request: crate::HandoffRequest::Raise,
+                    activation_token: Some(token.clone()),
+                },
+                launch: None,
+            },
             ClientMsg::Reveal {
                 term: term(),
                 activation_token: Some(token.clone()),

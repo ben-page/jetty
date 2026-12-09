@@ -282,6 +282,10 @@ impl ClientApp {
         let keys = self.key_target();
         let cmd = match action {
             Action::NewTab => Some(Command::NewTab),
+            // Single window mode opens no second window (spec §7): New
+            // Window's shortcut acts as New Workspace, Move Tab to New
+            // Window's does nothing.
+            Action::NewWindow if self.single_window() => Some(Command::NewWorkspace),
             Action::NewWindow => Some(Command::NewWindow),
             Action::ClosePane => keys.map(Command::CloseTerminal),
             Action::SplitRight => focused.map(|t| Command::Split(t, SplitDir::Right)),
@@ -307,6 +311,7 @@ impl ClientApp {
             Action::PromotePane => keys.map(Command::PromotePane),
             Action::CloseWindow => Some(Command::CloseWindow),
             Action::QuitAll => Some(Command::QuitAll),
+            Action::MoveTabToNewWindow if self.single_window() => None,
             Action::MoveTabToNewWindow => self
                 .ws
                 .as_ref()

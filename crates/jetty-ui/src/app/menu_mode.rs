@@ -101,6 +101,7 @@ impl ClientApp {
                 .focused
                 .map_or_else(PanelItem::default, |t| self.activity_panel_item(t)),
             has_workspace: self.has_workspace(),
+            window_mode: self.settings.workspaces.window_mode,
         }
     }
 }

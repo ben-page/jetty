@@ -219,6 +219,20 @@ pub struct AppOptions {
     /// drawn frame, at `info` on target `jetty_latency`
     /// (`JETTY_LATENCY_TRACE=1`; see [`crate::latency`]).
     pub latency_trace: bool,
+    /// A connection already attached as this window (a single window mode
+    /// launch that found no window to hand off to, see [`crate::handoff`]);
+    /// `None`: the window connects (starting the server if needed) with
+    /// `attach`, which must then be the same target.
+    pub connection: Option<crate::handoff::PreConnected>,
+}
+
+/// The launch for a window's first workspace: the profile named
+/// `first_profile` if there is one, else the default profile's (what a window
+/// opened with these settings starts; a launch's handoff sends it before the
+/// window exists).
+#[must_use]
+pub fn first_launch(settings: &Settings, first_profile: Option<&str>) -> Option<LaunchSpec> {
+    ProfileState::load(settings).first_launch(settings, first_profile)
 }
 
 /// Window options the app relies on: the wgpu renderer, the app id and icon
@@ -720,14 +734,23 @@ impl ClientApp {
                 .ok();
 
         let empty = empty_window::EmptyWindow::new(&opts.attach);
-        let trace = Arc::new(FrameStamps::new(opts.latency_trace));
-        let link = Link::Connecting(session::spawn_connect(
-            &opts.start_server,
-            opts.attach,
-            profiles.first_launch(s, opts.first_profile.as_deref()),
-            &ctx,
-            &trace,
-        ));
+        let (rx, trace) = if let Some(pre) = opts.connection {
+            let wake = ctx.clone();
+            pre.conn
+                .set_repaint(Box::new(move || wake.request_repaint()));
+            (session::connected(pre.conn), pre.trace)
+        } else {
+            let trace = Arc::new(FrameStamps::new(opts.latency_trace));
+            let rx = session::spawn_connect(
+                &opts.start_server,
+                opts.attach,
+                profiles.first_launch(s, opts.first_profile.as_deref()),
+                &ctx,
+                &trace,
+            );
+            (rx, trace)
+        };
+        let link = Link::Connecting(rx);
         let mut app = Self {
             start_server: opts.start_server,
             trace,
@@ -992,9 +1015,13 @@ impl eframe::App for ClientApp {
         self.launch_windows(frame);
         self.claim_dropped_tab();
         self.sync_title();
-        if self.conn_state() == Some(ConnState::Closed) {
+        if matches!(
+            self.conn_state(),
+            Some(ConnState::Closed | ConnState::HandedOff)
+        ) {
             // The server closed this window on purpose (last terminal ended,
-            // or Quit and End Everything): nothing to detach from.
+            // or Quit and End Everything), or carried out this launch's
+            // request in another window: nothing to detach from.
             self.detached = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }

@@ -688,6 +688,48 @@ pub enum AttachTo {
     /// The tray helper: no window, no workspace; it receives the Overview and raises. Appended in
     /// `PROTO_VERSION` 9; only `Attach` takes it.
     Tray,
+    /// A launch in single window mode (spec §7): with a window connected, the server carries out
+    /// `request` in the window used most recently, raises it with `activation_token`, and answers
+    /// [`ServerMsg::HandedOff`]; with none, this connection attaches as
+    /// [`HandoffRequest::attach_to`] says. Appended in `PROTO_VERSION` 17; only `Attach` takes it.
+    Handoff {
+        /// What the launch asks for.
+        request: HandoffRequest,
+        /// The desktop activation token the launch was started with (at most 256 bytes of
+        /// printable ASCII), for the raise.
+        activation_token: Option<String>,
+    },
+}
+
+/// What a launch in single window mode hands to the window used most recently
+/// ([`AttachTo::Handoff`]). Appended in `PROTO_VERSION` 17.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum HandoffRequest {
+    /// Only raise it (a plain `jetty`).
+    #[default]
+    Raise,
+    /// Switch it to a new workspace (`jetty --new-workspace`), its tab started in `cwd_from`'s
+    /// folder.
+    NewWorkspace {
+        /// As for [`AttachTo::NewWorkspace`].
+        cwd_from: Option<TerminalId>,
+    },
+    /// Switch it to this workspace (`jetty --attach-workspace`).
+    Workspace(WorkspaceId),
+}
+
+impl HandoffRequest {
+    /// The attach this request makes when no window is connected: `Default`, `NewWorkspace` or
+    /// `Workspace`, as the same launch outside single window mode.
+    #[must_use]
+    pub fn attach_to(self) -> AttachTo {
+        match self {
+            Self::Raise => AttachTo::Default,
+            Self::NewWorkspace { cwd_from } => AttachTo::NewWorkspace { cwd_from },
+            Self::Workspace(id) => AttachTo::Workspace(id),
+        }
+    }
 }
 
 /// What the Overview is opened for.
@@ -1443,6 +1485,10 @@ pub enum ServerMsg {
         /// The terminal.
         term: TerminalId,
     },
+    /// The answer to an [`AttachTo::Handoff`] attach when the server carried out the request in
+    /// another window: the connection closes right after, and the launching process exits
+    /// without showing a window. Appended in `PROTO_VERSION` 17.
+    HandedOff,
 }
 
 #[cfg(test)]
@@ -1586,9 +1632,30 @@ mod tests {
 
     /// Client messages appended in `PROTO_VERSION` 17.
     fn client_msgs_since_17() -> Vec<ClientMsg> {
-        vec![ClientMsg::ReleasePreviewSize {
-            term: TerminalId(3),
-        }]
+        let handoff = |request| ClientMsg::Attach {
+            to: AttachTo::Handoff {
+                request,
+                activation_token: Some("tok".into()),
+            },
+            launch: None,
+        };
+        vec![
+            ClientMsg::ReleasePreviewSize {
+                term: TerminalId(3),
+            },
+            handoff(HandoffRequest::Raise),
+            handoff(HandoffRequest::NewWorkspace {
+                cwd_from: Some(TerminalId(4)),
+            }),
+            handoff(HandoffRequest::Workspace(WorkspaceId(7))),
+            ClientMsg::Attach {
+                to: AttachTo::Handoff {
+                    request: HandoffRequest::NewWorkspace { cwd_from: None },
+                    activation_token: None,
+                },
+                launch: Some(full_spec()),
+            },
+        ]
     }
 
     /// Client messages appended in `PROTO_VERSION` 16.
@@ -2007,6 +2074,7 @@ mod tests {
         msgs.extend(server_msgs_since_5(update));
         msgs.extend(server_msgs_since_7());
         msgs.push(ServerMsg::SizeReleased { term: t(3) });
+        msgs.push(ServerMsg::HandedOff);
         msgs
     }
 

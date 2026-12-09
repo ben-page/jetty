@@ -15,7 +15,7 @@ use jetty_render::pipeline::RenderResources;
 use super::commands::shows_in_tab;
 use super::empty_window::{CloseStep, Toggle};
 use super::view::grid_rect;
-use super::{ClientApp, Confirmed, Dialog};
+use super::{ClientApp, Confirmed, Dialog, WindowTarget};
 use crate::chrome::color32;
 use crate::menus::Command;
 use crate::overview::dialogs::OverviewDialog;
@@ -51,6 +51,7 @@ impl ClientApp {
             );
             ov.set_home(self.home.clone());
             ov.set_homes(self.workspace_list());
+            ov.set_window_mode(self.settings.workspaces.window_mode);
             self.overview = Some(ov);
         }
         self.refresh_overview();
@@ -335,8 +336,13 @@ impl ClientApp {
                     self.attach_here(to);
                 }
                 Effect::Launch(target) => {
-                    self.windows.queue(target);
-                    self.ctx.request_repaint();
+                    // Single window mode shows a detached workspace here
+                    // instead: the Overview closes, as for this window's own.
+                    let here = self.single_window() && matches!(target, WindowTarget::Workspace(_));
+                    self.queue_launch(target);
+                    if here {
+                        self.close_overlay(attached);
+                    }
                 }
                 Effect::CloseWindow => self.close_after_reveal(),
                 Effect::StreamStopped(t) => {

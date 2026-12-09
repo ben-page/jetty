@@ -27,12 +27,12 @@ pub use keys::{KeyCode, KeyEvent, KeyKind, KeyName};
 pub use messages::{
     ActivityEntryView, AgentView, AttachTo, AttentionView, BranchView, ClientMsg, ClientPrefs,
     ConsentChoice, ConsentView, ContextView, CursorShape, CursorView, DesktopServicesView,
-    EntryStateView, LaunchCwd, LaunchPlace, LaunchSpec, LayoutError, LayoutNode, LayoutView,
-    MAX_LAYOUT_DEPTH, Modes, MouseEvent, MouseKind, MouseMode, NotificationView, NotifySourceView,
-    OccasionView, OverviewRequest, OverviewTab, OverviewTerminal, OverviewView, OverviewWorkspace,
-    ScratchView, ServerMsg, SessionId, SessionView, SplitDir, StatusView, TabId, TabView,
-    TermUpdate, TerminalId, TerminalView, UrgencyView, WindowId, WindowModeView, WorkspaceId,
-    WorkspaceSummary, WorkspaceTarget, WorkspaceView,
+    EntryStateView, HandoffRequest, LaunchCwd, LaunchPlace, LaunchSpec, LayoutError, LayoutNode,
+    LayoutView, MAX_LAYOUT_DEPTH, Modes, MouseEvent, MouseKind, MouseMode, NotificationView,
+    NotifySourceView, OccasionView, OverviewRequest, OverviewTab, OverviewTerminal, OverviewView,
+    OverviewWorkspace, ScratchView, ServerMsg, SessionId, SessionView, SplitDir, StatusView, TabId,
+    TabView, TermUpdate, TerminalId, TerminalView, UrgencyView, WindowId, WindowModeView,
+    WorkspaceId, WorkspaceSummary, WorkspaceTarget, WorkspaceView,
 };
 pub use positions::{Pos, PosRange, ScreenView, SpanKind};
 pub use row::{Color, DecodedCell, EncodedRow, RowBuilder, Run, Style, decode_row, flags};
@@ -69,5 +69,6 @@ pub use version::{SUPPORTED_PROTOS, accepts, pick_proto};
 ///   count as hidden except its preview (#128).
 /// - 15: `PromotePane`.
 /// - 16: `EndWorkspace`; servers negotiate (ADR-0029).
-/// - 17: a preview may resize its terminal: `ReleasePreviewSize` and `ServerMsg::SizeReleased`.
+/// - 17: a preview may resize its terminal: `ReleasePreviewSize` and `ServerMsg::SizeReleased`;
+///   `WindowModeView::Single`; a launch's handoff (`AttachTo::Handoff`, `ServerMsg::HandedOff`).
 pub const PROTO_VERSION: u32 = 17;
