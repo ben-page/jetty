@@ -39,13 +39,24 @@ impl ClientApp {
                 i.pointer.primary_down(),
             )
         });
-        // A release the window lost (or one this very frame), or the window
-        // losing focus, ends every drag as the release would; the release event then finds nothing to end.
+        // A lost release or lost focus ends every drag as a release would.
+        // A release in this pass is left to its event, in order after any
+        // motion before it (egui already counts that button as up).
         let focus_lost = self
             .events
             .iter()
             .any(|e| matches!(e, Event::WindowFocused(false)));
-        if !primary_down || focus_lost {
+        let released = self.events.iter().any(|e| {
+            matches!(
+                e,
+                Event::PointerButton {
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    ..
+                }
+            )
+        });
+        if (!primary_down && !released) || focus_lost {
             self.end_drags();
         }
         let events = std::mem::take(&mut self.events);
@@ -1039,6 +1050,63 @@ mod tests {
         app.move_to(app.pane_rects(term(2)).0.center());
         let sent = app.take_sent();
         assert!(sent.iter().any(|m| is_mouse_move(m, term(2))), "{sent:?}");
+    }
+
+    /// One frame holding a primary release.
+    fn release_event(pos: egui::Pos2) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn a_move_in_the_frame_of_the_release_still_drags_the_panel() {
+        let mut app = stacked_with_panel();
+        let e = edge(&app, term(1));
+        app.press_at(e.center());
+        app.move_to(pos2(650.0, e.center().y));
+        let end = pos2(600.0, e.center().y);
+        app.feed(vec![egui::Event::PointerMoved(end), release_event(end)]);
+        assert_eq!(
+            app.take_saved(),
+            vec![SettingChange::ActivityPanelWidth(600.0)]
+        );
+    }
+
+    #[test]
+    fn a_move_in_the_frame_of_the_release_still_drags_the_separator() {
+        let mut app = stacked_with_panel();
+        let g = grab(&app);
+        app.press_at(g.center());
+        app.move_to(g.center() + egui::vec2(0.0, 20.0));
+        let end = g.center() + egui::vec2(0.0, 40.0);
+        app.feed(vec![egui::Event::PointerMoved(end), release_event(end)]);
+        let sent = app.take_sent();
+        let expected = crate::panes::drag_ratio(&app.geom.seps[0], (end.x, end.y));
+        assert!(
+            matches!(sent.as_slice(), [ClientMsg::SetRatio { ratio, .. }] if (*ratio - expected).abs() < 1e-4),
+            "{sent:?} expected {expected}"
+        );
+    }
+
+    #[test]
+    fn a_move_in_the_frame_of_the_release_still_drags_the_thumb() {
+        let mut app = stacked_with_panel();
+        terminal_2_reports(&mut app);
+        app.add_term(term(1), term_view(80, 24, 100, 0));
+        let t = thumb_of(&app, term(1));
+        app.press_at(t.center());
+        app.take_sent();
+        let end = t.center() - egui::vec2(0.0, 100.0);
+        app.feed(vec![egui::Event::PointerMoved(end), release_event(end)]);
+        let sent = app.take_sent();
+        assert!(
+            matches!(sent.as_slice(), [ClientMsg::Scroll { delta, .. }] if *delta > 0),
+            "{sent:?}"
+        );
     }
 
     #[test]
