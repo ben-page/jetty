@@ -541,8 +541,6 @@ pub struct ClientApp {
     /// the settings dialog shows it above its pages.
     config_error: Option<String>,
     /// The config file, which the settings dialog's Open config.toml opens.
-    // Open config.toml is wired by a later change.
-    #[allow(dead_code)]
     settings_path: PathBuf,
     tab_style: TabStyle,
     tab_position: TabPosition,

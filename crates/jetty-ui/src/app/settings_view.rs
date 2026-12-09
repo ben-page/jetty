@@ -283,6 +283,8 @@ impl ClientApp {
                 held.font.size_px,
             );
             d.draft.rebase(held);
+            // A failed Save's error is as stale as the banner.
+            d.error = None;
             self.preview_settings();
         } else {
             self.apply_settings(held);

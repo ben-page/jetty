@@ -3,6 +3,7 @@
 
 use egui::{Color32, RichText, Ui};
 
+use super::draw::TITLE_PT;
 use crate::chrome::ChromeColors;
 
 /// Error text on a dark chrome.
@@ -13,7 +14,7 @@ const ERROR_ON_LIGHT: Color32 = Color32::from_rgb(0xb0, 0x1e, 0x1e);
 const GAP: f32 = 8.0;
 
 /// The error banner (the config file's last reload error) and the last
-/// Save's error, each its text alone, above the pages. Draws nothing when
+/// Save's error, each a line of framing over its text, above the pages. Draws nothing when
 /// there are none.
 pub(super) fn notices(
     ui: &mut Ui,
@@ -26,10 +27,25 @@ pub(super) fn notices(
     } else {
         ERROR_ON_LIGHT
     };
-    for text in [reload_error, save_error].into_iter().flatten() {
-        ui.label(RichText::new(text).color(color));
-        ui.add_space(GAP);
+    if let Some(text) = reload_error {
+        notice(
+            ui,
+            "config.toml has an error; Save will fail until it is fixed:",
+            text,
+            color,
+        );
     }
+    // A Save that failed on the very error the banner shows says nothing new.
+    if let Some(text) = save_error.filter(|t| Some(*t) != reload_error) {
+        notice(ui, "Not saved:", text, color);
+    }
+}
+
+/// A line saying what the error is, over the error.
+fn notice(ui: &mut Ui, frame: &str, error: &str, color: Color32) {
+    ui.label(RichText::new(frame).color(color));
+    ui.label(RichText::new(error).color(color));
+    ui.add_space(GAP);
 }
 
 /// The question that replaces the pages once Cancel finds edits.
@@ -37,7 +53,7 @@ pub(super) fn discard_question(ui: &mut Ui, chrome: &ChromeColors) {
     ui.add_space(GAP);
     ui.label(
         RichText::new("Discard changes?")
-            .size(17.0)
+            .size(TITLE_PT)
             .color(chrome.strong),
     );
     ui.add_space(4.0);

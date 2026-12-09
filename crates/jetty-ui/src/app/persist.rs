@@ -66,7 +66,6 @@ enum Job {
     /// A menu choice, written after [`SAVE_DELAY`] with the others.
     Change(SettingChange),
     /// The settings dialog's Save: written at once, then answered.
-    #[cfg_attr(not(test), allow(dead_code))]
     Batch(Vec<SettingEdit>, mpsc::Sender<Result<(), ConfigError>>),
 }
 
@@ -80,7 +79,8 @@ pub(super) struct SettingsWriter {
 
 impl SettingsWriter {
     /// Starts the `jetty-config-write` thread. `wake` is asked to repaint
-    /// only when a write fails, so the error reaches the screen.
+    /// when a write fails and when a batch is answered, so the outcome reaches
+    /// the screen.
     pub(super) fn start(path: PathBuf, wake: egui::Context) -> io::Result<Self> {
         let (tx, rx) = mpsc::channel::<Job>();
         let errors = Arc::new(Mutex::new(Vec::new()));
@@ -162,7 +162,6 @@ impl SettingsWriter {
     /// Queues `edits` as one write, after the changes already queued and
     /// without the save delay. The receiver gets the outcome once; if the
     /// writer thread is gone it gets a disconnect instead.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn save_batch(
         &self,
         edits: Vec<SettingEdit>,

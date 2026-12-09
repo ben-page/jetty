@@ -169,7 +169,7 @@ fn a_reload_while_open_keeps_previewing_the_draft() {
 use egui::{Event, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, Rect, Shape};
 use jetty_config::{Category, Kind, entries};
 
-use super::draw::{SIDEBAR_W, snap_float, snap_int};
+use super::draw::{SIDEBAR_GAP, SIDEBAR_W, snap_float, snap_int};
 use crate::app::dialog_frame::PAD;
 use crate::app::test_support::{button, dialog_rect, shapes, shown, text, window};
 use crate::settings_dialog::search::search;
@@ -738,21 +738,67 @@ fn an_invalid_file_shows_a_banner_and_keeps_the_draft() {
     open(&mut app);
     set(&mut app, "tabs.style", SettingValue::Str("scroll".into()));
     let out = app.show_dialog(big(), 4, Vec::new());
+    text(
+        &out,
+        "config.toml has an error; Save will fail until it is fixed:",
+    );
     let (_, banner) = text(&out, "config.toml:3:1: expected a value");
     assert!(
         banner.left() > pane_left(&app),
         "above the pages: {banner:?}"
     );
     assert!(the_dialog(&mut app).draft.is_dirty());
-    // A good reload clears it.
+    // A failed Save's error goes with the next good reload too.
+    the_dialog(&mut app).error = Some("config.toml:9:9: other".into());
+    let out = app.show_dialog(big(), 2, Vec::new());
+    text(&out, "Not saved:");
+    // A good reload clears both.
     let new = app.settings.clone();
     app.on_settings_loaded(new);
     assert!(app.config_error.is_none());
+    assert!(the_dialog(&mut app).error.is_none());
     let out = app.show_dialog(big(), 2, Vec::new());
     assert!(
         !texts(&out)
             .iter()
-            .any(|(t, _)| t.contains("expected a value"))
+            .any(|(t, _)| t.contains("expected a value")
+                || t.contains("other")
+                || t == "Not saved:")
+    );
+}
+
+#[test]
+fn a_save_error_equal_to_the_banner_is_not_shown_twice() {
+    let mut app = ClientApp::for_test();
+    let e = "config.toml:3:1: expected a value";
+    app.config_error = Some(e.into());
+    open(&mut app);
+    the_dialog(&mut app).error = Some(e.into());
+    let out = app.show_dialog(big(), 4, Vec::new());
+    let shown = texts(&out);
+    assert_eq!(shown.iter().filter(|(t, _)| t == e).count(), 1);
+    assert!(!shown.iter().any(|(t, _)| t == "Not saved:"));
+}
+
+#[test]
+fn the_sidebar_stops_a_gap_short_of_the_page() {
+    let mut app = ClientApp::for_test();
+    open(&mut app);
+    let out = app.show_dialog(big(), 4, Vec::new());
+    let pane = pane_left(&app);
+    let right = shapes(&out)
+        .into_iter()
+        .filter_map(|s| match s {
+            Shape::Rect(r) => Some(r.rect),
+            _ => None,
+        })
+        .filter(|r| r.right() <= pane + 2.0 && r.width() > 100.0)
+        .map(|r| r.right())
+        .fold(f32::MIN, f32::max);
+    assert!(right > f32::MIN, "the search box is drawn");
+    assert!(
+        right <= pane - SIDEBAR_GAP + 2.0,
+        "sidebar right {right} vs page {pane}"
     );
 }
 
@@ -762,6 +808,10 @@ fn a_file_invalid_at_start_shows_the_banner() {
     app.take_startup_error(Some("config.toml:3:1: expected a value".into()));
     open(&mut app);
     let out = app.show_dialog(big(), 4, Vec::new());
+    text(
+        &out,
+        "config.toml has an error; Save will fail until it is fixed:",
+    );
     let (_, banner) = text(&out, "config.toml:3:1: expected a value");
     assert!(
         banner.left() > pane_left(&app),

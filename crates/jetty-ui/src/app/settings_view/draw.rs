@@ -41,7 +41,7 @@ const CAP: egui::Vec2 = egui::vec2(760.0, 520.0);
 /// The sidebar's width, in points.
 pub(super) const SIDEBAR_W: f32 = 190.0;
 /// The space between the sidebar's pills and the right pane, in points.
-const SIDEBAR_GAP: f32 = 16.0;
+pub(super) const SIDEBAR_GAP: f32 = 16.0;
 /// A category pill's height, in points.
 const PILL_H: f32 = 28.0;
 /// The corner radius of pills and segmented controls, in points.
@@ -63,7 +63,7 @@ const SMALL_PT: f32 = 12.0;
 /// The scope pill's text size, in points.
 const PILL_PT: f32 = 11.0;
 /// A page title's size, in points.
-const TITLE_PT: f32 = 17.0;
+pub(super) const TITLE_PT: f32 = 17.0;
 /// The scope pill's amber on a dark chrome (the status colours' amber); the
 /// chrome palette has none.
 const AMBER_ON_DARK: Color32 = Color32::from_rgb(0xe5, 0xa5, 0x0a);
@@ -151,10 +151,11 @@ fn body(
         ui.spacing_mut().item_spacing.x = 0.0;
         let side = vec2(SIDEBAR_W, height);
         ui.allocate_ui_with_layout(side, Layout::top_down(Align::Min), |ui| {
-            ui.set_min_size(side);
+            ui.set_min_size(vec2(SIDEBAR_W - SIDEBAR_GAP, height));
             ui.set_max_width(SIDEBAR_W - SIDEBAR_GAP);
             sidebar(ui, d, chrome);
         });
+        ui.add_space(SIDEBAR_GAP);
         let rest = vec2(ui.available_width(), height);
         ui.allocate_ui_with_layout(rest, Layout::top_down(Align::Min), |ui| {
             ui.set_min_size(rest);
@@ -260,7 +261,7 @@ fn pane(ui: &mut Ui, d: &mut SettingsDialog, profiles: &[Profile], chrome: &Chro
         .auto_shrink(false)
         .show(ui, |ui| {
             // Clear of the scroll bar.
-            ui.set_max_width(ui.available_width() - 12.0);
+            ui.set_max_width((ui.available_width() - 12.0).max(0.0));
             if searching {
                 d.results();
                 let SettingsDialog {
@@ -283,7 +284,11 @@ fn pane(ui: &mut Ui, d: &mut SettingsDialog, profiles: &[Profile], chrome: &Chro
                 }
             } else {
                 let c = d.category;
-                ui.label(RichText::new(c.label()).size(TITLE_PT).color(chrome.strong));
+                // In line with the row labels, after the dot column.
+                ui.horizontal(|ui| {
+                    ui.add_space(DOT_W + 6.0);
+                    ui.label(RichText::new(c.label()).size(TITLE_PT).color(chrome.strong));
+                });
                 ui.add_space(4.0);
                 if c == Category::Profiles {
                     profiles_page(ui, profiles, chrome);
