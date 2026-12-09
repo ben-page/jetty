@@ -192,7 +192,7 @@ pub struct AppOptions {
 #[must_use]
 pub fn native_options(transparent: bool) -> eframe::NativeOptions {
     let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size([960.0, 600.0])
+        .with_inner_size([1280.0, 800.0])
         .with_min_inner_size([240.0, 160.0])
         .with_title("Jetty")
         .with_app_id(jetty_platform::APP_ID)
@@ -1034,6 +1034,18 @@ impl ProfileState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_options_open_at_1280_by_800() {
+        assert_eq!(
+            native_options(false).viewport.inner_size,
+            Some(egui::vec2(1280.0, 800.0))
+        );
+        assert_eq!(
+            native_options(true).viewport.inner_size,
+            Some(egui::vec2(1280.0, 800.0))
+        );
+    }
 
     #[test]
     fn opacity_change_needs_a_new_window_notice() {
