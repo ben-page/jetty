@@ -853,6 +853,26 @@ fn quit_all_from_the_tray_is_ignored() {
 }
 
 #[test]
+fn mark_all_seen_from_the_tray_is_ignored() {
+    let server = TestServer::start();
+    let (mut a, four) = four_to_clear(&server);
+    let mut tray = attach_with(&server, AttachTo::Tray);
+    tray.wait_overview(|v| {
+        four.iter()
+            .all(|t| status_in(v, *t) != Some(StatusView::Idle))
+    });
+    tray.send(&ClientMsg::MarkAllSeen);
+    round_trip(&mut tray);
+    // Past a status poll, so a Clear all would show.
+    tray.drain_quiet(PAST_POLL);
+    let v = tray.overview.clone().expect("overview");
+    for t in four {
+        assert_ne!(status_in(&v, t), Some(StatusView::Idle), "{t} cleared");
+    }
+    sync(&mut a, four[0], "alive");
+}
+
+#[test]
 fn detach_from_an_observer_closes_it() {
     let server = TestServer::start();
     let (mut a, ta) = attach(&server);
@@ -1127,6 +1147,36 @@ fn previewing_an_own_terminal_does_not_restream_it() {
     // The count sees a stream starting: another window's terminal starts with one.
     preview(&a, Some(tb));
     assert_eq!(full_updates_until_quiet(&mut a, tb), 1, "foreign preview");
+}
+
+#[test]
+fn previewing_an_own_background_terminal_streams_it_until_closed() {
+    let server = TestServer::start();
+    let (mut a, t) = attach_two_tabs(&server);
+    let shown = active_terms(a.workspace.as_ref().expect("view"))[0];
+    a.send(&ClientMsg::SubscribeOverview { on: true });
+    a.drain_quiet(QUIET);
+
+    // A terminal in the window's own background tab is not on its screen.
+    preview(&a, Some(t));
+    assert_eq!(full_updates_until_quiet(&mut a, t), 1, "background preview");
+
+    a.send(&ClientMsg::SubscribeOverview { on: false });
+    preview(&a, None);
+    // Messages are handled in order: once the shown terminal echoes, the
+    // preview has stopped.
+    sync(&mut a, shown, "closed");
+    let seen = a.updates.get(&t).copied().unwrap_or(0);
+    // Output in `t`, typed through another preview.
+    let mut e = attach_with(&server, AttachTo::Overview);
+    preview(&e, Some(t));
+    sync(&mut e, t, "after");
+    a.drain_quiet(QUIET);
+    assert_eq!(
+        a.updates.get(&t).copied().unwrap_or(0),
+        seen,
+        "the closed preview still streams"
+    );
 }
 
 /// A launcher that reports each launch on a channel.
