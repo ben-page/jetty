@@ -259,6 +259,7 @@ These numbers are proposals; adjust them if measurement shows they're unrealisti
 - **New agent in new worktree:** enter a branch name; the terminal creates the worktree (location configurable) and launches an agent profile in it, in the repo's workspace. One-click removal of a worktree when done, with a warning about uncommitted changes.
 - **Changed-files view** per worktree, beside the activity feed. It may use `delta` for diff rendering if it's installed.
 - **Ctrl/Cmd+click file paths** (`src/pty.rs:42`) in output to open them in the configured editor at that line. URLs are clickable too.
+  - Hovering a path to an image, audio or video file previews it: metadata, and a thumbnail for images and cover art. Ctrl+click opens media in the desktop's default application; nothing plays inside Jetty (#155).
 - Saved layouts (e.g. agent pane + activity panel + shell below) usable as profiles. Swap layouts are optional.
 - Stacked panes, pinned floating panes, break a pane out to a new tab, and broadcast input to every terminal in a tab or workspace.
 - CLI control: run, act, and stream events as JSON.
