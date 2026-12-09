@@ -3,6 +3,7 @@
 mod cell;
 mod damage;
 mod history;
+mod link;
 mod position;
 mod reflow;
 mod row;
@@ -16,6 +17,8 @@ use std::ops::RangeInclusive;
 pub use cell::{Cell, CellKind};
 pub use damage::DamageReport;
 pub use history::History;
+pub use link::LinkId;
+pub(crate) use link::Links;
 pub(crate) use position::LineOffset;
 pub use position::Position;
 pub(crate) use reflow::{ColumnResize, GridCursor};

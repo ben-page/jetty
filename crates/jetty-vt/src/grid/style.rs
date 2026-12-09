@@ -2,6 +2,8 @@
 
 use std::collections::BTreeMap;
 
+use super::LinkId;
+
 /// A style's id, unique within one terminal. It is 32 bits wide, so no realistic stream exhausts it. The ids of
 /// styles no cell uses are reused after a collection, so an id is valid only while the terminal is held.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -87,6 +89,8 @@ pub struct Style {
     pub underline: Underline,
     /// Blink rate.
     pub blink: Blink,
+    /// The OSC 8 link the text carries. SGR never changes it, and blanks never carry one.
+    pub link: Option<LinkId>,
 }
 
 const DEFAULT_STYLE: Style = Style {
@@ -96,6 +100,7 @@ const DEFAULT_STYLE: Style = Style {
     attrs: Attrs::empty(),
     underline: Underline::None,
     blink: Blink::None,
+    link: None,
 };
 
 /// The slots a table keeps before it first collects, and the smallest size a collection sets for the next one.
@@ -218,6 +223,11 @@ impl Styles {
             self.slots.shrink_to_fit();
         }
         self.collect_at = COLLECT_FLOOR.max(2 * self.len());
+    }
+
+    /// The links the held styles refer to; a link shared by several styles is yielded once per style.
+    pub(crate) fn links(&self) -> impl Iterator<Item = LinkId> + '_ {
+        self.slots.iter().filter_map(|style| style.link)
     }
 
     fn mark(&mut self, id: usize) {

@@ -266,3 +266,58 @@ sources = [
 ]
 [case.expect]
 output = [ { event = 'program-status state=working:app=claude-code' } ]
+
+# OSC 8 hyperlinks (links plan, Task 2). CellExpect cannot compare links across the engines, so these cases check
+# only that the text prints, the pen keeps its attributes and the cursor moves as for plain text; the links
+# themselves are pinned in crates/jetty-vt/tests/sequences/osc.rs.
+
+[[case]]
+name = "osc8_linked_text_prints_with_the_pen"
+covers = ["`OSC 8`"]
+size = [10, 1]
+steps = [ { bytes = '\e[1m\e]8;id=x;https://a\e\\ab\e]8;;\x07c' } ]
+principle = 4
+sources = [
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), OSC 8: \"| `OSC 8` | Hyperlink | Y | Y | yes | v2 | #61. rio drops a payload over 2047 bytes. Constraint: no 16-bit cap. |\"",
+  "links and previews design (docs/superpowers/specs/2026-12-09-links-and-previews-design.md), 1. The engine stores OSC 8 links: \"Parse `OSC 8 ; params ; URI ST`. An empty URI ends the link. The `id=` parameter is kept; other parameters are ignored.\"",
+]
+[case.expect]
+screen = ["abc"]
+cursor = [0, 3]
+output = []
+cells = [
+  { row = 0, col = 0, text = "a", attrs = ["bold"] },
+  { row = 0, col = 2, text = "c", attrs = ["bold"] },
+]
+
+[[case]]
+name = "osc8_sgr0_inside_a_link_resets_only_the_attributes"
+covers = ["`OSC 8`", "`SGR` · `SGR 0`"]
+size = [10, 1]
+steps = [ { bytes = '\e]8;;https://a\e\\\e[1;31ma\e[0mb\e]8;;\e\\' } ]
+principle = 4
+sources = [
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), SGR 0: \"| `SGR` · `SGR 0` | Reset | Y | Y | yes | v1 | Doesn't end a hyperlink (both). |\"",
+  "links and previews design (docs/superpowers/specs/2026-12-09-links-and-previews-design.md), 1. The engine stores OSC 8 links: \"The current link is part of the pen: written cells carry it, `SGR 0` does not end it, DECSC/DECRC save and restore it, RIS clears it.\"",
+]
+[case.expect]
+screen = ["ab"]
+cells = [
+  { row = 0, col = 0, attrs = ["bold"], fg = "1" },
+  { row = 0, col = 1, attrs = [], fg = "default" },
+]
+
+[[case]]
+name = "osc8_over_long_uri_still_prints_the_text"
+covers = ["`OSC 8`"]
+size = [10, 1]
+steps = [ { bytes = '\e]8;;' }, { bytes = 'u', repeat = 4097 }, { bytes = '\e\\ab\e]8;;\e\\' } ]
+principle = 5
+sources = [
+  "links and previews design (docs/superpowers/specs/2026-12-09-links-and-previews-design.md), 1. The engine stores OSC 8 links: \"*My call:* a URI longer than 4096 bytes is dropped (the text prints, unlinked). OSC 8's own guidance is that terminals accept at least 2083 bytes; rio-vt drops above 2047.\"",
+  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), OSC 8: \"| `OSC 8` | Hyperlink | Y | Y | yes | v2 | #61. rio drops a payload over 2047 bytes. Constraint: no 16-bit cap. |\"",
+]
+[case.expect]
+screen = ["ab"]
+cursor = [0, 2]
+output = []

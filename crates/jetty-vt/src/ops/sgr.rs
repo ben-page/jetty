@@ -1,6 +1,6 @@
 //! Select Graphic Rendition: the pen.
 
-use crate::grid::{Attrs, Blink, Color, Style, Underline};
+use crate::grid::{Attrs, Blink, Color, LinkId, Style, Underline};
 use crate::ops::Ctx;
 use crate::state::State;
 
@@ -45,18 +45,42 @@ impl SgrChange {
     }
 }
 
-/// Applies `changes`, in order, to the pen and derives the erase style from it.
+/// Applies `changes`, in order, to the pen and derives the erase style from it. The pen's OSC 8 link stays: SGR 0
+/// does not end a link.
 pub(crate) fn sgr(ctx: &mut Ctx<'_>, changes: impl IntoIterator<Item = SgrChange>) {
     let state = &mut *ctx.state;
     let mut style = *state.styles.get(state.screens.active_mut().cursor.pen());
+    let link = style.link;
     apply(&mut style, changes);
+    style.link = link;
     set_pen(state, style);
-    if state.styles.wants_collect() {
+    collect_if_due(state);
+}
+
+/// Makes `link` the active screen's pen link (OSC 8); `None` ends the link. The erase style never carries one.
+///
+/// Interning happens here, once per OSC 8; printing reuses the pen's style id, so a linked character costs what a
+/// plain one does.
+pub(crate) fn set_link(state: &mut State, link: Option<LinkId>) {
+    let cursor = &state.screens.active().cursor;
+    let (mut style, erase) = (*state.styles.get(cursor.pen()), cursor.erase());
+    if style.link == link {
+        return;
+    }
+    style.link = link;
+    let pen = state.styles.intern(&style);
+    state.screens.active_mut().cursor.set_pens(pen, erase);
+    collect_if_due(state);
+}
+
+/// Collects the styles and links when either table has grown past its trigger.
+fn collect_if_due(state: &mut State) {
+    if state.styles.wants_collect() || state.links.wants_collect() {
         collect_styles(state);
     }
 }
 
-/// Makes `style` the pen of the active screen; blanks keep only its background.
+/// Makes `style` the pen of the active screen; blanks keep only its background (never its link).
 fn set_pen(state: &mut State, style: Style) {
     let erase = Style {
         bg: style.bg,
@@ -155,6 +179,7 @@ mod tests {
                 attrs: Attrs::BOLD,
                 underline: Underline::Curly,
                 blink: Blink::Rapid,
+                link: None,
             }
         );
         let defaults = applied(

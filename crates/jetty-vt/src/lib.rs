@@ -29,13 +29,13 @@ pub use event::{
     ShellMark, Sink,
 };
 pub use grid::{
-    Attrs, Blink, Cell, CellKind, Color, DamageReport, Grid, History, MarkKinds, Point, Position,
-    Row, ScreenKind, Style, StyleId, Styles, Underline,
+    Attrs, Blink, Cell, CellKind, Color, DamageReport, Grid, History, LinkId, MarkKinds, Point,
+    Position, Row, ScreenKind, Style, StyleId, Styles, Underline,
 };
 pub use input::{Key, KeyEvent, KeyKind, Modifiers, MouseButton, MouseEvent, MouseKind, NamedKey};
 pub use query::{
-    CaseMode, Direction, PatternKind, QueryError, RangeStep, Search, SearchError, SearchStep,
-    SpanKind, TextProgress, TextRange, TextShape,
+    CaseMode, Direction, LinkAt, PatternKind, QueryError, RangeStep, Search, SearchError,
+    SearchStep, SpanKind, TextProgress, TextRange, TextShape,
 };
 pub use state::{
     AnsiMode, CursorShape, DecMode, Keypad, KittyFlags, Modes, ModifyOtherKeys, MouseEncoding,

@@ -1,12 +1,43 @@
-//! OSC sequences that report something to the host: working directory, notifications, progress, shell marks.
+//! OSC sequences that report something to the host (working directory, notifications, progress, shell marks) and
+//! OSC 8 hyperlinks.
 
 use crate::event::{Event, Notification, NotifySource, ProgressReport, ProgressState, ShellMark};
-use crate::ops::Ctx;
+use crate::ops::{Ctx, sgr};
 use crate::state::CursorShape;
+
+/// The longest URI, and the longest `id`, an OSC 8 link keeps; a longer one is dropped.
+const MAX_LINK_BYTES: usize = 4096;
 
 /// The working directory changed (`OSC 7`). The payload is reported raw, empty included.
 pub(crate) fn cwd(ctx: &mut Ctx<'_>, payload: &[u8]) {
     ctx.emit(Event::Cwd(payload.to_vec()));
+}
+
+/// Starts or ends a hyperlink (`OSC 8 ; params ; URI`). Of the `:`-separated params only `id=` is kept.
+///
+/// An empty URI ends the link. A URI or id over [`MAX_LINK_BYTES`], or a URI that is not UTF-8, ends any current
+/// link and starts none: the text that follows prints unlinked.
+pub(crate) fn hyperlink(ctx: &mut Ctx<'_>, payload: &[u8]) {
+    let (params, uri) = split_once(payload, b';');
+    let state = &mut *ctx.state;
+    let link = link_target(params, uri).and_then(|(id, uri)| state.links.intern(id, uri));
+    sgr::set_link(state, link);
+}
+
+/// The id and URI an OSC 8 names, or `None` when it starts no link.
+fn link_target<'a>(params: &'a [u8], uri: &'a [u8]) -> Option<(Option<&'a [u8]>, &'a str)> {
+    if uri.is_empty() || uri.len() > MAX_LINK_BYTES {
+        return None;
+    }
+    let uri = std::str::from_utf8(uri).ok()?;
+    let id = params
+        .split(|&byte| byte == b':')
+        .find_map(|param| param.strip_prefix(b"id="))
+        .filter(|id| !id.is_empty());
+    if id.is_some_and(|id| id.len() > MAX_LINK_BYTES) {
+        return None;
+    }
+    Some((id, uri))
 }
 
 /// A notification or a progress report (`OSC 9`). `ConEmu` commands other than progress are never notifications.
@@ -142,6 +173,23 @@ mod tests {
         assert_eq!(conemu_command(b""), None);
         assert_eq!(conemu_command(b";x"), None);
         assert_eq!(conemu_command(b"99999999;x"), Some((65535, &b"x"[..])));
+    }
+
+    #[test]
+    fn link_targets_keep_only_a_nonempty_id() {
+        assert_eq!(link_target(b"", b"u"), Some((None, "u")));
+        assert_eq!(link_target(b"id=", b"u"), Some((None, "u")));
+        assert_eq!(
+            link_target(b"a=b:id=x:id=y", b"u"),
+            Some((Some(&b"x"[..]), "u"))
+        );
+        assert_eq!(link_target(b"id=x", b""), None);
+        assert_eq!(link_target(b"", b"\xff"), None);
+        let long = vec![b'i'; MAX_LINK_BYTES + 1];
+        let id = [&b"id="[..], &long].concat();
+        assert_eq!(link_target(&id, b"u"), None);
+        assert_eq!(link_target(b"", &long), None);
+        assert!(link_target(b"", &long[1..]).is_some());
     }
 
     #[test]

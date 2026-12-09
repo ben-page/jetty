@@ -23,7 +23,7 @@ pub(crate) use title::{MAX_TITLE_BYTES, SavedTitles, TitleState};
 pub(crate) use viewport::Viewport;
 
 use crate::config::Config;
-use crate::grid::Styles;
+use crate::grid::{Links, Styles};
 
 /// The modes xterm keeps through a full reset because their defaults come from resources, not from the terminal.
 const KEPT_BY_RIS: [DecMode; 2] = [DecMode::AlternateScroll, DecMode::UrgencyOnBell];
@@ -37,6 +37,8 @@ pub(crate) struct State {
     /// Terminal-wide: both screens share one set of modes.
     pub(crate) modes: Modes,
     pub(crate) styles: Styles,
+    /// The OSC 8 links the styles refer to.
+    pub(crate) links: Links,
     pub(crate) cursor_style: CursorStyle,
     /// The last character printed, for `REP`.
     pub(crate) last_printed: Option<char>,
@@ -51,6 +53,7 @@ impl State {
             screens: Screens::new(&config),
             modes: Modes::default(),
             styles: Styles::new(),
+            links: Links::new(),
             cursor_style: CursorStyle::default(),
             last_printed: None,
             title: TitleState::default(),
@@ -63,8 +66,9 @@ impl State {
     /// Resets to the power-on state in place (RIS). Kept: the configuration, and with it the size; the titles and
     /// their stack; the resource-backed modes ([`KEPT_BY_RIS`]); line numbering, which keeps rising. Everything else
     /// is as [`State::new`] makes it: both screens blank with the primary active and no scrollback, the other modes,
-    /// the styles, the cursor style, `REP`'s character and the viewport at their defaults, and a synchronized update
-    /// ended as `?2026l` ends it (the cap, an owed frame and the release count stay, so RIS cannot extend a hold).
+    /// the styles and their OSC 8 links, the cursor style, `REP`'s character and the viewport at their defaults, and
+    /// a synchronized update ended as `?2026l` ends it (the cap, an owed frame and the release count stay, so RIS
+    /// cannot extend a hold).
     /// The destructuring names every field, so a field added to `State` must be placed here.
     pub(crate) fn reset(&mut self) {
         let Self {
@@ -72,6 +76,7 @@ impl State {
             screens,
             modes,
             styles,
+            links,
             cursor_style,
             last_printed,
             title: _,
@@ -85,6 +90,7 @@ impl State {
             modes.set_dec(mode, on);
         }
         *styles = Styles::new();
+        *links = Links::new();
         *cursor_style = CursorStyle::default();
         *last_printed = None;
         sync.end();

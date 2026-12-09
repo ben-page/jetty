@@ -10,8 +10,8 @@ use crate::input::{self, KeyEvent, MouseEvent};
 use crate::ops::{self, Ctx};
 use crate::parser::Parser;
 use crate::query::{
-    self, Direction, QueryError, RangeStep, Search, SearchStep, SpanKind, TextProgress, TextRange,
-    TextShape,
+    self, Direction, LinkAt, QueryError, RangeStep, Search, SearchStep, SpanKind, TextProgress,
+    TextRange, TextShape,
 };
 use crate::state::{CursorShape, DecMode, KittyFlags, Modes, State};
 
@@ -319,6 +319,18 @@ impl Terminal {
         direction: Direction,
     ) -> Result<Option<Position>, QueryError> {
         query::prompt(&self.state.screens, from, direction)
+    }
+
+    /// The OSC 8 link at `at`, if any: its URI and the ranges it covers.
+    ///
+    /// The ranges are the contiguous run of cells carrying the link through soft wraps and, when the program gave
+    /// the link an `id`, every other run of the same id and URI in the viewport.
+    ///
+    /// # Errors
+    ///
+    /// [`QueryError`] when `at` is stale or on the other screen.
+    pub fn link_at(&self, at: Position) -> Result<Option<LinkAt<'_>>, QueryError> {
+        query::link_at(&self.state, at)
     }
 
     /// The output of the command that holds `at`.

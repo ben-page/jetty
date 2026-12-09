@@ -16,6 +16,7 @@ pub(super) fn dispatch(ctx: &mut Ctx<'_>, data: &[u8], truncated: bool) {
         1 => title::set_icon_name(ctx, payload),
         2 => title::set_title(ctx, payload),
         7 => osc::cwd(ctx, payload),
+        8 => osc::hyperlink(ctx, payload),
         9 => osc::osc9(ctx, payload),
         50 => osc::osc50(ctx, payload),
         99 => osc::kitty_notification(ctx, payload),
