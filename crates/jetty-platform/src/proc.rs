@@ -336,32 +336,45 @@ fn parse_start_ticks(stat: &str) -> Option<u64> {
     after.split_whitespace().nth(22 - 3)?.parse().ok()
 }
 
-/// Creates (or truncates) `path` for writing with mode 0600. A symlink in the last component is
-/// refused (`ELOOP`), never followed; an existing file is set to mode 0600 through the open handle.
+/// Creates (or empties) `path` for writing with mode 0600. A symlink in the last component is
+/// refused (`ELOOP`), never followed; an existing file owned by another user is refused; an
+/// existing file of ours is set to mode 0600 and only then emptied, all through the open handle.
 ///
 /// # Errors
-/// Any I/O error from opening the file or setting its mode; a symlink fails with `ELOOP`.
+/// Any I/O error from opening, checking, setting the mode of or emptying the file; a symlink
+/// fails with `ELOOP` and another user's file with `PermissionDenied`, both before any change.
 pub fn create_private_file(path: &Path) -> io::Result<File> {
-    open_private(path, true)
+    let file = open_private(path)?;
+    file.set_len(0)?;
+    Ok(file)
 }
 
-/// Opens (creating with mode 0600) `path` for writing without truncating it, as
-/// [`create_private_file`] does: a symlink is refused and an existing file is set to mode 0600.
+/// Opens (creating with mode 0600) `path` for writing without emptying it, as
+/// [`create_private_file`] does: a symlink and another user's file are refused, and an existing
+/// file is set to mode 0600.
 pub(crate) fn open_private_no_truncate(path: &Path) -> io::Result<File> {
-    open_private(path, false)
+    open_private(path)
 }
 
-/// Opens `path` for writing with `O_NOFOLLOW`, creating it with mode 0600, and resets an existing
-/// file's mode to 0600 with `fchmod` on the opened handle, so the file checked is the file written.
-fn open_private(path: &Path, truncate: bool) -> io::Result<File> {
+/// Opens `path` for writing with `O_NOFOLLOW` and without `O_TRUNC`, creating it with mode 0600;
+/// then, through the opened handle (so the file checked is the file written), refuses a file
+/// owned by another user (`fstat`) and resets an existing file's mode to 0600 (`fchmod`).
+fn open_private(path: &Path) -> io::Result<File> {
     let file = OpenOptions::new()
         .write(true)
         .create(true)
-        .truncate(truncate)
+        .truncate(false)
         .mode(0o600)
         .custom_flags(OFlags::NOFOLLOW.bits().cast_signed())
         .open(path)?;
-    if file.metadata()?.mode() & 0o7777 != 0o600 {
+    let meta = file.metadata()?;
+    if meta.uid() != crate::own_euid() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the file is owned by another user",
+        ));
+    }
+    if meta.mode() & 0o7777 != 0o600 {
         file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     }
     Ok(file)
@@ -448,8 +461,9 @@ pub fn file_change_time(meta: &std::fs::Metadata) -> (i64, i64) {
 ///
 /// The leaf `path` is then opened without following a symlink and checked through that handle: a
 /// symlink is refused (`ENOTDIR`), a folder owned by another user is refused, and an existing folder
-/// with other permission bits is set to mode 0700 (older builds made state folders 0755). Parent
-/// folders that already existed are left as they are.
+/// with other permission bits is set to mode 0700 (older builds made state folders 0755). Only the
+/// leaf is checked through a handle: parent folders that already existed are followed (a
+/// symlinked parent included) and left as they are.
 ///
 /// # Errors
 /// Any I/O error from creating, opening or setting the mode of the folders; a symlinked leaf fails
@@ -842,6 +856,21 @@ mod tests {
         drop(create_private_file(&p).expect("create"));
         assert_eq!(mode_of(&p), 0o600);
         assert_eq!(std::fs::read(&p).expect("read"), b"", "truncated");
+    }
+
+    #[test]
+    fn another_users_private_file_is_refused_before_any_change() {
+        // `/dev/null` belongs to root and anyone may write it; as root the check cannot be shown.
+        // NOT MEASURED here: that another user's regular file keeps its content (needs root to
+        // set up).
+        if rustix::process::geteuid().is_root() {
+            return;
+        }
+        let err = create_private_file(Path::new("/dev/null")).expect_err("root's file is refused");
+        assert!(
+            err.to_string().contains("another user"),
+            "refused by the owner check, not by a failed chmod: {err}"
+        );
     }
 
     #[test]
