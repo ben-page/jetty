@@ -59,7 +59,7 @@ impl ClientApp {
             self.keys.flush_pending(ev, &mut routed);
             self.keys.owed_release(ev, &mut routed);
             self.dispatch(&mut routed);
-            // The open search bar takes every event (R-B4). The press that
+            // The open search bar takes every event. The press that
             // closed it (its chord, say) types nothing: its `Text`, which
             // follows, reaches the router with the bar gone.
             if self.search_event(ev) {
@@ -68,7 +68,7 @@ impl ClientApp {
                 }
                 continue;
             }
-            // So does select mode (R-B4), and so with the press that left it.
+            // So does select mode, and so with the press that left it.
             if self.select_event(ev) {
                 if self.select.is_none() {
                     self.keys.swallow_text_of(ev);
@@ -292,7 +292,7 @@ impl ClientApp {
         let keys = self.key_target();
         let cmd = match action {
             Action::NewTab => Some(Command::NewTab),
-            // Single window mode opens no second window (spec §7): New
+            // Single window mode opens no second window (ADR-0031): New
             // Window's shortcut acts as New Workspace, Move Tab to New
             // Window's does nothing.
             Action::NewWindow if self.single_window() => Some(Command::NewWorkspace),
@@ -421,7 +421,7 @@ impl ClientApp {
 }
 
 /// Ends every keyboard mode: menu mode, resize mode, the search bar and
-/// select mode. Modes are mutually exclusive (R-B4): each mode's entry point
+/// select mode. Modes are mutually exclusive: each mode's entry point
 /// calls this before turning itself on. Leaving select mode drops its
 /// selection, as every other way out of it does (Windows Terminal's mark
 /// mode); with select mode off, `selection` (the mouse's) is kept.

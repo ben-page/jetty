@@ -108,7 +108,7 @@ fn status_thresholds(s: &StatusSettings) -> StatusThresholds {
     }
 }
 
-/// What the router applies of `s` while the server runs (D9).
+/// What the router applies of `s` while the server runs.
 fn live_settings(s: &jetty_config::Settings) -> LiveSettings {
     let (shell, fallback_shells) = shell_choice(
         s.shell.clone(),

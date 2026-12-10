@@ -123,22 +123,22 @@ pub(crate) enum Effect {
     Send(ClientMsg),
     /// Close the overlay.
     Close,
-    /// Run this shortcut action (the Overview's own binding: one owner, R15).
+    /// Run this shortcut action (the Overview's own binding: one owner).
     RunAction(Action),
     /// Ask for the clipboard; its text arrives as a paste for the preview.
     RequestPaste,
     /// Show this notice.
     Notice(String),
-    /// Raise the window showing this terminal (Task 15: with an activation token).
+    /// Raise the window showing this terminal (with an activation token).
     Reveal(TerminalId),
     /// Raise the window showing this workspace as it is, with an activation
     /// token.
     RaiseWorkspace(WorkspaceId),
-    /// Attach this window, which has no workspace, to this one (Task 15).
+    /// Attach this window, which has no workspace, to this one.
     AttachHere(AttachTo),
     /// Open a window for this target.
     Launch(WindowTarget),
-    /// Close this window, which has no workspace (Task 15).
+    /// Close this window, which has no workspace.
     CloseWindow,
     /// The server stops streaming this terminal: updates for it still in
     /// flight are dropped (see [`route_update`]).
@@ -150,7 +150,7 @@ pub(crate) enum Effect {
 pub(crate) enum UpdateRoute {
     /// The window's own copy (`ClientApp::terms`).
     Window,
-    /// The Overview's preview screen (R16).
+    /// The Overview's preview screen.
     Preview,
     /// Nowhere (still acknowledged): a preview the window stopped, whose
     /// updates were in flight.
@@ -246,7 +246,7 @@ pub(crate) struct OverviewState {
     /// The terminal the preview shows (the selected terminal row's).
     pub(crate) preview: Option<TerminalId>,
     /// The previewed terminal's screen as the server streams it, for a
-    /// terminal outside this window's workspace (R16).
+    /// terminal outside this window's workspace.
     pub(crate) preview_view: Option<TermView>,
     /// A dialog for the window to show.
     pub(crate) dialog: Option<OverviewDialog>,
@@ -293,7 +293,7 @@ pub(crate) struct OverviewState {
     /// The terminal a requested paste is for (the preview when asked).
     pub(super) paste_for: Option<TerminalId>,
     /// The configured chords the preview does not type: the Overview's and
-    /// Paste's (R15), kept from the bindings.
+    /// Paste's, kept from the bindings.
     pub(super) exempt: Vec<(Chord, Action)>,
     pub(super) menu: Option<RowMenu>,
     pub(super) keys: KeyRouter,

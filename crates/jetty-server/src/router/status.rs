@@ -23,7 +23,7 @@ use crate::view::{notification_view, status_parts};
 
 /// At most this many notifications per terminal per [`NOTIFY_WINDOW`] leave
 /// the server (to its window and the tray helper); the rest are dropped
-/// (D17), so a program printing them in a loop cannot overflow a queue and
+/// so a program printing them in a loop cannot overflow a queue and
 /// get its window or the helper dropped.
 const NOTIFY_LIMIT: usize = 10;
 /// The span [`NOTIFY_LIMIT`] applies to.
@@ -41,7 +41,7 @@ struct Slot {
     notified: VecDeque<Duration>,
     /// Notifications the guard dropped, for the log.
     dropped: u64,
-    /// The terminal runs a launch's command, not a shell (R22).
+    /// The terminal runs a launch's command, not a shell.
     command: bool,
 }
 
@@ -88,7 +88,7 @@ impl StatusBoard {
 
     /// Terminal `t` runs a launch's command rather than a shell: the login
     /// shell `exec`s it, keeping the shell's pid, so its foreground pid is
-    /// the shell's for life, yet a program owns it (R22).
+    /// the shell's for life, yet a program owns it.
     pub(crate) fn mark_command(&mut self, t: TerminalId) {
         if let Some(s) = self.slots.get_mut(&t) {
             s.command = true;
@@ -102,7 +102,7 @@ impl StatusBoard {
 
     /// Whether the shell owns `t`'s foreground when its foreground process
     /// group is `pid` and its shell is `shell_pid`: never for a terminal that
-    /// runs a launch's command (R22), else when the two are the same.
+    /// runs a launch's command, else when the two are the same.
     pub(crate) fn shell_owns(&self, t: TerminalId, pid: Option<u32>, shell_pid: u32) -> bool {
         !self.runs_command(t) && pid == Some(shell_pid)
     }
@@ -124,7 +124,7 @@ impl StatusBoard {
     /// `Output`, however much arrived, and the foreground becomes
     /// `ForegroundShell`. A program in the foreground is reported on every
     /// sample, because a command's start mark can reach the router after the
-    /// poll first saw its program (D15); the shell only on its return, so the
+    /// poll first saw its program; the shell only on its return, so the
     /// poll alone does not drop a status printed at the prompt. With shell
     /// integration the next prompt mark turns a Done or Error record into a
     /// result and drops an Idle, Working or Blocked one (`StatusEngine`). True when `t`'s status, message or title
@@ -188,7 +188,7 @@ impl StatusBoard {
     }
 
     /// A tab's status: the loudest of its terminals' (spec §5.2). The
-    /// scratch terminal is in no tab (D16).
+    /// scratch terminal is in no tab.
     pub(crate) fn tab_status(&self, tab: &Tab) -> Status {
         loudest(tab.layout.terminals().into_iter().map(|t| self.status(t)))
     }
@@ -210,7 +210,7 @@ impl StatusBoard {
     }
 
     /// Whether a notification from `t` at `now` may go to its window: at
-    /// most [`NOTIFY_LIMIT`] per [`NOTIFY_WINDOW`] (D17). A refused one is
+    /// most [`NOTIFY_LIMIT`] per [`NOTIFY_WINDOW`]. A refused one is
     /// counted and logged at `debug`.
     pub(crate) fn allow_notification(&mut self, t: TerminalId, now: Duration) -> bool {
         let Some(s) = self.slots.get_mut(&t) else {
@@ -240,7 +240,7 @@ impl StatusBoard {
 /// Tells the engines that a connection now shows `new` instead of `old`. A
 /// terminal it stops showing stays visible while `elsewhere` says another
 /// connection shows it: a window (a tab moved between windows may be shown
-/// by its new window first) or a preview (R9).
+/// by its new window first) or a preview.
 pub(super) fn publish_visibility(
     status: &mut StatusBoard,
     elsewhere: impl Fn(TerminalId) -> bool,
@@ -339,7 +339,7 @@ impl Router {
     /// every live terminal, attached or not (one `foreground_pid` ioctl
     /// each, shared with the busy flags of `poll_busy` and the agent host's
     /// foreground reports; the shell owns the foreground when that pid is
-    /// its own, except in a terminal running a launch's command, R22),
+    /// its own, except in a terminal running a launch's command),
     /// reports status app changes to the agent host, and lets due timers
     /// fire.
     pub(super) fn poll_status(&mut self) {

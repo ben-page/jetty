@@ -1,4 +1,4 @@
-//! Plan 04 storage behavior through the public API only.
+//! Storage behavior through the public API only.
 
 use std::time::Instant;
 

@@ -335,7 +335,7 @@ sources = [
   "xterm-snapshots fe8ad11 util.c, DeleteLine() (line 1790): 'if (canSave && scroll_all_lines) { ScrnDeleteLine(xw, screen->saveBuf_index, screen->bot_marg + screen->savelines, 0, (unsigned) amount);', the call xtermScroll() makes for a scroll into the saved lines",
   "xterm-snapshots fe8ad11 util.c, DeleteLine() (line 1852): 'IncrementSavedLines(amount);', so the deleted rows count as saved",
   "xterm-snapshots fe8ad11 charproc.c, VTInitialize (line 12057): '/* create it, but don't realize it */ ScrollBarOn(wnew, True);': the scroll widget exists with no scrollbar shown, so scroll_all_lines does not depend on the scrollbar",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), decision 9: \"A scroll region pushes lines into scrollback only when it covers the whole screen.\" (here it does: DL from row 0 shifts the whole screen)",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), decision 9: \"A scroll region pushes lines into scrollback only when it covers the whole screen.\" (here it does: DL from row 0 shifts the whole screen)",
 ]
 [case.expect]
 screen = ["c", "", ""]
@@ -349,7 +349,7 @@ size = [5, 3]
 steps = [ { bytes = 'a\r\nb\r\nc\e[1;2r\e[H\e[M' } ]
 principle = 3
 sources = [
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), decision 9: \"A scroll region pushes lines into scrollback only when it covers the whole screen. Both engines push whenever the top margin is row 0, which leaves the rows below a bottom margin with the wrong line numbers (#41).\" (owner's ruling)",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), decision 9: \"A scroll region pushes lines into scrollback only when it covers the whole screen. Both engines push whenever the top margin is row 0, which leaves the rows below a bottom margin with the wrong line numbers (#41).\" (owner's ruling)",
   "xterm-snapshots fe8ad11 util.c, DeleteLine() (line 1754): 'Boolean scroll_all_lines = (Boolean) (screen->scrollWidget && !screen->whichBuf && screen->cur_row == 0);': xterm saves the deleted rows whatever the bottom margin; Jetty narrows this to the whole screen, as for a linefeed (principle 3, decision 9)",
 ]
 [case.expect]

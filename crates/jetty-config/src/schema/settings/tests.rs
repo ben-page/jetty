@@ -347,7 +347,7 @@ fn toml_env(n: usize, value: &str) -> String {
 #[test]
 fn profile_validation_enforces_the_launch_caps() {
     // A profile the server's handshake would refuse must never load: the
-    // default profile rides on every window's Attach (R19).
+    // default profile rides on every window's Attach.
     let dir = tempfile::tempdir().unwrap();
     let x = |n: usize| "x".repeat(n);
     let over = MAX_PROFILE_TEXT + 1;

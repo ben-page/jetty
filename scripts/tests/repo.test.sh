@@ -100,7 +100,7 @@ t_compiled_docs_list_matches_the_sources() {
   local name=${FUNCNAME[0]} listed found d missing="" absent=""
   listed="$(eval "$(sed -n '/^COMPILED_DOCS=(/,/^)/p' "$HERE/scripts/land.sh")"; printf '%s\n' "${COMPILED_DOCS[@]:-}")"
   found="$(compiled_docs_from_sources | sort -u)"
-  for d in "$HERE/docs/user/settings.md" "$HERE/docs/superpowers/specs/2026-12-07-vt-engine-inventory.md"; do
+  for d in "$HERE/docs/user/settings.md" "$HERE/docs/engineering/vt-inventory.md"; do
     grep -qxF "${d#"$HERE"/}" <<<"$found" || missing+=" scanner-missed:${d#"$HERE"/}"
   done
   while IFS= read -r d; do

@@ -417,7 +417,7 @@ steps = [ { bytes = 'abcde\x1b7' }, { resize = [10, 2] }, { bytes = '\x1b8X' } ]
 principle = 3
 sources = [
   "Jetty issue #228 (github.com/ben-page/jetty/issues/228), ruling: \"A saved cursor keeps its pending wrap through a widening resize. [...] On 5 columns: `abcde ESC 7`, widen to 10, `ESC 8 X`: X lands at (1,0) where the live cursor would have printed at (0,5).\"",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 6.1 Ruling principles, principle 3: \"Where xterm has a limitation or a defect, Jetty may fix it (it does not reflow; it limits titles).\"",
+  "docs/engineering/jetty-vt.md § Scope and ruling principles, principle 3: \"Where xterm has a limitation or a defect, Jetty may fix it (it does not reflow; it limits titles).\"",
 ]
 [case.expect]
 screen = ["abcdeX", ""]
@@ -450,7 +450,7 @@ steps = [ { bytes = 'x\r\nabcd中\e[H' }, { resize = [5, 2] } ]
 principle = 3
 sources = [
   "Jetty issue #280 (github.com/ben-page/jetty/issues/280), ruling: \"wherever a row's wrap is cleared because its continuation is gone, the spacer becomes a blank (`Row::end_line`).\"",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 6.1 Ruling principles, principle 3: \"Where xterm has a limitation or a defect, Jetty may fix it (it does not reflow; it limits titles).\"",
+  "docs/engineering/jetty-vt.md § Scope and ruling principles, principle 3: \"Where xterm has a limitation or a defect, Jetty may fix it (it does not reflow; it limits titles).\"",
 ]
 [case.expect]
 screen = ["x", "abcd"]

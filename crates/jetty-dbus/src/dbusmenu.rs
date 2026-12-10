@@ -4,7 +4,7 @@
 //! `EventGroup`). Each menu change bumps the layout revision and emits `LayoutUpdated(revision, 0)`, after which
 //! the host asks again.
 //!
-//! Item ids (R22): id 0 is the root. Every other item's id, whatever its kind, is the caller's, in
+//! Item ids: id 0 is the root. Every other item's id, whatever its kind, is the caller's, in
 //! `1..=`[`MAX_MENU_ID`] (2^30 − 1), and unique in the menu. None is generated: a host keeps the properties of
 //! an item it already holds when its id comes back, so an id that named a separator and then a submenu would
 //! leave the submenu drawn as a separator. A click on an action is reported with its id; a click on a submenu, a

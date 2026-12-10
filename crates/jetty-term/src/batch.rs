@@ -11,7 +11,7 @@ pub const MAX_BATCH_SHELL_MARKS: usize = 64;
 pub const MAX_BATCH_STATUS_REPORTS: usize = 64;
 /// The most notifications ([`TermEvent::Notification`]) one [`EventBatch`] keeps; older ones are
 /// dropped. It stays above the router's cap of 10 notifications per terminal per 10 s
-/// (ADR-0019 D17, `NOTIFY_LIMIT` in `jetty-server`'s `router/status.rs`), so a burst in one
+/// (ADR-0019, `NOTIFY_LIMIT` in `jetty-server`'s `router/status.rs`), so a burst in one
 /// batch still reaches that cap.
 pub const MAX_BATCH_NOTIFICATIONS: usize = 16;
 /// The most events one [`EventBatch`] holds: one bell, the latest title (or title reset), the

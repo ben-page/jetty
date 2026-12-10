@@ -175,7 +175,7 @@ impl Feeder {
         }
     }
 
-    /// One batch (R52): read once (`src` is readable) and parse that read
+    /// One batch (ADR-0011): read once (`src` is readable) and parse that read
     /// under the state lock; read and parse again while more is immediately
     /// available, up to [`BATCH`] bytes. Then route the batch's events and
     /// replies and signal damage once.
@@ -185,7 +185,7 @@ impl Feeder {
     ///
     /// Parsing each read at once lets the program refill the PTY while we
     /// parse; reading everything first left the parser idle while the reader
-    /// paced itself to the kernel's PTY delivery (Plan A gate diagnosis).
+    /// paced itself to the kernel's PTY delivery.
     /// The lock is taken per read, so a session snapshot can come in between.
     fn batch(&self, src: &mut impl Source, buf: &mut [u8], events: &mut EventBatch) -> Batch {
         events.clear();

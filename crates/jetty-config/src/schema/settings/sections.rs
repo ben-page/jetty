@@ -267,7 +267,7 @@ impl Check for WindowSettings {
     }
 }
 
-/// How the menu bar is reached from the keyboard (D2). The `menu_mode`
+/// How the menu bar is reached from the keyboard. The `menu_mode`
 /// shortcut always works; these add the Alt key's ways in.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]

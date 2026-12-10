@@ -50,7 +50,7 @@ bad="$(git log --format='%h %ae %ce' "$base"..HEAD | awk -v ok="$ALLOWED_EMAIL" 
 # scripts/tests/repo.test.sh fails until a newly compiled docs file is listed.
 COMPILED_DOCS=(
   docs/user/settings.md
-  docs/superpowers/specs/2026-12-07-vt-engine-inventory.md
+  docs/engineering/vt-inventory.md
 )
 
 # Docs only: every path (renames split into a delete and an add) is under docs/ or ends in .md, and is not compiled in.
