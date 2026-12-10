@@ -4,7 +4,8 @@
 //!
 //! Threads (ADR "server threading: no async runtime"):
 //! - **accept**: accepts connections; one short-lived **handshake** thread
-//!   per connection (peer check, 2 s `Hello` timeout).
+//!   per connection (peer check, 2 s `Hello` timeout). The router stops it
+//!   as soon as it decides to exit, before it closes any window.
 //! - per client, a **reader** (decode, validate, forward) and a **session**
 //!   thread (feedback-paced pushes, the client's queries of terminal text,
 //!   and every socket write for that client).
@@ -32,7 +33,6 @@ mod session;
 mod view;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -49,9 +49,9 @@ pub use client::QueueBudget;
 pub use copy::MAX_SELECTION_BYTES;
 pub use error::ServerError;
 pub use helper::{HelperEnd, HelperExit, HelperLauncher};
+pub use persist::STORE_WAIT;
 pub use router::{AgentEvents, NoAgents};
 
-use crate::damage::DamageMap;
 use crate::latency::KeyStamps;
 use crate::router::{Router, RouterEnd};
 
@@ -142,6 +142,22 @@ pub struct LiveSettings {
     pub helper_wanted: bool,
 }
 
+/// How long the exit path waits for what the server does not control.
+/// [`ExitWaits::default`] in production.
+#[derive(Clone, Copy, Debug)]
+pub struct ExitWaits {
+    /// The store's last save of Recently closed ([`STORE_WAIT`]). Then the
+    /// server returns anyway and logs at `error` that Recently closed may be
+    /// stale.
+    pub store: Duration,
+}
+
+impl Default for ExitWaits {
+    fn default() -> Self {
+        Self { store: STORE_WAIT }
+    }
+}
+
 /// A [`ContextSpawner`] whose service resolves nothing: terminals never get
 /// a context. For tests and tools that do not need one.
 pub struct NoContext;
@@ -193,9 +209,16 @@ pub fn shell_choice(
 }
 
 /// Serves clients on `listener` until the model says the server may exit (no
-/// live terminals and no clients, after at least one client attached). On
-/// return the accept loop has stopped and the listener is dropped (removing
-/// its socket file); remaining terminals have been told to end.
+/// live terminals and no clients, after at least one client attached).
+///
+/// Once the router decides to exit, and before it closes any window, no
+/// window is welcomed any more, the accept loop is stopped and the listener
+/// is dropped (removing its socket file), so a new server can start on the
+/// same path while this one finishes. If the accept loop cannot be stopped,
+/// its thread is left running and the listener is kept open, its file left
+/// for the next `listen_at` to replace. Then every window is closed, the
+/// last save of Recently closed is waited for (at most [`STORE_WAIT`]) and
+/// remaining terminals are told to end. Every wait on the way is bounded.
 ///
 /// # Errors
 /// [`ServerError::Thread`] if the accept or router thread cannot start;
@@ -219,6 +242,32 @@ pub fn run_with_shutdown(
     cfg: ServerConfig,
     shutdown: Receiver<()>,
 ) -> Result<(), ServerError> {
+    run_with(listener, cfg, shutdown, ExitWaits::default())
+}
+
+/// Like [`run_with_shutdown`], with the exit path's waits given (a test
+/// holds a server in its exit with a long store wait).
+///
+/// # Errors
+/// As [`run`].
+pub fn run_with(
+    listener: Listener,
+    cfg: ServerConfig,
+    shutdown: Receiver<()>,
+    waits: ExitWaits,
+) -> Result<(), ServerError> {
+    run_inner(listener, cfg, shutdown, waits, shutdown_listener)
+}
+
+/// [`run_with`], with the call that stops the accept loop given: a test
+/// injects its failure.
+fn run_inner(
+    listener: Listener,
+    cfg: ServerConfig,
+    shutdown: Receiver<()>,
+    waits: ExitWaits,
+    stop_accepting: listener::ShutdownListener,
+) -> Result<(), ServerError> {
     let epoch = Instant::now();
     let queue_budget = cfg.queue_budget;
     let latency = Arc::new(KeyStamps::new(cfg.latency_trace));
@@ -231,25 +280,20 @@ pub fn run_with_shutdown(
         rx,
         tx.clone(),
         shutdown,
-        Arc::new(DamageMap::default()),
         Arc::clone(&latency),
+        waits.store,
     )?;
-    let listener = Arc::new(listener);
-    let stop = Arc::new(AtomicBool::new(false));
-    let accept_thread = thread::Builder::new()
-        .name("jetty-accept".into())
-        .spawn({
-            let listener = Arc::clone(&listener);
-            let stop = Arc::clone(&stop);
-            move || listener::accept_loop(&listener, &tx, &stop, epoch, queue_budget, &latency)
-        })
-        .map_err(|source| ServerError::Thread {
-            what: "accept",
-            source,
-        })?;
-    let outcome = thread::Builder::new()
+    // The router stops it once it decides to exit; dropped with the router
+    // if that thread never starts.
+    let listening =
+        listener::Listening::start(listener, tx, epoch, queue_budget, latency, stop_accepting)
+            .map_err(|source| ServerError::Thread {
+                what: "accept",
+                source,
+            })?;
+    thread::Builder::new()
         .name("jetty-router".into())
-        .spawn(move || state.run())
+        .spawn(move || state.run(listening))
         .map_err(|source| ServerError::Thread {
             what: "router",
             source,
@@ -259,21 +303,49 @@ pub fn run_with_shutdown(
             // Ended after a panic no terminal could be blamed for, or a
             // panic escaped the router's own containment.
             Ok(RouterEnd::Panicked) | Err(_) => Err(ServerError::RouterPanicked),
-        });
-
-    stop.store(true, Ordering::Release);
-    if let Err(e) = shutdown_listener(&listener) {
-        tracing::warn!(error = %e, "could not stop the accept loop");
-    }
-    if accept_thread.join().is_err() {
-        tracing::error!("the accept thread panicked");
-    }
-    outcome
+        })
 }
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::expect_used)]
+
     use super::*;
+
+    /// Bounds a test's own wait, so a hang fails instead of stalling.
+    const LIVENESS: Duration = Duration::from_secs(20);
+
+    fn refuse_shutdown(_listener: &Listener) -> std::io::Result<()> {
+        Err(std::io::Error::other(
+            "injected: the listener cannot be shut down",
+        ))
+    }
+
+    /// The accept loop cannot be woken: the server still returns, without
+    /// joining the accept thread (still blocked in `accept`).
+    #[test]
+    fn the_server_returns_when_the_listener_cannot_be_stopped() {
+        let dir = tempfile::tempdir().expect("dir");
+        let listener = jetty_platform::listen_at(&dir.path().join("s.sock")).expect("listen");
+        let (shutdown_tx, shutdown) = crossbeam_channel::bounded(1);
+        let (done_tx, done) = crossbeam_channel::bounded(1);
+        thread::spawn(move || {
+            let cfg = router::test_support::config();
+            let r = run_inner(
+                listener,
+                cfg,
+                shutdown,
+                ExitWaits::default(),
+                refuse_shutdown,
+            );
+            let _ = done_tx.send(r);
+        });
+        shutdown_tx.send(()).expect("signal shutdown");
+        let r = done
+            .recv_timeout(LIVENESS)
+            .expect("the server returned although its listener could not be stopped");
+        assert!(r.is_ok(), "{r:?}");
+    }
 
     fn v(s: &[&str]) -> Vec<String> {
         s.iter().map(|x| (*x).to_owned()).collect()

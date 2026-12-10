@@ -8,7 +8,7 @@ mod common;
 use std::io::Read;
 use std::time::{Duration, Instant};
 
-use common::{ClientOptions, LIVENESS, TestServer, active_terms, attach, leaves};
+use common::{ClientOptions, LIVENESS, TestServer, active_terms, attach, leaves, send_hello};
 use jetty_platform::{set_read_timeout, shutdown_stream};
 use jetty_protocol::{
     AttachTo, ClientMsg, FrameReader, PROTO_VERSION, ServerMsg, TerminalId, write_msg,
@@ -195,14 +195,6 @@ fn attach_after_welcome_is_accepted() {
         Some(ServerMsg::Workspace(_)) => {}
         other => panic!("expected Workspace, got {other:?}"),
     }
-}
-
-fn send_hello(s: &jetty_platform::Stream) {
-    let hello = ClientMsg::Hello {
-        proto: PROTO_VERSION,
-        client_version: "test".into(),
-    };
-    write_msg(&mut &*s, &hello).expect("send Hello");
 }
 
 #[test]

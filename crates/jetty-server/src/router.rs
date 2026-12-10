@@ -28,6 +28,7 @@ mod agents;
 mod commands;
 mod context;
 mod end_workspace;
+mod exit;
 mod handoff;
 mod input;
 mod launch;
@@ -40,7 +41,7 @@ mod queries;
 mod rerun;
 mod status;
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 mod windows;
 mod workspaces;
 
@@ -54,6 +55,7 @@ use crate::client::{ClientLink, Outbox, Shown};
 use crate::damage::{DamageMap, PendingEvents, ServerSink};
 use crate::helper::{Helper, HelperEnd};
 use crate::latency::KeyStamps;
+use crate::listener::Listening;
 use crate::output_activity::OutputActivity;
 use crate::persist::PersistWriter;
 use crate::view::{
@@ -67,9 +69,6 @@ use rerun::PendingInput;
 use windows::PendingDrop;
 use workspaces::PendingTab;
 
-/// How long a closing client gets to read its last message before the
-/// connection is cut.
-const CLOSE_GRACE: Duration = Duration::from_secs(2);
 /// How often every live terminal's output and foreground process are sampled
 /// for its status, and each attached client's terminals (every tab) for busy
 /// flags (and folder-derived tab titles for changes).
@@ -301,6 +300,11 @@ pub(crate) struct Router {
     /// Terminals stopped after a panic: their events are dropped until they
     /// exit (see `panics`).
     stopped: HashSet<TerminalId>,
+    /// Starts a closing window's watchdog (see `exit`).
+    spawn_watchdog: exit::SpawnThread,
+    /// The listener, from [`run`](Self::run) until the router decides to
+    /// exit (see `exit`).
+    listening: Option<Listening>,
 }
 
 fn now_unix() -> u64 {
@@ -316,9 +320,10 @@ impl Router {
         rx: Receiver<RouterMsg>,
         tx: Sender<RouterMsg>,
         shutdown: Receiver<()>,
-        damage: Arc<DamageMap>,
         latency: Arc<KeyStamps>,
+        store_wait: Duration,
     ) -> Result<Self, ServerError> {
+        let damage = Arc::new(DamageMap::default());
         let recent = cfg.store.load().unwrap_or_else(|e| {
             tracing::warn!(error = %e, "could not load Recently closed; starting empty");
             Vec::new()
@@ -326,10 +331,11 @@ impl Router {
         let context = cfg
             .context
             .start(Arc::new(ContextToRouter { tx: tx.clone() }));
-        let persist = PersistWriter::spawn(cfg.store).map_err(|source| ServerError::Thread {
-            what: "persist",
-            source,
-        })?;
+        let persist =
+            PersistWriter::spawn(cfg.store, store_wait).map_err(|source| ServerError::Thread {
+                what: "persist",
+                source,
+            })?;
         let activity = Arc::new(OutputActivity::default());
         let pending = Arc::new(PendingEvents::default());
         let helper = Helper::new(cfg.helper, tx.clone(), cfg.helper_wanted);
@@ -384,6 +390,8 @@ impl Router {
             unshown_polls: 0,
             preview_holds: HashMap::new(),
             stopped: HashSet::new(),
+            spawn_watchdog: exit::spawn_thread,
+            listening: None,
         })
     }
 
@@ -391,10 +399,13 @@ impl Router {
     /// in a loop turn is contained (see `panics`): blamed on a terminal the
     /// router holds, it stops that terminal and the router goes on;
     /// otherwise everything is ended and the router returns
-    /// [`RouterEnd::Panicked`]. Either way every window is closed, the store
-    /// is flushed and every terminal is killed before it returns.
-    pub(crate) fn run(mut self) -> RouterEnd {
+    /// [`RouterEnd::Panicked`]. Once it decides to exit, it stops
+    /// `listening` before it closes any window (see `exit`); then every
+    /// window is closed, the store is flushed (bounded) and every terminal
+    /// is killed before it returns.
+    pub(crate) fn run(mut self, listening: Listening) -> RouterEnd {
         let _span = tracing::info_span!("router").entered();
+        self.listening = Some(listening);
         let mut next_poll = Instant::now() + BUSY_POLL;
         let mut end = loop {
             let wake = self.next(next_poll);
@@ -413,21 +424,25 @@ impl Router {
                 Ok(Turn::Exit) => break RouterEnd::Clean,
                 Err(p) => {
                     if !self.contain(blame, &*p) {
+                        self.stop_listening();
                         self.end_after_panic();
                         break RouterEnd::Panicked;
                     }
                 }
             }
         };
+        // Already done on the shutdown and panic paths; idempotent.
+        self.stop_listening();
         if !self.close_connections() {
             end = RouterEnd::Panicked;
         }
         for h in self.closing.drain(..) {
-            // Bounded: `close_window` arms a watchdog that shuts a stuck
-            // client's socket down.
+            // Bounded: `close_link_with` arms a watchdog that shuts a stuck
+            // client's socket down, or shuts it down at once.
             let _ = h.join();
         }
-        // The last Recently closed list is on disk before the server exits.
+        // The last Recently closed list is on disk before the server exits,
+        // unless the store does not finish within its wait.
         self.persist.finish();
         // Sessions may share a handle, so dropping the router's copy need
         // not be the last: end every process explicitly.
@@ -468,6 +483,7 @@ impl Router {
             Wake::Disconnected => return Turn::Exit,
             Wake::Shutdown => {
                 tracing::info!("shutdown requested; ending everything");
+                self.stop_listening();
                 let fx = self.end_everything(now_unix());
                 self.apply(fx);
                 return Turn::Exit;
@@ -691,39 +707,6 @@ impl Router {
         let elsewhere = shown_elsewhere(&self.clients, &self.observers, w);
         publish_visibility(&mut self.status, elsewhere, (&c.shown, &[]), now);
         self.close_link(w, c.link);
-    }
-
-    /// Tells a client (registered or refused) its window is closed and lets
-    /// its session end the connection.
-    fn close_link(&mut self, w: WindowId, link: ClientLink) {
-        self.close_link_with(w, link, ServerMsg::WindowClosed);
-    }
-
-    /// Sends a client `last` (`WindowClosed`, or `HandedOff` to a launch
-    /// whose request another window carried out) and lets its session end
-    /// the connection.
-    fn close_link_with(&mut self, w: WindowId, link: ClientLink, last: ServerMsg) {
-        let ClientLink {
-            out,
-            stream,
-            session,
-            ..
-        } = link;
-        out.close(last);
-        // A client that stopped reading would keep its session stuck in the
-        // write: cut the connection after a grace period.
-        let spawned = thread::Builder::new()
-            .name(format!("jetty-close-{}", w.get()))
-            .spawn(move || {
-                thread::sleep(CLOSE_GRACE);
-                stream.shutdown();
-            });
-        if let Err(e) = spawned {
-            tracing::warn!(error = %e, "could not start close watchdog");
-        }
-        self.closing.retain(|h| !h.is_finished());
-        self.closing.push(session);
-        tracing::info!(window = w.get(), "window closed");
     }
 
     /// Executes effects in order; effects produced while doing so (a failed

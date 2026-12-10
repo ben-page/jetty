@@ -7,7 +7,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use common::{LIVENESS, TestServer, active_terms, attach, canonical_tempdir, leaves, osc7};
+use common::{
+    GatedStore, LIVENESS, TestServer, active_terms, attach, canonical_tempdir, leaves, osc7,
+    welcomed,
+};
 use jetty_core::{
     ContextKey, ContextService, ContextSink, ContextSpawner, TerminalId as CoreTerminalId,
 };
@@ -16,7 +19,7 @@ use jetty_protocol::{
     SpanKind,
 };
 use jetty_pty::{PtyError, PtySpawner, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};
-use jetty_server::ServerError;
+use jetty_server::{ExitWaits, ServerError};
 use jetty_term::TermState;
 use parking_lot::Mutex;
 
@@ -196,6 +199,37 @@ fn a_panic_with_no_terminal_to_blame_ends_everything_and_records_the_sessions() 
             .as_ref()
             .is_some_and(|l| l.iter().any(|s| s.cwd.as_deref() == Some(dir.as_str())))
     });
+}
+
+/// A panic no terminal is blamed for stops listening before it closes the
+/// windows (held in the last save, so the order shows).
+#[test]
+fn a_panic_that_ends_everything_stops_listening_first() {
+    let fake = PanickingContext::default();
+    let arm = Arc::clone(&fake.locate_next);
+    let (store, gate) = GatedStore::new();
+    let server = TestServer::start_with_waits(
+        move |cfg| {
+            cfg.context = Box::new(fake);
+            cfg.store = Box::new(store);
+        },
+        ExitWaits {
+            store: Duration::from_secs(600),
+        },
+    );
+    let _release = gate.release_on_drop();
+    let (mut c, _) = attach(&server);
+    arm.store(true, Ordering::SeqCst);
+    c.send(&ClientMsg::NewTab { cwd_from: None });
+    c.wait_eof();
+    assert!(!arm.load(Ordering::SeqCst), "the panic fired");
+    assert!(c.window_closed, "WindowClosed must precede the close");
+    assert!(!server.sock.exists(), "still listening after WindowClosed");
+    assert!(!welcomed(&server.sock));
+    assert!(
+        server.running(),
+        "the server returned with its store closed"
+    );
 }
 
 #[test]

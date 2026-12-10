@@ -4,8 +4,13 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use common::{ClientOptions, GatedStore, TestServer, attach, canonical_tempdir, leaves};
+use common::{
+    ClientOptions, Gate, GatedStore, LIVENESS, TestServer, attach, canonical_tempdir, leaves,
+    welcomed,
+};
+use jetty_platform::{accept, connect_at, listen_at};
 use jetty_protocol::{AttachTo, ClientMsg, LaunchPlace, LaunchSpec, SessionView, WorkspaceId};
+use jetty_server::ExitWaits;
 
 fn closed_with_title<'a>(
     closed: Option<&'a Vec<SessionView>>,
@@ -259,5 +264,97 @@ fn the_gated_store_meets_the_store_contract_once_released() {
     session_store_conformance(
         || store.take().expect("the suite makes one store"),
         Retention::Discards,
+    );
+}
+
+/// A store wait no test outlasts: the server stays in its exit until the
+/// gate opens.
+const HELD: Duration = Duration::from_secs(600);
+
+/// A server held in its exit: its window was closed by `QuitAll`, and its
+/// last save is blocked in a closed [`GatedStore`] with a long store wait.
+/// Returns once a new connection is no longer welcomed, asserting that the
+/// server had not returned by then. Bind `gate.release_on_drop()` after the
+/// server, so a failing test lets it exit.
+fn held_in_exit() -> (TestServer, Gate) {
+    let (store, gate) = GatedStore::new();
+    let server =
+        TestServer::start_with_waits(|cfg| cfg.store = Box::new(store), ExitWaits { store: HELD });
+    let (mut c, _) = attach(&server);
+    c.send(&ClientMsg::QuitAll);
+    c.wait_eof();
+    assert!(c.window_closed, "WindowClosed must precede the close");
+    let deadline = Instant::now() + LIVENESS;
+    while welcomed(&server.sock) {
+        assert!(
+            Instant::now() < deadline,
+            "still welcoming windows {LIVENESS:?} after QuitAll"
+        );
+        // A polling interval, not a synchronisation point.
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        server.running(),
+        "the server returned with its store closed"
+    );
+    (server, gate)
+}
+
+#[test]
+fn no_window_is_welcomed_once_the_server_is_exiting() {
+    let (server, gate) = held_in_exit();
+    let _release = gate.release_on_drop();
+    // Still held, and still refusing.
+    assert!(!welcomed(&server.sock));
+    assert!(
+        server.running(),
+        "the server returned with its store closed"
+    );
+}
+
+#[test]
+fn a_new_server_starts_while_the_old_one_finishes() {
+    let (mut server, gate) = held_in_exit();
+    let _release = gate.release_on_drop();
+    // The old server has let go of the socket path (in production its lock
+    // orders a new server's bind after this).
+    let deadline = Instant::now() + LIVENESS;
+    while server.sock.exists() {
+        assert!(Instant::now() < deadline, "the old socket file stayed");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let new = listen_at(&server.sock).expect("a new server listens on the same path");
+    assert!(server.running(), "the old server is still finishing");
+
+    gate.release();
+    server.wait_exit();
+
+    assert!(
+        server.sock.exists(),
+        "the old server removed the new socket file"
+    );
+    let _c = connect_at(&server.sock).expect("connect to the new server");
+    accept(&new).expect("the new listener has the connection");
+}
+
+#[test]
+fn a_shutdown_stops_listening_before_it_closes_the_windows() {
+    let (store, gate) = GatedStore::new();
+    let (server, shutdown) = TestServer::start_with_shutdown_and(
+        |cfg| cfg.store = Box::new(store),
+        ExitWaits { store: HELD },
+    );
+    let _release = gate.release_on_drop();
+    let (mut c, _) = attach(&server);
+    shutdown.send(()).expect("signal shutdown");
+    c.wait_eof();
+    assert!(c.window_closed, "WindowClosed must precede the close");
+    // The listener went before `WindowClosed` was queued; the server is
+    // still held in its last save.
+    assert!(!server.sock.exists(), "still listening after WindowClosed");
+    assert!(!welcomed(&server.sock));
+    assert!(
+        server.running(),
+        "the server returned with its store closed"
     );
 }

@@ -29,8 +29,8 @@ use jetty_protocol::{
 };
 use jetty_pty::{PtyError, PtySpawner, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};
 use jetty_server::{
-    AgentEvents, LiveSettings, NoAgents, NoContext, QueueBudget, ServerConfig, ServerError,
-    run_with_shutdown,
+    AgentEvents, ExitWaits, LiveSettings, NoAgents, NoContext, QueueBudget, ServerConfig,
+    ServerError, run_with,
 };
 use tempfile::TempDir;
 
@@ -65,15 +65,24 @@ impl TestServer {
 
     /// A server with a fresh runtime dir and the given state dir.
     pub fn start_with_state(state: &Path) -> Self {
-        Self::start_inner(state, |_| {}, never())
+        Self::start_inner(state, |_| {}, never(), ExitWaits::default())
     }
 
     /// A server with fresh dirs that ends everything, as on `SIGTERM`, when
     /// the returned sender sends.
     pub fn start_with_shutdown() -> (Self, Sender<()>) {
+        Self::start_with_shutdown_and(|_| {}, ExitWaits::default())
+    }
+
+    /// Like [`start_with_shutdown`](Self::start_with_shutdown), with a
+    /// configuration changed by `tweak` and the exit path's waits given.
+    pub fn start_with_shutdown_and(
+        tweak: impl FnOnce(&mut ServerConfig),
+        waits: ExitWaits,
+    ) -> (Self, Sender<()>) {
         let state = tempfile::tempdir().expect("state dir");
         let (tx, rx) = bounded(1);
-        let mut s = Self::start_inner(state.path(), |_| {}, rx);
+        let mut s = Self::start_inner(state.path(), tweak, rx, waits);
         s.state_tmp = Some(state);
         (s, tx)
     }
@@ -81,8 +90,15 @@ impl TestServer {
     /// A server with fresh dirs and a configuration changed by `tweak`
     /// (the default runs `/bin/sh` with real PTYs).
     pub fn start_with_config(tweak: impl FnOnce(&mut ServerConfig)) -> Self {
+        Self::start_with_waits(tweak, ExitWaits::default())
+    }
+
+    /// Like [`start_with_config`](Self::start_with_config), with the exit
+    /// path's waits given (a long store wait holds a server in its exit
+    /// while a [`GatedStore`] is closed).
+    pub fn start_with_waits(tweak: impl FnOnce(&mut ServerConfig), waits: ExitWaits) -> Self {
         let state = tempfile::tempdir().expect("state dir");
-        let mut s = Self::start_inner(state.path(), tweak, never());
+        let mut s = Self::start_inner(state.path(), tweak, never(), waits);
         s.state_tmp = Some(state);
         s
     }
@@ -100,6 +116,7 @@ impl TestServer {
                 cfg.live = rx;
             },
             never(),
+            ExitWaits::default(),
         );
         s.state_tmp = Some(state);
         (s, tx)
@@ -109,6 +126,7 @@ impl TestServer {
         state: &Path,
         tweak: impl FnOnce(&mut ServerConfig),
         shutdown: Receiver<()>,
+        waits: ExitWaits,
     ) -> Self {
         let runtime = tempfile::Builder::new()
             .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
@@ -144,7 +162,7 @@ impl TestServer {
         thread::Builder::new()
             .name("test-server".into())
             .spawn(move || {
-                let _ = tx.send(run_with_shutdown(listener, cfg, shutdown));
+                let _ = tx.send(run_with(listener, cfg, shutdown, waits));
             })
             .expect("spawn server thread");
         Self {
@@ -177,6 +195,11 @@ impl TestServer {
         self.wait_result().expect("server returned an error");
     }
 
+    /// Whether `run` is still running: has not returned. Never blocks.
+    pub fn running(&self) -> bool {
+        !self.exited && self.done.is_empty()
+    }
+
     /// Waits for `run` to return and returns what it returned.
     pub fn wait_result(&mut self) -> Result<(), ServerError> {
         match self.done.recv_timeout(LIVENESS) {
@@ -196,11 +219,7 @@ impl Drop for TestServer {
         }
         // End every terminal so no shell outlives the test.
         if let Ok(s) = connect_at(&self.sock) {
-            let hello = ClientMsg::Hello {
-                proto: PROTO_VERSION,
-                client_version: "test".into(),
-            };
-            let _ = write_msg(&mut &s, &hello);
+            let _ = write_msg(&mut &s, &hello());
             let _ = write_msg(
                 &mut &s,
                 &ClientMsg::Attach {
@@ -731,6 +750,35 @@ pub fn attach_with(server: &TestServer, to: AttachTo) -> TestClient {
 }
 
 /// Shell text printing an OSC 7 report of folder `path`.
+/// The `Hello` a test client sends.
+pub fn hello() -> ClientMsg {
+    ClientMsg::Hello {
+        proto: PROTO_VERSION,
+        client_version: "test".into(),
+    }
+}
+
+/// Sends `Hello` on a raw connection.
+pub fn send_hello(s: &Stream) {
+    write_msg(&mut &*s, &hello()).expect("send Hello");
+}
+
+/// Whether a new connection to `sock` is welcomed: it connects, sends
+/// `Hello` and reads `Welcome`. A refused connect, a write or read that
+/// fails, or any other answer is `false`.
+pub fn welcomed(sock: &Path) -> bool {
+    let Ok(s) = connect_at(sock) else {
+        return false;
+    };
+    if write_msg(&mut &s, &hello()).is_err() || set_read_timeout(&s, Some(LIVENESS)).is_err() {
+        return false;
+    }
+    matches!(
+        FrameReader::new(&s).read_msg::<ServerMsg>(),
+        Ok(Some(ServerMsg::Welcome { .. }))
+    )
+}
+
 pub fn osc7(path: &str) -> String {
     format!("printf '\\033]7;file://localhost%s\\007' '{path}'\n")
 }

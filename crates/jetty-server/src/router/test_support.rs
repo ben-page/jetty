@@ -13,7 +13,6 @@ use jetty_term::TermState;
 use parking_lot::Mutex;
 
 use super::Router;
-use crate::damage::DamageMap;
 use crate::{NoAgents, NoContext, QueueBudget, ServerConfig};
 
 struct NullStore;
@@ -83,37 +82,42 @@ impl TerminalIo for KillCounting {
     }
 }
 
+/// A configuration that starts no terminals and stores nothing.
+pub(crate) fn config() -> ServerConfig {
+    ServerConfig {
+        shell: vec!["sh".into()],
+        fallback_shells: Vec::new(),
+        scrollback: 10,
+        kitty_keyboard: true,
+        store: Box::new(NullStore),
+        spawner: Arc::new(NoSpawner),
+        queue_budget: QueueBudget::default(),
+        integration_dir: None,
+        shell_integration: false,
+        rerun_prompt_timeout: Duration::from_secs(1),
+        selection_limit: 1024,
+        context: Box::new(NoContext),
+        status: StatusThresholds::default(),
+        agents: Arc::new(NoAgents),
+        agent_events: crate::AgentEvents::default(),
+        hook_socket: None,
+        helper: None,
+        latency_trace: false,
+        live: crossbeam_channel::never(),
+        helper_wanted: false,
+    }
+}
+
 pub(super) fn router() -> Router {
     let (tx, rx) = unbounded();
     Router::new(
-        ServerConfig {
-            shell: vec!["sh".into()],
-            fallback_shells: Vec::new(),
-            scrollback: 10,
-            kitty_keyboard: true,
-            store: Box::new(NullStore),
-            spawner: Arc::new(NoSpawner),
-            queue_budget: QueueBudget::default(),
-            integration_dir: None,
-            shell_integration: false,
-            rerun_prompt_timeout: Duration::from_secs(1),
-            selection_limit: 1024,
-            context: Box::new(NoContext),
-            status: StatusThresholds::default(),
-            agents: Arc::new(NoAgents),
-            agent_events: crate::AgentEvents::default(),
-            hook_socket: None,
-            helper: None,
-            latency_trace: false,
-            live: crossbeam_channel::never(),
-            helper_wanted: false,
-        },
+        config(),
         Instant::now(),
         rx,
         tx,
         never(),
-        Arc::new(DamageMap::default()),
         Arc::new(crate::latency::KeyStamps::new(false)),
+        crate::STORE_WAIT,
     )
     .expect("router")
 }
