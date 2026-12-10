@@ -53,7 +53,7 @@ impl SearchEdges {
 /// What the bar says about the last search.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SearchStatus {
-    /// Nothing to search for (the query is empty).
+    /// Nothing to say: the query is empty, or the current match is gone.
     Idle,
     /// A search is on its way.
     Searching,
@@ -417,6 +417,15 @@ impl SearchBar {
                 self.status = SearchStatus::NotFound;
                 None
             }
+        }
+    }
+
+    /// Drops the current match (its text was rewritten, evicted or left the
+    /// screen), and with it a status that names one ("Found", "Wrapped").
+    pub fn clear_current(&mut self) {
+        self.current = None;
+        if matches!(self.status, SearchStatus::Found { .. }) {
+            self.status = SearchStatus::Idle;
         }
     }
 

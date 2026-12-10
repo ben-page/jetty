@@ -159,7 +159,7 @@ impl ClientApp {
 /// visible matches again.
 pub(super) fn bar_updated(bar: &mut SearchBar, view: &mut TermView, u: &TermUpdate) {
     if bar.current.is_some_and(|c| !view.range_survives(c, u)) {
-        bar.current = None;
+        bar.clear_current();
     }
     if u.changed.iter().any(|r| r.index < u.rows) {
         bar.rows_changed();
@@ -340,6 +340,75 @@ mod tests {
         bar_updated(&mut bar, &mut v, &u);
         v.apply(&u);
         assert_eq!(bar.visible_request(&v.row_starts, 5), None);
+    }
+
+    /// The request id of the search `m` sends.
+    fn search_id(m: Option<ClientMsg>) -> u32 {
+        match m {
+            Some(ClientMsg::Search { request, .. }) => request,
+            other => panic!("expected a search, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn clearing_the_current_match_clears_the_status() {
+        use crate::search::SearchStatus;
+        let bindings = jetty_config::default_bindings();
+        let gh = PosRange::new(p(8, 1), p(8, 2));
+        for wrapped in [false, true] {
+            let mut v = TermView::default();
+            v.apply(&update(true, &[(0, "abcde"), (1, "fghij")]));
+            let input = BarInput {
+                bindings: &bindings,
+                edges: edges_of(Some(&v)),
+            };
+            let mut bar = SearchBar::new(t(1));
+            bar.finish_frame();
+            let BarKey::Send(m) = bar.key(&Event::Text("gh".into()), &input) else {
+                panic!("typing searches");
+            };
+            let id = search_id(Some(m));
+            let _ = bar.on_result(id, SearchOutcome::Found(gh), &input.edges);
+            if wrapped {
+                // Enter finds nothing older: the search wraps to the bottom
+                // and finds the same match.
+                let enter = Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                let BarKey::Send(m) = bar.key(&enter, &input) else {
+                    panic!("Enter searches");
+                };
+                let id = search_id(Some(m));
+                let id = search_id(bar.on_result(id, SearchOutcome::NotFound, &input.edges));
+                let _ = bar.on_result(id, SearchOutcome::Found(gh), &input.edges);
+            }
+            assert_eq!(bar.status, SearchStatus::Found { wrapped });
+
+            // Output elsewhere keeps the match and what the bar says of it.
+            let u = update(false, &[(0, "abcdX")]);
+            bar_updated(&mut bar, &mut v, &u);
+            v.apply(&u);
+            assert_eq!(
+                (bar.current, bar.status),
+                (Some(gh), SearchStatus::Found { wrapped })
+            );
+
+            // The match's own text rewritten: the match and its status go.
+            let u = update(false, &[(1, "fXhij")]);
+            bar_updated(&mut bar, &mut v, &u);
+            v.apply(&u);
+            assert_eq!(bar.current, None);
+            assert!(
+                !matches!(bar.status, SearchStatus::Found { .. }),
+                "{:?} names a match that is gone",
+                bar.status
+            );
+            assert_eq!(bar.status.text(), "", "wrapped: {wrapped}");
+        }
     }
 
     #[test]
