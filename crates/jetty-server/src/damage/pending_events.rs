@@ -106,7 +106,9 @@ impl Kind {
 
     /// Whether dropping an event of this kind over its cap is real loss.
     /// The newest bell, title and folder replace the older ones: nothing is
-    /// lost. Reports are told apart by id, not by this (see `Drops`).
+    /// lost. A report is lost when the slot or a batch evicts a distinct
+    /// report over the cap, so this counts it as overflow; a superseded
+    /// report is coalesced, and `merge` counts it apart.
     const fn overflows(self) -> bool {
         !matches!(self, Kind::Bell | Kind::Title | Kind::Folder)
     }
@@ -145,34 +147,38 @@ impl Drops {
 struct Surviving {
     /// Their indices in `events`.
     kept: Vec<usize>,
-    /// Reports not examined because `kept` was full: lost over the cap (a
-    /// few may have been superseded, which would have made them coalesced).
+    /// Distinct reports lost over the cap (each with its repeats, which are
+    /// coalesced into it): the oldest ones.
     capped: usize,
 }
 
-/// Which of `events`' reports survive; `reports` is how many there are.
-/// Allocates only for a batch with reports, and at most `MAX_RECORDS`
-/// entries.
-fn surviving_reports(events: &[TermEvent], reports: usize) -> Surviving {
+/// Which of `events`' reports survive. Allocates only for a batch with
+/// reports; `kept` and the capped reports it also compares against are
+/// distinct reports, so the walk is bounded by the batch's distinct reports
+/// (jetty-term's `EventBatch` keeps at most `MAX_RECORDS` of them).
+fn surviving_reports(events: &[TermEvent]) -> Surviving {
     let mut kept: Vec<usize> = Vec::new();
-    let mut examined = 0;
+    let mut lost: Vec<usize> = Vec::new();
+    let superseded_in = |seen: &[usize], r: &StatusReport| {
+        seen.iter()
+            .any(|&j| matches!(&events[j], TermEvent::ProgramStatus(n) if n.supersedes(r)))
+    };
     for (i, e) in events.iter().enumerate().rev() {
-        if kept.len() == Kind::Report.cap() {
-            break;
+        let TermEvent::ProgramStatus(r) = e else {
+            continue;
+        };
+        if superseded_in(&kept, r) || superseded_in(&lost, r) {
+            continue;
         }
-        if let TermEvent::ProgramStatus(r) = e {
-            examined += 1;
-            if !kept
-                .iter()
-                .any(|&j| matches!(&events[j], TermEvent::ProgramStatus(n) if n.supersedes(r)))
-            {
-                kept.push(i);
-            }
+        if kept.len() < Kind::Report.cap() {
+            kept.push(i);
+        } else {
+            lost.push(i);
         }
     }
     Surviving {
         kept,
-        capped: reports - examined,
+        capped: lost.len(),
     }
 }
 
@@ -273,9 +279,8 @@ impl PendingEvents {
                 counts[i] -= over[i];
             }
         }
-        let reports = counts[Kind::Report as usize];
-        let surviving = if reports > 0 {
-            surviving_reports(&ev, reports)
+        let surviving = if counts[Kind::Report as usize] > 0 {
+            surviving_reports(&ev)
         } else {
             Surviving {
                 kept: Vec::new(),
@@ -373,6 +378,16 @@ impl PendingEvents {
     /// dropped after the lock is released.
     pub(crate) fn remove(&self, t: TerminalId) {
         let slot = self.slots.lock().remove(&t);
+        // Overflow no warning reported yet is not lost with the slot.
+        if let Some(slot) = &slot
+            && slot.unreported > 0
+        {
+            tracing::warn!(
+                terminal = t.get(),
+                overflowed = slot.unreported,
+                "a terminal's events overflowed their caps and were dropped"
+            );
+        }
         drop(slot);
     }
 
@@ -625,6 +640,16 @@ mod tests {
         // until some arrives; then the warning carries the quiet counts.
         assert_eq!(p.take_at(a, &mut out, at(30)), (Drops::default(), Some(7)));
         assert_eq!(p.take_at(a, &mut out, at(31)), (Drops::default(), None));
+        // The interval's exact end: 10 s after the last warning (at 30 s)
+        // warns, 1 ns short of it does not.
+        flood(&p, a, 1);
+        let short = at(30) + Duration::from_nanos(9_999_999_999);
+        assert_eq!(p.take_at(a, &mut out, short), (drops(0, 1), None));
+        flood(&p, a, 1);
+        assert_eq!(
+            p.take_at(a, &mut out, at(30) + WARN_EVERY),
+            (drops(0, 1), Some(2))
+        );
         // Another terminal has its own limit.
         flood(&p, b, 2);
         assert_eq!(p.take_at(b, &mut out, at(3)), (drops(0, 2), Some(2)));
@@ -697,6 +722,30 @@ mod tests {
                 drops(1, 0)
             )
         );
+    }
+
+    /// Repeats of a report coalesce; only a distinct report over the cap is
+    /// lost.
+    #[test]
+    fn repeated_reports_over_the_cap_are_not_overflow() {
+        let p = PendingEvents::default();
+        let t = TerminalId::from(1);
+        let rounds = |ids: usize| -> Vec<TermEvent> {
+            (0..100)
+                .flat_map(|n| {
+                    (0..ids).map(move |i| rep(Some(&format!("id{i}")), ReportState::Working, n))
+                })
+                .collect()
+        };
+        // 64 ids, 100 reports each: every older report repeats a kept id.
+        assert!(p.merge(t, rounds(64)));
+        let (got, d) = taken(&p, t);
+        assert_eq!((got.len(), d), (64, drops(64 * 99, 0)));
+        // 65 ids: the oldest distinct id is lost, with its repeats.
+        assert!(p.merge(t, rounds(65)));
+        let (got, d) = taken(&p, t);
+        assert_eq!((got.len(), d), (64, drops(64 * 99 + 99, 1)));
+        assert!(!got.contains(&rep(Some("id0"), ReportState::Working, 99)));
     }
 
     #[test]
