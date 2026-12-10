@@ -8,7 +8,7 @@
 //! - a new store loads empty (or the default) without error;
 //! - two loads in a row agree;
 //! - after `save`, a [`Retention::Keeps`] store loads exactly what was saved, in order, and a
-//!   [`Retention::Discards`] store (a null object, or a fake with fixed content) loads what it loaded before;
+//!   [`Retention::Discards`] store (a null object) loads what it loaded before;
 //! - a second `save` replaces the first;
 //! - saving nothing empties the store.
 //!

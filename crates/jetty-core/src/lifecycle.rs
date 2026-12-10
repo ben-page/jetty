@@ -1399,6 +1399,10 @@ mod tests {
         assert_eq!(m.new_tab(ghost, None), NONE);
         assert_eq!(m.close_terminal(TerminalId::from(5), 1), NONE);
         assert_eq!(m.close_tab(ghost, TabId::from(1), 1), NONE);
+        let (_, _) = m.attach_window(w(1)).unwrap();
+        let before = format!("{m:?}");
+        m.detach_window(w(9), 1);
+        assert_eq!(format!("{m:?}"), before);
     }
 
     #[test]

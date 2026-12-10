@@ -107,7 +107,11 @@ fn a_newer_file_is_reported_and_left_untouched() {
         };
         assert_eq!((*f, *supported), (found, 2), "{content}");
         assert_eq!(path, &shown, "{content}");
-        assert!(err.to_string().contains(&shown), "{err}");
+        assert_eq!(
+            err.to_string(),
+            format!("{shown} is store version {found}; this build supports up to version 2"),
+            "{content}"
+        );
 
         let refused = file.save(&body(&["x"]));
         assert!(

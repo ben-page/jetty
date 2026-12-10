@@ -59,7 +59,7 @@ impl RecentlyClosed {
     /// above [`ID_LIMIT`], or an id an earlier (newer) record already has.
     /// Runs before the cut to the cap, so good records behind bad ones stay.
     #[must_use]
-    pub fn sanitize_loaded(items: Vec<SessionRecord>) -> Vec<SessionRecord> {
+    pub(crate) fn sanitize_loaded(items: Vec<SessionRecord>) -> Vec<SessionRecord> {
         let mut seen = HashSet::new();
         items
             .into_iter()

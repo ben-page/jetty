@@ -112,8 +112,8 @@ impl StatusBoard {
         self.slots.remove(&t);
     }
 
-    /// Applies `input` to `t`'s engine. True when its status or message
-    /// changed; false for a terminal not on the board.
+    /// Applies `input` to `t`'s engine. True when its status, message or
+    /// title changed; false for a terminal not on the board.
     pub(crate) fn apply(&mut self, t: TerminalId, input: StatusInput, now: Duration) -> bool {
         self.slots
             .get_mut(&t)
@@ -126,7 +126,7 @@ impl StatusBoard {
     /// sample, because a command's start mark can reach the router after the
     /// poll first saw its program (D15); the shell only on its return, so a
     /// status printed at the prompt is not dropped by the next poll. True
-    /// when `t`'s status or message changed.
+    /// when `t`'s status, message or title changed.
     pub(crate) fn sample(
         &mut self,
         t: TerminalId,
@@ -149,7 +149,7 @@ impl StatusBoard {
     }
 
     /// Lets every engine's due timers fire; returns the terminals whose
-    /// status or message changed.
+    /// status, message or title changed.
     pub(crate) fn tick_all(&mut self, now: Duration) -> Vec<TerminalId> {
         self.slots
             .iter_mut()
@@ -383,8 +383,8 @@ impl Router {
     /// ignores it) and to every tray helper (the only source of desktop
     /// notifications), whether or not a window holds `t`. With neither it is
     /// dropped. Sent before the loop publishes the Overview, so the helper
-    /// sees it before the status it may cause. True when `t`'s status or
-    /// message changed.
+    /// sees it before the status it may cause. True when `t`'s status, message
+    /// or title changed.
     pub(super) fn program_notification(
         &mut self,
         t: TerminalId,

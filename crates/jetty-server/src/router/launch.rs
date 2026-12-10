@@ -277,12 +277,10 @@ impl Router {
     /// switched branches) and readies a pending re-run.
     pub(super) fn on_command_event(&mut self, t: TerminalId, ev: &CommandEvent) {
         self.status_input(t, StatusInput::Command(ev.clone()));
-        if matches!(ev, CommandEvent::Prompt) {
-            self.context.refresh(t);
-        }
         let CommandEvent::Prompt = ev else {
             return;
         };
+        self.context.refresh(t);
         let Some(p) = self.pending_input.get_mut(&t) else {
             return;
         };

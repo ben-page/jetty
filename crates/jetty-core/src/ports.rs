@@ -173,8 +173,8 @@ pub enum ConsentState {
 ///   on the agent host's thread whenever an answer changes.
 /// - **Blocking.** Either call may block on storage.
 /// - **`save`** replaces the whole content. A reader sees the old content or the new, never a mix.
-/// - **`load`** may move an unreadable file aside and report [`StoreError::Corrupt`]; the next `load` is then
-///   empty.
+/// - **`load`** may clean up: remove leftover temp files of crashed saves, or move an unreadable file aside and
+///   report [`StoreError::Corrupt`]; the next `load` is then empty.
 /// - **A newer file** is reported as [`StoreError::Newer`] by `load`, refused by `save`, and never changed or
 ///   moved aside.
 pub trait ConsentStore: Send {
