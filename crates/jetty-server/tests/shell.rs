@@ -22,7 +22,7 @@ impl TerminalSpawner for RejectingSpawner {
         sink: Arc<dyn TerminalSink>,
     ) -> Result<Box<dyn TerminalIo>, PtyError> {
         if spec.shell.first().map(String::as_str) == Some(self.bad) {
-            return Err(PtyError::EmptyShell { id: id.get() });
+            return Err(PtyError::EmptyShell { id });
         }
         PtySpawner.spawn(id, spec, sink)
     }

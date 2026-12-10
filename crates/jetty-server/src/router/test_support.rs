@@ -35,7 +35,7 @@ impl TerminalSpawner for NoSpawner {
         _spec: SpawnSpec,
         _sink: Arc<dyn TerminalSink>,
     ) -> Result<Box<dyn TerminalIo>, PtyError> {
-        Err(PtyError::EmptyShell { id: id.get() })
+        Err(PtyError::EmptyShell { id })
     }
 }
 

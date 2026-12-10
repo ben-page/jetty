@@ -38,7 +38,7 @@ use crate::{PtyError, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};
 /// reads empty: the kernel moves PTY data to the master asynchronously.
 const EXIT_RECHECK: Duration = Duration::from_millis(50);
 /// How long after SIGHUP a child may live before it is sent SIGKILL.
-const KILL_GRACE: Duration = Duration::from_secs(2);
+pub const KILL_GRACE: Duration = Duration::from_secs(2);
 
 /// Spawns real PTY-backed terminals.
 #[derive(Clone, Copy, Debug, Default)]
@@ -76,7 +76,7 @@ fn start_folder(id: TerminalId, cwd: Option<&str>) -> Result<Option<PathBuf>, Pt
     match cwd {
         Some(dir) if Path::new(dir).is_dir() => Ok(Some(PathBuf::from(dir))),
         Some(dir) => Err(PtyError::NotAFolder {
-            id: id.get(),
+            id,
             path: PathBuf::from(dir),
         }),
         None => Ok(jetty_platform::home_dir()),
@@ -85,18 +85,14 @@ fn start_folder(id: TerminalId, cwd: Option<&str>) -> Result<Option<PathBuf>, Pt
 
 fn pty_err(id: TerminalId, op: &'static str, e: &impl std::fmt::Display) -> PtyError {
     PtyError::Pty {
-        id: id.get(),
+        id,
         op,
         message: e.to_string(),
     }
 }
 
 fn io_err(id: TerminalId, op: &'static str, source: io::Error) -> PtyError {
-    PtyError::Io {
-        id: id.get(),
-        op,
-        source,
-    }
+    PtyError::Io { id, op, source }
 }
 
 impl TerminalHandle {
@@ -114,7 +110,7 @@ impl TerminalHandle {
         let (program, args) = spec
             .shell
             .split_first()
-            .ok_or(PtyError::EmptyShell { id: id.get() })?;
+            .ok_or(PtyError::EmptyShell { id })?;
         let cwd = start_folder(id, spec.cwd.as_deref())?;
         let pair = native_pty_system()
             .openpty(PtySize {

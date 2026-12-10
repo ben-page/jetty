@@ -54,34 +54,34 @@ impl Default for SpawnSpec {
 #[non_exhaustive]
 pub enum PtyError {
     /// `SpawnSpec::shell` was empty.
-    #[error("terminal {id}: empty shell command")]
+    #[error("terminal {}: empty shell command", id.get())]
     EmptyShell {
         /// The terminal being spawned.
-        id: u64,
+        id: TerminalId,
     },
     /// `SpawnSpec::cwd` names a folder that is missing or is not a directory.
-    #[error("terminal {id}: {} is not a folder", path.display())]
+    #[error("terminal {}: {} is not a folder", id.get(), path.display())]
     NotAFolder {
         /// The terminal being spawned.
-        id: u64,
+        id: TerminalId,
         /// The path asked for.
         path: std::path::PathBuf,
     },
     /// A `portable-pty` operation failed.
-    #[error("terminal {id}: {op} failed: {message}")]
+    #[error("terminal {}: {op} failed: {message}", id.get())]
     Pty {
         /// The terminal concerned.
-        id: u64,
+        id: TerminalId,
         /// What was being attempted.
         op: &'static str,
         /// The underlying error, rendered.
         message: String,
     },
     /// An OS I/O operation failed.
-    #[error("terminal {id}: {op} failed")]
+    #[error("terminal {}: {op} failed", id.get())]
     Io {
         /// The terminal concerned.
-        id: u64,
+        id: TerminalId,
         /// What was being attempted.
         op: &'static str,
         /// The underlying error.

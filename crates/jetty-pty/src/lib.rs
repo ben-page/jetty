@@ -18,5 +18,5 @@ mod spawn;
 pub use integration::{
     Injected, IntegrationDir, ShellKind, install_shell_integration, prepare_shell, wrap_in_shell,
 };
-pub use io::{PtySpawner, TerminalHandle};
+pub use io::{KILL_GRACE, PtySpawner, TerminalHandle};
 pub use spawn::{PtyError, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};

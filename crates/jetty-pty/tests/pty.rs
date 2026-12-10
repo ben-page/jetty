@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use common::{ID, TestSink, screen, start, start_sized, wait_until};
 use crossbeam_channel::{Sender, unbounded};
 use jetty_core::TerminalId;
-use jetty_pty::{PtySpawner, SpawnSpec, TerminalHandle, TerminalSink, TerminalSpawner};
+use jetty_pty::{KILL_GRACE, PtySpawner, SpawnSpec, TerminalHandle, TerminalSink, TerminalSpawner};
 use jetty_term::TermEvent;
 
 #[test]
@@ -123,8 +123,10 @@ fn exit_reported_with_code() {
 
 #[test]
 fn killed_by_signal_reports_none() {
-    let h = start(&["sh", "-c", "sleep 30"]);
-    std::thread::sleep(Duration::from_millis(100));
+    let h = start(&["sh", "-c", "echo ready; sleep 30"]);
+    wait_until("the program to start", Duration::from_secs(5), || {
+        screen(&*h.io).contains("ready")
+    });
     h.io.kill();
     h.io.kill(); // idempotent
     let code = h
@@ -273,14 +275,23 @@ fn background_job_does_not_block_exit() {
 
 #[test]
 fn kill_escalates_when_hup_ignored() {
-    let h = start(&["sh", "-c", "trap '' HUP; sleep 30"]);
-    std::thread::sleep(Duration::from_millis(300)); // let the trap install
+    // The marker prints after the trap is set, so SIGHUP is ignored from here on.
+    let h = start(&["sh", "-c", "trap '' HUP; echo ready; sleep 30"]);
+    wait_until("the trap to be set", Duration::from_secs(5), || {
+        screen(&*h.io).contains("ready")
+    });
+    let sent = Instant::now();
     h.io.kill();
     let code = h
         .exited
-        .recv_timeout(Duration::from_secs(4))
+        .recv_timeout(KILL_GRACE + Duration::from_secs(5))
         .expect("exited");
     assert_eq!(code, None);
+    let waited = sent.elapsed();
+    assert!(
+        waited >= KILL_GRACE,
+        "SIGHUP alone ended the child after {waited:?}, before the {KILL_GRACE:?} grace"
+    );
 }
 
 #[test]
@@ -299,13 +310,17 @@ fn reply_flood_is_bounded() {
         ..SpawnSpec::default()
     };
     let h = TerminalHandle::spawn(TerminalId::from(ID), spec, sink).expect("spawn");
-    let end = Instant::now() + Duration::from_secs(1);
     let mut max = 0;
-    while Instant::now() < end {
+    wait_until("the first reply to queue", Duration::from_secs(10), || {
         max = max.max(h.pending_reply_bytes());
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    assert!(max > 0, "flood never queued a reply");
+        max > 0
+    });
+    // Only now sample the bound, for a window in which the flood keeps going.
+    let end = Instant::now() + Duration::from_secs(1);
+    wait_until("the sampling window", Duration::from_secs(10), || {
+        max = max.max(h.pending_reply_bytes());
+        Instant::now() >= end
+    });
     assert!(max <= 64 * 1024, "pending replies reached {max} bytes");
 }
 
