@@ -3,6 +3,9 @@
 //! the panel, a click inside it does not, Clear all sends `MarkAllSeen`, and
 //! a click or Escape that dismisses a menu leaves the panel open.
 
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
 use egui::{Event, Id, Key, LayerId, Modifiers, Order, PointerButton, Popup, Pos2, pos2};
 use jetty_protocol::{
     ClientMsg, OverviewRequest, OverviewTab, OverviewTerminal, OverviewView, OverviewWorkspace,
@@ -519,7 +522,17 @@ fn a_double_click_below_a_pinned_row_opens_it() {
     use crate::input_router::MULTI_CLICK_SECS;
     let mut app = with_a_pinned_row();
     let p = row_center(&app, 4);
-    clicks_apart(&mut app, p, MULTI_CLICK_SECS - 0.05);
+    let repaints = watch_repaints(&app);
+    clicks_apart_with(&mut app, p, MULTI_CLICK_SECS - 0.05, |_, _| {
+        // The first click's pin drop waits for the rest of the window from
+        // its press (released 0.05 s after it), and asks to be drawn then.
+        let waits = timed(&repaints);
+        let left = MULTI_CLICK_SECS - 0.05;
+        assert!(
+            waits.iter().any(|d| (d.as_secs_f64() - left).abs() < 0.005),
+            "no repaint {left} s on: {waits:?}"
+        );
+    });
     let sent = app.take_sent();
     assert!(sent.contains(&reveal(4)), "4 not opened: {sent:?}");
     assert!(!sent.contains(&reveal(5)), "5 opened: {sent:?}");
@@ -552,6 +565,60 @@ fn a_double_click_below_a_pinned_row_opens_it_when_the_server_drops_the_pin_betw
     app.overview_frame_at(later, &[], |_| {});
     assert_eq!(listed(&app), [term(2), term(4), term(5)]);
     assert_eq!(selected_terminal(&app), Some(term(4)));
+}
+
+/// Records every repaint request egui gets from now on, with its delay.
+fn watch_repaints(app: &ClientApp) -> Arc<Mutex<Vec<Duration>>> {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&seen);
+    app.ctx.set_repaint_observer(move |info| {
+        sink.lock().expect("not poisoned").push(info.delay);
+    });
+    seen
+}
+
+/// The timed repaints (neither at once nor never) recorded so far, taken.
+fn timed(repaints: &Mutex<Vec<Duration>>) -> Vec<Duration> {
+    std::mem::take(&mut *repaints.lock().expect("not poisoned"))
+        .into_iter()
+        .filter(|d| !d.is_zero() && *d < Duration::MAX)
+        .collect()
+}
+
+/// One pass of a minimized window as eframe runs it: only `logic`, through
+/// egui's `run_logic`, which takes the window list but leaves the clock
+/// where the last drawn pass left it; the Overview's part of `logic`.
+fn minimized_pass(app: &mut ClientApp) {
+    let mut input = egui::RawInput::default();
+    input
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .minimized = Some(true);
+    let ctx = app.ctx.clone();
+    let _ = ctx.run_logic(&input, |_| app.refresh_overview());
+}
+
+/// A window minimized within the double click window of a click whose pin
+/// drop waits: its clock stands still (eframe runs only `logic`), so the
+/// hold ends at once and the pin goes, rather than asking for a repaint
+/// after the window over and over while nothing is drawn.
+#[test]
+fn a_hidden_window_ends_the_click_hold_below_a_pinned_row() {
+    let mut app = with_a_pinned_row();
+    let p = row_center(&app, 4);
+    click(&mut app, p, |_| {});
+    assert_eq!(listed(&app), [term(2), term(3), term(4), term(5)], "held");
+    let repaints = watch_repaints(&app);
+    minimized_pass(&mut app);
+    assert_eq!(listed(&app), [term(2), term(4), term(5)], "the hold ended");
+    assert_eq!(timed(&repaints), [], "a timed repaint while hidden");
+    minimized_pass(&mut app);
+    assert_eq!(
+        std::mem::take(&mut *repaints.lock().expect("not poisoned")),
+        [],
+        "the hidden window keeps waking"
+    );
 }
 
 /// A second click on terminal 4's place after the double click window:

@@ -184,9 +184,16 @@ impl ClientApp {
     /// changed; runs every `logic`.
     pub(super) fn refresh_overview(&mut self) {
         let mine = self.ws.as_ref().map(|w| w.id);
-        let now = self.ctx.input(|i| i.time);
+        let (now, hidden) = self
+            .ctx
+            .input(|i| (i.time, i.viewport().visible() == Some(false)));
         let Some(ov) = &mut self.overview else { return };
-        if let Some(left) = ov.rows_held(now) {
+        if hidden {
+            // A hidden window runs only `logic`, whose clock stands still
+            // (egui's `run_logic`): the hold would never end, and its timed
+            // repaint would wake the window over and over.
+            ov.release_rows();
+        } else if let Some(left) = ov.rows_held(now) {
             // A rebuild a click sequence holds runs when it ends, without
             // input.
             self.ctx.request_repaint_after(left);

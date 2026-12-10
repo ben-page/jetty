@@ -585,8 +585,8 @@ impl OverviewState {
     }
 
     /// Ends a click sequence's hold: the next refresh rebuilds what waited
-    /// (a press elsewhere, a fold, a key).
-    pub(super) fn release_rows(&mut self) {
+    /// (a press elsewhere, a fold, a key, the window hidden).
+    pub(crate) fn release_rows(&mut self) {
         self.click_hold = None;
     }
 
