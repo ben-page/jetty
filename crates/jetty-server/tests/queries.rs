@@ -639,6 +639,14 @@ fn selection_answers_keep_request_order() {
 /// The `i`th query of a flood of terminal `t`.
 type Flood = fn(u64, u32) -> ClientMsg;
 
+/// A window that floods queries without reading is dropped. The flood of
+/// selections stays queued behind the locked terminal, so the server's queue
+/// budget drops the window. The flood of searches does not queue: each
+/// supersedes the last and its answer (`Gone`) is written at once, so the
+/// window is dropped only once those answers fill the socket's send buffer
+/// and the writer blocks. That ties the test to the buffer being smaller
+/// than 20,000 answers (the kernel's default is far smaller); the budget's
+/// own drop of a stuck writer is what is asserted.
 #[test]
 fn a_window_flooding_queries_without_reading_is_dropped() {
     let mut f = Locking::start_with(|cfg| {

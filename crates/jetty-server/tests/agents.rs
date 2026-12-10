@@ -10,7 +10,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::{
-    ClientOptions, LIVENESS, RecordingSpawner, TestClient, TestServer, active_terms, attach, leaves,
+    ClientOptions, LIVENESS, RecordingSpawner, TestClient, TestServer, active_terms, attach, flush,
+    leaves,
 };
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use jetty_agents::{AgentCmd, AgentEvent, AgentService, AgentSink};
@@ -364,7 +365,9 @@ fn activity_output_only_for_owned_terminals() {
         entry,
     });
     b.wait_until("an answer", |c| !c.activity_outputs.is_empty());
-    b.drain_quiet(QUIET);
+    // The router answers in order: once the span's answer is here, a second
+    // output answer would have been too.
+    flush(&mut b);
     assert_eq!(b.activity_outputs, [(tb, entry, String::new(), false)]);
 }
 

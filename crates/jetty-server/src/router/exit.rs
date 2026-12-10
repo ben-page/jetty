@@ -235,11 +235,8 @@ mod tests {
     use jetty_protocol::AttachTo;
 
     use super::*;
-    use crate::router::test_support::{self, link};
+    use crate::router::test_support::{self, LIVENESS, link};
     use crate::router::{Turn, Wake};
-
-    /// Bounds a test's own wait, so a hang fails instead of stalling.
-    const LIVENESS: Duration = Duration::from_secs(20);
 
     fn waits(no_client: Duration) -> crate::ExitWaits {
         crate::ExitWaits {

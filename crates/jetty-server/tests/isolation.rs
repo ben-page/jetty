@@ -5,11 +5,10 @@ mod common;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use common::{
-    GatedStore, LIVENESS, TestServer, active_terms, attach, canonical_tempdir, leaves, osc7,
-    welcomed,
+    GatedStore, TestServer, active_terms, attach, canonical_tempdir, leaves, osc7, welcomed,
 };
 use jetty_core::{
     ContextKey, ContextService, ContextSink, ContextSpawner, TerminalId as CoreTerminalId,
@@ -128,16 +127,6 @@ fn printed_pid(screen: &str) -> Option<u32> {
     })
 }
 
-/// Whether process `pid` is running (a zombie is not).
-fn running(pid: u32) -> bool {
-    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
-        return false;
-    };
-    // The state follows the parenthesised command name.
-    stat.rsplit_once(')')
-        .is_some_and(|(_, rest)| !rest.trim_start().starts_with('Z'))
-}
-
 #[test]
 fn a_panic_handling_a_terminals_events_ends_that_terminal_only() {
     let (_m, marker) = canonical_tempdir();
@@ -248,7 +237,10 @@ fn a_panic_while_a_terminal_exits_ends_everything() {
         printed_pid(&c.screen_text(first)).is_some()
     });
     let pid = printed_pid(&c.screen_text(first)).unwrap_or_default();
-    assert!(running(pid), "shell {pid} runs");
+    // Skipped where the platform has no liveness check yet.
+    if common::CAN_CHECK_PROCESSES {
+        assert!(common::process_running(pid), "shell {pid} runs");
+    }
     c.send(&ClientMsg::NewTab { cwd_from: None });
     let ws = c.wait_workspace(|w| w.tabs.len() == 2);
     let last = leaves(&ws.tabs[1])[0];
@@ -262,10 +254,10 @@ fn a_panic_while_a_terminal_exits_ends_everything() {
     assert!(matches!(end, Err(ServerError::RouterPanicked)), "{end:?}");
 
     // No shell outlives the server. Polled: the kill is a signal.
-    let deadline = Instant::now() + LIVENESS;
-    while running(pid) {
-        assert!(Instant::now() < deadline, "shell {pid} outlived the server");
-        std::thread::sleep(Duration::from_millis(10));
+    if common::CAN_CHECK_PROCESSES {
+        common::poll_until(&format!("shell {pid} outlived the server"), || {
+            !common::process_running(pid)
+        });
     }
 
     // The sessions ending everything recorded before it panicked are on

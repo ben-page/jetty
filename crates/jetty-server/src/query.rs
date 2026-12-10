@@ -203,8 +203,8 @@ impl Query {
             && matches!(kind, Kind::Search | Kind::Visible)
     }
 
-    /// The empty answer: for a query refused, superseded, or whose step panicked. A search says
-    /// `Gone`.
+    /// The empty answer: for a query refused, superseded, whose step panicked,
+    /// or never prepared. A search says `Gone`.
     pub(crate) fn empty(&self) -> Answer {
         match self.kind() {
             Kind::Text => Answer::Text(String::new()),

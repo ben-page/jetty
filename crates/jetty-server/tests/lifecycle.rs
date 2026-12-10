@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use common::{
     ClientOptions, Gate, GatedStore, LIVENESS, TestServer, attach, canonical_tempdir, leaves,
@@ -246,11 +246,7 @@ fn slow_store_does_not_stall_commands() {
     c.wait_workspace(|w| w.tabs.len() == 2);
 
     gate.release();
-    let deadline = Instant::now() + common::LIVENESS;
-    while gate.saved().is_empty() {
-        assert!(Instant::now() < deadline, "nothing was saved");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    common::poll_until("nothing was saved", || !gate.saved().is_empty());
     let saved = gate.saved();
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0].len(), 1);
@@ -292,15 +288,9 @@ fn held_in_exit() -> (TestServer, Gate) {
     c.send(&ClientMsg::QuitAll);
     c.wait_eof();
     assert!(c.window_closed, "WindowClosed must precede the close");
-    let deadline = Instant::now() + LIVENESS;
-    while welcomed(&server.sock) {
-        assert!(
-            Instant::now() < deadline,
-            "still welcoming windows {LIVENESS:?} after QuitAll"
-        );
-        // A polling interval, not a synchronisation point.
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    common::poll_until("still welcoming windows after QuitAll", || {
+        !welcomed(&server.sock)
+    });
     assert!(
         server.running(),
         "the server returned with its store closed"
@@ -326,11 +316,7 @@ fn a_new_server_starts_while_the_old_one_finishes() {
     let _release = gate.release_on_drop();
     // The old server has let go of the socket path (in production its lock
     // orders a new server's bind after this).
-    let deadline = Instant::now() + LIVENESS;
-    while server.sock.exists() {
-        assert!(Instant::now() < deadline, "the old socket file stayed");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    common::poll_until("the old socket file stayed", || !server.sock.exists());
     let new = listen_at(&server.sock).expect("a new server listens on the same path");
     assert!(server.running(), "the old server is still finishing");
 

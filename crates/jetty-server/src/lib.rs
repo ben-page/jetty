@@ -339,9 +339,7 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
-
-    /// Bounds a test's own wait, so a hang fails instead of stalling.
-    const LIVENESS: Duration = Duration::from_secs(20);
+    use crate::router::test_support::LIVENESS;
 
     fn refuse_shutdown(_listener: &Listener) -> std::io::Result<()> {
         Err(std::io::Error::other(

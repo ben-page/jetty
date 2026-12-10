@@ -110,6 +110,7 @@ mod tests {
     use jetty_core::{SessionId, StoreError};
 
     use super::*;
+    use crate::router::test_support::LIVENESS;
 
     type Seen = Arc<Mutex<Vec<Vec<SessionRecord>>>>;
 
@@ -169,8 +170,6 @@ mod tests {
     /// Longer than any test waits for: the store's wait never runs out in a
     /// test that does not mean it to.
     const LONG: Duration = Duration::from_secs(600);
-    /// Bounds a test's own wait, so a hang fails instead of stalling.
-    const LIVENESS: Duration = Duration::from_secs(20);
 
     /// Runs `finish` twice on its own thread; `true` once both returned
     /// within [`LIVENESS`].

@@ -22,6 +22,9 @@ use crate::client::{ClientLink, Inbox, SharedStream, outbox};
 use crate::damage::ClientDamage;
 use crate::{NoAgents, NoContext, QueueBudget, ServerConfig};
 
+/// Bounds a unit test's own wait, so a hang fails instead of stalling.
+pub(crate) const LIVENESS: Duration = Duration::from_secs(20);
+
 struct NullStore;
 
 impl SessionStore for NullStore {

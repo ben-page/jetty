@@ -338,6 +338,9 @@ impl Session {
                 Ok(Some(g)) => g,
                 // Only a query's wait gives up, and this wait is not one; were
                 // it to, the terminal's damage stays pending, never dropped.
+                // Were this ever reached it would busy-loop on a zero wait:
+                // it is unreachable, as `lock_responsive` returns `Ok(None)`
+                // only for queries.
                 Ok(None) => {
                     retry.push(id);
                     continue;
