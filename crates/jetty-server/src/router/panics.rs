@@ -174,7 +174,7 @@ pub(crate) fn panic_text(panic: &(dyn Any + Send)) -> &str {
 /// Runs `f`, containing a panic in it: logged at `error` with `what`. `None`
 /// if it panicked. The caller states why the state a panic leaves is safe
 /// to touch afterwards.
-fn contained<R>(what: &'static str, f: impl FnOnce() -> R) -> Option<R> {
+pub(super) fn contained<R>(what: &'static str, f: impl FnOnce() -> R) -> Option<R> {
     match panic::catch_unwind(AssertUnwindSafe(f)) {
         Ok(r) => Some(r),
         Err(p) => {
@@ -535,6 +535,59 @@ mod tests {
             !r.model.recently_closed().is_empty(),
             "the session was recorded"
         );
+    }
+
+    /// Loads `recent`, and records every list saved.
+    struct RecordingStore {
+        recent: Vec<jetty_core::SessionRecord>,
+        saved: Arc<parking_lot::Mutex<Vec<Vec<jetty_core::SessionRecord>>>>,
+    }
+
+    impl jetty_core::SessionStore for RecordingStore {
+        fn load(&self) -> Result<Vec<jetty_core::SessionRecord>, jetty_core::StoreError> {
+            Ok(self.recent.clone())
+        }
+        fn save(&self, items: &[jetty_core::SessionRecord]) -> Result<(), jetty_core::StoreError> {
+            self.saved.lock().push(items.to_vec());
+            Ok(())
+        }
+    }
+
+    /// Ending everything after a panic panics too (it reads the
+    /// terminal's folder, here the panic) before its save: Recently closed
+    /// is still saved as the model holds it.
+    #[test]
+    fn a_panic_while_ending_everything_still_saves_recently_closed() {
+        let recent = vec![jetty_core::SessionRecord {
+            id: jetty_core::SessionId::from(7),
+            cwd: None,
+            title: "kept".to_owned(),
+            closed_at_unix: 1,
+            last_command: None,
+            agent: None,
+            profile: None,
+        }];
+        let saved = Arc::default();
+        let spawner = Arc::new(test_support::CwdPanicSpawner::default());
+        let arm = Arc::clone(&spawner.cwd);
+        let mut cfg = test_support::config();
+        cfg.spawner = spawner;
+        cfg.store = Box::new(RecordingStore {
+            recent: recent.clone(),
+            saved: Arc::clone(&saved),
+        });
+        let mut r = test_support::router_of(cfg, crate::ExitWaits::default());
+        let (link, _guard) = test_support::link(WindowId::from(1), AttachTo::Default);
+        r.attach(link);
+        arm.store(true, Ordering::SeqCst);
+        let first: Box<dyn Any + Send> = Box::new("the first panic");
+
+        assert!(!r.after_panic(None, &*first), "the router ends");
+        assert!(!arm.load(Ordering::SeqCst), "the second panic fired");
+        r.persist.finish();
+
+        assert_eq!(*saved.lock(), [recent], "Recently closed was not saved");
+        assert!(r.clients.is_empty(), "every window was closed");
     }
 
     /// A panic in a command from a window that cannot reach the named
