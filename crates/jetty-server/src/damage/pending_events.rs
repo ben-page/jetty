@@ -630,6 +630,75 @@ mod tests {
         assert_eq!(p.take_at(b, &mut out, at(3)), (drops(0, 2), Some(2)));
     }
 
+    /// The newest bell's place wins across batches, as within one.
+    #[test]
+    fn a_bell_across_batches_sits_at_its_newest_place() {
+        let p = PendingEvents::default();
+        let t = TerminalId::from(1);
+        assert!(p.merge(t, vec![TermEvent::Bell, mark(1)]));
+        assert!(!p.merge(t, vec![TermEvent::Bell]));
+        assert_eq!(taken(&p, t), (vec![mark(1), TermEvent::Bell], drops(1, 0)));
+    }
+
+    /// A clear removes the id's subtree, so it never lets a report for a
+    /// parent or a child go that the engine would have applied.
+    #[test]
+    fn a_parent_clear_keeps_the_reports_around_it() {
+        use ReportState::{Clear, Working};
+        let p = PendingEvents::default();
+        let t = TerminalId::from(1);
+        let (parent, child) = (Some("p"), Some("p/c"));
+
+        // The child's report after the clear supersedes the one before it
+        // (same id); the parent's clear between them stays.
+        assert!(p.merge(
+            t,
+            vec![
+                rep(child, Working, 1),
+                rep(parent, Clear, 2),
+                rep(child, Working, 3),
+            ]
+        ));
+        assert_eq!(
+            taken(&p, t),
+            (
+                vec![rep(parent, Clear, 2), rep(child, Working, 3)],
+                drops(1, 0)
+            )
+        );
+
+        // Across batches: the child's later report supersedes its earlier
+        // one (the engine replaces a record by id), but the parent's clear
+        // supersedes nothing of the child's and is superseded by no child's
+        // report.
+        assert!(p.merge(t, vec![rep(child, Working, 1), rep(parent, Working, 2)]));
+        assert!(!p.merge(t, vec![rep(parent, Clear, 3)]));
+        assert!(!p.merge(t, vec![rep(child, Clear, 4), rep(child, Working, 5)]));
+        assert_eq!(
+            taken(&p, t),
+            (
+                vec![
+                    rep(parent, Working, 2),
+                    rep(parent, Clear, 3),
+                    rep(child, Clear, 4),
+                    rep(child, Working, 5),
+                ],
+                drops(1, 0)
+            )
+        );
+
+        // A report for the parent itself after its clear is kept after it.
+        assert!(p.merge(t, vec![rep(parent, Clear, 1), rep(parent, Working, 2)]));
+        assert!(!p.merge(t, vec![rep(parent, Clear, 3)]));
+        assert_eq!(
+            taken(&p, t),
+            (
+                vec![rep(parent, Working, 2), rep(parent, Clear, 3)],
+                drops(1, 0)
+            )
+        );
+    }
+
     #[test]
     fn nothing_is_reordered_when_no_kind_repeats() {
         let p = PendingEvents::default();
