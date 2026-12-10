@@ -7,7 +7,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::event::{EventfdFlags, PollFd, PollFlags, Timespec, eventfd, poll};
 use rustix::fs::{AtFlags, Mode, OFlags};
 use rustix::io::Errno;
 use rustix::process::{Pid, PidfdFlags, Signal as RxSignal, pidfd_open, pidfd_send_signal};
@@ -191,6 +191,92 @@ pub fn poll_pty_and_child(
             Err(e) => return Err(e.into()),
         }
     }
+}
+
+/// A one-shot wake-up that another thread's [`poll_writable_or_woken`] waits on, backed by an
+/// `eventfd` (close-on-exec). Once woken it stays woken: a wake before the wait is not lost,
+/// and every later wait sees it at once.
+#[derive(Debug)]
+pub struct Waker(OwnedFd);
+
+impl Waker {
+    /// A waker that has not been woken.
+    ///
+    /// # Errors
+    /// The kernel refused the `eventfd` (for example, too many open files).
+    pub fn new() -> io::Result<Self> {
+        Ok(Self(eventfd(
+            0,
+            EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK,
+        )?))
+    }
+
+    /// Wakes every wait, now and later. Idempotent, never blocks, safe from any thread.
+    pub fn wake(&self) {
+        loop {
+            // Adding 1 to the counter makes the eventfd readable for good: nothing reads it.
+            // EAGAIN (the counter is full) means it is already woken; nothing else can fail
+            // for an 8-byte write to an eventfd we own.
+            match rustix::io::write(&self.0, &1u64.to_ne_bytes()) {
+                Err(Errno::INTR) => {}
+                _ => return,
+            }
+        }
+    }
+
+    /// True once [`wake`](Self::wake) has been called.
+    #[must_use]
+    pub fn is_woken(&self) -> bool {
+        matches!(poll_readable(&self.0, Some(Duration::ZERO)), Ok(true))
+    }
+}
+
+/// What a [`poll_writable_or_woken`] saw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Writable {
+    /// The descriptor can be written (or hung up / errored, so a write reports it).
+    Ready,
+    /// The waker was woken; this wins over `Ready` when both hold.
+    Woken,
+    /// The timeout passed with neither.
+    TimedOut,
+}
+
+/// Waits until `fd` is writable or `waker` has been woken, or `timeout` passes (`None` waits
+/// forever). EINTR is retried with the remaining time.
+///
+/// # Errors
+/// Any other `poll` failure.
+pub fn poll_writable_or_woken(
+    fd: impl AsFd,
+    waker: &Waker,
+    timeout: Option<Duration>,
+) -> io::Result<Writable> {
+    let deadline = deadline_after(timeout);
+    loop {
+        let ts = timespec_until(deadline);
+        let mut fds = [
+            PollFd::new(&fd, PollFlags::OUT),
+            PollFd::new(&waker.0, PollFlags::IN),
+        ];
+        match poll(&mut fds, ts.as_ref()) {
+            Ok(_) if !fds[1].revents().is_empty() => return Ok(Writable::Woken),
+            Ok(_) if !fds[0].revents().is_empty() => return Ok(Writable::Ready),
+            Ok(_) => return Ok(Writable::TimedOut),
+            Err(Errno::INTR) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
+/// Sets `O_NONBLOCK` on `fd`'s open file description, so every descriptor duplicated from it
+/// (or it from) becomes non-blocking too.
+///
+/// # Errors
+/// Reading or setting the file status flags failed.
+pub fn set_nonblocking(fd: impl AsFd) -> io::Result<()> {
+    let flags = rustix::fs::fcntl_getfl(&fd)?;
+    Ok(rustix::fs::fcntl_setfl(&fd, flags | OFlags::NONBLOCK)?)
 }
 
 /// Duplicates the PTY master's file descriptor into an independently owned
@@ -652,6 +738,114 @@ mod tests {
         File::from(w).write_all(b"x").unwrap();
         assert!(poll_readable(&r, Some(Duration::ZERO)).unwrap());
         assert!(poll_readable(&r, None).unwrap());
+    }
+
+    /// A pipe whose write end is non-blocking and full: writing more would block.
+    fn full_pipe() -> (OwnedFd, File) {
+        let (r, w) = rustix::pipe::pipe().unwrap();
+        set_nonblocking(&w).unwrap();
+        let mut w = File::from(w);
+        let chunk = [0u8; 4096];
+        loop {
+            match w.write(&chunk) {
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return (r, w),
+                Err(e) => panic!("filling the pipe: {e}"),
+            }
+        }
+    }
+
+    #[test]
+    fn set_nonblocking_makes_an_empty_read_would_block() {
+        let (r, _w) = rustix::pipe::pipe().unwrap();
+        set_nonblocking(&r).unwrap();
+        assert!(
+            rustix::fs::fcntl_getfl(&r)
+                .unwrap()
+                .contains(OFlags::NONBLOCK)
+        );
+        let err = File::from(r).read(&mut [0u8; 1]).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+    }
+
+    #[test]
+    fn poll_writable_or_woken_reports_writable() {
+        let (_r, w) = rustix::pipe::pipe().unwrap();
+        let waker = Waker::new().unwrap();
+        assert!(!waker.is_woken());
+        assert_eq!(
+            poll_writable_or_woken(&w, &waker, Some(Duration::ZERO)).unwrap(),
+            Writable::Ready
+        );
+        assert_eq!(
+            poll_writable_or_woken(&w, &waker, None).unwrap(),
+            Writable::Ready
+        );
+    }
+
+    #[test]
+    fn poll_writable_or_woken_times_out_on_a_full_pipe() {
+        let (_r, w) = full_pipe();
+        let waker = Waker::new().unwrap();
+        assert_eq!(
+            poll_writable_or_woken(&w, &waker, Some(Duration::ZERO)).unwrap(),
+            Writable::TimedOut
+        );
+        let start = Instant::now();
+        assert_eq!(
+            poll_writable_or_woken(&w, &waker, Some(Duration::from_millis(20))).unwrap(),
+            Writable::TimedOut
+        );
+        assert!(start.elapsed() >= Duration::from_millis(20));
+    }
+
+    #[test]
+    fn poll_writable_or_woken_reports_a_wake_from_another_thread() {
+        let (_r, w) = full_pipe();
+        let waker = std::sync::Arc::new(Waker::new().unwrap());
+        let waking = std::thread::spawn({
+            let waker = std::sync::Arc::clone(&waker);
+            move || waker.wake()
+        });
+        // The wake comes before or during the wait; the timeout only bounds a lost wake.
+        assert_eq!(
+            poll_writable_or_woken(&w, &waker, Some(Duration::from_secs(10))).unwrap(),
+            Writable::Woken
+        );
+        waking.join().unwrap();
+    }
+
+    #[test]
+    fn a_wake_before_the_wait_is_not_lost_and_stays() {
+        let (_r, w) = full_pipe();
+        let waker = Waker::new().unwrap();
+        waker.wake();
+        waker.wake(); // idempotent
+        assert!(waker.is_woken());
+        for _ in 0..2 {
+            assert_eq!(
+                poll_writable_or_woken(&w, &waker, Some(Duration::ZERO)).unwrap(),
+                Writable::Woken
+            );
+        }
+    }
+
+    #[test]
+    fn woken_wins_over_writable() {
+        let (_r, w) = rustix::pipe::pipe().unwrap();
+        let waker = Waker::new().unwrap();
+        waker.wake();
+        assert_eq!(
+            poll_writable_or_woken(&w, &waker, Some(Duration::ZERO)).unwrap(),
+            Writable::Woken
+        );
+    }
+
+    #[test]
+    fn a_waker_is_close_on_exec() {
+        let waker = Waker::new().unwrap();
+        let flags = rustix::io::fcntl_getfd(&waker.0).unwrap();
+        assert!(flags.contains(rustix::io::FdFlags::CLOEXEC));
     }
 
     #[test]
