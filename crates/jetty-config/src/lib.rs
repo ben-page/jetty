@@ -4,33 +4,31 @@
 //! the client (fonts, colors, tab style, bindings). It has no GUI dependency;
 //! key names in a [`Chord`] are plain strings that the client maps to its own
 //! key type.
+//!
+//! It has two halves. [`schema`] is pure: the settings, their validation, key
+//! bindings, profiles, schemes, the settings dialog's catalogue and the pure
+//! edit of the file's text. [`io`] is the only half that touches the disk: it
+//! loads, watches and writes the file. [`ConfigError`] is shared by both.
+//! Every item is also at the crate root.
 #![forbid(unsafe_code)]
 
-mod catalogue;
-mod keys;
-mod notifications;
-mod profiles;
-mod schemes;
-mod settings;
-mod watch;
-mod write;
+#[cfg(test)]
+mod layering;
 
-pub use catalogue::{Applies, Category, Entry, Kind, entries, entry};
-pub use keys::{Action, Chord, bindings, default_bindings, parse_chord};
-pub use notifications::{NotificationSettings, NotifyWhen, TraySettings};
-pub use profiles::{
-    MAX_PROFILE_AGENT, MAX_PROFILE_ARGS, MAX_PROFILE_ENV, MAX_PROFILE_TEXT, Profile, ProfileCwd,
-    default_profiles, profile_bindings,
-};
-pub use schemes::{SCHEME_NAMES, scheme};
-pub use settings::{
-    ACTIVITY_PANEL_WIDTH_MAX, ACTIVITY_PANEL_WIDTH_MIN, ActivityPanelSettings, ColorScheme,
-    ConfigError, CursorSettings, CursorStyle, FontSettings, KeyOverrides, KeyboardSettings, Loaded,
-    MAX_FONT_FALLBACK_BYTES, MAX_FONT_FALLBACKS, MenuSettings, NewTerminal, OverviewSettings,
-    PanelSide, Rgb, RowLayout, Settings, ShellIntegrationSettings, StatusSettings, TabPosition,
-    TabSettings, TabStyle, WindowMode, WindowSettings, WorkspaceSettings, load,
-};
-pub use watch::{Watcher, watch};
-pub use write::{
-    SettingChange, SettingEdit, SettingValue, edit_text, write_setting, write_settings,
+mod error;
+pub mod io;
+pub mod schema;
+
+pub use error::ConfigError;
+pub use io::{WatchError, Watcher, load, watch, write_setting, write_settings};
+pub use schema::{
+    ACTIVITY_PANEL_WIDTH_MAX, ACTIVITY_PANEL_WIDTH_MIN, Action, ActivityPanelSettings, Applies,
+    Category, Chord, ColorScheme, CursorSettings, CursorStyle, Entry, FontSettings, KeyOverrides,
+    KeyboardSettings, Kind, Loaded, MAX_FONT_FALLBACK_BYTES, MAX_FONT_FALLBACKS, MAX_PROFILE_AGENT,
+    MAX_PROFILE_ARGS, MAX_PROFILE_ENV, MAX_PROFILE_TEXT, MenuSettings, NewTerminal,
+    NotificationSettings, NotifyWhen, OverviewSettings, PanelSide, Profile, ProfileCwd, Rgb,
+    RowLayout, SCHEME_NAMES, SettingChange, SettingEdit, SettingValue, Settings,
+    ShellIntegrationSettings, StatusSettings, TabPosition, TabSettings, TabStyle, TraySettings,
+    WindowMode, WindowSettings, WorkspaceSettings, bindings, default_bindings, default_profiles,
+    edit_text, entries, entry, parse_chord, profile_bindings, scheme,
 };

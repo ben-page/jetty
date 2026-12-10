@@ -4,8 +4,9 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Deserializer};
 
-use crate::keys::{self, Action, Chord};
-use crate::settings::{ConfigError, Problem};
+use crate::ConfigError;
+use crate::schema::keys::{self, Action, Chord};
+use crate::schema::settings::Problem;
 
 /// Where a profile's terminal starts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

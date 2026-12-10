@@ -1,24 +1,21 @@
-//! Settings types, defaults, loading and validation.
+//! Settings types, defaults, parsing and validation.
 //!
-//! [`ConfigError`] and the internal `Problem` a rule finds are in `error`;
-//! [`Rgb`] and [`ColorScheme`] in `color`; each table, its check, the root
-//! [`Settings`] and the whole-file rules in `sections`; the pure `parse` and
-//! the file's [`load`] in `load`.
+//! The internal `Problem` a rule finds is in `problem`; [`Rgb`] and
+//! [`ColorScheme`] in `color`; each table, its check, the root [`Settings`]
+//! and the whole-file rules in `sections`; the pure `parse` of a file's text
+//! in `parse`. The file's [`load`](crate::load) is the I/O half's.
 
 mod color;
-mod error;
-mod load;
+mod parse;
+mod problem;
 mod sections;
 #[cfg(test)]
 mod tests;
 
 pub use color::{ColorScheme, Rgb};
-pub use error::ConfigError;
-pub(crate) use error::Problem;
-#[cfg(test)]
-pub(crate) use load::load_strict;
-pub use load::{Loaded, load};
-pub(crate) use load::{line_col, parse};
+pub use parse::Loaded;
+pub(crate) use parse::{line_col, parse};
+pub(crate) use problem::Problem;
 #[cfg(test)]
 pub(crate) use sections::DEFAULT_EMOJI_FONT;
 pub use sections::{

@@ -4,9 +4,11 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use super::*;
+use crate::ConfigError;
 use crate::ProfileCwd;
-use crate::profiles::{MAX_PROFILE_ARGS, MAX_PROFILE_ENV, MAX_PROFILE_TEXT, Profile};
-use crate::schemes;
+use crate::io::{load, load_strict};
+use crate::schema::profiles::{MAX_PROFILE_ARGS, MAX_PROFILE_ENV, MAX_PROFILE_TEXT, Profile};
+use crate::schema::schemes;
 
 fn write(dir: &tempfile::TempDir, text: &str) -> PathBuf {
     let p = dir.path().join("config.toml");

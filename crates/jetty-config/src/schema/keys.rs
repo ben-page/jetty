@@ -2,7 +2,8 @@
 
 use std::str::FromStr;
 
-use crate::settings::{ConfigError, KeyOverrides};
+use crate::ConfigError;
+use crate::schema::settings::KeyOverrides;
 
 macro_rules! actions {
     ($($variant:ident => $name:literal, $doc:literal;)*) => {
@@ -773,13 +774,13 @@ mod tests {
         for (c, a) in &defaults {
             assert!(check_bindable(c, a.name()).is_ok(), "{}: {c:?}", a.name());
         }
-        let profiles = crate::profiles::default_profiles();
+        let profiles = crate::schema::profiles::default_profiles();
         for p in &profiles {
             if let Some(text) = &p.shortcut {
                 let c = parse_chord(text).unwrap();
                 assert!(check_bindable(&c, &p.name).is_ok(), "{}: {text}", p.name);
             }
         }
-        assert!(crate::profiles::profile_bindings(&profiles).is_ok());
+        assert!(crate::schema::profiles::profile_bindings(&profiles).is_ok());
     }
 }

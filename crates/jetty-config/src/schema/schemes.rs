@@ -6,7 +6,7 @@
 //! from <https://github.com/ben-page/zellij-theme-crisp> (CC0). `crisp-dark`
 //! is the default ([`ColorScheme::default`]); `jetty-dark` is Jetty's v0 look.
 
-use crate::settings::{ColorScheme, Rgb};
+use crate::schema::settings::{ColorScheme, Rgb};
 
 /// Every scheme name [`scheme`] accepts, in display order.
 pub const SCHEME_NAMES: &[&str] = &[

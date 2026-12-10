@@ -6,10 +6,10 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::color::ColorScheme;
-use super::error::Problem;
-use crate::keys;
-use crate::notifications::{NotificationSettings, TraySettings};
-use crate::profiles::{self, Profile, default_profiles};
+use super::problem::Problem;
+use crate::schema::keys;
+use crate::schema::notifications::{NotificationSettings, TraySettings};
+use crate::schema::profiles::{self, Profile, default_profiles};
 
 /// The rules a table's values keep by themselves. Every table has its own
 /// check: the loader runs it on the table alone, and [`Settings::problems`]
@@ -673,7 +673,7 @@ impl Settings {
         add("emoji_font", emoji_font_problems(emoji_font));
         add("keys", keys.problems());
         add("shell", shell_problems(shell));
-        add("profiles", crate::profiles::problems(profiles));
+        add("profiles", crate::schema::profiles::problems(profiles));
         add("default_profile", no_rules(default_profile));
         add("shell_integration", shell_integration.problems());
         add("menus", menus.problems());

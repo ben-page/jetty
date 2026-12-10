@@ -2,8 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use super::*;
-use crate::settings::{ConfigError, parse};
-use crate::write::{COMMENTED, edit_text};
+use crate::ConfigError;
+use crate::schema::edit::{COMMENTED, edit_text};
+use crate::schema::settings::parse;
 
 /// What `text` loads to: its first error, else the settings.
 fn load_text(text: &str) -> Result<Settings, ConfigError> {
@@ -55,7 +56,7 @@ fn split_key(key: &str) -> (Option<&str>, &str) {
 }
 
 /// docs/user/settings.md, which the doc tests read.
-const SETTINGS_DOC: &str = include_str!("../../../../docs/user/settings.md");
+const SETTINGS_DOC: &str = include_str!("../../../../../docs/user/settings.md");
 
 /// A Default cell of docs/user/settings.md as a value. A cell starting `none`
 /// is empty (the default font or profile); otherwise, without its backticks, a
@@ -187,7 +188,7 @@ fn the_scheme_choice_offers_every_scheme() {
         panic!("colors.scheme is a choice");
     };
     let values: Vec<_> = choices.iter().map(|(v, _)| *v).collect();
-    assert_eq!(values, crate::schemes::SCHEME_NAMES);
+    assert_eq!(values, crate::SCHEME_NAMES);
 }
 
 #[test]
@@ -195,7 +196,7 @@ fn writing_a_scheme_sets_its_colours() {
     let e = entry("colors.scheme").unwrap();
     let mut s = Settings::default();
     e.write(&mut s, &str_value("gruvbox-dark"));
-    assert_eq!(s.colors, crate::schemes::scheme("gruvbox-dark").unwrap());
+    assert_eq!(s.colors, crate::scheme("gruvbox-dark").unwrap());
 }
 
 #[test]

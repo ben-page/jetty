@@ -29,7 +29,7 @@ Sources of truth, in order:
 ┌───────────────▼──────────────────────────────────────────────────▼──────────────────────────┐
 │ core: domain model + ports (traits). Pure Rust, no I/O, no threads, no OS, no GUI, no serde. │
 └──────────────────────────────────────────────────────────────────────────────────────────────┘
-        protocol (wire types) and config (settings types) are leaf crates shared by both sides;
+        protocol (wire types) and config (a schema half, and an I/O half for the file) are leaf crates shared by both sides;
         persist adapts both sides (SessionStore for the server, ClientStateStore for the client)
 ```
 
@@ -48,7 +48,7 @@ deny.toml                  # cargo-deny: licenses, advisories, duplicates
 crates/
   core/        # domain model, state machines, ports (traits). No I/O.
   protocol/    # client↔server wire types, versioning, framing
-  config/      # settings schema (TOML), profiles, keybinding types, validation
+  config/      # schema half, shared by both sides: settings (TOML), validation, keys, profiles, schemes, catalogue, the pure edit; io half: the file's load, watch and write
   vt/          # jetty-vt: the VT engine (parser, grid, modes, replies, input encoding, search). Pure; no Jetty crate.
   term/        # adapts jetty-vt to Jetty: engine policy (identity, replies), event policy (OSC 7, 133/633, 7501, 9/99/777), wire rows
   pty/         # PTY spawning/IO behind a trait (portable-pty)

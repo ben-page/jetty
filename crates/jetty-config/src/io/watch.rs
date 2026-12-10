@@ -7,9 +7,41 @@ use std::time::Duration;
 
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
 
-use crate::settings::{ConfigError, Loaded, Settings, load};
+use super::load::load;
+use crate::ConfigError;
+use crate::schema::{Loaded, Settings};
 
 const DEBOUNCE: Duration = Duration::from_millis(200);
+
+/// Why the config file cannot be watched: the source of
+/// [`ConfigError::Watch`].
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum WatchError {
+    /// The path names no file (empty, a root, or ending in `..`).
+    #[error("the path has no file name")]
+    NoFileName,
+    /// The directory to watch is missing and cannot be created.
+    #[error("cannot create the directory {}: {source}", dir.display())]
+    CreateDir {
+        /// The directory.
+        dir: PathBuf,
+        /// Why it cannot be created.
+        source: std::io::Error,
+    },
+    /// The thread that reloads the file cannot start.
+    #[error("cannot start the reload thread: {0}")]
+    Thread(#[source] std::io::Error),
+    /// The system's file watch failed, in its own words.
+    #[error("{0}")]
+    Backend(String),
+}
+
+/// A failure of the system's file watch, as its message: no `notify` type
+/// reaches a public item.
+fn backend(e: &notify::Error) -> WatchError {
+    WatchError::Backend(e.to_string())
+}
 
 /// Keeps the watch alive; dropping it stops watching.
 #[derive(Debug)]
@@ -34,13 +66,14 @@ pub struct Watcher {
 /// noticed until the link's own directory sees an event. `on_change` runs on the watcher's own thread.
 ///
 /// # Errors
-/// [`ConfigError::Watch`] if the watch cannot be established.
+/// [`ConfigError::Watch`] if the watch cannot be established, with its
+/// [`WatchError`].
 pub fn watch(
     path: &Path,
     base: Settings,
     on_change: impl Fn(Loaded) + Send + 'static,
 ) -> Result<Watcher, ConfigError> {
-    let werr = |source| ConfigError::Watch {
+    let werr = |source: WatchError| ConfigError::Watch {
         path: path.to_owned(),
         source,
     };
@@ -49,9 +82,14 @@ pub fn watch(
         _ => PathBuf::from("."),
     };
     let Some(name) = path.file_name().map(std::ffi::OsStr::to_owned) else {
-        return Err(werr(notify::Error::generic("path has no file name")));
+        return Err(werr(WatchError::NoFileName));
     };
-    std::fs::create_dir_all(&dir).map_err(|e| werr(notify::Error::io(e)))?;
+    std::fs::create_dir_all(&dir).map_err(|source| {
+        werr(WatchError::CreateDir {
+            dir: dir.clone(),
+            source,
+        })
+    })?;
     let (tx, rx) = mpsc::channel::<()>();
     // The target file's name while the config file is a symlink (else unset).
     let target_name = Arc::new(Mutex::new(None::<OsString>));
@@ -70,10 +108,10 @@ pub fn watch(
             let _ = tx.send(());
         }
     })
-    .map_err(werr)?;
+    .map_err(|e| werr(backend(&e)))?;
     inner
         .watch(&dir, RecursiveMode::NonRecursive)
-        .map_err(werr)?;
+        .map_err(|e| werr(backend(&e)))?;
     let mut target = Target::default();
     target.follow(&mut inner, path, &dir, &target_name);
 
@@ -104,7 +142,7 @@ pub fn watch(
                 on_change(loaded);
             }
         })
-        .map_err(|e| werr(notify::Error::io(e)))?;
+        .map_err(|e| werr(WatchError::Thread(e)))?;
     Ok(Watcher { _inner: inner })
 }
 
@@ -185,6 +223,40 @@ mod tests {
         l.settings
     }
 
+    /// The error `watch` gives for `path`; it must fail.
+    fn refused(path: &Path) -> ConfigError {
+        watch(path, Settings::default(), |_| {}).unwrap_err()
+    }
+
+    #[test]
+    fn a_path_with_no_file_name_is_its_own_error() {
+        for path in ["", "/", ".."] {
+            let err = refused(Path::new(path));
+            assert!(
+                matches!(&err, ConfigError::Watch { path: p, source: WatchError::NoFileName }
+                    if p == Path::new(path)),
+                "{path:?}: {err:?}"
+            );
+            assert!(err.to_string().contains("no file name"), "{err}");
+        }
+        // A file where the parent directory should be: the directory cannot
+        // be created, which is its own case too.
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        let path = file.join("config.toml");
+        let err = refused(&path);
+        assert!(
+            matches!(&err, ConfigError::Watch { source: WatchError::CreateDir { dir, .. }, .. }
+                if dir == &file),
+            "{err:?}"
+        );
+        assert!(
+            err.to_string().contains("cannot create the directory"),
+            "{err}"
+        );
+    }
+
     #[test]
     fn watch_reports_change() {
         let dir = tempfile::tempdir().unwrap();
@@ -257,7 +329,7 @@ mod tests {
         std::fs::write(dir.path().join("other.toml"), "x = 1\n").unwrap();
         std::fs::write(dir.path().join("config.toml.bak"), "x = 1\n").unwrap();
         // The settings writer's lock file.
-        std::fs::write(crate::write::lock_path(&path).unwrap(), "").unwrap();
+        std::fs::write(crate::io::lock_path(&path).unwrap(), "").unwrap();
         // A symlinked config file: its lock sits in the target's directory.
         #[cfg(unix)]
         let (_lw, lrx) = {
@@ -268,7 +340,7 @@ mod tests {
             std::fs::create_dir(link.parent().unwrap()).unwrap();
             std::os::unix::fs::symlink(real.join("real.toml"), &link).unwrap();
             let watched = start(&link);
-            let lock = crate::write::lock_path(&link).unwrap();
+            let lock = crate::io::lock_path(&link).unwrap();
             assert_eq!(lock, real.join(".real.toml.jetty-lock"));
             std::fs::write(lock, "").unwrap();
             watched

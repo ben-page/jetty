@@ -5,7 +5,7 @@ use std::fmt;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::sections::Check;
-use crate::schemes;
+use crate::schema::schemes;
 
 /// An sRGB color, written in the file as `"#rrggbb"`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -78,7 +78,7 @@ impl Default for ColorScheme {
             background: p(0x1b, 0x1c, 0x1f),
             cursor: p(0xda, 0xda, 0xda),
             selection: p(0x21, 0x35, 0x46),
-            palette: crate::schemes::CRISP_DARK_PALETTE,
+            palette: crate::schema::schemes::CRISP_DARK_PALETTE,
         }
     }
 }

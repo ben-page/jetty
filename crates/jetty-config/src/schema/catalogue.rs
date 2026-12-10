@@ -10,13 +10,13 @@
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::schemes;
-use crate::settings::{
+use crate::schema::edit::{SettingEdit, SettingValue};
+use crate::schema::schemes;
+use crate::schema::settings::{
     ACTIVITY_PANEL_WIDTH_MAX, ACTIVITY_PANEL_WIDTH_MIN, MAX_FONT_SIZE, MAX_OPACITY, MAX_SCROLLBACK,
     MAX_STATUS_SECS, MIN_FONT_SIZE, MIN_OPACITY, Settings, emoji_font_or_default,
     family_or_default, spelling,
 };
-use crate::write::{SettingEdit, SettingValue};
 
 /// A page of the settings dialog.
 #[non_exhaustive]
