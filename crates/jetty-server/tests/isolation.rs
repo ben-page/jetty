@@ -204,6 +204,10 @@ fn a_panic_while_a_terminal_exits_ends_everything() {
     let arm = Arc::clone(&fake.forget);
     let mut server = TestServer::start_with_config(move |cfg| cfg.context = Box::new(fake));
     let (mut c, first) = attach(&server);
+    let (_d, dir) = canonical_tempdir();
+    let name = dir.rsplit('/').next().unwrap_or_default().to_owned();
+    c.type_str(first, &format!("cd {dir}\n"));
+    c.wait_workspace(|w| w.tabs[0].title == name);
     c.type_str(first, "printf 'pid:%s:\\n' $$\n");
     c.wait_until("the first shell's pid", |c| {
         printed_pid(&c.screen_text(first)).is_some()
@@ -228,6 +232,16 @@ fn a_panic_while_a_terminal_exits_ends_everything() {
         assert!(Instant::now() < deadline, "shell {pid} outlived the server");
         std::thread::sleep(Duration::from_millis(10));
     }
+
+    // The sessions ending everything recorded before it panicked are on
+    // disk, though its save effect never ran.
+    let restarted = TestServer::start_with_state(&server.state);
+    let mut c = restarted.connect();
+    c.wait_until("the ended session's folder", |c| {
+        c.closed
+            .as_ref()
+            .is_some_and(|l| l.iter().any(|s| s.cwd.as_deref() == Some(dir.as_str())))
+    });
 }
 
 #[test]

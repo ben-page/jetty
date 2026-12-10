@@ -60,8 +60,20 @@ fn agent_terminal(ev: &AgentEvent) -> Option<TerminalId> {
     }
 }
 
-/// The terminal a client command names in its `term`.
+/// The terminal a client command names in its `term`, unless the command
+/// adds a terminal somewhere.
 fn command_terminal(msg: &ClientMsg) -> Option<TerminalId> {
+    // These add a terminal: a split spawns one, and a move puts the
+    // terminal into another (maybe new) workspace. A panic may leave a
+    // half-made terminal or model entry that killing the named terminal
+    // does not clean up, and the named terminal's own emulator calls run
+    // under `guarded_in`, so the panic is not its: blame nobody.
+    if matches!(
+        msg,
+        ClientMsg::Split { .. } | ClientMsg::MoveTerminalToWorkspace { .. }
+    ) {
+        return None;
+    }
     let term = match msg {
         ClientMsg::Input { term, .. }
         | ClientMsg::Paste { term, .. }
@@ -70,11 +82,9 @@ fn command_terminal(msg: &ClientMsg) -> Option<TerminalId> {
         | ClientMsg::ScrollToBottom { term }
         | ClientMsg::Mouse { term, .. }
         | ClientMsg::SelectText { term, .. }
-        | ClientMsg::Split { term, .. }
         | ClientMsg::CloseTerminal { term }
         | ClientMsg::Focus { term }
         | ClientMsg::SelectTextAbs { term, .. }
-        | ClientMsg::MoveTerminalToWorkspace { term, .. }
         | ClientMsg::MarkSeen { term }
         | ClientMsg::ActivityOutput { term, .. }
         | ClientMsg::Preview { term: Some(term) }
@@ -270,6 +280,29 @@ mod tests {
         .enumerate()
         {
             assert!(blamed(&msg).is_none(), "message {i}");
+        }
+    }
+
+    #[test]
+    fn a_command_that_adds_a_terminal_blames_nobody() {
+        let w = WindowId::from(1);
+        for (i, msg) in [
+            ClientMsg::Split {
+                term: WireId::from(3),
+                dir: jetty_protocol::SplitDir::Right,
+            },
+            ClientMsg::MoveTerminalToWorkspace {
+                term: WireId::from(3),
+                to: jetty_protocol::WorkspaceTarget::New,
+            },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(
+                blamed(&RouterMsg::FromClient(w, msg)).is_none(),
+                "message {i}"
+            );
         }
     }
 
