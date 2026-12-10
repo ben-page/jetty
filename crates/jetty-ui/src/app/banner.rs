@@ -82,25 +82,29 @@ pub(super) fn banner(
 fn incompatible_banner(server_version: &str, server_proto: u32) -> (String, BannerAction) {
     let ours = env!("CARGO_PKG_VERSION");
     match server_proto.cmp(&PROTO_VERSION) {
-        Ordering::Less => (
-            format!(
-                "Jetty was updated. The running server (version {server_version}) is older than \
-                 this window (version {ours}) and can't show your terminals here. Restart it now \
-                 (every terminal ends) or later (this window closes; your other windows keep \
-                 working)."
-            ),
-            BannerAction::RestartNowOrLater {
-                closes_window: true,
-            },
-        ),
-        Ordering::Greater => (
-            format!(
-                "This window (version {ours}, protocol {PROTO_VERSION}) is older than the \
-                 running server (version {server_version}, protocol {server_proto}). Close it \
-                 and start Jetty again."
-            ),
-            BannerAction::None,
-        ),
+        Ordering::Less => {
+            let (server, window) = builds(server_version, server_proto);
+            (
+                format!(
+                    "Jetty was updated: the running server ({server}) is older than this window \
+                     ({window}). Restart it now (every terminal ends) or later (this window \
+                     closes; your other windows keep working)."
+                ),
+                BannerAction::RestartNowOrLater {
+                    closes_window: true,
+                },
+            )
+        }
+        Ordering::Greater => {
+            let (server, window) = builds(server_version, server_proto);
+            (
+                format!(
+                    "This window ({window}) is older than the running server ({server}). Close \
+                     it and start Jetty again."
+                ),
+                BannerAction::None,
+            )
+        }
         // A server of this protocol does not refuse this window; never offer
         // to stop it.
         Ordering::Equal => (
@@ -110,6 +114,25 @@ fn incompatible_banner(server_version: &str, server_proto: u32) -> (String, Bann
             ),
             BannerAction::None,
         ),
+    }
+}
+
+/// How the banner names the server's build and this window's, for a server
+/// of version `server_version` speaking another protocol: by version, unless
+/// the versions are the same (the version is not bumped for every protocol
+/// change), and then by protocol, so the two never read alike.
+fn builds(server_version: &str, server_proto: u32) -> (String, String) {
+    let ours = env!("CARGO_PKG_VERSION");
+    if server_version == ours {
+        (
+            format!("protocol {server_proto}"),
+            format!("protocol {PROTO_VERSION}"),
+        )
+    } else {
+        (
+            format!("version {server_version}"),
+            format!("version {ours}"),
+        )
     }
 }
 
@@ -160,9 +183,9 @@ mod tests {
         assert_eq!(
             text,
             format!(
-                "Jetty was updated. The running server (version 0.0.9) is older than this \
-                 window (version {}) and can't show your terminals here. Restart it now (every \
-                 terminal ends) or later (this window closes; your other windows keep working).",
+                "Jetty was updated: the running server (version 0.0.9) is older than this \
+                 window (version {}). Restart it now (every terminal ends) or later (this window \
+                 closes; your other windows keep working).",
                 env!("CARGO_PKG_VERSION"),
             )
         );
@@ -175,12 +198,42 @@ mod tests {
         assert_eq!(
             text,
             format!(
-                "This window (version {}, protocol {P}) is older than the running server \
-                 (version 0.0.9, protocol {}). Close it and start Jetty again.",
+                "This window (version {}) is older than the running server (version 0.0.9). \
+                 Close it and start Jetty again.",
                 env!("CARGO_PKG_VERSION"),
-                P + 1,
             )
         );
+    }
+
+    #[test]
+    fn a_server_of_this_version_is_told_apart_by_its_protocol() {
+        let ours = env!("CARGO_PKG_VERSION");
+        let same = |server_proto| {
+            LinkStatus::Conn(ConnState::Incompatible {
+                server_version: ours.into(),
+                server_proto,
+            })
+        };
+        let (older, _) = banner(&same(P - 1), None, false).expect("banner");
+        assert_eq!(
+            older,
+            format!(
+                "Jetty was updated: the running server (protocol {}) is older than this window \
+                 (protocol {P}). Restart it now (every terminal ends) or later (this window \
+                 closes; your other windows keep working).",
+                P - 1
+            )
+        );
+        let (newer, _) = banner(&same(P + 1), None, false).expect("banner");
+        assert_eq!(
+            newer,
+            format!(
+                "This window (protocol {P}) is older than the running server (protocol {}). \
+                 Close it and start Jetty again.",
+                P + 1
+            )
+        );
+        assert!(!older.contains(ours) && !newer.contains(ours));
     }
 
     #[test]

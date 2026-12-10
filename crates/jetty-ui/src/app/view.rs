@@ -7,7 +7,9 @@
 //! over the whole window, chrome included, or all of the window under the
 //! menu bar when it has no workspace (see `overview`).
 
-use egui::{Color32, EventFilter, Frame, Id, Margin, Sense, Stroke, Ui, pos2, vec2};
+use egui::{
+    Align, Color32, EventFilter, Frame, Id, Layout, Margin, RichText, Sense, Stroke, Ui, pos2, vec2,
+};
 use jetty_config::TabPosition;
 use jetty_core::grid_dims;
 use jetty_protocol::{ClientMsg, MouseMode};
@@ -105,19 +107,23 @@ impl ClientApp {
         if let Some((text, action)) = self.current_banner() {
             let mut clicked = false;
             let mut later = false;
+            // The buttons are laid out first, from the right edge, so they
+            // stay in the window; the text wraps in the width they leave.
             banner_panel().show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.colored_label(Color32::WHITE, text);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.scope(|ui| {
                         banner_button_style(ui.style_mut());
                         match action {
                             BannerAction::None => {}
                             BannerAction::Reconnect => clicked = ui.button("Restart").clicked(),
                             BannerAction::RestartNowOrLater { .. } => {
-                                clicked = ui.button("Restart Now…").clicked();
                                 later = ui.button("Later").clicked();
+                                clicked = ui.button("Restart Now…").clicked();
                             }
                         }
+                    });
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(egui::Label::new(RichText::new(text).color(Color32::WHITE)).wrap());
                     });
                 });
             });
@@ -817,6 +823,50 @@ mod tests {
     #[test]
     fn the_banner_draws_no_separator_line() {
         assert_eq!(panel_lines(banner_panel), 0, "banner");
+    }
+
+    #[test]
+    fn a_long_banner_wraps_inside_a_narrow_window() {
+        use super::super::test_support::window;
+        let screen = window(600.0, 400.0);
+        let mut app = ClientApp::for_test();
+        crate::chrome::install_fonts(&app.ctx);
+        app.link = super::super::Link::Failed("The Jetty server could not start. ".repeat(6));
+        let mut out = None;
+        for t in 1..=3 {
+            out = Some(app.frame_in(screen, f64::from(t), Vec::new(), |app, ui| {
+                app.chrome(ui);
+            }));
+        }
+        let texts: Vec<(String, egui::Rect)> = out
+            .expect("a frame")
+            .shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) => {
+                    Some((t.galley.text().to_owned(), t.visual_bounding_rect()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|(t, _)| t == "Restart"),
+            "no Restart button: {texts:?}"
+        );
+        let (_, body) = texts
+            .iter()
+            .find(|(t, _)| t.starts_with("The Jetty server could not start."))
+            .expect("the banner's text");
+        assert!(body.left() < 20.0, "the text starts at {}", body.left());
+        assert!(body.height() > 30.0, "one line, {} high", body.height());
+        for (text, rect) in &texts {
+            assert!(
+                rect.right() <= screen.right(),
+                "{text:?} ends at {} in a window {} wide",
+                rect.right(),
+                screen.width()
+            );
+        }
     }
 
     /// A workspace of `n` tabs (ids 1 to `n`, each terminals 1 and 2 side by
