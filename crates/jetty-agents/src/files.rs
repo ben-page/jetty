@@ -57,18 +57,14 @@ pub(crate) fn read_regular(path: &Path, symlink: Symlink) -> io::Result<Vec<u8>>
     read_capped(open_regular(path, symlink)?.0)
 }
 
-/// `path` normalised ([`lexical`]) if it is one of `roots` or inside one, compared by path
-/// components (`projects-evil` is not inside `projects`). A relative path, or one whose `..`
+/// `path` normalised ([`lexical`]) if it is one of `roots` (already normalised) or inside one,
+/// compared by path components (`projects-evil` is not inside `projects`). A relative path, or one whose `..`
 /// climbs above `/`, is outside every root; with no roots nothing is inside. The caller opens
 /// the returned path, never the raw one, so the check and the open name the same file. A
 /// symlink is not resolved here: the open refuses one in the last component.
-pub(crate) fn confine(roots: &[String], path: &str) -> Option<PathBuf> {
+pub(crate) fn confine(roots: &[PathBuf], path: &str) -> Option<PathBuf> {
     let norm = lexical(path)?;
-    roots
-        .iter()
-        .filter_map(|r| lexical(r))
-        .any(|r| norm.starts_with(r))
-        .then_some(norm)
+    roots.iter().any(|r| norm.starts_with(r)).then_some(norm)
 }
 
 /// Answers [`AgentOutput::Read`](jetty_core::AgentOutput::Read): a file's bytes, a folder's
@@ -306,11 +302,11 @@ pub(crate) mod tests {
         Watch::at(path, open)
     }
 
-    fn within_roots(roots: &[String], path: &str) -> bool {
+    fn within_roots(roots: &[PathBuf], path: &str) -> bool {
         confine(roots, path).is_some()
     }
 
-    fn roots() -> Vec<String> {
+    fn roots() -> Vec<PathBuf> {
         vec!["/c/projects".into(), "/c/sessions".into()]
     }
 
@@ -360,12 +356,6 @@ pub(crate) mod tests {
     fn no_roots_contain_nothing() {
         assert!(!within_roots(&[], "/c/projects"));
         assert!(!within_roots(&[], "/"));
-    }
-
-    #[test]
-    fn a_root_is_normalised_and_a_relative_root_matches_nothing() {
-        assert!(within_roots(&["/c/x/../projects/".into()], "/c/projects/a"));
-        assert!(!within_roots(&["projects".into()], "projects/a"));
     }
 
     #[test]

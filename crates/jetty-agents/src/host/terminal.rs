@@ -1,6 +1,7 @@
 //! One terminal as the host sees it, and the loop that runs its monitor.
 
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use jetty_core::TerminalId;
@@ -41,7 +42,7 @@ pub(super) struct Agent {
     pub(super) detection: Detection,
     pub(super) monitor: Box<dyn AgentMonitor>,
     /// The adapter's file roots: a read or watch outside them is refused.
-    pub(super) roots: Arc<[String]>,
+    pub(super) roots: Arc<[PathBuf]>,
     pub(super) watches: Vec<Watch>,
 }
 

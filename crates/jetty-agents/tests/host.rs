@@ -1875,6 +1875,28 @@ fn a_read_outside_the_roots_is_missing() {
 }
 
 #[test]
+fn a_relative_root_is_dropped_and_the_others_still_apply() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("f.txt");
+    fs::write(&file, "a").unwrap();
+    let scripted = Scripted::new("s1")
+        .rooted(&[Path::new("relative"), dir.path()])
+        .asking(vec![read_of(Path::new("relative/x.txt")), read_of(&file)]);
+    let h = scripted_host(vec![scripted]);
+    h.claude_in(1);
+    let last = format!("read {}", file.to_string_lossy());
+    let seen = h.collect_until("the last answer", |e| titled(e, &last));
+    let titles: Vec<&str> = seen
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::Title { title, .. } => Some(title.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(titles, ["missing relative/x.txt", last.as_str()]);
+}
+
+#[test]
 fn an_adapter_with_no_roots_reads_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("f.txt");

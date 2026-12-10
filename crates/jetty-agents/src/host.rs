@@ -31,6 +31,7 @@ use crate::files::Watch;
 use crate::guard::guarded;
 use crate::hook_listener::HOOK_LINE_TIMEOUT;
 use crate::hook_listener::HookListener;
+use crate::paths::lexical;
 use crate::service::{AgentCmd, AgentEvent, AgentService, AgentSink};
 use crate::{TICK_INTERVAL, settings_write};
 
@@ -127,7 +128,22 @@ pub(crate) struct Registered {
     pub(crate) id: AdapterId,
     pub(crate) name: String,
     /// The folders its monitors may read and watch (ADR-0019); none if reading them panicked.
-    pub(crate) roots: Arc<[String]>,
+    pub(crate) roots: Arc<[PathBuf]>,
+}
+
+/// `roots` normalised ([`lexical`]) once, so a read or watch compares against them as they are.
+/// A root that is relative, holds a NUL or climbs above `/` is dropped, with a warning.
+fn normalise_roots(id: &AdapterId, roots: Vec<String>) -> Arc<[PathBuf]> {
+    roots
+        .into_iter()
+        .filter_map(|root| {
+            let norm = lexical(&root);
+            if norm.is_none() {
+                tracing::warn!(adapter = %id, root = %root.escape_debug(), "file root is not an absolute folder; ignored");
+            }
+            norm
+        })
+        .collect()
 }
 
 impl Registered {
@@ -138,11 +154,12 @@ impl Registered {
             (adapter.id(), adapter.display_name())
         })?;
         let roots = guarded("file roots", || adapter.file_roots()).unwrap_or_default();
+        let roots = normalise_roots(&id, roots);
         Some(Self {
             adapter,
             id,
             name,
-            roots: roots.into(),
+            roots,
         })
     }
 
@@ -601,5 +618,12 @@ mod tests {
         assert_eq!(cfg.poll_interval, Duration::from_millis(250));
         assert_eq!(cfg.tick_interval, Duration::from_secs(2));
         assert_eq!(cfg.hook_line_timeout, Duration::from_secs(2));
+    }
+
+    #[test]
+    fn roots_are_normalised_once_and_a_relative_one_is_dropped() {
+        let id = AdapterId::generic();
+        let roots = normalise_roots(&id, vec!["/c/x/../projects/".into(), "projects".into()]);
+        assert_eq!(&*roots, [PathBuf::from("/c/projects")]);
     }
 }
