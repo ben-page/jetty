@@ -18,19 +18,68 @@ scrollback = ["a", "b"]
 cursor = [1, 1]
 
 [[case]]
-name = "rows_shrink_drops_rows_below_the_cursor"
+name = "rows_shrink_keeps_text_below_the_cursor"
 covers = ["Resize: rows"]
 size = [5, 4]
-steps = [ { bytes = 'a\r\nb\r\nc\r\nd\e[2;1H' }, { resize = [5, 2] } ]
-principle = 1
+steps = [ { bytes = 'a\r\nb\r\nc\r\nd\e[3;1H' }, { resize = [5, 3] } ]
+principle = 3
 sources = [
-  "xterm-snapshots fe8ad11 screen.c, ScreenResize() (line 2219), lines 2345-2352: 'int amount = ((MaxRows(screen) - (int) move_up - 1) - screen->cur_row); if (amount < 0) { saveEditBufLines(screen, (unsigned) -amount); move_down_by = amount; } else { move_down_by = 0; }': only enough top rows go into the saved lines to keep the cursor on the screen; when the cursor is already high enough nothing is saved, and the reallocation to fewer rows drops the rows below (the manual's \"scrolled off the top\" differs when the cursor is above the bottom row; the code decides)",
-  "xterm manual (xterm.man), resizeGravity: \"SouthWest The bottom line of text on the screen should not move (the default). If the window is made taller, additional saved lines will be scrolled down onto the screen; if the window is made shorter, lines will be scrolled off the top of the screen, and the top saved lines will be dropped.\"",
+  "jetty-vt ruling principles (docs/engineering/jetty-vt.md § Scope and ruling principles), principle 3: \"Where xterm has a limitation or a defect, Jetty may fix it (it does not reflow; it limits titles).\"",
+  "jetty-vt engine architecture (docs/engineering/jetty-vt.md § Storage), Resize: \"Shrinking rows first drops blank rows below the cursor, then pushes top rows into history while the cursor keeps its row, and drops rows below the cursor that hold text only once the cursor is on the top row.\"",
+  "xterm-snapshots fe8ad11 screen.c, ScreenResize() (line 2219), lines 2345-2352: 'int amount = ((MaxRows(screen) - (int) move_up - 1) - screen->cur_row); if (amount < 0) { saveEditBufLines(screen, (unsigned) -amount); move_down_by = amount; } else { move_down_by = 0; }': xterm saves only enough top rows to keep the cursor and the reallocation drops the rows below it, text included: a defect, since a right prompt, a completion menu, fzf --height or a progress display below the cursor is lost for good and a drag through smaller sizes compounds the loss (Jetty departs, principle 3)",
+  "Ghostty 2f1c682 src/terminal/PageList.zig, resize (line 3144): \"If our rows are shrinking, we prefer to trim trailing blank lines from the active area instead of creating history if we can.\" (then 'self.rows = rows' makes the rest history, so text below the cursor stays on the screen)",
+  "WezTerm b3ad8bf term/src/screen.rs, resize (line 216): \"pre-prune blank lines that range from the cursor position to the end of the display; this avoids growing the scrollback size when rapidly switching between normal and maximized states.\" (the bottom rows of what is left are the screen; the rest is scrollback)",
+]
+[case.expect]
+screen = ["b", "c", "d"]
+scrollback = ["a"]
+cursor = [1, 0]
+
+[[case]]
+name = "rows_shrink_trims_blank_rows_below_the_cursor_first"
+covers = ["Resize: rows"]
+size = [5, 5]
+steps = [ { bytes = 'a\r\nb\r\nc\e[2;1H' }, { resize = [5, 2] } ]
+principle = 3
+sources = [
+  "jetty-vt engine architecture (docs/engineering/jetty-vt.md § Storage), Resize: \"Shrinking rows first drops blank rows below the cursor, then pushes top rows into history while the cursor keeps its row, and drops rows below the cursor that hold text only once the cursor is on the top row.\"",
+  "Ghostty 2f1c682 src/terminal/PageList.zig, resize (line 3144): \"If our rows are shrinking, we prefer to trim trailing blank lines from the active area instead of creating history if we can.\" (then 'self.rows = rows' makes the rest history, so text below the cursor stays on the screen)",
+  "kitty 61a68be kitty/resize.c, exclude_empty_lines_at_bottom() (line 49): '// Find the first line that contains some content': the rows after the last one with content are left out, every content row is kept and the overflow goes to history",
+]
+[case.expect]
+screen = ["b", "c"]
+scrollback = ["a"]
+cursor = [0, 0]
+
+[[case]]
+name = "rows_shrink_drops_text_below_a_cursor_on_the_top_row"
+covers = ["Resize: rows"]
+size = [5, 3]
+steps = [ { bytes = 'a\r\nb\r\nc\e[H' }, { resize = [5, 2] } ]
+principle = 3
+sources = [
+  "jetty-vt engine architecture (docs/engineering/jetty-vt.md § Storage), Resize: \"Shrinking rows first drops blank rows below the cursor, then pushes top rows into history while the cursor keeps its row, and drops rows below the cursor that hold text only once the cursor is on the top row.\"",
+  "xterm-snapshots fe8ad11 screen.c, ScreenResize() (line 2219), lines 2345-2352: 'int amount = ((MaxRows(screen) - (int) move_up - 1) - screen->cur_row); if (amount < 0) { saveEditBufLines(screen, (unsigned) -amount); move_down_by = amount; } else { move_down_by = 0; }': with the cursor on the top row nothing can be saved without moving it off its text, so the bottom rows go, as in xterm",
 ]
 [case.expect]
 screen = ["a", "b"]
 scrollback = []
-cursor = [1, 0]
+cursor = [0, 0]
+
+[[case]]
+name = "rows_shrink_then_grow_restores_the_screen"
+covers = ["Resize: rows"]
+size = [5, 4]
+steps = [ { bytes = 'a\r\nb\r\nc\r\nd\e[3;2H' }, { resize = [5, 2] }, { resize = [5, 4] } ]
+principle = 3
+sources = [
+  "jetty-vt engine architecture (docs/engineering/jetty-vt.md § Storage), Resize: \"Shrinking rows first drops blank rows below the cursor, then pushes top rows into history while the cursor keeps its row, and drops rows below the cursor that hold text only once the cursor is on the top row.\"",
+  "xterm-snapshots fe8ad11 screen.c, ScreenResize() (line 2219), lines 2370-2377: 'if ((int) move_down > screen->savedlines) { move_down = (unsigned) screen->savedlines; } move_down_by = (int) move_down;': a taller screen takes saved lines back, so text a shrink pushed rather than dropped returns",
+]
+[case.expect]
+screen = ["a", "b", "c", "d"]
+scrollback = []
+cursor = [2, 1]
 
 [[case]]
 name = "rows_grow_pulls_lines_back_from_scrollback"
@@ -77,6 +126,22 @@ sources = [
 screen = ["2", "3"]
 scrollback = []
 cursor = [1, 1]
+
+[[case]]
+name = "rows_shrink_on_the_alternate_screen_trims_blank_rows_then_drops_top_rows"
+covers = ["Resize: rows", "Alternate screen"]
+size = [5, 4]
+steps = [ { bytes = '\e[?1049h\e[H1\r\n2\r\n3\e[2;1H' }, { resize = [5, 2] } ]
+principle = 3
+sources = [
+  "jetty-vt engine architecture (docs/engineering/jetty-vt.md § Storage), Resize: \"Shrinking rows first drops blank rows below the cursor, then pushes top rows into history while the cursor keeps its row, and drops rows below the cursor that hold text only once the cursor is on the top row.\"",
+  "jetty-vt engine architecture (docs/engineering/jetty-vt.md § Storage), Resize: \"The alternate screen has no history, so the top rows it would push are dropped.\"",
+  "xterm-snapshots fe8ad11 util.c, xtermScroll() (line 945), line 954: 'scroll_all_lines = (screen->scrollWidget && !screen->whichBuf && screen->top_marg == 0)': lines that scroll off the top are saved only on the main buffer (whichBuf is 0), never on the alternate one",
+]
+[case.expect]
+screen = ["2", "3"]
+scrollback = []
+cursor = [0, 0]
 
 [[case]]
 name = "rows_grow_on_the_alternate_screen_pulls_primary_scrollback"

@@ -32,13 +32,46 @@ fn rows_shrink_pushes_only_to_keep_the_cursor() {
 }
 
 #[test]
-fn rows_shrink_drops_rows_below_the_cursor() {
+fn rows_shrink_pushes_top_rows_before_dropping_text_below_the_cursor() {
     let mut grid = grid(5, 4, 10, &["a", "b", "c", "d"]);
     let resized = grid.resize_rows(2, cursor(1, 0));
-    assert_eq!(resized.cursor, cursor(1, 0));
-    assert_eq!(resized.moved, 0);
-    assert_eq!(screen_text(&grid), ["a", "b"]);
-    assert_eq!(history_text(&grid), Vec::<String>::new());
+    assert_eq!(resized.cursor, cursor(0, 0));
+    assert_eq!(resized.moved, -1);
+    assert_eq!(screen_text(&grid), ["b", "c"]);
+    assert_eq!(history_text(&grid), ["a"]);
+    check_invariants(&grid);
+}
+
+#[test]
+fn rows_shrink_drops_blank_rows_below_the_cursor_first() {
+    let mut grid = grid(5, 5, 10, &["a", "b", "c"]);
+    let resized = grid.resize_rows(2, cursor(1, 0));
+    assert_eq!(resized.cursor, cursor(0, 0));
+    assert_eq!(resized.moved, -1);
+    assert_eq!(screen_text(&grid), ["b", "c"]);
+    assert_eq!(history_text(&grid), ["a"]);
+    check_invariants(&grid);
+}
+
+#[test]
+fn rows_shrink_keeps_a_styled_blank_row_below_the_cursor() {
+    let mut grid = grid(5, 3, 10, &["a", "b"]);
+    let styled = Cell::new(' ', crate::grid::StyleId(1));
+    grid.rows[2].fill(0..1, styled);
+    let resized = grid.resize_rows(2, cursor(1, 0));
+    assert_eq!(resized.cursor, cursor(0, 0));
+    assert_eq!(screen_text(&grid), ["b", ""]);
+    assert_eq!(grid.rows()[1].cells()[0], styled);
+    assert_eq!(history_text(&grid), ["a"]);
+    check_invariants(&grid);
+}
+
+#[test]
+fn rows_shrink_trims_a_blank_row_a_line_wrapped_onto() {
+    let mut grid = grid(5, 3, 10, &["abcde+", ""]);
+    let _ = grid.resize_rows(1, cursor(0, 4));
+    assert_eq!(screen_text(&grid), ["abcde"]);
+    assert_eq!(wrapped(&grid), Vec::<u16>::new());
     check_invariants(&grid);
 }
 

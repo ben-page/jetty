@@ -362,7 +362,8 @@ impl Row {
     }
 
     /// Whether the row is untouched: every cell exactly [`Cell::BLANK`], no shell marks, no exit status and not
-    /// wrapping. Pushing the screen into history and a reflow use it to find the last row worth keeping.
+    /// wrapping. Pushing the screen into history, a reflow and a rows shrink use it to find the last row worth
+    /// keeping.
     #[must_use]
     pub(in crate::grid) fn is_blank(&self) -> bool {
         !self.wraps

@@ -1,4 +1,4 @@
-//! Resizing a grid: the rows by xterm's rules, the columns by reflow or truncation.
+//! Resizing a grid: the rows keeping the text below the cursor where they can, the columns by reflow or truncation.
 
 mod rewrap;
 
@@ -34,14 +34,23 @@ pub(crate) struct RowsResized {
 }
 
 impl Grid {
-    /// Gives the grid `rows` rows, keeping the bottom of the text on the bottom as xterm does. Shrinking pushes
-    /// only as many top rows into history as keep `cursor` on the screen and drops rows from the bottom; growing
-    /// pulls rows back from history, then appends blank ones. Damages every row.
+    /// Gives the grid `rows` rows. Shrinking loses as little text as it can while `cursor` keeps its row: it drops
+    /// blank rows below the cursor first, then pushes top rows into history (a grid with no history drops them),
+    /// and drops rows below the cursor that hold text only when the cursor has reached the top. Growing pulls rows
+    /// back from history, then appends blank ones. Damages every row.
     #[must_use]
     pub(crate) fn resize_rows(&mut self, rows: u16, cursor: GridCursor) -> RowsResized {
         let old = self.size.rows();
         let (cursor_row, moved) = if rows < old {
-            let pushed = (cursor.row + 1).saturating_sub(rows);
+            let blank_below = self
+                .rows
+                .iter()
+                .skip(usize::from(cursor.row) + 1)
+                .rev()
+                .take_while(|row| row.is_blank())
+                .count();
+            let trimmed = u16::try_from(blank_below).unwrap_or(u16::MAX);
+            let pushed = (old - rows).saturating_sub(trimmed).min(cursor.row);
             for row in self.rows.drain(..usize::from(pushed)) {
                 self.history.push(row);
             }

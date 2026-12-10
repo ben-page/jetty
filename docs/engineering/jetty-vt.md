@@ -324,9 +324,9 @@ row's start is derived from live row 0's start and the wraps above it (a wrapped
 `content_len`; any other row starts the next line), so neither `Row` nor an operation carries a number. Numbers continue
 through eviction, clearing and RIS, so a position from before a reset names nothing after it.
 
-**What may change meaning.** Live rows a program edits in place, and rows a rows-shrink drops below the
-cursor. History positions never change; evicted or cleared text has no location. The alternate screen keeps no
-scrollback: entering 1049, leaving 1047 and ED 2 retire its numbers. Live rows carry no line id: a soft-wrap flag
+**What may change meaning.** Live rows a program edits in place, and rows with text that a rows-shrink drops below a
+cursor on the top row. History positions never change; evicted or cleared text has no location. The alternate screen
+keeps no scrollback: entering 1049, leaving 1047 and ED 2 retire its numbers. Live rows carry no line id: a soft-wrap flag
 changing on a live row (erase to the end of a wrapped row, or any edit that ends its wrap) renumbers every live row
 below it, so a position held below an in-place redraw can name another row afterwards (#314 tracks a line id on live
 rows).
@@ -355,8 +355,13 @@ against xterm's default (`cdXtraScroll` off); trailing blank rows stay out, and 
 xterm; Ghostty homes it).
 
 **Resize** takes columns first, then rows, on both screens. The primary screen reflows; the alternate one truncates.
-Shrinking rows pushes only the top rows needed to keep the cursor on screen and drops rows below it; growing pulls
-rows back from history. A saved cursor moves with its rows. A column change places its column by
+Shrinking rows first drops blank rows below the cursor, then pushes top rows into history while the cursor keeps its
+row, and drops rows below the cursor that hold text only once the cursor is on the top row. The alternate screen has
+no history, so the top rows it would push are dropped. Growing pulls rows back from history. A saved cursor moves with
+its rows. Deliberate: xterm (and Konsole, alacritty) push only the rows that keep the cursor on screen and drop every
+row below it, which loses a right prompt, a completion menu, fzf `--height` or a progress display below the cursor for
+good, and a drag through smaller sizes compounds it; Ghostty, kitty, WezTerm and foot keep that text, column reflow
+already did, and no terminfo capability covers it (principle 3). A column change places its column by
 `Cursor::follow_column_resize`: the column, plus one if a wrap was pending, is a plain column when it fits the new
 width, else the last column with the wrap still pending; it is not only clamped. Margins reset, tab stops follow the
 width, DECOM resets.

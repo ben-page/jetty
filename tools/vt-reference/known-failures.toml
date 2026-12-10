@@ -390,6 +390,26 @@ reason = "keeps the last row's wrap and its leading spacer after the rows below 
 
 [[failure]]
 engine = "alacritty"
+case = "rows_shrink_keeps_text_below_the_cursor"
+reason = "drops the text below the cursor (xterm's rule) instead of pushing a top row into scrollback"
+
+[[failure]]
+engine = "alacritty"
+case = "rows_shrink_on_the_alternate_screen_trims_blank_rows_then_drops_top_rows"
+reason = "drops the text below the cursor instead of the top row, so the cursor stays on row 1"
+
+[[failure]]
+engine = "alacritty"
+case = "rows_shrink_then_grow_restores_the_screen"
+reason = "drops the text below the cursor on the shrink, so the grow cannot bring it back"
+
+[[failure]]
+engine = "alacritty"
+case = "rows_shrink_trims_blank_rows_below_the_cursor_first"
+reason = "drops the text below the cursor once the blank rows are gone instead of pushing a top row into scrollback"
+
+[[failure]]
+engine = "alacritty"
 case = "saved_pending_wrap_follows_a_widening_resize"
 reason = "keeps the saved pending wrap through the widening, so the restored cursor wraps to the next row before printing"
 
@@ -777,6 +797,26 @@ reason = "RIS clears the title stack and sends a title-reset event"
 engine = "rio"
 case = "rows_shrink_blanks_the_leading_spacer_of_the_last_kept_row"
 reason = "keeps the last row's wrap and its leading spacer after the rows below the cursor are dropped"
+
+[[failure]]
+engine = "rio"
+case = "rows_shrink_keeps_text_below_the_cursor"
+reason = "drops the text below the cursor (xterm's rule) instead of pushing a top row into scrollback"
+
+[[failure]]
+engine = "rio"
+case = "rows_shrink_on_the_alternate_screen_trims_blank_rows_then_drops_top_rows"
+reason = "drops the text below the cursor instead of the top row, so the cursor stays on row 1"
+
+[[failure]]
+engine = "rio"
+case = "rows_shrink_then_grow_restores_the_screen"
+reason = "drops the text below the cursor on the shrink, so the grow cannot bring it back"
+
+[[failure]]
+engine = "rio"
+case = "rows_shrink_trims_blank_rows_below_the_cursor_first"
+reason = "drops the text below the cursor once the blank rows are gone instead of pushing a top row into scrollback"
 
 [[failure]]
 engine = "rio"

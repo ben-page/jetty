@@ -522,3 +522,72 @@ fn evicting_the_top_text_of_a_scrolled_view_reports_every_row() {
     assert!(report.full);
     assert_eq!(rows, [0, 1]);
 }
+
+#[test]
+fn rows_shrink_keeps_text_below_the_cursor() {
+    let mut t = terminal(5, 4);
+    feed(&mut t, b"a\r\nb\r\nc\r\nd\x1b[3;1H");
+    t.resize(Size::new(5, 3));
+    assert_eq!(shown(&t), text(&["b", "c", "d"]));
+    assert_eq!(history_text(&t), ["a"]);
+    assert_eq!((t.cursor().row, t.cursor().col), (1, 0));
+}
+
+#[test]
+fn rows_shrink_trims_blank_rows_below_the_cursor_before_pushing() {
+    let mut t = terminal(5, 5);
+    feed(&mut t, b"a\r\nb\r\nc\x1b[2;1H");
+    t.resize(Size::new(5, 3));
+    assert_eq!(shown(&t), text(&["a", "b", "c"]));
+    assert_eq!(history_text(&t), Vec::<String>::new());
+    assert_eq!((t.cursor().row, t.cursor().col), (1, 0));
+    t.resize(Size::new(5, 2));
+    assert_eq!(shown(&t), text(&["b", "c"]));
+    assert_eq!(history_text(&t), ["a"]);
+    assert_eq!((t.cursor().row, t.cursor().col), (0, 0));
+}
+
+#[test]
+fn rows_shrink_drops_text_below_only_when_nothing_is_left_to_push() {
+    let mut t = terminal(5, 4);
+    feed(&mut t, b"a\r\nb\r\nc\r\nd\x1b[2;1H");
+    t.resize(Size::new(5, 2));
+    assert_eq!(shown(&t), text(&["b", "c"]));
+    assert_eq!(history_text(&t), ["a"]);
+    assert_eq!((t.cursor().row, t.cursor().col), (0, 0));
+}
+
+#[test]
+fn rows_shrink_then_grow_restores_the_screen() {
+    let mut t = terminal(5, 4);
+    feed(&mut t, b"a\r\nb\r\nc\r\nd\x1b[3;2H");
+    t.resize(Size::new(5, 2));
+    t.resize(Size::new(5, 4));
+    assert_eq!(shown(&t), text(&["a", "b", "c", "d"]));
+    assert_eq!(history_text(&t), Vec::<String>::new());
+    assert_eq!((t.cursor().row, t.cursor().col), (2, 1));
+}
+
+#[test]
+fn rows_shrink_moves_the_saved_cursor_with_its_row() {
+    let mut t = terminal(5, 4);
+    feed(&mut t, b"a\r\nb\r\nc\r\nd\x1b[4;1H\x1b7\x1b[3;1H");
+    t.resize(Size::new(5, 3));
+    feed(&mut t, b"\x1b8X");
+    assert_eq!(shown(&t), text(&["b", "c", "X"]));
+}
+
+#[test]
+fn rows_shrink_on_the_alternate_screen_trims_blank_rows_then_drops_top_rows() {
+    let mut t = terminal(5, 4);
+    feed(&mut t, b"p\x1b[?1049h\x1b[H1\r\n2\r\n3\x1b[2;1H");
+    t.resize(Size::new(5, 3));
+    assert_eq!(shown(&t), text(&["1", "2", "3"]));
+    t.resize(Size::new(5, 2));
+    assert_eq!(shown(&t), text(&["2", "3"]));
+    assert_eq!((t.cursor().row, t.cursor().col), (0, 0));
+    assert_eq!(history_text(&t), Vec::<String>::new());
+    feed(&mut t, b"\x1b[?1049l");
+    assert_eq!(history_text(&t), Vec::<String>::new());
+    assert_eq!(shown(&t), text(&["p", ""]));
+}
