@@ -67,6 +67,6 @@ only through an editor. Set `[links] editor` (or `$VISUAL`) if your desktop has 
 
 ## Programs see Jetty
 
-Every program Jetty starts gets `TERM_PROGRAM=Jetty` and `TERM_PROGRAM_VERSION`, so tools that check can send links.
+Every program Jetty starts gets `TERM_PROGRAM=jetty` and `TERM_PROGRAM_VERSION`, so tools that check can send links.
 Jetty doesn't set `FORCE_HYPERLINK`: children inherit it, and tools would then write link escapes into pipes and
 files.

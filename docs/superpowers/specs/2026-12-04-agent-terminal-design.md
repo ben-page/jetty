@@ -318,6 +318,9 @@ how to run it: `docs/rules/process/releasing.md`.
 - **New agent in new worktree:** enter a branch name; the terminal creates the worktree (location configurable) and launches an agent profile in it, in the repo's workspace. One-click removal of a worktree when done, with a warning about uncommitted changes.
 - **Changed-files view** per worktree, beside the activity feed. It may use `delta` for diff rendering if it's installed.
 - **Ctrl/Cmd+click file paths** (`src/pty.rs:42`) in output to open them in the configured editor at that line. URLs are clickable too.
+  - As of 2026-12-09, links have shipped: Ctrl+click opens paths and URLs, and OSC 8 links are stored and clickable
+    ([links spec](2026-12-09-links-and-previews-design.md), [ADR-0036](../../adr/0036-links-window-asks-server.md)).
+    Media previews are the second plan.
   - Hovering a path to an image, audio or video file previews it: metadata, and a thumbnail for images and cover art. Ctrl+click opens media in the desktop's default application; nothing plays inside Jetty (#155).
 - Saved layouts (e.g. agent pane + activity panel + shell below) usable as profiles. Swap layouts are optional.
 - Stacked panes, pinned floating panes, break a pane out to a new tab, and broadcast input to every terminal in a tab or workspace.

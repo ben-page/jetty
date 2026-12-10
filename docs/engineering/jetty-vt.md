@@ -19,7 +19,9 @@ inventory (`docs/engineering/vt-inventory.md`), and the decision to build it is 
 
 A v2 or v3 feature (hyperlinks, styled underlines on the wire, images) attaches through the cell's extras marker, the
 interned style and stable positions: nothing may need a new cell format, and no table that cells refer to (styles,
-extras, links, image references) may have a fixed cap that drops entries when it fills.
+extras, links, image references) may have a fixed cap that drops entries when it fills. OSC 8 hyperlinks live in the
+interned style, with a link table that is collected as rows leave and capped in bytes
+([ADR-0036](../adr/0036-links-window-asks-server.md)).
 
 `jetty-vt` depends on `thiserror`, `regex-automata` and `unicode-width` (pinned exactly, so the Unicode version
 changes only on purpose) and on nothing else without the owner's approval. It is written from scratch: rio-vt and

@@ -4,6 +4,23 @@
 (`docs/superpowers/plans/2026-12-09-links.md`), then a previews plan. **Issues:** #61 (OSC 8), #155 (media
 previews); spec §8 "Ctrl/Cmd+click file paths … URLs are clickable too".
 
+**As of 2026-12-09 the links plan changed this design in these places** (reasons in
+[ADR-0036](../../adr/0036-links-window-asks-server.md)):
+
+- §1: the link lives in the cell's interned style, not the extras; the link table is collected and capped in bytes.
+- §4: a `file://` URL with an empty or `localhost` host is not a link when the terminal is remote (there the empty
+  host means the other machine).
+- §4: an OSC 7 over 4096 bytes makes the folder unknown. A relative path uses the nearest prompt mark at or above its
+  line; if that mark stored no folder, the terminal's current folder is used, never an older mark's folder.
+- §5: a template whose first word holds a placeholder is refused when the config loads and never runs the file.
+- §5 and §6: when the desktop opener opens a text file, the pill reads "Open · {path}" with no line.
+- §5: the desktop opener gets a text file only with no execute bit, no `#!`, no `.desktop` name or `[Desktop Entry]`
+  line, and a `text/` type from `xdg-mime` (not `text/html`, a script or a desktop type); a media file only when
+  `xdg-mime`'s type matches its sniffed kind and isn't `image/svg+xml`; an unknown type refuses.
+- §2: `TERM_PROGRAM` is `jetty`, lowercase, and comes with `TERM_PROGRAM_VERSION` from the terminal child
+  environment ([ADR-0030](../../adr/0030-terminal-child-environment.md)), not from this plan.
+- Constraints: `PROTO_VERSION` is 22.
+
 ## Intent
 
 The owner uses Jetty daily and wants links in terminal output to be clickable, and media files to preview. Most of
@@ -143,13 +160,13 @@ gitignored, local to the owner's machine).
 
 ### 2. Jetty advertises hyperlinks (`jetty-pty`)
 
-- Every program Jetty starts gets `TERM_PROGRAM=Jetty` and `TERM_PROGRAM_VERSION=<version>`, beside `TERM` and
+- Every program Jetty starts gets `TERM_PROGRAM=jetty` and `TERM_PROGRAM_VERSION=<version>`, beside `TERM` and
   `COLORTERM` (`crates/jetty-pty/src/io.rs:119-120`), set where those are so a profile cannot override them
   (`crates/jetty-server/src/router/launch.rs:203`).
 - *My call:* **not** `FORCE_HYPERLINK=1`. Every child would inherit it, and libraries such as `supports-hyperlinks`
   test it before checking for a TTY, so tools would write OSC 8 escapes into pipes and files (`tool > out.txt`,
   including the commands an agent runs and reads back). Claude Code's paths still become links through the
-  plain-text detector (§3). Asking Claude Code and `supports-hyperlinks` to recognise `TERM_PROGRAM=Jetty` is an
+  plain-text detector (§3). Asking Claude Code and `supports-hyperlinks` to recognise `TERM_PROGRAM=jetty` is an
   upstream issue, previewed with the owner before posting.
 - Task 0 measures what Claude Code sends in Jetty with and without these variables.
 
@@ -220,8 +237,8 @@ gitignored, local to the owner's machine).
 - **Ctrl+click is Jetty's only over an armed link.** Over anything else a Ctrl+click goes to the program as today
   when it has mouse reporting on. Shift+click is unchanged.
 - **The editor table** (in `jetty-platform`) maps both command names and desktop ids to an open-at-line form and to
-  "runs in a terminal" or "GUI": at least vi/vim/nvim (`+{line} {file}`), helix/hx (`{file}:{line}:{col}`), nano and
-  micro (`+{line} {file}` / `{file}:{line}`), emacs (`+{line}:{col} {file}`), kak (`+{line} {file}`), kate
+  "runs in a terminal" or "GUI": at least vi/vim/nvim (`+{line} {file}`), helix/hx (`{file}:{line}:{col}`), nano
+  (`+{line} {file}`), micro (`{file} +{line}:{col}`), emacs (`+{line}:{col} {file}`), kak (`+{line} {file}`), kate
   (`--line {line} --column {col} {file}`), code/codium (`-g {file}:{line}:{col}`), zed and subl (`{file}:{line}`),
   gedit and gnome-text-editor (`+{line} {file}`). The plan verifies each form against the editor's documentation.
 - `$VISUAL`/`$EDITOR` may carry arguments (`code --wait`): split shell-style without invoking a shell; the table
@@ -278,7 +295,7 @@ gitignored, local to the owner's machine).
 
 ## Task 0 (facts to check before building)
 
-1. Capture Claude Code's raw output in a sandboxed Jetty with and without `TERM_PROGRAM=Jetty` (and, for the
+1. Capture Claude Code's raw output in a sandboxed Jetty with and without `TERM_PROGRAM=jetty` (and, for the
    record only, `FORCE_HYPERLINK=1`): does it send OSC 8 for paths, and with what URI form (`file://host/path`? line
    numbers?). Confirm the plain-text detector catches the forms it prints.
 2. Find how Claude Code's Shift+click opens links in Jetty today, and confirm the design leaves it working.
