@@ -2,18 +2,18 @@
 
 use crate::grid::{Attrs, Blink, Color, Style, Underline};
 use crate::ops::Ctx;
-use crate::parser::Sequence;
 use crate::state::State;
 
 mod collect;
 
 use collect::collect_styles;
 
-/// Applies the SGR parameters to the pen and derives the erase style from it.
-pub(crate) fn sgr(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
+/// Applies the SGR parameter `groups`, each a parameter with its sub-parameters (`38:2::1:2:3` is one group), to
+/// the pen and derives the erase style from it; no groups reset the pen.
+pub(crate) fn sgr<'p>(ctx: &mut Ctx<'_>, groups: impl IntoIterator<Item = &'p [u16]>) {
     let state = &mut *ctx.state;
     let mut style = *state.styles.get(state.screens.active_mut().cursor.pen);
-    apply(&mut style, seq.params.iter());
+    apply(&mut style, groups);
     set_pen(state, style);
     if state.styles.wants_collect() {
         collect_styles(state);

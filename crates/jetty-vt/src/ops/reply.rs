@@ -2,7 +2,6 @@
 
 use crate::config::ReplyKind;
 use crate::ops::Ctx;
-use crate::parser::Sequence;
 use crate::state::{AnsiMode, DecMode, Modes, Screen};
 
 /// The `Pm` value of a DECRPM reply.
@@ -22,21 +21,25 @@ impl ModeReport {
 
 /// Answers `ESC Z` like DA1.
 pub(crate) fn decid(ctx: &mut Ctx<'_>) {
-    send_primary_attributes(ctx);
+    primary_attributes(ctx);
 }
 
 /// Answers DA1 (`CSI c`, `CSI 0 c`) with the configured identity.
-pub(crate) fn primary_attributes(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
-    if seq.params.value(0) == 0 {
-        send_primary_attributes(ctx);
-    }
+pub(crate) fn primary_attributes(ctx: &mut Ctx<'_>) {
+    let parameters: Vec<String> = ctx
+        .state
+        .config
+        .identity
+        .da1
+        .iter()
+        .map(u16::to_string)
+        .collect();
+    let text = format!("\x1b[?{}c", parameters.join(";"));
+    ctx.reply(ReplyKind::PrimaryAttributes, text.as_bytes());
 }
 
 /// Answers DA2 (`CSI > c`, `CSI > 0 c`) with the configured terminal kind and version.
-pub(crate) fn secondary_attributes(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
-    if seq.params.value(0) != 0 {
-        return;
-    }
+pub(crate) fn secondary_attributes(ctx: &mut Ctx<'_>) {
     let identity = &ctx.state.config.identity;
     let text = format!("\x1b[>{};{};0c", identity.da2_kind, identity.da2_version);
     ctx.reply(ReplyKind::SecondaryAttributes, text.as_bytes());
@@ -55,17 +58,15 @@ pub(crate) fn cursor_position(ctx: &mut Ctx<'_>) {
     ctx.reply(ReplyKind::CursorPosition, text.as_bytes());
 }
 
-/// Reports an ANSI mode (DECRQM, `CSI Pm $ p`).
-pub(crate) fn request_ansi_mode(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
-    let mode = seq.params.value(0);
+/// Reports ANSI mode number `mode` (DECRQM, `CSI Pm $ p`).
+pub(crate) fn request_ansi_mode(ctx: &mut Ctx<'_>, mode: u16) {
     let report = ansi_mode_report(&ctx.state.modes, mode);
     let text = format!("\x1b[{mode};{}$y", report as u8);
     ctx.reply(ReplyKind::ModeReport, text.as_bytes());
 }
 
-/// Reports a DEC private mode (DECRQM, `CSI ? Pm $ p`).
-pub(crate) fn request_dec_mode(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
-    let mode = seq.params.value(0);
+/// Reports DEC private mode number `mode` (DECRQM, `CSI ? Pm $ p`).
+pub(crate) fn request_dec_mode(ctx: &mut Ctx<'_>, mode: u16) {
     let report = dec_mode_report(&ctx.state.modes, mode);
     let text = format!("\x1b[?{mode};{}$y", report as u8);
     ctx.reply(ReplyKind::ModeReport, text.as_bytes());
@@ -76,19 +77,6 @@ pub(crate) fn text_area_size(ctx: &mut Ctx<'_>) {
     let size = ctx.screen().grid.size();
     let text = format!("\x1b[8;{};{}t", size.rows(), size.cols());
     ctx.reply(ReplyKind::TextAreaSize, text.as_bytes());
-}
-
-fn send_primary_attributes(ctx: &mut Ctx<'_>) {
-    let parameters: Vec<String> = ctx
-        .state
-        .config
-        .identity
-        .da1
-        .iter()
-        .map(u16::to_string)
-        .collect();
-    let text = format!("\x1b[?{}c", parameters.join(";"));
-    ctx.reply(ReplyKind::PrimaryAttributes, text.as_bytes());
 }
 
 fn ansi_mode_report(modes: &Modes, mode: u16) -> ModeReport {

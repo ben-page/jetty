@@ -1,11 +1,13 @@
 //! The CSI table, matched on marker, intermediates and final byte.
 
 use super::modes;
+use crate::ops::keyboard::KittySetMode;
 use crate::ops::{
     self, Ctx, cursor, edit, erase, keyboard, reply, reset, scroll, scrollback, sgr, tabs,
     title::{self, TitleParts},
 };
 use crate::parser::Sequence;
+use crate::state::{KittyFlags, ModifyOtherKeys};
 
 /// Whether `seq` is `REP`, the one CSI that does not end what it repeats.
 pub(super) fn is_repeat(seq: &Sequence<'_>) -> bool {
@@ -48,13 +50,14 @@ pub(super) fn dispatch(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
         (None, [], b'l') => modes::set_ansi(ctx, seq, false),
         (Some(b'?'), [], b'h') => modes::set_dec(ctx, seq, true),
         (Some(b'?'), [], b'l') => modes::set_dec(ctx, seq, false),
-        (None, [], b'm') => sgr::sgr(ctx, seq),
-        (Some(b'>'), [], b'm') => keyboard::set_modify_other_keys(ctx, seq),
-        (None, [], b'c') => reply::primary_attributes(ctx, seq),
-        (Some(b'>'), [], b'c') => reply::secondary_attributes(ctx, seq),
+        (None, [], b'm') => sgr::sgr(ctx, seq.params.iter()),
+        (Some(b'>'), [], b'm') => modify_other_keys(ctx, seq),
+        // DA1 and DA2 answer only `Ps` 0 or none; any other `Ps` is consumed.
+        (None, [], b'c') if seq.params.value(0) == 0 => reply::primary_attributes(ctx),
+        (Some(b'>'), [], b'c') if seq.params.value(0) == 0 => reply::secondary_attributes(ctx),
         (None, [], b'n') => device_status(ctx, seq),
-        (None, [b'$'], b'p') => reply::request_ansi_mode(ctx, seq),
-        (Some(b'?'), [b'$'], b'p') => reply::request_dec_mode(ctx, seq),
+        (None, [b'$'], b'p') => reply::request_ansi_mode(ctx, seq.params.value(0)),
+        (Some(b'?'), [b'$'], b'p') => reply::request_dec_mode(ctx, seq.params.value(0)),
         (None, [b'!'], b'p') => reset::soft_reset(ctx),
         (None, [b' '], b'q') => ops::modes::set_cursor_style(ctx, seq),
         (None, [], b'r') => set_margins(ctx, seq),
@@ -63,9 +66,9 @@ pub(super) fn dispatch(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
         (None, [], b's') if seq.params.is_empty() => cursor::save_cursor(ctx),
         (None, [], b'u') if seq.params.is_empty() => cursor::restore_cursor(ctx),
         (Some(b'?'), [], b'u') => keyboard::kitty_query(ctx),
-        (Some(b'='), [], b'u') => keyboard::kitty_set(ctx, seq),
-        (Some(b'>'), [], b'u') => keyboard::kitty_push(ctx, seq),
-        (Some(b'<'), [], b'u') => keyboard::kitty_pop(ctx, seq),
+        (Some(b'='), [], b'u') => kitty_set(ctx, seq),
+        (Some(b'>'), [], b'u') => keyboard::kitty_push(ctx, kitty_flags(seq)),
+        (Some(b'<'), [], b'u') => keyboard::kitty_pop(ctx, count(seq, 0)),
         (None, [], b't') => window_op(ctx, seq),
         _ => {}
     }
@@ -144,5 +147,63 @@ fn title_stack_operand(seq: &Sequence<'_>) -> Option<TitleParts> {
         1 => Some(TitleParts::IconName),
         2 => Some(TitleParts::Title),
         _ => None,
+    }
+}
+
+/// XTMODKEYS, `CSI > Pp ; Pv m`: no parameter, or resource 4 without a value, turns `modifyOtherKeys` off;
+/// resource 4 with value 0, 1 or 2 sets that level. Other resources and values (level 3 included) are consumed.
+fn modify_other_keys(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
+    let params = &seq.params;
+    let level = if params.is_empty() {
+        ModifyOtherKeys::Off
+    } else if params.value(0) != 4 {
+        return;
+    } else if params.len() < 2 {
+        ModifyOtherKeys::Off
+    } else {
+        match params.value(1) {
+            0 => ModifyOtherKeys::Off,
+            1 => ModifyOtherKeys::Level1,
+            2 => ModifyOtherKeys::Level2,
+            _ => return,
+        }
+    };
+    keyboard::set_modify_other_keys(ctx, level);
+}
+
+/// Parameter 0 as kitty keyboard flags: 0 or missing is none, a value past 255 reads as 255, and unknown bits are
+/// dropped.
+fn kitty_flags(seq: &Sequence<'_>) -> KittyFlags {
+    KittyFlags::from_bits_truncate(u8::try_from(seq.params.value(0)).unwrap_or(u8::MAX))
+}
+
+/// `CSI = flags ; mode u`: sets the kitty flags as `mode` says (1, the default for 0 or missing, replaces). An
+/// unknown mode is consumed.
+fn kitty_set(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
+    if let Some(mode) = kitty_set_mode(seq.params.value_or(1, 1)) {
+        keyboard::kitty_set(ctx, kitty_flags(seq), mode);
+    }
+}
+
+/// The kitty set mode numbered `mode`.
+fn kitty_set_mode(mode: u16) -> Option<KittySetMode> {
+    match mode {
+        1 => Some(KittySetMode::Replace),
+        2 => Some(KittySetMode::Union),
+        3 => Some(KittySetMode::Remove),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kitty_set_modes_come_from_the_parameter() {
+        assert_eq!(kitty_set_mode(1), Some(KittySetMode::Replace));
+        assert_eq!(kitty_set_mode(2), Some(KittySetMode::Union));
+        assert_eq!(kitty_set_mode(3), Some(KittySetMode::Remove));
+        assert_eq!(kitty_set_mode(4), None);
     }
 }
