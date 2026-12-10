@@ -28,7 +28,7 @@ passes each reload's errors to the service.
   first error's text, cleaned and capped like the policy's other bodies (`MAX_MESSAGE`, 200 characters) and escaped
   when the notification service renders markup; urgency 1 (normal).
 - No notification when `[notifications] enabled = false` (the service then has no notification client).
-- Click opens `Launch::Overview(OverviewRequest::Show)` with the click's activation token.
+- Click sends `ClientMsg::ShowOverview` as the tray icon does (refined in review from a direct `Launch::Overview`).
 
 ## Review Focus
 

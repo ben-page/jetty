@@ -1,6 +1,7 @@
 # Tray notice for a settings error: design
 
-Issue: #346. Status: approved by the owner on 2026-12-10 (the approach below, with its defaults).
+Issue: #346. Status: approved by the owner on 2026-12-10 (the approach below, with its defaults). The click's route and the
+first-Overview rule were refined during review (see the plan's ledger).
 
 ## Intent
 
@@ -47,14 +48,15 @@ opens. The tray, which keeps running after the last window closes, tells the use
 - **Withdraw.** A reload with no errors closes the notification if one is on screen and clears "seen".
 - **Text.** Summary: `config.toml has an error` or `config.toml has N errors`. Body: the first error's text (with its
   place), escaped when the service renders markup, capped like the policy's other bodies. Normal urgency.
-- **Click.** Opens a window showing the Overview (`Launch::Overview`), with the click's activation token, the way a
-  terminal notification's click reveals its window.
+- **Click.** Asks the server to show the Overview (`ClientMsg::ShowOverview`), as the tray icon does: an open
+  Overview is raised, and with no window the server has the tray open one. The click's activation token goes with it.
+- **Before the first Overview.** A reload that arrives before the tray's first Overview counts as a window being
+  open (a window opening is what starts the tray).
 
 ## Left to the builder
 
 - How the notification service's id is tracked for a notification that is not about a terminal (the service's
   bookkeeping is keyed by `TerminalId` today): a subject type covering terminals and the settings notice, or a
   separate slot. Keep the policy pure and the worker's ordering guarantees.
-- Which `OverviewRequest` the click uses.
 - Tests: the pure decision table (window/no window × seen/unseen × empty/non-empty), the service end to end with the
   test notifier (show, no repeat, replace, withdraw, click launches), and `apps/tray` passing errors through.
