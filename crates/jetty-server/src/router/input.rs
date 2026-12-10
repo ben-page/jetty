@@ -102,7 +102,7 @@ impl Router {
             return;
         }
         // Taken out so the reach check can read the router; nothing below
-        // notes a press.
+        // notes a press (checked before it goes back).
         let mut held = std::mem::take(&mut self.held_presses);
         while let Some(lost) = held.take_lost(|w, t| self.owned(w, t).is_some()) {
             if self.stopped.contains(&lost.term) {
@@ -113,6 +113,10 @@ impl Router {
                 write_encoded(h, |st, out| st.encode_mouse(&release, out))
             });
         }
+        debug_assert!(
+            self.held_presses.is_empty(),
+            "a press was noted while the held presses were taken out"
+        );
         self.held_presses = held;
     }
 }

@@ -83,7 +83,7 @@ impl Router {
         self.contained_call(term, what, called)
     }
 
-    /// Runs `f` on terminal `t`, whichever window reaches it, with a panic
+    /// Runs `f` on terminal `t`, whether or not any window reaches it, with a panic
     /// in `f` contained as in [`guarded_in`](Self::guarded_in). For input
     /// the router sends on its own (see `held_presses`). `None` when `t` is
     /// gone or `f` panicked.
