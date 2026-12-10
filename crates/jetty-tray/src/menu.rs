@@ -807,6 +807,34 @@ mod tests {
     }
 
     #[test]
+    fn spoofing_characters_never_reach_a_menu_label() {
+        let only = "\u{202e}\u{200b}\u{2066}\u{feff}";
+        let spaced: String = "y"
+            .chars()
+            .cycle()
+            .take(60)
+            .flat_map(|c| [c, '\u{202e}'])
+            .collect();
+        let w = ws(
+            1,
+            &format!("n{only}m"),
+            Some(1),
+            vec![
+                with(term(1, StatusView::Idle), |t| t.title = only.into()),
+                with(term(2, StatusView::Idle), |t| t.title = spaced.clone()),
+            ],
+        );
+        let (m, _) = tray_model(&view(vec![w]), &MenuState::default());
+        let MenuItem::Submenu { label, items, .. } = &m.menu[1] else {
+            panic!()
+        };
+        assert!(label.starts_with("nm"), "{label}");
+        assert_eq!(labels(items)[0], "Terminal");
+        assert_eq!(labels(items)[1], "y".repeat(60));
+        assert!(labels(&m.menu).iter().all(|l| !l.contains('\u{202e}')));
+    }
+
+    #[test]
     fn idle_terminals_have_no_state_suffix() {
         let (m, _) = tray_model(&one(vec![term(1, StatusView::Idle)]), &MenuState::default());
         let MenuItem::Submenu { items, .. } = &m.menu[1] else {

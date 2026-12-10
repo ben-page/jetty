@@ -51,6 +51,7 @@ pub use message::{MAX_ARRAY, MAX_MESSAGE, MAX_VALUES, Message, MessageType};
 pub use notifications::{Notification, NotificationEvent, Notifications};
 pub use object::{ObjectHandler, PROPERTIES_INTERFACE, Properties, Reply, error_name};
 pub use rule::MatchRule;
+pub use sni::MAX_PIXMAP_SIZE;
 #[cfg(unix)]
 pub use sni::{StatusNotifier, TrayEvent, TrayModel};
 pub use value::{Signature, Value};

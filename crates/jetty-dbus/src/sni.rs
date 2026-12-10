@@ -40,7 +40,7 @@ const ICON_NAME: &str = "jetty-symbolic";
 const TOKEN_KEEP: Duration = Duration::from_millis(100);
 /// The largest side of a pixmap, in pixels: 128 × 128 × 4 bytes is [`MAX_ARRAY`](crate::MAX_ARRAY), the most one
 /// `ay` may hold.
-pub(crate) const MAX_PIXMAP_SIZE: u32 = 128;
+pub const MAX_PIXMAP_SIZE: u32 = 128;
 /// The most pixmap bytes one model may carry (icons and badge together), which keeps `GetAll` within a host's
 /// decode budget: the 22, 24 and 32 px icons and a 32 px badge take about 12 KiB.
 pub(crate) const MAX_PIXMAP_BYTES: usize = 96 * 1024;

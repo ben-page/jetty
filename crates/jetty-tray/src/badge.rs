@@ -21,10 +21,13 @@ const GLYPHS: [[u8; 5]; 11] = [
 ];
 const PLUS: usize = 10;
 
+/// The largest side `badge_argb` draws, in pixels: the tray item's pixmap cap (a test in `dbus.rs` keeps them equal).
+pub(crate) const MAX_BADGE_SIDE: u32 = 128;
+
 /// An SNI overlay icon: `size` × `size` ARGB32 pixels in network byte order (4 bytes each, A R G B), row by row,
-/// with the count (`9+` from ten) on a disc covering the lower-right 60%; empty for a count of 0.
+/// with the count (`9+` from ten) on a disc covering the lower-right 60%; empty for a count of 0 or a side above [`MAX_BADGE_SIDE`].
 pub fn badge_argb(count: usize, size: u32) -> Vec<u8> {
-    if count == 0 || size == 0 {
+    if count == 0 || size == 0 || size > MAX_BADGE_SIDE {
         return Vec::new();
     }
     let glyphs: Vec<usize> = if count > 9 {
@@ -86,6 +89,14 @@ mod tests {
     fn px(b: &[u8], size: u32, x: u32, y: u32) -> [u8; 4] {
         let i = ((y * size + x) * 4) as usize;
         [b[i], b[i + 1], b[i + 2], b[i + 3]]
+    }
+
+    #[test]
+    fn a_huge_badge_side_gives_no_badge() {
+        for side in [0, MAX_BADGE_SIDE + 1, 32_768, u32::MAX] {
+            assert!(badge_argb(3, side).is_empty(), "side {side}");
+        }
+        assert_eq!(badge_argb(3, MAX_BADGE_SIDE).len(), 128 * 128 * 4);
     }
 
     #[test]

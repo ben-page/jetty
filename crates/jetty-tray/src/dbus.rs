@@ -45,3 +45,11 @@ impl TrayIcon for SniTray {
         Ok(self.item.hide()?)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_badge_cap_is_the_tray_items_pixmap_cap() {
+        assert_eq!(crate::badge::MAX_BADGE_SIDE, jetty_dbus::MAX_PIXMAP_SIZE);
+    }
+}
