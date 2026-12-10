@@ -667,7 +667,7 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
             tray_host: c.tray_host || self.icon.is_none(),
             notification_service: c.notification_service || self.notes.is_none(),
         };
-        let hint = hint_for(&wanted, &self.hints);
+        let hint = hint_for(wanted, self.hints);
         // Recorded first, so a crash right after the message never repeats the hint.
         if hint.is_some() {
             self.hints.told_tray |= !wanted.tray_host;

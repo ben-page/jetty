@@ -2,37 +2,35 @@
 //! Overview into desktop notifications and a tray icon, and desktop events back into server messages.
 //!
 //! The decisions are pure (no I/O; time arrives as `Instant` arguments): which desktop notifications to show
-//! ([`policy`]), what the tray menu lists ([`menu`]) and what the badge looks like ([`badge`]). Around them:
-//! the server connection ([`connect_tray`]), the service loop ([`TrayService`]) and its ports ([`Notifier`],
-//! [`TrayIcon`], [`Launcher`], [`ConfigWriter`]), all in the tray's own types ([`TrayModel`], [`Notification`]
+//! (`policy`), what the tray menu lists (`menu`) and what the badge looks like (`badge`). Around them:
+//! the server connection ([`connect_tray`]), the service loop ([`TrayService`]) and its ports (`Notifier`,
+//! `TrayIcon`, [`Launcher`], [`ConfigWriter`]), all in the tray's own types (`TrayModel`, `Notification`
 //! and the events), with their implementations on Jetty's own D-Bus client (`dbus.rs`, the one place that
 //! converts to `jetty-dbus` types), the desktop-services check and the record of hints given.
 //!
 //! The server never depends on this crate (nor on `jetty-dbus`); only the `apps/tray` binary does.
 
-pub mod badge;
+mod badge;
 mod conn;
 mod dbus;
 mod hints;
 mod launch;
-pub mod menu;
+mod menu;
 mod model;
-pub mod policy;
+mod policy;
 mod ports;
 mod service;
 mod services_check;
 
-pub use badge::badge_rgba;
-pub use conn::{ReadEnd, TrayConnection, connect_tray};
+pub use conn::{ReadEnd, connect_tray};
 pub use dbus::SniTray;
 pub use hints::Hints;
 pub use launch::{Launch, Launcher};
-pub use menu::{MenuActions, MenuState, TrayAction, needs_you_count, tray_model};
-pub use model::{MenuEntry, Notification, NotificationEvent, TrayEvent, TrayModel};
-pub use policy::{NotifyAction, NotifyPolicy, notification_text};
-pub use ports::{ConfigWriter, Notifier, Starter, TrayIcon};
+pub use menu::{MenuState, tray_model};
+pub use model::{NotificationEvent, TrayEvent};
+pub use ports::{ConfigWriter, Starter};
 pub use service::{Ended, Inputs, TrayService};
-pub use services_check::{ServiceCheck, check_services, hint_for};
+pub use services_check::{ServiceCheck, check_services};
 
 /// Everything that can go wrong in the helper.
 #[derive(Debug, thiserror::Error)]

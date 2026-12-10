@@ -24,7 +24,7 @@ pub struct ServiceCheck {
 
 /// The hint for what `check` found missing, leaving out what the user was already `told`; `None` when there is
 /// nothing new to say.
-pub fn hint_for(check: &ServiceCheck, told: &Hints) -> Option<String> {
+pub fn hint_for(check: ServiceCheck, told: Hints) -> Option<String> {
     let parts: Vec<&str> = [
         (!check.tray_host && !told.told_tray).then_some(TRAY_HINT),
         (!check.notification_service && !told.told_notifications).then_some(NOTIFICATIONS_HINT),
@@ -72,25 +72,25 @@ mod tests {
 
     #[test]
     fn hints_name_only_what_is_missing_and_untold() {
-        assert_eq!(hint_for(&check(true, true), &told(false, false)), None);
+        assert_eq!(hint_for(check(true, true), told(false, false)), None);
         assert_eq!(
-            hint_for(&check(false, true), &told(false, false)).as_deref(),
+            hint_for(check(false, true), told(false, false)).as_deref(),
             Some(TRAY_HINT)
         );
         assert_eq!(
-            hint_for(&check(true, false), &told(false, false)).as_deref(),
+            hint_for(check(true, false), told(false, false)).as_deref(),
             Some(NOTIFICATIONS_HINT)
         );
         assert_eq!(
-            hint_for(&check(false, false), &told(false, false)),
+            hint_for(check(false, false), told(false, false)),
             Some(format!("{TRAY_HINT} {NOTIFICATIONS_HINT}"))
         );
         assert_eq!(
-            hint_for(&check(false, false), &told(true, false)).as_deref(),
+            hint_for(check(false, false), told(true, false)).as_deref(),
             Some(NOTIFICATIONS_HINT)
         );
-        assert_eq!(hint_for(&check(false, false), &told(true, true)), None);
-        let both = hint_for(&check(false, false), &told(false, false)).unwrap();
+        assert_eq!(hint_for(check(false, false), told(true, true)), None);
+        let both = hint_for(check(false, false), told(false, false)).unwrap();
         assert!(
             both.len() <= jetty_protocol::MAX_DESKTOP_HINT,
             "fits the wire cap"
