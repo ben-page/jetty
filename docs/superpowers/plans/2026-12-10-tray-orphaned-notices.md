@@ -5,10 +5,12 @@
 **Goal:** Notifications a tray helper left on screen when it ended abnormally (a crash, a lost bus) are closed by the
 next helper, before it shows anything (issue #357).
 
-**Architecture:** The helper keeps a record of the notifications on screen, by `(id, server)`, in a state file beside
-`tray-hints`. A decorator around the `Notifier` port records each successful show and forgets each close; the
+**Architecture:** The helper keeps a record of the notifications on screen, by `(id, server)`, in the runtime folder
+(`$XDG_RUNTIME_DIR/jetty/tray-notifications`; ruling R1: bus names are reused across sessions, so the record ends with the
+session). A decorator around the `Notifier` port records each successful show and forgets each close; the
 service forgets an id the user dismissed (`Closed`). A helper that ends normally closes everything, so the record
-ends empty. At the next start, the first call through the decorator first closes every recorded notification at the
+ends empty. At the next start, the first call through the decorator (`body_markup`, the worker's first at every client start, or a
+`notify`/`close`) first closes every recorded notification at the
 server that gave it, then clears the record; the worker's FIFO order puts those closes before any new show.
 
 **Tech Stack:** Rust 1.100, edition 2024. No new dependency.
@@ -85,14 +87,15 @@ option; an expiry was rejected because a terminal's "Needs you" notification mus
 **Interfaces:** consumes Task 1's `ShownRecord`, `RecordingNotifier`, `FileShown`.
 - The service takes an optional `ShownRecord` (a builder `with_shown_record(record)`) and, on
   `NotificationEvent::Closed { id }` from the current client, calls `record.forget(id, current_server)`.
-- `apps/tray`: one `ShownRecord::new(Box::new(FileShown::new(state_dir().join("tray-notifications"))))` created at
-  start; every notification client wraps its notifier in `RecordingNotifier::new(notifier, record.clone())` (the
+- `apps/tray`: one `ShownRecord::new(Box::new(FileShown::new(runtime_dir().join("tray-notifications"))))` created at
+  start; every notification client wraps its notifier in `MaybeRecording::new(notifier, record)` (a `RecordingNotifier`, or the
+  plain notifier when there is no runtime folder) (the
   start client and the `NotifierStarter`'s); the service gets `with_shown_record(record)`.
 
 - [ ] **Step 1:** Test `a_dismissed_notification_leaves_the_record` (service test: show, answer, `Closed` event → the
   in-memory store no longer has it). See it fail.
 - [ ] **Step 2:** Implement the service hook and the composition.
 - [ ] **Step 3:** Docs: one paragraph in `notifications-and-tray.md`: if the tray helper ends unexpectedly, its next
-  start closes the notifications it left; the record is `$XDG_STATE_HOME/jetty/tray-notifications`.
+  start closes the notifications it left; the record is `$XDG_RUNTIME_DIR/jetty/tray-notifications`.
 - [ ] **Step 4:** `cargo test -p jetty-tray -p jetty-tray-app`, then `scripts/check.sh`.
 - [ ] **Step 5:** Commit `feat(jetty-tray-app): the tray closes notifications a crashed helper left` (`Fixes #357`).

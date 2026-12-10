@@ -149,6 +149,6 @@ The server starts the helper again at once if it crashes, and whenever a window 
 3 times in 10 minutes. The helper's errors go to the server's log, `~/.local/state/jetty/server.log`.
 
 If the helper ends unexpectedly, the notifications it left on screen have no one to answer a click, so the next helper
-closes them when it first shows or closes a notification. It knows them from a record it keeps in
+closes them when it starts. It knows them from a record it keeps in
 `$XDG_RUNTIME_DIR/jetty/tray-notifications`; the record lasts for the login session only, so a notification of another
-program is never closed by mistake. Without a runtime folder the helper keeps no record and leaves such notifications.
+program is not closed by mistake in a later session. Without a runtime folder the helper keeps no record and leaves such notifications.
