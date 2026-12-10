@@ -371,3 +371,33 @@ fn a_first_server_after_the_client_started_is_reported() {
         NotificationEvent::Closed { id: 4 }
     );
 }
+
+#[test]
+fn a_flood_of_signals_never_costs_the_owner_change() {
+    let bus = FakeBus::new();
+    let (first, _calls) = fake_server(&bus);
+    let c = bus.connect();
+    // Nobody reads the events yet, so the worker stops at the first one and the queue behind it fills.
+    let (tx, events) = bounded(0);
+    let _n = Notifications::new(&c, tx).unwrap();
+    for id in 1..=u32::try_from(SIGNAL_QUEUE + 44).unwrap() {
+        closed(&first, id);
+    }
+    let observer = bus.connect();
+    let left = crate::name_owner_changes(&observer, NAME).unwrap();
+    first.connection().close();
+    while left.recv_timeout(WAIT).unwrap().1.is_some() {}
+    let (second, _calls) = fake_server(&bus);
+    // Everything of the old server first, then both changes (it left; another came), none lost.
+    let mut changes = 0;
+    while changes < 2 {
+        if events.recv_timeout(WAIT).unwrap() == NotificationEvent::ServerChanged {
+            changes += 1;
+        }
+    }
+    closed(&second, 9999);
+    assert_eq!(
+        events.recv_timeout(WAIT).unwrap(),
+        NotificationEvent::Closed { id: 9999 }
+    );
+}

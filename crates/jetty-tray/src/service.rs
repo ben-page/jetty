@@ -186,6 +186,7 @@ where
             actions,
             token: None,
             early: Early::default(),
+            generation: 0,
             midnight,
             start_notes,
             start_icon,
@@ -233,6 +234,8 @@ struct Loop<'a, L, W> {
     /// The activation token of the last desktop event that asked the server for something, and when.
     token: Option<(String, Instant)>,
     early: Early,
+    /// How many times the notification server has changed; shows carry the number they were queued in.
+    generation: u64,
     midnight: &'a dyn Fn() -> Option<Instant>,
     /// Starts the notification worker (`None`: no starter, enabling live does nothing).
     start_notes: Option<Box<dyn Fn() -> Option<NoteWorker>>>,
@@ -422,7 +425,11 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
     /// otherwise.
     fn server_changed(&mut self) {
         tracing::info!("the notification server changed");
+        self.generation += 1;
         self.policy.forget_on_screen();
+        // Every signal of the old server came before this event (one queue, in the bus's order), so what is
+        // buffered here was meant for it. A click that arrives after this and waits for an id is the new
+        // server's: ids are unique per server, so replaying it when a show gets that id is right.
         self.early = Early::default();
         self.policy.set_markup(true);
         if let Some(notes) = &self.notes {
@@ -433,7 +440,21 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
     fn worker_done(&mut self, done: NoteDone, now: Instant) {
         match done {
             NoteDone::Markup(markup) => self.policy.set_markup(markup),
-            NoteDone::Shown { term, id } => {
+            NoteDone::Shown {
+                term,
+                id,
+                generation,
+            } if generation != self.generation => {
+                // Queued before the notification server changed: the old server or the new one gave this id.
+                // Not tracked, so a click or a look can never reach another server's notification; not
+                // closed either, for the same reason. The terminal's show is settled.
+                tracing::debug!(
+                    id,
+                    "a notification answered across a server change is not tracked"
+                );
+                self.policy.show_failed(term);
+            }
+            NoteDone::Shown { term, id, .. } => {
                 let events = self.early.take(id, now);
                 if self.policy.shown(term, id) {
                     for e in events {
@@ -550,7 +571,7 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
                         body,
                         urgency,
                     };
-                    if !notes.show(term, note) {
+                    if !notes.show(term, note, self.generation) {
                         self.policy.show_failed(term);
                     }
                 }

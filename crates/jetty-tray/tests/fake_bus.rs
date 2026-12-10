@@ -96,12 +96,23 @@ impl ConfigWriter for NoWrite {
 }
 
 fn view(status: StatusView) -> OverviewView {
-    let mut t = OverviewTerminal::default();
-    t.view.id = TerminalId::from(7);
-    t.view.status = status;
-    t.title = "agent".into();
+    view_of(&[(7, status)])
+}
+
+/// One workspace with a terminal `agent<n>` for each `(n, status)`.
+fn view_of(terms: &[(u64, StatusView)]) -> OverviewView {
+    let terminals = terms
+        .iter()
+        .map(|(n, status)| {
+            let mut t = OverviewTerminal::default();
+            t.view.id = TerminalId::from(*n);
+            t.view.status = *status;
+            t.title = "agent".into();
+            t
+        })
+        .collect();
     let mut tab = OverviewTab::default();
-    tab.terminals = vec![t];
+    tab.terminals = terminals;
     let mut w = OverviewWorkspace::default();
     w.id = WorkspaceId::from(1);
     w.name = "repo".into();
@@ -280,6 +291,74 @@ fn a_stale_id_from_a_new_notification_server_reveals_nothing() {
         }
     );
 
+    drop(rig.server_tx);
+    rig.runner.join().unwrap();
+}
+
+/// Replaces the notification server: the old one leaves, a new one numbering from `first` takes the name.
+fn replace_server(bus: &FakeBus, old: &FakePeer, first: u32) -> (FakePeer, Receiver<Message>) {
+    let observer = bus.connect();
+    let gone = jetty_dbus::name_owner_changes(&observer, NOTIFICATIONS).unwrap();
+    old.connection().close();
+    while gone.recv_timeout(WAIT).unwrap().1.is_some() {}
+    notification_server_from(bus, first)
+}
+
+#[test]
+fn a_new_server_that_numbers_from_1_again_reveals_only_its_own() {
+    let bus = FakeBus::new();
+    let (old, old_calls) = notification_server(&bus);
+    let (_watcher, watcher_calls) = watcher(&bus);
+    let conn = bus.connect();
+    let rig = start_service(&conn, &watcher_calls);
+    let send = |v: OverviewView| rig.server_tx.send(ServerMsg::Overview(v)).unwrap();
+    send(view_of(&[(7, StatusView::Idle), (8, StatusView::Idle)]));
+    send(view_of(&[(7, StatusView::NeedsYou), (8, StatusView::Idle)]));
+    next_member(&old_calls, "Notify"); // id 1, for terminal 7
+
+    let (new, new_calls) = replace_server(&bus, &old, 1);
+    send(view_of(&[
+        (7, StatusView::NeedsYou),
+        (8, StatusView::NeedsYou),
+    ]));
+    next_member(&new_calls, "Notify"); // id 1 again, for terminal 8
+    signal(&new, "ActivationToken", 1, "tok-new");
+    signal(&new, "ActionInvoked", 1, "default");
+    assert_eq!(
+        rig.out.recv_timeout(WAIT).unwrap(),
+        ClientMsg::Reveal {
+            term: TerminalId::from(8),
+            activation_token: Some("tok-new".into()),
+        }
+    );
+    drop(rig.server_tx);
+    rig.runner.join().unwrap();
+}
+
+#[test]
+fn a_click_buffered_before_the_restart_does_not_replay_into_the_new_id() {
+    let bus = FakeBus::new();
+    let (old, _old_calls) = notification_server(&bus);
+    let (_watcher, watcher_calls) = watcher(&bus);
+    let conn = bus.connect();
+    let rig = start_service(&conn, &watcher_calls);
+    // A click on id 1 before the service knows any id 1 waits for it; then the server is replaced.
+    signal(&old, "ActivationToken", 1, "tok-old");
+    signal(&old, "ActionInvoked", 1, "default");
+    let (new, new_calls) = replace_server(&bus, &old, 1);
+    let send = |v: OverviewView| rig.server_tx.send(ServerMsg::Overview(v)).unwrap();
+    send(view(StatusView::Idle));
+    send(view(StatusView::NeedsYou));
+    next_member(&new_calls, "Notify"); // the new server's id 1
+    signal(&new, "ActivationToken", 1, "tok-new");
+    signal(&new, "ActionInvoked", 1, "default");
+    assert_eq!(
+        rig.out.recv_timeout(WAIT).unwrap(),
+        ClientMsg::Reveal {
+            term: TerminalId::from(7),
+            activation_token: Some("tok-new".into()),
+        }
+    );
     drop(rig.server_tx);
     rig.runner.join().unwrap();
 }

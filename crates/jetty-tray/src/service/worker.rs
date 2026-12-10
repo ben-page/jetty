@@ -25,6 +25,8 @@ enum NoteJob {
     Show {
         term: TerminalId,
         note: Notification,
+        /// The server generation the show was decided in ([`NoteDone::Shown`]).
+        generation: u64,
     },
     Close(u32),
     /// Ask the server for its capabilities again.
@@ -37,7 +39,14 @@ pub(super) enum NoteDone {
     /// The server's capabilities are known: whether it renders body markup.
     Markup(bool),
     /// A notification for `term` was shown with the server's `id`.
-    Shown { term: TerminalId, id: u32 },
+    ///
+    /// `generation` is the one the show was queued in: a show queued before the notification server changed
+    /// may have been answered by either server, so its id cannot be trusted.
+    Shown {
+        term: TerminalId,
+        id: u32,
+        generation: u64,
+    },
     /// A notification for `term` could not be shown.
     Failed { term: TerminalId },
 }
@@ -81,8 +90,12 @@ impl NoteWorker {
 
     /// Queues a notification for `term`; dropped with a warning when the server has fallen behind. Whether it
     /// was queued (if so, a `Shown` or `Failed` follows).
-    pub(super) fn show(&self, term: TerminalId, note: Notification) -> bool {
-        self.queue(NoteJob::Show { term, note })
+    pub(super) fn show(&self, term: TerminalId, note: Notification, generation: u64) -> bool {
+        self.queue(NoteJob::Show {
+            term,
+            note,
+            generation,
+        })
     }
 
     /// Queues reading the server's capabilities again (a new server has taken the name); a
@@ -134,7 +147,11 @@ fn serve_notes<N: Notifier>(
     let mut known = report_markup(n, done);
     for job in jobs {
         match job {
-            NoteJob::Show { term, note } => {
+            NoteJob::Show {
+                term,
+                note,
+                generation,
+            } => {
                 if retired.load(Ordering::SeqCst) {
                     continue;
                 }
@@ -144,7 +161,11 @@ fn serve_notes<N: Notifier>(
                 match n.notify(&note) {
                     Ok(id) => {
                         // Sent first, then the flag is read: see `NoteWorker::retire`.
-                        let _ = done.send(NoteDone::Shown { term, id });
+                        let _ = done.send(NoteDone::Shown {
+                            term,
+                            id,
+                            generation,
+                        });
                         if retired.load(Ordering::SeqCst) {
                             let _ = n.close(id);
                         }

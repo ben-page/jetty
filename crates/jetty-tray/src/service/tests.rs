@@ -1252,9 +1252,155 @@ fn a_restarted_notification_server_is_asked_for_its_capabilities_again() {
     *h.caps.lock().unwrap() = Some(vec!["actions".into()]);
     h.notes.send(NotificationEvent::ServerChanged).unwrap();
     h.cap_calls.recv_timeout(WAIT).unwrap();
-    // The worker has the answer by the time it shows the first notification; the next body follows it.
+    // The worker has the answer by the time it shows the first notification. A click on that notification is
+    // answered only after the loop has taken the worker's results in order (the answer, then the id).
     h.send(program_note(1, "first"));
     h.next_note();
+    h.notes
+        .send(NotificationEvent::Clicked { id: 1, token: None })
+        .unwrap();
+    assert!(matches!(h.next_out(), ClientMsg::Reveal { .. }));
     h.send(program_note(1, "a <b>"));
     assert_eq!(notified(&h.next_note()).body, "a <b>\nw");
+}
+
+#[test]
+fn a_new_server_that_numbers_from_1_again_reveals_only_its_own() {
+    let h = start(Options {
+        caps: Some(vec!["actions".into()]),
+        ..Options::default()
+    });
+    h.cap_calls.recv_timeout(WAIT).unwrap();
+    h.view(one(vec![
+        term(1, StatusView::Idle),
+        term(2, StatusView::Idle),
+    ]));
+    let a = one(vec![
+        term(1, StatusView::NeedsYou),
+        term(2, StatusView::Idle),
+    ]);
+    h.view(a.clone());
+    h.taken(&a, false);
+    assert_eq!(notified(&h.next_note()).summary, "t1"); // id 1, on screen for t1
+    // The server restarts and numbers from 1 again.
+    h.next_id.store(0, Ordering::SeqCst);
+    h.notes.send(NotificationEvent::ServerChanged).unwrap();
+    h.cap_calls.recv_timeout(WAIT).unwrap();
+    h.view(one(vec![
+        term(1, StatusView::NeedsYou),
+        term(2, StatusView::NeedsYou),
+    ]));
+    assert_eq!(notified(&h.next_note()).summary, "t2"); // id 1 again, for t2
+    h.notes
+        .send(NotificationEvent::Clicked {
+            id: 1,
+            token: Some("new".into()),
+        })
+        .unwrap();
+    assert_eq!(
+        h.next_out(),
+        ClientMsg::Reveal {
+            term: tid(2),
+            activation_token: Some("new".into()),
+        }
+    );
+}
+
+#[test]
+fn a_click_buffered_before_the_restart_does_not_replay_into_the_new_id() {
+    let h = start(Options {
+        caps: Some(vec!["actions".into()]),
+        ..Options::default()
+    });
+    h.cap_calls.recv_timeout(WAIT).unwrap();
+    // Nothing is on screen: a click on id 1 waits for its id.
+    h.notes
+        .send(NotificationEvent::Clicked {
+            id: 1,
+            token: Some("old".into()),
+        })
+        .unwrap();
+    h.notes.send(NotificationEvent::ServerChanged).unwrap();
+    h.cap_calls.recv_timeout(WAIT).unwrap();
+    h.view(one(vec![term(1, StatusView::Idle)]));
+    let v = one(vec![term(1, StatusView::NeedsYou)]);
+    h.view(v.clone());
+    h.taken(&v, false);
+    assert_eq!(notified(&h.next_note()).summary, "t1"); // the new server's id 1
+    h.notes
+        .send(NotificationEvent::Clicked {
+            id: 1,
+            token: Some("new".into()),
+        })
+        .unwrap();
+    // The first message is the new click's: the buffered one did not replay.
+    assert_eq!(
+        h.next_out(),
+        ClientMsg::Reveal {
+            term: tid(1),
+            activation_token: Some("new".into()),
+        }
+    );
+}
+
+#[test]
+fn a_notification_answered_across_a_server_change_is_not_tracked() {
+    let (gate_tx, gate) = unbounded();
+    let h = start(Options {
+        caps: Some(vec!["actions".into()]),
+        gate: Some(gate),
+        ..Options::default()
+    });
+    h.cap_calls.recv_timeout(WAIT).unwrap();
+    h.view(one(vec![
+        term(1, StatusView::Idle),
+        term(2, StatusView::Idle),
+    ]));
+    let v = one(vec![
+        term(1, StatusView::NeedsYou),
+        term(2, StatusView::Idle),
+    ]);
+    h.view(v.clone());
+    h.taken(&v, false);
+    assert_eq!(notified(&h.next_note()).summary, "t1"); // held inside `notify`
+    h.notes.send(NotificationEvent::ServerChanged).unwrap();
+    // A view the loop takes after the change (a terminal appears), then the held answer comes: an id of
+    // either server.
+    let w = one(vec![
+        term(1, StatusView::NeedsYou),
+        term(2, StatusView::Idle),
+        term(3, StatusView::Idle),
+    ]);
+    h.view(w.clone());
+    h.taken(&w, false);
+    gate_tx.send(()).unwrap();
+    gate_tx.send(()).unwrap();
+    h.view(one(vec![
+        term(1, StatusView::NeedsYou),
+        term(2, StatusView::NeedsYou),
+        term(3, StatusView::Idle),
+    ]));
+    assert_eq!(notified(&h.next_note()).summary, "t2"); // id 2
+    // A click on the held answer's id (1) reveals nothing, and nothing was closed: the first message is the
+    // click on t2's own.
+    h.notes
+        .send(NotificationEvent::Clicked {
+            id: 1,
+            token: Some("stale".into()),
+        })
+        .unwrap();
+    h.notes
+        .send(NotificationEvent::Clicked {
+            id: 2,
+            token: Some("new".into()),
+        })
+        .unwrap();
+    assert_eq!(
+        h.next_out(),
+        ClientMsg::Reveal {
+            term: tid(2),
+            activation_token: Some("new".into()),
+        }
+    );
+    assert!(h.note_calls.try_recv().is_err(), "nothing was closed");
 }

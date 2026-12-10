@@ -13,7 +13,7 @@
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Receiver, Sender, TrySendError, after, bounded, never, select};
+use crossbeam_channel::{Receiver, Sender, after, bounded, never, select, unbounded};
 
 use crate::conn::Delivery;
 use crate::rule::owner_rule;
@@ -112,7 +112,10 @@ impl Notifications {
     ) -> Result<Self, DbusError> {
         // One channel for the server's signals and its owner's changes: the reader thread fills it in the order
         // the bus sent them, so a change comes before the new owner's first signal.
-        let (incoming_tx, incoming) = bounded(SIGNAL_QUEUE);
+        // Unbounded, but only signals are held to `SIGNAL_QUEUE`: a flood of signals is dropped (with the
+        // other subscriptions' warning), and never takes the room an owner change needs. Owner changes are
+        // rare and come only from the bus.
+        let (incoming_tx, incoming) = unbounded();
         let signal_tx = incoming_tx.clone();
         c.subscribe(
             MatchRule::new().sender(NAME).path(PATH).interface(NAME),
@@ -126,7 +129,10 @@ impl Notifications {
             owner_rule(NAME),
             Box::new(move |m: &Message| match m.body.as_slice() {
                 [Value::Str(_), Value::Str(old), Value::Str(new)] if old != new => {
-                    deliver(&incoming_tx, Incoming::OwnerChanged)
+                    match incoming_tx.send(Incoming::OwnerChanged) {
+                        Ok(()) => Delivery::Delivered,
+                        Err(_) => Delivery::Closed,
+                    }
                 }
                 _ => Delivery::Delivered,
             }),
@@ -232,11 +238,14 @@ enum Incoming {
     OwnerChanged,
 }
 
+/// Queues a server signal, unless [`SIGNAL_QUEUE`] of them are waiting.
 fn deliver(tx: &Sender<Incoming>, item: Incoming) -> Delivery {
-    match tx.try_send(item) {
+    if tx.len() >= SIGNAL_QUEUE {
+        return Delivery::Full;
+    }
+    match tx.send(item) {
         Ok(()) => Delivery::Delivered,
-        Err(TrySendError::Full(_)) => Delivery::Full,
-        Err(TrySendError::Disconnected(_)) => Delivery::Closed,
+        Err(_) => Delivery::Closed,
     }
 }
 
