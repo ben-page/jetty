@@ -18,7 +18,7 @@ pub const DIM_NUM: u32 = 2;
 pub const DIM_DEN: u32 = 3;
 
 /// A [`ColorScheme`] snapshot used to resolve cell colors.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Palette {
     /// Default foreground.
     pub foreground: Rgb,

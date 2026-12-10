@@ -1,0 +1,269 @@
+use super::*;
+use crate::grid::SLOTS_PER_CELL;
+use jetty_protocol::flags;
+
+const VP: [f32; 2] = [80.0, 48.0];
+
+/// What one frame's plan said, copied out of the borrow.
+#[derive(Debug, PartialEq)]
+struct Seen {
+    full: bool,
+    rows: Vec<u16>,
+    cursor: bool,
+    slots: u64,
+    grow_to: Option<u64>,
+}
+
+/// Plans a frame at `epoch` and `viewport_px`, then records it as settled, as `prepare` does.
+fn frame_at(fm: &mut FrameMemory, grid: &mut GridView, epoch: u64, viewport_px: [f32; 2]) -> Seen {
+    let plan = fm.plan(grid, epoch, viewport_px).expect("a drawable grid");
+    let seen = Seen {
+        full: plan.full,
+        rows: plan.rows.to_vec(),
+        cursor: plan.cursor.is_some(),
+        slots: plan.slots,
+        grow_to: plan.grow_to,
+    };
+    fm.settle(Some(epoch));
+    seen
+}
+
+fn frame(fm: &mut FrameMemory, grid: &mut GridView) -> Seen {
+    frame_at(fm, grid, 0, VP)
+}
+
+/// Rows rebuilt by a frame that is not expected to rebuild in full.
+fn partial(fm: &mut FrameMemory, grid: &mut GridView) -> Vec<u16> {
+    let seen = frame(fm, grid);
+    assert!(!seen.full, "expected a partial frame, got {seen:?}");
+    seen.rows
+}
+
+/// A memory that has drawn `grid` once, settled.
+fn drawn(grid: &mut GridView) -> FrameMemory {
+    let mut fm = FrameMemory::new();
+    frame(&mut fm, grid);
+    fm
+}
+
+fn sel(start: (u16, u16), end: (u16, u16)) -> SelRange {
+    SelRange {
+        start,
+        end,
+        block: false,
+    }
+}
+
+fn slots_for(cols: u16, rows: u16) -> u64 {
+    2 + u64::from(cols) * u64::from(rows) * SLOTS_PER_CELL as u64
+}
+
+#[test]
+fn first_frame_rebuilds_every_row() {
+    let mut g = GridView::new(4, 3);
+    let mut fm = FrameMemory::new();
+    let seen = frame(&mut fm, &mut g);
+    let slots = slots_for(4, 3);
+    assert_eq!(
+        seen,
+        Seen {
+            full: true,
+            rows: vec![0, 1, 2],
+            cursor: true,
+            slots,
+            grow_to: Some(slots.next_power_of_two()),
+        }
+    );
+    assert_eq!(g.dirty_rows, [] as [u16; 0], "the plan drains dirty_rows");
+}
+
+#[test]
+fn a_clean_frame_rebuilds_nothing() {
+    let mut g = GridView::new(4, 3);
+    let mut fm = drawn(&mut g);
+    let seen = frame(&mut fm, &mut g);
+    assert_eq!(
+        seen,
+        Seen {
+            full: false,
+            rows: vec![],
+            cursor: false,
+            slots: slots_for(4, 3),
+            grow_to: None,
+        }
+    );
+}
+
+#[test]
+fn a_new_epoch_dimension_or_viewport_rebuilds_all() {
+    let mut g = GridView::new(4, 3);
+    let mut fm = drawn(&mut g);
+
+    let seen = frame_at(&mut fm, &mut g, 1, VP);
+    assert!(seen.full, "new epoch");
+    assert_eq!(seen.rows, [0, 1, 2]);
+    assert!(seen.cursor, "a full rebuild rewrites the cursor");
+    assert!(!frame_at(&mut fm, &mut g, 1, VP).full, "the epoch was seen");
+
+    let seen = frame_at(&mut fm, &mut g, 1, [81.0, 48.0]);
+    assert!(seen.full, "new viewport");
+    assert_eq!(seen.rows, [0, 1, 2]);
+
+    g.resize(4, 5);
+    g.dirty_rows.clear();
+    let seen = frame_at(&mut fm, &mut g, 1, [81.0, 48.0]);
+    assert!(seen.full, "new dimensions, though no row was marked");
+    assert_eq!(seen.rows, [0, 1, 2, 3, 4]);
+
+    // A frame whose atlas never settled: the next one rebuilds in full at the same epoch.
+    let plan = fm.plan(&mut g, 1, [81.0, 48.0]).expect("drawable");
+    assert!(!plan.full);
+    fm.settle(None);
+    let seen = frame_at(&mut fm, &mut g, 1, [81.0, 48.0]);
+    assert!(seen.full, "an unsettled frame forces a full rebuild");
+}
+
+#[test]
+fn a_selection_change_marks_old_and_new_rows() {
+    let mut g = GridView::new(10, 6);
+    let mut fm = drawn(&mut g);
+
+    g.selection = Some(sel((1, 4), (2, 3)));
+    assert_eq!(partial(&mut fm, &mut g), [1, 2], "new selection");
+    assert_eq!(partial(&mut fm, &mut g), [] as [u16; 0], "unchanged");
+
+    g.selection = Some(sel((4, 0), (4, 9)));
+    assert_eq!(partial(&mut fm, &mut g), [1, 2, 4], "old and new");
+
+    g.selection = None;
+    assert_eq!(partial(&mut fm, &mut g), [4], "cleared");
+
+    // Adversarial: a selection ending below the last row is clamped to the grid.
+    g.selection = Some(sel((4, 2), (40, 1)));
+    assert_eq!(partial(&mut fm, &mut g), [4, 5]);
+    // One wholly below the grid marks nothing of its own; the old one's rows still rebuild.
+    g.selection = Some(sel((7, 0), (9, 0)));
+    assert_eq!(partial(&mut fm, &mut g), [4, 5]);
+    g.selection = Some(sel((7, 0), (8, 0)));
+    assert_eq!(partial(&mut fm, &mut g), [] as [u16; 0]);
+}
+
+#[test]
+fn a_search_change_marks_old_and_new_rows() {
+    let mut g = GridView::new(10, 6);
+    let mut fm = drawn(&mut g);
+
+    g.search_current = Some(sel((3, 0), (3, 2)));
+    g.search_matches
+        .extend([sel((0, 1), (0, 2)), sel((5, 0), (5, 1))]);
+    assert_eq!(partial(&mut fm, &mut g), [0, 3, 5], "new highlights");
+    assert_eq!(partial(&mut fm, &mut g), [] as [u16; 0], "unchanged");
+
+    // The current match moves to another match: both rows rebuild, and the old one's.
+    g.search_current = Some(sel((5, 0), (5, 1)));
+    g.search_matches.clear();
+    g.search_matches
+        .extend([sel((0, 1), (0, 2)), sel((3, 0), (3, 2))]);
+    assert_eq!(partial(&mut fm, &mut g), [0, 3, 5]);
+
+    g.search_current = None;
+    g.search_matches.clear();
+    assert_eq!(partial(&mut fm, &mut g), [0, 3, 5], "cleared");
+
+    // Adversarial: a match ending below the last row is clamped.
+    g.search_matches.push(sel((2, 0), (99, 0)));
+    assert_eq!(partial(&mut fm, &mut g), [2, 3, 4, 5]);
+}
+
+#[test]
+fn dirty_rows_are_sorted_unique_and_inside_the_grid() {
+    let mut g = GridView::new(10, 6);
+    let mut fm = drawn(&mut g);
+    // Adversarial: duplicates, any order, and rows past the grid.
+    g.dirty_rows.extend([5, 2, 2, 99, 0, 5, u16::MAX, 6]);
+    g.selection = Some(sel((2, 0), (3, 0)));
+    assert_eq!(partial(&mut fm, &mut g), [0, 2, 3, 5]);
+    assert_eq!(g.dirty_rows, [] as [u16; 0], "the plan drains dirty_rows");
+}
+
+#[test]
+fn growth_forces_a_full_rebuild() {
+    let mut g = GridView::new(4, 3);
+    let mut fm = drawn(&mut g);
+    let slots = slots_for(4, 3);
+    // The buffer is too small for the same grid, epoch and viewport (white box: the only other
+    // way to grow is a resize, which forces a full rebuild by itself).
+    fm.capacity = 1;
+    let seen = frame(&mut fm, &mut g);
+    assert!(seen.full);
+    assert_eq!(seen.rows, [0, 1, 2]);
+    assert_eq!(seen.grow_to, Some(slots.next_power_of_two()));
+    assert!(frame(&mut fm, &mut g).grow_to.is_none(), "grown once");
+
+    // A smaller grid rebuilds in full but keeps the buffer.
+    g.resize(2, 2);
+    let seen = frame(&mut fm, &mut g);
+    assert!(seen.full);
+    assert_eq!(seen.grow_to, None);
+    assert_eq!(seen.slots, slots_for(2, 2));
+}
+
+#[test]
+fn an_inconsistent_grid_draws_nothing_then_rebuilds_all() {
+    // The state of `mismatched_grid_does_not_panic`: cells shorter than cols * rows.
+    let mut g = GridView::new(4, 3);
+    let mut fm = drawn(&mut g);
+    g.cells.truncate(5);
+    g.dirty_rows.push(1);
+    assert!(fm.plan(&mut g, 0, VP).is_none(), "nothing is drawn");
+    assert_eq!(
+        g.dirty_rows,
+        [] as [u16; 0],
+        "dirty_rows are drained all the same"
+    );
+    g.cells.resize(12, jetty_protocol::DecodedCell::default());
+    let seen = frame(&mut fm, &mut g);
+    assert!(
+        seen.full,
+        "consistent again: a full rebuild at the same epoch"
+    );
+    assert_eq!(seen.rows, [0, 1, 2]);
+
+    // Adversarial: a 0 by 0 grid, and a grid with no columns.
+    let mut empty = GridView::new(0, 0);
+    let mut fm = FrameMemory::new();
+    assert!(fm.plan(&mut empty, 0, VP).is_none());
+    let mut no_cols = GridView::new(0, 3);
+    assert!(fm.plan(&mut no_cols, 0, VP).is_none());
+    assert_eq!(no_cols.dirty_rows, [] as [u16; 0]);
+}
+
+#[test]
+fn the_cursor_is_rewritten_when_it_moves_or_its_cell_turns_wide() {
+    let mut g = GridView::new(10, 6);
+    let mut fm = drawn(&mut g);
+    assert!(!frame(&mut fm, &mut g).cursor, "it did not move");
+
+    g.cursor.col = 3;
+    g.cursor.row = 2;
+    assert!(frame(&mut fm, &mut g).cursor, "moved");
+    assert!(!frame(&mut fm, &mut g).cursor, "still");
+
+    g.cells[2 * 10 + 3].style.flags |= flags::WIDE;
+    g.dirty_rows.push(2);
+    assert!(frame(&mut fm, &mut g).cursor, "its cell turned wide");
+    assert!(!frame(&mut fm, &mut g).cursor);
+
+    g.cursor.visible = !g.cursor.visible;
+    assert!(frame(&mut fm, &mut g).cursor, "shown or hidden");
+
+    // A cursor outside the grid is remembered like any other, and is never wide.
+    g.cursor.col = 50;
+    assert!(frame(&mut fm, &mut g).cursor);
+    assert!(!frame(&mut fm, &mut g).cursor);
+
+    assert!(
+        frame_at(&mut fm, &mut g, 9, VP).cursor,
+        "a full rebuild rewrites it"
+    );
+}
