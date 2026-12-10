@@ -65,6 +65,21 @@ t_entry_runs_jetty_by_absolute_path() {
   home h; install >/dev/null; e="$D/applications/jetty.desktop"
   grep -qx "Exec=\"$TMP/bin/jetty\"" "$e" && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "$(grep Exec "$e" 2>&1)"
 }
+t_explicit_binary_path_wins() {
+  home j; mkdir -p "$TMP/other dir"; printf '#!/bin/sh\n' >"$TMP/other dir/jetty"; chmod +x "$TMP/other dir/jetty"
+  out="$(install --bin "$TMP/other dir/jetty")"; rc=$?; e="$D/applications/jetty.desktop"
+  [ $rc -eq 0 ] && grep -qxF "Exec=\"$TMP/other dir/jetty\"" "$e" \
+    && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc out=$out $(grep Exec "$e" 2>&1)"
+}
+t_explicit_path_must_be_absolute_and_executable() {
+  home k; : >"$TMP/plain"; local arg msg=""
+  for arg in "bin/jetty" "$TMP/plain" "$TMP/nonexistent-jetty" "$TMP/bin"; do
+    out="$(install --bin "$arg")"; rc=$?
+    { [ $rc -ne 0 ] && grep -qF "$arg" <<<"$out" && [ ! -e "$D/applications/jetty.desktop" ]; } || msg+=" [$arg rc=$rc]"
+  done
+  out="$(install --bin)"; rc=$?; [ $rc -eq 2 ] || msg+=" [no value rc=$rc]"
+  [ -z "$msg" ] && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "$msg"
+}
 t_install_without_jetty_on_path_is_refused() {
   home i; out="$(RUN_PATH="$SYS_PATH" install)"; rc=$?
   [ $rc -eq 1 ] && [ ! -e "$D/applications/jetty.desktop" ] && grep -q "scripts/install.sh" <<<"$out" \

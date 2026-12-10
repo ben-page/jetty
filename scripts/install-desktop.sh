@@ -3,16 +3,19 @@
 #   $XDG_DATA_HOME/applications/jetty.desktop   (Icon=jetty; StartupWMClass=jetty, the window's app id;
 #                                                Exec is `jetty`'s absolute path: the desktop session's PATH often
 #                                                lacks ~/.cargo/bin, which shell startup files add)
+# `--bin <path>` names that binary (an absolute path to an executable file; scripts/install.sh passes the one it just
+# installed). Without it, the first `jetty` on PATH is used.
 #   $XDG_DATA_HOME/icons/hicolor/<size>/apps/jetty.png, scalable/apps/jetty.svg, symbolic/apps/jetty-symbolic.svg
 # Idempotent. `--uninstall` removes exactly those files. Refreshes the icon and desktop caches when the tools exist.
 # scripts/install.sh installs the binaries and then runs this; run this alone only to redo the desktop files.
 set -euo pipefail
-usage() { echo "usage: $0 [--uninstall]" >&2; exit 2; }
-[ $# -le 1 ] || usage
+usage() { echo "usage: $0 [--uninstall | --bin <absolute path to jetty>]" >&2; exit 2; }
 mode=install
+bin=""
 case "${1:-}" in
-  "") ;;
-  --uninstall) mode=uninstall ;;
+  "") [ $# -eq 0 ] || usage ;;
+  --uninstall) [ $# -eq 1 ] || usage; mode=uninstall ;;
+  --bin) [ $# -eq 2 ] || usage; bin="$2" ;;
   *) usage ;;
 esac
 
@@ -50,12 +53,19 @@ if [ "$mode" = uninstall ]; then
   exit 0
 fi
 
-bin="$(command -v jetty || true)"
-case "$bin" in
-  /*) ;;
-  *) echo "install-desktop: jetty not found on PATH; install everything with scripts/install.sh" >&2
-     exit 1 ;;
-esac
+if [ -n "$bin" ]; then
+  case "$bin" in
+    /*) [ -f "$bin" ] && [ -x "$bin" ] || { echo "install-desktop: --bin $bin is not an executable file" >&2; exit 1; } ;;
+    *) echo "install-desktop: --bin $bin is not an absolute path" >&2; exit 1 ;;
+  esac
+else
+  bin="$(command -v jetty || true)"
+  case "$bin" in
+    /*) ;;
+    *) echo "install-desktop: jetty not found on PATH; install everything with scripts/install.sh" >&2
+       exit 1 ;;
+  esac
+fi
 # Exec quotes the path; refuse the characters the desktop entry spec would need escaped inside quotes.
 case "$bin" in
   *[\"\`\$\\]* | *$'\n'*) echo "install-desktop: can't write $bin into Exec (it holds \", \`, \$ or \\)" >&2; exit 1 ;;
