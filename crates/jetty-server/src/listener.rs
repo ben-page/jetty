@@ -601,4 +601,57 @@ mod tests {
     fn an_accept_thread_that_does_not_stop_in_time_keeps_its_listener_open() {
         an_accept_thread_that_outlives_the_stop_leaves_a_new_servers_file(wake_nothing);
     }
+
+    /// A refused client that holds its end open and sends nothing more is
+    /// released at the handshake deadline: the drain is bounded by it.
+    #[test]
+    fn a_refused_client_that_never_closes_is_released_at_the_deadline() {
+        // A wait that never fires on a loaded machine.
+        const NEVER: Duration = Duration::from_secs(600);
+        // Far longer than the 500 ms deadline, however loaded the machine.
+        const RELEASED_WITHIN: Duration = Duration::from_secs(30);
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("s.sock");
+        let listener = jetty_platform::listen_at(&path).expect("listen");
+        let client = jetty_platform::connect_at(&path).expect("connect");
+        let stream = accept(&listener).expect("accept");
+        // Written before the handshake starts, so its short deadline only
+        // ends the drain.
+        let hello = ClientMsg::Hello {
+            proto: PROTO_VERSION - 1,
+            client_version: "past".into(),
+        };
+        write_msg(&mut &client, &hello).expect("send Hello");
+        let (welcoming, _welcomed) = Welcoming::new(NEVER, Duration::from_millis(500));
+        let (router, _router_rx) = crossbeam_channel::unbounded();
+        let (done_tx, done) = bounded(1);
+        thread::spawn(move || {
+            handshake(
+                WindowId::from(1),
+                stream,
+                &router,
+                &welcoming,
+                Instant::now(),
+                QueueBudget::default(),
+                Arc::new(KeyStamps::new(false)),
+            );
+            let _ = done_tx.send(());
+        });
+        set_read_timeout(&client, Some(NEVER)).expect("timeout");
+        let mut reader = FrameReader::new(&client);
+        assert!(matches!(
+            reader.read_msg::<ServerMsg>().expect("read the refusal"),
+            Some(ServerMsg::Incompatible { .. })
+        ));
+        assert!(
+            reader
+                .read_msg::<ServerMsg>()
+                .expect("read the end")
+                .is_none()
+        );
+        // The client keeps its end open: the handshake returns all the same.
+        done.recv_timeout(RELEASED_WITHIN)
+            .expect("the drain outlived the handshake deadline");
+        drop(client);
+    }
 }

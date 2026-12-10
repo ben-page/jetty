@@ -13,6 +13,7 @@ use jetty_platform::{set_read_timeout, shutdown_stream};
 use jetty_protocol::{
     AttachTo, ClientMsg, FrameReader, PROTO_VERSION, ServerMsg, TerminalId, write_msg,
 };
+use jetty_server::ExitWaits;
 
 #[test]
 fn silent_client_does_not_block_others() {
@@ -156,11 +157,61 @@ fn older_client_gets_incompatible() {
     );
 }
 
+/// A refusal only half-closes the connection: the client reads `Incompatible`
+/// and then the end of the stream, and its `Attach`, written after both, is
+/// still taken (a server that closed at once fails that write with a broken
+/// pipe, every time).
+#[test]
+fn a_refused_client_can_still_write_after_it_read_the_end() {
+    // A handshake wait no test outlasts: the server is still reading when the
+    // late `Attach` arrives, however loaded the machine.
+    let server = TestServer::start_with_waits(
+        |_| {},
+        ExitWaits {
+            handshake: Duration::from_secs(600),
+            ..ExitWaits::default()
+        },
+    );
+    let s = server.raw_stream();
+    let hello = ClientMsg::Hello {
+        proto: PROTO_VERSION - 1,
+        client_version: "past".into(),
+    };
+    write_msg(&mut &s, &hello).expect("send Hello");
+    set_read_timeout(&s, Some(LIVENESS)).expect("timeout");
+    let mut reader = FrameReader::new(&s);
+    match reader.read_msg::<ServerMsg>().expect("read the refusal") {
+        Some(ServerMsg::Incompatible { server_proto, .. }) => {
+            assert_eq!(server_proto, PROTO_VERSION);
+        }
+        other => panic!("expected Incompatible, got {other:?}"),
+    }
+    assert!(
+        reader
+            .read_msg::<ServerMsg>()
+            .expect("read the end")
+            .is_none(),
+        "the end of the stream follows the refusal"
+    );
+    let attach = ClientMsg::Attach {
+        to: AttachTo::Default,
+        launch: None,
+    };
+    if let Err(e) = write_msg(&mut &s, &attach) {
+        panic!(
+            "the server closed instead of half-closing: writing Attach failed: {:?} {e}",
+            e.kind()
+        );
+    }
+}
+
 /// A refused client that sent `Hello` and `Attach` back to back, as
 /// `jetty-ui` and the tray do, always reads `Incompatible` and then the end of
 /// the stream: the server neither closes before the client's `Attach` is
 /// written (the write would fail with a broken pipe) nor with it unread (the
-/// client's read would fail with a reset). Many rounds, as the race is narrow.
+/// client's read would fail with a reset). Many rounds, as the race is narrow:
+/// the broken pipe is pinned deterministically above, but the reset (the
+/// `Attach` unread at the close) only shows when the rounds race.
 #[test]
 fn a_refused_client_that_sent_its_whole_handshake_reads_the_refusal() {
     const ROUNDS: usize = 300;
