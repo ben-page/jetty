@@ -775,47 +775,142 @@ mod tests {
     /// Opens a dialog the way the user does.
     type Opener = fn(&mut ClientApp);
 
-    /// Every way the user opens a dialog, by name.
-    fn openers() -> [(&'static str, Opener); 12] {
+    /// Whether the dialog is the one an opener opens.
+    type Opened = fn(&Dialog) -> bool;
+
+    /// Every way the user opens a dialog, by name, with the dialog it opens.
+    fn openers() -> [(&'static str, Opener, Opened); 12] {
         use crate::menus::Command;
         [
-            ("Quit All", |a| a.run(Command::QuitAll)),
-            ("About", |a| a.run(Command::ShowAbout)),
+            (
+                "Quit All",
+                |a| a.run(Command::QuitAll),
+                |d| {
+                    matches!(
+                        d,
+                        Dialog::Confirm {
+                            then: Confirmed::QuitAll,
+                            ..
+                        }
+                    )
+                },
+            ),
+            (
+                "About",
+                |a| a.run(Command::ShowAbout),
+                |d| matches!(d, Dialog::About),
+            ),
             // Terminal 2 is busy: the close asks first.
-            ("the confirm helper", |a| a.run(Command::CloseTab(0))),
-            ("Rename Tab", |a| a.run(Command::RenameTab(0))),
-            ("Rename Workspace", |a| a.run(Command::RenameWorkspace)),
-            ("End Workspace", |a| {
-                a.run(Command::EndWorkspace(jetty_protocol::WorkspaceId::from(5)));
+            (
+                "the confirm helper",
+                |a| a.run(Command::CloseTab(0)),
+                |d| {
+                    matches!(
+                        d,
+                        Dialog::Confirm {
+                            ok: "Close",
+                            then: Confirmed::Send(_),
+                            ..
+                        }
+                    )
+                },
+            ),
+            (
+                "Rename Tab",
+                |a| a.run(Command::RenameTab(0)),
+                |d| matches!(d, Dialog::Rename { .. }),
+            ),
+            (
+                "Rename Workspace",
+                |a| a.run(Command::RenameWorkspace),
+                |d| matches!(d, Dialog::RenameWorkspace { .. }),
+            ),
+            (
+                "End Workspace",
+                |a| a.run(Command::EndWorkspace(jetty_protocol::WorkspaceId::from(5))),
+                |d| {
+                    matches!(
+                        d,
+                        Dialog::Confirm {
+                            ok: crate::end_workspace::OK,
+                            ..
+                        }
+                    )
+                },
+            ),
+            (
+                "Keyboard Shortcuts",
+                |a| a.run(Command::ShowShortcuts),
+                |d| matches!(d, Dialog::Shortcuts(_)),
+            ),
+            ("Restart Now", ClientApp::ask_restart_server, |d| {
+                matches!(
+                    d,
+                    Dialog::Confirm {
+                        then: Confirmed::RestartServer,
+                        ..
+                    }
+                )
             }),
-            ("Keyboard Shortcuts", |a| a.run(Command::ShowShortcuts)),
-            ("Restart Now", ClientApp::ask_restart_server),
-            ("the palette", |a| a.run(Command::OpenPalette)),
-            ("Settings", |a| a.run(Command::OpenSettings)),
-            ("Reopen", |a| {
-                a.run(Command::ReopenClosed(SessionId::from(4)));
-            }),
-            ("the Overview's dialog", |a| {
-                let ov = crate::overview::overlay::OverviewState::new(
-                    jetty_protocol::OverviewRequest::Show,
-                    None,
-                    &a.bindings,
-                    a.overview_list.clone(),
-                );
-                a.overview = Some(ov);
-                if let Some(ov) = &mut a.overview {
-                    ov.dialog = Some(crate::overview::dialogs::OverviewDialog::QuitAll {
-                        text: "End everything?".into(),
-                    });
-                }
-                a.show_overview_dialog();
+            (
+                "the palette",
+                |a| a.run(Command::OpenPalette),
+                |d| matches!(d, Dialog::Palette(_)),
+            ),
+            (
+                "Settings",
+                |a| a.run(Command::OpenSettings),
+                |d| matches!(d, Dialog::Settings(_)),
+            ),
+            (
+                "Reopen",
+                |a| a.run(Command::ReopenClosed(SessionId::from(4))),
+                |d| matches!(d, Dialog::Rerun { .. }),
+            ),
+            ("the Overview's dialog", open_overview_quit_all, |d| {
+                matches!(
+                    d,
+                    Dialog::Confirm {
+                        then: Confirmed::QuitAll,
+                        ..
+                    }
+                )
             }),
         ]
     }
 
+    /// The Overview's Quit and End Everything, as a click on it leaves it:
+    /// the overlay's pending dialog, then the window shows it.
+    fn open_overview_quit_all(a: &mut ClientApp) {
+        let ov = crate::overview::overlay::OverviewState::new(
+            jetty_protocol::OverviewRequest::Show,
+            None,
+            &a.bindings,
+            a.overview_list.clone(),
+        );
+        a.overview = Some(ov);
+        if let Some(ov) = &mut a.overview {
+            ov.dialog = Some(crate::overview::dialogs::OverviewDialog::QuitAll {
+                text: "End everything?".into(),
+            });
+        }
+        a.show_overview_dialog();
+    }
+
+    #[test]
+    fn every_opener_opens_its_dialog_when_none_is_open() {
+        // The control for the refusal below: each row really opens.
+        for (name, open, opened) in openers() {
+            let mut app = with_workspace();
+            open(&mut app);
+            assert!(app.dialog.as_ref().is_some_and(opened), "{name}");
+            assert_eq!(app.take_sent(), Vec::new(), "{name}: asks first");
+        }
+    }
+
     #[test]
     fn an_opener_refuses_while_a_consent_dialog_is_open() {
-        for (name, open) in openers() {
+        for (name, open, _) in openers() {
             // Built as the server's request builds it, then as it arrives:
             // in `logic`, before this frame's menus, keys and banner run.
             for arrives in [false, true] {
@@ -840,6 +935,11 @@ mod tests {
                 app.show_dialog(super::super::test_support::AREA, 1, press(Key::Escape));
                 assert_eq!(app.take_sent(), vec![not_now("claude-code")], "{name}");
                 assert!(app.dialog.as_ref().is_none(), "{name}: closed");
+                // Refused, not deferred: nothing opens once it closes (the
+                // Overview's frame shows its pending dialog every frame).
+                app.show_overview_dialog();
+                app.show_dialog(super::super::test_support::AREA, 1, Vec::new());
+                assert!(!app.dialog.is_open(), "{name} {arrives}: opened later");
             }
         }
     }

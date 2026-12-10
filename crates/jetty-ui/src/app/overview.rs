@@ -358,15 +358,13 @@ impl ClientApp {
     }
 
     /// Shows the overlay's dialog as one of the window's own (so the rename,
-    /// confirmation and re-run dialogs are the existing ones).
+    /// confirmation and re-run dialogs are the existing ones). Taken from
+    /// the overlay either way: refused while a dialog is open, it is
+    /// dropped, never shown later out of context.
     pub(super) fn show_overview_dialog(&mut self) {
-        if self.dialog.is_open() {
-            return;
-        }
         let Some(d) = self.overview.as_mut().and_then(|ov| ov.dialog.take()) else {
             return;
         };
-        // Kept in the overlay while a dialog is open: checked above.
         let d = match d {
             OverviewDialog::ConfirmEnd { text, then } => Dialog::Confirm {
                 text,
