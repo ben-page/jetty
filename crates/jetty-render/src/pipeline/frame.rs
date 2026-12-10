@@ -187,14 +187,12 @@ impl FrameMemory {
 
     /// Marks the rows of the old and the new link under the pointer when it or its look changed.
     fn mark_link(&mut self, grid: &GridView, rows: u16) {
-        if grid.link != self.last_link {
-            let old = self.last_link.iter().flat_map(|(r, _)| r);
-            let new = grid.link.iter().flat_map(|(r, _)| r);
-            for s in old.chain(new) {
-                self.rows.extend(rows_of(*s, rows));
-            }
-            self.last_link.clone_from(&grid.link);
-        }
+        mark_link_rows(
+            &mut self.last_link,
+            grid.link.as_ref(),
+            rows,
+            &mut self.rows,
+        );
     }
 
     /// The cursor to write when it moved, changed, its cell's width or colours did, or the pane
@@ -219,6 +217,29 @@ impl FrameMemory {
         }
         self.last_cursor = Some(now);
         Some(now)
+    }
+}
+
+/// When the link `grid_link` differs from `last` (the one last built), pushes the rows of both (within
+/// a grid `rows` tall) into `dirty` and remembers `grid_link` in `last`, as the plan does for the
+/// selection. Allocates only when the link changed.
+fn mark_link_rows(
+    last: &mut Option<(Vec<SelRange>, LinkLook)>,
+    grid_link: Option<&(Vec<SelRange>, LinkLook)>,
+    rows: u16,
+    dirty: &mut Vec<u16>,
+) {
+    if last.as_ref() == grid_link || rows == 0 {
+        return;
+    }
+    let old = last.iter().flat_map(|(r, _)| r);
+    let new = grid_link.into_iter().flat_map(|(r, _)| r);
+    for s in old.chain(new) {
+        dirty.extend(rows_of(*s, rows));
+    }
+    match (last.as_mut(), grid_link) {
+        (Some(last), Some(link)) => last.clone_from(link),
+        (_, link) => *last = link.cloned(),
     }
 }
 

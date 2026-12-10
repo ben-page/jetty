@@ -24,7 +24,6 @@ use crate::conn::{Connection, STOP_GRACE, SocketTransport, UiError, connect_or_s
 use crate::consent::OpenDialog;
 use crate::focus_report::FocusState;
 use crate::latency::FrameStamps;
-use crate::links::update_drops_hover;
 use crate::overview::overlay::{OverviewState, UpdateRoute};
 use crate::scratch::scratch_focus_after;
 use crate::status::seen_to_send;
@@ -268,17 +267,13 @@ impl ClientApp {
         }
     }
 
-    /// Drops the link under the pointer when update `u` (not applied yet) redraws a row it covers or
-    /// scrolls its terminal: the underline never sits on text that is no longer the link.
+    /// Drops the link under the pointer, or the file still waiting on the link worker, when update
+    /// `u` (not applied yet) redraws a row it covers or scrolls its terminal: the underline never
+    /// sits on text that is no longer the link.
     fn drop_redrawn_link(&mut self, u: &jetty_protocol::TermUpdate) {
-        let Some(v) = self.terms.get(&u.term) else {
-            return;
-        };
-        let dims = (v.grid.cols(), v.grid.rows());
-        if self.links.hover().is_some_and(|h| {
-            h.term == u.term && update_drops_hover(h.rows, v.display_offset, dims, u)
-        }) {
-            self.links.drop_hover();
+        if let Some(v) = self.terms.get(&u.term) {
+            let dims = (v.grid.cols(), v.grid.rows());
+            self.links.update(u, v.display_offset, dims);
         }
     }
 

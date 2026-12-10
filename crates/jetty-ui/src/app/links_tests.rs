@@ -14,7 +14,7 @@ use jetty_render::{LinkLook, SelRange};
 use super::ClientApp;
 use super::link_worker::LinkWorker;
 use super::test_support::{AREA, CELL_PX, FakeDesktop, FakeFiles, term, term_view};
-use crate::links::{PillText, pill_text};
+use crate::links::{Opener, PillText, pill_text};
 
 /// A workspace whose one tab shows terminal 1 alone.
 fn one_pane() -> WorkspaceView {
@@ -394,7 +394,7 @@ fn pill_text_for_each_target() {
     let text = facts(FileKind::Text, "text/plain");
     let src = file_target("/home/u/src/main.rs", Some(12));
     assert_eq!(
-        pill_text(&src, Some(&text), Some("Kate"), home),
+        pill_text(&src, Some(&text), Opener::Editor("Kate"), home),
         pill("Open in Kate · ~/src/main.rs, line 12", Some("Kate")),
         "a text file at a line"
     );
@@ -402,78 +402,68 @@ fn pill_text_for_each_target() {
         pill_text(
             &file_target("/home/u/src/main.rs", None),
             Some(&text),
-            Some("Kate"),
+            Opener::Editor("Kate"),
             home
         ),
         pill("Open in Kate · ~/src/main.rs", Some("Kate")),
         "a text file with no line"
     );
     assert_eq!(
-        pill_text(&src, Some(&text), None, home),
-        pill("Open · ~/src/main.rs, line 12", None),
-        "a text file for the desktop opener"
+        pill_text(&src, Some(&text), Opener::Desktop, home),
+        pill("Open · ~/src/main.rs", None),
+        "a text file for the desktop opener, which cannot open at a line"
     );
     let png = facts(FileKind::Image, "image/png");
     let shot = file_target("/home/u/shot.png", None);
     assert_eq!(
-        pill_text(&shot, Some(&png), Some("Gwenview"), home),
+        pill_text(&shot, Some(&png), Opener::App("Gwenview"), home),
         pill("Open in Gwenview · ~/shot.png", Some("Gwenview")),
         "media"
     );
     assert_eq!(
-        pill_text(&shot, Some(&png), None, home),
+        pill_text(&shot, Some(&png), Opener::Desktop, home),
         pill("Open · ~/shot.png", None),
         "media with no known app"
     );
     let dir = facts(FileKind::Folder, "inode/directory");
+    let folder =
+        |path: &str| pill_text(&file_target(path, None), Some(&dir), Opener::Desktop, home);
     assert_eq!(
-        pill_text(&file_target("/tmp/out", None), Some(&dir), None, home),
+        folder("/tmp/out"),
         pill("Open folder · /tmp/out", None),
         "a folder"
     );
     assert_eq!(
-        pill_text(&file_target("/home/u", None), Some(&dir), None, home),
+        folder("/home/u"),
         pill("Open folder · ~", None),
         "home itself"
     );
     assert_eq!(
-        pill_text(&file_target("/home/uv/x", None), Some(&dir), None, home),
+        folder("/home/uv/x"),
         pill("Open folder · /home/uv/x", None),
         "a sibling of home is not under it"
     );
+    let plain = |target: &LinkTargetView, facts: Option<&FileFacts>| {
+        pill_text(target, facts, Opener::Desktop, home)
+    };
     assert_eq!(
-        pill_text(
-            &LinkTargetView::Url("https://a.example/x".into()),
-            None,
-            None,
-            home
-        ),
+        plain(&LinkTargetView::Url("https://a.example/x".into()), None),
         pill("Open https://a.example/x", Some("https://a.example/x")),
         "a URL"
     );
     let bin = facts(FileKind::Other, "application/x-executable");
     assert_eq!(
-        pill_text(
-            &file_target("/home/u/bin/tool", None),
-            Some(&bin),
-            None,
-            home
-        ),
+        plain(&file_target("/home/u/bin/tool", None), Some(&bin)),
         pill("~/bin/tool · Jetty opens text and media files only", None),
         "another file type"
     );
     assert_eq!(
-        pill_text(
-            &LinkTargetView::RefusedScheme("ssh".into()),
-            None,
-            None,
-            home
-        ),
+        plain(&LinkTargetView::RefusedScheme("ssh".into()), None),
         pill("Jetty doesn't open ssh: links", None),
         "another scheme"
     );
     assert_eq!(
-        pill_text(&LinkTargetView::RefusedHost("box".into()), None, None, home),
+        plain(&LinkTargetView::RefusedHost("box".into()), None),
         pill("File on box, not this computer", None),
         "another machine's file"
     );
@@ -481,22 +471,61 @@ fn pill_text_for_each_target() {
 
 #[test]
 fn pill_text_escapes_controls_and_bidi() {
-    let target = LinkTargetView::Url("https://a.example/\u{202E}x\x1b[2J\u{85}\u{2067}y".into());
-    let shown = "https://a.example/\u{FFFD}x\u{FFFD}[2J\u{FFFD}\u{FFFD}y";
+    let target = LinkTargetView::Url(
+        "https://a.example/\u{202E}x\x1b[2J\u{85}\u{2067}y\u{200E}\u{200F}\u{61C}\u{2028}\u{2029}z"
+            .into(),
+    );
+    let shown = "https://a.example/\u{FFFD}x\u{FFFD}[2J\u{FFFD}\u{FFFD}y\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}z";
     assert_eq!(
-        pill_text(&target, None, None, None),
+        pill_text(&target, None, Opener::Desktop, None),
         pill(&format!("Open {shown}"), Some(shown))
     );
     let host = LinkTargetView::RefusedHost("evil\u{202D}\u{7f}".into());
     assert_eq!(
-        pill_text(&host, None, None, None).text,
+        pill_text(&host, None, Opener::Desktop, None).text,
         "File on evil\u{FFFD}\u{FFFD}, not this computer"
     );
-    let name = Some("Ka\u{1b}te");
     let text = facts(FileKind::Text, "text/plain");
     assert_eq!(
-        pill_text(&file_target("/a\u{9b}b", None), Some(&text), name, None),
+        pill_text(
+            &file_target("/a\u{9b}b", None),
+            Some(&text),
+            Opener::Editor("Ka\u{1b}te"),
+            None
+        ),
         pill("Open in Ka\u{FFFD}te · /a\u{FFFD}b", Some("Ka\u{FFFD}te"))
+    );
+}
+
+#[test]
+fn a_long_path_keeps_its_file_name() {
+    let dir = facts(FileKind::Folder, "inode/directory");
+    // 400 characters, two bytes each in the middle: the cut must fall between characters.
+    let path = format!(
+        "/start/{}/end-name.rs",
+        "é".repeat(400 - "/start//end-name.rs".len())
+    );
+    assert_eq!(path.chars().count(), 400);
+    let shown = pill_text(&file_target(&path, None), Some(&dir), Opener::Desktop, None).text;
+    let shown = shown
+        .strip_prefix("Open folder · ")
+        .expect("the folder pill");
+    assert_eq!(shown.chars().count(), 300, "{shown}");
+    assert!(shown.starts_with("/start/é"), "{shown}");
+    assert!(
+        shown.ends_with("é/end-name.rs"),
+        "the file name stays: {shown}"
+    );
+    assert_eq!(
+        shown.matches('…').count(),
+        1,
+        "elided once in the middle: {shown}"
+    );
+    let short = "/a/b.rs";
+    assert_eq!(
+        pill_text(&file_target(short, None), Some(&dir), Opener::Desktop, None).text,
+        "Open folder · /a/b.rs",
+        "short text is whole"
     );
 }
 
@@ -525,7 +554,7 @@ fn a_text_file_pill_names_the_editor_plan_open_chose() {
     };
     answer(&mut app, a, Some(link(2, 2, 10, target)));
     app.flush_worker();
-    let hover = app.links.hover().expect("hovering").clone();
+    let mut hover = app.links.hover().expect("hovering").clone();
     assert_eq!(hover.app.as_ref().map(|a| a.name.as_str()), Some("Kate"));
     let shown = app.hover_pill_text(&hover);
     assert!(
@@ -537,6 +566,63 @@ fn a_text_file_pill_names_the_editor_plan_open_chose() {
     app.editor_env.visual = None;
     let shown = app.hover_pill_text(&hover);
     assert_eq!(shown, pill("Open in Kate · ~/a.rs, line 4", Some("Kate")));
+    // No editor known at all: the desktop opener, which cannot open at a line.
+    hover.app = None;
+    assert_eq!(app.hover_pill_text(&hover), pill("Open · ~/a.rs", None));
+}
+
+/// Terminal 1 answering a text file over row 2, columns 2..=10, whose worker reply is ready but not
+/// yet applied (the inline worker answers when the job is sent).
+fn checking_a_file() -> ClientApp {
+    let mut app = app();
+    let text = facts(FileKind::Text, "text/plain");
+    let files = FakeFiles::with(&[("/p/a.rs", Some(text))]);
+    app.link_worker = LinkWorker::inline(files, Arc::new(FakeDesktop::default()));
+    app.move_to(at(&app, 3, 2));
+    let (a, _) = one_request(&app);
+    answer(&mut app, a, Some(file(2, 2, 10, "/p/a.rs")));
+    assert!(app.links.hover().is_none(), "waiting on the worker");
+    app
+}
+
+#[test]
+fn a_redrawn_row_while_the_worker_checks_drops_the_file() {
+    let mut app = checking_a_file();
+    let other = update(&app, &[5], 0);
+    app.inbox.push(other);
+    app.drain();
+    app.flush_worker();
+    assert!(
+        app.links.hover().is_some(),
+        "another row changed: the file still hovers"
+    );
+
+    let mut app = checking_a_file();
+    let mine = update(&app, &[2], 0);
+    app.inbox.push(mine);
+    app.drain();
+    app.flush_worker();
+    assert!(
+        app.links.hover().is_none(),
+        "its row was redrawn while the worker checked"
+    );
+    assert_eq!(grid_link(&mut app), None);
+    assert_eq!(
+        requests(&app),
+        [],
+        "nothing is asked until the pointer moves"
+    );
+}
+
+#[test]
+fn scrolling_while_the_worker_checks_drops_the_file() {
+    let mut app = checking_a_file();
+    let scrolled = update(&app, &[], 1);
+    app.inbox.push(scrolled);
+    app.drain();
+    app.flush_worker();
+    assert!(app.links.hover().is_none());
+    assert_eq!(requests(&app), []);
 }
 
 #[test]

@@ -80,6 +80,8 @@ struct Waiting {
     term: TerminalId,
     request: u32,
     link: LinkView,
+    /// The first and last viewport rows its ranges covered when it was answered.
+    rows: (u16, u16),
 }
 
 /// What to do with a `Link` answer.
@@ -167,8 +169,16 @@ impl LinkState {
             .is_some_and(|p| p.term == term && covers_pos(link, p.at))
     }
 
-    /// Takes the server's answer to request `request` in `term`.
-    pub fn answer(&mut self, term: TerminalId, request: u32, link: Option<LinkView>) -> Answer {
+    /// Takes the server's answer to request `request` in `term`. `rows_of` gives the first and last
+    /// viewport rows a link's ranges cover as the screen is now (`None`: none visible), so a file
+    /// waiting on the worker is dropped when an update redraws them.
+    pub fn answer(
+        &mut self,
+        term: TerminalId,
+        request: u32,
+        link: Option<LinkView>,
+        rows_of: impl FnOnce(&LinkView) -> Option<(u16, u16)>,
+    ) -> Answer {
         if self.pending != Some((term, request)) {
             return Answer::Ignore;
         }
@@ -178,11 +188,15 @@ impl LinkState {
         };
         match &link.target {
             LinkTargetView::File { path, .. } => {
+                let Some(rows) = rows_of(&link) else {
+                    return Answer::Ignore;
+                };
                 let path = path.clone();
                 self.waiting = Some(Waiting {
                     term,
                     request,
                     link,
+                    rows,
                 });
                 Answer::Facts(path)
             }
@@ -235,6 +249,22 @@ impl LinkState {
         self.generation += 1;
     }
 
+    /// Update `u` is about to be applied to its terminal, whose view was scrolled back `offset` lines
+    /// and was `dims` (`(cols, rows)`) before it. When it redraws a row under the hover or under a
+    /// file still waiting on the worker, or scrolls or resizes that terminal, everything is dropped
+    /// as by [`drop_hover`](Self::drop_hover): no underline lands on text that is no longer the link.
+    /// Returns whether it dropped.
+    pub fn update(&mut self, u: &TermUpdate, offset: u32, dims: (u16, u16)) -> bool {
+        let hits =
+            |term: TerminalId, rows| term == u.term && update_drops_hover(rows, offset, dims, u);
+        let hover = self.hover.as_ref().is_some_and(|h| hits(h.term, h.rows));
+        let waiting = self.waiting.as_ref().is_some_and(|w| hits(w.term, w.rows));
+        if hover || waiting {
+            self.drop_hover();
+        }
+        hover || waiting
+    }
+
     /// Ctrl is held (`true`) or not, as of this frame. Returns whether the hover's look changed.
     pub fn set_ctrl(&mut self, ctrl: bool) -> bool {
         self.ctrl = ctrl;
@@ -252,12 +282,7 @@ impl LinkState {
 /// view was scrolled back `offset` lines and was `dims` (`(cols, rows)`) before it: a changed row
 /// among them, a scroll, or a new size.
 #[must_use]
-pub(crate) fn update_drops_hover(
-    rows: (u16, u16),
-    offset: u32,
-    dims: (u16, u16),
-    u: &TermUpdate,
-) -> bool {
+fn update_drops_hover(rows: (u16, u16), offset: u32, dims: (u16, u16), u: &TermUpdate) -> bool {
     u.display_offset != offset
         || (u.cols, u.rows) != dims
         || u.changed
@@ -285,25 +310,43 @@ impl PillText {
     }
 }
 
-/// The most characters of any one piece of text (a URL, a path) the pill shows; past it, "…".
+/// The most characters of any one piece of text (a URL, a path) the pill shows; a longer one keeps
+/// its start and its end (a path's file name) around a "…".
 const MAX_SHOWN_CHARS: usize = 300;
 
-/// Whether `c` is shown as U+FFFD: a C0 or C1 control, DEL, or a bidirectional embedding, override or
-/// isolate (which could make shown text read as something else).
+/// Whether `c` is shown as U+FFFD: a C0 or C1 control, DEL, a bidirectional mark, embedding,
+/// override or isolate (which could make shown text read as something else), or a line or
+/// paragraph separator.
 fn hidden_char(c: char) -> bool {
-    matches!(c, '\u{0}'..='\u{1f}' | '\u{7f}'..='\u{9f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    matches!(
+        c,
+        '\u{0}'..='\u{1f}'
+            | '\u{7f}'..='\u{9f}'
+            | '\u{61c}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}'
+    )
 }
 
-/// Appends `s` to `out` as the pill shows it: controls and bidi controls as U+FFFD, at most
-/// [`MAX_SHOWN_CHARS`] characters, then "…".
+/// Appends `s` to `out` as the pill shows it: hidden characters ([`hidden_char`]) as U+FFFD, and at
+/// most [`MAX_SHOWN_CHARS`] characters, the middle of a longer `s` elided with "…". Counts
+/// characters, so a cut never splits one.
 fn push_shown(out: &mut String, s: &str) {
-    for (i, c) in s.chars().enumerate() {
-        if i == MAX_SHOWN_CHARS {
-            out.push('…');
-            return;
-        }
-        out.push(if hidden_char(c) { '\u{fffd}' } else { c });
+    let shown = |c: char| if hidden_char(c) { '\u{fffd}' } else { c };
+    let count = s.chars().count();
+    if count <= MAX_SHOWN_CHARS {
+        out.extend(s.chars().map(shown));
+        return;
     }
+    let head = (MAX_SHOWN_CHARS - 1) / 2;
+    let tail = MAX_SHOWN_CHARS - 1 - head;
+    out.extend(s.chars().take(head).map(shown));
+    out.push('…');
+    out.extend(s.chars().skip(count - tail).map(shown));
 }
 
 /// `path` with `home` shown as `~` (`home` itself, or a path under it).
@@ -318,27 +361,38 @@ fn shorten_home<'a>(path: &'a str, home: Option<&str>) -> std::borrow::Cow<'a, s
     }
 }
 
+/// What opens a file a link names, as the pill says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Opener<'a> {
+    /// The editor `plan_open` chose for a text file; it opens at the link's line.
+    Editor(&'a str),
+    /// The desktop's default app for an image, audio or video file.
+    App(&'a str),
+    /// The desktop opener: `plan_open` found no editor, the type's app is unknown, or the target is
+    /// not a file. It cannot open at a line.
+    Desktop,
+}
+
 /// The pill for a link to `target`: what Ctrl+click will do, or why it won't.
 ///
-/// `facts` are the worker's for a file; `opener` names what opens it: for text, the editor
-/// `plan_open` chose (`None`: the desktop opener); for an image, audio or video, the desktop's
-/// default app (`None`: unknown). `home` is shown as `~` in paths. For the desktop opener the pill
-/// reads "Open · {path}" with nothing bold; a text file's line follows as ", line {n}".
+/// `facts` are the worker's for a file; `opener` says what opens it. `home` is shown as `~` in
+/// paths. For the desktop opener the pill reads "Open · {path}" with nothing bold; only an editor
+/// is followed by a text file's line (", line {n}").
 #[must_use]
 pub(crate) fn pill_text(
     target: &LinkTargetView,
     facts: Option<&FileFacts>,
-    opener: Option<&str>,
+    opener: Opener<'_>,
     home: Option<&str>,
 ) -> PillText {
     let mut p = PillText::default();
     let open_with = |p: &mut PillText| match opener {
-        Some(name) => {
+        Opener::Editor(name) | Opener::App(name) => {
             p.push("Open in ", false);
             p.push(name, true);
             p.push(" · ", false);
         }
-        None => p.push("Open · ", false),
+        Opener::Desktop => p.push("Open · ", false),
     };
     match target {
         LinkTargetView::Url(url) => {
@@ -351,7 +405,8 @@ pub(crate) fn pill_text(
                 Some(FileKind::Text) => {
                     open_with(&mut p);
                     p.push(&shown, false);
-                    if let Some(n) = line {
+                    // Only an editor opens at the line; the desktop opener opens the file.
+                    if let (Some(n), Opener::Editor(_)) = (line, opener) {
                         p.push(&format!(", line {n}"), false);
                     }
                 }

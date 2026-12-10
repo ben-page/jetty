@@ -26,6 +26,9 @@ pub(super) const FACTS_TTL: Duration = Duration::from_secs(2);
 /// Past this many cached files, expired entries are pruned on the next insert.
 const FACTS_PRUNE_AT: usize = 64;
 
+/// The most files cached, fresh or not.
+const FACTS_CAP: usize = 256;
+
 /// Work for the worker.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Job {
@@ -130,6 +133,17 @@ impl WorkerCore {
         if self.facts.len() >= FACTS_PRUNE_AT {
             self.facts
                 .retain(|_, (at, _)| now.saturating_duration_since(*at) < FACTS_TTL);
+        }
+        if self.facts.len() >= FACTS_CAP {
+            // All fresh (a pointer sweeping many files within 2 s): the oldest makes room.
+            let oldest = self
+                .facts
+                .iter()
+                .min_by_key(|(_, (at, _))| *at)
+                .map(|(path, _)| path.clone());
+            if let Some(oldest) = oldest {
+                self.facts.remove(&oldest);
+            }
         }
         self.facts.insert(path, (now, facts.clone()));
         facts
@@ -286,6 +300,28 @@ mod tests {
         assert_eq!(files.calls(), 1, "read once within the 2 s");
         core.run(facts_job("/a.txt"), t0 + FACTS_TTL);
         assert_eq!(files.calls(), 2, "read again once expired");
+    }
+
+    #[test]
+    fn the_facts_cache_is_capped() {
+        let paths: Vec<String> = (0..=FACTS_CAP).map(|n| format!("/f{n}")).collect();
+        let entries: Vec<(&str, Option<FileFacts>)> =
+            paths.iter().map(|p| (p.as_str(), Some(text()))).collect();
+        let files = FakeFiles::with(&entries);
+        let mut core = WorkerCore::new(files.clone(), Arc::new(FakeDesktop::default()));
+        let t0 = Instant::now();
+        // Every entry is fresh (well inside the 2 s), each a little newer than the last.
+        for (n, path) in paths.iter().enumerate() {
+            let at = t0 + Duration::from_micros(u64::try_from(n).expect("small"));
+            core.run(facts_job(path), at);
+        }
+        assert_eq!(core.facts.len(), FACTS_CAP, "held to the cap");
+        assert_eq!(files.calls(), FACTS_CAP + 1);
+        let later = t0 + Duration::from_millis(10);
+        core.run(facts_job(&paths[FACTS_CAP]), later);
+        assert_eq!(files.calls(), FACTS_CAP + 1, "the newest is still cached");
+        core.run(facts_job(&paths[0]), later);
+        assert_eq!(files.calls(), FACTS_CAP + 2, "the oldest made room");
     }
 
     #[test]

@@ -407,3 +407,53 @@ fn a_row_written_after_its_partial_rebuild_is_marked_again() {
         "written again after the rebuild"
     );
 }
+
+fn link_on_rows(first: u16, last: u16) -> Vec<SelRange> {
+    vec![SelRange {
+        start: (first, 3),
+        end: (last, 7),
+        block: false,
+    }]
+}
+
+/// The rows `mark_link_rows` marks, sorted, once each.
+fn link_marked(last: &mut Option<(Vec<SelRange>, LinkLook)>, grid: &GridView) -> Vec<u16> {
+    let mut dirty = Vec::new();
+    mark_link_rows(last, grid.link.as_ref(), grid.rows(), &mut dirty);
+    dirty.sort_unstable();
+    dirty.dedup();
+    dirty
+}
+
+#[test]
+fn link_changes_mark_old_and_new_rows_dirty() {
+    let mut grid = GridView::new(10, 8);
+    let mut last = None;
+    assert_eq!(
+        link_marked(&mut last, &grid),
+        [] as [u16; 0],
+        "no link either way"
+    );
+    grid.link = Some((link_on_rows(2, 3), LinkLook::Hover));
+    assert_eq!(link_marked(&mut last, &grid), [2, 3], "a new link");
+    assert_eq!(link_marked(&mut last, &grid), [] as [u16; 0], "unchanged");
+    grid.link = Some((link_on_rows(2, 3), LinkLook::Armed));
+    assert_eq!(
+        link_marked(&mut last, &grid),
+        [2, 3],
+        "armed: its rows again"
+    );
+    grid.link = Some((link_on_rows(5, 9), LinkLook::Armed));
+    assert_eq!(
+        link_marked(&mut last, &grid),
+        [2, 3, 5, 6, 7],
+        "old and new, within the grid"
+    );
+    grid.link = None;
+    assert_eq!(
+        link_marked(&mut last, &grid),
+        [5, 6, 7],
+        "gone: its old rows"
+    );
+    assert_eq!(last, None);
+}

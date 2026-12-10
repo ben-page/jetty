@@ -512,10 +512,11 @@ fn a_lost_release_ends_the_separator_drag_like_its_release() {
         "{sent:?}"
     );
     app.move_to(g.center() + egui::vec2(0.0, 80.0));
+    // The drag is over: the move only asks about the link under the pointer.
     let sent = app.take_sent();
     assert!(
-        !sent.iter().any(|m| matches!(m, ClientMsg::SetRatio { .. })),
-        "the drag is over: {sent:?}"
+        matches!(sent.as_slice(), [ClientMsg::LinkAt { .. }]),
+        "{sent:?}"
     );
 }
 

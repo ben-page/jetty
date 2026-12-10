@@ -17,7 +17,7 @@ use jetty_protocol::{ClientMsg, LinkTargetView, LinkView, TerminalId};
 use super::ClientApp;
 use super::link_worker::{Job, Reply};
 use crate::chrome::{ChromeColors, medium};
-use crate::links::{Answer, Hover, PillText, pill_text};
+use crate::links::{Answer, Hover, Opener, PillText, pill_text};
 use crate::term_view::range_cells;
 
 /// Space between the pill and the link's cell, in points.
@@ -115,8 +115,24 @@ impl ClientApp {
     }
 
     /// Takes the server's answer to a `LinkAt`.
+    ///
+    /// The answer may arrive a frame before the `TermUpdate` the server built from the same engine
+    /// state (output that redrew the link's row). That update then drops the hover, or the file
+    /// waiting on the worker, when it is applied, so a stale underline lasts at most until it.
     pub(super) fn apply_link(&mut self, term: TerminalId, request: u32, link: Option<LinkView>) {
-        match self.links.answer(term, request, link) {
+        let rows_of = |link: &LinkView| {
+            let v = self.terms.get(&term)?;
+            let cells = link
+                .ranges
+                .iter()
+                .filter_map(|r| range_cells(*r, &v.row_starts, v.grid.cols()));
+            cells.fold(None, |rows: Option<(u16, u16)>, c| {
+                Some(rows.map_or((c.start.0, c.end.0), |(a, b)| {
+                    (a.min(c.start.0), b.max(c.end.0))
+                }))
+            })
+        };
+        match self.links.answer(term, request, link, rows_of) {
             Answer::Ignore => {}
             Answer::Facts(path) => self.link_worker.send(Job::Facts {
                 term,
@@ -218,7 +234,8 @@ impl ClientApp {
     /// desktop's app.
     pub(super) fn hover_pill_text(&self, hover: &Hover) -> PillText {
         let kind = hover.facts.as_ref().map(|f| f.kind);
-        let opener = match (&hover.link.target, kind) {
+        let app_name = hover.app.as_ref().map(|a| a.name.as_str());
+        let editor = match (&hover.link.target, kind) {
             (LinkTargetView::File { path, line, col }, Some(FileKind::Text)) => {
                 let env = EditorEnv {
                     visual: self.editor_env.visual.as_deref(),
@@ -231,15 +248,19 @@ impl ClientApp {
                     OpenPlan::Desktop => None,
                 }
             }
-            (_, Some(FileKind::Image | FileKind::Audio | FileKind::Video)) => {
-                hover.app.as_ref().map(|a| a.name.clone())
-            }
             _ => None,
+        };
+        let opener = match (kind, editor.as_deref(), app_name) {
+            (Some(FileKind::Text), Some(name), _) => Opener::Editor(name),
+            (Some(FileKind::Image | FileKind::Audio | FileKind::Video), _, Some(name)) => {
+                Opener::App(name)
+            }
+            _ => Opener::Desktop,
         };
         pill_text(
             &hover.link.target,
             hover.facts.as_ref(),
-            opener.as_deref(),
+            opener,
             self.home.as_deref(),
         )
     }
