@@ -1,28 +1,18 @@
-//! Titles, icon names, the title stack and window operations.
+//! Titles, icon names and the title stack.
 
 use crate::event::Event;
-use crate::ops::{Ctx, reply};
-use crate::parser::Sequence;
+use crate::ops::Ctx;
 use crate::state::{MAX_TITLE_BYTES, SavedTitles};
 
-/// Which names `CSI 22 t` and `CSI 23 t` select (their second parameter).
+/// Which names a title pop restores: the selector of `CSI 23 t`, decoded by dispatch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TitleParts {
+pub(crate) enum TitleParts {
     Both,
     IconName,
     Title,
 }
 
 impl TitleParts {
-    fn from_param(ps: u16) -> Option<Self> {
-        match ps {
-            0 => Some(Self::Both),
-            1 => Some(Self::IconName),
-            2 => Some(Self::Title),
-            _ => None,
-        }
-    }
-
     fn icon_name(self) -> bool {
         matches!(self, Self::Both | Self::IconName)
     }
@@ -49,34 +39,17 @@ pub(crate) fn set_icon_name(ctx: &mut Ctx<'_>, payload: &[u8]) {
     apply_icon_name(ctx, label(payload));
 }
 
-/// Handles the window operations: `18 t` reports the size, `22 t` and `23 t` push and pop the title stack. Every
-/// other operation is consumed.
-pub(crate) fn window_op(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
-    match seq.params.value(0) {
-        18 => reply::text_area_size(ctx),
-        22 => {
-            if stack_operand(seq).is_some() {
-                ctx.state.title.push();
-            }
-        }
-        23 => {
-            if let Some(parts) = stack_operand(seq)
-                && let Some(saved) = ctx.state.title.pop()
-            {
-                restore(ctx, saved, parts);
-            }
-        }
-        _ => {}
-    }
+/// Pushes the icon name and the title onto the title stack (`CSI 22 t`). Both are saved whichever names the
+/// selector picks.
+pub(crate) fn push_titles(ctx: &mut Ctx<'_>) {
+    ctx.state.title.push();
 }
 
-/// The names a push or pop acts on; `None` for an unknown selector or a stack slot (xterm's third parameter),
-/// which is not supported.
-fn stack_operand(seq: &Sequence<'_>) -> Option<TitleParts> {
-    if seq.params.value(2) > 0 {
-        return None;
+/// Pops the title stack (`CSI 23 t`) and restores the names in `parts`; an empty stack changes nothing.
+pub(crate) fn pop_titles(ctx: &mut Ctx<'_>, parts: TitleParts) {
+    if let Some(saved) = ctx.state.title.pop() {
+        restore(ctx, saved, parts);
     }
-    TitleParts::from_param(seq.params.value(1))
 }
 
 fn restore(ctx: &mut Ctx<'_>, saved: SavedTitles, parts: TitleParts) {

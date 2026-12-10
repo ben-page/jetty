@@ -1,4 +1,4 @@
-//! Side effects of modes and cursor style.
+//! Mode hooks and cursor style.
 
 use crate::ops::Ctx;
 use crate::parser::Sequence;
@@ -24,13 +24,13 @@ pub(crate) fn set_cursor_style(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
 }
 
 /// Handles the 80/132 column mode (DECCOLM, `?3`) as xterm does with its `c132` resource off, the default: it acts
-/// only when 132 columns are allowed, and the mode flag changes only then. The flag the caller stored is cleared, so
-/// DECRQM keeps answering "reset"; no text, cursor or margin changes.
-pub(crate) fn column_mode_changed(ctx: &mut Ctx<'_>, _on: bool, _was: bool) {
-    ctx.state.modes.set_dec(DecMode::Columns132, false);
-}
+/// only when 132 columns are allowed, and the mode flag changes only then. 132 columns are never allowed, so the hook
+/// declines to store the flag and DECRQM keeps answering "reset"; no text, cursor or margin changes.
+pub(crate) fn column_mode_changed(_ctx: &mut Ctx<'_>, _on: bool) {}
 
-/// Makes the cursor blink or not (`?12`), keeping its shape.
-pub(crate) fn blink_mode_changed(ctx: &mut Ctx<'_>, on: bool, _was: bool) {
+/// Sets the cursor-blink mode (`?12`) and makes the cursor blink or not, keeping its shape. The flag and the cursor
+/// style's blink are the one blink state that DECSCUSR also sets.
+pub(crate) fn blink_mode_changed(ctx: &mut Ctx<'_>, on: bool) {
+    ctx.state.modes.set_dec(DecMode::CursorBlink, on);
     ctx.state.cursor_style.blink = on;
 }

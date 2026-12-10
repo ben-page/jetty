@@ -1,4 +1,4 @@
-//! The mode table: `CSI h` and `CSI l` store the flag, then call the mode's hook, if it has one.
+//! The mode table: `CSI h` and `CSI l` store a mode's flag, or call the mode's hook, which owns the flag.
 
 use crate::ops::{Ctx, altscreen, cursor, modes, sync};
 use crate::parser::Sequence;
@@ -19,9 +19,7 @@ pub(super) fn set_dec(ctx: &mut Ctx<'_>, seq: &Sequence<'_>, on: bool) {
         let Some(mode) = DecMode::from_number(number) else {
             continue;
         };
-        let was = ctx.state.modes.dec(mode);
-        ctx.state.modes.set_dec(mode, on);
-        side_effect(ctx, mode, on, was);
+        set_dec_mode(ctx, mode, on);
     }
 }
 
@@ -36,17 +34,18 @@ fn numbers<'a>(seq: &'a Sequence<'_>) -> impl Iterator<Item = u16> + 'a {
         .map(|group| group.first().copied().unwrap_or(0))
 }
 
-/// Runs the hook of `mode`, after its flag is stored. Modes that are only flags have none.
-fn side_effect(ctx: &mut Ctx<'_>, mode: DecMode, on: bool, was: bool) {
+/// Runs the hook of `mode`, which stores the flag or declines to; a mode that is only a flag has no hook, and its
+/// flag is stored here.
+fn set_dec_mode(ctx: &mut Ctx<'_>, mode: DecMode, on: bool) {
     match mode {
-        DecMode::Columns132 => modes::column_mode_changed(ctx, on, was),
-        DecMode::Origin => cursor::origin_mode_changed(ctx, on, was),
-        DecMode::CursorBlink => modes::blink_mode_changed(ctx, on, was),
-        DecMode::AltScreen47 => altscreen::mode_47(ctx, on, was),
-        DecMode::AltScreen1047 => altscreen::mode_1047(ctx, on, was),
-        DecMode::SaveCursor1048 => altscreen::mode_1048(ctx, on, was),
-        DecMode::AltScreen1049 => altscreen::mode_1049(ctx, on, was),
-        DecMode::SyncOutput => sync::mode_changed(ctx, on, was),
+        DecMode::Columns132 => modes::column_mode_changed(ctx, on),
+        DecMode::Origin => cursor::origin_mode_changed(ctx, on),
+        DecMode::CursorBlink => modes::blink_mode_changed(ctx, on),
+        DecMode::AltScreen47 => altscreen::mode_47(ctx, on),
+        DecMode::AltScreen1047 => altscreen::mode_1047(ctx, on),
+        DecMode::SaveCursor1048 => altscreen::mode_1048(ctx, on),
+        DecMode::AltScreen1049 => altscreen::mode_1049(ctx, on),
+        DecMode::SyncOutput => sync::mode_changed(ctx, on),
         DecMode::CursorKeys
         | DecMode::AutoWrap
         | DecMode::MouseX10
@@ -59,6 +58,6 @@ fn side_effect(ctx: &mut Ctx<'_>, mode: DecMode, on: bool, was: bool) {
         | DecMode::MouseSgr
         | DecMode::AlternateScroll
         | DecMode::UrgencyOnBell
-        | DecMode::BracketedPaste => {}
+        | DecMode::BracketedPaste => ctx.state.modes.set_dec(mode, on),
     }
 }

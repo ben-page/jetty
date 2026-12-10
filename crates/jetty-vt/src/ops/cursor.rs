@@ -175,7 +175,8 @@ pub(crate) fn restore_cursor_sco(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
     }
 }
 
-/// Homes the cursor when origin mode (DECOM) is set or reset.
-pub(crate) fn origin_mode_changed(ctx: &mut Ctx<'_>, on: bool, _was: bool) {
+/// Sets or resets origin mode (DECOM) and homes the cursor.
+pub(crate) fn origin_mode_changed(ctx: &mut Ctx<'_>, on: bool) {
+    ctx.state.modes.set_dec(DecMode::Origin, on);
     go_to(ctx.screen(), on, 0, 0);
 }

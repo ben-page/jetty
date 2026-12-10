@@ -1,6 +1,7 @@
 //! The CSI table, matched on marker, intermediates and final byte.
 
 use super::modes;
+use crate::ops::title::TitleParts;
 use crate::ops::{
     self, Ctx, cursor, edit, erase, keyboard, reply, reset, scroll, scrollback, sgr, tabs, title,
 };
@@ -49,7 +50,7 @@ pub(super) fn dispatch(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
         (Some(b'>'), [], b'm') => keyboard::set_modify_other_keys(ctx, seq),
         (None, [], b'c') => reply::primary_attributes(ctx, seq),
         (Some(b'>'), [], b'c') => reply::secondary_attributes(ctx, seq),
-        (None, [], b'n') => reply::device_status(ctx, seq),
+        (None, [], b'n') => device_status(ctx, seq),
         (None, [b'$'], b'p') => reply::request_ansi_mode(ctx, seq),
         (Some(b'?'), [b'$'], b'p') => reply::request_dec_mode(ctx, seq),
         (None, [b'!'], b'p') => reset::soft_reset(ctx),
@@ -61,7 +62,7 @@ pub(super) fn dispatch(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
         (Some(b'='), [], b'u') => keyboard::kitty_set(ctx, seq),
         (Some(b'>'), [], b'u') => keyboard::kitty_push(ctx, seq),
         (Some(b'<'), [], b'u') => keyboard::kitty_pop(ctx, seq),
-        (None, [], b't') => title::window_op(ctx, seq),
+        (None, [], b't') => window_op(ctx, seq),
         _ => {}
     }
 }
@@ -74,5 +75,48 @@ fn erase_display(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
         2 => scrollback::erase_display(ctx),
         3 => scrollback::erase_scrollback(ctx),
         _ => {}
+    }
+}
+
+/// DSR: `CSI 5 n` reports the status, `CSI 6 n` the cursor position; other codes get no reply.
+fn device_status(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
+    match seq.params.value(0) {
+        5 => reply::status(ctx),
+        6 => reply::cursor_position(ctx),
+        _ => {}
+    }
+}
+
+/// The window operations: `CSI 18 t` reports the text area size, `CSI 22 ; Ps t` pushes the titles and
+/// `CSI 23 ; Ps t` pops them. An unknown `Ps` or a stack slot makes the push or pop do nothing; every other
+/// operation is consumed.
+fn window_op(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
+    match seq.params.value(0) {
+        18 => reply::text_area_size(ctx),
+        22 => {
+            if title_stack_operand(seq).is_some() {
+                title::push_titles(ctx);
+            }
+        }
+        23 => {
+            if let Some(parts) = title_stack_operand(seq) {
+                title::pop_titles(ctx, parts);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The names a title push or pop acts on (its second parameter); `None` for an unknown selector or a stack slot
+/// (xterm's third parameter), which is not supported.
+fn title_stack_operand(seq: &Sequence<'_>) -> Option<TitleParts> {
+    if seq.params.value(2) > 0 {
+        return None;
+    }
+    match seq.params.value(1) {
+        0 => Some(TitleParts::Both),
+        1 => Some(TitleParts::IconName),
+        2 => Some(TitleParts::Title),
+        _ => None,
     }
 }

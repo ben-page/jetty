@@ -10,7 +10,8 @@ pub(crate) fn iterm2_sync(ctx: &mut Ctx<'_>, begin: bool) {
 }
 
 /// Begins or ends a synchronized update from mode `?2026`. A begin while one is pending re-arms the deadline.
-pub(crate) fn mode_changed(ctx: &mut Ctx<'_>, on: bool, _was: bool) {
+pub(crate) fn mode_changed(ctx: &mut Ctx<'_>, on: bool) {
+    ctx.state.modes.set_dec(DecMode::SyncOutput, on);
     set_hold(ctx, on);
 }
 

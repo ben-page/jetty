@@ -42,18 +42,17 @@ pub(crate) fn secondary_attributes(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
     ctx.reply(ReplyKind::SecondaryAttributes, text.as_bytes());
 }
 
-/// Answers DSR 5 (status) and DSR 6 (cursor position); other codes get no reply.
-pub(crate) fn device_status(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
-    match seq.params.value(0) {
-        5 => ctx.reply(ReplyKind::Status, b"\x1b[0n"),
-        6 => {
-            let origin = ctx.state.modes.dec(DecMode::Origin);
-            let (row, col) = cursor_report(ctx.screen(), origin);
-            let text = format!("\x1b[{row};{col}R");
-            ctx.reply(ReplyKind::CursorPosition, text.as_bytes());
-        }
-        _ => {}
-    }
+/// Answers DSR 5 (`CSI 5 n`): the terminal is OK.
+pub(crate) fn status(ctx: &mut Ctx<'_>) {
+    ctx.reply(ReplyKind::Status, b"\x1b[0n");
+}
+
+/// Answers DSR 6 (`CSI 6 n`) with the cursor position, relative to the top margin in origin mode.
+pub(crate) fn cursor_position(ctx: &mut Ctx<'_>) {
+    let origin = ctx.state.modes.dec(DecMode::Origin);
+    let (row, col) = cursor_report(ctx.screen(), origin);
+    let text = format!("\x1b[{row};{col}R");
+    ctx.reply(ReplyKind::CursorPosition, text.as_bytes());
 }
 
 /// Reports an ANSI mode (DECRQM, `CSI Pm $ p`).

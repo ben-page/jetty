@@ -14,7 +14,8 @@ parser -> dispatch -> ops -> state -> grid        leaves: config, event, width, 
 terminal: the public facade over all of it
 ```
 
-Each layer uses only the layers to its right.
+Each layer uses only the layers to its right, except that most operations still take the parser's `Sequence` (see
+`dispatch` below).
 
 - `grid` is storage: cells, styles, rows, scrollback, damage, and the primitives that keep their invariants (a wide
   character is two cells, a row's zero-width marks stay with their cells). It names nothing from `state`, `ops`,
@@ -24,7 +25,12 @@ Each layer uses only the layers to its right.
 - `ops` is behavior, one module per family (cursor, erase, edit, print, replies, ...). An operation takes a `Ctx`
   (the state, the event sink and the time of the feed) and changes state through the primitives below it.
 - `dispatch` only routes: the parser's actions to named operations through tables (C0, ESC, CSI, OSC, DCS, modes).
-  It stores mode flags and frames a few payloads. It does no work of a sequence.
+  It does no work of a sequence and frames a few payloads. Where a parameter picks the operation, it decodes it
+  today for `CSI J`, `CSI n` (5 and 6), `CSI t` (18, and 22 and 23 with their title selector) and the modes. A mode
+  without a hook has its flag stored by dispatch; a mode with a hook leaves its flag to the hook, which may decline
+  to store it (DECCOLM). Every other operation takes the parser's `Sequence` and decodes its own parameters
+  (`CSI g`, `CSI K` and DECSCUSR still route by their first parameter there); typed arguments for those are deferred
+  to a follow-up issue.
 - `parser` turns bytes into actions with a table-driven state machine and decodes UTF-8. It knows no terminal state.
 - The leaves have no dependencies on the layers: `config` and `event` are the embedder's vocabulary, `width` pins the
   Unicode width table, `flags` is the bit-set macro.
