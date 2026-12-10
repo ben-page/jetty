@@ -25,7 +25,7 @@ server and the tray log each error.
 Open it with File > Settings..., Ctrl+, or Open Settings in the command palette. Look-related changes preview in this
 window as you make them: colours, fonts, cursor, opacity, tabs, Overview rows and the activity panel. Everything else
 (workspace preferences, keyboard, notifications, tray and server settings) applies at Save. Save writes the file and
-every window follows. Cancel or Escape puts this window back; with edits made, it asks "Discard changes?" first.
+every window follows. The GPU applies at Save too, but only to windows opened after it. Cancel or Escape puts this window back; with edits made, it asks "Discard changes?" first.
 
 While it saves, Jetty holds a hidden `.config.toml.jetty-lock` beside the file so that two windows (or a window and the
 tray) saving at once both land; the file stays afterwards and is safe to leave in place.
@@ -132,16 +132,19 @@ color as the scheme's background also turns translucent (a known limit).
 
 | Setting | Default | Range |
 |---|---|---|
-| `power_preference` | `"low"` | `low` (the low-power GPU, usually the integrated one), `high` (the high-performance GPU, usually the discrete one) or `none` (the renderer's own choice); applies to windows opened after a change |
+| `power_preference` | `"low"` | `low` (the low-power GPU, usually the integrated one), `high` (the high-performance GPU, usually the discrete one) or `none` (no preference: the first GPU wgpu finds, which can be a software renderer); applies to windows opened after a change |
 
 On a machine with more than one GPU, this picks the one a window renders on. Each window chooses when it opens, so an
 open window keeps its GPU. `low` saves power on a laptop. Choose `high` when the monitor is plugged into the discrete
 card, as on many desktops, where drawing on the integrated GPU costs a copy between cards. On a machine with one GPU
-it makes no difference.
+it makes no difference. `none` does not rank the GPUs at all: the window takes the first one wgpu finds, which can be
+a software renderer (such as lavapipe) and much slower.
 
-The environment variable `WGPU_POWER_PREF` (`low`, `high` or `none`) overrides the setting for the windows of that
-launch, for example `WGPU_POWER_PREF=high jetty`. Any other value is ignored, with a warning in the log, and the
-setting applies. With `JETTY_LOG=info`, each window logs the GPU it got, the preference and where the preference came
+Each window also reads the environment variable `WGPU_POWER_PREF` (`low`, `high` or `none`) from its own environment,
+and when it is set it overrides the setting, for example `WGPU_POWER_PREF=high jetty`. Windows the tray opens (the
+Overview, or a workspace opened from the tray) inherit the environment of the launch that started the server, so a
+`WGPU_POWER_PREF` on that launch reaches them too, for as long as that server runs. Any other value is ignored, with a
+warning in the log, and the setting applies. With `JETTY_LOG=info`, each window logs the GPU it got, the preference and where the preference came
 from.
 
 ## `[menus]`

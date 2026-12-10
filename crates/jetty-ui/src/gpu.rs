@@ -1,5 +1,6 @@
-//! The GPU a window asks for (issue #310): `WGPU_POWER_PREF`, when set to a value wgpu accepts,
-//! overrides `[gpu] power_preference` for that launch, and the setting's default is `low`.
+//! The GPU a window asks for (issue #310): `WGPU_POWER_PREF` in the window's own environment, when
+//! set to a value wgpu accepts, overrides `[gpu] power_preference`, and the setting's default is
+//! `low`. Windows the tray opens inherit the environment of the launch that started the server.
 //!
 //! This crate reads no environment: the composition root passes what wgpu's own parser,
 //! [`wgpu::PowerPreference::from_env`], returned. The preference goes into the window's

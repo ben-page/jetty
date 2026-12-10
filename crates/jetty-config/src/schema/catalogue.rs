@@ -459,7 +459,9 @@ static ENTRIES: &[Entry] = &[
         key: "gpu.power_preference",
         category: Category::TabsAndWindows,
         label: "GPU",
-        hint: Some("Which GPU a window asks for; WGPU_POWER_PREF overrides it for one launch"),
+        hint: Some(
+            "Which GPU a window asks for; WGPU_POWER_PREF in a window's environment overrides it",
+        ),
         kind: Kind::Choice(&[
             ("low", "Low power"),
             ("high", "High performance"),

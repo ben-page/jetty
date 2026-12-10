@@ -494,8 +494,9 @@ impl Check for OverviewSettings {}
 
 /// Which GPU a window asks for when it opens (`[gpu] power_preference`), on a
 /// machine with more than one. The client maps it to the renderer's own
-/// preference; `WGPU_POWER_PREF`, when set to a value the renderer accepts,
-/// overrides it for that launch.
+/// preference; `WGPU_POWER_PREF` in a window's environment, when set to a
+/// value the renderer accepts, overrides it for that window. Windows the tray
+/// opens inherit the environment of the launch that started the server.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 #[non_exhaustive]
@@ -505,7 +506,8 @@ pub enum PowerPreference {
     Low,
     /// The high-performance GPU, usually the discrete one.
     High,
-    /// No preference: the renderer's own choice.
+    /// No preference: the first GPU the renderer finds, unranked, which can be
+    /// a software renderer.
     None,
 }
 
