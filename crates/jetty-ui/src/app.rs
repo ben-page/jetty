@@ -560,6 +560,10 @@ pub struct ClientApp {
     _watcher: Option<Watcher>,
     /// Saves tab bar and font size choices to the config file; `None` if its thread did not start.
     settings_writer: Option<persist::SettingsWriter>,
+    /// The writer's reply to the settings dialog's Save, until it comes.
+    /// The window holds it, not the dialog, so a Save applies whatever
+    /// became of the dialog meanwhile (`settings_view::poll_save`).
+    pending_save: Option<std::sync::mpsc::Receiver<persist::SaveReply>>,
     settings_rx: Receiver<Result<Settings, ConfigError>>,
     /// The last load's error (at start or on a reload), until a good reload;
     /// the settings dialog shows it above its pages.
@@ -782,6 +786,7 @@ impl ClientApp {
             profiles,
             _watcher: watcher,
             settings_writer,
+            pending_save: None,
             settings_rx,
             config_error: None,
             settings_path: opts.settings_path,
@@ -956,7 +961,8 @@ impl ClientApp {
         self.notice = Some((text.into(), Instant::now()));
     }
 
-    /// Applies settings changes from the watcher.
+    /// Applies the watcher's reloads, then a Save's reply: in one frame the
+    /// reply wins over a reload read before the Save wrote.
     fn reload_settings(&mut self) {
         let failed = self
             .settings_writer
@@ -968,6 +974,7 @@ impl ClientApp {
         while let Ok(r) = self.settings_rx.try_recv() {
             self.apply_reload(r);
         }
+        self.poll_save();
     }
 
     /// One read of the config file, by the watcher or after a Save: good

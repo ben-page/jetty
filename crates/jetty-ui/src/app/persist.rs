@@ -144,7 +144,8 @@ impl SettingsWriter {
                             }
                             Ok(Ok(_)) => {}
                         }
-                        // The dialog may have gone; nobody then wants the answer.
+                        // The window may have closed; nobody then wants the
+                        // answer.
                         let _ = reply.send(result);
                         wake.request_repaint();
                     }

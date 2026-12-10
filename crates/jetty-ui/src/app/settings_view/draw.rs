@@ -76,11 +76,14 @@ const FIRST_PROFILE: &str = "First profile";
 
 /// Shows the settings dialog for one frame and says what the user did.
 /// Escape is Cancel, unless it closes an open drop-down; on the "Discard
-/// changes?" prompt it is Keep editing. `reload_error` is the config file's
-/// last reload error, shown above the pages.
+/// changes?" prompt it is Keep editing. `save_pending` disables Save (any
+/// Save of the window's, this dialog's or an earlier one's); the pages are
+/// read-only while this dialog's own Save is pending. `reload_error` is the
+/// config file's last reload error, shown above the pages.
 pub(in crate::app) fn show_settings(
     ctx: &Context,
     d: &mut SettingsDialog,
+    save_pending: bool,
     profiles: &[Profile],
     chrome: &ChromeColors,
     reload_error: Option<&str>,
@@ -88,7 +91,6 @@ pub(in crate::app) fn show_settings(
     // Escape that closes a drop-down is the drop-down's.
     let popup_open = Popup::is_any_open(ctx);
     let asking = d.confirm_discard;
-    let saving = d.saving.is_some();
     let mut changed = false;
     let mut open_config = false;
     let body = |ui: &mut Ui| {
@@ -109,7 +111,7 @@ pub(in crate::app) fn show_settings(
             (keep, ui.button("Discard").clicked())
         } else {
             let cancel = ui.button("Cancel").clicked();
-            let save = ui.add_enabled(!saving, Button::new("Save")).clicked();
+            let save = ui.add_enabled(!save_pending, Button::new("Save")).clicked();
             (cancel, save)
         }
     });
@@ -161,7 +163,7 @@ fn body(
             ui.set_min_size(rest);
             prompt::notices(ui, reload_error, d.error.as_deref(), chrome);
             // The pages are read-only while a Save is pending.
-            ui.add_enabled_ui(d.saving.is_none(), |ui| {
+            ui.add_enabled_ui(!d.saving, |ui| {
                 changed = pane(ui, d, profiles, chrome);
             });
         });

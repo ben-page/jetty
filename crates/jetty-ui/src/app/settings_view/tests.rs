@@ -526,9 +526,12 @@ fn numbers_snap_to_the_step_and_range() {
 // Save, Cancel and the discard prompt.
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
-use super::persist::SettingsWriter;
+use super::persist::{SaveReply, SettingsWriter};
+
+mod save_after_close;
 
 /// A key press of `key`.
 fn press(key: egui::Key) -> Vec<Event> {
@@ -614,14 +617,39 @@ fn save_writes_the_draft_and_closes_on_ok() {
 /// Waits (at most ten seconds) for the writer's reply to the Save in
 /// progress, and hands it back to the dialog for its next frame to read.
 fn await_reply(app: &mut ClientApp) {
-    let d = the_dialog(app);
-    let rx = d.saving.take().expect("a Save in progress");
+    let held = hold_reply(app);
+    release(&held);
+}
+
+/// The writer's reply to the Save in progress, held back from the app (the
+/// first) and the sender of the relay the app reads instead (the second),
+/// which says nothing until [`release`]: the app keeps a Save pending.
+type HeldReply = (Receiver<SaveReply>, Sender<SaveReply>);
+
+/// Holds the writer's reply to the Save in progress back from the app.
+fn hold_reply(app: &mut ClientApp) -> HeldReply {
+    let rx = app.pending_save.take().expect("a Save in progress");
+    let (tx, relay) = std::sync::mpsc::channel();
+    app.pending_save = Some(relay);
+    (rx, tx)
+}
+
+/// Waits (at most ten seconds) for the held reply and passes it on, for the
+/// app's next poll to read.
+fn release((rx, tx): &HeldReply) {
     let reply = rx
         .recv_timeout(Duration::from_secs(10))
         .expect("the writer replies");
-    let (tx, relay) = std::sync::mpsc::channel();
     tx.send(reply).expect("the relay holds the receiver");
-    d.saving = Some(relay);
+}
+
+/// A Save pending, as `save_settings` leaves one with a writer, whose
+/// reply the test sends.
+fn pending_save(app: &mut ClientApp) -> Sender<SaveReply> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.pending_save = Some(rx);
+    the_dialog(app).saving = true;
+    tx
 }
 
 /// What `logic` and then `ui` do with the settings in one frame: `logic`'s
@@ -759,14 +787,14 @@ fn a_pending_save_keeps_the_dialog_open_and_disables_save() {
     let mut app = ClientApp::for_test();
     open(&mut app);
     set(&mut app, "tabs.style", SettingValue::Str("scroll".into()));
-    let (tx, rx) = std::sync::mpsc::channel();
-    the_dialog(&mut app).saving = Some(rx);
+    let tx = pending_save(&mut app);
     // Save is disabled: a click on it starts nothing.
     let out = app.show_dialog(big(), 4, Vec::new());
     let at = button(&out, "Save").center();
     click(&mut app, big(), at);
     assert!(app.dialog.is_open());
-    assert!(the_dialog(&mut app).saving.is_some());
+    assert!(the_dialog(&mut app).saving);
+    assert!(app.pending_save.is_some());
     assert!(the_dialog(&mut app).error.is_none());
     let mut saved = app.settings.clone();
     saved.tabs.style = TabStyle::Scroll;
@@ -789,8 +817,7 @@ fn a_save_reply_asks_for_the_next_frame_at_once() {
     let mut app = ClientApp::for_test();
     open(&mut app);
     set(&mut app, "tabs.style", SettingValue::Str("scroll".into()));
-    let (tx, rx) = std::sync::mpsc::channel();
-    the_dialog(&mut app).saving = Some(rx);
+    let tx = pending_save(&mut app);
     // Frames until the dialog is settled and asks for nothing but the
     // pending Save's backstop.
     let out = app.show_dialog(big(), 6, Vec::new());
@@ -808,8 +835,7 @@ fn a_saved_file_that_does_not_read_back_shows_the_error() {
     let mut app = ClientApp::for_test();
     open(&mut app);
     set(&mut app, "tabs.style", SettingValue::Str("scroll".into()));
-    let (tx, rx) = std::sync::mpsc::channel();
-    the_dialog(&mut app).saving = Some(rx);
+    let tx = pending_save(&mut app);
     let error = jetty_config::ConfigError::Invalid {
         path: PathBuf::from("/x/config.toml"),
         message: "changed under us".into(),
@@ -838,18 +864,15 @@ fn a_stopped_writer_is_an_error() {
     app.show_dialog(big(), 1, Vec::new());
     let e = the_dialog(&mut app).error.clone().expect("an error");
     assert!(e.contains("writer stopped"), "{e}");
-    assert!(the_dialog(&mut app).saving.is_none());
+    assert!(!the_dialog(&mut app).saving);
+    assert!(app.pending_save.is_none());
     // A reply that never comes.
-    let (tx, rx) = std::sync::mpsc::channel();
-    {
-        let d = the_dialog(&mut app);
-        d.error = None;
-        d.saving = Some(rx);
-    }
-    drop(tx);
+    the_dialog(&mut app).error = None;
+    drop(pending_save(&mut app));
     app.show_dialog(big(), 1, Vec::new());
+    assert!(app.pending_save.is_none());
     let d = the_dialog(&mut app);
-    assert!(d.saving.is_none());
+    assert!(!d.saving);
     assert!(
         d.error
             .as_deref()
@@ -874,7 +897,7 @@ fn a_save_error_keeps_the_dialog_and_the_draft() {
     assert!(app.dialog.is_open());
     assert!(the_dialog(&mut app).draft.is_dirty());
     assert!(
-        the_dialog(&mut app).saving.is_none(),
+        !the_dialog(&mut app).saving && app.pending_save.is_none(),
         "Save is enabled again"
     );
     let out = app.show_dialog(big(), 2, Vec::new());
@@ -954,7 +977,7 @@ fn enter_commits_nothing() {
     app.show_dialog(big(), 4, press(egui::Key::Enter));
     std::thread::sleep(Duration::from_millis(200));
     assert!(app.dialog.is_open());
-    assert!(the_dialog(&mut app).saving.is_none(), "no batch queued");
+    assert!(app.pending_save.is_none(), "no batch queued");
     assert!(the_dialog(&mut app).draft.is_dirty());
     assert!(!path.exists(), "nothing written");
 }

@@ -240,6 +240,9 @@ fn settled_ctx() -> egui::Context {
 
 impl ClientApp {
     /// An app with no workspace yet; see the module docs for what it lacks.
+    // One field per line, as `ClientApp::new` sets them; splitting it would
+    // only scatter the fields.
+    #[allow(clippy::too_many_lines)]
     pub(super) fn for_test() -> Self {
         let ctx = settled_ctx();
         let settings = Settings::default();
@@ -261,6 +264,7 @@ impl ClientApp {
             profiles: ProfileState::load(&settings),
             _watcher: None,
             settings_writer: None,
+            pending_save: None,
             settings_rx,
             config_error: None,
             settings_path: std::path::PathBuf::new(),
