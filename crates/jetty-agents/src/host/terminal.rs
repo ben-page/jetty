@@ -50,7 +50,7 @@ pub(super) struct Terminal {
 }
 
 /// Where one [`drive`] sends its events: activity is collected and sent as one
-/// [`AgentEvent::Activity`] (R26), flushed before any other event so the order holds, and at the
+/// [`AgentEvent::Activity`], flushed before any other event so the order holds, and at the
 /// end.
 struct Out<'a> {
     sink: &'a dyn AgentSink,

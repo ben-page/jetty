@@ -39,12 +39,13 @@ use std::time::Duration;
 
 use anyhow::Context;
 use jetty_agents::{
-    AgentHost, AgentService, AgentsError, ClaudeCodeAdapter, ClaudeConfig, GenericAdapter,
+    AgentHost, AgentHostError, AgentService, CLAUDE_CODE_ID, ClaudeCodeAdapter, ClaudeConfig,
+    GenericAdapter,
 };
 use jetty_config::StatusSettings;
 use jetty_context::{GitProvider, HostConfig, HostSpawner};
 use jetty_core::StatusThresholds;
-use jetty_core::agent::{AdapterId, AgentAdapter, MAX_HOOK_PAYLOAD};
+use jetty_core::agent::{AdapterId, AgentAdapter, AgentError, MAX_HOOK_PAYLOAD};
 use jetty_persist::{JsonConsentStore, JsonSessionStore};
 use jetty_platform::{
     PlatformError, config_path, connect_at, create_private_dir_all, listen_at, lock_server,
@@ -136,8 +137,8 @@ fn main() -> anyhow::Result<ExitCode> {
 
 /// The adapter a bare `jetty-server hook` is for: the global hooks Jetty wrote
 /// before hook commands named their adapter were Claude Code's.
-fn bare_hook_adapter() -> AdapterId {
-    AdapterId::claude_code()
+fn bare_hook_adapter() -> Result<AdapterId, AgentError> {
+    AdapterId::new(CLAUDE_CODE_ID)
 }
 
 /// `jetty-server hook [<adapter-id>]`: reads a hook payload from `stdin` (at
@@ -162,7 +163,7 @@ fn hook_client(
     let Some(terminal) = terminal.to_str().and_then(|t| t.parse::<u64>().ok()) else {
         return ExitCode::SUCCESS;
     };
-    let Ok(id) = adapter.map_or_else(|| Ok(bare_hook_adapter()), AdapterId::new) else {
+    let Ok(id) = adapter.map_or_else(bare_hook_adapter, AdapterId::new) else {
         return ExitCode::SUCCESS;
     };
     let (done_tx, done) = crossbeam_channel::bounded(1);
@@ -239,7 +240,7 @@ const DELETED_MARK: &str = " (deleted)";
 /// itself, or, when Linux marks it [`DELETED_MARK`] after an upgrade in
 /// place, the same path without the mark if `exists` finds a file there now
 /// (the new build). `None` otherwise: no hook command, so no launch plan and
-/// no consent offer, rather than hooks naming a file that is gone (R23).
+/// no consent offer, rather than hooks naming a file that is gone.
 fn hook_exe(exe: &Path, exists: impl Fn(&Path) -> bool) -> Option<PathBuf> {
     match exe.to_str().and_then(|s| s.strip_suffix(DELETED_MARK)) {
         Some(live) => exists(Path::new(live)).then(|| PathBuf::from(live)),
@@ -309,15 +310,15 @@ fn start_agents(
 /// at all (logged).
 fn start_host(
     socket: &Path,
-    start: impl Fn(Option<PathBuf>) -> Result<Arc<AgentHost>, AgentsError>,
+    start: impl Fn(Option<PathBuf>) -> Result<Arc<AgentHost>, AgentHostError>,
 ) -> Option<(Arc<AgentHost>, Option<String>)> {
-    let not_started = |e: AgentsError| {
+    let not_started = |e: AgentHostError| {
         tracing::warn!(error = %e, "agent host not started; no agent features");
         None
     };
     match start(Some(socket.to_path_buf())) {
         Ok(host) => Some((host, socket.to_str().map(str::to_owned))),
-        Err(e @ AgentsError::Listen { .. }) => {
+        Err(e @ AgentHostError::Listen { .. }) => {
             tracing::warn!(error = %e, "no hook socket; agents are followed without hooks");
             start(None).map_or_else(not_started, |host| Some((host, None)))
         }
@@ -653,7 +654,7 @@ mod tests {
     const PAYLOAD: &str =
         r#"{"hook_event_name":"SessionStart","session_id":"s-1","tool_response":"dropped"}"#;
 
-    /// R23: after an upgrade in place `/proc/self/exe` reads
+    /// After an upgrade in place `/proc/self/exe` reads
     /// "<path> (deleted)"; the hook command names the new file at `<path>`,
     /// and no file there means no hook command at all.
     #[test]
@@ -728,6 +729,59 @@ mod tests {
             config_dir: PathBuf::from("/no/such/.claude"),
             hook_command: vec!["/opt/jetty/jetty-server".into(), "hook".into()],
         }))
+    }
+
+    /// The agent ids `profiles` name that none of `adapters` has.
+    fn unregistered_agents(
+        profiles: &[jetty_config::Profile],
+        adapters: &[Arc<dyn AgentAdapter>],
+    ) -> Vec<String> {
+        let ids: Vec<String> = adapters.iter().map(|a| a.id().to_string()).collect();
+        profiles
+            .iter()
+            .filter_map(|p| p.agent.clone())
+            .filter(|agent| !ids.contains(agent))
+            .collect()
+    }
+
+    #[test]
+    fn default_agent_profiles_name_registered_adapters() {
+        let profiles = jetty_config::default_profiles();
+        assert!(
+            profiles.iter().any(|p| p.agent.is_some()),
+            "no agent profile to check"
+        );
+        assert_eq!(
+            unregistered_agents(&profiles, &registered()),
+            Vec::<String>::new()
+        );
+    }
+
+    /// A profile that names no agent needs no adapter; one that names an absent adapter is found.
+    #[test]
+    fn unregistered_agents_ignores_profiles_without_one() {
+        let mut none = jetty_config::Profile::default();
+        none.name = "plain".into();
+        let mut gone = jetty_config::Profile::default();
+        gone.name = "gone".into();
+        gone.agent = Some("no-such-agent".into());
+        assert_eq!(
+            unregistered_agents(&[none, gone], &registered()),
+            ["no-such-agent"]
+        );
+    }
+
+    /// With no `HOME` there is no Claude Code adapter; the generic one is still registered, last.
+    #[test]
+    fn no_home_registers_only_the_generic_adapter() {
+        let adapters = registered_adapters(None);
+        let ids: Vec<String> = adapters.iter().map(|a| a.id().to_string()).collect();
+        assert_eq!(ids, ["generic"]);
+        let registered = registered()
+            .iter()
+            .map(|a| a.id().to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(registered, ["claude-code", "generic"]);
     }
 
     /// Runs the hook client for `adapter` (none: a bare `hook`) over `adapters`, as terminal 5.
@@ -975,7 +1029,7 @@ mod tests {
         let adapters = registered();
         let claude = adapters
             .iter()
-            .find(|a| a.id() == AdapterId::claude_code())
+            .find(|a| a.id() == AdapterId::new(CLAUDE_CODE_ID).expect("adapter id"))
             .unwrap();
         let reduced = |pad: usize| {
             claude

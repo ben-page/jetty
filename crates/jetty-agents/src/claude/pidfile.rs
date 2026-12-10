@@ -1,4 +1,4 @@
-//! Claude Code's undocumented `sessions/<pid>.json` (D8), read tolerantly.
+//! Claude Code's undocumented `sessions/<pid>.json`, read tolerantly.
 
 use jetty_core::agent::AgentSessionId;
 use serde_json::Value;

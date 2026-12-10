@@ -14,6 +14,9 @@ use jetty_core::agent::{
     MonitorContext,
 };
 
+/// The id of the Claude Code adapter, which is also the `app` it reports in OSC 7501 status.
+pub const CLAUDE_CODE_ID: &str = "claude-code";
+
 /// The `app` Claude Code reports in OSC 7501 status.
 const STATUS_APP: &str = "claude-code";
 
@@ -67,7 +70,7 @@ impl ClaudeCodeAdapter {
             Vec::new()
         } else {
             let mut argv = config.hook_command.clone();
-            argv.push(AdapterId::claude_code().as_str().to_owned());
+            argv.push(CLAUDE_CODE_ID.to_owned());
             argv
         };
         Self { config, hook_argv }
@@ -81,7 +84,7 @@ impl ClaudeCodeAdapter {
 ///
 /// Each character that is not an ASCII letter or digit becomes one `-` per UTF-16 unit, as
 /// Claude's JavaScript `replace(/[^a-zA-Z0-9]/g, "-")` does; for ASCII that is one per byte.
-pub fn encode_project_dir(cwd: &str) -> Option<String> {
+pub(crate) fn encode_project_dir(cwd: &str) -> Option<String> {
     let mut out = String::with_capacity(cwd.len());
     for c in cwd.chars() {
         if c.is_ascii_alphanumeric() {
@@ -126,9 +129,18 @@ pub(crate) fn is_claude_process(p: &ForegroundProcess) -> bool {
             }))
 }
 
+/// [`CLAUDE_CODE_ID`] as an [`AdapterId`].
+#[allow(
+    clippy::expect_used,
+    reason = "the constant is a valid id; a test checks it"
+)]
+fn claude_code_id() -> AdapterId {
+    AdapterId::new(CLAUDE_CODE_ID).expect("CLAUDE_CODE_ID is a valid adapter id")
+}
+
 impl AgentAdapter for ClaudeCodeAdapter {
     fn id(&self) -> AdapterId {
-        AdapterId::claude_code()
+        claude_code_id()
     }
 
     fn display_name(&self) -> String {
@@ -180,7 +192,7 @@ impl AgentAdapter for ClaudeCodeAdapter {
 }
 
 impl AgentIntegration for ClaudeCodeAdapter {
-    /// The guarded hooks block (D12) added to `<config_dir>/settings.json`; `None` without a hook
+    /// The guarded hooks block added to `<config_dir>/settings.json`; `None` without a hook
     /// command or when the path is not UTF-8 (a lossy path would name another file).
     fn global_integration(&self) -> Option<GlobalIntegration> {
         if self.hook_argv.is_empty() {
@@ -266,10 +278,10 @@ mod tests {
     #[test]
     fn claude_detection_order() {
         let a = adapter();
-        assert_eq!(a.id(), AdapterId::claude_code());
+        assert_eq!(a.id(), claude_code_id());
         assert_eq!(a.display_name(), "Claude Code");
         let profile = DetectContext {
-            profile_adapter: Some(AdapterId::claude_code()),
+            profile_adapter: Some(claude_code_id()),
             foreground: Some(fg("claude", &["claude"])),
             status_app: Some("claude-code".into()),
         };

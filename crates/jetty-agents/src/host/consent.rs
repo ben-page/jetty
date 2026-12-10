@@ -1,4 +1,4 @@
-//! The consent question (D5, R15): when to ask about an adapter's global integration, and the
+//! The consent question: when to ask about an adapter's global integration, and the
 //! user's answers.
 
 use std::collections::HashSet;
@@ -41,7 +41,7 @@ impl Consent {
 
     /// Whether the user may be asked about `id` now: not `Never`, not "not now", not asked
     /// already in this run. A stored `Added` does not stop a question: the caller asks only when
-    /// the integration is missing, and then it was removed or went stale (R15).
+    /// the integration is missing, and then it was removed or went stale.
     fn may_ask(&self, id: &AdapterId) -> bool {
         let never = self
             .stored

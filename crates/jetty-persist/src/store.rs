@@ -243,7 +243,7 @@ mod tests {
         // Written only when known, and read back.
         let mut with = rec(1);
         with.agent = Some(AgentSessionRef {
-            adapter: AdapterId::claude_code(),
+            adapter: AdapterId::new("claude-code").expect("adapter id"),
             session: AgentSessionId::new("s-1").unwrap(),
         });
         store.save(&[with.clone(), rec(2)]).unwrap();

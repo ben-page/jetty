@@ -135,7 +135,7 @@ fn finished(t: u64, k: &str, output: &str) -> AgentEvent {
 fn consent_needed(t: u64, path: &str) -> AgentEvent {
     AgentEvent::ConsentNeeded {
         terminal: id(t),
-        adapter: AdapterId::claude_code(),
+        adapter: AdapterId::new("claude-code").expect("adapter id"),
         agent_name: "Claude Code".into(),
         integration: GlobalIntegration {
             path: path.into(),
@@ -202,7 +202,7 @@ fn detected_agent_names_tab_and_reaches_view() {
     let (mut c, t) = attach(&h.server);
     h.inject(AgentEvent::Detected {
         terminal: id(t),
-        adapter: AdapterId::claude_code(),
+        adapter: AdapterId::new("claude-code").expect("adapter id"),
         name: "Claude Code".into(),
     });
     let v = c.wait_workspace(|w| w.terminals[0].agent.is_some());
@@ -404,7 +404,7 @@ fn consent_request_held_until_terminal_shown() {
     assert_eq!(
         cmd,
         AgentCmd::Consent {
-            adapter: AdapterId::claude_code(),
+            adapter: AdapterId::new("claude-code").expect("adapter id"),
             choice: ConsentChoiceCore::NotNow,
         }
     );
@@ -491,7 +491,7 @@ fn profile_launch_gets_hook_settings() {
         place: LaunchPlace::NewTab,
     });
     let (adapter, req) = h.plans.recv_timeout(LIVENESS).expect("a launch plan");
-    assert_eq!(adapter, AdapterId::claude_code());
+    assert_eq!(adapter, AdapterId::new("claude-code").expect("adapter id"));
     assert_eq!(req.argv, ["true"]);
     assert!(h.plans.try_recv().is_err(), "the shell launch got no plan");
 
@@ -530,7 +530,7 @@ fn profile_launch_gets_hook_settings() {
     assert!(
         matches!(
             &cmd,
-            AgentCmd::TerminalStarted { profile_adapter: Some(a), .. } if *a == AdapterId::claude_code()
+            AgentCmd::TerminalStarted { profile_adapter: Some(a), .. } if *a == AdapterId::new("claude-code").expect("adapter id")
         ),
         "{cmd:?}"
     );

@@ -90,12 +90,6 @@ impl AdapterId {
     pub fn generic() -> Self {
         Self("generic".to_owned())
     }
-
-    /// The Claude Code adapter.
-    #[must_use]
-    pub fn claude_code() -> Self {
-        Self("claude-code".to_owned())
-    }
 }
 
 /// A terminal's foreground process, as the host sampled it.
@@ -376,7 +370,6 @@ mod tests {
         assert!(AdapterId::new(&"a".repeat(65)).is_err());
         assert!(AdapterId::new("a b").is_err());
         assert_eq!(AdapterId::generic().as_str(), "generic");
-        assert_eq!(AdapterId::claude_code().as_str(), "claude-code");
     }
 
     #[test]

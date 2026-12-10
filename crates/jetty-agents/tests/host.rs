@@ -17,8 +17,8 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use jetty_agents::{
-    AgentCmd, AgentEvent, AgentHost, AgentHostConfig, AgentService, AgentSink, ClaudeCodeAdapter,
-    ClaudeConfig, GenericAdapter, ProcessLookup,
+    AgentCmd, AgentEvent, AgentHost, AgentHostConfig, AgentService, AgentSink, CLAUDE_CODE_ID,
+    ClaudeCodeAdapter, ClaudeConfig, GenericAdapter, ProcessLookup,
 };
 use jetty_core::agent::{
     ActivityEvent, AdapterId, AgentAdapter, AgentInput, AgentIntegration, AgentMonitor,
@@ -159,7 +159,7 @@ impl Fixture {
         cfg: AgentHostConfig,
     ) -> Host {
         let adapters: Vec<Arc<dyn AgentAdapter>> =
-            vec![Arc::new(GenericAdapter::new()), Arc::new(self.adapter())];
+            vec![Arc::new(self.adapter()), Arc::new(GenericAdapter::new())];
         start_adapters(adapters, store, hook_socket, Box::new(procs), cfg)
     }
 }
@@ -338,13 +338,13 @@ fn detects_claude_by_process_and_streams_transcript() {
         detected,
         AgentEvent::Detected {
             terminal: t(1),
-            adapter: AdapterId::claude_code(),
+            adapter: AdapterId::new(CLAUDE_CODE_ID).unwrap(),
             name: "Claude Code".into(),
         }
     );
     h.expect("Session s-1", |e| session(e, "s-1"));
 
-    // Both lines arrive in one poll: one event carries both commands, in order (R26).
+    // Both lines arrive in one poll: one event carries both commands, in order.
     append(&fx.transcript, &(bash_line(2) + &bash_line(3)));
     let ev = h.expect("Activity", is_activity);
     let AgentEvent::Activity { terminal, events } = ev else {
@@ -417,7 +417,7 @@ fn spoofed_app_without_local_process_reads_nothing() {
         detected,
         AgentEvent::Detected {
             terminal: t(1),
-            adapter: AdapterId::claude_code(),
+            adapter: AdapterId::new(CLAUDE_CODE_ID).unwrap(),
             name: "Claude Code".into(),
         }
     );
@@ -431,7 +431,7 @@ fn spoofed_app_without_local_process_reads_nothing() {
     );
 }
 
-/// R22: a profile's command is `exec`ed by the login shell, so the foreground pid never changes
+/// A profile's command is `exec`ed by the login shell, so the foreground pid never changes
 /// while the process goes from `sh` to `claude`. The host looks the identity up again on ticks
 /// until the profile's monitor sees its agent, which then follows it: its pidfile names the
 /// session.
@@ -443,7 +443,7 @@ fn profile_monitor_follows_its_agent_after_exec() {
     h.send(AgentCmd::TerminalStarted {
         terminal: t(1),
         cwd: Some("/w/p".into()),
-        profile_adapter: Some(AdapterId::claude_code()),
+        profile_adapter: Some(AdapterId::new(CLAUDE_CODE_ID).unwrap()),
     });
     h.send(AgentCmd::Foreground {
         terminal: t(1),
@@ -476,7 +476,7 @@ fn consent_needed_once_and_never_persists() {
         ev,
         AgentEvent::ConsentNeeded {
             terminal: t(1),
-            adapter: AdapterId::claude_code(),
+            adapter: AdapterId::new(CLAUDE_CODE_ID).unwrap(),
             agent_name: "Claude Code".into(),
             integration,
         }
@@ -498,20 +498,20 @@ fn consent_needed_once_and_never_persists() {
 
     // "Not now" is remembered in memory only.
     h.send(AgentCmd::Consent {
-        adapter: AdapterId::claude_code(),
+        adapter: AdapterId::new(CLAUDE_CODE_ID).unwrap(),
         choice: ConsentChoiceCore::NotNow,
     });
     h.barrier();
     assert_eq!(store.items(), Vec::new());
 
     h.send(AgentCmd::Consent {
-        adapter: AdapterId::claude_code(),
+        adapter: AdapterId::new(CLAUDE_CODE_ID).unwrap(),
         choice: ConsentChoiceCore::Never,
     });
     h.barrier();
     assert_eq!(
         store.items(),
-        vec![(AdapterId::claude_code(), ConsentState::Never)]
+        vec![(AdapterId::new(CLAUDE_CODE_ID).unwrap(), ConsentState::Never)]
     );
     drop(h);
 
@@ -533,14 +533,14 @@ fn consent_needed_once_and_never_persists() {
     assert!(!fx.settings().exists(), "nothing was written");
 }
 
-/// R15: a stored `Added` whose hooks are no longer in the file (the user removed them, or Jetty
+/// A stored `Added` whose hooks are no longer in the file (the user removed them, or Jetty
 /// moved) asks again instead of writing silently; one whose hooks are there asks nothing.
 #[test]
 fn added_but_missing_integration_asks_again() {
     let fx = fixture();
     let store = MemStore::default();
     store
-        .save(&[(AdapterId::claude_code(), ConsentState::Added)])
+        .save(&[(AdapterId::new(CLAUDE_CODE_ID).unwrap(), ConsentState::Added)])
         .unwrap();
     fs::write(fx.settings(), "{}\n").unwrap();
     let h = fx.start(&store, None, procs("claude"));
@@ -572,7 +572,7 @@ fn consent_add_needs_a_pending_question() {
     let store = MemStore::default();
     let mut h = fx.start(&store, None, procs("claude"));
     let add = AgentCmd::Consent {
-        adapter: AdapterId::claude_code(),
+        adapter: AdapterId::new(CLAUDE_CODE_ID).unwrap(),
         choice: ConsentChoiceCore::Add,
     };
     h.send(add.clone());
@@ -583,7 +583,7 @@ fn consent_add_needs_a_pending_question() {
 
     h.ask_consent(1);
     h.send(AgentCmd::Consent {
-        adapter: AdapterId::claude_code(),
+        adapter: AdapterId::new(CLAUDE_CODE_ID).unwrap(),
         choice: ConsentChoiceCore::NotNow,
     });
     h.send(add);
@@ -600,7 +600,7 @@ fn settings_write_backs_up_and_is_idempotent() {
     fs::write(fx.settings(), original).unwrap();
     let mut h = fx.start(&store, None, procs("claude"));
     let add = AgentCmd::Consent {
-        adapter: AdapterId::claude_code(),
+        adapter: AdapterId::new(CLAUDE_CODE_ID).unwrap(),
         choice: ConsentChoiceCore::Add,
     };
     h.ask_consent(1);
@@ -616,7 +616,7 @@ fn settings_write_backs_up_and_is_idempotent() {
     assert_eq!(fs::read(&saved[0]).unwrap(), original);
     assert_eq!(
         store.items(),
-        vec![(AdapterId::claude_code(), ConsentState::Added)]
+        vec![(AdapterId::new(CLAUDE_CODE_ID).unwrap(), ConsentState::Added)]
     );
 
     // A second Add (no question pending) changes nothing and backs up nothing.
@@ -642,7 +642,7 @@ fn settings_write_creates_a_missing_file() {
     let mut h = fx.start(&store, None, procs("claude"));
     h.ask_consent(1);
     h.send(AgentCmd::Consent {
-        adapter: AdapterId::claude_code(),
+        adapter: AdapterId::new(CLAUDE_CODE_ID).unwrap(),
         choice: ConsentChoiceCore::Add,
     });
     let seen = h.barrier();
@@ -668,7 +668,7 @@ fn settings_write_keeps_symlink_and_mode() {
     let mut h = fx.start(&MemStore::default(), None, procs("claude"));
     h.ask_consent(1);
     h.send(AgentCmd::Consent {
-        adapter: AdapterId::claude_code(),
+        adapter: AdapterId::new(CLAUDE_CODE_ID).unwrap(),
         choice: ConsentChoiceCore::Add,
     });
     let seen = h.barrier();
@@ -695,7 +695,7 @@ fn settings_write_refuses_invalid_json() {
     let mut h = fx.start(&store, None, procs("claude"));
     h.ask_consent(1);
     h.send(AgentCmd::Consent {
-        adapter: AdapterId::claude_code(),
+        adapter: AdapterId::new(CLAUDE_CODE_ID).unwrap(),
         choice: ConsentChoiceCore::Add,
     });
     let seen = h.barrier();
@@ -728,20 +728,20 @@ fn a_failed_add_is_asked_again() {
     fs::write(fx.settings(), b"{ \"hooks\": not json").unwrap();
     let mut h = fx.start(&store, None, procs("claude"));
     h.ask_consent(1);
-    h.send(add(AdapterId::claude_code()));
+    h.send(add(AdapterId::new(CLAUDE_CODE_ID).unwrap()));
     h.expect("a Notice", is_notice);
     fs::write(fx.settings(), "{}\n").unwrap();
 
     h.claude_in(2);
     h.expect("ConsentNeeded again", is_consent_needed);
-    h.send(add(AdapterId::claude_code()));
+    h.send(add(AdapterId::new(CLAUDE_CODE_ID).unwrap()));
     let seen = h.barrier();
     assert!(seen.is_empty(), "{seen:?}");
     let written = fs::read(fx.settings()).unwrap();
     assert!(fx.adapter().integration_present(Some(&written)));
     assert_eq!(
         store.items(),
-        vec![(AdapterId::claude_code(), ConsentState::Added)]
+        vec![(AdapterId::new(CLAUDE_CODE_ID).unwrap(), ConsentState::Added)]
     );
 }
 
@@ -754,18 +754,18 @@ fn repeated_failed_adds_then_a_good_one() {
     let mut h = fx.start(&store, None, procs("claude"));
     h.ask_consent(1);
     for n in 2..=3 {
-        h.send(add(AdapterId::claude_code()));
+        h.send(add(AdapterId::new(CLAUDE_CODE_ID).unwrap()));
         h.expect("a Notice", is_notice);
         h.claude_in(n);
         h.expect("ConsentNeeded again", is_consent_needed);
     }
     fs::write(fx.settings(), "{}\n").unwrap();
-    h.send(add(AdapterId::claude_code()));
+    h.send(add(AdapterId::new(CLAUDE_CODE_ID).unwrap()));
     let seen = h.barrier();
     assert!(seen.is_empty(), "{seen:?}");
     assert_eq!(
         store.items(),
-        vec![(AdapterId::claude_code(), ConsentState::Added)]
+        vec![(AdapterId::new(CLAUDE_CODE_ID).unwrap(), ConsentState::Added)]
     );
     assert_eq!(backups(&fx.config, "settings.json").len(), 1);
 }
@@ -778,12 +778,12 @@ fn not_now_after_a_failed_add_stays_quiet() {
     fs::write(fx.settings(), b"{ \"hooks\": not json").unwrap();
     let mut h = fx.start(&store, None, procs("claude"));
     h.ask_consent(1);
-    h.send(add(AdapterId::claude_code()));
+    h.send(add(AdapterId::new(CLAUDE_CODE_ID).unwrap()));
     h.expect("a Notice", is_notice);
     h.claude_in(2);
     h.expect("ConsentNeeded again", is_consent_needed);
     h.send(AgentCmd::Consent {
-        adapter: AdapterId::claude_code(),
+        adapter: AdapterId::new(CLAUDE_CODE_ID).unwrap(),
         choice: ConsentChoiceCore::NotNow,
     });
     h.claude_in(3);
@@ -831,7 +831,7 @@ fn settings_write_failure_leaves_original() {
     let mut h = fx.start(&store, None, procs("claude"));
     h.ask_consent(1);
     h.send(AgentCmd::Consent {
-        adapter: AdapterId::claude_code(),
+        adapter: AdapterId::new(CLAUDE_CODE_ID).unwrap(),
         choice: ConsentChoiceCore::Add,
     });
     let seen = h.barrier();
@@ -1023,7 +1023,7 @@ fn an_old_global_hook_asks_once_and_add_leaves_one_entry_per_event() {
     let fx = fixture();
     let store = MemStore::default();
     store
-        .save(&[(AdapterId::claude_code(), ConsentState::Added)])
+        .save(&[(AdapterId::new(CLAUDE_CODE_ID).unwrap(), ConsentState::Added)])
         .unwrap();
     let old = r#"sh -c '[ -n \"$JETTY_HOOK_SOCKET\" ] && [ -x \"/opt/jetty/jetty-server\" ] && exec \"/opt/jetty/jetty-server\" hook; exit 0' 'jetty-server hook'"#;
     let entry = format!(r#"{{"hooks":[{{"type":"command","command":"{old}","async":true}}]}}"#);
@@ -1054,7 +1054,7 @@ fn an_old_global_hook_asks_once_and_add_leaves_one_entry_per_event() {
     h.claude_in(2);
     let seen = h.barrier();
     assert!(!seen.iter().any(is_consent_needed), "asked once: {seen:?}");
-    h.send(add(AdapterId::claude_code()));
+    h.send(add(AdapterId::new(CLAUDE_CODE_ID).unwrap()));
     let seen = h.barrier();
     assert!(seen.is_empty(), "{seen:?}");
 
@@ -1087,7 +1087,7 @@ fn launch_plan_comes_from_the_named_adapter() {
     };
     let plan = h
         .service
-        .launch_plan(&AdapterId::claude_code(), &req)
+        .launch_plan(&AdapterId::new(CLAUDE_CODE_ID).unwrap(), &req)
         .unwrap();
     assert_eq!(plan.args[0], "--settings");
     assert_eq!(h.service.launch_plan(&AdapterId::generic(), &req), None);
@@ -1292,12 +1292,11 @@ impl AgentIntegration for Scripted {
 /// A host over `adapters` and the generic one, with `scripted` in the foreground of the test's
 /// own pid.
 fn scripted_host(adapters: Vec<Scripted>) -> Host {
-    let mut all: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(GenericAdapter::new())];
-    all.extend(
-        adapters
-            .into_iter()
-            .map(|a| Arc::new(a) as Arc<dyn AgentAdapter>),
-    );
+    let mut all: Vec<Arc<dyn AgentAdapter>> = adapters
+        .into_iter()
+        .map(|a| Arc::new(a) as Arc<dyn AgentAdapter>)
+        .collect();
+    all.push(Arc::new(GenericAdapter::new()));
     start_adapters(
         all,
         &MemStore::default(),
@@ -1305,6 +1304,26 @@ fn scripted_host(adapters: Vec<Scripted>) -> Host {
         Box::new(procs("scripted")),
         SHORT,
     )
+}
+
+/// Detection asks adapters in the order they were registered, so the first that claims wins.
+#[test]
+fn detection_follows_registration_order() {
+    // An adapter whose id is "generic" is no special case: only registration order counts.
+    for order in [["s1", "s2"], ["s2", "s1"], ["generic", "s1"]] {
+        let h = scripted_host(order.iter().map(|id| Scripted::new(id)).collect());
+        h.claude_in(1);
+        let detected = h.expect("Detected", is_detected);
+        assert_eq!(
+            detected,
+            AgentEvent::Detected {
+                terminal: t(1),
+                adapter: AdapterId::new(order[0]).unwrap(),
+                name: format!("Scripted {}", order[0]),
+            },
+            "registered {order:?}"
+        );
+    }
 }
 
 fn is_detected(ev: &AgentEvent) -> bool {
@@ -1341,7 +1360,7 @@ fn a_panic_in_identity_leaves_the_other_adapters_working() {
         ev,
         AgentEvent::Detected {
             terminal: t(1),
-            adapter: AdapterId::claude_code(),
+            adapter: AdapterId::new(CLAUDE_CODE_ID).unwrap(),
             name: "Claude Code".into(),
         }
     );
@@ -1509,7 +1528,7 @@ fn a_dead_host_thread_sends_one_notice() {
     }
     h.send(AgentCmd::TerminalEnded { terminal: t(1) });
     let plan = h.service.launch_plan(
-        &AdapterId::claude_code(),
+        &AdapterId::new(CLAUDE_CODE_ID).unwrap(),
         &LaunchRequest {
             terminal: t(1),
             argv: vec!["claude".into()],

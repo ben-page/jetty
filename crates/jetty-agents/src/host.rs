@@ -35,7 +35,7 @@ use crate::service::{AgentCmd, AgentEvent, AgentService, AgentSink};
 use crate::{TICK_INTERVAL, settings_write};
 
 /// How often watched files are checked.
-pub const POLL_INTERVAL: Duration = Duration::from_millis(250);
+pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(250);
 /// The shortest interval the host runs at: a zero one would make its timers fire without pause.
 const MIN_INTERVAL: Duration = Duration::from_millis(1);
 /// The host thread's name.
@@ -80,7 +80,7 @@ impl Default for AgentHostConfig {
 
 /// Why the agent host could not start.
 #[derive(Debug, thiserror::Error)]
-pub enum AgentsError {
+pub enum AgentHostError {
     /// The hook socket could not be bound.
     #[error("cannot listen for hooks at {path}: {source}")]
     Listen {
@@ -107,7 +107,7 @@ pub trait ProcessLookup: Send {
 
 /// [`ProcessLookup`] from the OS (`/proc`).
 #[derive(Debug, Default)]
-pub struct SystemProcesses;
+pub(crate) struct SystemProcesses;
 
 impl ProcessLookup for SystemProcesses {
     fn foreground(&self, pid: u32) -> Option<ForegroundProcess> {
@@ -188,14 +188,14 @@ impl AgentHost {
     /// processes are read from the OS.
     ///
     /// # Errors
-    /// [`AgentsError::Listen`] if the hook socket cannot be bound (another server holds it);
-    /// [`AgentsError::Thread`] if a thread cannot start.
+    /// [`AgentHostError::Listen`] if the hook socket cannot be bound (another server holds it);
+    /// [`AgentHostError::Thread`] if a thread cannot start.
     pub fn start(
         adapters: Vec<Arc<dyn AgentAdapter>>,
         consent: Box<dyn ConsentStore + Send>,
         hook_socket: Option<PathBuf>,
         sink: Arc<dyn AgentSink>,
-    ) -> Result<Arc<Self>, AgentsError> {
+    ) -> Result<Arc<Self>, AgentHostError> {
         Self::start_with(
             adapters,
             consent,
@@ -219,7 +219,7 @@ impl AgentHost {
         sink: Arc<dyn AgentSink>,
         processes: Box<dyn ProcessLookup>,
         cfg: AgentHostConfig,
-    ) -> Result<Arc<Self>, AgentsError> {
+    ) -> Result<Arc<Self>, AgentHostError> {
         let (tx, rx) = unbounded();
         let hooks = hook_socket
             .map(|p| HookListener::start(&p, tx.clone(), cfg.hook_line_timeout.max(MIN_INTERVAL)))
@@ -229,7 +229,7 @@ impl AgentHost {
         thread::Builder::new()
             .name(THREAD_NAME.to_owned())
             .spawn(move || run_guarded(host, &rx, &*sink))
-            .map_err(|source| AgentsError::Thread {
+            .map_err(|source| AgentHostError::Thread {
                 name: THREAD_NAME.to_owned(),
                 source,
             })?;
@@ -275,7 +275,7 @@ impl AgentService for AgentHost {
 
 /// The state the host thread owns.
 struct HostThread {
-    /// Specific adapters first, generic last.
+    /// In registration order: detection asks them in turn and the first to claim wins.
     adapters: Vec<Registered>,
     sink: Arc<dyn AgentSink>,
     processes: Box<dyn ProcessLookup>,
@@ -286,14 +286,12 @@ struct HostThread {
 
 impl HostThread {
     fn new(
-        mut adapters: Vec<Registered>,
+        adapters: Vec<Registered>,
         consent: Box<dyn ConsentStore + Send>,
         sink: Arc<dyn AgentSink>,
         processes: Box<dyn ProcessLookup>,
         cfg: AgentHostConfig,
     ) -> Self {
-        let generic = AdapterId::generic();
-        adapters.sort_by_key(|a| a.id == generic);
         Self {
             adapters,
             sink,
@@ -540,7 +538,7 @@ impl HostThread {
 
     /// Whether `t`'s monitor was started for its profile and its foreground process is not yet
     /// one its adapter would detect by itself: the login shell before it `exec`s the profile's
-    /// command, which keeps the pid, so the server reports no change (R22).
+    /// command, which keeps the pid, so the server reports no change.
     fn awaits_agent_process(&self, t: &Terminal) -> bool {
         let Some(agent) = t.agent.as_ref() else {
             return false;

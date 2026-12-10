@@ -123,7 +123,7 @@ mod tests {
         m.set_detected_agent(
             agent,
             Some(AgentInfo {
-                adapter: AdapterId::claude_code(),
+                adapter: AdapterId::new("claude-code").expect("adapter id"),
                 name: "Claude Code".into(),
                 title: None,
                 session: None,
@@ -145,7 +145,7 @@ mod tests {
         assert_eq!(
             recs[1].agent,
             Some(AgentSessionRef {
-                adapter: AdapterId::claude_code(),
+                adapter: AdapterId::new("claude-code").expect("adapter id"),
                 session,
             })
         );

@@ -19,7 +19,7 @@ use jetty_platform::{
 };
 use serde_json::Value;
 
-use crate::host::{AgentsError, HostMsg};
+use crate::host::{AgentHostError, HostMsg};
 
 /// Longest line accepted, newline excluded.
 const MAX_LINE: usize = 64 * 1024;
@@ -45,8 +45,8 @@ impl HookListener {
         path: &Path,
         host: Sender<HostMsg>,
         line_timeout: Duration,
-    ) -> Result<Self, AgentsError> {
-        let listener = Arc::new(listen_at(path).map_err(|source| AgentsError::Listen {
+    ) -> Result<Self, AgentHostError> {
+        let listener = Arc::new(listen_at(path).map_err(|source| AgentHostError::Listen {
             path: path.to_path_buf(),
             source,
         })?);
@@ -55,7 +55,7 @@ impl HookListener {
         let accept = thread::Builder::new()
             .name(THREAD_NAME.to_owned())
             .spawn(move || accept_loop(&l, &host, &s, line_timeout))
-            .map_err(|source| AgentsError::Thread {
+            .map_err(|source| AgentHostError::Thread {
                 name: THREAD_NAME.to_owned(),
                 source,
             })?;

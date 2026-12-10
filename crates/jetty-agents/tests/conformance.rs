@@ -1,4 +1,5 @@
 //! Both adapters meet the `AgentAdapter` contract.
+#![allow(clippy::expect_used)]
 
 use std::path::PathBuf;
 
@@ -19,7 +20,9 @@ fn samples() -> Vec<DetectContext> {
             ..DetectContext::default()
         },
         DetectContext {
-            profile_adapter: Some(AdapterId::claude_code()),
+            profile_adapter: Some(
+                AdapterId::new(jetty_agents::CLAUDE_CODE_ID).expect("adapter id"),
+            ),
             ..DetectContext::default()
         },
         DetectContext {

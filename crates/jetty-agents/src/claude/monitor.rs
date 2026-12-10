@@ -1,7 +1,7 @@
 //! The Claude Code monitor: one terminal's state machine over pidfile, transcript and hooks.
 //!
 //! - A claude seen in the foreground (detection by process or profile, never by status app
-//!   alone) has its pidfile read at once and again on every tick (D8). The pidfile names the
+//!   alone) has its pidfile read at once and again on every tick. The pidfile names the
 //!   session; its transcript is `projects/<encoded cwd>/<id>.jsonl` when that folder lists it,
 //!   else it is looked for in every `projects/*` folder, else it is watched in the encoded folder
 //!   until it appears.

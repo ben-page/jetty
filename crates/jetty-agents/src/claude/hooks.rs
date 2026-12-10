@@ -73,7 +73,7 @@ pub(crate) fn plain_hook_command(hook_command: &[String]) -> Option<String> {
     Some(words.join(" "))
 }
 
-/// The guarded hook command for the global settings (D12): it runs the hook client only inside
+/// The guarded hook command for the global settings: it runs the hook client only inside
 /// Jetty (`JETTY_HOOK_SOCKET` set) and only while the executable exists, and always exits 0.
 ///
 /// [`HOOK_MARKER`] is passed as the script's `$0`, so the command carries it whatever the
@@ -118,7 +118,7 @@ pub fn hook_settings_json(hook_command: &[String]) -> String {
     settings_value(plain_hook_command(hook_command).as_deref()).to_string()
 }
 
-/// The settings block, pretty-printed, that runs the guarded hook command (D12): the exact text
+/// The settings block, pretty-printed, that runs the guarded hook command: the exact text
 /// the consent dialog shows for the global settings.
 pub(crate) fn global_hook_settings_json(hook_command: &[String]) -> String {
     format!(

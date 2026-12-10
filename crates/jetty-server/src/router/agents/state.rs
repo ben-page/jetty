@@ -282,7 +282,11 @@ mod tests {
             at_unix_ms: None,
         };
         assert_eq!(a.apply_activity(t, vec![ev]).len(), 1);
-        a.hold(t, AdapterId::claude_code(), ConsentView::default());
+        a.hold(
+            t,
+            AdapterId::new("claude-code").expect("adapter id"),
+            ConsentView::default(),
+        );
         a.hold(other, AdapterId::generic(), ConsentView::default());
         a.foreground(t, Some(7));
         a.status_app(t, Some("demo"));

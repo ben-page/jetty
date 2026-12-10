@@ -6,7 +6,7 @@ use jetty_core::agent::{
 };
 
 /// Adapter for programs with no specific support. It only claims a terminal; the router names the
-/// tab from the OSC 7501 root title (D10), so its monitor emits nothing. It has no launch plan
+/// tab from the OSC 7501 root title, so its monitor emits nothing. It has no launch plan
 /// and no integration.
 #[derive(Debug, Default)]
 pub struct GenericAdapter;
@@ -73,7 +73,10 @@ mod tests {
         assert_eq!(a.detect(&cx(None, Some("codex"))), Detection::ByStatusApp);
         assert_eq!(a.detect(&cx(None, Some(""))), Detection::No);
         assert_eq!(
-            a.detect(&cx(Some(AdapterId::claude_code()), None)),
+            a.detect(&cx(
+                Some(AdapterId::new(crate::CLAUDE_CODE_ID).unwrap()),
+                None
+            )),
             Detection::No
         );
         assert_eq!(a.detect(&cx(None, None)), Detection::No);
