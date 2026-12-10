@@ -358,13 +358,16 @@ fn command_text(command: &str) -> String {
     out
 }
 
-/// Which terminals' panels are open in this window. A terminal's panel is
-/// open by default once it has a detected agent, at least one activity
-/// entry, and `open_for_agents` is set (an agent found only by its
-/// status app has no activity source, and an empty panel would only take
-/// width from the terminal); a toggle overrides that for the terminal while
-/// it stays in this window (the state lives in this window's process only,
-/// ADR-0014).
+/// Which terminals' panels are open in this window. A terminal with a
+/// detected agent follows one choice for every agent terminal,
+/// `open_for_agents` (default off, so a panel never opens by itself
+/// mid-turn): its panel is open when that is set and it has at least one
+/// activity entry (an agent found only by its status app has no activity
+/// source, and an empty panel would only take width from the terminal).
+/// Toggling an agent's panel changes that choice, which the caller saves
+/// to the settings, so it holds in every window and after a reattach. A
+/// terminal without an agent opens its panel for itself only, while it stays
+/// in this window.
 #[derive(Debug, Default)]
 pub struct PanelOpen {
     overrides: HashMap<TerminalId, bool>,
@@ -381,28 +384,61 @@ impl PanelOpen {
         panels: &HashMap<TerminalId, ActivityPanel, P>,
         open_for_agents: bool,
     ) -> bool {
-        self.overrides.get(&term).copied().unwrap_or_else(|| {
-            open_for_agents
-                && terminals.get(&term).is_some_and(|v| v.agent.is_some())
-                && panels.get(&term).is_some_and(|p| p.entries().len() > 0)
-        })
+        if has_agent(term, terminals) {
+            return open_for_agents && commands(term, panels) > 0;
+        }
+        self.overrides.get(&term).copied().unwrap_or(false)
     }
 
-    /// Opens a closed panel or closes an open one.
+    /// Opens a closed panel or closes an open one. For a terminal with an
+    /// agent, returns the new `open_for_agents` for the caller to set and
+    /// save; for any other, opens or closes its own panel and returns `None`.
+    #[must_use]
     pub fn toggle<S: BuildHasher, P: BuildHasher>(
         &mut self,
         term: TerminalId,
         terminals: &HashMap<TerminalId, TerminalView, S>,
         panels: &HashMap<TerminalId, ActivityPanel, P>,
         open_for_agents: bool,
-    ) {
+    ) -> Option<bool> {
         let open = self.is_open(term, terminals, panels, open_for_agents);
+        if has_agent(term, terminals) {
+            return Some(!open);
+        }
         self.overrides.insert(term, !open);
+        None
     }
 
     /// Forgets the toggles of terminals that left the window.
     pub fn retain(&mut self, live: impl Fn(TerminalId) -> bool) {
         self.overrides.retain(|t, _| live(*t));
+    }
+}
+
+/// Whether `term` has a detected agent.
+fn has_agent<S: BuildHasher>(
+    term: TerminalId,
+    terminals: &HashMap<TerminalId, TerminalView, S>,
+) -> bool {
+    terminals.get(&term).is_some_and(|v| v.agent.is_some())
+}
+
+/// How many commands `term`'s panel lists (its activity entries).
+#[must_use]
+pub fn commands<P: BuildHasher>(
+    term: TerminalId,
+    panels: &HashMap<TerminalId, ActivityPanel, P>,
+) -> usize {
+    panels.get(&term).map_or(0, |p| p.entries().len())
+}
+
+/// The pill that opens a closed agent panel: "1 command", "N commands".
+#[must_use]
+pub fn commands_pill(n: usize) -> String {
+    if n == 1 {
+        "1 command".to_owned()
+    } else {
+        format!("{n} commands")
     }
 }
 
@@ -433,6 +469,12 @@ mod tests {
 
     fn ids(p: &ActivityPanel) -> Vec<(u64, &str)> {
         p.entries().map(|e| (e.id, e.command.as_str())).collect()
+    }
+
+    #[test]
+    fn the_pill_counts_commands() {
+        assert_eq!(commands_pill(1), "1 command");
+        assert_eq!(commands_pill(3), "3 commands");
     }
 
     #[test]
@@ -711,18 +753,23 @@ mod tests {
         );
         assert!(!open.is_open(t(1), &terminals, &panels, false));
 
-        // A toggle overrides the default for that terminal only.
-        open.toggle(t(1), &terminals, &panels, true);
-        open.toggle(t(2), &terminals, &panels, true);
-        assert!(!open.is_open(t(1), &terminals, &panels, true));
+        // Toggling an agent's panel is the choice for every agent terminal:
+        // the new value goes back to the caller, nothing is kept here.
+        assert_eq!(open.toggle(t(1), &terminals, &panels, true), Some(false));
+        assert_eq!(open.toggle(t(1), &terminals, &panels, false), Some(true));
+        assert!(open.is_open(t(1), &terminals, &panels, true));
+        assert!(!open.is_open(t(1), &terminals, &panels, false));
+        // A terminal without an agent opens its own panel, in this window.
+        assert_eq!(open.toggle(t(2), &terminals, &panels, true), None);
         assert!(open.is_open(t(2), &terminals, &panels, true));
         assert!(open.is_open(t(2), &terminals, &panels, false));
-        open.toggle(t(2), &terminals, &panels, true);
+        assert_eq!(open.toggle(t(2), &terminals, &panels, true), None);
         assert!(!open.is_open(t(2), &terminals, &panels, true));
 
-        // A terminal that leaves the window falls back to the default.
-        open.retain(|x| x != t(1));
-        assert!(open.is_open(t(1), &terminals, &panels, true));
+        // A terminal that leaves the window falls back to closed.
+        assert_eq!(open.toggle(t(2), &terminals, &panels, true), None);
+        open.retain(|x| x != t(2));
+        assert!(!open.is_open(t(2), &terminals, &panels, true));
 
         // The agent ends: the panel closes by default, entries or not.
         if let Some(v) = terminals.get_mut(&t(1)) {

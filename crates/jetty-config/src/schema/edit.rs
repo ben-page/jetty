@@ -22,6 +22,8 @@ pub enum SettingChange {
     TrayEnabled(bool),
     /// `activity_panel.width_px`.
     ActivityPanelWidth(f32),
+    /// `activity_panel.open_for_agents`: the user opened or closed an agent's panel.
+    ActivityPanelOpen(bool),
 }
 
 impl SettingChange {
@@ -35,6 +37,9 @@ impl SettingChange {
             Self::TrayEnabled(on) => ("tray.enabled", SettingValue::Bool(*on)),
             Self::ActivityPanelWidth(px) => {
                 ("activity_panel.width_px", SettingValue::from_f32(*px))
+            }
+            Self::ActivityPanelOpen(on) => {
+                ("activity_panel.open_for_agents", SettingValue::Bool(*on))
             }
         };
         SettingEdit {
@@ -450,6 +455,25 @@ mod tests {
         let s = loaded(&out);
         assert!((s.activity_panel.width_px - 420.5).abs() < f32::EPSILON);
         assert_eq!(s.activity_panel.side, PanelSide::Left);
+    }
+
+    #[test]
+    fn write_setting_sets_whether_the_panel_opens_for_agents() {
+        let out = changed(
+            "[activity_panel]\nside = \"left\"\n",
+            &SettingChange::ActivityPanelOpen(true),
+        );
+        let s = loaded(&out);
+        assert!(s.activity_panel.open_for_agents);
+        assert_eq!(s.activity_panel.side, PanelSide::Left);
+        let e = SettingChange::ActivityPanelOpen(false).edit();
+        assert_eq!(
+            (e.key, e.value),
+            (
+                "activity_panel.open_for_agents",
+                Some(SettingValue::Bool(false))
+            )
+        );
     }
 
     #[test]

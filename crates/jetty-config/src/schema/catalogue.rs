@@ -618,7 +618,7 @@ static ENTRIES: &[Entry] = &[
         key: "activity_panel.open_for_agents",
         category: Category::Agents,
         label: "Open the panel for agents",
-        hint: Some("The panel opens by itself for a detected agent, at its first command"),
+        hint: Some("Agents' panels are open; opening or closing one sets this"),
         kind: Kind::Switch,
         applies: Applies::Now,
         previews: false,

@@ -15,14 +15,17 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use egui::epaint::text::TextOptions;
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{
-    Align, Color32, CornerRadius, FontId, Frame, Galley, Label, Layout, Margin, Rect, RichText,
-    Role, ScrollArea, Sense, Stroke, TextStyle, Ui, UiBuilder, WidgetInfo, pos2, vec2,
+    Align, Align2, Color32, CornerRadius, FontId, Frame, Galley, Label, Layout, Margin, Rect,
+    RichText, Role, ScrollArea, Sense, Stroke, TextStyle, Ui, UiBuilder, WidgetInfo, pos2, vec2,
 };
-use jetty_config::PanelSide;
+use jetty_config::{PanelSide, SettingChange};
 use jetty_protocol::{EntryStateView, ServerMsg, TerminalId};
 
 use super::{ClientApp, Geometry, Link};
-use crate::activity::{ActivityPanel, OutputView, RowView, row_text, running_duration};
+use crate::activity::{
+    ActivityPanel, OutputView, RowView, commands, commands_pill, row_text, running_duration,
+};
+use crate::chrome::ChromeColors;
 use crate::menus::{Command, PanelItem};
 use crate::panes::{PANE_PAD, SCROLL_LANE};
 
@@ -40,6 +43,10 @@ const PAD: f32 = 6.0;
 const MARK_W: f32 = 18.0;
 /// Space between a row's command and its duration, in points.
 const GAP: f32 = 8.0;
+/// Space between the "N commands" pill and its pane's corner, in points.
+const PILL_MARGIN: f32 = 8.0;
+/// Space inside the "N commands" pill, in points.
+const PILL_PAD: egui::Vec2 = vec2(9.0, 3.0);
 
 /// The least width, in points, a pane keeps for its terminal beside a
 /// panel: [`MIN_GRID_COLS`] cells of `cell_w_px` physical pixels at `ppp`
@@ -244,20 +251,78 @@ impl ClientApp {
         panel_item(term, self.activity_panel_open(term), &self.geom)
     }
 
-    /// Opens or closes `term`'s activity panel in this window. The scratch
-    /// terminal has none.
+    /// Opens or closes `term`'s activity panel. For a terminal with an
+    /// agent that is the choice for every agent terminal: set here and saved
+    /// to `activity_panel.open_for_agents`, so every window and a reattach
+    /// follow it. The scratch terminal has none.
     pub(super) fn toggle_activity_panel(&mut self, term: TerminalId) {
         let scratch = self.ws.as_ref().and_then(|w| w.scratch.as_ref());
         if scratch.is_some_and(|s| s.term == term) {
             return;
         }
-        self.activity.open.toggle(
+        let chosen = self.activity.open.toggle(
             term,
             &self.statuses.terminals,
             &self.activity.panels,
             self.settings.activity_panel.open_for_agents,
         );
+        if let Some(open) = chosen {
+            self.settings.activity_panel.open_for_agents = open;
+            self.save_setting(SettingChange::ActivityPanelOpen(open));
+        }
         self.geom.valid = false;
+    }
+
+    /// Draws an "N commands" pill at the top of each active-tab pane whose
+    /// terminal has an agent, at least one command and its panel closed, in
+    /// the corner on the panel's side; a click opens the panel (the
+    /// discoverable way in, since the panel no longer opens by itself). None
+    /// while the Overview is open, under the shown scratch terminal, or on a
+    /// pane showing the search bar. Returns the command a click picked.
+    pub(super) fn draw_activity_pills(&self, ui: &Ui) -> Option<Command> {
+        if self.overview.is_some() {
+            return None;
+        }
+        let side = self.settings.activity_panel.side;
+        let searching = self.search.bar().map(|b| b.term);
+        let mut picked = None;
+        for &(term, _, outer) in self.geom.tab_panes() {
+            let n = commands(term, &self.activity.panels);
+            let agent = self
+                .statuses
+                .terminals
+                .get(&term)
+                .is_some_and(|v| v.agent.is_some());
+            if n == 0 || !agent || searching == Some(term) || self.activity_panel_open(term) {
+                continue;
+            }
+            let (pivot, at) = match side {
+                PanelSide::Left => (
+                    Align2::LEFT_TOP,
+                    outer.left_top() + vec2(PILL_MARGIN, PILL_MARGIN),
+                ),
+                _ => (
+                    Align2::RIGHT_TOP,
+                    outer.right_top() + vec2(-PILL_MARGIN, PILL_MARGIN),
+                ),
+            };
+            if self.geom.scratch.is_some_and(|r| r.contains(at)) {
+                continue;
+            }
+            let text = commands_pill(n);
+            let clicked = egui::Area::new(pill_id(term))
+                .order(egui::Order::Middle)
+                .pivot(pivot)
+                .fixed_pos(at)
+                .show(ui.ctx(), |ui| {
+                    commands_pill_ui(ui, &text, &self.chrome).clicked()
+                })
+                .inner;
+            if clicked {
+                picked = Some(Command::ToggleActivityPanel(term));
+            }
+        }
+        picked
     }
 
     /// Draws the active tab's open panels. Returns a command (a panel's
@@ -307,6 +372,32 @@ impl ClientApp {
         }
         picked
     }
+}
+
+/// The id of `term`'s "N commands" pill (an egui `Area`).
+pub(super) fn pill_id(term: TerminalId) -> egui::Id {
+    egui::Id::unique(("jetty-activity-pill", term.0))
+}
+
+/// The "N commands" pill: a quiet pill like an unselected tab, one step
+/// brighter under the pointer. Returns its response.
+fn commands_pill_ui(ui: &mut Ui, text: &str, colors: &ChromeColors) -> egui::Response {
+    let font = TextStyle::Button.resolve(ui.style());
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font, colors.tab_text);
+    let size = galley.size() + PILL_PAD * 2.0;
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let fill = if resp.hovered() {
+        colors.tab_hover
+    } else {
+        colors.tab
+    };
+    ui.painter().rect_filled(rect, size.y / 2.0, fill);
+    ui.painter()
+        .galley(rect.min + PILL_PAD, galley, colors.tab_text);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Show the agent's activity panel")
 }
 
 /// A panel's menu item: `open`, and too narrow when its pane is in the

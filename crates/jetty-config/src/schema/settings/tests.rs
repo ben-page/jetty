@@ -913,15 +913,16 @@ fn activity_panel_settings_validate() {
     let d = Settings::default().activity_panel;
     assert_eq!(d.side, PanelSide::Right);
     assert_eq!(d.width_px, 360.0);
-    assert!(d.open_for_agents);
+    // Opened by the user, never mid-turn by itself.
+    assert!(!d.open_for_agents);
     let p = write(
         &dir,
-        "[activity_panel]\nside = \"left\"\nwidth_px = 160.0\nopen_for_agents = false\n",
+        "[activity_panel]\nside = \"left\"\nwidth_px = 160.0\nopen_for_agents = true\n",
     );
     let s = load_strict(&p).unwrap().activity_panel;
     assert_eq!(s.side, PanelSide::Left);
     assert_eq!(s.width_px, 160.0);
-    assert!(!s.open_for_agents);
+    assert!(s.open_for_agents);
     let p = write(&dir, "[activity_panel]\nwidth_px = 1200.0\n");
     let s = load_strict(&p).unwrap().activity_panel;
     assert_eq!((s.side, s.width_px), (PanelSide::Right, 1200.0));

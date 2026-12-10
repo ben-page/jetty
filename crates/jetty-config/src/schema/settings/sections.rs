@@ -438,8 +438,9 @@ pub struct ActivityPanelSettings {
     pub side: PanelSide,
     /// Its width in points ([`ACTIVITY_PANEL_WIDTH_MIN`]..=[`ACTIVITY_PANEL_WIDTH_MAX`]). Default 360.0.
     pub width_px: f32,
-    /// Whether it opens by itself for a terminal with a detected agent.
-    /// Default `true`.
+    /// Whether it is open for terminals with a detected agent. Default
+    /// `false`: opening by itself mid-turn shrinks the agent's terminal
+    /// while it streams. Opening or closing an agent's panel sets it.
     pub open_for_agents: bool,
 }
 
@@ -448,7 +449,7 @@ impl Default for ActivityPanelSettings {
         Self {
             side: PanelSide::Right,
             width_px: 360.0,
-            open_for_agents: true,
+            open_for_agents: false,
         }
     }
 }

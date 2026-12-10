@@ -383,14 +383,9 @@ impl ClientApp {
         self.terms.insert(term, v);
     }
 
-    /// Opens `term`'s activity panel (as its toggle would) and lays out again.
+    /// Opens `term`'s activity panel (the real toggle) and lays out again.
     pub(super) fn open_panel(&mut self, term: TerminalId) {
-        self.activity.open.toggle(
-            term,
-            &self.statuses.terminals,
-            &self.activity.panels,
-            self.settings.activity_panel.open_for_agents,
-        );
+        self.toggle_activity_panel(term);
         self.relayout();
     }
 

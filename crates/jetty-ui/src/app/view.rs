@@ -256,7 +256,8 @@ impl ClientApp {
         // Before the pane widgets, so the scratch terminal's (registered
         // last) takes the clicks where it covers a panel.
         let from_panel = self.draw_activity_panels(ui);
-        let picked = self.pane_widgets(ui).or(from_panel);
+        let from_pill = self.draw_activity_pills(ui);
+        let picked = self.pane_widgets(ui).or(from_panel).or(from_pill);
         self.pointer(layer);
         self.update_selection_ranges();
         self.update_pane_focus();

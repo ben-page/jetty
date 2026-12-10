@@ -71,6 +71,25 @@ fn a_pending_position_save_holds_the_reloaded_value_back() {
 }
 
 #[test]
+fn a_pending_panel_choice_holds_the_reloaded_value_back() {
+    // The user opened an agent's panel; a reload of the file from before
+    // the write must not close it again.
+    let mut old = Settings::default();
+    old.activity_panel.open_for_agents = true;
+    let mut new = old.clone();
+    new.activity_panel.open_for_agents = false;
+    let held = hold_pending(new.clone(), &old, |s| {
+        s == PendingSetting::ActivityPanelOpen
+    });
+    assert!(held.activity_panel.open_for_agents);
+    assert!(
+        !hold_pending(new, &old, |_| false)
+            .activity_panel
+            .open_for_agents
+    );
+}
+
+#[test]
 fn a_pending_panel_width_holds_the_reloaded_value_back() {
     let mut old = Settings::default();
     old.activity_panel.width_px = 360.0;

@@ -36,6 +36,7 @@ pub(super) enum PendingSetting {
     TabStyle,
     TabPosition,
     ActivityPanelWidth,
+    ActivityPanelOpen,
 }
 
 /// Changes queued or being written, per setting.
@@ -45,6 +46,7 @@ struct Pending {
     tab_style: AtomicUsize,
     tab_position: AtomicUsize,
     activity_panel_width: AtomicUsize,
+    activity_panel_open: AtomicUsize,
     /// Variants this crate does not know yet (`SettingChange` is `#[non_exhaustive]`).
     /// Nothing reads it, so an unknown setting can hold back no other one.
     other: AtomicUsize,
@@ -57,6 +59,7 @@ impl Pending {
             SettingChange::TabStyle(_) => &self.tab_style,
             SettingChange::TabPosition(_) => &self.tab_position,
             SettingChange::ActivityPanelWidth(_) => &self.activity_panel_width,
+            SettingChange::ActivityPanelOpen(_) => &self.activity_panel_open,
             _ => &self.other,
         }
     }
@@ -180,6 +183,7 @@ impl SettingsWriter {
             PendingSetting::TabStyle => &self.pending.tab_style,
             PendingSetting::TabPosition => &self.pending.tab_position,
             PendingSetting::ActivityPanelWidth => &self.pending.activity_panel_width,
+            PendingSetting::ActivityPanelOpen => &self.pending.activity_panel_open,
         };
         counter.load(Ordering::Acquire) > 0
     }
@@ -371,6 +375,9 @@ pub(super) fn hold_pending(
     }
     if pending(PendingSetting::ActivityPanelWidth) {
         new.activity_panel.width_px = old.activity_panel.width_px;
+    }
+    if pending(PendingSetting::ActivityPanelOpen) {
+        new.activity_panel.open_for_agents = old.activity_panel.open_for_agents;
     }
     new
 }

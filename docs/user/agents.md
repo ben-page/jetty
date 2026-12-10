@@ -55,10 +55,13 @@ The activity panel lists the shell commands a detected agent runs, one row each:
 running, ■ interrupted), the command's first line and how long it ran. The newest is at the bottom, and the list
 follows it unless you scroll up. Click a row to show its output.
 
-- **It opens by itself** for a detected agent, at the agent's first command. Set `[activity_panel] open_for_agents =
-  false` to stop that.
-- **Show or hide it** with Pane › Activity panel, **Ctrl+Shift+Y** (`toggle_activity_panel`), or the right-click menu
-  of a tab or a pane. This changes one terminal's panel, in this window.
+- **It stays closed until you open it**, so it never takes width from an agent's terminal in the middle of a turn.
+  Once a detected agent has run a command, a quiet **"N commands"** pill shows at the top of its pane, on the panel's
+  side; click it to open the panel.
+- **Show or hide it** with the pill, Pane › Activity panel, **Ctrl+Shift+Y** (`toggle_activity_panel`), or the
+  right-click menu of a tab or a pane. For an agent, Jetty remembers your choice for every agent terminal, in every
+  window and after you reattach or restart: it saves `[activity_panel] open_for_agents` in `config.toml`. For a
+  terminal without an agent, it changes that terminal's panel in this window only.
 - **Side and width:** `[activity_panel] side` and `width_px`, or drag the panel's edge.
 - A pane too narrow to keep 20 columns of terminal beside the panel shows no panel.
 - The panel lists shell commands only, not file edits, reads or other tool calls, and not the commands of an agent's

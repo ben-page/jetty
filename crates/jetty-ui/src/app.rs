@@ -40,8 +40,10 @@
 //! highlights and the overlay),
 //! `select_mode` (keyboard select-and-copy: its keys, cursor and hint), and in
 //! tests only `test_support` (a `ClientApp` without a window, for routing
-//! tests), `pointer_tests` and `ime_tests`.
+//! tests), `pointer_tests`, `ime_tests` and `activity_tests`.
 
+#[cfg(test)]
+mod activity_tests;
 mod activity_view;
 mod banner;
 mod client_state;
