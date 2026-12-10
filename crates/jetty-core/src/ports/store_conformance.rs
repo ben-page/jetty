@@ -1,5 +1,5 @@
-//! The contract every store port implementation must meet: [`SessionStore`], [`ConsentStore`] and
-//! [`ClientStateStore`].
+//! The contract every store port implementation must meet: [`SessionStore`], [`ConsentStore`],
+//! [`ClientStateStore`] and [`LayoutStore`].
 //!
 //! These are test helpers: they panic (assert) on a violation, which is their purpose. They exist under
 //! `cfg(test)` and the `conformance` feature, for adapter crates' own tests. The contract is the rustdoc on
@@ -23,12 +23,15 @@
 use crate::time::UnixSeconds;
 use std::fmt::Debug;
 
-use super::{ClientStateStore, ConsentState, ConsentStore, SessionStore, StoreError};
+use super::{ClientStateStore, ConsentState, ConsentStore, LayoutStore, SessionStore, StoreError};
 use crate::agent::{AdapterId, AgentSessionId};
 use crate::client_state::{
     ClientState, DEFAULT_SCRATCH_HEIGHT, MAX_SCRATCH_HEIGHT, MIN_SCRATCH_HEIGHT,
 };
+use crate::context::RepoId;
 use crate::ids::SessionId;
+use crate::layout::SplitDir;
+use crate::saved::{SavedAgent, SavedLayout, SavedPane, SavedTab, SavedTerminal, SavedWorkspace};
 use crate::session::{AgentSessionRef, RECENTLY_CLOSED_CAP, SessionRecord};
 
 /// What a store does with what it is given.
@@ -220,6 +223,87 @@ pub fn client_state_store_conformance<S: ClientStateStore>(
         &|| store.load(),
         &|v| store.save(v),
         &ClientState::default(),
+        &samples,
+        retention,
+    );
+}
+
+/// A terminal with every field set, text a store might mangle.
+fn full_terminal() -> SavedTerminal {
+    SavedTerminal {
+        cwd: Some("/home/user/my project/\u{e9}t\u{e9}".to_owned()),
+        title: "\"quoted\" \\ back\\slash \u{2713} \u{1F680} title".to_owned(),
+        profile: Some("work".to_owned()),
+        command: vec![
+            "sh".to_owned(),
+            "-c".to_owned(),
+            "echo 'hi'; exec sh".to_owned(),
+        ],
+        agent: Some(SavedAgent {
+            adapter: AdapterId::new("claude-code").expect("adapter id"),
+            session: Some(AgentSessionId::new("0f3c-ab 12~").expect("valid session id")),
+        }),
+        running: Some("cargo test --workspace -- --nocapture".to_owned()),
+        held: Some("make watch".to_owned()),
+    }
+}
+
+/// A workspace named `name` with `tabs` single-terminal tabs, the first a split of a full and a bare terminal.
+fn saved_workspace(name: &str, tabs: usize) -> SavedWorkspace {
+    let leaf = |t| SavedPane::Leaf(t);
+    let split = SavedPane::Split {
+        dir: SplitDir::Down,
+        ratio: 0.25,
+        a: Box::new(leaf(full_terminal())),
+        b: Box::new(leaf(SavedTerminal::default())),
+    };
+    let mut all = vec![SavedTab {
+        tree: split,
+        focused: 1,
+        custom_title: Some("servers".to_owned()),
+    }];
+    all.extend((1..tabs).map(|i| SavedTab {
+        tree: leaf(SavedTerminal {
+            title: format!("terminal {i}"),
+            ..SavedTerminal::default()
+        }),
+        focused: 0,
+        custom_title: None,
+    }));
+    SavedWorkspace {
+        name: name.to_owned(),
+        renamed: tabs.is_multiple_of(2),
+        repo: Some(RepoId::new("/w/.git".to_owned())),
+        active_tab: tabs - 1,
+        tabs: all,
+        scratch: Some(full_terminal()),
+    }
+}
+
+/// Asserts that the stores `new` makes meet the [`LayoutStore`] contract. A new store loads an empty layout.
+/// See [`session_store_conformance`].
+///
+/// # Panics
+/// On any contract violation.
+pub fn layout_store_conformance<S: LayoutStore>(mut new: impl FnMut() -> S, retention: Retention) {
+    let store = new();
+    let layout = |ws: Vec<SavedWorkspace>| SavedLayout { workspaces: ws };
+    let samples = vec![
+        layout(vec![
+            saved_workspace("zeta", 5),
+            saved_workspace("alpha", 2),
+            saved_workspace("mid", 1),
+        ]),
+        layout(vec![saved_workspace("alpha", 1)]),
+        layout(vec![
+            saved_workspace("beta", 3),
+            saved_workspace("alpha", 1),
+        ]),
+    ];
+    check(
+        &|| store.load(),
+        &|v| store.save(v),
+        &SavedLayout::default(),
         &samples,
         retention,
     );

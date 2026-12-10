@@ -64,6 +64,11 @@ pub struct TerminalInfo {
     pub profile: Option<String>,
     /// The adapter the terminal was launched for, if any.
     pub agent: Option<AdapterId>,
+    /// The program and arguments it was launched with; empty for the shell.
+    pub launched: Vec<String>,
+    /// A command restored with its workspace and held behind the re-run prompt (ADR-0032), until the user runs or
+    /// dismisses it.
+    pub held: Option<String>,
     /// The terminal's context; `None` until the first answer.
     pub context: Option<TerminalContext>,
     /// The agent detected in the terminal, if any.

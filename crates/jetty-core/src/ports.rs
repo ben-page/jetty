@@ -7,6 +7,7 @@ use crate::agent::AdapterId;
 use crate::client_state::ClientState;
 use crate::context::{ContextFact, ContextKey, TerminalContext};
 use crate::ids::TerminalId;
+use crate::saved::SavedLayout;
 use crate::session::SessionRecord;
 
 #[cfg(any(test, feature = "conformance"))]
@@ -17,7 +18,7 @@ pub mod store_conformance;
 /// or `PathBuf` type: the adapter boxes its own cause, and passes the path as text.
 pub type StoreCause = Box<dyn std::error::Error + Send + Sync>;
 
-/// Errors from the store ports ([`SessionStore`], [`ClientStateStore`], [`ConsentStore`]).
+/// Errors from the store ports ([`SessionStore`], [`ClientStateStore`], [`ConsentStore`], [`LayoutStore`]).
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     /// The underlying storage failed. The one-line message is `<action> <path>: <cause>`.
@@ -90,6 +91,33 @@ pub trait SessionStore: Send {
     /// # Errors
     /// Returns [`StoreError`] if the store cannot be written, or holds a newer file.
     fn save(&self, items: &[SessionRecord]) -> Result<(), StoreError>;
+}
+
+/// Persistence of the saved workspace layouts (ADR-0032). A missing store loads empty.
+///
+/// Contract, for every implementation:
+/// - **Thread.** The server calls `load` once, on the thread that starts it, and `save` on the
+///   `jetty-persist` writer thread, which owns the store. The store is moved there, so it is [`Send`].
+/// - **Blocking.** Either call may block on storage. Neither may be called where blocking is unwelcome.
+/// - **`save`** replaces the whole content. A reader sees the old content or the new, never a mix, and a failed
+///   save leaves the old content whole.
+/// - **`load`** returns what was stored, or an empty [`SavedLayout`] when nothing was. It may clean up: remove
+///   leftover temp files of crashed saves, or move an unreadable file aside and report [`StoreError::Corrupt`];
+///   the next `load` is then empty.
+/// - **A newer file** is reported as [`StoreError::Newer`] by `load`, refused by `save`, and never changed or
+///   moved aside.
+pub trait LayoutStore: Send {
+    /// Loads the saved layouts, or an empty [`SavedLayout`] when nothing is stored.
+    ///
+    /// # Errors
+    /// Returns [`StoreError`] if the store cannot be read, is corrupt, or is newer than this build.
+    fn load(&self) -> Result<SavedLayout, StoreError>;
+
+    /// Replaces the stored layouts with `layout`.
+    ///
+    /// # Errors
+    /// Returns [`StoreError`] if the store cannot be written, or holds a newer file.
+    fn save(&self, layout: &SavedLayout) -> Result<(), StoreError>;
 }
 
 /// Persistence of [`ClientState`]. A missing store loads as the default.

@@ -40,6 +40,7 @@ mod invariants;
 mod names;
 mod overview;
 mod promote;
+mod restore;
 mod scratch;
 mod windows;
 mod workspaces;
@@ -328,6 +329,8 @@ impl Model {
                 command: CommandState::default(),
                 profile: launch.profile.clone(),
                 agent: launch.agent.clone(),
+                launched: launch.command.clone(),
+                held: None,
                 context: None,
                 detected: None,
                 attention: Attention::default(),

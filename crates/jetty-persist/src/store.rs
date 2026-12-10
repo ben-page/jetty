@@ -105,7 +105,7 @@ pub const MAX_PROFILE_NAME: usize = 256;
 
 /// Whether the wire accepts `name` as a session's profile: at most
 /// [`MAX_PROFILE_NAME`] characters and no NUL.
-fn is_valid_profile_name(name: &str) -> bool {
+pub(crate) fn is_valid_profile_name(name: &str) -> bool {
     name.chars().count() <= MAX_PROFILE_NAME && !name.contains('\0')
 }
 
@@ -142,7 +142,7 @@ impl From<RecordDto> for SessionRecord {
 }
 
 /// `value` as `convert` makes it; `None` (after calling `on_drop`) when `value` is there but `convert` refuses it.
-fn keep<T, U>(
+pub(crate) fn keep<T, U>(
     value: Option<T>,
     convert: impl FnOnce(T) -> Option<U>,
     on_drop: impl FnOnce(),
@@ -155,7 +155,7 @@ fn keep<T, U>(
 }
 
 /// A converter keeping the text only if `valid` accepts it.
-fn text_if(valid: impl Fn(&str) -> bool) -> impl FnOnce(String) -> Option<String> {
+pub(crate) fn text_if(valid: impl Fn(&str) -> bool) -> impl FnOnce(String) -> Option<String> {
     move |text| valid(&text).then_some(text)
 }
 

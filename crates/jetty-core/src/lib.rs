@@ -13,6 +13,7 @@ mod model;
 mod notify;
 mod pacer;
 mod ports;
+mod saved;
 mod session;
 mod status;
 mod text;
@@ -49,7 +50,10 @@ pub use notify::{
 pub use pacer::PushPacer;
 pub use ports::{
     ClientStateStore, ConsentState, ConsentStore, ContextProvider, ContextRetry, ContextService,
-    ContextSink, ContextSpawner, NewerOnce, SessionStore, StoreCause, StoreError,
+    ContextSink, ContextSpawner, LayoutStore, NewerOnce, SessionStore, StoreCause, StoreError,
+};
+pub use saved::{
+    SavedAgent, SavedLayout, SavedPane, SavedTab, SavedTerminal, SavedWorkspace, shell_line,
 };
 pub use session::{AgentSessionRef, RECENTLY_CLOSED_CAP, RecentlyClosed, SessionRecord};
 pub use status::{
@@ -65,6 +69,6 @@ pub mod conformance {
     pub use crate::agent::conformance::adapter_conformance;
     pub use crate::ports::store_conformance::{
         Retention, client_state_store_conformance, consent_store_conformance,
-        session_store_conformance,
+        layout_store_conformance, session_store_conformance,
     };
 }
