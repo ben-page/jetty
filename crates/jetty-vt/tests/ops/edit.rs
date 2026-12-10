@@ -52,6 +52,13 @@ fn ich_and_dch_repair_wide_pairs() {
 }
 
 #[test]
+fn dch_blanks_a_leading_spacer_instead_of_shifting_it() {
+    let terminal = run(5, 3, "abcd中\x1b[H\x1b[P".as_bytes());
+    all_narrow(&terminal, "bcd  ");
+    assert!(terminal.grid().rows()[0].wraps());
+}
+
+#[test]
 fn insert_mode_repairs_a_wide_char_pushed_off() {
     let terminal = run(5, 1, "abc中\x1b[1G\x1b[4hX".as_bytes());
     assert_eq!(text(&terminal, 0), "Xabc");

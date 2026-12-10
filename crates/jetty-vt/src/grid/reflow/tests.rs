@@ -52,6 +52,15 @@ fn rows_shrink_ends_the_line_at_the_last_kept_row() {
 }
 
 #[test]
+fn rows_shrink_blanks_the_leading_spacer_of_the_last_kept_row() {
+    let mut grid = grid(5, 3, 10, &["abcd>+", "中"]);
+    let _ = grid.resize_rows(1, cursor(0, 0));
+    assert_eq!(grid.rows()[0].cells()[4].kind(), CellKind::Narrow);
+    assert_eq!(wrapped(&grid), Vec::<u16>::new());
+    check_invariants(&grid);
+}
+
+#[test]
 fn rows_grow_pulls_from_history() {
     let mut grid = grid(5, 2, 10, &["a", "b", "c", "d"]);
     let resized = grid.resize_rows(4, cursor(1, 1));
@@ -210,6 +219,15 @@ fn the_last_kept_row_does_not_wrap() {
     assert_eq!(screen_text(&grid), ["abc", "def"]);
     assert!(!grid.rows()[1].wraps());
     check_invariants(&grid);
+}
+
+#[test]
+fn the_last_kept_row_blanks_a_leading_spacer() {
+    let mut grid = grid(6, 2, 10, &["x", "abcd中"]);
+    reflow(&mut grid, 5, cursor(0, 0));
+    assert_eq!(screen_text(&grid), ["x", "abcd"]);
+    assert_eq!(grid.rows()[1].cells()[4].kind(), CellKind::Narrow);
+    assert_eq!(wrapped(&grid), Vec::<u16>::new());
 }
 
 #[test]

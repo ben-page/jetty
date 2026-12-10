@@ -48,7 +48,7 @@ impl Grid {
             }
             self.rows.truncate(usize::from(rows));
             if let Some(last) = self.rows.last_mut() {
-                last.set_wraps(false);
+                last.end_line();
             }
             (cursor.row - pushed, -i32::from(pushed))
         } else {
@@ -141,7 +141,7 @@ impl Grid {
         self.rows = out.split_off(screen_top);
         self.rows.truncate(rows);
         if let Some(last) = self.rows.last_mut() {
-            last.set_wraps(false);
+            last.end_line();
         }
         let width = usize::from(cols);
         self.rows.resize_with(rows, || take_row(&mut spare, width));

@@ -169,6 +169,8 @@ Rulings: [plan 03](../superpowers/plans/2026-12-08-jetty-vt-03-modes-replies-eve
   Blanks are `Screen::blank()`: the pen's background only, never its attributes.
 - Every span an erase, insert or delete cuts repairs the wide pair at each end (`Grid::clear_wide_pair`); half a
   wide character is never left behind. Erasing a row's last column clears its soft wrap; shell marks never change.
+  A leading spacer sits only in the last column of a row that wraps: DCH turns it into a blank before it shifts the
+  row, and so does every wrap cleared because the row's continuation is gone (`Row::end_line`; #280).
 - Which operations clear the pending wrap is the table in
   [plan 02 § Pending-wrap rule](../superpowers/plans/2026-12-08-jetty-vt-02-grid.md#pending-wrap-rule-xterm-resetwrap-call-sites-fe8ad11).
   `ops::cursor::go_to` places the cursor by row and column (absolute moves, DECALN home, restore): with origin mode
