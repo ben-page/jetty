@@ -5,7 +5,7 @@
 //! once they have grown.
 
 use jetty_protocol::{CursorView, DecodedCell, Style, flags};
-use jetty_render::grid::GridView;
+use jetty_render::GridView;
 
 use super::{blank_cell, copy_cell};
 use crate::ime::PreeditCell;

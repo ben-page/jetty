@@ -135,7 +135,9 @@ impl RenderShared {
     }
 
     /// As [`RenderShared::new`], with an atlas that draws with the faces in `db` alone
-    /// ([`Atlas::with_font_db`]).
+    /// ([`Atlas::with_font_db`]). A hook for the GPU tests (`tests/gpu_smoke.rs`), which draw
+    /// with the font bundled for tests; not part of the API.
+    #[doc(hidden)]
     #[must_use]
     pub fn with_font_db(
         device: &wgpu::Device,
@@ -260,7 +262,8 @@ impl RenderShared {
         self.cpu.set_emoji_font(emoji);
     }
 
-    /// The installed font families (see [`Atlas::font_families`]).
+    /// The installed font families, read from the font database already in memory (no file
+    /// I/O): each face's first family name.
     #[must_use]
     pub fn font_families(&self) -> FontFamilies {
         self.cpu.font_families()

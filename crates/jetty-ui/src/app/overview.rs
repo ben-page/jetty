@@ -10,7 +10,7 @@ use std::time::Instant;
 use egui::Rect;
 use jetty_core::grid_dims;
 use jetty_protocol::{OverviewRequest, OverviewView, TermUpdate, TerminalId};
-use jetty_render::pipeline::RenderResources;
+use jetty_render::RenderResources;
 
 use super::commands::shows_in_tab;
 use super::empty_window::{CloseStep, Toggle};

@@ -10,7 +10,7 @@ use jetty_protocol::{
     AttachTo, ClientMsg, CursorView, KeyEvent, KeyKind, OverviewRequest, OverviewView, RowBuilder,
     StatusView, Style, TermUpdate, TerminalId, WorkspaceId,
 };
-use jetty_render::grid::GridView;
+use jetty_render::GridView;
 
 use super::dialogs::OverviewDialog;
 use super::overlay::{

@@ -89,7 +89,7 @@ impl SelRange {
 /// The visible cells of one terminal.
 ///
 /// Ownership: the app owns it and mutates it in place when a terminal update arrives; the
-/// renderer only reads it in [`GridRenderer::prepare`](crate::pipeline::GridRenderer::prepare),
+/// renderer only reads it in [`RenderResources::prepare`](crate::RenderResources::prepare),
 /// which drains the dirty rows. It is never cloned per frame.
 ///
 /// The cells and the dirty rows are private. The one way to write a cell is
@@ -616,23 +616,49 @@ fn build_cells<P: GlyphPlan>(
     }
 }
 
-/// The wire shape a configured cursor style draws as.
-pub(crate) fn cursor_shape_of(style: CursorStyle) -> CursorShape {
+/// The shape a cursor is drawn in. The wire's [`CursorShape`] also has `Unset` (the program
+/// chose none); [`drawn_shape`] resolves it at the render boundary, so "unset" is never stored as
+/// the configured shape.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum DrawnShape {
+    /// A filled block.
+    #[default]
+    Block,
+    /// A vertical bar at the cell's left edge.
+    Beam,
+    /// A line along the cell's bottom.
+    Underline,
+}
+
+/// The shape a configured cursor style draws as.
+pub(crate) fn cursor_shape_of(style: CursorStyle) -> DrawnShape {
     match style {
-        CursorStyle::Beam => CursorShape::Beam,
-        CursorStyle::Underline => CursorShape::Underline,
+        CursorStyle::Beam => DrawnShape::Beam,
+        CursorStyle::Underline => DrawnShape::Underline,
         // `Block`, and any style a newer config adds before the renderer learns it.
-        _ => CursorShape::Block,
+        _ => DrawnShape::Block,
     }
 }
 
-/// The cursor quad (zero-size when hidden or outside the grid). A cursor whose shape is
-/// [`CursorShape::Unset`] (the program chose none) is drawn as `default_shape`, the configured
-/// style. `under` is what the cell under it is drawn in: the cursor takes another colour where
-/// its own would not show against `under.bg` ([`cursor_color_over`]).
+/// The shape a cursor whose wire shape is `wire` is drawn in: the program's own choice, or
+/// `configured` when it chose none (`Unset`, or a shape a newer protocol adds before the renderer
+/// learns it).
+pub(crate) fn drawn_shape(wire: CursorShape, configured: DrawnShape) -> DrawnShape {
+    match wire {
+        CursorShape::Block => DrawnShape::Block,
+        CursorShape::Beam => DrawnShape::Beam,
+        CursorShape::Underline => DrawnShape::Underline,
+        _ => configured,
+    }
+}
+
+/// The cursor quad (zero-size when hidden or outside the grid), in the shape [`drawn_shape`]
+/// picks: the program's, or `configured` when it chose none. `under` is what the cell under it
+/// is drawn in: the cursor takes another colour where its own would not show against `under.bg`
+/// ([`cursor_color_over`]).
 pub(crate) fn cursor_instance(
     cursor: CursorView,
-    default_shape: CursorShape,
+    configured: DrawnShape,
     (grid_cols, grid_rows): (u16, u16),
     wide: bool,
     under: CellColours,
@@ -645,31 +671,32 @@ pub(crate) fn cursor_instance(
     let (x, y) = (f32::from(cursor.col) * m.w, f32::from(cursor.row) * m.h);
     let w = if wide { m.w * 2.0 } else { m.w };
     let colour = cursor_color_over(palette.cursor, under.fg, under.bg);
-    let shape = match cursor.shape {
-        CursorShape::Unset => default_shape,
-        shape => shape,
-    };
-    match shape {
-        CursorShape::Beam => {
+    match drawn_shape(cursor.shape, configured) {
+        DrawnShape::Beam => {
             let t = (m.w / 8.0).round().max(m.line_th);
             fill(x, y, t, m.h, premul(colour, 1.0))
         }
-        CursorShape::Underline => {
+        DrawnShape::Underline => {
             let t = m.line_th.max(1.0);
             fill(x, y + m.h - t, w, t, premul(colour, 1.0))
         }
-        _ => fill(x, y, w, m.h, premul(colour, CURSOR_BLOCK_ALPHA)),
+        DrawnShape::Block => fill(x, y, w, m.h, premul(colour, CURSOR_BLOCK_ALPHA)),
     }
 }
 
+/// Test data shared with `benches/build_row.rs`, which pulls the file in with `#[path]`.
+#[cfg(test)]
+mod mixed_row;
+
 #[cfg(test)]
 mod tests {
+    use super::mixed_row::{mixed_row, styled};
     use super::*;
     use crate::atlas::{TEST_FAMILY, test_atlas};
     use crate::color::contrast_ratio;
     use crate::ligature::RunShaper;
     use jetty_config::ColorScheme;
-    use jetty_protocol::{Color, Style};
+    use jetty_protocol::Color;
 
     #[test]
     fn writing_a_row_marks_it() {
@@ -737,51 +764,17 @@ mod tests {
         c
     }
 
-    fn draw(shape: CursorShape, default_shape: CursorShape) -> Instance {
+    fn draw(shape: CursorShape, configured: DrawnShape) -> Instance {
         let palette = Palette::new(&jetty_config::ColorScheme::default());
         cursor_instance(
             cursor(shape),
-            default_shape,
+            configured,
             (10, 5),
             false,
             CellColours::plain(&palette),
             &metrics(),
             &palette,
         )
-    }
-
-    fn styled(text: &str, fg: Color, bg: Color, flags: u16) -> DecodedCell {
-        let mut style = Style::default();
-        style.fg = fg;
-        style.bg = bg;
-        style.flags = flags;
-        DecodedCell {
-            text: text.to_owned(),
-            style,
-            wide_spacer: false,
-        }
-    }
-
-    /// Letters, an arrow, underline, italic, strike, box drawing, a colored blank, a hidden
-    /// cell, a wide cell and its spacer, and punctuation at the end.
-    fn mixed_row() -> Vec<DecodedCell> {
-        let d = Color::Default;
-        let mut spacer = styled("", d, d, 0);
-        spacer.wide_spacer = true;
-        vec![
-            styled("a", Color::Indexed(1), d, flags::BOLD),
-            styled("-", d, d, 0),
-            styled(">", d, d, 0),
-            styled("b", d, d, flags::UNDERLINE),
-            styled("=", d, d, flags::ITALIC),
-            styled("=", d, d, flags::STRIKE),
-            styled("\u{2500}", d, d, 0),
-            styled(" ", d, Color::Rgb(0, 0, 200), 0),
-            styled("x", d, d, flags::HIDDEN),
-            styled("W", d, d, flags::WIDE),
-            spacer,
-            styled("!", d, d, 0),
-        ]
     }
 
     /// `out` as one cell after another, `[bg, fg slots..]` per cell, so slot indices read as
@@ -1124,29 +1117,43 @@ mod tests {
 
     #[test]
     fn unset_cursor_uses_the_configured_style() {
-        let beam = draw(CursorShape::Beam, CursorShape::Block);
+        let beam = draw(CursorShape::Beam, DrawnShape::Block);
         assert_eq!(beam.size, [2.0, 32.0], "a 2 px bar the cell's height");
-        assert_eq!(draw(CursorShape::Unset, CursorShape::Beam), beam);
-        let underline = draw(CursorShape::Underline, CursorShape::Block);
+        assert_eq!(draw(CursorShape::Unset, DrawnShape::Beam), beam);
+        let underline = draw(CursorShape::Underline, DrawnShape::Block);
         assert_eq!(underline.size, [16.0, 2.0]);
-        assert_eq!(draw(CursorShape::Unset, CursorShape::Underline), underline);
-        let block = draw(CursorShape::Block, CursorShape::Block);
+        assert_eq!(draw(CursorShape::Unset, DrawnShape::Underline), underline);
+        let block = draw(CursorShape::Block, DrawnShape::Block);
         assert_eq!(block.size, [16.0, 32.0]);
-        assert_eq!(draw(CursorShape::Unset, CursorShape::Block), block);
+        assert_eq!(draw(CursorShape::Unset, DrawnShape::Block), block);
         // The program's own choice wins over the setting.
-        assert_eq!(draw(CursorShape::Block, CursorShape::Beam), block);
-        assert_eq!(draw(CursorShape::Beam, CursorShape::Underline), beam);
+        assert_eq!(draw(CursorShape::Block, DrawnShape::Beam), block);
+        assert_eq!(draw(CursorShape::Beam, DrawnShape::Underline), beam);
         assert_eq!(beam.pos, [32.0, 32.0]);
     }
 
     #[test]
-    fn configured_styles_map_to_their_shapes() {
-        assert_eq!(cursor_shape_of(CursorStyle::Block), CursorShape::Block);
-        assert_eq!(cursor_shape_of(CursorStyle::Beam), CursorShape::Beam);
+    fn every_cursor_style_maps_to_a_shape() {
+        // The configured styles: each is a shape, so none is "unset".
+        assert_eq!(cursor_shape_of(CursorStyle::Block), DrawnShape::Block);
+        assert_eq!(cursor_shape_of(CursorStyle::Beam), DrawnShape::Beam);
         assert_eq!(
             cursor_shape_of(CursorStyle::Underline),
-            CursorShape::Underline
+            DrawnShape::Underline
         );
+        // The wire's shapes: the program's own choice wins; unset draws the configured shape.
+        for configured in SHAPES {
+            assert_eq!(
+                drawn_shape(CursorShape::Block, configured),
+                DrawnShape::Block
+            );
+            assert_eq!(drawn_shape(CursorShape::Beam, configured), DrawnShape::Beam);
+            assert_eq!(
+                drawn_shape(CursorShape::Underline, configured),
+                DrawnShape::Underline
+            );
+            assert_eq!(drawn_shape(CursorShape::Unset, configured), configured);
+        }
     }
 
     #[test]
@@ -1157,7 +1164,7 @@ mod tests {
         let under = CellColours::plain(&palette);
         let inst = cursor_instance(
             c,
-            CursorShape::Beam,
+            DrawnShape::Beam,
             (10, 5),
             false,
             under,
@@ -1168,14 +1175,14 @@ mod tests {
     }
 
     /// A 10 by 5 grid whose cursor (col 2, row 1) is on `cell`, and the quad it draws.
-    fn quad_over(cell: DecodedCell, shape: CursorShape, scheme: &ColorScheme) -> Instance {
+    fn quad_over(cell: DecodedCell, shape: DrawnShape, scheme: &ColorScheme) -> Instance {
         let mut g = GridView::new(10, 5);
         g.cells[10 + 2] = cell;
-        g.cursor = cursor(shape);
+        g.cursor = cursor(CursorShape::Unset);
         quad_in(&g, shape, scheme)
     }
 
-    fn quad_in(g: &GridView, shape: CursorShape, scheme: &ColorScheme) -> Instance {
+    fn quad_in(g: &GridView, shape: DrawnShape, scheme: &ColorScheme) -> Instance {
         let palette = Palette::new(scheme);
         let wide = g
             .row(g.cursor.row)
@@ -1192,11 +1199,7 @@ mod tests {
         )
     }
 
-    const SHAPES: [CursorShape; 3] = [
-        CursorShape::Block,
-        CursorShape::Beam,
-        CursorShape::Underline,
-    ];
+    const SHAPES: [DrawnShape; 3] = [DrawnShape::Block, DrawnShape::Beam, DrawnShape::Underline];
 
     /// Two colours within rounding of a premultiplied 0.6 alpha (two per channel).
     macro_rules! assert_near {
@@ -1257,7 +1260,7 @@ mod tests {
         let scheme = ColorScheme::default();
         let same = Color::Rgb(250, 250, 250);
         let cell = styled("x", same, same, 0);
-        let drawn = rgb_of(&quad_over(cell, CursorShape::Block, &scheme));
+        let drawn = rgb_of(&quad_over(cell, DrawnShape::Block, &scheme));
         assert_near!(
             drawn,
             Rgb(0, 0, 0),
@@ -1266,14 +1269,14 @@ mod tests {
         let dark = Color::Rgb(5, 5, 5);
         let cell = styled("x", dark, dark, 0);
         assert_near!(
-            rgb_of(&quad_over(cell, CursorShape::Beam, &scheme)),
+            rgb_of(&quad_over(cell, DrawnShape::Beam, &scheme)),
             scheme.cursor
         );
         // Cursor white on white with the foreground the same white: black.
         let white = Color::Rgb(255, 255, 255);
         let cell = styled("x", white, white, 0);
         assert_near!(
-            rgb_of(&quad_over(cell, CursorShape::Underline, &scheme)),
+            rgb_of(&quad_over(cell, DrawnShape::Underline, &scheme)),
             Rgb(0, 0, 0)
         );
     }
@@ -1321,7 +1324,7 @@ mod tests {
             g.selection = None;
             g.search_current = None;
             g.search_matches.clear();
-            let quad = |g: &GridView| rgb_of(&quad_in(g, CursorShape::Block, &s));
+            let quad = |g: &GridView| rgb_of(&quad_in(g, DrawnShape::Block, &s));
             assert_near!(quad(&g), s.cursor, "{what}: no tint");
             match what {
                 "selection" => g.selection = Some(sr(0, 9)),
@@ -1387,7 +1390,7 @@ mod tests {
         g.cells[11] = wide;
         g.cells[12] = spacer;
         g.cursor = cursor(CursorShape::Block);
-        let q = quad_in(&g, CursorShape::Block, &scheme);
+        let q = quad_in(&g, DrawnShape::Block, &scheme);
         assert_near!(
             rgb_of(&q),
             scheme.background,
@@ -1403,20 +1406,14 @@ mod tests {
         g.cells[12] = styled(" ", Color::Default, Color::Default, flags::INVERSE);
         g.cursor = cursor(CursorShape::Block);
         g.cursor.visible = false;
-        assert_eq!(
-            quad_in(&g, CursorShape::Block, &scheme),
-            Instance::default()
-        );
+        assert_eq!(quad_in(&g, DrawnShape::Block, &scheme), Instance::default());
         assert_eq!(
             colours_under_cursor(&g, &palette),
             CellColours::plain(&palette)
         );
         g.cursor.visible = true;
         g.cursor.col = 10;
-        assert_eq!(
-            quad_in(&g, CursorShape::Block, &scheme),
-            Instance::default()
-        );
+        assert_eq!(quad_in(&g, DrawnShape::Block, &scheme), Instance::default());
         assert_eq!(
             colours_under_cursor(&g, &palette),
             CellColours::plain(&palette)

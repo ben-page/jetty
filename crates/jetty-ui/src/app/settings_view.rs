@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use jetty_config::{Category, ConfigError, Entry, Settings, entry};
 use jetty_protocol::{ClientMsg, LaunchPlace};
-use jetty_render::atlas::FontFamilies;
+use jetty_render::FontFamilies;
 
 use super::persist::{self, PendingSetting};
 use super::{

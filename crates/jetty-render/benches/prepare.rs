@@ -1,43 +1,23 @@
 //! `RenderResources::prepare` benches on a headless GPU device: every row dirty, and one row
-//! dirty, at 200x50 with a fixed viewport. Prints `no GPU adapter; skipping` and returns when
-//! the machine has no adapter. Setup and the per-iteration queue flush stay untimed.
+//! dirty, at 200x50 with a fixed viewport. Fails, naming what is missing, when the machine has no
+//! adapter (`tests/support/gpu.rs`). Setup and the per-iteration queue flush stay untimed.
 
 #![allow(missing_docs, clippy::unwrap_used, clippy::expect_used)]
 
-use std::future::Future;
+#[path = "../tests/support/gpu.rs"]
+mod gpu;
+
 use std::hint::black_box;
-use std::sync::Arc;
-use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use egui_wgpu::wgpu;
 use jetty_config::{ColorScheme, FontSettings};
 use jetty_protocol::{Color, DecodedCell, Style, TerminalId, flags};
-use jetty_render::grid::GridView;
-use jetty_render::pipeline::{RenderResources, RenderShared};
+use jetty_render::{GridView, RenderResources, RenderShared, ViewKey};
 
 const COLS: u16 = 200;
 const ROWS: u16 = 50;
-
-struct ThreadWaker(std::thread::Thread);
-impl Wake for ThreadWaker {
-    fn wake(self: Arc<Self>) {
-        self.0.unpark();
-    }
-}
-
-fn block_on<F: Future>(f: F) -> F::Output {
-    let mut f = Box::pin(f);
-    let waker = Waker::from(Arc::new(ThreadWaker(std::thread::current())));
-    let mut cx = Context::from_waker(&waker);
-    loop {
-        if let Poll::Ready(v) = f.as_mut().poll(&mut cx) {
-            return v;
-        }
-        std::thread::park();
-    }
-}
 
 fn mixed_grid() -> GridView {
     let mut grid = GridView::new(COLS, ROWS);
@@ -69,17 +49,7 @@ fn mixed_grid() -> GridView {
 }
 
 fn prepare(c: &mut Criterion) {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let Ok(adapter) = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
-    else {
-        println!("no GPU adapter; skipping");
-        return;
-    };
-    let Ok((device, queue)) = block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-    else {
-        println!("no GPU adapter; skipping");
-        return;
-    };
+    let (device, queue) = gpu::headless_device();
     let shared = RenderShared::new(
         &device,
         wgpu::TextureFormat::Rgba8Unorm,
@@ -91,7 +61,7 @@ fn prepare(c: &mut Criterion) {
     let (cw, ch) = shared.cell_size();
     let vp = [cw * f32::from(COLS), ch * f32::from(ROWS)];
     let mut res = RenderResources::new(shared);
-    let term = TerminalId::from(1);
+    let term = ViewKey::Terminal(TerminalId::from(1));
     let mut grid = mixed_grid();
     // Warm the atlas and buffers before timing.
     res.prepare(term, &device, &queue, &mut grid, vp);

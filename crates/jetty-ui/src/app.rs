@@ -104,7 +104,7 @@ use jetty_protocol::{
     AttachTo, ClientMsg, LaunchSpec, OverviewRequest, ServerMsg, SessionId, SessionView, TabId,
     TerminalId, WorkspaceId, WorkspaceView,
 };
-use jetty_render::pipeline::{PaintStamp, RenderResources, RenderShared};
+use jetty_render::{PaintStamp, RenderResources, RenderShared, ViewKey};
 
 use crate::activity::{ActivityPanel, PanelOpen};
 use crate::chrome;
@@ -594,8 +594,8 @@ pub struct ClientApp {
     resizes: ResizeTracker,
     /// Update sequence numbers applied this frame, acknowledged after drawing.
     seqs: Vec<u64>,
-    /// Terminals whose GPU state should be dropped.
-    removed: Vec<TerminalId>,
+    /// Views (terminals, the Overview's preview) whose GPU state should be dropped.
+    removed: Vec<ViewKey>,
     sent_hz: Option<f32>,
 
     inbox: Vec<ServerMsg>,

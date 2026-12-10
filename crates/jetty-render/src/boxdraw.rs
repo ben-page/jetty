@@ -42,7 +42,7 @@ impl Segment {
     /// Pixel rect `(x, y, w, h)` for a cell of `cw` x `ch` px at `origin`, edges rounded to
     /// whole pixels and at least 1 px thick. `None` if empty.
     #[must_use]
-    pub fn to_px(&self, origin: [f32; 2], cw: f32, ch: f32) -> Option<[f32; 4]> {
+    pub fn to_px(self, origin: [f32; 2], cw: f32, ch: f32) -> Option<[f32; 4]> {
         let snap = |a: f32, b: f32, base: f32, len: f32| {
             let lo = (base + a * len).round();
             let hi = (base + b * len).round().max(lo + 1.0);

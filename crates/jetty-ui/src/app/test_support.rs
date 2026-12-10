@@ -225,7 +225,7 @@ impl ClientApp {
             start_server: Arc::new(|| Ok(())),
             trace: Arc::new(crate::latency::FrameStamps::new(false)),
             frame_trace: crate::latency::FrameTrace::new(false),
-            paint_stamp: Arc::new(jetty_render::pipeline::PaintStamp::new(None)),
+            paint_stamp: Arc::new(jetty_render::PaintStamp::new(None)),
             open_window: Arc::new(|_| Ok(())),
             search: crate::search::SearchSlot::default(),
             select: None,

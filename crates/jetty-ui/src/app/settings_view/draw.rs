@@ -11,7 +11,7 @@ use egui::{
     Response, RichText, Role, ScrollArea, Sense, TextEdit, Ui, WidgetInfo, pos2, vec2,
 };
 use jetty_config::{Applies, Category, Entry, Kind, Profile, SettingValue, entries, parse_chord};
-use jetty_render::atlas::FontFamilies;
+use jetty_render::FontFamilies;
 
 use super::{SettingsDialog, prompt};
 use crate::app::dialog_frame;

@@ -3,18 +3,19 @@
 
 use crate::atlas::{Atlas, CellMetrics, FontFamilies};
 use crate::color::Palette;
-use crate::grid::{RowCtx, cursor_shape_of};
+use crate::grid::{DrawnShape, RowCtx, RowLayers, RowSearch, build_row, cursor_shape_of};
 use crate::ligature::LigaturePlanner;
+use cosmic_text::fontdb;
 use jetty_config::{ColorScheme, CursorStyle, FontSettings};
-use jetty_protocol::CursorShape;
+use jetty_protocol::DecodedCell;
 
 /// The atlas, palette, cursor shape, opacity and ligature planner of one window, and the epoch
 /// that tells renderers when instances they built from these went stale.
 pub(crate) struct CpuState {
     atlas: Atlas,
     palette: Palette,
-    /// The shape drawn for a cursor the program left unset.
-    cursor_shape: CursorShape,
+    /// The configured shape, drawn for a cursor the program left unset.
+    cursor_shape: DrawnShape,
     /// How opaque the default background is, 0.0 to 1.0.
     opacity: f32,
     /// The ligature planner while `[font] ligatures` is on.
@@ -30,7 +31,7 @@ impl CpuState {
         Self {
             atlas,
             palette: Palette::new(colors),
-            cursor_shape: CursorShape::Block,
+            cursor_shape: DrawnShape::Block,
             opacity: 1.0,
             ligatures: ligatures.then(LigaturePlanner::new),
             settings_epoch: 0,
@@ -112,7 +113,7 @@ impl CpuState {
         &self.palette
     }
 
-    pub(crate) fn cursor_shape(&self) -> CursorShape {
+    pub(crate) fn cursor_shape(&self) -> DrawnShape {
         self.cursor_shape
     }
 
@@ -131,6 +132,47 @@ impl CpuState {
             palette: &self.palette,
             ligatures: self.ligatures.as_mut(),
         }
+    }
+}
+
+/// A hook for the CPU bench (`benches/build_row.rs`): builds one row as `prepare` does, with no
+/// GPU device. Not part of the API.
+#[doc(hidden)]
+pub struct RowBench {
+    cpu: CpuState,
+    out: RowLayers,
+}
+
+impl RowBench {
+    /// Draws with the faces in `db` alone ([`Atlas::with_font_db`]) for `font` at scale 1, in
+    /// the default colours, with ligatures on when `font.ligatures` says so.
+    #[must_use]
+    pub fn with_font_db(db: fontdb::Database, font: &FontSettings) -> Self {
+        // The emoji family only matters for emoji, which `db` need not hold.
+        let atlas = Atlas::with_font_db(db, font, "Noto Color Emoji", 1.0);
+        Self {
+            cpu: CpuState::new(atlas, font.ligatures, &ColorScheme::default()),
+            out: RowLayers::default(),
+        }
+    }
+
+    /// Builds `cells` as row `row`, unselected and with no search match, into reused buffers;
+    /// returns the instances built, both layers together.
+    pub fn build(&mut self, cells: &[DecodedCell], row: u16) -> usize {
+        self.out.clear();
+        let search = RowSearch {
+            current: None,
+            others: &[],
+        };
+        build_row(
+            &mut self.cpu.row_ctx(),
+            cells,
+            row,
+            None,
+            search,
+            &mut self.out,
+        );
+        self.out.bg.len() + self.out.fg.len()
     }
 }
 

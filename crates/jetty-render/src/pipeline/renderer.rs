@@ -24,7 +24,7 @@ struct Uniforms {
 /// background layer `[1 + cell]`, then the foreground layer
 /// `[1 + cells + FG_SLOTS_PER_CELL * cell ..]` (`cell = row * cols + col`), last: cursor. It is
 /// drawn in buffer order, so every background is below every glyph.
-pub struct GridRenderer {
+pub(crate) struct GridRenderer {
     pub(super) frame: FrameMemory,
     buffers: GridBuffers,
     rows: RowWriter,

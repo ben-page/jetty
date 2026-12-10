@@ -12,14 +12,25 @@
     clippy::similar_names
 )]
 
-pub mod atlas;
-pub mod boxdraw;
-pub mod color;
-pub mod emoji;
+mod atlas;
+mod boxdraw;
+mod color;
+mod emoji;
 mod fallback;
 mod families;
-pub mod grid;
-pub mod ligature;
-pub mod pipeline;
+mod grid;
+mod ligature;
+mod pipeline;
 mod raster;
 mod sheet;
+
+// What other crates use, and nothing else (standards §2).
+pub use families::FontFamilies;
+pub use grid::{GridView, SelRange};
+pub use pipeline::{
+    PaintStamp, PrepareStats, RenderResources, RenderShared, TermCallback, ViewKey,
+};
+
+// Hooks for the benches and the GPU tests; not part of the API.
+#[doc(hidden)]
+pub use pipeline::RowBench;

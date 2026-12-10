@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use jetty_protocol::{
     CursorView, DecodedCell, Modes, Pos, PosRange, Style, TermUpdate, TerminalId, decode_row,
 };
-use jetty_render::grid::{GridView, SelRange};
+use jetty_render::{GridView, SelRange};
 
 use crate::ime::PreeditCell;
 use crate::selection::Selection;

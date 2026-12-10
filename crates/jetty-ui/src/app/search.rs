@@ -6,7 +6,7 @@
 
 use egui::{Event, RichText, Ui};
 use jetty_protocol::{Pos, PosRange, SearchOutcome, TermUpdate, TerminalId};
-use jetty_render::grid::SelRange;
+use jetty_render::SelRange;
 
 use super::ClientApp;
 use super::modes::mode_ends;

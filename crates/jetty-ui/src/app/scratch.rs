@@ -9,7 +9,7 @@ use std::thread;
 
 use egui::{CornerRadius, Pos2, Rect, Stroke, Ui, pos2};
 use jetty_protocol::{ClientMsg, ScratchView, TerminalId, WorkspaceView};
-use jetty_render::pipeline::TermCallback;
+use jetty_render::{TermCallback, ViewKey};
 
 use super::ClientApp;
 use super::commands::shows_in_tab;
@@ -174,7 +174,9 @@ impl ClientApp {
         if self.terms.contains_key(&term) {
             painter.add(egui_wgpu::Callback::new_paint_callback(
                 inner,
-                TermCallback { term },
+                TermCallback {
+                    key: ViewKey::Terminal(term),
+                },
             ));
         }
         let line = if self.scratch.focus {

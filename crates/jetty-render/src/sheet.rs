@@ -159,7 +159,8 @@ impl Sheet {
         }
     }
 
-    /// One texel (test and debug helper).
+    /// One texel (a test helper).
+    #[cfg(test)]
     #[must_use]
     pub fn pixel(&self, x: u32, y: u32) -> [u8; 4] {
         let i = (y as usize * self.size as usize + x as usize) * 4;

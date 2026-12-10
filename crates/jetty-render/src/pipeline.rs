@@ -12,7 +12,10 @@
 //!    change) plus new atlas sub-rects, then drains `dirty_rows`. The pass runs inside
 //!    [`RenderResources::prepare_until_current`], which runs it again when an atlas eviction
 //!    during it left a terminal prepared earlier pointing at dead rects;
-//! 3. adds `egui_wgpu::Callback::new_paint_callback(rect, TermCallback { term })`.
+//! 3. adds `egui_wgpu::Callback::new_paint_callback(rect, TermCallback { key })`.
+//!
+//! Renderers are kept under a [`ViewKey`]: a terminal's pane, or the Overview's preview, which
+//! keeps a renderer of its own even while the window shows the same terminal in a pane.
 //!
 //! [`TermCallback::paint`] runs later under egui-wgpu's read lock and only issues draw calls.
 //! egui sets the viewport to the callback rect, so the `viewport_px` passed to `prepare` must be
@@ -32,9 +35,10 @@ mod gpu;
 mod paint_stamp;
 mod renderer;
 
+pub use cpu::RowBench;
 pub use gpu::RenderShared;
 pub use paint_stamp::PaintStamp;
-pub use renderer::GridRenderer;
+use renderer::GridRenderer;
 
 use crate::grid::{GridView, Instance};
 use egui_wgpu::wgpu;
@@ -57,12 +61,34 @@ pub struct PrepareStats {
     pub elapsed: Duration,
 }
 
+/// What a renderer is kept under: a terminal's pane, or the Overview's preview. The preview is a
+/// variant of its own, so no terminal id, the largest included, can equal it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ViewKey {
+    /// The pane that draws this terminal.
+    Terminal(TerminalId),
+    /// The Overview's live preview, apart from any pane: a window that previews one of its own
+    /// terminals draws it at the preview's size and at the pane's.
+    OverviewPreview,
+}
+
+impl ViewKey {
+    /// The terminal of a pane's key; `None` for the preview.
+    #[must_use]
+    pub fn terminal(self) -> Option<TerminalId> {
+        match self {
+            Self::Terminal(t) => Some(t),
+            Self::OverviewPreview => None,
+        }
+    }
+}
+
 /// What the app stores in egui-wgpu's `CallbackResources`: the window's [`RenderShared`] and one
-/// [`GridRenderer`] per terminal.
+/// renderer per [`ViewKey`].
 pub struct RenderResources {
     /// Shared pipeline and atlas.
     pub shared: RenderShared,
-    renderers: HashMap<TerminalId, GridRenderer>,
+    renderers: HashMap<ViewKey, GridRenderer>,
     /// Stamped by every terminal paint (off unless the app installs one).
     paint_stamp: Arc<PaintStamp>,
 }
@@ -83,10 +109,13 @@ impl RenderResources {
         self.paint_stamp = stamp;
     }
 
-    /// Prepares `term`'s renderer (created on first use); see [`GridRenderer::prepare`].
+    /// Prepares `key`'s renderer (created on first use): rebuilds and uploads `grid`'s dirty
+    /// rows (every row after a resize, viewport change, atlas eviction, or colour or font
+    /// change), uploads new atlas rects, and drains the dirty rows. `viewport_px` is the paint
+    /// rect's size in physical px.
     pub fn prepare(
         &mut self,
-        term: TerminalId,
+        key: ViewKey,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         grid: &mut GridView,
@@ -94,14 +123,14 @@ impl RenderResources {
     ) -> PrepareStats {
         let r = self
             .renderers
-            .entry(term)
+            .entry(key)
             .or_insert_with(|| GridRenderer::new(device));
         r.prepare(&mut self.shared, device, queue, grid, viewport_px)
     }
 
-    /// Drops the GPU state of a closed terminal.
-    pub fn remove(&mut self, term: TerminalId) {
-        self.renderers.remove(&term);
+    /// Drops the GPU state kept under `key` (a closed terminal, a closed preview).
+    pub fn remove(&mut self, key: ViewKey) {
+        self.renderers.remove(&key);
     }
 
     /// Whether a renderer prepared since the last call is behind the shared epoch: an atlas
@@ -116,7 +145,7 @@ impl RenderResources {
 
     /// Runs `pass`, which prepares every terminal the frame paints, then runs it again while
     /// [`any_prepared_behind`](Self::any_prepared_behind) says a renderer it prepared is
-    /// behind, at most [`MAX_REBUILD_PASSES`] passes in all. `false`: still behind after the
+    /// behind, at most `MAX_REBUILD_PASSES` passes in all. `false`: still behind after the
     /// last pass (the atlas evicts on every pass); request a repaint, and the next frame
     /// rebuilds it. Allocates nothing.
     pub fn prepare_until_current(&mut self, mut pass: impl FnMut(&mut Self)) -> bool {
@@ -127,10 +156,10 @@ impl RenderResources {
     }
 }
 
-/// Paint callback for one terminal; the renderer is looked up in [`RenderResources`].
+/// Paint callback for one view; its renderer is looked up in [`RenderResources`].
 pub struct TermCallback {
-    /// Terminal to draw.
-    pub term: TerminalId,
+    /// The view to draw.
+    pub key: ViewKey,
 }
 
 impl egui_wgpu::CallbackTrait for TermCallback {
@@ -141,7 +170,7 @@ impl egui_wgpu::CallbackTrait for TermCallback {
         resources: &egui_wgpu::CallbackResources,
     ) {
         if let Some(res) = resources.get::<RenderResources>()
-            && let Some(r) = res.renderers.get(&self.term)
+            && let Some(r) = res.renderers.get(&self.key)
         {
             r.paint(&res.shared, pass);
             res.paint_stamp.stamp();
@@ -150,10 +179,10 @@ impl egui_wgpu::CallbackTrait for TermCallback {
 }
 
 impl RenderResources {
-    /// Paints `term` without egui (used by the offscreen smoke test).
+    /// Paints `key` without egui (used by the offscreen smoke test).
     #[doc(hidden)]
-    pub fn paint_for_test(&self, term: TerminalId, pass: &mut wgpu::RenderPass<'static>) {
-        if let Some(r) = self.renderers.get(&term) {
+    pub fn paint_for_test(&self, key: ViewKey, pass: &mut wgpu::RenderPass<'static>) {
+        if let Some(r) = self.renderers.get(&key) {
             r.paint(&self.shared, pass);
         }
     }
@@ -192,6 +221,37 @@ fn until_current(mut pass: impl FnMut() -> bool) -> bool {
 
 #[cfg(test)]
 mod eviction_tests;
+
+#[cfg(test)]
+mod view_key_tests {
+    use super::ViewKey;
+    use jetty_protocol::TerminalId;
+    use std::collections::HashMap;
+
+    #[test]
+    fn the_preview_key_equals_no_terminal_key() {
+        // The first ids the server hands out, and the largest id a terminal can have.
+        for id in [0, 1, 2, u64::MAX - 1, u64::MAX] {
+            let t = TerminalId::from(id);
+            assert_ne!(
+                ViewKey::OverviewPreview,
+                ViewKey::Terminal(t),
+                "terminal {id}"
+            );
+            assert_eq!(ViewKey::Terminal(t).terminal(), Some(t));
+        }
+        assert_eq!(ViewKey::OverviewPreview.terminal(), None);
+        // A window previewing a terminal it also shows in a pane keeps two renderers, and
+        // dropping the preview's leaves the pane's.
+        let t = TerminalId::from(u64::MAX);
+        let mut renderers = HashMap::new();
+        renderers.insert(ViewKey::Terminal(t), "pane");
+        renderers.insert(ViewKey::OverviewPreview, "preview");
+        assert_eq!(renderers.len(), 2);
+        renderers.remove(&ViewKey::OverviewPreview);
+        assert_eq!(renderers.get(&ViewKey::Terminal(t)), Some(&"pane"));
+    }
+}
 
 #[cfg(test)]
 mod until_stable_tests {

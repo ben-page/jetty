@@ -1,36 +1,25 @@
 //! Headless GPU smoke test: renders a small grid to an offscreen texture and checks pixels.
 //! Needs a Vulkan/GL adapter, so it is `#[ignore]`d in CI; run with
-//! `scripts/check-ignored.sh gpu`. It draws with the font bundled for tests and reads no system
-//! font.
+//! `scripts/check-ignored.sh gpu`. Run without an adapter, each test fails and says the adapter
+//! is missing. It draws with the font bundled for tests and reads no system font.
 
 #![allow(clippy::pedantic, clippy::expect_used, clippy::unwrap_used)]
 
+#[path = "support/font.rs"]
+mod font;
+#[path = "support/gpu.rs"]
+mod gpu;
+
 use egui_wgpu::wgpu;
+use font::{TEST_FAMILY, test_font_db};
+use gpu::headless_device;
 use jetty_config::{ColorScheme, FontSettings};
 use jetty_protocol::{Color, CursorShape, DecodedCell, Style, TerminalId, flags};
-use jetty_render::grid::{GridView, SelRange};
-use jetty_render::pipeline::{RenderResources, RenderShared};
-use std::future::Future;
-use std::sync::Arc;
-use std::task::{Context, Poll, Wake, Waker};
+use jetty_render::{GridView, RenderResources, RenderShared, SelRange, ViewKey};
 
-struct ThreadWaker(std::thread::Thread);
-impl Wake for ThreadWaker {
-    fn wake(self: Arc<Self>) {
-        self.0.unpark();
-    }
-}
-
-fn block_on<F: Future>(f: F) -> F::Output {
-    let mut f = Box::pin(f);
-    let waker = Waker::from(Arc::new(ThreadWaker(std::thread::current())));
-    let mut cx = Context::from_waker(&waker);
-    loop {
-        if let Poll::Ready(v) = f.as_mut().poll(&mut cx) {
-            return v;
-        }
-        std::thread::park();
-    }
+/// The renderer key every test here draws under.
+fn key() -> ViewKey {
+    ViewKey::Terminal(TerminalId::from(1))
 }
 
 fn style(fg: Color, bg: Color, flags: u16) -> Style {
@@ -41,15 +30,10 @@ fn style(fg: Color, bg: Color, flags: u16) -> Style {
     s
 }
 
-/// The font bundled for tests (`testdata/fonts/`, ADR-0024) and its family.
-const TEST_FONT: &[u8] = include_bytes!("../testdata/fonts/LiberationMono-Regular.ttf");
-const TEST_FAMILY: &str = "Liberation Mono";
-
 /// The shared render state for `font` (its family replaced by the test font's), on a database
 /// holding only the test font.
 fn test_shared(device: &wgpu::Device, font: &FontSettings, colors: &ColorScheme) -> RenderShared {
-    let mut db = cosmic_text::fontdb::Database::new();
-    db.load_font_data(TEST_FONT.to_vec());
+    let db = test_font_db();
     let mut font = font.clone();
     font.family = Some(TEST_FAMILY.to_owned());
     RenderShared::with_font_db(
@@ -80,11 +64,7 @@ fn cell(text: &str, style: Style) -> DecodedCell {
 #[test]
 #[ignore = "needs a GPU"]
 fn renders_grid_offscreen() {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
-        .expect("adapter");
-    let (device, queue) =
-        block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("device");
+    let (device, queue) = headless_device();
 
     let colors = ColorScheme::default();
     let shared = test_shared(&device, &FontSettings::default(), &colors);
@@ -113,10 +93,10 @@ fn renders_grid_offscreen() {
     });
     let (w, h) = ((cw * 6.0) as u32, (ch * 3.0) as u32);
     let vp = [w as f32, h as f32];
-    let stats = res.prepare(TerminalId::from(1), &device, &queue, &mut grid, vp);
+    let stats = res.prepare(key(), &device, &queue, &mut grid, vp);
     assert_eq!(stats.rows_rebuilt, 3);
     assert!(grid.dirty_rows().is_empty());
-    let again = res.prepare(TerminalId::from(1), &device, &queue, &mut grid, vp);
+    let again = res.prepare(key(), &device, &queue, &mut grid, vp);
     assert_eq!(again.rows_rebuilt, 0, "nothing dirty, nothing rebuilt");
 
     let tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -161,7 +141,7 @@ fn renders_grid_offscreen() {
                 multiview_mask: None,
             })
             .forget_lifetime();
-        res.paint_for_test(TerminalId::from(1), &mut pass);
+        res.paint_for_test(key(), &mut pass);
     }
     enc.copy_texture_to_buffer(
         tex.as_image_copy(),
@@ -252,13 +232,7 @@ fn draw_offscreen(
     grid: &mut GridView,
     (w, h): (u32, u32),
 ) -> (Vec<u8>, u32) {
-    res.prepare(
-        TerminalId::from(1),
-        device,
-        queue,
-        grid,
-        [w as f32, h as f32],
-    );
+    res.prepare(key(), device, queue, grid, [w as f32, h as f32]);
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: None,
         size: wgpu::Extent3d {
@@ -301,7 +275,7 @@ fn draw_offscreen(
                 multiview_mask: None,
             })
             .forget_lifetime();
-        res.paint_for_test(TerminalId::from(1), &mut pass);
+        res.paint_for_test(key(), &mut pass);
     }
     enc.copy_texture_to_buffer(
         tex.as_image_copy(),
@@ -332,11 +306,7 @@ fn draw_offscreen(
 #[test]
 #[ignore = "needs a GPU"]
 fn search_match_tints_its_cells() {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
-        .expect("adapter");
-    let (device, queue) =
-        block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("device");
+    let (device, queue) = headless_device();
     let colors = ColorScheme::default();
     let shared = test_shared(&device, &FontSettings::default(), &colors);
     let (cw, ch) = shared.cell_size();
@@ -386,11 +356,7 @@ fn search_match_tints_its_cells() {
 #[test]
 #[ignore = "needs a GPU"]
 fn ligatures_rebuild_and_leave_unjoined_text_identical() {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
-        .expect("adapter");
-    let (device, queue) =
-        block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("device");
+    let (device, queue) = headless_device();
     // The test font has no programming ligatures: turning them on must not change a pixel.
     let colors = ColorScheme::default();
     let shared = test_shared(&device, &FontSettings::default(), &colors);
@@ -412,7 +378,7 @@ fn ligatures_rebuild_and_leave_unjoined_text_identical() {
 
     res.shared.set_ligatures(true);
     let stats = res.prepare(
-        TerminalId::from(1),
+        key(),
         &device,
         &queue,
         &mut grid,
@@ -424,7 +390,7 @@ fn ligatures_rebuild_and_leave_unjoined_text_identical() {
     );
     res.shared.set_ligatures(true);
     let stats = res.prepare(
-        TerminalId::from(1),
+        key(),
         &device,
         &queue,
         &mut grid,
@@ -448,11 +414,7 @@ fn ligatures_rebuild_and_leave_unjoined_text_identical() {
 #[test]
 #[ignore = "needs a GPU"]
 fn ligatures_on_in_the_settings_start_on() {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
-        .expect("adapter");
-    let (device, queue) =
-        block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("device");
+    let (device, queue) = headless_device();
     let mut font = FontSettings::default();
     font.ligatures = true;
     let shared = test_shared(&device, &font, &ColorScheme::default());
@@ -461,23 +423,18 @@ fn ligatures_on_in_the_settings_start_on() {
     *cell_mut(&mut grid, 0) = cell("-", Style::default());
     *cell_mut(&mut grid, 1) = cell(">", Style::default());
     let size = [64.0, 64.0];
-    let id = TerminalId::from(1);
-    let first = res.prepare(id, &device, &queue, &mut grid, size);
+    let first = res.prepare(key(), &device, &queue, &mut grid, size);
     assert_eq!(first.rows_rebuilt, 2, "the first prepare builds every row");
     // Already on from the settings: turning them on again changes nothing.
     res.shared.set_ligatures(true);
-    let again = res.prepare(id, &device, &queue, &mut grid, size);
+    let again = res.prepare(key(), &device, &queue, &mut grid, size);
     assert_eq!(again.rows_rebuilt, 0, "ligatures were on from the start");
 }
 
 #[test]
 #[ignore = "needs a GPU"]
 fn italic_overhang_shows_over_the_next_cells_background() {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
-        .expect("adapter");
-    let (device, queue) =
-        block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("device");
+    let (device, queue) = headless_device();
     let colors = ColorScheme::default();
     let shared = test_shared(&device, &FontSettings::default(), &colors);
     let (cw, ch) = shared.cell_size();

@@ -14,15 +14,13 @@ use std::ops::Range;
 
 use egui::{Color32, Rect, Ui};
 use jetty_protocol::TerminalId;
-use jetty_render::grid::GridView;
-use jetty_render::pipeline::TermCallback;
+use jetty_render::{GridView, TermCallback, ViewKey};
 
-/// The renderer key the preview draws under. The server hands out terminal
-/// ids in sequence from 1, so no terminal has this one; a key of its own
-/// keeps the preview's GPU state apart from a pane's when the window
+/// The renderer key the preview draws under: a key no terminal can have,
+/// so the preview's GPU state stays apart from a pane's when the window
 /// previews one of its own terminals at another size.
-pub(crate) fn preview_key() -> TerminalId {
-    TerminalId::from(u64::MAX)
+pub(crate) fn preview_key() -> ViewKey {
+    ViewKey::OverviewPreview
 }
 
 /// The rows drawn when a grid of `rows` rows is shown in `fit` rows: all of
@@ -151,9 +149,7 @@ pub(super) fn draw(
     painter.rect_filled(pane, radius, bg);
     painter.add(egui_wgpu::Callback::new_paint_callback(
         rect,
-        TermCallback {
-            term: preview_key(),
-        },
+        TermCallback { key: preview_key() },
     ));
     if focused {
         painter.rect_stroke(

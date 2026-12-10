@@ -14,6 +14,7 @@ use crossbeam_channel::Receiver;
 use jetty_protocol::{
     AttachTo, ClientMsg, LaunchSpec, LayoutNode, PosRange, ServerMsg, TerminalId, WorkspaceView,
 };
+use jetty_render::ViewKey;
 
 use super::commands::shows_in_tab;
 use super::scratch::selection_survives_scratch;
@@ -101,7 +102,8 @@ impl ClientApp {
         self.ws = None;
         self.active_layout = None;
         self.focused = None;
-        self.removed.extend(self.terms.drain().map(|(t, _)| t));
+        self.removed
+            .extend(self.terms.drain().map(|(t, _)| ViewKey::Terminal(t)));
         self.closed.clear();
         self.busy.clear();
         self.statuses = StatusState::default();
@@ -301,7 +303,7 @@ impl ClientApp {
         let gone: Vec<TerminalId> = self.terms.keys().copied().filter(|t| !live(*t)).collect();
         for t in gone {
             self.terms.remove(&t);
-            self.removed.push(t);
+            self.removed.push(ViewKey::Terminal(t));
         }
         self.busy.retain(|t, _| live(*t));
         self.statuses.terminals = ws

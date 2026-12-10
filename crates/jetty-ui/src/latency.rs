@@ -11,7 +11,7 @@
 //!   off the socket; the frame that applied the update stamps `drawn` where it reports `FrameDone`, at
 //!   the end of the client's `ui` ("UI frame built", before tessellation, paint, submit and present), and
 //!   logs one line per `seq` ([`FrameStamps`]).
-//! - `seq`, `painted`: the frame's last terminal paint (`jetty_render::pipeline::PaintStamp`, in
+//! - `seq`, `painted`: the frame's last terminal paint (`jetty_render::PaintStamp`, in
 //!   egui-wgpu's paint callbacks, just before the submit), logged per `seq` at the next frame's end
 //!   ([`FrameTrace::frame_end`]); the frame asks for that next frame.
 //!
@@ -99,7 +99,7 @@ impl FrameStamps {
 /// holds a key press or text is stamped there ([`key_in`](Self::key_in)), and nothing is logged until
 /// the frame's work is done ([`take_key_in`](Self::take_key_in) at its end). The frame that applied
 /// updates hands their `seq`s to [`drawn`](Self::drawn); its terminals are painted after the frame is
-/// built (egui-wgpu's paint callbacks, `jetty_render::pipeline::PaintStamp`), so the *next* frame's end
+/// built (egui-wgpu's paint callbacks, `jetty_render::PaintStamp`), so the *next* frame's end
 /// passes that stamp to [`frame_end`](Self::frame_end), which reports each `seq` with it, once. Pure:
 /// callers pass the stamps in. The `seq` lists are allocated once (when on) and reused, so no frame
 /// allocates.

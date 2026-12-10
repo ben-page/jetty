@@ -14,7 +14,7 @@ use egui::{
 use jetty_config::TabPosition;
 use jetty_core::grid_dims;
 use jetty_protocol::{ClientMsg, MouseMode};
-use jetty_render::pipeline::{RenderResources, TermCallback};
+use jetty_render::{RenderResources, TermCallback, ViewKey};
 
 use super::activity_view::{min_grid_width, panel_item};
 use super::banner::BannerAction;
@@ -269,9 +269,11 @@ impl ClientApp {
             let Some(res) = renderer.callback_resources.get_mut::<RenderResources>() else {
                 return;
             };
-            for t in self.removed.drain(..) {
-                res.remove(t);
-                self.scroll_fades.remove(&t);
+            for key in self.removed.drain(..) {
+                res.remove(key);
+                if let Some(t) = key.terminal() {
+                    self.scroll_fades.remove(&t);
+                }
             }
             // Again while an atlas eviction left a terminal prepared before it behind.
             let current = res.prepare_until_current(|res| {
@@ -281,7 +283,8 @@ impl ClientApp {
                 for (term, inner, _) in &self.geom.panes {
                     if let Some(v) = self.terms.get_mut(term) {
                         let px = [inner.width() * ppp, inner.height() * ppp];
-                        res.prepare(*term, &rs.device, &rs.queue, &mut v.grid, px);
+                        let key = ViewKey::Terminal(*term);
+                        res.prepare(key, &rs.device, &rs.queue, &mut v.grid, px);
                     }
                 }
             });
@@ -293,7 +296,9 @@ impl ClientApp {
             if self.terms.contains_key(term) {
                 ui.painter().add(egui_wgpu::Callback::new_paint_callback(
                     *inner,
-                    TermCallback { term: *term },
+                    TermCallback {
+                        key: ViewKey::Terminal(*term),
+                    },
                 ));
             }
         }

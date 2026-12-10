@@ -22,5 +22,9 @@ criterion.workspace = true
 name = "prepare"
 harness = false
 
+[[bench]]
+name = "build_row"
+harness = false
+
 [lints]
 workspace = true
