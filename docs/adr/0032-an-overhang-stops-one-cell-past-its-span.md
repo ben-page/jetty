@@ -7,8 +7,7 @@
 ## Context
 ADR-0027 drew mask glyphs whole, bounded only by `glyph_box_ok` (at most 16 cells wide or tall). That keeps italics
 whole, but a glyph with a large or odd bitmap (a font's tall accent, a symbol far off its baseline) could then
-paint over many neighbouring cells and rows, which the row that owns it redraws but its neighbours do not expect.
-Issue #226 asked for a bound that follows the cells, not only the bitmap.
+paint over up to 16 rows of other text (issue #226). The bound has to follow the cells, not only the bitmap.
 
 ## Decision
 - A mask glyph's quad is clipped to its span plus one cell on each side, width and height: for a glyph at `(x, y)`
@@ -26,7 +25,5 @@ Issue #226 asked for a bound that follows the cells, not only the bitmap.
 
 ## Consequences
 - Real overhang (italic stems, accents, descenders) is unchanged; only ink more than one cell away is cut.
-- A glyph's ink stays within the cells whose rows redraw with it, which keeps ADR-0027's "no stale ink" argument
-  true for any bitmap.
 - Tests: `grid::tests::an_overhang_past_one_cell_is_clipped` pins the clip, the UVs, the edges of the box, wide cells,
   16-cell runs and colour glyphs.
