@@ -6,8 +6,9 @@
 //! resolving, resolves each distinct folder once per drain, holds a terminal's
 //! refreshes to one per [`HostConfig::refresh_min`], and polls the files its
 //! providers watch every [`HostConfig::watch_poll`]. A lookup a provider could
-//! not answer sends nothing and is retried by the host itself. Providers run one at a
-//! time, so at most one `git` child is ever alive (`MAX_GIT_CHILDREN`).
+//! not answer is retried by the host itself; it sends nothing unless the terminal
+//! has moved to another folder, which clears the old context once. Providers run one
+//! at a time, so at most one `git` child is ever alive (`MAX_GIT_CHILDREN`).
 
 use std::collections::HashMap;
 use std::fs;
@@ -177,6 +178,8 @@ struct Tracked {
     cwd: String,
     /// The last context sent for it; `None` until the first.
     sent: Option<TerminalContext>,
+    /// The folder `sent` and `watch` describe; `None` until the first answer for a folder.
+    sent_cwd: Option<String>,
     /// When its last resolve started.
     last_resolve: Option<Instant>,
     /// A coalesced refresh waiting for its interval to end.
@@ -274,6 +277,7 @@ impl Host {
                 let tracked = self.terminals.entry(t).or_insert_with(|| Tracked {
                     cwd: String::new(),
                     sent: None,
+                    sent_cwd: None,
                     last_resolve: None,
                     due: None,
                     retry_at: None,
@@ -356,14 +360,16 @@ impl Host {
     }
 
     /// Resolves every owed job, each distinct folder once, and sends the answers. A terminal whose lookup is
-    /// unknown gets nothing: it keeps its last context and watches, and is resolved again after the retry time.
-    /// A probe's unknown is answered with the empty context.
+    /// unknown is resolved again after the retry time. In the folder its last context describes it gets
+    /// nothing: it keeps that context and its watches. In another folder (after a `cd`) that context is
+    /// wrong, so its watches are dropped and the empty context is sent, once. A probe's unknown is
+    /// answered with the empty context.
     fn resolve_all(&mut self, jobs: Vec<Job>) {
         let mut done: HashMap<String, (Instant, Resolved)> = HashMap::new();
         for job in jobs {
             match job {
                 Job::Probe(id, cwd) => {
-                    let ctx = match self.resolve_once(&mut done, cwd).1 {
+                    let ctx = match self.resolve_once(&mut done, &cwd).1 {
                         Resolved::Known(ctx, _) => ctx,
                         Resolved::Unknown(_) => TerminalContext::default(),
                     };
@@ -375,7 +381,7 @@ impl Host {
                     };
                     tracked.retry_at = None;
                     let cwd = tracked.cwd.clone();
-                    let (started, resolved) = self.resolve_once(&mut done, cwd);
+                    let (started, resolved) = self.resolve_once(&mut done, &cwd);
                     let Some(tracked) = self.terminals.get_mut(&t) else {
                         continue;
                     };
@@ -385,10 +391,22 @@ impl Host {
                         Resolved::Known(ctx, watch) => (ctx, watch),
                         Resolved::Unknown(at) => {
                             tracked.retry_at = at;
+                            if tracked.sent_cwd.as_deref() == Some(cwd.as_str()) {
+                                continue;
+                            }
+                            tracked.watch.clear();
+                            tracked.sent_cwd = Some(cwd);
+                            let empty = TerminalContext::default();
+                            if tracked.sent.as_ref().is_none_or(|sent| *sent == empty) {
+                                continue;
+                            }
+                            tracked.sent = Some(empty.clone());
+                            self.sink.context(ContextKey::Terminal(t), empty);
                             continue;
                         }
                     };
                     tracked.watch.clone_from(&watch);
+                    tracked.sent_cwd = Some(cwd);
                     let changed = tracked.sent.as_ref() != Some(&ctx);
                     if changed {
                         tracked.sent = Some(ctx.clone());
@@ -413,14 +431,14 @@ impl Host {
     fn resolve_once(
         &mut self,
         done: &mut HashMap<String, (Instant, Resolved)>,
-        cwd: String,
+        cwd: &str,
     ) -> (Instant, Resolved) {
-        if let Some(found) = done.get(&cwd) {
+        if let Some(found) = done.get(cwd) {
             return found.clone();
         }
         let started = Instant::now();
-        let resolved = self.resolve(&cwd);
-        done.insert(cwd, (started, resolved.clone()));
+        let resolved = self.resolve(cwd);
+        done.insert(cwd.to_owned(), (started, resolved.clone()));
         (started, resolved)
     }
 
@@ -779,6 +797,42 @@ mod tests {
         touch(&head, 2_000_000);
         assert_eq!(rig.call(), "/f/a");
         assert_eq!(rig.answer(), (t, ctx("a2")));
+    }
+
+    #[test]
+    fn an_unknown_after_a_cd_clears_the_old_context() {
+        let dir = tempfile::tempdir().unwrap();
+        let head = temp_file(&dir, "HEAD");
+        let rig = Setup {
+            folders: vec!["a", "b"],
+            watches: vec![("a", head.clone())],
+            cfg: Some(fast_poll()),
+            ..Setup::default()
+        }
+        .start();
+        let t = ContextKey::Terminal(term(1));
+        rig.host.locate(t, "/f/a".to_owned());
+        assert_eq!(rig.call(), "/f/a");
+        assert_eq!(rig.answer(), (t, ctx("a")));
+
+        // The shell moves to `b`, whose lookup is unknown: `a`'s context no longer describes the
+        // terminal, so the empty context is sent once.
+        rig.set_unknown("b", Some(Duration::from_millis(1500)));
+        rig.host.locate(t, "/f/b".to_owned());
+        assert_eq!(rig.call(), "/f/b");
+        assert_eq!(rig.answer(), (t, TerminalContext::default()));
+
+        // `a`'s watch is gone: a change to its file resolves nothing.
+        touch(&head, 1_000_000);
+        rig.no_call();
+        assert_eq!(rig.sent.try_recv(), Err(TryRecvError::Empty));
+
+        // The retry stays, and brings `b`'s fact.
+        rig.set_unknown("b", None);
+        assert_eq!(rig.call(), "/f/b");
+        assert_eq!(rig.answer(), (t, ctx("b")));
+        rig.no_call();
+        assert_eq!(rig.sent.try_recv(), Err(TryRecvError::Empty));
     }
 
     #[test]
