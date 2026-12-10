@@ -9,13 +9,12 @@
 # idle for reference; per-thread CPU and voluntary context switches over the 30 s for each measured
 # process (top 10 by CPU); and bytes per cell of scrollback = (scrollback RSS - idle server RSS) /
 # (10,000 x COLS). IDLE_AGENT=1 (owner present; off by default) adds an INFO run with `claude`
-# idle in the terminal. Exit 1 if any gate fails; exit 2 if the environment is unfit (preflight).
+# idle in the terminal. Exit 1 if any gate fails; exit 2 if the environment is unfit (preflight);
+# 130 on INT and 143 on TERM (bench-common.sh cleans up its temp directory and processes on every exit).
 # Usage: scripts/bench-idle-mem.sh   (env: COLS=103 ROWS=28 ALLOW_NOISY=1 MAX_LOAD=1.0 IDLE_AGENT=1 TRAY_RUNS=0)
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/bench-common.sh"
 require "$ALACRITTY" "$JETTY" "$JETTY_SERVER"
-trap cleanup_common EXIT
-trap 'exit 130' INT TERM
 
 cpu_secs() { awk -v hz="$(getconf CLK_TCK)" '{ print ($14 + $15) / hz }' "/proc/$1/stat"; }
 rss_bytes() { awk '/VmRSS/ { print $2 * 1024 }' "/proc/$1/status" 2>/dev/null || true; }

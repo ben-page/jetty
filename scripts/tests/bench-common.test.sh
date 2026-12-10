@@ -81,6 +81,68 @@ t_own_pids_filters_by_command_name() {
   has "$SLEEP" "$out" && ! has "$WRAP" "$out" && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "want only $SLEEP, not $WRAP; got: $(echo $out)"
 }
 
+# A launcher script for a signal test: sources bench-common.sh as a windowed script does (so `bench_traps` is whatever
+# the library sets up), starts a tagged sleep, reports its JROOT and the sleep's pid, and waits to be signalled.
+write_probe() {
+  inside "$1"
+  cat >"$1" <<PROBE
+set -euo pipefail
+OUT="$TMP/probe-out"
+source "$HERE/scripts/bench-common.sh"
+echo "\$JROOT" >"\$1.jroot"
+sleep 300 &
+echo \$! >"\$1.sleep"
+echo ready >"\$1"
+wait
+PROBE
+}
+# probe_signal NAME SIG: starts the probe under a private TMPDIR, sends SIG once it is ready, and waits (bounded) for it
+# to exit. Sets PRC (its exit code), PJROOT (its temp dir), PSLEEP (the tagged sleep's pid). A real INT needs a process
+# whose SIGINT is not ignored (a background job of a non-interactive shell ignores it): python resets it.
+probe_signal() {
+  local name=$1 sig=$2 d="$TMP/$1" i
+  mkdir -p "$d/tmp"; inside "$d/probe.sh"; write_probe "$d/probe.sh"
+  (cd "$d" && TMPDIR="$d/tmp" exec python3 -I -c '
+import os, signal, sys
+signal.signal(signal.SIGINT, signal.SIG_DFL); os.setsid()
+os.execvp("bash", ["bash", sys.argv[1], sys.argv[1]])' "$d/probe.sh" >"$d/stdout" 2>"$d/stderr") &
+  local pid=$!; STARTED+=("$pid")
+  for i in $(seq 100); do [ -s "$d/probe.sh.sleep" ] && [ "$(cat "$d/probe.sh" 2>/dev/null)" = ready ] && break; sleep 0.1; done
+  PJROOT="$(cat "$d/probe.sh.jroot" 2>/dev/null)"; PSLEEP="$(cat "$d/probe.sh.sleep" 2>/dev/null)"
+  [ -n "$PSLEEP" ] && STARTED+=("$PSLEEP")
+  kill "-$sig" "$pid" 2>/dev/null
+  for i in $(seq 100); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+  if kill -0 "$pid" 2>/dev/null; then kill -KILL "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; PRC=killed; return; fi
+  wait "$pid"; PRC=$?
+}
+probe_result() { # NAME EXPECTED_RC: the probe exited with it, removed its temp dir and stopped its sleep
+  local gone=1 i
+  if [ -n "$PSLEEP" ]; then
+    for i in $(seq 40); do kill -0 "$PSLEEP" 2>/dev/null || { gone=0; break; }; sleep 0.1; done
+  fi
+  [ "$PRC" = "$2" ] && [ -n "$PJROOT" ] && [ ! -e "$PJROOT" ] && [ -z "$(ls -A "$TMP/$1/tmp")" ] && [ "$gone" = 0 ] \
+    && ok "$1" || bad "$1" "rc=$PRC (want $2) jroot=$PJROOT exists=$([ -e "$PJROOT" ] && echo yes || echo no) tmp=$(ls -A "$TMP/$1/tmp") sleep-gone=$gone"
+}
+t_term_exits_143_and_cleans_up() { probe_signal ${FUNCNAME[0]} TERM; probe_result ${FUNCNAME[0]} 143; }
+t_int_exits_130_and_cleans_up() { probe_signal ${FUNCNAME[0]} INT; probe_result ${FUNCNAME[0]} 130; }
+
+# A throwaway copy of the scripts with nothing built, as release-gate.test.sh's `setup` makes, and empty tool directories.
+# The two scripts run below reach `require` before they start any process, so no window can open.
+t_missing_requirement_leaves_no_temp_dir() {
+  local d="$TMP/mr" s rc out msg=""
+  mkdir -p "$d/repo" "$d/tmp" "$d/bench" "$d/bin"; inside "$d/repo"
+  git -C "$d/repo" init -q -b main; cp -r "$HERE/scripts" "$d/repo/"; rm -rf "$d/repo/scripts/tests"
+  for s in bench-idle-mem.sh "profile-windowed.sh cat"; do
+    # shellcheck disable=SC2086 # the entry is a script and its arguments
+    out="$(cd "$d/repo" && env -i PATH="/usr/bin:/bin" HOME="$d" TMPDIR="$d/tmp" SPIKE_BENCH="$d/bench" SPIKE_BIN="$d/bin" \
+      GIT_CEILING_DIRECTORIES="$TMP" timeout 30 bash scripts/${s%% *} ${s#"${s%% *}"} 2>&1 </dev/null)"; rc=$?
+    [ $rc -ne 0 ] && [ $rc -ne 124 ] && grep -q '^missing:' <<<"$out" && [ -z "$(ls -A "$d/tmp")" ] \
+      || msg+=" [$s rc=$rc tmp=$(ls -A "$d/tmp" | head -3 | tr '\n' ' ') out=$(head -c 200 <<<"$out")]"
+    rm -rf "${d:?}/tmp"; mkdir -p "$d/tmp"
+  done
+  [ -z "$msg" ] && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "$msg"
+}
+
 for t in $(declare -F | awk '{print $3}' | grep '^t_'); do $t; done
 echo "Passed: $PASS, Failed: $FAIL"
 [ $FAIL -eq 0 ] || { printf 'failed: %s\n' "${FAILED[@]}"; exit 1; }

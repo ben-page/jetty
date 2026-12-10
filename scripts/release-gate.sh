@@ -17,10 +17,10 @@
 # load average to fall under MAX_LOAD (default 1.0), then runs the preflight (governor, load, screen lock).
 # Gate outcomes: exit 0 is PASS only with the gate's pass line present and no fail line (slice `PASS: every case`,
 #   idle a `PASS ` line and no `FAIL ` line, latency `gate: PASS`). Exit 1, any other exit 0, or any other
-#   non-zero exit except 2 and 130 is FAIL, and the run continues. Exit 2 stops the run; so does 130. Gates after a
-#   stop are NOT RUN. The summary is printed and written in every case.
+#   non-zero exit except 2, 130 and 143 is FAIL, and the run continues. Exit 2 stops the run; so do 130 and 143. Gates
+#   after a stop are NOT RUN. The summary is printed and written in every case.
 # Exit:  0 all gates pass · 1 a gate failed · 2 refused, preflight refused, build failed or a gate reported an
-#   unfit environment · 130 cancelled (Ctrl-C)
+#   unfit environment · 130 cancelled (Ctrl-C) · 143 a gate was terminated
 # Environment: REFRESH_HZ (required), MAX_LOAD, GOVERNOR_FILE, LOADAVG_FILE (as in bench-common.sh), and for tests:
 #   RELEASE_GATE_IDLE, RELEASE_GATE_SLICE, RELEASE_GATE_LATENCY   paths of the gate scripts
 #   RELEASE_GATE_BUILD      build command (default: cargo build --release --workspace)
@@ -174,7 +174,7 @@ run_gate() {
   esac
   rc="${PIPESTATUS[0]}"; RC[$gate]=$rc
   case "$rc" in
-    2|130) STOPNOTE[$gate]="stopped: exit $rc"; STOP=$rc ;;
+    2|130|143) STOPNOTE[$gate]="stopped: exit $rc"; STOP=$rc ;;
     0)   if passed "$gate" "$out"; then RESULT[$gate]=PASS; else RESULT[$gate]=FAIL; ANYFAIL=1; fi ;;
     *)   RESULT[$gate]=FAIL; ANYFAIL=1 ;;
   esac

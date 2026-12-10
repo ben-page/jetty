@@ -154,6 +154,11 @@ t_cancel_stops_with_130() {
   [ $rc -eq 130 ] && [ "$(order)" = "idle" ] && row slice | grep -q '^slice NOT RUN' && row latency | grep -q '^latency NOT RUN' \
     && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc order=$(order) out=$OUT_TXT"
 }
+t_terminated_gate_stops_the_run() {
+  setup f2; IDLE_RC=143 gate
+  [ $rc -eq 143 ] && [ "$(order)" = "idle" ] && row slice | grep -q '^slice NOT RUN' && row latency | grep -q '^latency NOT RUN' \
+    && row idle | grep -q 'stopped: exit 143' && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc order=$(order) out=$OUT_TXT"
+}
 t_sigint_stops_and_keeps_partial_results() {
   setup g; inside "$R"; ready="$T/slice.ready"
   # A background job of a non-interactive shell starts with SIGINT ignored, and bash cannot trap what was ignored at

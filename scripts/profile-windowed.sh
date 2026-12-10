@@ -8,6 +8,7 @@
 # --sort comm,dso,sym` (so the server's and the client's threads are told apart by comm).
 # At kernel.perf_event_paranoid 2 only flat user-space profiles work (kernel time is
 # invisible); CALLGRAPH=1 adds `--call-graph dwarf` and is refused unless paranoid <= 1.
+# Exit 130 on INT and 143 on TERM (bench-common.sh cleans up on every exit).
 # Usage: [CALLGRAPH=1] [ALLOW_NOISY=1] scripts/profile-windowed.sh CASE
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/bench-common.sh"
@@ -31,8 +32,6 @@ else
   require "$VTE_BIN" "$VTE_BENCHMARKS/$CASE"
   work="$VTE_BIN --max-secs $MAX_SECS -b $VTE_BENCHMARKS/$CASE --dat $PROFILE/windowed-$CASE.dat"
 fi
-trap cleanup_common EXIT
-trap 'exit 130' INT TERM
 mkdir -p "$PROFILE"
 data="$PROFILE/windowed-$CASE.data"
 preflight

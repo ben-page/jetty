@@ -44,11 +44,21 @@ fi
 export BENCH_TAG="${BENCH_TAG:-jetty-bench-$$-$RANDOM}"
 OWNER_PID="${OWNER_PID:-$$}"
 export OWNER_PID
+# bench_traps: the owner script's cleanup, in one place. EXIT runs cleanup_common (kills what we started, removes
+# JROOT); INT exits 130 and TERM exits 143 (128 + the signal), so a signal also runs the EXIT trap. Sourcing this file
+# calls it as soon as it creates JROOT, so no exit after the temp directory exists leaks it; the scripts set no trap
+# of their own. A script that needs more at exit composes: `trap 'my_cleanup; cleanup_common' EXIT`.
+bench_traps() {
+  trap cleanup_common EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+}
 # The private XDG environment is for scripts that start jetty; a headless script sets
 # BENCH_HEADLESS=1 before sourcing this file and gets none of it.
 if [ -z "${BENCH_HEADLESS:-}" ]; then
   if [ -z "${JROOT:-}" ]; then
     JROOT="$(mktemp -d)"
+    bench_traps # the owner only: a helper script inherits JROOT and must not kill the owner's processes at its exit
     mkdir -p "$JROOT/run" "$JROOT/state" "$JROOT/cfg/jetty"
     chmod 700 "$JROOT/run"
   fi

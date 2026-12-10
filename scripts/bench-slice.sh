@@ -4,7 +4,8 @@
 # sample). Opens short-lived windows; keep them visible and the screen unlocked.
 # The summary gives alacritty/jetty per case: >= 0.80 passes ("80% of Alacritty"). A case whose
 # Alacritty median is under 20 ms uses the means of all samples, otherwise medians. The script
-# exits 1 if any case fails, 2 if the environment is unfit (see preflight in bench-common.sh).
+# exits 1 if any case fails, 2 if the environment is unfit (see preflight in bench-common.sh),
+# 130 on INT and 143 on TERM (bench-common.sh cleans up on every exit).
 # Usage: scripts/bench-slice.sh
 # Env: CASES="scrolling dense_cells" (vtebench cases; default every directory of the vtebench
 #      benchmarks, `cat` always runs), SPIKE=1 (also measure the spike; default 0),
@@ -12,8 +13,6 @@
 #      SUMMARY_ONLY=1 (print the summary of the results already in OUT; starts nothing).
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/bench-common.sh"
-trap cleanup_common EXIT
-trap 'exit 130' INT TERM
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 ROUNDS="${ROUNDS:-3}"
