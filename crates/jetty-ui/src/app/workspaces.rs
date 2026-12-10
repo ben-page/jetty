@@ -136,15 +136,20 @@ impl ClientApp {
         let term = toast.term;
         let mut move_it = false;
         let mut close = false;
+        // A modal dialog blocks the rest of the window: the toast, drawn
+        // above it, takes no focus and no click while one is open.
+        let enabled = !self.dialog.is_open();
         egui::Area::new(egui::Id::unique("jetty-repo-toast"))
             .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-12.0, -12.0))
             .order(egui::Order::Foreground)
             .show(&self.ctx, |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(toast.text.as_str());
-                        move_it = ui.button(toast.button.as_str()).clicked();
-                        close = ui.small_button("\u{d7}").clicked();
+                ui.add_enabled_ui(enabled, |ui| {
+                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(toast.text.as_str());
+                            move_it = ui.button(toast.button.as_str()).clicked();
+                            close = ui.small_button("\u{d7}").clicked();
+                        });
                     });
                 });
             });

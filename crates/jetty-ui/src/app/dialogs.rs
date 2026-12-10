@@ -789,6 +789,48 @@ mod tests {
         }
     }
 
+    /// One frame in the window's order for what this test models: the
+    /// dialogs, then the repo toast (as `app.rs` draws them).
+    fn dialog_and_toast_at(
+        app: &mut ClientApp,
+        time: f64,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        app.frame_in(super::super::test_support::AREA, time, events, |app, _| {
+            app.dialogs();
+            app.draw_toast();
+        })
+    }
+
+    #[test]
+    fn the_repo_toast_takes_no_focus_while_a_dialog_is_open() {
+        let mut app = ClientApp::for_test();
+        app.settings.workspaces.auto_per_repo = true;
+        app.offer_repo_move(jetty_protocol::TerminalId::from(1), "jetty".into());
+        assert!(app.toasts.visible(std::time::Instant::now()).is_some());
+        app.deliver(consent_request("claude-code"));
+        // Models chrome-less dialogs then toast; the toast stays up (8 s of
+        // real time) while the test's clock is explicit.
+        for t in [0.0, 0.1, 0.2] {
+            dialog_and_toast_at(&mut app, T0 + t, Vec::new());
+        }
+        // Inside the arming time: Tab then Space answers nothing anywhere.
+        dialog_and_toast_at(&mut app, T0 + 0.3, press(Key::Tab));
+        assert_eq!(focus(&app), None, "Tab focused nothing while unarmed");
+        dialog_and_toast_at(&mut app, T0 + 0.4, press(Key::Space));
+        assert_eq!(app.take_sent(), Vec::new(), "nothing pressed while unarmed");
+        assert!(app.toasts.visible(std::time::Instant::now()).is_some());
+        assert_eq!(asking(&app), Some("claude-code"), "still open");
+        // Armed: Tab reaches the dialog's buttons, not the toast's.
+        for t in [0.5, 0.6] {
+            dialog_and_toast_at(&mut app, T0 + t, Vec::new());
+        }
+        dialog_and_toast_at(&mut app, T0 + 0.7, press(Key::Tab));
+        dialog_and_toast_at(&mut app, T0 + 0.8, press(Key::Space));
+        assert_eq!(app.take_sent(), vec![add()], "Tab reached the dialog");
+        assert!(app.toasts.visible(std::time::Instant::now()).is_some());
+    }
+
     #[test]
     fn an_armed_consent_dialog_takes_tab_then_space() {
         let mut app = ClientApp::for_test();
