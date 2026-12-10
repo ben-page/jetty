@@ -83,7 +83,7 @@ pub(crate) enum AfterFailedVerify {
     LeftAsIs,
 }
 
-/// How many `<file>.jetty-backup-<secs>` files stay after a good write.
+/// How many `<file>.jetty-backup-<digits>` files (any ASCII digits) stay after a good write.
 const BACKUPS_KEPT: usize = 3;
 
 /// What identifies the file Jetty read: which file it was, how big and when last written.
@@ -189,14 +189,22 @@ pub(crate) fn apply(path: &Path, integration: &dyn AgentIntegration) -> Result<(
         (Undo::Restore, Some(o)) => match replace(&target, &o.bytes, perms) {
             Ok(()) => AfterFailedVerify::Restored,
             Err(e) => {
-                tracing::error!(path = %target.display(), error = %e, "could not restore the settings file; its backup is beside it");
+                tracing::error!(
+                    path = %target.display(),
+                    error = %e,
+                    "could not restore the settings file; its backup is beside it"
+                );
                 AfterFailedVerify::RestoreFailed
             }
         },
         (Undo::Remove, _) => match fs::remove_file(&target) {
             Ok(()) => AfterFailedVerify::Removed,
             Err(e) => {
-                tracing::warn!(path = %target.display(), error = %e, "could not remove the settings file Jetty created");
+                tracing::warn!(
+                    path = %target.display(),
+                    error = %e,
+                    "could not remove the settings file Jetty created"
+                );
                 AfterFailedVerify::LeftAsIs
             }
         },
@@ -209,8 +217,9 @@ pub(crate) fn apply(path: &Path, integration: &dyn AgentIntegration) -> Result<(
 }
 
 /// Fails unless `target` is still what was read: absent if it was absent, otherwise the same
-/// regular file (identity, size, modification and change time). A symlink swapped in is not a regular file.
-/// A change between this check and the rename cannot be seen; the read-back catches what it can.
+/// regular file (identity, size, modification and change time). A symlink swapped in is not a
+/// regular file. A change between this check and the rename cannot be seen; the read-back catches
+/// what it can.
 fn still_the_one_read(target: &Path, original: Option<&Original>) -> Result<(), WriteError> {
     let now = fs::symlink_metadata(target);
     let same = match (&now, original) {
@@ -237,7 +246,11 @@ fn prune_backups(target: &Path, own: Option<&Path>) {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) => {
-            tracing::warn!(path = %dir.display(), error = %e, "could not list old settings backups");
+            tracing::warn!(
+                path = %dir.display(),
+                error = %e,
+                "could not list old settings backups"
+            );
             return;
         }
     };
@@ -260,7 +273,11 @@ fn prune_backups(target: &Path, own: Option<&Path>) {
     let room = BACKUPS_KEPT - usize::from(own.is_some());
     for (_, old) in found.into_iter().skip(room) {
         if let Err(e) = fs::remove_file(&old) {
-            tracing::warn!(path = %old.display(), error = %e, "could not delete an old settings backup");
+            tracing::warn!(
+                path = %old.display(),
+                error = %e,
+                "could not delete an old settings backup"
+            );
         }
     }
 }
@@ -279,8 +296,8 @@ fn resolve(path: &Path) -> Result<PathBuf, WriteError> {
     }
 }
 
-/// The target's bytes, mode and stamp, or `None` when it does not exist. Opened once, without waiting
-/// on a FIFO, and checked through that open file.
+/// The target's bytes, mode and stamp, or `None` when it does not exist. Opened once, without
+/// waiting on a FIFO, and checked through that open file.
 fn read_original(target: &Path) -> Result<Option<Original>, WriteError> {
     let read_err = |source| WriteError::Read {
         path: target.to_path_buf(),
