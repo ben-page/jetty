@@ -334,16 +334,17 @@ fn start_server(foreground: bool) -> io::Result<()> {
     }
 }
 
-/// `stderr` trimmed and cut to [`START_ERROR_MAX`] bytes on a char boundary,
-/// ending in `…` when cut; `None` when it holds only whitespace.
+/// `stderr` on one line (each run of whitespace, line breaks included, made
+/// one space; none at the ends) and cut to [`START_ERROR_MAX`] bytes on a char
+/// boundary, ending in `…` when cut; `None` when it holds only whitespace.
 fn start_error_text(stderr: &str) -> Option<String> {
     const CUT: char = '…';
-    let text = stderr.trim();
+    let text = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
     if text.is_empty() {
         return None;
     }
     if text.len() <= START_ERROR_MAX {
-        return Some(text.to_owned());
+        return Some(text);
     }
     let end = text.floor_char_boundary(START_ERROR_MAX - CUT.len_utf8());
     Some(format!("{}{CUT}", text[..end].trim_end()))
@@ -545,6 +546,16 @@ mod tests {
         );
         let fits = "x".repeat(START_ERROR_MAX);
         assert_eq!(start_error_text(&fits).as_deref(), Some(fits.as_str()));
+    }
+
+    #[test]
+    fn a_multi_line_start_error_is_folded_onto_one_line() {
+        assert_eq!(
+            start_error_text("Error: start background server\n\nCaused by:\n    no such file\n")
+                .as_deref(),
+            Some("Error: start background server Caused by: no such file")
+        );
+        assert_eq!(start_error_text("a \t\r\n b").as_deref(), Some("a b"));
     }
 
     #[test]
