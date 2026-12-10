@@ -1245,3 +1245,40 @@ fn the_result_always_validates() {
     assert_eq!(costs(&l), [Some("profiles")]);
     assert_eq!(place(&l.errors[0]), (5, 12), "{:?}", l.errors);
 }
+
+#[test]
+fn a_pairs_second_key_names_a_failed_partner() {
+    let d = Settings::default();
+    // `[keys]` fails and its default chord comes back: the profile clashes
+    // with it, and the error says why `[keys]` is not what the file says.
+    let text =
+        "[keys]\nnew_tab = \"ctrl+t\"\n[[profiles]]\nname = \"A\"\nshortcut = \"ctrl+shift+t\"\n";
+    let l = parse_over(text, &d);
+    assert_eq!(
+        costs(&l),
+        [Some("keys"), Some("profiles")],
+        "{:?}",
+        l.errors
+    );
+    let msg = l.errors[1].to_string();
+    assert!(msg.contains("new_tab"), "{msg}");
+    assert!(msg.ends_with("(while keys has an error)"), "{msg}");
+
+    // `[[profiles]]` fails: `default_profile` names a profile only it had.
+    let text = "default_profile = \"Logs\"\n[[profiles]]\nname = \"Logs\"\nicon = \"abcdef\"\n";
+    let l = parse_over(text, &d);
+    assert_eq!(
+        costs(&l),
+        [Some("default_profile"), Some("profiles")],
+        "{:?}",
+        l.errors
+    );
+    let msg = l.errors[0].to_string();
+    assert!(msg.contains("names no profile"), "{msg}");
+    assert!(msg.ends_with("(while profiles has an error)"), "{msg}");
+
+    // A partner that loaded, or is not in the file, is not blamed.
+    let text = "[keys]\nnew_tab = \"ctrl+shift+k\"\n[[profiles]]\nname = \"A\"\nshortcut = \"ctrl+shift+k\"\n";
+    let l = parse_over(text, &d);
+    assert!(!l.errors[0].to_string().contains("while"), "{:?}", l.errors);
+}

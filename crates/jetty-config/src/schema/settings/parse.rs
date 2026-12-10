@@ -326,6 +326,22 @@ impl<'a> Loader<'a> {
             let (first, second) = pair.keys();
             if self.sources[second as usize] == Source::File {
                 if let Some(e) = self.tied[second as usize].take() {
+                    // The partner failed (it is in the file but did not
+                    // load): its kept value is what this one clashes with.
+                    let partner_failed = self.tied[first as usize].is_some()
+                        && self.sources[first as usize] != Source::File;
+                    let problem = if partner_failed {
+                        Problem {
+                            message: format!(
+                                "{} (while {} has an error)",
+                                problem.message,
+                                first.name()
+                            ),
+                            ..problem
+                        }
+                    } else {
+                        problem
+                    };
                     self.invalid(&e, problem);
                     self.tied[second as usize] = Some(e);
                 }

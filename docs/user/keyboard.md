@@ -192,4 +192,5 @@ close_tab = "ctrl+shift+q"
   same file. A profile `shortcut` cannot be `"none"`: leave it out.
 - Two actions, or an action and a profile shortcut, cannot share a chord. An unknown action is an error.
 - Every problem in `[keys]` is reported, each at its own line: an unknown action, a bad or refused chord and every
-  clash. A file with an error is rejected as a whole; the message names the file, line and column when it can.
+  clash. `[keys]` with an error keeps its earlier bindings (the defaults at start) and the rest of the file loads; the
+  message names the file, line and column when it can.

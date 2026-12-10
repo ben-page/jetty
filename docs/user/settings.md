@@ -7,22 +7,27 @@ change, and opacity has a limit; each says so below.
 Every setting is optional: a missing one takes its default. A missing file means all defaults. A wrong type or an
 out-of-range value is an error that costs only its top-level key: a top-level setting, or a whole table such as
 `[font]` or `[[profiles]]`. That key keeps the value in use (its default when Jetty starts), and every other key
-loads. An unknown key is an error too, and changes nothing. A file that is not TOML changes nothing at all.
+loads. An unknown key inside a table is an error that costs that table; an unknown top-level key is an error and
+changes nothing. A file that is not TOML changes nothing at all: at start that means all defaults, and on a reload the
+values in use stay.
 
-Every error is reported with its line and column. Within one table, a value that does not parse shows only the
-first such error, and it hides that table's range errors; when every value parses, the out-of-range values all show.
-`[keys]` and `[[profiles]]` are checked together for a shortcut that clashes: while `[[profiles]]` has an error that
-leaves a clashing shortcut, a valid `[keys]` is not applied either. Each window shows a notice with the number of
-errors and the first one, and the settings dialog lists them all. The server and the tray log each error.
+Every error is reported with its line and column. Within one table, a value that does not parse shows only the first
+such error, and it hides that table's range errors; when every value parses, the out-of-range values all show. `[keys]`
+and `[[profiles]]` are checked together for a shortcut that clashes: while `[[profiles]]` has an error that leaves a
+clashing shortcut, a valid `[keys]` is not applied either; while `[keys]` has an error, a profile shortcut that clashes
+with the chord it keeps is the error. `default_profile` and `[[profiles]]` are tied the same way: while `[[profiles]]`
+has an error, a `default_profile` that names a profile only the file's list had is the error, and it falls back too.
+Each window shows a notice with the number of errors and the first one, and the settings dialog lists them all. The
+server and the tray log each error.
 
 ## The Settings dialog
 
 Open it with File > Settings..., Ctrl+, or Open Settings in the command palette. Look-related changes preview in this
 window as you make them: colours, fonts, cursor, opacity, tabs, Overview rows and the activity panel. Everything else
-(workspace preferences, keyboard, notifications, tray and server settings) applies at Save. Save writes the file and every window follows.
-While it saves, Jetty holds a hidden `.config.toml.jetty-lock` beside the file so that two windows (or a window and
-the tray) saving at once both land; the file stays afterwards and is safe to leave in place. Cancel or Escape puts this window back; with edits made, it
-asks "Discard changes?" first.
+(workspace preferences, keyboard, notifications, tray and server settings) applies at Save. Save writes the file and
+every window follows. While it saves, Jetty holds a hidden `.config.toml.jetty-lock` beside the file so that two windows
+(or a window and the tray) saving at once both land; the file stays afterwards and is safe to leave in place. Cancel or
+Escape puts this window back; with edits made, it asks "Discard changes?" first.
 
 A dot marks a row you changed. A pill on a row says when it applies: "new terminals" or "after restart".
 
