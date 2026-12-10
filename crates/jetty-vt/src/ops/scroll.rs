@@ -18,12 +18,13 @@ pub(crate) fn newline(ctx: &mut Ctx<'_>) {
 /// Moves up, scrolling the region down at the top margin (RI).
 pub(crate) fn reverse_index(ctx: &mut Ctx<'_>) {
     let screen = ctx.screen();
-    screen.cursor.pending_wrap = false;
-    if screen.cursor.row == screen.margins.top {
+    screen.cursor.clear_pending_wrap();
+    let row = screen.cursor.row();
+    if row == screen.margins.top {
         let blank = screen.blank();
         screen.grid.scroll_down(screen.margins.region(), 1, blank);
     } else {
-        screen.cursor.row = screen.cursor.row.saturating_sub(1);
+        screen.cursor.move_to_row(row.saturating_sub(1));
     }
 }
 

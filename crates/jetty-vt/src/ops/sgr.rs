@@ -12,7 +12,7 @@ use collect::collect_styles;
 /// the pen and derives the erase style from it; no groups reset the pen.
 pub(crate) fn sgr<'p>(ctx: &mut Ctx<'_>, groups: impl IntoIterator<Item = &'p [u16]>) {
     let state = &mut *ctx.state;
-    let mut style = *state.styles.get(state.screens.active_mut().cursor.pen);
+    let mut style = *state.styles.get(state.screens.active_mut().cursor.pen());
     apply(&mut style, groups);
     set_pen(state, style);
     if state.styles.wants_collect() {
@@ -28,9 +28,7 @@ fn set_pen(state: &mut State, style: Style) {
     };
     let pen = state.styles.intern(&style);
     let erase = state.styles.intern(&erase);
-    let cursor = &mut state.screens.active_mut().cursor;
-    cursor.pen = pen;
-    cursor.erase = erase;
+    state.screens.active_mut().cursor.set_pens(pen, erase);
 }
 
 /// Applies SGR parameter groups, each a parameter with its sub-parameters, to `style`; no groups reset it.

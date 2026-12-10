@@ -13,19 +13,19 @@ use crate::state::Screen;
 pub(crate) fn erase_below(ctx: &mut Ctx<'_>) {
     let screen = ctx.screen();
     let (rows, cols) = dimensions(screen);
-    let (row, col) = (screen.cursor.row, screen.cursor.col);
+    let (row, col) = (screen.cursor.row(), screen.cursor.col());
     erase_cells(screen, row, col..cols);
     for below in row + 1..rows {
         erase_cells(screen, below, 0..cols);
     }
-    screen.cursor.pending_wrap = false;
+    screen.cursor.clear_pending_wrap();
 }
 
 /// Erases from the start of the display to the cursor, inclusive (`ED 1`).
 pub(crate) fn erase_above(ctx: &mut Ctx<'_>) {
     let screen = ctx.screen();
     let (_, cols) = dimensions(screen);
-    let (row, col) = (screen.cursor.row, screen.cursor.col);
+    let (row, col) = (screen.cursor.row(), screen.cursor.col());
     for above in 0..row {
         erase_cells(screen, above, 0..cols);
     }
@@ -36,15 +36,15 @@ pub(crate) fn erase_above(ctx: &mut Ctx<'_>) {
 pub(crate) fn erase_line_right(ctx: &mut Ctx<'_>) {
     let screen = ctx.screen();
     let (_, cols) = dimensions(screen);
-    let (row, col) = (screen.cursor.row, screen.cursor.col);
+    let (row, col) = (screen.cursor.row(), screen.cursor.col());
     erase_cells(screen, row, col..cols);
-    screen.cursor.pending_wrap = false;
+    screen.cursor.clear_pending_wrap();
 }
 
 /// Erases from the start of the line to the cursor, inclusive (`EL 1`).
 pub(crate) fn erase_line_left(ctx: &mut Ctx<'_>) {
     let screen = ctx.screen();
-    let (row, col) = (screen.cursor.row, screen.cursor.col);
+    let (row, col) = (screen.cursor.row(), screen.cursor.col());
     erase_cells(screen, row, 0..col + 1);
 }
 
@@ -52,7 +52,7 @@ pub(crate) fn erase_line_left(ctx: &mut Ctx<'_>) {
 pub(crate) fn erase_line(ctx: &mut Ctx<'_>) {
     let screen = ctx.screen();
     let (_, cols) = dimensions(screen);
-    let row = screen.cursor.row;
+    let row = screen.cursor.row();
     erase_cells(screen, row, 0..cols);
 }
 
@@ -60,10 +60,10 @@ pub(crate) fn erase_line(ctx: &mut Ctx<'_>) {
 pub(crate) fn erase_chars(ctx: &mut Ctx<'_>, count: u16) {
     let screen = ctx.screen();
     let (_, cols) = dimensions(screen);
-    let (row, col) = (screen.cursor.row, screen.cursor.col);
+    let (row, col) = (screen.cursor.row(), screen.cursor.col());
     let count = count.min(cols - col);
     erase_cells(screen, row, col..col + count);
-    screen.cursor.pending_wrap = false;
+    screen.cursor.clear_pending_wrap();
 }
 
 fn dimensions(screen: &Screen) -> (u16, u16) {
@@ -114,7 +114,7 @@ mod tests {
         };
         erase_below(&mut ctx);
         erase_line(&mut ctx);
-        ctx.screen().cursor.row = 1;
+        ctx.screen().cursor.move_to(1, 0);
         erase_line(&mut ctx);
         assert_eq!(ctx.screen().grid.rows()[1].marks(), MarkKinds::PROMPT);
     }

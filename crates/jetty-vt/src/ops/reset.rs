@@ -40,8 +40,7 @@ fn soft_reset_state(state: &mut State) {
         bottom: screen.grid.size().rows() - 1,
     };
     screen.charsets = Charsets::default();
-    screen.cursor.pen = StyleId::DEFAULT;
-    screen.cursor.erase = StyleId::DEFAULT;
+    screen.cursor.set_pens(StyleId::DEFAULT, StyleId::DEFAULT);
     screen.saved = Some(SavedCursor {
         cursor: Cursor::default(),
         charsets: Charsets::default(),
@@ -67,26 +66,14 @@ mod tests {
         assert_ne!(pen, StyleId::DEFAULT);
         let screen = state.screens.active_mut();
         screen.margins = Margins { top: 1, bottom: 3 };
-        screen.cursor = Cursor {
-            row: 2,
-            col: 4,
-            pen,
-            erase: pen,
-            ..Cursor::default()
-        };
+        screen.cursor = Cursor::at(2, 4, false);
+        screen.cursor.set_pens(pen, pen);
         screen.charsets.gl = 1;
         screen.charsets.g[1] = Charset::DecSpecialGraphics;
         soft_reset_state(&mut state);
         let screen = state.screens.active();
         assert_eq!(screen.margins, Margins { top: 0, bottom: 4 });
-        assert_eq!(
-            screen.cursor,
-            Cursor {
-                row: 2,
-                col: 4,
-                ..Cursor::default()
-            }
-        );
+        assert_eq!(screen.cursor, Cursor::at(2, 4, false));
         assert_eq!(screen.charsets, Charsets::default());
         assert_eq!(
             screen.saved,

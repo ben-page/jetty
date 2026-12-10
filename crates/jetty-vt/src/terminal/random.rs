@@ -81,18 +81,18 @@ fn check_invariants(terminal: &Terminal) {
         );
         let cursor = screen.cursor;
         assert!(
-            cursor.row < size.rows() && cursor.col < size.cols(),
+            cursor.row() < size.rows() && cursor.col() < size.cols(),
             "{kind:?}: the cursor at ({}, {}) is outside the screen",
-            cursor.row,
-            cursor.col
+            cursor.row(),
+            cursor.col()
         );
         if let Some(saved) = screen.saved {
             let cursor = saved.cursor;
             assert!(
-                cursor.row < size.rows() && cursor.col < size.cols(),
+                cursor.row() < size.rows() && cursor.col() < size.cols(),
                 "{kind:?}: the saved cursor at ({}, {}) is outside the screen",
-                cursor.row,
-                cursor.col
+                cursor.row(),
+                cursor.col()
             );
         }
         let margins = screen.margins;

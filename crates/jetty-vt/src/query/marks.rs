@@ -48,7 +48,7 @@ pub(crate) fn command_output(
     let Some(start) = (prompt..limit).find(|&row| has_mark(lines, row, MarkKinds::OUTPUT)) else {
         return Ok(None);
     };
-    let end = next.map_or(i64::from(screen.cursor.row), |next| next - 1);
+    let end = next.map_or(i64::from(screen.cursor.row()), |next| next - 1);
     if end < start {
         return Ok(None);
     }

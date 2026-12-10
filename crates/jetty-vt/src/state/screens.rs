@@ -102,7 +102,7 @@ mod tests {
     use crate::config::Size;
     use crate::grid::{Cell, StyleId};
     use crate::state::Charset;
-    use crate::state::screen::Margins;
+    use crate::state::screen::{Cursor, Margins};
     use crate::state::tabs::TabStops;
 
     fn screens() -> Screens {
@@ -138,9 +138,7 @@ mod tests {
     fn switch_to_carries_cursor_margins_tabs_and_charsets() {
         let mut screens = screens();
         let primary = screens.get_mut(ScreenKind::Primary);
-        primary.cursor.row = 1;
-        primary.cursor.col = 2;
-        primary.cursor.pending_wrap = true;
+        primary.cursor = Cursor::at(1, 2, true);
         primary.margins = Margins { top: 0, bottom: 1 };
         primary.tabs = TabStops::new(10);
         primary.charsets.g[0] = Charset::DecSpecialGraphics;
@@ -198,8 +196,7 @@ mod tests {
             .grid
             .scroll_up(0..=1, 1, Cell::BLANK);
         screens.switch_to(ScreenKind::Alternate);
-        screens.active_mut().cursor.row = 1;
-        screens.active_mut().cursor.col = 3;
+        screens.active_mut().cursor.move_to(1, 3);
 
         screens.reset();
 
@@ -211,7 +208,7 @@ mod tests {
                 (String::new(), String::new())
             );
             assert!(screen.grid.history().is_empty());
-            assert_eq!((screen.cursor.row, screen.cursor.col), (0, 0));
+            assert_eq!((screen.cursor.row(), screen.cursor.col()), (0, 0));
         }
     }
 

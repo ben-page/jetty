@@ -6,22 +6,142 @@ use super::charset::Charsets;
 use super::modes::KittyStack;
 use super::tabs::TabStops;
 use crate::config::Size;
-use crate::grid::{Cell, Grid, StyleId};
+use crate::grid::{Cell, Grid, GridCursor, StyleId};
 
 /// The cursor: where text goes and how it is drawn into cells.
+///
+/// Its fields are private so that its rules hold in one place: every move clears a pending wrap except a tab's
+/// ([`tab_to`](Self::tab_to)), a wrap becomes pending only when printing reaches the last column
+/// ([`advance`](Self::advance)), and the pen and the erase style change together. The cursor does not know the
+/// screen's size: the caller keeps the place it gives on the screen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Cursor {
-    pub(crate) row: u16,
-    pub(crate) col: u16,
+    row: u16,
+    col: u16,
     /// The last column was written with autowrap on: the next printable character wraps first.
-    pub(crate) pending_wrap: bool,
+    pending_wrap: bool,
     /// The style of printed cells.
-    pub(crate) pen: StyleId,
+    pen: StyleId,
     /// The style of blanks the terminal creates: the pen's background only.
-    pub(crate) erase: StyleId,
+    erase: StyleId,
 }
 
 impl Cursor {
+    /// A cursor at `row` and `col` with the default pens, a wrap pending if `pending_wrap`.
+    #[cfg(test)]
+    pub(crate) const fn at(row: u16, col: u16, pending_wrap: bool) -> Self {
+        Self {
+            row,
+            col,
+            pending_wrap,
+            pen: StyleId::DEFAULT,
+            erase: StyleId::DEFAULT,
+        }
+    }
+
+    /// The row, 0 at the top of the screen.
+    pub(crate) const fn row(&self) -> u16 {
+        self.row
+    }
+
+    /// The column, 0 at the left.
+    pub(crate) const fn col(&self) -> u16 {
+        self.col
+    }
+
+    /// Whether the last column was written with autowrap on, so the next printable character wraps first.
+    pub(crate) const fn pending_wrap(&self) -> bool {
+        self.pending_wrap
+    }
+
+    /// The style of printed cells.
+    pub(crate) const fn pen(&self) -> StyleId {
+        self.pen
+    }
+
+    /// The style of blanks the terminal creates: the pen's background only.
+    pub(crate) const fn erase(&self) -> StyleId {
+        self.erase
+    }
+
+    /// Moves to `row` and `col` and clears the pending wrap.
+    pub(crate) fn move_to(&mut self, row: u16, col: u16) {
+        self.row = row;
+        self.col = col;
+        self.pending_wrap = false;
+    }
+
+    /// Moves to `row`, keeping the column, and clears the pending wrap.
+    pub(crate) fn move_to_row(&mut self, row: u16) {
+        self.row = row;
+        self.pending_wrap = false;
+    }
+
+    /// Moves to `col`, keeping the row, and clears the pending wrap.
+    pub(crate) fn move_to_col(&mut self, col: u16) {
+        self.col = col;
+        self.pending_wrap = false;
+    }
+
+    /// Moves to the tab stop at `col`, keeping the row and a pending wrap (xterm's `TabToNextStop`).
+    pub(crate) fn tab_to(&mut self, col: u16) {
+        self.col = col;
+    }
+
+    /// Forgets a pending wrap; the cursor stays.
+    pub(crate) fn clear_pending_wrap(&mut self) {
+        self.pending_wrap = false;
+    }
+
+    /// Moves past `span` columns just written. Past `last`, the last column, it stays on `last` with a wrap
+    /// pending if `autowrap`.
+    pub(crate) fn advance(&mut self, span: u16, last: u16, autowrap: bool) {
+        let next = self.col + span;
+        if next > last {
+            self.col = last;
+            self.pending_wrap = autowrap;
+        } else {
+            self.col = next;
+        }
+    }
+
+    /// Sets the pen and the erase style, which is the pen's background only.
+    pub(crate) fn set_pens(&mut self, pen: StyleId, erase: StyleId) {
+        self.pen = pen;
+        self.erase = erase;
+    }
+
+    /// Takes the pending wrap and the pens of `saved`, keeping the place (DECRC places the saved position itself,
+    /// on the screen, first).
+    pub(crate) fn restore_wrap_and_pens(&mut self, saved: &Self) {
+        self.pending_wrap = saved.pending_wrap;
+        self.pen = saved.pen;
+        self.erase = saved.erase;
+    }
+
+    /// The place and pending wrap, as the grid sees them.
+    pub(crate) const fn grid_cursor(&self) -> GridCursor {
+        GridCursor {
+            row: self.row,
+            col: self.col,
+            pending_wrap: self.pending_wrap,
+        }
+    }
+
+    /// Takes the place and pending wrap that a grid resize gave `cursor`, keeping the pens.
+    pub(crate) fn follow_grid(&mut self, cursor: GridCursor) {
+        self.row = cursor.row;
+        self.col = cursor.col;
+        self.pending_wrap = cursor.pending_wrap;
+    }
+
+    /// Shifts a saved cursor's row by the rows a resize `moved` (positive: pulled back from history), clamped to
+    /// the screen's `rows` (at least 1).
+    pub(crate) fn follow_rows_moved(&mut self, moved: i32, rows: u16) {
+        let row = (i32::from(self.row) + moved).clamp(0, i32::from(rows - 1));
+        self.row = u16::try_from(row).unwrap_or(0);
+    }
+
     /// Places a saved cursor after the screen's column count changed to `cols` (at least 1): the column, plus one
     /// if a wrap was pending, is a plain column when it fits, else the last column, keeping the wrap pending.
     /// A cursor with no pending wrap is clamped to the last column. This matches where the live cursor would
@@ -115,37 +235,36 @@ impl Screen {
 
     /// The cell erasing and scrolling leave behind: a space in the erase style.
     pub(crate) fn blank(&self) -> Cell {
-        Cell::new(' ', self.cursor.erase)
+        Cell::new(' ', self.cursor.erase())
     }
 
     /// Moves to column 0.
     pub(crate) fn carriage_return(&mut self) {
-        self.cursor.col = 0;
-        self.cursor.pending_wrap = false;
+        self.cursor.move_to_col(0);
     }
 
     /// Moves down one row, scrolling the region when the cursor is on its bottom margin. The column is kept.
     pub(crate) fn linefeed(&mut self) {
-        self.cursor.pending_wrap = false;
-        if self.cursor.row == self.margins.bottom {
+        self.cursor.clear_pending_wrap();
+        let row = self.cursor.row();
+        if row == self.margins.bottom {
             let blank = self.blank();
             self.grid.scroll_up(self.margins.region(), 1, blank);
-        } else if self.cursor.row + 1 < self.grid.size().rows() {
-            self.cursor.row += 1;
+        } else if row + 1 < self.grid.size().rows() {
+            self.cursor.move_to_row(row + 1);
         }
     }
 
     /// Moves one column left unless at column 0.
     pub(crate) fn backspace(&mut self) {
-        self.cursor.col = self.cursor.col.saturating_sub(1);
-        self.cursor.pending_wrap = false;
+        self.cursor.move_to_col(self.cursor.col().saturating_sub(1));
     }
 
     /// Soft-wraps: the cursor's row continues on the next, where the cursor goes to column 0. On the last row
     /// below the bottom margin the cursor cannot move down, so the text goes on over the same row and the row
     /// does not wrap.
     pub(crate) fn wrap_line(&mut self) {
-        let row = self.cursor.row;
+        let row = self.cursor.row();
         let scrolls = row == self.margins.bottom;
         if !scrolls && row + 1 >= self.grid.size().rows() {
             self.grid.row_mut(row).end_line();

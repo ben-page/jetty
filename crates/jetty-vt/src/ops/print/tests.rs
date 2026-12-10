@@ -27,7 +27,7 @@ fn print_str(screen: &mut Screen, text: &str, opts: PrintOpts) {
 }
 
 fn at(screen: &Screen) -> (u16, u16) {
-    (screen.cursor.row, screen.cursor.col)
+    (screen.cursor.row(), screen.cursor.col())
 }
 
 fn lines(screen: &Screen) -> Vec<String> {
@@ -46,7 +46,7 @@ fn printing_at_the_last_column_sets_pending_wrap() {
     print_str(&mut screen, "abcde", AW);
     assert_eq!(lines(&screen), ["abcde", ""]);
     assert_eq!(at(&screen), (0, 4));
-    assert!(screen.cursor.pending_wrap);
+    assert!(screen.cursor.pending_wrap());
 }
 
 #[test]
@@ -56,7 +56,7 @@ fn pending_wrap_wraps_on_the_next_print() {
     assert_eq!(lines(&screen), ["abcde", "f"]);
     assert!(screen.grid.rows()[0].wraps());
     assert_eq!(at(&screen), (1, 1));
-    assert!(!screen.cursor.pending_wrap);
+    assert!(!screen.cursor.pending_wrap());
 }
 
 #[test]
@@ -65,7 +65,7 @@ fn autowrap_off_overwrites_the_last_column() {
     print_str(&mut screen, "abcdefg", NO_AW);
     assert_eq!(lines(&screen), ["abcdg", ""]);
     assert_eq!(at(&screen), (0, 4));
-    assert!(!screen.cursor.pending_wrap);
+    assert!(!screen.cursor.pending_wrap());
     assert!(!screen.grid.rows()[0].wraps());
 }
 
@@ -97,7 +97,7 @@ fn wide_char_at_the_right_edge_without_autowrap_is_dropped() {
     print_str(&mut screen, "中", NO_AW);
     assert_eq!(lines(&screen), ["abcd"]);
     assert_eq!(at(&screen), (0, 4));
-    assert!(!screen.cursor.pending_wrap);
+    assert!(!screen.cursor.pending_wrap());
 }
 
 #[test]
@@ -122,7 +122,7 @@ fn overwriting_either_half_clears_the_other() {
 fn overwriting_a_wide_char_with_a_wide_char_shifted_by_one() {
     let mut screen = screen(6, 1);
     print_str(&mut screen, "中中", AW);
-    screen.cursor.col = 1;
+    screen.cursor.move_to_col(1);
     print_str(&mut screen, "文", AW);
     assert_eq!(cell(&screen, 0, 0), Cell::BLANK);
     assert_eq!(cell(&screen, 0, 1).ch(), '文');
@@ -143,7 +143,7 @@ fn zero_width_attaches_to_the_previous_cell() {
     let mut screen = self::screen(3, 2);
     print_str(&mut screen, "abc\u{301}", AW);
     assert_eq!(screen.grid.rows()[0].zero_width(2), "\u{301}");
-    assert!(screen.cursor.pending_wrap);
+    assert!(screen.cursor.pending_wrap());
 }
 
 // Ruling (design 6.1, principle 3): a mark at column 0 is dropped, as Ghostty does; xterm turns it into a base cell.
@@ -179,9 +179,9 @@ fn text_rows(screen: &Screen) -> (Vec<Row>, Vec<String>, (u16, u16, bool)) {
     let rows = grid.rows().iter().map(clone_row).collect();
     let history = grid.history().iter().map(Row::text).collect();
     let cursor = (
-        screen.cursor.row,
-        screen.cursor.col,
-        screen.cursor.pending_wrap,
+        screen.cursor.row(),
+        screen.cursor.col(),
+        screen.cursor.pending_wrap(),
     );
     (rows, history, cursor)
 }
@@ -211,8 +211,7 @@ fn prepared(start: u16) -> Screen {
     let mut screen = screen(5, 3);
     print_str(&mut screen, "a中bc", NO_AW);
     screen.grid.row_mut(0).push_zero_width(3, '\u{301}');
-    screen.cursor.col = start;
-    screen.cursor.pending_wrap = false;
+    screen.cursor.move_to_col(start);
     screen
 }
 
@@ -249,8 +248,7 @@ fn bulk_print_clears_marks_and_repairs_pairs_at_both_ends() {
     let mut screen = screen(6, 1);
     print_str(&mut screen, "中x中", AW);
     screen.grid.row_mut(0).push_zero_width(2, '\u{301}');
-    screen.cursor.col = 1;
-    screen.cursor.pending_wrap = false;
+    screen.cursor.move_to_col(1);
     write_ascii(&mut screen, b"ab", AW);
     let cells = &screen.grid.rows()[0].cells()[..5];
     assert_eq!(cells[0], Cell::BLANK);
@@ -267,7 +265,7 @@ fn bulk_print_clears_marks_and_repairs_pairs_at_both_ends() {
 fn bulk_print_repairs_a_pair_split_at_the_right_end() {
     let mut screen = screen(6, 1);
     print_str(&mut screen, "ab中", AW);
-    screen.cursor.col = 0;
+    screen.cursor.move_to_col(0);
     write_ascii(&mut screen, b"xyz", AW);
     assert_eq!(lines(&screen), ["xyz"]);
     assert_eq!(cell(&screen, 0, 3), Cell::BLANK);
@@ -291,7 +289,7 @@ fn print_marks_only_touched_rows() {
     let mut rows = Vec::new();
     screen.grid.take_damage(&mut rows);
     rows.clear();
-    screen.cursor.row = 1;
+    screen.cursor.move_to_row(1);
     print_str(&mut screen, "x", AW);
     assert!(!screen.grid.take_damage(&mut rows));
     assert_eq!(rows, [1]);

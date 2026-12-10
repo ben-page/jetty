@@ -74,11 +74,11 @@ pub(crate) fn record(ctx: &mut Ctx<'_>, mark: &ShellMark) {
         return;
     };
     let screen = ctx.screen();
-    if action.fresh_line && (screen.cursor.col != 0 || screen.cursor.pending_wrap) {
+    if action.fresh_line && (screen.cursor.col() != 0 || screen.cursor.pending_wrap()) {
         screen.carriage_return();
         screen.linefeed();
     }
-    let row = screen.grid.row_mut(screen.cursor.row);
+    let row = screen.grid.row_mut(screen.cursor.row());
     row.set_marks(row.marks() | action.kinds);
     if action.kinds.contains(MarkKinds::COMMAND_END) {
         row.set_exit_status(action.exit_status);

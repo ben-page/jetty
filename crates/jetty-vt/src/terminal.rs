@@ -345,9 +345,9 @@ fn kitty_flags(state: &State) -> KittyFlags {
 fn cursor_state(state: &State) -> CursorState {
     let cursor = state.screens.active().cursor;
     CursorState {
-        row: cursor.row,
-        col: cursor.col,
-        pending_wrap: cursor.pending_wrap,
+        row: cursor.row(),
+        col: cursor.col(),
+        pending_wrap: cursor.pending_wrap(),
         visible: state.modes.dec(DecMode::ShowCursor),
         shape: state.cursor_style.shape,
         blink: state.cursor_style.blink,

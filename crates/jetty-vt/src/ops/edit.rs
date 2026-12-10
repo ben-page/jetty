@@ -24,13 +24,13 @@ pub(crate) fn make_room(screen: &mut Screen, cells: u16) {
 pub(crate) fn insert_chars(ctx: &mut Ctx<'_>, n: u16) {
     let screen = ctx.screen();
     insert_blanks(screen, n);
-    screen.cursor.pending_wrap = false;
+    screen.cursor.clear_pending_wrap();
 }
 
 /// Deletes `n` characters at the cursor (DCH), clamped to the line; the rest of the line moves left.
 pub(crate) fn delete_chars(ctx: &mut Ctx<'_>, n: u16) {
     let screen = ctx.screen();
-    let (row, col) = (screen.cursor.row, screen.cursor.col);
+    let (row, col) = (screen.cursor.row(), screen.cursor.col());
     let n = n.min(screen.grid.size().cols() - col);
     screen.grid.clear_wide_pair(row, col);
     screen.grid.clear_wide_pair(row, col + n - 1);
@@ -39,7 +39,7 @@ pub(crate) fn delete_chars(ctx: &mut Ctx<'_>, n: u16) {
         .grid
         .row_mut(row)
         .delete_cells(usize::from(col), usize::from(n), blank);
-    screen.cursor.pending_wrap = false;
+    screen.cursor.clear_pending_wrap();
 }
 
 /// Inserts `n` blank lines at the cursor row (IL), pushing the rows below it toward the bottom margin.
@@ -71,8 +71,7 @@ pub(crate) fn alignment_test(ctx: &mut Ctx<'_>) {
     ctx.state.modes.set_dec(DecMode::Origin, false);
     let screen = ctx.screen();
     let size = screen.grid.size();
-    screen.cursor.pen = StyleId::DEFAULT;
-    screen.cursor.erase = StyleId::DEFAULT;
+    screen.cursor.set_pens(StyleId::DEFAULT, StyleId::DEFAULT);
     screen.margins.top = 0;
     screen.margins.bottom = size.rows() - 1;
     let fill = Cell::new('E', StyleId::DEFAULT);
@@ -86,7 +85,7 @@ pub(crate) fn alignment_test(ctx: &mut Ctx<'_>) {
 
 /// Opens `n` blank cells at the cursor, clamped to the line; what is pushed past the last column is lost.
 fn insert_blanks(screen: &mut Screen, n: u16) {
-    let (row, col) = (screen.cursor.row, screen.cursor.col);
+    let (row, col) = (screen.cursor.row(), screen.cursor.col());
     let cols = screen.grid.size().cols();
     let n = n.min(cols - col);
     let blank = screen.blank();
@@ -113,7 +112,7 @@ enum Direction {
 }
 
 fn edit_lines(screen: &mut Screen, n: u16, direction: Direction) {
-    let row = screen.cursor.row;
+    let row = screen.cursor.row();
     if !screen.margins.region().contains(&row) {
         return;
     }

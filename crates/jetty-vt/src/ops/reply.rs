@@ -100,8 +100,8 @@ fn dec_mode_report(modes: &Modes, mode: u16) -> ModeReport {
 fn cursor_report(screen: &Screen, origin: bool) -> (u16, u16) {
     let top = if origin { screen.margins.top } else { 0 };
     (
-        (screen.cursor.row + 1).saturating_sub(top),
-        screen.cursor.col + 1,
+        (screen.cursor.row() + 1).saturating_sub(top),
+        screen.cursor.col() + 1,
     )
 }
 
@@ -115,8 +115,7 @@ mod tests {
         let mut screen = Screen::new(Size::new(10, 5), 0);
         screen.margins.top = 1;
         screen.margins.bottom = 3;
-        screen.cursor.row = 2;
-        screen.cursor.col = 4;
+        screen.cursor.move_to(2, 4);
         assert_eq!(cursor_report(&screen, true), (2, 5));
         assert_eq!(cursor_report(&screen, false), (3, 5));
     }

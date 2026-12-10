@@ -16,7 +16,10 @@ pub(super) fn collect_styles(state: &mut State) {
             .chain(history)
             .flat_map(Row::cells);
         let cursors = [Some(screen.cursor), screen.saved.map(|saved| saved.cursor)];
-        let pens = cursors.into_iter().flatten().flat_map(|c| [c.pen, c.erase]);
+        let pens = cursors
+            .into_iter()
+            .flatten()
+            .flat_map(|c| [c.pen(), c.erase()]);
         cells.map(|cell| cell.style()).chain(pens)
     });
     state.styles.collect(live);
@@ -42,15 +45,13 @@ mod tests {
         let pen = state.styles.intern(&fg(Color::Rgb(1, 2, 3)));
         let erase = state.styles.intern(&fg(Color::Rgb(4, 5, 6)));
         let screen = state.screens.active_mut();
-        screen.cursor.pen = pen;
-        screen.cursor.erase = erase;
+        screen.cursor.set_pens(pen, erase);
         screen.saved = Some(SavedCursor {
             cursor: screen.cursor,
             charsets: screen.charsets,
             origin: false,
         });
-        screen.cursor.pen = StyleId::DEFAULT;
-        screen.cursor.erase = StyleId::DEFAULT;
+        screen.cursor.set_pens(StyleId::DEFAULT, StyleId::DEFAULT);
         collect_styles(&mut state);
         assert_eq!(*state.styles.get(pen), fg(Color::Rgb(1, 2, 3)));
         assert_eq!(*state.styles.get(erase), fg(Color::Rgb(4, 5, 6)));

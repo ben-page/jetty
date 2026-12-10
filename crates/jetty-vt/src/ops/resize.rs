@@ -1,7 +1,7 @@
 //! Resizing the terminal.
 
 use crate::config::Size;
-use crate::grid::{ColumnResize, GridCursor, ScreenKind};
+use crate::grid::{ColumnResize, ScreenKind};
 use crate::state::{DecMode, Screen, State};
 
 /// Gives both screens `size`. Each screen's cursor follows its text, its saved cursor is shifted by the rows that
@@ -26,11 +26,7 @@ pub(crate) fn resize(state: &mut State, size: Size) {
 }
 
 fn resize_screen(screen: &mut Screen, size: Size, how: ColumnResize) {
-    let mut cursor = GridCursor {
-        row: screen.cursor.row,
-        col: screen.cursor.col,
-        pending_wrap: screen.cursor.pending_wrap,
-    };
+    let mut cursor = screen.cursor.grid_cursor();
     let mut moved = 0;
     let cols_changed = size.cols() != screen.grid.size().cols();
     if cols_changed {
@@ -41,12 +37,9 @@ fn resize_screen(screen: &mut Screen, size: Size, how: ColumnResize) {
         cursor = resized.cursor;
         moved = resized.moved;
     }
-    screen.cursor.row = cursor.row;
-    screen.cursor.col = cursor.col;
-    screen.cursor.pending_wrap = cursor.pending_wrap;
+    screen.cursor.follow_grid(cursor);
     if let Some(saved) = screen.saved.as_mut() {
-        let row = (i32::from(saved.cursor.row) + moved).clamp(0, i32::from(size.rows() - 1));
-        saved.cursor.row = u16::try_from(row).unwrap_or(0);
+        saved.cursor.follow_rows_moved(moved, size.rows());
         if cols_changed {
             saved.cursor.follow_column_resize(size.cols());
         }
@@ -107,18 +100,14 @@ mod tests {
     fn resize_moves_and_clamps_the_saved_cursor() {
         let mut state = state();
         let screen = state.screens.get_mut(ScreenKind::Primary);
-        screen.cursor.row = 3;
+        screen.cursor.move_to(3, 0);
         screen.saved = Some(SavedCursor {
-            cursor: Cursor {
-                row: 3,
-                col: 9,
-                ..Cursor::default()
-            },
+            cursor: Cursor::at(3, 9, false),
             charsets: screen.charsets,
             origin: false,
         });
         resize(&mut state, Size::new(5, 2));
         let saved = state.screens.get(ScreenKind::Primary).saved.unwrap();
-        assert_eq!((saved.cursor.row, saved.cursor.col), (1, 4));
+        assert_eq!((saved.cursor.row(), saved.cursor.col()), (1, 4));
     }
 }

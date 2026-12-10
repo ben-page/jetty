@@ -66,20 +66,20 @@ fn write_char(screen: &mut Screen, c: char, width: Width, opts: PrintOpts) {
         return;
     }
     settle_pending_wrap(screen, opts);
-    if span == 2 && screen.cursor.col + 1 == cols {
+    if span == 2 && screen.cursor.col() + 1 == cols {
         if !opts.autowrap {
             return;
         }
         leave_leading_spacer(screen);
         screen.wrap_line();
     }
-    let (row, col) = (screen.cursor.row, screen.cursor.col);
+    let (row, col) = (screen.cursor.row(), screen.cursor.col());
     if opts.insert {
         make_room(screen, span);
     }
     screen.grid.clear_wide_pair(row, col);
     screen.grid.clear_wide_pair(row, col + span - 1);
-    let pen = screen.cursor.pen;
+    let pen = screen.cursor.pen();
     let cells = screen.grid.row_mut(row);
     let col = usize::from(col);
     if span == 2 {
@@ -98,7 +98,7 @@ fn write_ascii(screen: &mut Screen, run: &[u8], opts: PrintOpts) {
     let mut rest = run;
     while !rest.is_empty() {
         settle_pending_wrap(screen, opts);
-        let (row, col) = (screen.cursor.row, screen.cursor.col);
+        let (row, col) = (screen.cursor.row(), screen.cursor.col());
         let room = cols - col;
         let take = u16::try_from(rest.len()).map_or(room, |len| len.min(room));
         let (chunk, tail) = rest.split_at(usize::from(take));
@@ -111,7 +111,7 @@ fn write_ascii(screen: &mut Screen, run: &[u8], opts: PrintOpts) {
 
         screen.grid.clear_wide_pair(row, col);
         screen.grid.clear_wide_pair(row, col + take - 1);
-        let pen = screen.cursor.pen;
+        let pen = screen.cursor.pen();
         screen
             .grid
             .row_mut(row)
@@ -131,11 +131,11 @@ fn attach_zero_width(screen: &mut Screen, c: char) {
 
 fn mark_target(screen: &Screen) -> Option<(u16, usize)> {
     let cursor = screen.cursor;
-    let row = cursor.row;
-    let col = if cursor.pending_wrap {
-        usize::from(cursor.col)
+    let row = cursor.row();
+    let col = if cursor.pending_wrap() {
+        usize::from(cursor.col())
     } else {
-        usize::from(cursor.col.checked_sub(1)?)
+        usize::from(cursor.col().checked_sub(1)?)
     };
     let cells = screen.grid.rows()[usize::from(row)].cells();
     match cells[col].kind() {
@@ -146,20 +146,20 @@ fn mark_target(screen: &Screen) -> Option<(u16, usize)> {
 
 /// Starts the next row first when the last print left a wrap pending and autowrap still wants it.
 fn settle_pending_wrap(screen: &mut Screen, opts: PrintOpts) {
-    if screen.cursor.pending_wrap {
+    if screen.cursor.pending_wrap() {
         if opts.autowrap {
             screen.wrap_line();
         } else {
-            screen.cursor.pending_wrap = false;
+            screen.cursor.clear_pending_wrap();
         }
     }
 }
 
 /// Marks the last column as the empty end of a row whose wide character moved to the next.
 fn leave_leading_spacer(screen: &mut Screen) {
-    let (row, col) = (screen.cursor.row, screen.cursor.col);
+    let (row, col) = (screen.cursor.row(), screen.cursor.col());
     screen.grid.clear_wide_pair(row, col);
-    let spacer = Cell::new(' ', screen.cursor.erase).with_kind(CellKind::LeadingSpacer);
+    let spacer = Cell::new(' ', screen.cursor.erase()).with_kind(CellKind::LeadingSpacer);
     let col = usize::from(col);
     screen.grid.row_mut(row).fill(col..col + 1, spacer);
 }
@@ -167,13 +167,7 @@ fn leave_leading_spacer(screen: &mut Screen) {
 /// Moves the cursor past `span` written columns; past the last column it stays there, wrap pending if autowrap.
 fn advance(screen: &mut Screen, span: u16, opts: PrintOpts) {
     let last = screen.grid.size().cols() - 1;
-    let next = screen.cursor.col + span;
-    if next > last {
-        screen.cursor.col = last;
-        screen.cursor.pending_wrap = opts.autowrap;
-    } else {
-        screen.cursor.col = next;
-    }
+    screen.cursor.advance(span, last, opts.autowrap);
 }
 
 #[cfg(test)]

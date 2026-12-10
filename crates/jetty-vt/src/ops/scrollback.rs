@@ -19,5 +19,5 @@ pub(crate) fn erase_scrollback(ctx: &mut Ctx<'_>) {
 pub(crate) fn clear(screen: &mut Screen) {
     let blank = screen.blank();
     screen.grid.push_screen(blank);
-    screen.cursor.pending_wrap = false;
+    screen.cursor.clear_pending_wrap();
 }

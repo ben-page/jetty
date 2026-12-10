@@ -13,9 +13,9 @@ pub(crate) fn go_to(screen: &mut Screen, origin: bool, row: u16, col: u16) {
     } else {
         (0, screen.grid.size().rows() - 1)
     };
-    screen.cursor.row = top.saturating_add(row).min(bottom);
-    screen.cursor.col = col.min(screen.grid.size().cols() - 1);
-    screen.cursor.pending_wrap = false;
+    let row = top.saturating_add(row).min(bottom);
+    let col = col.min(screen.grid.size().cols() - 1);
+    screen.cursor.move_to(row, col);
 }
 
 fn origin(ctx: &Ctx<'_>) -> bool {
@@ -24,24 +24,24 @@ fn origin(ctx: &Ctx<'_>) -> bool {
 
 /// Moves up `n` rows, stopping at the top margin when the cursor is at or below it.
 fn move_up(screen: &mut Screen, n: u16) {
-    let limit = if screen.cursor.row >= screen.margins.top {
+    let row = screen.cursor.row();
+    let limit = if row >= screen.margins.top {
         screen.margins.top
     } else {
         0
     };
-    screen.cursor.row = screen.cursor.row.saturating_sub(n).max(limit);
-    screen.cursor.pending_wrap = false;
+    screen.cursor.move_to_row(row.saturating_sub(n).max(limit));
 }
 
 /// Moves down `n` rows, stopping at the bottom margin when the cursor is at or above it.
 fn move_down(screen: &mut Screen, n: u16) {
-    let limit = if screen.cursor.row <= screen.margins.bottom {
+    let row = screen.cursor.row();
+    let limit = if row <= screen.margins.bottom {
         screen.margins.bottom
     } else {
         screen.grid.size().rows() - 1
     };
-    screen.cursor.row = screen.cursor.row.saturating_add(n).min(limit);
-    screen.cursor.pending_wrap = false;
+    screen.cursor.move_to_row(row.saturating_add(n).min(limit));
 }
 
 /// Saves the cursor (DECSC): position, pending wrap, pen and erase style, character sets and origin mode.
@@ -65,14 +65,12 @@ pub(crate) fn restore_cursor(ctx: &mut Ctx<'_>) {
     screen.charsets = saved.charsets;
     // In origin mode the row counts from the top margin, which may now lie below the saved row.
     let row = if saved.origin {
-        saved.cursor.row.saturating_sub(screen.margins.top)
+        saved.cursor.row().saturating_sub(screen.margins.top)
     } else {
-        saved.cursor.row
+        saved.cursor.row()
     };
-    go_to(screen, saved.origin, row, saved.cursor.col);
-    screen.cursor.pending_wrap = saved.cursor.pending_wrap;
-    screen.cursor.pen = saved.cursor.pen;
-    screen.cursor.erase = saved.cursor.erase;
+    go_to(screen, saved.origin, row, saved.cursor.col());
+    screen.cursor.restore_wrap_and_pens(&saved.cursor);
 }
 
 /// Moves the cursor up `n` rows (CUU), stopping at the top margin when the cursor is at or below it.
@@ -90,31 +88,31 @@ pub(crate) fn row_relative(ctx: &mut Ctx<'_>, n: u16) {
     let origin = origin(ctx);
     let screen = ctx.screen();
     let relative = if origin {
-        screen.cursor.row.saturating_sub(screen.margins.top)
+        screen.cursor.row().saturating_sub(screen.margins.top)
     } else {
-        screen.cursor.row
+        screen.cursor.row()
     };
-    let col = screen.cursor.col;
+    let col = screen.cursor.col();
     go_to(screen, origin, relative.saturating_add(n), col);
 }
 
 /// Places the cursor in `col`, clamped to the last column, and clears the pending wrap.
 fn set_col(screen: &mut Screen, col: u16) {
-    screen.cursor.col = col.min(screen.grid.size().cols() - 1);
-    screen.cursor.pending_wrap = false;
+    let col = col.min(screen.grid.size().cols() - 1);
+    screen.cursor.move_to_col(col);
 }
 
 /// Moves the cursor right `n` columns (CUF, HPR), stopping at the last column.
 pub(crate) fn forward(ctx: &mut Ctx<'_>, n: u16) {
     let screen = ctx.screen();
-    let col = screen.cursor.col.saturating_add(n);
+    let col = screen.cursor.col().saturating_add(n);
     set_col(screen, col);
 }
 
 /// Moves the cursor left `n` columns (CUB), stopping at column 0.
 pub(crate) fn backward(ctx: &mut Ctx<'_>, n: u16) {
     let screen = ctx.screen();
-    let col = screen.cursor.col.saturating_sub(n);
+    let col = screen.cursor.col().saturating_sub(n);
     set_col(screen, col);
 }
 
@@ -122,14 +120,14 @@ pub(crate) fn backward(ctx: &mut Ctx<'_>, n: u16) {
 pub(crate) fn next_line(ctx: &mut Ctx<'_>, n: u16) {
     let screen = ctx.screen();
     move_down(screen, n);
-    screen.cursor.col = 0;
+    screen.cursor.move_to_col(0);
 }
 
 /// Moves up `n` rows as [`up`] does, then to column 0 (CPL).
 pub(crate) fn previous_line(ctx: &mut Ctx<'_>, n: u16) {
     let screen = ctx.screen();
     move_up(screen, n);
-    screen.cursor.col = 0;
+    screen.cursor.move_to_col(0);
 }
 
 /// Moves to column `col` (0-based), clamped to the last column (CHA, HPA).
@@ -142,7 +140,7 @@ pub(crate) fn column(ctx: &mut Ctx<'_>, col: u16) {
 pub(crate) fn row(ctx: &mut Ctx<'_>, row: u16) {
     let origin = origin(ctx);
     let screen = ctx.screen();
-    let col = screen.cursor.col;
+    let col = screen.cursor.col();
     go_to(screen, origin, row, col);
 }
 
