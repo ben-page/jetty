@@ -356,6 +356,16 @@ enum Dialog {
         /// A profile that no longer exists: its notice shows on reopening.
         missing: Option<String>,
     },
+    /// Asks before running the command a restored terminal holds (ADR-0032): the re-run dialog with Run and
+    /// Don't Run.
+    Held {
+        /// The restored terminal.
+        term: TerminalId,
+        /// The command as shown: in full, control characters made visible.
+        command: String,
+        /// The question, naming the tab.
+        label: String,
+    },
     /// Renames a workspace.
     RenameWorkspace {
         /// The workspace.
@@ -688,6 +698,9 @@ pub struct ClientApp {
     about_icon: help::AboutIcon,
     /// Consent requests that arrived while a dialog was open.
     consent_queue: crate::consent::ConsentQueue,
+    /// Restored terminals whose held command this window already asked about: Cancel leaves the command held
+    /// without asking again here.
+    held_asked: std::collections::HashSet<TerminalId>,
     notice: Option<(String, Instant)>,
     quitting: bool,
     detached: bool,
@@ -904,6 +917,7 @@ impl ClientApp {
             dialog: dialog_slot::DialogSlot::empty(),
             about_icon: help::AboutIcon::default(),
             consent_queue: crate::consent::ConsentQueue::default(),
+            held_asked: std::collections::HashSet::new(),
             notice: None,
             quitting: false,
             detached: false,

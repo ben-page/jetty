@@ -29,6 +29,7 @@ mod error;
 mod helper;
 mod join;
 mod latency;
+mod layout_saver;
 mod listener;
 mod output_activity;
 mod overview_view;
@@ -45,8 +46,8 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, unbounded};
 use jetty_agents::AgentService;
 use jetty_core::{
-    ContextKey, ContextService, ContextSink, ContextSpawner, SessionStore, StatusThresholds,
-    TerminalId,
+    ContextKey, ContextService, ContextSink, ContextSpawner, LayoutStore, SavedLayout,
+    SessionStore, StatusThresholds, StoreError, TerminalId,
 };
 use jetty_platform::{Listener, shutdown_listener};
 use jetty_pty::{IntegrationDir, TerminalSpawner};
@@ -79,6 +80,8 @@ pub struct ServerConfig {
     pub kitty_keyboard: bool,
     /// Where Recently closed is persisted.
     pub store: Box<dyn SessionStore>,
+    /// Where the workspace layouts are saved, and restored from at start (ADR-0032).
+    pub layouts: Box<dyn LayoutStore>,
     /// Starts terminals.
     pub spawner: Arc<dyn TerminalSpawner>,
     /// What one client may have queued before it is dropped
@@ -187,6 +190,20 @@ impl Default for ExitWaits {
     }
 }
 
+/// A [`LayoutStore`] that keeps nothing: no layouts are saved or restored. For tests and tools that do not need
+/// them.
+pub struct NoLayouts;
+
+impl LayoutStore for NoLayouts {
+    fn load(&self) -> Result<SavedLayout, StoreError> {
+        Ok(SavedLayout::default())
+    }
+
+    fn save(&self, _layout: &SavedLayout) -> Result<(), StoreError> {
+        Ok(())
+    }
+}
+
 /// A [`ContextSpawner`] whose service resolves nothing: terminals never get
 /// a context. For tests and tools that do not need one.
 pub struct NoContext;
@@ -261,8 +278,9 @@ pub fn run(listener: Listener, cfg: ServerConfig) -> Result<(), ServerError> {
 }
 
 /// Like [`run`], and a message on `shutdown` (the composition root sends one
-/// on `SIGTERM`) ends everything as Quit and End Everything does: the
-/// terminals' folders are noted, their sessions go to Recently closed, every
+/// on `SIGTERM`) ends everything for a restart: the terminals' folders are
+/// noted, the workspace layouts are saved for the next server to restore
+/// (ADR-0032), every terminal ends without a Recently closed record, every
 /// window is told `WindowClosed`, and the server returns. A disconnected
 /// `shutdown` is ignored.
 ///

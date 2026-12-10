@@ -109,9 +109,16 @@ impl Router {
             }
         })
         .is_some();
-        // The last Recently closed list is on disk before the server exits,
-        // unless the store does not finish within its wait. Only the writer
-        // is touched; a panic leaves the save unawaited.
+        // The final layouts: queued unless a restart or a panic froze them (ADR-0032).
+        clean &= contained("saving the final layouts", || {
+            if let Some(l) = self.layouts.finish(|| self.model.saved_layout()) {
+                self.persist.save_layout(l);
+            }
+        })
+        .is_some();
+        // The last Recently closed list and layouts are on disk before the
+        // server exits, unless the store does not finish within its wait. Only
+        // the writer is touched; a panic leaves the save unawaited.
         clean &= contained("waiting for the last save", || self.persist.finish()).is_some();
         clean &= self.kill_terminals();
         clean

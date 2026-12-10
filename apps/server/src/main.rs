@@ -16,11 +16,13 @@
 //! helper started afterwards follow it; a helper already running keeps
 //! writing to the log it started with.
 //!
-//! `SIGTERM` (also `SIGINT` and `SIGHUP`) ends everything as Quit and End
-//! Everything does: sessions go to Recently closed and the server exits. A
-//! newer client relies on this to restart an older server (ADR-0015). A
-//! later `SIGINT` or `SIGTERM` exits at once (130 or 143); a later `SIGHUP`
-//! is ignored.
+//! `SIGTERM` (also `SIGINT` and `SIGHUP`) ends every terminal and exits,
+//! keeping the saved workspace layouts for the next server to restore and
+//! recording nothing in Recently closed (ADR-0032). A newer client relies on
+//! this to restart an older server (ADR-0015). A later `SIGINT` or `SIGTERM`
+//! exits at once (130 or 143); a later `SIGHUP` is ignored.
+//!
+//! The workspace layouts and Recently closed live in `$XDG_STATE_HOME/jetty`.
 //!
 //! Log level: `JETTY_LOG` (`error`, `warn`, `info`, `debug`, `trace`;
 //! default `info`). Terminal content is only ever logged at `trace`.
@@ -53,7 +55,7 @@ use jetty_agents::{CLAUDE_CODE_ID, ClaudeConfig, hook_line};
 use jetty_config::StatusSettings;
 use jetty_core::StatusThresholds;
 use jetty_core::{AdapterId, AgentAdapter, AgentError, MAX_HOOK_PAYLOAD};
-use jetty_persist::JsonSessionStore;
+use jetty_persist::{JsonLayoutStore, JsonSessionStore};
 use jetty_platform::{
     PlatformError, StateLock, config_path, connect_at, create_private_dir_all, listen_at,
     lock_server, lock_state, peer_is_us, runtime_dir, socket_path_in, state_dir,
@@ -855,7 +857,7 @@ fn serve(log: &ForegroundLog<'_>) -> anyhow::Result<()> {
     // server unstoppable; SIGHUP never counts as that second signal.
     let (shutdown_tx, shutdown) = crossbeam_channel::bounded(1);
     if let Err(e) = spawn_signal_thread(shutdown_tx) {
-        tracing::warn!(error = %e, "SIGTERM will end the server without recording sessions");
+        tracing::warn!(error = %e, "SIGTERM will kill the server at once; the last saved layouts still restore");
     }
     let loaded = jetty_config::load(&config_path(), &jetty_config::Settings::default());
     warn_settings_errors(&loaded.errors);
@@ -923,6 +925,7 @@ fn serve(log: &ForegroundLog<'_>) -> anyhow::Result<()> {
             scrollback: settings.scrollback_lines,
             kitty_keyboard: settings.keyboard.kitty_protocol,
             store: Box::new(JsonSessionStore::new(&state)),
+            layouts: Box::new(JsonLayoutStore::new(&state)),
             spawner: Arc::new(PtySpawner),
             queue_budget: QueueBudget::default(),
             integration_dir,

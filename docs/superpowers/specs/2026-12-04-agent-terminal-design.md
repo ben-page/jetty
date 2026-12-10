@@ -128,7 +128,7 @@ The list of every workspace and terminal across windows is the **Overview** in c
 - Running terminals survive **GUI** upgrades and crashes. A **server** upgrade doesn't hand live PTYs over to the new server: that's large on Unix, likely infeasible with ConPTY, and not worth it.
 - When a newer client finds an older server, it says so and offers to restart the server later or now. Ending running terminals requires confirmation.
 - The protocol is versioned so that a newer client can still list and attach to an older server for at least one release. Without v2 restore, an old server can't be restarted without ending its running terminals, so this window has to exist.
-- v2 restore (§9) makes server restarts cheap, since agents resume from their own session IDs.
+- v2 restore (§9) makes server restarts cheap: the workspaces come back detached with fresh shells, and agents resume from their own session IDs when the user says Run. `SIGTERM` (an upgrade restart, a reboot) ends every terminal but keeps the saved layouts and records nothing in Recently closed (ADR-0032).
 - *Note (2026-12-09, v1 completion plan):* version negotiation and "Restart Now… / Later" are built ([ADR-0029](../../adr/0029-protocol-versions-from-1-0.md)). The handshake messages are frozen; the server welcomes a newer client at its own version; from 1.0 wire changes are new variants, sent only to peers whose negotiated version has them. From v1.1 each client keeps the previous release's protocol, so it can attach to the previous release's server and offer the restart for later; v1.0 speaks one version, so a v1.0 client refused by an older server offers Restart Now… or Later (closes the window).
 
 ### 5.4 Data flow
@@ -305,7 +305,7 @@ how to run it: `docs/rules/process/releasing.md`.
   xdg-session-management-v1 (#133). Running under XWayland to get positions back is rejected.
 
 ## 8. Version 2 — worktree and agent conveniences
-- **Restore after reboot**, browser-style (§9), plus optional server start at login.
+- **Restore after reboot**, browser-style (§9; built, ADR-0032), plus optional server start at login.
 - **New agent in new worktree:** enter a branch name; the terminal creates the worktree (location configurable) and launches an agent profile in it, in the repo's workspace. One-click removal of a worktree when done, with a warning about uncommitted changes.
 - **Changed-files view** per worktree, beside the activity feed. It may use `delta` for diff rendering if it's installed.
 - **Ctrl/Cmd+click file paths** (`src/pty.rs:42`) in output to open them in the configured editor at that line. URLs are clickable too.
@@ -326,15 +326,12 @@ how to run it: `docs/rules/process/releasing.md`.
   - Screen reader access to terminal text (#69).
 
 ## 9. Restore design (v2)
-- Saved continuously (debounced): workspaces with their tabs/terminal layout, window assignment, plus each terminal's **session** (§5.1):
-  - **Agent session:** working folder, adapter ID, agent session ID.
-  - **Command session:** working folder and the last command run (from shell integration).
-- v1 already records sessions for **Recently closed**. v2 extends the same records to restoring everything after a reboot.
+Built ([ADR-0032](../../adr/0032-saved-workspace-layouts-and-restore.md); user guide `docs/user/workspaces.md`):
+- Saved continuously, at most once a second after a change and only when more than titles changed: every workspace with its tabs, split trees and ratios, focus and custom titles, plus each terminal's **session** (§5.1): folder, title, profile, launch command, agent (adapter and session ID) and the running command from shell integration. Window assignment is not saved: workspaces come back detached.
 - Screen contents and scrollback are **not** saved.
-- On launch, each pane opens a shell in its saved folder.
-  - **Agent sessions** show a banner: "Resume Claude session *<name>*?" Clicking it runs the adapter's resume command (Claude: `claude --resume <id>`).
-  - **Command sessions** show the last command with a **re-run** button. Nothing re-runs automatically.
-  - If the last command attached to a session that persists independently (ssh into tmux/zellij/screen, mosh), the button reattaches.
+- On a server start after an unclean end (a crash, a reboot or logout, a restart for an upgrade), every workspace comes back detached, each pane a fresh shell in its saved folder; a plain launch reattaches the most recently used one. Quit and End Everything clears the saved layouts; closing a window keeps them.
+- **Nothing re-runs automatically.** A pane holds one command: the agent's resume command (Claude: `claude --resume=<id>`), else the running command, else the launch command. The window asks with the re-run dialog (Run / Don't Run / Cancel) instead of a banner.
+- A command that attached to a session persisting elsewhere (ssh into tmux/zellij/screen, mosh) needs nothing special: running it again reattaches.
 
 ## 10. Version 0 — performance spike (first piece of work, throwaway)
 - A minimal server + client: one PTY, alacritty_terminal, the wgpu grid renderer inside an egui window, and the IPC link.

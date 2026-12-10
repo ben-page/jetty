@@ -45,7 +45,7 @@ impl Router {
     /// closed) and closes every window.
     pub(super) fn quit_all(&mut self, w: WindowId) -> Vec<Effect> {
         tracing::info!(window = w.get(), "quit all requested");
-        self.end_everything(now_unix())
+        self.quit_all_clearing()
     }
 
     /// Moves `tab` out of whichever workspace holds it (the requester's own,
@@ -157,6 +157,7 @@ impl Router {
             .map_or(next_poll, |d| d.deadline.min(next_poll));
         let wake = self.next_rerun_wake().map_or(wake, |d| d.min(wake));
         let wake = self.next_placement().map_or(wake, |d| d.min(wake));
+        let wake = self.layouts.deadline().map_or(wake, |d| d.min(wake));
         self.status_wake().map_or(wake, |d| d.min(wake))
     }
 

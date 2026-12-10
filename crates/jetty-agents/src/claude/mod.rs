@@ -9,9 +9,9 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use jetty_core::{
-    AdapterId, AgentAdapter, AgentIntegration, AgentMonitor, AgentOutput, DetectContext, Detection,
-    ForegroundProcess, GlobalIntegration, IntegrationError, LaunchPlan, LaunchRequest,
-    MonitorContext,
+    AdapterId, AgentAdapter, AgentIntegration, AgentMonitor, AgentOutput, AgentSessionId,
+    DetectContext, Detection, ForegroundProcess, GlobalIntegration, IntegrationError, LaunchPlan,
+    LaunchRequest, MonitorContext,
 };
 
 /// The id of the Claude Code adapter, which is also the `app` it reports in OSC 7501 status.
@@ -233,6 +233,13 @@ impl AgentAdapter for ClaudeCodeAdapter {
             ],
             env: Vec::new(),
         })
+    }
+
+    /// `claude --resume=<id>`, one argument so the id can never read as a flag (ADR-0019); `None` for an id that is
+    /// not [safe](is_safe_session_id).
+    fn resume_command(&self, session: &AgentSessionId) -> Option<Vec<String>> {
+        is_safe_session_id(session.as_str())
+            .then(|| vec!["claude".to_owned(), format!("--resume={session}")])
     }
 
     fn integration(&self) -> Option<&dyn AgentIntegration> {
@@ -550,6 +557,22 @@ mod tests {
         assert_eq!(dir(from(&[("CLAUDE_CONFIG_DIR", ""), ("HOME", "")])), None);
         // Neither set.
         assert_eq!(dir(from(&[])), None);
+    }
+
+    #[test]
+    fn resume_command_takes_only_a_safe_id_as_one_argument() {
+        let a = adapter();
+        assert_eq!(
+            a.resume_command(&AgentSessionId::new("s-1").unwrap()),
+            Some(vec!["claude".into(), "--resume=s-1".into()])
+        );
+        for unsafe_id in ["-p", "--model=x", "a/b", "../x", "a b", "a.b"] {
+            assert_eq!(
+                a.resume_command(&AgentSessionId::new(unsafe_id).unwrap()),
+                None,
+                "{unsafe_id}"
+            );
+        }
     }
 
     #[test]

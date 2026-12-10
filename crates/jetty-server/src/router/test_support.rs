@@ -135,6 +135,7 @@ pub(crate) fn config() -> ServerConfig {
         scrollback: 10,
         kitty_keyboard: true,
         store: Box::new(NullStore),
+        layouts: Box::new(crate::NoLayouts),
         spawner: Arc::new(NoSpawner),
         queue_budget: QueueBudget::default(),
         integration_dir: None,

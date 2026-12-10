@@ -185,7 +185,7 @@ fn quit_all_sends_window_closed() {
 }
 
 #[test]
-fn shutdown_signal_ends_everything_and_records_sessions() {
+fn shutdown_signal_ends_everything_and_keeps_the_layout() {
     let (mut server, shutdown) = TestServer::start_with_shutdown();
     let (mut c, t) = attach(&server);
     let (_d, dir) = canonical_tempdir();
@@ -201,13 +201,14 @@ fn shutdown_signal_ends_everything_and_records_sessions() {
     server.wait_exit();
     assert!(!server.sock.exists(), "socket file removed on exit");
 
+    // The next server restores the workspace (ADR-0032) instead of listing
+    // the session in Recently closed.
     let restarted = TestServer::start_with_state(&server.state);
-    let mut c = restarted.connect();
-    c.wait_until("the ended session's folder", |c| {
-        c.closed
-            .as_ref()
-            .is_some_and(|l| l.iter().any(|s| s.cwd.as_deref() == Some(dir.as_str())))
-    });
+    let (mut c, t) = attach(&restarted);
+    c.type_str(t, "pwd\n");
+    c.wait_screen(t, &dir);
+    c.wait_until("Recently closed", |c| c.closed.is_some());
+    assert_eq!(c.closed.as_ref().map(Vec::len), Some(0));
 }
 
 #[test]

@@ -20,8 +20,8 @@ use std::time::Duration;
 use crossbeam_channel::{Receiver, Sender, never, select, tick, unbounded};
 use jetty_core::TerminalId;
 use jetty_core::{
-    AdapterId, AgentAdapter, AgentInput, ConsentChoiceCore, DetectContext, Detection,
-    ForegroundProcess, LaunchPlan, LaunchRequest, MonitorContext,
+    AdapterId, AgentAdapter, AgentInput, AgentSessionId, ConsentChoiceCore, DetectContext,
+    Detection, ForegroundProcess, LaunchPlan, LaunchRequest, MonitorContext,
 };
 use jetty_core::{ConsentState, ConsentStore};
 use jetty_platform::PlatformError;
@@ -322,6 +322,11 @@ impl AgentService for AgentHost {
     fn launch_plan(&self, adapter: &AdapterId, req: &LaunchRequest) -> Option<LaunchPlan> {
         let a = self.adapters.iter().find(|a| a.id == *adapter)?;
         guarded("launch plan", || a.adapter.launch_plan(req)).flatten()
+    }
+
+    fn resume_command(&self, adapter: &AdapterId, session: &AgentSessionId) -> Option<Vec<String>> {
+        let a = self.adapters.iter().find(|a| a.id == *adapter)?;
+        guarded("resume command", || a.adapter.resume_command(session)).flatten()
     }
 }
 

@@ -426,6 +426,10 @@ pub struct TerminalView {
     /// The name of the profile it was launched from (at most 256 chars), if any: a split
     /// duplicates it when it runs a shell. Appended in `PROTO_VERSION` 19.
     pub profile: Option<String>,
+    /// The command it holds behind the re-run prompt (at most [`MAX_COMMAND`](crate::MAX_COMMAND) bytes): a
+    /// restored terminal's, until [`ClientMsg::AnswerHeld`] runs or drops it (ADR-0032). Appended in
+    /// `PROTO_VERSION` 20.
+    pub held_command: Option<String>,
 }
 
 /// One workspace in the list of every workspace.
@@ -1362,6 +1366,15 @@ pub enum ClientMsg {
         /// A desktop activation token, as for `Reveal`.
         activation_token: Option<String>,
     },
+    /// The answer to `term`'s re-run prompt ([`TerminalView::held_command`]): with `run` the server types the held
+    /// command at the shell's prompt, without it drops the command. A terminal running a program keeps its command
+    /// and the window gets a notice. Appended in `PROTO_VERSION` 20.
+    AnswerHeld {
+        /// The terminal, in the window's workspace.
+        term: TerminalId,
+        /// Run the command (`false`: drop it).
+        run: bool,
+    },
 }
 
 /// Messages from server to client.
@@ -1642,7 +1655,16 @@ mod tests {
         msgs.extend(client_msgs_since_12());
         msgs.extend(client_msgs_since_13());
         msgs.extend(client_msgs_since_14_to_17());
+        msgs.extend(client_msgs_since_20());
         msgs
+    }
+
+    /// Client messages appended in `PROTO_VERSION` 20.
+    fn client_msgs_since_20() -> Vec<ClientMsg> {
+        vec![ClientMsg::AnswerHeld {
+            term: TerminalId(3),
+            run: true,
+        }]
     }
 
     /// Client messages appended in `PROTO_VERSION` 15.
@@ -2021,6 +2043,7 @@ mod tests {
                         session_id: None,
                     }),
                     profile: Some("Claude Code here".into()),
+                    held_command: Some("npm run dev".into()),
                 },
                 TerminalView {
                     id: t(3),

@@ -361,6 +361,11 @@ pub trait AgentAdapter: Send + Sync {
     }
     /// Starts a monitor, with the outputs to act on first.
     fn monitor(&self, cx: MonitorContext) -> (Box<dyn AgentMonitor>, Vec<AgentOutput>);
+    /// The command line that resumes `session` in a fresh shell, if the adapter knows one: a restored terminal
+    /// holds it behind the re-run prompt (ADR-0032). Default: none.
+    fn resume_command(&self, _session: &AgentSessionId) -> Option<Vec<String>> {
+        None
+    }
     /// Extra arguments and environment for launching the agent, if any.
     fn launch_plan(&self, _req: &LaunchRequest) -> Option<LaunchPlan> {
         None

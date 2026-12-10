@@ -1,6 +1,6 @@
 # 0007. Browser-style restore
 
-- Status: Accepted (v1: recently closed; v2: restore after reboot)
+- Status: Accepted (v1: recently closed; v2: restore after reboot, built as ADR-0032)
 - Date: 2026-12-05
 - Deciders: owner
 

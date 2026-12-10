@@ -277,6 +277,9 @@ fn check_terminal_view(term: &TerminalView) -> Result<(), CapError> {
             return Err(CapError::BadText { field: "profile" });
         }
     }
+    if let Some(cmd) = &term.held_command {
+        check_len("held command", cmd.len(), MAX_COMMAND)?;
+    }
     Ok(())
 }
 
@@ -1063,6 +1066,22 @@ mod tests {
         };
         assert!(closed(MAX_COMMAND).is_ok());
         assert!(closed(MAX_COMMAND + 1).is_err());
+    }
+
+    #[test]
+    fn held_command_is_capped() {
+        use crate::{TerminalView, WorkspaceView};
+        let held = |n| {
+            validate_server_msg(&ServerMsg::Workspace(WorkspaceView {
+                terminals: vec![TerminalView {
+                    held_command: Some("c".repeat(n)),
+                    ..TerminalView::default()
+                }],
+                ..WorkspaceView::default()
+            }))
+        };
+        assert!(held(MAX_COMMAND).is_ok());
+        assert!(held(MAX_COMMAND + 1).is_err());
     }
 
     fn entry(command: String) -> crate::ActivityEntryView {

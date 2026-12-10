@@ -1,6 +1,6 @@
 # 0015. Stopping an incompatible server by pid from the socket's peer credentials
 
-- Status: Accepted; amended by 0029: the server welcomes a newer client at its own version, and the older-server banner offers "Restart Now…" (this ADR's confirmation and stop) or "Later"
+- Status: Accepted; amended by 0029: the server welcomes a newer client at its own version, and the older-server banner offers "Restart Now…" (this ADR's confirmation and stop) or "Later"; amended by 0032: `SIGTERM` still ends every terminal, but keeps the saved workspace layouts for the next server to restore and records no Recently closed sessions
 - Date: 2026-12-06
 - Deciders: owner, Claude session
 

@@ -121,4 +121,10 @@ pub trait AgentService: Send + Sync {
     /// The named adapter's launch plan, if any; `None` too when the adapter panics. Pure and fast:
     /// callable on the router thread.
     fn launch_plan(&self, adapter: &AdapterId, req: &LaunchRequest) -> Option<LaunchPlan>;
+    /// The named adapter's command that resumes `session`, if it has one. Pure and fast: callable on the router
+    /// thread. The default knows none.
+    fn resume_command(&self, adapter: &AdapterId, session: &AgentSessionId) -> Option<Vec<String>> {
+        let _ = (adapter, session);
+        None
+    }
 }

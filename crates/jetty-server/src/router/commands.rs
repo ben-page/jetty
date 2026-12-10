@@ -186,6 +186,7 @@ impl Router {
                 activation_token,
                 request,
             } => return self.show_overview(w, activation_token, request),
+            ClientMsg::AnswerHeld { term, run } => return self.answer_held(w, term.into(), run),
             other => return self.terminal_command(w, other),
         };
         self.apply(fx);

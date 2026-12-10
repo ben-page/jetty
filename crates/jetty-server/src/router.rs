@@ -41,6 +41,7 @@ mod overview_actions;
 mod panics;
 mod queries;
 mod rerun;
+mod restore;
 mod status;
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -58,6 +59,7 @@ use crate::client::{ClientLink, Outbox, Shown};
 use crate::damage::{DamageMap, PendingEvents, ServerSink};
 use crate::helper::{Helper, HelperEnd};
 use crate::latency::KeyStamps;
+use crate::layout_saver::{LayoutSaver, SAVE_DELAY};
 use crate::listener::Listening;
 use crate::output_activity::OutputActivity;
 use crate::persist::PersistWriter;
@@ -219,6 +221,10 @@ pub(crate) struct Router {
     listening: Option<Listening>,
     model: Model,
     persist: PersistWriter,
+    /// When the workspace layouts are saved (ADR-0032).
+    layouts: LayoutSaver,
+    /// The layouts loaded at start, restored when the router starts.
+    to_restore: Option<jetty_core::SavedLayout>,
     spawner: Arc<dyn TerminalSpawner>,
     shell: Vec<String>,
     /// Shells to try when `shell` cannot be started.
@@ -346,13 +352,19 @@ impl Router {
             tracing::warn!(error = %e, "could not load Recently closed; starting empty");
             Vec::new()
         });
+        let to_restore = cfg.layouts.load().unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "could not load the workspace layouts; restoring none");
+            jetty_core::SavedLayout::default()
+        });
         let context = cfg
             .context
             .start(Arc::new(ContextToRouter { tx: tx.clone() }));
         let persist =
-            PersistWriter::spawn(cfg.store, waits.store).map_err(|source| ServerError::Thread {
-                what: "persist",
-                source,
+            PersistWriter::spawn(cfg.store, cfg.layouts, waits.store).map_err(|source| {
+                ServerError::Thread {
+                    what: "persist",
+                    source,
+                }
             })?;
         let activity = Arc::new(OutputActivity::default());
         let pending = Arc::new(PendingEvents::default());
@@ -361,6 +373,8 @@ impl Router {
             listening: None,
             model: Model::new(recent).with_name_seed(name_seed()),
             persist,
+            layouts: LayoutSaver::new(SAVE_DELAY),
+            to_restore: Some(to_restore),
             spawner: cfg.spawner,
             shell: cfg.shell,
             fallback_shells: cfg.fallback_shells.into(),
@@ -430,6 +444,7 @@ impl Router {
     pub(crate) fn run(mut self, listening: Listening) -> RouterEnd {
         let _span = tracing::info_span!("router").entered();
         self.listening = Some(listening);
+        self.restore_layouts();
         let mut next_poll = Instant::now() + BUSY_POLL;
         let mut end = loop {
             let wake = self.next(next_poll);
@@ -487,8 +502,8 @@ impl Router {
                 self.shutdown = never();
             }
             Wake::Shutdown => {
-                tracing::info!("shutdown requested; ending everything");
-                let fx = self.end_everything(now_unix());
+                tracing::info!("shutdown requested; ending everything, keeping the layouts");
+                let fx = self.end_for_restart();
                 self.apply(fx);
                 return Turn::Exit;
             }
@@ -496,6 +511,7 @@ impl Router {
         self.expire_drop();
         self.expire_placements();
         self.service_reruns();
+        self.save_layouts_if_due();
         // After the message and the timers above, any of which can move a
         // terminal out of a window's reach (an expired tab drop, for one).
         self.release_lost_presses();
@@ -531,7 +547,10 @@ impl Router {
     /// A closed inbox cannot happen (the router holds senders of its own
     /// inbox); it takes the shutdown path.
     fn next(&self, next_poll: Instant) -> Wake {
-        let idle = self.clients.is_empty() && self.pending_tabs.is_empty() && self.terms.is_empty();
+        let idle = self.clients.is_empty()
+            && self.pending_tabs.is_empty()
+            && self.terms.is_empty()
+            && self.layouts.deadline().is_none();
         let until = if idle {
             self.no_client_wait()
         } else {
@@ -556,7 +575,8 @@ impl Router {
     /// Quit and End Everything: stops listening (it always ends in an exit,
     /// see `exit`), notes every terminal's folder, then ends them all
     /// (sessions go to Recently closed; the windows are closed when the
-    /// returned effects are applied).
+    /// returned effects are applied). The user's Quit and End Everything
+    /// also clears the saved layouts ([`quit_all_clearing`](Self::quit_all_clearing)).
     fn end_everything(&mut self, now: UnixSeconds) -> Vec<Effect> {
         self.stop_listening();
         let ts: Vec<TerminalId> = self.terms.keys().copied().collect();
@@ -565,6 +585,8 @@ impl Router {
     }
 
     fn handle(&mut self, msg: RouterMsg) {
+        // Any message may change the layouts; the saver writes only real changes, at most once per delay.
+        self.layouts.changed(Instant::now());
         match msg {
             RouterMsg::Attach(link) => self.attach(link),
             RouterMsg::FromClient(w, m) => self.command(w, m),
@@ -574,6 +596,9 @@ impl Router {
                 // Its reader sent every events wake before its exit, so
                 // nothing is left pending here.
                 self.pending.remove(t);
+                if self.model.terminal(t).is_some() {
+                    self.layouts.ended_on_its_own();
+                }
                 self.terms.remove(&t);
                 self.stopped.remove(&t);
                 self.forget_previews(t);
@@ -979,6 +1004,7 @@ impl Router {
                 && let Some(cwd) = self.io_cwd(t)
                 && self.model.observe_cwd(t, cwd)
             {
+                self.layouts.changed(Instant::now());
                 self.locate_terminal(t);
             }
         }

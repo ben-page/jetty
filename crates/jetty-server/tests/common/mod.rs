@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded, never, unbounded};
 use jetty_core::{SessionRecord, SessionStore, StatusThresholds, StoreError};
-use jetty_persist::JsonSessionStore;
+use jetty_persist::{JsonLayoutStore, JsonSessionStore};
 use jetty_platform::{
     Stream, connect_at, listen_at, runtime_dir_in, set_read_timeout, shutdown_stream,
     socket_path_in,
@@ -203,6 +203,7 @@ impl TestServer {
             scrollback: 1000,
             kitty_keyboard: true,
             store: Box::new(JsonSessionStore::new(state)),
+            layouts: Box::new(JsonLayoutStore::new(state)),
             spawner: Arc::new(PtySpawner),
             queue_budget: QueueBudget::default(),
             integration_dir: None,

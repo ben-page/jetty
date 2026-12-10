@@ -1,5 +1,6 @@
-//! Recently closed is written on its own thread: a slow disk (`fsync`, rename)
-//! must never stall the router (standards §1.4).
+//! Recently closed and the saved workspace layouts are written on their own
+//! thread: a slow disk (`fsync`, rename) must never stall the router
+//! (standards §1.4).
 
 use std::cell::Cell;
 use std::convert::Infallible;
@@ -8,18 +9,25 @@ use std::thread;
 use std::time::Duration;
 
 use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
-use jetty_core::{NewerOnce, SessionRecord, SessionStore};
+use jetty_core::{LayoutStore, NewerOnce, SavedLayout, SessionRecord, SessionStore};
 
 use crate::join::{Joined, join_within};
 
-/// How long a finishing server waits for its last save of Recently closed.
+/// How long a finishing server waits for its last saves of Recently closed and the layouts.
 pub const STORE_WAIT: Duration = Duration::from_secs(5);
 
-/// Writes Recently closed lists to a [`SessionStore`] on the `jetty-persist`
-/// thread. Saves queue without blocking; a newer list replaces an older one
-/// that has not been written yet.
+/// One save for the writer thread.
+enum Save {
+    Recent(Vec<SessionRecord>),
+    Layout(SavedLayout),
+}
+
+/// Writes Recently closed lists to a [`SessionStore`] and saved workspace
+/// layouts to a [`LayoutStore`] on the `jetty-persist` thread. Saves queue
+/// without blocking; a newer save of a kind replaces an older one of that
+/// kind that has not been written yet.
 pub(crate) struct PersistWriter {
-    tx: Option<Sender<Vec<SessionRecord>>>,
+    tx: Option<Sender<Save>>,
     /// The loss of the thread was logged.
     lost_reported: Cell<bool>,
     thread: Option<thread::JoinHandle<()>>,
@@ -30,28 +38,41 @@ pub(crate) struct PersistWriter {
 }
 
 impl PersistWriter {
-    /// Starts the writer thread, which owns `store`. [`finish`](Self::finish)
-    /// waits at most `wait` for the last save.
+    /// Starts the writer thread, which owns `store` and `layouts`.
+    /// [`finish`](Self::finish) waits at most `wait` for the last saves.
     ///
     /// # Errors
     /// The thread could not be started.
-    pub(crate) fn spawn(store: Box<dyn SessionStore>, wait: Duration) -> io::Result<Self> {
-        let (tx, rx) = unbounded::<Vec<SessionRecord>>();
+    pub(crate) fn spawn(
+        store: Box<dyn SessionStore>,
+        layouts: Box<dyn LayoutStore>,
+        wait: Duration,
+    ) -> io::Result<Self> {
+        let (tx, rx) = unbounded::<Save>();
         let (ended_tx, ended) = bounded::<Infallible>(0);
         let thread = thread::Builder::new()
             .name("jetty-persist".into())
             .spawn(move || {
                 // Dropped last, also on a panic: the store has gone first.
                 let _ended = ended_tx;
-                let store = store;
-                let newer = NewerOnce::new();
+                let (store, layouts) = (store, layouts);
+                let (newer, newer_layouts) = (NewerOnce::new(), NewerOnce::new());
                 // `recv` fails once the queue is closed and empty.
-                while let Ok(mut items) = rx.recv() {
-                    // Only the newest list matters.
-                    while let Ok(newer) = rx.try_recv() {
-                        items = newer;
+                while let Ok(first) = rx.recv() {
+                    // Only the newest save of each kind matters.
+                    let (mut recent, mut layout) = (None, None);
+                    for save in std::iter::once(first).chain(rx.try_iter()) {
+                        match save {
+                            Save::Recent(items) => recent = Some(items),
+                            Save::Layout(l) => layout = Some(l),
+                        }
                     }
-                    save_logged(&*store, &newer, &items);
+                    if let Some(items) = recent {
+                        save_logged(&*store, &newer, &items);
+                    }
+                    if let Some(l) = layout {
+                        save_layout_logged(&*layouts, &newer_layouts, &l);
+                    }
                 }
             })?;
         Ok(Self {
@@ -65,11 +86,20 @@ impl PersistWriter {
 
     /// Queues `items` (newest first) to be written. Never blocks.
     pub(crate) fn save(&self, items: Vec<SessionRecord>) {
+        self.queue(Save::Recent(items));
+    }
+
+    /// Queues the workspace layouts to be written. Never blocks.
+    pub(crate) fn save_layout(&self, layout: SavedLayout) {
+        self.queue(Save::Layout(layout));
+    }
+
+    fn queue(&self, save: Save) {
         if let Some(tx) = &self.tx {
             // The queue is only closed once the thread has ended: after
             // `finish`, or because a store `save` panicked.
-            if tx.send(items).is_err() && !self.lost_reported.replace(true) {
-                tracing::error!("the persist thread is gone; Recently closed is no longer saved");
+            if tx.send(save).is_err() && !self.lost_reported.replace(true) {
+                tracing::error!("the persist thread is gone; nothing more is saved");
             }
         }
     }
@@ -87,7 +117,7 @@ impl PersistWriter {
             Joined::Ended { panicked: false } => {}
             Joined::TimedOut => tracing::error!(
                 wait = ?self.wait,
-                "the last save did not finish in time; Recently closed may be stale"
+                "the last save did not finish in time; Recently closed or the layouts may be stale"
             ),
         }
     }
@@ -100,6 +130,17 @@ fn save_logged(store: &dyn SessionStore, newer: &NewerOnce, items: &[SessionReco
             tracing::warn!(error = %e, "could not save Recently closed");
         } else {
             tracing::debug!(error = %e, "could not save Recently closed");
+        }
+    }
+}
+
+/// Saves `layout`; a refusal is logged as [`save_logged`] logs one.
+fn save_layout_logged(store: &dyn LayoutStore, newer: &NewerOnce, layout: &SavedLayout) {
+    if let Err(e) = store.save(layout) {
+        if newer.is_first(&e) {
+            tracing::warn!(error = %e, "could not save the workspace layouts");
+        } else {
+            tracing::debug!(error = %e, "could not save the workspace layouts");
         }
     }
 }
@@ -117,7 +158,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use crossbeam_channel::{Receiver, Sender, bounded};
-    use jetty_core::{SessionId, StoreError, UnixSeconds};
+    use jetty_core::{SavedWorkspace, SessionId, StoreError, UnixSeconds};
 
     use super::*;
     use crate::router::test_support::LIVENESS;
@@ -177,6 +218,77 @@ mod tests {
         )
     }
 
+    /// Records every layout save.
+    #[derive(Clone, Default)]
+    struct Layouts(Arc<Mutex<Vec<SavedLayout>>>);
+
+    impl LayoutStore for Layouts {
+        fn load(&self) -> Result<SavedLayout, StoreError> {
+            Ok(SavedLayout::default())
+        }
+        fn save(&self, layout: &SavedLayout) -> Result<(), StoreError> {
+            self.0.lock().expect("layouts").push(layout.clone());
+            Ok(())
+        }
+    }
+
+    fn layout(name: &str) -> SavedLayout {
+        SavedLayout {
+            workspaces: vec![SavedWorkspace {
+                name: name.into(),
+                renamed: false,
+                repo: None,
+                tabs: Vec::new(),
+                active_tab: 0,
+                scratch: None,
+            }],
+        }
+    }
+
+    #[test]
+    fn layouts_coalesce_beside_recently_closed() {
+        let (store, seen, started, gate) = store();
+        let layouts = Layouts::default();
+        let mut w =
+            PersistWriter::spawn(Box::new(store), Box::new(layouts.clone()), LONG).expect("spawn");
+        w.save(rec(1));
+        started.recv().expect("first save started");
+        w.save_layout(layout("a"));
+        w.save(rec(2));
+        w.save_layout(layout("b"));
+        gate.send(()).expect("release");
+        w.finish();
+        assert_eq!(*seen.lock().expect("seen"), vec![rec(1), rec(2)]);
+        assert_eq!(*layouts.0.lock().expect("layouts"), vec![layout("b")]);
+    }
+
+    /// Refuses every layout save as a newer file refuses it.
+    struct NewerLayouts;
+
+    impl LayoutStore for NewerLayouts {
+        fn load(&self) -> Result<SavedLayout, StoreError> {
+            Ok(SavedLayout::default())
+        }
+        fn save(&self, _: &SavedLayout) -> Result<(), StoreError> {
+            Err(StoreError::Newer {
+                path: "layouts.json".into(),
+                found: 9,
+                supported: 1,
+            })
+        }
+    }
+
+    #[test]
+    fn a_newer_layouts_file_is_warned_about_once() {
+        let log = capture_logs(|| {
+            let newer = NewerOnce::new();
+            save_layout_logged(&NewerLayouts, &newer, &layout("a"));
+            save_layout_logged(&NewerLayouts, &newer, &layout("b"));
+        });
+        assert_eq!(log.matches("WARN").count(), 1, "{log}");
+        assert_eq!(log.matches("DEBUG").count(), 1, "{log}");
+    }
+
     /// Longer than any test waits for: the store's wait never runs out in a
     /// test that does not mean it to.
     const LONG: Duration = Duration::from_secs(600);
@@ -210,7 +322,8 @@ mod tests {
     #[test]
     fn saves_coalesce_to_the_latest() {
         let (store, seen, started, gate) = store();
-        let mut w = PersistWriter::spawn(Box::new(store), LONG).expect("spawn");
+        let mut w = PersistWriter::spawn(Box::new(store), Box::new(Layouts::default()), LONG)
+            .expect("spawn");
         w.save(rec(1));
         started.recv().expect("first save started");
         w.save(rec(2));
@@ -224,7 +337,8 @@ mod tests {
     fn finish_writes_the_last_save() {
         let (store, seen, _started, gate) = store();
         gate.send(()).expect("pre-release");
-        let mut w = PersistWriter::spawn(Box::new(store), LONG).expect("spawn");
+        let mut w = PersistWriter::spawn(Box::new(store), Box::new(Layouts::default()), LONG)
+            .expect("spawn");
         w.save(rec(1));
         w.finish();
         w.finish();
@@ -234,7 +348,12 @@ mod tests {
     #[test]
     fn finish_gives_up_on_a_store_that_never_returns() {
         let (store, seen, started, gate) = store();
-        let w = PersistWriter::spawn(Box::new(store), Duration::from_millis(50)).expect("spawn");
+        let w = PersistWriter::spawn(
+            Box::new(store),
+            Box::new(Layouts::default()),
+            Duration::from_millis(50),
+        )
+        .expect("spawn");
         w.save(rec(1));
         started.recv().expect("first save started");
         // The gate is never opened while `finish` waits: the save never
@@ -247,7 +366,8 @@ mod tests {
     #[test]
     fn finish_waits_for_a_save_that_ends_within_the_wait() {
         let (store, seen, started, gate) = store();
-        let w = PersistWriter::spawn(Box::new(store), LONG).expect("spawn");
+        let w = PersistWriter::spawn(Box::new(store), Box::new(Layouts::default()), LONG)
+            .expect("spawn");
         w.save(rec(1));
         started.recv().expect("first save started");
         w.save(rec(2));

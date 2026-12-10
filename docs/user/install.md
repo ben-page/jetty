@@ -10,7 +10,8 @@ It installs `jetty`, `jetty-server` and `jetty-tray` with `cargo install --locke
 desktop entry and icons under `~/.local/share` (no root). Run it again after pulling to upgrade.
 
 - **A running server keeps its old build.** The script names it if one is running; restart it to use the new build.
-  Restarting the server ends its terminals.
+  Restarting the server ends its terminals; a server that saves layouts brings its workspaces back with fresh shells
+  ([details](workspaces.md#after-a-crash-a-reboot-or-an-upgrade)).
 - **A new window meets an older server.** If the running server is too old to show the new window, the window says so
   and offers **Restart Now…**, which asks first and then restarts the server (every terminal ends), or **Later**, which
   closes this window; the old server and your other windows keep working.

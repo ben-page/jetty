@@ -10,7 +10,7 @@ use crossbeam_channel::Sender;
 use jetty_agents::{AgentCmd, AgentEvent, AgentService, AgentSink};
 use jetty_core::truncate_bytes;
 use jetty_core::{ActivityEntryId, ActivityLimits, ActivityLog, TerminalId};
-use jetty_core::{ActivityEvent, AdapterId, LaunchPlan, LaunchRequest};
+use jetty_core::{ActivityEvent, AdapterId, AgentSessionId, LaunchPlan, LaunchRequest};
 use jetty_protocol::{ActivityEntryView, ConsentView, MAX_ACTIVITY_OUTPUT};
 
 use crate::router::RouterMsg;
@@ -112,6 +112,15 @@ impl Agents {
         req: &LaunchRequest,
     ) -> Option<LaunchPlan> {
         self.service.launch_plan(adapter, req)
+    }
+
+    /// `adapter`'s command that resumes `session`, if it has one.
+    pub(crate) fn resume_command(
+        &self,
+        adapter: &AdapterId,
+        session: &AgentSessionId,
+    ) -> Option<Vec<String>> {
+        self.service.resume_command(adapter, session)
     }
 
     /// Terminal `t` started: the host is told.

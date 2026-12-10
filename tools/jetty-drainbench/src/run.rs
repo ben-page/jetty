@@ -54,6 +54,7 @@ fn server_config(cmd: String, scrollback: usize, state: &Path) -> ServerConfig {
         scrollback,
         kitty_keyboard: true,
         store: Box::new(JsonSessionStore::new(state)),
+        layouts: Box::new(jetty_server::NoLayouts),
         spawner: Arc::new(PtySpawner),
         queue_budget: QueueBudget::default(),
         integration_dir: None,

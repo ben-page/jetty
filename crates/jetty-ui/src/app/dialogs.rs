@@ -1,13 +1,17 @@
 //! The modal dialogs: showing the open one (the command palette, a
 //! confirmation, the re-run dialog, renaming a tab or a workspace) and
 //! carrying out its choice; building the Quit and End Everything
-//! confirmation and the re-run dialog for Reopen.
+//! confirmation and the re-run dialog for Reopen and for a restored
+//! terminal's held command.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use egui::{Color32, Context, FontId, Galley, Id, Key, Ui};
 use jetty_config::Action;
-use jetty_protocol::{ClientMsg, LaunchSpec, SessionId, SessionView};
+use jetty_protocol::{
+    ClientMsg, LaunchSpec, LayoutNode, SessionId, SessionView, TerminalId, WorkspaceView,
+};
 
 use super::activity_view::{AtlasState, atlas_was_reset};
 use super::dialog_frame::{self, NARROW, WIDE};
@@ -68,16 +72,77 @@ impl ClientApp {
         }
     }
 
+    /// With no dialog open, asks about the next held command of this window's workspace (see [`held_dialog`]),
+    /// once per terminal.
+    fn open_held_dialog(&mut self) {
+        if self.dialog.is_open() {
+            return;
+        }
+        let busy = |t| self.is_busy(t);
+        let Some(d) = self
+            .ws
+            .as_ref()
+            .and_then(|ws| held_dialog(ws, self.focused, &self.held_asked, &busy))
+        else {
+            return;
+        };
+        if let Dialog::Held { term, .. } = &d {
+            self.held_asked.insert(*term);
+        }
+        self.open_dialog(d);
+    }
+
+    /// Shows the open held-command dialog and sends its answer: Run or Don't Run; Cancel leaves the command held. After
+    /// Run the terminal may be asked about again: the server keeps the command when a program started meanwhile, and
+    /// the prompt comes back once the terminal is idle.
+    fn show_held_dialog(&mut self, armed: bool) {
+        let Some(Dialog::Held {
+            term,
+            command,
+            label,
+        }) = self.dialog.as_ref()
+        else {
+            return;
+        };
+        let term = *term;
+        match show_rerun(&self.ctx, command, label, HELD_BUTTONS, armed) {
+            RerunPick::Open => {}
+            RerunPick::Cancel => self.close_dialog(),
+            RerunPick::Reopen { run } => {
+                if run {
+                    self.held_asked.remove(&term);
+                }
+                self.send(ClientMsg::AnswerHeld { term, run });
+                self.close_answered_dialog();
+            }
+        }
+    }
+
+    /// Opens a dialog that waited for none to be open: a consent request, else a held command's question.
+    fn open_waiting_dialog(&mut self) {
+        self.open_waiting_consent();
+        self.open_held_dialog();
+    }
+
+    /// Shows the open dialog if it draws its own frame and carries out its own outcome (the palette, the settings
+    /// dialog, a held command's question); `false` for any other.
+    fn show_own_frame_dialog(&mut self, armed: bool) -> bool {
+        match self.dialog.as_ref() {
+            Some(Dialog::Palette(_)) => self.show_palette(),
+            Some(Dialog::Settings(_)) => self.show_settings_dialog(),
+            Some(Dialog::Held { .. }) => self.show_held_dialog(armed),
+            _ => return false,
+        }
+        true
+    }
+
     /// Shows the open dialog, if any.
     pub(super) fn dialogs(&mut self) {
-        self.open_waiting_consent();
+        self.open_waiting_dialog();
         // False only for a dialog the user did not open, inside its arming.
         let armed = self.arm_dialog();
-        // These two draw their own frames and carry out their own outcomes.
-        match self.dialog.as_ref() {
-            Some(Dialog::Palette(_)) => return self.show_palette(),
-            Some(Dialog::Settings(_)) => return self.show_settings_dialog(),
-            _ => {}
+        if self.show_own_frame_dialog(armed) {
+            return;
         }
         let Some(dialog) = self.dialog.as_mut() else {
             return;
@@ -114,7 +179,7 @@ impl ClientApp {
                 }
             }
             // Shown above.
-            Dialog::Palette(_) | Dialog::Settings(_) => {}
+            Dialog::Palette(_) | Dialog::Settings(_) | Dialog::Held { .. } => {}
             Dialog::Shortcuts(rows) => close = help::show_shortcuts(&ctx, rows),
             Dialog::About => {
                 close = help::show_about(&ctx, &mut self.about_icon);
@@ -130,7 +195,7 @@ impl ClientApp {
                 label,
                 launch,
                 missing,
-            } => match show_rerun(&ctx, command, label) {
+            } => match show_rerun(&ctx, command, label, REOPEN_BUTTONS, true) {
                 RerunPick::Open => {}
                 RerunPick::Cancel => close = true,
                 RerunPick::Reopen { run } => {
@@ -330,16 +395,30 @@ enum RerunPick {
     Open,
     /// Cancel or Escape.
     Cancel,
-    /// "Reopen and Run" (`run`) or "Just Reopen".
+    /// The run button (`run`) or the other one ("Just Reopen", "Don't Run").
     Reopen {
         /// Run the last command again.
         run: bool,
     },
 }
 
+/// The re-run dialog's buttons for Reopen: run, then reopen without running.
+const REOPEN_BUTTONS: (&str, &str) = ("Reopen and Run", "Just Reopen");
+/// The re-run dialog's buttons for a restored terminal's held command: run it, or drop it.
+const HELD_BUTTONS: (&str, &str) = ("Run", "Don't Run");
+
 /// Shows the re-run dialog: the question, the whole command in a
-/// monospace, wrapped, scrollable box, and its buttons (Escape is Cancel).
-fn show_rerun(ctx: &Context, command: &str, label: &str) -> RerunPick {
+/// monospace, wrapped, scrollable box, and its buttons, `run` and `other`
+/// then Cancel (Escape is Cancel). Until it is `armed` (a dialog the user did
+/// not open, see `dialog_slot`) its buttons are disabled and Escape counts for
+/// nothing.
+fn show_rerun(
+    ctx: &Context,
+    command: &str,
+    label: &str,
+    (run, other): (&str, &str),
+    armed: bool,
+) -> RerunPick {
     let body = |ui: &mut Ui| {
         ui.label(label);
         ui.add_space(6.0);
@@ -353,11 +432,16 @@ fn show_rerun(ctx: &Context, command: &str, label: &str) -> RerunPick {
         });
     };
     let (run, reopen, cancel) = dialog_frame::dialog(ctx, WIDE, body, |ui| {
-        let run = ui.button("Reopen and Run").clicked();
-        let reopen = ui.button("Just Reopen").clicked();
+        if !armed {
+            ui.disable();
+        }
+        let run = ui.button(run).clicked();
+        let reopen = ui.button(other).clicked();
         (run, reopen, ui.button("Cancel").clicked())
     });
-    if run || reopen {
+    if !armed {
+        RerunPick::Open
+    } else if run || reopen {
         RerunPick::Reopen { run }
     } else if cancel || ctx.input(|i| i.key_pressed(Key::Escape)) {
         RerunPick::Cancel
@@ -450,6 +534,51 @@ pub(super) fn rerun_dialog(
     }
 }
 
+/// The re-run dialog for the next restored terminal of the active tab of `ws` that holds a command, is not `busy`
+/// (running a program) and that this window has not asked about (`asked`): the `focused` terminal first, then the
+/// tab's reading order. `None` when there is none.
+pub(super) fn held_dialog(
+    ws: &WorkspaceView,
+    focused: Option<TerminalId>,
+    asked: &HashSet<TerminalId>,
+    busy: &dyn Fn(TerminalId) -> bool,
+) -> Option<Dialog> {
+    let tab = ws.tabs.get(usize::try_from(ws.active_tab).ok()?)?;
+    let mut order: Vec<TerminalId> = tab
+        .layout
+        .nodes
+        .iter()
+        .filter_map(|n| match n {
+            LayoutNode::Leaf(t) => Some(*t),
+            _ => None,
+        })
+        .collect();
+    if let Some(f) = focused.filter(|f| order.contains(f)) {
+        order.retain(|t| *t != f);
+        order.insert(0, f);
+    }
+    order
+        .into_iter()
+        .filter(|t| !asked.contains(t) && !busy(*t))
+        .find_map(|t| {
+            let command = ws
+                .terminals
+                .iter()
+                .find(|v| v.id == t)?
+                .held_command
+                .as_deref()
+                .filter(|c| !c.is_empty())?;
+            Some(Dialog::Held {
+                term: t,
+                command: visible_controls(command),
+                label: format!(
+                    "Run this again in “{}”? It was running when Jetty last stopped:",
+                    tab.title
+                ),
+            })
+        })
+}
+
 /// `text` with C0 controls (but newline and tab) and DEL in caret notation
 /// (`^@` to `^_`, `^?`): plain ASCII, which every font draws (egui's default
 /// fonts lack the Control Pictures block).
@@ -472,6 +601,183 @@ fn visible_controls(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::test_support::{AREA, button, split, term};
+    use egui::{Event, Modifiers, PointerButton, Pos2};
+    use jetty_protocol::{SplitDir, TerminalView};
+
+    /// `ws` with `held` as the commands its terminals hold.
+    fn holding(mut ws: WorkspaceView, held: &[(TerminalId, &str)]) -> WorkspaceView {
+        ws.tabs[0].title = "web".into();
+        ws.terminals = held
+            .iter()
+            .map(|(t, c)| {
+                let mut v = TerminalView::default();
+                v.id = *t;
+                v.held_command = Some((*c).to_owned());
+                v
+            })
+            .collect();
+        ws
+    }
+
+    fn idle(_: TerminalId) -> bool {
+        false
+    }
+
+    #[allow(clippy::needless_pass_by_value)] // takes `held_dialog`'s result as it comes
+    fn held_term(d: Option<Dialog>) -> Option<TerminalId> {
+        match d.as_ref() {
+            Some(Dialog::Held { term, .. }) => Some(*term),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn the_held_prompt_asks_for_the_focused_terminal_first_and_once() {
+        let ws = holding(
+            split(SplitDir::Right, term(1), term(2)),
+            &[(term(1), "npm run dev"), (term(2), "make watch")],
+        );
+        let mut asked = HashSet::new();
+        assert_eq!(
+            held_term(held_dialog(&ws, Some(term(2)), &asked, &idle)),
+            Some(term(2))
+        );
+        assert_eq!(
+            held_term(held_dialog(&ws, None, &asked, &idle)),
+            Some(term(1))
+        );
+        asked.insert(term(2));
+        assert_eq!(
+            held_term(held_dialog(&ws, Some(term(2)), &asked, &idle)),
+            Some(term(1))
+        );
+        asked.insert(term(1));
+        assert_eq!(
+            held_term(held_dialog(&ws, Some(term(2)), &asked, &idle)),
+            None
+        );
+        // A terminal running a program waits until it is idle.
+        let two_busy = |t: TerminalId| t == term(2);
+        assert_eq!(
+            held_term(held_dialog(&ws, Some(term(2)), &HashSet::new(), &two_busy)),
+            Some(term(1))
+        );
+        let Some(Dialog::Held { command, label, .. }) =
+            held_dialog(&ws, Some(term(1)), &HashSet::new(), &idle)
+        else {
+            panic!("a held dialog");
+        };
+        assert_eq!(command, "npm run dev");
+        assert!(label.contains("“web”"), "{label}");
+    }
+
+    #[test]
+    fn only_the_active_tab_and_a_held_command_are_asked_about() {
+        let plain = holding(split(SplitDir::Right, term(1), term(2)), &[]);
+        assert!(held_dialog(&plain, None, &HashSet::new(), &idle).is_none());
+        let mut background = holding(
+            split(SplitDir::Right, term(1), term(2)),
+            &[(term(3), "make")],
+        );
+        let mut tab = background.tabs[0].clone();
+        tab.layout.nodes = vec![LayoutNode::Leaf(term(3))];
+        background.tabs.push(tab);
+        assert!(held_dialog(&background, None, &HashSet::new(), &idle).is_none());
+        background.active_tab = 1;
+        assert_eq!(
+            held_term(held_dialog(&background, None, &HashSet::new(), &idle)),
+            Some(term(3))
+        );
+    }
+
+    fn click(app: &mut ClientApp, pos: Pos2) {
+        let press = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        app.show_dialog(AREA, 1, vec![Event::PointerMoved(pos)]);
+        for events in [vec![press(true)], vec![press(false)]] {
+            let time = app.ctx.input(|i| i.time) + 0.1;
+            app.frame_in(AREA, time, events, |app, _| app.dialogs());
+        }
+    }
+
+    #[test]
+    fn a_window_showing_a_held_command_asks_and_sends_the_answer() {
+        for (label, run) in [("Run", true), ("Don't Run", false)] {
+            let mut app = ClientApp::for_test();
+            app.show(holding(
+                split(SplitDir::Right, term(1), term(2)),
+                &[(term(1), "npm run dev")],
+            ));
+            let out = app.show_dialog(AREA, 8, Vec::new());
+            assert!(
+                matches!(app.dialog.as_ref(), Some(Dialog::Held { .. })),
+                "{label}"
+            );
+            click(&mut app, button(&out, label).center());
+            assert!(!app.dialog.is_open(), "{label}");
+            assert!(
+                app.take_sent()
+                    .contains(&ClientMsg::AnswerHeld { term: term(1), run }),
+                "{label}"
+            );
+            // Don't Run is asked once in this window, even while the view still shows it held. After Run, a view
+            // that still holds it (a program started meanwhile) asks again once the terminal is idle.
+            app.busy.insert(term(1), run);
+            app.show_dialog(AREA, 2, Vec::new());
+            assert!(!app.dialog.is_open(), "{label}");
+            app.busy.insert(term(1), false);
+            app.show_dialog(AREA, 2, Vec::new());
+            assert_eq!(app.dialog.is_open(), run, "{label}");
+        }
+    }
+
+    #[test]
+    fn the_held_prompt_takes_no_answer_until_it_arms() {
+        let escape = || Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let mut app = ClientApp::for_test();
+        app.show(holding(
+            split(SplitDir::Right, term(1), term(2)),
+            &[(term(1), "npm run dev")],
+        ));
+        // Jetty opened it, not the user: typing that was meant for the terminal must not answer it.
+        let t0 = app.ctx.input(|i| i.time);
+        app.frame_in(AREA, t0 + 0.05, Vec::new(), |app, _| app.dialogs());
+        app.frame_in(AREA, t0 + 0.1, vec![escape()], |app, _| app.dialogs());
+        assert!(
+            matches!(app.dialog.as_ref(), Some(Dialog::Held { .. })),
+            "unarmed"
+        );
+        app.show_dialog(AREA, 2, vec![escape()]);
+        assert!(!app.dialog.is_open(), "armed: Escape cancels");
+    }
+
+    #[test]
+    fn cancel_leaves_the_command_held_unanswered() {
+        let mut app = ClientApp::for_test();
+        app.show(holding(
+            split(SplitDir::Right, term(1), term(2)),
+            &[(term(1), "npm run dev")],
+        ));
+        let out = app.show_dialog(AREA, 8, Vec::new());
+        click(&mut app, button(&out, "Cancel").center());
+        assert!(!app.dialog.is_open());
+        assert!(
+            !app.take_sent()
+                .iter()
+                .any(|m| matches!(m, ClientMsg::AnswerHeld { .. }))
+        );
+    }
 
     fn closed(id: u64, last_command: Option<&str>) -> SessionView {
         let mut s = SessionView::default();

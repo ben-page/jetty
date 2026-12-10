@@ -14,8 +14,9 @@
 //! [`ClientApp::drop_dialog_on_reconnect`] restores the settings (on the same
 //! terms) but answers nothing, since the new server never asked.
 //!
-//! A dialog the user did not open (today the consent dialog, which only the
-//! server's request opens) comes up while the user is typing for a terminal,
+//! A dialog the user did not open (the consent dialog, which only the
+//! server's request opens, and a restored terminal's held-command dialog)
+//! comes up while the user is typing for a terminal,
 //! so it arms before it takes an answer ([`ClientApp::arm_dialog`]): it
 //! takes no key or pointer answer, Escape included, until [`ARMING_TIME`]
 //! after it is first drawn and until every key and pointer button down at
@@ -102,8 +103,8 @@ enum Step {
 impl Arming {
     /// How a newly opened `d` starts: unarmed unless the user opened it.
     fn for_dialog(d: &Dialog) -> Self {
-        // Only the server's request opens a consent dialog.
-        if matches!(d, Dialog::Consent(_)) {
+        // Only the server's request opens a consent dialog, and only a restored workspace's view a held command's.
+        if matches!(d, Dialog::Consent(_) | Dialog::Held { .. }) {
             Self::NotShown
         } else {
             Self::Armed

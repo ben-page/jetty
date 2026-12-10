@@ -286,6 +286,9 @@ impl Router {
     /// windows told `WindowClosed`; `run` then flushes the store and kills
     /// every terminal.
     pub(super) fn end_after_panic(&mut self) {
+        // The model cannot be trusted: the layouts last saved are the ones the next server restores, as after a
+        // crash.
+        self.layouts.abandon();
         // The model may be mid-change; ending everything only reads it to
         // record sessions and to list what to close, which is the best that
         // can be kept of it. A second panic here is contained like the first.

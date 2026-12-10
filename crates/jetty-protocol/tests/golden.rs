@@ -37,8 +37,8 @@ fn assert_bytes<T: serde::Serialize>(msg: &T, want: &str) {
 }
 
 #[test]
-fn proto_version_is_19() {
-    assert_eq!(PROTO_VERSION, 19);
+fn proto_version_is_20() {
+    assert_eq!(PROTO_VERSION, 20);
 }
 
 /// The handshake's bytes never change shape (ADR-0029): a newer or older
@@ -86,7 +86,7 @@ fn client_messages_are_pinned() {
             proto: PROTO_VERSION,
             client_version: "jetty".into(),
         },
-        "08 00 00 00 00 13 05 6a 65 74 74 79",
+        "08 00 00 00 00 14 05 6a 65 74 74 79",
     );
     assert_bytes(
         &ClientMsg::Input {
@@ -364,7 +364,7 @@ fn server_messages_are_pinned() {
     // `id`, then `context: Option<ContextView { repo, repo_name, worktree, branch }>`,
     // and `BranchView::Named` is variant 1. PROTO_VERSION 8 appends the terminal's
     // `status` (Idle), `status_msg` and `agent` (both None): `00 00 00`; PROTO_VERSION 19 appends
-    // its `profile` (None): `00`.
+    // its `profile` (None): `00`; PROTO_VERSION 20 its `held_command` (None): `00`.
     let mut ctx = ContextView::default();
     ctx.repo = "/r/.git".into();
     ctx.repo_name = "r".into();
@@ -377,7 +377,7 @@ fn server_messages_are_pinned() {
     ws.terminals = vec![term];
     assert_bytes(
         &ServerMsg::Workspace(ws),
-        "1f 00 00 00 02 07 00 00 00 00 01 09 01 07 2f 72 2f 2e 67 69 74 01 72 00 01 04 6d 61 69 6e 00 00 00 00 00",
+        "20 00 00 00 02 07 00 00 00 00 01 09 01 07 2f 72 2f 2e 67 69 74 01 72 00 01 04 6d 61 69 6e 00 00 00 00 00 00",
     );
     assert_bytes(
         &ServerMsg::RepoOffer {
@@ -505,11 +505,11 @@ fn overview_messages_are_pinned() {
     // workspaces: len 1; workspace: id 7, name "w", window None, detached
     // Some(1000 = e8 07), active_tab 0, tabs len 1; tab: id 3, title "t",
     // status 6, terminals len 1; terminal: view (id 5, context None, status 6,
-    // no message, no agent, no profile), title "sh", cwd None, attention 1 (Muted),
+    // no message, no agent, no profile, no held command), title "sh", cwd None, attention 1 (Muted),
     // looking false, busy true; scratch None; desktop: three false bools.
     assert_bytes(
         &ServerMsg::Overview(overview),
-        "21 00 00 00 11 01 07 01 77 00 01 e8 07 00 01 03 01 74 06 01 05 00 06 00 00 00 02 73 68 00 01 00 01 00 00 00 00",
+        "22 00 00 00 11 01 07 01 77 00 01 e8 07 00 01 03 01 74 06 01 05 00 06 00 00 00 00 02 73 68 00 01 00 01 00 00 00 00",
     );
 }
 
@@ -786,5 +786,29 @@ fn raise_workspace_is_pinned() {
             activation_token: None,
         },
         "03 00 00 00 3a 07 00",
+    );
+}
+
+#[test]
+fn held_commands_are_pinned() {
+    // Appended in PROTO_VERSION 20, after RaiseWorkspace: AnswerHeld is ClientMsg variant 59 (0x3b), a
+    // TerminalId (a varint) then a bool.
+    assert_bytes(
+        &ClientMsg::AnswerHeld {
+            term: TerminalId::from(3),
+            run: true,
+        },
+        "03 00 00 00 3b 03 01",
+    );
+    // TerminalView's `held_command` follows `profile`: Some is 01, then the length-prefixed string.
+    let mut term = TerminalView::default();
+    term.id = TerminalId::from(9);
+    term.held_command = Some("make".into());
+    let mut ws = WorkspaceView::default();
+    ws.id = WorkspaceId::from(7);
+    ws.terminals = vec![term];
+    assert_bytes(
+        &ServerMsg::Workspace(ws),
+        "14 00 00 00 02 07 00 00 00 00 01 09 00 00 00 00 00 01 04 6d 61 6b 65 00",
     );
 }

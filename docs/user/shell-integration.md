@@ -102,6 +102,9 @@ Pick that session in Recently Closed. Jetty asks first, and shows the whole comm
 - **Just Reopen** opens the shell in the folder and runs nothing.
 - **Cancel** does nothing.
 
+The command a shell was running is also saved with its workspace's layout, so after a crash, a reboot or an upgrade
+the restored terminal holds it behind the same question ([details](workspaces.md#after-a-crash-a-reboot-or-an-upgrade)).
+
 Jetty offers only commands that came from its own scripts. Every mark carries the terminal's nonce, which only the
 scripts know. Once a terminal has sent one mark with its nonce, Jetty ignores every mark without it: text that a program
 merely prints (for example `cat` of a hostile file), a remote shell's own integration over `ssh`, and fish's own

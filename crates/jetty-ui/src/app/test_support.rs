@@ -336,6 +336,7 @@ impl ClientApp {
             dialog: super::dialog_slot::DialogSlot::empty(),
             about_icon: super::help::AboutIcon::default(),
             consent_queue: crate::consent::ConsentQueue::default(),
+            held_asked: std::collections::HashSet::new(),
             notice: None,
             quitting: false,
             detached: false,

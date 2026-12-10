@@ -69,10 +69,36 @@ A split (Split Right, Split Down, their shortcuts) opens a shell in the same pla
   in the switcher and the [Overview](notifications-and-tray.md#the-overview), ready to open again.
 - **Running `jetty`** opens the workspace you detached most recently, or a new workspace when none is detached. (In
   [single window mode](#window-modes) it raises the window you used last instead.)
-- **A terminal ends only** when its program exits, when you close it, when you end its workspace, or with **File →
-  Quit and End Everything**. The last three put its session in Recently Closed.
-- **Layouts are not saved.** After Quit and End Everything, a crash or a reboot, the next `jetty` opens one new tab.
-  Recently Closed still lists the sessions that were closed or ended, so you can reopen them.
+- **A terminal ends only** when its program exits, when you close it, when you end its workspace, with **File →
+  Quit and End Everything**, or when the Jetty server stops (see [After a crash, a reboot or an
+  upgrade](#after-a-crash-a-reboot-or-an-upgrade)). Closing it, ending its workspace and Quit and End Everything put
+  its session in Recently Closed.
+
+## After a crash, a reboot or an upgrade
+
+Jetty saves the layout of every workspace as it changes: its tabs, their splits and sizes, and for each terminal its
+folder, title and profile, and the command or agent it was running. It never saves what a terminal showed or its
+scrollback.
+
+- **When the server stops without Quit and End Everything** (it crashed, you logged out or rebooted, or a newer Jetty
+  restarted it with **Restart Now…**), the next server brings every workspace back **detached**, with a fresh shell in
+  each terminal's folder. They wait in the switcher and the [Overview](notifications-and-tray.md#the-overview) like any
+  detached workspace, and running `jetty` opens the one you used last.
+- **Nothing runs again on its own.** A terminal that was running a command, or an agent, comes back as a shell holding
+  that command: for Claude Code with a known session, the command that resumes it (`claude --resume=…`); otherwise the
+  command its shell was running, or the command it was started with. When a window shows the terminal and no program
+  is running in it, Jetty asks "Run this again in *tab*?" with the whole command: **Run** types it at the prompt,
+  **Don't Run** forgets it, and **Cancel** leaves it held without asking again in that window. The question takes no
+  answer for its first half second, so typing meant for the terminal never answers it. If you started a program in
+  the terminal meanwhile, Run keeps the command, Jetty says so, and asks again once the program ends. A held command is
+  kept until you answer, even across another restart.
+- **Quit and End Everything clears the saved layouts:** the next `jetty` opens one new tab. Closing a window or
+  detaching keeps them.
+- **A stopped server records nothing in Recently Closed;** its terminals come back in their workspaces instead.
+  Saving happens at most once a second, so a crash can lose the last second of changes.
+- The layouts live in `~/.local/state/jetty/layouts.json` (`$XDG_STATE_HOME/jetty`), readable only by you. A file
+  Jetty cannot read is moved aside as `layouts.json.corrupt-…` and nothing is restored; one written by a newer Jetty
+  is left as it is and nothing is restored.
 
 ## Branch label and tint
 
@@ -222,7 +248,8 @@ hooks, takes locks or touches the network. Most refreshes read the branch from `
     its shell;
   - a program started less than half a second ago: Jetty checks every 500 ms;
   - an agent running in the background of its shell (`claude &`).
-- **Window size and position are not remembered.** Every window opens at 1280×800, where the desktop places it.
+- **Window size and position are not remembered.** Every window opens at 1280×800, where the desktop places it. After
+  a restart, restored workspaces open in windows only as you open them.
 - **The scratch terminal blocks adoption.** Once a window has opened its scratch terminal, its workspace counts two
   terminals and no longer adopts a repository; and a terminal alone in such a workspace gets no offer either.
 - **A new repository inside a known one.** After `git init` or a submodule checkout in a subfolder of a folder Jetty

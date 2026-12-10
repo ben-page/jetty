@@ -136,6 +136,7 @@ fn status_terminal_view(t: TerminalId, model: &Model, status: &StatusBoard) -> T
         .terminal(t)
         .and_then(|i| i.detected.as_ref())
         .map(agent_view);
+    v.held_command = model.terminal(t).and_then(|i| i.held.clone());
     v
 }
 

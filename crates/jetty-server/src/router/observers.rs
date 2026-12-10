@@ -34,7 +34,7 @@ use jetty_protocol::{
 use super::launch::{launch_of, path_of};
 use super::overview_actions::is_row_action;
 use super::status::publish_visibility;
-use super::{Carried, Client, Router, now_unix, shown_set, stream, streamed_set};
+use super::{Carried, Client, Router, shown_set, stream, streamed_set};
 use crate::client::ClientLink;
 use crate::overview_view::overview_view;
 use crate::view::{ViewInputs, session_views};
@@ -214,7 +214,7 @@ impl Router {
             // window is open.
             ClientMsg::QuitAll => {
                 tracing::info!(window = w.get(), "quit all requested from an empty window");
-                let fx = self.end_everything(now_unix());
+                let fx = self.quit_all_clearing();
                 self.apply(fx);
             }
             // Limited to its preview there, except Clear all; a release ends only its own hold.
