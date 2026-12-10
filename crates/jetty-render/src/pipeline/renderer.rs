@@ -25,7 +25,7 @@ struct Uniforms {
 /// `[1 + cells + FG_SLOTS_PER_CELL * cell ..]` (`cell = row * cols + col`), last: cursor. It is
 /// drawn in buffer order, so every background is below every glyph.
 pub struct GridRenderer {
-    frame: FrameMemory,
+    pub(super) frame: FrameMemory,
     buffers: GridBuffers,
     rows: RowWriter,
     /// Instances drawn; 0 draws nothing.
@@ -163,6 +163,11 @@ impl RowWriter {
         let mut ctx = cpu.row_ctx();
         let mut built = 0;
         for r in rows {
+            debug_assert!(
+                r < grid.rows,
+                "row {r} outside a grid of {} rows",
+                grid.rows
+            );
             self.scratch.clear();
             let sel = grid.selection.and_then(|s| s.cols_on_row(r, grid.cols));
             self.row_matches.clear();

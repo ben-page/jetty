@@ -20,6 +20,17 @@ pub struct Rect {
 }
 
 impl Rect {
+    /// `self` and the one-texel ring around it, inside a `size` texel sheet.
+    fn with_gutter(self, size: u32) -> Rect {
+        let (x, y) = (self.x.saturating_sub(1), self.y.saturating_sub(1));
+        Rect {
+            x,
+            y,
+            w: (self.x + self.w + 1).min(size) - x,
+            h: (self.y + self.h + 1).min(size) - y,
+        }
+    }
+
     fn union(self, o: Rect) -> Rect {
         let (x0, y0) = (self.x.min(o.x), self.y.min(o.y));
         let (x1, y1) = (
@@ -45,6 +56,9 @@ pub struct Sheet {
     row_h: u32,
     dirty: Vec<Rect>,
     resized: bool,
+    /// The GPU texture may still hold texels of rects freed by an eviction: each write uploads
+    /// its gutter too, until growth re-uploads the whole sheet.
+    evicted: bool,
 }
 
 impl Sheet {
@@ -59,6 +73,7 @@ impl Sheet {
             row_h: 0,
             dirty: Vec::new(),
             resized: true,
+            evicted: false,
         }
     }
 
@@ -106,6 +121,7 @@ impl Sheet {
         self.pixels = pixels;
         self.size = new;
         self.resized = true;
+        self.evicted = false;
         self.dirty.clear();
         self.dirty.push(self.full());
     }
@@ -119,7 +135,9 @@ impl Sheet {
         }
     }
 
-    /// Copies tightly packed RGBA `px` (`r.w * r.h * 4` bytes) into `r` and marks it dirty.
+    /// Copies tightly packed RGBA `px` (`r.w * r.h * 4` bytes) into `r` and marks it dirty;
+    /// after an eviction, with its one-texel gutter, so the texture holds no freed glyph's
+    /// texels where linear filtering of `r` reads.
     pub fn write(&mut self, r: Rect, px: &[u8]) {
         let stride = self.size as usize * 4;
         let row_bytes = r.w as usize * 4;
@@ -128,6 +146,11 @@ impl Sheet {
             self.pixels[dst..dst + row_bytes]
                 .copy_from_slice(&px[row * row_bytes..(row + 1) * row_bytes]);
         }
+        let r = if self.evicted {
+            r.with_gutter(self.size)
+        } else {
+            r
+        };
         if self.dirty.len() >= MAX_DIRTY_RECTS {
             let all = self.dirty.drain(..).fold(r, Rect::union);
             self.dirty.push(all);
@@ -164,12 +187,15 @@ impl Sheet {
         std::mem::take(&mut self.resized)
     }
 
-    /// Clears all packing state and pixels (keeps the current size).
+    /// Clears all packing state and pixels (keeps the current size). The GPU texture is not
+    /// re-uploaded: from now on each write uploads its rect and the gutter around it, which is
+    /// all of the texture that live rects sample.
     pub fn evict(&mut self) {
         self.pixels.fill(0);
         self.pen = (1, 1);
         self.row_h = 0;
         self.dirty.clear();
+        self.evicted = true;
     }
 }
 
@@ -211,5 +237,74 @@ mod tests {
         while s.alloc(10, 10).is_some() {}
         s.evict();
         assert!(s.alloc(10, 10).is_some());
+    }
+
+    /// The GPU texture as `sync_atlas` keeps it: zeroed when (re)created, as wgpu creates it,
+    /// and each dirty rect copied from the sheet.
+    struct Texture {
+        size: u32,
+        texels: Vec<u8>,
+        dirty: Vec<Rect>,
+    }
+
+    impl Texture {
+        fn new() -> Self {
+            Self {
+                size: 0,
+                texels: Vec::new(),
+                dirty: Vec::new(),
+            }
+        }
+
+        fn sync(&mut self, s: &mut Sheet) {
+            if s.take_resized() {
+                self.size = s.size;
+                self.texels = vec![0; (s.size * s.size * 4) as usize];
+            }
+            s.take_dirty(&mut self.dirty);
+            for r in self.dirty.drain(..) {
+                for y in r.y..r.y + r.h {
+                    let at = (y * self.size + r.x) as usize * 4;
+                    let len = r.w as usize * 4;
+                    self.texels[at..at + len].copy_from_slice(&s.pixels()[at..at + len]);
+                }
+            }
+        }
+
+        fn texel(&self, x: u32, y: u32) -> [u8; 4] {
+            let i = (y * self.size + x) as usize * 4;
+            [
+                self.texels[i],
+                self.texels[i + 1],
+                self.texels[i + 2],
+                self.texels[i + 3],
+            ]
+        }
+    }
+
+    #[test]
+    fn eviction_leaves_no_stale_texel_beside_a_live_rect() {
+        let mut s = Sheet::with_limits(16, 32);
+        let mut gpu = Texture::new();
+        // Fill the sheet at its maximum size with 10 by 10 glyphs, each uploaded.
+        while let Some(r) = s.alloc(10, 10) {
+            s.write(r, &[255; 400]);
+            gpu.sync(&mut s);
+        }
+        assert_eq!(s.size, 32);
+        s.evict();
+        // A smaller glyph lands where the first old one was: its gutter is old glyph interior.
+        let b = s.alloc(4, 4).unwrap();
+        s.write(b, &[7; 64]);
+        gpu.sync(&mut s);
+        for y in b.y - 1..=b.y + b.h {
+            for x in b.x - 1..=b.x + b.w {
+                assert_eq!(
+                    gpu.texel(x, y),
+                    s.pixel(x, y),
+                    "texel ({x}, {y}) of the rect {b:?} or its gutter"
+                );
+            }
+        }
     }
 }

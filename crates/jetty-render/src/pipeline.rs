@@ -9,7 +9,9 @@
 //! 2. locks `render_state.renderer.write()`, takes `RenderResources`, and calls
 //!    [`RenderResources::prepare`] for each visible terminal, which rebuilds and uploads only
 //!    the `dirty_rows` (everything on resize, viewport change, atlas eviction, color or font
-//!    change) plus new atlas sub-rects, then drains `dirty_rows`;
+//!    change) plus new atlas sub-rects, then drains `dirty_rows`. The pass runs inside
+//!    [`RenderResources::prepare_until_current`], which runs it again when an atlas eviction
+//!    during it left a terminal prepared earlier pointing at dead rects;
 //! 3. adds `egui_wgpu::Callback::new_paint_callback(rect, TermCallback { term })`.
 //!
 //! [`TermCallback::paint`] runs later under egui-wgpu's read lock and only issues draw calls.
@@ -36,6 +38,7 @@ pub use renderer::GridRenderer;
 
 use crate::grid::{GridView, Instance};
 use egui_wgpu::wgpu;
+use frame::FrameMemory;
 use jetty_protocol::TerminalId;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -100,6 +103,28 @@ impl RenderResources {
     pub fn remove(&mut self, term: TerminalId) {
         self.renderers.remove(&term);
     }
+
+    /// Whether a renderer prepared since the last call is behind the shared epoch: an atlas
+    /// eviction (or a font or settings change) after it built its rows left it pointing at
+    /// rects that may be dead, so painting it now would draw the wrong glyphs. Read from CPU
+    /// values alone; clears the record. A renderer not prepared since (a hidden terminal) is
+    /// not counted: its next `prepare` rebuilds it in full.
+    pub fn any_prepared_behind(&mut self) -> bool {
+        let epoch = self.shared.cpu.epoch();
+        any_behind(self.renderers.values_mut().map(|r| &mut r.frame), epoch)
+    }
+
+    /// Runs `pass`, which prepares every terminal the frame paints, then runs it again while
+    /// [`any_prepared_behind`](Self::any_prepared_behind) says a renderer it prepared is
+    /// behind, at most [`MAX_REBUILD_PASSES`] passes in all. `false`: still behind after the
+    /// last pass (the atlas evicts on every pass); request a repaint, and the next frame
+    /// rebuilds it. Allocates nothing.
+    pub fn prepare_until_current(&mut self, mut pass: impl FnMut(&mut Self)) -> bool {
+        until_current(|| {
+            pass(self);
+            !self.any_prepared_behind()
+        })
+    }
 }
 
 /// Paint callback for one terminal; the renderer is looked up in [`RenderResources`].
@@ -134,7 +159,8 @@ impl RenderResources {
     }
 }
 
-/// Most full rebuild passes one `prepare` runs after an atlas eviction.
+/// Most full rebuild passes one `prepare` runs after an atlas eviction, and most prepare passes
+/// [`RenderResources::prepare_until_current`] runs in one frame.
 const MAX_REBUILD_PASSES: usize = 4;
 
 /// Runs `pass` (a rebuild returning the atlas epoch it ended at) until the epoch stops changing,
@@ -151,6 +177,21 @@ fn until_stable(start: u64, mut pass: impl FnMut() -> u64) -> bool {
     }
     false
 }
+
+/// Whether any of `frames` planned since the last check is behind `epoch`
+/// ([`FrameMemory::take_behind`]). Reads every one, so each one's mark is cleared.
+fn any_behind<'a>(frames: impl Iterator<Item = &'a mut FrameMemory>, epoch: u64) -> bool {
+    frames.fold(false, |behind, f| f.take_behind(epoch) | behind)
+}
+
+/// Runs `pass` (a prepare pass returning whether every renderer it prepared is current) until
+/// it returns `true`, at most [`MAX_REBUILD_PASSES`] times. `false` means it never did.
+fn until_current(mut pass: impl FnMut() -> bool) -> bool {
+    (0..MAX_REBUILD_PASSES).any(|_| pass())
+}
+
+#[cfg(test)]
+mod eviction_tests;
 
 #[cfg(test)]
 mod until_stable_tests {

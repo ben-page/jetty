@@ -24,6 +24,8 @@ pub(crate) struct FrameMemory {
     viewport_px: [f32; 2],
     /// The epoch the last frame settled at; `None` forces a full rebuild.
     seen_epoch: Option<u64>,
+    /// A drawable frame was planned since the last [`take_behind`](Self::take_behind).
+    planned: bool,
     last_selection: Option<SelRange>,
     last_search_current: Option<SelRange>,
     last_search_matches: Vec<SelRange>,
@@ -57,6 +59,7 @@ impl FrameMemory {
             dims: (0, 0),
             viewport_px: [0.0; 2],
             seen_epoch: None,
+            planned: false,
             last_selection: None,
             last_search_current: None,
             last_search_matches: Vec::new(),
@@ -70,7 +73,8 @@ impl FrameMemory {
     /// `grid.dirty_rows`, and remembers what the plan draws. `None`: the grid is empty or its
     /// cells do not match its size, so nothing is drawn and the next drawable frame rebuilds in
     /// full. `palette` resolves the colours under the cursor. Call [`settle`](Self::settle)
-    /// once the rows are built.
+    /// once the rows are built: until then the memory counts the frame unbuilt, so a plan
+    /// dropped without a settle makes the next frame rebuild in full.
     pub(crate) fn plan(
         &mut self,
         grid: &mut GridView,
@@ -89,6 +93,7 @@ impl FrameMemory {
                 );
             }
             self.seen_epoch = None;
+            self.planned = false;
             grid.dirty_rows.clear();
             return None;
         }
@@ -117,6 +122,8 @@ impl FrameMemory {
         self.rows.sort_unstable();
         self.rows.dedup();
         let cursor = self.cursor_changed(grid, palette);
+        self.seen_epoch = None;
+        self.planned = true;
         Some(FramePlan {
             full,
             rows: &self.rows,
@@ -130,6 +137,14 @@ impl FrameMemory {
     /// the next frame rebuilds in full.
     pub(crate) fn settle(&mut self, epoch: Option<u64>) {
         self.seen_epoch = epoch;
+    }
+
+    /// Whether a drawable frame was planned since the last call and its rows were not all
+    /// built at `epoch` (never settled, or settled before an atlas eviction or a settings change
+    /// moved the epoch on): the instances it paints point at rects that may be dead. Clears the
+    /// planned mark. A grid that draws nothing is never behind.
+    pub(crate) fn take_behind(&mut self, epoch: u64) -> bool {
+        std::mem::take(&mut self.planned) && self.seen_epoch != Some(epoch)
     }
 
     /// Marks the rows of the old and the new selection when it changed.

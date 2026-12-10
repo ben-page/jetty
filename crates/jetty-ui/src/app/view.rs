@@ -273,14 +273,20 @@ impl ClientApp {
                 res.remove(t);
                 self.scroll_fades.remove(&t);
             }
-            if let Some((_, grid)) = overview {
-                self.prepare_overview(res, rs, grid);
-            }
-            for (term, inner, _) in &self.geom.panes {
-                if let Some(v) = self.terms.get_mut(term) {
-                    let px = [inner.width() * ppp, inner.height() * ppp];
-                    res.prepare(*term, &rs.device, &rs.queue, &mut v.grid, px);
+            // Again while an atlas eviction left a terminal prepared before it behind.
+            let current = res.prepare_until_current(|res| {
+                if let Some((_, grid)) = overview {
+                    self.prepare_overview(res, rs, grid);
                 }
+                for (term, inner, _) in &self.geom.panes {
+                    if let Some(v) = self.terms.get_mut(term) {
+                        let px = [inner.width() * ppp, inner.height() * ppp];
+                        res.prepare(*term, &rs.device, &rs.queue, &mut v.grid, px);
+                    }
+                }
+            });
+            if !current {
+                self.ctx.request_repaint();
             }
         }
         for (term, inner, _) in self.geom.tab_panes() {

@@ -343,3 +343,37 @@ fn the_cursor_is_rewritten_when_its_cell_changes_colour() {
     g.selection = Some(sel((0, 0), (5, 9)));
     assert!(!frame(&mut fm, &mut g).cursor, "outside the grid");
 }
+
+#[test]
+fn a_plan_never_settled_rebuilds_in_full() {
+    let mut g = GridView::new(4, 3);
+    let mut fm = drawn(&mut g);
+    g.dirty_rows.push(1);
+    let plan = fm.plan(&mut g, 0, VP, &palette()).expect("drawable");
+    assert!(!plan.full);
+    // The caller drops the plan: row 1 was never built and nothing settled.
+    let seen = frame(&mut fm, &mut g);
+    assert!(seen.full, "a missing settle forces a full rebuild");
+    assert_eq!(seen.rows, [0, 1, 2]);
+}
+
+#[test]
+fn only_a_frame_planned_since_the_last_check_and_not_settled_at_the_epoch_is_behind() {
+    let mut g = GridView::new(4, 3);
+    let mut fm = drawn(&mut g);
+    assert!(!fm.take_behind(0), "settled at the epoch");
+    assert!(!fm.take_behind(1), "not planned since the last check");
+
+    // Planned and settled at 0, then the epoch moved on.
+    frame(&mut fm, &mut g);
+    assert!(fm.take_behind(1), "built before the epoch moved");
+
+    // Planned, never settled.
+    let _ = fm.plan(&mut g, 1, VP, &palette());
+    assert!(fm.take_behind(1), "a plan without a settle");
+
+    // A grid that draws nothing points at no rect.
+    let mut empty = GridView::new(0, 0);
+    assert!(fm.plan(&mut empty, 1, VP, &palette()).is_none());
+    assert!(!fm.take_behind(1), "an empty grid is never behind");
+}
