@@ -43,6 +43,9 @@ fn osc7_among_csi_and_split_after_esc() {
     assert_eq!(ev, vec![TermEvent::Cwd("/a".into())]);
     let ev = feed(&mut t, "\x1b]7;file:///b\x07");
     assert_eq!(ev, vec![TermEvent::Cwd("/b".into())]);
+    // The same `ESC ESC ]7` in one feed: the second ESC starts the OSC.
+    let ev = feed(&mut t, "\x1b[1mb\x1b\x1b]7;file:///e\x07");
+    assert_eq!(ev, vec![TermEvent::Cwd("/e".into())]);
     // An ESC that ends a feed and turns out to start a CSI is not an OSC.
     assert_eq!(feed(&mut t, "x\x1b"), Vec::new());
     assert_eq!(feed(&mut t, "[0m]7;file:///c\x1b\\"), Vec::new());

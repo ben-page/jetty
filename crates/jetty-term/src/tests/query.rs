@@ -30,8 +30,11 @@ fn viewport_text_follows_a_scrolled_viewport() {
     t.scroll(10);
     let scrolled = t.viewport_text();
     let rows: Vec<&str> = scrolled.split('\n').collect();
-    assert_eq!(rows.len(), 5);
-    assert!(rows.iter().all(|r| r.starts_with("line ")));
+    // 30 lines and the empty cursor row: the bottom screen starts at line 26, ten rows up at 16.
+    assert_eq!(
+        rows,
+        ["line 16", "line 17", "line 18", "line 19", "line 20"]
+    );
     t.scroll_to_bottom();
     assert_ne!(t.viewport_text(), scrolled);
 }

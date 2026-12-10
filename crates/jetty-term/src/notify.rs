@@ -289,6 +289,28 @@ mod tests {
     }
 
     #[test]
+    fn a_non_final_ignored_chunk_with_a_new_id_opens_a_pending_entry() {
+        let mut osc99 = Osc99::default();
+        for id in 1..=MAX_PENDING {
+            assert_eq!(osc99.feed(format!("i={id}:d=0").as_bytes(), b"T"), None);
+        }
+        // It adds no text, but it opens an entry for its id like any other chunk, and so evicts
+        // the oldest.
+        assert_eq!(osc99.feed(b"i=n:d=0:p=icon:u=2", b"x"), None);
+        let ids: Vec<&[u8]> = osc99.pending.iter().map(|p| p.id.as_slice()).collect();
+        assert_eq!(ids, [&b"2"[..], b"3", b"4", b"n"]);
+        let p = &osc99.pending[MAX_PENDING - 1];
+        assert_eq!((p.title.as_str(), p.body.as_str()), ("", ""));
+        assert_eq!(p.urgency, Some(Urgency::Critical));
+        // A later chunk of the id finishes it with the icon chunk's keys.
+        let n = osc99.feed(b"i=n", b"Hi").expect("delivered");
+        assert_eq!(
+            (n.title.as_deref(), n.urgency),
+            (Some("Hi"), Some(Urgency::Critical))
+        );
+    }
+
+    #[test]
     fn control_payload_types_neither_deliver_nor_complete() {
         let mut osc99 = Osc99::default();
         osc99.feed(b"i=a:d=0", b"T");

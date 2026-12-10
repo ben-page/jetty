@@ -355,10 +355,12 @@ fn osc99_a_final_chunk_of_an_ignored_type_delivers() {
         notifications(&ev),
         vec![notification(NotifySource::Osc99, Some("Title"), "B")]
     );
-    // A 1 MiB base64 body on the final chunk is cut, not rejected.
+    // A 1 MiB base64 body on the final chunk is cut to the body cap, not rejected.
     let big = b64(&"z".repeat(700 * 1024));
     let ev = feed(&mut t, &osc(&format!("99;e=1:p=body;{big}")));
-    assert_eq!(notifications(&ev).len(), 1);
+    let got = notifications(&ev);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].body, "z".repeat(jetty_core::MAX_NOTIFY_BODY));
 }
 
 #[test]
