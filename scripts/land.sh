@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Land the current worktree's branch on main: one lander at a time, rebase onto main (never merge), run the gate
-# (skipped when only docs changed; a docs file a test compiles counts as code), then fast-forward main in the primary clone. Prints `land: LANDED <sha> on main`
-# or `land: NOT LANDED (<reason>)`. Never pushes.
+# (skipped when only docs changed; a docs file a test compiles counts as code), then fast-forward main in the primary
+# clone. Prints `land: LANDED <sha> on main` or `land: NOT LANDED (<reason>)`. Never pushes.
 # Usage: scripts/land.sh            (from the branch's worktree)
-# Env:   JETTY_GATE   override the gate command (default: scripts/check.sh; a branch that needs a gate and has none is refused)
+# Env:   JETTY_GATE   override the gate command (default: scripts/check.sh; a branch that needs a gate and has none
+#                     is refused)
+#        JETTY_LAND_WAIT  seconds to wait for another landing's lock (default 3600; 0 tries once); then exit 2
 # Exit:  0 landed · 2 precondition (including no gate) · 3 rebase conflict (rebase aborted; rebase by hand, then re-run)
 #        · 4 gate red · 5 primary clone not ready for the fast-forward · 6 the worktree changed while the gate ran
 set -uo pipefail
@@ -18,8 +20,14 @@ common="$(cd "$(git rev-parse --git-common-dir)" && pwd)"
 primary="$(dirname "$common")"
 top="$(git rev-parse --show-toplevel)"
 
-exec 9>"$common/jetty-land.lock"
-if ! flock -n 9; then echo "land: waiting for another landing to finish..." >&2; flock 9; fi
+wait="${JETTY_LAND_WAIT-3600}"
+case "$wait" in ''|*[!0-9]*) fail 2 "JETTY_LAND_WAIT must be a non-negative integer (seconds), not '$wait'" ;; esac
+lock="$common/jetty-land.lock"
+exec 9>"$lock"
+if ! flock -n 9; then
+  echo "land: waiting up to ${wait}s for another landing to finish..." >&2
+  flock -w "$wait" 9 || fail 2 "another landing holds $lock; waited ${wait}s (JETTY_LAND_WAIT)"
+fi
 
 [ "$(git -C "$primary" branch --show-current)" = "main" ] || fail 5 "primary clone $primary is not on main"
 [ -z "$(git -C "$primary" status --porcelain --untracked-files=no)" ] || fail 5 "primary clone has uncommitted changes"
@@ -62,7 +70,8 @@ if [ "$needs_gate" -eq 1 ]; then
   if [ -z "$gate" ] && [ -x "$top/scripts/check.sh" ]; then gate="$top/scripts/check.sh"; fi
   [ -n "$gate" ] || fail 2 "no gate: JETTY_GATE is unset or empty and scripts/check.sh is missing or not executable"
   echo "land: gate: $gate" >&2
-  (cd "$top" && bash -c "$gate") || fail 4 "gate failed"
+  # The gate's descriptor 9 is closed: a process it leaves behind must not hold the lock.
+  (cd "$top" && bash -c "$gate" 9>&-) || fail 4 "gate failed"
   # Land the commit the gate ran on: anything the gate changed is not what was tested.
   [ "$(git rev-parse HEAD)" = "$head" ] && [ "$(git branch --show-current)" = "$branch" ] \
     || fail 6 "the gate moved HEAD or the branch; commit nothing during the gate, then re-run"

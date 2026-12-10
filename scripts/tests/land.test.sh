@@ -7,7 +7,10 @@
 # run before a git command can touch another repository.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+TMP="$(mktemp -d)"; STARTED=()
+# Kill the background processes this run started (by pid), then remove the temp directory.
+cleanup() { [ ${#STARTED[@]} -eq 0 ] || kill "${STARTED[@]}" 2>/dev/null; rm -rf "$TMP"; }
+trap cleanup EXIT
 cd "$TMP" || exit 99
 export GIT_CEILING_DIRECTORIES="$TMP"
 PASS=0; FAIL=0; FAILED=()
@@ -217,6 +220,36 @@ t_empty_net_diff_counts_as_docs_only() {
   [ -z "$(git -C "$W" diff --name-only main..HEAD)" ] || { bad "${FUNCNAME[0]}" "diff not empty"; return; }
   out="$(cd "$W" && JETTY_GATE='exit 1' bash scripts/land.sh 2>&1)"; rc=$?
   [ $rc -eq 0 ] && grep -q "docs only" <<<"$out" && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc out=$out"
+}
+
+t_process_outliving_the_gate_does_not_block_the_next_landing() {
+  setup lk1; branch_with_change one src/one.rs; W1=$W
+  branch_with_change two src/two.rs; W2=$W; inside "$W1"; inside "$W2"
+  local pidfile="$TMP/lk1/sleep.pid" rc1 rc2 out2 pid
+  (cd "$W1" && JETTY_GATE="sleep 300 >/dev/null 2>&1 </dev/null & echo \$! > '$pidfile'" \
+    timeout 20 bash scripts/land.sh >"$TMP/lk1/out1" 2>&1); rc1=$?
+  pid="$(cat "$pidfile" 2>/dev/null)"; [ -z "$pid" ] || STARTED+=("$pid")
+  out2="$(cd "$W2" && timeout 20 bash scripts/land.sh 2>&1)"; rc2=$?
+  [ $rc1 -eq 0 ] && [ $rc2 -eq 0 ] && git -C "$R" cat-file -e main:src/two.rs \
+    && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc1=$rc1 rc2=$rc2 out2=$out2"
+}
+t_lock_wait_gives_up() {
+  setup lk2; branch_with_change feat; inside "$W"
+  local lock="$R/.git/jetty-land.lock" fifo="$TMP/lk2/ready" before out rc holder fails=""
+  before="$(git -C "$R" rev-parse main)"; mkfifo "$fifo"
+  flock "$lock" bash -c 'echo ready > "$1"; exec sleep 300' _ "$fifo" >/dev/null 2>&1 </dev/null & holder=$!
+  STARTED+=("$holder")
+  [ "$(timeout 10 cat "$fifo")" = ready ] || { bad "${FUNCNAME[0]}" "lock holder did not start"; return; }
+  out="$(cd "$W" && JETTY_LAND_WAIT=1 timeout 15 bash scripts/land.sh 2>&1)"; rc=$?
+  { [ $rc -eq 2 ] && grep -q "NOT LANDED" <<<"$out" && grep -q "jetty-land.lock" <<<"$out"; } || fails+=" wait1(rc=$rc)"
+  out="$(cd "$W" && JETTY_LAND_WAIT=0 timeout 15 bash scripts/land.sh 2>&1)"; rc=$?
+  [ $rc -eq 2 ] && grep -q "NOT LANDED" <<<"$out" || fails+=" wait0(rc=$rc)"
+  for v in abc -1 ""; do
+    out="$(cd "$W" && JETTY_LAND_WAIT="$v" timeout 15 bash scripts/land.sh 2>&1)"; rc=$?
+    { [ $rc -eq 2 ] && grep -q "JETTY_LAND_WAIT" <<<"$out"; } || fails+=" bad[$v](rc=$rc)"
+  done
+  [ "$(git -C "$R" rev-parse main)" = "$before" ] || fails+=" main-moved"
+  [ -z "$fails" ] && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "$fails"
 }
 
 t_scripts_are_committed_executable() {
