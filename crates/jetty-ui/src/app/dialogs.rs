@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use egui::{Color32, Context, FontId, Galley, Key, Ui};
+use egui::{Color32, Context, FontId, Galley, Id, Key, Ui};
 use jetty_config::Action;
 use jetty_protocol::{ClientMsg, LaunchSpec, SessionId, SessionView};
 
@@ -192,8 +192,12 @@ fn rename_dialog(
     let body = |ui: &mut Ui| {
         ui.label(prompt);
         let edit = ui.text_edit_singleline(text);
-        if !edit.has_focus() && !edit.lost_focus() {
+        // Once, when the dialog opens: Tab must be able to leave the field.
+        let opening = super::dialog_slot::opening(ui.ctx());
+        let focused = Id::unique("jetty-rename-focused");
+        if ui.data(|d| d.get_temp::<u64>(focused)) != Some(opening) {
             edit.request_focus();
+            ui.data_mut(|d| d.insert_temp(focused, opening));
         }
         enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
     };
@@ -1099,6 +1103,80 @@ mod tests {
                 tab,
                 title: Some("logs".into()),
             }]
+        );
+        assert!(!app.dialog.is_open());
+    }
+
+    /// `key` pressed with `modifiers` held.
+    fn press_with(key: Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
+        vec![egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }]
+    }
+
+    #[test]
+    fn tab_reaches_the_rename_buttons() {
+        use super::super::test_support::AREA;
+        let rename_tab = |tab, title: &str| ClientMsg::RenameTab {
+            tab,
+            title: Some(title.into()),
+        };
+        let tab = jetty_protocol::TabId::from(7);
+        let open = |d: Dialog| {
+            let mut app = ClientApp::for_test();
+            assert!(app.open_dialog(d));
+            app.show_dialog(AREA, 3, Vec::new());
+            app
+        };
+        let tab_dialog = || Dialog::Rename {
+            tab,
+            text: "logs".into(),
+        };
+
+        // Tab leaves the field for Rename; a frame later the field does not
+        // take the focus back, and Enter on Rename sends one message.
+        let mut app = open(tab_dialog());
+        app.show_dialog(AREA, 1, press(Key::Tab));
+        app.show_dialog(AREA, 2, Vec::new());
+        app.show_dialog(AREA, 1, enter());
+        assert_eq!(app.take_sent(), vec![rename_tab(tab, "logs")]);
+        assert!(!app.dialog.is_open());
+
+        // Tab twice reaches Cancel, which closes without a message.
+        let mut app = open(tab_dialog());
+        for _ in 0..2 {
+            app.show_dialog(AREA, 2, press(Key::Tab));
+        }
+        app.show_dialog(AREA, 1, enter());
+        assert_eq!(app.take_sent(), Vec::new());
+        assert!(!app.dialog.is_open());
+
+        // Shift+Tab goes back to the field, where Enter still confirms.
+        let mut app = open(tab_dialog());
+        app.show_dialog(AREA, 2, press(Key::Tab));
+        app.show_dialog(AREA, 2, press_with(Key::Tab, egui::Modifiers::SHIFT));
+        app.show_dialog(AREA, 2, Vec::new());
+        app.show_dialog(AREA, 1, enter());
+        assert_eq!(app.take_sent(), vec![rename_tab(tab, "logs")]);
+
+        // The workspace rename too.
+        let workspace = jetty_protocol::WorkspaceId::from(3);
+        let mut app = open(Dialog::RenameWorkspace {
+            workspace,
+            current: "old".into(),
+            text: "new".into(),
+        });
+        app.show_dialog(AREA, 2, press(Key::Tab));
+        app.show_dialog(AREA, 1, enter());
+        assert_eq!(
+            app.take_sent(),
+            rename_message(workspace, "old", "new")
+                .into_iter()
+                .collect::<Vec<_>>()
         );
         assert!(!app.dialog.is_open());
     }

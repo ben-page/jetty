@@ -51,6 +51,18 @@ const BUTTONS: [PointerButton; NUM_POINTER_BUTTONS] = [
     PointerButton::Extra2,
 ];
 
+/// Where egui's memory counts the dialogs opened so far.
+fn opening_id() -> egui::Id {
+    egui::Id::unique("jetty-dialog-opening")
+}
+
+/// Which opening the open dialog is: 1 for the first dialog this window
+/// opened, one more for each after it. A per-opening salt (a fresh scroll
+/// area, a focus given once) comes from it.
+pub(super) fn opening(ctx: &egui::Context) -> u64 {
+    ctx.data(|d| d.get_temp::<u64>(opening_id()).unwrap_or(0))
+}
+
 /// The open dialog, if any, and whether it takes answers yet. Code outside
 /// this module reads it and may edit the open dialog's own state (its text
 /// field, its draft), but never opens, replaces or closes it: that goes
@@ -192,6 +204,8 @@ impl ClientApp {
         }
         self.dialog.arming = Arming::for_dialog(&d);
         self.dialog.dialog = Some(d);
+        self.ctx
+            .data_mut(|data| *data.get_temp_mut_or_default::<u64>(opening_id()) += 1);
         true
     }
 
