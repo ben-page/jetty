@@ -171,8 +171,9 @@ impl StatusNotifier {
         })
     }
 
-    /// Shows `model`. Emits `NewStatus`, `NewToolTip`, `NewIcon` (with `NewAttentionIcon`) and `NewOverlayIcon` for the parts that changed,
-    /// and `LayoutUpdated` with a new revision when the menu changed; nothing for an unchanged model.
+    /// Shows `model`. Emits `NewStatus`, `NewToolTip`, `NewIcon` (with `NewAttentionIcon`) and `NewOverlayIcon` for
+    /// the parts that changed, and `LayoutUpdated` with a new revision when the menu changed; nothing for an
+    /// unchanged model.
     ///
     /// # Errors
     /// [`DbusError::InvalidValue`], with nothing changed, when a pixmap's side is 0 or above 128 or its bytes are

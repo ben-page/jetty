@@ -287,7 +287,6 @@ const ITEM_XML: &str = introspection!(
     "  </method>\n",
     "  <signal name=\"NewIcon\"/>\n",
     "  <signal name=\"NewAttentionIcon\"/>\n",
-    "  <signal name=\"NewAttentionIcon\"/>\n",
     "  <signal name=\"NewOverlayIcon\"/>\n",
     "  <signal name=\"NewToolTip\"/>\n",
     "  <signal name=\"NewStatus\">\n",

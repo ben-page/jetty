@@ -655,6 +655,37 @@ fn hide_releases_the_name_until_show() {
     assert_eq!(get(&host, "Id"), Value::Str("jetty".into()));
 }
 
+/// The item's introspection document describes the attention properties with their types, and each icon signal once.
+fn assert_attention_described(doc: &str) {
+    for (name, ty) in [
+        ("AttentionIconName", "s"),
+        ("AttentionIconPixmap", "a(iiay)"),
+        ("AttentionMovieName", "s"),
+        ("OverlayIconName", "s"),
+        ("IconThemePath", "s"),
+        ("WindowId", "i"),
+    ] {
+        assert!(
+            doc.contains(&format!(
+                "<property name=\"{name}\" type=\"{ty}\" access=\"read\"/>"
+            )),
+            "{name} {ty}"
+        );
+    }
+    for signal in [
+        "NewIcon",
+        "NewAttentionIcon",
+        "NewOverlayIcon",
+        "NewToolTip",
+    ] {
+        assert_eq!(
+            doc.matches(&format!("<signal name=\"{signal}\"")).count(),
+            1,
+            "signal {signal} described once"
+        );
+    }
+}
+
 #[test]
 fn introspection_describes_what_the_objects_answer() {
     let bus = FakeBus::new();
@@ -747,6 +778,9 @@ fn introspection_describes_what_the_objects_answer() {
                 )),
                 "{path}: {k} {sig}"
             );
+        }
+        if path == ITEM_PATH {
+            assert_attention_described(&doc);
         }
         let properties = doc.matches("<property ").count();
         assert_eq!(
