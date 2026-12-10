@@ -1,13 +1,19 @@
 //! SGR decoding: the parameter groups of `CSI … m` to the pen changes they name.
 
+use std::iter::FusedIterator;
+
 use crate::grid::{Attrs, Blink, Color, Underline};
 use crate::ops::sgr::SgrChange;
 
 /// Decodes SGR parameter `groups`, each a parameter with its sub-parameters (`38:2::1:2:3` is one group), into the
 /// changes they make to the pen, lazily and without allocating. No groups are one [`SgrChange::Reset`].
+///
+/// The groups must be a [`FusedIterator`]: once they end, [`SgrChanges`] still polls them on every later `next`,
+/// which is only correct for an iterator that keeps returning `None`.
 pub(super) fn sgr_changes<'p, I>(groups: I) -> SgrChanges<I::IntoIter>
 where
     I: IntoIterator<Item = &'p [u16]>,
+    I::IntoIter: FusedIterator,
 {
     SgrChanges {
         groups: groups.into_iter(),
@@ -17,15 +23,15 @@ where
 
 /// The changes of an SGR sequence, from [`sgr_changes`]. A group that makes no change (an unknown code, a code with
 /// sub-parameters it does not take, an invalid color) yields nothing; a color's groups are consumed even when the
-/// color is invalid or truncated.
-pub(super) struct SgrChanges<I> {
+/// color is invalid or truncated. `I` is fused (see [`sgr_changes`]).
+pub(super) struct SgrChanges<I: FusedIterator> {
     groups: I,
     started: bool,
 }
 
 impl<'p, I> Iterator for SgrChanges<I>
 where
-    I: Iterator<Item = &'p [u16]>,
+    I: FusedIterator<Item = &'p [u16]>,
 {
     type Item = SgrChange;
 

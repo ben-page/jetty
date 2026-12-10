@@ -1,5 +1,7 @@
 //! CSI parameters: up to [`MAX_PARAMS`] values, grouped into parameters and sub-parameters.
 
+use std::iter::FusedIterator;
+
 /// Values, parameters and sub-parameters together; later ones are dropped.
 pub(crate) const MAX_PARAMS: usize = 32;
 
@@ -126,7 +128,7 @@ impl Params {
     }
 
     /// Every parameter with its sub-parameters.
-    pub(crate) fn iter(&self) -> impl Iterator<Item = &[u16]> {
+    pub(crate) fn iter(&self) -> impl FusedIterator<Item = &[u16]> {
         (0..self.len()).filter_map(|i| self.get(i))
     }
 
