@@ -99,3 +99,14 @@ sources = [
   "VS Code shell integration (https://code.visualstudio.com/docs/terminal/shell-integration): \"OSC 633 ; C ST : Mark pre-execution.\"",
   "VS Code shell integration (https://code.visualstudio.com/docs/terminal/shell-integration): \"OSC 633 ; D [; <exitcode>] ST : Mark execution finished with an optional exit code.\"",
 ]
+
+[[case]]
+name = "a_mark_with_more_than_16_fields_marks_nothing"
+covers = ["Prompt row marks"]
+size = [20, 4]
+steps = [ { bytes = '\e]133;A;;;;;;;;;;;;;;;;;\x07a\r\n\e]133;A;;;;;;;;;;;;;;;;\x07b\r\nc' }, { prompt = { from = [2, 0], backward = true }, result = [1, 0] }, { prompt = { from = [1, 0], backward = true }, result = "none" } ]
+principle = 4
+sources = [
+  "Jetty issue #228 (github.com/ben-page/jetty/issues/228), Bugs: \"`frame_mark` (`dispatch/osc.rs:59`) splits the payload on `;` with no cap on the field count\"",
+  "jetty-vt review plan 06 (docs/superpowers/plans/2026-12-09-review-06-vt.md), decision 6: \"More than 16 fields is no mark: nothing is recorded and no event is sent, as for an OSC cut at the size cap.\"",
+]
