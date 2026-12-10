@@ -234,9 +234,9 @@ impl ClientApp {
 
     /// Closes the open dialog left without an answer, running its duty: a
     /// settings dialog puts back the settings it previewed, unless its Save
-    /// is pending (its draft is what was sent, and the reply applies it or
-    /// puts the settings back, `poll_save`); a consent dialog answers Not
-    /// now on a live connection.
+    /// is pending (its draft is what was sent, and the answer applies it or
+    /// the file as read after a failure, `apply_file_reads`); a consent
+    /// dialog answers Not now on a live connection.
     pub(super) fn close_dialog(&mut self) {
         #[cfg(test)]
         {

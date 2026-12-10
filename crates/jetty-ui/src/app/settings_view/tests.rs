@@ -533,10 +533,11 @@ fn numbers_snap_to_the_step_and_range() {
 // Save, Cancel and the discard prompt.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
-use super::persist::{SaveReply, SettingsWriter};
+use crossbeam_channel::{Receiver, Sender};
+
+use super::persist::{FileRead, SaveOutcome, SettingsWriter};
 
 mod save_after_close;
 
@@ -559,8 +560,10 @@ fn saving_app(dir: &Path, file: Option<&str>) -> (ClientApp, PathBuf) {
         std::fs::write(&path, text).expect("write the file");
     }
     let mut app = ClientApp::for_test();
-    app.settings_writer =
-        Some(SettingsWriter::start(path.clone(), app.ctx.clone()).expect("the writer starts"));
+    // The writer's reads share the test's channel (`reload_file`).
+    let reads = app.recorded.settings_tx.clone().expect("the test sender");
+    let writer = SettingsWriter::start(path.clone(), app.settings.clone(), reads, app.ctx.clone());
+    app.settings_writer = Some(writer.expect("the writer starts"));
     open(&mut app);
     (app, path)
 }
@@ -621,48 +624,71 @@ fn save_writes_the_draft_and_closes_on_ok() {
     assert_eq!(app.tab_style, TabStyle::Scroll, "keeps the preview");
 }
 
-/// Waits (at most ten seconds) for the writer's reply to the Save in
-/// progress, and hands it back to the dialog for its next frame to read.
+/// Waits (at most ten seconds) for the writer's answer to the Save in
+/// progress, and hands it to the app for its next frame to read.
 fn await_reply(app: &mut ClientApp) {
     let held = hold_reply(app);
     release(&held);
 }
 
-/// The writer's reply to the Save in progress, held back from the app (the
-/// first) and the sender of the relay the app reads instead (the second),
-/// which says nothing until [`release`]: the app keeps a Save pending.
-type HeldReply = (Receiver<SaveReply>, Sender<SaveReply>);
+/// The writer's channel of file reads, held back from the app (the first),
+/// and the sender of the relay the app reads instead (the second), which
+/// carries the test's own reloads (`reload_file`) at once and the writer's
+/// answer only at [`release`]: the app keeps a Save pending until then.
+type HeldReply = (Receiver<FileRead>, Sender<FileRead>);
 
-/// Holds the writer's reply to the Save in progress back from the app.
+/// Holds the writer's answer to the Save in progress back from the app.
 fn hold_reply(app: &mut ClientApp) -> HeldReply {
-    let pending = app.pending_save.as_mut().expect("a Save in progress");
-    let (tx, relay) = std::sync::mpsc::channel();
-    let rx = std::mem::replace(&mut pending.reply, relay);
+    assert!(app.pending_save.is_some(), "a Save in progress");
+    let (tx, relay) = crossbeam_channel::unbounded();
+    let rx = std::mem::replace(&mut app.settings_rx, relay);
+    app.recorded.settings_tx = Some(tx.clone());
     (rx, tx)
 }
 
-/// Waits (at most ten seconds) for the held reply and passes it on, for the
-/// app's next poll to read.
+/// Waits (at most ten seconds) for the held answer and passes it on, after
+/// whatever the relay holds already, for the app's next frame to read.
 fn release((rx, tx): &HeldReply) {
-    let reply = rx
+    let read = rx
         .recv_timeout(Duration::from_secs(10))
-        .expect("the writer replies");
-    tx.send(reply).expect("the relay holds the receiver");
+        .expect("the writer answers");
+    assert!(matches!(read, FileRead::Saved(_)), "{read:?}");
+    tx.send(read).expect("the relay holds the receiver");
 }
 
-/// A Save pending, as `save_settings` leaves one with a writer, whose
-/// reply the test sends.
-fn pending_save(app: &mut ClientApp) -> Sender<SaveReply> {
-    let (tx, reply) = std::sync::mpsc::channel();
+/// A Save pending, as `save_settings` leaves one with a writer; returns
+/// the sender of the app's file reads, on which the test sends the answer.
+fn pending_save(app: &mut ClientApp) -> Sender<FileRead> {
+    let saved_font_px = app.font_px;
     let d = the_dialog(app);
     d.saving = true;
     let pending = PendingSave {
-        reply,
         base: d.draft.base().clone(),
         opened_font_px: d.opened_font_px,
+        saved_font_px,
     };
     app.pending_save = Some(pending);
-    tx
+    app.recorded.settings_tx.clone().expect("the test sender")
+}
+
+/// The writer thread going away: the app's channel of file reads
+/// disconnects.
+fn hang_up(app: &mut ClientApp) {
+    drop(app.feed_settings());
+}
+
+/// A Save's answer after a good write: `file`, as read back.
+fn written(file: Loaded) -> FileRead {
+    FileRead::Saved(SaveOutcome::Written(file))
+}
+
+/// A Save's answer after a failed write: `error`, and the file read again
+/// after it, `file` with no error.
+fn failed(error: jetty_config::ConfigError, file: Settings) -> FileRead {
+    FileRead::Saved(SaveOutcome::Failed {
+        error,
+        file: Loaded::new(file, Vec::new()),
+    })
 }
 
 /// What `logic` and then `ui` do with the settings in one frame: `logic`'s
@@ -771,13 +797,14 @@ fn an_older_reload_around_a_save_ends_on_the_saved_settings() {
     let new_terminal = entry("new_terminal").expect("entry");
     set(&mut app, "new_terminal", SettingValue::Str("window".into()));
     // Save as its button does, with no frame after it that could take the
-    // reply before the test holds it.
+    // answer before the test holds it.
     app.save_settings();
-    await_reply(&mut app);
-    // The watcher read the file before the Save wrote it, and its reload
-    // arrives in the reply's frame: `logic` applies it first, so the reply
-    // wins.
+    let held = hold_reply(&mut app);
+    // The file was read before the Save wrote it: that read is sent before
+    // the Save's answer, and both arrive in one frame, in that order, so
+    // the answer wins.
     app.reload_file(before.clone());
+    release(&held);
     settings_frame(&mut app);
     assert!(!app.dialog.is_open());
     let file = read_back(&path);
@@ -796,6 +823,25 @@ fn an_older_reload_around_a_save_ends_on_the_saved_settings() {
 }
 
 #[test]
+fn a_newer_reload_after_a_saves_read_back_wins() {
+    // #337: the Save's read-back, then a reload of a newer outside edit,
+    // both taken in one frame: the window ends on the newer file.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut app, path) = saving_app(dir.path(), None);
+    set(&mut app, "new_terminal", SettingValue::Str("window".into()));
+    app.save_settings();
+    await_reply(&mut app);
+    let mut newer = read_back(&path);
+    newer.tabs.style = TabStyle::Scroll;
+    app.reload_file(newer.clone());
+    settings_frame(&mut app);
+    assert!(!app.dialog.is_open(), "the Save closed its dialog");
+    assert!(app.pending_save.is_none());
+    assert_eq!(app.settings, newer, "the newer file wins");
+    assert_eq!(app.tab_style, TabStyle::Scroll);
+}
+
+#[test]
 fn a_pending_save_keeps_the_dialog_open_and_disables_save() {
     let mut app = ClientApp::for_test();
     open(&mut app);
@@ -811,7 +857,8 @@ fn a_pending_save_keeps_the_dialog_open_and_disables_save() {
     assert!(the_dialog(&mut app).error.is_none());
     let mut saved = app.settings.clone();
     saved.tabs.style = TabStyle::Scroll;
-    tx.send(Ok(Loaded::new(saved, Vec::new()))).expect("send");
+    tx.send(written(Loaded::new(saved, Vec::new())))
+        .expect("send");
     app.show_dialog(big(), 1, Vec::new());
     assert!(!app.dialog.is_open(), "closes on Ok");
     assert_eq!(
@@ -837,7 +884,8 @@ fn a_save_reply_asks_for_the_next_frame_at_once() {
     assert!(delay(&out) > Duration::ZERO, "{:?}", delay(&out));
     let mut saved = app.settings.clone();
     saved.tabs.style = TabStyle::Scroll;
-    tx.send(Ok(Loaded::new(saved, Vec::new()))).expect("send");
+    tx.send(written(Loaded::new(saved, Vec::new())))
+        .expect("send");
     let out = app.show_dialog(big(), 1, Vec::new());
     assert!(!app.dialog.is_open());
     assert_eq!(delay(&out), Duration::ZERO);
@@ -853,7 +901,8 @@ fn a_saved_file_that_reads_back_with_errors_shows_them() {
     saved.tabs.style = TabStyle::Scroll;
     let error = load_error(3, "font", "font.size_px 999 is out of range");
     let text = error.to_string();
-    tx.send(Ok(Loaded::new(saved, vec![error]))).expect("send");
+    tx.send(written(Loaded::new(saved, vec![error])))
+        .expect("send");
     app.show_dialog(big(), 1, Vec::new());
     // The write succeeded, so the dialog closes and the file applies; the
     // read back has an error as a reload can, so it is shown as one.
@@ -876,9 +925,10 @@ fn a_stopped_writer_is_an_error() {
     assert!(e.contains("writer stopped"), "{e}");
     assert!(!the_dialog(&mut app).saving);
     assert!(app.pending_save.is_none());
-    // A reply that never comes.
+    // A writer that goes away before it answers.
     the_dialog(&mut app).error = None;
-    drop(pending_save(&mut app));
+    pending_save(&mut app);
+    hang_up(&mut app);
     app.show_dialog(big(), 1, Vec::new());
     assert!(app.pending_save.is_none());
     let d = the_dialog(&mut app);
@@ -1075,7 +1125,7 @@ fn a_reload_with_errors_applies_the_rest_and_keeps_the_banner() {
         load_error(3, "font", "font.size_px 999 is out of range"),
         load_error(9, "window", "window.opacity 7 is out of range"),
     ];
-    feed.send(jetty_config::Loaded::new(new, errors))
+    feed.send(FileRead::Reload(Loaded::new(new, errors)))
         .expect("the app holds the receiver");
     app.reload_settings();
     // The rest applies; applying clears the banner, so the errors come after.
@@ -1104,7 +1154,7 @@ fn a_reload_with_errors_applies_the_rest_and_keeps_the_banner() {
     text(&out, "config.toml:9:1: window.opacity 7 is out of range");
     // A reload with none clears it.
     let same = app.settings.clone();
-    feed.send(jetty_config::Loaded::new(same, Vec::new()))
+    feed.send(FileRead::Reload(Loaded::new(same, Vec::new())))
         .expect("the app holds the receiver");
     app.reload_settings();
     assert_eq!(app.config_errors, Vec::<String>::new());

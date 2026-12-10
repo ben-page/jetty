@@ -1,23 +1,29 @@
-//! Saving menu choices (tab style, tab position, and the font size on request) to the config file.
+//! Saving menu choices (tab style, tab position, and the font size on request) to the config file,
+//! and every read of that file the window applies.
 //!
 //! The file work runs on its own thread, never the UI thread. A change is
 //! written [`SAVE_DELAY`] after the last one, so a burst of changes writes
-//! once. The watcher reloads the file after our write and applies the values
-//! the UI already shows; a reload never calls `save`, so there is no loop.
-//! The settings dialog's Save does not wait for the watcher: its reply
-//! carries the file as read back after the write.
+//! once. The same thread is the window's only reader of the file: the
+//! watcher only signals ([`watch_file`]), and every read, a reload's or a
+//! Save's read-back, reaches the window as a [`FileRead`] on one channel, in
+//! the order the reads were made. Reads never overlap, so the last one the
+//! window applies is the newest file (#337). A reload of our own write
+//! applies the values the UI already shows; a reload never calls `save`, so
+//! there is no loop.
 
 use std::io;
 use std::mem::discriminant;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use crossbeam_channel::Sender;
 use jetty_config::{
-    ConfigError, Loaded, SettingChange, SettingEdit, Settings, load, write_setting, write_settings,
+    ConfigError, Loaded, SettingChange, SettingEdit, Settings, Watcher, load, write_setting,
+    write_settings,
 };
 
 /// How long after the last change the file is written.
@@ -63,104 +69,76 @@ pub(super) fn held_during_drag(s: PendingSetting, queued: bool, dragging: bool) 
     queued || (dragging && s == PendingSetting::ActivityPanelWidth)
 }
 
-/// The answer to a Save: the write's outcome and, after a good write, the
-/// file read back over the Save's base, with its errors like any reload's.
-pub(super) type SaveReply = Result<Loaded, ConfigError>;
+/// One read of the config file by the writer thread, sent to the window in
+/// the order the reads were made.
+#[derive(Debug)]
+pub(super) enum FileRead {
+    /// The watcher saw the file change.
+    Reload(Loaded),
+    /// The settings dialog's Save was answered.
+    Saved(SaveOutcome),
+}
+
+/// What became of a Save. Either way it carries the file as read after the
+/// write, with its errors like any reload's.
+#[derive(Debug)]
+pub(super) enum SaveOutcome {
+    /// Written; the file read back after the write.
+    Written(Loaded),
+    /// Not written: why, and the file read again after the failure.
+    Failed { error: ConfigError, file: Loaded },
+}
 
 /// What the writer thread is asked to do.
 enum Job {
     /// A menu choice, written after [`SAVE_DELAY`] with the others.
     Change(SettingChange),
-    /// The settings dialog's Save: written at once, read back over the
-    /// settings (its base: a key that fails keeps its value there), then
+    /// The settings dialog's Save: written at once, then read back and
     /// answered.
-    Batch(Vec<SettingEdit>, Box<Settings>, mpsc::Sender<SaveReply>),
+    Batch(Vec<SettingEdit>),
+    /// The watcher saw the file change: read it and send it at once.
+    Reload,
+    /// The window is closing: write what is queued and end.
+    Stop,
 }
 
-/// Writes setting changes to the config file on its own thread.
+/// Writes setting changes to the config file on its own thread, and reads
+/// the file for the window ([`FileRead`]).
 pub(super) struct SettingsWriter {
-    tx: Option<mpsc::Sender<Job>>,
+    tx: mpsc::Sender<Job>,
     pending: Arc<Pending>,
     errors: Arc<Mutex<Vec<ConfigError>>>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl SettingsWriter {
-    /// Starts the `jetty-config-write` thread. `wake` is asked to repaint
-    /// when a write fails and when a batch is answered, so the outcome reaches
-    /// the screen.
-    pub(super) fn start(path: PathBuf, wake: egui::Context) -> io::Result<Self> {
+    /// Starts the `jetty-config-write` thread. Its reads go to `reads`, the
+    /// first loading over `base` (the settings the window started on) and
+    /// each later one over the one before, as [`jetty_config::watch`] does.
+    /// `wake` is asked to repaint on each read sent and when a write fails,
+    /// so the outcome reaches the screen.
+    pub(super) fn start(
+        path: PathBuf,
+        base: Settings,
+        reads: Sender<FileRead>,
+        wake: egui::Context,
+    ) -> io::Result<Self> {
         let (tx, rx) = mpsc::channel::<Job>();
         let errors = Arc::new(Mutex::new(Vec::new()));
-        let sink = Arc::clone(&errors);
         let pending = Arc::new(Pending::default());
-        let done = Arc::clone(&pending);
+        let worker = Worker {
+            path,
+            last: base,
+            reads,
+            wake,
+            errors: Arc::clone(&errors),
+            pending: Arc::clone(&pending),
+        };
         let thread = std::thread::Builder::new()
             .name("jetty-config-write".to_owned())
-            .spawn(move || {
-                // Ends when the writer is dropped, after writing what is pending.
-                while let Ok(first) = rx.recv() {
-                    let mut changes = Vec::new();
-                    let mut batch = None;
-                    let mut closed = false;
-                    match first {
-                        Job::Change(c) => changes.push(c),
-                        Job::Batch(edits, base, reply) => batch = Some((edits, base, reply)),
-                    }
-                    // A batch ends the wait: its changes queued before it are
-                    // written first, and nothing waits for the delay.
-                    while batch.is_none() {
-                        match rx.recv_timeout(SAVE_DELAY) {
-                            Ok(Job::Change(c)) => changes.push(c),
-                            Ok(Job::Batch(edits, base, reply)) => {
-                                batch = Some((edits, base, reply));
-                            }
-                            Err(RecvTimeoutError::Timeout) => break,
-                            Err(RecvTimeoutError::Disconnected) => {
-                                closed = true;
-                                break;
-                            }
-                        }
-                    }
-                    let queued = changes.clone();
-                    for change in coalesce(changes) {
-                        if let Err(e) = write_setting(&path, &change) {
-                            tracing::warn!(error = %e, "settings not saved");
-                            if let Ok(mut errs) = sink.lock() {
-                                errs.push(e);
-                            }
-                            wake.request_repaint();
-                        }
-                    }
-                    // Only now is the file current: a reload before this
-                    // would show an older value than the UI's.
-                    for change in &queued {
-                        done.counter(change).fetch_sub(1, Ordering::AcqRel);
-                    }
-                    if let Some((edits, base, reply)) = batch {
-                        // Read back here, not on the UI thread, so the
-                        // window applies what was written without a watcher.
-                        let result = write_settings(&path, &edits).map(|()| load(&path, &base));
-                        match &result {
-                            Err(e) => tracing::warn!(error = %e, "settings not saved"),
-                            Ok(loaded) => {
-                                for e in &loaded.errors {
-                                    tracing::warn!(error = %e, "settings saved; the file read back has an error");
-                                }
-                            }
-                        }
-                        // The window may have closed; nobody then wants the
-                        // answer.
-                        let _ = reply.send(result);
-                        wake.request_repaint();
-                    }
-                    if closed {
-                        return;
-                    }
-                }
-            })?;
+            .spawn(move || worker.run(&rx))?;
         Ok(Self {
-            tx: Some(tx),
+            tx,
             errors,
             pending,
             thread: Some(thread),
@@ -169,29 +147,28 @@ impl SettingsWriter {
 
     /// Queues a change; the write happens off this thread.
     pub(super) fn save(&self, change: SettingChange) {
-        if let Some(tx) = &self.tx {
-            self.pending.counter(&change).fetch_add(1, Ordering::AcqRel);
-            if let Err(mpsc::SendError(Job::Change(change))) = tx.send(Job::Change(change)) {
-                self.pending.counter(&change).fetch_sub(1, Ordering::AcqRel);
-            }
+        self.pending.counter(&change).fetch_add(1, Ordering::AcqRel);
+        if let Err(mpsc::SendError(Job::Change(change))) = self.tx.send(Job::Change(change)) {
+            self.pending.counter(&change).fetch_sub(1, Ordering::AcqRel);
         }
     }
 
     /// Queues `edits` as one write, after the changes already queued and
-    /// without the save delay. The receiver gets the outcome once, with the
-    /// file read back over `base` after a good write; if the writer thread is
-    /// gone it gets a disconnect instead.
-    pub(super) fn save_batch(
-        &self,
-        edits: Vec<SettingEdit>,
-        base: Settings,
-    ) -> mpsc::Receiver<SaveReply> {
-        let (reply, rx) = mpsc::channel();
-        if let Some(tx) = &self.tx {
-            // A failed send drops the reply sender, which is the disconnect.
-            let _ = tx.send(Job::Batch(edits, Box::new(base), reply));
+    /// without the save delay; the outcome comes as a [`FileRead::Saved`].
+    /// False if the writer thread is gone, so nothing will answer.
+    #[must_use]
+    pub(super) fn save_batch(&self, edits: Vec<SettingEdit>) -> bool {
+        self.tx.send(Job::Batch(edits)).is_ok()
+    }
+
+    /// What the watcher calls on a change: asks the writer thread to read
+    /// the file, after the jobs already queued.
+    pub(super) fn reloader(&self) -> impl Fn() + Send + 'static {
+        let tx = self.tx.clone();
+        move || {
+            // A writer that has stopped wants no reads.
+            let _ = tx.send(Job::Reload);
         }
-        rx
     }
 
     /// Whether a change to `s` is queued or being written.
@@ -215,13 +192,162 @@ impl SettingsWriter {
 
 impl Drop for SettingsWriter {
     /// Flushes what is pending before the process exits (the one wait on the
-    /// UI thread, at shutdown).
+    /// UI thread, at shutdown). Asks with [`Job::Stop`], not by hanging up:
+    /// the watcher's [`Self::reloader`] holds a sender too.
     fn drop(&mut self) {
-        drop(self.tx.take());
+        let _ = self.tx.send(Job::Stop);
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
     }
+}
+
+/// The `jetty-config-write` thread's state: the file, the base its next
+/// load reads over, and where its reads and write errors go.
+struct Worker {
+    path: PathBuf,
+    /// The last load's settings: a key that fails in the next keeps its
+    /// value here.
+    last: Settings,
+    reads: Sender<FileRead>,
+    wake: egui::Context,
+    errors: Arc<Mutex<Vec<ConfigError>>>,
+    pending: Arc<Pending>,
+}
+
+impl Worker {
+    /// Runs the jobs in order until [`Job::Stop`] (or every sender is gone),
+    /// writing what is queued before it ends.
+    fn run(mut self, jobs: &mpsc::Receiver<Job>) {
+        while let Ok(first) = jobs.recv() {
+            let mut changes = Vec::new();
+            let mut batch = None;
+            let mut stop = false;
+            match first {
+                Job::Change(c) => changes.push(c),
+                Job::Batch(edits) => batch = Some(edits),
+                Job::Reload => {
+                    self.reload();
+                    continue;
+                }
+                Job::Stop => return,
+            }
+            // A batch ends the wait: its changes queued before it are
+            // written first, and nothing waits for the delay. A reload does
+            // not: it is read and sent at once, and the reload path holds
+            // the UI's values for the changes still queued (`hold_pending`).
+            let mut deadline = Instant::now() + SAVE_DELAY;
+            while batch.is_none() {
+                match jobs.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                    Ok(Job::Change(c)) => {
+                        changes.push(c);
+                        deadline = Instant::now() + SAVE_DELAY;
+                    }
+                    Ok(Job::Batch(edits)) => batch = Some(edits),
+                    Ok(Job::Reload) => self.reload(),
+                    Err(RecvTimeoutError::Timeout) => break,
+                    Ok(Job::Stop) | Err(RecvTimeoutError::Disconnected) => {
+                        stop = true;
+                        break;
+                    }
+                }
+            }
+            self.write_changes(changes);
+            if let Some(edits) = batch {
+                self.write_batch(&edits);
+            }
+            if stop {
+                return;
+            }
+        }
+    }
+
+    /// Writes the menu choices, the last of each kind, then marks them no
+    /// longer pending.
+    fn write_changes(&self, changes: Vec<SettingChange>) {
+        let queued = changes.clone();
+        for change in coalesce(changes) {
+            if let Err(e) = write_setting(&self.path, &change) {
+                tracing::warn!(error = %e, "settings not saved");
+                if let Ok(mut errs) = self.errors.lock() {
+                    errs.push(e);
+                }
+                self.wake.request_repaint();
+            }
+        }
+        // Only now is the file current: a reload before this would show an
+        // older value than the UI's.
+        for change in &queued {
+            self.pending.counter(change).fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+
+    /// Writes a Save's edits and answers with the file read after it,
+    /// whether or not the write succeeded.
+    fn write_batch(&mut self, edits: &[SettingEdit]) {
+        let outcome = match write_settings(&self.path, edits) {
+            Ok(()) => {
+                let file = self.load();
+                for e in &file.errors {
+                    tracing::warn!(error = %e, "settings saved; the file read back has an error");
+                }
+                SaveOutcome::Written(file)
+            }
+            Err(error) => {
+                tracing::warn!(error = %error, "settings not saved");
+                SaveOutcome::Failed {
+                    error,
+                    file: self.load(),
+                }
+            }
+        };
+        self.send(FileRead::Saved(outcome));
+    }
+
+    /// Reads the file for the watcher and sends it.
+    fn reload(&mut self) {
+        let loaded = self.load();
+        self.send(FileRead::Reload(loaded));
+    }
+
+    /// Reads the file over the last read, which it then becomes.
+    fn load(&mut self) -> Loaded {
+        let loaded = load(&self.path, &self.last);
+        self.last.clone_from(&loaded.settings);
+        loaded
+    }
+
+    fn send(&self, read: FileRead) {
+        // The window may have closed; nobody then wants the read.
+        let _ = self.reads.send(read);
+        self.wake.request_repaint();
+    }
+}
+
+/// Watches the config file for the window; `None` (logged) when the watch
+/// cannot start. With a writer the watcher only signals, and the writer
+/// reads the file: its reads and its Saves' read-backs then share one
+/// ordered channel. Without one (its thread did not start) the window
+/// writes nothing, so no read can race a write of its own: the watcher reads
+/// the file itself, over `base`, and sends on `reads`, which keeps live
+/// reload.
+pub(super) fn watch_file(
+    path: &Path,
+    writer: Option<&SettingsWriter>,
+    base: Settings,
+    reads: Sender<FileRead>,
+    wake: egui::Context,
+) -> Option<Watcher> {
+    let watched = match writer {
+        Some(w) => jetty_config::watch_changes(path, w.reloader()),
+        None => jetty_config::watch(path, base, move |loaded| {
+            let _ = reads.send(FileRead::Reload(loaded));
+            wake.request_repaint();
+        }),
+    };
+    watched
+        .inspect_err(|e| tracing::warn!(error = %e, "settings will not reload live"))
+        .ok()
 }
 
 /// The reloaded settings to apply: a value with a save still pending keeps
@@ -263,171 +389,4 @@ fn coalesce(changes: Vec<SettingChange>) -> Vec<SettingChange> {
 }
 
 #[cfg(test)]
-mod tests {
-    use jetty_config::{SettingEdit, SettingValue, TabPosition, TabStyle, entry};
-
-    use super::*;
-
-    #[test]
-    fn a_pending_save_holds_the_reloaded_value_back() {
-        let old = Settings::default();
-        let mut new = old.clone();
-        new.font.size_px += 3.0;
-        new.tabs.style = TabStyle::Wrap;
-        let held = hold_pending(new.clone(), &old, |s| {
-            s == PendingSetting::FontSize || s == PendingSetting::TabStyle
-        });
-        assert_eq!(held, old);
-        // Nothing pending: a hand edit applies.
-        assert_eq!(hold_pending(new.clone(), &old, |_| false), new);
-        // Each setting is held on its own.
-        let held = hold_pending(new.clone(), &old, |s| s == PendingSetting::FontSize);
-        assert_eq!(held.font.size_px, old.font.size_px);
-        assert_eq!(held.tabs.style, TabStyle::Wrap);
-    }
-
-    #[test]
-    fn a_pending_position_save_holds_the_reloaded_value_back() {
-        let old = Settings::default();
-        let mut new = old.clone();
-        new.tabs.position = TabPosition::Bottom;
-        let held = hold_pending(new.clone(), &old, |s| s == PendingSetting::TabPosition);
-        assert_eq!(held.tabs.position, TabPosition::Top);
-        // Nothing pending: a hand edit applies.
-        assert_eq!(hold_pending(new.clone(), &old, |_| false), new);
-        // The style's pending flag does not hold the position.
-        let held = hold_pending(new, &old, |s| s == PendingSetting::TabStyle);
-        assert_eq!(held.tabs.position, TabPosition::Bottom);
-    }
-
-    #[test]
-    fn a_pending_panel_width_holds_the_reloaded_value_back() {
-        let mut old = Settings::default();
-        old.activity_panel.width_px = 360.0;
-        let mut new = old.clone();
-        new.activity_panel.width_px = 500.0;
-        let held = hold_pending(new.clone(), &old, |s| {
-            s == PendingSetting::ActivityPanelWidth
-        });
-        assert_eq!(held.activity_panel.width_px, 360.0);
-        let held = hold_pending(new, &old, |_| false);
-        assert_eq!(held.activity_panel.width_px, 500.0);
-    }
-
-    #[test]
-    fn the_writer_reports_a_save_pending_until_the_file_is_written() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("config.toml");
-        let w = SettingsWriter::start(path.clone(), egui::Context::default()).expect("start");
-        assert!(!w.is_pending(PendingSetting::FontSize));
-        w.save(SettingChange::FontSize(15.0));
-        assert!(w.is_pending(PendingSetting::FontSize));
-        assert!(!w.is_pending(PendingSetting::TabStyle));
-        assert!(!w.is_pending(PendingSetting::TabPosition));
-        assert!(!w.is_pending(PendingSetting::ActivityPanelWidth));
-        let end = std::time::Instant::now() + Duration::from_secs(10);
-        while w.is_pending(PendingSetting::FontSize) {
-            assert!(std::time::Instant::now() < end, "the write never finished");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert!(
-            std::fs::read_to_string(&path)
-                .expect("written")
-                .contains("15")
-        );
-    }
-
-    #[test]
-    fn a_saved_panel_width_is_pending_under_its_own_setting_only() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let w = SettingsWriter::start(dir.path().join("config.toml"), egui::Context::default())
-            .expect("start");
-        w.save(SettingChange::ActivityPanelWidth(400.0));
-        assert!(w.is_pending(PendingSetting::ActivityPanelWidth));
-        assert!(!w.is_pending(PendingSetting::FontSize));
-        let end = std::time::Instant::now() + Duration::from_secs(10);
-        while w.is_pending(PendingSetting::ActivityPanelWidth) {
-            assert!(std::time::Instant::now() < end, "the write never finished");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
-
-    #[test]
-    fn a_panel_drag_holds_the_width_even_with_nothing_queued() {
-        let w = PendingSetting::ActivityPanelWidth;
-        assert!(held_during_drag(w, false, true));
-        assert!(!held_during_drag(w, false, false));
-        assert!(held_during_drag(w, true, false));
-        assert!(!held_during_drag(PendingSetting::FontSize, false, true));
-    }
-
-    fn font_edit() -> SettingEdit {
-        entry("font.size_px")
-            .expect("catalogue entry")
-            .edit(&SettingValue::Float(16.0))
-    }
-
-    #[test]
-    fn a_batch_replies_after_writing() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("config.toml");
-        let w = SettingsWriter::start(path.clone(), egui::Context::default()).expect("start");
-        std::fs::write(&path, "[tabs]\nstyle = \"scroll\"\n").expect("seed");
-        let rx = w.save_batch(vec![font_edit()], Settings::default());
-        let reply = rx.recv_timeout(Duration::from_secs(10)).expect("a reply");
-        let text = std::fs::read_to_string(&path).expect("written");
-        assert!(text.contains("size_px = 16"), "{text}");
-        // The reply carries the whole file as read back after the write.
-        let Ok(Loaded {
-            settings, errors, ..
-        }) = reply
-        else {
-            panic!("the file read back: {reply:?}");
-        };
-        assert!(errors.is_empty(), "{errors:?}");
-        assert_eq!(settings.font.size_px.to_bits(), 16.0f32.to_bits());
-        assert_eq!(
-            settings.tabs.style,
-            TabStyle::Scroll,
-            "the rest of the file"
-        );
-        assert_eq!(
-            settings,
-            jetty_config::load(&path, &Settings::default()).settings
-        );
-    }
-
-    #[test]
-    fn a_batch_replies_with_the_error() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("config.toml");
-        let bad = "[font\nsize_px = \n";
-        std::fs::write(&path, bad).expect("seed");
-        let w = SettingsWriter::start(path.clone(), egui::Context::default()).expect("start");
-        let rx = w.save_batch(vec![font_edit()], Settings::default());
-        let reply = rx.recv_timeout(Duration::from_secs(10)).expect("a reply");
-        assert!(matches!(reply, Err(ConfigError::Parse { .. })), "{reply:?}");
-        assert_eq!(std::fs::read_to_string(&path).expect("read"), bad);
-    }
-
-    #[test]
-    fn coalesce_keeps_the_last_of_each_kind() {
-        let got = coalesce(vec![
-            SettingChange::FontSize(15.0),
-            SettingChange::TabStyle(TabStyle::Scroll),
-            SettingChange::FontSize(16.0),
-            SettingChange::TabPosition(TabPosition::Bottom),
-            SettingChange::TabStyle(TabStyle::Wrap),
-            SettingChange::TabPosition(TabPosition::Top),
-            SettingChange::FontSize(17.0),
-        ]);
-        assert_eq!(
-            got,
-            vec![
-                SettingChange::FontSize(17.0),
-                SettingChange::TabStyle(TabStyle::Wrap),
-                SettingChange::TabPosition(TabPosition::Top),
-            ]
-        );
-    }
-}
+mod tests;

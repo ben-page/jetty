@@ -155,8 +155,9 @@ fn a_save_reply_after_the_dialog_closed_still_applies() {
 #[test]
 fn a_failed_save_after_the_dialog_closed_is_not_silent() {
     // A write that fails, from a real writer over a file that does not
-    // parse: the window puts back the settings from before the Save, and
-    // keeps the file's error banner.
+    // parse: the window applies the file as read after the failure (which
+    // changes nothing: a file that does not parse keeps the settings in
+    // use), and its banner shows that file's error.
     let dir = tempfile::tempdir().expect("tempdir");
     let (mut app, _) = saving_app(dir.path(), Some("[font\n"));
     app.config_errors = vec!["the file's error".into()];
@@ -180,8 +181,13 @@ fn a_failed_save_after_the_dialog_closed_is_not_silent() {
         "{text}"
     );
     assert!(app.pending_save.is_none());
-    assert_eq!(app.settings, Settings::default(), "the base is put back");
-    assert_eq!(app.config_errors, ["the file's error"]);
+    assert_eq!(app.settings, Settings::default(), "the file read again");
+    assert_eq!(app.config_errors.len(), 1, "{:?}", app.config_errors);
+    assert!(
+        app.config_errors[0].contains("config.toml:"),
+        "the file's own error: {:?}",
+        app.config_errors
+    );
 
     // A writer that stopped before it answered, in a zoomed window: the
     // base and the zoom the dialog opened over come back.
@@ -191,15 +197,21 @@ fn a_failed_save_after_the_dialog_closed_is_not_silent() {
     set(&mut app, "font.size_px", SettingValue::Float(16.0));
     app.preview_settings();
     assert_eq!(app.font_px.to_bits(), 16.0f32.to_bits());
-    let tx = pending_save(&mut app);
+    app.config_errors = vec!["the file's error".into()];
+    pending_save(&mut app);
     cancel_saving(&mut app);
     assert_eq!(app.font_px.to_bits(), 16.0f32.to_bits(), "still previewed");
-    drop(tx);
+    hang_up(&mut app);
     settings_frame(&mut app);
     assert_eq!(notice_text(&app).as_deref(), Some(super::WRITER_STOPPED));
     assert!(app.pending_save.is_none());
     assert_eq!(app.font_px.to_bits(), 20.0f32.to_bits(), "the zoom");
     assert_eq!(app.settings, Settings::default(), "the base is put back");
+    assert_eq!(
+        app.config_errors,
+        ["the file's error"],
+        "the banner is kept"
+    );
 
     // Written, but the file read back has an error: the rest applies, and
     // the error is shown as a reload's is, notice and banner.
@@ -212,7 +224,8 @@ fn a_failed_save_after_the_dialog_closed_is_not_silent() {
     saved.tabs.style = TabStyle::Scroll;
     let error = load_error(3, "font", "font.size_px 999 is out of range");
     let text = error.to_string();
-    tx.send(Ok(Loaded::new(saved, vec![error]))).expect("send");
+    tx.send(written(Loaded::new(saved, vec![error])))
+        .expect("send");
     settings_frame(&mut app);
     assert_eq!(app.tab_style, TabStyle::Scroll, "the rest applies");
     assert_eq!(app.config_errors, std::slice::from_ref(&text));
@@ -233,7 +246,8 @@ fn a_failed_save_after_the_dialog_closed_is_not_silent() {
     let tx = pending_save(&mut app);
     cancel_saving(&mut app);
     open(&mut app);
-    tx.send(Err(write_error())).expect("send");
+    tx.send(failed(write_error(), Settings::default()))
+        .expect("send");
     settings_frame(&mut app);
     assert_eq!(
         notice_text(&app),
@@ -244,4 +258,74 @@ fn a_failed_save_after_the_dialog_closed_is_not_silent() {
     assert_eq!(the_dialog(&mut app).draft.base(), &Settings::default());
     assert_eq!(app.settings.colors.name(), "crisp-dark");
     assert!(app.pending_save.is_none());
+}
+
+/// The file after an outside edit: the default settings with scrolling tabs.
+fn edited_file() -> Settings {
+    let mut s = Settings::default();
+    s.tabs.style = TabStyle::Scroll;
+    s
+}
+
+#[test]
+fn a_failed_save_after_the_dialog_closed_keeps_a_reload_applied_meanwhile() {
+    // #337: a reload applies while the Save is pending with its dialog
+    // gone; the Save then fails. The window stays on the file as it is
+    // now, not the settings from before the Save.
+    let mut app = ClientApp::for_test();
+    open(&mut app);
+    set(
+        &mut app,
+        "colors.scheme",
+        SettingValue::Str(SAVED_SCHEME.into()),
+    );
+    app.preview_settings();
+    let tx = pending_save(&mut app);
+    cancel_saving(&mut app);
+    app.reload_file(edited_file());
+    settings_frame(&mut app);
+    assert_eq!(app.tab_style, TabStyle::Scroll, "the reload applied");
+    tx.send(failed(write_error(), edited_file())).expect("send");
+    settings_frame(&mut app);
+    assert!(app.pending_save.is_none());
+    assert_eq!(
+        notice_text(&app),
+        Some(format!("Settings not saved: {}", write_error()))
+    );
+    assert_eq!(app.settings, edited_file(), "the file as it is now");
+    assert_eq!(app.tab_style, TabStyle::Scroll);
+}
+
+#[test]
+fn a_failed_save_after_the_dialog_closed_keeps_a_zoom_made_since() {
+    // The dialog opened over a window zoomed to 20 and previewed 16; Save
+    // was pressed at 16.
+    let start = |app: &mut ClientApp| {
+        app.set_font_px(20.0);
+        open(app);
+        set(app, "font.size_px", SettingValue::Float(16.0));
+        app.preview_settings();
+        assert_eq!(app.font_px.to_bits(), 16.0f32.to_bits());
+        let tx = pending_save(app);
+        cancel_saving(app);
+        tx
+    };
+    // Zoomed since Save: the zoom is kept.
+    let mut app = ClientApp::for_test();
+    let tx = start(&mut app);
+    app.set_font_px(18.0);
+    tx.send(failed(write_error(), Settings::default()))
+        .expect("send");
+    settings_frame(&mut app);
+    assert!(app.pending_save.is_none());
+    assert_eq!(app.font_px.to_bits(), 18.0f32.to_bits(), "the later zoom");
+    assert_eq!(app.settings, Settings::default());
+    // Not zoomed since: the size the dialog opened over comes back.
+    let mut app = ClientApp::for_test();
+    let tx = start(&mut app);
+    tx.send(failed(write_error(), Settings::default()))
+        .expect("send");
+    settings_frame(&mut app);
+    assert_eq!(app.font_px.to_bits(), 20.0f32.to_bits(), "the zoom at open");
+    assert_eq!(app.settings, Settings::default());
 }

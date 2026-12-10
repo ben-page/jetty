@@ -568,13 +568,16 @@ pub struct ClientApp {
     /// The profiles' shortcuts and tab bar rows, rebuilt with `bindings`.
     profiles: ProfileState,
     _watcher: Option<Watcher>,
-    /// Saves tab bar and font size choices to the config file; `None` if its thread did not start.
+    /// Saves tab bar and font size choices to the config file, and is the
+    /// window's one reader of it; `None` if its thread did not start.
     settings_writer: Option<persist::SettingsWriter>,
-    /// The writer's reply to the settings dialog's Save, until it comes.
-    /// The window holds it, not the dialog, so a Save applies whatever
-    /// became of the dialog meanwhile (`settings_view::poll_save`).
+    /// The settings dialog's Save, until the writer answers it. The window
+    /// holds it, not the dialog, so a Save applies whatever became of the
+    /// dialog meanwhile (`settings_view::apply_file_reads`).
     pending_save: Option<settings_view::PendingSave>,
-    settings_rx: Receiver<Loaded>,
+    /// Every read of the config file the window applies, reloads and Saves'
+    /// read-backs, in the order they were made (`persist::FileRead`).
+    settings_rx: Receiver<persist::FileRead>,
     /// The last load's errors (at start or on a reload), until a reload has
     /// none; the settings dialog lists them above its pages.
     config_errors: Vec<String>,
@@ -769,12 +772,22 @@ impl ClientApp {
         let profiles = ProfileState::load(s);
         let bindings = load_bindings(s);
         let new_shortcuts = NewShortcuts::new(&bindings);
-        let (watcher, settings_rx) = watch_settings(&opts.settings_path, s.clone(), &ctx);
-
-        let settings_writer =
-            persist::SettingsWriter::start(opts.settings_path.clone(), ctx.clone())
-                .inspect_err(|e| tracing::warn!(error = %e, "settings changes will not be saved"))
-                .ok();
+        let (reads, settings_rx) = unbounded();
+        let settings_writer = persist::SettingsWriter::start(
+            opts.settings_path.clone(),
+            s.clone(),
+            reads.clone(),
+            ctx.clone(),
+        )
+        .inspect_err(|e| tracing::warn!(error = %e, "settings changes will not be saved"))
+        .ok();
+        let watcher = persist::watch_file(
+            &opts.settings_path,
+            settings_writer.as_ref(),
+            s.clone(),
+            reads,
+            ctx.clone(),
+        );
 
         let empty = empty_window::EmptyWindow::new(&opts.attach);
         let (rx, trace) = if let Some(pre) = opts.connection {
@@ -991,8 +1004,9 @@ impl ClientApp {
         self.notice = Some((text.into(), Instant::now()));
     }
 
-    /// Applies the watcher's reloads, then a Save's reply: in one frame the
-    /// reply wins over a reload read before the Save wrote.
+    /// Shows the menu choices' write errors, then applies the config file's
+    /// reads in the order they were made (`apply_file_reads`): the last one
+    /// applied is the newest file.
     fn reload_settings(&mut self) {
         let failed = self
             .settings_writer
@@ -1001,10 +1015,7 @@ impl ClientApp {
         for e in failed {
             self.show_notice(format!("Settings not saved: {e}"));
         }
-        while let Ok(loaded) = self.settings_rx.try_recv() {
-            self.apply_reload(loaded);
-        }
-        self.poll_save();
+        self.apply_file_reads();
     }
 
     /// One read of the config file, by the watcher or after a Save. Every
@@ -1169,25 +1180,6 @@ impl eframe::App for ClientApp {
 /// are equal.
 fn window_has_focus(ctx: &egui::Context) -> bool {
     ctx.input(|i| i.raw.focused)
-}
-
-/// Watches the settings file, waking `ctx` on a change; the first reload
-/// loads over `base`, the settings the window started on. The watcher is
-/// `None` (logged) when it cannot start.
-fn watch_settings(
-    path: &std::path::Path,
-    base: Settings,
-    ctx: &egui::Context,
-) -> (Option<jetty_config::Watcher>, Receiver<Loaded>) {
-    let (tx, rx) = unbounded();
-    let wake = ctx.clone();
-    let watcher = jetty_config::watch(path, base, move |r| {
-        let _ = tx.send(r);
-        wake.request_repaint();
-    })
-    .inspect_err(|e| tracing::warn!(error = %e, "settings will not reload live"))
-    .ok();
-    (watcher, rx)
 }
 
 /// The configured bindings, or the defaults if the configuration is bad.

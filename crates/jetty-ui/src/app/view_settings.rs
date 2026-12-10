@@ -118,6 +118,18 @@ mod tests {
         assert_eq!(zoom_target(FONT_MIN + 1.0, 1.0), Some(FONT_MIN));
     }
 
+    /// A writer on `path` whose reads nobody takes.
+    fn writer(path: &std::path::Path) -> SettingsWriter {
+        let (reads, _) = crossbeam_channel::unbounded();
+        SettingsWriter::start(
+            path.to_owned(),
+            jetty_config::Settings::default(),
+            reads,
+            egui::Context::default(),
+        )
+        .expect("start")
+    }
+
     fn wait_written(w: &SettingsWriter) {
         let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while w.is_pending(PendingSetting::FontSize) {
@@ -130,7 +142,7 @@ mod tests {
     fn font_bigger_saves_nothing() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("config.toml");
-        let w = SettingsWriter::start(path.clone(), egui::Context::default()).expect("start");
+        let w = writer(&path);
         let (mut px, mut dirty) = (14.0, false);
         zoom(&mut px, &mut dirty, 15.0);
         zoom(&mut px, &mut dirty, 13.0);
@@ -145,7 +157,7 @@ mod tests {
     fn save_font_size_writes_it() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("config.toml");
-        let w = SettingsWriter::start(path.clone(), egui::Context::default()).expect("start");
+        let w = writer(&path);
         queue_font_save(Some(&w), 18.0);
         assert!(w.is_pending(PendingSetting::FontSize));
         wait_written(&w);

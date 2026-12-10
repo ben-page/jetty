@@ -63,6 +63,7 @@ use jetty_protocol::{
 };
 
 use super::dialog_frame::modal_id;
+use super::persist::FileRead;
 use super::{
     ActivityState, ClientApp, Dialog, Geometry, Link, ProfileState, RenderChanges, ScratchUi,
     ShotState, StatusState, chrome, empty_window, load_bindings, raise, windows, workspaces,
@@ -87,8 +88,9 @@ pub(super) struct Recorded {
     /// `None`, when set ([`ClientApp::set_conn_state`]): the test app has no
     /// connection.
     pub(super) conn_state: Option<crate::ConnState>,
-    /// The watcher's end of `settings_rx` ([`ClientApp::reload_file`]).
-    settings_tx: Option<Sender<Loaded>>,
+    /// The writer's end of `settings_rx`, as its reloads use it
+    /// ([`ClientApp::reload_file`]).
+    pub(super) settings_tx: Option<Sender<FileRead>>,
     /// How many dialogs closed unanswered (`close_dialog`), whether or not
     /// their kind has a duty to run.
     pub(super) unanswered_closes: usize,
@@ -242,9 +244,10 @@ fn settled_ctx() -> egui::Context {
 }
 
 impl ClientApp {
-    /// Swaps in a fresh settings channel and returns its sender: what is sent
-    /// arrives as the watcher's reloads do, at the next `reload_settings`.
-    pub(super) fn feed_settings(&mut self) -> crossbeam_channel::Sender<jetty_config::Loaded> {
+    /// Swaps in a fresh channel of file reads and returns its sender: what
+    /// is sent arrives as the writer's reads do, at the next
+    /// `reload_settings`. Dropping the sender is the writer going away.
+    pub(super) fn feed_settings(&mut self) -> crossbeam_channel::Sender<FileRead> {
         let (tx, rx) = unbounded();
         self.settings_rx = rx;
         tx
@@ -677,7 +680,7 @@ impl ClientApp {
         });
     }
 
-    /// Queues `settings` as the watcher does after a good reload of the
+    /// Queues `settings` as the writer does after a good reload of the
     /// config file.
     pub(super) fn reload_file(&self, settings: Settings) {
         let tx = self
@@ -685,7 +688,7 @@ impl ClientApp {
             .settings_tx
             .as_ref()
             .expect("the test app keeps the sender");
-        tx.send(Loaded::new(settings, Vec::new()))
+        tx.send(FileRead::Reload(Loaded::new(settings, Vec::new())))
             .expect("the app holds the receiver");
     }
 
