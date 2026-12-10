@@ -75,7 +75,7 @@ mod tests {
 
     fn one_window() -> (Model, WorkspaceId, TerminalId) {
         let mut m = Model::new(vec![]);
-        let (ws, _) = m.attach_window(w(1), 1);
+        let (ws, _) = m.attach_window(w(1), 1).unwrap();
         let t = first_terminal(&m, ws);
         (m, ws, t)
     }
@@ -133,7 +133,7 @@ mod tests {
         };
         let started_in = |cwd: &str| {
             let mut m = Model::new(vec![]);
-            let (ws, _) = m.attach_window(w(1), 1);
+            let (ws, _) = m.attach_window(w(1), 1).unwrap();
             let t = spawned(&m.new_tab(ws, Some(cwd.into())))[0];
             (m, ws, t)
         };
@@ -184,7 +184,7 @@ mod tests {
         let s = scratch_of(&m, ws).unwrap().terminal;
         let fx = m.detach_window(w(1), 5);
         assert!(!fx.iter().any(|e| matches!(e, Effect::KillTerminal(_))));
-        let (got, fx) = m.attach_window(w(2), 6);
+        let (got, fx) = m.attach_window(w(2), 6).unwrap();
         assert_eq!(got, ws);
         assert!(!fx.iter().any(|e| matches!(e, Effect::KillTerminal(_))));
         assert_eq!(

@@ -131,29 +131,38 @@ impl Model {
     }
 
     /// Shows a workspace in window `w`: the most recently detached one, else
-    /// a new readable-named workspace (`brave-otter`) with one tab.
-    pub fn attach_window(&mut self, w: WindowId, now_unix: u64) -> (WorkspaceId, Vec<Effect>) {
+    /// a new readable-named workspace (`brave-otter`) with one tab. `None`
+    /// (and no change) when `w` already shows a workspace.
+    pub fn attach_window(
+        &mut self,
+        w: WindowId,
+        now_unix: u64,
+    ) -> Option<(WorkspaceId, Vec<Effect>)> {
         checked!(self, {
             self.attach_window_with(w, now_unix, None, Launch::default())
         })
     }
 
     /// Like [`Model::attach_window`]; `cwd` and `launch` apply only when a
-    /// new workspace is created (a detached one is reattached as is).
+    /// new workspace is created (a detached one is reattached as is). `None`
+    /// (and no change) when `w` already shows a workspace.
     pub fn attach_window_with(
         &mut self,
         w: WindowId,
         _now_unix: u64,
         cwd: Option<String>,
         launch: Launch,
-    ) -> (WorkspaceId, Vec<Effect>) {
+    ) -> Option<(WorkspaceId, Vec<Effect>)> {
         checked!(self, {
+            if self.shown_workspace(w).is_some() {
+                return None;
+            }
             if let Some(ws) = self.detached.pop()
                 && let Some(wk) = self.workspaces.get_mut(&ws)
             {
                 wk.shown_in = Some(w);
                 wk.detached_at = None;
-                return (ws, vec![Effect::WorkspaceChanged(ws)]);
+                return Some((ws, vec![Effect::WorkspaceChanged(ws)]));
             }
             self.attach_window_to_new(w, cwd, launch)
         })
@@ -805,6 +814,7 @@ impl Model {
 pub(super) mod test_support {
     use super::*;
     use crate::command::{MarkKind, ShellMark};
+    use crate::context::{Branch, GitContext};
 
     pub fn w(n: u64) -> WindowId {
         WindowId::from(n)
@@ -822,10 +832,22 @@ pub(super) mod test_support {
     /// Two windows (two workspaces); the first gets a second tab.
     pub fn two_windows() -> (Model, WorkspaceId, WorkspaceId) {
         let mut m = Model::new(vec![]);
-        let (a, _) = m.attach_window(w(1), 1);
-        let (b, _) = m.attach_window(w(2), 1);
+        let (a, _) = m.attach_window(w(1), 1).unwrap();
+        let (b, _) = m.attach_window(w(2), 1).unwrap();
         m.new_tab(a, None);
         (m, a, b)
+    }
+
+    /// A context in the git repo at `repo` (its id is `<repo>/.git`, its name the last path segment).
+    pub fn ctx(repo: &str) -> TerminalContext {
+        TerminalContext {
+            git: Some(GitContext {
+                repo: RepoId::new(format!("{repo}/.git")),
+                repo_name: repo.rsplit('/').next().unwrap_or(repo).to_owned(),
+                worktree: Some(repo.to_owned()),
+                branch: Branch::Named("main".to_owned()),
+            }),
+        }
     }
 
     pub fn first_terminal(m: &Model, ws: WorkspaceId) -> TerminalId {
@@ -861,7 +883,7 @@ mod tests {
     #[test]
     fn first_attach_creates_workspace_1_with_one_tab() {
         let mut m = Model::new(vec![]);
-        let (ws, fx) = m.attach_window(w(1), 100);
+        let (ws, fx) = m.attach_window(w(1), 100).unwrap();
         assert_eq!(spawned(&fx).len(), 1);
         let wk = m.workspace(ws).unwrap();
         assert!(wk.name.contains('-'), "{}", wk.name);
@@ -873,11 +895,11 @@ mod tests {
     #[test]
     fn detach_then_attach_reuses_workspace() {
         let mut m = Model::new(vec![]);
-        let (ws, _) = m.attach_window(w(1), 100);
+        let (ws, _) = m.attach_window(w(1), 100).unwrap();
         m.detach_window(w(1), 110);
         assert_eq!(m.workspace(ws).unwrap().shown_in, None);
         assert_eq!(m.workspace(ws).unwrap().detached_at, Some(110));
-        let (again, fx) = m.attach_window(w(2), 120);
+        let (again, fx) = m.attach_window(w(2), 120).unwrap();
         assert_eq!(again, ws);
         assert_eq!(spawned(&fx).len(), 0);
         assert_eq!(m.workspace(ws).unwrap().shown_in, Some(w(2)));
@@ -887,8 +909,8 @@ mod tests {
     #[test]
     fn two_attaches_never_share_a_workspace() {
         let mut m = Model::new(vec![]);
-        let (a, _) = m.attach_window(w(1), 1);
-        let (b, _) = m.attach_window(w(2), 1);
+        let (a, _) = m.attach_window(w(1), 1).unwrap();
+        let (b, _) = m.attach_window(w(2), 1).unwrap();
         assert_ne!(a, b);
         assert_eq!(m.workspace(a).unwrap().shown_in, Some(w(1)));
         assert_eq!(m.workspace(b).unwrap().shown_in, Some(w(2)));
@@ -898,12 +920,12 @@ mod tests {
     #[test]
     fn attach_prefers_most_recently_detached() {
         let mut m = Model::new(vec![]);
-        let (a, _) = m.attach_window(w(1), 1);
-        let (b, _) = m.attach_window(w(2), 1);
+        let (a, _) = m.attach_window(w(1), 1).unwrap();
+        let (b, _) = m.attach_window(w(2), 1).unwrap();
         m.detach_window(w(2), 50);
         m.detach_window(w(1), 50); // same second: later detach wins
-        assert_eq!(m.attach_window(w(3), 60).0, a);
-        assert_eq!(m.attach_window(w(4), 60).0, b);
+        assert_eq!(m.attach_window(w(3), 60).unwrap().0, a);
+        assert_eq!(m.attach_window(w(4), 60).unwrap().0, b);
     }
 
     #[test]
@@ -911,7 +933,7 @@ mod tests {
         let mut m = Model::new(vec![]);
         let names: Vec<String> = (1..=3)
             .map(|i| {
-                let (ws, _) = m.attach_window(w(i), 1);
+                let (ws, _) = m.attach_window(w(i), 1).unwrap();
                 m.workspace(ws).unwrap().name.clone()
             })
             .collect();
@@ -932,7 +954,7 @@ mod tests {
     #[test]
     fn close_terminal_records_session_and_persists() {
         let mut m = Model::new(vec![]);
-        let (ws, _) = m.attach_window(w(1), 1);
+        let (ws, _) = m.attach_window(w(1), 1).unwrap();
         m.new_tab(ws, Some("/home/x".into()));
         let t = m.workspace(ws).unwrap().tabs[1].layout.terminals()[0];
         m.set_title(t, "vim".into());
@@ -950,7 +972,7 @@ mod tests {
     #[test]
     fn closing_last_terminal_closes_window_and_removes_workspace() {
         let mut m = Model::new(vec![]);
-        let (ws, _) = m.attach_window(w(1), 1);
+        let (ws, _) = m.attach_window(w(1), 1).unwrap();
         let t = first_terminal(&m, ws);
         let fx = m.close_terminal(t, 2);
         assert!(fx.contains(&Effect::CloseWindow(w(1))));
@@ -961,20 +983,20 @@ mod tests {
     #[test]
     fn closing_terminal_in_detached_workspace_does_not_close_a_window() {
         let mut m = Model::new(vec![]);
-        let (ws, _) = m.attach_window(w(1), 1);
+        let (ws, _) = m.attach_window(w(1), 1).unwrap();
         m.detach_window(w(1), 2);
         let t = first_terminal(&m, ws);
         let fx = m.terminal_exited(t, 3);
         assert!(!fx.iter().any(|e| matches!(e, Effect::CloseWindow(_))));
         assert!(!fx.iter().any(|e| matches!(e, Effect::KillTerminal(_))));
         assert!(m.workspace(ws).is_none());
-        assert_ne!(m.attach_window(w(2), 4).0, ws);
+        assert_ne!(m.attach_window(w(2), 4).unwrap().0, ws);
     }
 
     #[test]
     fn split_uses_the_fallback_only_when_the_target_has_no_cwd() {
         let mut m = Model::new(vec![]);
-        let (ws, _) = m.attach_window(w(1), 1);
+        let (ws, _) = m.attach_window(w(1), 1).unwrap();
         let t = first_terminal(&m, ws);
         let fx = m.split(ws, t, SplitDir::Right, Some("/proc-says".into()));
         assert!(matches!(
@@ -992,7 +1014,7 @@ mod tests {
     #[test]
     fn observed_cwd_never_replaces_a_reported_one() {
         let mut m = Model::new(vec![]);
-        let (ws, _) = m.attach_window(w(1), 1);
+        let (ws, _) = m.attach_window(w(1), 1).unwrap();
         let t = first_terminal(&m, ws);
         assert!(m.observe_cwd(t, "/a".into()));
         assert!(!m.observe_cwd(t, "/a".into()));
@@ -1005,7 +1027,7 @@ mod tests {
     fn split_prefers_reported_then_live_then_spawn_folder() {
         let spawn_cwd = |m: &mut Model, ws, cwd: Option<String>| spawned(&m.new_tab(ws, cwd))[0];
         let mut m = Model::new(vec![]);
-        let (ws, _) = m.attach_window(w(1), 1);
+        let (ws, _) = m.attach_window(w(1), 1).unwrap();
         let split_cwd = |m: &mut Model, t, live: Option<&str>| {
             let fx = m.split(ws, t, SplitDir::Right, live.map(str::to_owned));
             match &fx[0] {
@@ -1031,7 +1053,7 @@ mod tests {
     #[test]
     fn closed_record_keeps_the_last_observed_cwd() {
         let mut m = Model::new(vec![]);
-        let (ws, _) = m.attach_window(w(1), 1);
+        let (ws, _) = m.attach_window(w(1), 1).unwrap();
         let t = spawned(&m.new_tab(ws, Some("/a".into())))[0];
         assert!(m.observe_cwd(t, "/b".into()));
         m.terminal_exited(t, 5);
@@ -1041,7 +1063,7 @@ mod tests {
     #[test]
     fn split_refuses_beyond_max_depth() {
         let mut m = Model::new(vec![]);
-        let (ws, _) = m.attach_window(w(1), 1);
+        let (ws, _) = m.attach_window(w(1), 1).unwrap();
         let mut t = first_terminal(&m, ws);
         // Always splitting the newest pane nests one level deeper each time.
         for _ in 0..MAX_SPLIT_DEPTH {
@@ -1058,7 +1080,7 @@ mod tests {
     #[test]
     fn split_inherits_cwd() {
         let mut m = Model::new(vec![]);
-        let (ws, _) = m.attach_window(w(1), 1);
+        let (ws, _) = m.attach_window(w(1), 1).unwrap();
         let t = first_terminal(&m, ws);
         m.set_cwd(t, "/srv".into());
         let fx = m.split(ws, t, SplitDir::Right, None);
@@ -1076,7 +1098,7 @@ mod tests {
     #[test]
     fn split_unknown_target_is_noop() {
         let mut m = Model::new(vec![]);
-        let (ws, _) = m.attach_window(w(1), 1);
+        let (ws, _) = m.attach_window(w(1), 1).unwrap();
         assert_eq!(
             m.split(ws, TerminalId::from(999), SplitDir::Down, None),
             NONE
@@ -1086,7 +1108,7 @@ mod tests {
     #[test]
     fn focus_after_close_goes_to_previous_in_reading_order() {
         let mut m = Model::new(vec![]);
-        let (ws, _) = m.attach_window(w(1), 1);
+        let (ws, _) = m.attach_window(w(1), 1).unwrap();
         let a = first_terminal(&m, ws);
         let b = spawned(&m.split(ws, a, SplitDir::Right, None))[0];
         let c = spawned(&m.split(ws, b, SplitDir::Right, None))[0];
@@ -1104,7 +1126,7 @@ mod tests {
     #[test]
     fn closing_unfocused_terminal_keeps_focus() {
         let mut m = Model::new(vec![]);
-        let (ws, _) = m.attach_window(w(1), 1);
+        let (ws, _) = m.attach_window(w(1), 1).unwrap();
         let a = first_terminal(&m, ws);
         let b = spawned(&m.split(ws, a, SplitDir::Right, None))[0];
         m.close_terminal(a, 2);
@@ -1114,7 +1136,7 @@ mod tests {
     #[test]
     fn closing_tab_adjusts_active_tab() {
         let mut m = Model::new(vec![]);
-        let (ws, _) = m.attach_window(w(1), 1);
+        let (ws, _) = m.attach_window(w(1), 1).unwrap();
         m.new_tab(ws, None);
         m.new_tab(ws, None);
         assert_eq!(m.workspace(ws).unwrap().active_tab, 2);
@@ -1134,7 +1156,7 @@ mod tests {
     #[test]
     fn close_tab_closes_every_terminal_in_it() {
         let mut m = Model::new(vec![]);
-        let (ws, _) = m.attach_window(w(1), 1);
+        let (ws, _) = m.attach_window(w(1), 1).unwrap();
         m.new_tab(ws, None);
         let tab = m.workspace(ws).unwrap().tabs[1].clone();
         let t = tab.layout.terminals()[0];
@@ -1155,9 +1177,9 @@ mod tests {
     #[test]
     fn quit_all_kills_every_terminal_and_records_sessions() {
         let mut m = Model::new(vec![]);
-        let (ws, _) = m.attach_window(w(1), 1);
+        let (ws, _) = m.attach_window(w(1), 1).unwrap();
         m.new_tab(ws, None);
-        let (_ws2, _) = m.attach_window(w(2), 1);
+        let (_ws2, _) = m.attach_window(w(2), 1).unwrap();
         let fx = m.quit_all(50);
         let kills = fx
             .iter()
@@ -1180,7 +1202,7 @@ mod tests {
     #[test]
     fn reopen_closed_spawns_in_cwd_and_removes_record() {
         let mut m = Model::new(vec![]);
-        let (ws, _) = m.attach_window(w(1), 1);
+        let (ws, _) = m.attach_window(w(1), 1).unwrap();
         m.new_tab(ws, Some("/proj".into()));
         let t = m.workspace(ws).unwrap().tabs[1].layout.terminals()[0];
         m.close_terminal(t, 2);
@@ -1199,7 +1221,7 @@ mod tests {
     #[test]
     fn recently_closed_caps_at_50() {
         let mut m = Model::new(vec![]);
-        let (ws, _) = m.attach_window(w(1), 1);
+        let (ws, _) = m.attach_window(w(1), 1).unwrap();
         for i in 0..60 {
             m.new_tab(ws, None);
             let t = m.workspace(ws).unwrap().tabs[1].layout.terminals()[0];
@@ -1221,7 +1243,7 @@ mod tests {
             profile: None,
         };
         let mut m = Model::new(vec![loaded]);
-        let (ws, _) = m.attach_window(w(1), 1);
+        let (ws, _) = m.attach_window(w(1), 1).unwrap();
         m.new_tab(ws, None);
         let t = m.workspace(ws).unwrap().tabs[1].layout.terminals()[0];
         m.close_terminal(t, 2);
@@ -1251,7 +1273,7 @@ mod tests {
         let mut m = Model::new(recs);
         let ids: Vec<u64> = m.recently_closed().iter().map(|r| r.id.get()).collect();
         assert_eq!(ids, [ID_LIMIT - 1]);
-        let (ws, _) = m.attach_window(w(1), 1);
+        let (ws, _) = m.attach_window(w(1), 1).unwrap();
         m.new_tab(ws, None);
         let t = m.workspace(ws).unwrap().tabs[1].layout.terminals()[0];
         m.close_terminal(t, 2);
@@ -1270,7 +1292,7 @@ mod tests {
         assert_eq!(kept.len(), 50, "duplicate dropped before the cap cut");
         assert_eq!((kept[0].id.get(), kept[0].closed_at_unix), (9, 100));
         assert_eq!(kept.iter().filter(|r| r.id.get() == 9).count(), 1);
-        let (ws, _) = m.attach_window(w(1), 1);
+        let (ws, _) = m.attach_window(w(1), 1).unwrap();
         m.new_tab(ws, None);
         let t = m.workspace(ws).unwrap().tabs[1].layout.terminals()[0];
         m.close_terminal(t, 2);
@@ -1285,7 +1307,7 @@ mod tests {
         let mut m = Model::new(vec![]);
         assert!(m.should_exit(0));
         assert!(!m.should_exit(1));
-        let (ws, _) = m.attach_window(w(1), 1);
+        let (ws, _) = m.attach_window(w(1), 1).unwrap();
         assert!(!m.should_exit(0));
         let t = first_terminal(&m, ws);
         m.close_terminal(t, 2);
@@ -1296,7 +1318,7 @@ mod tests {
     #[test]
     fn rename_tab_sets_custom_title() {
         let mut m = Model::new(vec![]);
-        let (ws, _) = m.attach_window(w(1), 1);
+        let (ws, _) = m.attach_window(w(1), 1).unwrap();
         let tab = m.workspace(ws).unwrap().tabs[0].id;
         let fx = m.rename_tab(ws, tab, Some("build".into()));
         assert_eq!(fx, [Effect::WorkspaceChanged(ws)]);
@@ -1319,7 +1341,7 @@ mod tests {
     #[test]
     fn set_ratio_updates_layout_and_emits_change() {
         let mut m = Model::new(vec![]);
-        let (ws, _) = m.attach_window(w(1), 1);
+        let (ws, _) = m.attach_window(w(1), 1).unwrap();
         let t1 = first_terminal(&m, ws);
         let t2 = spawned(&m.split(ws, t1, SplitDir::Right, None))[0];
         let tab = m.workspace(ws).unwrap().tabs[0].id;
@@ -1343,7 +1365,7 @@ mod tests {
     #[test]
     fn select_tab_and_move_tab_respect_bounds() {
         let mut m = Model::new(vec![]);
-        let (ws, _) = m.attach_window(w(1), 1);
+        let (ws, _) = m.attach_window(w(1), 1).unwrap();
         m.new_tab(ws, None);
         m.new_tab(ws, None);
         let ids: Vec<TabId> = m.workspace(ws).unwrap().tabs.iter().map(|t| t.id).collect();
@@ -1365,7 +1387,7 @@ mod tests {
     #[test]
     fn focus_selects_tab_and_terminal() {
         let mut m = Model::new(vec![]);
-        let (ws, _) = m.attach_window(w(1), 1);
+        let (ws, _) = m.attach_window(w(1), 1).unwrap();
         let a = first_terminal(&m, ws);
         m.new_tab(ws, None);
         assert_eq!(m.focus(ws, a), [Effect::WorkspaceChanged(ws)]);
@@ -1386,7 +1408,7 @@ mod tests {
     #[test]
     fn new_tab_with_carries_the_launch() {
         let mut m = Model::new(vec![]);
-        let (ws, _) = m.attach_window(w(1), 1);
+        let (ws, _) = m.attach_window(w(1), 1).unwrap();
         let launch = Launch {
             command: vec!["claude".into()],
             agent: Some("claude-code".into()),
@@ -1407,7 +1429,7 @@ mod tests {
     #[test]
     fn split_with_uses_the_given_cwd() {
         let mut m = Model::new(vec![]);
-        let (ws, _) = m.attach_window(w(1), 1);
+        let (ws, _) = m.attach_window(w(1), 1).unwrap();
         let t = first_terminal(&m, ws);
         m.set_cwd(t, "/srv".into());
         let fx = m.split_with(
@@ -1437,7 +1459,7 @@ mod tests {
 
     fn one_terminal() -> (Model, TerminalId) {
         let mut m = Model::new(vec![]);
-        let (ws, _) = m.attach_window(w(1), 1);
+        let (ws, _) = m.attach_window(w(1), 1).unwrap();
         let t = first_terminal(&m, ws);
         (m, t)
     }

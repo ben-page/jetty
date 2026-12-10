@@ -2,7 +2,7 @@
 
 use super::{Effect, Model, push_unique};
 use crate::context::{GitContext, RepoId};
-use crate::ids::{TabId, TerminalId, WindowId, WorkspaceId};
+use crate::ids::{SessionId, TabId, TerminalId, WindowId, WorkspaceId};
 use crate::layout::Layout;
 use crate::model::{Launch, MAX_WORKSPACE_NAME, Tab, Workspace, cut_chars};
 
@@ -42,12 +42,8 @@ impl Model {
     }
 
     /// Creates an empty detached workspace for `git`'s repo, named after the repo (`jetty`, then `jetty-2`, ...).
-    pub fn create_repo_workspace(&mut self, git: &GitContext, now_unix: u64) -> WorkspaceId {
-        checked!(self, { self.add_repo_workspace(git, now_unix) })
-    }
-
-    /// [`Model::create_repo_workspace`] for a caller that gives the workspace its first tab before returning.
-    fn add_repo_workspace(&mut self, git: &GitContext, now_unix: u64) -> WorkspaceId {
+    /// The caller gives it its first tab before returning.
+    fn create_repo_workspace(&mut self, git: &GitContext, now_unix: u64) -> WorkspaceId {
         let id = self.create_workspace(None, Some(now_unix));
         let name = self.repo_workspace_name(&git.repo_name);
         if let Some(wk) = self.workspaces.get_mut(&id) {
@@ -122,6 +118,45 @@ impl Model {
                 }
             }
             vec![Effect::WorkspaceChanged(ws)]
+        })
+    }
+
+    /// Appends a tab with one terminal, running `launch` in `cwd`, to the workspace of `git`'s repo, and makes it
+    /// active. A repo with no workspace gets one, detached, with this tab as its first. Returns the workspace.
+    pub fn new_tab_in_repo(
+        &mut self,
+        git: &GitContext,
+        cwd: Option<String>,
+        launch: Launch,
+        now_unix: u64,
+    ) -> (WorkspaceId, Vec<Effect>) {
+        checked!(self, {
+            let ws = self
+                .repo_workspace(&git.repo)
+                .unwrap_or_else(|| self.create_repo_workspace(git, now_unix));
+            (ws, self.new_tab_with(ws, cwd, launch))
+        })
+    }
+
+    /// Reopens closed `session` as a new tab of the workspace of `git`'s repo, as [`Model::reopen_closed`] does. A
+    /// repo with no workspace gets one, detached, with this tab as its first. Returns the workspace; `None`, with no
+    /// change, if the session is unknown.
+    pub fn reopen_closed_in_repo(
+        &mut self,
+        git: &GitContext,
+        session: SessionId,
+        rerun: bool,
+        launch: Option<Launch>,
+        now_unix: u64,
+    ) -> Option<(WorkspaceId, Vec<Effect>)> {
+        checked!(self, {
+            if !self.recently.items().iter().any(|r| r.id == session) {
+                return None;
+            }
+            let ws = self
+                .repo_workspace(&git.repo)
+                .unwrap_or_else(|| self.create_repo_workspace(git, now_unix));
+            Some((ws, self.reopen_closed(ws, session, rerun, launch)))
         })
     }
 
@@ -238,14 +273,14 @@ impl Model {
         checked!(self, {
             let cur = self.shown_workspace(w)?;
             self.detach_workspace(cur, now_unix);
-            let (ws, mut fx) = self.attach_window_to_new(w, cwd, launch);
+            let (ws, mut fx) = self.attach_window_to_new(w, cwd, launch)?;
             push_unique(&mut fx, Effect::WorkspaceChanged(cur));
             Some((ws, fx))
         })
     }
 
     /// The workspace shown in window `w`.
-    fn shown_workspace(&self, w: WindowId) -> Option<WorkspaceId> {
+    pub(super) fn shown_workspace(&self, w: WindowId) -> Option<WorkspaceId> {
         self.workspaces
             .values()
             .find(|wk| wk.shown_in == Some(w))
@@ -275,7 +310,7 @@ impl Model {
                 let git = git?;
                 match self.repo_workspace(&git.repo) {
                     Some(to) => (to != from).then_some(to),
-                    None => Some(self.add_repo_workspace(git, now_unix)),
+                    None => Some(self.create_repo_workspace(git, now_unix)),
                 }
             }
         }
@@ -300,20 +335,9 @@ mod tests {
     use crate::context::{Branch, GitContext, RepoId, TerminalContext};
     use crate::ids::{TabId, TerminalId};
     use crate::layout::SplitDir;
-    use crate::lifecycle::test_support::{first_terminal, spawned, two_windows, w};
+    use crate::lifecycle::test_support::{ctx, first_terminal, spawned, two_windows, w};
     use crate::lifecycle::{Effect, Model};
     use crate::model::Launch;
-
-    fn ctx(repo: &str) -> TerminalContext {
-        TerminalContext {
-            git: Some(GitContext {
-                repo: RepoId::new(format!("{repo}/.git")),
-                repo_name: repo.rsplit('/').next().unwrap_or(repo).to_owned(),
-                worktree: Some(repo.to_owned()),
-                branch: Branch::Named("main".to_owned()),
-            }),
-        }
-    }
 
     fn rid(repo: &str) -> RepoId {
         RepoId::new(format!("{repo}/.git"))
@@ -428,7 +452,7 @@ mod tests {
         // `b` adopts; a second workspace with the same repo may not.
         let tb = first_terminal(&m, b);
         m.set_context(tb, ctx("/r/jetty"));
-        let (c, _) = m.attach_window(w(3), 1);
+        let (c, _) = m.attach_window(w(3), 1).unwrap();
         let tc = first_terminal(&m, c);
         m.set_context(tc, ctx("/r/jetty"));
         assert_ne!(m.adopt_repo(b), NONE);
@@ -481,6 +505,28 @@ mod tests {
         let ids: Vec<_> = m.workspaces().map(|wk| wk.id).collect();
         assert!(ids.windows(2).all(|p| p[0] < p[1]));
         assert_eq!(ids.len(), 4);
+    }
+
+    #[test]
+    fn a_new_tab_in_a_repo_makes_its_workspace_once() {
+        let (mut m, _a, _b) = two_windows();
+        let git = ctx("/r/jetty").git.unwrap();
+        let (ws, fx) = m.new_tab_in_repo(&git, Some("/r/jetty".into()), Launch::default(), 7);
+        let wk = m.workspace(ws).unwrap();
+        assert_eq!(
+            (wk.name.as_str(), wk.repo.as_ref()),
+            ("jetty", Some(&git.repo))
+        );
+        assert_eq!(
+            (wk.tabs.len(), wk.shown_in, wk.detached_at),
+            (1, None, Some(7))
+        );
+        assert_eq!(spawned(&fx), vec![first_terminal(&m, ws)]);
+        let (again, _) = m.new_tab_in_repo(&git, None, Launch::default(), 8);
+        assert_eq!(again, ws);
+        assert_eq!(m.workspace(ws).unwrap().tabs.len(), 2);
+        assert_eq!(m.workspace(ws).unwrap().active_tab, 1);
+        assert_eq!(m.workspaces().count(), 3);
     }
 
     #[test]
@@ -654,7 +700,7 @@ mod tests {
     #[test]
     fn switch_to_a_detached_workspace() {
         let (mut m, a, b) = two_windows();
-        let (c, _) = m.attach_window(w(3), 1);
+        let (c, _) = m.attach_window(w(3), 1).unwrap();
         m.detach_window(w(3), 2);
         let fx = m.toggle_scratch(a, None);
         let scr = spawned(&fx)[0];
@@ -670,7 +716,7 @@ mod tests {
         let new = m.workspace(c).unwrap();
         assert_eq!(new.shown_in, Some(w(1)));
         assert_eq!(new.detached_at, None);
-        let (next, _) = m.attach_window(w(4), 11);
+        let (next, _) = m.attach_window(w(4), 11).unwrap();
         assert_eq!(next, a);
         assert_ne!(next, b);
     }
@@ -690,7 +736,7 @@ mod tests {
         assert!(!m.workspace(b).unwrap().scratch.unwrap().shown);
         assert_eq!(m.workspace(a).unwrap().detached_at, None);
         // No detached workspace appeared.
-        let (fresh, _) = m.attach_window(w(3), 11);
+        let (fresh, _) = m.attach_window(w(3), 11).unwrap();
         assert_ne!(fresh, a);
         assert_ne!(fresh, b);
     }
@@ -700,7 +746,7 @@ mod tests {
         let (mut m, a, _b) = two_windows();
         assert!(m.switch_window(w(1), a, 5).is_none());
         assert!(m.switch_window(w(1), WorkspaceId::from(999), 5).is_none());
-        let (c, _) = m.attach_window(w(3), 1);
+        let (c, _) = m.attach_window(w(3), 1).unwrap();
         m.detach_window(w(3), 2);
         assert!(m.switch_window(w(9), c, 5).is_none());
         assert!(

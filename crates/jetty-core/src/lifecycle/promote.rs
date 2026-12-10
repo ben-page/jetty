@@ -48,7 +48,7 @@ mod tests {
 
     fn one_window() -> (Model, WorkspaceId) {
         let mut model = Model::new(vec![]);
-        let (ws, _) = model.attach_window(w(1), 1);
+        let (ws, _) = model.attach_window(w(1), 1).unwrap();
         (model, ws)
     }
 
@@ -127,8 +127,8 @@ mod tests {
     #[test]
     fn promote_pane_ignores_a_terminal_of_another_workspace() {
         let mut model = Model::new(vec![]);
-        let (ws1, _) = model.attach_window(w(1), 1);
-        let (ws2, _) = model.attach_window(w(2), 1);
+        let (ws1, _) = model.attach_window(w(1), 1).unwrap();
+        let (ws2, _) = model.attach_window(w(2), 1).unwrap();
         let left = first_terminal(&model, ws1);
         let right = split_off(&mut model, ws1, left);
         let before = model.workspace(ws1).unwrap().clone();

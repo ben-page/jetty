@@ -488,16 +488,10 @@ impl Router {
         let w = link.window;
         let launch = link.launch.as_deref().map_or_default(launch_of);
         let launch_path = link.launch.as_deref().and_then(path_of);
-        let (ws, fx) = match &link.attach {
+        let attached = match &link.attach {
             AttachTo::Workspace(id) => {
                 let id = WorkspaceId::from(id.0);
-                let Some(fx) = self.model.attach_window_to(w, id) else {
-                    tracing::info!(window = w.get(), workspace = id.get(), "attach refused");
-                    self.had_client = true;
-                    self.close_link(w, link);
-                    return;
-                };
-                (id, fx)
+                self.model.attach_window_to(w, id).map(|fx| (id, fx))
             }
             AttachTo::NewWorkspace { cwd_from } => {
                 let cwd = self.new_workspace_cwd(link.launch.as_deref(), *cwd_from);
@@ -510,6 +504,13 @@ impl Router {
             _ => self
                 .model
                 .attach_window_with(w, now_unix(), launch_path, launch),
+        };
+        // A new connection's window id is fresh, so only a workspace shown elsewhere or gone is refused here.
+        let Some((ws, fx)) = attached else {
+            tracing::info!(window = w.get(), attach = ?link.attach, "attach refused");
+            self.had_client = true;
+            self.close_link(w, link);
+            return;
         };
         self.register_client(w, link, ws, fx, Carried::default());
     }

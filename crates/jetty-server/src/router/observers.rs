@@ -247,7 +247,7 @@ impl Router {
         if !self.observers.contains_key(&w) {
             return;
         }
-        let (ws, fx) = match to {
+        let attached = match to {
             AttachTo::Workspace(id) => {
                 let ws = WorkspaceId::from(*id);
                 let Some(fx) = self.model.attach_window_to(w, ws) else {
@@ -258,7 +258,7 @@ impl Router {
                     self.send(w, ServerMsg::Notice { text });
                     return;
                 };
-                (ws, fx)
+                Some((ws, fx))
             }
             AttachTo::NewWorkspace { cwd_from } => {
                 let cwd = self.new_workspace_cwd(launch, *cwd_from);
@@ -272,6 +272,10 @@ impl Router {
                 launch.map_or_default(launch_of),
             ),
             _ => return,
+        };
+        // `w` is an empty window (an observer), so the model shows nothing in it and never refuses here.
+        let Some((ws, fx)) = attached else {
+            return;
         };
         let Some(o) = self.observers.remove(&w) else {
             return;

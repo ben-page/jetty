@@ -207,13 +207,37 @@ impl Router {
         }
         let git = ctx.as_ref().and_then(|c| c.git.as_ref());
         let by_repo = git.is_some();
-        let dest = match git {
-            Some(g) => self
+        let placed = match (git, p.what) {
+            (Some(g), PendingWhat::Launch(launch)) => {
+                Some(self.model.new_tab_in_repo(g, p.cwd, launch, now_unix()))
+            }
+            // `None` only for a session no longer in Recently closed, which the guard above returned for.
+            (
+                Some(g),
+                PendingWhat::Reopen {
+                    session,
+                    rerun,
+                    launch,
+                },
+            ) => self
                 .model
-                .repo_workspace(&g.repo)
-                .unwrap_or_else(|| self.model.create_repo_workspace(g, now_unix())),
-            None if self.model.workspace(p.workspace).is_some() => p.workspace,
-            None => {
+                .reopen_closed_in_repo(g, session, rerun, launch, now_unix()),
+            (None, what) if self.model.workspace(p.workspace).is_some() => {
+                let fx = match what {
+                    PendingWhat::Launch(launch) => {
+                        self.model.new_tab_with(p.workspace, p.cwd, launch)
+                    }
+                    PendingWhat::Reopen {
+                        session,
+                        rerun,
+                        launch,
+                    } => self
+                        .model
+                        .reopen_closed(p.workspace, session, rerun, launch),
+                };
+                Some((p.workspace, fx))
+            }
+            (None, _) => {
                 tracing::warn!(
                     window = p.window.get(),
                     workspace = p.workspace.get(),
@@ -222,13 +246,8 @@ impl Router {
                 return;
             }
         };
-        let fx = match p.what {
-            PendingWhat::Launch(launch) => self.model.new_tab_with(dest, p.cwd, launch),
-            PendingWhat::Reopen {
-                session,
-                rerun,
-                launch,
-            } => self.model.reopen_closed(dest, session, rerun, launch),
+        let Some((dest, fx)) = placed else {
+            return;
         };
         if let (Some(t), Some(ctx)) = (spawned(&fx), ctx) {
             self.model.set_context(t, ctx);

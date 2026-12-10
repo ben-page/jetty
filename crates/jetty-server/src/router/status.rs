@@ -444,7 +444,7 @@ mod tests {
     /// per tab), each registered on the status board.
     fn router_with_terminals(n: usize) -> (Router, WorkspaceId, Vec<TerminalId>) {
         let mut r = router();
-        let (ws, _) = r.model.attach_window(WindowId::from(1), 0);
+        let (ws, _) = r.model.attach_window(WindowId::from(1), 0).unwrap();
         for _ in 1..n {
             let _ = r.model.new_tab(ws, None);
         }
@@ -480,7 +480,7 @@ mod tests {
     #[test]
     fn needs_you_count_spans_workspaces_so_a_move_keeps_it() {
         let (mut r, ws1, ts) = router_with_terminals(2);
-        let (ws2, _) = r.model.attach_window(WindowId::from(2), 0);
+        let (ws2, _) = r.model.attach_window(WindowId::from(2), 0).unwrap();
         r.status_input(ts[0], report(ReportState::Blocked));
         assert_eq!(r.needs_you_count(), 1);
         let tab = r.model.workspace(ws1).expect("ws1").tabs[0].id;
