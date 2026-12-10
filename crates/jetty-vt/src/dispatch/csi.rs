@@ -1,9 +1,9 @@
 //! The CSI table, matched on marker, intermediates and final byte.
 
 use super::modes;
-use crate::ops::title::TitleParts;
 use crate::ops::{
-    self, Ctx, cursor, edit, erase, keyboard, reply, reset, scroll, scrollback, sgr, tabs, title,
+    self, Ctx, cursor, edit, erase, keyboard, reply, reset, scroll, scrollback, sgr, tabs,
+    title::{self, TitleParts},
 };
 use crate::parser::Sequence;
 

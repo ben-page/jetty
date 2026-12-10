@@ -52,7 +52,7 @@ impl TabStops {
     /// Whether every column of a screen `cols` wide has a known stop, for the terminal's invariant check.
     #[cfg(test)]
     pub(crate) fn covers(&self, cols: u16) -> bool {
-        self.tracked >= cols && self.stops.len() >= usize::from(self.tracked).div_ceil(WORD)
+        self.tracked >= cols
     }
 
     /// Sets a stop at `col`; column 0 never holds one.

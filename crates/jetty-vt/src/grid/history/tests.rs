@@ -115,6 +115,14 @@ fn pop_newest_returns_rows_to_the_live_screen() {
 }
 
 #[test]
+fn clear_gives_the_rings_memory_back() {
+    let mut history = history(100, &["a", "b", "c"]);
+    assert!(history.rows.capacity() >= 3);
+    history.clear();
+    assert_eq!(history.rows.capacity(), 0);
+}
+
+#[test]
 fn clear_forgets_rows_but_not_numbers() {
     let mut history = history(9, &["a", "b", "c"]);
     history.clear();

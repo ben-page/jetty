@@ -4,7 +4,8 @@ use crate::event::Event;
 use crate::ops::Ctx;
 use crate::state::{MAX_TITLE_BYTES, SavedTitles};
 
-/// Which names a title pop restores: the selector of `CSI 23 t`, decoded by dispatch.
+/// Which names a title pop restores: the selector of `CSI 23 t`. Dispatch decodes it for `CSI 22 t` too, to reject an
+/// unknown selector, but a push saves both names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TitleParts {
     Both,

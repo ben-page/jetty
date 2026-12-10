@@ -346,9 +346,8 @@ fn reflow_of_a_megabyte_line_keeps_the_held_tail() {
     let rows = LEN.div_ceil(100);
     for index in 0..rows {
         if index >= 2 {
-            grid.scroll_up(0..=1, 1, Cell::BLANK);
-            // The row moved up continues on the row that opened, as `Screen::wrap_line` leaves it.
-            grid.rows[0].set_wraps(true);
+            // The row moved up continues on the row that opened.
+            grid.scroll_up_continuing(0..=1, Cell::BLANK);
         }
         let wraps = if index + 1 == rows { "" } else { "+" };
         grid.rows[index.min(1)] = row(100, &format!("{}{wraps}", "x".repeat(100)));

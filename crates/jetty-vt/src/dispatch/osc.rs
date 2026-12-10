@@ -57,26 +57,19 @@ fn shell_mark(ctx: &mut Ctx<'_>, protocol: MarkProtocol, payload: &[u8]) {
 const MAX_MARK_FIELDS: usize = 16;
 
 /// The kind byte and the `;`-separated fields after it. An empty payload, a kind byte followed by anything but `;`,
-/// or more than [`MAX_MARK_FIELDS`] fields is no mark. The fields are counted before any is copied.
+/// or more than [`MAX_MARK_FIELDS`] fields is no mark. One pass copies the fields and stops at the first one over
+/// the cap, so a hostile payload costs no more than a legal one.
 fn frame_mark(protocol: MarkProtocol, payload: &[u8]) -> Option<ShellMark> {
     let (&kind, rest) = payload.split_first()?;
-    let fields = if rest.is_empty() {
-        Vec::new()
-    } else {
-        let rest = rest.strip_prefix(b";")?;
-        // `take` stops the scan one past the cap, so a hostile payload costs no more than a legal one.
-        if rest
-            .split(|&byte| byte == b';')
-            .take(MAX_MARK_FIELDS + 1)
-            .count()
-            > MAX_MARK_FIELDS
-        {
-            return None;
+    let mut fields = Vec::new();
+    if !rest.is_empty() {
+        for field in rest.strip_prefix(b";")?.split(|&byte| byte == b';') {
+            if fields.len() == MAX_MARK_FIELDS {
+                return None;
+            }
+            fields.push(field.to_vec());
         }
-        rest.split(|&byte| byte == b';')
-            .map(<[u8]>::to_vec)
-            .collect()
-    };
+    }
     Some(ShellMark {
         protocol,
         kind,

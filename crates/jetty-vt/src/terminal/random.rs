@@ -74,7 +74,7 @@ fn check_invariants(terminal: &Terminal) {
                 "{kind:?}: row {row} has {cells} cells"
             );
         }
-        testing::check_invariants(grid);
+        testing::check_invariants_of(grid, &format!("{kind:?}"));
         assert!(
             !grid.rows().last().is_some_and(crate::grid::Row::wraps),
             "{kind:?}: the last live row wraps"

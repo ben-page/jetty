@@ -313,9 +313,9 @@ impl Row {
 /// [`is_blank`](Self::is_blank) compare cells with [`Cell::BLANK`], so that blank, a blank holding a zero-width mark
 /// or a tab start counts, and a reflow carries it onto the new rows; [`content_len`](Self::content_len) counts every
 /// cell, text or not, and drops only a wrapping row's trailing leading spacer, so line offsets stay fixed. Only
-/// `is_blank` looks at shell marks and the exit status; a soft wrap makes `occupied_len` take the whole row and
-/// `reflow_len` take `content_len`. Unifying the rules would change what copy, search or reflow return, so each
-/// keeps its answer.
+/// `is_blank` looks at shell marks, the exit status and the soft-wrap flag, so a wrapping row is never blank; a soft
+/// wrap makes `occupied_len` take the whole row and `reflow_len` take `content_len`. Unifying the rules would change
+/// what copy, search or reflow return, so each keeps its answer.
 impl Row {
     /// Whether the cell at `col` is a space (narrow or a leading spacer) without zero-width marks, in any style; a
     /// column past the row counts as blank. Copy, search and the tab-start rule use it.
@@ -356,14 +356,14 @@ impl Row {
 
     /// The cells the row adds to its line's offsets: all of them, less a trailing leading spacer on a wrapping row.
     #[must_use]
-    pub(crate) fn content_len(&self) -> u32 {
+    pub(in crate::grid) fn content_len(&self) -> u32 {
         u32::try_from(self.content_cells()).unwrap_or(u32::MAX)
     }
 
     /// Whether the row is untouched: every cell exactly [`Cell::BLANK`], no shell marks, no exit status and not
     /// wrapping. Pushing the screen into history and a reflow use it to find the last row worth keeping.
     #[must_use]
-    pub(crate) fn is_blank(&self) -> bool {
+    pub(in crate::grid) fn is_blank(&self) -> bool {
         !self.wraps
             && self.marks.is_empty()
             && self.exit_status().is_none()
@@ -413,6 +413,8 @@ mod tests {
         assert!(zero_width.push_zero_width(2, '\u{301}'));
         let mut marked = row_of("   ");
         marked.set_marks(MarkKinds::PROMPT);
+        let mut tab_start = row_of("   ");
+        tab_start.set_tab_start(2);
         let untouched = row_of("   ");
 
         // Per row: is_blank_at(last column), is_blank, reflow_len, content_len, occupied_len.
@@ -437,6 +439,11 @@ mod tests {
             "a zero-width mark on a blank"
         );
         assert_eq!(rules(&marked), (true, false, 0, 3, 0), "a shell mark");
+        assert_eq!(
+            rules(&tab_start),
+            (true, false, 3, 3, 0),
+            "a tab start on a blank"
+        );
         assert_eq!(rules(&untouched), (true, true, 0, 3, 0), "an untouched row");
     }
 

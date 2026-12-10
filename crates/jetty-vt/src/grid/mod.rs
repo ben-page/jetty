@@ -151,6 +151,21 @@ impl Grid {
             .mark_range(*region.start()..region.end().saturating_add(1));
     }
 
+    /// Scrolls `region` up by one row for a soft wrap: the row that was last in `region` moves up and keeps wrapping,
+    /// continuing on the row that opened below it. A scroll ends the line of a wrapping row it moves up
+    /// ([`Grid::end_moved_lines`]), which would also blank a leading spacer, so that row is flagged only after the
+    /// scroll. A row that scrolls out of a one-row region has nowhere to be moved to: it is flagged before, so it
+    /// keeps the flag in history.
+    pub(crate) fn scroll_up_continuing(&mut self, region: RangeInclusive<u16>, blank: Cell) {
+        let bottom = usize::from(*region.end());
+        let moves_up = region.start() < region.end();
+        self.rows[bottom].set_wraps(!moves_up);
+        self.scroll_up(region, 1, blank);
+        if moves_up {
+            self.rows[bottom - 1].set_wraps(true);
+        }
+    }
+
     /// Scrolls `region` down by `n` rows, blanking the rows that open at the top with `blank`. Rows
     /// that leave are dropped. A live row whose continuation moved away stops wrapping, and so does the newest
     /// history row when the region starts at row 0 (see [`Grid::end_moved_lines`]).
@@ -176,8 +191,8 @@ impl Grid {
     /// flags; the opened rows are reset. Two rows, so a scroll of the whole screen does no per-row work.
     ///
     /// Only wrapping rows are touched. A soft wrap that is still being written survives this: `Screen::wrap_line`
-    /// lowers the flag before the scroll and raises it again on the row the scroll moved up, whose continuation is
-    /// the row that opened below it.
+    /// (through [`Grid::scroll_up_continuing`]) lowers the flag before the scroll and raises it again on the row the
+    /// scroll moved up, whose continuation is the row that opened below it.
     fn end_moved_lines(&mut self, top: usize, to_history: bool, last_moved: Option<usize>) {
         match top.checked_sub(1) {
             Some(above) => end_wrapping_line(&mut self.rows[above]),

@@ -152,16 +152,15 @@ impl Screen {
             self.carriage_return();
             return;
         }
-        // A scroll ends the line of a wrapping row it moves up (`Grid::end_moved_lines`), which would also blank a
-        // leading spacer, so that row is flagged only after the scroll, where it continues on the row that opened. A
-        // row that scrolls out of a one-row region is flagged before, so it keeps the flag in history.
-        let moves_up = scrolls && self.margins.top < row;
-        self.grid.row_mut(row).set_wraps(!moves_up);
-        self.linefeed();
-        self.carriage_return();
-        if moves_up {
-            self.grid.row_mut(row - 1).set_wraps(true);
+        if scrolls {
+            let blank = self.blank();
+            self.grid.scroll_up_continuing(self.margins.region(), blank);
+            self.cursor.pending_wrap = false;
+        } else {
+            self.grid.row_mut(row).set_wraps(true);
+            self.linefeed();
         }
+        self.carriage_return();
     }
 }
 

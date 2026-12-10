@@ -51,13 +51,10 @@ pub(crate) fn grid(cols: u16, rows: u16, cap: usize, text: &[&str]) -> Grid {
     let last = usize::from(rows) - 1;
     for (i, line) in text.iter().enumerate() {
         if i > last {
-            let wraps = grid.rows[last].wraps();
-            if last > 0 {
-                grid.rows[last].set_wraps(false);
-            }
-            grid.scroll_up(0..=rows - 1, 1, Cell::BLANK);
-            if last > 0 {
-                grid.rows[last - 1].set_wraps(wraps);
+            if grid.rows[last].wraps() {
+                grid.scroll_up_continuing(0..=rows - 1, Cell::BLANK);
+            } else {
+                grid.scroll_up(0..=rows - 1, 1, Cell::BLANK);
             }
         }
         let at = i.min(last);
@@ -85,21 +82,26 @@ pub(crate) fn wrapped(grid: &Grid) -> Vec<u16> {
 
 /// Panics naming the first broken storage invariant.
 pub(crate) fn check_invariants(grid: &Grid) {
+    check_invariants_of(grid, "grid");
+}
+
+/// [`check_invariants`] for a grid called `name`: a failure names it, and its rows as "history row 3" or "live row 3".
+pub(crate) fn check_invariants_of(grid: &Grid, name: &str) {
     let history = grid.history();
     assert!(
         history.len() <= history.cap(),
-        "history holds more than its cap"
+        "{name}: history holds more than its cap"
     );
     let mut next = history.row_start(0);
     for (i, row) in history.iter().enumerate() {
-        check_pairs(row, i);
+        check_pairs(row, &format!("{name}: history row {i}"));
         let start = history
             .row_start(i)
-            .unwrap_or_else(|| panic!("held row {i} has no start"));
+            .unwrap_or_else(|| panic!("{name}: held row {i} has no start"));
         if let Some(next) = next {
             assert_eq!(
                 start, next,
-                "held row {i} does not start where the row before ended"
+                "{name}: held row {i} does not start where the row before ended"
             );
         }
         next = Some(start.after(row));
@@ -108,26 +110,26 @@ pub(crate) fn check_invariants(grid: &Grid) {
         assert_eq!(
             history.live_start(),
             next,
-            "the live screen does not start where history ended"
+            "{name}: the live screen does not start where history ended"
         );
     }
     for (i, row) in grid.rows().iter().enumerate() {
-        check_pairs(row, history.len() + i);
+        check_pairs(row, &format!("{name}: live row {i}"));
     }
 }
 
-fn check_pairs(row: &Row, index: usize) {
+fn check_pairs(row: &Row, which: &str) {
     let cells = row.cells();
     for (col, cell) in cells.iter().enumerate() {
         match cell.kind() {
             CellKind::Wide => assert_eq!(
                 cells.get(col + 1).map(|c| c.kind()),
                 Some(CellKind::Spacer),
-                "row {index}: wide cell at {col} has no spacer"
+                "{which}: wide cell at {col} has no spacer"
             ),
             CellKind::LeadingSpacer => assert!(
                 col + 1 == cells.len() && row.wraps(),
-                "row {index}: leading spacer at {col} outside the last column of a wrapping row"
+                "{which}: leading spacer at {col} outside the last column of a wrapping row"
             ),
             CellKind::Narrow | CellKind::Spacer => {}
         }
@@ -182,5 +184,17 @@ mod tests {
     #[should_panic(expected = "leading spacer")]
     fn check_invariants_rejects_a_leading_spacer_on_a_row_that_does_not_wrap() {
         check_invariants(&grid(4, 1, 0, &["abc>"]));
+    }
+
+    #[test]
+    #[should_panic(expected = "Alternate: live row 0: leading spacer")]
+    fn check_invariants_of_names_the_grid_and_counts_live_rows_from_the_top() {
+        check_invariants_of(&grid(4, 2, 0, &["abc>"]), "Alternate");
+    }
+
+    #[test]
+    #[should_panic(expected = "Primary: history row 0: leading spacer")]
+    fn check_invariants_of_counts_history_rows_apart_from_live_rows() {
+        check_invariants_of(&grid(4, 1, 5, &["abc>", "d"]), "Primary");
     }
 }

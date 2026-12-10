@@ -30,7 +30,7 @@ pub(crate) fn column_mode_changed(_ctx: &mut Ctx<'_>, _on: bool) {}
 
 /// Sets the cursor-blink mode (`?12`) and makes the cursor blink or not, keeping its shape. The flag and the cursor
 /// style's blink are the one blink state that DECSCUSR also sets.
-pub(crate) fn blink_mode_changed(ctx: &mut Ctx<'_>, on: bool) {
+pub(crate) fn set_blink_mode(ctx: &mut Ctx<'_>, on: bool) {
     ctx.state.modes.set_dec(DecMode::CursorBlink, on);
     ctx.state.cursor_style.blink = on;
 }

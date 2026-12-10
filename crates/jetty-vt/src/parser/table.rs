@@ -168,6 +168,7 @@ const fn ground_and_escape(t: &mut Table) {
     use State as S;
 
     set(t, S::Ground, (0x00, 0x1F), A::Execute, S::Ground);
+    // Printable ASCII never reaches this row: the Ground run takes it before the table is consulted.
     set(t, S::Ground, (0x20, 0x7E), A::Utf8,    S::Ground);
     set(t, S::Ground, (0x80, 0xFF), A::Utf8,    S::Ground);
 

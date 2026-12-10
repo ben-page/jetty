@@ -39,13 +39,13 @@ fn numbers<'a>(seq: &'a Sequence<'_>) -> impl Iterator<Item = u16> + 'a {
 fn set_dec_mode(ctx: &mut Ctx<'_>, mode: DecMode, on: bool) {
     match mode {
         DecMode::Columns132 => modes::column_mode_changed(ctx, on),
-        DecMode::Origin => cursor::origin_mode_changed(ctx, on),
-        DecMode::CursorBlink => modes::blink_mode_changed(ctx, on),
+        DecMode::Origin => cursor::set_origin_mode(ctx, on),
+        DecMode::CursorBlink => modes::set_blink_mode(ctx, on),
         DecMode::AltScreen47 => altscreen::mode_47(ctx, on),
         DecMode::AltScreen1047 => altscreen::mode_1047(ctx, on),
         DecMode::SaveCursor1048 => altscreen::mode_1048(ctx, on),
         DecMode::AltScreen1049 => altscreen::mode_1049(ctx, on),
-        DecMode::SyncOutput => sync::mode_changed(ctx, on),
+        DecMode::SyncOutput => sync::set_sync_mode(ctx, on),
         DecMode::CursorKeys
         | DecMode::AutoWrap
         | DecMode::MouseX10
