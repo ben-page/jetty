@@ -192,9 +192,14 @@ impl TerminalHandle {
                 let child = child.disarm();
                 // A panic must not leave a stuck terminal: kill the child, then
                 // report the exit as usual.
-                if catch_unwind(AssertUnwindSafe(|| reader.run())).is_err() {
-                    tracing::error!(terminal = id.get(), "pty reader thread panicked");
+                let kill = || {
                     let _ = reader.pidfd.send_signal(Signal::Kill);
+                };
+                if let Ok(end) = catch_unwind(AssertUnwindSafe(|| reader.run())) {
+                    end_child(id, &end, kill);
+                } else {
+                    tracing::error!(terminal = id.get(), "pty reader thread panicked");
+                    kill();
                 }
                 let code = wait_code(id, child);
                 reader.feeder.sink.exited(id, code);
@@ -454,15 +459,25 @@ struct Reader {
 
 impl Reader {
     /// Reads until EOF, the child's exit or a failed wait (`Feeder::run`).
-    fn run(&self) {
+    fn run(&self) -> End {
         let mut src = PtySource {
             pty: &self.fd,
             child: &self.pidfd,
         };
-        if let End::WaitFailed(e) = self.feeder.run(&mut src) {
-            tracing::debug!(terminal = self.feeder.id.get(), error = %e, "poll failed");
-        }
+        self.feeder.run(&mut src)
     }
+}
+
+/// Ends the child after the reader stopped: only a failed wait leaves it
+/// running, so only that kills it (with `kill`, which must tolerate a child
+/// that already exited) and is logged above debug. Returns whether it killed.
+fn end_child(id: TerminalId, end: &End, kill: impl FnOnce()) -> bool {
+    let End::WaitFailed(e) = end else {
+        return false;
+    };
+    tracing::warn!(terminal = id.get(), error = %e, "waiting on the terminal failed; killing the child");
+    kill();
+    true
 }
 
 #[cfg(test)]
@@ -547,5 +562,32 @@ mod tests {
         assert!(reaped.recv_timeout(Duration::from_millis(100)).is_err());
         assert!(!killed.load(Ordering::SeqCst) && !waited.load(Ordering::SeqCst));
         drop(child);
+    }
+
+    #[test]
+    fn only_a_failed_wait_kills_the_child() {
+        let id = TerminalId::from(7);
+        let ends = [
+            (End::Eof, false),
+            (End::ChildExited, false),
+            (End::WaitFailed(io::Error::other("poll")), true),
+        ];
+        for (end, kills) in ends {
+            let (mut child, killed, _waited, _reaped) = fake_child();
+            let did = end_child(id, &end, || {
+                let _ = child.kill();
+            });
+            assert_eq!(did, kills, "{end:?}");
+            assert_eq!(killed.load(Ordering::SeqCst), kills, "{end:?}");
+        }
+    }
+
+    #[test]
+    fn a_failed_wait_after_the_child_exited_kills_harmlessly() {
+        // The kill is a pidfd signal: ESRCH on an exited child is ignored.
+        let end = End::WaitFailed(io::Error::other("poll"));
+        let mut attempts = 0;
+        assert!(end_child(TerminalId::from(7), &end, || attempts += 1));
+        assert_eq!(attempts, 1);
     }
 }

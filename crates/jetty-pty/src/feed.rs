@@ -873,10 +873,21 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_wait_ends_the_loop() {
+    fn a_failed_wait_ends_the_loop_as_failed() {
         let f = fixture();
         let mut src = f.waits(vec![step(0, Answer::Failed)]);
         assert!(matches!(f.run(&mut src), End::WaitFailed(_)));
         assert_eq!(f.damaged(), 0);
+    }
+
+    #[test]
+    fn a_failed_wait_during_a_held_update_ends_the_loop_as_failed() {
+        let f = fixture();
+        let mut src = f.waits(vec![
+            step(0, Answer::Output(b"\x1b[?2026hheld")),
+            step(10, Answer::Failed),
+        ]);
+        assert!(matches!(f.run(&mut src), End::WaitFailed(_)));
+        assert_eq!(src.timeouts.len(), 2);
     }
 }
