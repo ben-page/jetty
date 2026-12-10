@@ -357,12 +357,10 @@ fn only_the_latest_title_and_cwd_survive() {
     assert_eq!(title.events(), [TermEvent::Title("y".into())]);
 }
 
-fn report(progress: u8) -> TermEvent {
+fn report(n: u8) -> TermEvent {
     TermEvent::ProgramStatus(jetty_core::StatusReport {
         state: jetty_core::ReportState::Working,
-        id: None,
-        kind: None,
-        progress: Some(progress),
+        id: Some(format!("r{n}")),
         app: None,
         title: None,
         msg: None,
@@ -389,7 +387,7 @@ fn marks_reports_and_notifications_keep_the_newest() {
     for i in 0..100u8 {
         write!(
             input,
-            "\x1b]133;D;{i}\x07\x1b]7501;state=working:progress={i}\x07"
+            "\x1b]133;D;{i}\x07\x1b]7501;state=working:id=r{i}\x07"
         )
         .expect("a String takes any text");
         all.push(mark(

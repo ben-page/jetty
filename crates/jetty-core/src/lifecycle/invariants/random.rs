@@ -212,7 +212,7 @@ pub(super) fn draw(rng: &mut Rng, m: &Model, seen: &mut Seen, step: usize) -> (&
 /// Runs `op` on `m` with `a`. Results are dropped: the model's state is what is checked.
 pub(super) fn apply(m: &mut Model, op: &str, a: Args) {
     let agent = AgentInfo {
-        adapter: AdapterId::claude_code(),
+        adapter: AdapterId::new("claude-code").expect("adapter id"),
         name: "Claude Code".into(),
         title: None,
         session: None,

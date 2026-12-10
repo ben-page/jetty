@@ -103,7 +103,7 @@ fn full_record(id: u64) -> SessionRecord {
         closed_at_unix: u64::MAX,
         last_command: Some("cargo test --workspace -- --nocapture".to_owned()),
         agent: Some(AgentSessionRef {
-            adapter: AdapterId::claude_code(),
+            adapter: AdapterId::new("claude-code").expect("adapter id"),
             session: AgentSessionId::new("0f3c-ab 12~").expect("valid session id"),
         }),
         profile: Some("work".to_owned()),
@@ -178,7 +178,10 @@ pub fn consent_store_conformance<S: ConsentStore>(
     let samples = vec![
         vec![
             (id("zeta"), ConsentState::Never),
-            (AdapterId::claude_code(), ConsentState::Added),
+            (
+                AdapterId::new("claude-code").expect("adapter id"),
+                ConsentState::Added,
+            ),
             (id("codex"), ConsentState::Never),
             (AdapterId::generic(), ConsentState::Added),
             (id(&"a".repeat(64)), ConsentState::Added),

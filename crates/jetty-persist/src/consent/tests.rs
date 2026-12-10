@@ -25,7 +25,10 @@ fn consent_store_round_trips_and_quarantines_corrupt() {
     assert_eq!(store.load().unwrap(), Vec::new(), "missing loads empty");
 
     let items = vec![
-        (AdapterId::claude_code(), ConsentState::Never),
+        (
+            AdapterId::new("claude-code").expect("adapter id"),
+            ConsentState::Never,
+        ),
         (AdapterId::new("codex").unwrap(), ConsentState::Added),
     ];
     store.save(&items).unwrap();
@@ -115,7 +118,10 @@ fn one_bad_adapter_id_drops_that_answer_only() {
     assert_eq!(
         store.load().unwrap(),
         vec![
-            (AdapterId::claude_code(), ConsentState::Never),
+            (
+                AdapterId::new("claude-code").expect("adapter id"),
+                ConsentState::Never
+            ),
             (AdapterId::new("codex").unwrap(), ConsentState::Added),
         ]
     );

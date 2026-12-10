@@ -1411,7 +1411,7 @@ mod tests {
         let (ws, _) = m.attach_window(w(1)).unwrap();
         let launch = Launch {
             command: vec!["claude".into()],
-            agent: Some(crate::agent::AdapterId::claude_code()),
+            agent: Some(crate::agent::AdapterId::new("claude-code").expect("adapter id")),
             ..Launch::default()
         };
         let fx = m.new_tab_with(ws, None, launch.clone());
