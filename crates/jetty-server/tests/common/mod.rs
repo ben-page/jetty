@@ -207,6 +207,7 @@ impl TestServer {
             queue_budget: QueueBudget::default(),
             integration_dir: None,
             shell_integration: true,
+            host_name: None,
             rerun_prompt_timeout: Duration::from_secs(5),
             selection_limit: jetty_server::MAX_SELECTION_BYTES,
             context: Box::new(NoContext),

@@ -331,12 +331,7 @@ impl Router {
                     retitled = true;
                 }
                 // The folder names the tab when the program sets no title.
-                TermEvent::Cwd(cwd) => {
-                    if self.model.set_cwd(t, cwd) {
-                        self.locate_terminal(t);
-                    }
-                    retitled = true;
-                }
+                TermEvent::Cwd { host, path } => retitled |= self.reported_cwd(t, &host, path),
                 TermEvent::Shell(mark) => self.shell_mark(t, mark),
                 TermEvent::ProgramStatus(r) => {
                     restatused |= self.status.apply(t, StatusInput::Report(r), now);

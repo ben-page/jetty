@@ -63,6 +63,20 @@ impl Router {
         }
     }
 
+    /// Terminal `t`'s shell reported its folder (OSC 7). Only a folder on
+    /// this machine is taken, so a shell over ssh never hands a remote path
+    /// to a local launch, split, context lookup or restore; the last local
+    /// folder stays. Returns whether the report was taken.
+    pub(super) fn reported_cwd(&mut self, t: TerminalId, host: &str, path: String) -> bool {
+        if !jetty_term::is_local_host(host, self.host_name.as_deref()) {
+            return false;
+        }
+        if self.model.set_cwd(t, path) {
+            self.locate_terminal(t);
+        }
+        true
+    }
+
     /// An answer from the context service. A terminal's changed context is
     /// stored and the workspace holding it gets a new view (if a window shows
     /// it). A first context or a change of repo may make that workspace
@@ -125,5 +139,47 @@ impl Router {
             repo_name: wire_name(&git.repo_name),
         };
         self.send(w, msg);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use jetty_core::{Cwd, WindowId};
+    use jetty_term::TermEvent;
+
+    use crate::router::test_support::router;
+
+    /// Delivers `ev` to the router as the PTY reader does.
+    fn feed(r: &mut super::Router, t: jetty_core::TerminalId, ev: TermEvent) {
+        r.pending.merge(t, vec![ev]);
+        r.term_events(t);
+    }
+
+    fn report(host: &str, path: &str) -> TermEvent {
+        TermEvent::Cwd {
+            host: host.into(),
+            path: path.into(),
+        }
+    }
+
+    /// A folder reported from another host (a shell over ssh) is not a
+    /// local folder: launches, splits, the context and restore keep the
+    /// last local one.
+    #[test]
+    fn only_a_local_osc7_folder_is_the_terminals_folder() {
+        let mut r = router();
+        r.host_name = Some("box".into());
+        let (ws, _) = r.model.attach_window(WindowId::from(1)).expect("attach");
+        let t = r.model.workspace(ws).expect("workspace").terminals()[0];
+        let cwd = |r: &super::Router| r.model.terminal(t).map(|i| i.cwd.clone());
+
+        feed(&mut r, t, report("", "/a"));
+        assert_eq!(cwd(&r), Some(Cwd::Reported("/a".into())));
+        feed(&mut r, t, report("far", "/remote"));
+        assert_eq!(cwd(&r), Some(Cwd::Reported("/a".into())));
+        feed(&mut r, t, report("localhost", "/b"));
+        assert_eq!(cwd(&r), Some(Cwd::Reported("/b".into())));
+        feed(&mut r, t, report("BOX", "/c"));
+        assert_eq!(cwd(&r), Some(Cwd::Reported("/c".into())));
     }
 }

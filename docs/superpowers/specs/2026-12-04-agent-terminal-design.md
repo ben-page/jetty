@@ -270,7 +270,7 @@ how to run it: `docs/rules/process/releasing.md`.
   - **Workspace switcher:** a dropdown to the left of the tab bar switches the window between workspaces, Zellij-style. Workspaces shown elsewhere are marked, and choosing one moves it here.
 - A new window with no workspace gets a new auto-named workspace, which can be renamed.
 - *Note (2026-12-09, UI feedback round):* new workspaces are named with two words, adjective-noun (`brave-otter`), not `workspace-N`; repo-adopted and per-repo workspaces still take the repo's name, and a renamed workspace keeps its name. A third window mode, `single` (`[workspaces] window_mode`; default stays `window`), is the switcher with no second window: what would open a window uses the window used most recently instead, a tab dragged outside the window moves to a new detached workspace, and launching `jetty` again hands its request to that window and exits. Details: `docs/user/workspaces.md`.
-- **Working-folder tracking:** OSC 7 from shell integration first, with platform process-cwd polling as the fallback (Linux `/proc`, macOS libproc; on Windows shell integration is effectively required).
+- **Working-folder tracking:** OSC 7 from shell integration first, with platform process-cwd polling as the fallback (Linux `/proc`, macOS libproc; on Windows shell integration is effectively required). An OSC 7 folder counts only when its host is empty, `localhost` or this machine's host name; one from another host (a shell over ssh) is ignored, so the terminal keeps its last local folder.
 
 ### 7.8 Shell integration
 - Shipped scripts for bash, zsh, fish and PowerShell. They emit OSC 7 (folder), OSC 133 (prompt and command marks, exit code) and the command text (OSC 633;E style).

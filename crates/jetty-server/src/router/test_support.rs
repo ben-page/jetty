@@ -139,6 +139,7 @@ pub(crate) fn config() -> ServerConfig {
         queue_budget: QueueBudget::default(),
         integration_dir: None,
         shell_integration: false,
+        host_name: None,
         rerun_prompt_timeout: Duration::from_secs(1),
         selection_limit: 1024,
         context: Box::new(NoContext),

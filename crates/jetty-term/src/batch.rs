@@ -64,7 +64,7 @@ impl Kind {
         match event {
             TermEvent::Bell => Self::Bell,
             TermEvent::Title(_) | TermEvent::ResetTitle => Self::Title,
-            TermEvent::Cwd(_) => Self::Cwd,
+            TermEvent::Cwd { .. } => Self::Cwd,
             TermEvent::Shell(_) => Self::ShellMark,
             TermEvent::ProgramStatus(_) => Self::StatusReport,
             TermEvent::Notification(_) => Self::Notification,

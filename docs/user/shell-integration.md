@@ -16,6 +16,9 @@ environment. One variable stays on purpose: `JETTY_SHELL_INTEGRATION_DIR`, the s
 The scripts send marks to Jetty: where each prompt starts, the command line, when a command starts and its exit
 status, and the current folder. They print nothing else. They leave your prompt and `$?` alone.
 
+Jetty uses a reported folder only when it is on this machine. A shell over `ssh` may report its remote folder; Jetty
+ignores it, so a new tab or split from that terminal starts in the last local folder.
+
 - **bash (4.4 or newer).** Jetty starts bash with `--rcfile` pointing at its script. The script then reads the files
   bash would have read: `~/.bashrc`, or for a login shell `/etc/profile` and the first of `~/.bash_profile`,
   `~/.bash_login` and `~/.profile`. It chains any `DEBUG` trap and `PROMPT_COMMAND` you set. Older bash gets no marks.

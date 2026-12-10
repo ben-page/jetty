@@ -12,13 +12,20 @@ use crate::{
     MAX_BATCH_STATUS_REPORTS, TermEvent, TermState, sanitize_title,
 };
 
+fn cwd_of(host: &str, path: &str) -> TermEvent {
+    TermEvent::Cwd {
+        host: host.into(),
+        path: path.into(),
+    }
+}
+
 #[test]
 fn osc7_sets_cwd() {
     let mut t = term();
     let ev = feed(&mut t, "\x1b]7;file://host/home/u/my%20dir\x07");
-    assert_eq!(ev, vec![TermEvent::Cwd("/home/u/my dir".into())]);
+    assert_eq!(ev, vec![cwd_of("host", "/home/u/my dir")]);
     let ev = feed(&mut t, "\x1b]7;file:///tmp/a\x1b\\");
-    assert_eq!(ev, vec![TermEvent::Cwd("/tmp/a".into())]);
+    assert_eq!(ev, vec![cwd_of("", "/tmp/a")]);
 }
 
 #[test]
@@ -30,7 +37,7 @@ fn osc7_split_across_feeds() {
     let ev = feed(&mut t, "0d\x1b");
     assert_eq!(ev, Vec::new());
     let ev = feed(&mut t, "\\rest");
-    assert_eq!(ev, vec![TermEvent::Cwd("/home/u/my d".into())]);
+    assert_eq!(ev, vec![cwd_of("host", "/home/u/my d")]);
 }
 
 #[test]
@@ -40,12 +47,12 @@ fn osc7_among_csi_and_split_after_esc() {
     assert_eq!(feed(&mut t, "\x1b[31mred\x1b[0m \x1b"), Vec::new());
     // One batch keeps only its latest cwd, so the two OSC 7s come in two feeds.
     let ev = feed(&mut t, "]7;file:///a\x07\x1b[1mb\x1b");
-    assert_eq!(ev, vec![TermEvent::Cwd("/a".into())]);
+    assert_eq!(ev, vec![cwd_of("", "/a")]);
     let ev = feed(&mut t, "\x1b]7;file:///b\x07");
-    assert_eq!(ev, vec![TermEvent::Cwd("/b".into())]);
+    assert_eq!(ev, vec![cwd_of("", "/b")]);
     // The same `ESC ESC ]7` in one feed: the second ESC starts the OSC.
     let ev = feed(&mut t, "\x1b[1mb\x1b\x1b]7;file:///e\x07");
-    assert_eq!(ev, vec![TermEvent::Cwd("/e".into())]);
+    assert_eq!(ev, vec![cwd_of("", "/e")]);
     // An ESC that ends a feed and turns out to start a CSI is not an OSC.
     assert_eq!(feed(&mut t, "x\x1b"), Vec::new());
     assert_eq!(feed(&mut t, "[0m]7;file:///c\x1b\\"), Vec::new());
@@ -76,7 +83,7 @@ fn osc7_overlong_is_dropped() {
     assert_eq!(feed(&mut t, &long), Vec::new());
     // The scanner recovers for the next sequence.
     let ev = feed(&mut t, "\x1b]7;file:///ok\x07");
-    assert_eq!(ev, vec![TermEvent::Cwd("/ok".into())]);
+    assert_eq!(ev, vec![cwd_of("", "/ok")]);
 }
 
 fn mark(kind: MarkKind, nonce: Option<&str>) -> TermEvent {
@@ -261,7 +268,7 @@ fn policy_oscs() -> (String, Vec<TermEvent>, Vec<u8>) {
                  \x1b]99;i=1:d=0;T\x1b\\\x1b]99;i=1:p=body;B\x1b\\\
                  \x1b]777;notify;T;B\x07";
     let events = vec![
-        TermEvent::Cwd("/a".into()),
+        cwd_of("h", "/a"),
         mark(MarkKind::CommandLine("ls".into()), Some("n")),
         mark(MarkKind::CommandStart, Some("n")),
         mark(MarkKind::CommandLine("x;y".into()), Some("n")),
@@ -313,7 +320,7 @@ fn osc_events_come_in_byte_order_with_replies() {
     assert_eq!(
         b.events(),
         [
-            TermEvent::Cwd("/a".into()),
+            cwd_of("", "/a"),
             mark(MarkKind::PromptStart, None),
             TermEvent::Title("t".into()),
         ]
@@ -347,7 +354,7 @@ fn only_the_latest_title_and_cwd_survive() {
         b.events(),
         [
             mark(MarkKind::PromptStart, None),
-            TermEvent::Cwd("/b".into()),
+            cwd_of("", "/b"),
             TermEvent::Bell,
             TermEvent::Title("three".into()),
         ]

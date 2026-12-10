@@ -927,6 +927,7 @@ fn serve(log: &ForegroundLog<'_>) -> anyhow::Result<()> {
             queue_budget: QueueBudget::default(),
             integration_dir,
             shell_integration: settings.shell_integration.enabled,
+            host_name: jetty_platform::host_name(),
             rerun_prompt_timeout: RERUN_PROMPT_TIMEOUT,
             selection_limit: jetty_server::MAX_SELECTION_BYTES,
             context,

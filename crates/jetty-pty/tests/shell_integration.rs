@@ -242,9 +242,14 @@ fn bash_reports_commands_exit_codes_and_cwd() {
         ev.contains(&sh.authentic(MarkKind::CommandLine(cd.clone()))),
         "{ev:?}"
     );
+    // The script reports `$HOSTNAME`, which names this machine.
+    let host = jetty_platform::host_name();
     assert!(
         sh.seen
-            .contains(&TermEvent::Cwd(str_of(&target).to_owned())),
+            .iter()
+            .any(|e| matches!(e, TermEvent::Cwd { host: h, path }
+            if path == str_of(&target)
+                && jetty_term::is_local_host(h, host.as_deref()))),
         "{:?}",
         sh.seen
     );

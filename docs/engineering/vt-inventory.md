@@ -404,7 +404,7 @@ intermediates, and drop a sequence that overflows (engine behaviors table).
 | `OSC 4 ; c ; ?` | Query palette entry | Y | Y | yes | v2 | Reply uses the query's terminator. |
 | `OSC 4 ; -1` · `-2` | iTerm2 fg/bg through OSC 4 | N | N | rare | v3 | |
 | `OSC 5` · `OSC 6` · `OSC 105` · `OSC 106` | Special colors | N | N | rare | v3 | iTerm2's tab-color OSC 6: won't. |
-| `OSC 7` | Working directory | P | N | yes | v1 | rio refuses remote hosts; Jetty ignores the host. Typed event (workaround 1). |
+| `OSC 7` | Working directory | P | N | yes | v1 | rio refuses remote hosts; Jetty passes the host on and the server takes only a local one. Typed event (workaround 1). |
 | `OSC 8` | Hyperlink | Y | Y | yes | v2 | #61. rio drops a payload over 2047 bytes. Constraint: no 16-bit cap. |
 | `OSC 9 ; text` | Notification | Y | N | yes | v1 | Jetty's scanner parses it today. |
 | `OSC 9 ; 4 ; st ; pr` | Progress | Y | N | yes | v1 | Decision 6. |

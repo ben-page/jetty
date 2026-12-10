@@ -91,6 +91,11 @@ pub struct ServerConfig {
     /// `Attach` without a launch, a plain new tab or split, the scratch
     /// terminal, a reopened session.
     pub shell_integration: bool,
+    /// This machine's host name ([`jetty_platform::host_name`] in
+    /// production): a folder a shell reports (OSC 7) from any other host,
+    /// such as a shell over ssh, is not taken as the terminal's folder.
+    /// `None` takes only an empty host and `localhost`.
+    pub host_name: Option<String>,
     /// How long a re-run waits for the reopened shell's first prompt before
     /// it is dropped with a notice.
     pub rerun_prompt_timeout: Duration,

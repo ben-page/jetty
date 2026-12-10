@@ -83,7 +83,7 @@ impl Kind {
         match ev {
             TermEvent::Bell => Kind::Bell,
             TermEvent::Title(_) | TermEvent::ResetTitle => Kind::Title,
-            TermEvent::Cwd(_) => Kind::Folder,
+            TermEvent::Cwd { .. } => Kind::Folder,
             TermEvent::Shell(_) => Kind::Mark,
             TermEvent::ProgramStatus(_) => Kind::Report,
             TermEvent::Notification(_) => Kind::Notification,
@@ -452,7 +452,10 @@ mod tests {
     }
 
     fn cwd(s: &str) -> TermEvent {
-        TermEvent::Cwd(s.to_owned())
+        TermEvent::Cwd {
+            host: String::new(),
+            path: s.to_owned(),
+        }
     }
 
     fn taken(p: &PendingEvents, t: TerminalId) -> (Vec<TermEvent>, Drops) {

@@ -46,7 +46,7 @@ jetty-dbus = { version = "0.1.0", path = "crates/jetty-dbus" }
 jetty-tray = { version = "0.1.0", path = "crates/jetty-tray" }
 anyhow = "1"
 nix = { version = "0.32", default-features = false, features = ["user"] }
-rustix = { version = "1", default-features = false, features = ["std", "event", "process", "pipe", "fs", "net", "rand", "stdio", "time"] }
+rustix = { version = "1", default-features = false, features = ["std", "event", "process", "pipe", "fs", "net", "rand", "stdio", "system", "time"] }
 serde_json = "1"
 base64 = "0.22"
 tempfile = "3"

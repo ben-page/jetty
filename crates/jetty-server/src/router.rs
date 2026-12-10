@@ -270,6 +270,9 @@ pub(crate) struct Router {
     integration_dir: Option<IntegrationDir>,
     /// Integration for launches that do not say.
     shell_integration: bool,
+    /// This machine's host name: an OSC 7 folder from any other host is
+    /// not a local folder.
+    host_name: Option<String>,
     /// How long a re-run waits for the first prompt.
     rerun_prompt_timeout: Duration,
     /// Longest selection answered in full.
@@ -389,6 +392,7 @@ impl Router {
             pending_drop: None,
             integration_dir: cfg.integration_dir,
             shell_integration: cfg.shell_integration,
+            host_name: cfg.host_name,
             rerun_prompt_timeout: cfg.rerun_prompt_timeout,
             selection_limit: cfg.selection_limit,
             pending_input: HashMap::new(),

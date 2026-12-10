@@ -45,8 +45,8 @@ impl Sink for Events<'_> {
             }
             Event::TitleReset => self.out.push(TermEvent::ResetTitle),
             Event::Cwd(url) => {
-                if let Some(path) = cwd(&url) {
-                    self.out.push(TermEvent::Cwd(path));
+                if let Some((host, path)) = cwd(&url) {
+                    self.out.push(TermEvent::Cwd { host, path });
                 }
             }
             Event::ShellMark(mark) => push_shell_marks(&mark, |e| self.out.push(e)),
@@ -80,15 +80,28 @@ impl Sink for Events<'_> {
     }
 }
 
-/// Accepts `file://<host>/<percent-encoded absolute path>`; the host is ignored.
-pub(crate) fn cwd(url: &[u8]) -> Option<String> {
+/// Accepts `file://<host>/<percent-encoded absolute path>`, returning the host and the path.
+/// Neither may contain a control character.
+pub(crate) fn cwd(url: &[u8]) -> Option<(String, String)> {
     if url.len() > MAX_CWD_URL_BYTES {
         return None;
     }
     let rest = url.strip_prefix(b"file://")?;
     let slash = rest.iter().position(|&b| b == b'/')?;
+    let host = String::from_utf8(rest[..slash].to_vec()).ok()?;
     let path = String::from_utf8(percent_decode(&rest[slash..])?).ok()?;
-    (!path.chars().any(char::is_control)).then_some(path)
+    let clean = |s: &str| !s.chars().any(char::is_control);
+    (clean(&host) && clean(&path)).then_some((host, path))
+}
+
+/// Whether an OSC 7 host names this machine: empty, `localhost`, or `this_host` (the machine's
+/// host name, `None` when unknown), ignoring ASCII case. A folder reported from any other host
+/// (a shell over ssh) is not a local folder.
+#[must_use]
+pub fn is_local_host(host: &str, this_host: Option<&str>) -> bool {
+    host.is_empty()
+        || host.eq_ignore_ascii_case("localhost")
+        || this_host.is_some_and(|h| !h.is_empty() && host.eq_ignore_ascii_case(h))
 }
 
 /// Strips C0 (including ESC and DEL) and C1 control characters and caps the title at
@@ -107,7 +120,7 @@ mod tests {
     use jetty_protocol::MAX_TITLE;
     use jetty_vt::{Event, Notification, NotifySource, ProgressReport, ProgressState, Sink};
 
-    use super::{Events, MAX_CWD_URL_BYTES};
+    use super::{Events, MAX_CWD_URL_BYTES, is_local_host};
     use crate::EventBatch;
     use crate::TermEvent;
     use crate::notify::Osc99;
@@ -154,21 +167,44 @@ mod tests {
         );
     }
 
+    fn cwd_of(host: &str, path: &str) -> TermEvent {
+        TermEvent::Cwd {
+            host: host.into(),
+            path: path.into(),
+        }
+    }
+
     #[test]
-    fn cwd_takes_the_path_of_a_file_url_from_any_host() {
+    fn cwd_keeps_the_host_and_the_path_of_a_file_url() {
         let cwd = |u: &[u8]| run([Event::Cwd(u.to_vec())]);
         assert_eq!(
             cwd(b"file://h/home/u/my%20dir"),
-            [TermEvent::Cwd("/home/u/my dir".into())]
+            [cwd_of("h", "/home/u/my dir")]
         );
-        assert_eq!(cwd(b"file:///tmp/a"), [TermEvent::Cwd("/tmp/a".into())]);
+        assert_eq!(cwd(b"file:///tmp/a"), [cwd_of("", "/tmp/a")]);
         assert_eq!(cwd(b"http://h/x"), []);
         assert_eq!(cwd(b"file://h"), []);
         assert_eq!(cwd(b"file://h/a%zz"), []);
         assert_eq!(cwd(b"file://h/a%00b"), []);
+        assert_eq!(cwd(b"file://h\x01/a"), []);
+        assert_eq!(cwd(b"file://\xff/a"), []);
         let mut long = b"file:///".to_vec();
         long.resize(long.len() + MAX_CWD_URL_BYTES, b'a');
         assert_eq!(cwd(&long), []);
+    }
+
+    #[test]
+    fn a_host_is_local_when_empty_localhost_or_this_machine() {
+        assert!(is_local_host("", Some("box")));
+        assert!(is_local_host("localhost", Some("box")));
+        assert!(is_local_host("LocalHost", None));
+        assert!(is_local_host("box", Some("box")));
+        assert!(is_local_host("BOX", Some("box")));
+        assert!(is_local_host("", None));
+        assert!(!is_local_host("far", Some("box")));
+        assert!(!is_local_host("box.example.org", Some("box")));
+        assert!(!is_local_host("box", None));
+        assert!(!is_local_host("box", Some("")));
     }
 
     #[test]

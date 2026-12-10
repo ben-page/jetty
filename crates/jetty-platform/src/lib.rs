@@ -22,6 +22,7 @@ mod clock;
 #[cfg(all(target_os = "linux", feature = "desktop-settings"))]
 mod desktop;
 mod font;
+mod host;
 mod localtime;
 mod lock;
 mod open;
@@ -36,6 +37,7 @@ mod user;
 pub use activation::{Activator, MAX_ACTIVATION_TOKEN};
 pub use clock::monotonic_ns;
 pub use font::MonospaceFamilies;
+pub use host::host_name;
 pub use localtime::next_local_midnight;
 pub use lock::{ServerLock, StateLock, lock_server, lock_state};
 pub use open::open_url;

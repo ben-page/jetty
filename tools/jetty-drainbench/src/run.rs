@@ -58,6 +58,7 @@ fn server_config(cmd: String, scrollback: usize, state: &Path) -> ServerConfig {
         queue_budget: QueueBudget::default(),
         integration_dir: None,
         shell_integration: false,
+        host_name: None,
         rerun_prompt_timeout: Duration::from_secs(5),
         selection_limit: jetty_server::MAX_SELECTION_BYTES,
         context: Box::new(jetty_server::NoContext),

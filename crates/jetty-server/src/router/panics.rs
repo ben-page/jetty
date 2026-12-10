@@ -490,7 +490,11 @@ mod tests {
         let mut poll = std::time::Instant::now() + std::time::Duration::from_secs(60);
 
         let sink = ServerSink::new(Arc::default(), Arc::default(), Arc::clone(&r.pending), tx);
-        sink.events(term, vec![TermEvent::Cwd("/last/folder".to_owned())]);
+        let cwd = TermEvent::Cwd {
+            host: String::new(),
+            path: "/last/folder".to_owned(),
+        };
+        sink.events(term, vec![cwd]);
         sink.exited(term, Some(0));
         assert!(r.pending.holds(term));
 

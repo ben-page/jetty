@@ -26,8 +26,14 @@ pub enum TermEvent {
     Title(String),
     /// The program reset the window title.
     ResetTitle,
-    /// OSC 7 working-directory report.
-    Cwd(String),
+    /// OSC 7 working-directory report: the URL's host (empty for none) and its decoded path.
+    /// Whether the host is this machine is the consumer's call ([`is_local_host`](crate::is_local_host)).
+    Cwd {
+        /// The URL's host, as sent.
+        host: String,
+        /// The absolute path, percent-decoded.
+        path: String,
+    },
     /// Bell.
     Bell,
     /// OSC 133/633 shell mark (prompt, command start/end, command line).
