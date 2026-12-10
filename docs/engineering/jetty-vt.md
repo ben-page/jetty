@@ -14,8 +14,7 @@ parser -> dispatch -> ops -> state -> grid        leaves: config, event, width, 
 terminal: the public facade over all of it
 ```
 
-Each layer uses only the layers to its right, except that most operations still take the parser's `Sequence` (see
-`dispatch` below).
+Each layer uses only the layers to its right.
 
 - `grid` is storage: cells, styles, rows, scrollback, damage, and the primitives that keep their invariants (a wide
   character is two cells, a row's zero-width marks stay with their cells). It names nothing from `state`, `ops`,
@@ -23,15 +22,23 @@ Each layer uses only the layers to its right, except that most operations still 
 - `state` is what the terminal remembers: `State` holds the screens, modes, styles and one small struct per feature.
   It names nothing from `ops`.
 - `ops` is behavior, one module per family (cursor, erase, edit, print, replies, ...). An operation takes a `Ctx`
-  (the state, the event sink and the time of the feed) and changes state through the primitives below it.
-- `dispatch` only routes: the parser's actions to named operations through tables (C0, ESC, CSI, OSC, DCS, modes).
-  It does no work of a sequence and frames a few payloads. Where a parameter picks the operation, it decodes it
-  today for `CSI J`, `CSI n` (5 and 6), `CSI t` (18, and 22 and 23 with their title selector) and the modes. A mode
-  without a hook has its flag stored by dispatch; a mode with a hook leaves its flag to the hook, which may decline
-  to store it (DECCOLM). Every other operation takes the parser's `Sequence` and decodes its own parameters
-  (`CSI g`, `CSI K` and DECSCUSR still route by their first parameter there); typed arguments for those are deferred
-  to #312, which also covers routing `CSI g`, `CSI K` and DECSCUSR by operation and making `Cursor`'s fields
-  private.
+  (the state, the event sink and the time of the feed) and typed arguments, and changes state through the primitives
+  below it. No operation names the parser.
+- `dispatch` routes the parser's actions to named operations through tables (C0, ESC, CSI, OSC, DCS, modes) and
+  decodes their arguments; it does no work of a sequence and frames a few payloads. `Sequence` and `Params` stay in
+  `parser` and `dispatch`. Dispatch decodes:
+  - counts (CUU, CUD, CUF, CUB, CNL, CPL, VPR, HPR, CHT, CBT, SU, SD, ICH, DCH, IL, DL, ECH, REP and the kitty pop):
+    a `u16` where 0 or missing is 1; the op applies any clamp to the screen or line;
+  - positions (CHA, HPA, VPA, CUP, HVP, DECSTBM): 1-based parameters, 0 or missing 1, passed 0-based; DECSTBM's
+    bottom is `None` when missing or 0, and the op reads `None` or a row past the screen as the last row;
+  - selectors, as the op they pick: `CSI J`, `CSI K`, `CSI g`, `CSI n` (5 and 6), `CSI t` (18, and 22 and 23 with
+    their title selector, a `TitleParts`), DA1 and DA2 (only `Ps` 0), `CSI s` and `CSI u` (only without
+    parameters), DECSCUSR (a `CursorStyle`), XTMODKEYS (a `ModifyOtherKeys` level) and the kitty set mode (a
+    `KittySetMode`);
+  - values: the DECRQM mode number, the kitty flags (`KittyFlags`, a value past 255 read as 255) and the SGR
+    parameter groups, each a `&[u16]` of a parameter and its sub-parameters;
+  - the modes: a mode without a hook has its flag stored by dispatch; a mode with a hook leaves its flag to the
+    hook, which may decline to store it (DECCOLM).
 - `parser` turns bytes into actions with a table-driven state machine and decodes UTF-8. It knows no terminal state.
 - The leaves have no dependencies on the layers: `config` and `event` are the embedder's vocabulary, `width` pins the
   Unicode width table, `flags` is the bit-set macro.
@@ -65,7 +72,10 @@ over the screens. Input goes the other way: `encode_key`, `encode_paste`, `encod
   field, so a field added to either does not compile until its reset says what RIS does with it.
 - **`input` and `query` take the narrowest state they need** (`&Modes`, `KittyFlags`, `&Screens`), not `State`, so they
   cannot change anything and are tested without a terminal.
-- **Operations name `parser::Sequence`** only as the shape of their parameters; they never drive the parser.
+- **`Cursor` keeps its rules behind private fields**: every move clears a pending wrap except a tab's
+  (`Cursor::tab_to`), a wrap becomes pending only when printing passes the last column (`Cursor::advance`), and the
+  pen and erase style change together (`Cursor::set_pens`). The cursor does not know the screen's size, so callers
+  clamp the place they give it (`ops::cursor::go_to`).
 - **The public API is one curated list** in `lib.rs`; everything else is `pub(crate)` or private.
 
 ## Invariants
@@ -282,7 +292,7 @@ line, so history rows joined to that line can move onto the screen; scrollback i
 column a wide character becomes two blanks, so no later offset shifts.
 
 **`GridCursor`.** `grid` cannot name `state`, so the cursor crosses the boundary as a `GridCursor` (row, column,
-pending wrap) that `ops::resize` builds and unpacks.
+pending wrap) that `Cursor::grid_cursor` builds and `Cursor::follow_grid` unpacks.
 
 ## Queries and shell marks (plan 06)
 

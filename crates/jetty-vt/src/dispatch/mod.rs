@@ -1,7 +1,8 @@
 //! Routing: the parser's actions to named operations in `ops`.
 //!
 //! One file per family holds the routing table as `match` arms in the order of the inventory. Nothing here does the
-//! work of a sequence; it picks the operation, stores mode flags, and frames a few payloads. A sequence that no row
+//! work of a sequence; it picks the operation, decodes its typed arguments from the parameters (defaults applied),
+//! stores mode flags, and frames a few payloads. The parser's `Sequence` goes no further. A sequence that no row
 //! matches is consumed and does nothing.
 
 mod control;
