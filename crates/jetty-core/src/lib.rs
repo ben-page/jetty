@@ -52,6 +52,6 @@ pub use ports::{
 };
 pub use session::{AgentSessionRef, RECENTLY_CLOSED_CAP, RecentlyClosed, SessionRecord};
 pub use status::{
-    BlockedKind, MAX_RECORDS, ReportState, Status, StatusEngine, StatusInput, StatusReport,
-    StatusThresholds, loudest,
+    MAX_RECORDS, ReportState, Status, StatusEngine, StatusInput, StatusReport, StatusThresholds,
+    loudest,
 };

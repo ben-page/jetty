@@ -500,8 +500,6 @@ mod tests {
         StatusInput::Report(StatusReport {
             state,
             id: None,
-            kind: None,
-            progress: None,
             app: None,
             title: None,
             msg: None,

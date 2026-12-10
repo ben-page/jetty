@@ -57,8 +57,6 @@ pub struct TerminalInfo {
     pub title: String,
     /// Last known working folder and how it is known.
     pub cwd: Cwd,
-    /// Whether the process has exited.
-    pub exited: bool,
     /// The shell's command cycle, from integration marks.
     pub command: CommandState,
     /// The profile the terminal was launched from, if any.

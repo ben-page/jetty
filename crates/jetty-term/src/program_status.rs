@@ -2,9 +2,9 @@
 //!
 //! Keys are `[a-z]+`, values `[A-Za-z0-9_.,+/=-]*`; `title` and `msg` are base64 UTF-8. A
 //! report that breaks a limit, fails to decode, or holds a control character is discarded
-//! whole; unknown keys are ignored and malformed pairs skipped.
+//! whole; unknown keys (`kind` and `progress` among them) are ignored and malformed pairs skipped.
 
-use jetty_core::{BlockedKind, ReportState, StatusReport};
+use jetty_core::{ReportState, StatusReport};
 
 use crate::decode::base64_decode;
 
@@ -35,8 +35,6 @@ pub(crate) fn parse_program_status(payload: &[u8]) -> Option<StatusReport> {
         return None;
     }
     let mut state = None;
-    let mut kind = None;
-    let mut progress = None;
     let mut id = None;
     let mut app = None;
     let mut title = None;
@@ -54,8 +52,6 @@ pub(crate) fn parse_program_status(payload: &[u8]) -> Option<StatusReport> {
         }
         match key {
             b"state" => state = parse_state(value),
-            b"kind" => kind = parse_kind(value),
-            b"progress" => progress = parse_progress(value),
             b"id" => id = Some(parse_id(value)?),
             b"app" => app = Some(parse_app(value)?),
             b"title" => title = Some(decode_text(value, MAX_STATUS_TITLE_BYTES)?),
@@ -67,8 +63,6 @@ pub(crate) fn parse_program_status(payload: &[u8]) -> Option<StatusReport> {
     Some(StatusReport {
         state,
         id,
-        kind: kind.filter(|_| state == ReportState::Blocked),
-        progress: progress.filter(|_| matches!(state, ReportState::Working | ReportState::Blocked)),
         app,
         title,
         msg,
@@ -90,23 +84,6 @@ fn parse_state(v: &[u8]) -> Option<ReportState> {
         b"clear" => ReportState::Clear,
         _ => return None,
     })
-}
-
-fn parse_kind(v: &[u8]) -> Option<BlockedKind> {
-    Some(match v {
-        b"permission" => BlockedKind::Permission,
-        b"question" => BlockedKind::Question,
-        b"auth" => BlockedKind::Auth,
-        _ => return None,
-    })
-}
-
-fn parse_progress(v: &[u8]) -> Option<u8> {
-    str::from_utf8(v)
-        .ok()?
-        .parse::<u8>()
-        .ok()
-        .filter(|&p| p <= 100)
 }
 
 /// `seg/seg`, segments `[A-Za-z0-9_.+-]{1,32}`, at most 8 levels and 128 bytes.

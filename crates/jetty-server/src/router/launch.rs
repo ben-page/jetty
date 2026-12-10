@@ -4,7 +4,7 @@
 //! `rerun.rs`), and the notice for a launched command that fails at once.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use jetty_core::{
     AdapterId, CommandEvent, Effect, Launch, ShellMark, StatusInput, TerminalContext, TerminalId,
@@ -19,13 +19,6 @@ use super::{INITIAL_SIZE, Router};
 
 /// A launched command that exits non-zero sooner than this gets a notice.
 const QUICK_EXIT: Duration = Duration::from_secs(2);
-
-/// Unix time in milliseconds.
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
 
 /// The model's launch for a client's resolved profile. The folder is chosen
 /// separately ([`Router::launch_cwd`]).
@@ -276,7 +269,7 @@ impl Router {
     /// [`on_command_event`](Self::on_command_event).
     pub(super) fn shell_mark(&mut self, t: TerminalId, mark: ShellMark) {
         let mut events = Vec::new();
-        self.model.shell_mark(t, mark, now_ms(), &mut events);
+        self.model.shell_mark(t, mark, &mut events);
         for ev in &events {
             self.on_command_event(t, ev);
         }
@@ -288,10 +281,10 @@ impl Router {
     /// switched branches) and readies a pending re-run.
     pub(super) fn on_command_event(&mut self, t: TerminalId, ev: &CommandEvent) {
         self.status_input(t, StatusInput::Command(ev.clone()));
-        if matches!(ev, CommandEvent::Prompt { .. }) {
+        if matches!(ev, CommandEvent::Prompt) {
             self.context.refresh(t);
         }
-        let CommandEvent::Prompt { .. } = ev else {
+        let CommandEvent::Prompt = ev else {
             return;
         };
         let Some(p) = self.pending_input.get_mut(&t) else {

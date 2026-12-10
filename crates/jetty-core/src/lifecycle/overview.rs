@@ -49,12 +49,10 @@ impl Model {
     }
 
     /// Selects `t`'s tab and focuses it, or shows the scratch terminal if `t` is the scratch. `None` if `t` is
-    /// unknown or has exited. Changes the model only: a detached workspace stays detached.
+    /// unknown. Changes the model only: a detached workspace stays detached.
     pub fn reveal(&mut self, t: TerminalId) -> Option<(WorkspaceId, Vec<Effect>)> {
         checked!(self, {
-            if self.terminals.get(&t)?.exited {
-                return None;
-            }
+            self.terminals.get(&t)?;
             let ws = self.workspace_of(t)?;
             let wk = self.workspaces.get_mut(&ws)?;
             if let Some(scratch) = wk.scratch.as_mut().filter(|s| s.terminal == t) {

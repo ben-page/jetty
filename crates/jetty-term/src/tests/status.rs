@@ -6,8 +6,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 
 use jetty_core::{
-    BlockedKind, MAX_NOTIFY_BODY, MAX_NOTIFY_TITLE, NotifySource, Occasion, ReportState,
-    StatusReport, TerminalNotification, Urgency,
+    MAX_NOTIFY_BODY, MAX_NOTIFY_TITLE, NotifySource, Occasion, ReportState, StatusReport,
+    TerminalNotification, Urgency,
 };
 
 use super::{fed, feed, feed_bytes, screen_text, term, writes};
@@ -28,8 +28,6 @@ fn report(state: ReportState) -> StatusReport {
     StatusReport {
         state,
         id: None,
-        kind: None,
-        progress: None,
         app: None,
         title: None,
         msg: None,
@@ -56,14 +54,49 @@ fn program_status_report_parses_fields() {
     let want = TermEvent::ProgramStatus(StatusReport {
         state: ReportState::Blocked,
         id: Some("a/b".into()),
-        kind: Some(BlockedKind::Permission),
-        progress: Some(40),
         app: Some("claude-code".into()),
         title: Some("fix-auth".into()),
         msg: Some("Allow rm?".into()),
     });
     assert_eq!(feed(&mut t, &osc(&payload)), vec![want.clone()]);
     assert_eq!(feed(&mut t, &format!("\x1b]{payload}\x07")), vec![want]);
+}
+
+#[test]
+fn kind_and_progress_keys_do_not_change_a_report() {
+    let mut t = term();
+    let base = format!(
+        "7501;state=blocked:app=claude-code:id=a/b:msg={}:title={}",
+        b64("Allow rm?"),
+        b64("fix-auth")
+    );
+    let fields = |r: &StatusReport| {
+        (
+            r.state,
+            r.id.clone(),
+            r.app.clone(),
+            r.title.clone(),
+            r.msg.clone(),
+        )
+    };
+    let plain: Vec<_> = statuses(&feed(&mut t, &osc(&base)))
+        .iter()
+        .map(fields)
+        .collect();
+    assert_eq!(plain.len(), 1);
+    for extra in [
+        "kind=permission",
+        "progress=40",
+        "kind=permission:progress=40",
+        "kind=nope",
+        "progress=101",
+    ] {
+        let got: Vec<_> = statuses(&feed(&mut t, &osc(&format!("{base}:{extra}"))))
+            .iter()
+            .map(fields)
+            .collect();
+        assert_eq!(got, plain, "{extra}");
+    }
 }
 
 #[test]
@@ -129,13 +162,6 @@ fn program_status_rejects_control_chars_and_oversize() {
     // Unpadded base64 decodes too.
     let r = one("7501;state=done:msg=aGk".into());
     assert_eq!(r.msg.as_deref(), Some("hi"));
-
-    let r = one("7501;state=blocked:kind=nope".into());
-    assert_eq!((r.state, r.kind), (ReportState::Blocked, None));
-    let r = one("7501;state=working:progress=101".into());
-    assert_eq!((r.state, r.progress), (ReportState::Working, None));
-    let r = one("7501;state=working:progress=100".into());
-    assert_eq!(r.progress, Some(100));
 }
 
 #[test]

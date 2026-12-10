@@ -188,8 +188,6 @@ mod tests {
         let blocked = StatusInput::Report(StatusReport {
             state: ReportState::Blocked,
             id: None,
-            kind: None,
-            progress: None,
             app: None,
             title: None,
             msg: Some("approve?".into()),

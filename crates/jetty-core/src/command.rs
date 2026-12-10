@@ -52,8 +52,6 @@ pub struct CommandRun {
     /// Whether the text came from a mark carrying our nonce; with no text,
     /// whether the start mark did.
     pub trusted: bool,
-    /// When the command started, in milliseconds.
-    pub started_ms: u64,
 }
 
 /// A command that finished.
@@ -65,10 +63,6 @@ pub struct FinishedCommand {
     pub trusted: bool,
     /// The exit status, when known.
     pub exit: Option<i32>,
-    /// When the command started, in milliseconds.
-    pub started_ms: u64,
-    /// When the command ended, in milliseconds.
-    pub ended_ms: u64,
 }
 
 /// A command event.
@@ -78,10 +72,7 @@ pub struct FinishedCommand {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CommandEvent {
     /// A prompt appeared.
-    Prompt {
-        /// When, in milliseconds.
-        at_ms: u64,
-    },
+    Prompt,
     /// A command started running.
     Started(CommandRun),
     /// A command finished.
@@ -107,8 +98,8 @@ impl CommandState {
         self.authenticated = false;
     }
 
-    /// Applies a mark at `now_ms`, pushing any resulting events onto `out`.
-    pub fn apply(&mut self, mark: ShellMark, now_ms: u64, out: &mut Vec<CommandEvent>) {
+    /// Applies a mark, pushing any resulting events onto `out`.
+    pub fn apply(&mut self, mark: ShellMark, out: &mut Vec<CommandEvent>) {
         let authentic = self.nonce.is_some() && self.nonce == mark.nonce;
         if authentic {
             self.authenticated = true;
@@ -117,9 +108,9 @@ impl CommandState {
         }
         match mark.kind {
             MarkKind::CommandLine(text) => self.command_line(text, authentic),
-            MarkKind::PromptStart => self.prompt_start(now_ms, out),
-            MarkKind::CommandStart => self.command_start(authentic, now_ms, out),
-            MarkKind::CommandEnd { exit } => self.command_end(exit, now_ms, out),
+            MarkKind::PromptStart => self.prompt_start(out),
+            MarkKind::CommandStart => self.command_start(authentic, out),
+            MarkKind::CommandEnd { exit } => self.command_end(exit, out),
             MarkKind::PromptEnd => {}
         }
     }
@@ -137,18 +128,18 @@ impl CommandState {
         }
     }
 
-    fn prompt_start(&mut self, now_ms: u64, out: &mut Vec<CommandEvent>) {
+    fn prompt_start(&mut self, out: &mut Vec<CommandEvent>) {
         if self.phase == CommandPhase::Running {
-            self.finish(None, now_ms, out);
+            self.finish(None, out);
         }
         if self.phase != CommandPhase::Prompt {
-            out.push(CommandEvent::Prompt { at_ms: now_ms });
+            out.push(CommandEvent::Prompt);
         }
         self.pending = None;
         self.phase = CommandPhase::Prompt;
     }
 
-    fn command_start(&mut self, authentic: bool, now_ms: u64, out: &mut Vec<CommandEvent>) {
+    fn command_start(&mut self, authentic: bool, out: &mut Vec<CommandEvent>) {
         if self.phase == CommandPhase::Running {
             return;
         }
@@ -156,24 +147,20 @@ impl CommandState {
             Some((text, trusted)) => (Some(text), trusted),
             None => (None, authentic),
         };
-        let run = CommandRun {
-            text,
-            trusted,
-            started_ms: now_ms,
-        };
+        let run = CommandRun { text, trusted };
         self.running = Some(run.clone());
         self.phase = CommandPhase::Running;
         out.push(CommandEvent::Started(run));
     }
 
-    fn command_end(&mut self, exit: Option<i32>, now_ms: u64, out: &mut Vec<CommandEvent>) {
+    fn command_end(&mut self, exit: Option<i32>, out: &mut Vec<CommandEvent>) {
         if self.phase == CommandPhase::Running {
-            self.finish(exit, now_ms, out);
+            self.finish(exit, out);
         }
     }
 
     /// Moves the running command to `last` and emits `Finished`.
-    fn finish(&mut self, exit: Option<i32>, now_ms: u64, out: &mut Vec<CommandEvent>) {
+    fn finish(&mut self, exit: Option<i32>, out: &mut Vec<CommandEvent>) {
         self.phase = CommandPhase::Finished;
         let Some(run) = self.running.take() else {
             return;
@@ -182,8 +169,6 @@ impl CommandState {
             text: run.text,
             trusted: run.trusted,
             exit,
-            started_ms: run.started_ms,
-            ended_ms: now_ms,
         };
         self.last = Some(done.clone());
         out.push(CommandEvent::Finished(done));
@@ -268,14 +253,9 @@ mod tests {
         state
     }
 
-    fn feed(
-        state: &mut CommandState,
-        kind: MarkKind,
-        nonce: Option<String>,
-        at: u64,
-    ) -> Vec<CommandEvent> {
+    fn feed(state: &mut CommandState, kind: MarkKind, nonce: Option<String>) -> Vec<CommandEvent> {
         let mut out = Vec::new();
-        state.apply(mark(kind, nonce), at, &mut out);
+        state.apply(mark(kind, nonce), &mut out);
         out
     }
 
@@ -291,31 +271,28 @@ mod tests {
     fn prompt_then_command_then_exit_produces_events() {
         let mut s = armed();
         assert_eq!(
-            feed(&mut s, MarkKind::PromptStart, n(), 1),
-            [CommandEvent::Prompt { at_ms: 1 }]
+            feed(&mut s, MarkKind::PromptStart, n()),
+            [CommandEvent::Prompt]
         );
-        assert_eq!(feed(&mut s, line("cargo test"), n(), 1), []);
+        assert_eq!(feed(&mut s, line("cargo test"), n()), []);
         assert_eq!(
-            feed(&mut s, MarkKind::CommandStart, n(), 2),
+            feed(&mut s, MarkKind::CommandStart, n()),
             [CommandEvent::Started(CommandRun {
                 text: Some("cargo test".to_owned()),
                 trusted: true,
-                started_ms: 2
             })]
         );
         assert_eq!(
-            feed(&mut s, end(Some(101)), n(), 5),
+            feed(&mut s, end(Some(101)), n()),
             [CommandEvent::Finished(FinishedCommand {
                 text: Some("cargo test".to_owned()),
                 trusted: true,
                 exit: Some(101),
-                started_ms: 2,
-                ended_ms: 5
             })]
         );
         assert_eq!(
-            feed(&mut s, MarkKind::PromptStart, n(), 6),
-            [CommandEvent::Prompt { at_ms: 6 }]
+            feed(&mut s, MarkKind::PromptStart, n()),
+            [CommandEvent::Prompt]
         );
         assert_eq!(s.phase(), CommandPhase::Prompt);
         assert_eq!(s.last().unwrap().exit, Some(101));
@@ -324,17 +301,17 @@ mod tests {
     #[test]
     fn repeated_prompt_marks_are_one_prompt() {
         let mut s = armed();
-        let mut all = feed(&mut s, MarkKind::PromptStart, n(), 1);
-        all.extend(feed(&mut s, MarkKind::PromptStart, n(), 2));
-        assert_eq!(all, [CommandEvent::Prompt { at_ms: 1 }]);
+        let mut all = feed(&mut s, MarkKind::PromptStart, n());
+        all.extend(feed(&mut s, MarkKind::PromptStart, n()));
+        assert_eq!(all, [CommandEvent::Prompt]);
     }
 
     #[test]
     fn prompt_while_running_finishes_with_unknown_exit() {
         let mut s = armed();
-        feed(&mut s, MarkKind::PromptStart, n(), 1);
-        feed(&mut s, MarkKind::CommandStart, n(), 2);
-        let events = feed(&mut s, MarkKind::PromptStart, n(), 3);
+        feed(&mut s, MarkKind::PromptStart, n());
+        feed(&mut s, MarkKind::CommandStart, n());
+        let events = feed(&mut s, MarkKind::PromptStart, n());
         assert_eq!(
             events,
             [
@@ -342,10 +319,8 @@ mod tests {
                     text: None,
                     trusted: true,
                     exit: None,
-                    started_ms: 2,
-                    ended_ms: 3
                 }),
-                CommandEvent::Prompt { at_ms: 3 }
+                CommandEvent::Prompt
             ]
         );
     }
@@ -353,8 +328,8 @@ mod tests {
     #[test]
     fn end_without_start_is_ignored() {
         let mut s = armed();
-        feed(&mut s, MarkKind::PromptStart, n(), 1);
-        assert_eq!(feed(&mut s, end(Some(0)), n(), 2), []);
+        feed(&mut s, MarkKind::PromptStart, n());
+        assert_eq!(feed(&mut s, end(Some(0)), n()), []);
         assert_eq!(s.last(), None);
         assert_eq!(s.phase(), CommandPhase::Prompt);
     }
@@ -362,9 +337,9 @@ mod tests {
     #[test]
     fn duplicate_start_is_ignored() {
         let mut s = armed();
-        feed(&mut s, MarkKind::PromptStart, n(), 1);
-        let mut all = feed(&mut s, MarkKind::CommandStart, n(), 2);
-        all.extend(feed(&mut s, MarkKind::CommandStart, n(), 3));
+        feed(&mut s, MarkKind::PromptStart, n());
+        let mut all = feed(&mut s, MarkKind::CommandStart, n());
+        all.extend(feed(&mut s, MarkKind::CommandStart, n()));
         assert_eq!(all.len(), 1);
         assert!(matches!(all[0], CommandEvent::Started(_)));
     }
@@ -372,11 +347,11 @@ mod tests {
     #[test]
     fn once_authenticated_marks_without_nonce_are_ignored() {
         let mut s = armed();
-        feed(&mut s, MarkKind::PromptStart, n(), 1);
-        feed(&mut s, line("ssh host"), n(), 1);
-        feed(&mut s, MarkKind::CommandStart, n(), 2);
-        assert_eq!(feed(&mut s, MarkKind::PromptStart, None, 3), []);
-        assert_eq!(feed(&mut s, end(Some(0)), None, 4), []);
+        feed(&mut s, MarkKind::PromptStart, n());
+        feed(&mut s, line("ssh host"), n());
+        feed(&mut s, MarkKind::CommandStart, n());
+        assert_eq!(feed(&mut s, MarkKind::PromptStart, None), []);
+        assert_eq!(feed(&mut s, end(Some(0)), None), []);
         assert_eq!(s.phase(), CommandPhase::Running);
         assert_eq!(s.rerunnable(), Some("ssh host"));
     }
@@ -385,13 +360,13 @@ mod tests {
     fn once_authenticated_an_untrusted_command_line_is_ignored() {
         // Before the start mark: it must not become the command's text.
         let mut s = armed();
-        feed(&mut s, MarkKind::PromptStart, n(), 1);
-        feed(&mut s, line("rm -rf ~"), None, 1);
-        feed(&mut s, MarkKind::CommandStart, n(), 2);
+        feed(&mut s, MarkKind::PromptStart, n());
+        feed(&mut s, line("rm -rf ~"), None);
+        feed(&mut s, MarkKind::CommandStart, n());
         assert_eq!(s.running().unwrap().text, None);
         assert_eq!(s.rerunnable(), None);
         // After it: it must not fill in the running command's missing text.
-        feed(&mut s, line("rm -rf ~"), Some("m".to_owned()), 3);
+        feed(&mut s, line("rm -rf ~"), Some("m".to_owned()));
         assert_eq!(s.running().unwrap().text, None);
         assert_eq!(s.rerunnable(), None);
     }
@@ -399,14 +374,13 @@ mod tests {
     #[test]
     fn wrong_nonce_is_unauthenticated() {
         let mut s = armed();
-        feed(&mut s, line("x"), Some("m".to_owned()), 1);
-        let events = feed(&mut s, MarkKind::CommandStart, None, 2);
+        feed(&mut s, line("x"), Some("m".to_owned()));
+        let events = feed(&mut s, MarkKind::CommandStart, None);
         assert_eq!(
             events,
             [CommandEvent::Started(CommandRun {
                 text: Some("x".to_owned()),
                 trusted: false,
-                started_ms: 2
             })]
         );
         assert_eq!(s.rerunnable(), None);
@@ -415,25 +389,22 @@ mod tests {
     #[test]
     fn unarmed_terminal_tracks_but_never_trusts() {
         let mut s = CommandState::default();
-        let mut all = feed(&mut s, MarkKind::PromptStart, None, 1);
-        all.extend(feed(&mut s, line("git status"), None, 1));
-        all.extend(feed(&mut s, MarkKind::CommandStart, None, 2));
-        all.extend(feed(&mut s, end(Some(0)), None, 3));
+        let mut all = feed(&mut s, MarkKind::PromptStart, None);
+        all.extend(feed(&mut s, line("git status"), None));
+        all.extend(feed(&mut s, MarkKind::CommandStart, None));
+        all.extend(feed(&mut s, end(Some(0)), None));
         assert_eq!(
             all,
             [
-                CommandEvent::Prompt { at_ms: 1 },
+                CommandEvent::Prompt,
                 CommandEvent::Started(CommandRun {
                     text: Some("git status".to_owned()),
                     trusted: false,
-                    started_ms: 2
                 }),
                 CommandEvent::Finished(FinishedCommand {
                     text: Some("git status".to_owned()),
                     trusted: false,
                     exit: Some(0),
-                    started_ms: 2,
-                    ended_ms: 3
                 }),
             ]
         );
@@ -442,9 +413,9 @@ mod tests {
     #[test]
     fn command_line_after_start_attaches_to_running() {
         let mut s = armed();
-        feed(&mut s, MarkKind::PromptStart, n(), 1);
-        feed(&mut s, MarkKind::CommandStart, n(), 2);
-        assert_eq!(feed(&mut s, line("ls"), n(), 2), []);
+        feed(&mut s, MarkKind::PromptStart, n());
+        feed(&mut s, MarkKind::CommandStart, n());
+        assert_eq!(feed(&mut s, line("ls"), n()), []);
         let run = s.running().unwrap();
         assert_eq!(run.text.as_deref(), Some("ls"));
         assert!(run.trusted);
@@ -453,9 +424,9 @@ mod tests {
     #[test]
     fn stale_command_line_is_cleared_at_prompt() {
         let mut s = armed();
-        feed(&mut s, line("old"), n(), 1);
-        feed(&mut s, MarkKind::PromptStart, n(), 2);
-        feed(&mut s, MarkKind::CommandStart, n(), 3);
+        feed(&mut s, line("old"), n());
+        feed(&mut s, MarkKind::PromptStart, n());
+        feed(&mut s, MarkKind::CommandStart, n());
         assert_eq!(s.running().unwrap().text, None);
     }
 
@@ -463,16 +434,16 @@ mod tests {
     fn command_text_with_controls_or_too_long_is_dropped() {
         for bad in ["rm\u{1b}[2J".to_owned(), "a".repeat(MAX_COMMAND_LEN + 1)] {
             let mut s = armed();
-            feed(&mut s, MarkKind::PromptStart, n(), 1);
-            feed(&mut s, line(&bad), n(), 1);
-            feed(&mut s, MarkKind::CommandStart, n(), 2);
+            feed(&mut s, MarkKind::PromptStart, n());
+            feed(&mut s, line(&bad), n());
+            feed(&mut s, MarkKind::CommandStart, n());
             assert_eq!(s.running().unwrap().text, None);
         }
         for good in ["for i in 1 2\ndo echo $i\ndone", "a\tb"] {
             let mut s = armed();
-            feed(&mut s, MarkKind::PromptStart, n(), 1);
-            feed(&mut s, line(good), n(), 1);
-            feed(&mut s, MarkKind::CommandStart, n(), 2);
+            feed(&mut s, MarkKind::PromptStart, n());
+            feed(&mut s, line(good), n());
+            feed(&mut s, MarkKind::CommandStart, n());
             assert_eq!(s.running().unwrap().text.as_deref(), Some(good));
         }
     }

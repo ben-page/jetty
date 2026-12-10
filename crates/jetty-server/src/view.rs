@@ -587,8 +587,6 @@ mod tests {
         let report = StatusInput::Report(StatusReport {
             state: ReportState::Working,
             id: None,
-            kind: None,
-            progress: None,
             app: Some("tool".into()),
             title: Some("indexing".into()),
             msg: None,
@@ -636,8 +634,6 @@ mod tests {
             StatusInput::Report(StatusReport {
                 state,
                 id: None,
-                kind: None,
-                progress: None,
                 app: None,
                 title: None,
                 msg,

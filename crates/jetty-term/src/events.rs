@@ -411,8 +411,6 @@ mod tests {
             [TermEvent::ProgramStatus(StatusReport {
                 state: ReportState::Working,
                 id: None,
-                kind: None,
-                progress: Some(40),
                 app: None,
                 title: None,
                 msg: None,

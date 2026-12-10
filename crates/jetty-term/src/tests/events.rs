@@ -265,8 +265,6 @@ fn policy_oscs() -> (String, Vec<TermEvent>, Vec<u8>) {
         TermEvent::ProgramStatus(StatusReport {
             state: ReportState::Idle,
             id: None,
-            kind: None,
-            progress: None,
             app: None,
             title: None,
             msg: None,

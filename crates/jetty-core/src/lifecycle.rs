@@ -324,7 +324,6 @@ impl Model {
                 id,
                 title: DEFAULT_TITLE.to_owned(),
                 cwd: cwd.map_or(Cwd::Unknown, Cwd::Observed),
-                exited: false,
                 command: CommandState::default(),
                 profile: launch.profile.clone(),
                 agent: launch.agent.clone(),
@@ -865,7 +864,7 @@ pub(super) mod test_support {
                 kind,
                 nonce: Some("n".into()),
             };
-            m.shell_mark(t, mark, 0, &mut out);
+            m.shell_mark(t, mark, &mut out);
         }
     }
 }

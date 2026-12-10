@@ -249,7 +249,7 @@ pub(super) fn apply(m: &mut Model, op: &str, a: Args) {
         "select_tab" => drop(m.select_tab(a.ws, a.index)),
         "move_tab" => drop(m.move_tab(a.ws, a.index, a.index2)),
         "arm_shell_integration" => m.arm_shell_integration(a.t, "n".into()),
-        "shell_mark" => m.shell_mark(a.t, mark, a.now, &mut Vec::new()),
+        "shell_mark" => m.shell_mark(a.t, mark, &mut Vec::new()),
         "end_workspace" => drop(m.end_workspace(a.ws, a.now)),
         "set_attention" => drop(m.set_attention(a.t, a.attention)),
         "reveal" => drop(m.reveal(a.t)),

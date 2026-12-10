@@ -19,16 +19,10 @@ impl Model {
 
     /// Applies a shell mark to a terminal's command state, pushing resulting
     /// events onto `out`; unknown terminals are ignored.
-    pub fn shell_mark(
-        &mut self,
-        t: TerminalId,
-        mark: ShellMark,
-        now_ms: u64,
-        out: &mut Vec<CommandEvent>,
-    ) {
+    pub fn shell_mark(&mut self, t: TerminalId, mark: ShellMark, out: &mut Vec<CommandEvent>) {
         checked!(self, {
             if let Some(info) = self.terminals.get_mut(&t) {
-                info.command.apply(mark, now_ms, out);
+                info.command.apply(mark, out);
             }
         });
     }
@@ -80,7 +74,7 @@ mod tests {
             MarkKind::CommandEnd { exit: Some(0) },
             MarkKind::PromptStart,
         ] {
-            m.shell_mark(t, mark(kind), 0, &mut out);
+            m.shell_mark(t, mark(kind), &mut out);
         }
         m.close_terminal(t, 5);
         assert_eq!(m.recently_closed()[0].last_command, None);
@@ -226,12 +220,7 @@ mod tests {
         let mut m = Model::new(vec![]);
         let mut out = Vec::new();
         m.arm_shell_integration(TerminalId::from(99), "n".into());
-        m.shell_mark(
-            TerminalId::from(99),
-            mark(MarkKind::PromptStart),
-            0,
-            &mut out,
-        );
+        m.shell_mark(TerminalId::from(99), mark(MarkKind::PromptStart), &mut out);
         assert_eq!(out, Vec::new());
     }
 }

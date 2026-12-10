@@ -71,17 +71,6 @@ pub enum ReportState {
     Clear,
 }
 
-/// Why a program is blocked.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BlockedKind {
-    /// It wants a permission.
-    Permission,
-    /// It asks a question.
-    Question,
-    /// It needs authentication.
-    Auth,
-}
-
 /// A validated status report.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatusReport {
@@ -89,10 +78,6 @@ pub struct StatusReport {
     pub state: ReportState,
     /// The record id; `/` separates levels. `None` is the root record.
     pub id: Option<String>,
-    /// Why it is blocked, when it is.
-    pub kind: Option<BlockedKind>,
-    /// Progress, 0 to 100.
-    pub progress: Option<u8>,
     /// The program's name.
     pub app: Option<String>,
     /// The program's title for this terminal.
@@ -350,7 +335,7 @@ impl StatusEngine {
                     self.attention = Some(Attention { text: None });
                 }
             }
-            StatusInput::Command(CommandEvent::Prompt { .. }) => {
+            StatusInput::Command(CommandEvent::Prompt) => {
                 self.command = None;
                 self.shell_in_foreground();
             }
@@ -522,8 +507,6 @@ mod tests {
         StatusReport {
             state,
             id: id.map(str::to_owned),
-            kind: None,
-            progress: None,
             app: None,
             title: None,
             msg: None,
@@ -538,7 +521,6 @@ mod tests {
         StatusInput::Command(CommandEvent::Started(CommandRun {
             text: None,
             trusted: false,
-            started_ms: 1_000,
         }))
     }
 
@@ -547,13 +529,11 @@ mod tests {
             text: None,
             trusted: false,
             exit,
-            started_ms: 1_000,
-            ended_ms: 13_000,
         }))
     }
 
     fn prompt() -> StatusInput {
-        StatusInput::Command(CommandEvent::Prompt { at_ms: 0 })
+        StatusInput::Command(CommandEvent::Prompt)
     }
 
     #[test]
