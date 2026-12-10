@@ -1,6 +1,7 @@
 //! Moving tabs between windows by dragging (pure, tested): where a dragged
 //! tab was released, whether this window claims a tab another window
-//! dropped, and where a claimed tab goes in the tab bar.
+//! dropped, where a claimed tab goes in the tab bar, and where the tabs are
+//! drawn while a dragged tab's slot is open ([`flow`]).
 //!
 //! Wayland gives no global pointer position, so a window cannot tell which
 //! other window a tab was dropped on. Instead the source window reports a
@@ -123,7 +124,7 @@ pub fn insert_index(tab_rects: &[Rect], pos: Pos2) -> Option<usize> {
 
 /// The gap beside tab `index`, drawn at `tab`, that a drop at `pos` hits:
 /// `index` (before it) on its left half, `index + 1` (after it) otherwise.
-/// [`insert_index`] and the tab bar's drop outline share it.
+/// [`insert_index`] places a drop by it.
 #[must_use]
 pub fn gap_beside(index: usize, tab: Rect, pos: Pos2) -> usize {
     if pos.x < tab.center().x {
@@ -133,11 +134,179 @@ pub fn gap_beside(index: usize, tab: Rect, pos: Pos2) -> usize {
     }
 }
 
+/// The slot a dragged tab opens in the tab bar while over it: the tab at
+/// index `dragged` leaves its place and an empty slot its width opens at
+/// gap `gap` (counted before the tab leaves the list, as [`insert_index`]
+/// counts). In either gap beside the tab, the slot is where the tab was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Slot {
+    /// The dragged tab's index.
+    pub dragged: usize,
+    /// The gap the slot opens at.
+    pub gap: usize,
+}
+
+/// Where an item of the tab bar is drawn: its row, and its offset from the
+/// row's start.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Place {
+    /// The row, counted from the first.
+    pub row: usize,
+    /// The offset from the row's start, in points.
+    pub x: f32,
+}
+
+/// Lays out tabs of `widths` (each with its gap) as the tab bar draws them:
+/// with `wrap`, rows filled greedily left to right to at most `available`
+/// (a tab wider than that gets a row of its own), as
+/// [`crate::tabs::tab_rows_into`] splits them; without, one row. At most
+/// `max_rows` rows: the last row takes whatever is left.
+///
+/// With a [`Slot`], the dragged tab leaves its place, the others close up
+/// and the slot opens at its gap; the dragged tab's place is the slot's.
+/// `places` is cleared and refilled, one per tab, and keeps its capacity.
+pub fn flow(
+    widths: &[f32],
+    slot: Option<Slot>,
+    available: f32,
+    wrap: bool,
+    max_rows: usize,
+    places: &mut Vec<Place>,
+) {
+    places.clear();
+    places.resize(widths.len(), Place::default());
+    let mut cursor = Place::default();
+    let mut row_used = false;
+    let mut put = |i: usize, places: &mut Vec<Place>| {
+        let w = widths[i];
+        if wrap && row_used && cursor.x + w > available && cursor.row + 1 < max_rows {
+            cursor = Place {
+                row: cursor.row + 1,
+                x: 0.0,
+            };
+        }
+        places[i] = cursor;
+        cursor.x += w;
+        row_used = true;
+    };
+    for i in 0..widths.len() {
+        match slot {
+            Some(s) if i == s.dragged => {
+                if s.gap == i {
+                    put(i, places);
+                }
+                continue;
+            }
+            Some(s) if i == s.gap => put(s.dragged, places),
+            _ => {}
+        }
+        put(i, places);
+    }
+    if let Some(s) = slot
+        && s.gap >= widths.len()
+        && s.dragged < widths.len()
+    {
+        put(s.dragged, places);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use egui::{pos2, vec2};
+    use jetty_config::TabStyle;
 
     use super::*;
+
+    /// The rows and offsets `flow` gives.
+    fn flowed(widths: &[f32], slot: Option<Slot>, available: f32, max_rows: usize) -> Vec<Place> {
+        let mut places = Vec::new();
+        flow(widths, slot, available, true, max_rows, &mut places);
+        places
+    }
+
+    fn at(row: usize, x: f32) -> Place {
+        Place { row, x }
+    }
+
+    #[test]
+    fn flow_without_a_slot_splits_rows_as_the_tab_bar_does() {
+        for (widths, available) in [
+            (vec![50.0, 50.0, 50.0], 120.0),
+            (vec![60.0, 60.0], 120.0),
+            (vec![50.0, 300.0, 50.0], 120.0),
+            (vec![30.0, 70.0, 20.0, 90.0, 10.0, 40.0], 100.0),
+        ] {
+            let (mut order, mut rows) = (Vec::new(), Vec::new());
+            crate::tabs::tab_rows_into(&widths, available, TabStyle::Wrap, &mut order, &mut rows);
+            let places = flowed(&widths, None, available, usize::MAX);
+            for (r, row) in rows.iter().enumerate() {
+                let mut x = 0.0;
+                for &i in &order[row.clone()] {
+                    assert_eq!(places[i], at(r, x), "{widths:?} tab {i}");
+                    x += widths[i];
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_slot_takes_the_dragged_tabs_width_at_its_gap() {
+        let w = [10.0, 20.0, 30.0, 40.0];
+        // Tab 3 to gap 1: the slot is first after tab 0, tabs 1 and 2 shift.
+        let s = Some(Slot { dragged: 3, gap: 1 });
+        assert_eq!(
+            flowed(&w, s, 1000.0, 1),
+            vec![at(0, 0.0), at(0, 50.0), at(0, 70.0), at(0, 10.0)]
+        );
+        // Tab 0 to gap 3 (before tab 3): tabs 1 and 2 close up.
+        let s = Some(Slot { dragged: 0, gap: 3 });
+        assert_eq!(
+            flowed(&w, s, 1000.0, 1),
+            vec![at(0, 50.0), at(0, 0.0), at(0, 20.0), at(0, 60.0)]
+        );
+        // To the end.
+        let s = Some(Slot { dragged: 1, gap: 4 });
+        assert_eq!(
+            flowed(&w, s, 1000.0, 1),
+            vec![at(0, 0.0), at(0, 80.0), at(0, 10.0), at(0, 40.0)]
+        );
+    }
+
+    #[test]
+    fn a_slot_beside_its_tab_changes_nothing() {
+        let w = [10.0, 20.0, 30.0, 40.0];
+        let rest = flowed(&w, None, 55.0, usize::MAX);
+        for gap in [2, 3] {
+            let s = Some(Slot { dragged: 2, gap });
+            assert_eq!(flowed(&w, s, 55.0, usize::MAX), rest, "gap {gap}");
+        }
+    }
+
+    #[test]
+    fn a_slot_reflows_the_rows_up_to_the_row_limit() {
+        // Rows [0 1] [2 3] in 100; tab 2 to gap 0 pushes tab 1 down.
+        let w = [50.0, 50.0, 50.0, 50.0];
+        let s = Some(Slot { dragged: 2, gap: 0 });
+        assert_eq!(
+            flowed(&w, s, 100.0, usize::MAX),
+            vec![at(0, 50.0), at(1, 0.0), at(0, 0.0), at(1, 50.0)]
+        );
+        // A reflow that would need a third row keeps two: the last row
+        // takes the rest.
+        let w = [70.0, 50.0, 50.0, 70.0];
+        assert_eq!(flowed(&w, None, 120.0, usize::MAX).last().unwrap().row, 1);
+        // Tab 3 to gap 1: 70 | 70 50 | 50.
+        let s = Some(Slot { dragged: 3, gap: 1 });
+        assert_eq!(
+            flowed(&w, s, 120.0, usize::MAX).iter().map(|p| p.row).max(),
+            Some(2),
+            "unlimited, the reflow takes three rows"
+        );
+        assert_eq!(
+            flowed(&w, s, 120.0, 2),
+            vec![at(0, 0.0), at(1, 70.0), at(1, 120.0), at(1, 0.0)]
+        );
+    }
 
     fn window() -> Rect {
         Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0))

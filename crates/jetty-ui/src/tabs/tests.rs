@@ -66,6 +66,11 @@ struct Bar {
     rects: Vec<Rect>,
     /// The shapes of the last frame.
     shapes: Vec<egui::epaint::ClippedShape>,
+    /// The chrome's colours the bar is drawn in.
+    colors: ChromeColors,
+    /// The widgets the last frame named for assistive technology, and
+    /// where they were.
+    labels: Vec<(String, Rect)>,
     /// egui's clock at the last frame, in seconds.
     time: f64,
 }
@@ -86,6 +91,7 @@ impl Bar {
     fn new(style: TabStyle, decos: &[TabDeco]) -> Self {
         let ctx = egui::Context::default();
         ctx.set_fonts(chrome::fonts());
+        ctx.enable_accesskit();
         Self {
             ctx,
             cache: TabBarCache::default(),
@@ -95,13 +101,15 @@ impl Bar {
             active: 0,
             rects: Vec::new(),
             shapes: Vec::new(),
+            colors: chrome::chrome_colors(&jetty_config::ColorScheme::default()),
+            labels: Vec::new(),
             time: 0.0,
         }
     }
 
     /// Runs `tab_bar` for one frame; returns what it picked.
     fn frame(&mut self, f: BarFrame<'_>) -> Option<Command> {
-        let colors = chrome::chrome_colors(&jetty_config::ColorScheme::default());
+        let colors = self.colors;
         let terminals = HashMap::new();
         let panel = |_| PanelItem::default();
         let mut picked = None;
@@ -133,6 +141,22 @@ impl Bar {
         );
         out.textures_delta.clear();
         self.shapes = out.shapes;
+        self.labels.clear();
+        for (_, node) in out
+            .platform_output
+            .accesskit_update
+            .iter()
+            .flat_map(|u| &u.nodes)
+        {
+            if let (Some(label), Some(b)) = (node.label(), node.bounds()) {
+                #[allow(clippy::cast_possible_truncation)] // test: points fit an f32
+                let rect = Rect::from_min_max(
+                    pos2(b.x0 as f32, b.y0 as f32),
+                    pos2(b.x1 as f32, b.y1 as f32),
+                );
+                self.labels.push((label.to_owned(), rect));
+            }
+        }
         self.time = f.time;
         picked
     }
@@ -157,6 +181,56 @@ impl Bar {
             }
             _ => None,
         })
+    }
+
+    /// Every rect of the text `text` the last frame drew, in paint order
+    /// (the bar's layer before the floating copy's).
+    fn text_rects(&self, text: &str) -> Vec<Rect> {
+        self.shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == text => {
+                    Some(Rect::from_min_size(t.pos, t.galley.size()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The rect of the widget the last frame named `label` for assistive
+    /// technology.
+    fn labeled(&self, label: &str) -> Option<Rect> {
+        self.labels
+            .iter()
+            .find_map(|(l, r)| (l == label).then_some(*r))
+    }
+
+    /// The bounds of the dashes the last frame drew in the open slot's
+    /// colour: the slot, if one is open.
+    fn slot(&self) -> Option<Rect> {
+        let mut bounds = Rect::NOTHING;
+        for cs in &self.shapes {
+            if let egui::Shape::LineSegment { points, stroke } = &cs.shape
+                && stroke.color == slot_color(&self.colors)
+            {
+                bounds = bounds.union(Rect::from_two_pos(points[0], points[1]));
+            }
+        }
+        bounds.is_positive().then_some(bounds)
+    }
+
+    /// The rects the last frame outlined in the selection colour.
+    fn selection_outlines(&self) -> Vec<Rect> {
+        let color = self.ctx.global_style().visuals.selection.stroke.color;
+        self.shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Rect(r) if r.stroke.width > 0.0 && r.stroke.color == color => {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     /// The tabs the last frame outlined as a drop target, in index order.
@@ -504,36 +578,235 @@ fn a_same_window_drop_lands_by_the_half_hit() {
     );
 }
 
+/// Whether `a` and `b` are the same rect within a point.
+fn near(a: Rect, b: Rect) -> bool {
+    (a.min - b.min).length() < 1.0 && (a.max - b.max).length() < 1.0
+}
+
+/// Where the last frame drew the titles of `list` ("tab N" titles), each
+/// drawn exactly once.
+fn titles_drawn(bar: &Bar, list: &[TabView]) -> Vec<Rect> {
+    list.iter()
+        .map(|t| {
+            let drawn = bar.text_rects(&t.title);
+            assert_eq!(drawn.len(), 1, "{} is drawn once: {drawn:?}", t.title);
+            drawn[0]
+        })
+        .collect()
+}
+
+/// Asserts the last frame drew tab `i`'s title at `at` (its title rect at
+/// rest, `rest`, moved by `by`).
+fn assert_moved(bar: &Bar, list: &[TabView], i: usize, rest: Rect, by: egui::Vec2) {
+    let drawn = bar.text_rects(&list[i].title);
+    assert!(
+        drawn
+            .first()
+            .is_some_and(|d| (d.min - (rest.min + by)).length() < 0.5),
+        "tab {i} drawn at {drawn:?}, expected {:?}",
+        rest.min + by
+    );
+}
+
 #[test]
-fn a_tab_is_outlined_only_where_a_drop_would_move_the_dragged_tab() {
-    let all = five_tabs();
+fn a_dragged_tab_opens_a_slot_at_the_gap_it_would_drop_in() {
+    let all = numbered(5);
+    // Leftward: tab 3 over tab 1's front half, the gap before tab 1.
     let mut bar = bar_of(&all);
+    assert_eq!(bar.rows().len(), 1, "five tabs fit one row");
     let r = bar.rects.clone();
-    // Dragging tab 2: each point, and the tabs outlined there.
-    let mut picked = start_drag(&mut bar, &all, 2, back(r[1]));
-    let mut seen = vec![("left near", bar.outlined())];
+    let rest = titles_drawn(&bar, &all);
+    let at = front(r[1]);
+    let mut picked = start_drag(&mut bar, &all, 3, at);
+    let width = r[3].width();
+    let open = Rect::from_min_size(r[1].min, vec2(width, TAB_H));
+    let slot = bar.slot().expect("a slot is open");
+    assert!(near(slot, open), "slot {slot:?}, expected {open:?}");
+    assert_eq!(bar.outlined(), Vec::<usize>::new(), "no tab is outlined");
+    let by = vec2(width + GAP, 0.0);
+    for (i, shift) in [
+        (0, egui::Vec2::ZERO),
+        (1, by),
+        (2, by),
+        (4, egui::Vec2::ZERO),
+    ] {
+        assert_moved(&bar, &all, i, rest[i], shift);
+    }
+    // The dragged tab leaves the bar and follows the pointer, held where
+    // it was pressed.
+    let grab = at - r[3].center();
+    let drawn = bar.text_rects(&all[3].title);
+    assert_eq!(drawn.len(), 1, "tab 3 is drawn only floating: {drawn:?}");
+    assert!(
+        (drawn[0].min - (rest[3].min + grab)).length() < 0.5,
+        "the floating tab 3 at {drawn:?}"
+    );
+    picked.extend(release(&mut bar, &all, at));
+    assert_eq!(commands(picked), vec![Command::MoveTab { from: 3, to: 1 }]);
+
+    // Rightward: tab 1 over tab 3's back half, the gap after tab 3. The
+    // tabs between close up; the slot opens where they end.
+    let mut bar = bar_of(&all);
+    let at = back(r[3]);
+    let mut picked = start_drag(&mut bar, &all, 1, at);
+    let width = r[1].width();
+    let open = Rect::from_min_size(
+        pos2(r[4].left() - width - GAP, r[4].top()),
+        vec2(width, TAB_H),
+    );
+    let slot = bar.slot().expect("a slot is open");
+    assert!(near(slot, open), "slot {slot:?}, expected {open:?}");
+    assert_eq!(bar.outlined(), Vec::<usize>::new(), "no tab is outlined");
+    let by = vec2(-(width + GAP), 0.0);
+    for (i, shift) in [
+        (0, egui::Vec2::ZERO),
+        (2, by),
+        (3, by),
+        (4, egui::Vec2::ZERO),
+    ] {
+        assert_moved(&bar, &all, i, rest[i], shift);
+    }
+    picked.extend(release(&mut bar, &all, at));
+    assert_eq!(commands(picked), vec![Command::MoveTab { from: 1, to: 3 }]);
+}
+
+#[test]
+fn over_its_own_gap_the_slot_sits_in_the_tabs_place() {
+    let all = numbered(5);
+    let bar = bar_of(&all);
+    let r = bar.rects.clone();
+    let rest = titles_drawn(&bar, &all);
     for (name, at) in [
-        ("left far", front(r[1])),
         ("own front", front(r[2])),
         ("own back", back(r[2])),
+        ("left near", back(r[1])),
         ("right near", front(r[3])),
-        ("right far", back(r[3])),
+    ] {
+        let mut bar = bar_of(&all);
+        let mut picked = start_drag(&mut bar, &all, 2, at);
+        let slot = bar
+            .slot()
+            .unwrap_or_else(|| panic!("{name}: a slot is open"));
+        assert!(
+            near(slot, r[2]),
+            "{name}: slot {slot:?}, tab 2 at {:?}",
+            r[2]
+        );
+        assert_eq!(bar.outlined(), Vec::<usize>::new(), "{name}: no outline");
+        for i in [0, 1, 3, 4] {
+            assert_moved(&bar, &all, i, rest[i], egui::Vec2::ZERO);
+        }
+        picked.extend(release(&mut bar, &all, at));
+        assert_eq!(commands(picked), Vec::<Command>::new(), "{name}: no move");
+    }
+}
+
+#[test]
+fn off_the_bar_the_slot_closes() {
+    let all = numbered(5);
+    let mut bar = bar_of(&all);
+    let r = bar.rects.clone();
+    let rest = titles_drawn(&bar, &all);
+    let mut picked = start_drag(&mut bar, &all, 1, front(r[3]));
+    assert!(bar.slot().is_some(), "a slot is open over the bar");
+    for (name, at) in [
+        ("over the panes", pos2(r[3].center().x, 300.0)),
+        ("beside the window", pos2(-5.0, r[0].center().y)),
     ] {
         picked.push(bar.step(&all, vec![egui::Event::PointerMoved(at)]));
-        seen.push((name, bar.outlined()));
+        assert_eq!(bar.slot(), None, "{name}: no slot");
+        assert_eq!(titles_drawn(&bar, &all), rest, "{name}: tabs in place");
+        assert_eq!(dragged(&bar), Some(all[1].id), "{name}: still dragging");
     }
-    assert_eq!(
-        seen,
-        vec![
-            ("left near", vec![]),
-            ("left far", vec![1]),
-            ("own front", vec![]),
-            ("own back", vec![]),
-            ("right near", vec![]),
-            ("right far", vec![3]),
-        ]
-    );
     assert_eq!(commands(picked), Vec::<Command>::new());
+}
+
+#[test]
+fn over_the_empty_space_the_slot_opens_at_the_end_and_the_space_is_outlined() {
+    let all = numbered(5);
+    for style in [TabStyle::Wrap, TabStyle::Scroll] {
+        let mut bar = Bar::new(style, &[]);
+        bar.step(&all, Vec::new());
+        bar.step(&all, Vec::new());
+        let r = bar.rects.clone();
+        // Right of the last tab, or of "+ New ▾" in Scroll style.
+        let x = if style == TabStyle::Scroll {
+            bar.text_rect("▾").expect("\"▾\" is drawn").right() + 20.0
+        } else {
+            r[4].right() + 30.0
+        };
+        let at = pos2(x, r[4].center().y);
+        let mut picked = start_drag(&mut bar, &all, 1, at);
+        let width = r[1].width();
+        let end = Rect::from_min_max(pos2(r[4].right() - width, r[4].top()), r[4].max);
+        let slot = bar
+            .slot()
+            .unwrap_or_else(|| panic!("{style:?}: a slot is open"));
+        assert!(
+            near(slot, end),
+            "{style:?}: slot {slot:?}, expected {end:?}"
+        );
+        let outlines = bar.selection_outlines();
+        assert_eq!(outlines.len(), 1, "{style:?}: one outline: {outlines:?}");
+        let space = outlines[0];
+        assert!(space.contains(at), "{style:?}: {space:?} holds the pointer");
+        assert!(
+            space.left() >= slot.right(),
+            "{style:?}: {space:?} after the slot"
+        );
+        assert!(
+            space.right() <= bar.window.x,
+            "{style:?}: {space:?} in the window"
+        );
+        assert_eq!(
+            space.y_range(),
+            r[4].y_range(),
+            "{style:?}: the row's height"
+        );
+        if style == TabStyle::Scroll {
+            let arrow = bar.text_rect("▾").expect("\"▾\" is drawn");
+            assert!(space.left() >= arrow.right(), "{style:?}: after \"▾\"");
+        } else {
+            let plus = bar.labeled("New tab").expect("the pinned + is drawn");
+            assert!(space.right() <= plus.left(), "{style:?}: before the +");
+        }
+        picked.extend(release(&mut bar, &all, at));
+        assert_eq!(
+            commands(picked),
+            vec![Command::MoveTab { from: 1, to: 4 }],
+            "{style:?}"
+        );
+    }
+}
+
+#[test]
+fn wrapped_rows_reflow_around_the_slot() {
+    let all = numbered(10);
+    let mut bar = bar_of(&all);
+    let rows = bar.rows();
+    assert!(
+        rows.len() > 1,
+        "the bar must wrap for this to mean anything"
+    );
+    let r = bar.rects.clone();
+    let rest = titles_drawn(&bar, &all);
+    let (last0, first1) = (rows[0][rows[0].len() - 1], rows[1][0]);
+    // Row 1's first tab over row 0's first tab: row 0 would not hold it,
+    // so the slot pushes row 0's last tab to the start of row 1.
+    let at = front(r[0]);
+    let mut picked = start_drag(&mut bar, &all, first1, at);
+    let open = Rect::from_min_size(r[0].min, vec2(r[first1].width(), TAB_H));
+    let slot = bar.slot().expect("a slot is open");
+    assert!(near(slot, open), "slot {slot:?}, expected {open:?}");
+    assert_moved(&bar, &all, last0, rest[last0], r[first1].min - r[last0].min);
+    picked.extend(release(&mut bar, &all, at));
+    assert_eq!(
+        commands(picked),
+        vec![Command::MoveTab {
+            from: first1,
+            to: 0
+        }]
+    );
 }
 
 /// Right-clicks tab `index` of `list` and draws its menu; returns what
@@ -841,6 +1114,86 @@ fn a_drop_on_the_new_button_lands_beside_a_tab_in_view() {
     let at = pos2(bar.window.x - 2.0, new.center().y);
     let moved = drop_at(&mut bar, &all, 1, at);
     assert_eq!(moved, vec![Command::MoveTab { from: 1, to: seen }]);
+}
+
+#[test]
+fn wrap_style_pins_the_new_buttons_beside_the_rows() {
+    let all = numbered(40);
+    let mut bar = Bar::new(TabStyle::Wrap, &[]);
+    settle(&mut bar, &all);
+    let top = bar.rects[0].top();
+    // Scroll the rows to the last one.
+    bar.step(
+        &all,
+        vec![egui::Event::PointerMoved(pos2(100.0, TAB_H / 2.0))],
+    );
+    for _ in 0..10 {
+        bar.step(&all, vec![wheel(vec2(0.0, -1000.0))]);
+    }
+    settle(&mut bar, &all);
+    assert!(
+        bar.rects[39].is_positive() && !bar.rects[0].is_positive(),
+        "the rows are scrolled to the last tab"
+    );
+    let plus = bar.labeled("New tab").expect("the + button is named");
+    let list = bar
+        .labeled("New tab from a profile")
+        .expect("the ▾ button is named");
+    let area = Rect::from_min_max(pos2(0.0, top), pos2(bar.window.x, bar.window.y / 3.0));
+    for (name, r) in [("+", plus), ("▾", list)] {
+        assert!(area.contains_rect(r), "{name} {r:?} is in the bar {area:?}");
+        assert_eq!(r.top(), top, "{name} is top-aligned with the first row");
+        assert_eq!(r.height(), TAB_H, "{name}");
+    }
+    assert_eq!(plus.width(), TAB_H, "+ is square");
+    assert!(
+        list.left() >= plus.right() && list.width() <= 24.0,
+        "{list:?}"
+    );
+    assert!(list.right() <= bar.window.x);
+    // The + is drawn as two strokes, inside the button.
+    let strokes = bar
+        .shapes
+        .iter()
+        .filter(|cs| match &cs.shape {
+            egui::Shape::LineSegment { points, stroke } => {
+                (stroke.width - 1.6).abs() < 0.01 && points.iter().all(|p| plus.contains(*p))
+            }
+            _ => false,
+        })
+        .count();
+    assert_eq!(strokes, 2, "the + glyph");
+    // The rows end before the buttons.
+    for (i, t) in bar.rects.iter().enumerate() {
+        assert!(
+            !t.is_positive() || t.right() <= plus.left(),
+            "tab {i} at {t:?} runs under the +"
+        );
+    }
+    let picked = click(&mut bar, &all, plus.center());
+    assert_eq!(commands(picked), vec![Command::NewTab]);
+    let picked = click(&mut bar, &all, list.center());
+    bar.step(&all, Vec::new());
+    assert_eq!(commands(picked), Vec::<Command>::new());
+    assert!(
+        bar.text_rect("New Window").is_some(),
+        "the ▾ opens the profile list"
+    );
+}
+
+#[test]
+fn only_scroll_style_draws_the_text_new_button() {
+    let all = numbered(5);
+    let mut scroll = Bar::new(TabStyle::Scroll, &[]);
+    settle(&mut scroll, &all);
+    assert!(scroll.text_rect("+ New").is_some(), "Scroll: \"+ New\"");
+    assert!(scroll.labeled("New Tab").is_some(), "Scroll: named New Tab");
+    assert_eq!(scroll.labeled("New tab"), None, "Scroll: no pinned +");
+    let mut wrap = Bar::new(TabStyle::Wrap, &[]);
+    settle(&mut wrap, &all);
+    assert_eq!(wrap.text_rect("+ New"), None, "Wrap: no \"+ New\"");
+    assert_eq!(wrap.labeled("New Tab"), None, "Wrap: no text button");
+    assert!(wrap.labeled("New tab").is_some(), "Wrap: the pinned +");
 }
 
 #[test]

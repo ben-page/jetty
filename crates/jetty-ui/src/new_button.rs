@@ -5,6 +5,9 @@
 //! One unit after the last tab. It has no frame until the pointer is over
 //! either half, then one rounded fill under both with a faint divider
 //! between them (a hover affordance, not a line in the chrome).
+//!
+//! Wrap style pins a square "+" (a quiet pill) and a narrow "▾" at the tab
+//! bar's right end instead ([`pinned_new_buttons`]); they do the same.
 
 use egui::{Align2, CornerRadius, Id, Rect, Sense, Stroke, TextStyle, Ui, pos2, vec2};
 use jetty_config::{Action, Chord, WindowMode};
@@ -29,6 +32,17 @@ const LABEL_PAD: f32 = 10.0;
 const ARROW_PAD: f32 = 7.0;
 /// Space kept above and below the divider.
 const DIVIDER_INSET: f32 = 8.0;
+/// The pinned "+" button's name (tooltip and accessibility label).
+const PLUS_NAME: &str = "New tab";
+/// The pinned "▾" button's name (tooltip and accessibility label).
+const PINNED_LIST_NAME: &str = "New tab from a profile";
+/// The pinned "▾" button's width.
+const PINNED_LIST_W: f32 = 20.0;
+/// The width the pinned "+" and "▾" buttons take together.
+pub const PINNED_W: f32 = TAB_H + PINNED_LIST_W;
+/// Length and width of each stroke of the pinned "+".
+const PLUS_ARM: f32 = 10.0;
+const PLUS_STROKE: f32 = 1.6;
 
 /// A row of the "▾" list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -209,9 +223,76 @@ pub fn new_button(
         ink(hot && !main.hovered()),
     );
 
-    let mut picked = main.clicked().then_some(Command::NewTab);
-    let popup = crate::chrome::menu_styles(ui.ctx(), colors).popup;
-    egui::Popup::menu(&list).style(popup).show(|ui| {
+    let picked = main.clicked().then_some(Command::NewTab);
+    list_menu(&list, profiles, shortcuts, focused, window_mode, colors).or(picked)
+}
+
+/// Wrap style's pinned buttons, side by side: a square "+" that opens a tab
+/// with the default profile, and a narrow "▾" that lists the profiles (see
+/// [`new_button`]). Returns the command the user chose, if any.
+pub fn pinned_new_buttons(
+    ui: &mut Ui,
+    profiles: &[ProfileLabel],
+    shortcuts: &NewShortcuts,
+    focused: Option<TerminalId>,
+    window_mode: WindowMode,
+    colors: &ChromeColors,
+) -> Option<Command> {
+    let (rect, _) = ui.allocate_exact_size(vec2(PINNED_W, TAB_H), Sense::hover());
+    let plus_rect = Rect::from_min_size(rect.min, vec2(TAB_H, TAB_H));
+    let list_rect = Rect::from_min_max(pos2(plus_rect.right(), rect.top()), rect.max);
+    let id = ui.scope_id().with("jetty-pinned-new");
+    let plus = ui
+        .interact(plus_rect, id.with("plus"), Sense::click())
+        .on_hover_text(PLUS_NAME);
+    let list = ui
+        .interact(list_rect, id.with("list"), Sense::click())
+        .on_hover_text(PINNED_LIST_NAME);
+    // Painted by hand, so named for assistive technology here.
+    for (button, name) in [(&plus, PLUS_NAME), (&list, PINNED_LIST_NAME)] {
+        button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    }
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&list));
+
+    let painter = ui.painter();
+    // The "+" rests as a quiet pill and brightens a step under the pointer,
+    // as a tab does; `tab_text` reads on both.
+    let fill = if plus.hovered() {
+        colors.tab_hover
+    } else {
+        colors.tab
+    };
+    painter.rect_filled(plus_rect, CornerRadius::same(RADIUS), fill);
+    let (c, arm) = (plus_rect.center(), PLUS_ARM / 2.0);
+    let stroke = Stroke::new(PLUS_STROKE, colors.tab_text);
+    painter.line_segment([c - vec2(arm, 0.0), c + vec2(arm, 0.0)], stroke);
+    painter.line_segment([c - vec2(0.0, arm), c + vec2(0.0, arm)], stroke);
+    // The "▾" has no frame until hovered or open, as the text button's.
+    let hot = list.hovered() || open;
+    if hot {
+        painter.rect_filled(list_rect, CornerRadius::same(RADIUS), colors.hover);
+    }
+    let ink = if hot { colors.strong } else { colors.text };
+    let font = TextStyle::Button.resolve(ui.style());
+    painter.text(list_rect.center(), Align2::CENTER_CENTER, ARROW, font, ink);
+
+    let picked = plus.clicked().then_some(Command::NewTab);
+    list_menu(&list, profiles, shortcuts, focused, window_mode, colors).or(picked)
+}
+
+/// The "▾" list, opened by a click on `list`: the profiles, New Window and
+/// the splits. Returns the command chosen, if any.
+fn list_menu(
+    list: &egui::Response,
+    profiles: &[ProfileLabel],
+    shortcuts: &NewShortcuts,
+    focused: Option<TerminalId>,
+    window_mode: WindowMode,
+    colors: &ChromeColors,
+) -> Option<Command> {
+    let mut picked = None;
+    let popup = crate::chrome::menu_styles(&list.ctx, colors).popup;
+    egui::Popup::menu(list).style(popup).show(|ui| {
         for item in new_menu_items(profiles.len(), window_mode) {
             let row = match item {
                 NewItem::Separator => {
