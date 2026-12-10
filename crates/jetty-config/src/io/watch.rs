@@ -26,11 +26,33 @@ pub struct Watcher {
 }
 
 /// Watches `path` and calls `on_change` with each reload after each burst of
-/// changes, debounced by 200 ms.
+/// changes, debounced by 200 ms: [`watch_changes`] with a [`load`] on each
+/// signal.
 ///
 /// The first reload loads over `base` (what the caller runs on); each later
 /// one over the previous reload's settings, so a key that fails keeps the
-/// value in use, and a file that is not TOML changes nothing.
+/// value in use, and a file that is not TOML changes nothing. `on_change`
+/// runs on the watcher's own thread.
+///
+/// # Errors
+/// As [`watch_changes`].
+pub fn watch(
+    path: &Path,
+    base: Settings,
+    on_change: impl Fn(Loaded) + Send + 'static,
+) -> Result<Watcher, ConfigError> {
+    let file = path.to_owned();
+    let mut last = base;
+    watch_with(path, move || {
+        let loaded = load(&file, &last);
+        last.clone_from(&loaded.settings);
+        on_change(loaded);
+    })
+}
+
+/// Watches `path` and calls `on_change` once after each burst of changes,
+/// debounced by 200 ms. It only signals: the file is not read, so a caller
+/// that must order its reads (the settings writer) reads it itself.
 ///
 /// The parent directory is watched (editors save via rename) and events are
 /// filtered by file name, so the file may be created after this call. A
@@ -39,15 +61,25 @@ pub struct Watcher {
 /// watched too (and moved when the link is re-pointed), since edits land
 /// there. Only the final resolved directory is watched: a dangling link whose
 /// target appears later, and the intermediate links of a chain, are not
-/// noticed until the link's own directory sees an event. `on_change` runs on the watcher's own thread.
+/// noticed until the link's own directory sees an event. `on_change` runs on
+/// the watcher's own thread.
 ///
 /// # Errors
 /// [`ConfigError::Watch`] if the watch cannot be established, with its
 /// [`WatchError`].
-pub fn watch(
+pub fn watch_changes(
     path: &Path,
-    base: Settings,
-    on_change: impl Fn(Loaded) + Send + 'static,
+    on_change: impl Fn() + Send + 'static,
+) -> Result<Watcher, ConfigError> {
+    watch_with(path, on_change)
+}
+
+/// The watch behind [`watch`] and [`watch_changes`]: `on_change` runs on the
+/// `jetty-config-watch` thread after each debounced burst, after the target
+/// watch has followed a re-pointed link.
+fn watch_with(
+    path: &Path,
+    mut on_change: impl FnMut() + Send + 'static,
 ) -> Result<Watcher, ConfigError> {
     let werr = |source: WatchError| ConfigError::Watch {
         path: path.to_owned(),
@@ -97,7 +129,6 @@ pub fn watch(
     std::thread::Builder::new()
         .name("jetty-config-watch".to_owned())
         .spawn(move || {
-            let mut last = base;
             // Ends when the watcher (and with it the sender) is dropped.
             while rx.recv().is_ok() {
                 loop {
@@ -113,9 +144,7 @@ pub fn watch(
                     target.follow(&mut *w, &path, &dir, &target_name);
                 }
                 drop(inner);
-                let loaded = load(&path, &last);
-                last.clone_from(&loaded.settings);
-                on_change(loaded);
+                on_change();
             }
         })
         .map_err(|e| werr(WatchError::Thread(e)))?;
@@ -249,6 +278,40 @@ mod tests {
         // ...and a later good edit recovers.
         save(&path, "scrollback_lines = 7\n");
         assert_eq!(next_good(&rx).scrollback_lines, 7);
+    }
+
+    /// Watches `path` for changes only; each signal arrives as a `()`.
+    fn start_changes(path: &Path) -> (Watcher, mpsc::Receiver<()>) {
+        let (tx, rx) = mpsc::channel();
+        let w = watch_changes(path, move || {
+            let _ = tx.send(());
+        })
+        .unwrap();
+        (w, rx)
+    }
+
+    #[test]
+    fn watch_changes_signals_without_reading_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let (_w, rx) = start_changes(&path);
+        // A plain write.
+        std::fs::write(&path, "scrollback_lines = 1\n").unwrap();
+        rx.recv_timeout(WAIT).unwrap();
+        // A rename over the file, of one nobody can read: only the change
+        // is signalled; reading is the caller's business.
+        let tmp = path.with_extension("toml.tmp");
+        std::fs::write(&tmp, "scrollback_lines = \n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        while rx.try_recv().is_ok() {}
+        std::fs::rename(&tmp, &path).unwrap();
+        rx.recv_timeout(WAIT).unwrap();
+        // One burst, one signal.
+        assert!(rx.recv_timeout(Duration::from_millis(600)).is_err());
     }
 
     #[test]
