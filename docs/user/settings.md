@@ -19,7 +19,9 @@ errors and the first one, and the settings dialog lists them all. The server and
 
 Open it with File > Settings..., Ctrl+, or Open Settings in the command palette. Look-related changes preview in this
 window as you make them: colours, fonts, cursor, opacity, tabs, Overview rows and the activity panel. Everything else
-(workspace preferences, keyboard, notifications, tray and server settings) applies at Save. Save writes the file and every window follows. Cancel or Escape puts this window back; with edits made, it
+(workspace preferences, keyboard, notifications, tray and server settings) applies at Save. Save writes the file and every window follows.
+While it saves, Jetty holds a hidden `.config.toml.jetty-lock` beside the file so that two windows (or a window and
+the tray) saving at once both land; the file stays afterwards and is safe to leave in place. Cancel or Escape puts this window back; with edits made, it
 asks "Discard changes?" first.
 
 A dot marks a row you changed. A pill on a row says when it applies: "new terminals" or "after restart".

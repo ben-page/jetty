@@ -196,8 +196,12 @@ fn read_text(path: &Path) -> io::Result<String> {
 
 /// Takes the lock of the config file at `path`, waiting up to `wait` for
 /// another writer to let go; the lock is held until the returned file is
-/// dropped. A file system without locks (`Unsupported`) gives the file
-/// unlocked: the re-read before the rename still guards the write.
+/// dropped. A locking error of kind `Unsupported` (`ENOSYS` or `EOPNOTSUPP`
+/// on Unix) gives the file unlocked, and only the re-read before the rename
+/// guards the write. Any other locking error fails the write with nothing
+/// written: `ENOLCK`, which Linux returns for a file system without lock
+/// support (some network mounts), is of kind `Uncategorized`, so there Save
+/// fails with [`ConfigError::Io`].
 fn lock(path: &Path, wait: Duration) -> io::Result<fs::File> {
     let lock = lock_path(path)?;
     fs::create_dir_all(dir_of(&lock))?;
@@ -810,13 +814,19 @@ mod tests {
         ];
         let dir = tempfile::tempdir().unwrap();
         let p = file(&dir, COMMENTED);
-        // Each thread stands for one Jetty process writing its own key.
+        // Each thread stands for one Jetty process writing its own key. The
+        // lock is not fair (a writer that lets go often takes it straight
+        // back), so the last thread may wait out every other write, each with
+        // an `fsync`. This test's claim is that no edit is lost; a bound well
+        // above `LOCK_WAIT` keeps a slow disk from turning it into a timeout.
+        // The bound itself is `a_held_lock_ends_in_an_error`'s.
         std::thread::scope(|s| {
             for (key, value) in keys {
                 let p = &p;
                 s.spawn(move || {
                     for i in 1..=ROUNDS {
-                        write_settings(p, &[edit(key, Some(value(i)))]).unwrap();
+                        let edits = [edit(key, Some(value(i)))];
+                        write_settings_with(p, &edits, Duration::from_secs(30), || {}).unwrap();
                     }
                 });
             }
