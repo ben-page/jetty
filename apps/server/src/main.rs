@@ -7,11 +7,10 @@
 //!
 //! The daemonized server's log is size-capped: over 1 MiB at a start, and
 //! over 8 MiB within a run (unless its path is not UTF-8), it becomes
-//! `server.log.1`. Only the log lines (tracing) follow a rotation within a
-//! run; the process's stderr, where panic output and the tray helper's
-//! output go, is not rotated: after the first rotation it is
-//! `server.log.1`, after the next an unlinked file, until the server
-//! restarts.
+//! `server.log.1`. A rotation within a run moves the process's stdout and
+//! stderr to the new log too, so panic output and the output of a tray
+//! helper started afterwards follow it; a helper already running keeps
+//! writing to the log it started with.
 //!
 //! `SIGTERM` (also `SIGINT` and `SIGHUP`) ends everything as Quit and End
 //! Everything does: sessions go to Recently closed and the server exits. A
@@ -348,9 +347,8 @@ fn helper_enabled(value: Option<&str>) -> bool {
 
 /// Starts `jetty-tray` from this executable's directory, with no stdin or
 /// stdout and the server's stderr, and reports its end. When daemonized that
-/// stderr is the log as the server started it, which run rotation does not
-/// follow (see [`RotatingLog`]): `server.log.1` after the first rotation, an
-/// unlinked file after the next.
+/// stderr is the log current at the launch: a rotation afterwards moves the
+/// server's stderr (see [`RotatingLog`]), not the running helper's.
 struct TrayLauncher;
 
 impl HelperLauncher for TrayLauncher {
@@ -450,17 +448,22 @@ fn parse_foreground(args: &[String]) -> Option<ForegroundLog<'_>> {
 fn run_log(log: &ForegroundLog<'_>) -> Option<RotatingLog> {
     match log {
         ForegroundLog::Stderr => None,
-        ForegroundLog::File(path) => RotatingLog::open(path.to_path_buf(), LOG_RUN_MAX).ok(),
+        ForegroundLog::File(path) => RotatingLog::open(
+            path.to_path_buf(),
+            LOG_RUN_MAX,
+            Box::new(|file| jetty_platform::redirect_stdout_stderr(file)),
+        )
+        .ok(),
     }
 }
 
 /// The daemonized server's tracing writer: appends to the log and, when a write would take it
 /// past `max` bytes, renames it to `<path>.1` (replacing an older one) and starts a new private
-/// log. Only this writer rotates: the process's stderr (and stdout) is not rotated. It keeps the
-/// handle `daemonize` opened, so after the first rotation it is `<path>.1`, and after the next
-/// it is an unlinked file, out of sight and uncapped, that holds its disk space until the server
-/// restarts. What reaches stderr is panic output (the panic hook's message) and the tray
-/// helper's inherited stderr; the router's own panics still reach the log, as tracing lines.
+/// log, then hands that log to `follow`, which in a daemonized run points the process's stdout
+/// and stderr at it (they held the handle `daemonize` opened), so panic output follows the
+/// rotation. A `follow` that fails is reported as the new log's first line; stdout and stderr
+/// then stay on the old log, `<path>.1` and after the next rotation an unlinked file, until a
+/// later rotation succeeds. A tray helper already running keeps the stderr it inherited.
 ///
 /// A rotation that fails keeps appending to the current file, and tries again after another
 /// `max` bytes. A rotation checks that `path` still names the file it holds: if `path` is gone
@@ -471,8 +474,13 @@ fn run_log(log: &ForegroundLog<'_>) -> Option<RotatingLog> {
 struct RotatingLog {
     path: PathBuf,
     max: u64,
+    follow: Follow,
     state: Mutex<LogState>,
 }
+
+/// What a rotation does with each new log it opens, before writing to it: in a daemonized run,
+/// point the process's stdout and stderr at it.
+type Follow = Box<dyn Fn(&File) -> std::io::Result<()> + Send + Sync>;
 
 struct LogState {
     file: File,
@@ -480,12 +488,13 @@ struct LogState {
 }
 
 impl RotatingLog {
-    fn open(path: PathBuf, max: u64) -> std::io::Result<Self> {
+    fn open(path: PathBuf, max: u64, follow: Follow) -> std::io::Result<Self> {
         let file = open_append(&path)?;
         let written = file.metadata().map_or(0, |m| m.len());
         Ok(Self {
             path,
             max,
+            follow,
             state: Mutex::new(LogState { file, written }),
         })
     }
@@ -506,12 +515,21 @@ impl RotatingLog {
         } else {
             true
         };
-        if reopen && let Ok(file) = open_append(&self.path) {
-            state.file = file;
-        }
         // Either way the count restarts, so a failing rotation is retried once per `max` bytes,
         // not once per line.
         state.written = 0;
+        if reopen && let Ok(file) = open_append(&self.path) {
+            state.file = file;
+            // Inside the tracing writer: a failure is reported in the new log directly, as a
+            // line of its own.
+            if let Err(e) = (self.follow)(&state.file) {
+                let line =
+                    format!("jetty-server: stdout and stderr still go to the old log: {e}\n");
+                if state.file.write_all(line.as_bytes()).is_ok() {
+                    state.written = u64::try_from(line.len()).unwrap_or(u64::MAX);
+                }
+            }
+        }
     }
 
     /// Whether `path` names `file` (the same device and inode). A missing `path` does not; a
@@ -1342,7 +1360,7 @@ mod tests {
     fn writes_under_the_run_cap_never_rotate() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("server.log");
-        let log = RotatingLog::open(path.clone(), 10).unwrap();
+        let log = RotatingLog::open(path.clone(), 10, Box::new(|_| Ok(()))).unwrap();
         (&log).write_all(b"12345").unwrap();
         (&log).write_all(b"67890").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"1234567890");
@@ -1354,7 +1372,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("server.log");
         let old = dir.path().join("server.log.1");
-        let log = RotatingLog::open(path.clone(), 10).unwrap();
+        let log = RotatingLog::open(path.clone(), 10, Box::new(|_| Ok(()))).unwrap();
         (&log).write_all(b"aaaaaaaa").unwrap();
         (&log).write_all(b"bbbb").unwrap();
         assert_eq!(std::fs::read(&old).unwrap(), b"aaaaaaaa");
@@ -1374,7 +1392,7 @@ mod tests {
         let old = dir.path().join("server.log.1");
         std::fs::create_dir(&old).unwrap();
         std::fs::write(old.join("f"), b"x").unwrap();
-        let log = RotatingLog::open(path.clone(), 10).unwrap();
+        let log = RotatingLog::open(path.clone(), 10, Box::new(|_| Ok(()))).unwrap();
         (&log).write_all(b"aaaaaaaa").unwrap();
         (&log).write_all(b"bbbb").unwrap();
         (&log).write_all(b"cc").unwrap();
@@ -1387,7 +1405,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("server.log");
         let moved = dir.path().join("moved.log");
-        let log = RotatingLog::open(path.clone(), 10).unwrap();
+        let log = RotatingLog::open(path.clone(), 10, Box::new(|_| Ok(()))).unwrap();
         (&log).write_all(b"aaaaaaaa").unwrap();
         std::fs::rename(&path, &moved).unwrap();
         (&log).write_all(b"bbbb").unwrap();
@@ -1404,7 +1422,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("server.log");
         let old = dir.path().join("server.log.1");
-        let log = RotatingLog::open(path.clone(), 10).unwrap();
+        let log = RotatingLog::open(path.clone(), 10, Box::new(|_| Ok(()))).unwrap();
         (&log).write_all(b"aaaaaaaa").unwrap();
         std::fs::rename(&path, &old).unwrap();
         (&log).write_all(b"bbbb").unwrap();
@@ -1416,13 +1434,92 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"cccccccc");
     }
 
+    /// The (device, inode) of each file a [`recording_follow`] was given, in order.
+    type Seen = Arc<Mutex<Vec<(u64, u64)>>>;
+
+    /// A [`Follow`] that records the (device, inode) of each file it is given, and fails with
+    /// `fail` when set.
+    fn recording_follow(fail: Option<&'static str>) -> (Follow, Seen) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let record = Arc::clone(&seen);
+        let follow: Follow = Box::new(move |file: &File| {
+            let m = file.metadata()?;
+            record.lock().unwrap().push((m.dev(), m.ino()));
+            fail.map_or(Ok(()), |e| Err(std::io::Error::other(e)))
+        });
+        (follow, seen)
+    }
+
+    fn identity(p: &Path) -> (u64, u64) {
+        let m = std::fs::metadata(p).unwrap();
+        (m.dev(), m.ino())
+    }
+
+    #[test]
+    fn each_rotation_points_stdout_and_stderr_at_the_new_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("server.log");
+        let (follow, seen) = recording_follow(None);
+        let log = RotatingLog::open(path.clone(), 10, follow).unwrap();
+        (&log).write_all(b"aaaaaaaa").unwrap();
+        assert!(seen.lock().unwrap().is_empty(), "not before a rotation");
+        (&log).write_all(b"bbbb").unwrap();
+        assert_eq!(*seen.lock().unwrap(), [identity(&path)]);
+        (&log).write_all(b"cccccccc").unwrap();
+        let first = seen.lock().unwrap()[0];
+        assert_eq!(*seen.lock().unwrap(), [first, identity(&path)]);
+        assert_ne!(first, identity(&path));
+    }
+
+    #[test]
+    fn a_rotation_that_keeps_the_held_file_leaves_stdout_and_stderr_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("server.log");
+        std::fs::create_dir(dir.path().join("server.log.1")).unwrap();
+        std::fs::write(dir.path().join("server.log.1").join("f"), b"x").unwrap();
+        let (follow, seen) = recording_follow(None);
+        let log = RotatingLog::open(path.clone(), 10, follow).unwrap();
+        (&log).write_all(b"aaaaaaaa").unwrap();
+        (&log).write_all(b"bbbb").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"aaaaaaaabbbb");
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_log_moved_away_points_stdout_and_stderr_at_the_new_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("server.log");
+        let (follow, seen) = recording_follow(None);
+        let log = RotatingLog::open(path.clone(), 10, follow).unwrap();
+        (&log).write_all(b"aaaaaaaa").unwrap();
+        std::fs::rename(&path, dir.path().join("moved.log")).unwrap();
+        (&log).write_all(b"bbbb").unwrap();
+        assert_eq!(*seen.lock().unwrap(), [identity(&path)]);
+    }
+
+    #[test]
+    fn stdout_and_stderr_that_cannot_follow_are_reported_in_the_new_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("server.log");
+        let (follow, seen) = recording_follow(Some("no dup2"));
+        let log = RotatingLog::open(path.clone(), 100, follow).unwrap();
+        (&log).write_all(&[b'a'; 90]).unwrap();
+        (&log).write_all(b"bbbbbbbbbbbbbbbbbbbb").unwrap();
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        let new = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            new,
+            "jetty-server: stdout and stderr still go to the old log: no dup2\nbbbbbbbbbbbbbbbbbbbb"
+        );
+    }
+
     #[test]
     fn a_log_another_start_rotated_is_not_replaced_by_the_new_one() {
         // Another `jetty-server` start moved this run's log to `.1` and created a new one.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("server.log");
         let old = dir.path().join("server.log.1");
-        let log = RotatingLog::open(path.clone(), 10).unwrap();
+        let log = RotatingLog::open(path.clone(), 10, Box::new(|_| Ok(()))).unwrap();
         (&log).write_all(b"aaaaaaaa").unwrap();
         std::fs::rename(&path, &old).unwrap();
         drop(open_append(&path).unwrap());
