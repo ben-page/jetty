@@ -155,7 +155,9 @@ impl Grid {
     /// continuing on the row that opened below it. A scroll ends the line of a wrapping row it moves up
     /// ([`Grid::end_moved_lines`]), which would also blank a leading spacer, so that row is flagged only after the
     /// scroll. A row that scrolls out of a one-row region has nowhere to be moved to: it is flagged before, so it
-    /// keeps the flag in history.
+    /// keeps the flag when that region is the whole screen and the row enters history.
+    ///
+    /// `region` must lie on the grid with its top at or above its bottom.
     pub(crate) fn scroll_up_continuing(&mut self, region: RangeInclusive<u16>, blank: Cell) {
         let bottom = usize::from(*region.end());
         let moves_up = region.start() < region.end();

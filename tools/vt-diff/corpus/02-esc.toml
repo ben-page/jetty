@@ -364,7 +364,7 @@ principle = 3
 sources = [
   "VT100 User Guide, chapter 3, RI (https://vt100.net/docs/vt100-ug/chapter3.html): \"RI – Reverse Index ESC M Move the active position to the same horizontal position on the preceding line. If the active position is at the top margin, a scroll down is performed.\"",
   "Jetty issue #252 (github.com/ben-page/jetty/issues/252), scenario: \"on 5×3, feed `x\\r\\nabcdefg`, `ESC[H`, `ESC M`, `ESC[3;1H`, LF, `ZZ`, then extract the text and resize to 10 columns.\"",
-  "Jetty issue #252 (github.com/ben-page/jetty/issues/252), ruling: \"Expected effect: two unrelated rows become one logical line, so copy joins them without a newline, search matches across them, and the next reflow merges them for good.\"",
+  "jetty-vt engineering notes (docs/engineering/jetty-vt.md), Wrap flags and row moves: \"A grid row move (RI, SD, IL, DL, SU, or a linefeed inside a region) clears the soft-wrap flag of a row whose continuation moved away: on a live row, and on the newest history row when a region at the top scrolls without reaching history\"",
 ]
 [case.expect]
 screen = ["x", "abcde", "ZZ"]

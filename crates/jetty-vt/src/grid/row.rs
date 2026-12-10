@@ -313,9 +313,10 @@ impl Row {
 /// [`is_blank`](Self::is_blank) compare cells with [`Cell::BLANK`], so that blank, a blank holding a zero-width mark
 /// or a tab start counts, and a reflow carries it onto the new rows; [`content_len`](Self::content_len) counts every
 /// cell, text or not, and drops only a wrapping row's trailing leading spacer, so line offsets stay fixed. Only
-/// `is_blank` looks at shell marks, the exit status and the soft-wrap flag, so a wrapping row is never blank; a soft
-/// wrap makes `occupied_len` take the whole row and `reflow_len` take `content_len`. Unifying the rules would change
-/// what copy, search or reflow return, so each keeps its answer.
+/// `is_blank` looks at shell marks and the exit status. The soft-wrap flag matters to four of them: a wrapping row is
+/// never blank, `occupied_len` takes its whole row, `reflow_len` takes `content_len`, and `content_len` drops the
+/// trailing leading spacer. Unifying the rules would change what copy, search or reflow return, so each keeps its
+/// answer.
 impl Row {
     /// Whether the cell at `col` is a space (narrow or a leading spacer) without zero-width marks, in any style; a
     /// column past the row counts as blank. Copy, search and the tab-start rule use it.

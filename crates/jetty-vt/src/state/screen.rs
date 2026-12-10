@@ -155,7 +155,6 @@ impl Screen {
         if scrolls {
             let blank = self.blank();
             self.grid.scroll_up_continuing(self.margins.region(), blank);
-            self.cursor.pending_wrap = false;
         } else {
             self.grid.row_mut(row).set_wraps(true);
             self.linefeed();
