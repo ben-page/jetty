@@ -334,9 +334,11 @@ fn a_new_server_starts_while_the_old_one_finishes() {
 
 #[test]
 fn a_shutdown_stops_listening_before_it_closes_the_windows() {
+    // A shutdown records no Recently closed list (ADR-0032): what holds the
+    // server in its exit is its save of the layouts.
     let (store, gate) = GatedStore::new();
     let (server, shutdown) = TestServer::start_with_shutdown_and(
-        |cfg| cfg.store = Box::new(store),
+        |cfg| cfg.layouts = Box::new(store),
         ExitWaits {
             store: HELD,
             ..ExitWaits::default()
@@ -348,13 +350,17 @@ fn a_shutdown_stops_listening_before_it_closes_the_windows() {
     c.wait_eof();
     assert!(c.window_closed, "WindowClosed must precede the close");
     // The listener went before `WindowClosed` was queued; the server is
-    // still held in its last save.
+    // still held in its last save of the layouts.
     assert!(!server.sock.exists(), "still listening after WindowClosed");
     assert!(!welcomed(&server.sock));
     assert!(
         server.running(),
         "the server returned with its store closed"
     );
+    // Queued before `WindowClosed`; the writer thread may start it a moment later.
+    common::poll_until("the shutdown's save of the layouts", || {
+        gate.layout_saves() == 1
+    });
 }
 
 /// Its launch gave up or died: a server no client reaches exits on its own,

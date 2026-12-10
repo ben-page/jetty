@@ -15,7 +15,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded, never, unbounded};
-use jetty_core::{SessionRecord, SessionStore, StatusThresholds, StoreError};
+use jetty_core::{
+    LayoutStore, SavedLayout, SessionRecord, SessionStore, StatusThresholds, StoreError,
+};
 use jetty_persist::{JsonLayoutStore, JsonSessionStore};
 use jetty_platform::{
     Stream, connect_at, listen_at, runtime_dir_in, set_read_timeout, shutdown_stream,
@@ -912,11 +914,13 @@ impl TerminalSpawner for HomeSpawner {
 struct GateState {
     open: bool,
     saved: Vec<Vec<SessionRecord>>,
+    layout_saves: usize,
 }
 
 type Shared = Arc<(Mutex<GateState>, Condvar)>;
 
-/// A [`SessionStore`] whose `save` blocks until its [`Gate`] is released.
+/// A [`SessionStore`] and [`LayoutStore`] whose `save` blocks until its [`Gate`] is released. A layout save is
+/// counted in [`Gate::layout_saves`]; only Recently closed lists are kept.
 pub struct GatedStore(Shared);
 
 /// Opens a [`GatedStore`] and reads what it has saved.
@@ -949,6 +953,22 @@ impl SessionStore for GatedStore {
     }
 }
 
+impl LayoutStore for GatedStore {
+    fn load(&self) -> Result<SavedLayout, StoreError> {
+        Ok(SavedLayout::default())
+    }
+
+    fn save(&self, _layout: &SavedLayout) -> Result<(), StoreError> {
+        let (lock, cond) = &*self.0;
+        let mut state = lock.lock().expect("gate");
+        state.layout_saves += 1;
+        while !state.open {
+            state = cond.wait(state).expect("gate wait");
+        }
+        Ok(())
+    }
+}
+
 impl Gate {
     /// Lets every blocked and future `save` through.
     pub fn release(&self) {
@@ -960,6 +980,11 @@ impl Gate {
     /// The lists written so far, in order.
     pub fn saved(&self) -> Vec<Vec<SessionRecord>> {
         self.0.0.lock().expect("gate").saved.clone()
+    }
+
+    /// How many layout saves have started, finished or not.
+    pub fn layout_saves(&self) -> usize {
+        self.0.0.lock().expect("gate").layout_saves
     }
 }
 
