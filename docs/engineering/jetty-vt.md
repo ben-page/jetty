@@ -203,7 +203,7 @@ Rulings: [plan 03](../superpowers/plans/2026-12-08-jetty-vt-03-modes-replies-eve
   Blanks are `Screen::blank()`: the pen's background only, never its attributes.
 - Every span an erase, insert or delete cuts repairs the wide pair at each end (`Grid::clear_wide_pair`); half a
   wide character is never left behind. Erasing a row's last column clears its soft wrap; shell marks never change.
-  A leading spacer sits only in the last column of a row that wraps, and the `Row` primitives keep it there:
+  The `Row` primitives keep the leading-spacer rule of § Invariants:
   `Row::delete_cells` (DCH) turns it into a blank before it shifts the row, and `Row::end_line` does the same to
   every wrap it clears because the row's continuation is gone (#280).
 - Which operations clear the pending wrap is the table in
@@ -243,8 +243,10 @@ rows).
 **Wrap flags and row moves.** A grid row move (RI, SD, IL, DL, SU, or a linefeed inside a region) clears the soft-wrap
 flag of a row whose continuation moved away: on a live row, and on the newest history row when a region at the top
 scrolls without reaching history (`History::end_line_before_live`). Autowrap at the bottom margin still pairs its
-rows, and a row that enters history keeps its flag. Output scrolled inside a region with a bottom margin never
-reaches scrollback; programs that pin a status row lose that text.
+rows (`Grid::scroll_up_continuing`), and a row that enters history keeps its flag.
+
+**Region scrolls and scrollback.** Only a scroll of the whole screen sends rows to history. Output scrolled inside a
+region smaller than the screen never reaches scrollback; programs that pin a status row lose that text.
 
 **The viewport** is anchored to the text at its top row, not to an offset, so it stays put as output arrives. If that
 text is evicted it pins to the oldest row. It returns to the bottom on a screen switch and on ED 3; snapping on output
