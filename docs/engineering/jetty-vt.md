@@ -97,19 +97,20 @@ The table follows Paul Williams' DEC parser (`vt100.net/emu/dec_ansi_parser`). I
 - **ESC inside an OSC or DCS string** goes through `OscEsc` or `DcsEsc`. A following `\` is an ST; any other byte
   abandons the string and is read again in `Escape`.
 - **A byte at or above `0x80` in `Escape`** abandons the sequence: nothing is dispatched, the parser returns to
-  Ground and decodes the byte as text, so `ESC é abc` prints `é` and `abc`. The Williams table ignores it and the
-  next ASCII byte then becomes the ESC final.
+  Ground and decodes the byte as text, so `ESC é abc` prints `é` and `abc`. The Williams table runs `0x80`-`0x9F`
+  as C1 controls, which cancel the sequence, and reads `0xA0`-`0xFF` as their GL counterparts `0x20`-`0x7F`, so the
+  lead byte of `é` (`0xC3`) would itself end the sequence as the final `C`.
 - **C0 controls run in the DCS header states** (`DcsEntry`, `DcsParam`, `DcsIntermediate`), as in the CSI header
   states; the Williams table ignores them there.
 - **A byte at or above `0x80` in `EscapeIntermediate` or a CSI header** (`CsiEntry`, `CsiParam`,
   `CsiIntermediate`, `CsiIgnore`) abandons the sequence as in `Escape`: nothing is dispatched and the byte is decoded
-  as text, so `ESC [ 1 é m` prints `é` and `m`. The Williams table reads GR codes as their GL counterparts (so does
-  xterm for U+00A0-U+00FF), but in a UTF-8 stream such a byte starts or continues a character; xterm, which decodes
-  first, abandons the sequence on a character above U+00FF and drops it.
+  as text, so `ESC [ 1 é m` prints `é` and `m`. The Williams table reads such bytes as in `Escape` (C1 controls
+  cancel, `0xA0`-`0xFF` as GL; xterm also reads U+00A0-U+00FF as GL), but in a UTF-8 stream such a byte starts or
+  continues a character; xterm, which decodes first, abandons the sequence on a character above U+00FF and drops it.
 - **A byte at or above `0x80` in a DCS header** (`DcsEntry`, `DcsParam`, `DcsIntermediate`) sends the string to
-  `DcsIgnore`: nothing is hooked and the string is consumed to its ST. A DCS ends at ST, not at its final byte, so
-  decoding the rest as text would print its data (sixel, tmux); xterm likewise reads the header as part of the string
-  and keeps it to ST.
+  `DcsIgnore`: nothing is hooked and the string is consumed to its ST (or CAN, SUB, or an ESC that does not start an
+  ST). A DCS ends at ST, not at its final byte, so decoding the rest as text would print its data (sixel, tmux); xterm
+  likewise reads the header as part of the string and keeps it to ST.
 - **A third intermediate** makes the sequence ignored: `Intermediates` keeps two; once a third arrives the final
   byte dispatches nothing for ESC and CSI, and a DCS goes to `dcs_ignore`.
 - **BEL inside DCS passthrough** is both put and executed, as in xterm: the consumer sees the byte and the bell
@@ -254,7 +255,8 @@ rows (`Grid::scroll_up_continuing`), and a row that enters history keeps its fla
 **Region scrolls and scrollback.** Only a scroll of the whole screen sends rows to history. Output scrolled inside a
 region smaller than the screen never reaches scrollback; programs that pin a status row lose that text. DL on row 0
 with margins on the whole screen shifts the whole screen, so the deleted rows enter history, as in xterm (`DeleteLine`
-saves them when the cursor is on row 0 of the main screen); below row 0, or above a bottom margin, they do not.
+saves them when the cursor is on row 0 of the main screen); below row 0, or on row 0 of a region that ends above the
+last row, they do not.
 
 **The viewport** is anchored to the text at its top row, not to an offset, so it stays put as output arrives. If that
 text is evicted it pins to the oldest row. It returns to the bottom on a screen switch and on ED 3; snapping on output
