@@ -30,7 +30,8 @@ const SEL_DEN: u32 = 5;
 /// selection's 3/5).
 const MATCH_NUM: u32 = 1;
 const MATCH_DEN: u32 = 3;
-/// Opacity of the block cursor overlay (premultiplied; the glyph below stays visible).
+/// Opacity of the block cursor overlay (premultiplied; the glyph below stays visible). The
+/// cursor's contrast check measures the colour blended at this opacity.
 const CURSOR_BLOCK_ALPHA: f32 = 0.6;
 
 pub(crate) const KIND_FILL: u32 = 0;
@@ -654,8 +655,9 @@ pub(crate) fn drawn_shape(wire: CursorShape, configured: DrawnShape) -> DrawnSha
 
 /// The cursor quad (zero-size when hidden or outside the grid), in the shape [`drawn_shape`]
 /// picks: the program's, or `configured` when it chose none. `under` is what the cell under it
-/// is drawn in: the cursor takes another colour where its own would not show against `under.bg`
-/// ([`cursor_color_over`]).
+/// is drawn in: the cursor takes another colour where its own, as drawn (the block at
+/// [`CURSOR_BLOCK_ALPHA`] over `under.bg`; the thin shapes opaque), would not show against
+/// `under.bg` ([`cursor_color_over`]).
 pub(crate) fn cursor_instance(
     cursor: CursorView,
     configured: DrawnShape,
@@ -670,8 +672,14 @@ pub(crate) fn cursor_instance(
     }
     let (x, y) = (f32::from(cursor.col) * m.w, f32::from(cursor.row) * m.h);
     let w = if wide { m.w * 2.0 } else { m.w };
-    let colour = cursor_color_over(palette.cursor, under.fg, under.bg);
-    match drawn_shape(cursor.shape, configured) {
+    let shape = drawn_shape(cursor.shape, configured);
+    let alpha = if shape == DrawnShape::Block {
+        CURSOR_BLOCK_ALPHA
+    } else {
+        1.0
+    };
+    let colour = cursor_color_over(palette.cursor, under.fg, under.bg, alpha);
+    match shape {
         DrawnShape::Beam => {
             let t = (m.w / 8.0).round().max(m.line_th);
             fill(x, y, t, m.h, premul(colour, 1.0))
@@ -680,7 +688,7 @@ pub(crate) fn cursor_instance(
             let t = m.line_th.max(1.0);
             fill(x, y + m.h - t, w, t, premul(colour, 1.0))
         }
-        DrawnShape::Block => fill(x, y, w, m.h, premul(colour, CURSOR_BLOCK_ALPHA)),
+        DrawnShape::Block => fill(x, y, w, m.h, premul(colour, alpha)),
     }
 }
 
@@ -693,7 +701,7 @@ mod tests {
     use super::mixed_row::{mixed_row, styled};
     use super::*;
     use crate::atlas::{TEST_FAMILY, test_atlas};
-    use crate::color::contrast_ratio;
+    use crate::color::{contrast_ratio, drawn_over};
     use crate::ligature::RunShaper;
     use jetty_config::ColorScheme;
     use jetty_protocol::Color;
@@ -1292,12 +1300,13 @@ mod tests {
         }
     }
 
-    /// A grey that contrasts with `bg` by 1.5 but not with `tinted`: the cursor colour that a
-    /// tint, and only a tint, takes away.
+    /// A grey that, drawn as the block (at `CURSOR_BLOCK_ALPHA`), contrasts with `bg` by 1.5 but
+    /// not with `tinted`: the cursor colour that a tint, and only a tint, takes away.
     fn grey_the_tint_hides(bg: Rgb, tinted: Rgb) -> Rgb {
+        let shown = |g, over| contrast_ratio(drawn_over(g, over, CURSOR_BLOCK_ALPHA), over);
         (0..=255u8)
             .map(|v| Rgb(v, v, v))
-            .find(|&g| contrast_ratio(g, bg) >= 1.5 && contrast_ratio(g, tinted) < 1.5)
+            .find(|&g| shown(g, bg) >= 1.5 && shown(g, tinted) < 1.5)
             .expect("a grey the tint hides")
     }
 

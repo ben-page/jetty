@@ -63,22 +63,44 @@ pub(crate) fn contrast_ratio(a: Rgb, b: Rgb) -> f64 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
-/// The least contrast the cursor keeps against the cell under it.
+/// The least contrast the cursor keeps against the cell under it, measured on the colour as
+/// drawn (see [`drawn_over`]).
 pub(crate) const CURSOR_MIN_CONTRAST: f64 = 1.5;
 
-/// The colour the cursor is drawn in over a cell drawn as `fg` on `bg`: `cursor` while it
-/// contrasts with `bg` by at least [`CURSOR_MIN_CONTRAST`], else `fg` if that does, else black
-/// or white, whichever contrasts more.
+/// `c` drawn at opacity `alpha` over `bg`: `bg + (c - bg) * alpha` per channel, on the 8-bit
+/// values themselves, not on linear light.
+///
+/// That is the space the GPU blends in. The terminal pipeline blends with
+/// `PREMULTIPLIED_ALPHA_BLENDING` into the target format `eframe` hands it
+/// (`wgpu_render_state.target_format`), and egui-wgpu's `preferred_framebuffer_format` picks
+/// `Rgba8Unorm` or `Bgra8Unorm` whenever the surface offers one (it warns about, and avoids,
+/// sRGB targets). A `Unorm` target does no sRGB encoding on write or decoding on blend, and
+/// `shader.wgsl` outputs the premultiplied 8-bit values unchanged ("gamma space"), so the blend
+/// runs on gamma-encoded values. Only a surface offering no `Unorm` format would blend in linear
+/// light, and egui then shows its own warning.
+pub(crate) fn drawn_over(c: Rgb, bg: Rgb, alpha: f32) -> Rgb {
+    let m = |c: u8, bg: u8| {
+        let (c, bg) = (f32::from(c), f32::from(bg));
+        (bg + (c - bg) * alpha).round().clamp(0.0, 255.0) as u8
+    };
+    Rgb(m(c.0, bg.0), m(c.1, bg.1), m(c.2, bg.2))
+}
+
+/// The colour the cursor is drawn in over a cell drawn as `fg` on `bg`, with the cursor itself
+/// drawn at opacity `alpha` (1.0 for the beam and underline, the block's overlay opacity for the
+/// block): `cursor` while its colour as drawn contrasts with `bg` by at least
+/// [`CURSOR_MIN_CONTRAST`], else `fg` if that does as drawn, else black or white, whichever
+/// contrasts more as drawn.
 #[must_use]
-pub(crate) fn cursor_color_over(cursor: Rgb, fg: Rgb, bg: Rgb) -> Rgb {
-    let ok = |c: Rgb| contrast_ratio(c, bg) >= CURSOR_MIN_CONTRAST;
-    if ok(cursor) {
+pub(crate) fn cursor_color_over(cursor: Rgb, fg: Rgb, bg: Rgb, alpha: f32) -> Rgb {
+    let shown = |c: Rgb| contrast_ratio(drawn_over(c, bg, alpha), bg);
+    if shown(cursor) >= CURSOR_MIN_CONTRAST {
         cursor
-    } else if ok(fg) {
+    } else if shown(fg) >= CURSOR_MIN_CONTRAST {
         fg
     } else {
         let (black, white) = (Rgb(0, 0, 0), Rgb(255, 255, 255));
-        if contrast_ratio(white, bg) >= contrast_ratio(black, bg) {
+        if shown(white) >= shown(black) {
             white
         } else {
             black
@@ -190,14 +212,14 @@ mod tests {
     fn the_cursor_colour_changes_only_below_one_and_a_half() {
         let (black, white) = (Rgb(0, 0, 0), Rgb(255, 255, 255));
         // Equal to the background: takes the foreground.
-        assert_eq!(cursor_color_over(white, black, white), black);
+        assert_eq!(cursor_color_over(white, black, white, 1.0), black);
         // Contrasts already: kept, whatever the foreground.
-        assert_eq!(cursor_color_over(white, white, black), white);
+        assert_eq!(cursor_color_over(white, white, black, 1.0), white);
         // Foreground fails too: black or white, whichever contrasts more.
         let grey = Rgb(120, 120, 120);
-        assert_eq!(cursor_color_over(grey, grey, grey), black);
+        assert_eq!(cursor_color_over(grey, grey, grey, 1.0), black);
         let dark = Rgb(20, 20, 20);
-        assert_eq!(cursor_color_over(dark, dark, dark), white);
+        assert_eq!(cursor_color_over(dark, dark, dark, 1.0), white);
         // The threshold itself: 1.5 keeps, just under replaces. Grey 100 over black is
         // (0.127 + 0.05) / 0.05 = 3.5; find a pair straddling 1.5 on black.
         let on_black = |v: u8| contrast_ratio(Rgb(v, v, v), black);
@@ -205,10 +227,41 @@ mod tests {
             .find(|&v| on_black(v) >= CURSOR_MIN_CONTRAST)
             .unwrap();
         assert!(on_black(v - 1) < CURSOR_MIN_CONTRAST);
-        assert_eq!(cursor_color_over(Rgb(v, v, v), white, black), Rgb(v, v, v));
         assert_eq!(
-            cursor_color_over(Rgb(v - 1, v - 1, v - 1), white, black),
+            cursor_color_over(Rgb(v, v, v), white, black, 1.0),
+            Rgb(v, v, v)
+        );
+        assert_eq!(
+            cursor_color_over(Rgb(v - 1, v - 1, v - 1), white, black, 1.0),
             white
         );
+    }
+
+    #[test]
+    fn a_translucent_cursor_is_checked_as_drawn_not_at_full_strength() {
+        let (black, white) = (Rgb(0, 0, 0), Rgb(255, 255, 255));
+        let grey = |v: u8| Rgb(v, v, v);
+        // Blended in gamma space over black at 0.6, grey v shows as round(0.6 * v).
+        let drawn = |v: u8| grey((f32::from(v) * 0.6).round() as u8);
+        // The smallest grey that passes opaque on black, which fails once drawn at 0.6.
+        let v = (0..=255u8)
+            .find(|&v| contrast_ratio(grey(v), black) >= CURSOR_MIN_CONTRAST)
+            .unwrap();
+        assert!(contrast_ratio(drawn(v), black) < CURSOR_MIN_CONTRAST);
+        assert_eq!(cursor_color_over(grey(v), white, black, 1.0), grey(v));
+        assert_eq!(cursor_color_over(grey(v), white, black, 0.6), white);
+        // The smallest grey whose drawn colour passes is kept.
+        let k = (0..=255u8)
+            .find(|&k| contrast_ratio(drawn(k), black) >= CURSOR_MIN_CONTRAST)
+            .unwrap();
+        assert!(k > v);
+        assert_eq!(cursor_color_over(grey(k), white, black, 0.6), grey(k));
+        assert_eq!(cursor_color_over(grey(k - 1), white, black, 0.6), white);
+        // The foreground fallback is checked as drawn too: the cursor fails, a dim fg that
+        // passes opaque fails drawn, so black/white wins (white on black).
+        assert_eq!(cursor_color_over(grey(v), grey(v), black, 0.6), white);
+        // Fully faded out (alpha 0) shows only the background: nothing contrasts, the more
+        // contrasting of black and white is returned.
+        assert_eq!(cursor_color_over(white, white, white, 0.6), black);
     }
 }
