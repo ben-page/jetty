@@ -408,6 +408,16 @@ t_test_run_is_labelled() {
     && grep -qx "seam: RELEASE_GATE_IDLE=$STUBS/idle.sh" "$RUN/env.txt" && grep -qx 'seam: RELEASE_GATE_PREFLIGHT=true' "$RUN/env.txt"; } \
     && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc first=$(head -1 "$RUN/summary.txt") env=$(cat "$RUN/env.txt")"
 }
+# Run the real perf-latency.sh in R with a stub cargo (logging to $CARGO_LOG) and a stub probe at target/release (logging
+# its argv to $PROBE_LOG), under a timeout, so nothing builds, opens a window or waits. Extra environment goes first.
+latency() {
+  local bin="$TMP/cargo-bin"
+  mkdir -p "$bin" "$R/target/release" "$R/spike"
+  printf '#!/bin/sh\necho "$*" >> "$CARGO_LOG"\n' > "$bin/cargo"; chmod +x "$bin/cargo"
+  printf '#!/bin/sh\necho "$*" >> "$PROBE_LOG"\n' > "$R/target/release/latency-probe"; chmod +x "$R/target/release/latency-probe"
+  export CARGO_LOG="$TMP/cargo.log" PROBE_LOG="$TMP/probe.log"; : > "$CARGO_LOG"; : > "$PROBE_LOG"
+  ( cd "$R" && env "$@" PATH="$bin:$PATH" timeout 60 bash scripts/perf-latency.sh >"$T/lat.out" 2>"$T/lat.err" ); rc=$?
+}
 # The default build builds each app alone (one command in bench-common.sh, with --locked) and so does the latency
 # script's jetty target: building them together unifies features and changes the binaries.
 t_gate_and_latency_use_one_build_command() {
@@ -418,9 +428,21 @@ t_gate_and_latency_use_one_build_command() {
   export CARGO_LOG="$TMP/cargo.log"
   setup bc; unset RELEASE_GATE_BUILD; : > "$CARGO_LOG"; PATH="$bin:$PATH" gate
   { [ $rc -eq 0 ] && [ "$(cat "$CARGO_LOG")" = "$want" ]; } || msg+=" [gate rc=$rc log=$(cat "$CARGO_LOG")]"
-  : > "$CARGO_LOG"; ( cd "$R" && PATH="$bin:$PATH" LATENCY_TARGET=jetty bash scripts/perf-latency.sh >/dev/null 2>&1 )
-  { [ "$(head -n "$n" "$CARGO_LOG")" = "$want" ] && [ "$(sed -n "$((n+1))p" "$CARGO_LOG")" = "build --release -p jetty-latency-probe" ]; } \
+  latency LATENCY_TARGET=jetty
+  { [ "$(head -n "$n" "$CARGO_LOG")" = "$want" ] && [ "$(sed -n "$((n+1))p" "$CARGO_LOG")" = "build --release --locked -p jetty-latency-probe" ]; } \
     || msg+=" [latency log=$(cat "$CARGO_LOG")]"
+  [ -z "$msg" ] && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "$msg"
+}
+# The latency gate measures the pinned Alacritty (BENCH_TOOLS), whatever the probe's preset would find; without the
+# pinned tool it stops before building or running anything.
+t_latency_gate_runs_the_pinned_alacritty() {
+  local msg="" want
+  setup lp; latency LATENCY_TARGET=spike
+  want="compare alacritty spike --gate --alacritty $BENCH_TOOLS/tools/bin/alacritty --refresh-hz 120"
+  { [ $rc -eq 0 ] && [ "$(cat "$PROBE_LOG")" = "$want" ]; } || msg+=" [rc=$rc probe argv=$(cat "$PROBE_LOG") want=$want]"
+  rm "$BENCH_TOOLS/tools/bin/alacritty"; latency LATENCY_TARGET=spike
+  { [ $rc -ne 0 ] && [ ! -s "$PROBE_LOG" ] && [ ! -s "$CARGO_LOG" ] && grep -qF "scripts/bench-setup.sh" "$T/lat.err"; } \
+    || msg+=" [unpinned rc=$rc probe=$(cat "$PROBE_LOG") cargo=$(cat "$CARGO_LOG") err=$(cat "$T/lat.err")]"
   [ -z "$msg" ] && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "$msg"
 }
 

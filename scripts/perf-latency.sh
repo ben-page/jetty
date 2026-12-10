@@ -5,7 +5,8 @@
 # Builds the probe (and the spike, if B is the spike; the Jetty server and client, if B is
 # jetty) in release mode, then
 # runs
-#   latency-probe compare alacritty "$LATENCY_TARGET" --gate --refresh-hz "$REFRESH_HZ"
+#   latency-probe compare alacritty "$LATENCY_TARGET" --gate --alacritty "$ALACRITTY" --refresh-hz "$REFRESH_HZ"
+# where ALACRITTY is the pinned reference build (scripts/bench-common.sh; scripts/bench-setup.sh installs it)
 # (4 blocks x 50 samples per terminal, interleaved). The gate fails if B's
 # median is more than one frame above Alacritty's (timeouts rank as the
 # slowest samples), if more than 5% of either terminal's samples time out,
@@ -43,17 +44,20 @@ cd "$ROOT"
 
 TARGET_B="${LATENCY_TARGET:-spike}"
 
+# Terminal A is the pinned Alacritty bench-setup.sh installs, not whatever the probe's preset would find.
+ALACRITTY="$(BENCH_HEADLESS=1 BENCH_NO_OUT=1; source "$ROOT/scripts/bench-common.sh"; require_tools "$ALACRITTY"; echo "$ALACRITTY")"
+
 if [[ "$TARGET_B" == spike ]]; then
   (cd spike && cargo build --release --workspace)
 fi
 if [[ "$TARGET_B" == jetty ]]; then
   (BENCH_HEADLESS=1 BENCH_NO_OUT=1; source "$ROOT/scripts/bench-common.sh"; build_release_apps)
 fi
-cargo build --release -p jetty-latency-probe
+cargo build --release --locked -p jetty-latency-probe
 
 status=0
 target/release/latency-probe compare alacritty "$TARGET_B" --gate \
-  --refresh-hz "${REFRESH_HZ:-60}" "$@" || status=$?
+  --alacritty "$ALACRITTY" --refresh-hz "${REFRESH_HZ:-60}" "$@" || status=$?
 
 # The jetty preset's launches leave their server and client logs, with the latency trace, here as jetty-<n>.log, and
 # the probe's samples of each launch as probe-<n>.log: print where the key's time went, so the split lands in this
