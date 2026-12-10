@@ -459,6 +459,7 @@ impl HostThread {
                     }
                     Err(e) => {
                         tracing::warn!(adapter = %id, error = %e, "agent integration not added");
+                        self.consent.add_failed(id);
                         self.sink.event(AgentEvent::Notice(format!(
                             "Could not add the {} integration: {e}",
                             adapter.name

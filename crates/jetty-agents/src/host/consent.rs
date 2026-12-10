@@ -71,6 +71,12 @@ impl Consent {
         self.not_now.insert(id.clone());
     }
 
+    /// The Add about `id` failed: its question counts as not asked, so the next detection by
+    /// process asks again. "Not now" and "Never" are untouched.
+    pub(super) fn add_failed(&mut self, id: &AdapterId) {
+        self.asked.remove(id);
+    }
+
     /// The integration was written.
     pub(super) fn added(&mut self, id: &AdapterId) {
         self.not_now.remove(id);

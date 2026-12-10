@@ -688,6 +688,115 @@ fn settings_write_refuses_invalid_json() {
     assert_eq!(store.items(), Vec::new());
 }
 
+fn add(adapter: AdapterId) -> AgentCmd {
+    AgentCmd::Consent {
+        adapter,
+        choice: ConsentChoiceCore::Add,
+    }
+}
+
+fn is_consent_needed(ev: &AgentEvent) -> bool {
+    matches!(ev, AgentEvent::ConsentNeeded { .. })
+}
+
+/// A failed Add clears the "asked" mark: the next detection by process asks again in the same
+/// run, and once the file is fixed the Add succeeds.
+#[test]
+fn a_failed_add_is_asked_again() {
+    let fx = fixture();
+    let store = MemStore::default();
+    fs::write(fx.settings(), b"{ \"hooks\": not json").unwrap();
+    let mut h = fx.start(&store, None, procs("claude"));
+    h.ask_consent(1);
+    h.send(add(AdapterId::claude_code()));
+    h.expect("a Notice", is_notice);
+    fs::write(fx.settings(), "{}\n").unwrap();
+
+    h.claude_in(2);
+    h.expect("ConsentNeeded again", is_consent_needed);
+    h.send(add(AdapterId::claude_code()));
+    let seen = h.barrier();
+    assert!(seen.is_empty(), "{seen:?}");
+    let written = fs::read(fx.settings()).unwrap();
+    assert!(fx.adapter().integration_present(Some(&written)));
+    assert_eq!(
+        store.items(),
+        vec![(AdapterId::claude_code(), ConsentState::Added)]
+    );
+}
+
+/// Two failed Adds, then a good one: the store ends `Added` and one backup exists.
+#[test]
+fn repeated_failed_adds_then_a_good_one() {
+    let fx = fixture();
+    let store = MemStore::default();
+    fs::write(fx.settings(), b"{ \"hooks\": not json").unwrap();
+    let mut h = fx.start(&store, None, procs("claude"));
+    h.ask_consent(1);
+    for n in 2..=3 {
+        h.send(add(AdapterId::claude_code()));
+        h.expect("a Notice", is_notice);
+        h.claude_in(n);
+        h.expect("ConsentNeeded again", is_consent_needed);
+    }
+    fs::write(fx.settings(), "{}\n").unwrap();
+    h.send(add(AdapterId::claude_code()));
+    let seen = h.barrier();
+    assert!(seen.is_empty(), "{seen:?}");
+    assert_eq!(
+        store.items(),
+        vec![(AdapterId::claude_code(), ConsentState::Added)]
+    );
+    assert_eq!(backups(&fx.config, "settings.json").len(), 1);
+}
+
+/// "Not now" after a failed Add and its second question stays quiet.
+#[test]
+fn not_now_after_a_failed_add_stays_quiet() {
+    let fx = fixture();
+    let store = MemStore::default();
+    fs::write(fx.settings(), b"{ \"hooks\": not json").unwrap();
+    let mut h = fx.start(&store, None, procs("claude"));
+    h.ask_consent(1);
+    h.send(add(AdapterId::claude_code()));
+    h.expect("a Notice", is_notice);
+    h.claude_in(2);
+    h.expect("ConsentNeeded again", is_consent_needed);
+    h.send(AgentCmd::Consent {
+        adapter: AdapterId::claude_code(),
+        choice: ConsentChoiceCore::NotNow,
+    });
+    h.claude_in(3);
+    let seen = h.barrier();
+    assert!(!seen.iter().any(is_consent_needed), "{seen:?}");
+    assert_eq!(store.items(), Vec::new());
+}
+
+/// The failed Add of a panicking adapter is asked again too, and the question is pending once:
+/// a second Add without a new question writes nothing.
+#[test]
+fn a_panicking_apply_is_asked_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let id = AdapterId::new("s1").unwrap();
+    let scripted = Scripted::new("s1")
+        .offering(&path)
+        .panics_on(Call::ApplyIntegration, 1);
+    let mut h = scripted_host(vec![scripted]);
+    h.ask_consent(1);
+    h.send(add(id.clone()));
+    h.expect("a Notice", is_notice);
+    h.send(add(id.clone()));
+    h.barrier();
+    assert!(!path.exists(), "an Add with no pending question is ignored");
+
+    h.claude_in(2);
+    h.expect("ConsentNeeded again", is_consent_needed);
+    h.send(add(id));
+    h.barrier();
+    assert!(path.exists(), "the second Add wrote");
+}
+
 #[test]
 fn settings_write_failure_leaves_original() {
     if jetty_platform::own_euid() == 0 {
