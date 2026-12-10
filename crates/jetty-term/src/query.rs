@@ -3,7 +3,7 @@
 //! A query visits a bounded number of rows per call and returns [`Chunk::More`] when the budget ran out, so the
 //! caller can drop the terminal's lock between chunks.
 
-use jetty_core::links::{self, RawLink};
+use jetty_core::{RawLink, detect_link};
 use jetty_protocol::{Pos, PosRange, SearchQuery, SpanKind};
 use jetty_vt::{
     CellKind, LineText, Point, Position, RangeStep, SearchStep, TextProgress, TextShape,
@@ -125,7 +125,7 @@ impl TermState {
         let offset = self
             .term
             .line_text(at, DETECT_ROWS, DETECT_BYTES, scratch)?;
-        let Some(found) = links::detect(&scratch.text, offset) else {
+        let Some(found) = detect_link(&scratch.text, offset) else {
             return Ok(None);
         };
         // A token that runs to a cut end of the window may go on past it: its prefix or suffix could name

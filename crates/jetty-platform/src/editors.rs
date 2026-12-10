@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use jetty_core::command_line::{runs_shell_command, split};
+use jetty_core::{runs_shell_command, split_command_line};
 
 /// The `[links] editor` setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -267,7 +267,7 @@ pub fn plan_open(
 }
 
 fn from_template(template: &str, file: &str, line: Option<u32>, col: Option<u32>) -> OpenPlan {
-    let Some(words) = split(template).filter(|w| !w.is_empty()) else {
+    let Some(words) = split_command_line(template).filter(|w| !w.is_empty()) else {
         return OpenPlan::Desktop;
     };
     // The program is never filled: a path from terminal output must not become the program to run. Nor does a
@@ -298,7 +298,7 @@ fn from_template(template: &str, file: &str, line: Option<u32>, col: Option<u32>
 
 /// `$VISUAL` or `$EDITOR`: `None` if it is blank or does not split.
 fn from_env_var(var: &str, file: &str, line: Option<u32>, col: Option<u32>) -> Option<OpenPlan> {
-    let words = split(var).filter(|w| !w.is_empty())?;
+    let words = split_command_line(var).filter(|w| !w.is_empty())?;
     if let Some(e) = by_program(&words[0]) {
         return Some(known(e, words, file, line, col));
     }

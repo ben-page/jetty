@@ -5,12 +5,12 @@ mod activity;
 mod agent;
 mod client_state;
 mod command;
-pub mod command_line;
+mod command_line;
 mod context;
 mod ids;
 mod layout;
 mod lifecycle;
-pub mod links;
+mod links;
 mod model;
 mod notify;
 mod pacer;
@@ -38,13 +38,17 @@ pub use command::{
     CommandEvent, CommandPhase, CommandRun, CommandState, FinishedCommand, MAX_COMMAND_LEN,
     MarkKind, ShellMark, is_valid_command_text, rerun_input,
 };
+pub use command_line::{editor_template_is_valid, runs_shell_command, split as split_command_line};
 pub use context::{
     Branch, ContextChange, ContextFact, ContextKey, GitContext, RepoId, TerminalContext,
 };
 pub use ids::{IdGen, SessionId, TabId, TerminalId, WindowId, WorkspaceId};
 pub use layout::{FocusDir, Layout, MAX_SPLIT_DEPTH, Rect, Removal, SplitDir, grid_dims};
 pub use lifecycle::{DEFAULT_TITLE, Effect, Model, WorkspaceDest};
-pub use links::{Base, Detected, DetectedKind, LinkTarget, RawLink, Refusal, detect, resolve};
+pub use links::{
+    Base, Detected, DetectedKind, LinkTarget, RawLink, Refusal, detect as detect_link,
+    resolve as resolve_link,
+};
 pub use model::{
     AgentInfo, Attention, Cwd, Launch, MAX_WORKSPACE_NAME, Scratch, Tab, TerminalInfo, Workspace,
 };

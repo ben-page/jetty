@@ -24,7 +24,7 @@ impl LinksSettings {
     /// Why `editor` is neither `"auto"` nor a usable template, if it is not.
     pub(crate) fn editor_problem(&self) -> Option<String> {
         (self.editor != "auto"
-            && !jetty_core::command_line::editor_template_is_valid(&self.editor))
+            && !jetty_core::editor_template_is_valid(&self.editor))
         .then(|| {
             format!(
                 "links.editor {:?} must be \"auto\" or a command whose program is a plain word (not a shell \

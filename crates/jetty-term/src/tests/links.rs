@@ -1,6 +1,6 @@
 //! Link lookup (OSC 8 first, then the detector) and the OSC 7 host.
 
-use jetty_core::links::{DetectedKind, RawLink};
+use jetty_core::{DetectedKind, RawLink};
 use jetty_protocol::Pos;
 use jetty_vt::LineText;
 

@@ -1,7 +1,7 @@
 //! The link under a position: found in one query step under the terminal's lock, resolved after the lock is
 //! released, when the session writes the answer.
 
-use jetty_core::links::{self, Base, DetectedKind, LinkTarget, RawLink, Refusal};
+use jetty_core::{Base, DetectedKind, LinkTarget, RawLink, Refusal, resolve_link};
 use jetty_protocol::{LinkTargetView, LinkView, MAX_LINK_BYTES, MAX_LINK_RANGES, Pos, PosRange};
 use jetty_term::{LineText, RawHit, TermState};
 
@@ -69,7 +69,7 @@ pub(super) fn resolve(found: Found, at: Pos, context: &LinkContext) -> Option<Li
         || context.remote_cwd
         || foreground_is_remote(context.foreground);
     let base = Base { dir, remote };
-    let target = links::resolve(
+    let target = resolve_link(
         &hit.raw,
         &base,
         context.home.as_deref(),
@@ -92,7 +92,7 @@ fn needs_mark_folder(raw: &RawLink) -> bool {
     }
 }
 
-/// Whether resolving `raw` needs a folder at all: only a relative plain-text path does (as [`links::resolve`]
+/// Whether resolving `raw` needs a folder at all: only a relative plain-text path does (as [`resolve_link`]
 /// reads it: not `/…` or `~/…`).
 fn needs_folder(raw: &RawLink) -> bool {
     matches!(raw, RawLink::Text(DetectedKind::Path { path, .. })
@@ -123,7 +123,7 @@ fn foreground_is_remote(pid: Option<u32>) -> bool {
 }
 
 /// Whether `host`, from an OSC 7 or `file://` URL, names another machine: not empty, not `localhost`, not
-/// `local_host`. The same test as [`links::resolve`] makes.
+/// `local_host`. The same test as [`resolve_link`] makes.
 pub(crate) fn host_is_remote(host: &str, local_host: &str) -> bool {
     !(host.is_empty() || host.eq_ignore_ascii_case("localhost") || host == local_host)
 }
