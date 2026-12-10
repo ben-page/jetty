@@ -31,18 +31,17 @@ tray, so everything below is reachable without one.
 - In a wide list a row is one line: the workspace, the title, and at the right the folder (`~` for your home folder)
   and the branch. In a narrow list a row takes two lines: the title, then workspace · folder · branch. The
   [`[overview] rows`](settings.md#overview) setting can fix either.
-- **Group by Workspace** lists workspaces as sections, with their terminals grouped by worktree when they are in a git
-  repository, and each terminal's status at the right. Each workspace is a card. A workspace shows its window, or is marked detached.
-  **Recently closed** lists sessions you can restore. **Show** narrows the list to one status (All, Needs you,
-  Failed, Done, Working, Gone quiet, New output).
+- **Group by Workspace** lists workspaces as sections, each a card, with their terminals grouped by worktree when they
+  are in a git repository, and each terminal's status at the right. A workspace shows its window, or is marked detached.
+  **Recently closed** lists sessions you can restore. **Show** narrows the list to one status (All, Needs you, Failed,
+  Done, Working, Gone quiet, New output).
 - **Clear all**, under the list, marks every Done, Failed and New output session seen, in every workspace. It shows
   only when there is one.
-- The **preview** shows the selected terminal live. Move the keyboard into it (Ctrl+Tab cycles the list, the toolbar
-  and the preview) and what you type goes to that terminal. While the keyboard is in the preview, the terminal takes
-  the preview's size, so a long line wraps inside it. When the keyboard leaves the preview, the selection moves or the
-  Overview closes, the terminal gets back the size its own window gives it, wherever it is: on screen, in a tab you
-  are not looking at, or in another window. Ctrl+Shift+O and Paste keep
-  their meaning inside it.
+- The **preview** shows the selected terminal live. Move the keyboard into it (Ctrl+Tab cycles the list, the toolbar and
+  the preview) and what you type goes to that terminal. While the keyboard is in the preview, the terminal takes the
+  preview's size, so a long line wraps inside it. When the keyboard leaves the preview, the selection moves or the
+  Overview closes, the terminal gets back the size its own window gives it, wherever it is: on screen, in a tab you are
+  not looking at, or in another window. Ctrl+Shift+O and Paste keep their meaning inside it.
 - **Dwell to mark seen:** a terminal in the preview is marked seen (clearing Done, Failed or New output) after the
   window has shown it for about a second, or as soon as you type into it. Moving the selection past a row does not mark
   it, and the selected row stays where it is, even when its status changes, until you move off it.
