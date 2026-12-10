@@ -130,9 +130,9 @@ impl EventBatch {
         &self.replies
     }
 
-    /// How many events and replies the bounds dropped since the batch was last cleared. The
-    /// one-slot kinds count too: a bell, title (or title reset) or working directory replaced
-    /// by a later one of its kind counts as dropped.
+    /// How many events and replies the bounds dropped since the batch was last cleared. Events
+    /// replaced count too: a bell, title (or title reset) or working directory replaced by a
+    /// later one of its kind, and a status report a later one supersedes, each count as dropped.
     #[must_use]
     pub fn dropped(&self) -> usize {
         self.dropped

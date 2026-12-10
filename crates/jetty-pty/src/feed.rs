@@ -225,8 +225,8 @@ impl Feeder {
 
     /// Sends the batch's replies to the writer as one message and its events
     /// to the sink, and logs once what the bounds dropped. The count includes
-    /// a bell, title or working directory replaced by a later one of its kind
-    /// ([`EventBatch::dropped`]).
+    /// a bell, title or working directory replaced by a later one of its kind,
+    /// and a status report a later one supersedes ([`EventBatch::dropped`]).
     fn route(&self, batch: &mut EventBatch) {
         let queue_full = !batch.replies().is_empty() && !self.queue_replies(batch.replies());
         let events: Vec<TermEvent> = batch.drain_events().collect();
@@ -239,7 +239,7 @@ impl Feeder {
                 dropped = batch.dropped(),
                 queue_full,
                 "dropped terminal events or replies over their bounds \
-                 (a bell, title or working directory replaced by a later one counts)"
+                 (a bell, title, working directory or status report replaced by a later one counts)"
             );
         }
     }
