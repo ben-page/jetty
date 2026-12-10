@@ -6,13 +6,14 @@
 //!   to the pacer without a router hop. The channel is bounded so a client
 //!   that floods acks while not reading its socket only blocks its own reader.
 //! - reader → router (`RouterMsg`, unbounded): every other command.
-//! - router → session ([`Outbox`]): views, replies, visibility. The router
-//!   never blocks on a slow client. Workspace views, the workspace list, the
+//! - router → session ([`Outbox`]): views, replies, visibility and queries.
+//!   The router never blocks on a slow client. Workspace views, the workspace list, the
 //!   Recently closed list, the Overview and busy flags are coalesced: a newer one replaces one not yet written,
 //!   so a client that reads slowly (or not at all) gets the latest of each.
 //!   Program notifications wait beside them and are written just before the
 //!   Overview, so no Overview queued after a notification overtakes it.
-//!   Every other message is counted; a client whose backlog is over
+//!   Every other message is counted, and so is a query, from its hand-over
+//!   until the session has written its answer; a client whose backlog is over
 //!   [`MAX_QUEUED_BYTES`] or [`MAX_QUEUED_MSGS`] is refused and dropped by
 //!   the router, so a client that stops reading cannot grow the server
 //!   without bound.
@@ -36,6 +37,7 @@ use parking_lot::Mutex;
 
 use crate::damage::ClientDamage;
 use crate::latency::KeyStamps;
+use crate::query::Query;
 use crate::router::RouterMsg;
 use crate::session::Session;
 
@@ -69,11 +71,14 @@ impl Default for QueueBudget {
     }
 }
 
+/// What every counted message or query weighs against the bytes budget on
+/// top of the text it holds.
+const QUEUED_OVERHEAD: usize = 64;
+
 /// What a queued message weighs against the budgets: its text plus a
 /// per-message overhead.
 pub(crate) fn queued_size(msg: &ServerMsg) -> usize {
-    const OVERHEAD: usize = 64;
-    OVERHEAD
+    QUEUED_OVERHEAD
         + match msg {
             ServerMsg::SelectedText { text } | ServerMsg::Notice { text } => text.len(),
             ServerMsg::TerminalNotification(n) => {
@@ -148,6 +153,12 @@ pub(crate) struct Shown {
     pub(crate) state: Arc<Mutex<TermState>>,
 }
 
+/// What a query weighs against the budgets until it is answered: the text it
+/// holds plus the per-message overhead.
+fn query_size(q: &Query) -> usize {
+    QUEUED_OVERHEAD + q.held()
+}
+
 /// What the router sends a session thread.
 pub(crate) enum Outgoing {
     /// Write this message now (not paced).
@@ -161,6 +172,9 @@ pub(crate) enum Outgoing {
     /// workspace list, Recently closed list, waiting notifications and
     /// Overview). At most one is queued at a time.
     Latest,
+    /// Answer this query in its turn (see `crate::session`). Boxed: a query
+    /// is larger than the other variants.
+    Query(Box<Query>),
 }
 
 /// The newest workspace view, workspace list, Recently closed list, Overview
@@ -228,6 +242,19 @@ impl Latest {
         self.queued_bytes
             .fetch_sub(queued_size(msg), Ordering::Relaxed);
         self.queued_msgs.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    /// Stops counting query `q`, whose answer the session has written.
+    pub(crate) fn uncount_query(&self, q: &Query) {
+        self.queued_bytes
+            .fetch_sub(query_size(q), Ordering::Relaxed);
+        self.queued_msgs.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    /// How many counted messages and queries are queued.
+    #[cfg(test)]
+    pub(crate) fn queued_msgs(&self) -> usize {
+        self.queued_msgs.load(Ordering::Relaxed)
     }
 
     /// Forgets busy flags of terminals not in `keep`.
@@ -312,6 +339,21 @@ impl Outbox {
         }
         slot.queued = true;
         self.tx.send(Outgoing::Latest).is_ok()
+    }
+
+    /// Hands query `q` to the session, which answers it in its turn. It is
+    /// counted like a message until its answer is written. Returns false once
+    /// the session has ended, or once the client's backlog is already over a
+    /// budget: the caller drops it.
+    pub(crate) fn query(&self, q: Query) -> bool {
+        if self.latest.over_budget() {
+            return false;
+        }
+        self.latest
+            .queued_bytes
+            .fetch_add(query_size(&q), Ordering::Relaxed);
+        self.latest.queued_msgs.fetch_add(1, Ordering::Relaxed);
+        self.tx.send(Outgoing::Query(Box::new(q))).is_ok()
     }
 
     /// Queues the list of every workspace, coalesced like a workspace view:

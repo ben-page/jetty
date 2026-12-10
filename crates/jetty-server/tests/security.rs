@@ -296,11 +296,11 @@ fn first_message_after_hello_must_be_attach() {
 #[test]
 fn client_that_stops_reading_is_dropped_not_buffered() {
     const LINES: u32 = 10_000;
-    // A small queue budget (4 MiB), so a handful of ~1 MB replies crosses it;
-    // the production budget (64 MiB) has its own unit test.
+    // A small queue budget (64 messages), so a short flood of queries crosses
+    // it; the production budget has its own unit test.
     let server = TestServer::start_with_config(|c| {
         c.scrollback = LINES as usize + 100;
-        c.queue_budget.bytes = 4 * 1024 * 1024;
+        c.queue_budget.msgs = 64;
     });
 
     // A raw client: Hello and Attach, then read up to the first workspace view.
@@ -368,15 +368,17 @@ fn client_that_stops_reading_is_dropped_not_buffered() {
     // A second window, attached while the first still is.
     let (mut other, other_term) = attach(&server);
 
-    // Ask for the whole history 16 times (about 1 MB each, 4 MiB budget) and
-    // never read.
+    // Ask for the whole history (about 1 MB each) over and over, and never
+    // read. The session builds one answer at a time and blocks writing it, so
+    // no answer is buffered; every query counts against the window's budget
+    // until its answer is written, so the unanswered ones cross it.
     let select = ClientMsg::SelectText {
         term: TerminalId::from(term),
         start: (-i32::try_from(LINES).expect("lines"), 0),
         end: (0, 119),
         block: false,
     };
-    for _ in 0..16 {
+    for _ in 0..1000 {
         if write_msg(&mut &s, &select).is_err() {
             break; // already dropped
         }

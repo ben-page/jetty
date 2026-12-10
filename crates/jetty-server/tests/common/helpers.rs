@@ -1,10 +1,13 @@
-//! Helpers shared by the end-to-end tests: a recording spawner and the kitty keyboard child.
+//! Helpers shared by the end-to-end tests: a recording spawner, a spawner that hands out each
+//! terminal's state, and the kitty keyboard child.
 
 use std::sync::Arc;
 
 use crossbeam_channel::Sender;
 use jetty_protocol::{ClientMsg, KeyCode, KeyEvent, KeyKind, KeyName, TerminalId};
 use jetty_pty::{PtyError, PtySpawner, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};
+use jetty_term::TermState;
+use parking_lot::Mutex;
 
 use super::TestClient;
 
@@ -20,6 +23,23 @@ impl TerminalSpawner for RecordingSpawner {
     ) -> Result<Box<dyn TerminalIo>, PtyError> {
         let _ = self.0.send(spec.clone());
         PtySpawner.spawn(id, spec, sink)
+    }
+}
+
+/// Starts terminals on real PTYs and sends each one's id and state handle, so a test can hold a
+/// terminal's lock as a PTY reader feeding a long batch does.
+pub struct StateSpawner(pub Sender<(u64, Arc<Mutex<TermState>>)>);
+
+impl TerminalSpawner for StateSpawner {
+    fn spawn(
+        &self,
+        id: jetty_core::TerminalId,
+        spec: SpawnSpec,
+        sink: Arc<dyn TerminalSink>,
+    ) -> Result<Box<dyn TerminalIo>, PtyError> {
+        let io = PtySpawner.spawn(id, spec, sink)?;
+        let _ = self.0.send((id.get(), Arc::clone(io.state())));
+        Ok(io)
     }
 }
 

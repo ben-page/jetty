@@ -37,7 +37,7 @@ use tempfile::TempDir;
 #[allow(unused_imports)] // only some test binaries use the fake
 pub use context::{Call, FakeContext, FakeGate, FakeLog, FakeMap};
 #[allow(unused_imports)] // only some test binaries use the helpers
-pub use helpers::{RecordingSpawner, run_kitty_child};
+pub use helpers::{RecordingSpawner, StateSpawner, run_kitty_child};
 
 /// Upper bound for any wait. Generous so loaded machines don't flake.
 pub const LIVENESS: Duration = Duration::from_secs(20);
@@ -429,6 +429,11 @@ impl TestClient {
         send_on(&self.stream, &self.write_lock, msg).expect("send");
     }
 
+    /// Sends `msg`; an error once the server has closed the connection.
+    pub fn try_send(&self, msg: &ClientMsg) -> io::Result<()> {
+        send_on(&self.stream, &self.write_lock, msg)
+    }
+
     /// Types `s` into terminal `t`.
     pub fn type_str(&self, t: u64, s: &str) {
         self.send(&ClientMsg::Input {
@@ -682,7 +687,9 @@ pub fn attach(server: &TestServer) -> (TestClient, u64) {
 }
 
 /// Waits until the router has handled everything window `c` (one with a workspace) sent, and `c` has read
-/// every message the router queued for it before: a span query's answer is queued after them, in order.
+/// every message the router queued for it before: the router hands the span query (for terminal 0, refused)
+/// to the session after them, and the session answers it in its turn, after writing everything queued
+/// before it and answering every query handed over before it.
 pub fn flush(c: &mut TestClient) {
     let request = u32::try_from(c.spans.len()).expect("few spans");
     c.send(&ClientMsg::Span {

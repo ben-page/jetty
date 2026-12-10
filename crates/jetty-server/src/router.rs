@@ -981,19 +981,6 @@ impl Router {
         }
     }
 
-    /// Answers a selection: the text (or an empty one over the limit), then
-    /// the notice if there is one.
-    fn send_selection(&mut self, w: WindowId, text: String) {
-        let limit = self.selection_limit;
-        if self
-            .clients
-            .get(&w)
-            .is_some_and(|c| !crate::copy::queue_selection(&c.link.out, text, limit))
-        {
-            self.drop_overflowed(w);
-        }
-    }
-
     /// The outbox of connection `w`: a window or an observer.
     fn outbox(&self, w: WindowId) -> Option<&Outbox> {
         match (self.clients.get(&w), self.observers.get(&w)) {

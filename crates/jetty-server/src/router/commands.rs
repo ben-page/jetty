@@ -10,6 +10,7 @@ use jetty_term::{TermEvent, TermState};
 use super::launch::launch_of;
 use super::overview_actions::is_row_action;
 use super::{Router, panics};
+use crate::query::Ask;
 
 /// Which terminals a command from a connection may reach.
 #[derive(Clone, Copy)]
@@ -214,38 +215,53 @@ impl Router {
                 }
             }
             ClientMsg::Mouse { term, event } => self.mouse(w, term, event),
-            // Every query is answered once, even for a terminal that is not
-            // the client's or whose call panicked: the client queues its
-            // copies.
+            // Every query is answered once, in its turn, even for a
+            // terminal that is not the client's or whose call panicked: the
+            // client queues its copies (see `queries`).
             ClientMsg::SelectText {
                 term,
                 start,
                 end,
                 block,
-            } => self.select_text(w, term, start, end, block),
+            } => self.query(w, term, "select text", Ask::TextAt { start, end, block }),
             ClientMsg::SelectRange { term, range, block } => {
-                self.select_range(w, term, range, block);
+                self.query(w, term, "select range", Ask::Text { range, block });
             }
             // Absolute lines and epochs are retired by `SelectRange`.
-            ClientMsg::SelectTextAbs { .. } => self.send_selection(w, String::new()),
+            ClientMsg::SelectTextAbs { term, .. } => self.retired_selection(w, term),
             ClientMsg::Span {
                 term,
                 request,
                 at,
                 kind,
                 word_chars,
-            } => self.span(w, term, request, at, kind, &word_chars),
+            } => {
+                let ask = Ask::Span {
+                    request,
+                    at,
+                    kind,
+                    word_chars,
+                };
+                self.query(w, term, "span", ask);
+            }
             ClientMsg::Search {
                 term,
                 request,
                 query,
-            } => self.search(w, term, request, &query),
+            } => self.query(w, term, "search", Ask::Search { request, query }),
             ClientMsg::SearchVisible {
                 term,
                 request,
                 query,
                 within,
-            } => self.search_visible(w, term, request, &query, within),
+            } => {
+                let ask = Ask::Visible {
+                    request,
+                    query,
+                    within,
+                };
+                self.query(w, term, "search visible", ask);
+            }
             ClientMsg::ScrollTo { term, at } => {
                 self.move_viewport(w, term.into(), "scroll to", |s| s.scroll_to(at));
             }

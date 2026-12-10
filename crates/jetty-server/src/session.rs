@@ -10,9 +10,14 @@
 //! With the latency trace on, the push also logs which update answered a
 //! key (see `crate::latency`).
 //!
+//! It also answers the window's queries of its terminals' text, in the order
+//! the router handed them over, a step at a time between looks at its other
+//! inputs (see `queries`).
+//!
 //! A panic in one terminal's snapshot or encode is contained (standards §2):
 //! the push skips that terminal and sends the others, the session never
-//! reads it again, and the router is told once, so it stops the terminal.
+//! reads it again, and the router is told once, so it stops the terminal. A
+//! panic in a query step is contained the same way.
 //!
 //! A stuck client stalls only this thread: the router and the PTY readers
 //! never wait for it. Conversely, a terminal whose PTY reader holds its lock
@@ -36,6 +41,9 @@ use crate::client::{Control, Inbox, Latest, Outgoing, SharedStream, Shown};
 use crate::damage::ClientDamage;
 use crate::latency::KeyStamps;
 use crate::router::{RouterMsg, panic_text};
+use queries::Queries;
+
+mod queries;
 
 /// How long one attempt to take a terminal lock waits before queued router
 /// messages are written.
@@ -107,11 +115,14 @@ pub(crate) struct Session {
     scratch: Scratch,
     /// The latency trace's key stamps, shared with the router.
     latency: Arc<KeyStamps>,
-    /// The router's inbox, for reporting a terminal whose snapshot panicked.
+    /// The router's inbox, for reporting a terminal whose snapshot or query
+    /// step panicked.
     router: Sender<RouterMsg>,
-    /// Terminals whose snapshot panicked: never shown or read again (the
-    /// router stops them).
+    /// Terminals whose snapshot or query step panicked: never shown or read
+    /// again (the router stops them).
     panicked: Vec<TerminalId>,
+    /// The window's queries not yet answered.
+    queries: Queries,
 }
 
 impl Session {
@@ -147,6 +158,7 @@ impl Session {
             latency,
             router,
             panicked: Vec::new(),
+            queries: Queries::new(),
         }
     }
 
@@ -163,39 +175,54 @@ impl Session {
             let now = self.epoch.elapsed();
             let wait = self.wait_time(now);
             let result = if wait == Some(Duration::ZERO) {
-                self.push(now)
+                self.push(now).map(|()| true)
+            } else if self.queries.is_empty() {
+                let event = self.next_event(wait);
+                self.handle(event)
             } else {
-                match self.next_event(wait) {
-                    Event::Out(Ok(Outgoing::Msg(m))) => {
-                        self.out.latest.uncount(&m);
-                        write_or_drop(&mut self.stream, &m)
-                    }
-                    Event::Out(Ok(Outgoing::Close(m))) => Err(closing(&mut self.stream, &m)),
-                    Event::Out(Ok(Outgoing::Latest)) => {
-                        write_latest(&mut self.stream, &self.out.latest)
-                    }
-                    Event::Out(Ok(Outgoing::Show(list))) => {
-                        self.show(list);
-                        Ok(())
-                    }
-                    Event::Ctl(Ok(Control::Pace(hz))) => {
-                        self.pacer.set_refresh_hz(hz);
-                        Ok(())
-                    }
-                    Event::Ctl(Ok(Control::FrameDone { seq, draw_ms })) => {
-                        self.pacer.frame_done(seq, draw_ms);
-                        Ok(())
-                    }
-                    Event::Out(Err(RecvError)) | Event::Ctl(Err(RecvError)) => break,
-                    Event::Wake | Event::Timeout => Ok(()),
+                // Queries wait: a look at the other inputs without sleeping,
+                // then one query step.
+                let event = self.next_event(Some(Duration::ZERO));
+                match self.handle(event) {
+                    Ok(true) => self.query_step().map(|()| true),
+                    other => other,
                 }
             };
-            if let Err(e) = result {
-                tracing::debug!(error = %e, "client write failed");
-                break;
+            match result {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(e) => {
+                    tracing::debug!(error = %e, "client write failed");
+                    break;
+                }
             }
         }
         tracing::debug!("session ended");
+    }
+
+    /// Acts on one event. `Ok(false)` once the reader or the router has let
+    /// go of this client.
+    fn handle(&mut self, event: Event) -> io::Result<bool> {
+        match event {
+            Event::Out(Ok(Outgoing::Msg(m))) => {
+                self.out.latest.uncount(&m);
+                write_or_drop(&mut self.stream, &m)?;
+            }
+            Event::Out(Ok(Outgoing::Close(m))) => return Err(closing(&mut self.stream, &m)),
+            Event::Out(Ok(Outgoing::Latest)) => write_latest(&mut self.stream, &self.out.latest)?,
+            Event::Out(Ok(Outgoing::Show(list))) => self.show(list),
+            Event::Out(Ok(Outgoing::Query(q))) => {
+                self.queries
+                    .arrive(*q, &mut self.stream, &self.out.latest)?;
+            }
+            Event::Ctl(Ok(Control::Pace(hz))) => self.pacer.set_refresh_hz(hz),
+            Event::Ctl(Ok(Control::FrameDone { seq, draw_ms })) => {
+                self.pacer.frame_done(seq, draw_ms);
+            }
+            Event::Out(Err(RecvError)) | Event::Ctl(Err(RecvError)) => return Ok(false),
+            Event::Wake | Event::Timeout => {}
+        }
+        Ok(true)
     }
 
     /// Moves new damage into `pending`, keeping only visible terminals.
@@ -275,14 +302,22 @@ impl Session {
             let Some(v) = self.visible.iter_mut().find(|v| v.id == id) else {
                 continue;
             };
-            let guard =
-                match lock_responsive(&v.state, &mut self.stream, &self.out, &mut self.deferred) {
-                    Ok(g) => g,
-                    Err(e) => {
-                        result = Err(e);
-                        break;
-                    }
-                };
+            let guard = match lock_responsive(
+                &v.state,
+                &mut self.stream,
+                &self.out,
+                &mut self.deferred,
+                &mut self.queries,
+                None,
+            ) {
+                Ok(Some(g)) => g,
+                // Only a query's wait gives up.
+                Ok(None) => continue,
+                Err(e) => {
+                    result = Err(e);
+                    break;
+                }
+            };
             // Asked under the terminal's lock (see `crate::damage`).
             let primary = self.damage.is_primary(v.id);
             if primary && !v.primary {
@@ -344,23 +379,34 @@ impl Session {
         result
     }
 
-    /// After terminal `t`'s snapshot panicked: logs it, stops showing `t`
-    /// for good and reports it to the router, which stops the terminal.
+    /// After terminal `t`'s snapshot panicked: forgets the reused buffers
+    /// and stops reading `t`.
     fn skip_panicked(&mut self, t: TerminalId, panic: &(dyn Any + Send)) {
-        tracing::error!(
-            terminal = t.get(),
-            panic = panic_text(panic),
-            "a terminal's snapshot panicked; skipping it"
-        );
         // The panic may have left any reused buffer half-written (rows
         // taken, a builder in the middle of a row): the next snapshot starts
         // from empty ones, as the first push did.
         self.scratch = Scratch::new();
+        self.stop_reading(t, "snapshot", panic);
+    }
+
+    /// After work on terminal `t` (`what`) panicked: logs it, stops showing
+    /// and reading `t` for good, and reports it to the router once, which
+    /// stops the terminal.
+    fn stop_reading(&mut self, t: TerminalId, what: &'static str, panic: &(dyn Any + Send)) {
+        tracing::error!(
+            terminal = t.get(),
+            what,
+            panic = panic_text(panic),
+            "work on a terminal panicked; it is no longer read"
+        );
         self.visible.retain(|v| v.id != t);
+        if self.panicked.contains(&t) {
+            return;
+        }
         self.panicked.push(t);
         // The inbox is unbounded, so this never blocks; it fails only once
         // the router has ended, when the server is exiting anyway.
-        let _ = self.router.send(RouterMsg::TermPanicked(t, "snapshot"));
+        let _ = self.router.send(RouterMsg::TermPanicked(t, what));
     }
 }
 
@@ -493,16 +539,21 @@ fn closing(stream: &mut SharedStream, msg: &ServerMsg) -> io::Error {
 
 /// Locks `state`, writing queued router messages while waiting: a PTY reader
 /// feeding a large batch must not delay workspace views or replies.
-/// Visibility changes are queued in `deferred` for after the current push.
+/// Visibility changes are queued in `deferred` for after the current push or
+/// query step, and queries join `queries` (answering any they supersede).
+/// With `for_query`, the wait is for that query's step: `None` once a newer
+/// search superseded it.
 fn lock_responsive<'a>(
     state: &'a Mutex<TermState>,
     stream: &mut SharedStream,
     out: &Inbox,
     deferred: &mut Vec<Vec<Shown>>,
-) -> io::Result<MutexGuard<'a, TermState>> {
+    queries: &mut Queries,
+    for_query: Option<u64>,
+) -> io::Result<Option<MutexGuard<'a, TermState>>> {
     loop {
         if let Some(guard) = state.try_lock_for(LOCK_SLICE) {
-            return Ok(guard);
+            return Ok(Some(guard));
         }
         while let Ok(m) = out.rx.try_recv() {
             match m {
@@ -513,7 +564,11 @@ fn lock_responsive<'a>(
                 Outgoing::Latest => write_latest(stream, &out.latest)?,
                 Outgoing::Show(list) => deferred.push(list),
                 Outgoing::Close(m) => return Err(closing(stream, &m)),
+                Outgoing::Query(q) => queries.arrive(*q, stream, &out.latest)?,
             }
+        }
+        if for_query.is_some_and(|id| queries.next_id() != Some(id)) {
+            return Ok(None);
         }
     }
 }
@@ -855,6 +910,7 @@ mod tests {
         let (locked_tx, locked_rx) = bounded(0);
         let (release_tx, release_rx) = bounded::<()>(0);
         let mut deferred = Vec::new();
+        let mut queries = Queries::new();
 
         std::thread::scope(|s| {
             // Stands in for a PTY reader holding the lock through a long batch.
@@ -864,8 +920,17 @@ mod tests {
                 release_rx.recv().expect("wait for release");
             });
             locked_rx.recv().expect("lock taken");
-            let waiter =
-                s.spawn(|| lock_responsive(&state, &mut stream, &inbox, &mut deferred).is_ok());
+            let waiter = s.spawn(|| {
+                lock_responsive(
+                    &state,
+                    &mut stream,
+                    &inbox,
+                    &mut deferred,
+                    &mut queries,
+                    None,
+                )
+                .is_ok_and(|g| g.is_some())
+            });
             // The Notice must arrive while the lock is still held elsewhere.
             // Release before asserting so a regression fails, not hangs.
             let got = FrameReader::new(&peer).read_msg::<ServerMsg>();

@@ -3,10 +3,18 @@
 
 mod common;
 
-use common::{TestClient, TestServer, attach};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use common::{ClientOptions, LIVENESS, StateSpawner, TestClient, TestServer, attach, flush};
+use crossbeam_channel::{Receiver, unbounded};
 use jetty_protocol::{
-    ClientMsg, MAX_SEARCH_ERROR, Pos, PosRange, SearchOutcome, SearchQuery, SpanKind, TerminalId,
+    AttachTo, ClientMsg, MAX_SEARCH_ERROR, Pos, PosRange, SearchOutcome, SearchQuery, ServerMsg,
+    SpanKind, TerminalId,
 };
+use jetty_server::{QueueBudget, ServerConfig};
+use jetty_term::TermState;
+use parking_lot::Mutex;
 
 /// Waits for a row that reads exactly `text` and returns its index.
 fn wait_row(c: &mut TestClient, t: u64, text: &str) -> usize {
@@ -343,4 +351,336 @@ fn scroll_to_pushes_a_revealed_viewport() {
         c.row_starts[&t].contains(&found.start)
     });
     c.wait_screen(t, "needle");
+}
+
+/// A server whose spawner hands the test every terminal's state, so a test can hold a terminal's
+/// lock as a PTY reader feeding a long batch does.
+struct Locking {
+    server: TestServer,
+    spawned: Receiver<(u64, Arc<Mutex<TermState>>)>,
+    states: HashMap<u64, Arc<Mutex<TermState>>>,
+}
+
+impl Locking {
+    fn start() -> Self {
+        Self::start_with(|_| {})
+    }
+
+    fn start_with(tweak: impl FnOnce(&mut ServerConfig)) -> Self {
+        let (tx, spawned) = unbounded();
+        let server = TestServer::start_with_config(|cfg| {
+            cfg.spawner = Arc::new(StateSpawner(tx));
+            tweak(cfg);
+        });
+        Self {
+            server,
+            spawned,
+            states: HashMap::new(),
+        }
+    }
+
+    /// Terminal `t`'s state.
+    fn state(&mut self, t: u64) -> Arc<Mutex<TermState>> {
+        while !self.states.contains_key(&t) {
+            let (id, state) = self.next_spawned();
+            self.states.insert(id, state);
+        }
+        Arc::clone(&self.states[&t])
+    }
+
+    /// The next terminal started, and its state.
+    fn next_spawned(&self) -> (u64, Arc<Mutex<TermState>>) {
+        self.spawned
+            .recv_timeout(LIVENESS)
+            .expect("a terminal started")
+    }
+}
+
+/// Prints `needle` in terminal `t` and returns the range of the printed word.
+fn print_needle(c: &mut TestClient, t: u64) -> PosRange {
+    c.type_str(t, "printf 'nee%s\\n' dle\n");
+    let r = wait_row(c, t, "needle");
+    // The prompt after it, so no more output is on its way.
+    c.wait_until("the prompt", |c| {
+        c.screen_rows(t)
+            .get(r + 1)
+            .is_some_and(|row| row.contains('$'))
+    });
+    PosRange::new(pos(c, t, r, 0), pos(c, t, r, 5))
+}
+
+/// A search for `needle` in terminal `t`, from its last row back.
+fn search_needle(c: &TestClient, t: u64, request: u32) -> ClientMsg {
+    let last = *c.row_starts[&t].last().expect("a row");
+    ClientMsg::Search {
+        term: TerminalId::from(t),
+        request,
+        query: SearchQuery::new("needle".to_owned(), last),
+    }
+}
+
+/// A search for the matches of `needle` on terminal `t`'s screen.
+fn visible_needle(c: &TestClient, t: u64, request: u32) -> ClientMsg {
+    let rows = c.screen_rows(t).len();
+    let within = PosRange::new(pos(c, t, 0, 0), pos(c, t, rows - 1, 0));
+    ClientMsg::SearchVisible {
+        term: TerminalId::from(t),
+        request,
+        query: SearchQuery::new("needle".to_owned(), within.end),
+        within,
+    }
+}
+
+fn select_msg(t: u64, range: PosRange) -> ClientMsg {
+    ClientMsg::SelectRange {
+        term: TerminalId::from(t),
+        range,
+        block: false,
+    }
+}
+
+/// The next `n` `SelectedText` answers, in the order they arrive.
+fn selected_texts(c: &mut TestClient, n: usize) -> Vec<String> {
+    let mut texts = Vec::new();
+    while texts.len() < n {
+        let r = c.wait_for("a selected text", |_, m| {
+            matches!(m, ServerMsg::SelectedText { .. })
+        });
+        if let ServerMsg::SelectedText { text } = r.msg {
+            texts.push(text);
+        }
+    }
+    texts
+}
+
+/// The answers to `request` among `c`'s search results.
+fn outcomes(c: &TestClient, request: u32) -> Vec<SearchOutcome> {
+    c.searches
+        .iter()
+        .filter(|(r, _)| *r == request)
+        .map(|(_, o)| o.clone())
+        .collect()
+}
+
+/// The answers to `request` among `c`'s visible matches.
+fn matches_of(c: &TestClient, request: u32) -> Vec<Vec<PosRange>> {
+    c.visible_matches
+        .iter()
+        .filter(|(r, _)| *r == request)
+        .map(|(_, m)| m.clone())
+        .collect()
+}
+
+#[test]
+fn a_query_waiting_for_a_terminal_does_not_stall_the_router() {
+    let mut f = Locking::start();
+    let (mut a, t) = attach(&f.server);
+    let (mut b, b_term) = attach(&f.server);
+    let needle = print_needle(&mut a, t);
+    let row = c_row(&a, t, needle.start);
+    let term = TerminalId::from(t);
+    let state = f.state(t);
+
+    let guard = state.lock();
+    a.send(&ClientMsg::SelectText {
+        term,
+        start: (row, 0),
+        end: (row, 5),
+        block: false,
+    });
+    a.send(&select_msg(t, needle));
+    a.send(&ClientMsg::SelectTextAbs {
+        term,
+        epoch: 0,
+        start: (0, 0),
+        end: (0, 5),
+        block: false,
+    });
+    // Not a small number: `flush` counts its span requests up from 0.
+    a.send(&ClientMsg::Span {
+        term,
+        request: 100,
+        at: needle.start,
+        kind: SpanKind::Word,
+        word_chars: String::new(),
+    });
+    a.send(&search_needle(&a, t, 2));
+    a.send(&visible_needle(&a, t, 3));
+    // The router goes on: another window types, and this one opens a tab.
+    b.type_str(b_term, "echo b$((1+1))\n");
+    b.wait_screen(b_term, "b2");
+    a.send(&ClientMsg::NewTab { cwd_from: None });
+    a.wait_workspace(|w| w.tabs.len() == 2);
+    assert!(
+        a.selected.is_none()
+            && a.spans.is_empty()
+            && a.searches.is_empty()
+            && a.visible_matches.is_empty(),
+        "nothing is answered while the terminal is locked"
+    );
+    drop(guard);
+
+    assert_eq!(selected_texts(&mut a, 3), ["needle", "needle", ""]);
+    a.wait_until("every answer", |c| {
+        !c.spans.is_empty() && !c.searches.is_empty() && !c.visible_matches.is_empty()
+    });
+    a.selected = None;
+    flush(&mut a);
+    assert_eq!(a.selected, None, "one answer per selection");
+    assert_eq!(a.spans.len(), 2, "the span and flush's: {:?}", a.spans);
+    assert_eq!(a.spans[0], (100, Some(needle)));
+    assert_eq!(outcomes(&a, 2).len(), 1, "{:?}", a.searches);
+    assert!(matches!(outcomes(&a, 2)[0], SearchOutcome::Found(_)));
+    let matches = matches_of(&a, 3);
+    assert_eq!(matches.len(), 1, "{:?}", a.visible_matches);
+    assert!(!matches[0].is_empty(), "the needle is on screen");
+}
+
+/// The live-relative line of `at`, as of the latest update (the view is at the bottom).
+fn c_row(c: &TestClient, t: u64, at: Pos) -> i32 {
+    let row = c.row_starts[&t]
+        .iter()
+        .rposition(|s| s.screen == at.screen && s.line == at.line && s.offset <= at.offset)
+        .expect("the row is on screen");
+    i32::try_from(row).expect("a row")
+}
+
+#[test]
+fn a_newer_search_supersedes_the_one_before() {
+    let mut f = Locking::start();
+    let (mut a, t) = attach(&f.server);
+    let needle = print_needle(&mut a, t);
+    a.send(&ClientMsg::NewTab { cwd_from: None });
+    let ws = a.wait_workspace(|w| w.tabs.len() == 2);
+    let other = common::active_terms(&ws)[0];
+    a.wait_until("the new tab's first update", |c| {
+        c.row_starts.contains_key(&other)
+    });
+    let state = f.state(t);
+
+    let guard = state.lock();
+    a.send(&search_needle(&a, t, 1));
+    // Another terminal of the window: not superseded.
+    a.send(&search_needle(&a, other, 10));
+    a.send(&search_needle(&a, t, 2));
+    a.send(&search_needle(&a, t, 3));
+    // A visible-match search supersedes no search.
+    a.send(&visible_needle(&a, t, 20));
+    a.send(&select_msg(t, needle));
+    // Superseded searches are answered at once, lock or no lock.
+    a.wait_until("searches 1 and 2 answered", |c| {
+        !outcomes(c, 1).is_empty() && !outcomes(c, 2).is_empty()
+    });
+    assert_eq!(outcomes(&a, 1), [SearchOutcome::Gone]);
+    assert_eq!(outcomes(&a, 2), [SearchOutcome::Gone]);
+    assert!(outcomes(&a, 3).is_empty(), "search 3 waits for the lock");
+    drop(guard);
+
+    a.wait_until("the other answers", |c| {
+        !outcomes(c, 3).is_empty()
+            && !outcomes(c, 10).is_empty()
+            && !matches_of(c, 20).is_empty()
+            && c.selected.is_some()
+    });
+    assert_eq!(a.selected.as_deref(), Some("needle"));
+    assert!(
+        matches!(outcomes(&a, 3)[..], [SearchOutcome::Found(_)]),
+        "{:?}",
+        a.searches
+    );
+    assert_eq!(outcomes(&a, 10), [SearchOutcome::NotFound]);
+    assert!(!matches_of(&a, 20)[0].is_empty(), "the needle is on screen");
+
+    // And a search supersedes no visible-match search.
+    let guard = state.lock();
+    a.send(&visible_needle(&a, t, 30));
+    a.send(&search_needle(&a, t, 40));
+    drop(guard);
+    a.wait_until("both answers", |c| {
+        !matches_of(c, 30).is_empty() && !outcomes(c, 40).is_empty()
+    });
+    assert!(!matches_of(&a, 30)[0].is_empty(), "the needle is on screen");
+    assert!(matches!(outcomes(&a, 40)[..], [SearchOutcome::Found(_)]));
+
+    flush(&mut a);
+    for request in [1, 2, 3, 10, 40] {
+        assert_eq!(
+            outcomes(&a, request).len(),
+            1,
+            "{request}: {:?}",
+            a.searches
+        );
+    }
+    for request in [20, 30] {
+        assert_eq!(matches_of(&a, request).len(), 1, "{request}");
+    }
+}
+
+#[test]
+fn selection_answers_keep_request_order() {
+    let mut f = Locking::start();
+    let (mut a, t) = attach(&f.server);
+    let (_b, b_term) = attach(&f.server);
+    let needle = print_needle(&mut a, t);
+    let state = f.state(t);
+
+    let guard = state.lock();
+    a.send(&select_msg(t, needle));
+    // Not the window's terminal: refused, and answered in its turn.
+    a.send(&select_msg(b_term, needle));
+    a.send(&ClientMsg::NewTab { cwd_from: None });
+    a.wait_workspace(|w| w.tabs.len() == 2);
+    assert_eq!(a.selected, None, "the refused selection waits its turn");
+    drop(guard);
+
+    assert_eq!(selected_texts(&mut a, 2), ["needle", ""]);
+}
+
+/// The `i`th query of a flood of terminal `t`.
+type Flood = fn(u64, u32) -> ClientMsg;
+
+#[test]
+fn a_window_flooding_queries_without_reading_is_dropped() {
+    let mut f = Locking::start_with(|cfg| {
+        cfg.queue_budget = QueueBudget {
+            bytes: 1024 * 1024,
+            msgs: 64,
+        };
+    });
+    let (mut b, b_term) = attach(&f.server);
+    f.state(b_term);
+    let floods: [(&str, Flood); 2] = [
+        // Never superseded: every one waits for the locked terminal.
+        ("selections", |t, _| select_msg(t, PosRange::default())),
+        // Each supersedes the last, whose answer is written at once.
+        ("searches", |t, i| ClientMsg::Search {
+            term: TerminalId::from(t),
+            request: i,
+            query: SearchQuery::new("x".to_owned(), Pos::default()),
+        }),
+    ];
+    for (n, (what, flood)) in floods.into_iter().enumerate() {
+        let x = f.server.connect_with(ClientOptions {
+            read: false,
+            attach: AttachTo::NewWorkspace { cwd_from: None },
+            ..ClientOptions::default()
+        });
+        let ws = x.workspace.as_ref().expect("a workspace").id;
+        let (xt, state) = f.next_spawned();
+        let guard = state.lock();
+        for i in 0..20_000 {
+            if x.try_send(&flood(xt, i)).is_err() {
+                break; // already dropped
+            }
+        }
+        b.wait_until(&format!("the window flooding {what} dropped"), |c| {
+            c.workspaces
+                .as_ref()
+                .is_some_and(|l| l.iter().any(|s| s.id == ws && !s.shown))
+        });
+        drop(guard);
+        // Another window still works.
+        b.type_str(b_term, &format!("echo alive$(({n}+40))\n"));
+        b.wait_screen(b_term, &format!("alive{}", n + 40));
+    }
 }

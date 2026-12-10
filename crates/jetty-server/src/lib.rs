@@ -6,7 +6,8 @@
 //! - **accept**: accepts connections; one short-lived **handshake** thread
 //!   per connection (peer check, 2 s `Hello` timeout).
 //! - per client, a **reader** (decode, validate, forward) and a **session**
-//!   thread (feedback-paced pushes and every socket write for that client).
+//!   thread (feedback-paced pushes, the client's queries of terminal text,
+//!   and every socket write for that client).
 //! - one **router** thread that owns the [`jetty_core::Model`] and the
 //!   terminal handles.
 //!
