@@ -49,20 +49,33 @@ impl TerminalSpawner for NoSpawner {
 }
 
 /// A terminal handle that counts its `kill`s and does nothing else; its
-/// `cwd` panics once while `cwd_panics` is armed.
+/// `cwd` panics once while `cwd_panics` is armed, and its `kill` panics
+/// (once counted) with `kill_panics`.
 struct KillCounting {
     state: Arc<Mutex<TermState>>,
     kills: Arc<AtomicUsize>,
     cwd_panics: Option<Arc<AtomicBool>>,
+    kill_panics: bool,
 }
 
 /// A [`KillCounting`] handle, and the count of its kills.
 pub(super) fn kill_counting() -> (Box<dyn TerminalIo>, Arc<AtomicUsize>) {
+    kill_counting_with(false)
+}
+
+/// A [`KillCounting`] handle whose `kill` panics once counted, and the
+/// count of its kills.
+pub(super) fn kill_panicking() -> (Box<dyn TerminalIo>, Arc<AtomicUsize>) {
+    kill_counting_with(true)
+}
+
+fn kill_counting_with(kill_panics: bool) -> (Box<dyn TerminalIo>, Arc<AtomicUsize>) {
     let kills = Arc::new(AtomicUsize::new(0));
     let io = KillCounting {
         state: Arc::new(Mutex::new(TermState::new(10, 3, 0))),
         kills: Arc::clone(&kills),
         cwd_panics: None,
+        kill_panics,
     };
     (Box::new(io), kills)
 }
@@ -96,6 +109,7 @@ impl TerminalIo for KillCounting {
     }
     fn kill(&self) {
         self.kills.fetch_add(1, Ordering::SeqCst);
+        assert!(!self.kill_panics, "deliberate panic in kill");
     }
 }
 
@@ -157,6 +171,7 @@ impl TerminalSpawner for CwdPanicSpawner {
             state: Arc::new(Mutex::new(TermState::new(10, 3, 0))),
             kills: Arc::new(AtomicUsize::new(0)),
             cwd_panics: Some(Arc::clone(&self.cwd)),
+            kill_panics: false,
         }))
     }
 }

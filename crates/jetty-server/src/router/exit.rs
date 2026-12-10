@@ -7,23 +7,43 @@
 //! path. A closing window gets its last message, and a watchdog cuts a
 //! client that stopped reading.
 //!
+//! A handshake that sent `Welcome` before the stop still sends its window's
+//! `Attach`, which the router no longer handles as a message: after the
+//! stop it waits for those handshakes (each ends by its own deadline) and
+//! closes each such window with `WindowClosed`, as it closes the others,
+//! instead of leaving it to end-of-file. This covers every exit path,
+//! including the natural one where the last window closed in the turn that
+//! decided to exit. A handshake that had not sent `Welcome` by the stop
+//! sends none: its client sees end-of-file before `Welcome` and starts a new
+//! server, which is how a connection mid-handshake at the no-client
+//! deadline (below) ends.
+//!
 //! A server is started for a client. One that no client reaches within its
 //! wait (`ExitWaits::no_client`; its launch gave up or died) and that holds
 //! no terminals exits the same way, rather than wait for ever.
+//!
+//! Each step after the exit decision (`Router::finish_exit`) runs even if
+//! one before it panicked, so every terminal is still killed.
 
 use std::io;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crossbeam_channel::select;
 use jetty_core::WindowId;
 use jetty_protocol::ServerMsg;
 
-use super::Router;
+use super::panics::contained;
+use super::{Router, RouterMsg};
 use crate::client::ClientLink;
+use crate::listener::{HANDSHAKE_TIMEOUT, Listening};
 
 /// How long a closing client gets to read its last message before the
 /// connection is cut.
 const CLOSE_GRACE: Duration = Duration::from_secs(2);
+/// How long the router waits, after the stop, for handshakes welcomed before
+/// it: each gives up by its own deadline, at most this long after it began.
+const WELCOMED_WAIT: Duration = HANDSHAKE_TIMEOUT;
 
 /// Starts a named thread running `f`: [`spawn_thread`] in production; a
 /// test injects its failure.
@@ -57,6 +77,108 @@ impl Router {
     pub(super) fn stop_listening(&mut self) {
         if let Some(l) = self.listening.as_mut() {
             l.stop();
+        }
+    }
+
+    /// After the exit decision: stops listening, closes every window (those
+    /// welcomed before the stop too), waits for the closing sessions, the
+    /// last save (bounded) and kills every terminal. Each step is contained
+    /// on its own (see `panics`), so a panic in one still runs the next:
+    /// the terminals are killed whatever came before. `false` if a step
+    /// panicked.
+    pub(super) fn finish_exit(&mut self) -> bool {
+        // Already done on the Quit All, shutdown and panic paths;
+        // idempotent. A panic leaves only the listener half-stopped; the
+        // steps below read nothing of it but its welcomed receiver.
+        let mut clean = contained("stopping listening", || self.stop_listening()).is_some();
+        // A panic leaves a window welcomed before the stop unclosed (it gets
+        // end-of-file) and the inbox unread: nothing reads it after this.
+        clean &= contained("closing windows welcomed before the stop", || {
+            self.close_welcomed();
+        })
+        .is_some();
+        clean &= self.close_connections();
+        // Only the closing sessions' handles are touched; a panic leaves
+        // the rest unjoined, which the server's exit ends anyway.
+        clean &= contained("waiting for closing windows", || {
+            for h in self.closing.drain(..) {
+                // Bounded: `close_link_with` arms a watchdog that shuts a
+                // stuck client's socket down, or shuts it down at once.
+                let _ = h.join();
+            }
+        })
+        .is_some();
+        // The last Recently closed list is on disk before the server exits,
+        // unless the store does not finish within its wait. Only the writer
+        // is touched; a panic leaves the save unawaited.
+        clean &= contained("waiting for the last save", || self.persist.finish()).is_some();
+        clean &= self.kill_terminals();
+        clean
+    }
+
+    /// Kills every terminal the router holds and drops its handles. Sessions
+    /// may share a handle, so dropping the router's copy need not be the
+    /// last: every process is ended explicitly. Each kill is contained on
+    /// its own: it touches only its own handle, so a panic in one still
+    /// kills the rest. `false` if one panicked.
+    fn kill_terminals(&mut self) -> bool {
+        let mut clean = true;
+        for h in self.terms.values() {
+            clean &= contained("killing a terminal", || h.kill()).is_some();
+        }
+        // Every handle was told to end; a panic in a drop leaves the rest
+        // to the server's exit.
+        clean &= contained("dropping the terminals", || self.terms.clear()).is_some();
+        clean
+    }
+
+    /// After the stop, closes with `WindowClosed` every window whose
+    /// handshake sent `Welcome` before it: waits, at most
+    /// [`WELCOMED_WAIT`], until each such handshake has sent its `Attach`
+    /// or given up (`Listening::welcomed`), then closes each `Attach` in the
+    /// inbox. Every other message is dropped: the router handles none after
+    /// its exit decision.
+    pub(super) fn close_welcomed(&mut self) {
+        if let Some(welcomed) = self.listening.as_ref().map(Listening::welcomed) {
+            let deadline = Instant::now() + WELCOMED_WAIT;
+            loop {
+                select! {
+                    recv(self.rx) -> m => match m {
+                        Ok(m) => self.close_attach(m),
+                        // Cannot happen: the router holds senders of its inbox.
+                        Err(_) => break,
+                    },
+                    // Disconnected (nothing is ever sent): every welcomed
+                    // handshake is done, its `Attach` sent first.
+                    recv(welcomed) -> _ => break,
+                    default(deadline.saturating_duration_since(Instant::now())) => {
+                        tracing::warn!("a welcomed handshake did not finish in time; going on");
+                        break;
+                    }
+                }
+            }
+        }
+        // What is queued now holds every `Attach` sent before the wait
+        // ended; counted first, so a client still sending cannot keep the
+        // router here.
+        for _ in 0..self.rx.len() {
+            match self.rx.try_recv() {
+                Ok(m) => self.close_attach(m),
+                Err(_) => break,
+            }
+        }
+    }
+
+    /// Closes the window of an `Attach` that arrived after the exit
+    /// decision; drops any other message.
+    fn close_attach(&mut self, msg: RouterMsg) {
+        if let RouterMsg::Attach(link) = msg {
+            let w = link.window;
+            tracing::info!(
+                window = w.get(),
+                "closing a window welcomed before the exit"
+            );
+            self.close_link(w, link);
         }
     }
 
@@ -323,6 +445,51 @@ mod tests {
                 "from_empty {from_empty}: closed one window, while listening?"
             );
         }
+    }
+
+    fn panicking_shutdown(_listener: &jetty_platform::Listener) -> io::Result<()> {
+        panic!("injected: stopping the accept loop panicked")
+    }
+
+    /// Steps after the exit decision panic (stopping the listener, standing
+    /// in for the last save, which has no seam; and each terminal's kill):
+    /// the router still returns, reports the panic, and has told every
+    /// terminal to end.
+    #[test]
+    fn a_panic_after_the_exit_decision_still_kills_every_terminal() {
+        // No client comes and the model holds nothing: the first turn exits.
+        let mut r =
+            test_support::router_with(Arc::new(test_support::IdleSpawner), waits(Duration::ZERO));
+        let mut kills = Vec::new();
+        for t in 1..=2 {
+            let (io, k) = test_support::kill_panicking();
+            r.terms.insert(jetty_core::TerminalId::from(t), io);
+            kills.push(k);
+        }
+        let dir = tempfile::tempdir().expect("dir");
+        let listening = crate::listener::Listening::start(
+            jetty_platform::listen_at(&dir.path().join("s.sock")).expect("listen"),
+            crossbeam_channel::unbounded().0,
+            Instant::now(),
+            crate::QueueBudget::default(),
+            Arc::new(crate::latency::KeyStamps::new(false)),
+            panicking_shutdown,
+        )
+        .expect("listening");
+
+        let (tx, rx) = bounded(1);
+        thread::spawn(move || {
+            let end = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| r.run(listening)));
+            let _ = tx.send(end.is_ok_and(|e| e == crate::router::RouterEnd::Panicked));
+        });
+        let reported = rx.recv_timeout(LIVENESS).expect("the router returned");
+
+        let killed: Vec<usize> = kills
+            .iter()
+            .map(|k| k.load(std::sync::atomic::Ordering::SeqCst))
+            .collect();
+        assert_eq!(killed, [1, 1], "every terminal was told to end once");
+        assert!(reported, "the router returned, reporting the panic");
     }
 
     fn no_thread(_name: String, _f: Box<dyn FnOnce() + Send>) -> io::Result<()> {

@@ -406,8 +406,10 @@ impl Router {
     /// otherwise everything is ended and the router returns
     /// [`RouterEnd::Panicked`]. Once it decides to exit, it stops
     /// `listening` before it closes any window (see `exit`); then every
-    /// window is closed, the store is flushed (bounded) and every terminal
-    /// is killed before it returns.
+    /// window is closed (those welcomed before the stop too), the store is
+    /// flushed (bounded) and every terminal is killed before it returns,
+    /// each step run even if one before it panicked
+    /// ([`finish_exit`](Self::finish_exit)).
     pub(crate) fn run(mut self, listening: Listening) -> RouterEnd {
         let _span = tracing::info_span!("router").entered();
         self.listening = Some(listening);
@@ -434,25 +436,9 @@ impl Router {
                 }
             }
         };
-        // Already done on the Quit All, shutdown and panic paths; idempotent.
-        self.stop_listening();
-        if !self.close_connections() {
+        if !self.finish_exit() {
             end = RouterEnd::Panicked;
         }
-        for h in self.closing.drain(..) {
-            // Bounded: `close_link_with` arms a watchdog that shuts a stuck
-            // client's socket down, or shuts it down at once.
-            let _ = h.join();
-        }
-        // The last Recently closed list is on disk before the server exits,
-        // unless the store does not finish within its wait.
-        self.persist.finish();
-        // Sessions may share a handle, so dropping the router's copy need
-        // not be the last: end every process explicitly.
-        for h in self.terms.values() {
-            h.kill();
-        }
-        self.terms.clear();
         end
     }
 

@@ -6,10 +6,13 @@ use std::time::{Duration, Instant};
 
 use common::{
     ClientOptions, Gate, GatedStore, LIVENESS, TestServer, attach, canonical_tempdir, leaves,
-    welcomed,
+    send_hello, welcomed,
 };
-use jetty_platform::{accept, connect_at, listen_at};
-use jetty_protocol::{AttachTo, ClientMsg, LaunchPlace, LaunchSpec, SessionView, WorkspaceId};
+use jetty_platform::{accept, connect_at, listen_at, set_read_timeout};
+use jetty_protocol::{
+    AttachTo, ClientMsg, FrameReader, LaunchPlace, LaunchSpec, ServerMsg, SessionView, WorkspaceId,
+    write_msg,
+};
 use jetty_server::ExitWaits;
 
 fn closed_with_title<'a>(
@@ -380,4 +383,48 @@ fn a_server_no_client_reaches_exits_on_its_own() {
     );
     server.wait_exit();
     assert!(!server.sock.exists(), "socket file removed on exit");
+}
+
+/// A window welcomed just before Quit All sends its `Attach` after the
+/// server decided to exit: it is closed with `WindowClosed`, not left to
+/// end-of-file.
+#[test]
+fn a_window_welcomed_before_the_exit_decision_is_told_it_is_closed() {
+    let mut server = TestServer::start();
+    let (mut c, _) = attach(&server);
+    let late = server.raw_stream();
+    set_read_timeout(&late, Some(LIVENESS)).expect("timeout");
+    send_hello(&late);
+    let mut reader = FrameReader::new(&late);
+    assert!(
+        matches!(
+            reader.read_msg::<ServerMsg>(),
+            Ok(Some(ServerMsg::Welcome { .. }))
+        ),
+        "welcomed before the exit decision"
+    );
+
+    c.send(&ClientMsg::QuitAll);
+    c.wait_eof();
+    // The server stopped listening before it closed this window: the
+    // decision is made, and the late window's `Attach` comes after it.
+    assert!(c.window_closed, "WindowClosed must precede the close");
+    write_msg(
+        &mut &late,
+        &ClientMsg::Attach {
+            to: AttachTo::Default,
+            launch: None,
+        },
+    )
+    .expect("send Attach");
+
+    let mut closed = false;
+    while let Ok(Some(msg)) = reader.read_msg::<ServerMsg>() {
+        if matches!(msg, ServerMsg::WindowClosed) {
+            closed = true;
+            break;
+        }
+    }
+    assert!(closed, "end-of-file without WindowClosed");
+    server.wait_exit();
 }

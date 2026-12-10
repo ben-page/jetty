@@ -19,7 +19,7 @@ use jetty_protocol::{
     ClientMsg, FrameReader, PROTO_VERSION, SUPPORTED_PROTOS, ServerMsg, pick_proto,
     validate_client_msg, write_msg,
 };
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 
 use crate::client::{self, QueueBudget, SharedStream};
 use crate::latency::KeyStamps;
@@ -52,24 +52,46 @@ struct Welcoming {
     /// How long [`close`](Self::close) waits for them
     /// ([`WELCOME_STOP_WAIT`] in production).
     wait: Duration,
+    /// Cloned into each welcomed handshake ([`Welcomed`]); `None` once
+    /// [`close`](Self::close) began. Its receiver
+    /// ([`Listening::welcomed`]) then disconnects once every handshake
+    /// welcomed before the close has handed its window to the router or
+    /// given up.
+    welcomed: Mutex<Option<Sender<Infallible>>>,
+}
+
+/// Held by a handshake from its `Welcome` until it has handed its window to
+/// the router (`RouterMsg::Attach`) or given up (see [`Welcoming`]).
+struct Welcomed {
+    _held: Sender<Infallible>,
 }
 
 impl Welcoming {
-    fn new(wait: Duration) -> Self {
-        Self {
+    /// The fence's `wait`, and the receiver that disconnects once the
+    /// server is exiting and every welcomed handshake is done.
+    fn new(wait: Duration) -> (Self, Receiver<Infallible>) {
+        let (tx, rx) = bounded::<Infallible>(0);
+        let welcoming = Self {
             exiting: AtomicBool::new(false),
             fence: RwLock::new(()),
             wait,
-        }
+            welcomed: Mutex::new(Some(tx)),
+        };
+        (welcoming, rx)
     }
 
-    /// Runs `send` (the `Welcome` write) unless the server is exiting.
-    fn welcome<R>(&self, send: impl FnOnce() -> R) -> Option<R> {
+    /// Runs `send` (the `Welcome` write) unless the server is exiting. The
+    /// returned [`Welcomed`] is taken before `send`, under the fence and
+    /// before [`close`](Self::close) drops the sender, so the welcomed
+    /// receiver waits for it.
+    fn welcome<R>(&self, send: impl FnOnce() -> R) -> Option<(R, Welcomed)> {
         let _fence = self.fence.read();
         if self.exiting.load(Ordering::Acquire) {
             return None;
         }
-        Some(send())
+        // `None` once `close` began: no `Welcome` then either.
+        let held = self.welcomed.lock().clone()?;
+        Some((send(), Welcomed { _held: held }))
     }
 
     fn is_exiting(&self) -> bool {
@@ -81,6 +103,9 @@ impl Welcoming {
     /// socket buffer, so the wait is short).
     fn close(&self) {
         self.exiting.store(true, Ordering::Release);
+        // Lets the welcomed receiver disconnect once the handshakes holding
+        // a clone are done.
+        drop(self.welcomed.lock().take());
         if self.fence.try_write_for(self.wait).is_none() {
             tracing::warn!("a handshake is still writing Welcome; going on");
         }
@@ -99,7 +124,12 @@ pub(crate) struct Listening {
     /// Disconnected once the accept thread has ended (nothing is ever sent).
     ended: Receiver<Infallible>,
     welcoming: Arc<Welcoming>,
+    /// See [`welcomed`](Self::welcomed).
+    welcomed: Receiver<Infallible>,
     shutdown: ShutdownListener,
+    /// How long [`stop`](Self::stop) waits for the woken accept thread to
+    /// end ([`ACCEPT_STOP_WAIT`] in production).
+    accept_wait: Duration,
 }
 
 impl Listening {
@@ -117,7 +147,8 @@ impl Listening {
         shutdown: ShutdownListener,
     ) -> io::Result<Self> {
         let listener = Arc::new(listener);
-        let welcoming = Arc::new(Welcoming::new(WELCOME_STOP_WAIT));
+        let (welcoming, welcomed) = Welcoming::new(WELCOME_STOP_WAIT);
+        let welcoming = Arc::new(welcoming);
         let (ended_tx, ended) = bounded::<Infallible>(0);
         let accept = thread::Builder::new().name("jetty-accept".into()).spawn({
             let listener = Arc::clone(&listener);
@@ -136,17 +167,28 @@ impl Listening {
             accept: Some(accept),
             ended,
             welcoming,
+            welcomed,
             shutdown,
+            accept_wait: ACCEPT_STOP_WAIT,
         })
+    }
+
+    /// A receiver that disconnects (nothing is ever sent) once listening
+    /// has stopped and every handshake that sent `Welcome` before the stop
+    /// has sent its window to the router (`RouterMsg::Attach`) or given up:
+    /// each gives up by its deadline ([`HANDSHAKE_TIMEOUT`]).
+    pub(crate) fn welcomed(&self) -> Receiver<Infallible> {
+        self.welcomed.clone()
     }
 
     /// Stops listening: no handshake sends `Welcome` from here on, the accept
     /// thread is woken and joined, and the listener is dropped (its socket
     /// file removed), so a new server can start on the same path.
     /// Idempotent. Every wait is bounded: if the listener cannot be shut
-    /// down, or its accept thread does not end within [`ACCEPT_STOP_WAIT`],
-    /// the thread is left running (not joined) and the listener is kept
-    /// open, its file left for the next `listen_at` to replace.
+    /// down, or its accept thread does not end within its wait
+    /// ([`ACCEPT_STOP_WAIT`]), the thread is left running (not joined) and
+    /// the listener is kept open, its file left for the next `listen_at` to
+    /// replace.
     pub(crate) fn stop(&mut self) {
         let Some(listener) = self.listener.take() else {
             return;
@@ -157,7 +199,7 @@ impl Listening {
             keep_open(listener);
             return;
         }
-        match self.ended.recv_timeout(ACCEPT_STOP_WAIT) {
+        match self.ended.recv_timeout(self.accept_wait) {
             Ok(never) => match never {},
             Err(RecvTimeoutError::Disconnected) => {
                 // The thread has ended: the join does not wait.
@@ -288,17 +330,19 @@ fn handshake(
         proto: chosen,
         server_version: SERVER_VERSION.into(),
     };
-    match welcoming.welcome(|| write_msg(&mut writer, &welcome)) {
+    // Held until this handshake returns: by then its window is with the
+    // router, or it gave up (see `Listening::welcomed`).
+    let _welcomed = match welcoming.welcome(|| write_msg(&mut writer, &welcome)) {
         None => {
             tracing::debug!("the server is exiting; no Welcome");
             return;
         }
-        Some(Err(e)) => {
+        Some((Err(e), _)) => {
             tracing::debug!(error = %e, "could not send Welcome");
             return;
         }
-        Some(Ok(())) => {}
-    }
+        Some((Ok(()), welcomed)) => welcomed,
+    };
     let (to, launch) = match reader.read_msg::<ClientMsg>() {
         Ok(Some(msg)) => {
             if let Err(e) = validate_client_msg(&msg) {
@@ -335,14 +379,17 @@ mod tests {
 
     use std::sync::atomic::AtomicBool;
 
+    use crossbeam_channel::TryRecvError;
+
     use super::*;
 
     #[test]
     fn no_welcome_once_closed_and_close_waits_for_one_being_written() {
         // A wait no test outlasts: `close` waits for the writer however
         // slowly it runs.
-        let welcoming = Arc::new(Welcoming::new(Duration::from_secs(600)));
-        assert_eq!(welcoming.welcome(|| 1), Some(1));
+        let (welcoming, _welcomed) = Welcoming::new(Duration::from_secs(600));
+        let welcoming = Arc::new(welcoming);
+        assert_eq!(welcoming.welcome(|| 1).map(|(r, _)| r), Some(1));
 
         // A `Welcome` being written when `close` starts.
         let written = Arc::new(AtomicBool::new(false));
@@ -352,11 +399,13 @@ mod tests {
             let welcoming = Arc::clone(&welcoming);
             let written = Arc::clone(&written);
             move || {
-                welcoming.welcome(|| {
-                    entered_tx.send(()).expect("entered");
-                    let _ = finish.recv();
-                    written.store(true, Ordering::SeqCst);
-                })
+                welcoming
+                    .welcome(|| {
+                        entered_tx.send(()).expect("entered");
+                        let _ = finish.recv();
+                        written.store(true, Ordering::SeqCst);
+                    })
+                    .map(|(r, _)| r)
             }
         });
         entered.recv().expect("the writer is in its Welcome");
@@ -381,7 +430,100 @@ mod tests {
         );
         assert_eq!(writer.join().expect("writer"), Some(()));
 
-        assert_eq!(welcoming.welcome(|| 3), None, "welcomed after close");
+        assert!(welcoming.welcome(|| 3).is_none(), "welcomed after close");
         assert!(welcoming.is_exiting());
+    }
+
+    /// The welcomed receiver disconnects only once the server is exiting
+    /// and every handshake welcomed before that is done.
+    #[test]
+    fn the_welcomed_receiver_waits_for_every_welcomed_handshake() {
+        let (welcoming, welcomed) = Welcoming::new(Duration::from_secs(600));
+        let ((), held) = welcoming.welcome(|| ()).expect("welcomed");
+        welcoming.close();
+        assert!(
+            matches!(welcomed.try_recv(), Err(TryRecvError::Empty)),
+            "disconnected while a welcomed handshake was still going"
+        );
+        drop(held);
+        assert!(matches!(
+            welcomed.try_recv(),
+            Err(TryRecvError::Disconnected)
+        ));
+    }
+
+    /// Reports success without waking the accept thread: as one that did
+    /// not end within its wait.
+    #[allow(clippy::unnecessary_wraps)] // the `ShutdownListener` seam's signature
+    fn wake_nothing(_listener: &Listener) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn refuse(_listener: &Listener) -> io::Result<()> {
+        Err(io::Error::other(
+            "injected: the listener cannot be shut down",
+        ))
+    }
+
+    /// The accept thread could not be stopped (`shutdown` fails, or it does
+    /// not end within its wait): `stop` returns, a new server takes the
+    /// path, and when the old thread ends at last it does not remove the new
+    /// server's socket file.
+    fn an_accept_thread_that_outlives_the_stop_leaves_a_new_servers_file(
+        shutdown: ShutdownListener,
+    ) {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("s.sock");
+        let mut l = Listening::start(
+            jetty_platform::listen_at(&path).expect("listen"),
+            crossbeam_channel::unbounded().0,
+            Instant::now(),
+            QueueBudget::default(),
+            Arc::new(KeyStamps::new(false)),
+            shutdown,
+        )
+        .expect("listening");
+        // Not waited for: the thread is still blocked in `accept`.
+        l.accept_wait = Duration::ZERO;
+        // To wake the thread later, as a late connection or error could.
+        let old = Arc::clone(l.listener.as_ref().expect("listening"));
+        let (stopped_tx, stopped) = bounded(1);
+        thread::spawn(move || {
+            l.stop();
+            let _ = stopped_tx.send(l);
+        });
+        let l = stopped
+            .recv_timeout(Duration::from_secs(20))
+            .expect("stop returned");
+
+        // A new server finds the file stale and takes the path.
+        std::fs::remove_file(&path).expect("remove the old file");
+        let new = jetty_platform::listen_at(&path).expect("a new server listens");
+        jetty_platform::shutdown_listener(&old).expect("wake the old accept thread");
+        drop(old);
+        assert!(
+            matches!(
+                l.ended.recv_timeout(Duration::from_secs(20)),
+                Err(RecvTimeoutError::Disconnected)
+            ),
+            "the old accept thread ended"
+        );
+
+        assert!(
+            path.exists(),
+            "the old accept thread removed the new server's socket file"
+        );
+        let _c = jetty_platform::connect_at(&path).expect("connect to the new server");
+        jetty_platform::accept(&new).expect("the new listener has the connection");
+    }
+
+    #[test]
+    fn a_listener_that_cannot_be_shut_down_is_kept_open() {
+        an_accept_thread_that_outlives_the_stop_leaves_a_new_servers_file(refuse);
+    }
+
+    #[test]
+    fn an_accept_thread_that_does_not_stop_in_time_keeps_its_listener_open() {
+        an_accept_thread_that_outlives_the_stop_leaves_a_new_servers_file(wake_nothing);
     }
 }
