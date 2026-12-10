@@ -80,12 +80,14 @@ pub fn runtime_dir() -> Result<PathBuf, PlatformError> {
 
 /// `base/jetty`, created with mode 0700 if missing.
 ///
-/// An existing directory is refused when it is a symlink, is owned by another
-/// user, or has any group/other permission bit set.
+/// `base` itself must be an absolute path to an existing directory owned by this user; there is no
+/// fallback to a relative path. An existing `base/jetty` is refused when it is a symlink, is owned
+/// by another user, or has any group/other permission bit set.
 ///
 /// # Errors
-/// [`PlatformError::UnsafeRuntimeDir`] on a refused directory, or an I/O error.
+/// [`PlatformError::UnsafeRuntimeDir`] on a refused `base` or directory, or an I/O error.
 pub fn runtime_dir_in(base: &Path) -> Result<PathBuf, PlatformError> {
+    check_runtime_base(base)?;
     let dir = base.join(APP_ID);
     match fs::symlink_metadata(&dir) {
         Ok(meta) => {
@@ -115,6 +117,32 @@ pub fn runtime_dir_in(base: &Path) -> Result<PathBuf, PlatformError> {
         Err(e) => return Err(PlatformError::io("inspect", &dir, e)),
     }
     Ok(dir)
+}
+
+/// Refuses a runtime base that is relative (or empty), missing, not a directory, or owned by
+/// another user. A symlinked base is followed: the folder it names is the one checked.
+fn check_runtime_base(base: &Path) -> Result<(), PlatformError> {
+    let unsafe_base = |reason: &str| PlatformError::UnsafeRuntimeDir {
+        path: base.to_path_buf(),
+        reason: reason.to_owned(),
+    };
+    if !base.is_absolute() {
+        return Err(unsafe_base("it is not an absolute path"));
+    }
+    let meta = match fs::metadata(base) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Err(unsafe_base("it does not exist"));
+        }
+        Err(e) => return Err(PlatformError::io("inspect", base, e)),
+    };
+    if !meta.is_dir() {
+        return Err(unsafe_base("it is not a directory"));
+    }
+    if meta.uid() != crate::own_euid() {
+        return Err(unsafe_base("it is owned by another user"));
+    }
+    Ok(())
 }
 
 /// `$XDG_RUNTIME_DIR/jetty/server.sock`.
@@ -253,6 +281,53 @@ mod tests {
             runtime_dir_in(base.path()),
             Err(PlatformError::UnsafeRuntimeDir { .. })
         ));
+    }
+
+    /// `runtime_dir_in(base)` fails with `UnsafeRuntimeDir` naming `base`.
+    fn refused_as_base(base: &Path) -> bool {
+        matches!(
+            runtime_dir_in(base),
+            Err(PlatformError::UnsafeRuntimeDir { ref path, .. }) if path == base
+        )
+    }
+
+    #[test]
+    fn a_relative_or_empty_runtime_base_is_refused() {
+        for base in [Path::new("rel/run"), Path::new("")] {
+            assert!(
+                refused_as_base(base),
+                "{base:?} is refused as the runtime base"
+            );
+        }
+        // Nothing was created relative to the current folder.
+        assert!(!Path::new("rel").exists());
+        assert!(!Path::new(APP_ID).exists());
+    }
+
+    #[test]
+    fn a_runtime_base_that_is_a_file_is_refused() {
+        let holder = tempfile::tempdir().unwrap();
+        let file = holder.path().join("file");
+        fs::write(&file, b"").unwrap();
+        assert!(refused_as_base(&file));
+    }
+
+    #[test]
+    fn a_missing_runtime_base_is_refused() {
+        let holder = tempfile::tempdir().unwrap();
+        let missing = holder.path().join("missing");
+        assert!(refused_as_base(&missing));
+        assert!(!missing.exists(), "a missing base is not created");
+    }
+
+    #[test]
+    fn a_runtime_base_owned_by_another_user_is_refused() {
+        // `/` is owned by root; as root there is no other user's folder to test with.
+        if crate::own_euid() == 0 {
+            eprintln!("skipped: running as root, so `/` is this user's own folder");
+            return;
+        }
+        assert!(refused_as_base(Path::new("/")));
     }
 
     /// A passwd source with no entry.
