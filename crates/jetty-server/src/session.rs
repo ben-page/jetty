@@ -973,6 +973,10 @@ mod tests {
                 s.rows.extend([7, 8, 9]);
                 s.encoded.push(EncodedRow::default());
                 s.row_starts.push(Pos::default());
+                // A row half-built, as a panic in the middle of encoding
+                // leaves it: it must not open the next terminal's first row.
+                s.builder
+                    .push_cell('x', &[], jetty_protocol::Style::default());
                 panic!("deliberate panic in snapshot");
             }
             u
@@ -990,6 +994,12 @@ mod tests {
         assert_eq!((u.term, u.seq, u.full), (good.into(), 1, true), "{u:?}");
         assert_eq!(indices(&u), vec![0, 1, 2], "every row, nothing left over");
         assert_eq!(u.row_starts.len(), 3);
+        assert!(
+            u.changed
+                .iter()
+                .all(|r| r.runs.iter().all(|run| !run.text.contains('x'))),
+            "no half-built row from the panic: {u:?}"
+        );
         assert_eq!(session.seq, 1, "the push counts once");
         assert!(
             matches!(router_rx.try_recv(), Ok(RouterMsg::TermPanicked(t, _)) if t == bad),
