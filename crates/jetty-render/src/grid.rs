@@ -387,10 +387,11 @@ pub(crate) fn build_row(
     }
 }
 
-/// The glyph quad for `g` drawn at the cell origin `(x, y)` over `span` cells. A mask glyph is
-/// drawn whole, even where its ink leaves the cells (an italic leaning past the right edge):
-/// backgrounds are a layer below every glyph, so the overhang shows over the neighbours. Color
-/// glyphs (emoji) scale down to fit the span instead.
+/// The glyph quad for `g` drawn at the cell origin `(x, y)` over `span` cells. A mask glyph may
+/// leave its cells (an italic leaning past the right edge): backgrounds are a layer below every
+/// glyph, so the overhang shows over the neighbours, but only up to one cell past the span on
+/// each side, width and height (ADR-0032). The quad's position, size and UVs are cut together,
+/// so the visible part is not stretched. Color glyphs (emoji) scale down to fit the span instead.
 fn glyph_instance(
     g: GlyphInfo,
     x: f32,
@@ -407,17 +408,24 @@ fn glyph_instance(
         (g.src.x + g.src.w) as f32,
         (g.src.y + g.src.h) as f32,
     ];
-    let (pos, size, kind) = if g.color {
+    let (pos, size, uv, kind) = if g.color {
         // Centered in the span.
         let s = (width / w).min(m.h / h).min(1.0);
         let size = [w * s, h * s];
         (
             [x + (width - size[0]) / 2.0, y + (m.h - size[1]) / 2.0],
             size,
+            uv,
             KIND_COLOR,
         )
     } else {
-        ([x + g.offset[0], y + g.offset[1]], [w, h], KIND_MASK)
+        clip_overhang(
+            [x + g.offset[0], y + g.offset[1]],
+            [w, h],
+            uv,
+            [x - m.w, y - m.h],
+            [x + width + m.w, y + 2.0 * m.h],
+        )
     };
     Instance {
         pos,
@@ -426,6 +434,28 @@ fn glyph_instance(
         color,
         kind,
     }
+}
+
+/// The part of the mask quad `pos`/`size`/`uv` inside the box `lo..hi`, as `(pos, size, uv, kind)`.
+/// The UVs move with the edges (the sheet maps 1 texel to 1 px), so nothing is stretched. A quad
+/// wholly outside gets zero width and height.
+fn clip_overhang(
+    pos: [f32; 2],
+    size: [f32; 2],
+    uv: [f32; 4],
+    lo: [f32; 2],
+    hi: [f32; 2],
+) -> ([f32; 2], [f32; 2], [f32; 4], u32) {
+    let left = (lo[0] - pos[0]).clamp(0.0, size[0]);
+    let top = (lo[1] - pos[1]).clamp(0.0, size[1]);
+    let right = (pos[0] + size[0] - hi[0]).clamp(0.0, size[0] - left);
+    let bottom = (pos[1] + size[1] - hi[1]).clamp(0.0, size[1] - top);
+    (
+        [pos[0] + left, pos[1] + top],
+        [size[0] - left - right, size[1] - top - bottom],
+        [uv[0] + left, uv[1] + top, uv[2] - right, uv[3] - bottom],
+        KIND_MASK,
+    )
 }
 
 #[allow(clippy::too_many_arguments)] // `build_row`'s inputs, split for monomorphization
@@ -898,6 +928,72 @@ mod tests {
         assert_eq!(inst.size, [20.0, 10.0]);
         assert_eq!(inst.uv, [100.0, 50.0, 120.0, 60.0]);
         assert_eq!(inst.color, fg);
+    }
+
+    /// A mask glyph of `w` x `h` texels at sheet (100, 50), drawn `(ox, oy)` from its cell.
+    fn mask(w: u32, h: u32, ox: f32, oy: f32) -> GlyphInfo {
+        GlyphInfo {
+            src: crate::atlas::Rect {
+                x: 100,
+                y: 50,
+                w,
+                h,
+            },
+            offset: [ox, oy],
+            color: false,
+        }
+    }
+
+    #[test]
+    fn an_overhang_past_one_cell_is_clipped() {
+        // Cells are 16 x 32; one cell at (32, 64) allows x 16..64 and y 32..128.
+        let m = metrics();
+        let fg = [1, 2, 3, 255];
+        let at = |g, span| glyph_instance(g, 32.0, 64.0, span, &m, fg);
+
+        // Ink 8 px past the allowed right edge (bitmap 40 wide ends at 72): clipped at 64, and
+        // the UVs shrink with it, so the visible part is not stretched.
+        let a = at(mask(40, 10, 0.0, 0.0), 1);
+        assert_eq!((a.pos, a.size), ([32.0, 64.0], [32.0, 10.0]));
+        assert_eq!(a.uv, [100.0, 50.0, 132.0, 60.0]);
+
+        // Ink exactly one cell past the cell's edge (ends at 64) is kept whole.
+        let b = at(mask(32, 10, 0.0, 0.0), 1);
+        assert_eq!((b.pos, b.size), ([32.0, 64.0], [32.0, 10.0]));
+        assert_eq!(b.uv, [100.0, 50.0, 132.0, 60.0]);
+
+        // Left and above (negative offsets): spans x 2..42 and y 14..74, cut at x 16 and y 32.
+        let c = at(mask(40, 60, -30.0, -50.0), 1);
+        assert_eq!((c.pos, c.size), ([16.0, 32.0], [26.0, 42.0]));
+        assert_eq!(c.uv, [114.0, 68.0, 140.0, 110.0]);
+
+        // A wide cell's span is two cells: the box reaches x 80, so a 64-wide bitmap is cut at 80.
+        let d = at(mask(64, 10, 0.0, 0.0), 2);
+        assert_eq!((d.pos, d.size), ([32.0, 64.0], [48.0, 10.0]));
+        assert_eq!(d.uv, [100.0, 50.0, 148.0, 60.0]);
+
+        // A 16-cell ligature run: ink inside its span (x 32..288, box to 304) is kept whole.
+        let e = at(mask(200, 10, 0.0, 0.0), 16);
+        assert_eq!(e.size, [200.0, 10.0]);
+        assert_eq!(e.uv, [100.0, 50.0, 300.0, 60.0]);
+
+        // A bitmap 16 cells tall (512 px from y = 64) is cut at y 128.
+        let f = at(mask(10, 512, 0.0, 0.0), 1);
+        assert_eq!((f.pos, f.size), ([32.0, 64.0], [10.0, 64.0]));
+        assert_eq!(f.uv, [100.0, 50.0, 110.0, 114.0]);
+
+        // Ink wholly outside the box leaves nothing to draw.
+        let g = at(mask(10, 10, 100.0, 0.0), 1);
+        assert_eq!(g.size[0], 0.0);
+
+        // Color glyphs still scale to fit: 40 x 10 into one 16 x 32 cell is scale 0.4.
+        let color = GlyphInfo {
+            color: true,
+            ..mask(40, 10, 0.0, 0.0)
+        };
+        let h = at(color, 1);
+        assert_eq!((h.pos, h.size), ([32.0, 78.0], [16.0, 4.0]));
+        assert_eq!(h.uv, [100.0, 50.0, 140.0, 60.0]);
     }
 
     #[test]

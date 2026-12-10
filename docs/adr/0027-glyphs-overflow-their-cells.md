@@ -1,6 +1,6 @@
 # 0027. Glyphs overflow their cells; backgrounds are a layer below
 
-- Status: Accepted
+- Status: Accepted; refined by 0032 (an overhang is clipped one cell past its span)
 - Date: 2026-12-08
 - Deciders: owner, Claude session
 

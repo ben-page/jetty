@@ -4,8 +4,9 @@
 //! runs of a row a font draws differently when shaped together (`->`, `=>`, `!=`, `===`, `::`):
 //! only runs of 2 to [`MAX_LIGATURE_RUN`] ASCII-punctuation cells with one style are candidates,
 //! so letters (`fi`, `www`) are never joined. The grid then draws a joined run as one glyph
-//! placed from its first cell and clipped to the run, in its last cell's glyph slot (after every
-//! background of the run); every cell keeps its background, underline and strike.
+//! placed from its first cell, in that cell's glyph slot (ADR-0027), over every background and
+//! clipped to the run plus one cell on each side (ADR-0032); every cell keeps its background,
+//! underline and strike.
 //!
 //! Whether a candidate joins is a font question ([`RunShaper`]); the answers are cached by text,
 //! so a steady screen shapes nothing.
