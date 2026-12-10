@@ -234,8 +234,8 @@ impl StatusEngine {
         }
     }
 
-    /// Applies `input` at `now`. True when [`status`](Self::status) or
-    /// [`message`](Self::message) changed.
+    /// Applies `input` at `now`. True when [`status`](Self::status),
+    /// [`message`](Self::message) or [`title`](Self::title) changed.
     pub fn apply(&mut self, input: StatusInput, now: Duration) -> bool {
         let before = self.snapshot();
         self.expire(now);
@@ -244,7 +244,7 @@ impl StatusEngine {
         before != self.snapshot()
     }
 
-    /// Lets time-based states fire. True when status or message changed.
+    /// Lets time-based states fire. True when status, message or title changed.
     pub fn tick(&mut self, now: Duration) -> bool {
         let before = self.snapshot();
         self.expire(now);
@@ -312,8 +312,12 @@ impl StatusEngine {
         command.into_iter().chain(quiet).min()
     }
 
-    fn snapshot(&self) -> (Status, Option<String>) {
-        (self.status(), self.message().map(str::to_owned))
+    fn snapshot(&self) -> (Status, Option<String>, Option<String>) {
+        (
+            self.status(),
+            self.message().map(str::to_owned),
+            self.title().map(str::to_owned),
+        )
     }
 
     fn expire(&mut self, now: Duration) {
@@ -698,14 +702,44 @@ mod tests {
 
     #[test]
     fn an_idle_record_goes_when_the_shell_returns() {
-        let mut e = engine();
-        e.apply(StatusInput::ForegroundShell(false), secs(0));
-        e.apply(full_report(ReportState::Idle, None, "X", "agent"), secs(1));
-        assert_eq!(e.title(), Some("X"));
-        e.apply(StatusInput::ForegroundShell(true), secs(2));
-        assert_eq!(e.title(), None);
-        assert_eq!(e.app(), None);
-        assert!(e.records.is_empty());
+        for via_prompt in [false, true] {
+            let mut e = engine();
+            e.apply(StatusInput::ForegroundShell(false), secs(0));
+            e.apply(full_report(ReportState::Idle, None, "X", "agent"), secs(1));
+            assert_eq!(e.title(), Some("X"));
+            e.apply(
+                if via_prompt {
+                    prompt()
+                } else {
+                    StatusInput::ForegroundShell(true)
+                },
+                secs(2),
+            );
+            assert_eq!(e.title(), None);
+            assert_eq!(e.app(), None);
+            assert!(e.records.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_title_the_shells_return_drops_counts_as_a_change() {
+        for via_prompt in [false, true] {
+            for state in [ReportState::Idle, ReportState::Done] {
+                let mut e = engine();
+                e.apply(StatusInput::ForegroundShell(false), secs(0));
+                e.apply(full_report(state, None, "X", "agent"), secs(1));
+                let changed = e.apply(
+                    if via_prompt {
+                        prompt()
+                    } else {
+                        StatusInput::ForegroundShell(true)
+                    },
+                    secs(2),
+                );
+                assert!(changed, "{state:?} via_prompt={via_prompt}");
+                assert_eq!(e.title(), None);
+            }
+        }
     }
 
     #[test]
@@ -750,17 +784,26 @@ mod tests {
 
     #[test]
     fn a_status_printed_at_the_prompt_is_kept_until_the_shells_next_return() {
-        let mut e = engine();
-        e.apply(full_report(ReportState::Done, None, "X", "agent"), secs(1));
-        assert_eq!(e.title(), Some("X"));
-        assert_eq!(e.status(), Status::Done);
-        e.apply(StatusInput::Output, secs(2));
-        assert_eq!(e.title(), Some("X"));
-        e.apply(StatusInput::ForegroundShell(false), secs(3));
-        assert!(!e.apply(StatusInput::Bell, secs(4)));
-        e.apply(StatusInput::ForegroundShell(true), secs(5));
-        assert_eq!(e.title(), None);
-        assert_eq!(e.status(), Status::Done);
+        for via_prompt in [false, true] {
+            let mut e = engine();
+            e.apply(full_report(ReportState::Done, None, "X", "agent"), secs(1));
+            assert_eq!(e.title(), Some("X"));
+            assert_eq!(e.status(), Status::Done);
+            e.apply(StatusInput::Output, secs(2));
+            assert_eq!(e.title(), Some("X"));
+            e.apply(StatusInput::ForegroundShell(false), secs(3));
+            assert!(!e.apply(StatusInput::Bell, secs(4)));
+            e.apply(
+                if via_prompt {
+                    prompt()
+                } else {
+                    StatusInput::ForegroundShell(true)
+                },
+                secs(5),
+            );
+            assert_eq!(e.title(), None);
+            assert_eq!(e.status(), Status::Done);
+        }
         // Seen with the shell in the foreground removes a Done record.
         let mut e = engine();
         e.apply(full_report(ReportState::Done, None, "X", "agent"), secs(1));
