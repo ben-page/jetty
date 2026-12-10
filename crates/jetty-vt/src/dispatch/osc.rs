@@ -53,15 +53,27 @@ fn shell_mark(ctx: &mut Ctx<'_>, protocol: MarkProtocol, payload: &[u8]) {
     }
 }
 
-/// The kind byte and the `;`-separated fields after it. An empty payload, or a kind byte followed by anything but
-/// `;`, is no mark.
+/// The most `;`-separated fields a shell mark may carry; a mark with more is dropped.
+const MAX_MARK_FIELDS: usize = 16;
+
+/// The kind byte and the `;`-separated fields after it. An empty payload, a kind byte followed by anything but `;`,
+/// or more than [`MAX_MARK_FIELDS`] fields is no mark. The fields are counted before any is copied.
 fn frame_mark(protocol: MarkProtocol, payload: &[u8]) -> Option<ShellMark> {
     let (&kind, rest) = payload.split_first()?;
     let fields = if rest.is_empty() {
         Vec::new()
     } else {
-        rest.strip_prefix(b";")?
+        let rest = rest.strip_prefix(b";")?;
+        // `take` stops the scan one past the cap, so a hostile payload costs no more than a legal one.
+        if rest
             .split(|&byte| byte == b';')
+            .take(MAX_MARK_FIELDS + 1)
+            .count()
+            > MAX_MARK_FIELDS
+        {
+            return None;
+        }
+        rest.split(|&byte| byte == b';')
             .map(<[u8]>::to_vec)
             .collect()
     };
@@ -94,6 +106,15 @@ mod tests {
         for unknown in [&b""[..], b";x", b"a;x", b"2a;x", b"99999999999;x"] {
             assert_eq!(split(unknown, false), None, "{unknown:?}");
         }
+    }
+
+    #[test]
+    fn a_mark_with_too_many_fields_is_no_mark() {
+        let payload = |fields: usize| [&b"A;"[..], &vec![b';'; fields - 1]].concat();
+        let sixteen = frame_mark(MarkProtocol::Osc133, &payload(16)).expect("16 fields is a mark");
+        assert_eq!(sixteen.fields, vec![Vec::<u8>::new(); 16]);
+        assert_eq!(frame_mark(MarkProtocol::Osc133, &payload(17)), None);
+        assert_eq!(frame_mark(MarkProtocol::Osc633, &payload(1000)), None);
     }
 
     #[test]

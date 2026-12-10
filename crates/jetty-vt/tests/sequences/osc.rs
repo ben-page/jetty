@@ -1,8 +1,8 @@
 //! OSC sequences that report to the host: cwd, notifications, progress, shell marks and program status.
 
 use jetty_vt::{
-    CursorShape, Event, MarkProtocol, Notification, NotifySource, ProgressReport, ProgressState,
-    ShellMark,
+    CursorShape, Event, MarkKinds, MarkProtocol, Notification, NotifySource, ProgressReport,
+    ProgressState, ShellMark,
 };
 
 use crate::support::{feed, reply, terminal};
@@ -170,6 +170,28 @@ fn shell_marks_are_reported_with_raw_fields() {
             mark(MarkProtocol::Osc633, b'E', &[b"ls\\x3b", b"n0nce"]),
         ]
     );
+}
+
+#[test]
+fn a_megabyte_of_separators_marks_nothing() {
+    let mut t = terminal(10, 1);
+    let mut input = b"\x1b]133;A".to_vec();
+    input.extend(std::iter::repeat_n(b';', 1_000_000));
+    input.push(0x07);
+    let events = feed(&mut t, &input);
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, Event::ShellMark(_))),
+        "{} events",
+        events.len()
+    );
+    assert_eq!(t.grid().rows()[0].marks(), MarkKinds::empty());
+    assert_eq!(
+        feed(&mut t, b"\x1b]133;A\x07"),
+        [mark(MarkProtocol::Osc133, b'A', &[])]
+    );
+    assert_eq!(t.grid().rows()[0].marks(), MarkKinds::PROMPT);
 }
 
 #[test]

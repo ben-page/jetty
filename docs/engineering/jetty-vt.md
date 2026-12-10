@@ -258,6 +258,8 @@ punctuation classes, and join soft-wrapped rows; a line span is whole rows of th
 **Marks are row metadata.** `ops::marks` sets them before the mark's event (A and N fresh-line first); the grid's row
 primitives and 04's reflow move them with their row. Prompt navigation and command output read row metadata only, never
 cells,.
+A mark with more than 16 `;`-separated fields is no mark: nothing is recorded and no event is sent, as for an OSC
+cut at the size cap. The fields are counted before any is copied.
 
 Rules, vectors and decisions: [plan 06](../superpowers/plans/2026-12-08-jetty-vt-06-text-search-marks.md).
 

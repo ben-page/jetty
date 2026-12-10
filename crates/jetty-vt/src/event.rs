@@ -44,7 +44,8 @@ pub struct ShellMark {
     pub protocol: MarkProtocol,
     /// The byte after `133;` or `633;`.
     pub kind: u8,
-    /// The rest of the payload split on `;`, raw.
+    /// The rest of the payload split on `;`, raw. At most 16 fields: a mark with more is dropped, not truncated, and
+    /// reaches neither a row nor an event.
     pub fields: Vec<Vec<u8>>,
 }
 
