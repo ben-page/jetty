@@ -1576,8 +1576,13 @@ fn a_connected_helper_that_crashes_is_restarted() {
 const TABS: usize = 32;
 const RENAMES: usize = 50;
 
-/// A server with a fake helper launcher and a queue budget of two messages,
-/// and the receiver of its launches' exit reporters.
+/// A server with a fake helper launcher and a small bytes budget for a
+/// client's queue, and the receiver of its launches' exit reporters. The
+/// budget is above what a window that reads legitimately queues (an
+/// `Activity` message for each of its terminals, 64 bytes each, when its
+/// session lags) and below four of the notifications [`NOTIFY_THEN_TITLE`]
+/// sends, so only a connection that reads nothing crosses it. (A message
+/// budget of two is crossed by a window that is merely slow.)
 fn overflow_server() -> (TestServer, crossbeam_channel::Receiver<HelperExit>) {
     let (tx, launches) = crossbeam_channel::unbounded();
     let fake = common::FakeLauncher {
@@ -1586,8 +1591,7 @@ fn overflow_server() -> (TestServer, crossbeam_channel::Receiver<HelperExit>) {
     };
     let server = TestServer::start_with_config(|c| {
         c.helper = Some(std::sync::Arc::new(fake));
-        // A reader that stops reading leaves its queue stuck.
-        c.queue_budget.msgs = 2;
+        c.queue_budget.bytes = 8192;
     });
     (server, launches)
 }
@@ -1597,9 +1601,12 @@ fn big_title(i: usize) -> String {
     format!("{i:03}{}", "\u{1f600}".repeat(253))
 }
 
-/// Six program notifications, then a title change that follows them.
+/// Eight program notifications with the longest body (about 2 KB each, the
+/// most the server keeps; ten a terminal are allowed in ten seconds), then a
+/// title change that follows them.
 const NOTIFY_THEN_TITLE: &str = concat!(
-    r"for i in 1 2 3 4 5 6; do printf '\033]777;notify;Build;done\007'; done; ",
+    r"B=$(head -c 3000 /dev/zero | tr '\0' x); ",
+    r#"for i in 1 2 3 4 5 6 7 8; do printf '\033]777;notify;Build;%s\007' "$B"; done; "#,
     r"printf '\033]2;after-notify\007'"
 );
 
@@ -1634,14 +1641,18 @@ fn an_overflowing_tray_reaches_the_helper() {
         reader.read_msg::<ServerMsg>().expect("read").expect("eof"),
         ServerMsg::Overview(_)
     ) {}
-    for i in 0..RENAMES {
-        a.send(&ClientMsg::RenameTab {
-            tab: ws.tabs[0].id,
-            title: Some(big_title(i)),
-        });
+    // Every tab, so that the views fill the tray's socket buffer however
+    // much of them the server coalesces.
+    for tab in &ws.tabs {
+        for i in 0..RENAMES {
+            a.send(&ClientMsg::RenameTab {
+                tab: tab.id,
+                title: Some(big_title(i)),
+            });
+        }
     }
     let last = big_title(RENAMES - 1);
-    a.wait_workspace(|w| w.tabs[0].title == last);
+    a.wait_workspace(|w| w.tabs.iter().all(|t| t.title == last));
 
     // The terminal notifies once `go` exists, with no window to take them:
     // only the tray's queue fills.
