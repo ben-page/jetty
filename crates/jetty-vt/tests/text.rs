@@ -120,12 +120,30 @@ fn a_stream_selection_keeps_its_last_space() {
     // Ending inside a tab: the cut tab goes, the blank before it stays.
     let tab = fed(20, 1, 0, "a \tb");
     assert_eq!(extract(&tab, (0, 0), (0, 3), S).unwrap(), "a ");
-    // A resumed extraction whose chunk ends on a blank.
-    let chunk = fed(10, 2, 0, "ab c  \r\nd");
-    let (from, to) = (p(&chunk, 0, 0), p(&chunk, 0, 2));
-    assert_eq!(chunked(&chunk, from, to, S).unwrap().0, "ab ");
+    // A resumed extraction whose chunk ends on a row's kept blank is covered by its own test below.
     // The block shape still drops trailing blanks.
     assert_eq!(extract(&t, (0, 0), (0, 13), B).unwrap(), "git commit -m");
+}
+
+/// Issue #252: a chunk that ends on a row's kept blank (a soft-wrapped row) loses nothing across the resume.
+#[test]
+fn a_resumed_copy_keeps_a_space_at_a_chunk_boundary() {
+    // The resumed chunk is row 1, which the selection ends inside, on a blank.
+    let t = fed(5, 3, 0, "abcdefg h");
+    let (from, to) = (p(&t, 0, 0), p(&t, 1, 2));
+    let (text, calls) = chunked(&t, from, to, S).unwrap();
+    assert_eq!(text, "abcdefg ");
+    assert!(calls >= 2, "the extraction never resumed: {calls} call");
+    // A soft-wrapped row ending in a blank at the boundary.
+    let t = fed(5, 3, 0, "abcd efgh");
+    let (text, calls) = chunked(&t, p(&t, 0, 0), p(&t, 1, 2), S).unwrap();
+    assert_eq!(text, "abcd efg");
+    assert!(calls >= 2);
+    // A hard-wrapped row selected through its inner blank, then a second row.
+    let t = fed(10, 3, 0, "ab c  \r\nd");
+    let (text, calls) = chunked(&t, p(&t, 0, 0), p(&t, 1, 0), S).unwrap();
+    assert_eq!(text, "ab c\nd");
+    assert!(calls >= 2);
 }
 
 #[test]
