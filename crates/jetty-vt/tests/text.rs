@@ -42,6 +42,35 @@ fn reverse_index_does_not_join_unrelated_rows() {
     assert_eq!(extract(&t, (0, 0), (2, 9), S).unwrap(), "x\nabcde\nZZ");
 }
 
+/// Issue #252: RI at the top of the screen replaces live row 0, which the newest history row wrapped onto; that row
+/// must stop wrapping, and the positions of the text before it stay where they were.
+#[test]
+fn reverse_index_at_the_top_does_not_join_a_history_row() {
+    let mut t = fed(5, 3, 10, "1\r\n2\r\n3\r\nabcdefg\r\nq\r\nr");
+    let (three, c) = (p(&t, -2, 0), p(&t, -1, 2));
+    feed(&mut t, b"\x1b[H\x1bMZZ");
+    assert_eq!(extract(&t, (-1, 0), (1, 4), S).unwrap(), "abcde\nZZ\nfg");
+    assert_eq!((at(&t, three), at(&t, c)), ((-2, 0), (-1, 2)));
+    assert_eq!(text_all(&t, three, c, S).unwrap(), "3\nabc");
+    let zz = p(&t, 0, 0);
+    assert!(zz != three && zz != c, "a new line takes a new number");
+    t.resize(Size::new(10, 3));
+    assert_eq!(text_all(&t, three, zz, S).unwrap(), "3\nabcde\nZ");
+}
+
+/// Issue #252: a linefeed on the bottom margin of a region at the top drops live row 0 instead of sending it to
+/// history, so the newest history row must stop wrapping.
+#[test]
+fn a_linefeed_in_a_region_at_the_top_does_not_join_a_history_row() {
+    let t = fed(
+        5,
+        3,
+        10,
+        "1\r\n2\r\n3\r\nabcdefg\r\nq\r\nr\x1b[1;2r\x1b[2;1H\nZZ",
+    );
+    assert_eq!(extract(&t, (-1, 0), (1, 4), S).unwrap(), "abcde\nq\nZZ");
+}
+
 /// A row that soft-wraps on the bottom margin scrolls up and still continues on the row that opens below it.
 #[test]
 fn autowrap_at_the_bottom_margin_still_wraps() {

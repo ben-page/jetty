@@ -139,7 +139,7 @@ impl Grid {
         let cols = usize::from(self.size.cols());
         let to_history = len == self.rows.len();
         self.rows[top..top + len].rotate_left(n);
-        self.end_moved_lines(top, (n < len).then(|| top + len - n - 1));
+        self.end_moved_lines(top, to_history, (n < len).then(|| top + len - n - 1));
         for slot in &mut self.rows[top + len - n..top + len] {
             if to_history {
                 let leaving = mem::replace(slot, Row::new(0, blank));
@@ -163,7 +163,7 @@ impl Grid {
         };
         let cols = usize::from(self.size.cols());
         self.rows[top..top + len].rotate_right(n);
-        self.end_moved_lines(top, (n < len).then(|| top + len - 1));
+        self.end_moved_lines(top, false, (n < len).then(|| top + len - 1));
         for slot in &mut self.rows[top..top + n] {
             slot.reset(cols, blank);
         }
@@ -173,19 +173,22 @@ impl Grid {
 
     /// Ends the lines of the rows a region shift left without their continuation: the row above the region, whose
     /// next row was replaced, and `last_moved`, the shifted row now just above the opened rows (`None` when nothing
-    /// was shifted), whose continuation left the region or stayed behind below it. Rows within the shifted block
-    /// moved with their continuations and keep their flags; the opened rows are reset. Two rows, so a scroll of the
-    /// whole screen does no per-row work.
+    /// was shifted), whose continuation left the region or stayed behind below it. Above a region at the top, the
+    /// row above is the newest history row ([`History::end_line_before_live`]), except when `to_history`: then live
+    /// row 0 follows it into history. Rows within the shifted block moved with their continuations and keep their
+    /// flags; the opened rows are reset. Two rows, so a scroll of the whole screen does no per-row work.
     ///
     /// Only wrapping rows are touched. A soft wrap that is still being written survives this: `Screen::wrap_line`
     /// lowers the flag before the scroll and raises it again on the row the scroll moved up, whose continuation is
     /// the row that opened below it.
-    fn end_moved_lines(&mut self, top: usize, last_moved: Option<usize>) {
-        for at in [top.checked_sub(1), last_moved].into_iter().flatten() {
-            let row = &mut self.rows[at];
-            if row.wraps() {
-                row.end_line();
-            }
+    fn end_moved_lines(&mut self, top: usize, to_history: bool, last_moved: Option<usize>) {
+        match top.checked_sub(1) {
+            Some(above) => end_wrapping_line(&mut self.rows[above]),
+            None if !to_history => self.history.end_line_before_live(),
+            None => {}
+        }
+        if let Some(last) = last_moved {
+            end_wrapping_line(&mut self.rows[last]);
         }
     }
 
@@ -196,6 +199,13 @@ impl Grid {
         let len = (bottom + 1).checked_sub(top).filter(|&len| len > 0)?;
         let n = usize::from(n).min(len);
         (n > 0).then_some((top, len, n))
+    }
+}
+
+/// Ends `row`'s line if it wraps.
+fn end_wrapping_line(row: &mut Row) {
+    if row.wraps() {
+        row.end_line();
     }
 }
 

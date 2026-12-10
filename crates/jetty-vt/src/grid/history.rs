@@ -130,6 +130,22 @@ impl History {
         self.lines.rebuild(&starts, next);
     }
 
+    /// Makes live row 0 start a new line, for a row move that replaced it: the newest held row, if it wraps, ends
+    /// its line ([`Row::end_line`]), and the live start moves to the next line number. Held rows keep their starts,
+    /// and no number is reused.
+    pub(in crate::grid) fn end_line_before_live(&mut self) {
+        if let Some(newest) = self.rows.back_mut().filter(|row| row.wraps()) {
+            newest.end_line();
+        }
+        let live = self.lines.live();
+        if live.offset > 0 {
+            self.lines.skip(LineOffset {
+                line: live.line.saturating_add(1),
+                offset: 0,
+            });
+        }
+    }
+
     /// Drops every row. Line numbers are not reused.
     pub(crate) fn clear(&mut self) {
         self.lines.clear(self.rows.len());

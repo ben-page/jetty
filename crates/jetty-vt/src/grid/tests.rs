@@ -117,20 +117,23 @@ fn clear_wide_pair_ignores_other_cells() {
     assert_eq!(grid.rows()[0].cells(), before);
 }
 
+/// A region shift: `Grid::scroll_up` or `Grid::scroll_down`.
+type Scroll = fn(&mut Grid, RangeInclusive<u16>, u16, Cell);
+
 /// A region shift for [`row_moves_drop_wrap_flags_without_a_continuation`]: a 5-column grid of `text`, the move,
 /// and the screen and wrapping rows after it.
 struct RowMove {
     name: &'static str,
     text: &'static [&'static str],
-    scroll: fn(&mut Grid, RangeInclusive<u16>, u16, Cell),
+    scroll: Scroll,
     region: RangeInclusive<u16>,
     n: u16,
     screen: &'static [&'static str],
     wraps: &'static [u16],
 }
 
-const UP: fn(&mut Grid, RangeInclusive<u16>, u16, Cell) = Grid::scroll_up;
-const DOWN: fn(&mut Grid, RangeInclusive<u16>, u16, Cell) = Grid::scroll_down;
+const UP: Scroll = Grid::scroll_up;
+const DOWN: Scroll = Grid::scroll_down;
 
 #[rustfmt::skip]
 const ROW_MOVES: [RowMove; 13] = [
@@ -200,4 +203,69 @@ fn row_moves_drop_wrap_flags_without_a_continuation() {
     assert!(held.history().iter().all(Row::wraps));
     assert_eq!(screen_text(&held), ["kl", "", ""]);
     check_invariants(&held);
+}
+
+#[test]
+fn a_scroll_at_the_top_ends_the_history_rows_wrap() {
+    use super::position::testing::{check_invariants, grid, history_text, screen_text};
+
+    let held_starts = |grid: &Grid| -> Vec<LineOffset> {
+        (0..grid.history().len())
+            .map(|i| grid.history().row_start(i).unwrap())
+            .collect()
+    };
+    // (name, the move, region): each replaces live row 0, which the newest history row wrapped onto.
+    let moves: [(&str, Scroll, RangeInclusive<u16>); 3] = [
+        (
+            "scroll_down of the whole screen (RI at the top)",
+            Grid::scroll_down,
+            0..=2,
+        ),
+        (
+            "scroll_down of a region at the top (IL on row 0)",
+            Grid::scroll_down,
+            0..=1,
+        ),
+        (
+            "scroll_up of a region at the top above the last row",
+            Grid::scroll_up,
+            0..=1,
+        ),
+    ];
+    for (name, scroll, region) in moves {
+        let mut grid = grid(5, 3, 9, &["1", "abcde+", "fg", "x", "y"]);
+        let starts = held_starts(&grid);
+        let live = grid.history().live_start();
+        scroll(&mut grid, region, 1, Cell::BLANK);
+        assert_eq!(history_text(&grid), ["1", "abcde"], "{name}");
+        assert!(!grid.history().get(1).unwrap().wraps(), "{name}");
+        assert_eq!(
+            held_starts(&grid),
+            starts,
+            "{name}: held rows keep their starts"
+        );
+        assert_eq!(
+            grid.history().live_start(),
+            LineOffset {
+                line: live.line + 1,
+                offset: 0
+            },
+            "{name}: live row 0 starts the next line"
+        );
+        check_invariants(&grid);
+    }
+
+    // A leading spacer on the newest history row becomes a blank when its line ends.
+    let mut spacer = grid(5, 3, 9, &["a", "bcde>+", "中", "x", "y"]);
+    spacer.scroll_down(0..=2, 1, Cell::BLANK);
+    assert!(!spacer.history().get(1).unwrap().wraps());
+    check_invariants(&spacer);
+
+    // A scroll of the whole screen sends live row 0 to history after it: the continuation is kept.
+    let mut whole = grid(5, 3, 9, &["1", "abcde+", "fg", "x", "y"]);
+    whole.scroll_up(0..=2, 1, Cell::BLANK);
+    assert_eq!(history_text(&whole), ["1", "abcde", "fg"]);
+    assert!(whole.history().get(1).unwrap().wraps());
+    assert_eq!(screen_text(&whole), ["x", "y", ""]);
+    check_invariants(&whole);
 }
