@@ -78,10 +78,11 @@ fn model() -> TrayModel {
         icon_pixmaps: vec![(2, (0..16).collect())],
         menu: vec![
             MenuItem::Submenu {
+                id: 7,
                 label: "work — window 1".into(),
                 items: vec![action(1, "claude — Needs you")],
             },
-            MenuItem::Separator,
+            MenuItem::Separator { id: 8 },
             action(2, "Open Overview"),
         ],
     }
@@ -485,6 +486,7 @@ fn menu_layout_and_click() {
     assert_eq!(root[1].1, None, "a separator has no label");
     assert_eq!((root[2].0, root[2].1.clone()), (2, label("Open Overview")));
     let submenu_id = root[0].0;
+    assert_eq!((submenu_id, root[1].0), (7, 8), "the caller's ids");
     let sub = children(&root[0].2);
     assert_eq!(
         (sub[0].0, sub[0].1.clone()),

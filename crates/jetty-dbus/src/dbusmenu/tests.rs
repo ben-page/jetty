@@ -9,6 +9,11 @@ fn action(id: u32, label: &str) -> MenuItem {
     }
 }
 
+/// The caller's ids of `sample()`'s submenu and separators.
+const SUBMENU: i32 = 40;
+const INNER_SEPARATOR: i32 = 41;
+const SEPARATOR: i32 = 42;
+
 fn sample() -> Vec<MenuItem> {
     vec![
         MenuItem::Action {
@@ -17,12 +22,28 @@ fn sample() -> Vec<MenuItem> {
             enabled: false,
         },
         MenuItem::Submenu {
+            id: SUBMENU.cast_unsigned(),
             label: "my_project — window 3".into(),
-            items: vec![action(2, "claude — Needs you"), MenuItem::Separator],
+            items: vec![
+                action(2, "claude — Needs you"),
+                MenuItem::Separator {
+                    id: INNER_SEPARATOR.cast_unsigned(),
+                },
+            ],
         },
-        MenuItem::Separator,
+        MenuItem::Separator {
+            id: SEPARATOR.cast_unsigned(),
+        },
         action(3, "Open Overview"),
     ]
+}
+
+fn submenu(id: u32, items: Vec<MenuItem>) -> MenuItem {
+    MenuItem::Submenu {
+        id,
+        label: "s".into(),
+        items,
+    }
 }
 
 fn call(member: &str, sig: &str, body: Vec<Value>) -> Message {
@@ -94,7 +115,7 @@ fn prop<'a>(props: &'a [(String, Value)], name: &str) -> Option<&'a Value> {
 }
 
 #[test]
-fn action_ids_are_the_callers_and_generated_ids_never_collide() {
+fn submenu_and_separator_ids_are_the_callers() {
     let bar = bar(sample());
     let Reply::Ok(sig, body) = get_layout(&bar, 0, -1, &[]) else {
         panic!()
@@ -110,8 +131,8 @@ fn action_ids_are_the_callers_and_generated_ids_never_collide() {
     let ids: Vec<i32> = children.iter().map(|c| node(c).0).collect();
     assert_eq!(ids[0], 1);
     assert_eq!(ids[3], 3);
-    assert!(ids[1] >= FIRST_GENERATED_ID && ids[2] >= FIRST_GENERATED_ID);
-    assert_ne!(ids[1], ids[2]);
+    assert_eq!(ids[1], SUBMENU);
+    assert_eq!(ids[2], SEPARATOR);
     let (_, sub_props, sub_children) = node(&children[1]);
     assert_eq!(
         prop(&sub_props, "children-display"),
@@ -124,7 +145,7 @@ fn action_ids_are_the_callers_and_generated_ids_never_collide() {
     );
     assert_eq!(node(&sub_children[0]).0, 2);
     let (sep, sep_props, _) = node(&sub_children[1]);
-    assert!(sep >= FIRST_GENERATED_ID);
+    assert_eq!(sep, INNER_SEPARATOR);
     assert_eq!(
         prop(&sep_props, "type"),
         Some(&Value::Str("separator".into()))
@@ -141,9 +162,25 @@ fn action_ids_are_the_callers_and_generated_ids_never_collide() {
 fn invalid_menus_are_refused() {
     for (case, items) in [
         vec![action(0, "the root's id")],
-        vec![action(MAX_ACTION_ID + 1, "a generated id")],
+        vec![action(MAX_ACTION_ID + 1, "an id above the cap")],
         vec![action(1, "a"), action(1, "b")],
-        (0..=MAX_MENU_ITEMS).map(|_| MenuItem::Separator).collect(),
+        // One id on two kinds, whatever the order and the nesting.
+        vec![action(1, "a"), MenuItem::Separator { id: 1 }],
+        vec![MenuItem::Separator { id: 1 }, action(1, "a")],
+        vec![submenu(1, vec![]), MenuItem::Separator { id: 1 }],
+        vec![submenu(1, vec![action(1, "a")])],
+        vec![submenu(1, vec![]), submenu(1, vec![])],
+        vec![MenuItem::Separator { id: 1 }, MenuItem::Separator { id: 1 }],
+        vec![MenuItem::Separator { id: 0 }],
+        vec![submenu(0, vec![])],
+        vec![MenuItem::Separator {
+            id: MAX_ACTION_ID + 1,
+        }],
+        vec![submenu(MAX_ACTION_ID + 1, vec![])],
+        vec![submenu(u32::MAX, vec![])],
+        (1..=u32::try_from(MAX_MENU_ITEMS).unwrap() + 1)
+            .map(|id| MenuItem::Separator { id })
+            .collect(),
         // A label too long for the GetLayout reply to fit in one message.
         vec![action(1, &"x".repeat(crate::MAX_MESSAGE))],
     ]
@@ -156,11 +193,8 @@ fn invalid_menus_are_refused() {
         );
     }
     let mut deep = vec![action(1, "leaf")];
-    for _ in 0..MAX_MENU_DEPTH {
-        deep = vec![MenuItem::Submenu {
-            label: "s".into(),
-            items: deep,
-        }];
+    for level in 0..MAX_MENU_DEPTH {
+        deep = vec![submenu(100 + u32::try_from(level).unwrap(), deep)];
     }
     assert!(matches!(
         Menu::build(&deep),
@@ -172,6 +206,8 @@ fn invalid_menus_are_refused() {
     };
     assert!(Menu::build(items).is_ok());
     assert!(Menu::build(&[action(MAX_ACTION_ID, "max")]).is_ok());
+    assert!(Menu::build(&[MenuItem::Separator { id: MAX_ACTION_ID }]).is_ok());
+    assert!(Menu::build(&[submenu(MAX_ACTION_ID, vec![])]).is_ok());
 }
 
 #[test]
@@ -207,6 +243,7 @@ fn clicks_are_reported_for_enabled_actions_only() {
     let (_, _, children) = node(&body[1]);
     let submenu = node(&children[1]).0;
     let separator = node(&children[2]).0;
+    assert_eq!((submenu, separator), (SUBMENU, SEPARATOR));
     let event = |id: i32, kind: &str| {
         call(
             "Event",

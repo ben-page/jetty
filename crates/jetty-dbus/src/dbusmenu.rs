@@ -4,10 +4,12 @@
 //! `EventGroup`). Each menu change bumps the layout revision and emits `LayoutUpdated(revision, 0)`, after which
 //! the host asks again.
 //!
-//! Item ids (R22): id 0 is the root. A [`MenuItem::Action`]'s id is the caller's, in `1..=`[`MAX_ACTION_ID`]
-//! (2^30 − 1), and a click on it is reported with that id. Submenus and separators get ids from 2^30 up, in tree
-//! order, assigned afresh on every menu change; they never collide with an action's id, and a click on one (or
-//! on an unknown id) reports nothing.
+//! Item ids (R22): id 0 is the root. Every other item's id, whatever its kind, is the caller's, in
+//! `1..=`[`MAX_ACTION_ID`] (2^30 − 1), and unique in the menu. None is generated: a host keeps the properties of
+//! an item it already holds when its id comes back, so an id that named a separator and then a submenu would
+//! leave the submenu drawn as a separator. A click on an action is reported with its id; a click on a submenu, a
+//! separator or an unknown id reports nothing. Keeping one id to one kind over the menu's life is the caller's
+//! duty; this crate only refuses a menu that gives one id two kinds at once.
 
 use std::collections::{HashMap, HashSet};
 
@@ -20,10 +22,8 @@ use crate::{DbusError, Message, Properties, Reply, Signature, Value};
 pub(crate) const MENU_PATH: &str = "/MenuBar";
 /// The interface.
 pub(crate) const DBUSMENU_INTERFACE: &str = "com.canonical.dbusmenu";
-/// The largest id a caller's action may have; ids above it are the generated ids of submenus and separators.
+/// The largest id a caller's menu item (action, submenu or separator) may have.
 pub const MAX_ACTION_ID: u32 = (1 << 30) - 1;
-/// The first id given to a submenu or separator.
-const FIRST_GENERATED_ID: i32 = 1 << 30;
 /// The most items one menu may hold.
 const MAX_MENU_ITEMS: usize = 1024;
 /// The deepest one menu may nest (the root's items are level 1). Each level nests three D-Bus containers.
@@ -40,7 +40,7 @@ const DBUSMENU_VERSION: u32 = 3;
 #[non_exhaustive]
 pub enum MenuItem {
     /// An entry the user can click. A click is reported with `id`, which must be in `1..=`[`MAX_ACTION_ID`] and
-    /// unique in the menu. A disabled entry is shown greyed out and its clicks are not reported.
+    /// unique in the menu (among all items, whatever their kind). A disabled entry is shown greyed out and its clicks are not reported.
     Action {
         /// The caller's id for the entry.
         id: u32,
@@ -51,13 +51,19 @@ pub enum MenuItem {
     },
     /// An entry that opens a submenu.
     Submenu {
+        /// The caller's id for the entry: in `1..=`[`MAX_ACTION_ID`], unique in the menu, and stable (see the
+        /// module docs).
+        id: u32,
         /// The text shown.
         label: String,
         /// The submenu's entries.
         items: Vec<MenuItem>,
     },
     /// A separator line.
-    Separator,
+    Separator {
+        /// The caller's id for the line: in `1..=`[`MAX_ACTION_ID`], unique in the menu, and stable.
+        id: u32,
+    },
 }
 
 /// What a node of the built menu is.
@@ -92,11 +98,11 @@ pub(crate) struct Menu {
 }
 
 impl Menu {
-    /// Validates `items` and assigns their ids.
+    /// Validates `items`.
     ///
     /// # Errors
-    /// [`DbusError::InvalidValue`] for an action id of 0 (the root's) or above [`MAX_ACTION_ID`], two actions
-    /// with one id, more than 1024 items, nesting deeper than 8 levels, or labels so long the menu's layout
+    /// [`DbusError::InvalidValue`] for an item id of 0 (the root's) or above [`MAX_ACTION_ID`], two items
+    /// (of any kind) with one id, more than 1024 items, nesting deeper than 8 levels, or labels so long the menu's layout
     /// (`GetLayout`, the largest reply) would not fit in one message.
     pub(crate) fn build(items: &[MenuItem]) -> Result<Self, DbusError> {
         let mut menu = Self {
@@ -107,9 +113,8 @@ impl Menu {
             }],
             index: HashMap::from([(0, 0)]),
         };
-        let mut next_generated = FIRST_GENERATED_ID;
-        let mut action_ids = HashSet::new();
-        menu.add(items, 0, 1, &mut next_generated, &mut action_ids)?;
+        let mut seen = HashSet::new();
+        menu.add(items, 0, 1, &mut seen)?;
         let layout = menu
             .layout(0, -1, Wanted::ALL)
             .map(|layout| vec![Value::U32(0), layout]);
@@ -127,8 +132,7 @@ impl Menu {
         items: &[MenuItem],
         parent: usize,
         level: usize,
-        next_generated: &mut i32,
-        action_ids: &mut HashSet<u32>,
+        seen: &mut HashSet<u32>,
     ) -> Result<(), DbusError> {
         if level > MAX_MENU_DEPTH {
             return Err(DbusError::InvalidValue(
@@ -139,39 +143,39 @@ impl Menu {
             if self.nodes.len() > MAX_MENU_ITEMS {
                 return Err(DbusError::InvalidValue("a menu of more than 1024 items"));
             }
-            let (id, kind) = match item {
-                MenuItem::Action { id, label, enabled } => {
-                    if *id == 0 {
-                        return Err(DbusError::InvalidValue(
-                            "menu action id 0 is the root's: action ids start at 1",
-                        ));
-                    }
-                    let Some(dbus_id) = i32::try_from(*id).ok().filter(|_| *id <= MAX_ACTION_ID)
-                    else {
-                        return Err(DbusError::InvalidValue(
-                            "a menu action id above MAX_ACTION_ID (2^30 - 1)",
-                        ));
-                    };
-                    if !action_ids.insert(*id) {
-                        return Err(DbusError::InvalidValue("two menu actions share an id"));
-                    }
-                    (
-                        dbus_id,
-                        Kind::Action {
-                            label: label.clone(),
-                            enabled: *enabled,
-                            id: *id,
-                        },
-                    )
-                }
-                MenuItem::Submenu { label, .. } => (
-                    generated(next_generated),
+            let (caller_id, kind) = match item {
+                MenuItem::Action { id, label, enabled } => (
+                    *id,
+                    Kind::Action {
+                        label: label.clone(),
+                        enabled: *enabled,
+                        id: *id,
+                    },
+                ),
+                MenuItem::Submenu { id, label, .. } => (
+                    *id,
                     Kind::Submenu {
                         label: label.clone(),
                     },
                 ),
-                MenuItem::Separator => (generated(next_generated), Kind::Separator),
+                MenuItem::Separator { id } => (*id, Kind::Separator),
             };
+            if caller_id == 0 {
+                return Err(DbusError::InvalidValue(
+                    "menu item id 0 is the root's: item ids start at 1",
+                ));
+            }
+            let Some(id) = i32::try_from(caller_id)
+                .ok()
+                .filter(|_| caller_id <= MAX_ACTION_ID)
+            else {
+                return Err(DbusError::InvalidValue(
+                    "a menu item id above MAX_ACTION_ID (2^30 - 1)",
+                ));
+            };
+            if !seen.insert(caller_id) {
+                return Err(DbusError::InvalidValue("two menu items share an id"));
+            }
             let at = self.nodes.len();
             self.nodes.push(Node {
                 id,
@@ -183,7 +187,7 @@ impl Menu {
                 node.children.push(at);
             }
             if let MenuItem::Submenu { items, .. } = item {
-                self.add(items, at, level + 1, next_generated, action_ids)?;
+                self.add(items, at, level + 1, seen)?;
             }
         }
         Ok(())
@@ -223,14 +227,6 @@ impl Menu {
             _ => None,
         }
     }
-}
-
-/// The next generated id (submenus and separators). At most `MAX_MENU_ITEMS` are made, so it stays far below
-/// `i32::MAX`.
-fn generated(next: &mut i32) -> i32 {
-    let id = *next;
-    *next = next.saturating_add(1);
-    id
 }
 
 /// A label as dbusmenu shows it as given: `_` marks a mnemonic there, so a literal one is doubled.

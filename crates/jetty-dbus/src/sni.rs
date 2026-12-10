@@ -177,8 +177,8 @@ impl StatusNotifier {
     /// # Errors
     /// [`DbusError::InvalidValue`], with nothing changed, when a pixmap's side is 0 or above 128 or its bytes are
     /// not side × side × 4, the pixmaps hold more than 96 KiB together, the item's properties (`GetAll`) or the
-    /// menu's layout (`GetLayout`) would not fit in one message, or the menu is invalid (an action id of 0 or
-    /// above [`crate::MAX_ACTION_ID`], two actions with one id, more than 1024 items, nesting deeper than 8); what
+    /// menu's layout (`GetLayout`) would not fit in one message, or the menu is invalid (an item id of 0 or
+    /// above [`crate::MAX_ACTION_ID`], two items with one id, more than 1024 items, nesting deeper than 8); what
     /// [`Connection::emit`] returns.
     pub fn set(&self, model: TrayModel) -> Result<(), DbusError> {
         let Rendered {

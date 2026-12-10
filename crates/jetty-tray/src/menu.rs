@@ -1,17 +1,27 @@
 //! The tray menu: the terminals by workspace, then commands.
 //!
-//! Menu ids are stable across rebuilds. A dbusmenu click carries only the id, not the layout revision the host
-//! showed, so a host may report an id from the menu before the last rebuild: the same id must still mean the same
-//! thing, or nothing. Each fixed entry has a reserved id ([`ids`]); a terminal's entry has
-//! [`ids::FIRST_TERMINAL`] plus its terminal id, so it never collides with a reserved one, and a terminal that has
-//! gone leaves an id that does nothing.
+//! Every menu item has a stable id, submenus and separators included, and one id never changes kind. A dbusmenu
+//! click carries only the id, not the layout revision the host showed, so a host may report an id from the menu
+//! before the last rebuild: the same id must still mean the same thing, or nothing. A host also keeps the
+//! properties of an item it already holds, so an id that was a separator and is now a submenu would be drawn as a
+//! separator. The id space ([`ids`]) is `1..=jetty_dbus::MAX_ACTION_ID` (2^30 − 1), in three ranges that
+//! cannot meet:
+//!
+//! - `1..`[`ids::FIRST_TERMINAL`]: the fixed entries, actions, the two submenus and the three separators;
+//! - [`ids::FIRST_TERMINAL`]`..=`[`ids::LAST_TERMINAL`]: a terminal's entry, `FIRST_TERMINAL` plus its terminal id;
+//! - [`ids::FIRST_WORKSPACE`]`..=MAX_ACTION_ID`: a workspace's submenu, `FIRST_WORKSPACE` plus its workspace id.
+//!
+//! A terminal or workspace whose id does not fit its range is left to the Overview. One that has gone leaves an id
+//! that does nothing.
 
 use std::collections::BTreeMap;
 
 use crate::badge::badge_argb;
 use crate::policy::{clean, label};
 use jetty_dbus::{MAX_ACTION_ID, MenuItem, TrayModel};
-use jetty_protocol::{AttentionView, OverviewTerminal, OverviewView, StatusView, TerminalId};
+use jetty_protocol::{
+    AttentionView, OverviewTerminal, OverviewView, StatusView, TerminalId, WorkspaceId,
+};
 
 /// The reserved menu ids.
 pub mod ids {
@@ -37,8 +47,24 @@ pub mod ids {
     pub const CLOSE_ALL: u32 = 10;
     /// More in the Overview….
     pub const MORE: u32 = 11;
-    /// A terminal's entry is this plus its terminal id (when that stays within `jetty_dbus::MAX_ACTION_ID`).
+    /// The Pause Notifications submenu (shown instead of [`RESUME`] while not paused).
+    pub const PAUSE_MENU: u32 = 12;
+    /// The Hide Icon submenu.
+    pub const HIDE_MENU: u32 = 13;
+    /// The separator before Open Overview.
+    pub const SEPARATOR_OPEN: u32 = 14;
+    /// The separator before Clear All Notifications.
+    pub const SEPARATOR_CLEAR: u32 = 15;
+    /// The separator before Close All….
+    pub const SEPARATOR_CLOSE: u32 = 16;
+    /// A terminal's entry is this plus its terminal id: the first id of the terminal range (the fixed ids are
+    /// below it).
     pub const FIRST_TERMINAL: u32 = 1000;
+    /// The last id of the terminal range, so the largest terminal id listed is `LAST_TERMINAL - FIRST_TERMINAL`.
+    pub const LAST_TERMINAL: u32 = FIRST_WORKSPACE - 1;
+    /// A workspace's submenu is this plus its workspace id: the first id of the workspace range, which runs to
+    /// `jetty_dbus::MAX_ACTION_ID`. It is 2^29, half the id space, so each range holds 2^29 − 1000 or more ids.
+    pub const FIRST_WORKSPACE: u32 = 1 << 29;
 }
 
 /// The most workspaces the menu lists.
@@ -126,10 +152,18 @@ impl MenuActions {
     }
 }
 
-/// The stable id of `term`'s entry, if its terminal id fits the dbusmenu id range.
+/// The stable id of `term`'s entry, if its terminal id fits the terminal range.
 fn terminal_id(term: TerminalId) -> Option<u32> {
     u64::from(ids::FIRST_TERMINAL)
         .checked_add(term.0)
+        .and_then(|id| u32::try_from(id).ok())
+        .filter(|&id| id <= ids::LAST_TERMINAL)
+}
+
+/// The stable id of `workspace`'s submenu, if its workspace id fits the workspace range.
+fn workspace_id(workspace: WorkspaceId) -> Option<u32> {
+    u64::from(ids::FIRST_WORKSPACE)
+        .checked_add(workspace.0)
         .and_then(|id| u32::try_from(id).ok())
         .filter(|&id| id <= MAX_ACTION_ID)
 }
@@ -154,6 +188,11 @@ fn terminal_entries(view: &OverviewView, a: &mut MenuActions, menu: &mut Vec<Men
     let (mut listed, mut more) = (0, false);
     let mut workspaces = 0;
     for w in &view.workspaces {
+        // A workspace without an id in range cannot be listed; the Overview has it.
+        let Some(submenu_id) = workspace_id(w.id) else {
+            more = true;
+            continue;
+        };
         let mut entries: Vec<(&OverviewTerminal, bool)> = w
             .tabs
             .iter()
@@ -192,21 +231,29 @@ fn terminal_entries(view: &OverviewView, a: &mut MenuActions, menu: &mut Vec<Men
             })
             .collect::<Vec<_>>();
         listed += items.len();
-        menu.push(MenuItem::Submenu { label: name, items });
+        menu.push(MenuItem::Submenu {
+            id: submenu_id,
+            label: name,
+            items,
+        });
     }
     more
 }
 
 /// Appends the fixed commands to `menu`.
 fn commands(state: &MenuState, a: &mut MenuActions, menu: &mut Vec<MenuItem>) {
-    menu.push(MenuItem::Separator);
+    menu.push(MenuItem::Separator {
+        id: ids::SEPARATOR_OPEN,
+    });
     menu.push(a.item(
         ids::OPEN_OVERVIEW,
         "Open Overview",
         TrayAction::OpenOverview,
     ));
     menu.push(a.item(ids::NEW_WINDOW, "New Window", TrayAction::NewWindow));
-    menu.push(MenuItem::Separator);
+    menu.push(MenuItem::Separator {
+        id: ids::SEPARATOR_CLEAR,
+    });
     menu.push(a.item(
         ids::CLEAR,
         "Clear All Notifications",
@@ -216,6 +263,7 @@ fn commands(state: &MenuState, a: &mut MenuActions, menu: &mut Vec<MenuItem>) {
         menu.push(a.item(ids::RESUME, "Resume Notifications", TrayAction::Resume));
     } else {
         menu.push(MenuItem::Submenu {
+            id: ids::PAUSE_MENU,
             label: "Pause Notifications".into(),
             items: vec![
                 a.item(ids::PAUSE_HOUR, "For 1 Hour", TrayAction::PauseHour),
@@ -228,6 +276,7 @@ fn commands(state: &MenuState, a: &mut MenuActions, menu: &mut Vec<MenuItem>) {
         });
     }
     menu.push(MenuItem::Submenu {
+        id: ids::HIDE_MENU,
         label: "Hide Icon".into(),
         items: vec![
             a.item(
@@ -242,7 +291,9 @@ fn commands(state: &MenuState, a: &mut MenuActions, menu: &mut Vec<MenuItem>) {
             ),
         ],
     });
-    menu.push(MenuItem::Separator);
+    menu.push(MenuItem::Separator {
+        id: ids::SEPARATOR_CLOSE,
+    });
     menu.push(a.item(ids::CLOSE_ALL, "Close All…", TrayAction::CloseAll));
 }
 
@@ -508,9 +559,151 @@ mod tests {
         );
     }
 
+    /// Every item of `items` as `(id, kind)`, with `kind` one of `action`, `submenu`, `separator`.
+    fn kinds(items: &[MenuItem], out: &mut Vec<(u32, &'static str)>) {
+        for i in items {
+            match i {
+                MenuItem::Action { id, .. } => out.push((*id, "action")),
+                MenuItem::Submenu { id, items, .. } => {
+                    out.push((*id, "submenu"));
+                    kinds(items, out);
+                }
+                MenuItem::Separator { id } => out.push((*id, "separator")),
+                _ => panic!("a new kind of item: {i:?}"),
+            }
+        }
+    }
+
+    fn menu_kinds(v: &OverviewView, paused: bool) -> Vec<(u32, &'static str)> {
+        let (m, _) = tray_model(v, &MenuState { paused });
+        let mut out = Vec::new();
+        kinds(&m.menu, &mut out);
+        out
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)] // one scenario per menu, each checked the same way
+    fn no_id_changes_kind_when_the_menu_changes() {
+        let more = view(
+            (1..=25)
+                .map(|i| {
+                    ws(
+                        i,
+                        &format!("w{i}"),
+                        Some(i),
+                        vec![term(i, StatusView::Idle)],
+                    )
+                })
+                .collect(),
+        );
+        let mut three = two_workspaces();
+        three
+            .workspaces
+            .push(ws(3, "web", Some(4), vec![term(4, StatusView::Idle)]));
+        let mut without_first = two_workspaces();
+        without_first.workspaces.remove(0);
+        // A workspace and a terminal with one number; a workspace id beyond the range; the largest ids in range.
+        let same_number = view(vec![ws(
+            5,
+            "five",
+            Some(1),
+            vec![term(5, StatusView::Idle)],
+        )]);
+        let beyond = view(vec![
+            ws(
+                u64::from(ids::FIRST_WORKSPACE),
+                "beyond",
+                Some(1),
+                vec![term(9, StatusView::Idle)],
+            ),
+            ws(2, "docs", None, vec![term(3, StatusView::Idle)]),
+        ]);
+        let edge = view(vec![
+            ws(
+                u64::from(MAX_ACTION_ID - ids::FIRST_WORKSPACE),
+                "last workspace",
+                Some(1),
+                vec![term(
+                    u64::from(ids::LAST_TERMINAL - ids::FIRST_TERMINAL),
+                    StatusView::Idle,
+                )],
+            ),
+            ws(
+                0,
+                "first workspace",
+                Some(2),
+                vec![term(0, StatusView::Idle)],
+            ),
+        ]);
+        let views = [
+            OverviewView::default(),
+            two_workspaces(),
+            three,
+            without_first,
+            more,
+            same_number,
+            beyond,
+            edge,
+        ];
+        let mut seen: BTreeMap<u32, &str> = BTreeMap::new();
+        for v in &views {
+            for paused in [false, true] {
+                let menu = menu_kinds(v, paused);
+                let mut ids: Vec<u32> = menu.iter().map(|(id, _)| *id).collect();
+                let n = ids.len();
+                ids.sort_unstable();
+                ids.dedup();
+                assert_eq!(ids.len(), n, "an id twice in one menu: {menu:?}");
+                for (id, kind) in menu {
+                    assert!((1..=MAX_ACTION_ID).contains(&id), "id {id} out of range");
+                    assert_eq!(
+                        *seen.entry(id).or_insert(kind),
+                        kind,
+                        "id {id} changed kind"
+                    );
+                }
+            }
+        }
+        // The kinds came from several menus: the check saw a submenu, a separator and an action of each sort.
+        for kind in ["action", "submenu", "separator"] {
+            assert!(seen.values().any(|k| *k == kind), "no {kind} seen");
+        }
+        // Each pair that moves an id: a workspace's submenu id is its own, and a terminal's is not a workspace's.
+        let id_of_submenu = |v: &OverviewView, name: &str| {
+            let (m, _) = tray_model(v, &MenuState::default());
+            m.menu
+                .iter()
+                .find_map(|i| match i {
+                    MenuItem::Submenu { id, label, .. } if label.starts_with(name) => Some(*id),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("no submenu {name}"))
+        };
+        assert_eq!(
+            id_of_submenu(&views[1], "docs"),
+            id_of_submenu(&views[3], "docs"),
+            "removing the first workspace moves no other"
+        );
+        assert_eq!(
+            id_of_submenu(&views[1], "docs"),
+            id_of_submenu(&views[2], "docs"),
+            "adding a workspace moves no other"
+        );
+        assert_eq!(
+            id_of_submenu(&views[1], "docs"),
+            ids::FIRST_WORKSPACE + 2,
+            "a workspace's submenu id derives from its id"
+        );
+        // The workspace beyond the range is left to the Overview, with its terminals.
+        let (m, actions) = tray_model(&views[6], &MenuState::default());
+        assert!(!labels(&m.menu).iter().any(|l| l.starts_with("beyond")));
+        assert_eq!(actions.get(ids::MORE), Some(&TrayAction::OpenOverview));
+        assert_eq!(actions.id_of(&TrayAction::Reveal(tid(9))), None);
+    }
+
     #[test]
     fn terminals_beyond_the_id_range_are_left_to_the_overview() {
-        let huge = u64::from(jetty_dbus::MAX_ACTION_ID);
+        let huge = u64::from(ids::LAST_TERMINAL - ids::FIRST_TERMINAL + 1);
         let (m, actions) = tray_model(
             &one(vec![term(huge, StatusView::Idle)]),
             &MenuState::default(),
@@ -591,7 +784,7 @@ mod tests {
         );
         w.window = None;
         let (m, _) = tray_model(&view(vec![w]), &MenuState::default());
-        let MenuItem::Submenu { label, items } = &m.menu[1] else {
+        let MenuItem::Submenu { label, items, .. } = &m.menu[1] else {
             panic!()
         };
         assert!(label.starts_with("a[31m_b x"), "{label}");
