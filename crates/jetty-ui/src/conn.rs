@@ -1183,17 +1183,18 @@ mod tests {
                 !matches!(s, ConnState::Connecting | ConnState::Ready)
             });
             let deadline = Instant::now() + Duration::from_secs(3);
-            // Both threads let go of the transport (what remains is this
-            // handle and the connection's own): the writer stopped too.
-            while Arc::strong_count(&fake) > 2 {
+            // The reader closes after it set the state: wait for the close.
+            while fake.closes.load(Ordering::SeqCst) == 0 {
+                assert!(Instant::now() < deadline, "{what}: transport not closed");
+                thread::sleep(Duration::from_millis(2));
+            }
+            // The reader and the writer each hold an `Arc` of the transport;
+            // only the connection's own is left once both returned.
+            while Arc::strong_count(&c.transport) > 1 {
                 assert!(Instant::now() < deadline, "{what}: threads still run");
                 thread::sleep(Duration::from_millis(2));
             }
-            assert_eq!(
-                fake.closes.load(Ordering::SeqCst),
-                1,
-                "{what}: the reader closes the transport"
-            );
+            assert_eq!(fake.closes.load(Ordering::SeqCst), 1, "{what}");
             c.send(ClientMsg::Pace { refresh_hz: 60.0 });
             // `Hello` may have been written before the reader ended; the
             // queued `Attach` and the later `Pace` must not be.
@@ -1204,6 +1205,22 @@ mod tests {
                 "{what}: nothing after the end is written; sent {:?}",
                 lock(&fake.sent)
             );
+        }
+    }
+
+    #[test]
+    fn a_send_while_ready_is_written() {
+        let (fake, sent) = Fake::new(vec![Ok(Some(welcome()))]);
+        let c = Connection::new(fake, AttachTo::Default, None, no_repaint()).unwrap();
+        wait_for(&c, "Ready", |s| *s == ConnState::Ready);
+        c.send(ClientMsg::Pace { refresh_hz: 60.0 });
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !lock(&sent).contains(&ClientMsg::Pace { refresh_hz: 60.0 }) {
+            assert!(
+                Instant::now() < deadline,
+                "the send never reached the transport"
+            );
+            thread::sleep(Duration::from_millis(2));
         }
     }
 
