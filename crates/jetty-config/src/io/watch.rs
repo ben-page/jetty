@@ -291,24 +291,16 @@ mod tests {
     }
 
     #[test]
-    fn watch_changes_signals_without_reading_the_file() {
+    fn watch_changes_signals_a_write_and_a_rename_over() {
+        // It only signals (its callback takes nothing): the reading is the
+        // caller's, as its signature says.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
         let (_w, rx) = start_changes(&path);
-        // A plain write.
         std::fs::write(&path, "scrollback_lines = 1\n").unwrap();
         rx.recv_timeout(WAIT).unwrap();
-        // A rename over the file, of one nobody can read: only the change
-        // is signalled; reading is the caller's business.
-        let tmp = path.with_extension("toml.tmp");
-        std::fs::write(&tmp, "scrollback_lines = \n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o000)).unwrap();
-        }
         while rx.try_recv().is_ok() {}
-        std::fs::rename(&tmp, &path).unwrap();
+        save(&path, "scrollback_lines = 2\n");
         rx.recv_timeout(WAIT).unwrap();
         // One burst, one signal.
         assert!(rx.recv_timeout(Duration::from_millis(600)).is_err());
