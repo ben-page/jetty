@@ -36,14 +36,15 @@ impl SettingsNotice {
     }
 
     /// The actions for a reload that left `errors` (empty when clean); `markup` says the service renders bodies as
-    /// markup.
+    /// markup. A clean load withdraws the notice and clears `seen` whether or not a window is open; errors with a
+    /// window open are only recorded as seen.
     pub(crate) fn on_reload(
         &mut self,
         errors: &[String],
         window_open: bool,
         markup: bool,
     ) -> Vec<NoticeAction> {
-        if window_open || self.seen == errors {
+        if !errors.is_empty() && (window_open || self.seen == errors) {
             if window_open {
                 self.seen = errors.to_vec();
             }
@@ -181,6 +182,22 @@ mod tests {
         let mut n = SettingsNotice::new(vec![]);
         assert_eq!(n.on_reload(&[e("a")], true, false), vec![]);
         assert_eq!(n.on_reload(&[e("a")], false, false), vec![]);
+    }
+
+    #[test]
+    fn a_clean_load_withdraws_even_with_a_window_open() {
+        let mut n = SettingsNotice::new(vec![]);
+        n.on_reload(&[e("a")], false, false);
+        n.shown(7);
+        assert_eq!(n.on_reload(&[], true, false), vec![NoticeAction::Close(7)]);
+        // A show in flight is doomed too, and `seen` is cleared.
+        n.on_reload(&[e("a")], false, false);
+        assert_eq!(n.on_reload(&[], true, false), vec![]);
+        assert!(!n.shown(8));
+        assert_eq!(
+            n.on_reload(&[e("a")], false, false),
+            vec![note("config.toml has an error", "a")]
+        );
     }
 
     #[test]

@@ -73,6 +73,24 @@ fn a_clean_reload_closes_the_settings_notice() {
 }
 
 #[test]
+fn a_clean_reload_with_a_window_open_closes_the_settings_notice() {
+    let h = start(Options::default());
+    windowless(&h, 1);
+    h.reload(&["e1"]);
+    assert_eq!(h.next_note(), notice("e1"));
+    settled(&h); // id 1 is on screen
+    // A window opens (the user clicked the notice), then the file is fixed.
+    let open = one(vec![
+        term(1, StatusView::Working),
+        term(2, StatusView::Working),
+    ]);
+    h.view(open.clone());
+    h.taken(&open, false);
+    h.reload(&[]);
+    assert_eq!(h.next_note(), closed(1));
+}
+
+#[test]
 fn start_errors_are_not_notified() {
     let h = start(Options {
         settings_errors: vec!["e1".into()],
@@ -238,6 +256,8 @@ fn a_replaced_notification_server_forgets_the_settings_notice() {
     assert_eq!(h.ended(), Ended::ServerGone);
     let mut closes: Vec<_> = h.note_calls.try_iter().collect();
     closes.sort_by_key(|c| format!("{c:?}"));
+    // An answer still on its way at the end may be closed twice, by the loop and by the retired worker.
+    closes.dedup();
     assert_eq!(
         closes,
         [closed(1), closed(2), NoteCall::Close(3, ":1.2".into())]
