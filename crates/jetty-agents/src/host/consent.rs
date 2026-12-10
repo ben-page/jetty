@@ -5,10 +5,12 @@ use std::collections::HashSet;
 use std::io;
 use std::path::Path;
 
-use jetty_core::agent::{AdapterId, AgentAdapter};
+use jetty_core::agent::AdapterId;
 use jetty_core::ids::TerminalId;
 use jetty_core::ports::{ConsentState, ConsentStore};
 
+use super::Registered;
+use super::terminal::guarded;
 use crate::files::{Symlink, read_regular};
 use crate::service::AgentEvent;
 
@@ -82,19 +84,25 @@ impl Consent {
     pub(super) fn offer(
         &mut self,
         terminal: TerminalId,
-        adapter: &dyn AgentAdapter,
+        adapter: &Registered,
     ) -> Option<AgentEvent> {
-        let id = adapter.id();
+        let id = adapter.id.clone();
         if !self.may_ask(&id) {
             return None;
         }
-        let integration = adapter.global_integration()?;
+        let integration = guarded("global integration", || {
+            adapter.adapter.global_integration()
+        })??;
         let current = read_settings(Path::new(&integration.path))
             .inspect_err(|e| {
                 tracing::debug!(adapter = %id, error = %e, "settings unreadable; not asking");
             })
             .ok()?;
-        if adapter.integration_present(current.as_deref()) {
+        // An adapter that panics here asks nothing.
+        if guarded("integration present", || {
+            adapter.adapter.integration_present(current.as_deref())
+        }) != Some(false)
+        {
             return None;
         }
         self.asked.insert(id.clone());
@@ -102,7 +110,7 @@ impl Consent {
         Some(AgentEvent::ConsentNeeded {
             terminal,
             adapter: id,
-            agent_name: adapter.display_name(),
+            agent_name: adapter.name.clone(),
             integration,
         })
     }

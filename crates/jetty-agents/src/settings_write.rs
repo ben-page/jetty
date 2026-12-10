@@ -13,6 +13,7 @@ use jetty_core::agent::{AgentAdapter, IntegrationError};
 use jetty_platform::create_new_private_file;
 
 use crate::files::{MAX_READ, Symlink, open_regular, read_capped, read_regular};
+use crate::host::guarded;
 
 /// Why the integration was not written. The original file is untouched in every case but
 /// [`NotVerified`](Self::NotVerified), which says what became of it.
@@ -32,6 +33,9 @@ pub(crate) enum WriteError {
     /// The adapter would not extend the current contents (invalid JSON, odd shape).
     #[error(transparent)]
     Integration(#[from] IntegrationError),
+    /// The adapter panicked; nothing was written.
+    #[error("the adapter failed while preparing the change")]
+    AdapterPanicked,
     /// The backup could not be written.
     #[error("cannot back up {path}: {source}")]
     Backup {
@@ -109,7 +113,10 @@ enum Undo {
 pub(crate) fn apply(path: &Path, adapter: &dyn AgentAdapter) -> Result<(), WriteError> {
     let target = resolve(path)?;
     let original = read_original(&target)?;
-    let new = adapter.apply_integration(original.as_ref().map(|(b, _)| b.as_slice()))?;
+    let new = guarded("apply integration", || {
+        adapter.apply_integration(original.as_ref().map(|(b, _)| b.as_slice()))
+    })
+    .ok_or(WriteError::AdapterPanicked)??;
     if original.as_ref().is_some_and(|(b, _)| *b == new) {
         return Ok(());
     }
@@ -125,7 +132,11 @@ pub(crate) fn apply(path: &Path, adapter: &dyn AgentAdapter) -> Result<(), Write
         source,
     })?;
     let reread = read_regular(&target, Symlink::Follow).ok();
-    if adapter.integration_present(reread.as_deref()) {
+    // A panic reads as "not there", so the file is put back like any failed read-back.
+    if guarded("integration present", || {
+        adapter.integration_present(reread.as_deref())
+    }) == Some(true)
+    {
         return Ok(());
     }
     let after = match (

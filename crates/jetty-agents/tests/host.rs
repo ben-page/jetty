@@ -9,6 +9,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
+use std::panic::panic_any;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -20,8 +21,9 @@ use jetty_agents::{
     ClaudeConfig, GenericAdapter, ProcessLookup,
 };
 use jetty_core::agent::{
-    ActivityEvent, AdapterId, AgentAdapter, AgentSessionId, CommandOutcome, ConsentChoiceCore,
-    ForegroundProcess,
+    ActivityEvent, AdapterId, AgentAdapter, AgentInput, AgentMonitor, AgentOutput, AgentSessionId,
+    CommandOutcome, ConsentChoiceCore, DetectContext, Detection, ForegroundProcess,
+    GlobalIntegration, IntegrationError, LaunchPlan, LaunchRequest, MonitorContext,
 };
 use jetty_core::ids::TerminalId;
 use jetty_core::ports::{ConsentState, ConsentStore, StoreError};
@@ -155,23 +157,34 @@ impl Fixture {
         procs: FakeProcs,
         cfg: AgentHostConfig,
     ) -> Host {
-        let (tx, rx) = unbounded();
         let adapters: Vec<Arc<dyn AgentAdapter>> =
             vec![Arc::new(GenericAdapter::new()), Arc::new(self.adapter())];
-        let host = AgentHost::start_with(
-            adapters,
-            Box::new(store.clone()),
-            hook_socket,
-            Arc::new(ChanSink(tx)),
-            Box::new(procs),
-            cfg,
-        )
-        .unwrap();
-        Host {
-            service: host,
-            rx,
-            next_barrier: 1000,
-        }
+        start_adapters(adapters, store, hook_socket, Box::new(procs), cfg)
+    }
+}
+
+/// A host over `adapters`, started with `cfg`.
+fn start_adapters(
+    adapters: Vec<Arc<dyn AgentAdapter>>,
+    store: &MemStore,
+    hook_socket: Option<PathBuf>,
+    procs: Box<dyn ProcessLookup>,
+    cfg: AgentHostConfig,
+) -> Host {
+    let (tx, rx) = unbounded();
+    let host = AgentHost::start_with(
+        adapters,
+        Box::new(store.clone()),
+        hook_socket,
+        Arc::new(ChanSink(tx)),
+        procs,
+        cfg,
+    )
+    .unwrap();
+    Host {
+        service: host,
+        rx,
+        next_barrier: 1000,
     }
 }
 
@@ -852,4 +865,404 @@ fn zero_intervals_do_not_spin() {
     h.expect("Detected", |e| matches!(e, AgentEvent::Detected { .. }));
     // A monitor is running, so both timers are live; the host still answers.
     h.barrier();
+}
+
+/// What a [`Scripted`] adapter can be told to panic in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Call {
+    Id,
+    Name,
+    Detect,
+    Monitor,
+    LaunchPlan,
+    GlobalIntegration,
+    IntegrationPresent,
+    ApplyIntegration,
+}
+
+/// What a scripted panic carries.
+#[derive(Clone, Copy)]
+enum Payload {
+    Text,
+    /// Not a string: `catch_unwind` must cope with any payload.
+    Other,
+}
+
+/// A small configurable adapter double: it detects a process named `scripted`, offers a global
+/// integration at `integration` (a file of the test's choosing), and panics in the calls it is
+/// told to, on the call number it is told to (1-based; every other call answers normally).
+struct Scripted {
+    id: AdapterId,
+    name: String,
+    integration: Option<GlobalIntegration>,
+    panics: Mutex<Vec<(Call, usize, Payload)>>,
+    calls: Mutex<HashMap<Call, usize>>,
+}
+
+impl Scripted {
+    fn new(id: &str) -> Self {
+        Self {
+            id: AdapterId::new(id).unwrap(),
+            name: format!("Scripted {id}"),
+            integration: None,
+            panics: Mutex::default(),
+            calls: Mutex::default(),
+        }
+    }
+
+    /// Offers a global integration at `path`.
+    fn offering(mut self, path: &Path) -> Self {
+        self.integration = Some(GlobalIntegration {
+            path: path.to_string_lossy().into_owned(),
+            addition: "scripted".into(),
+        });
+        self
+    }
+
+    /// Panics with a text payload on call number `nth` of `call`.
+    fn panics_on(self, call: Call, nth: usize) -> Self {
+        self.panics_with(call, nth, Payload::Text)
+    }
+
+    fn panics_with(self, call: Call, nth: usize, payload: Payload) -> Self {
+        self.panics.lock().unwrap().push((call, nth, payload));
+        self
+    }
+
+    /// Counts the call, and panics if it is the scripted one.
+    fn enter(&self, call: Call) {
+        let n = {
+            let mut calls = self.calls.lock().unwrap();
+            let n = calls.entry(call).or_default();
+            *n += 1;
+            *n
+        };
+        let hit = self
+            .panics
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(c, nth, _)| *c == call && *nth == n)
+            .map(|(_, _, p)| *p);
+        match hit {
+            Some(Payload::Text) => panic!("scripted panic in {call:?} call {n}"),
+            Some(Payload::Other) => panic_any(7_u8),
+            None => {}
+        }
+    }
+}
+
+struct QuietMonitor;
+
+impl AgentMonitor for QuietMonitor {
+    fn handle(&mut self, _input: AgentInput) -> Vec<AgentOutput> {
+        Vec::new()
+    }
+}
+
+impl AgentAdapter for Scripted {
+    fn id(&self) -> AdapterId {
+        self.enter(Call::Id);
+        self.id.clone()
+    }
+    fn display_name(&self) -> String {
+        self.enter(Call::Name);
+        self.name.clone()
+    }
+    fn detect(&self, cx: &DetectContext) -> Detection {
+        self.enter(Call::Detect);
+        match &cx.foreground {
+            Some(p) if p.name == "scripted" => Detection::ByProcess,
+            _ => Detection::No,
+        }
+    }
+    fn monitor(&self, _cx: MonitorContext) -> (Box<dyn AgentMonitor>, Vec<AgentOutput>) {
+        self.enter(Call::Monitor);
+        (Box::new(QuietMonitor), Vec::new())
+    }
+    fn launch_plan(&self, _req: &LaunchRequest) -> Option<LaunchPlan> {
+        self.enter(Call::LaunchPlan);
+        Some(LaunchPlan {
+            args: vec!["--scripted".into()],
+            env: Vec::new(),
+        })
+    }
+    fn resume_command(&self, _session: &AgentSessionId) -> Option<Vec<String>> {
+        None
+    }
+    fn global_integration(&self) -> Option<GlobalIntegration> {
+        self.enter(Call::GlobalIntegration);
+        self.integration.clone()
+    }
+    fn integration_present(&self, current: Option<&[u8]>) -> bool {
+        self.enter(Call::IntegrationPresent);
+        current.is_some_and(|b| b.starts_with(b"scripted"))
+    }
+    fn apply_integration(&self, _current: Option<&[u8]>) -> Result<Vec<u8>, IntegrationError> {
+        self.enter(Call::ApplyIntegration);
+        Ok(b"scripted".to_vec())
+    }
+}
+
+/// A host over `adapters` and the generic one, with `scripted` in the foreground of the test's
+/// own pid.
+fn scripted_host(adapters: Vec<Scripted>) -> Host {
+    let mut all: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(GenericAdapter::new())];
+    all.extend(
+        adapters
+            .into_iter()
+            .map(|a| Arc::new(a) as Arc<dyn AgentAdapter>),
+    );
+    start_adapters(
+        all,
+        &MemStore::default(),
+        None,
+        Box::new(procs("scripted")),
+        SHORT,
+    )
+}
+
+fn is_detected(ev: &AgentEvent) -> bool {
+    matches!(ev, AgentEvent::Detected { .. })
+}
+
+fn is_notice(ev: &AgentEvent) -> bool {
+    matches!(ev, AgentEvent::Notice(_))
+}
+
+#[test]
+fn a_panic_in_identity_leaves_the_other_adapters_working() {
+    let (a, b) = (
+        Scripted::new("no-id").panics_on(Call::Id, 1),
+        // A payload that is not a string, and in the name rather than the id.
+        Scripted::new("no-name").panics_with(Call::Name, 1, Payload::Other),
+    );
+    let fx = fixture();
+    let mut h = start_adapters(
+        vec![
+            Arc::new(a),
+            Arc::new(b),
+            Arc::new(GenericAdapter::new()),
+            Arc::new(fx.adapter()),
+        ],
+        &MemStore::default(),
+        None,
+        Box::new(procs("claude")),
+        SHORT,
+    );
+    h.claude_in(1);
+    let ev = h.expect("Detected", is_detected);
+    assert_eq!(
+        ev,
+        AgentEvent::Detected {
+            terminal: t(1),
+            adapter: AdapterId::claude_code(),
+            name: "Claude Code".into(),
+        }
+    );
+    // The host is alive and the generic adapter still answers.
+    h.barrier();
+}
+
+#[test]
+fn a_panic_in_the_consent_offer_asks_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let scripted = Scripted::new("s1")
+        .offering(&dir.path().join("settings.json"))
+        .panics_on(Call::GlobalIntegration, 1);
+    let mut h = scripted_host(vec![scripted]);
+    h.claude_in(1);
+    h.expect("Detected", is_detected);
+    let seen = h.barrier();
+    assert!(seen.is_empty(), "{seen:?}");
+}
+
+#[test]
+fn a_panic_in_integration_present_asks_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let scripted = Scripted::new("s1")
+        .offering(&dir.path().join("settings.json"))
+        .panics_on(Call::IntegrationPresent, 1);
+    let mut h = scripted_host(vec![scripted]);
+    h.claude_in(1);
+    h.expect("Detected", is_detected);
+    let seen = h.barrier();
+    assert!(seen.is_empty(), "{seen:?}");
+}
+
+#[test]
+fn a_panic_in_apply_is_a_failed_add() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let scripted = Scripted::new("s1")
+        .offering(&path)
+        .panics_on(Call::ApplyIntegration, 1);
+    let mut h = scripted_host(vec![scripted]);
+    h.ask_consent(1);
+    h.send(AgentCmd::Consent {
+        adapter: AdapterId::new("s1").unwrap(),
+        choice: ConsentChoiceCore::Add,
+    });
+    let AgentEvent::Notice(text) = h.expect("a Notice", is_notice) else {
+        unreachable!()
+    };
+    assert!(text.contains("Could not add"), "{text}");
+    assert!(!path.exists(), "nothing was written");
+    h.barrier();
+}
+
+/// The second `global_integration` call is the one the consent answer makes: its panic leaves
+/// the answer unanswered, not the host dead.
+#[test]
+fn a_panic_on_the_second_call_only_does_not_end_the_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let scripted = Scripted::new("s1")
+        .offering(&path)
+        .panics_on(Call::GlobalIntegration, 2);
+    let mut h = scripted_host(vec![scripted]);
+    h.ask_consent(1);
+    h.send(AgentCmd::Consent {
+        adapter: AdapterId::new("s1").unwrap(),
+        choice: ConsentChoiceCore::Add,
+    });
+    h.barrier();
+    assert!(!path.exists());
+}
+
+#[test]
+fn launch_plan_panic_gives_no_plan() {
+    let host = scripted_host(vec![Scripted::new("s1").panics_on(Call::LaunchPlan, 1)]);
+    let req = LaunchRequest {
+        terminal: t(1),
+        argv: vec!["x".into()],
+    };
+    let id = AdapterId::new("s1").unwrap();
+    assert_eq!(host.service.launch_plan(&id, &req), None);
+    // Only the first call panicked.
+    assert_eq!(
+        host.service.launch_plan(&id, &req).map(|p| p.args),
+        Some(vec!["--scripted".to_owned()])
+    );
+}
+
+/// A processes lookup that panics: a call the host does not guard, so the host thread ends.
+struct PanicProcs;
+
+impl ProcessLookup for PanicProcs {
+    fn foreground(&self, _pid: u32) -> Option<ForegroundProcess> {
+        panic!("scripted panic in the process lookup");
+    }
+}
+
+#[test]
+fn a_dead_host_thread_sends_one_notice() {
+    let fx = fixture();
+    let h = start_adapters(
+        vec![Arc::new(GenericAdapter::new()), Arc::new(fx.adapter())],
+        &MemStore::default(),
+        None,
+        Box::new(PanicProcs),
+        SHORT,
+    );
+    h.claude_in(1);
+    let AgentEvent::Notice(text) = h.expect("a Notice", is_notice) else {
+        unreachable!()
+    };
+    assert!(text.contains("stopped"), "{text}");
+    assert!(text.contains("restarts"), "{text}");
+    // Later calls return at once and never panic; no second notice.
+    for n in 2..50 {
+        h.claude_in(n);
+    }
+    h.send(AgentCmd::TerminalEnded { terminal: t(1) });
+    let plan = h.service.launch_plan(
+        &AdapterId::claude_code(),
+        &LaunchRequest {
+            terminal: t(1),
+            argv: vec!["claude".into()],
+        },
+    );
+    assert!(plan.is_some(), "launch plans do not need the thread");
+    let seen = h.collect_for(Duration::from_millis(200));
+    assert!(seen.iter().all(|e| !is_notice(e)), "{seen:?}");
+}
+
+/// A sink that panics on a notice: the host thread ends; the process lives.
+struct PanicOnNotice(Sender<()>);
+
+impl AgentSink for PanicOnNotice {
+    fn event(&self, ev: AgentEvent) {
+        if is_notice(&ev) {
+            let _ = self.0.send(());
+            panic!("scripted panic in the sink");
+        }
+    }
+}
+
+#[test]
+fn a_sink_that_panics_on_the_notice_does_not_abort_the_process() {
+    let (tx, rx) = unbounded();
+    let host = AgentHost::start_with(
+        vec![Arc::new(GenericAdapter::new())],
+        Box::new(MemStore::default()),
+        None,
+        Arc::new(PanicOnNotice(tx)),
+        Box::new(PanicProcs),
+        SHORT,
+    )
+    .unwrap();
+    host.send(AgentCmd::TerminalStarted {
+        terminal: t(1),
+        cwd: None,
+        profile_adapter: None,
+    });
+    host.send(AgentCmd::Foreground {
+        terminal: t(1),
+        pid: Some(std::process::id()),
+    });
+    rx.recv_timeout(WAIT).unwrap();
+    host.send(AgentCmd::TerminalEnded { terminal: t(1) });
+}
+
+#[test]
+fn a_healthy_monitor_keeps_streaming_when_another_terminal_adapter_panics() {
+    let fx = fixture();
+    let scripted = Scripted::new("s1").panics_on(Call::Monitor, 1);
+    let ps = procs("claude");
+    ps.0.lock().unwrap().insert(
+        424_242,
+        ForegroundProcess {
+            pid: 424_242,
+            name: "scripted".into(),
+            argv: vec!["scripted".into()],
+            start_ticks: 1,
+        },
+    );
+    let mut h = start_adapters(
+        vec![
+            Arc::new(GenericAdapter::new()),
+            Arc::new(scripted),
+            Arc::new(fx.adapter()),
+        ],
+        &MemStore::default(),
+        None,
+        Box::new(ps),
+        SHORT,
+    );
+    h.claude_in(1);
+    h.expect("Detected", is_detected);
+    h.expect("Session s-1", |e| session(e, "s-1"));
+    h.send(AgentCmd::TerminalStarted {
+        terminal: t(2),
+        cwd: None,
+        profile_adapter: None,
+    });
+    h.send(AgentCmd::Foreground {
+        terminal: t(2),
+        pid: Some(424_242),
+    });
+    h.barrier();
+    append(&fx.transcript, &(bash_line(2) + &bash_line(3)));
+    h.expect("Activity", is_activity);
 }

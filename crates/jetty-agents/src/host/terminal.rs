@@ -17,7 +17,7 @@ const MAX_STEPS: usize = 4096;
 
 /// Runs `f`, turning a panic into `None` (logged): a misbehaving adapter loses its terminal,
 /// never the host (standards §2, panics).
-pub(super) fn guarded<R>(what: &str, f: impl FnOnce() -> R) -> Option<R> {
+pub(crate) fn guarded<R>(what: &str, f: impl FnOnce() -> R) -> Option<R> {
     let r = catch_unwind(AssertUnwindSafe(f));
     if r.is_err() {
         tracing::error!(what, "agent adapter panicked");

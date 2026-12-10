@@ -116,6 +116,7 @@ pub trait AgentSink: Send + Sync {
 pub trait AgentService: Send + Sync {
     /// Queues a command for the host thread. Never blocks.
     fn send(&self, cmd: AgentCmd);
-    /// The named adapter's launch plan, if any. Pure and fast: callable on the router thread.
+    /// The named adapter's launch plan, if any; `None` too when the adapter panics. Pure and fast:
+    /// callable on the router thread.
     fn launch_plan(&self, adapter: &AdapterId, req: &LaunchRequest) -> Option<LaunchPlan>;
 }

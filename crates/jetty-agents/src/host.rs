@@ -10,6 +10,7 @@ mod terminal;
 
 use std::collections::{HashMap, VecDeque};
 use std::io;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
@@ -25,7 +26,8 @@ use jetty_core::ports::{ConsentState, ConsentStore};
 use jetty_platform::PlatformError;
 
 use self::consent::Consent;
-use self::terminal::{Agent, Terminal, drive, guarded};
+pub(crate) use self::terminal::guarded;
+use self::terminal::{Agent, Terminal, drive};
 use crate::files::Watch;
 use crate::hook_listener::HOOK_LINE_TIMEOUT;
 use crate::hook_listener::HookListener;
@@ -118,6 +120,25 @@ impl ProcessLookup for SystemProcesses {
     }
 }
 
+/// An adapter with the id and name read once at start, so no later lookup can reach a panicking
+/// adapter.
+#[derive(Clone)]
+pub(crate) struct Registered {
+    pub(crate) adapter: Arc<dyn AgentAdapter>,
+    pub(crate) id: AdapterId,
+    pub(crate) name: String,
+}
+
+impl Registered {
+    /// Reads `adapter`'s id and name; `None` (logged) if it panics doing so.
+    fn read(adapter: Arc<dyn AgentAdapter>) -> Option<Self> {
+        let (id, name) = guarded("adapter identity", || {
+            (adapter.id(), adapter.display_name())
+        })?;
+        Some(Self { adapter, id, name })
+    }
+}
+
 /// What reaches the host thread.
 pub(crate) enum HostMsg {
     Cmd(AgentCmd),
@@ -132,7 +153,7 @@ pub(crate) enum HostMsg {
 /// The running agent host. Dropping the last handle stops its thread and its hook socket.
 pub struct AgentHost {
     tx: Sender<HostMsg>,
-    adapters: Vec<Arc<dyn AgentAdapter>>,
+    adapters: Vec<Registered>,
     _hooks: Option<HookListener>,
 }
 
@@ -177,10 +198,11 @@ impl AgentHost {
         let hooks = hook_socket
             .map(|p| HookListener::start(&p, tx.clone(), cfg.hook_line_timeout.max(MIN_INTERVAL)))
             .transpose()?;
-        let host = HostThread::new(adapters.clone(), consent, sink, processes, cfg);
+        let adapters: Vec<Registered> = adapters.into_iter().filter_map(Registered::read).collect();
+        let host = HostThread::new(adapters.clone(), consent, Arc::clone(&sink), processes, cfg);
         thread::Builder::new()
             .name(THREAD_NAME.to_owned())
-            .spawn(move || host.run(&rx))
+            .spawn(move || run_guarded(host, &rx, &*sink))
             .map_err(|source| AgentsError::Thread {
                 name: THREAD_NAME.to_owned(),
                 source,
@@ -190,6 +212,21 @@ impl AgentHost {
             adapters,
             _hooks: hooks,
         }))
+    }
+}
+
+/// Runs the host; if it ends by a panic anyway, logs it and tells the sink once that agent
+/// features stopped. The thread is not restarted: its terminals' state is gone.
+fn run_guarded(host: HostThread, rx: &Receiver<HostMsg>, sink: &dyn AgentSink) {
+    if catch_unwind(AssertUnwindSafe(|| host.run(rx))).is_err() {
+        tracing::error!("agent host thread panicked; agent features are off until a restart");
+        // A sink that panics in turn loses the notice, not the process.
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            sink.event(AgentEvent::Notice(
+                "Agent features stopped because of an internal error and stay off until the server restarts."
+                    .to_owned(),
+            ));
+        }));
     }
 }
 
@@ -205,17 +242,15 @@ impl AgentService for AgentHost {
     }
 
     fn launch_plan(&self, adapter: &AdapterId, req: &LaunchRequest) -> Option<LaunchPlan> {
-        self.adapters
-            .iter()
-            .find(|a| a.id() == *adapter)
-            .and_then(|a| a.launch_plan(req))
+        let a = self.adapters.iter().find(|a| a.id == *adapter)?;
+        guarded("launch plan", || a.adapter.launch_plan(req)).flatten()
     }
 }
 
 /// The state the host thread owns.
 struct HostThread {
     /// Specific adapters first, generic last.
-    adapters: Vec<Arc<dyn AgentAdapter>>,
+    adapters: Vec<Registered>,
     sink: Arc<dyn AgentSink>,
     processes: Box<dyn ProcessLookup>,
     consent: Consent,
@@ -225,14 +260,14 @@ struct HostThread {
 
 impl HostThread {
     fn new(
-        mut adapters: Vec<Arc<dyn AgentAdapter>>,
+        mut adapters: Vec<Registered>,
         consent: Box<dyn ConsentStore + Send>,
         sink: Arc<dyn AgentSink>,
         processes: Box<dyn ProcessLookup>,
         cfg: AgentHostConfig,
     ) -> Self {
         let generic = AdapterId::generic();
-        adapters.sort_by_key(|a| a.id() == generic);
+        adapters.sort_by_key(|a| a.id == generic);
         Self {
             adapters,
             sink,
@@ -317,7 +352,7 @@ impl HostThread {
             status_app: t.status_app.clone(),
         };
         let found = self.adapters.iter().enumerate().find_map(|(i, a)| {
-            let d = guarded("detect", || a.detect(&cx)).unwrap_or(Detection::No);
+            let d = guarded("detect", || a.adapter.detect(&cx)).unwrap_or(Detection::No);
             (d != Detection::No).then_some((i, d))
         });
         let current = t.agent.as_ref().map(|a| (a.adapter, a.detection));
@@ -350,7 +385,7 @@ impl HostThread {
         let Some(t) = self.terminals.get_mut(&terminal) else {
             return;
         };
-        let a = Arc::clone(&self.adapters[adapter]);
+        let a = self.adapters[adapter].clone();
         t.agent = None;
         if replacing {
             // The new monitor reads its sources again from the start.
@@ -364,7 +399,7 @@ impl HostThread {
             hooks_per_process: detection == Detection::ByProfile,
             foreground: t.foreground.clone(),
         };
-        let Some((monitor, first)) = guarded("monitor", || a.monitor(cx)) else {
+        let Some((monitor, first)) = guarded("monitor", || a.adapter.monitor(cx)) else {
             return;
         };
         t.agent = Some(Agent {
@@ -375,12 +410,12 @@ impl HostThread {
         });
         self.sink.event(AgentEvent::Detected {
             terminal,
-            adapter: a.id(),
-            name: a.display_name(),
+            adapter: a.id.clone(),
+            name: a.name.clone(),
         });
         drive(&*self.sink, terminal, t, VecDeque::new(), first);
         if detection == Detection::ByProcess
-            && let Some(ask) = self.consent.offer(terminal, a.as_ref())
+            && let Some(ask) = self.consent.offer(terminal, &a)
         {
             self.sink.event(ask);
         }
@@ -398,15 +433,19 @@ impl HostThread {
             ConsentChoiceCore::NotNow => self.consent.not_now(id),
             ConsentChoiceCore::Never => self.consent.remember(id, ConsentState::Never),
             ConsentChoiceCore::Add => {
-                let Some(adapter) = self.adapters.iter().find(|a| a.id() == *id).cloned() else {
+                let Some(adapter) = self.adapters.iter().find(|a| a.id == *id).cloned() else {
                     tracing::warn!(adapter = %id, "consent for an unknown adapter ignored");
                     return;
                 };
-                let Some(integration) = adapter.global_integration() else {
+                let Some(integration) = guarded("global integration", || {
+                    adapter.adapter.global_integration()
+                })
+                .flatten() else {
                     tracing::warn!(adapter = %id, "consent for an adapter with no integration");
                     return;
                 };
-                match settings_write::apply(Path::new(&integration.path), adapter.as_ref()) {
+                match settings_write::apply(Path::new(&integration.path), adapter.adapter.as_ref())
+                {
                     Ok(()) => {
                         tracing::info!(adapter = %id, path = %integration.path, "agent integration added");
                         self.consent.added(id);
@@ -415,7 +454,7 @@ impl HostThread {
                         tracing::warn!(adapter = %id, error = %e, "agent integration not added");
                         self.sink.event(AgentEvent::Notice(format!(
                             "Could not add the {} integration: {e}",
-                            adapter.display_name()
+                            adapter.name
                         )));
                     }
                 }
@@ -464,7 +503,7 @@ impl HostThread {
             foreground: t.foreground.clone(),
             status_app: None,
         };
-        let a = &self.adapters[agent.adapter];
+        let a = &self.adapters[agent.adapter].adapter;
         guarded("detect", || a.detect(&cx)) != Some(Detection::ByProcess)
     }
 
