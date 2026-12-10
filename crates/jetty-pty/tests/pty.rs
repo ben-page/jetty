@@ -329,13 +329,49 @@ fn reply_flood_is_bounded() {
     assert!(max <= 64 * 1024, "pending replies reached {max} bytes");
 }
 
+/// The one writer of a FIFO that a test's processes read (`cat`) instead of sleeping: opened
+/// before the terminal is spawned, so however the test ends (a panic before a pid is known, or
+/// the test process dying) the kernel closes it and they see EOF and exit.
+struct Lifeline {
+    fifo: std::path::PathBuf,
+    _file: std::fs::File,
+    _dir: tempfile::TempDir,
+}
+
+impl Lifeline {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fifo = dir.path().join("lifeline");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("run mkfifo");
+        assert!(made.success(), "mkfifo failed");
+        // Read and write: opening a FIFO so never waits for the other end (Linux), and std opens
+        // it close-on-exec, so no child inherits a writer.
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&fifo)
+            .expect("open the lifeline");
+        Self {
+            fifo,
+            _file: file,
+            _dir: dir,
+        }
+    }
+}
+
 /// A process that holds a terminal's slave open after its shell is gone: it ignores SIGHUP and
-/// never reads. Killed on drop, so a failing test leaves nothing running.
-struct SlaveHolder(PidFd);
+/// never reads the tty. Killed on drop; its lifeline ends it however the test ends.
+struct SlaveHolder {
+    pidfd: PidFd,
+    _lifeline: Lifeline,
+}
 
 impl Drop for SlaveHolder {
     fn drop(&mut self) {
-        let _ = self.0.send_signal(Signal::Kill);
+        let _ = self.pidfd.send_signal(Signal::Kill);
     }
 }
 
@@ -345,22 +381,37 @@ fn stdout_of(pid: u32) -> std::path::PathBuf {
 }
 
 /// A terminal whose program never reads and whose slave a background process holds open after
-/// the shell has gone, with its writer blocked on a full tty input queue.
-fn blocked_writer() -> (
+/// the shell has gone, with its writer blocked on a full tty input queue. With
+/// `shell_ignores_hup`, the shell outlives SIGHUP and ends only at the kill's SIGKILL.
+fn blocked_writer(
+    shell_ignores_hup: bool,
+) -> (
     TerminalHandle,
     crossbeam_channel::Receiver<Option<i32>>,
     std::thread::JoinHandle<()>,
     SlaveHolder,
 ) {
+    let lifeline = Lifeline::new();
     let (sink, exited, _events) = TestSink::new();
     // The holder is a subshell that ignores SIGHUP (the session leader's exit sends the
-    // foreground group one); its stdout and stderr are the slave. The shell itself ignores
-    // nothing. Neither ever reads. The period ends the pid, so a half-parsed line is never taken for it.
+    // foreground group one); its stdout and stderr are the slave. Neither it nor the shell ever
+    // reads the tty: both read the lifeline, so they end when the test does. The period ends
+    // the pid, so a half-parsed line is never taken for it.
+    let trap = if shell_ignores_hup {
+        "trap '' HUP; "
+    } else {
+        ""
+    };
+    let script = format!(
+        "stty -echo; {trap}(trap '' HUP; exec cat \"$1\") & echo \"holder=$!.\"; exec cat \"$1\""
+    );
     let spec = SpawnSpec {
         shell: vec![
             "sh".into(),
             "-c".into(),
-            "stty -echo; (trap '' HUP; exec sleep 30) & echo \"holder=$!.\"; exec sleep 30".into(),
+            script,
+            "sh".into(),
+            lifeline.fifo.to_str().expect("a UTF-8 temp path").into(),
         ],
         cols: 80,
         rows: 24,
@@ -378,7 +429,10 @@ fn blocked_writer() -> (
         pid.is_some()
     });
     let pid = pid.expect("parsed above");
-    let holder = SlaveHolder(PidFd::open(pid).expect("open the holder's pidfd"));
+    let holder = SlaveHolder {
+        pidfd: PidFd::open(pid).expect("open the holder's pidfd"),
+        _lifeline: lifeline,
+    };
     assert_eq!(
         stdout_of(pid),
         stdout_of(h.shell_pid()),
@@ -393,7 +447,9 @@ fn blocked_writer() -> (
 
 #[test]
 fn dropping_the_terminal_ends_a_blocked_writer() {
-    let (h, _exited, writer, holder) = blocked_writer();
+    // The shell ignores SIGHUP, so it lives until the kill's SIGKILL, `KILL_GRACE` after the
+    // drop, and the reader cannot have woken the writer before then: only the drop can.
+    let (h, exited, writer, holder) = blocked_writer(true);
     drop(h);
     wait_until(
         "the writer thread to end after the drop",
@@ -401,14 +457,18 @@ fn dropping_the_terminal_ends_a_blocked_writer() {
         || writer.is_finished(),
     );
     assert!(
-        !holder.0.has_exited(),
+        exited.try_recv().is_err(),
+        "the writer ended only after the shell exited: the reader woke it, not the drop"
+    );
+    assert!(
+        !holder.pidfd.has_exited(),
         "the slave was still held when the writer ended"
     );
 }
 
 #[test]
 fn the_shell_exiting_ends_a_blocked_writer() {
-    let (h, exited, writer, holder) = blocked_writer();
+    let (h, exited, writer, holder) = blocked_writer(false);
     // SIGHUP ends the shell; the handle (and its sender to the writer) stays alive.
     h.kill();
     exited
@@ -420,7 +480,7 @@ fn the_shell_exiting_ends_a_blocked_writer() {
         || writer.is_finished(),
     );
     assert!(
-        !holder.0.has_exited(),
+        !holder.pidfd.has_exited(),
         "the slave was still held when the writer ended"
     );
     drop(h);
