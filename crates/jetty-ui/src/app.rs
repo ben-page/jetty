@@ -592,7 +592,7 @@ pub struct ClientApp {
     open_window: OpenWindow,
     desktop: Arc<dyn Desktop>,
     /// `$VISUAL` and `$EDITOR`, read once at start; used when a clicked file opens in an editor.
-    #[allow(dead_code)] // read by the link opener
+    #[expect(dead_code)] // read by the link opener
     editor_env: EditorVars,
     link: Link,
     /// The latency trace's arrival stamps, shared with every connection's

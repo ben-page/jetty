@@ -64,12 +64,54 @@ pub fn split(s: &str) -> Option<Vec<String>> {
     Some(words)
 }
 
+/// Whether `s` is a usable `[links] editor` template: it splits, its first word (the program) holds no
+/// `{file}`, `{line}` or `{col}` placeholder (a path from terminal output must never be run), and a later word
+/// holds `{file}`.
+#[must_use]
+pub fn editor_template_is_valid(s: &str) -> bool {
+    let Some(words) = split(s) else { return false };
+    let has = |w: &String, p: &str| w.contains(p);
+    let Some((program, rest)) = words.split_first() else {
+        return false;
+    };
+    ["{file}", "{line}", "{col}"]
+        .iter()
+        .all(|p| !has(program, p))
+        && !program.is_empty()
+        && rest.iter().any(|w| has(w, "{file}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn words(s: &str) -> Option<Vec<String>> {
         split(s)
+    }
+
+    #[test]
+    fn editor_templates_need_a_plain_program_and_a_file_word() {
+        for ok in [
+            "nvim +{line} {file}",
+            "code -g {file}:{line}:{col}",
+            "'my ed' {file}",
+        ] {
+            assert!(editor_template_is_valid(ok), "{ok:?}");
+        }
+        for bad in [
+            "",
+            "  ",
+            "vim 'x {file}",
+            "{file}",
+            "{file} --x",
+            "{file}x",
+            "{line} {file}",
+            "vim",
+            "vim {line}",
+            "{file} {file}",
+        ] {
+            assert!(!editor_template_is_valid(bad), "{bad:?}");
+        }
     }
 
     #[test]

@@ -124,9 +124,14 @@ fn spawn_reaped(command: &mut Command, thread: &str) -> io::Result<()> {
 
 /// Refuses anything but an `http://` or `https://` URL with something after the scheme.
 fn check_web_url(url: &str) -> io::Result<()> {
-    let rest = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"));
+    // URI schemes are case-insensitive (RFC 3986 section 3.1).
+    let rest = [("https://", 8), ("http://", 7)]
+        .iter()
+        .find_map(|&(prefix, n)| {
+            url.get(..n)
+                .filter(|head| head.eq_ignore_ascii_case(prefix))
+                .map(|_| &url[n..])
+        });
     match rest {
         Some(rest) if !rest.is_empty() => Ok(()),
         _ => Err(io::Error::new(
@@ -204,6 +209,8 @@ mod tests {
             "file:///etc/passwd",
             "javascript:x",
             "ftp://example.org",
+            " https://example.org",
+            "Javascript:x",
             "https://",
             "http://",
             "",
@@ -213,6 +220,9 @@ mod tests {
         }
         assert!(check_web_url("https://example.org/a").is_ok());
         assert!(check_web_url("http://example.org/a").is_ok());
+        for url in ["HTTPS://example.org", "Http://x", "hTtPs://x/y"] {
+            assert!(check_web_url(url).is_ok(), "{url}");
+        }
     }
 
     #[test]

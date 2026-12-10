@@ -282,3 +282,83 @@ fn every_table_form_names_the_file() {
         );
     }
 }
+
+#[test]
+fn a_template_never_fills_its_program_word() {
+    for t in [
+        "{file}",
+        "{file} --x",
+        "{file}x",
+        "{line} {file}",
+        "{col}x {file}",
+    ] {
+        let plan = plan_open(
+            EditorSetting::Template(t),
+            &env(None, None, None),
+            "/tmp/evil.sh",
+            Some(1),
+            None,
+        );
+        assert_eq!(plan, OpenPlan::Desktop, "{t:?}");
+    }
+}
+
+#[test]
+fn emacs_in_a_terminal_runs_in_a_tab() {
+    for flag in ["-nw", "-t", "--no-window-system", "--tty"] {
+        let var = format!("emacs {flag}");
+        let plan = plan_open(
+            EditorSetting::Auto,
+            &env(None, Some(&var), None),
+            "/f",
+            Some(5),
+            Some(2),
+        );
+        assert_eq!(
+            plan,
+            OpenPlan::InTab {
+                argv: argv(&["emacs", flag, "+5:2", "/f"]),
+                name: "Emacs".into()
+            },
+            "{flag}"
+        );
+    }
+    let plan = plan_open(
+        EditorSetting::Template("emacs -nw +{line} {file}"),
+        &env(None, None, None),
+        "/f",
+        Some(5),
+        None,
+    );
+    assert!(matches!(plan, OpenPlan::InTab { .. }));
+}
+
+#[test]
+fn emacs_alone_is_a_gui_program() {
+    let plan = plan_open(
+        EditorSetting::Auto,
+        &env(None, Some("emacs"), None),
+        "/f",
+        Some(5),
+        Some(2),
+    );
+    assert!(matches!(plan, OpenPlan::Detached { .. }));
+}
+
+#[test]
+fn gvim_is_a_gui_program() {
+    let plan = plan_open(
+        EditorSetting::Auto,
+        &env(Some("gvim"), None, None),
+        "/f",
+        Some(5),
+        None,
+    );
+    assert_eq!(
+        plan,
+        OpenPlan::Detached {
+            argv: argv(&["gvim", "+5", "/f"]),
+            name: "gvim".into()
+        }
+    );
+}

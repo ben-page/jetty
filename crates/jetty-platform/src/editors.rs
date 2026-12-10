@@ -71,10 +71,19 @@ const EDITORS: &[Editor] = &[
     // Source: `man vim`: "+[num]  For the first file the cursor will be positioned on line num".
     Editor {
         program: "vim",
-        aliases: &["vi", "gvim", "view"],
+        aliases: &["vi", "view"],
         desktop_ids: &["vim.desktop"],
         display: "vim",
         terminal: true,
+        form: &["+{line}", "{file}"],
+    },
+    // The graphical vim: the same `+{line}` (man vim), but a GUI program.
+    Editor {
+        program: "gvim",
+        aliases: &[],
+        desktop_ids: &["gvim.desktop"],
+        display: "gvim",
+        terminal: false,
         form: &["+{line}", "{file}"],
     },
     // Unverified (nvim is not installed here); nvim takes vim's `+{line}`.
@@ -208,6 +217,16 @@ fn by_program(program: &str) -> Option<&'static Editor> {
         .find(|e| e.program == name || e.aliases.contains(&name))
 }
 
+/// Whether the editor runs in a terminal tab given the arguments it was started with: a terminal editor always
+/// does, and Emacs does when asked for its text-mode UI (`-nw`, `-t`, `--no-window-system`, `--tty`).
+fn runs_in_tab(e: &Editor, args: &[String]) -> bool {
+    e.terminal
+        || (e.program == "emacs"
+            && args
+                .iter()
+                .any(|a| matches!(a.as_str(), "-nw" | "-t" | "--no-window-system" | "--tty")))
+}
+
 fn by_desktop_id(id: &str) -> Option<&'static Editor> {
     EDITORS.iter().find(|e| e.desktop_ids.contains(&id))
 }
@@ -250,10 +269,16 @@ fn from_template(template: &str, file: &str, line: Option<u32>, col: Option<u32>
     let Some(words) = split(template).filter(|w| !w.is_empty()) else {
         return OpenPlan::Desktop;
     };
+    // The program is never filled: a path from terminal output must not become the program to run.
+    if ["{file}", "{line}", "{col}"]
+        .iter()
+        .any(|p| words[0].contains(p))
+    {
+        return OpenPlan::Desktop;
+    }
     let argv: Vec<String> = words.iter().map(|w| fill(w, file, line, col)).collect();
-    // Keyed on the program as written, not on a filled word.
     match by_program(&words[0]) {
-        Some(e) if e.terminal => OpenPlan::InTab {
+        Some(e) if runs_in_tab(e, &words[1..]) => OpenPlan::InTab {
             argv,
             name: e.display.to_owned(),
         },
@@ -288,13 +313,14 @@ fn known(
     line: Option<u32>,
     col: Option<u32>,
 ) -> OpenPlan {
+    let in_tab = runs_in_tab(e, &argv[1..]);
     if line.is_some() {
         argv.extend(e.form.iter().map(|w| fill(w, file, line, col)));
     } else {
         argv.push(file.to_owned());
     }
     let name = e.display.to_owned();
-    if e.terminal {
+    if in_tab {
         OpenPlan::InTab { argv, name }
     } else {
         OpenPlan::Detached { argv, name }
