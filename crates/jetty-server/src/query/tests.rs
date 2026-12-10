@@ -54,7 +54,8 @@ fn with_history(lines: usize) -> TermState {
     state
 }
 
-fn whole_range(state: &TermState) -> PosRange {
+/// The range from the oldest position to the end of the last row.
+pub(crate) fn whole_range(state: &TermState) -> PosRange {
     let mut starts = Vec::new();
     state.row_starts(&mut starts);
     let last = starts.last().expect("a row");
@@ -398,5 +399,29 @@ fn a_refused_query_is_answered_empty() {
         ServerMsg::SelectedText {
             text: String::new()
         }
+    );
+}
+
+#[test]
+fn an_unprepared_search_is_answered_empty_without_compiling() {
+    let state = TermState::new(1, 1, 0);
+    let mut q = query(Ask::Search {
+        request: 1,
+        query: SearchQuery::new("x".to_owned(), Pos::default()),
+    });
+    let live = Cell::new(0);
+    assert_eq!(
+        q.step(&Guard::take(&state, &live)),
+        Some(Answer::Search(SearchOutcome::Gone))
+    );
+    let mut q = query(Ask::Visible {
+        request: 2,
+        query: SearchQuery::new("x".to_owned(), Pos::default()),
+        within: PosRange::default(),
+    });
+    live.set(0);
+    assert_eq!(
+        q.step(&Guard::take(&state, &live)),
+        Some(Answer::Matches(Vec::new()))
     );
 }

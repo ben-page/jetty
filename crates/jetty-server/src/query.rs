@@ -346,10 +346,9 @@ impl Query {
                 }
                 Err(_) => Some(Answer::Matches(Vec::new())),
             },
-            // Not prepared: compile now.
-            Work::Search { .. } | Work::Visible { .. } => {
-                self.prepare().or_else(|| self.step(state))
-            }
+            // Not prepared (callers always `prepare` first): nothing is compiled under the
+            // terminal's lock; the query is answered empty.
+            Work::Search { .. } | Work::Visible { .. } => Some(self.empty()),
         }
     }
 }
@@ -376,4 +375,4 @@ fn truncated(mut message: String) -> String {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

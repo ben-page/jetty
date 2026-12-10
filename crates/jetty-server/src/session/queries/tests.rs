@@ -1,9 +1,9 @@
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Receiver, bounded, unbounded};
+use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use jetty_core::WindowId;
 use jetty_platform::{Stream, accept, connect_at, listen_at, set_read_timeout};
-use jetty_protocol::{FrameReader, Pos, PosRange, SearchOutcome, SearchQuery, ServerMsg};
+use jetty_protocol::{FrameReader, Pos, SearchOutcome, SearchQuery, ServerMsg};
 use jetty_term::EventBatch;
 use parking_lot::Mutex;
 
@@ -21,7 +21,7 @@ struct Fixture {
     out: Outbox,
     peer: FrameReader<Stream>,
     router: Receiver<RouterMsg>,
-    _ctl: crossbeam_channel::Sender<Control>,
+    _ctl: Sender<Control>,
     _dir: tempfile::TempDir,
 }
 
@@ -91,12 +91,8 @@ fn terminal(text: &[u8]) -> Arc<Mutex<TermState>> {
 }
 
 fn whole(state: &Mutex<TermState>) -> Ask {
-    let s = state.lock();
-    let mut starts = Vec::new();
-    s.row_starts(&mut starts);
-    let last = starts.last().expect("a row");
     Ask::Text {
-        range: PosRange::new(s.oldest(), Pos::new(last.screen, last.line, u32::MAX)),
+        range: crate::query::tests::whole_range(&state.lock()),
         block: false,
     }
 }

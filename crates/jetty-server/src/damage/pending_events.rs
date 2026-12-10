@@ -377,18 +377,23 @@ impl PendingEvents {
     /// Removes terminal `t`'s slot: it has exited. The slot's events are
     /// dropped after the lock is released.
     pub(crate) fn remove(&self, t: TerminalId) {
-        let slot = self.slots.lock().remove(&t);
-        // Overflow no warning reported yet is not lost with the slot.
-        if let Some(slot) = &slot
-            && slot.unreported > 0
-        {
+        if let Some(overflowed) = self.remove_slot(t) {
             tracing::warn!(
                 terminal = t.get(),
-                overflowed = slot.unreported,
+                overflowed,
                 "a terminal's events overflowed their caps and were dropped"
             );
         }
+    }
+
+    /// [`remove`](Self::remove), returning the overflow a warning is due for
+    /// instead of logging it: what no warning reported yet, plus what was
+    /// merged but not yet taken.
+    fn remove_slot(&self, t: TerminalId) -> Option<usize> {
+        let slot = self.slots.lock().remove(&t)?;
+        let overflowed = slot.unreported + slot.dropped.overflowed;
         drop(slot);
+        (overflowed > 0).then_some(overflowed)
     }
 
     /// Whether terminal `t` has a slot.
@@ -457,6 +462,11 @@ mod tests {
     }
 
     /// What a take dropped: `coalesced` replaced, `overflowed` lost.
+    /// Merges `n` marks over the mark cap.
+    fn flood(p: &PendingEvents, t: TerminalId, n: i32) {
+        p.merge(t, (0..256 + n).map(mark).collect());
+    }
+
     fn drops(coalesced: usize, overflowed: usize) -> Drops {
         Drops {
             coalesced,
@@ -620,9 +630,6 @@ mod tests {
         let (a, b) = (TerminalId::from(1), TerminalId::from(2));
         let t0 = Instant::now();
         let at = |s: u64| t0 + Duration::from_secs(s);
-        let flood = |p: &PendingEvents, t: TerminalId, n: i32| {
-            p.merge(t, (0..256 + n).map(mark).collect());
-        };
         let mut out = Vec::new();
 
         // Coalescing alone never warns.
@@ -814,5 +821,28 @@ mod tests {
         p.remove(t);
         assert!(!p.holds(t));
         assert_eq!(taken(&p, t), (Vec::new(), Drops::default()));
+    }
+
+    #[test]
+    fn a_removed_slot_reports_overflow_not_yet_taken_or_warned() {
+        let p = PendingEvents::default();
+        let (a, b) = (TerminalId::from(1), TerminalId::from(2));
+        let mut out = Vec::new();
+        let now = Instant::now();
+        // Overflow merged and never taken.
+        flood(&p, a, 5);
+        assert_eq!(p.remove_slot(a), Some(5));
+        // Overflow taken but its warning withheld (inside the interval),
+        // plus more merged since.
+        flood(&p, b, 2);
+        assert_eq!(p.take_at(b, &mut out, now), (drops(0, 2), Some(2)));
+        flood(&p, b, 3);
+        assert_eq!(p.take_at(b, &mut out, now), (drops(0, 3), None));
+        flood(&p, b, 4);
+        assert_eq!(p.remove_slot(b), Some(7));
+        // Coalescing alone, and an unknown terminal, warn of nothing.
+        p.merge(a, vec![TermEvent::Bell, TermEvent::Bell]);
+        assert_eq!(p.remove_slot(a), None);
+        assert_eq!(p.remove_slot(a), None);
     }
 }

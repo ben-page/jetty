@@ -536,6 +536,22 @@ mod tests {
         assert!(!r.stopped.contains(&gone));
     }
 
+    /// `term_panicked` itself ignores a terminal already stopped (a report
+    /// dropped on the way in never reaches it, so this calls it directly).
+    #[test]
+    fn term_panicked_does_not_stop_a_stopped_terminal_again() {
+        use std::sync::atomic::Ordering;
+
+        let mut r = crate::router::test_support::router();
+        let term = t(5);
+        let (io, kills) = crate::router::test_support::kill_counting();
+        r.terms.insert(term, io);
+        r.term_panicked(term, "snapshot");
+        assert_eq!(kills.load(Ordering::SeqCst), 1);
+        r.term_panicked(term, "query");
+        assert_eq!(kills.load(Ordering::SeqCst), 1, "killed once");
+    }
+
     /// The blamed terminal's stop panics too: its notice drops a window
     /// whose session ended, and that detach reads the terminal's folder
     /// (here, the panic). The second panic does not escape: everything is
