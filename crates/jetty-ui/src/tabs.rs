@@ -41,11 +41,10 @@ const MARK_R: f32 = 4.0;
 /// Titles longer than this many characters are cut with an ellipsis.
 const MAX_TITLE: usize = 32;
 
-/// The drag-and-drop payload of a dragged tab.
+/// The drag-and-drop payload of a dragged tab. It names the tab, not its
+/// index: the tab list can change before the release (see [`drop_command`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TabDrag {
-    /// The tab's index in the bar.
-    pub index: usize,
     /// The tab.
     pub tab: TabId,
 }
@@ -243,7 +242,7 @@ pub fn tab_bar(
                         full_title: &tabs[i].title,
                         width: widths[i] - GAP,
                         active: i == active,
-                        count: tabs.len(),
+                        tabs,
                         deco: decos.get(i).unwrap_or(&none),
                         marker: marker(tabs[i].status),
                         message: tab_message(&tabs[i], terminals),
@@ -300,7 +299,8 @@ struct TabInput<'a> {
     full_title: &'a str,
     width: f32,
     active: bool,
-    count: usize,
+    /// This frame's tab list (the tab is `tabs[index]`).
+    tabs: &'a [TabView],
     deco: &'a TabDeco,
     marker: Option<Marker>,
     message: Option<&'a str>,
@@ -419,6 +419,20 @@ fn click_command(index: usize, slot: Rect, pos: Option<egui::Pos2>) -> Command {
     }
 }
 
+/// A tab widget's id: from its [`TabId`], not its position, so its hover,
+/// drag and open menu follow the tab when the list changes.
+fn tab_widget_id(tab: TabId) -> egui::Id {
+    egui::Id::unique(("jetty-tab", tab))
+}
+
+/// What dropping the dragged tab `dragged` on the tab at index `to` does:
+/// it moves the dragged tab from its index in `tabs`, this frame's list. A
+/// tab dropped on itself, or one no longer in the list, moves nothing.
+fn drop_command(tabs: &[TabView], dragged: TabId, to: usize) -> Option<Command> {
+    let from = tabs.iter().position(|t| t.id == dragged)?;
+    (from != to).then_some(Command::MoveTab { from, to })
+}
+
 /// Draws one tab; returns its rect and the command given to it, if any.
 fn draw_tab(
     ui: &mut Ui,
@@ -427,7 +441,8 @@ fn draw_tab(
     colors: &ChromeColors,
     workspaces: &[SwitcherEntry],
 ) -> (Rect, Option<Command>) {
-    let (rect, resp) = ui.allocate_exact_size(vec2(tab.width, TAB_H), Sense::CLICK | Sense::DRAG);
+    let (_, rect) = ui.allocate_space(vec2(tab.width, TAB_H));
+    let resp = ui.interact(rect, tab_widget_id(tab.id), Sense::CLICK | Sense::DRAG);
     let hovered = resp.hovered();
     paint_tab_face(ui.painter(), rect, tab, hovered, font, colors);
     let painter = ui.painter();
@@ -453,21 +468,15 @@ fn draw_tab(
     if resp.middle_clicked() {
         picked = Some(Command::CloseTab(tab.index));
     }
-    resp.dnd_set_drag_payload(TabDrag {
-        index: tab.index,
-        tab: tab.id,
-    });
+    resp.dnd_set_drag_payload(TabDrag { tab: tab.id });
     if let Some(drag) = resp.dnd_release_payload::<TabDrag>()
-        && drag.index != tab.index
+        && let Some(c) = drop_command(tab.tabs, drag.tab, tab.index)
     {
-        picked = Some(Command::MoveTab {
-            from: drag.index,
-            to: tab.index,
-        });
+        picked = Some(c);
     }
     if resp
         .dnd_hover_payload::<TabDrag>()
-        .is_some_and(|d| d.index != tab.index)
+        .is_some_and(|d| d.tab != tab.id)
     {
         ui.painter().rect_stroke(
             rect,
@@ -481,7 +490,7 @@ fn draw_tab(
     egui::Popup::context_menu(&resp)
         .style(styles.popup.clone())
         .show(|ui| {
-            let (index, count) = (tab.index, tab.count);
+            let (index, count) = (tab.index, tab.tabs.len());
             if let Some(c) = tab_menu(
                 ui,
                 index,
@@ -644,16 +653,106 @@ mod tests {
         assert_eq!(slot.width(), MARK_W);
     }
 
-    /// A bar drawn in real frames, with what the tests look at.
+    /// A bar drawn in real frames (Inter installed) in a window 600 wide,
+    /// with what the tests look at.
     struct Bar {
         ctx: egui::Context,
         cache: TabBarCache,
+        style: TabStyle,
+        decos: Vec<TabDeco>,
+        /// Where each tab was drawn in the last frame, in index order.
         rects: Vec<Rect>,
         /// The shapes of the last frame.
         shapes: Vec<egui::epaint::ClippedShape>,
+        /// egui's clock at the last frame, in seconds.
+        time: f64,
     }
 
+    /// One frame of a [`Bar`]: the tab list it draws, the active tab,
+    /// egui's clock and the input events.
+    struct BarFrame<'a> {
+        tabs: &'a [TabView],
+        active: usize,
+        time: f64,
+        events: Vec<egui::Event>,
+    }
+
+    /// The time between two [`Bar::step`] frames.
+    const STEP: f64 = 1.0 / 60.0;
+
     impl Bar {
+        fn new(style: TabStyle, decos: &[TabDeco]) -> Self {
+            let ctx = egui::Context::default();
+            ctx.set_fonts(chrome::fonts());
+            Self {
+                ctx,
+                cache: TabBarCache::default(),
+                style,
+                decos: decos.to_vec(),
+                rects: Vec::new(),
+                shapes: Vec::new(),
+                time: 0.0,
+            }
+        }
+
+        /// Runs `tab_bar` for one frame; returns what it picked.
+        fn frame(&mut self, f: BarFrame<'_>) -> Option<Command> {
+            let colors = chrome::chrome_colors(&jetty_config::ColorScheme::default());
+            let terminals = HashMap::new();
+            let panel = |_| PanelItem::default();
+            let mut picked = None;
+            let mut out = self.ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 400.0))),
+                    time: Some(f.time),
+                    events: f.events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let model = TabBarModel {
+                        tabs: f.tabs,
+                        decos: &self.decos,
+                        active: f.active,
+                        style: self.style,
+                        profiles: &[],
+                        shortcuts: &NewShortcuts::default(),
+                        focused: None,
+                        workspaces: &[],
+                        terminals: &terminals,
+                        panel: &panel,
+                        colors: &colors,
+                        window_mode: WindowMode::Window,
+                    };
+                    picked = tab_bar(ui, &model, &mut self.cache, &mut self.rects).picked;
+                },
+            );
+            out.textures_delta.clear();
+            self.shapes = out.shapes;
+            self.time = f.time;
+            picked
+        }
+
+        /// Runs a frame [`STEP`] after the last one, with tab 0 active.
+        fn step(&mut self, tabs: &[TabView], events: Vec<egui::Event>) -> Option<Command> {
+            let time = self.time + STEP;
+            self.frame(BarFrame {
+                tabs,
+                active: 0,
+                time,
+                events,
+            })
+        }
+
+        /// The rect of the text `text` the last frame drew, anywhere.
+        fn text_rect(&self, text: &str) -> Option<Rect> {
+            self.shapes.iter().find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == text => {
+                    Some(Rect::from_min_size(t.pos, t.galley.size()))
+                }
+                _ => None,
+            })
+        }
+
         fn rows(&self) -> Vec<Vec<usize>> {
             self.cache
                 .rows
@@ -701,53 +800,183 @@ mod tests {
     /// Runs `tab_bar` in a real frame (Inter installed) for the ten
     /// `TITLES` in a bar 600 wide.
     fn draw_bar(active: usize, status: Option<StatusView>, decos: &[TabDeco]) -> Bar {
-        let ctx = egui::Context::default();
-        ctx.set_fonts(chrome::fonts());
-        let colors = chrome::chrome_colors(&jetty_config::ColorScheme::default());
         let mut all = tabs(&TITLES);
         if let Some(s) = status {
             all[3].status = s;
         }
-        let terminals = HashMap::new();
-        let panel = |_| PanelItem::default();
-        let mut cache = TabBarCache::default();
-        let mut rects = Vec::new();
-        let mut shapes = Vec::new();
-        let mut run = |ctx: &egui::Context| {
-            let mut out = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 400.0))),
-                    ..Default::default()
-                },
-                |ui| {
-                    let model = TabBarModel {
-                        tabs: &all,
-                        decos,
-                        active,
-                        style: TabStyle::Wrap,
-                        profiles: &[],
-                        shortcuts: &NewShortcuts::default(),
-                        focused: None,
-                        workspaces: &[],
-                        terminals: &terminals,
-                        panel: &panel,
-                        colors: &colors,
-                        window_mode: WindowMode::Window,
-                    };
-                    tab_bar(ui, &model, &mut cache, &mut rects);
-                },
-            );
-            out.textures_delta.clear();
-            shapes = out.shapes;
-        };
-        run(&ctx); // installs the fonts
-        run(&ctx);
-        Bar {
-            ctx,
-            cache,
-            rects,
-            shapes,
+        let mut bar = Bar::new(TabStyle::Wrap, decos);
+        for _ in 0..2 {
+            // The first frame installs the fonts.
+            bar.frame(BarFrame {
+                tabs: &all,
+                active,
+                time: 0.0,
+                events: Vec::new(),
+            });
         }
+        bar
+    }
+
+    /// Five tabs, ids 0 to 4. Tabs 3 and 4 share a title: the tab that
+    /// slides into position 3 looks like the one that left it.
+    fn five_tabs() -> Vec<TabView> {
+        tabs(&["zsh", "vim", "htop", "zsh", "zsh"])
+    }
+
+    /// A bar of `list`, after the frames that install the fonts.
+    fn bar_of(list: &[TabView]) -> Bar {
+        let mut bar = Bar::new(TabStyle::Wrap, &[]);
+        bar.step(list, Vec::new());
+        bar.step(list, Vec::new());
+        bar
+    }
+
+    fn button(pos: egui::Pos2, button: egui::PointerButton, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// Presses on tab `from` of `list` and drags it onto `onto` (a point);
+    /// returns what each frame picked.
+    fn start_drag(
+        bar: &mut Bar,
+        list: &[TabView],
+        from: usize,
+        onto: egui::Pos2,
+    ) -> Vec<Option<Command>> {
+        let at = bar.rects[from].center();
+        vec![
+            bar.step(list, vec![egui::Event::PointerMoved(at)]),
+            bar.step(list, vec![button(at, egui::PointerButton::Primary, true)]),
+            bar.step(list, vec![egui::Event::PointerMoved(at + vec2(10.0, 0.0))]),
+            bar.step(list, vec![egui::Event::PointerMoved(onto)]),
+            bar.step(list, Vec::new()),
+        ]
+    }
+
+    /// Releases the primary button at `at`, after moving there, over two
+    /// frames of `list`; returns what each frame picked.
+    fn release(bar: &mut Bar, list: &[TabView], at: egui::Pos2) -> Vec<Option<Command>> {
+        vec![
+            bar.step(list, vec![egui::Event::PointerMoved(at)]),
+            bar.step(list, vec![button(at, egui::PointerButton::Primary, false)]),
+        ]
+    }
+
+    /// The commands among `picked`.
+    fn commands(picked: Vec<Option<Command>>) -> Vec<Command> {
+        picked.into_iter().flatten().collect()
+    }
+
+    #[test]
+    fn a_drop_moves_the_dragged_tab_after_an_earlier_tab_closes() {
+        let all = five_tabs();
+        let mut bar = bar_of(&all);
+        let first = bar.rects[0].center();
+        let mut picked = start_drag(&mut bar, &all, 3, first);
+        // Tab 1's shell exits before the release: the dragged tab (id 3)
+        // is now at index 2, and the other "zsh" (id 4) at index 3.
+        let mut closed = all.clone();
+        closed.remove(1);
+        picked.push(bar.step(&closed, Vec::new()));
+        picked.extend(release(&mut bar, &closed, first));
+        assert_eq!(commands(picked), vec![Command::MoveTab { from: 2, to: 0 }]);
+    }
+
+    #[test]
+    fn a_drop_moves_the_dragged_tab_after_a_tab_is_inserted_before_it() {
+        let all = five_tabs();
+        let mut bar = bar_of(&all);
+        let first = bar.rects[0].center();
+        let mut picked = start_drag(&mut bar, &all, 3, first);
+        // Promote Pane to Tab inserts a "zsh" tab (id 9) first: the dragged
+        // tab is now at index 4, and the drop lands on the new tab.
+        let mut inserted = all.clone();
+        inserted.insert(0, tabs(&["zsh"]).remove(0));
+        inserted[0].id = TabId::from(9);
+        picked.push(bar.step(&inserted, Vec::new()));
+        let onto = bar.rects[0].center();
+        picked.extend(release(&mut bar, &inserted, onto));
+        assert_eq!(commands(picked), vec![Command::MoveTab { from: 4, to: 0 }]);
+    }
+
+    #[test]
+    fn a_drag_whose_tab_is_gone_drops_nothing() {
+        let all = five_tabs();
+        let mut bar = bar_of(&all);
+        let first = bar.rects[0].center();
+        let mut picked = start_drag(&mut bar, &all, 3, first);
+        // The dragged tab's own shell exits before the release.
+        let mut closed = all.clone();
+        closed.remove(3);
+        picked.push(bar.step(&closed, Vec::new()));
+        picked.extend(release(&mut bar, &closed, first));
+        assert_eq!(commands(picked), Vec::<Command>::new());
+    }
+
+    /// Right-clicks tab `index` of `list` and draws its menu; returns what
+    /// each frame picked.
+    fn open_menu(bar: &mut Bar, list: &[TabView], index: usize) -> Vec<Option<Command>> {
+        let at = bar.rects[index].center();
+        let picked = vec![
+            bar.step(list, vec![egui::Event::PointerMoved(at)]),
+            bar.step(list, vec![button(at, egui::PointerButton::Secondary, true)]),
+            bar.step(
+                list,
+                vec![button(at, egui::PointerButton::Secondary, false)],
+            ),
+            bar.step(list, Vec::new()),
+        ];
+        assert!(bar.text_rect("Close").is_some(), "the tab menu is open");
+        picked
+    }
+
+    /// Clicks the menu entry `entry` of the last frame; returns what each
+    /// frame picked.
+    fn click_entry(bar: &mut Bar, list: &[TabView], entry: &str) -> Vec<Option<Command>> {
+        let at = bar
+            .text_rect(entry)
+            .unwrap_or_else(|| panic!("no menu entry {entry:?}"))
+            .center();
+        vec![
+            bar.step(list, vec![egui::Event::PointerMoved(at)]),
+            bar.step(list, vec![button(at, egui::PointerButton::Primary, true)]),
+            bar.step(list, vec![button(at, egui::PointerButton::Primary, false)]),
+        ]
+    }
+
+    #[test]
+    fn an_open_tab_menu_stays_on_its_tab() {
+        let all = five_tabs();
+        let mut bar = bar_of(&all);
+        let mut picked = open_menu(&mut bar, &all, 3);
+        // Tab 1 closes while the menu is open: its tab (id 3) is now at
+        // index 2, and the other "zsh" (id 4) slides into index 3.
+        let mut closed = all.clone();
+        closed.remove(1);
+        picked.push(bar.step(&closed, Vec::new()));
+        assert!(bar.text_rect("Close").is_some(), "the menu is still open");
+        picked.extend(click_entry(&mut bar, &closed, "Close"));
+        assert_eq!(commands(picked), vec![Command::CloseTab(2)]);
+    }
+
+    #[test]
+    fn a_tab_menu_whose_tab_closes_closes() {
+        let all = five_tabs();
+        let mut bar = bar_of(&all);
+        let mut picked = open_menu(&mut bar, &all, 3);
+        // The menu's own tab closes; the other "zsh" slides into its place.
+        let mut closed = all.clone();
+        closed.remove(3);
+        picked.push(bar.step(&closed, Vec::new()));
+        picked.push(bar.step(&closed, Vec::new()));
+        assert!(!egui::Popup::is_any_open(&bar.ctx), "the menu closed");
+        assert_eq!(bar.text_rect("Close"), None, "no menu is drawn");
+        assert_eq!(commands(picked), Vec::<Command>::new());
     }
 
     /// The cached widths and the wrapped rows of a bar.
