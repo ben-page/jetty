@@ -311,6 +311,46 @@ pub(crate) fn predicted_key(k: KeypadKey) -> Option<Key> {
     })
 }
 
+/// Whether a press of `k` is followed by a `Text` event (egui-winit 0.38 over winit 0.30), so the key router waits
+/// for it. The rule: a key whose keysym types a printable character does; a key with no character (Begin, the
+/// navigation keys) or a control character egui drops (Keypad Enter's carriage return, as for the main Enter) does
+/// not, and goes at once. Re-checked with [`predicted_key`] on every eframe upgrade (ADR-0033); a wrong `true` drops
+/// the key's press, a wrong `false` sends it without its text.
+pub(crate) fn keypad_types_text(k: KeypadKey) -> bool {
+    use KeypadKey as K;
+    match k {
+        K::Kp0
+        | K::Kp1
+        | K::Kp2
+        | K::Kp3
+        | K::Kp4
+        | K::Kp5
+        | K::Kp6
+        | K::Kp7
+        | K::Kp8
+        | K::Kp9
+        | K::Decimal
+        | K::Divide
+        | K::Multiply
+        | K::Subtract
+        | K::Add
+        | K::Equal
+        | K::Separator => true,
+        K::Enter
+        | K::Begin
+        | K::Left
+        | K::Right
+        | K::Up
+        | K::Down
+        | K::PageUp
+        | K::PageDown
+        | K::Home
+        | K::End
+        | K::Insert
+        | K::Delete => false,
+    }
+}
+
 /// The text egui reports for a keypad key it has no `Key` for (Keypad `*`), or `None` for a key [`predicted_key`]
 /// names. Re-checked with that table on every eframe upgrade (ADR-0033).
 pub(crate) fn keypad_text(k: KeypadKey) -> Option<&'static str> {

@@ -8,10 +8,10 @@ use egui::{Event, Key, Modifiers};
 use jetty_config::{Action, Chord};
 use jetty_core::FocusDir;
 use jetty_platform::{KeyMods, KeypadKey};
-use jetty_protocol::{KeyCode, KeyEvent, KeyKind, KeyName, MAX_KEY_TEXT, Modes, MouseMode, Pos};
+use jetty_protocol::{KeyCode, KeyEvent, KeyKind, MAX_KEY_TEXT, Modes, MouseMode, Pos};
 
 use crate::input::{egui_mod_bits, key_event, keypad_name, may_type_text, platform_mod_bits};
-use crate::key_tags::{KeyTagger, KeypadTag, TextKeypad};
+use crate::key_tags::{KeyTagger, KeypadTag, TextKeypad, keypad_types_text};
 use crate::selection::SelKind;
 
 /// What one input event turned into.
@@ -38,7 +38,7 @@ struct WaitingPress {
     mods: Modifiers,
     kind: KeyKind,
     /// The keypad key it goes as, when the key tap says egui's `key` is a keypad key (ADR-0033).
-    keypad: Option<KeyName>,
+    keypad: Option<KeypadKey>,
     /// The modifier bits only the key tap knows (Super, Hyper, Meta, the locks), added to egui's.
     platform: u8,
 }
@@ -48,7 +48,7 @@ struct WaitingPress {
 struct HeldPress {
     event: KeyEvent,
     /// The keypad key it went as: its repeats go as that key too.
-    keypad: Option<KeyName>,
+    keypad: Option<KeypadKey>,
 }
 
 /// Turns egui input events into shortcuts and key events.
@@ -148,7 +148,7 @@ impl KeyRouter {
                 } else {
                     (
                         KeyKind::Press,
-                        tag.map(|t| keypad_name(t.key)),
+                        tag.map(|t| t.key),
                         tag.map_or(tagger.mods_now(), |t| Some(t.mods)),
                     )
                 };
@@ -234,7 +234,7 @@ impl KeyRouter {
         if let Some(shortcut) = shortcut(press, bindings, profile_bindings) {
             self.suppress_text = true;
             out.push(shortcut);
-        } else if may_type_text(press.key) && !press.mods.ctrl {
+        } else if types_text(press) && !press.mods.ctrl {
             self.suppress_text = false;
             self.waiting = Some(press);
         } else {
@@ -298,8 +298,8 @@ impl KeyRouter {
             return;
         };
         event.mods |= press.platform;
-        if let Some(name) = press.keypad {
-            event.key = KeyCode::Named(name);
+        if let Some(k) = press.keypad {
+            event.key = KeyCode::Named(keypad_name(k));
             // Both describe a character key.
             event.shifted = None;
             event.base_layout = None;
@@ -313,6 +313,14 @@ impl KeyRouter {
         );
         out.push(Routed::Key(event));
     }
+}
+
+/// Whether a `Text` event follows the press: a keypad key's says (Keypad Begin, egui's `Num5`, types none), else egui's
+/// key's.
+fn types_text(press: WaitingPress) -> bool {
+    press
+        .keypad
+        .map_or_else(|| may_type_text(press.key), keypad_types_text)
 }
 
 /// The shortcut a key press fires, if any: an action, else a profile.
@@ -528,6 +536,7 @@ mod tests {
     use crate::key_tags::FakeTap;
     use jetty_config::default_bindings;
     use jetty_platform::{KeyMods, KeypadKey};
+    use jetty_protocol::KeyName;
 
     #[test]
     fn middle_click_pastes_primary_unless_reporting() {
@@ -1159,6 +1168,29 @@ mod tests {
                 keypad(KeyName::KpLeft, 0, KeyKind::Press, ""),
                 keypad(KeyName::KpLeft, 0, KeyKind::Repeat, ""),
                 keypad(KeyName::KpLeft, 0, KeyKind::Release, ""),
+            ]
+        );
+    }
+
+    #[test]
+    fn keypad_begin_types_nothing_so_it_goes_at_once() {
+        // Keypad 5 with Num Lock off (or Shift+Keypad 5 with it on) is KP_Begin: egui's Num5, with no `Text`.
+        let none = Modifiers::NONE;
+        let begin = KeypadTag {
+            key: KeypadKey::Begin,
+            mods: KeyMods::EMPTY,
+        };
+        let got = run_tagged(&[
+            (key(Key::Num5, none), Some(begin)),
+            (repeat_of(Key::Num5, Key::Num5), None),
+            (release(Key::Num5, none), None),
+        ]);
+        assert_eq!(
+            got,
+            vec![
+                keypad(KeyName::KpBegin, 0, KeyKind::Press, ""),
+                keypad(KeyName::KpBegin, 0, KeyKind::Repeat, ""),
+                keypad(KeyName::KpBegin, 0, KeyKind::Release, ""),
             ]
         );
     }

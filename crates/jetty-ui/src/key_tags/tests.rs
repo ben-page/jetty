@@ -386,6 +386,19 @@ impl Rig {
 }
 
 #[test]
+fn keypad_keys_wait_for_text_as_their_egui_key_does_except_begin() {
+    // Begin arrives as Num5, a text key, but KP_Begin types nothing: the only keypad key the router must not park.
+    for k in KeypadKey::ALL {
+        let Some(key) = predicted_key(k) else {
+            assert!(keypad_types_text(k), "{k:?} arrives as its text");
+            continue;
+        };
+        let expected = crate::input::may_type_text(key) && k != KeypadKey::Begin;
+        assert_eq!(keypad_types_text(k), expected, "{k:?} as {key:?}");
+    }
+}
+
+#[test]
 fn every_keypad_key_arrives_as_a_key_or_as_its_text() {
     for k in KeypadKey::ALL {
         assert!(

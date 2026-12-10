@@ -103,6 +103,24 @@ fn a_keypad_repeat_and_release_name_the_keypad_key() {
 }
 
 #[test]
+fn keypad_begin_reaches_the_terminal() {
+    // KP_Begin (Keypad 5, Num Lock off) arrives as egui's Num5 and types no text.
+    let tap = FakeTap::default();
+    let mut app = ClientApp::with_key_tap(&tap);
+    let begin = KeyCode::Named(KeyName::KpBegin);
+    tap.push(KeyRecord {
+        mods: KeyMods::EMPTY,
+        ..record(KeypadKey::Begin, KP5)
+    });
+    app.key_frame(vec![key(Key::Num5, true, false)]);
+    app.key_frame(vec![key(Key::Num5, false, false)]);
+    assert_eq!(
+        keys_to(&app.take_sent(), term(1)),
+        [press(begin, ""), (KeyKind::Release, begin, String::new())]
+    );
+}
+
+#[test]
 fn keypad_enter_still_fires_a_binding_on_enter() {
     let tap = FakeTap::default();
     let mut app = ClientApp::with_key_tap(&tap);
