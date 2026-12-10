@@ -151,6 +151,15 @@ impl AgentAdapter for ClaudeCodeAdapter {
         monitor::ClaudeMonitor::start(&self.config.config_dir, cx)
     }
 
+    /// The `projects` and `sessions` folders of the config folder; `None` for a path that is
+    /// not UTF-8 (nothing readable then).
+    fn file_roots(&self) -> Vec<String> {
+        ["projects", "sessions"]
+            .iter()
+            .filter_map(|d| self.config.config_dir.join(d).to_str().map(str::to_owned))
+            .collect()
+    }
+
     /// Per-process hooks: `--settings <hooks block>` running the plain hook command.
     fn launch_plan(&self, _req: &LaunchRequest) -> Option<LaunchPlan> {
         if self.hook_argv.is_empty() {
@@ -207,6 +216,14 @@ mod tests {
     use super::*;
     use jetty_core::ids::TerminalId;
     use serde_json::Value;
+
+    #[test]
+    fn the_file_roots_are_the_projects_and_sessions_folders() {
+        assert_eq!(
+            adapter().file_roots(),
+            ["/home/u/.claude/projects", "/home/u/.claude/sessions"]
+        );
+    }
 
     fn adapter() -> ClaudeCodeAdapter {
         ClaudeCodeAdapter::new(ClaudeConfig {

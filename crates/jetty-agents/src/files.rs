@@ -3,7 +3,7 @@
 
 use std::fs::{File, Metadata};
 use std::io::{self, Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 use jetty_core::agent::AgentInput;
 use jetty_platform::{file_identity, open_read_no_follow, open_read_nonblocking, utf8_entry_names};
@@ -54,6 +54,42 @@ pub(crate) fn read_capped(file: File) -> io::Result<Vec<u8>> {
 /// At most [`MAX_READ`] bytes of the regular file at `path` ([`open_regular`]).
 pub(crate) fn read_regular(path: &Path, symlink: Symlink) -> io::Result<Vec<u8>> {
     read_capped(open_regular(path, symlink)?.0)
+}
+
+/// Resolves `.` and `..` in an absolute `path` without touching the filesystem; `None` for a
+/// relative path, a NUL, or a `..` that climbs above `/`.
+fn lexical(path: &str) -> Option<PathBuf> {
+    let p = Path::new(path);
+    if !p.is_absolute() || path.contains('\0') {
+        return None;
+    }
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::Prefix(_) | Component::RootDir | Component::Normal(_) => out.push(c),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    return None;
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Whether `path` is one of `roots` or inside one, compared lexically by path components
+/// (`projects-evil` is not inside `projects`). A relative path, or one whose `..` climbs above
+/// `/`, is outside every root; with no roots nothing is inside. A symlink is not resolved here:
+/// the open refuses one in the last component.
+pub(crate) fn within_roots(roots: &[String], path: &str) -> bool {
+    let Some(path) = lexical(path) else {
+        return false;
+    };
+    roots
+        .iter()
+        .filter_map(|r| lexical(r))
+        .any(|r| path.starts_with(r))
 }
 
 /// Answers [`AgentOutput::Read`](jetty_core::agent::AgentOutput::Read): a file's bytes, a folder's
@@ -204,6 +240,56 @@ pub(crate) mod tests {
 
     fn s(p: &Path) -> String {
         p.to_str().unwrap().to_owned()
+    }
+
+    fn roots() -> Vec<String> {
+        vec!["/c/projects".into(), "/c/sessions".into()]
+    }
+
+    #[test]
+    fn a_path_is_within_a_root_or_inside_it() {
+        let r = roots();
+        for ok in [
+            "/c/projects",
+            "/c/projects/",
+            "/c/projects/a/b.jsonl",
+            "/c/projects/a/../b.jsonl",
+            "/c/./projects/a",
+            "/c/sessions/42.json",
+        ] {
+            assert!(within_roots(&r, ok), "{ok}");
+        }
+    }
+
+    #[test]
+    fn a_path_outside_every_root_is_not_within() {
+        let r = roots();
+        for bad in [
+            "/c/projects/../secret",
+            "/c/projects/../../etc/passwd",
+            "/c/projects-evil/a",
+            "/c",
+            "/",
+            "/../c/projects",
+            "projects/a",
+            "c/projects/a",
+            "",
+            "/c/projects/\0",
+        ] {
+            assert!(!within_roots(&r, bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn no_roots_contain_nothing() {
+        assert!(!within_roots(&[], "/c/projects"));
+        assert!(!within_roots(&[], "/"));
+    }
+
+    #[test]
+    fn a_root_is_normalised_and_a_relative_root_matches_nothing() {
+        assert!(within_roots(&["/c/x/../projects/".into()], "/c/projects/a"));
+        assert!(!within_roots(&["projects".into()], "projects/a"));
     }
 
     #[test]

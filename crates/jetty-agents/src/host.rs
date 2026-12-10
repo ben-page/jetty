@@ -120,13 +120,15 @@ impl ProcessLookup for SystemProcesses {
     }
 }
 
-/// An adapter with the id and name read once at start, so no later lookup can reach a panicking
-/// adapter.
+/// An adapter with the id, name and file roots read once at start, so no later lookup can reach
+/// a panicking adapter.
 #[derive(Clone)]
 pub(crate) struct Registered {
     pub(crate) adapter: Arc<dyn AgentAdapter>,
     pub(crate) id: AdapterId,
     pub(crate) name: String,
+    /// The folders its monitors may read and watch (ADR-0019); none if reading them panicked.
+    pub(crate) roots: Arc<[String]>,
 }
 
 impl Registered {
@@ -135,7 +137,13 @@ impl Registered {
         let (id, name) = guarded("adapter identity", || {
             (adapter.id(), adapter.display_name())
         })?;
-        Some(Self { adapter, id, name })
+        let roots = guarded("file roots", || adapter.file_roots()).unwrap_or_default();
+        Some(Self {
+            adapter,
+            id,
+            name,
+            roots: roots.into(),
+        })
     }
 
     /// Writes the adapter's global integration into its settings file: the path written, or
@@ -432,6 +440,7 @@ impl HostThread {
             adapter,
             detection,
             monitor,
+            roots: Arc::clone(&a.roots),
             watches: Vec::new(),
         });
         self.sink.event(AgentEvent::Detected {

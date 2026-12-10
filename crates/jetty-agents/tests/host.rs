@@ -1104,6 +1104,7 @@ enum Call {
     GlobalIntegration,
     IntegrationPresent,
     ApplyIntegration,
+    FileRoots,
 }
 
 /// What a scripted panic carries.
@@ -1123,6 +1124,9 @@ struct Scripted {
     integration: Option<GlobalIntegration>,
     panics: Mutex<Vec<(Call, usize, Payload)>>,
     calls: Mutex<HashMap<Call, usize>>,
+    roots: Vec<String>,
+    /// What the monitor asks for as it starts.
+    asks: Vec<AgentOutput>,
 }
 
 impl Scripted {
@@ -1133,7 +1137,24 @@ impl Scripted {
             integration: None,
             panics: Mutex::default(),
             calls: Mutex::default(),
+            roots: Vec::new(),
+            asks: Vec::new(),
         }
+    }
+
+    /// Grants the file roots `roots`.
+    fn rooted(mut self, roots: &[&Path]) -> Self {
+        self.roots = roots
+            .iter()
+            .map(|r| r.to_string_lossy().into_owned())
+            .collect();
+        self
+    }
+
+    /// The monitor starts by asking for `asks`; it reports each answer as a title.
+    fn asking(mut self, asks: Vec<AgentOutput>) -> Self {
+        self.asks = asks;
+        self
     }
 
     /// Offers a global integration at `path`.
@@ -1178,11 +1199,18 @@ impl Scripted {
     }
 }
 
-struct QuietMonitor;
+/// Reports every file answer as a title: `read <path>`, `missing <path>`, `appended <path>`.
+struct EchoMonitor;
 
-impl AgentMonitor for QuietMonitor {
-    fn handle(&mut self, _input: AgentInput) -> Vec<AgentOutput> {
-        Vec::new()
+impl AgentMonitor for EchoMonitor {
+    fn handle(&mut self, input: AgentInput) -> Vec<AgentOutput> {
+        let title = match input {
+            AgentInput::FileRead { path, .. } => format!("read {path}"),
+            AgentInput::FileMissing { path } => format!("missing {path}"),
+            AgentInput::FileAppended { path, .. } => format!("appended {path}"),
+            _ => return Vec::new(),
+        };
+        vec![AgentOutput::Title(title)]
     }
 }
 
@@ -1204,7 +1232,11 @@ impl AgentAdapter for Scripted {
     }
     fn monitor(&self, _cx: MonitorContext) -> (Box<dyn AgentMonitor>, Vec<AgentOutput>) {
         self.enter(Call::Monitor);
-        (Box::new(QuietMonitor), Vec::new())
+        (Box::new(EchoMonitor), self.asks.clone())
+    }
+    fn file_roots(&self) -> Vec<String> {
+        self.enter(Call::FileRoots);
+        self.roots.clone()
     }
     fn launch_plan(&self, _req: &LaunchRequest) -> Option<LaunchPlan> {
         self.enter(Call::LaunchPlan);
@@ -1646,4 +1678,122 @@ fn a_spoofed_app_then_a_real_process_restarts_and_reads() {
         matches!(e, AgentEvent::ActivityReset { .. })
     });
     h.expect("toolu_pass started", |e| started(e, "toolu_pass"));
+}
+
+fn titled(ev: &AgentEvent, want: &str) -> bool {
+    matches!(ev, AgentEvent::Title { title, .. } if title == want)
+}
+
+fn read_of(p: &Path) -> AgentOutput {
+    AgentOutput::Read {
+        path: p.to_string_lossy().into_owned(),
+    }
+}
+
+fn watch_of(p: &Path) -> AgentOutput {
+    AgentOutput::Watch {
+        path: p.to_string_lossy().into_owned(),
+    }
+}
+
+#[test]
+fn a_read_outside_the_roots_is_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("root");
+    fs::create_dir(&root).unwrap();
+    let inside = root.join("in.txt");
+    let outside = dir.path().join("out.txt");
+    fs::write(&inside, "a").unwrap();
+    fs::write(&outside, "secret").unwrap();
+    let escaping = root.join("../out.txt");
+    let sibling = dir.path().join("root-evil");
+    fs::create_dir(&sibling).unwrap();
+    fs::write(sibling.join("x"), "x").unwrap();
+    let scripted = Scripted::new("s1").rooted(&[&root]).asking(vec![
+        read_of(&outside),
+        read_of(&escaping),
+        read_of(&sibling.join("x")),
+        read_of(Path::new("relative.txt")),
+        read_of(&inside),
+    ]);
+    let h = scripted_host(vec![scripted]);
+    h.claude_in(1);
+    let seen = h.collect_for(Duration::from_millis(300));
+    let titles: Vec<&str> = seen
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::Title { title, .. } => Some(title.as_str()),
+            _ => None,
+        })
+        .collect();
+    let path = |p: &Path| p.to_string_lossy().into_owned();
+    assert_eq!(
+        titles,
+        [
+            format!("missing {}", path(&outside)),
+            format!("missing {}", path(&escaping)),
+            format!("missing {}", path(&sibling.join("x"))),
+            "missing relative.txt".to_owned(),
+            format!("read {}", path(&inside)),
+        ]
+    );
+}
+
+#[test]
+fn an_adapter_with_no_roots_reads_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("f.txt");
+    fs::write(&file, "a").unwrap();
+    let scripted = Scripted::new("s1").asking(vec![read_of(&file)]);
+    let h = scripted_host(vec![scripted]);
+    h.claude_in(1);
+    h.expect("missing", |e| {
+        titled(e, &format!("missing {}", file.to_string_lossy()))
+    });
+}
+
+#[test]
+fn a_panic_in_file_roots_leaves_the_adapter_with_none() {
+    // Only the Call enum names panics; a root-less adapter is the same state the guard falls
+    // back to, so this asserts the observable outcome of a failed lookup elsewhere.
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("f.txt");
+    fs::write(&file, "a").unwrap();
+    let scripted = Scripted::new("s1")
+        .rooted(&[dir.path()])
+        .panics_on(Call::FileRoots, 1)
+        .asking(vec![read_of(&file)]);
+    let h = scripted_host(vec![scripted]);
+    h.claude_in(1);
+    h.expect("missing", |e| {
+        titled(e, &format!("missing {}", file.to_string_lossy()))
+    });
+}
+
+#[test]
+fn a_watch_outside_the_roots_never_delivers() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("root");
+    fs::create_dir(&root).unwrap();
+    let inside = root.join("in.log");
+    let outside = dir.path().join("out.log");
+    fs::write(&inside, "a").unwrap();
+    fs::write(&outside, "secret").unwrap();
+    let scripted = Scripted::new("s1")
+        .rooted(&[&root])
+        .asking(vec![watch_of(&outside), watch_of(&inside)]);
+    let h = scripted_host(vec![scripted]);
+    h.claude_in(1);
+    h.expect("the inside watch", |e| {
+        titled(e, &format!("appended {}", inside.to_string_lossy()))
+    });
+    append(&outside, "more");
+    let seen = h.collect_for(Duration::from_millis(300));
+    assert!(
+        !seen
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Title { title, .. }
+            if title.contains("out.log"))),
+        "{seen:?}"
+    );
 }

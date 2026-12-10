@@ -324,6 +324,12 @@ pub trait AgentAdapter: Send + Sync {
     fn integration(&self) -> Option<&dyn AgentIntegration> {
         None
     }
+    /// The absolute folders the adapter's monitors may read and watch, each also covering what
+    /// is inside it. The host reads them once at start and answers a read outside them
+    /// `FileMissing` and starts no such watch (ADR-0019); the default, none, reads nothing.
+    fn file_roots(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// An adapter's global integration: a change to the agent's own settings file, made only with

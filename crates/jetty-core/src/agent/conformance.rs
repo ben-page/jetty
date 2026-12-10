@@ -48,6 +48,13 @@ pub fn adapter_conformance(a: &dyn AgentAdapter, samples: &[DetectContext]) {
         let _ = a.detect(s);
     }
 
+    for root in a.file_roots() {
+        assert!(
+            root.starts_with('/'),
+            "file_roots must be absolute folders: {root:?}"
+        );
+    }
+
     let cx = MonitorContext {
         terminal: TerminalId::from(1),
         cwd: None,
@@ -381,6 +388,8 @@ mod tests {
         AppliesWithoutPresence,
         /// `reduce_hook` returns its input as is, which need not be one JSON object.
         ReducesToNonObject,
+        /// `file_roots` names a relative folder.
+        RelativeRoot,
     }
 
     struct Flawed {
@@ -432,6 +441,14 @@ mod tests {
         }
         fn integration(&self) -> Option<&dyn AgentIntegration> {
             Some(self)
+        }
+        fn file_roots(&self) -> Vec<String> {
+            let root = if self.flaw == Flaw::RelativeRoot {
+                "state/projects"
+            } else {
+                "/state/projects"
+            };
+            vec![root.into()]
         }
     }
 
@@ -511,6 +528,12 @@ mod tests {
     #[should_panic(expected = "one JSON object")]
     fn reducing_a_hook_to_a_non_object_fails_conformance() {
         adapter_conformance(&flawed(Flaw::ReducesToNonObject), &[]);
+    }
+
+    #[test]
+    #[should_panic(expected = "file_roots must be absolute")]
+    fn a_relative_file_root_fails_conformance() {
+        adapter_conformance(&flawed(Flaw::RelativeRoot), &[]);
     }
 
     #[test]

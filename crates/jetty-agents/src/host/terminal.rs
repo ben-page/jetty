@@ -2,6 +2,7 @@
 
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
 
 use jetty_core::agent::{
     ActivityEvent, AdapterId, AgentInput, AgentMonitor, AgentOutput, Detection, ForegroundProcess,
@@ -30,6 +31,8 @@ pub(super) struct Agent {
     pub(super) adapter: usize,
     pub(super) detection: Detection,
     pub(super) monitor: Box<dyn AgentMonitor>,
+    /// The adapter's file roots: a read or watch outside them is refused.
+    pub(super) roots: Arc<[String]>,
     pub(super) watches: Vec<Watch>,
 }
 
@@ -132,7 +135,14 @@ fn act(out: &mut Out<'_>, agent: &mut Agent, o: AgentOutput, queue: &mut VecDequ
         AgentOutput::Session(session) => out.event(AgentEvent::Session { terminal, session }),
         AgentOutput::Activity(event) => out.activity.push(event),
         AgentOutput::ActivityReset => out.event(AgentEvent::ActivityReset { terminal }),
+        AgentOutput::Read { path } if !files::within_roots(&agent.roots, &path) => {
+            tracing::debug!(path = %path.escape_debug(), "agent read outside its file roots");
+            queue.push_back(AgentInput::FileMissing { path });
+        }
         AgentOutput::Read { path } => queue.push_back(files::read(&path)),
+        AgentOutput::Watch { path } if !files::within_roots(&agent.roots, &path) => {
+            tracing::debug!(path = %path.escape_debug(), "agent watch outside its file roots");
+        }
         AgentOutput::Watch { path } => {
             agent.watches.retain(|w| w.path() != path);
             let mut w = Watch::new(path);
