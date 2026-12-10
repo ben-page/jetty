@@ -1,4 +1,4 @@
-//! Parse throughput of `jetty-vt` on each Plan B payload, for before and after baselines of a fix. The reference engines' arm of
+//! Parse throughput of `jetty-vt` on each bench payload, for before and after baselines of a fix. The reference engines' arm of
 //! this bench is `tools/vt-reference`'s.
 //!
 //! Ids are compared across fixes, so do not rename them.

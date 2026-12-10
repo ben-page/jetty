@@ -1,4 +1,4 @@
-//! Byte streams fed to an engine: targeted cases, the Plan B bench payloads, and random
+//! Byte streams fed to an engine: targeted cases, the bench payloads, and random
 //! escape-sequence streams.
 
 /// One input to a terminal.

@@ -13,8 +13,7 @@
 //! ```
 //!
 //! (`--cmd CMD` replaces `cat FILE` with any shell command.) The drain time
-//! is `e - s`, measured inside the terminal, the same method as the Plan A
-//! gate diagnosis. Prints every run and the median. Every run ends with
+//! is `e - s`, measured inside the terminal. Prints every run and the median. Every run ends with
 //! the sentinel and `read y`, so the shell (and the terminal's reader thread)
 //! stays alive after the timestamps are written; with `--thread-stats` the run
 //! snapshots `/proc/self/task` just before releasing the shell and again once

@@ -10,7 +10,7 @@
 //! references differing. With one reference there is no "references agree" to test, so any difference is a lead; with no
 //! jetty-vt there are no leads. A panic in an engine is a finding. A difference is a lead to judge, not a verdict.
 //! - `conformance`        runs the conformance corpus on all three engines
-//! - `bench`              parse throughput on the Plan B payloads, every engine
+//! - `bench`              parse throughput on the bench payloads, every engine
 //! - `mem <alacritty|rio|jetty-vt>` RSS after 200,000 lines into 10,000 lines of scrollback at 103x28
 //! - `gate [ROUNDS]`      design section 7's speed and memory gate: PASS (exit 0), NOT MEASURED (2) or FAIL (3)
 //!

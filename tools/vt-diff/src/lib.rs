@@ -76,7 +76,7 @@ pub enum Command {
     Bench,
     /// jetty-vt's memory.
     Mem,
-    /// A hash of jetty-vt's snapshot after each Plan B payload.
+    /// A hash of jetty-vt's snapshot after each bench payload.
     Fingerprint,
     /// Feeds jetty-vt `n` random and `n` malformed streams from `seed` and checks the properties of [`fuzz`].
     Fuzz {

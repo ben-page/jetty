@@ -16,7 +16,7 @@ pub const GRID: (usize, usize) = (103, 28);
 /// Lines `mem` feeds into the scrollback.
 pub const MEM_LINES: u32 = 200_000;
 
-/// The Plan B parse payloads at the measurement grid, about 1 MiB each.
+/// The bench parse payloads at the measurement grid, about 1 MiB each.
 #[must_use]
 pub fn payloads() -> Vec<(&'static str, Vec<u8>)> {
     corpus::bench_payloads(GRID.0, GRID.1)
@@ -127,7 +127,7 @@ impl BenchRow {
     }
 }
 
-/// Parse throughput on the Plan B payloads, every engine given (best of seven rounds).
+/// Parse throughput on the bench payloads, every engine given (best of seven rounds).
 #[must_use]
 #[allow(clippy::cast_precision_loss)] // payload sizes are far below 2^52
 pub fn bench(engines: &[Box<dyn EngineUnderTest>]) -> Vec<BenchRow> {
@@ -273,7 +273,7 @@ impl AbRow {
     }
 }
 
-/// Times `b` against the baseline `a` on every Plan B payload, `rounds` interleaved rounds each.
+/// Times `b` against the baseline `a` on every bench payload, `rounds` interleaved rounds each.
 #[must_use]
 pub fn bench_ab(
     a: &dyn EngineUnderTest,

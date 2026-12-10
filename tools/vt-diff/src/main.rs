@@ -2,7 +2,7 @@
 //!
 //! - `conformance`        runs the conformance corpus on jetty-vt
 //! - `uncovered`          v1 inventory rows no case covers, one per line
-//! - `bench`              parse throughput on the Plan B payloads
+//! - `bench`              parse throughput on the bench payloads
 //! - `mem`                RSS after 200,000 lines into 10,000 lines of scrollback at 103x28
 //! - `fingerprint`        a hash of the engine's snapshot after each payload, one per line
 //! - `fuzz [SEED [N]]`    N random and N malformed streams from SEED (defaults 1, 1000); prints each finding with its

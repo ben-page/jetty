@@ -1,4 +1,4 @@
-//! Parse throughput of rio-vt on each Plan B payload, the baseline beside `vt-diff`'s `feed` bench of jetty-vt.
+//! Parse throughput of rio-vt on each bench payload, the baseline beside `vt-diff`'s `feed` bench of jetty-vt.
 //!
 //! Ids are compared across fixes, so do not rename them.
 

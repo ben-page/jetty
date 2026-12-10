@@ -343,8 +343,8 @@ impl ClientApp {
         }
         let zoomed_since = pending.saved_font_px.to_bits() != self.font_px.to_bits();
         let opened = if let Some(file) = file {
-            // The size at opening follows the file like any window's would
-            // (D14): a zoomed one keeps its zoom.
+            // The size at opening follows the file like any window's would:
+            // a zoomed one keeps its zoom.
             let opened = view_settings::next_font_px(
                 pending.opened_font_px,
                 pending.base.font.size_px,
