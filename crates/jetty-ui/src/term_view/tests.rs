@@ -244,6 +244,40 @@ fn selection_survives_a_resize() {
 }
 
 #[test]
+fn a_selection_from_oldest_survives_the_update() {
+    let mut v = view_with(&["abcde", "fghij", "klmno"]);
+    v.oldest = p(7, 3);
+    // A line selection floors its start to offset 0; the request clamps it.
+    let s = sel(p(7, 3), p(8, 2), SelKind::Line);
+    let mut u = next(&[]);
+    u.oldest = p(7, 3);
+    assert!(v.selection_survives(&s, &u));
+    // The head before the anchor.
+    let s = sel(p(8, 2), p(7, 3), SelKind::Line);
+    assert!(v.selection_survives(&s, &u));
+    // Eviction moved `oldest` on since the request: the text is gone.
+    u.oldest = p(7, 5);
+    assert!(!v.selection_survives(&s, &u));
+    // Nothing evicted: oldest at offset 0.
+    v.oldest = p(7, 0);
+    u.oldest = p(7, 0);
+    assert!(v.selection_survives(&sel(p(7, 0), p(8, 2), SelKind::Line), &u));
+}
+
+#[test]
+fn a_selection_from_oldest_is_lost_on_a_screen_switch() {
+    let mut v = view_with(&["abcde", "fghij", "klmno"]);
+    v.oldest = p(7, 3);
+    let s = sel(p(7, 3), p(8, 2), SelKind::Line);
+    let mut u = next(&[]);
+    u.row_starts = (0..3)
+        .map(|i| Pos::new(ScreenView::Alternate, i, 0))
+        .collect();
+    u.oldest = Pos::new(ScreenView::Alternate, 0, 0);
+    assert!(!v.selection_survives(&s, &u));
+}
+
+#[test]
 fn selection_is_lost_when_its_text_is_evicted() {
     let mut v = view_with(&["abcde", "fghij", "klmno"]);
     let s = sel(p(7, 1), p(8, 2), SelKind::Cell);

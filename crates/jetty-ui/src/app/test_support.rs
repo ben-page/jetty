@@ -377,7 +377,13 @@ impl ClientApp {
     pub(super) fn feed(&mut self, events: Vec<Event>) {
         // Each frame is a second after the last, past the double-click window,
         // so two presses on one spot are two single clicks.
-        let time = self.ctx.input(|i| i.time) + 1.0;
+        self.feed_after(1.0, events);
+    }
+
+    /// [`feed`](Self::feed) `dt` seconds after the last frame: a `dt` inside
+    /// the double-click window makes presses on one spot multi-clicks.
+    pub(super) fn feed_after(&mut self, dt: f64, events: Vec<Event>) {
+        let time = self.ctx.input(|i| i.time) + dt;
         self.pass_with(time, events.clone(), |_, _| {});
         self.events = events;
         self.pointer(LayerId::background());

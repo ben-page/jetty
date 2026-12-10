@@ -71,6 +71,20 @@ impl Selection {
         }
     }
 
+    /// [`range`](Self::range) with its start clamped to `oldest`, the oldest
+    /// position the screen still holds: a line selection floors its start
+    /// to offset 0, which is before `oldest` when eviction took the first
+    /// rows of the line. A range wholly before `oldest`, or on another
+    /// screen, is returned as is (it names evicted text).
+    #[must_use]
+    pub fn range_within(&self, oldest: Pos) -> PosRange {
+        let mut range = self.range();
+        if range.start.screen == oldest.screen && range.start < oldest && range.end >= oldest {
+            range.start = oldest;
+        }
+        range
+    }
+
     /// Turns this into a word selection over the span the server found.
     pub fn apply_span(&mut self, range: PosRange) {
         self.kind = SelKind::Word;
@@ -102,6 +116,19 @@ mod tests {
         let range = PosRange::new(p(7, 3), p(8, 1));
         assert_eq!(sel(p(8, 1), p(7, 3), SelKind::Cell).range(), range);
         assert_eq!(sel(p(7, 3), p(8, 1), SelKind::Cell).range(), range);
+    }
+
+    #[test]
+    fn range_within_clamps_the_start_to_the_oldest_position() {
+        let s = sel(p(7, 3), p(8, 1), SelKind::Line);
+        assert_eq!(
+            s.range_within(p(7, 3)),
+            PosRange::new(p(7, 3), p(8, u32::MAX))
+        );
+        assert_eq!(s.range_within(p(7, 0)), s.range());
+        assert_eq!(s.range_within(p(9, 0)), s.range(), "wholly evicted");
+        let alt = Pos::new(ScreenView::Alternate, 0, 0);
+        assert_eq!(s.range_within(alt), s.range(), "another screen");
     }
 
     #[test]

@@ -180,7 +180,8 @@ impl TermView {
                 .first()
                 .is_none_or(|s| s.screen == sel.anchor.screen);
         }
-        self.range_survives(sel.range(), u)
+        // Clamped to what was held before `u`; `u.oldest` then decides.
+        self.range_survives(sel.range_within(self.oldest), u)
     }
 
     /// Whether `range` (a selection's span or a search match) still names the

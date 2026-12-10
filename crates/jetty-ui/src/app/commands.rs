@@ -253,10 +253,16 @@ impl ClientApp {
         if !self.terms.contains_key(&sel.term) {
             return;
         }
+        let Some(v) = self.terms.get(&sel.term) else {
+            return;
+        };
+        // No range starts before what the engine still holds: it answers
+        // such a start with nothing.
+        let range = sel.range_within(v.oldest);
         self.copy_targets.push_back(target);
         self.send(ClientMsg::SelectRange {
             term: sel.term,
-            range: sel.range(),
+            range,
             block: false,
         });
     }
@@ -463,7 +469,7 @@ pub(super) fn tab_terms(tab: &TabView) -> impl Iterator<Item = TerminalId> + '_ 
 mod tests {
     use super::*;
     use jetty_config::Action;
-    use jetty_protocol::{ScratchView, SplitDir};
+    use jetty_protocol::{Pos, PosRange, ScratchView, ScreenView, SplitDir};
 
     use super::super::test_support::{split, with_scratch};
 
@@ -493,6 +499,62 @@ mod tests {
         scratch.term = t(99);
         ws.scratch = Some(scratch);
         ws
+    }
+
+    /// The `SelectRange` ranges among `sent`.
+    fn ranges(sent: Vec<ClientMsg>) -> Vec<PosRange> {
+        sent.into_iter()
+            .filter_map(|m| match m {
+                ClientMsg::SelectRange { range, .. } => Some(range),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Terminal 1 whose oldest held row is the middle of a wrapped line:
+    /// line 0 from offset 40.
+    fn partly_evicted(screen: ScreenView) -> ClientApp {
+        let mut app = ClientApp::for_test();
+        let mut v = super::super::test_support::term_view(80, 24, 100, 0);
+        for (i, s) in v.row_starts.iter_mut().enumerate() {
+            *s = Pos::new(screen, i as u64, 0);
+        }
+        v.row_starts[0] = Pos::new(screen, 0, 40);
+        v.oldest = v.row_starts[0];
+        app.add_term(t(1), v);
+        app
+    }
+
+    #[test]
+    fn select_all_starts_at_a_partly_evicted_oldest_line() {
+        let mut app = partly_evicted(ScreenView::Primary);
+        app.take_sent();
+        app.run(Command::SelectAll(t(1)));
+        let r = ranges(app.take_sent());
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].start, Pos::new(ScreenView::Primary, 0, 40));
+        assert_eq!(r[0].end, Pos::new(ScreenView::Primary, 23, u32::MAX));
+    }
+
+    #[test]
+    fn select_all_with_nothing_evicted_starts_at_offset_0() {
+        let mut app = partly_evicted(ScreenView::Primary);
+        let v = app.terms.get_mut(&t(1)).unwrap();
+        v.row_starts[0] = Pos::new(ScreenView::Primary, 0, 0);
+        v.oldest = v.row_starts[0];
+        app.take_sent();
+        app.run(Command::SelectAll(t(1)));
+        let r = ranges(app.take_sent());
+        assert_eq!(r[0].start, Pos::new(ScreenView::Primary, 0, 0));
+    }
+
+    #[test]
+    fn select_all_on_the_alternate_screen_starts_at_its_oldest() {
+        let mut app = partly_evicted(ScreenView::Alternate);
+        app.take_sent();
+        app.run(Command::SelectAll(t(1)));
+        let r = ranges(app.take_sent());
+        assert_eq!(r[0].start, Pos::new(ScreenView::Alternate, 0, 40));
     }
 
     #[test]

@@ -712,6 +712,43 @@ fn a_middle_click_paste_on_the_lane_pastes() {
 }
 
 #[test]
+fn a_triple_click_on_a_partly_evicted_line_starts_at_oldest() {
+    use jetty_protocol::{Pos, PosRange, ScreenView};
+    let mut app = stacked_with_panel();
+    let oldest = Pos::new(ScreenView::Primary, 0, 40);
+    let v = app.terms.get_mut(&term(1)).unwrap();
+    v.row_starts[0] = oldest;
+    v.oldest = oldest;
+    // The first row, the partly evicted one.
+    let p = app.pane_rects(term(1)).0.min + egui::vec2(2.0, 2.0);
+    app.take_sent();
+    for pressed in [true, false, true, false, true, false] {
+        // Inside the multi-click window.
+        app.feed_after(
+            0.1,
+            vec![egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+    }
+    let kind = app.selection.as_ref().map(|s| s.kind);
+    assert_eq!(kind, Some(crate::selection::SelKind::Line));
+    let ranges: Vec<PosRange> = app
+        .take_sent()
+        .into_iter()
+        .filter_map(|m| match m {
+            ClientMsg::SelectRange { range, .. } => Some(range),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ranges.len(), 1);
+    assert!(ranges[0].start >= oldest, "{:?}", ranges[0]);
+}
+
+#[test]
 fn two_presses_on_one_spot_are_two_single_clicks() {
     let mut app = stacked_with_panel();
     let p = app.pane_rects(term(1)).0.center();
