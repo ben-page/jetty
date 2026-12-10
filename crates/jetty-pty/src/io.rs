@@ -7,7 +7,21 @@
 //!   read, and notifies the sink once per batch (`feed`). It never writes to
 //!   the PTY (a write can block on a full input buffer while the program waits
 //!   for us to drain its output: deadlock).
-//! - `jetty-pty-write-<id>` drains an unbounded channel into the PTY.
+//! - `jetty-pty-write-<id>` drains an unbounded channel into the PTY. When a
+//!   write would block (the program is not reading its input), it waits for the
+//!   master to become writable or for its waker. The handle's drop wakes it
+//!   (after `kill`), and so does the reader once it has reported `exited`: a
+//!   program that never reads, with its slave held open by a process that
+//!   outlived the shell, would otherwise keep the writer, its fd and the PTY for
+//!   the server's lifetime. Woken while a write waits, the writer drops the rest
+//!   of its queue and ends; otherwise it ends when the channel closes or a write
+//!   fails.
+//!
+//! The master is non-blocking (`O_NONBLOCK` belongs to the open file
+//! description, which the master and both threads' duplicates share). The
+//! reader reads only after `poll` says output is readable; a read after a raced
+//! readiness reports `WouldBlock`, which ends the batch and goes back to
+//! waiting.
 //!
 //! A panic on either thread ends only that thread (Rust isolates thread
 //! panics); the process is not affected. The reader's body runs under
@@ -25,7 +39,10 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use jetty_core::TerminalId;
-use jetty_platform::{PidFd, Signal, dup_master_fd, poll_pty_and_child, poll_readable, proc_cwd};
+use jetty_platform::{
+    PidFd, Signal, Waker, Writable, dup_master_fd, poll_pty_and_child, poll_readable,
+    poll_writable_or_woken, proc_cwd, set_nonblocking,
+};
 use jetty_term::TermState;
 use parking_lot::Mutex;
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -58,7 +75,9 @@ impl TerminalSpawner for PtySpawner {
 /// A running PTY terminal. Dropping it kills the child (SIGHUP, then SIGKILL
 /// after 2 s); the reader thread sees the child exit through its pidfd (or
 /// EOF/EIO on the PTY), drains what is readable, waits for it, reports
-/// `exited` and ends. The writer thread ends when the channel closes.
+/// `exited` and ends. The writer thread ends when the channel closes, or, if a
+/// write is waiting on a program that does not read its input, when the drop
+/// (or the reader, once it has reported `exited`) wakes it.
 pub struct TerminalHandle {
     id: TerminalId,
     state: Arc<Mutex<TermState>>,
@@ -68,6 +87,9 @@ pub struct TerminalHandle {
     kill_started: AtomicBool,
     pending_reply: Arc<AtomicUsize>,
     child_pid: u32,
+    /// Wakes the writer out of a write waiting on a full tty input queue.
+    waker: Arc<Waker>,
+    writer_thread: Mutex<Option<thread::JoinHandle<()>>>,
 }
 
 /// The folder a shell starts in: `cwd` if it is a folder, else the home folder
@@ -146,9 +168,12 @@ impl TerminalHandle {
 
         let read_fd =
             File::from(dup_master_fd(&*master).map_err(|e| io_err(id, "dup master fd", e))?);
-        let writer = master
-            .take_writer()
-            .map_err(|e| pty_err(id, "take writer", &e))?;
+        let write_fd =
+            File::from(dup_master_fd(&*master).map_err(|e| io_err(id, "dup master fd", e))?);
+        // Shared by the master and both duplicates (it belongs to the open file description):
+        // the writer needs it to wait for "writable or woken" instead of blocking in a write.
+        set_nonblocking(&write_fd).map_err(|e| io_err(id, "set the master non-blocking", e))?;
+        let waker = Arc::new(Waker::new().map_err(|e| io_err(id, "create the writer's waker", e))?);
 
         let state = Arc::new(Mutex::new(TermState::with_kitty_keyboard(
             spec.cols,
@@ -164,11 +189,12 @@ impl TerminalHandle {
         // Opened while the child is unreaped, so it cannot name a recycled pid.
         let pidfd = Arc::new(PidFd::open(child_pid).map_err(|e| io_err(id, "open pidfd", e))?);
 
-        thread::Builder::new()
+        let writer_thread = thread::Builder::new()
             .name(format!("jetty-pty-write-{}", id.get()))
             .spawn({
                 let pending = Arc::clone(&pending_reply);
-                move || write_loop(writer, &writer_rx, &pending)
+                let waker = Arc::clone(&waker);
+                move || write_loop(write_fd, &writer_rx, &pending, &waker)
             })
             .map_err(|e| io_err(id, "spawn writer thread", e))?;
         let reader = Reader {
@@ -182,6 +208,7 @@ impl TerminalHandle {
                 pending_reply: Arc::clone(&pending_reply),
             },
         };
+        let reader_waker = Arc::clone(&waker);
         thread::Builder::new()
             .name(format!("jetty-pty-read-{}", id.get()))
             .spawn(move || {
@@ -200,6 +227,8 @@ impl TerminalHandle {
                 }
                 let code = wait_code(id, child);
                 reader.feeder.sink.exited(id, code);
+                // The child is reaped: input still waiting has no reader we owe it to.
+                reader_waker.wake();
             })
             .map_err(|e| io_err(id, "spawn reader thread", e))?;
 
@@ -212,6 +241,8 @@ impl TerminalHandle {
             kill_started: AtomicBool::new(false),
             pending_reply,
             child_pid,
+            waker,
+            writer_thread: Mutex::new(Some(writer_thread)),
         })
     }
 }
@@ -221,6 +252,12 @@ impl TerminalHandle {
     #[doc(hidden)]
     pub fn pending_reply_bytes(&self) -> usize {
         self.pending_reply.load(Ordering::Relaxed)
+    }
+
+    /// The writer thread, so a test can see it end (test hook; `None` once taken).
+    #[doc(hidden)]
+    pub fn take_writer_thread(&self) -> Option<thread::JoinHandle<()>> {
+        self.writer_thread.lock().take()
     }
 }
 
@@ -312,6 +349,8 @@ impl TerminalIo for TerminalHandle {
 impl Drop for TerminalHandle {
     fn drop(&mut self) {
         self.kill();
+        // Nothing will send input any more; a write waiting on the program stops.
+        self.waker.wake();
     }
 }
 
@@ -392,27 +431,64 @@ fn wait_code(id: TerminalId, mut child: Box<dyn Child + Send + Sync>) -> Option<
     }
 }
 
-fn write_loop(mut writer: Box<dyn Write + Send>, rx: &Receiver<WriterMsg>, pending: &AtomicUsize) {
+/// Writes the channel's messages to the non-blocking `pty` in order, until the
+/// channel closes, a write fails, or `waker` is woken while a write waits.
+/// Every reply leaves `pending` once written or abandoned.
+fn write_loop(mut pty: File, rx: &Receiver<WriterMsg>, pending: &AtomicUsize, waker: &Waker) {
     for msg in rx {
         let (bytes, reply) = match msg {
             WriterMsg::Input(b) => (b, false),
             WriterMsg::Reply(b) => (b, true),
         };
-        let ok = writer
-            .write_all(&bytes)
-            .and_then(|()| writer.flush())
-            .is_ok();
+        let written = write_all_or_woken(&mut pty, &bytes, waker);
         if reply {
             pending.fetch_sub(bytes.len(), Ordering::Relaxed);
         }
-        if !ok {
+        if !written {
+            abandon_queue(rx, pending);
             return;
         }
     }
 }
 
-/// The PTY master and the child's pidfd, read without `O_NONBLOCK` (R3):
-/// readiness comes from `poll`.
+/// Writes all of `bytes` to the non-blocking `pty`. When a write would block it
+/// waits until the PTY is writable or `waker` is woken. `false` if it stopped
+/// first: woken, or a write or the wait failed.
+fn write_all_or_woken(pty: &mut File, mut bytes: &[u8], waker: &Waker) -> bool {
+    while !bytes.is_empty() {
+        match pty.write(bytes) {
+            Ok(0) => return false,
+            Ok(n) => bytes = &bytes[n..],
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                match poll_writable_or_woken(&*pty, waker, None) {
+                    // Without a timeout the wait does not time out; either way, try again.
+                    Ok(Writable::Ready | Writable::TimedOut) => {}
+                    Ok(Writable::Woken) | Err(_) => return false,
+                }
+            }
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
+/// Takes the replies still queued out of `pending` when the writer stops, so
+/// the count stays what is queued for a writer. A reply the reader queues after
+/// this drain is dropped with the receiver and stays counted. That is harmless:
+/// the count only gates the reader's later sends, which fail now that the
+/// receiver is gone (and uncount themselves).
+fn abandon_queue(rx: &Receiver<WriterMsg>, pending: &AtomicUsize) {
+    for msg in rx.try_iter() {
+        if let WriterMsg::Reply(b) = msg {
+            pending.fetch_sub(b.len(), Ordering::Relaxed);
+        }
+    }
+}
+
+/// The non-blocking PTY master and the child's pidfd. Readiness comes from
+/// `poll`; a read after a raced readiness reports `WouldBlock`, which ends the
+/// batch, not the stream (`Feeder::batch`).
 struct PtySource<'a> {
     pty: &'a File,
     child: &'a PidFd,
@@ -577,6 +653,95 @@ mod tests {
             assert_eq!(did, kills, "{end:?}");
             assert_eq!(killed.load(Ordering::SeqCst), kills, "{end:?}");
         }
+    }
+
+    /// A pipe standing in for the master: its write end non-blocking, as the master is.
+    fn pipe_pty() -> (std::io::PipeReader, File) {
+        let (r, w) = std::io::pipe().unwrap();
+        let w = File::from(std::os::fd::OwnedFd::from(w));
+        set_nonblocking(&w).unwrap();
+        (r, w)
+    }
+
+    /// Runs `write_loop` on its own thread over `pty`; returns its channel, its
+    /// waker, the pending reply count and the thread.
+    fn writer(
+        pty: File,
+    ) -> (
+        Sender<WriterMsg>,
+        Arc<Waker>,
+        Arc<AtomicUsize>,
+        thread::JoinHandle<()>,
+    ) {
+        let (tx, rx) = unbounded();
+        let waker = Arc::new(Waker::new().unwrap());
+        let pending = Arc::new(AtomicUsize::new(0));
+        let thread = thread::spawn({
+            let (waker, pending) = (Arc::clone(&waker), Arc::clone(&pending));
+            move || write_loop(pty, &rx, &pending, &waker)
+        });
+        (tx, waker, pending, thread)
+    }
+
+    fn reply(tx: &Sender<WriterMsg>, pending: &AtomicUsize, bytes: &[u8]) {
+        pending.fetch_add(bytes.len(), Ordering::Relaxed);
+        tx.send(WriterMsg::Reply(bytes.to_vec())).unwrap();
+    }
+
+    /// Waits up to 5 s for `thread` to end; the bound only catches a hang.
+    fn ends(thread: &thread::JoinHandle<()>) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !thread.is_finished() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        thread.is_finished()
+    }
+
+    #[test]
+    fn messages_are_written_in_order_and_replies_uncounted() {
+        let (mut r, w) = pipe_pty();
+        let (tx, _waker, pending, thread) = writer(w);
+        tx.send(WriterMsg::Input(b"ls".to_vec())).unwrap();
+        reply(&tx, &pending, b"\x1b[1;1R");
+        tx.send(WriterMsg::Input(b"\r".to_vec())).unwrap();
+        drop(tx);
+        thread.join().unwrap();
+        let mut out = Vec::new();
+        io::Read::read_to_end(&mut r, &mut out).unwrap();
+        assert_eq!(out, b"ls\x1b[1;1R\r");
+        assert_eq!(pending.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn a_write_larger_than_the_pipe_waits_and_completes() {
+        let (r, w) = pipe_pty();
+        let (tx, _waker, _pending, thread) = writer(w);
+        // Far more than a pipe holds (64 KiB): the writer waits for room several times.
+        let big: Vec<u8> = (0..1024 * 1024).map(|i: u32| (i % 251) as u8).collect();
+        tx.send(WriterMsg::Input(big.clone())).unwrap();
+        drop(tx);
+        let reading = thread::spawn(move || {
+            let mut out = Vec::new();
+            io::Read::read_to_end(&mut &r, &mut out).unwrap();
+            out
+        });
+        thread.join().unwrap();
+        assert!(reading.join().unwrap() == big, "every byte, in order");
+    }
+
+    #[test]
+    fn a_blocked_write_ends_when_woken_and_uncounts_every_reply() {
+        let (_r, w) = pipe_pty();
+        let (tx, waker, pending, thread) = writer(w);
+        // Nothing reads the pipe: this reply blocks the writer, the rest stays queued.
+        reply(&tx, &pending, &vec![b'r'; 1024 * 1024]);
+        tx.send(WriterMsg::Input(b"queued input".to_vec())).unwrap();
+        reply(&tx, &pending, b"queued reply");
+        // The channel stays open (`tx` lives): only the wake can end the loop.
+        waker.wake();
+        assert!(ends(&thread), "the woken writer ended");
+        assert_eq!(pending.load(Ordering::Relaxed), 0);
+        drop(tx);
     }
 
     #[test]

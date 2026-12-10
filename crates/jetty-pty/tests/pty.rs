@@ -10,7 +10,10 @@ use std::time::{Duration, Instant};
 use common::{ID, TestSink, screen, start, start_sized, wait_until};
 use crossbeam_channel::{Sender, unbounded};
 use jetty_core::TerminalId;
-use jetty_pty::{KILL_GRACE, PtySpawner, SpawnSpec, TerminalHandle, TerminalSink, TerminalSpawner};
+use jetty_platform::{PidFd, Signal};
+use jetty_pty::{
+    KILL_GRACE, PtySpawner, SpawnSpec, TerminalHandle, TerminalIo, TerminalSink, TerminalSpawner,
+};
 use jetty_term::TermEvent;
 
 #[test]
@@ -324,6 +327,103 @@ fn reply_flood_is_bounded() {
         Instant::now() >= end
     });
     assert!(max <= 64 * 1024, "pending replies reached {max} bytes");
+}
+
+/// A process that holds a terminal's slave open after its shell is gone: it ignores SIGHUP and
+/// never reads. Killed on drop, so a failing test leaves nothing running.
+struct SlaveHolder(PidFd);
+
+impl Drop for SlaveHolder {
+    fn drop(&mut self) {
+        let _ = self.0.send_signal(Signal::Kill);
+    }
+}
+
+/// What a process's stdout is, read from `/proc`.
+fn stdout_of(pid: u32) -> std::path::PathBuf {
+    std::fs::read_link(format!("/proc/{pid}/fd/1")).expect("read the process's stdout link")
+}
+
+/// A terminal whose program never reads and whose slave a background process holds open after
+/// the shell has gone, with its writer blocked on a full tty input queue.
+fn blocked_writer() -> (
+    TerminalHandle,
+    crossbeam_channel::Receiver<Option<i32>>,
+    std::thread::JoinHandle<()>,
+    SlaveHolder,
+) {
+    let (sink, exited, _events) = TestSink::new();
+    // The holder is a subshell that ignores SIGHUP (the session leader's exit sends the
+    // foreground group one); its stdout and stderr are the slave. The shell itself ignores
+    // nothing. Neither ever reads. The period ends the pid, so a half-parsed line is never taken for it.
+    let spec = SpawnSpec {
+        shell: vec![
+            "sh".into(),
+            "-c".into(),
+            "stty -echo; (trap '' HUP; exec sleep 30) & echo \"holder=$!.\"; exec sleep 30".into(),
+        ],
+        cols: 80,
+        rows: 24,
+        scrollback: 100,
+        ..SpawnSpec::default()
+    };
+    let h = TerminalHandle::spawn(TerminalId::from(ID), spec, sink).expect("spawn");
+    let mut pid = None;
+    wait_until("the holder's pid", Duration::from_secs(10), || {
+        let text = screen(&h);
+        pid = text
+            .split_once("holder=")
+            .and_then(|(_, rest)| rest.split_once('.'))
+            .and_then(|(digits, _)| digits.parse::<u32>().ok());
+        pid.is_some()
+    });
+    let pid = pid.expect("parsed above");
+    let holder = SlaveHolder(PidFd::open(pid).expect("open the holder's pidfd"));
+    assert_eq!(
+        stdout_of(pid),
+        stdout_of(h.shell_pid()),
+        "the holder holds the terminal's slave"
+    );
+    let writer = h.take_writer_thread().expect("the writer thread");
+    // Far more than the tty input queue (4 KiB) and the PTY buffer (64 KiB) hold: nothing reads
+    // it, so the writer blocks.
+    h.write(b"x\n".repeat(256 * 1024));
+    (h, exited, writer, holder)
+}
+
+#[test]
+fn dropping_the_terminal_ends_a_blocked_writer() {
+    let (h, _exited, writer, holder) = blocked_writer();
+    drop(h);
+    wait_until(
+        "the writer thread to end after the drop",
+        Duration::from_secs(5),
+        || writer.is_finished(),
+    );
+    assert!(
+        !holder.0.has_exited(),
+        "the slave was still held when the writer ended"
+    );
+}
+
+#[test]
+fn the_shell_exiting_ends_a_blocked_writer() {
+    let (h, exited, writer, holder) = blocked_writer();
+    // SIGHUP ends the shell; the handle (and its sender to the writer) stays alive.
+    h.kill();
+    exited
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the shell exited");
+    wait_until(
+        "the writer thread to end after the shell exited",
+        Duration::from_secs(5),
+        || writer.is_finished(),
+    );
+    assert!(
+        !holder.0.has_exited(),
+        "the slave was still held when the writer ended"
+    );
+    drop(h);
 }
 
 struct PanicSink {

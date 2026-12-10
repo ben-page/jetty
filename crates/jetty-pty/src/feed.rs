@@ -63,7 +63,9 @@ pub(crate) enum End {
 pub(crate) trait Source {
     /// One read. Called only when output is readable: the first read of a
     /// batch follows a [`wait`](Self::wait) that saw output, later ones a
-    /// [`ready`](Self::ready) that returned true, so it does not block.
+    /// [`ready`](Self::ready) that returned true. It never blocks: the PTY is
+    /// non-blocking, so a read after a raced readiness reports `WouldBlock`,
+    /// which ends the batch (not the stream).
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize>;
     /// More output can be read now without blocking.
     fn ready(&mut self) -> bool;
@@ -204,6 +206,8 @@ impl Feeder {
                 }
                 Ok(n) => n,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                // The readiness raced: nothing to read after all. Back to waiting.
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                 Err(e) => {
                     // EIO is the normal "slave closed" signal on Linux.
                     tracing::debug!(terminal = self.id.get(), error = %e, "pty read ended");
@@ -302,6 +306,8 @@ mod tests {
         TimedOut,
         /// The stream ends: the PTY is readable and reads 0.
         End,
+        /// Output looks readable, but the read would block (a raced readiness).
+        Spurious,
         /// The wait itself failed.
         Failed,
     }
@@ -334,6 +340,8 @@ mod tests {
     /// fails. The time is a value the test controls.
     struct Script {
         chunks: VecDeque<Vec<u8>>,
+        /// Reads that report `WouldBlock` once the chunks run out, before any EOF.
+        would_block: usize,
         eof: bool,
         reads: usize,
         state: Arc<Mutex<TermState>>,
@@ -370,13 +378,17 @@ mod tests {
                     self.fed.push_str(&String::from_utf8_lossy(&c));
                     Ok(n)
                 }
+                None if self.would_block > 0 => {
+                    self.would_block -= 1;
+                    Err(io::ErrorKind::WouldBlock.into())
+                }
                 None if self.eof => Ok(0),
                 None => panic!("read would block"),
             }
         }
 
         fn ready(&mut self) -> bool {
-            !self.chunks.is_empty() || self.eof
+            !self.chunks.is_empty() || self.would_block > 0 || self.eof
         }
 
         fn wait(&mut self, timeout: Option<Duration>) -> Wait {
@@ -413,6 +425,13 @@ mod tests {
                 Answer::TimedOut => Wait::TimedOut,
                 Answer::End => {
                     self.eof = true;
+                    Wait::Ready {
+                        pty: true,
+                        child: false,
+                    }
+                }
+                Answer::Spurious => {
+                    self.would_block += 1;
                     Wait::Ready {
                         pty: true,
                         child: false,
@@ -468,6 +487,7 @@ mod tests {
             let start = Instant::now();
             Script {
                 chunks: chunks.iter().map(|c| c.to_vec()).collect(),
+                would_block: 0,
                 eof,
                 reads: 0,
                 state: Arc::clone(&self.feeder.state),
@@ -569,6 +589,34 @@ mod tests {
         assert_eq!((b.bytes, b.eof), (3, true));
         assert!(f.screen().starts_with("bye"));
         assert_eq!(f.sink.damaged.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_read_that_would_block_ends_the_batch_but_not_the_stream() {
+        let mut f = fixture();
+        // EOF is scripted after the read that would block, which ends the batch first.
+        let mut src = f.script(&[b"a"], true);
+        src.would_block = 1;
+        let b = f.batch(&mut src);
+        assert_eq!((b.bytes, b.eof), (1, false));
+        assert_eq!(src.reads, 2);
+        assert!(f.screen().starts_with('a'), "{}", f.screen());
+        assert_eq!(f.damaged(), 1);
+    }
+
+    #[test]
+    fn a_raced_readiness_goes_back_to_waiting() {
+        let f = fixture();
+        let mut src = f.waits(vec![
+            step(0, Answer::Spurious),
+            step(10, Answer::Output(b"data")),
+            step(20, Answer::End),
+        ]);
+        assert!(matches!(f.run(&mut src), End::Eof));
+        assert_eq!(src.reads, 3, "the read that would block, the data, the EOF");
+        assert_eq!(src.timeouts.len(), 3);
+        assert!(f.screen().starts_with("data"), "{}", f.screen());
+        assert_eq!(f.damaged(), 1, "the empty batch signals nothing");
     }
 
     #[test]
