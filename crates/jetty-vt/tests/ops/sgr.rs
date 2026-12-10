@@ -1,8 +1,8 @@
 //! SGR: the pen that printed cells take and the erase style that blanks take.
 
-use jetty_vt::{Attrs, Color, Style, StyleId};
+use jetty_vt::{Attrs, CellKind, Color, Style, StyleId};
 
-use crate::common::{run, style, text};
+use crate::common::{cell, run, style, text};
 
 #[test]
 fn printed_cells_take_the_pen() {
@@ -39,6 +39,20 @@ fn blanks_take_only_the_background() {
             ..Style::default()
         }
     );
+}
+
+#[test]
+fn overwriting_a_spacer_blanks_its_head_with_the_background() {
+    // Checked in the re-triage of #114 (item 1), which rio-vt failed: the left half took the default style.
+    let terminal = run(10, 2, "\x1b[44m中\x1b[1;2Hx\x1b[0m".as_bytes());
+    let blue = Style {
+        bg: Color::Indexed(4),
+        ..Style::default()
+    };
+    assert_eq!(text(&terminal, 0), " x");
+    assert_eq!(cell(&terminal, 0, 0).kind(), CellKind::Narrow);
+    assert_eq!(style(&terminal, 0, 0), blue);
+    assert_eq!(style(&terminal, 0, 1), blue);
 }
 
 #[test]

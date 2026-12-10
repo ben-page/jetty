@@ -67,6 +67,24 @@ fn insert_mode_repairs_a_wide_char_pushed_off() {
 }
 
 #[test]
+fn insert_mode_drops_a_wide_char_pushed_past_the_margin_and_keeps_its_neighbours() {
+    // Checked in the re-triage of #114 (item 2), which rio-vt failed: it rotated the pushed-out halves to the cursor.
+    let terminal = run(4, 1, "中😀\x1b[1;1H\x1b[4hxy\x1b[4l".as_bytes());
+    assert_eq!(
+        cells(&terminal),
+        [
+            ('x', CellKind::Narrow),
+            ('y', CellKind::Narrow),
+            ('中', CellKind::Wide),
+            (' ', CellKind::Spacer)
+        ]
+    );
+    // A longer run keeps the character before the cursor.
+    let terminal = run(6, 1, "ab中😀\x1b[1;3H\x1b[4hxyz\x1b[4l".as_bytes());
+    all_narrow(&terminal, "abxyz ");
+}
+
+#[test]
 fn insert_mode_inserts_and_drops() {
     assert_eq!(text(&run(6, 1, b"abcd\x1b[1G\x1b[4hXY"), 0), "XYabcd");
     assert_eq!(text(&run(5, 1, b"abcde\x1b[1G\x1b[4hX"), 0), "Xabcd");

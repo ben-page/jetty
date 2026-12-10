@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use jetty_vt::{Config, DamageReport, DecMode, Point, Position, ScreenKind, Size, Terminal};
+use jetty_vt::{Color, Config, DamageReport, DecMode, Point, Position, ScreenKind, Size, Terminal};
 
 #[path = "support/common.rs"]
 mod common;
@@ -51,6 +51,40 @@ fn a_wrap_flag_cleared_on_a_live_row_renumbers_the_rows_below() {
     // row below takes the next number. Live rows carry no line id, so the position now names the row above.
     feed(&mut t, b"\x1b[1;3H\x1b[K");
     assert_eq!(t.locate(below), Some(point(1, 0)));
+}
+
+#[test]
+fn positions_outside_a_scroll_region_survive_scrolls_of_unwrapped_rows_inside_it() {
+    // Checked in the re-triage of #41 (item 1). A soft-wrapped row leaving the region still renumbers the rows below
+    // it, as the test above shows for a cleared wrap flag.
+    let mut t = terminal(5, 4);
+    feed(&mut t, b"\x1b[1;3ra\r\nb\r\nc\x1b[4;1HS");
+    let status = t.position_at(point(3, 0)).unwrap();
+    feed(&mut t, b"\x1b[3;1H\n\n\n");
+    assert_eq!(t.locate(status), Some(point(3, 0)));
+    assert_eq!(row_text(&t.grid().rows()[3]), "S");
+
+    // A region whose top is below row 0.
+    let mut t = terminal(5, 5);
+    feed(&mut t, b"\x1b[2;4rT\r\nb\r\nc\r\nd\x1b[5;1HS");
+    let above = t.position_at(point(0, 0)).unwrap();
+    let below = t.position_at(point(4, 0)).unwrap();
+    feed(&mut t, b"\x1b[4;1H\n");
+    assert_eq!(t.locate(above), Some(point(0, 0)));
+    assert_eq!(t.locate(below), Some(point(4, 0)));
+}
+
+#[test]
+fn history_positions_at_the_cap_survive_a_forward_and_a_reverse_scroll_in_one_feed() {
+    // Checked in the re-triage of #41 (item 2).
+    let mut t = terminal_with_scrollback(5, 3, 2);
+    feed(&mut t, b"1\r\n2\r\n3\r\n4\r\n5");
+    let one = t.position_at(point(-2, 0)).unwrap();
+    let two = t.position_at(point(-1, 0)).unwrap();
+    feed(&mut t, b"\r\n6\x1b[H\x1bM");
+    assert_eq!(history_text(&t), ["2", "3"]);
+    assert_eq!(t.locate(one), None);
+    assert_eq!(t.locate(two), Some(point(-2, 0)));
 }
 
 fn terminal_with_scrollback(cols: u16, rows: u16, scrollback: usize) -> Terminal {
@@ -399,6 +433,28 @@ fn resize_on_the_alternate_screen_reflows_the_primary() {
     t.resize(Size::new(10, 2));
     feed(&mut t, b"\x1b[?1049l");
     assert_eq!(shown(&t), text(&["abcdefgh", ""]));
+}
+
+#[test]
+fn narrowing_rewraps_rows_erased_with_a_background_whatever_the_other_rows_hold() {
+    // Checked in the re-triage of #114 (item 3), which rio-vt failed: it truncated the blue rows unless another row
+    // forced a full reflow.
+    for tail in ["abc", "abcdef"] {
+        let mut t = terminal_with_scrollback(6, 3, 100);
+        feed(
+            &mut t,
+            format!("\x1b[44m\x1b[2J\x1b[0m\x1b[3;1H{tail}").as_bytes(),
+        );
+        t.resize(Size::new(3, 3));
+        assert_eq!(t.grid().history().len(), 3, "{tail}");
+        let blue_rows = t.grid().history().iter().chain(&t.grid().rows()[..1]);
+        for row in blue_rows {
+            for cell in row.cells() {
+                assert_eq!(t.styles().get(cell.style()).bg, Color::Indexed(4), "{tail}");
+            }
+        }
+        assert_eq!(viewport_text(&t, 1).as_deref(), Some("abc"), "{tail}");
+    }
 }
 
 #[test]
