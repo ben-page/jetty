@@ -17,7 +17,7 @@ const PROGRAM_WINDOW: Duration = Duration::from_secs(2);
 /// The longest summary, in characters.
 const MAX_SUMMARY: usize = 100;
 /// The longest status message or program body, in characters.
-const MAX_MESSAGE: usize = 200;
+pub(crate) const MAX_MESSAGE: usize = 200;
 /// The longest workspace name, in characters.
 const MAX_WORKSPACE: usize = 100;
 
@@ -360,7 +360,7 @@ pub(crate) fn clean(s: &str, max: usize) -> String {
     out
 }
 
-fn escape(s: &str) -> String {
+pub(crate) fn escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")

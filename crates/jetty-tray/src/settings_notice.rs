@@ -1,0 +1,264 @@
+//! The decision for the settings-error notice: when `config.toml` reloads with errors and no window is open to
+//! show them, the tray helper posts one desktop notification; pure, with no I/O.
+
+use std::collections::VecDeque;
+
+use crate::model::Notification;
+use crate::policy::{MAX_MESSAGE, clean, escape};
+
+/// What the service does for a reload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code))] // used by the service from Task 3
+pub(crate) enum NoticeAction {
+    /// Show this notification; its id arrives through [`SettingsNotice::shown`].
+    Show(Notification),
+    /// Close the notification with this id.
+    Close(u32),
+}
+
+/// Which settings errors were announced, and the notice on screen or on its way. At most one is on screen.
+#[derive(Debug, Default)]
+#[cfg_attr(not(test), allow(dead_code))] // used by the service from Task 3
+pub(crate) struct SettingsNotice {
+    /// The errors already shown, or seen in a window.
+    seen: Vec<String>,
+    /// The id of the notice on screen.
+    on_screen: Option<u32>,
+    /// Shows asked for whose ids have not arrived, oldest first; `true` is still wanted, `false` was withdrawn.
+    in_flight: VecDeque<bool>,
+}
+
+#[cfg_attr(not(test), allow(dead_code))] // used by the service from Task 3
+impl SettingsNotice {
+    /// A decision that counts `seen` (the start's errors) as already shown.
+    pub(crate) fn new(seen: Vec<String>) -> Self {
+        Self {
+            seen,
+            ..Self::default()
+        }
+    }
+
+    /// The actions for a reload that left `errors` (empty when clean); `markup` says the service renders bodies as
+    /// markup.
+    pub(crate) fn on_reload(
+        &mut self,
+        errors: &[String],
+        window_open: bool,
+        markup: bool,
+    ) -> Vec<NoticeAction> {
+        if window_open || self.seen == errors {
+            if window_open {
+                self.seen = errors.to_vec();
+            }
+            return Vec::new();
+        }
+        let mut actions = Vec::new();
+        if let Some(id) = self.on_screen.take() {
+            actions.push(NoticeAction::Close(id));
+        }
+        for live in &mut self.in_flight {
+            *live = false;
+        }
+        self.seen = errors.to_vec();
+        if let Some(first) = errors.first() {
+            let summary = if errors.len() == 1 {
+                "config.toml has an error".to_owned()
+            } else {
+                format!("config.toml has {} errors", errors.len())
+            };
+            let body = clean(first, MAX_MESSAGE);
+            self.in_flight.push_back(true);
+            actions.push(NoticeAction::Show(Notification {
+                summary,
+                body: if markup { escape(&body) } else { body },
+                urgency: 1,
+            }));
+        }
+        actions
+    }
+
+    /// The oldest show's id arrived. `false` means it was withdrawn on its way, and the caller closes it.
+    pub(crate) fn shown(&mut self, id: u32) -> bool {
+        if self.in_flight.pop_front().unwrap_or(false) {
+            self.on_screen = Some(id);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// The oldest show did not happen (no client, a failed call, a stale server). A wanted one is forgotten as
+    /// seen, so the next reload with the same errors tries again.
+    pub(crate) fn show_failed(&mut self) {
+        if self.in_flight.pop_front() == Some(true) {
+            self.seen.clear();
+        }
+    }
+
+    /// Whether `id` is the notice on screen.
+    pub(crate) fn is_ours(&self, id: u32) -> bool {
+        self.on_screen == Some(id)
+    }
+
+    /// The service closed the notice (the user dismissed it); its errors stay seen.
+    pub(crate) fn closed(&mut self, id: u32) {
+        if self.on_screen == Some(id) {
+            self.on_screen = None;
+        }
+    }
+
+    /// The notification client went away: ids on screen and in flight are dropped, `seen` is kept.
+    pub(crate) fn forget_on_screen(&mut self) {
+        self.on_screen = None;
+        self.in_flight.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn e(s: &str) -> String {
+        s.to_owned()
+    }
+
+    fn note(summary: &str, body: &str) -> NoticeAction {
+        NoticeAction::Show(Notification {
+            summary: summary.to_owned(),
+            body: body.to_owned(),
+            urgency: 1,
+        })
+    }
+
+    #[test]
+    fn a_reload_with_errors_and_no_window_shows_one_notice() {
+        let mut n = SettingsNotice::new(vec![]);
+        assert_eq!(
+            n.on_reload(&[e("a")], false, false),
+            vec![note("config.toml has an error", "a")]
+        );
+    }
+
+    #[test]
+    fn two_errors_name_the_count_and_show_the_first() {
+        let mut n = SettingsNotice::new(vec![]);
+        assert_eq!(
+            n.on_reload(&[e("a"), e("b")], false, false),
+            vec![note("config.toml has 2 errors", "a")]
+        );
+    }
+
+    #[test]
+    fn the_same_errors_are_announced_once() {
+        let mut n = SettingsNotice::new(vec![]);
+        n.on_reload(&[e("a")], false, false);
+        assert!(n.shown(7));
+        assert_eq!(n.on_reload(&[e("a")], false, false), vec![]);
+    }
+
+    #[test]
+    fn a_window_open_marks_the_errors_seen() {
+        let mut n = SettingsNotice::new(vec![]);
+        assert_eq!(n.on_reload(&[e("a")], true, false), vec![]);
+        assert_eq!(n.on_reload(&[e("a")], false, false), vec![]);
+    }
+
+    #[test]
+    fn the_start_errors_are_seen() {
+        let mut n = SettingsNotice::new(vec![e("a")]);
+        assert_eq!(n.on_reload(&[e("a")], false, false), vec![]);
+    }
+
+    #[test]
+    fn a_different_set_replaces_the_notice() {
+        let mut n = SettingsNotice::new(vec![]);
+        n.on_reload(&[e("a")], false, false);
+        n.shown(7);
+        assert_eq!(
+            n.on_reload(&[e("a"), e("b")], false, false),
+            vec![
+                NoticeAction::Close(7),
+                note("config.toml has 2 errors", "a")
+            ]
+        );
+    }
+
+    #[test]
+    fn a_clean_load_withdraws_and_forgets() {
+        let mut n = SettingsNotice::new(vec![]);
+        n.on_reload(&[e("a")], false, false);
+        n.shown(7);
+        assert_eq!(n.on_reload(&[], false, false), vec![NoticeAction::Close(7)]);
+        assert_eq!(
+            n.on_reload(&[e("a")], false, false),
+            vec![note("config.toml has an error", "a")]
+        );
+    }
+
+    #[test]
+    fn withdrawn_while_in_flight_is_closed_on_arrival() {
+        let mut n = SettingsNotice::new(vec![]);
+        n.on_reload(&[e("a")], false, false);
+        assert_eq!(n.on_reload(&[], false, false), vec![]);
+        assert!(!n.shown(9));
+        assert!(!n.is_ours(9));
+    }
+
+    #[test]
+    fn a_dismissed_notice_stays_seen() {
+        let mut n = SettingsNotice::new(vec![]);
+        n.on_reload(&[e("a")], false, false);
+        n.shown(7);
+        n.closed(7);
+        assert!(!n.is_ours(7));
+        assert_eq!(n.on_reload(&[e("a")], false, false), vec![]);
+    }
+
+    #[test]
+    fn forget_on_screen_keeps_seen() {
+        let mut n = SettingsNotice::new(vec![]);
+        n.on_reload(&[e("a")], false, false);
+        n.shown(7);
+        n.forget_on_screen();
+        assert!(!n.is_ours(7));
+        assert_eq!(n.on_reload(&[e("a")], false, false), vec![]);
+        assert_eq!(n.on_reload(&[], false, false), vec![]);
+    }
+
+    #[test]
+    fn a_failed_show_is_tried_again() {
+        let mut n = SettingsNotice::new(vec![]);
+        n.on_reload(&[e("a")], false, false);
+        n.show_failed();
+        assert_eq!(
+            n.on_reload(&[e("a")], false, false),
+            vec![note("config.toml has an error", "a")]
+        );
+    }
+
+    #[test]
+    fn a_replaced_show_in_flight_is_closed_on_arrival_and_the_new_one_kept() {
+        let mut n = SettingsNotice::new(vec![]);
+        n.on_reload(&[e("a")], false, false);
+        n.on_reload(&[e("b")], false, false);
+        assert!(!n.shown(1));
+        assert!(n.shown(2));
+        assert!(n.is_ours(2));
+    }
+
+    #[test]
+    fn the_body_is_cleaned_capped_and_escaped() {
+        let mut n = SettingsNotice::new(vec![]);
+        assert_eq!(
+            n.on_reload(&[e("<b>x</b>")], false, true),
+            vec![note("config.toml has an error", "&lt;b&gt;x&lt;/b&gt;")]
+        );
+        let mut n = SettingsNotice::new(vec![]);
+        let actions = n.on_reload(&["x".repeat(300)], false, false);
+        let [NoticeAction::Show(shown)] = actions.as_slice() else {
+            panic!("one show expected");
+        };
+        assert_eq!(shown.body.chars().count(), MAX_MESSAGE + 1); // 200 characters and the cut mark
+        assert!(shown.body.ends_with('…'));
+    }
+}

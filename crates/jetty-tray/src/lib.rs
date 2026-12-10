@@ -21,6 +21,7 @@ mod policy;
 mod ports;
 mod service;
 mod services_check;
+mod settings_notice;
 
 pub use conn::{ReadEnd, connect_tray};
 pub use dbus::SniTray;
