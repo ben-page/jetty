@@ -1,26 +1,25 @@
 //! The tab bar: row layout (pure, tested) and the egui widget.
 //!
 //! Click selects a tab, middle-click closes it, a tab dropped on the bar
-//! goes before or after the tab under the pointer by the half hit, or last
-//! when dropped beside every row (see [`crate::tab_drag::insert_index`]),
-//! right-click opens the tab menu, "+ New" opens a new tab with the default
-//! profile, and "▾" beside it lists the profiles (see
-//! [`crate::new_button`]; Wrap style pins a "+" and a "▾" at the bar's right
-//! end instead).
+//! goes before or after the tab under the pointer on the nearest row by the
+//! half hit, or last when dropped beside every row (see
+//! [`crate::tab_drag::insert_index`]), right-click opens the tab menu,
+//! "+ New" opens a new tab with the default profile, and "▾" beside it
+//! lists the profiles (see [`crate::new_button`]; Wrap style pins a "+" and
+//! a "▾" at the right end of the bottom row instead, the only row that
+//! leaves room for them).
 //! While a tab is dragged over the bar, it follows the pointer and the bar
 //! opens an empty slot at the gap a drop would put it in (see
-//! [`crate::tab_drag::flow`]); over the bar's empty space the slot opens
-//! last and the space is outlined.
+//! [`crate::tab_drag::flow`] and the `drag` module); over the bar's empty
+//! space the slot opens last and the space is outlined.
 //! A tab dragged out of the window carries a [`TabDrag`] payload; the app
 //! decides what its release means (see [`crate::tab_drag`]).
 
 use std::collections::HashMap;
-use std::f32::consts::{FRAC_PI_2, PI};
 use std::hash::BuildHasher;
 
 use egui::{
-    Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, TextStyle,
-    Ui, pos2, vec2,
+    Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Sense, TextStyle, Ui, pos2, vec2,
 };
 use jetty_config::{TabStyle, WindowMode};
 use jetty_protocol::{LayoutNode, TabId, TabView, TerminalId, TerminalView};
@@ -31,7 +30,7 @@ use crate::menus::{Command, PanelItem, tab_menu};
 use crate::new_button::{NewShortcuts, PINNED_W, button_width, new_button, pinned_new_buttons};
 use crate::profiles::ProfileLabel;
 use crate::status::{Marker, marker};
-use crate::tab_drag::{Place, Slot, flow, insert_index};
+use crate::tab_drag::Bounds;
 use crate::workspaces::SwitcherEntry;
 
 /// Tab height, in points.
@@ -52,16 +51,6 @@ const MARK_W: f32 = 14.0;
 const MARK_R: f32 = 4.0;
 /// Titles longer than this many characters are cut with an ellipsis.
 const MAX_TITLE: usize = 32;
-/// The open slot's dashed outline: dash and gap lengths, in points.
-const DASH: f32 = 4.0;
-const DASH_GAP: f32 = 3.0;
-/// Segments per corner of the open slot's outline.
-const CORNER_STEPS: u8 = 4;
-/// How opaque the floating copy of a dragged tab is.
-const FLOAT_OPACITY: f32 = 0.85;
-/// How far the open slot's outline fades from `dim` toward the bar (the
-/// mockup's #6b6e76 on a #232428 bar).
-const SLOT_FADE: f32 = 0.3;
 
 /// The drag-and-drop payload of a dragged tab. It names the tab, not its
 /// index: the tab list can change before the release (see [`drop_command`]).
@@ -96,17 +85,10 @@ pub struct TabBarCache {
     /// The active tab as of the last frame: a tab is scrolled into view
     /// only in the frame it becomes active.
     shown_active: Option<TabId>,
-    /// Where each tab was placed this frame, in index order: the tabs are
-    /// painted after every tab is placed (see [`tab_bar`]).
+    /// Where each tab was placed this frame, by index.
     placed: Vec<Placed>,
-    /// Where each tab is drawn while a slot is open (see [`flow`]).
-    display: Vec<Place>,
-    /// The open slot's outline and its dashes.
-    outline: Vec<Pos2>,
-    dashes: Vec<Shape>,
-    /// Scroll style's scroll offset that brings the open slot into view,
-    /// for the next frame.
-    scroll_to: Option<f32>,
+    /// What a tab drag keeps between frames.
+    drag: drag::DragState,
 }
 
 impl TabBarCache {
@@ -153,25 +135,29 @@ impl TabBarCache {
 
 impl TabBarCache {
     /// Brings the cache up to date for a frame of `model` in `ui`: the
-    /// titles and widths, and the rows in the width the new-tab buttons
-    /// leave. Returns that width, and whether to scroll the active tab into
-    /// view: only in the frame it becomes active, so a user who scrolls
-    /// away from it is not pulled back.
-    fn prepare(&mut self, ui: &Ui, model: &TabBarModel<'_>) -> (f32, bool) {
+    /// titles and widths, and the rows in the room the new-tab buttons
+    /// leave (Scroll style's beside the row, Wrap style's at the end of the
+    /// bottom row). Returns that room, and whether to scroll the active tab
+    /// into view: only in the frame it becomes active, so a user who
+    /// scrolls away from it is not pulled back.
+    fn prepare(&mut self, ui: &Ui, model: &TabBarModel<'_>) -> (Bounds, bool) {
         let measure = measure_font(ui.style());
         let font_key = font_hash(&measure, ui.ctx().pixels_per_point());
         self.refresh(model.tabs, model.decos, font_key, |t| {
             text_width(ui, t, &measure)
         });
-        let reserved = if model.style == TabStyle::Scroll {
-            button_width(ui)
+        let full = ui.available_width().max(1.0);
+        let wrap = model.style != TabStyle::Scroll;
+        let (width, last_width) = if wrap {
+            (full, (full - PINNED_W).max(1.0))
         } else {
-            PINNED_W
+            let w = (full - button_width(ui)).max(1.0);
+            (w, w)
         };
-        let available = (ui.available_width() - reserved).max(1.0);
         tab_rows_into(
             &self.widths,
-            available,
+            width,
+            last_width,
             model.style,
             &mut self.order,
             &mut self.rows,
@@ -179,7 +165,13 @@ impl TabBarCache {
         let active_id = model.tabs.get(model.active).map(|t| t.id);
         let reveal = self.shown_active != active_id;
         self.shown_active = active_id;
-        (available, reveal)
+        let bounds = Bounds {
+            width,
+            last_width,
+            wrap,
+            max_rows: self.rows.len().max(1),
+        };
+        (bounds, reveal)
     }
 }
 
@@ -257,11 +249,11 @@ fn marker_slot(tab: Rect) -> Rect {
 /// Draws the tab bar for `model`. `cache` holds the titles, widths and rows
 /// between frames. `tab_rects` is cleared and refilled with the part of each
 /// tab in view, in index order ([`Rect::NOTHING`] for a tab scrolled out of
-/// sight; the "+" and "▾" buttons are not in it), so a drop placed by
-/// [`insert_index`] lands beside a tab the user can see; the caller keeps
-/// both between frames so their capacity is reused. They are where the tabs
-/// rest: while a slot is open the tabs are drawn elsewhere, but a drop is
-/// placed by these.
+/// sight or under the new-tab buttons; the buttons are not in it), so a drop
+/// placed by [`crate::tab_drag::insert_index`] lands beside a tab the user can see; the
+/// caller keeps both between frames so their capacity is reused. They are
+/// where the tabs rest: while a slot is open the tabs are drawn elsewhere,
+/// but a drop is placed by these.
 pub fn tab_bar(
     ui: &mut Ui,
     model: &TabBarModel<'_>,
@@ -272,42 +264,41 @@ pub fn tab_bar(
         tabs,
         decos,
         active,
-        style,
-        max_height,
-        profiles,
-        shortcuts,
-        focused,
         workspaces,
         terminals,
         panel,
         colors,
         window_mode,
+        ..
     } = model;
     forget_lost_drag(ui.ctx());
     let font = TextStyle::Button.resolve(ui.style());
-    let (available, reveal) = cache.prepare(ui, model);
+    let (bounds, reveal) = cache.prepare(ui, model);
     let none = TabDeco::default();
-    let wrap = style != TabStyle::Scroll;
+    let dragging = drag::dragged_tab(ui.ctx(), tabs);
+    let hover = ui.input(|i| i.pointer.hover_pos());
     let TabBarCache {
         titles,
         widths,
         rows,
         order,
         placed,
-        display,
-        outline,
-        dashes,
-        scroll_to,
+        drag,
         ..
     } = cache;
+    drag.begin();
+    let scroll_to = drag.scroll_to.take();
     tab_rects.clear();
+    tab_rects.resize(tabs.len(), Rect::NOTHING);
     placed.clear();
+    placed.resize(tabs.len(), Placed::default());
     let face = |i: usize| TabFace {
         title: &titles[i],
         active: i == active,
         deco: decos.get(i).unwrap_or(&none),
         marker: marker(tabs[i].status),
     };
+    let last = order.last().copied();
     // The painter of the rows (clipped to their scrolling part).
     let mut rows_painter = None;
     // Places the tabs of one row; returns the command given to one.
@@ -327,189 +318,86 @@ pub fn tab_bar(
                 panel: panel(tabs[i].focused),
                 window_mode,
             };
-            let (p, c) = place_tab(ui, &tab, colors, workspaces);
-            tab_rects.push(p.visible);
-            placed.push(p);
+            let (p, c) = place_tab(ui, &tab, hover, &font, colors, workspaces);
+            (tab_rects[i], placed[i]) = (p.visible, p);
             rows_painter.get_or_insert_with(|| ui.painter().clone());
-            if c.is_some() {
-                picked = c;
+            if Some(i) == last
+                && let Some(d) = dragging
+            {
+                drag.reserve(ui.painter(), vec2(widths[d] - GAP, TAB_H));
             }
+            picked = c.or(picked);
             ui.add_space(GAP);
         }
         picked
     };
-    let drawn = if wrap {
-        let pinned =
-            |ui: &mut Ui| pinned_new_buttons(ui, profiles, shortcuts, focused, window_mode, colors);
-        wrap_rows(ui, rows, max_height, available, &mut place_tabs, &pinned)
-    } else {
-        let new = |ui: &mut Ui| new_button(ui, profiles, shortcuts, focused, window_mode, colors);
-        scroll_row(ui, rows, available, scroll_to.take(), &mut place_tabs, &new)
-    };
+    let drawn = draw_rows(ui, model, &bounds, rows, scroll_to, &mut place_tabs);
+    if bounds.wrap {
+        uncover(tab_rects, drawn.new.expand2(vec2(GAP, 0.0)));
+    }
     // The bar: its full width, the height its rows took.
     let area = Rect::from_x_y_ranges(ui.max_rect().x_range(), ui.min_rect().y_range());
-    let over = drag_over(ui.ctx(), tab_rects, area);
-    let (dropped, slot) = drop_or_slot(ui.ctx(), tabs, over);
+    let over = drag::drag_over(ui.ctx(), tab_rects, area);
+    let (dropped, slot) = drag::drop_or_slot(ui.ctx(), tabs, over);
     if let Some(painter) = rows_painter {
-        let bar = PaintBar {
+        let bar = drag::Bar {
             painter,
-            face: &face,
+            tabs,
             placed,
             rows,
+            order,
             widths,
-            available,
-            wrap,
-            slot: slot.zip(over),
-            space: empty_space(tab_rects.last().copied(), &drawn, area, wrap),
-            drawn: &drawn,
+            bounds,
+            dragging,
+            space: empty_space(tab_rects.last().copied(), &drawn, area, bounds.wrap),
+            view: drawn.rows,
+            scroll_x: drawn.scroll_x,
+            face: &face,
             font: &font,
             colors,
         };
-        *scroll_to = paint_bar(ui, &bar, display, outline, dashes);
+        drag.finish(ui, &bar, slot.zip(over), dropped);
     }
     TabBarResponse {
         picked: dropped.or(drawn.picked),
     }
 }
 
-/// In the frame a tab dragged over the bar (`over` it) is released, takes
-/// the drag payload and says where the tab goes: the gap the slot showed,
-/// the rule a tab dropped from another window follows (see
-/// [`drop_command`]). While it is held there, the slot it opens. A release
-/// elsewhere leaves the payload to the app (see [`crate::tab_drag`]).
-fn drop_or_slot(
-    ctx: &egui::Context,
-    tabs: &[TabView],
-    over: Option<Over>,
-) -> (Option<Command>, Option<Slot>) {
-    let Some(o) = over else {
-        return (None, None);
-    };
-    let (released, down) = ctx.input(|i| (i.pointer.any_released(), i.pointer.primary_down()));
-    if released {
-        egui::DragAndDrop::clear_payload(ctx);
-        return (drop_command(tabs, o.tab, o.gap), None);
-    }
-    let slot = tabs
-        .iter()
-        .position(|t| t.id == o.tab)
-        .filter(|_| down)
-        .map(|dragged| Slot {
-            dragged,
-            gap: o.gap.unwrap_or(tabs.len()),
-        });
-    (None, slot)
-}
-
-/// What the bar's paint pass draws: the tabs as placed this frame, and the
-/// drag over the bar.
-struct PaintBar<'a> {
-    /// The rows' painter (clipped to their scrolling part).
-    painter: Painter,
-    /// What tab `i`'s face shows.
-    face: &'a dyn Fn(usize) -> TabFace<'a>,
-    /// Where each tab was placed, in index order.
-    placed: &'a [Placed],
-    /// The rows of tab indices.
-    rows: &'a [std::ops::Range<usize>],
-    /// The tabs' widths, each with its gap.
-    widths: &'a [f32],
-    /// The rows' width.
-    available: f32,
-    /// Wrap style.
-    wrap: bool,
-    /// The open slot, and the drag that opened it.
-    slot: Option<(Slot, Over)>,
-    /// The bar's empty space (see [`empty_space`]).
-    space: Rect,
-    /// What the rows reported.
-    drawn: &'a Drawn,
-    font: &'a FontId,
-    colors: &'a ChromeColors,
-}
-
-/// The bar's paint pass: every tab where it is drawn; with a slot open, the
-/// tabs in the rows reflowed around it (into `display`), the slot (its
-/// outline built in `outline` and `dashes`), the empty space's outline when
-/// the pointer is on it, and the dragged tab floating at the pointer.
-/// Returns Scroll style's scroll offset that brings the slot into view, if
-/// it is out of view.
-fn paint_bar(
-    ui: &Ui,
-    bar: &PaintBar<'_>,
-    display: &mut Vec<Place>,
-    outline: &mut Vec<Pos2>,
-    dashes: &mut Vec<Shape>,
-) -> Option<f32> {
-    let PaintBar {
-        painter,
-        face,
-        placed,
-        rows,
-        colors,
-        font,
-        ..
-    } = bar;
-    if let Some((s, _)) = bar.slot {
-        flow(
-            bar.widths,
-            Some(s),
-            bar.available,
-            bar.wrap,
-            rows.len(),
-            display,
-        );
-    }
-    // Where tab `i` is drawn: where it was placed, or with a slot open, its
-    // place in the reflowed rows (each row starts where it did).
-    let row_start = |r: usize| {
-        rows.get(r)
-            .and_then(|range| placed.get(range.start))
-            .map(|p| p.rect.min)
-    };
-    let drawn_at = |i: usize| match (bar.slot, display.get(i)) {
-        (Some(_), Some(p)) => row_start(p.row).map_or(placed[i].rect, |o| {
-            Rect::from_min_size(o + vec2(p.x, 0.0), placed[i].rect.size())
-        }),
-        _ => placed[i].rect,
-    };
-    let (hover, press) = ui.input(|i| (i.pointer.hover_pos(), i.pointer.press_origin()));
-    for (i, p) in placed.iter().enumerate() {
-        if bar.slot.is_none_or(|(s, _)| s.dragged != i) {
-            let at = drawn_at(i);
-            paint_tab(painter, at, &face(i), p.hovered, hover, font, colors);
-        }
-    }
-    let (s, over) = bar.slot?;
-    let at = drawn_at(s.dragged);
-    paint_slot(painter, at, slot_color(colors), outline, dashes);
-    if bar.space.contains(over.pos) {
-        // Right of the slot, which ends the reflowed rows (Wrap), or of
-        // "+ New ▾" (Scroll), to the end of the space.
-        let left = if bar.wrap {
-            at.right() + GAP
-        } else {
-            bar.space.left()
+/// Draws `model`'s rows, by its style, with the new-tab button or buttons;
+/// `place` places the tabs of a row.
+fn draw_rows(
+    ui: &mut Ui,
+    model: &TabBarModel<'_>,
+    bounds: &Bounds,
+    rows: &[std::ops::Range<usize>],
+    scroll_to: Option<f32>,
+    place: &mut RowFn<'_>,
+) -> Drawn {
+    let m = model;
+    if bounds.wrap {
+        let pinned = |ui: &mut Ui| {
+            pinned_new_buttons(
+                ui,
+                m.profiles,
+                m.shortcuts,
+                m.focused,
+                m.window_mode,
+                m.colors,
+            )
         };
-        let empty = Rect::from_x_y_ranges(left..=bar.space.right(), at.y_range());
-        if empty.is_positive() {
-            let p = if bar.wrap { painter } else { ui.painter() };
-            p.rect_stroke(
-                empty,
-                CornerRadius::same(RADIUS),
-                (1.0, ui.visuals().selection.stroke.color),
-                egui::StrokeKind::Inside,
-            );
-        }
-    }
-    let home = placed[s.dragged].rect;
-    let grab = press.unwrap_or_else(|| home.center());
-    let floating = home.translate(over.pos - grab);
-    paint_floating(ui.ctx(), floating, &face(s.dragged), font, colors);
-    if bar.wrap {
-        None
+        wrap_rows(ui, rows, m.max_height, place, &pinned, m.colors.bg)
     } else {
-        offset_to_show(at, bar.drawn.rows, bar.drawn.scroll_x)
+        let new = |ui: &mut Ui| {
+            new_button(
+                ui,
+                m.profiles,
+                m.shortcuts,
+                m.focused,
+                m.window_mode,
+                m.colors,
+            )
+        };
+        scroll_row(ui, rows, bounds.width, scroll_to, place, &new)
     }
 }
 
@@ -521,8 +409,8 @@ struct Drawn {
     rows: Rect,
     /// Scroll style's scroll offset.
     scroll_x: f32,
-    /// The right end of what was drawn: of "+ New ▾" in Scroll style.
-    new_right: f32,
+    /// Where the new-tab button or buttons are.
+    new: Rect,
 }
 
 /// Places the tabs of one row (`tabs`) and returns the command given to one.
@@ -545,7 +433,7 @@ fn scroll_row(
             picked: None,
             rows: Rect::NOTHING,
             scroll_x: 0.0,
-            new_right: 0.0,
+            new: Rect::NOTHING,
         };
         if let Some(row) = rows.first() {
             let mut area = egui::ScrollArea::horizontal()
@@ -565,64 +453,86 @@ fn scroll_row(
             drawn.rows = out.inner_rect;
             drawn.scroll_x = out.state.clamped_offset().x;
         }
+        let left = ui.cursor().left();
         drawn.picked = new(ui).or(drawn.picked);
-        drawn.new_right = ui.min_rect().right();
+        drawn.new = Rect::from_x_y_ranges(left..=ui.min_rect().right(), ui.min_rect().y_range());
         drawn
     })
     .inner
 }
 
-/// Wrap style's rows, `width` wide: they take at most `max_height` and
-/// scroll beyond; the "+" and "▾" buttons (`pinned`) stay outside them, at
-/// the bar's right end, level with the first row.
+/// Wrap style's rows: they take at most `max_height` and scroll beyond.
+/// The "+" and "▾" buttons (`pinned`) stay outside them, at the bar's right
+/// end on the bottom row's line, or on the bottom line in view when the
+/// rows are scrolled away from it; under them, the bar's `fill` hides any
+/// tab that runs there.
 fn wrap_rows(
     ui: &mut Ui,
     rows: &[std::ops::Range<usize>],
     max_height: f32,
-    width: f32,
     tabs: &mut RowFn<'_>,
     pinned: &dyn Fn(&mut Ui) -> Option<Command>,
+    fill: Color32,
 ) -> Drawn {
     // The panel around the bar offers only the height it had: the least
     // height when scrolling is the most too, or the rows would stop short.
     let max_height = max_height.max(0.0);
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        let out = egui::ScrollArea::vertical()
-            .max_width(width)
-            .max_height(max_height)
-            .min_scrolled_height(max_height)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                // A row under the last: the scroll area takes the
-                // horizontal layout around it.
-                ui.vertical(|ui| {
-                    let mut picked = None;
-                    for row in rows {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 0.0;
-                            if let Some(c) = tabs(ui, row) {
-                                picked = Some(c);
-                            }
-                        });
-                    }
-                    picked
-                })
-                .inner
-            });
-        let picked = pinned(ui).or(out.inner);
-        Drawn {
-            picked,
-            rows: out.inner_rect,
-            scroll_x: 0.0,
-            new_right: ui.min_rect().right(),
-        }
-    })
-    .inner
+    let out = egui::ScrollArea::vertical()
+        .max_height(max_height)
+        .min_scrolled_height(max_height)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            let mut picked = None;
+            let mut bottom = None;
+            for row in rows {
+                let r = ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    tabs(ui, row)
+                });
+                picked = r.inner.or(picked);
+                bottom = Some(r.response.rect.top());
+            }
+            (picked, bottom)
+        });
+    let (picked, bottom) = out.inner;
+    let view = out.inner_rect;
+    let top = bottom
+        .map_or(view.top(), |b| b.min(view.bottom() - TAB_H))
+        .max(view.top());
+    let at = Rect::from_min_size(
+        pos2(ui.max_rect().right() - PINNED_W, top),
+        vec2(PINNED_W, TAB_H),
+    );
+    let picked = ui
+        .scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
+            ui.painter()
+                .rect_filled(at.expand2(vec2(GAP, 0.0)), 0.0, fill);
+            pinned(ui)
+        })
+        .inner
+        .or(picked);
+    Drawn {
+        picked,
+        rows: view,
+        scroll_x: 0.0,
+        new: at,
+    }
+}
+
+/// Takes the part of each tab rect under `cover` (the new-tab buttons) out
+/// of it: a drop does not land beside a tab it cannot see.
+fn uncover(tab_rects: &mut [Rect], cover: Rect) {
+    for r in tab_rects.iter_mut().filter(|r| r.intersects(cover)) {
+        *r = if r.left() < cover.left() {
+            Rect::from_min_max(r.min, pos2(cover.left(), r.bottom()))
+        } else {
+            Rect::NOTHING
+        };
+    }
 }
 
 /// The bar's empty space, where a drop goes last: right of the last tab
-/// (at `last`, the part in view) to the end of the rows in Wrap style
+/// (at `last`, the part in view) to the new-tab buttons in Wrap style
 /// (`wrap`), right of "+ New ▾" to the end of the bar (`area`) in Scroll
 /// style; the last tab's height. [`Rect::NOTHING`] when there is none.
 fn empty_space(last: Option<Rect>, drawn: &Drawn, area: Rect, wrap: bool) -> Rect {
@@ -630,9 +540,9 @@ fn empty_space(last: Option<Rect>, drawn: &Drawn, area: Rect, wrap: bool) -> Rec
         return Rect::NOTHING;
     };
     let (left, right) = if wrap {
-        (last.right() + GAP, drawn.rows.right())
+        (last.right() + GAP, drawn.new.left() - GAP)
     } else {
-        (drawn.new_right, area.right())
+        (drawn.new.right(), area.right())
     };
     let space = Rect::from_x_y_ranges(left..=right, last.y_range());
     if space.is_positive() {
@@ -640,43 +550,6 @@ fn empty_space(last: Option<Rect>, drawn: &Drawn, area: Rect, wrap: bool) -> Rec
     } else {
         Rect::NOTHING
     }
-}
-
-/// A tab drag over the tab bar this frame.
-#[derive(Clone, Copy)]
-struct Over {
-    /// The dragged tab.
-    tab: TabId,
-    /// The pointer.
-    pos: Pos2,
-    /// The gap a drop there hits: by [`insert_index`] among this frame's
-    /// tab rects, `None` (the end) on no row of tabs.
-    gap: Option<usize>,
-}
-
-/// The tab being dragged over the tab bar (`area`) this frame, if any.
-fn drag_over(ctx: &egui::Context, tab_rects: &[Rect], area: Rect) -> Option<Over> {
-    let pos = ctx.pointer_latest_pos().filter(|p| area.contains(*p))?;
-    let drag = egui::DragAndDrop::payload::<TabDrag>(ctx)?;
-    Some(Over {
-        tab: drag.tab,
-        pos,
-        gap: insert_index(tab_rects, pos),
-    })
-}
-
-/// The scroll offset (Scroll style's, now `offset`) that brings `slot`
-/// wholly into `view`, the rows' scrolling part; `None` when it is in view.
-fn offset_to_show(slot: Rect, view: Rect, offset: f32) -> Option<f32> {
-    // Half a point of slack: a slot that ends on the edge is in view.
-    let delta = if slot.right() > view.right() + 0.5 {
-        slot.right() - view.right()
-    } else if slot.left() < view.left() - 0.5 {
-        slot.left() - view.left()
-    } else {
-        return None;
-    };
-    Some((offset + delta).max(0.0))
 }
 
 /// Forgets a tab drag whose release was lost. egui ends a drag only on a
@@ -853,7 +726,7 @@ fn tab_widget_id(tab: TabId) -> egui::Id {
 
 /// What dropping the dragged tab `dragged` in the gap `gap` of `tabs`
 /// (this frame's list, counted before the tab leaves it, as
-/// [`insert_index`] counts) does: it moves the tab from its index in
+/// [`crate::tab_drag::insert_index`] counts) does: it moves the tab from its index in
 /// `tabs`. The server's `MoveTab` removes the tab at `from`, then inserts it
 /// at `to`, so a gap past the tab is one less; no gap (beside every row)
 /// is the end. A drop in either gap beside the tab, or of a tab no longer in
@@ -886,16 +759,35 @@ struct Placed {
     rect: Rect,
     /// The part of it in view (see [`visible_part`]).
     visible: Rect,
-    /// Whether the pointer is over it.
-    hovered: bool,
+    /// Its shapes in the rows' paint list: the first, and one past the last.
+    shapes: (usize, usize),
 }
 
-/// Places one tab: takes its space, clicks, drag, menu and accessibility
-/// label. Returns where it went and the command given to it, if any. It is
-/// painted after every tab is placed (see [`paint_tab`]).
+impl Default for Placed {
+    fn default() -> Self {
+        Self {
+            rect: Rect::NOTHING,
+            visible: Rect::NOTHING,
+            shapes: (0, 0),
+        }
+    }
+}
+
+/// The index the next shape painted on `ui`'s layer gets.
+fn next_shape(ui: &Ui) -> usize {
+    let layer = ui.layer_id();
+    ui.ctx().graphics_mut(|g| g.entry(layer).next_idx().0)
+}
+
+/// Places one tab and paints it where it rests (see [`drag`] for moving
+/// it): takes its space, clicks, drag, menu and accessibility label.
+/// `hover` is the pointer, for the hover close button. Returns where it
+/// went and the command given to it, if any.
 fn place_tab(
     ui: &mut Ui,
     tab: &TabInput<'_>,
+    hover: Option<Pos2>,
+    font: &FontId,
     colors: &ChromeColors,
     workspaces: &[SwitcherEntry],
 ) -> (Placed, Option<Command>) {
@@ -907,6 +799,17 @@ fn place_tab(
         ui.scroll_to_rect(rect, None);
     }
     let resp = ui.interact(rect, tab_widget_id(tab.id), Sense::CLICK | Sense::DRAG);
+    let start = next_shape(ui);
+    paint_tab(
+        ui.painter(),
+        rect,
+        &tab.face,
+        resp.hovered(),
+        hover,
+        font,
+        colors,
+    );
+    let shapes = (start, next_shape(ui));
     let slot = marker_slot(rect);
     let mut picked = None;
     if resp.clicked() {
@@ -938,7 +841,7 @@ fn place_tab(
     let placed = Placed {
         rect,
         visible,
-        hovered: resp.hovered(),
+        shapes,
     };
     (placed, picked)
 }
@@ -972,71 +875,6 @@ fn paint_tab(
         );
     } else if let Some(m) = &face.marker {
         draw_marker(painter, slot, m);
-    }
-}
-
-/// Paints the floating copy of a dragged tab at `rect`, a little
-/// translucent, on a layer above the bar.
-fn paint_floating(
-    ctx: &egui::Context,
-    rect: Rect,
-    face: &TabFace<'_>,
-    font: &FontId,
-    colors: &ChromeColors,
-) {
-    let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("jetty-tab-drag"));
-    let mut painter = ctx.layer_painter(layer);
-    painter.multiply_opacity(FLOAT_OPACITY);
-    paint_tab_face(&painter, rect, face, true, font, colors);
-    if let Some(m) = &face.marker {
-        draw_marker(&painter, marker_slot(rect), m);
-    }
-}
-
-/// The open slot's outline colour: muted, a little quieter than `dim`.
-fn slot_color(colors: &ChromeColors) -> Color32 {
-    colors.dim.lerp_to_gamma(colors.bg, SLOT_FADE)
-}
-
-/// Paints the open slot at `rect`: a dashed rounded outline, 1 pt wide,
-/// inside it, in `color`. `path` and `dashes` are buffers reused across
-/// frames.
-fn paint_slot(
-    painter: &Painter,
-    rect: Rect,
-    color: Color32,
-    path: &mut Vec<Pos2>,
-    dashes: &mut Vec<Shape>,
-) {
-    rounded_outline(rect.shrink(0.5), f32::from(RADIUS), path);
-    Shape::dashed_line_many(path, Stroke::new(1.0, color), DASH, DASH_GAP, dashes);
-    painter.extend(dashes.drain(..));
-}
-
-/// The closed outline of `rect` with corners of `radius`, each
-/// [`CORNER_STEPS`] segments, clockwise from the top edge; into `out`,
-/// which is cleared first.
-fn rounded_outline(rect: Rect, radius: f32, out: &mut Vec<Pos2>) {
-    out.clear();
-    let r = radius
-        .min(rect.width() / 2.0)
-        .min(rect.height() / 2.0)
-        .max(0.0);
-    // Each corner's centre and the angle its arc starts at.
-    let corners = [
-        (pos2(rect.right() - r, rect.top() + r), -FRAC_PI_2),
-        (pos2(rect.right() - r, rect.bottom() - r), 0.0),
-        (pos2(rect.left() + r, rect.bottom() - r), FRAC_PI_2),
-        (pos2(rect.left() + r, rect.top() + r), PI),
-    ];
-    for (centre, start) in corners {
-        for k in 0..=CORNER_STEPS {
-            let a = start + FRAC_PI_2 * f32::from(k) / f32::from(CORNER_STEPS);
-            out.push(centre + r * vec2(a.cos(), a.sin()));
-        }
-    }
-    if let Some(&first) = out.first() {
-        out.push(first);
     }
 }
 
@@ -1094,16 +932,20 @@ fn short_title_into(title: &str, out: &mut String) {
     }
 }
 
-/// Splits tabs of the given widths into rows for a bar `available` wide:
-/// `order` gets the tab indices, `rows` the ranges of `order` that make each
-/// row. Both are cleared first and keep their capacity.
+/// Splits tabs of the given widths into rows for a bar `available` wide
+/// whose bottom row is `last` wide: `order` gets the tab indices, `rows`
+/// the ranges of `order` that make each row. Both are cleared first and
+/// keep their capacity.
 ///
 /// `Wrap` fills rows greedily, left to right; a tab wider than the bar gets
-/// a row of its own. `Scroll` keeps every tab on one row (the bar scrolls).
-/// No tabs gives no rows.
+/// a row of its own. If the bottom row is then wider than `last` (Wrap
+/// style's new-tab buttons sit at its end), its last tab moves to a row of
+/// its own. `Scroll` keeps every tab on one row (the bar scrolls). No tabs
+/// gives no rows. [`crate::tab_drag::flow`] lays out the same rows.
 pub fn tab_rows_into(
     widths: &[f32],
     available: f32,
+    last: f32,
     style: TabStyle,
     order: &mut Vec<usize>,
     rows: &mut Vec<std::ops::Range<usize>>,
@@ -1128,8 +970,14 @@ pub fn tab_rows_into(
         }
         used += w;
     }
-    rows.push(start..widths.len());
+    let end = widths.len();
+    if end - start > 1 && used > last {
+        rows.push(start..end - 1);
+        start = end - 1;
+    }
+    rows.push(start..end);
 }
 
+mod drag;
 #[cfg(test)]
 mod tests;

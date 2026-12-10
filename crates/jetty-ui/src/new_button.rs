@@ -178,11 +178,16 @@ pub fn new_button(
     let id = ui.scope_id().with("jetty-new-button");
     let main = ui
         .interact(main_rect, id.with("main"), Sense::click())
-        .on_hover_text(MAIN_NAME);
+        .on_hover_ui(|ui| {
+            ui.label(MAIN_NAME);
+        });
     let list = ui
         .interact(list_rect, id.with("list"), Sense::click())
-        .on_hover_text(LIST_NAME);
-    // Painted by hand, so named for assistive technology here.
+        .on_hover_ui(|ui| {
+            ui.label(LIST_NAME);
+        });
+    // Painted by hand, so named for assistive technology here. The tooltips
+    // are built only when shown: no string per frame.
     for (half, name) in [(&main, MAIN_NAME), (&list, LIST_NAME)] {
         half.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
     }
@@ -244,10 +249,14 @@ pub fn pinned_new_buttons(
     let id = ui.scope_id().with("jetty-pinned-new");
     let plus = ui
         .interact(plus_rect, id.with("plus"), Sense::click())
-        .on_hover_text(PLUS_NAME);
+        .on_hover_ui(|ui| {
+            ui.label(PLUS_NAME);
+        });
     let list = ui
         .interact(list_rect, id.with("list"), Sense::click())
-        .on_hover_text(PINNED_LIST_NAME);
+        .on_hover_ui(|ui| {
+            ui.label(PINNED_LIST_NAME);
+        });
     // Painted by hand, so named for assistive technology here.
     for (button, name) in [(&plus, PLUS_NAME), (&list, PINNED_LIST_NAME)] {
         button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
