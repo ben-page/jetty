@@ -27,7 +27,7 @@ use std::time::Instant;
 
 use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use jetty_core::{TerminalId, WindowId};
-use jetty_platform::{Stream, set_read_timeout, shutdown_stream};
+use jetty_platform::{Stream, set_read_timeout, shutdown_stream, shutdown_stream_write};
 use jetty_protocol::{
     AttachTo, ClientMsg, FrameReader, LaunchSpec, NotificationView, OverviewView, ServerMsg,
     SessionView, WorkspaceSummary, WorkspaceView, validate_client_msg,
@@ -121,6 +121,15 @@ impl SharedStream {
     /// writer. Errors mean the peer is already gone.
     pub(crate) fn shutdown(&self) {
         let _ = shutdown_stream(&self.stream);
+    }
+
+    /// Ends the writing half: the peer reads what was written, then the end
+    /// of the stream, while this side can still read what the peer sends.
+    ///
+    /// # Errors
+    /// The `shutdown` call failed (for example, the peer is already gone).
+    pub(crate) fn shutdown_write(&self) -> io::Result<()> {
+        shutdown_stream_write(&self.stream)
     }
 }
 

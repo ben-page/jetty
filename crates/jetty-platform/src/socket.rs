@@ -137,6 +137,17 @@ pub fn shutdown_stream(stream: &Stream) -> io::Result<()> {
     s.inner().shutdown(Shutdown::Both)
 }
 
+/// Shuts down the writing half of `stream`: the peer reads what was already
+/// written, then end-of-file, while this side can still read what the peer
+/// sends.
+///
+/// # Errors
+/// The `shutdown` call failed (for example, the peer is already gone).
+pub fn shutdown_stream_write(stream: &Stream) -> io::Result<()> {
+    let Stream::UdSocket(s) = stream;
+    s.inner().shutdown(Shutdown::Write)
+}
+
 /// Exclusive single-instance lock for the server; released on drop (and by the
 /// OS if the process dies).
 #[derive(Debug)]
@@ -284,6 +295,28 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(50));
         shutdown_stream(&s).unwrap();
         assert_eq!(reader.join().unwrap().unwrap(), 0);
+    }
+
+    #[test]
+    fn shutdown_stream_write_ends_only_the_writing_half() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.sock");
+        let listener = listen_at(&path).unwrap();
+        let c = connect_at(&path).unwrap();
+        let s = accept(&listener).unwrap();
+        (&s).write_all(b"x").unwrap();
+        shutdown_stream_write(&s).unwrap();
+        // The peer reads what was written, then the end.
+        let mut got = Vec::new();
+        (&c).read_to_end(&mut got).unwrap();
+        assert_eq!(got, b"x");
+        // The peer can still write, and this side still reads it.
+        (&c).write_all(b"y").unwrap();
+        let mut buf = [0u8; 1];
+        (&s).read_exact(&mut buf).unwrap();
+        assert_eq!(&buf, b"y");
+        // This side can no longer write.
+        assert!((&s).write_all(b"z").is_err());
     }
 
     #[test]

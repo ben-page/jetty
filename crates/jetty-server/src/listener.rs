@@ -319,9 +319,9 @@ fn accept_loop(
 
 /// Checks the peer, expects `Hello` within its handshake wait
 /// ([`HANDSHAKE_TIMEOUT`]), answers
-/// `Welcome` (none once the server is exiting) or `Incompatible`, expects
-/// `Attach` within the same deadline, then hands the client to
-/// [`client::start`]. Any failure drops the connection.
+/// `Welcome` (none once the server is exiting) or `Incompatible` (then
+/// [`drain_then_close`]), expects `Attach` within the same deadline, then
+/// hands the client to [`client::start`]. Any failure drops the connection.
 fn handshake(
     window: WindowId,
     stream: Stream,
@@ -364,7 +364,10 @@ fn handshake(
             server_proto: PROTO_VERSION,
             server_version: SERVER_VERSION.into(),
         };
-        let _ = write_msg(&mut writer, &reply);
+        match write_msg(&mut writer, &reply) {
+            Ok(()) => drain_then_close(shared),
+            Err(e) => tracing::debug!(error = %e, "could not send Incompatible"),
+        }
         return;
     };
     let welcome = ServerMsg::Welcome {
@@ -411,6 +414,26 @@ fn handshake(
         window, to, launch, &shared, reader, router, epoch, budget, latency,
     ) {
         tracing::warn!(error = %e, "could not start client threads");
+    }
+}
+
+/// Ends a refused handshake without losing its last message: half-closes
+/// the connection, so the client reads the reply and then the end of the
+/// stream, and discards what the client sends until it closes or the
+/// handshake deadline passes (the reads are bounded by it), then drops it.
+///
+/// A client sends `Hello` and `Attach` back to back. Closed at once, the
+/// connection could fail the client's write of `Attach` (a broken pipe), or
+/// reset its read once it has the reply, as the `Attach` lay unread: the
+/// client would report a hang-up instead of the refusal.
+fn drain_then_close(shared: SharedStream) {
+    if let Err(e) = shared.shutdown_write() {
+        tracing::debug!(error = %e, "could not half-close a refused connection");
+        return;
+    }
+    let mut from_client = shared;
+    if let Err(e) = io::copy(&mut from_client, &mut io::sink()) {
+        tracing::debug!(error = %e, "a refused connection ended without its end of stream");
     }
 }
 

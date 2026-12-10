@@ -156,6 +156,49 @@ fn older_client_gets_incompatible() {
     );
 }
 
+/// A refused client that sent `Hello` and `Attach` back to back, as
+/// `jetty-ui` and the tray do, always reads `Incompatible` and then the end of
+/// the stream: the server neither closes before the client's `Attach` is
+/// written (the write would fail with a broken pipe) nor with it unread (the
+/// client's read would fail with a reset). Many rounds, as the race is narrow.
+#[test]
+fn a_refused_client_that_sent_its_whole_handshake_reads_the_refusal() {
+    const ROUNDS: usize = 300;
+    let server = TestServer::start();
+    let hello = ClientMsg::Hello {
+        proto: PROTO_VERSION - 1,
+        client_version: "past".into(),
+    };
+    let attach = ClientMsg::Attach {
+        to: AttachTo::Default,
+        launch: None,
+    };
+    for round in 0..ROUNDS {
+        let s = server.raw_stream();
+        write_msg(&mut &s, &hello).expect("send Hello");
+        if let Err(e) = write_msg(&mut &s, &attach) {
+            panic!("round {round}: writing Attach failed: {:?} {e}", e.kind());
+        }
+        set_read_timeout(&s, Some(LIVENESS)).expect("timeout");
+        let mut reader = FrameReader::new(&s);
+        match reader.read_msg::<ServerMsg>() {
+            Ok(Some(ServerMsg::Incompatible { server_proto, .. })) => {
+                assert_eq!(server_proto, PROTO_VERSION);
+            }
+            Ok(other) => panic!("round {round}: expected Incompatible, got {other:?}"),
+            Err(e) => panic!(
+                "round {round}: reading the refusal failed: {:?} {e}",
+                e.kind()
+            ),
+        }
+        match reader.read_msg::<ServerMsg>() {
+            Ok(None) => {}
+            Ok(Some(other)) => panic!("round {round}: expected the end, got {other:?}"),
+            Err(e) => panic!("round {round}: expected the end, got {:?} {e}", e.kind()),
+        }
+    }
+}
+
 #[test]
 fn newer_client_is_welcomed_at_the_servers_version() {
     let server = TestServer::start();
