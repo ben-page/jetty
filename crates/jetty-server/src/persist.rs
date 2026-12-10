@@ -35,7 +35,7 @@ impl PersistWriter {
     ///
     /// # Errors
     /// The thread could not be started.
-    pub(crate) fn spawn(store: Box<dyn SessionStore + Send>, wait: Duration) -> io::Result<Self> {
+    pub(crate) fn spawn(store: Box<dyn SessionStore>, wait: Duration) -> io::Result<Self> {
         let (tx, rx) = unbounded::<Vec<SessionRecord>>();
         let (ended_tx, ended) = bounded::<Infallible>(0);
         let thread = thread::Builder::new()

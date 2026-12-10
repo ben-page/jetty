@@ -73,7 +73,7 @@ pub struct ServerConfig {
     /// (`[keyboard] kitty_protocol`).
     pub kitty_keyboard: bool,
     /// Where Recently closed is persisted.
-    pub store: Box<dyn SessionStore + Send>,
+    pub store: Box<dyn SessionStore>,
     /// Starts terminals.
     pub spawner: Arc<dyn TerminalSpawner>,
     /// What one client may have queued before it is dropped

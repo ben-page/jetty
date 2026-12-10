@@ -214,7 +214,7 @@ impl AgentHost {
     /// [`AgentHostError::Thread`] if a thread cannot start.
     pub fn start(
         adapters: Vec<Arc<dyn AgentAdapter>>,
-        consent: Box<dyn ConsentStore + Send>,
+        consent: Box<dyn ConsentStore>,
         hook_socket: Option<PathBuf>,
         sink: Arc<dyn AgentSink>,
     ) -> Result<Arc<Self>, AgentHostError> {
@@ -236,7 +236,7 @@ impl AgentHost {
     /// As [`start`](Self::start).
     pub fn start_with(
         adapters: Vec<Arc<dyn AgentAdapter>>,
-        consent: Box<dyn ConsentStore + Send>,
+        consent: Box<dyn ConsentStore>,
         hook_socket: Option<PathBuf>,
         sink: Arc<dyn AgentSink>,
         processes: Box<dyn ProcessLookup>,
@@ -309,7 +309,7 @@ struct HostThread {
 impl HostThread {
     fn new(
         adapters: Vec<Registered>,
-        consent: Box<dyn ConsentStore + Send>,
+        consent: Box<dyn ConsentStore>,
         sink: Arc<dyn AgentSink>,
         processes: Box<dyn ProcessLookup>,
         cfg: AgentHostConfig,

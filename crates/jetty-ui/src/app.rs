@@ -211,7 +211,7 @@ pub struct AppOptions {
     /// height), loaded before the window opens.
     pub client_state: ClientState,
     /// Saves [`ClientState`] when it changes; called off the UI thread.
-    pub client_state_store: Arc<dyn ClientStateStore + Send + Sync>,
+    pub client_state_store: Arc<dyn ClientStateStore>,
     /// Opens a window as a new client process (when the server asks, for
     /// Move Tab to New Window or a tab dropped outside every window).
     pub open_window: OpenWindow,
@@ -659,7 +659,7 @@ pub struct ClientApp {
     scratch: ScratchUi,
     windows: windows::WindowsUi,
     client_state: ClientState,
-    client_state_store: Arc<dyn ClientStateStore + Send + Sync>,
+    client_state_store: Arc<dyn ClientStateStore>,
     pending_paste: Option<TerminalId>,
     /// Who asked for each outstanding `SelectText*`, in request order: the
     /// server answers every request exactly once, in order.

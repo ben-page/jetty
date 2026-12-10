@@ -17,7 +17,7 @@ use crate::service::AgentEvent;
 /// The user's consent answers: stored (`Added`, `Never`) and for this run ("not now", asked,
 /// and the questions not yet answered).
 pub(super) struct Consent {
-    store: Box<dyn ConsentStore + Send>,
+    store: Box<dyn ConsentStore>,
     stored: Vec<(AdapterId, ConsentState)>,
     not_now: HashSet<AdapterId>,
     asked: HashSet<AdapterId>,
@@ -25,7 +25,7 @@ pub(super) struct Consent {
 }
 
 impl Consent {
-    pub(super) fn new(store: Box<dyn ConsentStore + Send>) -> Self {
+    pub(super) fn new(store: Box<dyn ConsentStore>) -> Self {
         let stored = store.load().unwrap_or_else(|e| {
             tracing::warn!(error = %e, "agent consent not loaded; asking again");
             Vec::new()
