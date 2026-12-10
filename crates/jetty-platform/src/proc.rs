@@ -304,14 +304,19 @@ pub fn dup_master_fd(master: &dyn portable_pty::MasterPty) -> io::Result<OwnedFd
 /// What the kernel appends to the `/proc/<pid>/cwd` text of a removed folder.
 const DELETED_SUFFIX: &str = " (deleted)";
 /// Most bytes read from a one-line `/proc/<pid>` file (`comm`, `stat`); both are far shorter.
-const PROC_LINE_MAX_BYTES: u64 = 4096;
+pub(crate) const PROC_LINE_MAX_BYTES: u64 = 4096;
 
 /// Opens the folder `/proc/<pid>`. Files read relative to it all describe the process that held
 /// `pid` when it was opened: once that process is reaped, reads fail rather than reaching a later
 /// process that reuses the pid.
 fn open_proc_dir(pid: u32) -> Option<OwnedFd> {
+    open_proc_dir_in(Path::new("/proc"), pid)
+}
+
+/// Opens the folder `<root>/<pid>` of a tree laid out as `/proc`, as [`open_proc_dir`] does.
+pub(crate) fn open_proc_dir_in(root: &Path, pid: u32) -> Option<OwnedFd> {
     rustix::fs::open(
-        format!("/proc/{pid}"),
+        root.join(pid.to_string()),
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
         Mode::empty(),
     )
@@ -319,7 +324,7 @@ fn open_proc_dir(pid: u32) -> Option<OwnedFd> {
 }
 
 /// At most `max` bytes of the file `name` in the open `/proc/<pid>` folder `dir`.
-fn read_proc_file(dir: &OwnedFd, name: &str, max: u64) -> Option<Vec<u8>> {
+pub(crate) fn read_proc_file(dir: &OwnedFd, name: &str, max: u64) -> Option<Vec<u8>> {
     let fd = rustix::fs::openat(dir, name, OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty()).ok()?;
     let mut raw = Vec::new();
     File::from(fd).take(max).read_to_end(&mut raw).ok()?;
@@ -356,7 +361,7 @@ pub fn process_name(pid: u32) -> Option<String> {
 }
 
 /// The process name from `comm` in the open `/proc/<pid>` folder `dir`.
-fn read_comm(dir: &OwnedFd) -> Option<String> {
+pub(crate) fn read_comm(dir: &OwnedFd) -> Option<String> {
     let comm = String::from_utf8(read_proc_file(dir, "comm", PROC_LINE_MAX_BYTES)?).ok()?;
     Some(comm.trim_end_matches('\n').to_owned())
 }
@@ -375,34 +380,25 @@ pub struct ProcIdentity {
     /// field 22). Together with the pid it names one process for the life of
     /// the machine.
     pub start_ticks: u64,
+    /// The executable's path (`/proc/<pid>/exe`), if readable and UTF-8.
+    pub exe: Option<String>,
 }
 
 /// Most bytes of `/proc/<pid>/cmdline` read.
-const CMDLINE_MAX_BYTES: u64 = 64 * 1024;
+pub(crate) const CMDLINE_MAX_BYTES: u64 = 64 * 1024;
 /// Most arguments kept from the command line.
 const CMDLINE_MAX_ARGS: usize = 256;
 
-/// The identity of process `pid`. `None` if the process is gone or any of
-/// its `/proc` files is unreadable or malformed. Reads three small files from
-/// one opened `/proc/<pid>` folder, so all three describe the same process;
-/// call it from a thread that may block briefly, not per frame.
+/// The identity of process `pid` ([`ProcFs::identity`](crate::ProcFs::identity) on the system's
+/// `/proc`).
 #[must_use]
 pub fn proc_identity(pid: u32) -> Option<ProcIdentity> {
-    let dir = open_proc_dir(pid)?;
-    let name = read_comm(&dir)?;
-    let argv = parse_cmdline(&read_proc_file(&dir, "cmdline", CMDLINE_MAX_BYTES)?);
-    let stat = String::from_utf8(read_proc_file(&dir, "stat", PROC_LINE_MAX_BYTES)?).ok()?;
-    let start_ticks = parse_start_ticks(&stat)?;
-    Some(ProcIdentity {
-        name,
-        argv,
-        start_ticks,
-    })
+    crate::ProcFs::system().identity(pid)
 }
 
 /// Splits a raw `/proc/<pid>/cmdline` into at most 256 arguments, replacing
 /// invalid UTF-8. Arguments are NUL-terminated; an empty command line has none.
-fn parse_cmdline(raw: &[u8]) -> Vec<String> {
+pub(crate) fn parse_cmdline(raw: &[u8]) -> Vec<String> {
     if raw.is_empty() {
         return Vec::new();
     }
@@ -414,12 +410,16 @@ fn parse_cmdline(raw: &[u8]) -> Vec<String> {
         .collect()
 }
 
-/// Field 22 (start time) of a `/proc/<pid>/stat` line. The name (field 2) may
-/// contain spaces and parentheses, so the fields are counted from the last
-/// `)`; the field after it is field 3.
-fn parse_start_ticks(stat: &str) -> Option<u64> {
+/// Field `n` (counted from 1, `n` at least 3) of a `/proc/<pid>/stat` line, such as 5 (the
+/// process group) or 22 (the start time). The name (field 2) may contain spaces and parentheses,
+/// so the fields are counted from the last `)`; the field after it is field 3.
+pub(crate) fn parse_stat_field<T: std::str::FromStr>(stat: &str, n: usize) -> Option<T> {
     let after = &stat[stat.rfind(')')? + 1..];
-    after.split_whitespace().nth(22 - 3)?.parse().ok()
+    after
+        .split_whitespace()
+        .nth(n.checked_sub(3)?)?
+        .parse()
+        .ok()
 }
 
 /// Creates (or empties) `path` for writing with mode 0600. A symlink in the last component is
@@ -710,9 +710,10 @@ mod tests {
     #[test]
     fn proc_identity_parses_comm_with_parens_and_spaces() {
         let stat = "123 (a) b) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 424242 23 24";
-        assert_eq!(parse_start_ticks(stat), Some(424_242));
-        assert_eq!(parse_start_ticks("123 (a"), None);
-        assert_eq!(parse_start_ticks("123 (a) S 1"), None);
+        assert_eq!(parse_stat_field::<u64>(stat, 22), Some(424_242));
+        assert_eq!(parse_stat_field::<u32>(stat, 5), Some(2));
+        assert_eq!(parse_stat_field::<u64>("123 (a", 22), None);
+        assert_eq!(parse_stat_field::<u64>("123 (a) S 1", 22), None);
     }
 
     #[test]

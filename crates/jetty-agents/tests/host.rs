@@ -66,13 +66,35 @@ impl ConsentStore for MemStore {
     }
 }
 
-/// The foreground processes the host sees; a test may rename one (an `exec`).
+/// The foreground processes the host sees, and the members a group leader has besides itself;
+/// a test may rename one (an `exec`) or add a member.
 #[derive(Clone)]
-struct FakeProcs(Arc<Mutex<HashMap<u32, ForegroundProcess>>>);
+struct FakeProcs(
+    Arc<Mutex<HashMap<u32, ForegroundProcess>>>,
+    Arc<Mutex<HashMap<u32, Vec<u32>>>>,
+);
 
 impl ProcessLookup for FakeProcs {
     fn foreground(&self, pid: u32) -> Option<ForegroundProcess> {
-        self.0.lock().unwrap().get(&pid).cloned()
+        let mut p = self.0.lock().unwrap().get(&pid).cloned()?;
+        // The environment comes from `env_var` only.
+        p.env.clear();
+        Some(p)
+    }
+
+    fn group(&self, pgid: u32) -> Vec<u32> {
+        let mut members = vec![pgid];
+        members.extend(self.1.lock().unwrap().get(&pgid).into_iter().flatten());
+        members
+    }
+
+    fn env_var(&self, pid: u32, name: &str) -> Option<String> {
+        self.0
+            .lock()
+            .unwrap()
+            .get(&pid)?
+            .env_var(name)
+            .map(str::to_owned)
     }
 }
 
@@ -85,19 +107,35 @@ impl FakeProcs {
         p.name = name.into();
         p.argv = vec![name.into()];
     }
+
+    /// Adds process `p` to the group the test's own pid leads.
+    fn add(&self, p: ForegroundProcess) {
+        let leader = std::process::id();
+        self.1
+            .lock()
+            .unwrap()
+            .entry(leader)
+            .or_default()
+            .push(p.pid);
+        self.0.lock().unwrap().insert(p.pid, p);
+    }
 }
 
 fn procs(name: &str) -> FakeProcs {
     let pid = std::process::id();
-    FakeProcs(Arc::new(Mutex::new(HashMap::from([(
-        pid,
-        ForegroundProcess {
+    FakeProcs(
+        Arc::new(Mutex::new(HashMap::from([(
             pid,
-            name: name.into(),
-            argv: vec![name.into()],
-            start_ticks: 1,
-        },
-    )]))))
+            ForegroundProcess {
+                pid,
+                name: name.into(),
+                argv: vec![name.into()],
+                start_ticks: 1,
+                ..ForegroundProcess::default()
+            },
+        )]))),
+        Arc::default(),
+    )
 }
 
 /// Short intervals for every host the tests start.
@@ -215,6 +253,7 @@ impl Host {
         self.send(AgentCmd::Foreground {
             terminal: t(n),
             pid: Some(std::process::id()),
+            shell: false,
         });
     }
 
@@ -449,6 +488,7 @@ fn profile_monitor_follows_its_agent_after_exec() {
     h.send(AgentCmd::Foreground {
         terminal: t(1),
         pid: Some(std::process::id()),
+        shell: false,
     });
     h.expect("Detected", |e| matches!(e, AgentEvent::Detected { .. }));
     let before = h.collect_for(Duration::from_millis(500));
@@ -858,7 +898,7 @@ fn hook_line(terminal: u64, session_id: &str) -> String {
     )
 }
 
-/// A status-app terminal 1 whose monitor takes hooks (and reads nothing).
+/// A status-app terminal 1; its first hook makes its monitor one started by hook.
 fn hook_host(fx: &Fixture, socket: &Path, cfg: AgentHostConfig) -> Host {
     let h = fx.start_with(
         &MemStore::default(),
@@ -896,9 +936,20 @@ fn hook_socket_rejects_oversize_and_serves_peers_past_a_silent_one() {
     let mut quick = UnixStream::connect(&socket).unwrap();
     quick.write_all(hook_line(1, "s-quick").as_bytes()).unwrap();
     drop(quick);
-    let got = h.rx.recv_timeout(Duration::from_secs(5));
+    // The first hook replaces the status-app monitor (its reset and detection come first).
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let got = loop {
+        match h
+            .rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        {
+            Ok(e) if session(&e, "s-quick") => break Ok(e),
+            Ok(_) => {}
+            Err(e) => break Err(e),
+        }
+    };
     assert!(
-        matches!(&got, Ok(e) if session(e, "s-quick")),
+        got.is_ok(),
         "the second peer was not served while the first was silent: {got:?}"
     );
 
@@ -1410,6 +1461,7 @@ fn a_status_app_claim_by_another_adapter_replaces_the_monitor() {
     h.send(AgentCmd::Foreground {
         terminal: t(1),
         pid: Some(std::process::id()),
+        shell: false,
     });
     let seen = h.barrier();
     let reset = seen
@@ -1666,6 +1718,7 @@ fn a_sink_that_panics_on_the_notice_does_not_abort_the_process() {
     host.send(AgentCmd::Foreground {
         terminal: t(1),
         pid: Some(std::process::id()),
+        shell: false,
     });
     rx.recv_timeout(WAIT).unwrap();
     host.send(AgentCmd::TerminalEnded { terminal: t(1) });
@@ -1683,6 +1736,7 @@ fn a_healthy_monitor_keeps_streaming_when_another_terminal_adapter_panics() {
             name: "scripted".into(),
             argv: vec!["scripted".into()],
             start_ticks: 1,
+            ..ForegroundProcess::default()
         },
     );
     let mut h = start_adapters(
@@ -1707,6 +1761,7 @@ fn a_healthy_monitor_keeps_streaming_when_another_terminal_adapter_panics() {
     h.send(AgentCmd::Foreground {
         terminal: t(2),
         pid: Some(424_242),
+        shell: false,
     });
     h.barrier();
     append(&fx.transcript, &(bash_line(2) + &bash_line(3)));
@@ -1737,6 +1792,7 @@ fn exited_to_status_app() -> (Fixture, FakeProcs, Host) {
     h.send(AgentCmd::Foreground {
         terminal: t(1),
         pid: Some(std::process::id()),
+        shell: false,
     });
     let seen = h.barrier();
     assert!(
@@ -1760,6 +1816,7 @@ fn agent_started_again_after_a_status_app_exit_keeps_the_activity() {
     h.send(AgentCmd::Foreground {
         terminal: t(1),
         pid: Some(std::process::id()),
+        shell: false,
     });
     // Its pidfile is followed again (it now names another session); nothing restarted.
     let pid = std::process::id();
@@ -1806,6 +1863,7 @@ fn a_spoofed_app_then_a_real_process_restarts_and_reads() {
     h.send(AgentCmd::Foreground {
         terminal: t(1),
         pid: Some(std::process::id()),
+        shell: false,
     });
     h.expect("ActivityReset", |e| {
         matches!(e, AgentEvent::ActivityReset { .. })
@@ -2379,4 +2437,146 @@ fn the_new_backup_survives_pruning_behind_far_future_backups() {
 fn the_memory_consent_store_meets_the_store_contract() {
     use jetty_core::conformance::{Retention, consent_store_conformance};
     consent_store_conformance(MemStore::default, Retention::Keeps);
+}
+
+/// A claude no name gives away (`cc`, a renamed link), started by `npx`: the group's leader is
+/// the package runner. Its session file, whose pid and start match it, names it.
+#[test]
+fn a_claude_below_the_group_leader_is_found_by_its_session_file() {
+    let fx = fixture();
+    let pid = 4_000_001;
+    fs::write(
+        fx.config.join(format!("sessions/{pid}.json")),
+        format!(r#"{{"pid":{pid},"procStart":"77","sessionId":"s-9","cwd":"/w/p"}}"#),
+    )
+    .unwrap();
+    let p = procs("npm exec @anthr");
+    p.add(ForegroundProcess {
+        pid,
+        name: "cc".into(),
+        argv: vec!["cc".into()],
+        start_ticks: 77,
+        ..ForegroundProcess::default()
+    });
+    let h = fx.start(&MemStore::default(), None, p);
+    h.claude_in(1);
+    h.expect("Detected", |e| matches!(e, AgentEvent::Detected { .. }));
+    h.expect("Session s-9", |e| session(e, "s-9"));
+}
+
+/// A process's own `CLAUDE_CONFIG_DIR` names where its session file is, but the host reads it
+/// only inside the adapter's file roots (ADR-0019): one elsewhere identifies nothing.
+#[test]
+fn a_session_file_outside_the_file_roots_is_not_read() {
+    let fx = fixture();
+    let own = fx.dir.path().join("own-config");
+    let pid = 4_000_004;
+    fs::create_dir_all(own.join("sessions")).unwrap();
+    fs::write(
+        own.join(format!("sessions/{pid}.json")),
+        format!(r#"{{"pid":{pid},"procStart":"77","sessionId":"s-9"}}"#),
+    )
+    .unwrap();
+    let p = procs("npm exec @anthr");
+    p.add(ForegroundProcess {
+        pid,
+        name: "cc".into(),
+        start_ticks: 77,
+        env: vec![("CLAUDE_CONFIG_DIR".into(), own.to_str().unwrap().into())],
+        ..ForegroundProcess::default()
+    });
+    let mut h = fx.start(&MemStore::default(), None, p);
+    h.claude_in(1);
+    let seen = h.barrier();
+    assert!(
+        !seen
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Detected { .. })),
+        "{seen:?}"
+    );
+}
+
+/// The same process with a session file of another start (a reused pid) is no claude.
+#[test]
+fn a_session_file_of_a_reused_pid_identifies_nothing() {
+    let fx = fixture();
+    let pid = 4_000_002;
+    fs::write(
+        fx.config.join(format!("sessions/{pid}.json")),
+        format!(r#"{{"pid":{pid},"procStart":"76","sessionId":"s-9"}}"#),
+    )
+    .unwrap();
+    let p = procs("npm exec @anthr");
+    p.add(ForegroundProcess {
+        pid,
+        name: "cc".into(),
+        start_ticks: 77,
+        ..ForegroundProcess::default()
+    });
+    let mut h = fx.start(&MemStore::default(), None, p);
+    h.claude_in(1);
+    let seen = h.barrier();
+    assert!(
+        !seen
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Detected { .. })),
+        "{seen:?}"
+    );
+}
+
+/// claude writes its session file a moment after it starts, and a terminal its status reports
+/// claimed first is taken over once the process is found.
+#[test]
+fn an_unrecognised_program_is_looked_at_again_and_upgrades_a_status_app_detection() {
+    let fx = fixture();
+    let p = procs("npm exec @anthr");
+    // The real intervals: the recheck window (polls 1 to 16, about 4 s) must outlast the
+    // moments between the barrier below and the process appearing.
+    let mut h = fx.start_with(
+        &MemStore::default(),
+        None,
+        p.clone(),
+        AgentHostConfig::default(),
+    );
+    h.claude_in(1);
+    h.send(AgentCmd::StatusApp {
+        terminal: t(1),
+        app: "claude-code".into(),
+    });
+    h.expect("Detected by status", |e| {
+        matches!(e, AgentEvent::Detected { .. })
+    });
+    let seen = h.barrier();
+    assert!(
+        !seen.iter().any(|e| matches!(e, AgentEvent::Session { .. })),
+        "a status app alone reads nothing: {seen:?}"
+    );
+    let pid = 4_000_003;
+    fs::write(
+        fx.config.join(format!("sessions/{pid}.json")),
+        format!(r#"{{"pid":{pid},"procStart":"5","sessionId":"s-7","cwd":"/w/p"}}"#),
+    )
+    .unwrap();
+    p.add(ForegroundProcess {
+        pid,
+        name: "2.1.341".into(),
+        start_ticks: 5,
+        ..ForegroundProcess::default()
+    });
+    h.expect("Session s-7", |e| session(e, "s-7"));
+}
+
+/// Hooks reach the socket only from a local process: one for a terminal with no agent starts a
+/// monitor, which takes it.
+#[test]
+fn a_hook_starts_a_monitor_for_a_terminal_without_one() {
+    let fx = fixture();
+    let socket = fx.dir.path().join("hooks.sock");
+    let h = fx.start(&MemStore::default(), Some(socket.clone()), procs("bash"));
+    h.claude_in(1);
+    let mut s = UnixStream::connect(&socket).unwrap();
+    s.write_all(hook_line(1, "s-h").as_bytes()).unwrap();
+    drop(s);
+    h.expect("Detected", |e| matches!(e, AgentEvent::Detected { .. }));
+    h.expect("Session s-h", |e| session(e, "s-h"));
 }

@@ -60,6 +60,7 @@ mod tests {
             profile_adapter: profile,
             foreground: None,
             status_app: status_app.map(str::to_owned),
+            ..DetectContext::default()
         }
     }
 

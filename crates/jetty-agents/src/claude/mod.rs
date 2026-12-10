@@ -115,10 +115,17 @@ pub(crate) fn is_safe_session_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-/// Whether `p` looks like a running claude.
+/// The variable naming Claude Code's config folder, read from each process's environment.
+const CONFIG_DIR_VAR: &str = "CLAUDE_CONFIG_DIR";
+
+/// Whether `p` looks like a running claude by its name, command line or executable: the fast
+/// path, needing no file. A claude none of these name (a renamed link, a launcher) is found by
+/// its session file instead ([`ClaudeCodeAdapter::identity_file`]).
 ///
-/// The native install runs as `claude` (or a versioned binary started as `.../claude`); an npm
-/// install runs `node` with the `claude` bin link or the package's `cli.js`.
+/// - The native install runs as `claude`, or a versioned binary started as `.../claude`; its
+///   executable is `.../claude/versions/<version>`, which is also what a launcher `exec`s.
+/// - The npm package runs its native binary from `node_modules/@anthropic-ai/claude-code*`; an
+///   older one ran `node` with the `claude` bin link or the package's `cli.js`.
 pub(crate) fn is_claude_process(p: &ForegroundProcess) -> bool {
     let file_name = |s: &str| Path::new(s).file_name().and_then(|n| n.to_str()) == Some("claude");
     p.name == "claude"
@@ -127,6 +134,26 @@ pub(crate) fn is_claude_process(p: &ForegroundProcess) -> bool {
             && p.argv.get(1).is_some_and(|a| {
                 a.ends_with("/claude") || a.ends_with("/@anthropic-ai/claude-code/cli.js")
             }))
+        || p.exe.as_deref().is_some_and(|e| {
+            e.contains("/claude/versions/") || e.contains("/node_modules/@anthropic-ai/claude-code")
+        })
+}
+
+impl ClaudeCodeAdapter {
+    /// The config folder of process `p`: its own `CLAUDE_CONFIG_DIR` when set and not empty,
+    /// else the server's ([`ClaudeConfig::config_dir`]), which terminals inherit.
+    fn config_dir_for(&self, p: Option<&ForegroundProcess>) -> PathBuf {
+        p.and_then(|p| p.env_var(CONFIG_DIR_VAR))
+            .filter(|d| !d.is_empty())
+            .map_or_else(|| self.config.config_dir.clone(), PathBuf::from)
+    }
+
+    /// Whether `p`'s own session file was read and names it ([`pidfile::confirms`]).
+    fn has_session_file(&self, p: &ForegroundProcess, cx: &DetectContext) -> bool {
+        self.identity_file(p)
+            .and_then(|path| cx.identity_file(&path))
+            .is_some_and(|bytes| pidfile::confirms(bytes, p.pid, p.start_ticks))
+    }
 }
 
 /// [`CLAUDE_CODE_ID`] as an [`AdapterId`].
@@ -148,10 +175,16 @@ impl AgentAdapter for ClaudeCodeAdapter {
     }
 
     fn detect(&self, cx: &DetectContext) -> Detection {
+        let by_process = cx
+            .foreground
+            .as_ref()
+            .is_some_and(|p| is_claude_process(p) || self.has_session_file(p, cx));
         if cx.profile_adapter.as_ref() == Some(&self.id()) {
             Detection::ByProfile
-        } else if cx.foreground.as_ref().is_some_and(is_claude_process) {
+        } else if by_process {
             Detection::ByProcess
+        } else if cx.hook_seen {
+            Detection::ByHook
         } else if cx.status_app.as_deref() == Some(STATUS_APP) {
             Detection::ByStatusApp
         } else {
@@ -159,8 +192,23 @@ impl AgentAdapter for ClaudeCodeAdapter {
         }
     }
 
+    fn process_env(&self) -> &'static [&'static str] {
+        &[CONFIG_DIR_VAR]
+    }
+
+    /// `<config folder>/sessions/<pid>.json`, which every claude writes for itself whatever the
+    /// install: `pid` and `procStart` (`/proc` stat field 22) name the process that wrote it.
+    fn identity_file(&self, p: &ForegroundProcess) -> Option<String> {
+        let path = self
+            .config_dir_for(Some(p))
+            .join("sessions")
+            .join(format!("{}.json", p.pid));
+        path.to_str().map(str::to_owned)
+    }
+
     fn monitor(&self, cx: MonitorContext) -> (Box<dyn AgentMonitor>, Vec<AgentOutput>) {
-        monitor::ClaudeMonitor::start(&self.config.config_dir, cx)
+        let dir = self.config_dir_for(cx.foreground.as_ref());
+        monitor::ClaudeMonitor::start(&dir, cx)
     }
 
     /// The `projects` and `sessions` folders of the config folder; an empty list for a path that
@@ -251,7 +299,104 @@ mod tests {
             name: name.into(),
             argv: argv.iter().map(|s| (*s).to_owned()).collect(),
             start_ticks: 1,
+            ..ForegroundProcess::default()
         }
+    }
+
+    /// Install shapes whose name and argv say nothing: a renamed link, a launcher that
+    /// `exec`s a version file, the npm package's native binary.
+    #[test]
+    fn the_exe_path_names_an_installed_claude() {
+        let a = adapter();
+        let with_exe = |name: &str, exe: &str| ForegroundProcess {
+            exe: Some(exe.into()),
+            ..fg(name, &[name])
+        };
+        for (name, exe) in [
+            ("2.1.341", "/home/u/.local/share/claude/versions/2.1.341"),
+            ("cc", "/home/u/.local/share/claude/versions/2.1.341"),
+            (
+                "claude.exe",
+                "/usr/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe",
+            ),
+            (
+                "cc",
+                "/home/u/.npm/_npx/1/node_modules/@anthropic-ai/claude-code-linux-x64/claude",
+            ),
+        ] {
+            assert_eq!(
+                a.detect(&by_fg(with_exe(name, exe))),
+                Detection::ByProcess,
+                "{exe}"
+            );
+        }
+        assert_eq!(
+            a.detect(&by_fg(with_exe("vim", "/usr/bin/vim"))),
+            Detection::No
+        );
+        assert_eq!(
+            a.detect(&by_fg(with_exe("x", "/srv/claude/other/x"))),
+            Detection::No
+        );
+    }
+
+    /// Any install: the process's own `sessions/<pid>.json`, whose pid and start match it.
+    #[test]
+    fn a_matching_session_file_identifies_any_claude() {
+        let a = adapter();
+        let p = ForegroundProcess {
+            pid: 4242,
+            start_ticks: 99,
+            ..fg("my-launcher", &["my-launcher", "--fast"])
+        };
+        let path = a.identity_file(&p).unwrap();
+        assert_eq!(path, "/home/u/.claude/sessions/4242.json");
+        let cx = |bytes: &[u8]| DetectContext {
+            foreground: Some(p.clone()),
+            identity_files: vec![(path.clone(), bytes.to_vec())],
+            ..DetectContext::default()
+        };
+        assert_eq!(
+            a.detect(&cx(br#"{"pid":4242,"procStart":"99","sessionId":"s"}"#)),
+            Detection::ByProcess
+        );
+        // A pid reused since: the start differs.
+        assert_eq!(
+            a.detect(&cx(br#"{"pid":4242,"procStart":"98","sessionId":"s"}"#)),
+            Detection::No
+        );
+        assert_eq!(a.detect(&by_fg(p.clone())), Detection::No);
+
+        // The process's own CLAUDE_CONFIG_DIR names its folder.
+        let mut q = p.clone();
+        q.env = vec![("CLAUDE_CONFIG_DIR".into(), "/cfg".into())];
+        assert_eq!(
+            a.identity_file(&q).as_deref(),
+            Some("/cfg/sessions/4242.json")
+        );
+        q.env = vec![("CLAUDE_CONFIG_DIR".into(), String::new())];
+        assert_eq!(
+            a.identity_file(&q).as_deref(),
+            Some("/home/u/.claude/sessions/4242.json")
+        );
+        assert_eq!(a.process_env(), ["CLAUDE_CONFIG_DIR"]);
+    }
+
+    #[test]
+    fn a_hook_event_detects_claude_below_a_process_but_above_a_status() {
+        let a = adapter();
+        let hooked = DetectContext {
+            hook_seen: true,
+            status_app: Some("claude-code".into()),
+            foreground: Some(fg("bash", &["bash"])),
+            ..DetectContext::default()
+        };
+        assert_eq!(a.detect(&hooked), Detection::ByHook);
+        let both = DetectContext {
+            foreground: Some(fg("claude", &["claude"])),
+            ..hooked
+        };
+        assert_eq!(a.detect(&both), Detection::ByProcess);
     }
 
     fn by_fg(p: ForegroundProcess) -> DetectContext {
@@ -285,6 +430,7 @@ mod tests {
             profile_adapter: Some(claude_code_id()),
             foreground: Some(fg("claude", &["claude"])),
             status_app: Some("claude-code".into()),
+            ..DetectContext::default()
         };
         assert_eq!(a.detect(&profile), Detection::ByProfile);
         assert_eq!(

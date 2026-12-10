@@ -198,7 +198,7 @@ how to run it: `docs/rules/process/releasing.md`.
 - **Status engine.** The primary source is **OSC 7501** ("program status": `state`, `kind`, `progress`, `title`, `msg`, `app`, `id`; spec at https://www.superlogical.com/rex/docs/build/program-status). Claude Code, Codex, OpenCode, Copilot CLI, goose, Amp and others emit it. Fallbacks are OSC 9/99/777 notifications, BEL, OSC 133/633 exit codes, a long-running-command threshold, and "busy output went quiet" (thresholds configurable).
   - *Bound (as built):* only Claude Code's OSC 7501 output has been checked against Jetty; the other agents above are listed from their own claims. How Jetty decides each status: `docs/user/agents.md`.
 - **Status states** (shown in tabs and the Overview), matching Zellij's inbox: Needs you, Failed, Done, Working, Gone quiet, New output.
-- **Adapter interface:** one adapter per agent. It provides detection (from the profile or the process name), title/session name, session ID, an activity feed source, and a resume command (used in v2). v1 ships the **Claude Code adapter** plus a **generic OSC 7501 / heuristic adapter**.
+- **Adapter interface:** one adapter per agent. It provides detection (from the profile, or from any process of the terminal's foreground group by its name, executable or an identity file the adapter names, such as Claude Code's `sessions/<pid>.json` matched by pid and start time), title/session name, session ID, an activity feed source, and a resume command (used in v2). v1 ships the **Claude Code adapter** plus a **generic OSC 7501 / heuristic adapter**.
 - **Claude Code adapter:**
   - Title comes from Claude's session name.
   - The session ID is captured for v2 restore.

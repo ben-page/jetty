@@ -28,6 +28,7 @@ mod lock;
 mod open;
 mod paths;
 mod proc;
+mod procfs;
 mod random;
 mod socket;
 mod stdio;
@@ -52,6 +53,7 @@ pub use proc::{
     poll_readable, poll_writable_or_woken, proc_cwd, proc_identity, process_name, set_nonblocking,
     utf8_entry_names,
 };
+pub use procfs::{MAX_GROUP_MEMBERS, ProcFs};
 pub use random::random_nonce;
 pub use socket::{
     accept, connect, connect_at, listen, listen_at, own_euid, peer_is_us, peer_pid,

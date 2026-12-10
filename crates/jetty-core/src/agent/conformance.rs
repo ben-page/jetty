@@ -55,7 +55,11 @@ pub fn adapter_conformance(a: &dyn AgentAdapter, samples: &[DetectContext]) {
     );
     for s in samples {
         let _ = a.detect(s);
+        if let Some(p) = &s.foreground {
+            let _ = a.identity_file(p);
+        }
     }
+    let _ = a.process_env();
 
     for root in a.file_roots() {
         assert!(

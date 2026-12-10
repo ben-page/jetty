@@ -561,11 +561,16 @@ fn foreground_change_is_reported_to_agents() {
         .find_map(|l| l.strip_prefix("shellpid="))
         .and_then(|n| n.trim().parse().ok())
         .expect("pid");
-    let is_fg = |c: &AgentCmd, want: &dyn Fn(u32) -> bool| matches!(c, AgentCmd::Foreground { terminal, pid: Some(p) } if *terminal == id(t) && want(*p));
-    h.wait_cmd("the shell in the foreground", |c| is_fg(c, &|p| p == shell));
+    // The host is told whether the leader is the shell: it looks for an agent only in a program.
+    let is_fg = |c: &AgentCmd, want: &dyn Fn(u32, bool) -> bool| matches!(c, AgentCmd::Foreground { terminal, pid: Some(p), shell: is_shell } if *terminal == id(t) && want(*p, *is_shell));
+    h.wait_cmd("the shell in the foreground", |c| {
+        is_fg(c, &|p, sh| p == shell && sh)
+    });
     c.type_str(t, "sleep 2\n");
-    h.wait_cmd("sleep in the foreground", |c| is_fg(c, &|p| p != shell));
-    h.wait_cmd("the shell back", |c| is_fg(c, &|p| p == shell));
+    h.wait_cmd("sleep in the foreground", |c| {
+        is_fg(c, &|p, sh| p != shell && !sh)
+    });
+    h.wait_cmd("the shell back", |c| is_fg(c, &|p, sh| p == shell && sh));
 }
 
 #[test]

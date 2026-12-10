@@ -1,8 +1,9 @@
 //! The Claude Code monitor: one terminal's state machine over pidfile, transcript and hooks.
 //!
-//! - A claude seen in the foreground (detection by process or profile, never by status app
-//!   alone) has its pidfile read at once and again on every tick. The pidfile names the
-//!   session; its transcript is `projects/<encoded cwd>/<id>.jsonl` when that folder lists it,
+//! - The process in the foreground (detection by process, profile or hook, never by status app
+//!   alone) has its pidfile read at once and again on every tick, while its name says it is a
+//!   claude or its pidfile exists; a pidfile whose `procStart` is not the process's start is a
+//!   reused pid's and ignored. The pidfile names the session; its transcript is `projects/<encoded cwd>/<id>.jsonl` when that folder lists it,
 //!   else it is looked for in every `projects/*` folder, else it is watched in the encoded folder
 //!   until it appears.
 //! - A `SessionStart` hook names the session and its transcript. Every watched path must lie
@@ -20,7 +21,7 @@ use jetty_core::{
 };
 
 use super::hooks::{HookPayload, parse_hook};
-use super::pidfile::parse_pidfile;
+use super::pidfile::{confirms, parse_pidfile};
 use super::transcript::{TranscriptParser, exit_code};
 use super::{encode_project_dir, is_claude_process, is_safe_session_id};
 use crate::paths::lexical;
@@ -68,13 +69,24 @@ enum Search {
     },
 }
 
+/// The process whose pidfile a monitor reads.
+struct Followed {
+    pid: u32,
+    start_ticks: u64,
+    /// Its pidfile.
+    path: String,
+    /// Whether its name says it is a claude ([`is_claude_process`]): then a missing pidfile is
+    /// one not written yet, and it is read again; any other process is dropped when it has none.
+    named: bool,
+}
+
 /// One terminal's Claude Code monitor.
 pub(crate) struct ClaudeMonitor {
     /// `None` when the config folder is not UTF-8: no file feed, hooks only.
     paths: Option<Paths>,
     detection: Detection,
-    /// The claude whose pidfile is read, and that file.
-    pid: Option<(u32, String)>,
+    /// The process whose pidfile is read.
+    followed: Option<Followed>,
     pidfile_pending: bool,
     /// The id the pidfile gave last: it is acted on only when it changes, so a stale pidfile
     /// never undoes a newer session a hook reported.
@@ -104,7 +116,7 @@ impl ClaudeMonitor {
         let mut m = Self {
             paths: Paths::new(config_dir),
             detection: cx.detection,
-            pid: None,
+            followed: None,
             pidfile_pending: false,
             pidfile_session: None,
             session: None,
@@ -125,57 +137,85 @@ impl ClaudeMonitor {
     }
 
     /// Whether this monitor may ask for pidfiles and listings: a status app alone is not enough
-    /// (any program can print OSC 7501).
+    /// (any program can print OSC 7501, even over ssh); a hook comes from a local process.
     fn reads_allowed(&self) -> bool {
-        matches!(self.detection, Detection::ByProcess | Detection::ByProfile)
-            && self.paths.is_some()
+        matches!(
+            self.detection,
+            Detection::ByProcess | Detection::ByProfile | Detection::ByHook
+        ) && self.paths.is_some()
     }
 
-    /// Starts reading `p`'s pidfile if it is a claude; stops if it is not.
+    /// Starts reading `p`'s pidfile (the same process again changes nothing).
     fn follow(&mut self, p: &ForegroundProcess, out: &mut Vec<AgentOutput>) {
-        if !self.reads_allowed() || !is_claude_process(p) {
+        if !self.reads_allowed() {
             self.unfollow();
             return;
         }
-        if self.pid.as_ref().is_some_and(|(pid, _)| *pid == p.pid) {
+        if self
+            .followed
+            .as_ref()
+            .is_some_and(|f| f.pid == p.pid && f.start_ticks == p.start_ticks)
+        {
             return;
         }
         let file = self
             .paths
             .as_ref()
             .and_then(|paths| path_str(&paths.sessions.join(format!("{}.json", p.pid))));
-        self.pid = file.map(|f| (p.pid, f));
+        self.followed = file.map(|path| Followed {
+            pid: p.pid,
+            start_ticks: p.start_ticks,
+            path,
+            named: is_claude_process(p),
+        });
         self.pidfile_pending = false;
         self.pidfile_session = None;
         self.request_pidfile(out);
     }
 
     fn unfollow(&mut self) {
-        self.pid = None;
+        self.followed = None;
         self.pidfile_pending = false;
     }
 
     fn request_pidfile(&mut self, out: &mut Vec<AgentOutput>) {
-        if let Some((_, path)) = &self.pid
+        if let Some(f) = &self.followed
             && !self.pidfile_pending
         {
             self.pidfile_pending = true;
             out.push(AgentOutput::Read {
-                path: path.clone(),
+                path: f.path.clone(),
                 max_bytes: PIDFILE_MAX_BYTES,
             });
         }
     }
 
     fn is_pending_pidfile(&self, path: &str) -> bool {
-        self.pidfile_pending && self.pid.as_ref().is_some_and(|(_, p)| p == path)
+        self.pidfile_pending && self.followed.as_ref().is_some_and(|f| f.path == path)
+    }
+
+    /// The followed process has no pidfile: a claude by name has not written it yet; any other
+    /// process is not a claude, and is no longer read.
+    fn on_pidfile_missing(&mut self) {
+        if self.followed.as_ref().is_some_and(|f| !f.named) {
+            self.unfollow();
+        }
     }
 
     fn on_pidfile(&mut self, bytes: &[u8], out: &mut Vec<AgentOutput>) {
-        let Some((pid, _)) = self.pid else {
+        let Some((pid, start, named)) = self
+            .followed
+            .as_ref()
+            .map(|f| (f.pid, f.start_ticks, f.named))
+        else {
             return;
         };
-        let Some(pf) = parse_pidfile(bytes, pid) else {
+        // A process its name does not reveal needs the full proof: pid and start both match.
+        if !named && !confirms(bytes, pid, start) {
+            self.unfollow();
+            return;
+        }
+        let Some(pf) = parse_pidfile(bytes, pid, start) else {
             return;
         };
         let Some(id) = pf.session_id.filter(|id| is_safe_session_id(id.as_str())) else {
@@ -408,6 +448,7 @@ impl AgentMonitor for ClaudeMonitor {
             AgentInput::FileMissing { path } => {
                 if self.is_pending_pidfile(&path) {
                     self.pidfile_pending = false;
+                    self.on_pidfile_missing();
                 } else {
                     self.on_listing(&path, None, &mut out);
                 }
@@ -504,6 +545,16 @@ mod tests {
             name: "claude".into(),
             argv: vec!["claude".into()],
             start_ticks: 9,
+            ..ForegroundProcess::default()
+        }
+    }
+
+    /// A claude its name does not reveal (found by its session file), or any other program.
+    fn unnamed(pid: u32) -> ForegroundProcess {
+        ForegroundProcess {
+            name: "cc".into(),
+            argv: vec!["cc".into()],
+            ..claude(pid)
         }
     }
 
@@ -894,5 +945,58 @@ mod tests {
         // claude left the foreground: no more pidfile reads.
         m.handle(AgentInput::Foreground(None));
         assert_eq!(m.handle(AgentInput::Tick), Vec::new());
+    }
+
+    /// A process its name does not reveal is followed through its session file: kept while the
+    /// file exists, dropped (no more reads) once it is missing.
+    #[test]
+    fn an_unnamed_process_is_followed_while_its_session_file_exists() {
+        let (mut m, first) = start(Detection::ByProcess, Some(unnamed(42)));
+        assert_eq!(first, vec![read(PIDFILE)]);
+        let named = r#"{"pid":42,"procStart":"9","sessionId":"s-1","cwd":"/w/p"}"#;
+        assert_eq!(
+            m.handle(file(PIDFILE, named.as_bytes())),
+            vec![session("s-1"), read(DIR)]
+        );
+        assert_eq!(m.handle(AgentInput::Tick), vec![read(PIDFILE)]);
+
+        // A shell (or any program) without one: one read, then none.
+        let (mut m, _) = start(Detection::ByProfile, None);
+        assert_eq!(
+            m.handle(AgentInput::Foreground(Some(unnamed(42)))),
+            vec![read(PIDFILE)]
+        );
+        m.handle(AgentInput::FileMissing {
+            path: PIDFILE.into(),
+        });
+        assert_eq!(m.handle(AgentInput::Tick), Vec::new());
+        // A named claude keeps being read until its file appears.
+        let (mut m, _) = start(Detection::ByProcess, Some(claude(42)));
+        m.handle(AgentInput::FileMissing {
+            path: PIDFILE.into(),
+        });
+        assert_eq!(m.handle(AgentInput::Tick), vec![read(PIDFILE)]);
+    }
+
+    /// A file left by an earlier process with the same pid names nothing.
+    #[test]
+    fn a_session_file_from_a_reused_pid_is_ignored() {
+        let (mut m, _) = start(Detection::ByProcess, Some(claude(42)));
+        let stale = r#"{"pid":42,"procStart":"8","sessionId":"s-1","cwd":"/w/p"}"#;
+        assert_eq!(m.handle(file(PIDFILE, stale.as_bytes())), Vec::new());
+    }
+
+    /// Hooks reach Jetty only from a local process of the user: a monitor started by one reads
+    /// files as one started by process does.
+    #[test]
+    fn a_hook_detected_monitor_may_read() {
+        let (mut m, first) = start(Detection::ByHook, None);
+        assert_eq!(first, Vec::new());
+        assert_eq!(
+            m.handle(hook(&format!(
+                r#"{{"hook_event_name":"SessionStart","session_id":"s-1","transcript_path":"{T1}"}}"#
+            ))),
+            vec![session("s-1"), watch(T1)]
+        );
     }
 }

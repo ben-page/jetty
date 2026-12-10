@@ -353,7 +353,7 @@ impl Router {
             if self.status.sample(*t, &self.activity, shell, now) {
                 changed.push(*t);
             }
-            self.agents.foreground(*t, pid);
+            self.agents.foreground(*t, pid, shell);
             // The shell's return drops a program's working records.
             self.agents.status_app(*t, self.status.app(*t));
         }

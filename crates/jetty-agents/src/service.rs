@@ -22,8 +22,10 @@ pub enum AgentCmd {
     Foreground {
         /// The terminal.
         terminal: TerminalId,
-        /// The new foreground process id.
+        /// The foreground process group's leader.
         pid: Option<u32>,
+        /// Whether that is the terminal's shell (no program to look for an agent in).
+        shell: bool,
     },
     /// An OSC 7501 status record named its `app` (empty: no app any more).
     StatusApp {

@@ -6,6 +6,7 @@
 //! nothing here runs on the router, a PTY reader or the render loop.
 
 mod consent;
+mod foreground;
 mod terminal;
 
 use std::collections::{HashMap, VecDeque};
@@ -99,24 +100,53 @@ pub enum AgentHostError {
     },
 }
 
-/// Looks up a terminal's foreground process. The host calls it on its own thread only.
+/// Looks up the processes of a terminal's foreground. The host calls it on its own thread only.
 pub trait ProcessLookup: Send {
-    /// The identity of process `pid`, or `None` if it is gone.
+    /// The identity of process `pid` (no environment), or `None` if it is gone.
     fn foreground(&self, pid: u32) -> Option<ForegroundProcess>;
+    /// The processes of process group `pgid`, its leader first. Default: the leader alone.
+    fn group(&self, pgid: u32) -> Vec<u32> {
+        vec![pgid]
+    }
+    /// Environment variable `name` of process `pid`, if set. Default: none.
+    fn env_var(&self, pid: u32, name: &str) -> Option<String> {
+        let _ = (pid, name);
+        None
+    }
 }
 
 /// [`ProcessLookup`] from the OS (`/proc`).
-#[derive(Debug, Default)]
-pub(crate) struct SystemProcesses;
+#[derive(Debug)]
+pub(crate) struct SystemProcesses {
+    proc: jetty_platform::ProcFs,
+}
+
+impl Default for SystemProcesses {
+    fn default() -> Self {
+        Self {
+            proc: jetty_platform::ProcFs::system(),
+        }
+    }
+}
 
 impl ProcessLookup for SystemProcesses {
     fn foreground(&self, pid: u32) -> Option<ForegroundProcess> {
-        jetty_platform::proc_identity(pid).map(|p| ForegroundProcess {
+        self.proc.identity(pid).map(|p| ForegroundProcess {
             pid,
             name: p.name,
             argv: p.argv,
             start_ticks: p.start_ticks,
+            exe: p.exe,
+            env: Vec::new(),
         })
+    }
+
+    fn group(&self, pgid: u32) -> Vec<u32> {
+        self.proc.group(pgid)
+    }
+
+    fn env_var(&self, pid: u32, name: &str) -> Option<String> {
+        self.proc.env_var(pid, name)
     }
 }
 
@@ -223,7 +253,7 @@ impl AgentHost {
             consent,
             hook_socket,
             sink,
-            Box::new(SystemProcesses),
+            Box::new(SystemProcesses::default()),
             AgentHostConfig::default(),
         )
     }
@@ -331,8 +361,12 @@ impl HostThread {
             never(),
         );
         loop {
-            // With no monitor running there is nothing to poll: the thread sleeps until a command.
-            let busy = self.terminals.values().any(|t| t.agent.is_some());
+            // With no monitor running and no program to look at again there is nothing to poll:
+            // the thread sleeps until a command.
+            let busy = self
+                .terminals
+                .values()
+                .any(|t| t.agent.is_some() || t.unrecognised_program());
             let (poll, wake) = if busy { (&poll, &wake) } else { (&idle, &idle) };
             select! {
                 recv(rx) -> msg => match msg {
@@ -342,7 +376,10 @@ impl HostThread {
                     }
                     Ok(HostMsg::Stop) | Err(_) => break,
                 },
-                recv(poll) -> _ => self.poll_watches(),
+                recv(poll) -> _ => {
+                    self.recheck_foregrounds();
+                    self.poll_watches();
+                }
                 recv(wake) -> _ => self.tick(),
             }
         }
@@ -365,13 +402,23 @@ impl HostThread {
                 );
                 self.detect(terminal, false);
             }
-            AgentCmd::Foreground { terminal, pid } => {
-                let foreground = pid.and_then(|p| self.processes.foreground(p));
-                if let Some(t) = self.terminals.get_mut(&terminal) {
-                    t.foreground_pid = pid;
-                    t.foreground = foreground;
-                    self.detect(terminal, true);
+            AgentCmd::Foreground {
+                terminal,
+                pid,
+                shell,
+            } => {
+                let Some(t) = self.terminals.get_mut(&terminal) else {
+                    return;
+                };
+                t.foreground_pid = pid;
+                t.foreground_shell = shell;
+                t.recheck_poll = Some(0);
+                if shell {
+                    // The agent the hooks came from has left.
+                    t.hook_seen = false;
                 }
+                self.resolve_foreground(terminal);
+                self.detect(terminal, true);
             }
             AgentCmd::StatusApp { terminal, app } => {
                 if let Some(t) = self.terminals.get_mut(&terminal) {
@@ -396,6 +443,8 @@ impl HostThread {
             profile_adapter: t.profile_adapter.clone(),
             foreground: t.foreground.clone(),
             status_app: t.status_app.clone(),
+            identity_files: t.identity_files.clone(),
+            hook_seen: t.hook_seen,
         };
         let found = self.adapters.iter().enumerate().find_map(|(i, a)| {
             let d = guarded("detect", || a.adapter.detect(&cx)).unwrap_or(Detection::No);
@@ -514,10 +563,23 @@ impl HostThread {
         }
     }
 
-    /// A hook event for `terminal`: it reaches the terminal's monitor only if the line names
-    /// that monitor's adapter, or names none (a hook client from a build before lines named their
-    /// adapter).
+    /// A hook event for `terminal`. The first since its shell had the foreground lets the
+    /// adapters look again: the foreground is sampled again unless an agent process is already
+    /// recognised (the agent may be recognisable by now), and failing that an adapter may claim
+    /// the terminal by the hook alone ([`Detection::ByHook`]). The event then reaches the
+    /// terminal's monitor only if the line names that monitor's adapter, or names none (a hook
+    /// client from a build before lines named their adapter).
     fn on_hook(&mut self, terminal: TerminalId, adapter: Option<&AdapterId>, json: Vec<u8>) {
+        let Some(t) = self.terminals.get_mut(&terminal) else {
+            return;
+        };
+        if !t.hook_seen {
+            t.hook_seen = true;
+            if !t.matched {
+                self.resolve_foreground(terminal);
+            }
+            self.detect(terminal, true);
+        }
         if let Some(id) = adapter {
             let ours = self
                 .terminals
@@ -558,47 +620,8 @@ impl HostThread {
         }
     }
 
-    /// Whether `t`'s monitor was started for its profile and its foreground process is not yet
-    /// one its adapter would detect by itself: the login shell before it `exec`s the profile's
-    /// command, which keeps the pid, so the server reports no change.
-    fn awaits_agent_process(&self, t: &Terminal) -> bool {
-        let Some(agent) = t.agent.as_ref() else {
-            return false;
-        };
-        if agent.detection != Detection::ByProfile || t.foreground_pid.is_none() {
-            return false;
-        }
-        let cx = DetectContext {
-            profile_adapter: None,
-            foreground: t.foreground.clone(),
-            status_app: None,
-        };
-        let a = &self.adapters[agent.adapter].adapter;
-        guarded("detect", || a.detect(&cx)) != Some(Detection::ByProcess)
-    }
-
-    /// Looks up again the foreground identity of every terminal awaiting its profile's agent
-    /// process; a changed one goes to its monitor.
-    fn refresh_foregrounds(&mut self) {
-        let waiting: Vec<(TerminalId, u32)> = self
-            .terminals
-            .iter()
-            .filter(|(_, t)| self.awaits_agent_process(t))
-            .filter_map(|(id, t)| Some((*id, t.foreground_pid?)))
-            .collect();
-        for (terminal, pid) in waiting {
-            let now = self.processes.foreground(pid);
-            if let Some(t) = self.terminals.get_mut(&terminal)
-                && t.foreground != now
-            {
-                t.foreground = now;
-                self.detect(terminal, true);
-            }
-        }
-    }
-
     fn tick(&mut self) {
-        self.refresh_foregrounds();
+        self.watch_execs();
         for (&terminal, t) in &mut self.terminals {
             if t.agent.is_some() {
                 drive(

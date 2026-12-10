@@ -66,12 +66,26 @@ follows it unless you scroll up. Click a row to show its output.
 
 ## Claude Code
 
-Jetty detects Claude Code in a terminal three ways:
+Jetty detects Claude Code in a terminal four ways:
 
 - **Started from a profile** with `agent = "claude-code"`, such as the built-in `Claude Code here`.
-- **Typed by hand:** a `claude` program in the foreground.
+- **Typed by hand:** a Claude Code process in the foreground, however it was installed or started. Jetty looks at
+  every process of the foreground program, not only the first: `npx` or `bunx`, a launcher script, a renamed link
+  (`cc`), and the npm package's wrapper all count. It knows Claude Code by its name or executable
+  (`.../claude/versions/...`, `node_modules/@anthropic-ai/claude-code...`), or by the session file Claude Code writes
+  for itself, `sessions/<pid>.json` in its config folder (that process's own `CLAUDE_CONFIG_DIR`, else Jetty's),
+  whose process id and start time must match the process. Jetty reads only inside its own Claude Code folder
+  (`$CLAUDE_CONFIG_DIR` as the Jetty server saw it, else `~/.claude`), so a process pointed at another folder is known
+  by its name or executable only. A program it does not know is looked at again over its first few seconds, and
+  whenever it starts another program in its place.
+- **By its hooks:** a hook event from the terminal (see below), when no process could be named.
 - **By its status reports alone**, for example `claude` running over `ssh`. Such a terminal gets a status and a title,
-  but no activity panel, since Jetty cannot read its files.
+  but no activity panel, since Jetty cannot read its files. If Jetty then finds the process, it switches to the full
+  detection.
+
+Claude Code inside tmux, zellij or screen running in a Jetty terminal is not detected by process: it runs under that
+multiplexer's own terminal, not in Jetty's. Its status reports still reach Jetty if the multiplexer passes them
+through.
 
 The activity panel reads Claude Code's session transcript, under `~/.claude/projects/` (or under `$CLAUDE_CONFIG_DIR`),
 and never writes to it. It works with no setup.

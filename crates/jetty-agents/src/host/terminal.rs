@@ -51,10 +51,23 @@ pub(super) struct Agent {
 pub(super) struct Terminal {
     pub(super) cwd: Option<String>,
     pub(super) profile_adapter: Option<AdapterId>,
-    /// The foreground pid the server last reported.
+    /// The foreground process group's leader the server last reported.
     pub(super) foreground_pid: Option<u32>,
-    /// That process's identity when last looked up.
+    /// Whether that is the terminal's shell.
+    pub(super) foreground_shell: bool,
+    /// The leader's identity when last looked up.
+    pub(super) leader: Option<ForegroundProcess>,
+    /// The process of the foreground group an adapter recognised, else the leader.
     pub(super) foreground: Option<ForegroundProcess>,
+    /// The identity files the adapters named for `foreground`, as read.
+    pub(super) identity_files: Vec<(String, Vec<u8>)>,
+    /// Whether an adapter recognised `foreground` by process.
+    pub(super) matched: bool,
+    /// Polls since the foreground changed while an unrecognised program is sampled again;
+    /// `None` once that window is over.
+    pub(super) recheck_poll: Option<u8>,
+    /// Whether a hook event arrived since the shell last had the foreground.
+    pub(super) hook_seen: bool,
     pub(super) status_app: Option<String>,
     pub(super) agent: Option<Agent>,
 }

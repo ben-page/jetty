@@ -13,6 +13,7 @@ fn samples() -> Vec<DetectContext> {
         name: name.into(),
         argv: argv.iter().map(|s| (*s).to_owned()).collect(),
         start_ticks: 0,
+        ..ForegroundProcess::default()
     };
     vec![
         DetectContext {
@@ -40,6 +41,16 @@ fn samples() -> Vec<DetectContext> {
         },
         DetectContext {
             status_app: Some("claude-code".into()),
+            ..DetectContext::default()
+        },
+        DetectContext {
+            foreground: Some(ForegroundProcess {
+                exe: Some("\u{0}".into()),
+                env: vec![("CLAUDE_CONFIG_DIR".into(), "\u{0}".into())],
+                ..fg("x", &[])
+            }),
+            identity_files: vec![("/no/such/.claude/sessions/1.json".into(), b"\xff".to_vec())],
+            hook_seen: true,
             ..DetectContext::default()
         },
     ]

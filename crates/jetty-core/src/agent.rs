@@ -92,8 +92,8 @@ impl AdapterId {
     }
 }
 
-/// A terminal's foreground process, as the host sampled it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A process in a terminal's foreground process group, as the host sampled it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ForegroundProcess {
     /// Process id.
     pub pid: u32,
@@ -103,6 +103,22 @@ pub struct ForegroundProcess {
     pub argv: Vec<String>,
     /// Start time in clock ticks, to tell a pid's reuse apart.
     pub start_ticks: u64,
+    /// The executable's path, if known.
+    pub exe: Option<String>,
+    /// Those of the variables adapters name in [`AgentAdapter::process_env`] that the process
+    /// has set, in that order; no other variable is ever sampled.
+    pub env: Vec<(String, String)>,
+}
+
+impl ForegroundProcess {
+    /// The value of environment variable `name`, if it was sampled and is set.
+    #[must_use]
+    pub fn env_var(&self, name: &str) -> Option<&str> {
+        self.env
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+    }
 }
 
 /// What an adapter sees when asked whether it owns a terminal.
@@ -110,10 +126,27 @@ pub struct ForegroundProcess {
 pub struct DetectContext {
     /// The adapter the terminal's profile named.
     pub profile_adapter: Option<AdapterId>,
-    /// The foreground process.
+    /// The foreground process: one process of the terminal's foreground group, the one an
+    /// adapter recognised if any, else the group's leader.
     pub foreground: Option<ForegroundProcess>,
     /// The `app` an OSC 7501 status record reported.
     pub status_app: Option<String>,
+    /// The files adapters named with [`AgentAdapter::identity_file`] for `foreground`, as
+    /// (path, contents); a file that could not be read is left out.
+    pub identity_files: Vec<(String, Vec<u8>)>,
+    /// Whether a hook event arrived for the terminal since its shell last had the foreground.
+    pub hook_seen: bool,
+}
+
+impl DetectContext {
+    /// The contents of identity file `path`, if it was read.
+    #[must_use]
+    pub fn identity_file(&self, path: &str) -> Option<&[u8]> {
+        self.identity_files
+            .iter()
+            .find(|(p, _)| p == path)
+            .map(|(_, b)| b.as_slice())
+    }
 }
 
 /// How an adapter recognised a terminal.
@@ -127,6 +160,9 @@ pub enum Detection {
     ByProcess,
     /// A status record's `app` matched.
     ByStatusApp,
+    /// A hook event the agent's own hooks sent from this terminal, with no process recognised
+    /// (hooks come only from a local process of the user, unlike a status record).
+    ByHook,
 }
 
 /// What starts a monitor.
@@ -311,6 +347,18 @@ pub trait AgentAdapter: Send + Sync {
     fn display_name(&self) -> String;
     /// Whether this adapter owns the terminal described by `cx`.
     fn detect(&self, cx: &DetectContext) -> Detection;
+    /// The environment variables of a foreground process that [`detect`](Self::detect) and the
+    /// monitor read (in [`ForegroundProcess::env`]). The host samples only these. Default: none.
+    fn process_env(&self) -> &'static [&'static str] {
+        &[]
+    }
+    /// A file whose contents tell whether `p` is this adapter's agent; the host reads it (when
+    /// `p` is in a terminal's foreground group) and hands it to [`detect`](Self::detect) in
+    /// [`DetectContext::identity_files`]. Default: none.
+    fn identity_file(&self, p: &ForegroundProcess) -> Option<String> {
+        let _ = p;
+        None
+    }
     /// Starts a monitor, with the outputs to act on first.
     fn monitor(&self, cx: MonitorContext) -> (Box<dyn AgentMonitor>, Vec<AgentOutput>);
     /// Extra arguments and environment for launching the agent, if any.

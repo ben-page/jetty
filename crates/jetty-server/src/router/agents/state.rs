@@ -76,7 +76,7 @@ pub(crate) struct Agents {
     /// Consent requests waiting for a window, at most one per adapter.
     held: Vec<HeldConsent>,
     /// The foreground pid last reported per terminal.
-    foreground: HashMap<TerminalId, Option<u32>>,
+    foreground: HashMap<TerminalId, (Option<u32>, bool)>,
     /// The status app last reported per terminal.
     apps: HashMap<TerminalId, String>,
 }
@@ -142,11 +142,16 @@ impl Agents {
         self.held.retain(|h| h.terminal != t);
     }
 
-    /// One poll sample of terminal `t`'s foreground process: reported to the
-    /// host on the first sample and on every change.
-    pub(crate) fn foreground(&mut self, t: TerminalId, pid: Option<u32>) {
-        if self.foreground.insert(t, pid) != Some(pid) {
-            self.service.send(AgentCmd::Foreground { terminal: t, pid });
+    /// One poll sample of terminal `t`'s foreground process group leader and
+    /// whether that is its shell: reported to the host on the first sample
+    /// and on every change.
+    pub(crate) fn foreground(&mut self, t: TerminalId, pid: Option<u32>, shell: bool) {
+        if self.foreground.insert(t, (pid, shell)) != Some((pid, shell)) {
+            self.service.send(AgentCmd::Foreground {
+                terminal: t,
+                pid,
+                shell,
+            });
         }
     }
 
@@ -288,7 +293,7 @@ mod tests {
             ConsentView::default(),
         );
         a.hold(other, AdapterId::generic(), ConsentView::default());
-        a.foreground(t, Some(7));
+        a.foreground(t, Some(7), false);
         a.status_app(t, Some("demo"));
         assert_eq!(host.take().len(), 3, "started, foreground, app");
 
@@ -300,7 +305,7 @@ mod tests {
         assert_eq!(a.take_held(t), [], "its held consent is gone");
         assert_eq!(a.take_held(other).len(), 1, "another terminal's stays");
         // The samples went too: the same values count as new again.
-        a.foreground(t, Some(7));
+        a.foreground(t, Some(7), false);
         a.status_app(t, Some("demo"));
         assert_eq!(host.take().len(), 2);
         // Never started: never told it ended.
