@@ -11,7 +11,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
   bad=$(git log --format='%h %ae %ce' "$range" | awk -v ok="$allowed" '$2 != ok || $3 != ok')
   if [ -n "$bad" ]; then
     echo "pre-push: refusing to push $local_ref: commits with a non-public email:" >&2
-    echo "$bad" | head -5 >&2
+    head -5 <<<"$bad" >&2
     echo "Rewrite history first (git filter-repo); see docs/rules/process/public-repo.md." >&2
     status=1
   fi

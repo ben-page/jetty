@@ -42,14 +42,14 @@ echo "perf_event_paranoid: $paranoid"
 # The client window waits for its grid (--grid), so the workload starts after a second.
 jetty_config "sleep 1; $work"
 jetty_server_start
-server_pid=$(own_pids jetty-server | head -n1)
+server_pid=$(first_own_pid jetty-server)
 # shellcheck disable=SC2086 # JETTY_GRID is two words
 timeout 120 "${JENV[@]}" "$JETTY" $JETTY_GRID >/dev/null 2>&1 &
 timeout_pid=$!
 # perf must attach to the client itself, not to `timeout`.
 client_pid=""
 for _ in $(seq 1 100); do
-  client_pid=$(own_pids jetty | head -n1)
+  client_pid=$(first_own_pid jetty)
   [ -n "$client_pid" ] && break
   sleep 0.05
 done

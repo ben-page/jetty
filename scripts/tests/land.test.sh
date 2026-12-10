@@ -36,6 +36,14 @@ branch_with_change() {
   mkdir -p "$W/$(dirname "$path")"; echo "change $RANDOM" >> "$W/$path"
   git -C "$W" add "$path"; git -C "$W" commit -qm "change $path"
 }
+# A worktree with one commit adding $4 files (default 3000) named $2/<long dir>/fN.$3, so `git diff --name-only` is
+# several 64 KB pipe buffers long; sets W.
+branch_with_many_files() {
+  local dir="$2/$(printf 'd%.0s' $(seq 1 90))" ext=$3 n=${4:-3000} i; worktree "$1"
+  mkdir -p "$W/$dir"
+  for ((i = 0; i < n; i++)); do : > "$W/$dir/f$i.$ext"; done
+  git -C "$W" add "$2"; git -C "$W" commit -qm "add $n files under $2"
+}
 land() { inside "$W"; (cd "$W" && bash scripts/land.sh 2>&1); }
 
 t_new_worktree_creates_sibling_on_branch() {
@@ -121,6 +129,21 @@ t_prepush_allows_public_history() {
   git init -q --bare "$TMP/n/remote.git"; git -C "$R" remote add origin "$TMP/n/remote.git"
   out="$(git -C "$W" push -q origin plan/q 2>&1)"; rc=$?
   [ $rc -eq 0 ] && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc out=$out"
+}
+
+t_large_code_branch_runs_the_gate() {
+  setup m1; branch_with_many_files big src rs 3000; before="$(git -C "$R" rev-parse main)"; inside "$W"
+  size="$(git -C "$W" diff --name-only main..HEAD | wc -c)"
+  out="$(cd "$W" && JETTY_GATE='exit 1' bash scripts/land.sh 2>&1)"; rc=$?
+  [ "$size" -gt 262144 ] && [ $rc -eq 4 ] && [ "$(git -C "$R" rev-parse main)" = "$before" ] \
+    && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "list=$size bytes rc=$rc out=$(tail -3 <<<"$out")"
+}
+t_large_docs_branch_skips_the_gate() {
+  setup m2; branch_with_many_files bigdocs docs md 3000; inside "$W"
+  size="$(git -C "$W" diff --name-only main..HEAD | wc -c)"
+  out="$(cd "$W" && JETTY_GATE='exit 1' bash scripts/land.sh 2>&1)"; rc=$?
+  [ "$size" -gt 262144 ] && [ $rc -eq 0 ] && grep -q "docs only" <<<"$out" \
+    && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "list=$size bytes rc=$rc out=$(tail -3 <<<"$out")"
 }
 
 t_scripts_are_committed_executable() {

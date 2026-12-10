@@ -38,7 +38,9 @@ base="$(git merge-base main HEAD)"
 bad="$(git log --format='%h %ae %ce' "$base"..HEAD | awk -v ok="$ALLOWED_EMAIL" '$2 != ok || $3 != ok')"
 [ -z "$bad" ] || { echo "$bad" >&2; fail 2 "commits with a non-public email (must be $ALLOWED_EMAIL)"; }
 
-if git diff --name-only "$base"..HEAD | grep -qvE '^docs/|\.md$'; then
+# The list is captured, then tested: `grep -q` on a pipe exits at the first code path and kills a long `git diff`.
+changed="$(git diff --name-only "$base"..HEAD)" || fail 2 "git diff failed"
+if grep -qvE '^docs/|\.md$' <<<"$changed"; then
   gate="${JETTY_GATE:-}"
   if [ -z "$gate" ] && [ -x "$top/scripts/check.sh" ]; then gate="$top/scripts/check.sh"; fi
   if [ -n "$gate" ]; then

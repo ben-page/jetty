@@ -71,9 +71,19 @@ own_pids() {
     if [ -n "${1:-}" ]; then
       [ "$comm" = "$1" ] || continue
     fi
-    { tr '\0' '\n' <"$d/environ" | grep -qxF "BENCH_TAG=$BENCH_TAG"; } 2>/dev/null && echo "$pid"
+    # One process reads the file: a pipe into `grep -q` would kill `tr` on a long environment, and pipefail would
+    # turn a match into a miss.
+    grep -qzxF "BENCH_TAG=$BENCH_TAG" "$d/environ" 2>/dev/null && echo "$pid"
   done
   return 0 # the last process scanned not matching is not a failure (set -e callers)
+}
+
+# first_own_pid COMM: the first PID own_pids lists for COMM, or nothing. Captures the list instead of piping it to
+# `head`, which would close the pipe on a writer that still has output.
+first_own_pid() {
+  local pids
+  pids=$(own_pids "$@")
+  echo "${pids%%$'\n'*}"
 }
 
 # kill_own: TERM everything we started, then KILL what is left after 2 s.

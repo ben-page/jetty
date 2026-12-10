@@ -166,13 +166,13 @@ echo "== environment"; env_report
 echo "== idle: one window"
 jetty_config "${IN_ROOT}sleep 60"
 jetty_server_start
-server_pid=$(own_pids jetty-server | head -n1)
+server_pid=$(first_own_pid jetty-server)
 jetty_client
 sleep 1
 tray_pid=""
 if [ "$TRAY_RUNS" = 1 ]; then
   wait_count jetty-tray 1 10 || echo "INFO the tray helper did not start; its numbers are not valid"
-  tray_pid=$(own_pids jetty-tray | head -n1)
+  tray_pid=$(first_own_pid jetty-tray)
 fi
 # $tray_pid is empty (and so left out) while the tray does not run.
 # shellcheck disable=SC2086
@@ -200,7 +200,7 @@ wait_own_gone sleep 10
 echo "== scrollback: 200000 lines"
 jetty_config "${IN_ROOT}seq 1 200000; exec sleep 60"
 jetty_server_start
-server_pid=$(own_pids jetty-server | head -n1)
+server_pid=$(first_own_pid jetty-server)
 jetty_client
 budget=$((10000000 + 10000 * COLS * 24))
 # The server starts the terminal only when the client attaches, and `exec sleep 60` runs only
@@ -234,7 +234,7 @@ if [ "${IDLE_AGENT:-0}" = 1 ]; then
   chmod 700 "$JROOT/state/jetty"
   printf '%s\n' '{"version":1,"items":[{"adapter":"claude-code","state":"never"}]}' >"$JROOT/state/jetty/agent-consent.json"
   jetty_server_start
-  server_pid=$(own_pids jetty-server | head -n1)
+  server_pid=$(first_own_pid jetty-server)
   jetty_client
   sleep 15
   cpu=$(idle_cpu "$server_pid" "$client_pid")
@@ -250,7 +250,7 @@ fi
 echo "== information only: two windows, scratch terminals shown then hidden"
 jetty_config "${IN_ROOT}sleep 60"
 jetty_server_start
-server_pid=$(own_pids jetty-server | head -n1)
+server_pid=$(first_own_pid jetty-server)
 # Each window runs toggle_scratch twice: shown, then hidden. The scratch terminal's shell
 # staying alive in the server proves the first toggle ran; the second follows in the same batch.
 jetty_client --debug-action toggle_scratch --debug-action toggle_scratch
