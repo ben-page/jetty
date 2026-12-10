@@ -193,6 +193,20 @@ impl GitRunner {
         b.until = now.checked_add(b.delay).unwrap_or(now);
     }
 
+    /// The time left until [`run`](Self::run) would start `git` again for
+    /// `key`: the later of the missing-`git` recheck and the key's back-off.
+    /// Zero when nothing holds it back.
+    pub(crate) fn retry_after(&self, key: &str) -> Duration {
+        let now = (self.cfg.now)();
+        let left = |t: Instant| t.saturating_duration_since(now);
+        let off = self.off_until.map_or(Duration::ZERO, left);
+        let backoff = self
+            .backoff
+            .get(key)
+            .map_or(Duration::ZERO, |b| left(b.until));
+        off.max(backoff)
+    }
+
     /// Records an answer for `key`, ending any back-off.
     pub(crate) fn succeeded(&mut self, key: &str) {
         self.backoff.remove(key);

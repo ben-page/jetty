@@ -1,6 +1,7 @@
 //! Ports implemented by adapter crates.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::agent::AdapterId;
 use crate::client_state::ClientState;
@@ -49,16 +50,31 @@ pub trait ClientStateStore {
     fn save(&self, state: &ClientState) -> Result<(), StoreError>;
 }
 
+/// A provider's "unknown": it could not tell, and can be asked again after `after`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContextRetry {
+    /// The time left until the provider would try again; the host asks no sooner.
+    pub after: Duration,
+}
+
 /// Finds context facts about a folder (git today). Implemented by adapter crates.
 pub trait ContextProvider: Send {
     /// Stable id of the provider, such as `"git"`.
     fn id(&self) -> &'static str;
 
-    /// The context of the absolute folder `cwd`, or `None`.
+    /// The context of the absolute folder `cwd`. There are three outcomes:
+    ///
+    /// - `Ok(Some(fact))`: the folder has this context.
+    /// - `Ok(None)`: the provider looked and the folder has none (not a repository, gone, not absolute).
+    /// - `Err(retry)`: the provider could not tell (its tool failed, timed out or is backing off). The host keeps
+    ///   what it last sent and asks again after `retry.after`.
     ///
     /// Called only on the context host's thread. It may block on I/O but returns within its own timeout, and it
     /// never panics on any input.
-    fn resolve(&mut self, cwd: &str) -> Option<ContextFact>;
+    ///
+    /// # Errors
+    /// Returns [`ContextRetry`] when the answer is unknown.
+    fn resolve(&mut self, cwd: &str) -> Result<Option<ContextFact>, ContextRetry>;
 
     /// Absolute files whose modification time changing means `fact` may be stale.
     fn watch(&self, fact: &ContextFact) -> Vec<String>;

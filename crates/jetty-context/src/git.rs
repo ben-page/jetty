@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use jetty_core::{Branch, ContextFact, ContextProvider, GitContext, RepoId};
+use jetty_core::{Branch, ContextFact, ContextProvider, ContextRetry, GitContext, RepoId};
 
 use parse::{Discovery, HeadRef, parse_head, parse_rev_parse, repo_name};
 use runner::{GitRunner, RunOutcome};
@@ -135,13 +135,21 @@ impl GitProvider {
         }
     }
 
+    /// Unknown, to be asked again when the runner would run git for `key`.
+    fn unknown(&self, key: &str) -> ContextRetry {
+        ContextRetry {
+            after: self.runner.retry_after(key),
+        }
+    }
+
     /// The folder's discovery and `HEAD`: from the cache while its `HEAD` is
-    /// readable, otherwise from git.
-    fn discover(&mut self, cwd: &str) -> Option<(Discovery, HeadRef)> {
+    /// readable, otherwise from git. `Ok(None)`: not a repository. `Err`:
+    /// git could not tell.
+    fn discover(&mut self, cwd: &str) -> Result<Option<(Discovery, HeadRef)>, ContextRetry> {
         if let Some(d) = self.discoveries.get(cwd)
             && let Some(head) = read_head(&d.git_dir)
         {
-            return Some((d.clone(), parse_head(&head)));
+            return Ok(Some((d.clone(), parse_head(&head))));
         }
         let key = self
             .discoveries
@@ -150,10 +158,10 @@ impl GitProvider {
             .to_owned();
         if !Path::new(cwd).is_dir() {
             self.discoveries.remove(cwd);
-            return None;
+            return Ok(None);
         }
         let RunOutcome::Output { code, stdout } = self.runner.run(&key, cwd, &DISCOVER_ARGS) else {
-            return None;
+            return Err(self.unknown(&key));
         };
         if code == 128 && stdout.lines().count() < 4 {
             // Not a repository (or one git refuses, such as another user's):
@@ -161,12 +169,12 @@ impl GitProvider {
             tracing::debug!(cwd, "not in a git repository");
             self.runner.succeeded(&key);
             self.discoveries.remove(cwd);
-            return None;
+            return Ok(None);
         }
         let Some(d) = parse_rev_parse(&stdout) else {
             tracing::debug!(cwd, code, "git rev-parse output not understood");
             self.runner.failed(&key);
-            return None;
+            return Err(self.unknown(&key));
         };
         self.runner.succeeded(&key);
         if self.discoveries.len() >= MAX_DISCOVERIES {
@@ -174,60 +182,60 @@ impl GitProvider {
         }
         self.discoveries.insert(cwd.to_owned(), d.clone());
         let head = read_head(&d.git_dir).map_or(HeadRef::Unknown, |h| parse_head(&h));
-        Some((d, head))
+        Ok(Some((d, head)))
     }
 
     /// The branch `head` names; reftable's placeholder asks git.
-    fn branch(&mut self, cwd: &str, key: &str, head: HeadRef) -> Branch {
-        match head {
+    fn branch(&mut self, cwd: &str, key: &str, head: HeadRef) -> Result<Branch, ContextRetry> {
+        Ok(match head {
             HeadRef::Branch(name) => Branch::Named(name),
             HeadRef::Detached(id) => Branch::Detached(id.chars().take(7).collect()),
-            HeadRef::Placeholder => self.ask_branch(cwd, key),
+            HeadRef::Placeholder => self.ask_branch(cwd, key)?,
             HeadRef::Unknown => Branch::Unknown,
-        }
+        })
     }
 
     /// `git rev-parse --abbrev-ref HEAD`: a branch name, or `HEAD` when
     /// detached (then the short id). An unborn branch exits 128: `Unknown`.
-    fn ask_branch(&mut self, cwd: &str, key: &str) -> Branch {
+    fn ask_branch(&mut self, cwd: &str, key: &str) -> Result<Branch, ContextRetry> {
         match self.runner.run(key, cwd, &["--abbrev-ref", "HEAD"]) {
             RunOutcome::Output { code: 0, stdout } => match one_word(&stdout) {
                 Some("HEAD") => self.ask_short_id(cwd, key),
                 Some(name) => {
                     self.runner.succeeded(key);
-                    Branch::Named(name.to_owned())
+                    Ok(Branch::Named(name.to_owned()))
                 }
                 None => {
                     self.runner.failed(key);
-                    Branch::Unknown
+                    Err(self.unknown(key))
                 }
             },
             RunOutcome::Output { .. } => {
                 self.runner.succeeded(key);
-                Branch::Unknown
+                Ok(Branch::Unknown)
             }
-            _ => Branch::Unknown,
+            _ => Err(self.unknown(key)),
         }
     }
 
     /// `git rev-parse --short=7 HEAD`: the detached `HEAD`'s short id.
-    fn ask_short_id(&mut self, cwd: &str, key: &str) -> Branch {
+    fn ask_short_id(&mut self, cwd: &str, key: &str) -> Result<Branch, ContextRetry> {
         match self.runner.run(key, cwd, &["--short=7", "HEAD"]) {
             RunOutcome::Output { code: 0, stdout } => match one_word(&stdout) {
                 Some(id) if is_short_id(id) => {
                     self.runner.succeeded(key);
-                    Branch::Detached(id.to_owned())
+                    Ok(Branch::Detached(id.to_owned()))
                 }
                 _ => {
                     self.runner.failed(key);
-                    Branch::Unknown
+                    Err(self.unknown(key))
                 }
             },
             RunOutcome::Output { .. } => {
                 self.runner.succeeded(key);
-                Branch::Unknown
+                Ok(Branch::Unknown)
             }
-            _ => Branch::Unknown,
+            _ => Err(self.unknown(key)),
         }
     }
 
@@ -251,20 +259,22 @@ impl ContextProvider for GitProvider {
         "git"
     }
 
-    fn resolve(&mut self, cwd: &str) -> Option<ContextFact> {
+    fn resolve(&mut self, cwd: &str) -> Result<Option<ContextFact>, ContextRetry> {
         if !Path::new(cwd).is_absolute() {
-            return None;
+            return Ok(None);
         }
-        let (d, head) = self.discover(cwd)?;
-        let branch = self.branch(cwd, &d.common_dir, head);
+        let Some((d, head)) = self.discover(cwd)? else {
+            return Ok(None);
+        };
+        let branch = self.branch(cwd, &d.common_dir, head)?;
         let repo = RepoId::new(d.common_dir.clone());
         self.remember_git_dir(repo.clone(), d.worktree.clone(), d.git_dir);
-        Some(ContextFact::Git(GitContext {
+        Ok(Some(ContextFact::Git(GitContext {
             repo,
             repo_name: repo_name(&d.common_dir),
             worktree: d.worktree,
             branch,
-        }))
+        })))
     }
 
     /// `<git dir>/HEAD` for a context this provider reported, plus the

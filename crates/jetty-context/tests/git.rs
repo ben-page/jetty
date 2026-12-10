@@ -13,7 +13,7 @@ use jetty_core::{Branch, ContextFact, ContextProvider, GitContext};
 fn ctx(p: &mut GitProvider, dir: &Path) -> GitContext {
     let cwd = canon(dir);
     match p.resolve(&cwd) {
-        Some(ContextFact::Git(g)) => g,
+        Ok(Some(ContextFact::Git(g))) => g,
         other => panic!("no git context for {cwd}: {other:?}"),
     }
 }
@@ -186,7 +186,7 @@ fn not_a_repo_is_none() {
         .unwrap();
     assert!(!status.success(), "precondition: the temp dir is in a repo");
     let mut p = GitProvider::new();
-    assert_eq!(p.resolve(&canon(tmp.path())), None);
+    assert_eq!(p.resolve(&canon(tmp.path())), Ok(None));
 }
 
 #[test]
@@ -194,9 +194,9 @@ fn missing_folder_is_none() {
     let tmp = tempfile::tempdir().unwrap();
     let mut p = GitProvider::new();
     let missing = format!("{}/does-not-exist", canon(tmp.path()));
-    assert_eq!(p.resolve(&missing), None);
-    assert_eq!(p.resolve(""), None);
-    assert_eq!(p.resolve("relative/path"), None);
+    assert_eq!(p.resolve(&missing), Ok(None));
+    assert_eq!(p.resolve(""), Ok(None));
+    assert_eq!(p.resolve("relative/path"), Ok(None));
 }
 
 #[test]
@@ -206,14 +206,14 @@ fn watch_names_head() {
     repo_with_commit(&main);
     git(&main, &["worktree", "add", "-q", "../wt", "-b", "feat"]);
     let mut p = GitProvider::new();
-    let fact = p.resolve(&canon(&main)).unwrap();
+    let fact = p.resolve(&canon(&main)).unwrap().unwrap();
     let files = p.watch(&fact);
     let head = format!("{}/.git/HEAD", canon(&main));
     assert_eq!(files, vec![head.clone()]);
     assert!(Path::new(&head).is_file());
 
     // A linked worktree watches its own HEAD, not the main one.
-    let fact = p.resolve(&canon(&tmp.path().join("wt"))).unwrap();
+    let fact = p.resolve(&canon(&tmp.path().join("wt"))).unwrap().unwrap();
     let files = p.watch(&fact);
     assert_eq!(
         files,
@@ -233,7 +233,7 @@ fn watch_names_the_reftable_list() {
     std::fs::create_dir_all(&root).unwrap();
     git(&root, &["init", "-q", "--ref-format=reftable"]);
     let mut p = GitProvider::new();
-    let fact = p.resolve(&canon(&root)).unwrap();
+    let fact = p.resolve(&canon(&root)).unwrap().unwrap();
     let git_dir = format!("{}/.git", canon(&root));
     assert_eq!(
         p.watch(&fact),
@@ -261,7 +261,7 @@ fn reftable_worktree_switch_is_watched() {
     let wt = tmp.path().join("wt");
     let mut p = GitProvider::new();
     assert_eq!(ctx(&mut p, &wt).branch, named("other"));
-    let fact = p.resolve(&canon(&wt)).unwrap();
+    let fact = p.resolve(&canon(&wt)).unwrap().unwrap();
     let files = p.watch(&fact);
     let git_dir = format!("{}/.git/worktrees/wt", canon(&main));
     let own_stack = format!("{git_dir}/reftable/tables.list");
