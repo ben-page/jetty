@@ -145,14 +145,42 @@ impl<'de> Deserialize<'de> for Rgb {
     }
 }
 
+/// The rules a table's values keep by themselves. Every table has its own
+/// check: the loader runs it on the table alone, and [`Settings::problems`]
+/// runs every key's check and then the cross-key rules.
+pub(crate) trait Check {
+    /// Every rule the value breaks, each placed below its top-level key. The
+    /// default, for a table whose types are its only rules: none.
+    fn problems(&self) -> Vec<Problem> {
+        Vec::new()
+    }
+}
+
+/// Why a font family name breaks the limits of one [`FontSettings::fallbacks`]
+/// entry (1 to [`MAX_FONT_FALLBACK_BYTES`] bytes, no NUL); `what` names it.
+fn font_name_problem(what: &str, name: &str) -> Option<String> {
+    if name.is_empty() {
+        Some(format!("{what} is empty"))
+    } else if name.len() > MAX_FONT_FALLBACK_BYTES {
+        Some(format!(
+            "{what} is longer than {MAX_FONT_FALLBACK_BYTES} bytes"
+        ))
+    } else if name.contains('\0') {
+        Some(format!("{what} contains a NUL"))
+    } else {
+        None
+    }
+}
+
 /// Font selection.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
 pub struct FontSettings {
-    /// Font family; `None` asks for "Noto Sans Mono". When that is not installed, an installed
-    /// monospaced font nearest regular weight is used (a proportional font only if no monospaced
-    /// font is installed).
+    /// Font family, at most [`MAX_FONT_FALLBACK_BYTES`] bytes with no NUL;
+    /// `None` (or empty) asks for "Noto Sans Mono". When that is not
+    /// installed, an installed monospaced font nearest regular weight is used
+    /// (a proportional font only if no monospaced font is installed).
     pub family: Option<String>,
     /// Size in pixels (4.0 to 200.0). Default 14.0.
     pub size_px: f32,
@@ -187,8 +215,8 @@ impl Default for FontSettings {
     }
 }
 
-impl FontSettings {
-    /// The size range and the fallback list limits it breaks.
+impl Check for FontSettings {
+    /// The size range, the family name's limits, and the fallback list's.
     fn problems(&self) -> Vec<Problem> {
         let mut out = Vec::new();
         if !(MIN_FONT_SIZE..=MAX_FONT_SIZE).contains(&f64::from(self.size_px)) {
@@ -200,6 +228,12 @@ impl FontSettings {
                 .at("size_px"),
             );
         }
+        // An empty family is the system monospace font, as `None` is.
+        if let Some(family) = self.family.as_deref().filter(|f| !f.is_empty())
+            && let Some(why) = font_name_problem("font.family", family)
+        {
+            out.push(Problem::new(why).at("family"));
+        }
         if self.fallbacks.len() > MAX_FONT_FALLBACKS {
             out.push(
                 Problem::new(format!(
@@ -210,16 +244,9 @@ impl FontSettings {
             );
         }
         for (i, name) in self.fallbacks.iter().enumerate() {
-            let why = if name.is_empty() {
-                format!("font.fallbacks[{i}] is empty")
-            } else if name.len() > MAX_FONT_FALLBACK_BYTES {
-                format!("font.fallbacks[{i}] is longer than {MAX_FONT_FALLBACK_BYTES} bytes")
-            } else if name.contains('\0') {
-                format!("font.fallbacks[{i}] contains a NUL")
-            } else {
-                continue;
-            };
-            out.push(Problem::new(why).at("fallbacks").at(i));
+            if let Some(why) = font_name_problem(&format!("font.fallbacks[{i}]"), name) {
+                out.push(Problem::new(why).at("fallbacks").at(i));
+            }
         }
         out
     }
@@ -271,6 +298,8 @@ pub struct TabSettings {
     pub position: TabPosition,
 }
 
+impl Check for TabSettings {}
+
 /// Keyboard settings (`[keyboard]`).
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -294,6 +323,8 @@ impl Default for KeyboardSettings {
         }
     }
 }
+
+impl Check for KeyboardSettings {}
 
 /// The cursor's shape when the program running in the terminal chose none.
 /// There is no blinking style: a blinking cursor would wake the window twice a
@@ -321,6 +352,8 @@ pub struct CursorSettings {
     pub style: CursorStyle,
 }
 
+impl Check for CursorSettings {}
+
 /// The lowest `[window] opacity`: below this the window is hard to find. An
 /// `f64`, so it is exactly the file's `0.1`; the loaded `f32` is widened to
 /// compare (0.1f32 widens to just above 0.1, so a file's 0.1 loads).
@@ -345,7 +378,7 @@ impl Default for WindowSettings {
     }
 }
 
-impl WindowSettings {
+impl Check for WindowSettings {
     /// An opacity outside [`MIN_OPACITY`]..=[`MAX_OPACITY`] (which also rules out NaN).
     fn problems(&self) -> Vec<Problem> {
         if (MIN_OPACITY..=MAX_OPACITY).contains(&f64::from(self.opacity)) {
@@ -384,6 +417,8 @@ impl Default for MenuSettings {
     }
 }
 
+impl Check for MenuSettings {}
+
 /// Shell integration (prompt marks injected into launched shells).
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -398,6 +433,8 @@ impl Default for ShellIntegrationSettings {
         Self { enabled: true }
     }
 }
+
+impl Check for ShellIntegrationSettings {}
 
 /// Where "new terminal" puts the terminal it opens.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -450,6 +487,8 @@ pub struct WorkspaceSettings {
     pub auto_per_repo: bool,
 }
 
+impl Check for WorkspaceSettings {}
+
 /// Status thresholds for the attention state shown on tabs, in seconds (each
 /// 1..=86,400).
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -478,7 +517,7 @@ impl Default for StatusSettings {
 /// Largest status threshold, in seconds (one day).
 pub(crate) const MAX_STATUS_SECS: u32 = 86_400;
 
-impl StatusSettings {
+impl Check for StatusSettings {
     /// Each threshold outside 1..=[`MAX_STATUS_SECS`].
     fn problems(&self) -> Vec<Problem> {
         [
@@ -539,7 +578,7 @@ impl Default for ActivityPanelSettings {
     }
 }
 
-impl ActivityPanelSettings {
+impl Check for ActivityPanelSettings {
     /// A width outside [`ACTIVITY_PANEL_WIDTH_MIN`]..=[`ACTIVITY_PANEL_WIDTH_MAX`] (which also rules out NaN).
     fn problems(&self) -> Vec<Problem> {
         if (ACTIVITY_PANEL_WIDTH_MIN..=ACTIVITY_PANEL_WIDTH_MAX).contains(&self.width_px) {
@@ -578,6 +617,8 @@ pub struct OverviewSettings {
     /// One- or two-line rows. Default [`RowLayout::Auto`].
     pub rows: RowLayout,
 }
+
+impl Check for OverviewSettings {}
 
 /// Terminal colors.
 ///
@@ -628,6 +669,8 @@ impl ColorScheme {
         self.name
     }
 }
+
+impl Check for ColorScheme {}
 
 // Not derived: serde would require `'de: 'static` for the `&'static str` name.
 impl<'de> Deserialize<'de> for ColorScheme {
@@ -685,6 +728,21 @@ impl TryFrom<ColorsFile> for ColorScheme {
 #[non_exhaustive]
 pub struct KeyOverrides(pub BTreeMap<String, String>);
 
+impl Check for KeyOverrides {
+    /// Every reason `[keys]` does not resolve, each placed at the override it
+    /// is about.
+    fn problems(&self) -> Vec<Problem> {
+        keys::binding_problems(self)
+            .into_iter()
+            .map(|p| Problem::new(p.message).at(p.action.as_str()))
+            .collect()
+    }
+}
+
+impl Check for NotificationSettings {}
+
+impl Check for TraySettings {}
+
 /// All user settings. Every field is optional in the file; missing ones take
 /// their defaults, and unknown keys are errors. [`load`] reads each top-level
 /// key by itself.
@@ -703,11 +761,14 @@ pub struct Settings {
     pub keyboard: KeyboardSettings,
     /// Scrollback history per terminal (at most 1,000,000). Default 10,000.
     pub scrollback_lines: usize,
-    /// Emoji font family. Default `Noto Color Emoji`.
+    /// Emoji font family, 1 to [`MAX_FONT_FALLBACK_BYTES`] bytes with no NUL.
+    /// Default `Noto Color Emoji`.
     pub emoji_font: String,
     /// Key binding overrides.
     pub keys: KeyOverrides,
-    /// Program and arguments to run instead of the login shell.
+    /// Program and arguments to run instead of the login shell, within a
+    /// profile command's caps: at most [`crate::MAX_PROFILE_ARGS`] entries,
+    /// each at most [`crate::MAX_PROFILE_TEXT`] bytes with no NUL.
     pub shell: Option<Vec<String>>,
     /// Launchable profiles. A list in the file replaces the built-ins; it must
     /// not be empty. Default: [`default_profiles`].
@@ -780,22 +841,35 @@ impl Settings {
         }
     }
 
-    /// Every rule each key's value breaks, with its top-level key, then the
-    /// first whole-file rule broken.
+    /// Every rule each key's value breaks, with its top-level key (each key's
+    /// own check, in field order), then the first whole-file rule broken.
     fn problems(&self) -> Vec<(&'static str, Problem)> {
         let mut out = Vec::new();
         let mut add = |key, ps: Vec<Problem>| out.extend(ps.into_iter().map(|p| (key, p)));
         add("font", self.font.problems());
+        add("colors", self.colors.problems());
+        add("tabs", self.tabs.problems());
+        add("cursor", self.cursor.problems());
+        add("keyboard", self.keyboard.problems());
         add(
             "scrollback_lines",
             scrollback_problems(&self.scrollback_lines),
         );
+        add("emoji_font", emoji_font_problems(&self.emoji_font));
+        add("keys", self.keys.problems());
         add("shell", shell_problems(&self.shell));
+        add("profiles", profiles::problems(&self.profiles));
+        add("default_profile", no_rules(&self.default_profile));
+        add("shell_integration", self.shell_integration.problems());
+        add("menus", self.menus.problems());
         add("window", self.window.problems());
+        add("new_terminal", no_rules(&self.new_terminal));
+        add("workspaces", self.workspaces.problems());
         add("status", self.status.problems());
         add("activity_panel", self.activity_panel.problems());
-        add("keys", key_problems(&self.keys));
-        add("profiles", profiles::problems(&self.profiles));
+        add("overview", self.overview.problems());
+        add("notifications", self.notifications.problems());
+        add("tray", self.tray.problems());
         if let Some((pair, p)) = Pair::ALL.iter().find_map(|r| r.check(self).map(|p| (r, p))) {
             out.push((pair.keys().1.name(), p));
         }
@@ -904,24 +978,27 @@ fn scrollback_problems(lines: &usize) -> Vec<Problem> {
     ))]
 }
 
-/// A `shell` that names no program.
-#[allow(clippy::ref_option)] // one shape for every key's rules
-fn shell_problems(shell: &Option<Vec<String>>) -> Vec<Problem> {
-    match shell {
-        Some(argv) if argv.first().is_none_or(String::is_empty) => {
-            vec![Problem::new("shell must name a program")]
-        }
-        _ => Vec::new(),
-    }
+/// An `emoji_font` outside one [`FontSettings::fallbacks`] entry's limits.
+#[allow(clippy::ptr_arg)] // one shape for every key's rules
+fn emoji_font_problems(name: &String) -> Vec<Problem> {
+    font_name_problem("emoji_font", name)
+        .map(Problem::new)
+        .into_iter()
+        .collect()
 }
 
-/// Every reason `[keys]` does not resolve, each placed at the override it is
-/// about.
-fn key_problems(overrides: &KeyOverrides) -> Vec<Problem> {
-    keys::binding_problems(overrides)
-        .into_iter()
-        .map(|p| Problem::new(p.message).at(p.action.as_str()))
-        .collect()
+/// A `shell` that names no program, or breaks a profile command's caps.
+#[allow(clippy::ref_option)] // one shape for every key's rules
+fn shell_problems(shell: &Option<Vec<String>>) -> Vec<Problem> {
+    let Some(argv) = shell else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if argv.first().is_none_or(String::is_empty) {
+        out.push(Problem::new("shell must name a program"));
+    }
+    out.extend(profiles::command_cap_problems("shell", argv));
+    out
 }
 
 /// The keys a whole-file rule ties together.
@@ -1064,7 +1141,8 @@ fn step<T: Clone>(
     }
 }
 
-/// A key with no rules of its own.
+/// The check of a top-level value whose type is its only rule (`new_terminal`;
+/// `default_profile`, whose one rule ties it to `profiles`).
 fn no_rules<T>(_: &T) -> Vec<Problem> {
     Vec::new()
 }
@@ -1106,6 +1184,9 @@ impl<'a> Loader<'a> {
     fn key(&mut self, name: &str, key_span: Range<usize>, value: Spanned<DeValue<'a>>) {
         let (b, d) = (self.base, self.defaults);
         macro_rules! take {
+            ($field:ident) => {
+                take!($field, Check::problems)
+            };
             ($field:ident, $rules:expr) => {{
                 let e = Entry {
                     name: stringify!($field),
@@ -1129,29 +1210,29 @@ impl<'a> Loader<'a> {
             }};
         }
         match name {
-            "font" => take!(font, FontSettings::problems),
-            "colors" => take!(colors, no_rules),
-            "tabs" => take!(tabs, no_rules),
-            "cursor" => take!(cursor, no_rules),
-            "keyboard" => take!(keyboard, no_rules),
+            "font" => take!(font),
+            "colors" => take!(colors),
+            "tabs" => take!(tabs),
+            "cursor" => take!(cursor),
+            "keyboard" => take!(keyboard),
             "scrollback_lines" => take!(scrollback_lines, scrollback_problems),
-            "emoji_font" => take!(emoji_font, no_rules),
-            "keys" => tie!(keys, Tied::Keys, key_problems),
+            "emoji_font" => take!(emoji_font, emoji_font_problems),
+            "keys" => tie!(keys, Tied::Keys, Check::problems),
             "shell" => take!(shell, shell_problems),
             "profiles" => tie!(profiles, Tied::Profiles, |p: &Vec<Profile>| {
                 profiles::problems(p)
             }),
             "default_profile" => tie!(default_profile, Tied::DefaultProfile, no_rules),
-            "shell_integration" => take!(shell_integration, no_rules),
-            "menus" => take!(menus, no_rules),
-            "window" => take!(window, WindowSettings::problems),
+            "shell_integration" => take!(shell_integration),
+            "menus" => take!(menus),
+            "window" => take!(window),
             "new_terminal" => take!(new_terminal, no_rules),
-            "workspaces" => take!(workspaces, no_rules),
-            "status" => take!(status, StatusSettings::problems),
-            "activity_panel" => take!(activity_panel, ActivityPanelSettings::problems),
-            "overview" => take!(overview, no_rules),
-            "notifications" => take!(notifications, no_rules),
-            "tray" => take!(tray, no_rules),
+            "workspaces" => take!(workspaces),
+            "status" => take!(status),
+            "activity_panel" => take!(activity_panel),
+            "overview" => take!(overview),
+            "notifications" => take!(notifications),
+            "tray" => take!(tray),
             unknown => {
                 let path = self.path.to_owned();
                 let key = Some(unknown.to_owned());
@@ -1215,7 +1296,7 @@ impl<'a> Loader<'a> {
                 &b.keys,
                 &d.keys,
                 from_file,
-                key_problems,
+                Check::problems,
             ),
             Tied::Profiles => step(
                 &mut self.out.profiles,
@@ -1869,6 +1950,221 @@ mod tests {
                 }
                 other => panic!("should reject {text:?}, got {other:?}"),
             }
+        }
+    }
+
+    #[test]
+    fn font_names_are_capped() {
+        let dir = tempfile::tempdir().unwrap();
+        let max = MAX_FONT_FALLBACK_BYTES;
+        let a = |n: usize| "a".repeat(n);
+        // "é" is two bytes: the cap counts bytes, not characters.
+        let e = |n: usize| "é".repeat(n);
+        for key in ["[font]\nfamily", "emoji_font"] {
+            for name in [a(max), e(max / 2)] {
+                let p = write(&dir, &format!("{key} = \"{name}\"\n"));
+                load_strict(&p).unwrap_or_else(|err| {
+                    panic!("{key} at {} bytes should load: {err}", name.len())
+                });
+            }
+        }
+        // An empty family is the system monospace font, as before.
+        load_strict(&write(&dir, "[font]\nfamily = \"\"\n")).expect("an empty family loads");
+        for (text, key, needle) in [
+            (
+                format!("[font]\nfamily = \"{}\"\n", a(max + 1)),
+                "font",
+                "128 bytes",
+            ),
+            (
+                format!("[font]\nfamily = \"{}a\"\n", e(max / 2)),
+                "font",
+                "128 bytes",
+            ),
+            (
+                "[font]\nfamily = \"Mono\\u0000Bold\"\n".to_owned(),
+                "font",
+                "NUL",
+            ),
+            (
+                format!("emoji_font = \"{}\"\n", a(max + 1)),
+                "emoji_font",
+                "128 bytes",
+            ),
+            (
+                format!("emoji_font = \"{}a\"\n", e(max / 2)),
+                "emoji_font",
+                "128 bytes",
+            ),
+            (
+                "emoji_font = \"Noto\\u0000\"\n".to_owned(),
+                "emoji_font",
+                "NUL",
+            ),
+            ("emoji_font = \"\"\n".to_owned(), "emoji_font", "empty"),
+        ] {
+            let l = parse_over(&text, &Settings::default());
+            assert_eq!(costs(&l), [Some(key)], "{text:.60?}: {:?}", l.errors);
+            assert!(
+                matches!(l.errors[0], ConfigError::Invalid { .. }),
+                "{text:.60?}: {:?}",
+                l.errors
+            );
+            let m = l.errors[0].to_string();
+            assert!(m.contains(needle), "{text:.60?}: {m:.200} lacks {needle:?}");
+            // The value's own place: line 2 for the family, line 1 for emoji_font.
+            let line = if key == "font" { 2 } else { 1 };
+            assert_eq!(place(&l.errors[0]).0, line, "{m:.200}");
+            assert_eq!(l.settings, Settings::default(), "{text:.60?}");
+        }
+    }
+
+    #[test]
+    fn shell_arguments_are_capped() {
+        let dir = tempfile::tempdir().unwrap();
+        let x = |n: usize| "x".repeat(n);
+        // "é" is two bytes: the cap counts bytes, not characters.
+        let e = |n: usize| "é".repeat(n);
+        for text in [
+            format!("shell = {}\n", toml_list("a", MAX_PROFILE_ARGS)),
+            format!("shell = [\"zsh\", \"{}\"]\n", x(MAX_PROFILE_TEXT)),
+            format!("shell = [\"zsh\", \"{}\"]\n", e(MAX_PROFILE_TEXT / 2)),
+        ] {
+            load_strict(&write(&dir, &text))
+                .unwrap_or_else(|err| panic!("{text:.60?} should load: {err:.200}"));
+        }
+        // Each refused, at the list or at the argument, costing only `shell`.
+        for (text, needle, col) in [
+            (
+                format!("shell = {}\n", toml_list("a", MAX_PROFILE_ARGS + 1)),
+                "arguments",
+                9,
+            ),
+            (
+                format!("shell = [\"zsh\", \"{}\"]\n", x(MAX_PROFILE_TEXT + 1)),
+                "bytes",
+                17,
+            ),
+            (
+                format!("shell = [\"zsh\", \"{}x\"]\n", e(MAX_PROFILE_TEXT / 2)),
+                "bytes",
+                17,
+            ),
+            ("shell = [\"zsh\", \"a\\u0000b\"]\n".to_owned(), "NUL", 17),
+        ] {
+            let l = parse_over(&text, &Settings::default());
+            assert_eq!(
+                costs(&l),
+                [Some("shell")],
+                "{text:.60?}: {:.200?}",
+                l.errors
+            );
+            let m = l.errors[0].to_string();
+            assert!(m.contains(needle), "{text:.60?}: {m:.200} lacks {needle:?}");
+            assert_eq!(place(&l.errors[0]), (1, col), "{m:.200}");
+            assert_eq!(l.settings.shell, None, "{text:.60?}");
+        }
+    }
+
+    #[test]
+    fn every_top_level_key_loads_into_its_field() {
+        // Every top-level key, each set to a valid value other than its default.
+        let text = "\
+scrollback_lines = 500
+emoji_font = \"Twemoji\"
+shell = [\"/bin/zsh\"]
+default_profile = \"B\"
+new_terminal = \"window\"
+[font]
+size_px = 16.0
+[colors]
+scheme = \"gruvbox-dark\"
+[tabs]
+style = \"scroll\"
+[cursor]
+style = \"beam\"
+[keyboard]
+ime = false
+[keys]
+new_tab = \"ctrl+shift+k\"
+[[profiles]]
+name = \"A\"
+[[profiles]]
+name = \"B\"
+[shell_integration]
+enabled = false
+[menus]
+alt_letters = true
+[window]
+opacity = 0.5
+[workspaces]
+auto_per_repo = true
+[status]
+busy_min_secs = 5
+[activity_panel]
+width_px = 400.0
+[overview]
+rows = \"one-line\"
+[notifications]
+working = true
+[tray]
+enabled = false
+";
+        let l = parse_over(text, &Settings::default());
+        assert!(l.errors.is_empty(), "{:?}", l.errors);
+        let d = Settings::default();
+        // No `..`: a new field does not compile until it is set above, and a
+        // key the loader has no arm for is "unknown" and keeps its default.
+        let Settings {
+            font,
+            colors,
+            tabs,
+            cursor,
+            keyboard,
+            scrollback_lines,
+            emoji_font,
+            keys,
+            shell,
+            profiles,
+            default_profile,
+            shell_integration,
+            menus,
+            window,
+            new_terminal,
+            workspaces,
+            status,
+            activity_panel,
+            overview,
+            notifications,
+            tray,
+        } = &l.settings;
+        for (key, differs) in [
+            ("font", *font != d.font),
+            ("colors", *colors != d.colors),
+            ("tabs", *tabs != d.tabs),
+            ("cursor", *cursor != d.cursor),
+            ("keyboard", *keyboard != d.keyboard),
+            ("scrollback_lines", *scrollback_lines != d.scrollback_lines),
+            ("emoji_font", *emoji_font != d.emoji_font),
+            ("keys", *keys != d.keys),
+            ("shell", *shell != d.shell),
+            ("profiles", *profiles != d.profiles),
+            ("default_profile", *default_profile != d.default_profile),
+            (
+                "shell_integration",
+                *shell_integration != d.shell_integration,
+            ),
+            ("menus", *menus != d.menus),
+            ("window", *window != d.window),
+            ("new_terminal", *new_terminal != d.new_terminal),
+            ("workspaces", *workspaces != d.workspaces),
+            ("status", *status != d.status),
+            ("activity_panel", *activity_panel != d.activity_panel),
+            ("overview", *overview != d.overview),
+            ("notifications", *notifications != d.notifications),
+            ("tray", *tray != d.tray),
+        ] {
+            assert!(differs, "{key} kept its default");
         }
     }
 

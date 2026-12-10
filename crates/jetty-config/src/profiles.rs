@@ -122,40 +122,52 @@ fn valid_agent_id(s: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
 }
 
+/// Why one text of a launch breaks the wire's caps: over
+/// [`MAX_PROFILE_TEXT`] bytes, or a NUL; `field` names it.
+fn text_problem(field: &str, s: &str) -> Option<String> {
+    if s.len() > MAX_PROFILE_TEXT {
+        Some(format!(
+            "{field} is {} bytes, over the limit of {MAX_PROFILE_TEXT}",
+            s.len()
+        ))
+    } else if s.contains('\0') {
+        Some(format!("{field} holds a NUL character"))
+    } else {
+        None
+    }
+}
+
+/// What a command (a program and its arguments) breaks of the wire's caps:
+/// more than [`MAX_PROFILE_ARGS`] entries, or one over [`MAX_PROFILE_TEXT`]
+/// bytes or holding a NUL. `field` names the list (`command`, `shell`); an
+/// argument's problem is placed at its index in the list.
+pub(crate) fn command_cap_problems(field: &str, args: &[String]) -> Vec<Problem> {
+    let mut out = Vec::new();
+    if args.len() > MAX_PROFILE_ARGS {
+        out.push(Problem::new(format!(
+            "{field} has {} arguments, over the limit of {MAX_PROFILE_ARGS}",
+            args.len()
+        )));
+    }
+    for (j, arg) in args.iter().enumerate() {
+        if let Some(why) = text_problem(&format!("a {field} argument"), arg) {
+            out.push(Problem::new(why).at(j));
+        }
+    }
+    out
+}
+
 /// What a profile sends in a launch that breaks the wire's caps: the counts
 /// and byte lengths, and a NUL in any text. Each problem is placed below the
 /// profile.
 fn launch_cap_problems(p: &Profile) -> Vec<Problem> {
-    let mut out = Vec::new();
-    let text = |field: &str, s: &str| {
-        if s.len() > MAX_PROFILE_TEXT {
-            Some(format!(
-                "{field} is {} bytes, over the limit of {MAX_PROFILE_TEXT}",
-                s.len()
-            ))
-        } else if s.contains('\0') {
-            Some(format!("{field} holds a NUL character"))
-        } else {
-            None
-        }
-    };
     let args = p.command.as_deref().unwrap_or_default();
-    if args.len() > MAX_PROFILE_ARGS {
-        out.push(
-            Problem::new(format!(
-                "command has {} arguments, over the limit of {MAX_PROFILE_ARGS}",
-                args.len()
-            ))
-            .at("command"),
-        );
-    }
-    for (j, arg) in args.iter().enumerate() {
-        if let Some(why) = text("a command argument", arg) {
-            out.push(Problem::new(why).at("command").at(j));
-        }
-    }
+    let mut out: Vec<Problem> = command_cap_problems("command", args)
+        .into_iter()
+        .map(|c| c.under("command"))
+        .collect();
     if let ProfileCwd::Fixed(cwd) = &p.cwd
-        && let Some(why) = text("cwd", cwd)
+        && let Some(why) = text_problem("cwd", cwd)
     {
         out.push(Problem::new(why).at("cwd"));
     }
@@ -169,7 +181,8 @@ fn launch_cap_problems(p: &Profile) -> Vec<Problem> {
         );
     }
     for (key, value) in &p.env {
-        let why = text("an env name", key).or_else(|| text(&format!("env {key:.64?}"), value));
+        let why = text_problem("an env name", key)
+            .or_else(|| text_problem(&format!("env {key:.64?}"), value));
         if let Some(why) = why {
             out.push(Problem::new(why).at("env").at(key.as_str()));
         }
