@@ -322,7 +322,7 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
             if bus_closed.try_recv() == Err(TryRecvError::Disconnected) {
                 return Self::bus_lost();
             }
-            let event = select! {
+            let mut event = Some(select! {
                 recv(bus_closed) -> _ => return Self::bus_lost(),
                 recv(server) -> m => {
                     let Ok(m) = m else {
@@ -362,7 +362,7 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
                     }
                     continue;
                 },
-            };
+            });
             if bus_closed.try_recv() == Err(TryRecvError::Disconnected) {
                 return Self::bus_lost();
             }
@@ -374,18 +374,25 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
             // So does a pending enable change: a notifier the user just turned on exists before the event that
             // needs it. Only the last value counts.
             if let Some(e) = enabled.try_iter().last() {
+                // A worker result this iteration already took from its channel is applied before the change: it
+                // is nowhere else once the loop stops, and the withdrawal below closes what it reports.
+                if let Some(Event::Done(d)) = event.take_if(|v| matches!(v, Event::Done(_))) {
+                    self.worker_done(d, clock());
+                }
                 if let Next::Stop(why) = self.follow(e, clock()) {
                     return why;
                 }
                 done = self.notes.as_ref().map_or_else(never, |w| w.done.clone());
             }
             let now = clock();
-            if !matches!(event, Event::Done(_)) {
+            if !matches!(event, Some(Event::Done(_))) {
                 for d in done.try_iter().collect::<Vec<_>>() {
                     self.worker_done(d, now);
                 }
             }
-            if let Next::Stop(why) = self.handle(event, now) {
+            if let Some(event) = event
+                && let Next::Stop(why) = self.handle(event, now)
+            {
                 return why;
             }
         }
