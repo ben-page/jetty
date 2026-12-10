@@ -19,12 +19,14 @@ use super::model::{GroupBy, Place, Row, select_next};
 use super::overlay::{Effect, Focus, OverviewState, SHOW_FILTERS, ToolbarItem};
 use crate::input::{check_paste, is_modifier};
 use crate::input_router::Routed;
+use crate::key_tags::KeypadTag;
 use crate::shortcuts::match_action;
 
 impl OverviewState {
-    /// Handles one input event. Call [`finish_keys`](Self::finish_keys)
-    /// after the frame's last event.
-    pub(crate) fn key(&mut self, ev: &Event, has_workspace: bool) {
+    /// Handles one input event; `tag` is the key tagger's for it (a keypad
+    /// press typed into the preview goes as its keypad key). Call
+    /// [`finish_keys`](Self::finish_keys) after the frame's last event.
+    pub(crate) fn key(&mut self, ev: &Event, tag: Option<KeypadTag>, has_workspace: bool) {
         if matches!(
             ev,
             Event::Key { pressed: true, .. } | Event::Text(_) | Event::Paste(_)
@@ -58,7 +60,7 @@ impl OverviewState {
         }
         if self.focus == Focus::Preview {
             let mut routed = Vec::new();
-            self.keys.route(ev, None, &self.exempt, &[], &mut routed);
+            self.keys.route(ev, tag, &self.exempt, &[], &mut routed);
             self.preview_routed(routed);
             return;
         }

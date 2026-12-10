@@ -129,7 +129,7 @@ fn row_of(s: &OverviewState, id: u64) -> usize {
 
 /// One event in a frame of its own.
 fn press(s: &mut OverviewState, ev: &Event) {
-    s.key(ev, true);
+    s.key(ev, None, true);
     s.finish_keys();
 }
 
@@ -287,8 +287,8 @@ fn a_preview_key_goes_with_its_text_and_owes_its_release() {
         modifiers: Modifiers::NONE,
     };
     // One frame: the press and the text it typed are one key event.
-    s.key(&key(Key::A, Modifiers::NONE), true);
-    s.key(&Event::Text("a".into()), true);
+    s.key(&key(Key::A, Modifiers::NONE), None, true);
+    s.key(&Event::Text("a".into()), None, true);
     s.finish_keys();
     let a = key_event(Key::A, None, Modifiers::NONE, KeyKind::Press, "a").expect("event");
     assert_eq!(s.take_effects(), vec![send_key(3, a)]);
@@ -1198,8 +1198,8 @@ fn typing_in_search_edits_the_query_and_sends_nothing() {
     press(&mut s, &ctrl_f());
     assert_eq!((s.focus, s.toolbar), (Focus::Toolbar, ToolbarItem::Search));
     // A printable key's press is ignored: its text carries the character.
-    s.key(&key(Key::C, Modifiers::NONE), true);
-    s.key(&Event::Text("cla".into()), true);
+    s.key(&key(Key::C, Modifiers::NONE), None, true);
+    s.key(&Event::Text("cla".into()), None, true);
     s.finish_keys();
     // Control characters are dropped.
     press(&mut s, &Event::Text("\u{7f}\t".into()));

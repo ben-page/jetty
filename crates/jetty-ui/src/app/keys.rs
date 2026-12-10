@@ -49,7 +49,9 @@ impl ClientApp {
         let events = std::mem::take(&mut self.events);
         let tags = std::mem::take(&mut self.tags);
         let mut routed = Vec::new();
-        for (ev, tag) in events.iter().zip(tags.iter().copied()) {
+        for (i, ev) in events.iter().enumerate() {
+            // `tags` is `events`' (filled by `tag_keys`); an event without one is untagged.
+            let tag = tags.get(i).copied().flatten();
             // A dialog opened by an earlier event of this frame takes the rest
             // (its text field gets focus next frame); nothing reaches a terminal.
             // So does the Overview opened by an earlier event.

@@ -230,9 +230,12 @@ impl ClientApp {
     /// it.
     pub(super) fn overview_keys(&mut self) {
         let events = std::mem::take(&mut self.events);
+        let tags = std::mem::take(&mut self.tags);
         let has_workspace = self.has_workspace();
         let popup_open = egui::Popup::is_any_open(&self.ctx);
-        for ev in &events {
+        for (i, ev) in events.iter().enumerate() {
+            // `tags` is `events`' (filled by `tag_keys`); an event without one is untagged.
+            let tag = tags.get(i).copied().flatten();
             if self.overview.is_none() || self.dialog.is_open() {
                 break;
             }
@@ -243,7 +246,7 @@ impl ClientApp {
                 continue;
             }
             if let Some(ov) = &mut self.overview {
-                ov.key(ev, has_workspace);
+                ov.key(ev, tag, has_workspace);
             }
             self.overview_effects();
         }
@@ -252,6 +255,7 @@ impl ClientApp {
         }
         self.overview_effects();
         self.events = events;
+        self.tags = tags;
         // A filter or fold changed by a key shows in this frame's drawing.
         self.refresh_overview();
     }

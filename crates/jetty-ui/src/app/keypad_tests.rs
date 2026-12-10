@@ -10,6 +10,7 @@ use jetty_protocol::{ClientMsg, KeyCode, KeyKind, KeyName, OverviewRequest, Pos,
 use super::test_support::term;
 use super::{ClientApp, Dialog};
 use crate::key_tags::FakeTap;
+use crate::overview::{Focus, GroupBy, Row};
 use crate::select_mode::MarkMode;
 
 fn key(key: Key, pressed: bool, repeat: bool) -> Event {
@@ -251,4 +252,32 @@ fn a_keypad_release_after_the_keyboard_moves_reaches_no_terminal() {
     let sent = app.take_sent();
     assert_eq!(keys_to(&sent, term(1)), []);
     assert_eq!(keys_to(&sent, term(2)), []);
+}
+
+#[test]
+fn a_keypad_press_typed_in_the_overview_preview_reaches_its_terminal_as_the_keypad_key() {
+    let tap = FakeTap::default();
+    let mut app = ClientApp::with_key_tap(&tap);
+    app.open_overview(OverviewRequest::Show);
+    let view = super::overview_tests::jetty_view(&app);
+    app.overview_view(view);
+    let ov = app.overview.as_mut().expect("open");
+    // Grouped by workspace every terminal has a row.
+    ov.set_group(GroupBy::Workspace);
+    app.refresh_overview();
+    let ov = app.overview.as_mut().expect("open");
+    let row = ov
+        .rows()
+        .iter()
+        .position(|r| matches!(r, Row::Terminal { id, .. } if *id == term(1)))
+        .expect("terminal 1's row");
+    ov.select(row);
+    ov.focus = Focus::Preview;
+    app.take_sent();
+    tap.push(record(KeypadKey::Kp5, KP5));
+    app.key_frame(vec![key(Key::Num5, true, false), text("5")]);
+    assert_eq!(
+        keys_to(&app.take_sent(), term(1)),
+        [press(KeyCode::Named(KeyName::Kp5), "5")]
+    );
 }
