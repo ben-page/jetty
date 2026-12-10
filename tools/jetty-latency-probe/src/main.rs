@@ -116,6 +116,11 @@ struct CompareArgs {
     /// outside (0, 3 frames], or spread (p95 − min) under half a frame.
     #[arg(long)]
     gate: bool,
+    /// The Alacritty binary to measure, in place of the `alacritty` preset's
+    /// own lookup (the bundled build, else `PATH`). The latency gate passes
+    /// the pinned reference build here.
+    #[arg(long, value_name = "PATH")]
+    alacritty: Option<PathBuf>,
     #[command(flatten)]
     common: Common,
 }
@@ -260,7 +265,9 @@ fn run(args: &RunArgs) -> anyhow::Result<ExitCode> {
 
 fn compare(args: &CompareArgs) -> anyhow::Result<ExitCode> {
     let root = args.common.repo_root();
-    let (a, b) = (Target::parse(&args.a, &root), Target::parse(&args.b, &root));
+    let pinned = args.alacritty.as_deref();
+    let a = Target::parse(&args.a, &root).with_alacritty(pinned);
+    let b = Target::parse(&args.b, &root).with_alacritty(pinned);
     a.check()?;
     b.check()?;
     print_identity(&a);

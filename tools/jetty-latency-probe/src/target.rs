@@ -41,8 +41,8 @@ const SPIKE_CLIENT: &str = "spike/target/release/spike_client";
 const JETTY_SERVER: &str = "target/release/jetty-server";
 /// The Jetty client's release binary, relative to the repository root.
 const JETTY_CLIENT: &str = "target/release/jetty";
-/// The build command that makes both Jetty binaries.
-const JETTY_BUILD: &str = "cargo build --release -p jetty-server-app -p jetty-client-app";
+/// How the Jetty binaries are built for a measurement: each app alone, as shipped.
+const JETTY_BUILD: &str = "scripts/perf-latency.sh, which builds each app alone (build_release_apps in scripts/bench-common.sh)";
 
 /// The server's socket, relative to the private root (under its `run`).
 const JETTY_SOCKET: &str = "run/jetty/server.sock";
@@ -154,6 +154,18 @@ impl Target {
         }
     }
 
+    /// Runs `path` as the Alacritty binary when this is the `alacritty` preset
+    /// and `path` is given; any other target, or `None`, is returned unchanged.
+    #[must_use]
+    pub fn with_alacritty(self, path: Option<&Path>) -> Self {
+        match (self, path) {
+            (Self::Alacritty { .. }, Some(bin)) => Self::Alacritty {
+                bin: bin.to_path_buf(),
+            },
+            (target, _) => target,
+        }
+    }
+
     /// The preset called `spec`, or else `spec` as a shell command.
     #[must_use]
     pub fn parse(spec: &str, repo_root: &Path) -> Self {
@@ -227,7 +239,7 @@ impl Target {
                 Err(io::Error::new(
                     io::ErrorKind::NotFound,
                     format!(
-                        "jetty binaries not found ({}, {}); run `{JETTY_BUILD}`",
+                        "jetty binaries not found ({}, {}); build them with {JETTY_BUILD}",
                         server.display(),
                         client.display()
                     ),
@@ -740,6 +752,22 @@ mod tests {
     }
 
     #[test]
+    fn explicit_alacritty_path_overrides_the_preset() {
+        let root = tempfile::tempdir().unwrap();
+        let pinned = Path::new("/pinned/alacritty");
+        let preset = Target::preset("alacritty", root.path()).unwrap();
+        assert_eq!(
+            preset.clone().with_alacritty(Some(pinned)),
+            Target::Alacritty {
+                bin: pinned.to_path_buf()
+            }
+        );
+        assert_eq!(preset.clone().with_alacritty(None), preset);
+        let spike = Target::preset("spike", Path::new("/repo")).unwrap();
+        assert_eq!(spike.clone().with_alacritty(Some(pinned)), spike);
+    }
+
+    #[test]
     fn spike_preset_points_at_release_binaries() {
         let root = Path::new("/repo");
         assert_eq!(
@@ -944,11 +972,7 @@ Num       RefCount Protocol Flags    Type St Inode Path
         };
         let err = target.check().unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::NotFound);
-        assert!(
-            err.to_string()
-                .contains("cargo build --release -p jetty-server-app -p jetty-client-app"),
-            "{err}"
-        );
+        assert!(err.to_string().contains("build_release_apps"), "{err}");
     }
 
     #[test]
