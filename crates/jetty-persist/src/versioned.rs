@@ -58,8 +58,7 @@ pub(crate) trait JsonFormat {
     ///
     /// Returns the parse error when the body does not parse as version `from`; the file is then
     /// corrupt.
-    fn migrate(from: u32, body: Value) -> Result<Value, serde_json::Error> {
-        let _ = body;
+    fn migrate(from: u32, _body: Value) -> Result<Value, serde_json::Error> {
         Err(serde::de::Error::custom(format!(
             "no migration from version {from}"
         )))
@@ -80,7 +79,7 @@ struct Envelope<'a, B> {
     body: &'a B,
 }
 
-/// The version key alone. Every other key is skipped, not parsed.
+/// The version key alone. Every other key is checked as JSON and skipped, never built.
 #[derive(Deserialize)]
 struct Probe {
     version: Option<Value>,
@@ -205,7 +204,7 @@ fn whole_number(value: &Value) -> Option<u64> {
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
-        reason = "f is whole and not negative here, and `as` saturates above u64::MAX"
+        reason = "`as` saturates, and its result is kept only when f is whole and not negative"
     )]
     (f.is_finite() && f >= 0.0 && f.fract() == 0.0).then_some(f as u64)
 }
