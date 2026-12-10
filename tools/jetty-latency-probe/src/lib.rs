@@ -1,4 +1,4 @@
-//! Wayland keystroke-to-frame latency probe.
+//! Wayland keystroke-to-frame latency probe. Linux only: on other targets this crate is empty.
 //!
 //! The library holds the pure measurement logic (frame diffing, statistics,
 //! sampling, and the gate's verdict in [`gate`]), the orchestration of runs
@@ -6,6 +6,8 @@
 //! (portal screencast, `PipeWire`, evdev, launched terminals in [`target`]).
 //! `main.rs` is the composition root that wires adapters to the logic;
 //! nothing else in the crate does I/O on its own.
+
+#![cfg(target_os = "linux")]
 
 pub mod capture;
 pub mod frame;

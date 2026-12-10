@@ -12,7 +12,8 @@ publish.workspace = true
 name = "latency-probe"
 path = "src/main.rs"
 
-[dependencies]
+# Everything here is used only by the Linux code, so other targets resolve without it.
+[target.'cfg(target_os = "linux")'.dependencies]
 anyhow.workspace = true
 ashpd.workspace = true
 clap.workspace = true

@@ -4,6 +4,8 @@
 //!
 //! Run: `cargo test -p jetty-latency-probe --test live -- --ignored --nocapture`
 
+#![cfg(target_os = "linux")]
+
 use std::path::Path;
 use std::time::{Duration, Instant};
 
