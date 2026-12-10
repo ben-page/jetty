@@ -261,6 +261,25 @@ impl Host {
         }
     }
 
+    /// Every event up to and including the first matching `last`, within [`WAIT`].
+    fn collect_until(&self, what: &str, last: impl Fn(&AgentEvent) -> bool) -> Vec<AgentEvent> {
+        let deadline = Instant::now() + WAIT;
+        let mut seen = Vec::new();
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.rx.recv_timeout(left) {
+                Ok(ev) => {
+                    let done = last(&ev);
+                    seen.push(ev);
+                    if done {
+                        return seen;
+                    }
+                }
+                Err(_) => panic!("no {what} within {WAIT:?}; saw {seen:?}"),
+            }
+        }
+    }
+
     /// Every event within `d`.
     fn collect_for(&self, d: Duration) -> Vec<AgentEvent> {
         let deadline = Instant::now() + d;
@@ -1718,7 +1737,8 @@ fn a_read_outside_the_roots_is_missing() {
     ]);
     let h = scripted_host(vec![scripted]);
     h.claude_in(1);
-    let seen = h.collect_for(Duration::from_millis(300));
+    let last = format!("read {}", inside.to_string_lossy());
+    let seen = h.collect_until("the last answer", |e| titled(e, &last));
     let titles: Vec<&str> = seen
         .iter()
         .filter_map(|e| match e {
@@ -1795,5 +1815,43 @@ fn a_watch_outside_the_roots_never_delivers() {
             .any(|e| matches!(e, AgentEvent::Title { title, .. }
             if title.contains("out.log"))),
         "{seen:?}"
+    );
+}
+
+/// `<root>/link/../x` names `<root>/x` lexically but the kernel opens the folder above `link`'s
+/// target: the host must open what it checked.
+#[test]
+fn a_dotdot_after_a_symlink_does_not_escape_the_roots() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("root");
+    let elsewhere = dir.path().join("elsewhere");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, root.join("link")).unwrap();
+    // The kernel resolves `root/link/..` to `dir`, so this is the file it would read.
+    fs::write(dir.path().join("x"), "secret").unwrap();
+    let tricky = root.join("link/../x");
+    let inside = root.join("in.txt");
+    fs::write(&inside, "a").unwrap();
+    let scripted = Scripted::new("s1").rooted(&[&root]).asking(vec![
+        read_of(&tricky),
+        watch_of(&tricky),
+        read_of(&inside),
+    ]);
+    let h = scripted_host(vec![scripted]);
+    h.claude_in(1);
+    let last = format!("read {}", inside.to_string_lossy());
+    let seen = h.collect_until("the last answer", |e| titled(e, &last));
+    let tricky = tricky.to_string_lossy().into_owned();
+    assert!(
+        seen.iter().any(|e| titled(e, &format!("missing {tricky}"))),
+        "{seen:?}"
+    );
+    let more = h.collect_for(Duration::from_millis(200));
+    assert!(
+        !seen.iter().chain(&more).any(|e| matches!(e,
+            AgentEvent::Title { title, .. } if title.starts_with("read ") && title.contains("link")
+                || title.starts_with("appended"))),
+        "{seen:?} {more:?}"
     );
 }

@@ -135,17 +135,21 @@ fn act(out: &mut Out<'_>, agent: &mut Agent, o: AgentOutput, queue: &mut VecDequ
         AgentOutput::Session(session) => out.event(AgentEvent::Session { terminal, session }),
         AgentOutput::Activity(event) => out.activity.push(event),
         AgentOutput::ActivityReset => out.event(AgentEvent::ActivityReset { terminal }),
-        AgentOutput::Read { path } if !files::within_roots(&agent.roots, &path) => {
-            tracing::debug!(path = %path.escape_debug(), "agent read outside its file roots");
-            queue.push_back(AgentInput::FileMissing { path });
-        }
-        AgentOutput::Read { path } => queue.push_back(files::read(&path)),
-        AgentOutput::Watch { path } if !files::within_roots(&agent.roots, &path) => {
-            tracing::debug!(path = %path.escape_debug(), "agent watch outside its file roots");
+        AgentOutput::Read { path } => {
+            if let Some(open) = files::confine(&agent.roots, &path) {
+                queue.push_back(files::read_at(&open, &path));
+            } else {
+                tracing::debug!(path = %path.escape_debug(), "agent read outside its file roots");
+                queue.push_back(AgentInput::FileMissing { path });
+            }
         }
         AgentOutput::Watch { path } => {
+            let Some(open) = files::confine(&agent.roots, &path) else {
+                tracing::debug!(path = %path.escape_debug(), "agent watch outside its file roots");
+                return;
+            };
             agent.watches.retain(|w| w.path() != path);
-            let mut w = Watch::new(path);
+            let mut w = Watch::at(path, open);
             queue.extend(w.poll());
             agent.watches.push(w);
         }

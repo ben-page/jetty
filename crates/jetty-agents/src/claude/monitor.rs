@@ -12,7 +12,7 @@
 //!   transcript is watched: the transcript has the times and the output.
 
 use std::collections::VecDeque;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use jetty_core::agent::{
     ActivityEvent, ActivityKey, AgentInput, AgentMonitor, AgentOutput, AgentSessionId,
@@ -23,6 +23,7 @@ use super::hooks::{HookPayload, parse_hook};
 use super::pidfile::parse_pidfile;
 use super::transcript::{TranscriptParser, exit_code};
 use super::{encode_project_dir, is_claude_process, is_safe_session_id};
+use crate::paths::lexical;
 
 /// Most `projects/*` folders listed when looking for a transcript.
 const MAX_SCAN_DIRS: usize = 1024;
@@ -38,7 +39,7 @@ struct Paths {
 
 impl Paths {
     fn new(config_dir: &Path) -> Option<Self> {
-        let projects = normalize(&config_dir.join("projects"))?;
+        let projects = lexical(config_dir.join("projects").to_str()?)?;
         Some(Self {
             sessions: config_dir.join("sessions"),
             projects_str: projects.to_str()?.to_owned(),
@@ -465,30 +466,9 @@ fn path_str(p: &Path) -> Option<String> {
     p.to_str().map(str::to_owned)
 }
 
-/// Resolves `.` and `..` without touching the filesystem; `None` if `..` climbs above the root.
-fn normalize(p: &Path) -> Option<PathBuf> {
-    let mut out = PathBuf::new();
-    for c in p.components() {
-        match c {
-            Component::Prefix(_) | Component::RootDir | Component::Normal(_) => out.push(c),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !out.pop() {
-                    return None;
-                }
-            }
-        }
-    }
-    Some(out)
-}
-
 /// `path`, normalised, if it is an absolute `.jsonl` file strictly inside `projects`.
 fn inside(projects: &Path, path: &str) -> Option<String> {
-    let p = Path::new(path);
-    if !p.is_absolute() || path.contains('\0') {
-        return None;
-    }
-    let norm = normalize(p)?;
+    let norm = lexical(path)?;
     let ok = norm.starts_with(projects)
         && norm != projects
         && norm.extension().is_some_and(|e| e == "jsonl");

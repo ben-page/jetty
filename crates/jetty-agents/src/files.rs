@@ -3,8 +3,9 @@
 
 use std::fs::{File, Metadata};
 use std::io::{self, Read, Seek, SeekFrom};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
+use crate::paths::lexical;
 use jetty_core::agent::AgentInput;
 use jetty_platform::{file_identity, open_read_no_follow, open_read_nonblocking, utf8_entry_names};
 
@@ -56,48 +57,28 @@ pub(crate) fn read_regular(path: &Path, symlink: Symlink) -> io::Result<Vec<u8>>
     read_capped(open_regular(path, symlink)?.0)
 }
 
-/// Resolves `.` and `..` in an absolute `path` without touching the filesystem; `None` for a
-/// relative path, a NUL, or a `..` that climbs above `/`.
-fn lexical(path: &str) -> Option<PathBuf> {
-    let p = Path::new(path);
-    if !p.is_absolute() || path.contains('\0') {
-        return None;
-    }
-    let mut out = PathBuf::new();
-    for c in p.components() {
-        match c {
-            Component::Prefix(_) | Component::RootDir | Component::Normal(_) => out.push(c),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !out.pop() {
-                    return None;
-                }
-            }
-        }
-    }
-    Some(out)
-}
-
-/// Whether `path` is one of `roots` or inside one, compared lexically by path components
-/// (`projects-evil` is not inside `projects`). A relative path, or one whose `..` climbs above
-/// `/`, is outside every root; with no roots nothing is inside. A symlink is not resolved here:
-/// the open refuses one in the last component.
-pub(crate) fn within_roots(roots: &[String], path: &str) -> bool {
-    let Some(path) = lexical(path) else {
-        return false;
-    };
+/// `path` normalised ([`lexical`]) if it is one of `roots` or inside one, compared by path
+/// components (`projects-evil` is not inside `projects`). A relative path, or one whose `..`
+/// climbs above `/`, is outside every root; with no roots nothing is inside. The caller opens
+/// the returned path, never the raw one, so the check and the open name the same file. A
+/// symlink is not resolved here: the open refuses one in the last component.
+pub(crate) fn confine(roots: &[String], path: &str) -> Option<PathBuf> {
+    let norm = lexical(path)?;
     roots
         .iter()
         .filter_map(|r| lexical(r))
-        .any(|r| path.starts_with(r))
+        .any(|r| norm.starts_with(r))
+        .then_some(norm)
 }
 
 /// Answers [`AgentOutput::Read`](jetty_core::agent::AgentOutput::Read): a file's bytes, a folder's
 /// sorted entry names one per line, or `FileMissing` for anything else (missing, unreadable, a
 /// symlink, not a regular file or folder). The path is opened once, without following a symlink
 /// and without waiting on a FIFO, and what was opened is what is read.
-pub(crate) fn read(path: &str) -> AgentInput {
-    let bytes = open_nonblocking(Path::new(path), Symlink::Refuse).and_then(|(file, meta)| {
+/// Opened at `open`, which is the path asked for or its normalised form; the answer names `path`,
+/// what the monitor asked for.
+pub(crate) fn read_at(open: &Path, path: &str) -> AgentInput {
+    let bytes = open_nonblocking(open, Symlink::Refuse).and_then(|(file, meta)| {
         if meta.is_dir() {
             list(file)
         } else if meta.is_file() {
@@ -156,13 +137,19 @@ struct Seen {
 #[derive(Debug)]
 pub(crate) struct Watch {
     path: String,
+    open: PathBuf,
     seen: Option<Seen>,
 }
 
 impl Watch {
-    /// A watch of `path` from its start; nothing is read until [`poll`](Self::poll).
-    pub(crate) fn new(path: String) -> Self {
-        Self { path, seen: None }
+    /// A watch from the start that reports `path` and opens `open`; nothing is read until
+    /// [`poll`](Self::poll).
+    pub(crate) fn at(path: String, open: PathBuf) -> Self {
+        Self {
+            path,
+            open,
+            seen: None,
+        }
     }
 
     /// The watched file.
@@ -175,7 +162,7 @@ impl Watch {
     /// start.
     pub(crate) fn poll(&mut self) -> Vec<AgentInput> {
         let mut out = Vec::new();
-        let file = match open_read_no_follow(Path::new(&self.path)) {
+        let file = match open_read_no_follow(&self.open) {
             Ok(f) => f,
             Err(e) => {
                 if e.kind() != io::ErrorKind::NotFound {
@@ -242,6 +229,19 @@ pub(crate) mod tests {
         p.to_str().unwrap().to_owned()
     }
 
+    fn read(path: &str) -> AgentInput {
+        read_at(Path::new(path), path)
+    }
+
+    fn watch(path: String) -> Watch {
+        let open = PathBuf::from(&path);
+        Watch::at(path, open)
+    }
+
+    fn within_roots(roots: &[String], path: &str) -> bool {
+        confine(roots, path).is_some()
+    }
+
     fn roots() -> Vec<String> {
         vec!["/c/projects".into(), "/c/sessions".into()]
     }
@@ -278,6 +278,14 @@ pub(crate) mod tests {
         ] {
             assert!(!within_roots(&r, bad), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn confine_returns_the_normalised_path() {
+        assert_eq!(
+            confine(&roots(), "/c/projects/a/../b/./f"),
+            Some(PathBuf::from("/c/projects/b/f"))
+        );
     }
 
     #[test]
@@ -374,7 +382,7 @@ pub(crate) mod tests {
     fn watch_waits_appends_and_resets() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.jsonl");
-        let mut w = Watch::new(s(&path));
+        let mut w = watch(s(&path));
         assert_eq!(w.poll(), Vec::new(), "missing: wait");
         fs::write(&path, "one\n").unwrap();
         assert_eq!(appended(&mut w), b"one\n");
@@ -422,7 +430,7 @@ pub(crate) mod tests {
         fs::write(&path, "old\n").unwrap();
         let link = dir.path().join("link.jsonl");
         std::os::unix::fs::symlink(&path, &link).unwrap();
-        let mut l = Watch::new(s(&link));
+        let mut l = watch(s(&link));
         assert_eq!(l.poll(), Vec::new(), "a symlink is never followed");
     }
 }
