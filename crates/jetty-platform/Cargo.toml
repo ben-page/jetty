@@ -12,20 +12,32 @@ nix.workspace = true
 portable-pty.workspace = true
 rustix.workspace = true
 thiserror.workspace = true
-# Feature `wayland` (the Wayland session for client windows: activation, and later the key tap). `client_system` puts our objects on the
-# libwayland connection eframe already opened; `dlopen` loads libwayland at run time, as winit does.
+# Feature `wayland` (the Wayland session for client windows: activation and the key tap). `client_system` puts our
+# objects on the libwayland connection eframe already opened; `dlopen` loads libwayland at run time, as winit does.
 wayland-client = { workspace = true, optional = true }
 wayland-backend = { workspace = true, optional = true, features = ["client_system", "dlopen"] }
 wayland-protocols = { workspace = true, optional = true, features = ["client", "staging"] }
 raw-window-handle = { workspace = true, optional = true }
 # Feature `desktop-settings` (the desktop's settings, read through the XDG settings portal on the session bus).
 jetty-dbus = { workspace = true, optional = true }
+# The key tap's keymap and modifier state: libxkbcommon loaded at run time (`dlopen`), as winit does (ADR-0033).
+xkbcommon-dl = { workspace = true, optional = true }
+# The key tap's one warning (a keymap it cannot use).
+tracing = { workspace = true, optional = true }
 
 [features]
 # Exposes `jetty_platform::conformance`, the contract suites, to adapter crates' tests.
 conformance = []
-## eframe's Wayland connection as a session (`WaylandSession`): xdg-activation (tokens with input serials, and activation).
-wayland = ["dep:wayland-client", "dep:wayland-backend", "dep:wayland-protocols", "dep:raw-window-handle"]
+## eframe's Wayland connection as a session (`WaylandSession`): xdg-activation (tokens with input serials, and
+## activation) and the key tap (keypad keys and the full modifier set, through xkb).
+wayland = [
+    "dep:wayland-client",
+    "dep:wayland-backend",
+    "dep:wayland-protocols",
+    "dep:raw-window-handle",
+    "dep:xkbcommon-dl",
+    "dep:tracing",
+]
 ## The desktop's settings through the XDG settings portal (`jetty-dbus`): the desktop's monospace font for
 ## `MonospaceFamilies`. Only jetty-ui enables it; the server never links D-Bus (ADR-0021). The desktop and Pango
 ## tests run only with it: `cargo test -p jetty-platform` alone skips them, and the gate's `cargo test --workspace`

@@ -68,6 +68,8 @@ wayland-client = "0.31"
 wayland-backend = "0.3"
 wayland-protocols = "0.32"
 raw-window-handle = "0.6"
+# The key tap in jetty-platform's Wayland session loads libxkbcommon at run time; the version winit already locks.
+xkbcommon-dl = "0.4.2"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

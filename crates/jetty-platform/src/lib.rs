@@ -9,12 +9,15 @@
 //! through the C library (`nix::libc`). Other crates use std's Unix extensions
 //! (`std::os::unix`) for what std already wraps, for example `jetty-pty` for
 //! the bytes of OS strings (and spawns through `portable-pty`), `jetty-config`
-//! for file modes and `jetty-dbus` for its Unix socket. The `unsafe` items are [`dup_master_fd`], the `localtime_r`/`mktime`
-//! calls behind [`next_local_midnight`] and, with feature `wayland`, the two
+//! for file modes and `jetty-dbus` for its Unix socket. The `unsafe` items
+//! are [`dup_master_fd`], the `localtime_r`/`mktime` calls behind
+//! [`next_local_midnight`] and, with feature `wayland`, the two
 //! foreign-pointer adoptions behind `WaylandSession::new` (eframe's
-//! `wl_display` and the window's `wl_surface`), each documented at its
-//! definition. `WaylandSession` is the window's Wayland connection with two
-//! capabilities: activation (tokens, raising) and the key tap.
+//! `wl_display` and the window's `wl_surface`) and the libxkbcommon calls of
+//! the key tap's xkb wrapper, each documented at its definition.
+//! `WaylandSession` is the window's Wayland connection with two capabilities:
+//! activation (tokens, raising) and the key tap (keypad keys and the full
+//! modifier set, through libxkbcommon loaded at run time).
 #![deny(unsafe_code)]
 
 mod clock;
@@ -35,6 +38,8 @@ mod stdio;
 mod user;
 #[cfg(feature = "wayland")]
 mod wayland;
+#[cfg(feature = "wayland")]
+mod xkb;
 
 pub use clock::monotonic_ns;
 pub use font::MonospaceFamilies;

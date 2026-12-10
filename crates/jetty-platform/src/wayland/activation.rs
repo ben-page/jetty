@@ -39,7 +39,8 @@ impl WaylandSession {
     /// Without an input serial on our surface the request goes out without one; the compositor then decides
     /// whether the token may raise anything. A request still in flight is replaced. If the request cannot be sent
     /// (the connection is dead), [`poll_token`](Self::poll_token) stays `None`. Does nothing when `display` is not
-    /// the adopted display, or when the compositor offers no `xdg_activation_v1` ([`can_activate`](Self::can_activate)).
+    /// the adopted display, or when the compositor offers no `xdg_activation_v1`
+    /// ([`can_activate`](Self::can_activate)).
     pub fn request_token(&mut self, display: &impl HasDisplayHandle) {
         let Some(_live) = self.proof(display) else {
             return;

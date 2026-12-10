@@ -1,0 +1,119 @@
+// A hand-written, self-contained keymap for the key tap's tests (no `include`). Keycodes are evdev + 8, as a
+// compositor sends them. Super and Hyper share Mod4, Alt and Meta share Mod1, as xkeyboard-config's defaults do;
+// Num Lock is Mod2. The keypad keys use the KEYPAD type: Num Lock picks the digit, Shift with Num Lock undoes it.
+xkb_keymap {
+    xkb_keycodes "jetty-test" {
+        minimum = 8;
+        maximum = 255;
+        <AE04> = 13;
+        <LCTL> = 37;
+        <AC01> = 38;
+        <LFSH> = 50;
+        <KPMU> = 63;
+        <LALT> = 64;
+        <CAPS> = 66;
+        <NMLK> = 77;
+        <KP4>  = 83;
+        <KP5>  = 84;
+        <KPAD> = 86;
+        <KPDL> = 91;
+        <KPEN> = 104;
+        <LWIN> = 133;
+        <META> = 205;
+        <HYPR> = 207;
+    };
+
+    xkb_types "jetty-test" {
+        virtual_modifiers NumLock, Alt, Meta, Super, Hyper;
+
+        type "ONE_LEVEL" {
+            modifiers = none;
+            level_name[Level1] = "Any";
+        };
+        type "TWO_LEVEL" {
+            modifiers = Shift;
+            map[Shift] = Level2;
+            level_name[Level1] = "Base";
+            level_name[Level2] = "Shift";
+        };
+        type "ALPHABETIC" {
+            modifiers = Shift + Lock;
+            map[Shift] = Level2;
+            map[Lock] = Level2;
+            level_name[Level1] = "Base";
+            level_name[Level2] = "Caps";
+        };
+        type "KEYPAD" {
+            modifiers = Shift + NumLock;
+            map[None] = Level1;
+            map[Shift] = Level2;
+            map[NumLock] = Level2;
+            map[Shift + NumLock] = Level1;
+            level_name[Level1] = "Base";
+            level_name[Level2] = "Number";
+        };
+    };
+
+    xkb_compatibility "jetty-test" {
+        virtual_modifiers NumLock, Alt, Meta, Super, Hyper;
+
+        interpret.useModMapMods = AnyLevel;
+        interpret.repeat = False;
+
+        interpret Shift_L + AnyOfOrNone(all) {
+            action = SetMods(modifiers = modMapMods, clearLocks);
+        };
+        interpret Control_L + AnyOfOrNone(all) {
+            action = SetMods(modifiers = modMapMods, clearLocks);
+        };
+        interpret Caps_Lock + AnyOfOrNone(all) {
+            action = LockMods(modifiers = Lock);
+        };
+        interpret Num_Lock + AnyOf(all) {
+            virtualModifier = NumLock;
+            action = LockMods(modifiers = NumLock);
+        };
+        interpret Alt_L + AnyOf(all) {
+            virtualModifier = Alt;
+            action = SetMods(modifiers = modMapMods, clearLocks);
+        };
+        interpret Meta_L + AnyOf(all) {
+            virtualModifier = Meta;
+            action = SetMods(modifiers = modMapMods, clearLocks);
+        };
+        interpret Super_L + AnyOf(all) {
+            virtualModifier = Super;
+            action = SetMods(modifiers = modMapMods, clearLocks);
+        };
+        interpret Hyper_L + AnyOf(all) {
+            virtualModifier = Hyper;
+            action = SetMods(modifiers = modMapMods, clearLocks);
+        };
+    };
+
+    xkb_symbols "jetty-test" {
+        key <AE04> { type = "TWO_LEVEL", [ 4, dollar ] };
+        key <AC01> { type = "ALPHABETIC", [ a, A ] };
+        key <LFSH> { [ Shift_L ] };
+        key <LCTL> { [ Control_L ] };
+        key <CAPS> { [ Caps_Lock ] };
+        key <LALT> { [ Alt_L ] };
+        key <META> { [ Meta_L ] };
+        key <LWIN> { [ Super_L ] };
+        key <HYPR> { [ Hyper_L ] };
+        key <NMLK> { [ Num_Lock ] };
+        key <KP4>  { type = "KEYPAD", [ KP_Left, KP_4 ] };
+        key <KP5>  { type = "KEYPAD", [ KP_Begin, KP_5 ] };
+        key <KPDL> { type = "KEYPAD", [ KP_Delete, KP_Decimal ] };
+        key <KPAD> { [ KP_Add ] };
+        key <KPMU> { [ KP_Multiply ] };
+        key <KPEN> { [ KP_Enter ] };
+
+        modifier_map Shift { <LFSH> };
+        modifier_map Lock { <CAPS> };
+        modifier_map Control { <LCTL> };
+        modifier_map Mod1 { <LALT>, <META> };
+        modifier_map Mod2 { <NMLK> };
+        modifier_map Mod4 { <LWIN>, <HYPR> };
+    };
+};

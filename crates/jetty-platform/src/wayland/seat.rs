@@ -2,7 +2,11 @@
 //! on our surface ([`SerialTracker`]) that activation tokens carry.
 //!
 //! The seats follow the registry (a seat added or removed at run time) and their capabilities. The keyboard
-//! dispatch below is where a seat's keyboard events are handled; nothing here blocks or reads the socket.
+//! dispatch below is where a seat's keyboard events are handled: focus and presses feed the serial tracker, and the
+//! keymap, modifiers, focus and keys feed the key tap ([`super::keys`]). Nothing here blocks or reads the socket;
+//! the one file read is the keymap's, a positioned read of the file the compositor sent.
+
+use std::fs::File;
 
 use wayland_client::globals::GlobalListContents;
 use wayland_client::protocol::wl_keyboard::{self, WlKeyboard};
@@ -12,9 +16,12 @@ use wayland_client::protocol::wl_seat::{self, WlSeat};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum};
 
 use super::State;
+use super::keys::{KeymapError, read_keymap};
+use crate::keys::KeyAction;
 
 /// The `wl_seat` version we bind at most: 5 is the first with `wl_seat.release`, and `wl_keyboard.release` and
-/// `wl_pointer.release` exist from 3, so every object we create can be released when the window closes.
+/// `wl_pointer.release` exist from 3, so every object we create can be released when the window closes. Below 10, so
+/// the compositor sends no repeated key events: one press and one release per key.
 const SEAT_VERSION: u32 = 5;
 
 /// One `wl_seat` global we bound, with the keyboard and pointer we created on it.
@@ -88,6 +95,7 @@ impl Dispatch<WlRegistry, GlobalListContents> for State {
                 if let Some(i) = state.seats.iter().position(|s| s.name == name) {
                     state.seats.swap_remove(i).release();
                     state.tracker.forget_seat(name);
+                    state.keys.forget(name);
                 }
             }
             _ => {}
@@ -124,6 +132,7 @@ impl Dispatch<WlSeat, u32> for State {
                     release_keyboard(&keyboard);
                 }
                 state.tracker.leave(*name, Device::Keyboard);
+                state.keys.forget(*name);
             }
             _ => {}
         }
@@ -142,7 +151,7 @@ impl Dispatch<WlSeat, u32> for State {
 }
 
 impl Dispatch<WlKeyboard, u32> for State {
-    /// Focus on our surface and key presses (the keymap fd, an `OwnedFd`, is closed on drop).
+    /// The keymap (read, then its fd, an `OwnedFd`, closed on drop), modifiers, focus on our surface and keys.
     fn event(
         state: &mut Self,
         _: &WlKeyboard,
@@ -152,19 +161,54 @@ impl Dispatch<WlKeyboard, u32> for State {
         _: &QueueHandle<Self>,
     ) {
         match event {
+            wl_keyboard::Event::Keymap { format, fd, size } => {
+                let keymap = match format {
+                    WEnum::Value(wl_keyboard::KeymapFormat::XkbV1) => {
+                        read_keymap(&File::from(fd), size)
+                    }
+                    _ => Err(KeymapError::Format),
+                };
+                match keymap {
+                    Ok(keymap) => state.keys.keymap(*seat, &keymap),
+                    Err(why) => state.keys.keymap_unusable(*seat, &why),
+                }
+            }
+            wl_keyboard::Event::Modifiers {
+                mods_depressed,
+                mods_latched,
+                mods_locked,
+                group,
+                ..
+            } => state
+                .keys
+                .modifiers(*seat, mods_depressed, mods_latched, mods_locked, group),
             wl_keyboard::Event::Enter {
                 serial, surface, ..
             } if surface == state.surface => {
                 state.tracker.enter(*seat, Device::Keyboard, serial);
+                state.keys.enter(*seat);
             }
             wl_keyboard::Event::Leave { surface, .. } if surface == state.surface => {
                 state.tracker.leave(*seat, Device::Keyboard);
+                state.keys.leave(*seat);
             }
             wl_keyboard::Event::Key {
                 serial,
-                state: WEnum::Value(wl_keyboard::KeyState::Pressed),
+                key,
+                state: WEnum::Value(key_state),
                 ..
-            } => state.tracker.input(*seat, Device::Keyboard, serial),
+            } => {
+                let action = match key_state {
+                    wl_keyboard::KeyState::Pressed => {
+                        state.tracker.input(*seat, Device::Keyboard, serial);
+                        KeyAction::Press
+                    }
+                    wl_keyboard::KeyState::Released => KeyAction::Release,
+                    // `repeated` needs `wl_keyboard` 10; we bind at most 5 (`SEAT_VERSION`).
+                    _ => return,
+                };
+                state.keys.key(*seat, key, action);
+            }
             _ => {}
         }
     }

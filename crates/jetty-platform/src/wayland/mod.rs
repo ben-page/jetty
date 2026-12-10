@@ -1,10 +1,11 @@
 //! The window's Wayland session: our own view of eframe's Wayland connection, with two capabilities, activation
-//! ([`activation`]: raise a client window, hand the right to raise to another window) and, later, the key tap
-//! (what the toolkit drops from the keyboard).
+//! ([`activation`]: raise a client window, hand the right to raise to another window) and the key tap ([`keys`]:
+//! what the toolkit drops from the keyboard).
 //!
 //! [`WaylandSession`] holds objects on a private event queue on eframe's `wl_display`. [`seat`] binds every
 //! `wl_seat` with its keyboard and pointer and learns the latest input serial on our surface; `xdg_activation_v1`
-//! (when the compositor offers it) turns that into a token, or uses a token to activate our surface.
+//! (when the compositor offers it) turns that into a token, or uses a token to activate our surface. Each keyboard's
+//! keymap, modifiers and keys also feed the key tap, which [`WaylandSession::keys`] hands out.
 //!
 //! eframe's event loop reads the shared socket; libwayland routes our objects' events to our queue, and
 //! [`WaylandSession::pump`] only dispatches what is already there. It never reads the socket, so it never blocks and
@@ -18,6 +19,7 @@
 //! releases our objects given the display; a plain drop has no display to use, so it leaks them instead.
 
 mod activation;
+mod keys;
 mod seat;
 
 use std::ffi::c_void;
@@ -36,15 +38,17 @@ use wayland_client::{Connection, EventQueue, Proxy, QueueHandle};
 use wayland_protocols::xdg::activation::v1::client::xdg_activation_token_v1::XdgActivationTokenV1;
 use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
 
+use self::keys::KeyTaps;
 use self::seat::{Seat, SerialTracker};
 use crate::PlatformError;
+use crate::keys::{KeyTap, NoKeyTap};
 
 pub use self::activation::MAX_ACTIVATION_TOKEN;
 
 /// Our own view of eframe's Wayland connection: a private event queue on the foreign display, our own `wl_seat`
-/// keyboard and pointer listeners (to learn the latest input serial on our surface), and, when the compositor
-/// offers it, `xdg_activation_v1`. The session has two capabilities: activation
-/// ([`can_activate`](Self::can_activate)) and, later, the key tap.
+/// keyboard and pointer listeners (to learn the latest input serial on our surface, and to tap the keyboard), and,
+/// when the compositor offers it, `xdg_activation_v1`. The session has two capabilities: activation
+/// ([`can_activate`](Self::can_activate)) and the key tap ([`keys`](Self::keys)).
 ///
 /// Every method takes the window's display handle (eframe's `Frame` implements `HasDisplayHandle`) and touches
 /// Wayland only when it is the display this `WaylandSession` was created on; with another display it does nothing (or
@@ -54,7 +58,7 @@ pub use self::activation::MAX_ACTIVATION_TOKEN;
 /// Close it with [`close`](Self::close) while the window is open. Dropping it without `close` cannot prove the
 /// display is still live, so it leaks our Wayland objects and queue instead of touching a possibly freed display:
 /// harmless at exit (there is one `WaylandSession` per window process), but our seat listeners keep queueing events
-/// that nobody dispatches, so a window that drops an `WaylandSession` and keeps running should `close` it instead.
+/// that nobody dispatches, so a window that drops a `WaylandSession` and keeps running should `close` it instead.
 ///
 /// ```compile_fail
 /// fn on_another_thread<T: Send>() {}
@@ -69,6 +73,8 @@ pub struct WaylandSession {
     session: Option<Session>,
     /// The adopted `wl_display`, only compared, never dereferenced.
     display: NonNull<c_void>,
+    /// What [`keys`](Self::keys) hands out once the session is gone (only inside `close` and `Drop`).
+    no_keys: NoKeyTap,
     /// Keeps the `WaylandSession` on the window's thread (`!Send`, `!Sync`), where the display is used.
     _thread_bound: PhantomData<*const ()>,
 }
@@ -93,8 +99,11 @@ struct State {
     tracker: SerialTracker,
     /// The token request in flight, if any.
     pending: Option<XdgActivationTokenV1>,
-    /// The token the compositor sent (already checked by [`check_token`]), until [`WaylandSession::poll_token`] takes it.
+    /// The token the compositor sent (already checked by `activation`'s `check_token`), until
+    /// [`WaylandSession::poll_token`] takes it.
     token: Option<String>,
+    /// The key tap, fed by every seat's keyboard.
+    keys: KeyTaps,
 }
 
 impl WaylandSession {
@@ -147,6 +156,7 @@ impl WaylandSession {
             tracker: SerialTracker::default(),
             pending: None,
             token: None,
+            keys: KeyTaps::default(),
         };
         let session = Session {
             conn,
@@ -160,6 +170,7 @@ impl WaylandSession {
         Ok(Some(Self {
             session: Some(session),
             display,
+            no_keys: NoKeyTap,
             _thread_bound: PhantomData,
         }))
     }
@@ -176,6 +187,15 @@ impl WaylandSession {
         // A dispatch error means the connection is dead; libwayland keeps it, and the next `activate` reports it
         // from its flush. eframe's own loop fails on the same connection.
         let _ = session.queue.dispatch_pending(&mut session.state);
+    }
+
+    /// The key tap: the keypad records and modifiers that [`pump`](Self::pump) dispatched from our keyboards. Its
+    /// `drain` and `mods_now` touch no Wayland object, so this takes no display handle.
+    pub fn keys(&mut self) -> &mut dyn KeyTap {
+        match self.session.as_mut() {
+            Some(session) => &mut session.state.keys,
+            None => &mut self.no_keys,
+        }
     }
 
     /// Destroys our Wayland objects and queue, after checking that `display` is the adopted display (so it is
