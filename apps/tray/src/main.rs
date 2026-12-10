@@ -25,7 +25,7 @@ use jetty_config::{NotificationSettings, SettingChange, Settings};
 use jetty_dbus::{AppIdentity, Connection, Notifications};
 use jetty_protocol::{OverviewRequest, OverviewView};
 use jetty_tray::{
-    ConfigWriter, Ended, FileHints, Hints, Inputs, Launch, Launcher, MenuState, NotificationEvent,
+    ConfigWriter, Ended, FileHints, Hints, Inputs, Launch, Launcher, MenuState, NotificationClient,
     ReadEnd, ServiceCheck, SniTray, Starter, TrayError, TrayEvent, TrayService, check_services,
     connect_tray, tray_model,
 };
@@ -35,6 +35,8 @@ const CLIENT_PROGRAM: &str = "jetty";
 /// How long after start the desktop services are checked (a panel or notification daemon started with the
 /// session may come up after the helper).
 const CHECK_DELAY: Duration = Duration::from_secs(3);
+/// The most desktop events (a notification client's, the tray item's) waiting for the service loop.
+const EVENT_QUEUE: usize = 256;
 /// How long the helper's exit may take once the loop has ended: closing the notifications on screen and sending
 /// the last messages to the server share it.
 const EXIT_BUDGET: Duration = Duration::from_secs(2);
@@ -203,17 +205,23 @@ fn start_tray(bus: &Connection, events: Sender<TrayEvent>) -> Option<SniTray> {
         .ok()
 }
 
-/// Starts the notification client on the session bus when the settings file turns it on.
-struct NotifierStarter {
-    bus: Connection,
-    events: Sender<NotificationEvent>,
+/// A notification client on `bus` with its own events channel; `None` (logged) when it cannot start.
+fn notification_client(bus: &Connection) -> Option<NotificationClient<Notifications>> {
+    let (events_tx, events) = bounded(EVENT_QUEUE);
+    Notifications::new(bus, &identity(), events_tx)
+        .inspect_err(|e| tracing::warn!(error = %e, "could not start notifications"))
+        .ok()
+        .map(|notifier| NotificationClient { notifier, events })
 }
 
-impl Starter<Notifications> for NotifierStarter {
-    fn start(&self) -> Option<Notifications> {
-        Notifications::new(&self.bus, &identity(), self.events.clone())
-            .inspect_err(|e| tracing::warn!(error = %e, "could not start notifications"))
-            .ok()
+/// Starts a notification client on the session bus when the settings file turns notifications on.
+struct NotifierStarter {
+    bus: Connection,
+}
+
+impl Starter<NotificationClient<Notifications>> for NotifierStarter {
+    fn start(&self) -> Option<NotificationClient<Notifications>> {
+        notification_client(&self.bus)
     }
 }
 
@@ -290,27 +298,19 @@ fn main() -> anyhow::Result<ExitCode> {
         )
         .ok();
     let bus_closed = bus.as_ref().map_or_else(never, Connection::closed);
-    let (notes_tx, notes) = bounded(256);
-    let (tray_tx, tray) = bounded(256);
+    let (tray_tx, tray) = bounded(EVENT_QUEUE);
     let (check_tx, check) = bounded(1);
     let notifier = bus
         .as_ref()
         .filter(|_| settings.notifications.enabled)
-        .and_then(|b| {
-            Notifications::new(b, &identity(), notes_tx.clone())
-                .inspect_err(|e| tracing::warn!(error = %e, "could not start notifications"))
-                .ok()
-        });
+        .and_then(notification_client);
     let icon = bus
         .as_ref()
         .filter(|_| settings.tray.enabled)
         .and_then(|b| start_tray(b, tray_tx.clone()));
     let starters = bus.clone().map(|b| {
         (
-            NotifierStarter {
-                bus: b.clone(),
-                events: notes_tx,
-            },
+            NotifierStarter { bus: b.clone() },
             TrayStarter {
                 bus: b,
                 events: tray_tx,
@@ -354,7 +354,6 @@ fn main() -> anyhow::Result<ExitCode> {
         conn.out,
         Inputs {
             server: conn.incoming,
-            notes,
             tray,
             settings: settings_rx,
             enabled: enabled_rx,

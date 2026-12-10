@@ -7,11 +7,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TrySendError, bounded, unbounded};
+use crossbeam_channel::{
+    Receiver, RecvTimeoutError, Sender, TryRecvError, TrySendError, bounded, unbounded,
+};
 use jetty_protocol::TerminalId;
 
 use crate::model::{Notification, NotificationEvent, TrayModel};
-use crate::ports::{Notifier, TrayIcon};
+use crate::ports::{NotificationClient, Notifier, TrayIcon};
 
 /// The most notification calls queued for a slow server; more are dropped.
 const NOTIFY_QUEUE: usize = 64;
@@ -53,11 +55,13 @@ pub(super) enum NoteDone {
     Failed { term: TerminalId },
 }
 
-/// The thread that owns the [`Notifier`].
+/// The thread that owns the [`Notifier`], and the events of its client.
 pub(super) struct NoteWorker {
     jobs: Sender<NoteJob>,
     /// Results, in the order the calls finished.
     pub(super) done: Receiver<NoteDone>,
+    /// What the notification server reports to this worker's client ([`NotificationClient::events`]).
+    pub(super) events: Receiver<NotificationEvent>,
     /// Set by [`NoteWorker::retire`]: whatever the worker shows from then on, it closes itself.
     retired: Arc<AtomicBool>,
     /// The server generation whose capabilities the loop wants ([`NoteWorker::read_capabilities`]).
@@ -69,10 +73,17 @@ pub(super) struct NoteWorker {
 }
 
 impl NoteWorker {
-    /// Starts `jetty-tray-notify` owning `n`, in the notification server's `generation`. It asks for the
-    /// capabilities first, and again before a notification while it has no answer for the generation the loop
-    /// wants. It ends when the worker is dropped (after the call in progress).
-    pub(super) fn start<N: Notifier + 'static>(n: N, generation: u64) -> std::io::Result<Self> {
+    /// Starts `jetty-tray-notify` owning the client's notifier, in the notification server's `generation`. It
+    /// asks for the capabilities first, and again before a notification while it has no answer for the
+    /// generation the loop wants. It ends when the worker is dropped or retired, after the calls queued.
+    pub(super) fn start<N: Notifier + 'static>(
+        client: NotificationClient<N>,
+        generation: u64,
+    ) -> std::io::Result<Self> {
+        let NotificationClient {
+            notifier: n,
+            events,
+        } = client;
         let (jobs, rx) = bounded(NOTIFY_QUEUE);
         let (tx, done) = unbounded();
         let retired = Arc::new(AtomicBool::new(false));
@@ -91,6 +102,7 @@ impl NoteWorker {
         Ok(Self {
             jobs,
             done,
+            events,
             retired,
             wanted,
             thread,
@@ -98,33 +110,22 @@ impl NoteWorker {
         })
     }
 
-    /// Starts retiring the worker, which the caller then drops without waiting for it. Every result it has
-    /// reported so far is returned, in order; a notification still being shown is closed by the worker as soon
-    /// as the server answers, and a show still queued is never made. The calls queued before (the closes) still
-    /// go out.
+    /// Starts retiring the worker; [`NoteWorker::into_retired`] finishes it. Every result it has reported so far
+    /// is returned, in order; a notification still being shown is closed by the worker as soon as the server
+    /// answers, and a show still queued is never made. The calls queued before (the closes) still go out.
     pub(super) fn retire(&self) -> Vec<NoteDone> {
         // The flag first: a result sent before the drain is in the list, one sent after sees the flag.
         self.retired.store(true, Ordering::SeqCst);
         self.done.try_iter().collect()
     }
 
-    /// Ends the worker after the calls already queued and waits for it, at most `wait`: a hung server must not
-    /// hold the helper's exit. A thread that does not end in time is left behind, and the process exit ends it.
-    pub(super) fn finish(self, wait: Duration) {
-        let Self {
-            jobs,
-            thread,
-            ended,
-            ..
-        } = self;
-        drop(jobs);
-        // Nothing is ever sent: the wait ends when the thread's loop does, or at the deadline.
-        if ended.recv_timeout(wait) == Err(RecvTimeoutError::Timeout) {
-            tracing::warn!("the notification service did not finish in time; leaving it");
-            return;
-        }
-        if thread.join().is_err() {
-            tracing::warn!("the notification worker panicked");
+    /// Keeps only what waiting for the thread needs. The job queue closes, so the thread ends after the calls
+    /// already queued; the results and the client's events are dropped, so nothing the old client reports
+    /// reaches the loop again (its subscriptions end with their next signal), however long its last calls take.
+    pub(super) fn into_retired(self) -> Retired {
+        Retired {
+            thread: self.thread,
+            ended: self.ended,
         }
     }
 
@@ -172,6 +173,33 @@ impl NoteWorker {
                 tracing::warn!("the notification worker has stopped");
                 false
             }
+        }
+    }
+}
+
+/// A retired notification worker's thread, still making the calls queued before it was retired (the closes).
+pub(super) struct Retired {
+    thread: thread::JoinHandle<()>,
+    /// Disconnects when the thread's loop has ended (nothing is ever sent on it).
+    ended: Receiver<()>,
+}
+
+impl Retired {
+    /// Whether the thread has made its last call.
+    pub(super) fn has_ended(&self) -> bool {
+        self.ended.try_recv() == Err(TryRecvError::Disconnected)
+    }
+
+    /// Waits for the thread to make its last call, at most `wait`: a hung server must not hold the helper's
+    /// exit. A thread that does not end in time is left behind, and the process exit ends it.
+    pub(super) fn finish(self, wait: Duration) {
+        // Nothing is ever sent: the wait ends when the thread's loop does, or at the deadline.
+        if self.ended.recv_timeout(wait) == Err(RecvTimeoutError::Timeout) {
+            tracing::warn!("the notification service did not finish in time; leaving it");
+            return;
+        }
+        if self.thread.join().is_err() {
+            tracing::warn!("the notification worker panicked");
         }
     }
 }
@@ -474,11 +502,15 @@ mod tests {
         let (entered_tx, entered) = unbounded();
         let (gate_tx, gate) = unbounded();
         let (closes_tx, closes) = unbounded();
+        let notifier = GatedNotifier {
+            entered: entered_tx,
+            gate,
+            closes: closes_tx,
+        };
         let w = NoteWorker::start(
-            GatedNotifier {
-                entered: entered_tx,
-                gate,
-                closes: closes_tx,
+            NotificationClient {
+                notifier,
+                events: crossbeam_channel::never(),
             },
             0,
         )

@@ -27,9 +27,9 @@ use crate::launch::{Launch, Launcher};
 use crate::menu::{MenuActions, MenuState, TrayAction, tray_model};
 use crate::model::{Notification, NotificationEvent, TrayEvent, TrayModel};
 use crate::policy::{NotifyAction, NotifyPolicy};
-use crate::ports::{ConfigWriter, HintStore, Notifier, Starter, TrayIcon};
+use crate::ports::{ConfigWriter, HintStore, NotificationClient, Notifier, Starter, TrayIcon};
 use crate::services_check::{ServiceCheck, hint_for};
-use worker::{Early, IconWorker, NoteDone, NoteWorker};
+use worker::{Early, IconWorker, NoteDone, NoteWorker, Retired};
 
 /// How long the activation token of a desktop event is kept for the window launch it may cause.
 const TOKEN_KEEP: Duration = Duration::from_secs(5);
@@ -58,8 +58,6 @@ pub enum Ended {
 pub struct Inputs {
     /// Server messages; the loop ends when this closes.
     pub server: Receiver<ServerMsg>,
-    /// What the notification server reports.
-    pub notes: Receiver<NotificationEvent>,
     /// What the user does with the tray icon.
     pub tray: Receiver<TrayEvent>,
     /// The `[notifications]` settings after each reload; they apply from the next event on.
@@ -76,14 +74,14 @@ pub struct Inputs {
 
 /// The tray helper's service.
 pub struct TrayService<N: Notifier, T: TrayIcon, L: Launcher, W: ConfigWriter> {
-    notifier: Option<N>,
+    notifier: Option<NotificationClient<N>>,
     tray: Option<T>,
     launcher: L,
     writer: W,
     settings: NotificationSettings,
     hints: Hints,
     hint_store: Box<dyn HintStore>,
-    notifier_starter: Option<Box<dyn Starter<N> + Send>>,
+    notifier_starter: Option<Box<dyn Starter<NotificationClient<N>> + Send>>,
     tray_starter: Option<Box<dyn Starter<T> + Send>>,
     exit_wait: Duration,
 }
@@ -95,10 +93,10 @@ where
     L: Launcher,
     W: ConfigWriter,
 {
-    /// A service with the notification service `notifier` and the tray icon `tray` (each `None` when disabled or
+    /// A service with the notification client `notifier` and the tray icon `tray` (each `None` when disabled or
     /// unavailable), the hints already given and the store that records them.
     pub fn new(
-        notifier: Option<N>,
+        notifier: Option<NotificationClient<N>>,
         tray: Option<T>,
         launcher: L,
         writer: W,
@@ -131,7 +129,7 @@ where
     #[must_use]
     pub fn with_starters(
         mut self,
-        notifier: impl Starter<N> + Send + 'static,
+        notifier: impl Starter<NotificationClient<N>> + Send + 'static,
         tray: impl Starter<T> + Send + 'static,
     ) -> Self {
         self.notifier_starter = Some(Box::new(notifier));
@@ -142,10 +140,10 @@ where
     /// Runs until the server connection ends, the server sends `WindowClosed` or the bus connection ends
     /// (`Inputs::bus_closed`; no `Detach`, so the server restarts the helper, and it wins over anything else
     /// that is ready); every other end first closes the notifications on screen and waits for the notification
-    /// worker's calls, up to the exit wait; with neither a notifier nor a
-    /// tray it sends `Detach` (a goodbye: the server will not restart the helper) and returns at once. `clock`
-    /// is the time; `midnight` the next local midnight, for "Pause Notifications → Until Tomorrow". Never
-    /// panics on bad input.
+    /// workers' calls (the current worker's and those of workers the settings retired), up to the exit wait;
+    /// with neither a notifier nor a tray it sends `Detach` (a goodbye: the server will not restart the helper)
+    /// and returns at once. `clock` is the time; `midnight` the next local midnight, for "Pause Notifications →
+    /// Until Tomorrow". Never panics on bad input.
     pub fn run(
         self,
         out: Sender<ClientMsg>,
@@ -167,7 +165,7 @@ where
     ) -> (Ended, Instant) {
         let notes = self
             .notifier
-            .and_then(|n| started("notification", NoteWorker::start(n, 0)));
+            .and_then(|c| started("notification", NoteWorker::start(c, 0)));
         let icon = self
             .tray
             .and_then(|t| started("tray", IconWorker::start(t)));
@@ -179,7 +177,7 @@ where
         let start_notes = self.notifier_starter.map(|s| {
             Box::new(move |generation| {
                 s.start()
-                    .and_then(|n| started("notification", NoteWorker::start(n, generation)))
+                    .and_then(|c| started("notification", NoteWorker::start(c, generation)))
             }) as Box<dyn Fn(u64) -> Option<NoteWorker>>
         });
         let start_icon = self.tray_starter.map(|s| {
@@ -212,7 +210,7 @@ where
             generation: 0,
             midnight,
             exit_wait: self.exit_wait,
-            retiring: None,
+            retired: Vec::new(),
             start_notes,
             start_icon,
         };
@@ -262,10 +260,11 @@ struct Loop<'a, L, W> {
     /// How many times the notification server has changed; shows carry the number they were queued in.
     generation: u64,
     midnight: &'a dyn Fn() -> Option<Instant>,
-    /// The longest the end of the loop waits for the notification worker.
+    /// The longest the end of the loop waits for the notification workers.
     exit_wait: Duration,
-    /// The worker the settings retired in the step that ended the loop: [`Loop::serve`] waits for it.
-    retiring: Option<NoteWorker>,
+    /// The workers the settings retired whose threads may still be making their last calls (the closes):
+    /// [`Loop::serve`] waits for them at the end.
+    retired: Vec<Retired>,
     /// Starts the notification worker in the given server generation (`None`: no starter, enabling live does
     /// nothing).
     start_notes: Option<Box<dyn Fn(u64) -> Option<NoteWorker>>>,
@@ -293,32 +292,38 @@ enum Next {
 
 impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
     /// Runs the loop; unless the bus was lost, it then withdraws the notifications on screen and waits for the
-    /// notification worker, up to `exit_wait`. Returns why it ended and the deadline of that wait.
+    /// notification workers, the current one and those the settings retired, all within `exit_wait`. Returns
+    /// why it ended and the deadline of that wait.
     fn serve(&mut self, inputs: Inputs, clock: &dyn Fn() -> Instant) -> (Ended, Instant) {
         let ended = self.serve_events(inputs, clock);
         let deadline = Instant::now() + self.exit_wait;
         if ended != Ended::BusLost {
-            let worker = self
-                .withdraw_notes(clock())
-                .or_else(|| self.retiring.take());
-            if let Some(worker) = worker {
+            self.withdraw_notes(clock());
+            for worker in self.retired.drain(..) {
                 worker.finish(deadline.saturating_duration_since(Instant::now()));
             }
         }
         (ended, deadline)
     }
 
+    /// What the loop listens to from the current notification worker: its results and its client's events.
+    fn listening(&self) -> (Receiver<NoteDone>, Receiver<NotificationEvent>) {
+        self.notes.as_ref().map_or_else(
+            || (never(), never()),
+            |w| (w.done.clone(), w.events.clone()),
+        )
+    }
+
     fn serve_events(&mut self, inputs: Inputs, clock: &dyn Fn() -> Instant) -> Ended {
         let Inputs {
             server,
-            mut notes,
             mut tray,
             mut settings,
             mut enabled,
             mut check,
             bus_closed,
         } = inputs;
-        let mut done = self.notes.as_ref().map_or_else(never, |w| w.done.clone());
+        let (mut done, mut notes) = self.listening();
         loop {
             // First, whatever else is ready: a lost bus must reach the server as a failed exit, not as a goodbye.
             if bus_closed.try_recv() == Err(TryRecvError::Disconnected) {
@@ -385,7 +390,7 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
                 if let Next::Stop(why) = self.follow(e, clock()) {
                     return why;
                 }
-                done = self.notes.as_ref().map_or_else(never, |w| w.done.clone());
+                (done, notes) = self.listening();
             }
             let now = clock();
             if !matches!(event, Some(Event::Done(_))) {

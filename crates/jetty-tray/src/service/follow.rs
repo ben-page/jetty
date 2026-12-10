@@ -11,13 +11,16 @@ use crate::launch::Launcher;
 use crate::ports::ConfigWriter;
 
 impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
-    /// Closes every notification on screen and takes the notification worker away, to be dropped or waited for
-    /// ([`NoteWorker::finish`]); `None` when there is none. The worker ends after the calls already queued, the
-    /// closes among them. What it has already reported is taken before it goes (an id it answered late is closed
-    /// now); a show still with the server is closed by the worker when it answers. Nothing is left in flight, so
-    /// the next notification after switching on is not taken for one of these.
-    pub(super) fn withdraw_notes(&mut self, now: Instant) -> Option<NoteWorker> {
-        self.notes.as_ref()?;
+    /// Closes every notification on screen and retires the notification worker, if there is one: it joins
+    /// [`Loop::retired`], to be waited for at the end of the loop. The worker ends after the calls already
+    /// queued, the closes among them, and its client's events stop reaching the loop at once. What it has
+    /// already reported is taken before it goes (an id it answered late is closed now); a show still with the
+    /// server is closed by the worker when it answers. Nothing is left in flight, so the next notification
+    /// after switching on is not taken for one of these.
+    pub(super) fn withdraw_notes(&mut self, now: Instant) {
+        if self.notes.is_none() {
+            return;
+        }
         let actions = self.policy.clear_all();
         self.apply(actions);
         let results = self.notes.as_ref().map(NoteWorker::retire);
@@ -26,16 +29,19 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
         }
         self.policy.abandon_in_flight();
         self.early = Early::default();
-        self.notes.take()
+        if let Some(worker) = self.notes.take() {
+            // Those that have made their last calls need no wait.
+            self.retired.retain(|r| !r.has_ended());
+            self.retired.push(worker.into_retired());
+        }
     }
 
     /// Makes the notification client and the tray icon match `(notifications, tray)`. With neither left, says
     /// goodbye (`Detach`) as at start, so the server restarts the helper only when the file turns one back on.
     pub(super) fn follow(&mut self, (notes, tray): (bool, bool), now: Instant) -> Next {
-        let mut retired = None;
         if !notes && self.notes.is_some() {
-            // The worker ends after the calls already queued. Nobody waits for it unless the loop ends too.
-            retired = self.withdraw_notes(now);
+            // The worker ends after the calls already queued; the end of the loop waits for it.
+            self.withdraw_notes(now);
         } else if notes && self.notes.is_none() {
             let generation = self.generation;
             self.notes = self
@@ -55,7 +61,6 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
         if self.notes.is_none() && self.icon.is_none() {
             tracing::info!("neither notifications nor a tray icon any more: saying goodbye");
             let _ = self.out.send(ClientMsg::Detach);
-            self.retiring = retired;
             return Next::Stop(Ended::Goodbye);
         }
         Next::Continue

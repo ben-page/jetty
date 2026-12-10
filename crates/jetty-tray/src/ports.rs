@@ -2,7 +2,9 @@
 //! tray's own types (`model.rs`). Their implementations on Jetty's own D-Bus client are in `dbus.rs`; the binary
 //! supplies the settings writer and the hints store.
 
-use crate::model::{Notification, TrayModel};
+use crossbeam_channel::Receiver;
+
+use crate::model::{Notification, NotificationEvent, TrayModel};
 use crate::{Hints, TrayError};
 
 /// The notification service.
@@ -27,6 +29,19 @@ pub trait Notifier: Send {
     /// # Errors
     /// The call failed.
     fn close(&self, id: u32) -> Result<(), TrayError>;
+}
+
+/// A notification client as the service takes it: the [`Notifier`] and the receiving end of the events its
+/// subscription to the server's signals reports.
+///
+/// The service listens to `events` only while the client is its current one. When it retires the client
+/// (notifications switched off), it drops `events` at once, so the old client's events never reach it again,
+/// although its last calls (the closes) may still be going out.
+pub struct NotificationClient<N> {
+    /// The calls to the server.
+    pub notifier: N,
+    /// What the server reports to this client.
+    pub events: Receiver<NotificationEvent>,
 }
 
 /// The tray icon.

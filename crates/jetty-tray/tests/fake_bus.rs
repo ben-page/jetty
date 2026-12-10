@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Receiver, never, unbounded};
+use crossbeam_channel::{Receiver, bounded, never, unbounded};
 use jetty_config::NotificationSettings;
 use jetty_dbus::testing::{FakeBus, FakePeer};
 use jetty_dbus::{
@@ -20,8 +20,8 @@ use jetty_protocol::{
     ServerMsg, StatusView, TerminalId, WorkspaceId,
 };
 use jetty_tray::{
-    ConfigWriter, FileHints, Hints, Inputs, Launch, Launcher, MenuState, SniTray, TrayError,
-    TrayService, tray_model,
+    ConfigWriter, FileHints, Hints, Inputs, Launch, Launcher, MenuState, NotificationClient,
+    NotificationEvent, SniTray, TrayError, TrayService, tray_model,
 };
 
 const WAIT: Duration = Duration::from_secs(5);
@@ -157,12 +157,34 @@ struct Rig {
     out: Receiver<ClientMsg>,
     runner: thread::JoinHandle<()>,
     item_name: String,
+    /// One message per notification-server change the loop has taken from its client.
+    changes: Receiver<()>,
+}
+
+/// The client's events, passed on to the loop through a rendezvous: a server change is reported on the returned
+/// channel once the loop has taken it, so whatever the test sends after that is handled after the change.
+fn rendezvous(from: Receiver<NotificationEvent>) -> (Receiver<NotificationEvent>, Receiver<()>) {
+    let (to_loop, events) = bounded(0);
+    let (changes_tx, changes) = unbounded();
+    thread::spawn(move || {
+        for e in from {
+            let server_changed = e == NotificationEvent::ServerChanged;
+            if to_loop.send(e).is_err() {
+                return;
+            }
+            if server_changed {
+                let _ = changes_tx.send(());
+            }
+        }
+    });
+    (events, changes)
 }
 
 /// Starts the service on `conn` with the tray item registered with `watcher_calls`' watcher.
 fn start_service(conn: &jetty_dbus::Connection, watcher_calls: &Receiver<Message>) -> Rig {
     let (notes_tx, notes) = unbounded();
-    let notifications = Notifications::new(conn, &identity(), notes_tx).unwrap();
+    let notifier = Notifications::new(conn, &identity(), notes_tx).unwrap();
+    let (events, changes) = rendezvous(notes);
     let (tray_tx, tray) = unbounded();
     let start_model = tray_model(&OverviewView::default(), &MenuState::default()).0;
     let item = SniTray::start(conn, &identity(), &[], start_model, tray_tx).unwrap();
@@ -174,7 +196,7 @@ fn start_service(conn: &jetty_dbus::Connection, watcher_calls: &Receiver<Message
     let (out_tx, out) = unbounded();
     let (server_tx, server_msgs) = unbounded();
     let service = TrayService::new(
-        Some(notifications),
+        Some(NotificationClient { notifier, events }),
         Some(item),
         NoLaunch,
         NoWrite,
@@ -189,7 +211,6 @@ fn start_service(conn: &jetty_dbus::Connection, watcher_calls: &Receiver<Message
             out_tx,
             Inputs {
                 server: server_msgs,
-                notes,
                 tray,
                 settings: never(),
                 enabled: never(),
@@ -205,6 +226,7 @@ fn start_service(conn: &jetty_dbus::Connection, watcher_calls: &Receiver<Message
         out,
         runner,
         item_name,
+        changes,
     }
 }
 
@@ -220,6 +242,7 @@ fn overview_notifies_and_a_click_reveals_through_the_bus() {
         out,
         runner,
         item_name,
+        ..
     } = start_service(&conn, &watcher_calls);
 
     // A first view only primes; a terminal then needing you is notified.
@@ -302,11 +325,7 @@ fn a_stale_id_from_a_new_notification_server_reveals_nothing() {
     next_member(&old_calls, "Notify");
 
     // The server is replaced by one that numbers its notifications from 5.
-    let observer = bus.connect();
-    let gone = jetty_dbus::name_owner_changes(&observer, NOTIFICATIONS).unwrap();
-    old.connection().close();
-    while gone.recv_timeout(WAIT).unwrap().1.is_some() {}
-    let (new, new_calls) = notification_server_from(&bus, 5);
+    let (new, new_calls) = replace_server(&bus, &old, 5, &rig.changes);
 
     // A click on the old server's id 1 arrives from the new server: it reveals nothing. The terminal needs
     // you again; the new notification (id 5) is the one a click reveals.
@@ -334,12 +353,24 @@ fn a_stale_id_from_a_new_notification_server_reveals_nothing() {
 }
 
 /// Replaces the notification server: the old one leaves, a new one numbering from `first` takes the name.
-fn replace_server(bus: &FakeBus, old: &FakePeer, first: u32) -> (FakePeer, Receiver<Message>) {
+/// Returns once the loop has taken both changes (`changes`, [`Rig::changes`]): what the test sends next is
+/// decided in the new server's generation.
+fn replace_server(
+    bus: &FakeBus,
+    old: &FakePeer,
+    first: u32,
+    changes: &Receiver<()>,
+) -> (FakePeer, Receiver<Message>) {
     let observer = bus.connect();
     let gone = jetty_dbus::name_owner_changes(&observer, NOTIFICATIONS).unwrap();
     old.connection().close();
     while gone.recv_timeout(WAIT).unwrap().1.is_some() {}
-    notification_server_from(bus, first)
+    let new = notification_server_from(bus, first);
+    // The old owner leaving, then the new one arriving.
+    for _ in 0..2 {
+        changes.recv_timeout(WAIT).unwrap();
+    }
+    new
 }
 
 #[test]
@@ -354,7 +385,7 @@ fn a_new_server_that_numbers_from_1_again_reveals_only_its_own() {
     send(view_of(&[(7, StatusView::NeedsYou), (8, StatusView::Idle)]));
     next_member(&old_calls, "Notify"); // id 1, for terminal 7
 
-    let (new, new_calls) = replace_server(&bus, &old, 1);
+    let (new, new_calls) = replace_server(&bus, &old, 1, &rig.changes);
     send(view_of(&[
         (7, StatusView::NeedsYou),
         (8, StatusView::NeedsYou),
@@ -383,7 +414,7 @@ fn a_click_buffered_before_the_restart_does_not_replay_into_the_new_id() {
     // A click on id 1 before the service knows any id 1 waits for it; then the server is replaced.
     signal(&old, "ActivationToken", 1, "tok-old");
     signal(&old, "ActionInvoked", 1, "default");
-    let (new, new_calls) = replace_server(&bus, &old, 1);
+    let (new, new_calls) = replace_server(&bus, &old, 1, &rig.changes);
     let send = |v: OverviewView| rig.server_tx.send(ServerMsg::Overview(v)).unwrap();
     send(view(StatusView::Idle));
     send(view(StatusView::NeedsYou));

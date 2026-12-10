@@ -3,7 +3,7 @@
 use super::*;
 use crate::TrayError;
 use crate::fixtures::{one, term, tid};
-use crate::ports::{ConfigWriter, HintStore, Notifier, Starter, TrayIcon};
+use crate::ports::{ConfigWriter, HintStore, NotificationClient, Notifier, Starter, TrayIcon};
 use jetty_protocol::{NotificationView, StatusView, WorkspaceId};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -240,39 +240,58 @@ struct NoteEnds {
     subscribers: Subscribers,
 }
 
-/// The first notifier (if `o.notifier`), the starter of later ones, and their ends. Every notifier sends its
-/// events on `events`.
+/// A notification client: `notifier` built around the sending end of its own events channel, a rendezvous
+/// when `rendezvous`.
+fn client(
+    rendezvous: bool,
+    notifier: impl FnOnce(Sender<NotificationEvent>) -> FakeNotifier,
+) -> NotificationClient<FakeNotifier> {
+    let (tx, events) = if rendezvous { bounded(0) } else { unbounded() };
+    NotificationClient {
+        notifier: notifier(tx),
+        events,
+    }
+}
+
+/// The first notification client (if `o.notifier`), the starter of later ones, and their ends.
 fn notifiers(
     o: &mut Options,
-    events: &Sender<NotificationEvent>,
     starts: &Arc<AtomicUsize>,
-) -> (Option<FakeNotifier>, FakeStarter<FakeNotifier>, NoteEnds) {
+) -> (
+    Option<NotificationClient<FakeNotifier>>,
+    FakeStarter<NotificationClient<FakeNotifier>>,
+    NoteEnds,
+) {
     let (calls_tx, calls) = unbounded();
     let (cap_tx, cap_calls) = unbounded();
     let caps = Arc::new(Mutex::new(o.caps));
     let next_id = Arc::new(AtomicU32::new(0));
     let subscribers = Subscribers::default();
-    let first = o.notifier.then(|| FakeNotifier {
-        calls: calls_tx.clone(),
-        next: Arc::clone(&next_id),
-        caps: Arc::clone(&caps),
-        cap_calls: cap_tx.clone(),
-        gate: o.gate.take(),
-        close_gate: o.close_gate.take(),
-        cap_gate: o.cap_gate.take(),
-        _events: subscribe(&subscribers, events.clone()),
-    });
-    let (shared_caps, subs, events) = (Arc::clone(&caps), Arc::clone(&subscribers), events.clone());
-    let starter = FakeStarter {
-        make: Box::new(move || FakeNotifier {
+    let first = o.notifier.then(|| {
+        client(o.rendezvous, |events| FakeNotifier {
             calls: calls_tx.clone(),
-            next: Arc::new(AtomicU32::new(0)),
-            caps: Arc::clone(&shared_caps),
+            next: Arc::clone(&next_id),
+            caps: Arc::clone(&caps),
             cap_calls: cap_tx.clone(),
-            gate: None,
-            close_gate: None,
-            cap_gate: None,
-            _events: subscribe(&subs, events.clone()),
+            gate: o.gate.take(),
+            close_gate: o.close_gate.take(),
+            cap_gate: o.cap_gate.take(),
+            _events: subscribe(&subscribers, events),
+        })
+    });
+    let (shared_caps, subs) = (Arc::clone(&caps), Arc::clone(&subscribers));
+    let starter = FakeStarter {
+        make: Box::new(move || {
+            client(false, |events| FakeNotifier {
+                calls: calls_tx.clone(),
+                next: Arc::new(AtomicU32::new(0)),
+                caps: Arc::clone(&shared_caps),
+                cap_calls: cap_tx.clone(),
+                gate: None,
+                close_gate: None,
+                cap_gate: None,
+                _events: subscribe(&subs, events),
+            })
         }),
         starts: Arc::clone(starts),
     };
@@ -289,11 +308,6 @@ fn notifiers(
 fn start(mut o: Options) -> Harness {
     let (out_tx, out) = unbounded();
     let (server_tx, server) = unbounded();
-    let (notes_tx, notes) = if o.rendezvous {
-        bounded(0)
-    } else {
-        unbounded()
-    };
     let (tray_tx, tray) = unbounded();
     let (settings_tx, settings) = unbounded();
     let (check_tx, check) = unbounded();
@@ -306,7 +320,7 @@ fn start(mut o: Options) -> Harness {
     let now = Arc::new(Mutex::new(t0));
     let note_starts = Arc::new(AtomicUsize::new(0));
     let tray_starts = Arc::new(AtomicUsize::new(0));
-    let (notifier, note_starter, ends) = notifiers(&mut o, &notes_tx, &note_starts);
+    let (notifier, note_starter, ends) = notifiers(&mut o, &note_starts);
     let icon = o.tray.then(|| FakeIcon(ic_tx.clone()));
     let tray_starter = FakeStarter {
         make: Box::new(move || FakeIcon(ic_tx.clone())),
@@ -336,7 +350,6 @@ fn start(mut o: Options) -> Harness {
             out_tx,
             Inputs {
                 server,
-                notes,
                 tray,
                 settings,
                 enabled,
@@ -1659,6 +1672,65 @@ fn a_client_started_again_assumes_markup_until_it_answers() {
         "a &lt;b&gt;\nw",
         "escaped: the new client has not answered"
     );
+}
+
+#[test]
+fn a_client_retired_by_a_switch_off_reaches_the_loop_with_nothing() {
+    let (close_tx, close_gate) = unbounded();
+    let h = start(Options {
+        close_gate: Some(close_gate),
+        ..Options::default()
+    });
+    prime_then(&h, StatusView::NeedsYou);
+    assert!(matches!(h.next_note(), NoteCall::Notify(_)));
+    // Switched off: the old client closes id 1 against a slow server, and lives until that call ends.
+    h.enabled.send((false, true)).unwrap();
+    assert_eq!(h.next_note(), NoteCall::Close(1));
+    // Switched on: the new client shows the next notification (the switch on applies before the view).
+    h.enabled.send((true, true)).unwrap();
+    h.view(one(vec![term(1, StatusView::Failed)]));
+    assert!(matches!(h.next_note(), NoteCall::Notify(_)));
+    // Each click reveals once.
+    for token in ["a", "b"] {
+        h.broadcast(&NotificationEvent::Clicked {
+            id: 1,
+            token: Some(token.into()),
+        });
+    }
+    for token in ["a", "b"] {
+        assert_eq!(
+            h.next_out(),
+            ClientMsg::Reveal {
+                term: tid(1),
+                activation_token: Some(token.into()),
+            }
+        );
+    }
+    close_tx.send(()).unwrap();
+}
+
+#[test]
+fn the_exit_waits_for_a_worker_retired_by_a_switch_off() {
+    let wait = Duration::from_millis(100);
+    let (close_tx, close_gate) = unbounded();
+    let mut h = start(Options {
+        close_gate: Some(close_gate),
+        exit_wait: Some(wait),
+        ..Options::default()
+    });
+    two_on_screen(&h);
+    // Switched off: one close is held by a slow server, the other queued behind it.
+    h.enabled.send((false, true)).unwrap();
+    assert!(matches!(h.next_note(), NoteCall::Close(_)));
+    let sent = Instant::now();
+    h.server = None;
+    assert_eq!(h.ended(), Ended::ServerGone);
+    assert!(
+        sent.elapsed() >= wait,
+        "returned without waiting for the retired worker"
+    );
+    close_tx.send(()).unwrap();
+    assert!(matches!(h.next_note(), NoteCall::Close(_)));
 }
 
 #[test]
