@@ -199,9 +199,17 @@ impl Router {
         }
         let windows: Vec<WindowId> = self.clients.keys().copied().collect();
         for w in windows {
-            // `close_window` drops the client before anything that could
-            // panic, so a panic leaves the next window to close.
-            contained("closing a window after a panic", || self.close_window(w));
+            // Not `close_window`: its visibility bookkeeping (preview holds,
+            // damage routing, the status board) runs before `WindowClosed`,
+            // and a panic there on the state this path exists for would drop
+            // the link unclosed and leave the window hanging. The server is
+            // ending, so the bookkeeping is skipped: the client leaves the map
+            // and is told at once, and a panic leaves the next window to close.
+            contained("closing a window after a panic", || {
+                if let Some(c) = self.clients.remove(&w) {
+                    self.close_link(w, c.link);
+                }
+            });
         }
     }
 
