@@ -32,7 +32,8 @@ const THREAD_NAME: &str = "jetty-context";
 /// How long dropping the host waits for its thread: above the 2 s `git` timeout, so a lookup in progress ends first.
 const DEFAULT_STOP_WAIT: Duration = Duration::from_secs(3);
 
-/// The shortest refresh interval the host uses, so a provider answering "retry after 0" cannot spin it.
+/// The shortest refresh interval and watch poll the host uses. It bounds the loop at about 1000 resolves or polls a
+/// second, so a provider answering "retry after 0" cannot busy-loop it; it does not make each pass cheap.
 const MIN_REFRESH: Duration = Duration::from_millis(1);
 
 /// Ends the thread's completion signal when the thread body returns or unwinds.
@@ -236,6 +237,7 @@ impl Host {
         cfg: HostConfig,
     ) -> Self {
         let cfg = HostConfig {
+            watch_poll: cfg.watch_poll.max(MIN_REFRESH),
             refresh_min: cfg.refresh_min.max(MIN_REFRESH),
             ..cfg
         };
@@ -1473,9 +1475,10 @@ mod tests {
 
     #[test]
     fn a_zero_refresh_interval_is_floored() {
-        let cfg = HostConfig::new(Duration::from_millis(50), Duration::ZERO);
+        let cfg = HostConfig::new(Duration::ZERO, Duration::ZERO);
         let host = Host::new(Vec::new(), quiet_sink(), cfg);
         assert_eq!(host.cfg.refresh_min, MIN_REFRESH);
+        assert_eq!(host.cfg.watch_poll, MIN_REFRESH);
     }
 
     #[test]
