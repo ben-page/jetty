@@ -1,11 +1,9 @@
 //! Tests for resizing a grid.
 
-use super::super::position::testing::{
-    check_invariants, grid, history_text, row, screen_text, wrapped,
-};
 use super::super::{Cell, CellKind, LineOffset, MarkKinds, Point};
 use super::*;
 use crate::config::Size;
+use crate::grid::testing::{check_invariants, grid, history_text, row, screen_text, wrapped};
 
 fn cursor(row: u16, col: u16) -> GridCursor {
     GridCursor {

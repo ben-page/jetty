@@ -5,7 +5,7 @@ use crate::grid::{Cell, CellKind, Grid, Row, StyleId};
 
 /// Builds one row of `cols` cells from `text`: `中` is a wide cell and its spacer, a final `>` writes a leading
 /// spacer in the last column, a combining mark attaches to the cell before it, and a trailing `+` makes the row wrap.
-pub(in crate::grid) fn row(cols: u16, text: &str) -> Row {
+pub(crate) fn row(cols: u16, text: &str) -> Row {
     let (text, wraps) = text.strip_suffix('+').map_or((text, false), |t| (t, true));
     let (text, leading_spacer) = text.strip_suffix('>').map_or((text, false), |t| (t, true));
     let mut row = Row::new(usize::from(cols), Cell::BLANK);
@@ -46,7 +46,7 @@ pub(in crate::grid) fn row(cols: u16, text: &str) -> Row {
 /// Builds a grid from rows of text, top to bottom, scrolling the whole grid into history when the text is
 /// taller than the screen. A wrapping row that scrolls up keeps its flag, continuing on the row written next, as
 /// `Screen::wrap_line` leaves it.
-pub(in crate::grid) fn grid(cols: u16, rows: u16, cap: usize, text: &[&str]) -> Grid {
+pub(crate) fn grid(cols: u16, rows: u16, cap: usize, text: &[&str]) -> Grid {
     let mut grid = Grid::new(Size::new(cols, rows), cap);
     let last = usize::from(rows) - 1;
     for (i, line) in text.iter().enumerate() {
@@ -67,24 +67,24 @@ pub(in crate::grid) fn grid(cols: u16, rows: u16, cap: usize, text: &[&str]) -> 
 }
 
 /// The history rows' text, oldest first.
-pub(in crate::grid) fn history_text(grid: &Grid) -> Vec<String> {
+pub(crate) fn history_text(grid: &Grid) -> Vec<String> {
     grid.history().iter().map(Row::text).collect()
 }
 
 /// The live rows' text, top first.
-pub(in crate::grid) fn screen_text(grid: &Grid) -> Vec<String> {
+pub(crate) fn screen_text(grid: &Grid) -> Vec<String> {
     grid.rows().iter().map(Row::text).collect()
 }
 
 /// The live rows that wrap.
-pub(in crate::grid) fn wrapped(grid: &Grid) -> Vec<u16> {
+pub(crate) fn wrapped(grid: &Grid) -> Vec<u16> {
     (0..grid.size().rows())
         .filter(|&r| grid.rows()[usize::from(r)].wraps())
         .collect()
 }
 
 /// Panics naming the first broken storage invariant.
-pub(in crate::grid) fn check_invariants(grid: &Grid) {
+pub(crate) fn check_invariants(grid: &Grid) {
     let history = grid.history();
     assert!(
         history.len() <= history.cap(),

@@ -219,47 +219,7 @@ impl DoubleEndedIterator for TextCells<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::Size;
-    use crate::grid::{Cell, CellKind, StyleId};
-    use crate::width::{Width, width};
-
-    /// A grid of `rows.len()` rows of `cols` columns holding `rows`; the rows in `wraps` soft-wrap, and the first
-    /// `history` rows are scrolled into history. `«` writes a leading spacer, U+0301 attaches to the cell before.
-    fn grid(cols: u16, rows: &[&str], wraps: &[usize], history: u16) -> Grid {
-        let size = Size::new(cols, u16::try_from(rows.len()).unwrap());
-        let mut grid = Grid::new(size, 100);
-        for (index, text) in rows.iter().enumerate() {
-            let row = grid.row_mut(u16::try_from(index).unwrap());
-            let mut col = 0;
-            for ch in text.chars() {
-                match (ch, width(ch)) {
-                    ('\u{301}', _) => {
-                        assert!(row.push_zero_width(col - 1, ch));
-                    }
-                    ('«', _) => {
-                        row.put(col, Cell::BLANK.with_kind(CellKind::LeadingSpacer));
-                        col += 1;
-                    }
-                    (_, Some(Width::Wide)) => {
-                        row.put(
-                            col,
-                            Cell::new(ch, StyleId::DEFAULT).with_kind(CellKind::Wide),
-                        );
-                        row.put(col + 1, Cell::BLANK.with_kind(CellKind::Spacer));
-                        col += 2;
-                    }
-                    _ => {
-                        row.put(col, Cell::new(ch, StyleId::DEFAULT));
-                        col += 1;
-                    }
-                }
-            }
-            row.set_wraps(wraps.contains(&index));
-        }
-        let last = u16::try_from(rows.len() - 1).unwrap();
-        grid.scroll_up(0..=last, history, Cell::BLANK);
-        grid
-    }
+    use crate::grid::testing::grid;
 
     fn pt(row: i64, col: u16) -> Point {
         Point { row, col }
@@ -277,7 +237,7 @@ mod tests {
 
     #[test]
     fn occupied_len_trims_blanks_unless_the_row_wraps() {
-        let mut g = grid(4, &["ab  ", "ab  ", "    ", " x  ", "a   "], &[1], 0);
+        let mut g = grid(4, 5, 100, &["ab", "ab+", "", " x", "a"]);
         g.row_mut(4).push_zero_width(3, '\u{301}');
         let len = |row: usize| occupied_len(&g.rows()[row]);
         assert_eq!([len(0), len(1), len(2), len(3), len(4)], [2, 4, 0, 2, 4]);
@@ -285,14 +245,14 @@ mod tests {
 
     #[test]
     fn head_maps_a_spacer_to_its_wide_char() {
-        let g = grid(5, &["a中b"], &[], 0);
+        let g = grid(5, 1, 100, &["a中b"]);
         let row = &g.rows()[0];
         assert_eq!([0, 1, 2, 3].map(|col| head(row, col)), [0, 1, 1, 3]);
     }
 
     #[test]
     fn rows_are_numbered_from_history() {
-        let g = grid(4, &["h1", "h2", "g1", "g2"], &[], 2);
+        let g = grid(4, 4, 100, &["h1", "h2", "g1", "g2", "", ""]);
         let lines = Lines::new(&g);
         assert_eq!((lines.top(), lines.bottom(), lines.cols()), (-2, 3, 4));
         let text = |row| lines.row(row).map(Row::text);
@@ -304,7 +264,7 @@ mod tests {
 
     #[test]
     fn logical_joins_rows_by_soft_wrap() {
-        let g = grid(5, &["abcde", "fghij", "k", "l"], &[0, 1], 0);
+        let g = grid(5, 4, 100, &["abcde+", "fghij+", "k", "l"]);
         let lines = Lines::new(&g);
         let found = [0, 1, 2, 3].map(|row| lines.logical(row));
         assert_eq!(found, [0..=2, 0..=2, 0..=2, 3..=3]);
@@ -312,7 +272,7 @@ mod tests {
 
     #[test]
     fn logical_crosses_into_history() {
-        let g = grid(5, &["abcde", "f", "x"], &[0], 1);
+        let g = grid(5, 3, 100, &["abcde+", "f", "x", ""]);
         let lines = Lines::new(&g);
         assert_eq!(lines.logical(0), -1..=0);
         assert_eq!(lines.logical(-1), -1..=0);
@@ -320,7 +280,7 @@ mod tests {
 
     #[test]
     fn text_cells_skip_spacers_and_keep_marks() {
-        let g = grid(4, &["a\u{301}中«", "b"], &[0], 0);
+        let g = grid(4, 2, 100, &["a\u{301}中>+", "b"]);
         let lines = Lines::new(&g);
         let expected = vec![
             cell(0, 0, 0, 'a', "\u{301}"),
@@ -339,7 +299,7 @@ mod tests {
 
     #[test]
     fn text_cells_stop_at_the_occupied_length() {
-        let g = grid(5, &["ab   "], &[], 0);
+        let g = grid(5, 1, 100, &["ab"]);
         let lines = Lines::new(&g);
         let chars = |from, to| -> String { lines.text_cells(from, to).map(|c| c.ch).collect() };
         assert_eq!(chars(pt(0, 0), pt(0, 4)), "ab");

@@ -180,7 +180,7 @@ const ROW_MOVES: [RowMove; 13] = [
 
 #[test]
 fn row_moves_drop_wrap_flags_without_a_continuation() {
-    use super::position::testing::{check_invariants, grid, history_text, screen_text, wrapped};
+    use crate::grid::testing::{check_invariants, grid, history_text, screen_text, wrapped};
 
     for case in ROW_MOVES {
         let mut grid = grid(5, u16::try_from(case.text.len()).unwrap(), 0, case.text);
@@ -207,7 +207,7 @@ fn row_moves_drop_wrap_flags_without_a_continuation() {
 
 #[test]
 fn a_scroll_at_the_top_ends_the_history_rows_wrap() {
-    use super::position::testing::{check_invariants, grid, history_text, screen_text};
+    use crate::grid::testing::{check_invariants, grid, history_text, screen_text};
 
     let held_starts = |grid: &Grid| -> Vec<LineOffset> {
         (0..grid.history().len())

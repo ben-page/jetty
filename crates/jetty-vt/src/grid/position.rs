@@ -3,9 +3,6 @@
 use super::history::HistoryHit;
 use super::{CellKind, Grid, Point, Row, ScreenKind};
 
-#[cfg(test)]
-pub(in crate::grid) mod testing;
-
 /// A place in a screen's text, named so that it survives scrolling until the text itself is gone.
 ///
 /// A position is a logical line number plus a cell offset in that line. Line numbers rise as text is written and
@@ -159,8 +156,8 @@ impl Grid {
 #[cfg(test)]
 mod tests {
     use super::super::Cell;
-    use super::testing::{check_invariants, grid};
     use super::*;
+    use crate::grid::testing::{check_invariants, grid, row};
 
     fn lo(line: u64, offset: u32) -> LineOffset {
         LineOffset { line, offset }
@@ -270,7 +267,7 @@ mod tests {
     fn locate_deep_in_a_long_line() {
         let mut grid = grid(10, 2, 10_000, &[]);
         for i in 0..5_000 {
-            let mut row = testing::row(10, "xxxxxxxxxx");
+            let mut row = row(10, "xxxxxxxxxx");
             row.set_wraps(i != 4_999);
             grid.history.push(row);
         }

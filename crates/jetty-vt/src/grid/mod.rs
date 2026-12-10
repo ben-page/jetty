@@ -7,6 +7,8 @@ mod position;
 mod reflow;
 mod row;
 mod style;
+#[cfg(test)]
+pub(crate) mod testing;
 
 use std::mem;
 use std::ops::{Range, RangeInclusive};

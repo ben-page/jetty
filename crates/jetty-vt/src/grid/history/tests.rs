@@ -1,9 +1,9 @@
 //! Tests for the scrollback ring.
 
 use super::super::MarkKinds;
-use super::super::position::testing::{grid, history_text, row, screen_text};
 use super::super::{Color, Style, Styles};
 use super::*;
+use crate::grid::testing::{grid, history_text, row, screen_text};
 
 fn at(line: u64, offset: u32) -> LineOffset {
     LineOffset { line, offset }
