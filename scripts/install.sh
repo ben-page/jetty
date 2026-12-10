@@ -20,6 +20,8 @@ apps() {
   echo "server jetty-server-app"
   echo "tray jetty-tray-app"
 }
+# Sourced (by scripts/check.sh), this file only defines `apps`.
+[[ "${BASH_SOURCE[0]}" != "$0" ]] && return 0
 # Where `cargo install` puts binaries, appended to PATH so install-desktop.sh finds `jetty` even when the PATH this
 # runs with lacks it.
 PATH="$PATH:${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}/bin"
