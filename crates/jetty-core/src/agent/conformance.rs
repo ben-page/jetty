@@ -27,11 +27,20 @@ fn assert_no_activity(outs: &[AgentOutput], what: &str) {
     );
 }
 
+fn assert_reads_ask_for_bytes(outs: &[AgentOutput], what: &str) {
+    assert!(
+        !outs
+            .iter()
+            .any(|o| matches!(o, AgentOutput::Read { max_bytes: 0, .. })),
+        "a Read must ask for at least one byte, naming its cap ({what})"
+    );
+}
+
 /// Asserts that `a` meets the adapter contract.
 ///
 /// Checks that the id round-trips, an empty context detects `No`, `detect` accepts every one of
 /// `samples`, and a monitor survives a fixed stream of garbage inputs without emitting
-/// `Activity`. An adapter with an [`integration`](AgentAdapter::integration) is also held to
+/// `Activity`, and every `Read` it asks for names a `max_bytes` above zero. An adapter with an [`integration`](AgentAdapter::integration) is also held to
 /// the integration's contract.
 ///
 /// # Panics
@@ -63,6 +72,7 @@ pub fn adapter_conformance(a: &dyn AgentAdapter, samples: &[DetectContext]) {
     };
     let (mut monitor, initial) = a.monitor(cx);
     assert_no_activity(&initial, "monitor start");
+    assert_reads_ask_for_bytes(&initial, "monitor start");
 
     let all_bytes: Vec<u8> = (0..=255).collect();
     let mut inputs = vec![
@@ -110,7 +120,9 @@ pub fn adapter_conformance(a: &dyn AgentAdapter, samples: &[DetectContext]) {
     inputs.push(AgentInput::Tick);
     for input in inputs {
         let what = format!("{input:?}").chars().take(60).collect::<String>();
-        assert_no_activity(&monitor.handle(input), &what);
+        let outs = monitor.handle(input);
+        assert_no_activity(&outs, &what);
+        assert_reads_ask_for_bytes(&outs, &what);
     }
 
     if let Some(i) = a.integration() {
@@ -390,6 +402,8 @@ mod tests {
         ReducesToNonObject,
         /// `file_roots` names a relative folder.
         RelativeRoot,
+        /// The monitor starts by reading with a cap of zero.
+        ZeroCapRead,
     }
 
     struct Flawed {
@@ -435,6 +449,12 @@ mod tests {
         fn monitor(&self, _: MonitorContext) -> (Box<dyn AgentMonitor>, Vec<AgentOutput>) {
             if self.flaw == Flaw::ChattyMonitor {
                 (Box::new(ChattyMonitor), Vec::new())
+            } else if self.flaw == Flaw::ZeroCapRead {
+                let read = AgentOutput::Read {
+                    path: "/state/projects/a".into(),
+                    max_bytes: 0,
+                };
+                (Box::new(QuietMonitor), vec![read])
             } else {
                 (Box::new(QuietMonitor), Vec::new())
             }
@@ -534,6 +554,12 @@ mod tests {
     #[should_panic(expected = "file_roots must be absolute")]
     fn a_relative_file_root_fails_conformance() {
         adapter_conformance(&flawed(Flaw::RelativeRoot), &[]);
+    }
+
+    #[test]
+    #[should_panic(expected = "at least one byte")]
+    fn a_read_with_no_cap_fails_conformance() {
+        adapter_conformance(&flawed(Flaw::ZeroCapRead), &[]);
     }
 
     #[test]

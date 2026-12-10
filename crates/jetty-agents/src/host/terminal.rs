@@ -8,13 +8,27 @@ use jetty_core::agent::{
     ActivityEvent, AdapterId, AgentInput, AgentMonitor, AgentOutput, Detection, ForegroundProcess,
 };
 use jetty_core::ids::TerminalId;
+use jetty_core::text::{truncate_bytes, truncate_chars};
 
 use crate::files::{self, Watch};
 use crate::service::{AgentEvent, AgentSink};
+use crate::{MAX_COMMAND_TEXT_CHARS, MAX_OUTPUT_BYTES, MAX_TITLE_CHARS};
 
 /// Most monitor steps one input may cause (each answered read is a step); past it the rest is
 /// dropped, so a monitor that keeps asking cannot hold the host thread.
 const MAX_STEPS: usize = 4096;
+
+/// Cuts the agent-supplied text of `event` to the host's caps, on a character boundary.
+fn cut_event(event: &mut ActivityEvent) {
+    match event {
+        ActivityEvent::CommandStarted { command, .. } => {
+            truncate_chars(command, MAX_COMMAND_TEXT_CHARS);
+        }
+        ActivityEvent::CommandFinished { output, .. } => {
+            truncate_bytes(output, MAX_OUTPUT_BYTES);
+        }
+    }
+}
 
 /// Runs `f`, turning a panic into `None` (logged): a misbehaving adapter loses its terminal,
 /// never the host (standards §2, panics).
@@ -131,13 +145,19 @@ fn run(
 fn act(out: &mut Out<'_>, agent: &mut Agent, o: AgentOutput, queue: &mut VecDeque<AgentInput>) {
     let terminal = out.terminal;
     match o {
-        AgentOutput::Title(title) => out.event(AgentEvent::Title { terminal, title }),
+        AgentOutput::Title(mut title) => {
+            truncate_chars(&mut title, MAX_TITLE_CHARS);
+            out.event(AgentEvent::Title { terminal, title });
+        }
         AgentOutput::Session(session) => out.event(AgentEvent::Session { terminal, session }),
-        AgentOutput::Activity(event) => out.activity.push(event),
+        AgentOutput::Activity(mut event) => {
+            cut_event(&mut event);
+            out.activity.push(event);
+        }
         AgentOutput::ActivityReset => out.event(AgentEvent::ActivityReset { terminal }),
-        AgentOutput::Read { path } => {
+        AgentOutput::Read { path, max_bytes } => {
             if let Some(open) = files::confine(&agent.roots, &path) {
-                queue.push_back(files::read_at(&open, &path));
+                queue.push_back(files::read_at(&open, &path, max_bytes));
             } else {
                 tracing::debug!(path = %path.escape_debug(), "agent read outside its file roots");
                 queue.push_back(AgentInput::FileMissing { path });

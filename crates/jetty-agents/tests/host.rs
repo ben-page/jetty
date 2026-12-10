@@ -18,12 +18,13 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use jetty_agents::{
     AgentCmd, AgentEvent, AgentHost, AgentHostConfig, AgentService, AgentSink, CLAUDE_CODE_ID,
-    ClaudeCodeAdapter, ClaudeConfig, GenericAdapter, ProcessLookup,
+    ClaudeCodeAdapter, ClaudeConfig, GenericAdapter, MAX_COMMAND_TEXT_CHARS, MAX_OUTPUT_BYTES,
+    MAX_TITLE_CHARS, ProcessLookup,
 };
 use jetty_core::agent::{
-    ActivityEvent, AdapterId, AgentAdapter, AgentInput, AgentIntegration, AgentMonitor,
-    AgentOutput, AgentSessionId, CommandOutcome, ConsentChoiceCore, DetectContext, Detection,
-    ForegroundProcess, GlobalIntegration, IntegrationError, LaunchPlan, LaunchRequest,
+    ActivityEvent, ActivityKey, AdapterId, AgentAdapter, AgentInput, AgentIntegration,
+    AgentMonitor, AgentOutput, AgentSessionId, CommandOutcome, ConsentChoiceCore, DetectContext,
+    Detection, ForegroundProcess, GlobalIntegration, IntegrationError, LaunchPlan, LaunchRequest,
     MonitorContext,
 };
 use jetty_core::ids::TerminalId;
@@ -1725,6 +1726,7 @@ fn titled(ev: &AgentEvent, want: &str) -> bool {
 fn read_of(p: &Path) -> AgentOutput {
     AgentOutput::Read {
         path: p.to_string_lossy().into_owned(),
+        max_bytes: 1024 * 1024,
     }
 }
 
@@ -1873,4 +1875,52 @@ fn a_dotdot_after_a_symlink_does_not_escape_the_roots() {
                 || title.starts_with("appended"))),
         "{seen:?} {more:?}"
     );
+}
+
+/// A title, command text and command output over the host's caps reach the sink cut, on a
+/// character boundary: multi-byte characters sit across each cap.
+#[test]
+fn agent_text_is_cut_before_the_sink() {
+    let key = || ActivityKey::new("k").unwrap();
+    let title = "\u{e9}".repeat(MAX_TITLE_CHARS + 5);
+    let command = "\u{e9}".repeat(MAX_COMMAND_TEXT_CHARS + 5);
+    // `\u{e9}` is two bytes: the cap falls in the middle of the last character kept.
+    let output = format!("{}\u{e9}tail", "a".repeat(MAX_OUTPUT_BYTES - 1));
+    let scripted = Scripted::new("s1").asking(vec![
+        AgentOutput::Title(title),
+        AgentOutput::Activity(ActivityEvent::CommandStarted {
+            key: key(),
+            command,
+            at_unix_ms: None,
+        }),
+        AgentOutput::Activity(ActivityEvent::CommandFinished {
+            key: key(),
+            outcome: CommandOutcome::Passed,
+            output,
+            at_unix_ms: None,
+        }),
+    ]);
+    let h = scripted_host(vec![scripted]);
+    h.claude_in(1);
+    let seen = h.collect_until("the activity", is_activity);
+    let title = seen
+        .iter()
+        .find_map(|e| match e {
+            AgentEvent::Title { title, .. } => Some(title.clone()),
+            _ => None,
+        })
+        .expect("a title");
+    assert_eq!(title, "\u{e9}".repeat(MAX_TITLE_CHARS));
+    let Some(AgentEvent::Activity { events, .. }) = seen.last() else {
+        panic!("{seen:?}");
+    };
+    let [
+        ActivityEvent::CommandStarted { command, .. },
+        ActivityEvent::CommandFinished { output, .. },
+    ] = events.as_slice()
+    else {
+        panic!("{events:?}");
+    };
+    assert_eq!(*command, "\u{e9}".repeat(MAX_COMMAND_TEXT_CHARS));
+    assert_eq!(*output, "a".repeat(MAX_OUTPUT_BYTES - 1));
 }

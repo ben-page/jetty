@@ -73,16 +73,19 @@ pub(crate) fn confine(roots: &[String], path: &str) -> Option<PathBuf> {
 
 /// Answers [`AgentOutput::Read`](jetty_core::agent::AgentOutput::Read): a file's bytes, a folder's
 /// sorted entry names one per line, or `FileMissing` for anything else (missing, unreadable, a
-/// symlink, not a regular file or folder). The path is opened once, without following a symlink
-/// and without waiting on a FIFO, and what was opened is what is read.
+/// symlink, not a regular file or folder, a file larger than the read's cap). The cap is the
+/// monitor's `max_bytes` or [`MAX_READ`], whichever is smaller; a folder's listing loses its last
+/// names instead. The path is opened once, without following a symlink and without waiting on a
+/// FIFO, and what was opened is what is read.
 /// Opened at `open`, which is the path asked for or its normalised form; the answer names `path`,
 /// what the monitor asked for.
-pub(crate) fn read_at(open: &Path, path: &str) -> AgentInput {
+pub(crate) fn read_at(open: &Path, path: &str, max_bytes: usize) -> AgentInput {
+    let cap = (max_bytes as u64).min(MAX_READ);
     let bytes = open_nonblocking(open, Symlink::Refuse).and_then(|(file, meta)| {
         if meta.is_dir() {
-            list(file)
+            list(file, cap)
         } else if meta.is_file() {
-            read_capped(file)
+            read_within(file, cap)
         } else {
             Err(io::Error::from(io::ErrorKind::InvalidInput))
         }
@@ -103,9 +106,19 @@ pub(crate) fn read_at(open: &Path, path: &str) -> AgentInput {
     }
 }
 
-/// The UTF-8 entry names of the open folder `dir`, sorted, `\n`-separated, at most [`MAX_READ`]
-/// bytes.
-fn list(dir: File) -> io::Result<Vec<u8>> {
+/// All of `file` if it is at most `cap` bytes; `InvalidInput` for a longer one (also one that
+/// grew while it was read).
+fn read_within(file: File, cap: u64) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    file.take(cap.saturating_add(1)).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > cap {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    }
+    Ok(bytes)
+}
+
+/// The UTF-8 entry names of the open folder `dir`, sorted, `\n`-separated, at most `cap` bytes.
+fn list(dir: File, cap: u64) -> io::Result<Vec<u8>> {
     let mut names: Vec<String> = utf8_entry_names(dir)?
         .into_iter()
         .filter(|n| !n.contains('\n'))
@@ -114,7 +127,7 @@ fn list(dir: File) -> io::Result<Vec<u8>> {
     let mut out = Vec::new();
     for n in names {
         let need = n.len() + usize::from(!out.is_empty());
-        if (out.len() + need) as u64 > MAX_READ {
+        if (out.len() + need) as u64 > cap {
             break;
         }
         if !out.is_empty() {
@@ -230,7 +243,62 @@ pub(crate) mod tests {
     }
 
     fn read(path: &str) -> AgentInput {
-        read_at(Path::new(path), path)
+        read_at(Path::new(path), path, usize::MAX)
+    }
+
+    /// A file at its cap is read, one byte over answers `FileMissing`, a cap of zero reads only an
+    /// empty file, and a cap above the host's is the host's.
+    #[test]
+    fn a_read_over_its_cap_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = s(&dir.path().join("f"));
+        fs::write(&file, "12345").unwrap();
+        let read_cap = |path: &str, cap: usize| read_at(Path::new(path), path, cap);
+        let missing = AgentInput::FileMissing { path: file.clone() };
+        assert_eq!(
+            read_cap(&file, 5),
+            AgentInput::FileRead {
+                path: file.clone(),
+                bytes: b"12345".to_vec()
+            },
+            "at the cap"
+        );
+        assert_eq!(read_cap(&file, 4), missing, "one byte over");
+        assert_eq!(read_cap(&file, 0), missing, "a cap of zero");
+        let empty = s(&dir.path().join("empty"));
+        fs::write(&empty, "").unwrap();
+        assert_eq!(
+            read_cap(&empty, 0),
+            AgentInput::FileRead {
+                path: empty,
+                bytes: Vec::new()
+            },
+            "an empty file fits a cap of zero"
+        );
+        let big = s(&dir.path().join("big"));
+        let f = fs::File::create(&big).unwrap();
+        f.set_len(MAX_READ + 1).unwrap();
+        assert_eq!(
+            read_cap(&big, usize::MAX),
+            AgentInput::FileMissing { path: big.clone() },
+            "the host's cap applies over the monitor's"
+        );
+        f.set_len(MAX_READ).unwrap();
+        assert!(
+            matches!(read_cap(&big, usize::MAX), AgentInput::FileRead { bytes, .. } if bytes.len() as u64 == MAX_READ),
+            "a file at the host's cap is read"
+        );
+        fs::write(dir.path().join("name-b"), "").unwrap();
+        fs::write(dir.path().join("name-a"), "").unwrap();
+        let listing = s(dir.path());
+        assert_eq!(
+            read_cap(&listing, 9),
+            AgentInput::FileRead {
+                path: listing,
+                bytes: b"big\nempty".to_vec()
+            },
+            "a listing loses its last names"
+        );
     }
 
     fn watch(path: String) -> Watch {

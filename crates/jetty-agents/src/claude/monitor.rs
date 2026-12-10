@@ -27,6 +27,10 @@ use crate::paths::lexical;
 
 /// Most `projects/*` folders listed when looking for a transcript.
 const MAX_SCAN_DIRS: usize = 1024;
+/// Most bytes a pidfile read asks for: the file holds a pid, a session id and a few fields.
+const PIDFILE_MAX_BYTES: usize = 16 * 1024;
+/// Most bytes a folder listing read asks for (a project folder holds one transcript per session).
+const LISTING_MAX_BYTES: usize = 4 * 1024 * 1024;
 /// Pidfile reads to wait before looking for an unfound transcript again (about 30 s).
 const RETRY_READS: u32 = 15;
 
@@ -156,7 +160,10 @@ impl ClaudeMonitor {
             && !self.pidfile_pending
         {
             self.pidfile_pending = true;
-            out.push(AgentOutput::Read { path: path.clone() });
+            out.push(AgentOutput::Read {
+                path: path.clone(),
+                max_bytes: PIDFILE_MAX_BYTES,
+            });
         }
     }
 
@@ -226,7 +233,10 @@ impl ClaudeMonitor {
         }
         match self.encoded_dir() {
             Some(dir) => {
-                out.push(AgentOutput::Read { path: dir.clone() });
+                out.push(AgentOutput::Read {
+                    path: dir.clone(),
+                    max_bytes: LISTING_MAX_BYTES,
+                });
                 self.search = Search::Encoded { dir };
             }
             None => self.scan_projects(out),
@@ -237,6 +247,7 @@ impl ClaudeMonitor {
         if let Some(paths) = &self.paths {
             out.push(AgentOutput::Read {
                 path: paths.projects_str.clone(),
+                max_bytes: LISTING_MAX_BYTES,
             });
             self.search = Search::Projects;
         }
@@ -280,6 +291,7 @@ impl ClaudeMonitor {
         if let Some(current) = rest.pop_front() {
             out.push(AgentOutput::Read {
                 path: current.clone(),
+                max_bytes: LISTING_MAX_BYTES,
             });
             self.search = Search::Dirs { current, rest };
             return;
@@ -511,7 +523,14 @@ mod tests {
     }
 
     fn read(path: &str) -> AgentOutput {
-        AgentOutput::Read { path: path.into() }
+        AgentOutput::Read {
+            path: path.into(),
+            max_bytes: if path == PIDFILE {
+                PIDFILE_MAX_BYTES
+            } else {
+                LISTING_MAX_BYTES
+            },
+        }
     }
 
     fn watch(path: &str) -> AgentOutput {

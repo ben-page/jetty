@@ -195,6 +195,9 @@ pub enum AgentOutput {
     Read {
         /// The file.
         path: String,
+        /// The most bytes wanted: a larger file answers `FileMissing` (a folder's listing loses
+        /// its last names). The host applies its own cap too.
+        max_bytes: usize,
     },
     /// Start watching a file, from its start.
     Watch {

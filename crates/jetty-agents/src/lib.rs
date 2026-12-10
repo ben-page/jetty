@@ -11,9 +11,10 @@
 //!
 //! # Host contract
 //!
-//! - `Read` of a file answers `FileRead` with its bytes (at most 64 MiB); `Read` of a directory
+//! - `Read` of a file answers `FileRead` with its bytes; a file larger than the read's `max_bytes`
+//!   or than 64 MiB answers `FileMissing`. `Read` of a directory
 //!   answers `FileRead` with its UTF-8 entry names, sorted, one per line (`\n`-separated, one
-//!   level, no `.`/`..`). A missing or unreadable path, a symlink, and anything but a regular
+//!   level, no `.`/`..`; the last names are dropped past the cap). A missing or unreadable path, a symlink, and anything but a regular
 //!   file or folder answer `FileMissing`: reads never follow a symlink in the last component nor
 //!   wait on a FIFO (the path is opened once, `O_NOFOLLOW | O_NONBLOCK`, and checked by `fstat`).
 //! - Reads and watches are confined to the adapter's `file_roots` (read once at start, compared
@@ -24,6 +25,8 @@
 //!   Watched files are opened without following a symlink and checked every
 //!   the poll interval: growth arrives as `FileAppended` (new bytes only), a shrink or a
 //!   replacement as `FileReset` followed by the bytes from the start.
+//! - Agent text is cut before the sink: a title to [`MAX_TITLE_CHARS`], command text to
+//!   [`MAX_COMMAND_TEXT_CHARS`], command output to [`MAX_OUTPUT_BYTES`], on a character boundary.
 //! - `Tick` arrives every [`TICK_INTERVAL`].
 
 mod claude;
@@ -43,3 +46,14 @@ pub use service::{AgentCmd, AgentEvent, AgentService, AgentSink};
 /// How often the host sends [`AgentInput::Tick`](jetty_core::agent::AgentInput::Tick). The Claude
 /// Code monitor re-reads its pidfile on every tick.
 pub const TICK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Longest title the host passes on, in characters. Larger than the router's own cut
+/// (`MAX_TITLE`), so the router's cut still happens.
+pub const MAX_TITLE_CHARS: usize = 1024;
+/// Longest command text the host passes on, in characters. Larger than the activity log's cut
+/// (`MAX_COMMAND_CHARS` in `jetty-core`).
+pub const MAX_COMMAND_TEXT_CHARS: usize = 16 * 1024;
+/// Longest command output the host passes on, in bytes. Larger than the activity log's per-entry
+/// cap and the wire's `MAX_ACTIVITY_OUTPUT`, so the router's cut and its `truncated` flag still
+/// happen.
+pub const MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
