@@ -444,8 +444,9 @@ fn end_workspace_records_last_folders() {
     });
 }
 
-// Single window mode (spec §7): nothing opens a second window; every
-// delivery switches the window used instead.
+// Single window mode (spec §7): nothing opens a second window; a delivery
+// that would open one switches the window used instead, and a move picked
+// from a menu leaves the window where it is, as in switcher mode (R24).
 
 /// A workspace no window shows, with two tabs (the second active), and the
 /// first tab's terminal.
@@ -481,9 +482,10 @@ fn single_mode_new_workspace_switches_this_window() {
 }
 
 #[test]
-fn single_mode_move_tab_to_new_workspace_follows_it() {
+fn single_mode_menu_move_tab_to_new_workspace_stays_here() {
     let server = TestServer::start();
     let (mut a, view) = attach_with_two_tabs(&server);
+    let kept = leaves(&view.tabs[0])[0];
     let tab = view.tabs[1].id;
     set_mode(&a, WindowModeView::Single);
 
@@ -491,14 +493,51 @@ fn single_mode_move_tab_to_new_workspace_follows_it() {
         tab,
         to: WorkspaceTarget::New,
     });
-    // Switcher mode leaves the new workspace detached; single mode shows it
-    // here, as window mode would have opened a window for it.
-    let after = a.wait_workspace(|w| w.id != view.id);
-    assert_eq!(after.tabs.iter().map(|t| t.id).collect::<Vec<_>>(), [tab]);
-    wait_entry(&mut a, view.id, |s| !s.shown && s.tabs == 1);
-    flush(&mut a);
+    // As in switcher mode (R24): a move picked from a menu leaves the window
+    // where it is and the new workspace detached.
+    a.wait_workspace(|w| w.tabs.len() == 1);
+    a.wait_until("a second, detached workspace", |c| {
+        c.workspaces
+            .as_ref()
+            .is_some_and(|l| l.len() == 2 && l.iter().any(|s| !s.shown && s.tabs == 1))
+    });
+    sync(&mut a, kept, "stayed");
+    a.drain_quiet(QUIET);
     assert!(a.opened.is_empty(), "no OpenWindow: {:?}", a.opened);
+    assert_eq!(shown_id(&a), view.id, "no switch");
     assert!(a.notices.is_empty(), "{:?}", a.notices);
+}
+
+#[test]
+fn single_mode_menu_move_pane_to_new_workspace_stays_here() {
+    let server = TestServer::start();
+    let (mut a, first) = attach(&server);
+    let ws = shown_id(&a);
+    set_mode(&a, WindowModeView::Single);
+    a.send(&ClientMsg::Split {
+        term: TerminalId::from(first),
+        dir: SplitDir::Right,
+    });
+    let split = a.wait_workspace(|w| leaves(&w.tabs[0]).len() == 2);
+    let moved = leaves(&split.tabs[0])
+        .into_iter()
+        .find(|t| *t != first)
+        .expect("the new pane");
+
+    a.send(&ClientMsg::MoveTerminalToWorkspace {
+        term: TerminalId::from(moved),
+        to: WorkspaceTarget::New,
+    });
+    a.wait_workspace(|w| leaves(&w.tabs[0]) == [first]);
+    a.wait_until("a second, detached workspace", |c| {
+        c.workspaces
+            .as_ref()
+            .is_some_and(|l| l.len() == 2 && l.iter().any(|s| !s.shown && s.tabs == 1))
+    });
+    sync(&mut a, first, "stayed");
+    a.drain_quiet(QUIET);
+    assert!(a.opened.is_empty(), "no OpenWindow: {:?}", a.opened);
+    assert_eq!(shown_id(&a), ws, "no switch");
 }
 
 #[test]

@@ -418,12 +418,12 @@ impl Router {
     /// workspace `dest` is seen (plan decision D6). Shown in `w`: nothing
     /// more. Shown in another window: `w` gets a notice. Detached: in window
     /// mode `w` is told to open a window for it ([`open_window`](Self::open_window),
-    /// raised with `activation_token`); in switcher mode `w` switches to it when
-    /// `follow` (auto placement, "Move to *repo* workspace", a reveal), else it
-    /// stays detached in the switcher list; in single window mode `w` always
-    /// switches to it, as nothing opens a second window (spec §7). An empty
-    /// window counts as in switcher mode (it shows the workspace in place) or
-    /// single, the tray as in window mode ([`delivery_mode`](Self::delivery_mode)).
+    /// raised with `activation_token`); in switcher and single window mode `w`
+    /// switches to it when `follow` (auto placement, "Move to *repo*
+    /// workspace", a reveal), else it stays detached in the switcher list (a
+    /// move picked from a menu, R24). An empty window counts as in switcher
+    /// mode (it shows the workspace in place) or single, the tray as in window
+    /// mode ([`delivery_mode`](Self::delivery_mode)).
     pub(super) fn deliver(
         &mut self,
         w: WindowId,
@@ -442,8 +442,7 @@ impl Router {
             }
             None => match self.delivery_mode(w) {
                 Some(WindowModeView::Window) => self.open_window(w, dest, activation_token),
-                Some(WindowModeView::Switcher) if follow => self.show_in_place(w, dest),
-                Some(WindowModeView::Single) => self.show_in_place(w, dest),
+                Some(mode) if mode.switches() && follow => self.show_in_place(w, dest),
                 _ => {}
             },
         }
