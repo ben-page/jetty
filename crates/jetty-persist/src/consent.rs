@@ -70,7 +70,7 @@ impl ConsentStore for JsonConsentStore {
         let bytes = match fs::read(&self.path) {
             Ok(b) => b,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => return Err(io_err("read", &self.path, &e)),
+            Err(e) => return Err(io_err("read", &self.path, e)),
         };
         let file = match serde_json::from_slice::<FileDto>(&bytes) {
             Ok(f) if f.version == VERSION => f,
@@ -91,7 +91,7 @@ impl ConsentStore for JsonConsentStore {
 
     fn save(&self, items: &[(AdapterId, ConsentState)]) -> Result<(), StoreError> {
         let dir = self.path.parent().unwrap_or(Path::new("."));
-        jetty_platform::create_private_dir_all(dir).map_err(|e| io_err("create", dir, &e))?;
+        jetty_platform::create_private_dir_all(dir).map_err(|e| io_err("create", dir, e))?;
         let dto = FileDto {
             version: VERSION,
             items: items
@@ -107,7 +107,7 @@ impl ConsentStore for JsonConsentStore {
             path: self.path.display().to_string(),
             source: Box::new(e),
         })?;
-        write_atomic(&self.path, &json).map_err(|e| io_err("write", &self.path, &e))
+        write_atomic(&self.path, &json).map_err(|e| io_err("write", &self.path, e))
     }
 }
 

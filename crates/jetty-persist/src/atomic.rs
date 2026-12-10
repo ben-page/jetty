@@ -103,12 +103,12 @@ pub(crate) fn remove_stale_temps(path: &Path, now: SystemTime) -> usize {
     removed
 }
 
-/// Maps an I/O failure on `path` to a [`StoreError`].
-pub(crate) fn io_err(action: &'static str, path: &Path, e: &io::Error) -> StoreError {
+/// Maps an I/O failure on `path` to a [`StoreError`], keeping the [`io::Error`] itself as the source.
+pub(crate) fn io_err(action: &'static str, path: &Path, e: io::Error) -> StoreError {
     StoreError::Io {
         action,
         path: path.display().to_string(),
-        source: Box::new(io::Error::new(e.kind(), e.to_string())),
+        source: Box::new(e),
     }
 }
 
@@ -243,7 +243,7 @@ mod tests {
     fn io_errors_keep_their_cause() {
         use std::error::Error as _;
         let cause = io::Error::new(io::ErrorKind::PermissionDenied, "no way in");
-        let err = io_err("read", Path::new("/state/client-state.json"), &cause);
+        let err = io_err("read", Path::new("/state/client-state.json"), cause);
         assert_eq!(
             err.to_string(),
             "read /state/client-state.json: no way in",
@@ -264,6 +264,13 @@ mod tests {
             err.source().map(ToString::to_string).as_deref(),
             Some("no way in")
         );
+
+        let os = io_err("read", Path::new("/x"), io::Error::from_raw_os_error(13));
+        let kept = os
+            .source()
+            .and_then(|s| s.downcast_ref::<io::Error>())
+            .expect("the io::Error itself is the source");
+        assert_eq!(kept.raw_os_error(), Some(13), "the OS error code survives");
     }
 
     #[cfg(unix)]
@@ -272,7 +279,7 @@ mod tests {
         use std::os::unix::ffi::OsStrExt as _;
         let path = Path::new(std::ffi::OsStr::from_bytes(b"/state/\xff\xfe.json"));
         let cause = io::Error::from(io::ErrorKind::NotFound);
-        let msg = io_err("write", path, &cause).to_string();
+        let msg = io_err("write", path, cause).to_string();
         assert!(msg.starts_with("write /state/"), "{msg}");
         assert!(msg.contains(".json: "), "{msg}");
     }

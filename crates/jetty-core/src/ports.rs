@@ -9,8 +9,8 @@ use crate::ids::TerminalId;
 use crate::session::SessionRecord;
 
 /// The cause of a failed store operation, kept apart from the rest of the error so
-/// [`std::error::Error::source`] reaches it. Core names no `std::io` type (standards section 1.1), so the
-/// adapter boxes its own.
+/// [`std::error::Error::source`] reaches it. Core stays pure, so it names no `std::io`
+/// or `PathBuf` type: the adapter boxes its own cause, and passes the path as text.
 pub type StoreCause = Box<dyn std::error::Error + Send + Sync>;
 
 /// Errors from the store ports ([`SessionStore`], [`ClientStateStore`], [`ConsentStore`]).
@@ -32,8 +32,10 @@ pub enum StoreError {
     Corrupt(String),
     /// The stored file was written by a newer version than this build supports. It is left
     /// untouched.
-    #[error("the store file is version {found}; this build supports up to version {supported}")]
+    #[error("{path} is store version {found}; this build supports up to version {supported}")]
     Newer {
+        /// The file, for display. A name that is not UTF-8 is shown lossily.
+        path: String,
         /// The version number the file carries.
         found: u32,
         /// The newest version this build reads and writes.

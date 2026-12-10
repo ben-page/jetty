@@ -38,7 +38,7 @@ impl ClientStateStore for JsonClientStateStore {
         let bytes = match fs::read(&self.path) {
             Ok(b) => b,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(ClientState::default()),
-            Err(e) => return Err(io_err("read", &self.path, &e)),
+            Err(e) => return Err(io_err("read", &self.path, e)),
         };
         match serde_json::from_slice::<FileDto>(&bytes) {
             Ok(f) if f.version == VERSION => {
@@ -54,7 +54,7 @@ impl ClientStateStore for JsonClientStateStore {
 
     fn save(&self, state: &ClientState) -> Result<(), StoreError> {
         let dir = self.path.parent().unwrap_or(Path::new("."));
-        jetty_platform::create_private_dir_all(dir).map_err(|e| io_err("create", dir, &e))?;
+        jetty_platform::create_private_dir_all(dir).map_err(|e| io_err("create", dir, e))?;
         let dto = FileDto {
             version: VERSION,
             scratch_height: state.scratch_height,
@@ -64,7 +64,7 @@ impl ClientStateStore for JsonClientStateStore {
             path: self.path.display().to_string(),
             source: Box::new(e),
         })?;
-        write_atomic(&self.path, &json).map_err(|e| io_err("write", &self.path, &e))
+        write_atomic(&self.path, &json).map_err(|e| io_err("write", &self.path, e))
     }
 }
 
