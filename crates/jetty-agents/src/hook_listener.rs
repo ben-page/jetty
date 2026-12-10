@@ -21,8 +21,8 @@ use serde_json::Value;
 
 use crate::host::{AgentHostError, HostMsg};
 
-/// Longest line accepted, newline excluded.
-const MAX_LINE: usize = 64 * 1024;
+/// Longest hook line, newline excluded: the listener accepts no more and [`hook_line`] writes no more.
+pub const MAX_LINE: usize = 64 * 1024;
 /// The default time a peer has to send its whole line.
 pub(crate) const HOOK_LINE_TIMEOUT: Duration = Duration::from_secs(2);
 /// Most connections read at once; more are closed at once.
@@ -183,6 +183,22 @@ fn read_line(stream: &Stream, timeout: Duration) -> Option<Vec<u8>> {
     }
 }
 
+/// The line a hook client sends: `{"terminal":<terminal>,"adapter":"<adapter>","event":<event>}`
+/// and a newline, where `event` is a JSON object. `None` if `event` holds a newline or the line,
+/// newline excluded, is longer than [`MAX_LINE`]: an event is dropped whole, never cut.
+#[must_use]
+pub fn hook_line(terminal: u64, adapter: &AdapterId, event: &[u8]) -> Option<Vec<u8>> {
+    if event.contains(&b'\n') {
+        return None;
+    }
+    // An adapter id is `[a-z0-9_-]`: nothing in it needs escaping in JSON.
+    let mut line =
+        format!("{{\"terminal\":{terminal},\"adapter\":\"{adapter}\",\"event\":").into_bytes();
+    line.extend_from_slice(event);
+    line.extend_from_slice(b"}\n");
+    (line.len() <= MAX_LINE + 1).then_some(line)
+}
+
 /// `{"terminal":<u64>,"adapter":"<id>","event":{…}}` as the terminal, the adapter and the
 /// event's JSON. A line with no `adapter` names none (a hook client from a build before lines
 /// named their adapter); one whose `adapter` is not a valid id is refused.
@@ -204,6 +220,7 @@ fn parse_line(line: &[u8]) -> Option<(TerminalId, Option<AdapterId>, Vec<u8>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write as _;
 
     #[test]
     fn parse_line_takes_terminal_and_event_object() {
@@ -246,5 +263,50 @@ mod tests {
         ] {
             assert_eq!(parse_line(bad), None, "{}", String::from_utf8_lossy(bad));
         }
+    }
+
+    /// Sends `bytes` to a fresh listener and returns what `read_line` made of them.
+    fn read_back(bytes: Vec<u8>) -> Option<Vec<u8>> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hooks.sock");
+        let listener = listen_at(&path).unwrap();
+        let writer = std::thread::spawn({
+            let path = path.clone();
+            move || {
+                let stream = jetty_platform::connect_at(&path).unwrap();
+                let _ = (&stream).write_all(&bytes);
+            }
+        });
+        let stream = accept(&listener).unwrap();
+        let got = read_line(&stream, HOOK_LINE_TIMEOUT);
+        writer.join().unwrap();
+        got
+    }
+
+    #[test]
+    fn the_hook_clients_line_is_what_the_listener_reads() {
+        let event = br#"{"hook_event_name":"Stop"}"#;
+        let claude = AdapterId::new("claude-code").unwrap();
+        let line = crate::hook_line(7, &claude, event).unwrap();
+        let got = read_back(line.clone()).unwrap();
+        assert_eq!(
+            parse_line(&got),
+            Some((TerminalId::from(7), Some(claude.clone()), event.to_vec()))
+        );
+        // A line of exactly the limit is written and read.
+        let fixed = line.len() - event.len();
+        let pad = "x".repeat(crate::HOOK_LINE_MAX + 1 - fixed - 8);
+        let big = format!("{{\"k\":\"{pad}\"}}");
+        let at = crate::hook_line(7, &claude, big.as_bytes()).unwrap();
+        assert_eq!(at.len(), crate::HOOK_LINE_MAX + 1);
+        assert_eq!(read_back(at).unwrap().len(), crate::HOOK_LINE_MAX);
+        // One byte more is refused by the writer, and by the reader.
+        let over = format!("{{\"k\":\"{pad}x\"}}");
+        assert_eq!(crate::hook_line(7, &claude, over.as_bytes()), None);
+        let mut raw = format!("{{\"terminal\":7,\"adapter\":\"claude-code\",\"event\":{over}}}\n").into_bytes();
+        assert_eq!(raw.len(), crate::HOOK_LINE_MAX + 2);
+        assert_eq!(read_back(raw.clone()), None);
+        raw.pop();
+        assert_eq!(read_back(raw), None);
     }
 }

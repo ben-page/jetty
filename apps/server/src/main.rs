@@ -40,7 +40,7 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 use jetty_agents::{
     AgentHost, AgentHostError, AgentService, CLAUDE_CODE_ID, ClaudeCodeAdapter, ClaudeConfig,
-    GenericAdapter,
+    GenericAdapter, hook_line,
 };
 use jetty_config::StatusSettings;
 use jetty_context::{GitProvider, HostConfig, HostSpawner};
@@ -67,8 +67,6 @@ const RERUN_PROMPT_TIMEOUT: Duration = Duration::from_secs(5);
 const HOOK_SOCKET: &str = "hooks.sock";
 /// Most bytes of a hook payload read from stdin.
 const HOOK_STDIN_MAX: u64 = MAX_HOOK_PAYLOAD as u64;
-/// The longest line the hook socket accepts, newline excluded.
-const HOOK_LINE_MAX: usize = 64 * 1024;
 /// The hook client gives up after this long in total.
 const HOOK_TIMEOUT: Duration = Duration::from_secs(1);
 /// How long a server started while another finishes waits for the server
@@ -206,17 +204,7 @@ fn send_hook(
         return None;
     }
     let event = reduce_hook(adapters, id, &payload)?;
-    if event.contains(&b'\n') {
-        return None;
-    }
-    // An adapter id is `[a-z0-9_-]`: nothing in it needs escaping in JSON.
-    let mut line =
-        format!("{{\"terminal\":{terminal},\"adapter\":\"{id}\",\"event\":").into_bytes();
-    line.extend_from_slice(&event);
-    line.extend_from_slice(b"}\n");
-    if line.len() > HOOK_LINE_MAX + 1 {
-        return None;
-    }
+    let line = hook_line(terminal, id, &event)?;
     let stream = connect_at(socket).ok()?;
     if !peer_is_us(&stream) {
         return None;
@@ -669,6 +657,7 @@ fn serve() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jetty_agents::HOOK_LINE_MAX;
     use jetty_core::AgentIntegration;
     use std::cell::{Cell, RefCell};
     use std::io::{BufRead, BufReader, Cursor};
