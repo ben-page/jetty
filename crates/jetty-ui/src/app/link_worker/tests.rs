@@ -181,6 +181,11 @@ fn a_file_is_checked_again_before_it_opens() {
     };
     let files = FakeFiles::with(&[("/a.png", Some(png())), ("/x", Some(other))]);
     let desktop = FakeDesktop::default();
+    desktop
+        .file_types
+        .lock()
+        .expect("file types lock")
+        .push(("/a.png".into(), "image/png".into()));
     let mut core = WorkerCore::new(files.clone(), Arc::new(desktop.clone()));
     let now = Instant::now();
     // Cached by a hover's check: the open reads it again all the same.

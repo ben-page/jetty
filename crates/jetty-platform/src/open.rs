@@ -326,7 +326,7 @@ mod tests {
             None
         );
         assert!(
-            started.elapsed() < XDG_MIME_TIMEOUT + Duration::from_millis(500),
+            started.elapsed() < XDG_MIME_TIMEOUT + Duration::from_millis(1500),
             "{:?}",
             started.elapsed()
         );

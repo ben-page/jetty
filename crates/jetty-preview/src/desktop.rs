@@ -1,7 +1,9 @@
 //! Whether a file may go to the desktop opener. A script, a `.desktop` file or an executable is never
 //! handed to it: the opener could run it. An editor may still open a text one.
 
-/// Why a text file is not handed to the desktop opener.
+use crate::FileKind;
+
+/// Why a file is not handed to the desktop opener.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DesktopRefusal {
     /// An execute bit (user, group or other) is set.
@@ -10,14 +12,19 @@ pub enum DesktopRefusal {
     Shebang,
     /// Its name ends in `.desktop`, or its head has a `[Desktop Entry]` line.
     DesktopEntry,
-    /// The desktop's own type for it is not plain text: not `text/…`, or `text/html`, or a script or
-    /// desktop type.
+    /// The desktop's own type for it is not one the opener may get: for text, not `text/…`, or
+    /// `text/html`, or a script or desktop type; for media, not of the sniffed kind's top type, or
+    /// `image/svg+xml`.
     FileType,
+    /// The desktop's type for it is unknown (`xdg-mime` missing, failed or too slow): refused, as the
+    /// opener goes by that type.
+    UnknownType,
 }
 
 /// Why a text file with permission bits `mode`, first bytes `head` and file name `file_name` may not go to
 /// the desktop opener; `None` when it may. `filetype` is the desktop's type for it (`xdg-mime query
-/// filetype`), `None` when that is unknown; the other checks then decide.
+/// filetype`); `None`, unknown, refuses: the opener goes by that type, and `xdg-mime` ships with
+/// `xdg-open`.
 #[must_use]
 pub fn desktop_refusal(
     mode: u32,
@@ -38,37 +45,44 @@ pub fn desktop_refusal(
     if desktop_name || entry_line {
         return Some(DesktopRefusal::DesktopEntry);
     }
-    match filetype.map(|t| t.trim().to_ascii_lowercase()) {
-        Some(t)
-            if !t.starts_with("text/")
-                || t == "text/html"
-                || t.contains("script")
-                || t.contains("desktop") =>
-        {
-            Some(DesktopRefusal::FileType)
-        }
-        _ => None,
-    }
+    let Some(t) = filetype.map(|t| t.trim().to_ascii_lowercase()) else {
+        return Some(DesktopRefusal::UnknownType);
+    };
+    let plain = t.starts_with("text/")
+        && t != "text/html"
+        && !t.contains("script")
+        && !t.contains("desktop");
+    (!plain).then_some(DesktopRefusal::FileType)
 }
 
-/// Why an image, audio or video file named `file_name` may not go to the desktop opener; `None` when it
-/// may. Its bytes were sniffed as media, but the opener goes by the desktop's own type (`filetype`, from
-/// `xdg-mime query filetype`, `None` when unknown), which can follow the name. No execute-bit check: some
-/// file systems (FAT, NTFS) mark every file executable.
+/// Why a file whose bytes were sniffed as `kind` (an image, audio or video) and named `file_name` may not go
+/// to the desktop opener; `None` when it may. The opener goes by the desktop's own type (`filetype`, from
+/// `xdg-mime query filetype`), which can follow the name, so that type must be the sniffed kind's
+/// (`image/`, `audio/`, `video/`), and not `image/svg+xml` (it can carry script). An unknown type
+/// (`None`) refuses, as does a `.desktop` name. Any other `kind` refuses. No execute-bit check: some file
+/// systems (FAT, NTFS) mark every file executable.
 #[must_use]
-pub fn media_desktop_refusal(file_name: &str, filetype: Option<&str>) -> Option<DesktopRefusal> {
+pub fn media_desktop_refusal(
+    kind: FileKind,
+    file_name: &str,
+    filetype: Option<&str>,
+) -> Option<DesktopRefusal> {
     if desktop_name(file_name) {
         return Some(DesktopRefusal::DesktopEntry);
     }
-    let runnable = |t: &str| {
-        ["desktop", "script", "executable", "x-sharedlib"]
-            .iter()
-            .any(|word| t.contains(word))
+    let Some(t) = filetype.map(|t| t.trim().to_ascii_lowercase()) else {
+        return Some(DesktopRefusal::UnknownType);
     };
-    filetype
-        .map(|t| t.trim().to_ascii_lowercase())
-        .filter(|t| runnable(t))
-        .map(|_| DesktopRefusal::FileType)
+    let top = match kind {
+        FileKind::Image => "image/",
+        FileKind::Audio => "audio/",
+        FileKind::Video => "video/",
+        FileKind::Text | FileKind::Folder | FileKind::Other => {
+            return Some(DesktopRefusal::FileType);
+        }
+    };
+    let own = t.starts_with(top) && t.len() > top.len() && t != "image/svg+xml";
+    (!own).then_some(DesktopRefusal::FileType)
 }
 
 /// Whether `file_name` ends in `.desktop`, in any case.
@@ -97,9 +111,9 @@ mod tests {
             None
         );
         assert_eq!(
-            desktop_refusal(0o644, b"", "empty", None),
+            desktop_refusal(0o644, b"", "empty", Some("text/plain")),
             None,
-            "no xdg-mime"
+            "empty"
         );
         assert_eq!(
             desktop_refusal(0o644, b"a #! later\n", "a.md", Some("text/markdown")),
@@ -187,21 +201,64 @@ mod tests {
     }
 
     #[test]
-    fn a_media_file_may_go_to_the_desktop() {
-        assert_eq!(media_desktop_refusal("a.png", Some("image/png")), None);
-        assert_eq!(media_desktop_refusal("a.ogg", None), None, "no xdg-mime");
+    fn an_unknown_type_refuses_text_and_media() {
         assert_eq!(
-            media_desktop_refusal("song.mp3", Some("audio/mpeg")),
-            None,
-            "an execute bit is no reason"
+            desktop_refusal(0o644, PLAIN, "notes.txt", None),
+            Some(DesktopRefusal::UnknownType)
         );
+        for kind in [FileKind::Image, FileKind::Audio, FileKind::Video] {
+            assert_eq!(
+                media_desktop_refusal(kind, "a.png", None),
+                Some(DesktopRefusal::UnknownType),
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_media_file_of_its_own_type_may_go_to_the_desktop() {
+        for (kind, name, filetype) in [
+            (FileKind::Image, "a.png", "image/png"),
+            (FileKind::Image, "a.jpg", " IMAGE/JPEG\n"),
+            (FileKind::Audio, "song.mp3", "audio/mpeg"),
+            (FileKind::Video, "clip.mp4", "video/mp4"),
+        ] {
+            assert_eq!(
+                media_desktop_refusal(kind, name, Some(filetype)),
+                None,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_media_file_of_another_type_is_refused() {
+        for (kind, name, filetype) in [
+            // A polyglot: PNG bytes, but the opener would go by the name.
+            (FileKind::Image, "x.jar", "application/x-java-archive"),
+            (FileKind::Audio, "a.mp4", "video/mp4"),
+            (FileKind::Video, "a.png", "image/png"),
+            (FileKind::Image, "a.svg", "image/svg+xml"),
+            (FileKind::Image, "a.png", "text/html"),
+            (FileKind::Image, "a.png", "imagex/png"),
+            // Not media at all.
+            (FileKind::Text, "a.png", "image/png"),
+            (FileKind::Folder, "a.png", "image/png"),
+            (FileKind::Other, "a.png", "image/png"),
+        ] {
+            assert_eq!(
+                media_desktop_refusal(kind, name, Some(filetype)),
+                Some(DesktopRefusal::FileType),
+                "{kind:?} {name} {filetype}"
+            );
+        }
     }
 
     #[test]
     fn a_desktop_name_refuses_media() {
         for name in ["x.desktop", "X.DESKTOP"] {
             assert_eq!(
-                media_desktop_refusal(name, Some("image/png")),
+                media_desktop_refusal(FileKind::Image, name, Some("image/png")),
                 Some(DesktopRefusal::DesktopEntry),
                 "{name}"
             );
@@ -220,7 +277,7 @@ mod tests {
             "Application/X-SharedLib",
         ] {
             assert_eq!(
-                media_desktop_refusal("a.png", Some(filetype)),
+                media_desktop_refusal(FileKind::Image, "a.png", Some(filetype)),
                 Some(DesktopRefusal::FileType),
                 "{filetype}"
             );

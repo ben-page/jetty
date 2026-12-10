@@ -763,6 +763,7 @@ fn ctrl_click_on_a_gui_editor_or_no_editor_goes_through_the_worker() {
     // as the pill says.
     let text = facts(FileKind::Text, "text/plain");
     let (mut app, _, desktop) = app_with(&[("/r/a.rs", Some(text))]);
+    file_type(&desktop, "/r/a.rs", "text/rust");
     hovering(&mut app, file_target("/r/a.rs", Some(3)));
     ctrl_click(&mut app, 5, 2);
     assert_eq!(opened(&desktop), [DesktopCall::Path("/r/a.rs".into())]);
@@ -774,13 +775,29 @@ fn ctrl_click_on_media_opens_with_the_desktop() {
         kind: FileKind::Folder,
         mime: None,
     };
-    for (path, kind) in [
-        ("/m/a.png", Some(facts(FileKind::Image, "image/png"))),
-        ("/m/a.ogg", Some(facts(FileKind::Audio, "audio/ogg"))),
-        ("/m/a.mp4", Some(facts(FileKind::Video, "video/mp4"))),
-        ("/m/dir", Some(folder.clone())),
+    for (path, kind, desktop_type) in [
+        (
+            "/m/a.png",
+            Some(facts(FileKind::Image, "image/png")),
+            "image/png",
+        ),
+        (
+            "/m/a.ogg",
+            Some(facts(FileKind::Audio, "audio/ogg")),
+            "audio/ogg",
+        ),
+        (
+            "/m/a.mp4",
+            Some(facts(FileKind::Video, "video/mp4")),
+            "video/mp4",
+        ),
+        // A folder needs no type.
+        ("/m/dir", Some(folder.clone()), ""),
     ] {
         let (mut app, _, desktop) = app_with(&[(path, kind)]);
+        if !desktop_type.is_empty() {
+            file_type(&desktop, path, desktop_type);
+        }
         hovering(&mut app, file_target(path, None));
         ctrl_click(&mut app, 5, 2);
         assert_eq!(opened(&desktop), [DesktopCall::Path(path.into())], "{path}");
@@ -986,6 +1003,8 @@ fn desktop_click(
     let text = facts(FileKind::Text, "text/plain");
     let (mut app, files, desktop) = app_with(&[(path, Some(text))]);
     app.home = Some("/home/u".into());
+    // Plain text to xdg-mime, unless the case says otherwise.
+    file_type(&desktop, path, "text/plain");
     setup(&files, &desktop);
     hovering(&mut app, file_target(path, None));
     ctrl_click(&mut app, 5, 2);
@@ -994,11 +1013,9 @@ fn desktop_click(
 
 /// `desktop`'s type for `path` is `file_type`.
 fn file_type(desktop: &FakeDesktop, path: &str, file_type: &str) {
-    desktop
-        .file_types
-        .lock()
-        .expect("file types lock")
-        .push((path.into(), file_type.into()));
+    let mut types = desktop.file_types.lock().expect("file types lock");
+    types.retain(|(p, _)| p != path);
+    types.push((path.into(), file_type.into()));
 }
 
 #[test]
@@ -1008,10 +1025,15 @@ fn a_plain_text_file_still_opens_with_the_desktop() {
     });
     assert_eq!(opened, [DesktopCall::Path("/home/u/notes.txt".into())]);
     assert_eq!(notice, None);
-    // No xdg-mime: the other checks decide.
-    let (opened, notice) = desktop_click("/home/u/notes.txt", |_, _| {});
-    assert_eq!(opened, [DesktopCall::Path("/home/u/notes.txt".into())]);
-    assert_eq!(notice, None);
+    // No answer from xdg-mime (missing, failed, too slow): the type is unknown, so not to the desktop.
+    let (opened, notice) = desktop_click("/home/u/notes.txt", |_, d| {
+        d.file_types.lock().expect("file types lock").clear();
+    });
+    assert_eq!(opened, []);
+    assert_eq!(
+        notice.as_deref(),
+        Some("Jetty won't hand ~/notes.txt to the desktop; set [links] editor to open it")
+    );
 }
 
 /// Sets a case's files and desktop up.
@@ -1174,4 +1196,56 @@ fn a_tab_for_a_terminal_closed_meanwhile_is_not_launched() {
         "no tab for a closed terminal"
     );
     assert_eq!(app.notice, None);
+}
+
+#[test]
+fn media_goes_to_the_desktop_only_as_its_own_type() {
+    let refused = |path: &str| Some(format!("Jetty won't hand {path} to the desktop"));
+    let cases: Vec<(&str, &str, FileKind, &str, Option<&str>)> = vec![
+        (
+            "a polyglot",
+            "/m/x.jar",
+            FileKind::Image,
+            "image/png",
+            Some("application/x-java-archive"),
+        ),
+        (
+            "audio typed video",
+            "/m/a.mp4",
+            FileKind::Audio,
+            "audio/mpeg",
+            Some("video/mp4"),
+        ),
+        (
+            "svg",
+            "/m/a.svg",
+            FileKind::Image,
+            "image/png",
+            Some("image/svg+xml"),
+        ),
+        (
+            "no type known",
+            "/m/a.png",
+            FileKind::Image,
+            "image/png",
+            None,
+        ),
+    ];
+    for (why, path, kind, mime, desktop_type) in cases {
+        let (mut app, _, desktop) = app_with(&[(path, Some(facts(kind, mime)))]);
+        if let Some(t) = desktop_type {
+            file_type(&desktop, path, t);
+        }
+        hovering(&mut app, file_target(path, None));
+        ctrl_click(&mut app, 5, 2);
+        assert_eq!(opened(&desktop), [], "{why}");
+        assert_eq!(app.notice.map(|(text, _)| text), refused(path), "{why}");
+    }
+    // A PNG xdg-mime calls a PNG opens.
+    let (mut app, _, desktop) =
+        app_with(&[("/m/a.png", Some(facts(FileKind::Image, "image/png")))]);
+    file_type(&desktop, "/m/a.png", "image/png");
+    hovering(&mut app, file_target("/m/a.png", None));
+    ctrl_click(&mut app, 5, 2);
+    assert_eq!(opened(&desktop), [DesktopCall::Path("/m/a.png".into())]);
 }

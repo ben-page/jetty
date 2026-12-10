@@ -268,7 +268,7 @@ impl WorkerCore {
                 match kind {
                     FileKind::Text => self.check_for_desktop(path)?,
                     FileKind::Image | FileKind::Audio | FileKind::Video => {
-                        self.check_media_for_desktop(path)?;
+                        self.check_media_for_desktop(path, *kind)?;
                     }
                     FileKind::Folder | FileKind::Other => {}
                 }
@@ -283,8 +283,8 @@ impl WorkerCore {
     }
 
     /// Requires the text file `path` to be safe for the desktop opener: no execute bit, no `#!`,
-    /// no `.desktop` name or `[Desktop Entry]` line, and a plain text type by `xdg-mime` when it
-    /// answers ([`desktop_refusal`]).
+    /// no `.desktop` name or `[Desktop Entry]` line, and a plain text type by `xdg-mime`; no answer
+    /// from `xdg-mime` refuses ([`desktop_refusal`]).
     fn check_for_desktop(&self, path: &str) -> Result<(), OpenFailure> {
         let head = self
             .files
@@ -304,15 +304,16 @@ impl WorkerCore {
         }
     }
 
-    /// Requires the image, audio or video file `path` to be safe for the desktop opener: no
-    /// `.desktop` name, and no desktop, script, executable or library type by `xdg-mime` when it
-    /// answers ([`media_desktop_refusal`]). No execute-bit check (FAT and NTFS mark every file so).
-    fn check_media_for_desktop(&self, path: &str) -> Result<(), OpenFailure> {
+    /// Requires the image, audio or video file `path` (sniffed as `kind`) to be safe for the desktop
+    /// opener: no `.desktop` name, and an `xdg-mime` type of `kind`'s own top type, not
+    /// `image/svg+xml`; no answer from `xdg-mime` refuses ([`media_desktop_refusal`]). No execute-bit
+    /// check (FAT and NTFS mark every file so).
+    fn check_media_for_desktop(&self, path: &str, kind: FileKind) -> Result<(), OpenFailure> {
         let file_type = self.desktop.file_type(Path::new(path));
         let name = Path::new(path)
             .file_name()
             .map_or_else(Default::default, |n| n.to_string_lossy());
-        match media_desktop_refusal(&name, file_type.as_deref()) {
+        match media_desktop_refusal(kind, &name, file_type.as_deref()) {
             None => Ok(()),
             Some(why) => {
                 tracing::debug!(?why, "a media file was not handed to the desktop");
