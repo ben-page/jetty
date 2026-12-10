@@ -86,6 +86,18 @@ pub struct StatusReport {
     pub msg: Option<String>,
 }
 
+impl StatusReport {
+    /// Whether this report, arriving after `older`, makes `older` redundant: the engine keys
+    /// records by id and replaces one wholesale, so a newer report for the same id leaves
+    /// nothing of an older one, provided both are clears or neither is. A clear removes the id's
+    /// whole subtree, so a later non-clear never supersedes it.
+    #[must_use]
+    pub fn supersedes(&self, older: &Self) -> bool {
+        (self.state == ReportState::Clear) == (older.state == ReportState::Clear)
+            && self.id == older.id
+    }
+}
+
 /// A signal for the engine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StatusInput {

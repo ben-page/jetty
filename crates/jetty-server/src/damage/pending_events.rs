@@ -31,7 +31,7 @@
 use std::collections::HashMap;
 use std::mem;
 
-use jetty_core::{MAX_RECORDS, ReportState, StatusReport, TerminalId};
+use jetty_core::{MAX_RECORDS, StatusReport, TerminalId};
 use jetty_term::TermEvent;
 use parking_lot::Mutex;
 
@@ -68,18 +68,11 @@ fn kind(ev: &TermEvent) -> usize {
     }
 }
 
-/// Whether a newer report `newer` supersedes an older `older`: the same id,
-/// and both clears or neither.
-fn supersedes(newer: &StatusReport, older: &StatusReport) -> bool {
-    let clear = |r: &StatusReport| r.state == ReportState::Clear;
-    clear(newer) == clear(older) && newer.id == older.id
-}
-
 /// Whether some report in `events` supersedes `older`.
 fn superseded_by(events: &[TermEvent], older: &StatusReport) -> bool {
     events
         .iter()
-        .any(|e| matches!(e, TermEvent::ProgramStatus(r) if supersedes(r, older)))
+        .any(|e| matches!(e, TermEvent::ProgramStatus(r) if r.supersedes(older)))
 }
 
 /// The indices of `events`' reports that no later report there supersedes,
@@ -94,7 +87,7 @@ fn surviving_reports(events: &[TermEvent]) -> Vec<usize> {
         if let TermEvent::ProgramStatus(r) = e
             && !kept
                 .iter()
-                .any(|&j| matches!(&events[j], TermEvent::ProgramStatus(n) if supersedes(n, r)))
+                .any(|&j| matches!(&events[j], TermEvent::ProgramStatus(n) if n.supersedes(r)))
         {
             kept.push(i);
         }

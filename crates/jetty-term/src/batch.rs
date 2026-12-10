@@ -6,7 +6,8 @@ use crate::term::TermEvent;
 /// The most shell marks ([`TermEvent::Shell`]) one [`EventBatch`] keeps; older ones are dropped.
 pub const MAX_BATCH_SHELL_MARKS: usize = 64;
 /// The most program status reports ([`TermEvent::ProgramStatus`]) one [`EventBatch`] keeps;
-/// older ones are dropped.
+/// a report a newer one supersedes ([`jetty_core::StatusReport::supersedes`]) is dropped
+/// first, then the oldest.
 pub const MAX_BATCH_STATUS_REPORTS: usize = 64;
 /// The most notifications ([`TermEvent::Notification`]) one [`EventBatch`] keeps; older ones are
 /// dropped. It stays above the router's cap of 10 notifications per terminal per 10 s
@@ -144,6 +145,9 @@ impl EventBatch {
             self.events.reserve_exact(MAX_BATCH_EVENTS);
         }
         let kind = Kind::of(&event);
+        if let TermEvent::ProgramStatus(newer) = &event {
+            self.drop_superseded(newer);
+        }
         let count = &mut self.counts[kind as usize];
         if *count < kind.bound() {
             *count += 1;
@@ -175,6 +179,18 @@ impl EventBatch {
             }
         }
         debug_assert!(self.events.len() <= MAX_BATCH_EVENTS);
+    }
+
+    /// Drops the kept status reports `newer` supersedes (the status engine would overwrite
+    /// them), so a flood on one id never pushes another id's report out of the bound.
+    fn drop_superseded(&mut self, newer: &jetty_core::StatusReport) {
+        let before = self.events.len();
+        self.events
+            .retain(|e| !matches!(e, TermEvent::ProgramStatus(old) if newer.supersedes(old)));
+        let removed = before - self.events.len();
+        self.counts[Kind::StatusReport as usize] -=
+            removed.min(self.counts[Kind::StatusReport as usize]);
+        self.dropped += removed;
     }
 
     /// Keeps the reply `bytes` if it fits whole and no earlier reply of the batch was dropped.
@@ -235,7 +251,7 @@ mod tests {
                     kind: b'C',
                     fields: vec![format!("cmdline_url=c{i}").into_bytes()],
                 }),
-                Event::ProgramStatus(b"state=idle".to_vec()),
+                Event::ProgramStatus(format!("state=idle:id=r{i}").into_bytes()),
                 notification(NotifySource::Osc9, b"", format!("n{i}").as_bytes()),
                 Event::Reply(b"\x1b[0n".to_vec()),
                 Event::ProgramStatusQuery,
@@ -296,6 +312,87 @@ mod tests {
             capacity,
             "draining never grows the buffer"
         );
+    }
+
+    fn report(id: Option<&str>, state: jetty_core::ReportState, n: usize) -> TermEvent {
+        TermEvent::ProgramStatus(jetty_core::StatusReport {
+            state,
+            id: id.map(str::to_owned),
+            app: None,
+            title: None,
+            msg: Some(n.to_string()),
+        })
+    }
+
+    fn reports(b: &EventBatch) -> Vec<(Option<&str>, jetty_core::ReportState, &str)> {
+        b.events()
+            .iter()
+            .filter_map(|e| match e {
+                TermEvent::ProgramStatus(r) => {
+                    Some((r.id.as_deref(), r.state, r.msg.as_deref().unwrap_or("")))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_flood_on_one_id_keeps_another_ids_report() {
+        use jetty_core::ReportState::Working;
+        let mut b = EventBatch::new();
+        b.push(report(Some("a"), Working, 0));
+        for n in 0..100 {
+            b.push(report(Some("b"), Working, n));
+        }
+        assert_eq!(
+            reports(&b),
+            [(Some("a"), Working, "0"), (Some("b"), Working, "99")]
+        );
+    }
+
+    #[test]
+    fn a_clear_stays_and_a_later_working_does_not_replace_it() {
+        use jetty_core::ReportState::{Clear, Working};
+        let mut b = EventBatch::new();
+        b.push(report(Some("x"), Working, 1));
+        b.push(report(Some("x"), Clear, 2));
+        b.push(report(Some("x"), Working, 3));
+        assert_eq!(
+            reports(&b),
+            [(Some("x"), Clear, "2"), (Some("x"), Working, "3")]
+        );
+        b.push(report(Some("x"), Clear, 4));
+        assert_eq!(
+            reports(&b),
+            [(Some("x"), Working, "3"), (Some("x"), Clear, "4")]
+        );
+    }
+
+    #[test]
+    fn reports_with_no_id_coalesce_among_themselves() {
+        use jetty_core::ReportState::Working;
+        let mut b = EventBatch::new();
+        b.push(report(Some("a"), Working, 0));
+        for n in 0..100 {
+            b.push(report(None, Working, n));
+        }
+        assert_eq!(
+            reports(&b),
+            [(Some("a"), Working, "0"), (None, Working, "99")]
+        );
+    }
+
+    #[test]
+    fn more_than_the_cap_of_distinct_ids_keeps_the_newest() {
+        use jetty_core::ReportState::Working;
+        let mut b = EventBatch::new();
+        for n in 0..100 {
+            b.push(report(Some(&format!("i{n}")), Working, n));
+        }
+        let kept = reports(&b);
+        assert_eq!(kept.len(), super::MAX_BATCH_STATUS_REPORTS);
+        assert_eq!(kept[0].0, Some("i36"));
+        assert_eq!(kept[63].0, Some("i99"));
     }
 
     fn mark() -> TermEvent {
