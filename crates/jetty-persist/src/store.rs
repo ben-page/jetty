@@ -4,16 +4,13 @@ use jetty_core::{
     AdapterId, AgentSessionId, AgentSessionRef, SessionId, SessionRecord, SessionStore, StoreError,
 };
 use serde::{Deserialize, Serialize};
-use std::fs;
-use std::io;
-use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::path::Path;
 
-use crate::atomic::{io_err, quarantine, remove_stale_temps, write_atomic};
+use crate::versioned::{JsonFormat, VersionedJsonFile};
 
 /// Stores Recently closed records in `<dir>/recently-closed.json`.
 pub struct JsonSessionStore {
-    path: PathBuf,
+    file: VersionedJsonFile<SessionFormat>,
 }
 
 impl JsonSessionStore {
@@ -21,17 +18,23 @@ impl JsonSessionStore {
     #[must_use]
     pub fn new(dir: &Path) -> Self {
         Self {
-            path: dir.join(FILE_NAME),
+            file: VersionedJsonFile::new(dir.join(FILE_NAME)),
         }
     }
 }
 
 const FILE_NAME: &str = "recently-closed.json";
-const VERSION: u32 = 1;
+
+/// `recently-closed.json`: `{"version":1,"items":[…]}`.
+struct SessionFormat;
+
+impl JsonFormat for SessionFormat {
+    const VERSION: u32 = 1;
+    type Body = BodyDto;
+}
 
 #[derive(Serialize, Deserialize)]
-struct FileDto {
-    version: u32,
+struct BodyDto {
     items: Vec<RecordDto>,
 }
 
@@ -103,56 +106,61 @@ fn is_valid_profile_name(name: &str) -> bool {
 /// holding control characters) is dropped: it would fail every client's
 /// `ClosedSessions` validation, and the session is still worth reopening.
 /// An agent session whose ids core rejects, or a profile name the wire would
-/// refuse, is dropped the same way.
+/// refuse, is dropped the same way. Each drop is logged, naming the field and
+/// never its text.
 impl From<RecordDto> for SessionRecord {
     fn from(r: RecordDto) -> Self {
+        let id = r.id;
+        let dropped = |field: &'static str| {
+            tracing::warn!(id, field, "dropped a stored value core rejects");
+        };
         Self {
             id: SessionId::from(r.id),
             cwd: r.cwd,
             title: r.title,
             closed_at_unix: r.closed_at_unix,
-            last_command: r
-                .last_command
-                .filter(|c| jetty_core::is_valid_command_text(c)),
-            agent: r.agent.and_then(AgentSessionDto::into_core),
-            profile: r.profile.filter(|p| is_valid_profile_name(p)),
+            last_command: keep(r.last_command, jetty_core::is_valid_command_text, || {
+                dropped("last_command");
+            }),
+            agent: r.agent.and_then(|a| {
+                let core = a.into_core();
+                if core.is_none() {
+                    dropped("agent");
+                }
+                core
+            }),
+            profile: keep(r.profile, is_valid_profile_name, || dropped("profile")),
         }
+    }
+}
+
+/// `value` if `valid` accepts it; otherwise `None`, after calling `on_drop`.
+fn keep(
+    value: Option<String>,
+    valid: impl Fn(&str) -> bool,
+    on_drop: impl FnOnce(),
+) -> Option<String> {
+    let value = value?;
+    if valid(&value) {
+        Some(value)
+    } else {
+        on_drop();
+        None
     }
 }
 
 impl SessionStore for JsonSessionStore {
     fn load(&self) -> Result<Vec<SessionRecord>, StoreError> {
-        remove_stale_temps(&self.path, SystemTime::now());
-        let bytes = match fs::read(&self.path) {
-            Ok(b) => b,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => return Err(io_err("read", &self.path, e)),
-        };
-        match serde_json::from_slice::<FileDto>(&bytes) {
-            Ok(f) if f.version == VERSION => {
-                Ok(f.items.into_iter().map(SessionRecord::from).collect())
-            }
-            Ok(f) => Err(quarantine(
-                &self.path,
-                &format!("unknown version {}", f.version),
-            )),
-            Err(e) => Err(quarantine(&self.path, &format!("parse error: {e}"))),
-        }
+        let body = self.file.load()?;
+        Ok(body.map_or_else(Vec::new, |b| {
+            b.items.into_iter().map(SessionRecord::from).collect()
+        }))
     }
 
     fn save(&self, items: &[SessionRecord]) -> Result<(), StoreError> {
-        let dir = self.path.parent().unwrap_or(Path::new("."));
-        jetty_platform::create_private_dir_all(dir).map_err(|e| io_err("create", dir, e))?;
-        let dto = FileDto {
-            version: VERSION,
+        self.file.save(&BodyDto {
             items: items.iter().map(RecordDto::from).collect(),
-        };
-        let json = serde_json::to_vec_pretty(&dto).map_err(|e| StoreError::Io {
-            action: "encode",
-            path: self.path.display().to_string(),
-            source: Box::new(e),
-        })?;
-        write_atomic(&self.path, &json).map_err(|e| io_err("write", &self.path, e))
+        })
     }
 }
 
@@ -341,7 +349,37 @@ mod tests {
     #[test]
     fn store_corrupt_file_reports_corrupt_and_is_preserved() {
         corrupt_case("{ not json");
-        corrupt_case(r#"{"version": 2, "items": []}"#);
+        corrupt_case(r#"{"version": 0, "items": []}"#);
+        corrupt_case(r#"{"items": []}"#);
+
+        // A newer file is not corrupt: reported, and neither moved nor rewritten.
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("recently-closed.json");
+        let newer = r#"{"version": 2, "items": []}"#;
+        fs::write(&file, newer).unwrap();
+        let store = JsonSessionStore::new(dir.path());
+        let loaded = store.load();
+        assert!(
+            matches!(
+                loaded,
+                Err(StoreError::Newer {
+                    found: 2,
+                    supported: 1,
+                    ..
+                })
+            ),
+            "load reports it: {loaded:?}"
+        );
+        assert!(
+            matches!(store.save(&[rec(1)]), Err(StoreError::Newer { .. })),
+            "save refuses it"
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), newer);
+        assert_eq!(
+            fs::read_dir(dir.path()).unwrap().count(),
+            1,
+            "no .corrupt- file"
+        );
     }
 
     #[test]
@@ -367,7 +405,7 @@ mod tests {
     fn load_removes_stale_temp_files() {
         let dir = tempfile::tempdir().unwrap();
         let store = JsonSessionStore::new(dir.path());
-        let stale = store.path.with_file_name("recently-closed.json.1.0.tmp");
+        let stale = dir.path().join("recently-closed.json.1.0.tmp");
         let file = fs::File::create(&stale).unwrap();
         file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600))
             .unwrap();

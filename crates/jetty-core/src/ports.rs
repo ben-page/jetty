@@ -36,8 +36,8 @@ pub enum StoreError {
     Newer {
         /// The file, for display. A name that is not UTF-8 is shown lossily.
         path: String,
-        /// The version number the file carries.
-        found: u32,
+        /// The version number the file carries. A number too large for `u64` is shown as `u64::MAX`.
+        found: u64,
         /// The newest version this build reads and writes.
         supported: u32,
     },
