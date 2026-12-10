@@ -54,13 +54,13 @@ crates/
   pty/         # PTY spawning/IO behind a trait (portable-pty)
   agents/      # AgentAdapter impls: osc7501 generic, claude_code, and the agent host thread
   context/     # ContextProvider impls: git
-  dbus/        # our own D-Bus client (SASL, wire format, connection) with Notifications, StatusNotifierItem and dbusmenu; no OS code, no unsafe
+  dbus/        # our own D-Bus client (SASL, wire format, connection) with Notifications, StatusNotifierItem, dbusmenu and the settings portal; no OS code, no unsafe
   persist/     # the store port impls, as versioned JSON files: recently closed, agent consent, client state
   server/      # server orchestration (lib): event loop, client registry, flow control
   render/      # wgpu terminal grid renderer, glyph atlas, shaping
   tray/        # the tray helper's decisions and service loop (notification policy, tray menu, badge); depends on dbus; the server never links it
   ui/          # egui chrome: tabs, panes, menus, palette, Overview, activity panel
-  platform/    # OS integration behind traits: IPC transport, process cwd, Wayland activation (feature wayland-activation)
+  platform/    # OS integration behind traits: IPC transport, process cwd, Wayland activation (feature wayland-activation), desktop settings (feature desktop-settings)
 apps/
   server/      # thin main: parse args, build adapters, run server
   client/      # thin main: parse args, build adapters, run UI
@@ -71,7 +71,7 @@ tests/         # cross-crate end-to-end tests (spawn real server + headless clie
 
 `jetty-term`'s API is written in wire types (`Pos`, `PosRange`, rows) on purpose: `jetty-server`, its main consumer, forwards to the wire; `jetty-pty` uses only its wire-free parts (ADR-0020).
 
-`jetty-server` never depends on `jetty-dbus` or `jetty-tray` (check: `cargo tree -p jetty-server -e all | grep -c jetty-dbus` prints 0); only `apps/tray` does.
+`jetty-server` never depends on `jetty-dbus` or `jetty-tray` (check: `cargo tree -p jetty-server -e all | grep -c jetty-dbus` prints 0). `apps/tray` depends on both; the windows read the desktop's settings through `jetty-dbus` only via `jetty-platform`'s feature `desktop-settings`, which only `jetty-ui` enables (ADR-0021, amended for #353).
 
 **Tools** (`tools/*`) sit outside the layering in §1.1: no product crate depends on a tool, and a tool may use any crate. A tool's `src/main.rs` is a composition root with the `apps/*` allowances: `anyhow`, `println!`/`eprintln!` for output, and construction of the concrete adapters. A tool with a library (`src/lib.rs`, e.g. `jetty-latency-probe`) keeps its logic and tests there, and that library follows §2 in full (typed errors with `thiserror`, no `println!`, rustdoc, lints). An app's library target may hold composition that a tool also runs, so the tool times what ships: `apps/server/src/lib.rs` composes the server's services for both `jetty-server` and `jetty-drainbench --services`. A tool whose dependencies the gate must not carry (another project's engine, a git source) sits under `tools/` but in the root `exclude` list, with its own lockfile and a check script run by hand: `tools/vt-reference` and `scripts/check-vt-reference.sh` (ADR-0031).
 

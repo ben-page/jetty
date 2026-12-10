@@ -45,9 +45,10 @@ fn font_name_problem(what: &str, name: &str) -> Option<String> {
 pub struct FontSettings {
     /// Font family, at most [`MAX_FONT_FALLBACK_BYTES`] bytes with no NUL;
     /// `None` asks for the family the system names for `monospace` (on
-    /// Linux, fontconfig's `fc-match monospace`, asked once when each window
-    /// starts, set family or not, so a family cleared later gets it too),
-    /// else for "Noto Sans Mono". When that is not installed, an installed
+    /// Linux, the desktop's monospace font from the settings portal, then
+    /// fontconfig's `fc-match monospace`, the first that is installed; asked
+    /// once when each window starts, set family or not, so a family cleared
+    /// later gets it too), else for "Noto Sans Mono". When that is not installed, an installed
     /// monospaced font nearest regular weight is used (a proportional font
     /// only if no monospaced font is installed). An empty name in the file
     /// loads as `None` ([`family_or_default`]).
