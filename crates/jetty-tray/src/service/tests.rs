@@ -177,6 +177,10 @@ impl HintStore for FakeHintStore {
 }
 
 /// How a test's service is built.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent test switches, each read once by `start`"
+)]
 struct Options {
     notifier: bool,
     tray: bool,
@@ -196,6 +200,9 @@ struct Options {
     hints: Hints,
     /// How long the service waits for its notification worker at the end (`None`: the default).
     exit_wait: Option<Duration>,
+    /// The bus closes inside the loop, right after `select!` returns an enable change and before the loop
+    /// checks the bus again ([`TrayService::with_after_select`]); [`Harness::bus_closed`] is `None`.
+    close_bus_on_enabled: bool,
 }
 
 impl Default for Options {
@@ -212,6 +219,7 @@ impl Default for Options {
             settings: NotificationSettings::default(),
             hints: Hints::default(),
             exit_wait: None,
+            close_bus_on_enabled: false,
         }
     }
 }
@@ -370,6 +378,18 @@ fn start(mut o: Options) -> Harness {
     .with_exit_wait(o.exit_wait.unwrap_or(EXIT_WAIT));
     let (ended_tx, ended) = bounded(1);
     let (bus_tx, bus_closed) = bounded::<()>(0);
+    let (service, bus_tx) = if o.close_bus_on_enabled {
+        let mut held = Some(bus_tx);
+        let service = service.with_after_select(move |e| {
+            if matches!(e, Event::Enabled(_)) {
+                // Dropping the sender closes the bus.
+                drop(held.take());
+            }
+        });
+        (service, None)
+    } else {
+        (service, Some(bus_tx))
+    };
     let clock_now = Arc::clone(&now);
     thread::spawn(move || {
         let clock = move || *clock_now.lock().unwrap();
@@ -408,7 +428,7 @@ fn start(mut o: Options) -> Harness {
         writes,
         now,
         ended,
-        bus_closed: Some(bus_tx),
+        bus_closed: bus_tx,
         saved_hints,
         subscribers: ends.subscribers,
     }
@@ -1637,6 +1657,22 @@ fn ending_closes_what_is_on_screen_before_returning() {
     let mut closes: Vec<_> = h.note_calls.try_iter().collect();
     closes.sort_by_key(|c| format!("{c:?}"));
     assert_eq!(closes, [closed(1), closed(2)]);
+}
+
+#[test]
+fn a_bus_lost_as_the_loop_takes_an_enable_change_beats_its_goodbye() {
+    // The settings turn everything off, and the bus goes after `select!` took that change but before it is
+    // handled: the loop reports the lost bus, and nothing says goodbye (#352).
+    let h = start(Options {
+        close_bus_on_enabled: true,
+        ..Options::default()
+    });
+    h.enabled.send((false, false)).unwrap();
+    assert_eq!(h.ended(), Ended::BusLost);
+    assert!(
+        h.out.try_recv().is_err(),
+        "a Detach would stop the server restarting the helper"
+    );
 }
 
 #[test]

@@ -86,6 +86,9 @@ pub struct TrayService<N: Notifier, T: TrayIcon, L: Launcher, W: ConfigWriter> {
     notifier_starter: Option<Box<dyn Starter<NotificationClient<N>> + Send>>,
     tray_starter: Option<Box<dyn Starter<T> + Send>>,
     exit_wait: Duration,
+    /// Runs on every event `select!` returns, before the loop looks at the bus again (tests only).
+    #[cfg(test)]
+    after_select: Option<AfterSelect>,
 }
 
 impl<N, T, L, W> TrayService<N, T, L, W>
@@ -117,7 +120,18 @@ where
             notifier_starter: None,
             tray_starter: None,
             exit_wait: EXIT_WAIT,
+            #[cfg(test)]
+            after_select: None,
         }
+    }
+
+    /// Runs `hook` on every event `select!` returns, before the loop checks the bus again: the one window a test
+    /// cannot reach from outside the loop.
+    #[cfg(test)]
+    #[must_use]
+    fn with_after_select(mut self, hook: impl FnMut(&Event) + Send + 'static) -> Self {
+        self.after_select = Some(Box::new(hook));
+        self
     }
 
     /// Sets how long [`TrayService::run`] waits at its end for the notification worker ([`EXIT_WAIT`] by default).
@@ -215,6 +229,8 @@ where
             retired: Vec::new(),
             start_notes,
             start_icon,
+            #[cfg(test)]
+            after_select: self.after_select,
         };
         state.serve(inputs, clock)
     }
@@ -273,7 +289,14 @@ struct Loop<'a, L, W> {
     start_notes: Option<Box<dyn Fn(u64) -> Option<NoteWorker>>>,
     /// Starts the tray worker.
     start_icon: Option<Box<dyn Fn() -> Option<IconWorker>>>,
+    /// [`TrayService::with_after_select`]'s hook.
+    #[cfg(test)]
+    after_select: Option<AfterSelect>,
 }
+
+/// A hook on each event `select!` returns ([`TrayService::with_after_select`]; tests only).
+#[cfg(test)]
+type AfterSelect = Box<dyn FnMut(&Event) + Send>;
 
 /// One thing the loop reacts to.
 enum Event {
@@ -369,6 +392,10 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
                     continue;
                 },
             });
+            #[cfg(test)]
+            if let (Some(hook), Some(e)) = (self.after_select.as_mut(), event.as_ref()) {
+                hook(e);
+            }
             if bus_closed.try_recv() == Err(TryRecvError::Disconnected) {
                 return Self::bus_lost();
             }
