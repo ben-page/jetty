@@ -273,6 +273,23 @@ fn an_unusable_template_falls_back_to_desktop() {
 }
 
 #[test]
+fn a_shell_command_string_template_falls_back_to_desktop() {
+    for t in [
+        "sh -c 'nvim {file}'",
+        "/bin/bash -lc 'code -g {file}:{line}'",
+    ] {
+        let plan = plan_open(
+            EditorSetting::Template(t),
+            &env(None, None, None),
+            "/tmp/$(touch pwned).rs",
+            Some(1),
+            None,
+        );
+        assert_eq!(plan, OpenPlan::Desktop, "{t:?}");
+    }
+}
+
+#[test]
 fn every_table_form_names_the_file() {
     for e in EDITORS {
         assert!(

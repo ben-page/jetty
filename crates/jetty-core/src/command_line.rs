@@ -65,8 +65,9 @@ pub fn split(s: &str) -> Option<Vec<String>> {
 }
 
 /// Whether `s` is a usable `[links] editor` template: it splits, its first word (the program) holds no
-/// `{file}`, `{line}` or `{col}` placeholder (a path from terminal output must never be run), and a later word
-/// holds `{file}`.
+/// `{file}`, `{line}` or `{col}` placeholder (a path from terminal output must never be run), it is not a shell
+/// running a command string ([`runs_shell_command`]: output text must never reach a shell command line), and a
+/// later word holds `{file}`.
 #[must_use]
 pub fn editor_template_is_valid(s: &str) -> bool {
     let Some(words) = split(s) else { return false };
@@ -78,7 +79,25 @@ pub fn editor_template_is_valid(s: &str) -> bool {
         .iter()
         .all(|p| !has(program, p))
         && !program.is_empty()
+        && !runs_shell_command(&words)
         && rest.iter().any(|w| has(w, "{file}"))
+}
+
+/// The shells whose `-c` runs its argument as a command line.
+const SHELLS: [&str; 9] = [
+    "sh", "bash", "zsh", "fish", "dash", "ksh", "mksh", "csh", "tcsh",
+];
+
+/// Whether the command line `words` (program first) is a shell running a command string: the program's file name
+/// is a known shell and a later word is `-c`, or an option holding `c` (combined short options such as `-lc`;
+/// any such option is refused, failing closed).
+#[must_use]
+pub fn runs_shell_command(words: &[String]) -> bool {
+    let Some((program, rest)) = words.split_first() else {
+        return false;
+    };
+    let name = program.rsplit('/').next().unwrap_or(program);
+    SHELLS.contains(&name) && rest.iter().any(|w| w.starts_with('-') && w.contains('c'))
 }
 
 #[cfg(test)]
@@ -111,6 +130,33 @@ mod tests {
             "{file} {file}",
         ] {
             assert!(!editor_template_is_valid(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_shell_running_a_command_string_is_no_template() {
+        for bad in [
+            "sh -c 'nvim {file}'",
+            "/bin/bash -c 'nvim +{line} {file}'",
+            "bash -lc 'nvim {file}'",
+            "zsh -i -c 'x {file}'",
+            "fish -c 'x {file}'",
+            "dash -c 'x {file}'",
+            "ksh -c 'x {file}'",
+            "mksh -c 'x {file}'",
+            "csh -c 'x {file}'",
+            "/usr/bin/tcsh -fc 'x {file}'",
+        ] {
+            assert!(!editor_template_is_valid(bad), "{bad:?}");
+        }
+        for ok in [
+            // Not a shell: its -c is its own.
+            "nvim -c 'set ft=rust' {file}",
+            "bash-language-server {file}",
+            // A shell with no command string runs the file, as any program may get it.
+            "bash {file}",
+        ] {
+            assert!(editor_template_is_valid(ok), "{ok:?}");
         }
     }
 

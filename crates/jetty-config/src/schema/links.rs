@@ -27,8 +27,8 @@ impl LinksSettings {
             && !jetty_core::command_line::editor_template_is_valid(&self.editor))
         .then(|| {
             format!(
-                "links.editor {:?} must be \"auto\" or a command whose program is a plain word and whose later \
-                 words include {{file}}, such as \"nvim +{{line}} {{file}}\"",
+                "links.editor {:?} must be \"auto\" or a command whose program is a plain word (not a shell \
+                 with -c) and whose later words include {{file}}, such as \"nvim +{{line}} {{file}}\"",
                 self.editor
             )
         })
@@ -75,6 +75,7 @@ mod tests {
             "{file}",
             "{line} {file}",
             "",
+            "sh -c \"nvim {file}\"",
         ] {
             let (s, errors) = loaded(&format!("[links]\neditor = '{value}'\n"));
             match errors.as_slice() {

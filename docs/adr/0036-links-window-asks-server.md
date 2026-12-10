@@ -32,7 +32,8 @@ The forces:
   rows leave the scrollback, with no count cap and a byte ceiling on held link text; past it a new link prints
   unlinked. Wire runs group by the wire style, so links add nothing to the frame stream.
 - **The engine keeps the folder per prompt mark.** Each mark stores the folder current when it was written (the
-  latest OSC 7). A relative path resolves against the nearest mark at or above its line; if that mark stored no
+  latest OSC 7). A relative path resolves against the nearest mark at or above its line, looked for at most
+  10 000 rows up and only for a plain-text path or a `file:` URL (a web URL needs no folder); if that mark stored no
   folder, or there is no mark, the server uses the terminal's current folder (OSC 7, else `/proc`). An OSC 7 over
   4096 bytes makes the folder unknown.
 - **Paths from another machine are not links.** When the terminal's OSC 7 names another host, or its foreground
@@ -44,7 +45,8 @@ The forces:
   spawn. The render loop only sends jobs and reads replies.
 - **What opens is decided by `plan_open` in `jetty-platform`:** `[links] editor` (`auto` or a template); `auto` tries
   `$VISUAL`, `$EDITOR`, the desktop's text app when the editor table knows it, then the desktop opener. A template's
-  program word is never filled from output, and the config refuses a template whose program is a placeholder.
+  program word is never filled from output, and the config refuses a template whose program is a placeholder or
+  that is a shell running a command string (`sh -c`, `bash -lc`, …); `plan_open` plans the desktop opener for one.
 - **The desktop opener is guarded in layers.** A text file goes to it only with no execute bit, no `#!` start, no
   `.desktop` name, no `[Desktop Entry]` line, and an `xdg-mime query filetype` answer whose default app
   (`xdg-mime query default`, asked afresh) is the default `text/plain` app, whatever its top type: the desktop

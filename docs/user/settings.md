@@ -258,7 +258,8 @@ above, which asks your login shell.
 
 A template is a command line such as `"nvim +{line} {file}"` or `"code -g {file}:{line}:{col}"`. `{file}` is the
 path, `{line}` the line number and `{col}` the column; each is 1 when the link gives none. The template must hold
-`{file}`, and the program (the first word) can't be a placeholder. A terminal editor opens in a new tab, in the
+`{file}`, and the program (the first word) can't be a placeholder. A shell running a command string (`sh -c "nvim
+{file}"`, `bash -lc …`) is refused, since the path would be read as shell code. A terminal editor opens in a new tab, in the
 folder of the terminal you clicked. A GUI editor starts on its own. A template whose program Jetty doesn't know runs
 as a GUI editor (#254 tracks forcing a tab).
 

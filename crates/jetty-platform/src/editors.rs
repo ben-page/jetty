@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use jetty_core::command_line::split;
+use jetty_core::command_line::{runs_shell_command, split};
 
 /// The `[links] editor` setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -234,7 +234,8 @@ fn by_desktop_id(id: &str) -> Option<&'static Editor> {
 /// Decides how to open `file` at `line` and `col`.
 ///
 /// A `Template` replaces `{file}`, `{line}` and `{col}` in each word of the command line, after splitting it, so a
-/// path with spaces stays one argument; a missing line or column is 1. Its program runs in a tab if the table
+/// path with spaces stays one argument; a missing line or column is 1. A template that fills its program word or
+/// is a shell running a command string (`sh -c …`) plans [`OpenPlan::Desktop`]. Its program runs in a tab if the table
 /// knows it as a terminal editor, else detached. `Auto` tries `$VISUAL`, then `$EDITOR` (an unknown one runs in a
 /// tab, with the file only), then the desktop's text app if the table knows it, else [`OpenPlan::Desktop`].
 #[must_use]
@@ -269,10 +270,12 @@ fn from_template(template: &str, file: &str, line: Option<u32>, col: Option<u32>
     let Some(words) = split(template).filter(|w| !w.is_empty()) else {
         return OpenPlan::Desktop;
     };
-    // The program is never filled: a path from terminal output must not become the program to run.
+    // The program is never filled: a path from terminal output must not become the program to run. Nor does a
+    // shell get it in a command string, where it would be parsed as shell code.
     if ["{file}", "{line}", "{col}"]
         .iter()
         .any(|p| words[0].contains(p))
+        || runs_shell_command(&words)
     {
         return OpenPlan::Desktop;
     }
