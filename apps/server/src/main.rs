@@ -124,7 +124,7 @@ fn main() -> anyhow::Result<ExitCode> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.as_slice() {
         [] => daemonize().map(|()| ExitCode::SUCCESS),
-        [flag] if flag == "--foreground" => serve().map(|()| ExitCode::SUCCESS),
+        _ if let Some(log) = parse_foreground(&args) => serve(&log).map(|()| ExitCode::SUCCESS),
         [cmd, adapter @ ..] if cmd == "hook" && adapter.len() <= 1 => {
             // The client prints nothing, not even an adapter's panic.
             std::panic::set_hook(Box::new(|_| {}));
@@ -410,15 +410,47 @@ fn open_append(path: &Path) -> std::io::Result<File> {
 /// A daemonized server's log may grow this many bytes within a run before it is rotated.
 const LOG_RUN_MAX: u64 = 8 * 1024 * 1024;
 
-/// The environment variable `daemonize` sets on the server it starts, naming the log that
-/// server's stderr is. Its presence is how `serve` knows it is the daemonized child.
-const LOG_PATH_ENV: &str = "JETTY_SERVER_LOG";
+/// The hidden argument `daemonize` passes the server it starts, naming the log that server's
+/// stderr is: `--foreground --log <path>`. It is an argument, not an environment variable, so
+/// it never reaches the terminals the server spawns. It is not in [`USAGE`].
+const LOG_ARG: &str = "--log";
+
+/// Where a foreground run logs.
+#[derive(Debug, PartialEq, Eq)]
+enum ForegroundLog<'a> {
+    /// To stderr: `--foreground`.
+    Stderr,
+    /// To the size-capped log at this path: `--foreground --log <path>`, the daemonized child.
+    File(&'a Path),
+}
+
+/// The log of a foreground run, or none when `args` are not a valid `--foreground` command line.
+fn parse_foreground(args: &[String]) -> Option<ForegroundLog<'_>> {
+    match args {
+        [f] if f == "--foreground" => Some(ForegroundLog::Stderr),
+        [f, l, path] if f == "--foreground" && l == LOG_ARG => {
+            Some(ForegroundLog::File(Path::new(path)))
+        }
+        _ => None,
+    }
+}
+
+/// The size-capped log writer for a daemonized run (`log` is its path), or none (log to stderr)
+/// for a foreground run or a log that cannot be opened.
+fn run_log(log: &ForegroundLog<'_>) -> Option<RotatingLog> {
+    match log {
+        ForegroundLog::Stderr => None,
+        ForegroundLog::File(path) => RotatingLog::open(path.to_path_buf(), LOG_RUN_MAX).ok(),
+    }
+}
 
 /// The daemonized server's tracing writer: appends to the log and, when a write would take it
 /// past `max` bytes, renames it to `<path>.1` (replacing an older one) and starts a new private
 /// log. The process's stderr (panic output, the tray helper's inherited stderr) keeps its
 /// original handle, which after a rotation points at `<path>.1`. A rotation that fails keeps
-/// appending to the current file, and tries again after another `max` bytes.
+/// appending to the current file, and tries again after another `max` bytes. If the rename
+/// succeeds but the new log cannot be opened, lines keep going to the old handle, now
+/// `<path>.1`, which stays uncapped until the next rotation attempt (after `max` more bytes).
 struct RotatingLog {
     path: PathBuf,
     max: u64,
@@ -525,11 +557,12 @@ fn daemonize() -> anyhow::Result<()> {
     let exe = std::env::current_exe().context("locate own executable")?;
     Command::new(exe)
         .arg("--foreground")
+        .arg(LOG_ARG)
+        .arg(&log)
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(out)
         .stderr(err)
-        .env(LOG_PATH_ENV, &log)
         .spawn()
         .context("start background server")?;
     Ok(())
@@ -553,7 +586,7 @@ fn log_filter(level: tracing::Level, latency_trace: bool) -> Targets {
         .with_target("jetty_latency", trace)
 }
 
-fn init_tracing(latency_trace: bool) {
+fn init_tracing(latency_trace: bool, log: &ForegroundLog<'_>) {
     let level = std::env::var("JETTY_LOG")
         .ok()
         .and_then(|v| v.parse::<tracing::Level>().ok())
@@ -563,9 +596,7 @@ fn init_tracing(latency_trace: bool) {
         .with_ansi(false)
         .with_thread_names(true);
     // Daemonized: through the size-capped writer. Otherwise (or if it cannot open): stderr.
-    let rotating = std::env::var_os(LOG_PATH_ENV)
-        .and_then(|p| RotatingLog::open(PathBuf::from(p), LOG_RUN_MAX).ok());
-    match rotating {
+    match run_log(log) {
         Some(log) => builder
             .with_writer(log)
             .finish()
@@ -687,9 +718,9 @@ fn take_lock<L>(
     }
 }
 
-fn serve() -> anyhow::Result<()> {
+fn serve(log: &ForegroundLog<'_>) -> anyhow::Result<()> {
     let latency_trace = latency_trace(std::env::var("JETTY_LATENCY_TRACE").ok().as_deref());
-    init_tracing(latency_trace);
+    init_tracing(latency_trace, log);
     // Installed before the socket exists, so any client that can reach this
     // server can rely on SIGTERM being a graceful quit. The signals thread
     // only sends: the router ends everything on its own thread. A second
@@ -1302,6 +1333,43 @@ mod tests {
         (&log).write_all(b"cc").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"aaaaaaaabbbbcc");
         assert!(old.join("f").exists());
+    }
+
+    #[test]
+    fn the_log_argument_selects_the_rotating_writer_and_its_absence_stderr() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("server.log");
+        let a = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            parse_foreground(&a(&["--foreground"])),
+            Some(ForegroundLog::Stderr)
+        );
+        let with = a(&["--foreground", "--log", path.to_str().unwrap()]);
+        assert_eq!(
+            parse_foreground(&with),
+            Some(ForegroundLog::File(path.as_path()))
+        );
+        assert!(run_log(&ForegroundLog::File(&path)).is_some());
+        assert!(run_log(&ForegroundLog::Stderr).is_none());
+        // A log that cannot be opened falls back to stderr.
+        assert!(
+            run_log(&ForegroundLog::File(
+                &dir.path().join("no/such/dir/server.log")
+            ))
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn a_log_argument_without_a_path_or_with_extras_is_refused() {
+        let a = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(parse_foreground(&a(&["--foreground", "--log"])), None);
+        assert_eq!(parse_foreground(&a(&["--foreground", "--lg", "x"])), None);
+        assert_eq!(
+            parse_foreground(&a(&["--foreground", "--log", "x", "y"])),
+            None
+        );
+        assert_eq!(parse_foreground(&a(&["--foreground", "x"])), None);
     }
 
     #[test]
