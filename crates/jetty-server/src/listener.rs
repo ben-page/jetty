@@ -44,15 +44,25 @@ pub(crate) type ShutdownListener = fn(&Listener) -> io::Result<()>;
 
 /// Whether handshakes may still send `Welcome`: once the server is exiting,
 /// none does.
-#[derive(Default)]
 struct Welcoming {
     exiting: AtomicBool,
     /// Held (shared) by each handshake while it checks `exiting` and writes
     /// `Welcome`, so [`close`](Self::close) can wait for those in flight.
     fence: RwLock<()>,
+    /// How long [`close`](Self::close) waits for them
+    /// ([`WELCOME_STOP_WAIT`] in production).
+    wait: Duration,
 }
 
 impl Welcoming {
+    fn new(wait: Duration) -> Self {
+        Self {
+            exiting: AtomicBool::new(false),
+            fence: RwLock::new(()),
+            wait,
+        }
+    }
+
     /// Runs `send` (the `Welcome` write) unless the server is exiting.
     fn welcome<R>(&self, send: impl FnOnce() -> R) -> Option<R> {
         let _fence = self.fence.read();
@@ -67,11 +77,11 @@ impl Welcoming {
     }
 
     /// From now on no handshake sends `Welcome`. Waits for one being
-    /// written, at most [`WELCOME_STOP_WAIT`] (a `Welcome` fits an empty
+    /// written, at most its wait (a `Welcome` fits an empty
     /// socket buffer, so the wait is short).
     fn close(&self) {
         self.exiting.store(true, Ordering::Release);
-        if self.fence.try_write_for(WELCOME_STOP_WAIT).is_none() {
+        if self.fence.try_write_for(self.wait).is_none() {
             tracing::warn!("a handshake is still writing Welcome; going on");
         }
     }
@@ -107,7 +117,7 @@ impl Listening {
         shutdown: ShutdownListener,
     ) -> io::Result<Self> {
         let listener = Arc::new(listener);
-        let welcoming = Arc::new(Welcoming::default());
+        let welcoming = Arc::new(Welcoming::new(WELCOME_STOP_WAIT));
         let (ended_tx, ended) = bounded::<Infallible>(0);
         let accept = thread::Builder::new().name("jetty-accept".into()).spawn({
             let listener = Arc::clone(&listener);
@@ -326,7 +336,9 @@ mod tests {
 
     #[test]
     fn no_welcome_once_closed_and_close_waits_for_one_being_written() {
-        let welcoming = Arc::new(Welcoming::default());
+        // A wait no test outlasts: `close` waits for the writer however
+        // slowly it runs.
+        let welcoming = Arc::new(Welcoming::new(Duration::from_secs(600)));
         assert_eq!(welcoming.welcome(|| 1), Some(1));
 
         // A `Welcome` being written when `close` starts.

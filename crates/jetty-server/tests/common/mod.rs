@@ -749,7 +749,6 @@ pub fn attach_with(server: &TestServer, to: AttachTo) -> TestClient {
     })
 }
 
-/// Shell text printing an OSC 7 report of folder `path`.
 /// The `Hello` a test client sends.
 pub fn hello() -> ClientMsg {
     ClientMsg::Hello {
@@ -779,6 +778,7 @@ pub fn welcomed(sock: &Path) -> bool {
     )
 }
 
+/// Shell text printing an OSC 7 report of folder `path`.
 pub fn osc7(path: &str) -> String {
     format!("printf '\\033]7;file://localhost%s\\007' '{path}'\n")
 }
