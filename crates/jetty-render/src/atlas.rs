@@ -471,7 +471,7 @@ impl Atlas {
     fn measure(&mut self) {
         let line = (self.px * 1.3).ceil();
         self.scratch.set_metrics(Metrics::new(self.px, line));
-        self.scratch.set_size(Some(self.px * 8.0), Some(line * 2.0));
+        self.scratch.set_size(None, Some(line * 2.0));
         let family = self
             .family
             .as_deref()
@@ -805,6 +805,43 @@ mod tests {
         atlas.set_emoji_font("Other");
         assert_eq!(atlas.cache_len(), 0);
         assert_eq!(atlas.epoch(), before + 1);
+    }
+
+    #[test]
+    fn a_right_to_left_glyph_sits_in_its_cell() {
+        let mut atlas = Atlas::new(&FontSettings::default(), "Noto Color Emoji", 1.0);
+        let cell = atlas.metrics.w;
+        for (text, bold, italic) in [
+            ("\u{5d0}", false, false),
+            ("\u{5d0}\u{5b8}", false, false),
+            ("\u{627}", false, false),
+            ("\u{5d0}", true, false),
+            ("\u{5d0}", false, true),
+            ("\u{627}", true, true),
+            ("a", false, false),
+            ("M", false, false),
+        ] {
+            let g = atlas
+                .glyph(text, bold, italic)
+                .unwrap_or_else(|| panic!("no font draws {text:?}"));
+            let (left, right) = (g.offset[0], g.offset[0] + g.src.w as f32);
+            // A fallback face's letter may be a pixel wider than the cell or have a negative
+            // bearing, so the bitmap may overhang by a quarter cell; the bug put it ~11 cells out.
+            let slack = cell / 4.0;
+            assert!(
+                left >= -slack && right <= cell + slack,
+                "{text:?} bold={bold} italic={italic}: [{left}, {right}] outside cell width {cell}"
+            );
+        }
+        // Left-to-right offsets are as they were before the fix.
+        assert_eq!(
+            atlas.glyph("a", false, false).map(|g| g.offset),
+            Some([0.0, 7.0])
+        );
+        assert_eq!(
+            atlas.glyph("M", false, false).map(|g| g.offset),
+            Some([0.0, 5.0])
+        );
     }
 
     #[test]
