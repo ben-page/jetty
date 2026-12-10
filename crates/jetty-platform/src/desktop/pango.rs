@@ -8,7 +8,9 @@
 //! `Normal`, matched as `field_matches` does) come off; the rest is a comma-separated family list. Pango drops
 //! every trailing style word; [`families`] keeps the name with them too, first, because a family's own name may
 //! end in one ("Iosevka Term Light" is not Pango's "Iosevka Term" in light weight when only the former is
-//! installed).
+//! installed). One divergence: Pango also ends a word at a comma, so it reads "Hack Bold,10" as Hack in bold at
+//! 10 points, where [`families`] splits words at whitespace only and offers "Hack Bold" and "10" (GNOME, gsettings
+//! and Plasma's portal backend write "Name Size" with spaces).
 
 /// Pango's style words, every table's non-empty entries in table order. A hyphen in an entry may be left out of
 /// the word, and case does not matter (`field_matches`).
@@ -74,14 +76,27 @@ const NORMAL: &str = "Normal";
 /// The field names a style word may carry as a prefix (`weight=bold`, `weight=700`), as `find_field_any` asks.
 const FIELD_NAMES: [&str; 6] = ["weight", "style", "width", "variant", "gravity", "color"];
 
+/// The longest description read, in bytes; a longer one is no answer. A family name longer than a `font.family`
+/// may be (128 bytes) names no font Jetty can use, and the bound keeps the work [`families`] does on a string a
+/// bus peer controls small.
+const MAX_DESCRIPTION: usize = 256;
+
+/// The most trailing style words [`families`] takes off: one per field Pango reads (weight, style, width,
+/// variant, gravity, colour).
+const MAX_STYLE_WORDS: usize = 6;
+
 /// The largest size Pango accepts (`parse_size`).
 const MAX_SIZE: f64 = 1_000_000.0;
 
 /// The family names `description` gives, in the order to try them: the family with its trailing style words, then
-/// with one fewer at a time, down to the family Pango would read. Each comma-separated family of a list is its own
-/// name. Whitespace is collapsed, and the generic "Monospace" (any case) is left out, as it names no font. Empty
-/// when no family is left (an empty description, a size alone, "Monospace 11").
+/// with one fewer at a time (at most [`MAX_STYLE_WORDS`] fewer), down to the family Pango would read. Each
+/// comma-separated family of a list is its own name. Whitespace is collapsed, and the generic "Monospace" (any case)
+/// is left out, as it names no font. Empty when no family is left (an empty description, a size alone,
+/// "Monospace 11") or when `description` is longer than [`MAX_DESCRIPTION`] bytes.
 pub(super) fn families(description: &str) -> Vec<String> {
+    if description.len() > MAX_DESCRIPTION {
+        return Vec::new();
+    }
     let mut words: Vec<&str> = description.split_ascii_whitespace().collect();
     // A `#features` word and a `@variations` word, in either order.
     for _ in 0..2 {
@@ -92,7 +107,12 @@ pub(super) fn families(description: &str) -> Vec<String> {
     if words.last().is_some_and(|w| is_size(w)) {
         words.pop();
     }
-    let style_words = words.iter().rev().take_while(|w| is_style_word(w)).count();
+    let style_words = words
+        .iter()
+        .rev()
+        .take(MAX_STYLE_WORDS)
+        .take_while(|w| is_style_word(w))
+        .count();
 
     let mut out: Vec<String> = Vec::new();
     for dropped in 0..=style_words {
@@ -273,6 +293,35 @@ mod tests {
         assert_eq!(
             families("Hack, Monospace, DejaVu Sans Mono Bold 10"),
             ["Hack", "DejaVu Sans Mono Bold", "DejaVu Sans Mono"]
+        );
+    }
+
+    #[test]
+    fn a_description_past_the_cap_is_no_answer() {
+        // A bus peer controls the string: about 1 MiB of style words, the decoder's largest message.
+        let hostile = format!("Hack{} 10", " Bold".repeat(200_000));
+        assert_eq!(families(&hostile), NONE);
+        let long = "a".repeat(MAX_DESCRIPTION + 1);
+        assert_eq!(families(&long), NONE);
+        let longest = "a".repeat(MAX_DESCRIPTION);
+        assert_eq!(families(&longest), [longest.as_str()]);
+    }
+
+    #[test]
+    fn at_most_six_style_words_come_off() {
+        // One word per Pango field at most: weight, style, width, variant, gravity, colour.
+        let got = families("Foo Thin Light Book Medium Bold Heavy Black 10");
+        assert_eq!(
+            got,
+            [
+                "Foo Thin Light Book Medium Bold Heavy Black",
+                "Foo Thin Light Book Medium Bold Heavy",
+                "Foo Thin Light Book Medium Bold",
+                "Foo Thin Light Book Medium",
+                "Foo Thin Light Book",
+                "Foo Thin Light",
+                "Foo Thin",
+            ]
         );
     }
 
