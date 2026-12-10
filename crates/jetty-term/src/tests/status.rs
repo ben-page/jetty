@@ -165,6 +165,28 @@ fn program_status_rejects_control_chars_and_oversize() {
 }
 
 #[test]
+fn program_status_measures_every_report_as_if_it_ended_in_st() {
+    let mut t = term();
+    // `state=done:zzz=` is 15 bytes: 4087 is the longest payload after `7501;`, so 2 (`ESC ]`)
+    // + 5 (`7501;`) + 4087 + 2 (`ESC \`) = 4096 bytes, the protocol's cap.
+    let longest = format!("7501;state=done:zzz={}", "a".repeat(4072));
+    let one_more = format!("7501;state=done:zzz={}", "a".repeat(4073));
+    for end in ["\x1b\\", "\x07"] {
+        let ev = feed(&mut t, &format!("\x1b]{longest}{end}"));
+        assert_eq!(statuses(&ev), vec![report(ReportState::Done)], "{end:?}");
+    }
+    // Ended by BEL this one is 4096 bytes, within the protocol's cap, but the terminator is not
+    // known when the report is parsed, so it is held to the lower limit the protocol permits.
+    for end in ["\x1b\\", "\x07"] {
+        assert_eq!(
+            feed(&mut t, &format!("\x1b]{one_more}{end}")),
+            Vec::new(),
+            "{end:?}"
+        );
+    }
+}
+
+#[test]
 fn program_status_query_gets_reply() {
     let mut t = term();
     assert_eq!(writes(&mut t, &osc("7501;?")), STATUS_REPLY);

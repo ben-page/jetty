@@ -12,10 +12,12 @@ use crate::decode::base64_decode;
 /// kinds.
 pub(crate) const CAPABILITY_REPLY: &[u8] = b"\x1b]7501;?\x1b\\";
 
-/// The longest whole sequence, terminator included.
+/// The longest whole sequence, `OSC` through the terminator: the protocol's cap.
 const MAX_SEQUENCE: usize = 4096;
-/// `ESC ] 7501 ;` and `ESC \` around the payload. A BEL-terminated sequence is measured as if
-/// it ended in `ESC \`, one byte stricter than the protocol.
+/// `ESC ] 7501 ;` and `ESC \` around the payload. The engine reports the payload without its
+/// terminator, so every report is measured as if it ended in `ESC \`: the payload limit is 4087
+/// bytes, and a report ended by BEL is held to a cap one byte lower than the protocol's, a lower
+/// limit the protocol lets a terminal choose.
 const FRAMING: usize = b"\x1b]7501;".len() + b"\x1b\\".len();
 /// The longest decoded title, in bytes.
 const MAX_STATUS_TITLE_BYTES: usize = 192;
