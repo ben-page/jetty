@@ -106,9 +106,9 @@ mod tests {
     #[test]
     fn workspaces_iterate_in_id_order_and_detached_follows_detach_order() {
         let mut m = Model::new(vec![]);
-        let (ws1, _) = m.attach_window(w(1), 1).unwrap();
-        let (ws2, _) = m.attach_window(w(2), 1).unwrap();
-        let (ws3, _) = m.attach_window(w(3), 1).unwrap();
+        let (ws1, _) = m.attach_window(w(1)).unwrap();
+        let (ws2, _) = m.attach_window(w(2)).unwrap();
+        let (ws3, _) = m.attach_window(w(3)).unwrap();
         m.detach_window(w(3), 5);
         m.detach_window(w(1), 6);
         assert_eq!(m.detached(), [ws3, ws1]);
@@ -119,8 +119,8 @@ mod tests {
     #[test]
     fn workspace_of_finds_tab_and_scratch_terminals() {
         let mut m = Model::new(vec![]);
-        let (ws, _) = m.attach_window(w(1), 1).unwrap();
-        let (other, _) = m.attach_window(w(2), 1).unwrap();
+        let (ws, _) = m.attach_window(w(1)).unwrap();
+        let (other, _) = m.attach_window(w(2)).unwrap();
         let first = first_terminal(&m, ws);
         let split = spawned(&m.split(ws, first, SplitDir::Right, None))[0];
         let tab2 = spawned(&m.new_tab(ws, None))[0];
@@ -137,7 +137,7 @@ mod tests {
     #[test]
     fn set_attention_changes_once() {
         let mut m = Model::new(vec![]);
-        let (ws, _) = m.attach_window(w(1), 1).unwrap();
+        let (ws, _) = m.attach_window(w(1)).unwrap();
         let t = first_terminal(&m, ws);
         assert_eq!(m.terminal(t).unwrap().attention, Attention::Normal);
         assert_eq!(
@@ -155,7 +155,7 @@ mod tests {
     #[test]
     fn reveal_selects_the_tab_and_focuses_the_split_pane() {
         let mut m = Model::new(vec![]);
-        let (ws, _) = m.attach_window(w(1), 1).unwrap();
+        let (ws, _) = m.attach_window(w(1)).unwrap();
         m.new_tab(ws, None);
         let t3 = spawned(&m.new_tab(ws, None))[0];
         let right = spawned(&m.split(ws, t3, SplitDir::Right, None))[0];
@@ -171,7 +171,7 @@ mod tests {
     #[test]
     fn reveal_shows_a_hidden_scratch() {
         let mut m = Model::new(vec![]);
-        let (ws, _) = m.attach_window(w(1), 1).unwrap();
+        let (ws, _) = m.attach_window(w(1)).unwrap();
         m.new_tab(ws, None);
         let s = spawned(&m.toggle_scratch(ws, None))[0];
         m.toggle_scratch(ws, None);
@@ -188,7 +188,7 @@ mod tests {
     #[test]
     fn reveal_refuses_unknown_and_exited_terminals() {
         let mut m = Model::new(vec![]);
-        let (ws, _) = m.attach_window(w(1), 1).unwrap();
+        let (ws, _) = m.attach_window(w(1)).unwrap();
         let t = first_terminal(&m, ws);
         assert_eq!(m.reveal(TerminalId::from(999)), None);
         m.new_tab(ws, None);
@@ -199,7 +199,7 @@ mod tests {
     #[test]
     fn reveal_in_a_detached_workspace_changes_the_model_only() {
         let mut m = Model::new(vec![]);
-        let (ws, _) = m.attach_window(w(1), 1).unwrap();
+        let (ws, _) = m.attach_window(w(1)).unwrap();
         let t2 = spawned(&m.new_tab(ws, None))[0];
         m.select_tab(ws, 0);
         m.detach_window(w(1), 5);
@@ -221,7 +221,7 @@ mod tests {
     #[test]
     fn a_reopen_into_a_repo_workspace_leaves_no_empty_workspace() {
         let mut m = Model::new(vec![]);
-        let (ws, _) = m.attach_window(w(1), 1).unwrap();
+        let (ws, _) = m.attach_window(w(1)).unwrap();
         let sid = closed(&mut m, ws);
         let git = ctx("/r/jetty").git.unwrap();
         let count = m.workspaces().count();
@@ -247,7 +247,7 @@ mod tests {
     #[test]
     fn reopen_closed_detached_makes_a_detached_workspace() {
         let mut m = Model::new(vec![]);
-        let (ws, _) = m.attach_window(w(1), 1).unwrap();
+        let (ws, _) = m.attach_window(w(1)).unwrap();
         let sid = closed(&mut m, ws);
         let (new, fx) = m.reopen_closed_detached(sid, false, None, 9).unwrap();
         assert_ne!(new, ws);
@@ -269,7 +269,7 @@ mod tests {
         assert_eq!(m.recently_closed(), []);
 
         let mut m = Model::new(vec![]);
-        let (ws, _) = m.attach_window(w(1), 1).unwrap();
+        let (ws, _) = m.attach_window(w(1)).unwrap();
         let sid = closed(&mut m, ws);
         let (new, fx) = m.reopen_closed_detached(sid, true, None, 9).unwrap();
         let t = first_terminal(&m, new);
@@ -282,7 +282,7 @@ mod tests {
     #[test]
     fn reopen_closed_detached_honours_the_launch_like_reopen_closed() {
         let mut m = Model::new(vec![]);
-        let (ws, _) = m.attach_window(w(1), 1).unwrap();
+        let (ws, _) = m.attach_window(w(1)).unwrap();
         let sid = closed(&mut m, ws);
         let launch = profile_launch(&["claude"]);
         let (new, fx) = m
@@ -307,7 +307,7 @@ mod tests {
     #[test]
     fn reopen_closed_detached_unknown_session_changes_nothing() {
         let mut m = Model::new(vec![]);
-        let (ws, _) = m.attach_window(w(1), 1).unwrap();
+        let (ws, _) = m.attach_window(w(1)).unwrap();
         let before = m.workspaces().count();
         assert_eq!(
             m.reopen_closed_detached(SessionId::from(77), false, None, 9),

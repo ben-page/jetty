@@ -78,7 +78,7 @@ mod tests {
     #[test]
     fn end_the_last_workspace_lets_the_server_exit() {
         let mut m = Model::new(vec![]);
-        let (ws, _) = m.attach_window(w(1), 1).unwrap();
+        let (ws, _) = m.attach_window(w(1)).unwrap();
         let fx = m.end_workspace(ws, 9);
         assert!(fx.contains(&Effect::ServerMayExit));
         assert!(m.should_exit(0));

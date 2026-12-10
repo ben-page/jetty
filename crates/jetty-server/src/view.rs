@@ -327,7 +327,7 @@ mod tests {
     fn view_uses_custom_then_terminal_title_and_flat_layout() {
         let board = board();
         let mut m = Model::new(Vec::new());
-        let (ws, _) = m.attach_window(WindowId::from(100), 0).unwrap();
+        let (ws, _) = m.attach_window(WindowId::from(100)).unwrap();
         let t = active_terminal(&m, ws);
         m.set_title(t, "vim".into());
         m.split(ws, t, SplitDir::Down, None);
@@ -358,7 +358,7 @@ mod tests {
     fn tab_title_falls_back_to_the_folder_then_terminal() {
         let board = board();
         let mut m = Model::new(Vec::new());
-        let (ws, _) = m.attach_window(WindowId::from(100), 0).unwrap();
+        let (ws, _) = m.attach_window(WindowId::from(100)).unwrap();
         let t = active_terminal(&m, ws);
         let title = |m: &Model, io: Option<&str>| {
             let io = io.map(str::to_owned);
@@ -392,7 +392,7 @@ mod tests {
         use jetty_protocol::BranchView;
 
         let mut m = Model::new(Vec::new());
-        let (ws, _) = m.attach_window(WindowId::from(100), 0).unwrap();
+        let (ws, _) = m.attach_window(WindowId::from(100)).unwrap();
         let first = active_terminal(&m, ws);
         m.new_tab(ws, None);
         let second = active_terminal(&m, ws);
@@ -555,7 +555,7 @@ mod tests {
 
         let mut board = board();
         let mut m = Model::new(Vec::new());
-        let (ws, _) = m.attach_window(WindowId::from(100), 0).unwrap();
+        let (ws, _) = m.attach_window(WindowId::from(100)).unwrap();
         let t = active_terminal(&m, ws);
         board.register(t, Duration::ZERO);
         m.set_cwd(t, "/srv/proj".into());
@@ -621,7 +621,7 @@ mod tests {
         use std::time::Duration;
 
         let mut m = Model::new(Vec::new());
-        let (ws, _) = m.attach_window(WindowId::from(100), 0).unwrap();
+        let (ws, _) = m.attach_window(WindowId::from(100)).unwrap();
         let a = active_terminal(&m, ws);
         m.split(ws, a, SplitDir::Down, None);
         m.toggle_scratch(ws, None);

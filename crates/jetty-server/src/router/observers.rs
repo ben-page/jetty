@@ -267,7 +267,6 @@ impl Router {
             }
             AttachTo::Default => self.model.attach_window_with(
                 w,
-                now_unix(),
                 launch.and_then(path_of),
                 launch.map_or_default(launch_of),
             ),

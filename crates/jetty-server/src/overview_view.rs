@@ -144,8 +144,8 @@ mod tests {
     #[test]
     fn view_lists_shown_and_detached_workspaces() {
         let mut m = Model::new(Vec::new());
-        let (shown, _) = m.attach_window(WindowId::from(1), 10).unwrap();
-        let (gone, _) = m.attach_window(WindowId::from(2), 10).unwrap();
+        let (shown, _) = m.attach_window(WindowId::from(1)).unwrap();
+        let (gone, _) = m.attach_window(WindowId::from(2)).unwrap();
         m.new_tab(gone, None);
         m.detach_window(WindowId::from(2), 42);
         m.rename_workspace(gone, "later".into());
@@ -176,7 +176,7 @@ mod tests {
     #[test]
     fn view_carries_status_attention_and_looking() {
         let mut m = Model::new(Vec::new());
-        let (ws, _) = m.attach_window(WindowId::from(1), 10).unwrap();
+        let (ws, _) = m.attach_window(WindowId::from(1)).unwrap();
         let a = active(&m, ws);
         m.split(ws, a, SplitDir::Right, None);
         let b = active(&m, ws);
@@ -228,7 +228,7 @@ mod tests {
     #[test]
     fn scratch_terminal_is_listed_separately() {
         let mut m = Model::new(Vec::new());
-        let (ws, _) = m.attach_window(WindowId::from(1), 10).unwrap();
+        let (ws, _) = m.attach_window(WindowId::from(1)).unwrap();
         let first = active(&m, ws);
         m.toggle_scratch(ws, None);
         let scratch = m

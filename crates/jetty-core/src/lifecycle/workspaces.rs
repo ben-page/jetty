@@ -452,7 +452,7 @@ mod tests {
         // `b` adopts; a second workspace with the same repo may not.
         let tb = first_terminal(&m, b);
         m.set_context(tb, ctx("/r/jetty"));
-        let (c, _) = m.attach_window(w(3), 1).unwrap();
+        let (c, _) = m.attach_window(w(3)).unwrap();
         let tc = first_terminal(&m, c);
         m.set_context(tc, ctx("/r/jetty"));
         assert_ne!(m.adopt_repo(b), NONE);
@@ -700,7 +700,7 @@ mod tests {
     #[test]
     fn switch_to_a_detached_workspace() {
         let (mut m, a, b) = two_windows();
-        let (c, _) = m.attach_window(w(3), 1).unwrap();
+        let (c, _) = m.attach_window(w(3)).unwrap();
         m.detach_window(w(3), 2);
         let fx = m.toggle_scratch(a, None);
         let scr = spawned(&fx)[0];
@@ -716,7 +716,7 @@ mod tests {
         let new = m.workspace(c).unwrap();
         assert_eq!(new.shown_in, Some(w(1)));
         assert_eq!(new.detached_at, None);
-        let (next, _) = m.attach_window(w(4), 11).unwrap();
+        let (next, _) = m.attach_window(w(4)).unwrap();
         assert_eq!(next, a);
         assert_ne!(next, b);
     }
@@ -736,7 +736,7 @@ mod tests {
         assert!(!m.workspace(b).unwrap().scratch.unwrap().shown);
         assert_eq!(m.workspace(a).unwrap().detached_at, None);
         // No detached workspace appeared.
-        let (fresh, _) = m.attach_window(w(3), 11).unwrap();
+        let (fresh, _) = m.attach_window(w(3)).unwrap();
         assert_ne!(fresh, a);
         assert_ne!(fresh, b);
     }
@@ -746,7 +746,7 @@ mod tests {
         let (mut m, a, _b) = two_windows();
         assert!(m.switch_window(w(1), a, 5).is_none());
         assert!(m.switch_window(w(1), WorkspaceId::from(999), 5).is_none());
-        let (c, _) = m.attach_window(w(3), 1).unwrap();
+        let (c, _) = m.attach_window(w(3)).unwrap();
         m.detach_window(w(3), 2);
         assert!(m.switch_window(w(9), c, 5).is_none());
         assert!(

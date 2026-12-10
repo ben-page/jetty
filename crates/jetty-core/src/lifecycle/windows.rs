@@ -5,32 +5,6 @@ use crate::ids::{TabId, WindowId, WorkspaceId};
 use crate::model::Launch;
 
 impl Model {
-    /// Moves `tab` out of `from` into a new detached workspace for a new
-    /// window. `None` (and no change) when `from` or `tab` is unknown or `tab`
-    /// is `from`'s only tab.
-    pub fn move_tab_to_new_workspace(
-        &mut self,
-        from: WorkspaceId,
-        tab: TabId,
-        now_unix: u64,
-    ) -> Option<(WorkspaceId, Vec<Effect>)> {
-        checked!(self, {
-            let src = self.workspaces.get(&from)?;
-            if src.tabs.len() < 2 || !src.tabs.iter().any(|t| t.id == tab) {
-                return None;
-            }
-            let moved = self.take_tab(from, tab)?;
-            let ws = self.create_workspace(None, Some(now_unix));
-            if let Some(wk) = self.workspaces.get_mut(&ws) {
-                wk.tabs.push(moved);
-            }
-            Some((
-                ws,
-                vec![Effect::WorkspaceChanged(from), Effect::WorkspaceChanged(ws)],
-            ))
-        })
-    }
-
     /// Moves `tab` from `from` to `to` at `index` (clamped; `None` appends) and
     /// makes it `to`'s active tab. Refused (no effects) when either is
     /// unknown, `from == to`, or `tab` is not in `from`. A source left with no
@@ -127,7 +101,7 @@ mod tests {
     use crate::ids::{TabId, WorkspaceId};
     use crate::layout::SplitDir;
     use crate::lifecycle::test_support::{first_terminal, spawned, two_windows, w};
-    use crate::lifecycle::{Effect, Model};
+    use crate::lifecycle::{Effect, Model, WorkspaceDest};
     use crate::model::Launch;
 
     const NONE: [Effect; 0] = [];
@@ -140,7 +114,7 @@ mod tests {
     fn move_tab_to_new_workspace_creates_a_detached_workspace() {
         let (mut m, a, b) = two_windows();
         let tab = tab_ids(&m, a)[1];
-        let (ws, fx) = m.move_tab_to_new_workspace(a, tab, 5).unwrap();
+        let (ws, fx) = m.move_tab_to(a, tab, WorkspaceDest::New, 5).unwrap();
         let wk = m.workspace(ws).unwrap();
         assert_ne!(wk.name, m.workspace(a).unwrap().name);
         assert_ne!(wk.name, m.workspace(b).unwrap().name);
@@ -154,8 +128,8 @@ mod tests {
     fn moved_tab_workspace_waits_detached_for_its_window() {
         let (mut m, a, _b) = two_windows();
         let tab = tab_ids(&m, a)[1];
-        let (ws, _) = m.move_tab_to_new_workspace(a, tab, 5).unwrap();
-        let (got, _) = m.attach_window(w(9), 6).unwrap();
+        let (ws, _) = m.move_tab_to(a, tab, WorkspaceDest::New, 5).unwrap();
+        let (got, _) = m.attach_window(w(9)).unwrap();
         assert_eq!(got, ws);
         assert_eq!(m.workspace(ws).unwrap().shown_in, Some(w(9)));
     }
@@ -165,19 +139,19 @@ mod tests {
         let (mut m, _a, b) = two_windows();
         let tab = tab_ids(&m, b)[0];
         let before = m.workspace(b).unwrap().clone();
-        assert!(m.move_tab_to_new_workspace(b, tab, 5).is_none());
+        assert!(m.move_tab_to(b, tab, WorkspaceDest::New, 5).is_none());
         assert_eq!(m.workspace(b), Some(&before));
         assert!(
-            m.move_tab_to_new_workspace(b, TabId::from(999), 5)
+            m.move_tab_to(b, TabId::from(999), WorkspaceDest::New, 5)
                 .is_none()
         );
         assert!(
-            m.move_tab_to_new_workspace(WorkspaceId::from(999), tab, 5)
+            m.move_tab_to(WorkspaceId::from(999), tab, WorkspaceDest::New, 5)
                 .is_none()
         );
         // No workspace was created: the next attach adds exactly one.
         let before = m.workspaces.len();
-        m.attach_window(w(9), 6).unwrap();
+        m.attach_window(w(9)).unwrap();
         assert_eq!(m.workspaces.len(), before + 1);
     }
 
@@ -186,7 +160,7 @@ mod tests {
         type Attach = fn(&mut Model, WorkspaceId) -> bool;
         let calls: [(&str, Attach); 4] = [
             ("attach_window_with", |m, _| {
-                m.attach_window_with(w(1), 5, Some("/x".into()), Launch::default())
+                m.attach_window_with(w(1), Some("/x".into()), Launch::default())
                     .is_none()
             }),
             ("attach_window_to", |m, c| {
@@ -196,12 +170,12 @@ mod tests {
                 m.attach_window_to_new(w(1), None, Launch::default())
                     .is_none()
             }),
-            ("attach_window", |m, _| m.attach_window(w(1), 5).is_none()),
+            ("attach_window", |m, _| m.attach_window(w(1)).is_none()),
         ];
         for (name, attach) in calls {
             // Window 1 shows `a`; `c` waits detached, so each call has a workspace it could take.
             let (mut m, a, _b) = two_windows();
-            let (c, _) = m.attach_window(w(3), 1).unwrap();
+            let (c, _) = m.attach_window(w(3)).unwrap();
             m.detach_window(w(3), 2);
             let before = (m.workspaces.clone(), m.detached.clone(), m.terminals.len());
             assert!(attach(&mut m, c), "{name} was not refused");
@@ -251,7 +225,7 @@ mod tests {
         assert!(m.workspace(b).is_none());
         assert!(fx.contains(&Effect::WorkspaceChanged(a)));
         // Not left in the detached list: a later attach creates a fresh workspace.
-        let (fresh, _) = m.attach_window(w(3), 6).unwrap();
+        let (fresh, _) = m.attach_window(w(3)).unwrap();
         assert_ne!(fresh, b);
         assert_ne!(fresh, a);
         assert_eq!(m.workspace(fresh).unwrap().tabs.len(), 1);
@@ -291,7 +265,7 @@ mod tests {
     #[test]
     fn move_to_same_or_unknown_workspace_is_refused() {
         let (mut m, a, b) = two_windows();
-        let (c, _) = m.attach_window(w(3), 1).unwrap();
+        let (c, _) = m.attach_window(w(3)).unwrap();
         let tab_a = tab_ids(&m, a)[0];
         let tab_c = tab_ids(&m, c)[0];
         assert_eq!(m.move_tab_to_workspace(a, tab_a, a, None, 5), NONE);
@@ -308,7 +282,7 @@ mod tests {
     #[test]
     fn attach_window_to_takes_a_detached_workspace_only() {
         let (mut m, a, b) = two_windows();
-        let (c, _) = m.attach_window(w(3), 1).unwrap();
+        let (c, _) = m.attach_window(w(3)).unwrap();
         m.detach_window(w(3), 7);
         assert!(m.attach_window_to(w(4), a).is_none());
         assert!(m.attach_window_to(w(4), WorkspaceId::from(999)).is_none());
@@ -317,7 +291,7 @@ mod tests {
         let wk = m.workspace(c).unwrap();
         assert_eq!(wk.shown_in, Some(w(4)));
         assert_eq!(wk.detached_at, None);
-        let (fresh, _) = m.attach_window(w(5), 8).unwrap();
+        let (fresh, _) = m.attach_window(w(5)).unwrap();
         assert_ne!(fresh, c);
         assert_ne!(fresh, b);
     }
@@ -325,9 +299,9 @@ mod tests {
     #[test]
     fn attach_window_to_new_creates_a_fresh_workspace_never_a_detached_one() {
         let mut m = Model::new(vec![]);
-        m.attach_window(w(1), 1).unwrap();
-        let (two, _) = m.attach_window(w(2), 1).unwrap();
-        let (three, _) = m.attach_window(w(3), 1).unwrap();
+        m.attach_window(w(1)).unwrap();
+        let (two, _) = m.attach_window(w(2)).unwrap();
+        let (three, _) = m.attach_window(w(3)).unwrap();
         let only = tab_ids(&m, two)[0];
         m.close_tab(two, only, 2);
         m.detach_window(w(3), 3);
@@ -351,7 +325,7 @@ mod tests {
         }));
         assert!(fx.contains(&Effect::WorkspaceChanged(fresh)));
         assert_eq!(m.workspace(three).unwrap().shown_in, None);
-        let (later, _) = m.attach_window(w(5), 4).unwrap();
+        let (later, _) = m.attach_window(w(5)).unwrap();
         assert_eq!(later, three);
     }
 
@@ -379,14 +353,14 @@ mod tests {
     #[test]
     fn attach_window_with_reattaching_a_detached_workspace_spawns_nothing() {
         let mut m = Model::new(vec![]);
-        let (ws, _) = m.attach_window(w(1), 1).unwrap();
+        let (ws, _) = m.attach_window(w(1)).unwrap();
         m.detach_window(w(1), 2);
         let launch = Launch {
             command: vec!["claude".into()],
             ..Launch::default()
         };
         let (again, fx) = m
-            .attach_window_with(w(2), 3, Some("/x".into()), launch)
+            .attach_window_with(w(2), Some("/x".into()), launch)
             .unwrap();
         assert_eq!(again, ws);
         assert_eq!(spawned(&fx), vec![]);
@@ -396,7 +370,7 @@ mod tests {
     fn attach_window_with_starts_a_new_workspace_in_cwd() {
         let mut m = Model::new(vec![]);
         let (_, fx) = m
-            .attach_window_with(w(1), 1, Some("/work".into()), Launch::default())
+            .attach_window_with(w(1), Some("/work".into()), Launch::default())
             .unwrap();
         let cwds: Vec<_> = fx
             .iter()

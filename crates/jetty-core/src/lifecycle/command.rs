@@ -51,7 +51,7 @@ mod tests {
 
     fn two_tabs() -> (Model, WorkspaceId, TerminalId) {
         let mut m = Model::new(vec![]);
-        let (ws, _) = m.attach_window(w(1), 1).unwrap();
+        let (ws, _) = m.attach_window(w(1)).unwrap();
         m.new_tab(ws, Some("/proj".into()));
         let t = m.workspace(ws).unwrap().tabs[1].layout.terminals()[0];
         (m, ws, t)
@@ -168,7 +168,7 @@ mod tests {
     #[test]
     fn close_records_the_profile() {
         let mut m = Model::new(vec![]);
-        let (ws, _) = m.attach_window(w(1), 1).unwrap();
+        let (ws, _) = m.attach_window(w(1)).unwrap();
         let fx = m.new_tab_with(ws, None, profile_launch(&["claude"]));
         m.close_terminal(spawned(&fx)[0], 5);
         assert_eq!(

@@ -309,7 +309,6 @@ mod tests {
         "move_terminal_to_workspace",
         "move_tab_to",
         "move_tab_to_workspace",
-        "move_tab_to_new_workspace",
         "switch_window",
         "switch_window_to_new",
     ];
@@ -394,11 +393,11 @@ mod tests {
             nonce: Some("n".into()),
         };
         match op {
-            "attach_window" => drop(m.attach_window(a.w, a.now)),
-            "attach_window_with" => drop(m.attach_window_with(a.w, a.now, a.cwd, a.launch)),
+            "attach_window" => drop(m.attach_window(a.w)),
+            "attach_window_with" => drop(m.attach_window_with(a.w, a.cwd, a.launch)),
             "attach_window_to" => drop(m.attach_window_to(a.w, a.ws)),
             "attach_window_to_new" => drop(m.attach_window_to_new(a.w, a.cwd, a.launch)),
-            "detach_window" => drop(m.detach_window(a.w, a.now)),
+            "detach_window" => m.detach_window(a.w, a.now),
             "new_tab" => drop(m.new_tab(a.ws, a.cwd)),
             "new_tab_with" => drop(m.new_tab_with(a.ws, a.cwd, a.launch)),
             "split" => drop(m.split(a.ws, a.t, a.dir, a.cwd)),
@@ -442,7 +441,6 @@ mod tests {
             "move_tab_to_workspace" => {
                 drop(m.move_tab_to_workspace(a.ws, a.tab, a.ws2, a.yes.then_some(a.index), a.now));
             }
-            "move_tab_to_new_workspace" => drop(m.move_tab_to_new_workspace(a.ws, a.tab, a.now)),
             "switch_window" => drop(m.switch_window(a.w, a.ws2, a.now)),
             "switch_window_to_new" => drop(m.switch_window_to_new(a.w, a.cwd, a.launch, a.now)),
             other => panic!("no operation {other}"),

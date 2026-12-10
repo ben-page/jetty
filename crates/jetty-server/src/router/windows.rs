@@ -9,7 +9,7 @@
 
 use std::time::{Duration, Instant};
 
-use jetty_core::{Effect, TabId, WindowId, WorkspaceId};
+use jetty_core::{Effect, TabId, WindowId, WorkspaceDest, WorkspaceId};
 use jetty_protocol::ServerMsg;
 
 use super::commands::index_of;
@@ -49,7 +49,10 @@ impl Router {
         let Some(ws) = self.model.workspace_of_tab(tab) else {
             return;
         };
-        let Some((new, fx)) = self.model.move_tab_to_new_workspace(ws, tab, now_unix()) else {
+        let Some((new, fx)) = self
+            .model
+            .move_tab_to(ws, tab, WorkspaceDest::New, now_unix())
+        else {
             return;
         };
         self.apply(fx);

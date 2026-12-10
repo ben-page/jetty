@@ -127,7 +127,7 @@ mod tests {
         use crate::model::AgentInfo;
 
         let mut m = Model::new(Vec::new());
-        let (ws, _) = m.attach_window(WindowId::from(1), 1).unwrap();
+        let (ws, _) = m.attach_window(WindowId::from(1)).unwrap();
         m.new_tab(ws, None);
         let wk = m.workspace(ws).expect("workspace");
         let (plain, agent) = (

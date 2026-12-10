@@ -501,9 +501,7 @@ impl Router {
                 self.attach_observer(link);
                 return;
             }
-            _ => self
-                .model
-                .attach_window_with(w, now_unix(), launch_path, launch),
+            _ => self.model.attach_window_with(w, launch_path, launch),
         };
         // A new connection's window id is fresh, so only a workspace shown elsewhere or gone is refused here.
         let Some((ws, fx)) = attached else {
@@ -571,8 +569,10 @@ impl Router {
         let terms = self.clients.get(&w).map_or_default(|c| c.terms.clone());
         self.observe_cwds(&terms);
         if self.remove_client(w) {
-            let fx = self.model.detach_window(w, now_unix());
-            self.apply(fx);
+            self.model.detach_window(w, now_unix());
+            // The workspace is detached now: other windows' lists and the Overview show it so.
+            self.overview_dirty = true;
+            self.publish_workspaces();
         }
     }
 
