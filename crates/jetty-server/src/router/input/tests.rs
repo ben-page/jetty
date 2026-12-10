@@ -42,18 +42,16 @@ impl Fixture {
             .first()
             .copied()
             .expect("window 1's terminal");
-        r.terms[&term]
-            .state()
-            .lock()
-            .feed(modes, Instant::now(), &mut EventBatch::new());
-        Self {
+        let f = Self {
             r,
             written,
             term,
             // The status and busy polls stay out of these turns.
             poll: Instant::now() + test_support::LIVENESS,
             _guards: [g1, g2],
-        }
+        };
+        f.feed(modes);
+        f
     }
 
     fn turn(&mut self, msg: RouterMsg) {
@@ -66,12 +64,41 @@ impl Fixture {
 
     /// Window 1 reports `kind` of the left button at (`col`, `row`).
     fn mouse(&mut self, kind: MouseKind, col: u16, row: u16) {
+        self.mouse_from(1, kind, col, row);
+    }
+
+    /// `window` reports `kind` of the left button at (`col`, `row`) to the
+    /// terminal.
+    fn mouse_from(&mut self, window: u64, kind: MouseKind, col: u16, row: u16) {
         let mut event = MouseEvent::default();
         event.kind = kind;
         event.col = col;
         event.row = row;
         let term = TerminalId::from(self.term.get());
-        self.from(1, ClientMsg::Mouse { term, event });
+        self.from(window, ClientMsg::Mouse { term, event });
+    }
+
+    /// Feeds `modes` to the terminal, as its program would print them.
+    fn feed(&self, modes: &[u8]) {
+        self.r.terms[&self.term]
+            .state()
+            .lock()
+            .feed(modes, Instant::now(), &mut EventBatch::new());
+    }
+
+    /// Window 1 switches to a new workspace.
+    fn switch_window_1(&mut self) {
+        self.from(
+            1,
+            ClientMsg::SwitchWorkspace {
+                to: AttachTo::NewWorkspace { cwd_from: None },
+                launch: None,
+            },
+        );
+        assert!(
+            !self.r.clients[&w(1)].terms.contains(&self.term),
+            "no switch"
+        );
     }
 
     /// What the terminal was written since the last call, as text.
@@ -152,15 +179,8 @@ fn a_held_press_is_released_when_its_window_switches_workspace() {
     let mut f = Fixture::new();
     f.hold();
 
-    f.from(
-        1,
-        ClientMsg::SwitchWorkspace {
-            to: AttachTo::NewWorkspace { cwd_from: None },
-            launch: None,
-        },
-    );
+    f.switch_window_1();
 
-    assert!(!f.r.clients[&w(1)].terms.contains(&f.term), "no switch");
     assert_eq!(f.take_written(), RELEASE);
     assert!(f.r.held_presses.is_empty(), "the press is still held");
 }
@@ -188,17 +208,23 @@ fn a_released_press_is_not_released_again_when_its_tab_moves() {
     assert_eq!(f.take_written(), "", "a second release");
 }
 
+/// Reporting turns on after the unreported press: a press held anyway would
+/// be released (and written) when the tab moves.
 #[test]
 fn without_mouse_reporting_a_press_is_not_held() {
     let mut f = Fixture::with_modes(b"");
     f.mouse(MouseKind::Press, 1, 1);
     assert!(f.r.held_presses.is_empty(), "an unreported press is held");
+    f.feed(b"\x1b[?1000h\x1b[?1006h");
 
     f.move_tab_to_window_2();
 
-    assert_eq!(f.take_written(), "");
+    assert_eq!(f.take_written(), "", "an unreported press was released");
 }
 
+/// The exit removes the terminal's handle before the release check, so no
+/// write is possible: what this pins is that the check neither panics on
+/// the missing terminal nor keeps its press.
 #[test]
 fn a_held_press_whose_terminal_exits_is_dropped_unwritten() {
     let mut f = Fixture::new();
@@ -206,6 +232,37 @@ fn a_held_press_whose_terminal_exits_is_dropped_unwritten() {
 
     f.turn(RouterMsg::TermExited(f.term, Some(0)));
 
-    assert_eq!(f.take_written(), "");
     assert!(f.r.held_presses.is_empty(), "the press is still held");
+}
+
+/// A terminal stopped after a panic is being killed: its lost press is
+/// dropped, not encoded by the engine that panicked.
+#[test]
+fn a_held_press_on_a_stopped_terminal_is_dropped_unwritten() {
+    let mut f = Fixture::new();
+    f.hold();
+    f.r.stopped.insert(f.term);
+
+    f.move_tab_to_window_2();
+
+    assert_eq!(f.take_written(), "", "a stopped terminal was written");
+    assert!(f.r.held_presses.is_empty(), "the press is still held");
+}
+
+/// A stale release or move from a window that cannot reach the terminal
+/// (here window 2, which shows another workspace) is refused: window 1's
+/// press stays held at its cell and is released when window 1 loses the
+/// terminal.
+#[test]
+fn mouse_input_from_a_window_without_reach_leaves_a_held_press_alone() {
+    let mut f = Fixture::new();
+    f.hold();
+
+    f.mouse_from(2, MouseKind::Release, 6, 0);
+    f.mouse_from(2, MouseKind::Move, 7, 0);
+
+    assert_eq!(f.take_written(), "", "window 2 reached the terminal");
+    assert!(!f.r.held_presses.is_empty(), "window 2 ended the press");
+    f.switch_window_1();
+    assert_eq!(f.take_written(), RELEASE);
 }
