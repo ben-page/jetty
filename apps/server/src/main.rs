@@ -5,6 +5,14 @@
 //! `$XDG_STATE_HOME/jetty/server.log`) and returns at once. With
 //! `--foreground` it serves until no terminals and no clients remain.
 //!
+//! The daemonized server's log is size-capped: over 1 MiB at a start, and
+//! over 8 MiB within a run (unless its path is not UTF-8), it becomes
+//! `server.log.1`. Only the log lines
+//! (tracing) follow a rotation within a run; the process's stderr, where
+//! panic output and the tray helper's output go, is not rotated: after the
+//! first rotation it is `server.log.1`, after the next an unlinked file,
+//! until the server restarts.
+//!
 //! `SIGTERM` (also `SIGINT` and `SIGHUP`) ends everything as Quit and End
 //! Everything does: sessions go to Recently closed and the server exits. A
 //! newer client relies on this to restart an older server (ADR-0015). A
@@ -339,8 +347,10 @@ fn helper_enabled(value: Option<&str>) -> bool {
 }
 
 /// Starts `jetty-tray` from this executable's directory, with no stdin or
-/// stdout and the server's stderr (the server log when daemonized), and
-/// reports its end.
+/// stdout and the server's stderr, and reports its end. When daemonized that
+/// stderr is the log as the server started it, which run rotation does not
+/// follow (see [`RotatingLog`]): `server.log.1` after the first rotation, an
+/// unlinked file after the next.
 struct TrayLauncher;
 
 impl HelperLauncher for TrayLauncher {
@@ -446,14 +456,18 @@ fn run_log(log: &ForegroundLog<'_>) -> Option<RotatingLog> {
 
 /// The daemonized server's tracing writer: appends to the log and, when a write would take it
 /// past `max` bytes, renames it to `<path>.1` (replacing an older one) and starts a new private
-/// log. The process's stderr (panic output, the tray helper's inherited stderr) keeps its
-/// original handle, which after a rotation points at `<path>.1`. A rotation that fails keeps
-/// appending to the current file, and tries again after another `max` bytes. A rotation checks
-/// that `path` still names the file it holds: if `path` is gone or names another file (say
-/// another start rotated the log and made a new one), it renames nothing and reopens `path`, so
-/// it never moves a file it does not hold over `<path>.1`. So if the rename succeeds but the new
-/// log cannot be opened, lines keep going to the old handle, now `<path>.1`, until the next
-/// rotation attempt (after `max` more bytes) opens `path` again.
+/// log. Only this writer rotates: the process's stderr (and stdout) is not rotated. It keeps the
+/// handle `daemonize` opened, so after the first rotation it is `<path>.1`, and after the next
+/// it is an unlinked file, out of sight and uncapped, that holds its disk space until the server
+/// restarts. What reaches stderr is panic output (the panic hook's message) and the tray
+/// helper's inherited stderr; the router's own panics still reach the log, as tracing lines.
+///
+/// A rotation that fails keeps appending to the current file, and tries again after another
+/// `max` bytes. A rotation checks that `path` still names the file it holds: if `path` is gone
+/// or names another file (say another start rotated the log and made a new one), it renames
+/// nothing and reopens `path`, so it never moves a file it does not hold over `<path>.1`. So if
+/// the rename succeeds but the new log cannot be opened, lines keep going to the old handle, now
+/// `<path>.1`, until the next rotation attempt (after `max` more bytes) opens `path` again.
 struct RotatingLog {
     path: PathBuf,
     max: u64,
