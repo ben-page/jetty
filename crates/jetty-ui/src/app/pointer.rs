@@ -199,8 +199,10 @@ impl ClientApp {
     /// Reports the release of the press held for report button `i`, to the
     /// terminal that got the press: at the cell of that terminal under `pos`
     /// (clamped to its grid, whichever pane `pos` is over), else at the last
-    /// cell reported for the press. A press whose terminal is gone is
-    /// forgotten.
+    /// cell reported for the press. A press whose terminal is gone from this
+    /// window (closed, or moved to another window or workspace) is
+    /// forgotten: the server releases a press whose terminal left the
+    /// window's reach.
     fn release_reported(&mut self, i: usize, pos: Option<Pos2>, mods: Modifiers) {
         let Some(press) = self.reported.get_mut(i).and_then(Option::take) else {
             return;
