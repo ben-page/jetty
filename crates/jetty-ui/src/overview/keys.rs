@@ -19,14 +19,21 @@ use super::model::{GroupBy, Place, Row, select_next};
 use super::overlay::{Effect, Focus, OverviewState, SHOW_FILTERS, ToolbarItem};
 use crate::input::{check_paste, is_modifier};
 use crate::input_router::Routed;
-use crate::key_tags::KeypadTag;
+use crate::key_tags::{KeyTagger, KeypadTag};
 use crate::shortcuts::match_action;
 
 impl OverviewState {
     /// Handles one input event; `tag` is the key tagger's for it (a keypad
-    /// press typed into the preview goes as its keypad key). Call
+    /// press typed into the preview goes as its keypad key) and `tagger` the
+    /// tagger itself (the platform's modifiers, Keypad `*`). Call
     /// [`finish_keys`](Self::finish_keys) after the frame's last event.
-    pub(crate) fn key(&mut self, ev: &Event, tag: Option<KeypadTag>, has_workspace: bool) {
+    pub(crate) fn key(
+        &mut self,
+        ev: &Event,
+        tag: Option<KeypadTag>,
+        tagger: &mut KeyTagger,
+        has_workspace: bool,
+    ) {
         if matches!(
             ev,
             Event::Key { pressed: true, .. } | Event::Text(_) | Event::Paste(_)
@@ -39,7 +46,7 @@ impl OverviewState {
         // release owed to the preview, whatever the focus is now.
         let mut routed = Vec::new();
         self.keys.flush_pending(ev, &mut routed);
-        self.keys.owed_release(ev, &mut routed);
+        self.keys.owed_release(ev, tagger, &mut routed);
         self.preview_routed(routed);
         if let Event::Key {
             key: Key::Tab,
@@ -60,7 +67,8 @@ impl OverviewState {
         }
         if self.focus == Focus::Preview {
             let mut routed = Vec::new();
-            self.keys.route(ev, tag, &self.exempt, &[], &mut routed);
+            self.keys
+                .route(ev, tag, tagger, &self.exempt, &[], &mut routed);
             self.preview_routed(routed);
             return;
         }
@@ -155,9 +163,9 @@ impl OverviewState {
 
     /// Sends the preview's key press still waiting for its text, at the end
     /// of the frame.
-    pub(crate) fn finish_keys(&mut self) {
+    pub(crate) fn finish_keys(&mut self, tagger: &mut KeyTagger) {
         let mut routed = Vec::new();
-        self.keys.finish_frame(&mut routed);
+        self.keys.finish_frame(tagger, &mut routed);
         self.preview_routed(routed);
     }
 

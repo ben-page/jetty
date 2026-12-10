@@ -1318,3 +1318,36 @@ fn a_double_click_asks_for_the_word_with_the_configured_word_chars() {
         )]
     );
 }
+
+#[test]
+fn mouse_reports_carry_no_platform_bits() {
+    // The key tap says Super and Num Lock are held; a mouse report keeps egui's three bits (ADR-0033). (Shift would
+    // take the press for a selection.)
+    let tap = crate::key_tags::FakeTap::default();
+    let mut app = stacked_with_panel();
+    app.set_key_tap(Box::new(tap.clone()));
+    let mut v = term_view(80, 24, 0, 0);
+    v.modes.mouse = MouseMode::Click;
+    app.add_term(term(1), v);
+    tap.set_mods(Some(
+        jetty_platform::KeyMods::SUPER.union(jetty_platform::KeyMods::NUM_LOCK),
+    ));
+    app.key_frame(Vec::new());
+    app.take_sent();
+    let at = lane(&app, term(1)).center();
+    app.feed(vec![egui::Event::PointerButton {
+        pos: at,
+        button: PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::ALT,
+    }]);
+    let mods: Vec<u8> = app
+        .take_sent()
+        .iter()
+        .filter_map(|m| match m {
+            ClientMsg::Mouse { term: t, event } if *t == term(1) => Some(event.mods),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(mods, [2], "Alt alone");
+}

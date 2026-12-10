@@ -248,12 +248,12 @@ impl ClientApp {
                 continue;
             }
             if let Some(ov) = &mut self.overview {
-                ov.key(ev, tag, has_workspace);
+                ov.key(ev, tag, &mut self.key_tags, has_workspace);
             }
             self.overview_effects();
         }
         if let Some(ov) = &mut self.overview {
-            ov.finish_keys();
+            ov.finish_keys(&mut self.key_tags);
         }
         self.overview_effects();
         self.events = events;

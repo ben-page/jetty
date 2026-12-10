@@ -1,7 +1,7 @@
 //! Turning egui key events into the portable key events the server's engine encodes, and checking pastes.
 
 use egui::{Key, Modifiers};
-use jetty_platform::KeypadKey;
+use jetty_platform::{KeyMods, KeypadKey};
 use jetty_protocol::{KeyCode, KeyEvent, KeyKind, KeyName, MAX_PASTE};
 
 /// The kitty modifier bits egui knows: 1 Shift, 2 Alt, 4 Ctrl. A mouse report carries only these; a key event
@@ -9,6 +9,19 @@ use jetty_protocol::{KeyCode, KeyEvent, KeyKind, KeyName, MAX_PASTE};
 #[must_use]
 pub fn egui_mod_bits(m: Modifiers) -> u8 {
     u8::from(m.shift) | (u8::from(m.alt) << 1) | (u8::from(m.ctrl) << 2)
+}
+
+/// The kitty modifier bits only the key tap knows: Super 8, Hyper 16, Meta 32, Caps Lock 64 and Num Lock 128, of
+/// `mods` (none when the platform cannot tell). The tap's Shift, Alt and Ctrl are left out: egui's event has its
+/// own (ADR-0033).
+#[must_use]
+pub(crate) fn platform_mod_bits(mods: Option<KeyMods>) -> u8 {
+    const PLATFORM_ONLY: KeyMods = KeyMods::SUPER
+        .union(KeyMods::HYPER)
+        .union(KeyMods::META)
+        .union(KeyMods::CAPS_LOCK)
+        .union(KeyMods::NUM_LOCK);
+    mods.map_or(0, |m| m.bits() & PLATFORM_ONLY.bits())
 }
 
 /// Why a paste was refused.
@@ -252,6 +265,41 @@ fn function_key(key: Key) -> Option<KeyName> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn platform_bits_are_super_hyper_meta_and_the_locks() {
+        let every = KeyMods::SHIFT
+            .union(KeyMods::ALT)
+            .union(KeyMods::CTRL)
+            .union(KeyMods::SUPER)
+            .union(KeyMods::HYPER)
+            .union(KeyMods::META)
+            .union(KeyMods::CAPS_LOCK)
+            .union(KeyMods::NUM_LOCK);
+        assert_eq!(platform_mod_bits(Some(every)), 8 | 16 | 32 | 64 | 128);
+        assert_eq!(platform_mod_bits(Some(KeyMods::SUPER)), 8);
+        assert_eq!(platform_mod_bits(Some(KeyMods::NUM_LOCK)), 128);
+        assert_eq!(
+            platform_mod_bits(Some(
+                KeyMods::SHIFT.union(KeyMods::ALT).union(KeyMods::CTRL)
+            )),
+            0,
+            "egui's event has its own Shift, Alt and Ctrl"
+        );
+        assert_eq!(platform_mod_bits(None), 0);
+    }
+
+    #[test]
+    fn egui_bits_are_shift_alt_and_ctrl() {
+        assert_eq!(egui_mod_bits(Modifiers::SHIFT), 1);
+        assert_eq!(egui_mod_bits(Modifiers::ALT), 2);
+        assert_eq!(egui_mod_bits(Modifiers::CTRL), 4);
+        assert_eq!(
+            egui_mod_bits(Modifiers::SHIFT | Modifiers::ALT | Modifiers::CTRL),
+            7
+        );
+        assert_eq!(egui_mod_bits(Modifiers::NONE), 0);
+    }
 
     #[test]
     fn every_keypad_key_has_its_own_wire_name() {

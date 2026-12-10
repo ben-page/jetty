@@ -63,7 +63,7 @@ impl ClientApp {
             // A release owed to the terminal is sent even when menu mode takes
             // the event.
             self.keys.flush_pending(ev, &mut routed);
-            self.keys.owed_release(ev, &mut routed);
+            self.keys.owed_release(ev, &self.key_tags, &mut routed);
             self.dispatch(&mut routed);
             // The open search bar takes every event. The press that
             // closed it (its chord, say) types nothing: its `Text`, which
@@ -115,6 +115,7 @@ impl ClientApp {
             self.keys.route(
                 ev,
                 tag,
+                &mut self.key_tags,
                 &self.bindings,
                 &self.profiles.bindings,
                 &mut routed,
@@ -133,7 +134,7 @@ impl ClientApp {
             }
             self.dispatch(&mut routed);
         }
-        self.keys.finish_frame(&mut routed);
+        self.keys.finish_frame(&mut self.key_tags, &mut routed);
         self.dispatch(&mut routed);
         self.finish_search_frame();
         self.events = events;

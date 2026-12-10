@@ -254,12 +254,10 @@ fn a_keypad_release_after_the_keyboard_moves_reaches_no_terminal() {
     assert_eq!(keys_to(&sent, term(2)), []);
 }
 
-#[test]
-fn a_keypad_press_typed_in_the_overview_preview_reaches_its_terminal_as_the_keypad_key() {
-    let tap = FakeTap::default();
-    let mut app = ClientApp::with_key_tap(&tap);
+/// The Overview open with terminal 1 selected and the keyboard in its preview.
+fn in_the_overview_preview(app: &mut ClientApp) {
     app.open_overview(OverviewRequest::Show);
-    let view = super::overview_tests::jetty_view(&app);
+    let view = super::overview_tests::jetty_view(app);
     app.overview_view(view);
     let ov = app.overview.as_mut().expect("open");
     // Grouped by workspace every terminal has a row.
@@ -274,10 +272,409 @@ fn a_keypad_press_typed_in_the_overview_preview_reaches_its_terminal_as_the_keyp
     ov.select(row);
     ov.focus = Focus::Preview;
     app.take_sent();
+}
+
+#[test]
+fn a_keypad_press_typed_in_the_overview_preview_reaches_its_terminal_as_the_keypad_key() {
+    let tap = FakeTap::default();
+    let mut app = ClientApp::with_key_tap(&tap);
+    in_the_overview_preview(&mut app);
     tap.push(record(KeypadKey::Kp5, KP5));
     app.key_frame(vec![key(Key::Num5, true, false), text("5")]);
     assert_eq!(
         keys_to(&app.take_sent(), term(1)),
         [press(KeyCode::Named(KeyName::Kp5), "5")]
+    );
+}
+
+// The platform's modifiers: Super, Hyper, Meta, Caps Lock and Num Lock join egui's Shift, Alt and Ctrl.
+
+fn key_with(key: Key, pressed: bool, modifiers: Modifiers) -> Event {
+    Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed,
+        repeat: false,
+        modifiers,
+    }
+}
+
+/// The key events that reached terminal `to`: kind, key and modifier bits.
+fn mods_to(sent: &[ClientMsg], to: TerminalId) -> Vec<(KeyKind, KeyCode, u8)> {
+    sent.iter()
+        .filter_map(|m| match m {
+            ClientMsg::Key { term, event } if *term == to => {
+                Some((event.kind, event.key, event.mods))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn texts_to(sent: &[ClientMsg], to: TerminalId) -> Vec<String> {
+    sent.iter()
+        .filter_map(|m| match m {
+            ClientMsg::Text { term, text } if *term == to => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_key_with_super_held_carries_the_super_bit() {
+    let tap = FakeTap::default();
+    let mut app = ClientApp::with_key_tap(&tap);
+    tap.set_mods(Some(KeyMods::SUPER));
+    app.key_frame(vec![key(Key::A, true, false), text("a")]);
+    assert_eq!(
+        mods_to(&app.take_sent(), term(1)),
+        [(KeyKind::Press, KeyCode::Char('a'), 8)]
+    );
+}
+
+#[test]
+fn hyper_and_meta_join_egui_bits() {
+    let tap = FakeTap::default();
+    let mut app = ClientApp::with_key_tap(&tap);
+    tap.set_mods(Some(KeyMods::HYPER.union(KeyMods::META)));
+    app.key_frame(vec![key_with(Key::A, true, Modifiers::SHIFT), text("A")]);
+    assert_eq!(
+        mods_to(&app.take_sent(), term(1)),
+        [(KeyKind::Press, KeyCode::Char('a'), 1 | 16 | 32)]
+    );
+}
+
+#[test]
+fn caps_lock_on_sets_bit_64() {
+    let tap = FakeTap::default();
+    let mut app = ClientApp::with_key_tap(&tap);
+    tap.set_mods(Some(KeyMods::CAPS_LOCK));
+    app.key_frame(vec![key(Key::A, true, false), text("A")]);
+    assert_eq!(
+        mods_to(&app.take_sent(), term(1)),
+        [(KeyKind::Press, KeyCode::Char('a'), 64)]
+    );
+}
+
+#[test]
+fn num_lock_on_sets_bit_128_on_a_keypad_digit() {
+    // The record's set, not the frame's: the record says Num Lock was on when the key went down.
+    let tap = FakeTap::default();
+    let mut app = ClientApp::with_key_tap(&tap);
+    tap.set_mods(Some(KeyMods::SUPER));
+    tap.push(record(KeypadKey::Kp5, KP5));
+    app.key_frame(vec![key(Key::Num5, true, false), text("5")]);
+    // And the other way: the frame says Num Lock, the record does not.
+    tap.set_mods(Some(KeyMods::NUM_LOCK));
+    tap.push(KeyRecord {
+        mods: KeyMods::EMPTY,
+        ..record(KeypadKey::Kp6, 85)
+    });
+    app.key_frame(vec![key(Key::Num6, true, false), text("6")]);
+    assert_eq!(
+        mods_to(&app.take_sent(), term(1)),
+        [
+            (KeyKind::Press, KeyCode::Named(KeyName::Kp5), 128),
+            (KeyKind::Press, KeyCode::Named(KeyName::Kp6), 0),
+        ]
+    );
+}
+
+#[test]
+fn without_a_tap_the_mods_are_egui_bits_only() {
+    let tap = FakeTap::default();
+    let mut app = ClientApp::with_key_tap(&tap);
+    app.key_frame(vec![
+        key_with(Key::A, true, Modifiers::SHIFT),
+        text("A"),
+        key_with(Key::ArrowUp, true, Modifiers::CTRL | Modifiers::ALT),
+    ]);
+    assert_eq!(
+        mods_to(&app.take_sent(), term(1)),
+        [
+            (KeyKind::Press, KeyCode::Char('a'), 1),
+            (KeyKind::Press, KeyCode::Named(KeyName::Up), 2 | 4),
+        ]
+    );
+}
+
+#[test]
+fn the_taps_shift_alt_and_ctrl_never_replace_egui_bits() {
+    let tap = FakeTap::default();
+    let mut app = ClientApp::with_key_tap(&tap);
+    tap.set_mods(Some(
+        KeyMods::SHIFT.union(KeyMods::CTRL).union(KeyMods::SUPER),
+    ));
+    tap.push(KeyRecord {
+        mods: KeyMods::ALT.union(KeyMods::NUM_LOCK),
+        ..record(KeypadKey::Kp5, KP5)
+    });
+    app.key_frame(vec![
+        key(Key::Num5, true, false),
+        text("5"),
+        key_with(Key::A, true, Modifiers::ALT),
+        text("a"),
+    ]);
+    assert_eq!(
+        mods_to(&app.take_sent(), term(1)),
+        [
+            (KeyKind::Press, KeyCode::Named(KeyName::Kp5), 128),
+            (KeyKind::Press, KeyCode::Char('a'), 2 | 8),
+        ]
+    );
+}
+
+#[test]
+fn a_release_carries_the_mods_of_its_frame() {
+    let tap = FakeTap::default();
+    let mut app = ClientApp::with_key_tap(&tap);
+    tap.set_mods(Some(KeyMods::EMPTY));
+    app.key_frame(vec![key(Key::A, true, false), text("a")]);
+    tap.set_mods(Some(KeyMods::SUPER));
+    app.key_frame(vec![key(Key::A, true, true), text("a")]);
+    tap.set_mods(Some(KeyMods::SUPER.union(KeyMods::CAPS_LOCK)));
+    app.key_frame(vec![key(Key::A, false, false)]);
+    assert_eq!(
+        mods_to(&app.take_sent(), term(1)),
+        [
+            (KeyKind::Press, KeyCode::Char('a'), 0),
+            (KeyKind::Repeat, KeyCode::Char('a'), 8),
+            (KeyKind::Release, KeyCode::Char('a'), 8 | 64),
+        ]
+    );
+}
+
+#[test]
+fn a_keypad_repeat_carries_the_mods_of_its_frame() {
+    let tap = FakeTap::default();
+    let mut app = ClientApp::with_key_tap(&tap);
+    tap.set_mods(Some(KeyMods::EMPTY));
+    tap.push(record(KeypadKey::Kp5, KP5));
+    app.key_frame(vec![key(Key::Num5, true, false), text("5")]);
+    app.key_frame(vec![key(Key::Num5, true, true), text("5")]);
+    let kp5 = KeyCode::Named(KeyName::Kp5);
+    assert_eq!(
+        mods_to(&app.take_sent(), term(1)),
+        [(KeyKind::Press, kp5, 128), (KeyKind::Repeat, kp5, 0)]
+    );
+}
+
+// Keypad `*`: egui reports it as `Text("*")` only.
+
+const KP_MULTIPLY: u32 = 63;
+
+fn multiply(action: KeyAction) -> KeyRecord {
+    KeyRecord {
+        key: KeypadKey::Multiply,
+        action,
+        code: KP_MULTIPLY,
+        mods: KeyMods::NUM_LOCK,
+    }
+}
+
+const KP_MUL: KeyCode = KeyCode::Named(KeyName::KpMultiply);
+
+#[test]
+fn keypad_multiply_types_as_a_keypad_key() {
+    let tap = FakeTap::default();
+    let mut app = ClientApp::with_key_tap(&tap);
+    tap.push(multiply(KeyAction::Press));
+    app.key_frame(vec![text("*")]);
+    let sent = app.take_sent();
+    assert_eq!(keys_to(&sent, term(1)), [press(KP_MUL, "*")]);
+    assert_eq!(mods_to(&sent, term(1)), [(KeyKind::Press, KP_MUL, 128)]);
+    assert_eq!(texts_to(&sent, term(1)), Vec::<String>::new());
+}
+
+#[test]
+fn holding_keypad_multiply_repeats_it() {
+    let tap = FakeTap::default();
+    let mut app = ClientApp::with_key_tap(&tap);
+    tap.push(multiply(KeyAction::Press));
+    app.key_frame(vec![text("*")]);
+    app.key_frame(Vec::new());
+    app.key_frame(Vec::new());
+    tap.set_mods(Some(KeyMods::NUM_LOCK.union(KeyMods::SUPER)));
+    app.key_frame(vec![text("*"), text("*")]);
+    let sent = app.take_sent();
+    assert_eq!(
+        keys_to(&sent, term(1)),
+        [
+            press(KP_MUL, "*"),
+            (KeyKind::Repeat, KP_MUL, "*".to_owned()),
+            (KeyKind::Repeat, KP_MUL, "*".to_owned()),
+        ]
+    );
+    assert_eq!(
+        mods_to(&sent, term(1))[1],
+        (KeyKind::Repeat, KP_MUL, 128 | 8),
+        "a repeat carries the frame's modifiers"
+    );
+}
+
+#[test]
+fn keypad_multiply_release_is_sent_once() {
+    let tap = FakeTap::default();
+    let mut app = ClientApp::with_key_tap(&tap);
+    tap.push(multiply(KeyAction::Press));
+    app.key_frame(vec![text("*")]);
+    tap.push(multiply(KeyAction::Release));
+    app.key_frame(Vec::new());
+    tap.push(multiply(KeyAction::Release));
+    app.key_frame(Vec::new());
+    app.key_frame(vec![text("*")]);
+    let sent = app.take_sent();
+    assert_eq!(
+        keys_to(&sent, term(1)),
+        [
+            press(KP_MUL, "*"),
+            (KeyKind::Release, KP_MUL, String::new()),
+        ]
+    );
+    assert_eq!(
+        texts_to(&sent, term(1)),
+        ["*"],
+        "released: text is text again"
+    );
+}
+
+#[test]
+fn a_keypad_multiply_tap_in_one_frame_is_pressed_and_released() {
+    let tap = FakeTap::default();
+    let mut app = ClientApp::with_key_tap(&tap);
+    tap.push(multiply(KeyAction::Press));
+    tap.push(multiply(KeyAction::Release));
+    app.key_frame(vec![text("*")]);
+    assert_eq!(
+        keys_to(&app.take_sent(), term(1)),
+        [
+            press(KP_MUL, "*"),
+            (KeyKind::Release, KP_MUL, String::new()),
+        ]
+    );
+}
+
+#[test]
+fn shift_8_stays_the_main_row_key_typing_a_star() {
+    // With no record, and with a keypad `*` record waiting: the `*` is Shift+8's text, not a bare text.
+    for pending in [false, true] {
+        let tap = FakeTap::default();
+        let mut app = ClientApp::with_key_tap(&tap);
+        if pending {
+            tap.push(multiply(KeyAction::Press));
+        }
+        app.key_frame(vec![key_with(Key::Num8, true, Modifiers::SHIFT), text("*")]);
+        let sent = app.take_sent();
+        assert_eq!(
+            keys_to(&sent, term(1)),
+            [press(KeyCode::Char('8'), "*")],
+            "record waiting: {pending}"
+        );
+        assert_eq!(mods_to(&sent, term(1))[0].2, 1);
+    }
+}
+
+#[test]
+fn a_bare_star_with_no_record_stays_text() {
+    // A compose result, or an input method's commit, types `*` with no key behind it.
+    let tap = FakeTap::default();
+    let mut app = ClientApp::with_key_tap(&tap);
+    app.key_frame(vec![text("*")]);
+    app.key_frame(vec![Event::Ime(ImeEvent::Commit("*".to_owned()))]);
+    let sent = app.take_sent();
+    assert_eq!(keys_to(&sent, term(1)), []);
+    assert_eq!(texts_to(&sent, term(1)), ["*", "*"]);
+}
+
+#[test]
+fn a_keypad_multiply_record_two_frames_old_types_text() {
+    let tap = FakeTap::default();
+    let mut app = ClientApp::with_key_tap(&tap);
+    tap.push(multiply(KeyAction::Press));
+    app.key_frame(Vec::new());
+    app.key_frame(Vec::new());
+    app.key_frame(vec![text("*")]);
+    let sent = app.take_sent();
+    assert_eq!(keys_to(&sent, term(1)), []);
+    assert_eq!(texts_to(&sent, term(1)), ["*"]);
+}
+
+#[test]
+fn a_release_record_whose_press_a_shortcut_took_sends_nothing() {
+    // The `*` a shortcut's press swallowed never reached the terminal, so its record's release must not either.
+    let tap = FakeTap::default();
+    let mut app = ClientApp::with_key_tap(&tap);
+    app.bindings
+        .push((parse_chord("shift+8").expect("valid chord"), Action::NewTab));
+    app.set_conn_state(crate::ConnState::Ready);
+    app.take_sent();
+    tap.push(multiply(KeyAction::Press));
+    app.key_frame(vec![key_with(Key::Num8, true, Modifiers::SHIFT), text("*")]);
+    assert!(
+        app.take_sent()
+            .iter()
+            .any(|m| matches!(m, ClientMsg::Launch { .. })),
+        "the binding fired"
+    );
+    tap.push(multiply(KeyAction::Release));
+    app.key_frame(Vec::new());
+    let sent = app.take_sent();
+    assert_eq!(keys_to(&sent, term(1)), []);
+    assert_eq!(texts_to(&sent, term(1)), Vec::<String>::new());
+}
+
+#[test]
+fn a_keypad_release_record_of_a_shortcuts_key_sends_nothing() {
+    let tap = FakeTap::default();
+    let mut app = ClientApp::with_key_tap(&tap);
+    app.bindings
+        .push((parse_chord("enter").expect("valid chord"), Action::NewTab));
+    tap.push(record(KeypadKey::Enter, 104));
+    app.key_frame(vec![key(Key::Enter, true, false)]);
+    tap.push(KeyRecord {
+        action: KeyAction::Release,
+        ..record(KeypadKey::Enter, 104)
+    });
+    app.key_frame(vec![key(Key::Enter, false, false)]);
+    assert_eq!(keys_to(&app.take_sent(), term(1)), []);
+}
+
+#[test]
+fn a_keypad_multiply_release_after_the_keyboard_moves_reaches_no_terminal() {
+    let tap = FakeTap::default();
+    let mut app = ClientApp::with_key_tap(&tap);
+    app.set_conn_state(crate::ConnState::Ready);
+    app.shown_frame(true);
+    tap.push(multiply(KeyAction::Press));
+    app.key_frame(vec![text("*")]);
+    assert_eq!(keys_to(&app.take_sent(), term(1)), [press(KP_MUL, "*")]);
+    app.focus(term(2));
+    app.shown_frame(true);
+    app.take_sent();
+    tap.push(multiply(KeyAction::Release));
+    app.key_frame(Vec::new());
+    let sent = app.take_sent();
+    assert_eq!(keys_to(&sent, term(1)), []);
+    assert_eq!(keys_to(&sent, term(2)), []);
+}
+
+#[test]
+fn the_overview_preview_gets_the_platform_bits_and_keypad_multiply() {
+    let tap = FakeTap::default();
+    let mut app = ClientApp::with_key_tap(&tap);
+    in_the_overview_preview(&mut app);
+    tap.set_mods(Some(KeyMods::SUPER));
+    tap.push(multiply(KeyAction::Press));
+    app.key_frame(vec![key(Key::A, true, false), text("a"), text("*")]);
+    tap.push(multiply(KeyAction::Release));
+    app.key_frame(vec![key(Key::A, false, false)]);
+    assert_eq!(
+        mods_to(&app.take_sent(), term(1)),
+        [
+            (KeyKind::Press, KeyCode::Char('a'), 8),
+            (KeyKind::Press, KP_MUL, 128),
+            (KeyKind::Release, KeyCode::Char('a'), 8),
+            (KeyKind::Release, KP_MUL, 8),
+        ]
     );
 }
