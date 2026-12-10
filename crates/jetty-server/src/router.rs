@@ -221,7 +221,7 @@ pub(crate) struct Router {
     listening: Option<Listening>,
     model: Model,
     persist: PersistWriter,
-    /// When the workspace layouts are saved (ADR-0032).
+    /// When the workspace layouts are saved (ADR-0034).
     layouts: LayoutSaver,
     /// The layouts loaded at start, restored when the router starts.
     to_restore: Option<jetty_core::SavedLayout>,

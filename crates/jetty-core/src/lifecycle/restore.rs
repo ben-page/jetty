@@ -1,4 +1,4 @@
-//! Saving workspace layouts and restoring them as detached workspaces with fresh shells (ADR-0032).
+//! Saving workspace layouts and restoring them as detached workspaces with fresh shells (ADR-0034).
 
 use super::{Effect, Model};
 use crate::agent::{AdapterId, AgentSessionId};
@@ -203,7 +203,7 @@ impl Model {
     }
 
     /// Ends every terminal and closes every shown window without recording sessions in Recently closed: the
-    /// workspaces were saved, and the next server restores them (`SIGTERM`, ADR-0032).
+    /// workspaces were saved, and the next server restores them (`SIGTERM`, ADR-0034).
     pub fn end_for_restart(&mut self) -> Vec<Effect> {
         checked!(self, {
             let mut fx: Vec<Effect> = self

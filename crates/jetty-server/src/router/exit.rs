@@ -109,7 +109,7 @@ impl Router {
             }
         })
         .is_some();
-        // The final layouts: queued unless a restart or a panic froze them (ADR-0032).
+        // The final layouts: queued unless a restart or a panic froze them (ADR-0034).
         clean &= contained("saving the final layouts", || {
             if let Some(l) = self.layouts.finish(|| self.model.saved_layout()) {
                 self.persist.save_layout(l);

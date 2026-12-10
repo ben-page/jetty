@@ -1,5 +1,5 @@
 //! Saved workspace layouts: what the server keeps on disk so a crash, reboot or upgrade can bring the workspaces back
-//! as detached workspaces with fresh shells (ADR-0032). Pure data; the file format lives in `jetty-persist`.
+//! as detached workspaces with fresh shells (ADR-0034). Pure data; the file format lives in `jetty-persist`.
 
 use crate::agent::{AdapterId, AgentSessionId};
 use crate::command::is_valid_command_text;

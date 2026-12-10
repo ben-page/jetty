@@ -427,7 +427,7 @@ pub struct TerminalView {
     /// duplicates it when it runs a shell. Appended in `PROTO_VERSION` 19.
     pub profile: Option<String>,
     /// The command it holds behind the re-run prompt (at most [`MAX_COMMAND`](crate::MAX_COMMAND) bytes): a
-    /// restored terminal's, until [`ClientMsg::AnswerHeld`] runs or drops it (ADR-0032). Appended in
+    /// restored terminal's, until [`ClientMsg::AnswerHeld`] runs or drops it (ADR-0034). Appended in
     /// `PROTO_VERSION` 20.
     pub held_command: Option<String>,
 }

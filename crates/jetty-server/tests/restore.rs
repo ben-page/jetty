@@ -1,4 +1,4 @@
-//! Saved workspace layouts (ADR-0032): kept through a restart, a crash and a detach, cleared by Quit and End
+//! Saved workspace layouts (ADR-0034): kept through a restart, a crash and a detach, cleared by Quit and End
 //! Everything, restored as detached workspaces with fresh shells, and held commands run only when asked.
 
 mod common;

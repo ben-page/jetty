@@ -1,4 +1,4 @@
-//! The JSON-backed [`LayoutStore`]: the saved workspace layouts (ADR-0032).
+//! The JSON-backed [`LayoutStore`]: the saved workspace layouts (ADR-0034).
 
 use jetty_core::{
     AdapterId, AgentSessionId, LayoutStore, RepoId, SavedAgent, SavedLayout, SavedPane, SavedTab,

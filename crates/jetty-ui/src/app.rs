@@ -356,7 +356,7 @@ enum Dialog {
         /// A profile that no longer exists: its notice shows on reopening.
         missing: Option<String>,
     },
-    /// Asks before running the command a restored terminal holds (ADR-0032): the re-run dialog with Run and
+    /// Asks before running the command a restored terminal holds (ADR-0034): the re-run dialog with Run and
     /// Don't Run.
     Held {
         /// The restored terminal.

@@ -1,4 +1,4 @@
-//! Saved workspace layouts (ADR-0032): restored at start as detached workspaces with fresh shells, saved as they
+//! Saved workspace layouts (ADR-0034): restored at start as detached workspaces with fresh shells, saved as they
 //! change, kept through a restart, cleared by Quit and End Everything; and a restored terminal's held command, run
 //! or dismissed when its window answers the re-run prompt.
 

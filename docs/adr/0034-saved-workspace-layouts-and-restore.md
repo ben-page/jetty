@@ -1,4 +1,4 @@
-# 0032. Saved workspace layouts, restored detached with fresh shells
+# 0034. Saved workspace layouts, restored detached with fresh shells
 
 - Status: Proposed (the owner approved the restore rule in the recommendations review; the file format awaits review)
 - Date: 2026-12-10

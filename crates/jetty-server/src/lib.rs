@@ -80,7 +80,7 @@ pub struct ServerConfig {
     pub kitty_keyboard: bool,
     /// Where Recently closed is persisted.
     pub store: Box<dyn SessionStore>,
-    /// Where the workspace layouts are saved, and restored from at start (ADR-0032).
+    /// Where the workspace layouts are saved, and restored from at start (ADR-0034).
     pub layouts: Box<dyn LayoutStore>,
     /// Starts terminals.
     pub spawner: Arc<dyn TerminalSpawner>,
@@ -280,7 +280,7 @@ pub fn run(listener: Listener, cfg: ServerConfig) -> Result<(), ServerError> {
 /// Like [`run`], and a message on `shutdown` (the composition root sends one
 /// on `SIGTERM`) ends everything for a restart: the terminals' folders are
 /// noted, the workspace layouts are saved for the next server to restore
-/// (ADR-0032), every terminal ends without a Recently closed record, every
+/// (ADR-0034), every terminal ends without a Recently closed record, every
 /// window is told `WindowClosed`, and the server returns. A disconnected
 /// `shutdown` is ignored.
 ///

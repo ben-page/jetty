@@ -1,4 +1,4 @@
-//! When the workspace layouts are saved (ADR-0032): at most once per [`SAVE_DELAY`] after a change, only when
+//! When the workspace layouts are saved (ADR-0034): at most once per [`SAVE_DELAY`] after a change, only when
 //! something besides titles changed, never again after a restart froze them, and at once when Quit and End
 //! Everything clears them. Time comes in as an argument, so the rules are tested without a clock.
 

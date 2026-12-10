@@ -93,7 +93,7 @@ pub trait SessionStore: Send {
     fn save(&self, items: &[SessionRecord]) -> Result<(), StoreError>;
 }
 
-/// Persistence of the saved workspace layouts (ADR-0032). A missing store loads empty.
+/// Persistence of the saved workspace layouts (ADR-0034). A missing store loads empty.
 ///
 /// Contract, for every implementation:
 /// - **Thread.** The server calls `load` once, on the thread that starts it, and `save` on the

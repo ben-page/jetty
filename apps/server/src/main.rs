@@ -18,7 +18,7 @@
 //!
 //! `SIGTERM` (also `SIGINT` and `SIGHUP`) ends every terminal and exits,
 //! keeping the saved workspace layouts for the next server to restore and
-//! recording nothing in Recently closed (ADR-0032). A newer client relies on
+//! recording nothing in Recently closed (ADR-0034). A newer client relies on
 //! this to restart an older server (ADR-0015). A later `SIGINT` or `SIGTERM`
 //! exits at once (130 or 143); a later `SIGHUP` is ignored.
 //!

@@ -201,7 +201,7 @@ fn shutdown_signal_ends_everything_and_keeps_the_layout() {
     server.wait_exit();
     assert!(!server.sock.exists(), "socket file removed on exit");
 
-    // The next server restores the workspace (ADR-0032) instead of listing
+    // The next server restores the workspace (ADR-0034) instead of listing
     // the session in Recently closed.
     let restarted = TestServer::start_with_state(&server.state);
     let (mut c, t) = attach(&restarted);
@@ -334,7 +334,7 @@ fn a_new_server_starts_while_the_old_one_finishes() {
 
 #[test]
 fn a_shutdown_stops_listening_before_it_closes_the_windows() {
-    // A shutdown records no Recently closed list (ADR-0032): what holds the
+    // A shutdown records no Recently closed list (ADR-0034): what holds the
     // server in its exit is its save of the layouts.
     let (store, gate) = GatedStore::new();
     let (server, shutdown) = TestServer::start_with_shutdown_and(
