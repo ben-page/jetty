@@ -1,6 +1,6 @@
 # 0026. The server restarts the tray helper by its process, not its connection
 
-- Status: Accepted (2026-12-08, at the owner's request); amended 2026-12-09 (v1 completion D10): a goodbye is forgotten when `config.toml` turns the helper back on (`[tray] enabled` or `[notifications] enabled`); amended 2026-12-10: the helper exits unsuccessfully when its session bus connection ends or its reader refuses a server message; amended 2026-12-10 (review 08, #250): a helper whose connection the server dropped (its queue overflowed) is started again when its process ends, even successfully, unless it said goodbye; amended 2026-12-10 (#304): every launch is given the D-Bus session bus address of the latest window that sent one, and a goodbye is forgotten when a window arrives with a different address
+- Status: Accepted (2026-12-08, at the owner's request); amended 2026-12-09 (v1 completion D10): a goodbye is forgotten when `config.toml` turns the helper back on (`[tray] enabled` or `[notifications] enabled`); amended 2026-12-10: the helper exits unsuccessfully when its session bus connection ends or its reader refuses a server message; amended 2026-12-10 (review 08, #250): a helper whose connection the server dropped (its queue overflowed) is started again when its process ends, even successfully, unless it said goodbye; amended 2026-12-10 (#304): every launch is given the D-Bus session bus address of the latest window that sent one, and a goodbye is forgotten when a window names a bus while the file wants a helper
 - Date: 2026-12-08
 - Deciders: owner, Claude session
 
@@ -40,9 +40,13 @@ This supersedes ADR-0021's "starts it once … starts it again when it disconnec
   protocol 18). `HelperLauncher::launch` takes the latest one, `Option<&str>`, at every launch, and the launcher sets
   it on the helper's environment (`None`: the helper keeps the server's own). A window with none leaves the
   remembered address alone. A running helper is never restarted for a new address: it may serve another, still-live
-  login. A goodbye is forgotten, and the helper started (subject to the budget), when a window attaches with an
-  address that differs from the one the goodbye's launch was given and the file still wants a helper: a restart after
-  the old login's bus died says goodbye with the stale address, and the next login's window revives it. The same
-  address, or none, does not.
+  login. While the file wants a helper, any non-tray
+  attach with a session bus address forgets a goodbye and starts the helper (subject to the budget; when the process
+  that said goodbye still runs, when it ends). The address itself does not matter: on systemd it is the same path in
+  every login, so comparing addresses would never fire. A goodbye with the file wanting a helper means the helper
+  found nothing to serve, most often no bus, and a window naming a bus is evidence one may exist now. A window that
+  names a bus while a launch runs, when that launch then says goodbye, revives it too. A window with no address
+  revives nothing. Cost: with no tray host and notifications off, each window attach can start a helper that says
+  goodbye again, at most the budget's 3 per 10 minutes.
 - `HelperLauncher::launch` takes a `HelperExit` to report on; a launcher that never reports leaves the helper counted
   as running.

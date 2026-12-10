@@ -162,11 +162,27 @@ fn check_launch_str(field: &'static str, s: &str, limit: usize) -> Result<(), Ca
     Ok(())
 }
 
+/// Why a [`ClientEnv`] value is refused: `None` when it is acceptable. The one rule, for [`check_client_env`] and
+/// [`valid_client_env_value`].
+fn client_env_fault(field: &'static str, value: &str) -> Option<CapError> {
+    if value.len() > MAX_ARG {
+        Some(CapError::TooLarge {
+            field,
+            limit: MAX_ARG,
+            actual: value.len(),
+        })
+    } else if value.is_empty() || value.contains('\0') {
+        Some(CapError::BadText { field })
+    } else {
+        None
+    }
+}
+
 /// Whether `value` is acceptable as a session variable in [`ClientEnv`]: non-empty, at most [`MAX_ARG`] bytes and
 /// free of NUL (a NUL would make the helper's spawn fail). Clients use it too before sending one.
 #[must_use]
 pub fn valid_client_env_value(value: &str) -> bool {
-    !value.is_empty() && value.len() <= MAX_ARG && !value.contains('\0')
+    client_env_fault("", value).is_none()
 }
 
 /// The launching client's session variables: each present value passes [`valid_client_env_value`].
@@ -177,10 +193,8 @@ fn check_client_env(env: &ClientEnv) -> Result<(), CapError> {
         ("ssh_auth_sock", &env.ssh_auth_sock),
         ("session_bus", &env.session_bus),
     ] {
-        let Some(value) = value else { continue };
-        check_launch_str(field, value, MAX_ARG)?;
-        if value.is_empty() {
-            return Err(CapError::BadText { field });
+        if let Some(fault) = value.as_deref().and_then(|v| client_env_fault(field, v)) {
+            return Err(fault);
         }
     }
     Ok(())

@@ -1,9 +1,12 @@
 //! The tray helper: a headless process (`jetty-tray`) the server keeps running once a window has opened.
 //! A window with a workspace attaching starts it when none is running. A helper process that ends
 //! unsuccessfully (an error, a panic, a signal), or whose connection the server dropped, is started again at
-//! once. One that said goodbye is started again only when the file turns the tray or notifications back on, or
-//! when a window arrives whose D-Bus session bus address differs from the one that launch was started with (the
-//! old bus is gone; the file must still want a helper).
+//! once. One that said goodbye is started again only when the file turns the tray or notifications back on, or,
+//! while the file wants a helper, when a window arrives that names a D-Bus session bus (any address: on systemd it
+//! is the same path in every login). The goodbye means the helper found nothing to serve, most often no bus, and
+//! a window that names one is evidence it may exist now. A window that names a bus while a launch runs, and that
+//! launch then says goodbye, revives it too. The cost: with no tray host and notifications off, each window can
+//! start a helper that says goodbye again, at most [`RespawnBudget`]'s launches.
 //!
 //! Every launch is given the session bus address of the latest window that sent one, so a server that outlives a
 //! login session starts the helper on the current login's bus. A running helper is never restarted for a new
@@ -121,10 +124,8 @@ pub(crate) struct Helper {
     goodbye: bool,
     /// The D-Bus session bus address of the latest window that sent one; each launch is given it.
     session_bus: Option<String>,
-    /// The address the latest launch was given (`None`: it kept the server's environment).
-    launched_bus: Option<String>,
-    /// The address of the launch that said goodbye: a window with another address revives the helper.
-    goodbye_bus: Option<String>,
+    /// A window named a session bus since the latest launch started.
+    bus_named_since_launch: bool,
     /// The last `helper_wanted` seen (the file's `[tray]`/`[notifications]` state), seeded at start.
     file_wants: bool,
     /// The file wanted a helper while the one that said goodbye still ran: start one when it ends.
@@ -147,8 +148,7 @@ impl Helper {
             window_attached_once: false,
             goodbye: false,
             session_bus: None,
-            launched_bus: None,
-            goodbye_bus: None,
+            bus_named_since_launch: false,
             file_wants,
             restart: false,
             running: None,
@@ -168,24 +168,31 @@ impl Helper {
     /// A window attached, as a workspace window or an Overview-only one, and said which D-Bus session bus it
     /// has (`None`: it sent none).
     ///
-    /// An address replaces the remembered one; `None` leaves it. A running helper is left alone (it may serve
-    /// another, still-live login). One that said goodbye is revived when the file still wants a helper and the
-    /// address differs from the one that launch was started with: it was started with a bus that is gone, so the
-    /// goodbye says nothing about this one. It is started now, or when the process that said goodbye ends.
+    /// An address replaces the remembered one; `None` changes nothing. A running helper is left alone (it may
+    /// serve another, still-live login). While the file wants a helper, an address forgets a goodbye whatever the
+    /// address is (on systemd it is the same path in every login): the helper started, and so said goodbye,
+    /// because it found nothing to serve, most often no bus, and a window that names a bus is evidence one may
+    /// exist now. The helper is started now, or when the process that said goodbye ends.
     pub(crate) fn session_bus_seen(&mut self, now: Instant, session_bus: Option<&str>) {
         let Some(bus) = session_bus else { return };
         self.session_bus = Some(bus.to_owned());
-        if self.goodbye && self.file_wants && self.goodbye_bus.as_deref() != Some(bus) {
+        self.bus_named_since_launch = true;
+        if self.goodbye && self.file_wants {
             self.goodbye = false;
             self.restart = self.running.is_some();
             self.ensure(now);
         }
     }
 
-    /// The helper said goodbye.
+    /// The helper said goodbye. If a window named a bus since that launch started, the goodbye may predate it
+    /// (the launch found no bus, then the window's login came up): it is not kept, and the helper is started
+    /// again when the process ends.
     pub(crate) fn said_goodbye(&mut self) {
+        if self.file_wants && self.bus_named_since_launch {
+            self.restart = self.running.is_some();
+            return;
+        }
         self.goodbye = true;
-        self.goodbye_bus.clone_from(&self.launched_bus);
     }
 
     /// A reload says whether the file wants a helper (`on`: `[tray]` or `[notifications]` enabled). Only the
@@ -247,15 +254,13 @@ impl Helper {
             return;
         }
         self.launches += 1;
+        self.bus_named_since_launch = false;
         let exit = HelperExit {
             tx: self.tx.clone(),
             launch: self.launches,
         };
         match launcher.launch(exit, self.session_bus.as_deref()) {
-            Ok(()) => {
-                self.running = Some(self.launches);
-                self.launched_bus.clone_from(&self.session_bus);
-            }
+            Ok(()) => self.running = Some(self.launches),
             Err(e) => tracing::warn!(error = %e, "could not start the tray helper"),
         }
     }
@@ -411,10 +416,67 @@ mod tests {
     }
 
     #[test]
-    fn a_window_with_the_same_address_or_none_does_not_revive_it() {
+    fn a_window_with_the_same_address_revives_it_too() {
+        // On systemd the bus path is the same in every login, so the address cannot decide.
         let (mut h, fake, _rx, t0) = goodbye_with_a();
         attach(&mut h, Some("unix:path=/a"), t0 + Duration::from_secs(1));
-        attach(&mut h, None, t0 + Duration::from_secs(2));
+        assert_eq!(
+            fake.buses(),
+            [
+                Some("unix:path=/a".to_owned()),
+                Some("unix:path=/a".to_owned())
+            ]
+        );
+    }
+
+    #[test]
+    fn a_window_with_no_address_does_not_revive_it() {
+        let (mut h, fake, _rx, t0) = goodbye_with_a();
+        attach(&mut h, None, t0 + Duration::from_secs(1));
+        assert_eq!(fake.launches(), 1);
+    }
+
+    #[test]
+    fn a_window_that_names_a_bus_while_a_launch_runs_revives_it_when_it_says_goodbye() {
+        let (mut h, fake, rx) = helper_seeded(true);
+        let t0 = Instant::now();
+        attach(&mut h, Some("unix:path=/a"), t0);
+        attach(&mut h, Some("unix:path=/b"), t0);
+        h.said_goodbye();
+        end_latest(&mut h, &fake, &rx, HelperEnd::Exited, t0);
+        assert_eq!(fake.launches(), 2, "started again when it ended");
+    }
+
+    #[test]
+    fn a_goodbye_with_no_window_naming_a_bus_since_the_launch_stays() {
+        let (mut h, fake, rx) = helper_seeded(true);
+        let t0 = Instant::now();
+        attach(&mut h, Some("unix:path=/a"), t0);
+        attach(&mut h, None, t0);
+        h.said_goodbye();
+        end_latest(&mut h, &fake, &rx, HelperEnd::Exited, t0);
+        assert_eq!(fake.launches(), 1);
+    }
+
+    #[test]
+    fn a_window_naming_a_bus_before_the_launch_does_not_count_for_its_goodbye() {
+        let (mut h, fake, rx) = helper_seeded(true);
+        let t0 = Instant::now();
+        h.session_bus_seen(t0, Some("unix:path=/a"));
+        h.window_attached(t0);
+        h.said_goodbye();
+        end_latest(&mut h, &fake, &rx, HelperEnd::Exited, t0);
+        assert_eq!(fake.launches(), 1);
+    }
+
+    #[test]
+    fn a_window_naming_a_bus_during_a_launch_does_not_revive_when_the_file_does_not_want_one() {
+        let (mut h, fake, rx) = helper_seeded(false);
+        let t0 = Instant::now();
+        attach(&mut h, Some("unix:path=/a"), t0);
+        attach(&mut h, Some("unix:path=/b"), t0);
+        h.said_goodbye();
+        end_latest(&mut h, &fake, &rx, HelperEnd::Exited, t0);
         assert_eq!(fake.launches(), 1);
     }
 
