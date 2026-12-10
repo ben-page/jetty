@@ -423,6 +423,16 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_into_a_table_with_an_unknown_key_is_refused() {
+        let err = refused(
+            "[font]\nbogus = 1\n",
+            &[edit("font.family", Some(SettingValue::Str("X".into())))],
+        );
+        assert_eq!(err.key(), Some("font"), "{err:?}");
+        assert!(err.to_string().contains("bogus"), "{err}");
+    }
+
+    #[test]
     fn a_top_level_edit_checks_its_own_key_only() {
         let text = "scrollback_lines = 500\nemoji_font = 3\n";
         let err = refused(text, &[edit("emoji_font", Some(SettingValue::Int(4)))]);

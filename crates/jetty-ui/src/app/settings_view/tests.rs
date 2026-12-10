@@ -1025,7 +1025,10 @@ fn an_invalid_file_shows_a_banner_and_keeps_the_draft() {
     open(&mut app);
     set(&mut app, "tabs.style", SettingValue::Str("scroll".into()));
     let out = app.show_dialog(big(), 4, Vec::new());
-    text(&out, "config.toml has an error; the rest still saves:");
+    text(
+        &out,
+        "config.toml has an error; changes to other settings still save, a change to a setting listed here is refused:",
+    );
     let (_, banner) = text(&out, "config.toml:3:1: expected a value");
     assert!(
         banner.left() > pane_left(&app),
@@ -1093,7 +1096,10 @@ fn a_reload_with_errors_applies_the_rest_and_keeps_the_banner() {
     // The banner lists both.
     open(&mut app);
     let out = app.show_dialog(big(), 4, Vec::new());
-    text(&out, "config.toml has 2 errors; the rest still saves:");
+    text(
+        &out,
+        "config.toml has 2 errors; changes to other settings still save, a change to a setting listed here is refused:",
+    );
     text(&out, "config.toml:3:1: font.size_px 999 is out of range");
     text(&out, "config.toml:9:1: window.opacity 7 is out of range");
     // A reload with none clears it.
@@ -1107,16 +1113,28 @@ fn a_reload_with_errors_applies_the_rest_and_keeps_the_banner() {
 }
 
 #[test]
-fn a_save_error_equal_to_the_banner_is_not_shown_twice() {
-    let mut app = ClientApp::for_test();
-    let e = "config.toml:3:1: expected a value";
-    app.config_errors = vec![e.into()];
-    open(&mut app);
-    the_dialog(&mut app).error = Some(e.into());
-    let out = app.show_dialog(big(), 4, Vec::new());
-    let shown = texts(&out);
-    assert_eq!(shown.iter().filter(|(t, _)| t == e).count(), 1);
-    assert!(!shown.iter().any(|(t, _)| t == "Not saved:"));
+fn a_refused_save_says_why_beside_the_banner() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let bad = "[font]\nsize_px = 999\n";
+    let (mut app, path) = saving_app(dir.path(), Some(bad));
+    // The banner holds the very error the refused Save returns.
+    let e = jetty_config::edit_text(
+        &path,
+        bad,
+        &[jetty_config::entry("font.family")
+            .expect("entry")
+            .edit(&SettingValue::Str("X".into()))],
+    )
+    .expect_err("refused")
+    .to_string();
+    app.config_errors = vec![e.clone()];
+    set(&mut app, "font.family", SettingValue::Str("X".into()));
+    click_button(&mut app, "Save");
+    let got = error_after_save(&mut app);
+    assert!(got.contains("font.size_px"), "{got}");
+    let out = app.show_dialog(big(), 2, Vec::new());
+    text(&out, "Not saved:");
+    assert!(texts(&out).iter().filter(|(t, _)| *t == got).count() >= 1);
 }
 
 #[test]
@@ -1147,7 +1165,10 @@ fn a_file_invalid_at_start_shows_the_banner() {
     app.take_startup_errors(vec!["config.toml:3:1: expected a value".into()]);
     open(&mut app);
     let out = app.show_dialog(big(), 4, Vec::new());
-    text(&out, "config.toml has an error; the rest still saves:");
+    text(
+        &out,
+        "config.toml has an error; changes to other settings still save, a change to a setting listed here is refused:",
+    );
     let (_, banner) = text(&out, "config.toml:3:1: expected a value");
     assert!(
         banner.left() > pane_left(&app),

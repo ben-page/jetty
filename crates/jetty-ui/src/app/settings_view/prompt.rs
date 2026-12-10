@@ -29,8 +29,8 @@ pub(super) fn notices(
     };
     if !reload_errors.is_empty() {
         let frame = match reload_errors.len() {
-            1 => "config.toml has an error; the rest still saves:".to_owned(),
-            n => format!("config.toml has {n} errors; the rest still saves:"),
+            1 => "config.toml has an error; changes to other settings still save, a change to a setting listed here is refused:".to_owned(),
+            n => format!("config.toml has {n} errors; changes to other settings still save, a change to a setting listed here is refused:"),
         };
         ui.label(RichText::new(frame).color(color));
         for text in reload_errors {
@@ -38,8 +38,9 @@ pub(super) fn notices(
         }
         ui.add_space(GAP);
     }
-    // A Save that failed on an error the banner shows says nothing new.
-    if let Some(text) = save_error.filter(|t| !reload_errors.iter().any(|e| e == t)) {
+    // Every refused Save says why, even with the same text as a banner line:
+    // the banner says the rest still saves, so it does not explain a refusal.
+    if let Some(text) = save_error {
         notice(ui, "Not saved:", text, color);
     }
 }
