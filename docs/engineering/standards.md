@@ -8,7 +8,7 @@ Sources of truth, in order:
 1. The design spec: `docs/superpowers/specs/2026-12-04-agent-terminal-design.md` (what to build).
 2. ADRs: `docs/adr/` (why the architecture is the way it is).
 3. This document (how code is written and organized).
-4. The plans: `docs/superpowers/plans/` (the order things are built in).
+4. The plans in flight: `docs/superpowers/plans/` (the order things are built in). A landed plan retires into this document, `docs/engineering/`, the ADRs and issues.
 
 ---
 
@@ -180,7 +180,11 @@ A new crate needs a reason that its neighbors can't absorb. Prefer a module insi
 - **ADRs** live in `docs/adr/NNNN-kebab-title.md`, using the template in `docs/adr/0000-template.md`.
   - Write one for any decision that's expensive to reverse, or that a future session might reasonably second-guess.
   - ADRs are never edited after acceptance, except their status line. To change one, write a new ADR that supersedes it.
-- Specs and plans live under `docs/superpowers/`. When code deliberately deviates from a plan, note it in the plan.
+- Specs and plans live under `docs/superpowers/` while their work is in flight. When code deliberately deviates from a plan, note it in the plan. Code and live docs never cite a plan's ids (`D12`, `R22`, `Task 9`): they state the rule or an ADR number (`docs/rules/process/specs-and-plans.md`, "Retiring").
+- **Settings catalogue.** A new single-value setting is one entry in `jetty_config::entries` (`catalogue.rs`) and one row in `docs/user/settings.md`'s table for its section; a list or map (`font.fallbacks`, `shell`, `[keys]`, `[[profiles]]`) gets no entry (the dialog points to the file) but is still documented in the guide.
+  - The Settings dialog renders from the catalogue: no hand-written page or per-key widget code.
+  - The catalogue tests read each entry's default, range and table from the guide's tables (`include_str!`), so the guide and the loader cannot drift. Keep those tables' shape (`| \`key\` | default | range |` under a `` ## `[table]` `` heading).
+  - Rejected: generating the catalogue from a schema (`schemars`): a new dependency that still needs every label written and fights the loader's cross-field checks.
 
 ## 5. Git and workflow
 
@@ -191,7 +195,7 @@ A new crate needs a reason that its neighbors can't absorb. Prefer a module insi
 
 ## 6. Performance discipline
 
-- The §6 targets in the spec are requirements, not aspirations. They are met by **dedicated performance plans**, which run the hot-path benches, the latency gate and the slice gates and close the gaps they find. A performance plan accepts or rejects a change with `scripts/bench-ab.sh` (headless A/B; "slower" is a B/A median above 1.10 with B's min above A's max, "faster" a median below 0.90 with B's max below A's min, anything else "no measurable change"). A verdict needs a noise floor: first run `scripts/bench-ab.sh HEAD` (identical binaries) with the same `CASES` and `ROUNDS` and record the load average; if that A/A run reads "slower" or "faster", the machine is too noisy for a verdict.
+- The windowed gates of the product spec §6 (`scripts/release-gate.sh`) are requirements, not aspirations. They are met by **dedicated performance plans**, which run the hot-path benches and the windowed gates and close the gaps they find. A performance plan accepts or rejects a change with `scripts/bench-ab.sh` (headless A/B; "slower" is a B/A median above 1.10 with B's min above A's max, "faster" a median below 0.90 with B's max below A's min, anything else "no measurable change"). A verdict needs a noise floor: first run `scripts/bench-ab.sh HEAD` (identical binaries) with the same `CASES` and `ROUNDS` and record the load average; if that A/A run reads "slower" or "faster", the machine is too noisy for a verdict.
 - **Feature plans** run the normal gate (`scripts/check.sh`) only: no benches, latency runs or windowed gates. They still follow the design rules, which are cheap now and expensive to retrofit: nothing blocks a PTY read loop or the render loop, no per-cell or per-frame allocation on hot paths, slow work (I/O, subprocesses, parsing large files) off those loops. A cost a feature plan suspects but doesn't measure becomes a `perf` issue for the next performance plan.
 - Measure before optimizing. Profile with `perf` or `cargo flamegraph`, and record results in the commit or the plan.
 

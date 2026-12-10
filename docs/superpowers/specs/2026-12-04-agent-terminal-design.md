@@ -113,6 +113,8 @@ Zed + delta was considered as an alternative and rejected. As far as we could te
 
 There is **no separate "group" concept** (owner's decision): the workspace is the grouping unit.
 
+The list of every workspace and terminal across windows is the **Overview** in code, UI and docs, never "Inbox".
+
 ### 5.2 Lifecycle (my calls, refined with the owner)
 - A tab's tint, branch label and status marker come from its focused terminal. The status marker shows the "loudest" state among its terminals (needs-you > error > done > working).
 - **Closing a terminal or tab ends its processes**, but **its session is remembered** in a "Recently closed" list, like a browser's. The list survives reboots, and reopening an entry restores it as §9 describes. If an agent or a non-shell foreground process is running, ask for confirmation first.
@@ -137,11 +139,19 @@ There is **no separate "group" concept** (owner's decision): the workspace is th
 
 ## 6. Performance targets
 
-These numbers are proposals; adjust them if measurement shows they're unrealistic.
-- **Input latency:** keystroke-to-screen on par with Alacritty on the same machine (within ~1 frame).
-- **Throughput:** `cat` of a large file (e.g. 100 MB) and vtebench at ≥80% of Alacritty's speed.
-- **Idle:** ~0% CPU with nothing changing. egui runs in reactive repaint mode, with no continuous redraw.
-- **Memory:** state a budget per session and a base budget for each process after the spike; there's no hard number yet.
+These are the release bars. `scripts/release-gate.sh` runs the three windowed gates on a quiet machine (the
+`performance` governor, the same grid as Alacritty, interleaved runs) and its summary thresholds match this section;
+how to run it: `docs/rules/process/releasing.md`.
+- **Input latency** (`scripts/perf-latency.sh`, `LATENCY_TARGET=jetty`): the median keystroke-to-composited-frame
+  latency is at most one frame above Alacritty's on the same machine.
+- **Throughput** (`scripts/bench-slice.sh`): `cat` of 100 MB and every vtebench case each reach at least 0.80 of
+  Alacritty's speed (Alacritty's time divided by Jetty's).
+- **Idle** (`scripts/bench-idle-mem.sh`): at most 0.20% CPU over 30 s for the server plus one client window with an
+  idle shell. egui runs in reactive repaint mode, with no continuous redraw. The tray helper is not yet in the
+  measurement: the script cannot run it without putting a second icon in the desktop's tray.
+- **Memory** (`scripts/bench-idle-mem.sh`): client RSS under 100,000,000 bytes for one window with an idle shell;
+  server RSS under 10,000,000 bytes idle, and under 10,000,000 + 10,000 × columns × 24 bytes after 200,000 lines of
+  output have filled the default 10,000 lines of scrollback.
 - Agent, context and plugin work never blocks the PTY read loop or the render loop.
 
 ## 7. Version 1 — "agents and most of the UI"
@@ -160,11 +170,13 @@ These numbers are proposals; adjust them if measurement shows they're unrealisti
 - **Command palette** listing every action with its shortcut.
 - Everything is reachable by both mouse and keyboard.
 - *Note (2026-12-07, owner decision, v1 polish plan A):* the menus are Terminal, Tab, Workspace, Window, View, Help, arranged by noun; this replaces "File, Edit, View, Workspace, Window, Help" above. Menu mode: Ctrl+Shift+Space (action `menu_mode`) or a lone Alt tap, then a letter picks a menu and a letter picks an entry; Esc backs out one level. Letters are assigned from the labels, shown as badges on the titles and entries, with a breadcrumb after the titles. Help has Keyboard Shortcuts, User Guides and About Jetty. User guides: `docs/user/keyboard.md`.
-- *Note (2026-12-09, menus and dialogs plans 1 and 2):* the menus are File, Edit, Pane, Tab, Workspace, Window, Help, as specified in [the menus and dialogs design](2026-12-08-menus-and-dialogs-design.md); this replaces the Terminal and View menus in the note above. A pane can leave its split and become a new tab after its own, still running (Promote Pane to Tab, `ClientMsg::PromotePane`, protocol 15). Every modal dialog shares one padded, content-sized frame. Entries and menu-mode letters: `docs/user/keyboard.md`.
-- Chrome uses a proportional UI font; only terminal content is monospace.
+- *Note (2026-12-09, menus and dialogs plans 1 and 2):* the menus are File, Edit, Pane, Tab, Workspace, Window, Help; this replaces the Terminal and View menus in the note above. Every built-in entry is always present, greyed when it cannot run, so menu-mode letters never move; only single window mode (§7.7) leaves out the entries that open a window. A pane can leave its split and become a new tab after its own, still running (Promote Pane to Tab, `ClientMsg::PromotePane`, protocol 15). Every modal dialog shares one padded, content-sized frame. A dialog whose buttons end processes, type commands or write global settings (the confirmations, Re-run, Consent) has no default button: Enter presses only a button the user has moved the keyboard to. A rename dialog's field takes Enter as Rename. Entries and menu-mode letters: `docs/user/keyboard.md`.
+- *Note (as built, ADR-0014):* the cross-window drop was timed on KWin Wayland: release to claim took 6 to 9 ms, well inside `ENTER_SLACK` (500 ms) and `OFFER_TTL` (250 ms), so the constants stand. GNOME and Sway are not measured.
+- Chrome uses a proportional UI font (§7.10); only terminal content is monospace.
 
 ### 7.2 Keyboard and text
-- Default shortcuts follow Windows Terminal and Konsole conventions (e.g. Ctrl+Shift+T new tab on Win/Linux, Cmd+T on macOS). No modes. All shortcuts can be remapped.
+- Default shortcuts follow Windows Terminal and Konsole conventions (e.g. Ctrl+Shift+T new tab on Win/Linux, Cmd+T on macOS). No modal editing: typing always reaches the program unless the user enters a keyboard mode (menu, resize, search, select), and Esc leaves it. All shortcuts can be remapped.
+- *Note (as built, owner decisions in the v1 polish plan):* no default shortcut uses F1 to F11, which TUI programs such as mc and htop use; F12 toggles the scratch terminal (the drop-down terminal convention). Close Tab, Rename Tab and Reopen Last Closed have no default: Konsole's chords clash (Ctrl+Shift+W is Close Pane here, as in Windows Terminal; Ctrl+Alt+S is Emacs's `isearch-forward-regexp`). Ctrl+Shift+Left/Right move the tab (Konsole), so nano and micro lose them for word selection.
 - Keyboard select-and-copy mode, plus mouse selection. Select mode is Ctrl+Shift+M; arrows, word and page moves, Shift
   extends, Enter or Ctrl+Shift+C copies, Esc leaves.
 - Scrollback search, with regular expressions and every match highlighted (#60). The search bar is Ctrl+Shift+F;
@@ -177,12 +189,14 @@ These numbers are proposals; adjust them if measurement shows they're unrealisti
 
 ### 7.3 Profiles
 - The client resolves a profile into full launch details (command, args, folder, environment) and sends them to the server; the server doesn't read or watch the settings file (owner decision). Profile commands start through the user's login shell so `claude` resolves when Jetty is launched from the desktop.
+  - *Note (as built, 2026-12-09):* profiles are still resolved by the client, but `apps/server` now reads and watches `config.toml` for the server's own settings (`[status]`, `[keyboard] kitty_protocol`, `scrollback_lines`, `shell`, `[shell_integration] enabled`, and `[tray]`/`[notifications] enabled` for the helper) and hands them to `jetty-server` as `ServerConfig` and `LiveSettings`. The `jetty-server` crate itself has no `jetty-config` dependency.
 - Defined in the settings file. Each has a name, command and arguments, a starting folder (fixed, or "the current pane's folder"), environment, icon, optional shortcut, and optional agent adapter.
 - They appear in the new-tab dropdown, the command palette, and on their shortcuts.
 - Ships with defaults for the user's shell and "Claude Code here."
 
 ### 7.4 Agent subsystem
 - **Status engine.** The primary source is **OSC 7501** ("program status": `state`, `kind`, `progress`, `title`, `msg`, `app`, `id`; spec at https://www.superlogical.com/rex/docs/build/program-status). Claude Code, Codex, OpenCode, Copilot CLI, goose, Amp and others emit it. Fallbacks are OSC 9/99/777 notifications, BEL, OSC 133/633 exit codes, a long-running-command threshold, and "busy output went quiet" (thresholds configurable).
+  - *Bound (as built):* only Claude Code's OSC 7501 output has been checked against Jetty; the other agents above are listed from their own claims. How Jetty decides each status: `docs/user/agents.md`.
 - **Status states** (shown in tabs and the Overview), matching Zellij's inbox: Needs you, Failed, Done, Working, Gone quiet, New output.
 - **Adapter interface:** one adapter per agent. It provides detection (from the profile or the process name), title/session name, session ID, an activity feed source, and a resume command (used in v2). v1 ships the **Claude Code adapter** plus a **generic OSC 7501 / heuristic adapter**.
 - **Claude Code adapter:**
@@ -236,7 +250,16 @@ These numbers are proposals; adjust them if measurement shows they're unrealisti
   - A small helper, `jetty-tray`, owns the tray icon and the desktop notifications, so both work with no window open. The server starts it and restarts it a bounded number of times.
   - **Mute** silences a terminal and drops it from the tray count; **Watch** notifies on every change into a state other than Idle.
   - Notifications stack (one per event) and are withdrawn when someone looks at the terminal or it ends. Programs' own notifications (OSC 9, 99, 777) are forwarded under the same rules, with their own setting (`program`).
-- *Note (2026-12-08, UI refresh plan 2):* the Overview's panel (centred over a dimmed window), its grouping (by status, the default, or by workspace) and its toolbar (search, Group by, Show, Clear all) are specified in [the UI refresh design](2026-12-08-ui-refresh-design.md), Piece 2; where it differs from the arrangement and filter above, it wins.
+- *Note (as built, UI refresh and UI feedback rounds; where it differs from the arrangement and filter above, it wins):*
+  - The Overview is a panel centred over the dimmed window; a window opened with only the Overview fills with it.
+  - **Group by Status** is the default: one heading per status in loudness order, idle terminals under a folded
+    **Quiet**. **Group by Workspace** shows each workspace as a card (its header: name, repo and branch, where it is
+    shown) with its terminals sub-grouped by worktree, and Recently closed. **Show** filters the workspace view to one
+    status; **Clear all** marks every Done, Failed and New output terminal seen (`MarkAllSeen`).
+  - A single click selects a row and previews it, and never switches or raises anything; a double click or Enter
+    opens it. While the keyboard is in the preview, the terminal takes the preview's size, and gets its own window's
+    size back when the preview lets go (ADR-0021).
+  - The menu bar has an **Overview** button with a Needs-you badge. User guide: `docs/user/notifications-and-tray.md`.
 
 ### 7.7 Workspaces, windows and context
 - **Git context:** the main repo is resolved through git's common dir, so all worktrees of a repo are recognised as one repo; then worktree and branch. If a terminal moves its folder (`cd`) to another worktree, its context and its Overview sub-group update automatically, but its workspace doesn't change.
@@ -257,10 +280,25 @@ These numbers are proposals; adjust them if measurement shows they're unrealisti
 ### 7.9 Settings
 - A settings file (format: **TOML**, my call), reloaded live when it changes.
 - v1 settings include: font family/size/fallbacks, ligatures on/off, color scheme (ships a few), tab bar style (wrap/scroll), tab position, activity panel side, keybindings, profiles, notification rules, status thresholds, scrollback size, cursor style, opacity, and default new-terminal target (tab vs. window), window mode (one workspace per window vs. switcher), and auto workspace per repo.
-- No settings screen in v1.
+- **The Settings dialog** (File › Settings…, Ctrl+,, the palette) edits every single-value setting. It renders from one catalogue (`jetty_config::entries`); lists and maps (`[keys]`, `[[profiles]]`, `font.fallbacks`, `shell`) stay in the file, and the dialog opens it. It is modal, with Cancel and Save and no Apply. Look settings preview in the window as they change; keyboard settings and those that act outside the window apply at Save. Save writes only the changed keys, in one write; Cancel puts the window back. A row says when its change waits (new terminals, after restart), and a setting that does nothing yet gets no row. User guide: `docs/user/settings.md`.
 - *Note (2026-12-09, UI feedback round):* `[workspaces] window_mode` also accepts `single` (§7.7).
 - *Note (2026-12-09, v1 completion plan):* every setting follows the file live, except opacity below 1.0 in a window opened opaque (it applies when the window is reopened). The server's settings (`[status]` at once; `kitty_protocol`, `scrollback_lines`, `shell` and `shell_integration.enabled` for terminals started after) and `[tray] enabled` follow it too. See `docs/user/settings.md`.
-- *Note (2026-12-07, v1 polish plan A):* implemented so far: `font.family`, `font.size_px`, `font.fallbacks`, `[colors] scheme` (jetty-dark, solarized-dark, solarized-light, gruvbox-dark, with per-field overrides), `tabs.style`, `tabs.position` (top or bottom only; vertical tabs are deferred), `cursor.style` (block, beam, underline; no blinking), `window.opacity`, `scrollback_lines`, `emoji_font`, `[keys]`, `[[profiles]]`, `default_profile`, `shell`, `shell_integration.enabled`, `[menus] alt_tap` and `alt_letters`. Ligatures belong to plan B. Every setting with its default and range: `docs/user/settings.md`.
+- *Note (2026-12-07, v1 polish plan A):* implemented so far: `font.family`, `font.size_px`, `font.fallbacks`, `[colors] scheme` (jetty-dark, solarized-dark, solarized-light, gruvbox-dark; per-field colour overrides were later removed, and custom colours wait for the theme editor, #20), `tabs.style`, `tabs.position` (top or bottom only; vertical tabs are deferred), `cursor.style` (block, beam, underline; no blinking), `window.opacity`, `scrollback_lines`, `emoji_font`, `[keys]`, `[[profiles]]`, `default_profile`, `shell`, `shell_integration.enabled`, `[menus] alt_tap` and `alt_letters`. Ligatures belong to plan B. Every setting with its default and range: `docs/user/settings.md`.
+
+### 7.10 Look (owner's taste; binds new UI)
+- Modern and simple, roomy rather than dense. A new piece of UI gets a mockup the owner picks from before it is built.
+- **Fonts.** The chrome uses Inter (Regular, and Medium for emphasis such as the selected tab) at about 10 pt (13.5 egui
+  points), bundled under the SIL OFL (ADR-0024). Only terminal content is monospace.
+- **No separator lines.** Fills and space separate things, not rules, accent bars or stripes. The lines kept are the
+  ones that carry meaning: the drop outline of a dragged tab, split separators, the focused pane's border and the
+  activity panel's edge.
+- **Quiet pills** for small labels and counts.
+- **Colours come from the colour scheme** (`ChromeColors`, derived from the terminal's palette), and chrome text keeps
+  a WCAG contrast of at least 4.5 against its fills.
+- **Nothing shifts on a state change.** Every tab reserves its status marker's slot whether one shows or not, and an
+  Overview row does not move while its status stays the same.
+- **Window size.** A window opens at 1280×800; size and position are not remembered (owner). The intended end state is
+  xdg-session-management-v1 (#133). Running under XWayland to get positions back is rejected.
 
 ## 8. Version 2 — worktree and agent conveniences
 - **Restore after reboot**, browser-style (§9), plus optional server start at login.

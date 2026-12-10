@@ -139,12 +139,15 @@ agent = "claude-code"               # optional agent id: a-z, 0-9, _ and -, up t
 - A command starts through your shell as a login shell, so the `PATH` from your login files applies.
 - `env` is applied before Jetty's own variables, so a profile can't change the nonce or the integration variables.
 - A shortcut may not be a bare Ctrl+letter, and may not clash with another profile or a Jetty action.
+- The built-in profiles have no shortcut. The obvious choice, Ctrl+Shift+digit, arrives as a shifted symbol (`!`, `@`,
+  ...) on most keyboard layouts. Give your own profiles a letter chord such as `ctrl+shift+l`.
 - A profile's `command` has at most 256 arguments and its `env` at most 256 variables. Each argument, variable name,
   value and `cwd` is at most 4096 bytes, and no text may hold a NUL character. Jetty refuses a profile over these
   limits like any other invalid setting.
 - A command that exits with an error within 2 seconds shows a notice. If it was the window's only terminal, the window
   stays open with a shell.
-- A reopened session always starts your default shell. It doesn't use the profile or agent it started with.
+- A reopened session starts its profile again, in the session's last folder. If that profile no longer exists, it
+  starts your shell and a notice says so.
 
 ## Known limits
 

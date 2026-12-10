@@ -2,9 +2,57 @@
 
 `crates/jetty-vt` is Jetty's VT engine: it turns the bytes a program writes into screen state, replies and events,
 and turns host input into the bytes the program expects. It is pure: no I/O, threads, clocks or OS calls (standards
-§1.1); time arrives as an `Instant`. The design is
-[the engine design](../superpowers/specs/2026-12-07-jetty-vt-engine-design.md); the module map with owners is
-[plan 01 § Module map](../superpowers/plans/2026-12-08-jetty-vt-01-foundation.md#module-map).
+§1.1); time arrives as an `Instant`. It follows § Scope and ruling principles below; what it must cover is the
+inventory (`docs/engineering/vt-inventory.md`), and the decision to build it is ADR-0020.
+
+## Scope and ruling principles
+
+**What belongs in the engine** (owner-approved):
+
+- **The engine owns everything defined by the terminal's state or protocol:** what the bytes mean, what the screen
+  and scrollback hold (with their marks and links), and what the program receives (replies and input encoding).
+- **The host owns policy and presentation:** settings, gestures, consent, drawing. Where policy shapes a mechanism,
+  the engine takes it as a parameter (the word characters, smart case, which replies are on) instead of leaving the
+  mechanism outside.
+- So the engine never checks the shell-mark nonce, validates OSC 7501 reports, or asks for clipboard consent: it
+  parses and reports, and Jetty decides.
+
+A v2 or v3 feature (hyperlinks, styled underlines on the wire, images) attaches through the cell's extras marker, the
+interned style and stable positions: nothing may need a new cell format, and no table that cells refer to (styles,
+extras, links, image references) may have a fixed cap that drops entries when it fills.
+
+`jetty-vt` depends on `thiserror`, `regex-automata` and `unicode-width` (pinned exactly, so the Unicode version
+changes only on purpose) and on nothing else without the owner's approval. It is written from scratch: rio-vt and
+alacritty may be read to find what to cover, never copied; a passage ever adapted keeps its source's license notice in
+the file.
+
+**Ruling principles** (owner-approved; a corpus case's `principle = N` is this numbering: never renumber). Every
+expected value is a ruling. The builder makes it, records it in the case with its sources and the principle it used,
+and each change that adds rulings lists them for the owner's review before it lands.
+1. **xterm is the reference for what programs rely on.** Jetty sets `TERM=xterm-256color`, so programs read xterm's
+   terminfo and expect xterm's behavior.
+2. **Where xterm deliberately differs from DEC, follow xterm.** Deliberately means documented in ctlseqs, explained in
+   a source comment, or chosen by a resource's default. Where they agree, follow them, whatever either engine does.
+3. **Where xterm has a limitation or a defect, Jetty may fix it** (it does not reflow; it limits titles). A fix must
+   not break what xterm's terminfo promises or what vim, tmux, readline or ncurses rely on.
+4. **Where xterm is silent:** the protocol's own spec first (kitty keyboard, OSC 133 semantic prompts, OSC 7501,
+   synchronized output); then what modern terminals agree on (kitty, Ghostty, WezTerm, foot, tmux); for behavior only
+   Jetty has (damage, positions, search, marks), the jetty-vt design
+   (`git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md`) and this document.
+5. **Security beats compatibility** (no title reports; clipboard reads off by default; paste sanitizing).
+
+## The conformance corpus
+
+`tools/vt-diff/corpus/*.toml` is the engine's behavioral spec (schema: `tools/vt-diff/src/spec/`). Every expected value
+is a ruling: `sources` quotes the deciding sentence of a primary source read for the purpose, one per entry (xterm by
+snapshot commit), and `principle` is the number above. A value never comes from rio-vt's or alacritty's output; a tmux
+run may inform a value, never set it. `covers` names exact inventory Key cells. `uncovered.txt` (regenerate with
+`cargo run -p vt-diff -- uncovered`) lists v1 rows no case covers. `not-engine.toml` lists v1 rows tested outside the
+engine: adding one is a reviewed change. `known-failures.toml` names each comparison-engine failure with a reason;
+jetty-vt has none, so a jetty-vt failure is fixed, never recorded. A step or expectation an engine cannot express counts
+as not supported, never a pass. On a rebase conflict, regenerate `uncovered.txt` and keep the union of
+`known-failures.toml` minus entries that no longer fail. A new case cites this document for Jetty-only behavior; older
+cases quote the retired design at `68540ac`.
 
 ## Layers
 
@@ -133,17 +181,14 @@ The table follows Paul Williams' DEC parser (`vt100.net/emu/dec_ansi_parser`). I
   rings. This is a special case in the `Put` arm (`parser/mod.rs`), not a table entry: it is one byte in
   one state, and a special case keeps `Put` a single action.
 
-## Contracts and stubs
+**Bounds.** CSI parameters keep 32 values, sub-parameters included, and drop the rest whole; values saturate at
+65,535 (xterm keeps 30 and folds later digits into the last, a defect: principle 3). An OSC keeps 1 MiB: past it only
+OSC 0, 1 and 2 dispatch, truncated, and any other OSC is dropped. A cell holds at most 32 zero-width marks. Titles are
+truncated to 1,024 bytes at a char boundary, never dropped (xterm drops titles over 1,000 bytes). The title stack holds
+10, the kitty flag stack 8 beyond the current flags.
 
-The signatures in the plan's § Interfaces are a contract many plans code against: a wrong one stops the work. Every
-module of every later plan exists from the start with its contract signature and an empty or minimal body, so plans
-edit only their own files and never the routing tables.
-
-A stub's doc comment ends `Body: plan 0N.` (only in files plan 0N owns). A lint that only the empty body trips
-carries `#[expect(<lint>, reason = "body: plan 0N")]`; it fails once the body exists, and its author deletes it. A
-primitive that no operation calls yet carries `#[expect(dead_code, reason = "used by plan 0N")]`, with
-`cfg_attr(not(test), ...)` where its own tests use it. The routing tables belong to plan 01: later plans fill the
-bodies the tables name; a plan edits a table only to correct it, and lists the change under the parser's departures.
+Rejected: reusing `vte`. It would leave what bytes mean to alacritty's project, and the bulk print path and the C1,
+DCS and string-limit rules need control of the parser.
 
 ## Input encoding
 
@@ -168,8 +213,8 @@ mode, and the fallback and LNM pass run in `mod.rs`, which holds `&Modes`.
 only when the pointer changes cell, put the held button in `Move`, report keypad keys by Num Lock, and give
 `Key::Char` the unshifted character.
 
-**Paste** has its markers (`ESC [ 200 ~`, `ESC [ 201 ~`) removed and every other control turned into a space (line
-breaks become CR), in one pass: pasted text must not end the bracket or type controls, whether or not the program
+**Paste** has its markers (`ESC [ 200 ~`, `ESC [ 201 ~`) removed; line breaks become CR, HT is kept, and every other
+control (C0, DEL, C1) becomes a space, in one pass: pasted text must not end the bracket or type controls, whether or not the program
 asked for brackets.
 
 **Alternate scroll** (1007) is the one mouse path that reads the active screen: with no tracking, the alternate
@@ -179,11 +224,17 @@ notch (its default `scroll-back(5,line)` binding); here the host sends one press
 **Text without a key** (an IME commit) goes through `encode_text`: with kitty flags 8 and 16 set it is
 `CSI 0 ; ; code-points u` with its control characters left out (nothing if none remain); otherwise the text as typed.
 
-The rulings are in `docs/superpowers/plans/2026-12-08-jetty-vt-05-input.md`.
+**Rulings.** Each is a corpus case in `tools/vt-diff/corpus/05-*.toml` with its quoted source. Alt sends ESC before
+the key, as `metaSendsEscape` does; xterm's default sets the eighth bit, which UTF-8 input cannot carry. Without kitty
+flags, a key xterm does not encode (media, volume, Print Screen, Pause, modifier and lock keys) sends nothing: programs
+get it by asking for the kitty protocol. Under kitty flag 2 alone, F13-F35 and media keys are escape-coded
+(`CSI 57376 u`), and Menu keeps `CSI 29 ~`. A wheel release is never reported. A mouse coordinate past the encoding's
+limit is sent as `0x00`, xterm's past-end marker: past 223 in the default encoding, past 2015 in UTF-8; SGR has no
+limit.
 
-## Where the engine follows xterm over the first plan
+## Print and string rulings
 
-Plan 01's corpus ruled these against primary sources (xterm-snapshots fe8ad11, the VT100 user guide, Ghostty); each has
+The corpus rules these against primary sources (xterm-snapshots fe8ad11, the VT100 user guide, Ghostty); each has
 a corpus case in `tools/vt-diff/corpus/01-*.toml` with the quotes.
 
 - **BEL inside a string rings the bell.** Inside DCS passthrough the byte is still `put` as data and also rings; inside
@@ -192,14 +243,15 @@ a corpus case in `tools/vt-diff/corpus/01-*.toml` with the quotes.
   nothing.
 - **A wide character in the last column with autowrap off is dropped**, and the cursor stays (inventory; Ghostty).
 - **A zero-width mark at column 0 is dropped**, also right after a soft wrap.
+- **Combining marks are stored decomposed** in the cell's extras; xterm precomposes them (`normalizedChars`).
 
-## Modes, replies, events and synchronized updates (plan 03)
+## Modes, replies, events and synchronized updates
 
-Rulings: [plan 03](../superpowers/plans/2026-12-08-jetty-vt-03-modes-replies-events.md).
+Case rulings: `tools/vt-diff/corpus/03-*.toml`.
 
 - **Replies** are built in `ops::reply` (device attributes, status and mode reports, text-area size) and, for the
   kitty query, in `ops::keyboard`. All go through `Ctx::reply`, which applies the `Config::replies` policy.
-- **OSC payloads are reported raw** and the host validates them (design §3.1). The engine parses two: OSC 9;4
+- **OSC payloads are reported raw** and the host validates them (§ Scope). The engine parses two: OSC 9;4
   progress and OSC 50 cursor shape. It bounds one: titles (`MAX_TITLE_BYTES`, `TITLE_STACK_DEPTH`).
 - **Synchronized updates.** The `?2026` flag records the program's request; `SyncState` holds presentation until the
   program ends the update, the host calls `flush_sync`, or a `feed` or `take_damage` whose `now` is at or past the
@@ -215,8 +267,16 @@ Rulings: [plan 03](../superpowers/plans/2026-12-08-jetty-vt-03-modes-replies-eve
   stack, xterm's two resource-backed modes (`?1007`, `?1042`) and line numbering; everything else returns to what
   `State::new` makes, and a synchronized update ends, as `?2026l` does (its cap stays; #311). DECSTR acts on the
   active screen only; modes are terminal-wide.
+- **Departures.** DECCOLM (`?3`) stores nothing and changes no text while xterm's `c132` (mode 40) is off, its
+  default, so DECRQM `?3` reports reset; rio-vt and alacritty clear and home. `CSI 0 SP q` restores the host's cursor
+  (`Unset`, steady), not xterm's blinking block (principle 3: xterm-256color's `Se` sends `CSI 2 SP q`). DECRQM
+  reports xterm's permanently reset modes (ANSI 1, 5, 7, 10, 11, 13-19; DEC 8) as 4. Alternate scroll (`?1007`)
+  defaults on, as Jetty users relied on with both earlier engines, and RIS keeps it (principle 3; xterm's
+  `alternateScroll` defaults off). With the kitty switch off, set, push, pop and query do nothing and send nothing.
+  An OSC 9 payload that starts with digits followed by `;` or its end is a ConEmu command, never a notification. The
+  title stack's optional slot parameter makes a push or pop do nothing.
 
-## Grid operations (plan 02)
+## Grid operations
 
 - `ops::cursor` motion, `go_to`, DECSC/DECRC; `ops::scroll` margins, IND, NEL, RI, SU, SD; `ops::erase` ED, EL, ECH;
   `ops::edit` ICH, DCH, IL, DL, REP, DECALN, insert mode; `ops::tabs` HT, CHT, CBT, HTS, TBC; `ops::charset` SO, SI,
@@ -225,30 +285,38 @@ Rulings: [plan 03](../superpowers/plans/2026-12-08-jetty-vt-03-modes-replies-eve
 - An operation changes the screen only through `Grid` and `Row` primitives, so no operation writes cells itself.
   Blanks are `Screen::blank()`: the pen's background only, never its attributes.
 - Every span an erase, insert or delete cuts repairs the wide pair at each end (`Grid::clear_wide_pair`); half a
-  wide character is never left behind. Erasing a row's last column clears its soft wrap; shell marks never change.
+  wide character is never left behind. Erasing a row's last column clears its soft wrap (xterm clears it on every
+  ECH; a partial erase does not end the line's text, principle 3); shell marks never change.
   The `Row` primitives keep the leading-spacer rule of § Invariants:
   `Row::delete_cells` (DCH) turns it into a blank before it shifts the row, and `Row::end_line` does the same to
   every wrap it clears because the row's continuation is gone (#280).
-- Which operations clear the pending wrap is the table in
-  [plan 02 § Pending-wrap rule](../superpowers/plans/2026-12-08-jetty-vt-02-grid.md#pending-wrap-rule-xterm-resetwrap-call-sites-fe8ad11).
-  `ops::cursor::go_to` places the cursor by row and column (absolute moves, DECALN home, restore): with origin mode
+- **Pending wrap.** Cleared by CUU, CUD, VPR, CUF, HPR, CUB, CNL, CPL, CHA, HPA, VPA, CUP, HVP; DECSTBM when accepted;
+  DECOM set or reset; IND, NEL, RI; ICH, DCH; IL and DL inside the region; ED 0, EL 0, ECH; DECALN; CR, LF, BS; and
+  CBT (principle 3: xterm's `TabToPrevStop` keeps it, so the next print would wrap from mid-line). Kept by HT, CHT,
+  ED 1, EL 1, EL 2, SU, SD, SGR, HTS, TBC, SO, SI, charset designation, DECSC, IL and DL outside the region. DECRC and
+  SCORC restore the saved flag (xterm `ResetWrap` call sites, fe8ad11).
+- **History.** Rows scroll into history only when the scroll region is the whole screen (inventory decision 9). IND
+  and LF at the bottom, SU, and DL at row 0 with full margins feed it; a region with a bottom margin feeds nothing,
+  where xterm saves whenever the top margin is row 0 (#252 asks to reconsider).
+- `ops::cursor::go_to` places the cursor by row and column (absolute moves, DECALN home, restore): with origin mode
   on, rows are relative to the top margin and clamped to the margins; otherwise they clamp to the screen. Column-only
   moves go through the private `set_col`, which clamps to the last column.
 - `Styles` interns each distinct `Style` once. A collection is due when the table passes twice its size at the last
   collection (never below a floor); `ops::sgr::collect_styles` marks the styles of every cell, history row, pen,
   erase style and saved cursor of both screens, and frees the rest for reuse. Any new holder of a `StyleId` outside
-  those must join the roots, and an embedder must not keep an id across feeds (D4).
+  those must join the roots, and an embedder must not keep an id across feeds.
 - `TabStops` mirrors xterm's fixed array: column 0 never holds a stop, shrinking forgets nothing, TBC 3 also covers
-  columns a later grow adds, and untracked columns get a stop every eighth column (D3).
+  columns a later grow adds, and untracked columns get a stop every eighth column.
 - `note_control` runs before every control, ESC, CSI other than REP, OSC and DCS and forgets `last_printed`, so REP
   repeats the last graphic character only if nothing but printing came between.
 
-## Storage: scrollback, positions, screens and resize (plan 04)
+## Storage: scrollback, positions, screens and resize
 
 **A `Position`** is a screen, a logical line number and a content offset in that line. A wide character counts 2 and a
 leading spacer 0, so an offset depends on the text and not on the width: reflow re-splits a line without changing any
 offset in it, and a position keeps naming its character. Numbers rise and are never reused; a live row's number
-can still change (see "What may change meaning").
+can still change (see "What may change meaning"). An offset past
+`u32::MAX` has no position, which keeps `Position` at 16 bytes.
 
 **Where numbers live.** `History` owns them: its `LineIndex` keeps the first held row of each held line, so a row's
 start is found by line in O(1) and by history row in O(log lines), then O(rows of the line) within the line. A live
@@ -256,7 +324,7 @@ row's start is derived from live row 0's start and the wraps above it (a wrapped
 `content_len`; any other row starts the next line), so neither `Row` nor an operation carries a number. Numbers continue
 through eviction, clearing and RIS, so a position from before a reset names nothing after it.
 
-**What may change meaning.** Live rows a program edits in place (design §5.4), and rows a rows-shrink drops below the
+**What may change meaning.** Live rows a program edits in place, and rows a rows-shrink drops below the
 cursor. History positions never change; evicted or cleared text has no location. The alternate screen keeps no
 scrollback: entering 1049, leaving 1047 and ED 2 retire its numbers. Live rows carry no line id: a soft-wrap flag
 changing on a live row (erase to the end of a wrapped row, or any edit that ends its wrap) renumbers every live row
@@ -280,8 +348,11 @@ is host policy.
 
 **Screen switches.** The target screen takes the cursor (with pending wrap and pen), margins, tab stops and charsets of
 the screen being left; each screen keeps its own saved cursor and kitty stack, and every target row is damaged.
-Clearing follows xterm per mode: 47 never, 1047 on exit, 1049 on entry. ED 2 pushes rows up to the last non-blank one
-into scrollback; ED 3 clears it.
+Clearing follows xterm per mode: 47 never, 1047 on exit, 1049 on entry. 1049 saves the cursor into the same
+per-screen slot as DECSC (xterm's `sc[whichBuf]`), not a slot of its own. ED 2 pushes rows up to the last non-blank one
+into scrollback and leaves the cursor where it is; ED 3 clears it. Deliberate: pushing on ED 2 is an owner ruling
+against xterm's default (`cdXtraScroll` off); trailing blank rows stay out, and the cursor does not move (VT510 and
+xterm; Ghostty homes it).
 
 **Resize** takes columns first, then rows, on both screens. The primary screen reflows; the alternate one truncates.
 Shrinking rows pushes only the top rows needed to keep the cursor on screen and drops rows below it; growing pulls
@@ -300,7 +371,7 @@ column a wide character becomes two blanks, so no later offset shifts.
 **`GridCursor`.** `grid` cannot name `state`, so the cursor crosses the boundary as a `GridCursor` (row, column,
 pending wrap) that `Cursor::grid_cursor` builds and `Cursor::follow_grid` unpacks.
 
-## Queries and shell marks (plan 06)
+## Queries and shell marks
 
 **`query` is read-only.** It takes `&Screens` and never mutates; `ops` is the only writer. Results name positions on the
 active screen only (`position_at` names active points; a point on the other screen could not be converted back), so
@@ -324,25 +395,34 @@ it holds, and resumes at the next line's first cell.
 
 **Search** compiles the pattern to two lazy DFAs (regex-automata `hybrid`), a forward one that finds a match end and a
 reverse one that, bounded by the forward start, finds its start. Both are stepped over cells' UTF-8 bytes. Caches are
-created per search call (see [plan 06](../superpowers/plans/2026-12-08-jetty-vt-06-text-search-marks.md)), so `Search` is immutable, `Send` and `Sync`. A match never crosses a hard line break and is never
+created per search call, so `Search` is immutable, `Send` and `Sync`. Rejected: caches kept in `Search` behind `&mut`,
+which would save re-determinizing states between calls but break the `&Search` contract. Bound: a Unicode word
+boundary (`\b`, `\B`) cannot be stepped byte by byte, so such a pattern is refused; `(?-u:\b)` works. A match never crosses a hard line break and is never
 empty.
 
 **Spans** classify cells as blanks, word characters (alphanumerics plus the host's set) or single-character
 punctuation classes, and join soft-wrapped rows; a line span is whole rows of the logical line.
 
 **Marks are row metadata.** `ops::marks` sets them before the mark's event (A and N fresh-line first); the grid's row
-primitives and 04's reflow move them with their row. Prompt navigation and command output read row metadata only, never
+primitives and reflow move them with their row. Prompt navigation and command output read row metadata only, never
 cells.
 A mark with more than 16 `;`-separated fields is no mark: nothing is recorded and no event is sent, as for an OSC
 cut at the size cap. The fields are counted before any is copied.
 
-Rules, vectors and decisions: [plan 06](../superpowers/plans/2026-12-08-jetty-vt-06-text-search-marks.md).
+**Rulings.** Each is a corpus case in `tools/vt-diff/corpus/06-*.toml`. Both search directions use one match set
+(leftmost-first, non-overlapping, from the line start) and exclude `from`, so next and previous step past the current
+match. There is no wrap-around at either end (host policy). Block text does not join soft wraps and includes a wide
+character cut by either edge. `133;A` and `133;N` start a fresh line before marking; `633;A` does not; `133;L` and
+`133;I` change no row.
 
-## Measuring speed and memory (plan 07)
+## Measuring speed and memory
 
-Design §7 gates the switch on speed and memory against rio-vt as Jetty builds it: the owner's fork, grapheme clustering
-off as in `jetty-term`. The thresholds, the exact rules and the recorded results are in
-[plan 07](../superpowers/plans/2026-12-08-jetty-vt-07-performance.md).
+The gate compares speed and memory with rio-vt as Jetty builds it: the owner's fork, grapheme clustering
+off as in `jetty-term`. The thresholds are the constants in `tools/vt-diff/src/gate.rs` and `measure.rs`. The memory
+budget is the server's (10 MB of process plus 10,000 lines × 103 columns × 24 bytes), looser than an engine-only
+reading; the comparison with rio-vt is the binding check, and a tie passes. The feed bench lives in `vt-diff`, not
+`jetty-vt`: the payloads are `vt-diff`'s, and a `jetty-vt` dev-dependency on `vt-diff` would build two copies of
+`jetty-vt`'s types.
 
 **Speed is an in-process A/B.** rio-vt and `jetty-vt` run in one release binary on the same payload, rounds interleaved
 (the order alternates each round), so clock drift and cache warmth hit both sides and a ratio stays comparable across
@@ -367,13 +447,14 @@ criterion bench of all five payloads (ids `feed/{payload}/jetty-vt`), for before
 `cargo bench --manifest-path tools/vt-reference/Cargo.toml --bench feed` is rio-vt's (`feed/{payload}/rio`).
 
 **Measuring a fix.** A fix to `jetty-vt` lands with a criterion baseline comparison, unchanged fingerprints (the fix
-changed speed, not behavior) and a gate re-run on a quiet machine. The end-to-end `scripts/bench-ab.sh` check through
-the real server belongs to plan 08, the first plan in which the server runs `jetty-vt`.
+changed speed, not behavior) and a gate re-run on a quiet machine. Bound: neither `vt-diff gate` nor the end-to-end
+`scripts/bench-ab.sh` check through the real server has a recorded run since the switch; the v1 performance plan runs
+both.
 
-## Embedding: jetty-term (plan 08)
+## Embedding: jetty-term
 
 `jetty-term` is the only product crate that names `jetty_vt` types; it keeps `TermState`'s public API and the wire types.
-The engine takes policy as parameters (design §3.1), so everything Jetty-specific lives in the adapter: which
+The engine takes policy as parameters (§ Scope), so everything Jetty-specific lives in the adapter: which
 identity and reply kinds the engine answers with, which OSC payloads become events, and how rows reach the wire.
 
 | Module | Responsibility |
@@ -403,14 +484,16 @@ terminal lock into `RawRows` and encoded outside it, so encoding never blocks th
 **Wide-character cursor.** The engine's cursor column is the raw column. On the second cell of a wide character
 `TermState` reports the first cell's column, so the cursor sits on the glyph.
 
-**Kitty keyboard.** Off by default (`KITTY_DEFAULT`): programs keep seeing a terminal without the protocol until the
-host setting (`[keyboard] kitty_protocol`, design §5.1) turns it on. The client already sends full key events, so the
-switch is policy only. The wire `Modes` carry no kitty field.
+**Kitty keyboard.** On by default; `[keyboard] kitty_protocol` turns it off for terminals started afterwards
+(ADR-0025). Off, the engine neither tracks the flags nor answers the kitty query. The client always sends full key
+events, so the switch is policy only. The wire `Modes` carry no kitty field.
+
+**Damage.** A cursor- or mode-only change is `DamageKind::Partial` with no rows, so it still reaches clients.
 
 **Bench.** `crates/jetty-term/benches/pipeline.rs` measures the bare engine and `TermState` over the same bytes;
 rio-vt remains only inside `tools/vt-reference` as a comparison engine.
 
-### Over the wire (plan 09)
+### Over the wire
 
 **Host input is encoded by the server.** The client sends portable key events (`ClientMsg::Key`), committed text with
 no key (`Text`), raw paste text (`Paste`), focus changes (`FocusReport`) and mouse events (`Mouse`). The server's
@@ -446,4 +529,4 @@ extend when the protocol gains a key.
 **The old wire's leftovers (ADR-0012: append only).** `ClientMsg::Input` stays, raw bytes written as given, for tests
 and tools. `Paste` now carries raw text the server encodes. `SelectText` (live-relative lines) is answered through
 positions. `SelectTextAbs` is answered with one empty `SelectedText`. `TermUpdate::epoch` and `scrolled` are always 0.
-The `Modes` fields the client no longer reads are still filled truthfully. `PROTO_VERSION` went up by one.
+The `Modes` fields the client no longer reads are still filled truthfully.

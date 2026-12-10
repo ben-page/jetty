@@ -40,6 +40,9 @@ menu_mode = "f10"
 
 This replaces Ctrl+Shift+Space: an action has one chord.
 
+If your input method switcher (fcitx5 or IBus) uses Ctrl+Shift+Space, it takes the chord before Jetty sees it. Tap
+Alt instead, or bind `menu_mode` to another chord.
+
 ## Search
 
 **Ctrl+Shift+F** (`find`, Edit > Find...) opens the search bar at the top-right corner of the focused pane. It
@@ -76,11 +79,34 @@ The mode also ends when you click in a pane (mouse selection takes over), the wi
 Overview opens, you switch terminal, or the program switches screen (for example starting `vim`). Scrolling the
 wheel keeps the mode on.
 
+A selection larger than 63 MiB, made with the keyboard or the mouse, is not copied; a notice says so.
+
+## Mouse
+
+- **Click** a pane to give it the keyboard.
+- **Drag** to select text. **Double-click** selects a word, **triple-click** a whole line.
+- **A finished mouse selection** becomes the primary selection, and a **middle click** pastes the primary selection.
+- **Programs that use the mouse** (vim with `mouse=a`, htop, tmux) get your clicks, drags and the wheel. Hold
+  **Shift** to select or middle-click paste yourself.
+- **Ctrl+C and Ctrl+V** go to the program, as in any terminal. Copy is **Ctrl+Shift+C**; paste is **Ctrl+Shift+V** or
+  **Shift+Insert**.
+
+## Scrolling
+
+- **The wheel** scrolls the scrollback, three lines a notch. On the alternate screen (`less`, `man`, an editor) it
+  sends arrow keys to the program instead. A program that asked for the mouse gets the wheel itself; outside the
+  alternate screen, Shift+wheel still scrolls the scrollback. **Shift+PageUp** and **Shift+PageDown** scroll a page.
+- **The scrollbar** sits in a thin lane at the right edge of each pane. It shows while you are scrolled back, while
+  you scroll, and when the pointer is near the right edge, then fades out about a second later. A terminal on the
+  alternate screen, or with no scrollback yet, has none.
+- **Drag the thumb** to scroll; **click the lane** above or below it to move a page. Only presses in the lane go to
+  the scrollbar; everywhere else the pane takes them.
+
 ## The menus
 
 The menus are by noun.
 
-- **File**: Command Palette, Settings (not built yet: a notice says where the config file is), Close Window, Quit and
+- **File**: Command Palette, Settings (the [Settings dialog](settings.md#the-settings-dialog)), Close Window, Quit and
   End Everything.
 - **Edit**: Copy, Paste, Select All, Find, Select Mode, Font Bigger, Font Smaller, Font Reset, Save Font Size as
   Default.
@@ -95,6 +121,15 @@ The menus are by noun.
 
 Font Bigger and Font Smaller change the size in this window only. Save Font Size as Default writes it to
 `font.size_px` in `config.toml`, and every window picks it up.
+
+## Dialogs
+
+- **Tab** moves between a dialog's buttons and fields, and **Space** or **Enter** presses the highlighted button.
+  **Esc** cancels.
+- **The close and end confirmations, Re-run and the Claude Code hooks question have no default button.** Until you
+  Tab to a button, Enter presses nothing in them, so a stray Enter never ends a program, runs a command or changes
+  your agent settings.
+- In a **Rename** dialog, Enter in the name field renames.
 
 ## Default shortcuts
 
@@ -130,6 +165,9 @@ Every shortcut can be remapped with `[keys]` in `config.toml`; see below.
 | `move_tab_left` | Ctrl+Shift+Left |
 | `move_tab_right` | Ctrl+Shift+Right |
 | `toggle_activity_panel` | Ctrl+Shift+Y |
+
+`move_tab_left` and `move_tab_right` take Ctrl+Shift+Left and Right from programs: nano and micro use them to select by
+word. Bind the two actions to other chords under `[keys]` to give them back.
 
 A profile can have its own shortcut (`shortcut` in `[[profiles]]`, see [settings](settings.md)). None of the built-in
 profiles has one.

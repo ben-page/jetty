@@ -4,6 +4,8 @@ Read when: preparing a release, or running the windowed gates.
 
 ## The windowed gates
 
+- **What each gate measures and its bar: the product spec §6.** `release-gate.sh`'s summary thresholds must match
+  it; a change to a bar changes both in one commit.
 - **The owner runs `scripts/release-gate.sh`; an agent never starts it.** It opens windows and types into them. Its
   header is the reference for refusals, outcomes, exit codes and the run folder.
 - **An agent may prepare (`build_release_apps` in `scripts/bench-common.sh`: `cargo build --release --locked -p <app>`

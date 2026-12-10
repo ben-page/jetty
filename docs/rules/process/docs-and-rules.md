@@ -1,6 +1,6 @@
 # Docs and rules
 
-Read when: changing a rule file, `CLAUDE.md`, the standards, an ADR, or a code comment.
+Read when: changing a rule file, `CLAUDE.md`, the standards, an ADR, a user guide, or a code comment.
 
 ## Where a rule goes
 
@@ -21,6 +21,12 @@ Read when: changing a rule file, `CLAUDE.md`, the standards, an ADR, or a code c
   test, hook or check that holds it.**
 - **Never write in a rule file: dates, counts, commit hashes, measurements, or line numbers.** Why: they go stale.
   Measurements belong in results docs.
+
+## User guides
+
+- **Keep `docs/user/README.md` at that path, and list every guide in it.** Why: Help › User Guides opens it on
+  GitHub's `main` (`USER_GUIDES_URL` in `crates/jetty-ui/src/help.rs`), and installed clients keep that address. A
+  guide missing from it is unreachable from the app.
 
 ## Size limits
 

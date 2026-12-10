@@ -31,9 +31,11 @@ tray, so everything below is reachable without one.
 - In a wide list a row is one line: the workspace, the title, and at the right the folder (`~` for your home folder)
   and the branch. In a narrow list a row takes two lines: the title, then workspace · folder · branch. The
   [`[overview] rows`](settings.md#overview) setting can fix either.
-- **Group by Workspace** lists workspaces as sections, each a card, with their terminals grouped by worktree when they
-  are in a git repository, and each terminal's status at the right. A workspace shows its window, or is marked detached.
-  **Recently closed** lists sessions you can restore. **Show** narrows the list to one status (All, Needs you, Failed,
+- **Group by Workspace** lists workspaces as sections, each a card, with each terminal's status at the right. A card's
+  header shows the workspace's name, its repository and branch (`jetty · main`), and its window, or "detached". The
+  repository is left out when the workspace is named after it. Terminals in several worktrees are grouped under a
+  heading per worktree, and the header names only the repository; all in one worktree, they get no heading. Terminals
+  of several repositories list the repositories' names. **Recently closed** lists sessions you can restore. **Show** narrows the list to one status (All, Needs you, Failed,
   Done, Working, Gone quiet, New output).
 - **Clear all**, under the list, marks every Done, Failed and New output session seen, in every workspace. It shows
   only when there is one.
@@ -45,6 +47,8 @@ tray, so everything below is reachable without one.
 - **Dwell to mark seen:** a terminal in the preview is marked seen (clearing Done, Failed or New output) after the
   window has shown it for about a second, or as soon as you type into it. Moving the selection past a row does not mark
   it, and the selected row stays where it is, even when its status changes, until you move off it.
+- **A single click** selects a row and shows it in the preview. It never switches your tab or raises another window.
+  **A double click** opens the row, as Enter does.
 - Enter opens the row (Shift+Enter in a new window); a terminal shown in another window raises that window. Ctrl+Enter
   or the Menu key opens the row menu: Open, Open in New Window, Move to a workspace, Move to New Workspace, Move to
   *repo* workspace, Rename, Mark Seen, Mute, Watch, End (see [moving](workspaces.md#workspaces) and

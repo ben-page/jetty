@@ -34,6 +34,32 @@ applies to every open window. An unknown value or key is an error, like every ot
   Middle-clicking a tab also closes it. Either way, Jetty asks first if a program is running in the tab (see
   [what counts as running](#known-limits)).
 
+## Windows and the scratch terminal
+
+- **The title.** A window's title is the name of the workspace it shows, then `| Jetty` (`brave-otter | Jetty`). It
+  follows a rename or a switch to another workspace.
+- **Drag a tab out** of the window and let go outside any Jetty window: the tab opens in a new window of its own.
+- **Drop a tab on another Jetty window** and it moves there, where you drop it in the tab bar, or at the end.
+- **A window's only tab** stays where it is when you let go outside every Jetty window. Dropped on another window, it
+  moves there and its old window closes, ending that window's scratch terminal. If the scratch terminal is running a
+  program, Jetty keeps the tab and says so; close the scratch terminal or promote it to a tab first.
+- **The scratch terminal** (**F12**, `toggle_scratch`) drops down over the current tab, below the tab bar, at 40% of
+  the height. Drag its bottom edge to resize it (15% to 90%); Jetty remembers the height for next time. Hiding it
+  (F12 again, or **Hide** in its right-click menu) keeps it running. **Promote to Tab** in its right-click menu, or
+  **Workspace → Promote Scratch to Tab**, turns it into a normal tab. It belongs to the workspace: it goes with the
+  workspace to another window, and ends when the workspace ends.
+
+## Closing and opening windows
+
+- **Closing a window detaches its workspace.** Its terminals keep running in the Jetty server, and the workspace stays
+  in the switcher and the [Overview](notifications-and-tray.md#the-overview), ready to open again.
+- **Running `jetty`** opens the workspace you detached most recently, or a new workspace when none is detached. (In
+  [single window mode](#window-modes) it raises the window you used last instead.)
+- **A terminal ends only** when its program exits, when you close it, when you end its workspace, or with **File →
+  Quit and End Everything**. The last three put its session in Recently Closed.
+- **Layouts are not saved.** After Quit and End Everything, a crash or a reboot, the next `jetty` opens one new tab.
+  Recently Closed still lists the sessions that were closed or ended, so you can reopen them.
+
 ## Branch label and tint
 
 Each tab shows the context of its focused terminal:
@@ -182,6 +208,7 @@ hooks, takes locks or touches the network. Most refreshes read the branch from `
     its shell;
   - a program started less than half a second ago: Jetty checks every 500 ms;
   - an agent running in the background of its shell (`claude &`).
+- **Window size and position are not remembered.** Every window opens at 1280×800, where the desktop places it.
 - **The scratch terminal blocks adoption.** Once a window has opened its scratch terminal, its workspace counts two
   terminals and no longer adopts a repository; and a terminal alone in such a workspace gets no offer either.
 - **A new repository inside a known one.** After `git init` or a submodule checkout in a subfolder of a folder Jetty

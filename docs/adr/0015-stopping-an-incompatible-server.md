@@ -1,6 +1,6 @@
 # 0015. Stopping an incompatible server by pid from the socket's peer credentials
 
-- Status: Accepted
+- Status: Accepted; amended by 0029: the server welcomes a newer client at its own version, and the older-server banner offers "Restart Now…" (this ADR's confirmation and stop) or "Later"
 - Date: 2026-12-06
 - Deciders: owner, Claude session
 

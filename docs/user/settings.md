@@ -21,6 +21,12 @@ Each window shows a notice with the number of errors and the first one, and the 
 server and the tray log each error; with no window showing a workspace the tray also notifies
 ([notifications](notifications-and-tray.md#when-configtoml-has-an-error)).
 
+`config.toml` may be a symlink, for example into a dotfiles repository: Jetty follows it and reloads when the file it
+points to changes. When Jetty writes the file itself (the Settings dialog's Save, Save Font Size as Default, Tab Style
+and the other menu entries that save), it changes only those values and keeps the rest of the file as you wrote it,
+comments included. A symlink stays a symlink, and the file it points to is written. A hard link does not survive:
+the file is replaced by a new one. Jetty never writes over a file that has an error; it leaves it as it is.
+
 ## The Settings dialog
 
 Open it with File > Settings..., Ctrl+, or Open Settings in the command palette. Look-related changes preview in this
@@ -33,6 +39,10 @@ tray) saving at once both land; the file stays afterwards and is safe to leave i
 
 A dot marks a row you changed. A pill on a row says when it applies: "new terminals", "new windows" or "after
 restart".
+
+If `config.toml` changes while the dialog is open (you edit it by hand, or another window saves), the rows you have not
+changed show the new values; your changed rows keep your edits. Save writes only the rows you changed, so it never
+undoes another change to the file. Each window's dialog keeps its own edits.
 
 The dialog edits every single-value setting. `[keys]`, `[[profiles]]`, `font.fallbacks` and `shell` stay in the file.
 When the file has errors, a banner at the top of the dialog lists the first ten, then "and N more", until a reload has
@@ -125,7 +135,7 @@ The Tab menu has Tab Style and Tab Position entries that write these.
 | `style` | `"block"` | `block`, `beam` or `underline` |
 
 This is the shape until the program in the terminal chooses its own (vim's beam in insert mode wins). There is no
-blinking cursor.
+blinking cursor: blinking would wake every window twice a second, and Jetty keeps an idle window from using the CPU.
 
 ## `[window]`
 

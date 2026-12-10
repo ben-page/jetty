@@ -6,7 +6,7 @@
 as the v1 performance wave on today's `main`. Tasks 0–3 and 6 are done (§ Done). The rest is the wave, Tasks W0–W16.
 The 2026-12-06 text of every task is in git (this file at `72f6b88`).
 
-**Goal:** The v1 product passes every performance gate of the slice design §7, re-derived below for today's tree
+**Goal:** The v1 product passes every performance gate of the product spec §6, re-derived below for today's tree
 (`jetty-vt`, the agent subsystem, git context, workspaces, the Overview and tray, polish A, shell integration, and what
 polish B and the input plan land), led by profiles. ADR-0020's speed and memory switch condition, never measured
 gate-grade, is measured and met. Every open `perf` issue is fixed or decided on evidence.
@@ -28,11 +28,12 @@ and Alacritty from `spike/target/bench` in the primary clone (git-ignored); `too
 `tools/jetty-latency-probe`, `tools/vt-diff` (`gate`, `bench`, `mem`, `fingerprint`, `benches/feed.rs`);
 `scripts/bench-ab.sh`, `scripts/release-gate.sh`.
 
-**Spec:** `docs/superpowers/specs/2026-12-05-v1-slice-design.md` §7 (the gates);
-`docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md` §2 (anti-goals), §3.2 (memory), §7 (the switch gate).
-Inputs: `docs/superpowers/plans/2026-12-08-jetty-vt-07-performance.md` (the engine gate and its fix rules),
-`2026-12-08-jetty-vt-08-port.md` Results (switch gate NOT MEASURED), `2026-12-08-jetty-vt-09-protocol-client.md`
-(key events, positions, spans and search on the wire); ADR-0011, 0012, 0013, 0014, 0017, 0019
+**Spec:** `docs/superpowers/specs/2026-12-04-agent-terminal-design.md` §6 (the gates);
+`git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md` §2 (anti-goals), §3.2 (memory), §7 (the switch gate).
+Inputs: `docs/engineering/jetty-vt.md` § Measuring speed and memory (the engine gate and its fix rules; the retired
+plan is `git show 7d29404:docs/superpowers/plans/2026-12-08-jetty-vt-07-performance.md`), the retired jetty-vt 08 plan's
+Results (switch gate NOT MEASURED; `git show 9dabf65:docs/superpowers/plans/2026-12-08-jetty-vt-08-port.md`), and
+`jetty-vt.md` § Over the wire (key events, positions, spans and search on the wire); ADR-0011, 0012, 0013, 0014, 0017, 0019
 (agents), 0020, 0021 (Overview, tray), 0028 (git context); standards §1.4, §3, §6; the issues in § Issues.
 
 ## What changed since 2026-12-06
@@ -78,7 +79,7 @@ Inputs: `docs/superpowers/plans/2026-12-08-jetty-vt-07-performance.md` (the engi
 
 The owner approved D1 to D14 of this refresh as recommended on 2026-12-08, including D4 (the jetty-vt `InputModes`
 addition), D6 (the tray helper counts in idle CPU; its memory budget is set after Session 1), D7 (the scrollback budget
-at 12 B per cell; W16 updates the slice spec §7) and D8 (jetty-vt uses no more memory than rio-vt). W0 still checks
+at 12 B per cell; W16 updates the product spec §6 server memory bound) and D8 (jetty-vt uses no more memory than rio-vt). W0 still checks
 the facts each decision rests on; a fact that turns out false reopens its decision (stop and ask).
 
 ## Owner decisions — approved (2026-12-06), with today's status
@@ -87,7 +88,7 @@ The owner approved every recommendation of this plan on 2026-12-06. Those that s
 tasks, decided to the recommendation; W0 verifies the facts each rests on, and a fact that turns out false reopens it
 (stop and ask).
 
-- **The `cat` waiver closes on the §7 bar alone (≥ 0.80 of Alacritty):** applies (W16).
+- **The `cat` waiver closes on the §6 bar alone (≥ 0.80 of Alacritty):** applies (W16).
 - **ADR-0011: the thread changes go in a new ADR that supersedes it:** applies (W16). The ADR now has more threads
   to state (§ W16).
 - **Stop and ask: a fix that needs a separate PTY read thread (R52):** applies (W7 stop rule).
@@ -166,7 +167,7 @@ a task that depends on one runs to the recommendation only up to its first code 
   everywhere, with the tray measured only as INFO.
 - **D7, the server scrollback budget re-derived for `jetty-vt`:** 10,000,000 + 10,000 × cols × **12** B (22,360,000 at
   103 columns), in place of × 24 B (alacritty's cell). W16 applies it only if Session 1 measures ≥ 10% margin under
-  it, and amends spec §7 with the owner's text. *Cost:* a spec change, and a gate that can fail on allocator high
+  it, and amends the product spec §6 server memory bound with the owner's text. *Cost:* a spec change, and a gate that can fail on allocator high
   water. *Alternative:* keep × 24 B (34,720,000). `jetty-vt` (8-byte-class cells; about 9.2 B per cell measured
   informally, § D8) leaves most of that unused, so the gate would catch no ordinary regression.
 - **D8, `jetty-vt` memory against rio-vt (the engine gate's memory leg).** Informally measured on 2026-12-08 (three
@@ -180,7 +181,7 @@ a task that depends on one runs to the recommendation only up to its first code 
   "slower" row, or each one is explained in the ledger. ADR-0020 decision 5 made both the switch condition, and the
   switch landed with neither measured. *Cost:* a quiet-machine run of about 10 minutes (agent) per checkpoint.
   *Alternative:* record them without gating.
-- **D10, Session 1 runs `release-gate.sh`, with no spike column:** the `cat` waiver closes on §7 alone, and #4 retires
+- **D10, Session 1 runs `release-gate.sh`, with no spike column:** the `cat` waiver closes on §6 alone, and #4 retires
   the spike as a target. *Cost:* no spike comparison. *Alternative:* also `SPIKE=1 scripts/bench-slice.sh` (about 10
   more minutes).
 - **D11, the latency split trace (W4) comes before Session 1.** #3 measured Jetty about 20 ms over Alacritty, under
@@ -361,7 +362,7 @@ not sessions.
 | W13 | M `crates/jetty-render/src/pipeline.rs`, `crates/jetty-render/tests/gpu_smoke.rs`, `crates/jetty-render/benches/prepare.rs`; only if the slot rule fires: `grid.rs`, `shader.wgsl`, `atlas.rs`, `boxdraw.rs` (and the ligature module polish B adds) |
 | W14 | as each item's evidence selects (§ W14 table); M this plan |
 | W15 | none (rebase) |
-| W16 | M this plan; M `docs/superpowers/plans/2026-12-05-v1-plan-a-usable-slice.md` (waiver line); C `docs/adr/NNNN-server-threading.md` (next free number at merge); M `docs/adr/0011-…` (status line); M `docs/adr/0002-…`, `0009-…` (status lines, if latency passes); M `docs/engineering/standards.md` §3 (bench list); if D7 holds: M `docs/superpowers/specs/2026-12-05-v1-slice-design.md` §7, `scripts/bench-idle-mem.sh`, `scripts/release-gate.sh`, `scripts/tests/release-gate.test.sh` |
+| W16 | M this plan (waiver closing, § Results); comment on #27; C `docs/adr/NNNN-server-threading.md` (next free number at merge); M `docs/adr/0011-…` (status line); M `docs/adr/0002-…`, `0009-…` (status lines, if latency passes); M `docs/engineering/standards.md` §3 (bench list); if D7 holds: M `docs/superpowers/specs/2026-12-04-agent-terminal-design.md` §6, `scripts/bench-idle-mem.sh`, `scripts/release-gate.sh`, `scripts/tests/release-gate.test.sh` |
 
 ## Review Focus
 
@@ -1115,9 +1116,9 @@ W16, or stays NOT MEASURED on its issue.
 
   Any failure: record it, go back to W7/W8 (or the owner decision it calls for), and repeat this task.
 - [ ] **Step 4: Record** "W16 closing gate" (W6's tables), the Rulings ledger, and the ADR-0020 line ("switch speed
-  and memory condition: PASS on <date>, `<sha>`"). The `cat` waiver closes on the §7 bar: add "Waiver closed by Plan
-  B (`<sha>`)" with the numbers under Plan A's gate decision.
-- [ ] **Step 5: D7, if it holds:** spec §7's scrollback sentence (the owner's text), the `bench-idle-mem.sh` budget,
+  and memory condition: PASS on <date>, `<sha>`"). The `cat` waiver closes on the §6 bar: record "Waiver closed
+  (`<sha>`)" with the numbers in § Results, and comment the same on #27.
+- [ ] **Step 5: D7, if it holds:** the product spec §6 server memory bound (the owner's text), the `bench-idle-mem.sh` budget,
   `release-gate.sh`'s threshold text and `release-gate.test.sh`.
 - [ ] **Step 6: Docs.**
   - **A new ADR** (`docs/adr/NNNN-server-threading.md`, the next free number at merge) supersedes ADR-0011; ADR-0011
