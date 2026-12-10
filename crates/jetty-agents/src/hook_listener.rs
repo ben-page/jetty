@@ -1,7 +1,7 @@
 //! The hook socket: `jetty-server hook <adapter-id>` sends one line per hook event (ADR-0019).
 //!
 //! One accept thread; each connection gets a short thread of its own that checks the peer's user
-//! and reads one line of at most [`MAX_LINE`] bytes within the configured line timeout (standards §1.5), so a
+//! and reads one line of at most [`HOOK_LINE_MAX`] bytes within the configured line timeout (standards §1.5), so a
 //! silent or slow peer never delays another.
 
 use std::io::{self, Read};
@@ -22,7 +22,7 @@ use serde_json::Value;
 use crate::host::{AgentHostError, HostMsg};
 
 /// Longest hook line, newline excluded: the listener accepts no more and [`hook_line`] writes no more.
-pub const MAX_LINE: usize = 64 * 1024;
+pub const HOOK_LINE_MAX: usize = 64 * 1024;
 /// The default time a peer has to send its whole line.
 pub(crate) const HOOK_LINE_TIMEOUT: Duration = Duration::from_secs(2);
 /// Most connections read at once; more are closed at once.
@@ -150,7 +150,7 @@ fn serve(stream: &Stream, host: &Sender<HostMsg>, line_timeout: Duration) {
     }
 }
 
-/// One line (without its newline; end of stream also ends it) of at most [`MAX_LINE`] bytes,
+/// One line (without its newline; end of stream also ends it) of at most [`HOOK_LINE_MAX`] bytes,
 /// read within `timeout` in total; `None` if it is longer, slower, or the read fails.
 fn read_line(stream: &Stream, timeout: Duration) -> Option<Vec<u8>> {
     let deadline = Instant::now() + timeout;
@@ -174,10 +174,10 @@ fn read_line(stream: &Stream, timeout: Duration) -> Option<Vec<u8>> {
         let got = &chunk[..n];
         if let Some(nl) = got.iter().position(|&b| b == b'\n') {
             line.extend_from_slice(&got[..nl]);
-            return (line.len() <= MAX_LINE).then_some(line);
+            return (line.len() <= HOOK_LINE_MAX).then_some(line);
         }
         line.extend_from_slice(got);
-        if line.len() > MAX_LINE {
+        if line.len() > HOOK_LINE_MAX {
             return None;
         }
     }
@@ -185,7 +185,7 @@ fn read_line(stream: &Stream, timeout: Duration) -> Option<Vec<u8>> {
 
 /// The line a hook client sends: `{"terminal":<terminal>,"adapter":"<adapter>","event":<event>}`
 /// and a newline, where `event` is a JSON object. `None` if `event` holds a newline or the line,
-/// newline excluded, is longer than [`MAX_LINE`]: an event is dropped whole, never cut.
+/// newline excluded, is longer than [`HOOK_LINE_MAX`]: an event is dropped whole, never cut.
 #[must_use]
 pub fn hook_line(terminal: u64, adapter: &AdapterId, event: &[u8]) -> Option<Vec<u8>> {
     if event.contains(&b'\n') {
@@ -196,7 +196,7 @@ pub fn hook_line(terminal: u64, adapter: &AdapterId, event: &[u8]) -> Option<Vec
         format!("{{\"terminal\":{terminal},\"adapter\":\"{adapter}\",\"event\":").into_bytes();
     line.extend_from_slice(event);
     line.extend_from_slice(b"}\n");
-    (line.len() <= MAX_LINE + 1).then_some(line)
+    (line.len() <= HOOK_LINE_MAX + 1).then_some(line)
 }
 
 /// `{"terminal":<u64>,"adapter":"<id>","event":{…}}` as the terminal, the adapter and the
@@ -295,17 +295,17 @@ mod tests {
         );
         // A line of exactly the limit is written and read.
         let fixed = line.len() - event.len();
-        let pad = "x".repeat(crate::HOOK_LINE_MAX + 1 - fixed - 8);
+        let pad = "x".repeat(HOOK_LINE_MAX + 1 - fixed - 8);
         let big = format!("{{\"k\":\"{pad}\"}}");
         let at = crate::hook_line(7, &claude, big.as_bytes()).unwrap();
-        assert_eq!(at.len(), crate::HOOK_LINE_MAX + 1);
-        assert_eq!(read_back(at).unwrap().len(), crate::HOOK_LINE_MAX);
+        assert_eq!(at.len(), HOOK_LINE_MAX + 1);
+        assert_eq!(read_back(at).unwrap().len(), HOOK_LINE_MAX);
         // One byte more is refused by the writer, and by the reader.
         let over = format!("{{\"k\":\"{pad}x\"}}");
         assert_eq!(crate::hook_line(7, &claude, over.as_bytes()), None);
         let mut raw = format!("{{\"terminal\":7,\"adapter\":\"claude-code\",\"event\":{over}}}\n")
             .into_bytes();
-        assert_eq!(raw.len(), crate::HOOK_LINE_MAX + 2);
+        assert_eq!(raw.len(), HOOK_LINE_MAX + 2);
         assert_eq!(read_back(raw.clone()), None);
         raw.pop();
         assert_eq!(read_back(raw), None);

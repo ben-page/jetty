@@ -42,7 +42,7 @@ mod settings_write;
 
 pub use claude::{CLAUDE_CODE_ID, ClaudeCodeAdapter, ClaudeConfig};
 pub use generic::GenericAdapter;
-pub use hook_listener::{MAX_LINE as HOOK_LINE_MAX, hook_line};
+pub use hook_listener::{HOOK_LINE_MAX, hook_line};
 pub use host::{AgentHost, AgentHostConfig, AgentHostError, ProcessLookup};
 pub use service::{AgentCmd, AgentEvent, AgentService, AgentSink};
 
