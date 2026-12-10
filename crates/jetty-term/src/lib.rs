@@ -6,6 +6,7 @@
 //! No threads, PTYs or sockets live here.
 #![forbid(unsafe_code)]
 
+mod batch;
 mod decode;
 mod encode;
 mod events;
@@ -22,10 +23,11 @@ mod wire;
 #[cfg(test)]
 mod tests;
 
-pub use encode::{RawRows, encode_rows};
-pub use events::{
+pub use batch::{
     EventBatch, MAX_BATCH_EVENTS, MAX_BATCH_NOTIFICATIONS, MAX_BATCH_REPLY_BYTES,
-    MAX_BATCH_SHELL_MARKS, MAX_BATCH_STATUS_REPORTS, sanitize_title,
+    MAX_BATCH_SHELL_MARKS, MAX_BATCH_STATUS_REPORTS,
 };
+pub use encode::{RawRows, encode_rows};
+pub use events::sanitize_title;
 pub use query::{Chunk, QueryError, Search, SearchError};
 pub use term::{DamageKind, TermEvent, TermState};

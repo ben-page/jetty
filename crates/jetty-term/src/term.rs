@@ -6,8 +6,9 @@ use jetty_core::{ShellMark, StatusReport, TerminalNotification};
 use jetty_protocol::{CursorView, Modes, Pos};
 use jetty_vt::{CellKind, Size};
 
+use crate::batch::EventBatch;
 use crate::encode::RawRows;
-use crate::events::{EventBatch, Events};
+use crate::events::Events;
 use crate::modes::{modes_of, shape_of};
 use crate::notify::Osc99;
 use crate::policy::engine_config;
