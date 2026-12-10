@@ -8,7 +8,7 @@
 ## Context
 Standards §8 left "async runtime in the server" open until the server-core plan. The v0 spike's server turned every small PTY read into an allocation plus a channel send to a central core loop. A flat `perf` profile of headless scrolling put about 47% of the time in cross-thread hand-offs (crossbeam send/recv/wake plus libc), against about 28% in actual emulation (spec §4.1, ADR-0009). The problem is too many hand-offs, not the scheduler.
 
-PTYs are blocking file descriptors on every platform we target. An async runtime would still need blocking threads for them (or a per-OS reactor). The server holds one user's terminals: tens of PTYs, not thousands.
+PTY I/O runs on dedicated threads that block on every platform we target. An async runtime would still need blocking threads for it (or a per-OS reactor). On Linux the master is non-blocking only so that the writer can be woken out of a write the program never drains (#293); its thread still blocks, in `poll`. The server holds one user's terminals: tens of PTYs, not thousands.
 
 ## Decision
 - **No async runtime (tokio or other) in the server core.** Plain threads and `crossbeam-channel`.
