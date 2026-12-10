@@ -169,3 +169,31 @@ fn a_short_url_inside_a_long_cut_line_still_links() {
         RawLink::Text(DetectedKind::Url("https://a.test/xyz".into()))
     );
 }
+
+#[test]
+fn a_url_cut_by_the_window_just_after_punctuation_is_not_a_link() {
+    // The 16-row window ends on byte 319, the `.`: trimming it must not hide that the URL runs on past the window.
+    let url = format!(
+        "https://example.com/{}.{}",
+        "a".repeat(299),
+        "b".repeat(480)
+    );
+    let mut t = term();
+    feed(&mut t, &format!("{url}\r\n"));
+    assert_eq!(
+        t.link_at(pos(&t, live_row(0, 40), 2), &mut LineText::default())
+            .unwrap(),
+        None
+    );
+}
+
+#[test]
+fn a_path_whose_start_was_evicted_is_not_a_link() {
+    // Two rows of history: the path's first three rows are evicted, so what is left reads as a relative path.
+    let mut t = TermState::new(20, 5, 2);
+    feed(&mut t, &format!("/{}end.rs", "abcdefghi/".repeat(19)));
+    assert_eq!(
+        t.link_at(pos(&t, 0, 4), &mut LineText::default()).unwrap(),
+        None
+    );
+}

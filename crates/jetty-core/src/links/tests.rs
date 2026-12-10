@@ -302,3 +302,25 @@ fn file_urls_are_not_links_when_remote() {
     assert_eq!(r(&uri("file:///x"), None, true), None);
     assert_eq!(r(&uri("file://localhost/x"), None, true), None);
 }
+
+#[test]
+fn the_token_keeps_what_the_range_trims() {
+    let l = "see https://example.org/a. ok";
+    let d = detect(l, at_in(l, "example")).unwrap();
+    assert_eq!(shown(l, &d), "https://example.org/a");
+    assert_eq!(&l[d.token.clone()], "https://example.org/a.");
+
+    let l = "(https://en.wikipedia.org/wiki/Rust_(programming_language))";
+    let d = detect(l, 10).unwrap();
+    assert_eq!(d.token, 1..l.len());
+
+    let l = "at src/a.rs:3, then";
+    let d = detect(l, at_in(l, "src")).unwrap();
+    assert_eq!(shown(l, &d), "src/a.rs:3");
+    assert_eq!(&l[d.token.clone()], "src/a.rs:3,");
+
+    // A path stops at a bracket, and so does its token.
+    let l = "[src/a.rs]";
+    let d = detect(l, 2).unwrap();
+    assert_eq!((d.range.clone(), d.token.clone()), (1..9, 1..9));
+}

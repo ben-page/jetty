@@ -15,7 +15,8 @@ pub struct LineText {
     /// The byte offset in `text` at which each cell's text starts, with the cell's position, ascending. A wide
     /// character has one entry, at its first cell; its spacer has none.
     pub starts: Vec<(usize, Position)>,
-    /// Whether the logical line goes on before the window's first character.
+    /// Whether the logical line goes on before the window's first character, including when its earlier rows were
+    /// evicted from the history or cleared.
     pub cut_start: bool,
     /// Whether the logical line goes on after the window's last character.
     pub cut_end: bool,
@@ -50,7 +51,14 @@ pub(crate) fn line_text(
     let logical = lines.logical_within(at.row, max_rows);
     let (first, last) = row_window(*logical.start(), *logical.end(), at.row, max_rows);
     let wraps = |row: i64| lines.row(row).is_some_and(Row::wraps);
-    out.cut_start = wraps(first - 1);
+    // The row above wraps into the window, or the window's first row continues a row that was evicted or cleared
+    // (its text starts past offset 0 of its line).
+    out.cut_start = wraps(first - 1)
+        || screens
+            .active()
+            .grid
+            .position_at(Point { row: first, col: 0 })
+            .is_some_and(|start| start.offset > 0);
     out.cut_end = wraps(last) && lines.row(last + 1).is_some();
     let mut offset = None;
     let cols = lines.cols().saturating_sub(1);

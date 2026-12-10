@@ -275,6 +275,25 @@ fn line_text_says_where_it_cut_the_line() {
 }
 
 #[test]
+fn line_text_says_a_line_whose_start_was_evicted_is_cut() {
+    // Three rows and two of history hold five of the line's ten rows: its first five were evicted.
+    let mut t = small(2);
+    feed(&mut t, "x".repeat(200).as_bytes());
+    let (out, _) = line(&t, -2, 0, 16, 4096);
+    assert_eq!((out.cut_start, out.cut_end), (true, false));
+    let (out, _) = line(&t, 1, 0, 16, 4096);
+    assert_eq!((out.cut_start, out.cut_end), (true, false));
+    // A line that began on the oldest row kept is whole, though rows before it were evicted.
+    let mut t = small(2);
+    feed(&mut t, b"a\r\nb\r\nc\r\nd\r\n");
+    feed(&mut t, "y".repeat(50).as_bytes());
+    let (out, _) = line(&t, -2, 0, 16, 4096);
+    assert_eq!((out.text.as_str(), out.cut_start), ("c", false));
+    let (out, _) = line(&t, 0, 0, 16, 4096);
+    assert_eq!((out.cut_start, out.cut_end), (false, false));
+}
+
+#[test]
 fn line_text_maps_wide_cells() {
     let mut t = terminal(10, 3);
     feed(&mut t, "日x".as_bytes());

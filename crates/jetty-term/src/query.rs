@@ -129,9 +129,10 @@ impl TermState {
             return Ok(None);
         };
         // A token that runs to a cut end of the window may go on past it: its prefix or suffix could name
-        // something else (a relative path, a parent folder), so it is not a link.
-        if (found.range.start == 0 && scratch.cut_start)
-            || (found.range.end == scratch.text.len() && scratch.cut_end)
+        // something else (a relative path, a parent folder), so it is not a link. The token is tested, not the
+        // trimmed range: a cut just after a `.` inside a long URL would otherwise link the URL's prefix.
+        if (found.token.start == 0 && scratch.cut_start)
+            || (found.token.end == scratch.text.len() && scratch.cut_end)
         {
             return Ok(None);
         }

@@ -13,6 +13,9 @@ pub const MAX_URI_BYTES: usize = 4096;
 pub struct Detected {
     /// Byte range of the link text in the line.
     pub range: Range<usize>,
+    /// Byte range of the token the link was found in, before trailing punctuation and unmatched closers were
+    /// trimmed: it holds `range`, and a caller that cut the line checks this against its cut edges.
+    pub token: Range<usize>,
     /// What it names.
     pub kind: DetectedKind,
 }
@@ -167,6 +170,7 @@ fn detect_url(token: &str, base: usize, at: usize) -> Option<Detected> {
         if end - s > scheme_len && at < base + end {
             return Some(Detected {
                 range: base + s..base + end,
+                token: base + s..base + token.len(),
                 kind: DetectedKind::Url(token[s..end].to_owned()),
             });
         }
@@ -209,8 +213,8 @@ fn trim_url_end(url: &str) -> usize {
     end
 }
 
-fn detect_path(line: &str, start: usize, end: usize, at: usize) -> Option<Detected> {
-    let mut end = end;
+fn detect_path(line: &str, start: usize, token_end: usize, at: usize) -> Option<Detected> {
+    let mut end = token_end;
     // Trim trailing punctuation, but keep a `(line)` / `(line,col)` suffix.
     loop {
         let cur = &line[start..end];
@@ -235,6 +239,7 @@ fn detect_path(line: &str, start: usize, end: usize, at: usize) -> Option<Detect
     }
     Some(Detected {
         range: start..end,
+        token: start..token_end,
         kind: DetectedKind::Path {
             path: path.to_owned(),
             line: line_no,
