@@ -984,6 +984,15 @@ fn send_line(socket: &Path, line: &str) {
     s.write_all(line.as_bytes()).unwrap();
 }
 
+/// Sends `line` and waits for the server to close the connection, which it does after handing the
+/// line to the host: the next line then reaches the host after this one.
+fn send_line_and_wait(socket: &Path, line: &str) {
+    let mut s = UnixStream::connect(socket).unwrap();
+    s.write_all(line.as_bytes()).unwrap();
+    let mut rest = Vec::new();
+    s.read_to_end(&mut rest).unwrap();
+}
+
 /// The sessions reported until `last` arrives, and for a short while after it.
 fn sessions_through(h: &Host, last: &str) -> Vec<String> {
     let name = |e: &AgentEvent| match e {
@@ -1008,9 +1017,10 @@ fn a_hook_for_another_adapter_is_dropped() {
     let socket = fx.dir.path().join("hooks.sock");
     let h = hook_host(&fx, &socket, SHORT);
     // Terminal 1 runs Claude Code's monitor: a line for another adapter, known or not, never
-    // reaches it.
-    send_line(&socket, &hook_line_for("generic", 1, "s-generic"));
-    send_line(&socket, &hook_line_for("codex", 1, "s-codex"));
+    // reaches it. Each foreign line is in the host before the accepted one is sent, so a delivered
+    // foreign line is reported before `s-claude` and cannot slip past the check.
+    send_line_and_wait(&socket, &hook_line_for("generic", 1, "s-generic"));
+    send_line_and_wait(&socket, &hook_line_for("codex", 1, "s-codex"));
     send_line(&socket, &hook_line_for("claude-code", 1, "s-claude"));
     assert_eq!(sessions_through(&h, "s-claude"), ["s-claude"]);
 }
