@@ -112,12 +112,25 @@ pub fn insert_index(tab_rects: &[Rect], pos: Pos2) -> Option<usize> {
         if !r.y_range().contains(pos.y) {
             continue;
         }
-        if pos.x < r.center().x {
+        let gap = gap_beside(i, *r, pos);
+        if gap == i {
             return Some(i);
         }
-        row_end = Some(i + 1);
+        row_end = Some(gap);
     }
     row_end
+}
+
+/// The gap beside tab `index`, drawn at `tab`, that a drop at `pos` hits:
+/// `index` (before it) on its left half, `index + 1` (after it) otherwise.
+/// [`insert_index`] and the tab bar's drop outline share it.
+#[must_use]
+pub fn gap_beside(index: usize, tab: Rect, pos: Pos2) -> usize {
+    if pos.x < tab.center().x {
+        index
+    } else {
+        index + 1
+    }
 }
 
 #[cfg(test)]

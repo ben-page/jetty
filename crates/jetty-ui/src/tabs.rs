@@ -22,7 +22,7 @@ use crate::menus::{Command, PanelItem, tab_menu};
 use crate::new_button::{NewShortcuts, button_width, new_button};
 use crate::profiles::ProfileLabel;
 use crate::status::{Marker, marker};
-use crate::tab_drag::insert_index;
+use crate::tab_drag::{gap_beside, insert_index};
 use crate::workspaces::SwitcherEntry;
 
 /// Tab height, in points.
@@ -534,9 +534,11 @@ fn draw_tab(
         picked = Some(Command::CloseTab(tab.index));
     }
     resp.dnd_set_drag_payload(TabDrag { tab: tab.id });
-    if resp
-        .dnd_hover_payload::<TabDrag>()
-        .is_some_and(|d| d.tab != tab.id)
+    // Outlined only where a drop would move the dragged tab: not on itself,
+    // nor on the near half of a neighbour (see [`drop_command`]).
+    if let Some(d) = resp.dnd_hover_payload::<TabDrag>()
+        && let Some(pos) = ui.ctx().pointer_latest_pos()
+        && drop_command(tab.tabs, d.tab, Some(gap_beside(tab.index, rect, pos))).is_some()
     {
         ui.painter().rect_stroke(
             rect,
@@ -813,6 +815,18 @@ mod tests {
             })
         }
 
+        /// The tabs the last frame outlined as a drop target, in index order.
+        fn outlined(&self) -> Vec<usize> {
+            (0..self.rects.len())
+                .filter(|&i| {
+                    self.shapes.iter().any(|cs| match &cs.shape {
+                        egui::Shape::Rect(r) => r.rect == self.rects[i] && r.stroke.width > 0.0,
+                        _ => false,
+                    })
+                })
+                .collect()
+        }
+
         fn rows(&self) -> Vec<Vec<usize>> {
             self.cache
                 .rows
@@ -1046,6 +1060,24 @@ mod tests {
             );
             assert_eq!(dragged(&bar), None, "{how}: no drag is left");
         }
+        // After a lost release, a click whose press and release arrive in one
+        // frame still selects.
+        let mut bar = bar_of(&all);
+        let first = bar.rects[0].center();
+        let mut picked = start_drag(&mut bar, &all, 3, first);
+        picked.push(bar.step(&all, vec![egui::Event::WindowFocused(false)]));
+        picked.push(bar.step(&all, vec![egui::Event::WindowFocused(true)]));
+        let second = bar.rects[1].center();
+        picked.push(bar.step(&all, vec![egui::Event::PointerMoved(second)]));
+        picked.push(bar.step(
+            &all,
+            vec![
+                button(second, egui::PointerButton::Primary, true),
+                button(second, egui::PointerButton::Primary, false),
+            ],
+        ));
+        assert_eq!(commands(picked), vec![Command::SelectTab(1)], "one frame");
+        assert_eq!(dragged(&bar), None, "one frame: no drag is left");
         // A release that does arrive, with the next press in the same frame,
         // is still a drop.
         let mut bar = bar_of(&all);
@@ -1124,6 +1156,38 @@ mod tests {
             mv(0, 9),
             "between rows"
         );
+    }
+
+    #[test]
+    fn a_tab_is_outlined_only_where_a_drop_would_move_the_dragged_tab() {
+        let all = five_tabs();
+        let mut bar = bar_of(&all);
+        let r = bar.rects.clone();
+        // Dragging tab 2: each point, and the tabs outlined there.
+        let mut picked = start_drag(&mut bar, &all, 2, back(r[1]));
+        let mut seen = vec![("left near", bar.outlined())];
+        for (name, at) in [
+            ("left far", front(r[1])),
+            ("own front", front(r[2])),
+            ("own back", back(r[2])),
+            ("right near", front(r[3])),
+            ("right far", back(r[3])),
+        ] {
+            picked.push(bar.step(&all, vec![egui::Event::PointerMoved(at)]));
+            seen.push((name, bar.outlined()));
+        }
+        assert_eq!(
+            seen,
+            vec![
+                ("left near", vec![]),
+                ("left far", vec![1]),
+                ("own front", vec![]),
+                ("own back", vec![]),
+                ("right near", vec![]),
+                ("right far", vec![3]),
+            ]
+        );
+        assert_eq!(commands(picked), Vec::<Command>::new());
     }
 
     /// Right-clicks tab `index` of `list` and draws its menu; returns what
