@@ -65,8 +65,9 @@ struct Visible {
     seen_releases: u64,
 }
 
-/// Buffers reused by every push (no per-push allocation once grown, apart
-/// from the encoded rows themselves).
+/// Buffers reused by every push. Not allocation-free yet: each push still
+/// allocates the encoded rows, and `write_msg` allocates a frame buffer per
+/// message (plan 19 removes both).
 struct Scratch {
     rows: Vec<u16>,
     raw: RawRows,

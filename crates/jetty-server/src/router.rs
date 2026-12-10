@@ -122,8 +122,6 @@ enum Wake {
     Msg(RouterMsg),
     /// A timer is due (or nothing happened).
     Timeout,
-    /// Every sender of the inbox is gone.
-    Disconnected,
     /// End everything and exit.
     Shutdown,
     /// A changed `config.toml` arrived (D9).
@@ -484,7 +482,6 @@ impl Router {
                 // disconnected channel is ready on every wait).
                 self.shutdown = never();
             }
-            Wake::Disconnected => return Turn::Exit,
             Wake::Shutdown => {
                 tracing::info!("shutdown requested; ending everything");
                 self.stop_listening();
@@ -524,6 +521,9 @@ impl Router {
     /// Waits for the next message, the shutdown signal, or (with clients
     /// attached, tabs waiting for placement or terminals alive) the next
     /// timer; with none of those, the end of the wait for a first client.
+    ///
+    /// A closed inbox cannot happen (the router holds senders of its own
+    /// inbox); it takes the shutdown path.
     fn next(&self, next_poll: Instant) -> Wake {
         let idle = self.clients.is_empty() && self.pending_tabs.is_empty() && self.terms.is_empty();
         let until = if idle {
@@ -533,14 +533,14 @@ impl Router {
         };
         let Some(until) = until else {
             return select! {
-                recv(self.rx) -> m => m.map_or(Wake::Disconnected, Wake::Msg),
+                recv(self.rx) -> m => m.map_or(Wake::Shutdown, Wake::Msg),
                 recv(self.shutdown) -> s => s.map_or(Wake::ShutdownGone, |()| Wake::Shutdown),
                 recv(self.live) -> s => s.map_or(Wake::LiveGone, Wake::Live),
             };
         };
         let left = until.saturating_duration_since(Instant::now());
         select! {
-            recv(self.rx) -> m => m.map_or(Wake::Disconnected, Wake::Msg),
+            recv(self.rx) -> m => m.map_or(Wake::Shutdown, Wake::Msg),
             recv(self.shutdown) -> s => s.map_or(Wake::ShutdownGone, |()| Wake::Shutdown),
             recv(self.live) -> s => s.map_or(Wake::LiveGone, Wake::Live),
             default(left) => Wake::Timeout,

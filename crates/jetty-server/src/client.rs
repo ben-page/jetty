@@ -502,6 +502,12 @@ fn read_loop(
         let msg = match reader.read_msg::<ClientMsg>() {
             Ok(Some(m)) => m,
             Ok(None) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                // A frame that does not decode (or is too long): the client
+                // is dropped for it, which is worth a line at the default level.
+                tracing::warn!(window = window.get(), error = %e, "dropping a client: undecodable frame");
+                break;
+            }
             Err(e) => {
                 tracing::debug!(error = %e, "client read ended");
                 break;
