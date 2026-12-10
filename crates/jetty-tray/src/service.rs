@@ -484,13 +484,14 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
     }
 
     /// The notification server's name has a new owner (`owner`, or none). Every id on screen was the old
-    /// server's, and a click or a look carrying one must reveal and close nothing: they are forgotten, not
-    /// closed. So are the clicks waiting for an id. As at start, the new server is assumed to render markup
-    /// until it says otherwise. Shows the new owner answered before this event reached the loop are tracked now.
+    /// server's, and a click or a look carrying one must reveal and close nothing: they are forgotten, and closed
+    /// only when the client goes away, at the old server. So are the clicks waiting for an id. As at start, the
+    /// new server is assumed to render markup until it says otherwise. Shows the new owner answered before this
+    /// event reached the loop are tracked now.
     fn server_changed(&mut self, owner: Option<String>, now: Instant) {
         tracing::info!(owner = owner.as_deref(), "the notification server changed");
         self.generation += 1;
-        self.policy.forget_on_screen();
+        let forgotten = self.policy.forget_on_screen();
         // Every signal of the old server came before this event (one queue, in the bus's order), so what is
         // buffered here was meant for it. A click that arrives after this and waits for an id is the new
         // server's: ids are unique per server, so replaying it when a show gets that id is right.
@@ -500,7 +501,7 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
             return;
         };
         notes.read_capabilities(self.generation);
-        for s in notes.servers.changed(owner) {
+        for s in notes.servers.changed(owner, &forgotten) {
             self.settle(s, now);
         }
     }
@@ -549,8 +550,9 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
                 }
             }
             Settled::Stale { term, id } => {
-                // A server that has been replaced gave this id: not tracked, so a click or a look can never reach
-                // another server's notification. The terminal's show is settled.
+                // A server that has been replaced gave this id: not tracked, so a click can never reveal through
+                // another server's notification of that number. The terminal's show is settled; the notification
+                // is closed at its server when the client goes away.
                 tracing::debug!(
                     id,
                     "a notification answered by a replaced server is not tracked"

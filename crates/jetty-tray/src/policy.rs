@@ -296,11 +296,14 @@ impl NotifyPolicy {
         ids.into_iter().map(NotifyAction::Close).collect()
     }
 
-    /// Forgets every notification on screen without closing it: the server that issued the ids is gone, and
-    /// its ids mean nothing to the one that replaced it. Shows in flight are unaffected (they report their
-    /// ids, from whichever server answered, when the worker has them).
-    pub fn forget_on_screen(&mut self) {
-        self.on_screen.clear();
+    /// Forgets every notification on screen without closing it, and returns their ids, sorted: the server that
+    /// issued them has been replaced, and they mean nothing to the one that replaced it (the caller may still
+    /// close them at the server that issued them). Shows in flight are unaffected (they report their ids, from
+    /// whichever server answered, when the worker has them).
+    pub fn forget_on_screen(&mut self) -> Vec<u32> {
+        let mut ids: Vec<u32> = self.on_screen.drain().map(|(id, _)| id).collect();
+        ids.sort_unstable();
+        ids
     }
 
     /// Forgets every show still in flight: the service that would have reported them is gone. What was on

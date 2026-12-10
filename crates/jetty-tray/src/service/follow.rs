@@ -16,9 +16,9 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
     /// [`Loop::retired`], to be waited for at the end of the loop. The worker ends after the calls already
     /// queued, the closes among them, and its client's events stop reaching the loop at once. What it has
     /// already reported is taken before it goes (an id it answered late is closed now, and so is one waiting
-    /// for its server's takeover, at that server); a show still with the server is closed by the worker when it
-    /// answers. Nothing is left in flight, so the next notification after switching on is not taken for one of
-    /// these.
+    /// for its server's takeover, at that server); so are the notifications of servers no longer current, each at
+    /// its own server; a show still with the server is closed by the worker when it answers. Nothing is left in
+    /// flight, so the next notification after switching on is not taken for one of these.
     pub(super) fn withdraw_notes(&mut self, now: Instant) {
         if self.notes.is_none() {
             return;
@@ -40,6 +40,13 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
                     self.policy.show_failed(term);
                 }
                 Answer::Failed { term } => self.policy.show_failed(term),
+            }
+        }
+        // Notifications of servers no longer current: closed where they were shown, where nothing else has their id.
+        let leftovers = self.notes.as_mut().map(|w| w.servers.leftovers());
+        if let Some(notes) = &self.notes {
+            for (id, server) in leftovers.into_iter().flatten() {
+                notes.close(id, &server);
             }
         }
         self.policy.abandon_in_flight();

@@ -95,9 +95,14 @@ fn a_show_waiting_at_exit_is_closed_at_its_server_within_the_budget() {
     });
     two_shows_reach(&h, ":1.2");
     // The helper ends before the takeover is reported: both shows are closed at the server that gave them,
-    // and the first close hangs without holding the exit past its budget.
+    // and the first close hangs: the exit waits its whole budget, and no longer.
+    let sent = Instant::now();
     h.server = None;
     assert_eq!(h.ended(), Ended::ServerGone);
+    assert!(
+        sent.elapsed() >= Duration::from_millis(100),
+        "returned without waiting for the closes"
+    );
     // t2's answer may have reached the worker after its retirement: then the worker closed it itself, first.
     let mut closes = Vec::new();
     for _ in 0..2 {

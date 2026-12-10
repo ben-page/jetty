@@ -120,6 +120,7 @@ mod tests {
 
     use crossbeam_channel::unbounded;
 
+    use super::super::shared::Delivery;
     use super::*;
     use crate::rule::BUS_NAME;
     use crate::testing::{accept_sasl, read_message};
@@ -258,5 +259,84 @@ mod tests {
         write(&writer, &serial, signal);
         let got = b.recv_timeout(WAIT).expect("the owner's signal reaches B");
         assert_eq!(got.sender.as_deref(), Some(":1.9"));
+    }
+
+    /// The bus's `NameOwnerChanged` for [`NAME`] from `old` to `new`.
+    fn owner_changed(bus: &ScriptedBus, old: &str, new: &str) {
+        let mut m = Message::signal("/org/freedesktop/DBus", BUS_NAME, "NameOwnerChanged");
+        m.signature = Signature::parse("sss").unwrap();
+        m.body = [NAME, old, new]
+            .into_iter()
+            .map(|s| Value::Str(s.into()))
+            .collect();
+        write(&bus.writer, &bus.serial, m);
+    }
+
+    /// Reads the client's next call, which must be `member`, and returns it with the client's name as its sender.
+    fn next_call(bus: &mut ScriptedBus, member: &str) -> Message {
+        let mut m = read_message(&mut bus.reader).unwrap();
+        assert_eq!(m.member.as_deref(), Some(member), "{m:?}");
+        m.sender = Some(":1.1".into());
+        m
+    }
+
+    #[test]
+    fn the_owner_noted_at_registration_and_the_changes_after_it_leave_none_out_and_repeat_none() {
+        let (c, mut bus) = scripted();
+        // A subscription naming NAME as its sender watches its owner: `:1.5`.
+        let first = {
+            let c = c.clone();
+            thread::spawn(move || {
+                c.signals(MatchRule::new().sender(NAME).member("A"))
+                    .map(|_| ())
+            })
+        };
+        let m = next_call(&mut bus, "AddMatch");
+        reply(&bus.writer, &bus.serial, &m, vec![]);
+        let m = next_call(&mut bus, "GetNameOwner");
+        reply(
+            &bus.writer,
+            &bus.serial,
+            &m,
+            vec![Value::Str(":1.5".into())],
+        );
+        let m = next_call(&mut bus, "AddMatch");
+        reply(&bus.writer, &bus.serial, &m, vec![]);
+        first.join().unwrap().unwrap();
+        // An observer of the owner changes, so the test knows when the reader has applied one.
+        let observer = {
+            let c = c.clone();
+            thread::spawn(move || c.signals(MatchRule::new().member("NameOwnerChanged")))
+        };
+        let m = next_call(&mut bus, "AddMatch");
+        reply(&bus.writer, &bus.serial, &m, vec![]);
+        let seen_changes = observer.join().unwrap().unwrap();
+        // A change applied before the registration: it is in the answer, and never reaches the sink.
+        owner_changed(&bus, ":1.5", ":1.6");
+        seen_changes.recv_timeout(WAIT).unwrap();
+        let (sink_tx, changes) = unbounded();
+        let noting = {
+            let c = c.clone();
+            thread::spawn(move || {
+                c.subscribe_noting(
+                    owner_rule(NAME),
+                    Box::new(move |m: &Message| {
+                        if let [_, _, Value::Str(new)] = m.body.as_slice() {
+                            sink_tx.send(new.clone()).unwrap();
+                        }
+                        Delivery::Delivered
+                    }),
+                    Some(NAME),
+                )
+            })
+        };
+        // The subscription is registered before its `AddMatch` goes out. A change while that call is held reaches
+        // the sink, and is not in the answer.
+        let add = next_call(&mut bus, "AddMatch");
+        owner_changed(&bus, ":1.6", ":1.7");
+        reply(&bus.writer, &bus.serial, &add, vec![]);
+        assert_eq!(noting.join().unwrap().unwrap().as_deref(), Some(":1.6"));
+        // The reader delivered the change before the reply, so the sink has everything it will get.
+        assert_eq!(changes.try_iter().collect::<Vec<_>>(), [":1.7"]);
     }
 }

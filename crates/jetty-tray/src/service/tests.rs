@@ -1426,7 +1426,7 @@ fn a_restarted_notification_server_is_asked_for_its_capabilities_again() {
 
 #[test]
 fn a_new_server_that_numbers_from_1_again_reveals_only_its_own() {
-    let h = start(Options {
+    let mut h = start(Options {
         caps: Some(false),
         ..Options::default()
     });
@@ -1461,6 +1461,18 @@ fn a_new_server_that_numbers_from_1_again_reveals_only_its_own() {
             term: tid(2),
             activation_token: Some("new".into()),
         }
+    );
+    // At exit both notifications numbered 1 are closed, each at the server that showed it.
+    h.server = None;
+    assert_eq!(h.ended(), Ended::ServerGone);
+    let mut closes: Vec<_> = h.note_calls.try_iter().collect();
+    closes.sort_by_key(|c| format!("{c:?}"));
+    assert_eq!(
+        closes,
+        [
+            NoteCall::Close(1, ":1.1".into()),
+            NoteCall::Close(1, ":1.2".into())
+        ]
     );
 }
 
@@ -1565,12 +1577,17 @@ fn a_notification_the_replaced_server_answered_across_a_change_is_not_tracked() 
     h.view(seen.clone());
     h.taken(&seen, false);
     assert!(h.note_calls.try_recv().is_err(), "nothing was closed");
-    // At exit only the new server's notification is closed, at the new server.
+    // At exit each notification is closed at the server that showed it: the old answer's id 1 at the old one.
     h.server = None;
     assert_eq!(h.ended(), Ended::ServerGone);
+    let mut closes: Vec<_> = h.note_calls.try_iter().collect();
+    closes.sort_by_key(|c| format!("{c:?}"));
     assert_eq!(
-        h.note_calls.try_iter().collect::<Vec<_>>(),
-        [NoteCall::Close(2, ":1.2".into())]
+        closes,
+        [
+            NoteCall::Close(1, ":1.1".into()),
+            NoteCall::Close(2, ":1.2".into())
+        ]
     );
 }
 
