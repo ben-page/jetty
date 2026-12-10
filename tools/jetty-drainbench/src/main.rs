@@ -414,7 +414,7 @@ fn idle_main(args: &Args, idle: &Idle) -> anyhow::Result<()> {
         if idle.services { "on" } else { "off" },
         std::process::id()
     );
-    let runtime = tempfile::tempdir().context("runtime dir")?;
+    let runtime = private_tempdir().context("runtime dir")?;
     let state = tempfile::tempdir().context("state dir")?;
     let dir = runtime_dir_in(runtime.path())?;
     let sock = socket_path_in(&dir);
@@ -476,10 +476,17 @@ enum Seen {
     Size(u64, u16, u16),
 }
 
+/// A temporary folder with no group or other bits, as the runtime base must be (`tempdir` makes 0755).
+fn private_tempdir() -> io::Result<tempfile::TempDir> {
+    tempfile::Builder::new()
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .tempdir()
+}
+
 /// One server, one client, one workload; returns the in-terminal drain time in
 /// ms and, with `--thread-stats`, what each thread did meanwhile.
 fn one_run(args: &Args) -> anyhow::Result<(f64, Vec<ThreadStat>)> {
-    let runtime = tempfile::tempdir().context("runtime dir")?;
+    let runtime = private_tempdir().context("runtime dir")?;
     let state = tempfile::tempdir().context("state dir")?;
     let out = state.path().join("drain-times");
     let sock = socket_path_in(&runtime_dir_in(runtime.path())?);

@@ -110,7 +110,10 @@ impl TestServer {
         tweak: impl FnOnce(&mut ServerConfig),
         shutdown: Receiver<()>,
     ) -> Self {
-        let runtime = tempfile::tempdir().expect("runtime dir");
+        let runtime = tempfile::Builder::new()
+            .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .tempdir()
+            .expect("runtime dir");
         let dir = runtime_dir_in(runtime.path()).expect("runtime_dir_in");
         let sock = socket_path_in(&dir);
         let listener = listen_at(&sock).expect("listen_at");

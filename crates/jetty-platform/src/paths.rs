@@ -119,8 +119,9 @@ pub fn runtime_dir_in(base: &Path) -> Result<PathBuf, PlatformError> {
     Ok(dir)
 }
 
-/// Refuses a runtime base that is relative (or empty), missing, not a directory, or owned by
-/// another user. A symlinked base is followed: the folder it names is the one checked.
+/// Refuses a runtime base that is relative (or empty), missing, not a directory, owned by another
+/// user, or has any group or other permission bit (XDG requires 0700). A symlinked base is
+/// followed: the folder it names is the one checked.
 fn check_runtime_base(base: &Path) -> Result<(), PlatformError> {
     let unsafe_base = |reason: &str| PlatformError::UnsafeRuntimeDir {
         path: base.to_path_buf(),
@@ -141,6 +142,9 @@ fn check_runtime_base(base: &Path) -> Result<(), PlatformError> {
     }
     if meta.uid() != crate::own_euid() {
         return Err(unsafe_base("it is owned by another user"));
+    }
+    if meta.mode() & 0o077 != 0 {
+        return Err(unsafe_base("group/other permission bits are set"));
     }
     Ok(())
 }
@@ -247,9 +251,17 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
+    /// A fresh runtime base with the mode XDG requires (`tempdir` creates 0755).
+    fn private_base() -> tempfile::TempDir {
+        tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap()
+    }
+
     #[test]
     fn runtime_dir_created_0700() {
-        let base = tempfile::tempdir().unwrap();
+        let base = private_base();
         let dir = runtime_dir_in(base.path()).unwrap();
         assert_eq!(dir, base.path().join("jetty"));
         let mode = fs::metadata(&dir).unwrap().permissions().mode();
@@ -260,7 +272,7 @@ mod tests {
 
     #[test]
     fn runtime_dir_rejects_wide_permissions() {
-        let base = tempfile::tempdir().unwrap();
+        let base = private_base();
         let dir = base.path().join("jetty");
         fs::create_dir(&dir).unwrap();
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
@@ -272,7 +284,7 @@ mod tests {
 
     #[test]
     fn runtime_dir_rejects_symlink() {
-        let base = tempfile::tempdir().unwrap();
+        let base = private_base();
         let target = base.path().join("elsewhere");
         fs::create_dir(&target).unwrap();
         fs::set_permissions(&target, fs::Permissions::from_mode(0o700)).unwrap();
@@ -318,6 +330,18 @@ mod tests {
         let missing = holder.path().join("missing");
         assert!(refused_as_base(&missing));
         assert!(!missing.exists(), "a missing base is not created");
+    }
+
+    #[test]
+    fn a_runtime_base_with_group_or_other_bits_is_refused() {
+        for mode in [0o755, 0o750, 0o705] {
+            let base = private_base();
+            fs::set_permissions(base.path(), fs::Permissions::from_mode(mode)).unwrap();
+            assert!(refused_as_base(base.path()), "{mode:o} is refused");
+            assert!(!base.path().join(APP_ID).exists(), "nothing is created");
+        }
+        let base = private_base();
+        assert!(runtime_dir_in(base.path()).is_ok(), "0700 is accepted");
     }
 
     #[test]

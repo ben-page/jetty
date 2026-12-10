@@ -14,6 +14,12 @@ const WAIT: Duration = Duration::from_secs(10);
 
 /// A socket path in a fresh private runtime directory.
 fn socket(dir: &tempfile::TempDir) -> PathBuf {
+    // `tempdir` creates 0755; the runtime base must have no group or other bits.
+    std::fs::set_permissions(
+        dir.path(),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
     socket_path_in(&runtime_dir_in(dir.path()).unwrap())
 }
 
