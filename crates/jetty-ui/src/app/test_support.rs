@@ -89,6 +89,9 @@ pub(super) struct Recorded {
     pub(super) conn_state: Option<crate::ConnState>,
     /// The watcher's end of `settings_rx` ([`ClientApp::reload_file`]).
     settings_tx: Option<Sender<Result<Settings, ConfigError>>>,
+    /// How many dialogs closed unanswered (`close_dialog`), whether or not
+    /// their kind has a duty to run.
+    pub(super) unanswered_closes: usize,
 }
 
 /// A client state store that keeps nothing.

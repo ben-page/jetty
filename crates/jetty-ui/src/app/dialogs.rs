@@ -55,7 +55,7 @@ impl ClientApp {
             PaletteOutcome::Close => self.close_dialog(),
             PaletteOutcome::Run(target) => {
                 // Closed first, so a target that opens a dialog shows it.
-                self.close_dialog();
+                self.close_answered_dialog();
                 self.run_palette_target(&target);
             }
         }
@@ -83,7 +83,8 @@ impl ClientApp {
             return;
         };
         let mut close = false;
-        // Closed by its own answer: the unanswered duty must not run too.
+        // Closed by its own answer (`close` need not be set too): the
+        // unanswered duty must not run.
         let mut answered = false;
         let mut send = Vec::new();
         let mut notice = None;
@@ -107,7 +108,7 @@ impl ClientApp {
                         Confirmed::QuitAll => quit_all = true,
                         Confirmed::RestartServer => restart_server = true,
                     }
-                    close = true;
+                    answered = true;
                 } else if cancel || ctx.input(|i| i.key_pressed(Key::Escape)) {
                     close = true;
                 }
@@ -121,8 +122,7 @@ impl ClientApp {
             Dialog::Consent(c) => {
                 let p = show_consent(&ctx, c, armed);
                 send.extend(consent::reply(&c.view.adapter, p));
-                close = p != ConsentPick::Open;
-                answered = close;
+                answered = p != ConsentPick::Open;
             }
             Dialog::Rerun {
                 session,
@@ -136,7 +136,7 @@ impl ClientApp {
                 RerunPick::Reopen { run } => {
                     send.push(rerun_choice(*session, run, launch.clone()));
                     notice = missing.as_deref().map(missing_profile_notice);
-                    close = true;
+                    answered = true;
                 }
             },
             Dialog::Rename { tab, text } => {
@@ -146,6 +146,7 @@ impl ClientApp {
                         tab: *tab,
                         title: (!title.is_empty()).then_some(title),
                     });
+                    answered = true;
                 }
             }
             Dialog::RenameWorkspace {
@@ -155,6 +156,7 @@ impl ClientApp {
             } => {
                 if let Some(name) = rename_dialog(&ctx, "Rename workspace", text, &mut close) {
                     send.extend(rename_message(*workspace, current, &name));
+                    answered = true;
                 }
             }
         }
@@ -1427,6 +1429,85 @@ mod tests {
                 assert!(!app.dialog.is_open(), "{name} {arrives}: opened later");
             }
         }
+    }
+
+    /// A dialog's name, a way to build it, and the events that carry out
+    /// its choice.
+    type Answered = (&'static str, fn() -> Dialog, [Vec<egui::Event>; 2]);
+
+    #[test]
+    fn a_carried_out_choice_closes_the_dialog_answered() {
+        // A duty added later to `close_dialog` for one of these kinds must
+        // not run when the dialog's own choice was carried out; Escape is
+        // the control, closing each one unanswered.
+        use super::super::test_support::AREA;
+        let tab_space = || [press(Key::Tab), press(Key::Space)];
+        let field_enter = || [Vec::new(), enter()];
+        let cases: [Answered; 4] = [
+            (
+                "Confirm",
+                || Dialog::Confirm {
+                    text: "Detach?".into(),
+                    ok: "Detach",
+                    then: Confirmed::Send(vec![ClientMsg::Detach]),
+                },
+                tab_space(),
+            ),
+            (
+                "Re-run",
+                || rerun_dialog(&closed(4, Some("make")), "make", None, None),
+                tab_space(),
+            ),
+            (
+                "Rename",
+                || Dialog::Rename {
+                    tab: jetty_protocol::TabId::from(7),
+                    text: "logs".into(),
+                },
+                field_enter(),
+            ),
+            (
+                "Rename workspace",
+                || Dialog::RenameWorkspace {
+                    workspace: jetty_protocol::WorkspaceId::from(3),
+                    current: "old".into(),
+                    text: "new".into(),
+                },
+                field_enter(),
+            ),
+        ];
+        for (name, dialog, answer) in cases {
+            for escape in [false, true] {
+                let mut app = ClientApp::for_test();
+                assert!(app.open_dialog(dialog()), "{name}");
+                app.show_dialog(AREA, 3, Vec::new());
+                let events = if escape {
+                    vec![press(Key::Escape)]
+                } else {
+                    answer.to_vec()
+                };
+                for e in events {
+                    app.show_dialog(AREA, 1, e);
+                }
+                assert!(!app.dialog.is_open(), "{name} {escape}: closed");
+                assert_eq!(app.take_sent().is_empty(), escape, "{name} {escape}");
+                assert_eq!(
+                    app.recorded.unanswered_closes,
+                    usize::from(escape),
+                    "{name} {escape}"
+                );
+            }
+        }
+        // The palette's Run too.
+        let mut app = with_workspace();
+        app.run(crate::menus::Command::OpenPalette);
+        let Some(Dialog::Palette(p)) = app.dialog.as_mut() else {
+            panic!("the palette is open");
+        };
+        p.set_query("open settings");
+        app.show_dialog(AREA, 1, enter());
+        assert!(matches!(app.dialog.as_ref(), Some(Dialog::Settings(_))));
+        assert_eq!(app.recorded.unanswered_closes, 0, "palette");
     }
 
     #[test]
