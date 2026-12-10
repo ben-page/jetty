@@ -106,6 +106,8 @@ pub struct GridView {
     pub cursor: CursorView,
     /// Rows changed since the last `prepare`, each once.
     dirty_rows: Vec<u16>,
+    /// `marked[r]` is true while row `r` is in `dirty_rows`; `rows` long, sized by `resize`.
+    marked: Vec<bool>,
     /// Current selection, if any. Changing it needs no dirty-row bookkeeping.
     pub selection: Option<SelRange>,
     /// The search bar's current match, if visible. Changing it needs no dirty-row bookkeeping.
@@ -135,6 +137,8 @@ impl GridView {
         );
         self.dirty_rows.clear();
         self.dirty_rows.extend(0..rows);
+        self.marked.clear();
+        self.marked.resize(usize::from(rows), true);
     }
 
     /// Columns.
@@ -165,15 +169,17 @@ impl GridView {
             .unwrap_or(&[])
     }
 
-    /// The cells of row `r` to write, marking the row dirty (once). An empty slice, marking
-    /// nothing, if `r` is out of range or the grid is inconsistent. Never panics, never
-    /// allocates beyond the dirty list's reserved capacity.
+    /// The cells of row `r` to write, marking the row dirty (once, in constant time). An
+    /// empty slice, marking nothing, if `r` is out of range or the grid is inconsistent. Never
+    /// panics; allocates nothing (the list and the marks are sized by `resize`).
     pub fn row_mut(&mut self, r: u16) -> &mut [DecodedCell] {
         let span = self.span(r);
         let Some(row) = self.cells.get_mut(span).filter(|_| r < self.rows) else {
             return &mut [];
         };
-        if !self.dirty_rows.contains(&r) {
+        if let Some(m) = self.marked.get_mut(usize::from(r))
+            && !std::mem::replace(m, true)
+        {
             self.dirty_rows.push(r);
         }
         row
@@ -184,7 +190,7 @@ impl GridView {
         start..start + usize::from(self.cols)
     }
 
-    /// The rows written since the last [`mark_clean`](Self::mark_clean) or draw, each once.
+    /// The rows marked since the last [`mark_clean`](Self::mark_clean) or draw, each once.
     #[must_use]
     pub fn dirty_rows(&self) -> &[u16] {
         &self.dirty_rows
@@ -193,10 +199,12 @@ impl GridView {
     /// Forgets the dirty rows: the grid counts as drawn.
     pub fn mark_clean(&mut self) {
         self.dirty_rows.clear();
+        self.marked.fill(false);
     }
 
     /// Takes the dirty rows, leaving the grid clean (the renderer's read).
     pub(crate) fn drain_dirty(&mut self) -> std::vec::Drain<'_, u16> {
+        self.marked.fill(false);
         self.dirty_rows.drain(..)
     }
 
@@ -208,7 +216,8 @@ impl GridView {
     }
 
     /// Test seam: the dirty list itself, to hold rows a writer never marks (duplicates, past the
-    /// grid).
+    /// grid). It bypasses the per-row marks, so a row injected here may later be pushed again by
+    /// `row_mut`; `mark_clean` and `drain_dirty` reset the marks regardless.
     #[cfg(test)]
     pub(crate) fn dirty_rows_for_test(&mut self) -> &mut Vec<u16> {
         &mut self.dirty_rows
@@ -676,8 +685,15 @@ mod tests {
         g.mark_clean();
         g.row_mut(0);
         g.resize(3, 2);
+        assert_eq!(
+            g.dirty_rows(),
+            [0, 1],
+            "a resize marks every row of the new size"
+        );
+        g.mark_clean();
         g.row_mut(1);
-        assert_eq!(g.dirty_rows(), [0, 1]);
+        g.row_mut(1);
+        assert_eq!(g.dirty_rows(), [1], "marks are reset by mark_clean");
         assert_eq!(g.row(1).len(), 3);
     }
 
