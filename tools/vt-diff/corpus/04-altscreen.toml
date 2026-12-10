@@ -228,3 +228,134 @@ sources = [
 ]
 [case.expect]
 damage = { rows = [0, 1, 2], full = true, cursor_or_modes = true }
+
+[[case]]
+name = "alt_1049_carries_the_pen"
+covers = ["`DECSET 1049`", "Alternate screen"]
+size = [10, 2]
+steps = [ { bytes = '\e[1;31mA\e[?1049hB' } ]
+principle = 1
+sources = [
+  "xterm-snapshots fe8ad11 ptyx.h, struct _XtermWidgetRec (line 3671), lines 3682-3684: 'IFlags flags; /* mode flags */ int cur_foreground; /* current foreground color */ int cur_background; /* current background color */': the SGR attributes and colors are one per terminal, not per buffer, so the pen carries across a switch",
+  "xterm-snapshots fe8ad11 charproc.c, SwitchBufs() (line 9657): 'screen->whichBuf = toBuf;' then 'SwitchBufPtrs(xw, toBuf);' swaps only the line pointers; it leaves screen->cur_row and screen->cur_col alone, so the cursor is one per terminal and carries across a switch",
+  "Ghostty 2f1c682 src/terminal/Terminal.zig, switchScreenMode() (line 5843), line 5878: 'self.screens.active.cursorCopy(old.cursor, .{ .hyperlink = false })' for 47 and 1047 in both directions and on 1049 entry: the cursor, with its style, goes to the target screen",
+]
+[case.expect]
+screen = [" B", ""]
+cells = [
+  { row = 0, col = 1, text = "B", attrs = ["bold"], fg = "1", bg = "default" },
+]
+
+[[case]]
+name = "alt_47_carries_the_pen_both_ways"
+covers = ["`DECSET 47`", "Alternate screen"]
+size = [10, 2]
+steps = [ { bytes = '\e[?47h\e[1;31mA\e[?47lB' } ]
+principle = 1
+sources = [
+  "xterm-snapshots fe8ad11 ptyx.h, struct _XtermWidgetRec (line 3671), lines 3682-3684: 'IFlags flags; /* mode flags */ int cur_foreground; /* current foreground color */ int cur_background; /* current background color */': the SGR attributes and colors are one per terminal, not per buffer, so the pen carries across a switch",
+  "xterm-snapshots fe8ad11 charproc.c, SwitchBufs() (line 9657): 'screen->whichBuf = toBuf;' then 'SwitchBufPtrs(xw, toBuf);' swaps only the line pointers; it leaves screen->cur_row and screen->cur_col alone, so the cursor is one per terminal and carries across a switch",
+  "Ghostty 2f1c682 src/terminal/Terminal.zig, switchScreenMode() (line 5843), line 5878: 'self.screens.active.cursorCopy(old.cursor, .{ .hyperlink = false })' for 47 and 1047 in both directions and on 1049 entry: the cursor, with its style, goes to the target screen",
+]
+[case.expect]
+screen = [" B", ""]
+cells = [
+  { row = 0, col = 1, text = "B", attrs = ["bold"], fg = "1" },
+]
+
+[[case]]
+name = "alt_1049_carries_the_scroll_region"
+covers = ["`DECSET 1049`", "Alternate screen"]
+size = [5, 4]
+steps = [ { bytes = '\e[2;3r\e[?1049h\e[2;1Ha\r\nb\nc' } ]
+principle = 1
+sources = [
+  "xterm-snapshots fe8ad11 ptyx.h, TScreen (ends line 3221), lines 2839-2840: 'int top_marg; /* top line of scrolling region */ int bot_marg; /* bottom line of \" \" */': one scrolling region per terminal, not per buffer, so the margins carry across a switch",
+  "Ghostty 2f1c682 src/terminal/Terminal.zig, lines 56 and 68: 'tabstops: Tabstops,' and 'scrolling_region: ScrollingRegion,' are fields of the Terminal, not of a Screen, so both screens share them",
+]
+[case.expect]
+screen = ["", "b", " c", ""]
+cursor = [2, 2]
+
+[[case]]
+name = "alt_1047_exit_carries_the_scroll_region_back"
+covers = ["`DECSET 1047` · `1048`", "Alternate screen"]
+size = [5, 4]
+steps = [ { bytes = '\e[?1047h\e[2;3r\e[?1047l\e[2;1Ha\r\nb\nc' } ]
+principle = 1
+sources = [
+  "xterm-snapshots fe8ad11 ptyx.h, TScreen (ends line 3221), lines 2839-2840: 'int top_marg; /* top line of scrolling region */ int bot_marg; /* bottom line of \" \" */': one scrolling region per terminal, not per buffer, so the margins carry across a switch",
+  "Ghostty 2f1c682 src/terminal/Terminal.zig, lines 56 and 68: 'tabstops: Tabstops,' and 'scrolling_region: ScrollingRegion,' are fields of the Terminal, not of a Screen, so both screens share them",
+]
+[case.expect]
+screen = ["", "b", " c", ""]
+cursor = [2, 2]
+
+[[case]]
+name = "alt_1049_exit_keeps_margins_and_tab_stops_set_on_the_alternate_screen"
+covers = ["`DECSET 1049`", "Alternate screen"]
+size = [10, 4]
+steps = [ { bytes = '\e[?1049h\e[2;3r\e[3g\e[1;4H\eH\e[?1049l\e[2;1Ha\r\nb\nc\r\tX' } ]
+principle = 1
+sources = [
+  "xterm cursor.c, CursorSave2() (line 422): 'sc->row = screen->cur_row; sc->col = screen->cur_col; sc->flags = xw->flags; sc->curgl = screen->curgl; sc->curgr = screen->curgr; sc->wrap_flag = screen->do_wrap; ... saveCharsets(screen, sc->gsets);': DECSC, and so 1049, saves neither the margins nor the tab stops",
+  "xterm-snapshots fe8ad11 ptyx.h, TScreen (ends line 3221), lines 2839-2840: 'int top_marg; /* top line of scrolling region */ int bot_marg; /* bottom line of \" \" */': one scrolling region per terminal, not per buffer, so the margins carry across a switch",
+  "xterm-snapshots fe8ad11 ptyx.h, struct _XtermWidgetRec (line 3671), line 3695: 'Tabs tabs; /* tabstops of the terminal */': one set of tab stops per terminal, so stops set on one screen apply on the other",
+]
+[case.expect]
+screen = ["", "b", " c X", ""]
+cursor = [2, 4]
+
+[[case]]
+name = "alt_1049_carries_the_tab_stops"
+covers = ["`DECSET 1049`", "Tab stops"]
+size = [10, 1]
+steps = [ { bytes = '\e[3g\e[1;4H\eH\e[?1049h\r\tX' } ]
+principle = 1
+sources = [
+  "xterm-snapshots fe8ad11 ptyx.h, struct _XtermWidgetRec (line 3671), line 3695: 'Tabs tabs; /* tabstops of the terminal */': one set of tab stops per terminal, so stops set on one screen apply on the other",
+  "Ghostty 2f1c682 src/terminal/Terminal.zig, lines 56 and 68: 'tabstops: Tabstops,' and 'scrolling_region: ScrollingRegion,' are fields of the Terminal, not of a Screen, so both screens share them",
+]
+[case.expect]
+screen = ["   X"]
+cursor = [0, 4]
+
+[[case]]
+name = "alt_47_carries_the_tab_stops_back"
+covers = ["`DECSET 47`", "Tab stops"]
+size = [10, 1]
+steps = [ { bytes = '\e[?47h\e[3g\e[1;4H\eH\e[?47l\r\tX' } ]
+principle = 1
+sources = [
+  "xterm-snapshots fe8ad11 ptyx.h, struct _XtermWidgetRec (line 3671), line 3695: 'Tabs tabs; /* tabstops of the terminal */': one set of tab stops per terminal, so stops set on one screen apply on the other",
+  "Ghostty 2f1c682 src/terminal/Terminal.zig, lines 56 and 68: 'tabstops: Tabstops,' and 'scrolling_region: ScrollingRegion,' are fields of the Terminal, not of a Screen, so both screens share them",
+]
+[case.expect]
+screen = ["   X"]
+cursor = [0, 4]
+
+[[case]]
+name = "alt_1049_carries_the_charsets"
+covers = ["`DECSET 1049`", "Character sets"]
+size = [10, 1]
+steps = [ { bytes = '\e(0\e[?1049hq' } ]
+principle = 1
+sources = [
+  "xterm-snapshots fe8ad11 ptyx.h, TScreen (ends line 3221), lines 2933-2934: 'DECNRCM_codes gsets[NUM_GSETS2]; /* G0 through G3, plus UPSS */ Char curgl; /* Current GL setting. */': the designated character sets and GL are one per terminal, so they carry across a switch",
+  "Ghostty 2f1c682 src/terminal/Terminal.zig, switchScreen() (line 5765), line 5806: '// Bring our charset state with us' then 'new.charset = old.charset;'",
+]
+[case.expect]
+screen = ["─"]
+
+[[case]]
+name = "alt_1047_carries_the_charsets_both_ways"
+covers = ["`DECSET 1047` · `1048`", "Character sets"]
+size = [10, 1]
+steps = [ { bytes = '\e[?1047h\e(0\e[?1047lq' } ]
+principle = 1
+sources = [
+  "xterm-snapshots fe8ad11 ptyx.h, TScreen (ends line 3221), lines 2933-2934: 'DECNRCM_codes gsets[NUM_GSETS2]; /* G0 through G3, plus UPSS */ Char curgl; /* Current GL setting. */': the designated character sets and GL are one per terminal, so they carry across a switch",
+  "Ghostty 2f1c682 src/terminal/Terminal.zig, switchScreen() (line 5765), line 5806: '// Bring our charset state with us' then 'new.charset = old.charset;'",
+]
+[case.expect]
+screen = ["─"]

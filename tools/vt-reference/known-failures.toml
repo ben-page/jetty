@@ -15,6 +15,26 @@ reason = "ignores mode 1047 (and 47, 1048): it stays on one screen, so the X wri
 
 [[failure]]
 engine = "alacritty"
+case = "alt_1049_carries_the_tab_stops"
+reason = "stores the tab as a \\t character in the cell, so the screen text holds a tab where the case expects spaces (the stop carried: X is in column 3)"
+
+[[failure]]
+engine = "alacritty"
+case = "alt_1049_exit_keeps_margins_and_tab_stops_set_on_the_alternate_screen"
+reason = "stores the tab as a \\t character in the cell, so the screen text holds a tab where the case expects spaces"
+
+[[failure]]
+engine = "alacritty"
+case = "alt_47_carries_the_pen_both_ways"
+reason = "ignores mode 47: there is one screen, so the A written under 47 is still there beside B"
+
+[[failure]]
+engine = "alacritty"
+case = "alt_47_carries_the_tab_stops_back"
+reason = "stores the tab as a \\t character in the cell, so the screen text holds a tab where the case expects spaces (the stop carried: X is in column 3)"
+
+[[failure]]
+engine = "alacritty"
 case = "alt_47_switches_without_clearing"
 reason = "ignores mode 47: there is one screen, so old and ab share row 0 (\"oldab\")"
 
@@ -487,6 +507,26 @@ reason = "scrolls down by the first parameter instead of consuming the XTHIMOUSE
 engine = "rio"
 case = "alt_1047_clears_on_exit"
 reason = "ignores mode 1047 (and 47, 1048): it stays on one screen, so the X written under 1047 is still there when 47 is set"
+
+[[failure]]
+engine = "rio"
+case = "alt_1049_carries_the_tab_stops"
+reason = "stores the tab as a \\t character in the cell, so the screen text holds a tab where the case expects spaces (the stop carried: X is in column 3)"
+
+[[failure]]
+engine = "rio"
+case = "alt_1049_exit_keeps_margins_and_tab_stops_set_on_the_alternate_screen"
+reason = "stores the tab as a \\t character in the cell, so the screen text holds a tab where the case expects spaces"
+
+[[failure]]
+engine = "rio"
+case = "alt_47_carries_the_pen_both_ways"
+reason = "ignores mode 47: there is one screen, so the A written under 47 is still there beside B"
+
+[[failure]]
+engine = "rio"
+case = "alt_47_carries_the_tab_stops_back"
+reason = "stores the tab as a \\t character in the cell, so the screen text holds a tab where the case expects spaces (the stop carried: X is in column 3)"
 
 [[failure]]
 engine = "rio"
