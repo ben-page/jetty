@@ -4,6 +4,7 @@
 //! returned [`NotifyAction`]s. Bodies are escaped only when the notification service renders markup, which the helper
 //! sets with [`NotifyPolicy::set_markup`] from the service's capabilities.
 
+use crate::model::Expiry;
 use jetty_config::{NotificationSettings, NotifyWhen};
 use jetty_protocol::{
     AttentionView, NotificationView, OccasionView, OverviewTerminal, OverviewView, StatusView,
@@ -34,6 +35,9 @@ pub enum NotifyAction {
         body: String,
         /// The freedesktop urgency: 0 low, 1 normal, 2 critical.
         urgency: u8,
+        /// When it goes away by itself: a Needs you never does (Jetty withdraws it when the user looks, so it waits
+        /// for a user who was away, without critical urgency's breaking through Do Not Disturb).
+        expiry: Expiry,
     },
     /// Close the notification the service numbered this.
     Close(u32),
@@ -167,6 +171,11 @@ impl NotifyPolicy {
                     summary,
                     body,
                     urgency: 1,
+                    expiry: if status == StatusView::NeedsYou {
+                        Expiry::Never
+                    } else {
+                        Expiry::ServiceDefault
+                    },
                 });
             }
         }
@@ -239,6 +248,7 @@ impl NotifyPolicy {
             summary,
             body,
             urgency,
+            expiry: Expiry::ServiceDefault,
         }]
     }
 
@@ -470,6 +480,7 @@ mod tests {
             summary,
             body,
             urgency,
+            expiry,
         } = &a[0]
         else {
             panic!("{a:?}")
@@ -477,7 +488,9 @@ mod tests {
         assert_eq!(*id, tid(1));
         assert_eq!(summary, "t1");
         assert!(body.starts_with("Needs you"), "{body}");
+        // Normal urgency, never expiring: it waits until the user looks.
         assert_eq!(*urgency, 1);
+        assert_eq!(*expiry, Expiry::Never);
         // Done with `done = false` shows nothing.
         let mut s = settings();
         s.done = false;
@@ -599,6 +612,39 @@ mod tests {
         // Normal with the switch off stays quiet.
         let n = term(1, StatusView::Working);
         assert!(p.on_view(&one(vec![n]), &settings(), at(t0, 3)).is_empty());
+    }
+
+    #[test]
+    fn only_needs_you_never_expires() {
+        let (mut p, t0) = primed(StatusView::Working);
+        let a = p.on_view(
+            &one(vec![term(1, StatusView::Done)]),
+            &settings(),
+            at(t0, 10),
+        );
+        assert!(
+            matches!(
+                &a[..],
+                [NotifyAction::Show {
+                    expiry: Expiry::ServiceDefault,
+                    urgency: 1,
+                    ..
+                }]
+            ),
+            "{a:?}"
+        );
+        let v = one(vec![term(1, StatusView::Done)]);
+        let a = p.on_program(&program(1, None, "x"), &v, &settings(), at(t0, 20));
+        assert!(
+            matches!(
+                &a[..],
+                [NotifyAction::Show {
+                    expiry: Expiry::ServiceDefault,
+                    ..
+                }]
+            ),
+            "{a:?}"
+        );
     }
 
     #[test]

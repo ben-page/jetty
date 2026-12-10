@@ -827,11 +827,13 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
                     summary,
                     body,
                     urgency,
+                    expiry,
                 } => {
                     let note = Notification {
                         summary,
                         body,
                         urgency,
+                        expiry,
                     };
                     if !notes.show(Subject::Terminal(term), note) {
                         self.policy.show_failed(term);

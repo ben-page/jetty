@@ -250,7 +250,9 @@ how to run it: `docs/rules/process/releasing.md`.
   - The Overview is an overlay inside the window it is opened from (Ctrl+Shift+O, Window → Open Overview, the palette), not a separate window. Opened from the tray with no window open, a new window shows only the Overview and attaches whatever you pick in place. There is no pop-out window.
   - A small helper, `jetty-tray`, owns the tray icon and the desktop notifications, so both work with no window open. The server starts it and restarts it a bounded number of times.
   - **Mute** silences a terminal and drops it from the tray count; **Watch** notifies on every change into a state other than Idle.
-  - Notifications stack (one per event) and are withdrawn when someone looks at the terminal or it ends. Programs' own notifications (OSC 9, 99, 777) are forwarded under the same rules, with their own setting (`program`).
+  - Notifications stack (one per event) and are withdrawn when someone looks at the terminal or it ends. A Needs you
+    notification never expires on its own (`expire_timeout` 0) and keeps normal urgency: critical would break through
+    Do Not Disturb on Plasma and GNOME, many times a day. Programs' own notifications (OSC 9, 99, 777) are forwarded under the same rules, with their own setting (`program`).
 - *Note (as built, UI refresh and UI feedback rounds; where it differs from the arrangement and filter above, it wins):*
   - The Overview is a panel centred over the dimmed window; a window opened with only the Overview fills with it.
   - **Group by Status** is the default: one heading per status in loudness order, idle terminals under a folded

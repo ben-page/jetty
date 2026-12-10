@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 
 use jetty_config::ConfigError;
 
-use crate::model::Notification;
+use crate::model::{Expiry, Notification};
 use crate::policy::{MAX_MESSAGE, clean, escape};
 
 /// One settings error as the notice knows it. Two errors are the same one when their top-level key and message
@@ -176,6 +176,7 @@ impl SettingsNotice {
                 summary,
                 body: if at.markup { escape(&body) } else { body },
                 urgency: 1,
+                expiry: Expiry::ServiceDefault,
             }));
         }
         actions
@@ -283,6 +284,7 @@ mod tests {
             summary: summary.to_owned(),
             body: body.to_owned(),
             urgency: 1,
+            expiry: Expiry::ServiceDefault,
         })
     }
 

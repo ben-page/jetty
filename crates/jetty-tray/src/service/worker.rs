@@ -534,6 +534,7 @@ mod tests {
             summary: "s".into(),
             body: "b".into(),
             urgency: 1,
+            expiry: crate::model::Expiry::ServiceDefault,
         }
     }
 

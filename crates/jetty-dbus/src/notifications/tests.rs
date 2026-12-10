@@ -101,7 +101,21 @@ fn note(summary: &str, body: &str, urgency: u8) -> Notification {
         summary: summary.into(),
         body: body.into(),
         urgency,
+        expiry: Expiry::ServerDefault,
     }
+}
+
+#[test]
+fn a_notification_that_never_expires_sends_timeout_zero() {
+    let bus = FakeBus::new();
+    let (_server, calls) = fake_server(&bus);
+    let c = bus.connect();
+    let n = Notifications::new(&c, &identity(), unbounded::<NotificationEvent>().0).unwrap();
+    let mut never = note("s", "b", 1);
+    never.expiry = Expiry::Never;
+    n.notify(&never).unwrap();
+    let m = calls.recv_timeout(WAIT).unwrap();
+    assert_eq!(m.body.get(7), Some(&Value::I32(0)), "{:?}", m.body);
 }
 
 #[test]

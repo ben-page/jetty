@@ -64,6 +64,28 @@ pub struct Notification {
     pub body: String,
     /// The urgency: 0 low, 1 normal, 2 critical; anything higher is sent as critical.
     pub urgency: u8,
+    /// When it goes away by itself.
+    pub expiry: Expiry,
+}
+
+/// When a notification goes away by itself (its `expire_timeout`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Expiry {
+    /// When the server decides (-1): a popup of a few seconds on most desktops.
+    ServerDefault,
+    /// Never (0): it stays until the user dismisses it or the caller closes it. Unlike critical urgency, it does not
+    /// break through Do Not Disturb.
+    Never,
+}
+
+impl Expiry {
+    /// The `expire_timeout` argument of `Notify`, in milliseconds.
+    fn timeout(self) -> i32 {
+        match self {
+            Self::ServerDefault => -1,
+            Self::Never => 0,
+        }
+    }
 }
 
 /// A notification the server showed: its id and the server that gave it.
@@ -227,7 +249,7 @@ impl Notifications {
     /// Shows `n` as a new notification and returns its id and the server that answered (the reply's sender). It
     /// carries the identity's name and notification icon, the default action labelled with its click label
     /// (actions `["default", label]`), and the hints `desktop-entry` (the identity's) and `urgency`; the server
-    /// decides when it expires. Blocks up to 5 s.
+    /// expires as its [`Expiry`] says. Blocks up to 5 s.
     ///
     /// # Errors
     /// What [`Connection::call`] returns (`ServiceUnknown` when no server runs; [`DbusError::InvalidValue`] for
@@ -256,7 +278,7 @@ impl Notifications {
             Value::Str(n.body.clone()),
             strings(&[DEFAULT_ACTION, self.identity.click_label.as_str()]),
             hints,
-            Value::I32(-1), // expire_timeout: the server's default
+            Value::I32(n.expiry.timeout()),
         ];
         let reply = self.call("Notify", "susssasa{sv}i", body)?;
         let Some(Value::U32(id)) = reply.body.first() else {

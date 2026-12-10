@@ -89,6 +89,9 @@ An unknown key or value is an error, like every other setting. Both tables follo
 - Each event is its own notification, so several stack. A terminal's notifications go away when you look at it (the
   moment its window has focus and shows it, or the Overview previews it) and when it ends. Clicking one raises that
   window and tab.
+- **A Needs you notification stays on screen until you look at the terminal or dismiss it**, so it waits for you if
+  you were away. It uses normal urgency, so Do Not Disturb still holds it back. Other notifications disappear after
+  the time your desktop chooses and stay in its history. Some desktops ignore how long a notification asks to stay.
 - With `when = "unfocused"`, nothing shows while you are looking at the terminal.
 - Nothing is shown for terminals already waiting when Jetty or the helper starts.
 - **Mute** (a terminal's Overview row menu) silences it and leaves it out of the tray count; its status still shows.

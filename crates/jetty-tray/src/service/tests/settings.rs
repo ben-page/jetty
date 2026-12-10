@@ -19,6 +19,7 @@ fn notice(body: &str) -> NoteCall {
         summary: "config.toml has an error".into(),
         body: body.into(),
         urgency: 1,
+        expiry: crate::model::Expiry::ServiceDefault,
     })
 }
 

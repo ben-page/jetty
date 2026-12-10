@@ -13,6 +13,18 @@ pub struct Notification {
     pub body: String,
     /// The urgency: 0 low, 1 normal, 2 critical; anything higher counts as critical.
     pub urgency: u8,
+    /// When it goes away by itself.
+    pub expiry: Expiry,
+}
+
+/// When a notification goes away by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Expiry {
+    /// When the notification service decides: a popup of a few seconds on most desktops.
+    ServiceDefault,
+    /// Never: it stays until the user dismisses it or the helper withdraws it. Unlike critical urgency, it does not
+    /// break through Do Not Disturb.
+    Never,
 }
 
 /// A notification the service showed: its id and the server that gave it.

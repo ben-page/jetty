@@ -11,7 +11,9 @@ use jetty_dbus::{AppIdentity, Connection, MenuItem, Notifications, StatusNotifie
 
 use crate::TrayError;
 use crate::badge::{badge_rgba, composite_over};
-use crate::model::{MenuEntry, Notification, NotificationEvent, Shown, TrayEvent, TrayModel};
+use crate::model::{
+    Expiry, MenuEntry, Notification, NotificationEvent, Shown, TrayEvent, TrayModel,
+};
 use crate::ports::{NotificationClient, Notifier, TrayIcon};
 
 impl Notifier for Notifications {
@@ -24,6 +26,10 @@ impl Notifier for Notifications {
             summary: n.summary.clone(),
             body: n.body.clone(),
             urgency: n.urgency,
+            expiry: match n.expiry {
+                Expiry::ServiceDefault => jetty_dbus::Expiry::ServerDefault,
+                Expiry::Never => jetty_dbus::Expiry::Never,
+            },
         };
         let jetty_dbus::Shown { id, server } = Notifications::notify(self, &n)?;
         Ok(Shown { id, server })

@@ -14,7 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crossbeam_channel::unbounded;
 use jetty_dbus::{
-    AppIdentity, BusAddress, Connection, MatchRule, MenuItem, Message, Notification,
+    AppIdentity, BusAddress, Connection, Expiry, MatchRule, MenuItem, Message, Notification,
     NotificationEvent, Notifications, Properties, Reply, RequestNameReply, Signature,
     StatusNotifier, TrayEvent, TrayModel, Value, name_has_owner, name_owner_changes,
     parse_addresses, release_name, request_name,
@@ -330,6 +330,7 @@ fn real_notify_against_a_fake_server() {
             summary: "Build".into(),
             body: "Failed".into(),
             urgency: 1,
+            expiry: Expiry::ServerDefault,
         })
         .unwrap();
     // The bus names the server that answered by its unique name.
