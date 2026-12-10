@@ -80,6 +80,28 @@ sources = [
 ]
 
 [[case]]
+name = "text_block_drops_trailing_blanks_on_wrapped_rows"
+covers = ["Text extraction"]
+size = [5, 2]
+steps = [ { bytes = 'ab   cd' }, { text = { from = [0, 0], to = [1, 4], block = true }, result = 'ab\ncd' } ]
+principle = 4
+sources = [
+  "jetty-vt engine architecture (docs/engineering/jetty-vt.md § Queries and shell marks), Rulings: \"Block text is one line per row: it does not join soft wraps, drops every row's trailing blanks (a soft wrap keeps none, as its row is a line of its own), and includes a wide character cut by either edge.\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Text extraction: \"Stream and block; soft wraps joined; trailing blanks dropped; zero-width marks kept; tabs restored\"",
+]
+
+[[case]]
+name = "text_block_drops_a_tab_crossing_its_right_edge"
+covers = ["Text extraction"]
+size = [20, 2]
+steps = [ { bytes = 'a\tb\r\nxyz\tw' }, { text = { from = [0, 0], to = [1, 4], block = true }, result = 'a\nxyz' }, { text = { from = [0, 0], to = [1, 8], block = true }, result = 'a\tb\nxyz\tw' } ]
+principle = 4
+sources = [
+  "jetty-vt engine architecture (docs/engineering/jetty-vt.md § Queries and shell marks), Rulings: \"Block text is one line per row: it does not join soft wraps, drops every row's trailing blanks (a soft wrap keeps none, as its row is a line of its own), and includes a wide character cut by either edge.\"",
+  "jetty-vt engine architecture (docs/engineering/jetty-vt.md § Queries and shell marks), One definition of a row's text: \"extraction emits a tab only while the blanks still reach the next stop\"",
+]
+
+[[case]]
 name = "text_spacer_maps_to_its_wide_char"
 covers = ["Text extraction"]
 size = [10, 1]

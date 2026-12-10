@@ -204,6 +204,22 @@ fn block_does_not_join_soft_wraps() {
 }
 
 #[test]
+fn block_drops_trailing_blanks_on_a_soft_wrapped_row() {
+    let t = fed(5, 2, 0, "ab   cd");
+    assert_eq!(extract(&t, (0, 0), (1, 4), B).unwrap(), "ab\ncd");
+    assert_eq!(extract(&t, (0, 1), (1, 4), B).unwrap(), "b\nd");
+}
+
+#[test]
+fn block_drops_a_tab_that_crosses_its_right_edge() {
+    let t = fed(10, 2, 0, "a\tbcdefghij");
+    assert_eq!(extract(&t, (0, 0), (1, 4), B).unwrap(), "a\ndefgh");
+    let t = fed(20, 2, 0, "a\tb\r\nxyz\tw");
+    assert_eq!(extract(&t, (0, 0), (1, 4), B).unwrap(), "a\nxyz");
+    assert_eq!(extract(&t, (0, 0), (1, 8), B).unwrap(), "a\tb\nxyz\tw");
+}
+
+#[test]
 fn block_edges_keep_wide_chars_whole() {
     let t = fed(10, 2, 0, "a中b\r\nxyzw");
     assert_eq!(extract(&t, (0, 2), (1, 2), B).unwrap(), "中\nz");

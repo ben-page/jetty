@@ -416,7 +416,8 @@ cut at the size cap. The fields are counted before any is copied.
 
 **Rulings.** Each is a corpus case in `tools/vt-diff/corpus/06-*.toml`. Both search directions use one match set
 (leftmost-first, non-overlapping, from the line start) and exclude `from`, so next and previous step past the current
-match. There is no wrap-around at either end (host policy). Block text does not join soft wraps and includes a wide
+match. There is no wrap-around at either end (host policy). Block text is one line per row: it does not join soft
+wraps, drops every row's trailing blanks (a soft wrap keeps none, as its row is a line of its own), and includes a wide
 character cut by either edge. `133;A` and `133;N` start a fresh line before marking; `633;A` does not; `133;L` and
 `133;I` change no row.
 

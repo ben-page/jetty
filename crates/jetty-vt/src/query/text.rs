@@ -122,8 +122,9 @@ impl Writer<'_> {
     }
 
     /// Appends the text of `row` in `cols`. A stream segment keeps every cell it covers and drops only the blank
-    /// tail past the row's text (`Row::occupied_len`, so a wrapping row has none); a block segment drops trailing
-    /// blanks unless it ends at the last column of a row that soft-wraps. A tab the segment cuts is dropped.
+    /// tail past the row's text (`Row::occupied_len`, so a wrapping row has none); a block segment drops all its
+    /// trailing blanks, as a block's rows are separate lines even where the row soft-wraps. A tab the segment cuts
+    /// is dropped.
     fn segment(&self, out: &mut String, row: i64, cols: RangeInclusive<u16>, shape: TextShape) {
         let Some(found) = self.lines.row(row) else {
             return;
@@ -154,10 +155,9 @@ impl Writer<'_> {
                 out.push_str(cell.marks);
             }
         }
-        let last_col = self.lines.cols().saturating_sub(1);
         let trim = match shape {
             TextShape::Stream => usize::from(*cols.end()) >= found.occupied_len(),
-            TextShape::Block => !(found.wraps() && *cols.end() >= last_col),
+            TextShape::Block => true,
         };
         if trim {
             let kept = out[start..].trim_end_matches([' ', '\t']).len();
