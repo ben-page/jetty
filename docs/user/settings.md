@@ -44,7 +44,8 @@ If `config.toml` changes while the dialog is open (you edit it by hand, or anoth
 changed show the new values; your changed rows keep your edits. Save writes only the rows you changed, so it never
 undoes another change to the file. Each window's dialog keeps its own edits.
 
-The dialog edits every single-value setting. `[keys]`, `[[profiles]]`, `font.fallbacks` and `shell` stay in the file.
+The dialog edits every single-value setting but `links.editor`. `[keys]`, `[[profiles]]`, `font.fallbacks`, `shell`
+and `links.editor` stay in the file.
 When the file has errors, a banner at the top of the dialog lists the first ten, then "and N more", until a reload has
 none. Save still works beside an error elsewhere in the file, and that text is kept as it is. It is refused only when
 the file is not TOML, or when a table (or top-level setting) that the Save changes still has an error afterwards: fix that one in the file.
@@ -259,7 +260,12 @@ A template is a command line such as `"nvim +{line} {file}"` or `"code -g {file}
 path, `{line}` the line number and `{col}` the column; each is 1 when the link gives none. The template must hold
 `{file}`, and the program (the first word) can't be a placeholder. A terminal editor opens in a new tab, in the
 folder of the terminal you clicked. A GUI editor starts on its own. A template whose program Jetty doesn't know runs
-as a GUI editor.
+as a GUI editor (#254 tracks forcing a tab).
+
+With `auto`, a `$VISUAL` or `$EDITOR` whose program Jetty doesn't know opens in a tab with the file only (no line),
+since those variables usually name terminal editors. emacs starts as a GUI editor, but with `-nw`, `-t`,
+`--no-window-system` or `--tty` among its arguments it opens in a tab. The settings dialog has no entry for `editor`
+yet (#253); set it in the file. See [Links](links.md) for what opens where.
 
 ## `[notifications]` and `[tray]`
 
