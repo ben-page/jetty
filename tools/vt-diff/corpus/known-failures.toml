@@ -177,6 +177,11 @@ reason = "DL leaves the cursor in its column instead of moving it to column 0"
 
 [[failure]]
 engine = "alacritty"
+case = "dl_on_the_top_row_of_a_smaller_region_keeps_scrollback_empty"
+reason = "pushes the deleted row into scrollback whenever the top margin is row 0, as xterm does (decision 9 pushes only for the whole screen)"
+
+[[failure]]
+engine = "alacritty"
 case = "dsr_6_is_origin_relative"
 reason = "reports the absolute row: CSI 3;3 R"
 
@@ -599,6 +604,11 @@ reason = "has no DECSTR: the cell stays bold"
 engine = "rio"
 case = "dl_deletes_lines_at_column_zero"
 reason = "DL leaves the cursor in its column instead of moving it to column 0"
+
+[[failure]]
+engine = "rio"
+case = "dl_on_the_top_row_of_a_smaller_region_keeps_scrollback_empty"
+reason = "pushes the deleted row into scrollback whenever the top margin is row 0, as xterm does (decision 9 pushes only for the whole screen)"
 
 [[failure]]
 engine = "rio"

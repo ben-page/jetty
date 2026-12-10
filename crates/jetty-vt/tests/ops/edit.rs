@@ -123,6 +123,22 @@ fn dl_at_the_top_of_a_full_screen_region_pushes_history() {
     let terminal = run(5, 3, b"a\r\nb\r\nc\x1b[H\x1b[M");
     assert_eq!(rows(&terminal), ["b", "c", ""]);
     assert_eq!(history_text(&terminal), ["a"]);
+    let terminal = run(5, 3, b"a\r\nb\r\nc\x1b[H\x1b[2M");
+    assert_eq!(rows(&terminal), ["c", "", ""]);
+    assert_eq!(history_text(&terminal), ["a", "b"]);
+}
+
+#[test]
+fn dl_below_the_top_or_in_a_smaller_region_keeps_history_empty() {
+    // DL pushes only when it shifts the whole screen: from row 0 with margins on the whole screen.
+    for (bytes, screen) in [
+        (&b"a\r\nb\r\nc\x1b[2H\x1b[M"[..], ["a", "c", ""]),
+        (b"a\r\nb\r\nc\x1b[1;2r\x1b[H\x1b[M", ["b", "", "c"]),
+    ] {
+        let terminal = run(5, 3, bytes);
+        assert_eq!(rows(&terminal), screen, "{bytes:?}");
+        assert_eq!(history_text(&terminal), Vec::<String>::new(), "{bytes:?}");
+    }
 }
 
 #[test]

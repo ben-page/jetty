@@ -252,7 +252,9 @@ scrolls without reaching history (`History::end_line_before_live`). Autowrap at 
 rows (`Grid::scroll_up_continuing`), and a row that enters history keeps its flag.
 
 **Region scrolls and scrollback.** Only a scroll of the whole screen sends rows to history. Output scrolled inside a
-region smaller than the screen never reaches scrollback; programs that pin a status row lose that text.
+region smaller than the screen never reaches scrollback; programs that pin a status row lose that text. DL on row 0
+with margins on the whole screen shifts the whole screen, so the deleted rows enter history, as in xterm (`DeleteLine`
+saves them when the cursor is on row 0 of the main screen); below row 0, or above a bottom margin, they do not.
 
 **The viewport** is anchored to the text at its top row, not to an offset, so it stays put as output arrives. If that
 text is evicted it pins to the oldest row. It returns to the bottom on a screen switch and on ED 3; snapping on output
