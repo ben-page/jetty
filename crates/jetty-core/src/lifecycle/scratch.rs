@@ -10,52 +10,56 @@ impl Model {
     /// else `live_cwd` (the folder the OS reports for that terminal now, passed by the adapter), else the one last
     /// observed for it. Otherwise flips `shown`. Unknown `ws`: no effects.
     pub fn toggle_scratch(&mut self, ws: WorkspaceId, live_cwd: Option<String>) -> Vec<Effect> {
-        let Some(wk) = self.workspaces.get_mut(&ws) else {
-            return Vec::new();
-        };
-        if let Some(scratch) = &mut wk.scratch {
-            scratch.shown = !scratch.shown;
-            return vec![Effect::WorkspaceChanged(ws)];
-        }
-        let cwd = match wk.tabs.get(wk.active_tab).map(|tab| tab.focused) {
-            Some(focused) => self.inherited_cwd(focused, live_cwd),
-            None => live_cwd,
-        };
-        let launch = Launch::default();
-        let id = self.spawn_info(cwd.clone(), &launch);
-        if let Some(wk) = self.workspaces.get_mut(&ws) {
-            wk.scratch = Some(Scratch {
-                terminal: id,
-                shown: true,
-            });
-        }
-        vec![
-            Effect::SpawnTerminal { id, cwd, launch },
-            Effect::WorkspaceChanged(ws),
-        ]
+        checked!(self, {
+            let Some(wk) = self.workspaces.get_mut(&ws) else {
+                return Vec::new();
+            };
+            if let Some(scratch) = &mut wk.scratch {
+                scratch.shown = !scratch.shown;
+                return vec![Effect::WorkspaceChanged(ws)];
+            }
+            let cwd = match wk.tabs.get(wk.active_tab).map(|tab| tab.focused) {
+                Some(focused) => self.inherited_cwd(focused, live_cwd),
+                None => live_cwd,
+            };
+            let launch = Launch::default();
+            let id = self.spawn_info(cwd.clone(), &launch);
+            if let Some(wk) = self.workspaces.get_mut(&ws) {
+                wk.scratch = Some(Scratch {
+                    terminal: id,
+                    shown: true,
+                });
+            }
+            vec![
+                Effect::SpawnTerminal { id, cwd, launch },
+                Effect::WorkspaceChanged(ws),
+            ]
+        })
     }
 
     /// Turns the scratch terminal into a new last tab (active, focused) and clears `scratch`; the next toggle starts
     /// a fresh one. No scratch: no effects.
     pub fn promote_scratch(&mut self, ws: WorkspaceId) -> Vec<Effect> {
-        let Some(wk) = self.workspaces.get(&ws) else {
-            return Vec::new();
-        };
-        let Some(scratch) = wk.scratch else {
-            return Vec::new();
-        };
-        let tab = Tab {
-            id: self.ids.next(),
-            layout: Layout::leaf(scratch.terminal),
-            focused: scratch.terminal,
-            custom_title: None,
-        };
-        if let Some(wk) = self.workspaces.get_mut(&ws) {
-            wk.scratch = None;
-            wk.tabs.push(tab);
-            wk.active_tab = wk.tabs.len() - 1;
-        }
-        vec![Effect::WorkspaceChanged(ws)]
+        checked!(self, {
+            let Some(wk) = self.workspaces.get(&ws) else {
+                return Vec::new();
+            };
+            let Some(scratch) = wk.scratch else {
+                return Vec::new();
+            };
+            let tab = Tab {
+                id: self.ids.next(),
+                layout: Layout::leaf(scratch.terminal),
+                focused: scratch.terminal,
+                custom_title: None,
+            };
+            if let Some(wk) = self.workspaces.get_mut(&ws) {
+                wk.scratch = None;
+                wk.tabs.push(tab);
+                wk.active_tab = wk.tabs.len() - 1;
+            }
+            vec![Effect::WorkspaceChanged(ws)]
+        })
     }
 }
 

@@ -17,8 +17,23 @@ use crate::session::{AgentSessionRef, RECENTLY_CLOSED_CAP, RecentlyClosed, Sessi
 /// program resets it). Views treat it as "no program title".
 pub const DEFAULT_TITLE: &str = "terminal";
 
+/// Wraps the body of every public `Model` method that takes `&mut self`. In this crate's tests it then checks the
+/// model's invariants (listed on [`Model`]) and panics naming the broken one; in every other build it is the body
+/// alone. A closure, so an early `return` or `?` in the body still passes the check.
+macro_rules! checked {
+    ($model:ident, $body:block) => {{
+        #[allow(clippy::redundant_closure_call)]
+        let out = (|| $body)();
+        #[cfg(test)]
+        $model.check_invariants();
+        out
+    }};
+}
+
 mod command;
 mod end;
+#[cfg(test)]
+mod invariants;
 mod names;
 mod overview;
 mod promote;
@@ -61,6 +76,18 @@ pub enum Effect {
 }
 
 /// All workspaces, terminals and Recently closed sessions.
+///
+/// Every public method keeps these invariants; each one that takes `&mut self` is checked against them in this
+/// crate's tests:
+///
+/// 1. A workspace is detached (shows in no window) exactly when its id is in the detached list, which lists each
+///    id once and only live workspaces.
+/// 2. A window shows at most one workspace.
+/// 3. A workspace has at least one tab, and its active tab is one of them.
+/// 4. A tab's focused terminal is one of its panes.
+/// 5. Every live terminal is held exactly once (a pane of a tab, or a scratch terminal) by exactly one workspace,
+///    and every terminal a workspace holds is live.
+/// 6. A repo has at most one workspace.
 #[derive(Debug)]
 pub struct Model {
     ids: IdGen,
@@ -106,7 +133,9 @@ impl Model {
     /// Shows a workspace in window `w`: the most recently detached one, else
     /// a new readable-named workspace (`brave-otter`) with one tab.
     pub fn attach_window(&mut self, w: WindowId, now_unix: u64) -> (WorkspaceId, Vec<Effect>) {
-        self.attach_window_with(w, now_unix, None, Launch::default())
+        checked!(self, {
+            self.attach_window_with(w, now_unix, None, Launch::default())
+        })
     }
 
     /// Like [`Model::attach_window`]; `cwd` and `launch` apply only when a
@@ -118,14 +147,16 @@ impl Model {
         cwd: Option<String>,
         launch: Launch,
     ) -> (WorkspaceId, Vec<Effect>) {
-        if let Some(ws) = self.detached.pop()
-            && let Some(wk) = self.workspaces.get_mut(&ws)
-        {
-            wk.shown_in = Some(w);
-            wk.detached_at = None;
-            return (ws, vec![Effect::WorkspaceChanged(ws)]);
-        }
-        self.attach_window_to_new(w, cwd, launch)
+        checked!(self, {
+            if let Some(ws) = self.detached.pop()
+                && let Some(wk) = self.workspaces.get_mut(&ws)
+            {
+                wk.shown_in = Some(w);
+                wk.detached_at = None;
+                return (ws, vec![Effect::WorkspaceChanged(ws)]);
+            }
+            self.attach_window_to_new(w, cwd, launch)
+        })
     }
 
     /// Creates an empty workspace with a generated, unused two-word name.
@@ -218,15 +249,17 @@ impl Model {
 
     /// Detaches the workspace shown in `w`; its terminals keep running.
     pub fn detach_window(&mut self, w: WindowId, now_unix: u64) -> Vec<Effect> {
-        if let Some(id) = self
-            .workspaces
-            .values()
-            .find(|wk| wk.shown_in == Some(w))
-            .map(|wk| wk.id)
-        {
-            self.detach_workspace(id, now_unix);
-        }
-        Vec::new()
+        checked!(self, {
+            if let Some(id) = self
+                .workspaces
+                .values()
+                .find(|wk| wk.shown_in == Some(w))
+                .map(|wk| wk.id)
+            {
+                self.detach_workspace(id, now_unix);
+            }
+            Vec::new()
+        })
     }
 
     /// Marks `id` detached: no window, `detached_at` set, scratch hidden, last in the detached list.
@@ -244,7 +277,7 @@ impl Model {
 
     /// Appends a tab with one terminal and makes it active.
     pub fn new_tab(&mut self, ws: WorkspaceId, cwd: Option<String>) -> Vec<Effect> {
-        self.new_tab_with(ws, cwd, Launch::default())
+        checked!(self, { self.new_tab_with(ws, cwd, Launch::default()) })
     }
 
     /// Like [`Model::new_tab`], starting `launch` instead of the shell.
@@ -254,24 +287,26 @@ impl Model {
         cwd: Option<String>,
         launch: Launch,
     ) -> Vec<Effect> {
-        if !self.workspaces.contains_key(&ws) {
-            return Vec::new();
-        }
-        let id = self.spawn_info(cwd.clone(), &launch);
-        let tab = Tab {
-            id: self.ids.next(),
-            layout: Layout::leaf(id),
-            focused: id,
-            custom_title: None,
-        };
-        if let Some(wk) = self.workspaces.get_mut(&ws) {
-            wk.tabs.push(tab);
-            wk.active_tab = wk.tabs.len() - 1;
-        }
-        vec![
-            Effect::SpawnTerminal { id, cwd, launch },
-            Effect::WorkspaceChanged(ws),
-        ]
+        checked!(self, {
+            if !self.workspaces.contains_key(&ws) {
+                return Vec::new();
+            }
+            let id = self.spawn_info(cwd.clone(), &launch);
+            let tab = Tab {
+                id: self.ids.next(),
+                layout: Layout::leaf(id),
+                focused: id,
+                custom_title: None,
+            };
+            if let Some(wk) = self.workspaces.get_mut(&ws) {
+                wk.tabs.push(tab);
+                wk.active_tab = wk.tabs.len() - 1;
+            }
+            vec![
+                Effect::SpawnTerminal { id, cwd, launch },
+                Effect::WorkspaceChanged(ws),
+            ]
+        })
     }
 
     fn spawn_info(&mut self, cwd: Option<String>, launch: &Launch) -> TerminalId {
@@ -318,8 +353,10 @@ impl Model {
         dir: SplitDir,
         live_cwd: Option<String>,
     ) -> Vec<Effect> {
-        let cwd = self.inherited_cwd(target, live_cwd);
-        self.split_with(ws, target, dir, cwd, Launch::default())
+        checked!(self, {
+            let cwd = self.inherited_cwd(target, live_cwd);
+            self.split_with(ws, target, dir, cwd, Launch::default())
+        })
     }
 
     /// Like [`Model::split`] with `cwd` used exactly as given and `launch`
@@ -332,46 +369,50 @@ impl Model {
         cwd: Option<String>,
         launch: Launch,
     ) -> Vec<Effect> {
-        let depth = self
-            .workspaces
-            .get(&ws)
-            .and_then(|wk| wk.tabs.iter().find_map(|t| t.layout.depth_of(target)));
-        if depth.is_none_or(|d| d >= MAX_SPLIT_DEPTH) {
-            return Vec::new();
-        }
-        let id = self.spawn_info(cwd.clone(), &launch);
-        if let Some(wk) = self.workspaces.get_mut(&ws) {
-            for tab in &mut wk.tabs {
-                if tab.layout.split(target, dir, id) {
-                    tab.focused = id;
-                    break;
+        checked!(self, {
+            let depth = self
+                .workspaces
+                .get(&ws)
+                .and_then(|wk| wk.tabs.iter().find_map(|t| t.layout.depth_of(target)));
+            if depth.is_none_or(|d| d >= MAX_SPLIT_DEPTH) {
+                return Vec::new();
+            }
+            let id = self.spawn_info(cwd.clone(), &launch);
+            if let Some(wk) = self.workspaces.get_mut(&ws) {
+                for tab in &mut wk.tabs {
+                    if tab.layout.split(target, dir, id) {
+                        tab.focused = id;
+                        break;
+                    }
                 }
             }
-        }
-        vec![
-            Effect::SpawnTerminal { id, cwd, launch },
-            Effect::WorkspaceChanged(ws),
-        ]
+            vec![
+                Effect::SpawnTerminal { id, cwd, launch },
+                Effect::WorkspaceChanged(ws),
+            ]
+        })
     }
 
     /// Closes a terminal: kills it and records its session.
     pub fn close_terminal(&mut self, t: TerminalId, now_unix: u64) -> Vec<Effect> {
-        self.end_terminals(&[t], now_unix, true)
+        checked!(self, { self.end_terminals(&[t], now_unix, true) })
     }
 
     /// A terminal's process ended on its own: like closing, without a kill.
     pub fn terminal_exited(&mut self, t: TerminalId, now_unix: u64) -> Vec<Effect> {
-        self.end_terminals(&[t], now_unix, false)
+        checked!(self, { self.end_terminals(&[t], now_unix, false) })
     }
 
     /// Closes a tab and every terminal in it.
     pub fn close_tab(&mut self, ws: WorkspaceId, tab: TabId, now_unix: u64) -> Vec<Effect> {
-        let ts = self
-            .workspaces
-            .get(&ws)
-            .and_then(|wk| wk.tabs.iter().find(|t| t.id == tab))
-            .map_or_default(|t| t.layout.terminals());
-        self.end_terminals(&ts, now_unix, true)
+        checked!(self, {
+            let ts = self
+                .workspaces
+                .get(&ws)
+                .and_then(|wk| wk.tabs.iter().find(|t| t.id == tab))
+                .map_or_default(|t| t.layout.terminals());
+            self.end_terminals(&ts, now_unix, true)
+        })
     }
 
     fn end_terminals(&mut self, ts: &[TerminalId], now_unix: u64, kill: bool) -> Vec<Effect> {
@@ -458,27 +499,29 @@ impl Model {
 
     /// Ends every terminal, closes every shown window and records the sessions.
     pub fn quit_all(&mut self, now_unix: u64) -> Vec<Effect> {
-        let mut fx = Vec::new();
-        let ids: Vec<TerminalId> = self.terminals.keys().copied().collect();
-        for t in &ids {
-            if let Some(info) = self.terminals.remove(t) {
-                self.record_closed(info, now_unix, true);
-                fx.push(Effect::KillTerminal(*t));
+        checked!(self, {
+            let mut fx = Vec::new();
+            let ids: Vec<TerminalId> = self.terminals.keys().copied().collect();
+            for t in &ids {
+                if let Some(info) = self.terminals.remove(t) {
+                    self.record_closed(info, now_unix, true);
+                    fx.push(Effect::KillTerminal(*t));
+                }
             }
-        }
-        if !ids.is_empty() {
-            fx.push(Effect::PersistRecentlyClosed);
-        }
-        fx.extend(
-            self.workspaces
-                .values()
-                .filter_map(|wk| wk.shown_in)
-                .map(Effect::CloseWindow),
-        );
-        self.workspaces.clear();
-        self.detached.clear();
-        fx.push(Effect::ServerMayExit);
-        fx
+            if !ids.is_empty() {
+                fx.push(Effect::PersistRecentlyClosed);
+            }
+            fx.extend(
+                self.workspaces
+                    .values()
+                    .filter_map(|wk| wk.shown_in)
+                    .map(Effect::CloseWindow),
+            );
+            self.workspaces.clear();
+            self.detached.clear();
+            fx.push(Effect::ServerMayExit);
+            fx
+        })
     }
 
     /// Starts a new tab in a closed session's folder and forgets the record.
@@ -494,70 +537,82 @@ impl Model {
         rerun: bool,
         launch: Option<Launch>,
     ) -> Vec<Effect> {
-        if !self.workspaces.contains_key(&ws) {
-            return Vec::new();
-        }
-        let Some(rec) = self.recently.take(session) else {
-            return Vec::new();
-        };
-        let launch = launch.unwrap_or_default();
-        let runs_shell = launch.command.is_empty();
-        let mut fx = self.new_tab_with(ws, rec.cwd, launch);
-        if rerun
-            && runs_shell
-            && let Some(text) = rec.last_command
-            && let Some(id) = fx.iter().find_map(|e| match e {
-                Effect::SpawnTerminal { id, .. } => Some(*id),
-                _ => None,
-            })
-        {
-            fx.push(Effect::TypeAtFirstPrompt { id, text });
-        }
-        fx.push(Effect::PersistRecentlyClosed);
-        fx
+        checked!(self, {
+            if !self.workspaces.contains_key(&ws) {
+                return Vec::new();
+            }
+            let Some(rec) = self.recently.take(session) else {
+                return Vec::new();
+            };
+            let launch = launch.unwrap_or_default();
+            let runs_shell = launch.command.is_empty();
+            let mut fx = self.new_tab_with(ws, rec.cwd, launch);
+            if rerun
+                && runs_shell
+                && let Some(text) = rec.last_command
+                && let Some(id) = fx.iter().find_map(|e| match e {
+                    Effect::SpawnTerminal { id, .. } => Some(*id),
+                    _ => None,
+                })
+            {
+                fx.push(Effect::TypeAtFirstPrompt { id, text });
+            }
+            fx.push(Effect::PersistRecentlyClosed);
+            fx
+        })
     }
 
     /// Sets a terminal's title; unknown terminals are ignored.
     pub fn set_title(&mut self, t: TerminalId, title: String) {
-        if let Some(info) = self.terminals.get_mut(&t) {
-            info.title = title;
-        }
+        checked!(self, {
+            if let Some(info) = self.terminals.get_mut(&t) {
+                info.title = title;
+            }
+        });
     }
 
     /// Sets (or, with `None`, clears) the agent detected in terminal `t`;
     /// unknown terminals are ignored.
     pub fn set_detected_agent(&mut self, t: TerminalId, agent: Option<AgentInfo>) {
-        if let Some(info) = self.terminals.get_mut(&t) {
-            info.detected = agent;
-        }
+        checked!(self, {
+            if let Some(info) = self.terminals.get_mut(&t) {
+                info.detected = agent;
+            }
+        });
     }
 
     /// Sets the detected agent's own title for terminal `t`; ignored when no
     /// agent is detected there.
     pub fn set_agent_title(&mut self, t: TerminalId, title: String) {
-        if let Some(a) = self.terminals.get_mut(&t).and_then(|i| i.detected.as_mut()) {
-            a.title = Some(title);
-        }
+        checked!(self, {
+            if let Some(a) = self.terminals.get_mut(&t).and_then(|i| i.detected.as_mut()) {
+                a.title = Some(title);
+            }
+        });
     }
 
     /// Sets the detected agent's session id for terminal `t`; ignored when no
     /// agent is detected there.
     pub fn set_agent_session(&mut self, t: TerminalId, session: AgentSessionId) {
-        if let Some(a) = self.terminals.get_mut(&t).and_then(|i| i.detected.as_mut()) {
-            a.session = Some(session);
-        }
+        checked!(self, {
+            if let Some(a) = self.terminals.get_mut(&t).and_then(|i| i.detected.as_mut()) {
+                a.session = Some(session);
+            }
+        });
     }
 
     /// Sets a terminal's working folder as reported by its shell (OSC 7);
     /// unknown terminals are ignored. Returns whether the folder changed
     /// (the same reported path again is `false`).
     pub fn set_cwd(&mut self, t: TerminalId, cwd: String) -> bool {
-        let Some(info) = self.terminals.get_mut(&t) else {
-            return false;
-        };
-        let changed = !matches!(&info.cwd, Cwd::Reported(p) if *p == cwd);
-        info.cwd = Cwd::Reported(cwd);
-        changed
+        checked!(self, {
+            let Some(info) = self.terminals.get_mut(&t) else {
+                return false;
+            };
+            let changed = !matches!(&info.cwd, Cwd::Reported(p) if *p == cwd);
+            info.cwd = Cwd::Reported(cwd);
+            changed
+        })
     }
 
     /// Stores a terminal's resolved context. `None` for an unknown terminal or an unchanged context.
@@ -567,51 +622,57 @@ impl Model {
     /// workspace's scratch terminal, is not alone in its workspace (a move it could not make is never offered;
     /// see [`Model::move_terminal_to_workspace`]), and its workspace is not already that repo's.
     pub fn set_context(&mut self, t: TerminalId, ctx: TerminalContext) -> Option<ContextChange> {
-        let info = self.terminals.get_mut(&t)?;
-        if info.context.as_ref() == Some(&ctx) {
-            return None;
-        }
-        let first = info.context.is_none();
-        let old_repo = info
-            .context
-            .as_ref()
-            .and_then(|p| p.git.as_ref())
-            .map(|g| &g.repo);
-        let new_repo = ctx.git.as_ref().map(|g| &g.repo);
-        let repo_changed = old_repo != new_repo;
-        // A scratch terminal is in no tab, so it has no holder and is never offered a move.
-        let holder = self.workspaces.values().find(|wk| {
-            wk.tabs
-                .iter()
-                .any(|tab| tab.layout.terminals().contains(&t))
-        });
-        let movable = holder.is_some_and(|wk| !workspaces::alone_in(wk, t));
-        let holder_repo: Option<&RepoId> = holder.and_then(|wk| wk.repo.as_ref());
-        let offer = match &ctx.git {
-            Some(git) if !first && repo_changed && movable && holder_repo != Some(&git.repo) => {
-                Some(git.clone())
+        checked!(self, {
+            let info = self.terminals.get_mut(&t)?;
+            if info.context.as_ref() == Some(&ctx) {
+                return None;
             }
-            _ => None,
-        };
-        info.context = Some(ctx);
-        Some(ContextChange {
-            first,
-            repo_changed,
-            offer,
+            let first = info.context.is_none();
+            let old_repo = info
+                .context
+                .as_ref()
+                .and_then(|p| p.git.as_ref())
+                .map(|g| &g.repo);
+            let new_repo = ctx.git.as_ref().map(|g| &g.repo);
+            let repo_changed = old_repo != new_repo;
+            // A scratch terminal is in no tab, so it has no holder and is never offered a move.
+            let holder = self.workspaces.values().find(|wk| {
+                wk.tabs
+                    .iter()
+                    .any(|tab| tab.layout.terminals().contains(&t))
+            });
+            let movable = holder.is_some_and(|wk| !workspaces::alone_in(wk, t));
+            let holder_repo: Option<&RepoId> = holder.and_then(|wk| wk.repo.as_ref());
+            let offer = match &ctx.git {
+                Some(git)
+                    if !first && repo_changed && movable && holder_repo != Some(&git.repo) =>
+                {
+                    Some(git.clone())
+                }
+                _ => None,
+            };
+            info.context = Some(ctx);
+            Some(ContextChange {
+                first,
+                repo_changed,
+                offer,
+            })
         })
     }
 
     /// Records a folder seen from outside the shell, unless the shell has
     /// reported one. Returns whether the terminal's folder changed.
     pub fn observe_cwd(&mut self, t: TerminalId, cwd: String) -> bool {
-        let Some(info) = self.terminals.get_mut(&t) else {
-            return false;
-        };
-        if info.cwd.is_reported() || info.cwd.path() == Some(cwd.as_str()) {
-            return false;
-        }
-        info.cwd = Cwd::Observed(cwd);
-        true
+        checked!(self, {
+            let Some(info) = self.terminals.get_mut(&t) else {
+                return false;
+            };
+            if info.cwd.is_reported() || info.cwd.path() == Some(cwd.as_str()) {
+                return false;
+            }
+            info.cwd = Cwd::Observed(cwd);
+            true
+        })
     }
 
     /// Sets or clears a tab's custom title.
@@ -621,15 +682,17 @@ impl Model {
         tab: TabId,
         title: Option<String>,
     ) -> Vec<Effect> {
-        let Some(tab) = self
-            .workspaces
-            .get_mut(&ws)
-            .and_then(|wk| wk.tabs.iter_mut().find(|t| t.id == tab))
-        else {
-            return Vec::new();
-        };
-        tab.custom_title = title;
-        vec![Effect::WorkspaceChanged(ws)]
+        checked!(self, {
+            let Some(tab) = self
+                .workspaces
+                .get_mut(&ws)
+                .and_then(|wk| wk.tabs.iter_mut().find(|t| t.id == tab))
+            else {
+                return Vec::new();
+            };
+            tab.custom_title = title;
+            vec![Effect::WorkspaceChanged(ws)]
+        })
     }
 
     /// Sets the ratio of the split separating terminals `a` and `b` in tab
@@ -644,65 +707,73 @@ impl Model {
         b: TerminalId,
         ratio: f32,
     ) -> Vec<Effect> {
-        if ratio.is_nan() || a == b {
-            return Vec::new();
-        }
-        let Some(tab) = self
-            .workspaces
-            .get_mut(&ws)
-            .and_then(|wk| wk.tabs.iter_mut().find(|t| t.id == tab))
-        else {
-            return Vec::new();
-        };
-        let terms = tab.layout.terminals();
-        if !terms.contains(&a) || !terms.contains(&b) {
-            return Vec::new();
-        }
-        tab.layout.set_ratio_at(a, b, ratio);
-        vec![Effect::WorkspaceChanged(ws)]
+        checked!(self, {
+            if ratio.is_nan() || a == b {
+                return Vec::new();
+            }
+            let Some(tab) = self
+                .workspaces
+                .get_mut(&ws)
+                .and_then(|wk| wk.tabs.iter_mut().find(|t| t.id == tab))
+            else {
+                return Vec::new();
+            };
+            let terms = tab.layout.terminals();
+            if !terms.contains(&a) || !terms.contains(&b) {
+                return Vec::new();
+            }
+            tab.layout.set_ratio_at(a, b, ratio);
+            vec![Effect::WorkspaceChanged(ws)]
+        })
     }
 
     /// Focuses terminal `t`, activating its tab.
     pub fn focus(&mut self, ws: WorkspaceId, t: TerminalId) -> Vec<Effect> {
-        let Some(wk) = self.workspaces.get_mut(&ws) else {
-            return Vec::new();
-        };
-        let Some(idx) = wk
-            .tabs
-            .iter()
-            .position(|tab| tab.layout.terminals().contains(&t))
-        else {
-            return Vec::new();
-        };
-        wk.tabs[idx].focused = t;
-        wk.active_tab = idx;
-        vec![Effect::WorkspaceChanged(ws)]
+        checked!(self, {
+            let Some(wk) = self.workspaces.get_mut(&ws) else {
+                return Vec::new();
+            };
+            let Some(idx) = wk
+                .tabs
+                .iter()
+                .position(|tab| tab.layout.terminals().contains(&t))
+            else {
+                return Vec::new();
+            };
+            wk.tabs[idx].focused = t;
+            wk.active_tab = idx;
+            vec![Effect::WorkspaceChanged(ws)]
+        })
     }
 
     /// Activates the tab at `index`; out of range is a no-op.
     pub fn select_tab(&mut self, ws: WorkspaceId, index: usize) -> Vec<Effect> {
-        match self.workspaces.get_mut(&ws) {
-            Some(wk) if index < wk.tabs.len() => {
-                wk.active_tab = index;
-                vec![Effect::WorkspaceChanged(ws)]
+        checked!(self, {
+            match self.workspaces.get_mut(&ws) {
+                Some(wk) if index < wk.tabs.len() => {
+                    wk.active_tab = index;
+                    vec![Effect::WorkspaceChanged(ws)]
+                }
+                _ => Vec::new(),
             }
-            _ => Vec::new(),
-        }
+        })
     }
 
     /// Moves a tab; the active tab stays the same tab. Out of range is a no-op.
     pub fn move_tab(&mut self, ws: WorkspaceId, from: usize, to: usize) -> Vec<Effect> {
-        let Some(wk) = self.workspaces.get_mut(&ws) else {
-            return Vec::new();
-        };
-        if from >= wk.tabs.len() || to >= wk.tabs.len() {
-            return Vec::new();
-        }
-        let active = wk.tabs[wk.active_tab].id;
-        let tab = wk.tabs.remove(from);
-        wk.tabs.insert(to, tab);
-        wk.active_tab = wk.tabs.iter().position(|t| t.id == active).unwrap_or(0);
-        vec![Effect::WorkspaceChanged(ws)]
+        checked!(self, {
+            let Some(wk) = self.workspaces.get_mut(&ws) else {
+                return Vec::new();
+            };
+            if from >= wk.tabs.len() || to >= wk.tabs.len() {
+                return Vec::new();
+            }
+            let active = wk.tabs[wk.active_tab].id;
+            let tab = wk.tabs.remove(from);
+            wk.tabs.insert(to, tab);
+            wk.active_tab = wk.tabs.iter().position(|t| t.id == active).unwrap_or(0);
+            vec![Effect::WorkspaceChanged(ws)]
+        })
     }
 
     /// Whether the server may exit: no live terminals and no clients.

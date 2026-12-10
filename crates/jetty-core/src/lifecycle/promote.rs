@@ -10,28 +10,30 @@ impl Model {
     /// keeps running. The old tab's focus moves as it does when a pane closes. No effects when `t` is not in a tab
     /// of `ws` (unknown, another workspace's, or the scratch terminal) or is alone in its tab.
     pub fn promote_pane(&mut self, ws: WorkspaceId, t: TerminalId) -> Vec<Effect> {
-        let Some(wk) = self.workspaces.get(&ws) else {
-            return Vec::new();
-        };
-        let Some(idx) = wk.tabs.iter().position(|tab| {
-            let panes = tab.layout.terminals();
-            panes.len() > 1 && panes.contains(&t)
-        }) else {
-            return Vec::new();
-        };
-        self.remove_from_layout(ws, t);
-        let tab = Tab {
-            id: self.ids.next(),
-            layout: Layout::leaf(t),
-            focused: t,
-            custom_title: None,
-        };
-        // The workspace was found above and nothing in between removes it.
-        if let Some(wk) = self.workspaces.get_mut(&ws) {
-            wk.tabs.insert(idx + 1, tab);
-            wk.active_tab = idx + 1;
-        }
-        vec![Effect::WorkspaceChanged(ws)]
+        checked!(self, {
+            let Some(wk) = self.workspaces.get(&ws) else {
+                return Vec::new();
+            };
+            let Some(idx) = wk.tabs.iter().position(|tab| {
+                let panes = tab.layout.terminals();
+                panes.len() > 1 && panes.contains(&t)
+            }) else {
+                return Vec::new();
+            };
+            self.remove_from_layout(ws, t);
+            let tab = Tab {
+                id: self.ids.next(),
+                layout: Layout::leaf(t),
+                focused: t,
+                custom_title: None,
+            };
+            // The workspace was found above and nothing in between removes it.
+            if let Some(wk) = self.workspaces.get_mut(&ws) {
+                wk.tabs.insert(idx + 1, tab);
+                wk.active_tab = idx + 1;
+            }
+            vec![Effect::WorkspaceChanged(ws)]
+        })
     }
 }
 

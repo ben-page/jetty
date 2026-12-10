@@ -43,6 +43,11 @@ impl Model {
 
     /// Creates an empty detached workspace for `git`'s repo, named after the repo (`jetty`, then `jetty-2`, ...).
     pub fn create_repo_workspace(&mut self, git: &GitContext, now_unix: u64) -> WorkspaceId {
+        checked!(self, { self.add_repo_workspace(git, now_unix) })
+    }
+
+    /// [`Model::create_repo_workspace`] for a caller that gives the workspace its first tab before returning.
+    fn add_repo_workspace(&mut self, git: &GitContext, now_unix: u64) -> WorkspaceId {
         let id = self.create_workspace(None, Some(now_unix));
         let name = self.repo_workspace_name(&git.repo_name);
         if let Some(wk) = self.workspaces.get_mut(&id) {
@@ -74,46 +79,50 @@ impl Model {
     /// workspaces change nothing.
     #[allow(clippy::needless_pass_by_value)] // The owned name is the router's message shape.
     pub fn rename_workspace(&mut self, ws: WorkspaceId, name: String) -> Vec<Effect> {
-        let name = cut_chars(name.trim(), MAX_WORKSPACE_NAME);
-        if name.is_empty() {
-            return Vec::new();
-        }
-        let Some(wk) = self.workspaces.get_mut(&ws) else {
-            return Vec::new();
-        };
-        name.clone_into(&mut wk.name);
-        wk.renamed = true;
-        vec![Effect::WorkspaceChanged(ws)]
+        checked!(self, {
+            let name = cut_chars(name.trim(), MAX_WORKSPACE_NAME);
+            if name.is_empty() {
+                return Vec::new();
+            }
+            let Some(wk) = self.workspaces.get_mut(&ws) else {
+                return Vec::new();
+            };
+            name.clone_into(&mut wk.name);
+            wk.renamed = true;
+            vec![Effect::WorkspaceChanged(ws)]
+        })
     }
 
     /// Makes `ws` the workspace of its only terminal's repo. Changes nothing unless `ws` has no repo, exactly one
     /// terminal in a git repo, and no workspace already belongs to that repo. Unless renamed, it takes the repo's name.
     pub fn adopt_repo(&mut self, ws: WorkspaceId) -> Vec<Effect> {
-        let Some(wk) = self.workspaces.get(&ws) else {
-            return Vec::new();
-        };
-        if wk.repo.is_some() {
-            return Vec::new();
-        }
-        let terminals = wk.terminals();
-        let [only] = terminals.as_slice() else {
-            return Vec::new();
-        };
-        let renamed = wk.renamed;
-        let Some(git) = self.git_of(*only).cloned() else {
-            return Vec::new();
-        };
-        if self.repo_workspace(&git.repo).is_some() {
-            return Vec::new();
-        }
-        let name = (!renamed).then(|| self.repo_workspace_name(&git.repo_name));
-        if let Some(wk) = self.workspaces.get_mut(&ws) {
-            wk.repo = Some(git.repo);
-            if let Some(name) = name {
-                wk.name = name;
+        checked!(self, {
+            let Some(wk) = self.workspaces.get(&ws) else {
+                return Vec::new();
+            };
+            if wk.repo.is_some() {
+                return Vec::new();
             }
-        }
-        vec![Effect::WorkspaceChanged(ws)]
+            let terminals = wk.terminals();
+            let [only] = terminals.as_slice() else {
+                return Vec::new();
+            };
+            let renamed = wk.renamed;
+            let Some(git) = self.git_of(*only).cloned() else {
+                return Vec::new();
+            };
+            if self.repo_workspace(&git.repo).is_some() {
+                return Vec::new();
+            }
+            let name = (!renamed).then(|| self.repo_workspace_name(&git.repo_name));
+            if let Some(wk) = self.workspaces.get_mut(&ws) {
+                wk.repo = Some(git.repo);
+                if let Some(name) = name {
+                    wk.name = name;
+                }
+            }
+            vec![Effect::WorkspaceChanged(ws)]
+        })
     }
 
     /// Moves terminal `t` to `dest`: its tab when it is alone in it, otherwise it leaves its split and becomes a new
@@ -126,36 +135,38 @@ impl Model {
         dest: WorkspaceDest,
         now_unix: u64,
     ) -> Option<(WorkspaceId, Vec<Effect>)> {
-        let src = self.workspaces.values().find(|wk| {
-            wk.tabs
+        checked!(self, {
+            let src = self.workspaces.values().find(|wk| {
+                wk.tabs
+                    .iter()
+                    .any(|tab| tab.layout.terminals().contains(&t))
+            })?;
+            let from = src.id;
+            let tab = src
+                .tabs
                 .iter()
-                .any(|tab| tab.layout.terminals().contains(&t))
-        })?;
-        let from = src.id;
-        let tab = src
-            .tabs
-            .iter()
-            .find(|tab| tab.layout.terminals().contains(&t))?;
-        if alone_in(src, t) {
-            return None;
-        }
-        let alone = tab.layout.terminals().len() == 1;
-        let tab_id = tab.id;
-        let git = self.git_of(t).cloned();
-        let to = self.resolve_dest(from, dest, git.as_ref(), now_unix)?;
-        let moved = if alone {
-            self.take_tab(from, tab_id)?
-        } else {
-            self.remove_from_layout(from, t);
-            Tab {
-                id: self.ids.next(),
-                layout: Layout::leaf(t),
-                focused: t,
-                custom_title: None,
+                .find(|tab| tab.layout.terminals().contains(&t))?;
+            if alone_in(src, t) {
+                return None;
             }
-        };
-        self.append_active(to, moved);
-        Some((to, Self::both_changed(from, to)))
+            let alone = tab.layout.terminals().len() == 1;
+            let tab_id = tab.id;
+            let git = self.git_of(t).cloned();
+            let to = self.resolve_dest(from, dest, git.as_ref(), now_unix)?;
+            let moved = if alone {
+                self.take_tab(from, tab_id)?
+            } else {
+                self.remove_from_layout(from, t);
+                Tab {
+                    id: self.ids.next(),
+                    layout: Layout::leaf(t),
+                    focused: t,
+                    custom_title: None,
+                }
+            };
+            self.append_active(to, moved);
+            Some((to, Self::both_changed(from, to)))
+        })
     }
 
     /// Moves `tab` of `from` to `dest` as its last, active tab. `Repo` resolves through the tab's focused terminal.
@@ -168,15 +179,17 @@ impl Model {
         dest: WorkspaceDest,
         now_unix: u64,
     ) -> Option<(WorkspaceId, Vec<Effect>)> {
-        let src = self.workspaces.get(&from)?;
-        let found = src.tabs.iter().find(|t| t.id == tab)?;
-        if src.tabs.len() < 2 {
-            return None;
-        }
-        let git = self.git_of(found.focused).cloned();
-        let to = self.resolve_dest(from, dest, git.as_ref(), now_unix)?;
-        let fx = self.move_tab_to_workspace(from, tab, to, None, now_unix);
-        Some((to, fx))
+        checked!(self, {
+            let src = self.workspaces.get(&from)?;
+            let found = src.tabs.iter().find(|t| t.id == tab)?;
+            if src.tabs.len() < 2 {
+                return None;
+            }
+            let git = self.git_of(found.focused).cloned();
+            let to = self.resolve_dest(from, dest, git.as_ref(), now_unix)?;
+            let fx = self.move_tab_to_workspace(from, tab, to, None, now_unix);
+            Some((to, fx))
+        })
     }
 
     /// Shows workspace `to` in window `w`. A detached `to` replaces `w`'s workspace, which is detached. A `to` shown in
@@ -188,27 +201,29 @@ impl Model {
         to: WorkspaceId,
         now_unix: u64,
     ) -> Option<(Option<WindowId>, Vec<Effect>)> {
-        let cur = self.shown_workspace(w)?;
-        let other = self.workspaces.get(&to)?.shown_in;
-        if cur == to {
-            return None;
-        }
-        let swapped = if let Some(w2) = other {
-            for (id, win) in [(to, w), (cur, w2)] {
-                if let Some(wk) = self.workspaces.get_mut(&id) {
-                    wk.shown_in = Some(win);
-                    if let Some(scratch) = &mut wk.scratch {
-                        scratch.shown = false;
+        checked!(self, {
+            let cur = self.shown_workspace(w)?;
+            let other = self.workspaces.get(&to)?.shown_in;
+            if cur == to {
+                return None;
+            }
+            let swapped = if let Some(w2) = other {
+                for (id, win) in [(to, w), (cur, w2)] {
+                    if let Some(wk) = self.workspaces.get_mut(&id) {
+                        wk.shown_in = Some(win);
+                        if let Some(scratch) = &mut wk.scratch {
+                            scratch.shown = false;
+                        }
                     }
                 }
-            }
-            Some(w2)
-        } else {
-            self.detach_workspace(cur, now_unix);
-            self.attach_window_to(w, to)?;
-            None
-        };
-        Some((swapped, Self::both_changed(cur, to)))
+                Some(w2)
+            } else {
+                self.detach_workspace(cur, now_unix);
+                self.attach_window_to(w, to)?;
+                None
+            };
+            Some((swapped, Self::both_changed(cur, to)))
+        })
     }
 
     /// Detaches `w`'s workspace and shows a new one with one tab in `cwd`, running `launch`. `None` when `w` shows
@@ -220,11 +235,13 @@ impl Model {
         launch: Launch,
         now_unix: u64,
     ) -> Option<(WorkspaceId, Vec<Effect>)> {
-        let cur = self.shown_workspace(w)?;
-        self.detach_workspace(cur, now_unix);
-        let (ws, mut fx) = self.attach_window_to_new(w, cwd, launch);
-        push_unique(&mut fx, Effect::WorkspaceChanged(cur));
-        Some((ws, fx))
+        checked!(self, {
+            let cur = self.shown_workspace(w)?;
+            self.detach_workspace(cur, now_unix);
+            let (ws, mut fx) = self.attach_window_to_new(w, cwd, launch);
+            push_unique(&mut fx, Effect::WorkspaceChanged(cur));
+            Some((ws, fx))
+        })
     }
 
     /// The workspace shown in window `w`.
@@ -258,7 +275,7 @@ impl Model {
                 let git = git?;
                 match self.repo_workspace(&git.repo) {
                     Some(to) => (to != from).then_some(to),
-                    None => Some(self.create_repo_workspace(git, now_unix)),
+                    None => Some(self.add_repo_workspace(git, now_unix)),
                 }
             }
         }
@@ -312,6 +329,16 @@ mod tests {
         fx.iter().any(|e| matches!(e, Effect::KillTerminal(_)))
     }
 
+    /// Starts a terminal in `git`'s repo as a new tab of `ws` and moves it to the repo's workspace, which it returns.
+    fn into_repo(m: &mut Model, ws: WorkspaceId, git: GitContext, now_unix: u64) -> WorkspaceId {
+        let t = spawned(&m.new_tab(ws, None))[0];
+        m.set_context(t, TerminalContext { git: Some(git) });
+        let (to, _) = m
+            .move_terminal_to_workspace(t, WorkspaceDest::Repo, now_unix)
+            .unwrap();
+        to
+    }
+
     /// Splits workspace `a`'s first terminal; returns (original, new).
     fn split_a(m: &mut Model, a: WorkspaceId) -> (TerminalId, TerminalId) {
         let t0 = first_terminal(m, a);
@@ -345,8 +372,8 @@ mod tests {
             worktree: None,
             branch: Branch::Unknown,
         };
-        let first = m.create_repo_workspace(&long_git("/r/1"), 1);
-        let second = m.create_repo_workspace(&long_git("/r/2"), 1);
+        let first = into_repo(&mut m, a, long_git("/r/1"), 1);
+        let second = into_repo(&mut m, a, long_git("/r/2"), 1);
         let t = first_terminal(&m, b);
         m.set_context(
             t,
@@ -440,16 +467,15 @@ mod tests {
     fn repo_workspace_names_avoid_taken_names() {
         let (mut m, a, _b) = two_windows();
         m.rename_workspace(a, "jetty".into());
-        let git = ctx("/r/jetty").git.unwrap();
-        let ws = m.create_repo_workspace(&git, 7);
+        let ws = into_repo(&mut m, a, ctx("/r/jetty").git.unwrap(), 7);
         assert_eq!(m.workspace(ws).unwrap().name, "jetty-2");
-        let ws3 = m.create_repo_workspace(&ctx("/q/jetty").git.unwrap(), 7);
+        let ws3 = into_repo(&mut m, a, ctx("/q/jetty").git.unwrap(), 7);
         assert_eq!(m.workspace(ws3).unwrap().name, "jetty-3");
         let wk = m.workspace(ws).unwrap();
         assert_eq!(wk.repo, Some(rid("/r/jetty")));
         assert_eq!(wk.shown_in, None);
         assert_eq!(wk.detached_at, Some(7));
-        assert_eq!(wk.tabs, []);
+        assert_eq!(wk.tabs.len(), 1);
         assert_eq!(m.repo_workspace(&rid("/r/jetty")), Some(ws));
         assert_eq!(m.repo_workspace(&rid("/none")), None);
         let ids: Vec<_> = m.workspaces().map(|wk| wk.id).collect();

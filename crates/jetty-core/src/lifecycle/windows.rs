@@ -14,19 +14,21 @@ impl Model {
         tab: TabId,
         now_unix: u64,
     ) -> Option<(WorkspaceId, Vec<Effect>)> {
-        let src = self.workspaces.get(&from)?;
-        if src.tabs.len() < 2 || !src.tabs.iter().any(|t| t.id == tab) {
-            return None;
-        }
-        let moved = self.take_tab(from, tab)?;
-        let ws = self.create_workspace(None, Some(now_unix));
-        if let Some(wk) = self.workspaces.get_mut(&ws) {
-            wk.tabs.push(moved);
-        }
-        Some((
-            ws,
-            vec![Effect::WorkspaceChanged(from), Effect::WorkspaceChanged(ws)],
-        ))
+        checked!(self, {
+            let src = self.workspaces.get(&from)?;
+            if src.tabs.len() < 2 || !src.tabs.iter().any(|t| t.id == tab) {
+                return None;
+            }
+            let moved = self.take_tab(from, tab)?;
+            let ws = self.create_workspace(None, Some(now_unix));
+            if let Some(wk) = self.workspaces.get_mut(&ws) {
+                wk.tabs.push(moved);
+            }
+            Some((
+                ws,
+                vec![Effect::WorkspaceChanged(from), Effect::WorkspaceChanged(ws)],
+            ))
+        })
     }
 
     /// Moves `tab` from `from` to `to` at `index` (clamped; `None` appends) and
@@ -41,41 +43,45 @@ impl Model {
         index: Option<usize>,
         now_unix: u64,
     ) -> Vec<Effect> {
-        let known = from != to
-            && self.workspaces.contains_key(&to)
-            && self
-                .workspaces
-                .get(&from)
-                .is_some_and(|wk| wk.tabs.iter().any(|t| t.id == tab));
-        if !known {
-            return Vec::new();
-        }
-        let Some(moved) = self.take_tab(from, tab) else {
-            return Vec::new();
-        };
-        if let Some(dst) = self.workspaces.get_mut(&to) {
-            let at = index.map_or(dst.tabs.len(), |i| i.min(dst.tabs.len()));
-            dst.tabs.insert(at, moved);
-            dst.active_tab = at;
-        }
-        let mut fx = Vec::new();
-        self.retire_if_empty(from, now_unix, &mut fx);
-        if self.workspaces.contains_key(&from) {
-            push_unique(&mut fx, Effect::WorkspaceChanged(from));
-        }
-        push_unique(&mut fx, Effect::WorkspaceChanged(to));
-        fx
+        checked!(self, {
+            let known = from != to
+                && self.workspaces.contains_key(&to)
+                && self
+                    .workspaces
+                    .get(&from)
+                    .is_some_and(|wk| wk.tabs.iter().any(|t| t.id == tab));
+            if !known {
+                return Vec::new();
+            }
+            let Some(moved) = self.take_tab(from, tab) else {
+                return Vec::new();
+            };
+            if let Some(dst) = self.workspaces.get_mut(&to) {
+                let at = index.map_or(dst.tabs.len(), |i| i.min(dst.tabs.len()));
+                dst.tabs.insert(at, moved);
+                dst.active_tab = at;
+            }
+            let mut fx = Vec::new();
+            self.retire_if_empty(from, now_unix, &mut fx);
+            if self.workspaces.contains_key(&from) {
+                push_unique(&mut fx, Effect::WorkspaceChanged(from));
+            }
+            push_unique(&mut fx, Effect::WorkspaceChanged(to));
+            fx
+        })
     }
 
     /// Shows detached workspace `ws` in window `w`. `None` when `ws` is
     /// unknown or shown elsewhere.
     pub fn attach_window_to(&mut self, w: WindowId, ws: WorkspaceId) -> Option<Vec<Effect>> {
-        let pos = self.detached.iter().position(|d| *d == ws)?;
-        let wk = self.workspaces.get_mut(&ws)?;
-        wk.shown_in = Some(w);
-        wk.detached_at = None;
-        self.detached.remove(pos);
-        Some(vec![Effect::WorkspaceChanged(ws)])
+        checked!(self, {
+            let pos = self.detached.iter().position(|d| *d == ws)?;
+            let wk = self.workspaces.get_mut(&ws)?;
+            wk.shown_in = Some(w);
+            wk.detached_at = None;
+            self.detached.remove(pos);
+            Some(vec![Effect::WorkspaceChanged(ws)])
+        })
     }
 
     /// Shows a new generated-name workspace with one tab started in
@@ -87,10 +93,12 @@ impl Model {
         cwd: Option<String>,
         launch: Launch,
     ) -> (WorkspaceId, Vec<Effect>) {
-        let id = self.create_workspace(Some(w), None);
-        let mut fx = self.new_tab_with(id, cwd, launch);
-        push_unique(&mut fx, Effect::WorkspaceChanged(id));
-        (id, fx)
+        checked!(self, {
+            let id = self.create_workspace(Some(w), None);
+            let mut fx = self.new_tab_with(id, cwd, launch);
+            push_unique(&mut fx, Effect::WorkspaceChanged(id));
+            (id, fx)
+        })
     }
 
     /// Removes `tab` from `ws`, keeping its active tab in range.

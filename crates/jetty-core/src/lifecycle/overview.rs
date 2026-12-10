@@ -33,32 +33,36 @@ impl Model {
     /// Sets how much `t`'s activity draws attention. `WorkspaceChanged` when it changed; nothing for an unknown
     /// terminal or the same value.
     pub fn set_attention(&mut self, t: TerminalId, a: Attention) -> Vec<Effect> {
-        let Some(info) = self.terminals.get_mut(&t) else {
-            return Vec::new();
-        };
-        if info.attention == a {
-            return Vec::new();
-        }
-        info.attention = a;
-        match self.workspace_of(t) {
-            Some(ws) => vec![Effect::WorkspaceChanged(ws)],
-            None => Vec::new(),
-        }
+        checked!(self, {
+            let Some(info) = self.terminals.get_mut(&t) else {
+                return Vec::new();
+            };
+            if info.attention == a {
+                return Vec::new();
+            }
+            info.attention = a;
+            match self.workspace_of(t) {
+                Some(ws) => vec![Effect::WorkspaceChanged(ws)],
+                None => Vec::new(),
+            }
+        })
     }
 
     /// Selects `t`'s tab and focuses it, or shows the scratch terminal if `t` is the scratch. `None` if `t` is
     /// unknown or has exited. Changes the model only: a detached workspace stays detached.
     pub fn reveal(&mut self, t: TerminalId) -> Option<(WorkspaceId, Vec<Effect>)> {
-        if self.terminals.get(&t)?.exited {
-            return None;
-        }
-        let ws = self.workspace_of(t)?;
-        let wk = self.workspaces.get_mut(&ws)?;
-        if let Some(scratch) = wk.scratch.as_mut().filter(|s| s.terminal == t) {
-            scratch.shown = true;
-            return Some((ws, vec![Effect::WorkspaceChanged(ws)]));
-        }
-        Some((ws, self.focus(ws, t)))
+        checked!(self, {
+            if self.terminals.get(&t)?.exited {
+                return None;
+            }
+            let ws = self.workspace_of(t)?;
+            let wk = self.workspaces.get_mut(&ws)?;
+            if let Some(scratch) = wk.scratch.as_mut().filter(|s| s.terminal == t) {
+                scratch.shown = true;
+                return Some((ws, vec![Effect::WorkspaceChanged(ws)]));
+            }
+            Some((ws, self.focus(ws, t)))
+        })
     }
 
     /// Reopens a Recently closed session as the only tab of a new detached workspace; `rerun` and `launch` behave
@@ -70,12 +74,14 @@ impl Model {
         launch: Option<Launch>,
         now_unix: u64,
     ) -> Option<(WorkspaceId, Vec<Effect>)> {
-        if !self.recently.items().iter().any(|r| r.id == session) {
-            return None;
-        }
-        let ws = self.create_workspace(None, Some(now_unix));
-        let fx = self.reopen_closed(ws, session, rerun, launch);
-        Some((ws, fx))
+        checked!(self, {
+            if !self.recently.items().iter().any(|r| r.id == session) {
+                return None;
+            }
+            let ws = self.create_workspace(None, Some(now_unix));
+            let fx = self.reopen_closed(ws, session, rerun, launch);
+            Some((ws, fx))
+        })
     }
 }
 

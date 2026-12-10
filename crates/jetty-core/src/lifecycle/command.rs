@@ -10,9 +10,11 @@ impl Model {
     /// Arms a terminal's command tracking with the integration nonce;
     /// unknown terminals are ignored.
     pub fn arm_shell_integration(&mut self, t: TerminalId, nonce: String) {
-        if let Some(info) = self.terminals.get_mut(&t) {
-            info.command.arm(nonce);
-        }
+        checked!(self, {
+            if let Some(info) = self.terminals.get_mut(&t) {
+                info.command.arm(nonce);
+            }
+        });
     }
 
     /// Applies a shell mark to a terminal's command state, pushing resulting
@@ -24,9 +26,11 @@ impl Model {
         now_ms: u64,
         out: &mut Vec<CommandEvent>,
     ) {
-        if let Some(info) = self.terminals.get_mut(&t) {
-            info.command.apply(mark, now_ms, out);
-        }
+        checked!(self, {
+            if let Some(info) = self.terminals.get_mut(&t) {
+                info.command.apply(mark, now_ms, out);
+            }
+        });
     }
 }
 

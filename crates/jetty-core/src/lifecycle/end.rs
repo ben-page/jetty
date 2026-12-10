@@ -8,13 +8,15 @@ impl Model {
     /// (their running command kept, as for a close). The workspace is removed; the window showing it, if any, gets
     /// `CloseWindow` (the router first switches a switcher-mode window away). Unknown `ws`: no effects.
     pub fn end_workspace(&mut self, ws: WorkspaceId, now_unix: u64) -> Vec<Effect> {
-        let Some(wk) = self.workspaces.get(&ws) else {
-            return Vec::new();
-        };
-        // Tabs' terminals in tab order, then the scratch terminal. Removing the last tab retires the workspace, which
-        // ends the scratch terminal; it is then gone from the model, so ending it here again is a no-op.
-        let ts = wk.terminals();
-        self.end_terminals(&ts, now_unix, true)
+        checked!(self, {
+            let Some(wk) = self.workspaces.get(&ws) else {
+                return Vec::new();
+            };
+            // Tabs' terminals in tab order, then the scratch terminal. Removing the last tab retires the workspace, which
+            // ends the scratch terminal; it is then gone from the model, so ending it here again is a no-op.
+            let ts = wk.terminals();
+            self.end_terminals(&ts, now_unix, true)
+        })
     }
 }
 
