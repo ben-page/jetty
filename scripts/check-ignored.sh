@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Owner-run: the `#[ignore]`d tests the gate skips, because they need a GPU or a real D-Bus daemon.
 # Usage: scripts/check-ignored.sh [gpu] [dbus]   (no argument runs both)
-#   gpu   jetty-render's tests/gpu_smoke.rs (renders offscreen; needs a GPU adapter)
+#   gpu   jetty-render's tests/gpu_smoke.rs (renders offscreen and sends a real validation error through the window's
+#         uncaptured-error handler; needs a GPU adapter)
 #   dbus  jetty-dbus's tests/real_daemon.rs (starts a private dbus-daemon, one test thread)
 # Prints `<set>: Passed: N, Failed: M` per set. Exit 0 when every requested set ran tests and none failed; 1 when a
 # set failed, ran zero tests (a filter that matches nothing exits 0 in cargo) or cargo failed; 2 on a bad argument or a
