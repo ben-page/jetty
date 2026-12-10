@@ -105,7 +105,7 @@ pub enum MouseMode {
 /// Terminal modes. The client reads `mouse` and `alt_screen`; the server
 /// encodes input (since `PROTO_VERSION` 10), so the other fields are filled
 /// truthfully but no longer drive the client.
-// Independent protocol flags; a state machine would not model them.
+// Independent terminal mode switches (programs set each one on its own); a state machine would not model them.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[non_exhaustive]

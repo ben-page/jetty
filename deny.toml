@@ -53,7 +53,53 @@ exceptions = [
 ]
 
 [bans]
-multiple-versions = "warn"
+# A new duplicate fails the gate. Skips are name-only, one reason per group, built from `cargo deny check bans`;
+# remove a name when its group stops duplicating it.
+multiple-versions = "deny"
+skip = [
+    # winit 0.30 (eframe) and smithay-clipboard/egui-winit pull two generations of the Wayland/Unix/Apple platform crates
+    { crate = "calloop", reason = "winit 0.30 (eframe) and smithay-clipboard/egui-winit pull two generations of the Wayland/Unix/Apple platform crates" },
+    { crate = "calloop-wayland-source", reason = "winit 0.30 (eframe) and smithay-clipboard/egui-winit pull two generations of the Wayland/Unix/Apple platform crates" },
+    { crate = "smithay-client-toolkit", reason = "winit 0.30 (eframe) and smithay-clipboard/egui-winit pull two generations of the Wayland/Unix/Apple platform crates" },
+    { crate = "linux-raw-sys", reason = "winit 0.30 (eframe) and smithay-clipboard/egui-winit pull two generations of the Wayland/Unix/Apple platform crates" },
+    { crate = "rustix", reason = "winit 0.30 (eframe) and smithay-clipboard/egui-winit pull two generations of the Wayland/Unix/Apple platform crates" },
+    { crate = "objc2", reason = "winit 0.30 (eframe) and smithay-clipboard/egui-winit pull two generations of the Wayland/Unix/Apple platform crates" },
+    { crate = "objc2-app-kit", reason = "winit 0.30 (eframe) and smithay-clipboard/egui-winit pull two generations of the Wayland/Unix/Apple platform crates" },
+    { crate = "objc2-foundation", reason = "winit 0.30 (eframe) and smithay-clipboard/egui-winit pull two generations of the Wayland/Unix/Apple platform crates" },
+    { crate = "block2", reason = "winit 0.30 (eframe) and smithay-clipboard/egui-winit pull two generations of the Wayland/Unix/Apple platform crates" },
+    { crate = "smol_str", reason = "winit 0.30 (eframe) and smithay-clipboard/egui-winit pull two generations of the Wayland/Unix/Apple platform crates" },
+    { crate = "windows-sys", reason = "winit 0.30 (eframe) and smithay-clipboard/egui-winit pull two generations of the Wayland/Unix/Apple platform crates" },
+    { crate = "windows-link", reason = "winit 0.30 (eframe) and smithay-clipboard/egui-winit pull two generations of the Wayland/Unix/Apple platform crates" },
+    # portable-pty 0.9 and evdev pull older nix, bitflags and cfg_aliases than ours
+    { crate = "nix", reason = "portable-pty 0.9 and evdev pull older nix, bitflags and cfg_aliases than ours" },
+    { crate = "bitflags", reason = "portable-pty 0.9 and evdev pull older nix, bitflags and cfg_aliases than ours" },
+    { crate = "cfg_aliases", reason = "portable-pty 0.9 and evdev pull older nix, bitflags and cfg_aliases than ours" },
+    # calloop 0.13 and portable-pty's filedescriptor use thiserror 1; proc-macro crates split between syn 2 and 3
+    { crate = "thiserror", reason = "calloop 0.13 and portable-pty's filedescriptor use thiserror 1; proc-macro crates split between syn 2 and 3" },
+    { crate = "thiserror-impl", reason = "calloop 0.13 and portable-pty's filedescriptor use thiserror 1; proc-macro crates split between syn 2 and 3" },
+    { crate = "syn", reason = "calloop 0.13 and portable-pty's filedescriptor use thiserror 1; proc-macro crates split between syn 2 and 3" },
+    # egui/epaint and cosmic-text 0.19 pin different releases of the font stack
+    { crate = "read-fonts", reason = "egui/epaint and cosmic-text 0.19 pin different releases of the font stack" },
+    { crate = "skrifa", reason = "egui/epaint and cosmic-text 0.19 pin different releases of the font stack" },
+    { crate = "harfrust", reason = "egui/epaint and cosmic-text 0.19 pin different releases of the font stack" },
+    { crate = "font-types", reason = "egui/epaint and cosmic-text 0.19 pin different releases of the font stack" },
+    # wgpu/naga 30 and egui-side crates use different hashbrown, foldhash and rustc-hash releases
+    { crate = "hashbrown", reason = "wgpu/naga 30 and egui-side crates use different hashbrown, foldhash and rustc-hash releases" },
+    { crate = "foldhash", reason = "wgpu/naga 30 and egui-side crates use different hashbrown, foldhash and rustc-hash releases" },
+    { crate = "rustc-hash", reason = "wgpu/naga 30 and egui-side crates use different hashbrown, foldhash and rustc-hash releases" },
+    # build-time tools (bindgen, libspa-sys, system-deps, criterion) pin older itertools, nom, shlex, toml and winnow
+    { crate = "itertools", reason = "build-time tools (bindgen, libspa-sys, system-deps, criterion) pin older itertools, nom, shlex, toml and winnow" },
+    { crate = "nom", reason = "build-time tools (bindgen, libspa-sys, system-deps, criterion) pin older itertools, nom, shlex, toml and winnow" },
+    { crate = "shlex", reason = "build-time tools (bindgen, libspa-sys, system-deps, criterion) pin older itertools, nom, shlex, toml and winnow" },
+    { crate = "toml", reason = "build-time tools (bindgen, libspa-sys, system-deps, criterion) pin older itertools, nom, shlex, toml and winnow" },
+    { crate = "toml_datetime", reason = "build-time tools (bindgen, libspa-sys, system-deps, criterion) pin older itertools, nom, shlex, toml and winnow" },
+    { crate = "winnow", reason = "build-time tools (bindgen, libspa-sys, system-deps, criterion) pin older itertools, nom, shlex, toml and winnow" },
+    # rand 0.9 pins getrandom 0.3 while tempfile, zbus and ashpd use 0.4
+    { crate = "getrandom", reason = "rand 0.9 pins getrandom 0.3 while tempfile, zbus and ashpd use 0.4" },
+    # tools/vt-diff's comparison engines (rio-vt, alacritty_terminal, png) use different base64 and miniz_oxide releases
+    { crate = "base64", reason = "tools/vt-diff's comparison engines (rio-vt, alacritty_terminal, png) use different base64 and miniz_oxide releases" },
+    { crate = "miniz_oxide", reason = "tools/vt-diff's comparison engines (rio-vt, alacritty_terminal, png) use different base64 and miniz_oxide releases" },
+]
 wildcards = "deny"
 deny = [
     { crate = "bincode", reason = "3.x is a tombstone release; use postcard" },

@@ -253,7 +253,7 @@ pub fn rerun_input(command: &str, bracketed: bool) -> Vec<u8> {
 mod tests {
     use super::*;
 
-    #[allow(clippy::unnecessary_wraps)]
+    #[allow(clippy::unnecessary_wraps)] // test helper: always `Some`, but `feed` takes the nonce as an Option
     fn n() -> Option<String> {
         Some("n".to_owned())
     }

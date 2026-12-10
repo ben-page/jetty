@@ -112,6 +112,59 @@ t_compiled_docs_list_matches_the_sources() {
   [ -n "$listed" ] && [ -z "$missing" ] && [ -z "$absent" ] && ok "$name" || bad "$name" "listed=[$(echo $listed)] problems:$missing nonexistent:$absent"
 }
 
+# Every workspace member (the root `members` globs minus `exclude`) must take its version from the workspace.
+t_every_member_inherits_the_version() {
+  local name=${FUNCNAME[0]} out
+  out="$(python3 -I - "$HERE" <<'PY'
+import sys, glob, os, tomllib
+root = sys.argv[1]
+ws = tomllib.load(open(os.path.join(root, "Cargo.toml"), "rb"))["workspace"]
+excluded = {os.path.normpath(os.path.join(root, e)) for e in ws.get("exclude", [])}
+members = sorted({os.path.normpath(d) for g in ws["members"] for d in glob.glob(os.path.join(root, g))
+                  if os.path.isfile(os.path.join(d, "Cargo.toml"))} - excluded)
+bad = []
+for d in members:
+    pkg = tomllib.load(open(os.path.join(d, "Cargo.toml"), "rb"))["package"]
+    if pkg.get("version") != {"workspace": True}:
+        bad.append(os.path.relpath(d, root) + "=" + repr(pkg.get("version")))
+if "version" not in tomllib.load(open(os.path.join(root, "Cargo.toml"), "rb"))["workspace"].get("package", {}):
+    bad.append("workspace.package.version missing")
+if not members:
+    bad.append("no members found")
+print(" ".join(bad))
+PY
+)" || { bad "$name" "python failed"; return; }
+  [ -z "$out" ] && ok "$name" || bad "$name" "not inheriting: $out"
+}
+
+# jetty-platform's lint tables equal the workspace's, except `unsafe_code` (`deny` there, `forbid` in the workspace).
+# Parsed, so comments, spacing and key order do not matter.
+t_platform_lints_match_the_workspace() {
+  local name=${FUNCNAME[0]} out
+  out="$(python3 -I - "$HERE" <<'PY'
+import sys, os, tomllib
+root = sys.argv[1]
+ws = tomllib.load(open(os.path.join(root, "Cargo.toml"), "rb"))["workspace"]["lints"]
+pl = tomllib.load(open(os.path.join(root, "crates/jetty-platform/Cargo.toml"), "rb"))["lints"]
+problems = []
+if ws.get("rust", {}).get("unsafe_code") != "forbid":
+    problems.append("workspace unsafe_code is not forbid")
+if pl.get("rust", {}).get("unsafe_code") != "deny":
+    problems.append("platform unsafe_code is not deny")
+ws.get("rust", {}).pop("unsafe_code", None)
+pl.get("rust", {}).pop("unsafe_code", None)
+if ws != pl:
+    for tool in sorted(set(ws) | set(pl)):
+        a, b = ws.get(tool, {}), pl.get(tool, {})
+        for k in sorted(set(a) | set(b)):
+            if a.get(k) != b.get(k):
+                problems.append(f"{tool}.{k}: workspace={a.get(k)!r} platform={b.get(k)!r}")
+print("; ".join(problems))
+PY
+)" || { bad "$name" "python failed"; return; }
+  [ -z "$out" ] && ok "$name" || bad "$name" "$out"
+}
+
 for t in $(declare -F | awk '{print $3}' | grep '^t_'); do $t; done
 echo "Passed: $PASS, Failed: $FAIL"
 [ $FAIL -eq 0 ] || { printf 'failed: %s\n' "${FAILED[@]}"; exit 1; }

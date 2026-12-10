@@ -18,7 +18,7 @@ pub enum NotifyWhen {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
-#[allow(clippy::struct_excessive_bools)] // one switch per attention state; the file format
+#[allow(clippy::struct_excessive_bools)] // independent switches, one per attention state (the file format)
 pub struct NotificationSettings {
     /// Master switch. Default `true`.
     pub enabled: bool,

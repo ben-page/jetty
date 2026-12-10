@@ -229,7 +229,8 @@ pub(super) struct RowMenu {
 }
 
 /// The Overview overlay of one window.
-// The public fields are the brief's interface; the rest is cached derived state.
+// The public fields are the brief's interface; the bools are independent: pending-work flags (`stale`, `quit_all`,
+// `scroll_to_selected`) and one derived fact (`clearable`).
 #[allow(clippy::struct_excessive_bools)]
 pub(crate) struct OverviewState {
     /// How the list is grouped, filtered and searched.

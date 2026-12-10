@@ -1,6 +1,6 @@
 [package]
 name = "jetty-vt"
-version = "0.1.0"
+version.workspace = true
 description = "Jetty's VT engine: parser, screen state, replies and input encoding; pure, no I/O"
 edition.workspace = true
 license.workspace = true

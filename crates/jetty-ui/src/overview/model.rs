@@ -355,7 +355,7 @@ fn terminal_matches(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the row builder's inputs are separate borrows of the view and the UI state
 fn workspace_view(
     order: &[&OverviewWorkspace],
     closed: &[SessionView],

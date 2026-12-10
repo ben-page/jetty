@@ -1,6 +1,6 @@
 [package]
 name = "jetty-latency-probe"
-version = "0.1.0"
+version.workspace = true
 description = "Wayland keystroke-to-frame latency probe"
 edition.workspace = true
 rust-version.workspace = true

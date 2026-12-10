@@ -897,7 +897,7 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::cast_precision_loss)]
+    #[allow(clippy::cast_precision_loss)] // test: char counts stand in for pixel widths
     fn cache_refreshes_only_on_change() {
         let mut cache = TabBarCache::default();
         let mut t = tabs(&["zsh", "vim"]);
@@ -918,7 +918,7 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::cast_precision_loss)]
+    #[allow(clippy::cast_precision_loss)] // test: char counts stand in for pixel widths
     fn cache_remeasures_when_a_branch_label_changes() {
         let measure = |s: &str| s.chars().count() as f32;
         let mut cache = TabBarCache::default();

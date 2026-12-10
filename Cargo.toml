@@ -4,6 +4,7 @@ exclude = ["spike"]
 resolver = "3"
 
 [workspace.package]
+version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.100"
@@ -81,6 +82,8 @@ expect_used = "warn"
 module_name_repetitions = "allow" # e.g. ids::WindowId reads fine at call sites
 must_use_candidate = "allow"      # too noisy for small accessors
 
+# Line tables in release builds: `scripts/profile-headless.sh` and `scripts/profile-windowed.sh` run `perf` on
+# `target/release` binaries (`--call-graph dwarf` needs them), and release panics and crashes then show file and line.
 [profile.release]
 debug = 1
 

@@ -162,7 +162,7 @@ impl Feeder {
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used)]
+#[allow(clippy::expect_used)] // test code may expect on channel and thread results
 mod tests {
     use std::collections::VecDeque;
 

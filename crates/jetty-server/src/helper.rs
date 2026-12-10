@@ -104,7 +104,7 @@ impl RespawnBudget {
 /// The router's view of the helper: whom to launch, whether a window has
 /// wanted it, whether it said goodbye, which launch is running, and the
 /// launch budget.
-#[allow(clippy::struct_excessive_bools)] // independent launch-rule flags
+#[allow(clippy::struct_excessive_bools)] // launch-rule flags; `restart` is only meaningful with `goodbye` and `running`
 pub(crate) struct Helper {
     launcher: Option<Arc<dyn HelperLauncher>>,
     tx: Sender<RouterMsg>,
