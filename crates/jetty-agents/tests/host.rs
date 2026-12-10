@@ -6,13 +6,12 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::panic::panic_any;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::thread;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
@@ -931,13 +930,23 @@ fn hook_peer_slower_than_the_line_timeout_is_closed_and_ignored() {
     let socket = fx.dir.path().join("hooks.sock");
     let mut h = hook_host(&fx, &socket, SHORT);
     let mut slow = UnixStream::connect(&socket).unwrap();
-    // Well past the 300 ms line timeout: the host has closed the connection by now.
-    thread::sleep(Duration::from_millis(900));
-    let _ = slow.write_all(hook_line(1, "s-late").as_bytes());
+    // The peer sends nothing until the host, past the line timeout, has closed the connection:
+    // end of file or a reset, within WAIT, never a hang.
     slow.set_read_timeout(Some(WAIT)).unwrap();
     let mut buf = [0u8; 1];
-    // End of file or a reset, never a hang.
-    assert!(matches!(slow.read(&mut buf), Ok(0) | Err(_)));
+    let closed = match slow.read(&mut buf) {
+        Ok(n) => n == 0,
+        Err(e) => !matches!(
+            e.kind(),
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+        ),
+    };
+    assert!(
+        closed,
+        "the host did not close a silent peer within {WAIT:?}"
+    );
+    // A line sent after the close is never delivered.
+    let _ = slow.write_all(hook_line(1, "s-late").as_bytes());
     let seen = h.barrier();
     assert!(
         !seen.iter().any(|e| session(e, "s-late")),
