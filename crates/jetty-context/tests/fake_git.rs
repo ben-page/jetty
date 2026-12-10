@@ -274,10 +274,12 @@ fn hung_git_is_killed_and_reaped() {
     assert!(!proc_dir.exists(), "{} still exists", proc_dir.display());
 }
 
-/// A fake that counts its runs, then acts on the word in `mode`: `ok` prints
-/// a discovery whose git and common dir are the folder itself (so the
-/// back-off key stays the folder) and whose `HEAD` is missing (so every
-/// resolve discovers again); anything else runs `fail`.
+/// A fake that reads the word in `mode`, counts its run, then acts on the
+/// word: `ok` prints a discovery whose git and common dir are the folder
+/// itself (so the back-off key stays the folder) and whose `HEAD` is missing
+/// (so every resolve discovers again); anything else runs `fail`. `mode` is
+/// read before the count grows, so a run already counted acts on the word it
+/// read then, never on one written after.
 fn moody_git(tmp: &Path, folder: &str, fail: &str) -> (PathBuf, PathBuf, PathBuf) {
     let count = tmp.join("count");
     let mode = tmp.join("mode");
@@ -285,8 +287,9 @@ fn moody_git(tmp: &Path, folder: &str, fail: &str) -> (PathBuf, PathBuf, PathBuf
     install_script(
         &program,
         &format!(
-            "echo x >> '{count}'\n\
-             case \"$(cat '{mode}' 2>/dev/null)\" in\n\
+            "m=\"$(cat '{mode}' 2>/dev/null)\"\n\
+             echo x >> '{count}'\n\
+             case \"$m\" in\n\
              ok) printf '%s\\n' '{folder}' '{folder}' false false ;;\n\
              *) {fail} ;;\n\
              esac",
@@ -579,6 +582,8 @@ fn git_that_fails_once_sends_one_context() {
     assert_eq!(g.repo.as_str(), folder);
     // Nothing else follows: the failed lookup sent no empty context first and the retry adds no second one.
     assert!(rx.recv_timeout(Duration::from_millis(400)).is_err());
+    // The context came from a retry, after a failed first run.
+    assert!(line_count(&count) >= 2, "{} runs", line_count(&count));
 }
 
 #[test]
