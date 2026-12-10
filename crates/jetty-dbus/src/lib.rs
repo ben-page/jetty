@@ -53,7 +53,7 @@ pub use dbusmenu::{MAX_MENU_ID, MenuItem};
 pub use message::{MAX_ARRAY, MAX_MESSAGE, MAX_VALUES, Message, MessageType};
 #[cfg(unix)]
 pub use notifications::{
-    Notification, NotificationEvent, Notifications, notification_server_present,
+    Notification, NotificationEvent, Notifications, Shown, notification_server_present,
 };
 pub use object::{ObjectHandler, PROPERTIES_INTERFACE, Properties, Reply, error_name};
 pub use rule::MatchRule;

@@ -12,7 +12,8 @@ use crossbeam_channel::{
 };
 use jetty_protocol::TerminalId;
 
-use crate::model::{Notification, NotificationEvent, TrayModel};
+use super::servers::Servers;
+use crate::model::{Notification, NotificationEvent, Shown, TrayModel};
 use crate::ports::{NotificationClient, Notifier, TrayIcon};
 
 /// The most notification calls queued for a slow server; more are dropped.
@@ -25,31 +26,28 @@ enum NoteJob {
     Show {
         term: TerminalId,
         note: Notification,
-        /// The server generation the show was decided in ([`NoteDone::Shown`]).
-        generation: u64,
     },
-    Close(u32),
+    /// Close the notification `id` at `server`, the one that gave it.
+    Close { id: u32, server: String },
     /// Read the capabilities now if the worker has no answer for the generation the loop wants
     /// ([`NoteWorker::read_capabilities`]). Only a nudge: without it the worker reads them before its next show.
     Capabilities,
 }
 
 /// What the notification worker reports back.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum NoteDone {
     /// The server's capabilities are known: whether it renders body markup.
     ///
     /// `generation` is the one the worker read them for: an answer read before the notification server changed
     /// may be the old server's.
     Markup { markup: bool, generation: u64 },
-    /// A notification for `term` was shown with the server's `id`.
-    ///
-    /// `generation` is the one the show was queued in: a show queued before the notification server changed
-    /// may have been answered by either server, so its id cannot be trusted.
+    /// A notification for `term` was shown with `id` by `server` (the one that answered, which the loop compares
+    /// with the server it knows: see `servers.rs`).
     Shown {
         term: TerminalId,
         id: u32,
-        generation: u64,
+        server: String,
     },
     /// A notification for `term` could not be shown.
     Failed { term: TerminalId },
@@ -62,7 +60,10 @@ pub(super) struct NoteWorker {
     pub(super) done: Receiver<NoteDone>,
     /// What the notification server reports to this worker's client ([`NotificationClient::events`]).
     pub(super) events: Receiver<NotificationEvent>,
-    /// Set by [`NoteWorker::retire`]: whatever the worker shows from then on, it closes itself.
+    /// Which server the client's answers are trusted from, starting from [`NotificationClient::owner`].
+    pub(super) servers: Servers,
+    /// Set by [`NoteWorker::retire`]: whatever the worker shows from then on, it closes itself, at the server that
+    /// showed it.
     retired: Arc<AtomicBool>,
     /// The server generation whose capabilities the loop wants ([`NoteWorker::read_capabilities`]).
     wanted: Arc<AtomicU64>,
@@ -83,6 +84,7 @@ impl NoteWorker {
         let NotificationClient {
             notifier: n,
             events,
+            owner,
         } = client;
         let (jobs, rx) = bounded(NOTIFY_QUEUE);
         let (tx, done) = unbounded();
@@ -103,6 +105,7 @@ impl NoteWorker {
             jobs,
             done,
             events,
+            servers: Servers::new(owner),
             retired,
             wanted,
             thread,
@@ -112,7 +115,8 @@ impl NoteWorker {
 
     /// Starts retiring the worker; [`NoteWorker::into_retired`] finishes it. Every result it has reported so far
     /// is returned, in order; a notification still being shown is closed by the worker as soon as the server
-    /// answers, and a show still queued is never made. The calls queued before (the closes) still go out.
+    /// answers (at that server, whoever owns the service's name by then), and a show still queued is never made.
+    /// The calls queued before (the closes) still go out.
     pub(super) fn retire(&self) -> Vec<NoteDone> {
         // The flag first: a result sent before the drain is in the list, one sent after sees the flag.
         self.retired.store(true, Ordering::SeqCst);
@@ -131,12 +135,8 @@ impl NoteWorker {
 
     /// Queues a notification for `term`; dropped with a warning when the server has fallen behind. Whether it
     /// was queued (if so, a `Shown` or `Failed` follows).
-    pub(super) fn show(&self, term: TerminalId, note: Notification, generation: u64) -> bool {
-        self.queue(NoteJob::Show {
-            term,
-            note,
-            generation,
-        })
+    pub(super) fn show(&self, term: TerminalId, note: Notification) -> bool {
+        self.queue(NoteJob::Show { term, note })
     }
 
     /// Asks for the capabilities of the notification server's `generation` (a new server has taken the name); a
@@ -157,9 +157,12 @@ impl NoteWorker {
         }
     }
 
-    /// Queues closing the notification `id`.
-    pub(super) fn close(&self, id: u32) {
-        self.queue(NoteJob::Close(id));
+    /// Queues closing the notification `id` at `server`, the one that gave it.
+    pub(super) fn close(&self, id: u32, server: &str) {
+        self.queue(NoteJob::Close {
+            id,
+            server: server.to_owned(),
+        });
     }
 
     fn queue(&self, job: NoteJob) -> bool {
@@ -238,11 +241,7 @@ fn serve_notes<N: Notifier>(
     let outdated = |answered: Option<u64>| answered != Some(wanted.load(Ordering::SeqCst));
     for job in jobs {
         match job {
-            NoteJob::Show {
-                term,
-                note,
-                generation,
-            } => {
+            NoteJob::Show { term, note } => {
                 if retired.load(Ordering::SeqCst) {
                     continue;
                 }
@@ -250,15 +249,16 @@ fn serve_notes<N: Notifier>(
                     answered = report_markup(n, done, wanted);
                 }
                 match n.notify(&note) {
-                    Ok(id) => {
+                    Ok(Shown { id, server }) => {
                         // Sent first, then the flag is read: see `NoteWorker::retire`.
                         let _ = done.send(NoteDone::Shown {
                             term,
                             id,
-                            generation,
+                            server: server.clone(),
                         });
+                        // At the server that answered: an id means nothing to any other.
                         if retired.load(Ordering::SeqCst) {
-                            let _ = n.close(id);
+                            close(n, id, &server);
                         }
                     }
                     Err(e) => {
@@ -272,12 +272,15 @@ fn serve_notes<N: Notifier>(
                     answered = report_markup(n, done, wanted);
                 }
             }
-            NoteJob::Close(id) => {
-                if let Err(e) = n.close(id) {
-                    tracing::debug!(error = %e, id, "a notification could not be closed");
-                }
-            }
+            NoteJob::Close { id, server } => close(n, id, &server),
         }
+    }
+}
+
+/// Closes the notification `id` at `server`; a failure is logged (the server may have gone).
+fn close<N: Notifier>(n: &N, id: u32, server: &str) {
+    if let Err(e) = n.close(id, server) {
+        tracing::debug!(error = %e, id, server, "a notification could not be closed");
     }
 }
 
@@ -463,12 +466,12 @@ mod tests {
         assert_eq!(got, [Some("first".into()), Some("m99".into()), None]);
     }
 
-    /// A notification service whose `notify` reports itself on `entered` and waits on `gate`; `close` reports
-    /// on `closes`; `body_markup` answers `false`.
+    /// A notification service whose `notify` reports itself on `entered` and waits on `gate`, then answers id 1
+    /// from the server `:1.7`; `close` reports the id and the server on `closes`; `body_markup` answers `false`.
     struct GatedNotifier {
         entered: Sender<()>,
         gate: Receiver<()>,
-        closes: Sender<u32>,
+        closes: Sender<(u32, String)>,
     }
 
     impl Notifier for GatedNotifier {
@@ -476,29 +479,26 @@ mod tests {
             Ok(false)
         }
 
-        fn notify(&self, _: &Notification) -> Result<u32, TrayError> {
+        fn notify(&self, _: &Notification) -> Result<Shown, TrayError> {
             self.entered.send(()).unwrap();
             let _ = self.gate.recv();
-            Ok(1)
+            Ok(Shown {
+                id: 1,
+                server: ":1.7".into(),
+            })
         }
 
-        fn close(&self, id: u32) -> Result<(), TrayError> {
-            self.closes.send(id).unwrap();
+        fn close(&self, id: u32, server: &str) -> Result<(), TrayError> {
+            self.closes.send((id, server.into())).unwrap();
             Ok(())
         }
     }
 
-    fn note() -> Notification {
-        Notification {
-            summary: "s".into(),
-            body: "b".into(),
-            urgency: 1,
-        }
-    }
+    /// The closes a [`GatedNotifier`] made: each id and the server it was closed at.
+    type Closes = Receiver<(u32, String)>;
 
-    #[test]
-    fn a_capabilities_request_is_not_dropped_by_a_full_queue() {
-        let wait = Duration::from_secs(2);
+    /// A worker on a [`GatedNotifier`]: the worker, `entered`, the gate's sender and `closes`.
+    fn gated() -> (NoteWorker, Receiver<()>, Sender<()>, Closes) {
         let (entered_tx, entered) = unbounded();
         let (gate_tx, gate) = unbounded();
         let (closes_tx, closes) = unbounded();
@@ -511,15 +511,49 @@ mod tests {
             NotificationClient {
                 notifier,
                 events: crossbeam_channel::never(),
+                owner: Some(":1.1".into()),
             },
             0,
         )
         .unwrap();
+        (w, entered, gate_tx, closes)
+    }
+
+    fn note() -> Notification {
+        Notification {
+            summary: "s".into(),
+            body: "b".into(),
+            urgency: 1,
+        }
+    }
+
+    #[test]
+    fn a_show_answered_after_retirement_is_closed_at_the_server_that_answered() {
+        let wait = Duration::from_secs(2);
+        let (w, entered, gate_tx, closes) = gated();
+        assert!(w.show(TerminalId::from(1), note()));
+        entered.recv_timeout(wait).unwrap(); // the server hangs inside this show
+        assert_eq!(
+            w.retire(),
+            [NoteDone::Markup {
+                markup: false,
+                generation: 0
+            }]
+        );
+        // `:1.7` answers; whoever owns the service's name by now, the close goes to `:1.7`, which gave the id.
+        gate_tx.send(()).unwrap();
+        assert_eq!(closes.recv_timeout(wait).unwrap(), (1, ":1.7".to_owned()));
+    }
+
+    #[test]
+    fn a_capabilities_request_is_not_dropped_by_a_full_queue() {
+        let wait = Duration::from_secs(2);
+        let (w, entered, gate_tx, closes) = gated();
         let term = TerminalId::from(1);
-        assert!(w.show(term, note(), 0));
+        assert!(w.show(term, note()));
         entered.recv_timeout(wait).unwrap(); // the server hangs inside this show
         for id in 0..NOTIFY_QUEUE {
-            w.close(u32::try_from(id).unwrap());
+            w.close(u32::try_from(id).unwrap(), ":1.1");
         }
         // The queue is full: the nudge is dropped, the request is not.
         w.read_capabilities(1);
@@ -527,7 +561,7 @@ mod tests {
         for _ in 0..NOTIFY_QUEUE {
             closes.recv_timeout(wait).unwrap();
         }
-        assert!(w.show(term, note(), 1));
+        assert!(w.show(term, note()));
         gate_tx.send(()).unwrap();
         let mut got = Vec::new();
         while got.len() < 4 {
@@ -545,10 +579,7 @@ mod tests {
             [0, 1],
             "read at start, then again before the next show: {got:?}"
         );
-        assert!(
-            matches!(got[3], NoteDone::Shown { generation: 1, .. }),
-            "{got:?}"
-        );
+        assert!(matches!(got[3], NoteDone::Shown { .. }), "{got:?}");
     }
 
     fn click(id: u32) -> NotificationEvent {

@@ -6,29 +6,42 @@
 //! The events convert on `jetty-dbus`'s own threads as they are sent (`From`), so they keep the order in which
 //! the bus delivered them.
 
-use crossbeam_channel::Sender;
+use crossbeam_channel::{Receiver, Sender};
 use jetty_dbus::{AppIdentity, Connection, MenuItem, Notifications, StatusNotifier};
 
 use crate::TrayError;
-use crate::model::{MenuEntry, Notification, NotificationEvent, TrayEvent, TrayModel};
-use crate::ports::{Notifier, TrayIcon};
+use crate::model::{MenuEntry, Notification, NotificationEvent, Shown, TrayEvent, TrayModel};
+use crate::ports::{NotificationClient, Notifier, TrayIcon};
 
 impl Notifier for Notifications {
     fn body_markup(&self) -> Result<bool, TrayError> {
         Ok(Notifications::body_markup(self)?)
     }
 
-    fn notify(&self, n: &Notification) -> Result<u32, TrayError> {
+    fn notify(&self, n: &Notification) -> Result<Shown, TrayError> {
         let n = jetty_dbus::Notification {
             summary: n.summary.clone(),
             body: n.body.clone(),
             urgency: n.urgency,
         };
-        Ok(Notifications::notify(self, &n)?)
+        let jetty_dbus::Shown { id, server } = Notifications::notify(self, &n)?;
+        Ok(Shown { id, server })
     }
 
-    fn close(&self, id: u32) -> Result<(), TrayError> {
-        Ok(Notifications::close(self, id)?)
+    fn close(&self, id: u32, server: &str) -> Result<(), TrayError> {
+        Ok(Notifications::close(self, id, server)?)
+    }
+}
+
+impl NotificationClient<Notifications> {
+    /// The client of `notifier`, whose events (converted by `From`) arrive on `events`: it starts from the server
+    /// that owned the notification service's name when `notifier` subscribed.
+    pub fn new(notifier: Notifications, events: Receiver<NotificationEvent>) -> Self {
+        Self {
+            owner: notifier.owner_at_start().map(str::to_owned),
+            notifier,
+            events,
+        }
     }
 }
 
@@ -37,7 +50,7 @@ impl From<jetty_dbus::NotificationEvent> for NotificationEvent {
         match e {
             jetty_dbus::NotificationEvent::Clicked { id, token } => Self::Clicked { id, token },
             jetty_dbus::NotificationEvent::Closed { id } => Self::Closed { id },
-            jetty_dbus::NotificationEvent::ServerChanged => Self::ServerChanged,
+            jetty_dbus::NotificationEvent::ServerChanged { owner } => Self::ServerChanged { owner },
         }
     }
 }

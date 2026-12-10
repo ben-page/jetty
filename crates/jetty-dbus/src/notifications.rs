@@ -1,11 +1,17 @@
 //! Desktop notifications: the client side of the freedesktop Notifications specification
 //! (`org.freedesktop.Notifications`).
 //!
-//! [`Notifications::notify`] shows one notification and returns the id the server gave it; every call is a new
-//! notification (`replaces_id` 0), so they stack. Each carries the caller's [`AppIdentity`]. A worker thread
-//! (`dbus-notify`) turns the server's signals into [`NotificationEvent`]s: a click on the notification (its
-//! default action, labelled with the identity's click label), with the XDG activation token the server sent for
-//! it, and the notification closing.
+//! [`Notifications::notify`] shows one notification and returns the id the server gave it with the server's unique
+//! bus name; every call is a new notification (`replaces_id` 0), so they stack. Each carries the caller's
+//! [`AppIdentity`]. A worker thread (`dbus-notify`) turns the server's signals into [`NotificationEvent`]s: a click
+//! on the notification (its default action, labelled with the identity's click label), with the XDG activation
+//! token the server sent for it, the notification closing, and the server's name changing hands.
+//!
+//! Ids are the server's own: another server may give the same number to another notification. So a notification
+//! is closed at the unique name of the server that showed it ([`Notifications::close`]), never at the well-known
+//! name, whose owner may have changed; and [`Notifications::owner_at_start`] with the
+//! [`NotificationEvent::ServerChanged`] events say which server owns the name at each point of the events, for a
+//! caller to compare with [`Shown::server`].
 //!
 //! Text goes to the server as given. The specification lets a server that lists `body-markup` in its
 //! capabilities parse the body as markup, so the caller escapes the body only for such a server
@@ -60,6 +66,16 @@ pub struct Notification {
     pub urgency: u8,
 }
 
+/// A notification the server showed: its id and the server that gave it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shown {
+    /// The notification's id, as the server numbers them.
+    pub id: u32,
+    /// The unique bus name (`:1.42`) of the server that answered: the owner of `org.freedesktop.Notifications`
+    /// when the call reached it.
+    pub server: String,
+}
+
 /// What the notification server reports about the notifications.
 ///
 /// A server that broadcasts its signals reports other applications' notifications too: ignore an id that
@@ -83,8 +99,12 @@ pub enum NotificationEvent {
     },
     /// The owner of the server's name changed: a server started, was replaced, or went away. Every id the
     /// old server issued means nothing now (the new one numbers from 1 again) and the new server's
-    /// capabilities may differ. It reaches the receiver before any signal of the new owner.
-    ServerChanged,
+    /// capabilities may differ. It reaches the receiver before any signal of the new owner, and the changes
+    /// come in the order the bus made them, starting from [`Notifications::owner_at_start`].
+    ServerChanged {
+        /// The new owner's unique bus name; `None` when nobody owns the name now.
+        owner: Option<String>,
+    },
 }
 
 /// The connection's notification client. Dropping it stops its events.
@@ -92,6 +112,8 @@ pub enum NotificationEvent {
 pub struct Notifications {
     conn: Connection,
     identity: AppIdentity,
+    /// The owner of the server's name when the owner changes started to be followed.
+    owner_at_start: Option<String>,
     /// Dropped with `self`, which ends the worker thread.
     _stop: Sender<()>,
 }
@@ -102,7 +124,8 @@ impl Notifications {
     /// sends their [`NotificationEvent`]s to `events`, each converted to `E` on the worker. `E::from` must be
     /// cheap and must not block: the events after it wait for it. Only signals from the current owner of
     /// `org.freedesktop.Notifications` count. No server needs to be running yet. Every notification carries
-    /// `identity`.
+    /// `identity`. The owner of the name at that moment is [`Notifications::owner_at_start`]; every later owner
+    /// is a [`NotificationEvent::ServerChanged`].
     ///
     /// An `ActivationToken` is paired with the next click of the same id; one arriving up to 50 ms after the
     /// click still joins it, and after that the click is sent without a token.
@@ -146,17 +169,21 @@ impl Notifications {
                 })
             }),
         )?;
-        c.subscribe(
+        // The first subscription watches the name's owner; this one notes it as the changes start to reach the
+        // worker, so the owner at start and the changes after it leave none out and repeat none.
+        let owner_at_start = c.subscribe_noting(
             owner_rule(NAME),
             Box::new(move |m: &Message| match m.body.as_slice() {
                 [Value::Str(_), Value::Str(old), Value::Str(new)] if old != new => {
-                    match incoming_tx.send(Incoming::OwnerChanged) {
+                    let owner = (!new.is_empty()).then(|| new.clone());
+                    match incoming_tx.send(Incoming::OwnerChanged(owner)) {
                         Ok(()) => Delivery::Delivered,
                         Err(_) => Delivery::Closed,
                     }
                 }
                 _ => Delivery::Delivered,
             }),
+            Some(NAME),
         )?;
         let (stop, stopped) = bounded(0);
         thread::Builder::new()
@@ -165,8 +192,15 @@ impl Notifications {
         Ok(Self {
             conn: c.clone(),
             identity: identity.clone(),
+            owner_at_start,
             _stop: stop,
         })
+    }
+
+    /// The unique bus name of the server that owned `org.freedesktop.Notifications` when the client started
+    /// (`None`: nobody did). Each later owner is reported, in order, by a [`NotificationEvent::ServerChanged`].
+    pub fn owner_at_start(&self) -> Option<&str> {
+        self.owner_at_start.as_deref()
     }
 
     /// The server's capabilities (`GetCapabilities`), such as `actions` and `body-markup`. Blocks up to 5 s.
@@ -190,14 +224,16 @@ impl Notifications {
         Ok(self.capabilities()?.iter().any(|c| c == BODY_MARKUP))
     }
 
-    /// Shows `n` as a new notification and returns its id. It carries the identity's name and notification icon,
-    /// the default action labelled with its click label (actions `["default", label]`), and the hints
-    /// `desktop-entry` (the identity's) and `urgency`; the server decides when it expires. Blocks up to 5 s.
+    /// Shows `n` as a new notification and returns its id and the server that answered (the reply's sender). It
+    /// carries the identity's name and notification icon, the default action labelled with its click label
+    /// (actions `["default", label]`), and the hints `desktop-entry` (the identity's) and `urgency`; the server
+    /// decides when it expires. Blocks up to 5 s.
     ///
     /// # Errors
     /// What [`Connection::call`] returns (`ServiceUnknown` when no server runs; [`DbusError::InvalidValue`] for
-    /// text holding NUL); [`DbusError::Malformed`] for a reply without an id.
-    pub fn notify(&self, n: &Notification) -> Result<u32, DbusError> {
+    /// text holding NUL); [`DbusError::Malformed`] for a reply without an id or without a unique sender (a bus
+    /// always names one).
+    pub fn notify(&self, n: &Notification) -> Result<Shown, DbusError> {
         let hints = Value::Dict(
             Signature::fixed("s"),
             Signature::fixed("v"),
@@ -223,19 +259,36 @@ impl Notifications {
             Value::I32(-1), // expire_timeout: the server's default
         ];
         let reply = self.call("Notify", "susssasa{sv}i", body)?;
-        match reply.body.first() {
-            Some(Value::U32(id)) => Ok(*id),
-            _ => Err(DbusError::Malformed("a Notify reply without its id")),
+        let Some(Value::U32(id)) = reply.body.first() else {
+            return Err(DbusError::Malformed("a Notify reply without its id"));
+        };
+        match reply.sender {
+            Some(server) if is_unique(&server) => Ok(Shown { id: *id, server }),
+            _ => Err(DbusError::Malformed(
+                "a Notify reply without a unique sender",
+            )),
         }
     }
 
-    /// Closes the notification `id` (`CloseNotification`). Blocks up to 5 s.
+    /// Closes the notification `id` (`CloseNotification`) at `server`, the unique name [`Notifications::notify`]
+    /// returned with the id: only the server that gave an id may be told to close it. Blocks up to 5 s.
     ///
     /// # Errors
-    /// What [`Connection::call`] returns.
-    pub fn close(&self, id: u32) -> Result<(), DbusError> {
-        self.call("CloseNotification", "u", vec![Value::U32(id)])
-            .map(|_| ())
+    /// [`DbusError::InvalidValue`] when `server` is not a unique name (`:1.42`), nothing sent; otherwise what
+    /// [`Connection::call`] returns (`ServiceUnknown` once that server has left the bus).
+    pub fn close(&self, id: u32, server: &str) -> Result<(), DbusError> {
+        if !is_unique(server) {
+            return Err(DbusError::InvalidValue(
+                "a notification is closed at the unique name of the server that showed it",
+            ));
+        }
+        let mut msg = SERVER.message(
+            "CloseNotification",
+            Signature::fixed("u"),
+            vec![Value::U32(id)],
+        );
+        msg.destination = Some(server.to_owned());
+        self.conn.call(msg, SERVER.timeout).map(|_| ())
     }
 
     /// Calls the server's method `member` with `body` of signature `sig`.
@@ -264,10 +317,16 @@ pub fn notification_server_present(c: &Connection) -> Result<bool, DbusError> {
     Ok(list_activatable_names(c)?.iter().any(|n| n == NAME))
 }
 
+/// Whether `name` is a unique bus name (`:1.42`), which names one connection for the bus's lifetime.
+fn is_unique(name: &str) -> bool {
+    name.starts_with(':')
+}
+
 /// What reaches the worker, in the order the bus sent it.
 enum Incoming {
     Signal(ServerSignal),
-    OwnerChanged,
+    /// The name's new owner (`None`: nobody).
+    OwnerChanged(Option<String>),
 }
 
 /// Queues a server signal, unless [`SIGNAL_QUEUE`] of them are waiting.
@@ -338,10 +397,10 @@ fn pair_signals<E: From<NotificationEvent>>(
             pairing.expire(now).into_iter().map(clicked).collect();
         let signal = match incoming {
             Some(Incoming::Signal(signal)) => Some(signal),
-            Some(Incoming::OwnerChanged) => {
+            Some(Incoming::OwnerChanged(owner)) => {
                 // The old server's tokens and half-paired clicks mean nothing to the new one.
                 pairing = Pairing::new(None, CLICK_GRACE);
-                ready.push(NotificationEvent::ServerChanged);
+                ready.push(NotificationEvent::ServerChanged { owner });
                 None
             }
             None => None,

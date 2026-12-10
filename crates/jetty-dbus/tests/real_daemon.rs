@@ -324,15 +324,18 @@ fn real_notify_against_a_fake_server() {
     let client = daemon.connect();
     let (tx, events) = unbounded::<NotificationEvent>();
     let notes = Notifications::new(&client, &identity(), tx).unwrap();
+    assert_eq!(notes.owner_at_start(), Some(server.unique_name()));
     assert_eq!(notes.capabilities().unwrap(), vec!["actions"]);
-    let id = notes
+    let shown = notes
         .notify(&Notification {
             summary: "Build".into(),
             body: "Failed".into(),
             urgency: 1,
         })
         .unwrap();
-    assert_eq!(id, 7);
+    // The bus names the server that answered by its unique name.
+    assert_eq!(shown.id, 7);
+    assert_eq!(shown.server, server.unique_name());
     let _ = calls.recv_timeout(WAIT).unwrap(); // GetCapabilities
     let notify = calls.recv_timeout(WAIT).unwrap();
     assert_eq!(notify.member.as_deref(), Some("Notify"));
@@ -366,11 +369,10 @@ fn real_notify_against_a_fake_server() {
         events.recv_timeout(WAIT).unwrap(),
         NotificationEvent::Closed { id: 7 }
     );
-    notes.close(7).unwrap();
-    assert_eq!(
-        calls.recv_timeout(WAIT).unwrap().member.as_deref(),
-        Some("CloseNotification")
-    );
+    notes.close(shown.id, &shown.server).unwrap();
+    let close = calls.recv_timeout(WAIT).unwrap();
+    assert_eq!(close.member.as_deref(), Some("CloseNotification"));
+    assert_eq!(close.destination.as_deref(), Some(server.unique_name()));
 }
 
 /// A connection owning `name` whose object at `path` answers every call with an empty reply, after forwarding

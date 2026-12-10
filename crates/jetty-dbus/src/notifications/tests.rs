@@ -8,7 +8,7 @@ use crossbeam_channel::{Receiver, RecvTimeoutError, unbounded};
 use super::*;
 use crate::testing::{FakeBus, FakePeer};
 use crate::token::ManualClock;
-use crate::{AppIdentity, Reply, RequestNameReply, request_name};
+use crate::{AppIdentity, Reply, RequestNameReply, release_name, request_name};
 
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -34,6 +34,11 @@ fn fake_server(bus: &FakeBus) -> (FakePeer, Receiver<Message>) {
         }
     });
     (peer, rx)
+}
+
+/// The unique bus name of `peer`.
+fn unique(peer: &FakePeer) -> String {
+    peer.connection().unique_name().to_owned()
 }
 
 fn emit(peer: &FakePeer, member: &str, sig: &str, body: Vec<Value>) {
@@ -101,15 +106,22 @@ fn note(summary: &str, body: &str, urgency: u8) -> Notification {
 }
 
 #[test]
-fn notify_sends_the_fields_and_returns_the_id() {
+fn notify_sends_the_fields_and_returns_the_id_and_the_server() {
     let bus = FakeBus::new();
-    let (_server, calls) = fake_server(&bus);
+    let (server, calls) = fake_server(&bus);
     let c = bus.connect();
     let (tx, _events) = unbounded::<NotificationEvent>();
     let n = Notifications::new(&c, &identity(), tx).unwrap();
     // The text goes as given: escaping is the caller's choice (it knows the server's capabilities).
-    let id = n.notify(&note("Build", "a <b> & c", 2)).unwrap();
-    assert_eq!(id, 1);
+    let shown = n.notify(&note("Build", "a <b> & c", 2)).unwrap();
+    assert_eq!(
+        shown,
+        Shown {
+            id: 1,
+            server: unique(&server),
+        },
+        "the id, and the unique name of the server that answered"
+    );
     let m = calls.recv_timeout(WAIT).unwrap();
     assert_eq!(m.member.as_deref(), Some("Notify"));
     assert_eq!(m.interface.as_deref(), Some(NAME));
@@ -196,8 +208,8 @@ fn notifications_stack() {
     let (_server, calls) = fake_server(&bus);
     let c = bus.connect();
     let n = Notifications::new(&c, &identity(), no_events()).unwrap();
-    assert_eq!(n.notify(&note("one", "", 1)).unwrap(), 1);
-    assert_eq!(n.notify(&note("two", "", 1)).unwrap(), 2);
+    assert_eq!(n.notify(&note("one", "", 1)).unwrap().id, 1);
+    assert_eq!(n.notify(&note("two", "", 1)).unwrap().id, 2);
     for _ in 0..2 {
         let m = calls.recv_timeout(WAIT).unwrap();
         assert_eq!(m.body.get(1), Some(&Value::U32(0)), "replaces_id is 0");
@@ -207,14 +219,65 @@ fn notifications_stack() {
 #[test]
 fn close_calls_close_notification() {
     let bus = FakeBus::new();
+    let (server, calls) = fake_server(&bus);
+    let c = bus.connect();
+    let n = Notifications::new(&c, &identity(), no_events()).unwrap();
+    n.close(5, &unique(&server)).unwrap();
+    let m = calls.recv_timeout(WAIT).unwrap();
+    assert_eq!(m.member.as_deref(), Some("CloseNotification"));
+    assert_eq!(m.destination, Some(unique(&server)));
+    assert_eq!(m.signature.as_str(), "u");
+    assert_eq!(m.body, vec![Value::U32(5)]);
+}
+
+#[test]
+fn a_notification_is_closed_at_the_server_that_showed_it() {
+    let bus = FakeBus::new();
+    let (first, first_calls) = fake_server(&bus);
+    let c = bus.connect();
+    let n = Notifications::new(&c, &identity(), no_events()).unwrap();
+    let shown = n.notify(&note("s", "b", 1)).unwrap();
+    first_calls.recv_timeout(WAIT).unwrap();
+    // The first server gives the name up (it stays on the bus) and a second one takes it.
+    release_name(first.connection(), NAME).unwrap();
+    let (_second, second_calls) = fake_server(&bus);
+    n.close(shown.id, &shown.server).unwrap();
+    let m = first_calls.recv_timeout(WAIT).unwrap();
+    assert_eq!(m.member.as_deref(), Some("CloseNotification"));
+    assert_eq!(m.body, vec![Value::U32(shown.id)]);
+    // The second server gets nothing for the first one's id: its first call is the next show.
+    n.notify(&note("s", "b", 1)).unwrap();
+    assert_eq!(
+        second_calls.recv_timeout(WAIT).unwrap().member.as_deref(),
+        Some("Notify")
+    );
+}
+
+#[test]
+fn a_close_needs_a_unique_name() {
+    let bus = FakeBus::new();
     let (_server, calls) = fake_server(&bus);
     let c = bus.connect();
     let n = Notifications::new(&c, &identity(), no_events()).unwrap();
-    n.close(5).unwrap();
-    let m = calls.recv_timeout(WAIT).unwrap();
-    assert_eq!(m.member.as_deref(), Some("CloseNotification"));
-    assert_eq!(m.signature.as_str(), "u");
-    assert_eq!(m.body, vec![Value::U32(5)]);
+    // The well-known name reaches whoever owns it now, which may not be the server that gave the id.
+    assert!(matches!(n.close(1, NAME), Err(DbusError::InvalidValue(_))));
+    n.notify(&note("s", "b", 1)).unwrap();
+    assert_eq!(
+        calls.recv_timeout(WAIT).unwrap().member.as_deref(),
+        Some("Notify"),
+        "nothing was sent for the refused close"
+    );
+}
+
+#[test]
+fn the_owner_at_start_is_known() {
+    let bus = FakeBus::new();
+    let c = bus.connect();
+    let n = Notifications::new(&c, &identity(), no_events()).unwrap();
+    assert_eq!(n.owner_at_start(), None, "no server yet");
+    let (server, _calls) = fake_server(&bus);
+    let n = Notifications::new(&c, &identity(), no_events()).unwrap();
+    assert_eq!(n.owner_at_start(), Some(unique(&server).as_str()));
 }
 
 #[test]
@@ -437,14 +500,16 @@ fn a_new_server_owner_is_reported_before_its_signals() {
     first.connection().close();
     assert_eq!(
         events.recv_timeout(WAIT).unwrap(),
-        NotificationEvent::ServerChanged
+        NotificationEvent::ServerChanged { owner: None }
     );
-    // A new server, and a click on its id 1 right after it took the name: the change comes first.
+    // A new server, and a click on its id 1 right after it took the name: the change, naming it, comes first.
     let (second, _calls) = fake_server(&bus);
     action(&second, 1, "default");
     assert_eq!(
         events.recv_timeout(WAIT).unwrap(),
-        NotificationEvent::ServerChanged
+        NotificationEvent::ServerChanged {
+            owner: Some(unique(&second))
+        }
     );
     assert_eq!(events.recv_timeout(WAIT).unwrap(), clicked(1, None));
 }
@@ -459,7 +524,9 @@ fn a_first_server_after_the_client_started_is_reported() {
     closed(&server, 4);
     assert_eq!(
         events.recv_timeout(WAIT).unwrap(),
-        NotificationEvent::ServerChanged
+        NotificationEvent::ServerChanged {
+            owner: Some(unique(&server))
+        }
     );
     assert_eq!(
         events.recv_timeout(WAIT).unwrap(),
@@ -484,12 +551,13 @@ fn a_flood_of_signals_never_costs_the_owner_change() {
     while left.recv_timeout(WAIT).unwrap().1.is_some() {}
     let (second, _calls) = fake_server(&bus);
     // Everything of the old server first, then both changes (it left; another came), none lost.
-    let mut changes = 0;
-    while changes < 2 {
-        if events.recv_timeout(WAIT).unwrap() == NotificationEvent::ServerChanged {
-            changes += 1;
+    let mut owners = Vec::new();
+    while owners.len() < 2 {
+        if let NotificationEvent::ServerChanged { owner } = events.recv_timeout(WAIT).unwrap() {
+            owners.push(owner);
         }
     }
+    assert_eq!(owners, [None, Some(unique(&second))]);
     closed(&second, 9999);
     assert_eq!(
         events.recv_timeout(WAIT).unwrap(),

@@ -12,6 +12,7 @@
 //! [`Launcher`] and the [`ConfigWriter`] run on the loop's thread: they only spawn a process or replace a file.
 
 mod follow;
+mod servers;
 mod worker;
 
 use std::time::{Duration, Instant};
@@ -29,6 +30,7 @@ use crate::model::{Notification, NotificationEvent, TrayEvent, TrayModel};
 use crate::policy::{NotifyAction, NotifyPolicy};
 use crate::ports::{ConfigWriter, HintStore, NotificationClient, Notifier, Starter, TrayIcon};
 use crate::services_check::{ServiceCheck, hint_for};
+use servers::{Answer, Settled};
 use worker::{Early, IconWorker, NoteDone, NoteWorker, Retired};
 
 /// How long the activation token of a desktop event is kept for the window launch it may cause.
@@ -257,7 +259,8 @@ struct Loop<'a, L, W> {
     /// The activation token of the last desktop event that asked the server for something, and when.
     token: Option<(String, Instant)>,
     early: Early,
-    /// How many times the notification server has changed; shows carry the number they were queued in.
+    /// How many times the notification server has changed; a capabilities answer carries the number it was read
+    /// for. (A show's answer carries the server that gave it instead: see `servers.rs`.)
     generation: u64,
     midnight: &'a dyn Fn() -> Option<Instant>,
     /// The longest the end of the loop waits for the notification workers.
@@ -476,16 +479,16 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
                     self.early.push(id, NotificationEvent::Closed { id }, now);
                 }
             }
-            NotificationEvent::ServerChanged => self.server_changed(),
+            NotificationEvent::ServerChanged { owner } => self.server_changed(owner, now),
         }
     }
 
-    /// The notification server's name has a new owner (or none). Every id on screen was the old server's, and a
-    /// click or a look carrying one must reveal and close nothing: they are forgotten, not closed. So are the
-    /// clicks waiting for an id. As at start, the new server is assumed to render markup until it says
-    /// otherwise.
-    fn server_changed(&mut self) {
-        tracing::info!("the notification server changed");
+    /// The notification server's name has a new owner (`owner`, or none). Every id on screen was the old
+    /// server's, and a click or a look carrying one must reveal and close nothing: they are forgotten, not
+    /// closed. So are the clicks waiting for an id. As at start, the new server is assumed to render markup
+    /// until it says otherwise. Shows the new owner answered before this event reached the loop are tracked now.
+    fn server_changed(&mut self, owner: Option<String>, now: Instant) {
+        tracing::info!(owner = owner.as_deref(), "the notification server changed");
         self.generation += 1;
         self.policy.forget_on_screen();
         // Every signal of the old server came before this event (one queue, in the bus's order), so what is
@@ -493,8 +496,12 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
         // server's: ids are unique per server, so replaying it when a show gets that id is right.
         self.early = Early::default();
         self.policy.set_markup(true);
-        if let Some(notes) = &self.notes {
-            notes.read_capabilities(self.generation);
+        let Some(notes) = &mut self.notes else {
+            return;
+        };
+        notes.read_capabilities(self.generation);
+        for s in notes.servers.changed(owner) {
+            self.settle(s, now);
         }
     }
 
@@ -508,21 +515,29 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
                 // follows; until then markup is assumed.
                 tracing::debug!("a capabilities answer from before a server change is dropped");
             }
-            NoteDone::Shown {
-                term,
-                id,
-                generation,
-            } if generation != self.generation => {
-                // Queued before the notification server changed: the old server or the new one gave this id.
-                // Not tracked, so a click or a look can never reach another server's notification; not
-                // closed either, for the same reason. The terminal's show is settled.
-                tracing::debug!(
-                    id,
-                    "a notification answered across a server change is not tracked"
-                );
-                self.policy.show_failed(term);
+            NoteDone::Shown { term, id, server } => {
+                self.answered(Answer::Shown { term, id, server }, now);
             }
-            NoteDone::Shown { term, id, .. } => {
+            NoteDone::Failed { term } => self.answered(Answer::Failed { term }, now),
+        }
+    }
+
+    /// Takes the worker's answer to a show: it is tracked only if the current server gave it (`servers.rs`).
+    fn answered(&mut self, a: Answer, now: Instant) {
+        let Some(notes) = &mut self.notes else {
+            // No client to trust an id from (unreachable: answers come from the current worker).
+            let (Answer::Shown { term, .. } | Answer::Failed { term }) = a;
+            self.policy.show_failed(term);
+            return;
+        };
+        for s in notes.servers.answer(a) {
+            self.settle(s, now);
+        }
+    }
+
+    fn settle(&mut self, s: Settled, now: Instant) {
+        match s {
+            Settled::Ours { term, id, server } => {
                 let events = self.early.take(id, now);
                 if self.policy.shown(term, id) {
                     for e in events {
@@ -530,10 +545,19 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
                     }
                 } else if let Some(notes) = &self.notes {
                     // Withdrawn (looked at, ended, cleared) while it was on its way.
-                    notes.close(id);
+                    notes.close(id, &server);
                 }
             }
-            NoteDone::Failed { term } => self.policy.show_failed(term),
+            Settled::Stale { term, id } => {
+                // A server that has been replaced gave this id: not tracked, so a click or a look can never reach
+                // another server's notification. The terminal's show is settled.
+                tracing::debug!(
+                    id,
+                    "a notification answered by a replaced server is not tracked"
+                );
+                self.policy.show_failed(term);
+            }
+            Settled::Failed { term } => self.policy.show_failed(term),
         }
     }
 
@@ -639,11 +663,18 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
                         body,
                         urgency,
                     };
-                    if !notes.show(term, note, self.generation) {
+                    if !notes.show(term, note) {
                         self.policy.show_failed(term);
                     }
                 }
-                NotifyAction::Close(id) => notes.close(id),
+                // Every id on screen is the current server's: the others are never tracked.
+                NotifyAction::Close(id) => {
+                    if let Some(server) = notes.servers.current() {
+                        notes.close(id, server);
+                    } else {
+                        tracing::debug!(id, "no notification server to close an id at");
+                    }
+                }
             }
         }
     }

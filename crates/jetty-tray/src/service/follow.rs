@@ -5,6 +5,7 @@ use std::time::Instant;
 
 use jetty_protocol::ClientMsg;
 
+use super::servers::Answer;
 use super::worker::{Early, NoteWorker};
 use super::{Ended, Loop, Next};
 use crate::launch::Launcher;
@@ -14,9 +15,10 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
     /// Closes every notification on screen and retires the notification worker, if there is one: it joins
     /// [`Loop::retired`], to be waited for at the end of the loop. The worker ends after the calls already
     /// queued, the closes among them, and its client's events stop reaching the loop at once. What it has
-    /// already reported is taken before it goes (an id it answered late is closed now); a show still with the
-    /// server is closed by the worker when it answers. Nothing is left in flight, so the next notification
-    /// after switching on is not taken for one of these.
+    /// already reported is taken before it goes (an id it answered late is closed now, and so is one waiting
+    /// for its server's takeover, at that server); a show still with the server is closed by the worker when it
+    /// answers. Nothing is left in flight, so the next notification after switching on is not taken for one of
+    /// these.
     pub(super) fn withdraw_notes(&mut self, now: Instant) {
         if self.notes.is_none() {
             return;
@@ -26,6 +28,19 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
         let results = self.notes.as_ref().map(NoteWorker::retire);
         for d in results.into_iter().flatten() {
             self.worker_done(d, now);
+        }
+        let held = self.notes.as_mut().map(|w| w.servers.drain());
+        for a in held.into_iter().flatten() {
+            match a {
+                Answer::Shown { term, id, server } => {
+                    // That server gave the id, so closing it there closes only this notification.
+                    if let Some(notes) = &self.notes {
+                        notes.close(id, &server);
+                    }
+                    self.policy.show_failed(term);
+                }
+                Answer::Failed { term } => self.policy.show_failed(term),
+            }
         }
         self.policy.abandon_in_flight();
         self.early = Early::default();

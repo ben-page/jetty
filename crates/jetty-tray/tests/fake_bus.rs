@@ -168,7 +168,7 @@ fn rendezvous(from: Receiver<NotificationEvent>) -> (Receiver<NotificationEvent>
     let (changes_tx, changes) = unbounded();
     thread::spawn(move || {
         for e in from {
-            let server_changed = e == NotificationEvent::ServerChanged;
+            let server_changed = matches!(e, NotificationEvent::ServerChanged { .. });
             if to_loop.send(e).is_err() {
                 return;
             }
@@ -196,7 +196,7 @@ fn start_service(conn: &jetty_dbus::Connection, watcher_calls: &Receiver<Message
     let (out_tx, out) = unbounded();
     let (server_tx, server_msgs) = unbounded();
     let service = TrayService::new(
-        Some(NotificationClient { notifier, events }),
+        Some(NotificationClient::new(notifier, events)),
         Some(item),
         NoLaunch,
         NoWrite,

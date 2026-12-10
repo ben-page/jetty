@@ -4,7 +4,7 @@
 
 use crossbeam_channel::Receiver;
 
-use crate::model::{Notification, NotificationEvent, TrayModel};
+use crate::model::{Notification, NotificationEvent, Shown, TrayModel};
 use crate::{Hints, TrayError};
 
 /// The notification service.
@@ -18,21 +18,23 @@ pub trait Notifier: Send {
     /// The call failed (no server, a timeout, a bad reply).
     fn body_markup(&self) -> Result<bool, TrayError>;
 
-    /// Shows `n` and returns the server's id for it.
+    /// Shows `n` and returns the id it was given and the server that gave it.
     ///
     /// # Errors
     /// The call failed.
-    fn notify(&self, n: &Notification) -> Result<u32, TrayError>;
+    fn notify(&self, n: &Notification) -> Result<Shown, TrayError>;
 
-    /// Closes the notification `id`.
+    /// Closes the notification `id` at `server`, the one that gave the id ([`Shown`]); never at another server,
+    /// whose notification of the same number it would close.
     ///
     /// # Errors
-    /// The call failed.
-    fn close(&self, id: u32) -> Result<(), TrayError>;
+    /// The call failed (that server has gone, for one).
+    fn close(&self, id: u32, server: &str) -> Result<(), TrayError>;
 }
 
-/// A notification client as the service takes it: the [`Notifier`] and the receiving end of the events its
-/// subscription to the server's signals reports.
+/// A notification client as the service takes it: the [`Notifier`], the receiving end of the events its
+/// subscription to the server's signals reports, and the server that answered for the notification service when
+/// that subscription started.
 ///
 /// The service listens to `events` only while the client is its current one. When it retires the client
 /// (notifications switched off), it drops `events` at once, so the old client's events never reach it again,
@@ -42,6 +44,9 @@ pub struct NotificationClient<N> {
     pub notifier: N,
     /// What the server reports to this client.
     pub events: Receiver<NotificationEvent>,
+    /// The server that answered for the notification service when the subscription started (`None`: none); every
+    /// later one comes on `events` as [`NotificationEvent::ServerChanged`].
+    pub owner: Option<String>,
 }
 
 /// The tray icon.

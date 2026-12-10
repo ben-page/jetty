@@ -211,7 +211,7 @@ fn notification_client(bus: &Connection) -> Option<NotificationClient<Notificati
     Notifications::new(bus, &identity(), events_tx)
         .inspect_err(|e| tracing::warn!(error = %e, "could not start notifications"))
         .ok()
-        .map(|notifier| NotificationClient { notifier, events })
+        .map(|notifier| NotificationClient::new(notifier, events))
 }
 
 /// Starts a notification client on the session bus when the settings file turns notifications on.

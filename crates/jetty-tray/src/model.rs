@@ -15,6 +15,18 @@ pub struct Notification {
     pub urgency: u8,
 }
 
+/// A notification the service showed: its id and the server that gave it.
+///
+/// Its fields are public so callers build it as a literal; it is not `#[non_exhaustive]` for that reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shown {
+    /// The notification's id, as that server numbers them: another server may give the same number to another
+    /// notification.
+    pub id: u32,
+    /// The server that answered, by a name no other server ever has (on D-Bus, its unique bus name).
+    pub server: String,
+}
+
 /// What the notification service reports about the notifications.
 ///
 /// A service that broadcasts its reports reports other applications' notifications too: an id the service did not
@@ -36,8 +48,12 @@ pub enum NotificationEvent {
     },
     /// Another notification service took over (it started, was replaced, or went away). Every id the old one
     /// issued means nothing now, and the new one's capabilities may differ. It arrives before anything the new
-    /// service reports.
-    ServerChanged,
+    /// service reports, and the changes arrive in the order they happened, starting from the client's
+    /// [`NotificationClient::owner`](crate::NotificationClient::owner).
+    ServerChanged {
+        /// The new server ([`Shown::server`] names it in its answers); `None` when there is none.
+        owner: Option<String>,
+    },
 }
 
 /// What the tray icon shows.
