@@ -28,9 +28,11 @@ pub(super) struct Blame {
     /// The message is the terminal's own (its output, its context answer,
     /// an agent event about it): dropped once the terminal is stopped.
     pub(super) event: bool,
-    /// The window a client command came from: it is blamed on the terminal
-    /// only if that window can reach it. `None` for the terminal's own
-    /// messages.
+    /// The window a client command came from, when its handler checks that
+    /// the window can reach the terminal: a panic in it is blamed on the
+    /// terminal only if the window can (a command the handler refuses never
+    /// touches the terminal). `None` for the terminal's own messages and
+    /// for commands that name a terminal in any workspace by design.
     pub(super) window: Option<WindowId>,
 }
 
@@ -42,7 +44,12 @@ pub(super) fn blamed(msg: &RouterMsg) -> Option<Blame> {
         RouterMsg::TermEvents(t) => (*t, "terminal events", true, None),
         RouterMsg::Context(ContextKey::Terminal(t), _) => (*t, "context answer", true, None),
         RouterMsg::Agent(ev) => (agent_terminal(ev)?, "agent event", true, None),
-        RouterMsg::FromClient(w, m) => (command_terminal(m)?, "client command", false, Some(*w)),
+        RouterMsg::FromClient(w, m) => (
+            command_terminal(m)?,
+            "client command",
+            false,
+            command_window(m, *w),
+        ),
         // A report is the terminal's own: once it is stopped, later reports
         // (another session's, or the same terminal damaged again) are
         // dropped. A panic while stopping it stops it again, which is
@@ -124,6 +131,37 @@ fn command_terminal(msg: &ClientMsg) -> Option<TerminalId> {
     Some(term.into())
 }
 
+/// `w`, for a command whose handler checks that window `w` can reach the
+/// terminal it names (`owned`, `shown_to` or `Reach::*`). `None` for the
+/// commands that name a terminal in any workspace by design (a row's
+/// `CloseTerminal`, `SetAttention`, `Reveal`, `Preview`, `ReleasePreviewSize`)
+/// or act on the window's workspace through the model (`Focus`,
+/// `PromotePane`) or touch no terminal (`SelectTextAbs`): their panics keep
+/// the blame on the named terminal.
+fn command_window(msg: &ClientMsg, w: WindowId) -> Option<WindowId> {
+    match msg {
+        ClientMsg::Input { .. }
+        | ClientMsg::Paste { .. }
+        | ClientMsg::Resize { .. }
+        | ClientMsg::Scroll { .. }
+        | ClientMsg::ScrollToBottom { .. }
+        | ClientMsg::Mouse { .. }
+        | ClientMsg::SelectText { .. }
+        | ClientMsg::MarkSeen { .. }
+        | ClientMsg::ActivityOutput { .. }
+        | ClientMsg::Key { .. }
+        | ClientMsg::Text { .. }
+        | ClientMsg::FocusReport { .. }
+        | ClientMsg::SelectRange { .. }
+        | ClientMsg::Span { .. }
+        | ClientMsg::Search { .. }
+        | ClientMsg::SearchVisible { .. }
+        | ClientMsg::ScrollTo { .. }
+        | ClientMsg::ScrollToOffset { .. } => Some(w),
+        _ => None,
+    }
+}
+
 /// A panic's message, when it carries one.
 pub(crate) fn panic_text(panic: &(dyn Any + Send)) -> &str {
     panic
@@ -187,9 +225,9 @@ impl Router {
     pub(super) fn contain(&mut self, blame: Option<Blame>, panic: &(dyn Any + Send)) -> bool {
         let text = panic_text(panic);
         match blame {
-            // A command naming a terminal its window cannot reach is refused
-            // by the handler's reach check, so a panic handling it is the
-            // window's code's, not the terminal's.
+            // A command whose handler checks reach (`b.window`) naming a
+            // terminal its window cannot reach is refused there, so a panic
+            // handling it is the window's code's, not the terminal's.
             Some(b)
                 if self.terms.contains_key(&b.term)
                     && b.window.is_none_or(|w| self.shown_to(w, b.term).is_some()) =>
@@ -540,6 +578,48 @@ mod tests {
         let blame = blamed(&msg(2, term));
         assert!(r.contain(blame, &*panicked), "window 2 shows it");
         assert!(r.stopped.contains(&term), "its terminal is stopped");
+    }
+
+    /// A command that names a terminal in any workspace by design (a row's
+    /// close) keeps its blame whichever window sends it, and a window that
+    /// only previews a terminal reaches it.
+    #[test]
+    fn cross_window_commands_and_previews_keep_their_blame() {
+        let spawner = Arc::new(test_support::CwdPanicSpawner::default());
+        let mut r = test_support::router_with(spawner, crate::ExitWaits::default());
+        let (la, _ga) = test_support::link(WindowId::from(1), AttachTo::Default);
+        let (lb, _gb) =
+            test_support::link(WindowId::from(2), AttachTo::NewWorkspace { cwd_from: None });
+        r.attach(la);
+        r.attach(lb);
+        let term = r.clients[&WindowId::from(2)]
+            .terms
+            .first()
+            .copied()
+            .expect("window 2's terminal");
+        let panicked: Box<dyn Any + Send> = Box::new("handler");
+        let from_1 = |m| RouterMsg::FromClient(WindowId::from(1), m);
+
+        let blame = blamed(&from_1(ClientMsg::CloseTerminal {
+            term: WireId::from(term.get()),
+        }));
+        assert!(r.contain(blame, &*panicked), "a row close names it by id");
+        assert!(r.stopped.contains(&term));
+
+        let resize = || {
+            from_1(ClientMsg::Resize {
+                term: WireId::from(term.get()),
+                cols: 80,
+                rows: 24,
+            })
+        };
+        r.stopped.clear();
+        assert!(!r.contain(blamed(&resize()), &*panicked), "not shown to 1");
+        if let Some(c) = r.clients.get_mut(&WindowId::from(1)) {
+            c.preview = Some(term);
+        }
+        assert!(r.contain(blamed(&resize()), &*panicked), "1 previews it");
+        assert!(r.stopped.contains(&term));
     }
 
     #[test]
