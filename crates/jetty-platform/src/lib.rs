@@ -23,6 +23,7 @@ mod clock;
 mod desktop;
 mod font;
 mod host;
+mod keys;
 mod localtime;
 mod lock;
 mod open;
@@ -39,6 +40,7 @@ pub use activation::{Activator, MAX_ACTIVATION_TOKEN};
 pub use clock::monotonic_ns;
 pub use font::MonospaceFamilies;
 pub use host::host_name;
+pub use keys::{KeyAction, KeyMods, KeyRecord, KeyTap, KeypadKey, MAX_KEY_RECORDS, NoKeyTap};
 pub use localtime::next_local_midnight;
 pub use lock::{ServerLock, StateLock, lock_server, lock_state};
 pub use open::open_url;
@@ -66,3 +68,9 @@ pub use user::{login_shell, passwd_home};
 /// other crates need no direct dependency on the transport crate; `&Stream`
 /// implements `Read` and `Write`.
 pub use interprocess::local_socket::{Listener, Stream};
+
+/// The contract suites for this crate's ports, for adapter crates' own tests.
+#[cfg(any(test, feature = "conformance"))]
+pub mod conformance {
+    pub use crate::keys::conformance::key_tap_conformance;
+}
