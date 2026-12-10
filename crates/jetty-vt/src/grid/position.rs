@@ -6,7 +6,8 @@ use super::{CellKind, Grid, Point, Row, ScreenKind};
 /// A place in a screen's text, named so that it survives scrolling until the text itself is gone.
 ///
 /// A position is a logical line number plus a cell offset in that line. Line numbers rise as text is written and
-/// are never reused on a screen.
+/// are never reused on a screen. A history row's position never changes. Live rows carry no line id, so a soft-wrap
+/// flag changing on one live row renumbers every live row below it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Position {
     screen: ScreenKind,

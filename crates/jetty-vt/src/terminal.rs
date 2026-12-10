@@ -91,7 +91,7 @@ impl Terminal {
         self.parser.advance(bytes, &mut dispatcher);
     }
 
-    /// Gives the terminal a new size. Text does not reflow yet.
+    /// Gives the terminal a new size. The primary screen reflows its text; the alternate screen truncates.
     pub fn resize(&mut self, size: Size) {
         ops::resize::resize(&mut self.state, size);
     }

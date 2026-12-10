@@ -22,7 +22,8 @@ pub(in crate::grid) enum HistoryHit {
 /// Scrollback: a bounded queue of rows, the oldest evicted first.
 ///
 /// History also numbers the logical lines of its grid: every held row has a start (a line number and the offset in
-/// that line), and the start of live row 0 is kept so numbers continue upward after rows are evicted or cleared.
+/// that line), and the start of live row 0 is kept so numbers continue upward after rows are evicted or cleared. The numbers of held rows never change; a live row's
+/// number is derived from the start of live row 0 and the wrap flags above it, so it can change when a flag does.
 #[derive(Debug)]
 pub struct History {
     rows: VecDeque<Row>,

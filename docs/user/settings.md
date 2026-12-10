@@ -39,6 +39,9 @@ Settings are in tables. Top-level keys come first in the file, before any `[tabl
 | `default_profile` | none (the first profile) | the `name` of a profile in `[[profiles]]` |
 | `new_terminal` | `"tab"` | `tab` or `window`; where New Tab opens a terminal ([workspaces](workspaces.md#settings)) |
 
+Scrollback keeps what scrolls off the top of the screen. Text scrolled inside a region that has a bottom margin
+(a program that pins a status row, such as a status line under a pager) is not kept in scrollback.
+
 ## `[workspaces]`
 
 | Setting | Default | Range |

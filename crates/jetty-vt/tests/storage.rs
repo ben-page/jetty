@@ -41,6 +41,18 @@ fn positions_count_cells_within_a_logical_line() {
     assert_eq!(wide.position_at(point(0, 2)).unwrap().offset(), 2);
 }
 
+#[test]
+fn a_wrap_flag_cleared_on_a_live_row_renumbers_the_rows_below() {
+    let mut t = terminal(5, 3);
+    feed(&mut t, b"abcdefgh\r\nxy");
+    let below = t.position_at(point(2, 0)).unwrap();
+    assert_eq!(t.locate(below), Some(point(2, 0)));
+    // Erase to the end of the wrapped row: it stops wrapping, so "fgh" starts a line of its own and every live
+    // row below takes the next number. Live rows carry no line id, so the position now names the row above.
+    feed(&mut t, b"\x1b[1;3H\x1b[K");
+    assert_eq!(t.locate(below), Some(point(1, 0)));
+}
+
 fn terminal_with_scrollback(cols: u16, rows: u16, scrollback: usize) -> Terminal {
     let mut config = Config::new(Size::new(cols, rows));
     config.scrollback = scrollback;

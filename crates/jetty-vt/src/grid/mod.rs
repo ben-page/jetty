@@ -127,7 +127,8 @@ impl Grid {
 
     /// Scrolls `region` up by `n` rows, blanking the rows that open at the bottom with `blank`. The rows
     /// that leave go to history, top first, only when `region` is the whole grid, and keep their soft-wrap flags.
-    /// A live row whose continuation moved away stops wrapping (see [`Grid::end_moved_lines`]).
+    /// A live row whose continuation moved away stops wrapping, and so does the newest history row when a region at
+    /// the top scrolls without reaching history (see [`Grid::end_moved_lines`]). A row entering history keeps its flag.
     pub(crate) fn scroll_up(&mut self, region: RangeInclusive<u16>, n: u16, blank: Cell) {
         let Some((top, len, n)) = self.region_shift(&region, n) else {
             return;
@@ -151,8 +152,8 @@ impl Grid {
     }
 
     /// Scrolls `region` down by `n` rows, blanking the rows that open at the top with `blank`. Rows
-    /// that leave are dropped. A live row whose continuation moved away stops wrapping (see
-    /// [`Grid::end_moved_lines`]).
+    /// that leave are dropped. A live row whose continuation moved away stops wrapping, and so does the newest
+    /// history row when the region starts at row 0 (see [`Grid::end_moved_lines`]).
     pub(crate) fn scroll_down(&mut self, region: RangeInclusive<u16>, n: u16, blank: Cell) {
         let Some((top, len, n)) = self.region_shift(&region, n) else {
             return;

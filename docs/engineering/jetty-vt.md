@@ -89,6 +89,11 @@ The table follows Paul Williams' DEC parser (`vt100.net/emu/dec_ansi_parser`). I
 - **A byte at or above `0x80` in `Escape`** abandons the sequence: nothing is dispatched, the parser returns to
   Ground and decodes the byte as text, so `ESC é abc` prints `é` and `abc`. The Williams table ignores it and the
   next ASCII byte then becomes the ESC final.
+- **C0 controls run in the DCS header states** (`DcsEntry`, `DcsParam`, `DcsIntermediate`), as in the CSI header
+  states; the Williams table ignores them there.
+- **Bytes `0x80`-`0xFF` are ignored in `EscapeIntermediate`, CSI and DCS headers**, not decoded as text: a
+  multi-byte character inside a header is dropped, and the final byte after it dispatches. Unlike `Escape`, these
+  states do not abort to Ground; a follow-up issue covers `EscapeIntermediate`.
 - **A third intermediate** makes the sequence ignored: `Intermediates` keeps two; once a third arrives the final
   byte dispatches nothing for ESC and CSI, and a DCS goes to `dcs_ignore`.
 - **BEL inside DCS passthrough** is both put and executed, as in xterm: the consumer sees the byte and the bell
@@ -105,7 +110,7 @@ A stub's doc comment ends `Body: plan 0N.` (only in files plan 0N owns). A lint 
 carries `#[expect(<lint>, reason = "body: plan 0N")]`; it fails once the body exists, and its author deletes it. A
 primitive that no operation calls yet carries `#[expect(dead_code, reason = "used by plan 0N")]`, with
 `cfg_attr(not(test), ...)` where its own tests use it. The routing tables belong to plan 01: later plans fill the
-bodies the tables name and never edit the tables.
+bodies the tables name; a plan edits a table only to correct it, and lists the change under the parser's departures.
 
 ## Input encoding
 
@@ -206,7 +211,8 @@ Rulings: [plan 03](../superpowers/plans/2026-12-08-jetty-vt-03-modes-replies-eve
 
 **A `Position`** is a screen, a logical line number and a content offset in that line. A wide character counts 2 and a
 leading spacer 0, so an offset depends on the text and not on the width: reflow re-splits a line without changing any
-offset in it, and a position keeps naming its character. Numbers rise and are never reused.
+offset in it, and a position keeps naming its character. Numbers rise and are never reused; a live row's number
+can still change (see "What may change meaning").
 
 **Where numbers live.** `History` owns them: its `LineIndex` keeps the first held row of each held line, so a row's
 start is found by line in O(1) and by history row in O(log lines), then O(rows of the line) within the line. A live
@@ -216,7 +222,15 @@ through eviction, clearing and RIS, so a position from before a reset names noth
 
 **What may change meaning.** Live rows a program edits in place (design §5.4), and rows a rows-shrink drops below the
 cursor. History positions never change; evicted or cleared text has no location. The alternate screen keeps no
-scrollback: entering 1049, leaving 1047 and ED 2 retire its numbers.
+scrollback: entering 1049, leaving 1047 and ED 2 retire its numbers. Live rows carry no line id: a soft-wrap flag
+changing on a live row (erase to the end of a wrapped row, or any edit that ends its wrap) renumbers every live row
+below it, so a position held below an in-place redraw can name another row afterwards.
+
+**Wrap flags and row moves.** A grid row move (RI, SD, IL, DL, SU, or a linefeed inside a region) clears the soft-wrap
+flag of a row whose continuation moved away: on a live row, and on the newest history row when a region at the top
+scrolls without reaching history (`History::end_line_before_live`). Autowrap at the bottom margin still pairs its
+rows, and a row that enters history keeps its flag. Output scrolled inside a region with a bottom margin never
+reaches scrollback; programs that pin a status row lose that text.
 
 **The viewport** is anchored to the text at its top row, not to an offset, so it stays put as output arrives. If that
 text is evicted it pins to the oldest row. It returns to the bottom on a screen switch and on ED 3; snapping on output

@@ -347,6 +347,20 @@ fn esc_then_a_non_ascii_byte_prints_it() {
 }
 
 #[test]
+fn esc_space_then_a_non_ascii_byte_ignores_the_byte() {
+    // Deliberately unchanged from the table (follow-up issue): the byte is ignored in EscapeIntermediate.
+    assert_eq!(log(b"\x1b \xc3\xa9abc"), [esc(" ", 'a'), ascii("bc")]);
+}
+
+#[test]
+fn a_csi_header_ignores_a_byte_at_or_above_0x80() {
+    assert_eq!(
+        log(b"\x1b[1\xc3\xa9mabc"),
+        [Event::Csi(header(None, &[&[1]], "", 'm')), ascii("abc")]
+    );
+}
+
+#[test]
 fn esc_then_a_lone_continuation_byte_is_one_replacement() {
     assert_eq!(
         log(b"\x1b\x80abc"),
