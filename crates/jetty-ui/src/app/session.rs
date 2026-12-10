@@ -261,7 +261,9 @@ impl ClientApp {
     }
 
     /// Applies the answer to a word-span request: the selection becomes the
-    /// word, and, if the button is already up, is offered as PRIMARY. An
+    /// word (less a trailing `.`, `:` or `,`, see
+    /// [`crate::term_view::TermView::trim_word_end`]), and, if the button is
+    /// already up, is offered as PRIMARY. An
     /// answer for any other request changes nothing.
     fn apply_span(&mut self, term: TerminalId, request: u32, range: Option<PosRange>) {
         if !span_answer(&mut self.pending_span, term, request) {
@@ -271,7 +273,13 @@ impl ClientApp {
             return;
         };
         match range {
-            Some(range) => sel.apply_span(range),
+            Some(range) => {
+                let range = self
+                    .terms
+                    .get(&term)
+                    .map_or(range, |v| v.trim_word_end(range, sel.anchor));
+                sel.apply_span(range);
+            }
             // Nothing to select: drop the click the word was to grow from.
             None if sel.anchor == sel.head => self.selection = None,
             None => {}
@@ -663,6 +671,46 @@ mod tests {
         assert_eq!(
             route_selected_text(&mut q, "b".into()),
             Some((CopyTarget::Clipboard, "b".into()))
+        );
+    }
+
+    use super::super::test_support::{split, term, term_view};
+    use crate::selection::{SelKind, Selection};
+    use jetty_protocol::{Pos, ScreenView, SplitDir};
+
+    fn p(offset: u32) -> Pos {
+        Pos::new(ScreenView::Primary, 0, offset)
+    }
+
+    /// Terminal 1 showing `text` on its first row, with a double click's
+    /// word request pending at offset `click`; returns the request id.
+    fn clicked(text: &str, click: u32) -> (ClientApp, u32) {
+        let mut app = ClientApp::for_test();
+        app.show(split(SplitDir::Down, term(1), term(2)));
+        let mut v = term_view(10, 3, 0, 0);
+        for (cell, ch) in v.grid.row_mut(0).iter_mut().zip(text.chars()) {
+            cell.text = ch.to_string();
+        }
+        app.add_term(term(1), v);
+        app.add_term(term(2), term_view(10, 3, 0, 0));
+        app.selection = Some(Selection::new(term(1), p(click)));
+        app.request_span(term(1), p(click));
+        let request = app.pending_span.expect("a request").1;
+        (app, request)
+    }
+
+    #[test]
+    fn a_word_span_answer_drops_a_trailing_full_stop() {
+        let (mut app, request) = clicked("x.rs.", 1);
+        app.handle(ServerMsg::Span {
+            term: term(1),
+            request,
+            range: Some(PosRange::new(p(0), p(4))),
+        });
+        let sel = app.selection.expect("the word");
+        assert_eq!(
+            (sel.anchor, sel.head, sel.kind),
+            (p(0), p(3), SelKind::Word)
         );
     }
 }

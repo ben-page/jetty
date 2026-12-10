@@ -708,10 +708,8 @@ fn shell_arguments_are_capped() {
     }
 }
 
-#[test]
-fn every_top_level_key_loads_into_its_field() {
-    // Every top-level key, each set to a valid value other than its default.
-    let text = "\
+/// Every top-level key, each set to a valid value other than its default.
+const EVERY_KEY: &str = "\
 scrollback_lines = 500
 emoji_font = \"Twemoji\"
 shell = [\"/bin/zsh\"]
@@ -753,7 +751,13 @@ working = true
 enabled = false
 [gpu]
 power_preference = \"high\"
+[selection]
+word_chars = \"_\"
 ";
+
+#[test]
+fn every_top_level_key_loads_into_its_field() {
+    let text = EVERY_KEY;
     let l = parse_over(text, &Settings::default());
     assert!(l.errors.is_empty(), "{:?}", l.errors);
     let d = Settings::default();
@@ -782,6 +786,7 @@ power_preference = \"high\"
         notifications,
         tray,
         gpu,
+        selection,
     } = &l.settings;
     for (key, differs) in [
         ("font", *font != d.font),
@@ -809,6 +814,7 @@ power_preference = \"high\"
         ("notifications", *notifications != d.notifications),
         ("tray", *tray != d.tray),
         ("gpu", *gpu != d.gpu),
+        ("selection", *selection != d.selection),
     ] {
         assert!(differs, "{key} kept its default");
     }

@@ -2,10 +2,6 @@
 
 use jetty_protocol::{Pos, PosRange, TerminalId};
 
-/// Characters besides letters and digits that belong to a word, sent with
-/// every word-span request.
-pub const WORD_CHARS: &str = "_-./~:@";
-
 /// How the selection grows while dragging.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SelKind {

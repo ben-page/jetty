@@ -38,6 +38,8 @@ pub(in crate::app) enum SettingsOutcome {
 
 /// The dialog's size cap, in points (never more than 90% of the window).
 const CAP: egui::Vec2 = egui::vec2(760.0, 520.0);
+/// Width of a free-text setting's field, in points.
+const TEXT_FIELD_WIDTH: f32 = 180.0;
 /// The sidebar's width, in points.
 pub(super) const SIDEBAR_W: f32 = 190.0;
 /// The space between the sidebar's pills and the right pane, in points.
@@ -467,6 +469,7 @@ fn control(
             let list = profiles.iter().map(|p| p.name.as_str());
             names(ui, e.key, now, FIRST_PROFILE, list, chrome)
         }
+        (Kind::Text { max_bytes }, SettingValue::Str(now)) => text_value(ui, now, max_bytes),
         _ => None,
     };
     match picked {
@@ -476,6 +479,18 @@ fn control(
         }
         _ => false,
     }
+}
+
+/// A one-line monospace text field showing `now`; the edited text when it
+/// changed. The field stops at `max_bytes` characters; the loader checks
+/// the byte length on Save.
+fn text_value(ui: &mut Ui, now: &str, max_bytes: usize) -> Option<SettingValue> {
+    let mut text = now.to_owned();
+    let edit = TextEdit::singleline(&mut text)
+        .font(egui::TextStyle::Monospace)
+        .char_limit(max_bytes)
+        .desired_width(TEXT_FIELD_WIDTH);
+    ui.add(edit).changed().then_some(SettingValue::Str(text))
 }
 
 /// An on/off switch: a rounded track with a knob, the knob right when on.

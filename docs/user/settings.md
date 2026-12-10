@@ -185,6 +185,17 @@ See [keyboard](keyboard.md).
 
 A running terminal keeps the `kitty_protocol` it started with. See [keyboard](keyboard.md).
 
+## `[selection]`
+
+| Setting | Default | Range |
+|---|---|---|
+| `word_chars` | `":@-./_~?&=%+#"` | up to 256 bytes; the characters besides letters and digits that belong to a word |
+
+A double click selects the run of word characters under the pointer, so with the default it takes a whole URL with
+its query string, a path, `user@host:path` or `--flag=value`. One trailing `.`, `:` or `,` is left out (the end of a
+sentence), unless you double-clicked on it. Select mode's word moves (Ctrl+Left and Ctrl+Right) use the same set.
+An empty string makes words letters and digits only.
+
 ## `[shell_integration]`
 
 | Setting | Default | Range |

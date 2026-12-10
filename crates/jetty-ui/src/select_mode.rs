@@ -39,7 +39,7 @@ use egui::{Event, Key, Modifiers};
 use jetty_config::{Action, Chord};
 use jetty_protocol::{DecodedCell, Pos, TerminalId};
 
-use crate::selection::{SelKind, Selection, WORD_CHARS};
+use crate::selection::{SelKind, Selection};
 use crate::shortcuts::match_action;
 use crate::term_view::{cell_of, cell_pos, pos_at};
 
@@ -69,6 +69,9 @@ pub struct MarkView<'a> {
     pub history: u32,
     /// The oldest position the terminal still holds.
     pub oldest: Pos,
+    /// The characters besides letters and digits that belong to a word
+    /// (`[selection] word_chars`, the set the server's word spans use).
+    pub word_chars: &'a str,
 }
 
 impl MarkView<'_> {
@@ -289,12 +292,12 @@ pub fn start_pos(row_starts: &[Pos], cols: u16, cursor: Option<(u16, u16)>) -> O
 }
 
 /// Whether `cell` belongs to a word: a letter or digit, or one of
-/// [`WORD_CHARS`] (the rule the server's word spans use).
-fn is_word_cell(cell: &DecodedCell) -> bool {
+/// `word_chars` (the rule the server's word spans use).
+fn is_word_cell(cell: &DecodedCell, word_chars: &str) -> bool {
     cell.text
         .chars()
         .next()
-        .is_some_and(|c| c.is_alphanumeric() || WORD_CHARS.contains(c))
+        .is_some_and(|c| c.is_alphanumeric() || word_chars.contains(c))
 }
 
 impl MarkMode {
@@ -650,8 +653,10 @@ fn step_off_spacer(v: &MarkView<'_>, row: u16, col: u16, forward: bool) -> u16 {
 fn word_at(v: &MarkView<'_>, i: usize) -> bool {
     let cell = |i: usize| v.cells.get(i);
     match cell(i) {
-        Some(c) if c.wide_spacer && i > 0 => cell(i - 1).is_some_and(is_word_cell),
-        Some(c) => is_word_cell(c),
+        Some(c) if c.wide_spacer && i > 0 => {
+            cell(i - 1).is_some_and(|c| is_word_cell(c, v.word_chars))
+        }
+        Some(c) => is_word_cell(c, v.word_chars),
         None => false,
     }
 }
@@ -760,6 +765,7 @@ mod tests {
         display_offset: u32,
         history: u32,
         oldest: Pos,
+        word_chars: String,
     }
 
     impl Fixture {
@@ -772,6 +778,7 @@ mod tests {
                 display_offset: 0,
                 history: 0,
                 oldest: p(0, 0),
+                word_chars: jetty_config::DEFAULT_WORD_CHARS.to_owned(),
             }
         }
 
@@ -783,6 +790,7 @@ mod tests {
                 display_offset: self.display_offset,
                 history: self.history,
                 oldest: self.oldest,
+                word_chars: &self.word_chars,
             }
         }
     }
@@ -1228,7 +1236,7 @@ mod tests {
     #[test]
     fn word_moves_follow_word_chars() {
         let mut f = Fixture::new(10, 3);
-        // `-`, `~`, `/`, `.` and `_` are word characters (WORD_CHARS).
+        // `-`, `~`, `/`, `.` and `_` are word characters (the default set).
         f.cells = cells(&["ls -la ~/a", "", "b_c.d  e"]);
         let mut m = MarkMode::new(t(), p(10, 0));
         send(&mut m, &f, Key::ArrowRight, CTRL);
@@ -1253,6 +1261,21 @@ mod tests {
         assert_eq!(m.cursor, p(10, 0));
         send(&mut m, &f, Key::ArrowLeft, CTRL);
         assert_eq!(m.cursor, p(10, 0), "stops at the first cell");
+    }
+
+    #[test]
+    fn word_moves_use_the_configured_word_chars() {
+        let mut f = Fixture::new(10, 1);
+        f.cells = cells(&["x=1 a?b"]);
+        // The default joins `=` and `?`.
+        let mut m = MarkMode::new(t(), p(10, 0));
+        send(&mut m, &f, Key::ArrowRight, CTRL);
+        assert_eq!(m.cursor, p(10, 4), "x=1 is one word");
+        // With no word characters, `=` breaks the word.
+        f.word_chars = String::new();
+        let mut m = MarkMode::new(t(), p(10, 0));
+        send(&mut m, &f, Key::ArrowRight, CTRL);
+        assert_eq!(m.cursor, p(10, 2), "x, then 1");
     }
 
     #[test]

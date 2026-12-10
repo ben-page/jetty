@@ -409,6 +409,26 @@ fn a_new_windows_entry_shows_its_pill() {
 }
 
 #[test]
+fn a_text_entry_edits_its_draft() {
+    let word_chars = entry("selection.word_chars").expect("entry");
+    let mut app = ClientApp::for_test();
+    assert!(app.open_dialog(dialog_with(Settings::default(), |d| {
+        d.category = Category::Terminal;
+    })));
+    let out = app.show_dialog(big(), 8, Vec::new());
+    let field = control(&out, "Word characters");
+    click(&mut app, big(), field.center());
+    let mut typed = press(egui::Key::End);
+    typed.push(Event::Text("!".to_owned()));
+    app.show_dialog(big(), 2, typed);
+    let want = format!("{}!", jetty_config::DEFAULT_WORD_CHARS);
+    assert_eq!(
+        the_dialog(&mut app).draft.value(word_chars),
+        SettingValue::Str(want)
+    );
+}
+
+#[test]
 fn a_changed_entry_shows_its_dot() {
     let ligatures = entry("font.ligatures").expect("entry");
     let on = Settings::default().font.ligatures;

@@ -226,6 +226,7 @@ impl<'a> Loader<'a> {
             "notifications" => take!(notifications),
             "tray" => take!(tray),
             "gpu" => take!(gpu),
+            "selection" => take!(selection),
             unknown => {
                 let path = self.path.to_owned();
                 let key = Some(unknown.to_owned());

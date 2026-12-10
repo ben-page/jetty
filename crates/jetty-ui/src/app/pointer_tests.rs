@@ -1276,3 +1276,45 @@ fn a_plain_drag_still_copies_a_stream() {
         }]
     );
 }
+
+/// A double click at `p` on terminal 1: two presses within the multi-click
+/// window, in one frame.
+fn double_click(app: &mut ClientApp, p: egui::Pos2) {
+    let press = |pressed| egui::Event::PointerButton {
+        pos: p,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    app.feed(vec![press(true), press(false), press(true)]);
+}
+
+#[test]
+fn a_double_click_asks_for_the_word_with_the_configured_word_chars() {
+    use jetty_protocol::{Pos, ScreenView, SpanKind};
+    let mut app = stacked_with_panel();
+    app.settings.selection.word_chars = "_".to_owned();
+    let inner = app.pane_rects(term(1)).0;
+    double_click(&mut app, pos2(inner.left() + 4.0, inner.top() + 8.0));
+    let spans: Vec<_> = app
+        .take_sent()
+        .into_iter()
+        .filter_map(|m| match m {
+            ClientMsg::Span {
+                at,
+                kind,
+                word_chars,
+                ..
+            } => Some((at, kind, word_chars)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        spans,
+        [(
+            Pos::new(ScreenView::Primary, 0, 0),
+            SpanKind::Word,
+            "_".to_owned()
+        )]
+    );
+}

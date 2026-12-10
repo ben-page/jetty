@@ -49,7 +49,10 @@ impl ClientApp {
     pub(super) fn end_stale_select_mode(&mut self) {
         let Some(mode) = &self.select else { return };
         let focused = self.ctx.input(|i| i.focused);
-        let view = self.terms.get(&mode.term).map(mark_view);
+        let view = self
+            .terms
+            .get(&mode.term)
+            .map(|v| mark_view(v, &self.settings.selection.word_chars));
         if select_mode_ends(
             mode,
             self.key_target(),
@@ -76,7 +79,7 @@ impl ClientApp {
         };
         let input = MarkInput {
             bindings: &self.bindings,
-            view: mark_view(v),
+            view: mark_view(v, &self.settings.selection.word_chars),
             now: self.ctx.input(|i| i.time),
         };
         let outcome = mode.key(ev, &input);
@@ -102,7 +105,10 @@ impl ClientApp {
         if mode.anchor.is_some() && self.selection.is_none() {
             mode.anchor = None;
         }
-        let outcome = mode.on_view(&mark_view(v), self.ctx.input(|i| i.time));
+        let outcome = mode.on_view(
+            &mark_view(v, &self.settings.selection.word_chars),
+            self.ctx.input(|i| i.time),
+        );
         self.carry_out_select(term, outcome);
     }
 
@@ -118,7 +124,7 @@ impl ClientApp {
             return;
         };
         let now = self.ctx.input(|i| i.time);
-        let outcome = mode.tick(&mark_view(v), now);
+        let outcome = mode.tick(&mark_view(v, &self.settings.selection.word_chars), now);
         let deadline = mode.deadline();
         self.carry_out_select(term, outcome);
         if let Some(at) = deadline {
@@ -138,7 +144,7 @@ impl ClientApp {
         let Some(v) = self.terms.get(&term) else {
             return;
         };
-        let outcome = mode.viewport_moved(&mark_view(v));
+        let outcome = mode.viewport_moved(&mark_view(v, &self.settings.selection.word_chars));
         self.carry_out_select(term, outcome);
     }
 
@@ -203,8 +209,8 @@ impl ClientApp {
     }
 }
 
-/// What select mode reads of `v`.
-fn mark_view(v: &TermView) -> MarkView<'_> {
+/// What select mode reads of `v`, with the configured word characters.
+fn mark_view<'a>(v: &'a TermView, word_chars: &'a str) -> MarkView<'a> {
     MarkView {
         row_starts: &v.row_starts,
         cols: v.grid.cols(),
@@ -212,6 +218,7 @@ fn mark_view(v: &TermView) -> MarkView<'_> {
         display_offset: v.display_offset,
         history: v.history,
         oldest: v.oldest,
+        word_chars,
     }
 }
 
@@ -272,6 +279,7 @@ mod tests {
             display_offset: 0,
             history: 0,
             oldest: p(0, 0),
+            word_chars: "",
         };
         let v = Some(&view);
         assert!(!select_mode_ends(&mode, Some(t(1)), v, false, true, false));

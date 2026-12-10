@@ -167,6 +167,26 @@ impl TermView {
         pos_at(&self.row_starts, self.grid.cols(), row, col)
     }
 
+    /// `span`, a word around `click`, less one trailing `.`, `:` or `,`: the
+    /// end of a sentence or a list, not part of the path or URL before it.
+    /// Kept when the word is that one character, when `click` is on it, or
+    /// when the viewport does not show it.
+    #[must_use]
+    pub fn trim_word_end(&self, span: PosRange, click: Pos) -> PosRange {
+        let end = span.end;
+        if end <= span.start || end == click || end.offset == 0 {
+            return span;
+        }
+        let trailing = cell_of(end, &self.row_starts, self.grid.cols())
+            .and_then(|(row, col)| self.grid.row(row).get(usize::from(col)))
+            .is_some_and(|c| matches!(c.text.as_str(), "." | ":" | ","));
+        if trailing {
+            PosRange::new(span.start, Pos::new(end.screen, end.line, end.offset - 1))
+        } else {
+            span
+        }
+    }
+
     /// Whether `sel` still names the text it was made on once update `u` is
     /// applied (`self` still holds the state before `u`): an empty selection
     /// (a click) survives anything on its screen; any other follows

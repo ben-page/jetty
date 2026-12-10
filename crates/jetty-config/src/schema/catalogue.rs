@@ -12,6 +12,7 @@ use serde::de::DeserializeOwned;
 
 use crate::schema::edit::{SettingEdit, SettingValue};
 use crate::schema::schemes;
+use crate::schema::selection::MAX_WORD_CHARS_BYTES;
 use crate::schema::settings::{
     ACTIVITY_PANEL_WIDTH_MAX, ACTIVITY_PANEL_WIDTH_MIN, MAX_FONT_SIZE, MAX_OPACITY, MAX_SCROLLBACK,
     MAX_STATUS_SECS, MIN_FONT_SIZE, MIN_OPACITY, Settings, emoji_font_or_default,
@@ -123,6 +124,11 @@ pub enum Kind {
     /// The name of a profile: [`SettingValue::Str`]; empty means the first
     /// profile.
     Profile,
+    /// Free text: [`SettingValue::Str`], at most `max_bytes` bytes.
+    Text {
+        /// Longest value the loader accepts, in bytes.
+        max_bytes: usize,
+    },
 }
 
 /// One single-value setting.
@@ -394,6 +400,23 @@ static ENTRIES: &[Entry] = &[
         previews: false,
         read: |s| int(s.scrollback_lines),
         write: |s, v| set_int(&mut s.scrollback_lines, v),
+    },
+    Entry {
+        key: "selection.word_chars",
+        category: Category::Terminal,
+        label: "Word characters",
+        hint: Some("Besides letters and digits, what a double-click word takes in"),
+        kind: Kind::Text {
+            max_bytes: MAX_WORD_CHARS_BYTES,
+        },
+        applies: Applies::Now,
+        previews: false,
+        read: |s| SettingValue::Str(s.selection.word_chars.clone()),
+        write: |s, v| {
+            if let SettingValue::Str(chars) = v {
+                s.selection.word_chars.clone_from(chars);
+            }
+        },
     },
     Entry {
         key: "shell_integration.enabled",

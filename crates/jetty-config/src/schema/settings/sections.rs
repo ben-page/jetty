@@ -10,6 +10,7 @@ use super::problem::Problem;
 use crate::schema::keys;
 use crate::schema::notifications::{NotificationSettings, TraySettings};
 use crate::schema::profiles::{self, Profile, default_profiles};
+use crate::schema::selection::SelectionSettings;
 
 /// The rules a table's values keep by themselves. Every table has its own
 /// check: the loader runs it on the table alone, and [`Settings::problems`]
@@ -545,6 +546,16 @@ impl Check for NotificationSettings {}
 
 impl Check for TraySettings {}
 
+impl Check for SelectionSettings {
+    /// `word_chars` longer than a word-span request can carry.
+    fn problems(&self) -> Vec<Problem> {
+        self.word_chars_problem()
+            .map(|why| Problem::new(why).at("word_chars"))
+            .into_iter()
+            .collect()
+    }
+}
+
 /// All user settings. Every field is optional in the file; missing ones take
 /// their defaults, and unknown keys are errors. [`load`](crate::load) reads each top-level
 /// key by itself.
@@ -600,6 +611,8 @@ pub struct Settings {
     pub tray: TraySettings,
     /// The GPU a window asks for (`[gpu]`).
     pub gpu: GpuSettings,
+    /// Selections (`[selection]`).
+    pub selection: SelectionSettings,
 }
 
 impl Default for Settings {
@@ -627,6 +640,7 @@ impl Default for Settings {
             notifications: NotificationSettings::default(),
             tray: TraySettings::default(),
             gpu: GpuSettings::default(),
+            selection: SelectionSettings::default(),
         }
     }
 }
@@ -700,6 +714,7 @@ impl Settings {
             notifications,
             tray,
             gpu,
+            selection,
         } = self;
         let mut out = Vec::new();
         let mut add = |key, ps: Vec<Problem>| out.extend(ps.into_iter().map(|p| (key, p)));
@@ -725,6 +740,7 @@ impl Settings {
         add("notifications", notifications.problems());
         add("tray", tray.problems());
         add("gpu", gpu.problems());
+        add("selection", selection.problems());
         if let Some((pair, ps)) = Pair::ALL.iter().find_map(|r| {
             let ps = r.check(self);
             (!ps.is_empty()).then_some((r, ps))

@@ -43,6 +43,7 @@ fn other_value(entry: &Entry, s: &Settings) -> SettingValue {
         }
         (Kind::Font { .. }, _) => str_value("Jetty Test Font"),
         (Kind::Profile, _) => str_value(&s.profiles.last().unwrap().name),
+        (Kind::Text { .. }, _) => str_value("_-"),
         (kind, v) => panic!("{}: {v:?} is not a {kind:?} value", entry.key),
     }
 }
@@ -131,7 +132,11 @@ fn numeric_ranges_match_the_loader() {
                 SettingValue::Float(min - step),
                 SettingValue::Float(max + step),
             ),
-            Kind::Switch | Kind::Choice(_) | Kind::Font { .. } | Kind::Profile => continue,
+            Kind::Switch
+            | Kind::Choice(_)
+            | Kind::Font { .. }
+            | Kind::Profile
+            | Kind::Text { .. } => continue,
         };
         checked += 1;
         for v in [&min, &max] {
@@ -152,6 +157,27 @@ fn numeric_ranges_match_the_loader() {
         }
     }
     assert!(checked > 0, "no numeric entry was checked");
+}
+
+#[test]
+fn text_limits_match_the_loader() {
+    let mut checked = 0;
+    for e in entries() {
+        let Kind::Text { max_bytes } = e.kind else {
+            continue;
+        };
+        checked += 1;
+        let longest = str_value(&"-".repeat(max_bytes));
+        let s = load_with(e, &longest).unwrap_or_else(|err| panic!("{}: {err}", e.key));
+        assert_eq!(e.read(&s), longest, "{} reads back", e.key);
+        let over = str_value(&"-".repeat(max_bytes + 1));
+        assert!(
+            load_with(e, &over).is_err(),
+            "{} over the limit loads",
+            e.key
+        );
+    }
+    assert!(checked > 0, "no text entry was checked");
 }
 
 #[test]

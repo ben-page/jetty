@@ -11,6 +11,7 @@ mod keys;
 mod notifications;
 mod profiles;
 mod schemes;
+mod selection;
 mod settings;
 
 pub use catalogue::{Applies, Category, Entry, Kind, entries, entry};
@@ -26,6 +27,7 @@ pub use profiles::{
     ProfileSplit, default_profiles, profile_bindings,
 };
 pub use schemes::{SCHEME_NAMES, scheme};
+pub use selection::{DEFAULT_WORD_CHARS, MAX_WORD_CHARS_BYTES, SelectionSettings};
 pub(crate) use settings::parse;
 pub use settings::{
     ACTIVITY_PANEL_WIDTH_MAX, ACTIVITY_PANEL_WIDTH_MIN, ActivityPanelSettings, ColorScheme,

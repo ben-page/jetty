@@ -15,7 +15,10 @@ use super::{ClientApp, Confirmed, CopyTarget, Dialog};
 use crate::menus::Command;
 use crate::palette::{ActionSource, Palette, PaletteContext, PaletteSource};
 use crate::profiles::{launch_spec, reopen_launch, split_launch};
-use crate::selection::{SelKind, Selection, WORD_CHARS};
+use crate::selection::{SelKind, Selection};
+
+// A loaded `[selection] word_chars` always fits a `Span` request.
+const _: () = assert!(jetty_config::MAX_WORD_CHARS_BYTES <= jetty_protocol::MAX_WORD_CHARS);
 
 impl ClientApp {
     /// Carries out a command from a menu, the tab bar or a shortcut.
@@ -287,8 +290,9 @@ impl ClientApp {
         });
     }
 
-    /// Asks the server for the word around `at`; [`ClientApp::pending_span`]
-    /// remembers which answer is wanted.
+    /// Asks the server for the word around `at` with the configured word
+    /// characters (the loader caps them to fit the request);
+    /// [`ClientApp::pending_span`] remembers which answer is wanted.
     pub(super) fn request_span(&mut self, term: TerminalId, at: Pos) {
         let request = self.next_request;
         self.next_request = request.wrapping_add(1);
@@ -298,7 +302,7 @@ impl ClientApp {
             request,
             at,
             kind: SpanKind::Word,
-            word_chars: WORD_CHARS.to_owned(),
+            word_chars: self.settings.selection.word_chars.clone(),
         });
     }
 

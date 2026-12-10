@@ -208,6 +208,35 @@ fn sel_range_clips_at_the_viewport() {
 }
 
 #[test]
+fn a_word_loses_one_trailing_full_stop_colon_or_comma() {
+    let span = |a, b| PosRange::new(p(8, a), p(8, b));
+    for (text, end, want) in [
+        ("x.rs.", 4, 3),
+        ("ab:  ", 2, 1),
+        ("ab,  ", 2, 1),
+        // Only one.
+        ("a..  ", 2, 1),
+        // Not at the end.
+        ("a:b.c", 4, 4),
+    ] {
+        let v = view_with(&["", "", text]);
+        assert_eq!(
+            v.trim_word_end(span(0, end), p(8, 0)),
+            span(0, want),
+            "{text}"
+        );
+    }
+    let v = view_with(&["", "", "x.rs."]);
+    // A click on the full stop itself keeps it.
+    assert_eq!(v.trim_word_end(span(0, 4), p(8, 4)), span(0, 4));
+    // A one-cell word is left alone.
+    assert_eq!(v.trim_word_end(span(4, 4), p(8, 4)), span(4, 4));
+    // An end the viewport does not show is left alone.
+    let off = PosRange::new(p(8, 0), p(9, 2));
+    assert_eq!(v.trim_word_end(off, p(8, 0)), off);
+}
+
+#[test]
 fn sel_range_of_a_block_keeps_each_corners_column() {
     let s = sel(p(7, 3), p(8, 1), SelKind::Block);
     let got = sel_range(&s, &starts(), 5).unwrap();
