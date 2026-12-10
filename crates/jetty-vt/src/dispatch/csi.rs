@@ -1,5 +1,7 @@
 //! The CSI table, matched on marker, intermediates and final byte.
 
+use std::num::NonZeroU16;
+
 use super::modes;
 use crate::ops::keyboard::KittySetMode;
 use crate::ops::{
@@ -75,13 +77,13 @@ pub(super) fn dispatch(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
 }
 
 /// Parameter `i` read as a count: 0 or missing means 1.
-fn count(seq: &Sequence<'_>, i: usize) -> u16 {
-    seq.params.value_or(i, 1)
+fn count(seq: &Sequence<'_>, i: usize) -> NonZeroU16 {
+    NonZeroU16::new(seq.params.value(i)).unwrap_or(NonZeroU16::MIN)
 }
 
 /// Parameter `i` read as a 1-based row or column, where 0 or missing means 1, returned 0-based.
 fn coordinate(seq: &Sequence<'_>, i: usize) -> u16 {
-    count(seq, i) - 1
+    count(seq, i).get() - 1
 }
 
 /// DECSTBM, `CSI Pt ; Pb r`: the 1-based margins, returned 0-based. A missing or 0 top is the first row; a missing

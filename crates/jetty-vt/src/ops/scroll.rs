@@ -1,5 +1,7 @@
 //! Index, reverse index, scrolling and margins.
 
+use std::num::NonZeroU16;
+
 use crate::ops::{Ctx, cursor};
 use crate::state::DecMode;
 
@@ -29,14 +31,16 @@ pub(crate) fn reverse_index(ctx: &mut Ctx<'_>) {
 }
 
 /// Scrolls the region up `n` rows (SU). The cursor and the pending wrap stay.
-pub(crate) fn up(ctx: &mut Ctx<'_>, n: u16) {
+pub(crate) fn up(ctx: &mut Ctx<'_>, n: NonZeroU16) {
+    let n = n.get();
     let screen = ctx.screen();
     let blank = screen.blank();
     screen.grid.scroll_up(screen.margins.region(), n, blank);
 }
 
 /// Scrolls the region down `n` rows (SD). The cursor and the pending wrap stay.
-pub(crate) fn down(ctx: &mut Ctx<'_>, n: u16) {
+pub(crate) fn down(ctx: &mut Ctx<'_>, n: NonZeroU16) {
+    let n = n.get();
     let screen = ctx.screen();
     let blank = screen.blank();
     screen.grid.scroll_down(screen.margins.region(), n, blank);

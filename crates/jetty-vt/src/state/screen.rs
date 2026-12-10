@@ -10,10 +10,17 @@ use crate::grid::{Cell, Grid, GridCursor, StyleId};
 
 /// The cursor: where text goes and how it is drawn into cells.
 ///
-/// Its fields are private so that its rules hold in one place: every move clears a pending wrap except a tab's
-/// ([`tab_to`](Self::tab_to)), a wrap becomes pending only when printing reaches the last column
-/// ([`advance`](Self::advance)), and the pen and the erase style change together. The cursor does not know the
-/// screen's size: the caller keeps the place it gives on the screen.
+/// Its fields are private so that its rules hold in one place:
+/// - the moves [`move_to`](Self::move_to), [`move_to_row`](Self::move_to_row) and
+///   [`move_to_col`](Self::move_to_col) clear a pending wrap, and a tab ([`tab_to`](Self::tab_to)) keeps it;
+/// - printing ([`advance`](Self::advance)) makes a wrap pending when it passes the last column; no move does;
+/// - the pen and the erase style change together ([`set_pens`](Self::set_pens));
+/// - the methods that put back a saved place or follow a resize carry the pending wrap with the place:
+///   [`restore_wrap_and_pens`](Self::restore_wrap_and_pens) takes the saved one, [`follow_grid`](Self::follow_grid)
+///   the one the grid's resize gave, [`follow_column_resize`](Self::follow_column_resize) keeps it only on the last
+///   column, and [`follow_rows_moved`](Self::follow_rows_moved) changes only the row.
+///
+/// The cursor does not know the screen's size: the caller keeps the place it gives on the screen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Cursor {
     row: u16,
@@ -300,8 +307,7 @@ mod tests {
         let mut screen = screen(5, 2);
         put(&mut screen, 0, 'a');
         put(&mut screen, 1, 'b');
-        screen.cursor.row = 1;
-        screen.cursor.col = 3;
+        screen.cursor = Cursor::at(1, 3, false);
         screen.linefeed();
         assert_eq!(
             (screen.grid.text(0), screen.grid.text(1)),
@@ -316,20 +322,21 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["a"]
         );
-        assert_eq!((screen.cursor.row, screen.cursor.col), (1, 3));
+        assert_eq!((screen.cursor.row(), screen.cursor.col()), (1, 3));
     }
 
     #[test]
     fn linefeed_inside_the_region_and_on_the_last_row_below_it() {
         let mut screen = screen(5, 4);
         screen.margins = Margins { top: 0, bottom: 1 };
-        screen.cursor.row = 0;
+        screen.cursor = Cursor::at(0, 0, false);
         screen.linefeed();
-        assert_eq!(screen.cursor.row, 1);
-        screen.cursor.row = 3;
+        assert_eq!(screen.cursor.row(), 1);
+        screen.cursor = Cursor::at(3, 0, false);
         screen.linefeed();
         assert_eq!(
-            screen.cursor.row, 3,
+            screen.cursor.row(),
+            3,
             "the last row below the region does not move"
         );
     }
@@ -337,29 +344,33 @@ mod tests {
     #[test]
     fn cr_and_bs_clear_pending_wrap() {
         let mut screen = screen(5, 2);
-        screen.cursor.col = 4;
-        screen.cursor.pending_wrap = true;
+        screen.cursor = Cursor::at(0, 4, true);
         screen.backspace();
-        assert_eq!((screen.cursor.col, screen.cursor.pending_wrap), (3, false));
-        screen.cursor.pending_wrap = true;
+        assert_eq!(
+            (screen.cursor.col(), screen.cursor.pending_wrap()),
+            (3, false)
+        );
+        screen.cursor = Cursor::at(0, 3, true);
         screen.carriage_return();
-        assert_eq!((screen.cursor.col, screen.cursor.pending_wrap), (0, false));
+        assert_eq!(
+            (screen.cursor.col(), screen.cursor.pending_wrap()),
+            (0, false)
+        );
         screen.backspace();
-        assert_eq!(screen.cursor.col, 0);
+        assert_eq!(screen.cursor.col(), 0);
     }
 
     // Ruling (design 6.1): a line feed ends the pending wrap, so the next print does not wrap again.
     #[test]
     fn linefeed_and_pending_wrap() {
         let mut screen = screen(5, 2);
-        screen.cursor.col = 4;
-        screen.cursor.pending_wrap = true;
+        screen.cursor = Cursor::at(0, 4, true);
         screen.linefeed();
         assert_eq!(
             (
-                screen.cursor.row,
-                screen.cursor.col,
-                screen.cursor.pending_wrap
+                screen.cursor.row(),
+                screen.cursor.col(),
+                screen.cursor.pending_wrap()
             ),
             (1, 4, false)
         );
@@ -371,16 +382,14 @@ mod tests {
     fn wrap_line_on_the_last_row_below_the_region_does_not_wrap() {
         let mut screen = screen(5, 4);
         screen.margins = Margins { top: 0, bottom: 1 };
-        screen.cursor.row = 3;
-        screen.cursor.col = 4;
-        screen.cursor.pending_wrap = true;
+        screen.cursor = Cursor::at(3, 4, true);
         screen.wrap_line();
         assert!(!screen.grid.rows()[3].wraps());
         assert_eq!(
             (
-                screen.cursor.row,
-                screen.cursor.col,
-                screen.cursor.pending_wrap
+                screen.cursor.row(),
+                screen.cursor.col(),
+                screen.cursor.pending_wrap()
             ),
             (3, 0, false)
         );
@@ -403,15 +412,14 @@ mod tests {
     #[test]
     fn wrap_line_marks_the_row_and_starts_the_next() {
         let mut screen = screen(5, 2);
-        screen.cursor.col = 4;
-        screen.cursor.pending_wrap = true;
+        screen.cursor = Cursor::at(0, 4, true);
         screen.wrap_line();
         assert!(screen.grid.rows()[0].wraps());
         assert_eq!(
             (
-                screen.cursor.row,
-                screen.cursor.col,
-                screen.cursor.pending_wrap
+                screen.cursor.row(),
+                screen.cursor.col(),
+                screen.cursor.pending_wrap()
             ),
             (1, 0, false)
         );

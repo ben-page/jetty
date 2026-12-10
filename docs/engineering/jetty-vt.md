@@ -28,7 +28,7 @@ Each layer uses only the layers to its right.
   decodes their arguments; it does no work of a sequence and frames a few payloads. `Sequence` and `Params` stay in
   `parser` and `dispatch`. Dispatch decodes:
   - counts (CUU, CUD, CUF, CUB, CNL, CPL, VPR, HPR, CHT, CBT, SU, SD, ICH, DCH, IL, DL, ECH, REP and the kitty pop):
-    a `u16` where 0 or missing is 1; the op applies any clamp to the screen or line;
+    a `NonZeroU16`, so 0 or missing is 1 and no op sees 0; the op applies any clamp to the screen or line;
   - positions (CHA, HPA, VPA, CUP, HVP, DECSTBM): 1-based parameters, 0 or missing 1, passed 0-based; DECSTBM's
     bottom is `None` when missing or 0, and the op reads `None` or a row past the screen as the last row;
   - selectors, as the op they pick: `CSI J`, `CSI K`, `CSI g`, `CSI n` (5 and 6), `CSI t` (18, and 22 and 23 with
@@ -72,10 +72,13 @@ over the screens. Input goes the other way: `encode_key`, `encode_paste`, `encod
   field, so a field added to either does not compile until its reset says what RIS does with it.
 - **`input` and `query` take the narrowest state they need** (`&Modes`, `KittyFlags`, `&Screens`), not `State`, so they
   cannot change anything and are tested without a terminal.
-- **`Cursor` keeps its rules behind private fields**: every move clears a pending wrap except a tab's
-  (`Cursor::tab_to`), a wrap becomes pending only when printing passes the last column (`Cursor::advance`), and the
-  pen and erase style change together (`Cursor::set_pens`). The cursor does not know the screen's size, so callers
-  clamp the place they give it (`ops::cursor::go_to`).
+- **`Cursor` keeps its rules behind private fields**: the moves (`move_to`, `move_to_row`, `move_to_col`) clear a
+  pending wrap and a tab (`tab_to`) keeps it; printing (`advance`) makes a wrap pending when it passes the last
+  column, and no move does; the pen and erase style change together (`set_pens`). The methods that put back a saved
+  place or follow a resize carry the pending wrap with the place: `restore_wrap_and_pens` takes the saved one,
+  `follow_grid` the one the grid's resize gave, `follow_column_resize` keeps it only on the last column, and
+  `follow_rows_moved` changes only the row. The cursor does not know the screen's size, so callers clamp the place
+  they give it (`ops::cursor::go_to`).
 - **The public API is one curated list** in `lib.rs`; everything else is `pub(crate)` or private.
 
 ## Invariants

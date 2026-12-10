@@ -1,5 +1,7 @@
 //! Cursor motion, save and restore.
 
+use std::num::NonZeroU16;
+
 use crate::ops::Ctx;
 use crate::state::{DecMode, SavedCursor, Screen};
 
@@ -74,17 +76,20 @@ pub(crate) fn restore_cursor(ctx: &mut Ctx<'_>) {
 }
 
 /// Moves the cursor up `n` rows (CUU), stopping at the top margin when the cursor is at or below it.
-pub(crate) fn up(ctx: &mut Ctx<'_>, n: u16) {
+pub(crate) fn up(ctx: &mut Ctx<'_>, n: NonZeroU16) {
+    let n = n.get();
     move_up(ctx.screen(), n);
 }
 
 /// Moves the cursor down `n` rows (CUD), stopping at the bottom margin when the cursor is at or above it.
-pub(crate) fn down(ctx: &mut Ctx<'_>, n: u16) {
+pub(crate) fn down(ctx: &mut Ctx<'_>, n: NonZeroU16) {
+    let n = n.get();
     move_down(ctx.screen(), n);
 }
 
 /// Moves the cursor down `n` rows (VPR), past the bottom margin, keeping the column.
-pub(crate) fn row_relative(ctx: &mut Ctx<'_>, n: u16) {
+pub(crate) fn row_relative(ctx: &mut Ctx<'_>, n: NonZeroU16) {
+    let n = n.get();
     let origin = origin(ctx);
     let screen = ctx.screen();
     let relative = if origin {
@@ -103,28 +108,32 @@ fn set_col(screen: &mut Screen, col: u16) {
 }
 
 /// Moves the cursor right `n` columns (CUF, HPR), stopping at the last column.
-pub(crate) fn forward(ctx: &mut Ctx<'_>, n: u16) {
+pub(crate) fn forward(ctx: &mut Ctx<'_>, n: NonZeroU16) {
+    let n = n.get();
     let screen = ctx.screen();
     let col = screen.cursor.col().saturating_add(n);
     set_col(screen, col);
 }
 
 /// Moves the cursor left `n` columns (CUB), stopping at column 0.
-pub(crate) fn backward(ctx: &mut Ctx<'_>, n: u16) {
+pub(crate) fn backward(ctx: &mut Ctx<'_>, n: NonZeroU16) {
+    let n = n.get();
     let screen = ctx.screen();
     let col = screen.cursor.col().saturating_sub(n);
     set_col(screen, col);
 }
 
 /// Moves down `n` rows as [`down`] does, then to column 0 (CNL).
-pub(crate) fn next_line(ctx: &mut Ctx<'_>, n: u16) {
+pub(crate) fn next_line(ctx: &mut Ctx<'_>, n: NonZeroU16) {
+    let n = n.get();
     let screen = ctx.screen();
     move_down(screen, n);
     screen.cursor.move_to_col(0);
 }
 
 /// Moves up `n` rows as [`up`] does, then to column 0 (CPL).
-pub(crate) fn previous_line(ctx: &mut Ctx<'_>, n: u16) {
+pub(crate) fn previous_line(ctx: &mut Ctx<'_>, n: NonZeroU16) {
+    let n = n.get();
     let screen = ctx.screen();
     move_up(screen, n);
     screen.cursor.move_to_col(0);

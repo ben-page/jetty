@@ -4,6 +4,7 @@
 //! of an erased span loses its other half too, and erasing a row's last column ends its soft wrap. Shell marks
 //! stay. ED 0, EL 0 and ECH clear a pending wrap; ED 1, EL 1 and EL 2 keep it.
 
+use std::num::NonZeroU16;
 use std::ops::Range;
 
 use crate::ops::Ctx;
@@ -57,7 +58,8 @@ pub(crate) fn erase_line(ctx: &mut Ctx<'_>) {
 }
 
 /// Erases `count` characters from the cursor without moving it (ECH); a count past the line erases to its end.
-pub(crate) fn erase_chars(ctx: &mut Ctx<'_>, count: u16) {
+pub(crate) fn erase_chars(ctx: &mut Ctx<'_>, count: NonZeroU16) {
+    let count = count.get();
     let screen = ctx.screen();
     let (_, cols) = dimensions(screen);
     let (row, col) = (screen.cursor.row(), screen.cursor.col());

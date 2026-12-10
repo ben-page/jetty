@@ -1,5 +1,7 @@
 //! Tab stops and tabbing.
 
+use std::num::NonZeroU16;
+
 use crate::ops::Ctx;
 use crate::state::Screen;
 
@@ -37,7 +39,8 @@ pub(crate) fn set_tab_stop(ctx: &mut Ctx<'_>) {
 }
 
 /// Moves forward by `n` tab stops (CHT), stopping early at the last column.
-pub(crate) fn forward_tab(ctx: &mut Ctx<'_>, n: u16) {
+pub(crate) fn forward_tab(ctx: &mut Ctx<'_>, n: NonZeroU16) {
+    let n = n.get();
     let screen = ctx.screen();
     for _ in 0..n {
         let before = screen.cursor.col();
@@ -50,7 +53,8 @@ pub(crate) fn forward_tab(ctx: &mut Ctx<'_>, n: u16) {
 
 /// Moves back by `n` tab stops (CBT), stopping early at column 0. Clears the pending wrap, which xterm's
 /// `TabToPrevStop` leaves (principle 3: a wrap pending off the last column would wrap from mid-line).
-pub(crate) fn backward_tab(ctx: &mut Ctx<'_>, n: u16) {
+pub(crate) fn backward_tab(ctx: &mut Ctx<'_>, n: NonZeroU16) {
+    let n = n.get();
     let screen = ctx.screen();
     for _ in 0..n {
         let before = screen.cursor.col();

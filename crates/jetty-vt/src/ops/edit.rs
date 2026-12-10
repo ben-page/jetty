@@ -4,6 +4,8 @@
 //! by an edit loses its other half too. Edits clear a pending wrap; line edits outside the scroll region do
 //! nothing at all.
 
+use std::num::NonZeroU16;
+
 use crate::grid::{Cell, CellKind, StyleId};
 use crate::ops::{Ctx, cursor, print};
 use crate::state::{DecMode, Screen, State};
@@ -21,14 +23,16 @@ pub(crate) fn make_room(screen: &mut Screen, cells: u16) {
 
 /// Inserts `n` blank characters at the cursor (ICH), clamped to the line; what is pushed past the last column is
 /// lost.
-pub(crate) fn insert_chars(ctx: &mut Ctx<'_>, n: u16) {
+pub(crate) fn insert_chars(ctx: &mut Ctx<'_>, n: NonZeroU16) {
+    let n = n.get();
     let screen = ctx.screen();
     insert_blanks(screen, n);
     screen.cursor.clear_pending_wrap();
 }
 
 /// Deletes `n` characters at the cursor (DCH), clamped to the line; the rest of the line moves left.
-pub(crate) fn delete_chars(ctx: &mut Ctx<'_>, n: u16) {
+pub(crate) fn delete_chars(ctx: &mut Ctx<'_>, n: NonZeroU16) {
+    let n = n.get();
     let screen = ctx.screen();
     let (row, col) = (screen.cursor.row(), screen.cursor.col());
     let n = n.min(screen.grid.size().cols() - col);
@@ -43,18 +47,21 @@ pub(crate) fn delete_chars(ctx: &mut Ctx<'_>, n: u16) {
 }
 
 /// Inserts `n` blank lines at the cursor row (IL), pushing the rows below it toward the bottom margin.
-pub(crate) fn insert_lines(ctx: &mut Ctx<'_>, n: u16) {
+pub(crate) fn insert_lines(ctx: &mut Ctx<'_>, n: NonZeroU16) {
+    let n = n.get();
     edit_lines(ctx.screen(), n, Direction::Insert);
 }
 
 /// Deletes `n` lines at the cursor row (DL), pulling the rows below it up from the bottom margin.
-pub(crate) fn delete_lines(ctx: &mut Ctx<'_>, n: u16) {
+pub(crate) fn delete_lines(ctx: &mut Ctx<'_>, n: NonZeroU16) {
+    let n = n.get();
     edit_lines(ctx.screen(), n, Direction::Delete);
 }
 
 /// Prints the last printed character `n` more times (REP). It does nothing unless a character was printed right
 /// before.
-pub(crate) fn repeat(ctx: &mut Ctx<'_>, n: u16) {
+pub(crate) fn repeat(ctx: &mut Ctx<'_>, n: NonZeroU16) {
+    let n = n.get();
     let state = &mut *ctx.state;
     if let Some(c) = state.last_printed.take()
         && matches!(width(c), Some(Width::Narrow | Width::Wide))

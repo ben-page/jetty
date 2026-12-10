@@ -1,5 +1,7 @@
 //! modifyOtherKeys and the kitty keyboard flags.
 
+use std::num::NonZeroU16;
+
 use crate::config::ReplyKind;
 use crate::ops::Ctx;
 use crate::state::{KittyFlags, ModifyOtherKeys};
@@ -58,7 +60,8 @@ pub(crate) fn kitty_push(ctx: &mut Ctx<'_>, flags: KittyFlags) {
 }
 
 /// Pops `n` entries off the kitty flags stack (`CSI < n u`).
-pub(crate) fn kitty_pop(ctx: &mut Ctx<'_>, n: u16) {
+pub(crate) fn kitty_pop(ctx: &mut Ctx<'_>, n: NonZeroU16) {
+    let n = n.get();
     if !kitty_enabled(ctx) {
         return;
     }
