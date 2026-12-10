@@ -93,6 +93,29 @@ mkdir -p "$STUBS/bin"; printf '#!/usr/bin/env bash\necho no\n' > "$STUBS/bin/log
 # The refusals before the build read the screen lock through loginctl: every test sees the unlocked one.
 export PATH="$STUBS/bin:$PATH"
 
+# The reference tools, pinned in bench-common.sh (read from there, so the tests follow a pin change). Stub tools under
+# $BENCH_TOOLS print the pinned versions; the vtebench checkout is a directory whose `.git/head` the stub git below
+# reports (a throwaway repository cannot hold the pinned commit); the test file is the real one, made once by
+# bench-setup.sh's own generator and hard-linked into each setup.
+pin() { grep -E "^$1=" "$HERE/scripts/bench-common.sh" | head -1 | cut -d= -f2; }
+P_ALA="$(pin PIN_ALACRITTY)"; P_HYP="$(pin PIN_HYPERFINE)"; P_VTE="$(pin PIN_VTEBENCH)"
+P_SIZE="$(pin PIN_DATA_SIZE)"; P_SHA="$(pin PIN_DATA_SHA256)"
+eval "$(sed -n '/^make_data() {/,/^}/p' "$HERE/scripts/bench-setup.sh")"
+make_data "$TMP/data.txt"
+REAL_GIT="$(command -v git)"
+printf '#!/usr/bin/env bash\nif [ "${1:-}" = -C ] && [ "${3:-}" = rev-parse ] && [ "${4:-}" = HEAD ] && [ "$(basename "$2")" = vtebench ]; then cat "$2/.git/head"; exit 0; fi\nexec %s "$@"\n' "$REAL_GIT" > "$STUBS/bin/git"
+chmod +x "$STUBS/bin/git"
+# stub_tool NAME VERSION: an executable that prints `NAME VERSION` for --version.
+stub_tool() { printf '#!/bin/sh\necho "%s %s"\n' "$1" "$2" > "$BENCH_TOOLS/tools/bin/$1"; chmod +x "$BENCH_TOOLS/tools/bin/$1"; }
+# pinned_tools: BENCH_TOOLS holding every reference tool on its pin.
+pinned_tools() {
+  BENCH_TOOLS="$T/bench-tools"; inside "$BENCH_TOOLS"; mkdir -p "$BENCH_TOOLS/tools/bin" "$BENCH_TOOLS/vtebench/.git" "$BENCH_TOOLS/vtebench/benchmarks" "$BENCH_TOOLS/vtebench/target/release"
+  stub_tool alacritty "$P_ALA"; stub_tool hyperfine "$P_HYP"
+  echo "$P_VTE" > "$BENCH_TOOLS/vtebench/.git/head"; : > "$BENCH_TOOLS/vtebench/target/release/vtebench"; chmod +x "$BENCH_TOOLS/vtebench/target/release/vtebench"
+  ln "$TMP/data.txt" "$BENCH_TOOLS/spike-100mb.txt"
+  export BENCH_TOOLS
+}
+
 # A fresh repo R with a clean tree. Sets the environment every test shares; individual tests override it.
 setup() {
   T="$TMP/$1"; R="$T/jetty"; inside "$R"; mkdir -p "$R" "$T/env"
@@ -103,7 +126,7 @@ setup() {
   git -C "$R" add .gitignore scripts; git -C "$R" commit -q --no-verify -m one
   SHA="$(git -C "$R" rev-parse HEAD)"
   ORDER_LOG="$T/order.log"; STUB_ENV_DIR="$T/env"; BUILD_MARKER="$T/built"; PREFLIGHT_LOG="$T/preflight.log"
-  : > "$ORDER_LOG"; : > "$PREFLIGHT_LOG"
+  : > "$ORDER_LOG"; : > "$PREFLIGHT_LOG"; pinned_tools
   echo "0.10 0.10 0.10" > "$T/load.ok"; echo "9.00 9.00 9.00" > "$T/load.high"; echo performance > "$T/governor"
   export ORDER_LOG STUB_ENV_DIR BUILD_MARKER PREFLIGHT_LOG
   export RELEASE_GATE_IDLE="$STUBS/idle.sh" RELEASE_GATE_SLICE="$STUBS/slice.sh" RELEASE_GATE_LATENCY="$STUBS/latency.sh"
@@ -299,6 +322,40 @@ t_default_inhibitor_is_kde_inhibit_when_present() {
   setup w; unset RELEASE_GATE_INHIBIT; PATH="$STUBS/inh:$PATH" gate
   [ $rc -eq 0 ] && [ "$(cat "$INHIBIT_ARGS_FILE")" = "--power --screenSaver sleep infinity" ] \
     && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc args=$(cat "$INHIBIT_ARGS_FILE" 2>&1)"
+}
+
+# The reference tools are checked before the build: each way of being off the pins refuses with exit 2, names the tool
+# with what was found and the pin, and points at scripts/bench-setup.sh.
+t_refuses_reference_tools_off_the_pins() {
+  local msg="" n=0 case_ want
+  for case_ in "alacritty|alacritty: found 0.16.0, pinned $P_ALA" "hyperfine|hyperfine: found no version" "hyperfine-missing|hyperfine: missing" \
+               "vtebench|vtebench: found commit 0123456789012345678901234567890123456789, pinned $P_VTE" "data-truncated|data: found 1000 bytes, pinned $P_SIZE" \
+               "data-edited|data: found sha256 " "data-missing|data: missing"; do
+    n=$((n+1)); setup "x$n"
+    case "${case_%%|*}" in
+      alacritty) stub_tool alacritty 0.16.0 ;;
+      hyperfine) printf '#!/bin/sh\nexit 1\n' > "$BENCH_TOOLS/tools/bin/hyperfine" ;;
+      hyperfine-missing) rm "$BENCH_TOOLS/tools/bin/hyperfine" ;;
+      vtebench) echo 0123456789012345678901234567890123456789 > "$BENCH_TOOLS/vtebench/.git/head" ;;
+      data-truncated) rm "$BENCH_TOOLS/spike-100mb.txt"; head -c 1000 "$TMP/data.txt" > "$BENCH_TOOLS/spike-100mb.txt" ;;
+      data-edited) rm "$BENCH_TOOLS/spike-100mb.txt"; { head -c "$((P_SIZE - 1))" "$TMP/data.txt"; printf X; } > "$BENCH_TOOLS/spike-100mb.txt" ;;
+      data-missing) rm "$BENCH_TOOLS/spike-100mb.txt" ;;
+    esac
+    want="${case_#*|}"; gate
+    { refused && grep -qF "$want" <<<"$ERR_TXT" && grep -q 'scripts/bench-setup.sh' <<<"$ERR_TXT"; } || msg+=" [${case_%%|*} rc=$rc err=$ERR_TXT]"
+  done
+  [ -z "$msg" ] && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "$msg"
+}
+t_names_every_offending_tool_at_once() {
+  setup y; stub_tool alacritty 0.16.0; rm "$BENCH_TOOLS/tools/bin/hyperfine"; gate
+  refused && grep -q '^alacritty: ' <<<"$ERR_TXT" && grep -q '^hyperfine: ' <<<"$ERR_TXT" \
+    && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc err=$ERR_TXT"
+}
+t_env_txt_names_the_reference_versions() {
+  setup z; gate
+  [ $rc -eq 0 ] && grep -qx "alacritty: $P_ALA" "$RUN/env.txt" && grep -qx "hyperfine: $P_HYP" "$RUN/env.txt" \
+    && grep -qx "vtebench commit: $P_VTE" "$RUN/env.txt" && grep -qx "test file: $P_SIZE bytes, sha256 $P_SHA" "$RUN/env.txt" \
+    && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc env=$(cat "$RUN/env.txt")"
 }
 
 for t in $(declare -F | awk '$3 ~ /^t_/ {print $3}'); do "$t"; done

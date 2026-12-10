@@ -129,14 +129,16 @@ t_int_exits_130_and_cleans_up() { probe_signal ${FUNCNAME[0]} INT; probe_result 
 # A throwaway copy of the scripts with nothing built, as release-gate.test.sh's `setup` makes, and empty tool directories.
 # The two scripts run below reach `require` before they start any process, so no window can open.
 t_missing_requirement_leaves_no_temp_dir() {
-  local d="$TMP/mr" s rc out msg=""
-  mkdir -p "$d/repo" "$d/tmp" "$d/bench" "$d/bin"; inside "$d/repo"
+  local d="$TMP/mr" s rc out msg="" want
+  mkdir -p "$d/repo" "$d/tmp" "$d/tools" "$d/bin"; inside "$d/repo"
   git -C "$d/repo" init -q -b main; cp -r "$HERE/scripts" "$d/repo/"; rm -rf "$d/repo/scripts/tests"
-  for s in bench-idle-mem.sh "profile-windowed.sh cat"; do
+  # A missing reference tool names bench-setup.sh; a missing Jetty binary names the build.
+  for s in "bench-idle-mem.sh|bench-setup.sh" "profile-windowed.sh cat|cargo build"; do
+    want="${s#*|}"; s="${s%%|*}"
     # shellcheck disable=SC2086 # the entry is a script and its arguments
-    out="$(cd "$d/repo" && env -i PATH="/usr/bin:/bin" HOME="$d" TMPDIR="$d/tmp" SPIKE_BENCH="$d/bench" SPIKE_BIN="$d/bin" \
+    out="$(cd "$d/repo" && env -i PATH="/usr/bin:/bin" HOME="$d" TMPDIR="$d/tmp" BENCH_TOOLS="$d/tools" SPIKE_BIN="$d/bin" \
       GIT_CEILING_DIRECTORIES="$TMP" timeout 30 bash scripts/${s%% *} ${s#"${s%% *}"} 2>&1 </dev/null)"; rc=$?
-    [ $rc -ne 0 ] && [ $rc -ne 124 ] && grep -q '^missing:' <<<"$out" && [ -z "$(ls -A "$d/tmp")" ] \
+    [ $rc -ne 0 ] && [ $rc -ne 124 ] && grep -q "^missing:.*$want" <<<"$out" && [ -z "$(ls -A "$d/tmp")" ] \
       || msg+=" [$s rc=$rc tmp=$(ls -A "$d/tmp" | head -3 | tr '\n' ' ') out=$(head -c 200 <<<"$out")]"
     rm -rf "${d:?}/tmp"; mkdir -p "$d/tmp"
   done

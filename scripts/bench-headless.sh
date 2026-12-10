@@ -14,7 +14,8 @@ A="${A:?set A=<path to a jetty-drainbench binary>}"
 B="${B:-}"
 ROUNDS="${ROUNDS:-5}"
 MAX_SECS="${MAX_SECS:-3}"
-require "$VTE_BIN" "$DATA" "$A" ${B:+"$B"}
+require_tools "$VTE_BIN" "$DATA"
+require "$A" ${B:+"$B"}
 if [ -n "${CASES:-}" ]; then
   read -r -a CASE_LIST <<<"$CASES"
 else

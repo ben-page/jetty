@@ -14,7 +14,8 @@
 # Usage: scripts/bench-idle-mem.sh   (env: COLS=103 ROWS=28 ALLOW_NOISY=1 MAX_LOAD=1.0 IDLE_AGENT=1 TRAY_RUNS=0)
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/bench-common.sh"
-require "$ALACRITTY" "$JETTY" "$JETTY_SERVER"
+require_tools "$ALACRITTY"
+require "$JETTY" "$JETTY_SERVER"
 
 cpu_secs() { awk -v hz="$(getconf CLK_TCK)" '{ print ($14 + $15) / hz }' "/proc/$1/stat"; }
 rss_bytes() { awk '/VmRSS/ { print $2 * 1024 }' "/proc/$1/status" 2>/dev/null || true; }

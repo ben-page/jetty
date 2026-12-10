@@ -24,11 +24,12 @@ if [ "${CALLGRAPH:-}" = 1 ]; then
   fi
   record_args+=(--call-graph dwarf)
 fi
-require "$DRAINBENCH" "$DATA"
+require "$DRAINBENCH"
+require_tools "$DATA"
 if [ "$CASE" = cat ]; then
   work=(--cmd "cat $DATA $DATA $DATA")
 else
-  require "$VTE_BIN" "$VTE_BENCHMARKS/$CASE"
+  require_tools "$VTE_BIN" "$VTE_BENCHMARKS/$CASE"
   work=(--cmd "$VTE_BIN --max-secs $MAX_SECS -b $VTE_BENCHMARKS/$CASE --dat $PROFILE/headless-$CASE.dat")
 fi
 mkdir -p "$PROFILE"

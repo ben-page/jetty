@@ -25,11 +25,12 @@ if [ "${CALLGRAPH:-}" = 1 ]; then
   fi
   record_args+=(--call-graph dwarf)
 fi
-require "$JETTY" "$JETTY_SERVER" "$DATA"
+require "$JETTY" "$JETTY_SERVER"
+require_tools "$DATA"
 if [ "$CASE" = cat ]; then
   work="cat $DATA $DATA $DATA"
 else
-  require "$VTE_BIN" "$VTE_BENCHMARKS/$CASE"
+  require_tools "$VTE_BIN" "$VTE_BENCHMARKS/$CASE"
   work="$VTE_BIN --max-secs $MAX_SECS -b $VTE_BENCHMARKS/$CASE --dat $PROFILE/windowed-$CASE.dat"
 fi
 mkdir -p "$PROFILE"

@@ -11,8 +11,10 @@
 #   checkout the script lives in (as the gate scripts do), so run it from that checkout's own copy.
 # Refuses (exit 2, before building anything): uncommitted changes, REFRESH_HZ unset or empty, ALLOW_NOISY=1
 #   (a noisy run is not gate-grade; use the individual scripts for those), being run from inside a different git
-#   checkout than the script's own, a CPU governor other than `performance`, a locked screen (checked last, so a
-#   refused run builds nothing).
+#   checkout than the script's own, a CPU governor other than `performance`, a locked screen, and reference tools
+#   (Alacritty, hyperfine, vtebench, the 100 MB test file) that are missing or off the pins in bench-common.sh: it
+#   names each with what it found and points to scripts/bench-setup.sh, which installs them (the pin check is last,
+#   so a refused run builds nothing).
 # Before each gate it waits up to RELEASE_GATE_LOAD_WAIT seconds (default 300, polling every 10 s) for the 1-minute
 # load average to fall under MAX_LOAD (default 1.0), then runs the preflight (governor, load, screen lock).
 # Gate outcomes: exit 0 is PASS only with the gate's pass line present and no fail line (slice `PASS: every case`,
@@ -21,7 +23,7 @@
 #   after a stop are NOT RUN. The summary is printed and written in every case.
 # Exit:  0 all gates pass · 1 a gate failed · 2 refused, preflight refused, build failed or a gate reported an
 #   unfit environment · 130 cancelled (Ctrl-C) · 143 a gate was terminated
-# Environment: REFRESH_HZ (required), MAX_LOAD, GOVERNOR_FILE, LOADAVG_FILE (as in bench-common.sh), and for tests:
+# Environment: REFRESH_HZ (required), BENCH_TOOLS (the reference tools; default <primary clone>/target/bench-tools), MAX_LOAD, GOVERNOR_FILE, LOADAVG_FILE (as in bench-common.sh), and for tests:
 #   RELEASE_GATE_IDLE, RELEASE_GATE_SLICE, RELEASE_GATE_LATENCY   paths of the gate scripts
 #   RELEASE_GATE_BUILD      build command (default: cargo build --release --workspace)
 #   RELEASE_GATE_PREFLIGHT  command run before each gate (default: bench-common.sh's `preflight`, in a subshell)
@@ -59,6 +61,10 @@ GOV="$(cat "${GOVERNOR_FILE:-/sys/devices/system/cpu/cpu0/cpufreq/scaling_govern
 [ "$GOV" = performance ] || { echo "release-gate: CPU governor is '$GOV', not 'performance'; set it before a release gate" >&2; exit 2; }
 LOCK="$(loginctl show-session "${XDG_SESSION_ID:-}" -p LockedHint --value 2>/dev/null || true)"
 [ "$LOCK" = no ] || { echo "release-gate: the screen is locked or its state is unknown (LockedHint='$LOCK'); unlock it and keep it unlocked" >&2; exit 2; }
+# The reference tools must be exactly the pinned ones (bench-common.sh's check_pins names each that is not). BENCH_TOOLS
+# is where scripts/bench-setup.sh installed them.
+( BENCH_HEADLESS=1 BENCH_NO_OUT=1; source "$SCRIPTS/bench-common.sh"; check_pins ) \
+  || { echo "release-gate: the reference tools above are missing or off their pins; run scripts/bench-setup.sh" >&2; exit 2; }
 
 IDLE="${RELEASE_GATE_IDLE:-$SCRIPTS/bench-idle-mem.sh}"
 SLICE="${RELEASE_GATE_SLICE:-$SCRIPTS/bench-slice.sh}"

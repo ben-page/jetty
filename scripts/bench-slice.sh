@@ -43,7 +43,8 @@ run_bounded() {
 
 run_all() {
   local cases t term a
-  require "$ALACRITTY" "$HYPERFINE" "$DATA" "$VTE_BIN" "$VTE_BENCHMARKS" "$JETTY" "$JETTY_SERVER"
+  require_tools "$ALACRITTY" "$HYPERFINE" "$DATA" "$VTE_BIN" "$VTE_BENCHMARKS"
+  require "$JETTY" "$JETTY_SERVER"
   if [ "$SPIKE" = 1 ]; then require "$SPIKE_CLIENT" "$SPIKE_SERVER"; fi
   if [ -n "${CASES:-}" ]; then
     read -ra cases <<<"$CASES"
@@ -51,7 +52,7 @@ run_all() {
     mapfile -t cases < <(cd "$VTE_BENCHMARKS" && find . -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort)
   fi
   [ "${#cases[@]}" -gt 0 ] || { echo "no vtebench cases in $VTE_BENCHMARKS" >&2; exit 1; }
-  for t in "${cases[@]}"; do require "$VTE_BENCHMARKS/$t"; done
+  for t in "${cases[@]}"; do require_tools "$VTE_BENCHMARKS/$t"; done
   preflight
   rm -rf "${OUT:?}/tp" "$OUT"/vte-*.dat
   mkdir -p "$OUT/tp"

@@ -88,15 +88,15 @@ t_ab_refuses_unknown_base() {
 }
 
 # bench-headless.sh alternates the order per round (odd: A then B, even: B then A). Runs the real script against a
-# fake SPIKE_BENCH (a data file, a vtebench placeholder) and two stub drainbench binaries that log their invocations.
+# fake BENCH_TOOLS (a data file, a vtebench placeholder) and two stub drainbench binaries that log their invocations.
 t_headless_alternates_order_per_round() {
-  setup g; inside "$R"; SB="$TMP/g/spike-bench"; mkdir -p "$SB/vtebench/target/release" "$SB/vtebench/benchmarks"
+  setup g; inside "$R"; SB="$TMP/g/bench-tools"; mkdir -p "$SB/vtebench/target/release" "$SB/vtebench/benchmarks"
   echo data > "$SB/spike-100mb.txt"; : > "$SB/vtebench/target/release/vtebench"
   ORDER="$TMP/g/order.log"; : > "$ORDER"
   for x in a b; do
     printf '#!/usr/bin/env bash\necho %s >> "$ORDER_LOG"\necho "drain median 10.0 ms"\n' "$x" > "$TMP/g/drain-$x"; chmod +x "$TMP/g/drain-$x"
   done
-  OUT_TXT="$(cd "$R" && ORDER_LOG="$ORDER" SPIKE_BENCH="$SB" OUT="$TMP/g/out" A="$TMP/g/drain-a" B="$TMP/g/drain-b" CASES=cat ROUNDS=4 \
+  OUT_TXT="$(cd "$R" && ORDER_LOG="$ORDER" BENCH_TOOLS="$SB" OUT="$TMP/g/out" A="$TMP/g/drain-a" B="$TMP/g/drain-b" CASES=cat ROUNDS=4 \
     bash scripts/bench-headless.sh 2>&1)"; rc=$?
   [ $rc -eq 0 ] && [ "$(tr '\n' ' ' < "$ORDER")" = "a b b a a b b a " ] && grep -Eq '^cat +A= +10.0 ms .*B= +10.0 ms .*B/A= 1.00$' <<<"$OUT_TXT" \
     && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc order=$(tr '\n' ' ' < "$ORDER") out=$OUT_TXT"

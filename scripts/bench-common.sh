@@ -1,17 +1,30 @@
 # Shared setup for the slice benchmarks (sourced, not executed).
-# Locates the spike tools (git-ignored, in the main checkout) and the jetty release binaries,
-# and provides helpers to run jetty with a private XDG environment.
+# Locates the pinned reference tools (installed by scripts/bench-setup.sh into BENCH_TOOLS) and the jetty release
+# binaries, and provides helpers to run jetty with a private XDG environment. BENCH_HEADLESS=1 skips the private
+# environment; BENCH_NO_OUT=1 also skips creating OUT (for a caller that writes nowhere but BENCH_TOOLS).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MAIN="$(cd "$ROOT" && dirname "$(cd "$(git rev-parse --git-common-dir)" && pwd)")"
-SPIKE_BENCH="${SPIKE_BENCH:-$MAIN/spike/target/bench}"
 SPIKE_BIN="${SPIKE_BIN:-$MAIN/spike/target/release}"
-ALACRITTY="$SPIKE_BENCH/tools/bin/alacritty"
-HYPERFINE="$SPIKE_BENCH/tools/bin/hyperfine"
-DATA="$SPIKE_BENCH/spike-100mb.txt"
-VTE_BIN="$SPIKE_BENCH/vtebench/target/release/vtebench"
-VTE_BENCHMARKS="$SPIKE_BENCH/vtebench/benchmarks"
+# The reference tools: one directory shared by every worktree, outside spike/ (git-ignored under target/). The layout
+# is defined here and nowhere else: tools/bin/{alacritty,hyperfine} (cargo's --root), vtebench/ (a checkout of
+# PIN_VTEBENCH, built in place) and the test file.
+BENCH_TOOLS="${BENCH_TOOLS:-$MAIN/target/bench-tools}"
+ALACRITTY="$BENCH_TOOLS/tools/bin/alacritty"
+HYPERFINE="$BENCH_TOOLS/tools/bin/hyperfine"
+DATA="$BENCH_TOOLS/spike-100mb.txt"
+VTE_DIR="$BENCH_TOOLS/vtebench"
+VTE_BIN="$VTE_DIR/target/release/vtebench"
+VTE_BENCHMARKS="$VTE_DIR/benchmarks"
+# The pins: the only versions a release gate accepts. Change them here, run scripts/bench-setup.sh, and say why in the
+# commit. The test file is `cat`'s input; its bytes are fixed by `make_data` in bench-setup.sh.
+PIN_ALACRITTY=0.17.0
+PIN_HYPERFINE=2.0.0
+PIN_VTEBENCH_URL=https://github.com/alacritty/vtebench
+PIN_VTEBENCH=ead80032e57dee2e75f0b51f2ea67528647d9944
+PIN_DATA_SIZE=104857662
+PIN_DATA_SHA256=7cb09521659fa77b2a1aabf8783738d41e640dec049d95f1232268a199c4f533
 SPIKE_CLIENT="$SPIKE_BIN/spike_client"
 SPIKE_SERVER="$SPIKE_BIN/spike-server"
 JETTY="$ROOT/target/release/jetty"
@@ -24,14 +37,22 @@ COLS="${COLS:-103}"
 ROWS="${ROWS:-28}"
 JETTY_GRID="--grid ${COLS}x${ROWS}"
 
-# require FILE...: stop unless every file exists. Each script names the files it needs.
+# require FILE...: stop unless every file exists (a Jetty binary or another build product). Each script names the files
+# it needs.
 require() {
   local f
   for f in "$@"; do
     [ -e "$f" ] || { echo "missing: $f (build jetty with 'cargo build --release --workspace')" >&2; exit 1; }
   done
 }
-mkdir -p "$OUT"
+# require_tools FILE...: the same for the reference tools, which bench-setup.sh installs.
+require_tools() {
+  local f
+  for f in "$@"; do
+    [ -e "$f" ] || { echo "missing: $f (install the reference tools with scripts/bench-setup.sh)" >&2; exit 1; }
+  done
+}
+[ -n "${BENCH_NO_OUT:-}" ] || mkdir -p "$OUT"
 
 # Windows must be able to reach the compositor even though XDG_RUNTIME_DIR is replaced.
 if [ -n "${WAYLAND_DISPLAY:-}" ] && [ "${WAYLAND_DISPLAY#/}" = "$WAYLAND_DISPLAY" ] && [ -n "${XDG_RUNTIME_DIR:-}" ]; then
@@ -174,12 +195,75 @@ spike_server_start() {
   return 1
 }
 
+# tool_version TOOL: the version number TOOL's own `--version` reports (`alacritty 0.17.0` gives 0.17.0); nothing when
+# the tool is missing or the call fails.
+tool_version() {
+  local out v
+  out="$("$1" --version 2>/dev/null)" || return 0
+  read -r _ v _ <<<"$out"
+  echo "$v"
+}
+# vte_head: the commit checked out in the vtebench directory; nothing unless it is a checkout of its own (a bare
+# `git rev-parse` there would find the enclosing repository's HEAD).
+vte_head() {
+  [ -e "$VTE_DIR/.git" ] || return 0
+  git -C "$VTE_DIR" rev-parse HEAD 2>/dev/null || true
+}
+# data_size, data_sha256: the test file's size and sha256 (nothing when it is missing).
+data_size() { [ -f "$DATA" ] && stat -c %s "$DATA" || true; }
+data_sha256() { [ -f "$DATA" ] && { sha256sum "$DATA" | cut -d' ' -f1; } || true; }
+
+# pin_status TOOL: nothing when TOOL (alacritty, hyperfine, vtebench or data) is on its pin, else one line naming what
+# was found and the pin.
+pin_status() {
+  local found
+  case "$1" in
+    alacritty | hyperfine)
+      local var="PIN_${1^^}" binvar="${1^^}"
+      local bin="${!binvar}"
+      [ -x "$bin" ] || { echo "$1: missing (pinned ${!var})"; return 0; }
+      found="$(tool_version "$bin")"
+      [ "$found" = "${!var}" ] || echo "$1: found ${found:-no version (--version failed)}, pinned ${!var}" ;;
+    vtebench)
+      found="$(vte_head)"
+      if [ -z "$found" ]; then echo "vtebench: no checkout at $VTE_DIR (pinned $PIN_VTEBENCH)"
+      elif [ "$found" != "$PIN_VTEBENCH" ]; then echo "vtebench: found commit $found, pinned $PIN_VTEBENCH"
+      elif [ ! -x "$VTE_BIN" ] || [ ! -d "$VTE_BENCHMARKS" ]; then echo "vtebench: $PIN_VTEBENCH is checked out but not built"
+      fi ;;
+    data)
+      found="$(data_size)"
+      if [ -z "$found" ]; then echo "data: missing $DATA"
+      elif [ "$found" != "$PIN_DATA_SIZE" ]; then echo "data: found $found bytes, pinned $PIN_DATA_SIZE"
+      else
+        found="$(data_sha256)"
+        [ "$found" = "$PIN_DATA_SHA256" ] || echo "data: found sha256 $found, pinned $PIN_DATA_SHA256"
+      fi ;;
+  esac
+  return 0
+}
+PIN_TOOLS=(alacritty hyperfine vtebench data)
+# check_pins: print each reference tool that is missing or off its pin (stderr) and return 1; return 0 when all four
+# are on their pins.
+check_pins() {
+  local t line bad=0
+  for t in "${PIN_TOOLS[@]}"; do
+    line="$(pin_status "$t")"
+    [ -z "$line" ] || { echo "$line" >&2; bad=1; }
+  done
+  return "$bad"
+}
+
 env_report() {
   echo "governor: $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || echo n/a)"
   echo "load average: $(cut -d' ' -f1-3 /proc/loadavg)"
   echo "kernel: $(uname -r)"
   echo "cpu: $(awk -F': ' '/model name/ { print $2; exit }' /proc/cpuinfo)"
   echo "session: ${XDG_SESSION_TYPE:-?} / ${XDG_CURRENT_DESKTOP:-?}"
+  local v
+  v="$(tool_version "$ALACRITTY")"; echo "alacritty: ${v:-not installed}"
+  v="$(tool_version "$HYPERFINE")"; echo "hyperfine: ${v:-not installed}"
+  echo "vtebench commit: $(vte_head | grep . || echo not installed)"
+  echo "test file: $(data_size | grep . || echo not installed) bytes, sha256 $(data_sha256 | grep . || echo n/a)"
 }
 
 # screen_lock_hint: loginctl's LockedHint for this session (`no` when unlocked). Empty when it
