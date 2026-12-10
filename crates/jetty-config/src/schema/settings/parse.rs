@@ -349,12 +349,14 @@ impl<'a> Loader<'a> {
                 }
                 self.fall_back(second);
             } else if self.sources[first as usize] == Source::File {
-                if let Some(e) = self.tied[first as usize].take() {
+                // `problems` is never empty here: `check` found the pair broken.
+                if let (Some(e), Some(shown)) = (self.tied[first as usize].take(), problems.first())
+                {
                     let p = Problem::new(format!(
                         "{} is not applied while {} has an error: {}",
                         first.name(),
                         second.name(),
-                        problems.first().map_or("", |p| p.message.as_str())
+                        shown.message
                     ));
                     self.invalid(&e, p);
                     self.tied[first as usize] = Some(e);

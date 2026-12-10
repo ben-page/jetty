@@ -268,12 +268,28 @@ mod tests {
 
     #[test]
     fn the_write_settings_doc_states_the_constants() {
-        // The doc says "2 s" and "three times"; these fail when a constant
-        // changes without it.
-        let doc = include_str!("write.rs");
-        assert!(doc.contains(&format!("bounded by {} s", LOCK_WAIT.as_secs())));
-        assert_eq!(ATTEMPTS, 3, "the doc says \"up to three times\"");
-        assert!(doc.contains("up to three times"));
+        // The doc is the `///` lines above `write_settings`, joined with
+        // spaces so a phrase wrapped across lines still matches.
+        let src = include_str!("write.rs");
+        let end = src.find("pub fn write_settings(").unwrap();
+        let doc = src[..end]
+            .lines()
+            .rev()
+            .skip(1)
+            .take_while(|l| l.starts_with("///"))
+            .map(|l| l.trim_start_matches("///").trim())
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let words = ["zero", "one", "two", "three", "four", "five"];
+        for needle in [
+            format!("bounded by {} s", LOCK_WAIT.as_secs()),
+            format!("up to {} times", words[ATTEMPTS]),
+        ] {
+            assert!(doc.contains(&needle), "the doc lacks {needle:?}: {doc}");
+        }
     }
 
     #[test]

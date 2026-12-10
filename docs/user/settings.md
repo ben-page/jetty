@@ -33,9 +33,9 @@ tray) saving at once both land; the file stays afterwards and is safe to leave i
 A dot marks a row you changed. A pill on a row says when it applies: "new terminals" or "after restart".
 
 The dialog edits every single-value setting. `[keys]`, `[[profiles]]`, `font.fallbacks` and `shell` stay in the file.
-When the file has errors, a banner at the top of the dialog lists the first ten, then "and N more", until a reload has none. Save still works
-beside an error elsewhere in the file, and that text is kept as it is. It is refused only when the file is not TOML,
-or when a table (or top-level setting) that the Save changes still has an error afterwards: fix that one in the file.
+When the file has errors, a banner at the top of the dialog lists the first ten, then "and N more", until a reload has
+none. Save still works beside an error elsewhere in the file, and that text is kept as it is. It is refused only when
+the file is not TOML, or when a table (or top-level setting) that the Save changes still has an error afterwards: fix that one in the file.
 
 Open config.toml opens the file in a new tab that runs `$VISUAL`, else `$EDITOR`, through your login shell. With
 neither set, the tab prints the path and stays at a shell. Limits: a non-interactive login shell reads `.zprofile` but
