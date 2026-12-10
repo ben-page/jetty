@@ -32,6 +32,9 @@ const THREAD_NAME: &str = "jetty-context";
 /// How long dropping the host waits for its thread: above the 2 s `git` timeout, so a lookup in progress ends first.
 const DEFAULT_STOP_WAIT: Duration = Duration::from_secs(3);
 
+/// The shortest refresh interval the host uses, so a provider answering "retry after 0" cannot spin it.
+const MIN_REFRESH: Duration = Duration::from_millis(1);
+
 /// Ends the thread's completion signal when the thread body returns or unwinds.
 struct Finished(#[allow(dead_code)] Sender<()>);
 
@@ -230,6 +233,10 @@ impl Host {
         sink: Arc<dyn ContextSink>,
         cfg: HostConfig,
     ) -> Self {
+        let cfg = HostConfig {
+            refresh_min: cfg.refresh_min.max(MIN_REFRESH),
+            ..cfg
+        };
         Self {
             providers,
             sink,
@@ -532,7 +539,7 @@ mod tests {
         ContextSink, ContextSpawner, GitContext, RepoId, TerminalContext, TerminalId,
     };
 
-    use super::{ContextHost, Finished, HostConfig, HostSpawner};
+    use super::{ContextHost, Finished, Host, HostConfig, HostSpawner, MIN_REFRESH, Resolved};
 
     /// Long enough that a missing message is a bug, not a slow machine.
     const WAIT: Duration = Duration::from_secs(5);
@@ -631,6 +638,23 @@ mod tests {
                 "the sink panics once"
             );
             self.inner.context(key, ctx);
+        }
+    }
+
+    /// Answers a fixed result for every folder.
+    struct Scripted(Result<Option<ContextFact>, ContextRetry>);
+
+    impl ContextProvider for Scripted {
+        fn id(&self) -> &'static str {
+            "scripted"
+        }
+
+        fn resolve(&mut self, _cwd: &str) -> Result<Option<ContextFact>, ContextRetry> {
+            self.0.clone()
+        }
+
+        fn watch(&self, _fact: &ContextFact) -> Vec<String> {
+            Vec::new()
         }
     }
 
@@ -1385,6 +1409,46 @@ mod tests {
             "drop waited out the stop time: {:?}",
             started.elapsed()
         );
+    }
+
+    fn provider(result: Result<Option<ContextFact>, ContextRetry>) -> Box<dyn ContextProvider> {
+        Box::new(Scripted(result))
+    }
+
+    fn retry(secs: u64) -> ContextRetry {
+        ContextRetry {
+            after: Duration::from_secs(secs),
+        }
+    }
+
+    fn quiet_sink() -> Arc<dyn ContextSink> {
+        Arc::new(ChannelSink(unbounded().0))
+    }
+
+    #[test]
+    fn with_several_providers_one_unknown_makes_the_answer_unknown_and_the_earliest_retry_wins() {
+        let providers = vec![
+            provider(Err(retry(100))),
+            provider(Err(retry(300))),
+            provider(Ok(Some(fact("a")))),
+        ];
+        let mut host = Host::new(providers, quiet_sink(), HostConfig::default());
+        let before = Instant::now();
+        let Resolved::Unknown(Some(at)) = host.resolve("/f/a") else {
+            panic!("one unknown provider must make the answer unknown");
+        };
+        assert!(
+            at >= before + Duration::from_secs(100) && at < before + Duration::from_secs(200),
+            "the retry is the shorter, 100 s: {:?}",
+            at.saturating_duration_since(before)
+        );
+    }
+
+    #[test]
+    fn a_zero_refresh_interval_is_floored() {
+        let cfg = HostConfig::new(Duration::from_millis(50), Duration::ZERO);
+        let host = Host::new(Vec::new(), quiet_sink(), cfg);
+        assert_eq!(host.cfg.refresh_min, MIN_REFRESH);
     }
 
     #[test]
