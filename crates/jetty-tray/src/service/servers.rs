@@ -18,7 +18,7 @@
 
 use std::collections::{HashSet, VecDeque};
 
-use jetty_protocol::TerminalId;
+use super::Subject;
 
 /// The most notifications of servers no longer current remembered for the close when the client goes away; the
 /// oldest goes first (it is the least likely to be on screen still).
@@ -27,14 +27,14 @@ const LEFTOVERS: usize = 64;
 /// The notification worker's answer to a show.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Answer {
-    /// Shown for `term` with `id` by `server`.
+    /// Shown for `subject` with `id` by `server`.
     Shown {
-        term: TerminalId,
+        subject: Subject,
         id: u32,
         server: String,
     },
     /// Not shown.
-    Failed { term: TerminalId },
+    Failed { subject: Subject },
 }
 
 /// What becomes of an answer.
@@ -42,15 +42,15 @@ pub(super) enum Answer {
 pub(super) enum Settled {
     /// Shown by the current server: tracked.
     Ours {
-        term: TerminalId,
+        subject: Subject,
         id: u32,
         server: String,
     },
     /// Shown by a server that has been replaced: never tracked; closed at that server only when the client goes
     /// away ([`Servers::leftovers`]).
-    Stale { term: TerminalId, id: u32 },
+    Stale { subject: Subject, id: u32 },
     /// Not shown.
-    Failed { term: TerminalId },
+    Failed { subject: Subject },
 }
 
 /// The current server, the replaced ones, the answers waiting for their server's takeover, and the notifications
@@ -125,13 +125,23 @@ impl Servers {
         let mut out = Vec::new();
         while let Some(a) = self.held.pop_front() {
             let settled = match a {
-                Answer::Failed { term } => Settled::Failed { term },
-                Answer::Shown { term, id, server } if Some(&server) == self.current.as_ref() => {
-                    Settled::Ours { term, id, server }
-                }
-                Answer::Shown { term, id, server } if self.past.contains(&server) => {
+                Answer::Failed { subject } => Settled::Failed { subject },
+                Answer::Shown {
+                    subject,
+                    id,
+                    server,
+                } if Some(&server) == self.current.as_ref() => Settled::Ours {
+                    subject,
+                    id,
+                    server,
+                },
+                Answer::Shown {
+                    subject,
+                    id,
+                    server,
+                } if self.past.contains(&server) => {
                     self.leave(id, &server);
-                    Settled::Stale { term, id }
+                    Settled::Stale { subject, id }
                 }
                 waiting @ Answer::Shown { .. } => {
                     self.held.push_front(waiting);
@@ -147,11 +157,15 @@ impl Servers {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::tid;
+    use crate::fixtures::tid as terminal;
+
+    fn tid(n: u64) -> Subject {
+        Subject::Terminal(terminal(n))
+    }
 
     fn shown(term: u64, id: u32, server: &str) -> Answer {
         Answer::Shown {
-            term: tid(term),
+            subject: tid(term),
             id,
             server: server.into(),
         }
@@ -159,7 +173,7 @@ mod tests {
 
     fn ours(term: u64, id: u32, server: &str) -> Settled {
         Settled::Ours {
-            term: tid(term),
+            subject: tid(term),
             id,
             server: server.into(),
         }
@@ -170,8 +184,8 @@ mod tests {
         let mut s = Servers::new(Some(":1.1".into()));
         assert_eq!(s.answer(shown(1, 1, ":1.1")), [ours(1, 1, ":1.1")]);
         assert_eq!(
-            s.answer(Answer::Failed { term: tid(2) }),
-            [Settled::Failed { term: tid(2) }]
+            s.answer(Answer::Failed { subject: tid(2) }),
+            [Settled::Failed { subject: tid(2) }]
         );
     }
 
@@ -180,7 +194,7 @@ mod tests {
         let mut s = Servers::new(Some(":1.1".into()));
         assert_eq!(s.answer(shown(1, 1, ":1.2")), []);
         // Whatever comes after it waits behind it, in order.
-        assert_eq!(s.answer(Answer::Failed { term: tid(2) }), []);
+        assert_eq!(s.answer(Answer::Failed { subject: tid(2) }), []);
         assert_eq!(s.answer(shown(3, 2, ":1.2")), []);
         // The old server leaving settles nothing; the new one taking over settles all three.
         assert_eq!(s.changed(None, &[]), []);
@@ -188,7 +202,7 @@ mod tests {
             s.changed(Some(":1.2".into()), &[]),
             [
                 ours(1, 1, ":1.2"),
-                Settled::Failed { term: tid(2) },
+                Settled::Failed { subject: tid(2) },
                 ours(3, 2, ":1.2"),
             ]
         );
@@ -202,7 +216,7 @@ mod tests {
         assert_eq!(
             s.answer(shown(1, 4, ":1.1")),
             [Settled::Stale {
-                term: tid(1),
+                subject: tid(1),
                 id: 4
             }]
         );
@@ -221,10 +235,10 @@ mod tests {
     fn what_still_waits_is_drained_in_order() {
         let mut s = Servers::new(None);
         assert_eq!(s.answer(shown(1, 1, ":1.2")), []);
-        assert_eq!(s.answer(Answer::Failed { term: tid(2) }), []);
+        assert_eq!(s.answer(Answer::Failed { subject: tid(2) }), []);
         assert_eq!(
             s.drain(),
-            [shown(1, 1, ":1.2"), Answer::Failed { term: tid(2) }]
+            [shown(1, 1, ":1.2"), Answer::Failed { subject: tid(2) }]
         );
         assert_eq!(s.drain(), []);
     }
@@ -239,7 +253,7 @@ mod tests {
         assert_eq!(
             s.answer(shown(1, 1, ":1.0")),
             [Settled::Stale {
-                term: tid(1),
+                subject: tid(1),
                 id: 1
             }]
         );
@@ -254,7 +268,7 @@ mod tests {
         assert_eq!(
             s.answer(shown(1, 1, ":1.1")),
             [Settled::Stale {
-                term: tid(1),
+                subject: tid(1),
                 id: 1
             }]
         );
@@ -270,7 +284,7 @@ mod tests {
         assert_eq!(
             s.answer(shown(1, 3, ":1.1")),
             [Settled::Stale {
-                term: tid(1),
+                subject: tid(1),
                 id: 3
             }]
         );

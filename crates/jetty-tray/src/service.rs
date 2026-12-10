@@ -15,6 +15,16 @@ mod follow;
 mod servers;
 mod worker;
 
+/// What a notification is about: the service tracks each by its subject.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Subject {
+    /// A terminal's notification.
+    Terminal(TerminalId),
+    /// The notice about the settings file.
+    #[allow(dead_code)] // constructed by the service from Task 3
+    Settings,
+}
+
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, TryRecvError, never, select};
@@ -543,10 +553,21 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
                 // follows; until then markup is assumed.
                 tracing::debug!("a capabilities answer from before a server change is dropped");
             }
-            NoteDone::Shown { term, id, server } => {
-                self.answered(Answer::Shown { term, id, server }, now);
+            NoteDone::Shown {
+                subject,
+                id,
+                server,
+            } => {
+                self.answered(
+                    Answer::Shown {
+                        subject,
+                        id,
+                        server,
+                    },
+                    now,
+                );
             }
-            NoteDone::Failed { term } => self.answered(Answer::Failed { term }, now),
+            NoteDone::Failed { subject } => self.answered(Answer::Failed { subject }, now),
         }
     }
 
@@ -554,8 +575,8 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
     fn answered(&mut self, a: Answer, now: Instant) {
         let Some(notes) = &mut self.notes else {
             // No client to trust an id from (unreachable: answers come from the current worker).
-            let (Answer::Shown { term, .. } | Answer::Failed { term }) = a;
-            self.policy.show_failed(term);
+            let (Answer::Shown { subject, .. } | Answer::Failed { subject }) = a;
+            self.show_failed(subject);
             return;
         };
         for s in notes.servers.answer(a) {
@@ -565,9 +586,13 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
 
     fn settle(&mut self, s: Settled, now: Instant) {
         match s {
-            Settled::Ours { term, id, server } => {
+            Settled::Ours {
+                subject,
+                id,
+                server,
+            } => {
                 let events = self.early.take(id, now);
-                if self.policy.shown(term, id) {
+                if self.shown(subject, id) {
                     for e in events {
                         self.note(e, now);
                     }
@@ -576,7 +601,7 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
                     notes.close(id, &server);
                 }
             }
-            Settled::Stale { term, id } => {
+            Settled::Stale { subject, id } => {
                 // A server that has been replaced gave this id: not tracked, so a click can never reveal through
                 // another server's notification of that number. The terminal's show is settled; the notification
                 // is closed at its server when the client goes away.
@@ -584,9 +609,28 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
                     id,
                     "a notification answered by a replaced server is not tracked"
                 );
-                self.policy.show_failed(term);
+                self.show_failed(subject);
             }
-            Settled::Failed { term } => self.policy.show_failed(term),
+            Settled::Failed { subject } => self.show_failed(subject),
+        }
+    }
+
+    /// Records that the notification for `subject` is on screen as `id`; false when it was withdrawn meanwhile.
+    fn shown(&mut self, subject: Subject, id: u32) -> bool {
+        match subject {
+            Subject::Terminal(term) => self.policy.shown(term, id),
+            Subject::Settings => {
+                tracing::debug!(id, "a settings notice is not tracked yet");
+                false
+            }
+        }
+    }
+
+    /// Settles the show for `subject` as failed.
+    fn show_failed(&mut self, subject: Subject) {
+        match subject {
+            Subject::Terminal(term) => self.policy.show_failed(term),
+            Subject::Settings => tracing::debug!("a settings notice could not be shown"),
         }
     }
 
@@ -692,7 +736,7 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
                         body,
                         urgency,
                     };
-                    if !notes.show(term, note) {
+                    if !notes.show(Subject::Terminal(term), note) {
                         self.policy.show_failed(term);
                     }
                 }

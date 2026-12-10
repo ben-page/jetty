@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{
     Receiver, RecvTimeoutError, Sender, TryRecvError, TrySendError, bounded, unbounded,
 };
-use jetty_protocol::TerminalId;
 
+use super::Subject;
 use super::servers::Servers;
 use crate::model::{Notification, NotificationEvent, Shown, TrayModel};
 use crate::ports::{NotificationClient, Notifier, TrayIcon};
@@ -24,7 +24,7 @@ const ICON_QUEUE: usize = 16;
 /// A call for the notification worker.
 enum NoteJob {
     Show {
-        term: TerminalId,
+        subject: Subject,
         note: Notification,
     },
     /// Close the notification `id` at `server`, the one that gave it.
@@ -42,15 +42,15 @@ pub(super) enum NoteDone {
     /// `generation` is the one the worker read them for: an answer read before the notification server changed
     /// may be the old server's.
     Markup { markup: bool, generation: u64 },
-    /// A notification for `term` was shown with `id` by `server` (the one that answered, which the loop compares
+    /// A notification for `subject` was shown with `id` by `server` (the one that answered, which the loop compares
     /// with the server it knows: see `servers.rs`).
     Shown {
-        term: TerminalId,
+        subject: Subject,
         id: u32,
         server: String,
     },
-    /// A notification for `term` could not be shown.
-    Failed { term: TerminalId },
+    /// A notification for `subject` could not be shown.
+    Failed { subject: Subject },
 }
 
 /// The thread that owns the [`Notifier`], and the events of its client.
@@ -133,10 +133,10 @@ impl NoteWorker {
         }
     }
 
-    /// Queues a notification for `term`; dropped with a warning when the server has fallen behind. Whether it
+    /// Queues a notification for `subject`; dropped with a warning when the server has fallen behind. Whether it
     /// was queued (if so, a `Shown` or `Failed` follows).
-    pub(super) fn show(&self, term: TerminalId, note: Notification) -> bool {
-        self.queue(NoteJob::Show { term, note })
+    pub(super) fn show(&self, subject: Subject, note: Notification) -> bool {
+        self.queue(NoteJob::Show { subject, note })
     }
 
     /// Asks for the capabilities of the notification server's `generation` (a new server has taken the name); a
@@ -241,7 +241,7 @@ fn serve_notes<N: Notifier>(
     let outdated = |answered: Option<u64>| answered != Some(wanted.load(Ordering::SeqCst));
     for job in jobs {
         match job {
-            NoteJob::Show { term, note } => {
+            NoteJob::Show { subject, note } => {
                 if retired.load(Ordering::SeqCst) {
                     continue;
                 }
@@ -252,7 +252,7 @@ fn serve_notes<N: Notifier>(
                     Ok(Shown { id, server }) => {
                         // Sent first, then the flag is read: see `NoteWorker::retire`.
                         let _ = done.send(NoteDone::Shown {
-                            term,
+                            subject,
                             id,
                             server: server.clone(),
                         });
@@ -263,7 +263,7 @@ fn serve_notes<N: Notifier>(
                     }
                     Err(e) => {
                         tracing::warn!(error = %e, "a notification could not be shown");
-                        let _ = done.send(NoteDone::Failed { term });
+                        let _ = done.send(NoteDone::Failed { subject });
                     }
                 }
             }
@@ -404,6 +404,7 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
     use crate::TrayError;
+    use jetty_protocol::TerminalId;
 
     /// A tray icon whose calls go to `calls`; each call first reports itself on `entered` and waits on `gate`.
     struct GatedIcon {
@@ -531,7 +532,7 @@ mod tests {
     fn a_show_answered_after_retirement_is_closed_at_the_server_that_answered() {
         let wait = Duration::from_secs(2);
         let (w, entered, gate_tx, closes) = gated();
-        assert!(w.show(TerminalId::from(1), note()));
+        assert!(w.show(Subject::Terminal(TerminalId::from(1)), note()));
         entered.recv_timeout(wait).unwrap(); // the server hangs inside this show
         assert_eq!(
             w.retire(),
@@ -549,7 +550,7 @@ mod tests {
     fn a_capabilities_request_is_not_dropped_by_a_full_queue() {
         let wait = Duration::from_secs(2);
         let (w, entered, gate_tx, closes) = gated();
-        let term = TerminalId::from(1);
+        let term = Subject::Terminal(TerminalId::from(1));
         assert!(w.show(term, note()));
         entered.recv_timeout(wait).unwrap(); // the server hangs inside this show
         for id in 0..NOTIFY_QUEUE {

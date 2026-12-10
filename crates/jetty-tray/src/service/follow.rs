@@ -32,14 +32,18 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
         let held = self.notes.as_mut().map(|w| w.servers.drain());
         for a in held.into_iter().flatten() {
             match a {
-                Answer::Shown { term, id, server } => {
+                Answer::Shown {
+                    subject,
+                    id,
+                    server,
+                } => {
                     // That server gave the id, so closing it there closes only this notification.
                     if let Some(notes) = &self.notes {
                         notes.close(id, &server);
                     }
-                    self.policy.show_failed(term);
+                    self.show_failed(subject);
                 }
-                Answer::Failed { term } => self.policy.show_failed(term),
+                Answer::Failed { subject } => self.show_failed(subject),
             }
         }
         // Notifications of servers no longer current: closed where they were shown, where nothing else has their id.
