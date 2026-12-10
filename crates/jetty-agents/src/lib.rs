@@ -35,7 +35,9 @@ pub use claude::hooks::{hook_settings_json, hooks_present, merge_hooks, reduce_h
 pub use claude::transcript::TranscriptParser;
 pub use claude::{ClaudeCodeAdapter, ClaudeConfig, encode_project_dir};
 pub use generic::GenericAdapter;
-pub use host::{AgentHost, AgentsError, POLL_INTERVAL, ProcessLookup, SystemProcesses};
+pub use host::{
+    AgentHost, AgentHostConfig, AgentsError, POLL_INTERVAL, ProcessLookup, SystemProcesses,
+};
 pub use service::{AgentCmd, AgentEvent, AgentService, AgentSink};
 
 /// How often the host sends [`AgentInput::Tick`](jetty_core::agent::AgentInput::Tick). The Claude

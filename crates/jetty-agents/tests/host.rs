@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use jetty_agents::{
-    AgentCmd, AgentEvent, AgentHost, AgentService, AgentSink, ClaudeCodeAdapter, ClaudeConfig,
-    GenericAdapter, ProcessLookup,
+    AgentCmd, AgentEvent, AgentHost, AgentHostConfig, AgentService, AgentSink, ClaudeCodeAdapter,
+    ClaudeConfig, GenericAdapter, ProcessLookup,
 };
 use jetty_core::agent::{
     ActivityEvent, AdapterId, AgentAdapter, AgentSessionId, CommandOutcome, ConsentChoiceCore,
@@ -97,6 +97,13 @@ fn procs(name: &str) -> FakeProcs {
 }
 
 /// A Claude config folder: `sessions/<pid>.json` names session `s-1` in `/w/p`, whose transcript
+/// Short intervals for every host the tests start.
+const SHORT: AgentHostConfig = AgentHostConfig::new(
+    Duration::from_millis(10),
+    Duration::from_millis(20),
+    Duration::from_millis(300),
+);
+
 /// `projects/-w-p/s-1.jsonl` exists and is empty.
 struct Fixture {
     dir: tempfile::TempDir,
@@ -136,16 +143,28 @@ impl Fixture {
         self.config.join("settings.json")
     }
 
+    /// A host with short intervals: no test waits on a default one.
     fn start(&self, store: &MemStore, hook_socket: Option<PathBuf>, procs: FakeProcs) -> Host {
+        self.start_with(store, hook_socket, procs, SHORT)
+    }
+
+    fn start_with(
+        &self,
+        store: &MemStore,
+        hook_socket: Option<PathBuf>,
+        procs: FakeProcs,
+        cfg: AgentHostConfig,
+    ) -> Host {
         let (tx, rx) = unbounded();
         let adapters: Vec<Arc<dyn AgentAdapter>> =
             vec![Arc::new(GenericAdapter::new()), Arc::new(self.adapter())];
-        let host = AgentHost::start_with_processes(
+        let host = AgentHost::start_with(
             adapters,
             Box::new(store.clone()),
             hook_socket,
             Arc::new(ChanSink(tx)),
             Box::new(procs),
+            cfg,
         )
         .unwrap();
         Host {
@@ -369,8 +388,8 @@ fn spoofed_app_without_local_process_reads_nothing() {
             name: "Claude Code".into(),
         }
     );
-    // Past one tick (2 s), when a monitor re-reads its pidfile.
-    let later = h.collect_for(Duration::from_secs(3));
+    // Past many ticks, when a monitor would have re-read its pidfile.
+    let later = h.collect_for(Duration::from_millis(300));
     assert!(
         later
             .iter()
@@ -713,12 +732,12 @@ fn hook_socket_rejects_oversize_and_slow_peers() {
     });
     h.expect("Detected", |e| matches!(e, AgentEvent::Detected { .. }));
 
-    // A silent peer, which speaks only after 3 s.
+    // A silent peer, which speaks only after the line timeout (300 ms).
     let silent_since = Instant::now();
     let mut slow = UnixStream::connect(&socket).unwrap();
     let late = hook_line(1, "s-late");
     let slow_peer = thread::spawn(move || {
-        thread::sleep(Duration::from_secs(3)); // simulates the slow peer
+        thread::sleep(Duration::from_millis(900)); // simulates the slow peer
         let _ = slow.write_all(late.as_bytes());
         slow.set_read_timeout(Some(WAIT)).unwrap();
         let mut buf = [0u8; 1];
@@ -732,7 +751,7 @@ fn hook_socket_rejects_oversize_and_slow_peers() {
     drop(quick);
     h.expect("Session s-quick", |e| session(e, "s-quick"));
     assert!(
-        silent_since.elapsed() < Duration::from_secs(2),
+        silent_since.elapsed() < Duration::from_millis(300),
         "the second peer waited for the silent one: {:?}",
         silent_since.elapsed()
     );
@@ -798,4 +817,17 @@ fn launch_plan_comes_from_the_named_adapter() {
             .launch_plan(&AdapterId::new("nobody").unwrap(), &req),
         None
     );
+}
+
+/// A zero interval is raised to a floor: the host neither spins on its timers nor stops
+/// answering.
+#[test]
+fn zero_intervals_do_not_spin() {
+    let fx = fixture();
+    let zero = AgentHostConfig::new(Duration::ZERO, Duration::ZERO, Duration::ZERO);
+    let mut h = fx.start_with(&MemStore::default(), None, procs("claude"), zero);
+    h.claude_in(1);
+    h.expect("Detected", |e| matches!(e, AgentEvent::Detected { .. }));
+    // A monitor is running, so both timers are live; the host still answers.
+    h.barrier();
 }

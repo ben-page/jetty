@@ -1,7 +1,7 @@
 //! The hook socket: `jetty-server hook` sends one line per hook event (D3).
 //!
 //! One accept thread; each connection gets a short thread of its own that checks the peer's user
-//! and reads one line of at most [`MAX_LINE`] bytes within [`LINE_TIMEOUT`] (standards §1.5), so a
+//! and reads one line of at most [`MAX_LINE`] bytes within the configured line timeout (standards §1.5), so a
 //! silent or slow peer never delays another.
 
 use std::io::{self, Read};
@@ -22,8 +22,8 @@ use crate::host::{AgentsError, HostMsg};
 
 /// Longest line accepted, newline excluded.
 const MAX_LINE: usize = 64 * 1024;
-/// A peer must send its whole line within this time.
-const LINE_TIMEOUT: Duration = Duration::from_secs(2);
+/// The default time a peer has to send its whole line.
+pub(crate) const HOOK_LINE_TIMEOUT: Duration = Duration::from_secs(2);
 /// Most connections read at once; more are closed at once.
 const MAX_CONNECTIONS: usize = 64;
 /// Pause after a failed `accept` (e.g. out of file descriptors).
@@ -40,7 +40,11 @@ pub(crate) struct HookListener {
 
 impl HookListener {
     /// Binds `path` and starts the accept thread; each valid line reaches `host`.
-    pub(crate) fn start(path: &Path, host: Sender<HostMsg>) -> Result<Self, AgentsError> {
+    pub(crate) fn start(
+        path: &Path,
+        host: Sender<HostMsg>,
+        line_timeout: Duration,
+    ) -> Result<Self, AgentsError> {
         let listener = Arc::new(listen_at(path).map_err(|source| AgentsError::Listen {
             path: path.to_path_buf(),
             source,
@@ -49,7 +53,7 @@ impl HookListener {
         let (l, s) = (Arc::clone(&listener), Arc::clone(&stop));
         let accept = thread::Builder::new()
             .name(THREAD_NAME.to_owned())
-            .spawn(move || accept_loop(&l, &host, &s))
+            .spawn(move || accept_loop(&l, &host, &s, line_timeout))
             .map_err(|source| AgentsError::Thread {
                 name: THREAD_NAME.to_owned(),
                 source,
@@ -85,7 +89,12 @@ impl Drop for Slot {
     }
 }
 
-fn accept_loop(listener: &Listener, host: &Sender<HostMsg>, stop: &AtomicBool) {
+fn accept_loop(
+    listener: &Listener,
+    host: &Sender<HostMsg>,
+    stop: &AtomicBool,
+    line_timeout: Duration,
+) {
     let live = Arc::new(AtomicUsize::new(0));
     loop {
         let conn = accept(listener);
@@ -105,7 +114,7 @@ fn accept_loop(listener: &Listener, host: &Sender<HostMsg>, stop: &AtomicBool) {
                     .name("jetty-agents-hook".to_owned())
                     .spawn(move || {
                         let _slot = slot;
-                        serve(&stream, &host);
+                        serve(&stream, &host, line_timeout);
                     });
                 if let Err(e) = spawned {
                     tracing::warn!(error = %e, "no thread for a hook connection; dropped");
@@ -120,12 +129,12 @@ fn accept_loop(listener: &Listener, host: &Sender<HostMsg>, stop: &AtomicBool) {
 }
 
 /// Reads one hook line from `stream` and hands it to the host.
-fn serve(stream: &Stream, host: &Sender<HostMsg>) {
+fn serve(stream: &Stream, host: &Sender<HostMsg>, line_timeout: Duration) {
     if !peer_is_us(stream) {
         tracing::warn!("refused a hook connection from another user");
         return;
     }
-    let Some(line) = read_line(stream) else {
+    let Some(line) = read_line(stream, line_timeout) else {
         tracing::debug!("hook connection dropped: no line within the limits");
         return;
     };
@@ -137,9 +146,9 @@ fn serve(stream: &Stream, host: &Sender<HostMsg>) {
 }
 
 /// One line (without its newline; end of stream also ends it) of at most [`MAX_LINE`] bytes,
-/// read within [`LINE_TIMEOUT`] in total; `None` if it is longer, slower, or the read fails.
-fn read_line(stream: &Stream) -> Option<Vec<u8>> {
-    let deadline = Instant::now() + LINE_TIMEOUT;
+/// read within `timeout` in total; `None` if it is longer, slower, or the read fails.
+fn read_line(stream: &Stream, timeout: Duration) -> Option<Vec<u8>> {
+    let deadline = Instant::now() + timeout;
     let mut line = Vec::new();
     let mut chunk = [0u8; 4096];
     loop {

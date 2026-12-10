@@ -27,14 +27,54 @@ use jetty_platform::PlatformError;
 use self::consent::Consent;
 use self::terminal::{Agent, Terminal, drive, guarded};
 use crate::files::Watch;
+use crate::hook_listener::HOOK_LINE_TIMEOUT;
 use crate::hook_listener::HookListener;
 use crate::service::{AgentCmd, AgentEvent, AgentService, AgentSink};
 use crate::{TICK_INTERVAL, settings_write};
 
 /// How often watched files are checked.
 pub const POLL_INTERVAL: Duration = Duration::from_millis(250);
+/// The shortest interval the host runs at: a zero one would make its timers fire without pause.
+const MIN_INTERVAL: Duration = Duration::from_millis(1);
 /// The host thread's name.
 const THREAD_NAME: &str = "jetty-agents";
+
+/// The agent host's intervals.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AgentHostConfig {
+    /// How often watched files are checked.
+    pub poll_interval: Duration,
+    /// How often the host sends `AgentInput::Tick`.
+    pub tick_interval: Duration,
+    /// How long a hook peer has to send its whole line.
+    pub hook_line_timeout: Duration,
+}
+
+impl AgentHostConfig {
+    /// A configuration polling every `poll_interval`, ticking every `tick_interval`, and giving a
+    /// hook peer `hook_line_timeout` for its line.
+    #[must_use]
+    pub const fn new(
+        poll_interval: Duration,
+        tick_interval: Duration,
+        hook_line_timeout: Duration,
+    ) -> Self {
+        Self {
+            poll_interval,
+            tick_interval,
+            hook_line_timeout,
+        }
+    }
+}
+
+impl Default for AgentHostConfig {
+    /// Polls every [`POLL_INTERVAL`] (250 ms), ticks every [`TICK_INTERVAL`] (2 s) and gives a
+    /// hook peer 2 s for its line.
+    fn default() -> Self {
+        Self::new(POLL_INTERVAL, TICK_INTERVAL, HOOK_LINE_TIMEOUT)
+    }
+}
 
 /// Why the agent host could not start.
 #[derive(Debug, thiserror::Error)]
@@ -109,32 +149,35 @@ impl AgentHost {
         hook_socket: Option<PathBuf>,
         sink: Arc<dyn AgentSink>,
     ) -> Result<Arc<Self>, AgentsError> {
-        Self::start_with_processes(
+        Self::start_with(
             adapters,
             consent,
             hook_socket,
             sink,
             Box::new(SystemProcesses),
+            AgentHostConfig::default(),
         )
     }
 
-    /// [`start`](Self::start) with the foreground processes from `processes`: the seam tests use
-    /// to put a claude in the foreground.
+    /// [`start`](Self::start) with the foreground processes from `processes` (the seam tests use
+    /// to put a claude in the foreground) and the intervals in `cfg`. An interval under 1 ms is
+    /// raised to 1 ms.
     ///
     /// # Errors
     /// As [`start`](Self::start).
-    pub fn start_with_processes(
+    pub fn start_with(
         adapters: Vec<Arc<dyn AgentAdapter>>,
         consent: Box<dyn ConsentStore + Send>,
         hook_socket: Option<PathBuf>,
         sink: Arc<dyn AgentSink>,
         processes: Box<dyn ProcessLookup>,
+        cfg: AgentHostConfig,
     ) -> Result<Arc<Self>, AgentsError> {
         let (tx, rx) = unbounded();
         let hooks = hook_socket
-            .map(|p| HookListener::start(&p, tx.clone()))
+            .map(|p| HookListener::start(&p, tx.clone(), cfg.hook_line_timeout.max(MIN_INTERVAL)))
             .transpose()?;
-        let host = HostThread::new(adapters.clone(), consent, sink, processes);
+        let host = HostThread::new(adapters.clone(), consent, sink, processes, cfg);
         thread::Builder::new()
             .name(THREAD_NAME.to_owned())
             .spawn(move || host.run(&rx))
@@ -177,6 +220,7 @@ struct HostThread {
     processes: Box<dyn ProcessLookup>,
     consent: Consent,
     terminals: HashMap<TerminalId, Terminal>,
+    cfg: AgentHostConfig,
 }
 
 impl HostThread {
@@ -185,6 +229,7 @@ impl HostThread {
         consent: Box<dyn ConsentStore + Send>,
         sink: Arc<dyn AgentSink>,
         processes: Box<dyn ProcessLookup>,
+        cfg: AgentHostConfig,
     ) -> Self {
         let generic = AdapterId::generic();
         adapters.sort_by_key(|a| a.id() == generic);
@@ -194,11 +239,16 @@ impl HostThread {
             processes,
             consent: Consent::new(consent),
             terminals: HashMap::new(),
+            cfg,
         }
     }
 
     fn run(mut self, rx: &Receiver<HostMsg>) {
-        let (poll, wake, idle) = (tick(POLL_INTERVAL), tick(TICK_INTERVAL), never());
+        let (poll, wake, idle) = (
+            tick(self.cfg.poll_interval.max(MIN_INTERVAL)),
+            tick(self.cfg.tick_interval.max(MIN_INTERVAL)),
+            never(),
+        );
         loop {
             // With no monitor running there is nothing to poll: the thread sleeps until a command.
             let busy = self.terminals.values().any(|t| t.agent.is_some());
@@ -451,5 +501,18 @@ impl HostThread {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_defaults_are_the_documented_intervals() {
+        let cfg = AgentHostConfig::default();
+        assert_eq!(cfg.poll_interval, Duration::from_millis(250));
+        assert_eq!(cfg.tick_interval, Duration::from_secs(2));
+        assert_eq!(cfg.hook_line_timeout, Duration::from_secs(2));
     }
 }
