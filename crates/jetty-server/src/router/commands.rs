@@ -3,13 +3,13 @@
 use std::panic::{self, AssertUnwindSafe};
 
 use jetty_core::{DEFAULT_TITLE, StatusInput, TerminalId, WindowId, WorkspaceId};
-use jetty_protocol::{ClientMsg, ServerMsg};
+use jetty_protocol::ClientMsg;
 use jetty_pty::TerminalIo;
 use jetty_term::{TermEvent, TermState};
 
-use super::Router;
 use super::launch::launch_of;
 use super::overview_actions::is_row_action;
+use super::{Router, panics};
 
 /// Which terminals a command from a connection may reach.
 #[derive(Clone, Copy)]
@@ -58,11 +58,12 @@ impl Router {
     }
 
     /// Runs `f` on terminal `t` if connection `w` can `reach` it, with
-    /// a panic in `f` contained: the terminal is killed (its reader then
-    /// reports it exited as usual) and every client gets a notice, so one
-    /// terminal's bug does not end the router thread and every session.
-    /// `None` when `w` cannot reach `t` or `f` panicked. Takes `&mut self`
-    /// because the notice goes through `broadcast`.
+    /// a panic in `f` contained: the terminal is stopped
+    /// ([`stop_after_panic`](Self::stop_after_panic): killed, every client
+    /// told once, its later events dropped), so one terminal's bug does not
+    /// end the router thread and every session. `None` when `w` cannot reach
+    /// `t` or `f` panicked. Takes `&mut self` because the notice goes
+    /// through `broadcast`.
     pub(super) fn guarded_in<R>(
         &mut self,
         reach: Reach,
@@ -77,19 +78,13 @@ impl Router {
         }?;
         // The emulator lock is a `parking_lot` mutex: it unlocks on unwind
         // and does not poison, so the state stays usable for the kill.
-        if let Ok(r) = panic::catch_unwind(AssertUnwindSafe(|| call(handle))) {
-            return Some(r);
+        match panic::catch_unwind(AssertUnwindSafe(|| call(handle))) {
+            Ok(r) => Some(r),
+            Err(p) => {
+                self.stop_after_panic(term, what, panics::panic_text(&*p));
+                None
+            }
         }
-        tracing::error!(
-            terminal = term.get(),
-            what,
-            "terminal call panicked; stopping it"
-        );
-        handle.kill();
-        self.broadcast(&ServerMsg::Notice {
-            text: "A terminal stopped after an internal error.".to_owned(),
-        });
-        None
     }
 
     pub(super) fn command(&mut self, w: WindowId, msg: ClientMsg) {

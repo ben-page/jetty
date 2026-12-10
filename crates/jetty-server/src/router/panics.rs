@@ -1,0 +1,330 @@
+//! Panics on the router thread (standards §2: a panic in one terminal must
+//! not take down the server). A panic while handling a message that names a
+//! terminal the router holds stops that terminal: it is killed (its reader
+//! then reports the exit as usual), every window is told once, and its later
+//! events are dropped until that exit. Any other panic ends everything in
+//! order and the router reports that it ended after a panic.
+
+use std::any::Any;
+use std::panic::{self, AssertUnwindSafe};
+
+use jetty_agents::AgentEvent;
+use jetty_core::{ContextKey, TerminalId, WindowId};
+use jetty_protocol::{ClientMsg, ServerMsg};
+
+use super::{Router, RouterMsg, now_unix};
+
+/// What every window is told when a terminal is stopped after a panic.
+const STOPPED_NOTICE: &str = "A terminal stopped after an internal error.";
+
+/// The terminal a message is blamed on when handling it panics.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Blame {
+    pub(super) term: TerminalId,
+    /// What the handling was, for the log.
+    pub(super) what: &'static str,
+    /// The message is the terminal's own (its output, its context answer,
+    /// an agent event about it): dropped once the terminal is stopped.
+    pub(super) event: bool,
+}
+
+/// The terminal `msg` is blamed on if handling it panics, if any. A
+/// terminal's exit is blamed on nobody: the router has already let go of
+/// the terminal, so a panic there leaves state no kill can clean up.
+pub(super) fn blamed(msg: &RouterMsg) -> Option<Blame> {
+    let (term, what, event) = match msg {
+        RouterMsg::TermEvents(t, _) => (*t, "terminal events", true),
+        RouterMsg::Context(ContextKey::Terminal(t), _) => (*t, "context answer", true),
+        RouterMsg::Agent(ev) => (agent_terminal(ev)?, "agent event", true),
+        RouterMsg::FromClient(_, m) => (command_terminal(m)?, "client command", false),
+        RouterMsg::TermExited(..)
+        | RouterMsg::Context(ContextKey::Probe(_), _)
+        | RouterMsg::Attach(_)
+        | RouterMsg::ClientGone(_)
+        | RouterMsg::HelperEnded(..) => return None,
+    };
+    Some(Blame { term, what, event })
+}
+
+/// The terminal an agent event is about.
+fn agent_terminal(ev: &AgentEvent) -> Option<TerminalId> {
+    match ev {
+        AgentEvent::Detected { terminal, .. }
+        | AgentEvent::Ended { terminal }
+        | AgentEvent::Title { terminal, .. }
+        | AgentEvent::Session { terminal, .. }
+        | AgentEvent::Activity { terminal, .. }
+        | AgentEvent::ActivityReset { terminal }
+        | AgentEvent::ConsentNeeded { terminal, .. } => Some(*terminal),
+        AgentEvent::Notice(_) => None,
+    }
+}
+
+/// The terminal a client command names in its `term`.
+fn command_terminal(msg: &ClientMsg) -> Option<TerminalId> {
+    let term = match msg {
+        ClientMsg::Input { term, .. }
+        | ClientMsg::Paste { term, .. }
+        | ClientMsg::Resize { term, .. }
+        | ClientMsg::Scroll { term, .. }
+        | ClientMsg::ScrollToBottom { term }
+        | ClientMsg::Mouse { term, .. }
+        | ClientMsg::SelectText { term, .. }
+        | ClientMsg::Split { term, .. }
+        | ClientMsg::CloseTerminal { term }
+        | ClientMsg::Focus { term }
+        | ClientMsg::SelectTextAbs { term, .. }
+        | ClientMsg::MoveTerminalToWorkspace { term, .. }
+        | ClientMsg::MarkSeen { term }
+        | ClientMsg::ActivityOutput { term, .. }
+        | ClientMsg::Preview { term: Some(term) }
+        | ClientMsg::Reveal { term, .. }
+        | ClientMsg::SetAttention { term, .. }
+        | ClientMsg::Key { term, .. }
+        | ClientMsg::Text { term, .. }
+        | ClientMsg::FocusReport { term, .. }
+        | ClientMsg::SelectRange { term, .. }
+        | ClientMsg::Span { term, .. }
+        | ClientMsg::Search { term, .. }
+        | ClientMsg::SearchVisible { term, .. }
+        | ClientMsg::ScrollTo { term, .. }
+        | ClientMsg::ScrollToOffset { term, .. }
+        | ClientMsg::PromotePane { term }
+        | ClientMsg::ReleasePreviewSize { term } => *term,
+        // No terminal, or none it is about (a new tab's `cwd_from` only
+        // lends a folder; `SetRatio` names two), or a newer variant.
+        _ => return None,
+    };
+    Some(term.into())
+}
+
+/// A panic's message, when it carries one.
+pub(super) fn panic_text(panic: &(dyn Any + Send)) -> &str {
+    panic
+        .downcast_ref::<&'static str>()
+        .copied()
+        .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("(no message)")
+}
+
+/// Runs `f`, containing a panic in it: logged at `error` with `what`. `None`
+/// if it panicked. The caller states why the state a panic leaves is safe
+/// to touch afterwards.
+fn contained<R>(what: &'static str, f: impl FnOnce() -> R) -> Option<R> {
+    match panic::catch_unwind(AssertUnwindSafe(f)) {
+        Ok(r) => Some(r),
+        Err(p) => {
+            tracing::error!(what, panic = panic_text(&*p), "the router panicked");
+            None
+        }
+    }
+}
+
+impl Router {
+    /// Whether `blame` names a message to drop: the event of a terminal
+    /// stopped after a panic.
+    pub(super) fn dropped(&self, blame: Option<Blame>) -> bool {
+        blame.is_some_and(|b| b.event && self.stopped.contains(&b.term))
+    }
+
+    /// After a panic in a loop turn: with `blame` naming a terminal the
+    /// router still holds, stops it and returns `true` (the router goes on).
+    /// Otherwise returns `false`: the model cannot be trusted, and the
+    /// caller ends everything ([`end_after_panic`](Self::end_after_panic)).
+    pub(super) fn contain(&mut self, blame: Option<Blame>, panic: &(dyn Any + Send)) -> bool {
+        let text = panic_text(panic);
+        match blame {
+            Some(b) if self.terms.contains_key(&b.term) => {
+                self.stop_after_panic(b.term, b.what, text);
+                true
+            }
+            _ => {
+                tracing::error!(
+                    panic = text,
+                    "the router panicked with no terminal to blame; ending everything"
+                );
+                false
+            }
+        }
+    }
+
+    /// Stops terminal `t` after a panic in `what`: logs it at `error`,
+    /// kills the terminal (its reader then reports the exit as usual), tells
+    /// every window once per terminal, and drops its later events until
+    /// that exit.
+    pub(super) fn stop_after_panic(&mut self, t: TerminalId, what: &'static str, panic: &str) {
+        tracing::error!(
+            terminal = t.get(),
+            what,
+            panic,
+            "a terminal panicked; stopping it"
+        );
+        if let Some(h) = self.terms.get(&t) {
+            h.kill();
+        }
+        if self.stopped.insert(t) {
+            self.broadcast(&ServerMsg::Notice {
+                text: STOPPED_NOTICE.to_owned(),
+            });
+        }
+    }
+
+    /// Ends everything after a panic no terminal could be blamed for, as
+    /// Quit and End Everything does, then closes every window still open.
+    /// Each step is contained on its own, so a panic in one still leaves
+    /// windows told `WindowClosed`; `run` then flushes the store and kills
+    /// every terminal.
+    pub(super) fn end_after_panic(&mut self) {
+        // The model may be mid-change; ending everything only reads it to
+        // record sessions and to list what to close, which is the best that
+        // can be kept of it. A second panic here is contained like the first.
+        let ended = contained("ending everything after a panic", || {
+            let fx = self.end_everything(now_unix());
+            self.apply(fx);
+        });
+        if ended.is_none() {
+            // Recently closed as the model holds it, if its save was never
+            // applied.
+            self.persist.save(self.model.recently_closed().to_vec());
+        }
+        let windows: Vec<WindowId> = self.clients.keys().copied().collect();
+        for w in windows {
+            // `close_window` drops the client before anything that could
+            // panic, so a panic leaves the next window to close.
+            contained("closing a window after a panic", || self.close_window(w));
+        }
+    }
+
+    /// The router's own connections closed, with a panic contained: `false`
+    /// if one panicked. The terminals and the store are left to the caller.
+    pub(super) fn close_connections(&mut self) -> bool {
+        // Only the router's maps of connections are touched, and each
+        // removal drops the entry before telling the connection.
+        contained("closing the connections", || {
+            let windows: Vec<WindowId> = self.clients.keys().copied().collect();
+            for w in windows {
+                self.remove_client(w);
+            }
+            self.close_observers();
+        })
+        .is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use jetty_core::TerminalContext;
+    use jetty_protocol::TerminalId as WireId;
+
+    use super::*;
+    use crate::router::Wake;
+
+    fn t(n: u64) -> TerminalId {
+        TerminalId::from(n)
+    }
+
+    #[test]
+    fn a_terminals_own_messages_blame_it_and_drop_once_it_stops() {
+        for (i, msg) in [
+            RouterMsg::TermEvents(t(3), Vec::new()),
+            RouterMsg::Context(ContextKey::Terminal(t(3)), TerminalContext::default()),
+            RouterMsg::Agent(AgentEvent::Ended { terminal: t(3) }),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let b = blamed(&msg).unwrap_or_else(|| panic!("message {i} names a terminal"));
+            assert_eq!((b.term, b.event), (t(3), true), "message {i}");
+        }
+    }
+
+    #[test]
+    fn a_command_blames_its_term_but_is_never_dropped() {
+        let msg = RouterMsg::FromClient(
+            WindowId::from(1),
+            ClientMsg::Resize {
+                term: WireId::from(4),
+                cols: 80,
+                rows: 24,
+            },
+        );
+        let b = blamed(&msg).unwrap_or_else(|| panic!("a resize names a terminal"));
+        assert_eq!((b.term, b.event), (t(4), false));
+    }
+
+    #[test]
+    fn exits_new_tabs_and_probes_blame_nobody() {
+        for (i, msg) in [
+            RouterMsg::TermExited(t(3), Some(0)),
+            RouterMsg::Context(ContextKey::Probe(1), TerminalContext::default()),
+            RouterMsg::FromClient(
+                WindowId::from(1),
+                ClientMsg::NewTab {
+                    cwd_from: Some(WireId::from(3)),
+                },
+            ),
+            RouterMsg::Agent(AgentEvent::Notice("x".to_owned())),
+            RouterMsg::ClientGone(WindowId::from(1)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(blamed(&msg).is_none(), "message {i}");
+        }
+    }
+
+    #[test]
+    fn a_stopped_terminals_events_are_dropped_until_its_exit() {
+        let mut r = crate::router::test_support::router();
+        let (ws, _) = r.model.attach_window(WindowId::from(1), 0);
+        let term = r.model.workspace(ws).expect("workspace").terminals()[0];
+        let mut poll = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let titled = |s: &str| {
+            Wake::Msg(RouterMsg::TermEvents(
+                term,
+                vec![jetty_term::TermEvent::Title(s.to_owned())],
+            ))
+        };
+        let title = |r: &Router| r.model.terminal(term).map(|i| i.title.clone());
+
+        r.stopped.insert(term);
+        r.turn(titled("dropped"), &mut None, &mut poll);
+        assert_ne!(title(&r).as_deref(), Some("dropped"));
+
+        r.turn(
+            Wake::Msg(RouterMsg::TermExited(term, Some(0))),
+            &mut None,
+            &mut poll,
+        );
+        assert!(
+            !r.stopped.contains(&term),
+            "its exit is handled as any exit"
+        );
+    }
+
+    #[test]
+    fn a_live_terminals_events_are_applied() {
+        let mut r = crate::router::test_support::router();
+        let (ws, _) = r.model.attach_window(WindowId::from(1), 0);
+        let term = r.model.workspace(ws).expect("workspace").terminals()[0];
+        let mut poll = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let ev = vec![jetty_term::TermEvent::Title("applied".to_owned())];
+        r.turn(
+            Wake::Msg(RouterMsg::TermEvents(term, ev)),
+            &mut None,
+            &mut poll,
+        );
+        let title = r.model.terminal(term).map(|i| i.title.clone());
+        assert_eq!(title.as_deref(), Some("applied"));
+    }
+
+    #[test]
+    fn panic_text_reads_both_payload_kinds() {
+        let s: Box<dyn Any + Send> = Box::new("static");
+        let o: Box<dyn Any + Send> = Box::new(String::from("owned"));
+        let n: Box<dyn Any + Send> = Box::new(7_u8);
+        assert_eq!(panic_text(&*s), "static");
+        assert_eq!(panic_text(&*o), "owned");
+        assert_eq!(panic_text(&*n), "(no message)");
+    }
+}

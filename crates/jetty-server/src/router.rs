@@ -7,7 +7,8 @@
 //! client's `Outbox` (views and busy flags coalesced, the rest budgeted), so a
 //! stuck client cannot stall it and one that stops reading is dropped.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -34,6 +35,7 @@ mod layout;
 mod live_settings;
 mod observers;
 mod overview_actions;
+mod panics;
 mod queries;
 mod rerun;
 mod status;
@@ -93,6 +95,21 @@ pub(crate) enum RouterMsg {
     Agent(jetty_agents::AgentEvent),
     /// The tray helper process of a launch ended.
     HelperEnded(u64, HelperEnd),
+}
+
+/// How [`Router::run`] ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RouterEnd {
+    /// The model allowed the exit, the inbox closed, or shutdown was asked.
+    Clean,
+    /// A panic no terminal could be blamed for ended everything.
+    Panicked,
+}
+
+/// What a loop turn of the router came to.
+enum Turn {
+    Continue,
+    Exit,
 }
 
 /// Why the router's wait ended.
@@ -271,6 +288,9 @@ pub(crate) struct Router {
     /// For each terminal a preview resized, the window whose preview resize was applied last: when its hold
     /// ends, the window showing the terminal is told so (see `observers`). No sizes are kept.
     preview_holds: HashMap<TerminalId, WindowId>,
+    /// Terminals stopped after a panic: their events are dropped until they
+    /// exit (see `panics`).
+    stopped: HashSet<TerminalId>,
 }
 
 fn now_unix() -> u64 {
@@ -349,60 +369,45 @@ impl Router {
             latency,
             unshown_polls: 0,
             preview_holds: HashMap::new(),
+            stopped: HashSet::new(),
         })
     }
 
-    /// Handles messages until the model allows the server to exit.
-    pub(crate) fn run(mut self) {
+    /// Handles messages until the model allows the server to exit. A panic
+    /// in a loop turn is contained (see `panics`): blamed on a terminal the
+    /// router holds, it stops that terminal and the router goes on;
+    /// otherwise everything is ended and the router returns
+    /// [`RouterEnd::Panicked`]. Either way every window is closed, the store
+    /// is flushed and every terminal is killed before it returns.
+    pub(crate) fn run(mut self) -> RouterEnd {
         let _span = tracing::info_span!("router").entered();
         let mut next_poll = Instant::now() + BUSY_POLL;
-        loop {
-            match self.next(next_poll) {
-                Wake::Msg(m) => self.handle(m),
-                Wake::Live(s) => self.apply_live(s),
-                // A disconnected channel is ready on every wait: stop watching it.
-                Wake::LiveGone => self.live = never(),
-                Wake::Timeout => {}
-                Wake::ShutdownGone => {
-                    // Nobody can signal any more: stop watching (a
-                    // disconnected channel is ready on every wait).
-                    self.shutdown = never();
+        let mut end = loop {
+            let wake = self.next(next_poll);
+            let mut blame = None;
+            // Going on after a panic is safe only when it is blamed on a
+            // terminal the router holds (`contain`): that terminal is killed
+            // and its events dropped, and its exit then clears what the model
+            // holds for it; the emulator lock is a `parking_lot` mutex, which
+            // unlocks on unwind and does not poison. Any other panic ends
+            // everything, reading the model only to record and close it.
+            let turn = panic::catch_unwind(AssertUnwindSafe(|| {
+                self.turn(wake, &mut blame, &mut next_poll)
+            }));
+            match turn {
+                Ok(Turn::Continue) => {}
+                Ok(Turn::Exit) => break RouterEnd::Clean,
+                Err(p) => {
+                    if !self.contain(blame, &*p) {
+                        self.end_after_panic();
+                        break RouterEnd::Panicked;
+                    }
                 }
-                Wake::Disconnected => break,
-                Wake::Shutdown => {
-                    tracing::info!("shutdown requested; ending everything");
-                    let fx = self.end_everything(now_unix());
-                    self.apply(fx);
-                    break;
-                }
             }
-            self.expire_drop();
-            self.expire_placements();
-            self.service_reruns();
-            self.tick_status();
-            if Instant::now() >= next_poll {
-                self.poll_status();
-                self.poll_busy_all();
-                self.observe_unshown_cwds();
-                next_poll = Instant::now() + BUSY_POLL;
-            }
-            // `publish_overview` takes the flag, so read it first: attention and
-            // status changes set it, and they are what the count follows.
-            let stale = self.overview_dirty;
-            self.publish_overview();
-            if stale {
-                self.publish_needs_you();
-            }
-            if self.had_client && self.model.should_exit(self.clients.len()) {
-                tracing::info!("no terminals and no clients left; exiting");
-                break;
-            }
+        };
+        if !self.close_connections() {
+            end = RouterEnd::Panicked;
         }
-        let windows: Vec<WindowId> = self.clients.keys().copied().collect();
-        for w in windows {
-            self.remove_client(w);
-        }
-        self.close_observers();
         for h in self.closing.drain(..) {
             // Bounded: `close_window` arms a watchdog that shuts a stuck
             // client's socket down.
@@ -416,6 +421,64 @@ impl Router {
             h.kill();
         }
         self.terms.clear();
+        end
+    }
+
+    /// One loop turn: handles `wake`, then the timers. While a message is
+    /// handled, `blame` names the terminal a panic would be blamed on.
+    fn turn(
+        &mut self,
+        wake: Wake,
+        blame: &mut Option<panics::Blame>,
+        next_poll: &mut Instant,
+    ) -> Turn {
+        match wake {
+            Wake::Msg(m) => {
+                *blame = panics::blamed(&m);
+                if !self.dropped(*blame) {
+                    self.handle(m);
+                }
+                *blame = None;
+            }
+            Wake::Live(s) => self.apply_live(s),
+            // A disconnected channel is ready on every wait: stop watching it.
+            Wake::LiveGone => self.live = never(),
+            Wake::Timeout => {}
+            Wake::ShutdownGone => {
+                // Nobody can signal any more: stop watching (a
+                // disconnected channel is ready on every wait).
+                self.shutdown = never();
+            }
+            Wake::Disconnected => return Turn::Exit,
+            Wake::Shutdown => {
+                tracing::info!("shutdown requested; ending everything");
+                let fx = self.end_everything(now_unix());
+                self.apply(fx);
+                return Turn::Exit;
+            }
+        }
+        self.expire_drop();
+        self.expire_placements();
+        self.service_reruns();
+        self.tick_status();
+        if Instant::now() >= *next_poll {
+            self.poll_status();
+            self.poll_busy_all();
+            self.observe_unshown_cwds();
+            *next_poll = Instant::now() + BUSY_POLL;
+        }
+        // `publish_overview` takes the flag, so read it first: attention and
+        // status changes set it, and they are what the count follows.
+        let stale = self.overview_dirty;
+        self.publish_overview();
+        if stale {
+            self.publish_needs_you();
+        }
+        if self.had_client && self.model.should_exit(self.clients.len()) {
+            tracing::info!("no terminals and no clients left; exiting");
+            return Turn::Exit;
+        }
+        Turn::Continue
     }
 
     /// Waits for the next message, the shutdown signal, or (with clients
@@ -457,6 +520,7 @@ impl Router {
             RouterMsg::TermEvents(t, ev) => self.term_events(t, ev),
             RouterMsg::TermExited(t, code) => {
                 self.terms.remove(&t);
+                self.stopped.remove(&t);
                 self.forget_previews(t);
                 self.context.forget(t);
                 self.terminal_ended(t, code);

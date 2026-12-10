@@ -1,17 +1,22 @@
-//! A panic in a call into one terminal ends that terminal, not the server.
+//! A panic on the router thread ends the terminal it is blamed on, not the
+//! server; a panic with no terminal to blame ends everything in order.
 
 mod common;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
-use common::{TestServer, active_terms, attach};
-use jetty_core::TerminalId as CoreTerminalId;
+use common::{LIVENESS, TestServer, active_terms, attach, canonical_tempdir, leaves, osc7};
+use jetty_core::{
+    ContextKey, ContextService, ContextSink, ContextSpawner, TerminalId as CoreTerminalId,
+};
 use jetty_protocol::{
     ClientMsg, KeyCode, KeyEvent, KeyKind, MouseEvent, Pos, PosRange, SearchOutcome, SearchQuery,
     SpanKind,
 };
 use jetty_pty::{PtyError, PtySpawner, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};
+use jetty_server::ServerError;
 use jetty_term::TermState;
 use parking_lot::Mutex;
 
@@ -73,6 +78,155 @@ impl TerminalSpawner for PanickingSpawner {
             id: id.get(),
             armed: Arc::clone(&self.panic_on_state),
         }))
+    }
+}
+
+/// A context service that answers nothing and panics on demand: in `locate`
+/// of folder `marker`, in the next `locate` once `locate_next` is armed, and
+/// in every `forget` while `forget` is armed.
+#[derive(Default)]
+struct PanickingContext {
+    marker: Option<String>,
+    locate_next: Arc<AtomicBool>,
+    forget: Arc<AtomicBool>,
+}
+
+impl ContextSpawner for PanickingContext {
+    fn start(self: Box<Self>, _sink: Arc<dyn ContextSink>) -> Box<dyn ContextService> {
+        self
+    }
+}
+
+impl ContextService for PanickingContext {
+    fn locate(&self, _key: ContextKey, cwd: String) {
+        assert!(
+            self.marker.as_deref() != Some(cwd.as_str()),
+            "deliberate panic in locate of the marker folder"
+        );
+        assert!(
+            !self.locate_next.swap(false, Ordering::SeqCst),
+            "deliberate panic in the armed locate"
+        );
+    }
+    fn refresh(&self, _terminal: CoreTerminalId) {}
+    fn forget(&self, _terminal: CoreTerminalId) {
+        assert!(
+            !self.forget.load(Ordering::SeqCst),
+            "deliberate panic in forget"
+        );
+    }
+}
+
+/// The pid a shell printed with `printf 'pid:%s:\n' $$`, once on `screen`.
+fn printed_pid(screen: &str) -> Option<u32> {
+    screen.lines().find_map(|l| {
+        let rest = l.trim().strip_prefix("pid:")?.strip_suffix(':')?;
+        rest.parse().ok()
+    })
+}
+
+/// Whether process `pid` is running (a zombie is not).
+fn running(pid: u32) -> bool {
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return false;
+    };
+    // The state follows the parenthesised command name.
+    stat.rsplit_once(')')
+        .is_some_and(|(_, rest)| !rest.trim_start().starts_with('Z'))
+}
+
+#[test]
+fn a_panic_handling_a_terminals_events_ends_that_terminal_only() {
+    let (_m, marker) = canonical_tempdir();
+    let (_o, other) = canonical_tempdir();
+    let fake = PanickingContext {
+        marker: Some(marker.clone()),
+        ..PanickingContext::default()
+    };
+    let server = TestServer::start_with_config(move |cfg| cfg.context = Box::new(fake));
+    let (mut c, first) = attach(&server);
+    c.send(&ClientMsg::NewTab { cwd_from: None });
+    let ws = c.wait_workspace(|w| w.tabs.len() == 2);
+    let last = leaves(&ws.tabs[1])[0];
+
+    // Each pass moves the folder to the marker anew, so events whose lookup
+    // panics keep arriving after the first one panicked.
+    c.type_str(
+        last,
+        &format!("while :; do\n{}{}done\n", osc7(&marker), osc7(&other)),
+    );
+    c.wait_until("a notice", |c| !c.notices.is_empty());
+    let ws = c.wait_workspace(|w| w.tabs.len() == 1);
+    assert_eq!(leaves(&ws.tabs[0]), [first]);
+
+    // The router still serves the other tab, after every event of the
+    // stopped terminal (they precede its exit).
+    c.type_str(first, "echo alive$((1+1))\n");
+    c.wait_screen(first, "alive2");
+    assert_eq!(c.notices.len(), 1, "{:?}", c.notices);
+    assert!(c.notices[0].contains("internal error"), "{:?}", c.notices);
+}
+
+#[test]
+fn a_panic_with_no_terminal_to_blame_ends_everything_and_records_the_sessions() {
+    let fake = PanickingContext::default();
+    let arm = Arc::clone(&fake.locate_next);
+    let mut server = TestServer::start_with_config(move |cfg| cfg.context = Box::new(fake));
+    let (mut c, t) = attach(&server);
+    let (_d, dir) = canonical_tempdir();
+    let name = dir.rsplit('/').next().unwrap_or_default().to_owned();
+    // `sh` reports no folder: the server must read it from the OS before
+    // the terminal ends.
+    c.type_str(t, &format!("cd {dir}\n"));
+    c.wait_workspace(|w| w.tabs[0].title == name);
+
+    // `NewTab` names no terminal; the new terminal's lookup panics.
+    arm.store(true, Ordering::SeqCst);
+    c.send(&ClientMsg::NewTab { cwd_from: None });
+    c.wait_eof();
+    assert!(!arm.load(Ordering::SeqCst), "the panic fired");
+    assert!(c.window_closed, "WindowClosed must precede the close");
+    let end = server.wait_result();
+    assert!(matches!(end, Err(ServerError::RouterPanicked)), "{end:?}");
+
+    let restarted = TestServer::start_with_state(&server.state);
+    let mut c = restarted.connect();
+    c.wait_until("the ended session's folder", |c| {
+        c.closed
+            .as_ref()
+            .is_some_and(|l| l.iter().any(|s| s.cwd.as_deref() == Some(dir.as_str())))
+    });
+}
+
+#[test]
+fn a_panic_while_a_terminal_exits_ends_everything() {
+    let fake = PanickingContext::default();
+    let arm = Arc::clone(&fake.forget);
+    let mut server = TestServer::start_with_config(move |cfg| cfg.context = Box::new(fake));
+    let (mut c, first) = attach(&server);
+    c.type_str(first, "printf 'pid:%s:\\n' $$\n");
+    c.wait_until("the first shell's pid", |c| {
+        printed_pid(&c.screen_text(first)).is_some()
+    });
+    let pid = printed_pid(&c.screen_text(first)).unwrap_or_default();
+    assert!(running(pid), "shell {pid} runs");
+    c.send(&ClientMsg::NewTab { cwd_from: None });
+    let ws = c.wait_workspace(|w| w.tabs.len() == 2);
+    let last = leaves(&ws.tabs[1])[0];
+
+    // `forget` stays armed, so ending everything panics too.
+    arm.store(true, Ordering::SeqCst);
+    c.type_str(last, "exit\n");
+    c.wait_eof();
+    assert!(c.window_closed, "WindowClosed must precede the close");
+    let end = server.wait_result();
+    assert!(matches!(end, Err(ServerError::RouterPanicked)), "{end:?}");
+
+    // No shell outlives the server. Polled: the kill is a signal.
+    let deadline = Instant::now() + LIVENESS;
+    while running(pid) {
+        assert!(Instant::now() < deadline, "shell {pid} outlived the server");
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 

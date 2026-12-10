@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use common::{
     Call, ClientOptions, FakeContext, FakeGate, FakeLog, FakeMap, LIVENESS, TestClient, TestServer,
-    active_terms, canonical_tempdir, leaves,
+    active_terms, canonical_tempdir, leaves, osc7,
 };
 use jetty_core::{Branch, ContextKey, GitContext, RepoId, TerminalContext};
 use jetty_protocol::{
@@ -198,11 +198,6 @@ fn long_named(root: &str) -> TerminalContext {
             branch: Branch::Named(long),
         }),
     }
-}
-
-/// Shell text printing an OSC 7 report of folder `path`.
-fn osc7(path: &str) -> String {
-    format!("printf '\\033]7;file://localhost%s\\007' '{path}'\n")
 }
 
 /// Waits until terminal `t`, which `c` shows, has run an `echo` sent after

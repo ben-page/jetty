@@ -9,7 +9,9 @@ mod common;
 use std::collections::HashMap;
 use std::time::Duration;
 
-use common::{Call, FakeContext, FakeLog, LIVENESS, TestServer, attach, canonical_tempdir, leaves};
+use common::{
+    Call, FakeContext, FakeLog, LIVENESS, TestServer, attach, canonical_tempdir, leaves, osc7,
+};
 use jetty_core::{Branch, ContextKey, GitContext, RepoId, TerminalContext};
 use jetty_protocol::{
     BranchView, ClientMsg, LaunchCwd, LaunchPlace, LaunchSpec, TerminalId, WorkspaceView,
@@ -50,11 +52,6 @@ fn branch_of(ws: &WorkspaceView, t: u64) -> Option<BranchView> {
 
 fn named(b: &str) -> BranchView {
     BranchView::Named(b.to_owned())
-}
-
-/// Shell text printing an OSC 7 report of folder `path`.
-fn osc7(path: &str) -> String {
-    format!("printf '\\033]7;file://localhost%s\\007' '{path}'\n")
 }
 
 fn locate(t: u64, cwd: &str) -> Call {

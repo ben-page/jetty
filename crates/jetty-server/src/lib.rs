@@ -52,7 +52,7 @@ pub use router::{AgentEvents, NoAgents};
 
 use crate::damage::DamageMap;
 use crate::latency::KeyStamps;
-use crate::router::Router;
+use crate::router::{Router, RouterEnd};
 
 /// What the server needs from its composition root.
 #[allow(clippy::struct_excessive_bools)] // independent switches, as the settings file has them
@@ -198,7 +198,9 @@ pub fn shell_choice(
 ///
 /// # Errors
 /// [`ServerError::Thread`] if the accept or router thread cannot start;
-/// [`ServerError::RouterPanicked`] if the router panics.
+/// [`ServerError::RouterPanicked`] if the router panics with no terminal to
+/// blame (a panic blamed on a terminal ends only that terminal); everything
+/// is ended first, as on `shutdown`.
 pub fn run(listener: Listener, cfg: ServerConfig) -> Result<(), ServerError> {
     run_with_shutdown(listener, cfg, crossbeam_channel::never())
 }
@@ -251,7 +253,12 @@ pub fn run_with_shutdown(
             what: "router",
             source,
         })
-        .and_then(|h| h.join().map_err(|_| ServerError::RouterPanicked));
+        .and_then(|h| match h.join() {
+            Ok(RouterEnd::Clean) => Ok(()),
+            // Ended after a panic no terminal could be blamed for, or a
+            // panic escaped the router's own containment.
+            Ok(RouterEnd::Panicked) | Err(_) => Err(ServerError::RouterPanicked),
+        });
 
     stop.store(true, Ordering::Release);
     if let Err(e) = shutdown_listener(&listener) {

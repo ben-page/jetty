@@ -15,7 +15,8 @@ pub enum ServerError {
         #[source]
         source: io::Error,
     },
-    /// The router thread panicked; the model is lost.
+    /// The router thread panicked with no terminal to blame: everything was
+    /// ended, and the model is lost.
     #[error("the router thread panicked")]
     RouterPanicked,
 }

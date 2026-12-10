@@ -174,10 +174,15 @@ impl TestServer {
 
     /// Waits for `run` to return and asserts it returned `Ok`.
     pub fn wait_exit(&mut self) {
+        self.wait_result().expect("server returned an error");
+    }
+
+    /// Waits for `run` to return and returns what it returned.
+    pub fn wait_result(&mut self) -> Result<(), ServerError> {
         match self.done.recv_timeout(LIVENESS) {
             Ok(r) => {
                 self.exited = true;
-                r.expect("server returned an error");
+                r
             }
             Err(_) => panic!("server did not exit within {LIVENESS:?}"),
         }
@@ -716,6 +721,11 @@ pub fn attach_with(server: &TestServer, to: AttachTo) -> TestClient {
         attach: to,
         ..ClientOptions::default()
     })
+}
+
+/// Shell text printing an OSC 7 report of folder `path`.
+pub fn osc7(path: &str) -> String {
+    format!("printf '\\033]7;file://localhost%s\\007' '{path}'\n")
 }
 
 /// A canonical temp dir (so `pwd` prints exactly this path).
