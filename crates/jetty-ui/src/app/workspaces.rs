@@ -126,8 +126,8 @@ impl ClientApp {
     /// Draws the toast over the bottom right corner (it never reflows the
     /// panes) from the copy cached when the offer arrived (nothing is
     /// allocated here per frame), and asks for a repaint when it runs out
-    /// or is dismissed. Not unit tested: egui drawing has no test harness
-    /// here (#39).
+    /// or is dismissed. While a dialog is open its widgets are disabled (no
+    /// focus, no clicks); tested in `app::dialogs`.
     pub(super) fn draw_toast(&mut self) {
         let now = Instant::now();
         let Some(toast) = self.toasts.visible(now) else {

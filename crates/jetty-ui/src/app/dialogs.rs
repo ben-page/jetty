@@ -829,6 +829,11 @@ mod tests {
         dialog_and_toast_at(&mut app, T0 + 0.8, press(Key::Space));
         assert_eq!(app.take_sent(), vec![add()], "Tab reached the dialog");
         assert!(app.toasts.visible(std::time::Instant::now()).is_some());
+        // Closed: the toast takes Tab focus again.
+        assert!(!app.dialog.is_open());
+        dialog_and_toast_at(&mut app, T0 + 0.9, Vec::new());
+        dialog_and_toast_at(&mut app, T0 + 1.0, press(Key::Tab));
+        assert!(focus(&app).is_some(), "the toast's button takes Tab again");
     }
 
     #[test]
