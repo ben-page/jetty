@@ -111,7 +111,7 @@ use crossbeam_channel::{Receiver, unbounded};
 use egui::Event;
 use jetty_config::{Action, Chord, Loaded, Settings, TabPosition, TabStyle, Watcher};
 use jetty_core::{ClientState, ClientStateStore};
-use jetty_platform::{KeyTap, NoKeyTap};
+use jetty_platform::{Desktop, KeyTap, NoKeyTap};
 use jetty_protocol::{
     AttachTo, ClientEnv, ClientMsg, LaunchSpec, OverviewRequest, ServerMsg, SessionId, SessionView,
     TabId, TerminalId, WorkspaceId, WorkspaceView,
@@ -174,9 +174,15 @@ pub struct WindowLaunch {
 /// process itself.
 pub type OpenWindow = Arc<dyn Fn(WindowLaunch) -> io::Result<()> + Send + Sync>;
 
-/// Opens a web address in the desktop's browser; the UI spawns no process
-/// itself. The composition root accepts only `https://`.
-pub type OpenUrl = Arc<dyn Fn(&str) -> io::Result<()> + Send + Sync>;
+/// `$VISUAL` and `$EDITOR` as the client process sees them; read once in the
+/// composition root, since the UI reads no environment itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EditorVars {
+    /// `$VISUAL`.
+    pub visual: Option<String>,
+    /// `$EDITOR`.
+    pub editor: Option<String>,
+}
 
 /// Saves a screenshot (debug option `--screenshot`).
 pub struct Screenshot {
@@ -225,8 +231,11 @@ pub struct AppOptions {
     /// Opens a window as a new client process (when the server asks, for
     /// Move Tab to New Window or a tab dropped outside every window).
     pub open_window: OpenWindow,
-    /// Opens the user guides in the browser (Help › User Guides).
-    pub open_url: OpenUrl,
+    /// Opens addresses, files and programs on the desktop (Help › User Guides;
+    /// opened links); the UI spawns no process itself.
+    pub desktop: Arc<dyn Desktop>,
+    /// `$VISUAL` and `$EDITOR`, for opening a link's file in an editor.
+    pub editor_env: EditorVars,
     /// The profile this window's first tab runs (a window opened by New Tab
     /// with `new_terminal = "window"`); `None`, or a name no profile has:
     /// the default profile.
@@ -581,7 +590,10 @@ pub struct ClientApp {
     /// The session variables every attach of this window sends ([`AppOptions::env`]).
     client_env: ClientEnv,
     open_window: OpenWindow,
-    open_url: OpenUrl,
+    desktop: Arc<dyn Desktop>,
+    /// `$VISUAL` and `$EDITOR`, read once at start; used when a clicked file opens in an editor.
+    #[allow(dead_code)] // read by the link opener
+    editor_env: EditorVars,
     link: Link,
     /// The latency trace's arrival stamps, shared with every connection's
     /// reader.
@@ -868,7 +880,8 @@ impl ClientApp {
             frame_trace,
             paint_stamp,
             open_window: opts.open_window,
-            open_url: opts.open_url,
+            desktop: opts.desktop,
+            editor_env: opts.editor_env,
             link,
             chrome,
             tab_style: s.tabs.style,

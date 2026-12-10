@@ -1,25 +1,120 @@
-//! Opening a web address with the desktop's handler.
+//! Opening things with the desktop: web addresses, files and folders through `xdg-open`, detached programs, and
+//! the desktop's default app for a file type.
+//!
+//! Nothing here goes through a shell: every program is spawned with its arguments as separate argv elements.
 
+use std::ffi::OsString;
 use std::io;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// Opens `url` with the desktop's handler (`xdg-open`), detached (stdin,
-/// stdout and stderr null), reaping it on a thread so it never lingers as a
-/// zombie. Only `https://` URLs are accepted.
-///
-/// # Errors
-/// `InvalidInput` for any other scheme; the spawn error if `xdg-open` cannot
-/// start.
-pub fn open_url(url: &str) -> io::Result<()> {
-    check_https(url)?;
-    let mut child = Command::new("xdg-open")
-        .arg(url)
+use crate::paths::home_dir;
+
+/// What the UI asks of the desktop. A trait so the UI spawns no process itself and tests record calls.
+pub trait Desktop: Send + Sync {
+    /// Opens an `http://` or `https://` address in the desktop's browser.
+    ///
+    /// # Errors
+    /// `InvalidInput` for any other scheme; the spawn error if the opener cannot start.
+    fn open_url(&self, url: &str) -> io::Result<()>;
+
+    /// Opens a file or folder with the desktop's handler for it (`xdg-open`, the path as one argument).
+    ///
+    /// # Errors
+    /// `InvalidInput` for a path that is not absolute; the spawn error if the opener cannot start.
+    fn open_path(&self, path: &Path) -> io::Result<()>;
+
+    /// Spawns `argv` (program first) detached, with no shell, and reaps it on a thread.
+    ///
+    /// # Errors
+    /// `InvalidInput` for an empty `argv`; the spawn error if the program cannot start.
+    fn spawn_detached(&self, argv: &[String]) -> io::Result<()>;
+
+    /// The desktop's default app for `mime` (`xdg-mime query default`), with its desktop file's `Name`; `None`
+    /// when there is none, the tools are missing or `mime` is not a plain `type/subtype`.
+    fn default_app(&self, mime: &str) -> Option<DesktopApp>;
+}
+
+/// A desktop application.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DesktopApp {
+    /// The desktop file's id, `org.kde.kate.desktop`.
+    pub id: String,
+    /// Its `Name`, `Kate`.
+    pub name: String,
+}
+
+/// The freedesktop implementation of [`Desktop`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct XdgDesktop;
+
+impl Desktop for XdgDesktop {
+    fn open_url(&self, url: &str) -> io::Result<()> {
+        check_web_url(url)?;
+        spawn_reaped(Command::new("xdg-open").arg(url), "open-url-reaper")
+    }
+
+    fn open_path(&self, path: &Path) -> io::Result<()> {
+        // An absolute path cannot be read as an option by the opener.
+        if !path.is_absolute() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "only an absolute path can be opened",
+            ));
+        }
+        spawn_reaped(Command::new("xdg-open").arg(path), "open-path-reaper")
+    }
+
+    fn spawn_detached(&self, argv: &[String]) -> io::Result<()> {
+        let Some((exe, rest)) = argv.split_first() else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "no program to run",
+            ));
+        };
+        spawn_reaped(Command::new(exe).args(rest), "spawn-reaper")
+    }
+
+    fn default_app(&self, mime: &str) -> Option<DesktopApp> {
+        if !is_plain_mime(mime) {
+            return None;
+        }
+        let out = Command::new("xdg-mime")
+            .args(["query", "default", mime])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let id = String::from_utf8(out.stdout).ok()?.trim().to_owned();
+        if !is_desktop_id(&id) {
+            return None;
+        }
+        let name = applications_dirs(
+            std::env::var_os("XDG_DATA_HOME"),
+            std::env::var_os("XDG_DATA_DIRS"),
+            home_dir(),
+        )
+        .into_iter()
+        .find_map(|dir| {
+            let text = std::fs::read_to_string(dir.join(&id)).ok()?;
+            desktop_entry_name(&text)
+        })?;
+        Some(DesktopApp { id, name })
+    }
+}
+
+/// Spawns `command` with stdio null and reaps it on a named thread so it never lingers as a zombie.
+fn spawn_reaped(command: &mut Command, thread: &str) -> io::Result<()> {
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()?;
     std::thread::Builder::new()
-        .name("open-url-reaper".to_owned())
+        .name(thread.to_owned())
         .spawn(move || {
             // Only reaping: the handler's exit status means nothing to us.
             let _ = child.wait();
@@ -27,15 +122,75 @@ pub fn open_url(url: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// Refuses anything but an `https://` URL with something after the scheme.
-fn check_https(url: &str) -> io::Result<()> {
-    match url.strip_prefix("https://") {
+/// Refuses anything but an `http://` or `https://` URL with something after the scheme.
+fn check_web_url(url: &str) -> io::Result<()> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"));
+    match rest {
         Some(rest) if !rest.is_empty() => Ok(()),
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("only https:// addresses can be opened, not {url:?}"),
+            format!("only http:// and https:// addresses can be opened, not {url:?}"),
         )),
     }
+}
+
+/// `type/subtype` of letters, digits and `. + -` (no leading `-`), nothing else.
+fn is_plain_mime(mime: &str) -> bool {
+    let part = |p: &str| {
+        !p.is_empty()
+            && !p.starts_with('-')
+            && p.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '+' | '-'))
+    };
+    mime.split_once('/')
+        .is_some_and(|(t, s)| part(t) && part(s))
+}
+
+/// A desktop file id is one file name: no separators, no `..`.
+fn is_desktop_id(id: &str) -> bool {
+    id.ends_with(".desktop")
+        && !id.contains('/')
+        && !id.starts_with('.')
+        && id.chars().all(|c| !c.is_control())
+}
+
+/// The `applications` directories to search, in order: `$XDG_DATA_HOME` (default `~/.local/share`), then each of
+/// `$XDG_DATA_DIRS` (default `/usr/local/share:/usr/share`).
+fn applications_dirs(
+    data_home: Option<OsString>,
+    data_dirs: Option<OsString>,
+    home: Option<PathBuf>,
+) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    match data_home.filter(|d| !d.is_empty()) {
+        Some(d) => dirs.push(PathBuf::from(d)),
+        None => dirs.extend(home.map(|h| h.join(".local/share"))),
+    }
+    let data_dirs = data_dirs
+        .filter(|d| !d.is_empty())
+        .unwrap_or_else(|| OsString::from("/usr/local/share:/usr/share"));
+    dirs.extend(std::env::split_paths(&data_dirs));
+    dirs.into_iter()
+        .filter(|d| d.is_absolute())
+        .map(|d| d.join("applications"))
+        .collect()
+}
+
+/// The unlocalised `Name=` of the `[Desktop Entry]` group in a desktop file's text; the first one wins.
+fn desktop_entry_name(text: &str) -> Option<String> {
+    let mut in_entry = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_entry = line == "[Desktop Entry]";
+        } else if in_entry && let Some(name) = line.strip_prefix("Name=") {
+            let name = name.trim();
+            return (!name.is_empty()).then(|| name.to_owned());
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -43,17 +198,104 @@ mod tests {
     use super::*;
 
     #[test]
-    fn open_url_refuses_non_https() {
+    fn open_url_refuses_other_schemes() {
+        let desktop = XdgDesktop;
         for url in [
             "file:///etc/passwd",
             "javascript:x",
-            "http://example.org",
+            "ftp://example.org",
             "https://",
+            "http://",
             "",
         ] {
-            let err = open_url(url).unwrap_err();
+            let err = desktop.open_url(url).unwrap_err();
             assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{url}");
         }
-        assert!(check_https("https://example.org/a").is_ok());
+        assert!(check_web_url("https://example.org/a").is_ok());
+        assert!(check_web_url("http://example.org/a").is_ok());
+    }
+
+    #[test]
+    fn open_path_refuses_a_relative_path() {
+        let err = XdgDesktop.open_path(Path::new("-x")).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn spawn_detached_refuses_no_program() {
+        let err = XdgDesktop.spawn_detached(&[]).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn default_app_refuses_a_bad_mime_type() {
+        for mime in [
+            "",
+            "text",
+            "text/",
+            "/plain",
+            "-h/x",
+            "a/b c",
+            "a/b\n",
+            "a/b/c",
+            "text/plain; rm",
+        ] {
+            assert_eq!(XdgDesktop.default_app(mime), None, "{mime:?}");
+        }
+        assert!(is_plain_mime("text/plain"));
+        assert!(is_plain_mime("image/svg+xml"));
+        assert!(is_plain_mime("application/vnd.ms-excel"));
+    }
+
+    #[test]
+    fn desktop_ids_are_one_file_name() {
+        assert!(is_desktop_id("org.kde.kate.desktop"));
+        for id in ["", "kate", "../x.desktop", "a/b.desktop", ".hidden.desktop"] {
+            assert!(!is_desktop_id(id), "{id:?}");
+        }
+    }
+
+    #[test]
+    fn the_name_comes_from_the_desktop_entry_group() {
+        let text = "[Desktop Entry]\nType=Application\nName[de]=Kate DE\nName=Kate\nName=Other\n\
+                    \n[Desktop Action new]\nName=New Window\n";
+        assert_eq!(desktop_entry_name(text).as_deref(), Some("Kate"));
+    }
+
+    #[test]
+    fn a_name_in_another_group_does_not_count() {
+        let text = "[Desktop Action x]\nName=Nope\n[Desktop Entry]\nExec=x\n";
+        assert_eq!(desktop_entry_name(text), None);
+        assert_eq!(desktop_entry_name(""), None);
+        assert_eq!(desktop_entry_name("[Desktop Entry]\nName=\n"), None);
+    }
+
+    #[test]
+    fn name_values_keep_inner_spaces() {
+        let text = "# c\n[Desktop Entry]\nName = Text Editor \n";
+        // `Name =` with spaces around the equals is not the key `Name=`; the strict form is what desktops write.
+        assert_eq!(desktop_entry_name(text), None);
+        assert_eq!(
+            desktop_entry_name("[Desktop Entry]\nName= Text Editor \n").as_deref(),
+            Some("Text Editor")
+        );
+    }
+
+    #[test]
+    fn applications_dirs_follow_the_xdg_defaults() {
+        let home = Some(PathBuf::from("/home/u"));
+        assert_eq!(
+            applications_dirs(None, None, home.clone()),
+            [
+                "/home/u/.local/share/applications",
+                "/usr/local/share/applications",
+                "/usr/share/applications"
+            ]
+            .map(PathBuf::from)
+        );
+        assert_eq!(
+            applications_dirs(Some("/d".into()), Some("/a:rel:/b".into()), home),
+            ["/d/applications", "/a/applications", "/b/applications"].map(PathBuf::from)
+        );
     }
 }

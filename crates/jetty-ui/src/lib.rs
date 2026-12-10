@@ -68,7 +68,7 @@ pub mod window_title;
 pub mod workspaces;
 
 pub use app::{
-    AppError, AppOptions, ClientApp, OpenWindow, Screenshot, StartServer, WindowLaunch,
+    AppError, AppOptions, ClientApp, EditorVars, OpenWindow, Screenshot, StartServer, WindowLaunch,
     WindowTarget, first_launch, native_options,
 };
 pub use conn::{

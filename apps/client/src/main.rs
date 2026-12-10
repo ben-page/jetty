@@ -550,7 +550,11 @@ fn main() -> anyhow::Result<ExitCode> {
         client_state,
         client_state_store,
         open_window,
-        open_url: Arc::new(jetty_platform::open_url),
+        desktop: Arc::new(jetty_platform::XdgDesktop),
+        editor_env: jetty_ui::EditorVars {
+            visual: std::env::var("VISUAL").ok(),
+            editor: std::env::var("EDITOR").ok(),
+        },
         first_profile: args.profile,
         overview: args.overview,
         latency_trace,

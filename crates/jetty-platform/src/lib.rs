@@ -23,6 +23,7 @@
 mod clock;
 #[cfg(all(target_os = "linux", feature = "desktop-settings"))]
 mod desktop;
+mod editors;
 mod font;
 mod host;
 mod keys;
@@ -42,12 +43,13 @@ mod wayland;
 mod xkb;
 
 pub use clock::monotonic_ns;
+pub use editors::{EditorEnv, EditorSetting, OpenPlan, plan_open};
 pub use font::MonospaceFamilies;
 pub use host::host_name;
 pub use keys::{KeyAction, KeyMods, KeyRecord, KeyTap, KeypadKey, MAX_KEY_RECORDS, NoKeyTap};
 pub use localtime::next_local_midnight;
 pub use lock::{ServerLock, StateLock, lock_server, lock_state};
-pub use open::open_url;
+pub use open::{Desktop, DesktopApp, XdgDesktop};
 pub use paths::{
     APP_ID, PlatformError, config_path, config_path_from, home_dir, home_dir_from, runtime_dir,
     runtime_dir_in, socket_path, socket_path_in, state_dir, state_dir_from,

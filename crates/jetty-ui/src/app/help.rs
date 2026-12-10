@@ -1,5 +1,5 @@
 //! The Help menu: the shortcut list and About dialogs, and opening the user
-//! guides through the injected `OpenUrl`.
+//! guides through the injected [`Desktop`](jetty_platform::Desktop).
 
 use std::io;
 
@@ -32,7 +32,16 @@ impl ClientApp {
     /// Help › User Guides: opens them in the browser; a failure shows where
     /// they are instead.
     pub(super) fn open_user_guides(&mut self) {
-        if let Err(e) = (self.open_url)(USER_GUIDES_URL) {
+        // Help opens guides over https only, whatever the desktop opener also accepts.
+        let opened = if USER_GUIDES_URL.starts_with("https://") {
+            self.desktop.open_url(USER_GUIDES_URL)
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the guides address is not https",
+            ))
+        };
+        if let Err(e) = opened {
             self.show_notice(guides_failure_notice(&e));
         }
     }
@@ -160,7 +169,9 @@ mod tests {
     use egui::{FullOutput, Shape};
 
     use super::*;
-    use crate::app::test_support::AREA;
+    use std::sync::Arc;
+
+    use crate::app::test_support::{AREA, DesktopCall, FakeDesktop};
 
     #[test]
     fn a_failed_open_names_the_error_and_the_address() {
@@ -168,6 +179,33 @@ mod tests {
         assert_eq!(
             guides_failure_notice(&e),
             "Could not open the user guides: no xdg-open. They are at https://github.com/ben-page/jetty/blob/main/docs/user/README.md."
+        );
+    }
+
+    #[test]
+    fn user_guides_open_the_https_address_through_the_desktop() {
+        let mut app = ClientApp::for_test();
+        let desktop = FakeDesktop::default();
+        app.desktop = Arc::new(desktop.clone());
+        app.open_user_guides();
+        assert_eq!(
+            desktop.calls(),
+            [DesktopCall::Url(USER_GUIDES_URL.to_owned())]
+        );
+        assert!(USER_GUIDES_URL.starts_with("https://"));
+    }
+
+    #[test]
+    fn a_desktop_failure_shows_the_notice() {
+        let mut app = ClientApp::for_test();
+        let desktop = FakeDesktop::default();
+        *desktop.fail.lock().expect("fail lock") = Some("no xdg-open".to_owned());
+        app.desktop = Arc::new(desktop);
+        app.open_user_guides();
+        let e = io::Error::new(io::ErrorKind::NotFound, "no xdg-open");
+        assert_eq!(
+            app.notice.map(|(text, _)| text),
+            Some(guides_failure_notice(&e))
         );
     }
 

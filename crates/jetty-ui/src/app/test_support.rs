@@ -47,7 +47,9 @@
 //! the scratch terminal's edge should not change its height.
 
 use std::cell::RefCell;
-use std::sync::Arc;
+use std::io;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crossbeam_channel::{Sender, unbounded};
@@ -57,6 +59,7 @@ use egui::{
 };
 use jetty_config::{Loaded, SettingChange, Settings};
 use jetty_core::{ClientState, ClientStateStore, StoreError};
+use jetty_platform::{Desktop, DesktopApp};
 use jetty_protocol::{
     AttachTo, ClientEnv, ClientMsg, LayoutNode, Pos, ScratchView, ScreenView, SplitDir, TabView,
     TerminalId, WorkspaceView,
@@ -97,6 +100,72 @@ pub(super) struct Recorded {
     /// How many reloads applied (`on_settings_loaded`), from the watcher or
     /// a Save's reply.
     pub(super) reloads: usize,
+}
+
+/// One call to the recording [`FakeDesktop`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum DesktopCall {
+    /// `open_url`.
+    Url(String),
+    /// `open_path`.
+    Path(std::path::PathBuf),
+    /// `spawn_detached`.
+    Spawn(Vec<String>),
+    /// `default_app`, with the MIME type asked about.
+    DefaultApp(String),
+}
+
+/// A [`Desktop`] that records its calls instead of opening anything.
+///
+/// `fail` makes `open_url`, `open_path` and `spawn_detached` return an error (a `NotFound` with that text);
+/// `apps` answers `default_app` by MIME type. Clones share the same record.
+#[derive(Clone, Default)]
+pub(super) struct FakeDesktop {
+    /// Every call, in order.
+    pub(super) calls: Arc<Mutex<Vec<DesktopCall>>>,
+    /// The error text to fail with, if any.
+    pub(super) fail: Arc<Mutex<Option<String>>>,
+    /// The default app for each MIME type.
+    pub(super) apps: Arc<Mutex<Vec<(String, DesktopApp)>>>,
+}
+
+impl FakeDesktop {
+    /// Records `call`, then fails if told to.
+    fn record(&self, call: DesktopCall) -> io::Result<()> {
+        self.calls.lock().expect("calls lock").push(call);
+        match self.fail.lock().expect("fail lock").as_deref() {
+            Some(text) => Err(io::Error::new(io::ErrorKind::NotFound, text.to_owned())),
+            None => Ok(()),
+        }
+    }
+
+    /// The calls so far.
+    pub(super) fn calls(&self) -> Vec<DesktopCall> {
+        self.calls.lock().expect("calls lock").clone()
+    }
+}
+
+impl Desktop for FakeDesktop {
+    fn open_url(&self, url: &str) -> io::Result<()> {
+        self.record(DesktopCall::Url(url.to_owned()))
+    }
+
+    fn open_path(&self, path: &Path) -> io::Result<()> {
+        self.record(DesktopCall::Path(path.to_owned()))
+    }
+
+    fn spawn_detached(&self, argv: &[String]) -> io::Result<()> {
+        self.record(DesktopCall::Spawn(argv.to_vec()))
+    }
+
+    fn default_app(&self, mime: &str) -> Option<DesktopApp> {
+        self.calls
+            .lock()
+            .expect("calls lock")
+            .push(DesktopCall::DefaultApp(mime.to_owned()));
+        let apps = self.apps.lock().expect("apps lock");
+        apps.iter().find(|(m, _)| m == mime).map(|(_, a)| a.clone())
+    }
 }
 
 /// A client state store that keeps nothing.
@@ -272,7 +341,8 @@ impl ClientApp {
             open_window: Arc::new(|_| Ok(())),
             search: crate::search::SearchSlot::default(),
             select: None,
-            open_url: Arc::new(|_| Ok(())),
+            desktop: Arc::new(FakeDesktop::default()),
+            editor_env: super::EditorVars::default(),
             link: Link::Failed(String::new()),
             new_shortcuts: NewShortcuts::new(&bindings),
             bindings,
