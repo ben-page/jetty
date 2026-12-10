@@ -1768,6 +1768,7 @@ dependencies = [
  "ctrlc",
  "evdev",
  "futures-lite",
+ "jetty-config",
  "jetty-platform",
  "pipewire",
  "rand",

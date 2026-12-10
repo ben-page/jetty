@@ -6,14 +6,15 @@
 //! following `Backspace` erases it. Like a real source, [`FakeSource`] delivers
 //! changes in order and only once they have "arrived": a change stamped later
 //! than `now + timeout` stays queued and `next_frame` returns `Ok(None)`.
-//! Nothing ever sleeps; every call returns at once.
+//! Nothing ever sleeps; every call returns at once. A [`FakeClock`] stands in
+//! for time: its `sleep` only records and advances it.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use super::{FrameSource, Key, Keyboard, ProbeError};
+use super::{Clock, FrameSource, Key, Keyboard, ProbeError};
 use crate::frame::{Frame, Region};
 
 /// Screen width of the fake, in pixels.
@@ -139,6 +140,11 @@ impl FakeScreen {
         Some(self.snapshot(self.last_t0))
     }
 
+    /// Changes scheduled but not yet delivered.
+    pub fn pending_changes(&self) -> usize {
+        self.pending.len()
+    }
+
     fn lookup(list: &[(usize, Duration)], index: usize) -> Option<Duration> {
         list.iter().find(|(i, _)| *i == index).map(|(_, d)| *d)
     }
@@ -225,5 +231,44 @@ pub struct FakeKeyboard {
 impl Keyboard for FakeKeyboard {
     fn tap(&mut self, key: Key) -> Result<Instant, ProbeError> {
         Ok(self.screen.borrow_mut().tap(key))
+    }
+}
+
+/// A [`Clock`] that never sleeps: `sleep` only records the request. It reads
+/// the real clock plus `step` per earlier reading, so a test can make a
+/// period end between two frames without waiting. (The fake screen's changes
+/// are stamped in real time, so `sleep` must not move the clock.)
+#[derive(Default)]
+pub struct FakeClock {
+    /// Added to the reading after each `now`, so successive readings differ.
+    step: Duration,
+    readings: Cell<u32>,
+    slept: RefCell<Vec<Duration>>,
+}
+
+impl FakeClock {
+    /// A clock whose every reading is `step` later than the one before.
+    pub fn stepping(step: Duration) -> Self {
+        Self {
+            step,
+            ..Self::default()
+        }
+    }
+
+    /// The durations `sleep` was asked for, in order.
+    pub fn slept(&self) -> Vec<Duration> {
+        self.slept.borrow().clone()
+    }
+}
+
+impl Clock for FakeClock {
+    fn now(&self) -> Instant {
+        let n = self.readings.get();
+        self.readings.set(n + 1);
+        Instant::now() + self.step * n
+    }
+
+    fn sleep(&self, duration: Duration) {
+        self.slept.borrow_mut().push(duration);
     }
 }

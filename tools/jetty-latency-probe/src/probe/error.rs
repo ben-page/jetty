@@ -1,5 +1,12 @@
 //! [`ProbeError`]: why calibration or sampling failed.
 
+use std::io;
+use std::sync::Arc;
+use std::time::Duration;
+
+use pipewire::spa::buffer::DataType;
+use pipewire::spa::param::video::VideoFormat;
+
 use crate::frame::Region;
 
 #[cfg(doc)]
@@ -29,12 +36,13 @@ pub enum ProbeError {
     /// The calibrated region covers this percentage of the screen.
     #[error("calibration: changed region covers {0:.1}% of the screen (max 5%)")]
     RegionTooLarge(f64),
-    /// The frame source failed.
-    #[error("frame source: {0}")]
-    Source(String),
+    /// The frame source failed. Shared, because a failed stream reports the
+    /// same error on every later call.
+    #[error("frame source")]
+    Source(#[source] Arc<SourceError>),
     /// The keyboard failed.
-    #[error("keyboard: {0}")]
-    Keyboard(String),
+    #[error("keyboard")]
+    Keyboard(#[source] KeyboardError),
     /// The cancel flag in [`ProbeConfig::cancel`] was set.
     #[error("cancelled")]
     Cancelled,
@@ -46,6 +54,24 @@ pub enum ProbeError {
     /// target gone; typing stopped before the next key.
     #[error("target is gone; stopped typing")]
     TargetGone,
+}
+
+impl From<SourceError> for ProbeError {
+    fn from(e: SourceError) -> Self {
+        Self::Source(Arc::new(e))
+    }
+}
+
+impl From<Arc<SourceError>> for ProbeError {
+    fn from(e: Arc<SourceError>) -> Self {
+        Self::Source(e)
+    }
+}
+
+impl From<KeyboardError> for ProbeError {
+    fn from(e: KeyboardError) -> Self {
+        Self::Keyboard(e)
+    }
 }
 
 impl ProbeError {
@@ -72,4 +98,108 @@ fn list(regions: &[Region]) -> String {
         .map(Region::to_string)
         .collect::<Vec<_>>()
         .join("; ")
+}
+
+/// Why the screen capture failed.
+#[derive(Debug, thiserror::Error)]
+pub enum SourceError {
+    /// A portal call was cancelled or denied by the user.
+    #[error("{context}: the screen-share request was cancelled or denied")]
+    PortalDenied {
+        /// The step that was refused.
+        context: &'static str,
+    },
+    /// The portal answered with a failure.
+    #[error("{context}: the portal refused the request")]
+    PortalRefused {
+        /// The step that was refused.
+        context: &'static str,
+    },
+    /// No `ScreenCast` portal is on the bus.
+    #[error(
+        "{context}: no ScreenCast portal found; is xdg-desktop-portal running with a backend \
+         such as xdg-desktop-portal-kde?"
+    )]
+    PortalMissing {
+        /// The step that found none.
+        context: &'static str,
+        /// The portal library's error.
+        #[source]
+        source: ashpd::Error,
+    },
+    /// Any other portal failure.
+    #[error("{context}")]
+    Portal {
+        /// The step that failed.
+        context: &'static str,
+        /// The portal library's error.
+        #[source]
+        source: ashpd::Error,
+    },
+    /// The portal returned no stream to capture.
+    #[error("the portal returned no screencast stream")]
+    NoStream,
+    /// The `PipeWire` thread could not be started.
+    #[error("spawning the PipeWire thread")]
+    SpawnThread(#[source] io::Error),
+    /// `PipeWire` set up the stream's main loop and failed.
+    #[error("PipeWire setup")]
+    Setup(#[source] pipewire::Error),
+    /// No video format was agreed within the time allowed.
+    #[error("PipeWire negotiated no video format within {0:?}")]
+    NoFormat(Duration),
+    /// The `PipeWire` thread ended before a format was agreed.
+    #[error("the PipeWire thread exited before a video format was negotiated")]
+    ThreadExitedEarly,
+    /// The `PipeWire` thread ended during capture.
+    #[error("the PipeWire capture thread stopped")]
+    Stopped,
+    /// No frame arrived when one was needed.
+    #[error("no frame arrived within {0:?}")]
+    NoFrame(Duration),
+    /// `PipeWire` reported a stream error (a text message; it has no error
+    /// value).
+    #[error("PipeWire stream error: {0}")]
+    Stream(String),
+    /// The stream was disconnected after it had been streaming.
+    #[error("the screencast ended (PipeWire stream disconnected)")]
+    Disconnected,
+    /// The compositor chose a pixel format the probe cannot diff.
+    #[error("compositor negotiated unsupported pixel format {0:?}")]
+    UnsupportedFormat(VideoFormat),
+    /// The compositor offers only DMA-BUF frames.
+    #[error("compositor offered only DMA-BUF frames; shared-memory capture unavailable")]
+    DmaBufOnly,
+    /// A buffer arrived that cannot be mapped.
+    #[error("compositor sent an unmapped {0:?} buffer; capture unavailable")]
+    Unmapped(DataType),
+}
+
+/// Why the virtual keyboard failed.
+#[derive(Debug, thiserror::Error)]
+pub enum KeyboardError {
+    /// Creating the uinput device failed at `context`.
+    #[error("{context}{}", uinput_hint(.source))]
+    Uinput {
+        /// The step that failed.
+        context: &'static str,
+        /// The operating system's error.
+        #[source]
+        source: io::Error,
+    },
+    /// Writing key events failed.
+    #[error("writing key events to uinput")]
+    Write(#[source] io::Error),
+}
+
+/// What to try for a uinput failure of this kind, in parentheses, or nothing.
+fn uinput_hint(err: &io::Error) -> &'static str {
+    match err.kind() {
+        io::ErrorKind::PermissionDenied => {
+            " (no write access to /dev/uinput; grant it with a udev rule or ACL, \
+             e.g. `setfacl -m u:$USER:rw /dev/uinput`)"
+        }
+        io::ErrorKind::NotFound => " (is the uinput kernel module loaded? try `modprobe uinput`)",
+        _ => "",
+    }
 }

@@ -6,10 +6,10 @@
 //! but the region was unstable or too large), samples in the region
 //! calibration found, and stops the target. [`run`] is one block;
 //! [`compare`] alternates blocks of A and B. Both are generic over the probe's
-//! ports and over [`Launch`], so they are tested with fakes; `main.rs` (and
-//! the live test) pass the real capture, keyboard and
-//! [`Target`](crate::target::Target), which implements [`Launch`] in its own
-//! module.
+//! ports and over [`Launch`], so they are tested with fakes; the composition
+//! root (`main.rs` and `linux.rs`, and the live test) passes the real
+//! capture, keyboard, clock and [`Launcher`](crate::target::Launcher), which
+//! implements [`Launch`] in its own module.
 //!
 //! Safety guarantees:
 //! - Sampling only ever uses the region a successful calibration returned in
@@ -26,17 +26,16 @@
 //!   another window.
 
 use std::fmt;
-use std::io;
 use std::sync::atomic::Ordering;
-use std::thread;
 use std::time::{Duration, Instant};
 
 use rand::Rng;
 
 use crate::frame::Region;
 use crate::gate::{self, Gate};
-use crate::probe::{FrameSource, Keyboard, Probe, ProbeConfig, ProbeError, TimedSample};
+use crate::probe::{Clock, FrameSource, Keyboard, Probe, ProbeConfig, ProbeError, TimedSample};
 use crate::stats::{self, Summary};
+use crate::target::TargetError;
 
 /// Port: something that starts a fresh terminal under test.
 pub trait Launch {
@@ -48,7 +47,7 @@ pub trait Launch {
     ///
     /// # Errors
     /// Any error starting it.
-    fn launch(&self, maximized: bool) -> io::Result<Self::Running>;
+    fn launch(&self, maximized: bool) -> Result<Self::Running, TargetError>;
 }
 
 /// A started terminal that can say whether it is still running, and that
@@ -58,12 +57,31 @@ pub trait Alive {
     ///
     /// # Errors
     /// An error naming the process that exited (or the query that failed).
-    fn check_alive(&mut self) -> io::Result<()>;
+    fn check_alive(&mut self) -> Result<(), TargetError>;
 
     /// Keeps the block's samples, once sampling has ended, if this launch
     /// writes a latency trace that they anchor (the `jetty` preset writes them
     /// to `probe-<n>.log` beside its `jetty-<n>.log`). Others ignore them.
-    fn record_samples(&mut self, _samples: &[SampleTimes]) {}
+    ///
+    /// # Errors
+    /// A failed write loses only the trace's anchor; the measurement's
+    /// result stands.
+    fn record_samples(&mut self, _samples: &[SampleTimes]) -> Result<(), TargetError> {
+        Ok(())
+    }
+
+    /// Stops the terminal and finishes what its drop would have to do
+    /// silently (the `jetty` preset copies its logs out of its private
+    /// directory).
+    ///
+    /// # Errors
+    /// What that last step could not do; the terminal is stopped either way.
+    fn stop(self) -> Result<(), TargetError>
+    where
+        Self: Sized,
+    {
+        Ok(())
+    }
 }
 
 /// One sample's two ends on `CLOCK_MONOTONIC`, in nanoseconds: the clock of
@@ -243,6 +261,13 @@ pub enum Progress<'a> {
         /// The block's samples.
         samples: &'a [Option<Duration>],
     },
+    /// The block's trace could not be kept; its measurement stands.
+    NotSaved {
+        /// The target.
+        label: &'a str,
+        /// What failed.
+        error: &'a TargetError,
+    },
 }
 
 /// Why a measurement failed.
@@ -258,7 +283,7 @@ pub enum MeasureError {
         label: String,
         /// Why.
         #[source]
-        source: io::Error,
+        source: TargetError,
     },
     /// The target exited before calibration, before sampling, or between
     /// samples; nothing more was typed.
@@ -268,7 +293,7 @@ pub enum MeasureError {
         label: String,
         /// Which process exited, and how.
         #[source]
-        source: io::Error,
+        source: TargetError,
     },
     /// Calibration or sampling failed.
     #[error("measuring {label}")]
@@ -303,9 +328,10 @@ pub fn even(n: usize) -> usize {
 ///
 /// # Errors
 /// See [`MeasureError`]. The target is stopped on every path.
-pub fn run<S, K, L, R>(
+pub fn run<S, K, C, L, R>(
     source: &mut S,
     keyboard: &mut K,
+    clock: &C,
     target: &L,
     options: &MeasureOptions,
     rng: &mut R,
@@ -314,12 +340,14 @@ pub fn run<S, K, L, R>(
 where
     S: FrameSource,
     K: Keyboard,
+    C: Clock,
     L: Launch,
     R: Rng,
 {
     let mut ports = Ports {
         source,
         keyboard,
+        time: clock,
         options,
         rng,
         progress,
@@ -334,9 +362,15 @@ where
 ///
 /// # Errors
 /// See [`MeasureError`]; the first failing block ends the comparison.
-pub fn compare<S, K, L, R>(
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the ports (capture, keyboard, clock), the two targets, the two option sets, the rng \
+              and progress are each separate; grouping them would only add a wrapper type"
+)]
+pub fn compare<S, K, C, L, R>(
     source: &mut S,
     keyboard: &mut K,
+    clock: &C,
     (a, b): (&L, &L),
     options: &MeasureOptions,
     compare_options: &CompareOptions,
@@ -346,12 +380,14 @@ pub fn compare<S, K, L, R>(
 where
     S: FrameSource,
     K: Keyboard,
+    C: Clock,
     L: Launch,
     R: Rng,
 {
     let mut ports = Ports {
         source,
         keyboard,
+        time: clock,
         options,
         rng,
         progress,
@@ -380,9 +416,11 @@ where
 }
 
 /// Everything a block needs besides its target.
-struct Ports<'a, S, K, R> {
+struct Ports<'a, S, K, C, R> {
     source: &'a mut S,
     keyboard: &'a mut K,
+    /// Where pauses and deadlines get their time.
+    time: &'a C,
     options: &'a MeasureOptions,
     rng: &'a mut R,
     progress: &'a mut dyn FnMut(Progress<'_>),
@@ -391,7 +429,7 @@ struct Ports<'a, S, K, R> {
     clock: MonotonicNs,
 }
 
-impl<S: FrameSource, K: Keyboard, R: Rng> Ports<'_, S, K, R> {
+impl<S: FrameSource, K: Keyboard, C: Clock, R: Rng> Ports<'_, S, K, C, R> {
     /// One block on a fresh instance of `target`; it is stopped (dropped)
     /// before this returns, on every path.
     fn block<L: Launch>(
@@ -418,7 +456,25 @@ impl<S: FrameSource, K: Keyboard, R: Rng> Ports<'_, S, K, R> {
                     label: label.to_owned(),
                     source,
                 })?;
-        thread::sleep(self.options.settle);
+        let measured = self.measure(&mut running, label);
+        // Stopped on every path; a failed copy of the trace's logs is
+        // reported, and the measurement stands.
+        if let Err(error) = running.stop() {
+            (self.progress)(Progress::NotSaved {
+                label,
+                error: &error,
+            });
+        }
+        measured
+    }
+
+    /// Settles, calibrates and samples the launched `running`.
+    fn measure<A: Alive>(
+        &mut self,
+        running: &mut A,
+        label: &str,
+    ) -> Result<BlockResult, MeasureError> {
+        self.time.sleep(self.options.settle);
         let exited = |source| MeasureError::TargetExited {
             label: label.to_owned(),
             source,
@@ -434,6 +490,7 @@ impl<S: FrameSource, K: Keyboard, R: Rng> Ports<'_, S, K, R> {
         let mut probe = Probe {
             source: &mut *self.source,
             keyboard: &mut *self.keyboard,
+            clock: self.time,
             config: ProbeConfig {
                 samples: even(self.options.probe.samples),
                 ..self.options.probe.clone()
@@ -475,10 +532,11 @@ impl<S: FrameSource, K: Keyboard, R: Rng> Ports<'_, S, K, R> {
         let evicted_before = probe.source.evicted_frames();
         let timed = match probe.sample_timed(region, self.rng, &mut alive) {
             Err(ProbeError::TargetGone) => {
-                let source = gone
+                // `alive` said so, so it kept the reason; the fallback only
+                // keeps the stop honest if it ever did not.
+                return Err(gone
                     .take()
-                    .unwrap_or_else(|| io::Error::other("the target exited"));
-                return Err(exited(source));
+                    .map_or_else(|| probe_error(ProbeError::TargetGone), exited));
             }
             other => other.map_err(probe_error)?,
         };
@@ -486,12 +544,16 @@ impl<S: FrameSource, K: Keyboard, R: Rng> Ports<'_, S, K, R> {
         let samples: Vec<Option<Duration>> = timed.iter().map(TimedSample::latency).collect();
         // After sampling, so writing the log never delays a key.
         let anchors: Vec<SampleTimes> = timed.iter().map(|t| self.clock.sample(t)).collect();
-        running.record_samples(&anchors);
+        if let Err(error) = running.record_samples(&anchors) {
+            (self.progress)(Progress::NotSaved {
+                label,
+                error: &error,
+            });
+        }
         (self.progress)(Progress::Sampled {
             label,
             samples: &samples,
         });
-        drop(running);
         Ok(BlockResult {
             region,
             samples,
@@ -503,7 +565,8 @@ impl<S: FrameSource, K: Keyboard, R: Rng> Ports<'_, S, K, R> {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
-    use std::io;
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::ExitStatus;
     use std::rc::Rc;
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
@@ -514,7 +577,7 @@ mod tests {
 
     use super::*;
     use crate::frame::Region;
-    use crate::probe::fakes::FakeScreen;
+    use crate::probe::fakes::{FakeClock, FakeScreen};
     use crate::probe::{Key, ProbeConfig, ProbeError};
 
     const SPOT: Region = Region {
@@ -552,7 +615,7 @@ mod tests {
         fn label(&self) -> &str {
             self.label
         }
-        fn launch(&self, maximized: bool) -> io::Result<FakeRunning> {
+        fn launch(&self, maximized: bool) -> Result<FakeRunning, TargetError> {
             assert!(maximized);
             self.screen.borrow_mut().delay = self.delay;
             self.log.borrow_mut().push(format!("launch {}", self.label));
@@ -566,9 +629,12 @@ mod tests {
     }
 
     impl Alive for FakeRunning {
-        fn check_alive(&mut self) -> io::Result<()> {
+        fn check_alive(&mut self) -> Result<(), TargetError> {
             match &mut self.alive_checks {
-                Some(0) => Err(io::Error::other("gone")),
+                Some(0) => Err(TargetError::Exited {
+                    name: "gone".into(),
+                    status: ExitStatus::from_raw(0),
+                }),
                 Some(n) => {
                     *n -= 1;
                     Ok(())
@@ -577,8 +643,9 @@ mod tests {
             }
         }
 
-        fn record_samples(&mut self, samples: &[SampleTimes]) {
+        fn record_samples(&mut self, samples: &[SampleTimes]) -> Result<(), TargetError> {
             self.recorded.borrow_mut().push(samples.to_vec());
+            Ok(())
         }
     }
 
@@ -695,6 +762,7 @@ mod tests {
         let report = compare(
             &mut source,
             &mut rig.keyboard,
+            &FakeClock::default(),
             (&a, &b),
             &options(4),
             &CompareOptions {
@@ -714,7 +782,7 @@ mod tests {
                     sampling.set(false);
                     evicted.set(evicted.get() + 10_000);
                 }
-                Progress::Recalibrating { .. } => {}
+                Progress::Recalibrating { .. } | Progress::NotSaved { .. } => {}
             },
         )
         .unwrap();
@@ -746,6 +814,7 @@ mod tests {
         let report = compare(
             &mut rig.source,
             &mut rig.keyboard,
+            &FakeClock::default(),
             (&a, &b),
             &options(4),
             &CompareOptions {
@@ -802,6 +871,7 @@ mod tests {
         let result = run(
             &mut rig.source,
             &mut rig.keyboard,
+            &FakeClock::default(),
             &target,
             &options(5),
             &mut StdRng::seed_from_u64(1),
@@ -824,6 +894,7 @@ mod tests {
         let err = run(
             &mut rig.source,
             &mut rig.keyboard,
+            &FakeClock::default(),
             &target,
             &options(4),
             &mut StdRng::seed_from_u64(1),
@@ -849,6 +920,7 @@ mod tests {
         let err = run(
             &mut rig.source,
             &mut rig.keyboard,
+            &FakeClock::default(),
             &target,
             &options(4),
             &mut StdRng::seed_from_u64(1),
@@ -871,6 +943,7 @@ mod tests {
         let err = run(
             &mut rig.source,
             &mut rig.keyboard,
+            &FakeClock::default(),
             &target,
             &options(10),
             &mut StdRng::seed_from_u64(1),
@@ -880,7 +953,7 @@ mod tests {
         match err {
             MeasureError::TargetExited { label, source } => {
                 assert_eq!(label, "a");
-                assert_eq!(source.to_string(), "gone");
+                assert_eq!(source.to_string(), "gone exited early (exit status: 0)");
             }
             other => panic!("expected TargetExited, got {other:?}"),
         }
@@ -908,6 +981,7 @@ mod tests {
         let result = run(
             &mut rig.source,
             &mut rig.keyboard,
+            &FakeClock::default(),
             &target,
             &options(4),
             &mut StdRng::seed_from_u64(1),
@@ -942,6 +1016,7 @@ mod tests {
         let err = run(
             &mut rig.source,
             &mut rig.keyboard,
+            &FakeClock::default(),
             &target,
             &options(4),
             &mut StdRng::seed_from_u64(1),
@@ -978,6 +1053,7 @@ mod tests {
         let err = run(
             &mut rig.source,
             &mut rig.keyboard,
+            &FakeClock::default(),
             &target,
             &options(4),
             &mut StdRng::seed_from_u64(1),
@@ -997,6 +1073,7 @@ mod tests {
         let err = compare(
             &mut rig.source,
             &mut rig.keyboard,
+            &FakeClock::default(),
             (&target, &target),
             &opts,
             &CompareOptions {
@@ -1020,6 +1097,7 @@ mod tests {
         let report = compare(
             &mut rig.source,
             &mut rig.keyboard,
+            &FakeClock::default(),
             (&a, &b),
             &options(3),
             &CompareOptions {
@@ -1060,6 +1138,7 @@ mod tests {
         let report = compare(
             &mut rig.source,
             &mut rig.keyboard,
+            &FakeClock::default(),
             (&a, &b),
             &options(2),
             &CompareOptions {
@@ -1091,6 +1170,7 @@ mod tests {
         let report = compare(
             &mut rig.source,
             &mut rig.keyboard,
+            &FakeClock::default(),
             (&a, &b),
             &options(30),
             &CompareOptions {

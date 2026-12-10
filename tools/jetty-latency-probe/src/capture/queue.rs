@@ -10,11 +10,11 @@ use std::time::Duration;
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TryRecvError, TrySendError};
 
 use crate::frame::Frame;
-use crate::probe::ProbeError;
+use crate::probe::{ProbeError, SourceError};
 
 /// What the `PipeWire` thread sends: a frame, or the error that ended the
 /// stream (always the last item sent).
-pub(super) type Item = Result<Frame, ProbeError>;
+pub(super) type Item = Result<Frame, Arc<SourceError>>;
 
 /// Capacity of the frame channel: small, so a stalled consumer costs at most
 /// a few frames of memory, and the frames it does see are recent.
@@ -77,7 +77,7 @@ pub(super) struct FrameQueue {
     /// copy per frame but no allocation.
     last: Option<Frame>,
     /// Set once the stream has failed; every later call returns it again.
-    failed: Option<String>,
+    failed: Option<Arc<SourceError>>,
 }
 
 impl FrameQueue {
@@ -128,7 +128,7 @@ impl FrameQueue {
             return Ok(last.clone());
         }
         self.next_frame(timeout)?
-            .ok_or_else(|| ProbeError::Source(format!("no frame arrived within {timeout:?}")))
+            .ok_or_else(|| SourceError::NoFrame(timeout).into())
     }
 
     /// Unwraps a received item, remembering a frame or the failure.
@@ -139,12 +139,8 @@ impl FrameQueue {
                 Ok(frame)
             }
             Err(err) => {
-                let msg = match &err {
-                    ProbeError::Source(msg) => msg.clone(),
-                    other => other.to_string(),
-                };
-                self.failed = Some(msg);
-                Err(err)
+                self.failed = Some(Arc::clone(&err));
+                Err(err.into())
             }
         }
     }
@@ -166,16 +162,16 @@ impl FrameQueue {
     /// The sticky failure, if any.
     fn check_failed(&self) -> Result<(), ProbeError> {
         match &self.failed {
-            Some(msg) => Err(ProbeError::Source(msg.clone())),
+            Some(err) => Err(Arc::clone(err).into()),
             None => Ok(()),
         }
     }
 
     /// The error for a stream that ended without saying why.
     fn ended(&mut self) -> ProbeError {
-        let msg = "the PipeWire capture thread stopped".to_owned();
-        self.failed = Some(msg.clone());
-        ProbeError::Source(msg)
+        let err = Arc::new(SourceError::Stopped);
+        self.failed = Some(Arc::clone(&err));
+        err.into()
     }
 }
 
@@ -258,17 +254,26 @@ mod tests {
     fn current_without_any_frame_errors_after_timeout() {
         let (_tx, mut q) = channel();
         let err = q.current(Duration::from_millis(1)).unwrap_err();
-        assert!(matches!(err, ProbeError::Source(m) if m.contains("no frame")));
+        assert!(
+            matches!(&err, ProbeError::Source(e) if matches!(**e, SourceError::NoFrame(_))),
+            "{err:?}"
+        );
     }
 
     #[test]
     fn error_item_is_reported_after_queued_frames_and_stays() {
         let (tx, mut q) = channel();
         tx.send(Ok(frame(1)));
-        tx.send(Err(ProbeError::Source("dmabuf".into())));
+        tx.send(Err(Arc::new(SourceError::DmaBufOnly)));
         assert!(q.next_frame(NO_WAIT).unwrap().is_some());
-        assert!(matches!(q.next_frame(NO_WAIT), Err(ProbeError::Source(m)) if m == "dmabuf"));
-        assert!(matches!(q.current(NO_WAIT), Err(ProbeError::Source(m)) if m == "dmabuf"));
+        assert!(matches!(
+            q.next_frame(NO_WAIT),
+            Err(ProbeError::Source(e)) if matches!(*e, SourceError::DmaBufOnly)
+        ));
+        assert!(matches!(
+            q.current(NO_WAIT),
+            Err(ProbeError::Source(e)) if matches!(*e, SourceError::DmaBufOnly)
+        ));
     }
 
     #[test]

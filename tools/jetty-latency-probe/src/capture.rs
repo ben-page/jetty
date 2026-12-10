@@ -26,7 +26,7 @@ use futures_lite::future::block_on;
 use pipewire as pw;
 
 use crate::frame::Frame;
-use crate::probe::{FrameSource, ProbeError};
+use crate::probe::{FrameSource, ProbeError, SourceError};
 use crate::token;
 
 use queue::FrameQueue;
@@ -112,21 +112,14 @@ impl PortalCapture {
         };
         // From here on, an early return drops `capture`, which closes the
         // session and stops the thread.
-        capture.thread = Some(
-            spawned
-                .map_err(|e| ProbeError::Source(format!("spawning the PipeWire thread: {e}")))?,
-        );
+        capture.thread = Some(spawned.map_err(SourceError::SpawnThread)?);
         let negotiated = match ready_rx.recv_timeout(READY_TIMEOUT) {
             Ok(result) => result?,
             Err(RecvTimeoutError::Timeout) => {
-                return Err(ProbeError::Source(format!(
-                    "PipeWire negotiated no video format within {READY_TIMEOUT:?}"
-                )));
+                return Err(SourceError::NoFormat(READY_TIMEOUT).into());
             }
             Err(RecvTimeoutError::Disconnected) => {
-                return Err(ProbeError::Source(
-                    "the PipeWire thread exited before a video format was negotiated".to_owned(),
-                ));
+                return Err(SourceError::ThreadExitedEarly.into());
             }
         };
         capture.screen_size = negotiated.size;
@@ -256,7 +249,7 @@ async fn negotiate(
         .streams()
         .first()
         .map(ashpd::desktop::screencast::Stream::pipe_wire_node_id)
-        .ok_or_else(|| ProbeError::Source("the portal returned no screencast stream".to_owned()))?;
+        .ok_or(SourceError::NoStream)?;
     let restore_token = streams.restore_token().map(str::to_owned);
     let fd = proxy
         .open_pipe_wire_remote(
@@ -268,20 +261,15 @@ async fn negotiate(
     Ok((node_id, fd, restore_token))
 }
 
-/// Maps a portal error to [`ProbeError::Source`] with context and a hint.
-fn portal_error(context: &str, err: ashpd::Error) -> ProbeError {
-    let msg = match err {
-        ashpd::Error::Response(ResponseError::Cancelled) => {
-            format!("{context}: the screen-share request was cancelled or denied")
-        }
-        ashpd::Error::Response(ResponseError::Other) => {
-            format!("{context}: the portal refused the request")
-        }
-        ashpd::Error::PortalNotFound(_) => format!(
-            "{context}: no ScreenCast portal found; is xdg-desktop-portal running with a \
-             backend such as xdg-desktop-portal-kde?"
-        ),
-        other => format!("{context}: {other}"),
-    };
-    ProbeError::Source(msg)
+/// Maps a portal error at `context` to a [`SourceError`].
+fn portal_error(context: &'static str, err: ashpd::Error) -> SourceError {
+    match err {
+        ashpd::Error::Response(ResponseError::Cancelled) => SourceError::PortalDenied { context },
+        ashpd::Error::Response(ResponseError::Other) => SourceError::PortalRefused { context },
+        ashpd::Error::PortalNotFound(_) => SourceError::PortalMissing {
+            context,
+            source: err,
+        },
+        source => SourceError::Portal { context, source },
+    }
 }

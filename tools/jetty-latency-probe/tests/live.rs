@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 use jetty_latency_probe::gate::{self, Side};
 use jetty_latency_probe::measure::{self, CompareOptions, MeasureOptions};
-use jetty_latency_probe::target::Target;
+use jetty_latency_probe::probe::SystemClock;
+use jetty_latency_probe::target::{Launches, Target};
 use jetty_latency_probe::{
     FrameSource, PortalCapture, ProbeConfig, ProbeError, UinputKeyboard, summarize,
 };
@@ -132,10 +133,12 @@ fn live_gate_spike_vs_alacritty() -> anyhow::Result<()> {
     let mut capture = PortalCapture::open().context("opening the screencast")?;
     warn_on_refresh_mismatch(&capture, refresh_hz);
     let mut keyboard = UinputKeyboard::new().context("creating the virtual keyboard")?;
+    let launches = Launches::default();
     let report = measure::compare(
         &mut capture,
         &mut keyboard,
-        (&alacritty, &spike),
+        &SystemClock,
+        (&launches.launcher(&alacritty), &launches.launcher(&spike)),
         &MeasureOptions {
             probe: ProbeConfig {
                 samples: 50,
@@ -178,10 +181,12 @@ fn live_alacritty_is_plausible() -> anyhow::Result<()> {
     let mut capture = PortalCapture::open().context("opening the screencast")?;
     warn_on_refresh_mismatch(&capture, refresh_hz);
     let mut keyboard = UinputKeyboard::new().context("creating the virtual keyboard")?;
+    let launches = Launches::default();
     let result = measure::run(
         &mut capture,
         &mut keyboard,
-        &alacritty,
+        &SystemClock,
+        &launches.launcher(&alacritty),
         &MeasureOptions {
             probe: ProbeConfig {
                 samples: 100,

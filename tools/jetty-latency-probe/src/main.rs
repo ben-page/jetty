@@ -1,8 +1,8 @@
-//! `latency-probe`: the composition root.
+//! `latency-probe`: the binary's entry point.
 //!
 //! The probe drives `PipeWire` screen capture, the xdg portals and evdev, so it
 //! runs on Linux only. On Linux this forwards to [`linux::main`], where the
-//! command line, adapters and printing live; elsewhere it says so and fails.
+//! composition root (command line, adapters, printing) lives; elsewhere it says so and fails.
 
 #[cfg(target_os = "linux")]
 mod linux;

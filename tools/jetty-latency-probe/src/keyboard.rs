@@ -11,7 +11,7 @@ use std::time::Instant;
 use evdev::uinput::VirtualDevice;
 use evdev::{AttributeSet, EventType, InputEvent, KeyCode, SynchronizationCode};
 
-use crate::probe::{Key, Keyboard, ProbeError};
+use crate::probe::{Key, Keyboard, KeyboardError, ProbeError};
 
 /// Name the virtual device shows up with (e.g. in `libinput list-devices`).
 pub const DEVICE_NAME: &str = "latency-probe";
@@ -56,6 +56,11 @@ pub struct UinputKeyboard {
     device: VirtualDevice,
 }
 
+/// A uinput failure at `context`, as a [`ProbeError`].
+fn uinput(context: &'static str, source: io::Error) -> ProbeError {
+    KeyboardError::Uinput { context, source }.into()
+}
+
 impl UinputKeyboard {
     /// Creates the virtual device "latency-probe" with keys `KEY_DOT` and
     /// `KEY_BACKSPACE` only.
@@ -68,27 +73,14 @@ impl UinputKeyboard {
         keys.insert(KeyCode::KEY_DOT);
         keys.insert(KeyCode::KEY_BACKSPACE);
         let device = VirtualDevice::builder()
-            .map_err(|e| uinput_error("opening /dev/uinput", &e))?
+            .map_err(|e| uinput("opening /dev/uinput", e))?
             .name(DEVICE_NAME)
             .with_keys(&keys)
-            .map_err(|e| uinput_error("registering keys on /dev/uinput", &e))?
+            .map_err(|e| uinput("registering keys on /dev/uinput", e))?
             .build()
-            .map_err(|e| uinput_error("creating the uinput device", &e))?;
+            .map_err(|e| uinput("creating the uinput device", e))?;
         Ok(Self { device })
     }
-}
-
-/// Maps an I/O error from uinput to a [`ProbeError::Keyboard`] with a hint.
-fn uinput_error(context: &str, err: &io::Error) -> ProbeError {
-    let hint = match err.kind() {
-        io::ErrorKind::PermissionDenied => {
-            " (no write access to /dev/uinput; grant it with a udev rule or ACL, \
-             e.g. `setfacl -m u:$USER:rw /dev/uinput`)"
-        }
-        io::ErrorKind::NotFound => " (is the uinput kernel module loaded? try `modprobe uinput`)",
-        _ => "",
-    };
-    ProbeError::Keyboard(format!("{context}: {err}{hint}"))
 }
 
 impl Keyboard for UinputKeyboard {
@@ -97,9 +89,7 @@ impl Keyboard for UinputKeyboard {
         // One emit: all four events go out in a single write(2). `emit` then
         // appends its own SYN_REPORT, an empty report the kernel discards.
         let t0 = Instant::now();
-        self.device
-            .emit(&events)
-            .map_err(|e| ProbeError::Keyboard(format!("writing key events to uinput: {e}")))?;
+        self.device.emit(&events).map_err(KeyboardError::Write)?;
         Ok(t0)
     }
 }

@@ -1,4 +1,4 @@
-//! `latency-probe`: the composition root.
+//! The composition root of `latency-probe` on Linux.
 //!
 //! Parses the command line, wires the real adapters (portal screencast,
 //! uinput keyboard, launched targets) into [`jetty_latency_probe::measure`],
@@ -17,8 +17,10 @@ use anyhow::Context;
 use clap::{Args, Parser, Subcommand};
 use jetty_latency_probe::gate;
 use jetty_latency_probe::measure::{self, CompareOptions, MeasureOptions, Progress};
-use jetty_latency_probe::target::{PRESETS, Target};
-use jetty_latency_probe::{PortalCapture, ProbeConfig, Summary, UinputKeyboard, write_csv};
+use jetty_latency_probe::target::{Launches, PRESETS, Target};
+use jetty_latency_probe::{
+    PortalCapture, ProbeConfig, Summary, SystemClock, UinputKeyboard, write_csv,
+};
 
 /// What the numbers mean; printed once per invocation.
 const SCOPE: &str =
@@ -232,10 +234,12 @@ fn run(args: &RunArgs) -> anyhow::Result<ExitCode> {
 
     let cancel = Arc::new(AtomicBool::new(false));
     let mut devices = Devices::open(&cancel)?;
+    let launches = Launches::default();
     let result = measure::run(
         &mut devices.capture,
         &mut devices.keyboard,
-        &target,
+        &SystemClock,
+        &launches.launcher(&target),
         &args.common.options(args.samples, cancel),
         &mut rand::rng(),
         &mut print_progress,
@@ -289,10 +293,14 @@ fn compare(args: &CompareArgs) -> anyhow::Result<ExitCode> {
             1000.0 / args.refresh_hz
         );
     }
+    // One count for both sides: the Jetty trace files of a comparison number
+    // on from 1 across A and B, and the trace folder is emptied once.
+    let launches = Launches::default();
     let report = measure::compare(
         &mut devices.capture,
         &mut devices.keyboard,
-        (&a, &b),
+        &SystemClock,
+        (&launches.launcher(&a), &launches.launcher(&b)),
         &args.common.options(args.samples_per_block, cancel),
         &CompareOptions {
             blocks: args.blocks as usize,
@@ -360,6 +368,9 @@ fn print_progress(progress: Progress<'_>) {
         } => println!(
             "        {label}: {cause}\n        {label}: calibration attempt {attempt}/{of}"
         ),
+        Progress::NotSaved { label, error } => {
+            eprintln!("warning: {label}: {}", chain(error));
+        }
         Progress::Calibrated { label, region } => {
             println!("        {label}: calibrated {region} region");
         }
@@ -379,4 +390,16 @@ fn print_summary(label: &str, s: &Summary, evicted: u64) {
         s.n, s.timeouts, s.min_ms, s.p50_ms, s.p95_ms, s.max_ms, s.mean_ms, s.stddev_ms
     );
     println!("{label}: evicted frames: {evicted}");
+}
+
+/// `error` and each of its sources, outermost first, joined by `: `.
+fn chain(error: &dyn std::error::Error) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(inner) = source {
+        text.push_str(": ");
+        text.push_str(&inner.to_string());
+        source = inner.source();
+    }
+    text
 }

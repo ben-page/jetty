@@ -6,6 +6,7 @@
 //! (`ready`), and a quit signal in (a `pipewire::channel`).
 
 use std::os::fd::OwnedFd;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::Sender;
@@ -21,7 +22,7 @@ use pw::stream::{StreamBox, StreamFlags, StreamState};
 
 use super::queue::LatestSender;
 use crate::frame::Frame;
-use crate::probe::ProbeError;
+use crate::probe::SourceError;
 
 /// Pixel formats we accept: all 4 bytes per pixel. Diffing compares bytes
 /// only, so channel order doesn't matter.
@@ -31,10 +32,6 @@ const FORMATS: [VideoFormat; 4] = [
     VideoFormat::RGBx,
     VideoFormat::RGBA,
 ];
-
-/// Message for a compositor that offers no CPU-mappable buffers.
-pub(super) const DMABUF_ONLY: &str =
-    "compositor offered only DMA-BUF frames; shared-memory capture unavailable";
 
 /// What the format negotiation settled, sent once on `ready`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -55,7 +52,7 @@ pub(super) struct StreamArgs {
     /// Where frames (and a final error) go.
     pub frames: LatestSender,
     /// Receives the negotiated format once, or the setup error.
-    pub ready: Sender<Result<Negotiated, ProbeError>>,
+    pub ready: Sender<Result<Negotiated, Arc<SourceError>>>,
     /// Any message on it makes the thread quit its main loop and exit.
     pub quit: pw::channel::Receiver<()>,
 }
@@ -64,7 +61,7 @@ pub(super) struct StreamArgs {
 pub(super) fn run(args: StreamArgs) {
     let ready = args.ready.clone();
     if let Err(e) = run_loop(args) {
-        let _ = ready.try_send(Err(ProbeError::Source(format!("PipeWire setup: {e}"))));
+        let _ = ready.try_send(Err(Arc::new(SourceError::Setup(e))));
     }
 }
 
@@ -72,7 +69,7 @@ pub(super) fn run(args: StreamArgs) {
 struct State {
     frames: LatestSender,
     /// Taken when the format is first known (or setup fails).
-    ready: Option<Sender<Result<Negotiated, ProbeError>>>,
+    ready: Option<Sender<Result<Negotiated, Arc<SourceError>>>>,
     /// Negotiated frame size, once known.
     size: Option<(u32, u32)>,
     /// Set after a fatal error has been sent; nothing is sent after it.
@@ -83,15 +80,16 @@ struct State {
 
 impl State {
     /// Reports a fatal error once, both to a waiting `open` and the frames.
-    fn fail(&mut self, msg: String) {
+    fn fail(&mut self, error: SourceError) {
         if self.failed {
             return;
         }
         self.failed = true;
+        let error = Arc::new(error);
         if let Some(ready) = self.ready.take() {
-            let _ = ready.try_send(Err(ProbeError::Source(msg.clone())));
+            let _ = ready.try_send(Err(Arc::clone(&error)));
         }
-        self.frames.send(Err(ProbeError::Source(msg)));
+        self.frames.send(Err(error));
     }
 }
 
@@ -147,10 +145,10 @@ fn run_loop(args: StreamArgs) -> Result<(), pw::Error> {
 
 fn on_state_changed(state: &mut State, new: StreamState) {
     match new {
-        StreamState::Error(msg) => state.fail(format!("PipeWire stream error: {msg}")),
+        StreamState::Error(msg) => state.fail(SourceError::Stream(msg)),
         StreamState::Streaming => state.streamed = true,
         StreamState::Unconnected if state.streamed => {
-            state.fail("the screencast ended (PipeWire stream disconnected)".to_owned());
+            state.fail(SourceError::Disconnected);
         }
         _ => {}
     }
@@ -172,10 +170,7 @@ fn on_param_changed(state: &mut State, id: u32, param: Option<&Pod>) {
         return;
     }
     if !FORMATS.contains(&info.format()) {
-        state.fail(format!(
-            "compositor negotiated unsupported pixel format {:?}",
-            info.format()
-        ));
+        state.fail(SourceError::UnsupportedFormat(info.format()));
         return;
     }
     let size = info.size();
@@ -233,9 +228,9 @@ fn on_process(stream: &pw::stream::Stream, state: &mut State) {
     let data_type = data.type_();
     let Some(map) = data.data() else {
         state.fail(if data_type == DataType::DmaBuf {
-            DMABUF_ONLY.to_owned()
+            SourceError::DmaBufOnly
         } else {
-            format!("compositor sent an unmapped {data_type:?} buffer; capture unavailable")
+            SourceError::Unmapped(data_type)
         });
         return;
     };

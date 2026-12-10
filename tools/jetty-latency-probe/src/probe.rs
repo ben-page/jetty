@@ -3,11 +3,10 @@
 //! [`FrameSource`] supplies captured frames and [`Keyboard`] injects keys. The
 //! algorithm only sees these traits, so it is tested with fakes; the real
 //! adapters (screencast capture, virtual keyboard) live in other modules and
-//! are wired together by `main.rs`.
+//! are wired together by the composition root (`main.rs` and `linux.rs`).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
 use std::time::{Duration, Instant};
 
 use rand::Rng;
@@ -16,7 +15,7 @@ use crate::frame::{Frame, Region, diff_bbox, region_differs};
 
 mod error;
 
-pub use error::ProbeError;
+pub use error::{KeyboardError, ProbeError, SourceError};
 
 /// Port: a stream of captured frames of the screen.
 ///
@@ -151,17 +150,42 @@ impl Default for ProbeConfig {
     }
 }
 
-/// The measurement algorithm, borrowing its two ports for one run.
-pub struct Probe<'a, S: FrameSource, K: Keyboard> {
+/// Port: time. The probe reads the clock and pauses only through this, so a
+/// test can run its waits without sleeping.
+pub trait Clock {
+    /// The current instant.
+    fn now(&self) -> Instant;
+    /// Blocks the calling thread for `duration`.
+    fn sleep(&self, duration: Duration);
+}
+
+/// [`Clock`] over the operating system's monotonic clock and `thread::sleep`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn sleep(&self, duration: Duration) {
+        std::thread::sleep(duration);
+    }
+}
+
+/// The measurement algorithm, borrowing its three ports for one run.
+pub struct Probe<'a, S: FrameSource, K: Keyboard, C: Clock> {
     /// Where frames come from.
     pub source: &'a mut S,
     /// Where keys go.
     pub keyboard: &'a mut K,
+    /// Where time comes from.
+    pub clock: &'a C,
     /// Tuning.
     pub config: ProbeConfig,
 }
 
-impl<S: FrameSource, K: Keyboard> Probe<'_, S, K> {
+impl<S: FrameSource, K: Keyboard, C: Clock> Probe<'_, S, K, C> {
     /// Finds the screen region that typing changes.
     ///
     /// Each of the `calibration_rounds` rounds waits `settle`, grabs the
@@ -194,7 +218,7 @@ impl<S: FrameSource, K: Keyboard> Probe<'_, S, K> {
         let mut boxes: Vec<Region> = Vec::with_capacity(rounds);
         let mut screen_pixels = 0;
         for _ in 0..rounds {
-            thread::sleep(self.config.settle);
+            self.clock.sleep(self.config.settle);
             self.check_cancel()?;
             let before = self.source.current(self.config.timeout)?;
             screen_pixels = u64::from(before.width) * u64::from(before.height);
@@ -239,16 +263,16 @@ impl<S: FrameSource, K: Keyboard> Probe<'_, S, K> {
     /// that is queued.
     fn changes_without_typing(&mut self, region: Region) -> Result<bool, ProbeError> {
         let reference = self.source.current(self.config.timeout)?;
-        let deadline = Instant::now() + self.config.settle;
+        let deadline = self.clock.now() + self.config.settle;
         loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
+            let remaining = deadline.saturating_duration_since(self.clock.now());
             let Some(frame) = self.source.next_frame(remaining)? else {
                 return Ok(false);
             };
             if region_differs(&reference, &frame, region) {
                 return Ok(true);
             }
-            if Instant::now() >= deadline {
+            if self.clock.now() >= deadline {
                 return Ok(false);
             }
         }
@@ -317,7 +341,8 @@ impl<S: FrameSource, K: Keyboard> Probe<'_, S, K> {
         let mut samples = Vec::with_capacity(self.config.samples);
         let mut timeouts_in_a_row = 0;
         for i in 0..self.config.samples {
-            thread::sleep(random_gap(self.config.gap_min, self.config.gap_max, rng));
+            self.clock
+                .sleep(random_gap(self.config.gap_min, self.config.gap_max, rng));
             self.check_cancel()?;
             let key = if i % 2 == 0 { Key::Dot } else { Key::Backspace };
             let before = self.source.current(self.config.timeout)?;
@@ -380,7 +405,7 @@ impl<S: FrameSource, K: Keyboard> Probe<'_, S, K> {
         let deadline = t0 + self.config.timeout;
         let mut reference = before;
         loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
+            let remaining = deadline.saturating_duration_since(self.clock.now());
             let Some(frame) = self.source.next_frame(remaining)? else {
                 return Ok(None);
             };
@@ -392,7 +417,7 @@ impl<S: FrameSource, K: Keyboard> Probe<'_, S, K> {
             } else if let Some(found) = matches(&reference, &frame) {
                 return Ok(Some(found));
             }
-            if Instant::now() >= deadline {
+            if self.clock.now() >= deadline {
                 return Ok(None);
             }
         }
@@ -400,9 +425,9 @@ impl<S: FrameSource, K: Keyboard> Probe<'_, S, K> {
 
     /// Discards frames for `period`, returning early if the source goes quiet.
     fn drain(&mut self, period: Duration) -> Result<(), ProbeError> {
-        let deadline = Instant::now() + period;
+        let deadline = self.clock.now() + period;
         loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
+            let remaining = deadline.saturating_duration_since(self.clock.now());
             if remaining.is_zero() || self.source.next_frame(remaining)?.is_none() {
                 return Ok(());
             }
@@ -423,7 +448,7 @@ pub(crate) mod fakes;
 
 #[cfg(test)]
 mod tests {
-    use super::fakes::{FakeScreen, HEIGHT, NOISE, WIDTH};
+    use super::fakes::{FakeClock, FakeScreen, HEIGHT, NOISE, WIDTH};
     use super::*;
     use rand::SeedableRng;
     use rand::rngs::StdRng;
@@ -457,6 +482,7 @@ mod tests {
         let mut probe = Probe {
             source: &mut source,
             keyboard: &mut keyboard,
+            clock: &FakeClock::default(),
             config: config(0),
         };
         assert_eq!(probe.calibrate().unwrap(), SPOT);
@@ -472,6 +498,7 @@ mod tests {
         let mut probe = Probe {
             source: &mut source,
             keyboard: &mut keyboard,
+            clock: &FakeClock::default(),
             config: config(0),
         };
         assert!(matches!(probe.calibrate(), Err(ProbeError::NothingChanged)));
@@ -493,6 +520,7 @@ mod tests {
         let mut probe = Probe {
             source: &mut source,
             keyboard: &mut keyboard,
+            clock: &FakeClock::default(),
             config: config(0),
         };
         let err = probe.calibrate().unwrap_err();
@@ -513,8 +541,11 @@ mod tests {
         assert!(ProbeError::RegionTooLarge(10.0).target_reacted());
         assert!(!ProbeError::NothingChanged.target_reacted());
         assert!(!ProbeError::Cancelled.target_reacted());
-        assert!(!ProbeError::Source("x".into()).target_reacted());
-        assert!(!ProbeError::Keyboard("x".into()).target_reacted());
+        assert!(!ProbeError::from(SourceError::Stopped).target_reacted());
+        assert!(
+            !ProbeError::from(KeyboardError::Write(std::io::ErrorKind::BrokenPipe.into()))
+                .target_reacted()
+        );
         assert!(!ProbeError::TargetGone.target_reacted());
         assert!(!ProbeError::TargetUnresponsive(5).target_reacted());
     }
@@ -533,6 +564,7 @@ mod tests {
         let mut probe = Probe {
             source: &mut source,
             keyboard: &mut keyboard,
+            clock: &FakeClock::default(),
             config: config(0),
         };
         match probe.calibrate() {
@@ -547,6 +579,7 @@ mod tests {
         let mut probe = Probe {
             source: &mut source,
             keyboard: &mut keyboard,
+            clock: &FakeClock::default(),
             config: config(10),
         };
         let samples = probe.sample(SPOT, &mut rng()).unwrap();
@@ -561,6 +594,7 @@ mod tests {
         let mut probe = Probe {
             source: &mut source,
             keyboard: &mut keyboard,
+            clock: &FakeClock::default(),
             config: config(9),
         };
         let samples = probe.sample(SPOT, &mut rng()).unwrap();
@@ -585,6 +619,7 @@ mod tests {
         let mut probe = Probe {
             source: &mut source,
             keyboard: &mut keyboard,
+            clock: &FakeClock::default(),
             config: config(6),
         };
         let samples = probe.sample(SPOT, &mut rng()).unwrap();
@@ -597,6 +632,7 @@ mod tests {
         let mut probe = Probe {
             source: &mut source,
             keyboard: &mut keyboard,
+            clock: &FakeClock::default(),
             config: config(5),
         };
         probe.sample(SPOT, &mut rng()).unwrap();
@@ -613,6 +649,7 @@ mod tests {
         let mut probe = Probe {
             source: &mut source,
             keyboard: &mut keyboard,
+            clock: &FakeClock::default(),
             config: ProbeConfig {
                 cancel: Some(Arc::clone(&cancel)),
                 ..config(5)
@@ -632,6 +669,7 @@ mod tests {
         let mut probe = Probe {
             source: &mut source,
             keyboard: &mut keyboard,
+            clock: &FakeClock::default(),
             config: ProbeConfig {
                 cancel: Some(cancel),
                 ..config(0)
@@ -649,6 +687,7 @@ mod tests {
         let mut probe = Probe {
             source: &mut source,
             keyboard: &mut keyboard,
+            clock: &FakeClock::default(),
             config: config(20),
         };
         let region = probe.calibrate().unwrap();
@@ -670,6 +709,7 @@ mod tests {
         let mut probe = Probe {
             source: &mut source,
             keyboard: &mut keyboard,
+            clock: &FakeClock::default(),
             config: config(10),
         };
         let region = probe.calibrate().unwrap();
@@ -692,6 +732,7 @@ mod tests {
         let mut probe = Probe {
             source: &mut source,
             keyboard: &mut keyboard,
+            clock: &FakeClock::default(),
             config: config(4),
         };
         assert!(matches!(
@@ -711,6 +752,7 @@ mod tests {
         let mut probe = Probe {
             source: &mut source,
             keyboard: &mut keyboard,
+            clock: &FakeClock::default(),
             config: ProbeConfig {
                 max_consecutive_timeouts: 3,
                 ..config(9)
@@ -730,6 +772,7 @@ mod tests {
         let mut probe = Probe {
             source: &mut source,
             keyboard: &mut keyboard,
+            clock: &FakeClock::default(),
             config: ProbeConfig {
                 max_consecutive_timeouts: 3,
                 ..config(9)
@@ -766,6 +809,7 @@ mod tests {
         let mut probe = Probe {
             source: &mut source,
             keyboard: &mut keyboard,
+            clock: &FakeClock::default(),
             config: config(0),
         };
         let err = probe.calibrate().unwrap_err();
@@ -786,6 +830,7 @@ mod tests {
         let mut probe = Probe {
             source: &mut source,
             keyboard: &mut keyboard,
+            clock: &FakeClock::default(),
             config: config(3),
         };
         assert_eq!(probe.config.timeout, Duration::from_millis(500));
@@ -804,6 +849,7 @@ mod tests {
         let mut probe = Probe {
             source: &mut source,
             keyboard: &mut keyboard,
+            clock: &FakeClock::default(),
             config: config(2),
         };
         let samples = probe.sample(SPOT, &mut rng()).unwrap();
@@ -821,6 +867,7 @@ mod tests {
         let mut probe = Probe {
             source: &mut source,
             keyboard: &mut keyboard,
+            clock: &FakeClock::default(),
             config: config(1),
         };
         let samples = probe.sample(SPOT, &mut rng()).unwrap();
@@ -838,6 +885,7 @@ mod tests {
         let mut probe = Probe {
             source: &mut source,
             keyboard: &mut keyboard,
+            clock: &FakeClock::default(),
             config: config(2),
         };
         let samples = probe.sample(SPOT, &mut rng()).unwrap();
@@ -854,6 +902,7 @@ mod tests {
         let mut probe = Probe {
             source: &mut source,
             keyboard: &mut keyboard,
+            clock: &FakeClock::default(),
             config: ProbeConfig {
                 timeout: Duration::ZERO,
                 ..config(2)
@@ -861,5 +910,42 @@ mod tests {
         };
         let samples = probe.sample(SPOT, &mut rng()).unwrap();
         assert_eq!(samples, [None, None]);
+    }
+
+    #[test]
+    fn probe_waits_on_the_injected_clock() {
+        // Every clock reading is 100 ms later than the last, so a 150 ms
+        // drain ends after the first frame and before the second, though
+        // both are queued and no real time passes.
+        let mut fake = FakeScreen::new(SPOT, Some(DELAY));
+        fake.noise = true;
+        let (screen, mut source, mut keyboard) = fake.rig();
+        let clock = FakeClock::stepping(Duration::from_millis(100));
+        let mut probe = Probe {
+            source: &mut source,
+            keyboard: &mut keyboard,
+            clock: &clock,
+            config: config(0),
+        };
+        probe.keyboard.tap(Key::Dot).unwrap();
+        assert_eq!(screen.borrow().pending_changes(), 2);
+        probe.drain(Duration::from_millis(150)).unwrap();
+        assert_eq!(screen.borrow().pending_changes(), 1);
+
+        // The pauses go through the clock too: each of calibration's three
+        // rounds sleeps its settle first, and nothing really waits.
+        let clock = FakeClock::default();
+        let (_screen, mut source, mut keyboard) = FakeScreen::new(SPOT, Some(DELAY)).rig();
+        let mut probe = Probe {
+            source: &mut source,
+            keyboard: &mut keyboard,
+            clock: &clock,
+            config: ProbeConfig {
+                settle: Duration::from_secs(60),
+                ..config(0)
+            },
+        };
+        assert_eq!(probe.calibrate().unwrap(), SPOT);
+        assert_eq!(clock.slept(), [Duration::from_secs(60); 3]);
     }
 }
