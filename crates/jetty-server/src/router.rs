@@ -97,8 +97,8 @@ pub(crate) enum RouterMsg {
     /// The tray helper process of a launch ended.
     HelperEnded(u64, HelperEnd),
     /// Work on a terminal off the router thread panicked (a session's
-    /// snapshot, say what): the terminal is stopped as after a router-side
-    /// panic (see `panics`).
+    /// snapshot or query; the `&'static str` says which): the terminal is
+    /// stopped as after a router-side panic (see `panics`).
     TermPanicked(TerminalId, &'static str),
 }
 
@@ -251,8 +251,9 @@ pub(crate) struct Router {
     pending: Arc<PendingEvents>,
     /// A taken slot's events while they are applied, kept for its capacity.
     taken: Vec<TermEvent>,
-    /// No exit before the first client: the server is started for one. A
-    /// refused client counts, so a server started for it does not idle.
+    /// A client has come (a refused one counts): until then the server
+    /// waits for one, at most until `no_client_until`, rather than exit when
+    /// it holds nothing.
     had_client: bool,
     /// Until when a server no client has reached waits for one (see
     /// `exit`); `None` for ever.

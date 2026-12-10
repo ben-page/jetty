@@ -123,8 +123,11 @@ impl Listening {
             let listener = Arc::clone(&listener);
             let welcoming = Arc::clone(&welcoming);
             move || {
-                // Dropped last, after this thread's handle on the listener.
+                // Dropped after this thread's handle on the listener: a
+                // closure's captures drop after its body's locals, so the
+                // listener is rebound below this.
                 let _ended = ended_tx;
+                let listener = listener;
                 accept_loop(&listener, &router, &welcoming, epoch, budget, &latency);
             }
         })?;
