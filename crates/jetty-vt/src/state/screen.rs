@@ -21,6 +21,23 @@ pub(crate) struct Cursor {
     pub(crate) erase: StyleId,
 }
 
+impl Cursor {
+    /// Places a saved cursor after the screen's column count changed to `cols` (at least 1): the column, plus one
+    /// if a wrap was pending, is a plain column when it fits, else the last column, keeping the wrap pending.
+    /// A cursor with no pending wrap is clamped to the last column. This matches where the live cursor would
+    /// print the next character.
+    pub(crate) fn follow_column_resize(&mut self, cols: u16) {
+        let last = cols - 1;
+        let next = u32::from(self.col) + u32::from(self.pending_wrap);
+        if next <= u32::from(last) {
+            self.col = u16::try_from(next).unwrap_or(last);
+            self.pending_wrap = false;
+        } else {
+            self.col = last;
+        }
+    }
+}
+
 /// The scroll region, as inclusive rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Margins {

@@ -784,3 +784,13 @@ reason = "answers CSI 6 t with a 0x0 cell size report"
 engine = "rio"
 case = "xthimouse_form_is_consumed"
 reason = "scrolls down by the first parameter instead of consuming the XTHIMOUSE form"
+
+[[failure]]
+engine = "rio"
+case = "saved_pending_wrap_follows_a_widening_resize"
+reason = "keeps the saved pending wrap through the widening, so the restored cursor wraps to the next row before printing"
+
+[[failure]]
+engine = "alacritty"
+case = "saved_pending_wrap_follows_a_widening_resize"
+reason = "keeps the saved pending wrap through the widening, so the restored cursor wraps to the next row before printing"

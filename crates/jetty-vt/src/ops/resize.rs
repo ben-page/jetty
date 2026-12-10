@@ -32,7 +32,8 @@ fn resize_screen(screen: &mut Screen, size: Size, how: ColumnResize) {
         pending_wrap: screen.cursor.pending_wrap,
     };
     let mut moved = 0;
-    if size.cols() != screen.grid.size().cols() {
+    let cols_changed = size.cols() != screen.grid.size().cols();
+    if cols_changed {
         cursor = screen.grid.resize_cols(size.cols(), how, cursor);
     }
     if size.rows() != screen.grid.size().rows() {
@@ -46,7 +47,9 @@ fn resize_screen(screen: &mut Screen, size: Size, how: ColumnResize) {
     if let Some(saved) = screen.saved.as_mut() {
         let row = (i32::from(saved.cursor.row) + moved).clamp(0, i32::from(size.rows() - 1));
         saved.cursor.row = u16::try_from(row).unwrap_or(0);
-        saved.cursor.col = saved.cursor.col.min(size.cols() - 1);
+        if cols_changed {
+            saved.cursor.follow_column_resize(size.cols());
+        }
     }
     screen.margins.top = 0;
     screen.margins.bottom = size.rows() - 1;

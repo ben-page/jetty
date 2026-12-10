@@ -79,3 +79,61 @@ fn decsc_keeps_pending_wrap() {
     let terminal = run(5, 2, b"abcde\x1b7X");
     assert_eq!(text(&terminal, 1), "X");
 }
+
+#[test]
+fn a_saved_pending_wrap_follows_a_widening_resize() {
+    let mut terminal = run(5, 2, b"abcde\x1b7");
+    terminal.resize(Size::new(10, 2));
+    feed(&mut terminal, b"\x1b8X");
+    assert_eq!(text(&terminal, 0), "abcdeX");
+    assert_eq!(text(&terminal, 1), "");
+}
+
+#[test]
+fn a_saved_pending_wrap_widened_by_one_column_is_a_plain_last_column() {
+    let mut terminal = run(5, 2, b"abcde\x1b7");
+    terminal.resize(Size::new(6, 2));
+    feed(&mut terminal, b"\x1b8");
+    assert_eq!(at(&terminal), (0, 5, false));
+}
+
+#[test]
+fn a_saved_pending_wrap_narrowed_below_its_column_stays_pending_at_the_last_column() {
+    let mut terminal = run(5, 2, b"abcde\x1b7");
+    terminal.resize(Size::new(3, 2));
+    feed(&mut terminal, b"\x1b8");
+    let (_, col, pending) = at(&terminal);
+    assert_eq!((col, pending), (2, true));
+}
+
+#[test]
+fn a_saved_pending_wrap_survives_a_rows_only_resize() {
+    let mut terminal = run(5, 2, b"abcde\x1b7");
+    terminal.resize(Size::new(5, 4));
+    feed(&mut terminal, b"\x1b8");
+    assert_eq!(at(&terminal), (0, 4, true));
+}
+
+#[test]
+fn a_saved_pending_wrap_survives_a_resize_to_the_same_size() {
+    let mut terminal = run(5, 2, b"abcde\x1b7");
+    terminal.resize(Size::new(5, 2));
+    feed(&mut terminal, b"\x1b8");
+    assert_eq!(at(&terminal), (0, 4, true));
+}
+
+#[test]
+fn a_saved_plain_column_is_only_clamped_by_a_column_resize() {
+    let mut terminal = run(8, 2, b"\x1b[1;7H\x1b7");
+    terminal.resize(Size::new(4, 2));
+    feed(&mut terminal, b"\x1b8");
+    assert_eq!(at(&terminal), (0, 3, false));
+}
+
+#[test]
+fn the_alternate_screens_saved_pending_wrap_follows_a_widening_resize() {
+    let mut terminal = run(5, 2, b"\x1b[?1049habcde\x1b7");
+    terminal.resize(Size::new(10, 2));
+    feed(&mut terminal, b"\x1b8");
+    assert_eq!(at(&terminal), (0, 5, false));
+}

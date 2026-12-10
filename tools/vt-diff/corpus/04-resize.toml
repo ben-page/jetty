@@ -408,3 +408,17 @@ sources = [
 screen = ["ab", "cd"]
 scrollback = []
 cursor = [1, 2]
+
+[[case]]
+name = "saved_pending_wrap_follows_a_widening_resize"
+covers = ["Resize: columns", "DECSC contents", "Pending wrap"]
+size = [5, 2]
+steps = [ { bytes = 'abcde\x1b7' }, { resize = [10, 2] }, { bytes = '\x1b8X' } ]
+principle = 3
+sources = [
+  "Jetty issue #228 (github.com/ben-page/jetty/issues/228), ruling: \"A saved cursor keeps its pending wrap through a widening resize. [...] On 5 columns: `abcde ESC 7`, widen to 10, `ESC 8 X`: X lands at (1,0) where the live cursor would have printed at (0,5).\"",
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 6.1 Ruling principles, principle 3: \"Where xterm has a limitation or a defect, Jetty may fix it (it does not reflow; it limits titles).\"",
+]
+[case.expect]
+screen = ["abcdeX", ""]
+cursor = [0, 6]
