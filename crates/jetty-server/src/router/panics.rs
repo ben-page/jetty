@@ -28,29 +28,38 @@ pub(super) struct Blame {
     /// The message is the terminal's own (its output, its context answer,
     /// an agent event about it): dropped once the terminal is stopped.
     pub(super) event: bool,
+    /// The window a client command came from: it is blamed on the terminal
+    /// only if that window can reach it. `None` for the terminal's own
+    /// messages.
+    pub(super) window: Option<WindowId>,
 }
 
 /// The terminal `msg` is blamed on if handling it panics, if any. A
 /// terminal's exit is blamed on nobody: the router has already let go of
 /// the terminal, so a panic there leaves state no kill can clean up.
 pub(super) fn blamed(msg: &RouterMsg) -> Option<Blame> {
-    let (term, what, event) = match msg {
-        RouterMsg::TermEvents(t) => (*t, "terminal events", true),
-        RouterMsg::Context(ContextKey::Terminal(t), _) => (*t, "context answer", true),
-        RouterMsg::Agent(ev) => (agent_terminal(ev)?, "agent event", true),
-        RouterMsg::FromClient(_, m) => (command_terminal(m)?, "client command", false),
+    let (term, what, event, window) = match msg {
+        RouterMsg::TermEvents(t) => (*t, "terminal events", true, None),
+        RouterMsg::Context(ContextKey::Terminal(t), _) => (*t, "context answer", true, None),
+        RouterMsg::Agent(ev) => (agent_terminal(ev)?, "agent event", true, None),
+        RouterMsg::FromClient(w, m) => (command_terminal(m)?, "client command", false, Some(*w)),
         // A report is the terminal's own: once it is stopped, later reports
         // (another session's, or the same terminal damaged again) are
         // dropped. A panic while stopping it stops it again, which is
         // idempotent.
-        RouterMsg::TermPanicked(t, _) => (*t, "panic report", true),
+        RouterMsg::TermPanicked(t, _) => (*t, "panic report", true, None),
         RouterMsg::TermExited(..)
         | RouterMsg::Context(ContextKey::Probe(_), _)
         | RouterMsg::Attach(_)
         | RouterMsg::ClientGone(_)
         | RouterMsg::HelperEnded(..) => return None,
     };
-    Some(Blame { term, what, event })
+    Some(Blame {
+        term,
+        what,
+        event,
+        window,
+    })
 }
 
 /// The terminal an agent event is about.
@@ -178,7 +187,13 @@ impl Router {
     pub(super) fn contain(&mut self, blame: Option<Blame>, panic: &(dyn Any + Send)) -> bool {
         let text = panic_text(panic);
         match blame {
-            Some(b) if self.terms.contains_key(&b.term) => {
+            // A command naming a terminal its window cannot reach is refused
+            // by the handler's reach check, so a panic handling it is the
+            // window's code's, not the terminal's.
+            Some(b)
+                if self.terms.contains_key(&b.term)
+                    && b.window.is_none_or(|w| self.shown_to(w, b.term).is_some()) =>
+            {
                 self.stop_after_panic(b.term, b.what, text);
                 true
             }
@@ -463,6 +478,7 @@ mod tests {
             term,
             what: "test",
             event: true,
+            window: None,
         });
         let first: Box<dyn Any + Send> = Box::new("the first panic");
 
@@ -481,6 +497,49 @@ mod tests {
             !r.model.recently_closed().is_empty(),
             "the session was recorded"
         );
+    }
+
+    /// A panic in a command from a window that cannot reach the named
+    /// terminal is the window's, not the terminal's: everything ends. The
+    /// window that shows it blames and stops it.
+    #[test]
+    fn a_command_is_blamed_on_a_terminal_only_if_its_window_can_reach_it() {
+        let msg = |w: u64, term: TerminalId| {
+            RouterMsg::FromClient(
+                WindowId::from(w),
+                ClientMsg::Resize {
+                    term: WireId::from(term.get()),
+                    cols: 80,
+                    rows: 24,
+                },
+            )
+        };
+        let panicked: Box<dyn Any + Send> = Box::new("handler");
+        let setup = || {
+            let spawner = Arc::new(test_support::CwdPanicSpawner::default());
+            let mut r = test_support::router_with(spawner, crate::ExitWaits::default());
+            let (la, ga) = test_support::link(WindowId::from(1), AttachTo::Default);
+            let (lb, gb) =
+                test_support::link(WindowId::from(2), AttachTo::NewWorkspace { cwd_from: None });
+            r.attach(la);
+            r.attach(lb);
+            let term = r.clients[&WindowId::from(2)]
+                .terms
+                .first()
+                .copied()
+                .expect("window 2's terminal");
+            (r, term, ga, gb)
+        };
+
+        let (mut r, term, _ga, _gb) = setup();
+        let blame = blamed(&msg(1, term));
+        assert!(!r.contain(blame, &*panicked), "window 1 cannot reach it");
+        assert!(!r.stopped.contains(&term), "its terminal is not stopped");
+
+        let (mut r, term, _ga, _gb) = setup();
+        let blame = blamed(&msg(2, term));
+        assert!(r.contain(blame, &*panicked), "window 2 shows it");
+        assert!(r.stopped.contains(&term), "its terminal is stopped");
     }
 
     #[test]

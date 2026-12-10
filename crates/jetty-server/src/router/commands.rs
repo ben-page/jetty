@@ -35,7 +35,7 @@ impl Router {
 
     /// The terminal `t` if connection `w` shows it: its window's workspace
     /// holds it, or its Overview previews it (a window or an empty window).
-    fn shown_to(&self, w: WindowId, t: TerminalId) -> Option<&dyn TerminalIo> {
+    pub(super) fn shown_to(&self, w: WindowId, t: TerminalId) -> Option<&dyn TerminalIo> {
         let shows = match (self.clients.get(&w), self.observers.get(&w)) {
             (Some(c), _) => c.terms.contains(&t) || c.preview == Some(t),
             (None, Some(o)) => o.preview == Some(t),
