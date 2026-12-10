@@ -303,7 +303,8 @@ mod tests {
         // One byte more is refused by the writer, and by the reader.
         let over = format!("{{\"k\":\"{pad}x\"}}");
         assert_eq!(crate::hook_line(7, &claude, over.as_bytes()), None);
-        let mut raw = format!("{{\"terminal\":7,\"adapter\":\"claude-code\",\"event\":{over}}}\n").into_bytes();
+        let mut raw = format!("{{\"terminal\":7,\"adapter\":\"claude-code\",\"event\":{over}}}\n")
+            .into_bytes();
         assert_eq!(raw.len(), crate::HOOK_LINE_MAX + 2);
         assert_eq!(read_back(raw.clone()), None);
         raw.pop();
