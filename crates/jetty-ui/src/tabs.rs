@@ -193,9 +193,11 @@ fn marker_slot(tab: Rect) -> Rect {
 }
 
 /// Draws the tab bar for `model`. `cache` holds the titles, widths and rows
-/// between frames. `tab_rects` is cleared and refilled with where each tab
-/// was drawn, in index order (the "+" and "▾" buttons are not in it); the
-/// caller keeps both between frames so their capacity is reused.
+/// between frames. `tab_rects` is cleared and refilled with the part of each
+/// tab in view, in index order ([`Rect::NOTHING`] for a tab scrolled out of
+/// sight; the "+" and "▾" buttons are not in it), so a drop placed by
+/// [`insert_index`] lands beside a tab the user can see; the caller keeps
+/// both between frames so their capacity is reused.
 pub fn tab_bar(
     ui: &mut Ui,
     model: &TabBarModel<'_>,
@@ -255,6 +257,7 @@ pub fn tab_bar(
                 full_title: &tabs[i].title,
                 width: widths[i] - GAP,
                 active: i == active,
+                reveal: reveal && i == active,
                 tabs,
                 deco: decos.get(i).unwrap_or(&none),
                 marker: marker(tabs[i].status),
@@ -264,9 +267,6 @@ pub fn tab_bar(
                 window_mode,
             };
             let (rect, c) = draw_tab(ui, &tab, &font, colors, workspaces);
-            if reveal && i == active {
-                ui.scroll_to_rect(rect, None);
-            }
             tab_rects.push(rect);
             if c.is_some() {
                 picked = c;
@@ -427,6 +427,8 @@ struct TabInput<'a> {
     full_title: &'a str,
     width: f32,
     active: bool,
+    /// Scroll the tab into view: it became active this frame.
+    reveal: bool,
     /// This frame's tab list (the tab is `tabs[index]`).
     tabs: &'a [TabView],
     deco: &'a TabDeco,
@@ -570,7 +572,19 @@ fn drop_command(tabs: &[TabView], dragged: TabId, gap: Option<usize>) -> Option<
     (from != to).then_some(Command::MoveTab { from, to })
 }
 
-/// Draws one tab; returns its rect and the command given to it, if any.
+/// The part of `rect` inside `clip`: [`Rect::NOTHING`], which no point is
+/// on, when none of it is.
+fn visible_part(rect: Rect, clip: Rect) -> Rect {
+    let part = rect.intersect(clip);
+    if part.is_positive() {
+        part
+    } else {
+        Rect::NOTHING
+    }
+}
+
+/// Draws one tab; returns the part of it in view (see [`visible_part`])
+/// and the command given to it, if any.
 fn draw_tab(
     ui: &mut Ui,
     tab: &TabInput<'_>,
@@ -579,6 +593,12 @@ fn draw_tab(
     workspaces: &[SwitcherEntry],
 ) -> (Rect, Option<Command>) {
     let (_, rect) = ui.allocate_space(vec2(tab.width, TAB_H));
+    // A drop and its outline see only the part of the tab in view: none of
+    // a tab scrolled out of sight (behind "+ New", or a row scrolled away).
+    let visible = visible_part(rect, ui.clip_rect());
+    if tab.reveal {
+        ui.scroll_to_rect(rect, None);
+    }
     let resp = ui.interact(rect, tab_widget_id(tab.id), Sense::CLICK | Sense::DRAG);
     let hovered = resp.hovered();
     paint_tab_face(ui.painter(), rect, tab, hovered, font, colors);
@@ -610,7 +630,7 @@ fn draw_tab(
     // nor on the near half of a neighbour (see [`drop_command`]).
     if let Some(d) = resp.dnd_hover_payload::<TabDrag>()
         && let Some(pos) = ui.ctx().pointer_latest_pos()
-        && drop_command(tab.tabs, d.tab, Some(gap_beside(tab.index, rect, pos))).is_some()
+        && drop_command(tab.tabs, d.tab, Some(gap_beside(tab.index, visible, pos))).is_some()
     {
         ui.painter().rect_stroke(
             rect,
@@ -638,7 +658,7 @@ fn draw_tab(
                 picked = Some(c);
             }
         });
-    (rect, picked)
+    (visible, picked)
 }
 
 /// The status message of a tab's loudest terminal: the first terminal of
@@ -952,13 +972,15 @@ mod tests {
     ];
 
     /// Runs `tab_bar` in a real frame (Inter installed) for the ten
-    /// `TITLES` in a bar 600 wide.
+    /// `TITLES` in a bar 600 wide, in a window tall enough that every row is
+    /// in view (a third of it is more than ten rows).
     fn draw_bar(active: usize, status: Option<StatusView>, decos: &[TabDeco]) -> Bar {
         let mut all = tabs(&TITLES);
         if let Some(s) = status {
             all[3].status = s;
         }
         let mut bar = Bar::new(TabStyle::Wrap, decos);
+        bar.window = vec2(600.0, 1600.0);
         for _ in 0..2 {
             // The first frame installs the fonts.
             bar.frame(BarFrame {
@@ -1481,11 +1503,14 @@ mod tests {
     }
 
     /// Whether the last frame drew tab `i` wholly inside the window and
-    /// left of "+ New".
+    /// left of "+ New": none of it scrolled out of sight.
     fn shown_before_new(bar: &Bar, i: usize) -> bool {
         let new = bar.text_rect("+ New").expect("\"+ New\" is drawn");
         let tab = bar.rects[i];
-        tab.left() >= 0.0 && tab.right() <= new.left().min(bar.window.x)
+        tab.is_positive()
+            && tab.width() >= bar.cache.widths[i] - GAP - 0.5
+            && tab.left() >= 0.0
+            && tab.right() <= new.left().min(bar.window.x)
     }
 
     /// A mouse wheel turn that moves the content by `delta` points.
@@ -1527,6 +1552,11 @@ mod tests {
         }
         settle(&mut bar, &all);
         assert!(shown_before_new(&bar, 0), "scrolled back to the first tab");
+        let new = bar.text_rect("+ New").expect("\"+ New\" is drawn");
+        assert!(
+            new.right() <= bar.window.x,
+            "\"+ New\" is in the window at the first tabs: {new:?}"
+        );
         assert!(
             !shown_before_new(&bar, 35),
             "the active tab is scrolled away"
@@ -1544,6 +1574,29 @@ mod tests {
         );
         let new = bar.text_rect("+ New").expect("\"+ New\" is drawn");
         assert!(new.right() <= bar.window.x, "\"+ New\" stays in the window");
+    }
+
+    #[test]
+    fn a_drop_on_the_new_button_lands_beside_a_tab_in_view() {
+        // Scroll style with more tabs than fit: tabs are scrolled out of
+        // sight behind "+ New". A drop on it goes after the last tab the
+        // user can see, as a drop past a row's last tab does.
+        let all = numbered(40);
+        let mut bar = Bar::new(TabStyle::Scroll, &[]);
+        settle(&mut bar, &all);
+        let new = bar.text_rect("+ New").expect("\"+ New\" is drawn");
+        let seen = (0..all.len())
+            .filter(|&i| bar.rects[i].is_positive() && bar.rects[i].right() <= new.left())
+            .max()
+            .expect("a tab is in view");
+        assert!(
+            seen < 20,
+            "tabs are scrolled out of sight: tab {seen} is the last in view"
+        );
+        // The right end of the button, over tabs hidden behind it.
+        let at = pos2(bar.window.x - 2.0, new.center().y);
+        let moved = drop_at(&mut bar, &all, 1, at);
+        assert_eq!(moved, vec![Command::MoveTab { from: 1, to: seen }]);
     }
 
     #[test]

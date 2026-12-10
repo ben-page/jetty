@@ -836,7 +836,9 @@ mod tests {
             // The active tab, on the last row, past the cap, is scrolled into view.
             let active = app.windows.tab_rects[usize::try_from(n - 1).unwrap()];
             assert!(
-                active.top() >= above && active.bottom() <= left.top(),
+                active.height() >= crate::tabs::TAB_H - 0.5
+                    && active.top() >= above
+                    && active.bottom() <= left.top(),
                 "{h}: the active tab {active:?} is in the bar, {above} to {}",
                 left.top()
             );
