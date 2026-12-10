@@ -968,7 +968,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let dangling = dir.path().join("dangling");
         std::os::unix::fs::symlink(dir.path().join("missing"), &dangling).expect("symlink");
-        assert!(create_private_dir_all(&dangling).is_err());
+        let err = create_private_dir_all(&dangling).expect_err("a dangling link fails");
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
         assert!(
             !dir.path().join("missing").exists(),
             "nothing is created through it"
@@ -977,7 +978,8 @@ mod tests {
         std::fs::write(&file, b"").expect("write");
         let to_file = dir.path().join("to-file");
         std::os::unix::fs::symlink(&file, &to_file).expect("symlink");
-        assert!(create_private_dir_all(&to_file).is_err());
+        let err = create_private_dir_all(&to_file).expect_err("a link to a file fails");
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
     }
 
     #[test]
