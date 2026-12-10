@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded};
+use crossbeam_channel::{Receiver, Sender, bounded};
 use jetty_core::WindowId;
 use jetty_platform::{Listener, Stream, accept, peer_is_us, set_read_timeout};
 use jetty_protocol::{
@@ -22,6 +22,7 @@ use jetty_protocol::{
 use parking_lot::{Mutex, RwLock};
 
 use crate::client::{self, QueueBudget, SharedStream};
+use crate::join::{Joined, join_within};
 use crate::latency::KeyStamps;
 use crate::router::RouterMsg;
 
@@ -210,19 +211,15 @@ impl Listening {
             held.keep_open();
             return;
         }
-        match self.ended.recv_timeout(self.accept_wait) {
-            Ok(never) => match never {},
-            Err(RecvTimeoutError::Disconnected) => {
-                // The thread has ended: the join does not wait.
-                if let Some(h) = self.accept.take()
-                    && h.join().is_err()
-                {
+        match join_within(&self.ended, self.accept.take(), self.accept_wait) {
+            Joined::Ended { panicked } => {
+                if panicked {
                     tracing::error!("the accept thread panicked");
                 }
                 // The last handle: this removes the socket file.
                 drop(held.release());
             }
-            Err(RecvTimeoutError::Timeout) => {
+            Joined::TimedOut => {
                 tracing::error!("the accept thread did not stop; leaving it running");
                 held.keep_open();
             }
@@ -423,7 +420,7 @@ mod tests {
 
     use std::sync::atomic::AtomicBool;
 
-    use crossbeam_channel::TryRecvError;
+    use crossbeam_channel::{RecvTimeoutError, TryRecvError};
 
     use super::*;
 

@@ -1,9 +1,13 @@
 //! The session's queries (`crate::query`): kept in the order the router handed
 //! them over and answered in that order, with at most one step between two
 //! looks at the session's other inputs (every message ready at a look is
-//! handled first), so other messages for the window overtake a running query. A newer search supersedes one of the same
-//! terminal not yet answered, and a visible-match search one of its own kind:
-//! the older is answered at once, empty (`Gone` for a search), and dropped.
+//! handled first), so other messages for the window overtake a running query.
+//! A newer search supersedes one of the same terminal not yet answered, and a
+//! visible-match search one of its own kind: the older is answered at once,
+//! empty (`Gone` for a search), and dropped.
+//!
+//! Queries still pending when the window is closed get no answer: the
+//! connection is ending.
 //!
 //! A query counts against the window's queue budget from its hand-over
 //! (`Outbox::query`) until its answer is written here.

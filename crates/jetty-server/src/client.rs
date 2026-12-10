@@ -8,8 +8,8 @@
 //! - reader → router (`RouterMsg`, unbounded): every other command.
 //! - router → session ([`Outbox`]): views, replies, visibility and queries.
 //!   The router never blocks on a slow client. Workspace views, the workspace list, the
-//!   Recently closed list, the Overview and busy flags are coalesced: a newer one replaces one not yet written,
-//!   so a client that reads slowly (or not at all) gets the latest of each.
+//!   Recently closed list, the Overview and busy flags are coalesced: a newer one replaces one
+//!   not yet written, so a client that reads slowly (or not at all) gets the latest of each.
 //!   Program notifications wait beside them and are written just before the
 //!   Overview, so no Overview queued after a notification overtakes it.
 //!   Every other message is counted, and so is a query, from its hand-over
@@ -72,7 +72,8 @@ impl Default for QueueBudget {
 }
 
 /// What every counted message or query weighs against the bytes budget on
-/// top of the text it holds.
+/// top of the text it holds. A boxed `Query` is larger than this; the message
+/// budget (`QueueBudget::msgs`) still bounds how many are held.
 const QUEUED_OVERHEAD: usize = 64;
 
 /// What a queued message weighs against the budgets: its text plus a
@@ -505,7 +506,7 @@ fn read_loop(
             Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
                 // A frame that does not decode (or is too long): the client
                 // is dropped for it, which is worth a line at the default level.
-                tracing::warn!(window = window.get(), error = %e, "dropping a client: undecodable frame");
+                tracing::warn!(error = %e, "dropping a client: undecodable frame");
                 break;
             }
             Err(e) => {

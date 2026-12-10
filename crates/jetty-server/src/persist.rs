@@ -7,8 +7,10 @@ use std::io;
 use std::thread;
 use std::time::Duration;
 
-use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded, unbounded};
+use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use jetty_core::{SessionRecord, SessionStore};
+
+use crate::join::{Joined, join_within};
 
 /// How long a finishing server waits for its last save of Recently closed.
 pub const STORE_WAIT: Duration = Duration::from_secs(5);
@@ -81,15 +83,10 @@ impl PersistWriter {
         let Some(t) = self.thread.take() else {
             return;
         };
-        match self.ended.recv_timeout(self.wait) {
-            Ok(never) => match never {},
-            Err(RecvTimeoutError::Disconnected) => {
-                // The thread has ended: the join does not wait.
-                if t.join().is_err() {
-                    tracing::error!("the persist thread panicked");
-                }
-            }
-            Err(RecvTimeoutError::Timeout) => tracing::error!(
+        match join_within(&self.ended, Some(t), self.wait) {
+            Joined::Ended { panicked: true } => tracing::error!("the persist thread panicked"),
+            Joined::Ended { panicked: false } => {}
+            Joined::TimedOut => tracing::error!(
                 wait = ?self.wait,
                 "the last save did not finish in time; Recently closed may be stale"
             ),

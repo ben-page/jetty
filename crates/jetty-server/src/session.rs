@@ -200,16 +200,16 @@ impl Session {
 
     /// One turn while queries wait: handles every event ready now (in arrival
     /// order, query hand-overs joining the queue in order), then takes one
-    /// query step. The drain is bounded by the events queued when the look
-    /// starts, so a window flooding messages cannot starve its own query:
+    /// query step. The drain handles at most as many events as were queued at
+    /// the look, so a window flooding messages cannot starve its own query:
     /// what arrives meanwhile waits for the next turn. `Ok(false)` once the
     /// reader or the router has let go of this client.
     fn turn_with(
         &mut self,
         step: &mut impl FnMut(&mut Query, &TermState) -> Option<Answer>,
     ) -> io::Result<bool> {
-        // Messages and controls ready now, plus one for the wake signal.
-        let mut ready = self.out.rx.len() + self.ctl.len() + 1;
+        // Messages, controls and wake signals ready now.
+        let mut ready = self.out.rx.len() + self.ctl.len() + self.wake.len();
         while ready > 0 {
             ready -= 1;
             match self.next_event(Some(Duration::ZERO)) {
@@ -322,6 +322,7 @@ impl Session {
         let mut sent = false;
         let mut result = Ok(());
         let mut pending = std::mem::take(&mut self.pending);
+        let mut retry = Vec::new();
         for id in pending.drain(..) {
             let Some(v) = self.visible.iter_mut().find(|v| v.id == id) else {
                 continue;
@@ -335,8 +336,12 @@ impl Session {
                 None,
             ) {
                 Ok(Some(g)) => g,
-                // Only a query's wait gives up.
-                Ok(None) => continue,
+                // Only a query's wait gives up, and this wait is not one; were
+                // it to, the terminal's damage stays pending, never dropped.
+                Ok(None) => {
+                    retry.push(id);
+                    continue;
+                }
                 Err(e) => {
                     result = Err(e);
                     break;
@@ -395,6 +400,7 @@ impl Session {
             }
         }
         pending.clear();
+        pending.append(&mut retry);
         self.pending = pending;
         if sent {
             self.seq = seq;

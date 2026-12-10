@@ -22,6 +22,7 @@ mod copy;
 mod damage;
 mod error;
 mod helper;
+mod join;
 mod latency;
 mod listener;
 mod output_activity;
