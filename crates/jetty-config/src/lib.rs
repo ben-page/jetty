@@ -19,8 +19,8 @@ mod error;
 pub mod io;
 pub mod schema;
 
-pub use error::ConfigError;
-pub use io::{WatchError, Watcher, load, watch, write_setting, write_settings};
+pub use error::{ConfigError, WatchError};
+pub use io::{Watcher, load, watch, write_setting, write_settings};
 pub use schema::{
     ACTIVITY_PANEL_WIDTH_MAX, ACTIVITY_PANEL_WIDTH_MIN, Action, ActivityPanelSettings, Applies,
     Category, Chord, ColorScheme, CursorSettings, CursorStyle, Entry, FontSettings, KeyOverrides,

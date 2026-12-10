@@ -5,8 +5,6 @@
 use std::io;
 use std::path::PathBuf;
 
-use crate::io::WatchError;
-
 /// Errors from loading, validating or watching the configuration.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -81,4 +79,28 @@ impl ConfigError {
             _ => None,
         }
     }
+}
+
+/// Why the config file cannot be watched: the source of
+/// [`ConfigError::Watch`].
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum WatchError {
+    /// The path names no file (empty, a root, or ending in `..`).
+    #[error("the path has no file name")]
+    NoFileName,
+    /// The directory to watch is missing and cannot be created.
+    #[error("cannot create the directory {}: {source}", dir.display())]
+    CreateDir {
+        /// The directory.
+        dir: PathBuf,
+        /// Why it cannot be created.
+        source: io::Error,
+    },
+    /// The thread that reloads the file cannot start.
+    #[error("cannot start the reload thread: {0}")]
+    Thread(#[source] io::Error),
+    /// The system's file watch failed, in its own words.
+    #[error("{0}")]
+    Backend(String),
 }

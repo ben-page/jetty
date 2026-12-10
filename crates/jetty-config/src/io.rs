@@ -7,10 +7,11 @@ mod load;
 mod watch;
 mod write;
 
+pub use crate::error::WatchError;
 pub use load::load;
 #[cfg(test)]
 pub(crate) use load::load_strict;
-pub use watch::{WatchError, Watcher, watch};
+pub use watch::{Watcher, watch};
 #[cfg(test)]
 pub(crate) use write::lock_path;
 pub use write::{write_setting, write_settings};
