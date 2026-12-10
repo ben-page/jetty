@@ -1795,6 +1795,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "interprocess",
+ "jetty-dbus",
  "nix 0.32.0",
  "portable-pty",
  "raw-window-handle",

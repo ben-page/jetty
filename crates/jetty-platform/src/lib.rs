@@ -1,5 +1,6 @@
 //! Linux OS integration for Jetty: paths, the server socket, fd polling,
-//! random nonces, the monotonic clock, the system's monospace font family.
+//! random nonces, the monotonic clock, the system's monospace font (with feature `desktop-settings`, the
+//! desktop's setting read from the XDG settings portal through `jetty-dbus`).
 //!
 //! This crate is the product library crates' home for system calls of their
 //! own and for `unsafe` code (a tool may make its own, as
@@ -18,6 +19,8 @@
 #[cfg(feature = "wayland-activation")]
 mod activation;
 mod clock;
+#[cfg(all(target_os = "linux", feature = "desktop-settings"))]
+mod desktop;
 mod font;
 mod localtime;
 mod lock;
@@ -32,7 +35,7 @@ mod user;
 #[cfg(feature = "wayland-activation")]
 pub use activation::{Activator, MAX_ACTIVATION_TOKEN};
 pub use clock::monotonic_ns;
-pub use font::system_monospace_family;
+pub use font::monospace_families;
 pub use localtime::next_local_midnight;
 pub use lock::{ServerLock, StateLock, lock_server, lock_state};
 pub use open::open_url;

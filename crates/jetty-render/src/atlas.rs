@@ -127,14 +127,14 @@ pub(crate) struct Atlas {
 impl Atlas {
     /// Creates an atlas on the system's fonts for `font` at `scale` (pixels per point) using
     /// `emoji` for emoji. `system_monospace` is called once, here, whether or not `font.family`
-    /// is set; an unset family, now or after [`Atlas::set_font`], asks for the family it names
-    /// (see [`Atlas::monospace_family`]).
+    /// is set; an unset family, now or after [`Atlas::set_font`], asks for the first installed
+    /// family it names (see [`Atlas::monospace_family`]).
     #[must_use]
     pub(crate) fn new(
         font: &FontSettings,
         emoji: &str,
         scale: f32,
-        system_monospace: impl FnOnce() -> Option<String>,
+        system_monospace: impl FnOnce() -> Vec<String>,
     ) -> Self {
         // cosmic-text's own loader: the system's fonts and the system's locale (which picks its
         // per-script fallbacks). Building the second `FontSystem` below only filters faces
@@ -155,7 +155,7 @@ impl Atlas {
         emoji: &str,
         scale: f32,
     ) -> Self {
-        Self::with_locale_and_db(FONT_DB_LOCALE.to_owned(), db, font, emoji, scale, || None)
+        Self::with_locale_and_db(FONT_DB_LOCALE.to_owned(), db, font, emoji, scale, Vec::new)
     }
 
     fn with_locale_and_db(
@@ -164,7 +164,7 @@ impl Atlas {
         font: &FontSettings,
         emoji: &str,
         scale: f32,
-        system_monospace: impl FnOnce() -> Option<String>,
+        system_monospace: impl FnOnce() -> Vec<String>,
     ) -> Self {
         let monospace = Self::monospace_family(&db, system_monospace);
         db.set_monospace_family(monospace);
@@ -204,17 +204,20 @@ impl Atlas {
         a
     }
 
-    /// The family an unset `font.family` asks for in `db`: the family `system_monospace` names
-    /// (the system's monospace font) when `db` holds it, else [`DEFAULT_MONOSPACE_FAMILY`]. A
-    /// name `db` does not hold (a font fontconfig reads and fontdb cannot, such as a bitmap
-    /// font) counts as no answer. Asked once, whether or not `font.family` is set, so a family
-    /// cleared later ([`Atlas::set_font`]) gets the same answer without asking again.
+    /// The family an unset `font.family` asks for in `db`: the first of the families
+    /// `system_monospace` names (the system's monospace font, in the order to try them) that
+    /// `db` holds, else [`DEFAULT_MONOSPACE_FAMILY`]. A name `db` does not hold (a font
+    /// fontconfig reads and fontdb cannot, such as a bitmap font, or a desktop's family name
+    /// with a style word in it) counts as no answer, and the next name is tried. Asked once,
+    /// whether or not `font.family` is set, so a family cleared later ([`Atlas::set_font`])
+    /// gets the same answer without asking again.
     fn monospace_family(
         db: &fontdb::Database,
-        system_monospace: impl FnOnce() -> Option<String>,
+        system_monospace: impl FnOnce() -> Vec<String>,
     ) -> String {
         system_monospace()
-            .filter(|name| fallback::is_installed(db, name))
+            .into_iter()
+            .find(|name| fallback::is_installed(db, name))
             .unwrap_or_else(|| DEFAULT_MONOSPACE_FAMILY.to_owned())
     }
 
@@ -610,10 +613,7 @@ mod tests {
     /// monospace family, as [`Atlas::new`] does. The tests that use it check the database's
     /// monospace family, not `primary`: the database holds one family, so `primary` resolves
     /// to it whatever is asked for.
-    fn atlas_asking(
-        family: Option<&str>,
-        system_monospace: impl FnOnce() -> Option<String>,
-    ) -> Atlas {
+    fn atlas_asking(family: Option<&str>, system_monospace: impl FnOnce() -> Vec<String>) -> Atlas {
         let mut font = FontSettings::default();
         font.family = family.map(str::to_owned);
         Atlas::with_locale_and_db(
@@ -629,7 +629,7 @@ mod tests {
     #[test]
     fn with_no_system_answer_an_unset_family_asks_for_the_documented_font() {
         // The name the settings texts give (docs/user/settings.md, the `family` rustdoc and hint).
-        let atlas = atlas_asking(None, || None);
+        let atlas = atlas_asking(None, Vec::new);
         assert_eq!(
             atlas.fonts.db().family_name(&Family::Monospace),
             "Noto Sans Mono"
@@ -639,7 +639,7 @@ mod tests {
 
     #[test]
     fn an_unset_family_asks_for_the_system_monospace_family() {
-        let atlas = atlas_asking(None, || Some(TEST_FAMILY.to_owned()));
+        let atlas = atlas_asking(None, || vec![TEST_FAMILY.to_owned()]);
         assert_eq!(
             atlas.fonts.db().family_name(&Family::Monospace),
             TEST_FAMILY
@@ -651,7 +651,7 @@ mod tests {
         let mut asked = 0;
         let mut atlas = atlas_asking(Some(TEST_FAMILY), || {
             asked += 1;
-            Some(TEST_FAMILY.to_owned())
+            vec![TEST_FAMILY.to_owned()]
         });
         assert_eq!(asked, 1, "asked once, at start, with the family set");
         // A live clear (the settings dialog's preview) does not ask again: it reuses the answer.
@@ -664,7 +664,38 @@ mod tests {
 
     #[test]
     fn a_system_family_that_is_not_installed_is_no_answer() {
-        let atlas = atlas_asking(None, || Some("No Such Family 7f3a".to_owned()));
+        let atlas = atlas_asking(None, || vec!["No Such Family 7f3a".to_owned()]);
+        assert_eq!(
+            atlas.fonts.db().family_name(&Family::Monospace),
+            DEFAULT_MONOSPACE_FAMILY
+        );
+    }
+
+    #[test]
+    fn a_system_family_that_is_not_installed_falls_through_to_the_next() {
+        // The desktop's family with its style word, not installed, then without it, installed.
+        let styled = format!("{TEST_FAMILY} Bold");
+        let atlas = atlas_asking(None, || {
+            vec![
+                styled,
+                TEST_FAMILY.to_owned(),
+                "No Such Family 7f3a".to_owned(),
+            ]
+        });
+        assert_eq!(
+            atlas.fonts.db().family_name(&Family::Monospace),
+            TEST_FAMILY
+        );
+    }
+
+    #[test]
+    fn no_installed_system_family_asks_for_the_documented_font() {
+        let atlas = atlas_asking(None, || {
+            vec![
+                "No Such Family 7f3a".to_owned(),
+                "No Such Family 9c1e".to_owned(),
+            ]
+        });
         assert_eq!(
             atlas.fonts.db().family_name(&Family::Monospace),
             DEFAULT_MONOSPACE_FAMILY
@@ -822,7 +853,7 @@ mod tests {
         let mut font = FontSettings::default();
         font.family = Some(primary.to_owned());
         font.fallbacks = fallbacks.iter().map(|&f| f.to_owned()).collect();
-        let atlas = Atlas::new(&font, "Noto Color Emoji", 1.0, || None);
+        let atlas = Atlas::new(&font, "Noto Color Emoji", 1.0, Vec::new);
         for family in needs {
             assert!(
                 fallback::is_installed(atlas.fonts.db(), family),

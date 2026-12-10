@@ -1,31 +1,75 @@
-//! The system's monospace font family, as fontconfig names it.
+//! The system's monospace font: the desktop's setting (feature `desktop-settings`) and fontconfig's answer.
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
+/// The families to try, in order, for the system's monospace font: the desktop's monospace font (with feature
+/// `desktop-settings`: the settings portal's `monospace-font-name`, its family with its trailing style words and
+/// then without them, one at a time), then the family fontconfig matches for `monospace`
+/// ([`system_monospace_family`]); each name once.
+///
+/// Both are asked at once, and the call blocks until both answered or gave up: at most [`ASK_TIMEOUT`] (the
+/// desktop's limit, 1 s, is shorter). Call it once at window start, never on the render loop's hot path. Empty
+/// when neither answers.
+#[cfg(target_os = "linux")]
+#[must_use]
+pub fn monospace_families() -> Vec<String> {
+    let desktop = DesktopQuery::start();
+    let fontconfig = system_monospace_family();
+    in_order(desktop.answer(), fontconfig)
+}
+
+/// The families to try for the system's monospace font.
+///
+/// Not implemented on this platform yet: always empty (no answer).
+#[cfg(not(target_os = "linux"))]
+#[must_use]
+pub fn monospace_families() -> Vec<String> {
+    Vec::new()
+}
+
+/// The desktop's families, then fontconfig's family when it is not among them.
+fn in_order(desktop: Vec<String>, fontconfig: Option<String>) -> Vec<String> {
+    let mut families = desktop;
+    if let Some(family) = fontconfig.filter(|f| !families.contains(f)) {
+        families.push(family);
+    }
+    families
+}
+
+/// The desktop's monospace font, read from the settings portal.
+#[cfg(all(target_os = "linux", feature = "desktop-settings"))]
+use crate::desktop::MonospaceQuery as DesktopQuery;
+
+/// Without feature `desktop-settings` the desktop is not asked: no answer.
+#[cfg(not(all(target_os = "linux", feature = "desktop-settings")))]
+struct DesktopQuery;
+
+#[cfg(not(all(target_os = "linux", feature = "desktop-settings")))]
+impl DesktopQuery {
+    fn start() -> Self {
+        Self
+    }
+
+    #[expect(clippy::unused_self, reason = "the same shape as the feature's query")]
+    fn answer(self) -> Vec<String> {
+        Vec::new()
+    }
+}
+
 /// The family the system's fontconfig matches for `monospace`: runs `fc-match monospace
-/// --format=%{family[0]}` once, blocking until it exits (at most [`ASK_TIMEOUT`]). Call it
-/// once at window start, never on the render loop's hot path.
+/// --format=%{family[0]}` once, blocking until it exits (at most [`ASK_TIMEOUT`]).
 ///
 /// `None`, "no answer", when `fc-match` cannot start, exits non-zero, prints nothing but
 /// whitespace or output that is not UTF-8, or runs past the timeout (it is then killed).
 #[cfg(target_os = "linux")]
-#[must_use]
-pub fn system_monospace_family() -> Option<String> {
+fn system_monospace_family() -> Option<String> {
     ask(fc_match_command(), ASK_TIMEOUT)
 }
 
-/// The family the system names for `monospace`.
-///
-/// Not implemented on this platform yet: always `None` (no answer).
-#[cfg(not(target_os = "linux"))]
-#[must_use]
-pub fn system_monospace_family() -> Option<String> {
-    None
-}
-
-/// How long [`system_monospace_family`] waits for `fc-match` before it gives up.
+/// How long [`system_monospace_family`] waits for `fc-match` before it gives up, and so the longest
+/// [`monospace_families`] blocks.
 const ASK_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// How often a running `fc-match` is checked for having exited.
@@ -97,11 +141,48 @@ fn parse_family(stdout: &[u8]) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// No family: no answer.
+    const NONE: [&str; 0] = [];
+
     /// `sh -c script`: a stand-in for `fc-match`, so no test runs the real one.
     fn sh(script: &str) -> Command {
         let mut cmd = Command::new("sh");
         cmd.args(["-c", script]);
         cmd
+    }
+
+    #[test]
+    fn the_desktops_families_come_before_fontconfigs() {
+        let desktop = vec![
+            "DejaVu Sans Mono Bold".to_owned(),
+            "DejaVu Sans Mono".to_owned(),
+        ];
+        assert_eq!(
+            in_order(desktop, Some("Noto Sans Mono".to_owned())),
+            [
+                "DejaVu Sans Mono Bold",
+                "DejaVu Sans Mono",
+                "Noto Sans Mono"
+            ]
+        );
+    }
+
+    #[test]
+    fn either_source_alone_answers() {
+        assert_eq!(in_order(vec!["Hack".to_owned()], None), ["Hack"]);
+        assert_eq!(
+            in_order(Vec::new(), Some("Noto Sans Mono".to_owned())),
+            ["Noto Sans Mono"]
+        );
+        assert_eq!(in_order(Vec::new(), None), NONE);
+    }
+
+    #[test]
+    fn a_family_both_name_is_listed_once() {
+        assert_eq!(
+            in_order(vec!["Hack".to_owned()], Some("Hack".to_owned())),
+            ["Hack"]
+        );
     }
 
     #[test]

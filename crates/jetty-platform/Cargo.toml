@@ -18,13 +18,20 @@ wayland-client = { workspace = true, optional = true }
 wayland-backend = { workspace = true, optional = true, features = ["client_system", "dlopen"] }
 wayland-protocols = { workspace = true, optional = true, features = ["client", "staging"] }
 raw-window-handle = { workspace = true, optional = true }
+# Feature `desktop-settings` (the desktop's settings, read through the XDG settings portal on the session bus).
+jetty-dbus = { workspace = true, optional = true }
 
 [features]
 ## xdg-activation on eframe's Wayland connection: tokens with input serials, and activation (`Activator`).
 wayland-activation = ["dep:wayland-client", "dep:wayland-backend", "dep:wayland-protocols", "dep:raw-window-handle"]
+## The desktop's settings through the XDG settings portal (`jetty-dbus`): the desktop's monospace font for
+## `monospace_families`. Only jetty-ui enables it; the server never links D-Bus (ADR-0021).
+desktop-settings = ["dep:jetty-dbus"]
 
 [dev-dependencies]
 tempfile.workspace = true
+# The settings portal's tests run on the in-process fake bus.
+jetty-dbus = { workspace = true, features = ["testing"] }
 anyhow.workspace = true
 
 # Crate-local copy of the workspace lints, except `unsafe_code`: this crate

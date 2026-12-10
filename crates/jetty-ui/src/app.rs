@@ -771,7 +771,8 @@ impl ClientApp {
             &s.colors,
             ppp,
             // Once, at window start, set `font.family` or not: a later clear needs the answer.
-            jetty_platform::system_monospace_family,
+            // The desktop's monospace font, then fontconfig's, each as a family name to try.
+            jetty_platform::monospace_families,
         );
         shared.set_cursor_style(s.cursor.style);
         let transparent = s.window.opacity < 1.0;

@@ -58,7 +58,7 @@ fn prepare(c: &mut Criterion) {
         &ColorScheme::default(),
         1.0,
         // The bench measures drawing, not which font the system names.
-        || None,
+        Vec::new,
     );
     let (cw, ch) = shared.cell_size();
     let vp = [cw * f32::from(COLS), ch * f32::from(ROWS)];

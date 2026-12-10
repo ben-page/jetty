@@ -123,9 +123,10 @@ impl RenderShared {
     /// `fonts.ligatures` says so.
     ///
     /// `system_monospace` is called once, here, whether or not `fonts.family` is set, for the
-    /// family the system names for `monospace` (`None`: no answer); the answer is kept for
-    /// this value's life. An unset family, here or after [`RenderShared::set_font`] clears it,
-    /// asks for that family when it is installed, else for "Noto Sans Mono".
+    /// families the system names for `monospace`, in the order to try them (empty: no answer);
+    /// the answer is kept for this value's life. An unset family, here or after
+    /// [`RenderShared::set_font`] clears it, asks for the first of them that is installed, else
+    /// for "Noto Sans Mono".
     #[must_use]
     pub fn new(
         device: &wgpu::Device,
@@ -134,7 +135,7 @@ impl RenderShared {
         emoji_font: &str,
         colors: &ColorScheme,
         scale: f32,
-        system_monospace: impl FnOnce() -> Option<String>,
+        system_monospace: impl FnOnce() -> Vec<String>,
     ) -> Self {
         let atlas = Atlas::new(fonts, emoji_font, scale, system_monospace);
         Self::with_atlas(device, format, atlas, fonts.ligatures, colors)
